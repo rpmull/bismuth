@@ -1,0 +1,12 @@
+hello ryan, hp 100, alive true
+after hit: 70 ok
+p 80 q 100
+Player { id: 7, name: "ryan", team: Red, hp: 80, target: null }
+fib(20) = 6765
+max 9 2.5 b
+area 3.00
+area 6.00
+total 645
+target none
+target is 3
+hex ff bin 101 pad [    42] [3.142] 50.000000%
