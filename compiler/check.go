@@ -1292,6 +1292,9 @@ func (c *Checker) checkFnBody(fi *FuncInst) {
 	if fd.ExternC || fd.Body == nil {
 		return
 	}
+	if fd.Hot && !fd.Mod.IsStd {
+		c.warnf(fd.Pos, "@hot: hot reload is not implemented yet; %s compiles as a normal function", fd.Name)
+	}
 	if fd.Name == "main" && fd.Impl == nil && fd.Mod == c.main {
 		ok := isVoid(fi.Ret) || isPrim(fi.Ret, KI32, KI64)
 		if e, isr := isResult(fi.Ret); isr && (isVoid(resultOk(e)) || isPrim(resultOk(e), KI32, KI64)) {
