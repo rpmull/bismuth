@@ -1,0 +1,291 @@
+// Package backend compiles an ir.Module to an x86-64 Linux ELF executable.
+//
+// Pipeline per function: instruction selection (isel.go, isel_call.go)
+// produces MIR over virtual registers with physical-register constraints for
+// the SysV calling convention; phi nodes are eliminated with parallel copies
+// on (split) edges; iterated register coalescing assigns registers
+// (regalloc.go); the emitter lays out the frame and blocks and encodes
+// machine code with package x86 (emit.go). Package elf links the result.
+package backend
+
+import (
+	"encoding/binary"
+	"fmt"
+	"sort"
+
+	"git.philab.io/ryan/bismuth/compiler/elf"
+	"git.philab.io/ryan/bismuth/compiler/ir"
+	"git.philab.io/ryan/bismuth/compiler/x86"
+)
+
+// Options controls code generation.
+type Options struct {
+	// OptLevel is the optimization level (0 = fastest compile). The backend
+	// currently generates the same code at all levels.
+	OptLevel int
+	// Debug keeps frame pointers (rbp chains) for debuggers and profilers.
+	Debug bool
+	// FramePointer forces frame pointers even without Debug.
+	FramePointer bool
+	// Interp overrides the ELF program interpreter.
+	Interp string
+	// RunPath adds DT_RUNPATH directories for shared library lookup.
+	RunPath []string
+	// DumpMIR, if non-nil, receives the machine IR of each function after
+	// register allocation (for debugging the backend).
+	DumpMIR func(fn string, text string)
+}
+
+const poolSym = "__bic.const"
+
+type constPool struct {
+	data []byte
+	idx  map[[3]uint64]int64
+}
+
+func (p *constPool) add(b []byte, align int, key [3]uint64) int64 {
+	if p.idx == nil {
+		p.idx = map[[3]uint64]int64{}
+	}
+	if off, ok := p.idx[key]; ok {
+		return off
+	}
+	for len(p.data)%align != 0 {
+		p.data = append(p.data, 0)
+	}
+	off := int64(len(p.data))
+	p.data = append(p.data, b...)
+	p.idx[key] = off
+	return off
+}
+
+func (p *constPool) add32(x uint32) int64 {
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], x)
+	return p.add(b[:], 4, [3]uint64{4, uint64(x), 0})
+}
+
+func (p *constPool) add64(x uint64) int64 {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], x)
+	return p.add(b[:], 8, [3]uint64{8, x, 0})
+}
+
+func (p *constPool) add128(lo, hi uint64) int64 {
+	var b [16]byte
+	binary.LittleEndian.PutUint64(b[:], lo)
+	binary.LittleEndian.PutUint64(b[8:], hi)
+	return p.add(b[:], 16, [3]uint64{16, lo, hi})
+}
+
+type modState struct {
+	m         *ir.Module
+	opts      Options
+	asm       *x86.Asm
+	funcLabel map[string]x86.Label
+	globals   map[string]*ir.Global
+	funcs     map[string]*ir.Func
+	pool      constPool
+}
+
+// Compile translates the module to an ELF executable image.
+func Compile(m *ir.Module, opts Options) ([]byte, error) {
+	if err := m.Verify(); err != nil {
+		return nil, fmt.Errorf("backend: invalid IR: %v", err)
+	}
+	ms := &modState{
+		m: m, opts: opts, asm: x86.New(),
+		funcLabel: map[string]x86.Label{},
+		globals:   map[string]*ir.Global{},
+		funcs:     map[string]*ir.Func{},
+	}
+	for _, g := range m.Globals {
+		if _, dup := ms.globals[g.Name]; dup {
+			return nil, fmt.Errorf("backend: duplicate global %s", g.Name)
+		}
+		ms.globals[g.Name] = g
+	}
+	var defined []*ir.Func
+	for _, f := range m.Funcs {
+		ms.funcs[f.Name] = f
+		if f.Linkage != ir.LinkImport {
+			if _, ok := ms.globals[f.Name]; ok {
+				return nil, fmt.Errorf("backend: %s is both a function and a global", f.Name)
+			}
+			ms.funcLabel[f.Name] = ms.asm.NewLabel()
+			defined = append(defined, f)
+		}
+	}
+	entry := m.Entry
+	if entry == "" {
+		entry = "main"
+	}
+	if _, ok := ms.funcLabel[entry]; !ok {
+		return nil, fmt.Errorf("backend: entry function %q is not defined", entry)
+	}
+	fp := opts.Debug || opts.FramePointer
+	ends := make([]x86.Label, len(defined))
+	for i, f := range defined {
+		mf, err := ms.compileFunc(f)
+		if err != nil {
+			return nil, err
+		}
+		used, err := mf.allocate(fp)
+		if err != nil {
+			return nil, err
+		}
+		if opts.DumpMIR != nil {
+			opts.DumpMIR(f.Name, mf.String())
+		}
+		e := &emitter{a: ms.asm, mf: mf, fp: fp}
+		e.emitFunc(ms.funcLabel[f.Name], used)
+		ends[i] = ms.asm.NewLabel()
+		ms.asm.Bind(ends[i])
+	}
+	code, relocs, err := ms.asm.Finish()
+	if err != nil {
+		return nil, err
+	}
+
+	p := &elf.Program{
+		Text:       code,
+		TextRelocs: relocs,
+		Entry:      entry,
+		ImportData: map[string]bool{},
+		Interp:     opts.Interp,
+		RunPath:    opts.RunPath,
+	}
+	for i, f := range defined {
+		start := ms.asm.LabelOffset(ms.funcLabel[f.Name])
+		end := ms.asm.LabelOffset(ends[i])
+		p.Symbols = append(p.Symbols, elf.Symbol{
+			Name: f.Name, Section: elf.Text, Off: int64(start), Size: int64(end - start),
+			Func: true, Export: f.Linkage == ir.LinkExport,
+		})
+	}
+	// Data layout.
+	type secBuf struct {
+		data  []byte
+		align int64
+		size  int64 // for bss
+	}
+	var ro, relro, data secBuf
+	var bssSize, bssAlign int64 = 0, 1
+	place := func(s *secBuf, g *ir.Global, size, align int64) int64 {
+		for int64(len(s.data))%align != 0 {
+			s.data = append(s.data, 0)
+		}
+		off := int64(len(s.data))
+		buf := make([]byte, size)
+		copy(buf, g.Data)
+		s.data = append(s.data, buf...)
+		if align > s.align {
+			s.align = align
+		}
+		return off
+	}
+	// constant pool first (16-byte aligned) so its symbol is in rodata
+	globals := append([]*ir.Global{}, m.Globals...)
+	sort.SliceStable(globals, func(i, j int) bool { return globals[i].Align > globals[j].Align })
+	for _, g := range globals {
+		if g.Linkage == ir.LinkImport {
+			p.ImportData[g.Name] = true
+			continue
+		}
+		size := g.Size
+		if int64(len(g.Data)) > size {
+			size = int64(len(g.Data))
+		}
+		align := g.Align
+		if align < 1 {
+			align = 1
+		}
+		var sec elf.Section
+		var off int64
+		switch {
+		case len(g.Relocs) > 0 && g.ReadOnly:
+			sec, off = elf.Relro, place(&relro, g, size, align)
+		case g.ReadOnly:
+			sec, off = elf.Rodata, place(&ro, g, size, align)
+		case g.Data != nil || len(g.Relocs) > 0:
+			sec, off = elf.Data, place(&data, g, size, align)
+		default:
+			for bssSize%align != 0 {
+				bssSize++
+			}
+			off = bssSize
+			bssSize += size
+			if align > bssAlign {
+				bssAlign = align
+			}
+			sec = elf.Bss
+		}
+		p.Symbols = append(p.Symbols, elf.Symbol{Name: g.Name, Section: sec, Off: off, Size: size, Export: g.Linkage == ir.LinkExport})
+		for _, r := range g.Relocs {
+			if r.Off < 0 || r.Off+8 > size {
+				return nil, fmt.Errorf("backend: relocation in %s at %d out of range", g.Name, r.Off)
+			}
+			if sec != elf.Relro && sec != elf.Data {
+				return nil, fmt.Errorf("backend: relocation in %s", g.Name)
+			}
+			if _, ok := ms.funcs[r.Sym]; !ok {
+				if _, ok := ms.globals[r.Sym]; !ok {
+					return nil, fmt.Errorf("backend: relocation in %s against unknown symbol %s", g.Name, r.Sym)
+				}
+			}
+			p.DataRelocs = append(p.DataRelocs, elf.DataReloc{Section: sec, Off: off + r.Off, Sym: r.Sym, Addend: r.Addend})
+		}
+	}
+	if len(ms.pool.data) > 0 {
+		for int64(len(ro.data))%16 != 0 {
+			ro.data = append(ro.data, 0)
+		}
+		p.Symbols = append(p.Symbols, elf.Symbol{Name: poolSym, Section: elf.Rodata, Off: int64(len(ro.data)), Size: int64(len(ms.pool.data))})
+		ro.data = append(ro.data, ms.pool.data...)
+		if ro.align < 16 {
+			ro.align = 16
+		}
+	}
+	p.Rodata, p.RodataAlign = ro.data, ro.align
+	p.Relro, p.RelroAlign = relro.data, relro.align
+	p.Data, p.DataAlign = data.data, data.align
+	p.BssSize, p.BssAlign = bssSize, bssAlign
+
+	// Libraries.
+	seen := map[string]bool{}
+	addLib := func(l string) {
+		if l != "" && !seen[l] {
+			seen[l] = true
+			p.Needed = append(p.Needed, l)
+		}
+	}
+	addLib("libc.so.6")
+	addLib("libm.so.6")
+	for _, l := range m.Libs {
+		addLib(l)
+	}
+	for _, f := range m.Funcs {
+		if f.Linkage == ir.LinkImport {
+			addLib(f.Lib)
+		}
+	}
+	for _, g := range m.Globals {
+		if g.Linkage == ir.LinkImport {
+			addLib(g.Lib)
+		}
+	}
+	return elf.Link(p)
+}
+
+func (ms *modState) compileFunc(f *ir.Func) (mf *mfunc, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("backend: %s: internal error: %v", f.Name, r)
+		}
+	}()
+	fb := ms.newFnBuilder(f)
+	if err := fb.build(); err != nil {
+		return nil, err
+	}
+	return fb.mf, nil
+}
