@@ -1200,7 +1200,9 @@ func (L *Lower) intrinsic(call *Call) lval {
 		return lval{v: L.strLit(call.ConvTo.String()), agg: true, owned: true}
 	case "core.checkIndex":
 		i, n := a(0), a(1)
-		L.boundsCheck(i, n)
+		if L.Checks {
+			L.boundsCheck(i, n)
+		}
 		return lval{v: i}
 	case "core.strData":
 		return lval{v: L.load(ir.Ptr, L.placePtr(call.Final[0]))}
