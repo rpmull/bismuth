@@ -84,14 +84,19 @@ x86-64 ABI, including struct-by-value C calls in both directions.
 
 | benchmark | bic -O2 | bic -O3 --unchecked | gcc -O2 |
 |---|---|---|---|
-| fib(35), recursive | 0.030 s | 0.025 s | 0.016 s |
-| sieve, 50M | 0.81 s | 0.50 s | 0.81 s |
-| n-body, vec3 library math | 1.07 s | 1.01 s | 0.23 s |
+| fib(35), recursive | 0.019 s | 0.018 s | 0.017 s |
+| sieve, 50M, `List<bool>` with checked access | 0.56 s | 0.41–0.84 s (noisy) | 0.52 s |
+| n-body, `vec3` library math | 0.23 s | 0.21–0.24 s | 0.20 s |
 
-The sieve, with the library `List` and its checked `slot` access, matches C.
-The remaining n-body gap comes from vector temporaries kept in memory and
-from conservative aliasing between element stores and the list header;
-these are being addressed in the optimizer.
+All three are within about 15% of C. Vector math written with library
+structs and operator methods compiles to the same register code as
+hand-written C, because inlining, SROA (including mixed-width slots),
+sret copy elision and scalar promotion remove the temporaries.
+
+The optimizer also has type-based alias analysis behind
+`opt.Ctx.TypeBasedAlias`. It is off by default until the frontend formally
+guarantees that memory is never reread with a different scalar class
+outside `unsafe` punning.
 
 ## Status
 

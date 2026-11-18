@@ -190,7 +190,7 @@ func convertForLoad(x *ir.Value, ld *ir.Value, fromLoad bool) *ir.Value {
 }
 
 func (lf *loadFwd) available(ld *ir.Value) *ir.Value {
-	l := lf.ai.loc(ld.Args[0], ld.Type.Size())
+	l := lf.ai.typedLoc(ld.Args[0], ld.Type)
 	b := ld.Block
 	idx := ld.Index()
 	for {
@@ -222,7 +222,7 @@ func (lf *loadFwd) match(w, ld *ir.Value, l memLoc) (*ir.Value, bool) {
 	ai := lf.ai
 	switch w.Op {
 	case ir.OpStore:
-		sl := ai.loc(w.Args[0], w.Args[1].Type.Size())
+		sl := ai.typedLoc(w.Args[0], w.Args[1].Type)
 		if mustEqual(sl, l) {
 			if r := convertForLoad(w.Args[1], ld, false); r != nil {
 				return r, false

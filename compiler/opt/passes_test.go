@@ -1,6 +1,7 @@
 package opt
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 
@@ -977,4 +978,212 @@ b2: <- b0
 	for _, n := range []uint64{0, 1, 5, 12, 40, ^uint64(0)} {
 		sameBehaviour(t, before, m, "fact", []uint64{n})
 	}
+}
+
+// An i64 load of two adjacent f32 fields (left behind by an earlier copy
+// expansion) and the i64+i32 store of it into another vec3 temporary.
+func TestSROAMixedWidth(t *testing.T) {
+	src := `func @f(f32, f32, f32) f32 export {
+b0:
+  v0:f32 = Param [0]
+  v1:f32 = Param [1]
+  v2:f32 = Param [2]
+  v3:ptr = Alloca [12, 4]
+  v4:ptr = Alloca [12, 4]
+  v5:i64 = Const [4]
+  v6:i64 = Const [8]
+  v7:ptr = PtrAdd v3 v5
+  v8:ptr = PtrAdd v3 v6
+  v9:void = Store v3 v0
+  v10:void = Store v7 v1
+  v11:void = Store v8 v2
+  v12:i64 = Load v3
+  v13:i32 = Bitcast v2
+  v14:ptr = PtrAdd v4 v6
+  v15:void = Store v4 v12
+  v16:void = Store v14 v13
+  v17:f32 = Load v4
+  v18:ptr = PtrAdd v4 v5
+  v19:f32 = Load v18
+  v20:f32 = Load v14
+  v21:f32 = FMul v17 v19
+  v22:f32 = FAdd v21 v20
+  Ret v22
+}`
+	before := ir.MustParse(src)
+	m := optimized(t, src, 2)
+	f := m.Func("f")
+	if n := countOps(f, ir.OpAlloca, ir.OpLoad, ir.OpStore, ir.OpShl, ir.OpLShr, ir.OpOr, ir.OpBitcast); n != 0 {
+		t.Fatalf("mixed-width slots not promoted cleanly (%d ops left):\n%s", n, f)
+	}
+	bits := func(x float32) uint64 { return uint64(math.Float32bits(x)) }
+	sameBehaviour(t, before, m, "f", []uint64{bits(1.5), bits(-2), bits(3)}, []uint64{bits(0), bits(7), bits(-1e30)})
+}
+
+func TestTypeBasedAlias(t *testing.T) {
+	src := `func @fscale(ptr, f64) void export {
+b0:
+  v0:ptr = Param [0]
+  v1:f64 = Param [1]
+  v2:i64 = Const [0]
+  v3:i64 = Const [1]
+  v4:i64 = Const [8]
+  v5:i64 = Const [3]
+  Plain -> b1
+b1: <- b0 b2
+  v6:i64 = Phi v2 v15
+  v7:ptr = PtrAdd v0 v4
+  v8:i64 = Load v7
+  v9:i1 = ICmp [slt] v6 v8
+  If v9 -> b2 b3
+b2: <- b1
+  v10:ptr = Load v0
+  v11:i64 = Shl v6 v5
+  v12:ptr = PtrAdd v10 v11
+  v13:f64 = Load v12
+  v14:f64 = FMul v13 v1
+  v16:void = Store v12 v14
+  v15:i64 = Add v6 v3
+  Plain -> b1
+b3: <- b1
+  Ret
+}`
+	loopLoads := func(m *ir.Module) int {
+		f := m.Func("fscale")
+		n := 0
+		for _, b := range loopBlocks(f) {
+			for _, v := range b.Values {
+				if v.Op == ir.OpLoad && v.Type != ir.F64 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	run := func(tbaa bool, pun bool) *ir.Module {
+		m := ir.MustParse(src)
+		c := &Ctx{M: m, Verify: true, TypeBasedAlias: tbaa}
+		if pun {
+			c.Punning = map[string]bool{"fscale": true}
+		}
+		if err := OptimizeWith(c, 2); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if n := loopLoads(run(false, false)); n == 0 {
+		t.Fatalf("without TBAA the header loads must stay in the loop")
+	}
+	if n := loopLoads(run(true, true)); n == 0 {
+		t.Fatalf("in a punning function the header loads must stay in the loop")
+	}
+	m := run(true, false)
+	if n := loopLoads(m); n != 0 {
+		t.Fatalf("with TBAA the header loads should be hoisted:\n%s", m)
+	}
+	// still correct on type-safe memory
+	for _, mm := range []*ir.Module{ir.MustParse(src), m} {
+		it := ir.NewInterpreter(mm)
+		data := it.Alloc(24)
+		for i := 0; i < 3; i++ {
+			it.WriteInt(data+uint64(8*i), 8, math.Float64bits(float64(i+1)))
+		}
+		hdr := it.Alloc(16)
+		it.WriteInt(hdr, 8, data)
+		it.WriteInt(hdr+8, 8, 3)
+		if _, _, err := it.Call("fscale", hdr, math.Float64bits(2)); err != nil {
+			t.Fatal(err)
+		}
+		if x, _ := it.ReadInt(data+16, 8); math.Float64frombits(x) != 6 {
+			t.Fatalf("got %v", math.Float64frombits(x))
+		}
+	}
+}
+
+func TestCallSlot(t *testing.T) {
+	src := `global @keep size=8 align=8
+func @mk(ptr, i64) void {
+b0:
+  v0:ptr = Param [0]
+  v1:i64 = Param [1]
+  v2:void = Store v0 v1
+  v3:i64 = Const [8]
+  v4:ptr = PtrAdd v0 v3
+  v5:void = Store v4 v1
+  Ret
+}
+func @mkcap(ptr, i64) void {
+b0:
+  v0:ptr = Param [0]
+  v1:i64 = Param [1]
+  v2:void = Store v0 v1
+  v3:ptr = GlobalAddr @keep
+  v4:void = Store v3 v0
+  Ret
+}
+func @use(ptr) i64 noinline {
+b0:
+  v0:ptr = Param [0]
+  v1:i64 = Load v0
+  Ret v1
+}
+func @f(i64) i64 export {
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [16, 8]
+  v2:ptr = Alloca [16, 8]
+  v3:void = Call @mk (ptr, i64) void v1 v0
+  v4:i64 = Const [16]
+  v5:void = Memcpy v2 v1 v4
+  v6:i64 = Call @use (ptr) i64 v2
+  v7:ptr = Alloca [16, 8]
+  v8:ptr = Alloca [16, 8]
+  v9:void = Call @mkcap (ptr, i64) void v7 v0
+  v10:void = Memcpy v8 v7 v4
+  v11:i64 = Call @use (ptr) i64 v8
+  v12:i64 = Add v6 v11
+  Ret v12
+}`
+	before := ir.MustParse(src)
+	m := runPasses(t, src, "callslot")
+	f := m.Func("f")
+	if n := countOps(f, ir.OpMemcpy); n != 1 {
+		t.Fatalf("want exactly the capturing call's copy to stay, got %d memcpys:\n%s", n, f)
+	}
+	sameBehaviour(t, before, m, "f", []uint64{5}, []uint64{^uint64(0)})
+}
+
+func TestPromote(t *testing.T) {
+	src := `global @acc size=8 align=8
+func @f(i64) i64 export {
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = GlobalAddr @acc
+  v2:i64 = Const [0]
+  v3:i64 = Const [1]
+  Plain -> b1
+b1: <- b0 b2
+  v4:i64 = Phi v2 v8
+  v5:i1 = ICmp [slt] v4 v0
+  If v5 -> b2 b3
+b2: <- b1
+  v6:i64 = Load v1
+  v7:i64 = Add v6 v4
+  v9:void = Store v1 v7
+  v8:i64 = Add v4 v3
+  Plain -> b1
+b3: <- b1
+  v10:i64 = Load v1
+  Ret v10
+}`
+	before := ir.MustParse(src)
+	m := optimized(t, src, 2)
+	for _, b := range loopBlocks(m.Func("f")) {
+		for _, v := range b.Values {
+			if v.Op == ir.OpLoad || v.Op == ir.OpStore {
+				t.Fatalf("memory access left in loop:\n%s", m)
+			}
+		}
+	}
+	sameBehaviour(t, before, m, "f", []uint64{0}, []uint64{1}, []uint64{10})
 }

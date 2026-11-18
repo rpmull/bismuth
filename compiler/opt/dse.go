@@ -23,7 +23,7 @@ func DSE(c *Ctx, f *ir.Func) bool {
 			var l memLoc
 			switch s.Op {
 			case ir.OpStore:
-				l = ai.loc(s.Args[0], s.Args[1].Type.Size())
+				l = ai.typedLoc(s.Args[0], s.Args[1].Type)
 				// store of a value just loaded from the same place
 				if ld := s.Args[1]; ld.Op == ir.OpLoad && ld.Block == b && mustEqual(ai.loc(ld.Args[0], ld.Type.Size()), l) {
 					clean := true
@@ -119,6 +119,9 @@ func deadAllocas(f *ir.Func, ai *aliasInfo) bool {
 			for _, w := range u.ValueUsers(p) {
 				if !ok {
 					return
+				}
+				if w.Block == nil {
+					continue // already deleted (the use lists are not updated)
 				}
 				switch w.Op {
 				case ir.OpPtrAdd, ir.OpCopy:

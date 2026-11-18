@@ -434,7 +434,7 @@ func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int,
 			if lf.Depth(cv.Block) > 0 && limit < bud.loop {
 				limit = bud.loop
 			}
-			if sites[callee.Name] == 1 && !addrTaken[callee.Name] && callee.Linkage == ir.LinkInternal && callee.Name != c.M.Entry {
+			if sites[callee.Name] == 1 && !addrTaken[callee.Name] && callee.Linkage == ir.LinkInternal && callee.Name != c.M.Entry && !selfRecursive(callee) {
 				if limit < bud.single {
 					limit = bud.single
 				}
@@ -450,9 +450,16 @@ func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int,
 			if cs > bud.tiny && (cs > limit || size+cs > bud.maxCaller) {
 				continue
 			}
+			if c.Punning[callee.Name] {
+				c.markPunning(f)
+			}
+			recursive := selfRecursive(callee)
 			newCalls := inlineCall(f, cv, callee)
 			for _, nc := range newCalls {
 				depth[nc] = depth[cv] + 1
+				if recursive && nc.Sym == callee.Name {
+					depth[nc] = 1 << 20 // never unroll recursion here
+				}
 				sites[nc.Sym]++
 			}
 			sites[callee.Name]--
@@ -727,6 +734,65 @@ func globalWritten(p *ir.Value, u *ir.UseInfo) bool {
 			}
 		default:
 			return true
+		}
+	}
+	return false
+}
+
+// RecursiveInline inlines a small directly self-recursive function into
+// itself a few levels deep (like gcc's recursive inlining): each level
+// replaces the self calls of the previous level with a copy of the
+// original body, so the number of executed calls drops geometrically while
+// code grows linearly with the depth.
+func RecursiveInline(c *Ctx, f *ir.Func) bool {
+	if f.NoInline || !defined(f) {
+		return false
+	}
+	depth, limit := 2, 40
+	if c.Level >= 3 {
+		depth, limit = 4, 60
+	}
+	var calls []*ir.Value
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ir.OpCall && v.Sym == f.Name && inlinable(f, v) {
+				calls = append(calls, v)
+			}
+		}
+	}
+	if len(calls) == 0 || len(calls) > 2 || funcSize(c, f) > limit {
+		return false
+	}
+	snap := f.Clone()
+	changed := false
+	for d := 0; d < depth && len(calls) > 0; d++ {
+		var next []*ir.Value
+		for _, cv := range calls {
+			if cv.Block == nil {
+				continue
+			}
+			for _, nc := range inlineCall(f, cv, snap) {
+				if nc.Sym == f.Name {
+					next = append(next, nc)
+				}
+			}
+			changed = true
+		}
+		calls = next
+	}
+	if changed {
+		CopyElim(f)
+	}
+	return changed
+}
+
+// selfRecursive reports whether f calls itself directly.
+func selfRecursive(f *ir.Func) bool {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == ir.OpCall && v.Sym == f.Name {
+				return true
+			}
 		}
 	}
 	return false

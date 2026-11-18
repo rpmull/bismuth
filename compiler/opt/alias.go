@@ -59,15 +59,38 @@ type memLoc struct {
 	off   int64
 	size  int64 // -1 unknown
 	known bool  // offset known
+	cls   uint8 // type class of a typed load/store (0: untyped / unknown)
+}
+
+// Type classes for type-based alias analysis.
+const (
+	clsNone uint8 = iota
+	clsPtr
+	clsInt
+	clsFloat
+)
+
+func typeClass(t ir.Type) uint8 {
+	switch {
+	case t == ir.Ptr:
+		return clsPtr
+	case t.IsFloat():
+		return clsFloat
+	case t.IsInt():
+		return clsInt
+	}
+	return clsNone
 }
 
 type aliasInfo struct {
 	c       *Ctx
 	escaped map[*ir.Value]bool // alloca -> address escapes
+	tbaa    bool               // type-based rules apply in this function
 }
 
 func newAliasInfo(c *Ctx, f *ir.Func) *aliasInfo {
 	ai := &aliasInfo{c: c, escaped: map[*ir.Value]bool{}}
+	ai.tbaa = c != nil && c.TypeBasedAlias && !c.Punning[f.Name]
 	u := f.Users()
 	for _, v := range f.Entry().Values {
 		if v.Op == ir.OpAlloca {
@@ -123,6 +146,13 @@ func (ai *aliasInfo) loc(p *ir.Value, size int64) memLoc {
 	return memLoc{base: b, off: off, size: size, known: known}
 }
 
+// typedLoc is the location of a plain (non-atomic) load/store of type t.
+func (ai *aliasInfo) typedLoc(p *ir.Value, t ir.Type) memLoc {
+	l := ai.loc(p, t.Size())
+	l.cls = typeClass(t)
+	return l
+}
+
 func sameBase(a, b *ir.Value) bool {
 	if a == b {
 		return true
@@ -154,6 +184,14 @@ func (ai *aliasInfo) mayAlias(a, b memLoc) bool {
 		return false
 	}
 	if ai.nonEscapingAlloca(a.base) || ai.nonEscapingAlloca(b.base) {
+		return false
+	}
+	// type-based: with the frontend's guarantee that memory is only read
+	// with the type class it was last written with (outside punning
+	// functions, and except through Memcpy/Memmove/Memset), typed accesses
+	// of different classes through different bases are disjoint. Accesses
+	// from the same base were decided above by their offsets.
+	if ai.tbaa && a.cls != clsNone && b.cls != clsNone && a.cls != b.cls {
 		return false
 	}
 	return true
@@ -228,7 +266,9 @@ func (ai *aliasInfo) callReads(w *ir.Value) bool {
 // writeLoc returns the location written by a memory-writing value.
 func (ai *aliasInfo) writeLoc(w *ir.Value) (memLoc, bool) {
 	switch w.Op {
-	case ir.OpStore, ir.OpAtomicStore:
+	case ir.OpStore:
+		return ai.typedLoc(w.Args[0], w.Args[1].Type), true
+	case ir.OpAtomicStore:
 		return ai.loc(w.Args[0], w.Args[1].Type.Size()), true
 	case ir.OpMemcpy, ir.OpMemmove, ir.OpMemset:
 		n := int64(-1)
@@ -264,7 +304,9 @@ func (ai *aliasInfo) writes(w *ir.Value, l memLoc) bool {
 // reads reports whether w may read any byte of l.
 func (ai *aliasInfo) reads(w *ir.Value, l memLoc) bool {
 	switch w.Op {
-	case ir.OpLoad, ir.OpAtomicLoad:
+	case ir.OpLoad:
+		return ai.mayAlias(ai.typedLoc(w.Args[0], w.Type), l)
+	case ir.OpAtomicLoad:
 		return ai.mayAlias(ai.loc(w.Args[0], w.Type.Size()), l)
 	case ir.OpMemcpy, ir.OpMemmove:
 		n := int64(-1)

@@ -7,21 +7,28 @@
 //	   GVN (CSE + load forwarding + pure calls), instcombine, DSE,
 //	   simplifycfg, DCE; then likely-hints, const placement, block layout.
 //	2: globalopt; the level-1 cleanup on every function; bottom-up inlining
-//	   (cost model, InlineHint/NoInline, no recursion into an SCC) with
-//	   cleanup of each caller; then per function, iterated to a fixed point
-//	   (max 2 rounds): simplifycfg, SROA, mem2reg, instcombine, SCCP,
-//	   devirtualization (+ inlining of the new direct calls), GVN,
-//	   instcombine, DSE, simplifycfg, switch formation, loop-simplify,
+//	   (cost model, InlineHint/NoInline, no recursion into an SCC, panic
+//	   paths nearly free) with cleanup of each caller; then per function,
+//	   iterated to a fixed point (max 2 rounds): simplifycfg (incl. jump
+//	   threading), SROA, mem2reg, instcombine, SCCP, devirtualization (+
+//	   inlining of the new direct calls), GVN, instcombine, DSE, call-slot
+//	   (sret copy) elision, simplifycfg, switch formation, loop-simplify,
 //	   LICM, GVN, BCE, simplifycfg, full unrolling (+SCCP, simplifycfg),
-//	   loop rotation, LICM, strength
-//	   reduction, instcombine, GVN, if-conversion, simplifycfg, DCE;
-//	   global DCE; tail-recursion elimination and one more round; likely
-//	   hints, const placement, block layout.
+//	   loop rotation, LICM, scalar promotion, strength reduction,
+//	   instcombine, GVN, if-conversion, simplifycfg, DCE; global DCE;
+//	   tail-recursion elimination (incl. accumulators), recursive
+//	   self-inlining (depth 2) and one more round; likely hints, const
+//	   placement, block layout.
 //	3: as 2 with a much larger inlining budget, two inline rounds, a larger
-//	   full-unrolling budget and up to 3 rounds of the main pipeline.
+//	   full-unrolling budget, recursive self-inlining depth 4 and up to 3
+//	   rounds of the main pipeline.
 //
 // Level 2 fully unrolls loops with a constant trip count of at most 8 when
 // the unrolled body stays under ~64 instructions (level 3: 16 / 320).
+//
+// Type-based alias analysis is opt-in (Ctx.TypeBasedAlias, see there):
+//
+//	opt.OptimizeWith(&opt.Ctx{M: m, TypeBasedAlias: true, Punning: pun}, level)
 //
 // Every pass keeps the IR valid (ir.Func.Verify) and preserves the
 // semantics defined by the IR interpreter (ir.Interpreter); the test suite
@@ -51,6 +58,20 @@ type Ctx struct {
 	Verify bool
 	// Trace, if set, receives the name of each pass that changed a function.
 	Trace func(pass string, f *ir.Func)
+	// TypeBasedAlias enables type-class alias analysis: a plain typed load
+	// and store whose IR types are in different classes (pointer / integer
+	// / float) and whose addresses are not provably the same object are
+	// assumed not to alias. This is only sound if the frontend guarantees
+	// that no memory (heap, globals or stack slots) is ever read with a
+	// type class different from the one it was last stored with, except
+	// through Memcpy/Memmove/Memset or inside functions listed in Punning.
+	TypeBasedAlias bool
+	// Punning names functions that reinterpret memory across type classes
+	// (mem.cast, byte views, packed/byte-swapped access through pointers).
+	// The optimizer adds functions it inlines punning code into, and
+	// functions where its own transformations write memory with untyped
+	// integer chunks.
+	Punning map[string]bool
 
 	funcs map[string]*ir.Func
 	attrs map[string]*FuncAttrs
@@ -119,6 +140,27 @@ func (c *Ctx) IsNoReturn(name string) bool {
 	return false
 }
 
+// markPunning records that f may reinterpret memory across type classes.
+func (c *Ctx) markPunning(f *ir.Func) {
+	if c == nil || !c.TypeBasedAlias {
+		return
+	}
+	if c.Punning == nil {
+		c.Punning = map[string]bool{}
+	}
+	c.Punning[f.Name] = true
+}
+
+// sroa runs SROA and records punning it introduces.
+func (c *Ctx) sroa(f *ir.Func) bool {
+	pun := false
+	ch := sroa(f, &pun, c != nil && c.TypeBasedAlias && !c.Punning[f.Name])
+	if pun {
+		c.markPunning(f)
+	}
+	return ch
+}
+
 // FuncPass is a function-level pass. It reports whether it changed f.
 type FuncPass func(c *Ctx, f *ir.Func) bool
 
@@ -128,7 +170,7 @@ var Passes = map[string]FuncPass{
 	"dce":          func(c *Ctx, f *ir.Func) bool { return DCE(f) },
 	"simplifycfg":  SimplifyCFG,
 	"mem2reg":      func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) },
-	"sroa":         func(c *Ctx, f *ir.Func) bool { return SROA(f) },
+	"sroa":         func(c *Ctx, f *ir.Func) bool { return c.sroa(f) },
 	"sccp":         func(c *Ctx, f *ir.Func) bool { return SCCP(f) },
 	"instcombine":  InstCombine,
 	"gvn":          GVN,
@@ -138,6 +180,8 @@ var Passes = map[string]FuncPass{
 	"rotate":       LoopRotate,
 	"unroll":       Unroll,
 	"tailrec":      TailRec,
+	"callslot":     CallSlot,
+	"promote":      Promote,
 	"devirt":       Devirt,
 	"likely":       LikelyHints,
 	"placeconsts":  func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) },
@@ -263,6 +307,7 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	c.ComputeAttrs()
 	forAll(func(f *ir.Func) {
 		c.run("tailrec", TailRec, f)
+		c.run("recinline", RecursiveInline, f)
 		c.mainPipeline(f)
 		c.run("likely", LikelyHints, f)
 		c.run("placeconsts", func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) }, f)
@@ -281,7 +326,7 @@ func (c *Ctx) traceModule(name string) {
 // cleanup is the cheap scalar pipeline.
 func (c *Ctx) cleanup(f *ir.Func, full bool) {
 	c.run("simplifycfg", SimplifyCFG, f)
-	c.run("sroa", func(c *Ctx, f *ir.Func) bool { return SROA(f) }, f)
+	c.run("sroa", func(c *Ctx, f *ir.Func) bool { return c.sroa(f) }, f)
 	c.run("mem2reg", func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) }, f)
 	c.run("instcombine", InstCombine, f)
 	c.run("sccp", func(c *Ctx, f *ir.Func) bool { return SCCP(f) }, f)
@@ -306,7 +351,7 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 			}
 		}
 		step("simplifycfg", SimplifyCFG)
-		step("sroa", func(c *Ctx, f *ir.Func) bool { return SROA(f) })
+		step("sroa", func(c *Ctx, f *ir.Func) bool { return c.sroa(f) })
 		step("mem2reg", func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) })
 		step("instcombine", InstCombine)
 		step("sccp", func(c *Ctx, f *ir.Func) bool { return SCCP(f) })
@@ -319,6 +364,7 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 		step("gvn", GVN)
 		step("instcombine", InstCombine)
 		step("dse", DSE)
+		step("callslot", CallSlot)
 		step("simplifycfg", SimplifyCFG)
 		step("switchform", FormSwitches)
 		// loop optimizations
@@ -334,6 +380,7 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 		}
 		step("rotate", LoopRotate)
 		step("licm", LICM)
+		step("promote", Promote)
 		step("strength", StrengthReduce)
 		step("instcombine", InstCombine)
 		step("gvn", GVN)

@@ -646,6 +646,18 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []umask) (uint64, umask,
 					u = und[v.Args[0].ID] & fullMask(v.Type)
 				case v.Op == OpZExt && v.Args[0].Type != I1:
 					u = und[v.Args[0].ID]
+				case (v.Op == OpAnd || v.Op == OpOr || v.Op == OpXor) && v.Type != I1:
+					// bytewise: byte i of the result depends on byte i only
+					u = (und[v.Args[0].ID] | und[v.Args[1].ID]) & fullMask(v.Type)
+				case (v.Op == OpShl || v.Op == OpLShr) && v.Type != I1 && und[v.Args[1].ID] == 0 &&
+					(a[1]%uint64(v.Type.Bits()))%8 == 0:
+					// whole-byte shifts move the undefined bytes along
+					k := uint((a[1] % uint64(v.Type.Bits())) / 8)
+					if v.Op == OpShl {
+						u = (und[v.Args[0].ID] << k) & fullMask(v.Type)
+					} else {
+						u = und[v.Args[0].ID] >> k
+					}
 				case v.Op == OpSExt && v.Args[0].Type != I1:
 					src := v.Args[0].Type
 					if und[v.Args[0].ID]&(1<<uint(src.Size()-1)) != 0 {

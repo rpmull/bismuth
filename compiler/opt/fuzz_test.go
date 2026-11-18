@@ -61,9 +61,13 @@ func errKind(err error) string {
 // checkDiff optimizes a clone of m at the given level and compares the
 // interpreter outcome with want. It returns a description of a mismatch.
 func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
+	return checkDiffOpts(m, level, wants, false)
+}
+
+func checkDiffOpts(m *ir.Module, level int, wants []outcome, tbaa bool) (string, *ir.Module) {
 	want := wants[0]
 	m2 := m.Clone()
-	c := &Ctx{M: m2, Verify: true}
+	c := &Ctx{M: m2, Verify: true, TypeBasedAlias: tbaa}
 	var firstBad string
 	if *fuzzSeed >= 0 {
 		// bisect: interpret after every changing pass
@@ -109,10 +113,14 @@ func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
 	return "", m2
 }
 
-func TestFuzzDifferential(t *testing.T) {
-	n := 1500
+func TestFuzzDifferential(t *testing.T) { fuzzDifferential(t, false, 1500) }
+
+// TestFuzzTBAA fuzzes type-safe programs with type-based alias analysis.
+func TestFuzzTBAA(t *testing.T) { fuzzDifferential(t, true, 800) }
+
+func fuzzDifferential(t *testing.T, tbaa bool, n int) {
 	if testing.Short() {
-		n = 250
+		n /= 6
 	}
 	if *fuzzN > 0 {
 		n = *fuzzN
@@ -128,7 +136,7 @@ func TestFuzzDifferential(t *testing.T) {
 	ran, skipped := 0, 0
 	before, after := [4]int{}, [4]int{}
 	for _, seed := range seeds {
-		m := genModule(seed)
+		m := genModuleOpts(seed, tbaa)
 		if err := m.Verify(); err != nil {
 			t.Fatalf("seed %d: generator produced invalid IR: %v\n%s", seed, err, m)
 		}
@@ -149,20 +157,27 @@ func TestFuzzDifferential(t *testing.T) {
 			continue
 		}
 		ran++
+		orig := 0
 		for _, f := range m.Funcs {
 			if defined(f) {
-				before[0] += CountInstrs(f)
+				orig += CountInstrs(f)
 			}
 		}
+		before[0] += orig
 		for level := 1; level <= 3; level++ {
-			msg, m2 := checkDiff(m, level, wants)
+			msg, m2 := checkDiffOpts(m, level, wants, tbaa)
 			if msg != "" {
 				t.Fatalf("seed %d: %s\n--- original\n%s\n--- optimized\n%s", seed, msg, m, m2)
 			}
+			size := 0
 			for _, f := range m2.Funcs {
 				if defined(f) {
-					after[level] += CountInstrs(f)
+					size += CountInstrs(f)
 				}
+			}
+			after[level] += size
+			if size > 4*orig+500 {
+				t.Fatalf("seed %d level %d: code size blowup %d -> %d", seed, level, orig, size)
 			}
 			if *fuzzSeed >= 0 {
 				t.Logf("level %d:\n%s", level, m2)

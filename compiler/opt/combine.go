@@ -349,6 +349,18 @@ func combine(c *Ctx, f *ir.Func, v *ir.Value) bool {
 			rewrite(v, v.Op, 0, x, kc(n))
 			return true
 		}
+		if v.Op == ir.OpLShr && x.Op == ir.OpOr && t != ir.I1 {
+			for k := 0; k < 2; k++ {
+				if lowOnly(x.Args[k], int(n)) {
+					rewrite(v, ir.OpLShr, 0, x.Args[1-k], y)
+					return true
+				}
+			}
+		}
+		if v.Op == ir.OpLShr && lowOnly(x, int(n)) && t != ir.I1 {
+			v.BecomeConst(0)
+			return true
+		}
 		if x.Op == v.Op && x.Args[1].Op == ir.OpConst && x.Args[1].Type == t && t != ir.I1 {
 			m := ir.ConstBits(x.Args[1]) % bits
 			if m+n < bits {
@@ -457,6 +469,19 @@ func combine(c *Ctx, f *ir.Func, v *ir.Value) bool {
 	case ir.OpTrunc:
 		if x.Type == t {
 			v.BecomeCopy(x)
+			return true
+		}
+		// the high part of an or does not reach the truncated bits
+		if x.Op == ir.OpOr {
+			for k := 0; k < 2; k++ {
+				if highOnly(x.Args[k], t.Bits()) {
+					rewrite(v, ir.OpTrunc, 0, x.Args[1-k])
+					return true
+				}
+			}
+		}
+		if highOnly(x, t.Bits()) && t != ir.I1 {
+			v.BecomeConst(0)
 			return true
 		}
 		if x.Op == ir.OpTrunc {
@@ -778,4 +803,27 @@ func loadConstGlobal(c *Ctx, f *ir.Func, v *ir.Value) *ir.Value {
 		return nil
 	}
 	return f.ConstOfBits(v.Type, x)
+}
+
+// highOnly reports whether all set bits of v lie at or above bit k
+// (v = Shl(_, c) with c >= k).
+func highOnly(v *ir.Value, k int) bool {
+	if v.Op == ir.OpShl && isConst(v.Args[1]) && v.Type != ir.I1 {
+		c := int(ir.ConstBits(v.Args[1]) % uint64(v.Type.Bits()))
+		return c >= k
+	}
+	return false
+}
+
+// lowOnly reports whether all set bits of v lie below bit k
+// (v = ZExt(x) with x at most k bits wide).
+func lowOnly(v *ir.Value, k int) bool {
+	if v.Op == ir.OpZExt {
+		return v.Args[0].Type.IntBits() <= k
+	}
+	if v.Op == ir.OpAnd && isConst(v.Args[1]) {
+		m := ir.ConstBits(v.Args[1])
+		return k >= 64 || m>>uint(k) == 0
+	}
+	return false
 }

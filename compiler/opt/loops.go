@@ -228,7 +228,7 @@ func LICM(c *Ctx, f *ir.Func) bool {
 					ok := false
 					switch {
 					case v.Op == ir.OpLoad:
-						lo := ai.loc(v.Args[0], v.Type.Size())
+						lo := ai.typedLoc(v.Args[0], v.Type)
 						if !loopWrites(lo) && (dereferenceable(c, v.Args[0], v.Type.Size()) || guaranteedToExecute(lc, l, b)) {
 							ok = true
 						}

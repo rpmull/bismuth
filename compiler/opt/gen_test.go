@@ -45,6 +45,13 @@ type gen struct {
 	budget    int
 	loopDepth int
 	ifDepth   int
+	// typeSafe: memory outside allocas is only read with the type class it
+	// was written with (programs valid for Ctx.TypeBasedAlias)
+	typeSafe bool
+	fscale   *ir.Func // void(ptr hdr {ptr data, i64 len}, f64 k) over f64 data
+	mk       *ir.Func // void(ptr out, i64 x): writes a 16-byte struct (sret)
+	fhdr     *ir.Value
+	farr     *ir.Value
 }
 
 var intTypes = []ir.Type{ir.I8, ir.I16, ir.I32, ir.I64}
@@ -512,6 +519,15 @@ func (g *gen) function(name string, params []ir.Type, ret ir.Type, nstmts int) *
 	lst := g.b.NewValue(ir.OpAlloca, ir.Ptr)
 	lst.AuxInt, lst.Aux2 = 16, 8
 	lst.Pos = "list"
+	if g.typeSafe {
+		g.farr = g.b.NewValue(ir.OpAlloca, ir.Ptr)
+		g.farr.AuxInt, g.farr.Aux2 = 64, 8
+		g.fhdr = g.b.NewValue(ir.OpAlloca, ir.Ptr)
+		g.fhdr.AuxInt, g.fhdr.Aux2 = 16, 8
+		g.b.NewValue(ir.OpMemset, ir.Void, g.farr, g.cint(ir.I8, 0), g.cint(ir.I64, 64))
+		g.b.NewValue(ir.OpStore, ir.Void, g.fhdr, g.farr)
+		g.b.NewValue(ir.OpStore, ir.Void, g.b.NewValue(ir.OpPtrAdd, ir.Ptr, g.fhdr, g.cint(ir.I64, 8)), g.cint(ir.I64, int64(g.r.Intn(9))))
+	}
 	// initialisation
 	all := g.vars
 	for i, vr := range all {
@@ -544,6 +560,12 @@ func (g *gen) function(name string, params []ir.Type, ret ir.Type, nstmts int) *
 			acc = g.b.NewValue(ir.OpAdd, ret, acc, x)
 		}
 	}
+	if g.typeSafe {
+		for off := int64(0); off < 64; off += 8 {
+			x := g.clampToInt(g.b.NewValue(ir.OpLoad, ir.F64, g.b.NewValue(ir.OpPtrAdd, ir.Ptr, g.farr, g.cint(ir.I64, off))))
+			acc = g.b.NewValue(ir.OpXor, ret, g.b.NewValue(ir.OpMul, ret, acc, g.cint(ret, 3)), g.conv(x, ret))
+		}
+	}
 	idx := g.cint(ir.I64, int64(g.r.Intn(8)*8))
 	acc = g.b.NewValue(ir.OpAdd, ret, acc, g.conv(g.b.NewValue(ir.OpLoad, ir.I64, g.b.NewValue(ir.OpPtrAdd, ir.Ptr, arr, idx)), ret))
 	g.b.Kind = ir.BlockRet
@@ -551,11 +573,49 @@ func (g *gen) function(name string, params []ir.Type, ret ir.Type, nstmts int) *
 	return f
 }
 
-// genModule builds a random module whose entry point is @main() i64.
-func genModule(seed int64) *ir.Module {
+// clampToInt converts an f64 to i32 without undefined behaviour.
+func (g *gen) clampToInt(x *ir.Value) *ir.Value {
+	lo := g.b.NewValue(ir.OpConst, ir.F64)
+	lo.AuxFloat = -1e6
+	hi := g.b.NewValue(ir.OpConst, ir.F64)
+	hi.AuxFloat = 1e6
+	cl := g.b.NewValue(ir.OpFMin, ir.F64, g.b.NewValue(ir.OpFMax, ir.F64, x, lo), hi)
+	return g.b.NewValue(ir.OpFPToSI, ir.I32, cl)
+}
+
+// genModule builds a random module whose entry point is @main(i64, i32) i64.
+func genModule(seed int64) *ir.Module { return genModuleOpts(seed, false) }
+
+// genModuleOpts optionally generates type-safe programs (see gen.typeSafe).
+func genModuleOpts(seed int64, typeSafe bool) *ir.Module {
 	r := rand.New(rand.NewSource(seed))
 	m := &ir.Module{Entry: "main"}
-	g := &gen{r: r, m: m}
+	g := &gen{r: r, m: m, typeSafe: typeSafe}
+	if typeSafe {
+		// fscale(hdr, k): for i < hdr.len { hdr.data[i] = hdr.data[i]*k + i }
+		f := m.NewFunc("fscale", []ir.Type{ir.Ptr, ir.F64}, ir.Void)
+		e := f.Entry()
+		hdr, k := f.ParamValues[0], f.ParamValues[1]
+		h, body, exit := f.NewBlock(ir.BlockIf), f.NewBlock(ir.BlockPlain), f.NewBlock(ir.BlockRet)
+		e.AddEdge(h)
+		i := h.NewValue(ir.OpPhi, ir.I64)
+		n := h.NewValue(ir.OpLoad, ir.I64, h.NewValue(ir.OpPtrAdd, ir.Ptr, hdr, f.ConstInt(ir.I64, 8)))
+		c := h.NewValue(ir.OpICmp, ir.I1, i, n)
+		c.AuxInt = int64(ir.PredSLT)
+		h.SetControl(c)
+		h.AddEdge(body)
+		h.AddEdge(exit)
+		data := body.NewValue(ir.OpLoad, ir.Ptr, hdr)
+		p := body.NewValue(ir.OpPtrAdd, ir.Ptr, data, body.NewValue(ir.OpShl, ir.I64, i, f.ConstInt(ir.I64, 3)))
+		x := body.NewValue(ir.OpLoad, ir.F64, p)
+		y := body.NewValue(ir.OpFAdd, ir.F64, body.NewValue(ir.OpFMul, ir.F64, x, k), body.NewValue(ir.OpSIToFP, ir.F64, i))
+		body.NewValue(ir.OpStore, ir.Void, p, y)
+		i2 := body.NewValue(ir.OpAdd, ir.I64, i, f.ConstInt(ir.I64, 1))
+		body.AddEdge(h)
+		i.AddArg(f.ConstInt(ir.I64, 0))
+		i.AddArg(i2)
+		g.fscale = f
+	}
 	data := make([]byte, 64)
 	r.Read(data)
 	m.Globals = append(m.Globals, &ir.Global{Name: "garr", Size: 64, Align: 8, Data: data})
@@ -590,6 +650,45 @@ func genModule(seed int64) *ir.Module {
 		p := ok.NewValue(ir.OpPtrAdd, ir.Ptr, data, off)
 		ok.SetControl(p)
 		g.accessor = f
+	}
+	// sret constructor of the 16-byte struct {i64 @0, i32 @8, i8 @12}
+	{
+		f := m.NewFunc("mk16", []ir.Type{ir.Ptr, ir.I64}, ir.Void)
+		e := f.Entry()
+		out, x := f.ParamValues[0], f.ParamValues[1]
+		e.NewValue(ir.OpStore, ir.Void, out, e.NewValue(ir.OpMul, ir.I64, x, f.ConstInt(ir.I64, 3)))
+		e.NewValue(ir.OpStore, ir.Void, e.NewValue(ir.OpPtrAdd, ir.Ptr, out, f.ConstInt(ir.I64, 8)), e.NewValue(ir.OpTrunc, ir.I32, x))
+		e.NewValue(ir.OpStore, ir.Void, e.NewValue(ir.OpPtrAdd, ir.Ptr, out, f.ConstInt(ir.I64, 12)), f.ConstInt(ir.I8, 5))
+		e.Kind = ir.BlockRet
+		f.NoInline = true // keep the call so the sret copy pattern survives
+		g.mk = f
+	}
+	// doubly recursive: fibr(n) = n < 2 ? n : fibr(n-1) + fibr(n-2), n <= 7
+	{
+		f := m.NewFunc("fibr", []ir.Type{ir.I64}, ir.I64)
+		e := f.Entry()
+		n := f.ParamValues[0]
+		c := e.NewValue(ir.OpICmp, ir.I1, n, f.ConstInt(ir.I64, 2))
+		c.AuxInt = int64(ir.PredSLT)
+		base, rec := f.NewBlock(ir.BlockRet), f.NewBlock(ir.BlockRet)
+		e.Kind = ir.BlockIf
+		e.SetControl(c)
+		e.AddEdge(base)
+		e.AddEdge(rec)
+		base.SetControl(n)
+		sig := &ir.Sig{Params: []ir.Type{ir.I64}, Ret: ir.I64}
+		c1 := rec.NewValue(ir.OpCall, ir.I64, rec.NewValue(ir.OpAdd, ir.I64, n, f.ConstInt(ir.I64, -1)))
+		c1.Sym, c1.Sig = "fibr", sig
+		c2 := rec.NewValue(ir.OpCall, ir.I64, rec.NewValue(ir.OpAdd, ir.I64, n, f.ConstInt(ir.I64, -2)))
+		c2.Sym, c2.Sig = "fibr", sig
+		rec.SetControl(rec.NewValue(ir.OpAdd, ir.I64, c1, c2))
+		w := m.NewFunc("fibw", []ir.Type{ir.I64}, ir.I64)
+		we := w.Entry()
+		wc := we.NewValue(ir.OpCall, ir.I64, we.NewValue(ir.OpAnd, ir.I64, w.ParamValues[0], w.ConstInt(ir.I64, 7)))
+		wc.Sym, wc.Sig = "fibr", sig
+		we.Kind = ir.BlockRet
+		we.SetControl(wc)
+		g.callees = append(g.callees, w)
 	}
 	// mutators on the 16-byte struct
 	for i := 0; i < 2; i++ {
@@ -788,6 +887,16 @@ func (g *gen) stmt2() {
 		g.b = exit
 		g.loopDepth--
 	case 2:
+		if g.loopDepth > 0 && g.r.Intn(2) == 0 {
+			// global += expr inside a loop (scalar promotion candidate;
+			// garr also has masked-index accesses that may alias it)
+			ga := g.b.NewValue(ir.OpGlobalAddr, ir.Ptr)
+			ga.Sym = "garr"
+			p := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, ga, g.cint(ir.I64, 48))
+			x := g.b.NewValue(ir.OpLoad, ir.I64, p)
+			g.b.NewValue(ir.OpStore, ir.Void, p, g.b.NewValue(ir.OpAdd, ir.I64, x, g.expr(ir.I64, 2)))
+			return
+		}
 		// atomics on a variable-sized global slot
 		ga := g.b.NewValue(ir.OpGlobalAddr, ir.Ptr)
 		ga.Sym = "garr"
@@ -847,12 +956,49 @@ func (g *gen) stmt2() {
 		g.b = exit
 		g.loopDepth--
 	case 4:
+		if g.mk != nil && g.r.Intn(2) == 0 {
+			// s = mk16(x) through a temporary (frontend sret shape)
+			var s *gstruct
+			for i := range g.structs {
+				if g.structs[i].size == 16 {
+					s = &g.structs[i]
+				}
+			}
+			if s == nil {
+				return
+			}
+			tmp := g.f.NewValue(ir.OpAlloca, ir.Ptr)
+			tmp.AuxInt, tmp.Aux2 = 16, 8
+			g.f.Entry().InsertAt(len(g.f.ParamValues), tmp)
+			cv := g.b.NewValue(ir.OpCall, ir.Void, tmp, g.expr(ir.I64, 2))
+			cv.Sym = g.mk.Name
+			cv.Sig = &ir.Sig{Params: []ir.Type{ir.Ptr, ir.I64}, Ret: ir.Void}
+			g.b.NewValue(ir.OpMemcpy, ir.Void, s.p, tmp, g.cint(ir.I64, 16))
+			return
+		}
 		// change the list length (0..8): later loops see a runtime bound
 		lp := g.listPtr()
 		lenp := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, lp, g.cint(ir.I64, 8))
 		x := g.b.NewValue(ir.OpURem, ir.I64, g.expr(ir.I64, 2), g.cint(ir.I64, 9))
 		g.b.NewValue(ir.OpStore, ir.Void, lenp, x)
 	default:
+		if g.typeSafe {
+			// f64 list kernel through the header pointer, or a typed read
+			if g.r.Intn(2) == 0 {
+				k := g.b.NewValue(ir.OpConst, ir.F64)
+				k.AuxFloat = []float64{0.5, -1, 2, 1.25}[g.r.Intn(4)]
+				cv := g.b.NewValue(ir.OpCall, ir.Void, g.fhdr, k)
+				cv.Sym = g.fscale.Name
+				cv.Sig = &ir.Sig{Params: []ir.Type{ir.Ptr, ir.F64}, Ret: ir.Void}
+			} else {
+				idx := g.b.NewValue(ir.OpAnd, ir.I64, g.expr(ir.I64, 2), g.cint(ir.I64, 7))
+				p := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, g.farr, g.b.NewValue(ir.OpShl, ir.I64, idx, g.cint(ir.I64, 3)))
+				x := g.clampToInt(g.b.NewValue(ir.OpLoad, ir.F64, p))
+				vr := g.vars[g.r.Intn(len(g.vars))]
+				g.b.NewValue(ir.OpStore, ir.Void, vr.p, g.conv(x, vr.t))
+			}
+			return
+		}
 		// struct copy to/from the global array (memory that may alias)
 		if len(g.structs) == 0 {
 			return
