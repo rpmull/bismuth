@@ -773,7 +773,17 @@ func (L *Lower) memberExpr(m *Member) lval {
 		if cs.Kind == "var" {
 			return L.placeRead(L.addrOf(m), t)
 		}
-		L.d.Errorf(m.Pos, "C macro %s is not a simple constant; native builds cannot evaluate C expressions", m.Name)
+		if cs.Kind == "macro" && cs.Bytes != nil {
+			// value computed by the C compiler at import time
+			name := ".cmacro." + m.Name
+			if L.m.Global(name) == nil {
+				L.m.Globals = append(L.m.Globals, &ir.Global{Name: name, Data: cs.Bytes, Size: int64(len(cs.Bytes)), Align: 8, ReadOnly: true})
+			}
+			ga := L.emit(ir.OpGlobalAddr, ir.Ptr)
+			ga.Sym = name
+			return L.placeRead(ga, t)
+		}
+		L.d.Errorf(m.Pos, "C macro %s could not be evaluated", m.Name)
 		return lval{v: L.i64(0)}
 	case MVariant:
 		return L.variantConst(m.Variant)

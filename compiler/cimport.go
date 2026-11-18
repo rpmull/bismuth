@@ -26,6 +26,7 @@ type CModule struct {
 	types   map[string]*CNamedT
 	syms    map[string]*CSym
 	probed  map[string]Type
+	probedBytes map[string][]byte
 	err     bool
 }
 
@@ -41,6 +42,8 @@ type CSym struct {
 	Type     Type
 	Const    *ConstVal
 	HasConst bool
+	// Bytes is the value of a probed macro (its in-memory representation).
+	Bytes []byte
 }
 
 type ctype struct {
@@ -83,7 +86,7 @@ func (c *Checker) importC(imp *ImportDecl, m *Module) *CModule {
 	}
 	cm := &CModule{Alias: imp.Alias, Header: imp.Header, Dir: dir, Funcs: map[string]*cDecl{}, Vars: map[string]*cDecl{},
 		Typedef: map[string]*ctype{}, Tags: map[string]*ctype{}, Enums: map[string]int64{}, Macros: map[string]string{},
-		Safe: map[string]bool{}, types: map[string]*CNamedT{}, syms: map[string]*CSym{}, probed: map[string]Type{}}
+		Safe: map[string]bool{}, types: map[string]*CNamedT{}, syms: map[string]*CSym{}, probed: map[string]Type{}, probedBytes: map[string][]byte{}}
 	if cm.Alias == "" {
 		cm.Alias = strings.TrimSuffix(filepath.Base(imp.Header), ".h")
 	}
@@ -947,7 +950,7 @@ func (c *Checker) macroSym(cm *CModule, name, body string, p Pos) *CSym {
 	if t == nil {
 		return nil
 	}
-	return &CSym{Name: name, Kind: "macro", Type: t}
+	return &CSym{Name: name, Kind: "macro", Type: t, Bytes: cm.probedBytes[name]}
 }
 
 func (c *Checker) probeMacro(cm *CModule, name string, p Pos) Type {
@@ -983,8 +986,9 @@ func (c *Checker) probeMacro(cm *CModule, name string, p Pos) Type {
 		return nil
 	}
 	defer os.RemoveAll(tmp)
-	src := fmt.Sprintf("#include \"%s\"\n#include <stdio.h>\nint main(void){ printf(\"%%d\", _Generic((%s), %s, default: -1)); return 0; }\n",
-		cm.Header, name, strings.Join(cases, ", "))
+	src := fmt.Sprintf("#include \"%s\"\n#include <stdio.h>\nint main(void){ printf(\"%%d \", _Generic((%s), %s, default: -1)); "+
+		"__typeof__((%s)) v_ = (%s); unsigned char* p_ = (unsigned char*)&v_; for (unsigned i = 0; i < sizeof v_; i++) printf(\"%%02x\", p_[i]); return 0; }\n",
+		cm.Header, name, strings.Join(cases, ", "), name, name)
 	sp := filepath.Join(tmp, "p.c")
 	os.WriteFile(sp, []byte(src), 0644)
 	exe := filepath.Join(tmp, "p")
@@ -998,11 +1002,24 @@ func (c *Checker) probeMacro(cm *CModule, name string, p Pos) Type {
 	if err != nil {
 		return nil
 	}
-	idx, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	fields := strings.Fields(string(out))
+	idx := -1
+	if len(fields) > 0 {
+		idx, _ = strconv.Atoi(fields[0])
+	}
 	if idx < 0 || idx >= len(types) {
 		c.errf(p, "C macro %s has a type Bismuth cannot represent", name)
 		cm.probed[name] = nil
 		return nil
+	}
+	if len(fields) > 1 {
+		var bs []byte
+		hx := fields[1]
+		for i := 0; i+1 < len(hx); i += 2 {
+			v, _ := strconv.ParseUint(hx[i:i+2], 16, 8)
+			bs = append(bs, byte(v))
+		}
+		cm.probedBytes[name] = bs
 	}
 	cm.probed[name] = types[idx]
 	return types[idx]

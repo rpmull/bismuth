@@ -724,6 +724,11 @@ func (p *Parser) block() *Block {
 		start := p.i
 		s, tail := p.stmt()
 		if tail != nil {
+			if ie, ok := tail.(*IfExpr); ok && ie.Else == nil {
+				// an if without else has no value: it is a statement
+				b.Stmts = append(b.Stmts, &ExprStmt{SB: SB{tail.P()}, X: tail})
+				continue
+			}
 			if p.is("}") {
 				b.Tail = tail
 				break
@@ -815,6 +820,29 @@ func (p *Parser) stmt() (Stmt, Expr) {
 	case p.is("{"):
 		b := p.block()
 		return nil, b
+	case p.is("if"):
+		// statement-position if/match/unsafe take no postfix operators, so a
+		// following line starting with '(' or '.' begins a new statement
+		e := p.ifExpr()
+		if p.is(";") {
+			p.adv()
+		}
+		return nil, e
+	case p.is("match"):
+		e := p.matchExpr()
+		if p.is(";") {
+			p.adv()
+			return &ExprStmt{SB: SB{pos}, X: e}, nil
+		}
+		return nil, e
+	case p.is("unsafe") && p.isAt(1, "{"):
+		p.adv()
+		e := &UnsafeExpr{EB: EB{Pos: pos}, Body: p.block()}
+		if p.is(";") {
+			p.adv()
+			return &ExprStmt{SB: SB{pos}, X: e}, nil
+		}
+		return nil, e
 	}
 	e := p.expr()
 	if op := p.tok(); op.Kind == TPunct && isAssignOp(op.S) {
