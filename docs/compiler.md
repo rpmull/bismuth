@@ -54,6 +54,45 @@ printer and parser, a verifier, dominator and loop analyses, and an
 interpreter (`bic run --interp`) that serves as the oracle for optimizer
 tests.
 
+## Optimizer (`compiler/opt`)
+
+`-O 1` runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
+SCCP, GVN, DSE, DCE). `-O 2` (default) adds global optimization, bottom-up
+cost-model inlining, devirtualization of closure calls, loop simplification,
+LICM, rotation, full unrolling of short loops, strength reduction,
+bounds-check elimination, if-conversion, switch formation and tail-recursion
+elimination, iterated to a fixed point. `-O 3` raises inlining and unrolling
+budgets. Every pass is checked by the IR verifier and a differential fuzzer
+that runs random programs through the interpreter before and after
+optimization.
+
+## Backend (`compiler/x86`, `compiler/elf`, `compiler/backend`)
+
+Instruction selection fuses compares into branches and `cmov`s, folds
+loads, immediates and address arithmetic into x86 operands, uses `lea` and
+magic-number division, emits jump tables for dense switches and inlines
+small memory copies. Registers are assigned by iterated register coalescing
+(George & Appel) with loop-depth-weighted spill costs. The ELF writer emits a
+PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
+RELRO) and a symbol table for profilers. All functions follow the SysV
+x86-64 ABI, including struct-by-value C calls in both directions.
+
+## Performance
+
+`bench/run.sh` builds each benchmark with bic and its C twin with
+`gcc -O2` and checks that the outputs match (x86-64, this session's machine):
+
+| benchmark | bic -O2 | bic -O3 --unchecked | gcc -O2 |
+|---|---|---|---|
+| fib(35), recursive | 0.030 s | 0.025 s | 0.016 s |
+| sieve, 50M | 0.81 s | 0.50 s | 0.81 s |
+| n-body, vec3 library math | 1.07 s | 1.01 s | 0.23 s |
+
+The sieve, with the library `List` and its checked `slot` access, matches C.
+The remaining n-body gap comes from vector temporaries kept in memory and
+from conservative aliasing between element stores and the list header;
+these are being addressed in the optimizer.
+
 ## Status
 
 Implemented: everything in the spec's language sections. That covers types,
