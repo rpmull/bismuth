@@ -472,7 +472,6 @@ func (pr *prover) nonNeg(b *ir.Block, x *ir.Value, extra []fact, depth int) bool
 		return false
 	}
 	pr.budget--
-	zero := &ir.Value{ID: -2, Op: ir.OpConst, Type: x.Type}
 	if pr.rangeOf(b, x, extra, 0).slo >= 0 {
 		return true
 	}
@@ -508,7 +507,6 @@ func (pr *prover) nonNeg(b *ir.Block, x *ir.Value, extra []fact, depth int) bool
 			}
 		}
 	}
-	_ = zero
 	// x = a + 1 with a >= 0 and a <s z for some z (cannot overflow)
 	if x.Op == ir.OpAdd && isC(x.Args[1], 1) {
 		a := x.Args[0]

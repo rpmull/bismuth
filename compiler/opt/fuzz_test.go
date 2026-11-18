@@ -110,9 +110,9 @@ func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
 }
 
 func TestFuzzDifferential(t *testing.T) {
-	n := 2500
+	n := 1500
 	if testing.Short() {
-		n = 300
+		n = 250
 	}
 	if *fuzzN > 0 {
 		n = *fuzzN

@@ -1,4 +1,4 @@
-package opt_test
+package progtest
 
 import (
 	"errors"
@@ -25,6 +25,36 @@ func realExterns(it *ir.Interpreter) {
 		"pthread_mutex_init": zero, "pthread_mutex_destroy": zero, "getenv": zero,
 		"__errno_location": func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) { return it.Alloc(8), nil },
 	}
+	// thread-local keys: single-threaded emulation
+	tls := map[uint64]uint64{}
+	nextKey := uint64(1)
+	it.Externs["pthread_key_create"] = func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) {
+		k := nextKey
+		nextKey++
+		return 0, it.WriteInt(a[0], 4, k)
+	}
+	it.Externs["pthread_getspecific"] = func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) {
+		return tls[a[0]&0xffffffff], nil
+	}
+	it.Externs["pthread_setspecific"] = func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) {
+		tls[a[0]&0xffffffff] = a[1]
+		return 0, nil
+	}
+	// threads run to completion at creation (fork/join programs only)
+	nextThread := uint64(1)
+	it.Externs["pthread_create"] = func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) {
+		if err := it.WriteInt(a[0], 8, nextThread); err != nil {
+			return 0, err
+		}
+		nextThread++
+		_, err := it.CallPtr(a[2], a[3])
+		return 0, err
+	}
+	it.Externs["pthread_join"] = zero
+	it.Externs["pthread_detach"] = zero
+	for _, n := range []string{"pthread_cond_wait", "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_signal", "pthread_cond_broadcast"} {
+		it.Externs[n] = zero
+	}
 	f32 := func(fn func(float64) float64) ir.Extern {
 		return func(it *ir.Interpreter, a []uint64, _ []ir.Type) (uint64, error) {
 			return uint64(math.Float32bits(float32(fn(float64(math.Float32frombits(uint32(a[0]))))))), nil
@@ -39,6 +69,7 @@ type runResult struct {
 	out   string
 	err   string
 	steps int64
+	ops   int64
 }
 
 func runReal(m *ir.Module, steps int64) runResult {
@@ -55,12 +86,12 @@ func runReal(m *ir.Module, steps int64) runResult {
 			es = "error: " + err.Error()
 		}
 	}
-	return runResult{it.Stdout.String(), es, it.Steps}
+	return runResult{it.Stdout.String(), es, it.Steps, it.Ops}
 }
 
 func TestRealPrograms(t *testing.T) {
-	files, _ := filepath.Glob("../../tests/run/*.bi")
-	ex, _ := filepath.Glob("../../examples/*/*.bi")
+	files, _ := filepath.Glob("../../../tests/run/*.bi")
+	ex, _ := filepath.Glob("../../../examples/*/*.bi")
 	files = append(files, ex...)
 	if len(files) == 0 {
 		t.Skip("no programs")
@@ -124,7 +155,7 @@ func TestRealPrograms(t *testing.T) {
 						after += opt.CountInstrs(f)
 					}
 				}
-				t.Logf("O%d: static instrs %d -> %d, dynamic steps %d -> %d", level, before, after, want.steps, got.steps)
+				t.Logf("O%d: static instrs %d -> %d, dynamic ops %d -> %d", level, before, after, want.ops, got.ops)
 			}
 		})
 	}

@@ -51,7 +51,7 @@ type DomTree struct {
 	post     bool
 	idom     []*Block
 	children [][]*Block
-	pre, end []int32 // DFS interval numbering for O(1) dominance queries
+	pre, end []int32  // DFS interval numbering for O(1) dominance queries
 	order    []*Block // RPO (or reverse post-dominator order)
 	reach    []bool
 }

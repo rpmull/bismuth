@@ -27,9 +27,14 @@ type Interpreter struct {
 	M        *Module
 	MaxSteps int64 // 0 = default (50M)
 	MaxDepth int   // 0 = default (20000)
-	Steps    int64
-	Stdout   bytes.Buffer
-	Stderr   bytes.Buffer
+	Steps    int64 // values + terminators executed (for the step limit)
+	// Ops counts executed operations other than Const/Phi/Copy, plus
+	// terminators: a rough dynamic instruction count.
+	Ops int64
+	// Profile, if non-nil, accumulates executed values per function.
+	Profile map[string]int64
+	Stdout  bytes.Buffer
+	Stderr  bytes.Buffer
 	// Externs overrides or adds imported functions (by name).
 	Externs map[string]Extern
 
@@ -357,6 +362,25 @@ func (it *Interpreter) Call(fn string, args ...uint64) (r uint64, und bool, err 
 	return r, m != 0, err
 }
 
+// CallPtr calls the function at simulated address fp (from FuncAddr or a
+// relocation); externs use it to run callbacks.
+func (it *Interpreter) CallPtr(fp uint64, args ...uint64) (uint64, error) {
+	id := fp >> 32
+	if fp&0xffffffff != 0 || id == 0 || id >= uint64(len(it.objs)) || it.objs[id].kind != objFunc {
+		return 0, ub("call to non-function %#x", fp)
+	}
+	f := it.objs[id].fn
+	types := append([]Type(nil), f.Params...)
+	for len(types) < len(args) {
+		types = append(types, I64)
+	}
+	r, m, err := it.call(f, args, make([]umask, len(args)), types, nil)
+	if err == nil && m != 0 {
+		err = ErrUndefResult
+	}
+	return r, err
+}
+
 func (it *Interpreter) call(f *Func, args []uint64, aund []umask, types []Type, callSig *Sig) (uint64, umask, error) {
 	if f.Linkage == LinkImport || len(f.Blocks) == 0 {
 		for i, u := range aund {
@@ -450,10 +474,17 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []umask) (uint64, umask,
 		if it.Steps > maxSteps {
 			return 0, 0, &Trap{Kind: "steps", Msg: "step limit exceeded"}
 		}
+		it.Ops++ // terminator
+		if it.Profile != nil {
+			it.Profile[f.Name] += int64(len(b.Values) - i + 1)
+		}
 		for ; i < len(b.Values); i++ {
 			v := b.Values[i]
 			var r uint64
 			var u umask
+			if v.Op != OpConst && v.Op != OpCopy {
+				it.Ops++
+			}
 			switch v.Op {
 			case OpConst:
 				r = ConstBits(v)

@@ -627,6 +627,47 @@ func genModule(seed int64) *ir.Module {
 		more.SetControl(cv)
 		g.recur = f
 	}
+	// accumulator recursion: racc(n, k) = n <= 0 ? k : (n ^ k) OP racc(n-1, k*3)
+	{
+		ops := []ir.Op{ir.OpAdd, ir.OpMul, ir.OpXor, ir.OpOr, ir.OpAnd}
+		op := ops[r.Intn(len(ops))]
+		f := m.NewFunc("racc", []ir.Type{ir.I64, ir.I64}, ir.I64)
+		e := f.Entry()
+		n, k := f.ParamValues[0], f.ParamValues[1]
+		c := e.NewValue(ir.OpICmp, ir.I1, n, f.ConstInt(ir.I64, 0))
+		c.AuxInt = int64(ir.PredSLE)
+		done, more := f.NewBlock(ir.BlockRet), f.NewBlock(ir.BlockPlain)
+		join := f.NewBlock(ir.BlockRet)
+		e.Kind = ir.BlockIf
+		e.SetControl(c)
+		e.AddEdge(done)
+		e.AddEdge(more)
+		done.SetControl(k)
+		x := more.NewValue(ir.OpXor, ir.I64, n, k)
+		n1 := more.NewValue(ir.OpAdd, ir.I64, n, f.ConstInt(ir.I64, -1))
+		k1 := more.NewValue(ir.OpMul, ir.I64, k, f.ConstInt(ir.I64, 3))
+		cv := more.NewValue(ir.OpCall, ir.I64, n1, k1)
+		cv.Sym = "racc"
+		cv.Sig = &ir.Sig{Params: []ir.Type{ir.I64, ir.I64}, Ret: ir.I64}
+		var res *ir.Value
+		if r.Intn(2) == 0 {
+			res = more.NewValue(op, ir.I64, x, cv)
+		} else {
+			res = more.NewValue(op, ir.I64, cv, x)
+		}
+		more.AddEdge(join)
+		ph := join.NewValue(ir.OpPhi, ir.I64, res)
+		join.SetControl(ph)
+		w := m.NewFunc("raccw", []ir.Type{ir.I64}, ir.I64)
+		we := w.Entry()
+		wn := we.NewValue(ir.OpAnd, ir.I64, w.ParamValues[0], w.ConstInt(ir.I64, 15))
+		wc := we.NewValue(ir.OpCall, ir.I64, wn, w.ParamValues[0])
+		wc.Sym = "racc"
+		wc.Sig = &ir.Sig{Params: []ir.Type{ir.I64, ir.I64}, Ret: ir.I64}
+		we.Kind = ir.BlockRet
+		we.SetControl(wc)
+		g.callees = append(g.callees, w)
+	}
 	recWrap := m.NewFunc("recw", []ir.Type{ir.I64}, ir.I64)
 	{
 		e := recWrap.Entry()

@@ -123,10 +123,6 @@ func SROA(f *ir.Func) bool {
 	return false
 }
 
-type sroaAcc struct {
-	v *ir.Value
-}
-
 // sroaAnalyze collects accesses of every still-ok candidate.
 func sroaAnalyze(f *ir.Func, u *ir.UseInfo, cands []*sroaCand) (map[*ir.Value]sroaPtr, []*ir.Value) {
 	ptrs := map[*ir.Value]sroaPtr{}
@@ -480,12 +476,7 @@ func sroaRewrite(f *ir.Func, cands []*sroaCand, ptrs map[*ir.Value]sroaPtr, accs
 			killValue(w)
 		}
 	}
-	for _, c := range cands {
-		if c.ok {
-			// the old alloca and its PtrAdds die in DCE
-			_ = c
-		}
-	}
+	// the old allocas and their PtrAdds die in DCE
 	compact(f)
 	CopyElim(f)
 	DCE(f)

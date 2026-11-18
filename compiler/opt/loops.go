@@ -719,7 +719,7 @@ func loopSize(l *ir.Loop) int {
 // peeling every iteration; SCCP and simplifycfg then delete the residual
 // loop.
 func Unroll(c *Ctx, f *ir.Func) bool {
-	maxTrip, budget := 8, 120
+	maxTrip, budget := 8, 64
 	if c != nil && c.Level >= 3 {
 		maxTrip, budget = 16, 320
 	}

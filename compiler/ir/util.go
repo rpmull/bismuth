@@ -161,7 +161,7 @@ func (b *Block) EdgePredIndex(i int) int {
 	return -1
 }
 
-// ReplaceSucc redirects the edge b->Succs[i] to n, which gets b appended to
+// RedirectSucc redirects the edge b->Succs[i] to n, which gets b appended to
 // its Preds (callers must append phi args to n's phis). The old successor
 // loses the pred and its phi args.
 func (b *Block) RedirectSucc(i int, n *Block) {
@@ -184,7 +184,8 @@ func (b *Block) RemoveValue(v *Value) {
 	}
 }
 
-// SetKind changes the block kind and drops controls.
+// Reset changes the block kind and drops controls, switch values and the
+// likely hint.
 func (b *Block) Reset(kind BlockKind) {
 	b.SetControl(nil)
 	b.Kind = kind
@@ -243,18 +244,11 @@ func (f *Func) ConstOfBits(t Type, x uint64) *Value {
 	return v
 }
 
-// InsertBefore creates a value right before position i of b.
+// InsertNew creates a value at position i of b.
 func (b *Block) InsertNew(i int, op Op, t Type, args ...*Value) *Value {
 	v := b.Func.NewValue(op, t, args...)
 	b.InsertAt(i, v)
 	return v
-}
-
-// NewBlockNoAppend creates a block that is not yet listed in f.Blocks.
-func (f *Func) NewDetachedBlock(kind BlockKind) *Block {
-	b := &Block{ID: f.nextBlockID, Kind: kind, Func: f}
-	f.nextBlockID++
-	return b
 }
 
 // CopyValueFields copies the non-arg fields of src into dst.

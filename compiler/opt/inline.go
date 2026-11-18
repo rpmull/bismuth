@@ -242,9 +242,22 @@ func GlobalDCE(c *Ctx) bool {
 // Inlining
 
 // FuncSize is the inliner's size estimate.
-func FuncSize(f *ir.Func) int {
+func FuncSize(f *ir.Func) int { return funcSize(nil, f) }
+
+// funcSize estimates code size; with a context, cold blocks (paths that
+// end in a panic) count only one unit each since they are laid out of line
+// and rarely executed.
+func funcSize(c *Ctx, f *ir.Func) int {
+	var cold []bool
+	if c != nil {
+		cold = coldBlocks(c, f)
+	}
 	n := 0
 	for _, b := range f.Blocks {
+		if cold != nil && cold[b.ID] {
+			n++
+			continue
+		}
 		for _, v := range b.Values {
 			switch v.Op {
 			case ir.OpConst, ir.OpParam, ir.OpCopy, ir.OpPhi, ir.OpUndef, ir.OpAlloca:
@@ -385,7 +398,7 @@ func (c *Ctx) InlineInto(f *ir.Func) bool {
 func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int, addrTaken map[string]bool, bud inlineBudget) bool {
 	changed := false
 	depth := map[*ir.Value]int{}
-	size := FuncSize(f)
+	size := funcSize(c, f)
 	for round := 0; round < 8; round++ {
 		var lf *ir.LoopForest
 		dom := f.Dominators()
@@ -413,7 +426,7 @@ func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int,
 			if depth[cv] > 3 {
 				continue
 			}
-			cs := FuncSize(callee)
+			cs := funcSize(c, callee)
 			limit := bud.normal
 			if callee.InlineHint {
 				limit = bud.hint

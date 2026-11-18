@@ -198,14 +198,12 @@ func foldBranch(f *ir.Func, b *ir.Block) bool {
 					break
 				}
 			}
-			keepBlock := b.Succs[k]
 			// remove all edges but k (from the back so indices stay valid)
 			for i := len(b.Succs) - 1; i >= 0; i-- {
 				if i != k {
 					removeSwitchEdge(b, i)
 				}
 			}
-			_ = keepBlock
 			b.Reset(ir.BlockPlain)
 			return true
 		}
@@ -456,11 +454,10 @@ func IfConvert(c *Ctx, f *ir.Func) bool {
 func FormSwitches(c *Ctx, f *ir.Func) bool {
 	changed := false
 	for _, b := range f.Blocks {
-		x, k, ok := eqTest(b)
+		x, _, ok := eqTest(b)
 		if !ok {
 			continue
 		}
-		_ = k
 		// walk the chain through the false edges
 		vals := []int64{}
 		targets := []*ir.Block{}
@@ -533,7 +530,7 @@ func eqTest(b *ir.Block) (*ir.Value, uint64, bool) {
 	if c.Op != ir.OpICmp || ir.Pred(c.AuxInt) != ir.PredEQ || c.Block != b || c.Uses != 1 {
 		return nil, 0, false
 	}
-	if c.Args[1].Op != ir.OpConst || !c.Args[0].Type.IsInt() {
+	if t := c.Args[0].Type; c.Args[1].Op != ir.OpConst || !t.IsInt() || t == ir.Ptr || t == ir.I1 {
 		return nil, 0, false
 	}
 	return c.Args[0], ir.ConstBits(c.Args[1]), true

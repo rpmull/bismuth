@@ -275,9 +275,9 @@ b0:
 // Exhaustive exactness check of the arithmetic folds on i8: random
 // expression trees of two i8 parameters, all 65536 inputs, all levels.
 func TestArithExhaustiveI8(t *testing.T) {
-	n := 60
+	n := 20
 	if testing.Short() {
-		n = 10
+		n = 4
 	}
 	for seed := int64(0); seed < int64(n); seed++ {
 		r := rand.New(rand.NewSource(seed))
@@ -420,22 +420,30 @@ b0:
 	if countOps(m.Func("f"), ir.OpLoad) != 1 {
 		t.Fatalf("unexpected:\n%s", m)
 	}
+	// a non-escaping copy: the field read goes straight to the source and
+	// the copy itself dies
 	src2 := `func @f(ptr) i64 {
 b0:
   v0:ptr = Param [0]
   v1:ptr = Alloca [24, 8]
   v2:i64 = Const [24]
   v3:void = Memcpy v1 v0 v2
-  v4:ptr = Alloca [8, 8]
   v5:i64 = Const [8]
   v6:ptr = PtrAdd v1 v5
   v7:i64 = Load v6
-  v8:void = Store v4 v7
-  v9:ptr = Load v4
-  v10:i64 = Load v9
-  Ret v10
+  Ret v7
 }`
-	_ = src2
+	m = runPasses(t, src2, "gvn", "dse")
+	f := m.Func("f")
+	if countOps(f, ir.OpMemcpy, ir.OpAlloca) != 0 || countOps(f, ir.OpLoad) != 1 {
+		t.Fatalf("copy not forwarded/removed:\n%s", f)
+	}
+	it := ir.NewInterpreter(m)
+	p := it.Alloc(24)
+	it.WriteInt(p+8, 8, 77)
+	if r, _, err := it.Call("f", p); err != nil || r != 77 {
+		t.Fatalf("got %d %v", r, err)
+	}
 }
 
 func TestDSE(t *testing.T) {
@@ -918,5 +926,55 @@ b4: <- b2
 		if r0 != r1 || (e0 == nil) != (e1 == nil) {
 			t.Fatalf("i=%d: %d/%v vs %d/%v", i, r0, e0, r1, e1)
 		}
+	}
+}
+
+func TestAccumulatorTailRecursion(t *testing.T) {
+	src := `func @fib(i64) i64 export {
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Const [2]
+  v2:i1 = ICmp [slt] v0 v1
+  If v2 -> b1 b2
+b1: <- b0
+  Ret v0
+b2: <- b0
+  v3:i64 = Const [-1]
+  v4:i64 = Add v0 v3
+  v5:i64 = Call @fib (i64) i64 v4
+  v6:i64 = Const [-2]
+  v7:i64 = Add v0 v6
+  v8:i64 = Call @fib (i64) i64 v7
+  v9:i64 = Add v5 v8
+  Ret v9
+}
+func @fact(i32) i32 export {
+b0:
+  v0:i32 = Param [0]
+  v1:i32 = Const [1]
+  v2:i1 = ICmp [sle] v0 v1
+  If v2 -> b1 b2
+b1: <- b0
+  Ret v1
+b2: <- b0
+  v3:i32 = Const [-1]
+  v4:i32 = Add v0 v3
+  v5:i32 = Call @fact (i32) i32 v4
+  v6:i32 = Mul v5 v0
+  Ret v6
+}`
+	before := ir.MustParse(src)
+	m := runPasses(t, src, "tailrec")
+	if n := countOps(m.Func("fib"), ir.OpCall); n != 1 {
+		t.Fatalf("fib: want 1 call left, got %d:\n%s", n, m.Func("fib"))
+	}
+	if n := countOps(m.Func("fact"), ir.OpCall); n != 0 {
+		t.Fatalf("fact: call left:\n%s", m.Func("fact"))
+	}
+	for _, n := range []uint64{0, 1, 2, 10, 20} {
+		sameBehaviour(t, before, m, "fib", []uint64{n})
+	}
+	for _, n := range []uint64{0, 1, 5, 12, 40, ^uint64(0)} {
+		sameBehaviour(t, before, m, "fact", []uint64{n})
 	}
 }

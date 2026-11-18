@@ -1,14 +1,39 @@
 // Package opt is Bismuth's IR optimizer.
 //
-// Optimize runs a pipeline of passes selected by level:
+// Optimize(m, level) runs a pipeline selected by level:
 //
 //	0: nothing
-//	1: fast cleanups (simplifycfg, SROA/mem2reg, instcombine, CSE, DCE)
-//	2: full scalar + loop optimization with a moderate inliner
-//	3: extreme: aggressive inlining, loop unrolling, more iterations
+//	1: per function, twice: simplifycfg, SROA, mem2reg, instcombine, SCCP,
+//	   GVN (CSE + load forwarding + pure calls), instcombine, DSE,
+//	   simplifycfg, DCE; then likely-hints, const placement, block layout.
+//	2: globalopt; the level-1 cleanup on every function; bottom-up inlining
+//	   (cost model, InlineHint/NoInline, no recursion into an SCC) with
+//	   cleanup of each caller; then per function, iterated to a fixed point
+//	   (max 2 rounds): simplifycfg, SROA, mem2reg, instcombine, SCCP,
+//	   devirtualization (+ inlining of the new direct calls), GVN,
+//	   instcombine, DSE, simplifycfg, switch formation, loop-simplify,
+//	   LICM, GVN, BCE, simplifycfg, full unrolling (+SCCP, simplifycfg),
+//	   loop rotation, LICM, strength
+//	   reduction, instcombine, GVN, if-conversion, simplifycfg, DCE;
+//	   global DCE; tail-recursion elimination and one more round; likely
+//	   hints, const placement, block layout.
+//	3: as 2 with a much larger inlining budget, two inline rounds, a larger
+//	   full-unrolling budget and up to 3 rounds of the main pipeline.
+//
+// Level 2 fully unrolls loops with a constant trip count of at most 8 when
+// the unrolled body stays under ~64 instructions (level 3: 16 / 320).
 //
 // Every pass keeps the IR valid (ir.Func.Verify) and preserves the
-// semantics defined by the IR interpreter.
+// semantics defined by the IR interpreter (ir.Interpreter); the test suite
+// checks this with unit tests, real frontend programs and differential
+// fuzzing. Individual passes are exported (see Passes / RunPass).
+//
+// Output invariants the backend may rely on: no Copy values, no
+// unreachable blocks, Block.Likely set only on If blocks, constants placed
+// right before their first use in each using block (or at the end of the
+// predecessor for phi uses), blocks ordered entry-first in a fallthrough
+// friendly order with cold blocks last. Undef values may appear as
+// operands (any register/value will do).
 package opt
 
 import (
@@ -302,8 +327,8 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 		step("gvn", GVN)
 		step("bce", BCE)
 		step("simplifycfg", SimplifyCFG)
-		if c.Level >= 3 {
-			step("unroll", Unroll)
+		if c.run("unroll", Unroll, f) {
+			changed = true
 			step("sccp", func(c *Ctx, f *ir.Func) bool { return SCCP(f) })
 			step("simplifycfg", SimplifyCFG)
 		}
@@ -350,7 +375,8 @@ func CopyElim(f *ir.Func) bool {
 		for _, v := range b.Values {
 			for i, a := range v.Args {
 				if a.Op == ir.OpCopy {
-					if r := resolve(a); r != a && r != v {
+					// a phi may refer to itself (loop-carried, unchanged)
+					if r := resolve(a); r != a && (r != v || v.Op == ir.OpPhi) {
 						v.SetArg(i, r)
 						changed = true
 					}
