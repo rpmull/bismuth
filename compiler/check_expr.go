@@ -552,6 +552,9 @@ func (c *Checker) noteUse(s *Symbol) {
 }
 
 func (c *Checker) checkIdent(v *Ident, want Type) Type {
+	if tp, ok := c.env[v.Name]; ok && tp != nil {
+		return mkTypeVal(tp)
+	}
 	s := c.curScope().lookup(v.Name)
 	if s == nil {
 		if m := c.loadStd(v.Name); m != nil {
@@ -652,6 +655,12 @@ func (c *Checker) checkMember(m *Member, want Type) Type {
 	case *CModT:
 		return c.cMember(m, xv.C, want)
 	case *IntrinsicModT:
+		if xv.Name == "core" && !coreIntrinsics[m.Name] {
+			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+				m.X.setTy(&ModuleT{Mod: cm})
+				return c.moduleMember(m, cm, want)
+			}
+		}
 		c.errf(m.Pos, "%s.%s must be called", xv.Name, m.Name)
 		return tVoid
 	case *TypeValT:
@@ -712,11 +721,15 @@ func (c *Checker) valueMember(m *Member, t Type) Type {
 	case *StructT:
 		c.resolveStruct(tv)
 		if f := tv.Field(m.Name); f != nil {
-			if f.Priv && tv.Mod != c.mod {
-				c.errf(m.Pos, "field %s of %s is private", m.Name, tv)
+			if !(f.Priv && tv.Mod != c.mod) {
+				m.Kind, m.Field = MField, f
+				return f.Type
 			}
-			m.Kind, m.Field = MField, f
-			return f.Type
+			if fi := c.findMethodQuiet(t, m.Name); fi == nil || len(fi.PTypes) != 0 {
+				c.errf(m.Pos, "field %s of %s is private", m.Name, tv)
+				m.Kind, m.Field = MField, f
+				return f.Type
+			}
 		}
 	case *TupleT:
 		var idx int

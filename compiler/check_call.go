@@ -255,6 +255,12 @@ func (c *Checker) memberCall(call *Call, m *Member, want Type) Type {
 	case *CModT:
 		return c.cCall(call, m, xv.C)
 	case *IntrinsicModT:
+		if xv.Name == "core" && !coreIntrinsics[m.Name] {
+			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+				m.X.setTy(&ModuleT{Mod: cm})
+				return c.memberCall(call, m, want)
+			}
+		}
 		return c.intrinsicCall(call, xv.Name, m.Name, want)
 	case *TypeValT:
 		return c.staticCall(call, m, xv.T, want)
@@ -1041,6 +1047,47 @@ func (c *Checker) checkPlainData(t Type, p Pos) bool {
 	return false
 }
 
+// checkEncodable reports types the generated binary encoding cannot handle.
+func (c *Checker) checkEncodable(t Type, p Pos) {
+	switch v := t.(type) {
+	case *Prim:
+		if isVoid(t) {
+			c.errf(p, "void cannot be encoded")
+		}
+	case *RangedT, *DistinctT:
+	case *StructT:
+		if v.Decl == c.listDecl {
+			c.checkEncodable(v.Args[0], p)
+			return
+		}
+		c.resolveStruct(v)
+		for _, f := range v.Fields {
+			if _, isPtr := f.Type.(*PtrT); isPtr {
+				c.errf(p, "%s cannot be sent: field %s is a raw pointer", v, f.Name)
+				return
+			}
+			c.checkEncodable(f.Type, p)
+		}
+	case *EnumT:
+		c.resolveEnum(v)
+		for _, vr := range v.Variants {
+			for _, f := range vr.Fields {
+				c.checkEncodable(f.Type, p)
+			}
+		}
+	case *NullableT:
+		c.checkEncodable(v.Elem, p)
+	case *TupleT:
+		for _, e := range v.Elems {
+			c.checkEncodable(e, p)
+		}
+	case *ArrayT:
+		c.checkEncodable(v.Elem, p)
+	default:
+		c.errf(p, "%s cannot be encoded (pointers and functions have no wire form)", t)
+	}
+}
+
 func (c *Checker) preludeType(name string, p Pos) Type {
 	s := c.prelude.lookup(name)
 	if s == nil || s.Kind != SType {
@@ -1131,6 +1178,14 @@ func (c *Checker) sliceElem(t Type) Type {
 }
 
 // ---------------- intrinsics: mem.* and core.* ----------------
+
+// coreIntrinsics are compiler-provided core.* functions; other core.x
+// names refer to the std core module.
+var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true,
+	"checkIndex": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
+	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
+	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
+	"encode": true, "decode": true}
 
 func (c *Checker) typeArg(call *Call, i int) Type {
 	if i < len(call.TypeArgs) {
@@ -1462,6 +1517,29 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				c.check(call.Args[0].X, tStr)
 			}
 			return mkPtr(t)
+		case "encode":
+			// core.encode(view T v, ref StrBuf out)
+			if args(2) {
+				t := c.defaultType(call.Args[0].X, c.check(call.Args[0].X, nil))
+				c.checkEncodable(t, call.Pos)
+				c.check(call.Args[1].X, nil)
+			}
+			return tVoid
+		case "decode":
+			// core.decode<T>(*u8 p, int n, ref int pos) : T ! DecodeError
+			t := c.typeArg(call, 0)
+			if t == nil {
+				c.errf(call.Pos, "core.decode<T>(p, n, ref pos) needs a type")
+				t = tI64
+			}
+			call.ConvTo = t
+			c.checkEncodable(t, call.Pos)
+			if args(3) {
+				ptrArg(0, tU8)
+				intArg(1)
+				c.check(call.Args[2].X, tI64)
+			}
+			return c.mkResult(t, c.preludeType("DecodeError", call.Pos), call.Pos)
 		case "callPtr":
 			needUnsafe()
 			if args(2) {

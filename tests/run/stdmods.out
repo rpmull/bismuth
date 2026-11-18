@@ -1,0 +1,8 @@
+lines 3: ["line one", "line two", "line three"]
+bytes 29 first 108
+exists true missing false
+error IoError.NotFound("/nope/x")
+args true
+home set true
+dice in range true
+elapsed small true

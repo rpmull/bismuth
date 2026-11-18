@@ -1304,13 +1304,13 @@ func (p *Parser) call(fn Expr, targs []TypeExpr) Expr {
 			a.Name = p.ident()
 			p.adv()
 		}
-		if p.is("ref") && !(p.peek(1).Kind == TIdent && p.isAt(2, ".") && false) {
-			// `ref x` passes a mutable reference
-			p.adv()
-			a.Ref = true
-			a.X = p.expr()
-		} else {
-			a.X = p.expr()
+		a.X = p.expr()
+		// `ref x` passes a mutable reference; `ref x.f()` marks a mutating call
+		if re, ok := a.X.(*RefExpr); ok {
+			if _, isCall := re.X.(*Call); !isCall {
+				a.Ref = true
+				a.X = re.X
+			}
 		}
 		c.Args = append(c.Args, a)
 		if !p.accept(",") {

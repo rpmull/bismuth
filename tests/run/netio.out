@@ -1,0 +1,6 @@
+bytes 01023f8000004000000040400000
+roundtrip 258 (1.0, 2.0, 3.0)
+chat ryan [1, 2, 3] 7
+server got 258 at (1.0, 3.0)
+server got 9 at (4.0, 6.0)
+served Ok(2)

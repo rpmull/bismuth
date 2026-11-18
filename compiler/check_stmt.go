@@ -391,7 +391,12 @@ func (c *Checker) checkMutablePlace(e Expr, p Pos, what string) {
 			}
 			return
 		}
-		c.checkParWrite(e, p)
+		approved := c.checkParWrite(e, p)
+		if approved {
+			saved := parApproved
+			parApproved = true
+			defer func() { parApproved = saved }()
+		}
 		if v.Builtin == "slice" {
 			// a Slice is a view handle: writing elements needs a mutable binding
 			c.checkMutablePlace(v.X, p, what)
@@ -437,11 +442,16 @@ func (c *Checker) checkMutablePlace(e Expr, p Pos, what string) {
 	c.checkParWrite(e, p)
 }
 
-// checkParWrite enforces that a parallel-for body writes only to its own element.
-func (c *Checker) checkParWrite(e Expr, p Pos) {
+// parApproved suppresses repeated checks on the base of an approved
+// element write (img[x, y] = ...).
+var parApproved bool
+
+// checkParWrite enforces that a parallel-for body writes only to its own
+// element. It reports whether e is an approved per-element write.
+func (c *Checker) checkParWrite(e Expr, p Pos) bool {
 	ctx := c.cur
-	if ctx == nil {
-		return
+	if ctx == nil || parApproved {
+		return false
 	}
 	var par *FnCtx
 	for k := ctx; k != nil; k = k.Parent {
@@ -454,11 +464,11 @@ func (c *Checker) checkParWrite(e Expr, p Pos) {
 		}
 	}
 	if par == nil {
-		return
+		return false
 	}
 	s := rootSym(e)
 	if s == nil {
-		return
+		return false
 	}
 	root := s
 	for root.NarrowOf != nil {
@@ -466,7 +476,7 @@ func (c *Checker) checkParWrite(e Expr, p Pos) {
 	}
 	// symbols defined inside the parallel body are fine
 	if c.ctxWithin(root.Ctx, par) {
-		return
+		return false
 	}
 	// captured: allowed only as base[loopvars...]
 	if ix, ok := e.(*Index); ok {
@@ -479,11 +489,12 @@ func (c *Checker) checkParWrite(e Expr, p Pos) {
 				}
 			}
 			if okIdx {
-				return
+				return true
 			}
 		}
 	}
 	c.errf(p, "parallel for: iterations may only write to their own element; %s is shared (use reduce, Atomic<T>, Mutex<T> or Chan<T>)", s.Name)
+	return false
 }
 
 func (c *Checker) ctxWithin(k, anc *FnCtx) bool {
@@ -806,11 +817,12 @@ func elseValue(e Expr) Expr {
 // joinTypes computes the type of a multi-branch expression.
 func (c *Checker) joinTypes(es []Expr, ts []Type, want Type, p Pos) Type {
 	if want != nil && !isVoid(want) {
+		_, isRes := isResult(want)
 		for i, t := range ts {
 			if isNever(t) {
 				continue
 			}
-			c.coerce(es[i], want, false)
+			c.coerce(es[i], want, isRes)
 		}
 		return want
 	}

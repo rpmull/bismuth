@@ -1250,6 +1250,27 @@ func (L *Lower) intrinsic(call *Call) lval {
 		ga := L.emit(ir.OpGlobalAddr, ir.Ptr)
 		ga.Sym = name
 		return lval{v: ga}
+	case "core.encode":
+		t := finalType(call.Final[0])
+		L.callGlue("enc", t, L.placePtr(call.Final[0]), L.addrOf(call.Final[1]))
+		return lval{}
+	case "core.decode":
+		t := call.ConvTo
+		rt := call.T
+		res, _ := isResult(rt)
+		out := L.allocaT(rt)
+		s, _ := L.sizeOf(rt)
+		L.memzero(out, s)
+		ok := L.callGlue("dec", t, L.ptrAdd(out, L.variantFieldOffset(res.Variant("Ok"), 0)), a(0), a(1), L.addrOf(call.Final[2]))
+		bad, join := L.newBlock(), L.newBlock()
+		L.branch(ok, join, bad)
+		L.setBlock(bad)
+		L.dropAt(L.ptrAdd(out, L.variantFieldOffset(res.Variant("Ok"), 0)), t)
+		L.memzero(out, s)
+		L.store(out, L.iconst(ir.I32, 1))
+		L.jump(join)
+		L.setBlock(join)
+		return lval{v: out, agg: true, owned: true}
 	case "core.callPtr":
 		// core.callPtr(fnptr, arg) : *u8 — call a C-ABI fn(*u8) : *u8
 		v := L.emit(ir.OpCallInd, ir.Ptr, a(0), a(1))
@@ -1283,6 +1304,11 @@ func (L *Lower) callGlue(kind string, t Type, args ...*ir.Value) *ir.Value {
 		}
 	case "fmt":
 		params = []ir.Type{ir.Ptr, ir.Ptr, ir.Ptr}
+	case "enc":
+		params = []ir.Type{ir.Ptr, ir.Ptr} // value, StrBuf
+	case "dec":
+		params = []ir.Type{ir.Ptr, ir.Ptr, ir.I64, ir.Ptr} // out, data, n, pos
+		ret = ir.I1
 	}
 	if !ok {
 		f = L.m.NewFunc(L.unique(kind+"."+t.String()), params, ret)
@@ -1321,6 +1347,12 @@ func (L *Lower) genGlue(kind string, t Type, f *ir.Func) {
 	case "bytes", "frombytes":
 		L.genBytes(t.(*StructT), p[0], p[1], kind == "bytes")
 		L.ret(nil)
+	case "enc":
+		L.genEnc(t, p[0], p[1])
+		L.ret(nil)
+	case "dec":
+		L.genDec(t, p[0], p[1], p[2], p[3])
+		L.ret(L.iconst(ir.I1, 1))
 	}
 	L.popFrame()
 	L.finishFunc()
@@ -1723,4 +1755,211 @@ func (L *Lower) bswap(v *ir.Value) *ir.Value {
 		res = L.emit(ir.OpBitcast, t, res)
 	}
 	return res
+}
+
+// ---------------- generated binary encoding ----------------
+//
+// Packed structs: their exact bytes (with their declared byte order).
+// Scalars: little-endian, fixed width (bool 1 byte, char 4).
+// str: u32 length + bytes. List<T>: u32 count + elements.
+// Structs/tuples/arrays: fields in order. Enums: i32 tag + payload.
+// T?: one byte (0/1) + value.
+
+func (L *Lower) encBytes(sb, p *ir.Value, n int64) {
+	wb := L.method(L.strbufType(), "writeBytes")
+	L.callFiVals(wb, []*ir.Value{sb, p, L.i64(n)})
+}
+
+func (L *Lower) genEnc(t Type, v, sb *ir.Value) {
+	if st, ok := L.scalarOf(t); ok {
+		if st == ir.I1 {
+			tmp := L.alloca(1, 1)
+			L.store(tmp, L.emit(ir.OpZExt, ir.I8, L.load(ir.I1, v)))
+			L.encBytes(sb, tmp, 1)
+			return
+		}
+		L.encBytes(sb, v, st.Size())
+		return
+	}
+	switch x := t.(type) {
+	case *Prim: // str
+		n := L.load(ir.I64, L.ptrAdd(v, 8))
+		tmp := L.alloca(4, 4)
+		L.store(tmp, L.emit(ir.OpTrunc, ir.I32, n))
+		L.encBytes(sb, tmp, 4)
+		wb := L.method(L.strbufType(), "writeBytes")
+		L.callFiVals(wb, []*ir.Value{sb, L.load(ir.Ptr, v), n})
+	case *StructT:
+		if x.Packed {
+			tmp := L.alloca(x.Size, 1)
+			L.callGlue("bytes", x, tmp, v)
+			L.encBytes(sb, tmp, x.Size)
+			return
+		}
+		if x.Decl == L.c.listDecl {
+			el := x.Args[0]
+			es, _ := L.sizeOf(el)
+			data := L.load(ir.Ptr, v)
+			n := L.load(ir.I64, L.ptrAdd(v, 8))
+			tmp := L.alloca(4, 4)
+			L.store(tmp, L.emit(ir.OpTrunc, ir.I32, n))
+			L.encBytes(sb, tmp, 4)
+			iv := L.alloca(8, 8)
+			L.store(iv, L.i64(0))
+			head, body, done := L.newBlock(), L.newBlock(), L.newBlock()
+			L.jump(head)
+			L.setBlock(head)
+			L.branch(L.icmp(ir.PredSLT, L.load(ir.I64, iv), n), body, done)
+			L.setBlock(body)
+			i := L.load(ir.I64, iv)
+			L.callGlue("enc", el, L.emit(ir.OpPtrAdd, ir.Ptr, data, L.emit(ir.OpMul, ir.I64, i, L.i64(es))), sb)
+			L.store(iv, L.emit(ir.OpAdd, ir.I64, i, L.i64(1)))
+			L.jump(head)
+			L.setBlock(done)
+			return
+		}
+		for _, f := range x.Fields {
+			L.callGlue("enc", f.Type, L.ptrAdd(v, L.fieldOffset(x, f)), sb)
+		}
+	case *EnumT:
+		L.encBytes(sb, v, 4)
+		L.eachVariant(x, v, func(vr *Variant) {
+			for i, f := range vr.Fields {
+				L.callGlue("enc", f.Type, L.ptrAdd(v, L.variantFieldOffset(vr, i)), sb)
+			}
+		})
+	case *NullableT:
+		hp := L.ptrAdd(v, L.nullableHasOff(t))
+		L.encBytes(sb, hp, 1)
+		L.ifThen(L.load(ir.I1, hp), func() { L.callGlue("enc", x.Elem, v, sb) })
+	case *TupleT:
+		for i, e := range x.Elems {
+			L.callGlue("enc", e, L.ptrAdd(v, L.tupleOffset(x, i)), sb)
+		}
+	case *ArrayT:
+		es, _ := L.sizeOf(x.Elem)
+		for i := int64(0); i < x.N; i++ {
+			L.callGlue("enc", x.Elem, L.ptrAdd(v, i*es), sb)
+		}
+	}
+}
+
+// decTake checks that k bytes remain and returns their address, advancing
+// pos; on shortage it returns false from the glue function.
+func (L *Lower) decTake(data, n, pos *ir.Value, k int64) *ir.Value {
+	cur := L.load(ir.I64, pos)
+	end := L.emit(ir.OpAdd, ir.I64, cur, L.i64(k))
+	bad, ok := L.newBlock(), L.newBlock()
+	L.branch(L.icmp(ir.PredSGT, end, n), bad, ok)
+	L.setBlock(bad)
+	L.ret(L.iconst(ir.I1, 0))
+	L.setBlock(ok)
+	L.store(pos, end)
+	return L.emit(ir.OpPtrAdd, ir.Ptr, data, cur)
+}
+
+func (L *Lower) decSub(t Type, out, data, n, pos *ir.Value) {
+	ok := L.callGlue("dec", t, out, data, n, pos)
+	bad, good := L.newBlock(), L.newBlock()
+	L.branch(ok, good, bad)
+	L.setBlock(bad)
+	L.ret(L.iconst(ir.I1, 0))
+	L.setBlock(good)
+}
+
+func (L *Lower) genDec(t Type, out, data, n, pos *ir.Value) {
+	if st, ok := L.scalarOf(t); ok {
+		if st == ir.I1 {
+			p := L.decTake(data, n, pos, 1)
+			b := L.load(ir.I8, p)
+			L.store(out, L.icmp(ir.PredNE, b, L.iconst(ir.I8, 0)))
+			return
+		}
+		p := L.decTake(data, n, pos, st.Size())
+		L.memcpy(out, p, st.Size())
+		return
+	}
+	switch x := t.(type) {
+	case *Prim: // str
+		lp := L.decTake(data, n, pos, 4)
+		ln := L.emit(ir.OpZExt, ir.I64, L.load(ir.I32, lp))
+		cur := L.load(ir.I64, pos)
+		end := L.emit(ir.OpAdd, ir.I64, cur, ln)
+		bad, ok := L.newBlock(), L.newBlock()
+		L.branch(L.icmp(ir.PredSGT, end, n), bad, ok)
+		L.setBlock(bad)
+		L.ret(L.iconst(ir.I1, 0))
+		L.setBlock(ok)
+		L.store(pos, end)
+		s := L.callFiVals(L.std("strFromBytes"), []*ir.Value{L.emit(ir.OpPtrAdd, ir.Ptr, data, cur), ln})
+		L.memcpy(out, s.v, 24)
+	case *StructT:
+		if x.Packed {
+			p := L.decTake(data, n, pos, x.Size)
+			L.callGlue("frombytes", x, out, p)
+			return
+		}
+		if x.Decl == L.c.listDecl {
+			el := x.Args[0]
+			es, _ := L.sizeOf(el)
+			lp := L.decTake(data, n, pos, 4)
+			cnt := L.emit(ir.OpZExt, ir.I64, L.load(ir.I32, lp))
+			// List.withCapacity then decode elements in place
+			wc := L.c.staticCands(x, "withCapacity")
+			var fi *FuncInst
+			for _, cd := range wc {
+				fi = L.c.instFn(cd.fd, cd.env, x, cd.fd.Pos)
+			}
+			L.c.drain()
+			lst := L.callFiVals(fi, []*ir.Value{cnt})
+			L.memcpy(out, lst.v, 24)
+			buf := L.load(ir.Ptr, out)
+			iv := L.alloca(8, 8)
+			L.store(iv, L.i64(0))
+			head, body, done := L.newBlock(), L.newBlock(), L.newBlock()
+			L.jump(head)
+			L.setBlock(head)
+			L.branch(L.icmp(ir.PredSLT, L.load(ir.I64, iv), cnt), body, done)
+			L.setBlock(body)
+			i := L.load(ir.I64, iv)
+			L.decSub(el, L.emit(ir.OpPtrAdd, ir.Ptr, buf, L.emit(ir.OpMul, ir.I64, i, L.i64(es))), data, n, pos)
+			i2 := L.emit(ir.OpAdd, ir.I64, i, L.i64(1))
+			L.store(iv, i2)
+			L.store(L.ptrAdd(out, 8), i2) // count grows as elements decode
+			L.jump(head)
+			L.setBlock(done)
+			return
+		}
+		for _, f := range x.Fields {
+			L.decSub(f.Type, L.ptrAdd(out, L.fieldOffset(x, f)), data, n, pos)
+		}
+	case *EnumT:
+		p := L.decTake(data, n, pos, 4)
+		tag := L.load(ir.I32, p)
+		L.store(out, tag)
+		bad, ok := L.newBlock(), L.newBlock()
+		L.branch(L.icmp(ir.PredUGE, tag, L.iconst(ir.I32, int64(len(x.Variants)))), bad, ok)
+		L.setBlock(bad)
+		L.ret(L.iconst(ir.I1, 0))
+		L.setBlock(ok)
+		L.eachVariant(x, out, func(vr *Variant) {
+			for i, f := range vr.Fields {
+				L.decSub(f.Type, L.ptrAdd(out, L.variantFieldOffset(vr, i)), data, n, pos)
+			}
+		})
+	case *NullableT:
+		p := L.decTake(data, n, pos, 1)
+		has := L.icmp(ir.PredNE, L.load(ir.I8, p), L.iconst(ir.I8, 0))
+		L.store(L.ptrAdd(out, L.nullableHasOff(t)), has)
+		L.ifThen(has, func() { L.decSub(x.Elem, out, data, n, pos) })
+	case *TupleT:
+		for i, e := range x.Elems {
+			L.decSub(e, L.ptrAdd(out, L.tupleOffset(x, i)), data, n, pos)
+		}
+	case *ArrayT:
+		es, _ := L.sizeOf(x.Elem)
+		for i := int64(0); i < x.N; i++ {
+			L.decSub(x.Elem, L.ptrAdd(out, i*es), data, n, pos)
+		}
+	}
 }
