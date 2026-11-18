@@ -1,0 +1,662 @@
+# Bismuth Language Spec
+
+*Nov 18, 2026 · @Ryan — design draft*
+
+## Overview
+
+Bismuth (`.bi`) is a strictly typed, brace-delimited language for games, engines, tools and infrastructure. Its syntax comes from a preference survey.
+
+Design principles:
+
+- **No hidden magic.** There are no implicit conversions or hidden allocations. Mutation is visible at the call site.
+- **Strict types, little ceremony.** The compiler checks a lot while you write few type annotations.
+- **Layout you control.** Structs can be packed with no padding, and you never fight the compiler for it.
+- **Concurrency for games.** `async`/`await` for I/O and `parallel for` for data work are both built in.
+- **Common things are short.** Printing, networking and C interop each take one line in the common case.
+- **Pragmatic.** Plain functions, structs with methods and functional-style chains all fit; no paradigm is forced.
+
+```bismuth
+fn getValue(float f) : float -> { return f * 2.0; }
+```
+
+## Lexical basics
+
+Every statement ends in `;`. Newlines and indentation never change meaning, so any statement can be written on one line or split across many.
+
+```bismuth
+let total = items.filter(x => x.active).map(x => x.cost).sum();
+
+let total = items
+    .filter(x => x.active)
+    .map(x => x.cost)
+    .sum();
+```
+
+Those two statements are identical to the compiler.
+
+Semicolon rules:
+
+- Statements, declarations, struct fields and expression-bodied functions end in `;`.
+- A brace-bodied construct needs no `;` after its closing `}`. That covers `fn ... -> { }`, `struct`, `impl`, `if`, `for`, `while` and `match` used as a statement.
+- A block's value is its last expression, written without a trailing `;`. A block whose last line ends in `;` has type `void`.
+- Match arms and enum variants are separated by `,`, not `;`.
+
+### Comments
+
+```bismuth
+// line comment
+/* block comment, /* nestable */ */
+```
+
+### Naming
+
+The compiler warns when a name breaks the convention for its kind.
+
+| Kind | Convention | Example |
+|---|---|---|
+| Types, enums, enum variants | PascalCase | `PlayerState`, `Team.Red` |
+| Functions, methods, variables, fields | camelCase | `getValue`, `playerSpeed` |
+| Constants | SCREAMING_CASE | `MAX_PARTICLES` |
+| Modules | lowercase | `net`, `fs` |
+
+### Literals
+
+| Literal | Example |
+|---|---|
+| Integers | `42`, `0xFF`, `0b1010`, `1_000_000` |
+| Floats | `3.14`, `1e-6`, `2.0f32` |
+| Strings, with interpolation | `"hp {player.hp}"` |
+| Raw strings | `r"C:\temp\{no interpolation}"` |
+| Ranges | `0..10` (exclusive), `0..=10` (inclusive) |
+| Vectors | `vec3(1, 2, 3)` |
+| Struct literals | `{ proto: .udp, tickRate: 60 }` |
+
+## Types
+
+The type system is strict: no implicit conversions, exhaustive checks, and types that can encode invariants. Local inference keeps annotations rare.
+
+### Primitives
+
+| Category | Types |
+|---|---|
+| Integers | `i8 i16 i32 i64 u8 u16 u32 u64`; `int` = `i64` |
+| Floats | `f32 f64`; `float` = `f32` |
+| Other | `bool`, `char`, `str`, `void`, `byte` = `u8` |
+| Math | `vec2 vec3 vec4`, `ivec2 ivec3`, `mat3 mat4`, `quat` |
+
+### No implicit conversions
+
+```bismuth
+let i32 a = 10;
+let f32 b = a;          // error: i32 is not f32
+let c = f32(a);         // ok, explicit
+let d = u8(300);        // error at compile time: 300 does not fit in u8
+let e = u8.wrap(300);   // ok, explicit wrapping
+```
+
+### Ranged and distinct types
+
+A ranged type is checked wherever a value enters it. A distinct type has the same layout as its base but cannot be mixed with it.
+
+```bismuth
+type Hp = int in 0..=100;
+distinct type EntityId = u16;
+
+let Hp hp = 120;              // error: 120 is outside 0..=100
+let hp2 = Hp.clamp(raw);      // clamps into range
+let hp3 = Hp.check(raw)?;     // returns an error if out of range
+let EntityId id = 7;          // ok, literal
+let u16 n = id;               // error: EntityId is not u16
+```
+
+### Nullable types
+
+`T?` is either a `T` or `null`. A plain `T` can never be null. See [Errors and nulls](#errors-and-nulls).
+
+### Generics
+
+Generics use angle brackets. Constraints follow `:`.
+
+```bismuth
+fn max<T: Ord>(T a, T b) : T -> a > b ? a : b;
+
+struct Pool<T> {
+    List<T> items;
+    int     used;
+}
+
+let ids = List<EntityId>();
+```
+
+## Variables and passing
+
+`let` bindings cannot be reassigned. `var` bindings can. A type is optional and comes before the name, as in parameters.
+
+```bismuth
+let name = "ryan";           // inferred str, fixed
+var f32 speed = 3.0;         // explicit type, reassignable
+speed += 0.5;
+name = "other";              // error: name is a let binding
+```
+
+### Copy or reference
+
+Every argument is passed by copy unless you write `ref`. A copy belongs to the function, which may change it freely; the caller never sees the change. A `ref` parameter is a mutable reference to the caller's value.
+
+The call site must also write `ref`, so a call that mutates your data is visible where it happens.
+
+```bismuth
+fn heal(ref Player p, int amount) -> {
+    p.hp = Hp.clamp(p.hp + amount);
+}
+
+fn healed(Player p, int amount) : Player -> {
+    p.hp = Hp.clamp(p.hp + amount);   // changes the copy only
+    p
+}
+
+heal(ref player, 10);                 // player changed
+let preview = healed(player, 10);     // player unchanged
+```
+
+| Form | Meaning | Call site |
+|---|---|---|
+| `T x` | Copy, owned by the function | `f(x)` |
+| `ref T x` | Mutable reference | `f(ref x)` |
+| `view T x` | Read-only reference, no copy (for large structs) | `f(x)` |
+
+Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and suggests `view`.
+
+## Functions
+
+A function is `fn name(params) : ReturnType -> body`. Parameters put the type first, `:` starts the return type, and `->` starts the body.
+
+```bismuth
+fn getValue(float f) : float -> {
+    return f * 2.0;
+}
+```
+
+### Body forms
+
+The body after `->` is either a block or a single expression ending in `;`.
+
+```bismuth
+fn lerp(f32 a, f32 b, f32 t) : f32 -> a + (b - a) * t;
+
+fn lerp(f32 a, f32 b, f32 t) : f32 -> {
+    let span = b - a;
+    a + span * t
+}
+```
+
+With no return type, the function returns `void`:
+
+```bismuth
+fn reset(ref Player p) -> { p.hp = 100; }
+```
+
+### Default and named arguments
+
+```bismuth
+fn spawn(vec3 at, int count = 1, f32 spread = 0.0) -> { /* ... */ }
+
+spawn(origin);
+spawn(origin, count: 40, spread: 30.0);
+```
+
+### Lambdas
+
+Lambdas use `=>`. A single-expression lambda needs no braces.
+
+```bismuth
+let alive = particles.filter(p => p.life > 0).count();
+let byHp  = players.sortBy((a, b) => a.hp < b.hp);
+let log   = (str msg) => { print("[game] {msg}"); };
+```
+
+### Methods
+
+Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter.
+
+```bismuth
+impl Player {
+    fn isAlive(view self) : bool -> self.hp > 0;
+
+    fn takeHit(ref self, int dmg) -> {
+        self.hp = Hp.clamp(self.hp - dmg);
+    }
+}
+
+ref player.takeHit(25);     // `ref` marks the mutating call
+```
+
+## Structs, enums and layout
+
+### Structs
+
+Fields are type-first and end in `;`. A field can have a default value.
+
+```bismuth
+struct Player {
+    EntityId  id;
+    str       name;
+    vec3      pos;
+    Team      team;
+    Hp        hp     = 100;
+    EntityId? target = null;
+}
+
+let p = Player { id: 1, name: "ryan", pos: vec3(0), team: Team.Red };
+```
+
+Structs carry no boilerplate. Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
+
+### Packed layout
+
+A plain struct uses natural alignment, and its layout is still deterministic and documented. Add `packed` to remove all padding. `packed(be)` or `packed(le)` also fixes the byte order, which is what network and file formats need.
+
+```bismuth
+struct Pixel packed {
+    u8 r; u8 g; u8 b; u8 a;
+}
+
+struct PlayerState packed(be) {
+    EntityId id;      // 2 bytes
+    vec3     pos;     // 12 bytes
+}
+
+comptime assert sizeof(PlayerState) == 14;
+comptime assert offsetof(PlayerState, pos) == 2;
+```
+
+Per-field control is available when a format needs it:
+
+```bismuth
+struct GpuLight {
+    vec3 pos;
+    @align(16) vec4 color;
+    @pad(4);
+}
+```
+
+A packed struct can be read straight from bytes with `PlayerState.fromBytes(buf)?` and written with `state.bytes()`. Neither call allocates.
+
+### Enums
+
+Enums can be plain or carry data.
+
+```bismuth
+enum Team { Red, Blue, Spectator }
+
+enum Shape {
+    Circle(f32 r),
+    Rect(f32 w, f32 h),
+}
+```
+
+### Match
+
+`match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.
+
+```bismuth
+fn area(Shape s) : f32 -> match s {
+    Circle(r)  => PI * r * r,
+    Rect(w, h) => w * h,
+};
+
+let label = match hp {
+    0       => "dead",
+    1..=25  => "critical",
+    _       => "ok",
+};
+```
+
+Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
+
+## Errors and nulls
+
+Recoverable errors are values, written `T ! E`, and `?` passes them up. Missing values are `T?`, handled with `?.` and `??`. Neither lets an unhandled case through the compiler.
+
+### Results
+
+`T ! E` is shorthand for `Result<T, E>`. A function returns either a value or an error. `return SomeError;` works because the error type is known.
+
+```bismuth
+enum LoadError { NotFound(str path), Empty, BadFormat }
+
+fn loadSprite(str path) : Texture ! LoadError -> {
+    let bytes = fs.read(path)?;            // ? returns the error to the caller
+    if bytes.len == 0 { return LoadError.Empty; }
+    let image = png.decode(bytes)?;
+    Texture.from(image)
+}
+```
+
+Ways to handle a result:
+
+| Form | Effect |
+|---|---|
+| `f()?` | Return the error from the current function |
+| `f().or(fallback)` | Use fallback on error |
+| `f().orElse(e => ...)` | Compute a fallback from the error |
+| `f().expect("msg")` | Crash with msg on error, for bugs that should never happen |
+| `match f() { Ok(v) => ..., Err(e) => ... }` | Handle both cases explicitly |
+
+Errors convert automatically only when the caller's error type declares it with `from`:
+
+```bismuth
+enum GameError { from LoadError, from NetError, Quit }
+```
+
+### Nullables
+
+`T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
+
+```bismuth
+let me = players.find(p => p.name == "ryan");   // Player?
+
+print(me?.name ?? "nobody");      // ?. short-circuits, ?? supplies a default
+let hp = me?.hp ?? 0;
+
+if me != null {
+    print(me.name);                // me is Player here
+}
+
+let sure = me!;                    // crash if null; flagged by the linter
+```
+
+## Memory
+
+By default, memory is managed with no tracing garbage collector, so there are no collection pauses in a frame. Manual allocation is available but never required.
+
+| Kind | Where it lives | Freed when |
+|---|---|---|
+| Primitives, vectors, structs | Stack or inline in their container | Scope ends |
+| `new T { ... }` | Heap, reference-counted (`Rc<T>`) | Last reference drops |
+| `arena.alloc<T>(n)` | An arena you own | `arena.free()` or `arena.reset()` |
+| `mem.alloc<T>(n)` | Raw heap | `mem.free(ptr)`, inside `unsafe` |
+
+```bismuth
+let tree = new SceneNode { name: "root" };     // Rc<SceneNode>
+let weakParent = tree.weak();                   // breaks cycles
+```
+
+### Arenas
+
+Arenas suit per-frame and per-level data: allocate many objects, then free them all in one call.
+
+```bismuth
+let frame = Arena(4.mb);
+defer frame.free();
+
+var particles = frame.alloc<Particle>(MAX_PARTICLES);   // Slice<Particle>
+// ...
+frame.reset();      // reuse the memory next frame, O(1)
+```
+
+### defer
+
+`defer` runs a statement when the current scope exits, on every path, including early returns and `?`.
+
+```bismuth
+let file = fs.open(path)?;
+defer file.close();
+```
+
+### unsafe
+
+Raw pointers (`*T`), pointer arithmetic and `mem.alloc` are allowed only inside `unsafe { }`. Safe code calling an unsafe function must also be wrapped in `unsafe { }`, so the boundary is always visible in the source.
+
+## Concurrency
+
+There are two built-in models: `async`/`await` for waiting on I/O, and `parallel for` for spreading data work across cores. Both run on one shared job scheduler sized to the machine, so they don't compete for threads.
+
+### async / await
+
+```bismuth
+async fn fetchScores(str host) : List<Score> ! NetError -> {
+    let conn = await net.connect(host)?;
+    await conn.request<List<Score>>("/scores")?
+}
+
+let task = spawn fetchScores("torus:7777");      // runs in the background
+let (a, b) = await all(fetchScores("a"), fetchScores("b"))?;
+let first  = await race(timeout(2.s), task);
+```
+
+`spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
+
+### parallel for
+
+Each iteration runs as a job. The compiler checks that iterations are independent: each one may write only to its own element, and reads of shared data must go through `view`.
+
+```bismuth
+parallel for p in ref particles {
+    p.vel.y -= 9.8 * dt;
+    p.pos   += p.vel * dt;
+}
+
+// Nested: one job per tile of the 2D range
+parallel for x in 0..img.w, y in 0..img.h {
+    img[x, y] = shade(x, y);
+}
+```
+
+Job granularity can be tuned when profiling shows a need:
+
+```bismuth
+parallel(chunk: 256) for i in 0..n { /* ... */ }
+parallel(tile: 16x16) for x in 0..w, y in 0..h { /* ... */ }
+```
+
+### Reductions
+
+When iterations need to combine results, declare a reduce variable. Each job keeps its own copy, and the copies are merged at the end.
+
+```bismuth
+parallel for p in particles reduce (+) alive = 0 {
+    if p.life > 0 { alive += 1; }
+}
+```
+
+### Shared state
+
+For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
+
+## Built-ins
+
+### Vector and matrix math
+
+Vectors and matrices are primitive types with operators, swizzles and SIMD-backed storage.
+
+```bismuth
+let v = vec3(1, 2, 3);
+let w = v * 2.0 + vec3(0, 1, 0);
+let flat = v.xz;                    // vec2(1, 3)
+let rgba = vec4(v.zyx, 1.0);        // swizzle in constructors
+let d = dot(v, w);
+let m = mat4.translate(v) * mat4.rotateY(90.deg);
+let p = m * vec4(w, 1);
+```
+
+`90.deg` and `1.57.rad` both produce an `Angle`. Trig functions take an `Angle`, so degrees and radians cannot be mixed up.
+
+### Printing
+
+`print` takes one interpolated string. Any value can be interpolated, and a format spec goes after `:`.
+
+```bismuth
+print("hello");
+print("hp {p.hp}/{MAX_HP} at {p.pos:.2}");   // vec3 prints as (1.00, 2.00, 3.00)
+print("{player}");                            // whole struct, generated formatting
+print("{bytes:hex}  {mask:b}  {ratio:%}");
+eprint("warning: {msg}");                     // to stderr
+```
+
+### Networking
+
+The `net` module needs one line for the common case. Every option has a default and is set in one struct literal.
+
+```bismuth
+let server = net.listen(":7777")?;                      // TCP, defaults
+let server = net.listen(":7777", {
+    proto:      .udp,
+    reliable:   true,            // ordered, acked UDP channel
+    tickRate:   60,
+    maxClients: 32,
+    compress:   .lz4,
+})?;
+
+let conn = await net.connect("torus:7777")?;
+await conn.send(state)?;                             // packed structs go over as raw bytes
+for await msg in server.messages<PlayerState>() { /* ... */ }
+
+let page = await net.http.get("https://example.com/api")?;
+```
+
+Packed structs are sent as their exact bytes, so there is no serializer to write. Other types use a generated binary encoding unless you choose `{ codec: .json }`.
+
+### Hot reload
+
+Mark a function `@hot` and you can edit it while the program runs. Running state is kept. Changing the layout of a struct that is in use triggers a migration hook if you define one, and a full restart if you don't.
+
+```bismuth
+@hot
+fn updateParticles(ref Slice<Particle> ps, f32 dt) -> { /* edit me live */ }
+
+@hot(onReload: rebuildCaches)
+fn loadLevel(str name) : Level ! LoadError -> { /* ... */ }
+```
+
+### C interop
+
+`import c` reads a C header directly. There are no binding files, and C types map one-to-one: `float` is `f32` and `int` is `i32`.
+
+```bismuth
+import c "raylib.h" as rl;
+import c "stb_image.h" as stb link "stb_image.o";
+
+rl.InitWindow(1280, 720, "bismuth");
+
+export c fn bismuth_tick(f32 dt) -> { /* callable from C */ }
+```
+
+C pointers come in as `*T` and can be used only inside `unsafe`. A header can mark safe wrappers with `@bi.safe`, and those are callable without `unsafe`.
+
+## Full example
+
+This small multiplayer particle demo uses every feature above: C interop, packed network structs, ranged types, ref passing, results, nullables, an arena, nested parallel-for, async networking and hot reload.
+
+```bismuth
+import c "raylib.h" as rl;
+import net;
+
+const MAX_PARTICLES = 4096;
+const TICK_RATE     = 60;
+
+type Hp = int in 0..=100;
+distinct type EntityId = u16;
+
+enum Team { Red, Blue, Spectator }
+
+// Exact bytes on the wire: no padding, big-endian
+struct PlayerState packed(be) {
+    EntityId id;
+    vec3     pos;
+}
+comptime assert sizeof(PlayerState) == 14;
+
+struct Particle packed {
+    vec3 pos;
+    vec3 vel;
+    f32  life;
+}
+
+struct Player {
+    EntityId  id;
+    str       name;
+    vec3      pos;
+    Team      team;
+    Hp        hp     = 100;
+    EntityId? target = null;
+}
+
+impl Player {
+    fn takeHit(ref self, int dmg) -> {
+        self.hp = Hp.clamp(self.hp - dmg);
+    }
+}
+
+fn lerp(f32 a, f32 b, f32 t) : f32 -> a + (b - a) * t;
+
+fn teamColor(Team t) : rl.Color -> match t {
+    Red       => rl.RED,
+    Blue      => rl.BLUE,
+    Spectator => rl.GRAY,
+};
+
+fn loadSprite(str path) : rl.Texture ! LoadError -> {
+    let bytes = fs.read(path)?;
+    let image = png.decode(bytes)?;
+    rl.LoadTextureFromImage(image)
+}
+
+@hot
+fn updateParticles(ref Slice<Particle> ps, f32 dt) -> {
+    parallel for p in ref ps {
+        p.vel.y -= 9.8 * dt;
+        p.pos   += p.vel * dt;
+        p.life  -= dt;
+    }
+}
+
+fn bakeLightmap(ref Image img, vec3 sun) -> {
+    let s = sun.normalized;
+    parallel for x in 0..img.w, y in 0..img.h {
+        img[x, y] = Color.gray(max(dot(img.normalAt(x, y), s), 0.0));
+    }
+}
+
+async fn runServer() : void ! NetError -> {
+    let server = net.listen(":7777", { proto: .udp, tickRate: TICK_RATE })?;
+    for await msg in server.messages<PlayerState>() {
+        print("player {msg.id} at {msg.pos.xz}");
+        server.broadcast(msg)?;
+    }
+}
+
+fn main() : void ! GameError -> {
+    rl.InitWindow(1280, 720, "bismuth");
+    defer rl.CloseWindow();
+
+    let arena = Arena(MAX_PARTICLES * sizeof(Particle));
+    defer arena.free();
+    var particles = arena.alloc<Particle>(MAX_PARTICLES);
+
+    spawn runServer();
+
+    let flame = loadSprite("assets/flame.png").or(rl.LoadDefaultTexture());
+    var players = List<Player>();
+    let me = players.find(p => p.name == "ryan");
+
+    while !rl.WindowShouldClose() {
+        let dt = rl.GetFrameTime();
+        updateParticles(ref particles, dt);
+
+        let alive = particles.filter(p => p.life > 0).count();
+        let target = me?.target?.str() ?? "none";
+        print("target: {target}  particles: {alive}");
+    }
+}
+```
+
+## Open questions
+
+- [ ] **Block values.** A block's value is its last expression without `;`, as in Rust. One stray `;` changes the type to `void`. Should we require `return` everywhere instead?
+- [ ] **Mutating method calls.** The current syntax is `ref player.takeHit(25);`. Alternatives are `player.takeHit!(25);` or no marker for methods, relying on the receiver being a `var`.
+- [ ] **Variable syntax.** `let i32 a` keeps types first as in parameters, but `let a: i32` is more familiar. Which reads better?
+- [ ] **Units of measure.** Only `Angle` is built in. Should `m`, `s` and `m/s` become checked types like `Angle`?
+- [ ] **Contracts.** The survey left out `expect`/`ensure`. Ranged types cover part of that need. Are invariant checks wanted too?
+- [ ] **Default alignment.** Should plain structs stay naturally aligned, or should `packed` be the default with an aligned opt-out?
+- [ ] **Hot reload scope.** Should `@hot` be per function, per module, or the whole program in dev builds?
