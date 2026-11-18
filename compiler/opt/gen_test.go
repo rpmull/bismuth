@@ -638,6 +638,29 @@ func genModule(seed int64) *ir.Module {
 		e.SetControl(cv)
 	}
 	g.callees = append(g.callees, recWrap)
+	// a pure helper (removable, CSE-able, hoistable) and an I/O-only one
+	{
+		f := m.NewFunc("pure_mix", []ir.Type{ir.I64, ir.I64}, ir.I64)
+		e := f.Entry()
+		a, b := f.ParamValues[0], f.ParamValues[1]
+		x := e.NewValue(ir.OpXor, ir.I64, e.NewValue(ir.OpMul, ir.I64, a, f.ConstInt(ir.I64, -0x61c8864680b583eb)), b)
+		ga := e.NewValue(ir.OpGlobalAddr, ir.Ptr)
+		ga.Sym = "gro"
+		ro := e.NewValue(ir.OpLoad, ir.I64, ga)
+		e.Kind = ir.BlockRet
+		e.SetControl(e.NewValue(ir.OpAdd, ir.I64, x, ro))
+		g.callees = append(g.callees, f)
+		h := m.NewFunc("say", []ir.Type{ir.I64}, ir.I64)
+		e = h.Entry()
+		fp := e.NewValue(ir.OpGlobalAddr, ir.Ptr)
+		fp.Sym = "fmt"
+		pc := e.NewValue(ir.OpCall, ir.I32, fp, h.ParamValues[0])
+		pc.Sym = "printf"
+		pc.Sig = &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.I32, CABI: true, Variadic: true}
+		e.Kind = ir.BlockRet
+		e.SetControl(h.ParamValues[0])
+		g.callees = append(g.callees, h)
+	}
 	nf := r.Intn(3) + 1
 	for i := 0; i < nf; i++ {
 		var params []ir.Type

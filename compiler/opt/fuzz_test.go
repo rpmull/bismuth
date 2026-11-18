@@ -91,6 +91,9 @@ func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
 	if err := OptimizeWith(c, level); err != nil {
 		return fmt.Sprintf("level %d: optimize failed: %v", level, err), m2
 	}
+	if msg := checkOutputForm(m2); msg != "" {
+		return fmt.Sprintf("level %d: %s", level, msg), m2
+	}
 	for k, want := range wants {
 		got := runMain(m2.Clone(), want.steps*2+1000, inputSets[k]...)
 		if errKind(got.err) != errKind(want.err) {
@@ -168,4 +171,45 @@ func TestFuzzDifferential(t *testing.T) {
 	}
 	t.Logf("differential fuzz: %d programs checked at levels 1-3 (%d skipped); static instrs %d -> L1 %d, L2 %d, L3 %d",
 		ran, skipped, before[0], after[1], after[2], after[3])
+}
+
+// checkOutputForm checks the invariants the backend may rely on after
+// Optimize: no Copy values, Likely only on If blocks, every block
+// reachable, consts defined before use in their block.
+func checkOutputForm(m *ir.Module) string {
+	for _, f := range m.Funcs {
+		if !defined(f) {
+			continue
+		}
+		reach := map[*ir.Block]bool{}
+		for _, b := range f.RPO() {
+			reach[b] = true
+		}
+		for _, b := range f.Blocks {
+			if !reach[b] {
+				return fmt.Sprintf("%s: unreachable block b%d", f.Name, b.ID)
+			}
+			if b.Likely != 0 && b.Kind != ir.BlockIf {
+				return fmt.Sprintf("%s: Likely on %s block b%d", f.Name, b.Kind, b.ID)
+			}
+			pos := map[*ir.Value]int{}
+			for i, v := range b.Values {
+				pos[v] = i
+				if v.Op == ir.OpCopy {
+					return fmt.Sprintf("%s: copy %s survived", f.Name, v.LongString())
+				}
+			}
+			for i, v := range b.Values {
+				if v.Op == ir.OpPhi {
+					continue
+				}
+				for _, a := range v.Args {
+					if a.Block == b && pos[a] >= i {
+						return fmt.Sprintf("%s: %s uses later value", f.Name, v.LongString())
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
