@@ -224,27 +224,39 @@ func (it *Interpreter) ReadInt(addr uint64, n int) (uint64, error) {
 	return getLE(b, n), nil
 }
 
-func (it *Interpreter) load(addr uint64, t Type) (uint64, bool, error) {
+// umask marks the undefined bytes of a value (bit i = byte i).
+type umask uint8
+
+// fullMask is the mask of a completely undefined value of type t.
+func fullMask(t Type) umask {
+	n := t.Size()
+	if n >= 8 {
+		return 0xff
+	}
+	return umask(1)<<uint(n) - 1
+}
+
+func (it *Interpreter) load(addr uint64, t Type) (uint64, umask, error) {
 	n := t.Size()
 	o, off, err := it.span(addr, n, false)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, err
 	}
-	und := false
+	var und umask
 	for i := int64(0); i < n; i++ {
 		if !o.def[off+i] {
-			und = true
+			und |= 1 << uint(i)
 		}
 	}
 	x := getLE(o.data[off:], int(n))
 	if t == I1 && x > 1 {
-		und = true
+		und = 1
 		x &= 1
 	}
 	return x, und, nil
 }
 
-func (it *Interpreter) store(addr uint64, t Type, x uint64, und bool) error {
+func (it *Interpreter) store(addr uint64, t Type, x uint64, und umask) error {
 	n := t.Size()
 	o, off, err := it.span(addr, n, true)
 	if err != nil {
@@ -252,7 +264,7 @@ func (it *Interpreter) store(addr uint64, t Type, x uint64, und bool) error {
 	}
 	putLE(o.data[off:], int(n), x)
 	for i := int64(0); i < n; i++ {
-		o.def[off+i] = !und
+		o.def[off+i] = und&(1<<uint(i)) == 0
 	}
 	return nil
 }
@@ -325,7 +337,8 @@ func (m *Module) Interp(fn string, args ...uint64) (uint64, string, error) {
 	return r, it.Stdout.String(), err
 }
 
-// Call runs a function. und reports that the result is undef.
+// Call runs a function. und reports that (some byte of) the result is
+// undef.
 func (it *Interpreter) Call(fn string, args ...uint64) (r uint64, und bool, err error) {
 	f := it.funcs[fn]
 	if f == nil {
@@ -340,35 +353,36 @@ func (it *Interpreter) Call(fn string, args ...uint64) (r uint64, und bool, err 
 			args[i] = Mask(types[i], args[i])
 		}
 	}
-	return it.call(f, args, make([]bool, len(args)), types, nil)
+	r, m, err := it.call(f, args, make([]umask, len(args)), types, nil)
+	return r, m != 0, err
 }
 
-func (it *Interpreter) call(f *Func, args []uint64, aund []bool, types []Type, callSig *Sig) (uint64, bool, error) {
+func (it *Interpreter) call(f *Func, args []uint64, aund []umask, types []Type, callSig *Sig) (uint64, umask, error) {
 	if f.Linkage == LinkImport || len(f.Blocks) == 0 {
 		for i, u := range aund {
-			if u {
-				return 0, false, ub("undef argument %d to extern %s", i, f.Name)
+			if u != 0 {
+				return 0, 0, ub("undef argument %d to extern %s", i, f.Name)
 			}
 		}
 		if e, ok := it.Externs[f.Name]; ok {
 			r, err := e(it, args, types)
-			return Mask(f.Ret, r), false, err
+			return Mask(f.Ret, r), 0, err
 		}
 		if e, ok := builtinExterns[f.Name]; ok {
 			r, err := e(it, args, types)
-			return Mask(f.Ret, r), false, err
+			return Mask(f.Ret, r), 0, err
 		}
 		if f.NoReturn {
-			return 0, false, &Trap{Kind: "panic", Msg: f.Name}
+			return 0, 0, &Trap{Kind: "panic", Msg: f.Name}
 		}
-		return 0, false, &Trap{Kind: "extern", Msg: "unknown extern " + f.Name}
+		return 0, 0, &Trap{Kind: "extern", Msg: "unknown extern " + f.Name}
 	}
 	maxDepth := it.MaxDepth
 	if maxDepth == 0 {
 		maxDepth = 20000
 	}
 	if it.depth >= maxDepth {
-		return 0, false, &Trap{Kind: "depth", Msg: "call depth exceeded"}
+		return 0, 0, &Trap{Kind: "depth", Msg: "call depth exceeded"}
 	}
 	it.depth++
 	defer func() { it.depth-- }()
@@ -380,7 +394,7 @@ func (it *Interpreter) call(f *Func, args []uint64, aund []bool, types []Type, c
 				id := it.newObj(ai.Size, objStack, f.Name+".byval")
 				temps = append(temps, id)
 				if err := it.copyMem(uint64(id)<<32, args[i], ai.Size, true); err != nil {
-					return 0, false, err
+					return 0, 0, err
 				}
 				args[i] = uint64(id) << 32
 			}
@@ -393,10 +407,10 @@ func (it *Interpreter) call(f *Func, args []uint64, aund []bool, types []Type, c
 	return r, und, err
 }
 
-func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, error) {
+func (it *Interpreter) run(f *Func, args []uint64, aund []umask) (uint64, umask, error) {
 	n := f.NumValues()
 	vals := make([]uint64, n)
-	und := make([]bool, n)
+	und := make([]umask, n)
 	var allocas []uint32
 	defer func() {
 		for _, id := range allocas {
@@ -412,7 +426,7 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 	var prev *Block
 	prevSucc := 0
 	var phiTmp []uint64
-	var phiUnd []bool
+	var phiUnd []umask
 	var abuf [4]uint64
 	for {
 		i := 0
@@ -434,102 +448,105 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 		}
 		it.Steps += int64(len(b.Values) - i + 1)
 		if it.Steps > maxSteps {
-			return 0, false, &Trap{Kind: "steps", Msg: "step limit exceeded"}
+			return 0, 0, &Trap{Kind: "steps", Msg: "step limit exceeded"}
 		}
 		for ; i < len(b.Values); i++ {
 			v := b.Values[i]
 			var r uint64
-			var u bool
+			var u umask
 			switch v.Op {
 			case OpConst:
 				r = ConstBits(v)
 			case OpParam:
 				if int(v.AuxInt) < len(args) {
-					r, u = Mask(v.Type, args[v.AuxInt]), aund[v.AuxInt]
+					r, u = Mask(v.Type, args[v.AuxInt]), aund[v.AuxInt]&fullMask(v.Type)
 				} else {
-					u = true
+					u = fullMask(v.Type)
 				}
 			case OpGlobalAddr, OpFuncAddr:
 				a, ok := it.symAddr[v.Sym]
 				if !ok {
-					return 0, false, ub("unknown symbol %s", v.Sym)
+					return 0, 0, ub("unknown symbol %s", v.Sym)
 				}
 				r = a
 			case OpUndef:
-				u = true
+				u = fullMask(v.Type)
 			case OpPhi:
-				return 0, false, ub("phi v%d entered without predecessor", v.ID)
+				return 0, 0, ub("phi v%d entered without predecessor", v.ID)
 			case OpAlloca:
 				id := it.newObj(v.AuxInt, objStack, fmt.Sprintf("%s.v%d", f.Name, v.ID))
 				allocas = append(allocas, id)
 				r = uint64(id) << 32
 			case OpLoad, OpAtomicLoad:
 				p := v.Args[0]
-				if und[p.ID] {
-					return 0, false, ub("load through undef pointer (v%d)", v.ID)
+				if und[p.ID] != 0 {
+					return 0, 0, ub("load through undef pointer (v%d)", v.ID)
 				}
 				var err error
 				r, u, err = it.load(get(p), v.Type)
 				if err != nil {
-					return 0, false, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
+					return 0, 0, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
 				}
 			case OpStore, OpAtomicStore:
 				p, x := v.Args[0], v.Args[1]
-				if und[p.ID] {
-					return 0, false, ub("store through undef pointer (v%d)", v.ID)
+				if und[p.ID] != 0 {
+					return 0, 0, ub("store through undef pointer (v%d)", v.ID)
 				}
 				if err := it.store(get(p), x.Type, get(x), und[x.ID]); err != nil {
-					return 0, false, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
+					return 0, 0, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
 				}
 			case OpAtomicAdd, OpAtomicXchg:
 				p, x := v.Args[0], v.Args[1]
-				if und[p.ID] {
-					return 0, false, ub("atomic through undef pointer")
+				if und[p.ID] != 0 {
+					return 0, 0, ub("atomic through undef pointer")
 				}
 				old, ou, err := it.load(get(p), v.Type)
 				if err != nil {
-					return 0, false, err
+					return 0, 0, err
 				}
-				nv := get(x)
+				nv, nu := get(x), und[x.ID]
 				if v.Op == OpAtomicAdd {
 					nv = Mask(v.Type, old+nv)
+					if nu != 0 || ou != 0 {
+						nu = fullMask(v.Type)
+					}
 				}
-				if err := it.store(get(p), v.Type, nv, ou || und[x.ID]); err != nil {
-					return 0, false, err
+				if err := it.store(get(p), v.Type, nv, nu); err != nil {
+					return 0, 0, err
 				}
 				r, u = old, ou
 			case OpAtomicCAS:
 				p, e, x := v.Args[0], v.Args[1], v.Args[2]
-				if und[p.ID] || und[e.ID] {
-					return 0, false, ub("cas with undef operand")
+				if und[p.ID] != 0 || und[e.ID] != 0 {
+					return 0, 0, ub("cas with undef operand")
 				}
 				old, ou, err := it.load(get(p), e.Type)
 				if err != nil {
-					return 0, false, err
+					return 0, 0, err
 				}
-				if ou {
-					return 0, false, ub("cas on undefined memory")
+				if ou != 0 {
+					return 0, 0, ub("cas on undefined memory")
 				}
 				if old == get(e) {
 					if err := it.store(get(p), x.Type, get(x), und[x.ID]); err != nil {
-						return 0, false, err
+						return 0, 0, err
 					}
 					r = 1
 				}
 			case OpFence:
 			case OpMemcpy, OpMemmove, OpMemset:
 				d, s, sz := v.Args[0], v.Args[1], v.Args[2]
-				if und[sz.ID] || und[d.ID] || (v.Op != OpMemset && und[s.ID]) {
-					return 0, false, ub("%s with undef operand (v%d)", v.Op, v.ID)
+				if und[sz.ID] != 0 || und[d.ID] != 0 || (v.Op != OpMemset && und[s.ID] != 0) {
+					return 0, 0, ub("%s with undef operand (v%d)", v.Op, v.ID)
 				}
 				var err error
 				if v.Op == OpMemset {
-					err = it.setMem(get(d), byte(get(s)), und[s.ID], int64(get(sz)))
+					err = it.setMem(get(d), byte(get(s)), und[s.ID] != 0, int64(get(sz)))
 				} else {
 					err = it.copyMem(get(d), get(s), int64(get(sz)), v.Op == OpMemmove)
 				}
 				if err != nil {
-					return 0, false, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
+					return 0, 0, fmt.Errorf("%s v%d: %w", f.Name, v.ID, err)
 				}
 			case OpCall, OpCallInd:
 				var callee *Func
@@ -537,23 +554,23 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 				if v.Op == OpCall {
 					callee = it.funcs[v.Sym]
 					if callee == nil {
-						return 0, false, ub("call to unknown function %s", v.Sym)
+						return 0, 0, ub("call to unknown function %s", v.Sym)
 					}
 				} else {
 					fp := v.Args[0]
-					if und[fp.ID] {
-						return 0, false, ub("indirect call through undef")
+					if und[fp.ID] != 0 {
+						return 0, 0, ub("indirect call through undef")
 					}
 					a := get(fp)
 					id := a >> 32
 					if a&0xffffffff != 0 || id >= uint64(len(it.objs)) || it.objs[id].kind != objFunc {
-						return 0, false, ub("indirect call to non-function %#x", a)
+						return 0, 0, ub("indirect call to non-function %#x", a)
 					}
 					callee = it.objs[id].fn
 					cargs = v.Args[1:]
 				}
 				av := make([]uint64, len(cargs))
-				au := make([]bool, len(cargs))
+				au := make([]umask, len(cargs))
 				at := make([]Type, len(cargs))
 				for k, a := range cargs {
 					av[k], au[k], at[k] = vals[a.ID], und[a.ID], a.Type
@@ -561,9 +578,10 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 				var err error
 				r, u, err = it.call(callee, av, au, at, v.Sig)
 				if err != nil {
-					return 0, false, err
+					return 0, 0, err
 				}
 				r = Mask(v.Type, r)
+				u &= fullMask(v.Type)
 			case OpCopy:
 				r, u = get(v.Args[0]), und[v.Args[0].ID]
 			default:
@@ -575,19 +593,37 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 				} else {
 					a = make([]uint64, na)
 				}
+				any := false
 				for k, x := range v.Args {
 					a[k] = vals[x.ID]
-					if und[x.ID] {
-						u = true
+					if und[x.ID] != 0 {
+						any = true
 					}
 				}
-				if v.Op == OpSelect && !und[v.Args[0].ID] {
+				switch {
+				case !any:
+				case v.Op == OpSelect && und[v.Args[0].ID] == 0:
 					// only the chosen operand matters
 					if a[0]&1 != 0 {
 						u = und[v.Args[1].ID]
 					} else {
 						u = und[v.Args[2].ID]
 					}
+				case v.Op == OpBitcast:
+					u = und[v.Args[0].ID] & fullMask(v.Type)
+				case v.Op == OpTrunc && v.Type != I1:
+					u = und[v.Args[0].ID] & fullMask(v.Type)
+				case v.Op == OpZExt && v.Args[0].Type != I1:
+					u = und[v.Args[0].ID]
+				case v.Op == OpSExt && v.Args[0].Type != I1:
+					src := v.Args[0].Type
+					if und[v.Args[0].ID]&(1<<uint(src.Size()-1)) != 0 {
+						u = fullMask(v.Type)
+					} else {
+						u = und[v.Args[0].ID]
+					}
+				default:
+					u = fullMask(v.Type)
 				}
 				at := Void
 				if na > 0 {
@@ -595,8 +631,8 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 				}
 				switch v.Op {
 				case OpSDiv, OpUDiv, OpSRem, OpURem:
-					if und[v.Args[1].ID] {
-						return 0, false, ub("division by undef (v%d)", v.ID)
+					if und[v.Args[1].ID] != 0 {
+						return 0, 0, ub("division by undef (v%d)", v.ID)
 					}
 				}
 				var ok bool
@@ -604,13 +640,13 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 				if !ok {
 					switch v.Op {
 					case OpSDiv, OpUDiv, OpSRem, OpURem:
-						if !u {
-							return 0, false, ub("division by zero or overflow (v%d in %s)", v.ID, f.Name)
+						if u == 0 {
+							return 0, 0, ub("division by zero or overflow (v%d in %s)", v.ID, f.Name)
 						}
 					case OpFPToSI, OpFPToUI:
-						u = true
+						u = fullMask(v.Type)
 					default:
-						return 0, false, ub("cannot evaluate %s", v.LongString())
+						return 0, 0, ub("cannot evaluate %s", v.LongString())
 					}
 				}
 			}
@@ -622,8 +658,8 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 			b = b.Succs[0]
 		case BlockIf:
 			c := b.Controls[0]
-			if und[c.ID] {
-				return 0, false, ub("branch on undef in %s b%d", f.Name, b.ID)
+			if und[c.ID] != 0 {
+				return 0, 0, ub("branch on undef in %s b%d", f.Name, b.ID)
 			}
 			prev = b
 			if vals[c.ID]&1 != 0 {
@@ -634,8 +670,8 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 			b = b.Succs[prevSucc]
 		case BlockSwitch:
 			c := b.Controls[0]
-			if und[c.ID] {
-				return 0, false, ub("switch on undef in %s b%d", f.Name, b.ID)
+			if und[c.ID] != 0 {
+				return 0, 0, ub("switch on undef in %s b%d", f.Name, b.ID)
 			}
 			x := vals[c.ID]
 			k := len(b.SwitchVals)
@@ -649,12 +685,12 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []bool) (uint64, bool, e
 			b = b.Succs[k]
 		case BlockRet:
 			if len(b.Controls) == 0 {
-				return 0, false, nil
+				return 0, 0, nil
 			}
 			c := b.Controls[0]
 			return vals[c.ID], und[c.ID], nil
 		case BlockUnreachable:
-			return 0, false, ub("reached unreachable in %s b%d", f.Name, b.ID)
+			return 0, 0, ub("reached unreachable in %s b%d", f.Name, b.ID)
 		}
 	}
 }
@@ -779,6 +815,56 @@ func init() {
 			it.Stdout.WriteString(s)
 			return uint64(len(s)), nil
 		},
+		"snprintf": func(it *Interpreter, a []uint64, t []Type) (uint64, error) {
+			s, err := it.printf(a[2:], t[2:])
+			if err != nil {
+				return 0, err
+			}
+			n := int64(a[1])
+			if n > 0 {
+				w := s
+				if int64(len(w)) >= n {
+					w = w[:n-1]
+				}
+				if err := it.Write(a[0], append([]byte(w), 0)); err != nil {
+					return 0, err
+				}
+			}
+			return uint64(len(s)), nil
+		},
+		"sprintf": func(it *Interpreter, a []uint64, t []Type) (uint64, error) {
+			s, err := it.printf(a[1:], t[1:])
+			if err != nil {
+				return 0, err
+			}
+			return uint64(len(s)), it.Write(a[0], append([]byte(s), 0))
+		},
+		"strtod": func(it *Interpreter, a []uint64, _ []Type) (uint64, error) {
+			s, err := it.CString(a[0])
+			if err != nil {
+				return 0, err
+			}
+			t := strings.TrimLeft(s, " \t\n")
+			skip := len(s) - len(t)
+			// longest prefix that parses
+			n, v := 0, 0.0
+			for k := len(t); k > 0; k-- {
+				if f, perr := strconv.ParseFloat(t[:k], 64); perr == nil {
+					n, v = k+skip, f
+					break
+				}
+			}
+			if a[1] != 0 {
+				if err := it.WriteInt(a[1], 8, a[0]+uint64(n)); err != nil {
+					return 0, err
+				}
+			}
+			return math.Float64bits(v), nil
+		},
+		"sysconf": func(it *Interpreter, a []uint64, _ []Type) (uint64, error) {
+			return 4, nil // e.g. _SC_NPROCESSORS_ONLN
+		},
+		"isatty": func(it *Interpreter, a []uint64, _ []Type) (uint64, error) { return 0, nil },
 		"abort": func(it *Interpreter, a []uint64, _ []Type) (uint64, error) {
 			return 0, &Trap{Kind: "abort", Msg: "abort()"}
 		},
@@ -802,6 +888,11 @@ func init() {
 		"pow":   math2(math.Pow),
 		"fmod":  math2(math.Mod),
 		"atan2": math2(math.Atan2),
+		"asin":  math1(math.Asin),
+		"acos":  math1(math.Acos),
+		"atan":  math1(math.Atan),
+		"log2":  math1(math.Log2),
+		"log10": math1(math.Log10),
 	}
 }
 

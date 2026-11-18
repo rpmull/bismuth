@@ -255,6 +255,9 @@ func (c *Checker) initUniverse() {
 
 func (c *Checker) LoadMain(path, src string) *Module {
 	c.userDir = filepath.Dir(path)
+	if abs, err := filepath.Abs(c.userDir); err == nil {
+		c.userDir = abs
+	}
 	for _, pn := range c.std.Prelude() {
 		m := c.loadStd(pn)
 		if m == nil {

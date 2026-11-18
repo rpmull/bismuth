@@ -297,7 +297,12 @@ func (fb *fnBuilder) genMem(v *ir.Value) error {
 	r0 := fb.reg(v.Args[0])
 	var r1 vreg
 	if v.Op == ir.OpMemset {
-		r1 = fb.extend32(v.Args[1], false)
+		if c := v.Args[1]; c.Op == ir.OpConst || c.Op == ir.OpUndef {
+			r1 = fb.mf.newVreg(clsGPR)
+			fb.movImm(r1, ir.I32, int64(uint8(c.AuxInt)))
+		} else {
+			r1 = fb.extend32(v.Args[1], false)
+		}
 	} else {
 		r1 = fb.reg(v.Args[1])
 	}
@@ -443,7 +448,7 @@ func (fb *fnBuilder) lowerCall(v *ir.Value) error {
 		fb.mf.outArg = stackSize
 	}
 	// 6. Results.
-	if v.Type != ir.Void {
+	if v.Type != ir.Void && fb.nuses[v.ID] > 0 {
 		if v.Type.IsFloat() {
 			fb.copy(fb.def(v), rXMM0)
 		} else {

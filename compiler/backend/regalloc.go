@@ -3,6 +3,7 @@ package backend
 import (
 	"fmt"
 	"math"
+	"math/bits"
 
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
@@ -157,19 +158,10 @@ func (s bitset) forEach(fn func(i int)) {
 	for w, x := range s {
 		for x != 0 {
 			t := x & -x
-			fn(w*64 + bitsTrailing(x))
+			fn(w*64 + bits.TrailingZeros64(x))
 			x ^= t
 		}
 	}
-}
-
-func bitsTrailing(x uint64) int {
-	n := 0
-	for x&1 == 0 {
-		x >>= 1
-		n++
-	}
-	return n
 }
 
 // sparseSet supports O(1) add/remove/has and iteration over members.
@@ -340,11 +332,13 @@ type irc struct {
 	worklistMoves                 []int32
 	selectStack                   []int32
 	spilled                       []int32
+	mark                          []int32
+	stamp                         int32
 }
 
 const infDegree = 1 << 30
 
-func (a *irc) cls(i int32) regClass { return a.mf.classOf(vreg(i)) }
+func (a *irc) cls(i int32) regClass { return a.mf.class[i] }
 
 func (a *irc) adjHas(u, v int32) bool {
 	if a.adjBits != nil {
@@ -372,7 +366,8 @@ func (a *irc) adjAdd(u, v int32) {
 }
 
 func (a *irc) addEdge(u, v int32) {
-	if u == v || a.cls(u) != a.cls(v) || a.adjHas(u, v) {
+	cls := a.mf.class
+	if u == v || cls[u] != cls[v] || a.adjHas(u, v) {
 		return
 	}
 	a.adjAdd(u, v)
@@ -488,22 +483,28 @@ func (a *irc) ok(t, r int32) bool {
 	return a.degree[t] < a.K(t) || a.state[t] == stPrecolored || a.adjHas(t, r)
 }
 
+// conservative is the Briggs test: the merged node has fewer than K
+// neighbors of significant degree.
 func (a *irc) conservative(u, v int32) bool {
 	k := int32(0)
 	K := a.K(u)
-	seen := map[int32]bool{}
-	count := func(n int32) {
-		if seen[n] {
-			return
-		}
-		seen[n] = true
-		if a.state[n] == stPrecolored || a.degree[n] >= K {
-			k++
+	a.stamp++
+	st := a.stamp
+	for _, x := range [2]int32{u, v} {
+		for _, n := range a.adjList[x] {
+			if s := a.state[n]; s == stSelect || s == stCoalesced || a.mark[n] == st {
+				continue
+			}
+			a.mark[n] = st
+			if a.state[n] == stPrecolored || a.degree[n] >= K {
+				k++
+				if k >= K {
+					return false
+				}
+			}
 		}
 	}
-	a.forAdjacent(u, count)
-	a.forAdjacent(v, count)
-	return k < K
+	return true
 }
 
 func (a *irc) combine(u, v int32) {
@@ -674,6 +675,8 @@ func (a *irc) run(li *liveInfo, colors [2][]int32) []int32 {
 	a.wlPos = make([]int32, n)
 	a.moveList = make([][]int32, n)
 	a.cost = make([]float64, n)
+	a.mark = make([]int32, n)
+	a.stamp = 0
 	a.moves = a.moves[:0]
 	a.mstate = a.mstate[:0]
 	a.simplifyWL, a.freezeWL, a.spillWL = nil, nil, nil
@@ -697,6 +700,7 @@ func (a *irc) run(li *liveInfo, colors [2][]int32) []int32 {
 	}
 	// Build.
 	live := newSparseSet(n)
+	crossed := make([]bool, n)
 	for bi, b := range mf.blocks {
 		w := 1.0
 		for d := 0; d < b.depth && d < 6; d++ {
@@ -704,7 +708,7 @@ func (a *irc) run(li *liveInfo, colors [2][]int32) []int32 {
 		}
 		live.clear()
 		li.liveOut[bi].forEach(func(i int) { live.add(i) })
-		step := func(uses, defs []vreg, isMove bool, early bool) {
+		step := func(uses, defs []vreg, isMove bool, early bool, isCall bool) {
 			for _, r := range uses {
 				a.cost[r] += w
 				if a.state[r] == stUnused {
@@ -725,6 +729,22 @@ func (a *irc) run(li *liveInfo, colors [2][]int32) []int32 {
 				a.moveList[defs[0]] = append(a.moveList[defs[0]], m)
 				a.moveList[uses[0]] = append(a.moveList[uses[0]], m)
 				a.worklistMoves = append(a.worklistMoves, m)
+			}
+			if isCall {
+				// The clobbered registers interfere with every value live
+				// across the call; add those edges once per value.
+				for _, l := range live.dense {
+					if l >= int32(firstVirt) && !crossed[l] {
+						crossed[l] = true
+						for _, d := range defs {
+							a.addEdge(l, int32(d))
+						}
+					}
+				}
+				for _, d := range defs {
+					live.remove(int(d))
+				}
+				defs = nil
 			}
 			for _, d := range defs {
 				live.add(int(d))
@@ -749,12 +769,12 @@ func (a *irc) run(li *liveInfo, colors [2][]int32) []int32 {
 			}
 		}
 		tu, td := mf.termRegs(&b.term)
-		step(tu, td, false, b.term.kind == tSwitch)
+		step(tu, td, false, b.term.kind == tSwitch, false)
 		for i := len(b.insts) - 1; i >= 0; i-- {
 			in := b.insts[i]
 			u, d := mf.instRegs(in)
 			isMove := in.op == mCopy && in.a.kind == oReg && in.b.kind == oReg && in.a.reg != in.b.reg
-			step(u, d, isMove, in.early)
+			step(u, d, isMove, in.early, in.op == mCall)
 		}
 	}
 	// Make worklists.
@@ -794,7 +814,6 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 	for _, s := range spilled {
 		slotOf[vreg(s)] = mf.newSlot(8, 8)
 	}
-	spillMov := func(c regClass) uint8 { return 8 }
 	for _, b := range mf.blocks {
 		var out []*inst
 		for _, in := range b.insts {
@@ -809,6 +828,12 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 				case ss && !sd:
 					out = append(out, &inst{op: mMov, sz: 8, a: in.a, b: slotOp(slotOf[in.b.reg], 0)})
 					continue
+				}
+			}
+			// use a spilled source directly as a memory operand where possible
+			if in.b.kind == oReg {
+				if slot, ok := slotOf[in.b.reg]; ok && canFoldSpill(in) && !regIn(in.a, in.b.reg) && !inList(in.uses, in.b.reg) {
+					in.b = slotOp(slot, 0)
 				}
 			}
 			var pre, post []*inst
@@ -827,10 +852,10 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 				}
 				*r = t
 				if role&roleUse != 0 && !hasLoad(pre, t) {
-					pre = append(pre, &inst{op: mMov, sz: spillMov(mf.classOf(orig)), a: regOp(t), b: slotOp(slot, 0)})
+					pre = append(pre, &inst{op: mMov, sz: 8, a: regOp(t), b: slotOp(slot, 0)})
 				}
 				if role&roleDef != 0 && !hasStore(post, t) {
-					post = append(post, &inst{op: mMov, sz: spillMov(mf.classOf(orig)), a: slotOp(slot, 0), b: regOp(t)})
+					post = append(post, &inst{op: mMov, sz: 8, a: slotOp(slot, 0), b: regOp(t)})
 				}
 			})
 			out = append(out, pre...)
@@ -859,6 +884,38 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 		out = append(out, pre...)
 		b.insts = out
 	}
+}
+
+// canFoldSpill reports whether operand b of in may be an 8-byte stack slot.
+func canFoldSpill(in *inst) bool {
+	switch in.op {
+	case mALU, mImul2, mCmov:
+		return in.a.kind == oReg
+	case mMov:
+		return in.a.kind == oReg && in.sz <= 8
+	case mMovzx, mMovsx, mCvtsi2s, mCvtts2si, mSSEDef:
+		return true
+	case mSSE:
+		switch in.sse {
+		case x86.ADDSS, x86.ADDSD, x86.SUBSS, x86.SUBSD, x86.MULSS, x86.MULSD, x86.DIVSS, x86.DIVSD,
+			x86.MINSS, x86.MINSD, x86.MAXSS, x86.MAXSD, x86.UCOMISS, x86.UCOMISD:
+			return true
+		}
+	}
+	return false
+}
+
+func regIn(o opnd, r vreg) bool {
+	return o.kind == oReg && o.reg == r || o.kind == oMem && (o.base == r || o.index == r)
+}
+
+func inList(l []vreg, r vreg) bool {
+	for _, x := range l {
+		if x == r {
+			return true
+		}
+	}
+	return false
 }
 
 func hasLoad(l []*inst, t vreg) bool {
@@ -904,6 +961,7 @@ func (mf *mfunc) allocate(framePointer bool) ([32]bool, error) {
 		}
 		li := mf.liveness()
 		spilled := a.run(li, colors)
+		mf.raRounds++
 		if len(spilled) == 0 {
 			break
 		}

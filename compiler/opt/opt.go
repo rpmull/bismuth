@@ -35,6 +35,7 @@ type Ctx struct {
 type FuncAttrs struct {
 	NoWrite   bool // never writes memory visible to the caller
 	NoRead    bool // never reads memory visible to the caller
+	NoIO      bool // no external side effects (I/O, process exit, unknown externs)
 	NoReturn  bool // never returns
 	Terminate bool // always returns (no loops, no recursion, no unknown calls)
 }
@@ -66,6 +67,14 @@ func (c *Ctx) Func(name string) *ir.Func {
 	return c.funcs[name]
 }
 
+// Removable reports whether a call to name can be deleted when unused,
+// merged with an identical call or speculated: no writes, no I/O, and it
+// always returns.
+func (c *Ctx) Removable(name string) bool {
+	a := c.Attrs(name)
+	return a != nil && a.NoWrite && a.NoIO && a.Terminate && !a.NoReturn
+}
+
 // Attrs returns inferred attributes of a callee (nil if unknown).
 func (c *Ctx) Attrs(name string) *FuncAttrs {
 	if c == nil || c.attrs == nil {
@@ -90,27 +99,28 @@ type FuncPass func(c *Ctx, f *ir.Func) bool
 
 // Passes lists the function passes by name (for tests and tools).
 var Passes = map[string]FuncPass{
-	"copyelim":   func(c *Ctx, f *ir.Func) bool { return CopyElim(f) },
-	"dce":        func(c *Ctx, f *ir.Func) bool { return DCE(f) },
-	"simplifycfg": SimplifyCFG,
-	"mem2reg":    func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) },
-	"sroa":       func(c *Ctx, f *ir.Func) bool { return SROA(f) },
-	"sccp":       func(c *Ctx, f *ir.Func) bool { return SCCP(f) },
-	"instcombine": InstCombine,
-	"gvn":        GVN,
-	"dse":        DSE,
-	"licm":       LICM,
-	"bce":        BCE,
-	"rotate":     LoopRotate,
-	"unroll":     Unroll,
-	"tailrec":    TailRec,
-	"devirt":     Devirt,
-	"likely":     LikelyHints,
-	"placeconsts": func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) },
-	"ifconvert":  IfConvert,
+	"copyelim":     func(c *Ctx, f *ir.Func) bool { return CopyElim(f) },
+	"dce":          func(c *Ctx, f *ir.Func) bool { return DCE(f) },
+	"simplifycfg":  SimplifyCFG,
+	"mem2reg":      func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) },
+	"sroa":         func(c *Ctx, f *ir.Func) bool { return SROA(f) },
+	"sccp":         func(c *Ctx, f *ir.Func) bool { return SCCP(f) },
+	"instcombine":  InstCombine,
+	"gvn":          GVN,
+	"dse":          DSE,
+	"licm":         LICM,
+	"bce":          BCE,
+	"rotate":       LoopRotate,
+	"unroll":       Unroll,
+	"tailrec":      TailRec,
+	"devirt":       Devirt,
+	"likely":       LikelyHints,
+	"placeconsts":  func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) },
+	"ifconvert":    IfConvert,
 	"loopsimplify": func(c *Ctx, f *ir.Func) bool { return LoopSimplify(f) },
-	"strength":   StrengthReduce,
-	"switchform": FormSwitches,
+	"strength":     StrengthReduce,
+	"switchform":   FormSwitches,
+	"layout":       Layout,
 }
 
 // RunPass runs the named function pass over every defined function of m.
@@ -148,7 +158,10 @@ func defined(f *ir.Func) bool { return f.Linkage != ir.LinkImport && len(f.Block
 // run applies a pass and handles verification / tracing.
 func (c *Ctx) run(name string, p FuncPass, f *ir.Func) bool {
 	ch := p(c, f)
-	if ch && c.Trace != nil {
+	if c.Trace != nil {
+		if !ch {
+			name += "(unchanged)"
+		}
 		c.Trace(name, f)
 	}
 	if c.Verify {
@@ -197,11 +210,13 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 			}
 			c.run("likely", LikelyHints, f)
 			c.run("placeconsts", func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) }, f)
+			c.run("layout", Layout, f)
 		})
 		return m.Verify()
 	}
 
 	// early per-function cleanup so the inliner sees realistic sizes
+	GlobalOpt(c)
 	c.ComputeAttrs()
 	forAll(func(f *ir.Func) { c.cleanup(f, false) })
 
@@ -212,10 +227,12 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	for r := 0; r < rounds; r++ {
 		c.ComputeAttrs()
 		Inline(c)
+		c.traceModule("inline")
 		c.Refresh()
 		c.ComputeAttrs()
 		forAll(func(f *ir.Func) { c.mainPipeline(f) })
 		GlobalDCE(c)
+		c.traceModule("globaldce")
 		c.Refresh()
 	}
 	c.ComputeAttrs()
@@ -224,9 +241,16 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 		c.mainPipeline(f)
 		c.run("likely", LikelyHints, f)
 		c.run("placeconsts", func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) }, f)
+		c.run("layout", Layout, f)
 	})
 	GlobalDCE(c)
 	return m.Verify()
+}
+
+func (c *Ctx) traceModule(name string) {
+	if c.Trace != nil {
+		c.Trace(name, nil)
+	}
 }
 
 // cleanup is the cheap scalar pipeline.
@@ -261,7 +285,12 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 		step("mem2reg", func(c *Ctx, f *ir.Func) bool { return Mem2Reg(f) })
 		step("instcombine", InstCombine)
 		step("sccp", func(c *Ctx, f *ir.Func) bool { return SCCP(f) })
-		step("devirt", Devirt)
+		if c.run("devirt", Devirt, f) {
+			changed = true
+			if c.InlineInto(f) {
+				c.traceModule("inline-devirt")
+			}
+		}
 		step("gvn", GVN)
 		step("instcombine", InstCombine)
 		step("dse", DSE)

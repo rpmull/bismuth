@@ -15,7 +15,7 @@ func (c *Ctx) ComputeAttrs() {
 	var fs []*ir.Func
 	for _, f := range c.M.Funcs {
 		if defined(f) {
-			a := &FuncAttrs{NoWrite: true, NoRead: true, NoReturn: f.NoReturn}
+			a := &FuncAttrs{NoWrite: true, NoRead: true, NoIO: true, NoReturn: f.NoReturn}
 			hasRet := false
 			for _, b := range f.Blocks {
 				if b.Kind == ir.BlockRet {
@@ -30,13 +30,13 @@ func (c *Ctx) ComputeAttrs() {
 		}
 	}
 	c.attrs = attrs
-	importAttr := func(name string) (nw, nr, term bool) {
+	importAttr := func(name string) (nw, nr, nio, term bool) {
 		f := c.funcs[name]
 		if f == nil || f.Linkage != ir.LinkImport {
-			return false, false, false
+			return false, false, false, false
 		}
-		nw, nr = libcNoWrite[name], libcNoRead[name]
-		term = (nw || nr) && !f.NoReturn && name != "exit" && name != "abort" && name != "_exit"
+		nw, nr, nio = libcNoWrite[name], libcNoRead[name], libcNoIO[name]
+		term = nio && !f.NoReturn
 		return
 	}
 	cyclic := map[string]bool{}
@@ -52,7 +52,7 @@ func (c *Ctx) ComputeAttrs() {
 		for _, f := range fs {
 			a := attrs[f.Name]
 			ai := ais[f]
-			nw, nr, term := true, true, !cyclic[f.Name]
+			nw, nr, nio, term := true, true, true, !cyclic[f.Name]
 			for _, b := range f.Blocks {
 				for _, v := range b.Values {
 					switch v.Op {
@@ -60,13 +60,16 @@ func (c *Ctx) ComputeAttrs() {
 						if ca := attrs[v.Sym]; ca != nil {
 							nw = nw && ca.NoWrite
 							nr = nr && ca.NoRead
+							nio = nio && ca.NoIO
 							term = term && ca.Terminate
 						} else {
-							w, r, t := importAttr(v.Sym)
-							nw, nr, term = nw && w, nr && r, term && t
+							w, r, io, t := importAttr(v.Sym)
+							nw, nr, nio, term = nw && w, nr && r, nio && io, term && t
 						}
 					case ir.OpCallInd, ir.OpFence:
-						nw, nr, term = false, false, false
+						nw, nr, nio, term = false, false, false, false
+					case ir.OpAtomicLoad, ir.OpAtomicStore, ir.OpAtomicAdd, ir.OpAtomicXchg, ir.OpAtomicCAS:
+						nio = false // synchronization is observable
 					default:
 						if wl, ok := ai.writeLoc(v); ok && !ai.nonEscapingAlloca(wl.base) {
 							nw = false
@@ -85,15 +88,14 @@ func (c *Ctx) ComputeAttrs() {
 					}
 				}
 			}
-			if a.NoWrite != nw || a.NoRead != nr || a.Terminate != term {
-				// NoWrite/NoRead only decrease; Terminate only increases
-				nw = nw && a.NoWrite
-				nr = nr && a.NoRead
-				term = term || a.Terminate
-				if a.NoWrite != nw || a.NoRead != nr || a.Terminate != term {
-					a.NoWrite, a.NoRead, a.Terminate = nw, nr, term
-					changed = true
-				}
+			// NoWrite/NoRead/NoIO only decrease; Terminate only increases
+			nw = nw && a.NoWrite
+			nr = nr && a.NoRead
+			nio = nio && a.NoIO
+			term = term || a.Terminate
+			if a.NoWrite != nw || a.NoRead != nr || a.NoIO != nio || a.Terminate != term {
+				a.NoWrite, a.NoRead, a.NoIO, a.Terminate = nw, nr, nio, term
+				changed = true
 			}
 		}
 	}
@@ -345,6 +347,39 @@ func Inline(c *Ctx) bool {
 		}
 	}
 	return changed
+}
+
+// InlineInto inlines eligible calls into a single function (used after
+// devirtualization exposes new direct calls).
+func (c *Ctx) InlineInto(f *ir.Func) bool {
+	m := c.M
+	sccs := callGraphSCCs(m)
+	sccOf := map[string]int{}
+	for i, s := range sccs {
+		for _, g := range s {
+			sccOf[g.Name] = i
+		}
+	}
+	sites := map[string]int{}
+	addrTaken := map[string]bool{}
+	for _, g := range m.Globals {
+		for _, r := range g.Relocs {
+			addrTaken[r.Sym] = true
+		}
+	}
+	for _, g := range m.Funcs {
+		for _, b := range g.Blocks {
+			for _, v := range b.Values {
+				switch v.Op {
+				case ir.OpCall:
+					sites[v.Sym]++
+				case ir.OpFuncAddr:
+					addrTaken[v.Sym] = true
+				}
+			}
+		}
+	}
+	return c.inlineInto(f, sccOf, sites, addrTaken, c.budget())
 }
 
 func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int, addrTaken map[string]bool, bud inlineBudget) bool {
@@ -624,4 +659,62 @@ func callGraphSCCs(m *ir.Module) [][]*ir.Func {
 		}
 	}
 	return out
+}
+
+// GlobalOpt marks internal globals that are never written (their address
+// is only used to load from) as read-only, so loads from them fold to
+// constants.
+func GlobalOpt(c *Ctx) bool {
+	m := c.M
+	written := map[string]bool{}
+	for _, g := range m.Globals {
+		for _, r := range g.Relocs {
+			written[r.Sym] = true // address stored in data: may escape
+		}
+	}
+	for _, f := range m.Funcs {
+		if !defined(f) {
+			continue
+		}
+		u := f.Users()
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op == ir.OpGlobalAddr && !written[v.Sym] && globalWritten(v, u) {
+					written[v.Sym] = true
+				}
+			}
+		}
+	}
+	changed := false
+	for _, g := range m.Globals {
+		if !g.ReadOnly && g.Linkage == ir.LinkInternal && !written[g.Name] {
+			g.ReadOnly = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+// globalWritten reports whether the pointer p (or one derived from it)
+// may be written through or escapes.
+func globalWritten(p *ir.Value, u *ir.UseInfo) bool {
+	if len(u.ControlUsers(p)) > 0 {
+		return true
+	}
+	for _, w := range u.ValueUsers(p) {
+		switch w.Op {
+		case ir.OpPtrAdd, ir.OpCopy:
+			if w.Args[0] != p || globalWritten(w, u) {
+				return true
+			}
+		case ir.OpLoad, ir.OpICmp:
+		case ir.OpMemcpy, ir.OpMemmove:
+			if w.Args[0] == p || w.Args[2] == p {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }

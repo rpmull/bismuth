@@ -725,6 +725,9 @@ func (L *Lower) LowerModule() *ir.Module {
 	L.m.Libs = append(L.m.Libs, "libm.so.6")
 	for _, cm := range L.c.CMods {
 		for _, l := range cm.Links {
+			if strings.HasPrefix(l, "-l") {
+				l = "lib" + l[2:] + ".so"
+			}
 			L.m.Libs = append(L.m.Libs, l)
 		}
 	}

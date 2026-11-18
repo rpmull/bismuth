@@ -267,6 +267,10 @@ func (g *gen) jump(to *ir.Block) {
 
 func (g *gen) stmt() {
 	g.budget--
+	if g.r.Intn(6) == 0 {
+		g.stmt2()
+		return
+	}
 	switch k := g.r.Intn(22); {
 	case k < 6:
 		vr := g.vars[g.r.Intn(len(g.vars))]
@@ -647,6 +651,155 @@ func genModule(seed int64) *ir.Module {
 		}
 		g.callees = append(g.callees, f)
 	}
-	g.function("main", nil, ir.I64, r.Intn(10)+4)
+	g.function("main", []ir.Type{ir.I64, ir.I32}, ir.I64, r.Intn(10)+4)
 	return m
+}
+
+// stmt2 generates the rarer statement kinds.
+func (g *gen) stmt2() {
+	switch g.r.Intn(6) {
+	case 0:
+		// switch on a small value
+		x := g.b.NewValue(ir.OpAnd, ir.I32, g.expr(ir.I32, 2), g.cint(ir.I32, 7))
+		n := g.r.Intn(3) + 1
+		merge := g.newBlock()
+		sw := g.b
+		sw.Kind = ir.BlockSwitch
+		sw.SetControl(x)
+		used := map[int64]bool{}
+		var targets []*ir.Block
+		for i := 0; i < n; i++ {
+			v := int64(g.r.Intn(8))
+			if used[v] {
+				continue
+			}
+			used[v] = true
+			sw.SwitchVals = append(sw.SwitchVals, v)
+			targets = append(targets, g.newBlock())
+		}
+		def := g.newBlock()
+		for _, t := range targets {
+			sw.AddEdge(t)
+		}
+		sw.AddEdge(def)
+		for _, t := range append(targets, def) {
+			g.b = t
+			if g.budget > 0 && g.r.Intn(3) > 0 {
+				g.stmt()
+			}
+			g.jump(merge)
+		}
+	case 1:
+		if g.loopDepth >= 2 {
+			return
+		}
+		// loop with an early exit: for i < n { if c break; ... }
+		g.loopDepth++
+		ctr := g.f.NewValue(ir.OpAlloca, ir.Ptr)
+		ctr.AuxInt, ctr.Aux2 = 8, 8
+		g.f.Entry().InsertAt(len(g.f.ParamValues), ctr)
+		g.b.NewValue(ir.OpStore, ir.Void, ctr, g.cint(ir.I64, 0))
+		hdr, body, cont, exit := g.newBlock(), g.newBlock(), g.newBlock(), g.newBlock()
+		g.jump(hdr)
+		i := hdr.NewValue(ir.OpLoad, ir.I64, ctr)
+		c := hdr.NewValue(ir.OpICmp, ir.I1, i, hdr.Func.ConstInt(ir.I64, int64(g.r.Intn(9))))
+		c.AuxInt = int64(ir.PredSLT)
+		hdr.Kind = ir.BlockIf
+		hdr.SetControl(c)
+		hdr.AddEdge(body)
+		hdr.AddEdge(exit)
+		g.b = body
+		bc := g.cond(2)
+		body.Kind = ir.BlockIf
+		body.SetControl(bc)
+		body.AddEdge(exit)
+		body.AddEdge(cont)
+		g.b = cont
+		if g.budget > 0 {
+			g.stmt()
+		}
+		i2 := g.b.NewValue(ir.OpAdd, ir.I64, i, g.cint(ir.I64, 1))
+		g.b.NewValue(ir.OpStore, ir.Void, ctr, i2)
+		g.jump(hdr)
+		g.b = exit
+		g.loopDepth--
+	case 2:
+		// atomics on a variable-sized global slot
+		ga := g.b.NewValue(ir.OpGlobalAddr, ir.Ptr)
+		ga.Sym = "garr"
+		p := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, ga, g.cint(ir.I64, 56))
+		vr := g.vars[g.r.Intn(len(g.vars))]
+		var r *ir.Value
+		switch g.r.Intn(3) {
+		case 0:
+			r = g.b.NewValue(ir.OpAtomicAdd, ir.I64, p, g.expr(ir.I64, 1))
+		case 1:
+			r = g.b.NewValue(ir.OpAtomicXchg, ir.I64, p, g.expr(ir.I64, 1))
+		default:
+			old := g.b.NewValue(ir.OpAtomicLoad, ir.I64, p)
+			ok := g.b.NewValue(ir.OpAtomicCAS, ir.I1, p, old, g.expr(ir.I64, 1))
+			r = g.b.NewValue(ir.OpZExt, ir.I64, ok)
+		}
+		g.b.NewValue(ir.OpStore, ir.Void, vr.p, g.conv(r, vr.t))
+	case 3:
+		if g.loopDepth >= 2 {
+			return
+		}
+		// canonical bounds-checked loop: for i in 0..len { acc += list.slot(i) }
+		g.loopDepth++
+		lp := g.listPtr()
+		lenp := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, lp, g.cint(ir.I64, 8))
+		n := g.b.NewValue(ir.OpLoad, ir.I64, lenp)
+		ctr := g.f.NewValue(ir.OpAlloca, ir.Ptr)
+		ctr.AuxInt, ctr.Aux2 = 8, 8
+		g.f.Entry().InsertAt(len(g.f.ParamValues), ctr)
+		g.b.NewValue(ir.OpStore, ir.Void, ctr, g.cint(ir.I64, 0))
+		hdr, body, exit := g.newBlock(), g.newBlock(), g.newBlock()
+		g.jump(hdr)
+		i := hdr.NewValue(ir.OpLoad, ir.I64, ctr)
+		c := hdr.NewValue(ir.OpICmp, ir.I1, i, n)
+		c.AuxInt = int64(ir.PredSLT)
+		hdr.Kind = ir.BlockIf
+		hdr.SetControl(c)
+		hdr.AddEdge(body)
+		hdr.AddEdge(exit)
+		g.b = body
+		cv := g.b.NewValue(ir.OpCall, ir.Ptr, lp, i)
+		cv.Sym = g.accessor.Name
+		cv.Sig = &ir.Sig{Params: []ir.Type{ir.Ptr, ir.I64}, Ret: ir.Ptr}
+		x := g.b.NewValue(ir.OpLoad, ir.I64, cv)
+		vr := g.vars[g.r.Intn(len(g.vars))]
+		old := g.conv(g.b.NewValue(ir.OpLoad, vr.t, vr.p), ir.I64)
+		g.b.NewValue(ir.OpStore, ir.Void, vr.p, g.conv(g.b.NewValue(ir.OpAdd, ir.I64, old, x), vr.t))
+		if g.r.Intn(2) == 0 {
+			// write back through the slot too
+			cv2 := g.b.NewValue(ir.OpCall, ir.Ptr, lp, i)
+			cv2.Sym = g.accessor.Name
+			cv2.Sig = cv.Sig
+			g.b.NewValue(ir.OpStore, ir.Void, cv2, g.b.NewValue(ir.OpAdd, ir.I64, x, i))
+		}
+		g.b.NewValue(ir.OpStore, ir.Void, ctr, g.b.NewValue(ir.OpAdd, ir.I64, i, g.cint(ir.I64, 1)))
+		g.jump(hdr)
+		g.b = exit
+		g.loopDepth--
+	case 4:
+		// change the list length (0..8): later loops see a runtime bound
+		lp := g.listPtr()
+		lenp := g.b.NewValue(ir.OpPtrAdd, ir.Ptr, lp, g.cint(ir.I64, 8))
+		x := g.b.NewValue(ir.OpURem, ir.I64, g.expr(ir.I64, 2), g.cint(ir.I64, 9))
+		g.b.NewValue(ir.OpStore, ir.Void, lenp, x)
+	default:
+		// struct copy to/from the global array (memory that may alias)
+		if len(g.structs) == 0 {
+			return
+		}
+		s := g.structs[g.r.Intn(len(g.structs))]
+		ga := g.b.NewValue(ir.OpGlobalAddr, ir.Ptr)
+		ga.Sym = "garr"
+		if g.r.Intn(2) == 0 {
+			g.b.NewValue(ir.OpMemcpy, ir.Void, ga, s.p, g.cint(ir.I64, s.size))
+		} else {
+			g.b.NewValue(ir.OpMemcpy, ir.Void, s.p, ga, g.cint(ir.I64, s.size))
+		}
+	}
 }

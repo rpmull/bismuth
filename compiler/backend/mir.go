@@ -421,11 +421,11 @@ type mfunc struct {
 	blocks []*mblock // layout order; blocks[0] is the entry
 	class  []regClass
 	// noSpill marks short-lived temporaries created by spill code.
-	noSpill []bool
-	slots   []slotInfo
-	outArg  int64 // bytes of outgoing stack arguments
-	hasCall bool
-	retMem  bool // C ABI: return the sret pointer in rax (handled by isel)
+	noSpill  []bool
+	slots    []slotInfo
+	outArg   int64 // bytes of outgoing stack arguments
+	hasCall  bool
+	raRounds int
 }
 
 func (mf *mfunc) newVreg(c regClass) vreg {
@@ -443,6 +443,16 @@ func (mf *mfunc) classOf(r vreg) regClass {
 		return clsGPR
 	}
 	return mf.class[r]
+}
+
+func (mf *mfunc) maxAlign() int64 {
+	m := int64(1)
+	for _, s := range mf.slots {
+		if s.align > m {
+			m = s.align
+		}
+	}
+	return m
 }
 
 func (mf *mfunc) newSlot(size, align int64) int {

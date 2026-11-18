@@ -70,6 +70,12 @@ func Mem2Reg(f *ir.Func) bool {
 		return v
 	}
 
+	// create the placeholders up front: inserting into the entry block
+	// while renaming iterates over it would skip values
+	for _, t := range types {
+		undef(t)
+	}
+
 	// phi placement
 	phiOf := map[*ir.Value]int{} // phi -> alloca index
 	for ai, a := range allocs {

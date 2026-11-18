@@ -8,14 +8,15 @@ import (
 )
 
 type emitter struct {
-	a      *x86.Asm
-	mf     *mfunc
-	fp     bool
-	saved  []x86.Reg // callee-saved registers pushed (in push order, excluding rbp when fp)
-	frame  int64     // bytes allocated by sub rsp
-	npush  int64     // number of pushed registers (incl. rbp)
-	labels map[*mblock]x86.Label
-	tables []jumpTable
+	a       *x86.Asm
+	mf      *mfunc
+	fp      bool
+	saved   []x86.Reg // callee-saved registers pushed (in push order, excluding rbp when fp)
+	frame   int64     // bytes allocated by sub rsp
+	realign int64     // stack realignment (> 16) done with and rsp, -realign
+	npush   int64     // number of pushed registers (incl. rbp)
+	labels  map[*mblock]x86.Label
+	tables  []jumpTable
 }
 
 type jumpTable struct {
@@ -54,7 +55,7 @@ func (e *emitter) layoutFrame(used [32]bool) {
 			needAlign = true
 		}
 	}
-	frame := off
+	frame := (off + 7) &^ 7
 	if needAlign || frame > 0 {
 		// make rsp 16-byte aligned: (frame + 8*npush + 8) % 16 == 0
 		for (frame+8*e.npush+8)%16 != 0 {
@@ -62,6 +63,9 @@ func (e *emitter) layoutFrame(used [32]bool) {
 		}
 	}
 	e.frame = frame
+	if a := mf.maxAlign(); a > 16 {
+		e.realign = a
+	}
 }
 
 func (e *emitter) preg(r vreg) x86.Reg {
@@ -95,8 +99,13 @@ func (e *emitter) mem(o opnd) x86.Mem {
 	case fOutArg:
 		m.Base = x86.RSP
 	case fInArg:
-		m.Base = x86.RSP
-		disp += e.frame + 8*e.npush + 8
+		if e.fp {
+			m.Base = x86.RBP
+			disp += 16
+		} else {
+			m.Base = x86.RSP
+			disp += e.frame + 8*e.npush + 8
+		}
 	}
 	if o.base != noReg {
 		if m.Base != x86.NoReg {
@@ -366,6 +375,9 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used [32]bool) {
 	if e.frame > 0 {
 		a.ALU(x86.SUB, 8, x86.R(x86.RSP), x86.Imm(e.frame))
 	}
+	if e.realign > 0 {
+		a.ALU(x86.AND, 8, x86.R(x86.RSP), x86.Imm(-e.realign))
+	}
 	start := resolve(mf.blocks[0])
 	if len(emitted) == 0 || emitted[0] != start {
 		a.Jmp(lbl(start))
@@ -391,9 +403,20 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used [32]bool) {
 	e.tables = nil
 }
 
+func (e *emitter) dupOK(h *mblock) bool {
+	for _, in := range h.insts {
+		if in.op == mCall {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *emitter) epilogue() {
 	a := e.a
-	if e.frame > 0 {
+	if e.realign > 0 {
+		a.Lea(8, x86.RSP, x86.BaseDisp(x86.RBP, int32(-8*len(e.saved))))
+	} else if e.frame > 0 {
 		a.ALU(x86.ADD, 8, x86.R(x86.RSP), x86.Imm(e.frame))
 	}
 	for i := len(e.saved) - 1; i >= 0; i-- {
@@ -411,9 +434,19 @@ func (e *emitter) term(b *mblock, next *mblock, lbl func(*mblock) x86.Label) {
 	isNext := func(s *mblock) bool { return next != nil && resolve(s) == next }
 	switch t.kind {
 	case tJmp:
-		if !isNext(t.succs[0]) {
-			a.Jmp(lbl(t.succs[0]))
+		if isNext(t.succs[0]) {
+			return
 		}
+		// Tail-duplicate a small conditional block instead of jumping to
+		// it (this rotates loops: the latch tests the condition itself).
+		if h := resolve(t.succs[0]); h != b && h.term.kind == tBr && len(h.insts) <= 4 && e.dupOK(h) {
+			for i, in := range h.insts {
+				e.inst(h, i, in)
+			}
+			e.term(h, next, lbl)
+			return
+		}
+		a.Jmp(lbl(t.succs[0]))
 	case tBr:
 		T, F := t.succs[0], t.succs[1]
 		if resolve(T) == resolve(F) {

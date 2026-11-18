@@ -185,6 +185,13 @@ var libcNoWrite = map[string]bool{
 	"ceil": true, "fabs": true, "round": true, "trunc": true, "pow": true, "fmod": true, "atan2": true,
 }
 
+// libc functions without external side effects (besides their result).
+var libcNoIO = map[string]bool{
+	"strlen": true, "strcmp": true, "memcmp": true,
+	"sqrt": true, "sin": true, "cos": true, "tan": true, "exp": true, "log": true, "floor": true,
+	"ceil": true, "fabs": true, "round": true, "trunc": true, "pow": true, "fmod": true, "atan2": true,
+}
+
 // libc functions that never read caller-visible memory.
 var libcNoRead = map[string]bool{
 	"putchar": true, "malloc": true, "calloc": true, "abort": true, "exit": true, "_exit": true,

@@ -12,15 +12,39 @@ import (
 func LoopSimplify(f *ir.Func) bool {
 	RemoveUnreachable(f)
 	changed := false
-	for iter := 0; iter < 200; iter++ {
+	for sweep := 0; sweep < 64; sweep++ {
 		dom := f.Dominators()
 		lf := f.Loops(dom)
+		// loops whose structure changed this sweep; their relatives'
+		// block sets are stale until the next sweep
+		dirty := map[*ir.Loop]bool{}
+		related := func(l *ir.Loop) bool {
+			for p := l; p != nil; p = p.Parent {
+				if dirty[p] {
+					return true
+				}
+			}
+			var down func(x *ir.Loop) bool
+			down = func(x *ir.Loop) bool {
+				if dirty[x] {
+					return true
+				}
+				for _, c := range x.Children {
+					if down(c) {
+						return true
+					}
+				}
+				return false
+			}
+			return down(l)
+		}
 		did := false
 		for _, l := range lf.Loops {
 			h := l.Header
-			if h == f.Entry() {
+			if h == f.Entry() || related(l) {
 				continue
 			}
+			fixed := false
 			// preheader
 			if l.Preheader() == nil {
 				var outside []*ir.Block
@@ -31,35 +55,35 @@ func LoopSimplify(f *ir.Func) bool {
 				}
 				if len(outside) > 0 {
 					f.SplitPreds(h, outside)
-					did = true
-					break
+					fixed = true
 				}
 			}
 			// single latch
-			if lat := l.Latches(); len(lat) > 1 {
+			if lat := l.Latches(); !fixed && len(lat) > 1 {
 				f.SplitPreds(h, lat)
-				did = true
-				break
+				fixed = true
 			}
 			// dedicated exits
-			for _, e := range l.ExitBlocks() {
-				var in []*ir.Block
-				out := false
-				for _, p := range e.Preds {
-					if l.Contains(p) {
-						in = append(in, p)
-					} else {
-						out = true
+			if !fixed {
+				for _, e := range l.ExitBlocks() {
+					var in []*ir.Block
+					out := false
+					for _, p := range e.Preds {
+						if l.Contains(p) {
+							in = append(in, p)
+						} else {
+							out = true
+						}
+					}
+					if out && len(in) > 0 {
+						f.SplitPreds(e, in)
+						fixed = true
 					}
 				}
-				if out && len(in) > 0 {
-					f.SplitPreds(e, in)
-					did = true
-					break
-				}
 			}
-			if did {
-				break
+			if fixed {
+				dirty[l] = true
+				did = true
 			}
 		}
 		if !did {
@@ -210,7 +234,7 @@ func LICM(c *Ctx, f *ir.Func) bool {
 						}
 					case v.Op == ir.OpCall:
 						a := c.Attrs(v.Sym)
-						if a != nil && a.NoWrite && a.Terminate && !a.NoReturn {
+						if c.Removable(v.Sym) {
 							if a.NoRead || !callReadsLoopWritten(ai, writers, v) {
 								ok = guaranteedToExecute(lc, l, b)
 							}
@@ -278,13 +302,34 @@ const rotateMaxHeader = 16
 // the bottom and the body is guaranteed to run once the loop is entered.
 func LoopRotate(c *Ctx, f *ir.Func) bool {
 	changed := false
-	for iter := 0; iter < 32; iter++ {
+	for sweep := 0; sweep < 32; sweep++ {
 		lc := newLoopCtx(f)
+		done := map[*ir.Loop]bool{}
+		related := func(l *ir.Loop) bool {
+			for p := l.Parent; p != nil; p = p.Parent {
+				if done[p] {
+					return true
+				}
+			}
+			var down func(x *ir.Loop) bool
+			down = func(x *ir.Loop) bool {
+				for _, ch := range x.Children {
+					if done[ch] || down(ch) {
+						return true
+					}
+				}
+				return false
+			}
+			return down(l)
+		}
 		did := false
 		for _, l := range lc.lf.Loops {
+			if related(l) {
+				continue
+			}
 			if rotateLoop(f, lc, l) {
+				done[l] = true
 				did = true
-				break
 			}
 		}
 		if !did {

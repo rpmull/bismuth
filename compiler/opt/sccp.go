@@ -57,6 +57,7 @@ func SCCP(f *ir.Func) bool {
 		}
 	}
 	changed := false
+	var repl []*ir.Value
 	for _, b := range f.Blocks {
 		if !s.execB[b.ID] {
 			continue
@@ -66,9 +67,17 @@ func SCCP(f *ir.Func) bool {
 			if l.k != latConst || v.Op == ir.OpConst || v.Op.HasSideEffects() || v.Type == ir.Void {
 				continue
 			}
-			k := f.ConstOfBits(v.Type, l.c)
-			v.BecomeCopy(k)
-			changed = true
+			repl = append(repl, v)
+		}
+	}
+	for _, v := range repl {
+		k := f.ConstOfBits(v.Type, s.val[v.ID].c)
+		v.BecomeCopy(k)
+		changed = true
+	}
+	for _, b := range f.Blocks {
+		if !s.execB[b.ID] {
+			continue
 		}
 		// fold branches whose condition is constant on executable paths
 		if b.Kind == ir.BlockIf || b.Kind == ir.BlockSwitch {

@@ -130,14 +130,15 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		used, err := mf.allocate(fp)
+		ffp := fp || mf.maxAlign() > 16
+		used, err := mf.allocate(ffp)
 		if err != nil {
 			return nil, err
 		}
 		if opts.DumpMIR != nil {
 			opts.DumpMIR(f.Name, mf.String())
 		}
-		e := &emitter{a: ms.asm, mf: mf, fp: fp}
+		e := &emitter{a: ms.asm, mf: mf, fp: ffp}
 		e.emitFunc(ms.funcLabel[f.Name], used)
 		ends[i] = ms.asm.NewLabel()
 		ms.asm.Bind(ends[i])

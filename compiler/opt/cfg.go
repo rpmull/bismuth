@@ -133,6 +133,9 @@ func SimplifyCFG(c *Ctx, f *ir.Func) bool {
 		if threadEmpty(f) {
 			ch = true
 		}
+		if threadPhiBranches(f) {
+			ch = true
+		}
 		if !ch {
 			break
 		}
@@ -468,7 +471,7 @@ func FormSwitches(c *Ctx, f *ir.Func) bool {
 		var chain []*ir.Block
 		for {
 			cx, ck, ok := eqTest(cur)
-			if !ok || cx != x || (cur != b && (len(cur.Preds) != 1 || len(cur.Values) != 1)) {
+			if !ok || cx != x || (cur != b && (len(cur.Preds) != 1 || !onlyCmpAndConsts(cur))) {
 				def = cur
 				break
 			}
@@ -534,4 +537,134 @@ func eqTest(b *ir.Block) (*ir.Value, uint64, bool) {
 		return nil, 0, false
 	}
 	return c.Args[0], ir.ConstBits(c.Args[1]), true
+}
+
+// onlyCmpAndConsts reports whether b holds nothing but constants and its
+// controlling compare.
+func onlyCmpAndConsts(b *ir.Block) bool {
+	for _, v := range b.Values {
+		if v.Op != ir.OpConst && v != b.Controls[0] {
+			return false
+		}
+	}
+	return true
+}
+
+// threadPhiBranches implements jump threading for blocks that only merge
+// a condition and branch on it (the shape of lowered && and ||):
+//
+//	b: c = Phi(..., a_j, ...); If c -> t, e
+//
+// When the value of a_j is known on the edge from pred j (a constant, or
+// the condition pred j itself branched on), that edge is redirected to the
+// successor b would take, skipping b.
+func threadPhiBranches(f *ir.Func) bool {
+	var dom *ir.DomTree
+	changed := false
+	for _, b := range f.Blocks {
+		if b.Kind != ir.BlockIf || b == f.Entry() || len(b.Preds) < 2 {
+			continue
+		}
+		c := b.Controls[0]
+		if c.Op != ir.OpPhi || c.Block != b || b.Succs[0] == b.Succs[1] {
+			continue
+		}
+		// b holds only phis; they may be used only by b's control and by
+		// phis of b's successors (on the edges from b)
+		ok := true
+		for _, v := range b.Values {
+			if v.Op != ir.OpPhi {
+				ok = false
+			}
+		}
+		if !ok || !phisLocal(f, b) {
+			continue
+		}
+		if dom == nil {
+			dom = f.Dominators()
+		}
+		header := false
+		for _, p := range b.Preds {
+			if dom.Dominates(b, p) {
+				header = true
+			}
+		}
+		if header {
+			continue
+		}
+		for j := 0; j < len(b.Preds); j++ {
+			p := b.Preds[j]
+			a := c.Args[j]
+			known, val := false, false
+			if x, isC := cbits(a); isC {
+				known, val = true, x&1 != 0
+			} else if p.Kind == ir.BlockIf && p.Controls[0] == a && p.Succs[0] != p.Succs[1] {
+				known, val = true, p.Succs[0] == b
+			}
+			if !known {
+				continue
+			}
+			k := 1
+			if val {
+				k = 0
+			}
+			s := b.Succs[k]
+			if s == b || s.NumPhis() > 0 && s.PredIndex(p) >= 0 {
+				continue
+			}
+			// args for s's phis on the new edge p->s
+			bi := b.EdgePredIndex(k)
+			var args []*ir.Value
+			for _, sp := range s.Phis() {
+				x := sp.Args[bi]
+				if x.Block == b && x.Op == ir.OpPhi {
+					x = x.Args[j]
+				}
+				args = append(args, x)
+			}
+			// redirect p's edge (the one corresponding to pred slot j)
+			pk := edgeOfPred(b, j)
+			p.RedirectSucc(pk, s)
+			for i, sp := range s.Phis() {
+				sp.AddArg(args[i])
+			}
+			changed = true
+			j-- // pred slot j was removed from b
+		}
+	}
+	return changed
+}
+
+// phisLocal reports whether b's phis are used only by b's own control and
+// by phi args of b's successors on edges from b.
+func phisLocal(f *ir.Func, b *ir.Block) bool {
+	n := b.NumPhis()
+	if n == 0 {
+		return true
+	}
+	isPhi := map[*ir.Value]bool{}
+	for _, v := range b.Values[:n] {
+		isPhi[v] = true
+	}
+	for _, x := range f.Blocks {
+		for _, v := range x.Values {
+			for j, a := range v.Args {
+				if !isPhi[a] {
+					continue
+				}
+				if v.Op == ir.OpPhi && x.Preds[j] == b && x != b {
+					continue
+				}
+				return false
+			}
+		}
+		if x != b {
+			for _, c := range x.Controls {
+				if isPhi[c] {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }

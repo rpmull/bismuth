@@ -185,7 +185,7 @@ func (fb *fnBuilder) canDeferCmp(v *ir.Value) bool {
 
 // isIndexCandidate reports whether v (an offset) can become index*scale.
 func scaleOf(v *ir.Value) (*ir.Value, int, bool) {
-	if v.Type != ir.I64 || len(v.Args) != 2 {
+	if (v.Type != ir.I64 && v.Type != ir.I32) || len(v.Args) != 2 {
 		return nil, 0, false
 	}
 	c := v.Args[1]
@@ -213,7 +213,13 @@ type addrMatch struct {
 	disp        int64
 	slot        int // alloca slot, -1 if none
 	sym         string
-	consumed    []*ir.Value
+	symVal      *ir.Value
+	consumed    []consumeEdge
+}
+
+// consumeEdge records that user folds val into an addressing mode.
+type consumeEdge struct {
+	val, user *ir.Value
 }
 
 func (fb *fnBuilder) isInternalGlobal(v *ir.Value) bool {
@@ -227,9 +233,14 @@ func (fb *fnBuilder) isInternalGlobal(v *ir.Value) bool {
 // matchAddr decomposes an address value. fold(x) says whether interior
 // value x may be folded (not materialized). With top set, v itself is a
 // PtrAdd being materialized (its own structure is always used).
-func (fb *fnBuilder) matchAddr(v *ir.Value, top bool, fold func(*ir.Value) bool) addrMatch {
+func (fb *fnBuilder) matchAddr(v *ir.Value, site *ir.Value, top bool, fold func(*ir.Value) bool) addrMatch {
 	am := addrMatch{slot: -1, scale: 1}
 	var offs []*ir.Value // non-constant offsets (at most one)
+	var owner *ir.Value  // PtrAdd owning offs[0]
+	parent := site
+	if top {
+		parent = v
+	}
 	cur := v
 	for depth := 0; cur.Op == ir.OpPtrAdd && depth < 6; depth++ {
 		isTop := depth == 0 && top
@@ -244,10 +255,12 @@ func (fb *fnBuilder) matchAddr(v *ir.Value, top bool, fold func(*ir.Value) bool)
 				break
 			}
 			offs = append(offs, o)
+			owner = cur
 		}
 		if !isTop {
-			am.consumed = append(am.consumed, cur)
+			am.consumed = append(am.consumed, consumeEdge{cur, parent})
 		}
+		parent = cur
 		cur = cur.Args[0]
 	}
 	switch {
@@ -255,13 +268,15 @@ func (fb *fnBuilder) matchAddr(v *ir.Value, top bool, fold func(*ir.Value) bool)
 		am.slot = fb.allocas[cur.ID]
 	case fb.isInternalGlobal(cur) && len(offs) == 0:
 		am.sym = cur.Sym
+		am.symVal = cur
+		am.consumed = append(am.consumed, consumeEdge{cur, parent})
 	default:
 		am.base = cur
 	}
 	for _, o := range offs {
 		if x, s, ok := scaleOf(o); ok && fold(o) {
 			am.index, am.scale = x, s
-			am.consumed = append(am.consumed, o)
+			am.consumed = append(am.consumed, consumeEdge{o, owner})
 			continue
 		}
 		if o.Op == ir.OpAdd && o.Type == ir.I64 && o.Args[1].Op == ir.OpConst && fold(o) {
@@ -269,7 +284,7 @@ func (fb *fnBuilder) matchAddr(v *ir.Value, top bool, fold func(*ir.Value) bool)
 			if x, s, ok := scaleOf(o.Args[0]); ok && fold(o.Args[0]) && x86.FitsInt32(am.disp+c) {
 				am.index, am.scale = x, s
 				am.disp += c
-				am.consumed = append(am.consumed, o, o.Args[0])
+				am.consumed = append(am.consumed, consumeEdge{o, owner}, consumeEdge{o.Args[0], o})
 				continue
 			}
 		}
@@ -288,14 +303,38 @@ func (fb *fnBuilder) analyzeAddrs() {
 		}
 		return false
 	}
+	// distinct users per value (a block control counts as one non-folding user)
+	nusers := make([]int32, n)
+	for _, b := range fb.order {
+		for _, v := range b.Values {
+			seen := map[*ir.Value]bool{}
+			ctrl := false
+			for _, u := range fb.users[v.ID] {
+				if u.v == nil {
+					ctrl = true
+				} else {
+					seen[u.v] = true
+				}
+			}
+			nusers[v.ID] = int32(len(seen))
+			if ctrl {
+				nusers[v.ID]++
+			}
+		}
+	}
 	var count []int32
 	for iter := 0; iter < 50; iter++ {
 		count = make([]int32, n)
+		consumers := map[[2]int]bool{}
 		fold := func(x *ir.Value) bool { return cand(x) && !mat[x.ID] }
-		site := func(addr *ir.Value, top bool) {
-			am := fb.matchAddr(addr, top, fold)
+		site := func(addr, user *ir.Value, top bool) {
+			am := fb.matchAddr(addr, user, top, fold)
 			for _, c := range am.consumed {
-				count[c.ID]++
+				k := [2]int{c.val.ID, c.user.ID}
+				if !consumers[k] {
+					consumers[k] = true
+					count[c.val.ID]++
+				}
 			}
 		}
 		for _, b := range fb.order {
@@ -303,13 +342,28 @@ func (fb *fnBuilder) analyzeAddrs() {
 				switch v.Op {
 				case ir.OpLoad, ir.OpStore, ir.OpAtomicLoad, ir.OpAtomicStore, ir.OpAtomicAdd, ir.OpAtomicXchg, ir.OpAtomicCAS,
 					ir.OpMemcpy, ir.OpMemmove, ir.OpMemset:
-					site(v.Args[0], false)
+					site(v.Args[0], v, false)
 					if (v.Op == ir.OpMemcpy || v.Op == ir.OpMemmove) && v.Args[1].Op == ir.OpPtrAdd {
-						site(v.Args[1], false)
+						site(v.Args[1], v, false)
 					}
 				case ir.OpPtrAdd:
 					if mat[v.ID] {
-						site(v, true)
+						site(v, v, true)
+					}
+				}
+			}
+		}
+		// Adds that are computed (not folded into addresses) can fold a
+		// scaled operand: a + (x << k) as lea [a + x*2^k].
+		for _, b := range fb.order {
+			for _, v := range b.Values {
+				if v.Op == ir.OpAdd && (mat[v.ID] || count[v.ID] < nusers[v.ID]) {
+					if x := fb.addScaledArg(v, fold); x != nil {
+						k := [2]int{x.ID, v.ID}
+						if !consumers[k] {
+							consumers[k] = true
+							count[x.ID]++
+						}
 					}
 				}
 			}
@@ -317,7 +371,7 @@ func (fb *fnBuilder) analyzeAddrs() {
 		changed := false
 		for _, b := range fb.order {
 			for _, v := range b.Values {
-				if cand(v) && !mat[v.ID] && count[v.ID] < fb.nuses[v.ID] {
+				if cand(v) && !mat[v.ID] && count[v.ID] < nusers[v.ID] {
 					mat[v.ID] = true
 					changed = true
 				}
@@ -329,11 +383,31 @@ func (fb *fnBuilder) analyzeAddrs() {
 	}
 	for _, b := range fb.order {
 		for _, v := range b.Values {
-			if cand(v) && !mat[v.ID] && fb.nuses[v.ID] > 0 && count[v.ID] == fb.nuses[v.ID] {
+			if cand(v) && !mat[v.ID] && nusers[v.ID] > 0 && count[v.ID] == nusers[v.ID] {
 				fb.absorb[v.ID] = true
+			}
+			// A global address with several uses that cannot all be folded
+			// as RIP-relative operands is computed once into a register.
+			if v.Op == ir.OpGlobalAddr && fb.nuses[v.ID] > 1 && count[v.ID] < nusers[v.ID] {
+				fb.absorb[v.ID] = false
 			}
 		}
 	}
+}
+
+// addScaledArg returns the scaled-index operand of an Add that can be
+// folded into an LEA (nil if none).
+func (fb *fnBuilder) addScaledArg(v *ir.Value, fold func(*ir.Value) bool) *ir.Value {
+	if v.Type != ir.I64 && v.Type != ir.I32 {
+		return nil
+	}
+	for i := 1; i >= 0; i-- {
+		a, other := v.Args[i], v.Args[1-i]
+		if _, _, ok := scaleOf(a); ok && fold(a) && a != other && other.Op != ir.OpConst {
+			return a
+		}
+	}
+	return nil
 }
 
 // loadFoldable reports whether the user u can take the load at argument i
@@ -494,6 +568,9 @@ func (fb *fnBuilder) reg(v *ir.Value) vreg {
 	case ir.OpConst, ir.OpUndef:
 		return fb.constReg(v)
 	case ir.OpGlobalAddr, ir.OpFuncAddr:
+		if !fb.absorb[v.ID] {
+			return fb.def(v)
+		}
 		r := fb.newReg(ir.Ptr)
 		fb.addrOfSym(r, v)
 		return r
@@ -591,10 +668,12 @@ func (fb *fnBuilder) src(v *ir.Value, sz uint8, allowImm, allowMem bool) opnd {
 	return regOp(fb.reg(v))
 }
 
-func (fb *fnBuilder) addr(p *ir.Value) opnd { return fb.addrFrom(fb.matchAddr(p, false, fb.foldable)) }
+func (fb *fnBuilder) addr(p *ir.Value) opnd {
+	return fb.addrFrom(fb.matchAddr(p, nil, false, fb.foldable))
+}
 
 func (fb *fnBuilder) addrTop(p *ir.Value) opnd {
-	return fb.addrFrom(fb.matchAddr(p, true, fb.foldable))
+	return fb.addrFrom(fb.matchAddr(p, p, true, fb.foldable))
 }
 
 func (fb *fnBuilder) foldable(x *ir.Value) bool {
@@ -882,8 +961,8 @@ func (fb *fnBuilder) build() error {
 			if align <= 0 {
 				align = 1
 			}
-			if align > 16 {
-				return fmt.Errorf("%s: alloca alignment %d > 16 is not supported", f.Name, align)
+			if align&(align-1) != 0 {
+				return fmt.Errorf("%s: alloca alignment %d is not a power of two", f.Name, align)
 			}
 			fb.allocas[v.ID] = mf.newSlot(size, align)
 		}
@@ -906,6 +985,9 @@ func (fb *fnBuilder) build() error {
 		for _, v := range b.Values {
 			if fb.absorb[v.ID] {
 				continue
+			}
+			if fb.nuses[v.ID] == 0 && !v.Op.HasSideEffects() {
+				continue // dead pure value
 			}
 			if err := fb.value(v); err != nil {
 				return fmt.Errorf("%s: v%d (%s): %v", f.Name, v.ID, v.Op, err)
@@ -1017,7 +1099,9 @@ func (fb *fnBuilder) value(v *ir.Value) error {
 		fb.emit(&inst{op: mSetcc, sz: 1, cc: x86.CondE, a: regOp(fb.def(v))})
 	case ir.OpFence:
 		fb.emit(&inst{op: mMfence})
-	case ir.OpPhi, ir.OpParam, ir.OpConst, ir.OpUndef, ir.OpAlloca, ir.OpGlobalAddr, ir.OpFuncAddr:
+	case ir.OpGlobalAddr, ir.OpFuncAddr:
+		fb.addrOfSym(fb.def(v), v)
+	case ir.OpPhi, ir.OpParam, ir.OpConst, ir.OpUndef, ir.OpAlloca:
 		// handled elsewhere
 	default:
 		return fmt.Errorf("unsupported op %s", v.Op)
@@ -1094,6 +1178,17 @@ func (fb *fnBuilder) genArith(v *ir.Value, d vreg) {
 	}
 	switch v.Op {
 	case ir.OpAdd:
+		if sc := fb.addScaledArg(v, fb.foldable); sc != nil {
+			x, s, _ := scaleOf(sc)
+			other := v.Args[0]
+			if other == sc {
+				other = v.Args[1]
+			}
+			m := memBase(fb.reg(other), 0)
+			m.index, m.scale = fb.reg(x), uint8(s)
+			fb.emit(&inst{op: mLea, sz: sz, a: regOp(d), b: m})
+			return
+		}
 		if x, ok := immOf(b, sz); ok {
 			ra := fb.reg(a)
 			if x == 0 {
@@ -1402,8 +1497,8 @@ func (fb *fnBuilder) udivMagic(v *ir.Value, d vreg, c uint64, rem bool) {
 	nb := uint(t.Bits())
 	sz := aluSize(t)
 	x := fb.reg(v.Args[0])
-	// Find magic m and shift s with the "round-up" method.
-	// l = ceil(log2(c)); m = floor(2^(nb+l)/c) + 1 - 2^nb (fits in nb bits); q = (t1 + ((x - t1)>>1)) >> (l-1), t1 = mulhi(m, x)
+	// Granlund-Montgomery: l = ceil(log2 c), m = floor(2^nb*(2^l-c)/c) + 1,
+	// t1 = mulhi(m, x), q = (t1 + ((x - t1) >> 1)) >> (l-1).
 	l := uint(bits.Len64(c - 1)) // ceil(log2 c); 2^(l-1) < c < 2^l
 	h := (uint64(1) << l) - c    // wraps correctly for l == 64
 	var mlo uint64

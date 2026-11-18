@@ -30,7 +30,7 @@ type sroaPtr struct {
 type sroaCand struct {
 	a      *ir.Value
 	ok     bool
-	dead   bool // permanently rejected
+	dead   bool         // permanently rejected
 	slices []*sroaSlice // sorted by off, non-overlapping
 	ranges [][2]int64   // memcpy/memset ranges
 	links  []sroaLink

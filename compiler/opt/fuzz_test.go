@@ -11,6 +11,7 @@ import (
 
 var fuzzN = flag.Int("fuzzn", 0, "number of differential fuzz cases (0 = default)")
 var fuzzSeed = flag.Int64("fuzzseed", -1, "run a single fuzz seed (verbose)")
+var fuzzStart = flag.Int64("fuzzstart", 0, "first fuzz seed")
 
 type outcome struct {
 	res   uint64
@@ -19,10 +20,17 @@ type outcome struct {
 	steps int64
 }
 
-func runMain(m *ir.Module, maxSteps int64) outcome {
+// inputSets are the argument vectors main(i64, i32) is run with.
+var inputSets = [][]uint64{
+	{0x1234_5678_9abc_def1, 0xfffffff0},
+	{0, 0},
+	{0xffff_ffff_ffff_fff9, 37},
+}
+
+func runMain(m *ir.Module, maxSteps int64, args ...uint64) outcome {
 	it := ir.NewInterpreter(m)
 	it.MaxSteps = maxSteps
-	r, und, err := it.Call("main")
+	r, und, err := it.Call("main", args...)
 	if err == nil && und {
 		err = ir.ErrUndefResult
 	}
@@ -52,7 +60,8 @@ func errKind(err error) string {
 
 // checkDiff optimizes a clone of m at the given level and compares the
 // interpreter outcome with want. It returns a description of a mismatch.
-func checkDiff(m *ir.Module, level int, want outcome) (string, *ir.Module) {
+func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
+	want := wants[0]
 	m2 := m.Clone()
 	c := &Ctx{M: m2, Verify: true}
 	var firstBad string
@@ -63,9 +72,13 @@ func checkDiff(m *ir.Module, level int, want outcome) (string, *ir.Module) {
 			if firstBad != "" {
 				return
 			}
-			got := runMain(m2.Clone(), want.steps*2+1000)
+			got := runMain(m2.Clone(), want.steps*2+1000, inputSets[0]...)
 			if errKind(got.err) != errKind(want.err) || want.err == nil && got.res != want.res || got.out != want.out {
-				firstBad = fmt.Sprintf("first bad pass: %s on %s (err %v res %#x)\n--- before\n%s\n--- after\n%s", pass, f.Name, got.err, got.res, prev, m2.String())
+				name := "<module>"
+				if f != nil {
+					name = f.Name
+				}
+				firstBad = fmt.Sprintf("first bad pass: %s on %s (err %v res %#x)\n--- before\n%s\n--- after\n%s", pass, name, got.err, got.res, prev, m2.String())
 			}
 			prev = m2.String()
 		}
@@ -78,15 +91,17 @@ func checkDiff(m *ir.Module, level int, want outcome) (string, *ir.Module) {
 	if err := OptimizeWith(c, level); err != nil {
 		return fmt.Sprintf("level %d: optimize failed: %v", level, err), m2
 	}
-	got := runMain(m2, want.steps*2+1000)
-	if errKind(got.err) != errKind(want.err) {
-		return fmt.Sprintf("level %d: error %v, want %v", level, got.err, want.err), m2
-	}
-	if want.err == nil && got.res != want.res {
-		return fmt.Sprintf("level %d: result %#x, want %#x", level, got.res, want.res), m2
-	}
-	if got.out != want.out {
-		return fmt.Sprintf("level %d: stdout %q, want %q", level, got.out, want.out), m2
+	for k, want := range wants {
+		got := runMain(m2.Clone(), want.steps*2+1000, inputSets[k]...)
+		if errKind(got.err) != errKind(want.err) {
+			return fmt.Sprintf("level %d input %d: error %v, want %v", level, k, got.err, want.err), m2
+		}
+		if want.err == nil && got.res != want.res {
+			return fmt.Sprintf("level %d input %d: result %#x, want %#x", level, k, got.res, want.res), m2
+		}
+		if got.out != want.out {
+			return fmt.Sprintf("level %d input %d: stdout %q, want %q", level, k, got.out, want.out), m2
+		}
 	}
 	return "", m2
 }
@@ -104,7 +119,7 @@ func TestFuzzDifferential(t *testing.T) {
 		seeds = append(seeds, *fuzzSeed)
 	} else {
 		for i := 0; i < n; i++ {
-			seeds = append(seeds, int64(i))
+			seeds = append(seeds, *fuzzStart+int64(i))
 		}
 	}
 	ran, skipped := 0, 0
@@ -114,13 +129,21 @@ func TestFuzzDifferential(t *testing.T) {
 		if err := m.Verify(); err != nil {
 			t.Fatalf("seed %d: generator produced invalid IR: %v\n%s", seed, err, m)
 		}
-		want := runMain(m.Clone(), 3_000_000)
-		switch errKind(want.err) {
-		case "steps", "undef":
+		var wants []outcome
+		bad := false
+		for _, in := range inputSets {
+			want := runMain(m.Clone(), 3_000_000, in...)
+			switch errKind(want.err) {
+			case "steps", "undef":
+				bad = true
+			case "ub":
+				t.Fatalf("seed %d: generated program has UB: %v\n%s", seed, want.err, m)
+			}
+			wants = append(wants, want)
+		}
+		if bad {
 			skipped++
 			continue
-		case "ub":
-			t.Fatalf("seed %d: generated program has UB: %v\n%s", seed, want.err, m)
 		}
 		ran++
 		for _, f := range m.Funcs {
@@ -129,7 +152,7 @@ func TestFuzzDifferential(t *testing.T) {
 			}
 		}
 		for level := 1; level <= 3; level++ {
-			msg, m2 := checkDiff(m, level, want)
+			msg, m2 := checkDiff(m, level, wants)
 			if msg != "" {
 				t.Fatalf("seed %d: %s\n--- original\n%s\n--- optimized\n%s", seed, msg, m, m2)
 			}

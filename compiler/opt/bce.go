@@ -168,7 +168,10 @@ func sameVal(a, b *ir.Value) bool {
 	return false
 }
 
-type srange struct{ ulo, uhi uint64; slo, shi int64 }
+type srange struct {
+	ulo, uhi uint64
+	slo, shi int64
+}
 
 func fullRange(t ir.Type) srange {
 	return srange{0, ir.MaxUnsigned(t), ir.MinSigned(t), ir.MaxSigned(t)}
@@ -211,6 +214,17 @@ func (pr *prover) rangeOf(b *ir.Block, v *ir.Value, extra []fact, depth int) sra
 			narrowU(0, c)
 			if ir.Signed(t, c) >= 0 {
 				narrowS(0, ir.Signed(t, c))
+			}
+		} else {
+			// x & y <=u min(x, y); non-negative if either operand is
+			a := pr.rangeOf(b, v.Args[0], extra, depth+1)
+			c := pr.rangeOf(b, v.Args[1], extra, depth+1)
+			narrowU(0, minU(a.uhi, c.uhi))
+			if a.slo >= 0 {
+				narrowS(0, a.shi)
+			}
+			if c.slo >= 0 {
+				narrowS(0, c.shi)
 			}
 		}
 	case ir.OpURem:
@@ -365,6 +379,13 @@ func (pr *prover) holds(b *ir.Block, p ir.Pred, x, y *ir.Value, extra []fact, de
 		return false
 	}
 	if check(extra) || check(pr.factsAt(b)) {
+		return true
+	}
+	// relational facts from the definition of x
+	if (p == ir.PredULT || p == ir.PredULE) && x.Op == ir.OpURem && sameVal(x.Args[1], y) {
+		return true // x % y < y (y == 0 is undefined)
+	}
+	if p == ir.PredULE && x.Op == ir.OpAnd && (sameVal(x.Args[0], y) || sameVal(x.Args[1], y)) {
 		return true
 	}
 	rx := pr.rangeOf(b, x, extra, 0)
@@ -540,9 +561,80 @@ func BCE(c *Ctx, f *ir.Func) bool {
 			}
 		}
 	}
+	// branch conditions decided at the branching block (the compare may be
+	// defined earlier, where less is known)
+	for _, b := range f.Blocks {
+		if b.Kind != ir.BlockIf {
+			continue
+		}
+		ctl := b.Controls[0]
+		if ctl.Op == ir.OpConst {
+			continue
+		}
+		if known, val := pr.condKnown(b, ctl); known {
+			b.SetControl(f.ConstInt(ir.I1, b2i(val)))
+			changed = true
+			continue
+		}
+		if ctl.Op != ir.OpICmp || ctl.Block == b {
+			continue
+		}
+		p := ir.Pred(ctl.AuxInt)
+		for _, truth := range []bool{true, false} {
+			q := p
+			if !truth {
+				q = p.Inverted()
+			}
+			pr.budget = 3000
+			pr.inprog = map[relKey]bool{}
+			if pr.holds(b, q, ctl.Args[0], ctl.Args[1], nil, 0) {
+				b.SetControl(f.ConstInt(ir.I1, b2i(truth)))
+				changed = true
+				break
+			}
+		}
+	}
 	if changed {
 		foldAll(f)
 		DCE(f)
 	}
 	return changed
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// condKnown reports whether the i1 value c is decided at block b by a
+// dominating edge that branched on c (or on Not c).
+func (pr *prover) condKnown(b *ir.Block, c *ir.Value) (bool, bool) {
+	for x := b; x != nil; x = pr.dom.Idom(x) {
+		p := pr.dom.Idom(x)
+		if p == nil {
+			break
+		}
+		if p.Kind != ir.BlockIf || p.Succs[0] == p.Succs[1] {
+			continue
+		}
+		pc, neg := p.Controls[0], false
+		for pc.Op == ir.OpNot {
+			pc, neg = pc.Args[0], !neg
+		}
+		cc, cneg := c, false
+		for cc.Op == ir.OpNot {
+			cc, cneg = cc.Args[0], !cneg
+		}
+		if pc != cc {
+			continue
+		}
+		for k, s := range p.Succs {
+			if pr.dom.Dominates(s, b) && pr.edgeDominates(p, s) {
+				return true, (k == 0) != neg != cneg
+			}
+		}
+	}
+	return false, false
 }

@@ -1,6 +1,7 @@
 package opt
 
 import (
+	"fmt"
 	"math"
 
 	"git.philab.io/ryan/bismuth/compiler/ir"
@@ -15,6 +16,9 @@ func GVN(c *Ctx, f *ir.Func) bool {
 	CopyElim(f)
 	dom := f.Dominators()
 	changed := cse(f, dom)
+	if pureCalls(c, f, dom) {
+		changed = true
+	}
 	if loadForward(c, f, dom) {
 		changed = true
 	}
@@ -309,4 +313,53 @@ func (lf *loadFwd) regionWrites(d, b *ir.Block, l memLoc) bool {
 		stack = append(stack, x.Preds...)
 	}
 	return false
+}
+
+// pureCalls removes unused calls to functions that neither write memory
+// nor fail to return, and merges identical calls to functions that also
+// don't read memory when one dominates the other.
+func pureCalls(c *Ctx, f *ir.Func, dom *ir.DomTree) bool {
+	changed := false
+	type key struct {
+		sym  string
+		args string
+	}
+	seen := map[key][]*ir.Value{}
+	for _, b := range dom.Order() {
+		for _, v := range b.Values {
+			if v.Op != ir.OpCall || v.Block != b {
+				continue
+			}
+			if !c.Removable(v.Sym) {
+				continue
+			}
+			a := c.Attrs(v.Sym)
+			if v.Uses == 0 {
+				killValue(v)
+				changed = true
+				continue
+			}
+			if !a.NoRead || v.Type == ir.Void {
+				continue
+			}
+			k := key{v.Sym, ""}
+			for _, x := range v.Args {
+				k.args += fmt.Sprintf("%d,", x.ID)
+			}
+			for _, w := range seen[k] {
+				if w.Block != nil && w.Type == v.Type && dom.ValueDominates(w, v) {
+					v.BecomeCopy(w)
+					changed = true
+					break
+				}
+			}
+			if v.Op == ir.OpCall {
+				seen[k] = append(seen[k], v)
+			}
+		}
+	}
+	if changed {
+		compact(f)
+	}
+	return changed
 }
