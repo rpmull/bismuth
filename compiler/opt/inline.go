@@ -305,6 +305,9 @@ type inlineBudget struct {
 }
 
 func (c *Ctx) budget() inlineBudget {
+	if c.Size {
+		return inlineBudget{tiny: 6, hint: 12, single: 300, normal: 6, loop: 8, maxCaller: 6000}
+	}
 	if c.Level >= 3 {
 		return inlineBudget{tiny: 30, hint: 250, single: 2000, normal: 80, loop: 150, maxCaller: 30000}
 	}

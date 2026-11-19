@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -233,8 +234,8 @@ func cases() []asmCase {
 }
 
 func TestEncodingsAgainstGNUAs(t *testing.T) {
-	if _, err := exec.LookPath("as"); err != nil {
-		t.Skip("GNU as not available")
+	if _, err := exec.LookPath("as"); err != nil || runtime.GOARCH != "amd64" {
+		t.Skip("GNU as for x86-64 not available (the host's as targets its own CPU)")
 	}
 	cs := cases()
 	// Assemble everything in one file with a unique separator after each
@@ -271,8 +272,8 @@ func TestEncodingsAgainstGNUAs(t *testing.T) {
 }
 
 func TestJumpRelaxation(t *testing.T) {
-	if _, err := exec.LookPath("as"); err != nil {
-		t.Skip("GNU as not available")
+	if _, err := exec.LookPath("as"); err != nil || runtime.GOARCH != "amd64" {
+		t.Skip("GNU as for x86-64 not available (the host's as targets its own CPU)")
 	}
 	a := New()
 	top := a.NewLabel()

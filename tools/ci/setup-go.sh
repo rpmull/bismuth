@@ -25,8 +25,18 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 json=$(curl -fsSL 'https://go.dev/dl/?mode=json')
-file=$(jq -r --arg p "$plat.tar.gz" '[.[] | select(.stable)][0].files[] | select(.filename | endswith($p)) | .filename' <<<"$json")
-sum=$(jq -r --arg f "$file" '[.[] | select(.stable)][0].files[] | select(.filename == $f) | .sha256' <<<"$json")
+# the file name and SHA-256 of the latest stable release for $plat, with jq
+# or, on hosts without it (the Raspberry Pi runner), python3
+if command -v jq >/dev/null; then
+  file=$(jq -r --arg p "$plat.tar.gz" '[.[] | select(.stable)][0].files[] | select(.filename | endswith($p)) | .filename' <<<"$json")
+  sum=$(jq -r --arg f "$file" '[.[] | select(.stable)][0].files[] | select(.filename == $f) | .sha256' <<<"$json")
+else
+  read -r file sum < <(python3 -c '
+import json, sys
+r = [x for x in json.load(sys.stdin) if x["stable"]][0]
+f = [f for f in r["files"] if f["filename"].endswith(sys.argv[1])][0]
+print(f["filename"], f["sha256"])' "$plat.tar.gz" <<<"$json")
+fi
 [ -n "$file" ] || { echo "::error::no $plat build listed on go.dev"; exit 1; }
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/bismuth-ci/${file%.tar.gz}"
 if [ ! -x "$dir/go/bin/go" ]; then

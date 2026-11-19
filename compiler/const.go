@@ -13,6 +13,10 @@ const (
 	CBool
 	CStr
 	CChar
+	// CAgg is a struct value whose fields are all constants
+	// (const RED = Color { r: 230, g: 41, b: 55, a: 255 }). X is the checked
+	// literal, which every use lowers in place.
+	CAgg
 )
 
 type ConstVal struct {
@@ -22,6 +26,7 @@ type ConstVal struct {
 	F    float64
 	B    bool
 	S    string
+	X    *StructLit // CAgg
 }
 
 func (v *ConstVal) asFloat() float64 {
@@ -99,6 +104,19 @@ func (c *Checker) constEval(e Expr) (*ConstVal, bool) {
 		return &ConstVal{Kind: CStr, S: sb.String()}, true
 	case *Paren:
 		return c.constEval(v.X)
+	case *StructLit:
+		if _, ok := v.ST.(*StructT); !ok || v.New || v.Final == nil {
+			return nil, false
+		}
+		for _, f := range v.Final {
+			if f == nil {
+				return nil, false
+			}
+			if _, ok := c.constEval(f); !ok {
+				return nil, false
+			}
+		}
+		return &ConstVal{Kind: CAgg, X: v}, true
 	case *SizeofExpr:
 		if v.T == nil {
 			c.check(v, nil)
@@ -164,7 +182,7 @@ func (c *Checker) constEval(e Expr) (*ConstVal, bool) {
 	case *Binary:
 		l, ok1 := c.constEval(v.L)
 		r, ok2 := c.constEval(v.R)
-		if !ok1 || !ok2 {
+		if !ok1 || !ok2 || l.Kind == CAgg || r.Kind == CAgg {
 			return nil, false
 		}
 		return constBinary(v.Op, l, r)

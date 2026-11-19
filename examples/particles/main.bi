@@ -2,10 +2,16 @@
 // ranged types, ref passing, results, nullables, an arena, nested
 // parallel-for, async networking.
 //
-//   cc -shared -fPIC -o libgfx.so gfx.c
+// gfx.bi holds the C library's declarations, generated from gfx.h with
+// `bic bindgen gfx.h -o gfx.bi` and checked in, so building needs no C
+// compiler; running needs the library itself, beside main.bi:
+//
+//   cc -shared -fPIC -o libgfx.so gfx.c     # Linux
+//   cc -shared -o gfx.dll gfx.c             # Windows (MinGW or clang)
+//   cc -shared -o libgfx.dylib gfx.c        # macOS
 //   bic run main.bi
 
-import c "gfx.h" as rl link "libgfx.so";
+import gfx as rl;
 import net;
 import fs;
 import image;
