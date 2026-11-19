@@ -85,7 +85,7 @@ func main() {
 		fmt.Print(usage)
 		return
 	}
-	fs.Parse(gccArgs(os.Args[2:]))
+	fs.Parse(gccArgs(fs, os.Args[2:]))
 	args := fs.Args()
 	if len(args) < 1 {
 		fmt.Fprint(os.Stderr, usage)

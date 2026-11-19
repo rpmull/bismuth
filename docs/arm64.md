@@ -19,7 +19,7 @@ bic run prog.bi                    # on arm64 Linux: native, interpreting what i
 | Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
 | Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches and `csel`, conversions, loads/stores with folded offsets and scaled indexes, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), atomics, switches with jump tables |
 | Register allocation | the shared iterated register coalescing allocator |
-| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter; on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64 |
+| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter; on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64. CI's `arm64` job runs on mulab-pi for every push: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
 | Not yet | C structs by value (arguments and register returns), stack slots aligned above 16 bytes, Mach-O, Windows; these return `backend.UnsupportedError` and `bic run` interprets the program |
 | Performance | see below; no magic-number division, operand folding or tail duplication yet |
 
@@ -279,7 +279,4 @@ the upper half saved by the caller.
    for compares with zero and single bits, `ldp`/`stp` for adjacent
    accesses and memcpy, tail duplication of loop tests as on x86, and LSE
    atomics where available.
-4. An arm64 CI job on mulab-pi once it is a runner (`go test ./...` runs
-   `TestARM64` natively there, and `tools/ci/check-programs.sh` runs
-   arm64 code by default).
-5. The target interface described under "Splitting the backend".
+4. The target interface described under "Splitting the backend".

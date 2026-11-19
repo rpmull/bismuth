@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Picks this host's build of bic from a dist/ directory (package.sh's
 # out/dist, as the release and ci workflows download it) and checks every
-# program with it: natively built executables on Linux x64, Windows and
-# macOS (x86-64 code, through Rosetta 2 on Apple Silicon); interpreted on
-# hosts that can't run x86-64 code. Programs run in the default profile,
-# then with --debug and -Os.
+# program with it: natively built executables on Linux x64 and arm64 (bic's
+# default there is arm64 code), Windows and macOS (x86-64 code, through
+# Rosetta 2 on Apple Silicon). Programs run in the default profile, then
+# with --debug and -Os.
 #
 #   tools/ci/test-dist.sh dist
 set -euo pipefail
