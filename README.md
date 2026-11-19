@@ -148,7 +148,7 @@ each, with their expected output.
 | `compiler/opt` | the optimizer |
 | `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
 | `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
-| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS |
+| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS. Beyond the prelude: `collections` (Set, Deque, Queue, Stack, PriorityQueue, LinkedList, SortedMap, SortedSet, BitSet, Counter, MultiMap), `linq` (lazy queries), `net` (TCP/UDP streams and messages, DNS), `tls`, `http` (client and server), `ws`, `lz4`, and more in [docs/stdlib.md](docs/stdlib.md) |
 | `format/` | the formatter behind `bic fmt` |
 | `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
