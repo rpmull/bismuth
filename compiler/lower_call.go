@@ -106,6 +106,35 @@ func (L *Lower) emitCCall(name string, sig *ir.Sig, ret Type, vals []*ir.Value, 
 	return lval{v: v}
 }
 
+// emitCFnCall calls the C function at address fp; vals for aggregates are
+// pointers (borrowed), as for emitCCall.
+func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Value) lval {
+	args := []*ir.Value{fp}
+	var out *ir.Value
+	if sig.RetMem {
+		out = L.allocaT(ret)
+		args = append(args, out)
+	}
+	args = append(args, vals...)
+	if sig.RetStruct {
+		out = L.allocaT(ret)
+		args = append(args, out)
+	}
+	v := L.emit(ir.OpCallInd, sig.Ret, args...)
+	v.Sig = sig
+	if isNever(ret) {
+		L.unreachable()
+		return lval{}
+	}
+	if out != nil {
+		return lval{v: out, agg: true, owned: true}
+	}
+	if sig.Ret == ir.Void {
+		return lval{}
+	}
+	return lval{v: v}
+}
+
 func (L *Lower) callArgs(call *Call, extern bool) []*ir.Value {
 	var vals []*ir.Value
 	for i, a := range call.Final {
@@ -151,6 +180,10 @@ func (L *Lower) callExpr(call *Call) lval {
 			return L.safeMethodCall(call)
 		}
 		return L.methodCall(call.Inst, call.Recv, call, call.RecvVia)
+	case CCFn:
+		ft := call.Callee.Ty().(*CFnT)
+		fp := L.scalar(call.Callee)
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, L.callArgs(call, true))
 	case CClosure:
 		ft := call.Callee.Ty().(*FuncT)
 		clo := L.placePtr(call.Callee)
@@ -1241,6 +1274,9 @@ func (L *Lower) intrinsic(call *Call) lval {
 	case "core.bitcast":
 		x := a(0)
 		st, _ := L.scalarOf(call.ConvTo)
+		if st == x.Type {
+			return lval{v: x} // *u8 <-> extern c fn: same machine word
+		}
 		return lval{v: L.emit(ir.OpBitcast, st, x)}
 	case "core.static":
 		sl := call.Final[0].(*StrLit)

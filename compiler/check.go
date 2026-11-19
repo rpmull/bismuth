@@ -533,6 +533,8 @@ func headOf(t Type) string {
 		return "nullable"
 	case *PtrT:
 		return "ptr"
+	case *CFnT:
+		return "cfn"
 	case *ArrayT:
 		return "array"
 	case *TupleT:
@@ -658,6 +660,16 @@ func (c *Checker) resolveType(te TypeExpr) Type {
 		r := Type(tVoid)
 		if v.Ret != nil {
 			r = c.resolveType(v.Ret)
+		}
+		if v.C {
+			var cps []Type
+			for i, p := range ps {
+				if p.Mode != PCopy {
+					c.errf(v.Params[i].Type.tpos(), "a C function pointer's parameters are passed by copy (C has no ref or view)")
+				}
+				cps = append(cps, p.Type)
+			}
+			return mkCFn(cps, r)
 		}
 		return mkFunc(ps, r)
 	case *TyArray:
@@ -1235,7 +1247,7 @@ func (c *Checker) scalarType(t Type) (Type, bool) {
 	switch v := t.(type) {
 	case *Prim:
 		return t, v.K != KStr
-	case *RangedT, *DistinctT, *PtrT:
+	case *RangedT, *DistinctT, *PtrT, *CFnT:
 		return t, true
 	case *EnumT:
 		c.resolveEnum(v)

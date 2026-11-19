@@ -1,0 +1,7 @@
+has strlen: true
+has nonsense: false
+strlen: 7
+add: 42, mul: 42
+through a pointer: 15
+many: 36
+round trip: 3

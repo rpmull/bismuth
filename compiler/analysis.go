@@ -1459,6 +1459,9 @@ func TypeExprString(te TypeExpr) string {
 			ps = append(ps, p.Mode.String()+TypeExprString(p.Type))
 		}
 		s := "fn(" + strings.Join(ps, ", ") + ")"
+		if v.C {
+			s = "extern c " + s
+		}
 		if v.Ret != nil {
 			s += " : " + TypeExprString(v.Ret)
 		}

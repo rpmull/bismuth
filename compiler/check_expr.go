@@ -1327,7 +1327,7 @@ func needsEqGlue(t Type) bool {
 	switch t.(type) {
 	case *Prim:
 		return isStr(t)
-	case *DistinctT, *RangedT, *PtrT:
+	case *DistinctT, *RangedT, *PtrT, *CFnT:
 		return false
 	}
 	return true
@@ -1366,7 +1366,7 @@ func (c *Checker) hasEq(t Type) bool {
 		return true
 	case *ArrayT:
 		return c.hasEq(v.Elem)
-	case *RangedT, *DistinctT, *PtrT:
+	case *RangedT, *DistinctT, *PtrT, *CFnT:
 		return true
 	case *FuncT:
 		return false

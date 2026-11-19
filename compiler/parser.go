@@ -600,10 +600,16 @@ func (p *Parser) typeAtom() TypeExpr {
 		n := p.expr()
 		p.expect("]")
 		return &TyArray{Pos: pos, N: n, Elem: p.typeAtom()}
-	case p.is("fn"):
+	case p.is("fn") || (p.isIdent("extern") && p.peek(1).Kind == TIdent && p.peek(1).S == "c" && p.isAt(2, "fn")):
+		ft := &TyFn{Pos: pos}
+		if p.isIdent("extern") {
+			// extern c fn(i32, *u8) : i32, a pointer to a C function
+			p.adv()
+			p.adv()
+			ft.C = true
+		}
 		p.adv()
 		p.expect("(")
-		ft := &TyFn{Pos: pos}
 		for !p.is(")") && p.tok().Kind != TEOF {
 			m := PCopy
 			if p.accept("ref") {
@@ -716,7 +722,7 @@ func (p *Parser) looksLikeTypeStart() bool {
 	if t.Kind == TIdent {
 		return true
 	}
-	return p.is("*") || p.is("(") || p.is("[") || p.is("fn") || p.is("self")
+	return p.is("*") || p.is("(") || p.is("[") || p.is("fn") || p.is("self") || p.isIdent("extern")
 }
 
 // ---------------- statements ----------------
