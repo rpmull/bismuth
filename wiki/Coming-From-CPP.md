@@ -1,0 +1,713 @@
+# Bismuth for C++ programmers
+
+If you write C++, most of Bismuth will look familiar: braces, semicolons,
+value types, templates-style generics, operator overloading, destructors.
+The part that usually looks strange is that **there are no classes**.
+Instead of `class`, Bismuth has a `struct` for the data and a separate
+`impl` block for the functions that work on it. This page explains that
+split, then maps every part of a C++ class (constructors, `this`, `const`
+methods, access control, destructors, copy constructors, operators,
+inheritance, virtual functions, templates) onto what Bismuth uses instead.
+
+Every Bismuth program on this page runs with `bic run` and prints the
+output shown.
+
+- [The short version](#the-short-version)
+- [A class, side by side](#a-class-side-by-side)
+- [Why the split?](#why-the-split)
+- [Constructors](#constructors)
+- [`this`, `const` methods and the receiver](#this-const-methods-and-the-receiver)
+- [Static members](#static-members)
+- [Access control](#access-control)
+- [Destructors, copies and moves](#destructors-copies-and-moves)
+- [Operator overloading](#operator-overloading)
+- [Inheritance and virtual functions](#inheritance-and-virtual-functions)
+- [Templates](#templates)
+- [More `impl` tricks](#more-impl-tricks)
+- [Things that will surprise you](#things-that-will-surprise-you)
+- [Cheat sheet](#cheat-sheet)
+
+## The short version
+
+| C++ | Bismuth |
+|---|---|
+| `class Player { ... };` with fields and methods together | `struct Player { ... }` for the fields, `impl Player { ... }` for the methods |
+| `this->hp` (or just `hp`) | `self.hp`, always written out |
+| `int getHp() const` | `fn getHp(view self) : int` |
+| `void takeHit(int)` (non-const) | `fn takeHit(ref self, int dmg)`, called as `ref p.takeHit(5);` |
+| `static Player make()` | `fn make() : Player` inside `impl`, called as `Player.make()` |
+| constructor | a struct literal `Player { name: "ann" }`, with field defaults, or a static `fn new(...)` |
+| `~Player()` | `fn drop(ref self)` |
+| copy constructor | `fn clone(view self) : Player` |
+| `private:` | `priv`, which means private to the **file** (module), not to the type |
+| `operator+` | `fn opAdd(self, Player o) : Player` |
+| inheritance + `virtual` | an `enum` with data and `match`, function-typed fields, or generics |
+| `template<typename T>` | `fn f<T>(T x)` / `struct Box<T>`, with `impl<T> Box<T>` |
+| header + source file | one `.bi` file; no declarations, no forward declarations |
+
+## A class, side by side
+
+Here's a small C++ class:
+
+```cpp
+#include <iostream>
+#include <string>
+#include <algorithm>
+
+class Player {
+public:
+    Player(std::string name) : name_(std::move(name)) {}
+
+    bool isAlive() const { return hp_ > 0; }
+    int hp() const { return hp_; }
+    const std::string& name() const { return name_; }
+
+    void takeHit(int dmg) { hp_ = std::clamp(hp_ - dmg, 0, MAX_HP); }
+
+    static Player guest() { return Player("guest"); }
+
+private:
+    static constexpr int MAX_HP = 100;
+    std::string name_;
+    int hp_ = MAX_HP;
+};
+
+int main() {
+    Player p("ryan");
+    p.takeHit(30);
+    std::cout << p.name() << " has " << p.hp() << " hp, alive: " << p.isAlive() << "\n";
+    Player g = Player::guest();
+    std::cout << g.name() << "\n";
+}
+```
+
+And the same thing in Bismuth:
+
+```bismuth
+const MAX_HP = 100;
+
+struct Player {
+    str name;
+    int hp = MAX_HP;           // a field default stands in for the constructor's initializer
+}
+
+impl Player {
+    fn isAlive(view self) : bool { self.hp > 0 }
+
+    fn takeHit(ref self, int dmg) {
+        self.hp = clamp(self.hp - dmg, 0, MAX_HP);
+    }
+
+    fn guest() : Player { Player { name: "guest" } }   // no self: a static function
+}
+
+fn main() {
+    var p = Player { name: "ryan" };
+    ref p.takeHit(30);                  // `ref` marks a call that changes p
+    print("{p.name} has {p.hp} hp, alive: {p.isAlive()}");
+    let g = Player.guest();
+    print(g.name);
+}
+```
+
+```
+ryan has 70 hp, alive: true
+guest
+```
+
+What changed:
+
+- **The data and the functions are in two blocks.** `struct Player` lists
+  the fields. `impl Player` ("implementation for Player") lists the
+  methods. Together they're what C++ calls the class.
+- **No getters.** Fields are read directly (`p.hp`, `p.name`). Bismuth
+  doesn't need accessors to stay safe, because a caller can only change
+  `p` through a `var` binding and a visible `ref`. When you do want to hide
+  a field, mark it `priv` (see [Access control](#access-control)).
+- **No constructor.** `Player { name: "ryan" }` builds the struct field by
+  field, and `hp` takes its default.
+- **`self` is a written-out parameter.** It's `this`, made explicit, and
+  its kind (`view`, `ref` or a copy) replaces `const`.
+- **`ref p.takeHit(30)`.** A method that changes its object has to be
+  called with `ref` in front, so you can see mutation at the call site.
+- **Types come first** in fields and parameters (`int hp`, `str name`), as
+  in C++, but the return type follows the parameters after `:`.
+
+## Why the split?
+
+In C++, a class bundles several separate ideas: a memory layout, a set of
+functions, access rules, construction and destruction, and (with
+`virtual`) a runtime dispatch table. Bismuth keeps them apart:
+
+- A **`struct` is only data.** Its layout is plain, predictable and
+  C-compatible (natural alignment, like a C struct), there's no hidden
+  vtable pointer, and you can make it `packed` to remove padding. A struct
+  is what you send over the network, write to a file or hand to a GPU.
+- An **`impl` block is only functions.** It adds methods to a type and
+  changes nothing about the type's layout or size. You can have several
+  `impl` blocks for one type, put them in different files, and even add
+  methods to types you didn't write, including built-in ones like `str`
+  (see [More `impl` tricks](#more-impl-tricks)).
+- **Polymorphism is a separate, explicit choice** rather than something
+  that comes from inheritance (see
+  [Inheritance and virtual functions](#inheritance-and-virtual-functions)).
+
+If you've used Rust, Go or Swift extensions, this is the same model. In
+C++ terms, think of a plain-old-data `struct` plus free functions whose
+first parameter is that struct, with the language letting you call them
+as `p.method()`.
+
+## Constructors
+
+There are no constructors. You build a struct with a **struct literal**,
+naming every field that has no default:
+
+```bismuth
+struct Weapon {
+    str  name;
+    int  damage;
+    f32  range = 1.5;      // optional in the literal
+    bool twoHanded = false;
+}
+
+impl Weapon {
+    // the convention for a "constructor" with logic is a static fn named new
+    fn new(str name, int damage) : Weapon {
+        Weapon { name: name, damage: damage, twoHanded: damage > 50 }
+    }
+}
+
+fn main() {
+    let dagger = Weapon { name: "dagger", damage: 8 };
+    let axe = Weapon.new("great axe", 60);
+    print("{dagger}");
+    print("{axe}");
+}
+```
+
+```
+Weapon { name: "dagger", damage: 8, range: 1.5, twoHanded: false }
+Weapon { name: "great axe", damage: 60, range: 1.5, twoHanded: true }
+```
+
+- Leaving out a field that has no default is a compile error, so there's no
+  uninitialized memory. There's no default constructor either: the closest
+  thing is giving every field a default and writing `Weapon {}`.
+- A static function named `new` is only a convention (the standard library
+  uses it: `StrBuf.new()`, `http.Server.new()`), and you can have several
+  with different names (`Weapon.fromConfig(...)`, `Player.guest()`) since
+  there's no overloading.
+- Printing a struct (`"{dagger}"`), comparing two with `==` and hashing
+  them work automatically, with no code to write.
+
+**Don't confuse `new T { }` with C++ `new`.** In Bismuth, writing `new`
+before a struct literal allocates the object on the heap and gives you a
+reference-counted handle to it (`Rc<T>`), roughly a `std::shared_ptr<T>`
+made with `std::make_shared`. You only need it for objects that several
+places share. See [Memory management](Memory-Management.md#7-sharing-one-object-new-and-rc).
+
+## `this`, `const` methods and the receiver
+
+The first parameter of a method is its receiver, `self`, and you choose how
+it's passed exactly as for any other parameter:
+
+| Receiver | C++ equivalent | The method can... | Called as |
+|---|---|---|---|
+| `view self` | `const` member function (`this` is `const T*`) | read the object | `p.isAlive()` |
+| `ref self` | non-`const` member function | change the object | `ref p.takeHit(5)` |
+| `self` | a member function that takes `*this` by value | change its own copy only | `p.withHp(5)` |
+
+```bismuth
+struct Vec2i { int x; int y; }
+
+impl Vec2i {
+    fn length2(view self) : int { self.x * self.x + self.y * self.y }   // reads
+    fn scale(ref self, int k) { self.x *= k; self.y *= k; }            // changes
+    fn scaled(self, int k) : Vec2i {                                    // a modified copy
+        self.x *= k;
+        self.y *= k;
+        self
+    }
+}
+
+fn main() {
+    var v = Vec2i { x: 3, y: 4 };
+    let w = v.scaled(10);
+    print("v {v.x},{v.y} (len2 {v.length2()}), w {w.x},{w.y}");
+    ref v.scale(2);
+    print("v {v.x},{v.y}");
+}
+```
+
+```
+v 3,4 (len2 25), w 30,40
+v 6,8
+```
+
+Two differences from C++ that catch people out:
+
+- **`self.` is never implied.** Inside a method, `x` on its own is an error
+  (`undefined: x`); write `self.x`. There's no member name lookup.
+- **The call site says `ref`.** In C++ you can't tell from `p.takeHit(5)`
+  whether `p` changes; in Bismuth a changing call is written
+  `ref p.takeHit(5);`, and leaving out `ref` is a compile error. The same
+  goes for free functions: `heal(ref p, 10)`.
+
+## Static members
+
+A function in an `impl` block without a `self` parameter is a **static
+function**, called through the type: `Player.guest()`, `Weapon.new(...)`.
+
+There are no static data members or constants inside `impl`. Put constants
+at module level:
+
+```bismuth
+const MAX_HP = 100;          // instead of `static constexpr int MAX_HP` in the class
+```
+
+Constants are visible to everything in the file, and to importers as
+`module.MAX_HP`. For mutable shared state, prefer passing it explicitly; a
+`static` global variable in C++ usually becomes a struct you own in `main`
+and pass by `ref`.
+
+## Access control
+
+Bismuth's access control is **per file**, not per class. Everything is
+public by default, and `priv` hides a field or function from other
+modules (other `.bi` files):
+
+```bismuth
+// bank.bi
+struct Account {
+    str owner;
+    priv int cents = 0;      // only code in bank.bi can touch this
+}
+
+impl Account {
+    fn new(str owner) : Account { Account { owner: owner } }
+    fn deposit(ref self, int n) { self.cents += n; }
+    fn balance(view self) : int { self.cents }
+}
+```
+
+```bismuth
+// main.bi
+import bank;
+
+fn main() {
+    var a = bank.Account.new("ryan");
+    ref a.deposit(500);
+    print("{a.owner} has {a.balance()}");
+    // a.cents = 1000;   // error: field cents of Account is private
+}
+```
+
+```
+ryan has 500
+```
+
+- A private field can't be read, written or set in a struct literal from
+  another file. That last point means a type with private fields can only
+  be built through the functions its own file provides, which is how you
+  enforce invariants (the role a C++ constructor plays).
+- Everything in the same file can see private members. That's like every
+  function in the file being a `friend`, so keep a type and the code that
+  maintains its invariants together.
+- There's no `protected`, since there's no inheritance.
+- `priv fn` at the top level of a file hides a function. On a **method**
+  inside an `impl` block, `priv` is accepted but not enforced yet: other
+  files can still call it.
+
+Also consider whether you need privacy at all. Because nothing can change
+your value without a visible `ref`, much of what C++ getters and setters
+protect against can't happen. [Ranged types](Language-Tour.md#ranged-and-distinct-types)
+(`type Hp = int in 0..=100;`) enforce many invariants without any
+encapsulation.
+
+## Destructors, copies and moves
+
+Bismuth structs are **value types, exactly like C++ structs without
+pointers**: assignment and pass-by-value copy the whole thing, including
+any `List`, `Map` or `str` inside (a `List` copy is a deep copy, like
+`std::vector`'s). You don't write copy constructors, assignment operators
+or `==` for ordinary types; they're generated.
+
+When a type owns something that needs custom cleanup, give it RAII-style
+methods:
+
+| C++ | Bismuth |
+|---|---|
+| `~T()` | `fn drop(ref self)`, run automatically when the value is freed |
+| `T(const T&)` (copy constructor) | `fn clone(view self) : T` |
+| `T& operator=(const T&)` | nothing: assignment frees the old value (running `drop`) and copies with `clone` |
+| `T(T&&)`, `std::move` | nothing: returning a value or passing a temporary moves it without a copy |
+| deleted copy constructor (`T(const T&) = delete`) | define `drop` without `clone`: copying is then a compile error |
+
+```bismuth
+struct Handle {
+    str name;
+}
+
+impl Handle {
+    fn drop(ref self) { print("  close {self.name}"); }
+    fn clone(view self) : Handle { Handle { name: "{self.name}'" } }
+}
+
+fn open(str name) : Handle { Handle { name: name } }   // returned by move, no clone
+
+fn useCopy(Handle h) { print("  using {h.name}"); }
+
+fn main() {
+    let a = open("a.txt");
+    useCopy(a);                 // the parameter is a clone, closed when useCopy returns
+    {
+        let b = open("b.txt");
+    }                           // b closed here: end of scope, like a C++ destructor
+    print("end of main");
+}
+```
+
+```
+  using a.txt'
+  close a.txt'
+  close b.txt
+end of main
+  close a.txt
+```
+
+Values are destroyed at the end of their scope in reverse order of
+creation, as in C++. Without `clone`, `useCopy(a)` would be an error
+(`cannot copy a value of type Handle: it defines drop but not clone`), and
+you'd pass it as `view Handle h` instead. That's the equivalent of a
+move-only type such as `std::unique_ptr`.
+
+Pointers and lifetime work differently from C++, and the
+[Memory management](Memory-Management.md) tutorial covers them: `ref` and
+`view` are like C++ references but can't be stored, `new T { }` gives a
+shared-ownership handle, and raw pointers exist only inside `unsafe`.
+
+## Operator overloading
+
+Operators are methods with reserved names:
+
+| C++ | Bismuth method |
+|---|---|
+| `operator+ - * / %` | `opAdd` `opSub` `opMul` `opDiv` `opMod` |
+| unary `operator-` | `opNeg` |
+| `friend T operator*(float, T)` (scalar on the left) | `opRMul` (also `opRAdd` `opRSub` `opRDiv`) |
+| `operator<=>` / `operator<` | `opCmp`, returning negative, zero or positive |
+| `operator==`, `std::hash` | generated; nothing to write |
+| `operator<<(std::ostream&, const T&)` | `fn format(view self, ref StrBuf b, str spec)` |
+| `operator++`, `operator[]`, `operator()`, conversion operators | not available |
+
+```bismuth
+struct Money { int cents; }
+
+impl Money {
+    fn opAdd(self, Money o) : Money { Money { cents: self.cents + o.cents } }
+    fn opMul(self, int k) : Money { Money { cents: self.cents * k } }
+    fn opCmp(self, Money o) : int { self.cents - o.cents }
+    fn format(view self, ref StrBuf b, str spec) {
+        ref b.write("${self.cents / 100}.{self.cents % 100:02}");
+    }
+}
+
+fn main() {
+    let price = Money { cents: 1250 };
+    let total = price * 3 + Money { cents: 99 };
+    print("total {total}, more than price: {total > price}, equal: {total == price}");
+}
+```
+
+```
+total $38.49, more than price: true, equal: false
+```
+
+## Inheritance and virtual functions
+
+Bismuth has no inheritance and no `virtual`. In C++ you'd reach for a base
+class for two separate reasons, and Bismuth has a tool for each, plus a
+third for when you really want per-object behavior.
+
+### A fixed set of kinds: an enum with data
+
+This is what C++17's `std::variant` does, built into the language. Use it
+when you know all the variants up front (shapes, AST nodes, network
+messages, game events), which is most of the time:
+
+```cpp
+// C++
+struct Shape { virtual ~Shape() = default; virtual float area() const = 0; };
+struct Circle : Shape { float r; float area() const override { return 3.14159f * r * r; } };
+struct Rect : Shape { float w, h; float area() const override { return w * h; } };
+```
+
+```bismuth
+enum Shape {
+    Circle(f32 r),
+    Rect(f32 w, f32 h),
+}
+
+impl Shape {
+    fn area(view self) : f32 {
+        match self {
+            Circle(r) => PI * r * r,
+            Rect(w, h) => w * h,
+        }
+    }
+}
+
+fn main() {
+    let List<Shape> shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)];
+    var total = 0.0;
+    for s in shapes { total += s.area(); }
+    print("total area {total:.2}");
+}
+```
+
+```
+total area 9.14
+```
+
+There's no heap allocation per shape, no vtable, and a `List<Shape>` stores
+the shapes inline. The compiler checks that every `match` covers every
+variant, so adding a `Triangle` makes it list every place you need to
+update, which a missing `override` in C++ wouldn't.
+
+### Code that works on many types: generics
+
+When the goal is "this function works on anything that has an `area()`",
+use a generic function. Like a C++ template, a generic body is checked
+separately for each type it's used with, so it simply calls the method:
+
+```bismuth
+struct Circle { f32 r; }
+struct Square { f32 side; }
+
+impl Circle { fn area(view self) : f32 { PI * self.r * self.r } }
+impl Square { fn area(view self) : f32 { self.side * self.side } }
+
+fn describe<T>(view T shape) : str { "area {shape.area():.2}" }
+
+fn main() {
+    print(describe(Circle { r: 1.0 }));
+    print(describe(Square { side: 2.0 }));
+}
+```
+
+```
+area 3.14
+area 4.00
+```
+
+Using it with a type that has no `area` fails at compile time, at the
+call inside the generic (`Box has no method area`), much as a template
+instantiation would. There's no way to declare an interface or concept for
+this yet; see [Templates](#templates).
+
+### Behavior chosen per object: function-typed fields
+
+For an open set of behaviors chosen at run time (plugins, callbacks,
+scripted enemies), store functions in a struct. A field of type
+`fn(int) : int` holds any matching function or lambda, including one that
+captures variables, like a `std::function<int(int)>`:
+
+```bismuth
+struct Enemy {
+    str name;
+    fn(int) : int damage;      // like std::function<int(int)>
+}
+
+fn main() {
+    let rage = 3;
+    let List<Enemy> enemies = [
+        Enemy { name: "goblin", damage: lvl => lvl * 2 },
+        Enemy { name: "dragon", damage: lvl => lvl * lvl * rage },
+    ];
+    for e in enemies { print("{e.name} hits for {e.damage(4)}"); }
+}
+```
+
+```
+goblin hits for 8
+dragon hits for 48
+```
+
+### Reusing code: composition
+
+For the "inherit to reuse the base class's fields and methods" use of
+inheritance, embed the shared part as a field:
+
+```bismuth
+struct Transform { vec3 pos; f32 scale = 1.0; }
+
+impl Transform {
+    fn move(ref self, vec3 by) { self.pos += by; }
+}
+
+struct Player { str name; Transform t; }
+struct Crate { int loot; Transform t; }
+
+fn main() {
+    var p = Player { name: "ryan", t: Transform { pos: vec3(0) } };
+    ref p.t.move(vec3(1, 0, 2));
+    print("{p.name} at {p.t.pos}");
+}
+```
+
+```
+ryan at (1.0, 0.0, 2.0)
+```
+
+You write `p.t.move(...)` rather than `p.move(...)`: there's no automatic
+forwarding, so where a method comes from is always visible.
+
+## Templates
+
+Generics use angle brackets, as in C++, and are compiled separately for
+each type they're used with (monomorphized), so they cost nothing at run
+time:
+
+```bismuth
+struct Stack<T> {
+    List<T> items;
+}
+
+impl<T> Stack<T> {                       // template<typename T> ... Stack<T>::
+    fn new() : Stack<T> { Stack<T> { items: List<T>() } }
+    fn push(ref self, T item) { ref self.items.push(item); }
+    fn pop(ref self) : T? { ref self.items.pop() }
+    fn size(view self) : int { self.items.len }
+}
+
+fn largest<T: Ord>(T a, T b) : T { a > b ? a : b }
+
+fn main() {
+    var s = Stack<str>.new();
+    ref s.push("first");
+    ref s.push("second");
+    print("popped {(ref s.pop()) ?? "-"}, {s.size()} left");
+    print("{largest(3, 9)} {largest("apple", "pear")}");
+}
+```
+
+```
+popped second, 1 left
+9 pear
+```
+
+- `impl<T> Stack<T>` gives the methods for every `Stack<T>`.
+- A constraint after `:` (`T: Ord`) checks the type up front, giving a
+  clear error at the call site instead of deep inside the body. The
+  available constraints are a fixed set: `Int`, `Float`, `Num`, `Ord`
+  (numbers, `char`, `str`), `Eq`, `Hash`, `Vec` and `Copy` (no `drop`
+  needed). Note that `Ord` doesn't accept your own structs even when they
+  define `opCmp`; leave the parameter unconstrained to compare them.
+- There are no user-defined concepts or interfaces, no specialization,
+  no variadic templates and no non-type template parameters yet.
+
+## More `impl` tricks
+
+Because methods aren't part of the type's definition, `impl` is more
+flexible than a C++ class body:
+
+```bismuth
+// several impl blocks for one type
+struct Circle { f32 r; }
+impl Circle { fn area(view self) : f32 { PI * self.r * self.r } }
+impl Circle { fn diameter(view self) : f32 { self.r * 2.0 } }
+
+// methods on built-in types: an extension method on str
+impl str {
+    fn shout(view self) : str { "{self.toUpper()}!" }
+}
+
+// methods on enums
+enum Dir { North, South }
+impl Dir {
+    fn flip(self) : Dir { match self { North => Dir.South, South => Dir.North } }
+}
+
+fn main() {
+    let c = Circle { r: 2.0 };
+    print("{c.area():.2} {c.diameter()}");
+    print("hello".shout());
+    print("{Dir.North.flip()}");
+}
+```
+
+```
+12.57 4.0
+HELLO!
+South
+```
+
+You can also add methods to a type from another module, with
+`impl bank.Account { ... }` in your own file. Adding methods never changes
+the type's size or layout.
+
+## Things that will surprise you
+
+- **`int` is 64-bit** (`i64`), and **`float` is 32-bit** (`f32`). Write
+  `i32` or `f64` when you mean those. `char` is a Unicode scalar value (4
+  bytes), not a byte; a byte is `u8` (also called `byte`).
+- **No implicit conversions**, not even `int` to `float`, or between
+  integer sizes: write `f32(n)`, `i32(x)`. Narrowing conversions are
+  checked (`u8(300)` is an error; `u8.wrap(300)` wraps).
+- **Integer overflow wraps**: it's defined behavior, never UB.
+- **Out-of-bounds indexing panics** with a clear message, in release
+  builds too. `--unchecked` turns the checks off.
+- **No null in ordinary types.** Only `T?` can be null, and the compiler
+  makes you check it.
+- **No exceptions.** Fallible functions return `T ! E`, and `?` passes the
+  error up. See [Errors and nulls](Language-Tour.md#errors-and-nulls).
+- **No function overloading.** Two functions with the same name are an
+  error (`f is already declared`). Use default and named arguments
+  (`fn spawn(vec3 at, int count = 1)`, `spawn(p, count: 3)`) or different
+  names.
+- **No header files, no forward declarations.** Functions and types can be
+  used before they're defined, in any order. A module is one file.
+- **References can't be stored.** `ref` and `view` exist only as
+  parameters, so they can never dangle. For shared objects use
+  `new T { }`; see [Memory management](Memory-Management.md).
+- **Strings are joined with interpolation, not `+`**: `"{a}{b}"`.
+- **The ternary, `match` and blocks are expressions.** A block's last
+  expression without a `;` is its value, so a function body can be
+  `{ a + b }` with no `return`.
+
+## Cheat sheet
+
+| C++ | Bismuth |
+|---|---|
+| `class T { public: ... private: ... };` | `struct T { ...; priv ...; }` + `impl T { ... }` |
+| `T x{a, b};` / `T x(a, b);` | `let x = T { f1: a, f2: b };` or `T.new(a, b)` |
+| `auto x = ...;` / `const auto x = ...;` | `var x = ...;` / `let x = ...;` |
+| `int f(int a) const` | `fn f(view self, int a) : int` |
+| `void f(int a)` (member, non-const) | `fn f(ref self, int a)`; call `ref obj.f(1)` |
+| `static T make()` | `fn make() : T` (no `self`); call `T.make()` |
+| `this->x` | `self.x` |
+| `void f(T& t)` / `void f(const T& t)` | `fn f(ref T t)` / `fn f(view T t)` |
+| `~T()` / copy constructor | `fn drop(ref self)` / `fn clone(view self) : T` |
+| `std::unique_ptr<T>` | a plain `T` value (it's owned), or a type with `drop` and no `clone` |
+| `std::shared_ptr<T>` / `std::weak_ptr<T>` | `Rc<T>` (from `new T { }`) / `Weak<T>` |
+| `T*` / `nullptr` | `T?` / `null` for "maybe absent"; raw `*T` only in `unsafe` |
+| `std::vector<T>` / `std::unordered_map<K, V>` | `List<T>` / `Map<K, V>` |
+| `std::optional<T>` / `std::expected<T, E>` | `T?` / `T ! E` |
+| `std::variant<A, B>` + `std::visit` | `enum { A(...), B(...) }` + `match` |
+| `std::function<R(A)>` | a field or parameter of type `fn(A) : R` |
+| `[&](int x) { return x * 2; }` | `x => x * 2` |
+| `template<typename T> T f(T)` | `fn f<T>(T x) : T` |
+| `virtual` + `override` | an enum and `match`, a generic function, or function-typed fields |
+| `namespace game { ... }` | a module (file); see [How imports work](Standard-Library.md#how-imports-work) |
+| `#include "x.h"` | `import x;` |
+| `std::cout << x << "\n";` | `print("{x}");` |
+| `throw` / `try` / `catch` | `return Err;` / `?` / `match` or `.or(...)` |
+| `static_assert(sizeof(T) == 8)` | `comptime assert sizeof(T) == 8;` |
+| `#pragma pack(1)` / `alignas(16)` | `struct T packed { }` / `@align(16)` |
+| `extern "C"` | `extern c fn` / `export c fn`; see [C interop](C-Interop.md) |
+
+## Next
+
+- [Language tour](Language-Tour.md): everything else, in order
+- [Memory management](Memory-Management.md): ownership, `Rc`, `drop`, arenas
+- [Best features](Best-Features.md): why it's designed this way

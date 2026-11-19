@@ -5,6 +5,7 @@
 - [Language tour](Language-Tour.md)
 - [Best features](Best-Features.md)
 - [Memory management](Memory-Management.md)
+- [For C++ programmers](Coming-From-CPP.md)
 - [Concurrency](Concurrency.md)
 
 **Libraries**

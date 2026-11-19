@@ -40,6 +40,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Getting started](Getting-Started.md) | Install `bic`, write and run your first program, cross-compile, set up your editor |
 | [Language tour](Language-Tour.md) | The whole language, one section at a time, with runnable examples |
 | [Best features](Best-Features.md) | What makes Bismuth different, and why it was designed that way |
+| [Bismuth for C++ programmers](Coming-From-CPP.md) | `struct` and `impl` instead of classes, and every other C++ feature mapped to its Bismuth equivalent |
 | [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Rc` and `Weak`, `drop` and `defer`, arenas, threads |
 | [Concurrency](Concurrency.md) | `async`/`await`, `spawn`, `parallel for`, reductions, `Atomic`, `Mutex`, `Chan` |
 
