@@ -15,7 +15,7 @@ type profile struct {
 	name      string // "default", "debug" or "release"
 	level     int    // optimizer level 0-3
 	size      bool   // -Os: level 2 tuned for code size
-	g         bool   // -g: frame pointers now, debug information later
+	g         bool   // -g: debug information and frame pointers
 	unchecked bool   // --unchecked: no bounds, division or conversion checks
 }
 

@@ -216,10 +216,10 @@ ReleaseSafe. `bic run` and `bic build` share it. The named profiles are:
 | `--unchecked` (with any profile) | as the profile | as the profile | **no** | best-case speed, measured first |
 
 gcc's spellings adjust a profile: `-O0`..`-O3`, `-Os`, `-Og` (also `-O 2`
-and `-O=2`; the last level given wins) and `-g`. `-g` keeps frame pointers
-now and will also add debug information (#12). `-O0` and `-O1` keep frame
-pointers too, because they cost nothing measurable there. `bic version`
-prints what each profile means.
+and `-O=2`; the last level given wins) and `-g`. `-g` adds debug
+information (see [Debug information](#debug-information)) and keeps frame
+pointers. `-O0` and `-O1` keep frame pointers too, because they cost
+nothing measurable there. `bic version` prints what each profile means.
 
 Why:
 
@@ -308,12 +308,88 @@ program out of 50 ms at `-O0`. Aligning loop headers to 16 bytes at
 
 ### Debug information
 
-There is none yet: `-g` gives frame pointers, and executables keep an ELF
-symbol table, so `perf` and gdb backtraces show function names. The plan
-is in #12. First, carry source positions from lowering through the
-optimizer to the emitter. Then emit DWARF line tables and subprograms for
-ELF, then for Mach-O, then variables, starting at `-Og`. CodeView/PDB for
-Windows comes last. `--debug` will turn it on; the profiles don't wait for it.
+`-g` and `--debug` add debug information; it is off by default. It is
+never loaded at run time, so it costs only file size and compile time,
+and it doesn't change the code: without `-g` executables are byte for
+byte what they were, and with it only the debug sections (and frame
+pointers, which `-g` asks for anyway) are added.
+
+| target | format | where |
+|---|---|---|
+| Linux (x86-64, arm64) | DWARF 4: `.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_loc`, `.debug_aranges` | non-allocated ELF sections |
+| macOS | the same DWARF | a `__DWARF` segment before `__LINKEDIT` (not mapped readable, covered by the code signature); lldb reads it without a dSYM |
+| Windows | CodeView in a PDB 7.0 file | `game.pdb` beside `game.exe`, named by the image's CodeView debug directory entry (RSDS: GUID, age, path) |
+
+How positions get there:
+
+- **Lowering** gives every IR value the position (file, line, column) of
+  the statement or expression it comes from (`ir.Value.Pos`, a compact
+  `ir.Pos` with a process-wide file table), each function its
+  declaration's (`ir.Func.Pos`) and each block's control transfer its
+  statement's (`ir.Block.Pos`: a `return`, a loop's back edge).
+- **The optimizer** keeps positions when it rewrites a value in place,
+  gives values it inserts the position of the value they replace
+  (`insertBefore`), and the inliner keeps the callee's positions with an
+  inlined-at chain (`ir.Func.Inlines`, `Pos.Inl`).
+- **Instruction selection** puts the value's position on each MIR
+  instruction (spill code takes the position of the instruction it
+  serves), and the emitters bind a label wherever the line changes. Once
+  jumps are relaxed the labels give the line table's addresses.
+
+Functions are `DW_TAG_subprogram`s with their code range, and the generated
+glue (drop, copy, format) is marked artificial. Variables and parameters
+(`ir.Func.Vars`, recorded by lowering with `-g`) come with their types
+(base types, pointers, structs with their fields, arrays, `str`, vectors)
+and locations:
+
+- a variable left in a stack slot is there for the whole function
+  (`DW_OP_breg7 RSP+n`, `S_REGREL32`);
+- a variable mem2reg promoted to SSA values is followed through register
+  allocation: mem2reg records the values it is assigned
+  (`ir.Func.DbgVals`), the allocator says which register or spill slot
+  holds each, and a forward dataflow over the final machine code finds,
+  at each instruction, which value the variable holds and whether its
+  register still has it. The result is a location list (`.debug_loc`;
+  `S_LOCAL` with `S_DEFRANGE_REGISTER`/`_REGISTER_REL` ranges in a PDB);
+  constants are `DW_OP_implicit_value`;
+- `ref` parameters and loop elements bound by reference are described
+  through the pointer that holds their address.
+
+At `-Og` (`--debug`) nothing is inlined and most values live in one
+register, so gdb and lldb show every variable that is live. At `-O2 -g`
+the line table is complete, but variables of inlined functions are not
+shown and inlined code is attributed to the caller's frame (there are no
+`DW_TAG_inlined_subroutine`s yet).
+
+Standard library frames name their files `std/core/...` relative to the
+build directory; point the debugger at a Bismuth checkout to see their
+source (`directory`/`set substitute-path` in gdb, `settings set
+target.source-map` in lldb).
+
+The PDB holds the PDB info, TPI (types, with their hash stream), DBI
+(module, section contributions and map, source files, the image's section
+headers), IPI, `/names`, the module stream (`S_GPROC32`/`S_LPROC32` per
+function with `S_FRAMEPROC`, the variables, and C13 line tables with the
+file table), and public symbols (`S_PUB32`) with the globals and publics
+hash streams. `bic build --target windows -g` writes it beside the
+executable; `backend.CompileDebug` returns it.
+
+What is checked here (`tests/debuginfo_test.go`): the line tables of
+Linux x86-64 and arm64, macOS and Windows builds, against Go's
+`debug/dwarf`, `llvm-dwarfdump` (with `--verify`) and `readelf`; gdb and
+lldb breaking on a source line, stepping and printing arguments and
+locals of a Linux build (the arm64 build was also stepped in lldb under
+`qemu-aarch64 -g`); the Mach-O layout and code signature; and the PDB
+with `llvm-pdbutil dump --all` (`llvm-symbolizer` also resolves addresses
+of a Windows build to lines through it). Not run yet: lldb on a Mac, and
+Visual Studio, WinDbg and RemedyBG on Windows.
+
+Not done yet: `DW_TAG_inlined_subroutine` for inlined calls, lexical
+scopes (all of a function's variables are at function level), variables
+SROA splits into pieces (`DW_OP_piece`), call frame information
+(`.debug_frame`/`.eh_frame`; debuggers unwind by the frame-pointer
+prologue, which `-g` keeps), enum and closure types, and CodeView for
+constants, `S_UDT` records and checksums of source files.
 
 ## Status
 
@@ -334,6 +410,10 @@ builds x86-64 executables for all three (`--target`) and arm64 Linux ones
 the target's code, or the arm64 backend doesn't cover a program yet,
 `bic run` uses the IR interpreter. C bindings generated by `bic bindgen`
 build anywhere; `import c` needs a C preprocessor on the build machine.
+
+Debug information (`-g`, `--debug`): DWARF line tables, functions and
+variables for ELF (x86-64 and arm64) and Mach-O, and CodeView in a PDB for
+Windows ([Debug information](#debug-information) has what is left).
 
 Not implemented yet:
 

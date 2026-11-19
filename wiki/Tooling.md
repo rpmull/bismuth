@@ -34,7 +34,7 @@ bic version                     # this bic, the installed one, and what each pro
 | *(none)*, `--release` | `-O2` with bounds, division and conversion checks: everyday and shipping builds |
 | `--debug` | `-Og -g`: no inlining, frame pointers, all checks, for stepping in a debugger |
 | `-O0` `-O1` `-O2` `-O3` `-Os` `-Og` | gcc-style optimization levels (also `-O 2`, `-O=2`); the last one given wins |
-| `-g` | keep frame pointers (debug information is planned, [#12](https://git.philab.io/ryan/bismuth/issues/12)) |
+| `-g` | debug information (DWARF; a `.pdb` beside Windows executables) and frame pointers |
 | `--unchecked` | drop bounds, division and conversion checks (combine with any profile) |
 | `--target linux\|windows\|macos` | cross-compile for another OS |
 | `--arch amd64\|arm64` | CPU; arm64 is Linux-only so far, and the default on arm64 Linux |
@@ -193,8 +193,31 @@ bic run --interp game.bi         # run through the IR interpreter
 `bic ir` is the quickest way to check that a lambda was inlined, a bounds
 check was removed, or a temporary was promoted to registers. On Linux, executables
 keep a symbol table, so `perf record` / `perf report` and gdb backtraces
-show Bismuth function names. Build with `-g` (or `--debug`) to keep frame
-pointers for better stacks.
+show Bismuth function names. Build with `-g` (or `--debug`) for source
+lines and frame-pointer stacks.
+
+## Debugging
+
+`bic build --debug game.bi` (`-Og -g`: no inlining) gives an executable a
+debugger steps through by source line, with arguments and local variables:
+
+```bash
+bic build --debug game.bi
+gdb ./game          # break game.bi:42, run, next, step, bt, info locals, print p.hp
+lldb ./game         # breakpoint set -f game.bi -l 42, run, thread step-over, frame variable
+```
+
+Linux and macOS executables carry DWARF (on macOS in the executable
+itself, no dSYM needed); a Windows build writes `game.pdb` beside
+`game.exe` for Visual Studio, WinDbg and RemedyBG. `-g` with the default
+`-O2` keeps line tables for `perf report` and backtraces, but inlined
+functions show as their caller and their variables are not shown. Debug
+information is never loaded at run time and doesn't change the code.
+
+Function names are the IR's (`game.main`, `List<int>.push`); quote them in
+gdb (`break 'game.main'`) or break by line. Standard library frames show
+`std/core/...` files: point the debugger at a Bismuth checkout to see
+their source (gdb: `directory /path/to/bismuth`).
 
 ## Working on the compiler
 

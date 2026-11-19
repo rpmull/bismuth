@@ -187,7 +187,7 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 |---|---|
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
-| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
+| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: done for ELF and Mach-O (DWARF lines, functions, variables) and Windows (PDB); left: inlined frames, scopes, CFI, and running it in lldb on a Mac and Visual Studio on Windows |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: buffers, pipelines, draws, D3D12, benchmarks against bgfx ([docs/graphics.md](docs/graphics.md)) |
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window`: done (xdg-shell, libdecor or server-side decorations, xkbcommon text, Vulkan surface; variadic C function pointers); left: HiDPI scale, preedit text, a GNOME run |
