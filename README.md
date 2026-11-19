@@ -26,6 +26,7 @@ fn main() {
 }
 ```
 
+- **Wiki (guides, tour, libraries, roadmap):** [wiki/Home.md](wiki/Home.md)
 - **Language spec:** [docs/spec.md](docs/spec.md)
 - **Standard library reference:** [docs/stdlib.md](docs/stdlib.md)
 - **Compiler internals:** [docs/compiler.md](docs/compiler.md)
@@ -192,4 +193,3 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 | [#19](https://git.philab.io/ryan/bismuth/issues/19) | macOS `.app` bundles and Windows resources (manifest, icon) for GUI programs |
 | [#20](https://git.philab.io/ryan/bismuth/issues/20) | C-callable functions with struct parameters or results on Windows |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI on `std gfx` |
-| [#22](https://git.philab.io/ryan/bismuth/issues/22) | bug: a match arm ending in a bound error value returns `Ok` |
