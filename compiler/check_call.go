@@ -99,6 +99,14 @@ func (c *Checker) findMethod(t Type, name string, p Pos) *FuncInst {
 	return c.findMethodQuiet(t, name)
 }
 
+// checkPrivMethod rejects a call to a `priv fn` method or static function
+// from outside the module that declares it, as for private fields.
+func (c *Checker) checkPrivMethod(fd *FnDecl, t Type, p Pos) {
+	if fd.Priv && fd.Mod != nil && c.mod != nil && fd.Mod != c.mod {
+		c.errf(p, "%s.%s is private to module %s", t, fd.Name, fd.Mod.Name)
+	}
+}
+
 // ---------------- calls ----------------
 
 // argPos marks calls that are direct call arguments (async calls there may
@@ -620,6 +628,7 @@ func (c *Checker) callCands(call *Call, cands []mcand, recv Type, m *Member, wan
 		pick = best
 	}
 	fd := pick.fd
+	c.checkPrivMethod(fd, recv, call.Pos)
 	if m != nil {
 		call.Kind = CMethod
 		call.Recv = m.X
@@ -986,7 +995,10 @@ func (c *Checker) bindArgs(call *Call, si *sigInfo, inf map[string]Type) bool {
 			if !isPlaceExpr(a) {
 				c.errf(a.P(), "only variables, fields and elements can be passed by ref")
 			} else {
-				c.checkMutablePlace(a, a.P(), "pass by ref")
+				// a ref T parameter can't store null; a ref T? one could
+				if _, nul := isNullable(pt); !nul || !c.narrowedWhole(a, a.P(), "pass by ref") {
+					c.checkMutablePlace(a, a.P(), "pass by ref")
+				}
 			}
 		default:
 			if refs[i] {
@@ -1205,7 +1217,7 @@ func (c *Checker) sliceElem(t Type) Type {
 // coreIntrinsics are compiler-provided core.* functions; other core.x
 // names refer to the std core module.
 var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true,
-	"checkIndex": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
+	"checkIndex": true, "checks": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
 	"encode": true, "decode": true, "shader": true}
@@ -1401,7 +1413,9 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 			if !isPlaceExpr(call.Args[0].X) {
 				c.errf(call.Pos, "mem.take needs a variable, field or element")
 			} else {
-				c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				if !c.narrowedWhole(call.Args[0].X, call.Pos, "move out of") {
+					c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				}
 			}
 			return t
 		case "forget":
@@ -1453,6 +1467,11 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				intArg(1)
 			}
 			return tI64
+		case "checks":
+			// true unless built with --unchecked: guards run-time checks
+			// written in Bismuth (the arena slice generation check)
+			args(0)
+			return tBool
 		case "strData", "strBuf", "strLen":
 			if args(1) {
 				c.check(call.Args[0].X, tStr)

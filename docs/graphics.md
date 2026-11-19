@@ -400,7 +400,7 @@ the immediate-mode tree, as egui does with AccessKit.
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | **done** (#19): `bic build --app`, `--icon`, `--app-*`; the bundle signature is checked structurally here and by `codesign --verify` once a Mac runs CI (#26) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | **done** (#17): [shaders.md](shaders.md) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
-| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
+| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returned `Ok` | **done** (#22, fixed in #29): a block arm is converted to the match's type, so the error is returned as `Err`; `tests/run/matcharms.bi` covers it |
 
 ## 7. What runs where (this slice)
 

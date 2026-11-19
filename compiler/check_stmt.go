@@ -52,6 +52,10 @@ func (c *Checker) checkBlock(b *Block, want Type, fnBody bool) Type {
 					c.pushScope()
 					c.narrow(sym)
 				}
+				if len(nullCheckedPaths(ie.Cond, false)) > 0 {
+					c.pushScope()
+					c.narrowPaths(ie.Cond, false, b.Stmts[i+1:], b.Tail)
+				}
 			}
 		}
 		_ = i
@@ -128,7 +132,13 @@ func (c *Checker) narrow(sym *Symbol) {
 	for root.NarrowOf != nil {
 		root = root.NarrowOf
 	}
-	ns := &Symbol{Name: sym.Name, Kind: SVar, Type: n.Elem, NarrowOf: root, Ctx: root.Ctx, ID: root.ID, Pos: sym.Pos, IsParam: root.IsParam, Mode: root.Mode}
+	if c.lambdaMutated(root.Name) {
+		return // a lambda call could null it between the check and a use
+	}
+	ns := &Symbol{Name: sym.Name, Kind: SVar, Type: n.Elem, NarrowOf: root, Ctx: root.Ctx, ID: root.ID, Pos: sym.Pos, IsParam: root.IsParam, Mode: root.Mode, NarrowCtx: c.cur}
+	if c.cur != nil {
+		ns.NarrowLoops = c.cur.Loops
+	}
 	c.scope.Syms[sym.Name] = ns
 }
 
@@ -193,6 +203,7 @@ func (c *Checker) checkStmt(s Stmt) bool {
 		for _, sym := range c.nullChecks(v.Cond, true) {
 			c.narrow(sym)
 		}
+		c.narrowPaths(v.Cond, true, v.Body)
 		c.checkBlock(v.Body, tVoid, false)
 		c.discardTail(v.Body)
 		c.scope = saveScope
@@ -295,6 +306,10 @@ func (c *Checker) defaultType(e Expr, t Type) Type {
 
 func (c *Checker) checkAssign(v *AssignStmt) {
 	lt := c.check(v.L, nil)
+	if id, ok := unparen(v.L).(*Ident); ok && v.Op == "=" && id.Sym != nil && id.Sym.NarrowOf != nil {
+		c.assignNarrowed(v, id)
+		return
+	}
 	c.requireMutable(v.L, v.Pos)
 	if v.Op == "=" {
 		c.check(v.R, lt)
@@ -421,8 +436,10 @@ func (c *Checker) checkMutablePlace(e Expr, p Pos, what string) {
 		return
 	}
 	if s.NarrowOf != nil {
-		c.errf(p, "cannot %s %s while it is narrowed to non-null; assign before the null check", what, s.Name)
-		return
+		// writes through a narrowed variable keep it non-null; whole-value
+		// replacements are checked by the callers (assignNarrowed,
+		// narrowedWhole)
+		s = s.NarrowOf
 	}
 	if s.Binding && !s.Mutable {
 		c.errf(p, "cannot %s %s: match and loop bindings are read-only (use `for x in ref xs`)", what, s.Name)
@@ -774,6 +791,7 @@ func (c *Checker) checkIf(e *IfExpr, want Type) Type {
 	for _, s := range c.nullChecks(e.Cond, true) {
 		c.narrow(s)
 	}
+	c.narrowPaths(e.Cond, true, e.Then)
 	if e.Else == nil {
 		c.checkBlock(e.Then, nil, false)
 		c.discardTail(e.Then)
@@ -787,6 +805,7 @@ func (c *Checker) checkIf(e *IfExpr, want Type) Type {
 	for _, s := range c.nullChecks(e.Cond, false) {
 		c.narrow(s)
 	}
+	c.narrowPaths(e.Cond, false, e.Else)
 	var tt2 Type
 	switch el := e.Else.(type) {
 	case *Block:

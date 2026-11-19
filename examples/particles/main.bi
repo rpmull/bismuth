@@ -72,7 +72,7 @@ fn loadSprite(str path) : rl.Texture ! LoadError {
     rl.LoadDefaultTexture()
 }
 
-fn updateParticles(ref Slice<Particle> ps, f32 dt) {
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;

@@ -510,6 +510,7 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 				continue
 			}
 			if st, ok := L.scalarOf(t); ok {
+				st = voidParam(st)
 				slot := L.alloca(st.Size(), max64(st.Size(), 1))
 				L.store(slot, pv)
 				L.fs.locals[p.Sym] = slot
@@ -1292,6 +1293,11 @@ func (L *Lower) intrinsic(call *Call) lval {
 		return lval{v: L.hashAt(finalType(call.Final[0]), L.placePtr(call.Final[0]))}
 	case "core.typeName":
 		return lval{v: L.strLit(call.ConvTo.String()), agg: true, owned: true}
+	case "core.checks":
+		if L.Checks {
+			return lval{v: L.iconst(ir.I1, 1)}
+		}
+		return lval{v: L.iconst(ir.I1, 0)}
 	case "core.checkIndex":
 		i, n := a(0), a(1)
 		if L.Checks {

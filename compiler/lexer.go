@@ -416,7 +416,14 @@ func splitSpec(s string) (string, string) {
 	if spec == "hex" || spec == "HEX" || spec == "bin" || spec == "%" || spec == "?" {
 		return strings.TrimSpace(s[:last]), spec
 	}
-	for _, ch := range spec {
+	// [[fill]align]...: the fill may be any printable ASCII byte (fmt.bi
+	// reads it with byteAt), so it is only checked by its position before
+	// an alignment character; the rest must be spec characters.
+	rest := spec
+	if len(spec) >= 2 && strings.IndexByte("<>^", spec[1]) >= 0 && spec[0] >= ' ' && spec[0] <= '~' {
+		rest = spec[1:]
+	}
+	for _, ch := range rest {
 		if !strings.ContainsRune(specChars, ch) {
 			ok = false
 			break

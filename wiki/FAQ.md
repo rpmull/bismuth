@@ -47,6 +47,13 @@ Use `reduce (+) total = 0` on the loop, or an `Atomic<T>`, `Mutex<T>` or
 element; computed indices like `list[y * w + x]` don't, so use an
 `image.Image` (`img[x, y]`) for 2D data, or a 1D loop.
 
+**`spawn f: the task writes to the Score behind an Rc shared with other threads`**
+A spawned task (or a `parallel for` body) can read an `Rc` it is given,
+but not write through it, in its own code or in any function it calls:
+other threads hold the same object. Put the shared state in a
+`Mutex<Score>` (`s.lock(sc => { sc.points += 1; })`), an `Atomic<int>`,
+or send results back over a `Chan<T>`; or give the task its own copy.
+
 **`strings are not concatenated with +; use interpolation "{a}{b}"`**
 As it says. In loops, use a `StrBuf` or collect into a `List<str>` and
 `join`.
@@ -60,24 +67,32 @@ indexing. Give it a `List` type to get the list methods:
 `let List<str> words = ["a", "b", "c"];`.
 
 **`t2.target may be null: use ?.name or check it against null first`, after checking it**
-A null check narrows a local variable, not a struct field. Copy the field
-into a local first: `let target = t2.target; if target != null { ... }`.
+A null check narrows a field only when the field belongs to a local
+variable or copy parameter and the checked code can't change that variable
+(no assignment to it, no `ref` pass or `ref` method call on it, no lambda
+assigning it). Fields reached through an `Rc`, a `ref`/`view` parameter
+(including `ref self`) or a pointer aren't narrowed, since other code could
+change them in between. Copy the field into a local first:
+`let target = t2.target; if target != null { ... }`.
 
-**`cannot assign to cur while it is narrowed to non-null`**
-Inside `while cur != null { ... }`, `cur` is treated as definitely not
-null, so you can't assign a nullable value (like `cur.next`) back to it.
-Walk a chain with `match` instead:
+**`cannot assign a nullable value to cur here`**
+After a null check (`if cur != null { ... }`, `while cur != null`, or
+`if cur == null { break; }`), `cur` is a plain `T` and you can assign it:
+`cur = cur.next;` makes it nullable again for the rest of that block,
+while a non-null value keeps it narrowed. What's refused is assigning a
+nullable value inside a loop (or lambda) that sits inside the check, since
+the loop's next turn would use the null. Check inside the loop instead:
 
 ```bismuth
 var cur = head;
-var walking = true;
-while walking {
-    match cur {
-        null => { walking = false; },
-        n => { print("{n.value}"); cur = n.next; },
-    }
+while cur != null {
+    print("{cur.value}");
+    cur = cur.next;
 }
 ```
+
+A variable that some lambda assigns is never narrowed: calling the lambda
+could set it to null between the check and the use.
 
 **`cannot copy a value of type X: it defines drop but not clone`**
 A type with a `drop` method can't be copied silently, or the cleanup would
@@ -87,14 +102,6 @@ run twice. Pass it as `view`/`ref`, or give it a `clone` method. See
 **`mem.alloc requires unsafe`**
 Raw memory is only available in `unsafe { }`. You rarely need it: use
 `List`, an `Arena`, or `new T { }`.
-
-**`expected ';', found ':'` in a `for` header**
-A struct literal directly after `in` is read as the loop body. Bind it
-first: `let cd = Countdown { n: 3 }; for i in cd { ... }`.
-
-**`?` on a `ref` method call**
-`ref f.write("x")?` doesn't parse; put the call in parentheses:
-`(ref f.write("x"))?;`.
 
 **`?.` after `?`**
 `fs.readText(p)?.len` reads as a null-safe access. To take a field of an

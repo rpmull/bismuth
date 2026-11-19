@@ -43,8 +43,11 @@ type Symbol struct {
 	Mod      *Module
 	CMod     *CModule
 	Builtin  string
-	// narrowing: this symbol is a non-null view of NarrowOf
-	NarrowOf *Symbol
+	// narrowing: this symbol is a non-null view of NarrowOf, made in
+	// NarrowCtx at loop depth NarrowLoops
+	NarrowOf    *Symbol
+	NarrowCtx   *FnCtx
+	NarrowLoops int
 	// match binding: payload field of a scrutinee
 	Binding bool
 	// parallel-for element bound by ref
@@ -61,6 +64,7 @@ type Symbol struct {
 type Scope struct {
 	Parent *Scope
 	Syms   map[string]*Symbol
+	Paths  map[string]Type // field paths narrowed to non-null (see narrowPaths)
 }
 
 func newScope(p *Scope) *Scope { return &Scope{Parent: p, Syms: map[string]*Symbol{}} }
@@ -100,6 +104,7 @@ type FnCtx struct {
 	Captures []*Symbol
 	capSet   map[*Symbol]bool
 	Loops    int
+	lamMut   map[string]bool // names some lambda in the function assigns (see lambdaMutated)
 }
 
 func (f *FnCtx) addCapture(s *Symbol) {
@@ -196,6 +201,8 @@ type Checker struct {
 	ParFors []*ForStmt
 	// Shaders holds the compiled shader stages (CheckShaders).
 	Shaders map[*FuncInst]*ShaderOut
+
+	writesMemo map[*FuncInst]*fnWrites // see checkTaskSharing
 
 	cfg *Config
 	// declared but unused warnings etc.
@@ -992,6 +999,26 @@ func (c *Checker) withDeclEnv(mod *Module, tps []TypeParam, args []Type, f func(
 	c.mod, c.env, c.scope, c.selfType = saveMod, saveEnv, saveScope, saveSelf
 }
 
+// byValueStruct is the struct stored inline in a field of type t: t
+// itself, or the element of a nullable, fixed array or tuple.
+func byValueStruct(t Type) *StructT {
+	switch v := t.(type) {
+	case *StructT:
+		return v
+	case *NullableT:
+		return byValueStruct(v.Elem)
+	case *ArrayT:
+		return byValueStruct(v.Elem)
+	case *TupleT:
+		for _, e := range v.Elems {
+			if st := byValueStruct(e); st != nil && st.resolving && !st.resolved {
+				return st
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Checker) resolveStruct(s *StructT) {
 	if s.resolved || s.resolving {
 		if s.resolving && !s.resolved {
@@ -1013,8 +1040,10 @@ func (c *Checker) resolveStruct(s *StructT) {
 			if isVoid(ft) {
 				continue
 			}
-			if st, ok := ft.(*StructT); ok && st.resolving && !st.resolved {
-				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> or %s?", d.Name, st.Name, st.Name)
+			if st := byValueStruct(ft); st != nil && st.resolving && !st.resolved {
+				// T? and [N]T hold the T inline, so they don't break the cycle
+				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> (or Rc<%s>? for an optional link)", d.Name, st.Name, st.Name)
+				continue
 			}
 			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos, Attrs: fd.Attrs}
 			pad = 0
@@ -1270,6 +1299,7 @@ func (c *Checker) CheckAll() {
 	}
 	c.mod = nil
 	c.drain()
+	c.checkTaskSharing()
 }
 
 func (c *Checker) drain() {

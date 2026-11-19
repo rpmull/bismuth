@@ -225,7 +225,7 @@ let log   = (str msg) => { print("[game] {msg}"); };
 
 ### Methods
 
-Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter.
+Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
 
 ```bismuth
 impl Player {
@@ -238,6 +238,8 @@ impl Player {
 
 ref player.takeHit(25);     // `ref` marks the mutating call
 ```
+
+A `?` or `!` after a `ref`-marked call applies to the call's result: `ref f.write(text)?` is `(ref f.write(text))?`.
 
 ## Structs, enums and layout
 
@@ -259,6 +261,8 @@ let p = Player { id: 1, name: "ryan", pos: vec3(0), team: Team.Red };
 ```
 
 Structs carry no boilerplate. Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
+
+A struct literal can stand in the head of `if`, `while`, `match` and `for ... in` (`for i in Countdown { n: 3 } { ... }`): no block starts with `name:`, so `T { name: ...` there is a literal. An empty `T {}` in a head is read as `T` followed by the body.
 
 ### Packed layout
 
@@ -362,6 +366,8 @@ enum GameError { from LoadError, from NetError, Quit }
 ### Nullables
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
+The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
+A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through an `Rc`, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
 
 ```bismuth
 let me = players.find(p => p.name == "ryan");   // Player?
@@ -405,10 +411,12 @@ Arenas suit per-frame and per-level data: allocate many objects, then free them 
 let frame = Arena(4.mb);
 defer frame.free();
 
-var particles = frame.alloc<Particle>(MAX_PARTICLES);   // Slice<Particle>
+var particles = frame.alloc<Particle>(MAX_PARTICLES);   // ArenaSlice<Particle>
 // ...
 frame.reset();      // reuse the memory next frame, O(1)
 ```
+
+`alloc` returns an `ArenaSlice<T>`, which indexes and iterates like a `Slice<T>` (its other methods are reached through `asSlice()`). It records the arena's generation, which `reset()` and `free()` advance; using the slice afterwards panics with `arena slice used after reset/free` instead of reading reused or freed memory. The arena's bookkeeping lives outside the freed block, so the check is safe after `free()`. `--unchecked` drops the check, as it drops bounds checks.
 
 ### defer
 
@@ -478,6 +486,8 @@ parallel for p in particles reduce (+) alive = 0 {
 ### Shared state
 
 For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
+
+That includes objects behind an `Rc`. When an `Rc<T>` (or `Weak<T>`) is reachable from what a task is given (a spawned call's arguments and receiver, or the variables a parallel body captures; through fields, tuples, nullables, enums, arrays and type arguments such as `List<Rc<T>>`, but not raw pointers), the code the task runs must not write into a `T` through an `Rc`: no assignment, `ref` argument, `ref` method call or `for ... in ref` whose place goes through one, in the task's body or in any function it calls. Calling a function value the task was given counts as a write, since its code is unknown. Reading is allowed, and so is writing objects the task creates itself. Not checked: what closures handed to a task capture, and writes by the spawning side while a task reads.
 
 ## Modules and namespaces
 
@@ -576,7 +586,7 @@ Mark a function `@hot` and you can edit it while the program runs. Running state
 
 ```bismuth
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) { /* edit me live */ }
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) { /* edit me live */ }
 
 @hot(onReload: rebuildCaches)
 fn loadLevel(str name) : Level ! LoadError { /* ... */ }
@@ -731,7 +741,7 @@ fn loadSprite(str path) : rl.Texture ! LoadError {
 }
 
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) {
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;

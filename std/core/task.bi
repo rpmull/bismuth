@@ -513,10 +513,14 @@ impl<T> Chan<T> {
 
 // ---------------------------------------------------------------- Arena
 
+// ArenaState is the arena's bookkeeping, allocated apart from its memory
+// and never freed (a few words per arena), so slices can check gen even
+// after free(). gen counts reset() and free() calls.
 struct ArenaState {
     *u8 base;
     int cap;
     int used;
+    int gen;
 }
 
 // Arena: bump allocation for per-frame / per-level data. Everything
@@ -532,14 +536,17 @@ impl Arena {
         let cap = bytes < 16 ? 16 : bytes;
         let base = calloc(1, cap + 16);
         if mem.isNull(base) { panic("arena: out of memory ({cap} bytes)"); }
-        mem.write(s, 0, ArenaState { base: base, cap: cap, used: 0 });
+        mem.write(s, 0, ArenaState { base: base, cap: cap, used: 0, gen: 0 });
         Arena { s: s }
     }
 
-    // alloc returns n zeroed elements.
-    fn alloc<T>(view self, int n) : Slice<T> unsafe {
+    // alloc returns n zeroed elements. The ArenaSlice is checked on every
+    // access: after reset() or free() it panics instead of reading memory
+    // that was handed out again or given back.
+    fn alloc<T>(view self, int n) : ArenaSlice<T> unsafe {
         if mem.needsDrop<T>() { panic("arena: {core.typeName<T>()} needs drop glue and cannot live in an arena"); }
         let st = self.s;
+        if mem.isNull(st[0].base) { panic("arena: alloc after free()"); }
         let al = mem.align<T>();
         var off = (st[0].used + al - 1) / al * al;
         let size = mem.size<T>() * n;
@@ -549,19 +556,60 @@ impl Arena {
         let p = mem.offset(st[0].base, off);
         memset(p, 0, size);
         st[0].used = off + size;
-        Slice<T>.fromRaw(mem.cast<T>(p), n)
+        ArenaSlice<T> { ptr: mem.cast<T>(p), count: n, st: st, gen: st[0].gen }
     }
 
     fn used(view self) : int unsafe { self.s[0].used }
     fn capacity(view self) : int unsafe { self.s[0].cap }
 
-    // reset makes all memory available again in O(1).
-    fn reset(view self) unsafe { self.s[0].used = 0; }
+    // reset makes all memory available again in O(1). Slices allocated
+    // before it panic when used.
+    fn reset(view self) unsafe {
+        self.s[0].used = 0;
+        self.s[0].gen += 1;
+    }
 
     fn free(view self) unsafe {
         if !mem.isNull(self.s[0].base) {
             free(self.s[0].base);
             self.s[0].base = mem.null<u8>();
+            self.s[0].used = 0;
+            self.s[0].gen += 1;
         }
     }
 }
+
+// ArenaSlice<T>: the elements an Arena allocated. Indexing, len and for
+// loops work as on a Slice<T>, and Slice's other methods (filter, map,
+// sortInPlace, ...) are reached through asSlice. Every access first checks
+// that the arena has not been reset or freed since the allocation (the
+// check is left out with --unchecked). A Slice taken with asSlice() is a
+// plain view and is not checked again.
+struct ArenaSlice<T> {
+    priv *T ptr;
+    priv int count;
+    priv *ArenaState st;
+    priv int gen;
+}
+
+impl<T> ArenaSlice<T> {
+    fn len(view self) : int { self.count }
+    fn isEmpty(view self) : bool { self.count == 0 }
+
+    // live reports whether the arena still holds these elements.
+    fn live(view self) : bool unsafe { self.st[0].gen == self.gen }
+
+    fn slot(view self, int i) : *T unsafe {
+        if core.checks() && self.st[0].gen != self.gen { arenaStale(); }
+        mem.offset(self.ptr, core.checkIndex(i, self.count))
+    }
+
+    fn asSlice(view self) : Slice<T> unsafe {
+        if core.checks() && self.st[0].gen != self.gen { arenaStale(); }
+        Slice<T>.fromRaw(self.ptr, self.count)
+    }
+
+    fn format(view self, ref StrBuf b, str spec) { self.asSlice().formatInto(ref b, spec) }
+}
+
+fn arenaStale() : never { panic("arena slice used after reset/free") }

@@ -666,7 +666,7 @@ func (L *Lower) bisSig(self Type, selfMode ParamMode, hasSelf bool, ps []FParam,
 			return
 		}
 		if st, ok := L.scalarOf(t); ok {
-			sh.params = append(sh.params, st)
+			sh.params = append(sh.params, voidParam(st))
 		} else {
 			sh.params = append(sh.params, ir.Ptr)
 		}
@@ -678,6 +678,16 @@ func (L *Lower) bisSig(self Type, selfMode ParamMode, hasSelf bool, ps []FParam,
 		add(p.Type, p.Mode)
 	}
 	return sh
+}
+
+// voidParam gives a void parameter (a generic T = void) a dummy i64 word:
+// IR values cannot be void, and keeping the slot keeps argument positions
+// the same for every instantiation.
+func voidParam(t ir.Type) ir.Type {
+	if t == ir.Void {
+		return ir.I64
+	}
+	return t
 }
 
 func (L *Lower) fiSig(fi *FuncInst) sigShape {

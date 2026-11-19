@@ -792,6 +792,12 @@ func (p *Parser) tryTypeArgs(follow ...string) ([]TypeExpr, bool) {
 	if ok && p.is(">") {
 		p.adv()
 		for _, f := range follow {
+			if f == "{field:" {
+				if p.is("{") && p.fieldInitAhead() {
+					return args, true
+				}
+				continue
+			}
 			if p.is(f) {
 				return args, true
 			}
@@ -1214,8 +1220,33 @@ func (p *Parser) unary() Expr {
 	case p.is("ref"):
 		p.adv()
 		x := p.unary()
-		if c, ok := x.(*Call); ok {
+		// `ref f.write(x)?` marks the call, then propagates: the `?` and
+		// `!` postfixes bind to (ref f.write(x)), not inside the ref
+		var outer Expr
+		slot := &x
+		for {
+			switch v := (*slot).(type) {
+			case *Try:
+				if outer == nil {
+					outer = x
+				}
+				slot = &v.X
+				continue
+			case *Unwrap:
+				if outer == nil {
+					outer = x
+				}
+				slot = &v.X
+				continue
+			}
+			break
+		}
+		if c, ok := (*slot).(*Call); ok {
 			c.RefMarked = true
+			if outer != nil {
+				*slot = &RefExpr{EB: EB{Pos: pos}, X: c}
+				return outer
+			}
 		}
 		return &RefExpr{EB: EB{Pos: pos}, X: x}
 	case p.is("await"):
@@ -1312,6 +1343,8 @@ func (p *Parser) postfix(x Expr, stopAtTry bool) Expr {
 			follow := []string{"(", "."}
 			if p.noStruct == 0 {
 				follow = append(follow, "{")
+			} else {
+				follow = append(follow, "{field:")
 			}
 			args, ok := p.tryTypeArgs(follow...)
 			if !ok {
@@ -1359,7 +1392,7 @@ func (p *Parser) postfix(x Expr, stopAtTry bool) Expr {
 		case p.is("!") && !p.canStartExprAt(1):
 			p.adv()
 			x = &Unwrap{EB: EB{Pos: pos}, X: x}
-		case p.is("{") && p.noStruct == 0 && p.structLitAhead():
+		case p.is("{") && (p.noStruct == 0 && p.structLitAhead() || p.noStruct > 0 && p.fieldInitAhead()):
 			tn := exprToTyName(x)
 			if tn == nil {
 				return x
@@ -1394,6 +1427,14 @@ func (p *Parser) structLitAhead() bool {
 	if p.isAt(1, "}") {
 		return true
 	}
+	return p.fieldInitAhead()
+}
+
+// fieldInitAhead reports '{' ident ':'. No block starts that way, so it is
+// a struct literal even in an if/while/for/match head, where a bare '{'
+// opens the body (`for i in Countdown { n: 3 } { ... }`); an empty
+// `T {}` there is still the body.
+func (p *Parser) fieldInitAhead() bool {
 	return p.peek(1).Kind == TIdent && p.isAt(2, ":")
 }
 
