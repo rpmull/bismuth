@@ -9,6 +9,7 @@ Start at **[Home](Home.md)**.
 | [Best features](Best-Features.md) | [Networking](Networking.md) | [Roadmap](Roadmap.md) |
 | [Memory management](Memory-Management.md) | [System modules](System-Modules.md) | [FAQ and troubleshooting](FAQ.md) |
 | [Concurrency](Concurrency.md) | [Windows and graphics](Graphics-and-Windows.md) | |
+| [For C++ programmers](Coming-From-CPP.md) | | |
 | | [C interop](C-Interop.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
