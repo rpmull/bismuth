@@ -671,6 +671,9 @@ func (c *Checker) sizeAlign(t Type) (int64, int64, bool) {
 		}
 		return 8, 8, true
 	case *NullableT:
+		if nicheNullable(v) {
+			return 8, 8, true
+		}
 		s, a, ok := c.sizeAlign(v.Elem)
 		return alignUp(s+1, a), a, ok
 	case *ArrayT:
@@ -906,4 +909,20 @@ func unify(p, t Type, env map[string]Type) bool {
 		return true
 	}
 	return false
+}
+
+// nicheNullable reports whether t is a nullable whose element is never all
+// zero, so null can be the zero pointer instead of a separate flag: Rc<T>?
+// and Weak<T>? (std's single non-null pointer to the shared box) are one
+// word, as Option<Box<T>> is in Rust.
+func nicheNullable(t Type) bool {
+	n, ok := t.(*NullableT)
+	if !ok {
+		return false
+	}
+	st, ok := n.Elem.(*StructT)
+	if !ok || st.Decl == nil || st.Decl.Mod == nil || !st.Decl.Mod.IsStd {
+		return false
+	}
+	return (st.Decl.Name == "Rc" || st.Decl.Name == "Weak") && len(st.Decl.Fields) == 1
 }

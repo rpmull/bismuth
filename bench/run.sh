@@ -14,7 +14,7 @@ case "$BIC" in */*) BIC=$(cd "$(dirname "$BIC")" && pwd)/$(basename "$BIC") ;; e
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
-BENCHES=${*:-fib sieve nbody mandel sort maps strs}
+BENCHES=${*:-fib sieve nbody mandel sort maps strs trees}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
 command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')

@@ -1,0 +1,12 @@
+empty is null: true, len 0, none
+chain 3 first node 1 second node 2
+safe nav: 2 -1
+refcount of c: 2
+after copy into nullable: 3
+after clearing it: 2
+upgrade: true 3
+holder: 2 true 77
+holder cleared: true 77
+list: 4 items, 2 null
+clone keeps nulls: true 3
+rc of a with the lists: 3

@@ -190,6 +190,10 @@ two-digits-at-a-time decimal formatting and non-atomic reference counts
 took the string benchmark from 96 ms to 57 ms; nocapture-based alias facts
 removed n-body's per-iteration reloads and bounds checks (231 → 200 ms);
 dead-loop deletion removed a 50M-iteration empty loop from the sieve.
+`Rc<T>?` and `Weak<T>?` take one word instead of two (null is the zero
+pointer), which took a binary-trees run (40 trees of depth 16) from 226 ms
+to 184 ms; printing skips the stdout lock until a second thread starts
+(2M lines: 101 ms → 56 ms, `printf`: 70 ms).
 
 The optimizer also has type-based alias analysis behind
 `opt.Ctx.TypeBasedAlias`. It is off by default until the frontend formally

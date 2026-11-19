@@ -569,7 +569,7 @@ func (L *Lower) convert(r lval, from, to Type) lval {
 		}
 		inner := L.convert(r, from, n.Elem)
 		L.moveInto(tmp, inner, n.Elem)
-		L.store(L.ptrAdd(tmp, L.nullableHasOff(to)), L.iconst(ir.I1, 1))
+		L.nullMarkSome(tmp, to)
 		// zero the padding-free has byte region beyond is fine
 		return lval{v: tmp, agg: true, owned: true}
 	}
@@ -829,7 +829,7 @@ func (L *Lower) safeMember(m *Member) lval {
 	clone.X = inner
 	clone.T = nil
 	return L.valueOf(rt, func(dst *ir.Value) {
-		has := L.load(ir.I1, L.ptrAdd(o, L.nullableHasOff(xt)))
+		has := L.nullHas(o, xt)
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)
@@ -1104,7 +1104,7 @@ func (L *Lower) binaryExpr(b *Binary) lval {
 			return lval{v: L.icmp(predFor(b.Op, tI64, false), p, L.iconst(ir.Ptr, 0))}
 		}
 		pp := L.placePtr(other)
-		has := L.load(ir.I1, L.ptrAdd(pp, L.nullableHasOff(ot)))
+		has := L.nullHas(pp, ot)
 		if b.Op == "==" {
 			return lval{v: L.emit(ir.OpNot, ir.I1, has)}
 		}
@@ -1167,7 +1167,7 @@ func (L *Lower) coalesce(b *Binary) lval {
 	o := L.placePtr(b.L)
 	rt := b.T
 	return L.valueOf(rt, func(dst *ir.Value) {
-		has := L.load(ir.I1, L.ptrAdd(o, L.nullableHasOff(lt)))
+		has := L.nullHas(o, lt)
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)

@@ -689,7 +689,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		L.setBlock(head)
 		nt := v.Next.Ret
 		nx := L.callFiVals(v.Next, []*ir.Value{itSlot})
-		has := L.load(ir.I1, L.ptrAdd(nx.v, L.nullableHasOff(nt)))
+		has := L.nullHas(nx.v, nt)
 		L.branch(has, body, exit)
 		L.setBlock(body)
 		L.loopFrame(exit, cont)
@@ -729,6 +729,24 @@ func (L *Lower) nullableHasOff(t Type) int64 {
 	n := t.(*NullableT)
 	s, _ := L.sizeOf(n.Elem)
 	return s
+}
+
+// nullHas loads whether the nullable at p holds a value: its flag byte, or
+// for a niche nullable (nicheNullable) whether its pointer is non-zero.
+func (L *Lower) nullHas(p *ir.Value, t Type) *ir.Value {
+	if nicheNullable(t) {
+		return L.icmp(ir.PredNE, L.load(ir.Ptr, p), L.iconst(ir.Ptr, 0))
+	}
+	return L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(t)))
+}
+
+// nullMarkSome records that the nullable at p, whose value was just
+// stored, holds it (nothing to do for a niche nullable).
+func (L *Lower) nullMarkSome(p *ir.Value, t Type) {
+	if nicheNullable(t) {
+		return
+	}
+	L.store(L.ptrAdd(p, L.nullableHasOff(t)), L.iconst(ir.I1, 1))
 }
 
 // ---------------- parallel for ----------------

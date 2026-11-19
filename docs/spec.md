@@ -376,6 +376,11 @@ if me != null {
 let sure = me!;                    // crash if null; flagged by the linter
 ```
 
+A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
+except for the reference-counted handles `Rc<T>?` and `Weak<T>?`, which
+are one word with null as the zero pointer, so a tree of `Rc<Node>?`
+children costs no more memory than C pointers.
+
 ## Memory
 
 By default, memory is managed with no tracing garbage collector, so there are no collection pauses in a frame. Manual allocation is available but never required.

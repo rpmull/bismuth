@@ -292,7 +292,7 @@ func (L *Lower) safeMethodCall(call *Call) lval {
 	inner := &placeExpr{EB: EB{T: n.Elem}, ptr: o}
 	rt := call.T
 	return L.valueOf(rt, func(dst *ir.Value) {
-		has := L.load(ir.I1, L.ptrAdd(o, L.nullableHasOff(xt)))
+		has := L.nullHas(o, xt)
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)
@@ -324,7 +324,7 @@ func (L *Lower) safeBuiltinCall(call *Call) lval {
 	inner.Safe = false
 	inner.Recv = &placeExpr{EB: EB{T: n.Elem}, ptr: o}
 	return L.valueOf(rt, func(dst *ir.Value) {
-		has := L.load(ir.I1, L.ptrAdd(o, L.nullableHasOff(xt)))
+		has := L.nullHas(o, xt)
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)
@@ -332,7 +332,7 @@ func (L *Lower) safeBuiltinCall(call *Call) lval {
 		if dst != nil {
 			el := rt.(*NullableT).Elem
 			L.moveInto(dst, r, el)
-			L.store(L.ptrAdd(dst, L.nullableHasOff(rt)), L.iconst(ir.I1, 1))
+			L.nullMarkSome(dst, rt)
 		}
 		L.jump(join)
 		L.setBlock(no)
@@ -564,7 +564,7 @@ func (L *Lower) tryExpr(t *Try) lval {
 	okB, errB := L.newBlock(), L.newBlock()
 	if t.Nullable {
 		n := xt.(*NullableT)
-		has := L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(xt)))
+		has := L.nullHas(p, xt)
 		L.branch(has, okB, errB)
 		L.setBlock(errB)
 		L.exitTo(0, func() { L.retDefault() })
@@ -617,7 +617,7 @@ func (L *Lower) unwrapExpr(u *Unwrap) lval {
 	p := L.ownLval(L.expr(u.X), xt)
 	okB, badB := L.newBlock(), L.newBlock()
 	if n, ok := xt.(*NullableT); ok {
-		has := L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(xt)))
+		has := L.nullHas(p, xt)
 		L.branch(has, okB, badB)
 		L.setBlock(badB)
 		curPos = u.Pos
@@ -811,7 +811,7 @@ func (L *Lower) patTest(p Pattern, st Type, sp *ir.Value, yes, no *ir.Block, _ b
 	case *PWild:
 		L.jump(yes)
 	case *PNull:
-		has := L.load(ir.I1, L.ptrAdd(sp, L.nullableHasOff(st)))
+		has := L.nullHas(sp, st)
 		L.branch(has, no, yes)
 	case *PLit:
 		if isStr(underRanged(st)) {
@@ -836,7 +836,7 @@ func (L *Lower) patTest(p Pattern, st Type, sp *ir.Value, yes, no *ir.Block, _ b
 	case *PVariant:
 		if v.BindAll != nil {
 			if _, ok := st.(*NullableT); ok {
-				has := L.load(ir.I1, L.ptrAdd(sp, L.nullableHasOff(st)))
+				has := L.nullHas(sp, st)
 				L.branch(has, yes, no)
 				return
 			}
@@ -1484,7 +1484,7 @@ func (L *Lower) genDrop(t Type, p *ir.Value) {
 			}
 		})
 	case *NullableT:
-		has := L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(t)))
+		has := L.nullHas(p, t)
 		L.ifThen(has, func() { L.dropAt(p, v.Elem) })
 	case *TupleT:
 		for i, e := range v.Elems {
@@ -1547,7 +1547,7 @@ func (L *Lower) genCopy(t Type, dst, src *ir.Value) {
 		})
 	case *NullableT:
 		L.memcpy(dst, src, s)
-		has := L.load(ir.I1, L.ptrAdd(src, L.nullableHasOff(t)))
+		has := L.nullHas(src, t)
 		L.ifThen(has, func() { L.copyInto(dst, src, v.Elem) })
 	case *TupleT:
 		L.memcpy(dst, src, s)
@@ -1604,8 +1604,8 @@ func (L *Lower) genEq(t Type, a, b *ir.Value) *ir.Value {
 			L.setBlock(other)
 		}
 	case *NullableT:
-		ha := L.load(ir.I1, L.ptrAdd(a, L.nullableHasOff(t)))
-		hb := L.load(ir.I1, L.ptrAdd(b, L.nullableHasOff(t)))
+		ha := L.nullHas(a, t)
+		hb := L.nullHas(b, t)
 		check(L.icmp(ir.PredEQ, ha, hb))
 		bothNull, some := L.newBlock(), L.newBlock()
 		L.branch(ha, some, bothNull)
@@ -1652,7 +1652,7 @@ func (L *Lower) genHash(t Type, p *ir.Value) *ir.Value {
 			}
 		})
 	case *NullableT:
-		has := L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(t)))
+		has := L.nullHas(p, t)
 		L.ifThen(has, func() { mix(L.hashAt(v.Elem, p)) })
 	case *TupleT:
 		for i, e := range v.Elems {
@@ -1721,7 +1721,7 @@ func (L *Lower) genFmt(t Type, sb, p, spec *ir.Value) {
 			}
 		})
 	case *NullableT:
-		has := L.load(ir.I1, L.ptrAdd(p, L.nullableHasOff(t)))
+		has := L.nullHas(p, t)
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)
@@ -1909,9 +1909,12 @@ func (L *Lower) genEnc(t Type, v, sb *ir.Value) {
 			}
 		})
 	case *NullableT:
-		hp := L.ptrAdd(v, L.nullableHasOff(t))
+		// the wire format keeps its flag byte for niche nullables too
+		has := L.nullHas(v, t)
+		hp := L.alloca(1, 1)
+		L.store(hp, L.emit(ir.OpZExt, ir.I8, has))
 		L.encBytes(sb, hp, 1)
-		L.ifThen(L.load(ir.I1, hp), func() { L.callGlue("enc", x.Elem, v, sb) })
+		L.ifThen(has, func() { L.callGlue("enc", x.Elem, v, sb) })
 	case *TupleT:
 		for i, e := range x.Elems {
 			L.callGlue("enc", e, L.ptrAdd(v, L.tupleOffset(x, i)), sb)
@@ -2030,7 +2033,11 @@ func (L *Lower) genDec(t Type, out, data, n, pos *ir.Value) {
 	case *NullableT:
 		p := L.decTake(data, n, pos, 1)
 		has := L.icmp(ir.PredNE, L.load(ir.I8, p), L.iconst(ir.I8, 0))
-		L.store(L.ptrAdd(out, L.nullableHasOff(t)), has)
+		if nicheNullable(t) {
+			L.store(out, L.iconst(ir.Ptr, 0)) // null unless the value follows
+		} else {
+			L.store(L.ptrAdd(out, L.nullableHasOff(t)), has)
+		}
 		L.ifThen(has, func() { L.decSub(x.Elem, out, data, n, pos) })
 	case *TupleT:
 		for i, e := range x.Elems {
