@@ -586,7 +586,7 @@ error passed up with `?`. Write it right after acquiring something, and
 you can't forget to release it.
 
 ```bismuth
-import fs;
+import std.io.fs;
 
 fn firstLine(str path) : str ! fs.IoError {
     var f = fs.open(path)?;
