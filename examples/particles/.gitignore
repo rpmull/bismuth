@@ -1,1 +1,8 @@
 libgfx.so
+libgfx.dylib
+gfx.dll
+gfx.lib
+gfx.exp
+gfx.obj
+main
+main.exe

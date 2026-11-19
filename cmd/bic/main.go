@@ -170,6 +170,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}
+		if target == "windows" && runtime.GOOS == "windows" {
+			if miss := missingDLLs(exe, []string{filepath.Dir(file)}, os.Getenv); len(miss) > 0 {
+				fmt.Fprintf(os.Stderr, "bic: %s needs %s, which isn't beside %s or on PATH\n", filepath.Base(file), strings.Join(miss, ", "), filepath.Base(file))
+				fmt.Fprint(os.Stderr, dllHelp(miss, file, file))
+				os.Exit(1)
+			}
+		}
 		c := exec.Command(exe, args[1:]...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 		c.Env = libSearchEnv(os.Environ(), filepath.Dir(file))
@@ -194,6 +201,13 @@ func main() {
 				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")
 			}
 			os.Exit(1)
+		}
+		// built, but Windows would stop it at start with a dialog: said here instead
+		if target == "windows" && runtime.GOOS == "windows" {
+			if miss := missingDLLs(exe, nil, os.Getenv); len(miss) > 0 {
+				fmt.Fprintf(os.Stderr, "bic: note: %s needs %s to start, and it isn't beside it or on PATH\n", filepath.Base(exe), strings.Join(miss, ", "))
+				fmt.Fprint(os.Stderr, dllHelp(miss, exe, file))
+			}
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n%s", cmd, usage)
