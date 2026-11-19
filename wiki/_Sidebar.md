@@ -4,6 +4,7 @@
 - [Getting started](Getting-Started.md)
 - [Language tour](Language-Tour.md)
 - [Best features](Best-Features.md)
+- [Memory management](Memory-Management.md)
 - [Concurrency](Concurrency.md)
 
 **Libraries**

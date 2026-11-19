@@ -105,7 +105,7 @@ per-level data goes in an `Arena` that's freed or reset in O(1). `defer`
 handles cleanup on every exit path. Raw pointers exist, but only inside
 `unsafe`. You never write a lifetime annotation or fight a borrow checker,
 and you never call `free` in safe code.
-[More](Language-Tour.md#memory).
+[More](Memory-Management.md).
 
 ## 7. Fast by default, checked by default
 
