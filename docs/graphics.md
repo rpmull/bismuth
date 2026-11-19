@@ -344,7 +344,14 @@ the immediate-mode tree, as egui does with AccessKit.
 | `gfx` | Vulkan: CI runs `examples/window` under Xvfb where the runner has a Vulkan driver; checked by hand on Xvfb with lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on both on torus | Metal: builds; not run |
 
 `tools/ci/check-gui.sh` builds `examples/window` for every target, and
-with `--gui`, on every CI host, then runs what the host can show.
+with `--gui`, on every CI host, then runs what the host can show. Windows
+CI runners (and ssh) run in session 0, where windows and input work but
+nothing can be presented: D3D11 swapchain creation fails with
+`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` and so does the Vulkan swapchain.
+In that case the script runs the frames in the logged-in user's desktop
+session through `tools/ci/run-desktop.ps1`, which uses a temporary
+scheduled task with an interactive logon. It skips them when nobody is
+logged on.
 
 ## 8. Next slices
 

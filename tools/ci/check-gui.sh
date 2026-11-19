@@ -30,8 +30,8 @@ frames() { # name, command...
   local name=$1
   shift
   local log="$out/log"
-  if "$@" --frames 60 >"$log" 2>&1 && grep -q "^frames: 60" "$log"; then
-    ok "$name: $(grep -E '^(backend|adapter)' "$log" | tr '\n' ' ')$(grep '^frames' "$log")"
+  if "$@" --frames 60 >"$log" 2>&1 && tr -d '\r' <"$log" | grep -q "^frames: 60"; then
+    ok "$name: $(tr -d '\r' <"$log" | grep -E '^(backend|adapter|frames)' | tr '\n' ' ')"
   else
     bad "$name"
     cat "$log"
@@ -52,12 +52,26 @@ case "$(uname -s)" in
       bad "tests/gui/events_windows.bi does not build"
     fi
     "$bic" build --no-lint -o "$out/window.exe" examples/window/main.bi
-    if [ -f "${SYSTEMROOT:-C:/Windows}/System32/vulkan-1.dll" ]; then
-      frames "examples/window, Vulkan" "$out/window.exe" --backend vulkan
-    else
-      echo "skip  examples/window, Vulkan: no vulkan-1.dll on this host"
+    run=("$out/window.exe")
+    session=$(powershell -NoProfile -Command '(Get-Process -Id $PID).SessionId' | tr -d '\r')
+    if [ "$session" = 0 ]; then
+      desktops=$(powershell -NoProfile -Command '@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0).Count' | tr -d '\r')
+      if [ "${desktops:-0}" = 0 ]; then
+        echo "skip  examples/window runs: session 0 and no one logged on to present to"
+        run=()
+      else
+        echo "note  session 0 (no desktop): running examples/window in the logged-in desktop session"
+        run=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/ci/run-desktop.ps1)" "$(cygpath -w "$out/window.exe")")
+      fi
     fi
-    frames "examples/window, Direct3D 11" "$out/window.exe" --backend d3d11
+    if [ ${#run[@]} -gt 0 ]; then
+      if [ -f "${SYSTEMROOT:-C:/Windows}/System32/vulkan-1.dll" ]; then
+        frames "examples/window, Vulkan" "${run[@]}" --backend vulkan
+      else
+        echo "skip  examples/window, Vulkan: no vulkan-1.dll on this host"
+      fi
+      frames "examples/window, Direct3D 11" "${run[@]}" --backend d3d11
+    fi
     ;;
   Linux)
     if command -v xvfb-run >/dev/null && ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && [ "$(uname -m)" = x86_64 ]; then

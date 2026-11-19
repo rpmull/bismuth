@@ -110,7 +110,10 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
         hr = create(none, 5, none, 32, mem.cast<i32>(mem.addr(levels)), 2, 7, mem.addr(desc),
             mem.addr(swap), mem.addr(dev), mem.addr(got), mem.addr(ctx));
     }
-    if hr < 0 { return GfxError.Failed("D3D11CreateDeviceAndSwapChain failed (HRESULT {hr:hex})"); }
+    if hr == -2005270494 {          // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+        return GfxError.Unavailable("D3D11 cannot present here (HRESULT 0x887a0022): a service or ssh session has no desktop");
+    }
+    if hr < 0 { return GfxError.Failed("D3D11CreateDeviceAndSwapChain failed (HRESULT 0x{u32.wrap(hr):hex})"); }
     let d = mem.cast<D3D>(calloc(1, sizeof(D3D)));
     d[0].device = dev;
     d[0].ctx = ctx;
@@ -158,12 +161,12 @@ fn d3dTarget(*D3D d) : void ! GfxError -> unsafe {
     var buf = mem.null<u8>();
     let SwapGetBuffer gb = com(d[0].swap, 9);
     let hr = gb(d[0].swap, 0, mem.addr(iid), mem.addr(buf));
-    if hr < 0 { return GfxError.Failed("IDXGISwapChain::GetBuffer failed (HRESULT {hr:hex})"); }
+    if hr < 0 { return GfxError.Failed("IDXGISwapChain::GetBuffer failed (HRESULT 0x{u32.wrap(hr):hex})"); }
     var rtv = mem.null<u8>();
     let DevCreateRtv cr = com(d[0].device, 9);
     let hr2 = cr(d[0].device, buf, mem.null<u8>(), mem.addr(rtv));
     release(buf);
-    if hr2 < 0 { return GfxError.Failed("CreateRenderTargetView failed (HRESULT {hr2:hex})"); }
+    if hr2 < 0 { return GfxError.Failed("CreateRenderTargetView failed (HRESULT 0x{u32.wrap(hr2):hex})"); }
     d[0].rtv = rtv;
 }
 
