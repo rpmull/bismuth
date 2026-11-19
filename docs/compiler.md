@@ -64,14 +64,42 @@ tests.
 
 `-O1` (and `-Og`) runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
 SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
-cost-model inlining, devirtualization of closure calls, loop simplification,
-LICM, rotation, full unrolling of short loops, strength reduction,
-bounds-check elimination, if-conversion, switch formation and tail-recursion
+cost-model inlining, devirtualization of closure calls, closure
+specialization, loop simplification, LICM, rotation, full unrolling of
+short loops, dead-loop deletion, strength reduction, bounds-check
+elimination, if-conversion, switch formation and tail-recursion
 elimination, iterated to a fixed point. `-O3` raises inlining and unrolling
 budgets. `-Os` (`opt.Ctx.Size`) runs the `-O2` pipeline with small inlining
-and unrolling budgets and no recursive self-inlining. Every pass is checked by the IR verifier and a differential fuzzer
+and unrolling budgets, no recursive self-inlining and no closure
+specialization. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
+
+Passes that matter most for library-heavy code:
+
+- **Closure specialization** (`specialize.go`). A lambda is passed as a
+  pointer to its function address and environment. A function that only
+  reads such a parameter and passes it on (to itself, as a recursive sort
+  does, or to other such functions) is cloned for each lambda its callers
+  store there, so the indirect calls become direct and the lambda is
+  inlined into the clone. This is what monomorphization over closure types
+  gives Rust and C++; `List.sort` with `(a, b) => a < b` compiles to a sort
+  with an inlined integer compare.
+- **Nocapture inference** (`nocapture.go`). A pointer parameter that the
+  callee only loads, stores through, compares or passes to other nocapture
+  parameters is nocapture (a pessimistic fixed point over the call graph).
+  A stack slot whose address only reaches such parameters keeps precise
+  alias facts: nothing not derived from it can point into it, and only
+  calls that receive it can touch it. A `List` header on the stack stays in
+  registers across heap stores and calls like `realloc`.
+- **Dead-loop deletion** (`deadloop.go`) removes loops with no observable
+  effect whose exit test provably ends them, such as `List<bool>.drop`
+  walking every element to drop nothing.
+
+Reference counts of strings and `Rc` are plain adds until std starts a
+second thread (`threadStart` sets `rt.threaded` first); programs that never
+start one have the test folded away and contain no `lock`-prefixed
+instruction. Programs exporting C-callable functions set the flag at start.
 
 ## Backend (`compiler/x86`, `compiler/arm64`, `compiler/elf`, `compiler/pe`, `compiler/macho`, `compiler/backend`)
 
@@ -131,20 +159,37 @@ function is imported from), and `libgfx.dylib` on macOS.
 
 ## Performance
 
-`bench/run.sh` builds each benchmark in every profile and its C twin with
-gcc, and checks that the outputs match. Default-profile numbers (x86-64, best of 5;
-all profiles are in the next section):
+`bench/run.sh` builds each benchmark in every profile, its C twin with
+gcc and its Rust twin with rustc, and checks that the outputs match
+(`QUICK=1` runs only the default build against `gcc -O2` and
+`rustc -C opt-level=3`). Default-profile numbers, x86-64 Linux (4 cores),
+best of 5, with bounds and conversion checks on in bic and Rust:
 
-| benchmark | bic (default, -O2) | bic --unchecked | gcc -O2 |
+| benchmark | bic (default, -O2) | gcc -O2 | rustc -O3 |
 |---|---|---|---|
-| fib(35), recursive | 0.027 s | 0.026 s | 0.022 s |
-| sieve, 50M, `List<bool>` with checked access | 0.39 s | 0.45 s | 0.32 s |
-| n-body, `vec3` library math | 0.31 s | 0.30 s | 0.28 s |
+| fib(35), recursive | 16 ms | 18 ms | 24 ms |
+| sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | 318 ms |
+| n-body, `vec3` library math | 200 ms | 207 ms | 144 ms |
+| mandelbrot 1600×1200, f64 | 199 ms | 203 ms | 193 ms |
+| sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 182 ms | 690 ms | 125 ms |
+| 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 317 ms | 277 ms | 369 ms |
+| 2M interpolated strings, split and join | 57 ms | 73 ms | 73 ms |
 
-All three are within about 15% of C. Vector math written with library
-structs and operator methods compiles to the same register code as
-hand-written C, because inlining, SROA (including mixed-width slots),
-sret copy elision and scalar promotion remove the temporaries.
+Timings on this machine vary by about 10% between runs. bic is ahead of
+or level with gcc on six of the seven and ahead of Rust on four. Rust's
+lead on n-body comes from LLVM propagating the list length (5) from the
+pushes and vectorizing the unrolled loops with `sqrtps`; on sorting from
+ipnsort's sorting networks. Vector math written with library structs and
+operator methods compiles to the same register code as hand-written C,
+because inlining, SROA (including mixed-width slots), sret copy elision
+and scalar promotion remove the temporaries.
+
+What changed to get here, measured on the same benchmarks: closure
+specialization and the introsort took sorting from 568 ms to 182 ms;
+two-digits-at-a-time decimal formatting and non-atomic reference counts
+took the string benchmark from 96 ms to 57 ms; nocapture-based alias facts
+removed n-body's per-iteration reloads and bounds checks (231 → 200 ms);
+dead-loop deletion removed a 50M-iteration empty loop from the sieve.
 
 The optimizer also has type-based alias analysis behind
 `opt.Ctx.TypeBasedAlias`. It is off by default until the frontend formally
@@ -218,6 +263,9 @@ optimize std and leave the program's own code easy to step through.
 
 x86-64 Linux (4 cores). Compile time is a whole `bic build`, best of 5. Run
 time is the best of 5. Size is the executable's.
+These were measured when the levels were chosen, before closure
+specialization, nocapture alias facts and non-atomic reference counts;
+the current default-profile numbers are under [Performance](#performance).
 
 | benchmark | -O0 | --debug (-Og -g) | default (-O2) | -O3 | -Os | -O2 --unchecked | gcc -O0 | gcc -O2 |
 |---|---|---|---|---|---|---|---|---|
