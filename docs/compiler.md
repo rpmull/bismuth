@@ -270,8 +270,10 @@ layouts with `comptime assert sizeof/offsetof`, enums/match, results and
 nullables with `?`, `?.`, `??`, `!`, `defer`, `unsafe`, closures, `Rc`/`Weak`,
 arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
-format specs, TCP/UDP networking, C interop (`extern c fn`, `bic bindgen`,
-`import c`) and naming lints.
+format specs, networking (framed TCP/UDP messages with reliable UDP and
+lz4, byte streams, DNS, TLS through OpenSSL loaded at run time, an
+HTTP/1.1 client and server, WebSocket), C interop (`extern c fn`,
+`bic bindgen`, `import c`) and naming lints.
 
 Platforms: bic runs on Linux, Windows and macOS (x86-64 and arm64) and
 builds x86-64 executables for all three (`--target`) and arm64 Linux ones
@@ -286,8 +288,11 @@ Not implemented yet:
   x86-64 Mach-O through Rosetta 2). arm64 Linux is native: see
   [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
-- **TLS** (`http.get` supports plain `http://` only), reliable/acked UDP and
-  `lz4` compression. The options are accepted and documented as reserved.
+- In networking: `codec: .json` and `tickRate` (accepted and reserved),
+  HTTP/2, HTTP compression and cookies, streaming HTTP bodies, and a
+  Windows CA store for TLS (OpenSSL there needs `caFile` or
+  `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
+  ([stdlib.md](stdlib.md#networking)).
 - Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
   builds link shared libraries only (`@link("foo")`, `link "foo"`), because
   bic does not ship a static linker. Library search paths come with build

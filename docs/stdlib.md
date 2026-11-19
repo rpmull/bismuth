@@ -43,8 +43,11 @@ library type.
 | `fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)` |
 | `rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
-| `net` | `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, tickRate, maxClients, timeoutMs, ... }` |
-| `http` (also `net.http`) | `get(url) : Response ! HttpError` (plain HTTP/1.1) |
+| `net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
+| `tls` (also `net.tls`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
+| `http` (also `net.http`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
+| `ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket`; `sha1`, `base64Encode`, `base64Decode` |
+| `lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
 | `image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
 | `window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`); `width` `height` `setTitle` `native` `close`. X11 (xcb) on Linux, Win32, Cocoa; see [graphics.md](graphics.md) |
 | `gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
@@ -62,4 +65,61 @@ Otherwise: scalars little-endian at their natural width (`bool` 1 byte,
 `char` 4), `str` as u32 length + bytes, `List<T>` as u32 count + elements,
 structs/tuples/arrays field by field, enums as an i32 tag + payload, and
 `T?` as one byte + value. TCP messages carry a 4-byte little-endian length
-prefix; a UDP message is one datagram.
+prefix; a UDP message is one datagram. With `reliable: true` a datagram
+starts with a kind byte (1 a message, 2 an ack) and a u32 sequence number;
+with `compress: .lz4` a message body is its u32 length and an LZ4 block.
+
+## Networking
+
+All sockets are non-blocking underneath. Every wait (`accept`, `read`,
+`recvFrom`, a TLS handshake, an HTTP response) polls in slices of at most
+50 ms, so a task blocked in one stops with `NetError.Cancelled` (or
+`HttpError.Cancelled`) soon after it is cancelled, and with `Timeout` after
+the timeout it was given (`0.s` means no limit). A `Stream`, `Listener` or
+`UdpSocket` is a handle: copies share the socket, which closes on `close()`
+or when the last copy goes away. Listening on an empty host (`":8080"`)
+takes IPv6 and IPv4 on one socket where the system allows it; addresses of
+IPv4 peers on such a socket read as plain IPv4.
+
+**TLS** loads OpenSSL when it is first used: `libssl.so.3` (or `.1.1`) on
+Linux, Homebrew's or MacPorts' `libssl.3.dylib` on macOS, and
+`libssl-3-x64.dll` (or `-1_1-`) on Windows; `BISMUTH_LIBSSL` and
+`BISMUTH_LIBCRYPTO` name other files. Without one, TLS calls return
+`NetError.Unsupported` (`HttpError.Unsupported` for https) and everything
+else keeps working. Clients verify the server's chain against the system's
+CA store (`SSL_CTX_set_default_verify_paths`, which honours
+`SSL_CERT_FILE` and `SSL_CERT_DIR`) and its name (SNI and hostname checks,
+or an IP address check), with TLS 1.2 at least. Windows builds of OpenSSL
+have no CA store of their own: give `caFile` or set `SSL_CERT_FILE`. An
+x86-64 program on Apple Silicon (Rosetta 2) needs an x86-64 OpenSSL
+(Intel Homebrew in `/usr/local`). On Linux, loading OpenSSL makes the
+process ignore SIGPIPE, as OpenSSL writes to sockets with `write`.
+
+**HTTP**: the client sends HTTP/1.1 with `Host`, `User-Agent` and
+`Content-Length`, reads `Content-Length`, chunked and close-delimited
+bodies, skips `1xx` responses, follows `301 302 303 307 308` up to
+`maxRedirects` (303, and 301/302 after a POST, become GET; credentials are
+dropped across hosts), and can go through an HTTP proxy (`proxy`, with
+CONNECT for https). `Client` keeps connections alive and retries once on a
+new one when a kept connection turns out closed. The server reads each
+request's body (`Content-Length` or chunked, `Expect: 100-continue`, up to
+`maxBodyBytes`), answers 400, 404, 405 (with `Allow`), 408 and 413 itself,
+keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
+`keep-alive`), serves each connection on its own task (up to
+`maxConnections`), and stops when its task is cancelled. Route patterns are
+literal segments, `:name` segments and a trailing `*`. Not supported:
+HTTP/2, compression (`gzip`), cookies, streaming bodies (a body is read
+into memory whole), and a handler cannot recover from a panic.
+
+**Reliable UDP** (`{ proto: .udp, reliable: true }`, both sides): each
+message is numbered and acknowledged; the sender resends it every 25 ms
+(growing to 250 ms) until it is acked or `timeoutMs` passes, and receivers
+drop duplicates and stale messages, so messages arrive once and in order.
+`send` and `broadcast` return once acknowledged; a `Conn` gives
+`NetError.Timeout` if its peer never acks, a `Server` stops resending to a
+silent client. Acks go out while the receiving side reads (`recv`,
+`receive`, `messages`, `broadcast`), so keep reading as long as the peer
+may still send. One message is in flight per peer at a time.
+
+**lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
+length (u32) and an LZ4 block, over TCP and UDP.

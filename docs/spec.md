@@ -527,6 +527,22 @@ let page = await net.http.get("https://example.com/api")?;
 
 Packed structs are sent as their exact bytes, so there is no serializer to write. Other types use a generated binary encoding unless you choose `{ codec: .json }`.
 
+Below the messages are raw byte streams and datagrams, TLS, HTTP and WebSocket. Waits are cooperative: a task blocked on a socket stops when it is cancelled, and every wait can take a timeout.
+
+```bismuth
+let s = await net.tls.connect("example.com:443")?;          // or net.tcpConnect for plain TCP
+await s.writeText("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")?;
+let status = await s.readLine()?;
+
+var app = http.Server.new();
+ref app.get("/players/:id", req => http.Response.json(200, lookupPlayer(req.param("id"))));
+ref app.websocket("/live", (http.Request req, ws.Socket sock) => { /* ... */ });
+spawn app.listen(":8080");
+
+let sock = await ws.connect("wss://torus:8080/live")?;
+let ips = await net.lookup("torus")?;                         // List<str>, IPv4 and IPv6
+```
+
 ### Hot reload
 
 Mark a function `@hot` and you can edit it while the program runs. Running state is kept. Changing the layout of a struct that is in use triggers a migration hook if you define one, and a full restart if you don't.
