@@ -31,6 +31,9 @@ type TyFn struct {
 	Params []TyParam
 	Ret    TypeExpr
 	C      bool // extern c fn(...): a C function pointer
+	// Variadic: a C function pointer type ending in `...`
+	// (extern c fn(*u8, ...) : i32), as printf and wl_proxy_marshal_flags.
+	Variadic bool
 }
 type TyParam struct {
 	Mode ParamMode

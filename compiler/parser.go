@@ -686,6 +686,13 @@ func (p *Parser) typeAtom() TypeExpr {
 		p.adv()
 		p.expect("(")
 		for !p.is(")") && p.tok().Kind != TEOF {
+			if p.is("...") {
+				// C variadic: only last, and only in extern c fn types
+				// (the checker reports the latter)
+				p.adv()
+				ft.Variadic = true
+				break
+			}
 			m := PCopy
 			if p.accept("ref") {
 				m = PRef

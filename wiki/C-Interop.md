@@ -211,6 +211,23 @@ function inside `unsafe`, with the target's C calling convention. Values
 come from `core.bitcast` of an address: from `dl`, from COM vtables, or
 from `core.fnAddr` of an `export c fn`.
 
+A variadic C function takes a type that ends in `...`. The extra arguments
+get C's default promotions (`f32` becomes `f64`, small integers become
+`i32`, a `str` becomes its `const char*`), and bic passes them the way the
+target's C convention wants variadic arguments (SysV x86-64, Win64 and
+arm64 Linux; not Apple arm64, which bic doesn't target yet). That's how
+`std.window` calls Wayland's `wl_proxy_marshal_flags`:
+
+```bismuth
+type Snprintf = extern c fn(*u8, u64, *u8, ...) : i32;
+
+unsafe {
+    let snprintf = core.bitcast<Snprintf>(dl.c().sym("snprintf"));
+    let buf = mem.alloc<u8>(64);
+    snprintf(buf, 64, "%d %.2f %s".cstr(), i32(42), 1.5, "text");
+}
+```
+
 ## Objective-C
 
 On macOS, `import std.interop.objc;` gives the Objective-C runtime (`cls`, `sel`,

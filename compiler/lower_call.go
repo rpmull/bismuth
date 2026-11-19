@@ -117,8 +117,9 @@ func (L *Lower) emitCCall(name string, sig *ir.Sig, ret Type, vals []*ir.Value, 
 }
 
 // emitCFnCall calls the C function at address fp; vals for aggregates are
-// pointers (borrowed), as for emitCCall.
-func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Value) lval {
+// pointers (borrowed), as for emitCCall. variadic are a variadic
+// signature's arguments after the fixed ones, already promoted.
+func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals, variadic []*ir.Value) lval {
 	args := []*ir.Value{fp}
 	var out *ir.Value
 	if sig.RetMem {
@@ -126,6 +127,7 @@ func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Valu
 		args = append(args, out)
 	}
 	args = append(args, vals...)
+	args = append(args, variadic...)
 	if sig.RetStruct {
 		out = L.allocaT(ret)
 		args = append(args, out)
@@ -198,7 +200,12 @@ func (L *Lower) callExpr(call *Call) lval {
 	case CCFn:
 		ft := call.Callee.Ty().(*CFnT)
 		fp := L.scalar(call.Callee)
-		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, L.callArgs(call, true))
+		vals := L.callArgs(call, true)
+		var extra []*ir.Value
+		if ft.Variadic {
+			extra = L.variadicArgs(call.Variadic)
+		}
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, ft.Variadic), ft.Ret, vals, extra)
 	case CClosure:
 		ft := call.Callee.Ty().(*FuncT)
 		clo := L.placePtr(call.Callee)
