@@ -197,6 +197,12 @@ got job 3
 Copies of an `Atomic`, `Mutex` or `Chan` share the same underlying object,
 so pass them to tasks by value.
 
+**Don't share changing state through an `Rc`.** `parallel for` rejects
+writes through a shared `Rc`, but the compiler doesn't yet catch a
+`spawn`ed task writing through one, and two such tasks will lose updates.
+Use a `Mutex<T>` instead. See
+[Memory management](Memory-Management.md#11-memory-and-threads).
+
 ## How it runs
 
 - One scheduler serves both models: `parallel for` jobs run on a pool with

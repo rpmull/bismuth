@@ -521,7 +521,9 @@ to the loop you would have written by hand.
 
 There's no tracing garbage collector and so no collection pauses. Values
 live on the stack or inline in their containers by default; you choose
-something else explicitly.
+something else explicitly. This section is a summary; the
+[Memory management](Memory-Management.md) tutorial explains it all from
+scratch, with no prior knowledge assumed.
 
 | Kind | Where it lives | Freed when |
 |---|---|---|

@@ -59,6 +59,31 @@ An untyped `[a, b, c]` literal is a fixed array, which only has `.len` and
 indexing. Give it a `List` type to get the list methods:
 `let List<str> words = ["a", "b", "c"];`.
 
+**`t2.target may be null: use ?.name or check it against null first`, after checking it**
+A null check narrows a local variable, not a struct field. Copy the field
+into a local first: `let target = t2.target; if target != null { ... }`.
+
+**`cannot assign to cur while it is narrowed to non-null`**
+Inside `while cur != null { ... }`, `cur` is treated as definitely not
+null, so you can't assign a nullable value (like `cur.next`) back to it.
+Walk a chain with `match` instead:
+
+```bismuth
+var cur = head;
+var walking = true;
+while walking {
+    match cur {
+        null => { walking = false; },
+        n => { print("{n.value}"); cur = n.next; },
+    }
+}
+```
+
+**`cannot copy a value of type X: it defines drop but not clone`**
+A type with a `drop` method can't be copied silently, or the cleanup would
+run twice. Pass it as `view`/`ref`, or give it a `clone` method. See
+[Memory management](Memory-Management.md#9-cleaning-up-drop-and-defer).
+
 **`mem.alloc requires unsafe`**
 Raw memory is only available in `unsafe { }`. You rarely need it: use
 `List`, an `Arena`, or `new T { }`.
@@ -126,7 +151,8 @@ arm64 Mach-O is [#9](https://git.philab.io/ryan/bismuth/issues/9).
 **Is there a garbage collector?**
 No. Values are owned by their scope; shared objects are reference-counted
 (`new T { }`), with `Weak<T>` to break cycles; arenas handle bulk
-allocations.
+allocations. The [Memory management](Memory-Management.md) tutorial
+explains it from the beginning.
 
 **Can I overload operators?**
 Yes: define `opAdd`, `opSub`, `opMul`, `opCmp` and friends as methods. See
