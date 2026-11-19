@@ -38,7 +38,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
+    runs-on: [ubuntu-24.04, x64]
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -57,9 +58,9 @@ jobs:
           # (true from the web form, "true" from an API dispatch)
           targets=$(jq -c --argjson picked "$PICKED" '[.[] | select($picked[.name] == true or $picked[.name] == "true")]' <<'JSON'
           [
-            { "runner": "ubuntu-24.04", "name": "linux-x86_64" },
-            { "runner": "windows-2022", "name": "windows-x86_64" },
-            { "runner": "macos-15", "name": "macos" }
+            { "runner": ["ubuntu-24.04", "x64"], "os": "linux", "name": "linux-x86_64" },
+            { "runner": "windows-2022", "os": "windows", "name": "windows-x86_64" },
+            { "runner": "macos-15", "os": "macos", "name": "macos" }
           ]
           JSON
           )
@@ -104,7 +105,7 @@ jobs:
       # Git's bash ahead of System32's WSL launcher, which a bare `bash`
       # finds first on a Windows host: every step after this runs in Git Bash
       - name: Git Bash first
-        if: startsWith(matrix.runner, 'windows')
+        if: matrix.os == 'windows'
         shell: powershell
         run: |
           $git = Join-Path $env:ProgramFiles 'Git'
@@ -122,17 +123,18 @@ jobs:
           name: bic-packages
           path: out
       - name: install, reinstall, upgrade, uninstall
-        if: ${{ !startsWith(matrix.runner, 'windows') }}
+        if: matrix.os != 'windows'
         run: bash tools/ci/test-install.sh out
       # under a temporary %LOCALAPPDATA% and a throwaway HKCU key, which it
       # removes: the host's own Path and file types are left alone
       - name: install, reinstall, upgrade, uninstall (Windows)
-        if: startsWith(matrix.runner, 'windows')
+        if: matrix.os == 'windows'
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
   publish:
     needs: [build, test]
-    runs-on: ubuntu-24.04
+    # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
+    runs-on: [ubuntu-24.04, x64]
     timeout-minutes: 20
     env:
       VERSION: ${{ needs.build.outputs.version }}

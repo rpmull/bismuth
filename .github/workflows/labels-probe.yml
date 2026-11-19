@@ -3,13 +3,28 @@ on:
   push:
     branches: [ci/runner-labels]
 jobs:
-  list:
+  targets:
     runs-on: [ubuntu-24.04, x64]
-    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.t.outputs.targets }}
     steps:
-      - run: echo "host $(hostname) arch $(uname -m)"
-  plain-x64-linux:
-    runs-on: [linux, x64]
+      - id: t
+        run: echo 'targets=[{"runner":["ubuntu-24.04","x64"],"os":"linux","name":"linux-x86_64"},{"runner":"windows-2022","os":"windows","name":"windows-x86_64"}]' >> "$GITHUB_OUTPUT"
+  matrix:
+    needs: targets
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
     steps:
-      - run: echo "host $(hostname) arch $(uname -m)"
+      - name: windows only
+        if: matrix.os == 'windows'
+        shell: powershell
+        run: echo "windows step on $env:COMPUTERNAME"
+      - name: not windows
+        if: matrix.os != 'windows'
+        run: echo "host $(hostname) arch $(uname -m)"
