@@ -1,0 +1,359 @@
+# Windows, rendering and GUI
+
+Status: design, plus a first working slice (issue #10). The slice has
+`std window`, `std gfx` (clear and present), `std dl`, `std objc`, C function
+pointer types and `bic build --gui`. Its example is `examples/window`.
+
+Decisions taken with the owner:
+
+| Question | Decision |
+|---|---|
+| Renderer API shape | sokol_gfx / WebGPU style: explicit immutable objects, passes, per-thread encoders |
+| Shaders | Written in Bismuth and compiled by bic, staged: none (clears), then precompiled blobs, then Bismuth shaders |
+| Calling Vulkan, COM and Objective-C | A C function pointer type (`extern c fn(...) : R`), with libraries loaded at run time |
+| Windows backends | Vulkan and Direct3D 11 now (D3D11 falls back to WARP). Tested on mesh hosts that have Vulkan drivers. D3D12 comes later |
+
+## 1. Platform layer
+
+### What others do
+
+| | SDL3 | GLFW | sokol_app | winit |
+|---|---|---|---|---|
+| Event model | poll a queue (`SDL_PollEvent`) or callbacks (main callbacks) | callbacks per kind, `glfwPollEvents` pumps | the app is callbacks (`init/frame/event/cleanup`); sokol owns the loop | an `EventLoop` closure (or the newer `ApplicationHandler` trait) owns the loop |
+| Who owns `main` | you | you | sokol (`sokol_main`) | winit, on macOS and the web |
+| Windows | many | many | one | many |
+| Keys | scancodes and keycodes, text separately | keys (US-layout names of physical keys), text via char callback | keycodes and chars | physical `KeyCode` and logical `Key` |
+| HiDPI | pixel and point sizes both reported | framebuffer vs window size | `sapp_dpi_scale` | `scale_factor`, physical vs logical sizes |
+| Linux | X11 and Wayland, chosen at run time | X11 and Wayland, chosen at build time (run time since 3.4) | X11 only (GLX/EGL) | X11 and Wayland at run time |
+| Graphics | GPU API, renderer, GL contexts | GL/Vulkan surfaces only | sokol_gfx glue | none (raw handles via `raw-window-handle`) |
+
+What Bismuth takes from them:
+
+- **SDL3's polling queue.** `for e in w` pumps the OS queue and never blocks.
+  The game keeps its loop and `main`, and events are plain enum values that
+  `match` handles exhaustively. That is a better fit for Bismuth than a
+  callback table.
+- **GLFW's split between window and framebuffer sizes**, stated once:
+  `Resize` and `width()`/`height()` are framebuffer pixels.
+- **winit's raw handles.** `w.native()` gives the OS objects
+  (`xcb_connection_t*` and window id, `HINSTANCE` and `HWND`, `NSWindow` and
+  `NSView`), so `gfx` or any C library can draw into the window.
+- **Physical keys** (SDL scancodes, winit `KeyCode`). The three OS halves
+  convert their key numbers to Linux evdev codes and map those to one `Key`
+  enum. Text input (UTF-8 characters, IME) is a separate event kind for
+  later. Games bind physical keys, and text is a GUI concern.
+
+The slice's API (`std/window.bi`):
+
+```bismuth
+let w = window.open({ title: "game", width: 1280, height: 720, resizable: true })?;
+for e in w {
+    match e {
+        Close => ..., Resize(width, height) => ..., KeyDown(key, repeat) => ..., KeyUp(key) => ...,
+        MouseMove(x, y) => ..., MouseDown(button) => ..., MouseUp(button) => ...,
+        Scroll(dx, dy) => ..., Focus(focused) => ...,
+    }
+}
+w.setTitle("..."); w.native(); w.close();
+```
+
+`Window` is a handle to heap state that never moves, because the OS
+callbacks (`WndProc`, Cocoa delegates) find the window by its address.
+
+### Windows (Win32)
+
+`RegisterClassExW`/`CreateWindowExW`, with a `PeekMessageW` loop in `next()`.
+The `WndProc` is an `export c fn` that takes scalars, which the Win64 backend
+already supports. The window's state pointer goes in as
+`CreateWindowExW`'s parameter and is stored in `GWLP_USERDATA` at
+`WM_NCCREATE`.
+
+- **DPI.** `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` is looked
+  up at run time and used when it exists. Sizes are physical pixels. Later:
+  `WM_DPICHANGED` with a suggested rectangle, and a `scale` field on events.
+- **Keys** come from the scancode in `lParam` (set 1, with an extended bit).
+  The scancode is layout-independent and equals the evdev code for the main
+  block.
+- **Resizing.** Dragging a window edge enters a modal loop inside
+  `DispatchMessageW`, so frames stop while you drag. sokol_app and SDL keep
+  drawing from `WM_TIMER`/`WM_PAINT` in that loop; we will do the same once
+  frame callbacks exist.
+- **`bic build --gui`** marks the PE image as `IMAGE_SUBSYSTEM_WINDOWS_GUI`,
+  so it starts with no console. Writes to stdout and stderr then go nowhere
+  unless redirected, which std's `writeAll` already tolerates.
+- **Next:** an embedded manifest and icon in a `.rsrc` section (#follow-up),
+  and a `WM_CHAR`/`WM_IME_*` text event.
+
+### Linux: X11 now, Wayland next
+
+The slice uses **X11 through libxcb**, loaded with `dl` at run time. A
+program that imports `window` still starts on a machine without X and gets
+`WindowError.NoDisplay`. xcb is small and has no global state or locking
+callbacks. X servers on Linux number keys as evdev code + 8, so physical
+keys need no keymap library. Auto-repeat shows up as a release and a press
+with the same timestamp; a one-event lookahead
+(`xcb_poll_for_queued_event`) turns that pair into `KeyDown(key, repeat: true)`.
+Every Wayland desktop ships XWayland, so the X11 path also covers Wayland
+users today.
+
+**Native Wayland** is the primary Linux target once it lands. Its design:
+
+- `libwayland-client.so.0` loaded at run time. The `xdg-shell` and
+  `xdg-decoration` protocol tables (`wl_interface`/`wl_message`, which
+  `wayland-scanner` would generate) are written as Bismuth data.
+- Listeners are structs of `export c fn` addresses.
+  `wl_proxy_marshal_flags` is variadic, so C function pointer types need
+  `...` first (a small compiler change).
+- Decorations: server-side through `zxdg_decoration_manager_v1` where the
+  compositor offers it (KDE, wlroots). GNOME offers none, so there we need
+  client-side decorations through libdecor, also loaded at run time.
+- Keys: evdev codes straight from `wl_keyboard.key`. Text needs
+  libxkbcommon (loaded at run time) for the keymap, plus
+  `zwp_text_input_v3` for IME.
+- Order: Wayland when `WAYLAND_DISPLAY` is set, else X11. `BISMUTH_WINDOW=x11`
+  overrides, as `SDL_VIDEODRIVER` does.
+
+### macOS (Cocoa through the Objective-C runtime)
+
+`std objc` loads `libobjc.A.dylib`. A message send is `objc_msgSend` cast
+to the method's C type with the new function pointer types, for example
+`objc.send<extern c fn(*u8, *u8, NSRect, u64, u64, i8) : *u8>()` for
+`initWithContentRect:styleMask:backing:defer:`.
+
+- `NSApplication sharedApplication` and `setActivationPolicy:Regular`, an
+  `NSWindow`, and a delegate class built at run time
+  (`objc_allocateClassPair` + `class_addMethod`) whose methods
+  (`windowShouldClose:`, `windowDidResize:`, focus) are `export c fn`s.
+  Events come from `nextEventMatchingMask:untilDate:inMode:dequeue:` on the
+  main thread, which is where `main` already runs, inside an autorelease
+  pool. Key events are not forwarded to `sendEvent:`, so the system does
+  not beep at them.
+- **Struct returns.** On x86-64, a method returning more than 16 bytes
+  (`NSRect`) uses `objc_msgSend_stret` with the result pointer first.
+  Bismuth's SysV lowering already passes the hidden result pointer first,
+  so `objc.sendStret<extern c fn(*u8, *u8) : NSRect>()` is correct with no
+  compiler change. `NSPoint` and `NSSize` (two doubles) return in XMM
+  registers through plain `objc_msgSend`. On arm64 (#9) there is no
+  `_stret`, so `objc.sendStret` will return `objc_msgSend` there.
+- **Sizes.** The requested size is in points; reported sizes are pixels
+  (points × `backingScaleFactor`).
+- **App bundles.** A bare executable can open a window, but a real app
+  needs a `.app` bundle with an `Info.plist` (`NSHighResolutionCapable`, a
+  bundle id, an icon), signed: ad hoc for local runs, Developer ID and
+  notarized for distribution. bic already writes ad-hoc signatures, so
+  `bic build --app` is a follow-up (#follow-up).
+
+Untested so far: the macOS half and Metal compile and link, but the macOS
+runner (macbook) was down while this was written. See §7.
+
+## 2. Renderer
+
+### What others do
+
+| | bgfx | sokol_gfx | SDL3 GPU | wgpu / WebGPU | Diligent | The Forge |
+|---|---|---|---|---|---|---|
+| Model | handles, view ids and 64-bit sort keys; state bits per draw; `submit(view, program)` | immutable buffer/image/shader/pipeline objects, passes, uniform blocks pushed per draw | explicit render/compute/copy passes, pipelines, transfer buffers, command buffers | device, queue, command encoder, render pass encoder, bind groups, pipelines | D3D12-like, with resource states tracked or explicit | thin D3D12/Vulkan-like layer with renderer-side descriptor sets |
+| Threading | an encoder per thread, merged and sorted at frame end; a render thread | single-threaded | command buffers recorded on any thread | encoders on any thread | deferred contexts or command lists | command lists per thread |
+| Backends | D3D11/12, Vulkan, Metal, GL/GLES, WebGPU, … | D3D11, Metal, GL, WebGPU (Vulkan in progress) | Vulkan, D3D12, Metal | Vulkan, Metal, D3D12, GL | D3D11/12, Vulkan, Metal (via MoltenVK), GL | D3D12, Vulkan, Metal, consoles |
+| Shaders | shaderc: GLSL-like source to every backend's blob | sokol-shdc: GLSL to all, with reflection into a C header | precompiled per backend (SPIR-V/DXIL/MSL), SDL_shadercross | WGSL (naga), SPIR-V | HLSL to everything | an FSL macro language over HLSL |
+| Cost per draw | low: sorting amortizes state changes | very low: no tracking, explicit pipelines | low | moderate: validation, tracking | moderate | very low |
+
+What makes bgfx fast is CPU-side: no allocation per draw, state packed
+into bits, draws batched and sorted by key so state changes are minimal,
+and submission spread across threads through encoders. sokol_gfx gets
+equal or better per-draw cost by making the expensive state immutable
+(pipelines) and tracking nothing. WebGPU's model of bind groups and passes
+maps one-to-one onto Vulkan, Metal and D3D12, but its validation and
+resource tracking cost CPU time we don't want in release builds.
+
+### Bismuth's API: sokol/WebGPU-shaped, with bgfx's encoders
+
+The object kinds are `Device`, `Buffer`, `Image`, `Sampler`, `Shader`,
+`Pipeline` (shader plus all fixed state: blend, depth, raster, vertex
+layout, formats) and `Bindings` (a WebGPU bind group: buffers, images and
+samplers for one draw). Each is created from a descriptor struct literal
+with defaults and is immutable.
+
+- **Handles** are generational 32-bit indices into per-kind pools, as in
+  sokol: no reference counting, no hashing, and a use-after-destroy check
+  that `--unchecked` compiles away.
+- **Passes**: `beginPass(desc)` with clear/load/store per attachment,
+  either into the swapchain or into images. Draws happen inside a pass.
+  Compute passes come later.
+- **Encoders**: `dev.encoder()` gives one per thread. It records
+  `setPipeline`, `setBindings`, `setUniforms` (a per-frame ring buffer,
+  like sokol's uniform blocks or bgfx's `setUniform`) and
+  `draw`/`drawIndexed` into a compact Bismuth command stream.
+- **Submission**: `commit()` translates each encoder's stream into native
+  command buffers: Vulkan secondaries (or one primary per thread), D3D12
+  command lists, Metal parallel render encoders, or a replay on D3D11's
+  immediate context. It can do that on the `parallel for` pool and submit
+  in encoder order. bgfx-style sort keys are an option per pass, not a
+  requirement.
+- **No hidden tracking.** Images declare their usage at creation; barriers
+  and layout transitions come from pass boundaries, since every resource's
+  state at a pass edge is known from the pass descriptor.
+- **Frames in flight**: two, with per-frame staging and uniform rings.
+  Dynamic buffers get `update` once per frame or `append` many times, as in
+  sokol.
+
+```bismuth
+let pip = dev.pipeline({ shader: dev.shader(Sprite.shader()), layout: Sprite.vertexLayout(),
+                         blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
+let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
+if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings({ vertex: [vb], images: [atlas], samplers: [linear] });
+    for s in sprites {
+        ref enc.setUniforms(0, s.transform);
+        ref enc.draw(0, 6);
+    }
+    dev.endPass();
+}
+dev.commit();
+```
+
+The slice implements `open`, `resize`, `beginPass` (clear only), `endPass`,
+`commit` and `close`, with the same call shapes so programs carry over.
+
+### Backends
+
+| OS | Backend | Status |
+|---|---|---|
+| Linux | Vulkan 1.1 (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice: clear and present, swapchain recreation, 2 frames in flight |
+| Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice |
+| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
+| Windows | Direct3D 12 | next: the fast path on Windows, as in bgfx and SDL3 GPU |
+| macOS | Metal (`CAMetalLayer` on the content view) | slice, untested (no macOS runner) |
+| macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
+
+Every API is loaded at run time (`dl`), and their functions are called
+through C function pointer types: Vulkan's dispatch table from
+`vkGetInstanceProcAddr`/`vkGetDeviceProcAddr`, COM methods by vtable slot
+(`com<T>(obj, slot)`), and Objective-C through `objc_msgSend`. A program
+built with `gfx` starts on any machine, and `gfx.open` returns
+`GfxError.Unavailable` with the reason when a driver is missing. Vulkan
+code lives once in `std/gfx/vulkan.bi` and only the surface is per-OS.
+`Backend.Auto` takes Vulkan, then D3D11 on Windows, and Metal on macOS.
+`BISMUTH_GFX=vulkan|d3d11|metal` overrides it.
+
+In the slice the Vulkan clear is a transfer (`vkCmdClearColorImage` between
+two barriers). Slice 2 replaces it with dynamic rendering
+(`VK_KHR_dynamic_rendering`, core in 1.3), so passes need no
+`VkRenderPass`/`VkFramebuffer` objects and pipelines need no render pass.
+
+## 3. Shaders
+
+The decision is staged, aiming at shaders written in Bismuth:
+
+1. **Now: none.** Clears need no shader.
+2. **Slice 2: precompiled per-backend blobs**, embedded as data: SPIR-V for
+   Vulkan, MSL source for Metal (`newLibraryWithSource:` compiles it at
+   load), and HLSL for D3D11, compiled at load by `D3DCompile` from
+   `d3dcompiler_47.dll`, which ships with Windows 10+. A few fixed shaders
+   (sprites, colored triangles) cover the example and the GUI.
+3. **Then: Bismuth shaders.** A function marked as a shader stage, written
+   in a subset of Bismuth: scalars, `vec`/`mat`, structs, fixed arrays and
+   control flow, with no heap, strings or closures. bic compiles it:
+   - to **SPIR-V** directly. It is a simple binary SSA format, and bic's IR
+     is already SSA over the same scalar types.
+   - to **MSL** and **HLSL** as text, which Metal and `D3DCompile`/`dxc`
+     compile at load or build time.
+
+   Its inputs, outputs, uniforms and bindings are ordinary Bismuth
+   structs, so the vertex layout and bind layout come from the types: no
+   reflection step and no mismatched C header (sokol-shdc's job). The same
+   function runs on the CPU for tests, and the IR interpreter makes it
+   debuggable. This is a large compiler project (follow-up issue).
+
+SPIRV-Cross and other external toolchains are not needed at any stage.
+Compiling at load costs startup time on D3D11 and Metal; a build-time
+cache of compiled blobs (`.bic-cache`) removes that when it matters.
+
+## 4. What "as fast as bgfx" means
+
+Speed here is CPU cost per draw and per frame. Both libraries call the same
+driver, so GPU time is the same for the same work. The benchmarks
+(`bench/gfx`, follow-up issue) run the same scene through Bismuth's `gfx`
+and through bgfx (built from source, release, same backend), on the same
+machine:
+
+| Benchmark | Scene | Metric | Target |
+|---|---|---|---|
+| draw-call throughput | bgfx's `17-drawstress`: N cubes, each its own draw with its own transform uniform | most draws per frame at 60 fps; CPU ms per 10k draws | within 10% of bgfx, or better |
+| submission cost | 100k draws, no state change between them; then with a pipeline or bindings change every 1, 10 or 100 draws | ns per recorded draw (encoder), ns per draw at commit | within 10% of bgfx |
+| multithreaded submission | the same, recorded from 1, 2, 4 and 8 threads | speedup over 1 thread | scales at least as well as bgfx's encoders |
+| frame time | clear and present only; then a typical frame (1k sprites, 50 pipelines) | CPU frame time (median, p99) and present-to-present interval | same median, no worse p99 |
+| resource churn | create and destroy 1k buffers and images a frame; 64 MB of dynamic uploads a frame | µs per create/destroy; upload GB/s | within 10% of bgfx |
+
+How they run:
+
+- Built with `bic build -O 3`, CPU timed with `time.now()` around record
+  and commit, GPU timed with timestamp queries.
+- Vsync off; each run 10 s after a 2 s warm-up; median of 5 runs.
+- Machines: torus (AMD RX 6600 XT; Vulkan, D3D11, later D3D12), d6 (AMD
+  iGPU), razer (NVIDIA RTX 3060 Mobile, Linux Vulkan), macbook (Metal).
+- Results in `bench/gfx/RESULTS.md`, with the bgfx commit and driver
+  versions. A regression run in CI is not possible on headless Linux
+  runners; lavapipe numbers measure the CPU side only and are kept apart.
+
+The slice has only the clear-and-present frame. On lavapipe under Xvfb,
+which does not throttle presents, `examples/window` presents about 1,600
+frames a second. That number reflects CPU cost in lavapipe and Xvfb, not
+ours.
+
+## 5. GUI: immediate mode first
+
+| | Immediate mode (Dear ImGui, microui, egui) | Native widgets (Win32/Cocoa/GTK, or a retained toolkit) |
+|---|---|---|
+| Fit for games and tools | the norm: debug UIs, editors, in-game menus | poor: a second event loop and render path beside the game's |
+| Code | the UI is ordinary code each frame: `if ui.button("Save") { ... }` | widget trees, callbacks, state sync |
+| Portability | one implementation on `gfx` for every OS | three native toolkits, or a large dependency |
+| Look and accessibility | custom look; screen readers need work (AccessKit-style) | native look and accessibility for free |
+| Cost | a few thousand draw vertices a frame, batched into a handful of draws | none on our side |
+
+Recommendation: an **immediate-mode GUI written in Bismuth on `gfx`**
+(`std ui`). It suits Bismuth's audience and dogfoods the renderer. It needs
+text: a TrueType rasterizer (an stb_truetype-style port) into an atlas,
+text input events with IME, clipboard access, and DPI scale. Native
+widgets stay out of std: an app that wants them can call Cocoa or Win32
+through `objc` and C interop. Accessibility is a later layer that exports
+the immediate-mode tree, as egui does with AccessKit.
+
+## 6. Compiler and toolchain prerequisites
+
+| Need | Status |
+|---|---|
+| C function pointer types (`extern c fn(...) : R`), callable inside `unsafe`, from `core.bitcast` of an address; struct arguments and results with the target's C ABI | **done** (this slice) |
+| Loading libraries and symbols at run time | **done**: `std dl` (`dlopen`, `LoadLibraryA`) |
+| `bic build --gui` (PE GUI subsystem) | **done** |
+| `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
+| C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (follow-up) |
+| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (with the Wayland issue) |
+| `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (follow-up) |
+| Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (follow-up) |
+| MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature |
+| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (follow-up bug); std uses `return e;` |
+
+## 7. What runs where (this slice)
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| `window` | X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi`, which posts real messages to the window, on torus | Cocoa: builds; not run (runner down) |
+| `gfx` | Vulkan: CI runs `examples/window` under Xvfb where the runner has a Vulkan driver; checked by hand on Xvfb with lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on both on torus | Metal: builds; not run |
+
+`tools/ci/check-gui.sh` builds `examples/window` for every target, and
+with `--gui`, on every CI host, then runs what the host can show.
+
+## 8. Next slices
+
+1. Renderer slice 2: buffers, images, samplers, pipelines, bindings and
+   draws; Vulkan dynamic rendering; D3D11 and Metal to match;
+   precompiled shaders; a triangle and a sprite example; the benchmark
+   harness.
+2. D3D12 backend; multithreaded encoders.
+3. Native Wayland window.
+4. `std ui` (immediate mode), text rendering and input.
+5. Bismuth shaders.
+6. `.app` bundles and Windows resources.

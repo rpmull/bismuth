@@ -542,6 +542,14 @@ rl.InitWindow(1280, 720, "bismuth");
 export c fn bismuth_tick(f32 dt) -> { /* callable from C */ }
 ```
 
+A C function pointer has a type of its own, `extern c fn(i32, *u8) : i32`. A value of that type is made from an address with `core.bitcast` (from `dl` lookups, COM vtables or `core.fnAddr` of an `export c fn`) and called like a function inside `unsafe`, with the target's C calling convention:
+
+```bismuth
+type Strlen = extern c fn(*u8) : u64;
+let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
+let n = unsafe { strlen("bismuth".cstr()) };
+```
+
 C pointers come in as `*T` and can be used only inside `unsafe`. A header can mark safe wrappers with `@bi.safe`, and those are callable without `unsafe`.
 
 ## Full example

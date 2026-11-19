@@ -54,6 +54,7 @@ bic run hello.bi            # compile to a native binary and run it
 bic build -O 3 game.bi      # build ./game (game.exe on Windows)
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
+bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic fmt -w .                # format every .bi file under .

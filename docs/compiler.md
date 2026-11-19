@@ -96,6 +96,12 @@ RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
 functions C calls (`main` and `export c fn`s, such as thread entry points)
 also preserve RDI, RSI and XMM6-15.
 
+Calls through C function pointer types (`extern c fn(...) : R`) are
+indirect calls (`OpCallInd`) with the same C signature as a direct
+`extern c fn` call, so struct arguments and results follow the same rules
+on each target. `bic build --gui` sets the PE subsystem to GUI (no
+console window).
+
 The standard library has per-OS files picked by suffix (`std/embed.go`):
 `name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
 for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
