@@ -1,4 +1,5 @@
-// Package elf writes dynamically linked x86-64 ELF executables (PIE) that
+// Package elf writes dynamically linked x86-64 and AArch64 ELF executables
+// (PIE) that
 // the system dynamic loader runs directly. It is a tiny static linker: it
 // lays out code and data, resolves code relocations, builds the GOT, the
 // dynamic symbol table, hash table and dynamic relocations, and supplies
@@ -12,7 +13,11 @@
 //
 // Imported functions and data objects are accessed through GOT slots
 // filled by R_X86_64_GLOB_DAT relocations; absolute pointers in data use
-// R_X86_64_RELATIVE (internal) or R_X86_64_64 (imported symbols).
+// R_X86_64_RELATIVE (internal) or R_X86_64_64 (imported symbols); on
+// AArch64 the same roles are played by R_AARCH64_GLOB_DAT, _RELATIVE and
+// _ABS64, code reaches symbols with ADRP-based relocations (Program.
+// ARM64Relocs), and segments are aligned to 64 KB so that kernels with 4,
+// 16 and 64 KB pages all map them.
 package elf
 
 import (
@@ -21,7 +26,16 @@ import (
 	"fmt"
 	"sort"
 
+	"git.philab.io/ryan/bismuth/compiler/arm64"
 	"git.philab.io/ryan/bismuth/compiler/x86"
+)
+
+// Arch is the target instruction set.
+type Arch uint8
+
+const (
+	AMD64 Arch = iota // x86-64 (the default)
+	ARM64             // AArch64
 )
 
 // Section identifies where a symbol or relocation lives.
@@ -60,8 +74,11 @@ type DataReloc struct {
 
 // Program is the input to Link.
 type Program struct {
-	Text       []byte
-	TextRelocs []x86.Reloc // offsets relative to Text
+	// Arch selects the machine; TextRelocs apply to AMD64, ARM64Relocs to ARM64.
+	Arch        Arch
+	Text        []byte
+	TextRelocs  []x86.Reloc   // offsets relative to Text
+	ARM64Relocs []arm64.Reloc // offsets relative to Text
 
 	Rodata      []byte
 	RodataAlign int64
@@ -125,6 +142,12 @@ const (
 	rX8664_64       = 1
 	rX8664GlobDat   = 6
 	rX8664Relative  = 8
+	rAArch64Abs64   = 257
+	rAArch64GlobDat = 1025
+	rAArch64Rel     = 1027
+	ehdrMachineA64  = 183
+	arm64Interp     = "/lib/ld-linux-aarch64.so.1"
+	arm64PageSize   = 0x10000 // max-page-size: 4, 16 and 64 KB kernels
 	stbLocal        = 0
 	stbGlobal       = 1
 	sttNotype       = 0
@@ -229,6 +252,36 @@ func startStub(entry string) ([]byte, []x86.Reloc, error) {
 	return a.Finish()
 }
 
+// startStubARM64 assembles _start for AArch64: the kernel leaves argc at
+// [sp] and the dynamic loader passes rtld_fini in x0.
+func startStubARM64(entry string) ([]byte, []arm64.Reloc, error) {
+	a := arm64.New()
+	a.Emit(arm64.MovReg(8, arm64.FP, arm64.ZR)) // outermost frame
+	a.Emit(arm64.MovReg(8, arm64.LR, arm64.ZR))
+	a.Emit(arm64.MovReg(8, arm64.X5, arm64.X0))                    // rtld_fini
+	a.Emit(arm64.LdStImm(arm64.LDRX, arm64.X1.Num(), arm64.SP, 0)) // argc
+	a.Emit(arm64.AddImm(arm64.ADD, 8, arm64.X2, arm64.SP, 8))      // argv
+	a.Emit(arm64.MovSP(arm64.X6, arm64.SP))                        // stack_end
+	a.Emit(arm64.MovReg(8, arm64.X3, arm64.ZR))                    // init
+	a.Emit(arm64.MovReg(8, arm64.X4, arm64.ZR))                    // fini
+	a.AddrOf(arm64.X0, entry, 0)
+	a.LoadGOT(arm64.IP0, libcStartMain)
+	a.Emit(arm64.Blr(arm64.IP0))
+	a.Emit(arm64.Brk(1))
+	a.Align(textAlignment)
+	code, rel, err := a.Finish()
+	return code, rel, err
+}
+
+// textReloc is a code relocation of either architecture.
+type textReloc struct {
+	off int
+	sym string
+	got bool
+	x86 x86.Reloc
+	a64 arm64.Reloc
+}
+
 type layout struct {
 	interpOff, dynsymOff, dynstrOff, hashOff, relaOff, rodataOff int64
 	textOff, dynamicOff, gotOff, relroOff, dataOff, bssOff       int64
@@ -241,20 +294,50 @@ func Link(p *Program) ([]byte, error) {
 		return nil, fmt.Errorf("elf: no entry function")
 	}
 	interp := p.Interp
-	if interp == "" {
-		interp = defaultInterp
-	}
-	stub, stubRel, err := startStub(p.Entry)
-	if err != nil {
-		return nil, err
+	pageSize, machine := int64(pageSize), uint16(ehdrMachineX64)
+	relDynAbs, relDynGlob, relDynRel := uint64(rX8664_64), uint64(rX8664GlobDat), uint64(rX8664Relative)
+	var stub []byte
+	var relocs []textReloc
+	switch p.Arch {
+	case AMD64:
+		if interp == "" {
+			interp = defaultInterp
+		}
+		s, stubRel, err := startStub(p.Entry)
+		if err != nil {
+			return nil, err
+		}
+		stub = s
+		for _, r := range stubRel {
+			relocs = append(relocs, textReloc{off: r.Off, sym: r.Sym, got: r.Kind == x86.RelGOTPC32, x86: r})
+		}
+		for _, r := range p.TextRelocs {
+			r.Off += len(stub)
+			relocs = append(relocs, textReloc{off: r.Off, sym: r.Sym, got: r.Kind == x86.RelGOTPC32, x86: r})
+		}
+	case ARM64:
+		if interp == "" {
+			interp = arm64Interp
+		}
+		pageSize, machine = arm64PageSize, ehdrMachineA64
+		relDynAbs, relDynGlob, relDynRel = rAArch64Abs64, rAArch64GlobDat, rAArch64Rel
+		s, stubRel, err := startStubARM64(p.Entry)
+		if err != nil {
+			return nil, err
+		}
+		stub = s
+		for _, r := range stubRel {
+			relocs = append(relocs, textReloc{off: r.Off, sym: r.Sym, got: r.Kind.IsGOT(), a64: r})
+		}
+		for _, r := range p.ARM64Relocs {
+			r.Off += len(stub)
+			relocs = append(relocs, textReloc{off: r.Off, sym: r.Sym, got: r.Kind.IsGOT(), a64: r})
+		}
+	default:
+		return nil, fmt.Errorf("elf: unknown architecture %d", p.Arch)
 	}
 	stubLen := int64(len(stub))
 	text := append(append([]byte{}, stub...), p.Text...)
-	relocs := append([]x86.Reloc{}, stubRel...)
-	for _, r := range p.TextRelocs {
-		r.Off += int(stubLen)
-		relocs = append(relocs, r)
-	}
 
 	// Defined symbols.
 	defs := map[string]*Symbol{}
@@ -277,13 +360,13 @@ func Link(p *Program) ([]byte, error) {
 	var gotSyms []string
 	gotIndex := map[string]int{}
 	for _, r := range relocs {
-		if r.Kind == x86.RelGOTPC32 {
-			if _, ok := gotIndex[r.Sym]; !ok {
-				gotIndex[r.Sym] = len(gotSyms)
-				gotSyms = append(gotSyms, r.Sym)
+		if r.got {
+			if _, ok := gotIndex[r.sym]; !ok {
+				gotIndex[r.sym] = len(gotSyms)
+				gotSyms = append(gotSyms, r.sym)
 			}
-		} else if _, ok := defs[r.Sym]; !ok {
-			return nil, fmt.Errorf("elf: direct reference to undefined symbol %s (imports must go through the GOT)", r.Sym)
+		} else if _, ok := defs[r.sym]; !ok {
+			return nil, fmt.Errorf("elf: direct reference to undefined symbol %s (imports must go through the GOT)", r.sym)
 		}
 	}
 
@@ -465,14 +548,23 @@ func Link(p *Program) ([]byte, error) {
 	}
 
 	// Patch code relocations.
-	for _, r := range relocs {
-		P := L.textOff + int64(r.Off)
+	for _, tr := range relocs {
+		P := L.textOff + int64(tr.off)
 		var S int64
+		if tr.got {
+			S = L.gotOff + int64(gotIndex[tr.sym])*8
+		} else {
+			S, _ = symAddr(tr.sym)
+		}
+		if p.Arch == ARM64 {
+			if err := arm64.Apply(text, tr.a64, P, S); err != nil {
+				return nil, fmt.Errorf("elf: %v", err)
+			}
+			continue
+		}
+		r := tr.x86
 		switch r.Kind {
-		case x86.RelPC32:
-			S, _ = symAddr(r.Sym)
-		case x86.RelGOTPC32:
-			S = L.gotOff + int64(gotIndex[r.Sym])*8
+		case x86.RelPC32, x86.RelGOTPC32:
 		default:
 			return nil, fmt.Errorf("elf: unknown relocation kind %d", r.Kind)
 		}
@@ -493,9 +585,9 @@ func Link(p *Program) ([]byte, error) {
 	for i, s := range gotSyms {
 		slot := L.gotOff + int64(i)*8
 		if a, ok := symAddr(s); ok {
-			rel = append(rel, rela{slot, rX8664Relative, a})
+			rel = append(rel, rela{slot, relDynRel, a})
 		} else {
-			relAbs = append(relAbs, rela{slot, uint64(dynIndex[s])<<32 | rX8664GlobDat, 0})
+			relAbs = append(relAbs, rela{slot, uint64(dynIndex[s])<<32 | relDynGlob, 0})
 		}
 	}
 	relro := append([]byte{}, p.Relro...)
@@ -515,10 +607,10 @@ func Link(p *Program) ([]byte, error) {
 		}
 		where := secBase(r.Section) + r.Off
 		if a, ok := symAddr(r.Sym); ok {
-			rel = append(rel, rela{where, rX8664Relative, a + r.Addend})
+			rel = append(rel, rela{where, relDynRel, a + r.Addend})
 			binary.LittleEndian.PutUint64(buf[r.Off:], uint64(a+r.Addend))
 		} else {
-			relAbs = append(relAbs, rela{where, uint64(dynIndex[r.Sym])<<32 | rX8664_64, r.Addend})
+			relAbs = append(relAbs, rela{where, uint64(dynIndex[r.Sym])<<32 | relDynAbs, r.Addend})
 		}
 	}
 	sort.SliceStable(rel, func(i, j int) bool { return rel[i].off < rel[j].off })
@@ -713,7 +805,7 @@ func Link(p *Program) ([]byte, error) {
 	// ELF header.
 	copy(img[0:], []byte{0x7f, 'E', 'L', 'F', elfClass64, elfData2LSB, elfVersion, elfOSABISysV})
 	le.PutUint16(img[16:], ehdrTypeDyn)
-	le.PutUint16(img[18:], ehdrMachineX64)
+	le.PutUint16(img[18:], machine)
 	le.PutUint32(img[20:], elfVersion)
 	le.PutUint64(img[24:], uint64(L.textOff)) // _start
 	le.PutUint64(img[32:], ehdrSize)

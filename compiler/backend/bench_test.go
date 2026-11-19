@@ -229,7 +229,10 @@ func benchVsGCC(t *testing.T, name string, m *ir.Module, csrc string) {
 	if out, err := exec.Command(gcc, "-O1", "-fno-math-errno", "-o", cexe, cfile, "-lm").CombinedOutput(); err != nil {
 		t.Fatalf("gcc: %v\n%s", err, out)
 	}
-	img, err := Compile(m, Options{OptLevel: 2})
+	if !nativeHost(testArch) {
+		t.Skip("timing needs code native to this machine")
+	}
+	img, err := Compile(m, Options{OptLevel: 2, Arch: testArch})
 	if err != nil {
 		t.Fatal(err)
 	}

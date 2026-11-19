@@ -207,7 +207,7 @@ type liveInfo struct {
 
 func (mf *mfunc) instRegs(in *inst) (uses, defs []vreg) {
 	in.visitRegs(func(r *vreg, role int) {
-		if *r == rRSP {
+		if mf.fixedReg(*r) {
 			return
 		}
 		if role&roleUse != 0 {
@@ -617,7 +617,7 @@ func (a *irc) assignColors() {
 		n := a.selectStack[len(a.selectStack)-1]
 		a.selectStack = a.selectStack[:len(a.selectStack)-1]
 		c := a.cls(n)
-		var forbidden [32]bool
+		var forbidden physRegs
 		for _, w := range a.adjList[n] {
 			w = a.getAlias(w)
 			if s := a.state[w]; s == stColored || s == stPrecolored {
@@ -938,23 +938,29 @@ func hasStore(l []*inst, t vreg) bool {
 
 // allocate runs register allocation to completion and rewrites all
 // registers to physical ones. It returns the set of used physical registers.
-func (mf *mfunc) allocate(framePointer bool) ([32]bool, error) {
+func (mf *mfunc) allocate(framePointer bool) (physRegs, error) {
 	mf.computeLoopDepth()
 	var colors [2][]int32
-	order := []x86.Reg{x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11,
-		x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15}
-	if !framePointer {
-		order = append(order, x86.RBP)
-	}
-	for _, r := range order {
-		colors[0] = append(colors[0], int32(r))
-	}
-	for i := 0; i < 16; i++ {
-		colors[1] = append(colors[1], int32(x86.X0)+int32(i))
+	fallback := [2]int32{int32(x86.R11), int32(x86.X15)}
+	if mf.arm64 {
+		colors = a64Colors(framePointer)
+		fallback = a64Fallback
+	} else {
+		order := []x86.Reg{x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11,
+			x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15}
+		if !framePointer {
+			order = append(order, x86.RBP)
+		}
+		for _, r := range order {
+			colors[0] = append(colors[0], int32(r))
+		}
+		for i := 0; i < 16; i++ {
+			colors[1] = append(colors[1], int32(x86.X0)+int32(i))
+		}
 	}
 	var a irc
 	a.mf = mf
-	var used [32]bool
+	var used physRegs
 	for round := 0; ; round++ {
 		if round > 30 {
 			return used, fmt.Errorf("backend: register allocation did not converge in %s", mf.name)
@@ -969,16 +975,13 @@ func (mf *mfunc) allocate(framePointer bool) ([32]bool, error) {
 	}
 	// Rewrite to physical registers.
 	assign := func(r *vreg, role int) {
-		if *r == rRSP || *r < 0 {
+		if mf.fixedReg(*r) || *r < 0 {
 			return
 		}
 		c := a.color[*r]
 		if c < 0 {
 			// never live (e.g. dead definition without interference info)
-			c = int32(x86.R11)
-			if mf.classOf(*r) == clsXMM {
-				c = int32(x86.X15)
-			}
+			c = fallback[mf.classOf(*r)]
 		}
 		*r = vreg(c)
 		used[c] = true

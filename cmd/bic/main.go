@@ -18,7 +18,7 @@ import (
 const usage = `bic — the Bismuth compiler
 
 usage:
-  bic build [flags] file.bi     compile to a native x86-64 executable
+  bic build [flags] file.bi     compile to a native executable
   bic run   [flags] file.bi [args...]   compile and run
   bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
@@ -30,13 +30,17 @@ flags:
   -o path      output file (default: file name without .bi, plus .exe for Windows)
   -O n         optimization level 0-3 (default 2)
   --target os  linux, windows or macos (default: this machine's)
+  --arch cpu   amd64 (x86-64) or arm64 (AArch64, Linux only so far); the
+               default is arm64 on arm64 Linux and amd64 elsewhere
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
 
-Executables are x86-64: ELF on Linux, PE on Windows, Mach-O on macOS (which
-Apple Silicon Macs run through Rosetta 2). Where this machine can't run
-the target's code (an arm64 Linux host, say), run uses the interpreter.
+Executables are ELF on Linux, PE on Windows and Mach-O on macOS. Windows
+and macOS executables are x86-64 (Apple Silicon Macs run them through
+Rosetta 2). Linux ones are x86-64 or arm64; the arm64 backend is new and
+compiles most but not all programs: run uses the interpreter for the rest,
+and wherever this machine can't run the target's code.
 `
 
 var version = "0.1.0"
@@ -57,6 +61,7 @@ func main() {
 	out := fs.String("o", "", "output file")
 	olevel := fs.Int("O", 2, "optimization level")
 	targetFlag := fs.String("target", "", "target OS")
+	archFlag := fs.String("arch", "", "target architecture")
 	unchecked := fs.Bool("unchecked", false, "remove runtime checks")
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
@@ -79,13 +84,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bic:", err)
 		os.Exit(2)
 	}
+	arch, err := parseArch(*archFlag, target)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bic:", err)
+		os.Exit(2)
+	}
 	file := args[0]
 	tty := isTTY()
 
 	// The interpreter models Linux's libc, so it runs the Linux build of std.
-	interpret := cmd == "run" && (*interp || !canRun(target))
+	interpret := cmd == "run" && (*interp || !canRun(target, arch))
 	if interpret && !*interp && tty {
-		fmt.Fprintf(os.Stderr, "bic: %s/%s can't run %s x86-64 code; interpreting %s\n", runtime.GOOS, runtime.GOARCH, targetName(target), file)
+		fmt.Fprintf(os.Stderr, "bic: %s/%s can't run %s %s code; interpreting %s\n", runtime.GOOS, runtime.GOARCH, targetName(target), archName(arch), file)
 	}
 	stdOS := target
 	if interpret {
@@ -125,7 +135,14 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, *olevel, target); err != nil {
+		if err := writeExe(m, exe, *olevel, target, arch); err != nil {
+			if unsupported(err) {
+				// the arm64 backend doesn't cover this program yet
+				if tty {
+					fmt.Fprintf(os.Stderr, "bic: %v; interpreting %s\n", err, file)
+				}
+				os.Exit(runInterp(m))
+			}
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}
@@ -146,8 +163,11 @@ func main() {
 		if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, *olevel, target); err != nil {
+		if err := writeExe(m, exe, *olevel, target, arch); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
+			if unsupported(err) {
+				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")
+			}
 			os.Exit(1)
 		}
 	default:
@@ -185,13 +205,42 @@ func targetName(t string) string {
 	return "Linux"
 }
 
-// canRun reports whether this machine runs the target's x86-64 executables:
-// the same OS on x86-64, or macOS on Apple Silicon through Rosetta 2.
-func canRun(target string) bool {
+// parseArch names the target architecture as Go does: amd64 or arm64.
+// The default is arm64 on arm64 Linux (the only arm64 target so far) and
+// amd64 everywhere else.
+func parseArch(s, target string) (string, error) {
+	switch strings.ToLower(s) {
+	case "":
+		if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && target == "linux" {
+			return "arm64", nil
+		}
+		return "amd64", nil
+	case "amd64", "x86-64", "x86_64", "x64":
+		return "amd64", nil
+	case "arm64", "aarch64":
+		if target != "linux" {
+			return "", fmt.Errorf("--arch arm64 builds Linux executables only so far (not %s)", targetName(target))
+		}
+		return "arm64", nil
+	}
+	return "", fmt.Errorf("unknown architecture %q (amd64 or arm64)", s)
+}
+
+func archName(a string) string {
+	if a == "arm64" {
+		return "arm64"
+	}
+	return "x86-64"
+}
+
+// canRun reports whether this machine runs the target's executables: the
+// same OS and architecture, or x86-64 macOS code on Apple Silicon through
+// Rosetta 2.
+func canRun(target, arch string) bool {
 	if runtime.GOOS != target {
 		return false
 	}
-	return runtime.GOARCH == "amd64" || (target == "darwin" && runtime.GOARCH == "arm64")
+	return runtime.GOARCH == arch || (target == "darwin" && arch == "amd64" && runtime.GOARCH == "arm64")
 }
 
 func exeName(file, target string) string {

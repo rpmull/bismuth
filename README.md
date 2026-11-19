@@ -70,12 +70,13 @@ now.
 | Platform | bic runs | Programs it builds |
 |---|---|---|
 | Linux x64 | yes | native ELF |
-| Linux arm64 | yes | x86-64 ELF (`bic run` interprets); native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md); `bic run` interprets the few programs the arm64 backend doesn't cover yet), or x86-64 with `--arch amd64` |
 | Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
 | macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
 | macOS, Intel | yes | native Mach-O |
 
-Any of them builds for the others with `--target linux|windows|macos`.
+Any of them builds for the others with `--target linux|windows|macos`
+(and `--arch amd64|arm64` for Linux).
 Every release is tested on Linux and Windows by building and running each
 sample and test program there. macOS executables are checked
 structurally, and have not yet run on a Mac in CI.
@@ -94,9 +95,11 @@ bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
 
-`bic` compiles straight to a native x86-64 executable for the machine it
-runs on, or for another with `--target`: ELF on Linux, PE (`.exe`) on
-Windows, Mach-O on macOS (which Apple Silicon Macs run through Rosetta 2).
+`bic` compiles straight to a native executable for the machine it runs
+on, or for another with `--target`: ELF on Linux, PE (`.exe`) on Windows,
+Mach-O on macOS (x86-64, which Apple Silicon Macs run through Rosetta 2).
+On Linux it also writes arm64 executables (`--arch arm64`, the default on
+arm64 Linux; see [docs/arm64.md](docs/arm64.md)).
 It has its own optimizer, machine-code backend and linkers, with no C
 compiler, assembler or linker in the pipeline. Programs link dynamically
 against the system's C library: glibc and libm on Linux, the Universal C
@@ -121,8 +124,8 @@ each, with their expected output.
 | `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
-| `compiler/backend`, `compiler/x86` | instruction selection, register allocation, the x86-64 encoder; SysV and Win64 C calls |
-| `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF), Windows (PE) and macOS (Mach-O) executable writers |
+| `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
+| `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
 | `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS |
 | `format/` | the formatter behind `bic fmt` |
 | `lsp/` | bils, the language server |
@@ -157,5 +160,5 @@ what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
 | [#6](https://git.philab.io/ryan/bismuth/issues/6) | `bic install`: PATH, `.bi` file type on every OS, in-place updates, install scripts |
 | [#7](https://git.philab.io/ryan/bismuth/issues/7) | C interop review: `import c` vs generated bindings, per-target type sizes and library names |
 | [#8](https://git.philab.io/ryan/bismuth/issues/8) | optimization levels and build profiles in the style of gcc and cargo; the default; debug info |
-| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code (Linux, Apple Silicon) |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
 | [#10](https://git.philab.io/ryan/bismuth/issues/10) | windows and input, a bgfx-class renderer (Vulkan, Metal, D3D), GUI apps |
