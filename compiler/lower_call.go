@@ -474,6 +474,7 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 				continue
 			}
 			if st, ok := L.scalarOf(t); ok {
+				st = voidParam(st)
 				slot := L.alloca(st.Size(), max64(st.Size(), 1))
 				L.store(slot, pv)
 				L.fs.locals[p.Sym] = slot

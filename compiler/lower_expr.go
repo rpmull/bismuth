@@ -202,6 +202,12 @@ func (L *Lower) argVal(e Expr, mode ParamMode, t Type) *ir.Value {
 	case PView:
 		return L.placePtr(e)
 	}
+	if isVoid(t) {
+		// a void parameter (T = void, as in Result.or(())) carries no
+		// value: evaluate the argument and pass a dummy word
+		L.discard(e)
+		return L.i64(0)
+	}
 	if L.isAgg(t) {
 		return L.ownedPtr(e)
 	}

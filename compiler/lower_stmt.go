@@ -202,6 +202,7 @@ func (L *Lower) genFunc(fi *FuncInst) {
 			return
 		}
 		if st, ok := L.scalarOf(t); ok {
+			st = voidParam(st)
 			slot := L.alloca(st.Size(), st.Size())
 			L.store(slot, pv)
 			L.fs.locals[s] = slot
