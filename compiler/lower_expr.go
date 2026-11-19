@@ -23,7 +23,9 @@ func finalType(e Expr) Type {
 
 // expr lowers e including its contextual conversion.
 func (L *Lower) expr(e Expr) lval {
+	old := L.setPos(e.P())
 	r := L.raw(e)
+	defer func() { L.fs.pos = old }()
 	to := e.Conv()
 	from := e.Ty()
 	if to == nil || to == from || from == Type(tUInt) || from == Type(tUFlt) {

@@ -37,7 +37,8 @@ flags:
   --release    release profile, the same as the default: -O2 with all checks
   -O0 .. -O3   optimization level (also -O 2); -O0 compiles fastest
   -Os          optimize for size; -Og: for debugging (the same as -O1)
-  -g           frame pointers (debug information is planned)
+  -g           debug information (DWARF; a .pdb beside Windows executables)
+               and frame pointers
   --target os  linux, windows or macos (default: this machine's)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64, Linux only so far); the
                default is arm64 on arm64 Linux and amd64 elsewhere
@@ -150,7 +151,7 @@ func main() {
 	}
 
 	// (and C headers are read as on Linux, to match it)
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS}
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS, Debug: prof.g}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)

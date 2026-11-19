@@ -47,6 +47,12 @@ type Lower struct {
 
 	Checks bool
 	labelN int
+
+	// Debug records variables for debug information (Config.Debug).
+	Debug    bool
+	posFile  string
+	posIdx   int32
+	dbgTypes map[Type]*ir.DbgType
 }
 
 type lframe struct {
@@ -92,6 +98,8 @@ type lfn struct {
 	allocaAt int
 	inst     *FuncInst
 	isMain   bool
+	// pos is the source position given to the values emitted next.
+	pos ir.Pos
 }
 
 func NewLower(c *Checker, d *Diags) *Lower {
@@ -370,7 +378,9 @@ func (L *Lower) blk() *ir.Block {
 var _ = sort.Ints
 
 func (L *Lower) emit(op ir.Op, t ir.Type, args ...*ir.Value) *ir.Value {
-	return L.blk().NewValue(op, t, args...)
+	v := L.blk().NewValue(op, t, args...)
+	v.Pos = L.fs.pos
+	return v
 }
 
 func (L *Lower) iconst(t ir.Type, x int64) *ir.Value {
@@ -426,6 +436,7 @@ func (L *Lower) jump(to *ir.Block) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockPlain
+	b.Pos = L.fs.pos
 	b.AddEdge(to)
 	L.fs.b = nil
 }
@@ -436,6 +447,7 @@ func (L *Lower) branch(cond *ir.Value, t, f *ir.Block) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockIf
+	b.Pos = L.fs.pos
 	b.SetControl(cond)
 	b.AddEdge(t)
 	b.AddEdge(f)
@@ -463,6 +475,7 @@ func (L *Lower) alloca(size, align int64) *ir.Value {
 	f := L.fs.f
 	v := f.NewValue(ir.OpAlloca, ir.Ptr)
 	v.AuxInt, v.Aux2 = size, align
+	v.Pos = L.fs.pos
 	f.Entry().InsertAt(L.fs.allocaAt, v)
 	L.fs.allocaAt++
 	return v

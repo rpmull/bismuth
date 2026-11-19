@@ -813,6 +813,9 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 	slotOf := map[vreg]int{}
 	for _, s := range spilled {
 		slotOf[vreg(s)] = mf.newSlot(8, 8)
+		if mf.dbgVars != nil {
+			mf.dbgVars.spill[vreg(s)] = slotOf[vreg(s)]
+		}
 	}
 	for _, b := range mf.blocks {
 		var out []*inst
@@ -823,10 +826,10 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 				_, ss := slotOf[in.b.reg]
 				switch {
 				case sd && !ss:
-					out = append(out, &inst{op: mMov, sz: 8, a: slotOp(slotOf[in.a.reg], 0), b: in.b})
+					out = append(out, &inst{op: mMov, sz: 8, a: slotOp(slotOf[in.a.reg], 0), b: in.b, pos: in.pos})
 					continue
 				case ss && !sd:
-					out = append(out, &inst{op: mMov, sz: 8, a: in.a, b: slotOp(slotOf[in.b.reg], 0)})
+					out = append(out, &inst{op: mMov, sz: 8, a: in.a, b: slotOp(slotOf[in.b.reg], 0), pos: in.pos})
 					continue
 				}
 			}
@@ -852,10 +855,10 @@ func (mf *mfunc) rewriteSpills(spilled []int32) {
 				}
 				*r = t
 				if role&roleUse != 0 && !hasLoad(pre, t) {
-					pre = append(pre, &inst{op: mMov, sz: 8, a: regOp(t), b: slotOp(slot, 0)})
+					pre = append(pre, &inst{op: mMov, sz: 8, a: regOp(t), b: slotOp(slot, 0), pos: in.pos})
 				}
 				if role&roleDef != 0 && !hasStore(post, t) {
-					post = append(post, &inst{op: mMov, sz: 8, a: slotOp(slot, 0), b: regOp(t)})
+					post = append(post, &inst{op: mMov, sz: 8, a: slotOp(slot, 0), b: regOp(t), pos: in.pos})
 				}
 			})
 			out = append(out, pre...)
@@ -972,6 +975,9 @@ func (mf *mfunc) allocate(framePointer bool) (physRegs, error) {
 			break
 		}
 		mf.rewriteSpills(spilled)
+	}
+	if mf.dbgVars != nil {
+		mf.dbgVars.allocated(a.color)
 	}
 	// Rewrite to physical registers.
 	assign := func(r *vreg, role int) {

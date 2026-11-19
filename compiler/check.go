@@ -220,6 +220,8 @@ type Config struct {
 	NoLint   bool
 	Hot      bool
 	NoChecks bool
+	// Debug records the variables of each function for debug information.
+	Debug bool
 	// ReadFile, when set, reads imported user modules in place of the disk
 	// (a language server passes the editor's unsaved buffers through it).
 	ReadFile func(path string) (string, error)

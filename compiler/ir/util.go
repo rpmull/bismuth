@@ -287,7 +287,7 @@ func (f *Func) Clone() *Func {
 	bm := map[*Block]*Block{}
 	vm := map[*Value]*Value{}
 	for _, b := range f.Blocks {
-		nb := &Block{ID: b.ID, Kind: b.Kind, Func: &g, Likely: b.Likely,
+		nb := &Block{ID: b.ID, Kind: b.Kind, Func: &g, Likely: b.Likely, Pos: b.Pos,
 			SwitchVals: append([]int64(nil), b.SwitchVals...)}
 		bm[b] = nb
 		g.Blocks = append(g.Blocks, nb)
@@ -318,6 +318,19 @@ func (f *Func) Clone() *Func {
 	}
 	for _, p := range f.ParamValues {
 		g.ParamValues = append(g.ParamValues, vm[p])
+	}
+	g.Inlines = append([]InlineSite(nil), f.Inlines...)
+	g.Vars = nil
+	for _, dv := range f.Vars {
+		nv := *dv
+		nv.Slot = vm[dv.Slot]
+		g.Vars = append(g.Vars, &nv)
+	}
+	g.DbgVals = nil
+	for _, d := range f.DbgVals {
+		if nv := vm[d.V]; nv != nil {
+			g.DbgVals = append(g.DbgVals, DbgVal{Var: d.Var, V: nv})
+		}
 	}
 	g.ComputeUses()
 	return &g

@@ -27,6 +27,7 @@ import (
 	"sort"
 
 	"git.philab.io/ryan/bismuth/compiler/arm64"
+	"git.philab.io/ryan/bismuth/compiler/dbg"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
 
@@ -106,6 +107,11 @@ type Program struct {
 	Entry string
 	// Interp overrides the program interpreter.
 	Interp string
+
+	// Debug, when set, describes the program for debuggers: Link adds
+	// DWARF sections (not loaded at run time). Code offsets in it are
+	// relative to Text.
+	Debug *dbg.Info
 }
 
 const (
@@ -779,6 +785,14 @@ func Link(p *Program) ([]byte, error) {
 	nameOff := make([]uint32, len(shdrs))
 	for i := range shdrs {
 		nameOff[i] = shstr.add(shdrs[i].name)
+	}
+	if p.Debug != nil {
+		// DWARF: non-allocated sections after the section names' table
+		for _, s := range dbg.DWARF(p.Debug, uint64(L.textOff+stubLen)) {
+			shdrs = append(shdrs, shdr{s.Name, shtProgbits, 0, 0, int64(len(img)), int64(len(s.Data)), 0, 0, 1, 0})
+			nameOff = append(nameOff, shstr.add(s.Name))
+			img = append(img, s.Data...)
+		}
 	}
 	shdrs[shShstrtab].off = int64(len(img))
 	shdrs[shShstrtab].size = int64(shstr.buf.Len())

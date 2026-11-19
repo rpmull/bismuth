@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler/arm64"
 	"git.philab.io/ryan/bismuth/compiler/elf"
@@ -63,6 +64,17 @@ type Options struct {
 	// DumpMIR, if non-nil, receives the machine IR of each function after
 	// register allocation (for debugging the backend).
 	DumpMIR func(fn string, text string)
+	// DebugInfo adds debug information: DWARF line tables, functions and
+	// variables in ELF and Mach-O executables, and a PDB for PE ones
+	// (CompileDebug returns it). It implies frame pointers and does not
+	// change the code.
+	DebugInfo bool
+	// CompDir is the directory relative source file names are resolved
+	// against (the working directory when empty).
+	CompDir string
+	// PDBName is the PDB a Windows executable with DebugInfo names (by
+	// default Name with .pdb in place of .exe).
+	PDBName string
 }
 
 const poolSym = "__bic.const"
@@ -119,15 +131,30 @@ type modState struct {
 	// labels, converted)
 	arm64 bool
 	a64   *arm64.Asm
+	// pdb receives a Windows executable's PDB
+	pdb *[]byte
 }
 
 // Compile translates the module to an ELF executable image.
 func Compile(m *ir.Module, opts Options) ([]byte, error) {
+	img, _, err := CompileDebug(m, opts)
+	return img, err
+}
+
+// CompileDebug is Compile that also returns the PDB of a Windows
+// executable built with DebugInfo (nil otherwise), which belongs beside
+// the executable as PDBName.
+func CompileDebug(m *ir.Module, opts Options) (img, pdb []byte, err error) {
+	img, err = compile(m, opts, &pdb)
+	return img, pdb, err
+}
+
+func compile(m *ir.Module, opts Options, pdb *[]byte) ([]byte, error) {
 	if err := m.Verify(); err != nil {
 		return nil, fmt.Errorf("backend: invalid IR: %v", err)
 	}
 	ms := &modState{
-		m: m, opts: opts, asm: x86.New(),
+		m: m, opts: opts, asm: x86.New(), pdb: pdb,
 		funcLabel: map[string]x86.Label{},
 		globals:   map[string]*ir.Global{},
 		funcs:     map[string]*ir.Func{},
@@ -171,12 +198,15 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		return nil, fmt.Errorf("backend: entry function %q is not defined", entry)
 	}
 	if ms.arm64 {
-		code, relocs, extents, err := ms.compileARM64(defined)
+		code, relocs, extents, dfs, err := ms.compileARM64(defined)
 		if err != nil {
 			return nil, err
 		}
 		p := &elf.Program{Arch: elf.ARM64, Text: code, ARM64Relocs: relocs, Entry: entry,
 			ImportData: map[string]bool{}, Interp: opts.Interp, RunPath: opts.RunPath}
+		if opts.DebugInfo {
+			p.Debug = ms.debugInfo(dfs, func(l int) int { return ms.a64.LabelOffset(arm64.Label(l)) }, len(code))
+		}
 		for i, f := range defined {
 			p.Symbols = append(p.Symbols, elf.Symbol{
 				Name: f.Name, Section: elf.Text, Off: int64(extents[i][0]), Size: int64(extents[i][1] - extents[i][0]),
@@ -185,8 +215,9 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		}
 		return ms.link(p)
 	}
-	fp := opts.Debug || opts.FramePointer
+	fp := opts.Debug || opts.FramePointer || opts.DebugInfo
 	ends := make([]x86.Label, len(defined))
+	var dfs []*fnDebug
 	for i, f := range defined {
 		mf, err := ms.compileFunc(f)
 		if err != nil {
@@ -204,9 +235,16 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		if opts.Size {
 			e.falign = 1
 		}
+		if opts.DebugInfo {
+			e.dbg = ms.newFnDebug(f, mf, int(ms.funcLabel[f.Name]))
+			dfs = append(dfs, e.dbg)
+		}
 		e.emitFunc(ms.funcLabel[f.Name], used)
 		ends[i] = ms.asm.NewLabel()
 		ms.asm.Bind(ends[i])
+		if e.dbg != nil {
+			e.dbg.end = int(ends[i])
+		}
 	}
 	code, relocs, err := ms.asm.Finish()
 	if err != nil {
@@ -220,6 +258,9 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		ImportData: map[string]bool{},
 		Interp:     opts.Interp,
 		RunPath:    opts.RunPath,
+	}
+	if opts.DebugInfo {
+		p.Debug = ms.debugInfo(dfs, func(l int) int { return ms.asm.LabelOffset(x86.Label(l)) }, len(code))
 	}
 	for i, f := range defined {
 		start := ms.asm.LabelOffset(ms.funcLabel[f.Name])
@@ -366,7 +407,15 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 				libs[f.Name] = f.Lib
 			}
 		}
-		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI, Resources: opts.Resources})
+		name := opts.PDBName
+		if name == "" {
+			name = strings.TrimSuffix(opts.Name, ".exe") + ".pdb"
+		}
+		img, pdb, err := pe.LinkDebug(p, libs, pe.Config{GUI: opts.GUI, Resources: opts.Resources, PDBName: name})
+		if ms.pdb != nil {
+			*ms.pdb = pdb
+		}
+		return img, err
 	case "darwin":
 		libs := map[string]string{}
 		for _, f := range m.Funcs {
@@ -388,6 +437,9 @@ func (ms *modState) compileFunc(f *ir.Func) (mf *mfunc, err error) {
 	fb := ms.newFnBuilder(f)
 	if err := fb.build(); err != nil {
 		return nil, err
+	}
+	if ms.opts.DebugInfo {
+		fb.mf.dbgVars = fb.trackVars()
 	}
 	return fb.mf, nil
 }

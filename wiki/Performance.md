@@ -97,7 +97,7 @@ The reasoning, from measurements:
 ## Writing fast Bismuth
 
 1. **Measure first.** `bic build` is already optimized; profile with
-   `perf` (Linux keeps symbols; add `-g` for frame-pointer stacks) before
+   `perf` (Linux keeps symbols; add `-g` for source lines and frame-pointer stacks) before
    changing code.
 2. **Pass big structs as `view`**, not by copy. The compiler warns above
    64 bytes.

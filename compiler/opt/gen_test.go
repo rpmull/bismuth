@@ -427,10 +427,13 @@ func (g *gen) stmt() {
 	}
 }
 
+// listTag marks the list header's alloca (it survives cloning).
+var listTag = ir.Pos{File: ir.FileIndex("list")}
+
 // listPtr returns the address of the function's list header {data ptr, len i64}.
 func (g *gen) listPtr() *ir.Value {
 	for _, v := range g.f.Entry().Values {
-		if v.Op == ir.OpAlloca && v.Pos == "list" {
+		if v.Op == ir.OpAlloca && v.Pos == listTag {
 			return v
 		}
 	}
@@ -518,7 +521,7 @@ func (g *gen) function(name string, params []ir.Type, ret ir.Type, nstmts int) *
 	// list header {data ptr -> arr, len 8}
 	lst := g.b.NewValue(ir.OpAlloca, ir.Ptr)
 	lst.AuxInt, lst.Aux2 = 16, 8
-	lst.Pos = "list"
+	lst.Pos = listTag
 	if g.typeSafe {
 		g.farr = g.b.NewValue(ir.OpAlloca, ir.Ptr)
 		g.farr.AuxInt, g.farr.Aux2 = 64, 8

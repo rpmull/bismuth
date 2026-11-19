@@ -43,6 +43,9 @@ func CompileFile(path string, std StdSource, cfg *Config) *Result {
 	if cfg != nil && cfg.NoChecks {
 		L.Checks = false
 	}
+	if cfg != nil && cfg.Debug {
+		L.Debug = true
+	}
 	m := L.LowerModule()
 	if d.HasErrors() {
 		return r

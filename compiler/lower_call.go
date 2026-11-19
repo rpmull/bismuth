@@ -492,6 +492,8 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 		L.lamFn[l] = f
 		save := L.fs
 		L.fs = &lfn{f: f, b: f.Entry(), ctx: ctx, ret: ft.Ret, locals: map[*Symbol]*ir.Value{}, bind: map[*Symbol]*ir.Value{}, allocaAt: len(f.ParamValues)}
+		f.Pos = L.irPos(l.Pos)
+		L.fs.pos = f.Pos
 		L.pushFrame("fn")
 		pi := 0
 		if sh.sret {
@@ -507,6 +509,7 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 			t := ft.Params[i].Type
 			if mode != PCopy {
 				L.fs.locals[p.Sym] = pv
+				L.addVar(p.Sym, t, pv, true, i+1)
 				continue
 			}
 			if st, ok := L.scalarOf(t); ok {
@@ -514,8 +517,10 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 				slot := L.alloca(st.Size(), max64(st.Size(), 1))
 				L.store(slot, pv)
 				L.fs.locals[p.Sym] = slot
+				L.addVar(p.Sym, t, slot, false, i+1)
 			} else {
 				L.fs.locals[p.Sym] = pv
+				L.addVar(p.Sym, t, pv, true, i+1)
 				L.addDrop(pv, t)
 			}
 		}

@@ -54,6 +54,28 @@ func Mem2Reg(f *ir.Func) bool {
 	if len(allocs) == 0 {
 		return false
 	}
+	// debug information: the variable each promoted slot held, if any
+	var dbgVar []int32
+	if len(f.Vars) > 0 {
+		dbgVar = make([]int32, len(allocs))
+		for i := range dbgVar {
+			dbgVar[i] = -1
+		}
+		for vi, dv := range f.Vars {
+			if ai, ok := idx[dv.Slot]; ok && dv.Slot != nil {
+				dbgVar[ai] = int32(vi)
+				dv.Slot = nil
+			}
+		}
+	}
+	noteDbg := func(ai int, val *ir.Value) {
+		if dbgVar != nil && dbgVar[ai] >= 0 {
+			for val.Op == ir.OpCopy {
+				val = val.Args[0]
+			}
+			f.DbgVals = append(f.DbgVals, ir.DbgVal{Var: dbgVar[ai], V: val})
+		}
+	}
 	dom := f.Dominators()
 	df := dom.Frontiers()
 
@@ -104,6 +126,7 @@ func Mem2Reg(f *ir.Func) bool {
 				}
 				y.InsertAt(0, phi)
 				phiOf[phi] = ai
+				noteDbg(ai, phi)
 				if !seen[y] {
 					seen[y] = true
 					work = append(work, y)
@@ -136,6 +159,7 @@ func Mem2Reg(f *ir.Func) bool {
 			case ir.OpStore:
 				if ai, ok := idx[v.Args[0]]; ok {
 					cur[ai] = v.Args[1]
+					noteDbg(ai, v.Args[1])
 					killValue(v)
 				}
 			}

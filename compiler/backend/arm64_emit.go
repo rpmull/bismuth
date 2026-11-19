@@ -34,6 +34,7 @@ type a64emitter struct {
 	labels   map[*mblock]arm64.Label
 	cbz      *inst // the compare with zero the current block's branch tests, if it is folded into cbz/cbnz
 	tables   []a64JumpTable
+	dbg      *fnDebug // debug information, or nil
 }
 
 type a64JumpTable struct {
@@ -364,12 +365,17 @@ func (e *a64emitter) emitFunc(funcLabel arm64.Label, used physRegs) error {
 	a.Align(16)
 	a.Bind(funcLabel)
 	e.prologue()
+	if e.dbg != nil {
+		e.dbg.frameSize = 16 + e.saveArea + e.locals
+		e.dbg.prologueDone()
+	}
 	start := resolve(mf.blocks[0])
 	if len(emitted) == 0 || emitted[0] != start {
 		a.BLabel(lbl(start))
 	}
 	for bi, b := range emitted {
 		a.Bind(e.labels[b])
+		e.dbg.block(b)
 		insts := b.insts
 		e.cbz = nil
 		if n := len(insts); n > 0 && a64CbzCompare(insts[n-1], &b.term) {
@@ -378,12 +384,15 @@ func (e *a64emitter) emitFunc(funcLabel arm64.Label, used physRegs) error {
 			insts = insts[:n-1]
 		}
 		for _, in := range insts {
+			e.dbg.line(in.pos)
+			e.dbg.inst(in)
 			e.inst(in)
 		}
 		var next *mblock
 		if bi+1 < len(emitted) {
 			next = emitted[bi+1]
 		}
+		e.dbg.endBlock(b)
 		e.term(b, next, lbl)
 	}
 	for _, t := range e.tables {
@@ -656,6 +665,7 @@ func (e *a64emitter) atomic(in *inst) {
 }
 
 func (e *a64emitter) term(b *mblock, next *mblock, lbl func(*mblock) arm64.Label) {
+	e.dbg.line(b.term.pos)
 	a := e.a
 	t := &b.term
 	isNext := func(s *mblock) bool { return next != nil && resolve(s) == next }
@@ -818,22 +828,26 @@ func (e *a64emitter) switchTerm(t *term, lbl func(*mblock) arm64.Label) {
 
 // compileARM64 generates code for the defined functions and returns the
 // text, its relocations and the function symbols' extents.
-func (ms *modState) compileARM64(defined []*ir.Func) (code []byte, relocs []arm64.Reloc, extents [][2]int, err error) {
+func (ms *modState) compileARM64(defined []*ir.Func) (code []byte, relocs []arm64.Reloc, extents [][2]int, dfs []*fnDebug, err error) {
 	a := ms.a64
 	for _, f := range defined {
 		mf, err := ms.compileFunc(f)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		used, err := mf.allocate(true)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if ms.opts.DumpMIR != nil {
 			ms.opts.DumpMIR(f.Name, mf.String())
 		}
 		e := &a64emitter{a: a, ms: ms, mf: mf}
 		start := arm64.Label(ms.funcLabel[f.Name])
+		if ms.opts.DebugInfo {
+			e.dbg = ms.newFnDebug(f, mf, int(start))
+			dfs = append(dfs, e.dbg)
+		}
 		if err := func() (err error) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -842,10 +856,15 @@ func (ms *modState) compileARM64(defined []*ir.Func) (code []byte, relocs []arm6
 			}()
 			return e.emitFunc(start, used)
 		}(); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		extents = append(extents, [2]int{a.LabelOffset(start), a.Len()})
+		if e.dbg != nil {
+			end := a.NewLabel()
+			a.Bind(end)
+			e.dbg.end = int(end)
+		}
 	}
 	code, relocs, err = a.Finish()
-	return code, relocs, extents, err
+	return code, relocs, extents, dfs, err
 }
