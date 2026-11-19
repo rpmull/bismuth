@@ -73,7 +73,21 @@ fn main() {
 bic run examples/window/main.bi                    # Esc or close the window to quit
 bic run examples/window/main.bi --backend d3d11    # vulkan, d3d11 or metal
 bic build --gui --target windows examples/window/main.bi   # no console window on Windows
+bic build --app --icon install/assets/bismuth-app.png --target macos examples/window/main.bi   # main.app
 ```
+
+### Shipping it: icons and app bundles
+
+A window program that people install wants an icon and, on macOS, an app
+bundle. `bic build --app --icon icon.png` gives both from one command
+line: on Windows a GUI-subsystem `.exe` with the icon, version information
+and a manifest declaring per-monitor DPI awareness; on macOS a
+`Name.app` with `Info.plist` (`NSHighResolutionCapable`, so the window
+gets Retina pixels), `AppIcon.icns` and an ad-hoc bundle signature. Name
+and version it with `--app-name`, `--app-id` and `--app-version`. See
+[Tooling](Tooling.md#gui-programs-icons-and-app-bundles) for the flags and
+[`docs/tooling.md`](../docs/tooling.md#developer-id-signing-and-notarization)
+for Developer ID signing and notarization.
 
 ## window
 
@@ -103,7 +117,8 @@ OS handle, for your own C interop) and `close()`.
 Platforms: **Win32** on Windows; **X11 through xcb** on Linux, which also
 covers Wayland desktops through XWayland (native Wayland is planned);
 **Cocoa** on macOS, driven through the `objc` module. Programs built with
-`--gui` on Windows start without a console window.
+`--gui` (or `--app`) on Windows start without a console window and use
+the icon given with `--icon` for their windows.
 
 ## gfx
 

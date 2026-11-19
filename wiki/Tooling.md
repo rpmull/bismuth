@@ -39,6 +39,8 @@ bic version                     # this bic, the installed one, and what each pro
 | `--target linux\|windows\|macos` | cross-compile for another OS |
 | `--arch amd64\|arm64` | CPU; arm64 is Linux-only so far, and the default on arm64 Linux |
 | `--gui` | Windows: a GUI-subsystem program, started without a console window |
+| `--app` | macOS: write a `.app` bundle; Windows: the same as `--gui` ([below](#gui-programs-icons-and-app-bundles)) |
+| `--icon`, `--app-name`, `--app-id`, `--app-version`, `--company`, `--copyright` | the icon and the version/bundle information of a Windows or macOS program |
 | `--interp` | run through the IR interpreter instead of native code |
 | `--no-lint` | silence naming-convention warnings |
 
@@ -57,6 +59,34 @@ page.
 Programs link C libraries dynamically, as Go and Rust binaries do.
 `bic run` falls back to the IR interpreter where the machine can't run the
 target's code, or for the few programs the arm64 backend doesn't cover yet.
+
+Every Windows executable also carries an application manifest that makes
+the UTF-8 code page the program's ANSI code page (Windows 10 1903 and
+later), so command-line arguments, environment variables and file names
+reach a Bismuth program as UTF-8 on every OS.
+
+### GUI programs: icons and app bundles
+
+```bash
+bic build --gui --icon icon.png --app-version 1.2.0 app.bi                     # Windows
+bic build --app --icon icon.png --app-id com.example.app --target macos app.bi # macOS: app.app
+```
+
+On **Windows**, `--icon` (a 1024×1024 PNG, or a `.ico`) becomes the
+executable's icon in Explorer, the taskbar and std `window`'s title bar.
+GUI programs get version information (Properties → Details:
+`--app-name`, `--app-version`, `--company`, `--copyright`) and a manifest
+with per-monitor DPI awareness and modern common controls. `--manifest
+file.xml` replaces the manifest.
+
+On **macOS**, `--app` writes `Name.app`: `Info.plist` (bundle id from
+`--app-id`, version, Retina support), the icon as `AppIcon.icns`, and the
+executable signed ad hoc for the bundle, as `codesign --sign -` would.
+That runs locally; to ship to other Macs, sign with a Developer ID
+(`--sign-identity "Developer ID Application: ..."` on a Mac), then
+notarize with `xcrun notarytool` and staple. The steps, and what each
+file holds, are in
+[`docs/tooling.md`](../docs/tooling.md#gui-programs-icons-manifests-and-app-bundles).
 
 ## Installing, upgrading and removing
 
