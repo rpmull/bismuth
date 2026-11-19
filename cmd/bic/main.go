@@ -25,7 +25,9 @@ usage:
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
-  bic version
+  bic install | uninstall | upgrade   put the toolchain on PATH, update it, remove it
+                                (bic install --help)
+  bic version                   this bic's version and the installed one's
 
 flags:
   -o path      output file (default: file name without .bi, plus .exe for Windows)
@@ -62,6 +64,8 @@ func main() {
 		os.Exit(fmtMain(os.Args[2:]))
 	case "lsp":
 		os.Exit(lsp.Main(os.Args[2:]))
+	case "install", "uninstall", "upgrade":
+		os.Exit(installMain(cmd, os.Args[2:]))
 	case "bindgen":
 		os.Exit(bindgenMain(os.Args[2:]))
 	}
@@ -80,7 +84,7 @@ func main() {
 	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
 	switch cmd {
 	case "version", "--version", "-v":
-		fmt.Println("bic", version)
+		printVersion()
 		fmt.Printf("profiles: default %v, --debug %v, --release %v\n", profiles["default"], profiles["debug"], profiles["release"])
 		return
 	case "help", "-h", "--help":

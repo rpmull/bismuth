@@ -34,37 +34,43 @@ fn main() -> {
 
 ## Install
 
-[Releases](https://git.philab.io/ryan/bismuth/releases) have `bic` for
-every platform below, with `samples/` and the docs. Unpack the package for
-your machine and put `bic` on your PATH:
+Linux and macOS:
 
 ```bash
-# Linux and macOS
-tar -xzf bic-<version>-<platform>.tar.gz
-cp bic-<version>-<platform>/bic ~/.local/bin/
-xattr -d com.apple.quarantine ~/.local/bin/bic    # macOS: clear the download's quarantine
+curl -fsSL https://git.philab.io/ryan/bismuth/raw/main/scripts/install.sh | sh
 ```
+
+Windows (PowerShell):
 
 ```powershell
-# Windows (PowerShell): unpack, then add the folder to your user PATH
-Expand-Archive bic-<version>-windows-x86_64.zip $env:LOCALAPPDATA\Programs\Bismuth
+irm https://git.philab.io/ryan/bismuth/raw/main/scripts/install.ps1 | iex
 ```
 
-Each release lists its packages' SHA-256 sums in `SHA256SUMS`. A standard
-`bic install` (PATH, `.bi` file type, in-place updates) is planned in
-[#6](https://git.philab.io/ryan/bismuth/issues/6).
-
-`bic` is a single Go program with no runtime dependencies besides the
-system's C library. Building it from source needs Go 1.22+:
+Both download the latest [release](https://git.philab.io/ryan/bismuth/releases)
+for your machine, check it against the release's `SHA256SUMS` and run
+`bic install`, which puts `bic` and `bils` (the language server) in
+`~/.local/bin` (`%LOCALAPPDATA%\Programs\Bismuth\bin` on Windows), adds
+that to your PATH once, and registers `.bi` files with the OS. No root or
+administrator rights are needed.
 
 ```bash
-scripts/install.sh      # builds bic and bils into ~/.local/bin (Linux, macOS)
-go install ./cmd/bic ./cmd/bils     # anywhere, into Go's bin directory
+bic version      # this bic, and the installed one
+bic upgrade      # install the latest release in place
+bic uninstall    # remove bic, bils, the PATH entry and the file type
 ```
 
-`bils` is the language server (`bic lsp` is the same server); editor
-setups are in [`editors/`](editors). Release packages carry `bic` only for
-now.
+From a package you unpacked yourself, or from a checkout (Go 1.22+), run
+the same `install`:
+
+```bash
+./bic install                                     # from an unpacked package
+go build -o out/ ./cmd/bic ./cmd/bils && out/bic install   # from source
+```
+
+`--system`, `--prefix`, `--no-modify-path` and the rest are in
+[docs/tooling.md](docs/tooling.md#installing). `bic` is a single Go program
+with no runtime dependencies besides the system's C library. Editor setups
+for `bils` are in [`editors/`](editors).
 
 ## Platforms
 
@@ -141,6 +147,8 @@ each, with their expected output.
 | `samples/` | small programs to compile, one language area each, with expected output |
 | `examples/` | larger runnable examples, including the spec's full example |
 | `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail), cross builds |
+| `install/`, `cmd/bic/install.go` | `bic install`, `upgrade` and `uninstall`: PATH, file types, in-place updates |
+| `scripts/` | `install.sh` and `install.ps1`, the first-install scripts |
 | `bench/` | Bismuth vs C benchmarks |
 | `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 
@@ -153,7 +161,9 @@ tools/ci/check-programs.sh bic   # every sample and test program against its .ou
 ```
 
 CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows
-build of `bic` compiling them there, on Windows for every pushed branch.
+build of `bic` compiling them there, on Windows for every pushed branch,
+and on both installs, reinstalls, upgrades and uninstalls the release
+packages (`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
 and publishes `v0.1.<commit count>` with the packages.
@@ -165,7 +175,6 @@ what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
 
 | Issue | What |
 |---|---|
-| [#6](https://git.philab.io/ryan/bismuth/issues/6) | `bic install`: PATH, `.bi` file type on every OS, in-place updates, install scripts |
 | [#7](https://git.philab.io/ryan/bismuth/issues/7) | C interop review: `import c` vs generated bindings, per-target type sizes and library names |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
