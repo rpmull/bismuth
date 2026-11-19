@@ -89,7 +89,14 @@ func (L *Lower) exitTo(stop int, finish func()) {
 }
 
 // stmtFrame runs gen inside a statement temps frame.
-func (L *Lower) stmtFrame(gen func()) {
+func (L *Lower) stmtFrame(gen func()) { L.tempsFrame(gen, false) }
+
+// scopeTempsFrame is stmtFrame whose temporaries, once gen has finished,
+// live until the enclosing scope exits instead of being dropped at once:
+// for the iterator of a for loop, which may read them (`for x in f().iter()`).
+func (L *Lower) scopeTempsFrame(gen func()) { L.tempsFrame(gen, true) }
+
+func (L *Lower) tempsFrame(gen func(), keep bool) {
 	f := L.pushFrame("temps")
 	f.startB = L.blk()
 	f.startIdx = len(f.startB.Values)
@@ -115,7 +122,11 @@ func (L *Lower) stmtFrame(gen func()) {
 		f.startB.InsertAt(idx+2, ms)
 	}
 	for _, t := range f.temps {
-		L.dropAt(t.ptr, t.t)
+		if keep {
+			L.addDrop(t.ptr, t.t)
+		} else {
+			L.dropAt(t.ptr, t.t)
+		}
 	}
 	saved := L.fs.b
 	for _, st := range f.stubs {
@@ -675,7 +686,10 @@ func (L *Lower) forStmt(v *ForStmt) {
 			itT = v.IterFn.Ret
 		}
 		itSlot := L.allocaT(itT)
-		L.stmtFrame(func() {
+		// the iterator may point into temporaries of its expression (a
+		// List or Map it walks), so they are dropped when the loop ends,
+		// after the iterator
+		L.scopeTempsFrame(func() {
 			if v.IterFn != nil {
 				r := L.callFiVals(v.IterFn, []*ir.Value{L.argVal(it.X, v.IterFn.Decl.SelfMode, v.IterFn.Self)})
 				L.moveInto(itSlot, r, itT)

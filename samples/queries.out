@@ -1,0 +1,9 @@
+top 3: ["kim (55)", "ryan (42)", "alex (37)"]
+team red: 79 points from 2
+team blue: 92 points from 2
+team green: 12 points from 1
+["alex follows kim", "sam follows ryan"]
+average 36.6, best kim, any below 10: false
+scores {12, 37, 42, 55}, just below 40: 37, from 40: 42
+red team: ryan, sam
+even squares [4, 16, 36, 64, 100], running total [1, 5, 14, 30]

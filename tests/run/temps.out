@@ -1,0 +1,10 @@
+reversed ["z", "y", "x"]
+map iter over a temporary: 3
+round 0: 2, live 0
+round 1: 2, live 0
+round 2: 2, live 0
+after loops: live 0
+total 3 via ? Ok(3) true
+receiver Ok(2) true
+unwrap 3 2
+end: live 0
