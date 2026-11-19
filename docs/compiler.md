@@ -174,9 +174,10 @@ best of 5, with bounds and conversion checks on in bic and Rust:
 | sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 150 ms | 690 ms | 125 ms |
 | 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 317 ms | 277 ms | 369 ms |
 | 2M interpolated strings, split and join | 57 ms | 73 ms | 73 ms |
+| binary trees, 40 × depth 16, `Rc<Node>?` children (C: malloc/free; Rust: `Box`) | 143 ms | 137 ms | 125 ms |
 
 Timings on this machine vary by about 10% between runs. bic is ahead of
-or level with gcc on six of the seven and ahead of Rust on four. Rust's
+or level with gcc on seven of the eight and ahead of Rust on four. Rust's
 lead on n-body comes from LLVM propagating the list length (5) from the
 pushes and vectorizing the unrolled loops with `sqrtps`; on sorting from
 ipnsort's sorting networks. Vector math written with library structs and
@@ -191,8 +192,8 @@ took the string benchmark from 96 ms to 57 ms; nocapture-based alias facts
 removed n-body's per-iteration reloads and bounds checks (231 → 200 ms);
 dead-loop deletion removed a 50M-iteration empty loop from the sieve.
 `Rc<T>?` and `Weak<T>?` take one word instead of two (null is the zero
-pointer), which took a binary-trees run (40 trees of depth 16) from 226 ms
-to 184 ms; printing skips the stdout lock until a second thread starts
+pointer) and an `Rc` box's two counts share one word, which took binary
+trees from 226 ms to 143 ms; printing skips the stdout lock until a second thread starts
 (2M lines: 101 ms → 56 ms, `printf`: 70 ms).
 
 The optimizer also has type-based alias analysis behind
