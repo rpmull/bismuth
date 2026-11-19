@@ -7,19 +7,24 @@ import (
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
 
-// The machine IR (MIR) is a list of x86-like instructions over virtual
-// registers, grouped into blocks. Instruction selection produces it, the
-// register allocator assigns physical registers (rewriting spills), and
-// the emitter turns it into machine code.
+// The machine IR (MIR) is a list of instructions over virtual registers,
+// grouped into blocks. Instruction selection produces it, the register
+// allocator assigns physical registers (rewriting spills), and the emitter
+// turns it into machine code. The blocks, terminators, operands, copies,
+// calls and spill moves are shared by both targets; the other opcodes are
+// x86-64 forms (mMov..mUd2) or AArch64 forms (the ma* opcodes of
+// arm64_mir.go), which only their own instruction selector and emitter use.
 //
-// Virtual register numbering: 0..15 are the physical GPRs (x86.RAX..R15),
-// 16..31 the physical XMM registers, and 32.. are virtual registers.
+// Register numbering: 0..71 are physical registers and 72.. are virtual.
+// On x86-64, 0..15 are the GPRs (x86.RAX..R15) and 16..31 the XMM
+// registers (32..71 are unused); on AArch64, 0..30 are X0..X30, 31 is SP,
+// 32..63 are V0..V31 and 64 is the zero register (see arm64_mir.go).
 
 type vreg int32
 
 const (
 	noReg     vreg = -1
-	firstVirt vreg = 32
+	firstVirt vreg = 72
 	rRAX           = vreg(x86.RAX)
 	rRCX           = vreg(x86.RCX)
 	rRDX           = vreg(x86.RDX)
@@ -215,6 +220,8 @@ type inst struct {
 	sse  x86.SSEOp
 	a, b opnd
 	imm  int64
+	// c, d: further source operands of AArch64 instructions (always uses)
+	c, d opnd
 	// calls
 	callSym    string // direct call through GOT (imported) when callGOT
 	callGOT    bool
@@ -228,6 +235,9 @@ type inst struct {
 }
 
 func (in *inst) String() string {
+	if in.op >= maFirst {
+		return in.a64String()
+	}
 	s := mopNames[in.op]
 	switch in.op {
 	case mALU:
@@ -273,6 +283,9 @@ const (
 // roles returns the roles of operands a and b. Memory operands always only
 // use their address registers.
 func (in *inst) roles() (ra, rb int) {
+	if in.op >= maFirst {
+		return in.a64roles()
+	}
 	switch in.op {
 	case mCopy, mMov, mZero, mMovzx, mMovsx, mLea, mImul3, mSetcc, mSSEDef, mCvtsi2s, mCvtts2si:
 		return roleDef, roleUse
@@ -314,6 +327,8 @@ func (in *inst) visitRegs(fn func(r *vreg, role int)) {
 	ra, rb := in.roles()
 	visitOpnd(&in.a, ra, fn)
 	visitOpnd(&in.b, rb, fn)
+	visitOpnd(&in.c, roleUse, fn)
+	visitOpnd(&in.d, roleUse, fn)
 	for i := range in.uses {
 		fn(&in.uses[i], roleUse)
 	}
@@ -429,6 +444,11 @@ type mfunc struct {
 	// winCallee: a function Windows C code calls, which must also preserve
 	// RDI, RSI and XMM6-15 (see win64.go)
 	winCallee bool
+	// arm64: the function targets AArch64 (register numbering and
+	// allocation order of arm64_mir.go)
+	arm64 bool
+	// sp is the stack pointer register, which is never allocated
+	sp vreg
 }
 
 func (mf *mfunc) newVreg(c regClass) vreg {
@@ -438,15 +458,7 @@ func (mf *mfunc) newVreg(c regClass) vreg {
 	return r
 }
 
-func (mf *mfunc) classOf(r vreg) regClass {
-	if r < firstVirt {
-		if r >= 16 {
-			return clsXMM
-		}
-		return clsGPR
-	}
-	return mf.class[r]
-}
+func (mf *mfunc) classOf(r vreg) regClass { return mf.class[r] }
 
 func (mf *mfunc) maxAlign() int64 {
 	m := int64(1)
@@ -466,18 +478,28 @@ func (mf *mfunc) newSlot(size, align int64) int {
 	return len(mf.slots) - 1
 }
 
-func newMfunc(name string) *mfunc {
-	mf := &mfunc{name: name}
+func newMfunc(name string, arm64 bool) *mfunc {
+	mf := &mfunc{name: name, arm64: arm64, sp: rRSP}
+	if arm64 {
+		mf.sp = a64SP
+	}
 	for i := vreg(0); i < firstVirt; i++ {
-		if i < 16 {
-			mf.class = append(mf.class, clsGPR)
-		} else {
-			mf.class = append(mf.class, clsXMM)
+		c := clsGPR
+		if arm64 && i >= a64V0 && i < a64ZR || !arm64 && i >= 16 && i < 32 {
+			c = clsXMM
 		}
+		mf.class = append(mf.class, c)
 		mf.noSpill = append(mf.noSpill, true)
 	}
 	return mf
 }
+
+// fixedReg reports whether r is a register the allocator leaves alone:
+// the stack pointer, or AArch64's zero register.
+func (mf *mfunc) fixedReg(r vreg) bool { return r == mf.sp || mf.arm64 && r == a64ZR }
+
+// physRegs is a set of physical registers.
+type physRegs [firstVirt]bool
 
 func (mf *mfunc) String() string {
 	var b strings.Builder

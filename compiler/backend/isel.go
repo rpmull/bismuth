@@ -49,7 +49,7 @@ type fnBuilder struct {
 }
 
 func (ms *modState) newFnBuilder(f *ir.Func) *fnBuilder {
-	fb := &fnBuilder{ms: ms, f: f, mf: newMfunc(f.Name), retBufSlot: -1, retMemArg: noReg}
+	fb := &fnBuilder{ms: ms, f: f, mf: newMfunc(f.Name, ms.arm64), retBufSlot: -1, retMemArg: noReg}
 	n := f.NumValues()
 	fb.vregOf = make([]vreg, n)
 	for i := range fb.vregOf {
@@ -153,6 +153,10 @@ func (fb *fnBuilder) analyze() {
 				fb.absorb[v.ID] = fb.canDeferCmp(v)
 			}
 		}
+	}
+	if fb.ms.arm64 {
+		fb.a64Analyze()
+		return
 	}
 	fb.analyzeAddrs()
 	for _, b := range fb.order {
@@ -534,6 +538,10 @@ func (fb *fnBuilder) constReg(v *ir.Value) vreg {
 }
 
 func (fb *fnBuilder) constInto(r vreg, v *ir.Value) {
+	if fb.ms.arm64 {
+		fb.a64ConstInto(r, v)
+		return
+	}
 	if v.Op == ir.OpUndef {
 		if v.Type.IsFloat() {
 			fb.emit(&inst{op: mZero, sz: 8, a: regOp(r)})
@@ -564,6 +572,9 @@ func (fb *fnBuilder) floatConstMem(v *ir.Value) opnd {
 
 // reg returns a register holding v, materializing absorbed values.
 func (fb *fnBuilder) reg(v *ir.Value) vreg {
+	if fb.ms.arm64 {
+		return fb.a64Reg(v)
+	}
 	switch v.Op {
 	case ir.OpConst, ir.OpUndef:
 		return fb.constReg(v)
@@ -845,6 +856,9 @@ func ucomis(t ir.Type) x86.SSEOp {
 // the condition under which it is true. Nothing that clobbers flags may be
 // emitted between this and the consumer.
 func (fb *fnBuilder) cond(c *ir.Value) condExpr {
+	if fb.ms.arm64 {
+		return fb.a64CondOf(c)
+	}
 	if fb.absorb[c.ID] && (c.Op == ir.OpICmp || c.Op == ir.OpFCmp) {
 		return fb.emitCmp(c)
 	}
@@ -990,11 +1004,11 @@ func (fb *fnBuilder) build() error {
 				continue // dead pure value
 			}
 			if err := fb.value(v); err != nil {
-				return fmt.Errorf("%s: v%d (%s): %v", f.Name, v.ID, v.Op, err)
+				return fmt.Errorf("%s: v%d (%s): %w", f.Name, v.ID, v.Op, err)
 			}
 		}
 		if err := fb.terminator(b); err != nil {
-			return fmt.Errorf("%s: b%d: %v", f.Name, b.ID, err)
+			return fmt.Errorf("%s: b%d: %w", f.Name, b.ID, err)
 		}
 	}
 	fb.phiCopies()
@@ -1012,6 +1026,10 @@ func (fb *fnBuilder) terminator(b *ir.Block) error {
 		ce := fb.cond(c)
 		mb.term = term{kind: tBr, cond: ce, succs: []*mblock{succ(0), succ(1)}}
 	case ir.BlockRet:
+		if fb.ms.arm64 {
+			fb.a64LowerReturn(b)
+			break
+		}
 		fb.lowerReturn(b)
 	case ir.BlockUnreachable:
 		mb.term = term{kind: tUnreachable}
@@ -1040,6 +1058,9 @@ func (fb *fnBuilder) terminator(b *ir.Block) error {
 // Values
 
 func (fb *fnBuilder) value(v *ir.Value) error {
+	if fb.ms.arm64 {
+		return fb.a64Value(v)
+	}
 	switch v.Op {
 	case ir.OpCopy:
 		fb.copy(fb.def(v), fb.reg(v.Args[0]))

@@ -1,11 +1,14 @@
-// Package backend compiles an ir.Module to an x86-64 Linux ELF executable.
+// Package backend compiles an ir.Module to an x86-64 executable (ELF, PE
+// or Mach-O) or an AArch64 Linux ELF executable.
 //
-// Pipeline per function: instruction selection (isel.go, isel_call.go)
-// produces MIR over virtual registers with physical-register constraints for
-// the SysV calling convention; phi nodes are eliminated with parallel copies
-// on (split) edges; iterated register coalescing assigns registers
-// (regalloc.go); the emitter lays out the frame and blocks and encodes
-// machine code with package x86 (emit.go). Package elf links the result.
+// Pipeline per function: instruction selection (isel.go, isel_call.go;
+// arm64_isel.go for AArch64) produces MIR over virtual registers with
+// physical-register constraints for the calling convention; phi nodes are
+// eliminated with parallel copies on (split) edges; iterated register
+// coalescing assigns registers (regalloc.go, shared by both targets); the
+// emitter lays out the frame and blocks and encodes machine code with
+// package x86 (emit.go) or arm64 (arm64_emit.go). Package elf links the
+// result. docs/arm64.md describes the AArch64 design.
 package backend
 
 import (
@@ -13,6 +16,7 @@ import (
 	"fmt"
 	"sort"
 
+	"git.philab.io/ryan/bismuth/compiler/arm64"
 	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/ir"
 	"git.philab.io/ryan/bismuth/compiler/macho"
@@ -35,8 +39,12 @@ type Options struct {
 	RunPath []string
 	// OS is the target operating system: "linux" (the default when empty),
 	// "windows" (a PE executable, Win64 C calling convention) or "darwin"
-	// (a Mach-O executable). All three are x86-64.
+	// (a Mach-O executable).
 	OS string
+	// Arch is the instruction set: "amd64" (the default when empty) or
+	// "arm64" (Linux only so far). IR the arm64 backend can't compile yet
+	// fails with an *UnsupportedError.
+	Arch string
 	// Name is the executable's file name, which a macOS code signature
 	// carries as its identifier.
 	Name string
@@ -95,6 +103,10 @@ type modState struct {
 	globals   map[string]*ir.Global
 	funcs     map[string]*ir.Func
 	pool      constPool
+	// arm64: generating AArch64 code with a64 (funcLabel holds a64's
+	// labels, converted)
+	arm64 bool
+	a64   *arm64.Asm
 }
 
 // Compile translates the module to an ELF executable image.
@@ -107,6 +119,16 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		funcLabel: map[string]x86.Label{},
 		globals:   map[string]*ir.Global{},
 		funcs:     map[string]*ir.Func{},
+	}
+	switch opts.Arch {
+	case "", "amd64":
+	case "arm64":
+		if opts.OS != "" && opts.OS != "linux" {
+			return nil, &UnsupportedError{What: "arm64 code for " + opts.OS}
+		}
+		ms.arm64, ms.a64 = true, arm64.New()
+	default:
+		return nil, fmt.Errorf("backend: unknown target architecture %q", opts.Arch)
 	}
 	for _, g := range m.Globals {
 		if _, dup := ms.globals[g.Name]; dup {
@@ -121,7 +143,11 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 			if _, ok := ms.globals[f.Name]; ok {
 				return nil, fmt.Errorf("backend: %s is both a function and a global", f.Name)
 			}
-			ms.funcLabel[f.Name] = ms.asm.NewLabel()
+			if ms.arm64 {
+				ms.funcLabel[f.Name] = x86.Label(ms.a64.NewLabel())
+			} else {
+				ms.funcLabel[f.Name] = ms.asm.NewLabel()
+			}
 			defined = append(defined, f)
 		}
 	}
@@ -131,6 +157,21 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 	}
 	if _, ok := ms.funcLabel[entry]; !ok {
 		return nil, fmt.Errorf("backend: entry function %q is not defined", entry)
+	}
+	if ms.arm64 {
+		code, relocs, extents, err := ms.compileARM64(defined)
+		if err != nil {
+			return nil, err
+		}
+		p := &elf.Program{Arch: elf.ARM64, Text: code, ARM64Relocs: relocs, Entry: entry,
+			ImportData: map[string]bool{}, Interp: opts.Interp, RunPath: opts.RunPath}
+		for i, f := range defined {
+			p.Symbols = append(p.Symbols, elf.Symbol{
+				Name: f.Name, Section: elf.Text, Off: int64(extents[i][0]), Size: int64(extents[i][1] - extents[i][0]),
+				Func: true, Export: f.Linkage == ir.LinkExport,
+			})
+		}
+		return ms.link(p)
 	}
 	fp := opts.Debug || opts.FramePointer
 	ends := make([]x86.Label, len(defined))
@@ -173,6 +214,13 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 			Func: true, Export: f.Linkage == ir.LinkExport,
 		})
 	}
+	return ms.link(p)
+}
+
+// link lays out the module's data and constant pool around the generated
+// code and writes the executable for the target OS.
+func (ms *modState) link(p *elf.Program) ([]byte, error) {
+	m, opts := ms.m, ms.opts
 	// Data layout.
 	type secBuf struct {
 		data  []byte

@@ -2,14 +2,21 @@ package backend
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/ir"
 )
+
+// testArch is the architecture run compiles for: BIC_ARCH=arm64 runs the
+// backend tests against the AArch64 backend (natively on arm64 Linux, or
+// under qemu-aarch64), and TestARM64 sets it for its subtests.
+var testArch = os.Getenv("BIC_ARCH")
 
 // Test helpers for building IR programmatically.
 
@@ -168,8 +175,15 @@ func run(t *testing.T, m *ir.Module, opts ...Options) (string, int) {
 	if os.Getenv("BIC_DUMP") != "" {
 		o.DumpMIR = func(fn, s string) { t.Log(s) }
 	}
+	if o.Arch == "" {
+		o.Arch = testArch
+	}
 	img, err := Compile(m, o)
 	if err != nil {
+		var u *UnsupportedError
+		if errors.As(err, &u) && o.Arch == "arm64" {
+			t.Skip(err)
+		}
 		t.Fatalf("compile: %v\n%s", err, m.String())
 	}
 	dir := t.TempDir()
@@ -181,6 +195,12 @@ func run(t *testing.T, m *ir.Module, opts ...Options) (string, int) {
 		os.WriteFile(filepath.Join(d, strings.ReplaceAll(t.Name(), "/", "_")), img, 0o755)
 	}
 	cmd := exec.Command(exe)
+	if o.Arch == "arm64" {
+		var ok bool
+		if cmd, ok = elf.ARM64Command(exe); !ok {
+			t.Skip("no arm64 host or qemu-aarch64 to run arm64 code")
+		}
+	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
