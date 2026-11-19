@@ -1,0 +1,9 @@
+op Err(Er.A("todo"))
+op Ok(1)
+widen
+wide Err(Er.A("todo"))
+wide Ok(2)
+maybe -1 42
+label one none
+nested Ok(3) Err(Er.A("todo")) Err(Er.A("todo"))
+total 5500

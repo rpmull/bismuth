@@ -168,7 +168,7 @@ jobs:
             echo "| Package | Runs on |"
             echo "|---|---|"
             echo "| bic-$VERSION-linux-x86_64.tar.gz | Linux x64 |"
-            echo "| bic-$VERSION-linux-arm64.tar.gz | Linux arm64 (bic run interprets; bic build writes x86-64) |"
+            echo "| bic-$VERSION-linux-arm64.tar.gz | Linux arm64: native arm64 executables (the few programs the arm64 backend doesn't cover yet are interpreted by bic run) |"
             echo "| bic-$VERSION-windows-x86_64.zip | Windows 10 and 11, x64 |"
             echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon |"
             echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
