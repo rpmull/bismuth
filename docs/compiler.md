@@ -135,12 +135,16 @@ On Windows only the boundary with C changes: calls to C pass arguments in
 RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
 1, 2, 4 or 8 bytes as integers and others by reference to a copy, and
 functions C calls (`main` and `export c fn`s, such as thread entry points)
-also preserve RDI, RSI and XMM6-15.
+receive them the same way, return a struct of 1, 2, 4 or 8 bytes in RAX
+and others through the hidden pointer that comes in RCX, and also
+preserve RDI, RSI and XMM6-15.
 
 Calls through C function pointer types (`extern c fn(...) : R`) are
 indirect calls (`OpCallInd`) with the same C signature as a direct
 `extern c fn` call, so struct arguments and results follow the same rules
-on each target. `bic build --gui` sets the PE subsystem to GUI (no
+on each target. A COM method pointer (`extern com fn(*T, ...) : R`)
+returning a struct on Windows is lowered as a call to the C function
+`R* m(this, R* out, ...)`, MSVC's convention for member functions. `bic build --gui` sets the PE subsystem to GUI (no
 console window).
 
 The standard library has per-OS files picked by suffix (`std/embed.go`):

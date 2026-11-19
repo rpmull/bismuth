@@ -18,9 +18,10 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (X11 stays available), with server-side or libdecor decorations, xkbcommon text input and a Wayland Vulkan surface. Needs variadic C function pointer types in the compiler. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | An immediate-mode GUI on `gfx` (`if ui.button("Save") { ... }`): layout, widgets, a TrueType rasterizer and glyph atlas, text input with IME, clipboard, DPI scaling; later an accessibility tree. |
 | [#19](https://git.philab.io/ryan/bismuth/issues/19) | **App packaging** | `bic build --app` for macOS `.app` bundles (Info.plist, icon, signing, a path to notarization); a `.rsrc` section for Windows executables (manifest with DPI awareness, icon, version info). |
-| [#20](https://git.philab.io/ryan/bismuth/issues/20) | **Struct-valued C callbacks on Windows** | `export c fn` taking or returning structs by value under the Win64 convention, and COM methods that return structs (needed by D3D12). |
 
-Recently finished: C#-style dotted namespaces for imports, with the
+Recently finished: structs by value in C callbacks (`export c fn`) on
+every x86-64 target, Windows included, and `extern com fn` types for COM
+methods that return structs (#20); C#-style dotted namespaces for imports, with the
 standard library under `std` (`import std.net.http;`), build profiles and gcc-style flags (#8), checked-in C
 bindings with `bic bindgen` (#7), `bic install`/`upgrade`/`uninstall`
 (#6), windows and a rendered frame on all three OSes (#10), and a fix for
@@ -33,7 +34,6 @@ match arms ending in a bound error value (#22).
 3. `std ui`, text rendering and input (#21)
 4. Bismuth shaders (#17)
 5. `.app` bundles and Windows resources (#19)
-6. Struct-valued C callbacks on Windows (#20)
 
 ## In the spec, not implemented yet
 
