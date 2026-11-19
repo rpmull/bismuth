@@ -1,6 +1,6 @@
-// window: native windows and their input events, on Linux (X11 through
-// xcb, loaded at run time; Wayland desktops run it through XWayland),
-// Windows (Win32) and macOS (Cocoa through the Objective-C runtime).
+// window: native windows and their input events, on Linux (Wayland through
+// xdg-shell, or X11 through xcb; both loaded at run time), Windows (Win32)
+// and macOS (Cocoa through the Objective-C runtime).
 //
 //     let w = window.open({ title: "game", width: 1280, height: 720 })?;
 //     defer w.close();
@@ -16,11 +16,13 @@
 //         // draw a frame (see gfx)
 //     }
 //
-// The OS halves are window_linux.bi, window_windows.bi and
-// window_darwin.bi. Sizes are in framebuffer pixels; mouse positions in
-// pixels from the top-left corner of the drawable area. Keys are physical
-// positions (Key.A is the key left of S on any layout), as games want them;
-// text input is a later addition.
+// The OS halves are window_linux.bi (which picks wayland_linux.bi or
+// x11_linux.bi), window_windows.bi and window_darwin.bi. Sizes are in
+// framebuffer pixels; mouse positions in pixels from the top-left corner of
+// the drawable area. Keys are physical positions (Key.A is the key left of
+// S on any layout), as games want them. Typed text is separate: after
+// w.textInput(true), Text events carry what the keyboard layout and input
+// method produce (on Wayland so far).
 
 enum WindowError {
     NoDisplay(str why),
@@ -60,12 +62,16 @@ enum Event {
     MouseUp(MouseButton button),
     Scroll(f32 dx, f32 dy),             // wheel notches (or trackpad lines)
     Focus(bool focused),
+    Text(str text),                     // typed UTF-8 text, after w.textInput(true)
 }
 
 // Native names the OS objects a renderer draws into. kind is NATIVE_XCB
-// (display: xcb_connection_t*, window: the xcb window id), NATIVE_WIN32
+// (display: xcb_connection_t*, window: the xcb window id), NATIVE_WAYLAND
+// (display: the wl_display*, window: the wl_surface*), NATIVE_WIN32
 // (display: the HINSTANCE, window: the HWND) or NATIVE_COCOA (display: the
-// NSWindow, window: its content NSView).
+// NSWindow, window: its content NSView). On Wayland, asking for it hands
+// the surface to the caller: the window stops attaching its own
+// (shared-memory) buffers, and the renderer's presents show it.
 struct Native {
     int kind;
     *u8 display;
@@ -75,6 +81,7 @@ struct Native {
 const NATIVE_XCB = 1;
 const NATIVE_WIN32 = 2;
 const NATIVE_COCOA = 3;
+const NATIVE_WAYLAND = 4;
 
 // State is the heap half of a Window: the OS callbacks (WndProc, Cocoa
 // delegates) find it by address, so it never moves.
@@ -84,6 +91,7 @@ struct State {
     int width;
     int height;
     bool closed;
+    bool textInput;    // Text events wanted (w.textInput)
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
     Sys sys;
 }
@@ -101,6 +109,7 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         width: o.width,
         height: o.height,
         closed: false,
+        textInput: false,
         keysDown: [0, 0, 0, 0],
         sys: sysZero(),
     });
@@ -136,6 +145,12 @@ impl Window {
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
 
     fn native(view self) : Native unsafe { sysNative(self.p) }
+
+    // textInput turns Text events on or off (off at first, so games that
+    // bind keys get no input method in their way). On Wayland it also
+    // enables the compositor's input method (zwp_text_input_v3) while the
+    // window has focus. X11, Win32 and Cocoa send no Text events yet.
+    fn textInput(view self, bool on) unsafe { self.p[0].textInput = on; }
 
     // close destroys the window; the handle must not be used after.
     fn close(view self) unsafe {
