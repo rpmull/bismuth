@@ -316,49 +316,136 @@ unsafe fn swapAt<T>(*T p, int i, int j) {
     mem.write(p, j, mem.take(a));
 }
 
+// quickSort sorts p[lo..=hi]: an introsort in the style of pdqsort.
+// Branchless Lomuto partitioning around a median-of-three (ninther for
+// large ranges) pivot, insertion sort with a moving hole for small ranges,
+// a second partition that skips runs equal to the pivot (so many
+// duplicates stay linear), and heapsort once the recursion gets too deep.
+// Elements are only moved bitwise (a permutation), never copied or
+// dropped. It is one function on purpose: the optimizer clones it for each
+// comparison lambda and inlines the lambda into the clone.
 unsafe fn quickSort<T>(*T p, int lo, int hi, fn(view T, view T) : bool less) {
+    var depth = 0;
+    var n = hi - lo + 1;
+    while n > 1 { depth += 2; n = n >> 1; }
+    sortRange(p, lo, hi, less, depth);
+}
+
+unsafe fn sortRange<T>(*T p, int lo, int hi, fn(view T, view T) : bool less, int budget) {
     var l = lo;
     var h = hi;
-    while l < h {
-        if h - l < 16 {
-            // insertion sort
-            var i = l + 1;
-            while i <= h {
-                var j = i;
-                while j > l && less(p[j], p[j - 1]) {
-                    swapAt(p, j, j - 1);
-                    j -= 1;
-                }
-                i += 1;
-            }
+    var depth = budget;
+    while h - l >= 24 {
+        if depth == 0 {
+            heapSort(p, l, h, less);
             return;
         }
-        // median of three pivot
+        depth -= 1;
+        // pivot: median of three (ninther above 128 elements), moved to p[l]
         let mid = l + (h - l) / 2;
-        if less(p[mid], p[l]) { swapAt(p, mid, l); }
-        if less(p[h], p[l]) { swapAt(p, h, l); }
-        if less(p[h], p[mid]) { swapAt(p, h, mid); }
-        swapAt(p, mid, h - 1);
-        let piv = h - 1;
-        var i = l;
-        var j = h - 1;
-        loop {
-            i += 1;
-            while less(p[i], p[piv]) { i += 1; }
-            j -= 1;
-            while j > l && less(p[piv], p[j]) { j -= 1; }
-            if i >= j { break; }
-            swapAt(p, i, j);
-        }
-        swapAt(p, i, h - 1);
-        // recurse into the smaller half, loop on the larger
-        if i - l < h - i {
-            quickSort(p, l, i - 1, less);
-            l = i + 1;
+        if h - l > 128 {
+            let s = (h - l) / 8;
+            sort3(p, l + 1, l + s, l + 2 * s, less);
+            sort3(p, mid - s, mid, mid + s, less);
+            sort3(p, h - 2 * s, h - s, h - 1, less);
+            sort3(p, l + s, mid, h - s, less);
         } else {
-            quickSort(p, i + 1, h, less);
-            h = i - 1;
+            sort3(p, l, mid, h, less);
         }
+        swapAt(p, l, mid);
+        // branchless Lomuto: p[l+1..i) < pivot <= p[i..j)
+        var pv = mem.read(p, l);
+        var i = l + 1;
+        var j = l + 1;
+        while j <= h {
+            var t = mem.read(p, j);
+            let lt = less(t, pv);
+            mem.copy(mem.offset(p, j), mem.offset(p, i), 1);
+            mem.write(p, i, mem.take(t));
+            i += lt ? 1 : 0;
+            j += 1;
+        }
+        mem.forget(mem.take(pv));
+        let m = i - 1;
+        swapAt(p, l, m);
+        if m == l {
+            // nothing was below the pivot: gather the elements equal to it
+            // (not above it) at the front, they are in place
+            var pe = mem.read(p, l);
+            var k = l + 1;
+            var q = l + 1;
+            while q <= h {
+                var t = mem.read(p, q);
+                let le = !less(pe, t);
+                mem.copy(mem.offset(p, q), mem.offset(p, k), 1);
+                mem.write(p, k, mem.take(t));
+                k += le ? 1 : 0;
+                q += 1;
+            }
+            mem.forget(mem.take(pe));
+            l = k;
+            continue;
+        }
+        // recurse into the smaller side, loop on the larger
+        if m - l < h - m {
+            sortRange(p, l, m - 1, less, depth);
+            l = m + 1;
+        } else {
+            sortRange(p, m + 1, h, less, depth);
+            h = m - 1;
+        }
+    }
+    // insertion sort with a moving hole
+    var i = l + 1;
+    while i <= h {
+        if less(p[i], p[i - 1]) {
+            var t = mem.read(p, i);
+            var j = i;
+            loop {
+                mem.copy(mem.offset(p, j), mem.offset(p, j - 1), 1);
+                j -= 1;
+                if j == l || !less(t, p[j - 1]) { break; }
+            }
+            mem.write(p, j, mem.take(t));
+        }
+        i += 1;
+    }
+}
+
+unsafe fn sort3<T>(*T p, int a, int b, int c, fn(view T, view T) : bool less) {
+    if less(p[b], p[a]) { swapAt(p, a, b); }
+    if less(p[c], p[b]) {
+        swapAt(p, b, c);
+        if less(p[b], p[a]) { swapAt(p, a, b); }
+    }
+}
+
+// heapSort sorts p[lo..=hi] in O(n log n) whatever the input.
+unsafe fn heapSort<T>(*T p, int lo, int hi, fn(view T, view T) : bool less) {
+    let n = hi - lo + 1;
+    let base = mem.offset(p, lo);
+    var start = n / 2 - 1;
+    while start >= 0 {
+        siftDown(base, start, n, less);
+        start -= 1;
+    }
+    var end = n - 1;
+    while end > 0 {
+        swapAt(base, 0, end);
+        siftDown(base, 0, end, less);
+        end -= 1;
+    }
+}
+
+unsafe fn siftDown<T>(*T p, int root, int n, fn(view T, view T) : bool less) {
+    var r = root;
+    loop {
+        var child = 2 * r + 1;
+        if child >= n { return; }
+        if child + 1 < n && less(p[child], p[child + 1]) { child += 1; }
+        if !less(p[r], p[child]) { return; }
+        swapAt(p, r, child);
+        r = child;
     }
 }
 

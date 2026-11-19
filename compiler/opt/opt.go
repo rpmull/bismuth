@@ -312,6 +312,15 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 		c.traceModule("globaldce")
 		c.Refresh()
 	}
+	// clone functions that take a known lambda (recursive sorts, large
+	// higher-order helpers) and inline the lambda into the clone
+	if !c.Size && SpecializeClosures(c) {
+		c.traceModule("specialize")
+		c.ComputeAttrs()
+		Inline(c)
+		c.traceModule("inline")
+		c.Refresh()
+	}
 	c.ComputeAttrs()
 	forAll(func(f *ir.Func) {
 		c.run("tailrec", TailRec, f)

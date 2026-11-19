@@ -1,0 +1,20 @@
+random n=0 sorted=true sum-kept=true
+random n=1 sorted=true sum-kept=true
+random n=2 sorted=true sum-kept=true
+random n=3 sorted=true sum-kept=true
+random n=23 sorted=true sum-kept=true
+random n=24 sorted=true sum-kept=true
+random n=25 sorted=true sum-kept=true
+random n=129 sorted=true sum-kept=true
+random n=1000 sorted=true sum-kept=true
+random n=100000 sorted=true sum-kept=true
+ascending n=50000 sorted=true sum-kept=true
+descending n=50000 sorted=true sum-kept=true
+equal n=50000 sorted=true sum-kept=true
+fewvalues n=50000 sorted=true sum-kept=true
+pipe n=50000 sorted=true sum-kept=true
+strings sorted=true first=w1000 last=w9992 count=3000
+items first=item39:502 last=item0:0
+byName first=item0 last=item99
+by distance: 250 249 251 248 999
+checksum -4375862578947153866

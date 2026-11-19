@@ -91,7 +91,48 @@ fn writePadded(ref StrBuf b, view Spec sp, view str piece, bool numeric) {
     }
 }
 
+// decimalLen is the number of decimal digits of v (at least 1).
+fn decimalLen(u64 v) : int {
+    var n = 1;
+    var x = v;
+    while x >= 10000 { x = x / 10000; n += 4; }
+    if x >= 100 { n += 2; x = x / 100; }
+    if x >= 10 { n += 1; }
+    n
+}
+
+// decimalInto appends v in decimal: the digits are written straight into
+// the buffer from the end, two at a time from a table, and every division
+// is by a constant (a multiply).
+fn decimalInto(u64 v, ref StrBuf b) unsafe {
+    let n = decimalLen(v);
+    if b.len + n > b.cap { ref b.reserve(n); }
+    let pairs = core.strData("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899");
+    let out = mem.offset(b.data, b.len);
+    var i = n;
+    var x = v;
+    while x >= 100 {
+        let r = int(x % 100) * 2;
+        x = x / 100;
+        i -= 2;
+        out[i] = pairs[r];
+        out[i + 1] = pairs[r + 1];
+    }
+    if x >= 10 {
+        let r = int(x) * 2;
+        out[i - 2] = pairs[r];
+        out[i - 1] = pairs[r + 1];
+    } else {
+        out[i - 1] = 48 + u8.wrap(x);
+    }
+    b.len += n;
+}
+
 fn digitsOf(u64 v, u64 base, bool upper, ref StrBuf b) unsafe {
+    if base == 10 {
+        decimalInto(v, ref b);
+        return;
+    }
     var [64]u8 buf;
     var i = 64;
     var x = v;
