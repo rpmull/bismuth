@@ -213,16 +213,22 @@ func (f *FuncT) String() string {
 // CFnT is a pointer to a C function (`extern c fn(i32, *u8) : i32`): one
 // machine word, called with the target's C calling convention. Values come
 // from raw addresses (dlsym, GetProcAddress, COM vtables) through
-// core.bitcast, and calls through one need unsafe.
+// core.bitcast, and calls through one need unsafe. A variadic one
+// (`extern c fn(*u8, ...) : i32`) takes more arguments after Params, with
+// C's default promotions, as a variadic `extern c fn` declaration does.
 type CFnT struct {
-	Params []Type
-	Ret    Type
+	Params   []Type
+	Ret      Type
+	Variadic bool
 }
 
 func (f *CFnT) String() string {
 	var s []string
 	for _, p := range f.Params {
 		s = append(s, p.String())
+	}
+	if f.Variadic {
+		s = append(s, "...")
 	}
 	r := "extern c fn(" + strings.Join(s, ", ") + ")"
 	if f.Ret != nil && f.Ret != Type(tVoid) {
@@ -231,17 +237,20 @@ func (f *CFnT) String() string {
 	return r
 }
 
-func mkCFn(ps []Type, ret Type) *CFnT {
+func mkCFn(ps []Type, ret Type, variadic bool) *CFnT {
 	var b strings.Builder
 	for _, p := range ps {
 		b.WriteString(typeKey(p) + ",")
+	}
+	if variadic {
+		b.WriteString("...")
 	}
 	b.WriteString("->" + typeKey(ret))
 	k := b.String()
 	if f, ok := tt.cfn[k]; ok {
 		return f
 	}
-	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret}
+	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret, Variadic: variadic}
 	tt.cfn[k] = f
 	return f
 }

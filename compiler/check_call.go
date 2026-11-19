@@ -213,7 +213,7 @@ func (c *Checker) cfnCall(call *Call, callee Expr, ft *CFnT) Type {
 	}
 	call.Kind = CCFn
 	call.Callee = callee
-	si := &sigInfo{ret: ft.Ret}
+	si := &sigInfo{ret: ft.Ret, variadic: ft.Variadic}
 	for _, p := range ft.Params {
 		si.ptypes = append(si.ptypes, FParam{Mode: PCopy, Type: p})
 		si.names = append(si.names, "")

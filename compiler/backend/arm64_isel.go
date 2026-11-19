@@ -765,8 +765,17 @@ func a64Classify(types []ir.Type, infos []ir.ArgInfo, cabi bool) (locs []argLoc,
 	return locs, (stackSize + 15) &^ 15, nil
 }
 
+// a64LowerCall lowers a call. A C variadic call (sig.Variadic) needs
+// nothing special under AAPCS64 on Linux: the arguments after the fixed
+// ones take registers and stack slots exactly as fixed ones would. Apple's
+// arm64 ABI differs (every variadic argument goes on the stack, in 8-byte
+// slots), and there is no Mach-O arm64 target yet, so that is refused here
+// rather than miscompiled.
 func (fb *fnBuilder) a64LowerCall(v *ir.Value) error {
 	sig := v.Sig
+	if sig.Variadic && fb.ms.opts.OS == "darwin" {
+		return a64Unsupported("C variadic call on Apple arm64 (variadic arguments go on the stack there)")
+	}
 	if sig.RetStruct {
 		return a64Unsupported("C struct return in registers")
 	}

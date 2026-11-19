@@ -623,6 +623,14 @@ let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
 let n = unsafe { strlen("bismuth".cstr()) };
 ```
 
+A C function pointer type can end in `...` for a variadic C function, as an `extern c fn` declaration can. The arguments after the fixed ones get C's default promotions (`f32` to `f64`, integers narrower than 32 bits to `i32`, a `str` to its `const char*`) and are passed as the target's convention wants variadic arguments: on x86-64 SysV the caller sets AL to the number of vector registers used, on Win64 a variadic float also goes in its integer register, and on arm64 Linux (AAPCS64) they travel like fixed arguments. Apple's arm64 ABI, which puts every variadic argument on the stack, is not supported (bic has no Mach-O arm64 target yet). Only `extern c fn` types can be variadic.
+
+```bismuth
+type Snprintf = extern c fn(*u8, u64, *u8, ...) : i32;
+let snprintf = unsafe { core.bitcast<Snprintf>(dl.c().sym("snprintf")) };
+unsafe { snprintf(buf, 64, "%d %.2f %s".cstr(), i32(42), 1.5, "text"); }
+```
+
 ## Full example
 
 This small multiplayer particle demo uses every feature above: C interop, packed network structs, ranged types, ref passing, results, nullables, an arena, nested parallel-for, async networking and hot reload.

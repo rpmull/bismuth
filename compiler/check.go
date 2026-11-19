@@ -754,7 +754,10 @@ func (c *Checker) resolveType(te TypeExpr) Type {
 				}
 				cps = append(cps, p.Type)
 			}
-			return mkCFn(cps, r)
+			return mkCFn(cps, r, v.Variadic)
+		}
+		if v.Variadic {
+			c.errf(v.Pos, "only a C function pointer type (extern c fn) can be variadic")
 		}
 		return mkFunc(ps, r)
 	case *TyArray:

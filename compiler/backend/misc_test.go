@@ -221,6 +221,40 @@ func TestGlobalsAndFuncPtrs(t *testing.T) {
 	expect(t, m.Module, "20 alpha\n33 eta\n60 pha\n113 33 2\nvia fnptr\nvia data\n", 113)
 }
 
+// A C variadic call through a function pointer (an extern c fn type ending
+// in `...`): printf's address loaded from memory, called with more float
+// and integer arguments than there are argument registers. SysV needs AL
+// set to the vector register count; AAPCS64 on Linux passes them as fixed
+// ones. Runs for x86-64 and, where qemu-aarch64 is, arm64.
+func TestVariadicCallInd(t *testing.T) {
+	build := func() *ir.Module {
+		m := newMod()
+		m.printf()
+		m.Globals = append(m.Globals, &ir.Global{Name: "pf", Size: 8, Align: 8, ReadOnly: true, Data: make([]byte, 8),
+			Relocs: []ir.Reloc{{Off: 0, Sym: "printf"}}})
+		_, b := m.cmain()
+		fp := op(b, ir.OpLoad, ir.Ptr, gaddr(b, "pf"))
+		format := "%d %.1f %d %.1f %d %.1f %d %.1f %d %.1f %d %.1f %d %.1f %d %.1f %d %.1f %s\n"
+		args := []*ir.Value{gaddr(b, m.str(format))}
+		for i := 1; i <= 9; i++ {
+			args = append(args, ci(b, ir.I32, int64(i)), cf(b, ir.F64, float64(i)+0.5))
+		}
+		args = append(args, gaddr(b, m.str("end")))
+		callInd(b, printfSig, fp, args...)
+		ret(b, ci(b, ir.I32, 0))
+		return m.Module
+	}
+	want := "1 1.5 2 2.5 3 3.5 4 4.5 5 5.5 6 6.5 7 7.5 8 8.5 9 9.5 end\n"
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			got, code := run(t, build(), Options{Arch: arch})
+			if got != want || code != 0 {
+				t.Fatalf("got %q (exit %d), want %q", got, code, want)
+			}
+		})
+	}
+}
+
 // Calls with many arguments (stack arguments, mixed int/float) between
 // Bismuth functions and to printf.
 func TestManyArgs(t *testing.T) {
