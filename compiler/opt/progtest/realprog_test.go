@@ -117,10 +117,15 @@ func TestRealPrograms(t *testing.T) {
 					before += opt.CountInstrs(f)
 				}
 			}
-			for level := 1; level <= 3; level++ {
+			for l := 1; l <= 4; l++ { // 4: -Os, level 2 with Size
+				level := l
+				if l == 4 {
+					level = 2
+				}
 				m2 := m.Clone()
 				c := opt.NewCtx(m2, level)
 				c.Verify = true
+				c.Size = l == 4
 				if os.Getenv("BISECT") != "" {
 					bad := false
 					prev := m2.String()
