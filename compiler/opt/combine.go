@@ -458,6 +458,7 @@ func combine(c *Ctx, f *ir.Func, v *ir.Value) bool {
 				return true
 			case isC(a, 0) && isC(b, 1) && cond.Op == ir.OpICmp:
 				nc := f.NewValue(ir.OpICmp, ir.I1, cond.Args[0], cond.Args[1])
+				nc.Pos = cond.Pos
 				nc.AuxInt = int64(ir.Pred(cond.AuxInt).Inverted())
 				v.Block.InsertAt(v.Index(), nc)
 				rewrite(v, ir.OpZExt, 0, nc)

@@ -439,6 +439,11 @@ func CopyElim(f *ir.Func) bool {
 	if !any {
 		return false
 	}
+	for i, d := range f.DbgVals {
+		if d.V.Op == ir.OpCopy {
+			f.DbgVals[i].V = resolve(d.V)
+		}
+	}
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			for i, a := range v.Args {
@@ -576,11 +581,14 @@ func constOf(v *ir.Value) (uint64, bool) {
 	return 0, false
 }
 
-// insertBefore creates a value right before u in u's block.
+// insertBefore creates a value right before u in u's block. It computes
+// part of what u did, so it takes u's source position.
 func insertBefore(u *ir.Value, op ir.Op, t ir.Type, args ...*ir.Value) *ir.Value {
 	b := u.Block
 	i := u.Index()
-	return b.InsertNew(i, op, t, args...)
+	v := b.InsertNew(i, op, t, args...)
+	v.Pos = u.Pos
+	return v
 }
 
 // appendBeforeEnd appends a value at the end of b (before the terminator).

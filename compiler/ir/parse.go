@@ -639,7 +639,7 @@ func parseValueRest(l *lex, v *Value) ([]int, error) {
 	v.Op = op
 	// position comment
 	if k := strings.Index(l.s[l.i:], " ; "); k >= 0 {
-		v.Pos = l.s[l.i+k+3:]
+		v.Pos = ParsePos(l.s[l.i+k+3:])
 		l.s = l.s[:l.i+k]
 	}
 	switch op {
@@ -738,4 +738,29 @@ func parseValueRest(l *lex, v *Value) ([]int, error) {
 		args = append(args, id)
 	}
 	return args, nil
+}
+
+// ParsePos reads a position as Pos.String prints it: file:line:col with an
+// optional " inl=N". Text it can't read becomes a position in a file of
+// that name (line 0).
+func ParsePos(s string) Pos {
+	var p Pos
+	if k := strings.LastIndex(s, " inl="); k >= 0 {
+		if n, err := strconv.Atoi(s[k+5:]); err == nil {
+			p.Inl = int32(n)
+			s = s[:k]
+		}
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) >= 3 {
+		line, err1 := strconv.Atoi(parts[len(parts)-2])
+		col, err2 := strconv.Atoi(parts[len(parts)-1])
+		if err1 == nil && err2 == nil {
+			p.File = FileIndex(strings.Join(parts[:len(parts)-2], ":"))
+			p.Line, p.Col = int32(line), int32(col)
+			return p
+		}
+	}
+	p.File = FileIndex(s)
+	return p
 }

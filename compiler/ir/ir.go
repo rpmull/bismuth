@@ -390,8 +390,9 @@ type Value struct {
 	Aux2     int64
 	Sym      string
 	Sig      *Sig
-	// Pos is an optional source position for diagnostics.
-	Pos string
+	// Pos is the source position the value was lowered from (zero if
+	// unknown); see debug.go.
+	Pos Pos
 	// Uses counts references from Args and block controls; maintained by
 	// the helper methods (SetArg, AddArg, ...) and recomputed by
 	// Func.ComputeUses.
@@ -501,6 +502,15 @@ type Func struct {
 	NoInline   bool
 	// Lib names the shared library for imports ("" = libc).
 	Lib string
+
+	// Debug information (debug.go): the declaration's position, the
+	// inlined-at chains of values copied from other functions, and the
+	// variables a debugger can show (Vars and DbgVals are filled only when
+	// debug information is requested).
+	Pos     Pos
+	Inlines []InlineSite
+	Vars    []*DbgVar
+	DbgVals []DbgVal
 
 	nextValueID int
 	nextBlockID int

@@ -199,8 +199,8 @@ func (v *Value) LongString() string {
 	for _, a := range v.Args {
 		fmt.Fprintf(&b, " v%d", a.ID)
 	}
-	if v.Pos != "" {
-		fmt.Fprintf(&b, " ; %s", v.Pos)
+	if ps := v.Pos.String(); ps != "" {
+		fmt.Fprintf(&b, " ; %s", ps)
 	}
 	return b.String()
 }
