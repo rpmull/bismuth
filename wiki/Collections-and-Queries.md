@@ -55,7 +55,8 @@ on its own, `[1, 2]` is a fixed array).
 ### `Slice<T>`
 
 A view of contiguous elements: a `List`, part of one (`xs.sub(a, b)`), or
-memory from an `Arena`. Every `List` has these too.
+memory from an `Arena` (an `ArenaSlice<T>` has them all, checked against the
+arena's `reset()`/`free()` on the way in). Every `List` has these too.
 
 | Kind | Methods |
 |---|---|

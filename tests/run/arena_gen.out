@@ -1,0 +1,11 @@
+frame 0: 100 particles, 1600 of 65536 bytes used, life 150.0
+alive 50, first (1.0, 2.0, 3.0), live true
+after reset: live false
+frame 1: 100 particles, 1600 of 65536 bytes used, life 150.0
+alive 50, first (1.0, 2.0, 3.0), live true
+after reset: live false
+frame 2: 100 particles, 1600 of 65536 bytes used, life 150.0
+alive 50, first (1.0, 2.0, 3.0), live true
+after reset: live false
+[1, 2, 3, 4, 5]
+[10, 20, 30, 40, 50] 150

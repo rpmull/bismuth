@@ -1221,7 +1221,7 @@ func (c *Checker) sliceElem(t Type) Type {
 // coreIntrinsics are compiler-provided core.* functions; other core.x
 // names refer to the std core module.
 var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true,
-	"checkIndex": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
+	"checkIndex": true, "checks": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
 	"encode": true, "decode": true}
@@ -1471,6 +1471,11 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				intArg(1)
 			}
 			return tI64
+		case "checks":
+			// true unless built with --unchecked: guards run-time checks
+			// written in Bismuth (the arena slice generation check)
+			args(0)
+			return tBool
 		case "strData", "strBuf", "strLen":
 			if args(1) {
 				c.check(call.Args[0].X, tStr)

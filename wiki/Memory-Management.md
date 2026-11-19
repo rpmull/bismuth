@@ -634,11 +634,13 @@ frame 1: 100 particles, 1600 of 65536 bytes used
 frame 2: 100 particles, 1600 of 65536 bytes used
 ```
 
-`alloc<T>(n)` returns a `Slice<T>`: `n` values of type `T`, side by side,
-starting at zero. `reset()` makes all the arena's memory available again
-instantly, and `free()` gives the whole block back.
+`alloc<T>(n)` returns an `ArenaSlice<T>`: `n` values of type `T`, side by
+side, starting at zero. It indexes, loops and has `len()` like a `Slice<T>`,
+and the other `Slice` methods (`filter`, `map`, `sortInPlace`, ...) work on
+it too. `reset()` makes all the arena's memory available again instantly,
+and `free()` gives the whole block back.
 
-Arenas trade some safety for speed, so they come with rules:
+Arenas trade some flexibility for speed, so they come with rules:
 
 - **Plain data only.** A type that needs cleanup when freed (one with a
   `str`, `List`, `Rc` or `drop` inside) can't live in an arena, because
@@ -647,10 +649,12 @@ Arenas trade some safety for speed, so they come with rules:
 - **Fixed size.** An arena doesn't grow. Asking for more than it has left
   stops the program with an "out of memory" message saying how much was
   needed. Size it for your worst frame.
-- **Don't keep slices past `reset()` or `free()`.** This is the one place
-  in safe Bismuth where you can see memory that has been reused. A slice
-  from before a `reset()` still points at the same bytes, and the next
-  `alloc` hands those bytes out again:
+- **Slices end at `reset()` and `free()`.** After a `reset()`, the next
+  `alloc` hands the same bytes out again, and after `free()` they no longer
+  belong to the program. So every `ArenaSlice` remembers which "generation"
+  of its arena it came from, and each access checks it. Using a slice from
+  before a `reset()` or `free()` stops the program instead of reading
+  someone else's data:
 
   ```bismuth
   struct Particle { vec3 pos; f32 life; }
@@ -663,17 +667,19 @@ Arenas trade some safety for speed, so they come with rules:
       frame.reset();
       var fresh = frame.alloc<Particle>(1);
       fresh[0].life = 42.0;
-      print("the old slice now reads {old[0].life}");   // not 1.0!
+      print("the old slice now reads {old[0].life}");
   }
   ```
 
   ```
-  the old slice now reads 42.0
+  panic: arena slice used after reset/free
   ```
 
-  Using a slice after `free()` is worse: it reads memory that no longer
-  belongs to the program. Keep arena slices in local variables of the
-  frame that made them, and never store them somewhere that outlives the
+  `slice.live()` tells you whether a slice is still valid. The check costs
+  a load and a compare per access, only on arena slices (ordinary `Slice`
+  and `List` access is unchanged), and `--unchecked` builds leave it out
+  like bounds checks. One way around it remains: `slice.asSlice()` gives a
+  plain `Slice` view that isn't checked again, so don't keep one past the
   `reset()`.
 
 ## 11. Memory and threads
@@ -798,7 +804,7 @@ The classic memory bugs, and where each stands in safe Bismuth:
 
 | Bug | What it is | In Bismuth |
 |---|---|---|
-| **Use after free** | using memory that has already been given back | Prevented: references can't outlive their value, and `Weak` handles report null. *Exception:* arena slices kept past `reset()`/`free()` (section 10). |
+| **Use after free** | using memory that has already been given back | Prevented: references can't outlive their value, `Weak` handles report null, and arena slices used after `reset()`/`free()` stop the program (section 10). *Exception:* a plain `Slice` view taken with `asSlice()` and kept past the `reset()`, and `--unchecked` builds. |
 | **Double free** | giving the same memory back twice | Prevented: each value has one owner; shared objects are freed once, when the count hits 0; types with `drop` can't be copied without `clone`. |
 | **Memory leak** | memory never given back | Prevented for owned values. *Possible* with `Rc` cycles (use `Weak`), or an arena you never `free()`. |
 | **Out-of-bounds access** | reading past the end of a list | Caught at run time: `panic: index 10 out of range for length 3`. (`--unchecked` builds remove this check.) |

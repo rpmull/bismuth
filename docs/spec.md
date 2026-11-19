@@ -411,10 +411,12 @@ Arenas suit per-frame and per-level data: allocate many objects, then free them 
 let frame = Arena(4.mb);
 defer frame.free();
 
-var particles = frame.alloc<Particle>(MAX_PARTICLES);   // Slice<Particle>
+var particles = frame.alloc<Particle>(MAX_PARTICLES);   // ArenaSlice<Particle>
 // ...
 frame.reset();      // reuse the memory next frame, O(1)
 ```
+
+`alloc` returns an `ArenaSlice<T>`, which indexes and iterates like a `Slice<T>` (its other methods are reached through `asSlice()`). It records the arena's generation, which `reset()` and `free()` advance; using the slice afterwards panics with `arena slice used after reset/free` instead of reading reused or freed memory. The arena's bookkeeping lives outside the freed block, so the check is safe after `free()`. `--unchecked` drops the check, as it drops bounds checks.
 
 ### defer
 
@@ -562,7 +564,7 @@ Mark a function `@hot` and you can edit it while the program runs. Running state
 
 ```bismuth
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) { /* edit me live */ }
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) { /* edit me live */ }
 
 @hot(onReload: rebuildCaches)
 fn loadLevel(str name) : Level ! LoadError { /* ... */ }
@@ -670,7 +672,7 @@ fn loadSprite(str path) : rl.Texture ! LoadError {
 }
 
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) {
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;

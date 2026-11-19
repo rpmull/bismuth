@@ -1,6 +1,6 @@
 // List<T>: a growable array that owns its elements.
 // Slice<T>: a view (pointer + length) into elements owned elsewhere
-// (a List, an Arena, a fixed array). Copying a Slice copies the view.
+// (a List, an Arena via ArenaSlice.asSlice, a fixed array). Copying copies the view.
 
 struct List<T> {
     priv *T data;

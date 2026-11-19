@@ -551,7 +551,7 @@ fn main() {
 
     let frame = Arena(1.mb);            // per-frame or per-level memory
     defer frame.free();                 // runs when main exits, on every path
-    var ps = frame.alloc<Particle>(256);  // a Slice<Particle>
+    var ps = frame.alloc<Particle>(256);  // an ArenaSlice<Particle>
     for p in ref ps { p.life = 1.0; }
     print("{ps.len()} particles");
     frame.reset();                      // O(1): reuse the memory next frame
@@ -565,7 +565,9 @@ leaf's parent: root
 
 An arena holds plain data only: a type that needs drop glue (one with a
 `str`, `List` or `Rc` field, say) can't live in an arena, and `alloc` panics
-with a message naming it.
+with a message naming it. An `ArenaSlice` used after `reset()` or `free()`
+panics too (`arena slice used after reset/free`), rather than reading memory
+handed out again.
 
 Reference counts are plain (non-atomic) increments until the program starts
 its second thread, and `Rc<T>?`/`Weak<T>?` are one machine word with null as
