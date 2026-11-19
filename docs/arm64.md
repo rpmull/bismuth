@@ -21,7 +21,22 @@ bic run prog.bi                    # on arm64 Linux: native, interpreting what i
 | Register allocation | the shared iterated register coalescing allocator |
 | Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter; on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64 |
 | Not yet | C structs by value (arguments and register returns), stack slots aligned above 16 bytes, Mach-O, Windows; these return `backend.UnsupportedError` and `bic run` interprets the program |
-| Performance | straightforward code: no magic-number division, no load folding into arithmetic, no tail duplication; see "Next" |
+| Performance | see below; no magic-number division, operand folding or tail duplication yet |
+
+`bench/` on mulab-pi (Raspberry Pi 4, Cortex-A72 at 1.8 GHz), best of
+three:
+
+| benchmark | bic -O2 | bic -O3 --unchecked | gcc -O2 | gcc -O2 -ffp-contract=off |
+|---|---|---|---|---|
+| fib(35), recursive | 0.080 s | 0.070 s | 0.076 s | 0.076 s |
+| sieve, 50M | 3.72 s | 3.63 s | 3.34 s | 3.31 s |
+| n-body, `vec3` math | 1.63 s | 1.50 s | 1.06 s | 1.11 s |
+
+All three outputs are byte-for-byte those of gcc without floating-point
+contraction; gcc's default on arm64 fuses `a*b+c` into `fmadd`, which
+changes n-body's last digits. bic never contracts (the IR has no
+fused multiply-add, and contraction would change results between targets).
+n-body is where the missing folding shows most.
 
 ## Splitting the backend
 
