@@ -783,7 +783,7 @@ func (L *Lower) matchInto(m *MatchExpr, dst *ir.Value) {
 				L.setBlock(gb)
 			}
 			if blk, ok := arm.Body.(*Block); ok {
-				L.blockInto(blk, dst)
+				L.branchInto(blk, dst)
 			} else if dst != nil && !isNever(arm.Body.Ty()) && !isVoid(finalType(arm.Body)) {
 				L.stmtFrame(func() { L.storeMove(dst, arm.Body) })
 			} else {

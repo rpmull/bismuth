@@ -282,8 +282,9 @@ build anywhere; `import c` needs a C preprocessor on the build machine.
 
 Not implemented yet:
 
-- **Native arm64 code** (Apple Silicon runs the x86-64 Mach-O through
-  Rosetta 2; arm64 Linux interprets).
+- **Native arm64 code for macOS and Windows** (Apple Silicon runs the
+  x86-64 Mach-O through Rosetta 2). arm64 Linux is native: see
+  [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - **TLS** (`http.get` supports plain `http://` only), reliable/acked UDP and
   `lz4` compression. The options are accepted and documented as reserved.

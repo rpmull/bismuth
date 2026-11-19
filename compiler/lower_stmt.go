@@ -480,19 +480,31 @@ func (L *Lower) blockInto(b *Block, dst *ir.Value) {
 	}
 }
 
+// branchInto stores the value of a match arm's or if branch's block in dst.
+// A block whose value converts to the whole expression's type (an error
+// value into a result, a T into a T?) goes through storeMove, which applies
+// the conversion: blockInto alone would store the unconverted value (#22).
+func (L *Lower) branchInto(b *Block, dst *ir.Value) {
+	if dst != nil && b.Conv() != nil && b.Conv() != b.Ty() {
+		L.storeMove(dst, b)
+		return
+	}
+	L.blockInto(b, dst)
+}
+
 func (L *Lower) ifInto(v *IfExpr, dst *ir.Value) {
 	var c *ir.Value
 	L.stmtFrame(func() { c = L.scalar(v.Cond) })
 	thenB, elseB, join := L.newBlock(), L.newBlock(), L.newBlock()
 	L.branch(c, thenB, elseB)
 	L.setBlock(thenB)
-	L.blockInto(v.Then, dst)
+	L.branchInto(v.Then, dst)
 	L.jump(join)
 	L.setBlock(elseB)
 	if v.Else != nil {
 		switch el := v.Else.(type) {
 		case *Block:
-			L.blockInto(el, dst)
+			L.branchInto(el, dst)
 		case *IfExpr:
 			L.ifInto(el, dst)
 		}
