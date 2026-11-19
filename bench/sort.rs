@@ -1,0 +1,1 @@
+fn main(){let n=5000000usize;let mut xs:Vec<i64>=Vec::with_capacity(n);let mut x:u64=88172645463325252;for _ in 0..n{x^=x<<13;x^=x>>7;x^=x<<17;xs.push((x>>20) as i64);}xs.sort_unstable();let mut h:u64=0;for &v in &xs{h=h.wrapping_mul(31).wrapping_add(v as u64);}println!("{} {} {}",xs[0],xs[n-1],h);}

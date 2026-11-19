@@ -1,0 +1,1 @@
+fn main(){let mut total=0usize;let mut b=String::new();for i in 0..2000000{let s=format!("item-{}",i);total+=s.len();if s.ends_with('7'){b.push_str(&s);b.push(',');}}let parts:Vec<&str>=b.split(',').collect();let mut h=0;for p in &parts{h+=p.len();}println!("{} {} {}",total,parts.len(),h);}

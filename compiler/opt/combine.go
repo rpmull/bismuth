@@ -551,6 +551,12 @@ func combine(c *Ctx, f *ir.Func, v *ir.Value) bool {
 			v.BecomeCopy(x)
 			return true
 		}
+		// x*2 is exactly x+x (also for infinities, NaNs and -0), and an
+		// add needs no constant from memory
+		if y.Op == ir.OpConst && y.ConstFloat() == 2 {
+			rewrite(v, ir.OpFAdd, 0, x, x)
+			return true
+		}
 	case ir.OpFDiv:
 		if y.Op == ir.OpConst {
 			d := y.ConstFloat()

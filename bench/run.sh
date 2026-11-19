@@ -1,23 +1,34 @@
 #!/bin/sh
 # Builds each benchmark with bic in each build profile and level (-O0,
 # --debug, the default -O2, which --release also is, -O3, --unchecked and
-# -Os) and its C twin with gcc -O0 and -O2, checks that the outputs match
-# and prints the compile time and the best of $RUNS (default 3) run times.
-# Usage: bench/run.sh [path/to/bic]
+# -Os), its C twin with gcc -O0 and -O2 and its Rust twin with rustc
+# -C opt-level=3 (when rustc is on PATH), checks that the outputs match and
+# prints the compile time and the best of $RUNS (default 3) run times.
+# Usage: bench/run.sh [path/to/bic] [benchmark...]
+#   QUICK=1 bench/run.sh   only the default build, gcc -O2 and rustc
 set -e
 BIC=${1:-bic}
+[ $# -gt 0 ] && shift
 RUNS=${RUNS:-3}
 case "$BIC" in */*) BIC=$(cd "$(dirname "$BIC")" && pwd)/$(basename "$BIC") ;; esac
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
+BENCHES=${*:-fib sieve nbody mandel sort maps strs}
+PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
+[ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
+command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')
 printf "%-6s %-22s %8s %8s  %s\n" bench profile compile run output
-for b in fib sieve nbody; do
-    for p in "-O0" "--debug" "default" "-O3" "--unchecked" "-Os" "gcc -O0" "gcc -O2"; do
+for b in $BENCHES; do
+    rm -f "$OUT/$b.want"
+    IFS='|'
+    for p in $PROFILES; do
+        unset IFS
         exe="$OUT/$b.$(echo "$p" | tr -dc 'a-zA-Z0-9')"
         start=$(now)
         case "$p" in
         "gcc "*) gcc ${p#gcc } -o "$exe" $b.c -lm ;;
+        rustc) rustc -C opt-level=3 -o "$exe" $b.rs ;;
         default) $BIC build -o "$exe" $b.bi ;;
         *) $BIC build $p -o "$exe" $b.bi ;;
         esac
@@ -37,6 +48,8 @@ for b in fib sieve nbody; do
             cp "$exe.txt" "$OUT/$b.want"
         fi
         printf "%-6s %-22s %6dms %6dms  %s\n" $b "$p" $ct $best "$(tr '\n' ' ' < "$exe.txt")"
+        IFS='|'
     done
+    unset IFS
 done
 rm -rf "$OUT"

@@ -1430,6 +1430,34 @@ func (L *Lower) eachVariant(e *EnumT, p *ir.Value, body func(v *Variant)) {
 	}
 }
 
+// isZeroMem tests whether the n bytes at p are all zero (a moved-out
+// value). Small objects are tested inline as an OR of their words, which
+// the optimizer folds when it knows the stored values.
+func (L *Lower) isZeroMem(p *ir.Value, n int64) *ir.Value {
+	if n <= 0 || n > 64 {
+		return L.callFiVals(L.std("memIsZero"), []*ir.Value{p, L.i64(n)}).v
+	}
+	var acc *ir.Value
+	or := func(x *ir.Value) {
+		if x.Type != ir.I64 {
+			x = L.emit(ir.OpZExt, ir.I64, x)
+		}
+		if acc == nil {
+			acc = x
+		} else {
+			acc = L.emit(ir.OpOr, ir.I64, acc, x)
+		}
+	}
+	off := int64(0)
+	for ; off+8 <= n; off += 8 {
+		or(L.load(ir.I64, L.ptrAdd(p, off)))
+	}
+	for ; off < n; off++ {
+		or(L.load(ir.I8, L.ptrAdd(p, off)))
+	}
+	return L.icmp(ir.PredEQ, acc, L.i64(0))
+}
+
 func (L *Lower) genDrop(t Type, p *ir.Value) {
 	switch v := t.(type) {
 	case *Prim: // str
@@ -1443,7 +1471,7 @@ func (L *Lower) genDrop(t Type, p *ir.Value) {
 	case *StructT:
 		if v.DropHook != nil {
 			s, _ := L.sizeOf(v)
-			z := L.callFiVals(L.std("memIsZero"), []*ir.Value{p, L.i64(s)}).v
+			z := L.isZeroMem(p, s)
 			L.ifThen(L.emit(ir.OpNot, ir.I1, z), func() { L.callFiVals(v.DropHook, []*ir.Value{p}) })
 		}
 		for _, f := range v.Fields {
@@ -1485,7 +1513,7 @@ func (L *Lower) genCopy(t Type, dst, src *ir.Value) {
 		})
 	case *StructT:
 		if v.CloneHook != nil {
-			z := L.callFiVals(L.std("memIsZero"), []*ir.Value{src, L.i64(s)}).v
+			z := L.isZeroMem(src, s)
 			zb, nb, join := L.newBlock(), L.newBlock(), L.newBlock()
 			L.branch(z, zb, nb)
 			L.setBlock(zb)

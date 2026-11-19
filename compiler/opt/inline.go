@@ -753,7 +753,9 @@ func RecursiveInline(c *Ctx, f *ir.Func) bool {
 	if f.NoInline || !defined(f) {
 		return false
 	}
-	depth, limit := 2, 40
+	// depth 3 at -O2: the body is at most 40 instructions, so the copy
+	// stays small, and executed calls drop by another factor
+	depth, limit := 3, 40
 	if c.Level >= 3 {
 		depth, limit = 4, 60
 	}
