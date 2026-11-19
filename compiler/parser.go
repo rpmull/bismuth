@@ -675,11 +675,13 @@ func (p *Parser) typeAtom() TypeExpr {
 		n := p.expr()
 		p.expect("]")
 		return &TyArray{Pos: pos, N: n, Elem: p.typeAtom()}
-	case p.is("fn") || (p.isIdent("extern") && p.peek(1).Kind == TIdent && p.peek(1).S == "c" && p.isAt(2, "fn")):
+	case p.is("fn") || (p.isIdent("extern") && p.peek(1).Kind == TIdent && (p.peek(1).S == "c" || p.peek(1).S == "com") && p.isAt(2, "fn")):
 		ft := &TyFn{Pos: pos}
 		if p.isIdent("extern") {
-			// extern c fn(i32, *u8) : i32, a pointer to a C function
+			// extern c fn(i32, *u8) : i32, a pointer to a C function;
+			// extern com fn(*T, ...) : R, to a COM (C++) method
 			p.adv()
+			ft.COM = p.tok().S == "com"
 			p.adv()
 			ft.C = true
 		}

@@ -154,6 +154,23 @@ func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Valu
 	return lval{v: v}
 }
 
+// emitComCall calls the COM method at address fp. MSVC's C++ member
+// functions return every struct (of any size) through a hidden pointer
+// passed after this, and give the pointer back in RAX: the call is made as
+// to the C function R* m(this, R* out, args...). Elsewhere a COM method is
+// called as a C function.
+func (L *Lower) emitComCall(fp *ir.Value, ft *CFnT, vals []*ir.Value) lval {
+	if _, scalar := L.scalarOf(ft.Ret); scalar || L.c.targetOS() != "windows" || len(vals) == 0 {
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, vals)
+	}
+	rp := mkPtr(ft.Ret)
+	ps := append([]Type{ft.Params[0], rp}, ft.Params[1:]...)
+	out := L.allocaT(ft.Ret)
+	args := append([]*ir.Value{vals[0], out}, vals[1:]...)
+	L.emitCFnCall(fp, L.cSig(ps, rp, false), rp, args)
+	return lval{v: out, agg: true, owned: true}
+}
+
 func (L *Lower) callArgs(call *Call, extern bool) []*ir.Value {
 	var vals []*ir.Value
 	for i, a := range call.Final {
@@ -207,6 +224,9 @@ func (L *Lower) callExpr(call *Call) lval {
 	case CCFn:
 		ft := call.Callee.Ty().(*CFnT)
 		fp := L.scalar(call.Callee)
+		if ft.COM {
+			return L.emitComCall(fp, ft, L.callArgs(call, true))
+		}
 		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, L.callArgs(call, true))
 	case CClosure:
 		ft := call.Callee.Ty().(*FuncT)

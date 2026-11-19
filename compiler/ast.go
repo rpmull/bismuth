@@ -31,6 +31,7 @@ type TyFn struct {
 	Params []TyParam
 	Ret    TypeExpr
 	C      bool // extern c fn(...): a C function pointer
+	COM    bool // extern com fn(...): a COM method pointer (C is set too)
 }
 type TyParam struct {
 	Mode ParamMode

@@ -214,9 +214,16 @@ func (f *FuncT) String() string {
 // machine word, called with the target's C calling convention. Values come
 // from raw addresses (dlsym, GetProcAddress, COM vtables) through
 // core.bitcast, and calls through one need unsafe.
+//
+// With COM set (`extern com fn(*T, ...) : R`) it points to a COM method,
+// a C++ member function whose first parameter is the object (this). On
+// Windows such a method returns every struct through a hidden pointer
+// passed after this, not first or in RAX as a C function does; elsewhere
+// it is called as a C function.
 type CFnT struct {
 	Params []Type
 	Ret    Type
+	COM    bool
 }
 
 func (f *CFnT) String() string {
@@ -224,7 +231,11 @@ func (f *CFnT) String() string {
 	for _, p := range f.Params {
 		s = append(s, p.String())
 	}
-	r := "extern c fn(" + strings.Join(s, ", ") + ")"
+	kw := "extern c fn("
+	if f.COM {
+		kw = "extern com fn("
+	}
+	r := kw + strings.Join(s, ", ") + ")"
 	if f.Ret != nil && f.Ret != Type(tVoid) {
 		r += " : " + f.Ret.String()
 	}
@@ -242,6 +253,18 @@ func mkCFn(ps []Type, ret Type) *CFnT {
 		return f
 	}
 	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret}
+	tt.cfn[k] = f
+	return f
+}
+
+// mkComFn returns the COM method pointer type extern com fn(ps) : ret.
+func mkComFn(ps []Type, ret Type) *CFnT {
+	c := mkCFn(ps, ret)
+	k := "com:" + typeKey(c)
+	if f, ok := tt.cfn[k]; ok {
+		return f
+	}
+	f := &CFnT{Params: c.Params, Ret: ret, COM: true}
 	tt.cfn[k] = f
 	return f
 }

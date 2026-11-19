@@ -754,6 +754,14 @@ func (c *Checker) resolveType(te TypeExpr) Type {
 				}
 				cps = append(cps, p.Type)
 			}
+			if v.COM {
+				if len(cps) == 0 {
+					c.errf(v.Pos, "a COM method takes the object pointer (this) as its first parameter")
+				} else if _, ok := cps[0].(*PtrT); !ok {
+					c.errf(v.Params[0].Type.tpos(), "a COM method's first parameter is the object pointer (this), not %s", cps[0])
+				}
+				return mkComFn(cps, r)
+			}
 			return mkCFn(cps, r)
 		}
 		return mkFunc(ps, r)
