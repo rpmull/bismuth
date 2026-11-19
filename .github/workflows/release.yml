@@ -117,7 +117,7 @@ jobs:
           name: bic-dist
           path: dist
       - name: programs, compiled natively by this platform's bic
-        run: bash tools/ci/test-dist.sh dist
+        run: bash tools/ci/test-dist.sh dist "${{ matrix.name }}"
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-packages
