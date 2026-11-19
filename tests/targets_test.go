@@ -158,13 +158,14 @@ func checkSignature(t *testing.T, f string, img []byte) {
 	}
 }
 
-// examples/window and the window event test build for every target; a
+// examples/window and the window event tests build for every target; a
 // --gui build is a GUI-subsystem image importing user32 for its window.
 func TestWindowPrograms(t *testing.T) {
 	for _, target := range []string{"linux", "windows", "darwin"} {
 		crossBuild(t, "../examples/window/main.bi", target)
 	}
 	crossBuild(t, "gui/events_windows.bi", "windows")
+	crossBuild(t, "gui/events_wayland.bi", "linux")
 	res := compiler.CompileFile("../examples/window/main.bi", std.Source{OS: "windows"}, &compiler.Config{NoLint: true})
 	if res.Diags.HasErrors() {
 		t.Fatal(compiler.FormatDiags(res.Diags, false))

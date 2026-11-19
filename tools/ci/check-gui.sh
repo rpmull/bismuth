@@ -3,8 +3,12 @@
 # what this host can show. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11.
-# Linux: examples/window on Vulkan under Xvfb when xvfb-run and a Vulkan
-# driver (lavapipe will do) are there; otherwise build only. macOS:
+# Linux: examples/window on Vulkan under Xvfb (X11) when xvfb-run and a
+# Vulkan driver (lavapipe will do) are there, and under a headless weston
+# (Wayland) when weston is there, with and without libdecor; the Wayland
+# window event test (tests/gui/events_wayland.bi) in weston's X11 backend
+# nested in Xvfb, which gives it a seat that XTest drives. What a host
+# lacks is skipped (the mesh runners may have no weston). macOS:
 # examples/window on Metal, which needs a logged-in desktop session.
 #
 #   tools/ci/check-gui.sh path/to/bic
@@ -75,11 +79,54 @@ case "$(uname -s)" in
     fi
     ;;
   Linux)
-    if command -v xvfb-run >/dev/null && ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && [ "$(uname -m)" = x86_64 ]; then
-      "$bic" build --no-lint -o "$out/window" examples/window/main.bi
-      frames "examples/window, Vulkan under Xvfb" xvfb-run -a "$out/window" --backend vulkan
+    native=0
+    [ "$(uname -m)" = x86_64 ] && native=1
+    vulkan=0
+    ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && vulkan=1
+    "$bic" build --no-lint -o "$out/window" examples/window/main.bi
+    if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
+      frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
     else
-      echo "skip  examples/window run: needs xvfb-run and a Vulkan driver (mesa-vulkan-drivers)"
+      echo "skip  examples/window under Xvfb: needs xvfb-run and a Vulkan driver (mesa-vulkan-drivers)"
+    fi
+    weston=tools/ci/with-weston.sh
+    if [ $native = 0 ]; then
+      echo "skip  Wayland runs: not an x86-64 host"
+    elif ! command -v weston >/dev/null; then
+      echo "skip  Wayland runs: no weston (weston --backend=headless runs them)"
+    elif ! $weston --backend=headless -- true 2>/dev/null; then
+      echo "skip  Wayland runs: weston --backend=headless does not start here"
+    else
+      if [ $vulkan = 1 ]; then
+        frames "examples/window, Vulkan under headless weston (Wayland)" $weston --backend=headless -- "$out/window" --backend vulkan
+        frames "examples/window, Vulkan under headless weston, no libdecor" env BISMUTH_LIBDECOR=0 $weston --backend=headless -- "$out/window" --backend vulkan
+      else
+        echo "skip  examples/window under weston: no Vulkan driver"
+      fi
+      ev=tests/gui/events_wayland
+      if ! "$bic" build --no-lint -o "$out/events" "$ev.bi"; then
+        bad "$ev.bi does not build"
+      elif ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+        echo "skip  $ev.bi: needs xvfb-run and libXtst (to drive weston's X11 backend)"
+      else
+        for decor in 1 0; do
+          rm -f "$out/events.out"
+          BISMUTH_LIBDECOR=$decor xvfb-run -a -s "-screen 0 1024x768x24" \
+            $weston --backend=x11 --renderer=pixman --shell=kiosk --width=640 --height=480 -- \
+            sh -c "'$out/events' >'$out/events.out'" >"$out/log" 2>&1
+          rc=$?
+          if [ $rc = 77 ] || grep -q 'did not start' "$out/log"; then
+            echo "skip  $ev.bi: weston's X11 backend does not start here"
+            break
+          elif [ $rc = 0 ] && cmp -s "$out/events.out" "$ev.out"; then
+            ok "$ev.bi (libdecor $decor)"
+          else
+            bad "$ev.bi (libdecor $decor): exit $rc, output differs"
+            diff "$ev.out" "$out/events.out"
+            cat "$out/log"
+          fi
+        done
+      fi
     fi
     ;;
   Darwin)
