@@ -81,7 +81,7 @@ already supports. The window's state pointer goes in as
 - **`bic build --gui`** marks the PE image as `IMAGE_SUBSYSTEM_WINDOWS_GUI`,
   so it starts with no console. Writes to stdout and stderr then go nowhere
   unless redirected, which std's `writeAll` already tolerates.
-- **Next:** an embedded manifest and icon in a `.rsrc` section (#follow-up),
+- **Next:** an embedded manifest and icon in a `.rsrc` section (#19),
   and a `WM_CHAR`/`WM_IME_*` text event.
 
 ### Linux: X11 now, Wayland next
@@ -96,7 +96,7 @@ with the same timestamp; a one-event lookahead
 Every Wayland desktop ships XWayland, so the X11 path also covers Wayland
 users today.
 
-**Native Wayland** is the primary Linux target once it lands. Its design:
+**Native Wayland** (#18) is the primary Linux target once it lands. Its design:
 
 - `libwayland-client.so.0` loaded at run time. The `xdg-shell` and
   `xdg-decoration` protocol tables (`wl_interface`/`wl_message`, which
@@ -141,7 +141,7 @@ to the method's C type with the new function pointer types, for example
   needs a `.app` bundle with an `Info.plist` (`NSHighResolutionCapable`, a
   bundle id, an icon), signed: ad hoc for local runs, Developer ID and
   notarized for distribution. bic already writes ad-hoc signatures, so
-  `bic build --app` is a follow-up (#follow-up).
+  `bic build --app` is a follow-up (#19).
 
 Untested so far: the macOS half and Metal compile and link, but the macOS
 runner (macbook) was down while this was written. See §7.
@@ -224,7 +224,7 @@ The slice implements `open`, `resize`, `beginPass` (clear only), `endPass`,
 | Linux | Vulkan 1.1 (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice: clear and present, swapchain recreation, 2 frames in flight |
 | Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice |
 | Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
-| Windows | Direct3D 12 | next: the fast path on Windows, as in bgfx and SDL3 GPU |
+| Windows | Direct3D 12 | next (#16): the fast path on Windows, as in bgfx and SDL3 GPU |
 | macOS | Metal (`CAMetalLayer` on the content view) | slice, untested (no macOS runner) |
 | macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
 
@@ -265,7 +265,7 @@ The decision is staged, aiming at shaders written in Bismuth:
    structs, so the vertex layout and bind layout come from the types: no
    reflection step and no mismatched C header (sokol-shdc's job). The same
    function runs on the CPU for tests, and the IR interpreter makes it
-   debuggable. This is a large compiler project (follow-up issue).
+   debuggable. This is a large compiler project (#17).
 
 SPIRV-Cross and other external toolchains are not needed at any stage.
 Compiling at load costs startup time on D3D11 and Metal; a build-time
@@ -275,7 +275,7 @@ cache of compiled blobs (`.bic-cache`) removes that when it matters.
 
 Speed here is CPU cost per draw and per frame. Both libraries call the same
 driver, so GPU time is the same for the same work. The benchmarks
-(`bench/gfx`, follow-up issue) run the same scene through Bismuth's `gfx`
+(`bench/gfx`, #16) run the same scene through Bismuth's `gfx`
 and through bgfx (built from source, release, same backend), on the same
 machine:
 
@@ -314,7 +314,7 @@ ours.
 | Cost | a few thousand draw vertices a frame, batched into a handful of draws | none on our side |
 
 Recommendation: an **immediate-mode GUI written in Bismuth on `gfx`**
-(`std ui`). It suits Bismuth's audience and dogfoods the renderer. It needs
+(`std ui`, #21). It suits Bismuth's audience and dogfoods the renderer. It needs
 text: a TrueType rasterizer (an stb_truetype-style port) into an atlas,
 text input events with IME, clipboard access, and DPI scale. Native
 widgets stay out of std: an app that wants them can call Cocoa or Win32
@@ -329,12 +329,12 @@ the immediate-mode tree, as egui does with AccessKit.
 | Loading libraries and symbols at run time | **done**: `std dl` (`dlopen`, `LoadLibraryA`) |
 | `bic build --gui` (PE GUI subsystem) | **done** |
 | `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
-| C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (follow-up) |
-| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (with the Wayland issue) |
-| `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (follow-up) |
-| Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (follow-up) |
-| MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature |
-| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (follow-up bug); std uses `return e;` |
+| C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (#20) |
+| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (#18) |
+| `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (#19) |
+| Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
+| MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
+| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
 
 ## 7. What runs where (this slice)
 
@@ -348,12 +348,12 @@ with `--gui`, on every CI host, then runs what the host can show.
 
 ## 8. Next slices
 
-1. Renderer slice 2: buffers, images, samplers, pipelines, bindings and
-   draws; Vulkan dynamic rendering; D3D11 and Metal to match;
-   precompiled shaders; a triangle and a sprite example; the benchmark
-   harness.
-2. D3D12 backend; multithreaded encoders.
-3. Native Wayland window.
-4. `std ui` (immediate mode), text rendering and input.
-5. Bismuth shaders.
-6. `.app` bundles and Windows resources.
+1. Renderer slice 2 (#16): buffers, images, samplers, pipelines,
+   bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
+   match; D3D12; multithreaded encoders; precompiled shaders; triangle
+   and sprite examples; the benchmarks against bgfx.
+2. Native Wayland window (#18).
+3. `std ui` (immediate mode), text rendering and input (#21).
+4. Bismuth shaders (#17).
+5. `.app` bundles and Windows resources (#19).
+6. Struct-valued C callbacks on Windows (#20).
