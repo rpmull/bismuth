@@ -22,7 +22,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 ```bash
 bic run samples/hello.bi              # compile to a native executable and run it
 bic build samples/primes.bi           # writes ./primes (primes.exe on Windows)
-bic build -O 3 --unchecked samples/primes.bi
+bic build --unchecked samples/primes.bi   # no bounds/division checks
 ```
 
 `bic` builds for the machine it runs on: an ELF executable on Linux, a
