@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler/backend"
 	"git.philab.io/ryan/bismuth/compiler/ir"
@@ -33,9 +34,19 @@ func writeExe(m *ir.Module, path string, p profile, target, arch string, gui boo
 		}
 		opts.Name = bundle.Executable
 	}
-	img, err := backend.Compile(m, opts)
+	// with debug information, a Windows executable's PDB goes beside it
+	pdbPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".pdb"
+	if abs, err := filepath.Abs(pdbPath); err == nil {
+		opts.PDBName = abs
+	}
+	img, pdb, err := backend.CompileDebug(m, opts)
 	if err != nil {
 		return err
+	}
+	if pdb != nil {
+		if err := os.WriteFile(pdbPath, pdb, 0644); err != nil {
+			return err
+		}
 	}
 	if bundle != nil {
 		err = writeBundle(img, path, bundle)

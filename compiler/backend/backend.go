@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler/arm64"
 	"git.philab.io/ryan/bismuth/compiler/elf"
@@ -71,6 +72,9 @@ type Options struct {
 	// CompDir is the directory relative source file names are resolved
 	// against (the working directory when empty).
 	CompDir string
+	// PDBName is the PDB a Windows executable with DebugInfo names (by
+	// default Name with .pdb in place of .exe).
+	PDBName string
 }
 
 const poolSym = "__bic.const"
@@ -127,15 +131,30 @@ type modState struct {
 	// labels, converted)
 	arm64 bool
 	a64   *arm64.Asm
+	// pdb receives a Windows executable's PDB
+	pdb *[]byte
 }
 
 // Compile translates the module to an ELF executable image.
 func Compile(m *ir.Module, opts Options) ([]byte, error) {
+	img, _, err := CompileDebug(m, opts)
+	return img, err
+}
+
+// CompileDebug is Compile that also returns the PDB of a Windows
+// executable built with DebugInfo (nil otherwise), which belongs beside
+// the executable as PDBName.
+func CompileDebug(m *ir.Module, opts Options) (img, pdb []byte, err error) {
+	img, err = compile(m, opts, &pdb)
+	return img, pdb, err
+}
+
+func compile(m *ir.Module, opts Options, pdb *[]byte) ([]byte, error) {
 	if err := m.Verify(); err != nil {
 		return nil, fmt.Errorf("backend: invalid IR: %v", err)
 	}
 	ms := &modState{
-		m: m, opts: opts, asm: x86.New(),
+		m: m, opts: opts, asm: x86.New(), pdb: pdb,
 		funcLabel: map[string]x86.Label{},
 		globals:   map[string]*ir.Global{},
 		funcs:     map[string]*ir.Func{},
@@ -388,7 +407,15 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 				libs[f.Name] = f.Lib
 			}
 		}
-		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI, Resources: opts.Resources})
+		name := opts.PDBName
+		if name == "" {
+			name = strings.TrimSuffix(opts.Name, ".exe") + ".pdb"
+		}
+		img, pdb, err := pe.LinkDebug(p, libs, pe.Config{GUI: opts.GUI, Resources: opts.Resources, PDBName: name})
+		if ms.pdb != nil {
+			*ms.pdb = pdb
+		}
+		return img, err
 	case "darwin":
 		libs := map[string]string{}
 		for _, f := range m.Funcs {
