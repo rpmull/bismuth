@@ -1,25 +1,35 @@
 package tests
 
-// Cross builds: every sample and test program must compile for Windows and
-// macOS, and the images must be well formed as Go's own PE and Mach-O
-// readers see them. (Running them is CI's job, on Windows and macOS hosts.)
+// Cross builds: every sample and test program must compile for Windows,
+// macOS and arm64 Linux, and the images must be well formed as Go's own
+// PE, Mach-O and ELF readers see them. (Running them is CI's job, on
+// Windows and macOS hosts; arm64 programs also run here under qemu-aarch64
+// or on an arm64 host.)
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/elf"
 	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"git.philab.io/ryan/bismuth/compiler"
 	"git.philab.io/ryan/bismuth/compiler/backend"
+	bielf "git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/opt"
 	"git.philab.io/ryan/bismuth/std"
 )
 
 func crossBuild(t *testing.T, file, target string) []byte {
+	return crossBuildArch(t, file, target, "")
+}
+
+func crossBuildArch(t *testing.T, file, target, arch string) []byte {
 	t.Helper()
 	res := compiler.CompileFile(file, std.Source{OS: target}, &compiler.Config{NoLint: true})
 	if res.Diags.HasErrors() {
@@ -28,7 +38,7 @@ func crossBuild(t *testing.T, file, target string) []byte {
 	if err := opt.Optimize(res.Module, 2); err != nil {
 		t.Fatal(err)
 	}
-	img, err := backend.Compile(res.Module, backend.Options{OptLevel: 2, OS: target, Name: "prog"})
+	img, err := backend.Compile(res.Module, backend.Options{OptLevel: 2, OS: target, Arch: arch, Name: "prog"})
 	if err != nil {
 		t.Fatalf("%s for %s: %v", file, target, err)
 	}
@@ -144,6 +154,41 @@ func checkSignature(t *testing.T, f string, img []byte) {
 		sum := sha256.Sum256(img[i*4096 : end])
 		if !bytes.Equal(cd[hashOff+32*i:hashOff+32*i+32], sum[:]) {
 			t.Fatalf("%s: page %d hash mismatch", f, i)
+		}
+	}
+}
+
+func TestARM64LinuxImages(t *testing.T) {
+	for _, f := range programs(t) {
+		img := crossBuildArch(t, f, "linux", "arm64")
+		ef, err := elf.NewFile(bytes.NewReader(img))
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if ef.Machine != elf.EM_AARCH64 || ef.Type != elf.ET_DYN {
+			t.Fatalf("%s: not an AArch64 PIE (%v %v)", f, ef.Machine, ef.Type)
+		}
+		for _, p := range ef.Progs {
+			if p.Type == elf.PT_LOAD && p.Align < 0x10000 {
+				t.Errorf("%s: segment aligned to %#x, not 64 KB", f, p.Align)
+			}
+		}
+		want, err := os.ReadFile(strings.TrimSuffix(f, ".bi") + ".out")
+		if err != nil {
+			continue
+		}
+		exe := filepath.Join(t.TempDir(), "prog")
+		if err := os.WriteFile(exe, img, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd, ok := bielf.ARM64Command(exe)
+		if !ok {
+			continue // no arm64 host or qemu-aarch64 here
+		}
+		cmd.Dir = filepath.Dir(f)
+		got, err := cmd.Output()
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s on arm64: %v\n%s", f, err, got)
 		}
 	}
 }
