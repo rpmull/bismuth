@@ -30,7 +30,9 @@ jobs:
       - name: compiler tests
         run: go vet ./cmd/... ./std/... && go test ./...
       - name: programs, native
-        run: go build -o bic ./cmd/bic && bash tools/ci/check-programs.sh ./bic
+        run: |
+          go build -o bic ./cmd/bic
+          for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
       - name: builds for every platform
         run: bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+

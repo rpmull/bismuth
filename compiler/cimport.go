@@ -6,8 +6,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+
+	"git.philab.io/ryan/bismuth/compiler/ir"
 )
 
 // CModule is a C header imported with `import c "h.h" as name`.
@@ -15,7 +18,9 @@ type CModule struct {
 	Alias   string
 	Header  string
 	Dir     string
-	Links   []string
+	Links   []string // libraries: bare names ("gfx") or files
+	Lib     string   // the library its functions are imported from (the first link)
+	OS      string   // target OS: linux, windows or darwin
 	Funcs   map[string]*cDecl
 	Vars    map[string]*cDecl
 	Typedef map[string]*ctype
@@ -23,11 +28,18 @@ type CModule struct {
 	Enums   map[string]int64
 	Macros  map[string]string
 	Safe    map[string]bool
-	types   map[string]*CNamedT
-	syms    map[string]*CSym
-	probed  map[string]Type
+	// Origin is the file each declaration came from, keyed "func f",
+	// "var v", "typedef T", "struct S", "union U", "enum E" or "const C",
+	// and Order lists those keys as the header declares them.
+	Origin      map[string]string
+	Order       []string
+	cc          string
+	ccArgs      []string
+	types       map[string]*CNamedT
+	syms        map[string]*CSym
+	probed      map[string]Type
 	probedBytes map[string][]byte
-	err     bool
+	err         bool
 }
 
 // CSym is a resolved member of a C module.
@@ -44,6 +56,8 @@ type CSym struct {
 	HasConst bool
 	// Bytes is the value of a probed macro (its in-memory representation).
 	Bytes []byte
+	// Lib is the library a function or variable is imported from.
+	Lib string
 }
 
 type ctype struct {
@@ -52,6 +66,7 @@ type ctype struct {
 	elem     *ctype
 	n        int64
 	params   []*ctype
+	pnames   []string // parameter names, "" where the prototype has none
 	variadic bool
 	ret      *ctype
 	isConst  bool
@@ -65,18 +80,88 @@ type cfield struct {
 }
 
 type cDecl struct {
-	name string
-	t    *ctype
+	name   string
+	t      *ctype
+	inline bool // defined in the header (static inline): no symbol to link
 }
 
 func (c *Checker) ccPath() string {
 	if c.cfg != nil && c.cfg.CC != "" {
 		return c.cfg.CC
 	}
+	return DefaultCC()
+}
+
+// DefaultCC is the C compiler `import c` and `bic bindgen` run: $CC, else cc.
+func DefaultCC() string {
 	if p := os.Getenv("CC"); p != "" {
 		return p
 	}
 	return "cc"
+}
+
+// targetOS is the OS the program is built for: Config.Target, else the
+// standard library's target, else linux.
+func (c *Checker) targetOS() string {
+	if c.cfg != nil && c.cfg.Target != "" {
+		return c.cfg.Target
+	}
+	if t, ok := c.std.(interface{ TargetOS() string }); ok && t.TargetOS() != "" {
+		return t.TargetOS()
+	}
+	return "linux"
+}
+
+// CTargetFlags are the preprocessor flags that make a host C compiler read a
+// header as the target's compiler would: its OS macros, and on Windows the
+// LLP64 data model (long is 4 bytes). Building for the host needs none.
+func CTargetFlags(target string) []string {
+	host := runtime.GOOS
+	if host != "windows" && host != "darwin" {
+		host = "linux"
+	}
+	if target == host {
+		return nil
+	}
+	unset := []string{"__linux__", "__linux", "linux", "__gnu_linux__", "__unix__", "__unix", "unix", "__ELF__",
+		"_WIN32", "_WIN64", "__MINGW32__", "__MINGW64__", "__APPLE__", "__MACH__", "__LP64__", "_LP64", "__SIZEOF_LONG__"}
+	var fl []string
+	for _, u := range unset {
+		fl = append(fl, "-U"+u)
+	}
+	switch target {
+	case "windows":
+		fl = append(fl, "-D_WIN32=1", "-D_WIN64=1", "-D__SIZEOF_LONG__=4")
+	case "darwin":
+		fl = append(fl, "-D__APPLE__=1", "-D__MACH__=1", "-D__LP64__=1", "-D_LP64=1", "-D__SIZEOF_LONG__=8")
+	default:
+		fl = append(fl, "-D__linux__=1", "-D__linux=1", "-D__gnu_linux__=1", "-D__unix__=1", "-D__unix=1", "-D__ELF__=1", "-D__LP64__=1", "-D_LP64=1", "-D__SIZEOF_LONG__=8")
+	}
+	return fl
+}
+
+// noCC is the error for a header import on a machine without a C compiler.
+func noCC(cc, header string) string {
+	return fmt.Sprintf("import c %q needs a C compiler to read the header, and %q was not found (set CC to use another).\n"+
+		"  To build without one, generate the bindings once and check them in:\n"+
+		"    bic bindgen %s -o %s.bi\n"+
+		"  then replace this import with `import %s;`", header, cc, header, cModName(header), cModName(header))
+}
+
+func cModName(header string) string {
+	n := strings.TrimSuffix(filepath.Base(header), filepath.Ext(header))
+	var b strings.Builder
+	for _, r := range n {
+		if r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		} else if r >= 'A' && r <= 'Z' {
+			b.WriteRune(r + 32)
+		}
+	}
+	if b.Len() == 0 {
+		return "cbind"
+	}
+	return b.String()
 }
 
 func (c *Checker) importC(imp *ImportDecl, m *Module) *CModule {
@@ -84,51 +169,158 @@ func (c *Checker) importC(imp *ImportDecl, m *Module) *CModule {
 	if dir == "" {
 		dir = "."
 	}
-	cm := &CModule{Alias: imp.Alias, Header: imp.Header, Dir: dir, Funcs: map[string]*cDecl{}, Vars: map[string]*cDecl{},
-		Typedef: map[string]*ctype{}, Tags: map[string]*ctype{}, Enums: map[string]int64{}, Macros: map[string]string{},
-		Safe: map[string]bool{}, types: map[string]*CNamedT{}, syms: map[string]*CSym{}, probed: map[string]Type{}, probedBytes: map[string][]byte{}}
-	if cm.Alias == "" {
-		cm.Alias = strings.TrimSuffix(filepath.Base(imp.Header), ".h")
-	}
+	cm := newCModule(imp.Alias, imp.Header, dir, c.targetOS())
 	for _, l := range imp.Links {
-		if strings.HasSuffix(l, ".c") || strings.HasSuffix(l, ".o") || strings.HasSuffix(l, ".a") || strings.HasSuffix(l, ".so") || strings.Contains(l, "/") {
-			p := l
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(dir, l)
-			}
-			cm.Links = append(cm.Links, p)
-		} else {
-			cm.Links = append(cm.Links, "-l"+strings.TrimPrefix(l, "-l"))
+		lib, err := linkName(l, dir, cm.OS)
+		if err != "" {
+			c.errf(imp.Pos, "%s", err)
+			continue
 		}
+		cm.Links = append(cm.Links, lib)
+	}
+	if len(cm.Links) > 0 {
+		cm.Lib = cm.Links[0]
 	}
 	c.Links = append(c.Links, cm.Links...)
 	c.CMods = append(c.CMods, cm)
 	m.CImports = append(m.CImports, cm)
 
+	opts := CHeaderOptions{CC: c.ccPath(), Target: cm.OS}
+	if c.cfg != nil {
+		opts.Includes = c.cfg.Includes
+	}
+	if err := ReadCHeader(cm, opts); err != nil {
+		c.errf(imp.Pos, "%v", err)
+		cm.err = true
+	}
+	return cm
+}
+
+func newCModule(alias, header, dir, target string) *CModule {
+	cm := &CModule{Alias: alias, Header: header, Dir: dir, OS: target, Funcs: map[string]*cDecl{}, Vars: map[string]*cDecl{},
+		Typedef: map[string]*ctype{}, Tags: map[string]*ctype{}, Enums: map[string]int64{}, Macros: map[string]string{},
+		Safe: map[string]bool{}, Origin: map[string]string{}, types: map[string]*CNamedT{}, syms: map[string]*CSym{},
+		probed: map[string]Type{}, probedBytes: map[string][]byte{}}
+	if cm.Alias == "" {
+		cm.Alias = strings.TrimSuffix(filepath.Base(header), ".h")
+	}
+	if cm.OS == "" {
+		cm.OS = "linux"
+	}
+	return cm
+}
+
+// linkName checks a library named by `link "..."` or `@link("...")` for the
+// target. A bare name ("gfx") is kept as is: the backend turns it into the
+// target's file name (libgfx.so, gfx.dll, libgfx.dylib). A file name must
+// be the target's kind of shared library; relative paths are taken from dir.
+func linkName(l, dir, target string) (string, string) {
+	l = strings.TrimPrefix(l, "-l")
+	ext := strings.ToLower(filepath.Ext(l))
+	if i := strings.Index(strings.ToLower(l), ".so."); i >= 0 {
+		ext = ".so"
+	}
+	switch ext {
+	case ".c", ".o", ".obj", ".a", ".lib":
+		return "", fmt.Sprintf("link %q: bic links shared libraries only (no static archives or object files); build it as a shared library and write link %q", l, LibBase(l))
+	case ".so", ".dll", ".dylib":
+		want := map[string]string{"linux": ".so", "windows": ".dll", "darwin": ".dylib"}[target]
+		if ext != want {
+			return "", fmt.Sprintf("link %q names a %s library, but the target is %s; write link %q to link %s", l, osOfLibExt(ext), targetDisplay(target), LibBase(l), LibFile(target, LibBase(l)))
+		}
+		if !filepath.IsAbs(l) && strings.ContainsAny(l, "/\\") {
+			return filepath.Join(dir, l), ""
+		}
+		if !filepath.IsAbs(l) {
+			if _, err := os.Stat(filepath.Join(dir, l)); err == nil {
+				return filepath.Join(dir, l), ""
+			}
+		}
+		return l, ""
+	}
+	return l, ""
+}
+
+// LibBase is the platform-neutral name of a library file: libgfx.so,
+// gfx.dll and libgfx.dylib are all "gfx".
+func LibBase(l string) string {
+	b := filepath.Base(l)
+	if i := strings.Index(b, ".so"); i >= 0 {
+		b = b[:i]
+	}
+	b = strings.TrimSuffix(strings.TrimSuffix(b, filepath.Ext(b)), ".")
+	for _, e := range []string{".dll", ".dylib", ".a", ".lib", ".o", ".c"} {
+		b = strings.TrimSuffix(b, e)
+	}
+	if strings.HasPrefix(b, "lib") && len(b) > 3 {
+		b = b[3:]
+	}
+	return b
+}
+
+// LibFile is the file a bare library name stands for on the target (see
+// ir.LibFile).
+func LibFile(target, lib string) string { return ir.LibFile(target, lib) }
+
+func osOfLibExt(ext string) string {
+	switch ext {
+	case ".dll":
+		return "Windows"
+	case ".dylib":
+		return "macOS"
+	}
+	return "Linux"
+}
+
+func targetDisplay(t string) string {
+	switch t {
+	case "windows":
+		return "Windows"
+	case "darwin":
+		return "macOS"
+	}
+	return "Linux"
+}
+
+// CHeaderOptions says how to read a C header.
+type CHeaderOptions struct {
+	CC       string   // the C compiler whose preprocessor reads it (default DefaultCC)
+	Includes []string // extra include directories
+	Target   string   // the OS whose type sizes and macros apply
+}
+
+// ReadCHeader preprocesses cm.Header (found in cm.Dir) with the C compiler
+// and parses its declarations and macros into cm.
+func ReadCHeader(cm *CModule, o CHeaderOptions) error {
+	cc := o.CC
+	if cc == "" {
+		cc = DefaultCC()
+	}
+	if _, err := exec.LookPath(cc); err != nil {
+		return fmt.Errorf("%s", noCC(cc, cm.Header))
+	}
 	tmp, err := os.MkdirTemp("", "bic-cimport")
 	if err != nil {
-		c.errf(imp.Pos, "import c: %v", err)
-		return cm
+		return fmt.Errorf("import c: %v", err)
 	}
 	defer os.RemoveAll(tmp)
 	src := filepath.Join(tmp, "h.c")
-	os.WriteFile(src, []byte("#include \""+imp.Header+"\"\n"), 0644)
-	args := []string{"-E", "-P", "-I" + dir}
-	if c.cfg != nil {
-		for _, inc := range c.cfg.Includes {
-			args = append(args, "-I"+inc)
-		}
+	os.WriteFile(src, []byte("#include \""+cm.Header+"\"\n"), 0644)
+	args := []string{"-E", "-I" + cm.Dir}
+	for _, inc := range o.Includes {
+		args = append(args, "-I"+inc)
 	}
-	out, err := exec.Command(c.ccPath(), append(args, src)...).CombinedOutput()
+	args = append(args, CTargetFlags(o.Target)...)
+	cm.ccArgs = args[1:]
+	cm.cc = cc
+	out, err := exec.Command(cc, append(args, src)...).CombinedOutput()
 	if err != nil {
-		c.errf(imp.Pos, "import c %q: the C preprocessor failed:\n%s", imp.Header, strings.TrimSpace(string(out)))
-		cm.err = true
-		return cm
+		return fmt.Errorf("import c %q: the C preprocessor failed:\n%s", cm.Header, strings.TrimSpace(string(out)))
 	}
 	p := &cparser{toks: ctokenize(string(out)), m: cm}
 	p.parse()
-	margs := append([]string{"-E", "-dM", "-I" + dir}, src)
-	if mout, err := exec.Command(c.ccPath(), margs...).Output(); err == nil {
+	margs := append(append([]string{"-E", "-dM"}, args[1:]...), src)
+	if mout, err := exec.Command(cc, margs...).Output(); err == nil {
 		for _, line := range strings.Split(string(mout), "\n") {
 			if !strings.HasPrefix(line, "#define ") {
 				continue
@@ -149,15 +341,13 @@ func (c *Checker) importC(imp *ImportDecl, m *Module) *CModule {
 		}
 	}
 	// @bi.safe markers in the header text
-	for _, hp := range []string{filepath.Join(dir, imp.Header)} {
-		if b, err := os.ReadFile(hp); err == nil {
-			re := regexp.MustCompile(`@bi\.safe[^\n]*\n[^;(]*?\b([A-Za-z_]\w*)\s*\(`)
-			for _, mm := range re.FindAllStringSubmatch(string(b), -1) {
-				cm.Safe[mm[1]] = true
-			}
+	if b, err := os.ReadFile(filepath.Join(cm.Dir, cm.Header)); err == nil {
+		re := regexp.MustCompile(`@bi\.safe[^\n]*\n[^;(]*?\b([A-Za-z_]\w*)\s*\(`)
+		for _, mm := range re.FindAllStringSubmatch(string(b), -1) {
+			cm.Safe[mm[1]] = true
 		}
 	}
-	return cm
+	return nil
 }
 
 // ---------- C tokenizer & declaration parser ----------
@@ -166,20 +356,33 @@ type ctok struct {
 	s     string
 	ident bool
 	num   bool
+	file  string // the file it came from, per the preprocessor's line markers
 }
 
 func ctokenize(src string) []ctok {
 	var toks []ctok
+	file := ""
 	i := 0
 	for i < len(src) {
 		ch := src[i]
+		if n := len(toks); n > 0 && toks[n-1].file == "" {
+			toks[n-1].file = file
+		}
 		switch {
 		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r':
 			i++
 		case ch == '#':
-			for i < len(src) && src[i] != '\n' {
-				i++
+			j := i
+			for j < len(src) && src[j] != '\n' {
+				j++
 			}
+			// line marker: # 12 "dir/gfx.h" 1
+			if f := strings.Fields(src[i+1 : j]); len(f) >= 2 && f[1][0] == '"' {
+				if u, err := strconv.Unquote(f[1]); err == nil {
+					file = u
+				}
+			}
+			i = j
 		case ch == '/' && i+1 < len(src) && src[i+1] == '/':
 			for i < len(src) && src[i] != '\n' {
 				i++
@@ -223,6 +426,9 @@ func ctokenize(src string) []ctok {
 			i++
 		}
 	}
+	if n := len(toks); n > 0 && toks[n-1].file == "" {
+		toks[n-1].file = file
+	}
 	return toks
 }
 
@@ -244,6 +450,22 @@ func (p *cparser) next() string {
 	return s
 }
 func (p *cparser) eof() bool { return p.i >= len(p.toks) }
+
+// fileAt is the file token i came from.
+func (p *cparser) fileAt(i int) string {
+	if i < len(p.toks) {
+		return p.toks[i].file
+	}
+	return ""
+}
+
+// record notes where a declaration came from and its place in the header.
+func (p *cparser) record(key, file string) {
+	if _, ok := p.m.Origin[key]; !ok {
+		p.m.Order = append(p.m.Order, key)
+	}
+	p.m.Origin[key] = file
+}
 
 func (p *cparser) skipBalanced(open, close string) {
 	depth := 0
@@ -313,6 +535,7 @@ func (p *cparser) externalDecl() {
 		p.skipToSemi()
 		return
 	}
+	declFile := p.fileAt(p.i)
 	isTypedef, base, ok := p.specifiers()
 	if !ok {
 		p.skipToSemi()
@@ -329,7 +552,8 @@ func (p *cparser) externalDecl() {
 			// function definition (static inline): record prototype, skip body
 			p.skipBalanced("{", "}")
 			if name != "" && t.kind == "func" && !isTypedef {
-				p.m.Funcs[name] = &cDecl{name, t}
+				p.m.Funcs[name] = &cDecl{name: name, t: t, inline: true}
+				p.record("func "+name, declFile)
 			}
 			return
 		}
@@ -350,10 +574,15 @@ func (p *cparser) externalDecl() {
 		if name != "" {
 			if isTypedef {
 				p.m.Typedef[name] = t
+				p.record("typedef "+name, declFile)
 			} else if t.kind == "func" {
-				p.m.Funcs[name] = &cDecl{name, t}
+				if old, ok := p.m.Funcs[name]; !ok || !old.inline {
+					p.m.Funcs[name] = &cDecl{name: name, t: t}
+				}
+				p.record("func "+name, declFile)
 			} else {
-				p.m.Vars[name] = &cDecl{name, t}
+				p.m.Vars[name] = &cDecl{name: name, t: t}
+				p.record("var "+name, declFile)
 			}
 		}
 		if p.peek() == "," {
@@ -499,7 +728,15 @@ func (p *cparser) tagType() *ctype {
 		}
 	}
 	if p.peek() != "{" {
+		if name != "" {
+			if _, seen := p.m.Origin[key]; !seen {
+				p.record(key, p.fileAt(p.i-1))
+			}
+		}
 		return t
+	}
+	if name != "" {
+		p.record(key, p.fileAt(p.i))
 	}
 	p.next()
 	t.defined = true
@@ -526,6 +763,7 @@ func (p *cparser) tagType() *ctype {
 				}
 			}
 			p.m.Enums[en] = val
+			p.record("const "+en, p.fileAt(p.i-1))
 			val++
 			if p.peek() == "," {
 				p.next()
@@ -731,13 +969,15 @@ func (p *cparser) suffixes(t *ctype) *ctype {
 					p.next()
 				}
 				ft.params = append(ft.params, &ctype{kind: "prim", name: "?"})
+				ft.pnames = append(ft.pnames, "")
 			} else {
-				_, pt := p.declarator(pb)
+				pn, pt := p.declarator(pb)
 				if pt.kind == "array" {
 					pt = &ctype{kind: "ptr", elem: pt.elem}
 				}
 				if !(pt.kind == "prim" && pt.name == "void" && len(ft.params) == 0 && p.peek() == ")") {
 					ft.params = append(ft.params, pt)
+					ft.pnames = append(ft.pnames, pn)
 				}
 			}
 			if p.peek() == "," {
@@ -776,9 +1016,19 @@ func (c *Checker) mapCType(cm *CModule, t *ctype, depth int) Type {
 			return tI32
 		case "unsigned int":
 			return tU32
-		case "long", "long long":
+		case "long":
+			if cm.OS == "windows" { // LLP64: long is 4 bytes
+				return tI32
+			}
 			return tI64
-		case "unsigned long", "unsigned long long":
+		case "unsigned long":
+			if cm.OS == "windows" {
+				return tU32
+			}
+			return tU64
+		case "long long":
+			return tI64
+		case "unsigned long long":
 			return tU64
 		case "float":
 			return tF32
@@ -798,7 +1048,12 @@ func (c *Checker) mapCType(cm *CModule, t *ctype, depth int) Type {
 		switch t.name {
 		case "size_t", "uintptr_t", "uint64_t", "__uint64_t":
 			return tU64
-		case "ssize_t", "intptr_t", "ptrdiff_t", "int64_t", "__int64_t", "off_t", "time_t":
+		case "ssize_t", "intptr_t", "ptrdiff_t", "int64_t", "__int64_t", "time_t":
+			return tI64
+		case "off_t":
+			if cm.OS == "windows" {
+				return tI32
+			}
 			return tI64
 		case "int8_t", "__int8_t":
 			return tI8
@@ -812,6 +1067,11 @@ func (c *Checker) mapCType(cm *CModule, t *ctype, depth int) Type {
 			return tI32
 		case "uint32_t", "__uint32_t":
 			return tU32
+		case "wchar_t":
+			if cm.OS == "windows" {
+				return tU16
+			}
+			return tI32
 		}
 		if nt, ok := cm.types[t.name]; ok {
 			return nt
@@ -891,7 +1151,7 @@ func (c *Checker) cSym(cm *CModule, name string, p Pos) *CSym {
 	}
 	var s *CSym
 	if f, ok := cm.Funcs[name]; ok {
-		s = &CSym{Name: name, Kind: "func", Ret: c.mapCType(cm, f.t.ret, 0), Variadic: f.t.variadic, Safe: cm.Safe[name]}
+		s = &CSym{Name: name, Kind: "func", Ret: c.mapCType(cm, f.t.ret, 0), Variadic: f.t.variadic, Safe: cm.Safe[name], Lib: cm.Lib}
 		for _, pt := range f.t.params {
 			s.Params = append(s.Params, c.mapCType(cm, pt, 0))
 			s.CStr = append(s.CStr, isCStrType(pt))
@@ -899,7 +1159,7 @@ func (c *Checker) cSym(cm *CModule, name string, p Pos) *CSym {
 	} else if v, ok := cm.Enums[name]; ok {
 		s = &CSym{Name: name, Kind: "const", Type: tI32, Const: &ConstVal{Kind: CInt, I: v}, HasConst: true}
 	} else if v, ok := cm.Vars[name]; ok {
-		s = &CSym{Name: name, Kind: "var", Type: c.mapCType(cm, v.t, 0)}
+		s = &CSym{Name: name, Kind: "var", Type: c.mapCType(cm, v.t, 0), Lib: cm.Lib}
 	} else if body, ok := cm.Macros[name]; ok {
 		s = c.macroSym(cm, name, body, p)
 	}

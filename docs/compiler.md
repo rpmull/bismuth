@@ -21,10 +21,16 @@
   `if x == null { return; }`), match exhaustiveness, `ref` checks at call
   sites, the `parallel for` independence rule, and the iteration protocol
   (`len` + `slot` for indexable collections, `next` for iterators).
-- **C import**: `import c "h.h"` preprocesses the header with `cc -E`,
-  parses the declarations (functions, structs, unions, enums, typedefs),
-  and evaluates non-trivial macros (`#define RED (Color){...}`) by compiling
-  a small probe once at import time.
+- **C headers** (`cimport.go`, `bindgen.go`): the header is preprocessed
+  with `cc -E` and the target's OS macros (`CTargetFlags`), and the
+  declarations (functions, structs, unions, enums, typedefs) are parsed
+  with the file each came from, from the line markers. C types are
+  mapped with the target's sizes (`long` is 4 bytes on Windows).
+  `bic bindgen` writes the declarations from the header's own directory as
+  Bismuth source (`Bindgen`). `import c` uses them directly, and evaluates
+  macros it can't read (`#define RED (Color){...}`) by compiling a small
+  probe once at import time. Without a C compiler, `import c` reports how to
+  generate bindings instead. See [c-interop.md](c-interop.md).
 
 ## Lowering (`compiler/lower*.go`)
 
@@ -56,13 +62,14 @@ tests.
 
 ## Optimizer (`compiler/opt`)
 
-`-O 1` runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
-SCCP, GVN, DSE, DCE). `-O 2` (default) adds global optimization, bottom-up
+`-O1` (and `-Og`) runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
+SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
 cost-model inlining, devirtualization of closure calls, loop simplification,
 LICM, rotation, full unrolling of short loops, strength reduction,
 bounds-check elimination, if-conversion, switch formation and tail-recursion
-elimination, iterated to a fixed point. `-O 3` raises inlining and unrolling
-budgets. Every pass is checked by the IR verifier and a differential fuzzer
+elimination, iterated to a fixed point. `-O3` raises inlining and unrolling
+budgets. `-Os` (`opt.Ctx.Size`) runs the `-O2` pipeline with small inlining
+and unrolling budgets and no recursive self-inlining. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
 
@@ -106,19 +113,27 @@ The standard library has per-OS files picked by suffix (`std/embed.go`):
 `name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
 for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
 locks and condition variables, clocks, sleeping, task-local storage, file
-flags and directory listing, and socket numbers and layouts. An
-`extern c fn` can name its library with `@link("kernel32")`.
+flags and directory listing, and socket numbers and layouts. User
+modules can do the same: when `m.bi` is missing, `import m` loads
+`m_<os>.bi`, else `m_unix.bi` on Linux and macOS.
+
+An `extern c fn` names its library with `@link("gfx")`, and `import c`
+with `link "gfx"`. A name without an extension becomes the target's file
+(`ir.LibFile`): `libgfx.so` on Linux, with DT_RUNPATH `$ORIGIN` so the
+executable finds it beside itself, `gfx.dll` on Windows (the DLL each
+function is imported from), and `libgfx.dylib` on macOS.
 
 ## Performance
 
-`bench/run.sh` builds each benchmark with bic and its C twin with
-`gcc -O2` and checks that the outputs match (x86-64, this session's machine):
+`bench/run.sh` builds each benchmark in every profile and its C twin with
+gcc, and checks that the outputs match. Default-profile numbers (x86-64, best of 5;
+all profiles are in the next section):
 
-| benchmark | bic -O2 | bic -O3 --unchecked | gcc -O2 |
+| benchmark | bic (default, -O2) | bic --unchecked | gcc -O2 |
 |---|---|---|---|
-| fib(35), recursive | 0.019 s | 0.018 s | 0.017 s |
-| sieve, 50M, `List<bool>` with checked access | 0.56 s | 0.41–0.84 s (noisy) | 0.52 s |
-| n-body, `vec3` library math | 0.23 s | 0.21–0.24 s | 0.20 s |
+| fib(35), recursive | 0.027 s | 0.026 s | 0.022 s |
+| sieve, 50M, `List<bool>` with checked access | 0.39 s | 0.45 s | 0.32 s |
+| n-body, `vec3` library math | 0.31 s | 0.30 s | 0.28 s |
 
 All three are within about 15% of C. Vector math written with library
 structs and operator methods compiles to the same register code as
@@ -130,6 +145,117 @@ The optimizer also has type-based alias analysis behind
 guarantees that memory is never reread with a different scalar class
 outside `unsafe` punning.
 
+## Optimization levels and build profiles
+
+### Decision
+
+**The default build is optimized and checked:** `-O2` with bounds,
+division and conversion checks. This is Go's choice, and Zig's
+ReleaseSafe. `bic run` and `bic build` share it. The named profiles are:
+
+| flags | optimizer | frame pointers | checks | use |
+|---|---|---|---|---|
+| (none), `--release` | `-O2` | no | yes | everyday builds and shipping |
+| `--debug` | `-Og` (= `-O1`) | yes | yes | stepping in a debugger: no inlining |
+| `--unchecked` (with any profile) | as the profile | as the profile | **no** | best-case speed, measured first |
+
+gcc's spellings adjust a profile: `-O0`..`-O3`, `-Os`, `-Og` (also `-O 2`
+and `-O=2`; the last level given wins) and `-g`. `-g` keeps frame pointers
+now and will also add debug information (#12). `-O0` and `-O1` keep frame
+pointers too, because they cost nothing measurable there. `bic version`
+prints what each profile means.
+
+Why:
+
+- **Optimizing costs little at compile time.** A sample program takes
+  50–70 ms at `-O0` and 100–260 ms at `-O2`, so even an optimized rebuild
+  finishes well within a second.
+- **Unoptimized code is too slow for games.** n-body (`vec3` operator
+  math, the shape of game code) runs 13 times slower at `-O0` and 5.6 times
+  slower at `-Og` than at `-O2`, and 1.9 times slower at `-O0` than
+  `gcc -O0`. Bismuth's library vectors, collections and operator methods
+  depend on inlining far more than C does. A frame that takes 5 ms at
+  `-O2` would take 65 ms at `-O0`, so a game wouldn't be playable, and
+  that is why `-O0` can't be the default as it is in gcc.
+- **`-O3` doesn't pay, so `--release` is `-O2`.** Compared with `-O2`, `-O3`
+  compiles 2.7 times as slowly over the samples (up to 1.3 s for
+  `collections.bi`), makes 20% larger executables and runs no faster. The
+  sieve is 16% *slower* at `-O3`. Cargo's `--release` means opt-level 3,
+  but here the default already is the release build. `--release` is
+  accepted so cargo habits work, and so it can move to `-O3` if the larger
+  budgets start to win. `-O3` stays available.
+- **Checks stay on in release builds.** Unlike cargo's release, which
+  drops overflow checks, every profile keeps them. `--unchecked` gains
+  nothing measurable on these benchmarks, and Bismuth's integer
+  arithmetic wraps anyway, so there are no overflow checks to drop.
+  Dropping checks is a separate, explicit decision.
+
+### Survey
+
+| toolchain | default | debug | release / speed | size |
+|---|---|---|---|---|
+| gcc / clang | `-O0` | `-Og`, `-g`, `-fno-omit-frame-pointer` | `-O2`, `-O3` | `-Os`, `-Oz` (clang) |
+| rustc / cargo | `dev`: opt-level 0, debug assertions, overflow checks | `dev` | `--release`: opt-level 3, no overflow checks | `opt-level = "s"/"z"` |
+| Go | always optimized | `-gcflags=all="-N -l"` (no optimization, no inlining) | default | — |
+| Zig | Debug | Debug | ReleaseSafe (checks), ReleaseFast (no checks) | ReleaseSmall |
+| Odin | `-o:minimal` | `-o:none`, `-debug` | `-o:speed`, `-o:aggressive` | `-o:size` |
+| Swift | `-Onone` (debug builds) | `-Onone`, `-g` | `-O`, `-Ounchecked` | `-Osize` |
+
+Cargo profiles can also set `opt-level` per dependency, so a dev build can
+optimize its libraries and leave the game's own code at `-O0`. bic compiles
+the program and the standard library as one module, so there are no
+separate dependencies to tune yet. Once there are packages, per-package levels
+like cargo's `[profile.dev.package."*"]` would let the debug profile
+optimize std and leave the program's own code easy to step through.
+
+### Measurements
+
+x86-64 Linux (4 cores). Compile time is a whole `bic build`, best of 5. Run
+time is the best of 5. Size is the executable's.
+
+| benchmark | -O0 | --debug (-Og -g) | default (-O2) | -O3 | -Os | -O2 --unchecked | gcc -O0 | gcc -O2 |
+|---|---|---|---|---|---|---|---|---|
+| fib run | 69 ms | 70 ms | 27 ms | 24 ms | 45 ms | 26 ms | 88 ms | 22 ms |
+| sieve run | 1033 ms | 734 ms | 387 ms | 449 ms | 431 ms | 445 ms | 787 ms | 322 ms |
+| n-body run | 4098 ms | 1718 ms | 308 ms | 304 ms | 309 ms | 304 ms | 2203 ms | 277 ms |
+| n-body compile | 72 ms | 69 ms | 123 ms | 233 ms | 127 ms | 122 ms | 67 ms | 92 ms |
+
+The ten samples run in 2–3 ms at every level, so only compile time and
+size tell the levels apart:
+
+| samples (10 programs) | -O0 | -Og | -O2 | -O3 | -Os |
+|---|---|---|---|---|---|
+| total compile time | 0.53 s | 0.67 s | 1.55 s | 4.18 s | 1.29 s |
+| slowest compile (`collections.bi`) | 67 ms | 88 ms | 256 ms | 1255 ms | 199 ms |
+| total executable size | 448 KB | 388 KB | 382 KB | 460 KB | 341 KB |
+
+`-Os` makes executables 11% smaller than `-O2` and runs as fast as `-O2`,
+except on fib, where it skips recursive self-inlining. The sieve's
+timings vary from build to build by about 15% (code placement), which also
+explains `--unchecked` coming out slower than checked.
+
+### The backend at each level
+
+The optimizer differs by level. In the backend only these vary:
+
+- **frame pointers** at `-O0`, `-O1`/`-Og` and with `-g`. Keeping them at
+  `-O2` costs about 1% (7% on call-bound fib), so they stay off there.
+- **function alignment**: 16 bytes, or none at `-Os`.
+
+Two other changes were measured and dropped. A faster register allocator
+at `-O0` would save little: the whole backend takes about 9 ms per sample
+program out of 50 ms at `-O0`. Aligning loop headers to 16 bytes at
+`-O2` and above changed no benchmark by more than the noise.
+
+### Debug information
+
+There is none yet: `-g` gives frame pointers, and executables keep an ELF
+symbol table, so `perf` and gdb backtraces show function names. The plan
+is in #12. First, carry source positions from lowering through the
+optimizer to the emitter. Then emit DWARF line tables and subprograms for
+ELF, then for Mach-O, then variables, starting at `-Og`. CodeView/PDB for
+Windows comes last. `--debug` will turn it on; the profiles don't wait for it.
+
 ## Status
 
 Implemented: everything in the spec's language sections. That covers types,
@@ -138,15 +264,15 @@ layouts with `comptime assert sizeof/offsetof`, enums/match, results and
 nullables with `?`, `?.`, `??`, `!`, `defer`, `unsafe`, closures, `Rc`/`Weak`,
 arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
-format specs, TCP/UDP networking, C interop and naming lints.
+format specs, TCP/UDP networking, C interop (`extern c fn`, `bic bindgen`,
+`import c`) and naming lints.
 
 Platforms: bic runs on Linux, Windows and macOS (x86-64 and arm64) and
 builds x86-64 executables for all three (`--target`) and arm64 Linux ones
 (`--arch arm64`, the default on arm64 Linux). Where a machine can't run
 the target's code, or the arm64 backend doesn't cover a program yet,
-`bic run` uses the IR interpreter. `import c`
-needs a C preprocessor on the build machine, and reads headers with Linux's
-type sizes (`long` is 8 bytes, not Windows's 4).
+`bic run` uses the IR interpreter. C bindings generated by `bic bindgen`
+build anywhere; `import c` needs a C preprocessor on the build machine.
 
 Not implemented yet:
 
@@ -155,9 +281,12 @@ Not implemented yet:
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - **TLS** (`http.get` supports plain `http://` only), reliable/acked UDP and
   `lz4` compression. The options are accepted and documented as reserved.
-- `link "x.o"` / static archives: native builds link shared libraries
-  (`link "libfoo.so"` or `link "foo"` for `-lfoo`) only, because bic
-  does not ship a static linker.
+- Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
+  builds link shared libraries only (`@link("foo")`, `link "foo"`), because
+  bic does not ship a static linker. Library search paths come with build
+  profiles (#8).
+- In C bindings: extern variables, bit-fields, unions with named members
+  and typed function pointers (see [c-interop.md](c-interop.md#status)).
 - Tasks run on their own OS threads. `parallel for` runs on the shared
   pool. Cancellation is cooperative: blocking std operations (sleep,
   channels, sockets) check it.

@@ -26,9 +26,15 @@ import (
 
 // Options controls code generation.
 type Options struct {
-	// OptLevel is the optimization level (0 = fastest compile). The backend
-	// currently generates the same code at all levels.
+	// OptLevel is the optimization level (0 = fastest compile). Instruction
+	// selection and register allocation do not vary by it: neither a faster
+	// allocator at 0 nor loop alignment at 2+ paid off when measured (see
+	// "Optimization levels and build profiles" in docs/compiler.md). bic
+	// asks for frame pointers at levels 0 and 1 through FramePointer.
 	OptLevel int
+	// Size (-Os) packs functions back to back instead of aligning each to
+	// 16 bytes.
+	Size bool
 	// Debug keeps frame pointers (rbp chains) for debuggers and profilers.
 	Debug bool
 	// FramePointer forces frame pointers even without Debug.
@@ -188,7 +194,10 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		if opts.DumpMIR != nil {
 			opts.DumpMIR(f.Name, mf.String())
 		}
-		e := &emitter{a: ms.asm, mf: mf, fp: ffp, win: opts.OS == "windows"}
+		e := &emitter{a: ms.asm, mf: mf, fp: ffp, win: opts.OS == "windows", falign: 16}
+		if opts.Size {
+			e.falign = 1
+		}
 		e.emitFunc(ms.funcLabel[f.Name], used)
 		ends[i] = ms.asm.NewLabel()
 		ms.asm.Bind(ends[i])
@@ -311,7 +320,16 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 
 	// Libraries.
 	seen := map[string]bool{}
+	linux := opts.OS == "" || opts.OS == "linux"
 	addLib := func(l string) {
+		if linux && l != "" && ir.LibFile("linux", l) != l {
+			// a library named without its file ("gfx"): libgfx.so, found
+			// beside the executable as on Windows, else on the system path
+			l = ir.LibFile("linux", l)
+			if len(p.RunPath) == 0 {
+				p.RunPath = []string{"$ORIGIN"}
+			}
+		}
 		if l != "" && !seen[l] {
 			seen[l] = true
 			p.Needed = append(p.Needed, l)
