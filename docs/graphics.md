@@ -340,8 +340,8 @@ the immediate-mode tree, as egui does with AccessKit.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| `window` | X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi`, which posts real messages to the window, on torus | Cocoa: builds; not run (runner down) |
-| `gfx` | Vulkan: CI runs `examples/window` under Xvfb where the runner has a Vulkan driver; checked by hand on Xvfb with lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on both on torus | Metal: builds; not run |
+| `window` | X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
+| `gfx` | Vulkan: CI runs `examples/window` under Xvfb (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
 
 `tools/ci/check-gui.sh` builds `examples/window` for every target, and
 with `--gui`, on every CI host, then runs what the host can show. Windows
