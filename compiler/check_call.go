@@ -99,6 +99,14 @@ func (c *Checker) findMethod(t Type, name string, p Pos) *FuncInst {
 	return c.findMethodQuiet(t, name)
 }
 
+// checkPrivMethod rejects a call to a `priv fn` method or static function
+// from outside the module that declares it, as for private fields.
+func (c *Checker) checkPrivMethod(fd *FnDecl, t Type, p Pos) {
+	if fd.Priv && fd.Mod != nil && c.mod != nil && fd.Mod != c.mod {
+		c.errf(p, "%s.%s is private to module %s", t, fd.Name, fd.Mod.Name)
+	}
+}
+
 // ---------------- calls ----------------
 
 // argPos marks calls that are direct call arguments (async calls there may
@@ -624,6 +632,7 @@ func (c *Checker) callCands(call *Call, cands []mcand, recv Type, m *Member, wan
 		pick = best
 	}
 	fd := pick.fd
+	c.checkPrivMethod(fd, recv, call.Pos)
 	if m != nil {
 		call.Kind = CMethod
 		call.Recv = m.X

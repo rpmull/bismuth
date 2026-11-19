@@ -225,7 +225,7 @@ let log   = (str msg) => { print("[game] {msg}"); };
 
 ### Methods
 
-Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter.
+Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
 
 ```bismuth
 impl Player {

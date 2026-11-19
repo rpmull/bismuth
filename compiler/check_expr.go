@@ -780,6 +780,7 @@ func (c *Checker) valueMember(m *Member, t Type) Type {
 	}
 	// zero-argument method used as a property: x.len, v.normalized, 90.deg
 	if fi := c.findMethodQuiet(t, m.Name); fi != nil && len(fi.PTypes) == 0 && len(fi.Decl.TypeParams) == 0 {
+		c.checkPrivMethod(fi.Decl, t, m.Pos)
 		if fi.Decl.SelfMode == PRef {
 			c.errf(m.Pos, "%s mutates its receiver; call it as `ref x.%s()`", m.Name, m.Name)
 		}

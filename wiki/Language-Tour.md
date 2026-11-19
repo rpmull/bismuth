@@ -287,7 +287,9 @@ equal: true
 - A method without `self` is a static function: `Player.new(...)`.
 - Equality, hashing, printing (`{p}`) and copying are generated for every
   struct. There are no getters or setters; fields are accessed directly.
-- `priv` before a field hides it outside the module that declares it.
+- `priv` before a field or a method (`priv fn audit(view self)`) hides it
+  outside the module that declares it; any impl block in that module can
+  still use it.
 
 ## Enums and `match`
 
