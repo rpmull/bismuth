@@ -147,7 +147,7 @@ func main() {
 	}
 
 	// (and C headers are read as on Linux, to match it)
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS}
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS, Debug: prof.g}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)

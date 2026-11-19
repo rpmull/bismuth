@@ -17,7 +17,7 @@ import (
 // macOS build is a .app bundle at path.
 func writeExe(m *ir.Module, path string, p profile, target, arch string, gui bool, app *appFlags) error {
 	opts := backend.Options{
-		OptLevel: p.level, Size: p.size, FramePointer: p.framePointers(),
+		OptLevel: p.level, Size: p.size, FramePointer: p.framePointers(), DebugInfo: p.g,
 		OS: target, Arch: arch, Name: filepath.Base(path), GUI: gui,
 	}
 	var bundle *macho.Bundle

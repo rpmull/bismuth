@@ -20,6 +20,7 @@ type emitter struct {
 	win     bool      // Windows: stack probes for large frames
 	falign  int       // alignment of the function's first instruction
 	xmmSave []xmmSave // XMM registers a Windows C caller needs preserved
+	dbg     *fnDebug  // debug information, or nil
 }
 
 type xmmSave struct {
@@ -186,6 +187,8 @@ func flagsLiveAfter(b *mblock, i int) bool {
 }
 
 func (e *emitter) inst(b *mblock, i int, in *inst) {
+	e.dbg.line(in.pos)
+	e.dbg.inst(in)
 	a := e.a
 	sz := int(in.sz)
 	switch in.op {
@@ -405,11 +408,16 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used physRegs) {
 		a.Movups(x86.M(e.mem(slotOp(s.slot, 0))), x86.R(s.reg))
 	}
 	start := resolve(mf.blocks[0])
+	if e.dbg != nil {
+		e.dbg.frameSize = 8 + 8*e.npush + e.frame
+		e.dbg.prologueDone()
+	}
 	if len(emitted) == 0 || emitted[0] != start {
 		a.Jmp(lbl(start))
 	}
 	for bi, b := range emitted {
 		a.Bind(e.labels[b])
+		e.dbg.block(b)
 		for i, in := range b.insts {
 			e.inst(b, i, in)
 		}
@@ -417,6 +425,7 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used physRegs) {
 		if bi+1 < len(emitted) {
 			next = emitted[bi+1]
 		}
+		e.dbg.endBlock(b)
 		e.term(b, next, lbl)
 	}
 	for _, t := range e.tables {

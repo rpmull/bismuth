@@ -63,6 +63,14 @@ type Options struct {
 	// DumpMIR, if non-nil, receives the machine IR of each function after
 	// register allocation (for debugging the backend).
 	DumpMIR func(fn string, text string)
+	// DebugInfo adds debug information: DWARF line tables, functions and
+	// variables in ELF and Mach-O executables, and a PDB for PE ones
+	// (CompileDebug returns it). It implies frame pointers and does not
+	// change the code.
+	DebugInfo bool
+	// CompDir is the directory relative source file names are resolved
+	// against (the working directory when empty).
+	CompDir string
 }
 
 const poolSym = "__bic.const"
@@ -171,12 +179,15 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		return nil, fmt.Errorf("backend: entry function %q is not defined", entry)
 	}
 	if ms.arm64 {
-		code, relocs, extents, err := ms.compileARM64(defined)
+		code, relocs, extents, dfs, err := ms.compileARM64(defined)
 		if err != nil {
 			return nil, err
 		}
 		p := &elf.Program{Arch: elf.ARM64, Text: code, ARM64Relocs: relocs, Entry: entry,
 			ImportData: map[string]bool{}, Interp: opts.Interp, RunPath: opts.RunPath}
+		if opts.DebugInfo {
+			p.Debug = ms.debugInfo(dfs, func(l int) int { return ms.a64.LabelOffset(arm64.Label(l)) }, len(code))
+		}
 		for i, f := range defined {
 			p.Symbols = append(p.Symbols, elf.Symbol{
 				Name: f.Name, Section: elf.Text, Off: int64(extents[i][0]), Size: int64(extents[i][1] - extents[i][0]),
@@ -185,8 +196,9 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		}
 		return ms.link(p)
 	}
-	fp := opts.Debug || opts.FramePointer
+	fp := opts.Debug || opts.FramePointer || opts.DebugInfo
 	ends := make([]x86.Label, len(defined))
+	var dfs []*fnDebug
 	for i, f := range defined {
 		mf, err := ms.compileFunc(f)
 		if err != nil {
@@ -204,9 +216,16 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		if opts.Size {
 			e.falign = 1
 		}
+		if opts.DebugInfo {
+			e.dbg = ms.newFnDebug(f, mf, int(ms.funcLabel[f.Name]))
+			dfs = append(dfs, e.dbg)
+		}
 		e.emitFunc(ms.funcLabel[f.Name], used)
 		ends[i] = ms.asm.NewLabel()
 		ms.asm.Bind(ends[i])
+		if e.dbg != nil {
+			e.dbg.end = int(ends[i])
+		}
 	}
 	code, relocs, err := ms.asm.Finish()
 	if err != nil {
@@ -220,6 +239,9 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		ImportData: map[string]bool{},
 		Interp:     opts.Interp,
 		RunPath:    opts.RunPath,
+	}
+	if opts.DebugInfo {
+		p.Debug = ms.debugInfo(dfs, func(l int) int { return ms.asm.LabelOffset(x86.Label(l)) }, len(code))
 	}
 	for i, f := range defined {
 		start := ms.asm.LabelOffset(ms.funcLabel[f.Name])
@@ -388,6 +410,9 @@ func (ms *modState) compileFunc(f *ir.Func) (mf *mfunc, err error) {
 	fb := ms.newFnBuilder(f)
 	if err := fb.build(); err != nil {
 		return nil, err
+	}
+	if ms.opts.DebugInfo {
+		fb.mf.dbgVars = fb.trackVars()
 	}
 	return fb.mf, nil
 }

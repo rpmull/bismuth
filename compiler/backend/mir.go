@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"git.philab.io/ryan/bismuth/compiler/ir"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
 
@@ -232,6 +233,9 @@ type inst struct {
 	// early: defs interfere with uses (the instruction writes a def before
 	// reading all uses).
 	early bool
+	// pos is the source position the instruction was selected from (for
+	// line tables; zero if unknown).
+	pos ir.Pos
 }
 
 func (in *inst) String() string {
@@ -449,6 +453,9 @@ type mfunc struct {
 	arm64 bool
 	// sp is the stack pointer register, which is never allocated
 	sp vreg
+	// dbgVars follows source variables through allocation (debug
+	// information only)
+	dbgVars *varTracker
 }
 
 func (mf *mfunc) newVreg(c regClass) vreg {

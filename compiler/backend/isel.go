@@ -46,6 +46,9 @@ type fnBuilder struct {
 	// C ABI
 	retBufSlot int // RetStruct buffer slot for defined functions, -1 if none
 	retMemArg  vreg
+
+	// curPos is the source position given to the instructions emitted next.
+	curPos ir.Pos
 }
 
 func (ms *modState) newFnBuilder(f *ir.Func) *fnBuilder {
@@ -480,6 +483,7 @@ func (fb *fnBuilder) canFoldLoad(ld *ir.Value) bool {
 // Emission helpers
 
 func (fb *fnBuilder) emit(in *inst) *inst {
+	in.pos = fb.curPos
 	fb.cur.insts = append(fb.cur.insts, in)
 	return in
 }
@@ -991,6 +995,7 @@ func (fb *fnBuilder) build() error {
 	}
 	pro.term = term{kind: tJmp, succs: []*mblock{fb.mblk[f.Entry().ID]}}
 	fb.cur = pro
+	fb.curPos = f.Pos
 	if err := fb.lowerParams(); err != nil {
 		return err
 	}
@@ -1003,14 +1008,19 @@ func (fb *fnBuilder) build() error {
 			if fb.nuses[v.ID] == 0 && !v.Op.HasSideEffects() {
 				continue // dead pure value
 			}
+			fb.curPos = v.Pos
 			if err := fb.value(v); err != nil {
 				return fmt.Errorf("%s: v%d (%s): %w", f.Name, v.ID, v.Op, err)
 			}
+		}
+		if len(b.Controls) > 0 && b.Controls[0].Pos.Known() {
+			fb.curPos = b.Controls[0].Pos
 		}
 		if err := fb.terminator(b); err != nil {
 			return fmt.Errorf("%s: b%d: %w", f.Name, b.ID, err)
 		}
 	}
+	fb.curPos = ir.Pos{}
 	fb.phiCopies()
 	return nil
 }
