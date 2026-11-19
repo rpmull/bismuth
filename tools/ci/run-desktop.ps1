@@ -6,15 +6,16 @@
 # CI runners and ssh run in session 0, which has no desktop: windows open
 # but nothing can be presented (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, Vulkan
 # swapchains fail). A scheduled task with an interactive logon for the
-# current user runs in that user's desktop session instead, with no
-# password; it runs only while the user is logged on.
+# desktop's user runs in that user's session instead, with no password;
+# it runs only while the user is logged on.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
 )
 $ErrorActionPreference = 'Stop'
 $id = 'bismuth-desktop-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-$dir = Join-Path $env:TEMP $id
+# beside the program, where the desktop's user can write too
+$dir = Join-Path (Split-Path -Parent $Exe) $id
 New-Item -ItemType Directory -Path $dir | Out-Null
 $log = Join-Path $dir 'out.txt'
 $done = Join-Path $dir 'exit.txt'
@@ -26,7 +27,17 @@ Set-Content -Path $cmd -Encoding ASCII -Value @(
     'echo %errorlevel% > "' + $done + '"'
 )
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $cmd + '"')
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+# the desktop's user: the owner of an explorer.exe outside session 0 (the
+# runner itself may be SYSTEM or another account)
+$user = $null
+foreach ($p in Get-CimInstance Win32_Process -Filter "Name='explorer.exe'") {
+    if ($p.SessionId -gt 0) {
+        $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner
+        if ($o.ReturnValue -eq 0) { $user = $o.Domain + '\' + $o.User; break }
+    }
+}
+if (-not $user) { Write-Output 'run-desktop: no one is logged on to a desktop'; exit 124 }
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 Register-ScheduledTask -TaskName $id -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 $code = 124

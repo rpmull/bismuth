@@ -11,7 +11,8 @@
 set -uo pipefail
 bic=$1
 case "$bic" in /*) ;; *) bic="$PWD/$bic" ;; esac
-out=$(mktemp -d)
+mkdir -p out
+out=$(mktemp -d "$PWD/out/gui.XXXXXX")   # in the workspace: run-desktop.ps1's user must reach it
 fail=0
 ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
