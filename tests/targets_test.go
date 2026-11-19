@@ -45,17 +45,25 @@ func crossBuildArch(t *testing.T, file, target, arch string) []byte {
 	return img
 }
 
-func programs(t *testing.T) []string {
+// programs lists the samples and test programs for target OS goos (a test
+// program named name_<os>.bi is for that OS only).
+func programs(t *testing.T, goos string) []string {
 	a, _ := filepath.Glob("../samples/*.bi")
 	b, _ := filepath.Glob("run/*.bi")
 	if len(a) == 0 || len(b) == 0 {
 		t.Fatal("no programs found")
 	}
-	return append(a, b...)
+	var out []string
+	for _, f := range append(a, b...) {
+		if o := programOS(f); o == "" || o == goos {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func TestWindowsImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "windows") {
 		img := crossBuild(t, f, "windows")
 		pf, err := pe.NewFile(bytes.NewReader(img))
 		if err != nil {
@@ -90,7 +98,7 @@ func TestWindowsImages(t *testing.T) {
 }
 
 func TestMacImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "darwin") {
 		img := crossBuild(t, f, "darwin")
 		mf, err := macho.NewFile(bytes.NewReader(img))
 		if err != nil {
@@ -196,7 +204,7 @@ func TestWindowPrograms(t *testing.T) {
 }
 
 func TestARM64LinuxImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "linux") {
 		img := crossBuildArch(t, f, "linux", "arm64")
 		ef, err := elf.NewFile(bytes.NewReader(img))
 		if err != nil {

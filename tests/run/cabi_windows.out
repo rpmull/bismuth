@@ -1,0 +1,11 @@
+structs in:
+  direct 321 17.5 6275.0
+  scalar 321 17.5 6275.0
+  struct 321 17.5 6275.0
+structs out:
+  direct 9 2.5 6.0 42 1.5 3.0 1.0 7 70 700
+  scalar 9 2.5 6.0 42 1.5 3.0 1.0 7 70 700 (result pointer returned: true)
+  struct 3.0 6.0 1.5 3.0 1.0 7 70 700
+COM methods:
+  105 100.5 107.0 6.0 103
+  extern com fn(*Obj, i32) : H
