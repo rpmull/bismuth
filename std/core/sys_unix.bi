@@ -93,6 +93,7 @@ fn sysYield() unsafe { sched_yield(); }
 // threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
 // detached thread.
 fn threadStart(int which, *u8 arg) unsafe {
+    markThreaded();
     var u64 tid = 0;
     let start = which == 0 ? core.fnAddr(poolWorker) : core.fnAddr(taskMain);
     pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);

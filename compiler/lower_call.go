@@ -1435,7 +1435,7 @@ func (L *Lower) genDrop(t Type, p *ir.Value) {
 	case *Prim: // str
 		buf := L.load(ir.Ptr, L.ptrAdd(p, 16))
 		L.ifThen(L.icmp(ir.PredNE, buf, L.iconst(ir.Ptr, 0)), func() {
-			old := L.emit(ir.OpAtomicAdd, ir.I64, buf, L.i64(-1))
+			old := L.rcAdd(buf, -1)
 			L.ifThen(L.icmp(ir.PredEQ, old, L.i64(1)), func() {
 				L.callC(L.libc("free", []ir.Type{ir.Ptr}, ir.Void), buf)
 			})
@@ -1481,7 +1481,7 @@ func (L *Lower) genCopy(t Type, dst, src *ir.Value) {
 		L.memcpy(dst, src, 24)
 		buf := L.load(ir.Ptr, L.ptrAdd(src, 16))
 		L.ifThen(L.icmp(ir.PredNE, buf, L.iconst(ir.Ptr, 0)), func() {
-			L.emit(ir.OpAtomicAdd, ir.I64, buf, L.i64(1))
+			L.rcAdd(buf, 1)
 		})
 	case *StructT:
 		if v.CloneHook != nil {

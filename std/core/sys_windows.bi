@@ -161,6 +161,7 @@ export c fn bicTaskThread(*u8 arg) : u32 unsafe {
 // threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
 // thread with an 8 MB stack, as Linux and macOS give their main thread.
 fn threadStart(int which, *u8 arg) unsafe {
+    markThreaded();
     let start = which == 0 ? core.fnAddr(bicPoolThread) : core.fnAddr(bicTaskThread);
     // STACK_SIZE_PARAM_IS_A_RESERVATION
     let h = CreateThread(mem.null<u8>(), 8388608, start, arg, 65536, mem.null<u32>());

@@ -468,6 +468,76 @@ func (L *Lower) alloca(size, align int64) *ir.Value {
 	return v
 }
 
+// threadedName is the process-wide flag std's threadStart sets before it
+// starts a second thread (core.static<int>("rt.threaded")).
+const threadedName = "static.rt.threaded"
+
+func (L *Lower) threadedFlag() *ir.Value {
+	if L.m.Global(threadedName) == nil {
+		L.m.Globals = append(L.m.Globals, &ir.Global{Name: threadedName, Size: 8, Align: 8})
+	}
+	ga := L.emit(ir.OpGlobalAddr, ir.Ptr)
+	ga.Sym = threadedName
+	return ga
+}
+
+// rcAdd adds d to the reference count at p and returns the old count.
+// Until the program starts a second thread nothing else can touch the
+// count, so it is a plain add; afterwards it is atomic. A program that
+// never starts a thread never writes the flag, and the optimizer folds
+// the test away.
+func (L *Lower) rcAdd(p *ir.Value, d int64) *ir.Value {
+	tmp := L.alloca(8, 8)
+	flag := L.load(ir.I64, L.threadedFlag())
+	at, pl, join := L.newBlock(), L.newBlock(), L.newBlock()
+	L.branch(L.icmp(ir.PredNE, flag, L.i64(0)), at, pl)
+	L.setBlock(at)
+	L.store(tmp, L.emit(ir.OpAtomicAdd, ir.I64, p, L.i64(d)))
+	L.jump(join)
+	L.setBlock(pl)
+	old := L.load(ir.I64, p)
+	L.store(p, L.emit(ir.OpAdd, ir.I64, old, L.i64(d)))
+	L.store(tmp, old)
+	L.jump(join)
+	L.setBlock(join)
+	return L.load(ir.I64, tmp)
+}
+
+// markThreadedIfExported sets the threaded flag at program start when the
+// program exports C-callable functions, which C code may call from
+// threads of its own.
+func (L *Lower) markThreadedIfExported() {
+	main := L.m.Func("main")
+	if main == nil || len(main.Blocks) == 0 {
+		return
+	}
+	exported := false
+	for _, f := range L.m.Funcs {
+		if f != main && f.Linkage == ir.LinkExport {
+			exported = true
+		}
+	}
+	if !exported {
+		return
+	}
+	if L.m.Global(threadedName) == nil {
+		L.m.Globals = append(L.m.Globals, &ir.Global{Name: threadedName, Size: 8, Align: 8})
+	}
+	e := main.Entry()
+	i := 0
+	for i < len(e.Values) && (e.Values[i].Op == ir.OpParam || e.Values[i].Op == ir.OpAlloca) {
+		i++
+	}
+	ga := main.NewValue(ir.OpGlobalAddr, ir.Ptr)
+	ga.Sym = threadedName
+	one := main.NewValue(ir.OpConst, ir.I64)
+	one.AuxInt = 1
+	st := main.NewValue(ir.OpStore, ir.Void, ga, one)
+	e.InsertAt(i, st)
+	e.InsertAt(i, one)
+	e.InsertAt(i, ga)
+}
+
 func (L *Lower) allocaT(t Type) *ir.Value {
 	s, a := L.sizeOf(t)
 	return L.alloca(s, a)
@@ -722,6 +792,7 @@ func (L *Lower) LowerModule() *ir.Module {
 		L.genEntry(mainFi)
 	}
 	L.drainQueues()
+	L.markThreadedIfExported()
 	L.m.Libs = append(L.m.Libs, "libm.so.6")
 	for _, cm := range L.c.CMods {
 		L.m.Libs = append(L.m.Libs, cm.Links...)

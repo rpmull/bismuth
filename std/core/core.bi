@@ -183,6 +183,22 @@ fn memIsZero(*u8 p, int n) : bool unsafe {
     true
 }
 
+// ---------------------------------------------------------------- reference counts
+
+// rcAdd adds d to the count at p and returns the old count: a plain add
+// until the program starts its second thread (threadStart sets the flag
+// first), atomic from then on. Strings' counts get the same code from the
+// compiler.
+fn rcAdd(*int p, int d) : int unsafe {
+    if core.static<int>("rt.threaded")[0] != 0 { return core.atomicAdd(p, d); }
+    let o = p[0];
+    p[0] = o + d;
+    o
+}
+
+// markThreaded records that more than one thread may run from now on.
+fn markThreaded() unsafe { core.atomicStore(core.static<int>("rt.threaded"), 1); }
+
 // ---------------------------------------------------------------- hashing
 
 fn hashMix(u64 h, u64 v) : u64 {

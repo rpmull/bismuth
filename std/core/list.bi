@@ -671,17 +671,17 @@ impl<T> Rc<T> {
     fn refCount(view self) : int unsafe { core.atomicLoad(mem.addr(self.p[0].strong)) }
 
     fn weak(view self) : Weak<T> unsafe {
-        core.atomicAdd(mem.addr(self.p[0].weak), 1);
+        rcAdd(mem.addr(self.p[0].weak), 1);
         Weak<T> { p: self.p }
     }
 
     fn clone(view self) : Rc<T> unsafe {
-        core.atomicAdd(mem.addr(self.p[0].strong), 1);
+        rcAdd(mem.addr(self.p[0].strong), 1);
         Rc<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
-        if core.atomicAdd(mem.addr(self.p[0].strong), -1) == 1 {
+        if rcAdd(mem.addr(self.p[0].strong), -1) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
             if core.atomicLoad(mem.addr(self.p[0].weak)) == 0 {
                 mem.free(self.p);
@@ -712,12 +712,12 @@ impl<T> Weak<T> {
     }
 
     fn clone(view self) : Weak<T> unsafe {
-        core.atomicAdd(mem.addr(self.p[0].weak), 1);
+        rcAdd(mem.addr(self.p[0].weak), 1);
         Weak<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
-        if core.atomicAdd(mem.addr(self.p[0].weak), -1) == 1 {
+        if rcAdd(mem.addr(self.p[0].weak), -1) == 1 {
             if core.atomicLoad(mem.addr(self.p[0].strong)) == 0 {
                 mem.free(self.p);
             }
