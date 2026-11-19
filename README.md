@@ -33,19 +33,43 @@ fn main() -> {
 
 ## Install
 
-Releases on the mesh's git have `bic` for Linux (x64, arm64), Windows (x64)
-and macOS (Apple Silicon, Intel): unpack the package for your machine and
-put `bic` (`bic.exe`) on your PATH. On macOS, clear the download's
-quarantine first: `xattr -d com.apple.quarantine bic`.
-
-`bic` is a single Go program with no runtime dependencies besides the
-system's C library. Building it needs Go 1.22+:
+Linux and macOS:
 
 ```bash
-scripts/install.sh      # builds bic and bils into ~/.local/bin
+curl -fsSL https://git.philab.io/ryan/bismuth/raw/main/scripts/install.sh | sh
 ```
 
-`bils` is the language server; editor setups are in [`editors/`](editors).
+Windows (PowerShell):
+
+```powershell
+irm https://git.philab.io/ryan/bismuth/raw/main/scripts/install.ps1 | iex
+```
+
+Both download the latest [release](https://git.philab.io/ryan/bismuth/releases)
+for your machine, check it against the release's `SHA256SUMS` and run
+`bic install`, which puts `bic` and `bils` (the language server) in
+`~/.local/bin` (`%LOCALAPPDATA%\Programs\Bismuth\bin` on Windows), adds
+that to your PATH once, and registers `.bi` files with the OS. No root or
+administrator rights are needed.
+
+```bash
+bic version      # this bic, and the installed one
+bic upgrade      # install the latest release in place
+bic uninstall    # remove bic, bils, the PATH entry and the file type
+```
+
+From a package you unpacked yourself, or from a checkout (Go 1.22+), run
+the same `install`:
+
+```bash
+./bic install                                     # from an unpacked package
+go build -o out/ ./cmd/bic ./cmd/bils && out/bic install   # from source
+```
+
+`--system`, `--prefix`, `--no-modify-path` and the rest are in
+[docs/tooling.md](docs/tooling.md#installing). `bic` is a single Go program
+with no runtime dependencies besides the system's C library. Editor setups
+for `bils` are in [`editors/`](editors).
 
 ## Use
 
@@ -90,6 +114,8 @@ each, with their expected output.
 | `examples/` | runnable examples, including the spec's full example |
 | `samples/` | small programs to compile, one language area each, with expected output |
 | `compiler/pe`, `compiler/macho` | the Windows (PE) and macOS (Mach-O) executable writers |
+| `install/`, `cmd/bic/install.go` | `bic install`, `upgrade` and `uninstall`: PATH, file types, in-place updates |
+| `scripts/` | `install.sh` and `install.ps1`, the first-install scripts |
 | `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 | `bench/` | Bismuth vs C benchmarks |
 
@@ -102,7 +128,9 @@ tools/ci/check-programs.sh bic   # every sample and test program against its .ou
 ```
 
 CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows
-build of `bic` compiling them there, on Windows for every pushed branch.
+build of `bic` compiling them there, on Windows for every pushed branch,
+and on both installs, reinstalls, upgrades and uninstalls the release
+packages (`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
 and publishes `v0.1.<commit count>` with the packages.

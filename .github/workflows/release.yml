@@ -5,8 +5,9 @@
 # compiler's tests; each platform ticked when the run starts then checks
 # every sample and test program with its own build of bic, compiling them
 # to native executables there and comparing their output byte for byte;
-# once all of those pass, the release is published on the mesh's git with
-# its packages and SHA256SUMS.
+# each also installs, reinstalls, upgrades and uninstalls its package as a
+# user would; once all of those pass, the release is published on the
+# mesh's git with its packages, the install scripts and SHA256SUMS.
 #
 # It runs on the mesh's own git (git.philab.io): its runners are the hosts
 # enabled under git settings › runners, which run each step on the host
@@ -67,7 +68,7 @@ jobs:
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
-        run: go vet ./cmd/... ./std/... && go test ./...
+        run: go vet ./cmd/... ./std/... ./install/... && go test ./...
       - name: builds for every platform
         run: bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+
@@ -83,6 +84,8 @@ jobs:
           path: |
             out/*.tar.gz
             out/*.zip
+            out/install.sh
+            out/install.ps1
             out/SHA256SUMS
           compression-level: 0
           retention-days: 7
@@ -114,6 +117,19 @@ jobs:
           path: dist
       - name: programs, compiled natively by this platform's bic
         run: bash tools/ci/test-dist.sh dist
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-packages
+          path: out
+      - name: install, reinstall, upgrade, uninstall
+        if: ${{ !startsWith(matrix.runner, 'windows') }}
+        run: bash tools/ci/test-install.sh out
+      # under a temporary %LOCALAPPDATA% and a throwaway HKCU key, which it
+      # removes: the host's own Path and file types are left alone
+      - name: install, reinstall, upgrade, uninstall (Windows)
+        if: startsWith(matrix.runner, 'windows')
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
   publish:
     needs: [build, test]
     runs-on: ubuntu-24.04
@@ -137,7 +153,17 @@ jobs:
           {
             echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS."
             echo
-            echo "bic builds native x86-64 executables: ELF on Linux, PE (.exe) on Windows, Mach-O on macOS (Apple Silicon runs them through Rosetta 2), and builds for the others with --target. Unpack the package for your machine and put bic on your PATH; samples/ has programs to start with (bic run samples/hello.bi)."
+            echo "bic builds native x86-64 executables: ELF on Linux, PE (.exe) on Windows, Mach-O on macOS (Apple Silicon runs them through Rosetta 2), and builds for the others with --target. Each package has bic and bils, the language server; samples/ has programs to start with (bic run samples/hello.bi)."
+            echo
+            echo "Install (or update) on Linux and macOS:"
+            echo
+            echo '    curl -fsSL https://git.philab.io/ryan/bismuth/raw/main/scripts/install.sh | sh'
+            echo
+            echo "On Windows, in PowerShell:"
+            echo
+            echo '    irm https://git.philab.io/ryan/bismuth/raw/main/scripts/install.ps1 | iex'
+            echo
+            echo "Both check the package against SHA256SUMS and run bic install, which puts bic on your PATH. With a package already unpacked, run ./bic install (bic.exe install) from it; bic upgrade fetches later releases, bic uninstall removes it."
             echo
             echo "| Package | Runs on |"
             echo "|---|---|"
@@ -147,7 +173,7 @@ jobs:
             echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon |"
             echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
             echo
-            echo "On macOS, a downloaded bic is quarantined: xattr -d com.apple.quarantine bic"
+            echo "On macOS, a bic downloaded by a browser is quarantined (install.sh clears it): xattr -d com.apple.quarantine bic"
             if [ -n "$prev" ]; then
               echo
               echo "Changes since $prev:"
@@ -182,5 +208,5 @@ jobs:
           shopt -s nullglob
           id=$(tries release)
           [ -n "$id" ] && [ "$id" != null ] || { echo "::error::could not create release v$VERSION"; exit 1; }
-          for f in out/*.tar.gz out/*.zip out/SHA256SUMS; do attach "$id" "$f"; done
+          for f in out/*.tar.gz out/*.zip out/install.sh out/install.ps1 out/SHA256SUMS; do attach "$id" "$f"; done
           echo "published v$VERSION: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v$VERSION"

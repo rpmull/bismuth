@@ -7,11 +7,196 @@ The toolchain is two binaries built from this repository:
 | `bic` | compiler (`build`, `run`, `check`, `ir`), formatter (`fmt`) and language server (`lsp`) |
 | `bils` | the language server on its own, for editors that expect a dedicated binary |
 
+See [Installing](#installing) for how to put them on a machine.
+
+## Installing
+
+There is one supported way to install, update and remove the toolchain:
+`bic install`, `bic upgrade` and `bic uninstall`. The install scripts are a
+way to run the first `bic install` on a machine that has no bic yet.
+
 ```sh
-scripts/install.sh          # go build both into ~/.local/bin
-# or
-go install ./cmd/bic ./cmd/bils
+# Linux, macOS
+curl -fsSL https://git.philab.io/ryan/bismuth/raw/main/scripts/install.sh | sh
+# Windows, PowerShell
+irm https://git.philab.io/ryan/bismuth/raw/main/scripts/install.ps1 | iex
 ```
+
+Each script finds the newest release on
+<https://git.philab.io/ryan/bismuth/releases>, downloads the package for
+the machine (`bic-VERSION-<platform>.tar.gz`, or `.zip` for Windows),
+checks it against the release's `SHA256SUMS` and refuses it on a mismatch,
+clears macOS's quarantine attribute, and runs the `bic install` inside it.
+`install.sh` takes `bic install` flags after `sh -s --`; `install.ps1` takes
+them as arguments when run as a file. Both are also attached to every
+release (and listed in its `SHA256SUMS`).
+
+| Variable | |
+|---|---|
+| `BISMUTH_VERSION` | install that release (`0.1.30`) instead of the latest |
+| `BISMUTH_RELEASES_API` | the releases list (JSON), default `https://git.philab.io/api/v1/repos/ryan/bismuth/releases` |
+| `BISMUTH_DOWNLOAD` | the base of release files, at `<base>/<tag>/<file>`; default `https://git.philab.io/ryan/bismuth/releases/download` |
+
+The last two point at a mirror; `file://` URLs work. `bic upgrade` reads
+the same three.
+
+### bic install
+
+`bic install` copies the running `bic`, and `bils` when it sits in the same
+directory (every release package has both), into the bin directory:
+
+| | Per user (default) | `--system` |
+|---|---|---|
+| Linux | `~/.local/bin` | `/usr/local/bin` |
+| macOS | `~/.local/bin` | `/usr/local/bin` |
+| Windows | `%LOCALAPPDATA%\Programs\Bismuth\bin` | `%ProgramFiles%\Bismuth\bin` |
+
+`--prefix DIR` installs into `DIR/bin` instead. The per-user install needs
+no root or administrator rights. `~/.local/bin` is the XDG location that
+systemd's file hierarchy, pipx and many distributions already put on PATH;
+on macOS it is used too rather than Homebrew's `/opt/homebrew/bin`, which
+belongs to Homebrew.
+
+Running `bic install` again is always safe, and is how an install is
+updated: a binary with the same bytes is left alone, a different one is
+replaced atomically (written to a temporary file beside it, then renamed
+over it), so the installed `bic` is always a whole old one or a whole new
+one. On Windows the running `bic.exe` can't be overwritten or deleted, but
+it can be renamed: it is moved aside to `bic.exe.old`, which the next
+install removes. `install.json` in the state directory records the
+installed version, which `bic version` shows:
+
+```
+$ bic version
+bic 0.1.31
+installed: bic 0.1.31 in /home/you/.local/bin
+```
+
+What `bic install` prints is what it changed. Its flags (`uninstall` and
+`upgrade` take the same):
+
+| Flag | |
+|---|---|
+| `--system` | install machine-wide (above); needs root or an administrator |
+| `--prefix DIR` | install into `DIR/bin` |
+| `--no-modify-path` | leave PATH and shell profiles alone |
+| `--no-register` | leave `.bi` file types alone |
+| `--registry-root KEY` | Windows: write `HKCU\KEY\Environment` and `HKCU\KEY\Classes` instead of the real keys, and broadcast nothing; for tests |
+
+#### PATH
+
+Linux and macOS work as rustup does. When the bin directory is not on
+PATH already, `bic install` writes `~/.local/share/bismuth/env`, a POSIX
+shell script that prepends the directory unless PATH already holds it,
+and adds one line, `. "$HOME/.local/share/bismuth/env"`, to `~/.profile`,
+to each of `~/.bash_profile`, `~/.bash_login` and `~/.bashrc` that exists,
+and to `~/.zshenv` (`$ZDOTDIR/.zshenv`) when zsh is in use, which is always
+on macOS. fish gets `~/.config/fish/conf.d/bismuth.fish` when fish is
+installed. A profile that already has the line is left alone, and the env
+script checks PATH before it adds to it, so the directory is on PATH once
+however often either runs. When the directory already is on PATH (many
+distributions add `~/.local/bin` once it exists), no profile is touched.
+`--system` never edits profiles: `/usr/local/bin` is on PATH by default.
+
+Windows works as the Go, Node and rustup installers do: the bin directory
+is appended to the user `Path` value in `HKCU\Environment` (the machine
+`Path` in `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
+with `--system`) unless an entry already names it (compared without case,
+trailing `\` or `%VARIABLE%` differences), keeping the value's
+`REG_EXPAND_SZ` type, and `WM_SETTINGCHANGE` is broadcast so terminals
+opened afterwards see it. Terminals already open keep their old PATH.
+
+#### File types
+
+- **Linux**: a shared-mime-info package,
+  `~/.local/share/mime/packages/bismuth.xml`, declares `text/x-bismuth`
+  for `*.bi`, a sub-class of `text/plain`, so file managers show a Bismuth
+  icon (`~/.local/share/icons/hicolor/scalable/mimetypes/text-x-bismuth.svg`)
+  and offer text editors to open it. `update-mime-database` then rebuilds
+  the cache; without shared-mime-info installed, the package is picked up
+  once it is.
+- **Windows**: `HKCU\Software\Classes\.bi` points to the ProgID
+  `Bismuth.Source` (with `Content Type` `text/x-bismuth`, `PerceivedType`
+  `text`, and an `OpenWithProgids` entry), which has the Bismuth icon
+  (`%LOCALAPPDATA%\Programs\Bismuth\bismuth.ico`), **Open** and **Edit**
+  in Notepad, and **Run with bic**, which runs the file in a console that
+  stays open. If `.bi` files already open with another program (an
+  editor registered its own ProgID), that default is kept and
+  `Bismuth.Source` is only added under **Open with**; a choice made in
+  Explorer ("Always use this app") overrides all of this, as it should.
+  Explorer is told to reread associations (`SHChangeNotify`).
+- **macOS**: nothing is registered; see below.
+
+##### File types on macOS
+
+macOS identifies file types by Uniform Type Identifier, and only an app
+bundle can declare one (`UTExportedTypeDeclarations` in its `Info.plist`,
+read by Launch Services when it finds the bundle). A command-line tool in
+`~/.local/bin` can't. The options were:
+
+1. **A tiny `Bismuth.app`** in `~/Applications` that declares a UTI for
+   `.bi` (conforming to `public.source-code` and `public.plain-text`) and
+   does nothing else. It would give `.bi` files a name and an icon in
+   Finder, but it shows up in Spotlight and Launchpad as an app that does
+   nothing when opened; unsigned and not notarized, it gets Gatekeeper
+   warnings; Launch Services keeps its registration after the bundle is
+   deleted until `lsregister -u` runs; and it still wouldn't choose an
+   editor, since the type's handler is whatever app declares it can open
+   it.
+2. **Leave it to editors.** macOS gives an undeclared extension a dynamic
+   UTI; Finder's **Open With** offers any app, **Always Open With** sticks
+   for the extension, and editors that support Bismuth (the extensions in
+   [`editors/`](../editors)) take care of highlighting and bils.
+
+`bic install` does the second, which is also what Go, rustup, Deno, Bun and
+Zig do on macOS for their source files: none of them registers a file type.
+It changes nothing on the system that the user would have to find and
+undo, and an editor that declares a Bismuth UTI later (an editor bundle
+can) takes over cleanly. A dedicated `.app` is worth it only once there is
+a Bismuth GUI application to own the type.
+
+### bic upgrade
+
+`bic upgrade` installs the latest release when it is newer than the
+installed version (`--version V` picks one, `--force` reinstalls or
+downgrades): it downloads the package for this machine and `SHA256SUMS`,
+refuses the package unless its SHA-256 matches, unpacks it and runs the new
+`bic install` with the same flags, so the new version installs itself. On
+Windows that replaces the running `bic.exe` as above.
+
+### bic uninstall
+
+`bic uninstall` removes `bic` and `bils` from the bin directory, the PATH
+entry (the profile lines and env script, or the `Path` entry), the file
+type, the icon and `install.json`. Shared directories such as
+`~/.local/bin` stay; on Windows the `Bismuth` directory goes once it is
+empty. A profile that held nothing but the Bismuth line is removed; any
+other keeps the rest of its contents. The running `bic.exe` on Windows is
+moved to the temporary directory and deleted once it exits.
+
+### Building from source
+
+With Go 1.22+, build both binaries into one directory and install from
+there:
+
+```sh
+go build -o out/ ./cmd/bic ./cmd/bils && out/bic install
+```
+
+### Tests
+
+`go test ./install` installs, reinstalls, updates and uninstalls into
+temporary homes and prefixes, with the Windows logic run against an
+in-memory registry on every OS (and, on Windows, the real registry under a
+throwaway key). CI runs [`tools/ci/test-install.sh`](../tools/ci/test-install.sh)
+on Linux (and macOS) and [`tools/ci/test-install.ps1`](../tools/ci/test-install.ps1)
+on Windows against each build's release packages: the install script,
+`bic install` from the package and from the installed bic, `bic upgrade`
+(up to date, forced over the running bic, and with a bad checksum), and
+`bic uninstall`, checking each time that PATH holds the bin directory once
+and `.bi` has one association. On Windows they run under a temporary
+`%LOCALAPPDATA%` with `--registry-root`, and check that the host's own
+`Path` and file types are unchanged afterwards.
 
 ## bic fmt
 

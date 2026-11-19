@@ -24,7 +24,9 @@ usage:
   bic ir    [flags] file.bi     print the (optimized) IR
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic lsp                       run the language server (bils) on stdio
-  bic version
+  bic install | uninstall | upgrade   put the toolchain on PATH, update it, remove it
+                                (bic install --help)
+  bic version                   this bic's version and the installed one's
 
 flags:
   -o path      output file (default: file name without .bi, plus .exe for Windows)
@@ -52,6 +54,8 @@ func main() {
 		os.Exit(fmtMain(os.Args[2:]))
 	case "lsp":
 		os.Exit(lsp.Main(os.Args[2:]))
+	case "install", "uninstall", "upgrade":
+		os.Exit(installMain(cmd, os.Args[2:]))
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	out := fs.String("o", "", "output file")
@@ -62,7 +66,7 @@ func main() {
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
 	switch cmd {
 	case "version", "--version", "-v":
-		fmt.Println("bic", version)
+		printVersion()
 		return
 	case "help", "-h", "--help":
 		fmt.Print(usage)
