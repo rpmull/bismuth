@@ -314,9 +314,10 @@ ryan has 500
   function in the file being a `friend`, so keep a type and the code that
   maintains its invariants together.
 - There's no `protected`, since there's no inheritance.
-- `priv fn` at the top level of a file hides a function. On a **method**
-  inside an `impl` block, `priv` is accepted but not enforced yet: other
-  files can still call it.
+- `priv fn` hides a function from other files, at the top level of a file
+  and on a **method** or static function inside an `impl` block:
+  `a.audit()` from another file is an error (`Account.audit is private to
+  module bank`).
 
 Also consider whether you need privacy at all. Because nothing can change
 your value without a visible `ref`, much of what C++ getters and setters
