@@ -22,6 +22,8 @@ usage:
   bic run   [flags] file.bi [args...]   compile and run
   bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
+  bic shader [-o dir] [--entry fn] file.bi   write each shader stage as
+                                SPIR-V (.spv), MSL (.metal) and HLSL (.hlsl)
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
@@ -96,6 +98,7 @@ func main() {
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
 	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
 	app := addAppFlags(fs)
+	entry := fs.String("entry", "", "bic shader: only this stage function")
 	switch cmd {
 	case "version", "--version", "-v":
 		printVersion()
@@ -158,6 +161,9 @@ func main() {
 	}
 	if cmd == "check" {
 		return
+	}
+	if cmd == "shader" {
+		os.Exit(shaderMain(res, *out, *entry))
 	}
 	m := res.Module
 	if prof.level > 0 {

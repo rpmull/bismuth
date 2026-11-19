@@ -1339,6 +1339,8 @@ func (L *Lower) intrinsic(call *Call) lval {
 			return lval{v: x} // *u8 <-> extern c fn: same machine word
 		}
 		return lval{v: L.emit(ir.OpBitcast, st, x)}
+	case "core.shader":
+		return L.shaderCode(call)
 	case "core.static":
 		sl := call.Final[0].(*StrLit)
 		name := "static." + sl.Parts[0].Lit

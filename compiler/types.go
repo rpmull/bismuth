@@ -104,6 +104,7 @@ type Field struct {
 	Index   int
 	Offset  int64
 	Pos     Pos
+	Attrs   []Attr // @position, @depth, @flat on shader interface structs
 }
 
 // StructT is a concrete struct type (generic structs are instantiated).

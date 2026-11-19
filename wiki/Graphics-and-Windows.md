@@ -14,7 +14,8 @@ missing.
 | `std.interop.objc` | the Objective-C runtime | macOS |
 
 The renderer is being built in slices. **Today `gfx` clears and presents
-frames**; buffers, pipelines, shaders and draws come in the next slice
+frames**, and [shaders are written in Bismuth](#shaders) and compiled by
+`bic`; buffers, pipelines and draws come in the next slice
 ([Roadmap](Roadmap.md)). The full design, including the comparison with
 SDL, GLFW, sokol, bgfx and WebGPU, is in
 [`docs/graphics.md`](../docs/graphics.md).
@@ -167,7 +168,7 @@ encoders. The next slice adds the drawing half, with the same call shapes,
 so today's programs carry over:
 
 ```bismuth
-let pip = dev.pipeline({ shader: dev.shader(Sprite.shader()), layout: Sprite.vertexLayout(),
+let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs),
                          blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
 let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
 if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
@@ -185,9 +186,65 @@ dev.commit();
 
 *(Planned API, not available yet.)* Handles are generational 32-bit
 indices, so there's no reference counting or hashing per draw, and the
-use-after-destroy check compiles away with `--unchecked`. Shaders will be
-written in Bismuth and compiled by `bic` to SPIR-V, MSL and HLSL. The goal
-is to match bgfx's draw throughput, measured with published benchmarks.
+use-after-destroy check compiles away with `--unchecked`. Pipelines take
+their shaders, vertex layouts and bindings from `core.shader` (below). The
+goal is to match bgfx's draw throughput, measured with published
+benchmarks.
+
+## Shaders
+
+Shaders are Bismuth functions marked `@vertex`, `@fragment` or
+`@compute(x, y, z)`, written in a subset of the language (numbers,
+vectors, `mat4`, structs, fixed arrays, `if` and loops; no strings, heap
+or closures). `bic` compiles them to SPIR-V for Vulkan, Metal Shading
+Language and HLSL for Direct3D, with no external tools, and checks the
+subset with ordinary compile errors. The parameter and result types are
+the interface, so a vertex buffer's layout is its struct and a uniform
+block is a struct too:
+
+```bismuth
+struct Vertex { vec2 pos; vec2 uv; Rgba8 color; }            // a vertex buffer: one attribute per field
+struct Varyings { @position vec4 pos; vec2 uv; vec4 color; }  // what the vertex stage hands on
+struct Globals { mat4 proj; }                                // a uniform block
+
+@vertex
+fn spriteVs(Vertex v, @uniform Globals g) : Varyings {
+    Varyings { pos: g.proj * vec4(v.pos, 0.0, 1.0), uv: v.uv, color: v.color.toVec4() }
+}
+
+@fragment
+fn spriteFs(Varyings i, Texture2D tex, Sampler smp) : vec4 {
+    tex.sample(smp, i.uv) * i.color
+}
+
+fn main() {
+    let vs = core.shader(spriteVs);        // compiled at compile time: vs.spirv, vs.msl, vs.hlsl
+    print("{vs.entry}: {vs.attrCount} attributes, stride {vs.buffers[0].stride}");
+    // the same function on the CPU, for tests
+    let o = spriteVs(Vertex { pos: vec2(1.0, 2.0), uv: vec2(0.0), color: Rgba8.new(255, 0, 0, 255) },
+                     Globals { proj: mat4.identity() });
+    print("{o.pos}");
+}
+```
+
+- **Stages and parameters.** A struct parameter is a vertex buffer (vertex
+  stage) or the varyings (fragment stage), `@uniform` marks a uniform block,
+  `Texture2D` and `Sampler` are bindings, `Slice<T>` is a storage buffer
+  for compute, and `@vertexIndex`, `@globalId` and friends are system
+  values.
+- **`core.shader(fn)`** returns a `ShaderCode`: the three compiled forms,
+  the vertex buffers and attributes, and where each binding goes on Vulkan,
+  Metal and Direct3D. `bic shader file.bi -o out` writes the `.spv`,
+  `.metal` and `.hlsl` files for inspection.
+- **Built-in shaders** in `std.gfx`: `colorVs`/`colorFs` (colored
+  vertices), `spriteVs`/`spriteFs` (textured quads) and `uiVs`/`uiFs` (GUI:
+  pixel positions, an atlas, 8-bit colors).
+- **On the CPU** they are ordinary functions: `Texture2D.new(w, h, texels)`
+  and `Sampler { filter: SamplerFilter.Nearest }` sample on the CPU, and
+  `bic run --interp` steps through them in the IR interpreter.
+
+The design and the full subset are in
+[`docs/shaders.md`](../docs/shaders.md).
 
 ## Using another graphics library
 

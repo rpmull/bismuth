@@ -1208,7 +1208,7 @@ var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": tru
 	"checkIndex": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
-	"encode": true, "decode": true}
+	"encode": true, "decode": true, "shader": true}
 
 func (c *Checker) typeArg(call *Call, i int) Type {
 	if i < len(call.TypeArgs) {
@@ -1571,6 +1571,19 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				ptrArg(1, nil)
 			}
 			return mkPtr(tU8)
+		case "shader":
+			// core.shader(f): the shader stage f, compiled at compile time
+			t := c.preludeType("ShaderCode", call.Pos)
+			if args(1) {
+				x := call.Args[0].X
+				c.check(x, nil)
+				if fi := shaderFnOf(x); fi == nil {
+					c.errf(call.Pos, "core.shader needs the name of a function marked @vertex, @fragment or @compute")
+				} else if _, _, _, ok := stageOf(fi.Decl); !ok {
+					c.errf(call.Pos, "core.shader: %s is not a shader stage; mark it @vertex, @fragment or @compute(x, y, z)", fi.Decl.Name)
+				}
+			}
+			return t
 		}
 	}
 	c.errf(call.Pos, "unknown intrinsic %s.%s", mod, name)

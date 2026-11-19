@@ -1,0 +1,234 @@
+// Shaders: what shader stages (functions marked @vertex, @fragment or
+// @compute; see docs/shaders.md) use beyond scalars, vectors, mat4 and
+// structs, with CPU implementations, so the same functions run on the CPU.
+// bic maps them to the GPU languages' built-ins.
+
+// ---------------------------------------------------------------- compiled shaders
+
+// ShaderCode is a shader stage compiled by bic: core.shader(fn) makes one
+// at compile time. It holds the stage in all three GPU languages and its
+// interface, taken from the function's parameter and result types.
+struct ShaderCode {
+    ShaderStage stage;
+    str name;     // the Bismuth function
+    str entry;    // the entry point's name in spirv, msl and hlsl
+    str spirv;    // SPIR-V 1.3 module (Vulkan 1.1), little-endian words
+    str msl;      // Metal Shading Language 2.0 source
+    str hlsl;     // HLSL source for shader model 5.0 (vs_5_0, ps_5_0, cs_5_0)
+    i32 groupX;   // compute: workgroup size
+    i32 groupY;
+    i32 groupZ;
+    i32 bufferCount;                       // vertex: vertex buffers, one per vertex struct parameter
+    [8]ShaderVertexBuffer buffers;
+    i32 attrCount;                         // vertex: attributes, one per field
+    [16]ShaderVertexAttr attrs;
+    i32 bindingCount;                      // uniform blocks, textures, samplers, storage buffers
+    [16]ShaderBinding bindings;
+}
+
+enum ShaderStage { Vertex, Fragment, Compute }
+
+// ShaderVertexBuffer is the layout of vertex buffer slot i: the size of
+// its struct, and whether it advances per instance (@instance).
+struct ShaderVertexBuffer {
+    i32 stride;
+    bool instance;
+}
+
+// ShaderVertexAttr is attribute `location`, read from vertex buffer
+// `buffer` at byte `offset`. HLSL reads it as TEXCOORD<location>, Metal as
+// [[attribute(location)]].
+struct ShaderVertexAttr {
+    i32 location;
+    i32 buffer;
+    i32 offset;
+    ShaderVertexFormat format;
+}
+
+enum ShaderVertexFormat { None, Float, Float2, Float3, Float4, Int, Int2, Int3, Int4, Uint, Uint2, Uint3, Uint4, Unorm8x4 }
+
+enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
+
+// ShaderBinding is where one resource parameter is bound on each backend:
+// Vulkan descriptor `set` and `binding`; the Metal buffer, texture or
+// sampler table index `metal`; the D3D register `hlsl` of its class (b for
+// uniforms, t for textures and read-only storage, s for samplers, u for
+// read-write storage). `slot` numbers the stage's bindings of one kind in
+// parameter order; `size` is a uniform block's size or a storage
+// buffer's element stride.
+struct ShaderBinding {
+    ShaderBindingKind kind;
+    i32 slot;
+    i32 size;
+    i32 set;
+    i32 binding;
+    i32 metal;
+    i32 hlsl;
+}
+
+impl ShaderCode {
+    // binding returns the binding of the kind's slot, or null.
+    fn binding(view self, ShaderBindingKind kind, int slot) : ShaderBinding? {
+        for i in 0..int(self.bindingCount) {
+            let b = self.bindings[i];
+            if b.kind == kind && int(b.slot) == slot { return b; }
+        }
+        null
+    }
+}
+
+// ---------------------------------------------------------------- resources
+
+// Texture2D is a 2D texture of RGBA texels. On the GPU it is a texture
+// binding; on the CPU it reads texels from memory (row-major, top row first).
+struct Texture2D {
+    priv i32 w;
+    priv i32 h;
+    priv Slice<vec4> texels;
+}
+
+enum SamplerFilter { Nearest, Linear }
+enum SamplerWrap { Clamp, Repeat }
+
+// Sampler says how a texture is filtered and wrapped. On the GPU it is a
+// sampler binding, configured by the renderer; these fields drive the CPU
+// implementation.
+struct Sampler {
+    SamplerFilter filter = SamplerFilter.Linear;
+    SamplerWrap wrap = SamplerWrap.Clamp;
+}
+
+impl Texture2D {
+    fn new(i32 width, i32 height, Slice<vec4> texels) : Texture2D {
+        if int(width) * int(height) > texels.len() {
+            panic("Texture2D {width}x{height} needs {int(width) * int(height)} texels, got {texels.len()}");
+        }
+        Texture2D { w: width, h: height, texels: texels }
+    }
+
+    // size is the texture's size in texels.
+    fn size(view self) : ivec2 { ivec2(self.w, self.h) }
+
+    // load reads one texel, with no filtering.
+    fn load(view self, ivec2 p) : vec4 {
+        self.texel(p.x.clampTo(0, self.w - 1), p.y.clampTo(0, self.h - 1))
+    }
+
+    // sample filters the texture at uv (0..1 across the texture).
+    fn sample(view self, Sampler s, vec2 uv) : vec4 {
+        let fx = uv.x * f32(self.w);
+        let fy = uv.y * f32(self.h);
+        if s.filter == SamplerFilter.Nearest {
+            return self.texel(self.wrap(s, i32(fx.floor())), self.wrapY(s, i32(fy.floor())));
+        }
+        let x = fx - 0.5;
+        let y = fy - 0.5;
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let tx = x - x0;
+        let ty = y - y0;
+        let ix = i32(x0);
+        let iy = i32(y0);
+        let a = self.texel(self.wrap(s, ix), self.wrapY(s, iy));
+        let b = self.texel(self.wrap(s, ix + 1), self.wrapY(s, iy));
+        let c = self.texel(self.wrap(s, ix), self.wrapY(s, iy + 1));
+        let d = self.texel(self.wrap(s, ix + 1), self.wrapY(s, iy + 1));
+        a.lerp(b, tx).lerp(c.lerp(d, tx), ty)
+    }
+
+    // sampleLevel samples mip level lod; CPU textures have one level.
+    fn sampleLevel(view self, Sampler s, vec2 uv, f32 lod) : vec4 { self.sample(s, uv) }
+
+    fn texel(view self, i32 x, i32 y) : vec4 { self.texels[int(y) * int(self.w) + int(x)] }
+
+    fn wrap(view self, Sampler s, i32 i) : i32 { wrapIndex(s.wrap, i, self.w) }
+    fn wrapY(view self, Sampler s, i32 i) : i32 { wrapIndex(s.wrap, i, self.h) }
+}
+
+fn wrapIndex(SamplerWrap w, i32 i, i32 n) : i32 {
+    if w == SamplerWrap.Repeat { return ((i % n) + n) % n; }
+    i.clampTo(0, n - 1)
+}
+
+// Rgba8 is a color as four bytes. As a field of a vertex struct it is a
+// normalized 8-bit attribute (4 bytes in the vertex buffer); shader code
+// reads it with toVec4().
+struct Rgba8 {
+    u8 r;
+    u8 g;
+    u8 b;
+    u8 a;
+}
+
+impl Rgba8 {
+    fn new(u8 r, u8 g, u8 b, u8 a) : Rgba8 { Rgba8 { r: r, g: g, b: b, a: a } }
+    // toVec4 is the color with each channel scaled to 0..1.
+    fn toVec4(self) : vec4 {
+        vec4(f32(self.r) / 255.0, f32(self.g) / 255.0, f32(self.b) / 255.0, f32(self.a) / 255.0)
+    }
+}
+
+// discard ends a fragment invocation without writing its outputs. On the
+// CPU it panics.
+fn discard() : never { panic("fragment discarded") }
+
+// ---------------------------------------------------------------- math
+
+@cname("expf") extern c fn cexpf(f32 x) : f32;
+@cname("exp2f") extern c fn cexp2f(f32 x) : f32;
+@cname("logf") extern c fn clogf(f32 x) : f32;
+@cname("log2f") extern c fn clog2f(f32 x) : f32;
+@cname("truncf") extern c fn ctruncf(f32 x) : f32;
+@cname("atanf") extern c fn catanf(f32 x) : f32;
+
+fn fract(f32 x) : f32 { x - x.floor() }
+fn mix(f32 a, f32 b, f32 t) : f32 { a + (b - a) * t }
+fn step(f32 edge, f32 x) : f32 { x < edge ? 0.0 : 1.0 }
+fn smoothstep(f32 e0, f32 e1, f32 x) : f32 {
+    let t = ((x - e0) / (e1 - e0)).clampTo(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn saturate(f32 x) : f32 { x.clampTo(0.0, 1.0) }
+fn exp(f32 x) : f32 { cexpf(x) }
+fn exp2(f32 x) : f32 { cexp2f(x) }
+fn ln(f32 x) : f32 { clogf(x) }
+fn log2(f32 x) : f32 { clog2f(x) }
+fn inverseSqrt(f32 x) : f32 { 1.0 / core.fsqrt(x) }
+fn atan(f32 x) : Angle { Angle { radians: catanf(x) } }
+
+fn trunc(f32 x) : f32 { ctruncf(x) }
+
+impl vec2 {
+    fn floor(self) : vec2 { vec2(self.x.floor(), self.y.floor()) }
+    fn ceil(self) : vec2 { vec2(self.x.ceil(), self.y.ceil()) }
+    fn round(self) : vec2 { vec2(self.x.round(), self.y.round()) }
+    fn fract(self) : vec2 { self - self.floor() }
+    fn sqrt(self) : vec2 { vec2(core.fsqrt(self.x), core.fsqrt(self.y)) }
+    fn clamp(self, vec2 lo, vec2 hi) : vec2 { self.max(lo).min(hi) }
+    fn saturate(self) : vec2 { self.clamp(vec2(0.0), vec2(1.0)) }
+    fn step(self, vec2 x) : vec2 { vec2(step(self.x, x.x), step(self.y, x.y)) }
+}
+
+impl vec3 {
+    fn floor(self) : vec3 { vec3(self.x.floor(), self.y.floor(), self.z.floor()) }
+    fn ceil(self) : vec3 { vec3(self.x.ceil(), self.y.ceil(), self.z.ceil()) }
+    fn round(self) : vec3 { vec3(self.x.round(), self.y.round(), self.z.round()) }
+    fn fract(self) : vec3 { self - self.floor() }
+    fn sqrt(self) : vec3 { vec3(core.fsqrt(self.x), core.fsqrt(self.y), core.fsqrt(self.z)) }
+    fn clamp(self, vec3 lo, vec3 hi) : vec3 { self.max(lo).min(hi) }
+    fn saturate(self) : vec3 { self.clamp(vec3(0.0), vec3(1.0)) }
+    fn step(self, vec3 x) : vec3 { vec3(step(self.x, x.x), step(self.y, x.y), step(self.z, x.z)) }
+    fn reflect(self, vec3 n) : vec3 { self - n * (2.0 * n.dot(self)) }
+}
+
+impl vec4 {
+    fn new(vec2 xy, f32 z, f32 w) : vec4 { vec4 { x: xy.x, y: xy.y, z: z, w: w } }
+    fn floor(self) : vec4 { vec4(self.x.floor(), self.y.floor(), self.z.floor(), self.w.floor()) }
+    fn ceil(self) : vec4 { vec4(self.x.ceil(), self.y.ceil(), self.z.ceil(), self.w.ceil()) }
+    fn round(self) : vec4 { vec4(self.x.round(), self.y.round(), self.z.round(), self.w.round()) }
+    fn fract(self) : vec4 { self - self.floor() }
+    fn sqrt(self) : vec4 { vec4(core.fsqrt(self.x), core.fsqrt(self.y), core.fsqrt(self.z), core.fsqrt(self.w)) }
+    fn clamp(self, vec4 lo, vec4 hi) : vec4 { self.max(lo).min(hi) }
+    fn saturate(self) : vec4 { self.clamp(vec4(0.0), vec4(1.0)) }
+    fn step(self, vec4 x) : vec4 { vec4(step(self.x, x.x), step(self.y, x.y), step(self.z, x.z), step(self.w, x.w)) }
+}

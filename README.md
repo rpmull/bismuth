@@ -189,6 +189,6 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: buffers, pipelines, draws, D3D12, benchmarks against bgfx ([docs/graphics.md](docs/graphics.md)) |
-| [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL |
+| [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL: **done** ([docs/shaders.md](docs/shaders.md)); next: `match` and `ref` parameters in shaders, more texture kinds |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window`: done (xdg-shell, libdecor or server-side decorations, xkbcommon text, Vulkan surface; variadic C function pointers); left: HiDPI scale, preedit text, a GNOME run |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI on `std gfx` |
