@@ -22,6 +22,7 @@ package ir
 
 import (
 	"fmt"
+	"strings"
 	"math"
 )
 
@@ -662,3 +663,33 @@ func (m *Module) Import(name string, sig *Sig, lib string) *Func {
 // Float helpers for constants.
 func Float32Bits(f float64) int64 { return int64(math.Float32bits(float32(f))) }
 func Float64Bits(f float64) int64 { return int64(math.Float64bits(f)) }
+
+// LibFile is the file a library named without an extension stands for on
+// the target OS (linux, windows or darwin): "gfx" is libgfx.so on Linux,
+// gfx.dll on Windows and libgfx.dylib on macOS, and "c" and "m" are the C
+// library. Names with an extension or a directory are files already and are
+// returned as they are.
+func LibFile(os, lib string) string {
+	if lib == "" || strings.ContainsAny(lib, "./\\") {
+		return lib
+	}
+	switch os {
+	case "windows":
+		if lib == "c" || lib == "m" {
+			return "ucrtbase.dll"
+		}
+		return strings.ToLower(lib) + ".dll"
+	case "darwin":
+		if lib == "c" || lib == "m" || lib == "System" {
+			return "/usr/lib/libSystem.B.dylib"
+		}
+		return "lib" + lib + ".dylib"
+	}
+	switch lib {
+	case "c":
+		return "libc.so.6"
+	case "m":
+		return "libm.so.6"
+	}
+	return "lib" + lib + ".so"
+}

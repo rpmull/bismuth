@@ -4,7 +4,7 @@ The toolchain is two binaries built from this repository:
 
 | Binary | What |
 |---|---|
-| `bic` | compiler (`build`, `run`, `check`, `ir`), formatter (`fmt`) and language server (`lsp`) |
+| `bic` | compiler (`build`, `run`, `check`, `ir`), C binding generator (`bindgen`), formatter (`fmt`) and language server (`lsp`) |
 | `bils` | the language server on its own, for editors that expect a dedicated binary |
 
 ```sh
@@ -12,6 +12,24 @@ scripts/install.sh          # go build both into ~/.local/bin
 # or
 go install ./cmd/bic ./cmd/bils
 ```
+
+## bic bindgen
+
+```sh
+bic bindgen gfx.h -o gfx.bi           # bindings for Linux, Windows and macOS
+bic bindgen --lib raylib -I include raylib.h -o raylib.bi
+bic bindgen --target windows gfx.h    # one target, to stdout
+```
+
+Writes a C header's functions, structs, enums and macros as Bismuth
+declarations (`extern c fn`, `struct`, `type`, `const`) to check in, so
+building needs no C compiler (generating does: it runs `$CC`, else `cc`).
+Functions are linked from the library `--lib` names, by default the
+header's name (`gfx` links `libgfx.so`, `gfx.dll` or `libgfx.dylib`).
+When the declarations differ between targets, each gets its own file
+(`gfx_linux.bi`, `gfx_windows.bi`, `gfx_darwin.bi`) and `import gfx`
+picks the target's. What it cannot translate is left out with a note on
+stderr. See [c-interop.md](c-interop.md).
 
 ## bic fmt
 
