@@ -200,8 +200,16 @@ func (L *Lower) genFunc(fi *FuncInst) {
 	L.fs.pos = f.Pos
 	L.pushFrame("fn")
 	pi := 0
+	if !fd.ExportC {
+		// the result slot and owned copies of aggregate arguments are the
+		// callee's alone (callFiVals passes fresh temporaries)
+		f.NoAlias = make([]bool, len(f.ParamValues))
+	}
 	if sh.sret {
 		L.fs.sret = f.ParamValues[0]
+		if f.NoAlias != nil {
+			f.NoAlias[0] = true
+		}
 		pi++
 	}
 	if f.Sig != nil && f.Sig.RetStruct && len(f.Params) == len(f.Sig.Params)+1 {
@@ -226,6 +234,9 @@ func (L *Lower) genFunc(fi *FuncInst) {
 			return
 		}
 		// owned aggregate in caller-provided memory
+		if f.NoAlias != nil {
+			f.NoAlias[pi-1] = true
+		}
 		L.fs.locals[s] = pv
 		L.addVar(s, t, pv, true, nparam)
 		L.addDrop(pv, t)

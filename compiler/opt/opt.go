@@ -199,6 +199,7 @@ var Passes = map[string]FuncPass{
 	"switchform":   FormSwitches,
 	"layout":       Layout,
 	"deadloops":    DeleteDeadLoops,
+	"indvars":      IndVarExits,
 }
 
 // RunPass runs the named function pass over every defined function of m.
@@ -391,6 +392,7 @@ func (c *Ctx) mainPipeline(f *ir.Func) {
 		step("loopsimplify", func(c *Ctx, f *ir.Func) bool { return LoopSimplify(f) })
 		step("licm", LICM)
 		step("gvn", GVN)
+		step("indvars", IndVarExits)
 		step("bce", BCE)
 		step("deadloops", DeleteDeadLoops)
 		step("simplifycfg", SimplifyCFG)

@@ -534,6 +534,11 @@ type Func struct {
 	NoInline   bool
 	// Lib names the shared library for imports ("" = libc).
 	Lib string
+	// NoAlias[i] marks parameter i as a pointer to memory that nothing
+	// else the function can reach points into: the caller's slot for an
+	// aggregate result, or an aggregate argument the caller copied for
+	// this call (the frontend sets it; see opt's alias analysis).
+	NoAlias []bool
 
 	// Debug information (debug.go): the declaration's position, the
 	// inlined-at chains of values copied from other functions, and the

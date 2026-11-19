@@ -650,7 +650,19 @@ func (L *Lower) ownedRead(p *ir.Value, t Type) lval {
 
 func (L *Lower) unwrapExpr(u *Unwrap) lval {
 	xt := finalType(u.X)
-	p := L.ownLval(L.expr(u.X), xt)
+	r := L.expr(u.X)
+	if n, ok := xt.(*NullableT); ok && r.agg && !r.owned {
+		// x! of a place: test it there and lend the value, as the place
+		// itself would be (a consumer that needs its own copy makes one)
+		okB, badB := L.newBlock(), L.newBlock()
+		L.branch(L.nullHas(r.v, xt), okB, badB)
+		L.setBlock(badB)
+		curPos = u.Pos
+		L.panicMsg("unwrapped a null value")
+		L.setBlock(okB)
+		return L.placeRead(r.v, n.Elem)
+	}
+	p := L.ownLval(r, xt)
 	okB, badB := L.newBlock(), L.newBlock()
 	if n, ok := xt.(*NullableT); ok {
 		has := L.nullHas(p, xt)

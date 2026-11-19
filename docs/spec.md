@@ -372,7 +372,7 @@ print(s.describe());                              // spinner#1
 - **Generic bounds.** A struct name is a bound: `fn firstOf<T: Component>(...)` accepts `Component` and the structs extending it.
 - **Assignment through a reference** replaces the base part and keeps the object what it is: in `fn reset(ref Component c) { c = ... }` given a `Spinner`, the spinner's own fields are untouched.
 
-Only the first struct of a family can introduce virtual methods into a family that has none; later ones add more freely. Generic and `packed` structs can't extend or be extended yet.
+A family's virtual methods start in its first struct: a struct extending one that has none can't add any, and once the first has some, every level can add more. Generic and `packed` structs can't extend or be extended yet.
 
 ### Cost
 
@@ -847,4 +847,5 @@ fn main() : void ! GameError {
 - [ ] **Units of measure.** Only `Angle` is built in. Should `m`, `s` and `m/s` become checked types like `Angle`?
 - [ ] **Contracts.** The survey left out `expect`/`ensure`. Ranged types cover part of that need. Are invariant checks wanted too?
 - [ ] **Default alignment.** Should plain structs stay naturally aligned, or should `packed` be the default with an aligned opt-out?
+- [ ] **Interfaces.** A struct has one base. Should there be field-less interfaces a struct can take several of (dispatched through a second pointer, as Go's interfaces are), or do bases and generic bounds cover enough?
 - [ ] **Hot reload scope.** Should `@hot` be per function, per module, or the whole program in dev builds?

@@ -507,6 +507,23 @@ func (pr *prover) nonNeg(b *ir.Block, x *ir.Value, extra []fact, depth int) bool
 			}
 		}
 	}
+	// x = a + c or a * c with a, c >= 0 and small enough not to overflow
+	if (x.Op == ir.OpAdd || x.Op == ir.OpMul) && !(x.Op == ir.OpAdd && isC(x.Args[1], 1)) {
+		a, c := x.Args[0], x.Args[1]
+		if pr.nonNeg(b, a, extra, depth+1) && pr.nonNeg(b, c, extra, depth+1) {
+			ha, ok1 := pr.upperS(b, a, extra, depth+1)
+			hc, ok2 := pr.upperS(b, c, extra, depth+1)
+			max := ir.MaxSigned(x.Type)
+			if ok1 && ok2 {
+				if x.Op == ir.OpAdd && ha <= max-hc {
+					return true
+				}
+				if x.Op == ir.OpMul && (hc == 0 || ha <= max/hc) {
+					return true
+				}
+			}
+		}
+	}
 	// x = a + 1 with a >= 0 and a <s z for some z (cannot overflow)
 	if x.Op == ir.OpAdd && isC(x.Args[1], 1) {
 		a := x.Args[0]
@@ -522,6 +539,30 @@ func (pr *prover) nonNeg(b *ir.Block, x *ir.Value, extra []fact, depth int) bool
 		}
 	}
 	return false
+}
+
+// upperS finds a bound h with x <=s h at b: from x's range, or from a
+// value x is compared with somewhere whose range is bounded.
+func (pr *prover) upperS(b *ir.Block, x *ir.Value, extra []fact, depth int) (int64, bool) {
+	t := x.Type
+	max := ir.MaxSigned(t)
+	best := pr.rangeOf(b, x, extra, 0).shi
+	if best < max || depth > 12 {
+		return best, best < max
+	}
+	for _, z := range pr.cmpUsers[x] {
+		if z.Type != t || z == x || pr.budget <= 0 {
+			continue
+		}
+		zr := pr.rangeOf(b, z, extra, 0)
+		if zr.shi == max || zr.shi-1 >= best {
+			continue
+		}
+		if pr.holds(b, ir.PredSLT, x, z, extra, depth+1) {
+			best = zr.shi - 1
+		}
+	}
+	return best, best < max
 }
 
 // BCE folds provably constant integer comparisons (see above).

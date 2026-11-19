@@ -1,0 +1,214 @@
+package opt
+
+import "git.philab.io/ryan/bismuth/compiler/ir"
+
+// IndVarExits replaces the uses after a loop of values that change by a
+// constant on each iteration (induction variables, and sums of them and
+// constants) with the value they end the loop with, when the number of
+// iterations follows from the loop's exit test. After a loop of pushes
+// into a List, its length is then a constant, which bounds-check
+// elimination uses to drop the checks of the loops that read it.
+func IndVarExits(c *Ctx, f *ir.Func) bool {
+	lc := newLoopCtx(f)
+	changed := false
+	for _, l := range lc.lf.Loops {
+		if indVarExit(lc, f, l) {
+			changed = true
+		}
+	}
+	if changed {
+		f.ComputeUses()
+		DCE(f)
+	}
+	return changed
+}
+
+// affine is the value base + step*t on iteration t (t = 0 on the first).
+type affine struct{ base, step int64 }
+
+// small bounds the constants the pass computes with, far from overflow.
+const indVarLimit = int64(1) << 40
+
+func smallInt(x int64) bool { return x > -indVarLimit && x < indVarLimit }
+
+func indVarExit(lc *loopCtx, f *ir.Func, l *ir.Loop) bool {
+	ph := l.Preheader()
+	lat := l.Latches()
+	if ph == nil || len(lat) != 1 {
+		return false
+	}
+	exits := l.ExitingBlocks()
+	if len(exits) != 1 {
+		return false
+	}
+	ex := exits[0]
+	if ex.Kind != ir.BlockIf || len(ex.Controls) != 1 || !lc.dom.Dominates(ex, lat[0]) {
+		return false
+	}
+	h := l.Header
+	phIdx, latIdx := h.PredIndex(ph), h.PredIndex(lat[0])
+	affs := map[*ir.Value]affine{}
+	for _, p := range h.Phis() {
+		if p.Type != ir.I64 {
+			continue
+		}
+		s, ok := cbits(p.Args[phIdx])
+		if !ok || !smallInt(int64(s)) {
+			continue
+		}
+		nx := p.Args[latIdx]
+		var d int64
+		switch {
+		case nx.Op == ir.OpAdd && nx.Args[0] == p && isConst(nx.Args[1]):
+			d = int64(ir.ConstBits(nx.Args[1]))
+		case nx.Op == ir.OpAdd && nx.Args[1] == p && isConst(nx.Args[0]):
+			d = int64(ir.ConstBits(nx.Args[0]))
+		case nx.Op == ir.OpSub && nx.Args[0] == p && isConst(nx.Args[1]):
+			d = -int64(ir.ConstBits(nx.Args[1]))
+		default:
+			continue
+		}
+		if d == 0 || !smallInt(d) {
+			continue
+		}
+		affs[p] = affine{int64(s), d}
+	}
+	if len(affs) == 0 {
+		return false
+	}
+	var affOf func(v *ir.Value, depth int) (affine, bool)
+	affOf = func(v *ir.Value, depth int) (affine, bool) {
+		if a, ok := affs[v]; ok {
+			return a, true
+		}
+		if v.Type != ir.I64 || depth > 6 {
+			return affine{}, false
+		}
+		if x, ok := cbits(v); ok && v.Op == ir.OpConst {
+			if !smallInt(int64(x)) {
+				return affine{}, false
+			}
+			return affine{int64(x), 0}, true
+		}
+		if !definedIn(l, v) {
+			return affine{}, false
+		}
+		switch v.Op {
+		case ir.OpAdd, ir.OpSub:
+			x, ok1 := affOf(v.Args[0], depth+1)
+			y, ok2 := affOf(v.Args[1], depth+1)
+			if !ok1 || !ok2 {
+				return affine{}, false
+			}
+			if v.Op == ir.OpSub {
+				y = affine{-y.base, -y.step}
+			}
+			r := affine{x.base + y.base, x.step + y.step}
+			if !smallInt(r.base) || !smallInt(r.step) {
+				return affine{}, false
+			}
+			return r, true
+		}
+		return affine{}, false
+	}
+	// the exit test: leave on the first iteration t where q(L(t), k) holds
+	cmp := ex.Controls[0]
+	if cmp.Op != ir.OpICmp || cmp.Args[0].Type != ir.I64 {
+		return false
+	}
+	q := ir.Pred(cmp.AuxInt)
+	if l.Contains(ex.Succs[0]) {
+		q = q.Inverted() // the true edge stays in the loop
+	}
+	x, ok1 := affOf(cmp.Args[0], 0)
+	y, ok2 := affOf(cmp.Args[1], 0)
+	if !ok1 || !ok2 {
+		return false
+	}
+	if x.step == 0 {
+		x, y, q = y, x, q.Swapped()
+	}
+	if x.step == 0 || y.step != 0 {
+		return false
+	}
+	t, ok := firstTrip(q, x, y.base)
+	if !ok {
+		return false
+	}
+	// values used after the loop that the exiting iteration computed
+	changed := false
+	exitVal := func(v *ir.Value) *ir.Value {
+		if v.Block == nil || !l.Contains(v.Block) || !lc.dom.Dominates(v.Block, ex) {
+			return nil
+		}
+		a, ok := affOf(v, 0)
+		if !ok || a.step == 0 {
+			return nil
+		}
+		hi, lo := a.step*t, a.base
+		if !smallInt(a.step) || t != 0 && (hi/t != a.step || !smallInt(hi)) {
+			return nil
+		}
+		return f.ConstInt(ir.I64, lo+hi)
+	}
+	for _, b := range f.Blocks {
+		if l.Contains(b) {
+			continue
+		}
+		for _, v := range b.Values {
+			for i, a := range v.Args {
+				if r := exitVal(a); r != nil {
+					v.Args[i] = r
+					changed = true
+				}
+			}
+		}
+		for i, ctl := range b.Controls {
+			if r := exitVal(ctl); r != nil {
+				b.Controls[i] = r
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// firstTrip returns the first t >= 0 for which q(base + step*t, k) holds.
+func firstTrip(q ir.Pred, x affine, k int64) (int64, bool) {
+	a, b := x.base, x.step
+	if !smallInt(k) {
+		return 0, false
+	}
+	switch q {
+	case ir.PredSLE:
+		q, k = ir.PredSLT, k+1
+	case ir.PredSGE:
+		q, k = ir.PredSGT, k-1
+	}
+	if q == ir.PredSGT { // a + b t > k  <=>  -a - b t < -k
+		q, a, b, k = ir.PredSLT, -a, -b, -k
+	}
+	switch q {
+	case ir.PredEQ:
+		d := k - a
+		if d%b != 0 || d/b < 0 {
+			return 0, false
+		}
+		return d / b, true
+	case ir.PredNE:
+		if a != k {
+			return 0, true
+		}
+		return 1, true
+	case ir.PredSLT:
+		if a < k {
+			return 0, true
+		}
+		if b >= 0 {
+			return 0, false // never leaves
+		}
+		n := a - k + 1 // > 0: steps of -b needed
+		return (n + (-b) - 1) / (-b), true
+	}
+	return 0, false
+}
