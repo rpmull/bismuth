@@ -20,6 +20,9 @@ on:
       dump:
         description: Benchmarks to print the optimized IR and machine code of (space-separated)
         default: ""
+      base:
+        description: Also time the bic built from this branch or commit ("base"; empty for none)
+        default: "main"
 jobs:
   bench:
     runs-on: [ubuntu-24.04, x64]
@@ -29,7 +32,16 @@ jobs:
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: bic
-        run: go build -o bic ./cmd/bic
+        env:
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          go build -o bic ./cmd/bic
+          if [ -n "$BASE_REF" ]; then
+            git fetch -q --depth=1 origin "$BASE_REF"
+            git worktree add -q /tmp/bench-base FETCH_HEAD
+            (cd /tmp/bench-base && go build -o "$OLDPWD/bic-base" ./cmd/bic)
+            git worktree remove --force /tmp/bench-base
+          fi
       - name: benchmarks
         env:
           RUNS: ${{ inputs.runs }}
@@ -39,6 +51,7 @@ jobs:
           gcc --version | head -1
           command -v rustc >/dev/null && rustc --version || echo "no rustc on this runner: Rust twins skipped"
           if [ "$ALL" != "true" ]; then export QUICK=1; fi
+          if [ -x bic-base ]; then export BASE=./bic-base; fi
           sh bench/run.sh ./bic $ONLY
       - name: generated code
         if: ${{ inputs.dump != '' }}

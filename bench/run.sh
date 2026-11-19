@@ -6,6 +6,7 @@
 # prints the compile time and the best of $RUNS (default 3) run times.
 # Usage: bench/run.sh [path/to/bic] [benchmark...]
 #   QUICK=1 bench/run.sh   only the default build, gcc -O2 and rustc
+#   BASE=old/bic bench/run.sh   also another bic's default build ("base")
 set -e
 BIC=${1:-bic}
 [ $# -gt 0 ] && shift
@@ -17,6 +18,11 @@ now() { date +%s%N; }
 BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
+# BASE=path/to/another/bic adds its default build, to compare compilers
+if [ -n "$BASE" ]; then
+    case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") ;; esac
+    PROFILES="base|$PROFILES"
+fi
 command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')
 printf "%-6s %-22s %8s %8s  %s\n" bench profile compile run output
 for b in $BENCHES; do
@@ -30,6 +36,12 @@ for b in $BENCHES; do
         "gcc "*) gcc ${p#gcc } -o "$exe" $b.c -lm ;;
         rustc) rustc -C opt-level=3 -o "$exe" $b.rs ;;
         default) $BIC build -o "$exe" $b.bi ;;
+        base)
+            if ! $BASE build -o "$exe" $b.bi >/dev/null 2>&1; then
+                printf "%-6s %-22s %8s %8s  %s\n" $b base - - "(the base bic can't build it)"
+                IFS='|'
+                continue
+            fi ;;
         *) $BIC build $p -o "$exe" $b.bi ;;
         esac
         ct=$(( ($(now) - start) / 1000000 ))
