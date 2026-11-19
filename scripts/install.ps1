@@ -47,8 +47,10 @@ try {
     Get-BismuthFile $api $list
     $releases = Get-Content -Raw -LiteralPath $list | ConvertFrom-Json
     $tag = $releases |
-      Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v\d+\.\d+(\.\d+)?$' } |
-      Sort-Object { [version]$_.tag_name.Substring(1) } -Descending |
+      Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?$' } |
+      Sort-Object -Descending -Property `
+        @{ Expression = { [version]($_.tag_name.Substring(1) -replace '-.*$', '') } },
+        @{ Expression = { $_.tag_name -notmatch '-' } } |
       Select-Object -First 1 -ExpandProperty tag_name
     if (-not $tag) { throw "no releases listed at $api" }
   }
