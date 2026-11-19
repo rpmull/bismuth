@@ -78,7 +78,7 @@ for `bils` are in [`editors/`](editors).
 | Platform | bic runs | Programs it builds |
 |---|---|---|
 | Linux x64 | yes | native ELF |
-| Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md); `bic run` interprets the few programs the arm64 backend doesn't cover yet), or x86-64 with `--arch amd64` |
+| Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md)), or x86-64 with `--arch amd64` |
 | Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
 | macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
 | macOS, Intel | yes | native Mach-O |
@@ -184,7 +184,7 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 
 | Issue | What |
 |---|---|
-| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux is done, C structs by value included ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O and Windows on Arm wait for hardware to test on |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, install) once the macOS runner is back |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: buffers, pipelines, draws, D3D12, benchmarks against bgfx ([docs/graphics.md](docs/graphics.md)) |

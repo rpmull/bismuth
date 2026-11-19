@@ -33,7 +33,7 @@ func TestARM64(t *testing.T) {
 		{"GlobalsAndFuncPtrs", TestGlobalsAndFuncPtrs}, {"ManyArgs", TestManyArgs}, {"Atomics", TestAtomics},
 		{"RegisterPressure", TestRegisterPressure}, {"DlsymExport", TestDlsymExport},
 		{"AlignedAllocaAndDebug", TestAlignedAllocaAndDebug}, {"CStructABI", TestCStructABI},
-		{"CStructABIAAPCS", TestCStructABIAAPCS},
+		{"CStructABIAAPCS", TestCStructABIAAPCS}, {"DivByConst", TestDivByConst}, {"ShiftOperands", TestShiftOperands},
 		{"IntBinOps", TestIntBinOps}, {"IntCompares", TestIntCompares}, {"Conversions", TestConversions},
 		{"FloatOps", TestFloatOps}, {"SelectForms", TestSelectForms}, {"RandomPrograms", TestRandomPrograms},
 	} {
