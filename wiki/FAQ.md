@@ -88,10 +88,6 @@ run twice. Pass it as `view`/`ref`, or give it a `clone` method. See
 Raw memory is only available in `unsafe { }`. You rarely need it: use
 `List`, an `Arena`, or `new T { }`.
 
-**`expected ';', found ':'` in a `for` header**
-A struct literal directly after `in` is read as the loop body. Bind it
-first: `let cd = Countdown { n: 3 }; for i in cd { ... }`.
-
 **`?.` after `?`**
 `fs.readText(p)?.len` reads as a null-safe access. To take a field of an
 unwrapped result, use parentheses: `(fs.readText(p)?).len`.

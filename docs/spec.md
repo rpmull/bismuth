@@ -262,6 +262,8 @@ let p = Player { id: 1, name: "ryan", pos: vec3(0), team: Team.Red };
 
 Structs carry no boilerplate. Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
 
+A struct literal can stand in the head of `if`, `while`, `match` and `for ... in` (`for i in Countdown { n: 3 } { ... }`): no block starts with `name:`, so `T { name: ...` there is a literal. An empty `T {}` in a head is read as `T` followed by the body.
+
 ### Packed layout
 
 A plain struct uses natural alignment, and its layout is still deterministic and documented. Add `packed` to remove all padding. `packed(be)` or `packed(le)` also fixes the byte order, which is what network and file formats need.
