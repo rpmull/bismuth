@@ -485,6 +485,8 @@ parallel for p in particles reduce (+) alive = 0 {
 
 For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
 
+That includes objects behind an `Rc`. When an `Rc<T>` (or `Weak<T>`) is reachable from what a task is given (a spawned call's arguments and receiver, or the variables a parallel body captures; through fields, tuples, nullables, enums, arrays and type arguments such as `List<Rc<T>>`, but not raw pointers), the code the task runs must not write into a `T` through an `Rc`: no assignment, `ref` argument, `ref` method call or `for ... in ref` whose place goes through one, in the task's body or in any function it calls. Calling a function value the task was given counts as a write, since its code is unknown. Reading is allowed, and so is writing objects the task creates itself. Not checked: what closures handed to a task capture, and writes by the spawning side while a task reads.
+
 ## Built-ins
 
 ### Vector and matrix math

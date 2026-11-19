@@ -200,6 +200,8 @@ type Checker struct {
 	Lambdas []*Lambda
 	ParFors []*ForStmt
 
+	writesMemo map[*FuncInst]*fnWrites // see checkTaskSharing
+
 	cfg *Config
 	// declared but unused warnings etc.
 	structList []*StructT
@@ -1211,6 +1213,7 @@ func (c *Checker) CheckAll() {
 	}
 	c.mod = nil
 	c.drain()
+	c.checkTaskSharing()
 }
 
 func (c *Checker) drain() {

@@ -697,9 +697,11 @@ This is called a **data race**. Bismuth's defaults avoid it:
   to atomic operations, so handles can be copied and dropped from any
   thread.
 
-**One gap the compiler doesn't catch yet:** a task started with `spawn` can
-be given an `Rc` and write to the shared object, and two such tasks will
-race. The count stays correct, but the object's fields don't:
+- **Tasks can't write through a shared `Rc`.** A task started with
+  `spawn`, like a `parallel for` body, can be given an `Rc` and read the
+  object, but writing to it would race with the other threads holding a
+  handle. The compiler follows the task's code, including every function it
+  calls, and rejects the write:
 
 ```bismuth
 struct Score { int points; }
@@ -712,9 +714,23 @@ fn main() {
     let b = spawn bumpMany(score, 1_000_000);
     await a;
     await b;
-    print("points {score.points} (expected 2000000)");   // usually far less
+    print("points {score.points}");
 }
 ```
+
+```
+error: spawn bumpMany: the task writes to the Score behind an Rc shared with other threads (in bumpMany, main.bi:3); share writable state through Mutex<T>, Atomic<T> or Chan<T>, or give the task its own copy
+```
+
+  The check looks at every `Rc` reachable from what the task is given
+  (arguments, fields, lists of handles, a `parallel for`'s captured
+  variables) and at every write through an `Rc` in the code the task runs.
+  A task that receives a function value and calls it is rejected too when
+  it also gets an `Rc`, since the function could write through it. Objects
+  a task creates with `new` itself are its own to change. Two things it
+  doesn't see: what a closure handed to a task captures, and the spawning
+  code writing to an object while a task reads it; keep shared objects
+  read-only while tasks run.
 
 Share changing state between tasks through the types made for it instead:
 `Mutex<T>` (one thread at a time), `Atomic<T>` (single numbers) or
@@ -787,7 +803,7 @@ The classic memory bugs, and where each stands in safe Bismuth:
 | **Memory leak** | memory never given back | Prevented for owned values. *Possible* with `Rc` cycles (use `Weak`), or an arena you never `free()`. |
 | **Out-of-bounds access** | reading past the end of a list | Caught at run time: `panic: index 10 out of range for length 3`. (`--unchecked` builds remove this check.) |
 | **Null pointer** | using a pointer that points at nothing | Prevented at compile time: only `T?` types can be null, and they must be checked. |
-| **Data race** | two threads changing the same memory at once | Prevented for `parallel for` and plain variables. *Not yet caught* for writes through an `Rc` in spawned tasks (section 11). |
+| **Data race** | two threads changing the same memory at once | Prevented for plain variables, and for writes through an `Rc` from a spawned task or a `parallel for` body, including in the functions they call (section 11). *Not caught:* writes made by a closure handed to a task, or by the spawning side while a task reads. |
 | **GC pause** | the program freezing while memory is collected | Doesn't happen: there's no garbage collector. |
 
 ## 14. Choosing the right tool

@@ -47,6 +47,13 @@ Use `reduce (+) total = 0` on the loop, or an `Atomic<T>`, `Mutex<T>` or
 element; computed indices like `list[y * w + x]` don't, so use an
 `image.Image` (`img[x, y]`) for 2D data, or a 1D loop.
 
+**`spawn f: the task writes to the Score behind an Rc shared with other threads`**
+A spawned task (or a `parallel for` body) can read an `Rc` it is given,
+but not write through it, in its own code or in any function it calls:
+other threads hold the same object. Put the shared state in a
+`Mutex<Score>` (`s.lock(sc => { sc.points += 1; })`), an `Atomic<int>`,
+or send results back over a `Chan<T>`; or give the task its own copy.
+
 **`strings are not concatenated with +; use interpolation "{a}{b}"`**
 As it says. In loops, use a `StrBuf` or collect into a `List<str>` and
 `join`.
