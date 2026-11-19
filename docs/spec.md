@@ -623,6 +623,30 @@ let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
 let n = unsafe { strlen("bismuth".cstr()) };
 ```
 
+### Shader stages
+
+A function marked `@vertex`, `@fragment` or `@compute(x, y, z)` is a GPU shader stage, written in a subset of the language and compiled by bic to SPIR-V, MSL and HLSL. Its parameter and result types are its interface, so vertex layouts and bindings come from ordinary structs, and it stays an ordinary function that CPU code can call. `core.shader(f)` gives the compiled stage as a `ShaderCode` value, built at compile time. See [shaders.md](shaders.md).
+
+```bismuth
+struct Vertex { vec2 pos; vec4 color; }                 // a vertex buffer: one attribute per field
+struct Varyings { @position vec4 pos; vec4 color; }     // the vertex stage's result
+struct Transform { mat4 mvp; }
+
+@vertex
+fn colorVs(Vertex v, @uniform Transform t) : Varyings {
+    Varyings { pos: t.mvp * vec4(v.pos, 0.0, 1.0), color: v.color }
+}
+
+@fragment
+fn colorFs(Varyings i) : vec4 { i.color }
+
+let vs = core.shader(colorVs);   // vs.spirv, vs.msl, vs.hlsl, vs.attrs, vs.bindings
+```
+
+- **Parameters.** A struct is a vertex buffer (vertex stage) or the varyings (fragment stage); `@uniform T` is a uniform block; `Texture2D` and `Sampler` are texture and sampler bindings; `Slice<T>` is a storage buffer (`view Slice<T>`: read-only); `@vertexIndex`, `@instanceIndex`, `@frontFacing`, `@globalId`, `@localId`, `@groupId` and `@localIndex` are system values. `@instance` marks a per-instance vertex struct.
+- **Fields** of interface structs take `@position` (clip-space position, and the fragment's window position on input), `@depth` (fragment depth output) and `@flat`.
+- **The subset**: `bool`, `i32`, `u32`, `f32`, vectors, `mat4`, structs, fixed arrays, plain enums, `if`, loops, helper functions and methods. Not strings, the heap, closures, nullables, results, pointers, `f64`, recursion or `match` (yet). `int` is computed in 32 bits on the GPU. Each violation is a compile error at the expression.
+
 ## Full example
 
 This small multiplayer particle demo uses every feature above: C interop, packed network structs, ranged types, ref passing, results, nullables, an arena, nested parallel-for, async networking and hot reload.

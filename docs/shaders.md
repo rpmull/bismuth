@@ -139,11 +139,12 @@ return the new value), C functions other than the math ones std uses, and a
 storage buffer's `len()` (Metal has no buffer lengths: pass counts in a
 uniform block).
 
-**What differs from the CPU**: integer overflow wraps on the GPU and
-panics on the CPU (with checks on); an out-of-range array or buffer index
-panics on the CPU and is undefined on the GPU; float results differ in the
-last bits (and transcendental functions more, depending on the driver);
-`discard()` panics on the CPU.
+**What differs from the CPU**: `int` wraps at 32 bits on the GPU and at
+64 on the CPU (32-bit types wrap the same on both); an out-of-range array
+or buffer index or a failed conversion panics on the CPU (with checks on)
+and is undefined on the GPU; float results differ in the last bits (and
+transcendental functions more, depending on the driver); `discard()`
+panics on the CPU.
 
 ### Built-ins
 
@@ -196,7 +197,8 @@ like spirv-val, RenderDoc or a shader cache.
 
 ### For the renderer (#16)
 
-A pipeline takes two `ShaderCode`s and builds everything from them:
+The shape proposed for #16: a pipeline takes two `ShaderCode`s and builds
+everything from them.
 
 ```bismuth
 let vs = core.shader(gfx.spriteVs);
@@ -274,7 +276,12 @@ HLSL with `glslangValidator -D` (when installed), and check MSL's shape
 (no Metal compiler on Linux; macOS runs come with the renderer). A
 compute shader runs natively on the CPU, in the IR interpreter and through
 Vulkan (lavapipe in CI) from the SPIR-V bic wrote, and the three results
-are compared (`tests/gpu_test.go`).
+are compared; and std.gfx's color and GUI shaders draw the same triangles
+in a software rasterizer that calls them as functions and through Vulkan
+into an offscreen image, pixel for pixel (`tests/gpu_test.go`, with small
+dlopen-based harnesses in `tests/gpu`). Not verified yet: the MSL with a
+Metal compiler and the HLSL with D3DCompile/dxc, which need the macOS and
+Windows runners (#16 will load them there).
 
 ## 5. Later
 

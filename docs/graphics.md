@@ -9,7 +9,7 @@ Decisions taken with the owner:
 | Question | Decision |
 |---|---|
 | Renderer API shape | sokol_gfx / WebGPU style: explicit immutable objects, passes, per-thread encoders |
-| Shaders | Written in Bismuth and compiled by bic, staged: none (clears), then precompiled blobs, then Bismuth shaders |
+| Shaders | Written in Bismuth and compiled by bic to SPIR-V, MSL and HLSL (done, #17: [shaders.md](shaders.md)) |
 | Calling Vulkan, COM and Objective-C | A C function pointer type (`extern c fn(...) : R`), with libraries loaded at run time |
 | Windows backends | Vulkan and Direct3D 11 now (D3D11 falls back to WARP). Tested on mesh hosts that have Vulkan drivers. D3D12 comes later |
 
@@ -198,7 +198,9 @@ with defaults and is immutable.
   sokol.
 
 ```bismuth
-let pip = dev.pipeline({ shader: dev.shader(Sprite.shader()), layout: Sprite.vertexLayout(),
+// shaders are Bismuth functions; core.shader embeds their SPIR-V, MSL and HLSL
+// and their vertex and binding layouts at compile time (docs/shaders.md)
+let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs),
                          blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
 let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
 if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
@@ -245,19 +247,25 @@ two barriers). Slice 2 replaces it with dynamic rendering
 
 ## 3. Shaders
 
-The decision is staged, aiming at shaders written in Bismuth:
+**Done (#17): shaders are written in Bismuth** and compiled by bic; the
+design, the subset and the API the renderer uses are in
+[shaders.md](shaders.md). The plan was staged, and stage 2 (precompiled
+blobs written elsewhere) was skipped: the built-in shaders the renderer and
+the GUI need (`std/gfx/shaders.bi`) are Bismuth from the start.
 
-1. **Now: none.** Clears need no shader.
-2. **Slice 2: precompiled per-backend blobs**, embedded as data: SPIR-V for
+1. **First: none.** Clears need no shader.
+2. **Planned for slice 2: precompiled per-backend blobs**, embedded as data: SPIR-V for
    Vulkan, MSL source for Metal (`newLibraryWithSource:` compiles it at
    load), and HLSL for D3D11, compiled at load by `D3DCompile` from
-   `d3dcompiler_47.dll`, which ships with Windows 10+. A few fixed shaders
-   (sprites, colored triangles) cover the example and the GUI.
-3. **Then: Bismuth shaders.** A function marked as a shader stage, written
+   `d3dcompiler_47.dll`, which ships with Windows 10+. `core.shader` now
+   provides exactly these three, generated from Bismuth.
+3. **Bismuth shaders (done).** A function marked as a shader stage, written
    in a subset of Bismuth: scalars, `vec`/`mat`, structs, fixed arrays and
    control flow, with no heap, strings or closures. bic compiles it:
-   - to **SPIR-V** directly. It is a simple binary SSA format, and bic's IR
-     is already SSA over the same scalar types.
+   - to **SPIR-V** directly. It is a simple binary SSA format. (It is
+     built from a shader IR made from the checked AST rather than from
+     bic's SSA IR, which has already flattened vectors into byte offsets
+     and loops into an unstructured CFG: [shaders.md §4](shaders.md#4-how-bic-compiles-them).)
    - to **MSL** and **HLSL** as text, which Metal and `D3DCompile`/`dxc`
      compile at load or build time.
 
@@ -332,7 +340,7 @@ the immediate-mode tree, as egui does with AccessKit.
 | C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (#20) |
 | Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (#18) |
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (#19) |
-| Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
+| Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | **done** (#17): [shaders.md](shaders.md) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
 
@@ -357,10 +365,10 @@ logged on.
 
 1. Renderer slice 2 (#16): buffers, images, samplers, pipelines,
    bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
-   match; D3D12; multithreaded encoders; precompiled shaders; triangle
+   match; D3D12; multithreaded encoders; pipelines from `core.shader`; triangle
    and sprite examples; the benchmarks against bgfx.
 2. Native Wayland window (#18).
 3. `std ui` (immediate mode), text rendering and input (#21).
-4. Bismuth shaders (#17).
+4. Bismuth shaders (#17): done, see [shaders.md](shaders.md).
 5. `.app` bundles and Windows resources (#19).
 6. Struct-valued C callbacks on Windows (#20).

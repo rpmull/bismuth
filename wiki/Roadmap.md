@@ -14,13 +14,13 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | **Run everything on a real Mac** | macOS executables, std on Darwin, the Cocoa window, Metal and the installer are built and checked structurally, but haven't run in CI yet. Waiting on the macOS runner. |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | **Debug information** | Carry source positions through the optimizer, then DWARF line tables for ELF (gdb/lldb stepping by source line, `perf` with lines), then Mach-O, then variables at `-Og`, then CodeView/PDB for Visual Studio, WinDbg and RemedyBG. `--debug` will turn it on. |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | `gfx` learns to draw: buffers, images, samplers, pipelines, bindings, per-thread encoders, draws; Vulkan dynamic rendering; D3D11 and Metal to match; a new **Direct3D 12** backend; triangle and sprite examples; benchmarks against bgfx. |
-| [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | A checked shader subset of the language (scalars, vectors, matrices, structs, control flow) for vertex, fragment and compute stages, compiled by `bic` to SPIR-V, MSL and HLSL. Vertex layouts and bindings come from ordinary struct types. The same functions run on the CPU for tests. |
+| [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | **Done.** Functions marked `@vertex`, `@fragment` or `@compute`, in a checked subset of the language (scalars, vectors, `mat4`, structs, fixed arrays, control flow), compile to SPIR-V, MSL and HLSL with no external toolchain; `core.shader(fn)` embeds them at compile time. Vertex layouts and bindings come from the struct types; the same functions run on the CPU and in the interpreter, and CI runs a compute shader on Vulkan (lavapipe) against the CPU. Built-in color, sprite and GUI shaders are in `std.gfx`. Next: `match`, `ref` parameters, more texture kinds. See [`docs/shaders.md`](../docs/shaders.md). |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (X11 stays available), with server-side or libdecor decorations, xkbcommon text input and a Wayland Vulkan surface. Needs variadic C function pointer types in the compiler. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | An immediate-mode GUI on `gfx` (`if ui.button("Save") { ... }`): layout, widgets, a TrueType rasterizer and glyph atlas, text input with IME, clipboard, DPI scaling; later an accessibility tree. |
 | [#19](https://git.philab.io/ryan/bismuth/issues/19) | **App packaging** | `bic build --app` for macOS `.app` bundles (Info.plist, icon, signing, a path to notarization); a `.rsrc` section for Windows executables (manifest with DPI awareness, icon, version info). |
 | [#20](https://git.philab.io/ryan/bismuth/issues/20) | **Struct-valued C callbacks on Windows** | `export c fn` taking or returning structs by value under the Win64 convention, and COM methods that return structs (needed by D3D12). |
 
-Recently finished: C#-style dotted namespaces for imports, with the
+Recently finished: shaders written in Bismuth (#17), C#-style dotted namespaces for imports, with the
 standard library under `std` (`import std.net.http;`), build profiles and gcc-style flags (#8), checked-in C
 bindings with `bic bindgen` (#7), `bic install`/`upgrade`/`uninstall`
 (#6), windows and a rendered frame on all three OSes (#10), and a fix for
@@ -31,7 +31,7 @@ match arms ending in a bound error value (#22).
 1. Renderer slice 2 (#16)
 2. Native Wayland (#18)
 3. `std ui`, text rendering and input (#21)
-4. Bismuth shaders (#17)
+4. Bismuth shaders (#17): done
 5. `.app` bundles and Windows resources (#19)
 6. Struct-valued C callbacks on Windows (#20)
 

@@ -157,6 +157,22 @@ with `link "gfx"`. A name without an extension becomes the target's file
 executable finds it beside itself, `gfx.dll` on Windows (the DLL each
 function is imported from), and `libgfx.dylib` on macOS.
 
+## Shaders (`compiler/shader`, `compiler/shader_build.go`)
+
+Functions marked `@vertex`, `@fragment` or `@compute` are also compiled
+for GPUs ([shaders.md](shaders.md)). After checking, `CheckShaders` builds
+each stage and the functions it calls from their checked AST into a small
+typed, structured shader IR (vector, matrix and struct values, member
+accesses, `if`/`loop`/`break`), rejecting what the shader subset leaves
+out, and three emitters turn it into SPIR-V 1.3, MSL 2.0 and HLSL (shader
+model 5.0). `core.shader(f)` lowers to a constant `ShaderCode` with the
+three and the stage's vertex and binding layouts; `bic shader` writes
+them to files. The general SSA IR is not the input, because it has already
+flattened vectors into byte offsets and control flow into an arbitrary CFG,
+while SPIR-V needs typed access chains and structured control flow. The
+CPU copies of the same functions go through the normal pipeline. Programs
+without shader stages compile exactly as before.
+
 ## Performance
 
 `bench/run.sh` builds each benchmark in every profile, its C twin with
@@ -326,7 +342,9 @@ options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, networking (framed TCP/UDP messages with reliable UDP and
 lz4, byte streams, DNS, TLS through OpenSSL loaded at run time, an
 HTTP/1.1 client and server, WebSocket), C interop (`extern c fn`,
-`bic bindgen`, `import c`) and naming lints.
+`bic bindgen`, `import c`), naming lints, and GPU shader stages
+(`@vertex`, `@fragment`, `@compute`) compiled to SPIR-V, MSL and HLSL
+([shaders.md](shaders.md)).
 
 Platforms: bic runs on Linux, Windows and macOS (x86-64 and arm64) and
 builds x86-64 executables for all three (`--target`) and arm64 Linux ones
