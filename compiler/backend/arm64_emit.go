@@ -16,6 +16,10 @@ import (
 //	stack slots (locals, spills)
 //	outgoing stack arguments          <- sp
 //
+// With slots aligned above 16 bytes, the prologue rounds sp down to that
+// alignment after reserving the locals (sp-relative slot offsets are then
+// aligned too); the epilogue restores sp from x29 as usual.
+//
 // A leaf function without slots or saved registers keeps no frame.
 
 type a64emitter struct {
@@ -26,6 +30,7 @@ type a64emitter struct {
 	saved    []vreg
 	saveArea int64
 	locals   int64
+	realign  int64 // > 16: the prologue aligns sp down to this for over-aligned slots
 	labels   map[*mblock]arm64.Label
 	tables   []a64JumpTable
 }
@@ -61,9 +66,6 @@ func (e *a64emitter) layoutFrame(used physRegs) error {
 	sort.SliceStable(idx, func(i, j int) bool { return mf.slots[idx[i]].align > mf.slots[idx[j]].align })
 	for _, i := range idx {
 		s := &mf.slots[i]
-		if s.align > 16 {
-			return a64Unsupported("stack slot aligned to %d bytes", s.align)
-		}
 		off = (off + s.align - 1) &^ (s.align - 1)
 		s.off = off
 		off += s.size
@@ -73,6 +75,12 @@ func (e *a64emitter) layoutFrame(used physRegs) error {
 		return a64Unsupported("stack frame of %d bytes", e.locals)
 	}
 	e.frame = mf.hasCall || len(e.saved) > 0 || e.locals > 0
+	if a := mf.maxAlign(); a > 16 {
+		// Slots are laid out from sp, so aligning sp aligns them; incoming
+		// arguments are reached through x29 and the epilogue restores sp
+		// from x29.
+		e.realign = a
+	}
 	return nil
 }
 
@@ -289,7 +297,11 @@ func (e *a64emitter) prologue() {
 	a.Emit(arm64.LdStPair(false, false, arm64.PairPre, arm64.FP.Num(), arm64.LR.Num(), arm64.SP, -(16 + e.saveArea)))
 	a.Emit(arm64.MovSP(arm64.FP, arm64.SP))
 	e.saves(false)
-	if e.locals > 0 {
+	switch {
+	case e.realign > 0:
+		e.addImm(a64IP0, arm64.SP, -e.locals)
+		a.Emit(arm64.LogicImm(arm64.AND, 8, arm64.SP, a64IP0, uint64(-e.realign)))
+	case e.locals > 0:
 		e.addImm(arm64.SP, arm64.SP, -e.locals)
 	}
 }

@@ -32,6 +32,7 @@ func TestARM64(t *testing.T) {
 		{"MiscOps", TestMiscOps}, {"Switch", TestSwitch}, {"MemoryOps", TestMemoryOps},
 		{"GlobalsAndFuncPtrs", TestGlobalsAndFuncPtrs}, {"ManyArgs", TestManyArgs}, {"Atomics", TestAtomics},
 		{"RegisterPressure", TestRegisterPressure}, {"DlsymExport", TestDlsymExport},
+		{"AlignedAllocaAndDebug", TestAlignedAllocaAndDebug},
 		{"IntBinOps", TestIntBinOps}, {"IntCompares", TestIntCompares}, {"Conversions", TestConversions},
 		{"FloatOps", TestFloatOps}, {"SelectForms", TestSelectForms}, {"RandomPrograms", TestRandomPrograms},
 	} {
