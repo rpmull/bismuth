@@ -92,10 +92,6 @@ Raw memory is only available in `unsafe { }`. You rarely need it: use
 A struct literal directly after `in` is read as the loop body. Bind it
 first: `let cd = Countdown { n: 3 }; for i in cd { ... }`.
 
-**`?` on a `ref` method call**
-`ref f.write("x")?` doesn't parse; put the call in parentheses:
-`(ref f.write("x"))?;`.
-
 **`?.` after `?`**
 `fs.readText(p)?.len` reads as a null-safe access. To take a field of an
 unwrapped result, use parentheses: `(fs.readText(p)?).len`.

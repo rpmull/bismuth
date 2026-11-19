@@ -1203,8 +1203,33 @@ func (p *Parser) unary() Expr {
 	case p.is("ref"):
 		p.adv()
 		x := p.unary()
-		if c, ok := x.(*Call); ok {
+		// `ref f.write(x)?` marks the call, then propagates: the `?` and
+		// `!` postfixes bind to (ref f.write(x)), not inside the ref
+		var outer Expr
+		slot := &x
+		for {
+			switch v := (*slot).(type) {
+			case *Try:
+				if outer == nil {
+					outer = x
+				}
+				slot = &v.X
+				continue
+			case *Unwrap:
+				if outer == nil {
+					outer = x
+				}
+				slot = &v.X
+				continue
+			}
+			break
+		}
+		if c, ok := (*slot).(*Call); ok {
 			c.RefMarked = true
+			if outer != nil {
+				*slot = &RefExpr{EB: EB{Pos: pos}, X: c}
+				return outer
+			}
 		}
 		return &RefExpr{EB: EB{Pos: pos}, X: x}
 	case p.is("await"):

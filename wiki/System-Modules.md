@@ -66,13 +66,13 @@ can fail returns `T ! fs.IoError`.
 | `fs.open(path, mode) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append` or `.readWrite` |
 
 A `File` has `read(ref buf, max)`, `readAll()`, `write(text)` and
-`close()`. They change the file handle, so they're called with `ref`; to
-apply `?` to such a call, put the call in parentheses:
+`close()`. They change the file handle, so they're called with `ref`;
+`?` applies to the whole `ref` call:
 
 ```bismuth
 var f = fs.open("log.txt", .append)?;
 defer ref f.close();
-(ref f.write("started\n"))?;
+ref f.write("started\n")?;
 ```
 
 Packed structs read and write as raw bytes with no copying beyond the

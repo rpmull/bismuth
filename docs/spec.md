@@ -239,6 +239,8 @@ impl Player {
 ref player.takeHit(25);     // `ref` marks the mutating call
 ```
 
+A `?` or `!` after a `ref`-marked call applies to the call's result: `ref f.write(text)?` is `(ref f.write(text))?`.
+
 ## Structs, enums and layout
 
 ### Structs

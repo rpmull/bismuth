@@ -591,7 +591,7 @@ import fs;
 fn firstLine(str path) : str ! fs.IoError {
     var f = fs.open(path)?;
     defer ref f.close();               // runs however we leave this function
-    let text = (ref f.readAll())?;       // ? on a ref call needs the parentheses
+    let text = ref f.readAll()?;         // ? applies to the ref call
     text.lines().first() ?? ""
 }
 ```
