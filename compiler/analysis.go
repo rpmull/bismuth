@@ -331,6 +331,9 @@ func Analyze(path, src string, o AnalyzeOptions) *Analysis {
 		if a.Parsed || o.Force {
 			a.Checked = true
 			c.CheckAll()
+			if !d.HasErrors() {
+				c.CheckShaders() // shader subset errors show in the editor too
+			}
 		}
 	}()
 	func() {
