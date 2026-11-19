@@ -144,7 +144,7 @@ func (L *Lower) genFunc(fi *FuncInst) {
 			ps = append(ps, p.Type)
 		}
 		sig := L.cSig(ps, fi.Ret, false)
-		f := L.m.Import(name, sig, "")
+		f := L.m.Import(name, sig, fd.Lib)
 		if isNever(fi.Ret) {
 			f.NoReturn = true
 		}

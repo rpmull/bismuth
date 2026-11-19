@@ -1,15 +1,10 @@
 // fs: files and directories.
 
-@cname("open") extern c fn c_open(*u8 path, i32 flags, i32 mode) : i32;
-@cname("close") extern c fn c_close(i32 fd) : i32;
-@cname("unlink") extern c fn c_unlink(*u8 path) : i32;
-@cname("mkdir") extern c fn c_mkdir(*u8 path, i32 mode) : i32;
-@cname("access") extern c fn c_access(*u8 path, i32 mode) : i32;
-@cname("opendir") extern c fn c_opendir(*u8 path) : *u8;
-@cname("readdir") extern c fn c_readdir(*u8 dir) : *u8;
-@cname("closedir") extern c fn c_closedir(*u8 dir) : i32;
+// The C calls (c_open, c_close, c_unlink, c_mkdir, c_access, c_lseek), the
+// open flags and directory listing (dirOpen, dirNext, dirClose) are per OS:
+// fs_unix.bi, fs_linux.bi, fs_darwin.bi and fs_windows.bi.
+
 @cname("strerror") extern c fn c_strerror(i32 e) : *u8;
-@cname("lseek") extern c fn c_lseek(i32 fd, int off, i32 whence) : int;
 
 enum IoError {
     NotFound(str path),
@@ -18,7 +13,7 @@ enum IoError {
     Other(str message),
 }
 
-fn errnoValue() : i32 -> unsafe { core.__errno_location()[0] };
+fn errnoValue() : i32 -> unsafe { core.errnoPtr()[0] };
 
 fn ioError(str path) : IoError -> unsafe {
     let e = errnoValue();
@@ -84,10 +79,10 @@ impl File {
 
 fn open(str path, Mode mode = .read) : File ! IoError -> unsafe {
     let i32 flags = match mode {
-        read => 0,
-        write => 1 | 64 | 512,
-        append => 1 | 64 | 1024,
-        readWrite => 2 | 64,
+        read => O_RDONLY | O_BINARY,
+        write => O_WRONLY | O_CREAT | O_TRUNC | O_BINARY,
+        append => O_WRONLY | O_CREAT | O_APPEND | O_BINARY,
+        readWrite => O_RDWR | O_CREAT | O_BINARY,
     };
     let fd = c_open(path.cstr(), flags, 420);
     if fd < 0 { return ioError(path); }
@@ -96,7 +91,7 @@ fn open(str path, Mode mode = .read) : File ! IoError -> unsafe {
 
 // read returns a file's bytes.
 fn read(str path) : List<u8> ! IoError -> unsafe {
-    let fd = c_open(path.cstr(), 0, 0);
+    let fd = c_open(path.cstr(), O_RDONLY | O_BINARY, 0);
     if fd < 0 { return ioError(path); }
     let size = c_lseek(fd, 0, 2);
     c_lseek(fd, 0, 0);
@@ -144,13 +139,13 @@ fn writeBytesTo(str path, *u8 p, int n, i32 flags) : void ! IoError -> unsafe {
 }
 
 // write replaces a file's contents with text.
-fn write(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, 1 | 64 | 512);
+fn write(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY);
 
-fn append(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, 1 | 64 | 1024);
+fn append(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_APPEND | O_BINARY);
 
 fn writeBytes(str path, view List<u8> data) : void ! IoError -> unsafe {
     let s = data.asSlice();
-    writeBytesTo(path, s.data(), s.len, 1 | 64 | 512)
+    writeBytesTo(path, s.data(), s.len, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY)
 }
 
 fn exists(str path) : bool -> unsafe { c_access(path.cstr(), 0) == 0 };
@@ -165,17 +160,16 @@ fn makeDir(str path) : void ! IoError -> unsafe {
 
 // listDir returns the names in a directory (without . and ..).
 fn listDir(str path) : List<str> ! IoError -> unsafe {
-    let d = c_opendir(path.cstr());
+    let d = dirOpen(path);
     if mem.isNull(d) { return ioError(path); }
     var out = List<str>();
     loop {
-        let e = c_readdir(d);
-        if mem.isNull(e) { break; }
-        let name = mem.offset(e, 19);
+        let name = dirNext(d);
+        if mem.isNull(name) { break; }
         let s = core.strFromBytes(name, core.strlen(name));
         if s != "." && s != ".." { ref out.push(s); }
     }
-    c_closedir(d);
+    dirClose(d);
     ref out.sort();
     out
 }

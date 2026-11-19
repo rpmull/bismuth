@@ -1,21 +1,8 @@
 // Concurrency runtime: the job pool behind `parallel for`, tasks behind
 // `spawn`/`await`, and the shared-state types Atomic, Mutex and Chan.
-// Everything here is ordinary Bismuth over pthreads.
-
-extern c fn pthread_create(*u8 tid, *u8 attr, *u8 start, *u8 arg) : i32;
-extern c fn pthread_detach(u64 tid) : i32;
-extern c fn pthread_mutex_init(*u8 m, *u8 attr) : i32;
-extern c fn pthread_cond_init(*u8 c, *u8 attr) : i32;
-extern c fn pthread_cond_wait(*u8 c, *u8 m) : i32;
-extern c fn pthread_cond_timedwait(*u8 c, *u8 m, *u8 abstime) : i32;
-extern c fn pthread_cond_broadcast(*u8 c) : i32;
-extern c fn pthread_key_create(*u8 key, *u8 dtor) : i32;
-extern c fn pthread_setspecific(u32 key, *u8 v) : i32;
-extern c fn pthread_getspecific(u32 key) : *u8;
-extern c fn sysconf(i32 name) : int;
-extern c fn clock_gettime(i32 clk, *u8 ts) : i32;
-extern c fn nanosleep(*u8 req, *u8 rem) : i32;
-extern c fn sched_yield() : i32;
+// Everything here is ordinary Bismuth over the OS's threads: the per-OS
+// pieces (Sync's lock and condition variable, clocks, sleeping, starting
+// threads and the task-local slot) are in sys_unix.bi and sys_windows.bi.
 
 // ---------------------------------------------------------------- sync
 
@@ -23,49 +10,6 @@ extern c fn sched_yield() : i32;
 struct Sync {
     *u8 mu;
     *u8 cv;
-}
-
-fn syncNew() : Sync -> unsafe {
-    let mu = calloc(1, 64);
-    let cv = calloc(1, 64);
-    pthread_mutex_init(mu, mem.null<u8>());
-    pthread_cond_init(cv, mem.null<u8>());
-    Sync { mu: mu, cv: cv }
-}
-
-fn syncLock(view Sync s) -> unsafe { pthread_mutex_lock(s.mu); };
-fn syncUnlock(view Sync s) -> unsafe { pthread_mutex_unlock(s.mu); };
-fn syncWait(view Sync s) -> unsafe { pthread_cond_wait(s.cv, s.mu); };
-fn syncNotify(view Sync s) -> unsafe { pthread_cond_broadcast(s.cv); };
-
-// waits at most ns nanoseconds (wall clock deadline)
-fn syncWaitFor(view Sync s, int ns) -> unsafe {
-    var [2]int ts;
-    clock_gettime(0, mem.cast<u8>(mem.addr(ts)));
-    var nsec = ts[1] + ns;
-    ts[0] += nsec / 1000000000;
-    ts[1] = nsec % 1000000000;
-    pthread_cond_timedwait(s.cv, s.mu, mem.cast<u8>(mem.addr(ts)));
-}
-
-fn syncFree(view Sync s) -> unsafe {
-    free(s.mu);
-    free(s.cv);
-}
-
-// ---------------------------------------------------------------- time
-
-fn nowNanos() : int -> unsafe {
-    var [2]int ts;
-    clock_gettime(1, mem.cast<u8>(mem.addr(ts)));
-    ts[0] * 1000000000 + ts[1]
-}
-
-fn sleepRaw(int ns) -> unsafe {
-    var [2]int ts;
-    ts[0] = ns / 1000000000;
-    ts[1] = ns % 1000000000;
-    nanosleep(mem.cast<u8>(mem.addr(ts)), mem.null<u8>());
 }
 
 // sleep pauses the current task. Returns false if the task was cancelled.
@@ -77,11 +21,6 @@ fn sleep(Duration d) : bool -> {
         if left <= 0 { return true; }
         sleepRaw(left < 10000000 ? left : 10000000);
     }
-}
-
-fn cpuCount() : int -> {
-    let n = sysconf(84); // _SC_NPROCESSORS_ONLN
-    n > 0 ? n : 1
 }
 
 // ---------------------------------------------------------------- job pool
@@ -110,9 +49,7 @@ fn poolStart(*Pool p) -> unsafe {
     if p[0].workers > 64 { p[0].workers = 64; }
     var i = 1;
     while i < p[0].workers {
-        var u64 tid = 0;
-        pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), core.fnAddr(poolWorker), mem.cast<u8>(p));
-        pthread_detach(tid);
+        threadStart(0, mem.cast<u8>(p));
         i += 1;
     }
     p[0].started = true;
@@ -201,7 +138,7 @@ fn parallelFor(int n, int chunk, fn(int, int, int) job) -> unsafe {
     }
     syncUnlock(p[0].sync);
     // let workers leave poolRun before the next job is published
-    while core.atomicLoad(mem.addr(p[0].active)) > 0 { sched_yield(); }
+    while core.atomicLoad(mem.addr(p[0].active)) > 0 { sysYield(); }
     core.atomicStore(mem.addr(p[0].busy), 0);
 }
 
@@ -252,17 +189,9 @@ struct TaskBlock {
     int resultSize;
 }
 
-fn taskKey() : *u32 -> unsafe { mem.cast<u32>(core.static<[2]int>("rt.taskkey")) };
-
-fn taskInit() -> unsafe {
-    pthread_key_create(mem.cast<u8>(taskKey()), mem.null<u8>());
-    // key 0 is valid; remember that init ran
-    mem.cast<u32>(taskKey())[1] = 1;
-}
-
 fn currentTask() : *TaskBlock -> unsafe {
-    if taskKey()[1] == 0 { return mem.null<TaskBlock>(); }
-    mem.cast<TaskBlock>(pthread_getspecific(taskKey()[0]))
+    if !tlsReady() { return mem.null<TaskBlock>(); }
+    mem.cast<TaskBlock>(tlsGet())
 }
 
 // taskCancelled reports whether the current task has been asked to stop.
@@ -272,22 +201,20 @@ fn taskCancelled() : bool -> unsafe {
 }
 
 fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 -> unsafe {
-    if taskKey()[1] == 0 { taskInit(); }
+    if !tlsReady() { tlsInit(); }
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
         handles: 1, refs: 2, state: 0, cancelled: 0, sync: syncNew(),
         run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
     });
-    var u64 tid = 0;
-    pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), core.fnAddr(taskMain), mem.cast<u8>(t));
-    pthread_detach(tid);
+    threadStart(1, mem.cast<u8>(t));
     mem.cast<u8>(t)
 }
 
 fn taskMain(*u8 arg) : *u8 -> unsafe {
     let t = mem.cast<TaskBlock>(arg);
-    pthread_setspecific(taskKey()[0], arg);
+    tlsSet(arg);
     t[0].run(t[0].result);
     syncLock(t[0].sync);
     t[0].state = 1;

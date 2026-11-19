@@ -3,6 +3,11 @@ bytes 29 first 108
 exists true missing false
 error IoError.NotFound("/nope/x")
 args true
-home set true
+path set true
 dice in range true
 elapsed small true
+listed true false
+missing dir true
+pid true host true cpus true
+wall clock true
+slept true

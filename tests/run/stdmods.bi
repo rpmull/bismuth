@@ -4,7 +4,7 @@ import time;
 import rand;
 
 fn main() : void ! fs.IoError -> {
-    let path = "/tmp/bismuth_test_file.txt";
+    let path = "bismuth_test_file.txt";
     fs.write(path, "line one\nline two\n")?;
     fs.append(path, "line three\n")?;
     let text = fs.readText(path)?;
@@ -19,10 +19,19 @@ fn main() : void ! fs.IoError -> {
     }
     fs.remove(path)?;
     print("args {os.args().len > 0}");
-    print("home set {os.env("HOME") != null}");
+    print("path set {os.env("PATH") != null}");
     var r = rand.Rng.new(42);
     let a = ref r.range(1, 6);
     print("dice in range {a >= 1 && a <= 6}");
     let t0 = time.now();
     print("elapsed small {t0.elapsed() < 1.s}");
+    let names = fs.listDir(".")?;
+    print("listed {names.contains("stdmods.bi")} {names.contains(".")}");
+    print("missing dir {fs.listDir("nope_dir").isErr()}");
+    print("pid {os.pid() > 0} host {os.hostname().len > 0} cpus {os.cpuCount() > 0}");
+    print("wall clock {time.unixMillis() > 1700000000000}");
+    let t1 = time.now();
+    time.sleep(20.ms);
+    let slept = t1.elapsed();
+    print("slept {slept >= 15.ms && slept < 2.s}");
 }

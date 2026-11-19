@@ -307,16 +307,26 @@ func (fb *fnBuilder) genMem(v *ir.Value) error {
 		r1 = fb.reg(v.Args[1])
 	}
 	r2 := fb.reg(v.Args[2])
-	fb.copy(rRDI, r0)
-	fb.copy(rRSI, r1)
-	fb.copy(rRDX, r2)
-	fb.emit(&inst{op: mCall, callSym: name, callGOT: true, uses: []vreg{rRDI, rRSI, rRDX}, defs: append([]vreg{}, callerSaved...)})
+	regs := []vreg{rRDI, rRSI, rRDX}
+	if fb.win64() {
+		regs = winIntArgRegs[:3]
+		if fb.mf.outArg < winHome {
+			fb.mf.outArg = winHome
+		}
+	}
+	fb.copy(regs[0], r0)
+	fb.copy(regs[1], r1)
+	fb.copy(regs[2], r2)
+	fb.emit(&inst{op: mCall, callSym: name, callGOT: true, uses: append([]vreg{}, regs...), defs: append([]vreg{}, callerSaved...)})
 	fb.mf.hasCall = true
 	return nil
 }
 
 func (fb *fnBuilder) lowerCall(v *ir.Value) error {
 	sig := v.Sig
+	if sig.CABI && fb.win64() {
+		return fb.lowerCallWin64(v)
+	}
 	args := v.Args
 	var callee *ir.Value
 	if v.Op == ir.OpCallInd {
@@ -488,6 +498,9 @@ func (fb *fnBuilder) lowerParams() error {
 	sig := f.Sig
 	if sig == nil {
 		sig = &ir.Sig{Params: f.Params, Ret: f.Ret}
+	}
+	if fb.win64() && (sig.CABI || f.ABI == ir.ABIC) {
+		return fb.lowerParamsWin64()
 	}
 	paramVals := map[int64]*ir.Value{}
 	for _, v := range f.Entry().Values {

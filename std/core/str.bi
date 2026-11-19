@@ -2,9 +2,6 @@
 // convention). Literals live in read-only data; built strings share a
 // reference-counted buffer, so copying a str is a counter increment.
 
-extern c fn isatty(i32 fd) : i32;
-extern c fn pthread_mutex_lock(*u8 m) : i32;
-extern c fn pthread_mutex_unlock(*u8 m) : i32;
 
 // allocStr returns a buffer block for n bytes: [rc i64][cap i64][data n+1].
 // The data starts 16 bytes into the block.
@@ -182,7 +179,7 @@ fn stdoutLock() : *u8 -> unsafe { mem.cast<u8>(core.static<[64]u8>("rt.stdout.lo
 
 fn stdoutWrite(view str s) -> unsafe {
     let o = stdoutState();
-    pthread_mutex_lock(stdoutLock());
+    rawLock(stdoutLock());
     if o[0].tty == 0 {
         o[0].tty = isatty(1) != 0 ? 1 : 2;
     }
@@ -191,7 +188,7 @@ fn stdoutWrite(view str s) -> unsafe {
         flushLocked(o);
         if n > 65536 {
             writeAll(1, core.strData(s), n);
-            pthread_mutex_unlock(stdoutLock());
+            rawUnlock(stdoutLock());
             return;
         }
         if o[0].cap == 0 {
@@ -204,7 +201,7 @@ fn stdoutWrite(view str s) -> unsafe {
     if o[0].tty == 1 {
         flushLocked(o);
     }
-    pthread_mutex_unlock(stdoutLock());
+    rawUnlock(stdoutLock());
 }
 
 fn flushLocked(*OutBuf o) -> unsafe {
@@ -215,9 +212,9 @@ fn flushLocked(*OutBuf o) -> unsafe {
 }
 
 fn flushStdout() -> unsafe {
-    pthread_mutex_lock(stdoutLock());
+    rawLock(stdoutLock());
     flushLocked(stdoutState());
-    pthread_mutex_unlock(stdoutLock());
+    rawUnlock(stdoutLock());
 }
 
 // ---------------------------------------------------------------- str methods

@@ -3,7 +3,10 @@
 The standard library is written in Bismuth (`std/`) on top of libc. There is
 no C runtime: string building, formatting, hashing, panics, the thread pool
 behind `parallel for` and tasks are ordinary Bismuth code, so the optimizer
-sees and inlines all of it.
+sees and inlines all of it. On Windows "libc" is the Universal C Runtime
+(`ucrtbase.dll`) plus kernel32 and Winsock; per-OS files (`*_linux.bi`,
+`*_darwin.bi`, `*_windows.bi`, `*_unix.bi`) hold the parts that differ, so
+every module below works the same on Linux, Windows and macOS.
 
 Following the "library, not language" rule, only primitives (`bool`, the
 integer and float types, `char`, `str`), structs, enums, tuples, fixed

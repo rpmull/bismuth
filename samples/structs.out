@@ -1,0 +1,5 @@
+Player { id: 1, name: "ryan", hp: 100, score: 0 }
+after a hit: hp 70, score 250, alive true
+healed copy: 100, original still 70
+healed by ref: 80
+after a big hit: hp 0, alive false

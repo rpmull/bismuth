@@ -33,8 +33,13 @@ fn main() -> {
 
 ## Install
 
+Releases on the mesh's git have `bic` for Linux (x64, arm64), Windows (x64)
+and macOS (Apple Silicon, Intel): unpack the package for your machine and
+put `bic` (`bic.exe`) on your PATH. On macOS, clear the download's
+quarantine first: `xattr -d com.apple.quarantine bic`.
+
 `bic` is a single Go program with no runtime dependencies besides the
-system's libc. Building it needs Go 1.22+.
+system's C library. Building it needs Go 1.22+:
 
 ```bash
 scripts/install.sh      # builds bic and bils into ~/.local/bin
@@ -46,20 +51,28 @@ scripts/install.sh      # builds bic and bils into ~/.local/bin
 
 ```bash
 bic run hello.bi            # compile to a native binary and run it
-bic build -O 3 game.bi      # build ./game
+bic build -O 3 game.bi      # build ./game (game.exe on Windows)
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
+bic build --target windows game.bi   # cross build: linux, windows or macos
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
 
-`bic` compiles straight to a native x86-64 ELF executable: its own
-optimizer and machine-code backend, no C compiler, assembler or linker in
-the pipeline. Programs link dynamically against libc (and libm, plus any
-shared libraries named in `import c ... link "..."`), like Go or Rust
-binaries do. `import c "header.h"` runs the system C preprocessor (`cc -E`)
-to read the header; only programs that import C headers need it.
+`bic` compiles straight to a native x86-64 executable for the machine it
+runs on, or for another with `--target`: ELF on Linux, PE (`.exe`) on
+Windows, Mach-O on macOS (which Apple Silicon Macs run through Rosetta 2).
+It has its own optimizer, machine-code backend and linkers, with no C
+compiler, assembler or linker in the pipeline. Programs link dynamically
+against the system's C library: glibc and libm on Linux, the Universal C
+Runtime and kernel32 on Windows, libSystem on macOS, plus any shared
+libraries named in `import c ... link "..."`, as Go or Rust binaries do.
+`import c "header.h"` runs the system C preprocessor (`cc -E`) to read the
+header; only programs that import C headers need it.
+
+[`samples/`](samples/) has ten small programs to compile, one language area
+each, with their expected output.
 
 ## Layout
 
@@ -75,14 +88,24 @@ to read the header; only programs that import C headers need it.
 | `std/` | the standard library, written in Bismuth |
 | `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail) |
 | `examples/` | runnable examples, including the spec's full example |
+| `samples/` | small programs to compile, one language area each, with expected output |
+| `compiler/pe`, `compiler/macho` | the Windows (PE) and macOS (Mach-O) executable writers |
+| `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 | `bench/` | Bismuth vs C benchmarks |
 
 ## Tests
 
 ```bash
-go test ./...                    # compiler unit tests + both Bismuth suites
+go test ./...                    # compiler unit tests, both Bismuth suites, Windows/macOS cross builds
 BIC_INTERP=1 go test ./tests/    # run programs through the IR interpreter
+tools/ci/check-programs.sh bic   # every sample and test program against its .out, natively
 ```
+
+CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows
+build of `bic` compiling them there, on Windows for every pushed branch.
+Releases come from `.github/workflows/release.yml`, run by hand on `main`:
+it builds `bic` for every platform, checks the programs on each OS picked,
+and publishes `v0.1.<commit count>` with the packages.
 
 ## Status
 

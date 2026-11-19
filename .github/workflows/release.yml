@@ -1,0 +1,185 @@
+# Releases bic: run by hand (Actions › release › Run workflow) on main.
+# Pushing never releases anything.
+#
+# One Linux job builds bic for every platform (it is pure Go) and runs the
+# compiler's tests; each platform ticked when the run starts then checks
+# every sample and test program with its own build of bic, compiling them
+# to native executables there and comparing their output byte for byte;
+# once all of those pass, the release is published on the mesh's git with
+# its packages and SHA256SUMS.
+#
+# It runs on the mesh's own git (git.philab.io): its runners are the hosts
+# enabled under git settings › runners, which run each step on the host
+# itself with its own tools.
+#
+# The version is 0.1.<commits reachable from the dispatched commit>: the
+# same commit always releases as the same version, each later one higher.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      linux-x86_64:
+        description: Test on Linux x64
+        type: boolean
+        default: true
+      windows-x86_64:
+        description: Test on Windows x64
+        type: boolean
+        default: true
+      # off unless the mesh has a runner for it: a job no runner takes stays
+      # queued, and the release waits on it
+      macos:
+        description: Test on macOS (needs the macOS runner)
+        type: boolean
+        default: false
+concurrency:
+  group: bismuth-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: version
+        run: echo "version=0.1.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      # only the platforms ticked when the run was started
+      - id: targets
+        env:
+          PICKED: ${{ toJSON(inputs) }}
+        run: |
+          targets=$(jq -c --argjson picked "$PICKED" '[.[] | select($picked[.name] == true)]' <<'JSON'
+          [
+            { "runner": "ubuntu-24.04", "name": "linux-x86_64" },
+            { "runner": "windows-2022", "name": "windows-x86_64" },
+            { "runner": "macos-15", "name": "macos" }
+          ]
+          JSON
+          )
+          if [ "$targets" = "[]" ]; then echo "::error::Pick at least one platform to test on"; exit 1; fi
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      - name: compiler tests
+        run: go vet ./cmd/... ./std/... && go test ./...
+      - name: builds for every platform
+        run: bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
+      # the mesh's git's own upload-artifact (actions/upload-artifact v4+
+      # refuses a server that isn't github.com)
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: bic-dist
+          path: out/dist/
+          retention-days: 7
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: bic-packages
+          path: |
+            out/*.tar.gz
+            out/*.zip
+            out/SHA256SUMS
+          compression-level: 0
+          retention-days: 7
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Git's bash ahead of System32's WSL launcher, which a bare `bash`
+      # finds first on a Windows host: every step after this runs in Git Bash
+      - name: Git Bash first
+        if: startsWith(matrix.runner, 'windows')
+        shell: powershell
+        run: |
+          $git = Join-Path $env:ProgramFiles 'Git'
+          if (-not (Test-Path (Join-Path $git 'bin\bash.exe'))) { throw 'Git for Windows is required on the runner host' }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $git 'bin'), (Join-Path $git 'usr\bin')
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-dist
+          path: dist
+      - name: programs, compiled natively by this platform's bic
+        run: bash tools/ci/test-dist.sh dist
+  publish:
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      # the run's own job token, which may create releases and attach files
+      TOKEN: ${{ github.token }}
+      API: ${{ format('{0}/api/v1/repos/{1}', github.server_url, github.repository) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-packages
+          path: out
+      - name: release notes
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v0.1.*' HEAD^ 2>/dev/null || true)
+          {
+            echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS."
+            echo
+            echo "bic builds native x86-64 executables: ELF on Linux, PE (.exe) on Windows, Mach-O on macOS (Apple Silicon runs them through Rosetta 2), and builds for the others with --target. Unpack the package for your machine and put bic on your PATH; samples/ has programs to start with (bic run samples/hello.bi)."
+            echo
+            echo "| Package | Runs on |"
+            echo "|---|---|"
+            echo "| bic-$VERSION-linux-x86_64.tar.gz | Linux x64 |"
+            echo "| bic-$VERSION-linux-arm64.tar.gz | Linux arm64 (bic run interprets; bic build writes x86-64) |"
+            echo "| bic-$VERSION-windows-x86_64.zip | Windows 10 and 11, x64 |"
+            echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon |"
+            echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
+            echo
+            echo "On macOS, a downloaded bic is quarantined: xattr -d com.apple.quarantine bic"
+            if [ -n "$prev" ]; then
+              echo
+              echo "Changes since $prev:"
+              echo
+              git log --no-merges --format='- %s' "$prev..HEAD"
+            fi
+          } > notes.md
+          cat notes.md
+      - name: numbered release on the mesh's git
+        run: |
+          api() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
+          # a few tries, a pause between: a request now and then fails while
+          # the mesh's git database copies settle
+          tries() { local n; for n in 1 2 3 4; do "$@" && return 0; echo "::warning::try $n of $* failed" >&2; sleep $((n * 10)); done; return 1; }
+          # the release for the tag, made when missing; prints its id
+          release() {
+            if found=$(api "$API/releases/tags/v$VERSION" 2>/dev/null); then jq -r .id <<<"$found"; return; fi
+            api -X POST -H 'Content-Type: application/json' "$API/releases" \
+              -d "$(jq -n --arg tag "v$VERSION" --arg sha "$GITHUB_SHA" --arg name "bic $VERSION" --rawfile notes notes.md \
+                '{tag_name: $tag, target_commitish: $sha, name: $name, body: $notes, prerelease: false}')" | jq -r .id
+          }
+          named() { api "$API/releases/$1/assets" | jq -r --arg n "$2" '.[] | select(.name == $n) | .id'; }
+          # a file attached, replacing one of the same name (a rerun)
+          attach_once() {
+            local name old id
+            name=$(basename "$2")
+            old=$(named "$1" "$name") || return 1
+            for id in $old; do curl -sS -o /dev/null -X DELETE -H "Authorization: token $TOKEN" "$API/releases/$1/assets/$id" || return 1; done
+            api -X POST -F "attachment=@$2" "$API/releases/$1/assets?name=$name" >/dev/null
+          }
+          attach() { tries attach_once "$@"; }
+          shopt -s nullglob
+          id=$(tries release)
+          [ -n "$id" ] && [ "$id" != null ] || { echo "::error::could not create release v$VERSION"; exit 1; }
+          for f in out/*.tar.gz out/*.zip out/SHA256SUMS; do attach "$id" "$f"; done
+          echo "published v$VERSION: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v$VERSION"

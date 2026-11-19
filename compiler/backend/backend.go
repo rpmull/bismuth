@@ -15,6 +15,8 @@ import (
 
 	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/ir"
+	"git.philab.io/ryan/bismuth/compiler/macho"
+	"git.philab.io/ryan/bismuth/compiler/pe"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
 
@@ -31,6 +33,13 @@ type Options struct {
 	Interp string
 	// RunPath adds DT_RUNPATH directories for shared library lookup.
 	RunPath []string
+	// OS is the target operating system: "linux" (the default when empty),
+	// "windows" (a PE executable, Win64 C calling convention) or "darwin"
+	// (a Mach-O executable). All three are x86-64.
+	OS string
+	// Name is the executable's file name, which a macOS code signature
+	// carries as its identifier.
+	Name string
 	// DumpMIR, if non-nil, receives the machine IR of each function after
 	// register allocation (for debugging the backend).
 	DumpMIR func(fn string, text string)
@@ -138,7 +147,7 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 		if opts.DumpMIR != nil {
 			opts.DumpMIR(f.Name, mf.String())
 		}
-		e := &emitter{a: ms.asm, mf: mf, fp: ffp}
+		e := &emitter{a: ms.asm, mf: mf, fp: ffp, win: opts.OS == "windows"}
 		e.emitFunc(ms.funcLabel[f.Name], used)
 		ends[i] = ms.asm.NewLabel()
 		ms.asm.Bind(ends[i])
@@ -275,7 +284,27 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 			addLib(g.Lib)
 		}
 	}
-	return elf.Link(p)
+	switch opts.OS {
+	case "", "linux":
+		return elf.Link(p)
+	case "windows":
+		libs := map[string]string{}
+		for _, f := range m.Funcs {
+			if f.Linkage == ir.LinkImport {
+				libs[f.Name] = f.Lib
+			}
+		}
+		return pe.Link(p, libs)
+	case "darwin":
+		libs := map[string]string{}
+		for _, f := range m.Funcs {
+			if f.Linkage == ir.LinkImport {
+				libs[f.Name] = f.Lib
+			}
+		}
+		return macho.Link(p, libs, p.Needed, opts.Name)
+	}
+	return nil, fmt.Errorf("backend: unknown target OS %q", opts.OS)
 }
 
 func (ms *modState) compileFunc(f *ir.Func) (mf *mfunc, err error) {

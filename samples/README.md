@@ -1,0 +1,49 @@
+# Samples
+
+Small Bismuth programs to compile and run, one language area each. Each
+`name.bi` has its expected output beside it in `name.out`; CI runs them all
+on Linux, Windows and macOS and checks the output byte for byte.
+
+| Program | Shows |
+|---|---|
+| `hello.bi` | the smallest program: `main` and `print` with interpolation |
+| `fizzbuzz.bi` | loops, `if` / `else if`, the ternary, `match` on ranges |
+| `structs.bi` | structs with defaults, methods, ranged and distinct types, copy vs `ref` |
+| `shapes.bi` | enums carrying data, exhaustive `match`, `map` / `sum` / `countWhere` |
+| `results.bi` | errors as values (`T ! E`, `?`, `from`), nullables (`T?`, `?.`, `??`) |
+| `collections.bi` | `List` and `Map`, lambdas, `filter` / `map` / `sortBy` / `join` |
+| `generics.bi` | generic functions with constraints, a generic `Stack<T>` |
+| `vectors.bi` | `vec3` math, swizzles, a small projectile simulation |
+| `primes.bi` | a sieve, recursion and loops: number crunching |
+| `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
+
+## Running them
+
+```bash
+bic run samples/hello.bi              # compile to a native executable and run it
+bic build samples/primes.bi           # writes ./primes (primes.exe on Windows)
+bic build -O 3 --unchecked samples/primes.bi
+```
+
+`bic` builds for the machine it runs on: an ELF executable on Linux, a
+`.exe` on Windows, a Mach-O executable on macOS. Any machine can build for
+the others with `--target`:
+
+```bash
+bic build --target windows samples/hello.bi    # hello.exe
+bic build --target macos samples/hello.bi      # hello, for macOS
+bic build --target linux samples/hello.bi      # hello, for Linux
+```
+
+All of them at once, checking each output (Linux, macOS, or Git Bash on
+Windows):
+
+```bash
+tools/ci/check-programs.sh path/to/bic
+```
+
+In PowerShell:
+
+```powershell
+Get-ChildItem samples\*.bi | ForEach-Object { bic run $_.FullName }
+```

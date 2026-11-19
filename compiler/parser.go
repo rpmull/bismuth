@@ -341,6 +341,10 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 			if s, ok := a.Arg.(*StrLit); ok && len(s.Parts) == 1 {
 				fd.CName = s.Parts[0].Lit
 			}
+		case "link":
+			if s, ok := a.Arg.(*StrLit); ok && len(s.Parts) == 1 {
+				fd.Lib = s.Parts[0].Lit
+			}
 		}
 	}
 	if fd.ExternC && p.is(";") {
