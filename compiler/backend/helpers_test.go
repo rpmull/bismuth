@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,8 +16,26 @@ import (
 
 // testArch is the architecture run compiles for: BIC_ARCH=arm64 runs the
 // backend tests against the AArch64 backend (natively on arm64 Linux, or
-// under qemu-aarch64), and TestARM64 sets it for its subtests.
-var testArch = os.Getenv("BIC_ARCH")
+// under qemu-aarch64), and TestARM64 sets it for its subtests. On arm64
+// Linux it is arm64 unless BIC_ARCH says otherwise.
+var testArch = func() string {
+	if a := os.Getenv("BIC_ARCH"); a != "" {
+		return a
+	}
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		return "arm64"
+	}
+	return ""
+}()
+
+// nativeHost reports whether this machine runs Linux executables of the
+// architecture directly.
+func nativeHost(arch string) bool {
+	if arch == "" {
+		arch = "amd64"
+	}
+	return runtime.GOOS == "linux" && runtime.GOARCH == arch
+}
 
 // Test helpers for building IR programmatically.
 
@@ -200,6 +219,8 @@ func run(t *testing.T, m *ir.Module, opts ...Options) (string, int) {
 		if cmd, ok = elf.ARM64Command(exe); !ok {
 			t.Skip("no arm64 host or qemu-aarch64 to run arm64 code")
 		}
+	} else if o.OS == "" && !nativeHost("amd64") {
+		t.Skip("x86-64 Linux code doesn't run on this machine")
 	}
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out

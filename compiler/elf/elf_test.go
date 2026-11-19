@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,6 +19,9 @@ func runImage(t *testing.T, img []byte) (string, int) {
 	exe := filepath.Join(dir, "prog")
 	if err := os.WriteFile(exe, img, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("x86-64 Linux code doesn't run on this machine")
 	}
 	cmd := exec.Command(exe)
 	var out, errb bytes.Buffer

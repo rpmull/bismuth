@@ -15,7 +15,7 @@ import (
 // that way instead, including the full random-program fuzzer.
 func TestARM64(t *testing.T) {
 	if testArch != "" {
-		t.Skip("BIC_ARCH is set: the whole suite runs for", testArch)
+		t.Skip("the whole suite already runs for", testArch)
 	}
 	if _, ok := elf.ARM64Command("/bin/true"); !ok {
 		t.Skip("no arm64 host or qemu-aarch64 to run arm64 code")
