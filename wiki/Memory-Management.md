@@ -15,7 +15,7 @@ each one is what it prints.
 - [4. Assignment makes a copy](#4-assignment-makes-a-copy)
 - [5. Lending values to functions: copy, `view` and `ref`](#5-lending-values-to-functions-copy-view-and-ref)
 - [6. Returning values](#6-returning-values)
-- [7. Sharing one object: `new` and `Rc`](#7-sharing-one-object-new-and-rc)
+- [7. Sharing one object: `new` and `Shared`](#7-sharing-one-object-new-and-shared)
 - [8. Loops of references, and `Weak`](#8-loops-of-references-and-weak)
 - [9. Cleaning up: `drop` and `defer`](#9-cleaning-up-drop-and-defer)
 - [10. Arenas: memory you free all at once](#10-arenas-memory-you-free-all-at-once)
@@ -279,7 +279,7 @@ main has c
 large structs freely. This is the normal way to produce values in
 Bismuth.
 
-## 7. Sharing one object: `new` and `Rc`
+## 7. Sharing one object: `new` and `Shared`
 
 Copies keep things simple, but sometimes you really need several places to
 refer to **the same** object. Say two turrets are both aiming at the same
@@ -310,16 +310,16 @@ That's not what we meant.
 ### `new` makes a shared object
 
 Writing `new` in front of a struct literal puts the object on the heap and
-gives you an **`Rc`** to it, written `Rc<Enemy>`. An `Rc` is a *handle*:
+gives you a **`Shared`** handle to it, written `Shared<Enemy>`. A `Shared` is a *handle*:
 a small value that refers to the object rather than containing it. Copying
-an `Rc` copies the handle, so both copies refer to the same object.
+a `Shared` handle copies the handle, so both copies refer to the same object.
 
 ```bismuth
 struct Enemy { str name; int hp; }
-struct Turret { Rc<Enemy> target; }
+struct Turret { Shared<Enemy> target; }
 
 fn main() {
-    var boss = new Enemy { name: "boss", hp: 100 };   // boss is an Rc<Enemy>
+    var boss = new Enemy { name: "boss", hp: 100 };   // boss is a Shared<Enemy>
     var t1 = Turret { target: boss };
     var t2 = Turret { target: boss };
     t1.target.hp -= 30;
@@ -331,12 +331,12 @@ fn main() {
 t1 sees 70, t2 sees 70, boss has 70
 ```
 
-One boss, three handles to it. You use an `Rc` exactly like the object
+One boss, three handles to it. You use a `Shared` handle exactly like the object
 itself (`boss.hp`), with no special syntax for following the handle.
 
-### What "Rc" means: reference counting
+### How `Shared` works: reference counting
 
-**Rc stands for "reference counted".** The shared object keeps a count of
+**A `Shared` object is reference counted.** It keeps a count of
 how many handles point at it:
 
 - `new` creates the object with a count of 1.
@@ -356,7 +356,7 @@ impl Enemy {
     fn drop(ref self) { print("  [freed {self.name}]"); }
 }
 
-struct Turret { Rc<Enemy>? target = null; }
+struct Turret { Shared<Enemy>? target = null; }
 
 fn main() {
     var boss = new Enemy { name: "boss", hp: 100 };
@@ -382,10 +382,10 @@ At the end of `main`, `t2` and `boss` go away, the count drops to 0, and
 the boss is freed. It happens at a predictable moment, the instant the last
 handle disappears, not whenever a garbage collector gets round to it.
 
-### Handles that may be empty: `Rc<T>?`
+### Handles that may be empty: `Shared<T>?`
 
-A plain `Rc<Enemy>` always refers to an enemy. When "no enemy" is a valid
-state, as for a turret with no target, use `Rc<Enemy>?` (the `?` means
+A plain `Shared<Enemy>` always refers to an enemy. When "no enemy" is a valid
+state, as for a turret with no target, use `Shared<Enemy>?` (the `?` means
 "or null"). The compiler then makes you check before using it:
 
 ```bismuth
@@ -399,7 +399,7 @@ if t2.target != null {                           // the check narrows the field
 A check narrows a variable, or a field of a local variable or copy
 parameter, for as long as nothing in the checked code can change it (no
 assignment to it, no `ref` pass or `ref` method call on it, and no lambda
-that assigns it). A field reached through an `Rc` handle or a `ref`/`view`
+that assigns it). A field reached through a `Shared` handle or a `ref`/`view`
 parameter isn't narrowed, because code elsewhere could change it in
 between; copy it into a local first: `let target = boss.target;`.
 
@@ -408,10 +408,10 @@ between; copy it into a local first: `let target = boss.target;`.
 - **Changing a shared object needs a `var` handle.** With
   `let boss = new Enemy { ... }`, the line `boss.hp -= 30` is rejected.
 - **Anyone holding a handle can change the object.** A function that
-  receives an `Rc<Enemy>` can change the enemy without `ref` at the call
+  receives a `Shared<Enemy>` can change the enemy without `ref` at the call
   site, because what was copied was the handle, not the enemy. The `ref`
   marker protects your *variables*; a shared object is, by design, shared.
-  Use `Rc` deliberately, for things that really are shared.
+  Use `Shared` deliberately, for things that really are shared.
 - **It's cheap.** A handle is one machine word. The count updates are plain
   additions while your program has one thread (section 11).
 
@@ -425,7 +425,7 @@ That's a **memory leak**.
 ```bismuth
 struct Person {
     str name;
-    Rc<Person>? friend = null;
+    Shared<Person>? friend = null;
 }
 
 impl Person {
@@ -461,15 +461,15 @@ this is called a **reference cycle**.
 The fix is a second kind of handle, **`Weak`**, which refers to an object
 *without* adding to its count. Make one with `.weak()`. Because a weak
 handle doesn't keep the object alive, the object might be gone when you
-look, so `.get()` gives you back an `Rc<T>?` that is null if it was freed.
+look, so `.get()` gives you back a `Shared<T>?` that is null if it was freed.
 
-The usual pattern is a tree: parents own their children with `Rc`, and
+The usual pattern is a tree: parents own their children with `Shared`, and
 children point back at their parent with `Weak`.
 
 ```bismuth
 struct Parent {
     str name;
-    List<Rc<Child>> kids;
+    List<Shared<Child>> kids;
 }
 
 impl Parent {
@@ -486,7 +486,7 @@ impl Child {
 }
 
 fn family() {
-    var mum = new Parent { name: "mum", kids: List<Rc<Child>>() };
+    var mum = new Parent { name: "mum", kids: List<Shared<Child>>() };
     var kid = new Child { name: "kid", parent: mum.weak() };
     ref mum.kids.push(kid);
     print("counts: mum {mum.refCount()}, kid {kid.refCount()}");
@@ -534,7 +534,7 @@ outside: gone
 ```
 
 **Rule of thumb:** handles that point "down" or "forward" (owner to the
-things it owns) are `Rc`. Handles that point "back" or "up" (child to
+things it owns) are `Shared`. Handles that point "back" or "up" (child to
 parent, `prev` in a doubly linked list, an observer to what it observes)
 are `Weak`.
 
@@ -643,7 +643,7 @@ and `free()` gives the whole block back.
 Arenas trade some flexibility for speed, so they come with rules:
 
 - **Plain data only.** A type that needs cleanup when freed (one with a
-  `str`, `List`, `Rc` or `drop` inside) can't live in an arena, because
+  `str`, `List`, `Shared` or `drop` inside) can't live in an arena, because
   `reset()` doesn't run anyone's cleanup. `alloc` stops the program with a
   message naming the type if you try.
 - **Fixed size.** An arena doesn't grow. Asking for more than it has left
@@ -691,7 +691,7 @@ This is called a **data race**. Bismuth's defaults avoid it:
 - **Copies are safe.** A spawned task or a `parallel for` iteration that
   gets its own copy can do anything with it.
 - **`parallel for` is checked.** Each iteration may only write to its own
-  element. Writing to anything shared, including through an `Rc`, is a
+  element. Writing to anything shared, including through a `Shared` handle, is a
   compile error:
 
   ```
@@ -703,8 +703,8 @@ This is called a **data race**. Bismuth's defaults avoid it:
   to atomic operations, so handles can be copied and dropped from any
   thread.
 
-- **Tasks can't write through a shared `Rc`.** A task started with
-  `spawn`, like a `parallel for` body, can be given an `Rc` and read the
+- **Tasks can't write through a shared object.** A task started with
+  `spawn`, like a `parallel for` body, can be given a `Shared` handle and read the
   object, but writing to it would race with the other threads holding a
   handle. The compiler follows the task's code, including every function it
   calls, and rejects the write:
@@ -712,7 +712,7 @@ This is called a **data race**. Bismuth's defaults avoid it:
 ```bismuth
 struct Score { int points; }
 
-fn bumpMany(Rc<Score> s, int n) { for i in 0..n { s.points += 1; } }
+fn bumpMany(Shared<Score> s, int n) { for i in 0..n { s.points += 1; } }
 
 fn main() {
     var score = new Score { points: 0 };
@@ -725,14 +725,14 @@ fn main() {
 ```
 
 ```
-error: spawn bumpMany: the task writes to the Score behind an Rc shared with other threads (in bumpMany, main.bi:3); share writable state through Mutex<T>, Atomic<T> or Chan<T>, or give the task its own copy
+error: spawn bumpMany: the task writes to the Score behind a Shared handle that other threads also hold (in bumpMany, main.bi:3); share writable state through Mutex<T>, Atomic<T> or Chan<T>, or give the task its own copy
 ```
 
-  The check looks at every `Rc` reachable from what the task is given
+  The check looks at every `Shared` reachable from what the task is given
   (arguments, fields, lists of handles, a `parallel for`'s captured
-  variables) and at every write through an `Rc` in the code the task runs.
+  variables) and at every write through a `Shared` handle in the code the task runs.
   A task that receives a function value and calls it is rejected too when
-  it also gets an `Rc`, since the function could write through it. Objects
+  it also gets a `Shared` handle, since the function could write through it. Objects
   a task creates with `new` itself are its own to change. Two things it
   doesn't see: what a closure handed to a task captures, and the spawning
   code writing to an object while a task reads it; keep shared objects
@@ -806,10 +806,10 @@ The classic memory bugs, and where each stands in safe Bismuth:
 |---|---|---|
 | **Use after free** | using memory that has already been given back | Prevented: references can't outlive their value, `Weak` handles report null, and arena slices used after `reset()`/`free()` stop the program (section 10). *Exception:* a plain `Slice` view taken with `asSlice()` and kept past the `reset()`, and `--unchecked` builds. |
 | **Double free** | giving the same memory back twice | Prevented: each value has one owner; shared objects are freed once, when the count hits 0; types with `drop` can't be copied without `clone`. |
-| **Memory leak** | memory never given back | Prevented for owned values. *Possible* with `Rc` cycles (use `Weak`), or an arena you never `free()`. |
+| **Memory leak** | memory never given back | Prevented for owned values. *Possible* with `Shared` cycles (use `Weak`), or an arena you never `free()`. |
 | **Out-of-bounds access** | reading past the end of a list | Caught at run time: `panic: index 10 out of range for length 3`. (`--unchecked` builds remove this check.) |
 | **Null pointer** | using a pointer that points at nothing | Prevented at compile time: only `T?` types can be null, and they must be checked. |
-| **Data race** | two threads changing the same memory at once | Prevented for plain variables, and for writes through an `Rc` from a spawned task or a `parallel for` body, including in the functions they call (section 11). *Not caught:* writes made by a closure handed to a task, or by the spawning side while a task reads. |
+| **Data race** | two threads changing the same memory at once | Prevented for plain variables, and for writes through a `Shared` handle from a spawned task or a `parallel for` body, including in the functions they call (section 11). *Not caught:* writes made by a closure handed to a task, or by the spawning side while a task reads. |
 | **GC pause** | the program freezing while memory is collected | Doesn't happen: there's no garbage collector. |
 
 ## 14. Choosing the right tool
@@ -821,7 +821,7 @@ Go down the list and take the first one that fits:
    `List`, `Map`, `str`.
 2. **`view` or `ref` parameters**, when a function needs to read or change
    a value someone else owns.
-3. **`Rc<T>` (made with `new`)**, when several places must share one object
+3. **`Shared<T>` (made with `new`)**, when several places must share one object
    and see each other's changes: game entities referenced from several
    systems, nodes in a graph or tree, a shared resource.
 4. **`Weak<T>`**, for references that point back towards an owner, so that
@@ -876,8 +876,8 @@ one line so that it does.
 ```bismuth
 struct Link {
     str name;
-    Rc<Link>? next = null;
-    Rc<Link>? prev = null;
+    Shared<Link>? next = null;
+    Shared<Link>? prev = null;
 }
 
 impl Link {
@@ -938,11 +938,11 @@ must keep theirs.
 | **`defer`** | run a statement when the current scope ends, on every path |
 | **`drop`** | a method Bismuth calls automatically just before a value is freed |
 | **Garbage collector** | a runtime component (not in Bismuth) that finds and frees unreachable memory in periodic pauses |
-| **Handle** | a small value that refers to an object instead of containing it, like `Rc<T>` |
+| **Handle** | a small value that refers to an object instead of containing it, like `Shared<T>` |
 | **Heap** | the large pool of memory for values that grow or outlive a function |
 | **Leak** | memory that is never freed |
 | **Owner** | the variable, field, list or parameter a value belongs to |
-| **`Rc<T>`** | a reference-counted handle to a shared object, made with `new` |
+| **`Shared<T>`** | a reference-counted handle to a shared object, made with `new` |
 | **Reference count** | how many handles point at a shared object; at 0 it's freed |
 | **Reference cycle** | shared objects that hold handles to each other, so their counts never reach 0 |
 | **Scope** | a `{ ... }` block; variables declared in it are freed when it ends |

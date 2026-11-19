@@ -47,8 +47,8 @@ Use `reduce (+) total = 0` on the loop, or an `Atomic<T>`, `Mutex<T>` or
 element; computed indices like `list[y * w + x]` don't, so use an
 `image.Image` (`img[x, y]`) for 2D data, or a 1D loop.
 
-**`spawn f: the task writes to the Score behind an Rc shared with other threads`**
-A spawned task (or a `parallel for` body) can read an `Rc` it is given,
+**`spawn f: the task writes to the Score behind a Shared handle that other threads also hold`**
+A spawned task (or a `parallel for` body) can read a `Shared` handle it is given,
 but not write through it, in its own code or in any function it calls:
 other threads hold the same object. Put the shared state in a
 `Mutex<Score>` (`s.lock(sc => { sc.points += 1; })`), an `Atomic<int>`,
@@ -70,7 +70,7 @@ indexing. Give it a `List` type to get the list methods:
 A null check narrows a field only when the field belongs to a local
 variable or copy parameter and the checked code can't change that variable
 (no assignment to it, no `ref` pass or `ref` method call on it, no lambda
-assigning it). Fields reached through an `Rc`, a `ref`/`view` parameter
+assigning it). Fields reached through a `Shared` handle, a `ref`/`view` parameter
 (including `ref self`) or a pointer aren't narrowed, since other code could
 change them in between. Copy the field into a local first:
 `let target = t2.target; if target != null { ... }`.
@@ -166,10 +166,15 @@ Yes: define `opAdd`, `opSub`, `opMul`, `opCmp` and friends as methods. See
 [Operators and protocols](Language-Tour.md#operators-and-protocols).
 
 **Are there classes, inheritance or interfaces?**
-No classes or inheritance: structs with methods (`impl`), enums with data,
-and generics with constraints (`T: Ord`). Behaviour is shared through
-generic functions and protocol methods (`format`, `next`, `drop`, the
-`op*` methods).
+Structs with methods, and single inheritance between structs:
+`struct Spinner : Component` takes `Component`'s fields and methods, and
+replaces the ones `Component` marks `virtual fn` (a game engine's script
+components, in a few lines). There are no classes, constructors,
+`protected` or multiple inheritance, and no interfaces without fields yet.
+Enums with data, generics with constraints (`T: Ord`, or `T: Component`
+for a base struct) and protocol methods (`format`, `next`, `drop`, the
+`op*` methods) cover the rest. See
+[Inheritance](Language-Tour.md#inheritance-and-virtual-methods).
 
 **Are there exceptions?**
 No. Recoverable errors are `T ! E` values; unrecoverable bugs `panic`

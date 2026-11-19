@@ -270,4 +270,4 @@ The compiler doesn't check these yet, so keep them in mind:
 | flags for entity ids, tiles, visited nodes | `collections.BitSet` |
 | counting things | `collections.Counter<T>` |
 | many objects freed together (per frame, per level) | `Arena` + `arena.alloc<T>(n)` |
-| shared, mutable graph nodes | `Rc<T>` via `new T { }`, with `Weak<T>` back-pointers |
+| shared, mutable graph nodes | `Shared<T>` via `new T { }`, with `Weak<T>` back-pointers |

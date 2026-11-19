@@ -9,6 +9,7 @@ the [language spec](../docs/spec.md).
 - [Functions](#functions)
 - [Copy, `ref` and `view`](#copy-ref-and-view)
 - [Structs and methods](#structs-and-methods)
+- [Inheritance and virtual methods](#inheritance-and-virtual-methods)
 - [Enums and `match`](#enums-and-match)
 - [Control flow](#control-flow)
 - [Errors and nulls](#errors-and-nulls)
@@ -255,14 +256,14 @@ struct Player {
     Team      team;
     Hp        hp     = 100;     // fields can have defaults
     EntityId? target = null;
-}
-
-impl Player {
-    fn new(EntityId id, str name) : Player { Player { id: id, name: name, team: Team.Spectator } }
 
     fn isAlive(view self) : bool { self.hp > 0 }
 
     fn takeHit(ref self, int dmg) { self.hp = Hp.clamp(self.hp - dmg); }
+}
+
+impl Player {                   // methods can also be added from outside
+    fn new(EntityId id, str name) : Player { Player { id: id, name: name, team: Team.Spectator } }
 }
 
 fn main() {
@@ -287,9 +288,82 @@ equal: true
 - A method without `self` is a static function: `Player.new(...)`.
 - Equality, hashing, printing (`{p}`) and copying are generated for every
   struct. There are no getters or setters; fields are accessed directly.
+- Methods go in the struct's body or in `impl` blocks, which also add
+  methods to enums, to other modules' types and to every instance of a
+  generic type.
 - `priv` before a field or a method (`priv fn audit(view self)`) hides it
   outside the module that declares it; any impl block in that module can
   still use it.
+
+## Inheritance and virtual methods
+
+A struct can extend one other struct: it gets the base's fields (first, at
+the same offsets) and methods. Methods marked `virtual fn` can be replaced
+by the structs that extend it; one written with `;` instead of a body must
+be. This is the shape of a game engine's script components:
+
+```bismuth
+struct Component {
+    int entity;
+    virtual fn update(ref self, f32 dt) { }      // a hook with a default
+    virtual fn name(view self) : str;            // required
+    fn describe(view self) : str { "{self.name()}#{self.entity}" }
+}
+
+struct Spinner : Component {
+    f32 angle = 0.0;
+    fn update(ref self, f32 dt) { self.angle += 90.0 * dt; }
+    fn name(view self) : str { "spinner" }
+}
+
+struct Timer : Component {
+    f32 left;
+    fn update(ref self, f32 dt) {
+        self.left -= dt;
+        if self.left <= 0.0 {
+            print("timer {self.entity} rings");
+            self.left = 1.0;
+        }
+    }
+    fn name(view self) : str { "timer" }
+}
+
+fn main() {
+    var List<Shared<Component>> scene = [];
+    ref scene.push(new Spinner { entity: 1 });
+    ref scene.push(new Timer { entity: 2, left: 0.6 });
+    for frame in 0..4 {
+        for c in scene { ref c.update(0.25); }
+    }
+    for c in scene { print(c.describe()); }
+    let s = scene[0] as Spinner;
+    if s != null { print("angle {s.angle:.1}"); }
+}
+```
+
+```
+timer 2 rings
+spinner#1
+timer#2
+angle 90.0
+```
+
+- A replacement takes and returns exactly what the virtual method does;
+  anything else, or a method named like a base's *non*-virtual one, is an
+  error. `super.update(dt)` calls the base's version.
+- A struct still missing a required method can't be built.
+- A `Spinner` is passed wherever a `Component` is expected by `view` or
+  `ref`, and a `Shared<Spinner>` converts to a `Shared<Component>`. A
+  struct never turns into its base by value (`let Component c = spinner;`
+  is an error).
+- `x is Spinner` tests what an object is; `x as Spinner` gives a
+  `Shared<Spinner>?`, null when it is something else.
+- Dropping the last handle drops the whole object, each level's `drop`
+  first-derived-first.
+- A struct with virtual methods carries a vtable pointer (8 bytes); one
+  without has none. Calls are direct whenever no struct that could be
+  behind the receiver replaces the method, which the compiler sees because
+  it compiles the whole program.
 
 ## Enums and `match`
 
@@ -531,22 +605,22 @@ scratch, with no prior knowledge assumed.
 |---|---|---|
 | Primitives, vectors, structs | stack, or inline in their container | the owning scope ends |
 | `List`, `Map`, `str`, `StrBuf` contents | a heap buffer owned by the value | the owner is dropped |
-| `new T { ... }` | heap, reference-counted (`Rc<T>`) | the last reference drops |
+| `new T { ... }` | heap, reference-counted (`Shared<T>`) | the last reference drops |
 | `arena.alloc<T>(n)` | an arena you own | `arena.free()` or `arena.reset()` |
 | `mem.alloc<T>(n)` | raw heap | `mem.free(p)`, inside `unsafe` |
 
 ```bismuth
 struct Node {
     str name;
-    List<Rc<Node>> children;
+    List<Shared<Node>> children;
     Weak<Node>? parent = null;          // a weak reference breaks the cycle
 }
 
 struct Particle { vec3 pos; f32 life; }
 
 fn main() {
-    let root = new Node { name: "root", children: List<Rc<Node>>() };   // Rc<Node>
-    let child = new Node { name: "leaf", children: List<Rc<Node>>(), parent: root.weak() };
+    let root = new Node { name: "root", children: List<Shared<Node>>() };   // Shared<Node>
+    let child = new Node { name: "leaf", children: List<Shared<Node>>(), parent: root.weak() };
     print("{child.name}'s parent: {child.parent?.get()?.name ?? "none"}");
 
     let frame = Arena(1.mb);            // per-frame or per-level memory
@@ -564,14 +638,14 @@ leaf's parent: root
 ```
 
 An arena holds plain data only: a type that needs drop glue (one with a
-`str`, `List` or `Rc` field, say) can't live in an arena, and `alloc` panics
+`str`, `List` or `Shared` field, say) can't live in an arena, and `alloc` panics
 with a message naming it. An `ArenaSlice` used after `reset()` or `free()`
 panics too (`arena slice used after reset/free`), rather than reading memory
 handed out again.
 
 Reference counts are plain (non-atomic) increments until the program starts
-its second thread, and `Rc<T>?`/`Weak<T>?` are one machine word with null as
-the zero pointer, so an `Rc` tree costs what C pointers would.
+its second thread, and `Shared<T>?`/`Weak<T>?` are one machine word with null as
+the zero pointer, so a `Shared` handle tree costs what C pointers would.
 
 ### `defer`
 
@@ -792,7 +866,7 @@ import std.collections as c; // c.Set<int>()
 Names starting with `std.` are the standard library (`std.net`,
 `std.net.http`, `std.io.fs`, `std.collections`, ...); every other name is
 one of your files, with dots as folders. The prelude (`List`, `Map`,
-`print`, vectors, `Rc`, tasks...) is `std.core` and always visible without
+`print`, vectors, `Shared`, tasks...) is `std.core` and always visible without
 an import. See the
 [Standard library overview](Standard-Library.md#how-imports-work).
 

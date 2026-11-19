@@ -48,6 +48,47 @@ Generated per-type glue: `drop`, `copy`, `eq`, `hash`, `fmt` (interpolation),
 `bytes`/`frombytes` (packed structs with byte order) and `enc`/`dec` (the
 binary wire format).
 
+### Inheritance and virtual methods (`check_virtual.go`, `lower_virtual.go`)
+
+A struct that extends another starts with the base's whole layout (its
+fields are the base's `Field`s, at the same offsets), so passing it by
+`view`/`ref` as the base, or calling an inherited method, passes the same
+address; the checker records the upcast as a contextual conversion, which
+lowering applies without a copy. Before any function is checked,
+`resolveFamilies` resolves every user struct, so each knows every struct
+that extends it, and `resolveVirtuals` builds each struct's slots: the
+root's virtual methods first, each with the method the struct uses (its
+own, inherited, or a required one with no body).
+
+A struct with virtual methods has a vtable pointer at offset 0. Vtables
+are read-only globals with relocations (RELRO in ELF): the base's vtable,
+the exact drop glue (`dropx`) and one function per slot. Owned values
+always hold their exact type's vtable: struct literals and wire decoding
+store it, and `copyInto` stores the destination type's, so a copy made
+from an extending struct is a value of the base and nothing else. Only
+places reached by address can hold an extending struct, and only those
+dispatch:
+
+- **Calls.** A call of a virtual method is direct when every struct that
+  can be behind the receiver (its static type and everything extending
+  it, the ones that can be built) uses the same method; the program is
+  compiled whole, so this is the common case. Otherwise it loads the slot
+  from the receiver's vtable and calls it indirectly. A struct literal
+  stores the vtable's address, so after inlining, store-to-load forwarding
+  and `loadConstGlobal` turn the load into a `FuncAddr` and the call into
+  a direct, inlinable one.
+- **Drops.** The drop glue of a struct with virtual methods that something
+  extends calls the vtable's `dropx` (none for a zeroed, moved-out value),
+  which runs each level's `drop` hook from the most derived and drops
+  every field. `Shared<Derived>` converts to `Shared<Base>` with no change
+  of bits, and the box's value is dropped through it this way.
+- **Assignment** into a struct with virtual methods drops and replaces
+  only the static type's part and keeps the vtable pointer, so writing a
+  `Component` through a `ref Component` that holds a `Spinner` leaves a
+  `Spinner`.
+- **`is`/`as`** compare the vtable with the target's, walking up the
+  bases' vtables when the target has extensions of its own.
+
 Bounds checks are emitted in one canonical shape (`ICmp uge i, n` → a
 no-return `panicIndex` block) so the optimizer can prove them away.
 
@@ -96,7 +137,7 @@ Passes that matter most for library-heavy code:
   effect whose exit test provably ends them, such as `List<bool>.drop`
   walking every element to drop nothing.
 
-Reference counts of strings and `Rc` are plain adds until std starts a
+Reference counts of strings and `Shared` are plain adds until std starts a
 second thread (`threadStart` sets `rt.threaded` first); programs that never
 start one have the test folded away and contain no `lock`-prefixed
 instruction. Programs exporting C-callable functions set the flag at start.
@@ -195,7 +236,7 @@ best of 5, with bounds and conversion checks on in bic and Rust:
 | sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 150 ms | 690 ms | 125 ms |
 | 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 317 ms | 277 ms | 369 ms |
 | 2M interpolated strings, split and join | 57 ms | 73 ms | 73 ms |
-| binary trees, 40 × depth 16, `Rc<Node>?` children (C: malloc/free; Rust: `Box`) | 143 ms | 137 ms | 125 ms |
+| binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 143 ms | 137 ms | 125 ms |
 
 Timings on this machine vary by about 10% between runs. bic is ahead of
 or level with gcc on seven of the eight and ahead of Rust on four. Rust's
@@ -212,8 +253,8 @@ two-digits-at-a-time decimal formatting and non-atomic reference counts
 took the string benchmark from 96 ms to 57 ms; nocapture-based alias facts
 removed n-body's per-iteration reloads and bounds checks (231 → 200 ms);
 dead-loop deletion removed a 50M-iteration empty loop from the sieve.
-`Rc<T>?` and `Weak<T>?` take one word instead of two (null is the zero
-pointer) and an `Rc` box's two counts share one word, which took binary
+`Shared<T>?` and `Weak<T>?` take one word instead of two (null is the zero
+pointer) and a `Shared` box's two counts share one word, which took binary
 trees from 226 ms to 143 ms; printing skips the stdout lock until a second thread starts
 (2M lines: 101 ms → 56 ms, `printf`: 70 ms).
 
@@ -417,7 +458,8 @@ constants, `S_UDT` records and checksums of source files.
 Implemented: everything in the spec's language sections. That covers types,
 ranged/distinct types, generics, copy/ref/view passing, methods, packed
 layouts with `comptime assert sizeof/offsetof`, enums/match, results and
-nullables with `?`, `?.`, `??`, `!`, `defer`, `unsafe`, closures, `Rc`/`Weak`,
+nullables with `?`, `?.`, `??`, `!`, `defer`, `unsafe`, closures, `Shared`/`Weak`,
+struct inheritance with virtual methods, `super`, `is` and `as`,
 arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, networking (framed TCP/UDP messages with reliable UDP and
@@ -461,7 +503,7 @@ Not implemented yet:
 
 Design decisions taken where the spec was open:
 
-- Vectors, matrices, `quat`, `Angle`, `Duration`, `Rc`, `Task`, collections
+- Vectors, matrices, `quat`, `Angle`, `Duration`, `Shared`, `Task`, collections
   and all concurrency types are **library types** (`std/core`), built from a
   small native core. This was requested explicitly: nonstandard types and
   functionality belong in the library.

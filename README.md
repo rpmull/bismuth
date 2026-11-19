@@ -137,7 +137,7 @@ table in [docs/compiler.md](docs/compiler.md#performance). Lambdas passed
 to library code are specialized and inlined as Rust's closures are, and
 reference counts stay non-atomic until a program starts a second thread.
 
-[`samples/`](samples/) has eleven small programs to compile, one language area
+[`samples/`](samples/) has twelve small programs to compile, one language area
 each, with their expected output.
 
 ## Layout

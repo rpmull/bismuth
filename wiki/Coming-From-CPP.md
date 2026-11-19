@@ -31,7 +31,7 @@ output shown.
 
 | C++ | Bismuth |
 |---|---|
-| `class Player { ... };` with fields and methods together | `struct Player { ... }` for the fields, `impl Player { ... }` for the methods |
+| `class Player { ... };` with fields and methods together | `struct Player { ... }` with fields and methods together (or the methods in `impl Player { ... }`) |
 | `this->hp` (or just `hp`) | `self.hp`, always written out |
 | `int getHp() const` | `fn getHp(view self) : int` |
 | `void takeHit(int)` (non-const) | `fn takeHit(ref self, int dmg)`, called as `ref p.takeHit(5);` |
@@ -41,7 +41,7 @@ output shown.
 | copy constructor | `fn clone(view self) : Player` |
 | `private:` | `priv`, which means private to the **file** (module), not to the type |
 | `operator+` | `fn opAdd(self, Player o) : Player` |
-| inheritance + `virtual` | an `enum` with data and `match`, function-typed fields, or generics |
+| `class Spinner : public Component` + `virtual` | `struct Spinner : Component` + `virtual fn`; overriding needs no keyword and is checked |
 | `template<typename T>` | `fn f<T>(T x)` / `struct Box<T>`, with `impl<T> Box<T>` |
 | header + source file | one `.bi` file; no declarations, no forward declarations |
 
@@ -139,17 +139,18 @@ In C++, a class bundles several separate ideas: a memory layout, a set of
 functions, access rules, construction and destruction, and (with
 `virtual`) a runtime dispatch table. Bismuth keeps them apart:
 
-- A **`struct` is only data.** Its layout is plain, predictable and
+- A **`struct` is data first.** Its layout is plain, predictable and
   C-compatible (natural alignment, like a C struct), there's no hidden
-  vtable pointer, and you can make it `packed` to remove padding. A struct
-  is what you send over the network, write to a file or hand to a GPU.
-- An **`impl` block is only functions.** It adds methods to a type and
-  changes nothing about the type's layout or size. You can have several
-  `impl` blocks for one type, put them in different files, and even add
-  methods to types you didn't write, including built-in ones like `str`
-  (see [More `impl` tricks](#more-impl-tricks)).
-- **Polymorphism is a separate, explicit choice** rather than something
-  that comes from inheritance (see
+  vtable pointer unless the struct has `virtual` methods, and you can make
+  it `packed` to remove padding. A struct is what you send over the
+  network, write to a file or hand to a GPU. Its methods can be written in
+  its body, as in C++, and they change nothing about its layout.
+- An **`impl` block is only functions.** It adds methods to a type from
+  outside its body. You can have several `impl` blocks for one type, put
+  them in different files, and even add methods to types you didn't write,
+  including built-in ones like `str` (see [More `impl` tricks](#more-impl-tricks)).
+- **Dynamic dispatch is opt-in, per method** (`virtual fn`), and calls
+  that can't reach an override compile to direct calls (see
   [Inheritance and virtual functions](#inheritance-and-virtual-functions)).
 
 If you've used Rust, Go or Swift extensions, this is the same model. In
@@ -202,9 +203,9 @@ Weapon { name: "great axe", damage: 60, range: 1.5, twoHanded: true }
 
 **Don't confuse `new T { }` with C++ `new`.** In Bismuth, writing `new`
 before a struct literal allocates the object on the heap and gives you a
-reference-counted handle to it (`Rc<T>`), roughly a `std::shared_ptr<T>`
+reference-counted handle to it (`Shared<T>`), roughly a `std::shared_ptr<T>`
 made with `std::make_shared`. You only need it for objects that several
-places share. See [Memory management](Memory-Management.md#7-sharing-one-object-new-and-rc).
+places share. See [Memory management](Memory-Management.md#7-sharing-one-object-new-and-shared).
 
 ## `this`, `const` methods and the receiver
 
@@ -426,9 +427,79 @@ total $38.49, more than price: true, equal: false
 
 ## Inheritance and virtual functions
 
-Bismuth has no inheritance and no `virtual`. In C++ you'd reach for a base
-class for two separate reasons, and Bismuth has a tool for each, plus a
-third for when you really want per-object behavior.
+Bismuth has single inheritance and `virtual`, without the rest of the
+class machinery: no constructors to chain, no `protected`, no multiple or
+virtual inheritance, no slicing by accident. It is shaped for the
+component systems game engines use: a base with shared fields and hooks,
+and scripts that fill the hooks in.
+
+### Base structs and virtual methods
+
+```cpp
+class Component {
+public:
+    int entity = 0;
+    virtual ~Component() = default;
+    virtual void update(float dt) {}
+    virtual std::string name() const = 0;
+};
+
+class Spinner : public Component {
+public:
+    float speed = 90, angle = 0;
+    void update(float dt) override { angle += speed * dt; }
+    std::string name() const override { return "spinner"; }
+};
+
+std::vector<std::shared_ptr<Component>> scene;
+scene.push_back(std::make_shared<Spinner>());
+for (auto& c : scene) c->update(0.016f);
+```
+
+```bismuth
+struct Component {
+    int entity = 0;
+    virtual fn update(ref self, f32 dt) { }
+    virtual fn name(view self) : str;          // = 0: required
+}
+
+struct Spinner : Component {
+    f32 speed = 90.0;
+    f32 angle = 0.0;
+    fn update(ref self, f32 dt) { self.angle += self.speed * dt; }
+    fn name(view self) : str { "spinner" }
+}
+
+fn main() {
+    var List<Shared<Component>> scene = [];
+    ref scene.push(new Spinner { });
+    for c in scene { ref c.update(0.016); }
+}
+```
+
+What changes:
+
+- **No `override` keyword, but the same checks.** A method with the name of
+  a base's virtual method replaces it, and must take and return exactly
+  what it does; one with the name of a base's *non*-virtual method is an
+  error rather than silent hiding.
+- **Destructors are virtual by themselves.** The last `Shared<Component>`
+  to go drops the whole `Spinner`; each level's `drop` runs, the most
+  derived first.
+- **`Base::update()` is `super.update()`**, and `dynamic_cast` is
+  `c as Spinner` (a `Shared<Spinner>?`) or `c is Spinner` (a `bool`).
+- **A derived struct converts to its base only by `view`/`ref`** (like
+  `const Base&` / `Base&`) and as a handle (`Shared<Spinner>` to
+  `Shared<Component>`). `Component c = spinner;` doesn't compile, so
+  nothing is sliced without you asking for it.
+- **Calls are devirtualized for you.** The whole program is compiled at
+  once, so a virtual call is direct whenever no struct that could be
+  behind the receiver replaces the method: C++'s `final`, inferred.
+
+A family of structs isn't always the best fit. In C++ you'd also reach for
+a base class for two separate reasons, and Bismuth has a tool for each,
+plus a third for when you want per-object behavior without a type per
+behavior.
 
 ### A fixed set of kinds: an enum with data
 
@@ -503,8 +574,10 @@ area 4.00
 
 Using it with a type that has no `area` fails at compile time, at the
 call inside the generic (`Box has no method area`), much as a template
-instantiation would. There's no way to declare an interface or concept for
-this yet; see [Templates](#templates).
+instantiation would. To require a base struct instead, name it as the
+bound: `fn describe<T: Shape>(view T shape)` accepts `Shape` and the
+structs extending it. There's no interface without fields yet; see
+[Templates](#templates).
 
 ### Behavior chosen per object: function-typed fields
 
@@ -680,7 +753,7 @@ the type's size or layout.
 
 | C++ | Bismuth |
 |---|---|
-| `class T { public: ... private: ... };` | `struct T { ...; priv ...; }` + `impl T { ... }` |
+| `class T { public: ... private: ... };` | `struct T { ...; priv ...; fn ... }` |
 | `T x{a, b};` / `T x(a, b);` | `let x = T { f1: a, f2: b };` or `T.new(a, b)` |
 | `auto x = ...;` / `const auto x = ...;` | `var x = ...;` / `let x = ...;` |
 | `int f(int a) const` | `fn f(view self, int a) : int` |
@@ -690,7 +763,7 @@ the type's size or layout.
 | `void f(T& t)` / `void f(const T& t)` | `fn f(ref T t)` / `fn f(view T t)` |
 | `~T()` / copy constructor | `fn drop(ref self)` / `fn clone(view self) : T` |
 | `std::unique_ptr<T>` | a plain `T` value (it's owned), or a type with `drop` and no `clone` |
-| `std::shared_ptr<T>` / `std::weak_ptr<T>` | `Rc<T>` (from `new T { }`) / `Weak<T>` |
+| `std::shared_ptr<T>` / `std::weak_ptr<T>` | `Shared<T>` (from `new T { }`) / `Weak<T>` |
 | `T*` / `nullptr` | `T?` / `null` for "maybe absent"; raw `*T` only in `unsafe` |
 | `std::vector<T>` / `std::unordered_map<K, V>` | `List<T>` / `Map<K, V>` |
 | `std::optional<T>` / `std::expected<T, E>` | `T?` / `T ! E` |
@@ -698,7 +771,8 @@ the type's size or layout.
 | `std::function<R(A)>` | a field or parameter of type `fn(A) : R` |
 | `[&](int x) { return x * 2; }` | `x => x * 2` |
 | `template<typename T> T f(T)` | `fn f<T>(T x) : T` |
-| `virtual` + `override` | an enum and `match`, a generic function, or function-typed fields |
+| `class D : public B`, `virtual` + `override` | `struct D : B`, `virtual fn` in `B`, the same `fn` in `D` |
+| `B::f()` / `dynamic_cast<D*>(b)` | `super.f()` / `b as D` (a `Shared<D>?`), `b is D` |
 | `namespace game { ... }` | a module (file); see [How imports work](Standard-Library.md#how-imports-work) |
 | `#include "x.h"` | `import x;` |
 | `std::cout << x << "\n";` | `print("{x}");` |
@@ -710,5 +784,5 @@ the type's size or layout.
 ## Next
 
 - [Language tour](Language-Tour.md): everything else, in order
-- [Memory management](Memory-Management.md): ownership, `Rc`, `drop`, arenas
+- [Memory management](Memory-Management.md): ownership, `Shared`, `drop`, arenas
 - [Best features](Best-Features.md): why it's designed this way

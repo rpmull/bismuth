@@ -21,7 +21,7 @@ conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
 | sort 5M random ints | 150 ms | 690 ms (`qsort`) | **125 ms** |
 | 2M inserts + 4M lookups, `Map<int, int>` | 317 ms | **277 ms** | 369 ms |
 | 2M interpolated strings, split and join | **57 ms** | 73 ms | 73 ms |
-| binary trees, 40 × depth 16, `Rc<Node>?` | 143 ms | 137 ms | **125 ms** |
+| binary trees, 40 × depth 16, `Shared<Node>?` | 143 ms | 137 ms | **125 ms** |
 
 Timings vary by about 10% between runs. **bic is level with or ahead of gcc
 on seven of the eight, and ahead of Rust on four**, with checks enabled.
@@ -57,8 +57,8 @@ QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
   bounds-check elimination remove checks in loops (n-body: 231 → 200 ms).
 - **Single-threaded until proven otherwise.** Reference counts and the
   stdout lock are non-atomic until the program starts a second thread.
-- **Compact memory.** `Rc<T>?` and `Weak<T>?` are one word (null is the
-  zero pointer), and an `Rc` box keeps both counts in one word (binary
+- **Compact memory.** `Shared<T>?` and `Weak<T>?` are one word (null is the
+  zero pointer), and a `Shared` box keeps both counts in one word (binary
   trees: 226 → 143 ms).
 - **Fast formatting.** Two-digits-at-a-time integer printing and a direct
   write path (string benchmark: 96 → 57 ms; 2M printed lines: 101 → 56 ms,
@@ -105,7 +105,7 @@ The reasoning, from measurements:
    `for x in query` in hot loops: pushing is about twice as fast as pulling
    for tiny bodies. Chains of `where`/`select`/`sum` become one loop.
 4. **Use arenas for per-frame data.** `Arena.reset()` is O(1) and there's no
-   per-object free. Keep arena types plain (no `str`/`List`/`Rc` fields).
+   per-object free. Keep arena types plain (no `str`/`List`/`Shared` fields).
 5. **Pre-size collections** with `List<T>.withCapacity(n)` when you know the
    size.
 6. **Use `parallel for`** for independent per-element work; tune with

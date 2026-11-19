@@ -158,10 +158,10 @@ parallel(tile: 16x16) for x in 0..w, y in 0..h { /* 16×16 tiles per job */ }
 When work doesn't fit those patterns, use the synchronized types. The
 compiler rejects writes to plain shared data from a parallel body or a
 spawned task, so these are the only ways to share mutable state. That
-includes objects behind an `Rc`: a task may read an `Rc` it is given, but a
+includes objects behind a `Shared` handle: a task may read a `Shared` handle it is given, but a
 write through it, in the task or in any function it calls, is an error
-("spawn f: the task writes to the Score behind an Rc shared with other
-threads"). See
+("spawn f: the task writes to the Score behind a Shared handle that other
+threads also hold"). See
 [Memory management](Memory-Management.md#11-memory-and-threads).
 
 ```bismuth
@@ -202,8 +202,8 @@ got job 3
 Copies of an `Atomic`, `Mutex` or `Chan` share the same underlying object,
 so pass them to tasks by value.
 
-**Don't share changing state through an `Rc`.** `parallel for` rejects
-writes through a shared `Rc`, but the compiler doesn't yet catch a
+**Don't share changing state through a `Shared` handle.** `parallel for` rejects
+writes through a shared object, but the compiler doesn't yet catch a
 `spawn`ed task writing through one, and two such tasks will lose updates.
 Use a `Mutex<T>` instead. See
 [Memory management](Memory-Management.md#11-memory-and-threads).
@@ -212,7 +212,7 @@ Use a `Mutex<T>` instead. See
 
 - One scheduler serves both models: `parallel for` jobs run on a pool with
   one worker per core, so tasks and data jobs don't fight over threads.
-- Reference counts (`Rc`) are plain increments until the program starts its
+- Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for
   thread safety.
 - stdout skips its lock until a second thread starts.

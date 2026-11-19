@@ -12,6 +12,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `shapes.bi` | enums carrying data, exhaustive `match`, `map` / `sum` / `countWhere` |
 | `results.bi` | errors as values (`T ! E`, `?`, `from`), nullables (`T?`, `?.`, `??`) |
 | `collections.bi` | `List` and `Map`, lambdas, `filter` / `map` / `sortBy` / `join` |
+| `components.bi` | struct inheritance and `virtual fn`: script components in a `List<Shared<Component>>`, `as` |
 | `generics.bi` | generic functions with constraints, a generic `Stack<T>` |
 | `vectors.bi` | `vec3` math, swizzles, a small projectile simulation |
 | `primes.bi` | a sieve, recursion and loops: number crunching |

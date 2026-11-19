@@ -11,7 +11,7 @@ your loop.
 It follows a **"library, not language"** rule. Only primitives (`bool`, the
 integer and float types, `char`, `str`), structs, enums, tuples, fixed
 arrays, pointers, nullables and results are built into the compiler.
-Vectors, matrices, `Angle`, `Duration`, `Rc`, `List`, `Map`, tasks and every
+Vectors, matrices, `Angle`, `Duration`, `Shared`, `List`, `Map`, tasks and every
 concurrency type are library types built from a small native core.
 
 The exhaustive reference, with every method, is
@@ -31,7 +31,7 @@ import gfx as rl;               // your own or generated gfx.bi, renamed
 ```
 
 - The **prelude** (`std.core`) is always visible: no import for `List`,
-  `Map`, `print`, `vec3`, `Rc`, `Task`, `Chan`, and so on.
+  `Map`, `print`, `vec3`, `Shared`, `Task`, `Chan`, and so on.
 - The **last part** of a namespace is the name you use in code (`http` for
   `std.net.http`); `as` picks another. Two imports that would give one file
   the same name are an error until one is renamed.
@@ -70,7 +70,7 @@ Always available. Full method lists are in
 | Results | `Result<T, E>` (`T ! E`): `isOk` `isErr` `or` `orElse` `expect` `unwrap` `ok` `err`; std error types `RangeError`, `DecodeError`, `ParseError` |
 | Strings | `str` (`len` `split` `lines` `trim` `find` `replace` `toUpper` `parseInt` `parseFloat` `chars` `bytes` `cstr` ...), `StrBuf` (a string builder), `char` (`isDigit` `isAlpha` `toUpper` `code` ...) |
 | Collections | `List<T>`, `Slice<T>`, `Map<K, V>`; see [Collections and queries](Collections-and-Queries.md) |
-| Memory | `Rc<T>` (from `new T { }`), `Weak<T>`, `Arena` |
+| Memory | `Shared<T>` (from `new T { }`), `Weak<T>`, `Arena` |
 | Numbers | `abs` `min` `max` `clampTo` `pow` `sqrt` `floor` `round` `isNan` ... on every number type; generic `min` `max` `clamp` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg`, `1.57.rad` → `Angle`; `2.s`, `16.ms`, `5.us`, `100.ns`, `3.minutes` → `Duration`; `4.kb`, `4.mb`, `1.gb` → `int` |
 | Math | `vec2` `vec3` `vec4` `ivec2` `ivec3` (operators, swizzles, `dot` `cross` `length` `normalized` `distance` `lerp`), `mat4` (`translate` `scale` `rotateX/Y/Z` `perspective`), `quat`, trig on `Angle` |

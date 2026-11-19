@@ -99,7 +99,7 @@ cancelled when its scope ends. [More](Concurrency.md).
 ## 6. No garbage collector, no ceremony
 
 Values live on the stack or inline in their containers. Shared objects are
-reference-counted (`new T { }` → `Rc<T>`, with `Weak<T>` for back
+reference-counted (`new T { }` → `Shared<T>`, with `Weak<T>` for back
 pointers), so there are no collection pauses mid-frame. Per-frame and
 per-level data goes in an `Arena` that's freed or reset in O(1). `defer`
 handles cleanup on every exit path. Raw pointers exist, but only inside
