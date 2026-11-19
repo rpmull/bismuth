@@ -317,7 +317,8 @@ func (c *Ctx) budget() inlineBudget {
 }
 
 // Inline inlines calls bottom-up over the call graph according to a cost
-// model. Recursive cycles are never inlined into themselves.
+// model. A recursive function is never inlined into itself here (see
+// RecursiveInline); small members of a cycle are inlined into the others.
 func Inline(c *Ctx) bool {
 	c.Refresh()
 	m := c.M
@@ -425,13 +426,19 @@ func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int,
 			if callee == nil || callee == f || !inlinable(callee, cv) {
 				continue
 			}
-			if sccOf[callee.Name] == sccOf[f.Name] {
-				continue
-			}
 			if depth[cv] > 3 {
 				continue
 			}
 			cs := funcSize(c, callee)
+			if sccOf[callee.Name] == sccOf[f.Name] {
+				// another member of f's recursive cycle: only small ones
+				// that don't call themselves, a few levels deep, so a cycle
+				// of small functions (drop glue through Shared handles)
+				// becomes one self-recursive function
+				if cs > bud.normal || depth[cv] >= 3 || selfRecursive(callee) {
+					continue
+				}
+			}
 			limit := bud.normal
 			if callee.InlineHint {
 				limit = bud.hint

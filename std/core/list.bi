@@ -709,10 +709,14 @@ impl<T> Shared<T> {
     }
 
     fn drop(ref self) unsafe {
-        if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_ONE) & RC_STRONG_MASK) == 1 {
+        let c = mem.addr(self.p[0].counts);
+        let old = rcAdd(c, 0 - RC_ONE);
+        if (old & RC_STRONG_MASK) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
-            // release the strong references' weak count
-            if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_WEAK_ONE) >> 32) == 1 {
+            // release the strong references' weak count. When the word held
+            // nothing else there are no Weak handles, and none can be made
+            // (that takes a Shared one), so the box is freed straight away.
+            if old == RC_ONE + RC_WEAK_ONE || (rcAdd(c, 0 - RC_WEAK_ONE) >> 32) == 1 {
                 mem.free(self.p);
             }
         }
