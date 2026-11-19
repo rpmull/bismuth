@@ -1,0 +1,17 @@
+# Bismuth wiki
+
+Start at **[Home](Home.md)**.
+
+| Learn | Libraries | Reference |
+|---|---|---|
+| [Getting started](Getting-Started.md) | [Standard library](Standard-Library.md) | [Tooling](Tooling.md) |
+| [Language tour](Language-Tour.md) | [Collections and queries](Collections-and-Queries.md) | [Performance](Performance.md) |
+| [Best features](Best-Features.md) | [Networking](Networking.md) | [Roadmap](Roadmap.md) |
+| [Concurrency](Concurrency.md) | [System modules](System-Modules.md) | [FAQ and troubleshooting](FAQ.md) |
+| | [Windows and graphics](Graphics-and-Windows.md) | |
+| | [C interop](C-Interop.md) | |
+
+The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
+can also be pushed to the repository's wiki as it is. Every complete
+example program on these pages compiles and runs with `bic run`; please
+keep it that way when editing.

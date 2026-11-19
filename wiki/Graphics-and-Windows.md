@@ -1,0 +1,186 @@
+# Windows and graphics
+
+Bismuth's standard library opens native windows and drives the GPU with no
+third-party dependencies: no SDL, GLFW or bgfx. Every system API is loaded
+at run time, so a program that uses graphics still **starts on any
+machine** and gets an error value, not a loader failure, when a driver is
+missing.
+
+| Module | What it does | Backends |
+|---|---|---|
+| `window` | native windows and input events | Win32, X11 (xcb), Cocoa |
+| `gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
+| `image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
+| `objc` | the Objective-C runtime | macOS |
+
+The renderer is being built in slices. **Today `gfx` clears and presents
+frames**; buffers, pipelines, shaders and draws come in the next slice
+([Roadmap](Roadmap.md)). The full design, including the comparison with
+SDL, GLFW, sokol, bgfx and WebGPU, is in
+[`docs/graphics.md`](../docs/graphics.md).
+
+## A window with a rendered frame
+
+This is [`examples/window/main.bi`](../examples/window/main.bi), trimmed:
+
+```bismuth
+import window;
+import gfx;
+import os;
+import time;
+
+fn main() {
+    let w = match window.open({ title: "bismuth", width: 960, height: 540 }) {
+        Ok(w) => w,
+        Err(e) => { eprint("window: {e}"); os.exit(1); },
+    };
+    let dev = match gfx.open(w, { vsync: true }) {
+        Ok(d) => d,
+        Err(e) => { eprint("gfx: {e}"); w.close(); os.exit(1); },
+    };
+    print("backend {dev.backend()} on {dev.adapter()}");
+
+    var running = true;
+    var t = 0.0;
+    var last = time.now();
+    while running {
+        for e in w {                                   // drain this frame's events
+            match e {
+                Close => { running = false; },
+                Resize(width, height) => dev.resize(width, height),
+                KeyDown(k, repeat) => {
+                    if k == window.Key.Escape { running = false; }
+                },
+                _ => {},
+            }
+        }
+        let now = time.now();
+        t += f32((now - last).secs());
+        last = now;
+
+        let c = gfx.rgb(0.5 + 0.5 * sin(t.rad), 0.5 + 0.5 * sin((t + 2.1).rad), 0.5);
+        if dev.beginPass({ clear: c }) {               // false while minimized
+            dev.endPass();
+        }
+        dev.commit();                                  // submit and present
+    }
+    dev.close();
+    w.close();
+}
+```
+
+```bash
+bic run examples/window/main.bi                    # Esc or close the window to quit
+bic run examples/window/main.bi --backend d3d11    # vulkan, d3d11 or metal
+bic build --gui --target windows examples/window/main.bi   # no console window on Windows
+```
+
+## window
+
+```bismuth
+let w = window.open({ title: "my game", width: 1280, height: 720, resizable: true })?;
+```
+
+`window.open(Options { title, width, height, resizable }) : Window ! WindowError`
+
+Iterating a `Window` (`for e in w`) yields this frame's `Event`s without
+blocking:
+
+| Event | Fields |
+|---|---|
+| `Close` | the user asked to close |
+| `Resize` | `width`, `height` |
+| `KeyDown` | `key`, `repeat` |
+| `KeyUp` | `key` |
+| `MouseMove` | `x`, `y` (`f32`, pixels) |
+| `MouseDown`, `MouseUp` | `button` (`MouseButton`) |
+| `Scroll` | `dx`, `dy` (wheel notches or trackpad lines) |
+| `Focus` | `focused` |
+
+`Window` also has `width()`, `height()`, `setTitle(str)`, `native()` (the
+OS handle, for your own C interop) and `close()`.
+
+Platforms: **Win32** on Windows; **X11 through xcb** on Linux, which also
+covers Wayland desktops through XWayland (native Wayland is planned);
+**Cocoa** on macOS, driven through the `objc` module. Programs built with
+`--gui` on Windows start without a console window.
+
+## gfx
+
+```bismuth
+let dev = gfx.open(w, { backend: gfx.Backend.Auto, vsync: true })?;
+```
+
+| | |
+|---|---|
+| `gfx.open(window, Options { backend, vsync }) : Device ! GfxError` | `Backend.Auto` picks Vulkan, then D3D11 on Windows, and Metal on macOS |
+| `dev.beginPass(PassDesc { clear }) : bool` | start drawing into the swapchain; `false` when there's nothing to draw into (minimized) |
+| `dev.endPass()`, `dev.commit()` | end the pass; submit and present |
+| `dev.resize(w, h)` | after a `Resize` event |
+| `dev.backend()`, `dev.adapter()`, `dev.width()`, `dev.height()` | what you got |
+| `gfx.rgb(r, g, b)`, `gfx.rgba(r, g, b, a)` | colors from floats |
+| `dev.close()` | |
+
+`BISMUTH_GFX=vulkan|d3d11|metal` overrides the backend choice. When a
+driver is missing, `gfx.open` returns `GfxError.Unavailable` with the
+reason.
+
+| OS | Backend | Status |
+|---|---|---|
+| Linux | Vulkan 1.1 | clear and present, swapchain recreation, two frames in flight; tested in CI on lavapipe and an NVIDIA RTX 3060 |
+| Windows | Vulkan, Direct3D 11 | tested in CI on an AMD RX 6600 XT; D3D11 falls back to WARP, so it works in VMs |
+| Windows | Direct3D 12 | planned (the fast path) |
+| macOS | Metal | builds; not yet run in CI |
+
+### Where `gfx` is going
+
+The API is shaped like sokol and WebGPU, with bgfx-style per-thread
+encoders. The next slice adds the drawing half, with the same call shapes,
+so today's programs carry over:
+
+```bismuth
+let pip = dev.pipeline({ shader: dev.shader(Sprite.shader()), layout: Sprite.vertexLayout(),
+                         blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
+let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
+if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
+    var enc = dev.encoder();                 // one per thread
+    ref enc.setPipeline(pip);
+    ref enc.setBindings({ vertex: [vb], images: [atlas], samplers: [linear] });
+    for s in sprites {
+        ref enc.setUniforms(0, s.transform);
+        ref enc.draw(0, 6);
+    }
+    dev.endPass();
+}
+dev.commit();
+```
+
+*(Planned API, not available yet.)* Handles are generational 32-bit
+indices, so there's no reference counting or hashing per draw, and the
+use-after-destroy check compiles away with `--unchecked`. Shaders will be
+written in Bismuth and compiled by `bic` to SPIR-V, MSL and HLSL. The goal
+is to match bgfx's draw throughput, measured with published benchmarks.
+
+## Using another graphics library
+
+Nothing stops you from using raylib, SDL or your own engine instead:
+generate bindings with `bic bindgen` and call them directly
+([C interop](C-Interop.md)). `examples/particles` shows the pattern with a
+raylib-style API.
+
+## objc
+
+`import objc;` exposes the Objective-C runtime on macOS:
+
+| | |
+|---|---|
+| `objc.load() : bool`, `objc.framework(name) : dl.Lib?` | open libobjc; load a system framework so its classes register |
+| `objc.cls(name)`, `objc.sel(name)` | classes and selectors, as `*u8` |
+| `objc.msg0(obj, sel)`, `msg1`, `msgU`, `msgB`, `msgRetU`, `msgRetF`, `objc.call(obj, "selector")` | the common message shapes |
+| `objc.send<T>()`, `objc.sendStret<T>()` | `objc_msgSend` as any C function pointer type `T`, for other shapes |
+| `objc.nsString(str)`, `objc.toStr(nsstring)` | strings |
+| `objc.subclass(name, base, methods)`, `setTag`/`tag` | define classes (delegates, views) at run time, with `export c fn` methods |
+| `objc.poolPush()`, `objc.poolPop()` | autorelease pools |
+
+`std/window_darwin.bi` and `std/gfx/sys_darwin.bi` are complete examples of
+driving Cocoa and Metal this way.

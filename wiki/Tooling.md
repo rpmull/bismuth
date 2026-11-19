@@ -1,0 +1,186 @@
+# Tooling
+
+Everything ships as two binaries built from this repository:
+
+| Binary | What |
+|---|---|
+| `bic` | the compiler (`build`, `run`, `check`, `ir`), C binding generator (`bindgen`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
+| `bils` | the language server on its own, for editors that expect a dedicated binary |
+
+`bic` is a single Go program with no runtime dependencies beyond the
+system's C library. It contains its own optimizer, x86-64 and AArch64
+backends and ELF/PE/Mach-O writers: there's no C compiler, assembler or
+linker in the pipeline. The full reference is
+[`docs/tooling.md`](../docs/tooling.md).
+
+## bic commands
+
+```bash
+bic run hello.bi [args...]      # compile to a native executable and run it
+bic build game.bi               # write ./game (game.exe for Windows)
+bic build -o out/game game.bi   # choose the output path
+bic check file.bi               # type-check only
+bic ir file.bi                  # print the optimized IR
+bic fmt -w .                    # format every .bi file under .
+bic bindgen gfx.h -o gfx.bi     # Bismuth bindings for a C header
+bic lsp                         # language server on stdio (same as bils)
+bic version                     # this bic, the installed one, and what each profile means
+```
+
+## Build flags
+
+| Flag | Effect |
+|---|---|
+| *(none)*, `--release` | `-O2` with bounds, division and conversion checks: everyday and shipping builds |
+| `--debug` | `-Og -g`: no inlining, frame pointers, all checks, for stepping in a debugger |
+| `-O0` `-O1` `-O2` `-O3` `-Os` `-Og` | gcc-style optimization levels (also `-O 2`, `-O=2`); the last one given wins |
+| `-g` | keep frame pointers (debug information is planned, [#12](https://git.philab.io/ryan/bismuth/issues/12)) |
+| `--unchecked` | drop bounds, division and conversion checks (combine with any profile) |
+| `--target linux\|windows\|macos` | cross-compile for another OS |
+| `--arch amd64\|arm64` | CPU; arm64 is Linux-only so far, and the default on arm64 Linux |
+| `--gui` | Windows: a GUI-subsystem program, started without a console window |
+| `--interp` | run through the IR interpreter instead of native code |
+| `--no-lint` | silence naming-convention warnings |
+
+Why `-O2` with checks is the default (and `--release` is the same thing) is
+explained, with measurements, on the [Performance](Performance.md#build-profiles)
+page.
+
+### What gets built
+
+| Target | Output |
+|---|---|
+| Linux | ELF, x86-64 or arm64, linked against glibc and libm |
+| Windows | PE `.exe`, x86-64, linked against the Universal C Runtime and kernel32 |
+| macOS | Mach-O, x86-64 (Apple Silicon runs it through Rosetta 2), ad-hoc signed, linked against libSystem |
+
+Programs link C libraries dynamically, as Go and Rust binaries do.
+`bic run` falls back to the IR interpreter where the machine can't run the
+target's code, or for the few programs the arm64 backend doesn't cover yet.
+
+## Installing, upgrading and removing
+
+```bash
+bic install          # put bic and bils on PATH and register .bi files
+bic upgrade          # install the latest release in place (--version V, --force)
+bic uninstall        # remove everything install added
+```
+
+| | Per user (default) | `--system` |
+|---|---|---|
+| Linux, macOS | `~/.local/bin` | `/usr/local/bin` |
+| Windows | `%LOCALAPPDATA%\Programs\Bismuth\bin` | `%ProgramFiles%\Bismuth\bin` |
+
+| Flag | |
+|---|---|
+| `--system` | install machine-wide (needs root or an administrator) |
+| `--prefix DIR` | install into `DIR/bin` |
+| `--no-modify-path` | leave PATH and shell profiles alone |
+| `--no-register` | leave `.bi` file types alone |
+
+`bic install` is safe to run again: an identical binary is left alone, a
+different one is replaced atomically, so the installed `bic` is always a
+whole old or a whole new one. On Linux and macOS it adds one line to your
+shell profiles (as rustup does) only if the bin directory isn't on PATH
+already; on Windows it appends to the user `Path` and broadcasts the change.
+
+Install scripts honour `BISMUTH_VERSION` (pin a release),
+`BISMUTH_RELEASES_API` and `BISMUTH_DOWNLOAD` (point at a mirror; `file://`
+works). `bic upgrade` reads the same variables and refuses a package whose
+SHA-256 doesn't match the release's `SHA256SUMS`.
+
+## bic fmt
+
+```bash
+bic fmt file.bi             # print the formatted file
+bic fmt -w src/             # rewrite every .bi file under src/
+bic fmt --check .           # list unformatted files, exit 1 if any (for CI)
+bic fmt < in.bi > out.bi    # stdin to stdout
+bic fmt --fix -w .          # also rewrite syntax the language no longer accepts
+bic fmt --tabs -w .         # indent with tabs (--indent n sets the width; default 4)
+```
+
+The formatter normalizes indentation and whitespace and **never changes a
+token**. Indentation follows bracket nesting; continuation lines (starting
+with `.`, `?.` or an operator, or following a line ending in one, or in
+`=`, `=>` or `:`) get one extra level. Spacing *inside* a line is kept, so
+aligned struct fields and match arms stay aligned. Trailing whitespace goes,
+blank-line runs collapse to one, CRLF files stay CRLF.
+
+`--fix` rewrites the old function form (`fn f() : T -> { ... }`, which was
+replaced in November 2026) into the current one (`fn f() : T { ... }`).
+
+## bils, the language server
+
+`bils` speaks LSP 3.17 over stdio and runs the compiler's own parser and
+checker on your unsaved text, so editor diagnostics are exactly what
+`bic check` reports.
+
+| Feature | |
+|---|---|
+| Diagnostics | errors and lint warnings as you type (250 ms after the last edit); errors inside an imported module also show on its `import` line |
+| Hover | the declaration, its `//` doc comment, inferred types of `let`/`var`, narrowed types (`Player?` → `Player` inside `if me != null`) |
+| Navigation | go to definition (including into std sources), go to type definition, find references, document highlights |
+| Rename | locals, parameters, fields, functions, methods, types, variants, constants in your workspace |
+| Completion | members after `.`/`?.` (only methods whose `impl` applies), locals, module declarations, the prelude, keywords and snippets, module names after `import` |
+| Signature help | the active parameter as you type a call |
+| Inlay hints | inferred types before `let`/`var` names written without one |
+| Semantic tokens | types, functions, methods, parameters, fields, variants, modules; `readonly` for `let` and constants; `defaultLibrary` for std |
+| Symbols | document outline, workspace symbol search |
+| Formatting | `bic fmt` with the editor's indentation settings |
+
+Settings, sent as `initializationOptions` or in the `bismuth` section of
+`workspace/didChangeConfiguration`:
+
+```json
+{ "lint": true, "target": "windows" }
+```
+
+`target` checks your code against another OS's standard library and C
+bindings, which is handy when writing platform-specific modules.
+`bils --log FILE` logs each analysis and its time; `--delay 500ms` changes
+the diagnostics delay.
+
+## Editors
+
+| Editor | Setup |
+|---|---|
+| **VS Code**, VSCodium, Open VSX hosts | `cd editors/vscode && npm install && npx @vscode/vsce package && code --install-extension bismuth-0.1.0.vsix`. Settings: `bismuth.server.path`, `bismuth.server.args`, `bismuth.lint`, `bismuth.trace.server`. Command: **Bismuth: Restart Language Server**. |
+| **Neovim** 0.10+ | copy `editors/nvim/bismuth.lua` to `~/.config/nvim/plugin/`. It registers the filetype, indentation and starts `bils` with `vim.lsp.start`. |
+| **Helix** | merge `editors/helix/languages.toml` into `~/.config/helix/languages.toml` (format-on-save included). There's no tree-sitter grammar yet, so highlighting comes from semantic tokens. |
+| **Sulfur** | Extensions → Optional language extensions → `bismuth` |
+| **Sublime Text, Zed, Shiki, GitHub Linguist** | the TextMate grammar `editors/vscode/syntaxes/bismuth.tmLanguage.json` (scope `source.bismuth`) |
+| Anything with LSP | run `bils` on stdio for `*.bi` files |
+
+## Inspecting what the compiler does
+
+```bash
+bic ir -O2 game.bi | less        # the optimized SSA IR, per function
+bic ir -O0 game.bi               # straight out of lowering
+bic run --interp game.bi         # run through the IR interpreter
+```
+
+`bic ir` is the quickest way to check that a lambda was inlined, a bounds
+check was removed, or a temporary was promoted to registers. On Linux, executables
+keep a symbol table, so `perf record` / `perf report` and gdb backtraces
+show Bismuth function names. Build with `-g` (or `--debug`) to keep frame
+pointers for better stacks.
+
+## Working on the compiler
+
+```bash
+go build -o out/ ./cmd/bic ./cmd/bils
+go test ./...                     # compiler unit tests, both Bismuth suites, cross builds
+BIC_INTERP=1 go test ./tests/     # run test programs through the IR interpreter
+tools/ci/check-programs.sh out/bic   # every sample and test against its .out file
+bench/run.sh                      # benchmarks against gcc and rustc (QUICK=1 for the short table)
+```
+
+The pipeline: lexer → parser → checker (`compiler/*.go`) → lowering to
+Bismuth IR, an SSA over machine scalars (`compiler/ir`) → optimizer
+(`compiler/opt`: inlining, closure specialization, SROA, mem2reg, GVN,
+SCCP, loop passes, bounds-check elimination, dead-store and dead-loop
+elimination...) → instruction selection and register allocation
+(`compiler/backend`) → encoders (`compiler/x86`, `compiler/arm64`) →
+executable writers (`compiler/elf`, `compiler/pe`, `compiler/macho`).
+[`docs/compiler.md`](../docs/compiler.md) describes each stage.

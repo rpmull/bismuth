@@ -1,0 +1,131 @@
+# Performance
+
+Bismuth is meant for games and engines, so the build you get by default
+must already be fast enough to ship. This page has the numbers, the
+reasoning behind the build profiles, and advice for writing fast Bismuth.
+Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performance).
+
+## Benchmarks
+
+[`bench/`](../bench) has eight programs, each with a C twin and a Rust
+twin that produce identical output. Default `bic` build (`-O2`, bounds and
+conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
+(also with bounds checks); x86-64 Linux, 4 cores, best of 5:
+
+| Benchmark | bic (default) | gcc -O2 | rustc -O3 |
+|---|---|---|---|
+| fib(35), recursive | **16 ms** | 18 ms | 24 ms |
+| sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | **318 ms** |
+| n-body, `vec3` library math | 200 ms | 207 ms | **144 ms** |
+| mandelbrot 1600×1200, f64 | 199 ms | 203 ms | **193 ms** |
+| sort 5M random ints | 150 ms | 690 ms (`qsort`) | **125 ms** |
+| 2M inserts + 4M lookups, `Map<int, int>` | 317 ms | **277 ms** | 369 ms |
+| 2M interpolated strings, split and join | **57 ms** | 73 ms | 73 ms |
+| binary trees, 40 × depth 16, `Rc<Node>?` | 143 ms | 137 ms | **125 ms** |
+
+Timings vary by about 10% between runs. **bic is level with or ahead of gcc
+on seven of the eight, and ahead of Rust on four**, with checks enabled.
+Rust's lead on n-body comes from LLVM vectorizing the unrolled loops with
+`sqrtps`, and on sorting from ipnsort's sorting networks.
+
+On a Raspberry Pi 4 (Cortex-A72), the native arm64 backend is within 5% of
+gcc on fib and 12% on the sieve; n-body is where the missing
+arm64-specific folding shows most ([`docs/arm64.md`](../docs/arm64.md)).
+
+Reproduce them:
+
+```bash
+bench/run.sh              # every profile, plus gcc and rustc, checking outputs match
+QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
+```
+
+## Why it's fast
+
+- **The whole program is one module.** The standard library is Bismuth
+  source compiled with your program, so `List.sort`, `Map.get`, `vec3`
+  operators and linq adapters are all inlinable.
+- **Lambdas are specialized.** A function that receives a lambda
+  (`sortBy`, `filter`, `where`) is cloned for that lambda and the lambda is
+  inlined, as Rust does with closures. This took sorting from 568 ms to
+  150 ms.
+- **Library math becomes register code.** Inlining, SROA (scalar
+  replacement of aggregates, including mixed-width slots), result-copy
+  elision and scalar promotion remove the temporaries in `a + b * dt`, so
+  `vec3` code compiles to what hand-written C would.
+- **Alias facts from `nocapture`.** Stack slots only passed to functions
+  that don't keep the pointer stay in registers, which also lets
+  bounds-check elimination remove checks in loops (n-body: 231 → 200 ms).
+- **Single-threaded until proven otherwise.** Reference counts and the
+  stdout lock are non-atomic until the program starts a second thread.
+- **Compact memory.** `Rc<T>?` and `Weak<T>?` are one word (null is the
+  zero pointer), and an `Rc` box keeps both counts in one word (binary
+  trees: 226 → 143 ms).
+- **Fast formatting.** Two-digits-at-a-time integer printing and a direct
+  write path (string benchmark: 96 → 57 ms; 2M printed lines: 101 → 56 ms,
+  vs 70 ms for C's `printf`).
+- **Dead-loop deletion**, an introsort, an open-addressing hash map with an
+  unchecked mask, and jump tables for dense `match`es.
+
+## Build profiles
+
+| Flags | Optimizer | Frame pointers | Checks | Use |
+|---|---|---|---|---|
+| *(none)*, `--release` | `-O2` | no | yes | everyday builds and shipping |
+| `--debug` | `-Og` (= `-O1`) | yes | yes | stepping in a debugger: no inlining |
+| `--unchecked` (with any profile) | as the profile | as the profile | **no** | best-case speed, after measuring |
+
+The reasoning, from measurements:
+
+- **Optimizing is cheap to compile.** A sample program takes 50–70 ms at
+  `-O0` and 100–260 ms at `-O2`, so even optimized rebuilds take well under
+  a second.
+- **Unoptimized code is too slow for games.** n-body runs **13× slower at
+  `-O0`** than at `-O2`, because library vectors and collections depend on
+  inlining far more than C does. A 5 ms frame would take 65 ms. That's why
+  `-O0` can't be the default as it is in gcc.
+- **`-O3` doesn't pay.** It compiles 2.7× slower, makes 20% larger
+  executables, and runs no faster (the sieve is 16% *slower*). So
+  `--release` means `-O2`; it exists so cargo habits work.
+- **Checks stay on in release.** `--unchecked` gained nothing measurable on
+  the benchmarks, and integer arithmetic wraps by definition, so there are
+  no overflow checks to drop. Turning checks off is a separate, explicit
+  decision.
+- **`-Os`** makes executables about 11% smaller than `-O2` and runs as fast,
+  except where it skips recursive inlining. A hello-world executable is
+  about 24 KB.
+
+## Writing fast Bismuth
+
+1. **Measure first.** `bic build` is already optimized; profile with
+   `perf` (Linux keeps symbols; add `-g` for frame-pointer stacks) before
+   changing code.
+2. **Pass big structs as `view`**, not by copy. The compiler warns above
+   64 bytes.
+3. **Prefer terminal linq operators** (`sum`, `toList`, `each`) to
+   `for x in query` in hot loops: pushing is about twice as fast as pulling
+   for tiny bodies. Chains of `where`/`select`/`sum` become one loop.
+4. **Use arenas for per-frame data.** `Arena.reset()` is O(1) and there's no
+   per-object free. Keep arena types plain (no `str`/`List`/`Rc` fields).
+5. **Pre-size collections** with `List<T>.withCapacity(n)` when you know the
+   size.
+6. **Use `parallel for`** for independent per-element work; tune with
+   `chunk:` or `tile:` only after profiling.
+7. **Packed structs for I/O.** `fromBytes`/`bytes()` don't allocate or
+   parse.
+8. **`--unchecked`** only for code you've measured to be check-bound, and
+   keep a checked build in CI.
+9. **Inspect the IR** with `bic ir file.bi` to confirm that a lambda was
+   inlined or a check was removed.
+
+## What's not there yet
+
+- **Auto-vectorization**: the optimizer doesn't generate SIMD loops
+  (`vec3`/`vec4` storage is SIMD-friendly, but the loops are scalar).
+- **arm64 peephole work**: magic-number division, `madd`/shifted-operand
+  folding, `ldp`/`stp` pairing, `cbz`/`tbz`.
+- **Type-based alias analysis** exists behind a flag and is off until the
+  frontend formally guarantees it's safe.
+- **Profile-guided optimization** and per-package optimization levels
+  (once there are packages).
+
+See the [Roadmap](Roadmap.md).
