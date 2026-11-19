@@ -5,8 +5,9 @@
 #
 # It downloads the Windows package, checks it against the release's
 # SHA256SUMS and runs `bic.exe install`, which puts bic in
-# %LOCALAPPDATA%\Programs\Bismuth\bin, adds that to your user Path and
-# registers .bi files. Run as a file, its arguments go to bic install:
+# %LOCALAPPDATA%\Programs\Bismuth\bin, adds that to your user Path (and to
+# this terminal's, so bic runs here at once) and registers .bi files. Run as a
+# file, its arguments go to bic install:
 #
 #   .\install.ps1 --no-register
 #
@@ -76,6 +77,28 @@ try {
   if (-not (Test-Path -LiteralPath $bic)) { throw "$pkg.zip has no bic.exe" }
   & $bic install @installArgs
   if ($LASTEXITCODE -ne 0) { throw "bic install failed ($LASTEXITCODE)" }
+
+  # bic install puts the bin directory on the Path in the registry, which
+  # terminals opened afterwards read; this one (where irm | iex runs) keeps the
+  # Path it started with, so the directory goes on its Path too
+  $bin = $null
+  $keepPath = $false
+  for ($i = 0; $i -lt $installArgs.Count; $i++) {
+    $a = [string]$installArgs[$i]
+    if ($a -match '^--?no-modify-path(=true)?$') { $keepPath = $true }
+    elseif ($a -match '^--?system(=true)?$') { if (-not $bin) { $bin = Join-Path $env:ProgramFiles 'Bismuth\bin' } }
+    elseif ($a -match '^--?prefix=(.+)$') { $bin = Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Matches[1]) 'bin' }
+    elseif ($a -match '^--?prefix$' -and $i + 1 -lt $installArgs.Count) { $i++; $bin = Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([string]$installArgs[$i]) 'bin' }
+  }
+  if (-not $bin) {
+    $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+    $bin = Join-Path $local 'Programs\Bismuth\bin'
+  }
+  $onPath = @($env:Path -split ';' | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -eq $bin.TrimEnd('\') }).Count -gt 0
+  if (-not $keepPath -and -not $onPath -and (Test-Path -LiteralPath (Join-Path $bin 'bic.exe'))) {
+    $env:Path = $env:Path.TrimEnd(';') + ';' + $bin
+    Write-Host "bismuth: added $bin to this terminal's Path too; bic works here now"
+  }
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

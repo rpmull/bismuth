@@ -91,6 +91,9 @@ try {
   Step 'first install with install.ps1'
   & "$repo\scripts\install.ps1" '--registry-root' $root
   Check-Installed
+  # and bic runs at once in the terminal that ran install.ps1
+  $found = Get-Command bic -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $found -or $found.Source -ne "$bin\bic.exe") { Bad "bic in this terminal is $($found.Source), not $bin\bic.exe" }
   $hash = (Get-FileHash -LiteralPath "$bin\bic.exe").Hash
 
   Step 'reinstall from the unpacked package'

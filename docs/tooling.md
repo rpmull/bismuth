@@ -104,7 +104,9 @@ is appended to the user `Path` value in `HKCU\Environment` (the machine
 with `--system`) unless an entry already names it (compared without case,
 trailing `\` or `%VARIABLE%` differences), keeping the value's
 `REG_EXPAND_SZ` type, and `WM_SETTINGCHANGE` is broadcast so terminals
-opened afterwards see it. Terminals already open keep their old PATH.
+opened afterwards see it. Terminals already open keep their old PATH,
+except the one that ran `install.ps1`: the script adds the bin directory
+to that session's `$env:Path` too (not with `--no-modify-path`).
 
 #### File types
 
