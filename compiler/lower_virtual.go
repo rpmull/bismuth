@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"sort"
 
 	"git.philab.io/ryan/bismuth/compiler/ir"
 )
@@ -68,6 +69,9 @@ func (L *Lower) methodCallV(fi *FuncInst, recv Expr, call *Call, via []*FuncInst
 	if call != nil {
 		vals = append(vals, L.callArgs(call, false)...)
 	}
+	if ts := L.dispatchTargets(st, slot); ts != nil && !isNever(fi.Ret) {
+		return L.guardedCall(fi, vals, ts)
+	}
 	vt := L.load(ir.Ptr, rv)
 	fp := L.load(ir.Ptr, L.ptrAdd(vt, int64(vtSlots+8*slot.Index)))
 	sh := L.fiSig(fi)
@@ -119,6 +123,103 @@ func (L *Lower) devirt(st *StructT, slot *VSlot) *FuncInst {
 		return nil
 	}
 	return L.implInst(one)
+}
+
+// maxGuarded is the most structs a virtual call tells apart by comparing
+// vtables before it calls through the vtable instead.
+const maxGuarded = 6
+
+type vtTarget struct {
+	st *StructT
+	fi *FuncInst
+}
+
+// dispatchTargets lists the structs that can be behind a receiver of
+// static type st, with the method each uses for slot, when there are few
+// enough to compare (nil otherwise). The deepest come first, and st itself
+// last: a base that others extend is seldom built itself.
+func (L *Lower) dispatchTargets(st *StructT, slot *VSlot) []vtTarget {
+	var ts []vtTarget
+	type lv struct {
+		s *StructT
+		d int
+	}
+	var all []lv
+	var walk func(s *StructT, d int)
+	walk = func(s *StructT, d int) {
+		L.c.resolveVirtuals(s)
+		if !s.Abstract {
+			all = append(all, lv{s, d})
+		}
+		for _, sub := range s.Subs {
+			walk(sub, d+1)
+		}
+	}
+	walk(st, 0)
+	if len(all) < 2 || len(all) > maxGuarded {
+		return nil
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].d > all[j].d })
+	for _, x := range all {
+		im := x.s.Impls[slot.Index]
+		if im == nil || im.Fn.Body == nil {
+			return nil
+		}
+		ts = append(ts, vtTarget{x.s, L.implInst(im)})
+	}
+	return ts
+}
+
+// guardedCall calls the method of the struct behind the receiver (vals[0])
+// directly: it compares the receiver's vtable with each struct's but the
+// last, which is the only one left (only those structs can be there). The
+// calls are direct, so small methods are inlined, and the branch waits for
+// one load (the vtable pointer), not two.
+func (L *Lower) guardedCall(fi *FuncInst, vals []*ir.Value, ts []vtTarget) lval {
+	sh := L.fiSig(fi)
+	var sret, res *ir.Value
+	if sh.sret {
+		sret = L.allocaT(fi.Ret)
+	} else if sh.ret != ir.Void {
+		res = L.alloca(sh.ret.Size(), sh.ret.Size())
+	}
+	vt := L.load(ir.Ptr, vals[0])
+	join := L.newBlock()
+	for i, tg := range ts {
+		if i < len(ts)-1 {
+			yes, next := L.newBlock(), L.newBlock()
+			L.branch(L.icmp(ir.PredEQ, vt, L.vtableAddr(tg.st)), yes, next)
+			L.setBlock(yes)
+			L.guardedCallOne(tg.fi, sh, sret, res, vals)
+			L.jump(join)
+			L.setBlock(next)
+			continue
+		}
+		L.guardedCallOne(tg.fi, sh, sret, res, vals)
+		L.jump(join)
+	}
+	L.setBlock(join)
+	switch {
+	case sret != nil:
+		return lval{v: sret, agg: true, owned: true}
+	case res != nil:
+		return lval{v: L.load(sh.ret, res)}
+	}
+	return lval{}
+}
+
+func (L *Lower) guardedCallOne(fi *FuncInst, sh sigShape, sret, res *ir.Value, vals []*ir.Value) {
+	var args []*ir.Value
+	if sret != nil {
+		args = append(args, sret)
+	}
+	args = append(args, vals...)
+	v := L.emit(ir.OpCall, sh.ret, args...)
+	v.Sym = L.fnName(fi)
+	v.Sig = L.irSigOf(sh)
+	if res != nil {
+		L.store(res, v)
+	}
 }
 
 // implInst is the function instance of a vtable entry.
