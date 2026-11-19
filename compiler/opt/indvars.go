@@ -135,8 +135,8 @@ func indVarExit(lc *loopCtx, f *ir.Func, l *ir.Loop) bool {
 	if !ok {
 		return false
 	}
+	changed := foldGuards(lc, f, l, affOf, t, phIdx, latIdx)
 	// values used after the loop that the exiting iteration computed
-	changed := false
 	exitVal := func(v *ir.Value) *ir.Value {
 		if v.Block == nil || !l.Contains(v.Block) || !lc.dom.Dominates(v.Block, ex) {
 			return nil
@@ -171,6 +171,88 @@ func indVarExit(lc *loopCtx, f *ir.Func, l *ir.Loop) bool {
 		}
 	}
 	return changed
+}
+
+// foldGuards folds tests "x == c" (or !=) in loop l that can't hold: x is
+// affine over the iterations 0..t the loop runs, and c is a header phi
+// that starts at a constant x never takes and changes only on the paths
+// where the test holds. Then the test never holds and c never changes. A
+// List's capacity check in a loop of pushes into a list made with enough
+// capacity is such a test.
+func foldGuards(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) (affine, bool), t int64, phIdx, latIdx int) bool {
+	changed := false
+	h := l.Header
+	for _, b := range l.Blocks {
+		if b.Kind != ir.BlockIf || len(b.Controls) != 1 {
+			continue
+		}
+		g := b.Controls[0]
+		if g.Op != ir.OpICmp || g.Args[0].Type != ir.I64 {
+			continue
+		}
+		gp := ir.Pred(g.AuxInt)
+		if gp != ir.PredEQ && gp != ir.PredNE {
+			continue
+		}
+		fire := 0 // the successor taken when x == c
+		if gp == ir.PredNE {
+			fire = 1
+		}
+		for k := 0; k < 2; k++ {
+			x, c := g.Args[k], g.Args[1-k]
+			if c.Op != ir.OpPhi || c.Block != h {
+				continue
+			}
+			c0, ok := cbits(c.Args[phIdx])
+			if !ok {
+				continue
+			}
+			ax, ok := affOf(x, 0)
+			if !ok || ax.step == 0 || x == c {
+				continue
+			}
+			end := ax.step * t
+			if t != 0 && (end/t != ax.step || !smallInt(end)) {
+				continue
+			}
+			lo, hi := ax.base, ax.base+end
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			if v := int64(c0); v >= lo && v <= hi {
+				continue
+			}
+			fs := b.Succs[fire]
+			if len(fs.Preds) != 1 || !keptUnlessFired(lc, l, c, c.Args[latIdx], fs, 0) {
+				continue
+			}
+			b.SetControl(f.ConstInt(ir.I1, int64(1-fire)))
+			changed = true
+			break
+		}
+	}
+	return changed
+}
+
+// keptUnlessFired reports whether v, the value phi c gets on the back
+// edge, is c itself on every path that doesn't go through fs.
+func keptUnlessFired(lc *loopCtx, l *ir.Loop, c, v *ir.Value, fs *ir.Block, depth int) bool {
+	if v == c {
+		return true
+	}
+	if v.Op != ir.OpPhi || depth > 4 || !l.Contains(v.Block) || v.Block == l.Header {
+		return false
+	}
+	J := v.Block
+	for j, a := range v.Args {
+		if lc.dom.Dominates(fs, J.Preds[j]) {
+			continue // only reached after the test held
+		}
+		if !keptUnlessFired(lc, l, c, a, fs, depth+1) {
+			return false
+		}
+	}
+	return true
 }
 
 // firstTrip returns the first t >= 0 for which q(base + step*t, k) holds.
