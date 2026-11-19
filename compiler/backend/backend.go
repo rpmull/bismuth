@@ -15,6 +15,7 @@ import (
 
 	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/ir"
+	"git.philab.io/ryan/bismuth/compiler/macho"
 	"git.philab.io/ryan/bismuth/compiler/pe"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
@@ -36,6 +37,9 @@ type Options struct {
 	// "windows" (a PE executable, Win64 C calling convention) or "darwin"
 	// (a Mach-O executable). All three are x86-64.
 	OS string
+	// Name is the executable's file name, which a macOS code signature
+	// carries as its identifier.
+	Name string
 	// DumpMIR, if non-nil, receives the machine IR of each function after
 	// register allocation (for debugging the backend).
 	DumpMIR func(fn string, text string)
@@ -291,6 +295,14 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 			}
 		}
 		return pe.Link(p, libs)
+	case "darwin":
+		libs := map[string]string{}
+		for _, f := range m.Funcs {
+			if f.Linkage == ir.LinkImport {
+				libs[f.Name] = f.Lib
+			}
+		}
+		return macho.Link(p, libs, p.Needed, opts.Name)
 	}
 	return nil, fmt.Errorf("backend: unknown target OS %q", opts.OS)
 }

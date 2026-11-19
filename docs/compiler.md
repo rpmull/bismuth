@@ -3,7 +3,7 @@
 ```
 .bi source ──lexer/parser──▶ AST ──checker──▶ typed AST ──lowering──▶ Bismuth IR
                                                                          │
-                         ELF executable ◀──x86-64 backend◀──optimizer◀───┘
+    ELF / PE / Mach-O executable ◀──x86-64 backend◀──optimizer◀───┘
 ```
 
 ## Frontend (`compiler/*.go`)
@@ -66,7 +66,7 @@ budgets. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
 
-## Backend (`compiler/x86`, `compiler/elf`, `compiler/backend`)
+## Backend (`compiler/x86`, `compiler/elf`, `compiler/pe`, `compiler/macho`, `compiler/backend`)
 
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
@@ -74,8 +74,34 @@ magic-number division, emits jump tables for dense switches and inlines
 small memory copies. Registers are assigned by iterated register coalescing
 (George & Appel) with loop-depth-weighted spill costs. The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
-RELRO) and a symbol table for profilers. All functions follow the SysV
-x86-64 ABI, including struct-by-value C calls in both directions.
+RELRO) and a symbol table for profilers. Calls between Bismuth functions
+follow the SysV x86-64 ABI on every OS, including struct-by-value C calls
+in both directions on Linux and macOS.
+
+### Targets
+
+`backend.Options.OS` picks the executable format; all three share the
+code generator and differ only in the C calling convention and the writer,
+which takes the same `elf.Program` (code, data, relocations, symbols):
+
+| Target | Writer | C calls | Notes |
+|---|---|---|---|
+| `linux` | `compiler/elf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
+| `windows` | `compiler/pe` | Microsoft x64 (`win64.go`) | PE32+ console image, ASLR with base relocations, imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
+| `darwin` | `compiler/macho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature; Apple Silicon runs it through Rosetta 2 |
+
+On Windows only the boundary with C changes: calls to C pass arguments in
+RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
+1, 2, 4 or 8 bytes as integers and others by reference to a copy, and
+functions C calls (`main` and `export c fn`s, such as thread entry points)
+also preserve RDI, RSI and XMM6-15.
+
+The standard library has per-OS files picked by suffix (`std/embed.go`):
+`name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
+for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
+locks and condition variables, clocks, sleeping, task-local storage, file
+flags and directory listing, and socket numbers and layouts. An
+`extern c fn` can name its library with `@link("kernel32")`.
 
 ## Performance
 
@@ -108,8 +134,16 @@ arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, TCP/UDP networking, C interop and naming lints.
 
+Platforms: bic runs on Linux, Windows and macOS (x86-64 and arm64) and
+builds x86-64 executables for all three (`--target`). On a machine that
+can't run them (arm64 Linux) `bic run` uses the IR interpreter. `import c`
+needs a C preprocessor on the build machine, and reads headers with Linux's
+type sizes (`long` is 8 bytes, not Windows's 4).
+
 Not implemented yet:
 
+- **Native arm64 code** (Apple Silicon runs the x86-64 Mach-O through
+  Rosetta 2; arm64 Linux interprets).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - **TLS** (`http.get` supports plain `http://` only), reliable/acked UDP and
   `lz4` compression. The options are accepted and documented as reserved.

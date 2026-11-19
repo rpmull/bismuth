@@ -60,7 +60,7 @@ jobs:
           name: bic-dist
           path: dist
       - name: programs, native Windows executables
-        run: bash tools/ci/check-programs.sh dist/windows-x86_64/bic.exe
+        run: bash tools/ci/test-dist.sh dist
   macos:
     needs: linux
     if: github.event_name == 'workflow_dispatch' && inputs.macos
@@ -75,8 +75,4 @@ jobs:
       # the macOS build of bic for this Mac's CPU; the programs it writes are
       # x86-64, which Apple Silicon runs through Rosetta 2
       - name: programs, native macOS executables
-        run: |
-          arch=$(uname -m); [ "$arch" = arm64 ] || arch=x86_64
-          bic=dist/macos-$arch/bic
-          chmod +x "$bic"
-          bash tools/ci/check-programs.sh "$bic"
+        run: bash tools/ci/test-dist.sh dist

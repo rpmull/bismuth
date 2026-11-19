@@ -1,0 +1,149 @@
+package tests
+
+// Cross builds: every sample and test program must compile for Windows and
+// macOS, and the images must be well formed as Go's own PE and Mach-O
+// readers see them. (Running them is CI's job, on Windows and macOS hosts.)
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"debug/macho"
+	"debug/pe"
+	"encoding/binary"
+	"path/filepath"
+	"testing"
+
+	"git.philab.io/ryan/bismuth/compiler"
+	"git.philab.io/ryan/bismuth/compiler/backend"
+	"git.philab.io/ryan/bismuth/compiler/opt"
+	"git.philab.io/ryan/bismuth/std"
+)
+
+func crossBuild(t *testing.T, file, target string) []byte {
+	t.Helper()
+	res := compiler.CompileFile(file, std.Source{OS: target}, &compiler.Config{NoLint: true})
+	if res.Diags.HasErrors() {
+		t.Fatalf("%s for %s:\n%s", file, target, compiler.FormatDiags(res.Diags, false))
+	}
+	if err := opt.Optimize(res.Module, 2); err != nil {
+		t.Fatal(err)
+	}
+	img, err := backend.Compile(res.Module, backend.Options{OptLevel: 2, OS: target, Name: "prog"})
+	if err != nil {
+		t.Fatalf("%s for %s: %v", file, target, err)
+	}
+	return img
+}
+
+func programs(t *testing.T) []string {
+	a, _ := filepath.Glob("../samples/*.bi")
+	b, _ := filepath.Glob("run/*.bi")
+	if len(a) == 0 || len(b) == 0 {
+		t.Fatal("no programs found")
+	}
+	return append(a, b...)
+}
+
+func TestWindowsImages(t *testing.T) {
+	for _, f := range programs(t) {
+		img := crossBuild(t, f, "windows")
+		pf, err := pe.NewFile(bytes.NewReader(img))
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		oh, ok := pf.OptionalHeader.(*pe.OptionalHeader64)
+		if !ok || pf.Machine != pe.IMAGE_FILE_MACHINE_AMD64 || oh.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_CUI {
+			t.Fatalf("%s: not an x64 console executable", f)
+		}
+		if oh.DllCharacteristics&pe.IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE == 0 {
+			t.Errorf("%s: not relocatable", f)
+		}
+		syms, err := pf.ImportedSymbols()
+		if err != nil {
+			t.Fatalf("%s: imports: %v", f, err)
+		}
+		has := map[string]bool{}
+		for _, s := range syms {
+			has[s] = true
+		}
+		for _, want := range []string{"exit:ucrtbase.dll", "_write:ucrtbase.dll", "malloc:ucrtbase.dll"} {
+			if !has[want] {
+				t.Errorf("%s: missing import %s (have %v)", f, want, syms)
+			}
+		}
+		for _, s := range syms {
+			if s == "write:ucrtbase.dll" || s == "pthread_create:ucrtbase.dll" || s == "__errno_location:ucrtbase.dll" {
+				t.Errorf("%s: imports the POSIX %s", f, s)
+			}
+		}
+	}
+}
+
+func TestMacImages(t *testing.T) {
+	for _, f := range programs(t) {
+		img := crossBuild(t, f, "darwin")
+		mf, err := macho.NewFile(bytes.NewReader(img))
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if mf.Cpu != macho.CpuAmd64 || mf.Type != macho.TypeExec || mf.Flags&macho.FlagPIE == 0 {
+			t.Fatalf("%s: not an x86-64 PIE executable", f)
+		}
+		libs, _ := mf.ImportedLibraries()
+		if len(libs) != 1 || libs[0] != "/usr/lib/libSystem.B.dylib" {
+			t.Errorf("%s: libraries %v", f, libs)
+		}
+		syms, _ := mf.ImportedSymbols()
+		has := map[string]bool{}
+		for _, s := range syms {
+			has[s] = true
+		}
+		for _, want := range []string{"_write", "_malloc", "_isatty"} {
+			if !has[want] {
+				t.Errorf("%s: missing import %s", f, want)
+			}
+		}
+		if has["___errno_location"] {
+			t.Errorf("%s: imports Linux's __errno_location", f)
+		}
+		checkSignature(t, f, img)
+	}
+}
+
+// checkSignature recomputes the ad-hoc signature's page hashes.
+func checkSignature(t *testing.T, f string, img []byte) {
+	le := binary.LittleEndian
+	ncmds := le.Uint32(img[16:])
+	off := uint32(32)
+	var sigOff, sigSize uint32
+	for i := uint32(0); i < ncmds; i++ {
+		cmd, size := le.Uint32(img[off:]), le.Uint32(img[off+4:])
+		if cmd == 0x1d {
+			sigOff, sigSize = le.Uint32(img[off+8:]), le.Uint32(img[off+12:])
+		}
+		off += size
+	}
+	if sigOff == 0 || int(sigOff+sigSize) != len(img) {
+		t.Fatalf("%s: no code signature at the end of the file", f)
+	}
+	be := binary.BigEndian
+	sb := img[sigOff:]
+	if be.Uint32(sb) != 0xfade0cc0 {
+		t.Fatalf("%s: bad signature magic", f)
+	}
+	cd := sb[be.Uint32(sb[16:]):]
+	hashOff, nCode, limit := be.Uint32(cd[16:]), be.Uint32(cd[28:]), be.Uint32(cd[32:])
+	if limit != sigOff {
+		t.Fatalf("%s: signature covers %d bytes, not %d", f, limit, sigOff)
+	}
+	for i := uint32(0); i < nCode; i++ {
+		end := (i + 1) * 4096
+		if end > limit {
+			end = limit
+		}
+		sum := sha256.Sum256(img[i*4096 : end])
+		if !bytes.Equal(cd[hashOff+32*i:hashOff+32*i+32], sum[:]) {
+			t.Fatalf("%s: page %d hash mismatch", f, i)
+		}
+	}
+}
