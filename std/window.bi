@@ -1,0 +1,208 @@
+// window: native windows and their input events, on Linux (X11 through
+// xcb, loaded at run time; Wayland desktops run it through XWayland),
+// Windows (Win32) and macOS (Cocoa through the Objective-C runtime).
+//
+//     let w = window.open({ title: "game", width: 1280, height: 720 })?;
+//     defer w.close();
+//     var running = true;
+//     while running {
+//         for e in w {                  // pumps the OS queue, never blocks
+//             match e {
+//                 Close => { running = false; },
+//                 KeyDown(k, repeat) => if k == Key.Escape { running = false; },
+//                 _ => {},
+//             }
+//         }
+//         // draw a frame (see gfx)
+//     }
+//
+// The OS halves are window_linux.bi, window_windows.bi and
+// window_darwin.bi. Sizes are in framebuffer pixels; mouse positions in
+// pixels from the top-left corner of the drawable area. Keys are physical
+// positions (Key.A is the key left of S on any layout), as games want them;
+// text input is a later addition.
+
+enum WindowError {
+    NoDisplay(str why),
+    Failed(str why),
+}
+
+struct Options {
+    str  title = "bismuth";
+    int  width = 1280;
+    int  height = 720;
+    bool resizable = true;
+}
+
+enum MouseButton { Left, Right, Middle, Other }
+
+enum Key {
+    Unknown,
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+    Escape, Enter, Tab, Backspace, Space, Minus, Equal, LeftBracket, RightBracket,
+    Backslash, Semicolon, Apostrophe, Grave, Comma, Period, Slash, CapsLock,
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    PrintScreen, ScrollLock, Pause, Insert, Delete, Home, End, PageUp, PageDown,
+    Left, Right, Up, Down,
+    LeftShift, RightShift, LeftControl, RightControl, LeftAlt, RightAlt, LeftSuper, RightSuper, Menu,
+    Kp0, Kp1, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8, Kp9,
+    KpDecimal, KpDivide, KpMultiply, KpSubtract, KpAdd, KpEnter, NumLock,
+}
+
+enum Event {
+    Close,                              // the user asked to close the window
+    Resize(int width, int height),      // new framebuffer size in pixels
+    KeyDown(Key key, bool repeat),
+    KeyUp(Key key),
+    MouseMove(f32 x, f32 y),
+    MouseDown(MouseButton button),
+    MouseUp(MouseButton button),
+    Scroll(f32 dx, f32 dy),             // wheel notches (or trackpad lines)
+    Focus(bool focused),
+}
+
+// Native names the OS objects a renderer draws into. kind is NATIVE_XCB
+// (display: xcb_connection_t*, window: the xcb window id), NATIVE_WIN32
+// (display: the HINSTANCE, window: the HWND) or NATIVE_COCOA (display: the
+// NSWindow, window: its content NSView).
+struct Native {
+    int kind;
+    *u8 display;
+    *u8 window;
+}
+
+const NATIVE_XCB = 1;
+const NATIVE_WIN32 = 2;
+const NATIVE_COCOA = 3;
+
+// State is the heap half of a Window: the OS callbacks (WndProc, Cocoa
+// delegates) find it by address, so it never moves.
+struct State {
+    List<Event> queue;
+    int head;
+    int width;
+    int height;
+    bool closed;
+    [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
+    Sys sys;
+}
+
+// A Window is a handle; copies name the same window. close() it once.
+struct Window {
+    priv *State p;
+}
+
+fn open(Options o = Options {}) : Window ! WindowError -> unsafe {
+    let p = mem.alloc<State>(1);
+    mem.write(p, 0, State {
+        queue: List<Event>(),
+        head: 0,
+        width: o.width,
+        height: o.height,
+        closed: false,
+        keysDown: [0, 0, 0, 0],
+        sys: sysZero(),
+    });
+    match sysOpen(p, o) {
+        Ok => Window { p: p },
+        Err(e) => {
+            mem.drop(p, 0);
+            mem.free(p);
+            return e;
+        },
+    }
+}
+
+impl Window {
+    // next returns the next pending event, reading the OS queue when the
+    // window's own is empty; null when there is nothing more right now.
+    fn next(ref self) : Event? -> unsafe {
+        let s = self.p;
+        if s[0].head >= s[0].queue.len() {
+            ref s[0].queue.clear();
+            s[0].head = 0;
+            if !s[0].closed { sysPump(s); }
+            if s[0].queue.len() == 0 { return null; }
+        }
+        let e = s[0].queue[s[0].head];
+        s[0].head += 1;
+        e
+    }
+
+    fn width(view self) : int -> unsafe { self.p[0].width };
+    fn height(view self) : int -> unsafe { self.p[0].height };
+
+    fn setTitle(view self, str title) -> unsafe { sysSetTitle(self.p, title); };
+
+    fn native(view self) : Native -> unsafe { sysNative(self.p) };
+
+    // close destroys the window; the handle must not be used after.
+    fn close(view self) -> unsafe {
+        let s = self.p;
+        if !s[0].closed {
+            s[0].closed = true;
+            sysClose(s);
+        }
+        mem.drop(s, 0);
+        mem.free(s);
+    }
+}
+
+// ---------------------------------------------------------------- shared helpers for the OS halves
+
+fn push(*State s, Event e) -> unsafe { ref s[0].queue.push(e); };
+
+fn pushResize(*State s, int w, int h) -> unsafe {
+    if w == s[0].width && h == s[0].height { return; }
+    s[0].width = w;
+    s[0].height = h;
+    push(s, Event.Resize(w, h));
+}
+
+// pushKey reports a key by its Linux evdev code (the scancode numbering the
+// three OS halves convert to), marking auto-repeats.
+fn pushKey(*State s, int code, bool down) -> unsafe {
+    let k = keyFromEvdev(code);
+    let slot = code >= 0 && code < 256 ? code : 0;
+    let bit = u64(1) << u64(slot % 64);
+    let word = s[0].keysDown[slot / 64];
+    if down {
+        s[0].keysDown[slot / 64] = word | bit;
+        push(s, Event.KeyDown(k, (word & bit) != 0));
+    } else {
+        s[0].keysDown[slot / 64] = word & ~bit;
+        push(s, Event.KeyUp(k));
+    }
+}
+
+// keyFromEvdev maps a Linux input event code (linux/input-event-codes.h,
+// which are PC set-1 scancodes for the main block) to a Key.
+fn keyFromEvdev(int c) : Key -> match c {
+    1 => Key.Escape,
+    2 => Key.Num1, 3 => Key.Num2, 4 => Key.Num3, 5 => Key.Num4, 6 => Key.Num5,
+    7 => Key.Num6, 8 => Key.Num7, 9 => Key.Num8, 10 => Key.Num9, 11 => Key.Num0,
+    12 => Key.Minus, 13 => Key.Equal, 14 => Key.Backspace, 15 => Key.Tab,
+    16 => Key.Q, 17 => Key.W, 18 => Key.E, 19 => Key.R, 20 => Key.T, 21 => Key.Y,
+    22 => Key.U, 23 => Key.I, 24 => Key.O, 25 => Key.P,
+    26 => Key.LeftBracket, 27 => Key.RightBracket, 28 => Key.Enter, 29 => Key.LeftControl,
+    30 => Key.A, 31 => Key.S, 32 => Key.D, 33 => Key.F, 34 => Key.G, 35 => Key.H,
+    36 => Key.J, 37 => Key.K, 38 => Key.L, 39 => Key.Semicolon, 40 => Key.Apostrophe,
+    41 => Key.Grave, 42 => Key.LeftShift, 43 => Key.Backslash,
+    44 => Key.Z, 45 => Key.X, 46 => Key.C, 47 => Key.V, 48 => Key.B, 49 => Key.N, 50 => Key.M,
+    51 => Key.Comma, 52 => Key.Period, 53 => Key.Slash, 54 => Key.RightShift,
+    55 => Key.KpMultiply, 56 => Key.LeftAlt, 57 => Key.Space, 58 => Key.CapsLock,
+    59 => Key.F1, 60 => Key.F2, 61 => Key.F3, 62 => Key.F4, 63 => Key.F5,
+    64 => Key.F6, 65 => Key.F7, 66 => Key.F8, 67 => Key.F9, 68 => Key.F10,
+    69 => Key.NumLock, 70 => Key.ScrollLock,
+    71 => Key.Kp7, 72 => Key.Kp8, 73 => Key.Kp9, 74 => Key.KpSubtract,
+    75 => Key.Kp4, 76 => Key.Kp5, 77 => Key.Kp6, 78 => Key.KpAdd,
+    79 => Key.Kp1, 80 => Key.Kp2, 81 => Key.Kp3, 82 => Key.Kp0, 83 => Key.KpDecimal,
+    87 => Key.F11, 88 => Key.F12,
+    96 => Key.KpEnter, 97 => Key.RightControl, 98 => Key.KpDivide, 99 => Key.PrintScreen,
+    100 => Key.RightAlt, 102 => Key.Home, 103 => Key.Up, 104 => Key.PageUp,
+    105 => Key.Left, 106 => Key.Right, 107 => Key.End, 108 => Key.Down,
+    109 => Key.PageDown, 110 => Key.Insert, 111 => Key.Delete, 119 => Key.Pause,
+    125 => Key.LeftSuper, 126 => Key.RightSuper, 127 => Key.Menu,
+    _ => Key.Unknown,
+};
