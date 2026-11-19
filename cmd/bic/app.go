@@ -56,10 +56,10 @@ func (a *appFlags) check(cmd, target string) error {
 			return fmt.Errorf("--app-version: %v", err)
 		}
 	}
-	any := *a.icon != "" || a.metadata() || *a.id != ""
+	described := *a.icon != "" || a.metadata() || *a.id != ""
 	switch target {
 	case "linux":
-		if *a.app || any || *a.manifest != "" || *a.signIdentity != "" {
+		if *a.app || described || *a.manifest != "" || *a.signIdentity != "" {
 			return fmt.Errorf("--app, --icon, --app-* and the other packaging flags are for Windows and macOS targets")
 		}
 	case "windows":
@@ -70,7 +70,7 @@ func (a *appFlags) check(cmd, target string) error {
 		if *a.manifest != "" {
 			return fmt.Errorf("--manifest is for Windows executables")
 		}
-		if any && !*a.app {
+		if described && !*a.app {
 			return fmt.Errorf("--icon and --app-* describe an app bundle on macOS: add --app")
 		}
 		if *a.signIdentity != "" && runtime.GOOS != "darwin" {
