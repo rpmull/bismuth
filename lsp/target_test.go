@@ -17,10 +17,16 @@ func TestTargetSetting(t *testing.T) {
 	if got := s.targetOS(); got != want {
 		t.Errorf("default target %q, want this machine's %q", got, want)
 	}
-	for in, out := range map[string]string{`{"target":"windows"}`: "windows", `{"bismuth":{"target":"macos"}}`: "darwin", `{"target":"plan9"}`: "darwin", `{"target":""}`: want} {
-		s.applySettings(json.RawMessage(in))
-		if got := s.targetOS(); got != out {
-			t.Errorf("%s: target %q, want %q", in, got, out)
+	// in order: an unknown target keeps the one before it
+	for _, c := range []struct{ in, out string }{
+		{`{"target":"windows"}`, "windows"},
+		{`{"bismuth":{"target":"macos"}}`, "darwin"},
+		{`{"target":"plan9"}`, "darwin"},
+		{`{"target":""}`, want},
+	} {
+		s.applySettings(json.RawMessage(c.in))
+		if got := s.targetOS(); got != c.out {
+			t.Errorf("%s: target %q, want %q", c.in, got, c.out)
 		}
 	}
 }
