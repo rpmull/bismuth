@@ -23,6 +23,7 @@ usage:
   bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
+  bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
   bic version
 
@@ -52,6 +53,8 @@ func main() {
 		os.Exit(fmtMain(os.Args[2:]))
 	case "lsp":
 		os.Exit(lsp.Main(os.Args[2:]))
+	case "bindgen":
+		os.Exit(bindgenMain(os.Args[2:]))
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	out := fs.String("o", "", "output file")
@@ -92,7 +95,7 @@ func main() {
 		stdOS = "linux"
 	}
 
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: *unchecked}
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: *unchecked, Target: target}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)
@@ -131,6 +134,7 @@ func main() {
 		}
 		c := exec.Command(exe, args[1:]...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		c.Env = libSearchEnv(os.Environ(), filepath.Dir(file))
 		if err := c.Run(); err != nil {
 			if ee, ok := err.(*exec.ExitError); ok {
 				os.Exit(ee.ExitCode())
@@ -200,6 +204,30 @@ func exeName(file, target string) string {
 		n += ".exe"
 	}
 	return n
+}
+
+// libSearchEnv puts the program's directory on the dynamic loader's search
+// path, so `bic run` finds a library linked by name (@link("gfx")) beside
+// the source, as a built executable finds it beside itself.
+func libSearchEnv(env []string, dir string) []string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return env
+	}
+	key := "LD_LIBRARY_PATH"
+	switch runtime.GOOS {
+	case "windows":
+		key = "PATH"
+	case "darwin":
+		key = "DYLD_LIBRARY_PATH"
+	}
+	for i, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, key) {
+			env[i] = k + "=" + abs + string(os.PathListSeparator) + v
+			return env
+		}
+	}
+	return append(env, key+"="+abs)
 }
 
 func isTTY() bool {
