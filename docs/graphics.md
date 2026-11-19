@@ -334,7 +334,7 @@ the immediate-mode tree, as egui does with AccessKit.
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (#19) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
-| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
+| A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returned `Ok` | **done** (#22, fixed in #29): a block arm is converted to the match's type, so the error is returned as `Err`; `tests/run/matcharms.bi` covers it |
 
 ## 7. What runs where (this slice)
 
