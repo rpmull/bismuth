@@ -68,6 +68,9 @@ func TestWindowsImages(t *testing.T) {
 		if oh.DllCharacteristics&pe.IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE == 0 {
 			t.Errorf("%s: not relocatable", f)
 		}
+		if m := manifestOf(t, pf); !strings.Contains(m, ">UTF-8</activeCodePage>") || strings.Contains(m, "dpiAwareness") {
+			t.Errorf("%s: console manifest:\n%s", f, m)
+		}
 		syms, err := pf.ImportedSymbols()
 		if err != nil {
 			t.Fatalf("%s: imports: %v", f, err)
@@ -118,6 +121,25 @@ func TestMacImages(t *testing.T) {
 		}
 		checkSignature(t, f, img)
 	}
+}
+
+// manifestOf finds the application manifest in an image's .rsrc section
+// (compiler/pe's tests check the resource tree itself).
+func manifestOf(t *testing.T, pf *pe.File) string {
+	t.Helper()
+	s := pf.Section(".rsrc")
+	if s == nil {
+		t.Fatal("no .rsrc section")
+	}
+	data, err := s.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, j := bytes.Index(data, []byte("<?xml")), bytes.Index(data, []byte("</assembly>"))
+	if i < 0 || j < i {
+		t.Fatal("no manifest in .rsrc")
+	}
+	return string(data[i : j+len("</assembly>")])
 }
 
 // checkSignature recomputes the ad-hoc signature's page hashes.
@@ -182,6 +204,9 @@ func TestWindowPrograms(t *testing.T) {
 	}
 	if oh := pf.OptionalHeader.(*pe.OptionalHeader64); oh.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
 		t.Errorf("subsystem %d, want GUI", oh.Subsystem)
+	}
+	if m := manifestOf(t, pf); !strings.Contains(m, ">PerMonitorV2</dpiAwareness>") || !strings.Contains(m, "Microsoft.Windows.Common-Controls") {
+		t.Errorf("GUI manifest:\n%s", m)
 	}
 	syms, _ := pf.ImportedSymbols()
 	found := false

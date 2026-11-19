@@ -50,6 +50,9 @@ type Options struct {
 	// GUI builds a Windows executable for the GUI subsystem (no console
 	// window); other targets ignore it.
 	GUI bool
+	// Resources are a Windows executable's manifest, icon and version
+	// information; nil gives the default manifest. Other targets ignore it.
+	Resources *pe.Resources
 	// Arch is the instruction set: "amd64" (the default when empty) or
 	// "arm64" (Linux only so far). IR the arm64 backend can't compile yet
 	// fails with an *UnsupportedError.
@@ -363,7 +366,7 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 				libs[f.Name] = f.Lib
 			}
 		}
-		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI})
+		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI, Resources: opts.Resources})
 	case "darwin":
 		libs := map[string]string{}
 		for _, f := range m.Funcs {

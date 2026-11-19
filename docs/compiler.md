@@ -128,8 +128,8 @@ which takes the same `elf.Program` (code, data, relocations, symbols):
 | Target | Writer | C calls | Notes |
 |---|---|---|---|
 | `linux` | `compiler/elf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
-| `windows` | `compiler/pe` | Microsoft x64 (`win64.go`) | PE32+ console image, ASLR with base relocations, imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
-| `darwin` | `compiler/macho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature; Apple Silicon runs it through Rosetta 2 |
+| `windows` | `compiler/pe` | Microsoft x64 (`win64.go`) | PE32+ console or GUI image, ASLR with base relocations, a `.rsrc` section (manifest, optional icon and version information: `rsrc.go`), imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
+| `darwin` | `compiler/macho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.go`); Apple Silicon runs it through Rosetta 2 |
 
 On Windows only the boundary with C changes: calls to C pass arguments in
 RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of

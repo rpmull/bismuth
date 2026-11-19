@@ -2,10 +2,15 @@
 # Windowed programs: builds examples/window for every target, then runs
 # what this host can show. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out) and examples/window for
-# 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11.
-# Linux: examples/window on Vulkan under Xvfb when xvfb-run and a Vulkan
-# driver (lavapipe will do) are there; otherwise build only. macOS:
-# examples/window on Metal, which needs a logged-in desktop session.
+# 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
+# then its --app build (GUI subsystem, manifest, icon, version
+# information) on Direct3D 11, with the version information and icon read
+# back through Windows. Linux: examples/window on Vulkan under Xvfb when
+# xvfb-run and a Vulkan driver (lavapipe will do) are there; otherwise
+# build only; the packaged builds' resources are listed with llvm-readobj
+# when it is installed. macOS: the .app bundle's signature checked with
+# codesign, then examples/window on Metal, plain and from the bundle,
+# which needs a logged-in desktop session.
 #
 #   tools/ci/check-gui.sh path/to/bic
 set -uo pipefail
@@ -26,6 +31,23 @@ for t in linux windows macos; do
 done
 "$bic" build --no-lint --gui --target windows -o "$out/window-gui.exe" examples/window/main.bi \
   && ok "examples/window builds with --gui" || bad "examples/window --gui"
+
+# packaging (#19): Windows resources and a macOS .app bundle
+app=(--no-lint --app --icon install/assets/bismuth-app.png --app-name "Bismuth Window" --app-version 1.2.3 --company Bismuth --copyright "Bismuth authors")
+"$bic" build "${app[@]}" --target windows -o "$out/window-app.exe" examples/window/main.bi \
+  && ok "examples/window builds with --app for Windows" || bad "examples/window --app for Windows"
+"$bic" build "${app[@]}" --app-id dev.bismuth.window --target macos -o "$out/Window.app" examples/window/main.bi \
+  && [ -f "$out/Window.app/Contents/_CodeSignature/CodeResources" ] && [ -f "$out/Window.app/Contents/Resources/AppIcon.icns" ] \
+  && ok "examples/window builds as Window.app" || bad "examples/window --app for macOS"
+if command -v llvm-readobj >/dev/null; then
+  res=$(llvm-readobj --coff-resources "$out/window-app.exe" 2>&1)
+  if grep -q "MANIFEST (ID 24)" <<<"$res" && grep -q "GROUP_ICON (ID 14)" <<<"$res" && grep -q "VERSIONINFO (ID 16)" <<<"$res"; then
+    ok "window-app.exe has a manifest, an icon and version information"
+  else
+    bad "window-app.exe resources"
+    echo "$res"
+  fi
+fi
 
 frames() { # name, command...
   local name=$1
@@ -54,6 +76,7 @@ case "$(uname -s)" in
     fi
     "$bic" build --no-lint -o "$out/window.exe" examples/window/main.bi
     run=("$out/window.exe")
+    run_app=("$out/window-app.exe")
     session=$(powershell -NoProfile -Command '(Get-Process -Id $PID).SessionId' | tr -d '\r')
     if [ "$session" = 0 ]; then
       desktops=$(powershell -NoProfile -Command '@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0).Count' | tr -d '\r')
@@ -63,6 +86,7 @@ case "$(uname -s)" in
       else
         echo "note  session 0 (no desktop): running examples/window in the logged-in desktop session"
         run=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/ci/run-desktop.ps1)" "$(cygpath -w "$out/window.exe")")
+        run_app=("${run[@]:0:${#run[@]}-1}" "$(cygpath -w "$out/window-app.exe")")
       fi
     fi
     if [ ${#run[@]} -gt 0 ]; then
@@ -72,7 +96,15 @@ case "$(uname -s)" in
         echo "skip  examples/window, Vulkan: no vulkan-1.dll on this host"
       fi
       frames "examples/window, Direct3D 11" "${run[@]}" --backend d3d11
+      # the --app build: GUI subsystem, per-monitor-v2 and UTF-8 manifest,
+      # icon; stdout still reaches the log, which is redirected
+      frames "examples/window --app (manifest, icon), Direct3D 11" "${run_app[@]}" --backend d3d11
     fi
+    exe=$(cygpath -w "$out/window-app.exe")
+    product=$(powershell -NoProfile -Command "(Get-Item '$exe').VersionInfo.ProductName + ' ' + (Get-Item '$exe').VersionInfo.FileVersion" | tr -d '\r')
+    [ "$product" = "Bismuth Window 1.2.3" ] && ok "window-app.exe version information: $product" || bad "window-app.exe version information: '$product'"
+    icons=$(powershell -NoProfile -Command "Add-Type -Namespace W -Name S -MemberDefinition '[DllImport(\"shell32.dll\", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string f, int i, IntPtr[] l, IntPtr[] s, uint n);'; [W.S]::ExtractIconExW('$exe', -1, \$null, \$null, 0)" | tr -d '\r')
+    [ "$icons" = 1 ] && ok "window-app.exe has an icon Windows reads" || bad "window-app.exe icons: '$icons'"
     ;;
   Linux)
     if command -v xvfb-run >/dev/null && ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && [ "$(uname -m)" = x86_64 ]; then
@@ -85,6 +117,16 @@ case "$(uname -s)" in
   Darwin)
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
+    plutil -lint "$out/Window.app/Contents/Info.plist" "$out/Window.app/Contents/_CodeSignature/CodeResources" >/dev/null \
+      && ok "Window.app: Info.plist and CodeResources are valid" || bad "Window.app: plutil -lint"
+    if codesign --verify --strict --verbose=2 "$out/Window.app" 2>"$out/log"; then
+      ok "Window.app: codesign --verify --strict"
+    else
+      bad "Window.app: codesign --verify"
+      cat "$out/log"
+      codesign -dvvv "$out/Window.app" 2>&1
+    fi
+    frames "Window.app, Metal" "$out/Window.app/Contents/MacOS/Bismuth Window" --backend metal
     ;;
 esac
 rm -rf "$out"

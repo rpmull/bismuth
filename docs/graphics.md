@@ -81,8 +81,12 @@ already supports. The window's state pointer goes in as
 - **`bic build --gui`** marks the PE image as `IMAGE_SUBSYSTEM_WINDOWS_GUI`,
   so it starts with no console. Writes to stdout and stderr then go nowhere
   unless redirected, which std's `writeAll` already tolerates.
-- **Next:** an embedded manifest and icon in a `.rsrc` section (#19),
-  and a `WM_CHAR`/`WM_IME_*` text event.
+- **Resources** (#19). Every executable has a `.rsrc` section with a
+  manifest: the UTF-8 code page for all programs, and for `--gui` ones
+  per-monitor-v2 DPI awareness and common controls 6. `--icon` embeds an
+  icon, which the window class uses (`LoadIconW`), and GUI programs carry
+  version information. See "GUI programs" in [tooling.md](tooling.md).
+- **Next:** a `WM_CHAR`/`WM_IME_*` text event.
 
 ### Linux: X11 now, Wayland next
 
@@ -137,11 +141,15 @@ to the method's C type with the new function pointer types, for example
   `_stret`, so `objc.sendStret` will return `objc_msgSend` there.
 - **Sizes.** The requested size is in points; reported sizes are pixels
   (points × `backingScaleFactor`).
-- **App bundles.** A bare executable can open a window, but a real app
-  needs a `.app` bundle with an `Info.plist` (`NSHighResolutionCapable`, a
-  bundle id, an icon), signed: ad hoc for local runs, Developer ID and
-  notarized for distribution. bic already writes ad-hoc signatures, so
-  `bic build --app` is a follow-up (#19).
+- **App bundles** (#19). A bare executable can open a window, but a real
+  app is a `.app` bundle. `bic build --app` writes one: `Info.plist` (bundle
+  id, version, `NSHighResolutionCapable`), an `.icns` icon from `--icon`,
+  and the executable signed ad hoc with the bundle bound in (Info.plist
+  and `_CodeSignature/CodeResources` hashes in the CodeDirectory's special
+  slots), as `codesign --sign -` does. Distribution needs Developer ID and
+  notarization: `--sign-identity` on a Mac, then `notarytool` and
+  `stapler`; see "GUI programs" in [tooling.md](tooling.md). Built and
+  checked structurally; not yet run on a Mac (#26).
 
 Untested so far: the macOS half and Metal compile and link, but the macOS
 runner (macbook) was down while this was written. See §7.
@@ -331,7 +339,7 @@ the immediate-mode tree, as egui does with AccessKit.
 | `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
 | C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (#20) |
 | Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (#18) |
-| `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (#19) |
+| `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | **done** (#19): `bic build --app`, `--icon`, `--app-*`; the bundle signature is checked structurally here and by `codesign --verify` once a Mac runs CI (#26) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
@@ -342,9 +350,11 @@ the immediate-mode tree, as egui does with AccessKit.
 |---|---|---|---|
 | `window` | X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
 | `gfx` | Vulkan: CI runs `examples/window` under Xvfb (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
+| packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
-`tools/ci/check-gui.sh` builds `examples/window` for every target, and
-with `--gui`, on every CI host, then runs what the host can show. Windows
+`tools/ci/check-gui.sh` builds `examples/window` for every target, with
+`--gui`, and packaged with `--app` and the Bismuth icon for Windows and
+macOS, on every CI host, then runs what the host can show. Windows
 CI runners (and ssh) run in session 0, where windows and input work but
 nothing can be presented: D3D11 swapchain creation fails with
 `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` and so does the Vulkan swapchain.
@@ -362,5 +372,4 @@ logged on.
 2. Native Wayland window (#18).
 3. `std ui` (immediate mode), text rendering and input (#21).
 4. Bismuth shaders (#17).
-5. `.app` bundles and Windows resources (#19).
-6. Struct-valued C callbacks on Windows (#20).
+5. Struct-valued C callbacks on Windows (#20).

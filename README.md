@@ -99,6 +99,7 @@ bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
+bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe with the icon
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic bindgen gfx.h -o gfx.bi # Bismuth bindings for a C header, to check in
@@ -185,11 +186,10 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 | Issue | What |
 |---|---|
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
-| [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, install) once the macOS runner is back |
+| [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: buffers, pipelines, draws, D3D12, benchmarks against bgfx ([docs/graphics.md](docs/graphics.md)) |
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window` |
-| [#19](https://git.philab.io/ryan/bismuth/issues/19) | macOS `.app` bundles and Windows resources (manifest, icon) for GUI programs |
 | [#20](https://git.philab.io/ryan/bismuth/issues/20) | C-callable functions with struct parameters or results on Windows |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI on `std gfx` |

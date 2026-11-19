@@ -1,4 +1,4 @@
-// Package pe writes x86-64 Windows console executables (PE32+). It is the
+// Package pe writes x86-64 Windows executables (PE32+). It is the
 // Windows twin of package elf, linking the same elf.Program: it lays out
 // code and data, resolves code relocations, builds the import tables (the
 // IAT is the GOT: imported functions are called through it), base
@@ -10,6 +10,7 @@
 //	.text   entry stub, then code                       (RX)
 //	.rdata  read-only data, import directory and names  (R)
 //	.data   IAT, local GOT, relro data, data, then bss  (RW)
+//	.rsrc   resources: manifest, icon, version (rsrc.go) (R)
 //	.reloc  base relocations                            (R, discardable)
 //
 // C runtime functions come from ucrtbase.dll (the Universal C Runtime, part
@@ -117,6 +118,9 @@ type Config struct {
 	// without a console window (stdout and stderr then go nowhere unless
 	// redirected).
 	GUI bool
+	// Resources go in the .rsrc section. nil, or an empty Manifest, gets
+	// the default manifest (see Manifest).
+	Resources *Resources
 }
 
 // LinkWith is Link with image settings.
@@ -258,12 +262,24 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	dataVirt := bssOff + p.BssSize
 
 	// Section RVAs.
-	nsec := 4
+	res := Resources{}
+	if cfg.Resources != nil {
+		res = *cfg.Resources
+	}
+	if res.Manifest == "" {
+		res.Manifest = Manifest(cfg.GUI)
+	}
+	nsec := 5
 	headersSize := alignUp(dosHeaderSize+4+coffSize+optSize+int64(nsec)*sectHdrSize, fileAlign)
 	textRVA := int64(sectAlign)
 	rdataRVA := alignUp(textRVA+int64(len(text)), sectAlign)
 	dataRVA := alignUp(rdataRVA+maxi(int64(rdata.Len()), 1), sectAlign)
-	relocRVA := alignUp(dataRVA+maxi(dataVirt, 1), sectAlign)
+	rsrcRVA := alignUp(dataRVA+maxi(dataVirt, 1), sectAlign)
+	rsrc, err := buildRsrc(&res, rsrcRVA)
+	if err != nil {
+		return nil, err
+	}
+	relocRVA := alignUp(rsrcRVA+int64(len(rsrc)), sectAlign)
 
 	secBase := func(s elf.Section) int64 {
 		switch s {
@@ -387,6 +403,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		{name: ".text", rva: textRVA, virt: int64(len(text)), body: text, flags: scnCode | scnExec | scnRead},
 		{name: ".rdata", rva: rdataRVA, virt: int64(rdata.Len()), body: rb, flags: scnInitData | scnRead},
 		{name: ".data", rva: dataRVA, virt: dataVirt, body: db, flags: scnInitData | scnRead | scnWrite},
+		{name: ".rsrc", rva: rsrcRVA, virt: int64(len(rsrc)), body: rsrc, flags: scnInitData | scnRead},
 		{name: ".reloc", rva: relocRVA, virt: int64(reloc.Len()), body: reloc.Bytes(), flags: scnInitData | scnRead | scnDiscard},
 	}
 	off := headersSize
@@ -401,7 +418,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 			s.virt = 1
 		}
 	}
-	sizeOfImage := alignUp(relocRVA+secs[3].virt, sectAlign)
+	sizeOfImage := alignUp(relocRVA+secs[len(secs)-1].virt, sectAlign)
 
 	out := make([]byte, off)
 	le := binary.LittleEndian
@@ -419,7 +436,11 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	le.PutUint16(o[0:], 0x20b) // PE32+
 	o[2] = 14                  // linker version
 	le.PutUint32(o[4:], uint32(secs[0].rawSize))
-	le.PutUint32(o[8:], uint32(secs[1].rawSize+secs[2].rawSize+secs[3].rawSize))
+	var initData int64
+	for _, s := range secs[1:] {
+		initData += s.rawSize
+	}
+	le.PutUint32(o[8:], uint32(initData))
 	le.PutUint32(o[16:], uint32(textRVA)) // entry: the stub at the start of .text
 	le.PutUint32(o[20:], uint32(textRVA))
 	le.PutUint64(o[24:], imageBase)
@@ -449,6 +470,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		dir(dirImport, rdataRVA+importDirOff, importDirSize)
 		dir(dirIAT, dataRVA, iatSize)
 	}
+	dir(dirResource, rsrcRVA, int64(len(rsrc)))
 	dir(dirBaseReloc, relocRVA, int64(reloc.Len()))
 	sh := o[optSize:]
 	for i, s := range secs {
