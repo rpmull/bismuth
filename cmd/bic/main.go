@@ -28,7 +28,11 @@ usage:
 
 flags:
   -o path      output file (default: file name without .bi, plus .exe for Windows)
-  -O n         optimization level 0-3 (default 2)
+  --debug      debug profile: -Og -g (no inlining, frame pointers, all checks)
+  --release    release profile, the same as the default: -O2 with all checks
+  -O0 .. -O3   optimization level (also -O 2); -O0 compiles fastest
+  -Os          optimize for size; -Og: for debugging (the same as -O1)
+  -g           frame pointers (debug information is planned)
   --target os  linux, windows or macos (default: this machine's)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64, Linux only so far); the
                default is arm64 on arm64 Linux and amd64 elsewhere
@@ -59,7 +63,11 @@ func main() {
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	out := fs.String("o", "", "output file")
-	olevel := fs.Int("O", 2, "optimization level")
+	var olevel levelFlag
+	fs.Var(&olevel, "O", "optimization level: 0-3, s or g")
+	debug := fs.Bool("debug", false, "debug profile")
+	release := fs.Bool("release", false, "release profile")
+	g := fs.Bool("g", false, "frame pointers and debug information")
 	targetFlag := fs.String("target", "", "target OS")
 	archFlag := fs.String("arch", "", "target architecture")
 	unchecked := fs.Bool("unchecked", false, "remove runtime checks")
@@ -68,15 +76,21 @@ func main() {
 	switch cmd {
 	case "version", "--version", "-v":
 		fmt.Println("bic", version)
+		fmt.Printf("profiles: default %v, --debug %v, --release %v\n", profiles["default"], profiles["debug"], profiles["release"])
 		return
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return
 	}
-	fs.Parse(os.Args[2:])
+	fs.Parse(gccArgs(os.Args[2:]))
 	args := fs.Args()
 	if len(args) < 1 {
 		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	prof, err := pickProfile(*debug, *release, olevel, *g, *unchecked)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bic:", err)
 		os.Exit(2)
 	}
 	target, err := parseTarget(*targetFlag)
@@ -102,7 +116,7 @@ func main() {
 		stdOS = "linux"
 	}
 
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: *unchecked}
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)
@@ -115,8 +129,8 @@ func main() {
 		return
 	}
 	m := res.Module
-	if *olevel > 0 {
-		if err := optimize(m, *olevel); err != nil {
+	if prof.level > 0 {
+		if err := optimize(m, prof); err != nil {
 			fmt.Fprintf(os.Stderr, "optimizer: %v\n", err)
 			os.Exit(1)
 		}
@@ -135,7 +149,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, *olevel, target, arch); err != nil {
+		if err := writeExe(m, exe, prof, target, arch); err != nil {
 			if unsupported(err) {
 				// the arm64 backend doesn't cover this program yet
 				if tty {
@@ -163,7 +177,7 @@ func main() {
 		if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, *olevel, target, arch); err != nil {
+		if err := writeExe(m, exe, prof, target, arch); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			if unsupported(err) {
 				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")

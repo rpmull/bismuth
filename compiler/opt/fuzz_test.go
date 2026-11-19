@@ -64,10 +64,14 @@ func checkDiff(m *ir.Module, level int, wants []outcome) (string, *ir.Module) {
 	return checkDiffOpts(m, level, wants, false)
 }
 
+// Level 4 stands for -Os: level 2 with Ctx.Size.
 func checkDiffOpts(m *ir.Module, level int, wants []outcome, tbaa bool) (string, *ir.Module) {
 	want := wants[0]
 	m2 := m.Clone()
 	c := &Ctx{M: m2, Verify: true, TypeBasedAlias: tbaa}
+	if level == 4 {
+		c.Size, level = true, 2
+	}
 	var firstBad string
 	if *fuzzSeed >= 0 {
 		// bisect: interpret after every changing pass
@@ -134,7 +138,7 @@ func fuzzDifferential(t *testing.T, tbaa bool, n int) {
 		}
 	}
 	ran, skipped := 0, 0
-	before, after := [4]int{}, [4]int{}
+	before, after := [5]int{}, [5]int{}
 	for _, seed := range seeds {
 		m := genModuleOpts(seed, tbaa)
 		if err := m.Verify(); err != nil {
@@ -164,7 +168,7 @@ func fuzzDifferential(t *testing.T, tbaa bool, n int) {
 			}
 		}
 		before[0] += orig
-		for level := 1; level <= 3; level++ {
+		for level := 1; level <= 4; level++ {
 			msg, m2 := checkDiffOpts(m, level, wants, tbaa)
 			if msg != "" {
 				t.Fatalf("seed %d: %s\n--- original\n%s\n--- optimized\n%s", seed, msg, m, m2)
@@ -184,8 +188,8 @@ func fuzzDifferential(t *testing.T, tbaa bool, n int) {
 			}
 		}
 	}
-	t.Logf("differential fuzz: %d programs checked at levels 1-3 (%d skipped); static instrs %d -> L1 %d, L2 %d, L3 %d",
-		ran, skipped, before[0], after[1], after[2], after[3])
+	t.Logf("differential fuzz: %d programs checked at levels 1-3 and s (%d skipped); static instrs %d -> L1 %d, L2 %d, L3 %d, Ls %d",
+		ran, skipped, before[0], after[1], after[2], after[3], after[4])
 }
 
 // checkOutputForm checks the invariants the backend may rely on after

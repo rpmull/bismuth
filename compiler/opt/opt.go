@@ -19,6 +19,10 @@
 //	   tail-recursion elimination (incl. accumulators), recursive
 //	   self-inlining (depth 2) and one more round; likely hints, const
 //	   placement, block layout.
+//	s: (Ctx.Size, bic -Os) as 2 with small inlining budgets (callees of
+//	   about 6 instructions, 12 with InlineHint; single-caller functions as
+//	   at 2), full unrolling only up to 4 iterations and 16 instructions,
+//	   and no recursive self-inlining.
 //	3: as 2 with a much larger inlining budget, two inline rounds, a larger
 //	   full-unrolling budget, recursive self-inlining depth 4 and up to 3
 //	   rounds of the main pipeline.
@@ -53,6 +57,9 @@ import (
 type Ctx struct {
 	M     *ir.Module
 	Level int
+	// Size optimizes for code size (-Os): the level-2 pipeline with small
+	// inlining budgets, no recursive self-inlining and almost no unrolling.
+	Size bool
 	// Verify runs Func.Verify after every pass and panics on failure
 	// (tests turn this on).
 	Verify bool
@@ -307,7 +314,9 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	c.ComputeAttrs()
 	forAll(func(f *ir.Func) {
 		c.run("tailrec", TailRec, f)
-		c.run("recinline", RecursiveInline, f)
+		if !c.Size {
+			c.run("recinline", RecursiveInline, f)
+		}
 		c.mainPipeline(f)
 		c.run("likely", LikelyHints, f)
 		c.run("placeconsts", func(c *Ctx, f *ir.Func) bool { return PlaceConsts(f) }, f)
