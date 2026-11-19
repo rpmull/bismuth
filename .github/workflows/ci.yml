@@ -1,6 +1,8 @@
 # Tests every push to a branch other than main: the compiler's own tests and
 # the programs on Linux, then on Windows with the Windows build of bic
-# compiling them to native .exe files there. macOS joins when run by hand
+# compiling them to native .exe files there, and on arm64 Linux (the
+# Raspberry Pi runner, mulab-pi) with the linux-arm64 build compiling them
+# to native arm64 executables. macOS joins when run by hand
 # with its box ticked (the mesh's macOS runner is not always up, and a job
 # no runner takes stays queued).
 #
@@ -28,7 +30,9 @@ jobs:
       - name: compiler tests
         run: go vet ./cmd/... ./std/... && go test ./...
       - name: programs, native
-        run: go build -o bic ./cmd/bic && bash tools/ci/check-programs.sh ./bic
+        run: |
+          go build -o bic ./cmd/bic
+          for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
       # builds examples/window everywhere; runs it under Xvfb on Vulkan
       # when the host has xvfb-run and a Vulkan driver (lavapipe will do)
       - name: windowed programs
@@ -68,6 +72,25 @@ jobs:
       # the window event test, and examples/window on Vulkan and Direct3D 11
       - name: windowed programs
         run: bash tools/ci/check-gui.sh dist/windows-x86_64/bic.exe
+  arm64:
+    needs: linux
+    # the mesh's arm64 Linux runner, a Raspberry Pi 4 (Cortex-A72, ARMv8.0)
+    runs-on: mulab-pi
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-dist
+          path: dist
+      - name: programs, native arm64 executables
+        run: bash tools/ci/test-dist.sh dist
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      # the encoder, the AArch64 ELF writer, the backend suite compiled for
+      # arm64 and run natively, and every program cross-checked as arm64
+      - name: arm64 backend tests, native
+        run: go test ./compiler/arm64 ./compiler/elf ./compiler/backend ./tests
   macos:
     needs: linux
     if: github.event_name == 'workflow_dispatch' && (inputs.macos == true || inputs.macos == 'true')

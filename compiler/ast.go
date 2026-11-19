@@ -613,6 +613,10 @@ type ImportDecl struct {
 
 type File struct {
 	Path    string
+	// Generated is set for files that start with a line of the form
+	// "// Code generated ... DO NOT EDIT." (bic bindgen writes one): their
+	// names come from elsewhere, C headers say, so they are not linted.
+	Generated bool
 	Imports []*ImportDecl
 	Fns     []*FnDecl
 	Structs []*StructDecl

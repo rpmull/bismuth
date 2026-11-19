@@ -18,6 +18,7 @@ type emitter struct {
 	labels  map[*mblock]x86.Label
 	tables  []jumpTable
 	win     bool      // Windows: stack probes for large frames
+	falign  int       // alignment of the function's first instruction
 	xmmSave []xmmSave // XMM registers a Windows C caller needs preserved
 }
 
@@ -382,7 +383,7 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used physRegs) {
 		e.labels[b] = a.NewLabel()
 	}
 	lbl := func(b *mblock) x86.Label { return e.labels[resolve(b)] }
-	a.Align(16)
+	a.Align(e.falign)
 	a.Bind(funcLabel)
 	if e.fp {
 		a.Push(x86.RBP)

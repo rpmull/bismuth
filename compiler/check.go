@@ -202,6 +202,9 @@ type Checker struct {
 }
 
 type Config struct {
+	// Target is the OS the program is built for: linux, windows or darwin.
+	// Empty means the standard library's target (see targetOS).
+	Target   string
 	CC       string
 	CFlags   []string
 	Includes []string
@@ -310,13 +313,25 @@ func (c *Checker) loadUser(name string, pos Pos) *Module {
 	if m, ok := c.mods["main:"+name]; ok {
 		return m
 	}
-	path := filepath.Join(c.userDir, strings.ReplaceAll(name, ".", string(filepath.Separator))+".bi")
+	base := filepath.Join(c.userDir, strings.ReplaceAll(name, ".", string(filepath.Separator)))
 	read := readFile
 	if c.cfg != nil && c.cfg.ReadFile != nil {
 		read = c.cfg.ReadFile
 	}
-	src, err := read(path)
-	if err != nil {
+	// name.bi, else the target's own file: name_windows.bi, name_linux.bi,
+	// name_darwin.bi, or name_unix.bi for Linux and macOS (as std's files)
+	cands := []string{base + ".bi", base + "_" + c.targetOS() + ".bi"}
+	if c.targetOS() != "windows" {
+		cands = append(cands, base+"_unix.bi")
+	}
+	var path, src string
+	for _, cand := range cands {
+		if s, err := read(cand); err == nil {
+			path, src = cand, s
+			break
+		}
+	}
+	if path == "" {
 		return nil
 	}
 	m := &Module{Name: name, Dir: c.userDir}
@@ -434,6 +449,9 @@ func (c *Checker) lintName(p Pos, name, kind string) {
 	if c.mod != nil && c.mod.IsStd || (c.cfg != nil && c.cfg.NoLint) || name == "_" || strings.HasPrefix(name, "_") {
 		return
 	}
+	if c.generatedFile(p.File) {
+		return
+	}
 	switch kind {
 	case "type", "variant":
 		if !isPascal(name) {
@@ -448,6 +466,25 @@ func (c *Checker) lintName(p Pos, name, kind string) {
 			c.d.Warnf(p, "constant name %s should be SCREAMING_CASE", name)
 		}
 	}
+}
+
+// generatedFile reports whether path is a generated file of a loaded module.
+func (c *Checker) generatedFile(path string) bool {
+	for _, m := range c.mods {
+		for _, f := range m.Files {
+			if f.Path == path {
+				return f.Generated
+			}
+		}
+	}
+	if c.mod != nil {
+		for _, f := range c.mod.Files {
+			if f.Path == path {
+				return f.Generated
+			}
+		}
+	}
+	return false
 }
 
 func isPascal(s string) bool {

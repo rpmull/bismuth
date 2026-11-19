@@ -20,7 +20,20 @@ func ParseFile(path, src string, d *Diags) *File {
 	toks := Lex(path, src, d)
 	id := 0
 	p := &Parser{toks: toks, d: d, file: path, nextID: &id}
-	return p.file_()
+	f := p.file_()
+	f.Generated = IsGenerated(src)
+	return f
+}
+
+// IsGenerated reports whether source starts with Go's marker for generated
+// files: a first line "// Code generated ... DO NOT EDIT.".
+func IsGenerated(src string) bool {
+	line := strings.TrimPrefix(src, "\ufeff")
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "// Code generated ") && strings.HasSuffix(line, " DO NOT EDIT.")
 }
 
 func (p *Parser) tok() Token     { return p.toks[p.i] }

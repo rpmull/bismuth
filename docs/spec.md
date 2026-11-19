@@ -531,16 +531,36 @@ fn loadLevel(str name) : Level ! LoadError -> { /* ... */ }
 
 ### C interop
 
-`import c` reads a C header directly. There are no binding files, and C types map one-to-one: `float` is `f32` and `int` is `i32`.
+C libraries are called through `extern c fn` declarations. `bic bindgen` writes them from a header, and the result is checked in and imported like any module, so building needs no C compiler:
 
 ```bismuth
-import c "raylib.h" as rl;
-import c "stb_image.h" as stb link "stb_image.o";
+// gfx.bi, from `bic bindgen gfx.h -o gfx.bi`
+struct Color { u8 r; u8 g; u8 b; u8 a; }
+const RED = Color { r: 230, g: 41, b: 55, a: 255 };
+@link("gfx") extern c fn InitWindow(i32 width, i32 height, str title);
+```
+
+```bismuth
+import gfx as rl;
 
 rl.InitWindow(1280, 720, "bismuth");
 
 export c fn bismuth_tick(f32 dt) -> { /* callable from C */ }
 ```
+
+- **Types** map by size on the target: `int` is `i32`, `float` is `f32`, and `long` is `i64` on Linux and macOS but `i32` on Windows. Bindings that differ by target go in `gfx_linux.bi`, `gfx_windows.bi` and `gfx_darwin.bi` (or `gfx_unix.bi`), and `import gfx` picks the target's file when there is no `gfx.bi`.
+- **Libraries** are named without prefix or extension: `@link("gfx")` links `libgfx.so` on Linux, `gfx.dll` on Windows and `libgfx.dylib` on macOS. Without `@link`, a function comes from the C library. `@cname("c_name")` binds a Bismuth name to a different C symbol.
+- **Strings.** A `str` argument is passed as a `const char*` to its NUL-terminated bytes.
+- **Pointers.** C pointers come in as `*T`. An `unsafe extern c fn` can be called only inside `unsafe`; bindgen marks functions that take or return raw pointers that way, except those a header marks `@bi.safe`.
+- **Generated files.** A file whose first line is `// Code generated ... DO NOT EDIT.` is not linted for naming, since its names are C's.
+
+`import c` reads a header directly, as a shortcut while exploring a library:
+
+```bismuth
+import c "raylib.h" as rl link "raylib";
+```
+
+It runs the C preprocessor (`$CC`, else `cc`) at every build, with the target's type sizes and OS macros, so it needs a C compiler on every build machine. `link` takes a library name, or a shared library file of the target's kind. Static archives and object files are not supported. See [c-interop.md](c-interop.md) for the design and how it compares with other languages.
 
 A C function pointer has a type of its own, `extern c fn(i32, *u8) : i32`. A value of that type is made from an address with `core.bitcast` (from `dl` lookups, COM vtables or `core.fnAddr` of an `export c fn`) and called like a function inside `unsafe`, with the target's C calling convention:
 
@@ -550,14 +570,12 @@ let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
 let n = unsafe { strlen("bismuth".cstr()) };
 ```
 
-C pointers come in as `*T` and can be used only inside `unsafe`. A header can mark safe wrappers with `@bi.safe`, and those are callable without `unsafe`.
-
 ## Full example
 
 This small multiplayer particle demo uses every feature above: C interop, packed network structs, ranged types, ref passing, results, nullables, an arena, nested parallel-for, async networking and hot reload.
 
 ```bismuth
-import c "raylib.h" as rl;
+import raylib as rl;   // raylib.bi: bindings from `bic bindgen raylib.h`
 import net;
 
 const MAX_PARTICLES = 4096;

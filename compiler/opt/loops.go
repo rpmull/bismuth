@@ -720,7 +720,9 @@ func loopSize(l *ir.Loop) int {
 // loop.
 func Unroll(c *Ctx, f *ir.Func) bool {
 	maxTrip, budget := 8, 64
-	if c != nil && c.Level >= 3 {
+	if c != nil && c.Size {
+		maxTrip, budget = 4, 16
+	} else if c != nil && c.Level >= 3 {
 		maxTrip, budget = 16, 320
 	}
 	changed := false

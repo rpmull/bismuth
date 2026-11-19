@@ -122,3 +122,7 @@ func (Source) Modules() []string {
 	}
 	return out
 }
+
+// TargetOS reports the OS this source is for (linux, windows or darwin), so
+// the compiler can lay out C types for it.
+func (s Source) TargetOS() string { return s.target() }

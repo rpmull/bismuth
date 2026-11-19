@@ -30,6 +30,7 @@ fn main() -> {
 - **Standard library reference:** [docs/stdlib.md](docs/stdlib.md)
 - **Compiler internals:** [docs/compiler.md](docs/compiler.md)
 - **Tooling (formatter, language server, editors):** [docs/tooling.md](docs/tooling.md)
+- **C interop (bindings, linking, the design):** [docs/c-interop.md](docs/c-interop.md)
 
 ## Install
 
@@ -85,13 +86,15 @@ structurally, and have not yet run on a Mac in CI.
 
 ```bash
 bic run hello.bi            # compile to a native binary and run it
-bic build game.bi           # build ./game (game.exe on Windows), optimized (-O 2)
-bic build -O 3 game.bi      # optimize harder
+bic build game.bi           # build ./game (game.exe on Windows): -O2, all checks
+bic build --debug game.bi   # debugger-friendly: -Og -g, no inlining
+bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
+bic bindgen gfx.h -o gfx.bi # Bismuth bindings for a C header, to check in
 bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
@@ -105,14 +108,18 @@ It has its own optimizer, machine-code backend and linkers, with no C
 compiler, assembler or linker in the pipeline. Programs link dynamically
 against the system's C library: glibc and libm on Linux, the Universal C
 Runtime and kernel32 on Windows, libSystem on macOS, plus any shared
-libraries named in `import c ... link "..."`, as Go or Rust binaries do.
-`import c "header.h"` runs the system C preprocessor (`cc -E`) to read the
-header; only programs that import C headers need it.
+libraries the program names (`@link("gfx")` links `libgfx.so`, `gfx.dll`
+or `libgfx.dylib`), as Go or Rust binaries do. C libraries are called
+through bindings that `bic bindgen` writes from their headers and that are
+checked in, so building needs no C compiler; `import c "header.h"` reads a
+header at every build instead and needs one
+([docs/c-interop.md](docs/c-interop.md)).
 
-Programs are optimized by default (`-O 2`) with bounds, overflow and
-division checks on; `--unchecked` removes the checks. Debug and release
-profiles in the style of gcc and cargo are
-[#8](https://git.philab.io/ryan/bismuth/issues/8).
+Programs are optimized by default (`-O2`), with bounds, division and
+conversion checks on; `--unchecked` removes the checks. `--debug` builds
+for a debugger (`-Og -g`). `--release` is the same as the default, because
+`-O3` measured no faster. The measurements and the reasoning are in
+[docs/compiler.md](docs/compiler.md#optimization-levels-and-build-profiles).
 
 [`samples/`](samples/) has ten small programs to compile, one language area
 each, with their expected output.
@@ -122,7 +129,7 @@ each, with their expected output.
 | Path | What |
 |---|---|
 | `cmd/bic`, `cmd/bils` | the compiler driver and the language server binary |
-| `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
+| `compiler/` | lexer, parser, type checker, IR lowering, C headers (`cimport.go`, `bindgen.go`), editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
 | `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
@@ -160,6 +167,6 @@ what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
 |---|---|
 | [#6](https://git.philab.io/ryan/bismuth/issues/6) | `bic install`: PATH, `.bi` file type on every OS, in-place updates, install scripts |
 | [#7](https://git.philab.io/ryan/bismuth/issues/7) | C interop review: `import c` vs generated bindings, per-target type sizes and library names |
-| [#8](https://git.philab.io/ryan/bismuth/issues/8) | optimization levels and build profiles in the style of gcc and cargo; the default; debug info |
+| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
 | [#10](https://git.philab.io/ryan/bismuth/issues/10) | windows and input, a bgfx-class renderer (Vulkan, Metal, D3D), GUI apps |

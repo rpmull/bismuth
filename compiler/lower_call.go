@@ -64,17 +64,27 @@ func (L *Lower) callFi(fi *FuncInst, sret *ir.Value, vals []*ir.Value) *ir.Value
 // callExtern calls an `extern c fn` with the C ABI. vals for aggregates
 // are pointers (borrowed).
 func (L *Lower) callExtern(fi *FuncInst, vals []*ir.Value) lval {
-	var ps []Type
-	for _, p := range fi.PTypes {
-		ps = append(ps, p.Type)
-	}
-	sig := L.cSig(ps, fi.Ret, fi.Decl.Variadic)
+	sig := L.cSig(L.externParams(fi), fi.Ret, fi.Decl.Variadic)
 	name := L.fnName(fi)
 	f := L.m.Import(name, sig, fi.Decl.Lib)
 	if isNever(fi.Ret) {
 		f.NoReturn = true
 	}
 	return L.emitCCall(name, sig, fi.Ret, vals, L.pendingVariadic, isNever(fi.Ret))
+}
+
+// externParams are the C parameter types of an `extern c fn`: a str
+// parameter is a const char*.
+func (L *Lower) externParams(fi *FuncInst) []Type {
+	var ps []Type
+	for _, p := range fi.PTypes {
+		if isStr(p.Type) {
+			ps = append(ps, mkPtr(tI8))
+		} else {
+			ps = append(ps, p.Type)
+		}
+	}
+	return ps
 }
 
 func (L *Lower) emitCCall(name string, sig *ir.Sig, ret Type, vals []*ir.Value, variadic []*ir.Value, noret bool) lval {
@@ -149,6 +159,11 @@ func (L *Lower) callArgs(call *Call, extern bool) []*ir.Value {
 		t := finalType(a)
 		if call.Inst != nil && i < len(call.Inst.PTypes) {
 			t = call.Inst.PTypes[i].Type
+		}
+		if extern && isStr(t) {
+			// a str is NUL-terminated: C gets its bytes as a const char*
+			vals = append(vals, L.load(ir.Ptr, L.placePtr(a)))
+			continue
 		}
 		if extern && mode == PCopy && L.isAgg(t) {
 			vals = append(vals, L.placePtr(a))
@@ -341,8 +356,7 @@ func (L *Lower) cCallExpr(call *Call) lval {
 		}
 	}
 	sig := L.cSig(ps, s.Ret, s.Variadic)
-	f := L.m.Import(s.Name, sig, "")
-	_ = f
+	L.m.Import(s.Name, sig, s.Lib)
 	var vals []*ir.Value
 	for i, a := range call.Final {
 		if i < len(s.CStr) && s.CStr[i] {

@@ -139,11 +139,7 @@ func (L *Lower) genFunc(fi *FuncInst) {
 	fd := fi.Decl
 	name := L.fnName(fi)
 	if fd.ExternC {
-		var ps []Type
-		for _, p := range fi.PTypes {
-			ps = append(ps, p.Type)
-		}
-		sig := L.cSig(ps, fi.Ret, false)
+		sig := L.cSig(L.externParams(fi), fi.Ret, false)
 		f := L.m.Import(name, sig, fd.Lib)
 		if isNever(fi.Ret) {
 			f.NoReturn = true
