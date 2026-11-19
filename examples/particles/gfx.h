@@ -1,6 +1,7 @@
 /* gfx: a tiny headless stand-in for a graphics library (raylib-style API),
  * used by examples/particles. Build: cc -shared -fPIC -o libgfx.so gfx.c
- * (gfx.dll on Windows, libgfx.dylib on macOS); gfx.bi holds its bindings. */
+ * (gfx.dll on Windows: cc -shared -o gfx.dll gfx.c, or cl /LD gfx.c;
+ * libgfx.dylib on macOS); gfx.bi holds its bindings. */
 #ifndef GFX_H
 #define GFX_H
 #include <stdbool.h>

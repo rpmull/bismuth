@@ -8,6 +8,7 @@
 //
 //   cc -shared -fPIC -o libgfx.so gfx.c     # Linux
 //   cc -shared -o gfx.dll gfx.c             # Windows (MinGW or clang)
+//   cl /LD gfx.c                            # Windows (Visual Studio's prompt)
 //   cc -shared -o libgfx.dylib gfx.c        # macOS
 //   bic run main.bi
 
