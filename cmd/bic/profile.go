@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"strings"
 )
@@ -82,8 +83,9 @@ func (f *levelFlag) Set(s string) error {
 // gccArgs rewrites gcc's attached spellings, which Go's flag package would
 // read as flags named "O2" or "Os", into -O=2 and -O=s. "-O 2" and "-O=2"
 // pass through unchanged. Arguments after the source file (a program's
-// own arguments under bic run) are left alone.
-func gccArgs(args []string) []string {
+// own arguments under bic run) are left alone. fs says which flags take
+// their value from the next argument (every flag that isn't a bool).
+func gccArgs(fs *flag.FlagSet, args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -94,12 +96,9 @@ func gccArgs(args []string) []string {
 			a = "-O=" + a[2:]
 		}
 		out = append(out, a)
-		switch strings.TrimLeft(a, "-") {
-		case "o", "O", "target": // the flag's value is the next argument
-			if i+1 < len(args) {
-				i++
-				out = append(out, args[i])
-			}
+		if name := strings.TrimLeft(a, "-"); !strings.Contains(name, "=") && takesValue(fs, name) && i+1 < len(args) {
+			i++
+			out = append(out, args[i]) // the flag's value
 		}
 	}
 	return out
@@ -122,4 +121,15 @@ func pickProfile(debug, release bool, o levelFlag, g, unchecked bool) (profile, 
 	p.g = p.g || g
 	p.unchecked = unchecked
 	return p, nil
+}
+
+// takesValue reports whether the named flag reads its value from the next
+// argument: any flag but a boolean one (-o, -O, --target, --arch, ...).
+func takesValue(fs *flag.FlagSet, name string) bool {
+	f := fs.Lookup(name)
+	if f == nil {
+		return false
+	}
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !b.IsBoolFlag()
 }
