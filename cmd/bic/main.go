@@ -33,6 +33,7 @@ flags:
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
+  --gui        Windows: a GUI program, started without a console window
 
 Executables are x86-64: ELF on Linux, PE on Windows, Mach-O on macOS (which
 Apple Silicon Macs run through Rosetta 2). Where this machine can't run
@@ -60,6 +61,7 @@ func main() {
 	unchecked := fs.Bool("unchecked", false, "remove runtime checks")
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
+	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
 	switch cmd {
 	case "version", "--version", "-v":
 		fmt.Println("bic", version)
@@ -125,7 +127,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, *olevel, target); err != nil {
+		if err := writeExe(m, exe, *olevel, target, *gui); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}
@@ -146,7 +148,7 @@ func main() {
 		if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, *olevel, target); err != nil {
+		if err := writeExe(m, exe, *olevel, target, *gui); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}

@@ -37,6 +37,9 @@ type Options struct {
 	// "windows" (a PE executable, Win64 C calling convention) or "darwin"
 	// (a Mach-O executable). All three are x86-64.
 	OS string
+	// GUI builds a Windows executable for the GUI subsystem (no console
+	// window); other targets ignore it.
+	GUI bool
 	// Name is the executable's file name, which a macOS code signature
 	// carries as its identifier.
 	Name string
@@ -294,7 +297,7 @@ func Compile(m *ir.Module, opts Options) ([]byte, error) {
 				libs[f.Name] = f.Lib
 			}
 		}
-		return pe.Link(p, libs)
+		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI})
 	case "darwin":
 		libs := map[string]string{}
 		for _, f := range m.Funcs {

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-//go:embed *.bi core/*.bi
+//go:embed *.bi core/*.bi gfx/*.bi
 var files embed.FS
 
 // Source serves std modules for one target OS: a module is either

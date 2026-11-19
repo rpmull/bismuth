@@ -1,0 +1,13 @@
+size 300x200
+Event.Resize(340, 240)
+Event.KeyDown(A, false)
+Event.KeyDown(A, true)
+Event.KeyUp(A)
+Event.KeyDown(Up, false)
+Event.KeyDown(Escape, false)
+Event.MouseMove(40.0, 25.0)
+Event.MouseDown(Left)
+Event.MouseUp(Left)
+Event.MouseDown(Right)
+Event.Scroll(0.0, 1.0)
+Event.Close
