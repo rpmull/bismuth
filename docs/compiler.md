@@ -171,7 +171,7 @@ best of 5, with bounds and conversion checks on in bic and Rust:
 | sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | 318 ms |
 | n-body, `vec3` library math | 200 ms | 207 ms | 144 ms |
 | mandelbrot 1600×1200, f64 | 199 ms | 203 ms | 193 ms |
-| sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 182 ms | 690 ms | 125 ms |
+| sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 150 ms | 690 ms | 125 ms |
 | 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 317 ms | 277 ms | 369 ms |
 | 2M interpolated strings, split and join | 57 ms | 73 ms | 73 ms |
 
@@ -185,7 +185,7 @@ because inlining, SROA (including mixed-width slots), sret copy elision
 and scalar promotion remove the temporaries.
 
 What changed to get here, measured on the same benchmarks: closure
-specialization and the introsort took sorting from 568 ms to 182 ms;
+specialization and the introsort took sorting from 568 ms to 150 ms;
 two-digits-at-a-time decimal formatting and non-atomic reference counts
 took the string benchmark from 96 ms to 57 ms; nocapture-based alias facts
 removed n-body's per-iteration reloads and bounds checks (231 → 200 ms);

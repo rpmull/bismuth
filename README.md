@@ -127,6 +127,14 @@ for a debugger (`-Og -g`). `--release` is the same as the default, because
 `-O3` measured no faster. The measurements and the reasoning are in
 [docs/compiler.md](docs/compiler.md#optimization-levels-and-build-profiles).
 
+On the seven benchmarks in [`bench/`](bench/) (recursion, a sieve, n-body
+vector math, mandelbrot, sorting, hash maps, string building), the default
+build, checks included, runs level with or ahead of `gcc -O2` on six and
+ahead of `rustc -C opt-level=3` on four; `bench/run.sh` reproduces the
+table in [docs/compiler.md](docs/compiler.md#performance). Lambdas passed
+to library code are specialized and inlined as Rust's closures are, and
+reference counts stay non-atomic until a program starts a second thread.
+
 [`samples/`](samples/) has ten small programs to compile, one language area
 each, with their expected output.
 
