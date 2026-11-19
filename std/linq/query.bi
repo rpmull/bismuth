@@ -8,19 +8,20 @@
 //       .select(p => p.name)
 //       .toList();
 //
-// A Query<I, T> wraps an iterator I whose next() yields T?. The lazy
-// operators (where, select, take, ...) wrap it in another struct and
-// return at once; nothing runs until a terminal operator (toList, count,
-// sum, first, ...) or a `for x in query` loop pulls elements through. The
-// adapters are plain structs and every call is visible to the optimizer,
-// so a pipeline compiles to one loop with no allocation per element.
-// orderBy, reverse and groupBy must see their whole input, so they read
-// it into one List on the first pull; distinct keeps a Set of what it
-// has yielded, and join reads its inner side into a Map.
+// A Query<I, T> wraps an iterator I (iters.bi) whose next() yields T? and
+// whose walk(f) pushes every element to f. The lazy operators (where,
+// select, take, ...) wrap it in another struct and return at once; nothing
+// runs until a terminal operator (toList, count, sum, first, ...) or a
+// `for x in query` loop pulls elements through. The adapters are plain
+// structs and every call is visible to the optimizer, so a pipeline
+// compiles to one loop with no allocation per element. orderBy, reverse
+// and groupBy must see their whole input, so they read it into one List
+// on the first pull; distinct keeps a Set of what it has yielded, and
+// join reads its inner side into a Map.
 //
-// Elements flow as owned copies: a query over a List copies each element
-// it yields (strings and Rc values by reference count), the source is
-// never changed, and everything a query holds is dropped with it.
+// Elements reach lambdas as views and are copied only where kept (toList,
+// a for loop's variable, a Set); the source is never changed, and
+// everything a query holds is dropped with it.
 //
 // Lambdas capture local variables by reference, so a query must be
 // consumed while the variables its lambdas use are alive: build and run
@@ -65,7 +66,7 @@ fn empty<T>() : Query<SliceIter<T>, T> unsafe {
 
 // fromIter queries any iterator: a struct with next(ref self) : T?.
 //   linq.fromIter<char, StrChars>("abc".chars())
-fn fromIter<T, I>(I it) : Query<I, T> { Query<I, T> { it: mem.take(it) } }
+fn fromIter<T, I>(I it) : Query<Pull<I, T>, T> { Query<Pull<I, T>, T> { it: Pull<I, T> { it: mem.take(it) } } }
 
 // query() starts a query over a collection's elements.
 
@@ -79,70 +80,98 @@ impl<T> List<T> {
 
 // A Map query yields (key, value) pairs in table order.
 impl<K, V> Map<K, V> {
-    fn query(view self) : Query<MapIter<K, V>, (K, V)> { Query<MapIter<K, V>, (K, V)> { it: self.iter() } }
+    fn query(view self) : Query<Pull<MapIter<K, V>, (K, V)>, (K, V)> {
+        fromIter<(K, V), MapIter<K, V>>(self.iter())
+    }
 }
 
 impl<T> collections.Set<T> {
-    fn query(view self) : Query<collections.SetIter<T>, T> { Query<collections.SetIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.SetIter<T>, T>, T> {
+        fromIter<T, collections.SetIter<T>>(self.iter())
+    }
 }
 
 impl<T> collections.Deque<T> {
-    fn query(view self) : Query<collections.DequeIter<T>, T> { Query<collections.DequeIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.DequeIter<T>, T>, T> {
+        fromIter<T, collections.DequeIter<T>>(self.iter())
+    }
 }
 
 impl<T> collections.Queue<T> {
-    fn query(view self) : Query<collections.DequeIter<T>, T> { Query<collections.DequeIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.DequeIter<T>, T>, T> {
+        fromIter<T, collections.DequeIter<T>>(self.iter())
+    }
 }
 
 impl<T> collections.Stack<T> {
-    fn query(view self) : Query<collections.ArrayIter<T>, T> { Query<collections.ArrayIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<SliceIter<T>, T> { Query<SliceIter<T>, T> { it: SliceIter<T> { s: self.asSlice(), i: 0 } } }
 }
 
 // A PriorityQueue query yields heap order (unspecified); orderBy it, or
 // use toSortedList, for pop order.
 impl<T> collections.PriorityQueue<T> {
-    fn query(view self) : Query<collections.ArrayIter<T>, T> { Query<collections.ArrayIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.ArrayIter<T>, T>, T> {
+        fromIter<T, collections.ArrayIter<T>>(self.iter())
+    }
 }
 
 impl<T> collections.LinkedList<T> {
-    fn query(view self) : Query<collections.LinkedListIter<T>, T> { Query<collections.LinkedListIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.LinkedListIter<T>, T>, T> {
+        fromIter<T, collections.LinkedListIter<T>>(self.iter())
+    }
 }
 
 // A SortedMap query yields (key, value) pairs in key order.
 impl<K, V> collections.SortedMap<K, V> {
-    fn query(view self) : Query<collections.SortedMapIter<K, V>, (K, V)> { Query<collections.SortedMapIter<K, V>, (K, V)> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.SortedMapIter<K, V>, (K, V)>, (K, V)> {
+        fromIter<(K, V), collections.SortedMapIter<K, V>>(self.iter())
+    }
 }
 
 impl<T> collections.SortedSet<T> {
-    fn query(view self) : Query<collections.SortedSetIter<T>, T> { Query<collections.SortedSetIter<T>, T> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.SortedSetIter<T>, T>, T> {
+        fromIter<T, collections.SortedSetIter<T>>(self.iter())
+    }
 }
 
 impl collections.BitSet {
-    fn query(view self) : Query<collections.BitSetIter, int> { Query<collections.BitSetIter, int> { it: self.iter() } }
+    fn query(view self) : Query<Pull<collections.BitSetIter, int>, int> {
+        fromIter<int, collections.BitSetIter>(self.iter())
+    }
 }
 
 // A Counter query yields (element, count) pairs in table order.
 impl<T> collections.Counter<T> {
-    fn query(view self) : Query<MapIter<T, int>, (T, int)> { Query<MapIter<T, int>, (T, int)> { it: self.iter() } }
+    fn query(view self) : Query<Pull<MapIter<T, int>, (T, int)>, (T, int)> {
+        fromIter<(T, int), MapIter<T, int>>(self.iter())
+    }
 }
 
 // A MultiMap query yields (key, List of values) pairs in table order.
 impl<K, V> collections.MultiMap<K, V> {
-    fn query(view self) : Query<MapIter<K, List<V>>, (K, List<V>)> { Query<MapIter<K, List<V>>, (K, List<V>)> { it: self.iter() } }
+    fn query(view self) : Query<Pull<MapIter<K, List<V>>, (K, List<V>)>, (K, List<V>)> {
+        fromIter<(K, List<V>), MapIter<K, List<V>>>(self.iter())
+    }
 }
 
 // The collections' own iterators (sm.range(lo, hi), ll.iterBack(), ...)
 // become queries with .query() too.
 impl<K, V> collections.SortedMapIter<K, V> {
-    fn query(self) : Query<collections.SortedMapIter<K, V>, (K, V)> { Query<collections.SortedMapIter<K, V>, (K, V)> { it: mem.take(self) } }
+    fn query(self) : Query<Pull<collections.SortedMapIter<K, V>, (K, V)>, (K, V)> {
+        fromIter<(K, V), collections.SortedMapIter<K, V>>(mem.take(self))
+    }
 }
 
 impl<T> collections.SortedSetIter<T> {
-    fn query(self) : Query<collections.SortedSetIter<T>, T> { Query<collections.SortedSetIter<T>, T> { it: mem.take(self) } }
+    fn query(self) : Query<Pull<collections.SortedSetIter<T>, T>, T> {
+        fromIter<T, collections.SortedSetIter<T>>(mem.take(self))
+    }
 }
 
 impl<T> collections.LinkedListIter<T> {
-    fn query(self) : Query<collections.LinkedListIter<T>, T> { Query<collections.LinkedListIter<T>, T> { it: mem.take(self) } }
+    fn query(self) : Query<Pull<collections.LinkedListIter<T>, T>, T> {
+        fromIter<T, collections.LinkedListIter<T>>(mem.take(self))
+    }
 }
 
 // ---------------------------------------------------------------- lazy operators
@@ -312,61 +341,102 @@ impl<I, U> Query<I, List<U>> {
 
 // ---------------------------------------------------------------- terminal operators
 
+// lessOpt reports whether m is null or x < m (min, minBy).
+fn lessOpt<T>(view T x, view T? m) : bool {
+    if m == null { return true; }
+    x < m
+}
+
+// moreOpt reports whether m is null or m < x (max, maxBy).
+fn moreOpt<T>(view T x, view T? m) : bool {
+    if m == null { return true; }
+    m < x
+}
+
+// The terminal operators push the elements through walk (see iters.bi);
+// those that need only the first one or two pull them with next.
 impl<I, T> Query<I, T> {
     fn toList(self) : List<T> {
         var r = List<T>.new();
-        for x in self { ref r.push(x); }
+        mem.take(self.it).walk(x => {
+            ref r.push(x);
+            true
+        });
         r
     }
 
     // toSet collects the distinct elements.
     fn toSet(self) : collections.Set<T> {
         var r = collections.Set<T>.new();
-        for x in self { ref r.add(x); }
+        mem.take(self.it).walk(x => {
+            ref r.add(x);
+            true
+        });
         r
     }
 
     fn toSortedSet(self) : collections.SortedSet<T> {
         var r = collections.SortedSet<T>.new();
-        for x in self { ref r.add(x); }
+        mem.take(self.it).walk(x => {
+            ref r.add(x);
+            true
+        });
         r
     }
 
     // toMap maps key(x) to x; a later element replaces an earlier one with the same key.
     fn toMap<K>(self, fn(view T) : K key) : Map<K, T> {
         var r = Map<K, T>.new();
-        for x in self { ref r.set(key(x), x); }
+        mem.take(self.it).walk(x => {
+            ref r.set(key(x), x);
+            true
+        });
         r
     }
 
     // toMap with value maps key(x) to value(x).
     fn toMap<K, V>(self, fn(view T) : K key, fn(view T) : V value) : Map<K, V> {
         var r = Map<K, V>.new();
-        for x in self { ref r.set(key(x), value(x)); }
+        mem.take(self.it).walk(x => {
+            ref r.set(key(x), value(x));
+            true
+        });
         r
     }
 
     // toLookup maps each key to the List of elements with that key.
     fn toLookup<K>(self, fn(view T) : K key) : collections.MultiMap<K, T> {
         var r = collections.MultiMap<K, T>.new();
-        for x in self { ref r.add(key(x), x); }
+        mem.take(self.it).walk(x => {
+            ref r.add(key(x), x);
+            true
+        });
         r
     }
 
     // each runs f on every element.
     fn each(self, fn(view T) f) {
-        for x in self { f(x); }
+        mem.take(self.it).walk(x => {
+            f(x);
+            true
+        });
     }
 
     fn count(self) : int {
         var n = 0;
-        for x in self { n += 1; }
+        mem.take(self.it).walk(x => {
+            n += 1;
+            true
+        });
         n
     }
 
     fn count(self, fn(view T) : bool pred) : int {
         var n = 0;
-        for x in self { if pred(x) { n += 1; } }
+        mem.take(self.it).walk(x => {
+            if pred(x) { n += 1; }
+            true
+        });
         n
     }
 
@@ -377,21 +447,12 @@ impl<I, T> Query<I, T> {
         v != null
     }
 
-    fn any(self, fn(view T) : bool pred) : bool {
-        for x in self { if pred(x) { return true; } }
-        false
-    }
+    fn any(self, fn(view T) : bool pred) : bool { !mem.take(self.it).walk(x => !pred(x)) }
 
     // all reports whether pred accepts every element (true when empty).
-    fn all(self, fn(view T) : bool pred) : bool {
-        for x in self { if !pred(x) { return false; } }
-        true
-    }
+    fn all(self, fn(view T) : bool pred) : bool { mem.take(self.it).walk(pred) }
 
-    fn contains(self, view T v) : bool {
-        for x in self { if x == v { return true; } }
-        false
-    }
+    fn contains(self, view T v) : bool { !mem.take(self.it).walk(x => x != v) }
 
     // first is the first element; it panics when there is none.
     fn first(self) : T {
@@ -402,8 +463,9 @@ impl<I, T> Query<I, T> {
     }
 
     fn first(self, fn(view T) : bool pred) : T {
-        for x in self { if pred(x) { return x; } }
-        panic("linq: no element matches first")
+        let v = self.firstOrNull(pred);
+        if v == null { panic("linq: no element matches first"); }
+        v
     }
 
     // firstOrNull is the first element, or null.
@@ -413,8 +475,13 @@ impl<I, T> Query<I, T> {
     }
 
     fn firstOrNull(self, fn(view T) : bool pred) : T? {
-        for x in self { if pred(x) { return x; } }
-        null
+        var T? r = null;
+        mem.take(self.it).walk(x => {
+            if !pred(x) { return true; }
+            r = x;
+            false
+        });
+        r
     }
 
     // last is the last element; it panics when there is none.
@@ -432,13 +499,19 @@ impl<I, T> Query<I, T> {
 
     fn lastOrNull(self) : T? {
         var T? r = null;
-        for x in self { r = x; }
+        mem.take(self.it).walk(x => {
+            r = x;
+            true
+        });
         r
     }
 
     fn lastOrNull(self, fn(view T) : bool pred) : T? {
         var T? r = null;
-        for x in self { if pred(x) { r = x; } }
+        mem.take(self.it).walk(x => {
+            if pred(x) { r = x; }
+            true
+        });
         r
     }
 
@@ -474,84 +547,85 @@ impl<I, T> Query<I, T> {
     }
 
     fn elementAtOrNull(self, int i) : T? {
-        if i < 0 { return null; }
-        var q = self;
+        var T? r = null;
+        if i < 0 { return r; }
         var k = 0;
-        loop {
-            let v = ref q.next();
-            if v == null { return null; }
-            if k == i { return v; }
-            k += 1;
-        }
+        mem.take(self.it).walk(x => {
+            if k < i {
+                k += 1;
+                return true;
+            }
+            r = x;
+            false
+        });
+        r
     }
 
     // sum adds the elements (any type with + and T(0): numbers, vectors).
     fn sum(self) : T {
         var acc = T(0);
-        for x in self { acc = acc + x; }
+        mem.take(self.it).walk(x => {
+            acc = acc + x;
+            true
+        });
         acc
     }
 
     // sum with f adds f(x) for each element.
     fn sum<U>(self, fn(view T) : U f) : U {
         var acc = U(0);
-        for x in self { acc = acc + f(x); }
+        mem.take(self.it).walk(x => {
+            acc = acc + f(x);
+            true
+        });
         acc
     }
 
     // min and max are the smallest and largest elements (by <), or null.
     fn min(self) : T? {
-        var q = self;
-        var m = ref q.next();
-        let got = m != null;
-        if !got { return null; }
-        var best = mem.take(m)!;
-        for x in q { if x < best { best = x; } }
-        best
+        var T? m = null;
+        mem.take(self.it).walk(x => {
+            if lessOpt(x, m) { m = x; }
+            true
+        });
+        m
     }
 
     fn max(self) : T? {
-        var q = self;
-        var m = ref q.next();
-        let got = m != null;
-        if !got { return null; }
-        var best = mem.take(m)!;
-        for x in q { if best < x { best = x; } }
-        best
+        var T? m = null;
+        mem.take(self.it).walk(x => {
+            if moreOpt(x, m) { m = x; }
+            true
+        });
+        m
     }
 
     // minBy and maxBy are the first element with the smallest / largest key, or null.
     fn minBy<K>(self, fn(view T) : K key) : T? {
-        var q = self;
-        var m = ref q.next();
-        let got = m != null;
-        if !got { return null; }
-        var best = mem.take(m)!;
-        var bestKey = key(best);
-        for x in q {
+        var T? best = null;
+        var K? bestKey = null;
+        mem.take(self.it).walk(x => {
             let k = key(x);
-            if k < bestKey {
+            if lessOpt(k, bestKey) {
                 bestKey = k;
                 best = x;
             }
-        }
+            true
+        });
         best
     }
 
     fn maxBy<K>(self, fn(view T) : K key) : T? {
-        var q = self;
-        var m = ref q.next();
-        let got = m != null;
-        if !got { return null; }
-        var best = mem.take(m)!;
-        var bestKey = key(best);
-        for x in q {
+        var T? best = null;
+        var K? bestKey = null;
+        mem.take(self.it).walk(x => {
             let k = key(x);
-            if bestKey < k {
+            if moreOpt(k, bestKey) {
                 bestKey = k;
                 best = x;
             }
-        }
+            true
+        });
         best
     }
 
@@ -559,10 +633,11 @@ impl<I, T> Query<I, T> {
     fn average(self) : f64? {
         var f64 total = 0.0;
         var n = 0;
-        for x in self {
+        mem.take(self.it).walk(x => {
             total += f64(x);
             n += 1;
-        }
+            true
+        });
         if n == 0 { return null; }
         total / f64(n)
     }
@@ -571,10 +646,11 @@ impl<I, T> Query<I, T> {
     fn average<U>(self, fn(view T) : U f) : f64? {
         var f64 total = 0.0;
         var n = 0;
-        for x in self {
+        mem.take(self.it).walk(x => {
             total += f64(f(x));
             n += 1;
-        }
+            true
+        });
         if n == 0 { return null; }
         total / f64(n)
     }
@@ -582,7 +658,10 @@ impl<I, T> Query<I, T> {
     // aggregate folds the elements: f(...f(f(seed, a), b)..., z).
     fn aggregate<A>(self, A seed, fn(A, view T) : A f) : A {
         var acc = mem.take(seed);
-        for x in self { acc = f(mem.take(acc), x); }
+        mem.take(self.it).walk(x => {
+            acc = f(mem.take(acc), x);
+            true
+        });
         acc
     }
 
@@ -593,31 +672,40 @@ impl<I, T> Query<I, T> {
         let got = m != null;
         if !got { return null; }
         var acc = mem.take(m)!;
-        for x in q { acc = f(mem.take(acc), x); }
+        mem.take(q.it).walk(x => {
+            acc = f(mem.take(acc), x);
+            true
+        });
         acc
     }
 
     // sequenceEqual reports whether both queries yield equal elements in order.
     fn sequenceEqual<J>(self, Query<J, T> other) : bool {
-        var a = self;
         var b = other;
-        loop {
-            let x = ref a.next();
+        var differ = false;
+        mem.take(self.it).walk(x => {
             let y = ref b.next();
-            if x == null || y == null { return x == null && y == null; }
-            if x != y { return false; }
-        }
+            if y == null || x != y {
+                differ = true;
+                return false;
+            }
+            true
+        });
+        if differ { return false; }
+        let extra = ref b.next();
+        extra == null
     }
 
     // joinStr formats the elements and joins them with sep.
     fn joinStr(self, str sep) : str {
         var b = StrBuf.new();
         var first = true;
-        for x in self {
+        mem.take(self.it).walk(x => {
             if !first { ref b.write(sep); }
             first = false;
             core.fmt(ref b, x, "");
-        }
+            true
+        });
         ref b.take()
     }
 }

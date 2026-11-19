@@ -66,4 +66,11 @@ built, calls 0
 took 2 [10, 6], calls 2
 first match 64 after 9 pulls
 manual next 5 3 rest [1, 9, 2, 3]
+partial selectMany 1 2 rest [2, 3, 3, 3]
+partial orderBy 1 rest [2, 3, 3, 5, 8, 8, 9]
+partial take 5 rest [3, 8] skip 8 rest 5
+partial concat 5 3 0 rest [1]
+partial distinct 5 rest [3, 8, 1, 9, 2] takeWhile 5 rest [3, 8] skipWhile 1 rest [9, 2, 8, 3]
+partial scan 5 rest [8, 16, 17, 26, 28, 36, 39] indexed (0, 5) rest 7 chunk [5, 3, 8] rest [[1, 9, 2], [8, 3]] flatten 1 rest [2, 3, 4, 5, 6]
+partial groupBy 31 rest [25, 40]
 copies are independent: 6 [5] 5

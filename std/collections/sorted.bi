@@ -163,11 +163,15 @@ impl<K, V> SortedMap<K, V> {
         n
     }
 
-    // retrace rebalances from n up to the root.
+    // retrace rebalances from n towards the root after an insert or a
+    // removal below it, stopping at the first subtree whose height did not
+    // change (nothing above it is affected).
     priv fn retrace(ref self, *TreeNode<K, V> from) unsafe {
         var p = from;
         while !mem.isNull(p) {
+            let old = p.height;
             let top = ref self.rebalance(p);
+            if top.height == old { return; }
             p = top.parent;
         }
     }

@@ -1,7 +1,16 @@
-// Iterator adapters behind Query. Each is a plain struct with
-// `next(ref self) : X?` that pulls from its source on demand, so a chain
-// such as where/select/take is one loop after inlining, with no heap
-// allocation per element.
+// Iterator adapters behind Query. Each is a plain struct with two ways to
+// run it:
+//
+//   next(ref self) : X?            pull one element (for loops, first, zip)
+//   walk(self, fn(view X) : bool)  push every element to f until f returns
+//                                  false; reports whether it ran to the end
+//
+// Terminal operators (toList, count, sum, ...) use walk: each adapter
+// wraps f in a lambda and walks its source, and once inlined the chain is
+// the loop one would write by hand. Pulling through next works as well,
+// but the optimizer keeps more of each nullable's flag tests. walk
+// consumes the adapter, whatever state next left it in. Neither allocates
+// per element.
 
 import collections;
 
@@ -16,6 +25,38 @@ impl<T> SliceIter<T> {
         if self.i >= self.s.len() { return null; }
         self.i += 1;
         self.s.data()[self.i - 1]
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool unsafe {
+        let p = self.s.data();
+        let n = self.s.len();
+        var i = self.i;
+        while i < n {
+            if !f(p[i]) { return false; }
+            i += 1;
+        }
+        true
+    }
+}
+
+// Pull gives walk to an iterator that only has next (the collections'
+// iterators, Map's, and any passed to fromIter).
+struct Pull<I, T> {
+    priv I it;
+}
+
+impl<I, T> Pull<I, T> {
+    fn next(ref self) : T? { ref self.it.next() }
+
+    fn walk(self, fn(view T) : bool f) : bool { walkByNext(ref self.it, f) }
+}
+
+// walkByNext is walk on top of next.
+fn walkByNext<I, T>(ref I it, fn(view T) : bool f) : bool {
+    loop {
+        let v = ref it.next();
+        if v == null { return true; }
+        if !f(v) { return false; }
     }
 }
 
@@ -33,6 +74,17 @@ impl RangeIter {
         self.cur += self.step;
         v
     }
+
+    fn walk(self, fn(view int) : bool f) : bool {
+        var c = self.cur;
+        let e = self.end;
+        let st = self.step;
+        while st > 0 ? c < e : c > e {
+            if !f(c) { return false; }
+            c += st;
+        }
+        true
+    }
 }
 
 // RepeatIter yields copies of one value n times.
@@ -47,6 +99,15 @@ impl<T> RepeatIter<T> {
         self.left -= 1;
         self.v
     }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        var left = self.left;
+        while left > 0 {
+            if !f(self.v) { return false; }
+            left -= 1;
+        }
+        true
+    }
 }
 
 // ListDrain yields a List's elements by moving them out, last first.
@@ -58,6 +119,15 @@ struct ListDrain<T> {
 
 impl<T> ListDrain<T> {
     fn next(ref self) : T? { ref self.items.pop() }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        var items = mem.take(self.items);
+        loop {
+            let v = ref items.pop();
+            if v == null { return true; }
+            if !f(v) { return false; }
+        }
+    }
 }
 
 struct Where<I, T> {
@@ -73,6 +143,11 @@ impl<I, T> Where<I, T> {
             if self.pred(v) { return v; }
         }
     }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        let p = self.pred;
+        mem.take(self.src).walk(x => !p(x) || f(x))
+    }
 }
 
 struct Select<I, T, U> {
@@ -85,6 +160,11 @@ impl<I, T, U> Select<I, T, U> {
         let v = ref self.src.next();
         if v == null { return null; }
         self.f(v)
+    }
+
+    fn walk(self, fn(view U) : bool f) : bool {
+        let g = self.f;
+        mem.take(self.src).walk(x => f(g(x)))
     }
 }
 
@@ -102,6 +182,15 @@ impl<I, T> Indexed<I, T> {
         if !got { return null; }
         self.i += 1;
         (self.i - 1, mem.take(v)!)
+    }
+
+    fn walk(self, fn(view (int, T)) : bool f) : bool {
+        var i = self.i;
+        mem.take(self.src).walk(x => {
+            let t = (i, x);
+            i += 1;
+            f(t)
+        })
     }
 }
 
@@ -125,6 +214,16 @@ impl<I, T, U> SelectMany<I, T, U> {
         self.pos += 1;
         self.cur[self.pos - 1]
     }
+
+    fn walk(self, fn(view U) : bool f) : bool {
+        var k = self.pos;
+        while k < self.cur.len {
+            if !f(self.cur[k]) { return false; }
+            k += 1;
+        }
+        let g = self.f;
+        mem.take(self.src).walk(x => g(x).all(u => f(u)))
+    }
 }
 
 // Flatten yields the elements of each List the source yields.
@@ -145,6 +244,15 @@ impl<I, U> Flatten<I, U> {
         self.pos += 1;
         self.cur[self.pos - 1]
     }
+
+    fn walk(self, fn(view U) : bool f) : bool {
+        var k = self.pos;
+        while k < self.cur.len {
+            if !f(self.cur[k]) { return false; }
+            k += 1;
+        }
+        mem.take(self.src).walk(l => l.all(u => f(u)))
+    }
 }
 
 struct Take<I, T> {
@@ -157,6 +265,21 @@ impl<I, T> Take<I, T> {
         if self.left <= 0 { return null; }
         self.left -= 1;
         ref self.src.next()
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        if self.left <= 0 { return true; }
+        var left = self.left;
+        var stopped = false;
+        mem.take(self.src).walk(x => {
+            left -= 1;
+            if !f(x) {
+                stopped = true;
+                return false;
+            }
+            left > 0
+        });
+        !stopped
     }
 }
 
@@ -173,6 +296,17 @@ impl<I, T> Skip<I, T> {
             if v == null { return null; }
         }
         ref self.src.next()
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        var n = self.n;
+        mem.take(self.src).walk(x => {
+            if n > 0 {
+                n -= 1;
+                return true;
+            }
+            f(x)
+        })
     }
 }
 
@@ -192,6 +326,21 @@ impl<I, T> TakeWhile<I, T> {
             return null;
         }
         v
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        if self.done { return true; }
+        let p = self.pred;
+        var stopped = false;
+        mem.take(self.src).walk(x => {
+            if !p(x) { return false; }
+            if !f(x) {
+                stopped = true;
+                return false;
+            }
+            true
+        });
+        !stopped
     }
 }
 
@@ -213,6 +362,18 @@ impl<I, T> SkipWhile<I, T> {
             }
         }
     }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        let p = self.pred;
+        var skipping = !self.started;
+        mem.take(self.src).walk(x => {
+            if skipping {
+                if p(x) { return true; }
+                skipping = false;
+            }
+            f(x)
+        })
+    }
 }
 
 // Distinct remembers what it has yielded in a Set (hash and ==).
@@ -229,6 +390,14 @@ impl<I, T> Distinct<I, T> {
             if ref self.seen.add(v) { return v; }
         }
     }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        var seen = mem.take(self.seen);
+        mem.take(self.src).walk(x => {
+            let fresh = ref seen.add(x);
+            !fresh || f(x)
+        })
+    }
 }
 
 struct DistinctBy<I, T, K> {
@@ -244,6 +413,15 @@ impl<I, T, K> DistinctBy<I, T, K> {
             if v == null { return null; }
             if ref self.seen.add(self.key(v)) { return v; }
         }
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        let key = self.key;
+        var seen = mem.take(self.seen);
+        mem.take(self.src).walk(x => {
+            let fresh = ref seen.add(key(x));
+            !fresh || f(x)
+        })
     }
 }
 
@@ -262,6 +440,11 @@ impl<I, J, T> Concat<I, J, T> {
         }
         ref self.b.next()
     }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        if !self.aDone && !mem.take(self.a).walk(f) { return false; }
+        mem.take(self.b).walk(f)
+    }
 }
 
 struct Zip<I, J, T, U> {
@@ -279,6 +462,8 @@ impl<I, J, T, U> Zip<I, J, T, U> {
         if !gotY { return null; }
         (mem.take(x)!, mem.take(y)!)   // moved, not copied (see Indexed)
     }
+
+    fn walk(self, fn(view (T, U)) : bool f) : bool { walkByNext(ref self, f) }
 }
 
 struct ZipWith<I, J, T, U, R> {
@@ -295,6 +480,8 @@ impl<I, J, T, U, R> ZipWith<I, J, T, U, R> {
         if y == null { return null; }
         self.f(x, y)
     }
+
+    fn walk(self, fn(view R) : bool f) : bool { walkByNext(ref self, f) }
 }
 
 // Scan yields each running accumulation.
@@ -311,6 +498,15 @@ impl<I, T, A> Scan<I, T, A> {
         self.acc = self.f(mem.take(self.acc), v);
         self.acc
     }
+
+    fn walk(self, fn(view A) : bool f) : bool {
+        let g = self.f;
+        var acc = mem.take(self.acc);
+        mem.take(self.src).walk(x => {
+            acc = g(mem.take(acc), x);
+            f(acc)
+        })
+    }
 }
 
 // Chunk yields Lists of up to n consecutive elements.
@@ -321,7 +517,7 @@ struct Chunk<I, T> {
 
 impl<I, T> Chunk<I, T> {
     fn next(ref self) : List<T>? {
-        var r = List<T>.withCapacity(self.n);
+        var r = List<T>.withCapacity(self.n < 64 ? self.n : 64);
         while r.len < self.n {
             let v = ref self.src.next();
             if v == null { break; }
@@ -329,6 +525,22 @@ impl<I, T> Chunk<I, T> {
         }
         if r.len == 0 { return null; }
         r
+    }
+
+    fn walk(self, fn(view List<T>) : bool f) : bool {
+        let n = self.n;
+        var cur = List<T>.new();
+        var stopped = false;
+        mem.take(self.src).walk(x => {
+            ref cur.push(x);
+            if cur.len < n { return true; }
+            let go = f(cur);
+            cur = List<T>.new();
+            if !go { stopped = true; }
+            go
+        });
+        if stopped { return false; }
+        cur.len == 0 || f(cur)
     }
 }
 
@@ -348,6 +560,11 @@ impl<I, T, B> Lazy<I, T, B> {
             self.out = ListDrain<T> { items: self.build.run(ref self.src) };
         }
         ref self.out.next()
+    }
+
+    fn walk(self, fn(view T) : bool f) : bool {
+        if !self.ready { return ListDrain<T> { items: self.build.run(ref self.src) }.walk(f); }
+        mem.take(self.out).walk(f)
     }
 }
 
@@ -398,4 +615,6 @@ impl<I, T, J, U, K, R> JoinIter<I, T, J, U, K, R> {
             self.cur = t;
         }
     }
+
+    fn walk(self, fn(view R) : bool f) : bool { walkByNext(ref self, f) }
 }

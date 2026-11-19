@@ -109,9 +109,17 @@ operator or a `for x in query` loop pulls elements through, and only as
 many as it needs (`first`, `take`, `any` stop early). Since every adapter
 is a plain struct and std is compiled with the program, a pipeline such as
 `where`/`select`/`take`/`sum` inlines into one loop, with the lambdas
-inlined too and no heap allocation per element. Elements flow as owned
-copies; the source is not changed, and what a query holds is dropped with
-it.
+inlined too and no heap allocation per element. Terminal operators push
+elements through the adapters (each has a `walk(f)` beside `next()`), which
+compiles to the loop one would write by hand: summing a filtered,
+mapped million-element List takes the same 1.8 ms as the hand-written
+`for`. A `for x in query` loop pulls with `next()` instead, which is
+correct but about twice as slow on such tiny bodies; `query.each(x => ...)`
+is the fast form.
+
+Elements reach lambdas as views and are copied only where something keeps
+them (`toList`, a `for` loop's variable, `distinct`'s Set); the source is
+not changed, and what a query holds is dropped with it.
 
 | Kind | Operators |
 |---|---|
