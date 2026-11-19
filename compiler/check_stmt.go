@@ -1047,6 +1047,15 @@ func (c *Checker) checkPattern(p Pattern, st Type) (bool, int, bool, int) {
 			}
 			v.Variant = vr
 			if v.HasParens {
+				// A field whose type is void in this instance (Ok of
+				// `void ! E`) is not stored, but a pattern may still
+				// name it, as Result's generic methods do with Ok(v).
+				if len(vr.Fields) == 0 && vr.From == nil && vr.Index < len(tv.Decl.Variants) && len(v.Binds) == len(tv.Decl.Variants[vr.Index].Fields) {
+					for _, b := range v.Binds {
+						v.Syms = append(v.Syms, c.bindPattern(b, tVoid, v.Pos))
+					}
+					return false, vr.Index, false, -1
+				}
 				if len(v.Binds) != len(vr.Fields) {
 					c.errf(v.Pos, "variant %s has %d field(s), pattern binds %d", vr.Name, len(vr.Fields), len(v.Binds))
 				}

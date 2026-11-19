@@ -1,0 +1,15 @@
+server got [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+client: sent 30, got ["99 200", "100 0"] then NetError.Cancelled
+tcp lz4 1 3000 true
+text 8800 -> 90, back true
+noise 5000 -> true, back true
+run 0 -> 1, back true
+run 1 -> 2, back true
+run 12 -> 13, back true
+run 13 -> 14, back true
+run 64 -> 13, back true
+run 65536 -> 269, back true
+liblz4 block: 64 bytes, last 98
+bad offset: Err(BadData)
+short: Err(TooShort)
+wrong size: true

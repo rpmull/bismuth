@@ -80,7 +80,7 @@ func (L *Lower) exitTo(stop int, finish func()) {
 			// truncated to this level so their early exits are not possible
 			// (the checker forbids return/break/? inside defer).
 			saved := L.fs.frames
-			L.fs.frames = saved[:i+1]
+			L.fs.frames = saved[: i+1 : i+1] // cap: frames the defer pushes must not overwrite saved ones
 			L.runActions(f)
 			L.fs.frames = saved
 		}

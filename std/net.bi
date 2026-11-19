@@ -11,6 +11,8 @@
 // 4-byte little-endian length; a UDP message is one datagram.
 
 import http;
+import tls;
+import lz4;
 
 // The socket calls (c_socket ... c_getsockname), the numbers that differ
 // between systems (SOL_SOCKET, SO_REUSEADDR, MSG_NOSIGNAL, AI_ADDR_OFF), the
@@ -24,10 +26,10 @@ enum Codec { binary, json }
 // Options for listen and connect. Every field has a default.
 struct ListenOptions {
     Proto    proto      = .tcp;
-    bool     reliable   = false;   // reserved: ordered/acked UDP is not implemented yet
+    bool     reliable   = false;   // UDP: acked, retransmitted, in order (see "reliable UDP")
     int      tickRate   = 0;
     int      maxClients = 64;
-    Compress compress   = .none;   // reserved: lz4 is not implemented yet
+    Compress compress   = .none;   // .lz4: message bodies as LZ4 blocks (both sides must agree)
     Codec    codec      = .binary;
     int      timeoutMs  = 5000;
 }
@@ -42,6 +44,8 @@ enum NetError {
     Decode,
     Io(str message),
     Unsupported(str what),
+    NotFound(str host),
+    Tls(str message),
 }
 
 // ---------------------------------------------------------------- addresses
@@ -84,13 +88,11 @@ fn resolve(str addr, bool udp, bool passive) : Addr ! NetError unsafe {
 
 fn emptyAddr() : Addr { var Addr a; a }
 
-fn addrString(view Addr a) : str unsafe {
-    let b = mem.cast<u8>(mem.addr(a.bytes));
-    if a.family == 2 {
-        let port = (int(b[2]) << 8) | int(b[3]);
-        return "{b[4]}.{b[5]}.{b[6]}.{b[7]}:{port}";
-    }
-    "ipv6"
+// addrString is "1.2.3.4:80" or "[2001:db8::1]:80".
+fn addrString(view Addr a) : str {
+    if a.family == AF_INET6 { return "[{a.ip()}]:{a.port()}"; }
+    if a.family == AF_INET { return "{a.ip()}:{a.port()}"; }
+    "?"
 }
 
 fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError unsafe {
@@ -132,15 +134,52 @@ fn encodeMsg<T>(view T msg) : StrBuf {
     b
 }
 
-fn sendFrame<T>(i32 fd, view T msg) : void ! NetError unsafe {
-    var body = encodeMsg(msg);
+// packBody is a message's encoded body as it travels: as it is, or with
+// compress: .lz4, its length (u32) and an LZ4 block.
+fn packBody(StrBuf body, bool useLz4) : StrBuf unsafe {
+    if !useLz4 { return body; }
+    let block = lz4.compressRaw(body.rawData(), body.len);
+    var out = StrBuf.withCapacity(block.len + 4);
+    var [1]u32 n;
+    n[0] = u32.wrap(body.len);
+    ref out.writeBytes(mem.cast<u8>(mem.addr(n)), 4);
+    ref out.writeBytes(mem.cast<u8>(block.asSlice().data()), block.len);
+    out
+}
+
+fn encodePacked<T>(view T msg, bool useLz4) : StrBuf { packBody(encodeMsg(msg), useLz4) }
+
+// decodeBody decodes a message from n bytes at p (packed as packBody packs).
+fn decodeBody<T>(*u8 p, int n, bool useLz4) : T ! NetError unsafe {
+    var pos = 0;
+    if !useLz4 {
+        return match core.decode<T>(p, n, ref pos) {
+            Ok(v) => v,
+            Err(e) => NetError.Decode,
+        };
+    }
+    if n < 4 { return NetError.Decode; }
+    let size = int(mem.cast<u32>(p)[0]);
+    if size > 64 * 1024 * 1024 { return NetError.TooLarge; }
+    let raw = match lz4.decompressRaw(mem.offset(p, 4), n - 4, size) {
+        Ok(r) => r,
+        Err(e) => { return NetError.Decode; },
+    };
+    match core.decode<T>(mem.cast<u8>(raw.asSlice().data()), raw.len, ref pos) {
+        Ok(v) => v,
+        Err(e) => NetError.Decode,
+    }
+}
+
+fn sendFrame<T>(i32 fd, view T msg, bool useLz4 = false) : void ! NetError unsafe {
+    var body = encodePacked(msg, useLz4);
     var [1]u32 hdr;
     hdr[0] = u32.wrap(body.len);
     sendAll(fd, mem.cast<u8>(mem.addr(hdr)), 4)?;
     sendAll(fd, body.rawData(), body.len)?;
 }
 
-fn recvFrame<T>(i32 fd) : T ! NetError unsafe {
+fn recvFrame<T>(i32 fd, bool useLz4 = false) : T ! NetError unsafe {
     var [1]u32 hdr;
     recvAll(fd, mem.cast<u8>(mem.addr(hdr)), 4)?;
     let n = int(hdr[0]);
@@ -148,10 +187,175 @@ fn recvFrame<T>(i32 fd) : T ! NetError unsafe {
     let buf = core.malloc(n + 1);
     defer core.free(buf);
     recvAll(fd, buf, n)?;
-    var pos = 0;
-    match core.decode<T>(buf, n, ref pos) {
-        Ok(v) => v,
-        Err(e) => NetError.Decode,
+    decodeBody<T>(buf, n, useLz4)
+}
+
+// ---------------------------------------------------------------- reliable UDP
+//
+// With { proto: .udp, reliable: true } every message datagram carries a
+// kind byte and a sequence number: [1][u32 seq][body]; the receiver answers
+// [2][u32 seq]. A sender waits for each message's ack, sending it again
+// with a growing interval (25 ms, growing by half up to 250 ms) until
+// timeoutMs, so
+// messages arrive once and in order. A receiver delivers sequence numbers
+// at or after the next one it expects and drops older ones (duplicates of
+// messages it already has).
+
+const REL_DATA = 1;
+const REL_ACK = 2;
+const REL_HDR = 5;
+
+// RelPeer is one side's sequence state for a peer.
+struct RelPeer {
+    Addr addr;
+    u32 sendSeq;
+    u32 recvSeq;
+    bool recvKnown;
+}
+
+// Inbound is a message that arrived while a sender waited for acks.
+struct Inbound {
+    Addr from;
+    str body;
+}
+
+struct RelState {
+    List<RelPeer> peers;
+    List<Inbound> inbox;
+}
+
+fn relNew() : *RelState unsafe {
+    let st = mem.alloc<RelState>(1);
+    mem.write(st, 0, RelState { peers: List<RelPeer>(), inbox: List<Inbound>() });
+    st
+}
+
+fn relFree(*RelState st) unsafe {
+    mem.drop(st, 0);
+    mem.free(st);
+}
+
+fn sameAddr(view Addr a, view Addr b) : bool unsafe {
+    a.len == b.len && core.memcmp(mem.cast<u8>(mem.addr(a.bytes)), mem.cast<u8>(mem.addr(b.bytes)), int(a.len)) == 0
+}
+
+// relPeer finds (or adds) the state for a peer, with a random first
+// sequence number so a restarted peer is not mistaken for duplicates.
+fn relPeer(*RelState st, view Addr a) : int unsafe {
+    var i = 0;
+    while i < st[0].peers.len {
+        if sameAddr(st[0].peers[i].addr, a) { return i; }
+        i += 1;
+    }
+    let seed = u32.wrap(core.nowNanos() ^ (core.nowNanos() >> 29));
+    ref st[0].peers.push(RelPeer { addr: a, sendSeq: seed * 2654435761, recvSeq: 0, recvKnown: false });
+    st[0].peers.len - 1
+}
+
+// seqAtOrAfter compares sequence numbers that wrap around.
+fn seqAtOrAfter(u32 a, u32 b) : bool { i32.wrap(int(a - b)) >= 0 }
+
+fn relPacket(int kind, u32 seq, *u8 body, int n) : StrBuf unsafe {
+    var b = StrBuf.withCapacity(n + REL_HDR);
+    ref b.writeByte(u8.wrap(kind));
+    var [1]u32 s;
+    s[0] = seq;
+    ref b.writeBytes(mem.cast<u8>(mem.addr(s)), 4);
+    ref b.writeBytes(body, n);
+    b
+}
+
+fn sendDatagram(i32 fd, view StrBuf pkt, view Addr to, bool connected) unsafe {
+    if connected {
+        c_send(fd, pkt.rawData(), pkt.len, MSG_NOSIGNAL);
+    } else {
+        c_sendto(fd, pkt.rawData(), pkt.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(to.bytes)), to.len);
+    }
+}
+
+// relIncoming handles a datagram from a peer: data is acked, and queued
+// when it is new; an ack is returned as its sequence number.
+fn relIncoming(*RelState st, i32 fd, *u8 p, int n, view Addr from, bool connected) : u32? unsafe {
+    if n < REL_HDR { return null; }
+    let kind = int(p[0]);
+    let seq = mem.cast<u32>(mem.offset(p, 1))[0];
+    if kind == REL_ACK { return seq; }
+    if kind != REL_DATA { return null; }
+    var empty = StrBuf.new();
+    let ack = relPacket(REL_ACK, seq, empty.rawData(), 0);
+    sendDatagram(fd, ack, from, connected);
+    let i = relPeer(st, from);
+    if st[0].peers[i].recvKnown && !seqAtOrAfter(seq, st[0].peers[i].recvSeq) { return null; }
+    st[0].peers[i].recvSeq = seq + 1;
+    st[0].peers[i].recvKnown = true;
+    ref st[0].inbox.push(Inbound { from: from, body: core.strFromBytes(mem.offset(p, REL_HDR), n - REL_HDR) });
+    null
+}
+
+struct Pending {
+    Addr to;
+    u32 seq;
+    StrBuf pkt;
+    bool acked;
+}
+
+// relSendAll sends one message to each peer in tos and waits until every
+// one has acked it or timeoutMs passes (NetError.Timeout when connected,
+// that is from a Conn; a server gives up on peers that stay silent).
+fn relSendAll(*RelState st, i32 fd, view List<Addr> tos, view StrBuf body, int timeoutMs, bool connected) : void ! NetError unsafe {
+    var pend = List<Pending>();
+    for a in tos {
+        let i = relPeer(st, a);
+        let seq = st[0].peers[i].sendSeq;
+        st[0].peers[i].sendSeq = seq + 1;
+        ref pend.push(Pending { to: a, seq: seq, pkt: relPacket(REL_DATA, seq, body.rawData(), body.len), acked: false });
+    }
+    let deadline = core.nowNanos() + (timeoutMs > 0 ? timeoutMs : 5000) * 1000000;
+    var rto = 25000000;
+    var [65536]u8 buf;
+    let bp = mem.cast<u8>(mem.addr(buf));
+    loop {
+        var left = 0;
+        for p in pend {
+            if !p.acked {
+                sendDatagram(fd, p.pkt, p.to, connected);
+                left += 1;
+            }
+        }
+        if left == 0 { return; }
+        let until = min(core.nowNanos() + rto, deadline);
+        loop {
+            let wait = until - core.nowNanos();
+            if wait <= 0 { break; }
+            match waitFd(fd, false, wait) {
+                Ok(v) => {},
+                Err(e) => match e {
+                    Timeout => { break; },
+                    _ => { return e; },
+                },
+            }
+            var raw = emptyAddr();
+            raw.len = 128;
+            let n = connected ? c_recv(fd, bp, 65536, 0) : c_recvfrom(fd, bp, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            if n < 0 { continue; }
+            let from = connected ? tos[0] : addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, false);
+            let acked = relIncoming(st, fd, bp, n, from, connected);
+            if acked != null {
+                var all = true;
+                var k = 0;
+                while k < pend.len {
+                    if !pend[k].acked && pend[k].seq == acked && sameAddr(pend[k].to, from) { pend[k].acked = true; }
+                    if !pend[k].acked { all = false; }
+                    k += 1;
+                }
+                if all { return; }
+            }
+        }
+        if core.nowNanos() >= deadline {
+            if connected { return NetError.Timeout; }
+            return;
+        }
+        rto = min(rto * 3 / 2, 250000000);
     }
 }
 
@@ -162,31 +366,40 @@ struct Conn {
     priv i32 fd;
     priv bool udp;
     priv int timeoutMs;
+    priv bool lz4;
+    priv *RelState rel;     // reliable UDP, else null
 }
 
 impl Conn {
     async fn send<T>(view self, view T msg) : void ! NetError unsafe {
         if self.udp {
-            var body = encodeMsg(msg);
+            var body = encodePacked(msg, self.lz4);
+            if !mem.isNull(self.rel) {
+                var tos = List<Addr>();
+                ref tos.push(emptyAddr());
+                return relSendAll(self.rel, self.fd, tos, body, self.timeoutMs, true);
+            }
             if c_send(self.fd, body.rawData(), body.len, MSG_NOSIGNAL) < 0 { return NetError.Closed; }
             return;
         }
-        sendFrame(self.fd, msg)
+        sendFrame(self.fd, msg, self.lz4)
     }
 
     async fn recv<T>(view self) : T ! NetError unsafe {
-        if self.udp {
+        if !self.udp { return recvFrame<T>(self.fd, self.lz4); }
+        var [65536]u8 buf;
+        let bp = mem.cast<u8>(mem.addr(buf));
+        loop {
+            if !mem.isNull(self.rel) && self.rel[0].inbox.len > 0 {
+                let m = ref self.rel[0].inbox.remove(0);
+                return decodeBody<T>(m.body.cstr(), m.body.len, self.lz4);
+            }
             if !waitReadable(self.fd, self.timeoutMs)? { return NetError.Timeout; }
-            var [65536]u8 buf;
-            let n = c_recv(self.fd, mem.cast<u8>(mem.addr(buf)), 65536, 0);
+            let n = c_recv(self.fd, bp, 65536, 0);
             if n < 0 { return NetError.Closed; }
-            var pos = 0;
-            return match core.decode<T>(mem.cast<u8>(mem.addr(buf)), n, ref pos) {
-                Ok(v) => v,
-                Err(e) => NetError.Decode,
-            };
+            if mem.isNull(self.rel) { return decodeBody<T>(bp, n, self.lz4); }
+            let ignored = relIncoming(self.rel, self.fd, bp, n, emptyAddr(), true);
         }
-        recvFrame<T>(self.fd)
     }
 
     // request sends a str request and waits for one reply of type T.
@@ -200,9 +413,18 @@ impl Conn {
             c_close(self.fd);
             self.fd = -1;
         }
+        if !mem.isNull(self.rel) {
+            relFree(self.rel);
+            self.rel = mem.null<RelState>();
+        }
     }
 
     fn rawFd(view self) : i32 { self.fd }
+}
+
+fn connOf(i32 fd, bool udp, view ListenOptions opts) : Conn unsafe {
+    let rel = udp && opts.reliable ? relNew() : mem.null<RelState>();
+    Conn { fd: fd, udp: udp, timeoutMs: opts.timeoutMs, lz4: opts.compress == Compress.lz4, rel: rel }
 }
 
 // connect opens a connection to "host:port".
@@ -216,7 +438,7 @@ async fn connect(str addr, ListenOptions opts = {}) : Conn ! NetError unsafe {
         c_close(fd);
         return NetError.Refused(addr);
     }
-    Conn { fd: fd, udp: udp, timeoutMs: opts.timeoutMs }
+    connOf(fd, udp, opts)
 }
 
 // ---------------------------------------------------------------- Server
@@ -232,6 +454,7 @@ struct Server {
     priv bool udp;
     priv ListenOptions opts;
     priv List<Peer> peers;
+    priv *RelState rel;     // reliable UDP, else null
 }
 
 // listen starts a server on "host:port" (":7777" for all interfaces).
@@ -251,7 +474,8 @@ fn listen(str addr, ListenOptions opts = {}) : Server ! NetError unsafe {
         c_close(fd);
         return NetError.Io("cannot listen on {addr}");
     }
-    Server { fd: fd, udp: udp, opts: opts, peers: List<Peer>() }
+    let rel = udp && opts.reliable ? relNew() : mem.null<RelState>();
+    Server { fd: fd, udp: udp, opts: opts, peers: List<Peer>(), rel: rel }
 }
 
 impl Server {
@@ -271,7 +495,7 @@ impl Server {
         let c = c_accept(self.fd, mem.null<u8>(), mem.null<u32>());
         if c < 0 { return NetError.Io("accept failed"); }
         sockInit(c);
-        Conn { fd: c, udp: false, timeoutMs: self.opts.timeoutMs }
+        connOf(c, false, self.opts)
     }
 
     // messages iterates incoming messages of type T until the task is
@@ -280,18 +504,31 @@ impl Server {
 
     // receive waits for one message (and remembers its sender for broadcast).
     fn receive<T>(ref self) : T ! NetError unsafe {
+        let lz = self.opts.compress == Compress.lz4;
         loop {
             if self.udp {
+                if !mem.isNull(self.rel) && self.rel[0].inbox.len > 0 {
+                    let m = ref self.rel[0].inbox.remove(0);
+                    ref self.remember(m.from, -1);
+                    match decodeBody<T>(m.body.cstr(), m.body.len, lz) {
+                        Ok(v) => { return v; },
+                        Err(e) => { continue; },
+                    }
+                }
                 if !waitReadable(self.fd, -1)? { continue; }
                 var [65536]u8 buf;
-                var from = emptyAddr();
-                from.len = 128;
-                from.family = 2;
-                let n = c_recvfrom(self.fd, mem.cast<u8>(mem.addr(buf)), 65536, 0, mem.cast<u8>(mem.addr(from.bytes)), mem.addr(from.len));
+                let bp = mem.cast<u8>(mem.addr(buf));
+                var raw = emptyAddr();
+                raw.len = 128;
+                let n = c_recvfrom(self.fd, bp, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
                 if n < 0 { return NetError.Closed; }
+                let from = addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, false);
+                if !mem.isNull(self.rel) {
+                    let ignored = relIncoming(self.rel, self.fd, bp, n, from, false);
+                    continue;
+                }
                 ref self.remember(from, -1);
-                var pos = 0;
-                match core.decode<T>(mem.cast<u8>(mem.addr(buf)), n, ref pos) {
+                match decodeBody<T>(bp, n, lz) {
                     Ok(v) => { return v; },
                     Err(e) => { continue; },
                 }
@@ -320,7 +557,7 @@ impl Server {
             while k < count - 1 {
                 if pollReady(fds, k + 1) {
                     let fd = self.peers[k].fd;
-                    match recvFrame<T>(fd) {
+                    match recvFrame<T>(fd, lz) {
                         Ok(v) => { return v; },
                         Err(e) => {
                             c_close(fd);
@@ -336,9 +573,7 @@ impl Server {
 
     priv fn remember(ref self, view Addr a, i32 fd) unsafe {
         for p in self.peers {
-            if p.addr.len == a.len && core.memcmp(mem.cast<u8>(mem.addr(p.addr.bytes)), mem.cast<u8>(mem.addr(a.bytes)), int(a.len)) == 0 {
-                return;
-            }
+            if sameAddr(p.addr, a) { return; }
         }
         if self.peers.len < self.opts.maxClients {
             ref self.peers.push(Peer { addr: a, fd: fd });
@@ -356,17 +591,24 @@ impl Server {
         }
     }
 
-    // broadcast sends msg to every known client.
+    // broadcast sends msg to every known client. With reliable UDP it
+    // returns once every client has acked it (or timeoutMs has passed).
     fn broadcast<T>(view self, view T msg) : void ! NetError unsafe {
+        let lz = self.opts.compress == Compress.lz4;
         if self.udp {
-            var body = encodeMsg(msg);
+            var body = encodePacked(msg, lz);
+            if !mem.isNull(self.rel) {
+                var tos = List<Addr>();
+                for p in self.peers { ref tos.push(p.addr); }
+                return relSendAll(self.rel, self.fd, tos, body, self.opts.timeoutMs, false);
+            }
             for p in self.peers {
                 c_sendto(self.fd, body.rawData(), body.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(p.addr.bytes)), p.addr.len);
             }
             return;
         }
         for p in self.peers {
-            let ignored = sendFrame(p.fd, msg);
+            let ignored = sendFrame(p.fd, msg, lz);
         }
     }
 
@@ -380,6 +622,10 @@ impl Server {
         if self.fd >= 0 {
             c_close(self.fd);
             self.fd = -1;
+        }
+        if !mem.isNull(self.rel) {
+            relFree(self.rel);
+            self.rel = mem.null<RelState>();
         }
     }
 }
@@ -396,4 +642,806 @@ impl<T> Messages<T> {
             Err(e) => null,
         }
     }
+}
+
+// ================================================================ byte streams
+//
+// Stream is a TCP connection carrying raw bytes (optionally TLS, from
+// net.tls), Listener accepts them, and UdpSocket sends and receives raw
+// datagrams. Sockets are non-blocking underneath: every wait goes through
+// poll in slices of at most 50 ms, so a wait gives up with
+// NetError.Cancelled once its task is cancelled, and with NetError.Timeout
+// after the stream's timeout.
+//
+//   let s = await net.tcpConnect("example.com:80")?;
+//   await s.writeText("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")?;
+//   let status = await s.readLine()?;
+//
+//   let l = net.tcpListen(":8080")?;
+//   let c = await l.accept()?;
+
+const AF_INET = 2;
+const SOCK_STREAM = 1;
+const SOCK_DGRAM = 2;
+const IPPROTO_TCP = 6;
+const IPPROTO_UDP = 17;
+const IPPROTO_IPV6 = 41;
+const TCP_NODELAY = 1;
+// struct addrinfo's ai_next, the same on Linux, macOS and Windows
+const AI_NEXT_OFF = 40;
+const RBUF_SIZE = 16384;
+
+impl Addr {
+    // isV6 reports an IPv6 address.
+    fn isV6(view self) : bool { self.family == AF_INET6 }
+
+    // port is the port number (0 when none).
+    fn port(view self) : int unsafe {
+        let b = mem.cast<u8>(mem.addr(self.bytes));
+        (int(b[2]) << 8) | int(b[3])
+    }
+
+    // ip is the address without its port: "127.0.0.1", "::1", "fe80::1%2".
+    fn ip(view self) : str unsafe {
+        let b = mem.cast<u8>(mem.addr(self.bytes));
+        if self.family == AF_INET { return "{b[4]}.{b[5]}.{b[6]}.{b[7]}"; }
+        if self.family == AF_INET6 {
+            let s = ip6String(mem.offset(b, 8));
+            let scope = mem.cast<u32>(mem.offset(b, 24))[0];
+            if scope != 0 { return "{s}%{scope}"; }
+            return s;
+        }
+        "?"
+    }
+
+    // str is "ip:port", with the IPv6 address in brackets.
+    fn str(view self) : str { addrString(self) }
+
+    fn format(view self, ref StrBuf b, str spec) { ref b.write(addrString(self)); }
+}
+
+// ip6String formats 16 address bytes as RFC 5952 text: lowercase hex, the
+// longest run of two or more zero groups as "::", IPv4-mapped addresses
+// as ::ffff:1.2.3.4.
+fn ip6String(*u8 p) : str unsafe {
+    var [8]int g;
+    for i in 0..8 { g[i] = (int(p[2 * i]) << 8) | int(p[2 * i + 1]); }
+    if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0xffff {
+        return "::ffff:{p[12]}.{p[13]}.{p[14]}.{p[15]}";
+    }
+    var bestAt = -1;
+    var bestLen = 1;
+    var i = 0;
+    while i < 8 {
+        if g[i] != 0 {
+            i += 1;
+            continue;
+        }
+        var j = i;
+        while j < 8 && g[j] == 0 { j += 1; }
+        if j - i > bestLen {
+            bestAt = i;
+            bestLen = j - i;
+        }
+        i = j;
+    }
+    var b = StrBuf.new();
+    var k = 0;
+    while k < 8 {
+        if k == bestAt {
+            ref b.write("::");
+            k += bestLen;
+            continue;
+        }
+        if k > 0 && k != bestAt + bestLen { ref b.writeByte(58); }
+        ref b.write("{g[k]:x}");
+        k += 1;
+    }
+    ref b.take()
+}
+
+fn isMapped4(*u8 p) : bool unsafe {
+    var i = 0;
+    while i < 10 {
+        if p[i] != 0 { return false; }
+        i += 1;
+    }
+    p[10] == 255 && p[11] == 255
+}
+
+// addrFromRaw makes an Addr from a sockaddr the system filled in. With
+// unmap, an IPv4-mapped IPv6 address (a dual-stack socket's IPv4 peer)
+// becomes the plain IPv4 address.
+fn addrFromRaw(*u8 sa, int len, bool udp, bool unmap) : Addr unsafe {
+    var a = emptyAddr();
+    a.kind = udp ? SOCK_DGRAM : SOCK_STREAM;
+    a.proto = udp ? IPPROTO_UDP : IPPROTO_TCP;
+    let fam = saFamily(sa);
+    let p = mem.cast<u8>(mem.addr(a.bytes));
+    if unmap && fam == AF_INET6 && len >= 24 && isMapped4(mem.offset(sa, 8)) {
+        saSetFamily(p, AF_INET, 16);
+        p[2] = sa[2];
+        p[3] = sa[3];
+        core.memcpy(mem.offset(p, 4), mem.offset(sa, 20), 4);
+        a.len = 16;
+        a.family = AF_INET;
+        return a;
+    }
+    let n = len > 128 ? 128 : (len < 0 ? 0 : len);
+    core.memcpy(p, sa, n);
+    a.len = u32.wrap(n);
+    a.family = fam;
+    a
+}
+
+// forFamily returns a as a socket of family fam can use it: an IPv4
+// address becomes IPv4-mapped for an IPv6 (dual-stack) socket.
+fn forFamily(view Addr a, i32 fam) : Addr unsafe {
+    if fam != AF_INET6 || a.family != AF_INET { return a; }
+    var m = emptyAddr();
+    let p = mem.cast<u8>(mem.addr(m.bytes));
+    let q = mem.cast<u8>(mem.addr(a.bytes));
+    saSetFamily(p, AF_INET6, 28);
+    p[2] = q[2];
+    p[3] = q[3];
+    p[18] = 255;
+    p[19] = 255;
+    core.memcpy(mem.offset(p, 20), mem.offset(q, 4), 4);
+    m.len = 28;
+    m.family = AF_INET6;
+    m.kind = a.kind;
+    m.proto = a.proto;
+    m
+}
+
+// splitHostPort splits "host:port", "[v6]:port" or ":port".
+fn splitHostPort(str addr) : (str, str) ! NetError {
+    let colon = addr.rfind(":");
+    if colon == null { return NetError.BadAddress(addr); }
+    var host = addr.sub(0, colon);
+    let port = addr.sub(colon + 1, addr.len);
+    if host.startsWith("[") && host.endsWith("]") { host = host.sub(1, host.len - 1); }
+    else if host.contains(":") { return NetError.BadAddress(addr); }
+    if port.isEmpty() { return NetError.BadAddress(addr); }
+    (host, port)
+}
+
+// resolveAll looks up every address of "host:port", in the system's order.
+fn resolveAll(str addr, bool udp, bool passive) : List<Addr> ! NetError unsafe {
+    let (host, port) = splitHostPort(addr)?;
+    var [6]int hints;
+    let hp = mem.cast<i32>(mem.addr(hints));
+    hp[0] = passive ? 1 : 0;              // ai_flags: AI_PASSIVE
+    hp[1] = 0;                            // ai_family: AF_UNSPEC
+    hp[2] = udp ? SOCK_DGRAM : SOCK_STREAM;
+    var *u8 res = mem.null<u8>();
+    let hostp = host.isEmpty() ? mem.null<u8>() : host.cstr();
+    if c_getaddrinfo(hostp, port.cstr(), mem.cast<u8>(mem.addr(hints)), mem.cast<u8>(mem.addr(res))) != 0 || mem.isNull(res) {
+        return NetError.BadAddress(addr);
+    }
+    var out = List<Addr>();
+    var cur = res;
+    while !mem.isNull(cur) {
+        let ai = mem.cast<i32>(cur);
+        let sa = mem.cast<*u8>(mem.offset(cur, AI_ADDR_OFF))[0];
+        if !mem.isNull(sa) && (ai[1] == AF_INET || ai[1] == AF_INET6) {
+            var a = addrFromRaw(sa, int(ai[4]), udp, false);
+            a.family = ai[1];
+            a.kind = ai[2];
+            a.proto = ai[3];
+            ref out.push(a);
+        }
+        cur = mem.cast<*u8>(mem.offset(cur, AI_NEXT_OFF))[0];
+    }
+    c_freeaddrinfo(res);
+    if out.len == 0 { return NetError.BadAddress(addr); }
+    out
+}
+
+// resolveAddr looks up "host:port" (or "[v6]:port") and returns its first
+// address, for UdpSocket.sendTo.
+fn resolveAddr(str addr) : Addr ! NetError {
+    let all = resolveAll(addr, true, false)?;
+    all[0]
+}
+
+// lookup returns the IP addresses of host ("example.com", "localhost",
+// or an address literal), IPv4 and IPv6, without duplicates.
+async fn lookup(str host) : List<str> ! NetError unsafe {
+    var h = host;
+    if h.startsWith("[") && h.endsWith("]") { h = h.sub(1, h.len - 1); }
+    if h.isEmpty() { return NetError.NotFound(host); }
+    var [6]int hints;
+    let hp = mem.cast<i32>(mem.addr(hints));
+    hp[2] = SOCK_STREAM;
+    var *u8 res = mem.null<u8>();
+    if c_getaddrinfo(h.cstr(), mem.null<u8>(), mem.cast<u8>(mem.addr(hints)), mem.cast<u8>(mem.addr(res))) != 0 || mem.isNull(res) {
+        return NetError.NotFound(host);
+    }
+    var out = List<str>();
+    var cur = res;
+    while !mem.isNull(cur) {
+        let ai = mem.cast<i32>(cur);
+        let sa = mem.cast<*u8>(mem.offset(cur, AI_ADDR_OFF))[0];
+        if !mem.isNull(sa) && (ai[1] == AF_INET || ai[1] == AF_INET6) {
+            var a = addrFromRaw(sa, int(ai[4]), false, false);
+            a.family = ai[1];
+            let ip = a.ip();
+            if !out.contains(ip) { ref out.push(ip); }
+        }
+        cur = mem.cast<*u8>(mem.offset(cur, AI_NEXT_OFF))[0];
+    }
+    c_freeaddrinfo(res);
+    if out.len == 0 { return NetError.NotFound(host); }
+    out
+}
+
+// waitFd waits until fd is readable (write false) or writable, for at most
+// timeoutNs nanoseconds (0: no limit), polling in slices of at most 50 ms
+// so that a cancelled task stops waiting.
+fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
+    var [2]int pfd; // a pollfd, or a WSAPOLLFD (16 bytes)
+    let fds = mem.cast<u8>(mem.addr(pfd));
+    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
+    loop {
+        if core.taskCancelled() { return NetError.Cancelled; }
+        var slice = 50;
+        var last = false;
+        if deadline != 0 {
+            let left = deadline - core.nowNanos();
+            if left <= 0 {
+                slice = 0; // one last look before giving up
+                last = true;
+            } else {
+                let ms = (left + 999999) / 1000000;
+                if ms < slice { slice = ms; }
+            }
+        }
+        pollSetEv(fds, 0, fd, write);
+        let r = c_poll(fds, 1, i32.wrap(slice));
+        if r > 0 { return; }
+        if r < 0 && !errWouldBlock(sockErr()) { return NetError.Io("poll failed"); }
+        if last { return NetError.Timeout; }
+    }
+}
+
+// SockBox is the shared state behind a Stream, Listener or UdpSocket:
+// copies of the handle share it, and the last one closes the socket.
+struct SockBox {
+    int rc;
+    int fd;         // -1 once closed
+    i32 family;
+    bool udp;
+    int rto;        // read timeout in ns, 0 for none
+    int wto;        // write timeout in ns, 0 for none
+    *u8 rbuf;       // RBUF_SIZE bytes of read-ahead, allocated on first use
+    int rpos;
+    int rlen;
+    *u8 ssl;        // the OpenSSL SSL* once TLS is on (net.tls), else null
+}
+
+fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
+    let b = mem.alloc<SockBox>(1);
+    mem.write(b, 0, SockBox {
+        rc: 1, fd: int(fd), family: family, udp: udp, rto: 0, wto: 0,
+        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(),
+    });
+    b
+}
+
+fn boxFd(*SockBox b) : i32 unsafe { i32.wrap(core.atomicLoad(mem.addr(b[0].fd))) }
+
+fn boxClose(*SockBox b) unsafe {
+    let fd = core.atomicXchg(mem.addr(b[0].fd), -1);
+    if fd < 0 { return; }
+    if !mem.isNull(b[0].ssl) {
+        tls.closeSsl(b[0].ssl);
+        b[0].ssl = mem.null<u8>();
+    }
+    c_close(i32.wrap(fd));
+}
+
+fn boxRetain(*SockBox b) unsafe { core.atomicAdd(mem.addr(b[0].rc), 1); }
+
+fn boxRelease(*SockBox b) unsafe {
+    if core.atomicAdd(mem.addr(b[0].rc), -1) == 1 {
+        boxClose(b);
+        if !mem.isNull(b[0].rbuf) { core.free(b[0].rbuf); }
+        mem.free(b);
+    }
+}
+
+fn setOpt(i32 fd, i32 level, i32 name, bool on) : void ! NetError unsafe {
+    var i32 v = on ? 1 : 0;
+    if c_setsockopt(fd, level, name, mem.cast<u8>(mem.addr(v)), 4) != 0 { return NetError.Io("setsockopt failed"); }
+}
+
+fn sockName(i32 fd, bool peer, bool udp) : Addr ! NetError unsafe {
+    if fd < 0 { return NetError.Closed; }
+    var raw = emptyAddr();
+    raw.len = 128;
+    let p = mem.cast<u8>(mem.addr(raw.bytes));
+    let r = peer ? c_getpeername(fd, p, mem.addr(raw.len)) : c_getsockname(fd, p, mem.addr(raw.len));
+    if r != 0 { return peer ? NetError.Closed : NetError.Io("getsockname failed"); }
+    addrFromRaw(p, int(raw.len), udp, true)
+}
+
+// rawRead reads at most n bytes into p, waiting for data; 0 at the end of
+// the stream.
+fn rawRead(*SockBox b, *u8 p, int n) : int ! NetError unsafe {
+    let fd = boxFd(b);
+    if fd < 0 { return NetError.Closed; }
+    if !mem.isNull(b[0].ssl) { return tls.sslRead(b[0].ssl, fd, p, n, b[0].rto); }
+    loop {
+        let r = c_recv(fd, p, n, 0);
+        if r >= 0 { return r; }
+        if !errWouldBlock(sockErr()) { return NetError.Closed; }
+        waitFd(fd, false, b[0].rto)?;
+    }
+}
+
+// rawWrite writes between 1 and n bytes of p, waiting until it can.
+fn rawWrite(*SockBox b, *u8 p, int n) : int ! NetError unsafe {
+    let fd = boxFd(b);
+    if fd < 0 { return NetError.Closed; }
+    if n <= 0 { return 0; }
+    if !mem.isNull(b[0].ssl) { return tls.sslWrite(b[0].ssl, fd, p, n, b[0].wto); }
+    loop {
+        let w = c_send(fd, p, n, MSG_NOSIGNAL);
+        if w > 0 { return w; }
+        if w < 0 && !errWouldBlock(sockErr()) { return NetError.Closed; }
+        waitFd(fd, true, b[0].wto)?;
+    }
+}
+
+fn rawWriteAll(*SockBox b, *u8 p, int n) : void ! NetError unsafe {
+    var off = 0;
+    while off < n { off += rawWrite(b, mem.offset(p, off), n - off)?; }
+}
+
+// fill reads more input into the read-ahead buffer; false at the end.
+fn fill(*SockBox b) : bool ! NetError unsafe {
+    if mem.isNull(b[0].rbuf) { b[0].rbuf = core.malloc(RBUF_SIZE); }
+    if b[0].rpos == b[0].rlen {
+        b[0].rpos = 0;
+        b[0].rlen = 0;
+    } else if b[0].rpos > 0 {
+        core.memmove(b[0].rbuf, mem.offset(b[0].rbuf, b[0].rpos), b[0].rlen - b[0].rpos);
+        b[0].rlen -= b[0].rpos;
+        b[0].rpos = 0;
+    }
+    if b[0].rlen == RBUF_SIZE { return true; }
+    let n = rawRead(b, mem.offset(b[0].rbuf, b[0].rlen), RBUF_SIZE - b[0].rlen)?;
+    b[0].rlen += n;
+    n > 0
+}
+
+fn appendBytes(ref List<u8> out, *u8 p, int n) unsafe {
+    ref out.reserve(n);
+    var i = 0;
+    while i < n {
+        ref out.push(p[i]);
+        i += 1;
+    }
+}
+
+// takeInto moves up to n buffered bytes to out and returns how many.
+fn takeInto(*SockBox b, ref List<u8> out, int n) : int unsafe {
+    var k = b[0].rlen - b[0].rpos;
+    if k > n { k = n; }
+    if k <= 0 { return 0; }
+    appendBytes(ref out, mem.offset(b[0].rbuf, b[0].rpos), k);
+    b[0].rpos += k;
+    k
+}
+
+fn timeoutNs(Duration d) : int { d.nanos > 0 ? d.nanos : 0 }
+
+enum Shutdown { Read, Write, Both }
+
+// Stream is a connected TCP byte stream (TLS too, from net.tls). Copies
+// share the connection; it closes when close() is called or the last copy
+// goes away.
+struct Stream {
+    priv *SockBox b;
+}
+
+impl Stream {
+    // read appends at most max bytes to buf, waiting until some arrive,
+    // and returns how many: 0 at the end of the stream.
+    async fn read(view self, ref List<u8> buf, int max = 65536) : int ! NetError unsafe {
+        if max <= 0 { return 0; }
+        if self.b[0].rpos == self.b[0].rlen {
+            if max >= RBUF_SIZE {
+                // large reads skip the read-ahead buffer
+                let tmp = core.malloc(max);
+                defer core.free(tmp);
+                let n = rawRead(self.b, tmp, max)?;
+                appendBytes(ref buf, tmp, n);
+                return n;
+            }
+            if !fill(self.b)? { return 0; }
+        }
+        takeInto(self.b, ref buf, max)
+    }
+
+    // readExact reads exactly n bytes; NetError.Closed if the stream ends first.
+    async fn readExact(view self, int n) : List<u8> ! NetError unsafe {
+        var out = List<u8>.withCapacity(n);
+        while out.len < n {
+            if self.b[0].rpos == self.b[0].rlen && !fill(self.b)? { return NetError.Closed; }
+            takeInto(self.b, ref out, n - out.len);
+        }
+        out
+    }
+
+    // readExactText reads exactly n bytes as text; NetError.Closed if the
+    // stream ends first.
+    async fn readExactText(view self, int n) : str ! NetError unsafe {
+        var sb = StrBuf.withCapacity(n);
+        while sb.len() < n {
+            let b = self.b;
+            if b[0].rpos == b[0].rlen && !fill(b)? { return NetError.Closed; }
+            var k = b[0].rlen - b[0].rpos;
+            if k > n - sb.len() { k = n - sb.len(); }
+            ref sb.writeBytes(mem.offset(b[0].rbuf, b[0].rpos), k);
+            b[0].rpos += k;
+        }
+        ref sb.take()
+    }
+
+    // readLine reads up to the next "\n" and returns the line without its
+    // "\n" or "\r\n". A last line without "\n" is returned as it is;
+    // NetError.Closed once the stream has ended, and NetError.TooLarge
+    // past maxLen bytes.
+    async fn readLine(view self, int maxLen = 1048576) : str ! NetError unsafe {
+        var line = StrBuf.new();
+        loop {
+            let b = self.b;
+            if b[0].rpos == b[0].rlen && !fill(b)? {
+                if line.len() == 0 { return NetError.Closed; }
+                return ref line.take();
+            }
+            let start = mem.offset(b[0].rbuf, b[0].rpos);
+            let avail = b[0].rlen - b[0].rpos;
+            var i = 0;
+            while i < avail && start[i] != 10 { i += 1; }
+            if i < avail {
+                ref line.writeBytes(start, i);
+                b[0].rpos += i + 1;
+                var s = ref line.take();
+                if s.endsWith("\r") { s = s.sub(0, s.len - 1); }
+                return s;
+            }
+            ref line.writeBytes(start, avail);
+            b[0].rpos = b[0].rlen;
+            if line.len() > maxLen { return NetError.TooLarge; }
+        }
+    }
+
+    // readAll reads until the end of the stream.
+    async fn readAll(view self) : List<u8> ! NetError unsafe {
+        var out = List<u8>();
+        loop {
+            if self.b[0].rpos == self.b[0].rlen && !fill(self.b)? { return out; }
+            takeInto(self.b, ref out, self.b[0].rlen);
+        }
+    }
+
+    // readText reads until the end of the stream, as text.
+    async fn readText(view self) : str ! NetError unsafe {
+        var sb = StrBuf.new();
+        loop {
+            let b = self.b;
+            if b[0].rpos == b[0].rlen && !fill(b)? { return ref sb.take(); }
+            ref sb.writeBytes(mem.offset(b[0].rbuf, b[0].rpos), b[0].rlen - b[0].rpos);
+            b[0].rpos = b[0].rlen;
+        }
+    }
+
+    // write sends some of data, waiting until the socket takes at least one
+    // byte, and returns how many it took.
+    async fn write(view self, view List<u8> data) : int ! NetError unsafe {
+        rawWrite(self.b, mem.cast<u8>(data.asSlice().data()), data.len)
+    }
+
+    // writeAll sends all of data.
+    async fn writeAll(view self, view List<u8> data) : void ! NetError unsafe {
+        rawWriteAll(self.b, mem.cast<u8>(data.asSlice().data()), data.len)
+    }
+
+    // writeText sends the bytes of s.
+    async fn writeText(view self, str s) : void ! NetError unsafe { rawWriteAll(self.b, s.cstr(), s.len) }
+
+    // waitReadable waits until data can be read without blocking (or the
+    // stream ended) and reports whether it can; false after timeout.
+    async fn waitReadable(view self, Duration timeout) : bool ! NetError unsafe {
+        let b = self.b;
+        if b[0].rpos < b[0].rlen { return true; }
+        let fd = boxFd(b);
+        if fd < 0 { return NetError.Closed; }
+        if !mem.isNull(b[0].ssl) && tls.sslPending(b[0].ssl) > 0 { return true; }
+        match waitFd(fd, false, timeout.nanos > 0 ? timeout.nanos : 1) {
+            Ok(v) => true,
+            Err(e) => match e {
+                Timeout => false,
+                _ => { return e; },
+            },
+        }
+    }
+
+    // buffered is the number of bytes already read ahead.
+    fn buffered(view self) : int unsafe { self.b[0].rlen - self.b[0].rpos }
+
+    // Timeouts for every later read or write (0.s: wait forever, the default).
+    fn setReadTimeout(view self, Duration d) unsafe { self.b[0].rto = timeoutNs(d); }
+    fn setWriteTimeout(view self, Duration d) unsafe { self.b[0].wto = timeoutNs(d); }
+    fn setTimeout(view self, Duration d) unsafe {
+        self.b[0].rto = timeoutNs(d);
+        self.b[0].wto = timeoutNs(d);
+    }
+
+    // setNoDelay turns Nagle's algorithm off (true, the default for
+    // tcpConnect and accept) or on.
+    fn setNoDelay(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), IPPROTO_TCP, TCP_NODELAY, on) }
+
+    fn setKeepAlive(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), SOL_SOCKET, SO_KEEPALIVE, on) }
+
+    // shutdown ends one direction: .Write sends end-of-stream to the peer
+    // (after TLS's close_notify) while reading can go on.
+    fn shutdown(view self, Shutdown how = .Write) : void ! NetError unsafe {
+        let fd = boxFd(self.b);
+        if fd < 0 { return NetError.Closed; }
+        let h = match how { Read => 0, Write => 1, Both => 2 };
+        if h != 0 && !mem.isNull(self.b[0].ssl) { tls.shutdownSsl(self.b[0].ssl); }
+        if c_shutdown(fd, i32(h)) != 0 { return NetError.Closed; }
+    }
+
+    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, false) }
+    fn peerAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), true, false) }
+
+    fn isTls(view self) : bool unsafe { !mem.isNull(self.b[0].ssl) }
+
+    // tlsVersion is the negotiated protocol ("TLSv1.3"), or "" without TLS.
+    fn tlsVersion(view self) : str unsafe { mem.isNull(self.b[0].ssl) ? "" : tls.sslVersion(self.b[0].ssl) }
+
+    fn isClosed(view self) : bool unsafe { boxFd(self.b) < 0 }
+
+    fn close(view self) unsafe { boxClose(self.b); }
+
+    fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
+
+    // attachSsl makes the stream speak TLS through an established OpenSSL
+    // session (net.tls does this after the handshake); the stream frees it.
+    unsafe fn attachSsl(view self, *u8 ssl) { self.b[0].ssl = ssl; }
+
+    fn clone(view self) : Stream unsafe {
+        boxRetain(self.b);
+        Stream { b: self.b }
+    }
+
+    fn drop(ref self) unsafe { boxRelease(self.b); }
+
+    fn format(view self, ref StrBuf b, str spec) unsafe {
+        let fd = boxFd(self.b);
+        if fd < 0 {
+            ref b.write("Stream(closed)");
+            return;
+        }
+        let peer = sockName(fd, true, false);
+        match peer {
+            Ok(a) => ref b.write("Stream({a})"),
+            Err(e) => ref b.write("Stream(?)"),
+        }
+    }
+}
+
+fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family, false) } }
+
+// tcpConnect opens a TCP stream to "host:port", trying each address the
+// host has until one answers within timeout (0.s: the system's limit).
+async fn tcpConnect(str addr, Duration timeout = 10.s) : Stream ! NetError unsafe {
+    let addrs = resolveAll(addr, false, false)?;
+    let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
+    var NetError last = NetError.Refused(addr);
+    for a in addrs {
+        let fd = c_socket(a.family, a.kind, a.proto);
+        if fd < 0 {
+            last = NetError.Io("socket failed");
+            continue;
+        }
+        sockInit(fd);
+        setNonBlocking(fd);
+        if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
+            if !errInProgress(sockErr()) {
+                c_close(fd);
+                continue;
+            }
+            var left = 0;
+            if deadline != 0 {
+                left = deadline - core.nowNanos();
+                if left <= 0 {
+                    c_close(fd);
+                    return NetError.Timeout;
+                }
+            }
+            match waitFd(fd, true, left) {
+                Ok(v) => {},
+                Err(e) => {
+                    c_close(fd);
+                    return e;
+                },
+            }
+            var i32 soErr = 0;
+            var u32 n = 4;
+            c_getsockopt(fd, SOL_SOCKET, SO_ERROR, mem.cast<u8>(mem.addr(soErr)), mem.addr(n));
+            if soErr != 0 {
+                c_close(fd);
+                continue;
+            }
+        }
+        let ignored = setOpt(fd, IPPROTO_TCP, TCP_NODELAY, true);
+        return streamOf(fd, a.family);
+    }
+    last
+}
+
+// bindSocket makes a bound (and for TCP, listening) non-blocking socket.
+// An empty host binds every interface: IPv6 and IPv4 on one socket where
+// the system allows it, else IPv4 only.
+fn bindSocket(str addr, bool udp, int backlog) : *SockBox ! NetError unsafe {
+    let (host, port) = splitHostPort(addr)?;
+    var cands = List<Addr>();
+    if host.isEmpty() {
+        match resolveAll("[::]:{port}", udp, true) {
+            Ok(l) => ref cands.append(l),
+            Err(e) => {},
+        }
+        ref cands.append(resolveAll("0.0.0.0:{port}", udp, true)?);
+    } else {
+        cands = resolveAll(addr, udp, true)?;
+    }
+    for a in cands {
+        let fd = c_socket(a.family, a.kind, a.proto);
+        if fd < 0 { continue; }
+        sockInit(fd);
+        if !udp { let ignored = setOpt(fd, SOL_SOCKET, SO_REUSEADDR, true); }
+        if a.family == AF_INET6 && host.isEmpty() { let ignored2 = setOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, false); }
+        if c_bind(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 || (!udp && c_listen(fd, i32.wrap(backlog)) != 0) {
+            c_close(fd);
+            continue;
+        }
+        setNonBlocking(fd);
+        return boxNew(fd, a.family, udp);
+    }
+    NetError.Io("cannot bind {addr}")
+}
+
+// Listener accepts TCP streams. Copies share the socket.
+struct Listener {
+    priv *SockBox b;
+}
+
+// tcpListen listens for TCP streams on "host:port"; ":8080" is every
+// interface and port 0 picks a free port (see Listener.port).
+fn tcpListen(str addr, int backlog = 128) : Listener ! NetError {
+    Listener { b: bindSocket(addr, false, backlog)? }
+}
+
+impl Listener {
+    // accept waits for the next client, at most timeout (0.s: forever).
+    async fn accept(view self, Duration timeout = 0.s) : Stream ! NetError unsafe {
+        loop {
+            let fd = boxFd(self.b);
+            if fd < 0 { return NetError.Closed; }
+            var raw = emptyAddr();
+            raw.len = 128;
+            let c = c_accept(fd, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            if c >= 0 {
+                sockInit(c);
+                setNonBlocking(c);
+                let ignored = setOpt(c, IPPROTO_TCP, TCP_NODELAY, true);
+                return streamOf(c, self.b[0].family);
+            }
+            let e = sockErr();
+            if !errWouldBlock(e) { return NetError.Io("accept failed (error {e})"); }
+            waitFd(fd, false, timeoutNs(timeout))?;
+        }
+    }
+
+    // port is the bound port (useful after listening on port 0).
+    fn port(view self) : int unsafe {
+        match sockName(boxFd(self.b), false, false) {
+            Ok(a) => a.port(),
+            Err(e) => 0,
+        }
+    }
+
+    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, false) }
+
+    fn close(view self) unsafe { boxClose(self.b); }
+
+    fn clone(view self) : Listener unsafe {
+        boxRetain(self.b);
+        Listener { b: self.b }
+    }
+
+    fn drop(ref self) unsafe { boxRelease(self.b); }
+}
+
+// Datagram is one received UDP datagram and its sender.
+struct Datagram {
+    List<u8> data;
+    Addr from;
+}
+
+// UdpSocket sends and receives raw datagrams. Copies share the socket.
+struct UdpSocket {
+    priv *SockBox b;
+}
+
+// udpBind opens a UDP socket on "host:port" (":0" for any free port).
+fn udpBind(str addr) : UdpSocket ! NetError {
+    UdpSocket { b: bindSocket(addr, true, 0)? }
+}
+
+impl UdpSocket {
+    // sendTo sends data as one datagram to `to` (see net.resolveAddr).
+    async fn sendTo(view self, view List<u8> data, view Addr to) : int ! NetError unsafe {
+        let a = forFamily(to, self.b[0].family);
+        loop {
+            let fd = boxFd(self.b);
+            if fd < 0 { return NetError.Closed; }
+            let w = c_sendto(fd, mem.cast<u8>(data.asSlice().data()), data.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(a.bytes)), a.len);
+            if w >= 0 { return w; }
+            if !errWouldBlock(sockErr()) { return NetError.Io("sendto {to} failed"); }
+            waitFd(fd, true, self.b[0].wto)?;
+        }
+    }
+
+    // recvFrom waits for the next datagram, at most timeout (0.s: forever).
+    async fn recvFrom(view self, Duration timeout = 0.s) : Datagram ! NetError unsafe {
+        var [65536]u8 buf;
+        let p = mem.cast<u8>(mem.addr(buf));
+        loop {
+            let fd = boxFd(self.b);
+            if fd < 0 { return NetError.Closed; }
+            var raw = emptyAddr();
+            raw.len = 128;
+            let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            if n >= 0 {
+                var data = List<u8>();
+                appendBytes(ref data, p, n);
+                return Datagram { data: data, from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
+            }
+            if !errWouldBlock(sockErr()) {
+                // Windows reports an ICMP port unreachable for an earlier
+                // sendTo as WSAECONNRESET here; that datagram is gone, wait on
+                if sockErr() == 10054 { continue; }
+                return NetError.Io("recvfrom failed");
+            }
+            waitFd(fd, false, timeoutNs(timeout))?;
+        }
+    }
+
+    // setBroadcast allows sending to broadcast addresses.
+    fn setBroadcast(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), SOL_SOCKET, SO_BROADCAST, on) }
+
+    fn port(view self) : int unsafe {
+        match sockName(boxFd(self.b), false, true) {
+            Ok(a) => a.port(),
+            Err(e) => 0,
+        }
+    }
+
+    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, true) }
+
+    fn close(view self) unsafe { boxClose(self.b); }
+
+    fn clone(view self) : UdpSocket unsafe {
+        boxRetain(self.b);
+        UdpSocket { b: self.b }
+    }
+
+    fn drop(ref self) unsafe { boxRelease(self.b); }
 }

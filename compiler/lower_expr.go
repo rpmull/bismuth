@@ -157,6 +157,15 @@ func (L *Lower) placePtr(e Expr) *ir.Value {
 func (L *Lower) placeOfLval(r lval, t Type) *ir.Value {
 	if r.agg {
 		if r.owned {
+			if r.v.Op != ir.OpAlloca && L.needsDrop(t) {
+				// an owned value inside another (the payload of `f()?`):
+				// move it to a slot of its own, which the statement's
+				// temps frame can zero at its start
+				tmp := L.allocaT(t)
+				sz, _ := L.sizeOf(t)
+				L.memcpy(tmp, r.v, sz)
+				r.v = tmp
+			}
 			L.registerTemp(r.v, t)
 		}
 		return r.v

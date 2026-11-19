@@ -1,0 +1,23 @@
+200 OK [hi ryan, x=a b] text/plain; charset=utf-8 14 ok true
+201 POST 13 text/plain x-seen=data
+put x, patch y
+delete 204 [] null
+head 200 [] length 9
+form [Header { name: "a b", value: "1&2" }, Header { name: "c", value: "" }]
+json {"ok": true} application/json
+redirected to /hello/moved?x=1: hi moved, x=1
+303 after POST: 200 hi after-post, x=-
+not followed: 302 /hello/moved?x=1
+loop: true
+404 not found; 405 allow GET
+file [a/b.txt] file []
+big: 201 POST 500000 text/plain
+too big: 413
+kept alive: true
+one-shot uses another: true
+concurrent: together together
+interim: HTTP/1.1 100 Continue
+final: HTTP/1.1 201 Created
+1.0: HTTP/1.1 200 OK closes true body true
+garbage: HTTP/1.1 400 Bad Request
+server stopped: Ok

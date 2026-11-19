@@ -179,7 +179,7 @@ and publishes `v0.1.<commit count>` with the packages.
 ## Status and roadmap
 
 [docs/compiler.md](docs/compiler.md#status) lists what is implemented and
-what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
+what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 
 | Issue | What |
 |---|---|
