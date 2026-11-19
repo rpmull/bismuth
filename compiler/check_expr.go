@@ -99,7 +99,7 @@ func (c *Checker) check1(e Expr, want Type) Type {
 		c.noteUse(s)
 		return s.Type
 	case *Member:
-		return c.checkMember(v, want)
+		return c.narrowedPath(v, c.checkMember(v, want))
 	case *Index:
 		return c.checkIndex(v)
 	case *Call:
@@ -128,12 +128,14 @@ func (c *Checker) check1(e Expr, want Type) Type {
 		for _, s := range c.nullChecks(v.C, true) {
 			c.narrow(s)
 		}
+		c.narrowPaths(v.C, true, v.A)
 		ta := c.check(v.A, want)
 		c.scope = saveScope
 		c.pushScope()
 		for _, s := range c.nullChecks(v.C, false) {
 			c.narrow(s)
 		}
+		c.narrowPaths(v.C, false, v.B)
 		tb := c.check(v.B, want)
 		c.scope = saveScope
 		if (ta == Type(tUInt) || ta == Type(tUFlt)) && tb != ta && tb != Type(tUInt) && tb != Type(tUFlt) {
@@ -1063,6 +1065,7 @@ func (c *Checker) checkBinary(b *Binary, want Type) Type {
 		for _, s := range c.nullChecks(b.L, b.Op == "&&") {
 			c.narrow(s)
 		}
+		c.narrowPaths(b.L, b.Op == "&&", b.R)
 		c.check(b.R, tBool)
 		c.coerce(b.R, tBool, false)
 		c.scope = saveScope

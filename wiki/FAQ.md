@@ -60,8 +60,13 @@ indexing. Give it a `List` type to get the list methods:
 `let List<str> words = ["a", "b", "c"];`.
 
 **`t2.target may be null: use ?.name or check it against null first`, after checking it**
-A null check narrows a local variable, not a struct field. Copy the field
-into a local first: `let target = t2.target; if target != null { ... }`.
+A null check narrows a field only when the field belongs to a local
+variable or copy parameter and the checked code can't change that variable
+(no assignment to it, no `ref` pass or `ref` method call on it, no lambda
+assigning it). Fields reached through an `Rc`, a `ref`/`view` parameter
+(including `ref self`) or a pointer aren't narrowed, since other code could
+change them in between. Copy the field into a local first:
+`let target = t2.target; if target != null { ... }`.
 
 **`cannot assign a nullable value to cur here`**
 After a null check (`if cur != null { ... }`, `while cur != null`, or

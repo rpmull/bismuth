@@ -1,6 +1,9 @@
 package compiler
 
-import "reflect"
+import (
+	"fmt"
+	"reflect"
+)
 
 // Null narrowing support: which variables a region of code can change.
 // The checks are syntactic and by name, so a shadowing binding of the
@@ -92,6 +95,10 @@ func mutatedNames(n any, set map[string]bool) {
 				if id, ok := m.X.(*Ident); ok && id.Name == "mem" && m.Name == "take" && len(v.Args) > 0 {
 					add(v.Args[0].X)
 				}
+			}
+		case *Unary:
+			if v.Op == "&" {
+				add(v.X)
 			}
 		case *ForStmt:
 			if v.Ref {
@@ -190,4 +197,139 @@ func (c *Checker) narrowedWhole(e Expr, p Pos, what string) bool {
 	}
 	c.errf(p, "cannot %s %s while it is narrowed to non-null; do it before the null check", what, id.Name)
 	return true
+}
+
+// pathKey names a field path that a null check can narrow: x.a.b through
+// plain struct fields, where x is a local variable or a copy parameter of
+// the current function. Nothing else can reach such storage except
+// through code that names x (assignments, ref arguments, ref method
+// calls) or a lambda capturing it; fields reached through an Rc, a ref or
+// view parameter, a binding or a pointer may be changed by any call, so
+// they are not narrowed.
+func (c *Checker) pathKey(e Expr) (string, *Symbol) {
+	var names []string
+	for {
+		switch v := e.(type) {
+		case *Paren:
+			e = v.X
+			continue
+		case *Member:
+			if v.Kind != MField || v.Safe || v.Field == nil || v.Deref != nil || v.Builtin != "" {
+				return "", nil
+			}
+			names = append(names, v.Name)
+			e = v.X
+			continue
+		}
+		break
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	var s *Symbol
+	switch v := e.(type) {
+	case *Ident:
+		s = v.Sym
+	case *SelfExpr:
+		s = v.Sym
+	}
+	if s == nil || s.Kind != SVar {
+		return "", nil
+	}
+	for s.NarrowOf != nil {
+		s = s.NarrowOf
+	}
+	if s.Binding || s.ParElem || s.Reduce || (s.IsParam && s.Mode != PCopy) || s.Ctx == nil || s.Ctx != c.cur {
+		return "", nil
+	}
+	key := fmt.Sprintf("%p", s)
+	for i := len(names) - 1; i >= 0; i-- {
+		key += "." + names[i]
+	}
+	return key, s
+}
+
+// nullCheckedPaths is nullChecks for field paths: the members proven
+// non-null when cond evaluates to truth.
+func nullCheckedPaths(cond Expr, truth bool) []*Member {
+	switch v := cond.(type) {
+	case *Paren:
+		return nullCheckedPaths(v.X, truth)
+	case *Binary:
+		if v.Op == "&&" && truth {
+			return append(nullCheckedPaths(v.L, true), nullCheckedPaths(v.R, true)...)
+		}
+		if v.Op == "||" && !truth {
+			return append(nullCheckedPaths(v.L, false), nullCheckedPaths(v.R, false)...)
+		}
+		if (v.Op == "!=" || v.Op == "==") && (v.Op == "!=") == truth {
+			x := v.L
+			if _, ok := v.L.(*NullLit); ok {
+				x = v.R
+			} else if _, ok := v.R.(*NullLit); !ok {
+				return nil
+			}
+			if m, ok := unparen(x).(*Member); ok {
+				return []*Member{m}
+			}
+		}
+	case *Unary:
+		if v.Op == "!" {
+			return nullCheckedPaths(v.X, !truth)
+		}
+	}
+	return nil
+}
+
+// narrowPaths narrows the field paths that cond proves non-null for the
+// code in region (the AST the narrowing covers), unless that code can
+// change the path's root variable: then the narrowing would need flow
+// analysis, and the field stays nullable.
+func (c *Checker) narrowPaths(cond Expr, truth bool, region ...any) {
+	ms := nullCheckedPaths(cond, truth)
+	if len(ms) == 0 {
+		return
+	}
+	var mut map[string]bool
+	for _, m := range ms {
+		key, root := c.pathKey(m)
+		if key == "" {
+			continue
+		}
+		n, ok := isNullable(m.Ty())
+		if !ok {
+			continue
+		}
+		if mut == nil {
+			mut = map[string]bool{}
+			for _, r := range region {
+				mutatedNames(r, mut)
+			}
+		}
+		if mut[root.Name] || c.lambdaMutated(root.Name) {
+			continue
+		}
+		if c.scope.Paths == nil {
+			c.scope.Paths = map[string]Type{}
+		}
+		c.scope.Paths[key] = n.Elem
+	}
+}
+
+// narrowedPath gives a member read its narrowed type inside a region where
+// a null check covers its path.
+func (c *Checker) narrowedPath(m *Member, t Type) Type {
+	if _, ok := isNullable(t); !ok || c.scope == nil {
+		return t
+	}
+	key, _ := c.pathKey(m)
+	if key == "" {
+		return t
+	}
+	for sc := c.scope; sc != nil; sc = sc.Parent {
+		if nt, ok := sc.Paths[key]; ok {
+			return nt
+		}
+	}
+	return t
 }

@@ -64,6 +64,7 @@ type Symbol struct {
 type Scope struct {
 	Parent *Scope
 	Syms   map[string]*Symbol
+	Paths  map[string]Type // field paths narrowed to non-null (see narrowPaths)
 }
 
 func newScope(p *Scope) *Scope { return &Scope{Parent: p, Syms: map[string]*Symbol{}} }

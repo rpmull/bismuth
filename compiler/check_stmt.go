@@ -52,6 +52,10 @@ func (c *Checker) checkBlock(b *Block, want Type, fnBody bool) Type {
 					c.pushScope()
 					c.narrow(sym)
 				}
+				if len(nullCheckedPaths(ie.Cond, false)) > 0 {
+					c.pushScope()
+					c.narrowPaths(ie.Cond, false, b.Stmts[i+1:], b.Tail)
+				}
 			}
 		}
 		_ = i
@@ -199,6 +203,7 @@ func (c *Checker) checkStmt(s Stmt) bool {
 		for _, sym := range c.nullChecks(v.Cond, true) {
 			c.narrow(sym)
 		}
+		c.narrowPaths(v.Cond, true, v.Body)
 		c.checkBlock(v.Body, tVoid, false)
 		c.discardTail(v.Body)
 		c.scope = saveScope
@@ -786,6 +791,7 @@ func (c *Checker) checkIf(e *IfExpr, want Type) Type {
 	for _, s := range c.nullChecks(e.Cond, true) {
 		c.narrow(s)
 	}
+	c.narrowPaths(e.Cond, true, e.Then)
 	if e.Else == nil {
 		c.checkBlock(e.Then, nil, false)
 		c.discardTail(e.Then)
@@ -799,6 +805,7 @@ func (c *Checker) checkIf(e *IfExpr, want Type) Type {
 	for _, s := range c.nullChecks(e.Cond, false) {
 		c.narrow(s)
 	}
+	c.narrowPaths(e.Cond, false, e.Else)
 	var tt2 Type
 	switch el := e.Else.(type) {
 	case *Block:

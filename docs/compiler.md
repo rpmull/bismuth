@@ -17,7 +17,7 @@
   generics (each instantiation is checked separately after cloning the
   generic body), overloaded methods (`vec3.new(f32)` / `vec3.new(f32, f32,
   f32)`), operator methods (`opAdd`, `opMul`, `opRMul`, `opNeg`, `opCmp`),
-  smart-pointer `deref`, flow-sensitive null narrowing (`if x != null`,
+  smart-pointer `deref`, flow-sensitive null narrowing of locals and local field paths (`if x != null`,
   `if x == null { return; }`), match exhaustiveness, `ref` checks at call
   sites, the `parallel for` independence rule, and the iteration protocol
   (`len` + `slot` for indexable collections, `next` for iterators).

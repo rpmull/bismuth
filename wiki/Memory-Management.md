@@ -391,11 +391,17 @@ state, as for a turret with no target, use `Rc<Enemy>?` (the `?` means
 ```bismuth
 print("t1 target hp: {t1.target?.hp ?? -1}");   // ?. and ?? handle the null case
 
-let target = t2.target;                          // checks narrow local variables,
-if target != null {                              // so copy the field into one first
-    print("t2 is aiming at {target.name}");      // checked, so safe to use
+if t2.target != null {                           // the check narrows the field
+    print("t2 is aiming at {t2.target.name}");   // checked, so safe to use
 }
 ```
+
+A check narrows a variable, or a field of a local variable or copy
+parameter, for as long as nothing in the checked code can change it (no
+assignment to it, no `ref` pass or `ref` method call on it, and no lambda
+that assigns it). A field reached through an `Rc` handle or a `ref`/`view`
+parameter isn't narrowed, because code elsewhere could change it in
+between; copy it into a local first: `let target = boss.target;`.
 
 ### Rules worth knowing
 

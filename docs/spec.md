@@ -367,6 +367,7 @@ enum GameError { from LoadError, from NetError, Quit }
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
 The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
+A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through an `Rc`, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
 
 ```bismuth
 let me = players.find(p => p.name == "ryan");   // Player?
