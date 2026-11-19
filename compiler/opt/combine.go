@@ -449,6 +449,20 @@ func combine(c *Ctx, f *ir.Func, v *ir.Value) bool {
 				rewrite(v, ir.OpNot, 0, cond)
 				return true
 			}
+		} else if t.IsInt() && cond.Type == ir.I1 {
+			// a counter bump i += c ? 1 : 0 is a setcc, not a cmov of two
+			// constants
+			switch {
+			case isC(a, 1) && isC(b, 0):
+				rewrite(v, ir.OpZExt, 0, cond)
+				return true
+			case isC(a, 0) && isC(b, 1) && cond.Op == ir.OpICmp:
+				nc := f.NewValue(ir.OpICmp, ir.I1, cond.Args[0], cond.Args[1])
+				nc.AuxInt = int64(ir.Pred(cond.AuxInt).Inverted())
+				v.Block.InsertAt(v.Index(), nc)
+				rewrite(v, ir.OpZExt, 0, nc)
+				return true
+			}
 		}
 		// select(c, x, y) where both arms are the same op with one differing
 		// operand is left alone (would need speculation analysis)
