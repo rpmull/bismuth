@@ -692,11 +692,12 @@ func (L *Lower) cSig(ps []Type, ret Type, variadic bool) *ir.Sig {
 		sig.Ret = rt
 	} else {
 		s, _ := L.sizeOf(ret)
+		sig.RetHFA = L.hfaOf(ret)
 		if s <= 16 {
 			sig.RetStruct, sig.RetSize = true, s
 			sig.RetClasses = L.eightClasses(ret)
 		} else {
-			sig.RetMem = true
+			sig.RetMem, sig.RetSize = true, s
 			sig.Params = append(sig.Params, ir.Ptr)
 			sig.ArgInfo = append(sig.ArgInfo, ir.ArgInfo{})
 		}
@@ -709,12 +710,12 @@ func (L *Lower) cSig(ps []Type, ret Type, variadic bool) *ir.Sig {
 			continue
 		}
 		hasInfo = true
-		s, _ := L.sizeOf(p)
+		s, a := L.sizeOf(p)
 		sig.Params = append(sig.Params, ir.Ptr)
 		if s <= 16 && !L.hasUnalignedOrMixed(p) {
-			sig.ArgInfo = append(sig.ArgInfo, ir.ArgInfo{Class: ir.ArgStructRegs, Size: s, Classes: L.eightClasses(p)})
+			sig.ArgInfo = append(sig.ArgInfo, ir.ArgInfo{Class: ir.ArgStructRegs, Size: s, Classes: L.eightClasses(p), Align: a, HFA: L.hfaOf(p)})
 		} else {
-			sig.ArgInfo = append(sig.ArgInfo, ir.ArgInfo{Class: ir.ArgStructMem, Size: s})
+			sig.ArgInfo = append(sig.ArgInfo, ir.ArgInfo{Class: ir.ArgStructMem, Size: s, Align: a, HFA: L.hfaOf(p)})
 		}
 	}
 	if !hasInfo {
@@ -728,6 +729,57 @@ func (L *Lower) hasUnalignedOrMixed(t Type) bool {
 		return true
 	}
 	return false
+}
+
+// hfaOf returns the homogeneous floating-point aggregate (AAPCS64) that
+// t is, if any: one to four f32 or f64 members of the same type, counted
+// through nested structs and arrays. The SysV classes ignore it; the
+// AArch64 backend passes such structs in V registers.
+func (L *Lower) hfaOf(t Type) ir.HFA {
+	var h ir.HFA
+	ok := true
+	var walk func(t Type, off int64)
+	walk = func(t Type, off int64) {
+		if !ok {
+			return
+		}
+		if st, isScalar := L.scalarOf(t); isScalar {
+			if !st.IsFloat() || h.N == 4 || (h.N > 0 && st != h.Elem) {
+				ok = false
+				return
+			}
+			h.Elem = st
+			h.Off[h.N] = uint16(off)
+			h.N++
+			return
+		}
+		switch v := t.(type) {
+		case *StructT:
+			for _, f := range v.Fields {
+				walk(f.Type, off+L.fieldOffset(v, f))
+			}
+		case *CNamedT:
+			if v.Kind == "union" {
+				ok = false // not classified: passed as a plain composite
+				return
+			}
+			for _, f := range v.Fields {
+				walk(f.Type, off+L.fieldOffset(v, f))
+			}
+		case *ArrayT:
+			es, _ := L.sizeOf(v.Elem)
+			for i := int64(0); i < v.N; i++ {
+				walk(v.Elem, off+i*es)
+			}
+		default:
+			ok = false
+		}
+	}
+	walk(t, 0)
+	if !ok || h.N == 0 {
+		return ir.HFA{}
+	}
+	return h
 }
 
 // eightClasses classifies each eightbyte of a small struct (SysV).
