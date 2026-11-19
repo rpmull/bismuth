@@ -3,7 +3,7 @@
 ```
 .bi source ──lexer/parser──▶ AST ──checker──▶ typed AST ──lowering──▶ Bismuth IR
                                                                          │
-    ELF / PE / Mach-O executable ◀──x86-64 backend◀──optimizer◀───┘
+    ELF / PE / Mach-O executable ◀──x86-64 / arm64 backend◀──optimizer◀───┘
 ```
 
 ## Frontend (`compiler/*.go`)
@@ -66,7 +66,7 @@ budgets. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
 
-## Backend (`compiler/x86`, `compiler/elf`, `compiler/pe`, `compiler/macho`, `compiler/backend`)
+## Backend (`compiler/x86`, `compiler/arm64`, `compiler/elf`, `compiler/pe`, `compiler/macho`, `compiler/backend`)
 
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
@@ -77,6 +77,12 @@ PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
 RELRO) and a symbol table for profilers. Calls between Bismuth functions
 follow the SysV x86-64 ABI on every OS, including struct-by-value C calls
 in both directions on Linux and macOS.
+
+An AArch64 backend (`--arch arm64`, Linux ELF for now) shares the MIR,
+phi elimination and the register allocator; its encoder is
+`compiler/arm64` and its selector and emitter `arm64_isel.go` and
+`arm64_emit.go`. [arm64.md](arm64.md) has the design and what it doesn't
+compile yet (which `bic run` interprets).
 
 ### Targets
 
@@ -141,8 +147,10 @@ options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, TCP/UDP networking, C interop and naming lints.
 
 Platforms: bic runs on Linux, Windows and macOS (x86-64 and arm64) and
-builds x86-64 executables for all three (`--target`). On a machine that
-can't run them (arm64 Linux) `bic run` uses the IR interpreter. `import c`
+builds x86-64 executables for all three (`--target`) and arm64 Linux ones
+(`--arch arm64`, the default on arm64 Linux). Where a machine can't run
+the target's code, or the arm64 backend doesn't cover a program yet,
+`bic run` uses the IR interpreter. `import c`
 needs a C preprocessor on the build machine, and reads headers with Linux's
 type sizes (`long` is 8 bytes, not Windows's 4).
 

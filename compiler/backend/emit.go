@@ -32,7 +32,7 @@ type jumpTable struct {
 }
 
 // layoutFrame assigns slot offsets and computes the frame size.
-func (e *emitter) layoutFrame(used [32]bool) {
+func (e *emitter) layoutFrame(used physRegs) {
 	mf := e.mf
 	for _, r := range calleeSavedGPR {
 		if r == x86.RBP && e.fp {
@@ -154,7 +154,7 @@ func (e *emitter) op(o opnd) x86.Operand {
 	panic("backend: missing operand")
 }
 
-func isXMM(o opnd) bool { return o.kind == oReg && o.reg >= 16 && o.reg < firstVirt }
+func isXMM(o opnd) bool { return o.kind == oReg && o.reg >= 16 && o.reg < 32 }
 
 func writesFlags(in *inst) bool {
 	switch in.op {
@@ -368,7 +368,7 @@ func resolve(b *mblock) *mblock {
 	return b
 }
 
-func (e *emitter) emitFunc(funcLabel x86.Label, used [32]bool) {
+func (e *emitter) emitFunc(funcLabel x86.Label, used physRegs) {
 	a := e.a
 	mf := e.mf
 	e.layoutFrame(used)

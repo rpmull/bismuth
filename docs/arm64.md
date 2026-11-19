@@ -1,0 +1,285 @@
+# AArch64 code generation
+
+Design notes for issue #9: a native arm64 backend next to the x86-64 one,
+for Linux first (ELF), then macOS on Apple Silicon (Mach-O) and later
+Windows on Arm. The first slice — the encoder, instruction selection,
+register allocation and ELF output for Linux — is implemented; the rest of
+this document records the decisions for what follows.
+
+```
+bic --arch arm64 build prog.bi     # an AArch64 Linux PIE
+bic run prog.bi                    # on arm64 Linux: native, interpreting what isn't supported
+```
+
+## Status
+
+| | |
+|---|---|
+| Encoder (`compiler/arm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
+| Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
+| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches and `csel`, conversions, loads/stores with folded offsets and scaled indexes, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), atomics, switches with jump tables |
+| Register allocation | the shared iterated register coalescing allocator |
+| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter; on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64 |
+| Not yet | C structs by value (arguments and register returns), stack slots aligned above 16 bytes, Mach-O, Windows; these return `backend.UnsupportedError` and `bic run` interprets the program |
+| Performance | see below; no magic-number division, operand folding or tail duplication yet |
+
+`bench/` on mulab-pi (Raspberry Pi 4, Cortex-A72 at 1.8 GHz), best of
+three:
+
+| benchmark | bic -O2 | bic -O3 --unchecked | gcc -O2 | gcc -O2 -ffp-contract=off |
+|---|---|---|---|---|
+| fib(35), recursive | 0.080 s | 0.070 s | 0.076 s | 0.076 s |
+| sieve, 50M | 3.72 s | 3.63 s | 3.34 s | 3.31 s |
+| n-body, `vec3` math | 1.63 s | 1.50 s | 1.06 s | 1.11 s |
+
+All three outputs are byte-for-byte those of gcc without floating-point
+contraction; gcc's default on arm64 fuses `a*b+c` into `fmadd`, which
+changes n-body's last digits. bic never contracts (the IR has no
+fused multiply-add, and contraction would change results between targets).
+n-body is where the missing folding shows most.
+
+## Splitting the backend
+
+What `compiler/backend` already shares, unchanged in behaviour:
+
+- **The MIR skeleton** (`mir.go`): blocks, terminators (`tJmp`, `tBr`,
+  `tSwitch`, `tRet`), operands (registers, immediates, memory with frame
+  areas, symbols and the GOT), copies, calls with implicit uses and
+  clobbers, and the 8-byte spill moves.
+- **Instruction selection's skeleton** (`isel.go`): block layout order,
+  use counts and users, which values are absorbed into their uses (constants,
+  addresses, compares that feed only a branch or select), phi elimination
+  with parallel copies and critical-edge splitting (`phiCopies`).
+- **Register allocation** (`regalloc.go`): liveness, the interference graph,
+  George/Appel coalescing, spill costs and spill rewriting. It sees an
+  instruction only through `visitRegs` (which registers it uses and defines)
+  and two predicates (is it a copy, is it a call), so nothing in it is
+  x86-specific except the register file.
+- **Frame slots** (`newSlot`, `fSlot`/`fInArg`/`fOutArg` operands): the
+  emitters lay them out.
+- **Data layout and linking** (`backend.go`, now `modState.link`).
+
+What is per target:
+
+| | x86-64 | AArch64 |
+|---|---|---|
+| register file | 0..15 GPRs, 16..31 XMM | 0..30 X0–X30, 31 SP, 32..63 V0–V31, 64 XZR |
+| opcodes | two-address `m*` forms with memory operands | three-address `ma*` forms (`arm64_mir.go`) |
+| selection | `isel*.go`, `win64.go` | `arm64_isel.go` |
+| allocation order, clobbers | SysV / Win64 lists | `a64Colors`, `a64CallClobbers` |
+| emitter | `emit.go` with `compiler/x86` | `arm64_emit.go` with `compiler/arm64` |
+
+The first slice keeps one `mfunc`/`inst` type and gives each target its own
+opcode range, so the allocator and phi elimination are reused as they are:
+physical registers now occupy 0..71 (`firstVirt = 72`) and `mfunc.arm64`
+selects the register file. `fnBuilder` dispatches its target-specific
+entry points (`reg`, `constInto`, `cond`, `value`, `lowerParams`,
+`lowerReturn`) on `modState.arm64`. Condition codes in the shared `condExpr`
+hold `arm64.Cond` values on AArch64; both encodings invert by flipping the
+low bit, which is all the shared code does with them.
+
+The x86-64 output is byte-for-byte what it was (checked over every sample,
+test and benchmark program for Linux, Windows and macOS at -O0, -O2, -O3).
+
+Next step for the split, once a third target or more arm64 work makes it
+pay: move the shared parts into an interface
+
+```go
+type target interface {
+	physClass(r vreg) regClass       // register file
+	colors(fp bool) [2][]int32       // allocation order
+	callClobbers() []vreg
+	selectValue(fb *fnBuilder, v *ir.Value) error
+	selectCall / params / return / cond ...
+	emit(mf *mfunc, used physRegs) error
+}
+```
+
+with the per-target `inst` payload behind it, and code relocations as one
+neutral `link.Reloc` type instead of `x86.Reloc` and `arm64.Reloc` side by
+side in `elf.Program`.
+
+## Encoder (`compiler/arm64`)
+
+Pure functions return one 32-bit instruction word (`AddImm`, `LdStImm`,
+`Fcsel`, ...); `Asm` collects them with labels (B/BL, B.cond, CBZ, ADR
+fixups resolved in `Finish`), jump-table label differences and symbol
+relocations (`RelAdrPage`, `RelAddLo12`, `RelLdstLo12`, `RelGotPage`,
+`RelGotLo12`, `RelCall26`), which the linker applies with `arm64.Apply`.
+SP and XZR are distinct `Reg` values even though both encode as 31, so each
+encoder can reject the one its operand position doesn't take. Logical
+immediates are encoded with LLVM's algorithm and tested exhaustively against
+the Arm ARM's `DecodeBitMasks` (all 5334 64-bit and 1302 32-bit values).
+
+`arm64_test.go` assembles every case with `llvm-mc -triple=aarch64
+-mattr=+lse -show-encoding` and compares words; without llvm-mc it compares
+with `testdata/llvm-mc.golden` (`go test ./compiler/arm64 -run Encodings
+-update` rewrites it).
+
+## Calling conventions
+
+**AAPCS64 (Linux)**, used for Bismuth-internal calls too, as SysV is on
+x86-64: integers and pointers in X0–X7, floats in V0–V7, further arguments
+in 8-byte stack slots, results in X0 / V0, a large struct result's address
+in X8 (not X0 as on SysV). Callee-saved: X19–X28, X29 (frame pointer), the
+low 64 bits of V8–V15. Caller-saved: X0–X18, V0–V7, V16–V31. Variadic
+arguments are passed like fixed ones; there is no AL register count.
+Callees extend sub-word integer arguments themselves; bic extends them at C
+call sites anyway (Apple requires it, see below), and its own functions
+never rely on the upper bits.
+
+X16/X17 are the emitter's scratch registers (the linker may also use them
+in veneers), X18 is never allocated (reserved on Apple and Windows), X29
+always holds a frame record when a function has a frame, so debuggers and
+`perf` unwind it.
+
+**Apple arm64** differs from AAPCS64 in ways the macOS port must follow:
+
+- Variadic arguments always go on the stack, in 8-byte slots, whatever
+  their type; only the fixed arguments use registers. `printf` and
+  `snprintf` in std depend on this.
+- Stack arguments are packed at their natural size and alignment (an `i8`
+  takes one byte), not one 8-byte slot each.
+- The caller sign- or zero-extends `i8`/`i16` arguments (and `bool`) to 32
+  bits; the callee extends return values.
+- X18 is reserved; X29 must always be a valid frame pointer.
+- `char` is signed; `long double` is `double`.
+
+`a64Classify` takes the target into account when Mach-O is added (a
+per-OS argument area layout and a variadic flag per argument, which the IR's
+`Sig.Variadic` plus the fixed parameter count already give).
+
+**C structs by value** need the frontend to describe structs in
+target-neutral terms (member offsets and scalar types), not as SysV
+eightbyte classes: AAPCS64 passes a homogeneous floating-point aggregate of
+up to four members in consecutive V registers, other composites up to 16
+bytes in one or two X registers, and larger ones by reference to a copy
+made by the caller. The interop work in #7 touches the same `ir.ArgInfo`.
+
+**Windows ARM64** (later) is AAPCS64 with X18 reserved for the TEB,
+variadic floats passed in integer registers, and a PE/COFF image with
+ARM64 base relocations; `compiler/pe` would grow the same `Arch` switch as
+`compiler/elf`.
+
+## Addressing
+
+Everything is PC-relative, so executables are PIE without text relocations:
+
+- internal data and functions: `adrp xN, sym; add xN, xN, :lo12:sym`, and
+  loads/stores fold the low 12 bits: `adrp x16, sym; ldr x0, [x16,
+  :lo12:sym]` (the scaled form needs `sym+off` aligned to the access size,
+  which the emitter checks with the global's alignment, else it adds first);
+- imports: `adrp x16, :got:sym; ldr x16, [x16, :got_lo12:sym]`, then `blr
+  x16` for calls. There is no PLT: like the x86 backend, everything is
+  bound at load time (`BIND_NOW`, RELRO GOT);
+- calls between Bismuth functions are `bl` to a label (±128 MB);
+- jump tables are 32-bit offsets from the table, reached with `adr`.
+
+ADRP reaches ±4 GB, the small code model, which covers any executable bic
+writes.
+
+## Executable formats
+
+**ELF (done).** `elf.Program.Arch` selects `EM_AARCH64` (183), an AArch64
+`_start` that calls `__libc_start_main` (the loader passes `rtld_fini` in
+X0 and leaves `argc` at `[sp]`), `/lib/ld-linux-aarch64.so.1`, the
+dynamic relocations `R_AARCH64_GLOB_DAT`, `R_AARCH64_RELATIVE` and
+`R_AARCH64_ABS64`, and segments aligned to 64 KB: arm64 Linux kernels run
+with 4, 16 (Apple M-series under Asahi, Raspberry Pi 5) or 64 KB pages, and
+an executable aligned for 4 KB fails to load on the others.
+
+**Mach-O (next).** `compiler/macho` gets the same `Arch` switch:
+`CPU_TYPE_ARM64` (0x0100000c), 16 KB pages and segment alignment, the
+AArch64 code and relocations patched as for ELF, and imports bound
+through `__DATA_CONST,__got`.
+
+- *Code signature.* Mandatory on Apple Silicon: the kernel kills an
+  unsigned arm64 process. macho already writes an ad-hoc SHA-256 signature
+  (`codesign.go`); for arm64 the page size it hashes stays 4 KB
+  (`CS_PAGE_SIZE`), the signature must cover the final file, and any
+  post-link edit invalidates it.
+- *Fixups: `LC_DYLD_INFO_ONLY` vs `LC_DYLD_CHAINED_FIXUPS`.* Keep the
+  classic `LC_DYLD_INFO_ONLY` rebase/bind opcodes, which macho writes
+  today for x86-64. dyld on every macOS version that runs on Apple Silicon
+  (11+) still accepts them for arm64 executables, and they reuse the
+  existing writer and its tests. Chained fixups (macOS 12+, the default of
+  Apple's `ld` since then) are smaller and page in lazily, which matters
+  for large binaries with many pointers, not for bic's; adopt them when
+  dyld or the App Store starts requiring them, as a separate encoder for
+  the same list of rebases and binds.
+- `LC_BUILD_VERSION` with platform macOS and a minimum of 11.0;
+  `LC_MAIN` as today (dyld calls `main`, so no start stub).
+
+Testing needs the macOS runner (`macos-15`, host macbook), which is often
+down; the CI job would build with `--target macos --arch arm64` and run
+the programs natively there.
+
+## Atomics
+
+The IR's atomics are sequentially consistent. The first slice uses the
+ARMv8.0 forms, which every arm64 CPU has:
+
+| IR | AArch64 |
+|---|---|
+| `AtomicLoad` | `ldar` |
+| `AtomicStore` | `stlr` |
+| `AtomicAdd`, `AtomicXchg` | `ldaxr` / `stlxr` loop |
+| `AtomicCAS` | `ldaxr; cmp; b.ne; stlxr; cbnz` loop, `clrex` on failure, `cset eq` |
+| `Fence` | `dmb ish` |
+
+`ldar`/`stlr` are what C11 compilers emit for seq_cst loads and stores
+(they are ordered against each other, unlike x86's plain moves). The loops
+are correct everywhere but contend badly: under contention LL/SC retries,
+and on large many-core machines LSE (ARMv8.1 `ldaddal`, `swpal`, `casal`,
+already in the encoder) is several times faster. Apple M1 and later,
+Graviton 2+, Ampere and Cortex-A76+ have LSE; the Raspberry Pi 4's
+Cortex-A72 (mulab-pi) does not. Plan: on macOS always use LSE (every Apple
+Silicon Mac has it); on Linux keep LL/SC by default, and select LSE with a
+`--cpu` flag or at load time through an outlined helper that checks
+`AT_HWCAP & HWCAP_ATOMICS` once, as libgcc's `-moutline-atomics` does.
+
+## Floating point and vectors
+
+Scalars live in V registers as S (f32) or D (f64). Float compares use
+`fcmp` and the conditions that are false on unordered operands: `mi`
+(less), `ls` (less or equal), `gt`, `ge`, `eq`; `ne` is true when
+unordered, as the IR's `fne` wants; `vs`/`vc` test unordered/ordered.
+`FMin`/`FMax` map to `fminnm`/`fmaxnm`, which return the other operand for
+a quiet NaN, like C's `fmin`/`fmax`. Constants are `fmov` immediates when
+they fit (±n/16·2^e), `fmov dN, xzr` for zero, else loads from the
+constant pool.
+
+`vec2`/`vec3`/`vec4` are library structs today: the frontend and
+optimizer lower them to scalar f32 operations (SROA, scalar promotion), so
+they already compile to S-register code on arm64. When the IR grows vector
+values (for SIMD on both targets), they map to NEON:
+
+- `vec4` (4 × f32): one Q register, `.4s` arithmetic (`fadd v0.4s, v1.4s,
+  v2.4s`), loads/stores with `ldr q`/`str q` (in the encoder);
+- `vec3`: a Q register with a don't-care fourth lane; loads and stores
+  move 12 bytes (`ldr d` + `ld1 {v.s}[2]`, or a 16-byte access where the
+  layout pads to 16), and horizontal operations (`dot`, `length`) mask
+  lane 3;
+- `vec2`: a D register, `.2s`;
+- horizontal sums with `faddp`, dot products with `fmul` + `faddp`,
+  shuffles (`yzx`) with `ext`/`zip`/`tbl`.
+
+The register allocator needs no change for this (V registers are one class;
+spills of vector values need 16-byte slots, which the spill rewriter would
+take from the value's type). Callee-saved V8–V15 preserve only their low 64
+bits, so vector values live across calls go to the stack or to V8–V15 with
+the upper half saved by the caller.
+
+## Next
+
+1. Mach-O arm64 and a macOS arm64 CI job (when the runner is up).
+2. C structs by value (with #7's interop work).
+3. Performance on `bench/`: magic-number division by constants, `madd`/
+   `msub` and shifted-operand folding (`add x0, x1, x2, lsl #3`), `cbz`/`tbz`
+   for compares with zero and single bits, `ldp`/`stp` for adjacent
+   accesses and memcpy, tail duplication of loop tests as on x86, and LSE
+   atomics where available.
+4. An arm64 CI job on mulab-pi once it is a runner (`go test ./...` runs
+   `TestARM64` natively there, and `tools/ci/check-programs.sh` runs
+   arm64 code by default).
+5. The target interface described under "Splitting the backend".

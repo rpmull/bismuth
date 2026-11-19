@@ -494,6 +494,9 @@ func (fb *fnBuilder) lowerCall(v *ir.Value) error {
 // lowerParams moves incoming arguments into virtual registers (in the
 // prologue block).
 func (fb *fnBuilder) lowerParams() error {
+	if fb.ms.arm64 {
+		return fb.a64LowerParams()
+	}
 	f := fb.f
 	sig := f.Sig
 	if sig == nil {
