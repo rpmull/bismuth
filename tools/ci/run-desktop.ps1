@@ -19,14 +19,16 @@ $dir = Join-Path (Split-Path -Parent $Exe) $id
 New-Item -ItemType Directory -Path $dir | Out-Null
 $log = Join-Path $dir 'out.txt'
 $done = Join-Path $dir 'exit.txt'
-$quoted = @('"' + $Exe + '"') + ($Rest | ForEach-Object { '"' + $_ + '"' })
-$cmd = Join-Path $dir 'run.cmd'
-Set-Content -Path $cmd -Encoding ASCII -Value @(
-    '@echo off',
-    ($quoted -join ' ') + ' > "' + $log + '" 2>&1',
-    'echo %errorlevel% > "' + $done + '"'
+# the program runs from a PowerShell script (a cmd.exe action exits 1
+# before running anything in that session)
+function Quote([string]$x) { "'" + $x.Replace("'", "''") + "'" }
+$argv = (@($Exe) + $Rest | ForEach-Object { Quote $_ }) -join ' '
+$run = Join-Path $dir 'run.ps1'
+Set-Content -Path $run -Value @(
+    "& $argv *> $(Quote $log)",
+    "Set-Content -Path $(Quote $done) -Value `$LASTEXITCODE"
 )
-$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $cmd + '"')
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $run + '"')
 # the desktop's user: the owner of an explorer.exe outside session 0 (the
 # runner itself may be SYSTEM or another account)
 $user = $null
