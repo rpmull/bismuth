@@ -3,7 +3,8 @@
 # out/dist, as the release and ci workflows download it) and checks every
 # program with it: natively built executables on Linux x64, Windows and
 # macOS (x86-64 code, through Rosetta 2 on Apple Silicon); interpreted on
-# hosts that can't run x86-64 code.
+# hosts that can't run x86-64 code. Programs run in the default profile,
+# then with --debug and -Os.
 #
 #   tools/ci/test-dist.sh dist
 set -euo pipefail
@@ -21,3 +22,5 @@ bic="$dist/$name/bic"
 chmod +x "$bic" 2>/dev/null || true
 "$bic" version
 bash tools/ci/check-programs.sh "$bic"
+bash tools/ci/check-programs.sh "$bic" --debug
+bash tools/ci/check-programs.sh "$bic" -Os
