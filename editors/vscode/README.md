@@ -5,13 +5,12 @@ language server.
 
 ## Install
 
-1. Install the language server (needs Go 1.22+), from the bismuth checkout:
+1. Install the toolchain, which puts `bils` (and `bic`) on your PATH; see
+   [Installing](../../docs/tooling.md#installing):
 
    ```sh
-   go install ./cmd/bils ./cmd/bic
+   curl -fsSL https://git.philab.io/ryan/bismuth/raw/main/scripts/install.sh | sh
    ```
-
-   or run `scripts/install.sh`, which puts both in `~/.local/bin`.
 
 2. Build and install the extension:
 

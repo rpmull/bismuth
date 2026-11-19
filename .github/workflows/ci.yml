@@ -2,7 +2,10 @@
 # the programs on Linux, then on Windows with the Windows build of bic
 # compiling them to native .exe files there, and on arm64 Linux (the
 # Raspberry Pi runner, mulab-pi) with the linux-arm64 build compiling them
-# to native arm64 executables. macOS joins when run by hand
+# to native arm64 executables. On Linux and Windows, the release packages
+# are installed, reinstalled, upgraded and uninstalled as a user would
+# (tools/ci/test-install.sh, test-install.ps1), against a temporary home
+# and, on Windows, a throwaway registry key. macOS joins when run by hand
 # with its box ticked (the mesh's macOS runner is not always up, and a job
 # no runner takes stays queued).
 #
@@ -28,19 +31,32 @@ jobs:
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
-        run: go vet ./cmd/... ./std/... && go test ./...
+        run: go vet ./cmd/... ./std/... ./install/... && go test ./...
       - name: programs, native
         run: |
           go build -o bic ./cmd/bic
           for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
       - name: builds for every platform
         run: bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
+      - name: install, reinstall, upgrade, uninstall
+        run: bash tools/ci/test-install.sh out
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+
       # refuses a server that isn't github.com)
       - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
         with:
           name: bic-dist
           path: out/dist/
+          retention-days: 3
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: bic-packages
+          path: |
+            out/*.tar.gz
+            out/*.zip
+            out/install.sh
+            out/install.ps1
+            out/SHA256SUMS
+          compression-level: 0
           retention-days: 3
   windows:
     needs: linux
@@ -65,6 +81,15 @@ jobs:
           path: dist
       - name: programs, native Windows executables
         run: bash tools/ci/test-dist.sh dist
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-packages
+          path: out
+      # under a temporary %LOCALAPPDATA% and a throwaway HKCU key, which it
+      # removes: the host's own Path and file types are left alone
+      - name: install, reinstall, upgrade, uninstall
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
   arm64:
     needs: linux
     # the mesh's arm64 Linux runner, a Raspberry Pi 4 (Cortex-A72, ARMv8.0)
@@ -99,3 +124,9 @@ jobs:
       # x86-64, which Apple Silicon runs through Rosetta 2
       - name: programs, native macOS executables
         run: bash tools/ci/test-dist.sh dist
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-packages
+          path: out
+      - name: install, reinstall, upgrade, uninstall
+        run: bash tools/ci/test-install.sh out
