@@ -25,4 +25,13 @@ fn main() : void ! fs.IoError -> {
     print("dice in range {a >= 1 && a <= 6}");
     let t0 = time.now();
     print("elapsed small {t0.elapsed() < 1.s}");
+    let names = fs.listDir(".")?;
+    print("listed {names.contains("stdmods.bi")} {names.contains(".")}");
+    print("missing dir {fs.listDir("nope_dir").isErr()}");
+    print("pid {os.pid() > 0} host {os.hostname().len > 0} cpus {os.cpuCount() > 0}");
+    print("wall clock {time.unixMillis() > 1700000000000}");
+    let t1 = time.now();
+    time.sleep(20.ms);
+    let slept = t1.elapsed();
+    print("slept {slept >= 15.ms && slept < 2.s}");
 }

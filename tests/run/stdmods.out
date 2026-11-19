@@ -6,3 +6,8 @@ args true
 path set true
 dice in range true
 elapsed small true
+listed true false
+missing dir true
+pid true host true cpus true
+wall clock true
+slept true
