@@ -320,7 +320,16 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 
 	// Libraries.
 	seen := map[string]bool{}
+	linux := opts.OS == "" || opts.OS == "linux"
 	addLib := func(l string) {
+		if linux && l != "" && ir.LibFile("linux", l) != l {
+			// a library named without its file ("gfx"): libgfx.so, found
+			// beside the executable as on Windows, else on the system path
+			l = ir.LibFile("linux", l)
+			if len(p.RunPath) == 0 {
+				p.RunPath = []string{"$ORIGIN"}
+			}
+		}
 		if l != "" && !seen[l] {
 			seen[l] = true
 			p.Needed = append(p.Needed, l)

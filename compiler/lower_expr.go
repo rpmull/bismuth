@@ -235,7 +235,7 @@ func (L *Lower) addrOf(e Expr) *ir.Value {
 			if v.CSym.Kind == "var" {
 				ga := L.emit(ir.OpGlobalAddr, ir.Ptr)
 				ga.Sym = v.CSym.Name
-				L.importData(v.CSym.Name)
+				L.importData(v.CSym.Name, v.CSym.Lib)
 				return ga
 			}
 		}
@@ -250,9 +250,9 @@ func (L *Lower) addrOf(e Expr) *ir.Value {
 	return L.placePtr(e)
 }
 
-func (L *Lower) importData(name string) {
+func (L *Lower) importData(name, lib string) {
 	if L.m.Global(name) == nil {
-		L.m.Globals = append(L.m.Globals, &ir.Global{Name: name, Linkage: ir.LinkImport})
+		L.m.Globals = append(L.m.Globals, &ir.Global{Name: name, Linkage: ir.LinkImport, Lib: lib})
 	}
 }
 
@@ -492,6 +492,8 @@ func (L *Lower) numConst(f float64, i int64, t Type, isF bool) lval {
 
 func (L *Lower) constVal(cv *ConstVal, t Type) lval {
 	switch cv.Kind {
+	case CAgg:
+		return L.expr(cv.X)
 	case CInt, CChar:
 		if isFloat(t) {
 			return L.numConst(cv.asFloat(), 0, t, true)
