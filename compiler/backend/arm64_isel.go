@@ -72,6 +72,80 @@ func (fb *fnBuilder) a64Analyze() {
 			fb.absorb[v.ID] = ok
 		}
 	}
+	// A shift by a constant whose only use is an operand of an add, sub,
+	// and, or, xor or pointer add in the same block becomes that
+	// instruction's shifted register operand (add x0, x1, x2, lsl #3).
+	// Likewise a multiply whose only use is an add or the subtrahend of a
+	// sub becomes a madd or msub.
+	for _, b := range fb.order {
+		for _, v := range b.Values {
+			if fb.a64ShiftFoldable(v) || fb.a64MulFoldable(v) {
+				fb.absorb[v.ID] = true
+			}
+		}
+	}
+}
+
+func (fb *fnBuilder) a64MulFoldable(v *ir.Value) bool {
+	if v.Op != ir.OpMul || v.Type == ir.I1 || fb.nuses[v.ID] != 1 || len(fb.users[v.ID]) != 1 {
+		return false
+	}
+	for _, a := range v.Args {
+		if c, ok := a64ConstOff(a); ok && c > 0 && c&(c-1) == 0 {
+			return false // a shift
+		}
+	}
+	u := fb.users[v.ID][0]
+	if u.v == nil || u.v.Block != v.Block {
+		return false
+	}
+	return u.v.Op == ir.OpAdd || (u.v.Op == ir.OpSub && u.idx == 1)
+}
+
+// a64IsMulOperand reports whether v is a multiply folded into its user.
+func (fb *fnBuilder) a64IsMulOperand(v *ir.Value) bool {
+	return v.Op == ir.OpMul && fb.absorb[v.ID]
+}
+
+func (fb *fnBuilder) a64ShiftFoldable(v *ir.Value) bool {
+	switch v.Op {
+	case ir.OpShl:
+	case ir.OpLShr, ir.OpAShr:
+		if v.Type.Size() < 4 {
+			return false // the bits above an 8- or 16-bit value are unspecified
+		}
+	default:
+		return false
+	}
+	if _, ok := a64ConstOff(v.Args[1]); !ok || fb.nuses[v.ID] != 1 || len(fb.users[v.ID]) != 1 {
+		return false
+	}
+	u := fb.users[v.ID][0]
+	if u.v == nil || u.v.Block != v.Block {
+		return false
+	}
+	switch u.v.Op {
+	case ir.OpAdd, ir.OpAnd, ir.OpOr, ir.OpXor:
+		return true
+	case ir.OpSub:
+		return u.idx == 1
+	case ir.OpPtrAdd:
+		return u.idx == 1 && v.Type.Size() == 8
+	}
+	return false
+}
+
+// a64IsShiftOperand reports whether v is a shift folded into its user.
+func (fb *fnBuilder) a64IsShiftOperand(v *ir.Value) bool {
+	return fb.absorb[v.ID] && (v.Op == ir.OpShl || v.Op == ir.OpLShr || v.Op == ir.OpAShr)
+}
+
+// a64ShiftedALU emits d = a op (shift of s's operand), s a folded shift.
+func (fb *fnBuilder) a64ShiftedALU(op, sz uint8, d, a vreg, s *ir.Value) {
+	c, _ := a64ConstOff(s.Args[1])
+	n := int64(uint64(c) % uint64(s.Type.Bits()))
+	kind := map[ir.Op]arm64.Shift{ir.OpShl: arm64.LSL, ir.OpLShr: arm64.LSR, ir.OpAShr: arm64.ASR}[s.Op]
+	a64ShiftedOp(fb.a64ALUReg(op, sz, d, a, fb.reg(s.Args[0])), kind, n)
 }
 
 // a64ConstOff returns the value of an integer constant offset.
@@ -146,6 +220,11 @@ func (fb *fnBuilder) a64Reg(v *ir.Value) vreg {
 				return r
 			}
 			panic(fmt.Sprintf("backend: param v%d has no register", v.ID))
+		case ir.OpShl, ir.OpLShr, ir.OpAShr, ir.OpMul:
+			// a folded shift or multiply its user needs in a register after all
+			r := fb.newReg(v.Type)
+			fb.a64Arith(v, r)
+			return r
 		}
 	}
 	return fb.def(v)
@@ -154,16 +233,17 @@ func (fb *fnBuilder) a64Reg(v *ir.Value) vreg {
 // a64Lea computes the address of a memory operand into r.
 func (fb *fnBuilder) a64Lea(r vreg, m opnd) {
 	if m.index != noReg {
-		t := m.index
-		if m.scale > 1 {
-			t = fb.mf.newVreg(clsGPR)
-			fb.emit(&inst{op: maALU, sub: a64Lsl, sz: 8, a: regOp(t), b: regOp(m.index), c: immOp(int64(bits.TrailingZeros8(m.scale)))})
-		}
 		base := m
 		base.index, base.scale = noReg, 1
-		b := fb.mf.newVreg(clsGPR)
-		fb.emit(&inst{op: maAddr, sz: 8, a: regOp(b), b: base})
-		fb.emit(&inst{op: maALU, sub: a64Add, sz: 8, a: regOp(r), b: regOp(b), c: regOp(t)})
+		b := base.base
+		if b == noReg || base.disp != 0 || base.frame != fNone || base.sym != "" {
+			b = fb.mf.newVreg(clsGPR)
+			fb.emit(&inst{op: maAddr, sz: 8, a: regOp(b), b: base})
+		}
+		in := fb.a64ALUReg(a64Add, 8, r, b, m.index)
+		if m.scale > 1 {
+			a64ShiftedOp(in, arm64.LSL, int64(bits.TrailingZeros8(m.scale)))
+		}
 		return
 	}
 	fb.emit(&inst{op: maAddr, sz: 8, a: regOp(r), b: m})
@@ -431,6 +511,10 @@ func (fb *fnBuilder) a64Value(v *ir.Value) error {
 				return nil
 			}
 		}
+		if fb.a64IsShiftOperand(y) {
+			fb.a64ShiftedALU(a64Add, 8, fb.def(v), fb.reg(x), y)
+			return nil
+		}
 		fb.a64AddSub(a64Add, 8, fb.def(v), fb.reg(x), y)
 	case ir.OpMemcpy, ir.OpMemmove, ir.OpMemset:
 		return fb.a64Mem(v)
@@ -546,6 +630,27 @@ func (fb *fnBuilder) a64Arith(v *ir.Value, d vreg) {
 	if v.Op.IsCommutative() && x.Op == ir.OpConst && y.Op != ir.OpConst {
 		x, y = y, x
 	}
+	if v.Op.IsCommutative() && fb.a64IsShiftOperand(x) && !fb.a64IsShiftOperand(y) && y.Op != ir.OpConst {
+		x, y = y, x
+	}
+	if fb.a64IsShiftOperand(y) {
+		op := map[ir.Op]uint8{ir.OpAdd: a64Add, ir.OpSub: a64Sub, ir.OpAnd: a64And, ir.OpOr: a64Orr, ir.OpXor: a64Eor}[v.Op]
+		fb.a64ShiftedALU(op, sz, d, fb.reg(x), y)
+		return
+	}
+	if v.Op == ir.OpAdd && fb.a64IsMulOperand(x) && !fb.a64IsMulOperand(y) {
+		x, y = y, x
+	}
+	if fb.a64IsMulOperand(y) {
+		// madd d, m0, m1, x / msub d, m0, m1, x
+		var sub uint8
+		if v.Op == ir.OpSub {
+			sub = 1
+		}
+		a := fb.reg(x)
+		fb.emit(&inst{op: maMadd, sub: sub, sz: sz, a: regOp(d), b: regOp(fb.reg(y.Args[0])), c: regOp(fb.reg(y.Args[1])), d: regOp(a)})
+		return
+	}
 	switch v.Op {
 	case ir.OpAdd:
 		fb.a64AddSub(a64Add, sz, d, fb.reg(x), y)
@@ -608,6 +713,9 @@ func (fb *fnBuilder) a64Arith(v *ir.Value, d vreg) {
 }
 
 func (fb *fnBuilder) a64Div(v *ir.Value) {
+	if c, ok := a64ConstOff(v.Args[1]); ok && fb.a64DivConst(v, fb.def(v), c) {
+		return
+	}
 	signed := v.Op == ir.OpSDiv || v.Op == ir.OpSRem
 	sz := a64sz(v.Type)
 	a := fb.a64Extend(v.Args[0], signed)

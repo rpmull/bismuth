@@ -72,7 +72,7 @@ var a64Fallback = [2]int32{int32(arm64.IP1), int32(a64V(31))}
 const (
 	maFirst  mop = iota + 64
 	maMovImm     // a(def) = imm (any 64-bit pattern; sz 4 or 8)
-	maALU        // a(def) = b op c (c reg or imm); sub = a64ALU
+	maALU        // a(def) = b op c (c reg or imm); sub = a64ALU; add/sub/and/orr/eor may shift a register c, see a64ShiftedOp
 	maMadd       // a(def) = d ± b*c; sub 0 madd, 1 msub
 	maMulh       // a(def) = high 64 bits of b*c; sub 1 signed
 	maUnary      // a(def) = op b; sub = a64Neg / a64Mvn
@@ -119,6 +119,22 @@ const (
 )
 
 var a64ALUNames = [...]string{"add", "sub", "and", "orr", "eor", "lsl", "lsr", "asr", "mul", "sdiv", "udiv"}
+
+// a64ShiftedOp makes c of an add, sub, and, orr or eor maALU a shifted
+// register operand: c shifted by amt (sz2 holds the shift kind plus one,
+// imm the amount).
+func a64ShiftedOp(in *inst, s arm64.Shift, amt int64) *inst {
+	in.sz2, in.imm = uint8(s)+1, amt
+	return in
+}
+
+// a64Shift returns the shift of maALU's register operand c, if any.
+func (in *inst) a64Shift() (s arm64.Shift, amt uint, ok bool) {
+	if in.op != maALU || in.sz2 == 0 || in.c.kind != oReg {
+		return 0, 0, false
+	}
+	return arm64.Shift(in.sz2 - 1), uint(in.imm), true
+}
 
 const (
 	a64Neg uint8 = iota
@@ -175,6 +191,9 @@ func (in *inst) a64String() string {
 	}
 	if in.op == maMovImm || in.op == maFConst || in.op == maExt {
 		s += fmt.Sprintf(" #%d", in.imm)
+	}
+	if sh, amt, ok := in.a64Shift(); ok {
+		s += fmt.Sprintf(" %s #%d", sh, amt)
 	}
 	if in.op == mCall {
 		s += " call"
