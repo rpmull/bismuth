@@ -867,6 +867,10 @@ func (L *Lower) bindPat(p Pattern, st Type, sp *ir.Value) {
 		return
 	}
 	for i, s := range pv.Syms {
+		if s != nil && i >= len(pv.Variant.Fields) && isVoid(s.Type) {
+			L.fs.bind[s] = L.alloca(8, 8) // a void field: nothing is stored
+			continue
+		}
 		if s == nil || i >= len(pv.Variant.Fields) {
 			continue
 		}

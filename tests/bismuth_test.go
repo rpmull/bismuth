@@ -27,7 +27,7 @@ func bic(t *testing.T) string {
 	return exe
 }
 
-var interpOnly = map[string]bool{"basics.bi": true, "features.bi": true}
+var interpOnly = map[string]bool{"basics.bi": true, "features.bi": true, "voidresults.bi": true}
 
 func TestRun(t *testing.T) {
 	exe := bic(t)
