@@ -176,9 +176,21 @@ struct OutBuf {
 fn stdoutState() : *OutBuf unsafe { core.static<OutBuf>("rt.stdout") }
 fn stdoutLock() : *u8 unsafe { mem.cast<u8>(core.static<[64]u8>("rt.stdout.lock")) }
 
+// lockStdout takes the stdout lock once the program has more than one
+// thread; before that nothing can contend for it.
+fn lockStdout() : bool unsafe {
+    if core.static<int>("rt.threaded")[0] == 0 { return false; }
+    rawLock(stdoutLock());
+    true
+}
+
+fn unlockStdout(bool locked) unsafe {
+    if locked { rawUnlock(stdoutLock()); }
+}
+
 fn stdoutWrite(view str s) unsafe {
     let o = stdoutState();
-    rawLock(stdoutLock());
+    let locked = lockStdout();
     if o[0].tty == 0 {
         o[0].tty = isatty(1) != 0 ? 1 : 2;
     }
@@ -187,7 +199,7 @@ fn stdoutWrite(view str s) unsafe {
         flushLocked(o);
         if n > 65536 {
             writeAll(1, core.strData(s), n);
-            rawUnlock(stdoutLock());
+            unlockStdout(locked);
             return;
         }
         if o[0].cap == 0 {
@@ -200,7 +212,7 @@ fn stdoutWrite(view str s) unsafe {
     if o[0].tty == 1 {
         flushLocked(o);
     }
-    rawUnlock(stdoutLock());
+    unlockStdout(locked);
 }
 
 fn flushLocked(*OutBuf o) unsafe {
@@ -211,9 +223,9 @@ fn flushLocked(*OutBuf o) unsafe {
 }
 
 fn flushStdout() unsafe {
-    rawLock(stdoutLock());
+    let locked = lockStdout();
     flushLocked(stdoutState());
-    rawUnlock(stdoutLock());
+    unlockStdout(locked);
 }
 
 // ---------------------------------------------------------------- str methods
