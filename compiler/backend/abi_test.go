@@ -16,7 +16,7 @@ typedef struct { float x, y, z; } V3;
 typedef struct { int a; double b; } P;
 typedef struct { long a, b, c, d; } Big;
 typedef struct { double x, y; } D2;
-typedef struct { char c; short s; } Small;
+typedef struct { signed char c; short s; } Small; /* char is unsigned on arm64 */
 typedef struct { char b[7]; } Seven;
 
 V3 v3make(float x, float y, float z) { V3 v = {x, y, z}; return v; }
@@ -27,7 +27,7 @@ Big bigmake(long a) { Big r = {a, a + 1, a + 2, a + 3}; return r; }
 long bigsum(Big b) { return b.a + 10 * b.b + 100 * b.c + 1000 * b.d; }
 D2 d2swap(D2 d) { D2 r = {d.y, d.x}; return r; }
 int smallsum(Small s) { return s.c + s.s; }
-Small smallmake(int c, int s) { Small r = {(char)c, (short)s}; return r; }
+Small smallmake(int c, int s) { Small r = {(signed char)c, (short)s}; return r; }
 int sevensum(Seven s) { int t = 0; for (int i = 0; i < 7; i++) t += s.b[i] * (i + 1); return t; }
 Seven sevenmake(int k) { Seven s; for (int i = 0; i < 7; i++) s.b[i] = k + i; return s; }
 /* INT registers exhausted: P goes to memory */
@@ -49,11 +49,20 @@ int cbsort(int *xs, int n, int (*cmp)(const void *, const void *)) {
 }
 `
 
+// buildCLib compiles src into a shared library for the architecture the
+// tests compile for: with the host's cc, or aarch64-linux-gnu-gcc when
+// arm64 code runs under qemu-aarch64.
 func buildCLib(t *testing.T, src string) string {
 	t.Helper()
-	cc, err := exec.LookPath("cc")
+	ccName := "cc"
+	if testArch == "arm64" && !nativeHost("arm64") {
+		ccName = "aarch64-linux-gnu-gcc"
+	} else if testArch == "" && !nativeHost("amd64") {
+		t.Skip("x86-64 Linux code doesn't run on this machine")
+	}
+	cc, err := exec.LookPath(ccName)
 	if err != nil {
-		t.Skip("no C compiler")
+		t.Skip("no C compiler (" + ccName + ")")
 	}
 	dir := t.TempDir()
 	c := filepath.Join(dir, "abi.c")
@@ -71,18 +80,33 @@ func structRegs(size int64, c0, c1 ir.EightClass) ir.ArgInfo {
 	return ir.ArgInfo{Class: ir.ArgStructRegs, Size: size, Classes: [2]ir.EightClass{c0, c1}}
 }
 
+// hfa is the ir.HFA of n contiguous members of type t.
+func hfa(n int, t ir.Type) ir.HFA {
+	h := ir.HFA{N: uint8(n), Elem: t}
+	for i := 0; i < n; i++ {
+		h.Off[i] = uint16(int64(i) * t.Size())
+	}
+	return h
+}
+
+// withHFA adds HFA information (used by AArch64) to a struct argument.
+func withHFA(a ir.ArgInfo, n int, t ir.Type) ir.ArgInfo {
+	a.HFA = hfa(n, t)
+	return a
+}
+
 func TestCStructABI(t *testing.T) {
 	so := buildCLib(t, abiC)
 	m := newMod()
 	m.Libs = []string{so}
 	S, I := ir.ClassSSE, ir.ClassInt
-	sigV3make := &ir.Sig{Params: []ir.Type{ir.F32, ir.F32, ir.F32}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 12, RetClasses: [2]ir.EightClass{S, S}}
-	sigV3sum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.F32, CABI: true, ArgInfo: []ir.ArgInfo{structRegs(12, S, S)}}
+	sigV3make := &ir.Sig{Params: []ir.Type{ir.F32, ir.F32, ir.F32}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 12, RetClasses: [2]ir.EightClass{S, S}, RetHFA: hfa(3, ir.F32)}
+	sigV3sum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.F32, CABI: true, ArgInfo: []ir.ArgInfo{withHFA(structRegs(12, S, S), 3, ir.F32)}}
 	sigPsum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.F64, CABI: true, ArgInfo: []ir.ArgInfo{structRegs(16, I, S)}}
 	sigPmake := &ir.Sig{Params: []ir.Type{ir.I32, ir.F64}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 16, RetClasses: [2]ir.EightClass{I, S}}
 	sigBigmake := &ir.Sig{Params: []ir.Type{ir.Ptr, ir.I64}, Ret: ir.Void, CABI: true, RetMem: true}
 	sigBigsum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.I64, CABI: true, ArgInfo: []ir.ArgInfo{{Class: ir.ArgStructMem, Size: 32}}}
-	sigD2swap := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.Void, CABI: true, ArgInfo: []ir.ArgInfo{structRegs(16, S, S)}, RetStruct: true, RetSize: 16, RetClasses: [2]ir.EightClass{S, S}}
+	sigD2swap := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.Void, CABI: true, ArgInfo: []ir.ArgInfo{withHFA(structRegs(16, S, S), 2, ir.F64)}, RetStruct: true, RetSize: 16, RetClasses: [2]ir.EightClass{S, S}, RetHFA: hfa(2, ir.F64)}
 	sigSmallsum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.I32, CABI: true, ArgInfo: []ir.ArgInfo{structRegs(4, I, I)}}
 	sigSmallmake := &ir.Sig{Params: []ir.Type{ir.I32, ir.I32}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 4, RetClasses: [2]ir.EightClass{I, I}}
 	sigSevensum := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.I32, CABI: true, ArgInfo: []ir.ArgInfo{structRegs(7, I, I)}}
@@ -117,7 +141,7 @@ func TestCStructABI(t *testing.T) {
 	v3dot := m.NewFunc("v3dot", []ir.Type{ir.Ptr}, ir.F32)
 	v3dot.ABI = ir.ABIC
 	v3dot.Sig.CABI = true
-	v3dot.Sig.ArgInfo = []ir.ArgInfo{structRegs(12, S, S)}
+	v3dot.Sig.ArgInfo = []ir.ArgInfo{withHFA(structRegs(12, S, S), 3, ir.F32)}
 	{
 		b := v3dot.Entry()
 		p := v3dot.ParamValues[0]
@@ -129,7 +153,7 @@ func TestCStructABI(t *testing.T) {
 	// V3 v3gen(float s) — returns a small struct in xmm0/xmm1; last param is the buffer
 	v3gen := m.NewFunc("v3gen", []ir.Type{ir.F32, ir.Ptr}, ir.Void)
 	v3gen.ABI = ir.ABIC
-	v3gen.Sig = &ir.Sig{Params: []ir.Type{ir.F32}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 12, RetClasses: [2]ir.EightClass{S, S}}
+	v3gen.Sig = &ir.Sig{Params: []ir.Type{ir.F32}, Ret: ir.Void, CABI: true, RetStruct: true, RetSize: 12, RetClasses: [2]ir.EightClass{S, S}, RetHFA: hfa(3, ir.F32)}
 	{
 		b := v3gen.Entry()
 		s, buf := v3gen.ParamValues[0], v3gen.ParamValues[1]
@@ -138,7 +162,7 @@ func TestCStructABI(t *testing.T) {
 		op(b, ir.OpStore, ir.Void, op(b, ir.OpPtrAdd, ir.Ptr, buf, ci(b, ir.I64, 8)), op(b, ir.OpFMul, ir.F32, s, cf(b, ir.F32, 3)))
 		ret(b, nil)
 	}
-	// Big biggen(long k) — sret in rdi, must return it in rax
+	// Big biggen(long k) — sret in rdi (x8 on arm64), returned in rax
 	biggen := m.NewFunc("biggen", []ir.Type{ir.Ptr, ir.I64}, ir.Void)
 	biggen.ABI = ir.ABIC
 	biggen.Sig = &ir.Sig{Params: []ir.Type{ir.Ptr, ir.I64}, Ret: ir.Void, CABI: true, RetMem: true}

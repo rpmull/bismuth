@@ -32,7 +32,8 @@ func TestARM64(t *testing.T) {
 		{"MiscOps", TestMiscOps}, {"Switch", TestSwitch}, {"MemoryOps", TestMemoryOps},
 		{"GlobalsAndFuncPtrs", TestGlobalsAndFuncPtrs}, {"ManyArgs", TestManyArgs}, {"Atomics", TestAtomics},
 		{"RegisterPressure", TestRegisterPressure}, {"DlsymExport", TestDlsymExport},
-		{"AlignedAllocaAndDebug", TestAlignedAllocaAndDebug},
+		{"AlignedAllocaAndDebug", TestAlignedAllocaAndDebug}, {"CStructABI", TestCStructABI},
+		{"CStructABIAAPCS", TestCStructABIAAPCS},
 		{"IntBinOps", TestIntBinOps}, {"IntCompares", TestIntCompares}, {"Conversions", TestConversions},
 		{"FloatOps", TestFloatOps}, {"SelectForms", TestSelectForms}, {"RandomPrograms", TestRandomPrograms},
 	} {
@@ -40,25 +41,14 @@ func TestARM64(t *testing.T) {
 	}
 }
 
-// TestARM64Unsupported checks that IR outside the first slice is reported
-// with an UnsupportedError (which bic answers by interpreting) rather than
-// miscompiled.
+// TestARM64Unsupported checks that output outside what the AArch64
+// backend does yet is reported with an UnsupportedError (which bic
+// answers by interpreting) rather than miscompiled.
 func TestARM64Unsupported(t *testing.T) {
-	m := newMod()
-	sig := &ir.Sig{Params: []ir.Type{ir.Ptr}, Ret: ir.I32, CABI: true,
-		ArgInfo: []ir.ArgInfo{{Class: ir.ArgStructRegs, Size: 8, Classes: [2]ir.EightClass{ir.ClassSSE}}}}
-	m.Import("takes_struct", sig, "")
-	_, b := m.cmain()
-	s := alloca(b, 8, 8)
-	r := call(b, "takes_struct", sig, s)
-	ret(b, r)
-	_, err := Compile(m.Module, Options{Arch: "arm64"})
+	_, err := Compile(newHello(), Options{Arch: "arm64", OS: "darwin"})
 	var u *UnsupportedError
 	if !errors.As(err, &u) {
-		t.Fatalf("got %v, want an UnsupportedError", err)
-	}
-	if _, err := Compile(newHello(), Options{Arch: "arm64", OS: "darwin"}); err == nil {
-		t.Fatal("arm64 Mach-O output should be unsupported for now")
+		t.Fatalf("arm64 Mach-O output: got %v, want an UnsupportedError", err)
 	}
 }
 
