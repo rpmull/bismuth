@@ -71,11 +71,27 @@ go build -o out/ ./cmd/bic ./cmd/bils && out/bic install   # from source
 with no runtime dependencies besides the system's C library. Editor setups
 for `bils` are in [`editors/`](editors).
 
+## Platforms
+
+| Platform | bic runs | Programs it builds |
+|---|---|---|
+| Linux x64 | yes | native ELF |
+| Linux arm64 | yes | x86-64 ELF (`bic run` interprets); native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
+| macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| macOS, Intel | yes | native Mach-O |
+
+Any of them builds for the others with `--target linux|windows|macos`.
+Every release is tested on Linux and Windows by building and running each
+sample and test program there. macOS executables are checked
+structurally, and have not yet run on a Mac in CI.
+
 ## Use
 
 ```bash
 bic run hello.bi            # compile to a native binary and run it
-bic build -O 3 game.bi      # build ./game (game.exe on Windows)
+bic build game.bi           # build ./game (game.exe on Windows), optimized (-O 2)
+bic build -O 3 game.bi      # optimize harder
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic check file.bi           # type-check only
@@ -95,6 +111,11 @@ libraries named in `import c ... link "..."`, as Go or Rust binaries do.
 `import c "header.h"` runs the system C preprocessor (`cc -E`) to read the
 header; only programs that import C headers need it.
 
+Programs are optimized by default (`-O 2`) with bounds, overflow and
+division checks on; `--unchecked` removes the checks. Debug and release
+profiles in the style of gcc and cargo are
+[#8](https://git.philab.io/ryan/bismuth/issues/8).
+
 [`samples/`](samples/) has ten small programs to compile, one language area
 each, with their expected output.
 
@@ -102,22 +123,23 @@ each, with their expected output.
 
 | Path | What |
 |---|---|
+| `cmd/bic`, `cmd/bils` | the compiler driver and the language server binary |
 | `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
-| `compiler/x86`, `compiler/elf`, `compiler/backend` | x86-64 encoder, ELF writer, instruction selection and register allocation |
+| `compiler/backend`, `compiler/x86` | instruction selection, register allocation, the x86-64 encoder; SysV and Win64 C calls |
+| `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF), Windows (PE) and macOS (Mach-O) executable writers |
+| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS |
 | `format/` | the formatter behind `bic fmt` |
-| `lsp/`, `cmd/bils` | bils, the language server |
+| `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
-| `std/` | the standard library, written in Bismuth |
-| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail) |
-| `examples/` | runnable examples, including the spec's full example |
 | `samples/` | small programs to compile, one language area each, with expected output |
-| `compiler/pe`, `compiler/macho` | the Windows (PE) and macOS (Mach-O) executable writers |
+| `examples/` | larger runnable examples, including the spec's full example |
+| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail), cross builds |
 | `install/`, `cmd/bic/install.go` | `bic install`, `upgrade` and `uninstall`: PATH, file types, in-place updates |
 | `scripts/` | `install.sh` and `install.ps1`, the first-install scripts |
-| `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 | `bench/` | Bismuth vs C benchmarks |
+| `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 
 ## Tests
 
@@ -135,7 +157,14 @@ Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
 and publishes `v0.1.<commit count>` with the packages.
 
-## Status
+## Status and roadmap
 
-See [docs/compiler.md](docs/compiler.md#status) for what is implemented and
-what is not yet (hot reload, TLS, reliable UDP, lz4).
+[docs/compiler.md](docs/compiler.md#status) lists what is implemented and
+what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
+
+| Issue | What |
+|---|---|
+| [#7](https://git.philab.io/ryan/bismuth/issues/7) | C interop review: `import c` vs generated bindings, per-target type sizes and library names |
+| [#8](https://git.philab.io/ryan/bismuth/issues/8) | optimization levels and build profiles in the style of gcc and cargo; the default; debug info |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code (Linux, Apple Silicon) |
+| [#10](https://git.philab.io/ryan/bismuth/issues/10) | windows and input, a bgfx-class renderer (Vulkan, Metal, D3D), GUI apps |
