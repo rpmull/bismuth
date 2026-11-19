@@ -115,7 +115,8 @@ func (Source) Modules() []string {
 	ents, _ := fs.ReadDir(files, ".")
 	for _, e := range ents {
 		n := strings.TrimSuffix(e.Name(), ".bi")
-		if e.IsDir() || strings.HasSuffix(e.Name(), ".bi") {
+		// fs_windows.bi and the like are parts of fs, not modules of their own
+		if (e.IsDir() || strings.HasSuffix(e.Name(), ".bi")) && fileOS(e.Name()) == "" {
 			out = append(out, n)
 		}
 	}
