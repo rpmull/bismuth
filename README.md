@@ -127,7 +127,7 @@ for a debugger (`-Og -g`). `--release` is the same as the default, because
 `-O3` measured no faster. The measurements and the reasoning are in
 [docs/compiler.md](docs/compiler.md#optimization-levels-and-build-profiles).
 
-[`samples/`](samples/) has ten small programs to compile, one language area
+[`samples/`](samples/) has eleven small programs to compile, one language area
 each, with their expected output.
 
 ## Layout

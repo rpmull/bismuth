@@ -50,6 +50,85 @@ library type.
 | `gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
 | `dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
+| `collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
+| `linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
+
+## collections
+
+`import collections;` then `collections.Set<int>()` (or `import
+collections as c;`). The types are written in Bismuth on `mem.*`, as List
+and Map are, and keep their discipline: mutating calls move elements in,
+every element is dropped exactly once (when it is removed, replaced, or
+the collection is dropped or cleared), copying a collection copies its
+elements with their own copy glue, and reads (`get`, `front`, `first`,
+iteration) return copies. Changing a collection while iterating it is not
+allowed. `==` on two collections compares their storage, as it does for
+List and Map; use `equals` to compare elements. They live outside the
+prelude to keep programs that don't use them compiling fast. A file named
+`collections.bi` beside your program shadows this module, as it would any
+std module.
+
+| Type | What | Methods |
+|---|---|---|
+| `Set<T>` | hash set (open addressing, `core.hash` and `==`, like Map's keys); `for x in s` in table order | `new`/`Set<T>()` `fromList` `len` `isEmpty` `add` (reports if new) `remove` (reports if present) `has` `contains` `addAll` `union` `intersect` `difference` `symmetricDifference` `isSubset` `isSuperset` `isDisjoint` `equals` `toList` `iter` `clear` `clone` |
+| `Deque<T>` | ring buffer, O(1) at both ends and by index; `dq[i]`, `for i, x in dq` | `new` `withCapacity` `fromList` `len` `isEmpty` `capacity` `pushBack` `pushFront` `popFront` `popBack` `front` `back` `get` `set` `contains` `toList` `iter` `clear` `clone` |
+| `Queue<T>` | FIFO on a Deque; iterates oldest first | `new` `len` `isEmpty` `push` `pop` `peek` `contains` `toList` `iter` `clear` `clone` |
+| `Stack<T>` | LIFO on a List; iterates bottom first; `asSlice` gives every Slice method | `new` `len` `isEmpty` `push` `pop` `peek` `contains` `asSlice` `toList` `iter` `clear` `clone` |
+| `PriorityQueue<T>` | binary heap: `new()` pops the smallest (by `<`), `maxFirst()` the largest, `withComparator((a, b) => ...)` by any "a pops first" test; iteration is heap order | `new` `maxFirst` `withComparator` `fromList` (O(n) heapify) `len` `isEmpty` `push` `pop` `peek` `contains` `toList` `toSortedList` `iter` `clear` `clone` |
+| `LinkedList<T>` | doubly linked; `for x in ll`, `for x in ll.iterBack()` | `new` `fromList` `len` `isEmpty` `pushFront` `pushBack` `popFront` `popBack` `front` `back` `get` `set` `insert` `remove` `removeWhere` `contains` `indexOf` `reverse` `splice` (O(1) move of another list) `toList` `iter` `iterBack` `clear` `clone` |
+| `SortedMap<K, V>` | ordered map (AVL tree; keys compare with `<` and `==`), O(log n); `for k, v in m` ascending | `new` `len` `isEmpty` `set` `get` `has` `slotOf` `remove` `first` `last` `firstKey` `lastKey` `floor` (≤) `ceiling` (≥) `lower` (<) `higher` (>) `popFirst` `popLast` `range(lo, hi)` ([lo, hi)) `rangeFrom` `rangeTo` `countRange` `iter` `iterDesc` `keys` `values` `height` `clear` `clone`; entries are `(K, V)?`, so `m.floor(k)?.0` is a key |
+| `SortedSet<T>` | ordered set on a SortedMap | `new` `fromList` `len` `isEmpty` `add` `remove` `has` `contains` `first` `last` `floor` `ceiling` `lower` `higher` `popFirst` `popLast` `range` `rangeFrom` `rangeTo` `countRange` `iter` `iterDesc` `union` `intersect` `difference` `isSubset` `equals` `toList` `clear` `clone` |
+| `BitSet` | set of small non-negative ints, one bit each, growing as needed; `for i in bits` ascending | `new` `withCapacity` `fromList` `capacity` `add` `remove` `toggle` `has` `contains` `count` (members) `len` `isEmpty` `first` `last` `union` `intersect` `difference` `symmetricDifference` (copies) `unionWith` `intersectWith` `differenceWith` `symmetricDifferenceWith` (in place) `isSubset` `equals` `toList` `iter` `clear` `clone`; also `popCount(u64)` `trailingZeros(u64)` |
+| `Counter<T>` | counts occurrences; `for x, n in c` | `new` `fromList` `add` `addCount` (n may be negative) `get` (0 if absent) `has` `remove` `len` (distinct) `total` `isEmpty` `keys` `mostCommon(n)` (count descending, then element) `iter` `clear` `clone` |
+| `MultiMap<K, V>` | key to a List of values in insertion order; `for k, vs in mm` | `new` `add` `get` (copy, empty if absent) `countOf` `has` `remove` (returns the values) `removeValue` `len` (values) `keyCount` `isEmpty` `keys` `iter` `clear` `clone` |
+
+## linq
+
+`import linq;` adds `query()` to `Slice`, `List`, `Map` (pairs `(K, V)`)
+and every collection (`SortedMap`, `Counter` and `MultiMap` give pairs;
+the iterators `range`, `iterDesc` and `iterBack` have `query()` too), and
+starts queries from `linq.range(start, count)`, `linq.rangeStep(start,
+end, step)`, `linq.repeat(x, n)`, `linq.empty<T>()`, `linq.from(slice)`
+and `linq.fromIter<T, I>(it)` (any struct with `next(ref self) : T?`).
+
+```bismuth
+import linq;
+
+let names = people.query()
+    .where(p => p.age >= 18)
+    .orderBy(p => p.city)
+    .thenByDescending(p => p.age)
+    .select(p => p.name)
+    .toList();
+for g in people.query().groupBy(p => p.city) { print("{g.key}: {g.len()}"); }
+```
+
+A `Query<I, T>` is a struct around an iterator. The lazy operators wrap it
+in another struct and return at once; nothing runs until a terminal
+operator or a `for x in query` loop pulls elements through, and only as
+many as it needs (`first`, `take`, `any` stop early). Since every adapter
+is a plain struct and std is compiled with the program, a pipeline such as
+`where`/`select`/`take`/`sum` inlines into one loop, with the lambdas
+inlined too and no heap allocation per element. Elements flow as owned
+copies; the source is not changed, and what a query holds is dropped with
+it.
+
+| Kind | Operators |
+|---|---|
+| Lazy, streaming | `where` `select` `indexed` (`(i, x)` pairs) `selectMany` (lambda returns a List) `flatten` (a query of Lists) `take` `skip` `takeWhile` `skipWhile` `distinct` `distinctBy` (keep a Set of what was seen) `concat` `zip` (pairs, or `zip(other, (a, b) => ...)`) `scan` `chunk(n)` |
+| Lazy, buffered on the first pull | `orderBy` `orderByDescending` `thenBy` `thenByDescending` (stable merge sort; `thenBy` exists only on an ordered query) `order` `orderWith(less)` `reverse` `groupBy` (yields `Grouping { key, items }` in order of first appearance) `join(inner, outerKey, innerKey, result)` (inner equi-join; inner read into a Map) |
+| Elements | `first` `last` `single` `elementAt` (panic when missing) and `firstOrNull` `lastOrNull` `singleOrNull` `elementAtOrNull`; `first`, `last`, `single` and their `OrNull` forms also take a predicate |
+| Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` (from `T(0)`: numbers, vectors) `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
+| Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` (later keys win) `toLookup(key)` (a `MultiMap`) |
+
+Two lifetimes matter, because neither is checked yet. Lambdas capture
+local variables by reference, so a query must run while the variables its
+lambdas use are alive: build and consume it in one function, or return
+only queries whose lambdas capture nothing. And a query reads its source
+in place, so the source must outlive it and stay unchanged while it runs.
+This is also why `selectMany` takes a lambda that returns a List rather
+than a query: a query built inside that lambda would hold lambdas
+capturing the lambda's own parameter.
 
 ## Compiler intrinsics
 

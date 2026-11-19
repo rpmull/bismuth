@@ -16,6 +16,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `vectors.bi` | `vec3` math, swizzles, a small projectile simulation |
 | `primes.bi` | a sieve, recursion and loops: number crunching |
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
+| `queries.bi` | `import linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
 
 ## Running them
 

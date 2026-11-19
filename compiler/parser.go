@@ -1281,6 +1281,12 @@ func (p *Parser) postfix(x Expr, stopAtTry bool) Expr {
 			x = &Member{EB: EB{Pos: pos}, X: x, Name: name}
 		case p.is("?."):
 			p.adv()
+			if t := p.tok(); t.Kind == TInt {
+				// tuple field of a nullable tuple: e?.0
+				p.adv()
+				x = &Member{EB: EB{Pos: pos}, X: x, Name: t.S, Safe: true}
+				continue
+			}
 			name := p.ident()
 			x = &Member{EB: EB{Pos: pos}, X: x, Name: name, Safe: true}
 		case p.is("("):

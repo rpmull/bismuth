@@ -5,6 +5,7 @@ first ("apple", 5) last ("pear", 4) firstKey apple lastKey pear
 floor c ("banana", 6) floor cherry ("cherry", 6) floor a null
 ceiling c ("cherry", 6) ceiling cherry ("cherry", 6) ceiling z null
 lower cherry ("banana", 6) higher cherry ("date", 4) higher pear null
+entry fields with ?.: banana 6 none
 range [b, g) ["banana", "cherry", "date", "fig"] count 4 empty range 0
 rangeFrom f ["fig", "kiwi", "pear"] rangeTo cherry ["apple", "banana"]
 desc ["pear", "kiwi", "fig", "date", "cherry", "banana", "apple"]

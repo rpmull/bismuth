@@ -12,6 +12,7 @@ fn main() {
     print("floor c {m.floor("c")} floor cherry {m.floor("cherry")} floor a {m.floor("a")}");
     print("ceiling c {m.ceiling("c")} ceiling cherry {m.ceiling("cherry")} ceiling z {m.ceiling("z")}");
     print("lower cherry {m.lower("cherry")} higher cherry {m.higher("cherry")} higher pear {m.higher("pear")}");
+    print("entry fields with ?.: {m.floor("c")?.0 ?? "-"} {m.ceiling("c")?.1 ?? -1} {m.higher("pear")?.0 ?? "none"}");
     var r = List<str>();
     for k, v in m.range("b", "g") { ref r.push(k); }
     print("range [b, g) {r} count {m.countRange("b", "g")} empty range {m.countRange("g", "b")}");
