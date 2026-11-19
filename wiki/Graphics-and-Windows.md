@@ -6,12 +6,12 @@ at run time, so a program that uses graphics still **starts on any
 machine** and gets an error value, not a loader failure, when a driver is
 missing.
 
-| Module | What it does | Backends |
+| Namespace | What it does | Backends |
 |---|---|---|
-| `window` | native windows and input events | Win32, X11 (xcb), Cocoa |
-| `gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
-| `image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
-| `objc` | the Objective-C runtime | macOS |
+| `std.window` | native windows and input events | Win32, X11 (xcb), Cocoa |
+| `std.gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
+| `std.gfx.image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
+| `std.interop.objc` | the Objective-C runtime | macOS |
 
 The renderer is being built in slices. **Today `gfx` clears and presents
 frames**; buffers, pipelines, shaders and draws come in the next slice
@@ -24,10 +24,10 @@ SDL, GLFW, sokol, bgfx and WebGPU, is in
 This is [`examples/window/main.bi`](../examples/window/main.bi), trimmed:
 
 ```bismuth
-import window;
-import gfx;
-import os;
-import time;
+import std.window;
+import std.gfx;
+import std.os;
+import std.time;
 
 fn main() {
     let w = match window.open({ title: "bismuth", width: 960, height: 540 }) {
@@ -170,7 +170,7 @@ raylib-style API.
 
 ## objc
 
-`import objc;` exposes the Objective-C runtime on macOS:
+`import std.interop.objc;` exposes the Objective-C runtime on macOS:
 
 | | |
 |---|---|
@@ -182,5 +182,5 @@ raylib-style API.
 | `objc.subclass(name, base, methods)`, `setTag`/`tag` | define classes (delegates, views) at run time, with `export c fn` methods |
 | `objc.poolPush()`, `objc.poolPop()` | autorelease pools |
 
-`std/window_darwin.bi` and `std/gfx/sys_darwin.bi` are complete examples of
+`std/window/window_darwin.bi` and `std/gfx/sys_darwin.bi` are complete examples of
 driving Cocoa and Metal this way.

@@ -23,7 +23,8 @@ long bigSum(Big b) { return (long)(b.a + 10 * b.b + 100 * b.c + 1000 * b.d); }
 `
 
 const cfnProg = `
-import dl;
+import std.interop.dl;
+import std.os;
 struct Pair { f64 a; f64 b; }
 struct Big { f64 a; f64 b; f64 c; f64 d; }
 struct V3 { f32 x; f32 y; f32 z; }

@@ -4,7 +4,7 @@
 // (points times the backing scale). Events are read with
 // nextEventMatchingMask on the main thread, which is where main runs.
 
-import objc;
+import std.interop.objc;
 
 struct NSPoint { f64 x; f64 y; }
 struct NSSize { f64 w; f64 h; }

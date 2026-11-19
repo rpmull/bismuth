@@ -9,7 +9,7 @@
 // replace that when draws arrive. The window surface comes from
 // vkSurface (surface_<os>.bi).
 
-import dl;
+import std.interop.dl;
 
 const VK_SUCCESS = 0;
 const VK_SUBOPTIMAL = 1000001003;

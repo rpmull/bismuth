@@ -43,7 +43,7 @@ What Bismuth takes from them:
   enum. Text input (UTF-8 characters, IME) is a separate event kind for
   later. Games bind physical keys, and text is a GUI concern.
 
-The slice's API (`std/window.bi`):
+The slice's API (`std/window/window.bi`, `import std.window;`):
 
 ```bismuth
 let w = window.open({ title: "game", width: 1280, height: 720, resizable: true })?;

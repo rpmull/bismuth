@@ -16,9 +16,9 @@
 // NetError.Unsupported. On Windows OpenSSL has no default CA store: give
 // Options.caFile or set SSL_CERT_FILE.
 
-import net;
-import dl;
-import os;
+import std.net;
+import std.interop.dl;
+import std.os;
 
 // Options for a TLS client. Every field has a default.
 struct Options {

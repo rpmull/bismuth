@@ -776,9 +776,20 @@ fn main() {
 }
 ```
 
-`import x;` finds `x.bi` beside the importing file first, then the standard
-library. The prelude (`List`, `Map`, `print`, vectors, `Rc`, tasks...) is
-always visible without an import. See the
+Module names are **dotted namespaces, as in C#**. The last part is the name
+you use in code, and `as` gives another:
+
+```bismuth
+import game.physics;         // game/physics.bi, used as physics.step(...)
+import std.net.http;         // the standard library, used as http.get(...)
+import std.collections as c; // c.Set<int>()
+```
+
+Names starting with `std.` are the standard library (`std.net`,
+`std.net.http`, `std.io.fs`, `std.collections`, ...); every other name is
+one of your files, with dots as folders. The prelude (`List`, `Map`,
+`print`, vectors, `Rc`, tasks...) is `std.core` and always visible without
+an import. See the
 [Standard library overview](Standard-Library.md#how-imports-work).
 
 ## `unsafe`

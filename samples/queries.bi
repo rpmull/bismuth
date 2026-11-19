@@ -3,7 +3,7 @@
 //
 //   bic run queries.bi
 
-import linq;
+import std.linq;
 
 struct Player {
     str name;

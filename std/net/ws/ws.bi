@@ -13,10 +13,10 @@
 // the peer is answered and ends recv with WsError.Closed. Also here: the
 // SHA-1 and base64 the handshake needs.
 
-import net;
-import http;
-import tls;
-import rand;
+import std.net;
+import std.net.http;
+import std.net.tls;
+import std.rand;
 
 enum WsError {
     from net.NetError,

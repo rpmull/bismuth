@@ -12,7 +12,7 @@
 // consumes the adapter, whatever state next left it in. Neither allocates
 // per element.
 
-import collections;
+import std.collections;
 
 // SliceIter yields copies of a Slice's elements (List and Slice queries).
 struct SliceIter<T> {

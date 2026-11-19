@@ -1,6 +1,6 @@
 // image: in-memory RGBA images with img[x, y] access, saved as PPM/PGM.
 
-import fs;
+import std.io.fs;
 
 struct Color {
     u8 r;

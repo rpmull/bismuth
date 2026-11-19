@@ -1,7 +1,7 @@
 // gfx on macOS: Metal, drawing into a CAMetalLayer set on the window's
 // content view. Vulkan (MoltenVK) can join later through vulkan.bi.
 
-import objc;
+import std.interop.objc;
 
 const VK_LIB = "libvulkan.1.dylib";
 const VK_SURFACE_EXT = "VK_EXT_metal_surface";

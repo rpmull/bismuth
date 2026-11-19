@@ -2,7 +2,7 @@
 // expression (they live until the loop ends), and a value unwrapped with
 // ? or ! can be used directly as an argument or receiver. Tracked counts
 // live values, so every block must end at 0.
-import linq;
+import std.linq;
 
 fn live() : *int unsafe { mem.cast<int>(core.static<[1]int>("test.live")) }
 

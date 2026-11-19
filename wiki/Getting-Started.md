@@ -100,7 +100,7 @@ A few things to notice already:
 ## 3. A slightly bigger program
 
 ```bismuth
-import os;
+import std.os;
 
 struct Item {
     str name;
@@ -225,14 +225,18 @@ with a `main`, plus the modules it imports:
 
 ```
 mygame/
-├── main.bi        // import physics; import render as r;
+├── main.bi        // import physics; import render as r; import ai.pathing;
 ├── physics.bi     // a module: its top-level declarations are importable
-└── render.bi
+├── render.bi
+└── ai/
+    └── pathing.bi // import ai.pathing; then pathing.find(...)
 ```
 
-`import physics;` looks for `physics.bi` beside the importing file, then in
-the standard library. A local file with the same name as a std module
-shadows it. Per-OS variants (`render_linux.bi`, `render_windows.bi`,
+Module names are dotted namespaces, as in C#: `import physics;` reads
+`physics.bi` beside the main file, and `import ai.pathing;` reads
+`ai/pathing.bi`. The standard library is everything under `std.`
+(`import std.io.fs;`, `import std.net.http;`), so your files never clash
+with it. Per-OS variants (`render_linux.bi`, `render_windows.bi`,
 `render_darwin.bi`, or `render_unix.bi`) are picked automatically for the
 target when there's no plain `render.bi`. See
 [Standard library overview](Standard-Library.md#how-imports-work).

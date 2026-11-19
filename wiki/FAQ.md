@@ -175,7 +175,8 @@ check their range. Use `T.check(x)` when you want an error instead.
 
 **Is there a package manager?**
 Not yet. Share modules as `.bi` files or git submodules beside your
-program; `import name;` finds `name.bi` next to the importing file. A
+program; `import name;` finds `name.bi` next to the main file, and
+`import vendor.lib;` finds `vendor/lib.bi`. A
 project manifest is on the [Roadmap](Roadmap.md#toolchain-and-compiler).
 
 **How stable is the language?**

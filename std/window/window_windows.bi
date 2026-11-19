@@ -5,7 +5,7 @@
 //
 // Build with `bic build --gui` for a program with no console window.
 
-import dl;
+import std.interop.dl;
 
 @link("user32") extern c fn RegisterClassExW(*WndClassEx wc) : u16;
 @link("user32") extern c fn CreateWindowExW(u32 exStyle, *u16 cls, *u16 title, u32 style, i32 x, i32 y, i32 w, i32 h, *u8 parent, *u8 menu, *u8 inst, *u8 param) : *u8;

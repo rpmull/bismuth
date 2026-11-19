@@ -6,7 +6,7 @@
 // Keys: X servers on Linux number keys as evdev code + 8, which is what
 // keyFromEvdev takes, so no keymap library is needed for physical keys.
 
-import dl;
+import std.interop.dl;
 
 type XcbConnect = extern c fn(*u8, *i32) : *u8;
 type XcbConnErr = extern c fn(*u8) : i32;

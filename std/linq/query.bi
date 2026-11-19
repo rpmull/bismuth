@@ -31,7 +31,7 @@
 // as in `for w in s.split(" ").query()`, lives until the end of its
 // statement or loop).
 
-import collections;
+import std.collections;
 
 struct Query<I, T> {
     priv I it;

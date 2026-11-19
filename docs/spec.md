@@ -57,7 +57,7 @@ The compiler warns when a name breaks the convention for its kind.
 | Types, enums, enum variants | PascalCase | `PlayerState`, `Team.Red` |
 | Functions, methods, variables, fields | camelCase | `getValue`, `playerSpeed` |
 | Constants | SCREAMING_CASE | `MAX_PARTICLES` |
-| Modules | lowercase | `net`, `fs` |
+| Modules and namespaces | lowercase, dotted | `std.net.http`, `game.world` |
 
 ### Literals
 
@@ -479,6 +479,28 @@ parallel for p in particles reduce (+) alive = 0 {
 
 For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
 
+## Modules and namespaces
+
+A file is a module. Modules are named with dotted namespaces, as in C#: each part is a lowercase identifier, and the name maps to a path.
+
+```bismuth
+import std.net.http;          // the standard library: std/net/http/
+import std.collections as c;  // under another name
+import game.world;            // your own: game/world.bi beside this file
+
+fn main() {
+    let r = http.get("https://example.com")?;
+    let s = c.Set<int>();
+    world.load("level1");
+}
+```
+
+- **Names.** The last part of the namespace is the name the code uses (`http` for `std.net.http`); `as` picks another. Two imports that would give one file the same name are an error until one is renamed with `as`.
+- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.io.fs`, `std.io.compression.lz4`, `std.os`, `std.time`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
+- **Your modules.** Any other name is a module of your program, found relative to the importing program's directory: `game.world` is `game/world.bi`. Names under `std` are reserved for the standard library, so your files never shadow it.
+- **Per-OS files.** When there's no `world.bi`, `import game.world` takes the target's `world_linux.bi`, `world_windows.bi` or `world_darwin.bi`, or `world_unix.bi` on Linux and macOS. A std namespace is the `.bi` files of its directory, and its per-OS files are chosen the same way.
+- **Explicit.** A module is visible only through an import: `fs.read(...)` without `import std.io.fs;` is an error that names the import to add.
+
 ## Built-ins
 
 ### Vector and matrix math
@@ -511,7 +533,7 @@ eprint("warning: {msg}");                     // to stderr
 
 ### Networking
 
-The `net` module needs one line for the common case. Every option has a default and is set in one struct literal.
+The `std.net` module needs one line for the common case. Every option has a default and is set in one struct literal.
 
 ```bismuth
 let server = net.listen(":7777")?;                      // TCP, defaults
@@ -607,7 +629,9 @@ This small multiplayer particle demo uses every feature above: C interop, packed
 
 ```bismuth
 import raylib as rl;   // raylib.bi: bindings from `bic bindgen raylib.h`
-import net;
+import std.net;
+import std.io.fs;
+import png;            // png.bi beside this file
 
 const MAX_PARTICLES = 4096;
 const TICK_RATE     = 60;

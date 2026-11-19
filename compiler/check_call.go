@@ -129,11 +129,7 @@ func (c *Checker) checkCall1(call *Call, want Type) Type {
 		}
 		s := c.curScope().lookup(fn.Name)
 		if s == nil {
-			if m := c.loadStd(fn.Name); m != nil {
-				c.errf(fn.Pos, "%s is a module, not a function", fn.Name)
-				return tVoid
-			}
-			c.errf(fn.Pos, "undefined function %s", fn.Name)
+			c.errf(fn.Pos, "undefined function %s%s", fn.Name, c.stdHint(fn.Name))
 			c.checkArgsLoose(call)
 			return tVoid
 		}
@@ -278,7 +274,7 @@ func (c *Checker) memberCall(call *Call, m *Member, want Type) Type {
 		return c.cCall(call, m, xv.C)
 	case *IntrinsicModT:
 		if xv.Name == "core" && !coreIntrinsics[m.Name] {
-			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+			if cm := c.loadStd(stdRoot + ".core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
 				m.X.setTy(&ModuleT{Mod: cm})
 				return c.memberCall(call, m, want)
 			}

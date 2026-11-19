@@ -10,9 +10,9 @@
 // generated binary encoding (core.encode). TCP messages are framed with a
 // 4-byte little-endian length; a UDP message is one datagram.
 
-import http;
-import tls;
-import lz4;
+import std.net.http;
+import std.net.tls;
+import std.io.compression.lz4;
 
 // The socket calls (c_socket ... c_getsockname), the numbers that differ
 // between systems (SOL_SOCKET, SO_REUSEADDR, MSG_NOSIGNAL, AI_ADDR_OFF), the

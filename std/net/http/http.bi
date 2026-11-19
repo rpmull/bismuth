@@ -16,9 +16,9 @@
 // server parses requests (bodies too), routes them by method and path
 // pattern, and serves each connection on its own task.
 
-import net;
-import tls;
-import ws;
+import std.net;
+import std.net.tls;
+import std.net.ws;
 
 enum HttpError {
     BadUrl(str url),

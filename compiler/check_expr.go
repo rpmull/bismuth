@@ -557,12 +557,7 @@ func (c *Checker) checkIdent(v *Ident, want Type) Type {
 	}
 	s := c.curScope().lookup(v.Name)
 	if s == nil {
-		if m := c.loadStd(v.Name); m != nil {
-			s = &Symbol{Name: v.Name, Kind: SModule, Mod: m}
-		}
-	}
-	if s == nil {
-		c.errf(v.Pos, "undefined: %s", v.Name)
+		c.errf(v.Pos, "undefined: %s%s", v.Name, c.stdHint(v.Name))
 		return tVoid
 	}
 	v.Sym = s
@@ -656,7 +651,7 @@ func (c *Checker) checkMember(m *Member, want Type) Type {
 		return c.cMember(m, xv.C, want)
 	case *IntrinsicModT:
 		if xv.Name == "core" && !coreIntrinsics[m.Name] {
-			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+			if cm := c.loadStd(stdRoot + ".core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
 				m.X.setTy(&ModuleT{Mod: cm})
 				return c.moduleMember(m, cm, want)
 			}

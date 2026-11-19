@@ -16,7 +16,7 @@ The design and how it compares with Zig, Rust, Go, Odin and others is in
 ## Declaring C functions by hand
 
 ```bismuth
-import dl;
+import std.interop.dl;
 
 extern c fn abs(i32 x) : i32;                      // no @link: from the C library
 @cname("getpid") extern c fn processId() : i32;    // a Bismuth name for a C symbol
@@ -175,12 +175,12 @@ pointers work everywhere.
 
 ## Loading libraries at run time
 
-`import dl;` loads shared libraries while the program runs. That's how
+`import std.interop.dl;` loads shared libraries while the program runs. That's how
 `std gfx` finds Vulkan or Direct3D without requiring them at startup, and
 how `tls` finds OpenSSL.
 
 ```bismuth
-import dl;
+import std.interop.dl;
 
 type GetVersion = extern c fn(*u32) : i32;
 
@@ -213,7 +213,7 @@ from `core.fnAddr` of an `export c fn`.
 
 ## Objective-C
 
-On macOS, `import objc;` gives the Objective-C runtime (`cls`, `sel`,
+On macOS, `import std.interop.objc;` gives the Objective-C runtime (`cls`, `sel`,
 `send<T>`, `nsString`, `subclass`, autorelease pools), which is how
 `std window` drives Cocoa. See
 [Windows and graphics](Graphics-and-Windows.md#objc).

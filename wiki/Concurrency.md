@@ -87,7 +87,7 @@ independent**: each one may write only to its own element, and shared data
 can only be read.
 
 ```bismuth
-import image;
+import std.gfx.image;
 
 struct Particle { vec3 pos; vec3 vel; f32 life; }
 

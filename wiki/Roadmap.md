@@ -20,7 +20,8 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#19](https://git.philab.io/ryan/bismuth/issues/19) | **App packaging** | `bic build --app` for macOS `.app` bundles (Info.plist, icon, signing, a path to notarization); a `.rsrc` section for Windows executables (manifest with DPI awareness, icon, version info). |
 | [#20](https://git.philab.io/ryan/bismuth/issues/20) | **Struct-valued C callbacks on Windows** | `export c fn` taking or returning structs by value under the Win64 convention, and COM methods that return structs (needed by D3D12). |
 
-Recently finished: build profiles and gcc-style flags (#8), checked-in C
+Recently finished: C#-style dotted namespaces for imports, with the
+standard library under `std` (`import std.net.http;`), build profiles and gcc-style flags (#8), checked-in C
 bindings with `bic bindgen` (#7), `bic install`/`upgrade`/`uninstall`
 (#6), windows and a rendered frame on all three OSes (#10), and a fix for
 match arms ending in a bound error value (#22).

@@ -287,6 +287,51 @@ func (c *Checker) LoadMain(path, src string) *Module {
 	return m
 }
 
+// stdRoot is the namespace the standard library lives in (std.net,
+// std.net.http, ...). User modules can't be named under it.
+const stdRoot = "std"
+
+func isStdPath(name string) bool { return name == stdRoot || strings.HasPrefix(name, stdRoot+".") }
+
+// stdNamespaces lists the importable std namespaces, when the std source can
+// list them.
+func (c *Checker) stdNamespaces() []string {
+	if ml, ok := c.std.(interface{ Modules() []string }); ok {
+		return ml.Modules()
+	}
+	return nil
+}
+
+// stdHint suggests the std namespace a module name was probably meant to be:
+// the old, flat name of a std module (net, fs) or the last part of one
+// (http for std.net.http).
+func (c *Checker) stdHint(name string) string {
+	var cands, inner []string
+	for _, ns := range c.stdNamespaces() {
+		if strings.HasPrefix(ns, name+".") {
+			inner = append(inner, ns)
+		}
+	}
+	if isStdPath(name) && len(inner) > 0 {
+		sort.Strings(inner)
+		return " (" + name + " only groups other namespaces: " + strings.Join(inner, ", ") + ")"
+	}
+	for _, ns := range c.stdNamespaces() {
+		if ns == stdRoot+".core" {
+			continue
+		}
+		if ns == stdRoot+"."+name || strings.HasSuffix(ns, "."+name) {
+			cands = append(cands, ns)
+		}
+	}
+	if len(cands) == 0 {
+		return ""
+	}
+	sort.Strings(cands)
+	return " (the standard library's is " + strings.Join(cands, " or ") + ": import " + cands[0] + ";)"
+}
+
+// loadStd loads a std namespace by its full name, std.net say.
 func (c *Checker) loadStd(name string) *Module {
 	if m, ok := c.mods["std:"+name]; ok {
 		return m
@@ -365,14 +410,17 @@ func (c *Checker) collect(m *Module) {
 				continue
 			}
 			var im *Module
-			if !m.IsStd {
+			if isStdPath(imp.Path) {
+				im = c.loadStd(imp.Path)
+			} else if !m.IsStd {
 				im = c.loadUser(imp.Path, imp.Pos)
 			}
 			if im == nil {
-				im = c.loadStd(imp.Path)
+				c.errf(imp.Pos, "unknown module %s%s", imp.Path, c.stdHint(imp.Path))
+				continue
 			}
-			if im == nil {
-				c.errf(imp.Pos, "unknown module %s", imp.Path)
+			if old, ok := m.Scope.Syms[imp.Alias]; ok && old.Kind == SModule && old.Mod != im && old.Pos.File == imp.Pos.File {
+				c.errf(imp.Pos, "%s is already imported as %s at %s; import one of them under another name (import %s as ...)", imp.Alias, old.Mod.Name, old.Pos, imp.Path)
 				continue
 			}
 			m.Scope.Syms[imp.Alias] = &Symbol{Name: imp.Alias, Kind: SModule, Mod: im, Pos: imp.Pos}

@@ -232,13 +232,6 @@ func (a *Analysis) ScopeCompletions(l Loc) []Completion {
 			add(entCompletion(s.Name, e))
 		}
 	}
-	if ml, ok := a.std.(interface{ Modules() []string }); ok {
-		for _, n := range ml.Modules() {
-			if n != "core" {
-				add(Completion{Label: n, Kind: EModule, Detail: "std module " + n})
-			}
-		}
-	}
 	return out
 }
 

@@ -14,7 +14,7 @@
 // Every function here is unsafe in effect: nothing checks that a method
 // has the type it is called with.
 
-import dl;
+import std.interop.dl;
 
 struct Runtime {
     *u8 msgSend;

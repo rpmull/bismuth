@@ -2,7 +2,7 @@
 // live values (made + cloned - dropped); each block must end at 0, and a
 // double drop would show as a negative count. Rc reference counts check
 // the same for shared values.
-import collections;
+import std.collections;
 
 fn live() : *int unsafe { mem.cast<int>(core.static<[1]int>("test.live")) }
 

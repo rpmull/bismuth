@@ -1,5 +1,5 @@
 // linq: every operator, over Lists of numbers, strings and structs.
-import linq;
+import std.linq;
 
 struct Person {
     str name;

@@ -22,8 +22,8 @@
 // then D3D11 on Windows; Metal on macOS. BISMUTH_GFX=vulkan|d3d11|metal
 // overrides Auto.
 
-import window;
-import os;
+import std.window;
+import std.os;
 
 enum Backend { Auto, Vulkan, D3D11, Metal }
 

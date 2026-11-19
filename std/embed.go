@@ -8,15 +8,18 @@ import (
 	"strings"
 )
 
-//go:embed *.bi core/*.bi gfx/*.bi collections/*.bi linq/*.bi
+//go:embed core collections linq gfx io interop net os rand time window
 var files embed.FS
 
-// Source serves std modules for one target OS: a module is either
-// std/<name>.bi or the .bi files of directory std/<name>/. Files named
+// Root is the namespace the standard library lives in: std.net is
+// directory std/net, std.net.http is std/net/http, and so on.
+const Root = "std"
+
+// Source serves std modules for one target OS. A module is a namespace,
+// std.<a>.<b>, made of the .bi files directly in directory std/<a>/<b>/
+// (the namespaces nested in it are directories of their own). Files named
 // <base>_<os>.bi belong to that OS only, and <base>_unix.bi to Linux and
-// macOS; the others are shared. A module std/<name>.bi also takes the
-// std/<name>_<os>.bi (or _unix) files beside it. The "core" module is the
-// prelude.
+// macOS; the others are shared. std.core is the prelude.
 type Source struct {
 	// OS is the target: "linux" (the default when empty), "windows" or "darwin".
 	OS string
@@ -54,41 +57,50 @@ func (s Source) wants(o string) bool {
 	return o == t
 }
 
-func (Source) Prelude() []string { return []string{"core"} }
+func (Source) Prelude() []string { return []string{Root + ".core"} }
 
-func (s Source) Module(name string) (map[string]string, bool) {
-	out := map[string]string{}
-	if ents, err := fs.ReadDir(files, name); err == nil {
-		for _, e := range ents {
-			if strings.HasSuffix(e.Name(), ".bi") && s.wants(fileOS(e.Name())) {
-				b, _ := files.ReadFile(path.Join(name, e.Name()))
-				out[path.Join(name, e.Name())] = string(b)
-			}
+// dir maps a namespace (std.net.http) to its embedded directory (net/http).
+func dir(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, Root+".")
+	if !ok || rest == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(rest, ".") {
+		if seg == "" || strings.ContainsAny(seg, "/\\") {
+			return "", false
 		}
-		return out, len(out) > 0
 	}
-	if fileOS(name+".bi") != "" {
-		return nil, false // per-OS files are parts of a module, not modules
+	return strings.ReplaceAll(rest, ".", "/"), true
+}
+
+// Module returns the target's files of namespace name (std.net), keyed by
+// their embedded path (net/net.bi).
+func (s Source) Module(name string) (map[string]string, bool) {
+	d, ok := dir(name)
+	if !ok {
+		return nil, false
 	}
-	b, err := files.ReadFile(name + ".bi")
+	ents, err := fs.ReadDir(files, d)
 	if err != nil {
 		return nil, false
 	}
-	out[name+".bi"] = string(b)
-	for _, o := range osNames {
-		if !s.wants(o) {
+	out := map[string]string{}
+	any := false
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".bi") {
 			continue
 		}
-		part := name + "_" + o + ".bi"
-		if b, err := files.ReadFile(part); err == nil {
-			out[part] = string(b)
+		any = true
+		if s.wants(fileOS(e.Name())) {
+			b, _ := files.ReadFile(path.Join(d, e.Name()))
+			out[path.Join(d, e.Name())] = string(b)
 		}
 	}
-	return out, true
+	return out, any
 }
 
-// File returns the source of one std file, by its embedded path ("net.bi",
-// "core/vec.bi") or as diagnostics name it ("std/net.bi").
+// File returns the source of one std file, by its embedded path ("net/net.bi",
+// "core/vec.bi") or as diagnostics name it ("std/net/net.bi").
 func (Source) File(name string) (string, bool) {
 	b, err := files.ReadFile(strings.TrimPrefix(name, "std/"))
 	if err != nil {
@@ -109,17 +121,23 @@ func (Source) Files() []string {
 	return out
 }
 
-// Modules lists the importable std module names.
+// Modules lists the importable std namespaces (std.net, std.net.http, ...):
+// the directories holding .bi files.
 func (Source) Modules() []string {
 	var out []string
-	ents, _ := fs.ReadDir(files, ".")
-	for _, e := range ents {
-		n := strings.TrimSuffix(e.Name(), ".bi")
-		// fs_windows.bi and the like are parts of fs, not modules of their own
-		if (e.IsDir() || strings.HasSuffix(e.Name(), ".bi")) && fileOS(e.Name()) == "" {
-			out = append(out, n)
+	fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || p == "." {
+			return nil
 		}
-	}
+		ents, _ := fs.ReadDir(files, p)
+		for _, e := range ents {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".bi") {
+				out = append(out, Root+"."+strings.ReplaceAll(p, "/", "."))
+				break
+			}
+		}
+		return nil
+	})
 	return out
 }
 

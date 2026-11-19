@@ -195,7 +195,7 @@ func (s *Server) importItems(d *document) []CompletionItem {
 	a := s.analysis(d, false)
 	var items []CompletionItem
 	for _, m := range a.StdModules() {
-		if m == "core" {
+		if m == "std.core" {
 			continue
 		}
 		items = append(items, CompletionItem{Label: m, Kind: ciModule, Detail: "std module", SortText: "1" + m})

@@ -2,7 +2,7 @@
 // (bic warns about the Win32 names below: they are the C names.)
 // w` as events (WndProc, scancode mapping, mouse coordinates, wheel,
 // resize, close). Run by tools/ci/check-gui.sh; output in events_windows.out.
-import window;
+import std.window;
 
 @link("user32") extern c fn PostMessageW(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i32;
 @link("user32") extern c fn SetWindowPos(*u8 hwnd, *u8 after, i32 x, i32 y, i32 w, i32 h, u32 flags) : i32;

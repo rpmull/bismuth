@@ -13,9 +13,9 @@
 //   bic run main.bi
 
 import gfx as rl;
-import net;
-import fs;
-import image;
+import std.net;
+import std.io.fs;
+import std.gfx.image;
 
 const MAX_PARTICLES = 4096;
 const TICK_RATE     = 60;
