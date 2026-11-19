@@ -30,6 +30,7 @@ func (c *Ctx) ComputeAttrs() {
 		}
 	}
 	c.attrs = attrs
+	c.nocap = nil // recomputed below, after the attributes
 	importAttr := func(name string) (nw, nr, nio, term bool) {
 		f := c.funcs[name]
 		if f == nil || f.Linkage != ir.LinkImport {
@@ -106,6 +107,7 @@ func (c *Ctx) ComputeAttrs() {
 			a.Terminate = false
 		}
 	}
+	c.computeNoCapture(fs)
 }
 
 func hasCycle(f *ir.Func) bool {

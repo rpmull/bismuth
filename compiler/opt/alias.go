@@ -85,16 +85,25 @@ func typeClass(t ir.Type) uint8 {
 type aliasInfo struct {
 	c       *Ctx
 	escaped map[*ir.Value]bool // alloca -> address escapes
-	tbaa    bool               // type-based rules apply in this function
+	// local: escaping allocas whose address only reaches nocapture
+	// parameters of direct calls (see nocapture.go). No pointer that is
+	// not derived from such a slot can point into it, and only calls that
+	// receive it as an argument can access it.
+	local map[*ir.Value]bool
+	tbaa  bool // type-based rules apply in this function
 }
 
 func newAliasInfo(c *Ctx, f *ir.Func) *aliasInfo {
-	ai := &aliasInfo{c: c, escaped: map[*ir.Value]bool{}}
+	ai := &aliasInfo{c: c, escaped: map[*ir.Value]bool{}, local: map[*ir.Value]bool{}}
 	ai.tbaa = c != nil && c.TypeBasedAlias && !c.Punning[f.Name]
 	u := f.Users()
 	for _, v := range f.Entry().Values {
 		if v.Op == ir.OpAlloca {
-			ai.escaped[v] = allocaEscapes(v, u)
+			esc := allocaEscapes(v, u)
+			ai.escaped[v] = esc
+			if esc && c != nil && c.nocap != nil && c.capturesFree(v, u) {
+				ai.local[v] = true
+			}
 		}
 	}
 	return ai
@@ -173,6 +182,13 @@ func (ai *aliasInfo) nonEscapingAlloca(v *ir.Value) bool {
 	return ok && !esc
 }
 
+// privateAlloca reports whether v is an alloca that no pointer outside its
+// own derivations can reach: non-escaping, or passed only to nocapture
+// parameters.
+func (ai *aliasInfo) privateAlloca(v *ir.Value) bool {
+	return ai.nonEscapingAlloca(v) || ai.local[v]
+}
+
 func (ai *aliasInfo) mayAlias(a, b memLoc) bool {
 	if sameBase(a.base, b.base) {
 		if a.known && b.known && a.size >= 0 && b.size >= 0 {
@@ -183,7 +199,7 @@ func (ai *aliasInfo) mayAlias(a, b memLoc) bool {
 	if identified(a.base) && identified(b.base) {
 		return false
 	}
-	if ai.nonEscapingAlloca(a.base) || ai.nonEscapingAlloca(b.base) {
+	if ai.privateAlloca(a.base) || ai.privateAlloca(b.base) {
 		return false
 	}
 	// type-based: with the frontend's guarantee that memory is only read
@@ -291,9 +307,12 @@ func (ai *aliasInfo) writes(w *ir.Value, l memLoc) bool {
 		if ai.nonEscapingAlloca(l.base) || ai.roGlobal(l.base) {
 			return false
 		}
+		if ai.local[l.base] && !callArgBasedOn(w, l.base) {
+			return false
+		}
 		return ai.callWrites(w)
 	case ir.OpFence:
-		return !ai.nonEscapingAlloca(l.base)
+		return !ai.privateAlloca(l.base)
 	}
 	if wl, ok := ai.writeLoc(w); ok {
 		return ai.mayAlias(wl, l)
@@ -321,9 +340,12 @@ func (ai *aliasInfo) reads(w *ir.Value, l memLoc) bool {
 		if ai.nonEscapingAlloca(l.base) {
 			return false
 		}
+		if ai.local[l.base] && !callArgBasedOn(w, l.base) {
+			return false
+		}
 		return ai.callReads(w)
 	case ir.OpFence:
-		return !ai.nonEscapingAlloca(l.base)
+		return !ai.privateAlloca(l.base)
 	}
 	return false
 }

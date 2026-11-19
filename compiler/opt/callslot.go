@@ -154,6 +154,10 @@ func escapesOnlyAfter(a, m *ir.Value, u *ir.UseInfo, dom *ir.DomTree) bool {
 // stored to (as the address), copied to/from, compared, or passed to a
 // parameter that does not capture either.
 func paramNoCapture(c *Ctx, callee *ir.Func, k int, memo map[[2]interface{}]bool, depth int) bool {
+	if c != nil && c.nocap != nil {
+		// the module-wide fixed point (nocapture.go) is sound for recursion
+		return c.ParamNoCapture(callee.Name, k)
+	}
 	key := [2]interface{}{callee.Name, k}
 	if r, ok := memo[key]; ok {
 		return r

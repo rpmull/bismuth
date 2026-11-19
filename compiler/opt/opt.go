@@ -82,6 +82,7 @@ type Ctx struct {
 
 	funcs map[string]*ir.Func
 	attrs map[string]*FuncAttrs
+	nocap map[string][]bool // per defined function: parameter k is nocapture
 }
 
 // FuncAttrs are inferred function properties.
