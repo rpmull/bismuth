@@ -12,6 +12,7 @@ BIC=${1:-bic}
 [ $# -gt 0 ] && shift
 RUNS=${RUNS:-3}
 case "$BIC" in */*) BIC=$(cd "$(dirname "$BIC")" && pwd)/$(basename "$BIC") ;; esac
+case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") ;; esac
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
@@ -19,10 +20,7 @@ BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
 # BASE=path/to/another/bic adds its default build, to compare compilers
-if [ -n "$BASE" ]; then
-    case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") ;; esac
-    PROFILES="base|$PROFILES"
-fi
+[ -n "$BASE" ] && PROFILES="base|$PROFILES"
 command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')
 printf "%-6s %-22s %8s %8s  %s\n" bench profile compile run output
 for b in $BENCHES; do

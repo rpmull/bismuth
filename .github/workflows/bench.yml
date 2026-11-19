@@ -64,6 +64,9 @@ jobs:
             echo "::endgroup::"
             echo "::group::$b: machine code of its own functions"
             ./bic build -o /tmp/bench-$b bench/$b.bi
-            objdump -d --no-show-raw-insn -M intel /tmp/bench-$b | awk -v m="$b" '$0 ~ "^[0-9a-f]+ <(" m "\\.|[A-Z])" {p=1} /^$/ {if (p) print; p=0} p'
+            objdump -d --no-show-raw-insn -M intel /tmp/bench-$b | awk -v m="$b" '$0 ~ "^[0-9a-f]+ <(main>|" m "\\.|[A-Z])" {p=1} /^$/ {if (p) print; p=0} p'
+            echo "::endgroup::"
+            echo "::group::$b: gcc -O2 for the C twin"
+            gcc -O2 -S -masm=intel -fno-asynchronous-unwind-tables -o - bench/$b.c
             echo "::endgroup::"
           done
