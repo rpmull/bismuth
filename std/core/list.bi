@@ -470,7 +470,7 @@ impl<K, V> Map<K, V> {
     priv fn findSlot(view self, view K k) : int unsafe {
         if self.cap == 0 { return -1; }
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64(mask));
+        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
         loop {
             let u = self.used[i];
             if u == 0 { return -1; }
@@ -506,7 +506,7 @@ impl<K, V> Map<K, V> {
 
     priv fn insertRaw(ref self, K k, V v) unsafe {
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64(mask));
+        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
         while self.used[i] == 1 { i = (i + 1) & mask; }
         if self.used[i] == 2 { self.tombs -= 1; }
         mem.write(self.ks, i, mem.take(k));
