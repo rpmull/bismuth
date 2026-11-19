@@ -647,11 +647,19 @@ impl<K, V> MapIter<K, V> {
 
 // ---------------------------------------------------------------- Rc
 
+// The box's counts share one word: strong references in the low 32 bits
+// and weak ones in the high 32. All strong references together hold one
+// extra weak count, released when the last of them has dropped the value,
+// so whichever drop takes the weak count to zero frees the box, and never
+// while the value is still being dropped.
 struct RcBox<T> {
-    int strong;
-    int weak;
+    int counts;
     T value;
 }
+
+const int RC_ONE = 1;
+const int RC_WEAK_ONE = 4294967296;
+const int RC_STRONG_MASK = 4294967295;
 
 // Rc<T>: a reference-counted heap value (what `new T { ... }` makes).
 // Fields and methods of T are reached through it directly.
@@ -662,28 +670,29 @@ struct Rc<T> {
 impl<T> Rc<T> {
     fn new(T value) : Rc<T> unsafe {
         let b = mem.alloc<RcBox<T>>(1);
-        mem.write(b, 0, RcBox<T> { strong: 1, weak: 0, value: mem.take(value) });
+        mem.write(b, 0, RcBox<T> { counts: RC_ONE + RC_WEAK_ONE, value: mem.take(value) });
         Rc<T> { p: b }
     }
 
     fn deref(view self) : *T unsafe { mem.addr(self.p[0].value) }
 
-    fn refCount(view self) : int unsafe { core.atomicLoad(mem.addr(self.p[0].strong)) }
+    fn refCount(view self) : int unsafe { core.atomicLoad(mem.addr(self.p[0].counts)) & RC_STRONG_MASK }
 
     fn weak(view self) : Weak<T> unsafe {
-        rcAdd(mem.addr(self.p[0].weak), 1);
+        rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
         Weak<T> { p: self.p }
     }
 
     fn clone(view self) : Rc<T> unsafe {
-        rcAdd(mem.addr(self.p[0].strong), 1);
+        rcAdd(mem.addr(self.p[0].counts), RC_ONE);
         Rc<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
-        if rcAdd(mem.addr(self.p[0].strong), -1) == 1 {
+        if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_ONE) & RC_STRONG_MASK) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
-            if core.atomicLoad(mem.addr(self.p[0].weak)) == 0 {
+            // release the strong references' weak count
+            if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_WEAK_ONE) >> 32) == 1 {
                 mem.free(self.p);
             }
         }
@@ -702,25 +711,24 @@ struct Weak<T> {
 impl<T> Weak<T> {
     // get returns a strong reference if the value is still alive.
     fn get(view self) : Rc<T>? unsafe {
+        let c = mem.addr(self.p[0].counts);
         loop {
-            let s = core.atomicLoad(mem.addr(self.p[0].strong));
-            if s == 0 { return null; }
-            if core.atomicCas(mem.addr(self.p[0].strong), s, s + 1) {
+            let s = core.atomicLoad(c);
+            if (s & RC_STRONG_MASK) == 0 { return null; }
+            if core.atomicCas(c, s, s + RC_ONE) {
                 return Rc<T> { p: self.p };
             }
         }
     }
 
     fn clone(view self) : Weak<T> unsafe {
-        rcAdd(mem.addr(self.p[0].weak), 1);
+        rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
         Weak<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
-        if rcAdd(mem.addr(self.p[0].weak), -1) == 1 {
-            if core.atomicLoad(mem.addr(self.p[0].strong)) == 0 {
-                mem.free(self.p);
-            }
+        if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_WEAK_ONE) >> 32) == 1 {
+            mem.free(self.p);
         }
     }
 }

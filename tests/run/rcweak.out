@@ -1,0 +1,4 @@
+alive true 5 rc 3
+after scope: alive false
+clones 9
+b still 9 rc 1
