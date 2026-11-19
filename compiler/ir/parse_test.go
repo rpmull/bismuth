@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -206,6 +207,42 @@ b0:
 }`)
 	if _, _, err := m.Interp("f"); err != ErrUndefResult {
 		t.Errorf("want undef result, got %v", err)
+	}
+}
+
+// A Trunc to i1 depends on byte 0 only: a flag byte loaded together with
+// the uninitialised padding after it (as mixed-width SROA does for a
+// nullable's has-byte) is defined, and one whose own byte is not set is not.
+func TestInterpTruncToI1(t *testing.T) {
+	src := func(storeOff int) string {
+		return fmt.Sprintf(`func @f() i64 {
+b0:
+  v0:ptr = Alloca [8, 8]
+  v1:i64 = Const [%d]
+  v2:ptr = PtrAdd v0 v1
+  v3:i8 = Const [1]
+  v4:void = Store v2 v3
+  v5:i64 = Load v0
+  v6:i1 = Trunc v5
+  v7:i64 = Const [7]
+  v8:i64 = Const [9]
+  If v6 -> b1 b2
+b1: <- b0
+  Ret v7
+b2: <- b0
+  Ret v8
+}`, storeOff)
+	}
+	m := MustParse(src(0))
+	if err := m.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, err := m.Interp("f"); err != nil || r != 7 {
+		t.Fatalf("defined low byte: got %d %v", r, err)
+	}
+	m = MustParse(src(1))
+	if _, _, err := m.Interp("f"); err == nil || !strings.Contains(err.Error(), "undef") {
+		t.Fatalf("undefined low byte: want a branch-on-undef trap, got %v", err)
 	}
 }
 

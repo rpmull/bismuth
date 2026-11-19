@@ -1,0 +1,21 @@
+Set [4, 8, 16, 42] sum 108
+Deque [42, 23, 16] skip [8, 4]
+Queue [1, 2, 3]
+Stack [42, 23] max 42
+PriorityQueue [4, 8, 15, 16, 23, 42] count 4
+LinkedList [15, 16, 23, 42] back [42, 23]
+SortedMap ["a1", "b2", "c3", "d4"] range 5
+SortedSet [15, 16, 23, 42] desc 42 range [8, 15, 16]
+BitSet [8, 16, 30, 32, 46, 84] last 42
+Counter ["x", "y", "z"]
+MultiMap 3 [1, 2, 5]
+Map ["three", "two"] sum 6
+str chars ['b', 'a', 'n']
+nodes ["n1", "n3", "n4"]
+evens {2, 4, 6, 8, 10, 12, 14, 16, 18, 20} triangular evens [6, 10]
+pipeline results [2, 4, 6, 8, 10] 3 2 10 3 [5, 5] 3 9 [4, 4, 2] 9 1 10 2 100
+held by results: 26
+one pulled from a sort: 3, live 34
+after pipelines: live 0
+collected: lookup 3 map 3 pairs 6 live 15
+after collecting: live 0

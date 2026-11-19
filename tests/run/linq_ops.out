@@ -1,0 +1,69 @@
+where [5, 8, 9, 8]
+select [50, 30, 80, 10, 90, 20, 80, 30] to str ["<5>", "<3>"]
+where+select [25, 9, 1, 81, 9]
+indexed [(2, 8), (4, 9), (6, 8)]
+selectMany [1, 2, 2, 3, 3, 3, 4, 4, 4, 4]
+selectMany chars ['t', 'h', 'e', 'q', 'u', 'i', 'c', 'k']
+flatten [1, 2, 3, 4, 5, 6] 21
+take [5, 3, 8] [] 8
+skip [2, 8, 3] [] 8
+takeWhile [5, 3, 8] skipWhile [1, 9, 2, 8, 3]
+skip+take page 2 [5, 6, 7, 8, 9]
+chunk [[5, 3, 8], [1, 9, 2], [8, 3]] 0
+distinct [5, 3, 8, 1, 9, 2]
+distinctBy ["the", "quick"]
+concat [5, 3, 100, 101, 102] 0
+zip [(5, "the"), (3, "quick"), (8, "brown"), (1, "fox")]
+zip with [10, 22, 36]
+order [1, 2, 3, 3, 5, 8, 8, 9] reverse [3, 8, 2, 9, 1, 8, 3, 5]
+orderBy ["the", "fox", "quick", "brown"]
+orderByDescending ["quick", "brown", "the", "fox"]
+orderWith [3, 9, 3, 1, 5, 8, 2, 8]
+stable orderBy ["bob", "dee", "fay", "ann", "cyd", "eve"]
+thenBy ["fay", "eve", "dee", "ann", "bob", "cyd"]
+thenByDescending ["eve:40", "cyd:31", "ann:31", "fay:25", "dee:25", "bob:25"]
+3 keys ["fay", "dee", "bob", "ann", "cyd", "eve"]
+ordered then filtered ["bob", "dee", "fay"]
+large sort matches true len 300
+large stable true
+group oslo (2): ann, dee
+group rome (2): bob, cyd
+group lima (2): eve, fay
+groups by age ["31x2", "25x3", "40x1"]
+grouping format [false: [5, 3, 1, 9, 3], true: [8, 2, 8]]
+join ["ann#2", "bob#1", "bob#3"]
+join+group ["ann=20.0", "bob=10.75"]
+join empty 0
+first 5 8 firstOrNull null null 1
+last 3 3 lastOrNull null null
+single 9 4 singleOrNull null 9 null null
+elementAt 9 elementAtOrNull null null
+any true false true false
+all true false true
+contains true false true
+sequenceEqual true false false
+count 8 2 0
+sum 39 0 33.75 floats 2.0
+min 1 max 9 empty null null strings brown the
+minBy bob maxBy eve empty null
+average 4.875 null 29.5 1.5
+aggregate 39 9 null
+aggregate str the+quick+brown+fox
+scan [5, 8, 16, 17, 26, 28, 36, 39]
+joinStr 5 3 8 1 9 2 8 3 []
+range [3, 4, 5, 6] [] 0
+rangeStep [0, 3, 6, 9] [5, 3, 1] 0
+repeat ["ab", "ab", "ab"] 0
+empty 0 null
+from slice [8, 1, 9] slice.query [5, 3]
+fromIter ['h', 'e', 'o']
+toMap 6 lima ages 25 last wins 8
+toSet 6 true false toSortedSet {1, 2, 3, 5, 8, 9}
+toLookup 3 rome ["bob", "cyd"]
+each ["ann", "cyd", "eve"]
+for loop 9
+built, calls 0
+took 2 [10, 6], calls 2
+first match 64 after 9 pulls
+manual next 5 3 rest [1, 9, 2, 3]
+copies are independent: 6 [5] 5

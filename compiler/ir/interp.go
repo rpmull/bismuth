@@ -642,7 +642,10 @@ func (it *Interpreter) run(f *Func, args []uint64, aund []umask) (uint64, umask,
 					}
 				case v.Op == OpBitcast:
 					u = und[v.Args[0].ID] & fullMask(v.Type)
-				case v.Op == OpTrunc && v.Type != I1:
+				case v.Op == OpTrunc:
+					// the low bytes only; an i1 is bit 0 of byte 0, so a
+					// flag loaded with the padding after it (a widened load
+					// of a nullable's has-byte) is defined when that byte is
 					u = und[v.Args[0].ID] & fullMask(v.Type)
 				case v.Op == OpZExt && v.Args[0].Type != I1:
 					u = und[v.Args[0].ID]

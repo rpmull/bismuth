@@ -1,0 +1,56 @@
+empty 0 true has1 false
+add true true false true len 3
+has true true false
+remove true false len 2 sorted [2, 3]
+grown len 102 has 693 true has 694 false
+removed 100 left [2, 3]
+after churn [2, 3] len 2
+union [1, 2, 3, 4, 5, 6, 7]
+intersect [4, 5]
+difference [1, 2, 3] [6, 7]
+symmetric [1, 2, 3, 6, 7]
+subset true false false superset true
+disjoint true false
+equals true false
+clone is separate: 6 vs 5 equals false
+addAll [1, 2, 3, 4, 5, 6, 7]
+cleared 0 false; reuse true 1
+iterate sum 15
+words 5: ["and", "bat", "cat", "hat", "the"]
+format {"solo"} {}
+struct elements 2 has true false
+bits empty true count 0 first null last null
+add true true false true true
+bits {0, 3, 64, 200} count 4 len 4 cap 256
+has true false true false false
+first 0 last 200
+remove true false false -> {0, 3, 200}
+toggled {0, 5, 200}
+even {0, 2, 4, 6, 8, 10, 12, 14, 16, 18} cap 64
+union count 20 intersect {}
+odd primes {3, 5, 7, 11, 13, 17, 19} even primes {2}
+primes - odd {2, 129} xor {0, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 129}
+in place {3, 5, 7, 11, 13, 17, 19} subset true false
+emptied {} true equals new true
+xor in 10 equals even true
+clone 10 vs 9 list [1, 2, 3, 5, 7, 11, 13, 17, 19, 129]
+clear 0 null
+popCount 8 0 trailingZeros 3 64
+counter {"a": 3, "b": 2, "c": 1, "d": 1} len 4 total 7
+get a 3 z 0 has true
+mostCommon 2 [("a", 3), ("b", 2)]
+adjusted {"d": 6, "a": 2, "b": 2} total 10 has c false
+remove b 2 0 total 8
+keys ["a", "d"]
+iterated 8
+fromList {3: 3, 1: 2, 2: 1} empty false
+counter clone a 3 original a 2
+cleared {} 0 true
+multimap len 4 keys 2 a [1, 3, 1] b [2] c []
+countOf a 3 z 0 has true false
+removeValue true false false a [3, 1] len 3
+removeValue last true has b false len 2
+remove [3, 1] [] len 0 empty true
+iterated 30 keys ["x", "y"]
+multimap clone x [10, 11] original x [10]
+cleared 0 {}

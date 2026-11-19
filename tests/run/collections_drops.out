@@ -1,0 +1,22 @@
+set (30 + clone 30 + union 30): live 90
+set cleared: live 60
+set dropped: live 0
+deque (38 + 38 + 3): live 79
+deque + queue + stack (79 + 2 + 2): live 83
+deque, queue, stack dropped: live 0
+linked list (6 + 6 + 2): live 14
+linked list cleared: live 8
+linked list dropped: live 0
+pq pops 1 2 next 3
+priority queue (28 + 28 + 2 + peek temp gone): live 58
+priority queue dropped: live 0
+sorted map (22 + 22 + 2): live 46
+sorted set (8 + popped 1): live 55
+sorted map cleared: live 33
+sorted map and set dropped: live 0
+counter + multimap (3 + 2 + 3): live 8
+counter and multimap dropped: live 0
+strings 37 name-16 name-0
+rc while held 24
+rc after 1
+end: live 0
