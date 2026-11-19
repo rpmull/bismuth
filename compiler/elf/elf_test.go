@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"git.philab.io/ryan/bismuth/compiler/arm64"
 	. "git.philab.io/ryan/bismuth/compiler/x86"
 )
 
@@ -136,5 +137,87 @@ func TestLibmAndRunpath(t *testing.T) {
 	out, status := runImage(t, img)
 	if out != "1.000\n" || status != 7 {
 		t.Fatalf("got %q status %d", out, status)
+	}
+}
+
+// runARM64 runs an AArch64 image natively on an arm64 Linux host or under
+// qemu-aarch64 (with the cross libc in /usr/aarch64-linux-gnu); it skips
+// the test where neither is available.
+func runARM64(t *testing.T, img []byte) (string, int) {
+	t.Helper()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "prog")
+	if err := os.WriteFile(exe, img, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd, ok := ARM64Command(exe)
+	if !ok {
+		t.Skip("no arm64 host or qemu-aarch64")
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return out.String(), code
+}
+
+func TestARM64HelloPutsExit(t *testing.T) {
+	a := arm64.New()
+	a.Emit(arm64.LdStPair(false, false, arm64.PairPre, arm64.FP.Num(), arm64.LR.Num(), arm64.SP, -16))
+	a.AddrOf(arm64.X0, "msg", 0)
+	a.LoadGOT(arm64.IP0, "puts")
+	a.Emit(arm64.Blr(arm64.IP0))
+	// load a pointer stored in data (internal relocation) and puts it
+	a.Reloc(arm64.Adrp(arm64.X1, 0), arm64.RelAdrPage, "ptr", 0)
+	a.Reloc(arm64.LdStImm(arm64.LDRX, arm64.X0.Num(), arm64.X1, 0), arm64.RelLdstLo12, "ptr", 0)
+	a.LoadGOT(arm64.IP0, "puts")
+	a.Emit(arm64.Blr(arm64.IP0))
+	// fputs(msg+6, stderr) through the imported data object
+	a.LoadGOT(arm64.X1, "stderr")
+	a.Emit(arm64.LdStImm(arm64.LDRX, arm64.X1.Num(), arm64.X1, 0))
+	a.AddrOf(arm64.X0, "msg", 6)
+	a.LoadGOT(arm64.IP0, "fputs")
+	a.Emit(arm64.Blr(arm64.IP0))
+	// counter in bss += 42; exit(counter)
+	a.AddrOf(arm64.X2, "counter", 0)
+	a.Emit(arm64.LdStImm(arm64.LDRW, arm64.X0.Num(), arm64.X2, 0))
+	a.Emit(arm64.AddImm(arm64.ADD, 4, arm64.X0, arm64.X0, 42))
+	a.Emit(arm64.LdStImm(arm64.STRW, arm64.X0.Num(), arm64.X2, 0))
+	a.LoadGOT(arm64.IP0, "exit")
+	a.Emit(arm64.Blr(arm64.IP0))
+	a.Emit(arm64.Brk(1))
+	code, rel, err := a.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Program{
+		Arch: ARM64, Text: code, ARM64Relocs: rel, Entry: "main",
+		Rodata: []byte("hello\nworld\x00"), RodataAlign: 1,
+		Data: make([]byte, 8), DataAlign: 8,
+		BssSize: 8, BssAlign: 8,
+		DataRelocs: []DataReloc{{Section: Data, Off: 0, Sym: "msg", Addend: 6}},
+		Symbols: []Symbol{
+			{Name: "main", Section: Text, Off: 0, Size: int64(len(code)), Func: true},
+			{Name: "msg", Section: Rodata, Off: 0, Size: 12},
+			{Name: "ptr", Section: Data, Off: 0, Size: 8},
+			{Name: "counter", Section: Bss, Off: 0, Size: 8},
+		},
+		ImportData: map[string]bool{"stderr": true},
+	}
+	img, err := Link(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img[18] != 183 {
+		t.Fatalf("e_machine %d", img[18])
+	}
+	out, rc := runARM64(t, img)
+	if rc != 42 || !strings.Contains(out, "hello\nworld\n") || strings.Count(out, "world") != 3 {
+		t.Fatalf("exit %d, output %q", rc, out)
 	}
 }
