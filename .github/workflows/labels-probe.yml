@@ -1,0 +1,15 @@
+name: labels-probe
+on:
+  push:
+    branches: [ci/runner-labels]
+jobs:
+  list:
+    runs-on: [ubuntu-24.04, x64]
+    timeout-minutes: 5
+    steps:
+      - run: echo "host $(hostname) arch $(uname -m)"
+  plain-x64-linux:
+    runs-on: [linux, x64]
+    timeout-minutes: 5
+    steps:
+      - run: echo "host $(hostname) arch $(uname -m)"
