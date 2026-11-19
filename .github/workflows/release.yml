@@ -53,7 +53,8 @@ jobs:
         env:
           PICKED: ${{ toJSON(inputs) }}
         run: |
-          targets=$(jq -c --argjson picked "$PICKED" '[.[] | select($picked[.name] == true)]' <<'JSON'
+          # (true from the web form, "true" from an API dispatch)
+          targets=$(jq -c --argjson picked "$PICKED" '[.[] | select($picked[.name] == true or $picked[.name] == "true")]' <<'JSON'
           [
             { "runner": "ubuntu-24.04", "name": "linux-x86_64" },
             { "runner": "windows-2022", "name": "windows-x86_64" },
