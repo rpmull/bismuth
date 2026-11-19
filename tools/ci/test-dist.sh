@@ -6,9 +6,14 @@
 # Rosetta 2 on Apple Silicon). Programs run in the default profile, then
 # with --debug and -Os.
 #
-#   tools/ci/test-dist.sh dist
+#   tools/ci/test-dist.sh dist [platform]
+#
+# With a platform (linux-x86_64, windows-x86_64, macos), the host must be
+# one: a job that a runner of another kind took fails rather than testing
+# another build than the one it is named for.
 set -euo pipefail
 dist=${1:-dist}
+expect=${2:-}
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) name=linux-x86_64 ;;
   Linux-aarch64 | Linux-arm64) name=linux-arm64 ;;
@@ -17,6 +22,10 @@ case "$(uname -s)-$(uname -m)" in
   MINGW* | MSYS* | CYGWIN*) name=windows-x86_64 ;;
   *) echo "::error::no bic build for $(uname -s) $(uname -m)"; exit 1 ;;
 esac
+if [ -n "$expect" ] && [ "${name#"$expect"}" = "$name" ]; then
+  echo "::error::this job tests $expect, but $(hostname) is $name"
+  exit 1
+fi
 bic="$dist/$name/bic"
 [ -f "$bic.exe" ] && bic="$bic.exe"
 chmod +x "$bic" 2>/dev/null || true

@@ -24,7 +24,8 @@ on:
         default: false
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
+    runs-on: [ubuntu-24.04, x64]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -84,7 +85,7 @@ jobs:
           name: bic-dist
           path: dist
       - name: programs, native Windows executables
-        run: bash tools/ci/test-dist.sh dist
+        run: bash tools/ci/test-dist.sh dist windows-x86_64
       # the window event test, and examples/window on Vulkan and Direct3D 11
       - name: windowed programs
         run: bash tools/ci/check-gui.sh dist/windows-x86_64/bic.exe
@@ -109,7 +110,7 @@ jobs:
           name: bic-dist
           path: dist
       - name: programs, native arm64 executables
-        run: bash tools/ci/test-dist.sh dist
+        run: bash tools/ci/test-dist.sh dist linux-arm64
       - name: Go
         run: bash tools/ci/setup-go.sh
       # the encoder, the AArch64 ELF writer, the backend suite compiled for
@@ -130,7 +131,7 @@ jobs:
       # the macOS build of bic for this Mac's CPU; the programs it writes are
       # x86-64, which Apple Silicon runs through Rosetta 2
       - name: programs, native macOS executables
-        run: bash tools/ci/test-dist.sh dist
+        run: bash tools/ci/test-dist.sh dist macos
       # examples/window on Metal (needs the runner in a desktop session)
       - name: windowed programs
         run: bash tools/ci/check-gui.sh "dist/macos-$(uname -m)/bic"
