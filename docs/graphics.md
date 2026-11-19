@@ -3,6 +3,9 @@
 Status: design, plus a first working slice (issue #10). The slice has
 `std window`, `std gfx` (clear and present), `std dl`, `std objc`, C function
 pointer types and `bic build --gui`. Its example is `examples/window`.
+Native Wayland (#18) followed: `std window` on `xdg-shell` with
+libdecor or server-side decorations, xkbcommon text, and a Vulkan
+surface for it in `std gfx`.
 
 Decisions taken with the owner:
 
@@ -36,12 +39,16 @@ What Bismuth takes from them:
 - **GLFW's split between window and framebuffer sizes**, stated once:
   `Resize` and `width()`/`height()` are framebuffer pixels.
 - **winit's raw handles.** `w.native()` gives the OS objects
-  (`xcb_connection_t*` and window id, `HINSTANCE` and `HWND`, `NSWindow` and
-  `NSView`), so `gfx` or any C library can draw into the window.
+  (`wl_display*` and `wl_surface*`, `xcb_connection_t*` and window id,
+  `HINSTANCE` and `HWND`, `NSWindow` and `NSView`), so `gfx` or any C
+  library can draw into the window.
 - **Physical keys** (SDL scancodes, winit `KeyCode`). The three OS halves
   convert their key numbers to Linux evdev codes and map those to one `Key`
-  enum. Text input (UTF-8 characters, IME) is a separate event kind for
-  later. Games bind physical keys, and text is a GUI concern.
+  enum. Text (UTF-8, from the keymap and the input method) is a separate
+  event kind, `Text`, sent only after `w.textInput(true)`: games bind
+  physical keys and get no input method in their way, and text is a GUI
+  concern. Wayland sends it so far; X11 (`XLookupString` or xkbcommon-x11),
+  Win32 (`WM_CHAR`, `WM_IME_*`) and Cocoa (`NSTextInputClient`) are next.
 
 The slice's API (`std/window/window.bi`, `import std.window;`):
 
@@ -51,10 +58,10 @@ for e in w {
     match e {
         Close => ..., Resize(width, height) => ..., KeyDown(key, repeat) => ..., KeyUp(key) => ...,
         MouseMove(x, y) => ..., MouseDown(button) => ..., MouseUp(button) => ...,
-        Scroll(dx, dy) => ..., Focus(focused) => ...,
+        Scroll(dx, dy) => ..., Focus(focused) => ..., Text(text) => ...,
     }
 }
-w.setTitle("..."); w.native(); w.close();
+w.setTitle("..."); w.textInput(true); w.native(); w.close();
 ```
 
 `Window` is a handle to heap state that never moves, because the OS
@@ -84,34 +91,76 @@ already supports. The window's state pointer goes in as
 - **Next:** an embedded manifest and icon in a `.rsrc` section (#19),
   and a `WM_CHAR`/`WM_IME_*` text event.
 
-### Linux: X11 now, Wayland next
+### Linux: Wayland, and X11
 
-The slice uses **X11 through libxcb**, loaded with `dl` at run time. A
-program that imports `window` still starts on a machine without X and gets
-`WindowError.NoDisplay`. xcb is small and has no global state or locking
-callbacks. X servers on Linux number keys as evdev code + 8, so physical
-keys need no keymap library. Auto-repeat shows up as a release and a press
-with the same timestamp; a one-event lookahead
+Both halves load their libraries with `dl` at run time, so a program that
+imports `window` still starts on a machine with neither and gets
+`WindowError.NoDisplay`. `window_linux.bi` picks one: **Wayland** when
+`WAYLAND_DISPLAY` is set and `libwayland-client.so.0` loads and connects,
+else **X11**. `BISMUTH_WINDOW=x11` or `BISMUTH_WINDOW=wayland` forces one,
+as `SDL_VIDEODRIVER` does (forcing Wayland turns its failure into the
+error instead of falling back).
+
+**X11** (`x11_linux.bi`) goes through libxcb. xcb is small and has no
+global state or locking callbacks. X servers on Linux number keys as evdev
+code + 8, so physical keys need no keymap library. Auto-repeat shows up as
+a release and a press with the same timestamp; a one-event lookahead
 (`xcb_poll_for_queued_event`) turns that pair into `KeyDown(key, repeat: true)`.
-Every Wayland desktop ships XWayland, so the X11 path also covers Wayland
-users today.
 
-**Native Wayland** (#18) is the primary Linux target once it lands. Its design:
+**Wayland** (`wayland_linux.bi`, #18) speaks `xdg-shell` through
+`libwayland-client.so.0`:
 
-- `libwayland-client.so.0` loaded at run time. The `xdg-shell` and
-  `xdg-decoration` protocol tables (`wl_interface`/`wl_message`, which
-  `wayland-scanner` would generate) are written as Bismuth data.
-- Listeners are structs of `export c fn` addresses.
-  `wl_proxy_marshal_flags` is variadic, so C function pointer types need
-  `...` first (a small compiler change).
-- Decorations: server-side through `zxdg_decoration_manager_v1` where the
-  compositor offers it (KDE, wlroots). GNOME offers none, so there we need
-  client-side decorations through libdecor, also loaded at run time.
-- Keys: evdev codes straight from `wl_keyboard.key`. Text needs
-  libxkbcommon (loaded at run time) for the keymap, plus
-  `zwp_text_input_v3` for IME.
-- Order: Wayland when `WAYLAND_DISPLAY` is set, else X11. `BISMUTH_WINDOW=x11`
-  overrides, as `SDL_VIDEODRIVER` does.
+- **Protocol tables.** libwayland exports the core interfaces
+  (`wl_compositor_interface` and the rest), found with `dlsym`. The
+  `xdg-shell`, `xdg-decoration` and `text-input-unstable-v3` tables
+  (`wl_interface`/`wl_message`, what `wayland-scanner`'s `private-code`
+  generates) are written as Bismuth data in `wlproto_linux.bi` and built
+  once per process into memory that is never freed.
+- **Requests** go through `wl_proxy_marshal_flags`, which is variadic, so
+  through a variadic C function pointer type
+  (`extern c fn(*u8, u32, *WlInterface, u32, u32, ...) : *u8`, see the
+  spec's C interop section). **Events** come to listeners: static tables of
+  `export c fn` addresses, with the window's `State` as their data.
+- **The loop.** `next()` pumps without blocking: `wl_display_prepare_read`,
+  `wl_display_flush`, a zero-timeout `poll` on the display's fd, then
+  `wl_display_read_events` (or `cancel_read`) and `dispatch_pending`.
+- **Decorations.** Server-side through `zxdg_decoration_manager_v1` where
+  the compositor offers it (KDE, wlroots). Elsewhere (GNOME, weston)
+  `libdecor-0.so.0`, loaded at run time, makes the `xdg_surface` and
+  toplevel and draws the frame with whatever plugin it finds; its
+  configure, close and commit callbacks are `export c fn`s too, and
+  `libdecor_dispatch` replaces our loop. `BISMUTH_LIBDECOR=0` turns it off;
+  without either the window has no decorations.
+- **Presentation.** A surface shows nothing until a buffer is attached.
+  The window attaches a black `wl_shm` buffer (a `memfd`, `XRGB8888`) on
+  each configure that changes its size, until `native()` hands the surface
+  to a renderer: `gfx` makes a Vulkan surface with
+  `VK_KHR_wayland_surface`, and its presents show the window from then on.
+- **Sizes.** The first `xdg_toplevel.configure` with a size (a tiling or
+  kiosk compositor's) becomes the window's size and a `Resize` event;
+  `0x0` keeps the size asked for. Each `xdg_surface.configure` is acked at
+  once. Focus is the toplevel's `activated` state. Buffer scale is 1 for
+  now: on a scaled output the compositor upscales (HiDPI through
+  `wp_fractional_scale_v1` and `preferred_buffer_scale` is later work).
+- **Keys** are evdev codes straight from `wl_keyboard.key`. Wayland sends
+  no repeats; the window repeats a held key itself at the compositor's
+  `repeat_info` rate, checked on each pump. **Text**: after
+  `w.textInput(true)`, `libxkbcommon.so.0` (loaded at run time) turns keys
+  into `Text` events through the keymap the compositor sends, and the
+  compositor's input method commits text through `zwp_text_input_v3`,
+  enabled while the window has focus. Preedit strings and dead-key
+  composition (`xkb_compose`) are not reported yet.
+- **The pointer**: a cursor from `libwayland-cursor`'s default theme
+  (`XCURSOR_SIZE`); buttons from `BTN_LEFT`...; scrolling in wheel notches
+  from `axis_discrete`, or the `axis` value over 10 for touchpads, summed
+  per `wl_pointer.frame`.
+- **Tests.** Headless compositors have no seat, so
+  `tools/ci/check-gui.sh` runs `examples/window` under
+  `weston --backend=headless` (with and without libdecor), and the event
+  test `tests/gui/events_wayland.bi` in weston's X11 backend nested in
+  Xvfb under the kiosk shell, where the test drives the X server with
+  XTest and weston turns that into `wl_pointer` and `wl_keyboard` events.
+  Hosts without weston skip both.
 
 ### macOS (Cocoa through the Objective-C runtime)
 
@@ -330,7 +379,7 @@ the immediate-mode tree, as egui does with AccessKit.
 | `bic build --gui` (PE GUI subsystem) | **done** |
 | `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
 | C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (#20) |
-| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | open: for Wayland's `wl_proxy_marshal_flags` (#18) |
+| Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | **done** (#18): SysV x86-64 (AL holds the vector register count), Win64 (variadic floats also in integer registers) and AAPCS64 Linux; Apple arm64 (variadics on the stack) waits for a Mach-O arm64 target |
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | open (#19) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
@@ -340,8 +389,8 @@ the immediate-mode tree, as egui does with AccessKit.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| `window` | X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
-| `gfx` | Vulkan: CI runs `examples/window` under Xvfb (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
+| `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
+| `gfx` | Vulkan: CI runs `examples/window` under Xvfb and, where weston is installed, under `weston --backend=headless` (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
 
 `tools/ci/check-gui.sh` builds `examples/window` for every target, and
 with `--gui`, on every CI host, then runs what the host can show. Windows
@@ -359,8 +408,11 @@ logged on.
    bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
    match; D3D12; multithreaded encoders; precompiled shaders; triangle
    and sprite examples; the benchmarks against bgfx.
-2. Native Wayland window (#18).
-3. `std ui` (immediate mode), text rendering and input (#21).
-4. Bismuth shaders (#17).
-5. `.app` bundles and Windows resources (#19).
-6. Struct-valued C callbacks on Windows (#20).
+2. `std ui` (immediate mode), text rendering and input (#21).
+3. Bismuth shaders (#17).
+4. `.app` bundles and Windows resources (#19).
+5. Struct-valued C callbacks on Windows (#20).
+
+Native Wayland (#18) is in: what remains there is HiDPI (buffer scale
+and fractional scale), preedit text and `xkb_compose`, clipboard and
+cursor shapes, and a run on GNOME with libdecor's GTK plugin.

@@ -125,7 +125,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
-| `std.window` | native windows and input events: X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
+| `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
 | `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
 

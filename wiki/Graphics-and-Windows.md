@@ -8,7 +8,7 @@ missing.
 
 | Namespace | What it does | Backends |
 |---|---|---|
-| `std.window` | native windows and input events | Win32, X11 (xcb), Cocoa |
+| `std.window` | native windows and input events | Win32, Wayland (xdg-shell) and X11 (xcb), Cocoa |
 | `std.gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
 | `std.gfx.image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
 | `std.interop.objc` | the Objective-C runtime | macOS |
@@ -96,14 +96,27 @@ blocking:
 | `MouseDown`, `MouseUp` | `button` (`MouseButton`) |
 | `Scroll` | `dx`, `dy` (wheel notches or trackpad lines) |
 | `Focus` | `focused` |
+| `Text` | `text` (`str`, UTF-8): typed text, after `w.textInput(true)` (Wayland so far) |
 
-`Window` also has `width()`, `height()`, `setTitle(str)`, `native()` (the
-OS handle, for your own C interop) and `close()`.
+`Window` also has `width()`, `height()`, `setTitle(str)`, `textInput(bool)`
+(turns `Text` events on; off at first, so a game's keys never meet an input
+method), `native()` (the OS handle, for your own C interop) and `close()`.
 
-Platforms: **Win32** on Windows; **X11 through xcb** on Linux, which also
-covers Wayland desktops through XWayland (native Wayland is planned);
-**Cocoa** on macOS, driven through the `objc` module. Programs built with
-`--gui` on Windows start without a console window.
+Platforms: **Win32** on Windows; on Linux **Wayland** (`xdg-shell`) when
+`WAYLAND_DISPLAY` is set, else **X11 through xcb**; **Cocoa** on macOS,
+driven through the `objc` module. Programs built with `--gui` on Windows
+start without a console window.
+
+On Wayland, the window's decorations come from the compositor where it
+offers them (KDE, wlroots compositors) and from libdecor elsewhere (GNOME,
+weston); text comes from libxkbcommon and the compositor's input method
+(`zwp_text_input_v3`). Everything is loaded at run time, and the program
+falls back to X11 (XWayland) when `libwayland-client` is missing.
+`BISMUTH_WINDOW=x11` or `BISMUTH_WINDOW=wayland` picks one,
+`BISMUTH_LIBDECOR=0` turns libdecor off. A Wayland window shows nothing
+until something draws into it, so a window without `gfx` shows a black
+frame; once `native()` has been called (as `gfx.open` does), the renderer's
+frames are what shows.
 
 ## gfx
 
@@ -127,7 +140,7 @@ reason.
 
 | OS | Backend | Status |
 |---|---|---|
-| Linux | Vulkan 1.1 | clear and present, swapchain recreation, two frames in flight; tested in CI on lavapipe and an NVIDIA RTX 3060 |
+| Linux | Vulkan 1.1 (Wayland or xcb surface) | clear and present, swapchain recreation, two frames in flight; tested in CI on lavapipe and an NVIDIA RTX 3060 (X11), and on lavapipe under headless weston (Wayland; `check-gui.sh` runs it where weston is installed) |
 | Windows | Vulkan, Direct3D 11 | tested in CI on an AMD RX 6600 XT; D3D11 falls back to WARP, so it works in VMs |
 | Windows | Direct3D 12 | planned (the fast path) |
 | macOS | Metal | builds; not yet run in CI |
