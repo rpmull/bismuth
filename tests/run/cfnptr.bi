@@ -17,11 +17,11 @@ struct Table {
     Binop mul;
 }
 
-export c fn cAdd(i32 a, i32 b) : i32 -> a + b;
-export c fn cMul(i32 a, i32 b) : i32 -> a * b;
-export c fn cMany(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, f64 g, i32 h) : i32 -> a + b + c + d + e + f + i32(g) + h;
+export c fn cAdd(i32 a, i32 b) : i32 { a + b }
+export c fn cMul(i32 a, i32 b) : i32 { a * b }
+export c fn cMany(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, f64 g, i32 h) : i32 { a + b + c + d + e + f + i32(g) + h }
 
-fn main() -> {
+fn main() {
     let lc = dl.c();
     print("has strlen: {lc.has("strlen")}");
     print("has nonsense: {lc.has("no_such_function_here")}");

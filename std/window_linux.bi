@@ -54,7 +54,7 @@ const XCB_ATOM_ATOM = 4;
 const XCB_ATOM_STRING = 31;
 const XCB_ATOM_WM_NAME = 39;
 
-fn sysZero() : Sys -> unsafe {
+fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
     Sys {
         conn: n, win: 0, atomProtocols: 0, atomDelete: 0, atomNetName: 0, atomUtf8: 0,
@@ -67,9 +67,9 @@ fn sysZero() : Sys -> unsafe {
         pollForQueuedEvent: core.bitcast<XcbPoll>(n),
         flush: core.bitcast<XcbFlush>(n),
     }
-};
+}
 
-fn sysOpen(*State s, Options o) : void ! WindowError -> unsafe {
+fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let maybe = dl.open("libxcb.so.1");
     if maybe == null { return WindowError.NoDisplay("libxcb.so.1 is not installed"); }
     let lib = maybe;
@@ -132,7 +132,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError -> unsafe {
     xp[0].flush(conn);
 }
 
-fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u32 -> unsafe {
+fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u32 unsafe {
     let cookie = intern(conn, 0, u16.wrap(name.len()), name.cstr());
     let r = reply(conn, cookie, mem.null<u8>());
     if mem.isNull(r) { return 0; }
@@ -143,7 +143,7 @@ fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u3
 
 // setFixedSize sets WM_NORMAL_HINTS' minimum and maximum size (flags
 // PMinSize | PMaxSize; the struct is 18 32-bit words).
-fn setFixedSize(*State s, int w, int h) -> unsafe {
+fn setFixedSize(*State s, int w, int h) unsafe {
     var [18]u32 hints;
     var i = 0;
     while i < 18 { hints[i] = 0; i += 1; }
@@ -157,7 +157,7 @@ fn setFixedSize(*State s, int w, int h) -> unsafe {
     x.changeProperty(x.conn, 0, x.win, 40, 41, 32, 18, mem.cast<u8>(mem.addr(hints)));
 }
 
-fn sysSetTitle(*State s, str title) -> unsafe {
+fn sysSetTitle(*State s, str title) unsafe {
     let x = s[0].sys;
     let n = u32.wrap(title.len());
     x.changeProperty(x.conn, 0, x.win, u32(XCB_ATOM_WM_NAME), u32(XCB_ATOM_STRING), 8, n, title.cstr());
@@ -167,12 +167,12 @@ fn sysSetTitle(*State s, str title) -> unsafe {
     x.flush(x.conn);
 }
 
-fn sysNative(*State s) : Native -> unsafe {
+fn sysNative(*State s) : Native unsafe {
     let x = s[0].sys;
     Native { kind: NATIVE_XCB, display: x.conn, window: core.bitcast<*u8>(int(x.win)) }
-};
+}
 
-fn nextXEvent(*State s) : *u8 -> unsafe {
+fn nextXEvent(*State s) : *u8 unsafe {
     let x = s[0].sys;
     if !mem.isNull(x.pending) {
         let e = x.pending;
@@ -182,7 +182,7 @@ fn nextXEvent(*State s) : *u8 -> unsafe {
     x.pollForEvent(x.conn)
 }
 
-fn sysPump(*State s) -> unsafe {
+fn sysPump(*State s) unsafe {
     while true {
         let e = nextXEvent(s);
         if mem.isNull(e) { break; }
@@ -191,18 +191,20 @@ fn sysPump(*State s) -> unsafe {
     }
 }
 
-fn i16At(*u8 e, int off) : int -> unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) };
-fn u16At(*u8 e, int off) : int -> unsafe { int(mem.cast<u16>(mem.offset(e, off))[0]) };
-fn u32At(*u8 e, int off) : u32 -> unsafe { mem.cast<u32>(mem.offset(e, off))[0] };
+fn i16At(*u8 e, int off) : int unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) }
+fn u16At(*u8 e, int off) : int unsafe { int(mem.cast<u16>(mem.offset(e, off))[0]) }
+fn u32At(*u8 e, int off) : u32 unsafe { mem.cast<u32>(mem.offset(e, off))[0] }
 
-fn xButton(int b) : MouseButton -> match b {
-    1 => MouseButton.Left,
-    2 => MouseButton.Middle,
-    3 => MouseButton.Right,
-    _ => MouseButton.Other,
-};
+fn xButton(int b) : MouseButton {
+    match b {
+        1 => MouseButton.Left,
+        2 => MouseButton.Middle,
+        3 => MouseButton.Right,
+        _ => MouseButton.Other,
+    }
+}
 
-fn handleXEvent(*State s, *u8 e) -> unsafe {
+fn handleXEvent(*State s, *u8 e) unsafe {
     let kind = int(e[0]) & 127;
     let detail = int(e[1]);
     match kind {
@@ -239,7 +241,7 @@ fn handleXEvent(*State s, *u8 e) -> unsafe {
     }
 }
 
-fn sysClose(*State s) -> unsafe {
+fn sysClose(*State s) unsafe {
     let x = s[0].sys;
     if !mem.isNull(x.pending) { free(x.pending); }
     x.destroyWindow(x.conn, x.win);

@@ -13,9 +13,9 @@ enum IoError {
     Other(str message),
 }
 
-fn errnoValue() : i32 -> unsafe { core.errnoPtr()[0] };
+fn errnoValue() : i32 unsafe { core.errnoPtr()[0] }
 
-fn ioError(str path) : IoError -> unsafe {
+fn ioError(str path) : IoError unsafe {
     let e = errnoValue();
     if e == 2 { return IoError.NotFound(path); }
     if e == 13 { return IoError.PermissionDenied(path); }
@@ -33,7 +33,7 @@ struct File {
 }
 
 impl File {
-    fn read(ref self, ref List<u8> buf, int max) : int ! IoError -> unsafe {
+    fn read(ref self, ref List<u8> buf, int max) : int ! IoError unsafe {
         ref buf.reserve(max);
         var [4096]u8 tmp;
         let want = max < 4096 ? max : 4096;
@@ -47,7 +47,7 @@ impl File {
         n
     }
 
-    fn write(ref self, view str s) : void ! IoError -> unsafe {
+    fn write(ref self, view str s) : void ! IoError unsafe {
         var off = 0;
         let n = s.len;
         while off < n {
@@ -57,7 +57,7 @@ impl File {
         }
     }
 
-    fn readAll(ref self) : str ! IoError -> unsafe {
+    fn readAll(ref self) : str ! IoError unsafe {
         var b = StrBuf.new();
         var [65536]u8 tmp;
         loop {
@@ -69,7 +69,7 @@ impl File {
         ref b.take()
     }
 
-    fn close(ref self) -> unsafe {
+    fn close(ref self) unsafe {
         if self.fd >= 0 {
             c_close(self.fd);
             self.fd = -1;
@@ -77,7 +77,7 @@ impl File {
     }
 }
 
-fn open(str path, Mode mode = .read) : File ! IoError -> unsafe {
+fn open(str path, Mode mode = .read) : File ! IoError unsafe {
     let i32 flags = match mode {
         read => O_RDONLY | O_BINARY,
         write => O_WRONLY | O_CREAT | O_TRUNC | O_BINARY,
@@ -90,7 +90,7 @@ fn open(str path, Mode mode = .read) : File ! IoError -> unsafe {
 }
 
 // read returns a file's bytes.
-fn read(str path) : List<u8> ! IoError -> unsafe {
+fn read(str path) : List<u8> ! IoError unsafe {
     let fd = c_open(path.cstr(), O_RDONLY | O_BINARY, 0);
     if fd < 0 { return ioError(path); }
     let size = c_lseek(fd, 0, 2);
@@ -117,13 +117,13 @@ fn read(str path) : List<u8> ! IoError -> unsafe {
 }
 
 // readText returns a file's contents as a str.
-fn readText(str path) : str ! IoError -> {
+fn readText(str path) : str ! IoError {
     var f = open(path)?;
     defer ref f.close();
     ref f.readAll()
 }
 
-fn writeBytesTo(str path, *u8 p, int n, i32 flags) : void ! IoError -> unsafe {
+fn writeBytesTo(str path, *u8 p, int n, i32 flags) : void ! IoError unsafe {
     let fd = c_open(path.cstr(), flags, 420);
     if fd < 0 { return ioError(path); }
     var off = 0;
@@ -139,27 +139,27 @@ fn writeBytesTo(str path, *u8 p, int n, i32 flags) : void ! IoError -> unsafe {
 }
 
 // write replaces a file's contents with text.
-fn write(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY);
+fn write(str path, str text) : void ! IoError { writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY) }
 
-fn append(str path, str text) : void ! IoError -> writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_APPEND | O_BINARY);
+fn append(str path, str text) : void ! IoError { writeBytesTo(path, text.cstr(), text.len, O_WRONLY | O_CREAT | O_APPEND | O_BINARY) }
 
-fn writeBytes(str path, view List<u8> data) : void ! IoError -> unsafe {
+fn writeBytes(str path, view List<u8> data) : void ! IoError unsafe {
     let s = data.asSlice();
     writeBytesTo(path, s.data(), s.len, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY)
 }
 
-fn exists(str path) : bool -> unsafe { c_access(path.cstr(), 0) == 0 };
+fn exists(str path) : bool unsafe { c_access(path.cstr(), 0) == 0 }
 
-fn remove(str path) : void ! IoError -> unsafe {
+fn remove(str path) : void ! IoError unsafe {
     if c_unlink(path.cstr()) != 0 { return ioError(path); }
 }
 
-fn makeDir(str path) : void ! IoError -> unsafe {
+fn makeDir(str path) : void ! IoError unsafe {
     if c_mkdir(path.cstr(), 493) != 0 { return ioError(path); }
 }
 
 // listDir returns the names in a directory (without . and ..).
-fn listDir(str path) : List<str> ! IoError -> unsafe {
+fn listDir(str path) : List<str> ! IoError unsafe {
     let d = dirOpen(path);
     if mem.isNull(d) { return ioError(path); }
     var out = List<str>();

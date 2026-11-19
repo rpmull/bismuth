@@ -2,21 +2,23 @@
 //
 //   bic run fizzbuzz.bi
 
-fn fizzbuzz(int n) : str -> {
+fn fizzbuzz(int n) : str {
     if n % 15 == 0 { return "FizzBuzz"; }
     if n % 3 == 0 { return "Fizz"; }
     if n % 5 == 0 { return "Buzz"; }
     "{n}"
 }
 
-fn size(int n) : str -> match n {
-    0 => "none",
-    1..=9 => "small",
-    10..=99 => "medium",
-    _ => "large",
-};
+fn size(int n) : str {
+    match n {
+        0 => "none",
+        1..=9 => "small",
+        10..=99 => "medium",
+        _ => "large",
+    }
+}
 
-fn main() -> {
+fn main() {
     for i in 1..=15 {
         print(fizzbuzz(i));
     }

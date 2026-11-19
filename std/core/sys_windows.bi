@@ -41,7 +41,7 @@ const O_BINARY = 32768;
 // sysInit runs before main: the command line (ucrt keeps it once asked),
 // byte-exact stdio as on Linux and macOS (no \n to \r\n), UTF-8 console
 // output, and no error dialog boxes for crashes or aborts.
-fn sysInit() -> unsafe {
+fn sysInit() unsafe {
     SetErrorMode(32771);            // SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
     crtSetAbortBehavior(0, 3);      // no abort message box, no Windows Error Reporting
     crtConfigureArgv(1);            // _crt_argv_unexpanded_arguments
@@ -55,11 +55,11 @@ fn sysInit() -> unsafe {
     SetConsoleOutputCP(65001);
 }
 
-fn write(i32 fd, *u8 buf, int n) : int -> unsafe {
+fn write(i32 fd, *u8 buf, int n) : int unsafe {
     int(crtWrite(fd, buf, u32.wrap(n < 1073741824 ? n : 1073741824)))
 }
 
-fn read(i32 fd, *u8 buf, int n) : int -> unsafe {
+fn read(i32 fd, *u8 buf, int n) : int unsafe {
     int(crtRead(fd, buf, u32.wrap(n < 1073741824 ? n : 1073741824)))
 }
 
@@ -67,7 +67,7 @@ fn read(i32 fd, *u8 buf, int n) : int -> unsafe {
 // (%.*f, %.*e, %.*g). ucrt has no exported snprintf: its printf family is
 // __stdio_common_vsprintf, whose va_list on x64 is just the arguments in
 // consecutive 8-byte slots.
-fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 -> unsafe {
+fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 unsafe {
     var [2]u64 args;
     args[0] = u64.wrap(int(prec));
     args[1] = core.bitcast<u64>(val);
@@ -76,35 +76,35 @@ fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 -> unsafe {
 }
 
 // rawLock guards stdout: a zeroed SRW lock is a ready one.
-fn rawLock(*u8 m) -> unsafe { AcquireSRWLockExclusive(m); };
-fn rawUnlock(*u8 m) -> unsafe { ReleaseSRWLockExclusive(m); };
+fn rawLock(*u8 m) unsafe { AcquireSRWLockExclusive(m); }
+fn rawUnlock(*u8 m) unsafe { ReleaseSRWLockExclusive(m); }
 
 // ---------------------------------------------------------------- sync
 
 // Sync's mu is an SRWLOCK and cv a CONDITION_VARIABLE: zeroed is initialized.
-fn syncNew() : Sync -> unsafe { Sync { mu: calloc(1, 64), cv: calloc(1, 64) } };
+fn syncNew() : Sync unsafe { Sync { mu: calloc(1, 64), cv: calloc(1, 64) } }
 
-fn syncLock(view Sync s) -> unsafe { AcquireSRWLockExclusive(s.mu); };
-fn syncUnlock(view Sync s) -> unsafe { ReleaseSRWLockExclusive(s.mu); };
-fn syncWait(view Sync s) -> unsafe { SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(INFINITE), 0); };
-fn syncNotify(view Sync s) -> unsafe { WakeAllConditionVariable(s.cv); };
+fn syncLock(view Sync s) unsafe { AcquireSRWLockExclusive(s.mu); }
+fn syncUnlock(view Sync s) unsafe { ReleaseSRWLockExclusive(s.mu); }
+fn syncWait(view Sync s) unsafe { SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(INFINITE), 0); }
+fn syncNotify(view Sync s) unsafe { WakeAllConditionVariable(s.cv); }
 
 // waits at most ns nanoseconds
-fn syncWaitFor(view Sync s, int ns) -> unsafe {
+fn syncWaitFor(view Sync s, int ns) unsafe {
     var ms = (ns + 999999) / 1000000;
     if ms < 0 { ms = 0; }
     if ms > 4294967294 { ms = 4294967294; }
     SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(ms), 0);
 }
 
-fn syncFree(view Sync s) -> unsafe {
+fn syncFree(view Sync s) unsafe {
     free(s.mu);
     free(s.cv);
 }
 
 // ---------------------------------------------------------------- time
 
-fn nowNanos() : int -> unsafe {
+fn nowNanos() : int unsafe {
     var int count = 0;
     var int freq = 0;
     QueryPerformanceCounter(mem.addr(count));
@@ -116,7 +116,7 @@ fn nowNanos() : int -> unsafe {
 
 // unixNanos is wall-clock time in nanoseconds since 1970 (FILETIME counts
 // 100 ns ticks since 1601).
-fn unixNanos() : int -> unsafe {
+fn unixNanos() : int unsafe {
     var int ft = 0;
     GetSystemTimePreciseAsFileTime(mem.addr(ft));
     (ft - 116444736000000000) * 100
@@ -124,7 +124,7 @@ fn unixNanos() : int -> unsafe {
 
 // sleepRaw sleeps on a high-resolution waitable timer (Windows 10 1803+),
 // or Sleep's milliseconds without one.
-fn sleepRaw(int ns) -> unsafe {
+fn sleepRaw(int ns) unsafe {
     // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
     let t = CreateWaitableTimerExW(mem.null<u8>(), mem.null<u8>(), 2, 2031619);
     if mem.isNull(t) {
@@ -138,29 +138,29 @@ fn sleepRaw(int ns) -> unsafe {
     CloseHandle(t);
 }
 
-fn cpuCount() : int -> unsafe {
+fn cpuCount() : int unsafe {
     let n = int(GetActiveProcessorCount(65535)); // ALL_PROCESSOR_GROUPS
     n > 0 ? n : 1
 }
 
-fn sysYield() -> unsafe { SwitchToThread(); };
+fn sysYield() unsafe { SwitchToThread(); }
 
 // ---------------------------------------------------------------- threads
 
 // Thread entry points that Windows calls with its own calling convention.
-export c fn bicPoolThread(*u8 arg) : u32 -> unsafe {
+export c fn bicPoolThread(*u8 arg) : u32 unsafe {
     poolWorker(arg);
     0
 }
 
-export c fn bicTaskThread(*u8 arg) : u32 -> unsafe {
+export c fn bicTaskThread(*u8 arg) : u32 unsafe {
     taskMain(arg);
     0
 }
 
 // threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
 // thread with an 8 MB stack, as Linux and macOS give their main thread.
-fn threadStart(int which, *u8 arg) -> unsafe {
+fn threadStart(int which, *u8 arg) unsafe {
     let start = which == 0 ? core.fnAddr(bicPoolThread) : core.fnAddr(bicTaskThread);
     // STACK_SIZE_PARAM_IS_A_RESERVATION
     let h = CreateThread(mem.null<u8>(), 8388608, start, arg, 65536, mem.null<u32>());
@@ -168,13 +168,13 @@ fn threadStart(int which, *u8 arg) -> unsafe {
 }
 
 // The task-local slot: [0] the TLS index, [1] set once it exists.
-fn tlsCell() : *int -> unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) };
+fn tlsCell() : *int unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) }
 
-fn tlsInit() -> unsafe {
+fn tlsInit() unsafe {
     tlsCell()[0] = int(TlsAlloc());
     tlsCell()[1] = 1;
 }
 
-fn tlsReady() : bool -> unsafe { tlsCell()[1] != 0 };
-fn tlsGet() : *u8 -> unsafe { TlsGetValue(u32.wrap(tlsCell()[0])) };
-fn tlsSet(*u8 v) -> unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); };
+fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
+fn tlsGet() : *u8 unsafe { TlsGetValue(u32.wrap(tlsCell()[0])) }
+fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }

@@ -1,4 +1,4 @@
-fn main() -> {
+fn main() {
     let n = 50000000;
     var sieve = List<bool>.withCapacity(n + 1);
     for i in 0..=n { ref sieve.push(true); }

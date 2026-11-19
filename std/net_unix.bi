@@ -19,10 +19,10 @@
 // struct pollfd: i32 fd, i16 events, i16 revents
 const POLLFD_SIZE = 8;
 
-fn pollSet(*u8 fds, int i, i32 fd) -> unsafe {
+fn pollSet(*u8 fds, int i, i32 fd) unsafe {
     let p = mem.cast<i32>(mem.offset(fds, i * POLLFD_SIZE));
     p[0] = fd;
     p[1] = 1; // events POLLIN, revents 0
 }
 
-fn pollReady(*u8 fds, int i) : bool -> unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 6))[0] != 0 };
+fn pollReady(*u8 fds, int i) : bool unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 6))[0] != 0 }

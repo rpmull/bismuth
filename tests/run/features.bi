@@ -12,24 +12,24 @@ struct SceneNode {
     List<str> tags;
 }
 
-fn load(str path) : int ! LoadError -> {
+fn load(str path) : int ! LoadError {
     if path == "" { return LoadError.Empty; }
     if !path.endsWith(".png") { return LoadError.NotFound(path); }
     path.len
 }
 
-fn loadAll() : int ! GameError -> {
+fn loadAll() : int ! GameError {
     let a = load("a.png")?;
     let b = load("bb.png")?;
     a + b
 }
 
-fn failing() : int ! GameError -> {
+fn failing() : int ! GameError {
     let x = load("nope.txt")?;
     x
 }
 
-fn counter() -> {
+fn counter() {
     var n = 0;
     defer print("deferred, n = {n}");
     let add = (int k) => { n += k; };
@@ -38,7 +38,7 @@ fn counter() -> {
     print("in counter n = {n}");
 }
 
-fn main() -> {
+fn main() {
     var items = List<Item>();
     ref items.push(Item { name: "sword", cost: 30, active: true });
     ref items.push(Item { name: "shield", cost: 20, active: false });

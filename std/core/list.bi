@@ -9,24 +9,24 @@ struct List<T> {
 }
 
 impl<T> List<T> {
-    fn new() : List<T> -> List<T> { data: mem.null<T>(), count: 0, cap: 0 };
+    fn new() : List<T> { List<T> { data: mem.null<T>(), count: 0, cap: 0 } }
 
-    fn withCapacity(int n) : List<T> -> unsafe {
+    fn withCapacity(int n) : List<T> unsafe {
         if n <= 0 { return List<T>.new(); }
         List<T> { data: mem.alloc<T>(n), count: 0, cap: n }
-    };
+    }
 
     // len is the number of elements.
-    fn len(view self) : int -> self.count;
-    fn isEmpty(view self) : bool -> self.count == 0;
-    fn capacity(view self) : int -> self.cap;
+    fn len(view self) : int { self.count }
+    fn isEmpty(view self) : bool { self.count == 0 }
+    fn capacity(view self) : int { self.cap }
 
     // slot is the bounds-checked element address used by xs[i] and for loops.
-    fn slot(view self, int i) : *T -> unsafe { mem.offset(self.data, core.checkIndex(i, self.count)) };
+    fn slot(view self, int i) : *T unsafe { mem.offset(self.data, core.checkIndex(i, self.count)) }
 
-    fn asSlice(view self) : Slice<T> -> Slice<T> { ptr: self.data, count: self.count };
+    fn asSlice(view self) : Slice<T> { Slice<T> { ptr: self.data, count: self.count } }
 
-    fn reserve(ref self, int extra) -> unsafe {
+    fn reserve(ref self, int extra) unsafe {
         let need = self.count + extra;
         if need <= self.cap { return; }
         var c = self.cap * 2;
@@ -36,33 +36,33 @@ impl<T> List<T> {
         self.cap = c;
     }
 
-    fn push(ref self, T item) -> unsafe {
+    fn push(ref self, T item) unsafe {
         if self.count == self.cap { ref self.reserve(1); }
         mem.write(self.data, self.count, mem.take(item));
         self.count += 1;
     }
 
-    fn pop(ref self) : T? -> unsafe {
+    fn pop(ref self) : T? unsafe {
         if self.count == 0 { return null; }
         self.count -= 1;
         mem.read(self.data, self.count)
     }
 
-    fn get(view self, int i) : T? -> {
+    fn get(view self, int i) : T? {
         if i < 0 || i >= self.count { return null; }
         self[i]
     }
 
-    fn set(ref self, int i, T item) -> unsafe {
+    fn set(ref self, int i, T item) unsafe {
         let p = mem.offset(self.data, core.checkIndex(i, self.count));
         mem.drop(p, 0);
         mem.write(p, 0, mem.take(item));
     }
 
-    fn first(view self) : T? -> self.get(0);
-    fn last(view self) : T? -> self.get(self.count - 1);
+    fn first(view self) : T? { self.get(0) }
+    fn last(view self) : T? { self.get(self.count - 1) }
 
-    fn insert(ref self, int i, T item) -> unsafe {
+    fn insert(ref self, int i, T item) unsafe {
         if i < 0 || i > self.count { panicIndex(i, self.count); }
         if self.count == self.cap { ref self.reserve(1); }
         mem.move(mem.offset(self.data, i + 1), mem.offset(self.data, i), self.count - i);
@@ -70,7 +70,7 @@ impl<T> List<T> {
         self.count += 1;
     }
 
-    fn remove(ref self, int i) : T -> unsafe {
+    fn remove(ref self, int i) : T unsafe {
         core.checkIndex(i, self.count);
         let item = mem.read(self.data, i);
         mem.move(mem.offset(self.data, i), mem.offset(self.data, i + 1), self.count - i - 1);
@@ -79,7 +79,7 @@ impl<T> List<T> {
     }
 
     // swapRemove removes element i in O(1) by moving the last one into its place.
-    fn swapRemove(ref self, int i) : T -> unsafe {
+    fn swapRemove(ref self, int i) : T unsafe {
         core.checkIndex(i, self.count);
         let item = mem.read(self.data, i);
         self.count -= 1;
@@ -89,7 +89,7 @@ impl<T> List<T> {
         item
     }
 
-    fn clear(ref self) -> unsafe {
+    fn clear(ref self) unsafe {
         var i = 0;
         while i < self.count {
             mem.drop(self.data, i);
@@ -98,34 +98,34 @@ impl<T> List<T> {
         self.count = 0;
     }
 
-    fn truncate(ref self, int n) -> unsafe {
+    fn truncate(ref self, int n) unsafe {
         while self.count > n {
             self.count -= 1;
             mem.drop(self.data, self.count);
         }
     }
 
-    fn append(ref self, view List<T> other) -> {
+    fn append(ref self, view List<T> other) {
         ref self.reserve(other.count);
         for x in other { ref self.push(x); }
     }
 
-    fn reverse(ref self) -> {
+    fn reverse(ref self) {
         self.asSlice().reverseInPlace();
     }
 
     // sort sorts in place (ascending).
-    fn sort(ref self) -> {
+    fn sort(ref self) {
         ref self.sortByInPlace((a, b) => a < b);
     }
 
     // sortByInPlace sorts in place; less(a, b) reports whether a goes first.
     // (xs.sortBy(less) returns a sorted copy.)
-    fn sortByInPlace(ref self, fn(view T, view T) : bool less) -> {
+    fn sortByInPlace(ref self, fn(view T, view T) : bool less) {
         self.asSlice().sortInPlace(less);
     }
 
-    fn drop(ref self) -> unsafe {
+    fn drop(ref self) unsafe {
         var i = 0;
         while i < self.count {
             mem.drop(self.data, i);
@@ -134,18 +134,18 @@ impl<T> List<T> {
         mem.free(self.data);
     }
 
-    fn clone(view self) : List<T> -> {
+    fn clone(view self) : List<T> {
         var r = List<T>.withCapacity(self.count);
         for x in self { ref r.push(x); }
         r
     }
 
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn format(view self, ref StrBuf b, str spec) {
         self.asSlice().formatInto(ref b, spec);
     }
 
     // fromRaw takes ownership of a malloc'ed buffer of n elements.
-    unsafe fn fromRaw(*T p, int n, int cap) : List<T> -> List<T> { data: p, count: n, cap: cap };
+    unsafe fn fromRaw(*T p, int n, int cap) : List<T> { List<T> { data: p, count: n, cap: cap } }
 }
 
 struct Slice<T> {
@@ -154,99 +154,99 @@ struct Slice<T> {
 }
 
 impl<T> Slice<T> {
-    unsafe fn fromRaw(*T p, int n) : Slice<T> -> Slice<T> { ptr: p, count: n };
+    unsafe fn fromRaw(*T p, int n) : Slice<T> { Slice<T> { ptr: p, count: n } }
 
-    fn len(view self) : int -> self.count;
-    fn isEmpty(view self) : bool -> self.count == 0;
-    fn slot(view self, int i) : *T -> unsafe { mem.offset(self.ptr, core.checkIndex(i, self.count)) };
-    fn data(view self) : *T -> self.ptr;
+    fn len(view self) : int { self.count }
+    fn isEmpty(view self) : bool { self.count == 0 }
+    fn slot(view self, int i) : *T unsafe { mem.offset(self.ptr, core.checkIndex(i, self.count)) }
+    fn data(view self) : *T { self.ptr }
 
     // sub is the view of elements [a, b).
-    fn sub(view self, int a, int b) : Slice<T> -> unsafe {
+    fn sub(view self, int a, int b) : Slice<T> unsafe {
         if a < 0 || b > self.count || a > b { panic("slice [{a}, {b}) out of range for length {self.count}"); }
         Slice<T> { ptr: mem.offset(self.ptr, a), count: b - a }
-    };
+    }
 
-    fn toList(view self) : List<T> -> {
+    fn toList(view self) : List<T> {
         var r = List<T>.withCapacity(self.count);
         for x in self { ref r.push(x); }
         r
     }
 
-    fn count(view self) : int -> self.count;
+    fn count(view self) : int { self.count }
 
-    fn countWhere(view self, fn(view T) : bool pred) : int -> {
+    fn countWhere(view self, fn(view T) : bool pred) : int {
         var n = 0;
         for x in self { if pred(x) { n += 1; } }
         n
     }
 
-    fn filter(view self, fn(view T) : bool pred) : List<T> -> {
+    fn filter(view self, fn(view T) : bool pred) : List<T> {
         var r = List<T>.new();
         for x in self { if pred(x) { ref r.push(x); } }
         r
     }
 
-    fn map<U>(view self, fn(view T) : U f) : List<U> -> {
+    fn map<U>(view self, fn(view T) : U f) : List<U> {
         var r = List<U>.withCapacity(self.count);
         for x in self { ref r.push(f(x)); }
         r
     }
 
-    fn each(view self, fn(view T) f) -> {
+    fn each(view self, fn(view T) f) {
         for x in self { f(x); }
     }
 
-    fn fold<A>(view self, A init, fn(A, view T) : A f) : A -> {
+    fn fold<A>(view self, A init, fn(A, view T) : A f) : A {
         var acc = init;
         for x in self { acc = f(acc, x); }
         acc
     }
 
-    fn find(view self, fn(view T) : bool pred) : T? -> {
+    fn find(view self, fn(view T) : bool pred) : T? {
         for x in self { if pred(x) { return x; } }
         null
     }
 
-    fn findIndex(view self, fn(view T) : bool pred) : int? -> {
+    fn findIndex(view self, fn(view T) : bool pred) : int? {
         for i, x in self { if pred(x) { return i; } }
         null
     }
 
-    fn any(view self, fn(view T) : bool pred) : bool -> {
+    fn any(view self, fn(view T) : bool pred) : bool {
         for x in self { if pred(x) { return true; } }
         false
     }
 
-    fn all(view self, fn(view T) : bool pred) : bool -> {
+    fn all(view self, fn(view T) : bool pred) : bool {
         for x in self { if !pred(x) { return false; } }
         true
     }
 
-    fn contains(view self, view T v) : bool -> {
+    fn contains(view self, view T v) : bool {
         for x in self { if x == v { return true; } }
         false
     }
 
-    fn indexOf(view self, view T v) : int? -> {
+    fn indexOf(view self, view T v) : int? {
         for i, x in self { if x == v { return i; } }
         null
     }
 
-    fn sum(view self) : T -> {
+    fn sum(view self) : T {
         var acc = T(0);
         for x in self { acc = acc + x; }
         acc
     }
 
-    fn min(view self) : T? -> {
+    fn min(view self) : T? {
         if self.count == 0 { return null; }
         var m = self[0];
         for x in self { if x < m { m = x; } }
         m
     }
 
-    fn max(view self) : T? -> {
+    fn max(view self) : T? {
         if self.count == 0 { return null; }
         var m = self[0];
         for x in self { if x > m { m = x; } }
@@ -254,21 +254,21 @@ impl<T> Slice<T> {
     }
 
     // sortBy returns a sorted copy; less(a, b) reports whether a goes first.
-    fn sortBy(view self, fn(view T, view T) : bool less) : List<T> -> {
+    fn sortBy(view self, fn(view T, view T) : bool less) : List<T> {
         var r = self.toList();
         ref r.sortByInPlace(less);
         r
     }
 
-    fn sorted(view self) : List<T> -> self.sortBy((a, b) => a < b);
+    fn sorted(view self) : List<T> { self.sortBy((a, b) => a < b) }
 
-    fn reversed(view self) : List<T> -> {
+    fn reversed(view self) : List<T> {
         var r = self.toList();
         ref r.reverse();
         r
     }
 
-    fn join(view self, str sep) : str -> {
+    fn join(view self, str sep) : str {
         var b = StrBuf.new();
         for i, x in self {
             if i > 0 { ref b.write(sep); }
@@ -278,7 +278,7 @@ impl<T> Slice<T> {
     }
 
     // A Slice is a view: these mutate the viewed elements.
-    fn reverseInPlace(self) -> unsafe {
+    fn reverseInPlace(self) unsafe {
         var i = 0;
         var j = self.count - 1;
         while i < j {
@@ -290,11 +290,11 @@ impl<T> Slice<T> {
 
     // sortInPlace: introsort-style quicksort with insertion sort for
     // small ranges. Not stable.
-    fn sortInPlace(self, fn(view T, view T) : bool less) -> unsafe {
+    fn sortInPlace(self, fn(view T, view T) : bool less) unsafe {
         quickSort(self.ptr, 0, self.count - 1, less);
     }
 
-    fn formatInto(view self, ref StrBuf b, str spec) -> unsafe {
+    fn formatInto(view self, ref StrBuf b, str spec) unsafe {
         if spec == "hex" && mem.size<T>() == 1 {
             fmtBytes(ref b, mem.cast<u8>(self.ptr), self.count, spec);
             return;
@@ -307,16 +307,16 @@ impl<T> Slice<T> {
         ref b.writeByte(93);
     }
 
-    fn format(view self, ref StrBuf b, str spec) -> self.formatInto(ref b, spec);
+    fn format(view self, ref StrBuf b, str spec) { self.formatInto(ref b, spec) }
 }
 
-unsafe fn swapAt<T>(*T p, int i, int j) -> {
+unsafe fn swapAt<T>(*T p, int i, int j) {
     var a = mem.read(p, i);
     mem.copy(mem.offset(p, i), mem.offset(p, j), 1);
     mem.write(p, j, mem.take(a));
 }
 
-unsafe fn quickSort<T>(*T p, int lo, int hi, fn(view T, view T) : bool less) -> {
+unsafe fn quickSort<T>(*T p, int lo, int hi, fn(view T, view T) : bool less) {
     var l = lo;
     var h = hi;
     while l < h {
@@ -375,12 +375,12 @@ struct Map<K, V> {
 }
 
 impl<K, V> Map<K, V> {
-    fn new() : Map<K, V> -> Map<K, V> { ks: mem.null<K>(), vs: mem.null<V>(), used: mem.null<u8>(), count: 0, cap: 0, tombs: 0 };
+    fn new() : Map<K, V> { Map<K, V> { ks: mem.null<K>(), vs: mem.null<V>(), used: mem.null<u8>(), count: 0, cap: 0, tombs: 0 } }
 
-    fn len(view self) : int -> self.count;
-    fn isEmpty(view self) : bool -> self.count == 0;
+    fn len(view self) : int { self.count }
+    fn isEmpty(view self) : bool { self.count == 0 }
 
-    priv fn findSlot(view self, view K k) : int -> unsafe {
+    priv fn findSlot(view self, view K k) : int unsafe {
         if self.cap == 0 { return -1; }
         let mask = self.cap - 1;
         var i = int(u64.wrap(core.hash(k)) & u64(mask));
@@ -392,7 +392,7 @@ impl<K, V> Map<K, V> {
         }
     }
 
-    priv fn grow(ref self) -> unsafe {
+    priv fn grow(ref self) unsafe {
         let oldK = self.ks;
         let oldV = self.vs;
         let oldU = self.used;
@@ -417,7 +417,7 @@ impl<K, V> Map<K, V> {
         mem.free(oldU);
     }
 
-    priv fn insertRaw(ref self, K k, V v) -> unsafe {
+    priv fn insertRaw(ref self, K k, V v) unsafe {
         let mask = self.cap - 1;
         var i = int(u64.wrap(core.hash(k)) & u64(mask));
         while self.used[i] == 1 { i = (i + 1) & mask; }
@@ -429,7 +429,7 @@ impl<K, V> Map<K, V> {
     }
 
     // set inserts or replaces the value for k.
-    fn set(ref self, K k, V v) -> unsafe {
+    fn set(ref self, K k, V v) unsafe {
         let at = self.findSlot(k);
         if at >= 0 {
             mem.drop(self.vs, at);
@@ -440,22 +440,22 @@ impl<K, V> Map<K, V> {
         ref self.insertRaw(mem.take(k), mem.take(v));
     }
 
-    fn get(view self, view K k) : V? -> unsafe {
+    fn get(view self, view K k) : V? unsafe {
         let at = self.findSlot(k);
         if at < 0 { return null; }
         self.vs[at]
     }
 
-    fn has(view self, view K k) : bool -> self.findSlot(k) >= 0;
+    fn has(view self, view K k) : bool { self.findSlot(k) >= 0 }
 
     // slotOf returns the value's address for in-place updates (null if absent).
-    fn slotOf(view self, view K k) : *V -> unsafe {
+    fn slotOf(view self, view K k) : *V unsafe {
         let at = self.findSlot(k);
         if at < 0 { return mem.null<V>(); }
         mem.offset(self.vs, at)
     }
 
-    fn remove(ref self, view K k) : V? -> unsafe {
+    fn remove(ref self, view K k) : V? unsafe {
         let at = self.findSlot(k);
         if at < 0 { return null; }
         mem.drop(self.ks, at);
@@ -466,7 +466,7 @@ impl<K, V> Map<K, V> {
         v
     }
 
-    fn keys(view self) : List<K> -> unsafe {
+    fn keys(view self) : List<K> unsafe {
         var r = List<K>.withCapacity(self.count);
         var i = 0;
         while i < self.cap {
@@ -476,7 +476,7 @@ impl<K, V> Map<K, V> {
         r
     }
 
-    fn values(view self) : List<V> -> unsafe {
+    fn values(view self) : List<V> unsafe {
         var r = List<V>.withCapacity(self.count);
         var i = 0;
         while i < self.cap {
@@ -486,9 +486,9 @@ impl<K, V> Map<K, V> {
         r
     }
 
-    fn iter(view self) : MapIter<K, V> -> unsafe { MapIter<K, V> { keys: self.ks, vals: self.vs, used: self.used, cap: self.cap, i: 0 } };
+    fn iter(view self) : MapIter<K, V> unsafe { MapIter<K, V> { keys: self.ks, vals: self.vs, used: self.used, cap: self.cap, i: 0 } }
 
-    fn clear(ref self) -> unsafe {
+    fn clear(ref self) unsafe {
         var i = 0;
         while i < self.cap {
             if self.used[i] == 1 {
@@ -502,7 +502,7 @@ impl<K, V> Map<K, V> {
         self.tombs = 0;
     }
 
-    fn drop(ref self) -> unsafe {
+    fn drop(ref self) unsafe {
         var i = 0;
         while i < self.cap {
             if self.used[i] == 1 {
@@ -516,13 +516,13 @@ impl<K, V> Map<K, V> {
         mem.free(self.used);
     }
 
-    fn clone(view self) : Map<K, V> -> {
+    fn clone(view self) : Map<K, V> {
         var r = Map<K, V>.new();
         for k, v in self { ref r.set(k, v); }
         r
     }
 
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.writeByte(123);
         var first = true;
         for k, v in self {
@@ -546,7 +546,7 @@ struct MapIter<K, V> {
 }
 
 impl<K, V> MapIter<K, V> {
-    fn next(ref self) : (K, V)? -> unsafe {
+    fn next(ref self) : (K, V)? unsafe {
         while self.i < self.cap {
             let at = self.i;
             self.i += 1;
@@ -573,38 +573,38 @@ struct Rc<T> {
 }
 
 impl<T> Rc<T> {
-    fn new(T value) : Rc<T> -> unsafe {
+    fn new(T value) : Rc<T> unsafe {
         let b = mem.alloc<RcBox<T>>(1);
         mem.write(b, 0, RcBox<T> { strong: 1, weak: 0, value: mem.take(value) });
         Rc<T> { p: b }
-    };
+    }
 
-    fn deref(view self) : *T -> unsafe { mem.addr(self.p[0].value) };
+    fn deref(view self) : *T unsafe { mem.addr(self.p[0].value) }
 
-    fn refCount(view self) : int -> unsafe { core.atomicLoad(mem.addr(self.p[0].strong)) };
+    fn refCount(view self) : int unsafe { core.atomicLoad(mem.addr(self.p[0].strong)) }
 
-    fn weak(view self) : Weak<T> -> unsafe {
+    fn weak(view self) : Weak<T> unsafe {
         core.atomicAdd(mem.addr(self.p[0].weak), 1);
         Weak<T> { p: self.p }
-    };
+    }
 
-    fn clone(view self) : Rc<T> -> unsafe {
+    fn clone(view self) : Rc<T> unsafe {
         core.atomicAdd(mem.addr(self.p[0].strong), 1);
         Rc<T> { p: self.p }
-    };
+    }
 
-    fn drop(ref self) -> unsafe {
+    fn drop(ref self) unsafe {
         if core.atomicAdd(mem.addr(self.p[0].strong), -1) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
             if core.atomicLoad(mem.addr(self.p[0].weak)) == 0 {
                 mem.free(self.p);
             }
         }
-    };
+    }
 
-    fn format(view self, ref StrBuf b, str spec) -> unsafe {
+    fn format(view self, ref StrBuf b, str spec) unsafe {
         core.fmt(ref b, self.p[0].value, spec);
-    };
+    }
 }
 
 // Weak<T> does not keep the value alive; it breaks reference cycles.
@@ -614,7 +614,7 @@ struct Weak<T> {
 
 impl<T> Weak<T> {
     // get returns a strong reference if the value is still alive.
-    fn get(view self) : Rc<T>? -> unsafe {
+    fn get(view self) : Rc<T>? unsafe {
         loop {
             let s = core.atomicLoad(mem.addr(self.p[0].strong));
             if s == 0 { return null; }
@@ -622,18 +622,18 @@ impl<T> Weak<T> {
                 return Rc<T> { p: self.p };
             }
         }
-    };
+    }
 
-    fn clone(view self) : Weak<T> -> unsafe {
+    fn clone(view self) : Weak<T> unsafe {
         core.atomicAdd(mem.addr(self.p[0].weak), 1);
         Weak<T> { p: self.p }
-    };
+    }
 
-    fn drop(ref self) -> unsafe {
+    fn drop(ref self) unsafe {
         if core.atomicAdd(mem.addr(self.p[0].weak), -1) == 1 {
             if core.atomicLoad(mem.addr(self.p[0].strong)) == 0 {
                 mem.free(self.p);
             }
         }
-    };
+    }
 }

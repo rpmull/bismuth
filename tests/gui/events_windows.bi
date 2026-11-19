@@ -8,7 +8,7 @@ import window;
 @link("user32") extern c fn SetWindowPos(*u8 hwnd, *u8 after, i32 x, i32 y, i32 w, i32 h, u32 flags) : i32;
 @link("user32") extern c fn GetWindowRect(*u8 hwnd, *[4]i32 r) : i32;
 
-fn main() -> unsafe {
+fn main() unsafe {
     let w = window.open({ title: "bismuth events", width: 300, height: 200 }).expect("open");
     print("size {w.width()}x{w.height()}");
     for e in w {}       // creation-time messages (focus, activation)

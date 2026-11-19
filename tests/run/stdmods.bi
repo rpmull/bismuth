@@ -3,7 +3,7 @@ import os;
 import time;
 import rand;
 
-fn main() : void ! fs.IoError -> {
+fn main() : void ! fs.IoError {
     let path = "bismuth_test_file.txt";
     fs.write(path, "line one\nline two\n")?;
     fs.append(path, "line three\n")?;

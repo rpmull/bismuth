@@ -17,7 +17,7 @@ struct Lib {
 }
 
 // open loads a shared library by file name or path, or returns null.
-fn open(str name) : Lib? -> unsafe {
+fn open(str name) : Lib? unsafe {
     let h = sysOpen(name);
     if mem.isNull(h) { return null; }
     Lib { handle: h }
@@ -25,13 +25,13 @@ fn open(str name) : Lib? -> unsafe {
 
 // c is the C runtime this program already links: libc.so.6 on Linux,
 // libSystem on macOS, ucrtbase.dll on Windows.
-fn c() : Lib -> unsafe { Lib { handle: sysOpen(CRT) } };
+fn c() : Lib unsafe { Lib { handle: sysOpen(CRT) } }
 
 impl Lib {
     // sym returns the address of an exported symbol, or a null pointer.
-    fn sym(view self, str name) : *u8 -> unsafe { sysSym(self.handle, name) };
+    fn sym(view self, str name) : *u8 unsafe { sysSym(self.handle, name) }
 
-    fn has(view self, str name) : bool -> unsafe { !mem.isNull(sysSym(self.handle, name)) };
+    fn has(view self, str name) : bool unsafe { !mem.isNull(sysSym(self.handle, name)) }
 
-    fn close(view self) -> unsafe { sysClose(self.handle); };
+    fn close(view self) unsafe { sysClose(self.handle); }
 }

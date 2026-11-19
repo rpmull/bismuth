@@ -223,7 +223,16 @@ bic fmt file.bi             # print the formatted file
 bic fmt -w src/             # rewrite every .bi file under src/
 bic fmt --check .           # list unformatted files, exit 1 if any (for CI)
 bic fmt < in.bi > out.bi    # stdin to stdout
+bic fmt --fix -w .          # also rewrite old syntax: function bodies after ->
 ```
+
+`--fix` first rewrites what the language no longer accepts, then formats.
+Today that is the old function form: `fn f() : T -> { ... }` becomes
+`fn f() : T { ... }`, `-> unsafe { ... };` becomes `unsafe { ... }`, and an
+expression body `-> expr;` becomes `{ expr }` (with the braces on lines of
+their own when it spans lines). It works from the parser, so strings,
+comments and nested braces are safe; a file with other syntax errors is
+left alone.
 
 The formatter normalizes layout and never changes a token:
 
@@ -232,7 +241,7 @@ The formatter normalizes layout and never changes a token:
   with closing brackets lines up with the line that opened them.
 - A line that continues an expression gets one more level: it starts with
   `.`, `?.` or a binary operator, or the line before ended with one, or with
-  `=`, `->`, `=>` or `:`.
+  `=`, `=>` or `:`.
 - Trailing whitespace is removed, runs of blank lines collapse to one, and
   the file ends with one newline. CRLF files stay CRLF.
 - Spacing inside a line is kept as written, so aligned struct fields and

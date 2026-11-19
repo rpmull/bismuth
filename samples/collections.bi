@@ -8,7 +8,7 @@ struct Item {
     bool inStock;
 }
 
-fn main() -> {
+fn main() {
     var items = List<Item>();
     ref items.push(Item { name: "sword", cost: 30, inStock: true });
     ref items.push(Item { name: "shield", cost: 20, inStock: false });

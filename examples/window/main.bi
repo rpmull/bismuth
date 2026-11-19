@@ -20,7 +20,7 @@ struct Args {
     bool vsync;
 }
 
-fn parseArgs() : Args -> {
+fn parseArgs() : Args {
     var a = Args { frames: 0, backend: gfx.Backend.Auto, vsync: true };
     let argv = os.args();
     var i = 1;
@@ -45,7 +45,7 @@ fn parseArgs() : Args -> {
     a
 }
 
-fn main() -> {
+fn main() {
     let args = parseArgs();
     let w = match window.open({ title: "bismuth: window", width: 960, height: 540 }) {
         Ok(w) => w,

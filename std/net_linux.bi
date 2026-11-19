@@ -6,4 +6,4 @@ const MSG_NOSIGNAL = 16384;
 // struct addrinfo: flags, family, socktype, protocol, addrlen, ai_addr at 24
 const AI_ADDR_OFF = 24;
 
-fn sockInit(i32 fd) -> {}
+fn sockInit(i32 fd) {}

@@ -3,9 +3,9 @@
 //
 //   bic run wordcount.bi
 
-fn clean(str word) : str -> word.trim().replace(".", "").replace(";", "").replace(",", "").toLower();
+fn clean(str word) : str { word.trim().replace(".", "").replace(";", "").replace(",", "").toLower() }
 
-fn main() -> {
+fn main() {
     let text = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs.";
     var counts = Map<str, int>();
     var total = 0;

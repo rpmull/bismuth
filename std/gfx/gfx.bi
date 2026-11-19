@@ -44,8 +44,8 @@ struct Color {
     f32 a;
 }
 
-fn rgb(f32 r, f32 g, f32 b) : Color -> Color { r: r, g: g, b: b, a: 1.0 };
-fn rgba(f32 r, f32 g, f32 b, f32 a) : Color -> Color { r: r, g: g, b: b, a: a };
+fn rgb(f32 r, f32 g, f32 b) : Color { Color { r: r, g: g, b: b, a: 1.0 } }
+fn rgba(f32 r, f32 g, f32 b, f32 a) : Color { Color { r: r, g: g, b: b, a: a } }
 
 // PassDesc describes a pass into the window's swapchain.
 struct PassDesc {
@@ -71,7 +71,7 @@ struct Device {
     priv *DevState p;
 }
 
-fn backendFromEnv(Backend b) : Backend -> {
+fn backendFromEnv(Backend b) : Backend {
     if b != Backend.Auto { return b; }
     let e = os.env("BISMUTH_GFX") ?? "";
     match e {
@@ -82,7 +82,7 @@ fn backendFromEnv(Backend b) : Backend -> {
     }
 }
 
-fn open(window.Window w, Options o = Options {}) : Device ! GfxError -> unsafe {
+fn open(window.Window w, Options o = Options {}) : Device ! GfxError unsafe {
     let p = mem.alloc<DevState>(1);
     mem.write(p, 0, DevState {
         backend: backendFromEnv(o.backend),
@@ -105,16 +105,16 @@ fn open(window.Window w, Options o = Options {}) : Device ! GfxError -> unsafe {
 }
 
 impl Device {
-    fn backend(view self) : Backend -> unsafe { self.p[0].backend };
+    fn backend(view self) : Backend unsafe { self.p[0].backend }
 
     // adapter names the GPU (or software rasterizer) drawing.
-    fn adapter(view self) : str -> unsafe { self.p[0].adapter };
+    fn adapter(view self) : str unsafe { self.p[0].adapter }
 
-    fn width(view self) : int -> unsafe { self.p[0].width };
-    fn height(view self) : int -> unsafe { self.p[0].height };
+    fn width(view self) : int unsafe { self.p[0].width }
+    fn height(view self) : int unsafe { self.p[0].height }
 
     // resize follows the window's framebuffer size (its Resize events).
-    fn resize(view self, int width, int height) -> unsafe {
+    fn resize(view self, int width, int height) unsafe {
         let s = self.p;
         if width == s[0].width && height == s[0].height { return; }
         s[0].width = width;
@@ -125,7 +125,7 @@ impl Device {
     // beginPass starts the frame's pass into the window, cleared to
     // d.clear. It returns false when there is nothing to draw into this
     // frame (a minimized window): skip to commit().
-    fn beginPass(view self, PassDesc d = PassDesc {}) : bool -> unsafe {
+    fn beginPass(view self, PassDesc d = PassDesc {}) : bool unsafe {
         let s = self.p;
         if s[0].inFrame { panic("gfx: beginPass while a pass is open"); }
         if s[0].width <= 0 || s[0].height <= 0 { return false; }
@@ -134,7 +134,7 @@ impl Device {
         true
     }
 
-    fn endPass(view self) -> unsafe {
+    fn endPass(view self) unsafe {
         let s = self.p;
         if !s[0].inFrame { panic("gfx: endPass without beginPass"); }
         sysEnd(s);
@@ -142,14 +142,14 @@ impl Device {
 
     // commit submits the frame and presents it (waiting for the display's
     // refresh with vsync).
-    fn commit(view self) -> unsafe {
+    fn commit(view self) unsafe {
         let s = self.p;
         if !s[0].inFrame { return; }
         s[0].inFrame = false;
         sysCommit(s);
     }
 
-    fn close(view self) -> unsafe {
+    fn close(view self) unsafe {
         let s = self.p;
         sysClose(s);
         mem.drop(s, 0);

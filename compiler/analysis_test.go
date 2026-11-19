@@ -78,7 +78,7 @@ func TestAnalyzeErrorPrograms(t *testing.T) {
 }
 
 func TestMemberCompletions(t *testing.T) {
-	src := "struct P { int hp; str name; }\nimpl P { fn heal(ref self) -> { self.hp = 1; } }\nfn main() -> {\n    var p = P { hp: 1, name: \"x\" };\n    p.bilsCompletionMarker;\n}\n"
+	src := "struct P { int hp; str name; }\nimpl P { fn heal(ref self) { self.hp = 1; } }\nfn main() {\n    var p = P { hp: 1, name: \"x\" };\n    p.bilsCompletionMarker;\n}\n"
 	a := compiler.Analyze("/tmp/x.bi", src, compiler.AnalyzeOptions{Std: std.Source{}, Force: true})
 	cs, ok := a.MemberCompletions(compiler.Loc{File: "/tmp/x.bi", Line: 5, Col: 6})
 	if !ok {

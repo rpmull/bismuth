@@ -4,7 +4,7 @@
 //   bic run primes.bi
 //   bic build -O 3 primes.bi && ./primes      (x86-64 Linux)
 
-fn sieve(int n) : List<bool> -> {
+fn sieve(int n) : List<bool> {
     var isPrime = List<bool>.withCapacity(n + 1);
     for i in 0..=n { ref isPrime.push(i >= 2); }
     var i = 2;
@@ -21,9 +21,9 @@ fn sieve(int n) : List<bool> -> {
     isPrime
 }
 
-fn gcd(int a, int b) : int -> b == 0 ? a : gcd(b, a % b);
+fn gcd(int a, int b) : int { b == 0 ? a : gcd(b, a % b) }
 
-fn collatzSteps(int start) : int -> {
+fn collatzSteps(int start) : int {
     var n = start;
     var steps = 0;
     while n != 1 {
@@ -33,7 +33,7 @@ fn collatzSteps(int start) : int -> {
     steps
 }
 
-fn main() -> {
+fn main() {
     let limit = 10000;
     let isPrime = sieve(limit);
     var count = 0;

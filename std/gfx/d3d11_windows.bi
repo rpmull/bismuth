@@ -56,27 +56,27 @@ type CtxClearState = extern c fn(*u8);
 @link("kernel32") extern c fn WideCharToMultiByte(u32 cp, u32 flags, *u16 s, i32 n, *u8 out, i32 cap, *u8 def, *u8 used) : i32;
 
 // com returns method i of a COM object's vtable.
-fn com<T>(*u8 obj, int i) : T -> unsafe {
+fn com<T>(*u8 obj, int i) : T unsafe {
     let vtbl = mem.cast<*u8>(obj)[0];
     core.bitcast<T>(mem.cast<*u8>(vtbl)[i])
 }
 
-fn release(*u8 obj) -> unsafe {
+fn release(*u8 obj) unsafe {
     if mem.isNull(obj) { return; }
     let ComRelease f = com(obj, 2);
     f(obj);
 }
 
-fn guid(u32 a, u16 b, u16 c, u8 d0, u8 d1, u8 d2, u8 d3, u8 d4, u8 d5, u8 d6, u8 d7) : Guid -> {
+fn guid(u32 a, u16 b, u16 c, u8 d0, u8 d1, u8 d2, u8 d3, u8 d4, u8 d5, u8 d6, u8 d7) : Guid {
     Guid { a: a, b: b, c: c, d: [d0, d1, d2, d3, d4, d5, d6, d7] }
 }
 
 // IID_ID3D11Texture2D {6f15aaf2-d208-4e89-9ab4-489535d34f9c}
-fn iidTexture2D() : Guid -> guid(1863690994, 53768, 20105, 154, 180, 72, 149, 53, 211, 79, 156);
+fn iidTexture2D() : Guid { guid(1863690994, 53768, 20105, 154, 180, 72, 149, 53, 211, 79, 156) }
 // IID_IDXGIDevice {54ec77fa-1377-44e6-8c32-88fd5f44c84c}
-fn iidDxgiDevice() : Guid -> guid(1424783354, 4983, 17638, 140, 50, 136, 253, 95, 68, 200, 76);
+fn iidDxgiDevice() : Guid { guid(1424783354, 4983, 17638, 140, 50, 136, 253, 95, 68, 200, 76) }
 
-fn d3dOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     if n.kind != window.NATIVE_WIN32 { return GfxError.Unavailable("D3D11 needs a Win32 window"); }
     let libm = dl.open("d3d11.dll");
     if libm == null { return GfxError.Unavailable("d3d11.dll is not there"); }
@@ -132,7 +132,7 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
 }
 
 // d3dAdapterName asks DXGI for the adapter's description.
-fn d3dAdapterName(*u8 dev, bool warp) : str -> unsafe {
+fn d3dAdapterName(*u8 dev, bool warp) : str unsafe {
     let fallback = warp ? "Microsoft Basic Render Driver (WARP)" : "Direct3D 11 device";
     var iid = iidDxgiDevice();
     var dx = mem.null<u8>();
@@ -156,7 +156,7 @@ fn d3dAdapterName(*u8 dev, bool warp) : str -> unsafe {
 }
 
 // d3dTarget makes the render target view of the swapchain's back buffer.
-fn d3dTarget(*D3D d) : void ! GfxError -> unsafe {
+fn d3dTarget(*D3D d) : void ! GfxError unsafe {
     var iid = iidTexture2D();
     var buf = mem.null<u8>();
     let SwapGetBuffer gb = com(d[0].swap, 9);
@@ -170,7 +170,7 @@ fn d3dTarget(*D3D d) : void ! GfxError -> unsafe {
     d[0].rtv = rtv;
 }
 
-fn d3dBegin(*DevState s, Color clear) : bool -> unsafe {
+fn d3dBegin(*DevState s, Color clear) : bool unsafe {
     let d = mem.cast<D3D>(s[0].be);
     if s[0].resized {
         s[0].resized = false;
@@ -193,15 +193,15 @@ fn d3dBegin(*DevState s, Color clear) : bool -> unsafe {
     true
 }
 
-fn d3dEnd(*DevState s) -> {}
+fn d3dEnd(*DevState s) {}
 
-fn d3dCommit(*DevState s) -> unsafe {
+fn d3dCommit(*DevState s) unsafe {
     let d = mem.cast<D3D>(s[0].be);
     let SwapPresent p = com(d[0].swap, 8);
     p(d[0].swap, s[0].vsync ? 1 : 0, 0);
 }
 
-fn d3dClose(*DevState s) -> unsafe {
+fn d3dClose(*DevState s) unsafe {
     let d = mem.cast<D3D>(s[0].be);
     if mem.isNull(mem.cast<u8>(d)) { return; }
     if !mem.isNull(d[0].ctx) {

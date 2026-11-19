@@ -31,14 +31,14 @@ const E   = 2.71828182845904523536;
 // ---------------------------------------------------------------- integers
 
 impl<T: Int> T {
-    fn abs(self) : T -> self < T(0) ? T(0) - self : self;
-    fn min(self, T o) : T -> self < o ? self : o;
-    fn max(self, T o) : T -> self > o ? self : o;
-    fn clampTo(self, T lo, T hi) : T -> self < lo ? lo : (self > hi ? hi : self);
-    fn sign(self) : T -> self > T(0) ? T(1) : (self < T(0) ? T(0) - T(1) : T(0));
-    fn isEven(self) : bool -> self % T(2) == T(0);
-    fn isOdd(self) : bool -> self % T(2) != T(0);
-    fn pow(self, int e) : T -> {
+    fn abs(self) : T { self < T(0) ? T(0) - self : self }
+    fn min(self, T o) : T { self < o ? self : o }
+    fn max(self, T o) : T { self > o ? self : o }
+    fn clampTo(self, T lo, T hi) : T { self < lo ? lo : (self > hi ? hi : self) }
+    fn sign(self) : T { self > T(0) ? T(1) : (self < T(0) ? T(0) - T(1) : T(0)) }
+    fn isEven(self) : bool { self % T(2) == T(0) }
+    fn isOdd(self) : bool { self % T(2) != T(0) }
+    fn pow(self, int e) : T {
         var r = T(1);
         var b = self;
         var n = e;
@@ -53,67 +53,67 @@ impl<T: Int> T {
 
 // units on integer literals: 4.mb, 90.deg, 2.s
 impl int {
-    fn kb(self) : int -> self * 1024;
-    fn mb(self) : int -> self * 1024 * 1024;
-    fn gb(self) : int -> self * 1024 * 1024 * 1024;
-    fn deg(self) : Angle -> Angle { radians: f32(self) * 0.017453292519943295 };
-    fn rad(self) : Angle -> Angle { radians: f32(self) };
-    fn ns(self) : Duration -> Duration { nanos: self };
-    fn us(self) : Duration -> Duration { nanos: self * 1000 };
-    fn ms(self) : Duration -> Duration { nanos: self * 1000000 };
-    fn s(self) : Duration -> Duration { nanos: self * 1000000000 };
-    fn minutes(self) : Duration -> Duration { nanos: self * 60000000000 };
+    fn kb(self) : int { self * 1024 }
+    fn mb(self) : int { self * 1024 * 1024 }
+    fn gb(self) : int { self * 1024 * 1024 * 1024 }
+    fn deg(self) : Angle { Angle { radians: f32(self) * 0.017453292519943295 } }
+    fn rad(self) : Angle { Angle { radians: f32(self) } }
+    fn ns(self) : Duration { Duration { nanos: self } }
+    fn us(self) : Duration { Duration { nanos: self * 1000 } }
+    fn ms(self) : Duration { Duration { nanos: self * 1000000 } }
+    fn s(self) : Duration { Duration { nanos: self * 1000000000 } }
+    fn minutes(self) : Duration { Duration { nanos: self * 60000000000 } }
 }
 
 // ---------------------------------------------------------------- floats
 
 impl f32 {
-    fn abs(self) : f32 -> core.fabs(self);
-    fn sqrt(self) : f32 -> core.fsqrt(self);
-    fn floor(self) : f32 -> cfloorf(self);
-    fn ceil(self) : f32 -> cceilf(self);
-    fn round(self) : f32 -> croundf(self);
-    fn pow(self, f32 e) : f32 -> cpowf(self, e);
-    fn min(self, f32 o) : f32 -> self < o ? self : o;
-    fn max(self, f32 o) : f32 -> self > o ? self : o;
-    fn clampTo(self, f32 lo, f32 hi) : f32 -> self < lo ? lo : (self > hi ? hi : self);
-    fn isNan(self) : bool -> self != self;
-    fn deg(self) : Angle -> Angle { radians: self * 0.017453292519943295 };
-    fn rad(self) : Angle -> Angle { radians: self };
-    fn s(self) : Duration -> Duration { nanos: int(f64(self) * 1000000000.0) };
-    fn ms(self) : Duration -> Duration { nanos: int(f64(self) * 1000000.0) };
+    fn abs(self) : f32 { core.fabs(self) }
+    fn sqrt(self) : f32 { core.fsqrt(self) }
+    fn floor(self) : f32 { cfloorf(self) }
+    fn ceil(self) : f32 { cceilf(self) }
+    fn round(self) : f32 { croundf(self) }
+    fn pow(self, f32 e) : f32 { cpowf(self, e) }
+    fn min(self, f32 o) : f32 { self < o ? self : o }
+    fn max(self, f32 o) : f32 { self > o ? self : o }
+    fn clampTo(self, f32 lo, f32 hi) : f32 { self < lo ? lo : (self > hi ? hi : self) }
+    fn isNan(self) : bool { self != self }
+    fn deg(self) : Angle { Angle { radians: self * 0.017453292519943295 } }
+    fn rad(self) : Angle { Angle { radians: self } }
+    fn s(self) : Duration { Duration { nanos: int(f64(self) * 1000000000.0) } }
+    fn ms(self) : Duration { Duration { nanos: int(f64(self) * 1000000.0) } }
 }
 
 impl f64 {
-    fn abs(self) : f64 -> core.fabs(self);
-    fn sqrt(self) : f64 -> core.fsqrt(self);
-    fn floor(self) : f64 -> cfloor(self);
-    fn ceil(self) : f64 -> cceil(self);
-    fn round(self) : f64 -> cround(self);
-    fn pow(self, f64 e) : f64 -> cpow(self, e);
-    fn min(self, f64 o) : f64 -> self < o ? self : o;
-    fn max(self, f64 o) : f64 -> self > o ? self : o;
-    fn clampTo(self, f64 lo, f64 hi) : f64 -> self < lo ? lo : (self > hi ? hi : self);
-    fn isNan(self) : bool -> self != self;
-    fn exp(self) : f64 -> cexp(self);
-    fn ln(self) : f64 -> clog(self);
-    fn log2(self) : f64 -> clog2(self);
-    fn log10(self) : f64 -> clog10(self);
-    fn deg(self) : Angle -> Angle { radians: f32(self * 0.017453292519943295) };
-    fn rad(self) : Angle -> Angle { radians: f32(self) };
-    fn s(self) : Duration -> Duration { nanos: int(self * 1000000000.0) };
-    fn ms(self) : Duration -> Duration { nanos: int(self * 1000000.0) };
+    fn abs(self) : f64 { core.fabs(self) }
+    fn sqrt(self) : f64 { core.fsqrt(self) }
+    fn floor(self) : f64 { cfloor(self) }
+    fn ceil(self) : f64 { cceil(self) }
+    fn round(self) : f64 { cround(self) }
+    fn pow(self, f64 e) : f64 { cpow(self, e) }
+    fn min(self, f64 o) : f64 { self < o ? self : o }
+    fn max(self, f64 o) : f64 { self > o ? self : o }
+    fn clampTo(self, f64 lo, f64 hi) : f64 { self < lo ? lo : (self > hi ? hi : self) }
+    fn isNan(self) : bool { self != self }
+    fn exp(self) : f64 { cexp(self) }
+    fn ln(self) : f64 { clog(self) }
+    fn log2(self) : f64 { clog2(self) }
+    fn log10(self) : f64 { clog10(self) }
+    fn deg(self) : Angle { Angle { radians: f32(self * 0.017453292519943295) } }
+    fn rad(self) : Angle { Angle { radians: f32(self) } }
+    fn s(self) : Duration { Duration { nanos: int(self * 1000000000.0) } }
+    fn ms(self) : Duration { Duration { nanos: int(self * 1000000.0) } }
 }
 
 // ---------------------------------------------------------------- generic helpers
 
-fn min<T: Ord>(T a, T b) : T -> a < b ? a : b;
-fn max<T: Ord>(T a, T b) : T -> a > b ? a : b;
-fn clamp<T: Ord>(T x, T lo, T hi) : T -> x < lo ? lo : (x > hi ? hi : x);
-fn abs<T: Num>(T x) : T -> x.abs();
-fn sqrt<T: Float>(T x) : T -> x.sqrt();
-fn lerp<T>(T a, T b, f32 t) : T -> a + (b - a) * t;
-fn swap<T>(ref T a, ref T b) -> {
+fn min<T: Ord>(T a, T b) : T { a < b ? a : b }
+fn max<T: Ord>(T a, T b) : T { a > b ? a : b }
+fn clamp<T: Ord>(T x, T lo, T hi) : T { x < lo ? lo : (x > hi ? hi : x) }
+fn abs<T: Num>(T x) : T { x.abs() }
+fn sqrt<T: Float>(T x) : T { x.sqrt() }
+fn lerp<T>(T a, T b, f32 t) : T { a + (b - a) * t }
+fn swap<T>(ref T a, ref T b) {
     let t = mem.take(a);
     a = mem.take(b);
     b = t;
@@ -127,27 +127,27 @@ struct Angle {
 }
 
 impl Angle {
-    fn new(f32 radians) : Angle -> Angle { radians: radians };
-    fn degrees(self) : f32 -> self.radians * 57.29577951308232;
-    fn opAdd(self, Angle o) : Angle -> Angle { radians: self.radians + o.radians };
-    fn opSub(self, Angle o) : Angle -> Angle { radians: self.radians - o.radians };
-    fn opMul(self, f32 k) : Angle -> Angle { radians: self.radians * k };
-    fn opRMul(self, f32 k) : Angle -> Angle { radians: self.radians * k };
-    fn opDiv(self, f32 k) : Angle -> Angle { radians: self.radians / k };
-    fn opNeg(self) : Angle -> Angle { radians: -self.radians };
-    fn opCmp(self, Angle o) : int -> self.radians < o.radians ? -1 : (self.radians > o.radians ? 1 : 0);
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn new(f32 radians) : Angle { Angle { radians: radians } }
+    fn degrees(self) : f32 { self.radians * 57.29577951308232 }
+    fn opAdd(self, Angle o) : Angle { Angle { radians: self.radians + o.radians } }
+    fn opSub(self, Angle o) : Angle { Angle { radians: self.radians - o.radians } }
+    fn opMul(self, f32 k) : Angle { Angle { radians: self.radians * k } }
+    fn opRMul(self, f32 k) : Angle { Angle { radians: self.radians * k } }
+    fn opDiv(self, f32 k) : Angle { Angle { radians: self.radians / k } }
+    fn opNeg(self) : Angle { Angle { radians: -self.radians } }
+    fn opCmp(self, Angle o) : int { self.radians < o.radians ? -1 : (self.radians > o.radians ? 1 : 0) }
+    fn format(view self, ref StrBuf b, str spec) {
         core.fmt(ref b, self.degrees(), spec);
         ref b.write("deg");
     }
 }
 
-fn sin(Angle a) : f32 -> csinf(a.radians);
-fn cos(Angle a) : f32 -> ccosf(a.radians);
-fn tan(Angle a) : f32 -> ctanf(a.radians);
-fn asin(f32 x) : Angle -> Angle { radians: f32(casin(f64(x))) };
-fn acos(f32 x) : Angle -> Angle { radians: f32(cacos(f64(x))) };
-fn atan2(f32 y, f32 x) : Angle -> Angle { radians: f32(catan2(f64(y), f64(x))) };
+fn sin(Angle a) : f32 { csinf(a.radians) }
+fn cos(Angle a) : f32 { ccosf(a.radians) }
+fn tan(Angle a) : f32 { ctanf(a.radians) }
+fn asin(f32 x) : Angle { Angle { radians: f32(casin(f64(x))) } }
+fn acos(f32 x) : Angle { Angle { radians: f32(cacos(f64(x))) } }
+fn atan2(f32 y, f32 x) : Angle { Angle { radians: f32(catan2(f64(y), f64(x))) } }
 
 // ---------------------------------------------------------------- Duration
 
@@ -157,15 +157,15 @@ struct Duration {
 }
 
 impl Duration {
-    fn new(int nanos) : Duration -> Duration { nanos: nanos };
-    fn secs(self) : f64 -> f64(self.nanos) / 1000000000.0;
-    fn millis(self) : int -> self.nanos / 1000000;
-    fn opAdd(self, Duration o) : Duration -> Duration { nanos: self.nanos + o.nanos };
-    fn opSub(self, Duration o) : Duration -> Duration { nanos: self.nanos - o.nanos };
-    fn opMul(self, int k) : Duration -> Duration { nanos: self.nanos * k };
-    fn opDiv(self, int k) : Duration -> Duration { nanos: self.nanos / k };
-    fn opCmp(self, Duration o) : int -> self.nanos < o.nanos ? -1 : (self.nanos > o.nanos ? 1 : 0);
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn new(int nanos) : Duration { Duration { nanos: nanos } }
+    fn secs(self) : f64 { f64(self.nanos) / 1000000000.0 }
+    fn millis(self) : int { self.nanos / 1000000 }
+    fn opAdd(self, Duration o) : Duration { Duration { nanos: self.nanos + o.nanos } }
+    fn opSub(self, Duration o) : Duration { Duration { nanos: self.nanos - o.nanos } }
+    fn opMul(self, int k) : Duration { Duration { nanos: self.nanos * k } }
+    fn opDiv(self, int k) : Duration { Duration { nanos: self.nanos / k } }
+    fn opCmp(self, Duration o) : int { self.nanos < o.nanos ? -1 : (self.nanos > o.nanos ? 1 : 0) }
+    fn format(view self, ref StrBuf b, str spec) {
         let n = self.nanos;
         let a = n < 0 ? -n : n;
         if a >= 1000000000 {

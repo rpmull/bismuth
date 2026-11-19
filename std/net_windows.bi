@@ -33,7 +33,7 @@ const POLLFD_SIZE = 16;
 
 // wsReady starts Winsock once (WSAStartup counts its calls, so a race
 // between two first callers is harmless).
-fn wsReady() -> unsafe {
+fn wsReady() unsafe {
     let st = mem.cast<int>(core.static<[1]int>("net.wsa"));
     if st[0] != 0 { return; }
     var [52]int data; // WSADATA (408 bytes on x64)
@@ -41,52 +41,52 @@ fn wsReady() -> unsafe {
     st[0] = 1;
 }
 
-fn sockFd(u64 s) : i32 -> int.wrap(s) == -1 ? -1 : i32.wrap(int.wrap(s));
-fn sockH(i32 fd) : u64 -> u64.wrap(int(fd));
-fn ioLen(int n) : i32 -> i32.wrap(n < 1073741824 ? n : 1073741824);
+fn sockFd(u64 s) : i32 { int.wrap(s) == -1 ? -1 : i32.wrap(int.wrap(s)) }
+fn sockH(i32 fd) : u64 { u64.wrap(int(fd)) }
+fn ioLen(int n) : i32 { i32.wrap(n < 1073741824 ? n : 1073741824) }
 
-fn sockInit(i32 fd) -> {}
+fn sockInit(i32 fd) {}
 
-fn c_socket(i32 domain, i32 kind, i32 proto) : i32 -> unsafe {
+fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
     wsReady();
     sockFd(wsSocket(domain, kind, proto))
 }
 
-fn c_bind(i32 fd, *u8 addr, u32 len) : i32 -> unsafe { wsBind(sockH(fd), addr, i32.wrap(int(len))) };
-fn c_listen(i32 fd, i32 backlog) : i32 -> unsafe { wsListen(sockH(fd), backlog) };
-fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 -> unsafe { sockFd(wsAccept(sockH(fd), addr, mem.cast<i32>(len))) };
-fn c_connect(i32 fd, *u8 addr, u32 len) : i32 -> unsafe { wsConnect(sockH(fd), addr, i32.wrap(int(len))) };
-fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int -> unsafe { int(wsSend(sockH(fd), buf, ioLen(n), flags)) };
-fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int -> unsafe { int(wsRecv(sockH(fd), buf, ioLen(n), flags)) };
+fn c_bind(i32 fd, *u8 addr, u32 len) : i32 unsafe { wsBind(sockH(fd), addr, i32.wrap(int(len))) }
+fn c_listen(i32 fd, i32 backlog) : i32 unsafe { wsListen(sockH(fd), backlog) }
+fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 unsafe { sockFd(wsAccept(sockH(fd), addr, mem.cast<i32>(len))) }
+fn c_connect(i32 fd, *u8 addr, u32 len) : i32 unsafe { wsConnect(sockH(fd), addr, i32.wrap(int(len))) }
+fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { int(wsSend(sockH(fd), buf, ioLen(n), flags)) }
+fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe { int(wsRecv(sockH(fd), buf, ioLen(n), flags)) }
 
-fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int -> unsafe {
+fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe {
     int(wsSendto(sockH(fd), buf, ioLen(n), flags, addr, i32.wrap(int(len))))
 }
 
-fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int -> unsafe {
+fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe {
     int(wsRecvfrom(sockH(fd), buf, ioLen(n), flags, addr, mem.cast<i32>(len)))
 }
 
-fn c_close(i32 fd) : i32 -> unsafe { wsClose(sockH(fd)) };
+fn c_close(i32 fd) : i32 unsafe { wsClose(sockH(fd)) }
 
-fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 -> unsafe {
+fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 unsafe {
     wsSetsockopt(sockH(fd), level, name, val, i32.wrap(int(len)))
 }
 
-fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 -> unsafe { wsGetsockname(sockH(fd), addr, mem.cast<i32>(len)) };
+fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 unsafe { wsGetsockname(sockH(fd), addr, mem.cast<i32>(len)) }
 
-fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32 -> unsafe {
+fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32 unsafe {
     wsReady();
     wsGetaddrinfo(host, port, hints, res)
 }
 
-fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 -> unsafe { WSAPoll(fds, u32.wrap(n), timeout) };
+fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 unsafe { WSAPoll(fds, u32.wrap(n), timeout) }
 
-fn pollSet(*u8 fds, int i, i32 fd) -> unsafe {
+fn pollSet(*u8 fds, int i, i32 fd) unsafe {
     let p = mem.offset(fds, i * POLLFD_SIZE);
     mem.cast<u64>(p)[0] = sockH(fd);
     mem.cast<i16>(mem.offset(p, 8))[0] = 256; // POLLRDNORM
     mem.cast<i16>(mem.offset(p, 10))[0] = 0;
 }
 
-fn pollReady(*u8 fds, int i) : bool -> unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 10))[0] != 0 };
+fn pollReady(*u8 fds, int i) : bool unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 10))[0] != 0 }

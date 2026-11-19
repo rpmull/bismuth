@@ -73,10 +73,10 @@ const CS_HREDRAW = 2;
 const CS_VREDRAW = 1;
 const CW_USEDEFAULT = -2147483648;
 
-fn sysZero() : Sys -> unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>() } };
+fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>() } }
 
 // utf16z converts to a NUL-terminated UTF-16 string the caller frees.
-fn utf16z(str s) : *u16 -> unsafe {
+fn utf16z(str s) : *u16 unsafe {
     let n = i32.wrap(s.len());
     let cap = n + 1;
     let out = mem.cast<u16>(calloc(int(cap), 2));
@@ -85,9 +85,9 @@ fn utf16z(str s) : *u16 -> unsafe {
 }
 
 // classReady: [0] the class atom once registered
-fn classCell() : *int -> unsafe { mem.cast<int>(core.static<[2]int>("window.class")) };
+fn classCell() : *int unsafe { mem.cast<int>(core.static<[2]int>("window.class")) }
 
-fn ensureClass(*u8 inst) : bool -> unsafe {
+fn ensureClass(*u8 inst) : bool unsafe {
     let cell = classCell();
     if cell[0] != 0 { return true; }
     // per-monitor DPI awareness v2 (Windows 10 1703+), when available
@@ -120,7 +120,7 @@ fn ensureClass(*u8 inst) : bool -> unsafe {
     true
 }
 
-fn sysOpen(*State s, Options o) : void ! WindowError -> unsafe {
+fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let inst = GetModuleHandleW(mem.null<u16>());
     if !ensureClass(inst) { return WindowError.Failed("RegisterClassExW failed"); }
     let style = u32(o.resizable ? WS_OVERLAPPEDWINDOW : WS_FIXED);
@@ -144,7 +144,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError -> unsafe {
     ref s[0].queue.clear();
 }
 
-fn sysPump(*State s) -> unsafe {
+fn sysPump(*State s) unsafe {
     var msg = Msg { hwnd: mem.null<u8>(), message: 0, wParam: 0, lParam: 0, time: 0, x: 0, y: 0, priv: 0 };
     while PeekMessageW(mem.addr(msg), mem.null<u8>(), 0, 0, 1) != 0 {
         TranslateMessage(mem.addr(msg));
@@ -152,29 +152,29 @@ fn sysPump(*State s) -> unsafe {
     }
 }
 
-fn sysSetTitle(*State s, str title) -> unsafe {
+fn sysSetTitle(*State s, str title) unsafe {
     let t = utf16z(title);
     SetWindowTextW(s[0].sys.hwnd, t);
     free(mem.cast<u8>(t));
 }
 
-fn sysNative(*State s) : Native -> unsafe {
+fn sysNative(*State s) : Native unsafe {
     Native { kind: NATIVE_WIN32, display: s[0].sys.instance, window: s[0].sys.hwnd }
-};
+}
 
-fn sysClose(*State s) -> unsafe {
+fn sysClose(*State s) unsafe {
     let h = s[0].sys.hwnd;
     SetWindowLongPtrW(h, i32(GWLP_USERDATA), mem.null<u8>());
     DestroyWindow(h);
 }
 
-fn loWord(i64 v) : int -> int(v) & 65535;
-fn hiWord(i64 v) : int -> (int(v) >> 16) & 65535;
-fn sx(int v) : int -> int(i16.wrap(v));
+fn loWord(i64 v) : int { int(v) & 65535 }
+fn hiWord(i64 v) : int { (int(v) >> 16) & 65535 }
+fn sx(int v) : int { int(i16.wrap(v)) }
 
 // winKey converts a key message to an evdev code: set-1 scancodes are
 // evdev codes for the main block; extended (E0) keys differ.
-fn winKey(u64 wp, i64 lp) : int -> {
+fn winKey(u64 wp, i64 lp) : int {
     let sc = (int(lp) >> 16) & 255;
     let ext = ((int(lp) >> 24) & 1) == 1;
     if wp == 19 { return 119; }     // VK_PAUSE
@@ -191,7 +191,7 @@ fn winKey(u64 wp, i64 lp) : int -> {
 
 // bicWndProc receives every message of every Bismuth window; the State
 // pointer rides in GWLP_USERDATA, set from CreateWindowExW's parameter.
-export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 -> unsafe {
+export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     if msg == 129 {     // WM_NCCREATE: CREATESTRUCTW starts with lpCreateParams
         let cs = mem.cast<*u8>(core.bitcast<*u8>(lp));
         SetWindowLongPtrW(hwnd, i32(GWLP_USERDATA), cs[0]);

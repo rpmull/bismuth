@@ -1,4 +1,4 @@
 // error: strings are not concatenated with +
-fn main() -> {
+fn main() {
     let s = "a" + "b";
 }

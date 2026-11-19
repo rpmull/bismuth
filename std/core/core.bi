@@ -12,41 +12,53 @@ enum Result<T, E> {
 }
 
 impl<T, E> Result<T, E> {
-    fn isOk(view self) : bool -> match self { Ok(v) => true, Err(e) => false };
-    fn isErr(view self) : bool -> !self.isOk();
+    fn isOk(view self) : bool { match self { Ok(v) => true, Err(e) => false } }
+    fn isErr(view self) : bool { !self.isOk() }
 
     // The value, or fallback on error.
-    fn or(view self, T fallback) : T -> match self {
-        Ok(v) => v,
-        Err(e) => fallback,
-    };
+    fn or(view self, T fallback) : T {
+        match self {
+            Ok(v) => v,
+            Err(e) => fallback,
+        }
+    }
 
     // The value, or a fallback computed from the error.
-    fn orElse(view self, fn(view E) : T f) : T -> match self {
-        Ok(v) => v,
-        Err(e) => f(e),
-    };
+    fn orElse(view self, fn(view E) : T f) : T {
+        match self {
+            Ok(v) => v,
+            Err(e) => f(e),
+        }
+    }
 
     // The value; crashes with msg on error. For bugs that should never happen.
-    fn expect(view self, str msg) : T -> match self {
-        Ok(v) => v,
-        Err(e) => panic("{msg}: {e}"),
-    };
+    fn expect(view self, str msg) : T {
+        match self {
+            Ok(v) => v,
+            Err(e) => panic("{msg}: {e}"),
+        }
+    }
 
-    fn unwrap(view self) : T -> match self {
-        Ok(v) => v,
-        Err(e) => panic("unwrapped an error: {e}"),
-    };
+    fn unwrap(view self) : T {
+        match self {
+            Ok(v) => v,
+            Err(e) => panic("unwrapped an error: {e}"),
+        }
+    }
 
-    fn ok(view self) : T? -> match self {
-        Ok(v) => v,
-        Err(e) => null,
-    };
+    fn ok(view self) : T? {
+        match self {
+            Ok(v) => v,
+            Err(e) => null,
+        }
+    }
 
-    fn err(view self) : E? -> match self {
-        Ok(v) => null,
-        Err(e) => e,
-    };
+    fn err(view self) : E? {
+        match self {
+            Ok(v) => null,
+            Err(e) => e,
+        }
+    }
 }
 
 // Returned by T.check(x) when x is outside T's range.
@@ -79,21 +91,21 @@ extern c fn getenv(*u8 name) : *u8;
 // ---------------------------------------------------------------- runtime
 
 // Process-wide runtime cells: [0] argc, [1] argv.
-fn rtState() : *int -> unsafe { mem.cast<int>(core.static<[8]int>("rt.state")) };
+fn rtState() : *int unsafe { mem.cast<int>(core.static<[8]int>("rt.state")) }
 
 // The process entry calls rtInit before main and rtExit after it.
-fn rtInit(i32 argc, *u8 argv) -> unsafe {
+fn rtInit(i32 argc, *u8 argv) unsafe {
     let st = rtState();
     st[0] = int(argc);
     st[1] = core.bitcast<int>(argv);
     sysInit();
 }
 
-fn rtExit() -> {
+fn rtExit() {
     flushStdout();
 }
 
-fn printMainError(str msg) -> {
+fn printMainError(str msg) {
     flushStdout();
     eprint(msg);
 }
@@ -101,13 +113,13 @@ fn printMainError(str msg) -> {
 // ---------------------------------------------------------------- output
 
 // print writes one line to stdout.
-fn print(str s) -> {
+fn print(str s) {
     stdoutWrite(s);
     stdoutWrite("\n");
 }
 
 // eprint writes one line to stderr (unbuffered).
-fn eprint(str s) -> {
+fn eprint(str s) {
     flushStdout();
     unsafe {
         writeAll(2, core.strData(s), core.strLen(s));
@@ -116,9 +128,9 @@ fn eprint(str s) -> {
 }
 
 // write without a newline
-fn printRaw(str s) -> stdoutWrite(s);
+fn printRaw(str s) { stdoutWrite(s) }
 
-fn writeAll(i32 fd, *u8 p, int n) -> unsafe {
+fn writeAll(i32 fd, *u8 p, int n) unsafe {
     var off = 0;
     while off < n {
         let w = write(fd, mem.offset(p, off), n - off);
@@ -130,35 +142,35 @@ fn writeAll(i32 fd, *u8 p, int n) -> unsafe {
 // ---------------------------------------------------------------- panics
 
 // panic stops the program with a message. It never returns.
-fn panic(str msg) : never -> {
+fn panic(str msg) : never {
     flushStdout();
     eprint("panic: {msg}");
     abort();
 }
 
-fn panicAt(str pos, str msg) : never -> {
+fn panicAt(str pos, str msg) : never {
     flushStdout();
     eprint("panic at {pos}: {msg}");
     abort();
 }
 
-fn panicIndex(int i, int n) : never -> {
+fn panicIndex(int i, int n) : never {
     flushStdout();
     eprint("panic: index {i} out of range for length {n}");
     abort();
 }
 
-fn assert(bool cond, str msg = "assertion failed") -> {
+fn assert(bool cond, str msg = "assertion failed") {
     if !cond { panic(msg); }
 }
 
-fn unreachable(str msg = "reached unreachable code") : never -> panic(msg);
+fn unreachable(str msg = "reached unreachable code") : never { panic(msg) }
 
-fn todo(str what = "not implemented yet") : never -> panic("todo: {what}");
+fn todo(str what = "not implemented yet") : never { panic("todo: {what}") }
 
 // ---------------------------------------------------------------- memory
 
-fn memIsZero(*u8 p, int n) : bool -> unsafe {
+fn memIsZero(*u8 p, int n) : bool unsafe {
     var i = 0;
     while i + 8 <= n {
         if mem.cast<i64>(mem.offset(p, i))[0] != 0 { return false; }
@@ -173,12 +185,12 @@ fn memIsZero(*u8 p, int n) : bool -> unsafe {
 
 // ---------------------------------------------------------------- hashing
 
-fn hashMix(u64 h, u64 v) : u64 -> {
+fn hashMix(u64 h, u64 v) : u64 {
     var x = h ^ (v + 0x9e3779b97f4a7c15 + (h << 6) + (h >> 2));
     x
 }
 
-fn hashU64(u64 v) : u64 -> {
+fn hashU64(u64 v) : u64 {
     var x = v;
     x = x ^ (x >> 33);
     x = x * 0xff51afd7ed558ccd;
@@ -188,13 +200,13 @@ fn hashU64(u64 v) : u64 -> {
     x
 }
 
-fn hashF64(f64 f) : u64 -> {
+fn hashF64(f64 f) : u64 {
     var v = f;
     if v == 0.0 { v = 0.0; }
     hashU64(core.bitcast<u64>(v))
 }
 
-fn hashBytes(*u8 p, int n) : u64 -> unsafe {
+fn hashBytes(*u8 p, int n) : u64 unsafe {
     var u64 h = 14695981039346656037;
     var i = 0;
     while i < n {

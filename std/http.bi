@@ -18,7 +18,7 @@ enum HttpError {
 }
 
 // get fetches a URL with GET.
-async fn get(str url) : Response ! HttpError -> unsafe {
+async fn get(str url) : Response ! HttpError unsafe {
     if url.startsWith("https://") { return HttpError.Unsupported("https (TLS) is not implemented yet"); }
     if !url.startsWith("http://") { return HttpError.BadUrl(url); }
     let rest = url.sub(7, url.len);

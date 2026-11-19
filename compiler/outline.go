@@ -1,6 +1,9 @@
 package compiler
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // OutlineItem is a declaration in a file's outline (document symbols).
 type OutlineItem struct {
@@ -30,7 +33,7 @@ func Outline(f *SrcFile) []OutlineItem {
 		return OutlineItem{Name: name, Kind: k, Detail: detail, Start: start, End: end, Sel: sel}
 	}
 	fnDetail := func(fd *FnDecl) string {
-		return collapse(f.textUntil(f.declStart(f.NameAfter(locOf(fd.Pos), fd.Name)), "->", ";", "{"))
+		return strings.TrimSuffix(collapse(f.textUntil(f.declStart(f.NameAfter(locOf(fd.Pos), fd.Name)), "->", ";", "{")), " unsafe")
 	}
 	for _, sd := range ast.Structs {
 		it := item(sd.Name, EType, sd.Pos, "struct")

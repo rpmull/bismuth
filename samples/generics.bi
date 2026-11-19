@@ -2,25 +2,25 @@
 //
 //   bic run generics.bi
 
-fn largest<T: Ord>(T a, T b) : T -> a > b ? a : b;
+fn largest<T: Ord>(T a, T b) : T { a > b ? a : b }
 
 struct Stack<T> {
     List<T> items;
 }
 
 impl<T> Stack<T> {
-    fn new() : Stack<T> -> Stack<T> { items: List<T>() };
+    fn new() : Stack<T> { Stack<T> { items: List<T>() } }
 
-    fn push(ref self, T item) -> {
+    fn push(ref self, T item) {
         ref self.items.push(item);
     }
 
-    fn pop(ref self) : T? -> ref self.items.pop();
+    fn pop(ref self) : T? { ref self.items.pop() }
 
-    fn size(view self) : int -> self.items.len;
+    fn size(view self) : int { self.items.len }
 }
 
-fn main() -> {
+fn main() {
     print("largest {largest(3, 9)} {largest(2.5, 1.5)} {largest("apple", "pear")}");
 
     var nums = Stack<int>.new();

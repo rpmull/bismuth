@@ -19,9 +19,9 @@ struct Mtl {
     *u8 enc;
 }
 
-fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError -> GfxError.Unavailable("Vulkan on macOS (MoltenVK) is not wired up yet");
+fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError { GfxError.Unavailable("Vulkan on macOS (MoltenVK) is not wired up yet") }
 
-fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match s[0].backend {
         Auto => { s[0].backend = Backend.Metal; },
         Metal => {},
@@ -57,13 +57,13 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
     s[0].be = mem.cast<u8>(m);
 }
 
-fn mtlSize(*DevState s, *Mtl m) -> unsafe {
+fn mtlSize(*DevState s, *Mtl m) unsafe {
     let size = CGSize { w: f64(s[0].width), h: f64(s[0].height) };
     objc.send<extern c fn(*u8, *u8, CGSize)>()(m[0].layer, objc.sel("setDrawableSize:"), size);
     s[0].resized = false;
 }
 
-fn sysBegin(*DevState s, Color c) : bool -> unsafe {
+fn sysBegin(*DevState s, Color c) : bool unsafe {
     let m = mem.cast<Mtl>(s[0].be);
     if s[0].resized { mtlSize(s, m); }
     m[0].pool = objc.poolPush();
@@ -85,19 +85,19 @@ fn sysBegin(*DevState s, Color c) : bool -> unsafe {
     true
 }
 
-fn sysEnd(*DevState s) -> unsafe {
+fn sysEnd(*DevState s) unsafe {
     let m = mem.cast<Mtl>(s[0].be);
     objc.call(m[0].enc, "endEncoding");
 }
 
-fn sysCommit(*DevState s) -> unsafe {
+fn sysCommit(*DevState s) unsafe {
     let m = mem.cast<Mtl>(s[0].be);
     objc.msg1(m[0].cmd, objc.sel("presentDrawable:"), m[0].drawable);
     objc.call(m[0].cmd, "commit");
     objc.poolPop(m[0].pool);
 }
 
-fn sysClose(*DevState s) -> unsafe {
+fn sysClose(*DevState s) unsafe {
     let m = mem.cast<Mtl>(s[0].be);
     if mem.isNull(mem.cast<u8>(m)) { return; }
     objc.call(m[0].layer, "release");
