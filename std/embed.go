@@ -35,3 +35,38 @@ func (Source) Module(name string) (map[string]string, bool) {
 	out[name+".bi"] = string(b)
 	return out, true
 }
+
+// File returns the source of one std file, by its embedded path ("net.bi",
+// "core/vec.bi") or as diagnostics name it ("std/net.bi").
+func (Source) File(name string) (string, bool) {
+	b, err := files.ReadFile(strings.TrimPrefix(name, "std/"))
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// Files lists every embedded std file as "std/<path>".
+func (Source) Files() []string {
+	var out []string
+	fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".bi") {
+			out = append(out, "std/"+p)
+		}
+		return nil
+	})
+	return out
+}
+
+// Modules lists the importable std module names.
+func (Source) Modules() []string {
+	var out []string
+	ents, _ := fs.ReadDir(files, ".")
+	for _, e := range ents {
+		n := strings.TrimSuffix(e.Name(), ".bi")
+		if e.IsDir() || strings.HasSuffix(e.Name(), ".bi") {
+			out = append(out, n)
+		}
+	}
+	return out
+}

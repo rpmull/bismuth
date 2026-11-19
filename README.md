@@ -29,6 +29,7 @@ fn main() -> {
 - **Language spec:** [docs/spec.md](docs/spec.md)
 - **Standard library reference:** [docs/stdlib.md](docs/stdlib.md)
 - **Compiler internals:** [docs/compiler.md](docs/compiler.md)
+- **Tooling (formatter, language server, editors):** [docs/tooling.md](docs/tooling.md)
 
 ## Install
 
@@ -36,8 +37,10 @@ fn main() -> {
 system's libc. Building it needs Go 1.22+.
 
 ```bash
-go build -o ~/.local/bin/bic ./cmd/bic
+scripts/install.sh      # builds bic and bils into ~/.local/bin
 ```
+
+`bils` is the language server; editor setups are in [`editors/`](editors).
 
 ## Use
 
@@ -47,6 +50,8 @@ bic build -O 3 game.bi      # build ./game
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
+bic fmt -w .                # format every .bi file under .
+bic lsp                     # language server on stdio (same as bils)
 ```
 
 `bic` compiles straight to a native x86-64 ELF executable: its own
@@ -60,10 +65,13 @@ to read the header; only programs that import C headers need it.
 
 | Path | What |
 |---|---|
-| `compiler/` | lexer, parser, type checker, IR lowering, C header import |
+| `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
 | `compiler/x86`, `compiler/elf`, `compiler/backend` | x86-64 encoder, ELF writer, instruction selection and register allocation |
+| `format/` | the formatter behind `bic fmt` |
+| `lsp/`, `cmd/bils` | bils, the language server |
+| `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
 | `std/` | the standard library, written in Bismuth |
 | `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail) |
 | `examples/` | runnable examples, including the spec's full example |
