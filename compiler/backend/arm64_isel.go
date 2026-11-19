@@ -18,9 +18,10 @@ import (
 //
 // Constant offsets fold into loads and stores ([base, #imm], symbol
 // low-12 offsets, stack slots) and a scaled index folds into register-
-// offset addressing. What isn't supported yet (C struct passing by value,
-// over-aligned stack slots) returns an UnsupportedError, so that callers
-// can fall back to the interpreter.
+// offset addressing. Calls, parameters and returns, C structs by value
+// included, are in arm64_call.go. What isn't supported yet (Mach-O and
+// Windows output) returns an UnsupportedError, so that callers can fall
+// back to the interpreter.
 
 // UnsupportedError reports IR the AArch64 backend does not compile yet.
 type UnsupportedError struct{ What string }
@@ -71,6 +72,80 @@ func (fb *fnBuilder) a64Analyze() {
 			fb.absorb[v.ID] = ok
 		}
 	}
+	// A shift by a constant whose only use is an operand of an add, sub,
+	// and, or, xor or pointer add in the same block becomes that
+	// instruction's shifted register operand (add x0, x1, x2, lsl #3).
+	// Likewise a multiply whose only use is an add or the subtrahend of a
+	// sub becomes a madd or msub.
+	for _, b := range fb.order {
+		for _, v := range b.Values {
+			if fb.a64ShiftFoldable(v) || fb.a64MulFoldable(v) {
+				fb.absorb[v.ID] = true
+			}
+		}
+	}
+}
+
+func (fb *fnBuilder) a64MulFoldable(v *ir.Value) bool {
+	if v.Op != ir.OpMul || v.Type == ir.I1 || fb.nuses[v.ID] != 1 || len(fb.users[v.ID]) != 1 {
+		return false
+	}
+	for _, a := range v.Args {
+		if c, ok := a64ConstOff(a); ok && c > 0 && c&(c-1) == 0 {
+			return false // a shift
+		}
+	}
+	u := fb.users[v.ID][0]
+	if u.v == nil || u.v.Block != v.Block {
+		return false
+	}
+	return u.v.Op == ir.OpAdd || (u.v.Op == ir.OpSub && u.idx == 1)
+}
+
+// a64IsMulOperand reports whether v is a multiply folded into its user.
+func (fb *fnBuilder) a64IsMulOperand(v *ir.Value) bool {
+	return v.Op == ir.OpMul && fb.absorb[v.ID]
+}
+
+func (fb *fnBuilder) a64ShiftFoldable(v *ir.Value) bool {
+	switch v.Op {
+	case ir.OpShl:
+	case ir.OpLShr, ir.OpAShr:
+		if v.Type.Size() < 4 {
+			return false // the bits above an 8- or 16-bit value are unspecified
+		}
+	default:
+		return false
+	}
+	if _, ok := a64ConstOff(v.Args[1]); !ok || fb.nuses[v.ID] != 1 || len(fb.users[v.ID]) != 1 {
+		return false
+	}
+	u := fb.users[v.ID][0]
+	if u.v == nil || u.v.Block != v.Block {
+		return false
+	}
+	switch u.v.Op {
+	case ir.OpAdd, ir.OpAnd, ir.OpOr, ir.OpXor:
+		return true
+	case ir.OpSub:
+		return u.idx == 1
+	case ir.OpPtrAdd:
+		return u.idx == 1 && v.Type.Size() == 8
+	}
+	return false
+}
+
+// a64IsShiftOperand reports whether v is a shift folded into its user.
+func (fb *fnBuilder) a64IsShiftOperand(v *ir.Value) bool {
+	return fb.absorb[v.ID] && (v.Op == ir.OpShl || v.Op == ir.OpLShr || v.Op == ir.OpAShr)
+}
+
+// a64ShiftedALU emits d = a op (shift of s's operand), s a folded shift.
+func (fb *fnBuilder) a64ShiftedALU(op, sz uint8, d, a vreg, s *ir.Value) {
+	c, _ := a64ConstOff(s.Args[1])
+	n := int64(uint64(c) % uint64(s.Type.Bits()))
+	kind := map[ir.Op]arm64.Shift{ir.OpShl: arm64.LSL, ir.OpLShr: arm64.LSR, ir.OpAShr: arm64.ASR}[s.Op]
+	a64ShiftedOp(fb.a64ALUReg(op, sz, d, a, fb.reg(s.Args[0])), kind, n)
 }
 
 // a64ConstOff returns the value of an integer constant offset.
@@ -145,6 +220,11 @@ func (fb *fnBuilder) a64Reg(v *ir.Value) vreg {
 				return r
 			}
 			panic(fmt.Sprintf("backend: param v%d has no register", v.ID))
+		case ir.OpShl, ir.OpLShr, ir.OpAShr, ir.OpMul:
+			// a folded shift or multiply its user needs in a register after all
+			r := fb.newReg(v.Type)
+			fb.a64Arith(v, r)
+			return r
 		}
 	}
 	return fb.def(v)
@@ -153,16 +233,17 @@ func (fb *fnBuilder) a64Reg(v *ir.Value) vreg {
 // a64Lea computes the address of a memory operand into r.
 func (fb *fnBuilder) a64Lea(r vreg, m opnd) {
 	if m.index != noReg {
-		t := m.index
-		if m.scale > 1 {
-			t = fb.mf.newVreg(clsGPR)
-			fb.emit(&inst{op: maALU, sub: a64Lsl, sz: 8, a: regOp(t), b: regOp(m.index), c: immOp(int64(bits.TrailingZeros8(m.scale)))})
-		}
 		base := m
 		base.index, base.scale = noReg, 1
-		b := fb.mf.newVreg(clsGPR)
-		fb.emit(&inst{op: maAddr, sz: 8, a: regOp(b), b: base})
-		fb.emit(&inst{op: maALU, sub: a64Add, sz: 8, a: regOp(r), b: regOp(b), c: regOp(t)})
+		b := base.base
+		if b == noReg || base.disp != 0 || base.frame != fNone || base.sym != "" {
+			b = fb.mf.newVreg(clsGPR)
+			fb.emit(&inst{op: maAddr, sz: 8, a: regOp(b), b: base})
+		}
+		in := fb.a64ALUReg(a64Add, 8, r, b, m.index)
+		if m.scale > 1 {
+			a64ShiftedOp(in, arm64.LSL, int64(bits.TrailingZeros8(m.scale)))
+		}
 		return
 	}
 	fb.emit(&inst{op: maAddr, sz: 8, a: regOp(r), b: m})
@@ -430,6 +511,10 @@ func (fb *fnBuilder) a64Value(v *ir.Value) error {
 				return nil
 			}
 		}
+		if fb.a64IsShiftOperand(y) {
+			fb.a64ShiftedALU(a64Add, 8, fb.def(v), fb.reg(x), y)
+			return nil
+		}
 		fb.a64AddSub(a64Add, 8, fb.def(v), fb.reg(x), y)
 	case ir.OpMemcpy, ir.OpMemmove, ir.OpMemset:
 		return fb.a64Mem(v)
@@ -545,6 +630,27 @@ func (fb *fnBuilder) a64Arith(v *ir.Value, d vreg) {
 	if v.Op.IsCommutative() && x.Op == ir.OpConst && y.Op != ir.OpConst {
 		x, y = y, x
 	}
+	if v.Op.IsCommutative() && fb.a64IsShiftOperand(x) && !fb.a64IsShiftOperand(y) && y.Op != ir.OpConst {
+		x, y = y, x
+	}
+	if fb.a64IsShiftOperand(y) {
+		op := map[ir.Op]uint8{ir.OpAdd: a64Add, ir.OpSub: a64Sub, ir.OpAnd: a64And, ir.OpOr: a64Orr, ir.OpXor: a64Eor}[v.Op]
+		fb.a64ShiftedALU(op, sz, d, fb.reg(x), y)
+		return
+	}
+	if v.Op == ir.OpAdd && fb.a64IsMulOperand(x) && !fb.a64IsMulOperand(y) {
+		x, y = y, x
+	}
+	if fb.a64IsMulOperand(y) {
+		// madd d, m0, m1, x / msub d, m0, m1, x
+		var sub uint8
+		if v.Op == ir.OpSub {
+			sub = 1
+		}
+		a := fb.reg(x)
+		fb.emit(&inst{op: maMadd, sub: sub, sz: sz, a: regOp(d), b: regOp(fb.reg(y.Args[0])), c: regOp(fb.reg(y.Args[1])), d: regOp(a)})
+		return
+	}
 	switch v.Op {
 	case ir.OpAdd:
 		fb.a64AddSub(a64Add, sz, d, fb.reg(x), y)
@@ -607,6 +713,9 @@ func (fb *fnBuilder) a64Arith(v *ir.Value, d vreg) {
 }
 
 func (fb *fnBuilder) a64Div(v *ir.Value) {
+	if c, ok := a64ConstOff(v.Args[1]); ok && fb.a64DivConst(v, fb.def(v), c) {
+		return
+	}
 	signed := v.Op == ir.OpSDiv || v.Op == ir.OpSRem
 	sz := a64sz(v.Type)
 	a := fb.a64Extend(v.Args[0], signed)
@@ -734,241 +843,4 @@ func (fb *fnBuilder) a64Mem(v *ir.Value) error {
 	fb.emit(&inst{op: mCall, callSym: name, callGOT: true, uses: []vreg{a64X(0), a64X(1), a64X(2)}, defs: append([]vreg{}, a64CallClobbers...)})
 	fb.mf.hasCall = true
 	return nil
-}
-
-// ---------------------------------------------------------------------------
-// Calls (AAPCS64)
-
-// a64Classify assigns argument locations: integers and pointers in X0..X7,
-// floats in V0..V7, the rest in 8-byte stack slots (Linux). Struct
-// arguments by value are not supported yet.
-func a64Classify(types []ir.Type, infos []ir.ArgInfo, cabi bool) (locs []argLoc, stackSize int64, err error) {
-	ni, nf := 0, 0
-	for i, t := range types {
-		if cabi && i < len(infos) && infos[i].Class != ir.ArgScalar {
-			return nil, 0, a64Unsupported("C struct argument by value")
-		}
-		if t.IsFloat() {
-			if nf < 8 {
-				locs = append(locs, argLoc{kind: aReg, reg: a64V(nf)})
-				nf++
-				continue
-			}
-		} else if ni < 8 {
-			locs = append(locs, argLoc{kind: aReg, reg: a64X(ni)})
-			ni++
-			continue
-		}
-		locs = append(locs, argLoc{kind: aStack, off: stackSize})
-		stackSize += 8
-	}
-	return locs, (stackSize + 15) &^ 15, nil
-}
-
-// a64LowerCall lowers a call. A C variadic call (sig.Variadic) needs
-// nothing special under AAPCS64 on Linux: the arguments after the fixed
-// ones take registers and stack slots exactly as fixed ones would. Apple's
-// arm64 ABI differs (every variadic argument goes on the stack, in 8-byte
-// slots), and there is no Mach-O arm64 target yet, so that is refused here
-// rather than miscompiled.
-func (fb *fnBuilder) a64LowerCall(v *ir.Value) error {
-	sig := v.Sig
-	if sig.Variadic && fb.ms.opts.OS == "darwin" {
-		return a64Unsupported("C variadic call on Apple arm64 (variadic arguments go on the stack there)")
-	}
-	if sig.RetStruct {
-		return a64Unsupported("C struct return in registers")
-	}
-	args := v.Args
-	var callee *ir.Value
-	if v.Op == ir.OpCallInd {
-		callee = args[0]
-		args = args[1:]
-	}
-	cabi := sig.CABI
-	var retMem *ir.Value
-	infos := sig.ArgInfo
-	if sig.RetMem && cabi {
-		// AAPCS64 passes the result address in X8
-		if len(args) == 0 {
-			return fmt.Errorf("retmem call without result pointer")
-		}
-		retMem, args = args[0], args[1:]
-		if len(infos) > 0 {
-			infos = infos[1:]
-		}
-	}
-	types := make([]ir.Type, len(args))
-	for i, a := range args {
-		types[i] = a.Type
-	}
-	locs, stackSize, err := a64Classify(types, infos, cabi)
-	if err != nil {
-		return err
-	}
-	vals := make([]vreg, len(args))
-	for i, a := range args {
-		if locs[i].kind == aReg && (a.Op == ir.OpConst || a.Op == ir.OpUndef) {
-			vals[i] = noReg
-			continue
-		}
-		if cabi && !a.Type.IsFloat() && a.Type.Size() < 4 {
-			// Apple's ABI has callers extend small integers to 32 bits;
-			// AAPCS64 leaves it to the callee, so this suits both.
-			vals[i] = fb.a64Extend(a, a.Type != ir.I1)
-			continue
-		}
-		vals[i] = fb.reg(a)
-	}
-	var calleeReg vreg = noReg
-	direct := v.Sym
-	if callee != nil {
-		direct = ""
-		if callee.Op == ir.OpFuncAddr {
-			direct = callee.Sym
-		} else {
-			calleeReg = fb.reg(callee)
-		}
-	}
-	var rm vreg = noReg
-	if retMem != nil {
-		rm = fb.reg(retMem)
-	}
-	for i, a := range args {
-		if locs[i].kind != aStack {
-			continue
-		}
-		r := vals[i]
-		if r == noReg {
-			r = fb.reg(a)
-		}
-		sz := uint8(8)
-		if a.Type.IsFloat() {
-			sz = uint8(a.Type.Size())
-		}
-		fb.emit(&inst{op: maStore, sz: sz, a: frameOp(fOutArg, locs[i].off), b: regOp(r)})
-	}
-	var uses []vreg
-	for i, a := range args {
-		l := locs[i]
-		if l.kind != aReg {
-			continue
-		}
-		if vals[i] == noReg {
-			fb.a64ConstInto(l.reg, a)
-		} else {
-			fb.copy(l.reg, vals[i])
-		}
-		uses = append(uses, l.reg)
-	}
-	if rm != noReg {
-		fb.copy(a64X(8), rm)
-		uses = append(uses, a64X(8))
-	}
-	call := &inst{op: mCall, uses: uses, defs: append([]vreg{}, a64CallClobbers...)}
-	switch {
-	case direct != "":
-		if l, ok := fb.ms.funcLabel[direct]; ok {
-			call.callDirect = true
-			call.callLabel = l
-		} else {
-			call.callSym = direct
-			call.callGOT = true
-		}
-	default:
-		call.b = regOp(calleeReg)
-	}
-	fb.emit(call)
-	fb.mf.hasCall = true
-	if stackSize > fb.mf.outArg {
-		fb.mf.outArg = stackSize
-	}
-	if v.Type != ir.Void && fb.nuses[v.ID] > 0 {
-		if v.Type.IsFloat() {
-			fb.copy(fb.def(v), a64V(0))
-		} else {
-			fb.copy(fb.def(v), a64X(0))
-		}
-	}
-	return nil
-}
-
-func (fb *fnBuilder) a64LowerParams() error {
-	f := fb.f
-	sig := f.Sig
-	if sig == nil {
-		sig = &ir.Sig{Params: f.Params, Ret: f.Ret}
-	}
-	cabi := sig.CABI || f.ABI == ir.ABIC
-	if sig.RetStruct {
-		return a64Unsupported("C struct return in registers")
-	}
-	paramVals := map[int64]*ir.Value{}
-	for _, v := range f.Entry().Values {
-		if v.Op == ir.OpParam {
-			paramVals[v.AuxInt] = v
-		}
-	}
-	types := append([]ir.Type{}, f.Params...)
-	infos := sig.ArgInfo
-	first := 0
-	if sig.RetMem && cabi {
-		first = 1
-		types = types[1:]
-		if len(infos) > 0 {
-			infos = infos[1:]
-		}
-		r := fb.mf.newVreg(clsGPR)
-		fb.copy(r, a64X(8))
-		fb.retMemArg = r
-		if v := paramVals[0]; v != nil {
-			fb.vregOf[v.ID] = r
-		}
-	}
-	locs, _, err := a64Classify(types, infos, cabi)
-	if err != nil {
-		return err
-	}
-	for i := range types {
-		v := paramVals[int64(i+first)]
-		if v == nil || fb.nuses[v.ID] == 0 {
-			continue
-		}
-		d := fb.def(v)
-		switch l := locs[i]; l.kind {
-		case aReg:
-			fb.copy(d, l.reg)
-		case aStack:
-			sz := uint8(8)
-			if v.Type.IsFloat() {
-				sz = uint8(v.Type.Size())
-			}
-			fb.emit(&inst{op: maLoad, sz: sz, a: regOp(d), b: frameOp(fInArg, l.off)})
-		}
-	}
-	return nil
-}
-
-func (fb *fnBuilder) a64LowerReturn(b *ir.Block) {
-	f := fb.f
-	sig := f.Sig
-	if sig == nil {
-		sig = &ir.Sig{Params: f.Params, Ret: f.Ret}
-	}
-	var uses []vreg
-	if f.Ret != ir.Void && len(b.Controls) > 0 {
-		c := b.Controls[0]
-		switch {
-		case c.Type.IsFloat():
-			fb.valueInto(a64V(0), c)
-			uses = append(uses, a64V(0))
-		case (sig.CABI || f.ABI == ir.ABIC) && c.Type.Size() < 4 && c.Op != ir.OpConst:
-			fb.copy(a64X(0), fb.a64Extend(c, c.Type != ir.I1))
-			uses = append(uses, a64X(0))
-		default:
-			fb.valueInto(a64X(0), c)
-			uses = append(uses, a64X(0))
-		}
-	}
-	fb.cur.term = term{kind: tRet, uses: uses}
 }

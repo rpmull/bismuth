@@ -335,11 +335,36 @@ const (
 	ClassSSE
 )
 
+// HFA describes a homogeneous floating-point aggregate (AAPCS64): a
+// struct whose scalar members, through nested structs and arrays, are one
+// to four values of the same float type. AArch64 passes and returns one in
+// consecutive V registers, one member each, whatever its size; the x86-64
+// conventions ignore it.
+type HFA struct {
+	N    uint8     // number of members, 0 when the struct is not an HFA
+	Elem Type      // F32 or F64
+	Off  [4]uint16 // byte offset of each member
+}
+
+// Contiguous reports whether the members follow each other without
+// padding (Off[i] == i * the element size), as in every C struct whose
+// members have no alignment attribute.
+func (h HFA) Contiguous() bool {
+	for i := 0; i < int(h.N); i++ {
+		if int64(h.Off[i]) != int64(i)*h.Elem.Size() {
+			return false
+		}
+	}
+	return true
+}
+
 // ArgInfo is per-argument C ABI information.
 type ArgInfo struct {
 	Class   ArgClass
 	Size    int64         // struct size for ArgStructRegs / ArgStructMem
 	Classes [2]EightClass // for ArgStructRegs
+	Align   int64         // struct alignment (AAPCS64 starts a 16-byte aligned one at an even register)
+	HFA     HFA           // set when the struct is a homogeneous float aggregate
 }
 
 // Sig is a call signature.
@@ -355,8 +380,12 @@ type Sig struct {
 	RetStruct  bool
 	RetSize    int64
 	RetClasses [2]EightClass
+	// RetHFA: the struct result (RetStruct or RetMem) is a homogeneous
+	// float aggregate, which AAPCS64 returns in V0..V3.
+	RetHFA HFA
 	// RetMem: a C function returning a large struct through a hidden
 	// pointer; the call's FIRST argument is that pointer (passed in RDI).
+	// RetSize, when set, is the struct's size here too.
 	RetMem bool
 }
 

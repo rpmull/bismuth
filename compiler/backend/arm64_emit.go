@@ -16,6 +16,10 @@ import (
 //	stack slots (locals, spills)
 //	outgoing stack arguments          <- sp
 //
+// With slots aligned above 16 bytes, the prologue rounds sp down to that
+// alignment after reserving the locals (sp-relative slot offsets are then
+// aligned too); the epilogue restores sp from x29 as usual.
+//
 // A leaf function without slots or saved registers keeps no frame.
 
 type a64emitter struct {
@@ -26,7 +30,9 @@ type a64emitter struct {
 	saved    []vreg
 	saveArea int64
 	locals   int64
+	realign  int64 // > 16: the prologue aligns sp down to this for over-aligned slots
 	labels   map[*mblock]arm64.Label
+	cbz      *inst // the compare with zero the current block's branch tests, if it is folded into cbz/cbnz
 	tables   []a64JumpTable
 }
 
@@ -61,9 +67,6 @@ func (e *a64emitter) layoutFrame(used physRegs) error {
 	sort.SliceStable(idx, func(i, j int) bool { return mf.slots[idx[i]].align > mf.slots[idx[j]].align })
 	for _, i := range idx {
 		s := &mf.slots[i]
-		if s.align > 16 {
-			return a64Unsupported("stack slot aligned to %d bytes", s.align)
-		}
 		off = (off + s.align - 1) &^ (s.align - 1)
 		s.off = off
 		off += s.size
@@ -73,6 +76,12 @@ func (e *a64emitter) layoutFrame(used physRegs) error {
 		return a64Unsupported("stack frame of %d bytes", e.locals)
 	}
 	e.frame = mf.hasCall || len(e.saved) > 0 || e.locals > 0
+	if a := mf.maxAlign(); a > 16 {
+		// Slots are laid out from sp, so aligning sp aligns them; incoming
+		// arguments are reached through x29 and the epilogue restores sp
+		// from x29.
+		e.realign = a
+	}
 	return nil
 }
 
@@ -289,7 +298,11 @@ func (e *a64emitter) prologue() {
 	a.Emit(arm64.LdStPair(false, false, arm64.PairPre, arm64.FP.Num(), arm64.LR.Num(), arm64.SP, -(16 + e.saveArea)))
 	a.Emit(arm64.MovSP(arm64.FP, arm64.SP))
 	e.saves(false)
-	if e.locals > 0 {
+	switch {
+	case e.realign > 0:
+		e.addImm(a64IP0, arm64.SP, -e.locals)
+		a.Emit(arm64.LogicImm(arm64.AND, 8, arm64.SP, a64IP0, uint64(-e.realign)))
+	case e.locals > 0:
 		e.addImm(arm64.SP, arm64.SP, -e.locals)
 	}
 }
@@ -357,7 +370,14 @@ func (e *a64emitter) emitFunc(funcLabel arm64.Label, used physRegs) error {
 	}
 	for bi, b := range emitted {
 		a.Bind(e.labels[b])
-		for _, in := range b.insts {
+		insts := b.insts
+		e.cbz = nil
+		if n := len(insts); n > 0 && a64CbzCompare(insts[n-1], &b.term) {
+			// cmp xN, #0; b.eq / b.ne -> cbz / cbnz xN
+			e.cbz = insts[n-1]
+			insts = insts[:n-1]
+		}
+		for _, in := range insts {
 			e.inst(in)
 		}
 		var next *mblock
@@ -572,17 +592,18 @@ func (e *a64emitter) alu(in *inst) {
 		return
 	}
 	m := e.gpr(in.c.reg)
+	sh, amt, _ := in.a64Shift() // LSL #0 when unshifted
 	switch in.sub {
 	case a64Add:
-		a.Emit(arm64.AddReg(arm64.ADD, sz, d, n, m, arm64.LSL, 0))
+		a.Emit(arm64.AddReg(arm64.ADD, sz, d, n, m, sh, amt))
 	case a64Sub:
-		a.Emit(arm64.AddReg(arm64.SUB, sz, d, n, m, arm64.LSL, 0))
+		a.Emit(arm64.AddReg(arm64.SUB, sz, d, n, m, sh, amt))
 	case a64And:
-		a.Emit(arm64.LogicReg(arm64.AND, sz, d, n, m, arm64.LSL, 0))
+		a.Emit(arm64.LogicReg(arm64.AND, sz, d, n, m, sh, amt))
 	case a64Orr:
-		a.Emit(arm64.LogicReg(arm64.ORR, sz, d, n, m, arm64.LSL, 0))
+		a.Emit(arm64.LogicReg(arm64.ORR, sz, d, n, m, sh, amt))
 	case a64Eor:
-		a.Emit(arm64.LogicReg(arm64.EOR, sz, d, n, m, arm64.LSL, 0))
+		a.Emit(arm64.LogicReg(arm64.EOR, sz, d, n, m, sh, amt))
 	case a64Lsl:
 		a.Emit(arm64.DP2(arm64.LSLV, sz, d, n, m))
 	case a64Lsr:
@@ -655,13 +676,25 @@ func (e *a64emitter) term(b *mblock, next *mblock, lbl func(*mblock) arm64.Label
 			panic("backend: AArch64 compound branch condition")
 		}
 		c := a64Cond(t.cond.c1)
+		bcond := func(c arm64.Cond, l arm64.Label) {
+			if e.cbz == nil {
+				a.BCondLabel(c, l)
+				return
+			}
+			r, sz := e.gpr(e.cbz.b.reg), int(e.cbz.sz)
+			if c == arm64.EQ {
+				a.CbzLabel(sz, r, l)
+			} else {
+				a.CbnzLabel(sz, r, l)
+			}
+		}
 		switch {
 		case isNext(T):
-			a.BCondLabel(c.Invert(), lbl(F))
+			bcond(c.Invert(), lbl(F))
 		case isNext(F):
-			a.BCondLabel(c, lbl(T))
+			bcond(c, lbl(T))
 		default:
-			a.BCondLabel(c, lbl(T))
+			bcond(c, lbl(T))
 			a.BLabel(lbl(F))
 		}
 	case tRet:
@@ -671,6 +704,20 @@ func (e *a64emitter) term(b *mblock, next *mblock, lbl func(*mblock) arm64.Label
 	case tSwitch:
 		e.switchTerm(t, lbl)
 	}
+}
+
+// a64CbzCompare reports whether in, the last instruction of a block, is a
+// compare with zero that only the block's two-way branch on eq or ne
+// reads, so that the pair becomes a cbz or cbnz (same range as b.cond).
+func a64CbzCompare(in *inst, t *term) bool {
+	if in.op != maCmp || in.sub != a64Cmp || in.c.kind != oImm || in.c.imm != 0 || in.b.kind != oReg {
+		return false
+	}
+	if t.kind != tBr || t.cond.mode != cSingle || resolve(t.succs[0]) == resolve(t.succs[1]) {
+		return false
+	}
+	c := a64Cond(t.cond.c1)
+	return c == arm64.EQ || c == arm64.NE
 }
 
 func (e *a64emitter) switchTerm(t *term, lbl func(*mblock) arm64.Label) {

@@ -76,8 +76,13 @@ func sigSuffix(s *Sig) string {
 	if s.RetStruct {
 		parts = append(parts, fmt.Sprintf("retstruct=%d:%d%d", s.RetSize, s.RetClasses[0], s.RetClasses[1]))
 	}
-	if s.RetMem {
+	if s.RetMem && s.RetSize > 0 {
+		parts = append(parts, fmt.Sprintf("retmem=%d", s.RetSize))
+	} else if s.RetMem {
 		parts = append(parts, "retmem")
+	}
+	if s.RetHFA.N > 0 {
+		parts = append(parts, "rethfa="+s.RetHFA.String())
 	}
 	for i, a := range s.ArgInfo {
 		switch a.Class {
@@ -86,11 +91,33 @@ func sigSuffix(s *Sig) string {
 		case ArgStructMem:
 			parts = append(parts, fmt.Sprintf("arg%d=mem:%d", i, a.Size))
 		}
+		if a.Class != ArgScalar && a.Align > 0 {
+			parts = append(parts, fmt.Sprintf("align%d=%d", i, a.Align))
+		}
+		if a.Class != ArgScalar && a.HFA.N > 0 {
+			parts = append(parts, fmt.Sprintf("hfa%d=%s", i, a.HFA))
+		}
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return " " + strings.Join(parts, " ")
+}
+
+// String formats an HFA as count x element type ("3xf32"), followed by
+// the member offsets when they are not contiguous ("2xf32@0.8").
+func (h HFA) String() string {
+	r := fmt.Sprintf("%dx%s", h.N, h.Elem)
+	if !h.Contiguous() {
+		for i := 0; i < int(h.N); i++ {
+			sep := "."
+			if i == 0 {
+				sep = "@"
+			}
+			r += fmt.Sprintf("%s%d", sep, h.Off[i])
+		}
+	}
+	return r
 }
 
 func sigTypes(s *Sig) string {

@@ -281,6 +281,59 @@ func parseClasses(s string) ([2]EightClass, error) {
 	return c, nil
 }
 
+// indexedAttr reports whether w is pre, an argument index and "=".
+func indexedAttr(w, pre string) bool {
+	eq := strings.IndexByte(w, '=')
+	if !strings.HasPrefix(w, pre) || eq <= len(pre) {
+		return false
+	}
+	for _, c := range w[len(pre):eq] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseHFA parses HFA.String's format.
+func parseHFA(w string) (HFA, error) {
+	var h HFA
+	x := strings.IndexByte(w, 'x')
+	if x < 0 {
+		return h, fmt.Errorf("bad hfa %q", w)
+	}
+	n, err := strconv.Atoi(w[:x])
+	if err != nil || n < 1 || n > 4 {
+		return h, fmt.Errorf("bad hfa %q", w)
+	}
+	rest, offs := w[x+1:], ""
+	if at := strings.IndexByte(rest, '@'); at >= 0 {
+		rest, offs = rest[:at], rest[at+1:]
+	}
+	t, err := parseType(rest)
+	if err != nil || !t.IsFloat() {
+		return h, fmt.Errorf("bad hfa %q", w)
+	}
+	h.N, h.Elem = uint8(n), t
+	for i := 0; i < n; i++ {
+		h.Off[i] = uint16(int64(i) * t.Size())
+	}
+	if offs != "" {
+		ps := strings.Split(offs, ".")
+		if len(ps) != n {
+			return h, fmt.Errorf("bad hfa %q", w)
+		}
+		for i, p := range ps {
+			o, err := strconv.ParseUint(p, 10, 16)
+			if err != nil {
+				return h, fmt.Errorf("bad hfa %q", w)
+			}
+			h.Off[i] = uint16(o)
+		}
+	}
+	return h, nil
+}
+
 // sigAttr tries to apply one signature suffix word; it reports false if w
 // is not a signature attribute.
 func sigAttr(s *Sig, w string) (bool, error) {
@@ -291,6 +344,41 @@ func sigAttr(s *Sig, w string) (bool, error) {
 		s.Variadic = true
 	case w == "retmem":
 		s.RetMem = true
+	case strings.HasPrefix(w, "retmem="):
+		n, err := strconv.ParseInt(w[len("retmem="):], 10, 64)
+		if err != nil {
+			return false, err
+		}
+		s.RetMem, s.RetSize = true, n
+	case strings.HasPrefix(w, "rethfa="):
+		h, err := parseHFA(w[len("rethfa="):])
+		if err != nil {
+			return false, err
+		}
+		s.RetHFA = h
+	case indexedAttr(w, "hfa"), indexedAttr(w, "align"):
+		eq := strings.IndexByte(w, '=')
+		pre := "hfa"
+		if w[0] == 'a' {
+			pre = "align"
+		}
+		idx, err := strconv.Atoi(w[len(pre):eq])
+		if err != nil || idx < 0 || idx >= len(s.ArgInfo) {
+			return false, fmt.Errorf("bad %q (it follows its arg%d=)", w, idx)
+		}
+		if pre == "hfa" {
+			h, err := parseHFA(w[eq+1:])
+			if err != nil {
+				return false, err
+			}
+			s.ArgInfo[idx].HFA = h
+		} else {
+			n, err := strconv.ParseInt(w[eq+1:], 10, 64)
+			if err != nil {
+				return false, err
+			}
+			s.ArgInfo[idx].Align = n
+		}
 	case strings.HasPrefix(w, "retstruct="):
 		r := w[len("retstruct="):]
 		i := strings.IndexByte(r, ':')

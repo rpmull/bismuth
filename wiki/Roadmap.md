@@ -10,7 +10,7 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 
 | Issue | Feature | Where it stands |
 |---|---|---|
-| [#9](https://git.philab.io/ryan/bismuth/issues/9) | **Native arm64 code** | Linux arm64 is done and tested in CI on a Raspberry Pi. Next: Mach-O arm64 for Apple Silicon (so Macs stop needing Rosetta 2), C structs by value on arm64, then arm64-specific optimizations. Windows on Arm later. |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | **Native arm64 code** | Linux arm64 is done and tested in CI on a Raspberry Pi, including C structs by value (HFAs in V registers, AAPCS64 in both directions) and the first arm64 optimizations (division by constants, shifted operands and `madd`, `cbz`). Left: Mach-O arm64 for Apple Silicon (so Macs stop needing Rosetta 2) and Windows on Arm, both waiting on hardware to test on. |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | **Run everything on a real Mac** | macOS executables, std on Darwin, the Cocoa window, Metal, `.app` bundles and the installer are built and checked structurally, but haven't run in CI yet. Waiting on the macOS runner. |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | **Debug information** | Carry source positions through the optimizer, then DWARF line tables for ELF (gdb/lldb stepping by source line, `perf` with lines), then Mach-O, then variables at `-Og`, then CodeView/PDB for Visual Studio, WinDbg and RemedyBG. `--debug` will turn it on. |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | `gfx` learns to draw: buffers, images, samplers, pipelines, bindings, per-thread encoders, draws; Vulkan dynamic rendering; D3D11 and Metal to match; a new **Direct3D 12** backend; triangle and sprite examples; benchmarks against bgfx. |
@@ -67,10 +67,9 @@ done.)
   `parallel for` already uses the shared pool.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
-- **Performance**: auto-vectorization; on arm64, magic-number division,
-  `madd`/shifted-operand folding, `cbz`/`tbz`, `ldp`/`stp` pairing and LSE
-  atomics; type-based alias analysis turned on once the frontend
-  guarantees it.
+- **Performance**: auto-vectorization; on arm64, `tbz`, `ldp`/`stp`
+  pairing of adjacent accesses and LSE atomics; type-based alias analysis
+  turned on once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 
