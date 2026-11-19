@@ -1,0 +1,18 @@
+# Bismuth for Helix: merge into ~/.config/helix/languages.toml.
+# Helix has no Bismuth tree-sitter grammar yet, so highlighting is limited;
+# diagnostics, hover, go to definition, references, rename, completion,
+# signature help, formatting and inlay hints come from bils.
+
+[language-server.bils]
+command = "bils"
+
+[[language]]
+name = "bismuth"
+scope = "source.bismuth"
+file-types = ["bi"]
+roots = [".git"]
+comment-tokens = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["bils"]
+auto-format = true

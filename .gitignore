@@ -1,3 +1,6 @@
 /bic
 *.o
 /tmp/
+editors/vscode/node_modules/
+editors/vscode/*.vsix
+/bils

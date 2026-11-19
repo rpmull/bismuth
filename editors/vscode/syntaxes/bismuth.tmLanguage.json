@@ -1,0 +1,366 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Bismuth",
+  "scopeName": "source.bismuth",
+  "fileTypes": [
+    "bi"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#expressions"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.bismuth",
+          "begin": "//",
+          "end": "$"
+        },
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.bismuth",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#block-comment"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "match": "(@)([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.annotation.bismuth"
+            },
+            "2": {
+              "name": "entity.name.function.decorator.bismuth"
+            }
+          },
+          "name": "meta.attribute.bismuth"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.function.bismuth"
+            },
+            "2": {
+              "name": "entity.name.function.bismuth"
+            }
+          }
+        },
+        {
+          "match": "\\b(struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.type.bismuth"
+            },
+            "2": {
+              "name": "entity.name.type.bismuth"
+            }
+          }
+        },
+        {
+          "match": "\\b(distinct\\s+)?(type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.bismuth"
+            },
+            "2": {
+              "name": "keyword.declaration.type.bismuth"
+            },
+            "3": {
+              "name": "entity.name.type.bismuth"
+            }
+          }
+        },
+        {
+          "match": "\\b(impl)\\b",
+          "name": "keyword.declaration.impl.bismuth"
+        },
+        {
+          "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.bismuth"
+            },
+            "2": {
+              "name": "variable.other.constant.bismuth"
+            }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+(c)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.bismuth"
+            },
+            "2": {
+              "name": "keyword.control.import.bismuth"
+            }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.bismuth"
+            },
+            "2": {
+              "name": "entity.name.namespace.bismuth"
+            }
+          }
+        }
+      ]
+    },
+    "expressions": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#chars"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.raw.bismuth",
+          "begin": "\\br\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bismuth"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bismuth"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.double.bismuth",
+          "begin": "\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.bismuth"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.bismuth"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.bismuth",
+              "match": "\\\\(?:[ntr0\\\\\"'{}]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
+            },
+            {
+              "name": "constant.character.escape.bismuth",
+              "match": "\\{\\{|\\}\\}"
+            },
+            {
+              "name": "meta.interpolation.bismuth",
+              "begin": "\\{",
+              "end": "(?::([<>^+\\-#0-9.xXbBoeEfFgG%sdhcp?]+|hex|HEX|bin))?\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.bismuth"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.bismuth"
+                },
+                "1": {
+                  "name": "constant.other.format-spec.bismuth"
+                }
+              },
+              "contentName": "source.bismuth.embedded",
+              "patterns": [
+                {
+                  "include": "#expressions"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.bismuth",
+      "match": "'(?:\\\\(?:[ntr0\\\\\"'{}]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})|[^'\\\\])'"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.bismuth",
+          "match": "\\b0[xX][0-9A-Fa-f_]+(?:[iu](?:8|16|32|64))?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.bismuth",
+          "match": "\\b0[bB][01_]+(?:[iu](?:8|16|32|64))?\\b"
+        },
+        {
+          "name": "constant.numeric.octal.bismuth",
+          "match": "\\b0o[0-7_]+(?:[iu](?:8|16|32|64))?\\b"
+        },
+        {
+          "name": "constant.numeric.float.bismuth",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)(?:f32|f64)?\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.bismuth",
+          "match": "\\b[0-9][0-9_]*(?:[iu](?:8|16|32|64)|f32|f64)?\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.bismuth",
+          "match": "\\b(if|else|match|for|while|loop|in|return|break|continue|defer|await|spawn)\\b"
+        },
+        {
+          "name": "keyword.other.bismuth",
+          "match": "\\b(let|var|fn|new|unsafe|async|comptime|assert)\\b"
+        },
+        {
+          "name": "storage.modifier.bismuth",
+          "match": "\\b(ref|view|priv|packed|distinct|parallel|reduce|extern|export|from|as|link)\\b"
+        },
+        {
+          "name": "constant.language.bismuth",
+          "match": "\\b(true|false|null)\\b"
+        },
+        {
+          "name": "variable.language.self.bismuth",
+          "match": "\\bself\\b"
+        },
+        {
+          "name": "keyword.operator.sizeof.bismuth",
+          "match": "\\b(sizeof|offsetof|alignof)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.bismuth",
+          "match": "\\b(void|bool|char|str|byte|int|uint|float|never|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)\\b"
+        },
+        {
+          "name": "support.type.math.bismuth",
+          "match": "\\b(vec2|vec3|vec4|ivec2|ivec3|mat3|mat4|quat)\\b"
+        },
+        {
+          "name": "variable.other.constant.bismuth",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        {
+          "name": "entity.name.type.bismuth",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\(|<[^<>()]*>\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.bismuth"
+        }
+      }
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.bismuth",
+          "match": "->|=>"
+        },
+        {
+          "name": "keyword.operator.range.bismuth",
+          "match": "\\.\\.=|\\.\\."
+        },
+        {
+          "name": "keyword.operator.null.bismuth",
+          "match": "\\?\\?|\\?\\."
+        },
+        {
+          "name": "keyword.operator.comparison.bismuth",
+          "match": "==|!=|<=|>=|&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.assignment.bismuth",
+          "match": "(?:<<|[+\\-*/%&|^])?="
+        },
+        {
+          "name": "keyword.operator.bismuth",
+          "match": "[+\\-*/%!?~&|^<>]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.terminator.bismuth",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.bismuth",
+          "match": ","
+        },
+        {
+          "name": "punctuation.accessor.bismuth",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}

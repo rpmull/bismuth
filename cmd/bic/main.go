@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler"
+	"git.philab.io/ryan/bismuth/lsp"
 	"git.philab.io/ryan/bismuth/std"
 )
 
@@ -20,6 +21,8 @@ usage:
   bic run   [flags] file.bi [args...]   compile and run
   bic check file.bi             type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
+  bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
+  bic lsp                       run the language server (bils) on stdio
   bic version
 
 flags:
@@ -38,6 +41,12 @@ func main() {
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
+	switch cmd {
+	case "fmt":
+		os.Exit(fmtMain(os.Args[2:]))
+	case "lsp":
+		os.Exit(lsp.Main(os.Args[2:]))
+	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	out := fs.String("o", "", "output file")
 	olevel := fs.Int("O", 2, "optimization level")

@@ -208,6 +208,9 @@ type Config struct {
 	NoLint   bool
 	Hot      bool
 	NoChecks bool
+	// ReadFile, when set, reads imported user modules in place of the disk
+	// (a language server passes the editor's unsaved buffers through it).
+	ReadFile func(path string) (string, error)
 }
 
 // StdSource provides the embedded standard library.
@@ -308,7 +311,11 @@ func (c *Checker) loadUser(name string, pos Pos) *Module {
 		return m
 	}
 	path := filepath.Join(c.userDir, strings.ReplaceAll(name, ".", string(filepath.Separator))+".bi")
-	src, err := readFile(path)
+	read := readFile
+	if c.cfg != nil && c.cfg.ReadFile != nil {
+		read = c.cfg.ReadFile
+	}
+	src, err := read(path)
 	if err != nil {
 		return nil
 	}

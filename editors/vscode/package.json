@@ -1,0 +1,90 @@
+{
+  "name": "bismuth",
+  "displayName": "Bismuth",
+  "description": "Bismuth (.bi) language support: syntax highlighting and the bils language server (diagnostics, hover, go to definition, references, rename, completion, signature help, formatting, inlay hints).",
+  "version": "0.1.0",
+  "publisher": "ryan",
+  "license": "SEE LICENSE IN ../../README.md",
+  "repository": {
+    "type": "git",
+    "url": "https://git.philab.io/ryan/bismuth.git"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "workspaceContains:**/*.bi"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "bismuth",
+        "aliases": [
+          "Bismuth",
+          "bismuth"
+        ],
+        "extensions": [
+          ".bi"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "bismuth",
+        "scopeName": "source.bismuth",
+        "path": "./syntaxes/bismuth.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Bismuth",
+      "properties": {
+        "bismuth.server.path": {
+          "type": "string",
+          "default": "bils",
+          "description": "Path to the bils language server (or to bic, with args [\"lsp\"])."
+        },
+        "bismuth.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments for the language server."
+        },
+        "bismuth.lint": {
+          "type": "boolean",
+          "default": true,
+          "description": "Report naming-convention warnings (bic --no-lint turns them off)."
+        },
+        "bismuth.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the LSP traffic in the output channel."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "bismuth.restartServer",
+        "title": "Bismuth: Restart Language Server"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "scripts": {
+    "package": "npx @vscode/vsce package"
+  }
+}
