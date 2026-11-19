@@ -33,19 +33,52 @@ fn main() -> {
 
 ## Install
 
-Releases on the mesh's git have `bic` for Linux (x64, arm64), Windows (x64)
-and macOS (Apple Silicon, Intel): unpack the package for your machine and
-put `bic` (`bic.exe`) on your PATH. On macOS, clear the download's
-quarantine first: `xattr -d com.apple.quarantine bic`.
-
-`bic` is a single Go program with no runtime dependencies besides the
-system's C library. Building it needs Go 1.22+:
+[Releases](https://git.philab.io/ryan/bismuth/releases) have `bic` for
+every platform below, with `samples/` and the docs. Unpack the package for
+your machine and put `bic` on your PATH:
 
 ```bash
-scripts/install.sh      # builds bic and bils into ~/.local/bin
+# Linux and macOS
+tar -xzf bic-<version>-<platform>.tar.gz
+cp bic-<version>-<platform>/bic ~/.local/bin/
+xattr -d com.apple.quarantine ~/.local/bin/bic    # macOS: clear the download's quarantine
 ```
 
-`bils` is the language server; editor setups are in [`editors/`](editors).
+```powershell
+# Windows (PowerShell): unpack, then add the folder to your user PATH
+Expand-Archive bic-<version>-windows-x86_64.zip $env:LOCALAPPDATA\Programs\Bismuth
+```
+
+Each release lists its packages' SHA-256 sums in `SHA256SUMS`. A standard
+`bic install` (PATH, `.bi` file type, in-place updates) is planned in
+[#6](https://git.philab.io/ryan/bismuth/issues/6).
+
+`bic` is a single Go program with no runtime dependencies besides the
+system's C library. Building it from source needs Go 1.22+:
+
+```bash
+scripts/install.sh      # builds bic and bils into ~/.local/bin (Linux, macOS)
+go install ./cmd/bic ./cmd/bils     # anywhere, into Go's bin directory
+```
+
+`bils` is the language server (`bic lsp` is the same server); editor
+setups are in [`editors/`](editors). Release packages carry `bic` only for
+now.
+
+## Platforms
+
+| Platform | bic runs | Programs it builds |
+|---|---|---|
+| Linux x64 | yes | native ELF |
+| Linux arm64 | yes | x86-64 ELF (`bic run` interprets); native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
+| macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| macOS, Intel | yes | native Mach-O |
+
+Any of them builds for the others with `--target linux|windows|macos`.
+Every release is tested on Linux and Windows by building and running each
+sample and test program there. macOS executables are checked
+structurally, and have not yet run on a Mac in CI.
 
 ## Use
 
@@ -73,6 +106,12 @@ libraries named in `import c ... link "..."`, as Go or Rust binaries do.
 `import c "header.h"` runs the system C preprocessor (`cc -E`) to read the
 header; only programs that import C headers need it.
 
+Programs are optimized by default (`-O2`), with bounds, division and
+conversion checks on; `--unchecked` removes the checks. `--debug` builds
+for a debugger (`-Og -g`). `--release` is the same as the default, because
+`-O3` measured no faster. The measurements and the reasoning are in
+[docs/compiler.md](docs/compiler.md#optimization-levels-and-build-profiles).
+
 [`samples/`](samples/) has ten small programs to compile, one language area
 each, with their expected output.
 
@@ -80,20 +119,21 @@ each, with their expected output.
 
 | Path | What |
 |---|---|
+| `cmd/bic`, `cmd/bils` | the compiler driver and the language server binary |
 | `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
-| `compiler/x86`, `compiler/elf`, `compiler/backend` | x86-64 encoder, ELF writer, instruction selection and register allocation |
+| `compiler/backend`, `compiler/x86` | instruction selection, register allocation, the x86-64 encoder; SysV and Win64 C calls |
+| `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF), Windows (PE) and macOS (Mach-O) executable writers |
+| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS |
 | `format/` | the formatter behind `bic fmt` |
-| `lsp/`, `cmd/bils` | bils, the language server |
+| `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
-| `std/` | the standard library, written in Bismuth |
-| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail) |
-| `examples/` | runnable examples, including the spec's full example |
 | `samples/` | small programs to compile, one language area each, with expected output |
-| `compiler/pe`, `compiler/macho` | the Windows (PE) and macOS (Mach-O) executable writers |
-| `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
+| `examples/` | larger runnable examples, including the spec's full example |
+| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail), cross builds |
 | `bench/` | Bismuth vs C benchmarks |
+| `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 
 ## Tests
 
@@ -109,7 +149,15 @@ Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
 and publishes `v0.1.<commit count>` with the packages.
 
-## Status
+## Status and roadmap
 
-See [docs/compiler.md](docs/compiler.md#status) for what is implemented and
-what is not yet (hot reload, TLS, reliable UDP, lz4).
+[docs/compiler.md](docs/compiler.md#status) lists what is implemented and
+what is not yet (hot reload, TLS, reliable UDP, lz4). Planned work:
+
+| Issue | What |
+|---|---|
+| [#6](https://git.philab.io/ryan/bismuth/issues/6) | `bic install`: PATH, `.bi` file type on every OS, in-place updates, install scripts |
+| [#7](https://git.philab.io/ryan/bismuth/issues/7) | C interop review: `import c` vs generated bindings, per-target type sizes and library names |
+| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code (Linux, Apple Silicon) |
+| [#10](https://git.philab.io/ryan/bismuth/issues/10) | windows and input, a bgfx-class renderer (Vulkan, Metal, D3D), GUI apps |
