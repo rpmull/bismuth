@@ -1,0 +1,158 @@
+// TCP byte streams over loopback: net.tcpListen / tcpConnect, reading
+// lines, exact counts and to the end, half-close, addresses, timeouts,
+// cancellation and many clients at once.
+import net;
+
+async fn echoLines(net.Listener l) : str ! net.NetError {
+    let c = await l.accept(5.s)?;
+    var n = 0;
+    loop {
+        let line = match await c.readLine() {
+            Ok(x) => x,
+            Err(e) => match e {
+                Closed => { break; },
+                _ => { return e; },
+            },
+        };
+        await c.writeText("{line.toUpper()}\n")?;
+        n += 1;
+    }
+    "echoed {n} lines"
+}
+
+async fn binary(net.Listener l) : int ! net.NetError {
+    let c = await l.accept(5.s)?;
+    let head = await c.readExact(4)?;
+    let n = (int(head[0]) << 24) | (int(head[1]) << 16) | (int(head[2]) << 8) | int(head[3]);
+    let body = await c.readExact(n)?;
+    var sum = 0;
+    for b in body { sum += int(b); }
+    await c.writeText("sum {sum}")?;
+    c.shutdown()?;
+    n
+}
+
+async fn silent(net.Listener l) : bool ! net.NetError {
+    let c = await l.accept(5.s)?;
+    // read until the client gives up and closes
+    let rest = await c.readAll()?;
+    rest.len == 0
+}
+
+async fn acceptForever(net.Listener l) : str ! net.NetError {
+    let c = await l.accept()?;
+    "accepted"
+}
+
+async fn counter(net.Listener l, int clients) : int ! net.NetError {
+    var total = 0;
+    for i in 0..clients {
+        let c = await l.accept(5.s)?;
+        let line = await c.readLine()?;
+        total += line.parseInt().or(0);
+        await c.writeText("ok\n")?;
+    }
+    total
+}
+
+async fn client(int port, int k) : str ! net.NetError {
+    let s = await net.tcpConnect("127.0.0.1:{port}")?;
+    await s.writeText("{k}\n")?;
+    await s.readLine()
+}
+
+fn main() : void ! net.NetError {
+    // lines, in pieces and with \r\n
+    let l = net.tcpListen("127.0.0.1:0")?;
+    print("port chosen {l.port() > 0}");
+    let t = spawn echoLines(l);
+    let s = await net.tcpConnect("127.0.0.1:{l.port()}", 2.s)?;
+    await s.writeText("hello\r\nwor")?;
+    await s.writeText("ld\nlast")?;
+    print(await s.readLine()?);
+    print(await s.readLine()?);
+    let pa = s.peerAddr()?;
+    let la = s.localAddr()?;
+    print("peer {pa.ip()} same port {pa.port() == l.port()} local {la.ip()} tls {s.isTls()}");
+    s.shutdown()?;
+    print(await s.readLine()?);
+    match await s.readLine() {
+        Ok(x) => print("unexpected {x}"),
+        Err(e) => print("after the end: {e}"),
+    }
+    print("{await t}");
+    s.close();
+    print("closed {s.isClosed()} write {(await s.writeText("x")).isErr()}");
+
+    // exact reads of binary data, and reading to the end
+    let t2 = spawn binary(l);
+    let b = await net.tcpConnect("127.0.0.1:{l.port()}")?;
+    var data = List<u8>();
+    let n = 100000;
+    ref data.push(u8.wrap(n >> 24));
+    ref data.push(u8.wrap(n >> 16));
+    ref data.push(u8.wrap(n >> 8));
+    ref data.push(u8.wrap(n));
+    var expect = 0;
+    for i in 0..n {
+        ref data.push(u8.wrap(i * 7));
+        expect += (i * 7) % 256;
+    }
+    await b.writeAll(data)?;
+    print("{await b.readText()?} expected {expect}");
+    var buf = List<u8>();
+    print("read at the end {await b.read(ref buf)?} {buf.len}");
+    print("served {await t2}");
+
+    // a read timeout, and the server sees the client close
+    let t3 = spawn silent(l);
+    let q = await net.tcpConnect("127.0.0.1:{l.port()}")?;
+    q.setReadTimeout(100.ms);
+    match await q.readLine() {
+        Ok(x) => print("unexpected {x}"),
+        Err(e) => print("quiet server: {e}"),
+    }
+    print("ready {await q.waitReadable(50.ms)?}");
+    q.close();
+    print("silent server saw the end: {await t3}");
+
+    // a blocked accept stops when its task is cancelled
+    let t4 = spawn acceptForever(l);
+    sleep(50.ms);
+    t4.cancel();
+    print("cancelled accept: {await t4}");
+    match await l.accept(50.ms) {
+        Ok(x) => print("unexpected client"),
+        Err(e) => print("accept timeout: {e}"),
+    }
+
+    // many clients at once
+    let t5 = spawn counter(l, 8);
+    var tasks = List<Task<str ! net.NetError>>();
+    for k in 1..=8 { ref tasks.push(spawn client(l.port(), k)); }
+    var oks = 0;
+    for task in tasks {
+        if (await task.clone()).or("") == "ok" { oks += 1; }
+    }
+    print("clients ok {oks}, total {await t5}");
+
+    // nobody listening
+    let gone = net.tcpListen("127.0.0.1:0")?;
+    let port = gone.port();
+    gone.close();
+    match await net.tcpConnect("127.0.0.1:{port}") {
+        Ok(x) => print("unexpected connection"),
+        Err(e) => print("refused: {isRefused(e)}"),
+    }
+    match await net.tcpConnect("no-port") {
+        Ok(x) => print("unexpected connection"),
+        Err(e) => print("bad address: {e}"),
+    }
+}
+
+fn isRefused(net.NetError e) : bool {
+    match e {
+        Refused(a) => true,
+        _ => false,
+    }
+}

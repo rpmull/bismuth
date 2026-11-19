@@ -1,0 +1,20 @@
+base64 [] Zg== Zm8= Zm9v Zm9vYmFy
+decode [102, 111, 111, 98, 97] [102, 111, 111, 98, 97] url-safe [251, 255] bad true
+sha1 abc a9993e364706816aba3e25717850c26c9cd0d89d
+sha1 empty da39a3ee5e6b4b0d3255bfef95601890afd80709
+sha1 448 bits 84983e441c3bd26ebaae4aa1f95129e5e54670f1
+accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+Message.Text("echo: hello")
+binary 70000 bytes, same true
+Message.Binary([0, 255])
+Message.Text("echo: after ping")
+client closed true; server saw WsError.Closed(1000, "bye")
+Message.Text("welcome to lobby")
+server closed: WsError.Closed(4000, "done")
+handshake: HTTP/1.1 101 Switching Protocols
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+pong [138, 1, 112]
+reassembled: [129, 16] echo: fragmented
+close reply [136, 2, 3, 232]; server saw WsError.Closed(1000, "")
+plain page: WsError.Handshake("the server answered 200 OK")
+wrong scheme: WsError.Handshake("not a ws:// or wss:// URL: http://127.0.0.1:1/echo")

@@ -7,3 +7,14 @@ const MSG_NOSIGNAL = 16384;
 const AI_ADDR_OFF = 24;
 
 fn sockInit(i32 fd) {}
+
+const AF_INET6 = 10;
+const SO_ERROR = 4;
+const SO_BROADCAST = 6;
+const SO_KEEPALIVE = 9;
+const IPV6_V6ONLY = 26;
+const EAGAIN = 11;
+const EINTR = 4;
+const EINPROGRESS = 115;
+const O_NONBLOCK = 2048;
+const SA_FAMILY_BYTE = false;

@@ -1,0 +1,44 @@
+chunked: 200 [OK] 12:hello, world x-a=1 raw ["Transfer-Encoding: chunked", "X-A: 1"]
+length: 200 [OK] 4:body
+to the end: 200 [OK] 27:until the end|of the stream
+after 100: 201 [Created] 2:ok folded [first second]
+no content: 204 [No Content] 0:
+no reason: 418 [] 0:
+not http: Err(HttpError.BadResponse)
+bad chunk: Err(HttpError.BadResponse)
+requests: Ok(["GET /chunked?q=1 HTTP/1.1", "X-Test: custom", "GET /len HTTP/1.1", "GET /eof HTTP/1.1", "GET /interim HTTP/1.1", "GET /empty HTTP/1.1", "GET /teapot HTTP/1.1", "GET /smtp HTTP/1.1", "GET /badchunk HTTP/1.1"])
+Err(HttpError.Unsupported("ftp: URLs"))
+Err(HttpError.BadUrl("not a url"))
+Err(HttpError.BadUrl("http://:80/"))
+refused: true
+https to plain: failed true
+http://example.com -> http [] example.com 80 / [] [] = http://example.com/ hostPort example.com:80
+HTTPS://User:Pw@Example.COM:8443/a/b?x=1&y=%20#frag -> https [User:Pw] example.com 8443 /a/b [x=1&y=%20] [frag] = https://User:Pw@example.com:8443/a/b?x=1&y=%20#frag hostPort example.com:8443
+http://[::1]:8080/p -> http [] ::1 8080 /p [] [] = http://[::1]:8080/p hostPort [::1]:8080
+ws://h/chat?room=1 -> ws [] h 80 /chat [room=1] [] = ws://h/chat?room=1 hostPort h:80
+http://h:80/x -> http [] h 80 /x [] [] = http://h/x hostPort h:80
+https://h:443 -> https [] h 443 / [] [] = https://h/ hostPort h:443
+example.com: true
+http://: true
+http://h:99999/: true
+http://h:x/: true
+http://[::1/: true
+resolve g -> http://a/b/c/g
+resolve ./g -> http://a/b/c/g
+resolve g/ -> http://a/b/c/g/
+resolve /g -> http://a/g
+resolve //g -> http://g/
+resolve ?y -> http://a/b/c/d;p?y
+resolve g?y -> http://a/b/c/g?y
+resolve #s -> http://a/b/c/d;p?q#s
+resolve .. -> http://a/b/
+resolve ../g -> http://a/b/g
+resolve ../.. -> http://a/
+resolve ../../../g -> http://a/g
+resolve https://other/x -> https://other/x
+encode a%20b%26c%3Dd%2F%C3%A9~ decode a b&c=d/é~ plus a b bad 100%
+query [Header { name: "a", value: "1" }, Header { name: "b", value: "x y" }, Header { name: "c", value: "" }, Header { name: "d", value: "=" }]
+url query param v!
+headers {Set-Cookie: a=1, set-cookie: b=2, Content-Type: text/plain} get a=1 values ["a=1", "b=2"] has true false
+removed {Content-Type: text/plain} len 1
+basic Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==

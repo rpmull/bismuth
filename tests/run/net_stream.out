@@ -1,0 +1,19 @@
+port chosen true
+HELLO
+WORLD
+peer 127.0.0.1 same port true local 127.0.0.1 tls false
+LAST
+after the end: NetError.Closed
+Ok("echoed 3 lines")
+closed true write true
+sum 12749008 expected 12749008
+read at the end 0 0
+served Ok(100000)
+quiet server: NetError.Timeout
+ready false
+silent server saw the end: Ok(true)
+cancelled accept: Err(NetError.Cancelled)
+accept timeout: NetError.Timeout
+clients ok 8, total Ok(36)
+refused: true
+bad address: NetError.BadAddress("no-port")

@@ -90,3 +90,48 @@ fn pollSet(*u8 fds, int i, i32 fd) unsafe {
 }
 
 fn pollReady(*u8 fds, int i) : bool unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 10))[0] != 0 }
+
+@link("ws2_32") extern c fn WSAGetLastError() : i32;
+@link("ws2_32") @cname("ioctlsocket") extern c fn wsIoctlsocket(u64 s, i32 cmd, *u32 arg) : i32;
+@link("ws2_32") @cname("getsockopt") extern c fn wsGetsockopt(u64 s, i32 level, i32 name, *u8 val, *i32 len) : i32;
+@link("ws2_32") @cname("getpeername") extern c fn wsGetpeername(u64 s, *u8 addr, *i32 len) : i32;
+@link("ws2_32") @cname("shutdown") extern c fn wsShutdown(u64 s, i32 how) : i32;
+
+const AF_INET6 = 23;
+const SO_ERROR = 4103;
+const SO_BROADCAST = 32;
+const SO_KEEPALIVE = 8;
+const IPV6_V6ONLY = 27;
+const WSAEWOULDBLOCK = 10035;
+const WSAEINPROGRESS = 10036;
+const POLLRDNORM = 256;
+const POLLWRNORM = 16;
+
+fn c_getsockopt(i32 fd, i32 level, i32 name, *u8 val, *u32 len) : i32 unsafe {
+    wsGetsockopt(sockH(fd), level, name, val, mem.cast<i32>(len))
+}
+
+fn c_getpeername(i32 fd, *u8 addr, *u32 len) : i32 unsafe { wsGetpeername(sockH(fd), addr, mem.cast<i32>(len)) }
+fn c_shutdown(i32 fd, i32 how) : i32 unsafe { wsShutdown(sockH(fd), how) }
+
+fn pollSetEv(*u8 fds, int i, i32 fd, bool write) unsafe {
+    let p = mem.offset(fds, i * POLLFD_SIZE);
+    mem.cast<u64>(p)[0] = sockH(fd);
+    mem.cast<i16>(mem.offset(p, 8))[0] = write ? i16(POLLWRNORM) : i16(POLLRDNORM);
+    mem.cast<i16>(mem.offset(p, 10))[0] = 0;
+}
+
+// setNonBlocking: ioctlsocket(FIONBIO, 1)
+fn setNonBlocking(i32 fd) unsafe {
+    var u32 on = 1;
+    wsIoctlsocket(sockH(fd), -2147195266, mem.addr(on));
+}
+
+fn sockErr() : int unsafe { int(WSAGetLastError()) }
+
+fn errWouldBlock(int e) : bool { e == WSAEWOULDBLOCK }
+fn errInProgress(int e) : bool { e == WSAEWOULDBLOCK || e == WSAEINPROGRESS }
+
+// SOCKADDR's family is a u16, as on Linux.
+fn saFamily(*u8 sa) : i32 unsafe { i32(mem.cast<u16>(sa)[0]) }
+fn saSetFamily(*u8 sa, i32 family, int len) unsafe { mem.cast<u16>(sa)[0] = u16.wrap(family); }

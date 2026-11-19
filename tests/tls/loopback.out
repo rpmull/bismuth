@@ -1,0 +1,20 @@
+OpenSSL loaded: true
+version true tls true
+secure hello
+end: 0
+Ok("served over TLS true")
+secure by address
+Ok("served over TLS true")
+system CAs reject it: true
+server saw the failure: Ok(true)
+wrong name rejected: true
+server saw the failure: Ok(true)
+secure unverified
+Ok("served over TLS true")
+plain server: true
+missing certificate: true
+https: 200 hello over https
+kept-alive https: round 0
+kept-alive https: round 1
+https without the CA: true
+Message.Text("wss message")
