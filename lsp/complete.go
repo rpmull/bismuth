@@ -15,7 +15,7 @@ var keywords = []string{"let", "var", "const", "fn", "struct", "enum", "impl", "
 	"for", "while", "in", "return", "break", "continue", "defer", "unsafe", "async", "await", "spawn",
 	"import", "new", "null", "true", "false", "self", "comptime", "loop", "ref", "view",
 	// contextual words
-	"priv", "packed", "distinct", "parallel", "reduce", "extern", "export", "from", "as", "link"}
+	"priv", "virtual", "super", "packed", "distinct", "parallel", "reduce", "extern", "export", "from", "as", "is", "link"}
 
 func keyword(s string) bool {
 	for _, k := range keywords[:32] {

@@ -25,6 +25,8 @@ import (
 )
 
 type Lower struct {
+	// vtables: the vtable symbol of each struct with virtual methods
+	vtables map[*StructT]string
 	c *Checker
 	d *Diags
 	m *ir.Module
@@ -117,14 +119,10 @@ func (c *Checker) needsDrop(t Type) bool {
 	case *StructT:
 		c.resolveStruct(v)
 		c.structHooks(v)
-		if v.DropHook != nil {
-			return true
+		if v.Poly && len(v.Subs) > 0 {
+			return c.familyNeedsDrop(v)
 		}
-		for _, f := range v.Fields {
-			if c.needsDrop(f.Type) {
-				return true
-			}
-		}
+		return c.needsDropExact(v)
 	case *EnumT:
 		c.resolveEnum(v)
 		for _, vr := range v.Variants {
@@ -252,25 +250,13 @@ func (L *Lower) sizeOf(t Type) (int64, int64) {
 }
 
 func (L *Lower) structLayoutWithC(st *StructT) {
-	var off, maxA int64 = 0, 1
-	for _, f := range st.Fields {
-		sz, al := L.sizeOf(f.Type)
-		off += int64(f.PadPre)
-		if st.Packed {
-			al = 1
-		}
-		if f.Align > 0 {
-			al = int64(f.Align)
-		}
-		off = alignUp(off, al)
-		f.Offset = off
-		off += sz
-		if al > maxA {
-			maxA = al
-		}
+	if st.Base != nil && st.Base.Size < 0 {
+		L.structLayoutWithC(st.Base)
 	}
-	off += int64(st.TailPad)
-	st.Size, st.AlignV = alignUp(off, maxA), maxA
+	layoutStruct(st, func(t Type) (int64, int64, bool) {
+		s, a := L.sizeOf(t)
+		return s, a, true
+	})
 }
 
 var cLayouts = map[*CNamedT][2]int64{}

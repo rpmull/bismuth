@@ -207,7 +207,7 @@ func rcTargets(t Type, set map[string]Type, seen map[Type]bool) {
 	seen[t] = true
 	switch v := t.(type) {
 	case *StructT:
-		if v.Decl != nil && v.Decl.Mod != nil && v.Decl.Mod.IsStd && (v.Decl.Name == "Rc" || v.Decl.Name == "Weak") && len(v.Args) == 1 {
+		if v.Decl != nil && v.Decl.Mod != nil && v.Decl.Mod.IsStd && (v.Decl.Name == "Shared" || v.Decl.Name == "Weak") && len(v.Args) == 1 {
 			set[v.Args[0].String()] = v.Args[0]
 		}
 		for _, a := range v.Args {
@@ -240,7 +240,7 @@ func rcTargets(t Type, set map[string]Type, seen map[Type]bool) {
 	case *DistinctT:
 		rcTargets(v.Base, set, seen)
 	case *BuiltinT:
-		if v.Kind == "Rc" || v.Kind == "Weak" {
+		if v.Kind == "Shared" || v.Kind == "Weak" {
 			if v.Elem != nil {
 				set[v.Elem.String()] = v.Elem
 			}
@@ -307,7 +307,7 @@ func (c *Checker) checkTaskSharing() {
 func (c *Checker) reportTaskSharing(at Pos, subject, fix string, targets map[string]Type, writes []sharedWrite, unknown *Pos, unknownFn string) {
 	for _, w := range writes {
 		if _, ok := targets[w.t.String()]; ok {
-			c.errf(at, "%s writes to the %s behind an Rc %s (in %s, %s:%d); %s", subject, w.t, "shared with other threads", w.fn, shortFile(w.pos.File), w.pos.Line, fix)
+			c.errf(at, "%s writes to the %s behind a Shared handle %s (in %s, %s:%d); %s", subject, w.t, "that other threads also hold", w.fn, shortFile(w.pos.File), w.pos.Line, fix)
 			return
 		}
 	}
@@ -317,7 +317,7 @@ func (c *Checker) reportTaskSharing(at Pos, subject, fix string, targets map[str
 			names = append(names, k)
 		}
 		sort.Strings(names)
-		c.errf(at, "%s calls a function value (in %s, %s:%d), which could write to the %s behind an Rc shared with other threads; %s", subject, unknownFn, shortFile(unknown.File), unknown.Line, strings.Join(names, ", "), fix)
+		c.errf(at, "%s calls a function value (in %s, %s:%d), which could write to the %s behind a Shared handle that other threads also hold; %s", subject, unknownFn, shortFile(unknown.File), unknown.Line, strings.Join(names, ", "), fix)
 	}
 }
 

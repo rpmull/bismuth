@@ -25,7 +25,8 @@ flags:
   -l        list files whose formatting differs
   --check   like -l, and exit with status 1 if any file differs
   --fix     first rewrite old syntax: function bodies after -> become
-            fn f() : T { ... }, fn f() : T unsafe { ... } and { expr }
+            fn f() : T { ... }, fn f() : T unsafe { ... } and { expr },
+            and Rc<T> becomes Shared<T>
   --tabs    indent with tabs
   --indent  spaces per level (default 4)
 `
@@ -55,6 +56,7 @@ func fmtMain(args []string) int {
 				fmt.Fprintln(os.Stderr, "bic fmt:", err)
 				return 1
 			}
+			in, _ = compiler.FixRenames("<stdin>", in)
 		}
 		out, err := format.Format(in, opt)
 		if err != nil {
@@ -115,6 +117,9 @@ func fmtMain(args []string) int {
 			}
 			if n > 0 && *write {
 				fmt.Fprintf(os.Stderr, "%s: rewrote %d function body(ies)\n", f, n)
+			}
+			if in, n = compiler.FixRenames(f, in); n > 0 && *write {
+				fmt.Fprintf(os.Stderr, "%s: renamed Rc to Shared %d time(s)\n", f, n)
 			}
 		}
 		out, err := format.Format(in, opt)

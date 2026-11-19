@@ -274,7 +274,7 @@ func (b *shaderBuilder) structType(st *StructT, p Pos) shader.Type {
 	b.c.resolveStruct(st)
 	if st.Decl != nil && st.Decl.Mod != nil && st.Decl.Mod.IsStd {
 		switch st.Decl.Name {
-		case "List", "Map", "Set", "StrBuf", "Arena", "Rc", "Weak":
+		case "List", "Map", "Set", "StrBuf", "Arena", "Shared", "Weak":
 			b.errf(p, "%s lives on the heap, which shader code can't use", st)
 			return shader.TInt
 		}

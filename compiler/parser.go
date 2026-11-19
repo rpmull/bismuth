@@ -170,7 +170,11 @@ func (p *Parser) item(f *File) {
 		fd.Priv = priv
 		f.Fns = append(f.Fns, fd)
 	case p.is("struct"):
-		f.Structs = append(f.Structs, p.structDecl(attrs))
+		sd := p.structDecl(attrs)
+		f.Structs = append(f.Structs, sd)
+		if sd.Methods != nil {
+			f.Impls = append(f.Impls, sd.Methods)
+		}
 	case p.is("enum"):
 		f.Enums = append(f.Enums, p.enumDecl())
 	case p.is("impl"):
@@ -292,6 +296,9 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 		} else if p.is("unsafe") {
 			p.adv()
 			fd.Unsafe = true
+		} else if p.isIdent("virtual") {
+			p.adv()
+			fd.Virtual = true
 		} else {
 			break
 		}
@@ -369,7 +376,8 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 			}
 		}
 	}
-	if fd.ExternC && p.is(";") {
+	if (fd.ExternC || fd.Virtual) && p.is(";") {
+		// extern c fn f(...);   virtual fn f(...);  (required, no default)
 		p.adv()
 		return fd
 	}
@@ -448,6 +456,10 @@ func (p *Parser) structDecl(attrs []Attr) *StructDecl {
 	sd.Pos = p.pos()
 	sd.Name = p.ident()
 	sd.TypeParams = p.typeParams()
+	if p.accept(":") {
+		// struct Spinner : Component { ... }
+		sd.Base = p.typ()
+	}
 	if p.isIdent("packed") {
 		p.adv()
 		sd.Packed = true
@@ -464,6 +476,27 @@ func (p *Parser) structDecl(attrs []Attr) *StructDecl {
 	for !p.is("}") && p.tok().Kind != TEOF {
 		fp := p.pos()
 		fattrs := p.attrs()
+		if p.methodAhead() {
+			// a method written in the struct's body: the same as one in
+			// an impl block of the struct
+			priv := false
+			if p.isIdent("priv") {
+				p.adv()
+				priv = true
+			}
+			if sd.Methods == nil {
+				sd.Methods = &ImplDecl{Pos: sd.Pos, Target: structSelfType(sd)}
+				for _, tp := range sd.TypeParams {
+					sd.Methods.TypeParams = append(sd.Methods.TypeParams, TypeParam{Name: tp.Name, Bounds: tp.Bounds})
+				}
+			}
+			mfd := p.fnDecl(fattrs)
+			mfd.Priv = priv
+			mfd.InStruct = true
+			mfd.Impl = sd.Methods
+			sd.Methods.Fns = append(sd.Methods.Fns, mfd)
+			continue
+		}
 		fd := FieldDecl{Pos: fp, Attrs: fattrs}
 		isPad := false
 		for _, a := range fattrs {
@@ -495,6 +528,41 @@ func (p *Parser) structDecl(attrs []Attr) *StructDecl {
 	}
 	p.expect("}")
 	return sd
+}
+
+// methodAhead reports whether a struct body continues with a method
+// (`fn`, `virtual fn`, `priv fn`, `async fn`, `unsafe fn`) rather than a
+// field.
+func (p *Parser) methodAhead() bool {
+	i := 0
+	if p.isIdent("priv") {
+		i = 1
+	}
+	for {
+		t := p.peek(i)
+		switch {
+		case t.Kind == TKeyword && t.S == "fn":
+			// fn name(...) is a method; fn(int) : int name; a field
+			n := p.peek(i + 1)
+			return n.Kind == TIdent || n.Kind == TKeyword && n.S == "new"
+		case t.Kind == TKeyword && (t.S == "async" || t.S == "unsafe"):
+			i++
+		case t.Kind == TIdent && t.S == "virtual":
+			i++
+		default:
+			return false
+		}
+	}
+}
+
+// structSelfType is the type a struct's own methods are written on: the
+// struct, applied to its type parameters.
+func structSelfType(sd *StructDecl) TypeExpr {
+	tn := &TyName{Pos: sd.Pos, Name: sd.Name}
+	for _, tp := range sd.TypeParams {
+		tn.Args = append(tn.Args, &TyName{Pos: sd.Pos, Name: tp.Name})
+	}
+	return tn
 }
 
 func constIntOf(e Expr) int64 {
@@ -564,7 +632,7 @@ func (p *Parser) implDecl() *ImplDecl {
 			p.adv()
 			priv = true
 		}
-		if !(p.is("fn") || p.is("async") || p.is("unsafe") || p.isIdent("extern")) {
+		if !(p.is("fn") || p.is("async") || p.is("unsafe") || p.isIdent("extern") || p.isIdent("virtual")) {
 			p.errExpected("fn in impl block")
 			continue
 		}
@@ -1187,6 +1255,14 @@ func (p *Parser) expr() Expr {
 func (p *Parser) binary(minPrec int) Expr {
 	l := p.unary()
 	for {
+		if (p.isIdent("is") || p.isIdent("as")) && precCmp >= minPrec && p.typeTestAhead() {
+			// x is Spinner, x as Spinner: a type test binds like a comparison
+			tt := &TypeTest{EB: EB{Pos: p.pos()}, X: l, As: p.isIdent("as")}
+			p.adv()
+			tt.Type = p.typeAtom()
+			l = tt
+			continue
+		}
 		op, prec, ntok := p.binPrec()
 		if prec < minPrec || prec < 0 {
 			return l
@@ -1208,6 +1284,13 @@ func (p *Parser) binary(minPrec int) Expr {
 		}
 		l = &Binary{EB: EB{Pos: pos}, Op: op, L: l, R: r}
 	}
+}
+
+// typeTestAhead reports whether `is`/`as` at the cursor starts a type
+// test: a type name follows it.
+func (p *Parser) typeTestAhead() bool {
+	n := p.peek(1)
+	return n.Kind == TIdent && n.S != "is" && n.S != "as"
 }
 
 func (p *Parser) unary() Expr {

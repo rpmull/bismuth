@@ -1,0 +1,39 @@
+# Runs the benchmarks in bench/ by hand: each one built with bic, its C twin
+# with gcc -O2 and its Rust twin with rustc -C opt-level=3 (when the runner
+# has rustc), outputs checked against each other, best of RUNS. The table
+# is in the job's log; docs/compiler.md#performance has the reference
+# numbers.
+name: bench
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs per program (the best is kept)
+        default: "5"
+      all:
+        description: Every build profile, not only the default
+        type: boolean
+        default: false
+      only:
+        description: Benchmarks to run (space-separated; empty for all)
+        default: ""
+jobs:
+  bench:
+    runs-on: [ubuntu-24.04, x64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      - name: bic
+        run: go build -o bic ./cmd/bic
+      - name: benchmarks
+        env:
+          RUNS: ${{ inputs.runs }}
+          ALL: ${{ inputs.all }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          gcc --version | head -1
+          command -v rustc >/dev/null && rustc --version || echo "no rustc on this runner: Rust twins skipped"
+          if [ "$ALL" != "true" ]; then export QUICK=1; fi
+          sh bench/run.sh ./bic $ONLY

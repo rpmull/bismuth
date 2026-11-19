@@ -1,7 +1,7 @@
-read-only Rc: 30 60 (fast)
+read-only Shared object: 30 60 (fast)
 own objects: 1000 2000
 mutex: 40000
-mutex and a read-only Rc: 40600
+mutex and a read-only Shared object: 40600
 atomic: 20000
 chan: 15
 parallel read: 300

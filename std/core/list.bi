@@ -645,14 +645,14 @@ impl<K, V> MapIter<K, V> {
     }
 }
 
-// ---------------------------------------------------------------- Rc
+// ---------------------------------------------------------------- Shared
 
 // The box's counts share one word: strong references in the low 32 bits
 // and weak ones in the high 32. All strong references together hold one
 // extra weak count, released when the last of them has dropped the value,
 // so whichever drop takes the weak count to zero frees the box, and never
 // while the value is still being dropped.
-struct RcBox<T> {
+struct SharedBox<T> {
     int counts;
     T value;
 }
@@ -661,17 +661,17 @@ const int RC_ONE = 1;
 const int RC_WEAK_ONE = 4294967296;
 const int RC_STRONG_MASK = 4294967295;
 
-// Rc<T>: a reference-counted heap value (what `new T { ... }` makes).
+// Shared<T>: a reference-counted shared object (what `new T { ... }` makes).
 // Fields and methods of T are reached through it directly.
-struct Rc<T> {
-    priv *RcBox<T> p;
+struct Shared<T> {
+    priv *SharedBox<T> p;
 }
 
-impl<T> Rc<T> {
-    fn new(T value) : Rc<T> unsafe {
-        let b = mem.alloc<RcBox<T>>(1);
-        mem.write(b, 0, RcBox<T> { counts: RC_ONE + RC_WEAK_ONE, value: mem.take(value) });
-        Rc<T> { p: b }
+impl<T> Shared<T> {
+    fn new(T value) : Shared<T> unsafe {
+        let b = mem.alloc<SharedBox<T>>(1);
+        mem.write(b, 0, SharedBox<T> { counts: RC_ONE + RC_WEAK_ONE, value: mem.take(value) });
+        Shared<T> { p: b }
     }
 
     fn deref(view self) : *T unsafe { mem.addr(self.p[0].value) }
@@ -683,9 +683,9 @@ impl<T> Rc<T> {
         Weak<T> { p: self.p }
     }
 
-    fn clone(view self) : Rc<T> unsafe {
+    fn clone(view self) : Shared<T> unsafe {
         rcAdd(mem.addr(self.p[0].counts), RC_ONE);
-        Rc<T> { p: self.p }
+        Shared<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
@@ -705,18 +705,18 @@ impl<T> Rc<T> {
 
 // Weak<T> does not keep the value alive; it breaks reference cycles.
 struct Weak<T> {
-    priv *RcBox<T> p;
+    priv *SharedBox<T> p;
 }
 
 impl<T> Weak<T> {
     // get returns a strong reference if the value is still alive.
-    fn get(view self) : Rc<T>? unsafe {
+    fn get(view self) : Shared<T>? unsafe {
         let c = mem.addr(self.p[0].counts);
         loop {
             let s = core.atomicLoad(c);
             if (s & RC_STRONG_MASK) == 0 { return null; }
             if core.atomicCas(c, s, s + RC_ONE) {
-                return Rc<T> { p: self.p };
+                return Shared<T> { p: self.p };
             }
         }
     }

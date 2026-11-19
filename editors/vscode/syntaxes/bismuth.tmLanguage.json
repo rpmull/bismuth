@@ -274,7 +274,7 @@
         },
         {
           "name": "storage.modifier.bismuth",
-          "match": "\\b(ref|view|priv|packed|distinct|parallel|reduce|extern|export|from|as|link)\\b"
+          "match": "\\b(ref|view|priv|virtual|packed|distinct|parallel|reduce|extern|export|from|as|is|link)\\b"
         },
         {
           "name": "constant.language.bismuth",
@@ -282,7 +282,7 @@
         },
         {
           "name": "variable.language.self.bismuth",
-          "match": "\\bself\\b"
+          "match": "\\b(self|super)\\b"
         },
         {
           "name": "keyword.operator.sizeof.bismuth",

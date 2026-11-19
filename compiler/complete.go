@@ -82,7 +82,7 @@ func (a *Analysis) valueCompletions(t Type, add func(Completion), depth int) {
 	if st, ok := t.(*StructT); ok {
 		a.c.resolveStruct(st)
 		for _, f := range st.Fields {
-			if f.Priv && st.Mod != a.main {
+			if f.Priv && fieldMod(f, st) != a.main {
 				continue
 			}
 			add(entCompletion(f.Name, a.fieldEnt(st, f)))
@@ -94,7 +94,14 @@ func (a *Analysis) valueCompletions(t Type, add func(Completion), depth int) {
 		}
 	}
 	a.methodCompletions(t, true, add)
-	// members reached through deref() (Rc<T>, Weak<T>) and asSlice()
+	// methods inherited from the structs t extends (add skips names
+	// already offered, so overrides are listed once)
+	if st, ok := t.(*StructT); ok {
+		for b := st.Base; b != nil; b = b.Base {
+			a.methodCompletions(b, true, add)
+		}
+	}
+	// members reached through deref() (Shared<T>, Weak<T>) and asSlice()
 	if depth == 0 {
 		for _, via := range []string{"deref", "asSlice"} {
 			if vf := a.c.findMethodQuiet(t, via); vf != nil {

@@ -1,6 +1,6 @@
 // collections: every element is dropped exactly once. Tracked counts the
 // live values (made + cloned - dropped); each block must end at 0, and a
-// double drop would show as a negative count. Rc reference counts check
+// double drop would show as a negative count. Shared reference counts check
 // the same for shared values.
 import std.collections;
 
@@ -126,7 +126,7 @@ fn main() {
     }
     check("counter and multimap dropped");
 
-    // strings and Rc values
+    // strings and Shared values
     {
         var names = collections.SortedSet<str>();
         var queue = collections.Deque<str>();
@@ -140,9 +140,9 @@ fn main() {
     }
     let shared = new Node { name: "shared" };
     {
-        var d = collections.Deque<Rc<Node>>();
-        var s = collections.LinkedList<Rc<Node>>();
-        var m = collections.SortedMap<int, Rc<Node>>();
+        var d = collections.Deque<Shared<Node>>();
+        var s = collections.LinkedList<Shared<Node>>();
+        var m = collections.SortedMap<int, Shared<Node>>();
         for i in 0..10 {
             ref d.pushBack(shared);
             ref s.pushFront(shared);

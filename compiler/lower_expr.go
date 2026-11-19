@@ -76,14 +76,26 @@ func (L *Lower) copyValue(src *ir.Value, t Type) *ir.Value {
 
 func (L *Lower) copyInto(dst, src *ir.Value, t Type) {
 	s, _ := L.sizeOf(t)
+	// a copy is a value of exactly t, even made from a struct extending t
+	defer L.setVtable(dst, t)
 	if !L.needsDrop(t) {
 		L.memcpy(dst, src, s)
 		return
 	}
-	if st, ok := t.(*StructT); ok && st.DropHook != nil && st.CloneHook == nil {
+	if st, ok := t.(*StructT); ok && st.CloneHook == nil && hasDropHook(st) {
 		L.d.Errorf(curPos, "cannot copy a value of type %s: it defines drop but not clone (pass it by ref/view instead)", st)
 	}
 	L.callGlue("copy", t, dst, src)
+}
+
+// hasDropHook reports whether st or a struct it extends defines drop.
+func hasDropHook(st *StructT) bool {
+	for x := st; x != nil; x = x.Base {
+		if x.DropHook != nil {
+			return true
+		}
+	}
+	return false
 }
 
 var curPos Pos
@@ -455,6 +467,8 @@ func (L *Lower) raw(e Expr) lval {
 		return L.spawnExpr(v.X.(*Call), t)
 	case *RefExpr:
 		return L.expr(v.X)
+	case *TypeTest:
+		return L.typeTestExpr(v)
 	case *SizeofExpr:
 		return L.numConst(float64(v.Val), v.Val, t, false)
 	case *OffsetofExpr:
@@ -576,6 +590,18 @@ func (L *Lower) convert(r lval, from, to Type) lval {
 	}
 	if rt, ok := from.(*RangedT); ok && rt.Base == to {
 		return r
+	}
+	if fs, ok := from.(*StructT); ok && r.agg {
+		if ts, ok := to.(*StructT); ok && fs != ts && fs.Extends(ts) {
+			// a struct as its base, by address: the base is its prefix. An
+			// owned value stays owned (and dropped) as what it is, so a
+			// copy taken from it is a base value with the base's vtable.
+			p := r.v
+			if r.owned {
+				p = L.placeOfLval(r, fs)
+			}
+			return lval{v: p, agg: true}
+		}
 	}
 	if n, ok := to.(*NullableT); ok {
 		tmp := L.allocaT(to)
@@ -827,7 +853,11 @@ func (L *Lower) memberExpr(m *Member) lval {
 			return lval{v: L.i64(m.X.Ty().(*ArrayT).N)}
 		}
 	case MProp:
-		return L.methodCall(m.Method, m.X, nil, nil)
+		var via []*FuncInst
+		if m.Deref != nil {
+			via = []*FuncInst{m.Deref}
+		}
+		return L.methodCallV(m.Method, m.X, nil, via, m.VSlot, m.VRecv)
 	}
 	if m.Safe {
 		return L.safeMember(m)
@@ -854,7 +884,7 @@ func (L *Lower) safeMember(m *Member) lval {
 		var vt Type
 		switch m.Kind {
 		case MProp:
-			val = L.methodCall(m.Method, inner, nil, nil)
+			val = L.methodCallV(m.Method, inner, nil, nil, m.VSlot, m.VRecv)
 			vt = m.Method.Ret
 		default:
 			ft, _ := L.memberFieldType(m, n.Elem)

@@ -277,6 +277,8 @@ func (c *Checker) check1(e Expr, want Type) Type {
 		return tUInt
 	case *TypeExprE:
 		return mkTypeVal(c.resolveType(v.Type))
+	case *TypeTest:
+		return c.checkTypeTest(v)
 	}
 	c.errf(e.P(), "unsupported expression")
 	return tVoid
@@ -396,7 +398,7 @@ func (c *Checker) assignable(from, to Type) bool {
 	if _, ok := to.(*PtrT); ok && from == Type(tNull) {
 		return true
 	}
-	return false
+	return handleUpcast(from, to)
 }
 
 // coerce converts e (already checked) to want, recording the conversion.
@@ -454,6 +456,10 @@ func (c *Checker) coerce(e Expr, want Type, allowRes bool) bool {
 		return false
 	}
 	if r, ok := t.(*RangedT); ok && r.Base == want {
+		e.setConv(want)
+		return true
+	}
+	if handleUpcast(t, want) {
 		e.setConv(want)
 		return true
 	}
@@ -718,7 +724,7 @@ func (c *Checker) valueMember(m *Member, t Type) Type {
 	case *StructT:
 		c.resolveStruct(tv)
 		if f := tv.Field(m.Name); f != nil {
-			if !(f.Priv && tv.Mod != c.mod) {
+			if !(f.Priv && fieldMod(f, tv) != c.mod) {
 				m.Kind, m.Field = MField, f
 				return f.Type
 			}
@@ -783,6 +789,14 @@ func (c *Checker) valueMember(m *Member, t Type) Type {
 			c.errf(m.Pos, "%s is async; call it with await", m.Name)
 		}
 		m.Kind, m.Method = MProp, fi
+		if st, ok := t.(*StructT); ok {
+			if fi.Self != t && m.Deref == nil && m.X.Ty() == t {
+				m.X.setConv(fi.Self) // inherited: the receiver as its base
+			}
+			if sl := c.virtualSlot(st, fi.Decl); sl != nil {
+				m.VSlot, m.VRecv = sl, st
+			}
+		}
 		return fi.Ret
 	}
 	// smart pointer deref
@@ -1606,6 +1620,9 @@ func (c *Checker) checkStructLit(sl *StructLit, want Type) Type {
 	case *StructT:
 		c.resolveStruct(tv)
 		c.structHooks(tv)
+		if why := c.abstractReason(tv); why != "" {
+			c.errf(sl.Pos, "cannot build a %s: %s", tv, why)
+		}
 		final := make([]Expr, len(tv.Fields))
 		for _, fi := range sl.Fields {
 			f := tv.Field(fi.Name)
@@ -1614,7 +1631,7 @@ func (c *Checker) checkStructLit(sl *StructLit, want Type) Type {
 				c.check(fi.X, nil)
 				continue
 			}
-			if f.Priv && tv.Mod != c.mod {
+			if f.Priv && fieldMod(f, tv) != c.mod {
 				c.errf(fi.Pos, "field %s of %s is private", f.Name, tv)
 			}
 			if final[f.Index] != nil {
@@ -1642,7 +1659,7 @@ func (c *Checker) checkStructLit(sl *StructLit, want Type) Type {
 			}
 			d := cloneExpr(f.Default)
 			saveMod, saveScope, saveEnv := c.mod, c.scope, c.env
-			c.mod, c.scope = tv.Mod, nil
+			c.mod, c.scope = fieldMod(f, tv), nil
 			c.env = map[string]Type{}
 			for i, tp := range tv.Decl.TypeParams {
 				c.env[tp.Name] = tv.Args[i]
@@ -1664,7 +1681,7 @@ func (c *Checker) checkStructLit(sl *StructLit, want Type) Type {
 				}
 			}
 			if sl.NewFn == nil {
-				c.errf(sl.Pos, "Rc has no new(T) constructor")
+				c.errf(sl.Pos, "Shared has no new(T) constructor")
 			}
 			return rt
 		}
@@ -1708,9 +1725,9 @@ func (c *Checker) derefTarget(t Type) Type {
 }
 
 func (c *Checker) rcOf(t Type, p Pos) Type {
-	s := c.prelude.lookup("Rc")
+	s := c.prelude.lookup("Shared")
 	if s == nil {
-		c.errf(p, "new needs std Rc")
+		c.errf(p, "new needs std Shared")
 		return tVoid
 	}
 	return c.typeFromSym(s, []Type{t}, p)

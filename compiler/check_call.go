@@ -10,6 +10,18 @@ import (
 type mcand struct {
 	fd  *FnDecl
 	env map[string]Type
+	// owner is the base struct an inherited method is declared on (nil:
+	// the type the method was looked up on)
+	owner *StructT
+}
+
+// selfFor is the receiver type a candidate is instantiated with: the base
+// that declares an inherited method, else the receiver's own type.
+func (cd mcand) selfFor(t Type) Type {
+	if cd.owner != nil {
+		return cd.owner
+	}
+	return t
 }
 
 var implTargetCache = map[*ImplDecl]Type{}
@@ -67,14 +79,27 @@ func (c *Checker) methodCandidates(t Type, name string) []mcand {
 	if h != "" {
 		for _, e := range c.methods[h][name] {
 			if env, ok := c.matchImpl(e.Impl, t); ok {
-				r = append(r, mcand{e.Fn, env})
+				r = append(r, mcand{fd: e.Fn, env: env})
+			}
+		}
+	}
+	if len(r) == 0 {
+		// methods (with self) inherited from the structs t extends
+		if st, ok := t.(*StructT); ok {
+			c.resolveStruct(st)
+			for b := st.Base; b != nil && len(r) == 0; b = b.Base {
+				for _, e := range c.ownMethods(b)[name] {
+					if e.Fn.HasSelf {
+						r = append(r, mcand{fd: e.Fn, env: map[string]Type{}, owner: b})
+					}
+				}
 			}
 		}
 	}
 	if len(r) == 0 {
 		for _, e := range c.methods["*blanket"][name] {
 			if env, ok := c.matchImpl(e.Impl, t); ok {
-				r = append(r, mcand{e.Fn, env})
+				r = append(r, mcand{fd: e.Fn, env: env})
 			}
 		}
 	}
@@ -89,7 +114,7 @@ func (c *Checker) hasMethodNamed(t Type, name string) bool {
 func (c *Checker) findMethodQuiet(t Type, name string) *FuncInst {
 	for _, cd := range c.methodCandidates(t, name) {
 		if len(cd.fd.TypeParams) == 0 && cd.fd.HasSelf {
-			return c.instFn(cd.fd, cd.env, t, cd.fd.Pos)
+			return c.instFn(cd.fd, cd.env, cd.selfFor(t), cd.fd.Pos)
 		}
 	}
 	return nil
@@ -253,6 +278,9 @@ func (c *Checker) closureCall(call *Call, callee Expr) Type {
 }
 
 func (c *Checker) memberCall(call *Call, m *Member, want Type) Type {
+	if id, ok := m.X.(*Ident); ok && id.Name == "super" && c.curScope().lookup("super") == nil {
+		return c.superCall(call, m, want)
+	}
 	xt := c.check(m.X, nil)
 	switch xv := xt.(type) {
 	case *ModuleT:
@@ -314,6 +342,43 @@ func (c *Checker) memberCall(call *Call, m *Member, want Type) Type {
 		return mkNullable(t)
 	}
 	return t
+}
+
+// superCall resolves super.name(args) in a method of a struct that
+// extends another: the base's method, called on self without dispatch.
+func (c *Checker) superCall(call *Call, m *Member, want Type) Type {
+	self := &SelfExpr{EB: EB{Pos: m.X.P()}}
+	var st *StructT
+	if c.curScope().lookup("self") != nil {
+		m.X = self
+		st, _ = c.check(self, nil).(*StructT)
+	}
+	if st == nil || st.Base == nil {
+		c.errf(self.Pos, "super is only valid in methods of a struct that extends another")
+		c.checkArgsLoose(call)
+		return tVoid
+	}
+	call.Super = true
+	var cands []mcand
+	for _, cd := range c.selfCands(st.Base, m.Name) {
+		if cd.owner == nil {
+			cd.owner = st.Base
+		}
+		cands = append(cands, cd)
+	}
+	if len(cands) == 0 {
+		c.errf(m.Pos, "%s has no method %s", st.Base, m.Name)
+		c.checkArgsLoose(call)
+		return tVoid
+	}
+	for _, cd := range cands {
+		if cd.fd.Body == nil && cd.fd.Virtual {
+			c.errf(m.Pos, "%s.%s is required and has no body to call", cd.owner, m.Name)
+			c.checkArgsLoose(call)
+			return tVoid
+		}
+	}
+	return c.callCands(call, cands, st, m, want)
 }
 
 // methodCall resolves recv.name(args).
@@ -655,11 +720,35 @@ func (c *Checker) callCands(call *Call, cands []mcand, recv Type, m *Member, wan
 			c.warnf(call.Pos, "%s does not mutate its receiver; drop the ref", fd.Name)
 		}
 	}
-	t := c.callDecl(call, fd, pick.env, recv, want)
+	self := pick.selfFor(recv)
+	if pick.owner != nil && m != nil && len(call.RecvVia) == 0 && m.X.Ty() == recv {
+		// an inherited method gets the receiver as the base it is declared on
+		m.X.setConv(pick.owner)
+	}
+	t := c.callDecl(call, fd, pick.env, self, want)
 	if m != nil {
 		call.Kind = CMethod
+		if st, ok := recv.(*StructT); ok && !call.Super {
+			if sl := c.virtualSlot(st, fd); sl != nil {
+				call.VSlot, call.VRecv = sl, st
+			}
+		}
 	}
 	return t
+}
+
+// virtualSlot is the virtual slot fd fills when called on a receiver of
+// static type st, or nil when fd is not a virtual method.
+func (c *Checker) virtualSlot(st *StructT, fd *FnDecl) *VSlot {
+	if !st.Poly || !fd.HasSelf {
+		return nil
+	}
+	c.resolveVirtuals(st)
+	sl := st.Slot(fd.Name)
+	if sl == nil || st.Impls[sl.Index].Fn != fd {
+		return nil
+	}
+	return sl
 }
 
 func (c *Checker) sigString(cd mcand, recv Type) string {
@@ -986,7 +1075,12 @@ func (c *Checker) bindArgs(call *Call, si *sigInfo, inf map[string]Type) bool {
 		if a.Ty() == nil {
 			c.check(a, pt)
 		}
-		c.coerce(a, pt, false)
+		if mode != PCopy && structUpcast(a.Ty(), pt) {
+			// a struct passed by address as a struct it extends
+			a.setConv(pt)
+		} else {
+			c.coerce(a, pt, false)
+		}
 		switch mode {
 		case PRef:
 			if !refs[i] {

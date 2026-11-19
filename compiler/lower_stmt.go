@@ -159,6 +159,10 @@ func (L *Lower) genFunc(fi *FuncInst) {
 		L.fnIR[fi] = f
 		return
 	}
+	if fd.Virtual && fd.Body == nil && fi.Checked {
+		L.genRequiredStub(fi, name)
+		return
+	}
 	if fi.Body == nil || !fi.Checked {
 		L.fnIR[fi] = nil
 		return
@@ -426,9 +430,7 @@ func (L *Lower) assignStmt(v *AssignStmt) {
 			if L.isAgg(lt) {
 				src := L.ownedPtr(v.R)
 				dst := L.addrOf(v.L)
-				L.dropAt(dst, lt)
-				s, _ := L.sizeOf(lt)
-				L.memcpy(dst, src, s)
+				L.replaceAt(dst, src, lt)
 			} else {
 				val := L.scalar(v.R)
 				dst := L.addrOf(v.L)
@@ -447,9 +449,7 @@ func (L *Lower) assignStmt(v *AssignStmt) {
 			}
 			res := L.callFiVals(fi, []*ir.Value{recv, L.argVal(v.R, fi.PTypes[0].Mode, fi.PTypes[0].Type)})
 			if L.isAgg(lt) {
-				L.dropAt(dst, lt)
-				s, _ := L.sizeOf(lt)
-				L.memcpy(dst, res.v, s)
+				L.replaceAt(dst, res.v, lt)
 			} else {
 				L.store(dst, res.v)
 			}
@@ -465,6 +465,23 @@ func (L *Lower) assignStmt(v *AssignStmt) {
 		}
 		L.store(dst, res)
 	})
+}
+
+// replaceAt drops the value of type t at dst and moves the owned value at
+// src there. A struct with virtual methods at dst may be of a struct
+// extending t (dst is a ref parameter, self or a shared object): its t
+// part is replaced and it stays what it is, keeping its vtable.
+func (L *Lower) replaceAt(dst, src *ir.Value, t Type) {
+	s, _ := L.sizeOf(t)
+	if st, ok := t.(*StructT); ok && st.Poly {
+		if L.needsDrop(t) {
+			L.callGlue("dropx", st, dst)
+		}
+		L.memcpy(L.ptrAdd(dst, 8), L.ptrAdd(src, 8), s-8)
+		return
+	}
+	L.dropAt(dst, t)
+	L.memcpy(dst, src, s)
 }
 
 func (L *Lower) exprStmt(e Expr) {

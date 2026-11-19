@@ -85,3 +85,45 @@ func FixArrows(path, src string) (string, int, error) {
 	}
 	return out, len(f.Arrows), nil
 }
+
+// FixRenames rewrites names the language has renamed, and returns the new
+// source and how many it rewrote: Rc<T> is Shared<T> since November 2026.
+// Only the type, written with its type argument, is renamed; a file that
+// declares a type of its own named Rc is left alone.
+func FixRenames(path, src string) (string, int) {
+	d := &Diags{}
+	toks := Lex(path, src, d)
+	if d.HasErrors() {
+		return src, 0
+	}
+	for i := 0; i+1 < len(toks); i++ {
+		if toks[i].Kind == TKeyword && (toks[i].S == "struct" || toks[i].S == "enum" || toks[i].S == "type") && toks[i+1].Kind == TIdent && toks[i+1].S == "Rc" {
+			return src, 0
+		}
+	}
+	lines := []int{0}
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			lines = append(lines, i+1)
+		}
+	}
+	var at []int
+	for i := 0; i+1 < len(toks); i++ {
+		t := toks[i]
+		if t.Kind != TIdent || t.S != "Rc" || toks[i+1].Kind != TPunct || toks[i+1].S != "<" {
+			continue
+		}
+		if i > 0 && toks[i-1].Kind == TPunct && (toks[i-1].S == "." || toks[i-1].S == "?.") {
+			continue // a member named Rc, or a module's own Rc
+		}
+		at = append(at, lines[t.Pos.Line-1]+t.Pos.Col-1)
+	}
+	out := src
+	for j := len(at) - 1; j >= 0; j-- {
+		o := at[j]
+		if o+2 <= len(out) && out[o:o+2] == "Rc" {
+			out = out[:o] + "Shared" + out[o+2:]
+		}
+	}
+	return out, len(at)
+}

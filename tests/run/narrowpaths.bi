@@ -12,7 +12,7 @@ struct Inner { Enemy? e; }
 struct Turret {
     str id;
     Enemy? target;
-    Rc<Enemy>? rc;
+    Shared<Enemy>? rc;
     Inner inner;
 }
 

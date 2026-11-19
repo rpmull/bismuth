@@ -15,7 +15,7 @@ fn retarget(ref Turret t) {
 
 fn main() {
     let h = new Turret { target: Enemy { name: "a" } };
-    if h.target != null { print(h.target.name); }   // through an Rc: other handles
+    if h.target != null { print(h.target.name); }   // through a Shared handle: other handles
     var t = Turret { target: Enemy { name: "b" } };
     if t.target != null {
         reset(ref t);
