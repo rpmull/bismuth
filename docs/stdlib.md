@@ -46,6 +46,10 @@ library type.
 | `net` | `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, tickRate, maxClients, timeoutMs, ... }` |
 | `http` (also `net.http`) | `get(url) : Response ! HttpError` (plain HTTP/1.1) |
 | `image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
+| `window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`); `width` `height` `setTitle` `native` `close`. X11 (xcb) on Linux, Win32, Cocoa; see [graphics.md](graphics.md) |
+| `gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
+| `dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
+| `objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 
 ## Compiler intrinsics
 

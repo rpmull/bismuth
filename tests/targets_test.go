@@ -158,6 +158,43 @@ func checkSignature(t *testing.T, f string, img []byte) {
 	}
 }
 
+// examples/window and the window event test build for every target; a
+// --gui build is a GUI-subsystem image importing user32 for its window.
+func TestWindowPrograms(t *testing.T) {
+	for _, target := range []string{"linux", "windows", "darwin"} {
+		crossBuild(t, "../examples/window/main.bi", target)
+	}
+	crossBuild(t, "gui/events_windows.bi", "windows")
+	res := compiler.CompileFile("../examples/window/main.bi", std.Source{OS: "windows"}, &compiler.Config{NoLint: true})
+	if res.Diags.HasErrors() {
+		t.Fatal(compiler.FormatDiags(res.Diags, false))
+	}
+	if err := opt.Optimize(res.Module, 2); err != nil {
+		t.Fatal(err)
+	}
+	img, err := backend.Compile(res.Module, backend.Options{OptLevel: 2, OS: "windows", Name: "window.exe", GUI: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := pe.NewFile(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oh := pf.OptionalHeader.(*pe.OptionalHeader64); oh.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
+		t.Errorf("subsystem %d, want GUI", oh.Subsystem)
+	}
+	syms, _ := pf.ImportedSymbols()
+	found := false
+	for _, s := range syms {
+		if s == "CreateWindowExW:user32.dll" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no CreateWindowExW import from user32.dll in %v", syms)
+	}
+}
+
 func TestARM64LinuxImages(t *testing.T) {
 	for _, f := range programs(t) {
 		img := crossBuildArch(t, f, "linux", "arm64")

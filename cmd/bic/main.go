@@ -42,6 +42,7 @@ flags:
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
+  --gui        Windows: a GUI program, started without a console window
 
 Executables are ELF on Linux, PE on Windows and Mach-O on macOS. Windows
 and macOS executables are x86-64 (Apple Silicon Macs run them through
@@ -80,6 +81,7 @@ func main() {
 	unchecked := fs.Bool("unchecked", false, "remove runtime checks")
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
+	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
 	switch cmd {
 	case "version", "--version", "-v":
 		printVersion()
@@ -156,7 +158,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, prof, target, arch); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
 			if unsupported(err) {
 				// the arm64 backend doesn't cover this program yet
 				if tty {
@@ -185,7 +187,7 @@ func main() {
 		if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, prof, target, arch); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			if unsupported(err) {
 				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")

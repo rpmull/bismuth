@@ -177,7 +177,7 @@ func (L *Lower) scalarOf(t Type) (ir.Type, bool) {
 		return L.scalarOf(v.Base)
 	case *DistinctT:
 		return L.scalarOf(v.Base)
-	case *PtrT:
+	case *PtrT, *CFnT:
 		return ir.Ptr, true
 	case *EnumT:
 		L.c.resolveEnum(v)

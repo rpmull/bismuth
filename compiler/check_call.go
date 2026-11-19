@@ -194,7 +194,8 @@ func (c *Checker) checkCall1(call *Call, want Type) Type {
 		return c.typeCall(call, t, want)
 	}
 	ft := c.check(call.Fn, nil)
-	if _, ok := ft.(*FuncT); ok {
+	switch ft.(type) {
+	case *FuncT, *CFnT:
 		return c.closureCall(call, call.Fn)
 	}
 	c.errf(call.Pos, "%s is not callable", ft)
@@ -208,7 +209,28 @@ func (c *Checker) checkArgsLoose(call *Call) {
 	}
 }
 
+// cfnCall calls through a C function pointer, which needs unsafe: nothing
+// checks that the address really is such a function.
+func (c *Checker) cfnCall(call *Call, callee Expr, ft *CFnT) Type {
+	if c.unsafeN == 0 {
+		c.errf(call.Pos, "calling a C function pointer requires unsafe")
+	}
+	call.Kind = CCFn
+	call.Callee = callee
+	si := &sigInfo{ret: ft.Ret}
+	for _, p := range ft.Params {
+		si.ptypes = append(si.ptypes, FParam{Mode: PCopy, Type: p})
+		si.names = append(si.names, "")
+		si.defaults = append(si.defaults, nil)
+	}
+	c.bindArgs(call, si, map[string]Type{})
+	return ft.Ret
+}
+
 func (c *Checker) closureCall(call *Call, callee Expr) Type {
+	if cf, ok := callee.Ty().(*CFnT); ok {
+		return c.cfnCall(call, callee, cf)
+	}
 	ft, ok := callee.Ty().(*FuncT)
 	if !ok {
 		c.errf(call.Pos, "%s is not callable", callee.Ty())
@@ -298,6 +320,11 @@ func (c *Checker) methodCall(call *Call, m *Member, recv Type, want Type) Type {
 		if st, ok := recv.(*StructT); ok {
 			c.resolveStruct(st)
 			if f := st.Field(m.Name); f != nil {
+				if _, isCFn := f.Type.(*CFnT); isCFn {
+					m.Kind, m.Field = MField, f
+					m.T = f.Type
+					return c.closureCall(call, m)
+				}
 				if _, isFn := f.Type.(*FuncT); isFn {
 					m.Kind, m.Field = MField, f
 					m.T = f.Type

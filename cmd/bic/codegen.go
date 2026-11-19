@@ -12,10 +12,10 @@ import (
 
 // writeExe compiles the IR module to a native executable for the target OS
 // and architecture, with the profile's code generation options.
-func writeExe(m *ir.Module, path string, p profile, target, arch string) error {
+func writeExe(m *ir.Module, path string, p profile, target, arch string, gui bool) error {
 	img, err := backend.Compile(m, backend.Options{
 		OptLevel: p.level, Size: p.size, FramePointer: p.framePointers(),
-		OS: target, Arch: arch, Name: filepath.Base(path),
+		OS: target, Arch: arch, Name: filepath.Base(path), GUI: gui,
 	})
 	if err != nil {
 		return err

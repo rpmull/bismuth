@@ -105,9 +105,22 @@ type dll struct {
 	funcs []string
 }
 
-// Link produces the executable image. libs gives each imported symbol's
-// library as the frontend names it (see DLLName).
+// Link produces a console executable image. libs gives each imported
+// symbol's library as the frontend names it (see DLLName).
 func Link(p *elf.Program, libs map[string]string) ([]byte, error) {
+	return LinkWith(p, libs, Config{})
+}
+
+// Config holds the image settings beyond the program itself.
+type Config struct {
+	// GUI marks the image for the Windows GUI subsystem: Windows starts it
+	// without a console window (stdout and stderr then go nowhere unless
+	// redirected).
+	GUI bool
+}
+
+// LinkWith is Link with image settings.
+func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error) {
 	if p.Entry == "" {
 		return nil, fmt.Errorf("pe: no entry function")
 	}
@@ -416,7 +429,11 @@ func Link(p *elf.Program, libs map[string]string) ([]byte, error) {
 	le.PutUint16(o[48:], 6) // subsystem version 6.0
 	le.PutUint32(o[56:], uint32(sizeOfImage))
 	le.PutUint32(o[60:], uint32(headersSize))
-	le.PutUint16(o[68:], 3) // console
+	subsystem := uint16(3) // IMAGE_SUBSYSTEM_WINDOWS_CUI
+	if cfg.GUI {
+		subsystem = 2 // IMAGE_SUBSYSTEM_WINDOWS_GUI
+	}
+	le.PutUint16(o[68:], subsystem)
 	// HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE
 	le.PutUint16(o[70:], 0x0020|0x0040|0x0100|0x8000)
 	le.PutUint64(o[72:], stackReserve)

@@ -737,7 +737,7 @@ func (L *Lower) fmtInto(sb *ir.Value, t Type, p *ir.Value, spec *ir.Value, quote
 		case KVoid:
 			return
 		}
-	case *PtrT:
+	case *PtrT, *CFnT:
 		L.callFiVals(L.std("fmtPtr"), []*ir.Value{sb, L.load(ir.Ptr, p)})
 		return
 	case *FuncT:

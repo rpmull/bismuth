@@ -210,6 +210,42 @@ func (f *FuncT) String() string {
 	return r
 }
 
+// CFnT is a pointer to a C function (`extern c fn(i32, *u8) : i32`): one
+// machine word, called with the target's C calling convention. Values come
+// from raw addresses (dlsym, GetProcAddress, COM vtables) through
+// core.bitcast, and calls through one need unsafe.
+type CFnT struct {
+	Params []Type
+	Ret    Type
+}
+
+func (f *CFnT) String() string {
+	var s []string
+	for _, p := range f.Params {
+		s = append(s, p.String())
+	}
+	r := "extern c fn(" + strings.Join(s, ", ") + ")"
+	if f.Ret != nil && f.Ret != Type(tVoid) {
+		r += " : " + f.Ret.String()
+	}
+	return r
+}
+
+func mkCFn(ps []Type, ret Type) *CFnT {
+	var b strings.Builder
+	for _, p := range ps {
+		b.WriteString(typeKey(p) + ",")
+	}
+	b.WriteString("->" + typeKey(ret))
+	k := b.String()
+	if f, ok := tt.cfn[k]; ok {
+		return f
+	}
+	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret}
+	tt.cfn[k] = f
+	return f
+}
+
 type PtrT struct{ Elem Type }
 
 func (p *PtrT) String() string { return "*" + p.Elem.String() }
@@ -322,6 +358,7 @@ type typeTable struct {
 	ptr      map[Type]*PtrT
 	tuple    map[string]*TupleT
 	fn       map[string]*FuncT
+	cfn      map[string]*CFnT
 	array    map[string]*ArrayT
 	builtin  map[string]*BuiltinT
 	structs  map[*StructDecl]map[string]*StructT
@@ -334,7 +371,7 @@ var tt = newTypeTable()
 func newTypeTable() *typeTable {
 	return &typeTable{
 		nullable: map[Type]*NullableT{}, ptr: map[Type]*PtrT{}, tuple: map[string]*TupleT{},
-		fn: map[string]*FuncT{}, array: map[string]*ArrayT{}, builtin: map[string]*BuiltinT{},
+		fn: map[string]*FuncT{}, cfn: map[string]*CFnT{}, array: map[string]*ArrayT{}, builtin: map[string]*BuiltinT{},
 		structs: map[*StructDecl]map[string]*StructT{}, enums: map[*EnumDecl]map[string]*EnumT{},
 		typeVal: map[Type]*TypeValT{},
 	}
@@ -623,7 +660,7 @@ func (c *Checker) sizeAlign(t Type) (int64, int64, bool) {
 		return c.sizeAlign(v.Base)
 	case *DistinctT:
 		return c.sizeAlign(v.Base)
-	case *PtrT:
+	case *PtrT, *CFnT:
 		return 8, 8, true
 	case *FuncT:
 		return 16, 8, true

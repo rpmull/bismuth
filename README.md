@@ -97,6 +97,7 @@ bic build --debug game.bi   # debugger-friendly: -Og -g, no inlining
 bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
+bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic bindgen gfx.h -o gfx.bi # Bismuth bindings for a C header, to check in

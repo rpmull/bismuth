@@ -504,6 +504,18 @@ func FormSwitches(c *Ctx, f *ir.Func) bool {
 				cb.RemoveSucc(i)
 			}
 			cb.Reset(ir.BlockUnreachable)
+			// the chained blocks die, but their constants may be used in
+			// the targets (which b dominates): move them into b
+			kept := cb.Values[:0]
+			for _, v := range cb.Values {
+				if v.Op == ir.OpConst && v.Uses > 0 {
+					v.Block = b
+					b.Values = append(b.Values, v)
+					continue
+				}
+				kept = append(kept, v)
+			}
+			cb.Values = kept
 		}
 		b.Reset(ir.BlockSwitch)
 		b.SetControl(x)

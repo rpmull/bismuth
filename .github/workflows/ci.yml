@@ -36,6 +36,10 @@ jobs:
         run: |
           go build -o bic ./cmd/bic
           for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
+      # builds examples/window everywhere; runs it under Xvfb on Vulkan
+      # when the host has xvfb-run and a Vulkan driver (lavapipe will do)
+      - name: windowed programs
+        run: bash tools/ci/check-gui.sh ./bic
       - name: builds for every platform
         run: bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
       - name: install, reinstall, upgrade, uninstall
@@ -81,6 +85,9 @@ jobs:
           path: dist
       - name: programs, native Windows executables
         run: bash tools/ci/test-dist.sh dist
+      # the window event test, and examples/window on Vulkan and Direct3D 11
+      - name: windowed programs
+        run: bash tools/ci/check-gui.sh dist/windows-x86_64/bic.exe
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-packages
@@ -124,6 +131,9 @@ jobs:
       # x86-64, which Apple Silicon runs through Rosetta 2
       - name: programs, native macOS executables
         run: bash tools/ci/test-dist.sh dist
+      # examples/window on Metal (needs the runner in a desktop session)
+      - name: windowed programs
+        run: bash tools/ci/check-gui.sh "dist/macos-$(uname -m)/bic"
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-packages

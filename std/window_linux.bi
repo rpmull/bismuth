@@ -1,0 +1,248 @@
+// window on Linux: X11 through libxcb, loaded at run time so a program
+// that imports window still starts (and reports NoDisplay) on a machine
+// without X. Wayland desktops run it through XWayland; a native Wayland
+// (xdg-shell) half is planned (docs/graphics.md).
+//
+// Keys: X servers on Linux number keys as evdev code + 8, which is what
+// keyFromEvdev takes, so no keymap library is needed for physical keys.
+
+import dl;
+
+type XcbConnect = extern c fn(*u8, *i32) : *u8;
+type XcbConnErr = extern c fn(*u8) : i32;
+type XcbConnFn = extern c fn(*u8);
+type XcbGetSetup = extern c fn(*u8) : *u8;
+type XcbRootsIter = extern c fn(*u8) : ScreenIter;
+type XcbScreenNext = extern c fn(*ScreenIter);
+type XcbGenId = extern c fn(*u8) : u32;
+type XcbCreateWindow = extern c fn(*u8, u8, u32, u32, i16, i16, u16, u16, u16, u16, u32, u32, *u32) : u32;
+type XcbWinFn = extern c fn(*u8, u32) : u32;
+type XcbInternAtom = extern c fn(*u8, u8, u16, *u8) : u32;
+type XcbInternAtomReply = extern c fn(*u8, u32, *u8) : *u8;
+type XcbChangeProperty = extern c fn(*u8, u8, u32, u32, u32, u8, u32, *u8) : u32;
+type XcbPoll = extern c fn(*u8) : *u8;
+type XcbFlush = extern c fn(*u8) : i32;
+
+// xcb_screen_iterator_t
+struct ScreenIter {
+    *u8 data;
+    i32 rem;
+    i32 index;
+}
+
+struct Sys {
+    *u8 conn;
+    u32 win;
+    u32 atomProtocols;
+    u32 atomDelete;
+    u32 atomNetName;
+    u32 atomUtf8;
+    *u8 pending;            // an event read ahead to spot key auto-repeat
+    *u8 lib;
+    XcbConnFn disconnect;
+    XcbWinFn mapWindow;
+    XcbWinFn destroyWindow;
+    XcbChangeProperty changeProperty;
+    XcbPoll pollForEvent;
+    XcbPoll pollForQueuedEvent;
+    XcbFlush flush;
+}
+
+const XCB_CW_EVENT_MASK = 2048;
+const XCB_EVENT_MASKS = 2260095; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change
+const XCB_ATOM_ATOM = 4;
+const XCB_ATOM_STRING = 31;
+const XCB_ATOM_WM_NAME = 39;
+
+fn sysZero() : Sys -> unsafe {
+    let n = mem.null<u8>();
+    Sys {
+        conn: n, win: 0, atomProtocols: 0, atomDelete: 0, atomNetName: 0, atomUtf8: 0,
+        pending: n, lib: n,
+        disconnect: core.bitcast<XcbConnFn>(n),
+        mapWindow: core.bitcast<XcbWinFn>(n),
+        destroyWindow: core.bitcast<XcbWinFn>(n),
+        changeProperty: core.bitcast<XcbChangeProperty>(n),
+        pollForEvent: core.bitcast<XcbPoll>(n),
+        pollForQueuedEvent: core.bitcast<XcbPoll>(n),
+        flush: core.bitcast<XcbFlush>(n),
+    }
+};
+
+fn sysOpen(*State s, Options o) : void ! WindowError -> unsafe {
+    let maybe = dl.open("libxcb.so.1");
+    if maybe == null { return WindowError.NoDisplay("libxcb.so.1 is not installed"); }
+    let lib = maybe;
+    let ok = lib.has("xcb_connect") && lib.has("xcb_poll_for_queued_event");
+    if !ok { return WindowError.NoDisplay("libxcb.so.1 lacks xcb_connect"); }
+    let connect = core.bitcast<XcbConnect>(lib.sym("xcb_connect"));
+    let connErr = core.bitcast<XcbConnErr>(lib.sym("xcb_connection_has_error"));
+    let getSetup = core.bitcast<XcbGetSetup>(lib.sym("xcb_get_setup"));
+    let rootsIter = core.bitcast<XcbRootsIter>(lib.sym("xcb_setup_roots_iterator"));
+    let screenNext = core.bitcast<XcbScreenNext>(lib.sym("xcb_screen_next"));
+    let genId = core.bitcast<XcbGenId>(lib.sym("xcb_generate_id"));
+    let createWindow = core.bitcast<XcbCreateWindow>(lib.sym("xcb_create_window"));
+    let internAtom = core.bitcast<XcbInternAtom>(lib.sym("xcb_intern_atom"));
+    let internReply = core.bitcast<XcbInternAtomReply>(lib.sym("xcb_intern_atom_reply"));
+
+    let xp = mem.addr(s[0].sys);
+    xp[0].lib = lib.handle;
+    xp[0].disconnect = core.bitcast<XcbConnFn>(lib.sym("xcb_disconnect"));
+    xp[0].mapWindow = core.bitcast<XcbWinFn>(lib.sym("xcb_map_window"));
+    xp[0].destroyWindow = core.bitcast<XcbWinFn>(lib.sym("xcb_destroy_window"));
+    xp[0].changeProperty = core.bitcast<XcbChangeProperty>(lib.sym("xcb_change_property"));
+    xp[0].pollForEvent = core.bitcast<XcbPoll>(lib.sym("xcb_poll_for_event"));
+    xp[0].pollForQueuedEvent = core.bitcast<XcbPoll>(lib.sym("xcb_poll_for_queued_event"));
+    xp[0].flush = core.bitcast<XcbFlush>(lib.sym("xcb_flush"));
+
+    var i32 screenNum = 0;
+    let conn = connect(mem.null<u8>(), mem.addr(screenNum));
+    if connErr(conn) != 0 {
+        xp[0].disconnect(conn);
+        return WindowError.NoDisplay("cannot connect to the X server (is DISPLAY set?)");
+    }
+    xp[0].conn = conn;
+    var it = rootsIter(getSetup(conn));
+    var n = 0;
+    while n < int(screenNum) && it.rem > 0 {
+        screenNext(mem.addr(it));
+        n += 1;
+    }
+    let scr = it.data;
+    let root = mem.cast<u32>(scr)[0];
+    let visual = mem.cast<u32>(scr)[8];
+
+    xp[0].win = genId(conn);
+    var u32 events = u32(XCB_EVENT_MASKS);
+    // depth and class copied from the parent, border 0
+    createWindow(conn, 0, xp[0].win, root, 0, 0, u16.wrap(o.width), u16.wrap(o.height), 0, 1, visual,
+        u32(XCB_CW_EVENT_MASK), mem.addr(events));
+
+    xp[0].atomProtocols = atom(conn, internAtom, internReply, "WM_PROTOCOLS");
+    xp[0].atomDelete = atom(conn, internAtom, internReply, "WM_DELETE_WINDOW");
+    xp[0].atomNetName = atom(conn, internAtom, internReply, "_NET_WM_NAME");
+    xp[0].atomUtf8 = atom(conn, internAtom, internReply, "UTF8_STRING");
+    var del = xp[0].atomDelete;
+    xp[0].changeProperty(conn, 0, xp[0].win, xp[0].atomProtocols, u32(XCB_ATOM_ATOM), 32, 1, mem.cast<u8>(mem.addr(del)));
+    if !o.resizable {
+        setFixedSize(s, o.width, o.height);
+    }
+    sysSetTitle(s, o.title);
+    xp[0].mapWindow(conn, xp[0].win);
+    xp[0].flush(conn);
+}
+
+fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u32 -> unsafe {
+    let cookie = intern(conn, 0, u16.wrap(name.len()), name.cstr());
+    let r = reply(conn, cookie, mem.null<u8>());
+    if mem.isNull(r) { return 0; }
+    let a = mem.cast<u32>(r)[2];
+    free(r);
+    a
+}
+
+// setFixedSize sets WM_NORMAL_HINTS' minimum and maximum size (flags
+// PMinSize | PMaxSize; the struct is 18 32-bit words).
+fn setFixedSize(*State s, int w, int h) -> unsafe {
+    var [18]u32 hints;
+    var i = 0;
+    while i < 18 { hints[i] = 0; i += 1; }
+    hints[0] = 48;
+    hints[5] = u32.wrap(w);
+    hints[6] = u32.wrap(h);
+    hints[7] = u32.wrap(w);
+    hints[8] = u32.wrap(h);
+    let x = s[0].sys;
+    // WM_NORMAL_HINTS is atom 40, of type WM_SIZE_HINTS (41)
+    x.changeProperty(x.conn, 0, x.win, 40, 41, 32, 18, mem.cast<u8>(mem.addr(hints)));
+}
+
+fn sysSetTitle(*State s, str title) -> unsafe {
+    let x = s[0].sys;
+    let n = u32.wrap(title.len());
+    x.changeProperty(x.conn, 0, x.win, u32(XCB_ATOM_WM_NAME), u32(XCB_ATOM_STRING), 8, n, title.cstr());
+    if x.atomNetName != 0 && x.atomUtf8 != 0 {
+        x.changeProperty(x.conn, 0, x.win, x.atomNetName, x.atomUtf8, 8, n, title.cstr());
+    }
+    x.flush(x.conn);
+}
+
+fn sysNative(*State s) : Native -> unsafe {
+    let x = s[0].sys;
+    Native { kind: NATIVE_XCB, display: x.conn, window: core.bitcast<*u8>(int(x.win)) }
+};
+
+fn nextXEvent(*State s) : *u8 -> unsafe {
+    let x = s[0].sys;
+    if !mem.isNull(x.pending) {
+        let e = x.pending;
+        s[0].sys.pending = mem.null<u8>();
+        return e;
+    }
+    x.pollForEvent(x.conn)
+}
+
+fn sysPump(*State s) -> unsafe {
+    while true {
+        let e = nextXEvent(s);
+        if mem.isNull(e) { break; }
+        handleXEvent(s, e);
+        free(e);
+    }
+}
+
+fn i16At(*u8 e, int off) : int -> unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) };
+fn u16At(*u8 e, int off) : int -> unsafe { int(mem.cast<u16>(mem.offset(e, off))[0]) };
+fn u32At(*u8 e, int off) : u32 -> unsafe { mem.cast<u32>(mem.offset(e, off))[0] };
+
+fn xButton(int b) : MouseButton -> match b {
+    1 => MouseButton.Left,
+    2 => MouseButton.Middle,
+    3 => MouseButton.Right,
+    _ => MouseButton.Other,
+};
+
+fn handleXEvent(*State s, *u8 e) -> unsafe {
+    let kind = int(e[0]) & 127;
+    let detail = int(e[1]);
+    match kind {
+        2 => pushKey(s, detail - 8, true),
+        3 => {
+            // an auto-repeat is a release and a press with the same time
+            // and key; report it as one repeated KeyDown
+            let x = s[0].sys;
+            let nx = x.pollForQueuedEvent(x.conn);
+            if !mem.isNull(nx) {
+                if (int(nx[0]) & 127) == 2 && int(nx[1]) == detail && u32At(nx, 4) == u32At(e, 4) {
+                    free(nx);
+                    push(s, Event.KeyDown(keyFromEvdev(detail - 8), true));
+                    return;
+                }
+                s[0].sys.pending = nx;
+            }
+            pushKey(s, detail - 8, false);
+        },
+        4 => {
+            if detail == 4 { push(s, Event.Scroll(0.0, 1.0)); }
+            else if detail == 5 { push(s, Event.Scroll(0.0, -1.0)); }
+            else if detail == 6 { push(s, Event.Scroll(-1.0, 0.0)); }
+            else if detail == 7 { push(s, Event.Scroll(1.0, 0.0)); }
+            else { push(s, Event.MouseDown(xButton(detail))); }
+        },
+        5 => if detail < 4 || detail > 7 { push(s, Event.MouseUp(xButton(detail))); },
+        6 => push(s, Event.MouseMove(f32(i16At(e, 24)), f32(i16At(e, 26)))),
+        9 => push(s, Event.Focus(true)),
+        10 => push(s, Event.Focus(false)),
+        22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
+        33 => if u32At(e, 12) == s[0].sys.atomDelete { push(s, Event.Close); },
+        _ => {},
+    }
+}
+
+fn sysClose(*State s) -> unsafe {
+    let x = s[0].sys;
+    if !mem.isNull(x.pending) { free(x.pending); }
+    x.destroyWindow(x.conn, x.win);
+    x.flush(x.conn);
+    x.disconnect(x.conn);
+}

@@ -672,6 +672,49 @@ b6: <- b4
 	}
 }
 
+// A constant defined in a chained compare block and used by a target
+// must survive the chain's removal.
+func TestSwitchFormationKeepsChainConsts(t *testing.T) {
+	src := `func @f(i32) i32 {
+b0:
+  v0:i32 = Param [0]
+  v1:i32 = Const [1]
+  v2:i1 = ICmp [eq] v0 v1
+  If v2 -> b1 b2
+b1: <- b0
+  v10:i32 = Const [10]
+  Ret v10
+b2: <- b0
+  v3:i32 = Const [5]
+  v4:i1 = ICmp [eq] v0 v3
+  If v4 -> b3 b4
+b3: <- b2
+  v11:i32 = Add v3 v3
+  Ret v11
+b4: <- b2
+  v5:i32 = Const [9]
+  v6:i1 = ICmp [eq] v0 v5
+  If v6 -> b5 b6
+b5: <- b4
+  v12:i32 = Add v5 v3
+  Ret v12
+b6: <- b4
+  v13:i32 = Const [-1]
+  Ret v13
+}`
+	before := ir.MustParse(src)
+	m := runPasses(t, src, "switchform")
+	if m.Funcs[0].Entry().Kind != ir.BlockSwitch {
+		t.Fatalf("no switch formed:\n%s", m)
+	}
+	if err := m.Verify(); err != nil {
+		t.Fatalf("%v\n%s", err, m)
+	}
+	for _, x := range []uint64{0, 1, 5, 9, 10} {
+		sameBehaviour(t, before, m, "f", []uint64{x})
+	}
+}
+
 func TestIfConvert(t *testing.T) {
 	src := `func @max(i64, i64) i64 {
 b0:

@@ -30,6 +30,7 @@ type TyFn struct {
 	Pos    Pos
 	Params []TyParam
 	Ret    TypeExpr
+	C      bool // extern c fn(...): a C function pointer
 }
 type TyParam struct {
 	Mode ParamMode
@@ -190,6 +191,7 @@ const (
 	CVariant             // Enum.Variant(args)
 	CC                   // C function
 	CStructCtor          // List<T>() style default construction
+	CCFn                 // call through a C function pointer (extern c fn type)
 )
 
 type Call struct {

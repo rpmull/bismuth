@@ -47,6 +47,9 @@ type Options struct {
 	// "windows" (a PE executable, Win64 C calling convention) or "darwin"
 	// (a Mach-O executable).
 	OS string
+	// GUI builds a Windows executable for the GUI subsystem (no console
+	// window); other targets ignore it.
+	GUI bool
 	// Arch is the instruction set: "amd64" (the default when empty) or
 	// "arm64" (Linux only so far). IR the arm64 backend can't compile yet
 	// fails with an *UnsupportedError.
@@ -360,7 +363,7 @@ func (ms *modState) link(p *elf.Program) ([]byte, error) {
 				libs[f.Name] = f.Lib
 			}
 		}
-		return pe.Link(p, libs)
+		return pe.LinkWith(p, libs, pe.Config{GUI: opts.GUI})
 	case "darwin":
 		libs := map[string]string{}
 		for _, f := range m.Funcs {
