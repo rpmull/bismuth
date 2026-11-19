@@ -279,10 +279,13 @@ Settings (`initializationOptions` or the `bismuth` section of
 `workspace/didChangeConfiguration`):
 
 ```json
-{ "lint": true }
+{ "lint": true, "target": "windows" }
 ```
 
 `lint: false` silences the naming-convention warnings, like `bic --no-lint`.
+`target` (`linux`, `windows` or `macos`) checks programs against that OS's
+standard library and C headers, like `bic --target`; without it they are
+checked for the machine the server runs on, as `bic` builds by default.
 
 Flags: `bils --log FILE` (or `--log -` for stderr) logs each analysis and
 its time; `--delay 500ms` changes the diagnostics delay.
