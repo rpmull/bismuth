@@ -32,7 +32,7 @@ jobs:
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
-        run: go vet ./cmd/... ./std/... ./install/... && go test ./...
+        run: go vet ./cmd/... ./std/... ./install/... && go test -timeout 25m ./...
       - name: programs, native
         run: |
           go build -o bic ./cmd/bic
@@ -104,7 +104,7 @@ jobs:
     needs: linux
     # the mesh's arm64 Linux runner, a Raspberry Pi 4 (Cortex-A72, ARMv8.0)
     runs-on: mulab-pi
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
@@ -118,7 +118,7 @@ jobs:
       # the encoder, the AArch64 ELF writer, the backend suite compiled for
       # arm64 and run natively, and every program cross-checked as arm64
       - name: arm64 backend tests, native
-        run: go test ./compiler/arm64 ./compiler/elf ./compiler/backend ./tests
+        run: go test -timeout 50m ./compiler/arm64 ./compiler/elf ./compiler/backend ./tests
   macos:
     needs: linux
     if: github.event_name == 'workflow_dispatch' && (inputs.macos == true || inputs.macos == 'true')

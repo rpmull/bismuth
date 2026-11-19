@@ -19,14 +19,25 @@ $dir = Join-Path (Split-Path -Parent $Exe) $id
 New-Item -ItemType Directory -Path $dir | Out-Null
 $log = Join-Path $dir 'out.txt'
 $done = Join-Path $dir 'exit.txt'
+$err = Join-Path $dir 'err.txt'
 # the program runs from a PowerShell script (a cmd.exe action exits 1
-# before running anything in that session)
+# before running anything in that session). Start-Process, not &:
+# PowerShell doesn't wait for a GUI-subsystem program (bic build --gui or
+# --app) started with &, and leaves no exit code for it.
 function Quote([string]$x) { "'" + $x.Replace("'", "''") + "'" }
-$argv = (@($Exe) + $Rest | ForEach-Object { Quote $_ }) -join ' '
+# Windows command-line quoting for the program's own arguments
+function CmdArg([string]$x) { if ($x -eq '' -or $x -match '[\s"]') { '"' + $x.Replace('"', '\"') + '"' } else { $x } }
+$cmdline = ($Rest | ForEach-Object { CmdArg $_ }) -join ' '
 $run = Join-Path $dir 'run.ps1'
+$startArgs = "-FilePath $(Quote $Exe) -PassThru -NoNewWindow -RedirectStandardOutput $(Quote $log) -RedirectStandardError $(Quote $err)"
+if ($cmdline) { $startArgs += " -ArgumentList $(Quote $cmdline)" }
+# reading Handle before waiting keeps the exit code (Windows PowerShell 5.1
+# otherwise reports none for a process started with redirected output)
 Set-Content -Path $run -Value @(
-    "& $argv *> $(Quote $log)",
-    "Set-Content -Path $(Quote $done) -Value `$LASTEXITCODE"
+    "`$p = Start-Process $startArgs",
+    "`$null = `$p.Handle",
+    "`$p.WaitForExit()",
+    "Set-Content -Path $(Quote $done) -Value `$p.ExitCode"
 )
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $run + '"')
 # the desktop's user: the owner of an explorer.exe outside session 0 (the
@@ -48,8 +59,14 @@ try {
     $deadline = (Get-Date).AddSeconds(120)
     while (-not (Test-Path $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
     if (Test-Path $log) { Get-Content $log }
+    if (Test-Path $err) { Get-Content $err }
     if (Test-Path $done) {
-        $code = [int]((Get-Content $done | Select-Object -First 1).Trim())
+        $first = Get-Content $done | Select-Object -First 1
+        if ($first -and $first.Trim() -match '^-?\d+$') {
+            $code = [int]$first.Trim()
+        } else {
+            Write-Output "run-desktop: $Exe left no exit code"
+        }
     } else {
         Write-Output "run-desktop: $Exe did not finish in the desktop session (is the user logged on?)"
     }
