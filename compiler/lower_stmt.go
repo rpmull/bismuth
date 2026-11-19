@@ -170,14 +170,17 @@ func (L *Lower) genFunc(fi *FuncInst) {
 			ps = append(ps, p.Type)
 		}
 		sig := L.cSig(ps, fi.Ret, false)
-		f = L.m.NewFunc(name, sig.Params, sig.Ret)
+		params := sig.Params
+		if sig.RetStruct {
+			// a small struct result: the body writes it to a buffer, the
+			// last IR parameter, which the backend returns in registers
+			params = append(append([]ir.Type{}, params...), ir.Ptr)
+		}
+		f = L.m.NewFunc(name, params, sig.Ret)
 		f.Sig = sig
 		f.Linkage = ir.LinkExport
 		f.ABI = ir.ABIC
-		sh = sigShape{params: sig.Params, ret: sig.Ret, sret: sig.RetMem}
-		if sig.ArgInfo != nil {
-			L.d.Errorf(fd.Pos, "export c functions may only take scalar parameters")
-		}
+		sh = sigShape{params: params, ret: sig.Ret, sret: sig.RetMem}
 	} else {
 		sh = L.fiSig(fi)
 		f = L.newFn(name, sh)
@@ -193,6 +196,9 @@ func (L *Lower) genFunc(fi *FuncInst) {
 	if sh.sret {
 		L.fs.sret = f.ParamValues[0]
 		pi++
+	}
+	if f.Sig != nil && f.Sig.RetStruct && len(f.Params) == len(f.Sig.Params)+1 {
+		L.fs.sret = f.ParamValues[len(f.Params)-1]
 	}
 	bindParam := func(s *Symbol, t Type, mode ParamMode) {
 		pv := f.ParamValues[pi]

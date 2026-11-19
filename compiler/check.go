@@ -754,6 +754,17 @@ func (c *Checker) resolveType(te TypeExpr) Type {
 				}
 				cps = append(cps, p.Type)
 			}
+			if v.COM {
+				if len(cps) == 0 {
+					c.errf(v.Pos, "a COM method takes the object pointer (this) as its first parameter")
+				} else if _, ok := cps[0].(*PtrT); !ok {
+					c.errf(v.Params[0].Type.tpos(), "a COM method's first parameter is the object pointer (this), not %s", cps[0])
+				}
+				if v.Variadic {
+					c.errf(v.Pos, "a COM method (extern com fn) can't be variadic")
+				}
+				return mkComFn(cps, r)
+			}
 			return mkCFn(cps, r, v.Variadic)
 		}
 		if v.Variadic {
@@ -1397,6 +1408,17 @@ func (c *Checker) checkFnBody(fi *FuncInst) {
 			x := cloneExpr(p.Default)
 			c.check(x, s.Type)
 			c.coerce(x, s.Type, false)
+		}
+	}
+	if fd.ExportC {
+		// C passes and returns bitwise copies: nothing may own memory
+		for i, p := range fd.Params {
+			if t := fi.PTypes[i].Type; c.needsDrop(t) {
+				c.errf(p.Pos, "an export c fn parameter cannot own memory (%s is not a C type)", t)
+			}
+		}
+		if c.needsDrop(fi.Ret) {
+			c.errf(fd.Pos, "an export c fn result cannot own memory (%s is not a C type)", fi.Ret)
 		}
 	}
 	if fd.ExternC || fd.Body == nil {

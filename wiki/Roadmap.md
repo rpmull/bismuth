@@ -17,27 +17,28 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | A checked shader subset of the language (scalars, vectors, matrices, structs, control flow) for vertex, fragment and compute stages, compiled by `bic` to SPIR-V, MSL and HLSL. Vertex layouts and bindings come from ordinary struct types. The same functions run on the CPU for tests. |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | An immediate-mode GUI on `gfx` (`if ui.button("Save") { ... }`): layout, widgets, a TrueType rasterizer and glyph atlas, text input with IME, clipboard, DPI scaling; later an accessibility tree. |
-| [#20](https://git.philab.io/ryan/bismuth/issues/20) | **Struct-valued C callbacks on Windows** | `export c fn` taking or returning structs by value under the Win64 convention, and COM methods that return structs (needed by D3D12). |
 
 Recently finished: C#-style dotted namespaces for imports, with the
 standard library under `std` (`import std.net.http;`); native Wayland
 windows with variadic C function pointer types (#18); app packaging (#19:
 `bic build --app` writes signed macOS `.app` bundles, and Windows
 executables get a manifest, an icon and version information; the bundle
-still has to run on a real Mac, #26); build profiles and gcc-style flags
-(#8), checked-in C bindings with `bic bindgen` (#7),
-`bic install`/`upgrade`/`uninstall` (#6), windows and a rendered frame on
-all three OSes (#10), and a fix for match arms ending in a bound error
-value (#22).
+still has to run on a real Mac, #26); structs by value in C callbacks
+(`export c fn`) on every x86-64 target, Windows included, and
+`extern com fn` types for COM methods that return structs (#20); build
+profiles and gcc-style flags (#8), checked-in C bindings with
+`bic bindgen` (#7), `bic install`/`upgrade`/`uninstall` (#6), windows and
+a rendered frame on all three OSes (#10), and a fix for match arms ending
+in a bound error value (#22).
 
 ### Suggested order of the graphics work
 
 1. Renderer slice 2 (#16)
 2. `std ui`, text rendering and input (#21)
 3. Bismuth shaders (#17)
-4. Struct-valued C callbacks on Windows (#20)
 
-(Native Wayland, #18, and `.app` bundles with Windows resources, #19, are done.)
+(Native Wayland, #18, `.app` bundles with Windows resources, #19, and
+struct-valued C callbacks on Windows, #20, are done.)
 
 ## In the spec, not implemented yet
 

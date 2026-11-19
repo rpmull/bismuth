@@ -605,6 +605,7 @@ export c fn bismuth_tick(f32 dt) { /* callable from C */ }
 - **Libraries** are named without prefix or extension: `@link("gfx")` links `libgfx.so` on Linux, `gfx.dll` on Windows and `libgfx.dylib` on macOS. Without `@link`, a function comes from the C library. `@cname("c_name")` binds a Bismuth name to a different C symbol.
 - **Strings.** A `str` argument is passed as a `const char*` to its NUL-terminated bytes.
 - **Pointers.** C pointers come in as `*T`. An `unsafe extern c fn` can be called only inside `unsafe`; bindgen marks functions that take or return raw pointers that way, except those a header marks `@bi.safe`.
+- **Structs by value.** `extern c fn`s, C function pointers and `export c fn`s take and return structs by value with the target's C convention: on x86-64, SysV on Linux and macOS and the Microsoft x64 convention on Windows (structs of 1, 2, 4 or 8 bytes in a register, others as a pointer to a copy; results over 8 bytes through a hidden pointer). An `export c fn`'s parameters and result cannot own memory (`str`, `List<T>`, ...), since C copies them bitwise. Bismuth calls an `export c fn` with the same convention C does.
 - **Generated files.** A file whose first line is `// Code generated ... DO NOT EDIT.` is not linted for naming, since its names are C's.
 
 `import c` reads a header directly, as a shortcut while exploring a library:
@@ -630,6 +631,18 @@ type Snprintf = extern c fn(*u8, u64, *u8, ...) : i32;
 let snprintf = unsafe { core.bitcast<Snprintf>(dl.c().sym("snprintf")) };
 unsafe { snprintf(buf, 64, "%d %.2f %s".cstr(), i32(42), 1.5, "text"); }
 ```
+
+A COM method, a C++ member function reached through an object's vtable, has the type `extern com fn(*T, ...) : R`. Its first parameter is the object (`this`) and must be a pointer. Arguments and scalar results go as for `extern c fn`, but on Windows a struct result of any size comes back through a hidden pointer passed after `this`, which is MSVC's rule for member functions: a C function returns a struct of 8 bytes or less in RAX, and passes the pointer for a larger one first. On other targets a member function returns like a C function (the Itanium C++ ABI), so there `extern com fn` is called as `extern c fn` is:
+
+```bismuth
+struct CpuHandle { u64 ptr; }
+// ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart, vtable slot 9
+type GetCpuStart = extern com fn(*u8) : CpuHandle;
+let vtbl = unsafe { mem.cast<*u8>(mem.cast<*u8>(heap)[0]) };
+let start = unsafe { core.bitcast<GetCpuStart>(vtbl[9])(heap) };
+```
+
+A method written in Bismuth for C++ to call (an object Bismuth implements) is an `export c fn` with the hidden pointer spelled out: on Windows, `export c fn getDesc(*Obj obj, *Desc out) : *Desc` stores to `out[0]` and returns `out`.
 
 ## Full example
 

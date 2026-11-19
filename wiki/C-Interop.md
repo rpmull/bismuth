@@ -169,9 +169,18 @@ export c fn bismuth_tick(f32 dt) { /* callable from C with the C ABI */ }
 
 `core.fnAddr(bismuth_tick)` gives its address, for registering callbacks
 with a C library (window procedures, `qsort` comparators, audio callbacks).
-On Windows, `export c fn` can't yet take or return structs by value
-([#20](https://git.philab.io/ryan/bismuth/issues/20)); scalars and
-pointers work everywhere.
+An `export c fn` can take and return structs by value, with the same C
+convention as `extern c fn`, on Windows too:
+
+```bismuth
+struct Vec2 { f32 x; f32 y; }
+
+export c fn scaled(Vec2 v, f32 k) : Vec2 { Vec2 { x: v.x * k, y: v.y * k } }
+```
+
+Its parameters and result can't own memory (no `str` or `List<T>`),
+since C copies them bit for bit. Calling it from Bismuth is an ordinary
+call.
 
 ## Loading libraries at run time
 
@@ -227,6 +236,35 @@ unsafe {
     snprintf(buf, 64, "%d %.2f %s".cstr(), i32(42), 1.5, "text");
 }
 ```
+
+### COM methods
+
+Methods of COM objects (Direct3D, DXGI, WIC, ...) are C++ member
+functions, found in the object's vtable. Most can be called through an
+`extern c fn` type with the object as the first argument. The exception
+is a method that returns a struct: Microsoft's C++ compiler returns every
+struct from a method through a hidden pointer passed *after* `this`, even
+a small one that a C function would return in a register. Give such a
+method the type `extern com fn`:
+
+```bismuth
+struct CpuHandle { u64 ptr; }
+
+// ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart, vtable slot 9
+type GetCpuStart = extern com fn(*u8) : CpuHandle;
+
+fn heapStart(*u8 heap) : CpuHandle unsafe {
+    let vtbl = mem.cast<*u8>(mem.cast<*u8>(heap)[0]);
+    core.bitcast<GetCpuStart>(vtbl[9])(heap)
+}
+```
+
+The first parameter is the object pointer. Arguments are passed as for
+`extern c fn`. On Linux and macOS, where C++ methods return like C
+functions, `extern com fn` behaves exactly like `extern c fn`. To
+implement a method that C++ calls, write the hidden pointer out in an
+`export c fn`: `export c fn getDesc(*Obj obj, *Desc out) : *Desc` stores
+the result to `out[0]` and returns `out`.
 
 ## Objective-C
 

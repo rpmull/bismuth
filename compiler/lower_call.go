@@ -20,6 +20,15 @@ func (L *Lower) callFiVals(fi *FuncInst, vals []*ir.Value) lval {
 	if fi.Decl.ExternC {
 		return L.callExtern(fi, vals)
 	}
+	if fi.Decl.ExportC {
+		// the function is compiled for C callers: call it the same way
+		var ps []Type
+		for _, p := range fi.PTypes {
+			ps = append(ps, p.Type)
+		}
+		sig := L.cSig(ps, fi.Ret, false)
+		return L.emitCCall(L.fnName(fi), sig, fi.Ret, vals, nil, isNever(fi.Ret))
+	}
 	sh := L.fiSig(fi)
 	var args []*ir.Value
 	var sret *ir.Value
@@ -147,6 +156,23 @@ func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals, variadic 
 	return lval{v: v}
 }
 
+// emitComCall calls the COM method at address fp. MSVC's C++ member
+// functions return every struct (of any size) through a hidden pointer
+// passed after this, and give the pointer back in RAX: the call is made as
+// to the C function R* m(this, R* out, args...). Elsewhere a COM method is
+// called as a C function.
+func (L *Lower) emitComCall(fp *ir.Value, ft *CFnT, vals []*ir.Value) lval {
+	if _, scalar := L.scalarOf(ft.Ret); scalar || L.c.targetOS() != "windows" || len(vals) == 0 {
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, vals, nil)
+	}
+	rp := mkPtr(ft.Ret)
+	ps := append([]Type{ft.Params[0], rp}, ft.Params[1:]...)
+	out := L.allocaT(ft.Ret)
+	args := append([]*ir.Value{vals[0], out}, vals[1:]...)
+	L.emitCFnCall(fp, L.cSig(ps, rp, false), rp, args, nil)
+	return lval{v: out, agg: true, owned: true}
+}
+
 func (L *Lower) callArgs(call *Call, extern bool) []*ir.Value {
 	var vals []*ir.Value
 	for i, a := range call.Final {
@@ -186,7 +212,7 @@ func (L *Lower) callExpr(call *Call) lval {
 	switch call.Kind {
 	case CFunc:
 		fi := call.Inst
-		args := L.callArgs(call, fi.Decl.ExternC)
+		args := L.callArgs(call, fi.Decl.ExternC || fi.Decl.ExportC)
 		if fi.Decl.Variadic {
 			L.pendingVariadic = L.variadicArgs(call.Variadic)
 			defer func() { L.pendingVariadic = nil }()
@@ -200,6 +226,9 @@ func (L *Lower) callExpr(call *Call) lval {
 	case CCFn:
 		ft := call.Callee.Ty().(*CFnT)
 		fp := L.scalar(call.Callee)
+		if ft.COM {
+			return L.emitComCall(fp, ft, L.callArgs(call, true))
+		}
 		vals := L.callArgs(call, true)
 		var extra []*ir.Value
 		if ft.Variadic {

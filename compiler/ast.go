@@ -34,6 +34,7 @@ type TyFn struct {
 	// Variadic: a C function pointer type ending in `...`
 	// (extern c fn(*u8, ...) : i32), as printf and wl_proxy_marshal_flags.
 	Variadic bool
+	COM      bool // extern com fn(...): a COM method pointer (C is set too)
 }
 type TyParam struct {
 	Mode ParamMode

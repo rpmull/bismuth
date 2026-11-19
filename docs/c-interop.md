@@ -200,6 +200,31 @@ Done (#7):
 - `examples/particles` builds for Linux, Windows and macOS from its
   checked-in `gfx.bi`, with no C compiler.
 
+Done (#20), structs by value in both directions:
+
+- An `export c fn` takes structs by value and returns structs with the
+  target's C convention on every x86-64 target. On Windows (Microsoft
+  x64), structs of 1, 2, 4 or 8 bytes arrive in an integer register or
+  stack slot, floats included, and others as a pointer to the caller's
+  copy; a result of 1, 2, 4 or 8 bytes goes back in RAX, and others
+  through the hidden pointer that comes in RCX ahead of the arguments
+  and goes back in RAX. Linux and macOS use SysV's classification. Its
+  parameters and result cannot own memory (`str`, `List<T>`), as C
+  copies them bitwise, and a direct call from Bismuth uses the same
+  convention as C's.
+- COM method pointer types, `extern com fn(*T, ...) : R`. MSVC returns
+  every struct from a C++ member function through a hidden pointer
+  passed after `this` (and back in RAX), even one a C function would
+  return in RAX, such as D3D12's 8-byte `D3D12_CPU_DESCRIPTOR_HANDLE`.
+  Elsewhere (the Itanium C++ ABI) a method returns as a C function does,
+  so the type is called as `extern c fn` there.
+- `tests/cabi_test.go` checks both conventions against a C++ compiler:
+  a library with struct-valued callbacks, functions and a virtual class,
+  built with the system's `c++` on Linux, and with clang for
+  `x86_64-pc-windows-msvc` and lld-link for Windows, where the program
+  runs under Wine. `tests/run/cabi_windows.bi` runs in Windows CI and
+  checks each struct size class against the convention's scalar form.
+
 Next:
 
 - **Search paths and static linking in the build configuration** (with

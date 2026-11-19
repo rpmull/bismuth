@@ -288,7 +288,8 @@ The slice implements `open`, `resize`, `beginPass` (clear only), `endPass`,
 Every API is loaded at run time (`dl`), and their functions are called
 through C function pointer types: Vulkan's dispatch table from
 `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr`, COM methods by vtable slot
-(`com<T>(obj, slot)`), and Objective-C through `objc_msgSend`. A program
+(`com<T>(obj, slot)`, with an `extern com fn` type for a method that
+returns a struct), and Objective-C through `objc_msgSend`. A program
 built with `gfx` starts on any machine, and `gfx.open` returns
 `GfxError.Unavailable` with the reason when a driver is missing. Vulkan
 code lives once in `std/gfx/vulkan.bi` and only the surface is per-OS.
@@ -386,11 +387,11 @@ the immediate-mode tree, as egui does with AccessKit.
 | Loading libraries and symbols at run time | **done**: `std dl` (`dlopen`, `LoadLibraryA`) |
 | `bic build --gui` (PE GUI subsystem) | **done** |
 | `objc_msgSend_stret` on x86-64 | no compiler change: SysV passes the hidden result pointer first, which is that entry point's convention (`objc.sendStret`) |
-| C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | open: Win32 and Cocoa callbacks so far take scalars, but D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values need it (#20) |
+| C-callable functions taking or returning structs by value on Windows (`lowerParamsWin64`) | **done** (#20): for D3D12 debug callbacks, ImGui-style C callbacks and `qsort`-style APIs with struct values |
 | Variadic C function pointer types (`extern c fn(*u8, u32, ...)`) | **done** (#18): SysV x86-64 (AL holds the vector register count), Win64 (variadic floats also in integer registers) and AAPCS64 Linux; Apple arm64 (variadics on the stack) waits for a Mach-O arm64 target |
 | `.app` bundles with `Info.plist`, icon, signing; Windows `.rsrc` (manifest with DPI awareness, icon, version) | **done** (#19): `bic build --app`, `--icon`, `--app-*`; the bundle signature is checked structurally here and by `codesign --verify` once a Mac runs CI (#26) |
 | Shaders in Bismuth: SPIR-V, MSL and HLSL emitters, a shader subset checker | open (#17) |
-| MSVC C++ methods returning structs (COM) pass the result pointer after `this` | not needed yet: no D3D11 method we call returns a struct; D3D12's `GetDesc`-style methods will need a COM-specific signature (#20) |
+| MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returns `Ok` | open (#22); std uses `return e;` |
 
 ## 7. What runs where (this slice)
@@ -420,9 +421,9 @@ logged on.
    and sprite examples; the benchmarks against bgfx.
 2. `std ui` (immediate mode), text rendering and input (#21).
 3. Bismuth shaders (#17).
-4. Struct-valued C callbacks on Windows (#20).
 
-Native Wayland (#18) and `.app` bundles with Windows resources (#19) are
-in. What remains for Wayland is HiDPI (buffer scale and fractional scale),
-preedit text and `xkb_compose`, clipboard and cursor shapes, and a run on
-GNOME with libdecor's GTK plugin.
+Native Wayland (#18), `.app` bundles with Windows resources (#19) and
+struct-valued C callbacks on Windows (#20) are in. What remains for
+Wayland is HiDPI (buffer scale and fractional scale), preedit text and
+`xkb_compose`, clipboard and cursor shapes, and a run on GNOME with
+libdecor's GTK plugin.

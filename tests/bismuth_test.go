@@ -1,6 +1,7 @@
 // Package tests runs the Bismuth test suites:
 //
 //	tests/run/*.bi     programs whose output must match the .out file
+//	                   (name_windows.bi and the like run on that OS only)
 //	tests/errors/*.bi  programs that must fail with the "// error:" text
 //
 // Run programs natively (default) or with BIC_INTERP=1 through the IR
@@ -44,6 +45,9 @@ func TestRun(t *testing.T) {
 			if err != nil {
 				t.Skip("no .out file")
 			}
+			if o := programOS(f); o != "" && o != runtime.GOOS {
+				t.Skipf("runs on %s only", o)
+			}
 			args := []string{"run"}
 			if interp {
 				if !interpOnly[filepath.Base(f)] {
@@ -63,7 +67,17 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
-	_ = runtime.GOOS
+}
+
+// programOS returns the OS a test program named name_<os>.bi is for, or "".
+func programOS(file string) string {
+	base := strings.TrimSuffix(filepath.Base(file), ".bi")
+	for _, o := range []string{"windows", "linux", "darwin"} {
+		if strings.HasSuffix(base, "_"+o) {
+			return o
+		}
+	}
+	return ""
 }
 
 func TestErrors(t *testing.T) {
