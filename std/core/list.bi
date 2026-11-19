@@ -515,16 +515,36 @@ impl<K, V> Map<K, V> {
         self.count += 1;
     }
 
-    // set inserts or replaces the value for k.
+    // set inserts or replaces the value for k. One probe finds the key, or
+    // the slot it goes in: the first deleted slot on the way, else the
+    // empty one that ends the run.
     fn set(ref self, K k, V v) unsafe {
-        let at = self.findSlot(k);
-        if at >= 0 {
-            mem.drop(self.vs, at);
-            mem.write(self.vs, at, mem.take(v));
-            return;
-        }
         if (self.count + self.tombs + 1) * 4 > self.cap * 3 { ref self.grow(); }
-        ref self.insertRaw(mem.take(k), mem.take(v));
+        let mask = self.cap - 1;
+        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var spare = -1;
+        loop {
+            let u = self.used[i];
+            if u == 0 { break; }
+            if u == 1 {
+                if self.ks[i] == k {
+                    mem.drop(self.vs, i);
+                    mem.write(self.vs, i, mem.take(v));
+                    return;
+                }
+            } else if spare < 0 {
+                spare = i;
+            }
+            i = (i + 1) & mask;
+        }
+        if spare >= 0 {
+            i = spare;
+            self.tombs -= 1;
+        }
+        mem.write(self.ks, i, mem.take(k));
+        mem.write(self.vs, i, mem.take(v));
+        self.used[i] = 1;
+        self.count += 1;
     }
 
     fn get(view self, view K k) : V? unsafe {
