@@ -1,7 +1,7 @@
-import fs;
-import os;
-import time;
-import rand;
+import std.io.fs;
+import std.os;
+import std.time;
+import std.rand;
 
 fn main() : void ! fs.IoError {
     let path = "bismuth_test_file.txt";

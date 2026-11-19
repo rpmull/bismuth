@@ -48,11 +48,11 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 
 | Page | Modules |
 |---|---|
-| [Standard library overview](Standard-Library.md) | How `import` works, the prelude, every module at a glance |
-| [Collections and queries](Collections-and-Queries.md) | `List`, `Map`, `Slice`, `collections` (Set, Deque, SortedMap, ...), `linq` |
-| [Networking](Networking.md) | `net` (messages, streams, UDP, DNS), `tls`, `http` client and server, `ws`, `lz4` |
-| [System modules](System-Modules.md) | `os`, `fs`, `time`, `rand`, `image`, `dl` |
-| [Windows and graphics](Graphics-and-Windows.md) | `window`, `gfx` (Vulkan, Direct3D 11, Metal), `objc` |
+| [Standard library overview](Standard-Library.md) | How `import` and the `std.*` namespaces work, the prelude, every module at a glance |
+| [Collections and queries](Collections-and-Queries.md) | `List`, `Map`, `Slice`, `std.collections` (Set, Deque, SortedMap, ...), `std.linq` |
+| [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.io.compression.lz4` |
+| [System modules](System-Modules.md) | `std.os`, `std.io.fs`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
+| [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 
 ## Reference

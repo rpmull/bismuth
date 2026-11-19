@@ -331,6 +331,9 @@ func Analyze(path, src string, o AnalyzeOptions) *Analysis {
 		if a.Parsed || o.Force {
 			a.Checked = true
 			c.CheckAll()
+			if !d.HasErrors() {
+				c.CheckShaders() // shader subset errors show in the editor too
+			}
 		}
 	}()
 	func() {
@@ -1458,8 +1461,13 @@ func TypeExprString(te TypeExpr) string {
 		for _, p := range v.Params {
 			ps = append(ps, p.Mode.String()+TypeExprString(p.Type))
 		}
+		if v.Variadic {
+			ps = append(ps, "...")
+		}
 		s := "fn(" + strings.Join(ps, ", ") + ")"
-		if v.C {
+		if v.COM {
+			s = "extern com " + s
+		} else if v.C {
 			s = "extern c " + s
 		}
 		if v.Ret != nil {

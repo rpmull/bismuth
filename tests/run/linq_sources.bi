@@ -1,8 +1,8 @@
 // linq over every collection, and element drops through query pipelines:
 // Tracked counts live values (made + cloned - dropped), so each block must
 // end at 0 whether a query runs to the end or stops early.
-import collections;
-import linq;
+import std.collections;
+import std.linq;
 
 fn live() : *int unsafe { mem.cast<int>(core.static<[1]int>("test.live")) }
 

@@ -1,9 +1,9 @@
 // WebSocket over loopback: http.Server.websocket routes, ws.connect, text
 // and binary messages, ping, fragmented and masked frames written by hand,
 // close codes both ways; and the SHA-1 and base64 the handshake uses.
-import net;
-import http;
-import ws;
+import std.net;
+import std.net.http;
+import std.net.ws;
 
 fn same(view List<u8> a, view List<u8> b) : bool {
     if a.len != b.len { return false; }

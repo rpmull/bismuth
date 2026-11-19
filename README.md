@@ -78,7 +78,7 @@ for `bils` are in [`editors/`](editors).
 | Platform | bic runs | Programs it builds |
 |---|---|---|
 | Linux x64 | yes | native ELF |
-| Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md); `bic run` interprets the few programs the arm64 backend doesn't cover yet), or x86-64 with `--arch amd64` |
+| Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md)), or x86-64 with `--arch amd64` |
 | Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
 | macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
 | macOS, Intel | yes | native Mach-O |
@@ -99,6 +99,7 @@ bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
+bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe with the icon
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic bindgen gfx.h -o gfx.bi # Bismuth bindings for a C header, to check in
@@ -149,7 +150,7 @@ each, with their expected output.
 | `compiler/opt` | the optimizer |
 | `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
 | `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
-| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS. Beyond the prelude: `collections` (Set, Deque, Queue, Stack, PriorityQueue, LinkedList, SortedMap, SortedSet, BitSet, Counter, MultiMap), `linq` (lazy queries), `net` (TCP/UDP streams and messages, DNS), `tls`, `http` (client and server), `ws`, `lz4`, and more in [docs/stdlib.md](docs/stdlib.md) |
+| `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS. Beyond the prelude, in namespaces under `std` (`import std.net.http;`): `std.collections` (Set, Deque, Queue, Stack, PriorityQueue, LinkedList, SortedMap, SortedSet, BitSet, Counter, MultiMap), `std.linq` (lazy queries), `std.net` (TCP/UDP streams and messages, DNS), `std.net.tls`, `std.net.http` (client and server), `std.net.ws`, `std.io.compression.lz4`, and more in [docs/stdlib.md](docs/stdlib.md) |
 | `format/` | the formatter behind `bic fmt` |
 | `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
@@ -184,12 +185,10 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
 
 | Issue | What |
 |---|---|
-| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux works ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O next |
-| [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, install) once the macOS runner is back |
-| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: DWARF line tables for ELF and Mach-O, then CodeView/PDB |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux is done, C structs by value included ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O and Windows on Arm wait for hardware to test on |
+| [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
+| [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: done for ELF and Mach-O (DWARF lines, functions, variables) and Windows (PDB); left: inlined frames, scopes, CFI, and running it in lldb on a Mac and Visual Studio on Windows |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: buffers, pipelines, draws, D3D12, benchmarks against bgfx ([docs/graphics.md](docs/graphics.md)) |
-| [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL |
-| [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window` |
-| [#19](https://git.philab.io/ryan/bismuth/issues/19) | macOS `.app` bundles and Windows resources (manifest, icon) for GUI programs |
-| [#20](https://git.philab.io/ryan/bismuth/issues/20) | C-callable functions with struct parameters or results on Windows |
+| [#17](https://git.philab.io/ryan/bismuth/issues/17) | shaders in Bismuth, compiled to SPIR-V, MSL and HLSL: **done** ([docs/shaders.md](docs/shaders.md)); next: `match` and `ref` parameters in shaders, more texture kinds |
+| [#18](https://git.philab.io/ryan/bismuth/issues/18) | native Wayland for `std window`: done (xdg-shell, libdecor or server-side decorations, xkbcommon text, Vulkan surface; variadic C function pointers); left: HiDPI scale, preedit text, a GNOME run |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | `std ui`, an immediate-mode GUI on `std gfx` |

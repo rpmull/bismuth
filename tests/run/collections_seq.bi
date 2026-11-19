@@ -1,5 +1,5 @@
 // collections: Deque, Queue, Stack, LinkedList and PriorityQueue.
-import collections;
+import std.collections;
 
 struct Job {
     str name;

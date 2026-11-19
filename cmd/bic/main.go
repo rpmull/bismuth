@@ -22,6 +22,8 @@ usage:
   bic run   [flags] file.bi [args...]   compile and run
   bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
+  bic shader [-o dir] [--entry fn] file.bi   write each shader stage as
+                                SPIR-V (.spv), MSL (.metal) and HLSL (.hlsl)
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
@@ -35,7 +37,8 @@ flags:
   --release    release profile, the same as the default: -O2 with all checks
   -O0 .. -O3   optimization level (also -O 2); -O0 compiles fastest
   -Os          optimize for size; -Og: for debugging (the same as -O1)
-  -g           frame pointers (debug information is planned)
+  -g           debug information (DWARF; a .pdb beside Windows executables)
+               and frame pointers
   --target os  linux, windows or macos (default: this machine's)
   --arch cpu   amd64 (x86-64) or arm64 (AArch64, Linux only so far); the
                default is arm64 on arm64 Linux and amd64 elsewhere
@@ -43,6 +46,19 @@ flags:
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
+
+packaging (Windows and macOS; docs/tooling.md):
+  --app             macOS: write Name.app (Info.plist, icon, signature);
+                    Windows: the same as --gui
+  --icon file       the program's icon, a PNG (1024x1024 is best) or .ico
+  --app-name name   the name in Info.plist and Windows version information
+  --app-id id       macOS bundle identifier, such as com.example.app
+  --app-version v   the version, such as 1.2.3 (default 1.0)
+  --company name    Windows: CompanyName in the version information
+  --copyright text  the copyright notice
+  --manifest file   Windows: embed this manifest instead of the default
+  --sign-identity id  macOS, on a Mac: sign with codesign and the hardened
+                    runtime ("Developer ID Application: ...") for notarization
 
 Executables are ELF on Linux, PE on Windows and Mach-O on macOS. Windows
 and macOS executables are x86-64 (Apple Silicon Macs run them through
@@ -82,6 +98,8 @@ func main() {
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
 	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
+	app := addAppFlags(fs)
+	entry := fs.String("entry", "", "bic shader: only this stage function")
 	switch cmd {
 	case "version", "--version", "-v":
 		printVersion()
@@ -112,6 +130,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bic:", err)
 		os.Exit(2)
 	}
+	if err := app.check(cmd, target); err != nil {
+		fmt.Fprintln(os.Stderr, "bic:", err)
+		os.Exit(2)
+	}
+	if *app.app && target == "windows" {
+		*gui = true
+	}
 	file := args[0]
 	tty := isTTY()
 
@@ -126,7 +151,7 @@ func main() {
 	}
 
 	// (and C headers are read as on Linux, to match it)
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS}
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS, Debug: prof.g}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)
@@ -137,6 +162,9 @@ func main() {
 	}
 	if cmd == "check" {
 		return
+	}
+	if cmd == "shader" {
+		os.Exit(shaderMain(res, *out, *entry))
 	}
 	m := res.Module
 	if prof.level > 0 {
@@ -159,7 +187,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui, app); err != nil {
 			if unsupported(err) {
 				// the arm64 backend doesn't cover this program yet
 				if tty {
@@ -192,10 +220,12 @@ func main() {
 		}
 	case "build":
 		exe := *out
-		if exe == "" {
+		if *app.app && target == "darwin" {
+			exe = app.bundlePath(exe, file)
+		} else if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui, app); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			if unsupported(err) {
 				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")

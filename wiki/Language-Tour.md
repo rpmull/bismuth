@@ -287,7 +287,9 @@ equal: true
 - A method without `self` is a static function: `Player.new(...)`.
 - Equality, hashing, printing (`{p}`) and copying are generated for every
   struct. There are no getters or setters; fields are accessed directly.
-- `priv` before a field hides it outside the module that declares it.
+- `priv` before a field or a method (`priv fn audit(view self)`) hides it
+  outside the module that declares it; any impl block in that module can
+  still use it.
 
 ## Enums and `match`
 
@@ -549,7 +551,7 @@ fn main() {
 
     let frame = Arena(1.mb);            // per-frame or per-level memory
     defer frame.free();                 // runs when main exits, on every path
-    var ps = frame.alloc<Particle>(256);  // a Slice<Particle>
+    var ps = frame.alloc<Particle>(256);  // an ArenaSlice<Particle>
     for p in ref ps { p.life = 1.0; }
     print("{ps.len()} particles");
     frame.reset();                      // O(1): reuse the memory next frame
@@ -563,7 +565,9 @@ leaf's parent: root
 
 An arena holds plain data only: a type that needs drop glue (one with a
 `str`, `List` or `Rc` field, say) can't live in an arena, and `alloc` panics
-with a message naming it.
+with a message naming it. An `ArenaSlice` used after `reset()` or `free()`
+panics too (`arena slice used after reset/free`), rather than reading memory
+handed out again.
 
 Reference counts are plain (non-atomic) increments until the program starts
 its second thread, and `Rc<T>?`/`Weak<T>?` are one machine word with null as
@@ -669,7 +673,7 @@ and Rust:
 |---|---|---|
 | `.N` precision (also per vector component) | `{3.14159:.2}`, `{pos:.1}` | `3.14`, `(1.0, 2.0, 3.0)` |
 | width, zero padding | `{7:3}`, `{5:02}` | `  7`, `05` |
-| alignment and fill | `{name:<10}`, `{name:>10}`, `{name:-^9}` | `ryan      `, `      ryan`, `--ryan---` |
+| alignment and fill (any character) | `{name:<10}`, `{name:>10}`, `{name:*^9}` | `ryan      `, `      ryan`, `**ryan***` |
 | `+` sign | `{5:+}` | `+5` |
 | kinds | `x` `X` hex, `b` binary, `o` octal, `e` exponent, `f` fixed, `g` general, `%` percent | `{42:x}` → `2a`, `{0.256:.1%}` → `25.6%` |
 | `hex` | byte lists and packed bytes as hex | `{s.bytes():hex}` |
@@ -776,9 +780,20 @@ fn main() {
 }
 ```
 
-`import x;` finds `x.bi` beside the importing file first, then the standard
-library. The prelude (`List`, `Map`, `print`, vectors, `Rc`, tasks...) is
-always visible without an import. See the
+Module names are **dotted namespaces, as in C#**. The last part is the name
+you use in code, and `as` gives another:
+
+```bismuth
+import game.physics;         // game/physics.bi, used as physics.step(...)
+import std.net.http;         // the standard library, used as http.get(...)
+import std.collections as c; // c.Set<int>()
+```
+
+Names starting with `std.` are the standard library (`std.net`,
+`std.net.http`, `std.io.fs`, `std.collections`, ...); every other name is
+one of your files, with dots as folders. The prelude (`List`, `Map`,
+`print`, vectors, `Rc`, tasks...) is `std.core` and always visible without
+an import. See the
 [Standard library overview](Standard-Library.md#how-imports-work).
 
 ## `unsafe`

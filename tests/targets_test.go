@@ -45,17 +45,25 @@ func crossBuildArch(t *testing.T, file, target, arch string) []byte {
 	return img
 }
 
-func programs(t *testing.T) []string {
+// programs lists the samples and test programs for target OS goos (a test
+// program named name_<os>.bi is for that OS only).
+func programs(t *testing.T, goos string) []string {
 	a, _ := filepath.Glob("../samples/*.bi")
 	b, _ := filepath.Glob("run/*.bi")
 	if len(a) == 0 || len(b) == 0 {
 		t.Fatal("no programs found")
 	}
-	return append(a, b...)
+	var out []string
+	for _, f := range append(a, b...) {
+		if o := programOS(f); o == "" || o == goos {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func TestWindowsImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "windows") {
 		img := crossBuild(t, f, "windows")
 		pf, err := pe.NewFile(bytes.NewReader(img))
 		if err != nil {
@@ -67,6 +75,9 @@ func TestWindowsImages(t *testing.T) {
 		}
 		if oh.DllCharacteristics&pe.IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE == 0 {
 			t.Errorf("%s: not relocatable", f)
+		}
+		if m := manifestOf(t, pf); !strings.Contains(m, ">UTF-8</activeCodePage>") || strings.Contains(m, "dpiAwareness") {
+			t.Errorf("%s: console manifest:\n%s", f, m)
 		}
 		syms, err := pf.ImportedSymbols()
 		if err != nil {
@@ -90,7 +101,7 @@ func TestWindowsImages(t *testing.T) {
 }
 
 func TestMacImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "darwin") {
 		img := crossBuild(t, f, "darwin")
 		mf, err := macho.NewFile(bytes.NewReader(img))
 		if err != nil {
@@ -118,6 +129,25 @@ func TestMacImages(t *testing.T) {
 		}
 		checkSignature(t, f, img)
 	}
+}
+
+// manifestOf finds the application manifest in an image's .rsrc section
+// (compiler/pe's tests check the resource tree itself).
+func manifestOf(t *testing.T, pf *pe.File) string {
+	t.Helper()
+	s := pf.Section(".rsrc")
+	if s == nil {
+		t.Fatal("no .rsrc section")
+	}
+	data, err := s.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, j := bytes.Index(data, []byte("<?xml")), bytes.Index(data, []byte("</assembly>"))
+	if i < 0 || j < i {
+		t.Fatal("no manifest in .rsrc")
+	}
+	return string(data[i : j+len("</assembly>")])
 }
 
 // checkSignature recomputes the ad-hoc signature's page hashes.
@@ -158,13 +188,14 @@ func checkSignature(t *testing.T, f string, img []byte) {
 	}
 }
 
-// examples/window and the window event test build for every target; a
+// examples/window and the window event tests build for every target; a
 // --gui build is a GUI-subsystem image importing user32 for its window.
 func TestWindowPrograms(t *testing.T) {
 	for _, target := range []string{"linux", "windows", "darwin"} {
 		crossBuild(t, "../examples/window/main.bi", target)
 	}
 	crossBuild(t, "gui/events_windows.bi", "windows")
+	crossBuild(t, "gui/events_wayland.bi", "linux")
 	res := compiler.CompileFile("../examples/window/main.bi", std.Source{OS: "windows"}, &compiler.Config{NoLint: true})
 	if res.Diags.HasErrors() {
 		t.Fatal(compiler.FormatDiags(res.Diags, false))
@@ -183,6 +214,9 @@ func TestWindowPrograms(t *testing.T) {
 	if oh := pf.OptionalHeader.(*pe.OptionalHeader64); oh.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
 		t.Errorf("subsystem %d, want GUI", oh.Subsystem)
 	}
+	if m := manifestOf(t, pf); !strings.Contains(m, ">PerMonitorV2</dpiAwareness>") || !strings.Contains(m, "Microsoft.Windows.Common-Controls") {
+		t.Errorf("GUI manifest:\n%s", m)
+	}
 	syms, _ := pf.ImportedSymbols()
 	found := false
 	for _, s := range syms {
@@ -196,7 +230,7 @@ func TestWindowPrograms(t *testing.T) {
 }
 
 func TestARM64LinuxImages(t *testing.T) {
-	for _, f := range programs(t) {
+	for _, f := range programs(t, "linux") {
 		img := crossBuildArch(t, f, "linux", "arm64")
 		ef, err := elf.NewFile(bytes.NewReader(img))
 		if err != nil {

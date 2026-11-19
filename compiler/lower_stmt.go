@@ -117,6 +117,7 @@ func (L *Lower) tempsFrame(gen func(), keep bool) {
 		n := L.fs.f.NewValue(ir.OpConst, ir.I64)
 		n.AuxInt = s
 		ms := L.fs.f.NewValue(ir.OpMemset, ir.Void, t.ptr, zero, n)
+		zero.Pos, n.Pos, ms.Pos = L.fs.pos, L.fs.pos, L.fs.pos
 		f.startB.InsertAt(idx, zero)
 		f.startB.InsertAt(idx+1, n)
 		f.startB.InsertAt(idx+2, ms)
@@ -170,14 +171,17 @@ func (L *Lower) genFunc(fi *FuncInst) {
 			ps = append(ps, p.Type)
 		}
 		sig := L.cSig(ps, fi.Ret, false)
-		f = L.m.NewFunc(name, sig.Params, sig.Ret)
+		params := sig.Params
+		if sig.RetStruct {
+			// a small struct result: the body writes it to a buffer, the
+			// last IR parameter, which the backend returns in registers
+			params = append(append([]ir.Type{}, params...), ir.Ptr)
+		}
+		f = L.m.NewFunc(name, params, sig.Ret)
 		f.Sig = sig
 		f.Linkage = ir.LinkExport
 		f.ABI = ir.ABIC
-		sh = sigShape{params: sig.Params, ret: sig.Ret, sret: sig.RetMem}
-		if sig.ArgInfo != nil {
-			L.d.Errorf(fd.Pos, "export c functions may only take scalar parameters")
-		}
+		sh = sigShape{params: params, ret: sig.Ret, sret: sig.RetMem}
 	} else {
 		sh = L.fiSig(fi)
 		f = L.newFn(name, sh)
@@ -188,27 +192,38 @@ func (L *Lower) genFunc(fi *FuncInst) {
 	L.fnIR[fi] = f
 	save := L.fs
 	L.fs = &lfn{f: f, b: f.Entry(), ctx: fi.Ctx, ret: fi.Ret, locals: map[*Symbol]*ir.Value{}, bind: map[*Symbol]*ir.Value{}, allocaAt: len(f.ParamValues), inst: fi}
+	f.Pos = L.irPos(fd.Pos)
+	L.fs.pos = f.Pos
 	L.pushFrame("fn")
 	pi := 0
 	if sh.sret {
 		L.fs.sret = f.ParamValues[0]
 		pi++
 	}
+	if f.Sig != nil && f.Sig.RetStruct && len(f.Params) == len(f.Sig.Params)+1 {
+		L.fs.sret = f.ParamValues[len(f.Params)-1]
+	}
+	nparam := 0
 	bindParam := func(s *Symbol, t Type, mode ParamMode) {
 		pv := f.ParamValues[pi]
 		pi++
+		nparam++
 		if mode != PCopy {
 			L.fs.locals[s] = pv // pointer to caller's place
+			L.addVar(s, t, pv, true, nparam)
 			return
 		}
 		if st, ok := L.scalarOf(t); ok {
+			st = voidParam(st)
 			slot := L.alloca(st.Size(), st.Size())
 			L.store(slot, pv)
 			L.fs.locals[s] = slot
+			L.addVar(s, t, slot, false, nparam)
 			return
 		}
 		// owned aggregate in caller-provided memory
 		L.fs.locals[s] = pv
+		L.addVar(s, t, pv, true, nparam)
 		L.addDrop(pv, t)
 	}
 	if fd.HasSelf {
@@ -265,6 +280,7 @@ func (L *Lower) retDefault() {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockRet
+	b.Pos = L.fs.pos
 	if L.fs.f.Ret != ir.Void {
 		b.SetControl(L.zeroScalar(L.fs.f.Ret))
 	}
@@ -284,6 +300,7 @@ func (L *Lower) ret(v *ir.Value) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockRet
+	b.Pos = L.fs.pos
 	if v != nil && L.fs.f.Ret != ir.Void {
 		b.SetControl(v)
 	}
@@ -323,6 +340,7 @@ func (L *Lower) returnExpr(e Expr) {
 // ---------------- statements ----------------
 
 func (L *Lower) stmt(s Stmt) {
+	L.setPos(s.spos())
 	switch v := s.(type) {
 	case *LetStmt:
 		L.letStmt(v)
@@ -372,6 +390,7 @@ func (L *Lower) loopIndex() int {
 func (L *Lower) localSlot(s *Symbol) *ir.Value {
 	p := L.allocaT(s.Type)
 	L.fs.locals[s] = p
+	L.addVar(s, s.Type, p, false, 0)
 	return p
 }
 
@@ -383,6 +402,7 @@ func (L *Lower) letStmt(v *LetStmt) {
 		L.stmtFrame(func() { L.storeMove(tmp, v.X) })
 		for i, s := range v.Syms {
 			L.fs.locals[s] = L.ptrAdd(tmp, L.tupleOffset(tup, i))
+			L.addVar(s, s.Type, L.fs.locals[s], true, 0)
 			L.addDrop(L.fs.locals[s], s.Type)
 		}
 		return
@@ -553,6 +573,7 @@ func (L *Lower) whileStmt(v *WhileStmt) {
 	L.jump(cont)
 	L.popFrame()
 	L.setBlock(cont)
+	L.setPos(v.Pos)
 	L.jump(head)
 	L.setBlock(exit)
 	if len(exit.Preds) == 0 {
@@ -585,6 +606,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		L.stmtFrame(func() { lo = L.scalar(re.Lo); hi = L.scalar(re.Hi) })
 		ivar := L.alloca(st.Size(), st.Size())
 		L.fs.locals[it.Sym] = ivar
+		L.addVar(it.Sym, et, ivar, false, 0)
 		L.store(ivar, lo)
 		signed := isSigned(et) || kindOf(numBase(et)) == KChar && false
 		lt, le := ir.PredULT, ir.PredULE
@@ -595,6 +617,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		if v.IndexSym != nil {
 			idxVar = L.alloca(8, 8)
 			L.fs.locals[v.IndexSym] = idxVar
+			L.addVar(v.IndexSym, tI64, idxVar, false, 0)
 			L.store(idxVar, L.i64(0))
 		}
 		if re.Inclusive {
@@ -612,6 +635,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 			L.jump(cont)
 			L.popFrame()
 			L.setBlock(cont)
+			L.setPos(v.Pos)
 			c2 := L.load(st, ivar)
 			L.store(ivar, L.emit(ir.OpAdd, st, c2, L.iconst(st, 1)))
 			if idxVar != nil {
@@ -626,6 +650,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		L.jump(cont)
 		L.popFrame()
 		L.setBlock(cont)
+		L.setPos(v.Pos)
 		c2 := L.load(st, ivar)
 		next := L.newBlock()
 		L.branch(L.icmp(ir.PredEQ, c2, hi), exit, next)
@@ -657,6 +682,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		L.store(ivar, L.i64(0))
 		if v.IndexSym != nil {
 			L.fs.locals[v.IndexSym] = ivar
+			L.addVar(v.IndexSym, tI64, ivar, false, 0)
 		}
 		head := L.newBlock()
 		L.jump(head)
@@ -673,11 +699,13 @@ func (L *Lower) forStmt(v *ForStmt) {
 			ep = L.callFiVals(v.Slot, []*ir.Value{L.recvFromPtr(v.Slot, coll), i2}).v
 		}
 		L.fs.bind[it.Sym] = ep
+		L.addVar(it.Sym, v.Elem, ep, true, 0)
 		L.loopFrame(exit, cont)
 		L.blockInto(v.Body, nil)
 		L.jump(cont)
 		L.popFrame()
 		L.setBlock(cont)
+		L.setPos(v.Pos)
 		L.store(ivar, L.emit(ir.OpAdd, ir.I64, L.load(ir.I64, ivar), L.i64(1)))
 		L.jump(head)
 	case "iter", "iter2":
@@ -713,10 +741,13 @@ func (L *Lower) forStmt(v *ForStmt) {
 			tup := v.Elem.(*TupleT)
 			L.fs.locals[v.IndexSym] = L.ptrAdd(elemP, L.tupleOffset(tup, 0))
 			L.fs.locals[it.Sym] = L.ptrAdd(elemP, L.tupleOffset(tup, 1))
+			L.addVar(v.IndexSym, tup.Elems[0], L.fs.locals[v.IndexSym], true, 0)
+			L.addVar(it.Sym, tup.Elems[1], L.fs.locals[it.Sym], true, 0)
 			L.addDrop(L.fs.locals[v.IndexSym], tup.Elems[0])
 			L.addDrop(L.fs.locals[it.Sym], tup.Elems[1])
 		} else {
 			L.fs.locals[it.Sym] = elemP
+			L.addVar(it.Sym, v.Elem, elemP, true, 0)
 			L.addDrop(elemP, v.Elem)
 		}
 		L.blockInto(v.Body, nil)
@@ -727,6 +758,7 @@ func (L *Lower) forStmt(v *ForStmt) {
 		L.jump(cont)
 		L.popFrame()
 		L.setBlock(cont)
+		L.setPos(v.Pos)
 		L.jump(head)
 	}
 	L.setBlock(exit)

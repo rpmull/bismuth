@@ -1,7 +1,7 @@
 // C function pointers: `extern c fn` types, made from addresses with
 // core.bitcast, called inside unsafe, held in struct fields (as COM
 // vtables and Vulkan dispatch tables hold them).
-import dl;
+import std.interop.dl;
 
 type Strlen = extern c fn(*u8) : u64;
 type Binop = extern c fn(i32, i32) : i32;

@@ -4,9 +4,9 @@ Bismuth has three layers of collection support:
 
 1. **Prelude types**, always available: `List<T>`, `Slice<T>`, `Map<K, V>`,
    with functional methods (`filter`, `map`, `sum`, `sortBy`, ...).
-2. **`import collections;`**: eleven more data structures (sets, deques,
+2. **`import std.collections;`**: eleven more data structures (sets, deques,
    priority queues, ordered maps, bit sets, counters, multimaps).
-3. **`import linq;`**: lazy, composable queries over all of the above, which
+3. **`import std.linq;`**: lazy, composable queries over all of the above, which
    compile down to the loop you'd write by hand.
 
 ## List, Slice and Map
@@ -55,7 +55,8 @@ on its own, `[1, 2]` is a fixed array).
 ### `Slice<T>`
 
 A view of contiguous elements: a `List`, part of one (`xs.sub(a, b)`), or
-memory from an `Arena`. Every `List` has these too.
+memory from an `Arena` (an `ArenaSlice<T>` has them all, checked against the
+arena's `reset()`/`free()` on the way in). Every `List` has these too.
 
 | Kind | Methods |
 |---|---|
@@ -94,7 +95,7 @@ types) to compare contents.
 ## The `collections` module
 
 ```bismuth
-import collections;
+import std.collections;
 
 struct Job { str name; int priority; }
 
@@ -167,14 +168,14 @@ and `?.1` the value. Every type has `len`, `isEmpty`, `toList`, `iter`,
 
 ## Queries with `linq`
 
-`import linq;` adds `.query()` to `List`, `Slice`, `Map` (as `(K, V)`
+`import std.linq;` adds `.query()` to `List`, `Slice`, `Map` (as `(K, V)`
 pairs) and every `collections` type, and lets you start queries from
 `linq.range(start, count)`, `linq.rangeStep(start, end, step)`,
 `linq.repeat(x, n)`, `linq.empty<T>()`, `linq.from(slice)` and
 `linq.fromIter(it)` (any struct with `next(ref self) : T?`).
 
 ```bismuth
-import linq;
+import std.linq;
 
 struct Player { str name; str team; int score; }
 

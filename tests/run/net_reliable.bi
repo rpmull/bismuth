@@ -1,8 +1,8 @@
 // Reliable UDP ({ reliable: true }) through a relay that drops and
 // duplicates datagrams, lz4-compressed messages ({ compress: .lz4 }) over
 // UDP and TCP, and the lz4 block format itself.
-import net;
-import lz4;
+import std.net;
+import std.io.compression.lz4;
 
 struct Msg {
     int n;

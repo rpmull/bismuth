@@ -87,7 +87,7 @@ independent**: each one may write only to its own element, and shared data
 can only be read.
 
 ```bismuth
-import image;
+import std.gfx.image;
 
 struct Particle { vec3 pos; vec3 vel; f32 life; }
 
@@ -157,7 +157,12 @@ parallel(tile: 16x16) for x in 0..w, y in 0..h { /* 16×16 tiles per job */ }
 
 When work doesn't fit those patterns, use the synchronized types. The
 compiler rejects writes to plain shared data from a parallel body or a
-spawned task, so these are the only ways to share mutable state.
+spawned task, so these are the only ways to share mutable state. That
+includes objects behind an `Rc`: a task may read an `Rc` it is given, but a
+write through it, in the task or in any function it calls, is an error
+("spawn f: the task writes to the Score behind an Rc shared with other
+threads"). See
+[Memory management](Memory-Management.md#11-memory-and-threads).
 
 ```bismuth
 fn produce(Chan<str> ch, int n) {

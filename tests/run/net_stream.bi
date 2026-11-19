@@ -1,7 +1,7 @@
 // TCP byte streams over loopback: net.tcpListen / tcpConnect, reading
 // lines, exact counts and to the end, half-close, addresses, timeouts,
 // cancellation and many clients at once.
-import net;
+import std.net;
 
 async fn echoLines(net.Listener l) : str ! net.NetError {
     let c = await l.accept(5.s)?;

@@ -1,4 +1,4 @@
-import net;
+import std.net;
 
 struct PlayerState packed(be) {
     u16  id;

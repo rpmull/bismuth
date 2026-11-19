@@ -1,0 +1,295 @@
+# Shaders in Bismuth
+
+Status: implemented (issue #17). Shader stages are Bismuth functions that bic
+checks against a subset of the language and compiles to SPIR-V (Vulkan),
+MSL (Metal) and HLSL (Direct3D 11 and 12) with no external toolchain. The
+same functions stay ordinary functions: CPU code calls them, and `bic run
+--interp` runs them in the IR interpreter. This is stage 3 of
+[graphics.md §3](graphics.md#3-shaders).
+
+```bismuth
+import std.gfx;
+
+struct Vertex { vec2 pos; vec2 uv; Rgba8 color; }          // a vertex buffer: one attribute per field
+struct Varyings { @position vec4 pos; vec2 uv; vec4 color; } // the vertex stage's result
+struct Globals { mat4 proj; }                              // a uniform block
+
+@vertex
+fn spriteVs(Vertex v, @uniform Globals g) : Varyings {
+    Varyings { pos: g.proj * vec4(v.pos, 0.0, 1.0), uv: v.uv, color: v.color.toVec4() }
+}
+
+@fragment
+fn spriteFs(Varyings i, Texture2D tex, Sampler smp) : vec4 {
+    tex.sample(smp, i.uv) * i.color
+}
+
+let vs = core.shader(spriteVs);   // ShaderCode: SPIR-V, MSL, HLSL and the interface, built at compile time
+```
+
+## 1. Stages and their interfaces
+
+A function becomes a shader stage with one attribute:
+
+| Attribute | Stage | Result |
+|---|---|---|
+| `@vertex` | vertex | a struct with one `@position vec4` field (clip space) and the varyings |
+| `@fragment` | fragment | a `vec4` color (target 0), or a struct of `vec4` colors (targets in field order) and an optional `@depth f32` |
+| `@compute(x, y, z)` | compute, workgroup size x × y × z (missing sizes are 1) | nothing: results go to storage buffers |
+
+A stage must be a free, non-generic function. Its parameters say where each
+input comes from, by type and attribute; there is no separate binding
+declaration and no reflection step:
+
+| Parameter | Meaning |
+|---|---|
+| a struct (vertex stage) | a vertex buffer. Slots in parameter order, one attribute per field, locations numbered across the buffers in order. `@instance` makes it per-instance |
+| a struct (fragment stage) | the varyings: the vertex stage's result type. Its `@position` field reads the fragment's window position (`SV_Position`, `[[position]]`, `FragCoord`) |
+| `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
+| `Texture2D` | a texture binding |
+| `Sampler` | a sampler binding |
+| `Slice<T>` / `view Slice<T>` | a read-write / read-only storage buffer of T |
+| `@vertexIndex i32`, `@instanceIndex i32` | vertex stage system values |
+| `@frontFacing bool` | fragment stage |
+| `@globalId ivec3`, `@localId ivec3`, `@groupId ivec3`, `@localIndex i32` | compute stage |
+
+Fields of interface structs take `@position`, `@depth` and `@flat` (no
+interpolation; integer varyings are flat anyway).
+
+Vertex attribute fields are `f32`, `vec2`–`vec4`, `i32`, `u32`, `ivec2`–`ivec3`
+or `Rgba8` (four normalized bytes, read in shader code with `toVec4()`, as
+in Dear ImGui's 20-byte `ImDrawVert`). Varyings are the same types except
+`Rgba8`.
+
+### Layouts come from the types
+
+The CPU struct is the layout: field offsets, sizes and strides are the ones
+`sizeof`/`offsetof` report, and the GPU reads those bytes unchanged.
+
+- **Vertex buffers**: stride = `sizeof(T)`, each attribute at its field's
+  offset with a format from its type (`Float2`, `Unorm8x4`, ...).
+- **Uniform blocks** are std140 on Vulkan, a cbuffer with `packoffset` on D3D
+  and a packed struct with explicit padding on Metal, all at the CPU
+  offsets. bic checks that those offsets are valid GPU offsets and says
+  what to change when they are not: a `vec3`/`vec4`/`mat4` must start on 16
+  bytes (`@align(16)`), arrays hold 16-byte elements (`vec4`, `mat4`), and
+  `bool` (1 byte on the CPU, 4 on GPUs) is refused in favor of `u32`.
+- **Storage buffers** are std430 on Vulkan (structured buffers on D3D,
+  device pointers on Metal); the element stride is `sizeof(T)` and bic
+  rejects elements whose GPU stride would differ (`Slice<vec3>` is 12 bytes
+  a element on the CPU and 16 on GPUs).
+
+### Bindings
+
+Each resource parameter gets one binding per backend, recorded in the
+`ShaderCode` (see §3), so a renderer reads them instead of following a
+convention:
+
+| Backend | Uniform block | Texture | Sampler | Storage buffer | Vertex buffer i |
+|---|---|---|---|---|---|
+| Vulkan | set S, binding k (`UNIFORM_BUFFER`) | set S, binding k (`SAMPLED_IMAGE`) | set S, binding k (`SAMPLER`) | set S, binding k (`STORAGE_BUFFER`) | binding i |
+| Metal | `[[buffer(n)]]` | `[[texture(n)]]` | `[[sampler(n)]]` | `[[buffer(n)]]` | `[[buffer(16 + i)]]` via `[[stage_in]]` |
+| D3D | `register(bN)` | `register(tN)` | `register(sN)` | `register(uN)`, read-only: `register(tN)` | input slot i, semantic `TEXCOORD<location>` |
+
+S is 0 for vertex and compute stages and 1 for fragment stages, so a
+pipeline's two stages never collide; k is the resource's position among
+the stage's resource parameters. Metal and D3D number each class from 0 in
+parameter order (uniform and storage buffers share Metal's buffer table).
+
+### Conventions shared by the three outputs
+
+- Clip space has y up and depth 0..1, as in D3D and Metal. The SPIR-V
+  vertex stage negates `position.y`, so Vulkan renders the same image with
+  a normal (positive-height) viewport; as a consequence a Vulkan pipeline
+  sees the triangle's winding flipped, and `frontFace` must be the reverse
+  of the D3D/Metal setting.
+- Texture coordinates start at the top-left texel; fragment positions at
+  the top-left pixel (pixel centers at .5).
+- Matrices are column-major (`mat4.m[col * 4 + row]`), as uniform data and
+  in code; `m * v` is the matrix times a column vector everywhere.
+- Every output's entry point is `<function>_main`.
+
+## 2. The shader subset
+
+Shader code is the stage function and every function it calls,
+transitively, including std functions (which compile from their Bismuth
+bodies unless they map to a GPU built-in). The checker reports anything
+outside the subset at the offending expression, prefixed with
+`shader <stage>:`.
+
+**In the subset**: `bool`, `i32`, `u32`, `f32`; `int`/`i64`/`u64` as local
+values (computed in 32 bits on the GPU: loop counters and indices);
+`vec2`–`vec4`, `ivec2`–`ivec3`, `mat4`; structs of these, generic ones
+included; fixed arrays `[N]T`; plain enums; `const`s; `let`/`var`,
+assignment and compound assignment; `if`/`else` (as statements and values),
+`?:`, `&&`/`||` (lazy), `while`, `for` over ranges and fixed arrays,
+`break`, `continue`, `return`; struct and array literals; numeric
+conversions (`f32(i)`); operator methods (`opAdd`, ...) and ordinary
+methods taking `self` or `view self`; calls of other non-stage functions;
+`discard()` in fragment stages; `sizeof`/`offsetof`.
+
+**Not in the subset** (each with its own error): `str` and string
+interpolation (so `print`), `f64` (Metal has no doubles), 8- and 16-bit
+integers and `char`, the heap (`new`, `Rc`, `List`, `Map`, arenas),
+closures and function values, nullable types, results and `?`, pointers and
+`unsafe`, `async`/`await`/`spawn`, `parallel for`, `defer`, `match` (use `if`
+for now), tuples, enums with data, ranged types (their checks don't run on
+GPUs), recursion, `ref` parameters and `ref self` methods (for now:
+return the new value), C functions other than the math ones std uses, and a
+storage buffer's `len()` (Metal has no buffer lengths: pass counts in a
+uniform block).
+
+**What differs from the CPU**: `int` wraps at 32 bits on the GPU and at
+64 on the CPU (32-bit types wrap the same on both); an out-of-range array
+or buffer index or a failed conversion panics on the CPU (with checks on)
+and is undefined on the GPU; float results differ in the last bits (and
+transcendental functions more, depending on the driver); `discard()`
+panics on the CPU.
+
+### Built-ins
+
+Shader code uses the same library as CPU code. The prelude's vector and
+matrix methods (`+ - * /`, `dot`, `cross`, `length`, `distance`, `lerp`,
+`min`, `max`, `abs`, swizzles like `v.xy` and `v.zyx`, `mat4 * vec4`,
+`mat4 * mat4`, `transposed`, ...) map to the GPU languages' operators and
+built-in functions; the rest compiles from their Bismuth bodies
+(`normalized`, `mat4.translate`, `mat4.perspective`, `sin(Angle)` ...). The
+prelude's `std/core/shader.bi` adds, with CPU implementations:
+
+- `Texture2D` (`size()`, `load(ivec2)`, `sample(Sampler, vec2)`,
+  `sampleLevel(Sampler, vec2, f32)`), built on the CPU from texels
+  (`Texture2D.new(w, h, slice)`), and `Sampler` (`filter: Nearest/Linear`,
+  `wrap: Clamp/Repeat`, which the CPU implementation follows; on the GPU the
+  renderer's sampler object decides).
+- `Rgba8` and `toVec4()`; `discard()`.
+- `fract`, `mix`, `step`, `smoothstep`, `saturate`, `exp`, `exp2`, `ln`,
+  `log2`, `inverseSqrt`, `trunc`, `atan`; and on `vec2`–`vec4`: `floor`,
+  `ceil`, `round`, `fract`, `sqrt`, `clamp`, `saturate`, `step`, and
+  `reflect` on `vec3`; `vec4(vec2, f32, f32)`.
+
+## 3. Getting the code into a program: `core.shader`
+
+`core.shader(f)` is a compile-time intrinsic. Its argument names a stage
+function (`core.shader(spriteVs)`, `core.shader(gfx.uiFs)`), and its value
+is a `ShaderCode` (prelude, `std/core/shader.bi`) whose strings point at
+constant data in the executable: nothing is compiled or allocated at run
+time, and no tool is needed at build time.
+
+```bismuth
+struct ShaderCode {
+    ShaderStage stage;      // Vertex, Fragment, Compute
+    str name;               // the Bismuth function
+    str entry;              // entry point in all three languages: <name>_main
+    str spirv;              // SPIR-V 1.3 module bytes (Vulkan 1.1)
+    str msl;                // MSL 2.0 source: newLibraryWithSource at load
+    str hlsl;               // HLSL source: D3DCompile vs_5_0/ps_5_0/cs_5_0 at load
+    i32 groupX; i32 groupY; i32 groupZ;            // compute workgroup size
+    i32 bufferCount;  [8]ShaderVertexBuffer buffers;   // stride, instance
+    i32 attrCount;    [16]ShaderVertexAttr attrs;      // location, buffer, offset, format
+    i32 bindingCount; [16]ShaderBinding bindings;      // kind, slot, size, set, binding, metal, hlsl
+}
+```
+
+`code.binding(ShaderBindingKind.Texture, 0)` finds a binding by kind and
+slot. `bic shader file.bi [-o dir] [--entry fn]` writes each stage as
+`<fn>.spv`, `<fn>.metal` and `<fn>.hlsl`, for inspection and for tools
+like spirv-val, RenderDoc or a shader cache.
+
+### For the renderer (#16)
+
+The shape proposed for #16: a pipeline takes two `ShaderCode`s and builds
+everything from them.
+
+```bismuth
+let vs = core.shader(gfx.spriteVs);
+let fs = core.shader(gfx.spriteFs);
+let pip = dev.pipeline({ vertex: vs, fragment: fs, blend: .alpha, colorFormat: dev.swapchainFormat() })?;
+```
+
+- **Vulkan**: `vkCreateShaderModule(vs.spirv)`, entry `vs.entry`; vertex
+  input bindings from `vs.buffers` (binding i, stride, input rate) and
+  attributes from `vs.attrs` (location, binding, format, offset); one
+  descriptor set layout per stage (set 0 from `vs.bindings`, set 1 from
+  `fs.bindings`, with the stage's visibility). Front face: see §1.
+- **D3D11/D3D12**: `D3DCompile(vs.hlsl, entry: vs.entry, target "vs_5_0")`
+  (cached by hash when wanted); input layout elements `TEXCOORD`,
+  semantic index = location, input slot = buffer, per-instance from
+  `buffers[i].instance`; registers from `bindings[k].hlsl` (D3D12 root
+  signature: per-stage descriptor tables over the same registers).
+- **Metal**: `newLibraryWithSource(vs.msl)`, function `vs.entry`;
+  `MTLVertexDescriptor` attribute `location` at `bufferIndex 16 + buffer`;
+  set buffers, textures and samplers at `bindings[k].metal`.
+- **Compute**: the same with `groupX..Z` as the threadgroup size Metal
+  needs at dispatch (Vulkan and D3D compile it into the shader).
+
+The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
+(`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),
+`spriteVs`/`spriteFs` (`SpriteVertex` = `vec2 pos; vec2 uv; vec4 color`,
+`Transform`, texture and sampler) and `uiVs`/`uiFs` (`UiVertex` = `vec2 pos;
+vec2 uv; Rgba8 color`, 20 bytes; `UiUniforms { vec2 scale; vec2 offset }`
+with `UiUniforms.forScreen(w, h)`; an atlas texture and sampler) for the
+GUI (#21).
+
+## 4. How bic compiles them
+
+```
+checked AST of the stage and its callees ──builder──▶ shader IR ──▶ SPIR-V (binary)
+     (compiler/shader_build.go)            (compiler/shader)  ├──▶ MSL (text)
+                                                              └──▶ HLSL (text)
+```
+
+The stage is checked like any function; after the whole program is
+checked, `CheckShaders` builds a small typed and structured IR from the
+checked AST of each stage and everything it calls, then runs the three
+emitters. `core.shader` lowers to a `ShaderCode` constant.
+
+**Why not from bic's SSA IR**, as §3 of graphics.md first proposed: that IR
+is the right input for CPUs and the wrong one for GPUs. By the time code
+is in it, vectors and matrices are byte offsets into stack slots, struct
+fields are `PtrAdd`s, and the optimizer has turned loops and branches into
+an arbitrary CFG. SPIR-V for Vulkan needs typed values, typed access
+chains and structured control flow (selection and loop merges), and the
+text languages need the same structure to print. The shader IR keeps those
+(vector, matrix, struct and array values, member and element accesses,
+`if`/`loop`/`break`/`continue`), and recovering them from the general IR
+would be a decompiler. The CPU side still goes through the SSA IR: the
+same functions are compiled by the normal pipeline and run in the IR
+interpreter.
+
+**Mapping.** `vecN`/`ivecN`/`mat4` become native vectors and matrices.
+Calls of prelude vector and matrix methods become operators and built-ins;
+the C math functions std's bodies call (`sinf`, `floorf`, `powf`, ...)
+become GLSL.std.450 instructions, `sin`, `floor`... Other functions become
+helper functions in the output, callees first. Expression blocks, `if`
+values and lazy operands that need statements are spilled into locals. In
+SPIR-V, locals are `Function` variables (drivers promote them), `&&`, `||`
+and `?:` are selection constructs joined by `OpPhi`, and uniform and
+storage data have their own explicitly laid-out types (`Offset`,
+`ArrayStride`, `MatrixStride`) converted member by member to the logical
+types code uses. The text emitters do the same with `_layout` structs and
+conversion functions, `make_T` constructors in HLSL, and statements in
+place of HLSL's eager `?:`/`&&` when an operand can have effects.
+
+**Verification.** Go tests validate every output of a set of shader
+programs (and the built-ins) with `spirv-val --target-env vulkan1.1` and
+HLSL with `glslangValidator -D` (when installed), and check MSL's shape
+(no Metal compiler on Linux; macOS runs come with the renderer). A
+compute shader runs natively on the CPU, in the IR interpreter and through
+Vulkan (lavapipe in CI) from the SPIR-V bic wrote, and the three results
+are compared; and std.gfx's color and GUI shaders draw the same triangles
+in a software rasterizer that calls them as functions and through Vulkan
+into an offscreen image, pixel for pixel (`tests/gpu_test.go`, with small
+dlopen-based harnesses in `tests/gpu`). Not verified yet: the MSL with a
+Metal compiler and the HLSL with D3DCompile/dxc, which need the macOS and
+Windows runners (#16 will load them there).
+
+## 5. Later
+
+- `match` on plain enums and integers, `ref` parameters (SPIR-V function
+  pointers, HLSL `inout`, MSL references), `ref self` methods.
+- Texture arrays, cube maps, depth textures and comparison samplers,
+  storage textures, and atomics and workgroup memory for compute.
+- Push constants / root constants for small per-draw data.
+- A build-time cache of compiled HLSL/MSL (DXBC/DXIL, metallib) where a
+  platform compiler exists, keyed by the source hash.
+- Specialization constants (pipeline-time `const`s).

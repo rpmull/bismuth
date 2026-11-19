@@ -2,7 +2,8 @@
 # Runs every program that has an expected output with bic and compares
 # stdout byte for byte: samples/*.bi and tests/run/*.bi, each beside its
 # .out file. tests/errors/*.bi must fail to type-check with their
-# "// error:" messages. Run from the repository root:
+# "// error:" messages. A program named name_windows.bi, name_linux.bi or
+# name_darwin.bi runs only on that OS. Run from the repository root:
 #
 #   tools/ci/check-programs.sh path/to/bic [bic flags, e.g. --interp]
 #
@@ -11,11 +12,19 @@ set -uo pipefail
 bic=$1
 shift
 case "$bic" in /*) ;; *) bic="$PWD/$bic" ;; esac
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) hostos=windows ;;
+  Darwin) hostos=darwin ;;
+  *) hostos=linux ;;
+esac
 fail=0
 pass=0
 for f in samples/*.bi tests/run/*.bi; do
   want="${f%.bi}.out"
   [ -f "$want" ] || continue
+  case "$f" in
+    *_windows.bi | *_linux.bi | *_darwin.bi) [ "${f%_"$hostos".bi}" != "$f" ] || continue ;;
+  esac
   dir=$(dirname "$f")
   name=$(basename "$f")
   got=$(mktemp)

@@ -23,7 +23,9 @@ func finalType(e Expr) Type {
 
 // expr lowers e including its contextual conversion.
 func (L *Lower) expr(e Expr) lval {
+	old := L.setPos(e.P())
 	r := L.raw(e)
+	defer func() { L.fs.pos = old }()
 	to := e.Conv()
 	from := e.Ty()
 	if to == nil || to == from || from == Type(tUInt) || from == Type(tUFlt) {
@@ -201,6 +203,12 @@ func (L *Lower) argVal(e Expr, mode ParamMode, t Type) *ir.Value {
 		return L.addrOf(e)
 	case PView:
 		return L.placePtr(e)
+	}
+	if isVoid(t) {
+		// a void parameter (T = void, as in Result.or(())) carries no
+		// value: evaluate the argument and pass a dummy word
+		L.discard(e)
+		return L.i64(0)
 	}
 	if L.isAgg(t) {
 		return L.ownedPtr(e)

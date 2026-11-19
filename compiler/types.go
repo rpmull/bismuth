@@ -104,6 +104,7 @@ type Field struct {
 	Index   int
 	Offset  int64
 	Pos     Pos
+	Attrs   []Attr // @position, @depth, @flat on shader interface structs
 }
 
 // StructT is a concrete struct type (generic structs are instantiated).
@@ -213,10 +214,20 @@ func (f *FuncT) String() string {
 // CFnT is a pointer to a C function (`extern c fn(i32, *u8) : i32`): one
 // machine word, called with the target's C calling convention. Values come
 // from raw addresses (dlsym, GetProcAddress, COM vtables) through
-// core.bitcast, and calls through one need unsafe.
+// core.bitcast, and calls through one need unsafe. A variadic one
+// (`extern c fn(*u8, ...) : i32`) takes more arguments after Params, with
+// C's default promotions, as a variadic `extern c fn` declaration does.
+//
+// With COM set (`extern com fn(*T, ...) : R`) it points to a COM method,
+// a C++ member function whose first parameter is the object (this). On
+// Windows such a method returns every struct through a hidden pointer
+// passed after this, not first or in RAX as a C function does; elsewhere
+// it is called as a C function. A COM method is never variadic.
 type CFnT struct {
-	Params []Type
-	Ret    Type
+	Params   []Type
+	Ret      Type
+	Variadic bool
+	COM      bool
 }
 
 func (f *CFnT) String() string {
@@ -224,24 +235,46 @@ func (f *CFnT) String() string {
 	for _, p := range f.Params {
 		s = append(s, p.String())
 	}
-	r := "extern c fn(" + strings.Join(s, ", ") + ")"
+	if f.Variadic {
+		s = append(s, "...")
+	}
+	kw := "extern c fn("
+	if f.COM {
+		kw = "extern com fn("
+	}
+	r := kw + strings.Join(s, ", ") + ")"
 	if f.Ret != nil && f.Ret != Type(tVoid) {
 		r += " : " + f.Ret.String()
 	}
 	return r
 }
 
-func mkCFn(ps []Type, ret Type) *CFnT {
+func mkCFn(ps []Type, ret Type, variadic bool) *CFnT {
 	var b strings.Builder
 	for _, p := range ps {
 		b.WriteString(typeKey(p) + ",")
+	}
+	if variadic {
+		b.WriteString("...")
 	}
 	b.WriteString("->" + typeKey(ret))
 	k := b.String()
 	if f, ok := tt.cfn[k]; ok {
 		return f
 	}
-	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret}
+	f := &CFnT{Params: append([]Type(nil), ps...), Ret: ret, Variadic: variadic}
+	tt.cfn[k] = f
+	return f
+}
+
+// mkComFn returns the COM method pointer type extern com fn(ps) : ret.
+func mkComFn(ps []Type, ret Type) *CFnT {
+	c := mkCFn(ps, ret, false)
+	k := "com:" + typeKey(c)
+	if f, ok := tt.cfn[k]; ok {
+		return f
+	}
+	f := &CFnT{Params: c.Params, Ret: ret, COM: true}
 	tt.cfn[k] = f
 	return f
 }

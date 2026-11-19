@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"git.philab.io/ryan/bismuth/compiler/dbg"
 	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
@@ -61,6 +62,7 @@ const (
 	sNonLazyPtr = 0x6
 	sPureInstr  = 0x80000000
 	sSomeInstr  = 0x400
+	sAttrDebug  = 0x02000000
 
 	nUndf = 0x0
 	nExt  = 0x1
@@ -255,7 +257,14 @@ func Link(p *elf.Program, libs map[string]string, needed []string, name string) 
 	addCmd(72 + 2*80) // __TEXT: __text, __const
 	addCmd(72 + 2*80) // __DATA_CONST: __got, __const
 	addCmd(72 + 2*80) // __DATA: __data, __bss
-	addCmd(72)        // __LINKEDIT
+	// __DWARF: debug information (not mapped readable), before __LINKEDIT,
+	// which the code signature must end
+	var dwarf []dbg.Section
+	if p.Debug != nil {
+		dwarf = dbg.DWARF(p.Debug, 0) // sized here, written below at the code's address
+		addCmd(72 + 80*int64(len(dwarf)))
+	}
+	addCmd(72) // __LINKEDIT
 	addCmd(48)        // LC_DYLD_INFO_ONLY
 	addCmd(24)        // LC_SYMTAB
 	addCmd(80)        // LC_DYSYMTAB
@@ -288,6 +297,15 @@ func Link(p *elf.Program, libs map[string]string, needed []string, name string) 
 	linkOff := dOff + dFileSize
 	// (file offsets equal addresses minus base: __TEXT starts at file 0)
 	addr := func(off int64) int64 { return base + off }
+	dwarfOff, dwarfSize := linkOff, int64(0)
+	if p.Debug != nil {
+		dwarf = dbg.DWARF(p.Debug, uint64(addr(textOff)))
+		for _, s := range dwarf {
+			dwarfSize += int64(len(s.Data))
+		}
+		dwarfSize = alignUp(dwarfSize, pageSize)
+		linkOff += dwarfSize
+	}
 
 	secBase := func(s elf.Section) int64 {
 		switch s {
@@ -330,6 +348,14 @@ func Link(p *elf.Program, libs map[string]string, needed []string, name string) 
 	copy(out[rodataOff:], p.Rodata)
 	copy(out[relroOff:], p.Relro)
 	copy(out[dataOff:], p.Data)
+	var dwarfSects []*section
+	at := dwarfOff
+	for _, s := range dwarf {
+		copy(out[at:], s.Data)
+		dwarfSects = append(dwarfSects, &section{name: "__" + s.Name[1:], seg: "__DWARF",
+			addr: addr(dOff+dVMSize) + at - dwarfOff, size: int64(len(s.Data)), offset: at, align: 1, flags: sAttrDebug})
+		at += int64(len(s.Data))
+	}
 
 	// Rebase and bind opcodes.
 	type fix struct {
@@ -509,7 +535,11 @@ func Link(p *elf.Program, libs map[string]string, needed []string, name string) 
 				{name: "__data", seg: "__DATA", addr: addr(dataOff), size: int64(len(p.Data)), offset: dataOff, align: maxi(p.DataAlign, 1)},
 				{name: "__bss", seg: "__DATA", addr: addr(bssOff), size: p.BssSize, align: maxi(p.BssAlign, 1), flags: sZerofill},
 			}},
-		{name: "__LINKEDIT", vmaddr: addr(dOff + dVMSize), vmsize: alignUp(linkSize, pageSize), fileoff: linkOff, filesz: linkSize, maxprot: vmRead, initpro: vmRead},
+		{name: "__LINKEDIT", vmaddr: addr(dOff + dVMSize + dwarfSize), vmsize: alignUp(linkSize, pageSize), fileoff: linkOff, filesz: linkSize, maxprot: vmRead, initpro: vmRead},
+	}
+	if len(dwarfSects) > 0 {
+		dw := &segment{name: "__DWARF", vmaddr: addr(dOff + dVMSize), vmsize: dwarfSize, fileoff: dwarfOff, filesz: dwarfSize, sects: dwarfSects}
+		segs = append(segs[:len(segs)-1], dw, segs[len(segs)-1])
 	}
 
 	// Header and load commands.

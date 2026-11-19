@@ -1,4 +1,4 @@
-// Package pe writes x86-64 Windows console executables (PE32+). It is the
+// Package pe writes x86-64 Windows executables (PE32+). It is the
 // Windows twin of package elf, linking the same elf.Program: it lays out
 // code and data, resolves code relocations, builds the import tables (the
 // IAT is the GOT: imported functions are called through it), base
@@ -10,6 +10,7 @@
 //	.text   entry stub, then code                       (RX)
 //	.rdata  read-only data, import directory and names  (R)
 //	.data   IAT, local GOT, relro data, data, then bss  (RW)
+//	.rsrc   resources: manifest, icon, version (rsrc.go) (R)
 //	.reloc  base relocations                            (R, discardable)
 //
 // C runtime functions come from ucrtbase.dll (the Universal C Runtime, part
@@ -23,6 +24,7 @@ import (
 	"sort"
 	"strings"
 
+	"git.philab.io/ryan/bismuth/compiler/dbg"
 	"git.philab.io/ryan/bismuth/compiler/elf"
 	"git.philab.io/ryan/bismuth/compiler/x86"
 )
@@ -54,6 +56,7 @@ const (
 	relBasedDir  = 10
 	dirImport    = 1
 	dirBaseReloc = 5
+	dirDebug     = 6
 	dirIAT       = 12
 )
 
@@ -117,16 +120,30 @@ type Config struct {
 	// without a console window (stdout and stderr then go nowhere unless
 	// redirected).
 	GUI bool
+	// Resources go in the .rsrc section. nil, or an empty Manifest, gets
+	// the default manifest (see Manifest).
+	Resources *Resources
+	// PDBName is the PDB file the image names in its CodeView debug
+	// directory entry when the program has debug information.
+	PDBName string
 }
 
 // LinkWith is Link with image settings.
 func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error) {
+	img, _, err := LinkDebug(p, libs, cfg)
+	return img, err
+}
+
+// LinkDebug is LinkWith that also returns a PDB with the program's debug
+// information (p.Debug; nil without it). The image's debug directory names
+// the PDB as cfg.PDBName with the PDB's GUID and age.
+func LinkDebug(p *elf.Program, libs map[string]string, cfg Config) (_ []byte, pdb []byte, _ error) {
 	if p.Entry == "" {
-		return nil, fmt.Errorf("pe: no entry function")
+		return nil, nil, fmt.Errorf("pe: no entry function")
 	}
 	stub, stubRel, err := startStub(p.Entry)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stubLen := int64(len(stub))
 	text := append(append([]byte{}, stub...), p.Text...)
@@ -141,7 +158,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	for i := range syms {
 		s := &syms[i]
 		if _, dup := defs[s.Name]; dup {
-			return nil, fmt.Errorf("pe: duplicate symbol %s", s.Name)
+			return nil, nil, fmt.Errorf("pe: duplicate symbol %s", s.Name)
 		}
 		if s.Section == elf.Text {
 			s.Off += stubLen
@@ -149,7 +166,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		defs[s.Name] = s
 	}
 	if s, ok := defs[p.Entry]; !ok || s.Section != elf.Text {
-		return nil, fmt.Errorf("pe: entry %s is not a defined function", p.Entry)
+		return nil, nil, fmt.Errorf("pe: entry %s is not a defined function", p.Entry)
 	}
 
 	// Slots referenced through the GOT: imports go to the IAT, defined
@@ -161,7 +178,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	for _, r := range relocs {
 		if r.Kind != x86.RelGOTPC32 {
 			if _, ok := defs[r.Sym]; !ok {
-				return nil, fmt.Errorf("pe: direct reference to undefined symbol %s (imports must go through the GOT)", r.Sym)
+				return nil, nil, fmt.Errorf("pe: direct reference to undefined symbol %s (imports must go through the GOT)", r.Sym)
 			}
 			continue
 		}
@@ -173,7 +190,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 			continue
 		}
 		if p.ImportData[r.Sym] {
-			return nil, fmt.Errorf("pe: imported data object %s is not supported on Windows", r.Sym)
+			return nil, nil, fmt.Errorf("pe: imported data object %s is not supported on Windows", r.Sym)
 		}
 		if imported[r.Sym] {
 			continue
@@ -189,7 +206,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	}
 	for _, r := range p.DataRelocs {
 		if _, ok := defs[r.Sym]; !ok {
-			return nil, fmt.Errorf("pe: data pointer to imported symbol %s is not supported on Windows", r.Sym)
+			return nil, nil, fmt.Errorf("pe: data pointer to imported symbol %s is not supported on Windows", r.Sym)
 		}
 	}
 	var dlls []*dll
@@ -233,6 +250,23 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		rdata.WriteString(d.name)
 		rdata.WriteByte(0)
 	}
+	// with debug information: a CodeView debug directory entry naming the
+	// PDB (RSDS: GUID, age, file name)
+	var guid [16]byte
+	debugDirOff, rsdsOff, rsdsLen := int64(-1), int64(0), int64(0)
+	if p.Debug != nil {
+		guid = dbg.PDBGUID(p.Text, p.Rodata, p.Data, []byte(cfg.PDBName))
+		pad(&rdata, 4)
+		debugDirOff = int64(rdata.Len())
+		rdata.Write(make([]byte, 28))
+		rsdsOff = int64(rdata.Len())
+		rdata.WriteString("RSDS")
+		rdata.Write(guid[:])
+		binary.Write(&rdata, binary.LittleEndian, uint32(pdbAge))
+		rdata.WriteString(cfg.PDBName)
+		rdata.WriteByte(0)
+		rsdsLen = int64(rdata.Len()) - rsdsOff
+	}
 
 	// .data: IAT, local GOT, relro, data; bss after the file bytes.
 	var data bytes.Buffer
@@ -258,12 +292,24 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	dataVirt := bssOff + p.BssSize
 
 	// Section RVAs.
-	nsec := 4
+	res := Resources{}
+	if cfg.Resources != nil {
+		res = *cfg.Resources
+	}
+	if res.Manifest == "" {
+		res.Manifest = Manifest(cfg.GUI)
+	}
+	nsec := 5
 	headersSize := alignUp(dosHeaderSize+4+coffSize+optSize+int64(nsec)*sectHdrSize, fileAlign)
 	textRVA := int64(sectAlign)
 	rdataRVA := alignUp(textRVA+int64(len(text)), sectAlign)
 	dataRVA := alignUp(rdataRVA+maxi(int64(rdata.Len()), 1), sectAlign)
-	relocRVA := alignUp(dataRVA+maxi(dataVirt, 1), sectAlign)
+	rsrcRVA := alignUp(dataRVA+maxi(dataVirt, 1), sectAlign)
+	rsrc, err := buildRsrc(&res, rsrcRVA)
+	if err != nil {
+		return nil, nil, err
+	}
+	relocRVA := alignUp(rsrcRVA+int64(len(rsrc)), sectAlign)
 
 	secBase := func(s elf.Section) int64 {
 		switch s {
@@ -297,11 +343,11 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 				S = dataRVA + iatSlot[r.Sym]
 			}
 		default:
-			return nil, fmt.Errorf("pe: unknown relocation kind %d", r.Kind)
+			return nil, nil, fmt.Errorf("pe: unknown relocation kind %d", r.Kind)
 		}
 		v := S + r.Addend - P
 		if v < -1<<31 || v >= 1<<31 {
-			return nil, fmt.Errorf("pe: relocation to %s out of range", r.Sym)
+			return nil, nil, fmt.Errorf("pe: relocation to %s out of range", r.Sym)
 		}
 		binary.LittleEndian.PutUint32(text[r.Off:], uint32(int32(v)))
 	}
@@ -323,7 +369,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		case elf.Data:
 			off = dataOff + r.Off
 		default:
-			return nil, fmt.Errorf("pe: data relocation in section %s", r.Section)
+			return nil, nil, fmt.Errorf("pe: data relocation in section %s", r.Section)
 		}
 		binary.LittleEndian.PutUint64(db[off:], uint64(imageBase+symRVA(r.Sym)+r.Addend))
 		fixups = append(fixups, dataRVA+off)
@@ -387,6 +433,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		{name: ".text", rva: textRVA, virt: int64(len(text)), body: text, flags: scnCode | scnExec | scnRead},
 		{name: ".rdata", rva: rdataRVA, virt: int64(rdata.Len()), body: rb, flags: scnInitData | scnRead},
 		{name: ".data", rva: dataRVA, virt: dataVirt, body: db, flags: scnInitData | scnRead | scnWrite},
+		{name: ".rsrc", rva: rsrcRVA, virt: int64(len(rsrc)), body: rsrc, flags: scnInitData | scnRead},
 		{name: ".reloc", rva: relocRVA, virt: int64(reloc.Len()), body: reloc.Bytes(), flags: scnInitData | scnRead | scnDiscard},
 	}
 	off := headersSize
@@ -401,7 +448,7 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 			s.virt = 1
 		}
 	}
-	sizeOfImage := alignUp(relocRVA+secs[3].virt, sectAlign)
+	sizeOfImage := alignUp(relocRVA+secs[len(secs)-1].virt, sectAlign)
 
 	out := make([]byte, off)
 	le := binary.LittleEndian
@@ -419,7 +466,11 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 	le.PutUint16(o[0:], 0x20b) // PE32+
 	o[2] = 14                  // linker version
 	le.PutUint32(o[4:], uint32(secs[0].rawSize))
-	le.PutUint32(o[8:], uint32(secs[1].rawSize+secs[2].rawSize+secs[3].rawSize))
+	var initData int64
+	for _, s := range secs[1:] {
+		initData += s.rawSize
+	}
+	le.PutUint32(o[8:], uint32(initData))
 	le.PutUint32(o[16:], uint32(textRVA)) // entry: the stub at the start of .text
 	le.PutUint32(o[20:], uint32(textRVA))
 	le.PutUint64(o[24:], imageBase)
@@ -449,7 +500,16 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		dir(dirImport, rdataRVA+importDirOff, importDirSize)
 		dir(dirIAT, dataRVA, iatSize)
 	}
+	dir(dirResource, rsrcRVA, int64(len(rsrc)))
 	dir(dirBaseReloc, relocRVA, int64(reloc.Len()))
+	if debugDirOff >= 0 {
+		dir(dirDebug, rdataRVA+debugDirOff, 28)
+		e := rb[debugDirOff:]
+		le.PutUint32(e[12:], 2) // IMAGE_DEBUG_TYPE_CODEVIEW
+		le.PutUint32(e[16:], uint32(rsdsLen))
+		le.PutUint32(e[20:], uint32(rdataRVA+rsdsOff))
+		le.PutUint32(e[24:], uint32(secs[1].fileOff+rsdsOff))
+	}
 	sh := o[optSize:]
 	for i, s := range secs {
 		e := sh[i*sectHdrSize:]
@@ -461,5 +521,14 @@ func LinkWith(p *elf.Program, libs map[string]string, cfg Config) ([]byte, error
 		le.PutUint32(e[36:], s.flags)
 		copy(out[s.fileOff:], s.body)
 	}
-	return out, nil
+	if p.Debug != nil {
+		pdb = dbg.PDB(p.Debug, dbg.PDBImage{
+			GUID: guid, Age: pdbAge, TextSection: 1, TextOffset: uint32(stubLen),
+			TextFlags: secs[0].flags, SectionHeaders: append([]byte(nil), sh[:len(secs)*sectHdrSize]...),
+		})
+	}
+	return out, pdb, nil
 }
+
+// pdbAge is the age of every PDB written: each build writes a new one.
+const pdbAge = 1

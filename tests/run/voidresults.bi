@@ -1,6 +1,7 @@
 // Frontend regressions: Result's methods on `void ! E` (Ok(v) binding a
-// void payload), a `return` running a defer inside a loop that later
-// breaks, and a field of `f()?` used in a larger expression.
+// void payload, `.or(())` passing a void argument), a `return` running a
+// defer inside a loop that later breaks, and a field of `f()?` used in a
+// larger expression.
 enum E { Bad(str why) }
 
 struct R {
@@ -38,7 +39,18 @@ fn countTo(int k) : int ! E {
     n
 }
 
+fn keep<T>(T x) : T { x }
+
+fn noisy() { print("noisy ran"); }
+
 fn main() : void ! E {
+    check(-4).or(());
+    check(4).or(());
+    check(-5).or(noisy());
+    check(-6).orElse(e => print("orElse {e}"));
+    keep(());
+    keep(noisy());
+    print("{check(-7).isOk()} {check(7).isOk()} {check(-7).isErr()} {check(7).isErr()}");
     print("{check(1).isOk()} {check(-1).isErr()} {check(-2).err()}");
     match check(-3) {
         Ok(v) => print("ok"),

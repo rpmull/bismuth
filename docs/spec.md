@@ -57,7 +57,7 @@ The compiler warns when a name breaks the convention for its kind.
 | Types, enums, enum variants | PascalCase | `PlayerState`, `Team.Red` |
 | Functions, methods, variables, fields | camelCase | `getValue`, `playerSpeed` |
 | Constants | SCREAMING_CASE | `MAX_PARTICLES` |
-| Modules | lowercase | `net`, `fs` |
+| Modules and namespaces | lowercase, dotted | `std.net.http`, `game.world` |
 
 ### Literals
 
@@ -225,7 +225,7 @@ let log   = (str msg) => { print("[game] {msg}"); };
 
 ### Methods
 
-Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter.
+Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
 
 ```bismuth
 impl Player {
@@ -238,6 +238,8 @@ impl Player {
 
 ref player.takeHit(25);     // `ref` marks the mutating call
 ```
+
+A `?` or `!` after a `ref`-marked call applies to the call's result: `ref f.write(text)?` is `(ref f.write(text))?`.
 
 ## Structs, enums and layout
 
@@ -259,6 +261,8 @@ let p = Player { id: 1, name: "ryan", pos: vec3(0), team: Team.Red };
 ```
 
 Structs carry no boilerplate. Equality, hashing, printing and copying are generated, and fields are accessed directly with no getters or setters. Use `priv` to hide a field outside its module.
+
+A struct literal can stand in the head of `if`, `while`, `match` and `for ... in` (`for i in Countdown { n: 3 } { ... }`): no block starts with `name:`, so `T { name: ...` there is a literal. An empty `T {}` in a head is read as `T` followed by the body.
 
 ### Packed layout
 
@@ -362,6 +366,8 @@ enum GameError { from LoadError, from NetError, Quit }
 ### Nullables
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
+The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
+A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through an `Rc`, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
 
 ```bismuth
 let me = players.find(p => p.name == "ryan");   // Player?
@@ -405,10 +411,12 @@ Arenas suit per-frame and per-level data: allocate many objects, then free them 
 let frame = Arena(4.mb);
 defer frame.free();
 
-var particles = frame.alloc<Particle>(MAX_PARTICLES);   // Slice<Particle>
+var particles = frame.alloc<Particle>(MAX_PARTICLES);   // ArenaSlice<Particle>
 // ...
 frame.reset();      // reuse the memory next frame, O(1)
 ```
+
+`alloc` returns an `ArenaSlice<T>`, which indexes and iterates like a `Slice<T>` (its other methods are reached through `asSlice()`). It records the arena's generation, which `reset()` and `free()` advance; using the slice afterwards panics with `arena slice used after reset/free` instead of reading reused or freed memory. The arena's bookkeeping lives outside the freed block, so the check is safe after `free()`. `--unchecked` drops the check, as it drops bounds checks.
 
 ### defer
 
@@ -479,6 +487,30 @@ parallel for p in particles reduce (+) alive = 0 {
 
 For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
 
+That includes objects behind an `Rc`. When an `Rc<T>` (or `Weak<T>`) is reachable from what a task is given (a spawned call's arguments and receiver, or the variables a parallel body captures; through fields, tuples, nullables, enums, arrays and type arguments such as `List<Rc<T>>`, but not raw pointers), the code the task runs must not write into a `T` through an `Rc`: no assignment, `ref` argument, `ref` method call or `for ... in ref` whose place goes through one, in the task's body or in any function it calls. Calling a function value the task was given counts as a write, since its code is unknown. Reading is allowed, and so is writing objects the task creates itself. Not checked: what closures handed to a task capture, and writes by the spawning side while a task reads.
+
+## Modules and namespaces
+
+A file is a module. Modules are named with dotted namespaces, as in C#: each part is a lowercase identifier, and the name maps to a path.
+
+```bismuth
+import std.net.http;          // the standard library: std/net/http/
+import std.collections as c;  // under another name
+import game.world;            // your own: game/world.bi beside this file
+
+fn main() {
+    let r = http.get("https://example.com")?;
+    let s = c.Set<int>();
+    world.load("level1");
+}
+```
+
+- **Names.** The last part of the namespace is the name the code uses (`http` for `std.net.http`); `as` picks another. Two imports that would give one file the same name are an error until one is renamed with `as`.
+- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.io.fs`, `std.io.compression.lz4`, `std.os`, `std.time`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
+- **Your modules.** Any other name is a module of your program, found relative to the importing program's directory: `game.world` is `game/world.bi`. Names under `std` are reserved for the standard library, so your files never shadow it.
+- **Per-OS files.** When there's no `world.bi`, `import game.world` takes the target's `world_linux.bi`, `world_windows.bi` or `world_darwin.bi`, or `world_unix.bi` on Linux and macOS. A std namespace is the `.bi` files of its directory, and its per-OS files are chosen the same way.
+- **Explicit.** A module is visible only through an import: `fs.read(...)` without `import std.io.fs;` is an error that names the import to add.
+
 ## Built-ins
 
 ### Vector and matrix math
@@ -511,7 +543,7 @@ eprint("warning: {msg}");                     // to stderr
 
 ### Networking
 
-The `net` module needs one line for the common case. Every option has a default and is set in one struct literal.
+The `std.net` module needs one line for the common case. Every option has a default and is set in one struct literal.
 
 ```bismuth
 let server = net.listen(":7777")?;                      // TCP, defaults
@@ -554,7 +586,7 @@ Mark a function `@hot` and you can edit it while the program runs. Running state
 
 ```bismuth
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) { /* edit me live */ }
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) { /* edit me live */ }
 
 @hot(onReload: rebuildCaches)
 fn loadLevel(str name) : Level ! LoadError { /* ... */ }
@@ -583,6 +615,7 @@ export c fn bismuth_tick(f32 dt) { /* callable from C */ }
 - **Libraries** are named without prefix or extension: `@link("gfx")` links `libgfx.so` on Linux, `gfx.dll` on Windows and `libgfx.dylib` on macOS. Without `@link`, a function comes from the C library. `@cname("c_name")` binds a Bismuth name to a different C symbol.
 - **Strings.** A `str` argument is passed as a `const char*` to its NUL-terminated bytes.
 - **Pointers.** C pointers come in as `*T`. An `unsafe extern c fn` can be called only inside `unsafe`; bindgen marks functions that take or return raw pointers that way, except those a header marks `@bi.safe`.
+- **Structs by value.** `extern c fn`s, C function pointers and `export c fn`s take and return structs by value with the target's C convention: on x86-64, SysV on Linux and macOS and the Microsoft x64 convention on Windows (structs of 1, 2, 4 or 8 bytes in a register, others as a pointer to a copy; results over 8 bytes through a hidden pointer). An `export c fn`'s parameters and result cannot own memory (`str`, `List<T>`, ...), since C copies them bitwise. Bismuth calls an `export c fn` with the same convention C does.
 - **Generated files.** A file whose first line is `// Code generated ... DO NOT EDIT.` is not linted for naming, since its names are C's.
 
 `import c` reads a header directly, as a shortcut while exploring a library:
@@ -601,13 +634,59 @@ let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
 let n = unsafe { strlen("bismuth".cstr()) };
 ```
 
+A C function pointer type can end in `...` for a variadic C function, as an `extern c fn` declaration can. The arguments after the fixed ones get C's default promotions (`f32` to `f64`, integers narrower than 32 bits to `i32`, a `str` to its `const char*`) and are passed as the target's convention wants variadic arguments: on x86-64 SysV the caller sets AL to the number of vector registers used, on Win64 a variadic float also goes in its integer register, and on arm64 Linux (AAPCS64) they travel like fixed arguments. Apple's arm64 ABI, which puts every variadic argument on the stack, is not supported (bic has no Mach-O arm64 target yet). Only `extern c fn` types can be variadic.
+
+```bismuth
+type Snprintf = extern c fn(*u8, u64, *u8, ...) : i32;
+let snprintf = unsafe { core.bitcast<Snprintf>(dl.c().sym("snprintf")) };
+unsafe { snprintf(buf, 64, "%d %.2f %s".cstr(), i32(42), 1.5, "text"); }
+```
+
+A COM method, a C++ member function reached through an object's vtable, has the type `extern com fn(*T, ...) : R`. Its first parameter is the object (`this`) and must be a pointer. Arguments and scalar results go as for `extern c fn`, but on Windows a struct result of any size comes back through a hidden pointer passed after `this`, which is MSVC's rule for member functions: a C function returns a struct of 8 bytes or less in RAX, and passes the pointer for a larger one first. On other targets a member function returns like a C function (the Itanium C++ ABI), so there `extern com fn` is called as `extern c fn` is:
+
+```bismuth
+struct CpuHandle { u64 ptr; }
+// ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart, vtable slot 9
+type GetCpuStart = extern com fn(*u8) : CpuHandle;
+let vtbl = unsafe { mem.cast<*u8>(mem.cast<*u8>(heap)[0]) };
+let start = unsafe { core.bitcast<GetCpuStart>(vtbl[9])(heap) };
+```
+
+A method written in Bismuth for C++ to call (an object Bismuth implements) is an `export c fn` with the hidden pointer spelled out: on Windows, `export c fn getDesc(*Obj obj, *Desc out) : *Desc` stores to `out[0]` and returns `out`.
+
+### Shader stages
+
+A function marked `@vertex`, `@fragment` or `@compute(x, y, z)` is a GPU shader stage, written in a subset of the language and compiled by bic to SPIR-V, MSL and HLSL. Its parameter and result types are its interface, so vertex layouts and bindings come from ordinary structs, and it stays an ordinary function that CPU code can call. `core.shader(f)` gives the compiled stage as a `ShaderCode` value, built at compile time. See [shaders.md](shaders.md).
+
+```bismuth
+struct Vertex { vec2 pos; vec4 color; }                 // a vertex buffer: one attribute per field
+struct Varyings { @position vec4 pos; vec4 color; }     // the vertex stage's result
+struct Transform { mat4 mvp; }
+
+@vertex
+fn colorVs(Vertex v, @uniform Transform t) : Varyings {
+    Varyings { pos: t.mvp * vec4(v.pos, 0.0, 1.0), color: v.color }
+}
+
+@fragment
+fn colorFs(Varyings i) : vec4 { i.color }
+
+let vs = core.shader(colorVs);   // vs.spirv, vs.msl, vs.hlsl, vs.attrs, vs.bindings
+```
+
+- **Parameters.** A struct is a vertex buffer (vertex stage) or the varyings (fragment stage); `@uniform T` is a uniform block; `Texture2D` and `Sampler` are texture and sampler bindings; `Slice<T>` is a storage buffer (`view Slice<T>`: read-only); `@vertexIndex`, `@instanceIndex`, `@frontFacing`, `@globalId`, `@localId`, `@groupId` and `@localIndex` are system values. `@instance` marks a per-instance vertex struct.
+- **Fields** of interface structs take `@position` (clip-space position, and the fragment's window position on input), `@depth` (fragment depth output) and `@flat`.
+- **The subset**: `bool`, `i32`, `u32`, `f32`, vectors, `mat4`, structs, fixed arrays, plain enums, `if`, loops, helper functions and methods. Not strings, the heap, closures, nullables, results, pointers, `f64`, recursion or `match` (yet). `int` is computed in 32 bits on the GPU. Each violation is a compile error at the expression.
+
 ## Full example
 
 This small multiplayer particle demo uses every feature above: C interop, packed network structs, ranged types, ref passing, results, nullables, an arena, nested parallel-for, async networking and hot reload.
 
 ```bismuth
 import raylib as rl;   // raylib.bi: bindings from `bic bindgen raylib.h`
-import net;
+import std.net;
+import std.io.fs;
+import png;            // png.bi beside this file
 
 const MAX_PARTICLES = 4096;
 const TICK_RATE     = 60;
@@ -662,7 +741,7 @@ fn loadSprite(str path) : rl.Texture ! LoadError {
 }
 
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) {
+fn updateParticles(ref ArenaSlice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;

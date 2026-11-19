@@ -69,7 +69,7 @@ jobs:
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
-        run: go vet ./cmd/... ./std/... ./install/... && go test ./...
+        run: go vet ./cmd/... ./std/... ./install/... && go test -timeout 25m ./...
       - name: builds for every platform
         run: bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+

@@ -9,10 +9,10 @@
 //
 // Space pauses the color cycle; the mouse's x position tints the frame.
 
-import window;
-import gfx;
-import os;
-import time;
+import std.window;
+import std.gfx;
+import std.os;
+import std.time;
 
 struct Args {
     int frames;

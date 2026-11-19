@@ -99,6 +99,14 @@ func (c *Checker) findMethod(t Type, name string, p Pos) *FuncInst {
 	return c.findMethodQuiet(t, name)
 }
 
+// checkPrivMethod rejects a call to a `priv fn` method or static function
+// from outside the module that declares it, as for private fields.
+func (c *Checker) checkPrivMethod(fd *FnDecl, t Type, p Pos) {
+	if fd.Priv && fd.Mod != nil && c.mod != nil && fd.Mod != c.mod {
+		c.errf(p, "%s.%s is private to module %s", t, fd.Name, fd.Mod.Name)
+	}
+}
+
 // ---------------- calls ----------------
 
 // argPos marks calls that are direct call arguments (async calls there may
@@ -129,11 +137,7 @@ func (c *Checker) checkCall1(call *Call, want Type) Type {
 		}
 		s := c.curScope().lookup(fn.Name)
 		if s == nil {
-			if m := c.loadStd(fn.Name); m != nil {
-				c.errf(fn.Pos, "%s is a module, not a function", fn.Name)
-				return tVoid
-			}
-			c.errf(fn.Pos, "undefined function %s", fn.Name)
+			c.errf(fn.Pos, "undefined function %s%s", fn.Name, c.stdHint(fn.Name))
 			c.checkArgsLoose(call)
 			return tVoid
 		}
@@ -217,7 +221,7 @@ func (c *Checker) cfnCall(call *Call, callee Expr, ft *CFnT) Type {
 	}
 	call.Kind = CCFn
 	call.Callee = callee
-	si := &sigInfo{ret: ft.Ret}
+	si := &sigInfo{ret: ft.Ret, variadic: ft.Variadic}
 	for _, p := range ft.Params {
 		si.ptypes = append(si.ptypes, FParam{Mode: PCopy, Type: p})
 		si.names = append(si.names, "")
@@ -278,7 +282,7 @@ func (c *Checker) memberCall(call *Call, m *Member, want Type) Type {
 		return c.cCall(call, m, xv.C)
 	case *IntrinsicModT:
 		if xv.Name == "core" && !coreIntrinsics[m.Name] {
-			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+			if cm := c.loadStd(stdRoot + ".core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
 				m.X.setTy(&ModuleT{Mod: cm})
 				return c.memberCall(call, m, want)
 			}
@@ -624,6 +628,7 @@ func (c *Checker) callCands(call *Call, cands []mcand, recv Type, m *Member, wan
 		pick = best
 	}
 	fd := pick.fd
+	c.checkPrivMethod(fd, recv, call.Pos)
 	if m != nil {
 		call.Kind = CMethod
 		call.Recv = m.X
@@ -990,7 +995,10 @@ func (c *Checker) bindArgs(call *Call, si *sigInfo, inf map[string]Type) bool {
 			if !isPlaceExpr(a) {
 				c.errf(a.P(), "only variables, fields and elements can be passed by ref")
 			} else {
-				c.checkMutablePlace(a, a.P(), "pass by ref")
+				// a ref T parameter can't store null; a ref T? one could
+				if _, nul := isNullable(pt); !nul || !c.narrowedWhole(a, a.P(), "pass by ref") {
+					c.checkMutablePlace(a, a.P(), "pass by ref")
+				}
 			}
 		default:
 			if refs[i] {
@@ -1209,10 +1217,10 @@ func (c *Checker) sliceElem(t Type) Type {
 // coreIntrinsics are compiler-provided core.* functions; other core.x
 // names refer to the std core module.
 var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true,
-	"checkIndex": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
+	"checkIndex": true, "checks": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
-	"encode": true, "decode": true}
+	"encode": true, "decode": true, "shader": true}
 
 func (c *Checker) typeArg(call *Call, i int) Type {
 	if i < len(call.TypeArgs) {
@@ -1405,7 +1413,9 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 			if !isPlaceExpr(call.Args[0].X) {
 				c.errf(call.Pos, "mem.take needs a variable, field or element")
 			} else {
-				c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				if !c.narrowedWhole(call.Args[0].X, call.Pos, "move out of") {
+					c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				}
 			}
 			return t
 		case "forget":
@@ -1457,6 +1467,11 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				intArg(1)
 			}
 			return tI64
+		case "checks":
+			// true unless built with --unchecked: guards run-time checks
+			// written in Bismuth (the arena slice generation check)
+			args(0)
+			return tBool
 		case "strData", "strBuf", "strLen":
 			if args(1) {
 				c.check(call.Args[0].X, tStr)
@@ -1480,7 +1495,8 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				t := c.check(call.Args[0].X, nil)
 				if !ok || id.Sym == nil || id.Sym.Kind != SFunc {
 					c.errf(call.Pos, "core.fnAddr needs a function name")
-				} else if ft, ok := t.(*FuncT); ok {
+				} else if ft, ok := t.(*FuncT); ok && (id.Sym.Fn == nil || !id.Sym.Fn.ExportC) {
+					// an export c fn takes structs by value with the C ABI
 					for _, p := range ft.Params {
 						if _, isS := c.scalarType(p.Type); !isS || p.Mode != PCopy {
 							c.errf(call.Pos, "core.fnAddr needs a function with scalar parameters (C callable)")
@@ -1574,6 +1590,19 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				ptrArg(1, nil)
 			}
 			return mkPtr(tU8)
+		case "shader":
+			// core.shader(f): the shader stage f, compiled at compile time
+			t := c.preludeType("ShaderCode", call.Pos)
+			if args(1) {
+				x := call.Args[0].X
+				c.check(x, nil)
+				if fi := shaderFnOf(x); fi == nil {
+					c.errf(call.Pos, "core.shader needs the name of a function marked @vertex, @fragment or @compute")
+				} else if _, _, _, ok := stageOf(fi.Decl); !ok {
+					c.errf(call.Pos, "core.shader: %s is not a shader stage; mark it @vertex, @fragment or @compute(x, y, z)", fi.Decl.Name)
+				}
+			}
+			return t
 		}
 	}
 	c.errf(call.Pos, "unknown intrinsic %s.%s", mod, name)

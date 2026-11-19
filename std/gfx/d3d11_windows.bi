@@ -4,7 +4,7 @@
 // swapchain (FLIP_DISCARD, two BGRA8 buffers); the hardware driver first,
 // then WARP, the software rasterizer every Windows has.
 
-import dl;
+import std.interop.dl;
 
 struct Guid {
     u32 a;

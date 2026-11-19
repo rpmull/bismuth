@@ -1,8 +1,8 @@
 // The HTTP/1.1 server and client over loopback: routing by method and
 // path pattern, request bodies, redirects, HEAD, keep-alive, concurrent
 // connections and malformed requests.
-import net;
-import http;
+import std.net;
+import std.net.http;
 
 fn main() : void ! http.HttpError {
     let arrived = Atomic<int>(0);

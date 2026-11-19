@@ -1,6 +1,6 @@
 // Raw UDP datagrams (net.udpBind, sendTo, recvFrom), address formatting
 // (IPv4 and RFC 5952 IPv6) and name lookups that need no network.
-import net;
+import std.net;
 
 async fn pong(net.UdpSocket s, int n) : int ! net.NetError {
     for i in 0..n {

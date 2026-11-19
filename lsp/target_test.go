@@ -34,7 +34,7 @@ func TestTargetSetting(t *testing.T) {
 // Programs are checked against the target's std: os.pid() resolves through
 // the per-OS file of that target.
 func TestTargetStd(t *testing.T) {
-	src := "import os;\nfn main() { print(\"{os.pid()}\"); }\n"
+	src := "import std.os;\nfn main() { print(\"{os.pid()}\"); }\n"
 	path := filepath.Join(t.TempDir(), "main.bi")
 	for _, target := range []string{"linux", "windows", "darwin"} {
 		s := NewServer(strings.NewReader(""), nil, Options{})
@@ -45,9 +45,9 @@ func TestTargetStd(t *testing.T) {
 				t.Errorf("%s: %s: %s", target, d.Pos, d.Msg)
 			}
 		}
-		other := "std/os_windows.bi"
+		other := "std/os/os_windows.bi"
 		if target == "windows" {
-			other = "std/os_unix.bi"
+			other = "std/os/os_unix.bi"
 		}
 		if f, ok := a.Files[other]; ok && f != nil {
 			t.Errorf("%s: analysis loaded %s", target, other)

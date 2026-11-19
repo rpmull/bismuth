@@ -1,5 +1,5 @@
 // collections: Set, BitSet, Counter and MultiMap.
-import collections;
+import std.collections;
 
 struct Pt { int x; int y; }
 

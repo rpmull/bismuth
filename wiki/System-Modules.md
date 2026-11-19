@@ -1,15 +1,16 @@
 # System modules
 
-The modules for talking to the machine: `os`, `fs`, `time`, `rand` and
-`image`. They behave the same on Linux, Windows and macOS. Per-OS details
+The modules for talking to the machine: `std.os`, `std.io.fs`, `std.time`,
+`std.rand` and `std.gfx.image` (used in code as `os`, `fs`, `time`, `rand`
+and `image`). They behave the same on Linux, Windows and macOS. Per-OS details
 live in `*_linux.bi`, `*_windows.bi`, `*_darwin.bi` and `*_unix.bi` files
 inside `std/`.
 
 ```bismuth
-import fs;
-import os;
-import time;
-import rand;
+import std.io.fs;
+import std.os;
+import std.time;
+import std.rand;
 
 fn main() : void ! fs.IoError {
     let start = time.now();
@@ -66,13 +67,13 @@ can fail returns `T ! fs.IoError`.
 | `fs.open(path, mode) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append` or `.readWrite` |
 
 A `File` has `read(ref buf, max)`, `readAll()`, `write(text)` and
-`close()`. They change the file handle, so they're called with `ref`; to
-apply `?` to such a call, put the call in parentheses:
+`close()`. They change the file handle, so they're called with `ref`;
+`?` applies to the whole `ref` call:
 
 ```bismuth
 var f = fs.open("log.txt", .append)?;
 defer ref f.close();
-(ref f.write("started\n"))?;
+ref f.write("started\n")?;
 ```
 
 Packed structs read and write as raw bytes with no copying beyond the
@@ -124,7 +125,7 @@ A simple CPU-side RGBA image, mostly for tools, tests and procedural
 textures:
 
 ```bismuth
-import image;
+import std.gfx.image;
 
 fn main() {
     var img = image.Image.new(256, 256);

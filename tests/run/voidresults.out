@@ -1,3 +1,7 @@
+noisy ran
+orElse E.Bad("negative -6")
+noisy ran
+false true true false
 true true E.Bad("negative -2")
 err E.Bad("negative -3")
 ok

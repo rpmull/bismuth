@@ -20,6 +20,15 @@ func (L *Lower) callFiVals(fi *FuncInst, vals []*ir.Value) lval {
 	if fi.Decl.ExternC {
 		return L.callExtern(fi, vals)
 	}
+	if fi.Decl.ExportC {
+		// the function is compiled for C callers: call it the same way
+		var ps []Type
+		for _, p := range fi.PTypes {
+			ps = append(ps, p.Type)
+		}
+		sig := L.cSig(ps, fi.Ret, false)
+		return L.emitCCall(L.fnName(fi), sig, fi.Ret, vals, nil, isNever(fi.Ret))
+	}
 	sh := L.fiSig(fi)
 	var args []*ir.Value
 	var sret *ir.Value
@@ -117,8 +126,9 @@ func (L *Lower) emitCCall(name string, sig *ir.Sig, ret Type, vals []*ir.Value, 
 }
 
 // emitCFnCall calls the C function at address fp; vals for aggregates are
-// pointers (borrowed), as for emitCCall.
-func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Value) lval {
+// pointers (borrowed), as for emitCCall. variadic are a variadic
+// signature's arguments after the fixed ones, already promoted.
+func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals, variadic []*ir.Value) lval {
 	args := []*ir.Value{fp}
 	var out *ir.Value
 	if sig.RetMem {
@@ -126,6 +136,7 @@ func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Valu
 		args = append(args, out)
 	}
 	args = append(args, vals...)
+	args = append(args, variadic...)
 	if sig.RetStruct {
 		out = L.allocaT(ret)
 		args = append(args, out)
@@ -143,6 +154,23 @@ func (L *Lower) emitCFnCall(fp *ir.Value, sig *ir.Sig, ret Type, vals []*ir.Valu
 		return lval{}
 	}
 	return lval{v: v}
+}
+
+// emitComCall calls the COM method at address fp. MSVC's C++ member
+// functions return every struct (of any size) through a hidden pointer
+// passed after this, and give the pointer back in RAX: the call is made as
+// to the C function R* m(this, R* out, args...). Elsewhere a COM method is
+// called as a C function.
+func (L *Lower) emitComCall(fp *ir.Value, ft *CFnT, vals []*ir.Value) lval {
+	if _, scalar := L.scalarOf(ft.Ret); scalar || L.c.targetOS() != "windows" || len(vals) == 0 {
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, vals, nil)
+	}
+	rp := mkPtr(ft.Ret)
+	ps := append([]Type{ft.Params[0], rp}, ft.Params[1:]...)
+	out := L.allocaT(ft.Ret)
+	args := append([]*ir.Value{vals[0], out}, vals[1:]...)
+	L.emitCFnCall(fp, L.cSig(ps, rp, false), rp, args, nil)
+	return lval{v: out, agg: true, owned: true}
 }
 
 func (L *Lower) callArgs(call *Call, extern bool) []*ir.Value {
@@ -184,7 +212,7 @@ func (L *Lower) callExpr(call *Call) lval {
 	switch call.Kind {
 	case CFunc:
 		fi := call.Inst
-		args := L.callArgs(call, fi.Decl.ExternC)
+		args := L.callArgs(call, fi.Decl.ExternC || fi.Decl.ExportC)
 		if fi.Decl.Variadic {
 			L.pendingVariadic = L.variadicArgs(call.Variadic)
 			defer func() { L.pendingVariadic = nil }()
@@ -198,7 +226,15 @@ func (L *Lower) callExpr(call *Call) lval {
 	case CCFn:
 		ft := call.Callee.Ty().(*CFnT)
 		fp := L.scalar(call.Callee)
-		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, false), ft.Ret, L.callArgs(call, true))
+		if ft.COM {
+			return L.emitComCall(fp, ft, L.callArgs(call, true))
+		}
+		vals := L.callArgs(call, true)
+		var extra []*ir.Value
+		if ft.Variadic {
+			extra = L.variadicArgs(call.Variadic)
+		}
+		return L.emitCFnCall(fp, L.cSig(ft.Params, ft.Ret, ft.Variadic), ft.Ret, vals, extra)
 	case CClosure:
 		ft := call.Callee.Ty().(*FuncT)
 		clo := L.placePtr(call.Callee)
@@ -456,6 +492,8 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 		L.lamFn[l] = f
 		save := L.fs
 		L.fs = &lfn{f: f, b: f.Entry(), ctx: ctx, ret: ft.Ret, locals: map[*Symbol]*ir.Value{}, bind: map[*Symbol]*ir.Value{}, allocaAt: len(f.ParamValues)}
+		f.Pos = L.irPos(l.Pos)
+		L.fs.pos = f.Pos
 		L.pushFrame("fn")
 		pi := 0
 		if sh.sret {
@@ -471,14 +509,18 @@ func (L *Lower) lambdaExpr(l *Lambda) lval {
 			t := ft.Params[i].Type
 			if mode != PCopy {
 				L.fs.locals[p.Sym] = pv
+				L.addVar(p.Sym, t, pv, true, i+1)
 				continue
 			}
 			if st, ok := L.scalarOf(t); ok {
+				st = voidParam(st)
 				slot := L.alloca(st.Size(), max64(st.Size(), 1))
 				L.store(slot, pv)
 				L.fs.locals[p.Sym] = slot
+				L.addVar(p.Sym, t, slot, false, i+1)
 			} else {
 				L.fs.locals[p.Sym] = pv
+				L.addVar(p.Sym, t, pv, true, i+1)
 				L.addDrop(pv, t)
 			}
 		}
@@ -1256,6 +1298,11 @@ func (L *Lower) intrinsic(call *Call) lval {
 		return lval{v: L.hashAt(finalType(call.Final[0]), L.placePtr(call.Final[0]))}
 	case "core.typeName":
 		return lval{v: L.strLit(call.ConvTo.String()), agg: true, owned: true}
+	case "core.checks":
+		if L.Checks {
+			return lval{v: L.iconst(ir.I1, 1)}
+		}
+		return lval{v: L.iconst(ir.I1, 0)}
 	case "core.checkIndex":
 		i, n := a(0), a(1)
 		if L.Checks {
@@ -1303,6 +1350,8 @@ func (L *Lower) intrinsic(call *Call) lval {
 			return lval{v: x} // *u8 <-> extern c fn: same machine word
 		}
 		return lval{v: L.emit(ir.OpBitcast, st, x)}
+	case "core.shader":
+		return L.shaderCode(call)
 	case "core.static":
 		sl := call.Final[0].(*StrLit)
 		name := "static." + sl.Parts[0].Lit

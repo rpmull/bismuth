@@ -99,7 +99,7 @@ func (c *Checker) check1(e Expr, want Type) Type {
 		c.noteUse(s)
 		return s.Type
 	case *Member:
-		return c.checkMember(v, want)
+		return c.narrowedPath(v, c.checkMember(v, want))
 	case *Index:
 		return c.checkIndex(v)
 	case *Call:
@@ -128,12 +128,14 @@ func (c *Checker) check1(e Expr, want Type) Type {
 		for _, s := range c.nullChecks(v.C, true) {
 			c.narrow(s)
 		}
+		c.narrowPaths(v.C, true, v.A)
 		ta := c.check(v.A, want)
 		c.scope = saveScope
 		c.pushScope()
 		for _, s := range c.nullChecks(v.C, false) {
 			c.narrow(s)
 		}
+		c.narrowPaths(v.C, false, v.B)
 		tb := c.check(v.B, want)
 		c.scope = saveScope
 		if (ta == Type(tUInt) || ta == Type(tUFlt)) && tb != ta && tb != Type(tUInt) && tb != Type(tUFlt) {
@@ -557,12 +559,7 @@ func (c *Checker) checkIdent(v *Ident, want Type) Type {
 	}
 	s := c.curScope().lookup(v.Name)
 	if s == nil {
-		if m := c.loadStd(v.Name); m != nil {
-			s = &Symbol{Name: v.Name, Kind: SModule, Mod: m}
-		}
-	}
-	if s == nil {
-		c.errf(v.Pos, "undefined: %s", v.Name)
+		c.errf(v.Pos, "undefined: %s%s", v.Name, c.stdHint(v.Name))
 		return tVoid
 	}
 	v.Sym = s
@@ -656,7 +653,7 @@ func (c *Checker) checkMember(m *Member, want Type) Type {
 		return c.cMember(m, xv.C, want)
 	case *IntrinsicModT:
 		if xv.Name == "core" && !coreIntrinsics[m.Name] {
-			if cm := c.loadStd("core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
+			if cm := c.loadStd(stdRoot + ".core"); cm != nil && cm.Scope.Syms[m.Name] != nil {
 				m.X.setTy(&ModuleT{Mod: cm})
 				return c.moduleMember(m, cm, want)
 			}
@@ -778,6 +775,7 @@ func (c *Checker) valueMember(m *Member, t Type) Type {
 	}
 	// zero-argument method used as a property: x.len, v.normalized, 90.deg
 	if fi := c.findMethodQuiet(t, m.Name); fi != nil && len(fi.PTypes) == 0 && len(fi.Decl.TypeParams) == 0 {
+		c.checkPrivMethod(fi.Decl, t, m.Pos)
 		if fi.Decl.SelfMode == PRef {
 			c.errf(m.Pos, "%s mutates its receiver; call it as `ref x.%s()`", m.Name, m.Name)
 		}
@@ -1063,6 +1061,7 @@ func (c *Checker) checkBinary(b *Binary, want Type) Type {
 		for _, s := range c.nullChecks(b.L, b.Op == "&&") {
 			c.narrow(s)
 		}
+		c.narrowPaths(b.L, b.Op == "&&", b.R)
 		c.check(b.R, tBool)
 		c.coerce(b.R, tBool, false)
 		c.scope = saveScope

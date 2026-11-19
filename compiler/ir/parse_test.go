@@ -17,6 +17,7 @@ import func @printf(ptr) i32 cabi variadic lib="libc.so.6"
 import func @bi_panic_index(i64, i64) void noreturn
 import func @cstruct(ptr, ptr) void cabi retstruct=16:01 arg1=regs:16:10
 import func @bigret(ptr, ptr) void cabi retmem arg1=mem:40
+import func @hfas(ptr, ptr, ptr) void cabi retmem=32 rethfa=4xf64 arg1=regs:12:11 hfa1=3xf32 arg2=mem:16 align2=16 hfa2=2xf32@0.8
 func @add(i64, i64) i64 inline {
 b0:
   v0:i64 = Param [0]

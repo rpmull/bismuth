@@ -6,10 +6,10 @@ one that fits:
 | Level | Module | For |
 |---|---|---|
 | Typed messages | `net.listen` / `net.connect` | game state, RPC between your own programs: send structs, receive structs |
-| HTTP and WebSocket | `http`, `ws` | web APIs, dashboards, browsers, other services |
-| TLS | `tls` (also `net.tls`) | encrypting any stream |
+| HTTP and WebSocket | `std.net.http`, `std.net.ws` | web APIs, dashboards, browsers, other services |
+| TLS | `std.net.tls` (also `net.tls` after `import std.net;`) | encrypting any stream |
 | Byte streams and datagrams | `net.tcpConnect`, `net.tcpListen`, `net.udpBind` | your own protocols |
-| Compression | `lz4` | message bodies, save files |
+| Compression | `std.io.compression.lz4` | message bodies, save files |
 
 Every socket operation is `async` and must be awaited (or spawned). Every
 wait can time out and stops promptly when its task is cancelled. See
@@ -20,6 +20,10 @@ Each module has its own error type (`net.NetError`, `http.HttpError`,
 absorbs them, so `?` works everywhere:
 
 ```bismuth
+import std.net;
+import std.net.http;
+import std.net.ws;
+
 enum AppError { from net.NetError, from http.HttpError, from ws.WsError, from DecodeError }
 
 fn main() : void ! AppError { /* ... */ }
@@ -33,7 +37,7 @@ nested structs, enums and nullables all work). There's no serializer to
 write.
 
 ```bismuth
-import net;
+import std.net;
 
 struct PlayerState packed(be) {
     u16  id;
@@ -105,7 +109,7 @@ languages can speak it.
 ### Client
 
 ```bismuth
-import http;
+import std.net.http;
 
 fn main() : void ! http.HttpError {
     let r = await http.get("https://example.com/")?;
@@ -133,8 +137,8 @@ Helpers: `http.parseUrl`, `urlEncode`, `urlDecode`, `parseQuery`,
 ### Server
 
 ```bismuth
-import net;
-import http;
+import std.net;
+import std.net.http;
 
 enum AppError { from net.NetError, from http.HttpError }
 
@@ -188,9 +192,9 @@ Servers add WebSocket routes to an `http.Server`; clients use `ws.connect`
 with `ws://` or `wss://`.
 
 ```bismuth
-import net;
-import http;
-import ws;
+import std.net;
+import std.net.http;
+import std.net.ws;
 
 enum AppError { from net.NetError, from ws.WsError }
 
@@ -264,7 +268,7 @@ OpenSSL (Intel Homebrew in `/usr/local`).
 For your own protocols:
 
 ```bismuth
-import net;
+import std.net;
 
 async fn serveOne(net.Listener l) : void ! net.NetError {
     let c = await l.accept(2.s)?;
@@ -307,7 +311,7 @@ socket, which closes on `close()` or when the last copy is dropped.
 ## lz4
 
 ```bismuth
-import lz4;
+import std.io.compression.lz4;
 
 fn main() : void ! DecodeError {
     let input = "abcabcabcabcabcabcabcabcabcabcabcabc".bytes();

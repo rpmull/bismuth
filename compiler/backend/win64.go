@@ -190,22 +190,19 @@ func (fb *fnBuilder) lowerCallWin64(v *ir.Value) error {
 	return nil
 }
 
-// lowerParamsWin64 moves the incoming arguments of a function C calls.
+// lowerParamsWin64 moves the incoming arguments of a function C calls. A
+// struct parameter's IR value is a pointer to it: to a stack copy of the
+// register or stack slot holding a struct of 1, 2, 4 or 8 bytes, or the
+// pointer to the caller's copy that other sizes arrive as. A small struct
+// result (sig.RetStruct) is built in the buffer the last IR parameter
+// points to: an 8-byte slot loaded into RAX at return for 1, 2, 4 or 8
+// bytes; otherwise the caller's memory, whose address comes in RCX ahead
+// of the arguments and goes back in RAX, as for sig.RetMem.
 func (fb *fnBuilder) lowerParamsWin64() error {
 	f := fb.f
 	sig := f.Sig
 	if sig == nil {
 		sig = &ir.Sig{Params: f.Params, Ret: f.Ret}
-	}
-	if sig.RetStruct || len(sig.ArgInfo) > 0 {
-		for _, ai := range sig.ArgInfo {
-			if ai.Class != ir.ArgScalar {
-				return fmt.Errorf("backend: %s: C-callable functions taking structs by value are not supported on Windows yet", f.Name)
-			}
-		}
-		if sig.RetStruct {
-			return fmt.Errorf("backend: %s: C-callable functions returning small structs are not supported on Windows yet", f.Name)
-		}
 	}
 	paramVals := map[int64]*ir.Value{}
 	for _, v := range f.Entry().Values {
@@ -213,8 +210,30 @@ func (fb *fnBuilder) lowerParamsWin64() error {
 			paramVals[v.AuxInt] = v
 		}
 	}
-	for i, t := range f.Params {
+	params := f.Params
+	first := 0 // the positional slot of params[0]
+	if sig.RetStruct && len(params) == len(sig.Params)+1 {
+		bufIdx := len(params) - 1
+		params = params[:bufIdx]
+		v := paramVals[int64(bufIdx)]
+		if winRegSize(sig.RetSize) {
+			fb.retBufSlot = fb.mf.newSlot(8, 8)
+			if v != nil && fb.nuses[v.ID] > 0 {
+				fb.emit(&inst{op: mLea, sz: 8, a: regOp(fb.def(v)), b: slotOp(fb.retBufSlot, 0)})
+			}
+		} else {
+			r := fb.mf.newVreg(clsGPR)
+			fb.copy(r, rRCX)
+			fb.retMemArg = r
+			if v != nil {
+				fb.vregOf[v.ID] = r
+			}
+			first = 1
+		}
+	}
+	for i, t := range params {
 		v := paramVals[int64(i)]
+		k := first + i
 		if i == 0 && sig.RetMem {
 			r := fb.mf.newVreg(clsGPR)
 			fb.copy(r, rRCX)
@@ -228,11 +247,28 @@ func (fb *fnBuilder) lowerParamsWin64() error {
 			continue
 		}
 		d := fb.def(v)
-		if i < 4 {
+		inArg := frameOp(fInArg, int64(winHome+8*(k-4)))
+		if i < len(sig.ArgInfo) && sig.ArgInfo[i].Class != ir.ArgScalar {
+			inReg := winRegSize(sig.ArgInfo[i].Size)
+			switch {
+			case !inReg && k < 4: // a pointer to the caller's copy
+				fb.copy(d, winIntArgRegs[k])
+			case !inReg:
+				fb.emit(&inst{op: mMov, sz: 8, a: regOp(d), b: inArg})
+			case k < 4: // the struct's bytes, stored to a slot of ours
+				slot := fb.mf.newSlot(8, 8)
+				fb.emit(&inst{op: mMov, sz: 8, a: slotOp(slot, 0), b: regOp(winIntArgRegs[k])})
+				fb.emit(&inst{op: mLea, sz: 8, a: regOp(d), b: slotOp(slot, 0)})
+			default: // the struct's bytes, in its stack slot
+				fb.emit(&inst{op: mLea, sz: 8, a: regOp(d), b: inArg})
+			}
+			continue
+		}
+		if k < 4 {
 			if t.IsFloat() {
-				fb.copy(d, xmmReg(i))
+				fb.copy(d, xmmReg(k))
 			} else {
-				fb.copy(d, winIntArgRegs[i])
+				fb.copy(d, winIntArgRegs[k])
 			}
 			continue
 		}
@@ -240,7 +276,7 @@ func (fb *fnBuilder) lowerParamsWin64() error {
 		if t.IsFloat() {
 			sz = uint8(t.Size())
 		}
-		fb.emit(&inst{op: mMov, sz: sz, a: regOp(d), b: frameOp(fInArg, int64(winHome+8*(i-4)))})
+		fb.emit(&inst{op: mMov, sz: sz, a: regOp(d), b: inArg})
 	}
 	// C callers expect RDI, RSI and XMM6-15 preserved
 	fb.mf.winCallee = true

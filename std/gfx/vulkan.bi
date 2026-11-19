@@ -9,7 +9,7 @@
 // replace that when draws arrive. The window surface comes from
 // vkSurface (surface_<os>.bi).
 
-import dl;
+import std.interop.dl;
 
 const VK_SUCCESS = 0;
 const VK_SUBOPTIMAL = 1000001003;
@@ -287,16 +287,18 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
         sType: 0, next: none, appName: "bismuth".cstr(), appVersion: 1,
         engineName: "bismuth gfx".cstr(), engineVersion: 1, apiVersion: 4198400,   // VK_API_VERSION_1_1
     };
+    // the OS's surface extension; on Linux the window's kind picks it
+    let surfaceExt = n.kind == window.NATIVE_WAYLAND ? "VK_KHR_wayland_surface" : VK_SURFACE_EXT;
     var [2]*u8 exts;
     exts[0] = "VK_KHR_surface".cstr();
-    exts[1] = VK_SURFACE_EXT.cstr();
+    exts[1] = surfaceExt.cstr();
     var ici = VkInstanceCreateInfo {
         sType: 1, next: none, flags: 0, app: mem.addr(app), layerCount: 0, layers: mem.null<*u8>(),
         extensionCount: 2, extensions: mem.cast<*u8>(mem.addr(exts)),
     };
     var inst = none;
     let r = v[0].createInstance(mem.addr(ici), none, mem.addr(inst));
-    if r != 0 { return GfxError.Unavailable("vkCreateInstance failed (VkResult {r}): no driver with {VK_SURFACE_EXT}"); }
+    if r != 0 { return GfxError.Unavailable("vkCreateInstance failed (VkResult {r}): no driver with {surfaceExt}"); }
     v[0].instance = inst;
     v[0].destroyInstance = vkInst(v, inst, "vkDestroyInstance", ref missing);
     v[0].enumeratePhysicalDevices = vkInst(v, inst, "vkEnumeratePhysicalDevices", ref missing);

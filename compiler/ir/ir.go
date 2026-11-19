@@ -335,11 +335,36 @@ const (
 	ClassSSE
 )
 
+// HFA describes a homogeneous floating-point aggregate (AAPCS64): a
+// struct whose scalar members, through nested structs and arrays, are one
+// to four values of the same float type. AArch64 passes and returns one in
+// consecutive V registers, one member each, whatever its size; the x86-64
+// conventions ignore it.
+type HFA struct {
+	N    uint8     // number of members, 0 when the struct is not an HFA
+	Elem Type      // F32 or F64
+	Off  [4]uint16 // byte offset of each member
+}
+
+// Contiguous reports whether the members follow each other without
+// padding (Off[i] == i * the element size), as in every C struct whose
+// members have no alignment attribute.
+func (h HFA) Contiguous() bool {
+	for i := 0; i < int(h.N); i++ {
+		if int64(h.Off[i]) != int64(i)*h.Elem.Size() {
+			return false
+		}
+	}
+	return true
+}
+
 // ArgInfo is per-argument C ABI information.
 type ArgInfo struct {
 	Class   ArgClass
 	Size    int64         // struct size for ArgStructRegs / ArgStructMem
 	Classes [2]EightClass // for ArgStructRegs
+	Align   int64         // struct alignment (AAPCS64 starts a 16-byte aligned one at an even register)
+	HFA     HFA           // set when the struct is a homogeneous float aggregate
 }
 
 // Sig is a call signature.
@@ -355,8 +380,12 @@ type Sig struct {
 	RetStruct  bool
 	RetSize    int64
 	RetClasses [2]EightClass
+	// RetHFA: the struct result (RetStruct or RetMem) is a homogeneous
+	// float aggregate, which AAPCS64 returns in V0..V3.
+	RetHFA HFA
 	// RetMem: a C function returning a large struct through a hidden
 	// pointer; the call's FIRST argument is that pointer (passed in RDI).
+	// RetSize, when set, is the struct's size here too.
 	RetMem bool
 }
 
@@ -390,8 +419,9 @@ type Value struct {
 	Aux2     int64
 	Sym      string
 	Sig      *Sig
-	// Pos is an optional source position for diagnostics.
-	Pos string
+	// Pos is the source position the value was lowered from (zero if
+	// unknown); see debug.go.
+	Pos Pos
 	// Uses counts references from Args and block controls; maintained by
 	// the helper methods (SetArg, AddArg, ...) and recomputed by
 	// Func.ComputeUses.
@@ -474,6 +504,9 @@ type Block struct {
 	Func       *Func
 	// Likely: 0 unknown, 1 Succs[0] likely, -1 Succs[1] likely (for If).
 	Likely int8
+	// Pos is the source position of the block's control transfer (a
+	// return statement, a loop's back edge); zero if unknown.
+	Pos Pos
 }
 
 func (b *Block) String() string { return fmt.Sprintf("b%d", b.ID) }
@@ -501,6 +534,15 @@ type Func struct {
 	NoInline   bool
 	// Lib names the shared library for imports ("" = libc).
 	Lib string
+
+	// Debug information (debug.go): the declaration's position, the
+	// inlined-at chains of values copied from other functions, and the
+	// variables a debugger can show (Vars and DbgVals are filled only when
+	// debug information is requested).
+	Pos     Pos
+	Inlines []InlineSite
+	Vars    []*DbgVar
+	DbgVals []DbgVal
 
 	nextValueID int
 	nextBlockID int

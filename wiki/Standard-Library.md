@@ -19,24 +19,44 @@ The exhaustive reference, with every method, is
 
 ## How imports work
 
+Modules are named with **dotted namespaces, as in C#**, and the standard
+library lives under `std`:
+
 ```bismuth
-import fs;                  // then fs.readText(...)
-import collections as c;    // then c.Set<int>()
-import gfx as rl;           // works for your own and generated modules too
+import std.io.fs;               // then fs.readText(...)
+import std.net.http;            // then http.get(...)
+import std.collections as c;    // then c.Set<int>()
+import game.world;              // your own game/world.bi
+import gfx as rl;               // your own or generated gfx.bi, renamed
 ```
 
-- The **prelude** (`std/core`) is always visible: no import for `List`,
+- The **prelude** (`std.core`) is always visible: no import for `List`,
   `Map`, `print`, `vec3`, `Rc`, `Task`, `Chan`, and so on.
-- `import name;` looks for `name.bi` **beside the importing file first**,
-  then in the standard library. So a local `collections.bi` shadows the std
-  module of the same name.
-- **Per-OS files:** when there's no plain `name.bi`, `import name` picks
-  `name_linux.bi`, `name_windows.bi` or `name_darwin.bi` for the build
-  target, falling back to `name_unix.bi` on Linux and macOS. std uses this
-  for everything OS-specific, and you can use it for your own code and C
-  bindings.
+- The **last part** of a namespace is the name you use in code (`http` for
+  `std.net.http`); `as` picks another. Two imports that would give one file
+  the same name are an error until one is renamed.
+- **`std.` always means the standard library.** Every other name is a
+  module of your program, found from the main file's directory, with the
+  dots as folders: `import game.world;` reads `game/world.bi`. Your files
+  never shadow std, and std never shadows your files.
+- Each **distinct part of std has its own namespace**: `std.net` for
+  messages and sockets, `std.net.tls`, `std.net.http` and `std.net.ws` on top
+  of it, `std.io.fs` for files, and so on (the table below). A namespace
+  that only groups others, like `std.io` or `std.interop`, has nothing to
+  import itself.
+- **Per-OS files:** when there's no plain `world.bi`, `import game.world`
+  picks `world_linux.bi`, `world_windows.bi` or `world_darwin.bi` for the
+  build target, falling back to `world_unix.bi` on Linux and macOS. std uses
+  this for everything OS-specific, and you can use it for your own code and
+  C bindings.
+- Modules are only visible through an import. Using `fs` without
+  `import std.io.fs;` is an error that names the import to add.
 - Modules outside the prelude cost nothing when unused, and keep programs
   that don't need them compiling fast.
+
+Code written before namespaces said `import net;`; the compiler now answers
+that with the new name (`unknown module net (the standard library's is
+std.net: import std.net;)`).
 
 ## The prelude
 
@@ -88,26 +108,26 @@ BISMUTH 3 43
 work in Unicode scalar values. Strings aren't joined with `+`: use
 interpolation, `join`, or a `StrBuf` for loops.
 
-## Modules
+## Namespaces
 
-| Module | What it's for | Page |
+| Namespace | What it's for | Page |
 |---|---|---|
-| `collections` | `Set`, `Deque`, `Queue`, `Stack`, `PriorityQueue`, `LinkedList`, `SortedMap`, `SortedSet`, `BitSet`, `Counter`, `MultiMap` | [Collections and queries](Collections-and-Queries.md#the-collections-module) |
-| `linq` | lazy, composable queries over any collection: `where`, `select`, `orderBy`, `groupBy`, `join`, ... | [Collections and queries](Collections-and-Queries.md#queries-with-linq) |
-| `net` | typed messages over TCP/UDP (with reliable UDP and lz4), byte streams, datagrams, DNS | [Networking](Networking.md) |
-| `tls` | TLS client and server on OpenSSL, loaded at run time | [Networking](Networking.md#tls) |
-| `http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
-| `ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
-| `lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
-| `os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
-| `fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
-| `time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
-| `rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
-| `image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
-| `dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
-| `window` | native windows and input events: X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
-| `gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
-| `objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
+| `std.collections` | `Set`, `Deque`, `Queue`, `Stack`, `PriorityQueue`, `LinkedList`, `SortedMap`, `SortedSet`, `BitSet`, `Counter`, `MultiMap` | [Collections and queries](Collections-and-Queries.md#the-collections-module) |
+| `std.linq` | lazy, composable queries over any collection: `where`, `select`, `orderBy`, `groupBy`, `join`, ... | [Collections and queries](Collections-and-Queries.md#queries-with-linq) |
+| `std.net` | typed messages over TCP/UDP (with reliable UDP and lz4), byte streams, datagrams, DNS | [Networking](Networking.md) |
+| `std.net.tls` | TLS client and server on OpenSSL, loaded at run time | [Networking](Networking.md#tls) |
+| `std.net.http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
+| `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
+| `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
+| `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
+| `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
+| `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
+| `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
+| `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
+| `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
+| `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
+| `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
+| `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
 
 ## Compiler intrinsics
 

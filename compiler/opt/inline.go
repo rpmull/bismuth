@@ -520,6 +520,8 @@ func inlineCall(f *ir.Func, cv *ir.Value, callee *ir.Func) []*ir.Value {
 		}
 	}
 	var created []*ir.Value
+	// the copies keep the callee's positions, inlined at the call's
+	inlPos := f.AddInlines(callee, cv.Pos)
 	for _, cb := range callee.Blocks {
 		nb := bm[cb]
 		for _, v := range cb.Values {
@@ -528,6 +530,9 @@ func inlineCall(f *ir.Func, cv *ir.Value, callee *ir.Func) []*ir.Value {
 			}
 			nv := f.NewValue(v.Op, v.Type)
 			ir.CopyValueFields(nv, v)
+			if v.Pos.Known() {
+				nv.Pos = inlPos(v.Pos)
+			}
 			vm[v] = nv
 			if v.Op == ir.OpAlloca {
 				entry.InsertAt(entry.NumPhis(), nv)
@@ -573,6 +578,9 @@ func inlineCall(f *ir.Func, cv *ir.Value, callee *ir.Func) []*ir.Value {
 	for _, cb := range callee.Blocks {
 		nb := bm[cb]
 		nb.Likely = cb.Likely
+		if cb.Pos.Known() {
+			nb.Pos = inlPos(cb.Pos)
+		}
 		nb.SwitchVals = append([]int64(nil), cb.SwitchVals...)
 		for _, s := range cb.Succs {
 			nb.Succs = append(nb.Succs, bm[s])

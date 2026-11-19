@@ -34,11 +34,13 @@ bic version                     # this bic, the installed one, and what each pro
 | *(none)*, `--release` | `-O2` with bounds, division and conversion checks: everyday and shipping builds |
 | `--debug` | `-Og -g`: no inlining, frame pointers, all checks, for stepping in a debugger |
 | `-O0` `-O1` `-O2` `-O3` `-Os` `-Og` | gcc-style optimization levels (also `-O 2`, `-O=2`); the last one given wins |
-| `-g` | keep frame pointers (debug information is planned, [#12](https://git.philab.io/ryan/bismuth/issues/12)) |
+| `-g` | debug information (DWARF; a `.pdb` beside Windows executables) and frame pointers |
 | `--unchecked` | drop bounds, division and conversion checks (combine with any profile) |
 | `--target linux\|windows\|macos` | cross-compile for another OS |
 | `--arch amd64\|arm64` | CPU; arm64 is Linux-only so far, and the default on arm64 Linux |
 | `--gui` | Windows: a GUI-subsystem program, started without a console window |
+| `--app` | macOS: write a `.app` bundle; Windows: the same as `--gui` ([below](#gui-programs-icons-and-app-bundles)) |
+| `--icon`, `--app-name`, `--app-id`, `--app-version`, `--company`, `--copyright` | the icon and the version/bundle information of a Windows or macOS program |
 | `--interp` | run through the IR interpreter instead of native code |
 | `--no-lint` | silence naming-convention warnings |
 
@@ -57,6 +59,34 @@ page.
 Programs link C libraries dynamically, as Go and Rust binaries do.
 `bic run` falls back to the IR interpreter where the machine can't run the
 target's code, or for the few programs the arm64 backend doesn't cover yet.
+
+Every Windows executable also carries an application manifest that makes
+the UTF-8 code page the program's ANSI code page (Windows 10 1903 and
+later), so command-line arguments, environment variables and file names
+reach a Bismuth program as UTF-8 on every OS.
+
+### GUI programs: icons and app bundles
+
+```bash
+bic build --gui --icon icon.png --app-version 1.2.0 app.bi                     # Windows
+bic build --app --icon icon.png --app-id com.example.app --target macos app.bi # macOS: app.app
+```
+
+On **Windows**, `--icon` (a 1024×1024 PNG, or a `.ico`) becomes the
+executable's icon in Explorer, the taskbar and std `window`'s title bar.
+GUI programs get version information (Properties → Details:
+`--app-name`, `--app-version`, `--company`, `--copyright`) and a manifest
+with per-monitor DPI awareness and modern common controls. `--manifest
+file.xml` replaces the manifest.
+
+On **macOS**, `--app` writes `Name.app`: `Info.plist` (bundle id from
+`--app-id`, version, Retina support), the icon as `AppIcon.icns`, and the
+executable signed ad hoc for the bundle, as `codesign --sign -` would.
+That runs locally; to ship to other Macs, sign with a Developer ID
+(`--sign-identity "Developer ID Application: ..."` on a Mac), then
+notarize with `xcrun notarytool` and staple. The steps, and what each
+file holds, are in
+[`docs/tooling.md`](../docs/tooling.md#gui-programs-icons-manifests-and-app-bundles).
 
 ## Installing, upgrading and removing
 
@@ -163,8 +193,31 @@ bic run --interp game.bi         # run through the IR interpreter
 `bic ir` is the quickest way to check that a lambda was inlined, a bounds
 check was removed, or a temporary was promoted to registers. On Linux, executables
 keep a symbol table, so `perf record` / `perf report` and gdb backtraces
-show Bismuth function names. Build with `-g` (or `--debug`) to keep frame
-pointers for better stacks.
+show Bismuth function names. Build with `-g` (or `--debug`) for source
+lines and frame-pointer stacks.
+
+## Debugging
+
+`bic build --debug game.bi` (`-Og -g`: no inlining) gives an executable a
+debugger steps through by source line, with arguments and local variables:
+
+```bash
+bic build --debug game.bi
+gdb ./game          # break game.bi:42, run, next, step, bt, info locals, print p.hp
+lldb ./game         # breakpoint set -f game.bi -l 42, run, thread step-over, frame variable
+```
+
+Linux and macOS executables carry DWARF (on macOS in the executable
+itself, no dSYM needed); a Windows build writes `game.pdb` beside
+`game.exe` for Visual Studio, WinDbg and RemedyBG. `-g` with the default
+`-O2` keeps line tables for `perf report` and backtraces, but inlined
+functions show as their caller and their variables are not shown. Debug
+information is never loaded at run time and doesn't change the code.
+
+Function names are the IR's (`game.main`, `List<int>.push`); quote them in
+gdb (`break 'game.main'`) or break by line. Standard library frames show
+`std/core/...` files: point the debugger at a Bismuth checkout to see
+their source (gdb: `directory /path/to/bismuth`).
 
 ## Working on the compiler
 

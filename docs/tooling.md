@@ -200,6 +200,130 @@ and `.bi` has one association. On Windows they run under a temporary
 `%LOCALAPPDATA%` with `--registry-root`, and check that the host's own
 `Path` and file types are unchanged afterwards.
 
+## GUI programs: icons, manifests and app bundles
+
+```sh
+bic build --gui --icon icon.png --app-version 1.2.0 app.bi          # Windows: app.exe with resources
+bic build --app --icon icon.png --app-id com.example.app app.bi     # macOS: app.app
+bic build --app --icon icon.png --app-name "My App" --target macos app.bi   # from any OS
+```
+
+| Flag | Windows | macOS (with `--app`) |
+|---|---|---|
+| `--app` | the same as `--gui` | write `Name.app` instead of a bare executable |
+| `--icon file` | `RT_ICON` and `RT_GROUP_ICON` resources | `Contents/Resources/AppIcon.icns` |
+| `--app-name name` | `ProductName`, `FileDescription`, `InternalName` (default: the executable's name) | `CFBundleName`, `CFBundleDisplayName`, the bundle's and executable's file name (default: `-o` or the source file's name) |
+| `--app-id id` | (not used) | `CFBundleIdentifier` (default `local.bismuth.<name>`; set your own reverse-DNS id for anything you ship) |
+| `--app-version v` | `FileVersion`, `ProductVersion` and the fixed version (up to four numbers) | `CFBundleShortVersionString`, `CFBundleVersion` (default `1.0`) |
+| `--company name` | `CompanyName` | (not used) |
+| `--copyright text` | `LegalCopyright` | `NSHumanReadableCopyright` |
+| `--manifest file` | embed this manifest instead of the default | |
+| `--sign-identity id` | | on a Mac, sign with `codesign` for distribution (below) |
+
+The flags are an error for Linux targets, and for macOS without `--app`:
+a bare macOS executable has nowhere to keep an icon.
+
+### Icons
+
+`--icon` takes a PNG or a `.ico` file. A PNG should be square and
+1024×1024, which gives every size both platforms use; a smaller one gives
+only the sizes up to its own (images are never enlarged), and one that
+isn't square is centred on a transparent square. The other sizes are
+made by shrinking with a box filter: each output pixel is the
+area-weighted average of the source pixels it covers, in premultiplied
+alpha. Design small sizes by hand and pass a `.ico` if the shrunk ones
+are too soft.
+
+- **Windows** gets 16, 20, 24, 32, 40, 48 and 64 pixels as 32-bit BGRA
+  bitmaps and 256 as a PNG. A `.ico` is embedded image for image, as it
+  is.
+- **macOS** gets a `.icns` of PNG entries: `icp4`, `icp5`, `ic07`,
+  `ic08`, `ic09` (16, 32, 128, 256, 512 points) and `ic11` to `ic14` and
+  `ic10` (the same at 2x, up to 1024 pixels). From a `.ico`, the largest
+  PNG or 32-bit image is the source.
+
+[`install/assets/bismuth-app.png`](../install/assets/bismuth-app.png) is
+the Bismuth app icon (drawn by `go run install/assets/appicon.go`); CI
+builds `examples/window` with it.
+
+### Windows resources
+
+Every Windows executable has a `.rsrc` section with an application
+manifest. That changes no program's behaviour beyond these settings:
+
+| Manifest setting | Programs | Why |
+|---|---|---|
+| `activeCodePage` UTF-8 | all | the C runtime's narrow `argv`, environment and file names (`_open`, `FindFirstFileA`), which std uses, become UTF-8 as on Linux and macOS, instead of the system's ANSI code page (Windows 10 1903 and later) |
+| `longPathAware` | all | paths past 260 characters, where the system allows them |
+| `supportedOS` Windows 10 | all | Windows 10 behaviour rather than compatibility shims |
+| `requestedExecutionLevel asInvoker` | all | Windows never guesses from the name (`setup.exe`) that it needs elevation |
+| `dpiAwareness` PerMonitorV2 | `--gui` | sizes in physical pixels, no bitmap stretching; std's window already asks for this at run time, the manifest makes it apply before any window exists |
+| Common Controls 6.0 | `--gui` | themed message boxes and dialogs |
+
+`--manifest` replaces it whole (for `requireAdministrator`, say). A GUI
+program (`--gui` or `--app`) also gets version information
+(`VS_VERSIONINFO`, the Details tab in a file's Properties), and so does
+any program built with `--app-name`, `--app-version`, `--company` or
+`--copyright`. `--icon` adds the icon: Explorer and the taskbar show it,
+and std's `window` registers its window class with it (`LoadIconW` of
+group icon 1), so it is the title bar's too. Check with
+`llvm-readobj --coff-resources app.exe`.
+
+### macOS app bundles
+
+```
+Name.app/Contents/Info.plist
+Name.app/Contents/MacOS/Name                 the executable
+Name.app/Contents/Resources/AppIcon.icns     with --icon
+Name.app/Contents/_CodeSignature/CodeResources
+```
+
+`Info.plist` has the bundle id, name, version, `CFBundleIconFile`,
+`NSHighResolutionCapable` (Retina resolution rather than scaled-up
+points), `NSSupportsAutomaticGraphicsSwitching` (the integrated GPU is
+fine for Metal), `NSPrincipalClass` `NSApplication` and
+`LSMinimumSystemVersion` 10.15. Building over an existing bundle replaces
+it; bic refuses to replace anything at that path that isn't one.
+
+The bundle is signed ad hoc, as `codesign --sign - Name.app` would sign
+it: the executable's signature (a SHA-256 hash per 4 KB page, as for every
+macOS executable bic writes) names the bundle id and binds the bundle in
+through the CodeDirectory's special slots, the hashes of `Info.plist`
+(slot 1), of the empty requirement set (2) and of
+`_CodeSignature/CodeResources` (3), which lists the SHA-1 and SHA-256 of
+every resource under codesign's default rules. Changing any file in the
+bundle breaks the signature. An ad-hoc signature is enough to run anywhere the bundle isn't
+quarantined (Apple Silicon requires at least that) and passes
+`codesign --verify --strict --verbose=2 Name.app`, but Gatekeeper rejects
+it in a download: a quarantined app needs Developer ID and notarization.
+
+### Developer ID signing and notarization
+
+On a Mac with a "Developer ID Application" certificate in the keychain,
+`--sign-identity` re-signs the bundle with it and the hardened runtime,
+which notarization requires (`codesign --force --timestamp --options
+runtime --sign ID Name.app`). Then submit, wait and staple:
+
+```sh
+bic build --app --icon icon.png --app-id com.example.app \
+  --sign-identity "Developer ID Application: Example Ltd (TEAMID1234)" app.bi
+ditto -c -k --keepParent app.app app.zip
+xcrun notarytool submit app.zip --keychain-profile notary --wait
+xcrun stapler staple app.app            # the ticket, for offline Gatekeeper checks
+spctl --assess --type execute --verbose app.app
+```
+
+`xcrun notarytool store-credentials notary` saves the Apple ID, team id and
+app-specific password once. Ship the stapled `app.app` in a zip or a
+disk image (`hdiutil create -srcfolder app.app app.dmg`, then sign,
+notarize and staple the `.dmg` the same way). The hardened runtime
+allows what std does (`dlopen` of system libraries, Objective-C classes
+made at run time); a program that loads unsigned third-party dylibs
+(MoltenVK from Homebrew, say) needs the
+`com.apple.security.cs.disable-library-validation` entitlement: sign it
+with `codesign --entitlements` by hand. `--sign-identity` needs macOS;
+elsewhere build the bundle and sign it on a Mac.
+
 ## bic bindgen
 
 ```sh

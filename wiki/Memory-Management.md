@@ -391,11 +391,17 @@ state, as for a turret with no target, use `Rc<Enemy>?` (the `?` means
 ```bismuth
 print("t1 target hp: {t1.target?.hp ?? -1}");   // ?. and ?? handle the null case
 
-let target = t2.target;                          // checks narrow local variables,
-if target != null {                              // so copy the field into one first
-    print("t2 is aiming at {target.name}");      // checked, so safe to use
+if t2.target != null {                           // the check narrows the field
+    print("t2 is aiming at {t2.target.name}");   // checked, so safe to use
 }
 ```
+
+A check narrows a variable, or a field of a local variable or copy
+parameter, for as long as nothing in the checked code can change it (no
+assignment to it, no `ref` pass or `ref` method call on it, and no lambda
+that assigns it). A field reached through an `Rc` handle or a `ref`/`view`
+parameter isn't narrowed, because code elsewhere could change it in
+between; copy it into a local first: `let target = boss.target;`.
 
 ### Rules worth knowing
 
@@ -586,12 +592,12 @@ error passed up with `?`. Write it right after acquiring something, and
 you can't forget to release it.
 
 ```bismuth
-import fs;
+import std.io.fs;
 
 fn firstLine(str path) : str ! fs.IoError {
     var f = fs.open(path)?;
     defer ref f.close();               // runs however we leave this function
-    let text = (ref f.readAll())?;       // ? on a ref call needs the parentheses
+    let text = ref f.readAll()?;         // ? applies to the ref call
     text.lines().first() ?? ""
 }
 ```
@@ -628,11 +634,13 @@ frame 1: 100 particles, 1600 of 65536 bytes used
 frame 2: 100 particles, 1600 of 65536 bytes used
 ```
 
-`alloc<T>(n)` returns a `Slice<T>`: `n` values of type `T`, side by side,
-starting at zero. `reset()` makes all the arena's memory available again
-instantly, and `free()` gives the whole block back.
+`alloc<T>(n)` returns an `ArenaSlice<T>`: `n` values of type `T`, side by
+side, starting at zero. It indexes, loops and has `len()` like a `Slice<T>`,
+and the other `Slice` methods (`filter`, `map`, `sortInPlace`, ...) work on
+it too. `reset()` makes all the arena's memory available again instantly,
+and `free()` gives the whole block back.
 
-Arenas trade some safety for speed, so they come with rules:
+Arenas trade some flexibility for speed, so they come with rules:
 
 - **Plain data only.** A type that needs cleanup when freed (one with a
   `str`, `List`, `Rc` or `drop` inside) can't live in an arena, because
@@ -641,10 +649,12 @@ Arenas trade some safety for speed, so they come with rules:
 - **Fixed size.** An arena doesn't grow. Asking for more than it has left
   stops the program with an "out of memory" message saying how much was
   needed. Size it for your worst frame.
-- **Don't keep slices past `reset()` or `free()`.** This is the one place
-  in safe Bismuth where you can see memory that has been reused. A slice
-  from before a `reset()` still points at the same bytes, and the next
-  `alloc` hands those bytes out again:
+- **Slices end at `reset()` and `free()`.** After a `reset()`, the next
+  `alloc` hands the same bytes out again, and after `free()` they no longer
+  belong to the program. So every `ArenaSlice` remembers which "generation"
+  of its arena it came from, and each access checks it. Using a slice from
+  before a `reset()` or `free()` stops the program instead of reading
+  someone else's data:
 
   ```bismuth
   struct Particle { vec3 pos; f32 life; }
@@ -657,17 +667,19 @@ Arenas trade some safety for speed, so they come with rules:
       frame.reset();
       var fresh = frame.alloc<Particle>(1);
       fresh[0].life = 42.0;
-      print("the old slice now reads {old[0].life}");   // not 1.0!
+      print("the old slice now reads {old[0].life}");
   }
   ```
 
   ```
-  the old slice now reads 42.0
+  panic: arena slice used after reset/free
   ```
 
-  Using a slice after `free()` is worse: it reads memory that no longer
-  belongs to the program. Keep arena slices in local variables of the
-  frame that made them, and never store them somewhere that outlives the
+  `slice.live()` tells you whether a slice is still valid. The check costs
+  a load and a compare per access, only on arena slices (ordinary `Slice`
+  and `List` access is unchanged), and `--unchecked` builds leave it out
+  like bounds checks. One way around it remains: `slice.asSlice()` gives a
+  plain `Slice` view that isn't checked again, so don't keep one past the
   `reset()`.
 
 ## 11. Memory and threads
@@ -691,9 +703,11 @@ This is called a **data race**. Bismuth's defaults avoid it:
   to atomic operations, so handles can be copied and dropped from any
   thread.
 
-**One gap the compiler doesn't catch yet:** a task started with `spawn` can
-be given an `Rc` and write to the shared object, and two such tasks will
-race. The count stays correct, but the object's fields don't:
+- **Tasks can't write through a shared `Rc`.** A task started with
+  `spawn`, like a `parallel for` body, can be given an `Rc` and read the
+  object, but writing to it would race with the other threads holding a
+  handle. The compiler follows the task's code, including every function it
+  calls, and rejects the write:
 
 ```bismuth
 struct Score { int points; }
@@ -706,9 +720,23 @@ fn main() {
     let b = spawn bumpMany(score, 1_000_000);
     await a;
     await b;
-    print("points {score.points} (expected 2000000)");   // usually far less
+    print("points {score.points}");
 }
 ```
+
+```
+error: spawn bumpMany: the task writes to the Score behind an Rc shared with other threads (in bumpMany, main.bi:3); share writable state through Mutex<T>, Atomic<T> or Chan<T>, or give the task its own copy
+```
+
+  The check looks at every `Rc` reachable from what the task is given
+  (arguments, fields, lists of handles, a `parallel for`'s captured
+  variables) and at every write through an `Rc` in the code the task runs.
+  A task that receives a function value and calls it is rejected too when
+  it also gets an `Rc`, since the function could write through it. Objects
+  a task creates with `new` itself are its own to change. Two things it
+  doesn't see: what a closure handed to a task captures, and the spawning
+  code writing to an object while a task reads it; keep shared objects
+  read-only while tasks run.
 
 Share changing state between tasks through the types made for it instead:
 `Mutex<T>` (one thread at a time), `Atomic<T>` (single numbers) or
@@ -776,12 +804,12 @@ The classic memory bugs, and where each stands in safe Bismuth:
 
 | Bug | What it is | In Bismuth |
 |---|---|---|
-| **Use after free** | using memory that has already been given back | Prevented: references can't outlive their value, and `Weak` handles report null. *Exception:* arena slices kept past `reset()`/`free()` (section 10). |
+| **Use after free** | using memory that has already been given back | Prevented: references can't outlive their value, `Weak` handles report null, and arena slices used after `reset()`/`free()` stop the program (section 10). *Exception:* a plain `Slice` view taken with `asSlice()` and kept past the `reset()`, and `--unchecked` builds. |
 | **Double free** | giving the same memory back twice | Prevented: each value has one owner; shared objects are freed once, when the count hits 0; types with `drop` can't be copied without `clone`. |
 | **Memory leak** | memory never given back | Prevented for owned values. *Possible* with `Rc` cycles (use `Weak`), or an arena you never `free()`. |
 | **Out-of-bounds access** | reading past the end of a list | Caught at run time: `panic: index 10 out of range for length 3`. (`--unchecked` builds remove this check.) |
 | **Null pointer** | using a pointer that points at nothing | Prevented at compile time: only `T?` types can be null, and they must be checked. |
-| **Data race** | two threads changing the same memory at once | Prevented for `parallel for` and plain variables. *Not yet caught* for writes through an `Rc` in spawned tasks (section 11). |
+| **Data race** | two threads changing the same memory at once | Prevented for plain variables, and for writes through an `Rc` from a spawned task or a `parallel for` body, including in the functions they call (section 11). *Not caught:* writes made by a closure handed to a task, or by the spawning side while a task reads. |
 | **GC pause** | the program freezing while memory is collected | Doesn't happen: there's no garbage collector. |
 
 ## 14. Choosing the right tool

@@ -1,11 +1,11 @@
 // TLS over loopback, with the certificates tests/tls_test.go makes in
 // $BI_TLS_DIR: a CA (ca.pem) and a server certificate for localhost and
 // 127.0.0.1 (cert.pem, key.pem). Prints "skip: no OpenSSL" without one.
-import net;
-import tls;
-import http;
-import ws;
-import os;
+import std.net;
+import std.net.tls;
+import std.net.http;
+import std.net.ws;
+import std.os;
 
 async fn echoOnce(net.Listener l, tls.ServerConfig cfg) : str ! net.NetError {
     let raw = await l.accept(5.s)?;

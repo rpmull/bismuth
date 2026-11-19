@@ -1,5 +1,5 @@
 // collections: SortedMap and SortedSet (AVL trees), checked against Map.
-import collections;
+import std.collections;
 
 fn main() {
     var m = collections.SortedMap<str, int>();

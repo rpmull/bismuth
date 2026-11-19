@@ -43,8 +43,11 @@ type Symbol struct {
 	Mod      *Module
 	CMod     *CModule
 	Builtin  string
-	// narrowing: this symbol is a non-null view of NarrowOf
-	NarrowOf *Symbol
+	// narrowing: this symbol is a non-null view of NarrowOf, made in
+	// NarrowCtx at loop depth NarrowLoops
+	NarrowOf    *Symbol
+	NarrowCtx   *FnCtx
+	NarrowLoops int
 	// match binding: payload field of a scrutinee
 	Binding bool
 	// parallel-for element bound by ref
@@ -61,6 +64,7 @@ type Symbol struct {
 type Scope struct {
 	Parent *Scope
 	Syms   map[string]*Symbol
+	Paths  map[string]Type // field paths narrowed to non-null (see narrowPaths)
 }
 
 func newScope(p *Scope) *Scope { return &Scope{Parent: p, Syms: map[string]*Symbol{}} }
@@ -100,6 +104,7 @@ type FnCtx struct {
 	Captures []*Symbol
 	capSet   map[*Symbol]bool
 	Loops    int
+	lamMut   map[string]bool // names some lambda in the function assigns (see lambdaMutated)
 }
 
 func (f *FnCtx) addCapture(s *Symbol) {
@@ -194,6 +199,10 @@ type Checker struct {
 	Spawns  []*Spawn
 	Lambdas []*Lambda
 	ParFors []*ForStmt
+	// Shaders holds the compiled shader stages (CheckShaders).
+	Shaders map[*FuncInst]*ShaderOut
+
+	writesMemo map[*FuncInst]*fnWrites // see checkTaskSharing
 
 	cfg *Config
 	// declared but unused warnings etc.
@@ -211,6 +220,8 @@ type Config struct {
 	NoLint   bool
 	Hot      bool
 	NoChecks bool
+	// Debug records the variables of each function for debug information.
+	Debug bool
 	// ReadFile, when set, reads imported user modules in place of the disk
 	// (a language server passes the editor's unsaved buffers through it).
 	ReadFile func(path string) (string, error)
@@ -287,6 +298,51 @@ func (c *Checker) LoadMain(path, src string) *Module {
 	return m
 }
 
+// stdRoot is the namespace the standard library lives in (std.net,
+// std.net.http, ...). User modules can't be named under it.
+const stdRoot = "std"
+
+func isStdPath(name string) bool { return name == stdRoot || strings.HasPrefix(name, stdRoot+".") }
+
+// stdNamespaces lists the importable std namespaces, when the std source can
+// list them.
+func (c *Checker) stdNamespaces() []string {
+	if ml, ok := c.std.(interface{ Modules() []string }); ok {
+		return ml.Modules()
+	}
+	return nil
+}
+
+// stdHint suggests the std namespace a module name was probably meant to be:
+// the old, flat name of a std module (net, fs) or the last part of one
+// (http for std.net.http).
+func (c *Checker) stdHint(name string) string {
+	var cands, inner []string
+	for _, ns := range c.stdNamespaces() {
+		if strings.HasPrefix(ns, name+".") {
+			inner = append(inner, ns)
+		}
+	}
+	if isStdPath(name) && len(inner) > 0 {
+		sort.Strings(inner)
+		return " (" + name + " only groups other namespaces: " + strings.Join(inner, ", ") + ")"
+	}
+	for _, ns := range c.stdNamespaces() {
+		if ns == stdRoot+".core" {
+			continue
+		}
+		if ns == stdRoot+"."+name || strings.HasSuffix(ns, "."+name) {
+			cands = append(cands, ns)
+		}
+	}
+	if len(cands) == 0 {
+		return ""
+	}
+	sort.Strings(cands)
+	return " (the standard library's is " + strings.Join(cands, " or ") + ": import " + cands[0] + ";)"
+}
+
+// loadStd loads a std namespace by its full name, std.net say.
 func (c *Checker) loadStd(name string) *Module {
 	if m, ok := c.mods["std:"+name]; ok {
 		return m
@@ -365,14 +421,17 @@ func (c *Checker) collect(m *Module) {
 				continue
 			}
 			var im *Module
-			if !m.IsStd {
+			if isStdPath(imp.Path) {
+				im = c.loadStd(imp.Path)
+			} else if !m.IsStd {
 				im = c.loadUser(imp.Path, imp.Pos)
 			}
 			if im == nil {
-				im = c.loadStd(imp.Path)
+				c.errf(imp.Pos, "unknown module %s%s", imp.Path, c.stdHint(imp.Path))
+				continue
 			}
-			if im == nil {
-				c.errf(imp.Pos, "unknown module %s", imp.Path)
+			if old, ok := m.Scope.Syms[imp.Alias]; ok && old.Kind == SModule && old.Mod != im && old.Pos.File == imp.Pos.File {
+				c.errf(imp.Pos, "%s is already imported as %s at %s; import one of them under another name (import %s as ...)", imp.Alias, old.Mod.Name, old.Pos, imp.Path)
 				continue
 			}
 			m.Scope.Syms[imp.Alias] = &Symbol{Name: imp.Alias, Kind: SModule, Mod: im, Pos: imp.Pos}
@@ -706,7 +765,21 @@ func (c *Checker) resolveType(te TypeExpr) Type {
 				}
 				cps = append(cps, p.Type)
 			}
-			return mkCFn(cps, r)
+			if v.COM {
+				if len(cps) == 0 {
+					c.errf(v.Pos, "a COM method takes the object pointer (this) as its first parameter")
+				} else if _, ok := cps[0].(*PtrT); !ok {
+					c.errf(v.Params[0].Type.tpos(), "a COM method's first parameter is the object pointer (this), not %s", cps[0])
+				}
+				if v.Variadic {
+					c.errf(v.Pos, "a COM method (extern com fn) can't be variadic")
+				}
+				return mkComFn(cps, r)
+			}
+			return mkCFn(cps, r, v.Variadic)
+		}
+		if v.Variadic {
+			c.errf(v.Pos, "only a C function pointer type (extern c fn) can be variadic")
 		}
 		return mkFunc(ps, r)
 	case *TyArray:
@@ -928,6 +1001,26 @@ func (c *Checker) withDeclEnv(mod *Module, tps []TypeParam, args []Type, f func(
 	c.mod, c.env, c.scope, c.selfType = saveMod, saveEnv, saveScope, saveSelf
 }
 
+// byValueStruct is the struct stored inline in a field of type t: t
+// itself, or the element of a nullable, fixed array or tuple.
+func byValueStruct(t Type) *StructT {
+	switch v := t.(type) {
+	case *StructT:
+		return v
+	case *NullableT:
+		return byValueStruct(v.Elem)
+	case *ArrayT:
+		return byValueStruct(v.Elem)
+	case *TupleT:
+		for _, e := range v.Elems {
+			if st := byValueStruct(e); st != nil && st.resolving && !st.resolved {
+				return st
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Checker) resolveStruct(s *StructT) {
 	if s.resolved || s.resolving {
 		if s.resolving && !s.resolved {
@@ -949,10 +1042,12 @@ func (c *Checker) resolveStruct(s *StructT) {
 			if isVoid(ft) {
 				continue
 			}
-			if st, ok := ft.(*StructT); ok && st.resolving && !st.resolved {
-				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> or %s?", d.Name, st.Name, st.Name)
+			if st := byValueStruct(ft); st != nil && st.resolving && !st.resolved {
+				// T? and [N]T hold the T inline, so they don't break the cycle
+				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> (or Rc<%s>? for an optional link)", d.Name, st.Name, st.Name)
+				continue
 			}
-			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos}
+			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos, Attrs: fd.Attrs}
 			pad = 0
 			s.Fields = append(s.Fields, f)
 			c.lintName(fd.Pos, fd.Name, "field")
@@ -1206,6 +1301,7 @@ func (c *Checker) CheckAll() {
 	}
 	c.mod = nil
 	c.drain()
+	c.checkTaskSharing()
 }
 
 func (c *Checker) drain() {
@@ -1346,6 +1442,17 @@ func (c *Checker) checkFnBody(fi *FuncInst) {
 			x := cloneExpr(p.Default)
 			c.check(x, s.Type)
 			c.coerce(x, s.Type, false)
+		}
+	}
+	if fd.ExportC {
+		// C passes and returns bitwise copies: nothing may own memory
+		for i, p := range fd.Params {
+			if t := fi.PTypes[i].Type; c.needsDrop(t) {
+				c.errf(p.Pos, "an export c fn parameter cannot own memory (%s is not a C type)", t)
+			}
+		}
+		if c.needsDrop(fi.Ret) {
+			c.errf(fd.Pos, "an export c fn result cannot own memory (%s is not a C type)", fi.Ret)
 		}
 	}
 	if fd.ExternC || fd.Body == nil {

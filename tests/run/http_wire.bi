@@ -1,8 +1,8 @@
 // The HTTP client against hand-written responses (chunked, Content-Length,
 // to the end of the stream, interim 1xx, folded headers, a bad status
 // line), and the URL and header helpers.
-import net;
-import http;
+import std.net;
+import std.net.http;
 
 // respond answers each connection with the next canned response, after
 // reading the request head; the requests' first lines are returned.

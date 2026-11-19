@@ -2,13 +2,14 @@
 
 Design notes for issue #9: a native arm64 backend next to the x86-64 one,
 for Linux first (ELF), then macOS on Apple Silicon (Mach-O) and later
-Windows on Arm. The first slice — the encoder, instruction selection,
-register allocation and ELF output for Linux — is implemented; the rest of
-this document records the decisions for what follows.
+Windows on Arm. Linux is done — the encoder, instruction selection
+(C structs by value included), register allocation and ELF output; the
+Mach-O and Windows parts wait for hardware to test on, and this document
+records the decisions for them.
 
 ```
 bic --arch arm64 build prog.bi     # an AArch64 Linux PIE
-bic run prog.bi                    # on arm64 Linux: native, interpreting what isn't supported
+bic run prog.bi                    # on arm64 Linux: native
 ```
 
 ## Status
@@ -17,11 +18,11 @@ bic run prog.bi                    # on arm64 Linux: native, interpreting what i
 |---|---|
 | Encoder (`compiler/arm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
 | Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
-| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches and `csel`, conversions, loads/stores with folded offsets and scaled indexes, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), atomics, switches with jump tables |
+| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.go`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
 | Register allocation | the shared iterated register coalescing allocator |
-| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter; on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64. CI's `arm64` job runs on mulab-pi for every push: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
-| Not yet | C structs by value (arguments and register returns), stack slots aligned above 16 bytes, Mach-O, Windows; these return `backend.UnsupportedError` and `bic run` interprets the program |
-| Performance | see below; no magic-number division, operand folding or tail duplication yet |
+| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter, C struct calls both ways against a gcc-built library (`TestCStructABI`, `TestCStructABIAAPCS`, `tests/cfnptr_test.go`; so far under qemu-aarch64 only); on mulab-pi (Raspberry Pi, Cortex-A72, ARMv8.0, Debian 13) and under qemu-aarch64. CI's `arm64` job runs on mulab-pi for every push: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
+| Not yet | Mach-O (Apple Silicon) and Windows on Arm, which need hardware to test on; they return `backend.UnsupportedError` |
+| Performance | see below; magic-number division, shifted-operand and `madd` folding and `cbz`/`cbnz` are done; no tail duplication, `ldp`/`stp` for adjacent accesses or LSE atomics yet |
 
 `bench/` on mulab-pi (Raspberry Pi 4, Cortex-A72 at 1.8 GHz), best of
 three:
@@ -36,7 +37,9 @@ All three outputs are byte-for-byte those of gcc without floating-point
 contraction; gcc's default on arm64 fuses `a*b+c` into `fmadd`, which
 changes n-body's last digits. bic never contracts (the IR has no
 fused multiply-add, and contraction would change results between targets).
-n-body is where the missing folding shows most.
+n-body is where the missing folding shows most. (The table predates the
+division and operand folding work, which removed about 1% of the
+instructions in these programs; it hasn't been re-measured on the Pi.)
 
 ## Splitting the backend
 
@@ -149,12 +152,32 @@ always holds a frame record when a function has a frame, so debuggers and
 per-OS argument area layout and a variadic flag per argument, which the IR's
 `Sig.Variadic` plus the fixed parameter count already give).
 
-**C structs by value** need the frontend to describe structs in
-target-neutral terms (member offsets and scalar types), not as SysV
-eightbyte classes: AAPCS64 passes a homogeneous floating-point aggregate of
-up to four members in consecutive V registers, other composites up to 16
-bytes in one or two X registers, and larger ones by reference to a copy
-made by the caller. The interop work in #7 touches the same `ir.ArgInfo`.
+**C structs by value** (done, `arm64_call.go`). The frontend describes
+each struct argument and result target-neutrally in `ir.ArgInfo` and
+`ir.Sig`: its size, its alignment and, when it is a homogeneous
+floating-point aggregate, an `ir.HFA` (one to four `f32` or `f64` members
+of one type through nested structs and arrays, with their offsets). The
+SysV eightbyte classes stay beside them for x86-64. AAPCS64 then:
+
+- passes an HFA in consecutive V registers, one member each, whatever its
+  size (a 32-byte `{double a, b, c, d}` takes D0–D3); when they don't all
+  fit, the struct is copied to the stack and no later float argument uses
+  a register;
+- passes other structs of up to 16 bytes in one or two X registers (a
+  16-byte aligned one from an even register), or on the stack once the
+  registers run out, closing them to later arguments;
+- copies larger structs in the caller and passes the copy's address;
+- returns an HFA in V0–V3 (also one over 16 bytes, which the IR returns
+  through a `RetMem` pointer: the backend stores the registers there),
+  other structs of up to 16 bytes in X0/X1 and larger ones through the
+  address in X8.
+
+Both directions are covered: calls to `extern c fn`s and C function
+pointers, and C calling into Bismuth functions with the C ABI (the
+backend side; the frontend still accepts only scalar parameters and
+results for `export c fn`). Last registers of odd-sized structs (7, 12
+bytes) are loaded and stored piecewise, never past the struct. C unions
+are passed as plain composites, not HFAs.
 
 **Windows ARM64** (later) is AAPCS64 with X18 reserved for the TEB,
 variadic floats passed in integer registers, and a PE/COFF image with
@@ -273,10 +296,12 @@ the upper half saved by the caller.
 ## Next
 
 1. Mach-O arm64 and a macOS arm64 CI job (when the runner is up).
-2. C structs by value (with #7's interop work).
-3. Performance on `bench/`: magic-number division by constants, `madd`/
-   `msub` and shifted-operand folding (`add x0, x1, x2, lsl #3`), `cbz`/`tbz`
-   for compares with zero and single bits, `ldp`/`stp` for adjacent
+2. Windows on Arm (PE/COFF ARM64), also waiting for hardware.
+3. Performance on `bench/`: `tbz`/`tbnz` for single-bit tests (with a
+   fallback when the 32 KB range doesn't reach), `ldp`/`stp` for adjacent
    accesses and memcpy, tail duplication of loop tests as on x86, and LSE
-   atomics where available.
+   atomics behind an `AT_HWCAP` check (see Atomics). Done: magic-number
+   division by constants, `madd`/`msub` and shifted-operand folding
+   (`add x0, x1, x2, lsl #3`), `cbz`/`cbnz` for compares with zero; `stp`/
+   `ldp` already save and restore the frame record and callee-saved pairs.
 4. The target interface described under "Splitting the backend".

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ func TestMissingDLLsNamesTheLibraryAndItsSource(t *testing.T) {
 	}
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "main.exe")
-	if err := writeExe(res.Module, exe, profiles["default"], "windows", "amd64", false); err != nil {
+	if err := writeExe(res.Module, exe, profiles["default"], "windows", "amd64", false, addAppFlags(flag.NewFlagSet("build", flag.ContinueOnError))); err != nil {
 		t.Fatal(err)
 	}
 	// a Windows directory with the system's DLLs in it
