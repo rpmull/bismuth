@@ -1,7 +1,6 @@
 // os: process arguments, environment and exit.
 
-extern c fn getpid() : i32;
-extern c fn gethostname(*u8 buf, int n) : i32;
+// pid and hostname come from os_unix.bi / os_windows.bi.
 
 // args returns the command-line arguments, starting with the program path.
 fn args() : List<str> -> unsafe {
@@ -30,13 +29,8 @@ fn exit(int code) : never -> {
     core.exit(i32.wrap(code));
 }
 
-fn pid() : int -> int(getpid());
+fn pid() : int -> sysPid();
 
-fn hostname() : str -> unsafe {
-    var [256]u8 buf;
-    let p = mem.cast<u8>(mem.addr(buf));
-    gethostname(p, 255);
-    core.strFromBytes(p, core.strlen(p))
-}
+fn hostname() : str -> sysHostname();
 
 fn cpuCount() : int -> core.cpuCount();

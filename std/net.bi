@@ -12,21 +12,10 @@
 
 import http;
 
-@cname("socket") extern c fn c_socket(i32 domain, i32 kind, i32 proto) : i32;
-@cname("bind") extern c fn c_bind(i32 fd, *u8 addr, u32 len) : i32;
-@cname("listen") extern c fn c_listen(i32 fd, i32 backlog) : i32;
-@cname("accept") extern c fn c_accept(i32 fd, *u8 addr, *u32 len) : i32;
-@cname("connect") extern c fn c_connect(i32 fd, *u8 addr, u32 len) : i32;
-@cname("send") extern c fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int;
-@cname("recv") extern c fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int;
-@cname("sendto") extern c fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int;
-@cname("recvfrom") extern c fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int;
-@cname("close") extern c fn c_close(i32 fd) : i32;
-@cname("setsockopt") extern c fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32;
-@cname("getaddrinfo") extern c fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32;
-@cname("freeaddrinfo") extern c fn c_freeaddrinfo(*u8 res);
-@cname("poll") extern c fn c_poll(*u8 fds, u64 n, i32 timeout) : i32;
-@cname("getsockname") extern c fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32;
+// The socket calls (c_socket ... c_getsockname), the numbers that differ
+// between systems (SOL_SOCKET, SO_REUSEADDR, MSG_NOSIGNAL, AI_ADDR_OFF), the
+// pollfd layout (pollSet, pollReady, POLLFD_SIZE) and sockInit are per OS:
+// net_unix.bi, net_linux.bi, net_darwin.bi and net_windows.bi.
 
 enum Proto { tcp, udp }
 enum Compress { none, lz4 }
@@ -87,7 +76,7 @@ fn resolve(str addr, bool udp, bool passive) : Addr ! NetError -> unsafe {
     a.family = ai[1];
     a.kind = ai[2];
     a.proto = ai[3];
-    let sa = mem.cast<*u8>(mem.offset(res, 24))[0];
+    let sa = mem.cast<*u8>(mem.offset(res, AI_ADDR_OFF))[0];
     core.memcpy(mem.cast<u8>(mem.addr(a.bytes)), sa, int(a.len));
     c_freeaddrinfo(res);
     a
@@ -105,10 +94,8 @@ fn addrString(view Addr a) : str -> unsafe {
 }
 
 fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError -> unsafe {
-    var [1]int pfd;
-    let p = mem.cast<i32>(mem.addr(pfd));
-    p[0] = fd;
-    p[1] = 1; // POLLIN in the low short of the second int
+    var [2]int pfd;
+    pollSet(mem.cast<u8>(mem.addr(pfd)), 0, fd);
     var waited = 0;
     loop {
         if core.taskCancelled() { return NetError.Cancelled; }
@@ -123,7 +110,7 @@ fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError -> unsafe {
 fn sendAll(i32 fd, *u8 p, int n) : void ! NetError -> unsafe {
     var off = 0;
     while off < n {
-        let w = c_send(fd, mem.offset(p, off), n - off, 16384); // MSG_NOSIGNAL
+        let w = c_send(fd, mem.offset(p, off), n - off, MSG_NOSIGNAL);
         if w <= 0 { return NetError.Closed; }
         off += w;
     }
@@ -181,7 +168,7 @@ impl Conn {
     async fn send<T>(view self, view T msg) : void ! NetError -> unsafe {
         if self.udp {
             var body = encodeMsg(msg);
-            if c_send(self.fd, body.rawData(), body.len, 16384) < 0 { return NetError.Closed; }
+            if c_send(self.fd, body.rawData(), body.len, MSG_NOSIGNAL) < 0 { return NetError.Closed; }
             return;
         }
         sendFrame(self.fd, msg)
@@ -223,6 +210,7 @@ async fn connect(str addr, ListenOptions opts = {}) : Conn ! NetError -> unsafe 
     let udp = opts.proto == Proto.udp;
     let a = resolve(addr, udp, false)?;
     let fd = c_socket(a.family, a.kind, a.proto);
+    sockInit(fd);
     if fd < 0 { return NetError.Io("socket failed"); }
     if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
         c_close(fd);
@@ -251,9 +239,10 @@ fn listen(str addr, ListenOptions opts = {}) : Server ! NetError -> unsafe {
     let udp = opts.proto == Proto.udp;
     let a = resolve(addr, udp, true)?;
     let fd = c_socket(a.family, a.kind, a.proto);
+    sockInit(fd);
     if fd < 0 { return NetError.Io("socket failed"); }
     var i32 one = 1;
-    c_setsockopt(fd, 1, 2, mem.cast<u8>(mem.addr(one)), 4);
+    c_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, mem.cast<u8>(mem.addr(one)), 4);
     if c_bind(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
         c_close(fd);
         return NetError.Io("cannot bind {addr}");
@@ -281,6 +270,7 @@ impl Server {
         if !waitReadable(self.fd, -1)? { return NetError.Timeout; }
         let c = c_accept(self.fd, mem.null<u8>(), mem.null<u32>());
         if c < 0 { return NetError.Io("accept failed"); }
+        sockInit(c);
         Conn { fd: c, udp: false, timeoutMs: self.opts.timeoutMs }
     };
 
@@ -308,29 +298,28 @@ impl Server {
             }
             // TCP: poll the listener and every client
             let count = self.peers.len + 1;
-            let fds = mem.cast<i32>(core.calloc(count, 8));
-            defer core.free(mem.cast<u8>(fds));
-            fds[0] = self.fd;
-            fds[1] = 1;
+            let fds = core.calloc(count, POLLFD_SIZE);
+            defer core.free(fds);
+            pollSet(fds, 0, self.fd);
             var i = 0;
             while i < self.peers.len {
-                fds[(i + 1) * 2] = self.peers[i].fd;
-                fds[(i + 1) * 2 + 1] = 1;
+                pollSet(fds, i + 1, self.peers[i].fd);
                 i += 1;
             }
             if core.taskCancelled() { return NetError.Cancelled; }
-            let r = c_poll(mem.cast<u8>(fds), u64(count), 50);
+            let r = c_poll(fds, u64(count), 50);
             if r <= 0 { continue; }
-            if (fds[1] >> 16) != 0 {
+            if pollReady(fds, 0) {
                 let c = c_accept(self.fd, mem.null<u8>(), mem.null<u32>());
+                if c >= 0 { sockInit(c); }
                 if c >= 0 && self.peers.len < self.opts.maxClients {
                     ref self.peers.push(Peer { addr: emptyAddr(), fd: c });
                 }
             }
             var k = 0;
             while k < count - 1 {
-                if (fds[(k + 1) * 2 + 1] >> 16) != 0 {
-                    let fd = fds[(k + 1) * 2];
+                if pollReady(fds, k + 1) {
+                    let fd = self.peers[k].fd;
                     match recvFrame<T>(fd) {
                         Ok(v) => { return v; },
                         Err(e) => {
@@ -372,7 +361,7 @@ impl Server {
         if self.udp {
             var body = encodeMsg(msg);
             for p in self.peers {
-                c_sendto(self.fd, body.rawData(), body.len, 16384, mem.cast<u8>(mem.addr(p.addr.bytes)), p.addr.len);
+                c_sendto(self.fd, body.rawData(), body.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(p.addr.bytes)), p.addr.len);
             }
             return;
         }

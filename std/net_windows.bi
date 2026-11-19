@@ -1,0 +1,92 @@
+// net on Windows: Winsock 2 (ws2_32.dll). A SOCKET is a 64-bit handle; its
+// value fits in the i32 descriptors the rest of net uses (Windows keeps
+// handle values below 2^31), with INVALID_SOCKET as -1.
+
+@link("ws2_32") extern c fn WSAStartup(u16 version, *u8 data) : i32;
+@link("ws2_32") extern c fn WSAPoll(*u8 fds, u32 n, i32 timeout) : i32;
+@link("ws2_32") @cname("socket") extern c fn wsSocket(i32 af, i32 kind, i32 proto) : u64;
+@link("ws2_32") @cname("bind") extern c fn wsBind(u64 s, *u8 addr, i32 len) : i32;
+@link("ws2_32") @cname("listen") extern c fn wsListen(u64 s, i32 backlog) : i32;
+@link("ws2_32") @cname("accept") extern c fn wsAccept(u64 s, *u8 addr, *i32 len) : u64;
+@link("ws2_32") @cname("connect") extern c fn wsConnect(u64 s, *u8 addr, i32 len) : i32;
+@link("ws2_32") @cname("send") extern c fn wsSend(u64 s, *u8 buf, i32 n, i32 flags) : i32;
+@link("ws2_32") @cname("recv") extern c fn wsRecv(u64 s, *u8 buf, i32 n, i32 flags) : i32;
+@link("ws2_32") @cname("sendto") extern c fn wsSendto(u64 s, *u8 buf, i32 n, i32 flags, *u8 addr, i32 len) : i32;
+@link("ws2_32") @cname("recvfrom") extern c fn wsRecvfrom(u64 s, *u8 buf, i32 n, i32 flags, *u8 addr, *i32 len) : i32;
+@link("ws2_32") @cname("closesocket") extern c fn wsClose(u64 s) : i32;
+@link("ws2_32") @cname("setsockopt") extern c fn wsSetsockopt(u64 s, i32 level, i32 name, *u8 val, i32 len) : i32;
+@link("ws2_32") @cname("getsockname") extern c fn wsGetsockname(u64 s, *u8 addr, *i32 len) : i32;
+@link("ws2_32") @cname("getaddrinfo") extern c fn wsGetaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32;
+@link("ws2_32") @cname("freeaddrinfo") extern c fn c_freeaddrinfo(*u8 res);
+
+const SOL_SOCKET = 65535;
+// SO_EXCLUSIVEADDRUSE: Windows already rebinds ports in TIME_WAIT, which is
+// what SO_REUSEADDR asks for elsewhere; its own SO_REUSEADDR would let a
+// second server take a port in use.
+const SO_REUSEADDR = -5;
+const MSG_NOSIGNAL = 0;
+// struct addrinfo: flags, family, socktype, protocol, size_t addrlen,
+// canonname, ai_addr at 32
+const AI_ADDR_OFF = 32;
+// WSAPOLLFD: SOCKET fd, i16 events, i16 revents (padded to 16)
+const POLLFD_SIZE = 16;
+
+// wsReady starts Winsock once (WSAStartup counts its calls, so a race
+// between two first callers is harmless).
+fn wsReady() -> unsafe {
+    let st = mem.cast<int>(core.static<[1]int>("net.wsa"));
+    if st[0] != 0 { return; }
+    var [52]int data; // WSADATA (408 bytes on x64)
+    WSAStartup(514, mem.cast<u8>(mem.addr(data))); // version 2.2
+    st[0] = 1;
+}
+
+fn sockFd(u64 s) : i32 -> int.wrap(s) == -1 ? -1 : i32.wrap(int.wrap(s));
+fn sockH(i32 fd) : u64 -> u64.wrap(int(fd));
+fn ioLen(int n) : i32 -> i32.wrap(n < 1073741824 ? n : 1073741824);
+
+fn sockInit(i32 fd) -> {}
+
+fn c_socket(i32 domain, i32 kind, i32 proto) : i32 -> unsafe {
+    wsReady();
+    sockFd(wsSocket(domain, kind, proto))
+}
+
+fn c_bind(i32 fd, *u8 addr, u32 len) : i32 -> unsafe { wsBind(sockH(fd), addr, i32.wrap(int(len))) };
+fn c_listen(i32 fd, i32 backlog) : i32 -> unsafe { wsListen(sockH(fd), backlog) };
+fn c_accept(i32 fd, *u8 addr, *u32 len) : i32 -> unsafe { sockFd(wsAccept(sockH(fd), addr, mem.cast<i32>(len))) };
+fn c_connect(i32 fd, *u8 addr, u32 len) : i32 -> unsafe { wsConnect(sockH(fd), addr, i32.wrap(int(len))) };
+fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int -> unsafe { int(wsSend(sockH(fd), buf, ioLen(n), flags)) };
+fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int -> unsafe { int(wsRecv(sockH(fd), buf, ioLen(n), flags)) };
+
+fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int -> unsafe {
+    int(wsSendto(sockH(fd), buf, ioLen(n), flags, addr, i32.wrap(int(len))))
+}
+
+fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int -> unsafe {
+    int(wsRecvfrom(sockH(fd), buf, ioLen(n), flags, addr, mem.cast<i32>(len)))
+}
+
+fn c_close(i32 fd) : i32 -> unsafe { wsClose(sockH(fd)) };
+
+fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 -> unsafe {
+    wsSetsockopt(sockH(fd), level, name, val, i32.wrap(int(len)))
+}
+
+fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32 -> unsafe { wsGetsockname(sockH(fd), addr, mem.cast<i32>(len)) };
+
+fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32 -> unsafe {
+    wsReady();
+    wsGetaddrinfo(host, port, hints, res)
+}
+
+fn c_poll(*u8 fds, u64 n, i32 timeout) : i32 -> unsafe { WSAPoll(fds, u32.wrap(n), timeout) };
+
+fn pollSet(*u8 fds, int i, i32 fd) -> unsafe {
+    let p = mem.offset(fds, i * POLLFD_SIZE);
+    mem.cast<u64>(p)[0] = sockH(fd);
+    mem.cast<i16>(mem.offset(p, 8))[0] = 256; // POLLRDNORM
+    mem.cast<i16>(mem.offset(p, 10))[0] = 0;
+}
+
+fn pollReady(*u8 fds, int i) : bool -> unsafe { mem.cast<i16>(mem.offset(fds, i * POLLFD_SIZE + 10))[0] != 0 };

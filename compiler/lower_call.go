@@ -70,7 +70,7 @@ func (L *Lower) callExtern(fi *FuncInst, vals []*ir.Value) lval {
 	}
 	sig := L.cSig(ps, fi.Ret, fi.Decl.Variadic)
 	name := L.fnName(fi)
-	f := L.m.Import(name, sig, "")
+	f := L.m.Import(name, sig, fi.Decl.Lib)
 	if isNever(fi.Ret) {
 		f.NoReturn = true
 	}

@@ -279,7 +279,7 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) -> unsafe {
         var fmt = "%.*f";
         if kind == 101 { fmt = "%.*e"; }
         if kind == 103 { fmt = "%.*g"; }
-        let n = snprintf(bp, 64, core.strData(fmt), i32(prec), val);
+        let n = fmtFloatC(bp, 64, core.strData(fmt), i32(prec), val);
         ref t.writeBytes(bp, int(n));
     }
     if pct { ref t.writeByte(37); }
@@ -306,7 +306,7 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) -> unsafe {
     var p = 1;
     var n = i32(0);
     while p <= 17 {
-        n = snprintf(bp, 64, core.strData("%.*e"), i32(p - 1), v);
+        n = fmtFloatC(bp, 64, core.strData("%.*e"), i32(p - 1), v);
         let back = strtod(bp, mem.null<u8>());
         if is32 {
             if f32(back) == f32(v) { break; }
@@ -333,7 +333,7 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) -> unsafe {
     if e >= -5 && e < 17 {
         var decimals = p - 1 - e;
         if decimals < 1 { decimals = 1; }
-        n = snprintf(bp, 64, core.strData("%.*f"), i32(decimals), v);
+        n = fmtFloatC(bp, 64, core.strData("%.*f"), i32(decimals), v);
     }
     // make sure it reads as a float
     var hasDot = false;

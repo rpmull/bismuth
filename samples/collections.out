@@ -1,0 +1,11 @@
+4 items, 3 in stock
+names ["sword", "shield", "bow", "potion"]
+stock value 60
+cheapest first: potion, shield, bow, sword
+over 100: none
+squares [1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
+even squares [4, 16, 36, 64, 100], sum 220
+reversed first 100, last 1
+apples 9, plums 0, kinds 2
+  apples: 9
+  pears: 4

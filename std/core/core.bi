@@ -68,15 +68,13 @@ extern c fn memmove(*u8 dst, *u8 src, int n) : *u8;
 extern c fn memset(*u8 dst, i32 c, int n) : *u8;
 extern c fn memcmp(*u8 a, *u8 b, int n) : i32;
 extern c fn strlen(*u8 s) : int;
-extern c fn write(i32 fd, *u8 buf, int n) : int;
-extern c fn read(i32 fd, *u8 buf, int n) : int;
 extern c fn exit(i32 code) : never;
 extern c fn abort() : never;
-extern c fn snprintf(*u8 buf, int n, *u8 fmt, ...) : i32;
 extern c fn strtod(*u8 s, *u8 end) : f64;
 extern c fn strtoll(*u8 s, *u8 end, i32 base) : i64;
 extern c fn getenv(*u8 name) : *u8;
-extern c fn __errno_location() : *i32;
+// write, read, isatty, errnoPtr and the threads, locks and clocks are
+// per OS: sys_unix.bi, sys_linux.bi, sys_darwin.bi and sys_windows.bi.
 
 // ---------------------------------------------------------------- runtime
 
@@ -88,6 +86,7 @@ fn rtInit(i32 argc, *u8 argv) -> unsafe {
     let st = rtState();
     st[0] = int(argc);
     st[1] = core.bitcast<int>(argv);
+    sysInit();
 }
 
 fn rtExit() -> {

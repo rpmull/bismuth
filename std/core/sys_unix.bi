@@ -1,0 +1,113 @@
+// Runtime pieces shared by Linux and macOS: raw I/O, pthreads, clocks and
+// float formatting through libc. The numbers that differ between the two
+// (clock ids, sysconf names, errno's accessor) are in sys_linux.bi and
+// sys_darwin.bi.
+
+extern c fn write(i32 fd, *u8 buf, int n) : int;
+extern c fn read(i32 fd, *u8 buf, int n) : int;
+extern c fn isatty(i32 fd) : i32;
+extern c fn snprintf(*u8 buf, int n, *u8 fmt, ...) : i32;
+
+extern c fn pthread_create(*u8 tid, *u8 attr, *u8 start, *u8 arg) : i32;
+extern c fn pthread_detach(u64 tid) : i32;
+extern c fn pthread_mutex_init(*u8 m, *u8 attr) : i32;
+extern c fn pthread_mutex_lock(*u8 m) : i32;
+extern c fn pthread_mutex_unlock(*u8 m) : i32;
+extern c fn pthread_cond_init(*u8 c, *u8 attr) : i32;
+extern c fn pthread_cond_wait(*u8 c, *u8 m) : i32;
+extern c fn pthread_cond_timedwait(*u8 c, *u8 m, *u8 abstime) : i32;
+extern c fn pthread_cond_broadcast(*u8 c) : i32;
+extern c fn pthread_key_create(*u8 key, *u8 dtor) : i32;
+extern c fn pthread_setspecific(u64 key, *u8 v) : i32;
+extern c fn pthread_getspecific(u64 key) : *u8;
+extern c fn sysconf(i32 name) : int;
+extern c fn clock_gettime(i32 clk, *u8 ts) : i32;
+extern c fn nanosleep(*u8 req, *u8 rem) : i32;
+extern c fn sched_yield() : i32;
+
+// fmtFloatC formats one float with a printf conversion taking a precision
+// (%.*f, %.*e, %.*g) into buf and returns the length.
+fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 -> unsafe { snprintf(buf, n, fmt, prec, val) };
+
+// ---------------------------------------------------------------- sync
+
+fn syncNew() : Sync -> unsafe {
+    let mu = calloc(1, 64);
+    let cv = calloc(1, 64);
+    pthread_mutex_init(mu, mem.null<u8>());
+    pthread_cond_init(cv, mem.null<u8>());
+    Sync { mu: mu, cv: cv }
+}
+
+fn syncLock(view Sync s) -> unsafe { pthread_mutex_lock(s.mu); };
+fn syncUnlock(view Sync s) -> unsafe { pthread_mutex_unlock(s.mu); };
+fn syncWait(view Sync s) -> unsafe { pthread_cond_wait(s.cv, s.mu); };
+fn syncNotify(view Sync s) -> unsafe { pthread_cond_broadcast(s.cv); };
+
+// waits at most ns nanoseconds (wall clock deadline)
+fn syncWaitFor(view Sync s, int ns) -> unsafe {
+    var [2]int ts;
+    clock_gettime(CLOCK_REALTIME, mem.cast<u8>(mem.addr(ts)));
+    var nsec = ts[1] + ns;
+    ts[0] += nsec / 1000000000;
+    ts[1] = nsec % 1000000000;
+    pthread_cond_timedwait(s.cv, s.mu, mem.cast<u8>(mem.addr(ts)));
+}
+
+fn syncFree(view Sync s) -> unsafe {
+    free(s.mu);
+    free(s.cv);
+}
+
+// ---------------------------------------------------------------- time
+
+fn nowNanos() : int -> unsafe {
+    var [2]int ts;
+    clock_gettime(CLOCK_MONOTONIC, mem.cast<u8>(mem.addr(ts)));
+    ts[0] * 1000000000 + ts[1]
+}
+
+// unixNanos is wall-clock time in nanoseconds since 1970.
+fn unixNanos() : int -> unsafe {
+    var [2]int ts;
+    clock_gettime(CLOCK_REALTIME, mem.cast<u8>(mem.addr(ts)));
+    ts[0] * 1000000000 + ts[1]
+}
+
+fn sleepRaw(int ns) -> unsafe {
+    var [2]int ts;
+    ts[0] = ns / 1000000000;
+    ts[1] = ns % 1000000000;
+    nanosleep(mem.cast<u8>(mem.addr(ts)), mem.null<u8>());
+}
+
+fn cpuCount() : int -> {
+    let n = sysconf(SC_NPROCESSORS_ONLN);
+    n > 0 ? n : 1
+}
+
+fn sysYield() -> unsafe { sched_yield(); };
+
+// ---------------------------------------------------------------- threads
+
+// threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
+// detached thread.
+fn threadStart(int which, *u8 arg) -> unsafe {
+    var u64 tid = 0;
+    let start = which == 0 ? core.fnAddr(poolWorker) : core.fnAddr(taskMain);
+    pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);
+    pthread_detach(tid);
+}
+
+// The task-local slot: [0] the pthread key, [1] set once it exists.
+fn tlsCell() : *int -> unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) };
+
+fn tlsInit() -> unsafe {
+    pthread_key_create(mem.cast<u8>(tlsCell()), mem.null<u8>());
+    // key 0 is valid; remember that init ran
+    tlsCell()[1] = 1;
+}
+
+fn tlsReady() : bool -> unsafe { tlsCell()[1] != 0 };
+fn tlsGet() : *u8 -> unsafe { pthread_getspecific(u64.wrap(tlsCell()[0])) };
+fn tlsSet(*u8 v) -> unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); };

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler"
@@ -16,18 +17,23 @@ import (
 const usage = `bic — the Bismuth compiler
 
 usage:
-  bic build [flags] file.bi     compile to a native executable
+  bic build [flags] file.bi     compile to a native x86-64 executable
   bic run   [flags] file.bi [args...]   compile and run
-  bic check file.bi             type-check only
+  bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
   bic version
 
 flags:
-  -o path      output file (default: file name without .bi)
+  -o path      output file (default: file name without .bi, plus .exe for Windows)
   -O n         optimization level 0-3 (default 2)
+  --target os  linux, windows or macos (default: this machine's)
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
+
+Executables are x86-64: ELF on Linux, PE on Windows, Mach-O on macOS (which
+Apple Silicon Macs run through Rosetta 2). Where this machine can't run
+the target's code (an arm64 Linux host, say), run uses the interpreter.
 `
 
 var version = "0.1.0"
@@ -41,6 +47,7 @@ func main() {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	out := fs.String("o", "", "output file")
 	olevel := fs.Int("O", 2, "optimization level")
+	targetFlag := fs.String("target", "", "target OS")
 	unchecked := fs.Bool("unchecked", false, "remove runtime checks")
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
@@ -58,10 +65,26 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	target, err := parseTarget(*targetFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bic:", err)
+		os.Exit(2)
+	}
 	file := args[0]
-	cfg := &compiler.Config{NoLint: *noLint, NoChecks: *unchecked}
-	res := compiler.CompileFile(file, std.Source{}, cfg)
 	tty := isTTY()
+
+	// The interpreter models Linux's libc, so it runs the Linux build of std.
+	interpret := cmd == "run" && (*interp || !canRun(target))
+	if interpret && !*interp && tty {
+		fmt.Fprintf(os.Stderr, "bic: %s/%s can't run %s x86-64 code; interpreting %s\n", runtime.GOOS, runtime.GOARCH, targetName(target), file)
+	}
+	stdOS := target
+	if interpret {
+		stdOS = "linux"
+	}
+
+	cfg := &compiler.Config{NoLint: *noLint, NoChecks: *unchecked}
+	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)
 	}
@@ -84,16 +107,16 @@ func main() {
 		fmt.Print(m.String())
 		return
 	case "run":
-		if *interp {
+		if interpret {
 			os.Exit(runInterp(m))
 		}
 		exe := *out
 		if exe == "" {
 			dir, _ := os.MkdirTemp("", "bic-run")
 			defer os.RemoveAll(dir)
-			exe = filepath.Join(dir, strings.TrimSuffix(filepath.Base(file), ".bi"))
+			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, *olevel); err != nil {
+		if err := writeExe(m, exe, *olevel, target); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}
@@ -104,14 +127,17 @@ func main() {
 				os.Exit(ee.ExitCode())
 			}
 			fmt.Fprintln(os.Stderr, err)
+			if target == "darwin" && runtime.GOARCH == "arm64" {
+				fmt.Fprintln(os.Stderr, "bic: Apple Silicon runs x86-64 programs through Rosetta 2: softwareupdate --install-rosetta")
+			}
 			os.Exit(1)
 		}
 	case "build":
 		exe := *out
 		if exe == "" {
-			exe = strings.TrimSuffix(filepath.Base(file), ".bi")
+			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, *olevel); err != nil {
+		if err := writeExe(m, exe, *olevel, target); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			os.Exit(1)
 		}
@@ -119,6 +145,52 @@ func main() {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n%s", cmd, usage)
 		os.Exit(2)
 	}
+}
+
+// parseTarget names the target OS as Go does: linux, windows or darwin.
+func parseTarget(s string) (string, error) {
+	switch strings.ToLower(s) {
+	case "":
+		switch runtime.GOOS {
+		case "windows", "darwin":
+			return runtime.GOOS, nil
+		}
+		return "linux", nil
+	case "linux":
+		return "linux", nil
+	case "windows", "win":
+		return "windows", nil
+	case "macos", "darwin", "mac":
+		return "darwin", nil
+	}
+	return "", fmt.Errorf("unknown target %q (linux, windows or macos)", s)
+}
+
+func targetName(t string) string {
+	switch t {
+	case "darwin":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	}
+	return "Linux"
+}
+
+// canRun reports whether this machine runs the target's x86-64 executables:
+// the same OS on x86-64, or macOS on Apple Silicon through Rosetta 2.
+func canRun(target string) bool {
+	if runtime.GOOS != target {
+		return false
+	}
+	return runtime.GOARCH == "amd64" || (target == "darwin" && runtime.GOARCH == "arm64")
+}
+
+func exeName(file, target string) string {
+	n := strings.TrimSuffix(filepath.Base(file), ".bi")
+	if target == "windows" {
+		n += ".exe"
+	}
+	return n
 }
 
 func isTTY() bool {

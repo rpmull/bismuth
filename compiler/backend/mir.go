@@ -426,6 +426,9 @@ type mfunc struct {
 	outArg   int64 // bytes of outgoing stack arguments
 	hasCall  bool
 	raRounds int
+	// winCallee: a function Windows C code calls, which must also preserve
+	// RDI, RSI and XMM6-15 (see win64.go)
+	winCallee bool
 }
 
 func (mf *mfunc) newVreg(c regClass) vreg {

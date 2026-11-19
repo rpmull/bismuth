@@ -4,7 +4,7 @@ import time;
 import rand;
 
 fn main() : void ! fs.IoError -> {
-    let path = "/tmp/bismuth_test_file.txt";
+    let path = "bismuth_test_file.txt";
     fs.write(path, "line one\nline two\n")?;
     fs.append(path, "line three\n")?;
     let text = fs.readText(path)?;
@@ -19,7 +19,7 @@ fn main() : void ! fs.IoError -> {
     }
     fs.remove(path)?;
     print("args {os.args().len > 0}");
-    print("home set {os.env("HOME") != null}");
+    print("path set {os.env("PATH") != null}");
     var r = rand.Rng.new(42);
     let a = ref r.range(1, 6);
     print("dice in range {a >= 1 && a <= 6}");

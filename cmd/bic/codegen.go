@@ -8,9 +8,9 @@ import (
 	"git.philab.io/ryan/bismuth/compiler/opt"
 )
 
-// writeExe compiles the IR module to a native ELF executable.
-func writeExe(m *ir.Module, path string, olevel int) error {
-	img, err := backend.Compile(m, backend.Options{OptLevel: olevel})
+// writeExe compiles the IR module to a native executable for the target OS.
+func writeExe(m *ir.Module, path string, olevel int, target string) error {
+	img, err := backend.Compile(m, backend.Options{OptLevel: olevel, OS: target})
 	if err != nil {
 		return err
 	}

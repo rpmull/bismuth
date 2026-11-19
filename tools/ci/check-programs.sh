@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Runs every program that has an expected output with bic and compares
+# stdout byte for byte: samples/*.bi and tests/run/*.bi, each beside its
+# .out file. tests/errors/*.bi must fail to type-check with their
+# "// error:" messages. Run from the repository root:
+#
+#   tools/ci/check-programs.sh path/to/bic [bic flags, e.g. --interp]
+#
+# Works in Git Bash on Windows as on Linux and macOS.
+set -uo pipefail
+bic=$1
+shift
+case "$bic" in /*) ;; *) bic="$PWD/$bic" ;; esac
+fail=0
+pass=0
+for f in samples/*.bi tests/run/*.bi; do
+  want="${f%.bi}.out"
+  [ -f "$want" ] || continue
+  dir=$(dirname "$f")
+  name=$(basename "$f")
+  got=$(mktemp)
+  (cd "$dir" && "$bic" run --no-lint "$@" "$name") >"$got" 2>"$got.err"
+  rc=$?
+  if [ $rc -eq 0 ]; then
+    if cmp -s "$got" "$want"; then
+      pass=$((pass + 1))
+      echo "ok    $f"
+    else
+      fail=$((fail + 1))
+      echo "FAIL  $f: output differs"
+      diff "$want" "$got" | head -20
+    fi
+  else
+    fail=$((fail + 1))
+    echo "FAIL  $f: exit $rc"
+    head -20 "$got.err"
+    head -20 "$got"
+  fi
+  rm -f "$got" "$got.err"
+done
+for f in tests/errors/*.bi; do
+  out=$("$bic" check --no-lint "$f" 2>&1)
+  if [ $? -eq 0 ]; then
+    fail=$((fail + 1))
+    echo "FAIL  $f: expected a compile error"
+    continue
+  fi
+  ok=1
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    if ! grep -qF -- "$w" <<<"$out"; then
+      ok=0
+      echo "FAIL  $f: missing error \"$w\""
+    fi
+  done < <(sed -n 's/.*\/\/ error:[[:space:]]*//p' "$f" | tr -d '\r')
+  if [ $ok = 1 ]; then pass=$((pass + 1)); echo "ok    $f"; else fail=$((fail + 1)); fi
+done
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

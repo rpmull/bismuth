@@ -526,6 +526,7 @@ type FnDecl struct {
 	ExportC    bool
 	ExternC    bool
 	CName      string
+	Lib        string // @link("lib") on an extern c fn: the shared library (DLL) it comes from
 	HasSelf    bool
 	SelfMode   ParamMode
 	Impl       *ImplDecl

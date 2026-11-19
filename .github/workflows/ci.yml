@@ -1,0 +1,82 @@
+# Tests every push to a branch other than main: the compiler's own tests and
+# the programs on Linux, then on Windows with the Windows build of bic
+# compiling them to native .exe files there. macOS joins when run by hand
+# with its box ticked (the mesh's macOS runner is not always up, and a job
+# no runner takes stays queued).
+#
+# It runs on the mesh's own git (git.philab.io): its runners are the hosts
+# enabled under git settings › runners, which run each step on the host
+# itself with its own tools.
+name: ci
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also test on macOS (needs the macOS runner)
+        type: boolean
+        default: false
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      - name: compiler tests
+        run: go vet ./cmd/... ./std/... && go test ./...
+      - name: programs, native
+        run: go build -o bic ./cmd/bic && bash tools/ci/check-programs.sh ./bic
+      - name: builds for every platform
+        run: bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
+      # the mesh's git's own upload-artifact (actions/upload-artifact v4+
+      # refuses a server that isn't github.com)
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: bic-dist
+          path: out/dist/
+          retention-days: 3
+  windows:
+    needs: linux
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Git's bash ahead of System32's WSL launcher, which a bare `bash`
+      # finds first on a Windows host
+      - name: Git Bash first
+        shell: powershell
+        run: |
+          $git = Join-Path $env:ProgramFiles 'Git'
+          if (-not (Test-Path (Join-Path $git 'bin\bash.exe'))) { throw 'Git for Windows is required on the runner host' }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $git 'bin'), (Join-Path $git 'usr\bin')
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-dist
+          path: dist
+      - name: programs, native Windows executables
+        run: bash tools/ci/check-programs.sh dist/windows-x86_64/bic.exe
+  macos:
+    needs: linux
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: bic-dist
+          path: dist
+      # the macOS build of bic for this Mac's CPU; the programs it writes are
+      # x86-64, which Apple Silicon runs through Rosetta 2
+      - name: programs, native macOS executables
+        run: |
+          arch=$(uname -m); [ "$arch" = arm64 ] || arch=x86_64
+          bic=dist/macos-$arch/bic
+          chmod +x "$bic"
+          bash tools/ci/check-programs.sh "$bic"

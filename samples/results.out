@@ -1,0 +1,14 @@
+[42] -> 42
+[  7 ] -> 7
+[] -> error ParseErr.Empty
+[seven] -> error ParseErr.NotANumber("seven")
+[-3] -> error ParseErr.Negative(-3)
+total Ok(42)
+total Err(ParseErr.NotANumber("x"))
+total Err(AppError.TooBig)
+with a fallback: 0
+ryan goes by rp
+alex goes by alex
+found alex
+missing nobody
+alex has a nickname: false

@@ -1,0 +1,180 @@
+// Windows runtime pieces: raw I/O through the Universal C Runtime
+// (ucrtbase.dll), threads, SRW locks, condition variables, clocks and
+// thread-local storage through kernel32.dll.
+
+@cname("_write") extern c fn crtWrite(i32 fd, *u8 buf, u32 n) : i32;
+@cname("_read") extern c fn crtRead(i32 fd, *u8 buf, u32 n) : i32;
+@cname("_isatty") extern c fn isatty(i32 fd) : i32;
+@cname("_errno") extern c fn errnoPtr() : *i32;
+@cname("_setmode") extern c fn crtSetmode(i32 fd, i32 mode) : i32;
+@cname("_set_abort_behavior") extern c fn crtSetAbortBehavior(u32 flags, u32 mask) : u32;
+@cname("_configure_narrow_argv") extern c fn crtConfigureArgv(i32 mode) : i32;
+@cname("_initialize_narrow_environment") extern c fn crtInitEnvironment() : i32;
+@cname("__p___argc") extern c fn crtArgc() : *i32;
+@cname("__p___argv") extern c fn crtArgv() : *int;
+@cname("__stdio_common_vsprintf") extern c fn crtVsprintf(u64 options, *u8 buf, u64 n, *u8 fmt, *u8 locale, *u8 args) : i32;
+
+@link("kernel32") extern c fn SetErrorMode(u32 mode) : u32;
+@link("kernel32") extern c fn SetConsoleOutputCP(u32 cp) : i32;
+@link("kernel32") extern c fn CreateThread(*u8 attrs, u64 stack, *u8 start, *u8 arg, u32 flags, *u32 tid) : *u8;
+@link("kernel32") extern c fn CloseHandle(*u8 h) : i32;
+@link("kernel32") extern c fn AcquireSRWLockExclusive(*u8 lock);
+@link("kernel32") extern c fn ReleaseSRWLockExclusive(*u8 lock);
+@link("kernel32") extern c fn SleepConditionVariableSRW(*u8 cv, *u8 lock, u32 ms, u32 flags) : i32;
+@link("kernel32") extern c fn WakeAllConditionVariable(*u8 cv);
+@link("kernel32") extern c fn QueryPerformanceCounter(*int count) : i32;
+@link("kernel32") extern c fn QueryPerformanceFrequency(*int freq) : i32;
+@link("kernel32") extern c fn GetSystemTimePreciseAsFileTime(*int ft);
+@link("kernel32") extern c fn CreateWaitableTimerExW(*u8 attrs, *u8 name, u32 flags, u32 access) : *u8;
+@link("kernel32") extern c fn SetWaitableTimer(*u8 timer, *int due, i32 period, *u8 done, *u8 arg, i32 resume) : i32;
+@link("kernel32") extern c fn WaitForSingleObject(*u8 h, u32 ms) : u32;
+@link("kernel32") extern c fn Sleep(u32 ms);
+@link("kernel32") extern c fn SwitchToThread() : i32;
+@link("kernel32") extern c fn GetActiveProcessorCount(u16 group) : u32;
+@link("kernel32") extern c fn TlsAlloc() : u32;
+@link("kernel32") extern c fn TlsGetValue(u32 index) : *u8;
+@link("kernel32") extern c fn TlsSetValue(u32 index, *u8 value) : i32;
+
+const INFINITE = 4294967295;
+const O_BINARY = 32768;
+
+// sysInit runs before main: the command line (ucrt keeps it once asked),
+// byte-exact stdio as on Linux and macOS (no \n to \r\n), UTF-8 console
+// output, and no error dialog boxes for crashes or aborts.
+fn sysInit() -> unsafe {
+    SetErrorMode(32771);            // SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+    crtSetAbortBehavior(0, 3);      // no abort message box, no Windows Error Reporting
+    crtConfigureArgv(1);            // _crt_argv_unexpanded_arguments
+    crtInitEnvironment();
+    let st = rtState();
+    st[0] = int(crtArgc()[0]);
+    st[1] = crtArgv()[0];
+    crtSetmode(0, O_BINARY);
+    crtSetmode(1, O_BINARY);
+    crtSetmode(2, O_BINARY);
+    SetConsoleOutputCP(65001);
+}
+
+fn write(i32 fd, *u8 buf, int n) : int -> unsafe {
+    int(crtWrite(fd, buf, u32.wrap(n < 1073741824 ? n : 1073741824)))
+}
+
+fn read(i32 fd, *u8 buf, int n) : int -> unsafe {
+    int(crtRead(fd, buf, u32.wrap(n < 1073741824 ? n : 1073741824)))
+}
+
+// fmtFloatC formats one float with a printf conversion taking a precision
+// (%.*f, %.*e, %.*g). ucrt has no exported snprintf: its printf family is
+// __stdio_common_vsprintf, whose va_list on x64 is just the arguments in
+// consecutive 8-byte slots.
+fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 -> unsafe {
+    var [2]u64 args;
+    args[0] = u64.wrap(int(prec));
+    args[1] = core.bitcast<u64>(val);
+    // _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR: C99 snprintf results
+    crtVsprintf(2, buf, u64.wrap(n), fmt, mem.null<u8>(), mem.cast<u8>(mem.addr(args)))
+}
+
+// rawLock guards stdout: a zeroed SRW lock is a ready one.
+fn rawLock(*u8 m) -> unsafe { AcquireSRWLockExclusive(m); };
+fn rawUnlock(*u8 m) -> unsafe { ReleaseSRWLockExclusive(m); };
+
+// ---------------------------------------------------------------- sync
+
+// Sync's mu is an SRWLOCK and cv a CONDITION_VARIABLE: zeroed is initialized.
+fn syncNew() : Sync -> unsafe { Sync { mu: calloc(1, 64), cv: calloc(1, 64) } };
+
+fn syncLock(view Sync s) -> unsafe { AcquireSRWLockExclusive(s.mu); };
+fn syncUnlock(view Sync s) -> unsafe { ReleaseSRWLockExclusive(s.mu); };
+fn syncWait(view Sync s) -> unsafe { SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(INFINITE), 0); };
+fn syncNotify(view Sync s) -> unsafe { WakeAllConditionVariable(s.cv); };
+
+// waits at most ns nanoseconds
+fn syncWaitFor(view Sync s, int ns) -> unsafe {
+    var ms = (ns + 999999) / 1000000;
+    if ms < 0 { ms = 0; }
+    if ms > 4294967294 { ms = 4294967294; }
+    SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(ms), 0);
+}
+
+fn syncFree(view Sync s) -> unsafe {
+    free(s.mu);
+    free(s.cv);
+}
+
+// ---------------------------------------------------------------- time
+
+fn nowNanos() : int -> unsafe {
+    var int count = 0;
+    var int freq = 0;
+    QueryPerformanceCounter(mem.addr(count));
+    QueryPerformanceFrequency(mem.addr(freq));
+    if freq <= 0 { return 0; }
+    // split so count * 1e9 cannot overflow
+    (count / freq) * 1000000000 + (count % freq) * 1000000000 / freq
+}
+
+// unixNanos is wall-clock time in nanoseconds since 1970 (FILETIME counts
+// 100 ns ticks since 1601).
+fn unixNanos() : int -> unsafe {
+    var int ft = 0;
+    GetSystemTimePreciseAsFileTime(mem.addr(ft));
+    (ft - 116444736000000000) * 100
+}
+
+// sleepRaw sleeps on a high-resolution waitable timer (Windows 10 1803+),
+// or Sleep's milliseconds without one.
+fn sleepRaw(int ns) -> unsafe {
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
+    let t = CreateWaitableTimerExW(mem.null<u8>(), mem.null<u8>(), 2, 2031619);
+    if mem.isNull(t) {
+        Sleep(u32.wrap(ns / 1000000));
+        return;
+    }
+    var int due = -(ns / 100); // negative: relative, in 100 ns ticks
+    if due == 0 { due = -1; }
+    SetWaitableTimer(t, mem.addr(due), 0, mem.null<u8>(), mem.null<u8>(), 0);
+    WaitForSingleObject(t, u32.wrap(INFINITE));
+    CloseHandle(t);
+}
+
+fn cpuCount() : int -> unsafe {
+    let n = int(GetActiveProcessorCount(65535)); // ALL_PROCESSOR_GROUPS
+    n > 0 ? n : 1
+}
+
+fn sysYield() -> unsafe { SwitchToThread(); };
+
+// ---------------------------------------------------------------- threads
+
+// Thread entry points that Windows calls with its own calling convention.
+export c fn bicPoolThread(*u8 arg) : u32 -> unsafe {
+    poolWorker(arg);
+    0
+}
+
+export c fn bicTaskThread(*u8 arg) : u32 -> unsafe {
+    taskMain(arg);
+    0
+}
+
+// threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
+// thread with an 8 MB stack, as Linux and macOS give their main thread.
+fn threadStart(int which, *u8 arg) -> unsafe {
+    let start = which == 0 ? core.fnAddr(bicPoolThread) : core.fnAddr(bicTaskThread);
+    // STACK_SIZE_PARAM_IS_A_RESERVATION
+    let h = CreateThread(mem.null<u8>(), 8388608, start, arg, 65536, mem.null<u32>());
+    if !mem.isNull(h) { CloseHandle(h); }
+}
+
+// The task-local slot: [0] the TLS index, [1] set once it exists.
+fn tlsCell() : *int -> unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) };
+
+fn tlsInit() -> unsafe {
+    tlsCell()[0] = int(TlsAlloc());
+    tlsCell()[1] = 1;
+}
+
+fn tlsReady() : bool -> unsafe { tlsCell()[1] != 0 };
+fn tlsGet() : *u8 -> unsafe { TlsGetValue(u32.wrap(tlsCell()[0])) };
+fn tlsSet(*u8 v) -> unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); };

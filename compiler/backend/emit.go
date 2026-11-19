@@ -17,6 +17,13 @@ type emitter struct {
 	npush   int64     // number of pushed registers (incl. rbp)
 	labels  map[*mblock]x86.Label
 	tables  []jumpTable
+	win     bool      // Windows: stack probes for large frames
+	xmmSave []xmmSave // XMM registers a Windows C caller needs preserved
+}
+
+type xmmSave struct {
+	reg  x86.Reg
+	slot int
 }
 
 type jumpTable struct {
@@ -33,6 +40,18 @@ func (e *emitter) layoutFrame(used [32]bool) {
 		}
 		if used[r] {
 			e.saved = append(e.saved, r)
+		}
+	}
+	if mf.winCallee {
+		for _, r := range []x86.Reg{x86.RDI, x86.RSI} {
+			if used[r] {
+				e.saved = append(e.saved, r)
+			}
+		}
+		for _, r := range winCalleeSavedXMM {
+			if used[r] {
+				e.xmmSave = append(e.xmmSave, xmmSave{reg: r, slot: mf.newSlot(16, 16)})
+			}
 		}
 	}
 	e.npush = int64(len(e.saved))
@@ -372,11 +391,17 @@ func (e *emitter) emitFunc(funcLabel x86.Label, used [32]bool) {
 	for _, r := range e.saved {
 		a.Push(r)
 	}
+	if e.win {
+		e.probeStack(e.frame + e.realign)
+	}
 	if e.frame > 0 {
 		a.ALU(x86.SUB, 8, x86.R(x86.RSP), x86.Imm(e.frame))
 	}
 	if e.realign > 0 {
 		a.ALU(x86.AND, 8, x86.R(x86.RSP), x86.Imm(-e.realign))
+	}
+	for _, s := range e.xmmSave {
+		a.Movups(x86.M(e.mem(slotOp(s.slot, 0))), x86.R(s.reg))
 	}
 	start := resolve(mf.blocks[0])
 	if len(emitted) == 0 || emitted[0] != start {
@@ -414,6 +439,9 @@ func (e *emitter) dupOK(h *mblock) bool {
 
 func (e *emitter) epilogue() {
 	a := e.a
+	for _, s := range e.xmmSave {
+		a.Movups(x86.R(s.reg), x86.M(e.mem(slotOp(s.slot, 0))))
+	}
 	if e.realign > 0 {
 		a.Lea(8, x86.RSP, x86.BaseDisp(x86.RBP, int32(-8*len(e.saved))))
 	} else if e.frame > 0 {
