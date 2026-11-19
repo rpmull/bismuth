@@ -43,8 +43,11 @@ type Symbol struct {
 	Mod      *Module
 	CMod     *CModule
 	Builtin  string
-	// narrowing: this symbol is a non-null view of NarrowOf
-	NarrowOf *Symbol
+	// narrowing: this symbol is a non-null view of NarrowOf, made in
+	// NarrowCtx at loop depth NarrowLoops
+	NarrowOf    *Symbol
+	NarrowCtx   *FnCtx
+	NarrowLoops int
 	// match binding: payload field of a scrutinee
 	Binding bool
 	// parallel-for element bound by ref
@@ -100,6 +103,7 @@ type FnCtx struct {
 	Captures []*Symbol
 	capSet   map[*Symbol]bool
 	Loops    int
+	lamMut   map[string]bool // names some lambda in the function assigns (see lambdaMutated)
 }
 
 func (f *FnCtx) addCapture(s *Symbol) {

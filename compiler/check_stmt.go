@@ -128,7 +128,13 @@ func (c *Checker) narrow(sym *Symbol) {
 	for root.NarrowOf != nil {
 		root = root.NarrowOf
 	}
-	ns := &Symbol{Name: sym.Name, Kind: SVar, Type: n.Elem, NarrowOf: root, Ctx: root.Ctx, ID: root.ID, Pos: sym.Pos, IsParam: root.IsParam, Mode: root.Mode}
+	if c.lambdaMutated(root.Name) {
+		return // a lambda call could null it between the check and a use
+	}
+	ns := &Symbol{Name: sym.Name, Kind: SVar, Type: n.Elem, NarrowOf: root, Ctx: root.Ctx, ID: root.ID, Pos: sym.Pos, IsParam: root.IsParam, Mode: root.Mode, NarrowCtx: c.cur}
+	if c.cur != nil {
+		ns.NarrowLoops = c.cur.Loops
+	}
 	c.scope.Syms[sym.Name] = ns
 }
 
@@ -295,6 +301,10 @@ func (c *Checker) defaultType(e Expr, t Type) Type {
 
 func (c *Checker) checkAssign(v *AssignStmt) {
 	lt := c.check(v.L, nil)
+	if id, ok := unparen(v.L).(*Ident); ok && v.Op == "=" && id.Sym != nil && id.Sym.NarrowOf != nil {
+		c.assignNarrowed(v, id)
+		return
+	}
 	c.requireMutable(v.L, v.Pos)
 	if v.Op == "=" {
 		c.check(v.R, lt)
@@ -421,8 +431,10 @@ func (c *Checker) checkMutablePlace(e Expr, p Pos, what string) {
 		return
 	}
 	if s.NarrowOf != nil {
-		c.errf(p, "cannot %s %s while it is narrowed to non-null; assign before the null check", what, s.Name)
-		return
+		// writes through a narrowed variable keep it non-null; whole-value
+		// replacements are checked by the callers (assignNarrowed,
+		// narrowedWhole)
+		s = s.NarrowOf
 	}
 	if s.Binding && !s.Mutable {
 		c.errf(p, "cannot %s %s: match and loop bindings are read-only (use `for x in ref xs`)", what, s.Name)

@@ -990,7 +990,10 @@ func (c *Checker) bindArgs(call *Call, si *sigInfo, inf map[string]Type) bool {
 			if !isPlaceExpr(a) {
 				c.errf(a.P(), "only variables, fields and elements can be passed by ref")
 			} else {
-				c.checkMutablePlace(a, a.P(), "pass by ref")
+				// a ref T parameter can't store null; a ref T? one could
+				if _, nul := isNullable(pt); !nul || !c.narrowedWhole(a, a.P(), "pass by ref") {
+					c.checkMutablePlace(a, a.P(), "pass by ref")
+				}
 			}
 		default:
 			if refs[i] {
@@ -1405,7 +1408,9 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 			if !isPlaceExpr(call.Args[0].X) {
 				c.errf(call.Pos, "mem.take needs a variable, field or element")
 			} else {
-				c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				if !c.narrowedWhole(call.Args[0].X, call.Pos, "move out of") {
+					c.checkMutablePlace(call.Args[0].X, call.Pos, "move out of")
+				}
 			}
 			return t
 		case "forget":

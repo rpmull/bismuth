@@ -63,21 +63,24 @@ indexing. Give it a `List` type to get the list methods:
 A null check narrows a local variable, not a struct field. Copy the field
 into a local first: `let target = t2.target; if target != null { ... }`.
 
-**`cannot assign to cur while it is narrowed to non-null`**
-Inside `while cur != null { ... }`, `cur` is treated as definitely not
-null, so you can't assign a nullable value (like `cur.next`) back to it.
-Walk a chain with `match` instead:
+**`cannot assign a nullable value to cur here`**
+After a null check (`if cur != null { ... }`, `while cur != null`, or
+`if cur == null { break; }`), `cur` is a plain `T` and you can assign it:
+`cur = cur.next;` makes it nullable again for the rest of that block,
+while a non-null value keeps it narrowed. What's refused is assigning a
+nullable value inside a loop (or lambda) that sits inside the check, since
+the loop's next turn would use the null. Check inside the loop instead:
 
 ```bismuth
 var cur = head;
-var walking = true;
-while walking {
-    match cur {
-        null => { walking = false; },
-        n => { print("{n.value}"); cur = n.next; },
-    }
+while cur != null {
+    print("{cur.value}");
+    cur = cur.next;
 }
 ```
+
+A variable that some lambda assigns is never narrowed: calling the lambda
+could set it to null between the check and the use.
 
 **`cannot copy a value of type X: it defines drop but not clone`**
 A type with a `drop` method can't be copied silently, or the cleanup would

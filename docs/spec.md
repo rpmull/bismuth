@@ -366,6 +366,7 @@ enum GameError { from LoadError, from NetError, Quit }
 ### Nullables
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
+The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
 
 ```bismuth
 let me = players.find(p => p.name == "ryan");   // Player?

@@ -1,0 +1,6 @@
+loop sum 6, after: true
+while 60
+first 1, now 7
+hp 16
+P { hp: 16 }
+second 2
