@@ -7,20 +7,45 @@ import (
 
 	"git.philab.io/ryan/bismuth/compiler/backend"
 	"git.philab.io/ryan/bismuth/compiler/ir"
+	"git.philab.io/ryan/bismuth/compiler/macho"
 	"git.philab.io/ryan/bismuth/compiler/opt"
 )
 
 // writeExe compiles the IR module to a native executable for the target OS
-// and architecture, with the profile's code generation options.
-func writeExe(m *ir.Module, path string, p profile, target, arch string, gui bool) error {
-	img, err := backend.Compile(m, backend.Options{
+// and architecture, with the profile's code generation options. A Windows
+// executable gets its resources from the packaging flags; with --app, a
+// macOS build is a .app bundle at path.
+func writeExe(m *ir.Module, path string, p profile, target, arch string, gui bool, app *appFlags) error {
+	opts := backend.Options{
 		OptLevel: p.level, Size: p.size, FramePointer: p.framePointers(),
 		OS: target, Arch: arch, Name: filepath.Base(path), GUI: gui,
-	})
+	}
+	var bundle *macho.Bundle
+	var err error
+	switch {
+	case target == "windows":
+		if opts.Resources, err = app.winResources(path, gui); err != nil {
+			return err
+		}
+	case target == "darwin" && *app.app:
+		if bundle, err = app.bundle(path); err != nil {
+			return err
+		}
+		opts.Name = bundle.Executable
+	}
+	img, err := backend.Compile(m, opts)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, img, 0755)
+	if bundle != nil {
+		err = writeBundle(img, path, bundle)
+	} else {
+		err = os.WriteFile(path, img, 0755)
+	}
+	if err == nil && *app.signIdentity != "" {
+		err = codesign(path, *app.signIdentity)
+	}
+	return err
 }
 
 // unsupported reports whether err is the arm64 backend declining IR it

@@ -18,6 +18,7 @@ import dl;
 @link("user32") extern c fn SetWindowLongPtrW(*u8 hwnd, i32 index, *u8 v) : *u8;
 @link("user32") extern c fn GetWindowLongPtrW(*u8 hwnd, i32 index) : *u8;
 @link("user32") extern c fn LoadCursorW(*u8 inst, *u16 name) : *u8;
+@link("user32") extern c fn LoadIconW(*u8 inst, *u16 name) : *u8;
 @link("user32") extern c fn AdjustWindowRectEx(*Rect r, u32 style, i32 menu, u32 exStyle) : i32;
 @link("user32") extern c fn GetClientRect(*u8 hwnd, *Rect r) : i32;
 @link("user32") extern c fn SetWindowTextW(*u8 hwnd, *u16 text) : i32;
@@ -106,7 +107,7 @@ fn ensureClass(*u8 inst) : bool unsafe {
         clsExtra: 0,
         wndExtra: 0,
         instance: inst,
-        icon: mem.null<u8>(),
+        icon: LoadIconW(inst, core.bitcast<*u16>(1)),   // the executable's icon (bic --icon), else null
         cursor: LoadCursorW(mem.null<u8>(), core.bitcast<*u16>(32512)),   // IDC_ARROW
         background: mem.null<u8>(),
         menuName: mem.null<u8>(),

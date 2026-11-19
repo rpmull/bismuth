@@ -44,6 +44,19 @@ flags:
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
 
+packaging (Windows and macOS; docs/tooling.md):
+  --app             macOS: write Name.app (Info.plist, icon, signature);
+                    Windows: the same as --gui
+  --icon file       the program's icon, a PNG (1024x1024 is best) or .ico
+  --app-name name   the name in Info.plist and Windows version information
+  --app-id id       macOS bundle identifier, such as com.example.app
+  --app-version v   the version, such as 1.2.3 (default 1.0)
+  --company name    Windows: CompanyName in the version information
+  --copyright text  the copyright notice
+  --manifest file   Windows: embed this manifest instead of the default
+  --sign-identity id  macOS, on a Mac: sign with codesign and the hardened
+                    runtime ("Developer ID Application: ...") for notarization
+
 Executables are ELF on Linux, PE on Windows and Mach-O on macOS. Windows
 and macOS executables are x86-64 (Apple Silicon Macs run them through
 Rosetta 2). Linux ones are x86-64 or arm64; the arm64 backend is new and
@@ -82,6 +95,7 @@ func main() {
 	interp := fs.Bool("interp", false, "use the IR interpreter")
 	noLint := fs.Bool("no-lint", false, "no naming warnings")
 	gui := fs.Bool("gui", false, "Windows: GUI subsystem, no console window")
+	app := addAppFlags(fs)
 	switch cmd {
 	case "version", "--version", "-v":
 		printVersion()
@@ -111,6 +125,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bic:", err)
 		os.Exit(2)
+	}
+	if err := app.check(cmd, target); err != nil {
+		fmt.Fprintln(os.Stderr, "bic:", err)
+		os.Exit(2)
+	}
+	if *app.app && target == "windows" {
+		*gui = true
 	}
 	file := args[0]
 	tty := isTTY()
@@ -159,7 +180,7 @@ func main() {
 			defer os.RemoveAll(dir)
 			exe = filepath.Join(dir, exeName(file, target))
 		}
-		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui, app); err != nil {
 			if unsupported(err) {
 				// the arm64 backend doesn't cover this program yet
 				if tty {
@@ -192,10 +213,12 @@ func main() {
 		}
 	case "build":
 		exe := *out
-		if exe == "" {
+		if *app.app && target == "darwin" {
+			exe = app.bundlePath(exe, file)
+		} else if exe == "" {
 			exe = exeName(file, target)
 		}
-		if err := writeExe(m, exe, prof, target, arch, *gui); err != nil {
+		if err := writeExe(m, exe, prof, target, arch, *gui, app); err != nil {
 			fmt.Fprintf(os.Stderr, "codegen: %v\n", err)
 			if unsupported(err) {
 				fmt.Fprintln(os.Stderr, "bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it")
