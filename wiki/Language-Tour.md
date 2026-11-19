@@ -669,7 +669,7 @@ and Rust:
 |---|---|---|
 | `.N` precision (also per vector component) | `{3.14159:.2}`, `{pos:.1}` | `3.14`, `(1.0, 2.0, 3.0)` |
 | width, zero padding | `{7:3}`, `{5:02}` | `  7`, `05` |
-| alignment and fill | `{name:<10}`, `{name:>10}`, `{name:-^9}` | `ryan      `, `      ryan`, `--ryan---` |
+| alignment and fill (any character) | `{name:<10}`, `{name:>10}`, `{name:*^9}` | `ryan      `, `      ryan`, `**ryan***` |
 | `+` sign | `{5:+}` | `+5` |
 | kinds | `x` `X` hex, `b` binary, `o` octal, `e` exponent, `f` fixed, `g` general, `%` percent | `{42:x}` → `2a`, `{0.256:.1%}` → `25.6%` |
 | `hex` | byte lists and packed bytes as hex | `{s.bytes():hex}` |
