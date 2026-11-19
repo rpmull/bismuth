@@ -71,6 +71,17 @@
           ],
           "default": "off",
           "description": "Trace the LSP traffic in the output channel."
+        },
+        "bismuth.target": {
+          "type": "string",
+          "enum": [
+            "",
+            "linux",
+            "windows",
+            "macos"
+          ],
+          "default": "",
+          "description": "Check programs against this OS's standard library (bic --target); empty for the machine the server runs on."
         }
       }
     },

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -66,6 +67,7 @@ type Server struct {
 	roots    []string
 	utf8     bool
 	noLint   bool
+	target   string // OS whose std the program is checked against
 	hierSyms bool
 	snippets bool
 	inited   bool
@@ -321,20 +323,59 @@ func (s *Server) applySettings(raw json.RawMessage) {
 	if len(raw) == 0 {
 		return
 	}
+	type settings struct {
+		Lint   *bool   `json:"lint"`
+		Target *string `json:"target"`
+	}
 	var v struct {
-		Lint    *bool `json:"lint"`
-		Bismuth *struct {
-			Lint *bool `json:"lint"`
-		} `json:"bismuth"`
+		settings
+		Bismuth *settings `json:"bismuth"`
 	}
 	if json.Unmarshal(raw, &v) != nil {
 		return
 	}
-	if v.Bismuth != nil && v.Bismuth.Lint != nil {
-		s.noLint = !*v.Bismuth.Lint
-	} else if v.Lint != nil {
-		s.noLint = !*v.Lint
+	set := v.settings
+	if v.Bismuth != nil {
+		set = *v.Bismuth
 	}
+	if set.Lint != nil {
+		s.noLint = !*set.Lint
+	}
+	if set.Target != nil {
+		if t, ok := targetOS(*set.Target); ok {
+			s.target = t
+		} else {
+			s.logf("unknown target %q (linux, windows or macos); keeping %s", *set.Target, s.targetOS())
+		}
+	}
+}
+
+// targetOS names a target as std.Source does ("" is this machine's).
+func targetOS(name string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "":
+		return "", true
+	case "linux":
+		return "linux", true
+	case "windows":
+		return "windows", true
+	case "macos", "darwin":
+		return "darwin", true
+	}
+	return "", false
+}
+
+// targetOS is the OS programs are checked for: the target setting, else this
+// machine's, as bic builds by default. Callers hold s.mu.
+func (s *Server) targetOS() string {
+	if s.target != "" {
+		return s.target
+	}
+	switch runtime.GOOS {
+	case "windows", "darwin":
+		return runtime.GOOS
+	}
+	return "linux"
 }
 
 func (s *Server) shutdownReq(json.RawMessage) (any, error) {
@@ -553,11 +594,14 @@ func (s *Server) analysis(d *document, force bool) *compiler.Analysis {
 }
 
 func (s *Server) analyzeText(path, text string, noLint, force bool) *compiler.Analysis {
+	s.mu.Lock()
+	target := s.targetOS()
+	s.mu.Unlock()
 	s.analyzeMu.Lock()
 	defer s.analyzeMu.Unlock()
 	start := time.Now()
-	a := compiler.Analyze(path, text, compiler.AnalyzeOptions{Std: std.Source{}, NoLint: noLint, Overlay: s.overlay, Force: force})
-	s.logf("analyzed %s in %v (force=%v)", path, time.Since(start).Round(time.Millisecond), force)
+	a := compiler.Analyze(path, text, compiler.AnalyzeOptions{Std: std.Source{OS: target}, NoLint: noLint, Overlay: s.overlay, Force: force})
+	s.logf("analyzed %s for %s in %v (force=%v)", path, target, time.Since(start).Round(time.Millisecond), force)
 	return a
 }
 

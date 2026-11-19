@@ -15,7 +15,7 @@ async function start(context) {
   const cfg = vscode.workspace.getConfiguration("bismuth");
   client = new LanguageClient("bismuth", "Bismuth", serverOptions(), {
     documentSelector: [{ scheme: "file", language: "bismuth" }],
-    initializationOptions: { lint: cfg.get("lint") },
+    initializationOptions: { lint: cfg.get("lint"), target: cfg.get("target") || "" },
     synchronize: {
       configurationSection: "bismuth",
       fileEvents: vscode.workspace.createFileSystemWatcher("**/*.bi"),
