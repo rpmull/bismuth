@@ -50,26 +50,28 @@ struct Player {
 }
 
 impl Player {
-    fn takeHit(ref self, int dmg) -> {
+    fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);
     }
 }
 
-fn lerp(f32 a, f32 b, f32 t) : f32 -> a + (b - a) * t;
+fn lerp(f32 a, f32 b, f32 t) : f32 { a + (b - a) * t }
 
-fn teamColor(Team t) : rl.Color -> match t {
-    Red       => rl.RED,
-    Blue      => rl.BLUE,
-    Spectator => rl.GRAY,
-};
+fn teamColor(Team t) : rl.Color {
+    match t {
+        Red       => rl.RED,
+        Blue      => rl.BLUE,
+        Spectator => rl.GRAY,
+    }
+}
 
-fn loadSprite(str path) : rl.Texture ! LoadError -> {
+fn loadSprite(str path) : rl.Texture ! LoadError {
     let bytes = fs.read(path)?;
     if bytes.len == 0 { return LoadError.Empty; }
     rl.LoadDefaultTexture()
 }
 
-fn updateParticles(ref Slice<Particle> ps, f32 dt) -> {
+fn updateParticles(ref Slice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;
@@ -77,14 +79,14 @@ fn updateParticles(ref Slice<Particle> ps, f32 dt) -> {
     }
 }
 
-fn bakeLightmap(ref image.Image img, vec3 sun) -> {
+fn bakeLightmap(ref image.Image img, vec3 sun) {
     let s = sun.normalized;
     parallel for x in 0..img.w, y in 0..img.h {
         img[x, y] = image.Color.gray(max(dot(img.normalAt(x, y), s), 0.0));
     }
 }
 
-async fn runServer() : void ! net.NetError -> {
+async fn runServer() : void ! net.NetError {
     var server = net.listen("127.0.0.1:7777", { proto: .udp, tickRate: TICK_RATE })?;
     for await msg in server.messages<PlayerState>() {
         print("player {msg.id} at {msg.pos.xz}");
@@ -92,7 +94,7 @@ async fn runServer() : void ! net.NetError -> {
     }
 }
 
-fn main() : void ! GameError -> {
+fn main() : void ! GameError {
     rl.InitWindow(1280, 720, "bismuth");
     defer rl.CloseWindow();
 

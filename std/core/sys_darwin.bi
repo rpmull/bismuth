@@ -6,12 +6,12 @@ const SC_NPROCESSORS_ONLN = 58;
 
 @cname("__error") extern c fn errnoPtr() : *i32;
 
-fn sysInit() -> {}
+fn sysInit() {}
 
 // rawLock guards stdout. A zeroed pthread mutex is not a valid one on
 // macOS (it needs its signature word), so this is a small spin lock.
-fn rawLock(*u8 m) -> unsafe {
+fn rawLock(*u8 m) unsafe {
     let p = mem.cast<int>(m);
     while !core.atomicCas(p, 0, 1) { sched_yield(); }
-};
-fn rawUnlock(*u8 m) -> unsafe { core.atomicStore(mem.cast<int>(m), 0); };
+}
+fn rawUnlock(*u8 m) unsafe { core.atomicStore(mem.cast<int>(m), 0); }

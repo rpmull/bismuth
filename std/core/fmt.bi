@@ -16,7 +16,7 @@ struct Spec {
     u8   kind = 0;      // 0 none, else the kind letter; 'h' for "hex"
 }
 
-fn parseSpec(view str s) : Spec -> {
+fn parseSpec(view str s) : Spec {
     var sp = Spec {};
     let n = s.len;
     if n == 0 { return sp; }
@@ -53,11 +53,11 @@ fn parseSpec(view str s) : Spec -> {
     sp
 }
 
-fn isAlign(u8 c) : bool -> c == 60 || c == 62 || c == 94;
+fn isAlign(u8 c) : bool { c == 60 || c == 62 || c == 94 }
 
 // pad writes piece into b honoring width/fill/align. numeric pieces
 // default to right alignment.
-fn writePadded(ref StrBuf b, view Spec sp, view str piece, bool numeric) -> {
+fn writePadded(ref StrBuf b, view Spec sp, view str piece, bool numeric) {
     let len = piece.charCount();
     if sp.width <= len {
         ref b.write(piece);
@@ -91,7 +91,7 @@ fn writePadded(ref StrBuf b, view Spec sp, view str piece, bool numeric) -> {
     }
 }
 
-fn digitsOf(u64 v, u64 base, bool upper, ref StrBuf b) -> unsafe {
+fn digitsOf(u64 v, u64 base, bool upper, ref StrBuf b) unsafe {
     var [64]u8 buf;
     var i = 64;
     var x = v;
@@ -108,7 +108,7 @@ fn digitsOf(u64 v, u64 base, bool upper, ref StrBuf b) -> unsafe {
     ref b.writeBytes(mem.offset(mem.cast<u8>(mem.addr(buf)), i), 64 - i);
 }
 
-fn fmtInt(ref StrBuf b, int v, view str spec) -> {
+fn fmtInt(ref StrBuf b, int v, view str spec) {
     if spec.len == 0 {
         if v < 0 {
             ref b.writeByte(45);
@@ -131,7 +131,7 @@ fn fmtInt(ref StrBuf b, int v, view str spec) -> {
     writePadded(ref b, sp, piece, true);
 }
 
-fn writeDigitsKind(ref StrBuf t, u64 mag, view Spec sp) -> {
+fn writeDigitsKind(ref StrBuf t, u64 mag, view Spec sp) {
     if sp.kind == 120 || sp.kind == 104 {
         if sp.alt { ref t.write("0x"); }
         digitsOf(mag, 16, false, ref t);
@@ -149,7 +149,7 @@ fn writeDigitsKind(ref StrBuf t, u64 mag, view Spec sp) -> {
     }
 }
 
-fn fmtUint(ref StrBuf b, u64 v, view str spec, int bits) -> {
+fn fmtUint(ref StrBuf b, u64 v, view str spec, int bits) {
     if spec.len == 0 {
         digitsOf(v, 10, false, ref b);
         return;
@@ -166,7 +166,7 @@ fn fmtUint(ref StrBuf b, u64 v, view str spec, int bits) -> {
     writePadded(ref b, sp, piece, true);
 }
 
-fn fmtBool(ref StrBuf b, bool v, view str spec) -> {
+fn fmtBool(ref StrBuf b, bool v, view str spec) {
     let s = v ? "true" : "false";
     if spec.len == 0 {
         ref b.write(s);
@@ -175,7 +175,7 @@ fn fmtBool(ref StrBuf b, bool v, view str spec) -> {
     writePadded(ref b, parseSpec(spec), s, false);
 }
 
-fn fmtChar(ref StrBuf b, char c, view str spec, bool quoted) -> {
+fn fmtChar(ref StrBuf b, char c, view str spec, bool quoted) {
     if quoted {
         ref b.writeByte(39);
         ref b.writeChar(c);
@@ -192,7 +192,7 @@ fn fmtChar(ref StrBuf b, char c, view str spec, bool quoted) -> {
     writePadded(ref b, parseSpec(spec), piece, false);
 }
 
-fn fmtStr(ref StrBuf b, view str s, view str spec, bool quoted) -> {
+fn fmtStr(ref StrBuf b, view str s, view str spec, bool quoted) {
     if quoted || spec == "?" {
         ref b.writeByte(34);
         var i = 0;
@@ -221,12 +221,12 @@ fn fmtStr(ref StrBuf b, view str s, view str spec, bool quoted) -> {
     writePadded(ref b, sp, s, false);
 }
 
-fn fmtPtr(ref StrBuf b, *u8 p) -> {
+fn fmtPtr(ref StrBuf b, *u8 p) {
     ref b.write("0x");
     digitsOf(u64(core.bitcast<int>(p)), 16, false, ref b);
 }
 
-fn fmtBytes(ref StrBuf b, *u8 p, int n, view str spec) -> unsafe {
+fn fmtBytes(ref StrBuf b, *u8 p, int n, view str spec) unsafe {
     if spec == "hex" || spec == "x" {
         var i = 0;
         while i < n {
@@ -252,7 +252,7 @@ fn fmtBytes(ref StrBuf b, *u8 p, int n, view str spec) -> unsafe {
 // fmtFloat formats a float. With no precision it prints the shortest
 // representation that reads back as the same value, always with a
 // fractional part or exponent (1.0, 0.1, 1e+30).
-fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) -> unsafe {
+fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
     var [64]u8 buf;
     let bp = mem.cast<u8>(mem.addr(buf));
     if spec.len == 0 {
@@ -287,7 +287,7 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) -> unsafe {
     writePadded(ref b, sp, piece, true);
 }
 
-fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) -> unsafe {
+fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
     var [64]u8 buf;
     let bp = mem.cast<u8>(mem.addr(buf));
     if v != v {

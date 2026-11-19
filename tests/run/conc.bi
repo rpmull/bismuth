@@ -4,18 +4,18 @@ struct Particle packed {
     f32  life;
 }
 
-fn work(int n) : int -> {
+fn work(int n) : int {
     var s = 0;
     for i in 0..n { s += i; }
     s
 }
 
-async fn fetch(int x) : int ! str -> {
+async fn fetch(int x) : int ! str {
     if x < 0 { return "negative"; }
     x * 2
 }
 
-fn main() -> {
+fn main() {
     let arena = Arena(1.mb);
     defer arena.free();
     var ps = arena.alloc<Particle>(1000);
@@ -60,7 +60,7 @@ fn main() -> {
     print("chan sum {got}");
 }
 
-fn produce(Chan<int> ch, int n) -> {
+fn produce(Chan<int> ch, int n) {
     for i in 1..=n { ch.send(i); }
     ch.close();
 }

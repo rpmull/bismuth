@@ -31,10 +31,10 @@ struct Runtime {
     bool ok;
 }
 
-fn rtCell() : *Runtime -> unsafe { mem.cast<Runtime>(core.static<Runtime>("objc.runtime")) };
+fn rtCell() : *Runtime unsafe { mem.cast<Runtime>(core.static<Runtime>("objc.runtime")) }
 
 // load opens libobjc (once); false when there is no Objective-C runtime.
-fn load() : bool -> unsafe {
+fn load() : bool unsafe {
     let r = rtCell();
     if r[0].ok { return true; }
     let lm = dl.open("/usr/lib/libobjc.A.dylib");
@@ -57,32 +57,32 @@ fn load() : bool -> unsafe {
 
 // framework loads /System/Library/Frameworks/<name>.framework/<name>, which
 // registers its classes; null when it is missing.
-fn framework(str name) : dl.Lib? -> dl.open("/System/Library/Frameworks/{name}.framework/{name}");
+fn framework(str name) : dl.Lib? { dl.open("/System/Library/Frameworks/{name}.framework/{name}") }
 
-fn cls(str name) : *u8 -> unsafe { rtCell()[0].getClass(name.cstr()) };
-fn sel(str name) : *u8 -> unsafe { rtCell()[0].registerName(name.cstr()) };
+fn cls(str name) : *u8 unsafe { rtCell()[0].getClass(name.cstr()) }
+fn sel(str name) : *u8 unsafe { rtCell()[0].registerName(name.cstr()) }
 
 // send is objc_msgSend as a function of type T.
-fn send<T>() : T -> unsafe { core.bitcast<T>(rtCell()[0].msgSend) };
+fn send<T>() : T unsafe { core.bitcast<T>(rtCell()[0].msgSend) }
 // sendStret is objc_msgSend_stret (x86-64), for struct results over 16 bytes.
-fn sendStret<T>() : T -> unsafe { core.bitcast<T>(rtCell()[0].msgSendStret) };
+fn sendStret<T>() : T unsafe { core.bitcast<T>(rtCell()[0].msgSendStret) }
 
 // The common shapes: no argument, one object, one integer.
-fn msg0(*u8 obj, *u8 s) : *u8 -> unsafe { send<extern c fn(*u8, *u8) : *u8>()(obj, s) };
-fn msg1(*u8 obj, *u8 s, *u8 a) : *u8 -> unsafe { send<extern c fn(*u8, *u8, *u8) : *u8>()(obj, s, a) };
-fn msgU(*u8 obj, *u8 s, u64 a) : *u8 -> unsafe { send<extern c fn(*u8, *u8, u64) : *u8>()(obj, s, a) };
-fn msgB(*u8 obj, *u8 s, bool a) -> unsafe { send<extern c fn(*u8, *u8, i8)>()(obj, s, a ? 1 : 0); };
-fn msgRetU(*u8 obj, *u8 s) : u64 -> unsafe { send<extern c fn(*u8, *u8) : u64>()(obj, s) };
-fn msgRetF(*u8 obj, *u8 s) : f64 -> unsafe { send<extern c fn(*u8, *u8) : f64>()(obj, s) };
+fn msg0(*u8 obj, *u8 s) : *u8 unsafe { send<extern c fn(*u8, *u8) : *u8>()(obj, s) }
+fn msg1(*u8 obj, *u8 s, *u8 a) : *u8 unsafe { send<extern c fn(*u8, *u8, *u8) : *u8>()(obj, s, a) }
+fn msgU(*u8 obj, *u8 s, u64 a) : *u8 unsafe { send<extern c fn(*u8, *u8, u64) : *u8>()(obj, s, a) }
+fn msgB(*u8 obj, *u8 s, bool a) unsafe { send<extern c fn(*u8, *u8, i8)>()(obj, s, a ? 1 : 0); }
+fn msgRetU(*u8 obj, *u8 s) : u64 unsafe { send<extern c fn(*u8, *u8) : u64>()(obj, s) }
+fn msgRetF(*u8 obj, *u8 s) : f64 unsafe { send<extern c fn(*u8, *u8) : f64>()(obj, s) }
 
 // call sends a selector by name with no arguments.
-fn call(*u8 obj, str s) : *u8 -> msg0(obj, sel(s));
+fn call(*u8 obj, str s) : *u8 { msg0(obj, sel(s)) }
 
 // nsString makes an autoreleased NSString from a str.
-fn nsString(str s) : *u8 -> unsafe { msg1(cls("NSString"), sel("stringWithUTF8String:"), s.cstr()) };
+fn nsString(str s) : *u8 unsafe { msg1(cls("NSString"), sel("stringWithUTF8String:"), s.cstr()) }
 
 // toStr reads an NSString.
-fn toStr(*u8 ns) : str -> unsafe {
+fn toStr(*u8 ns) : str unsafe {
     if mem.isNull(ns) { return ""; }
     let p = msg0(ns, sel("UTF8String"));
     if mem.isNull(p) { return ""; }
@@ -91,7 +91,7 @@ fn toStr(*u8 ns) : str -> unsafe {
 
 // subclass makes and registers a class deriving from base, with methods
 // given as (selector, C function address, type encoding).
-fn subclass(str name, str base, List<(str, *u8, str)> methods) : *u8 -> unsafe {
+fn subclass(str name, str base, List<(str, *u8, str)> methods) : *u8 unsafe {
     let r = rtCell();
     let existing = cls(name);
     if !mem.isNull(existing) { return existing; }
@@ -106,8 +106,8 @@ fn subclass(str name, str base, List<(str, *u8, str)> methods) : *u8 -> unsafe {
 
 // setTag and tag attach a raw pointer to an object (an associated object
 // with the assign policy, keyed by key's address).
-fn setTag(*u8 obj, *u8 key, *u8 value) -> unsafe { rtCell()[0].setAssociatedObject(obj, key, value, 0); };
-fn tag(*u8 obj, *u8 key) : *u8 -> unsafe { rtCell()[0].getAssociatedObject(obj, key) };
+fn setTag(*u8 obj, *u8 key, *u8 value) unsafe { rtCell()[0].setAssociatedObject(obj, key, value, 0); }
+fn tag(*u8 obj, *u8 key) : *u8 unsafe { rtCell()[0].getAssociatedObject(obj, key) }
 
-fn poolPush() : *u8 -> unsafe { rtCell()[0].poolPush() };
-fn poolPop(*u8 p) -> unsafe { rtCell()[0].poolPop(p); };
+fn poolPush() : *u8 unsafe { rtCell()[0].poolPush() }
+fn poolPop(*u8 p) unsafe { rtCell()[0].poolPop(p); }

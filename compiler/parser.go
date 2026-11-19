@@ -14,6 +14,7 @@ type Parser struct {
 	file     string
 	noStruct int
 	nextID   *int
+	arrows   []ArrowBody // function bodies written the old way, `-> ...`
 }
 
 func ParseFile(path, src string, d *Diags) *File {
@@ -22,6 +23,12 @@ func ParseFile(path, src string, d *Diags) *File {
 	p := &Parser{toks: toks, d: d, file: path, nextID: &id}
 	f := p.file_()
 	f.Generated = IsGenerated(src)
+	f.Arrows = p.arrows
+	if n := len(p.arrows); n > 0 {
+		// one error per file: the fix is the same for every function
+		d.Errorf(p.arrows[0].Arrow, "functions no longer use ->: write the body in braces, fn name(...) : T { ... }, "+
+			"or fn name(...) : T unsafe { ... } (%d function(s) in this file; bic fmt --fix -w rewrites them)", n)
+	}
 	return f
 }
 
@@ -364,18 +371,73 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 		p.adv()
 		return fd
 	}
-	p.expect("->")
-	if p.is("{") {
+	switch {
+	case p.is("{"):
 		fd.Body = p.block()
-	} else {
-		fd.Body = p.expr()
-		// a brace-ended body (unsafe { }, match x { }) may omit the ';'
-		if isBlockLike(fd.Body) && !p.is(";") {
-			return fd
-		}
-		p.expect(";")
+	case p.is("unsafe") && p.isAt(1, "{"):
+		// fn f() : T unsafe { ... }: safe to call, its whole body unsafe
+		pos := p.pos()
+		p.adv()
+		fd.Body = &UnsafeExpr{EB: EB{Pos: pos}, Body: p.block()}
+	case p.is("->"):
+		p.arrowBody(fd)
+	default:
+		p.errExpected("a function body { ... }")
 	}
 	return fd
+}
+
+// ArrowBody is a function body written the way Bismuth used to, after
+// `->`: a block, an unsafe block, or an expression ending in `;` (or in a
+// brace, with the `;` left out). The parser still reads them, reports one
+// error per file and records them, so `bic fmt --fix` can rewrite them.
+type ArrowBody struct {
+	Arrow     Pos // the "->"
+	Kind      ArrowKind
+	Semi      *Pos // the ';' after the body, when there is one
+	End       Pos  // an expression body's last token
+	Multiline bool // an expression body over more than one line
+}
+
+type ArrowKind uint8
+
+const (
+	ArrowBlock  ArrowKind = iota // -> { ... }
+	ArrowUnsafe                  // -> unsafe { ... }
+	ArrowExpr                    // -> expr;
+)
+
+func (p *Parser) arrowBody(fd *FnDecl) {
+	a := ArrowBody{Arrow: p.pos()}
+	p.adv()
+	switch {
+	case p.is("{"):
+		a.Kind = ArrowBlock
+		fd.Body = p.block()
+	case p.is("unsafe") && p.isAt(1, "{"):
+		a.Kind = ArrowUnsafe
+		pos := p.pos()
+		p.adv()
+		fd.Body = &UnsafeExpr{EB: EB{Pos: pos}, Body: p.block()}
+		if p.is(";") {
+			s := p.pos()
+			a.Semi = &s
+			p.adv()
+		}
+	default:
+		a.Kind = ArrowExpr
+		start := p.pos()
+		fd.Body = p.expr()
+		a.End = p.toks[p.i-1].Pos
+		a.Multiline = a.End.Line != start.Line
+		// a brace-ended body (match x { }) may omit the ';'
+		if !isBlockLike(fd.Body) || p.is(";") {
+			s := p.pos()
+			a.Semi = &s
+			p.expect(";")
+		}
+	}
+	p.arrows = append(p.arrows, a)
 }
 
 func (p *Parser) structDecl(attrs []Attr) *StructDecl {

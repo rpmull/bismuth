@@ -21,11 +21,11 @@ const O_CREAT = 256;
 const O_TRUNC = 512;
 const O_BINARY = 32768;
 
-fn c_mkdir(*u8 path, i32 mode) : i32 -> unsafe { crtMkdir(path) };
+fn c_mkdir(*u8 path, i32 mode) : i32 unsafe { crtMkdir(path) }
 
 // A listing: [0..8) the find handle, [8] whether data holds an unread
 // entry, [16..) WIN32_FIND_DATAA (320 bytes; cFileName at 44).
-fn dirOpen(str path) : *u8 -> unsafe {
+fn dirOpen(str path) : *u8 unsafe {
     let d = calloc(1, 16 + 320);
     var pattern = path;
     if !pattern.endsWith("\\") && !pattern.endsWith("/") { pattern = pattern.concat("\\"); }
@@ -43,7 +43,7 @@ fn dirOpen(str path) : *u8 -> unsafe {
     d
 }
 
-fn dirNext(*u8 d) : *u8 -> unsafe {
+fn dirNext(*u8 d) : *u8 unsafe {
     if d[8] == 0 {
         if FindNextFileA(mem.cast<*u8>(d)[0], mem.offset(d, 16)) == 0 { return mem.null<u8>(); }
     }
@@ -51,7 +51,7 @@ fn dirNext(*u8 d) : *u8 -> unsafe {
     mem.offset(d, 16 + 44)
 }
 
-fn dirClose(*u8 d) -> unsafe {
+fn dirClose(*u8 d) unsafe {
     FindClose(mem.cast<*u8>(d)[0]);
     free(d);
 }

@@ -13,29 +13,29 @@ struct Player {
 }
 
 impl Player {
-    fn isAlive(view self) : bool -> self.hp > 0;
+    fn isAlive(view self) : bool { self.hp > 0 }
 
-    fn takeHit(ref self, int dmg) -> {
+    fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);   // clamps into 0..=100
     }
 
-    fn addScore(ref self, int points) -> {
+    fn addScore(ref self, int points) {
         self.score += points;
     }
 }
 
 // A copy: the caller's player is untouched.
-fn healed(Player p, int amount) : Player -> {
+fn healed(Player p, int amount) : Player {
     p.hp = Hp.clamp(p.hp + amount);
     p
 }
 
 // A reference: the call site must say `ref`, so the mutation is visible there.
-fn heal(ref Player p, int amount) -> {
+fn heal(ref Player p, int amount) {
     p.hp = Hp.clamp(p.hp + amount);
 }
 
-fn main() -> {
+fn main() {
     var p = Player { id: 1, name: "ryan" };
     print("{p}");
 

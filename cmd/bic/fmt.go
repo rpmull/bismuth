@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"git.philab.io/ryan/bismuth/compiler"
 	"git.philab.io/ryan/bismuth/format"
 )
 
@@ -23,6 +24,8 @@ flags:
   -w        write the result back to each file
   -l        list files whose formatting differs
   --check   like -l, and exit with status 1 if any file differs
+  --fix     first rewrite old syntax: function bodies after -> become
+            fn f() : T { ... }, fn f() : T unsafe { ... } and { expr }
   --tabs    indent with tabs
   --indent  spaces per level (default 4)
 `
@@ -35,6 +38,7 @@ func fmtMain(args []string) int {
 	check := fl.Bool("check", false, "fail if any file differs")
 	tabs := fl.Bool("tabs", false, "indent with tabs")
 	indent := fl.Int("indent", 4, "spaces per level")
+	fix := fl.Bool("fix", false, "rewrite old syntax first")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
@@ -45,7 +49,14 @@ func fmtMain(args []string) int {
 			fmt.Fprintln(os.Stderr, "bic fmt:", err)
 			return 1
 		}
-		out, err := format.Format(string(src), opt)
+		in := string(src)
+		if *fix {
+			if in, _, err = compiler.FixArrows("<stdin>", in); err != nil {
+				fmt.Fprintln(os.Stderr, "bic fmt:", err)
+				return 1
+			}
+		}
+		out, err := format.Format(in, opt)
 		if err != nil {
 			fmtErr("<stdin>", err)
 			return 1
@@ -94,7 +105,19 @@ func fmtMain(args []string) int {
 			status = 1
 			continue
 		}
-		out, err := format.Format(string(b), opt)
+		in := string(b)
+		if *fix {
+			var n int
+			if in, n, err = compiler.FixArrows(f, in); err != nil {
+				fmt.Fprintln(os.Stderr, "bic fmt:", err)
+				status = 1
+				continue
+			}
+			if n > 0 && *write {
+				fmt.Fprintf(os.Stderr, "%s: rewrote %d function body(ies)\n", f, n)
+			}
+		}
+		out, err := format.Format(in, opt)
 		if err != nil {
 			fmtErr(f, err)
 			status = 1

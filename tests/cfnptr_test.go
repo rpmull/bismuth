@@ -27,7 +27,7 @@ import dl;
 struct Pair { f64 a; f64 b; }
 struct Big { f64 a; f64 b; f64 c; f64 d; }
 struct V3 { f32 x; f32 y; f32 z; }
-fn main() -> {
+fn main() {
     let lib = dl.open(os.args()[1]) ?? panic("cannot open the library");
     unsafe {
         let sumPair = core.bitcast<extern c fn(Pair, f64) : f64>(lib.sym("sumPair"));

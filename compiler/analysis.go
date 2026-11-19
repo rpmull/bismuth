@@ -1067,7 +1067,7 @@ func (a *Analysis) fnEnt(fd *FnDecl) *Entity {
 			e.Sig = "fn " + fd.Name
 			return
 		}
-		e.Sig = collapse(f.textUntil(f.declStart(def), "->", ";", "{"))
+		e.Sig = strings.TrimSuffix(collapse(f.textUntil(f.declStart(def), "->", ";", "{")), " unsafe")
 		if fd.Impl != nil {
 			e.Parent = collapse(typeExprText(f, fd.Impl.Target))
 		}

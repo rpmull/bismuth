@@ -232,31 +232,31 @@ struct Vk {
     int frame;
 }
 
-fn vkNull<T>() : T -> unsafe { core.bitcast<T>(mem.null<u8>()) };
+fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
 
 // vkSym looks a function up through getInstanceProcAddr (or the device's
 // table), as the loader wants; a missing one names itself in the error.
-fn vkInst<T>(*Vk v, *u8 inst, str name, ref str missing) : T -> unsafe {
+fn vkInst<T>(*Vk v, *u8 inst, str name, ref str missing) : T unsafe {
     let p = v[0].getInstanceProcAddr(inst, name.cstr());
     if mem.isNull(p) && missing == "" { missing = name; }
     core.bitcast<T>(p)
 }
 
-fn vkDev<T>(*Vk v, str name, ref str missing) : T -> unsafe {
+fn vkDev<T>(*Vk v, str name, ref str missing) : T unsafe {
     let p = v[0].getDeviceProcAddr(v[0].device, name.cstr());
     if mem.isNull(p) && missing == "" { missing = name; }
     core.bitcast<T>(p)
 }
 
-fn vkCheck(i32 r, str what) : void ! GfxError -> {
+fn vkCheck(i32 r, str what) : void ! GfxError {
     if r != 0 { return GfxError.Failed("{what} failed (VkResult {r})"); }
 }
 
 // fnOk reports whether a dispatch table entry was loaded.
-fn fnOk<T>(T f) : bool -> unsafe { !mem.isNull(core.bitcast<*u8>(f)) };
+fn fnOk<T>(T f) : bool unsafe { !mem.isNull(core.bitcast<*u8>(f)) }
 
 // vkOpen sets up the device, or frees what it made and leaves be null.
-fn vkOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn vkOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match vkOpenIn(s, n) {
         Ok => {},
         Err(e) => {
@@ -267,7 +267,7 @@ fn vkOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
     }
 }
 
-fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     let libm = dl.open(VK_LIB);
     if libm == null { return GfxError.Unavailable("{VK_LIB} is not installed (no Vulkan driver)"); }
     let lib = libm;
@@ -441,7 +441,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError -> unsafe {
 
 // vkFindFamily returns a queue family of pd with graphics that presents to
 // the surface, or -1.
-fn vkFindFamily(*Vk v, *u8 pd) : int -> unsafe {
+fn vkFindFamily(*Vk v, *u8 pd) : int unsafe {
     var u32 n = 0;
     v[0].getQueueFamilyProperties(pd, mem.addr(n), mem.null<u8>());
     if n > 32 { n = 32; }
@@ -460,7 +460,7 @@ fn vkFindFamily(*Vk v, *u8 pd) : int -> unsafe {
 }
 
 // vkSwapchain (re)creates the swapchain for the device's current size.
-fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError -> unsafe {
+fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
     let dev = v[0].device;
     let none = mem.null<u8>();
     v[0].deviceWaitIdle(dev);
@@ -518,7 +518,7 @@ fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError -> unsafe {
     s[0].resized = false;
 }
 
-fn vkDropImages(*Vk v) -> unsafe {
+fn vkDropImages(*Vk v) unsafe {
     var i = 0;
     while i < int(v[0].imageCount) {
         v[0].destroySemaphore(v[0].device, v[0].renderDone[i], mem.null<u8>());
@@ -528,7 +528,7 @@ fn vkDropImages(*Vk v) -> unsafe {
     v[0].imageCount = 0;
 }
 
-fn vkBarrier(*Vk v, *u8 cb, u64 image, i32 from, i32 to, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage) -> unsafe {
+fn vkBarrier(*Vk v, *u8 cb, u64 image, i32 from, i32 to, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage) unsafe {
     var b = VkImageMemoryBarrier {
         sType: 45, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess, oldLayout: from, newLayout: to,
         srcFamily: 4294967295, dstFamily: 4294967295, image: image,
@@ -537,7 +537,7 @@ fn vkBarrier(*Vk v, *u8 cb, u64 image, i32 from, i32 to, u32 srcAccess, u32 dstA
     v[0].cmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, mem.null<u8>(), 0, mem.null<u8>(), 1, mem.addr(b));
 }
 
-fn vkBegin(*DevState s, Color clear) : bool -> unsafe {
+fn vkBegin(*DevState s, Color clear) : bool unsafe {
     let v = mem.cast<Vk>(s[0].be);
     let dev = v[0].device;
     if s[0].resized || v[0].swapchain == 0 {
@@ -568,14 +568,14 @@ fn vkBegin(*DevState s, Color clear) : bool -> unsafe {
     true
 }
 
-fn vkEnd(*DevState s) -> unsafe {
+fn vkEnd(*DevState s) unsafe {
     let v = mem.cast<Vk>(s[0].be);
     let f = v[0].frame;
     // TRANSFER_DST_OPTIMAL -> PRESENT_SRC
     vkBarrier(v, v[0].cmd[f], v[0].images[int(v[0].imageIndex)], 7, 1000001002, 4096, 0, 4096, 8192);
 }
 
-fn vkCommit(*DevState s) -> unsafe {
+fn vkCommit(*DevState s) unsafe {
     let v = mem.cast<Vk>(s[0].be);
     let f = v[0].frame;
     let cb = v[0].cmd[f];
@@ -599,7 +599,7 @@ fn vkCommit(*DevState s) -> unsafe {
     v[0].frame = (f + 1) % VK_FRAMES;
 }
 
-fn vkDestroy(*Vk v) -> unsafe {
+fn vkDestroy(*Vk v) unsafe {
     let none = mem.null<u8>();
     let dev = v[0].device;
     if !mem.isNull(dev) && !fnOk(v[0].resetFences) {
@@ -626,4 +626,4 @@ fn vkDestroy(*Vk v) -> unsafe {
     free(mem.cast<u8>(v));
 }
 
-fn vkClose(*DevState s) -> unsafe { vkDestroy(mem.cast<Vk>(s[0].be)); };
+fn vkClose(*DevState s) unsafe { vkDestroy(mem.cast<Vk>(s[0].be)); }

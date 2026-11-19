@@ -14,9 +14,9 @@ const THEME = Theme { fg: RED, bg: BLUE, name: "default" };
 
 enum Team { Red, Blue }
 
-fn teamColor(Team t) : Color -> match t { Red => RED, Blue => BLUE };
+fn teamColor(Team t) : Color { match t { Red => RED, Blue => BLUE } }
 
-fn main() -> {
+fn main() {
     print("{strlen("bismuth")} {strcmp("a", "a")} {strcmp("a", "b") < 0}");
     let n = 7;
     let built = "built {n} times";

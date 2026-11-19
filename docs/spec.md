@@ -16,7 +16,7 @@ Design principles:
 - **Pragmatic.** Plain functions, structs with methods and functional-style chains all fit; no paradigm is forced.
 
 ```bismuth
-fn getValue(float f) : float -> { return f * 2.0; }
+fn getValue(float f) : float { return f * 2.0; }
 ```
 
 ## Lexical basics
@@ -37,7 +37,7 @@ Those two statements are identical to the compiler.
 Semicolon rules:
 
 - Statements, declarations, struct fields and expression-bodied functions end in `;`.
-- A brace-bodied construct needs no `;` after its closing `}`. That covers `fn ... -> { }`, `struct`, `impl`, `if`, `for`, `while` and `match` used as a statement.
+- A brace-bodied construct needs no `;` after its closing `}`. That covers `fn ... { }`, `struct`, `impl`, `if`, `for`, `while` and `match` used as a statement.
 - A block's value is its last expression, written without a trailing `;`. A block whose last line ends in `;` has type `void`.
 - Match arms and enum variants are separated by `,`, not `;`.
 
@@ -118,7 +118,7 @@ let u16 n = id;               // error: EntityId is not u16
 Generics use angle brackets. Constraints follow `:`.
 
 ```bismuth
-fn max<T: Ord>(T a, T b) : T -> a > b ? a : b;
+fn max<T: Ord>(T a, T b) : T { a > b ? a : b }
 
 struct Pool<T> {
     List<T> items;
@@ -146,11 +146,11 @@ Every argument is passed by copy unless you write `ref`. A copy belongs to the f
 The call site must also write `ref`, so a call that mutates your data is visible where it happens.
 
 ```bismuth
-fn heal(ref Player p, int amount) -> {
+fn heal(ref Player p, int amount) {
     p.hp = Hp.clamp(p.hp + amount);
 }
 
-fn healed(Player p, int amount) : Player -> {
+fn healed(Player p, int amount) : Player {
     p.hp = Hp.clamp(p.hp + amount);   // changes the copy only
     p
 }
@@ -169,37 +169,45 @@ Copies are explicit in cost: the compiler warns when a copy parameter is larger 
 
 ## Functions
 
-A function is `fn name(params) : ReturnType -> body`. Parameters put the type first, `:` starts the return type, and `->` starts the body.
+A function is `fn name(params) : ReturnType { body }`. Parameters put the type first, `:` starts the return type, and the body is a block in braces.
 
 ```bismuth
-fn getValue(float f) : float -> {
+fn getValue(float f) : float {
     return f * 2.0;
 }
 ```
 
 ### Body forms
 
-The body after `->` is either a block or a single expression ending in `;`.
+The body is always a block. Its value is its last expression, written without a `;`, so a one-line function needs no `return`:
 
 ```bismuth
-fn lerp(f32 a, f32 b, f32 t) : f32 -> a + (b - a) * t;
+fn lerp(f32 a, f32 b, f32 t) : f32 { a + (b - a) * t }
 
-fn lerp(f32 a, f32 b, f32 t) : f32 -> {
+fn lerp(f32 a, f32 b, f32 t) : f32 {
     let span = b - a;
     a + span * t
 }
 ```
 
+`unsafe` before the brace makes the whole body an `unsafe` block. The function is still safe to call; only its body may use raw pointers. (An `unsafe fn` is the other way round: its callers need `unsafe`.)
+
+```bismuth
+fn firstByte(*u8 p) : u8 unsafe { p[0] }
+```
+
+Before November 2026, function bodies followed `->`: `fn f() : T -> { ... }`, `fn f() : T -> expr;` and `fn f() : T -> unsafe { ... }`. That form is now an error, and `bic fmt --fix -w .` rewrites it.
+
 With no return type, the function returns `void`:
 
 ```bismuth
-fn reset(ref Player p) -> { p.hp = 100; }
+fn reset(ref Player p) { p.hp = 100; }
 ```
 
 ### Default and named arguments
 
 ```bismuth
-fn spawn(vec3 at, int count = 1, f32 spread = 0.0) -> { /* ... */ }
+fn spawn(vec3 at, int count = 1, f32 spread = 0.0) { /* ... */ }
 
 spawn(origin);
 spawn(origin, count: 40, spread: 30.0);
@@ -221,9 +229,9 @@ Methods go in an `impl` block. The receiver is written explicitly as `self`, `re
 
 ```bismuth
 impl Player {
-    fn isAlive(view self) : bool -> self.hp > 0;
+    fn isAlive(view self) : bool { self.hp > 0 }
 
-    fn takeHit(ref self, int dmg) -> {
+    fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);
     }
 }
@@ -300,10 +308,12 @@ enum Shape {
 `match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.
 
 ```bismuth
-fn area(Shape s) : f32 -> match s {
-    Circle(r)  => PI * r * r,
-    Rect(w, h) => w * h,
-};
+fn area(Shape s) : f32 {
+    match s {
+        Circle(r)  => PI * r * r,
+        Rect(w, h) => w * h,
+    }
+}
 
 let label = match hp {
     0       => "dead",
@@ -325,7 +335,7 @@ Recoverable errors are values, written `T ! E`, and `?` passes them up. Missing 
 ```bismuth
 enum LoadError { NotFound(str path), Empty, BadFormat }
 
-fn loadSprite(str path) : Texture ! LoadError -> {
+fn loadSprite(str path) : Texture ! LoadError {
     let bytes = fs.read(path)?;            // ? returns the error to the caller
     if bytes.len == 0 { return LoadError.Empty; }
     let image = png.decode(bytes)?;
@@ -415,7 +425,7 @@ There are two built-in models: `async`/`await` for waiting on I/O, and `parallel
 ### async / await
 
 ```bismuth
-async fn fetchScores(str host) : List<Score> ! NetError -> {
+async fn fetchScores(str host) : List<Score> ! NetError {
     let conn = await net.connect(host)?;
     await conn.request<List<Score>>("/scores")?
 }
@@ -523,10 +533,10 @@ Mark a function `@hot` and you can edit it while the program runs. Running state
 
 ```bismuth
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) -> { /* edit me live */ }
+fn updateParticles(ref Slice<Particle> ps, f32 dt) { /* edit me live */ }
 
 @hot(onReload: rebuildCaches)
-fn loadLevel(str name) : Level ! LoadError -> { /* ... */ }
+fn loadLevel(str name) : Level ! LoadError { /* ... */ }
 ```
 
 ### C interop
@@ -545,7 +555,7 @@ import gfx as rl;
 
 rl.InitWindow(1280, 720, "bismuth");
 
-export c fn bismuth_tick(f32 dt) -> { /* callable from C */ }
+export c fn bismuth_tick(f32 dt) { /* callable from C */ }
 ```
 
 - **Types** map by size on the target: `int` is `i32`, `float` is `f32`, and `long` is `i64` on Linux and macOS but `i32` on Windows. Bindings that differ by target go in `gfx_linux.bi`, `gfx_windows.bi` and `gfx_darwin.bi` (or `gfx_unix.bi`), and `import gfx` picks the target's file when there is no `gfx.bi`.
@@ -609,27 +619,29 @@ struct Player {
 }
 
 impl Player {
-    fn takeHit(ref self, int dmg) -> {
+    fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);
     }
 }
 
-fn lerp(f32 a, f32 b, f32 t) : f32 -> a + (b - a) * t;
+fn lerp(f32 a, f32 b, f32 t) : f32 { a + (b - a) * t }
 
-fn teamColor(Team t) : rl.Color -> match t {
-    Red       => rl.RED,
-    Blue      => rl.BLUE,
-    Spectator => rl.GRAY,
-};
+fn teamColor(Team t) : rl.Color {
+    match t {
+        Red       => rl.RED,
+        Blue      => rl.BLUE,
+        Spectator => rl.GRAY,
+    }
+}
 
-fn loadSprite(str path) : rl.Texture ! LoadError -> {
+fn loadSprite(str path) : rl.Texture ! LoadError {
     let bytes = fs.read(path)?;
     let image = png.decode(bytes)?;
     rl.LoadTextureFromImage(image)
 }
 
 @hot
-fn updateParticles(ref Slice<Particle> ps, f32 dt) -> {
+fn updateParticles(ref Slice<Particle> ps, f32 dt) {
     parallel for p in ref ps {
         p.vel.y -= 9.8 * dt;
         p.pos   += p.vel * dt;
@@ -637,14 +649,14 @@ fn updateParticles(ref Slice<Particle> ps, f32 dt) -> {
     }
 }
 
-fn bakeLightmap(ref Image img, vec3 sun) -> {
+fn bakeLightmap(ref Image img, vec3 sun) {
     let s = sun.normalized;
     parallel for x in 0..img.w, y in 0..img.h {
         img[x, y] = Color.gray(max(dot(img.normalAt(x, y), s), 0.0));
     }
 }
 
-async fn runServer() : void ! NetError -> {
+async fn runServer() : void ! NetError {
     let server = net.listen(":7777", { proto: .udp, tickRate: TICK_RATE })?;
     for await msg in server.messages<PlayerState>() {
         print("player {msg.id} at {msg.pos.xz}");
@@ -652,7 +664,7 @@ async fn runServer() : void ! NetError -> {
     }
 }
 
-fn main() : void ! GameError -> {
+fn main() : void ! GameError {
     rl.InitWindow(1280, 720, "bismuth");
     defer rl.CloseWindow();
 

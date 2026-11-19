@@ -15,7 +15,7 @@ struct VkWin32SurfaceCreateInfo {
 
 type VkCreateWin32Surface = extern c fn(*u8, *VkWin32SurfaceCreateInfo, *u8, *u64) : i32;
 
-fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError -> unsafe {
+fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError unsafe {
     if n.kind != window.NATIVE_WIN32 { return GfxError.Unavailable("Vulkan needs a Win32 window here"); }
     var missing = "";
     let VkCreateWin32Surface create = vkInst(v, v[0].instance, "vkCreateWin32SurfaceKHR", ref missing);
@@ -27,7 +27,7 @@ fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError -> unsafe {
     sf
 }
 
-fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match s[0].backend {
         Auto => {
             s[0].backend = Backend.Vulkan;
@@ -41,7 +41,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
     }
 }
 
-fn sysBegin(*DevState s, Color c) : bool -> unsafe { s[0].backend == Backend.Vulkan ? vkBegin(s, c) : d3dBegin(s, c) };
-fn sysEnd(*DevState s) -> unsafe { if s[0].backend == Backend.Vulkan { vkEnd(s); } else { d3dEnd(s); } };
-fn sysCommit(*DevState s) -> unsafe { if s[0].backend == Backend.Vulkan { vkCommit(s); } else { d3dCommit(s); } };
-fn sysClose(*DevState s) -> unsafe { if s[0].backend == Backend.Vulkan { vkClose(s); } else { d3dClose(s); } };
+fn sysBegin(*DevState s, Color c) : bool unsafe { s[0].backend == Backend.Vulkan ? vkBegin(s, c) : d3dBegin(s, c) }
+fn sysEnd(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkEnd(s); } else { d3dEnd(s); } }
+fn sysCommit(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkCommit(s); } else { d3dCommit(s); } }
+fn sysClose(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkClose(s); } else { d3dClose(s); } }

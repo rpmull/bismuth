@@ -28,8 +28,8 @@ func keyword(s string) bool {
 
 // snippets offered at the start of a statement or declaration
 var snippets = []struct{ label, body, detail string }{
-	{"fn", "fn ${1:name}(${2}) -> {\n\t$0\n}", "function"},
-	{"fnr", "fn ${1:name}(${2}) : ${3:int} -> {\n\t$0\n}", "function with a return type"},
+	{"fn", "fn ${1:name}(${2}) {\n\t$0\n}", "function"},
+	{"fnr", "fn ${1:name}(${2}) : ${3:int} {\n\t$0\n}", "function with a return type"},
 	{"struct", "struct ${1:Name} {\n\t${2:int} ${3:field};\n}", "struct"},
 	{"enum", "enum ${1:Name} { ${2:A}, ${3:B} }", "enum"},
 	{"impl", "impl ${1:Type} {\n\t$0\n}", "impl block"},
@@ -38,7 +38,7 @@ var snippets = []struct{ label, body, detail string }{
 	{"pfor", "parallel for ${1:x} in ref ${2:items} {\n\t$0\n}", "parallel for"},
 	{"while", "while ${1:cond} {\n\t$0\n}", "while loop"},
 	{"if", "if ${1:cond} {\n\t$0\n}", "if"},
-	{"main", "fn main() -> {\n\t$0\n}", "program entry point"},
+	{"main", "fn main() {\n\t$0\n}", "program entry point"},
 }
 
 func completionKind(c compiler.Completion) int {

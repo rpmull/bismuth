@@ -14,10 +14,10 @@ struct Player {
 type Hp = int in 0..=100;
 
 impl Player {
-    fn takeHit(ref self, int dmg) -> { self.hp = Hp.clamp(self.hp - dmg); }
+    fn takeHit(ref self, int dmg) { self.hp = Hp.clamp(self.hp - dmg); }
 }
 
-fn main() -> {
+fn main() {
     var p = Player { name: "ryan", pos: vec3(0) };
     ref p.takeHit(30);                       // mutation is visible at the call site
     let List<Player> team = [p, Player { name: "alex", pos: vec3(1, 0, 2), hp: 0 }];

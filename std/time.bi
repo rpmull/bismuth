@@ -7,16 +7,16 @@ struct Instant {
 }
 
 impl Instant {
-    fn elapsed(view self) : Duration -> Duration { nanos: core.nowNanos() - self.nanos };
-    fn since(view self, Instant earlier) : Duration -> Duration { nanos: self.nanos - earlier.nanos };
-    fn opSub(self, Instant o) : Duration -> Duration { nanos: self.nanos - o.nanos };
-    fn opAdd(self, Duration d) : Instant -> Instant { nanos: self.nanos + d.nanos };
+    fn elapsed(view self) : Duration { Duration { nanos: core.nowNanos() - self.nanos } }
+    fn since(view self, Instant earlier) : Duration { Duration { nanos: self.nanos - earlier.nanos } }
+    fn opSub(self, Instant o) : Duration { Duration { nanos: self.nanos - o.nanos } }
+    fn opAdd(self, Duration d) : Instant { Instant { nanos: self.nanos + d.nanos } }
 }
 
-fn now() : Instant -> Instant { nanos: core.nowNanos() };
+fn now() : Instant { Instant { nanos: core.nowNanos() } }
 
 // unixMillis is wall-clock time in milliseconds since 1970.
-fn unixMillis() : int -> core.unixNanos() / 1000000;
+fn unixMillis() : int { core.unixNanos() / 1000000 }
 
 // sleep pauses the current task; false if it was cancelled meanwhile.
-fn sleep(Duration d) : bool -> core.sleep(d);
+fn sleep(Duration d) : bool { core.sleep(d) }

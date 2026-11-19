@@ -617,6 +617,8 @@ type File struct {
 	// "// Code generated ... DO NOT EDIT." (bic bindgen writes one): their
 	// names come from elsewhere, C headers say, so they are not linted.
 	Generated bool
+	// Arrows lists function bodies in the old `->` form (see ArrowBody).
+	Arrows  []ArrowBody
 	Imports []*ImportDecl
 	Fns     []*FnDecl
 	Structs []*StructDecl

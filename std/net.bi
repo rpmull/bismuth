@@ -54,7 +54,7 @@ struct Addr {
     i32 proto;
 }
 
-fn resolve(str addr, bool udp, bool passive) : Addr ! NetError -> unsafe {
+fn resolve(str addr, bool udp, bool passive) : Addr ! NetError unsafe {
     let colon = addr.rfind(":");
     if colon == null { return NetError.BadAddress(addr); }
     var host = addr.sub(0, colon);
@@ -82,9 +82,9 @@ fn resolve(str addr, bool udp, bool passive) : Addr ! NetError -> unsafe {
     a
 }
 
-fn emptyAddr() : Addr -> { var Addr a; a }
+fn emptyAddr() : Addr { var Addr a; a }
 
-fn addrString(view Addr a) : str -> unsafe {
+fn addrString(view Addr a) : str unsafe {
     let b = mem.cast<u8>(mem.addr(a.bytes));
     if a.family == 2 {
         let port = (int(b[2]) << 8) | int(b[3]);
@@ -93,7 +93,7 @@ fn addrString(view Addr a) : str -> unsafe {
     "ipv6"
 }
 
-fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError -> unsafe {
+fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError unsafe {
     var [2]int pfd;
     pollSet(mem.cast<u8>(mem.addr(pfd)), 0, fd);
     var waited = 0;
@@ -107,7 +107,7 @@ fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError -> unsafe {
     }
 }
 
-fn sendAll(i32 fd, *u8 p, int n) : void ! NetError -> unsafe {
+fn sendAll(i32 fd, *u8 p, int n) : void ! NetError unsafe {
     var off = 0;
     while off < n {
         let w = c_send(fd, mem.offset(p, off), n - off, MSG_NOSIGNAL);
@@ -116,7 +116,7 @@ fn sendAll(i32 fd, *u8 p, int n) : void ! NetError -> unsafe {
     }
 }
 
-fn recvAll(i32 fd, *u8 p, int n) : void ! NetError -> unsafe {
+fn recvAll(i32 fd, *u8 p, int n) : void ! NetError unsafe {
     var off = 0;
     while off < n {
         if !waitReadable(fd, -1)? { return NetError.Timeout; }
@@ -126,13 +126,13 @@ fn recvAll(i32 fd, *u8 p, int n) : void ! NetError -> unsafe {
     }
 }
 
-fn encodeMsg<T>(view T msg) : StrBuf -> {
+fn encodeMsg<T>(view T msg) : StrBuf {
     var b = StrBuf.new();
     core.encode(msg, ref b);
     b
 }
 
-fn sendFrame<T>(i32 fd, view T msg) : void ! NetError -> unsafe {
+fn sendFrame<T>(i32 fd, view T msg) : void ! NetError unsafe {
     var body = encodeMsg(msg);
     var [1]u32 hdr;
     hdr[0] = u32.wrap(body.len);
@@ -140,7 +140,7 @@ fn sendFrame<T>(i32 fd, view T msg) : void ! NetError -> unsafe {
     sendAll(fd, body.rawData(), body.len)?;
 }
 
-fn recvFrame<T>(i32 fd) : T ! NetError -> unsafe {
+fn recvFrame<T>(i32 fd) : T ! NetError unsafe {
     var [1]u32 hdr;
     recvAll(fd, mem.cast<u8>(mem.addr(hdr)), 4)?;
     let n = int(hdr[0]);
@@ -165,16 +165,16 @@ struct Conn {
 }
 
 impl Conn {
-    async fn send<T>(view self, view T msg) : void ! NetError -> unsafe {
+    async fn send<T>(view self, view T msg) : void ! NetError unsafe {
         if self.udp {
             var body = encodeMsg(msg);
             if c_send(self.fd, body.rawData(), body.len, MSG_NOSIGNAL) < 0 { return NetError.Closed; }
             return;
         }
         sendFrame(self.fd, msg)
-    };
+    }
 
-    async fn recv<T>(view self) : T ! NetError -> unsafe {
+    async fn recv<T>(view self) : T ! NetError unsafe {
         if self.udp {
             if !waitReadable(self.fd, self.timeoutMs)? { return NetError.Timeout; }
             var [65536]u8 buf;
@@ -187,26 +187,26 @@ impl Conn {
             };
         }
         recvFrame<T>(self.fd)
-    };
+    }
 
     // request sends a str request and waits for one reply of type T.
-    async fn request<T>(view self, str req) : T ! NetError -> {
+    async fn request<T>(view self, str req) : T ! NetError {
         await self.send(req)?;
         await self.recv<T>()
     }
 
-    fn close(ref self) -> unsafe {
+    fn close(ref self) unsafe {
         if self.fd >= 0 {
             c_close(self.fd);
             self.fd = -1;
         }
     }
 
-    fn rawFd(view self) : i32 -> self.fd;
+    fn rawFd(view self) : i32 { self.fd }
 }
 
 // connect opens a connection to "host:port".
-async fn connect(str addr, ListenOptions opts = {}) : Conn ! NetError -> unsafe {
+async fn connect(str addr, ListenOptions opts = {}) : Conn ! NetError unsafe {
     let udp = opts.proto == Proto.udp;
     let a = resolve(addr, udp, false)?;
     let fd = c_socket(a.family, a.kind, a.proto);
@@ -235,7 +235,7 @@ struct Server {
 }
 
 // listen starts a server on "host:port" (":7777" for all interfaces).
-fn listen(str addr, ListenOptions opts = {}) : Server ! NetError -> unsafe {
+fn listen(str addr, ListenOptions opts = {}) : Server ! NetError unsafe {
     let udp = opts.proto == Proto.udp;
     let a = resolve(addr, udp, true)?;
     let fd = c_socket(a.family, a.kind, a.proto);
@@ -256,30 +256,30 @@ fn listen(str addr, ListenOptions opts = {}) : Server ! NetError -> unsafe {
 
 impl Server {
     // port is the bound port (useful with ":0").
-    fn port(view self) : int -> unsafe {
+    fn port(view self) : int unsafe {
         var a = emptyAddr();
         a.len = 128;
         c_getsockname(self.fd, mem.cast<u8>(mem.addr(a.bytes)), mem.addr(a.len));
         let b = mem.cast<u8>(mem.addr(a.bytes));
         (int(b[2]) << 8) | int(b[3])
-    };
+    }
 
     // accept waits for the next TCP client.
-    fn accept(ref self) : Conn ! NetError -> unsafe {
+    fn accept(ref self) : Conn ! NetError unsafe {
         if self.udp { return NetError.Unsupported("accept on a UDP server"); }
         if !waitReadable(self.fd, -1)? { return NetError.Timeout; }
         let c = c_accept(self.fd, mem.null<u8>(), mem.null<u32>());
         if c < 0 { return NetError.Io("accept failed"); }
         sockInit(c);
         Conn { fd: c, udp: false, timeoutMs: self.opts.timeoutMs }
-    };
+    }
 
     // messages iterates incoming messages of type T until the task is
     // cancelled or the server closes.
-    fn messages<T>(view self) : Messages<T> -> unsafe { Messages<T> { server: mem.addr(self) } };
+    fn messages<T>(view self) : Messages<T> unsafe { Messages<T> { server: mem.addr(self) } }
 
     // receive waits for one message (and remembers its sender for broadcast).
-    fn receive<T>(ref self) : T ! NetError -> unsafe {
+    fn receive<T>(ref self) : T ! NetError unsafe {
         loop {
             if self.udp {
                 if !waitReadable(self.fd, -1)? { continue; }
@@ -332,9 +332,9 @@ impl Server {
                 k += 1;
             }
         }
-    };
+    }
 
-    priv fn remember(ref self, view Addr a, i32 fd) -> unsafe {
+    priv fn remember(ref self, view Addr a, i32 fd) unsafe {
         for p in self.peers {
             if p.addr.len == a.len && core.memcmp(mem.cast<u8>(mem.addr(p.addr.bytes)), mem.cast<u8>(mem.addr(a.bytes)), int(a.len)) == 0 {
                 return;
@@ -343,9 +343,9 @@ impl Server {
         if self.peers.len < self.opts.maxClients {
             ref self.peers.push(Peer { addr: a, fd: fd });
         }
-    };
+    }
 
-    priv fn dropPeer(ref self, i32 fd) -> {
+    priv fn dropPeer(ref self, i32 fd) {
         var i = 0;
         while i < self.peers.len {
             if self.peers[i].fd == fd {
@@ -357,7 +357,7 @@ impl Server {
     }
 
     // broadcast sends msg to every known client.
-    fn broadcast<T>(view self, view T msg) : void ! NetError -> unsafe {
+    fn broadcast<T>(view self, view T msg) : void ! NetError unsafe {
         if self.udp {
             var body = encodeMsg(msg);
             for p in self.peers {
@@ -368,11 +368,11 @@ impl Server {
         for p in self.peers {
             let ignored = sendFrame(p.fd, msg);
         }
-    };
+    }
 
-    fn clientCount(view self) : int -> self.peers.len;
+    fn clientCount(view self) : int { self.peers.len }
 
-    fn close(ref self) -> unsafe {
+    fn close(ref self) unsafe {
         for p in self.peers {
             if p.fd >= 0 { c_close(p.fd); }
         }
@@ -381,9 +381,8 @@ impl Server {
             c_close(self.fd);
             self.fd = -1;
         }
-    };
+    }
 }
-
 
 // Messages<T> yields decoded messages; see Server.messages.
 struct Messages<T> {
@@ -391,10 +390,10 @@ struct Messages<T> {
 }
 
 impl<T> Messages<T> {
-    fn next(ref self) : T? -> unsafe {
+    fn next(ref self) : T? unsafe {
         match ref self.server[0].receive<T>() {
             Ok(v) => v,
             Err(e) => null,
         }
-    };
+    }
 }

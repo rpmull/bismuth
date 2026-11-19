@@ -27,11 +27,11 @@ extern c fn sched_yield() : i32;
 
 // fmtFloatC formats one float with a printf conversion taking a precision
 // (%.*f, %.*e, %.*g) into buf and returns the length.
-fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 -> unsafe { snprintf(buf, n, fmt, prec, val) };
+fn fmtFloatC(*u8 buf, int n, *u8 fmt, i32 prec, f64 val) : i32 unsafe { snprintf(buf, n, fmt, prec, val) }
 
 // ---------------------------------------------------------------- sync
 
-fn syncNew() : Sync -> unsafe {
+fn syncNew() : Sync unsafe {
     let mu = calloc(1, 64);
     let cv = calloc(1, 64);
     pthread_mutex_init(mu, mem.null<u8>());
@@ -39,13 +39,13 @@ fn syncNew() : Sync -> unsafe {
     Sync { mu: mu, cv: cv }
 }
 
-fn syncLock(view Sync s) -> unsafe { pthread_mutex_lock(s.mu); };
-fn syncUnlock(view Sync s) -> unsafe { pthread_mutex_unlock(s.mu); };
-fn syncWait(view Sync s) -> unsafe { pthread_cond_wait(s.cv, s.mu); };
-fn syncNotify(view Sync s) -> unsafe { pthread_cond_broadcast(s.cv); };
+fn syncLock(view Sync s) unsafe { pthread_mutex_lock(s.mu); }
+fn syncUnlock(view Sync s) unsafe { pthread_mutex_unlock(s.mu); }
+fn syncWait(view Sync s) unsafe { pthread_cond_wait(s.cv, s.mu); }
+fn syncNotify(view Sync s) unsafe { pthread_cond_broadcast(s.cv); }
 
 // waits at most ns nanoseconds (wall clock deadline)
-fn syncWaitFor(view Sync s, int ns) -> unsafe {
+fn syncWaitFor(view Sync s, int ns) unsafe {
     var [2]int ts;
     clock_gettime(CLOCK_REALTIME, mem.cast<u8>(mem.addr(ts)));
     var nsec = ts[1] + ns;
@@ -54,45 +54,45 @@ fn syncWaitFor(view Sync s, int ns) -> unsafe {
     pthread_cond_timedwait(s.cv, s.mu, mem.cast<u8>(mem.addr(ts)));
 }
 
-fn syncFree(view Sync s) -> unsafe {
+fn syncFree(view Sync s) unsafe {
     free(s.mu);
     free(s.cv);
 }
 
 // ---------------------------------------------------------------- time
 
-fn nowNanos() : int -> unsafe {
+fn nowNanos() : int unsafe {
     var [2]int ts;
     clock_gettime(CLOCK_MONOTONIC, mem.cast<u8>(mem.addr(ts)));
     ts[0] * 1000000000 + ts[1]
 }
 
 // unixNanos is wall-clock time in nanoseconds since 1970.
-fn unixNanos() : int -> unsafe {
+fn unixNanos() : int unsafe {
     var [2]int ts;
     clock_gettime(CLOCK_REALTIME, mem.cast<u8>(mem.addr(ts)));
     ts[0] * 1000000000 + ts[1]
 }
 
-fn sleepRaw(int ns) -> unsafe {
+fn sleepRaw(int ns) unsafe {
     var [2]int ts;
     ts[0] = ns / 1000000000;
     ts[1] = ns % 1000000000;
     nanosleep(mem.cast<u8>(mem.addr(ts)), mem.null<u8>());
 }
 
-fn cpuCount() : int -> {
+fn cpuCount() : int {
     let n = sysconf(SC_NPROCESSORS_ONLN);
     n > 0 ? n : 1
 }
 
-fn sysYield() -> unsafe { sched_yield(); };
+fn sysYield() unsafe { sched_yield(); }
 
 // ---------------------------------------------------------------- threads
 
 // threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
 // detached thread.
-fn threadStart(int which, *u8 arg) -> unsafe {
+fn threadStart(int which, *u8 arg) unsafe {
     var u64 tid = 0;
     let start = which == 0 ? core.fnAddr(poolWorker) : core.fnAddr(taskMain);
     pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);
@@ -100,14 +100,14 @@ fn threadStart(int which, *u8 arg) -> unsafe {
 }
 
 // The task-local slot: [0] the pthread key, [1] set once it exists.
-fn tlsCell() : *int -> unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) };
+fn tlsCell() : *int unsafe { mem.cast<int>(core.static<[2]int>("rt.taskkey")) }
 
-fn tlsInit() -> unsafe {
+fn tlsInit() unsafe {
     pthread_key_create(mem.cast<u8>(tlsCell()), mem.null<u8>());
     // key 0 is valid; remember that init ran
     tlsCell()[1] = 1;
 }
 
-fn tlsReady() : bool -> unsafe { tlsCell()[1] != 0 };
-fn tlsGet() : *u8 -> unsafe { pthread_getspecific(u64.wrap(tlsCell()[0])) };
-fn tlsSet(*u8 v) -> unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); };
+fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
+fn tlsGet() : *u8 unsafe { pthread_getspecific(u64.wrap(tlsCell()[0])) }
+fn tlsSet(*u8 v) unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); }

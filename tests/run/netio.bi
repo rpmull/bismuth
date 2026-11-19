@@ -13,7 +13,7 @@ struct Chat {
     int? score;
 }
 
-async fn serve(int n) : int ! net.NetError -> {
+async fn serve(int n) : int ! net.NetError {
     var server = net.listen("127.0.0.1:7781")?;
     var got = 0;
     for await msg in server.messages<PlayerState>() {
@@ -24,7 +24,7 @@ async fn serve(int n) : int ! net.NetError -> {
     got
 }
 
-fn main() : void ! net.NetError -> {
+fn main() : void ! net.NetError {
     let s = PlayerState { id: 258, pos: vec3(1, 2, 3) };
     print("bytes {s.bytes():hex}");
     let back = PlayerState.fromBytes(s.bytes()).expect("decode");
@@ -45,4 +45,4 @@ fn main() : void ! net.NetError -> {
     print("served {r}");
 }
 
-fn time_wait() -> { sleep(100.ms); }
+fn time_wait() { sleep(100.ms); }

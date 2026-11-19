@@ -14,7 +14,7 @@ struct VkXcbSurfaceCreateInfo {
 
 type VkCreateXcbSurface = extern c fn(*u8, *VkXcbSurfaceCreateInfo, *u8, *u64) : i32;
 
-fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError -> unsafe {
+fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError unsafe {
     if n.kind != window.NATIVE_XCB { return GfxError.Unavailable("Vulkan needs an X11 window here"); }
     var missing = "";
     let VkCreateXcbSurface create = vkInst(v, v[0].instance, "vkCreateXcbSurfaceKHR", ref missing);
@@ -26,7 +26,7 @@ fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError -> unsafe {
     sf
 }
 
-fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
+fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match s[0].backend {
         Auto => { s[0].backend = Backend.Vulkan; vkOpen(s, n) },
         Vulkan => vkOpen(s, n),
@@ -34,7 +34,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError -> unsafe {
     }
 }
 
-fn sysBegin(*DevState s, Color c) : bool -> vkBegin(s, c);
-fn sysEnd(*DevState s) -> vkEnd(s);
-fn sysCommit(*DevState s) -> vkCommit(s);
-fn sysClose(*DevState s) -> vkClose(s);
+fn sysBegin(*DevState s, Color c) : bool { vkBegin(s, c) }
+fn sysEnd(*DevState s) { vkEnd(s) }
+fn sysCommit(*DevState s) { vkCommit(s) }
+fn sysClose(*DevState s) { vkClose(s) }

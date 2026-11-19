@@ -8,19 +8,23 @@ enum Shape {
     Triangle(f32 base, f32 height),
 }
 
-fn area(Shape s) : f32 -> match s {
-    Circle(r) => PI * r * r,
-    Rect(w, h) => w * h,
-    Triangle(b, h) => 0.5 * b * h,
-};
+fn area(Shape s) : f32 {
+    match s {
+        Circle(r) => PI * r * r,
+        Rect(w, h) => w * h,
+        Triangle(b, h) => 0.5 * b * h,
+    }
+}
 
-fn name(Shape s) : str -> match s {
-    Circle(r) => r > 1.0 ? "big circle" : "circle",
-    Rect(w, h) => w == h ? "square" : "rectangle",
-    Triangle(b, h) => b > h ? "wide triangle" : "tall triangle",
-};
+fn name(Shape s) : str {
+    match s {
+        Circle(r) => r > 1.0 ? "big circle" : "circle",
+        Rect(w, h) => w == h ? "square" : "rectangle",
+        Triangle(b, h) => b > h ? "wide triangle" : "tall triangle",
+    }
+}
 
-fn main() -> {
+fn main() {
     let List<Shape> shapes = [
         Shape.Circle(1.0),
         Shape.Rect(2.0, 3.0),

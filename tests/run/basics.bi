@@ -18,37 +18,41 @@ struct Player {
 }
 
 impl Player {
-    fn isAlive(view self) : bool -> self.hp > 0;
-    fn takeHit(ref self, int dmg) -> {
+    fn isAlive(view self) : bool { self.hp > 0 }
+    fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);
     }
 }
 
-fn area(Shape s) : f32 -> match s {
-    Circle(r) => 3.0 * r * r,
-    Rect(w, h) => w * h,
-};
+fn area(Shape s) : f32 {
+    match s {
+        Circle(r) => 3.0 * r * r,
+        Rect(w, h) => w * h,
+    }
+}
 
-fn label(int hp) : str -> match hp {
-    0 => "dead",
-    1..=25 => "critical",
-    _ => "ok",
-};
+fn label(int hp) : str {
+    match hp {
+        0 => "dead",
+        1..=25 => "critical",
+        _ => "ok",
+    }
+}
 
-fn fib(int n) : int -> n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(int n) : int { n < 2 ? n : fib(n - 1) + fib(n - 2) }
 
-fn max<T: Ord>(T a, T b) : T -> a > b ? a : b;
+fn max<T: Ord>(T a, T b) : T { a > b ? a : b }
 
-fn heal(ref Player p, int amount) -> {
+fn heal(ref Player p, int amount) {
     p.hp = Hp.clamp(p.hp + amount);
 }
 
-fn healed(Player p, int amount) : Player -> {
+fn healed(Player p, int amount) : Player {
     p.hp = Hp.clamp(p.hp + amount);
     p
 }
 
-fn main() -> {
+fn main() {
     var p = Player { id: 7, name: "ryan", team: Team.Red };
     print("hello {p.name}, hp {p.hp}, alive {p.isAlive()}");
     ref p.takeHit(30);

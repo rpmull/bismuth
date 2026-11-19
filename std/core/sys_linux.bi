@@ -6,8 +6,8 @@ const SC_NPROCESSORS_ONLN = 84;
 
 @cname("__errno_location") extern c fn errnoPtr() : *i32;
 
-fn sysInit() -> {}
+fn sysInit() {}
 
 // rawLock guards stdout: a zeroed pthread mutex is a ready one on Linux.
-fn rawLock(*u8 m) -> unsafe { pthread_mutex_lock(m); };
-fn rawUnlock(*u8 m) -> unsafe { pthread_mutex_unlock(m); };
+fn rawLock(*u8 m) unsafe { pthread_mutex_lock(m); }
+fn rawUnlock(*u8 m) unsafe { pthread_mutex_unlock(m); }

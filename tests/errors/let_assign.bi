@@ -1,5 +1,5 @@
 // error: it is a let binding
-fn main() -> {
+fn main() {
     let name = "ryan";
     name = "other";
 }

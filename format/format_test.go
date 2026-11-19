@@ -11,7 +11,7 @@ import (
 
 func TestReindent(t *testing.T) {
 	in := `
-fn main() -> {
+fn main() {
 let total = items
 .filter(x => {
 x.active
@@ -37,7 +37,7 @@ let r = r"raw {
 b;
 }
 `
-	want := `fn main() -> {
+	want := `fn main() {
     let total = items
         .filter(x => {
             x.active
@@ -76,8 +76,8 @@ b;
 }
 
 func TestMatchAndOneLine(t *testing.T) {
-	in := "fn area(Shape s) : f32 -> match s {\n  Circle(r)  => PI * r * r,\nRect(w, h) =>\nw * h,\n};\n"
-	want := "fn area(Shape s) : f32 -> match s {\n    Circle(r)  => PI * r * r,\n    Rect(w, h) =>\n        w * h,\n};\n"
+	in := "fn area(Shape s) : f32 {\nmatch s {\n  Circle(r)  => PI * r * r,\nRect(w, h) =>\nw * h,\n}\n}\n"
+	want := "fn area(Shape s) : f32 {\n    match s {\n        Circle(r)  => PI * r * r,\n        Rect(w, h) =>\n            w * h,\n    }\n}\n"
 	got, err := Source(in)
 	if err != nil {
 		t.Fatal(err)
@@ -88,17 +88,17 @@ func TestMatchAndOneLine(t *testing.T) {
 }
 
 func TestTabsAndCRLF(t *testing.T) {
-	got, err := Format("fn f() -> {\r\nx();\r\n}\r\n", Options{UseTabs: true})
+	got, err := Format("fn f() {\r\nx();\r\n}\r\n", Options{UseTabs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "fn f() -> {\r\n\tx();\r\n}\r\n" {
+	if got != "fn f() {\r\n\tx();\r\n}\r\n" {
 		t.Errorf("got %q", got)
 	}
 }
 
 func TestErrors(t *testing.T) {
-	for _, src := range []string{"fn f() -> {\n", "fn f() -> }\n", "let s = \"abc;\n", "/* open\n", "f(];\n"} {
+	for _, src := range []string{"fn f() {\n", "fn f() }\n", "let s = \"abc;\n", "/* open\n", "f(];\n"} {
 		if _, err := Source(src); err == nil {
 			t.Errorf("%q: expected an error", src)
 		}

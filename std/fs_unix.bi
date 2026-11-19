@@ -11,4 +11,4 @@
 
 const O_BINARY = 0;
 
-fn dirClose(*u8 d) -> unsafe { c_closedir(d); };
+fn dirClose(*u8 d) unsafe { c_closedir(d); }

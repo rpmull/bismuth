@@ -22,16 +22,16 @@ struct Player {
 
 impl Player {
     // Takes damage.
-    fn takeHit(ref self, int dmg) -> {
+    fn takeHit(ref self, int dmg) {
         self.hp = self.hp - dmg;
     }
 }
 
-fn heal(ref Player p, int amount) -> {
+fn heal(ref Player p, int amount) {
     p.hp = p.hp + amount;
 }
 
-fn main() -> {
+fn main() {
     var p = Player { name: "ryan" };
     ref p.takeHit(30);
     heal(ref p, 5);
@@ -41,7 +41,7 @@ fn main() -> {
 `
 
 const sampleMath = `// Small helpers.
-fn double(int x) : int -> x * 2;
+fn double(int x) : int { x * 2 }
 `
 
 type client struct {
@@ -202,7 +202,7 @@ func TestDiagnosticsAndEdits(t *testing.T) {
 		t.Fatalf("expected an error on line %d, got %+v", p.Line, ds)
 	}
 	// an error in an imported module shows at the import
-	c.open(filepath.Join(dir, "math2.bi"), "fn double(int x) : int -> x * \"2\";\n")
+	c.open(filepath.Join(dir, "math2.bi"), "fn double(int x) : int { x * \"2\" }\n")
 	for {
 		ds = c.diagnostics(uri)
 		if len(ds) >= 2 {

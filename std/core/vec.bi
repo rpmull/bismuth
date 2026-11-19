@@ -9,42 +9,42 @@ struct vec2 {
 }
 
 impl vec2 {
-    fn new(f32 x, f32 y) : vec2 -> vec2 { x: x, y: y };
-    fn new(f32 s) : vec2 -> vec2 { x: s, y: s };
-    fn opAdd(self, vec2 o) : vec2 -> vec2 { x: self.x + o.x, y: self.y + o.y };
-    fn opAdd(self, f32 s) : vec2 -> vec2 { x: self.x + s, y: self.y + s };
-    fn opSub(self, vec2 o) : vec2 -> vec2 { x: self.x - o.x, y: self.y - o.y };
-    fn opSub(self, f32 s) : vec2 -> vec2 { x: self.x - s, y: self.y - s };
-    fn opMul(self, vec2 o) : vec2 -> vec2 { x: self.x * o.x, y: self.y * o.y };
-    fn opMul(self, f32 s) : vec2 -> vec2 { x: self.x * s, y: self.y * s };
-    fn opDiv(self, vec2 o) : vec2 -> vec2 { x: self.x / o.x, y: self.y / o.y };
-    fn opDiv(self, f32 s) : vec2 -> vec2 { x: self.x / s, y: self.y / s };
-    fn opRMul(self, f32 s) : vec2 -> vec2 { x: s * self.x, y: s * self.y };
-    fn opNeg(self) : vec2 -> vec2 { x: -self.x, y: -self.y };
-    fn dot(self, vec2 o) : f32 -> self.x * o.x + self.y * o.y;
-    fn lengthSq(self) : f32 -> self.dot(self);
-    fn length(self) : f32 -> core.fsqrt(self.dot(self));
-    fn normalized(self) : vec2 -> {
+    fn new(f32 x, f32 y) : vec2 { vec2 { x: x, y: y } }
+    fn new(f32 s) : vec2 { vec2 { x: s, y: s } }
+    fn opAdd(self, vec2 o) : vec2 { vec2 { x: self.x + o.x, y: self.y + o.y } }
+    fn opAdd(self, f32 s) : vec2 { vec2 { x: self.x + s, y: self.y + s } }
+    fn opSub(self, vec2 o) : vec2 { vec2 { x: self.x - o.x, y: self.y - o.y } }
+    fn opSub(self, f32 s) : vec2 { vec2 { x: self.x - s, y: self.y - s } }
+    fn opMul(self, vec2 o) : vec2 { vec2 { x: self.x * o.x, y: self.y * o.y } }
+    fn opMul(self, f32 s) : vec2 { vec2 { x: self.x * s, y: self.y * s } }
+    fn opDiv(self, vec2 o) : vec2 { vec2 { x: self.x / o.x, y: self.y / o.y } }
+    fn opDiv(self, f32 s) : vec2 { vec2 { x: self.x / s, y: self.y / s } }
+    fn opRMul(self, f32 s) : vec2 { vec2 { x: s * self.x, y: s * self.y } }
+    fn opNeg(self) : vec2 { vec2 { x: -self.x, y: -self.y } }
+    fn dot(self, vec2 o) : f32 { self.x * o.x + self.y * o.y }
+    fn lengthSq(self) : f32 { self.dot(self) }
+    fn length(self) : f32 { core.fsqrt(self.dot(self)) }
+    fn normalized(self) : vec2 {
         let l = core.fsqrt(self.dot(self));
         l > 0.0 ? self / l : self
     }
-    fn distance(self, vec2 o) : f32 -> (self - o).length;
-    fn lerp(self, vec2 o, f32 t) : vec2 -> self + (o - self) * t;
-    fn abs(self) : vec2 -> vec2 { x: core.fabs(self.x), y: core.fabs(self.y) };
-    fn min(self, vec2 o) : vec2 -> vec2 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y };
-    fn max(self, vec2 o) : vec2 -> vec2 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y };
-    fn xx(self) : vec2 -> vec2 { x: self.x, y: self.x };
-    fn yx(self) : vec2 -> vec2 { x: self.y, y: self.x };
-    fn yy(self) : vec2 -> vec2 { x: self.y, y: self.y };
-    fn xxx(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.x };
-    fn xxy(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.y };
-    fn xyx(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.x };
-    fn xyy(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.y };
-    fn yxx(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.x };
-    fn yxy(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.y };
-    fn yyx(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.x };
-    fn yyy(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.y };
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn distance(self, vec2 o) : f32 { (self - o).length }
+    fn lerp(self, vec2 o, f32 t) : vec2 { self + (o - self) * t }
+    fn abs(self) : vec2 { vec2 { x: core.fabs(self.x), y: core.fabs(self.y) } }
+    fn min(self, vec2 o) : vec2 { vec2 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y } }
+    fn max(self, vec2 o) : vec2 { vec2 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y } }
+    fn xx(self) : vec2 { vec2 { x: self.x, y: self.x } }
+    fn yx(self) : vec2 { vec2 { x: self.y, y: self.x } }
+    fn yy(self) : vec2 { vec2 { x: self.y, y: self.y } }
+    fn xxx(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.x } }
+    fn xxy(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.y } }
+    fn xyx(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.x } }
+    fn xyy(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.y } }
+    fn yxx(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.x } }
+    fn yxy(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.y } }
+    fn yyx(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.x } }
+    fn yyy(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.y } }
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
         core.fmt(ref b, self.x, spec);
         ref b.write(", ");
@@ -60,68 +60,68 @@ struct vec3 {
 }
 
 impl vec3 {
-    fn new(f32 x, f32 y, f32 z) : vec3 -> vec3 { x: x, y: y, z: z };
-    fn new(f32 s) : vec3 -> vec3 { x: s, y: s, z: s };
-    fn new(vec2 xy, f32 z) : vec3 -> vec3 { x: xy.x, y: xy.y, z: z };
-    fn opAdd(self, vec3 o) : vec3 -> vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z };
-    fn opAdd(self, f32 s) : vec3 -> vec3 { x: self.x + s, y: self.y + s, z: self.z + s };
-    fn opSub(self, vec3 o) : vec3 -> vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z };
-    fn opSub(self, f32 s) : vec3 -> vec3 { x: self.x - s, y: self.y - s, z: self.z - s };
-    fn opMul(self, vec3 o) : vec3 -> vec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z };
-    fn opMul(self, f32 s) : vec3 -> vec3 { x: self.x * s, y: self.y * s, z: self.z * s };
-    fn opDiv(self, vec3 o) : vec3 -> vec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z };
-    fn opDiv(self, f32 s) : vec3 -> vec3 { x: self.x / s, y: self.y / s, z: self.z / s };
-    fn opRMul(self, f32 s) : vec3 -> vec3 { x: s * self.x, y: s * self.y, z: s * self.z };
-    fn opNeg(self) : vec3 -> vec3 { x: -self.x, y: -self.y, z: -self.z };
-    fn dot(self, vec3 o) : f32 -> self.x * o.x + self.y * o.y + self.z * o.z;
-    fn lengthSq(self) : f32 -> self.dot(self);
-    fn length(self) : f32 -> core.fsqrt(self.dot(self));
-    fn normalized(self) : vec3 -> {
+    fn new(f32 x, f32 y, f32 z) : vec3 { vec3 { x: x, y: y, z: z } }
+    fn new(f32 s) : vec3 { vec3 { x: s, y: s, z: s } }
+    fn new(vec2 xy, f32 z) : vec3 { vec3 { x: xy.x, y: xy.y, z: z } }
+    fn opAdd(self, vec3 o) : vec3 { vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z } }
+    fn opAdd(self, f32 s) : vec3 { vec3 { x: self.x + s, y: self.y + s, z: self.z + s } }
+    fn opSub(self, vec3 o) : vec3 { vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z } }
+    fn opSub(self, f32 s) : vec3 { vec3 { x: self.x - s, y: self.y - s, z: self.z - s } }
+    fn opMul(self, vec3 o) : vec3 { vec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z } }
+    fn opMul(self, f32 s) : vec3 { vec3 { x: self.x * s, y: self.y * s, z: self.z * s } }
+    fn opDiv(self, vec3 o) : vec3 { vec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z } }
+    fn opDiv(self, f32 s) : vec3 { vec3 { x: self.x / s, y: self.y / s, z: self.z / s } }
+    fn opRMul(self, f32 s) : vec3 { vec3 { x: s * self.x, y: s * self.y, z: s * self.z } }
+    fn opNeg(self) : vec3 { vec3 { x: -self.x, y: -self.y, z: -self.z } }
+    fn dot(self, vec3 o) : f32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn lengthSq(self) : f32 { self.dot(self) }
+    fn length(self) : f32 { core.fsqrt(self.dot(self)) }
+    fn normalized(self) : vec3 {
         let l = core.fsqrt(self.dot(self));
         l > 0.0 ? self / l : self
     }
-    fn distance(self, vec3 o) : f32 -> (self - o).length;
-    fn lerp(self, vec3 o, f32 t) : vec3 -> self + (o - self) * t;
-    fn abs(self) : vec3 -> vec3 { x: core.fabs(self.x), y: core.fabs(self.y), z: core.fabs(self.z) };
-    fn min(self, vec3 o) : vec3 -> vec3 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y, z: self.z < o.z ? self.z : o.z };
-    fn max(self, vec3 o) : vec3 -> vec3 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y, z: self.z > o.z ? self.z : o.z };
-    fn cross(self, vec3 o) : vec3 -> vec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x };
-    fn xx(self) : vec2 -> vec2 { x: self.x, y: self.x };
-    fn xy(self) : vec2 -> vec2 { x: self.x, y: self.y };
-    fn xz(self) : vec2 -> vec2 { x: self.x, y: self.z };
-    fn yx(self) : vec2 -> vec2 { x: self.y, y: self.x };
-    fn yy(self) : vec2 -> vec2 { x: self.y, y: self.y };
-    fn yz(self) : vec2 -> vec2 { x: self.y, y: self.z };
-    fn zx(self) : vec2 -> vec2 { x: self.z, y: self.x };
-    fn zy(self) : vec2 -> vec2 { x: self.z, y: self.y };
-    fn zz(self) : vec2 -> vec2 { x: self.z, y: self.z };
-    fn xxx(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.x };
-    fn xxy(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.y };
-    fn xxz(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.z };
-    fn xyx(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.x };
-    fn xyy(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.y };
-    fn xzx(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.x };
-    fn xzy(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.y };
-    fn xzz(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.z };
-    fn yxx(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.x };
-    fn yxy(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.y };
-    fn yxz(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.z };
-    fn yyx(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.x };
-    fn yyy(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.y };
-    fn yyz(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.z };
-    fn yzx(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.x };
-    fn yzy(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.y };
-    fn yzz(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.z };
-    fn zxx(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.x };
-    fn zxy(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.y };
-    fn zxz(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.z };
-    fn zyx(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.x };
-    fn zyy(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.y };
-    fn zyz(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.z };
-    fn zzx(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.x };
-    fn zzy(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.y };
-    fn zzz(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.z };
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn distance(self, vec3 o) : f32 { (self - o).length }
+    fn lerp(self, vec3 o, f32 t) : vec3 { self + (o - self) * t }
+    fn abs(self) : vec3 { vec3 { x: core.fabs(self.x), y: core.fabs(self.y), z: core.fabs(self.z) } }
+    fn min(self, vec3 o) : vec3 { vec3 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y, z: self.z < o.z ? self.z : o.z } }
+    fn max(self, vec3 o) : vec3 { vec3 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y, z: self.z > o.z ? self.z : o.z } }
+    fn cross(self, vec3 o) : vec3 { vec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x } }
+    fn xx(self) : vec2 { vec2 { x: self.x, y: self.x } }
+    fn xy(self) : vec2 { vec2 { x: self.x, y: self.y } }
+    fn xz(self) : vec2 { vec2 { x: self.x, y: self.z } }
+    fn yx(self) : vec2 { vec2 { x: self.y, y: self.x } }
+    fn yy(self) : vec2 { vec2 { x: self.y, y: self.y } }
+    fn yz(self) : vec2 { vec2 { x: self.y, y: self.z } }
+    fn zx(self) : vec2 { vec2 { x: self.z, y: self.x } }
+    fn zy(self) : vec2 { vec2 { x: self.z, y: self.y } }
+    fn zz(self) : vec2 { vec2 { x: self.z, y: self.z } }
+    fn xxx(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.x } }
+    fn xxy(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.y } }
+    fn xxz(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.z } }
+    fn xyx(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.x } }
+    fn xyy(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.y } }
+    fn xzx(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.x } }
+    fn xzy(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.y } }
+    fn xzz(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.z } }
+    fn yxx(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.x } }
+    fn yxy(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.y } }
+    fn yxz(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.z } }
+    fn yyx(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.x } }
+    fn yyy(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.y } }
+    fn yyz(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.z } }
+    fn yzx(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.x } }
+    fn yzy(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.y } }
+    fn yzz(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.z } }
+    fn zxx(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.x } }
+    fn zxy(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.y } }
+    fn zxz(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.z } }
+    fn zyx(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.x } }
+    fn zyy(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.y } }
+    fn zyz(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.z } }
+    fn zzx(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.x } }
+    fn zzy(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.y } }
+    fn zzz(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.z } }
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
         core.fmt(ref b, self.x, spec);
         ref b.write(", ");
@@ -140,368 +140,368 @@ struct vec4 {
 }
 
 impl vec4 {
-    fn new(f32 x, f32 y, f32 z, f32 w) : vec4 -> vec4 { x: x, y: y, z: z, w: w };
-    fn new(f32 s) : vec4 -> vec4 { x: s, y: s, z: s, w: s };
-    fn new(vec3 xyz, f32 w) : vec4 -> vec4 { x: xyz.x, y: xyz.y, z: xyz.z, w: w };
-    fn new(vec2 xy, vec2 zw) : vec4 -> vec4 { x: xy.x, y: xy.y, z: zw.x, w: zw.y };
-    fn opAdd(self, vec4 o) : vec4 -> vec4 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z, w: self.w + o.w };
-    fn opAdd(self, f32 s) : vec4 -> vec4 { x: self.x + s, y: self.y + s, z: self.z + s, w: self.w + s };
-    fn opSub(self, vec4 o) : vec4 -> vec4 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z, w: self.w - o.w };
-    fn opSub(self, f32 s) : vec4 -> vec4 { x: self.x - s, y: self.y - s, z: self.z - s, w: self.w - s };
-    fn opMul(self, vec4 o) : vec4 -> vec4 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z, w: self.w * o.w };
-    fn opMul(self, f32 s) : vec4 -> vec4 { x: self.x * s, y: self.y * s, z: self.z * s, w: self.w * s };
-    fn opDiv(self, vec4 o) : vec4 -> vec4 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z, w: self.w / o.w };
-    fn opDiv(self, f32 s) : vec4 -> vec4 { x: self.x / s, y: self.y / s, z: self.z / s, w: self.w / s };
-    fn opRMul(self, f32 s) : vec4 -> vec4 { x: s * self.x, y: s * self.y, z: s * self.z, w: s * self.w };
-    fn opNeg(self) : vec4 -> vec4 { x: -self.x, y: -self.y, z: -self.z, w: -self.w };
-    fn dot(self, vec4 o) : f32 -> self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w;
-    fn lengthSq(self) : f32 -> self.dot(self);
-    fn length(self) : f32 -> core.fsqrt(self.dot(self));
-    fn normalized(self) : vec4 -> {
+    fn new(f32 x, f32 y, f32 z, f32 w) : vec4 { vec4 { x: x, y: y, z: z, w: w } }
+    fn new(f32 s) : vec4 { vec4 { x: s, y: s, z: s, w: s } }
+    fn new(vec3 xyz, f32 w) : vec4 { vec4 { x: xyz.x, y: xyz.y, z: xyz.z, w: w } }
+    fn new(vec2 xy, vec2 zw) : vec4 { vec4 { x: xy.x, y: xy.y, z: zw.x, w: zw.y } }
+    fn opAdd(self, vec4 o) : vec4 { vec4 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z, w: self.w + o.w } }
+    fn opAdd(self, f32 s) : vec4 { vec4 { x: self.x + s, y: self.y + s, z: self.z + s, w: self.w + s } }
+    fn opSub(self, vec4 o) : vec4 { vec4 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z, w: self.w - o.w } }
+    fn opSub(self, f32 s) : vec4 { vec4 { x: self.x - s, y: self.y - s, z: self.z - s, w: self.w - s } }
+    fn opMul(self, vec4 o) : vec4 { vec4 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z, w: self.w * o.w } }
+    fn opMul(self, f32 s) : vec4 { vec4 { x: self.x * s, y: self.y * s, z: self.z * s, w: self.w * s } }
+    fn opDiv(self, vec4 o) : vec4 { vec4 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z, w: self.w / o.w } }
+    fn opDiv(self, f32 s) : vec4 { vec4 { x: self.x / s, y: self.y / s, z: self.z / s, w: self.w / s } }
+    fn opRMul(self, f32 s) : vec4 { vec4 { x: s * self.x, y: s * self.y, z: s * self.z, w: s * self.w } }
+    fn opNeg(self) : vec4 { vec4 { x: -self.x, y: -self.y, z: -self.z, w: -self.w } }
+    fn dot(self, vec4 o) : f32 { self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
+    fn lengthSq(self) : f32 { self.dot(self) }
+    fn length(self) : f32 { core.fsqrt(self.dot(self)) }
+    fn normalized(self) : vec4 {
         let l = core.fsqrt(self.dot(self));
         l > 0.0 ? self / l : self
     }
-    fn distance(self, vec4 o) : f32 -> (self - o).length;
-    fn lerp(self, vec4 o, f32 t) : vec4 -> self + (o - self) * t;
-    fn abs(self) : vec4 -> vec4 { x: core.fabs(self.x), y: core.fabs(self.y), z: core.fabs(self.z), w: core.fabs(self.w) };
-    fn min(self, vec4 o) : vec4 -> vec4 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y, z: self.z < o.z ? self.z : o.z, w: self.w < o.w ? self.w : o.w };
-    fn max(self, vec4 o) : vec4 -> vec4 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y, z: self.z > o.z ? self.z : o.z, w: self.w > o.w ? self.w : o.w };
-    fn xx(self) : vec2 -> vec2 { x: self.x, y: self.x };
-    fn xy(self) : vec2 -> vec2 { x: self.x, y: self.y };
-    fn xz(self) : vec2 -> vec2 { x: self.x, y: self.z };
-    fn xw(self) : vec2 -> vec2 { x: self.x, y: self.w };
-    fn yx(self) : vec2 -> vec2 { x: self.y, y: self.x };
-    fn yy(self) : vec2 -> vec2 { x: self.y, y: self.y };
-    fn yz(self) : vec2 -> vec2 { x: self.y, y: self.z };
-    fn yw(self) : vec2 -> vec2 { x: self.y, y: self.w };
-    fn zx(self) : vec2 -> vec2 { x: self.z, y: self.x };
-    fn zy(self) : vec2 -> vec2 { x: self.z, y: self.y };
-    fn zz(self) : vec2 -> vec2 { x: self.z, y: self.z };
-    fn zw(self) : vec2 -> vec2 { x: self.z, y: self.w };
-    fn wx(self) : vec2 -> vec2 { x: self.w, y: self.x };
-    fn wy(self) : vec2 -> vec2 { x: self.w, y: self.y };
-    fn wz(self) : vec2 -> vec2 { x: self.w, y: self.z };
-    fn ww(self) : vec2 -> vec2 { x: self.w, y: self.w };
-    fn xxx(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.x };
-    fn xxy(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.y };
-    fn xxz(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.z };
-    fn xxw(self) : vec3 -> vec3 { x: self.x, y: self.x, z: self.w };
-    fn xyx(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.x };
-    fn xyy(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.y };
-    fn xyz(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.z };
-    fn xyw(self) : vec3 -> vec3 { x: self.x, y: self.y, z: self.w };
-    fn xzx(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.x };
-    fn xzy(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.y };
-    fn xzz(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.z };
-    fn xzw(self) : vec3 -> vec3 { x: self.x, y: self.z, z: self.w };
-    fn xwx(self) : vec3 -> vec3 { x: self.x, y: self.w, z: self.x };
-    fn xwy(self) : vec3 -> vec3 { x: self.x, y: self.w, z: self.y };
-    fn xwz(self) : vec3 -> vec3 { x: self.x, y: self.w, z: self.z };
-    fn xww(self) : vec3 -> vec3 { x: self.x, y: self.w, z: self.w };
-    fn yxx(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.x };
-    fn yxy(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.y };
-    fn yxz(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.z };
-    fn yxw(self) : vec3 -> vec3 { x: self.y, y: self.x, z: self.w };
-    fn yyx(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.x };
-    fn yyy(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.y };
-    fn yyz(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.z };
-    fn yyw(self) : vec3 -> vec3 { x: self.y, y: self.y, z: self.w };
-    fn yzx(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.x };
-    fn yzy(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.y };
-    fn yzz(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.z };
-    fn yzw(self) : vec3 -> vec3 { x: self.y, y: self.z, z: self.w };
-    fn ywx(self) : vec3 -> vec3 { x: self.y, y: self.w, z: self.x };
-    fn ywy(self) : vec3 -> vec3 { x: self.y, y: self.w, z: self.y };
-    fn ywz(self) : vec3 -> vec3 { x: self.y, y: self.w, z: self.z };
-    fn yww(self) : vec3 -> vec3 { x: self.y, y: self.w, z: self.w };
-    fn zxx(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.x };
-    fn zxy(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.y };
-    fn zxz(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.z };
-    fn zxw(self) : vec3 -> vec3 { x: self.z, y: self.x, z: self.w };
-    fn zyx(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.x };
-    fn zyy(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.y };
-    fn zyz(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.z };
-    fn zyw(self) : vec3 -> vec3 { x: self.z, y: self.y, z: self.w };
-    fn zzx(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.x };
-    fn zzy(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.y };
-    fn zzz(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.z };
-    fn zzw(self) : vec3 -> vec3 { x: self.z, y: self.z, z: self.w };
-    fn zwx(self) : vec3 -> vec3 { x: self.z, y: self.w, z: self.x };
-    fn zwy(self) : vec3 -> vec3 { x: self.z, y: self.w, z: self.y };
-    fn zwz(self) : vec3 -> vec3 { x: self.z, y: self.w, z: self.z };
-    fn zww(self) : vec3 -> vec3 { x: self.z, y: self.w, z: self.w };
-    fn wxx(self) : vec3 -> vec3 { x: self.w, y: self.x, z: self.x };
-    fn wxy(self) : vec3 -> vec3 { x: self.w, y: self.x, z: self.y };
-    fn wxz(self) : vec3 -> vec3 { x: self.w, y: self.x, z: self.z };
-    fn wxw(self) : vec3 -> vec3 { x: self.w, y: self.x, z: self.w };
-    fn wyx(self) : vec3 -> vec3 { x: self.w, y: self.y, z: self.x };
-    fn wyy(self) : vec3 -> vec3 { x: self.w, y: self.y, z: self.y };
-    fn wyz(self) : vec3 -> vec3 { x: self.w, y: self.y, z: self.z };
-    fn wyw(self) : vec3 -> vec3 { x: self.w, y: self.y, z: self.w };
-    fn wzx(self) : vec3 -> vec3 { x: self.w, y: self.z, z: self.x };
-    fn wzy(self) : vec3 -> vec3 { x: self.w, y: self.z, z: self.y };
-    fn wzz(self) : vec3 -> vec3 { x: self.w, y: self.z, z: self.z };
-    fn wzw(self) : vec3 -> vec3 { x: self.w, y: self.z, z: self.w };
-    fn wwx(self) : vec3 -> vec3 { x: self.w, y: self.w, z: self.x };
-    fn wwy(self) : vec3 -> vec3 { x: self.w, y: self.w, z: self.y };
-    fn wwz(self) : vec3 -> vec3 { x: self.w, y: self.w, z: self.z };
-    fn www(self) : vec3 -> vec3 { x: self.w, y: self.w, z: self.w };
-    fn xxxx(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.x, w: self.x };
-    fn xxxy(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.x, w: self.y };
-    fn xxxz(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.x, w: self.z };
-    fn xxxw(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.x, w: self.w };
-    fn xxyx(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.y, w: self.x };
-    fn xxyy(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.y, w: self.y };
-    fn xxyz(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.y, w: self.z };
-    fn xxyw(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.y, w: self.w };
-    fn xxzx(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.z, w: self.x };
-    fn xxzy(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.z, w: self.y };
-    fn xxzz(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.z, w: self.z };
-    fn xxzw(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.z, w: self.w };
-    fn xxwx(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.w, w: self.x };
-    fn xxwy(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.w, w: self.y };
-    fn xxwz(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.w, w: self.z };
-    fn xxww(self) : vec4 -> vec4 { x: self.x, y: self.x, z: self.w, w: self.w };
-    fn xyxx(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.x, w: self.x };
-    fn xyxy(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.x, w: self.y };
-    fn xyxz(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.x, w: self.z };
-    fn xyxw(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.x, w: self.w };
-    fn xyyx(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.y, w: self.x };
-    fn xyyy(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.y, w: self.y };
-    fn xyyz(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.y, w: self.z };
-    fn xyyw(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.y, w: self.w };
-    fn xyzx(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.z, w: self.x };
-    fn xyzy(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.z, w: self.y };
-    fn xyzz(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.z, w: self.z };
-    fn xywx(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.w, w: self.x };
-    fn xywy(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.w, w: self.y };
-    fn xywz(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.w, w: self.z };
-    fn xyww(self) : vec4 -> vec4 { x: self.x, y: self.y, z: self.w, w: self.w };
-    fn xzxx(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.x, w: self.x };
-    fn xzxy(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.x, w: self.y };
-    fn xzxz(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.x, w: self.z };
-    fn xzxw(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.x, w: self.w };
-    fn xzyx(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.y, w: self.x };
-    fn xzyy(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.y, w: self.y };
-    fn xzyz(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.y, w: self.z };
-    fn xzyw(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.y, w: self.w };
-    fn xzzx(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.z, w: self.x };
-    fn xzzy(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.z, w: self.y };
-    fn xzzz(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.z, w: self.z };
-    fn xzzw(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.z, w: self.w };
-    fn xzwx(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.w, w: self.x };
-    fn xzwy(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.w, w: self.y };
-    fn xzwz(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.w, w: self.z };
-    fn xzww(self) : vec4 -> vec4 { x: self.x, y: self.z, z: self.w, w: self.w };
-    fn xwxx(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.x, w: self.x };
-    fn xwxy(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.x, w: self.y };
-    fn xwxz(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.x, w: self.z };
-    fn xwxw(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.x, w: self.w };
-    fn xwyx(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.y, w: self.x };
-    fn xwyy(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.y, w: self.y };
-    fn xwyz(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.y, w: self.z };
-    fn xwyw(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.y, w: self.w };
-    fn xwzx(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.z, w: self.x };
-    fn xwzy(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.z, w: self.y };
-    fn xwzz(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.z, w: self.z };
-    fn xwzw(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.z, w: self.w };
-    fn xwwx(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.w, w: self.x };
-    fn xwwy(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.w, w: self.y };
-    fn xwwz(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.w, w: self.z };
-    fn xwww(self) : vec4 -> vec4 { x: self.x, y: self.w, z: self.w, w: self.w };
-    fn yxxx(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.x, w: self.x };
-    fn yxxy(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.x, w: self.y };
-    fn yxxz(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.x, w: self.z };
-    fn yxxw(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.x, w: self.w };
-    fn yxyx(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.y, w: self.x };
-    fn yxyy(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.y, w: self.y };
-    fn yxyz(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.y, w: self.z };
-    fn yxyw(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.y, w: self.w };
-    fn yxzx(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.z, w: self.x };
-    fn yxzy(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.z, w: self.y };
-    fn yxzz(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.z, w: self.z };
-    fn yxzw(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.z, w: self.w };
-    fn yxwx(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.w, w: self.x };
-    fn yxwy(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.w, w: self.y };
-    fn yxwz(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.w, w: self.z };
-    fn yxww(self) : vec4 -> vec4 { x: self.y, y: self.x, z: self.w, w: self.w };
-    fn yyxx(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.x, w: self.x };
-    fn yyxy(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.x, w: self.y };
-    fn yyxz(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.x, w: self.z };
-    fn yyxw(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.x, w: self.w };
-    fn yyyx(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.y, w: self.x };
-    fn yyyy(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.y, w: self.y };
-    fn yyyz(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.y, w: self.z };
-    fn yyyw(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.y, w: self.w };
-    fn yyzx(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.z, w: self.x };
-    fn yyzy(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.z, w: self.y };
-    fn yyzz(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.z, w: self.z };
-    fn yyzw(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.z, w: self.w };
-    fn yywx(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.w, w: self.x };
-    fn yywy(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.w, w: self.y };
-    fn yywz(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.w, w: self.z };
-    fn yyww(self) : vec4 -> vec4 { x: self.y, y: self.y, z: self.w, w: self.w };
-    fn yzxx(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.x, w: self.x };
-    fn yzxy(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.x, w: self.y };
-    fn yzxz(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.x, w: self.z };
-    fn yzxw(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.x, w: self.w };
-    fn yzyx(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.y, w: self.x };
-    fn yzyy(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.y, w: self.y };
-    fn yzyz(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.y, w: self.z };
-    fn yzyw(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.y, w: self.w };
-    fn yzzx(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.z, w: self.x };
-    fn yzzy(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.z, w: self.y };
-    fn yzzz(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.z, w: self.z };
-    fn yzzw(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.z, w: self.w };
-    fn yzwx(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.w, w: self.x };
-    fn yzwy(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.w, w: self.y };
-    fn yzwz(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.w, w: self.z };
-    fn yzww(self) : vec4 -> vec4 { x: self.y, y: self.z, z: self.w, w: self.w };
-    fn ywxx(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.x, w: self.x };
-    fn ywxy(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.x, w: self.y };
-    fn ywxz(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.x, w: self.z };
-    fn ywxw(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.x, w: self.w };
-    fn ywyx(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.y, w: self.x };
-    fn ywyy(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.y, w: self.y };
-    fn ywyz(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.y, w: self.z };
-    fn ywyw(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.y, w: self.w };
-    fn ywzx(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.z, w: self.x };
-    fn ywzy(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.z, w: self.y };
-    fn ywzz(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.z, w: self.z };
-    fn ywzw(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.z, w: self.w };
-    fn ywwx(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.w, w: self.x };
-    fn ywwy(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.w, w: self.y };
-    fn ywwz(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.w, w: self.z };
-    fn ywww(self) : vec4 -> vec4 { x: self.y, y: self.w, z: self.w, w: self.w };
-    fn zxxx(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.x, w: self.x };
-    fn zxxy(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.x, w: self.y };
-    fn zxxz(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.x, w: self.z };
-    fn zxxw(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.x, w: self.w };
-    fn zxyx(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.y, w: self.x };
-    fn zxyy(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.y, w: self.y };
-    fn zxyz(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.y, w: self.z };
-    fn zxyw(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.y, w: self.w };
-    fn zxzx(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.z, w: self.x };
-    fn zxzy(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.z, w: self.y };
-    fn zxzz(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.z, w: self.z };
-    fn zxzw(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.z, w: self.w };
-    fn zxwx(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.w, w: self.x };
-    fn zxwy(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.w, w: self.y };
-    fn zxwz(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.w, w: self.z };
-    fn zxww(self) : vec4 -> vec4 { x: self.z, y: self.x, z: self.w, w: self.w };
-    fn zyxx(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.x, w: self.x };
-    fn zyxy(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.x, w: self.y };
-    fn zyxz(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.x, w: self.z };
-    fn zyxw(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.x, w: self.w };
-    fn zyyx(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.y, w: self.x };
-    fn zyyy(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.y, w: self.y };
-    fn zyyz(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.y, w: self.z };
-    fn zyyw(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.y, w: self.w };
-    fn zyzx(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.z, w: self.x };
-    fn zyzy(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.z, w: self.y };
-    fn zyzz(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.z, w: self.z };
-    fn zyzw(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.z, w: self.w };
-    fn zywx(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.w, w: self.x };
-    fn zywy(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.w, w: self.y };
-    fn zywz(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.w, w: self.z };
-    fn zyww(self) : vec4 -> vec4 { x: self.z, y: self.y, z: self.w, w: self.w };
-    fn zzxx(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.x, w: self.x };
-    fn zzxy(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.x, w: self.y };
-    fn zzxz(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.x, w: self.z };
-    fn zzxw(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.x, w: self.w };
-    fn zzyx(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.y, w: self.x };
-    fn zzyy(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.y, w: self.y };
-    fn zzyz(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.y, w: self.z };
-    fn zzyw(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.y, w: self.w };
-    fn zzzx(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.z, w: self.x };
-    fn zzzy(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.z, w: self.y };
-    fn zzzz(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.z, w: self.z };
-    fn zzzw(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.z, w: self.w };
-    fn zzwx(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.w, w: self.x };
-    fn zzwy(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.w, w: self.y };
-    fn zzwz(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.w, w: self.z };
-    fn zzww(self) : vec4 -> vec4 { x: self.z, y: self.z, z: self.w, w: self.w };
-    fn zwxx(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.x, w: self.x };
-    fn zwxy(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.x, w: self.y };
-    fn zwxz(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.x, w: self.z };
-    fn zwxw(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.x, w: self.w };
-    fn zwyx(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.y, w: self.x };
-    fn zwyy(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.y, w: self.y };
-    fn zwyz(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.y, w: self.z };
-    fn zwyw(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.y, w: self.w };
-    fn zwzx(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.z, w: self.x };
-    fn zwzy(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.z, w: self.y };
-    fn zwzz(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.z, w: self.z };
-    fn zwzw(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.z, w: self.w };
-    fn zwwx(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.w, w: self.x };
-    fn zwwy(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.w, w: self.y };
-    fn zwwz(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.w, w: self.z };
-    fn zwww(self) : vec4 -> vec4 { x: self.z, y: self.w, z: self.w, w: self.w };
-    fn wxxx(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.x, w: self.x };
-    fn wxxy(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.x, w: self.y };
-    fn wxxz(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.x, w: self.z };
-    fn wxxw(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.x, w: self.w };
-    fn wxyx(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.y, w: self.x };
-    fn wxyy(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.y, w: self.y };
-    fn wxyz(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.y, w: self.z };
-    fn wxyw(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.y, w: self.w };
-    fn wxzx(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.z, w: self.x };
-    fn wxzy(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.z, w: self.y };
-    fn wxzz(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.z, w: self.z };
-    fn wxzw(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.z, w: self.w };
-    fn wxwx(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.w, w: self.x };
-    fn wxwy(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.w, w: self.y };
-    fn wxwz(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.w, w: self.z };
-    fn wxww(self) : vec4 -> vec4 { x: self.w, y: self.x, z: self.w, w: self.w };
-    fn wyxx(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.x, w: self.x };
-    fn wyxy(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.x, w: self.y };
-    fn wyxz(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.x, w: self.z };
-    fn wyxw(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.x, w: self.w };
-    fn wyyx(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.y, w: self.x };
-    fn wyyy(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.y, w: self.y };
-    fn wyyz(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.y, w: self.z };
-    fn wyyw(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.y, w: self.w };
-    fn wyzx(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.z, w: self.x };
-    fn wyzy(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.z, w: self.y };
-    fn wyzz(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.z, w: self.z };
-    fn wyzw(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.z, w: self.w };
-    fn wywx(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.w, w: self.x };
-    fn wywy(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.w, w: self.y };
-    fn wywz(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.w, w: self.z };
-    fn wyww(self) : vec4 -> vec4 { x: self.w, y: self.y, z: self.w, w: self.w };
-    fn wzxx(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.x, w: self.x };
-    fn wzxy(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.x, w: self.y };
-    fn wzxz(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.x, w: self.z };
-    fn wzxw(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.x, w: self.w };
-    fn wzyx(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.y, w: self.x };
-    fn wzyy(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.y, w: self.y };
-    fn wzyz(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.y, w: self.z };
-    fn wzyw(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.y, w: self.w };
-    fn wzzx(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.z, w: self.x };
-    fn wzzy(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.z, w: self.y };
-    fn wzzz(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.z, w: self.z };
-    fn wzzw(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.z, w: self.w };
-    fn wzwx(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.w, w: self.x };
-    fn wzwy(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.w, w: self.y };
-    fn wzwz(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.w, w: self.z };
-    fn wzww(self) : vec4 -> vec4 { x: self.w, y: self.z, z: self.w, w: self.w };
-    fn wwxx(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.x, w: self.x };
-    fn wwxy(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.x, w: self.y };
-    fn wwxz(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.x, w: self.z };
-    fn wwxw(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.x, w: self.w };
-    fn wwyx(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.y, w: self.x };
-    fn wwyy(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.y, w: self.y };
-    fn wwyz(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.y, w: self.z };
-    fn wwyw(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.y, w: self.w };
-    fn wwzx(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.z, w: self.x };
-    fn wwzy(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.z, w: self.y };
-    fn wwzz(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.z, w: self.z };
-    fn wwzw(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.z, w: self.w };
-    fn wwwx(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.w, w: self.x };
-    fn wwwy(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.w, w: self.y };
-    fn wwwz(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.w, w: self.z };
-    fn wwww(self) : vec4 -> vec4 { x: self.w, y: self.w, z: self.w, w: self.w };
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn distance(self, vec4 o) : f32 { (self - o).length }
+    fn lerp(self, vec4 o, f32 t) : vec4 { self + (o - self) * t }
+    fn abs(self) : vec4 { vec4 { x: core.fabs(self.x), y: core.fabs(self.y), z: core.fabs(self.z), w: core.fabs(self.w) } }
+    fn min(self, vec4 o) : vec4 { vec4 { x: self.x < o.x ? self.x : o.x, y: self.y < o.y ? self.y : o.y, z: self.z < o.z ? self.z : o.z, w: self.w < o.w ? self.w : o.w } }
+    fn max(self, vec4 o) : vec4 { vec4 { x: self.x > o.x ? self.x : o.x, y: self.y > o.y ? self.y : o.y, z: self.z > o.z ? self.z : o.z, w: self.w > o.w ? self.w : o.w } }
+    fn xx(self) : vec2 { vec2 { x: self.x, y: self.x } }
+    fn xy(self) : vec2 { vec2 { x: self.x, y: self.y } }
+    fn xz(self) : vec2 { vec2 { x: self.x, y: self.z } }
+    fn xw(self) : vec2 { vec2 { x: self.x, y: self.w } }
+    fn yx(self) : vec2 { vec2 { x: self.y, y: self.x } }
+    fn yy(self) : vec2 { vec2 { x: self.y, y: self.y } }
+    fn yz(self) : vec2 { vec2 { x: self.y, y: self.z } }
+    fn yw(self) : vec2 { vec2 { x: self.y, y: self.w } }
+    fn zx(self) : vec2 { vec2 { x: self.z, y: self.x } }
+    fn zy(self) : vec2 { vec2 { x: self.z, y: self.y } }
+    fn zz(self) : vec2 { vec2 { x: self.z, y: self.z } }
+    fn zw(self) : vec2 { vec2 { x: self.z, y: self.w } }
+    fn wx(self) : vec2 { vec2 { x: self.w, y: self.x } }
+    fn wy(self) : vec2 { vec2 { x: self.w, y: self.y } }
+    fn wz(self) : vec2 { vec2 { x: self.w, y: self.z } }
+    fn ww(self) : vec2 { vec2 { x: self.w, y: self.w } }
+    fn xxx(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.x } }
+    fn xxy(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.y } }
+    fn xxz(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.z } }
+    fn xxw(self) : vec3 { vec3 { x: self.x, y: self.x, z: self.w } }
+    fn xyx(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.x } }
+    fn xyy(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.y } }
+    fn xyz(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.z } }
+    fn xyw(self) : vec3 { vec3 { x: self.x, y: self.y, z: self.w } }
+    fn xzx(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.x } }
+    fn xzy(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.y } }
+    fn xzz(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.z } }
+    fn xzw(self) : vec3 { vec3 { x: self.x, y: self.z, z: self.w } }
+    fn xwx(self) : vec3 { vec3 { x: self.x, y: self.w, z: self.x } }
+    fn xwy(self) : vec3 { vec3 { x: self.x, y: self.w, z: self.y } }
+    fn xwz(self) : vec3 { vec3 { x: self.x, y: self.w, z: self.z } }
+    fn xww(self) : vec3 { vec3 { x: self.x, y: self.w, z: self.w } }
+    fn yxx(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.x } }
+    fn yxy(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.y } }
+    fn yxz(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.z } }
+    fn yxw(self) : vec3 { vec3 { x: self.y, y: self.x, z: self.w } }
+    fn yyx(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.x } }
+    fn yyy(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.y } }
+    fn yyz(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.z } }
+    fn yyw(self) : vec3 { vec3 { x: self.y, y: self.y, z: self.w } }
+    fn yzx(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.x } }
+    fn yzy(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.y } }
+    fn yzz(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.z } }
+    fn yzw(self) : vec3 { vec3 { x: self.y, y: self.z, z: self.w } }
+    fn ywx(self) : vec3 { vec3 { x: self.y, y: self.w, z: self.x } }
+    fn ywy(self) : vec3 { vec3 { x: self.y, y: self.w, z: self.y } }
+    fn ywz(self) : vec3 { vec3 { x: self.y, y: self.w, z: self.z } }
+    fn yww(self) : vec3 { vec3 { x: self.y, y: self.w, z: self.w } }
+    fn zxx(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.x } }
+    fn zxy(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.y } }
+    fn zxz(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.z } }
+    fn zxw(self) : vec3 { vec3 { x: self.z, y: self.x, z: self.w } }
+    fn zyx(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.x } }
+    fn zyy(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.y } }
+    fn zyz(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.z } }
+    fn zyw(self) : vec3 { vec3 { x: self.z, y: self.y, z: self.w } }
+    fn zzx(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.x } }
+    fn zzy(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.y } }
+    fn zzz(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.z } }
+    fn zzw(self) : vec3 { vec3 { x: self.z, y: self.z, z: self.w } }
+    fn zwx(self) : vec3 { vec3 { x: self.z, y: self.w, z: self.x } }
+    fn zwy(self) : vec3 { vec3 { x: self.z, y: self.w, z: self.y } }
+    fn zwz(self) : vec3 { vec3 { x: self.z, y: self.w, z: self.z } }
+    fn zww(self) : vec3 { vec3 { x: self.z, y: self.w, z: self.w } }
+    fn wxx(self) : vec3 { vec3 { x: self.w, y: self.x, z: self.x } }
+    fn wxy(self) : vec3 { vec3 { x: self.w, y: self.x, z: self.y } }
+    fn wxz(self) : vec3 { vec3 { x: self.w, y: self.x, z: self.z } }
+    fn wxw(self) : vec3 { vec3 { x: self.w, y: self.x, z: self.w } }
+    fn wyx(self) : vec3 { vec3 { x: self.w, y: self.y, z: self.x } }
+    fn wyy(self) : vec3 { vec3 { x: self.w, y: self.y, z: self.y } }
+    fn wyz(self) : vec3 { vec3 { x: self.w, y: self.y, z: self.z } }
+    fn wyw(self) : vec3 { vec3 { x: self.w, y: self.y, z: self.w } }
+    fn wzx(self) : vec3 { vec3 { x: self.w, y: self.z, z: self.x } }
+    fn wzy(self) : vec3 { vec3 { x: self.w, y: self.z, z: self.y } }
+    fn wzz(self) : vec3 { vec3 { x: self.w, y: self.z, z: self.z } }
+    fn wzw(self) : vec3 { vec3 { x: self.w, y: self.z, z: self.w } }
+    fn wwx(self) : vec3 { vec3 { x: self.w, y: self.w, z: self.x } }
+    fn wwy(self) : vec3 { vec3 { x: self.w, y: self.w, z: self.y } }
+    fn wwz(self) : vec3 { vec3 { x: self.w, y: self.w, z: self.z } }
+    fn www(self) : vec3 { vec3 { x: self.w, y: self.w, z: self.w } }
+    fn xxxx(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.x, w: self.x } }
+    fn xxxy(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.x, w: self.y } }
+    fn xxxz(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.x, w: self.z } }
+    fn xxxw(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.x, w: self.w } }
+    fn xxyx(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.y, w: self.x } }
+    fn xxyy(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.y, w: self.y } }
+    fn xxyz(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.y, w: self.z } }
+    fn xxyw(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.y, w: self.w } }
+    fn xxzx(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.z, w: self.x } }
+    fn xxzy(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.z, w: self.y } }
+    fn xxzz(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.z, w: self.z } }
+    fn xxzw(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.z, w: self.w } }
+    fn xxwx(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.w, w: self.x } }
+    fn xxwy(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.w, w: self.y } }
+    fn xxwz(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.w, w: self.z } }
+    fn xxww(self) : vec4 { vec4 { x: self.x, y: self.x, z: self.w, w: self.w } }
+    fn xyxx(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.x, w: self.x } }
+    fn xyxy(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.x, w: self.y } }
+    fn xyxz(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.x, w: self.z } }
+    fn xyxw(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.x, w: self.w } }
+    fn xyyx(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.y, w: self.x } }
+    fn xyyy(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.y, w: self.y } }
+    fn xyyz(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.y, w: self.z } }
+    fn xyyw(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.y, w: self.w } }
+    fn xyzx(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.z, w: self.x } }
+    fn xyzy(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.z, w: self.y } }
+    fn xyzz(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.z, w: self.z } }
+    fn xywx(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.w, w: self.x } }
+    fn xywy(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.w, w: self.y } }
+    fn xywz(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.w, w: self.z } }
+    fn xyww(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.w, w: self.w } }
+    fn xzxx(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.x, w: self.x } }
+    fn xzxy(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.x, w: self.y } }
+    fn xzxz(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.x, w: self.z } }
+    fn xzxw(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.x, w: self.w } }
+    fn xzyx(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.y, w: self.x } }
+    fn xzyy(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.y, w: self.y } }
+    fn xzyz(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.y, w: self.z } }
+    fn xzyw(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.y, w: self.w } }
+    fn xzzx(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.z, w: self.x } }
+    fn xzzy(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.z, w: self.y } }
+    fn xzzz(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.z, w: self.z } }
+    fn xzzw(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.z, w: self.w } }
+    fn xzwx(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.w, w: self.x } }
+    fn xzwy(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.w, w: self.y } }
+    fn xzwz(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.w, w: self.z } }
+    fn xzww(self) : vec4 { vec4 { x: self.x, y: self.z, z: self.w, w: self.w } }
+    fn xwxx(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.x, w: self.x } }
+    fn xwxy(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.x, w: self.y } }
+    fn xwxz(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.x, w: self.z } }
+    fn xwxw(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.x, w: self.w } }
+    fn xwyx(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.y, w: self.x } }
+    fn xwyy(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.y, w: self.y } }
+    fn xwyz(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.y, w: self.z } }
+    fn xwyw(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.y, w: self.w } }
+    fn xwzx(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.z, w: self.x } }
+    fn xwzy(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.z, w: self.y } }
+    fn xwzz(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.z, w: self.z } }
+    fn xwzw(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.z, w: self.w } }
+    fn xwwx(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.w, w: self.x } }
+    fn xwwy(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.w, w: self.y } }
+    fn xwwz(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.w, w: self.z } }
+    fn xwww(self) : vec4 { vec4 { x: self.x, y: self.w, z: self.w, w: self.w } }
+    fn yxxx(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.x, w: self.x } }
+    fn yxxy(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.x, w: self.y } }
+    fn yxxz(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.x, w: self.z } }
+    fn yxxw(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.x, w: self.w } }
+    fn yxyx(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.y, w: self.x } }
+    fn yxyy(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.y, w: self.y } }
+    fn yxyz(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.y, w: self.z } }
+    fn yxyw(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.y, w: self.w } }
+    fn yxzx(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.z, w: self.x } }
+    fn yxzy(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.z, w: self.y } }
+    fn yxzz(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.z, w: self.z } }
+    fn yxzw(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.z, w: self.w } }
+    fn yxwx(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.w, w: self.x } }
+    fn yxwy(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.w, w: self.y } }
+    fn yxwz(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.w, w: self.z } }
+    fn yxww(self) : vec4 { vec4 { x: self.y, y: self.x, z: self.w, w: self.w } }
+    fn yyxx(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.x, w: self.x } }
+    fn yyxy(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.x, w: self.y } }
+    fn yyxz(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.x, w: self.z } }
+    fn yyxw(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.x, w: self.w } }
+    fn yyyx(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.y, w: self.x } }
+    fn yyyy(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.y, w: self.y } }
+    fn yyyz(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.y, w: self.z } }
+    fn yyyw(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.y, w: self.w } }
+    fn yyzx(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.z, w: self.x } }
+    fn yyzy(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.z, w: self.y } }
+    fn yyzz(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.z, w: self.z } }
+    fn yyzw(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.z, w: self.w } }
+    fn yywx(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.w, w: self.x } }
+    fn yywy(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.w, w: self.y } }
+    fn yywz(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.w, w: self.z } }
+    fn yyww(self) : vec4 { vec4 { x: self.y, y: self.y, z: self.w, w: self.w } }
+    fn yzxx(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.x, w: self.x } }
+    fn yzxy(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.x, w: self.y } }
+    fn yzxz(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.x, w: self.z } }
+    fn yzxw(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.x, w: self.w } }
+    fn yzyx(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.y, w: self.x } }
+    fn yzyy(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.y, w: self.y } }
+    fn yzyz(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.y, w: self.z } }
+    fn yzyw(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.y, w: self.w } }
+    fn yzzx(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.z, w: self.x } }
+    fn yzzy(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.z, w: self.y } }
+    fn yzzz(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.z, w: self.z } }
+    fn yzzw(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.z, w: self.w } }
+    fn yzwx(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.w, w: self.x } }
+    fn yzwy(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.w, w: self.y } }
+    fn yzwz(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.w, w: self.z } }
+    fn yzww(self) : vec4 { vec4 { x: self.y, y: self.z, z: self.w, w: self.w } }
+    fn ywxx(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.x, w: self.x } }
+    fn ywxy(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.x, w: self.y } }
+    fn ywxz(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.x, w: self.z } }
+    fn ywxw(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.x, w: self.w } }
+    fn ywyx(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.y, w: self.x } }
+    fn ywyy(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.y, w: self.y } }
+    fn ywyz(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.y, w: self.z } }
+    fn ywyw(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.y, w: self.w } }
+    fn ywzx(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.z, w: self.x } }
+    fn ywzy(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.z, w: self.y } }
+    fn ywzz(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.z, w: self.z } }
+    fn ywzw(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.z, w: self.w } }
+    fn ywwx(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.w, w: self.x } }
+    fn ywwy(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.w, w: self.y } }
+    fn ywwz(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.w, w: self.z } }
+    fn ywww(self) : vec4 { vec4 { x: self.y, y: self.w, z: self.w, w: self.w } }
+    fn zxxx(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.x, w: self.x } }
+    fn zxxy(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.x, w: self.y } }
+    fn zxxz(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.x, w: self.z } }
+    fn zxxw(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.x, w: self.w } }
+    fn zxyx(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.y, w: self.x } }
+    fn zxyy(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.y, w: self.y } }
+    fn zxyz(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.y, w: self.z } }
+    fn zxyw(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.y, w: self.w } }
+    fn zxzx(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.z, w: self.x } }
+    fn zxzy(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.z, w: self.y } }
+    fn zxzz(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.z, w: self.z } }
+    fn zxzw(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.z, w: self.w } }
+    fn zxwx(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.w, w: self.x } }
+    fn zxwy(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.w, w: self.y } }
+    fn zxwz(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.w, w: self.z } }
+    fn zxww(self) : vec4 { vec4 { x: self.z, y: self.x, z: self.w, w: self.w } }
+    fn zyxx(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.x, w: self.x } }
+    fn zyxy(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.x, w: self.y } }
+    fn zyxz(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.x, w: self.z } }
+    fn zyxw(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.x, w: self.w } }
+    fn zyyx(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.y, w: self.x } }
+    fn zyyy(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.y, w: self.y } }
+    fn zyyz(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.y, w: self.z } }
+    fn zyyw(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.y, w: self.w } }
+    fn zyzx(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.z, w: self.x } }
+    fn zyzy(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.z, w: self.y } }
+    fn zyzz(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.z, w: self.z } }
+    fn zyzw(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.z, w: self.w } }
+    fn zywx(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.w, w: self.x } }
+    fn zywy(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.w, w: self.y } }
+    fn zywz(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.w, w: self.z } }
+    fn zyww(self) : vec4 { vec4 { x: self.z, y: self.y, z: self.w, w: self.w } }
+    fn zzxx(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.x, w: self.x } }
+    fn zzxy(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.x, w: self.y } }
+    fn zzxz(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.x, w: self.z } }
+    fn zzxw(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.x, w: self.w } }
+    fn zzyx(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.y, w: self.x } }
+    fn zzyy(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.y, w: self.y } }
+    fn zzyz(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.y, w: self.z } }
+    fn zzyw(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.y, w: self.w } }
+    fn zzzx(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.z, w: self.x } }
+    fn zzzy(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.z, w: self.y } }
+    fn zzzz(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.z, w: self.z } }
+    fn zzzw(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.z, w: self.w } }
+    fn zzwx(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.w, w: self.x } }
+    fn zzwy(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.w, w: self.y } }
+    fn zzwz(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.w, w: self.z } }
+    fn zzww(self) : vec4 { vec4 { x: self.z, y: self.z, z: self.w, w: self.w } }
+    fn zwxx(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.x, w: self.x } }
+    fn zwxy(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.x, w: self.y } }
+    fn zwxz(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.x, w: self.z } }
+    fn zwxw(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.x, w: self.w } }
+    fn zwyx(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.y, w: self.x } }
+    fn zwyy(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.y, w: self.y } }
+    fn zwyz(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.y, w: self.z } }
+    fn zwyw(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.y, w: self.w } }
+    fn zwzx(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.z, w: self.x } }
+    fn zwzy(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.z, w: self.y } }
+    fn zwzz(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.z, w: self.z } }
+    fn zwzw(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.z, w: self.w } }
+    fn zwwx(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.w, w: self.x } }
+    fn zwwy(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.w, w: self.y } }
+    fn zwwz(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.w, w: self.z } }
+    fn zwww(self) : vec4 { vec4 { x: self.z, y: self.w, z: self.w, w: self.w } }
+    fn wxxx(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.x, w: self.x } }
+    fn wxxy(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.x, w: self.y } }
+    fn wxxz(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.x, w: self.z } }
+    fn wxxw(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.x, w: self.w } }
+    fn wxyx(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.y, w: self.x } }
+    fn wxyy(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.y, w: self.y } }
+    fn wxyz(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.y, w: self.z } }
+    fn wxyw(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.y, w: self.w } }
+    fn wxzx(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.z, w: self.x } }
+    fn wxzy(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.z, w: self.y } }
+    fn wxzz(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.z, w: self.z } }
+    fn wxzw(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.z, w: self.w } }
+    fn wxwx(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.w, w: self.x } }
+    fn wxwy(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.w, w: self.y } }
+    fn wxwz(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.w, w: self.z } }
+    fn wxww(self) : vec4 { vec4 { x: self.w, y: self.x, z: self.w, w: self.w } }
+    fn wyxx(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.x, w: self.x } }
+    fn wyxy(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.x, w: self.y } }
+    fn wyxz(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.x, w: self.z } }
+    fn wyxw(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.x, w: self.w } }
+    fn wyyx(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.y, w: self.x } }
+    fn wyyy(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.y, w: self.y } }
+    fn wyyz(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.y, w: self.z } }
+    fn wyyw(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.y, w: self.w } }
+    fn wyzx(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.z, w: self.x } }
+    fn wyzy(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.z, w: self.y } }
+    fn wyzz(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.z, w: self.z } }
+    fn wyzw(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.z, w: self.w } }
+    fn wywx(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.w, w: self.x } }
+    fn wywy(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.w, w: self.y } }
+    fn wywz(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.w, w: self.z } }
+    fn wyww(self) : vec4 { vec4 { x: self.w, y: self.y, z: self.w, w: self.w } }
+    fn wzxx(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.x, w: self.x } }
+    fn wzxy(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.x, w: self.y } }
+    fn wzxz(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.x, w: self.z } }
+    fn wzxw(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.x, w: self.w } }
+    fn wzyx(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.y, w: self.x } }
+    fn wzyy(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.y, w: self.y } }
+    fn wzyz(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.y, w: self.z } }
+    fn wzyw(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.y, w: self.w } }
+    fn wzzx(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.z, w: self.x } }
+    fn wzzy(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.z, w: self.y } }
+    fn wzzz(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.z, w: self.z } }
+    fn wzzw(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.z, w: self.w } }
+    fn wzwx(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.w, w: self.x } }
+    fn wzwy(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.w, w: self.y } }
+    fn wzwz(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.w, w: self.z } }
+    fn wzww(self) : vec4 { vec4 { x: self.w, y: self.z, z: self.w, w: self.w } }
+    fn wwxx(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.x, w: self.x } }
+    fn wwxy(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.x, w: self.y } }
+    fn wwxz(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.x, w: self.z } }
+    fn wwxw(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.x, w: self.w } }
+    fn wwyx(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.y, w: self.x } }
+    fn wwyy(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.y, w: self.y } }
+    fn wwyz(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.y, w: self.z } }
+    fn wwyw(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.y, w: self.w } }
+    fn wwzx(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.z, w: self.x } }
+    fn wwzy(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.z, w: self.y } }
+    fn wwzz(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.z, w: self.z } }
+    fn wwzw(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.z, w: self.w } }
+    fn wwwx(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.w, w: self.x } }
+    fn wwwy(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.w, w: self.y } }
+    fn wwwz(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.w, w: self.z } }
+    fn wwww(self) : vec4 { vec4 { x: self.w, y: self.w, z: self.w, w: self.w } }
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
         core.fmt(ref b, self.x, spec);
         ref b.write(", ");
@@ -520,31 +520,31 @@ struct ivec2 {
 }
 
 impl ivec2 {
-    fn new(i32 x, i32 y) : ivec2 -> ivec2 { x: x, y: y };
-    fn new(i32 s) : ivec2 -> ivec2 { x: s, y: s };
-    fn opAdd(self, ivec2 o) : ivec2 -> ivec2 { x: self.x + o.x, y: self.y + o.y };
-    fn opAdd(self, i32 s) : ivec2 -> ivec2 { x: self.x + s, y: self.y + s };
-    fn opSub(self, ivec2 o) : ivec2 -> ivec2 { x: self.x - o.x, y: self.y - o.y };
-    fn opSub(self, i32 s) : ivec2 -> ivec2 { x: self.x - s, y: self.y - s };
-    fn opMul(self, ivec2 o) : ivec2 -> ivec2 { x: self.x * o.x, y: self.y * o.y };
-    fn opMul(self, i32 s) : ivec2 -> ivec2 { x: self.x * s, y: self.y * s };
-    fn opDiv(self, ivec2 o) : ivec2 -> ivec2 { x: self.x / o.x, y: self.y / o.y };
-    fn opDiv(self, i32 s) : ivec2 -> ivec2 { x: self.x / s, y: self.y / s };
-    fn opRMul(self, i32 s) : ivec2 -> ivec2 { x: s * self.x, y: s * self.y };
-    fn opNeg(self) : ivec2 -> ivec2 { x: -self.x, y: -self.y };
-    fn dot(self, ivec2 o) : i32 -> self.x * o.x + self.y * o.y;
-    fn xx(self) : ivec2 -> ivec2 { x: self.x, y: self.x };
-    fn yx(self) : ivec2 -> ivec2 { x: self.y, y: self.x };
-    fn yy(self) : ivec2 -> ivec2 { x: self.y, y: self.y };
-    fn xxx(self) : ivec3 -> ivec3 { x: self.x, y: self.x, z: self.x };
-    fn xxy(self) : ivec3 -> ivec3 { x: self.x, y: self.x, z: self.y };
-    fn xyx(self) : ivec3 -> ivec3 { x: self.x, y: self.y, z: self.x };
-    fn xyy(self) : ivec3 -> ivec3 { x: self.x, y: self.y, z: self.y };
-    fn yxx(self) : ivec3 -> ivec3 { x: self.y, y: self.x, z: self.x };
-    fn yxy(self) : ivec3 -> ivec3 { x: self.y, y: self.x, z: self.y };
-    fn yyx(self) : ivec3 -> ivec3 { x: self.y, y: self.y, z: self.x };
-    fn yyy(self) : ivec3 -> ivec3 { x: self.y, y: self.y, z: self.y };
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn new(i32 x, i32 y) : ivec2 { ivec2 { x: x, y: y } }
+    fn new(i32 s) : ivec2 { ivec2 { x: s, y: s } }
+    fn opAdd(self, ivec2 o) : ivec2 { ivec2 { x: self.x + o.x, y: self.y + o.y } }
+    fn opAdd(self, i32 s) : ivec2 { ivec2 { x: self.x + s, y: self.y + s } }
+    fn opSub(self, ivec2 o) : ivec2 { ivec2 { x: self.x - o.x, y: self.y - o.y } }
+    fn opSub(self, i32 s) : ivec2 { ivec2 { x: self.x - s, y: self.y - s } }
+    fn opMul(self, ivec2 o) : ivec2 { ivec2 { x: self.x * o.x, y: self.y * o.y } }
+    fn opMul(self, i32 s) : ivec2 { ivec2 { x: self.x * s, y: self.y * s } }
+    fn opDiv(self, ivec2 o) : ivec2 { ivec2 { x: self.x / o.x, y: self.y / o.y } }
+    fn opDiv(self, i32 s) : ivec2 { ivec2 { x: self.x / s, y: self.y / s } }
+    fn opRMul(self, i32 s) : ivec2 { ivec2 { x: s * self.x, y: s * self.y } }
+    fn opNeg(self) : ivec2 { ivec2 { x: -self.x, y: -self.y } }
+    fn dot(self, ivec2 o) : i32 { self.x * o.x + self.y * o.y }
+    fn xx(self) : ivec2 { ivec2 { x: self.x, y: self.x } }
+    fn yx(self) : ivec2 { ivec2 { x: self.y, y: self.x } }
+    fn yy(self) : ivec2 { ivec2 { x: self.y, y: self.y } }
+    fn xxx(self) : ivec3 { ivec3 { x: self.x, y: self.x, z: self.x } }
+    fn xxy(self) : ivec3 { ivec3 { x: self.x, y: self.x, z: self.y } }
+    fn xyx(self) : ivec3 { ivec3 { x: self.x, y: self.y, z: self.x } }
+    fn xyy(self) : ivec3 { ivec3 { x: self.x, y: self.y, z: self.y } }
+    fn yxx(self) : ivec3 { ivec3 { x: self.y, y: self.x, z: self.x } }
+    fn yxy(self) : ivec3 { ivec3 { x: self.y, y: self.x, z: self.y } }
+    fn yyx(self) : ivec3 { ivec3 { x: self.y, y: self.y, z: self.x } }
+    fn yyy(self) : ivec3 { ivec3 { x: self.y, y: self.y, z: self.y } }
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
         core.fmt(ref b, self.x, spec);
         ref b.write(", ");
@@ -560,57 +560,57 @@ struct ivec3 {
 }
 
 impl ivec3 {
-    fn new(i32 x, i32 y, i32 z) : ivec3 -> ivec3 { x: x, y: y, z: z };
-    fn new(i32 s) : ivec3 -> ivec3 { x: s, y: s, z: s };
-    fn new(ivec2 xy, i32 z) : ivec3 -> ivec3 { x: xy.x, y: xy.y, z: z };
-    fn opAdd(self, ivec3 o) : ivec3 -> ivec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z };
-    fn opAdd(self, i32 s) : ivec3 -> ivec3 { x: self.x + s, y: self.y + s, z: self.z + s };
-    fn opSub(self, ivec3 o) : ivec3 -> ivec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z };
-    fn opSub(self, i32 s) : ivec3 -> ivec3 { x: self.x - s, y: self.y - s, z: self.z - s };
-    fn opMul(self, ivec3 o) : ivec3 -> ivec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z };
-    fn opMul(self, i32 s) : ivec3 -> ivec3 { x: self.x * s, y: self.y * s, z: self.z * s };
-    fn opDiv(self, ivec3 o) : ivec3 -> ivec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z };
-    fn opDiv(self, i32 s) : ivec3 -> ivec3 { x: self.x / s, y: self.y / s, z: self.z / s };
-    fn opRMul(self, i32 s) : ivec3 -> ivec3 { x: s * self.x, y: s * self.y, z: s * self.z };
-    fn opNeg(self) : ivec3 -> ivec3 { x: -self.x, y: -self.y, z: -self.z };
-    fn dot(self, ivec3 o) : i32 -> self.x * o.x + self.y * o.y + self.z * o.z;
-    fn cross(self, ivec3 o) : ivec3 -> ivec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x };
-    fn xx(self) : ivec2 -> ivec2 { x: self.x, y: self.x };
-    fn xy(self) : ivec2 -> ivec2 { x: self.x, y: self.y };
-    fn xz(self) : ivec2 -> ivec2 { x: self.x, y: self.z };
-    fn yx(self) : ivec2 -> ivec2 { x: self.y, y: self.x };
-    fn yy(self) : ivec2 -> ivec2 { x: self.y, y: self.y };
-    fn yz(self) : ivec2 -> ivec2 { x: self.y, y: self.z };
-    fn zx(self) : ivec2 -> ivec2 { x: self.z, y: self.x };
-    fn zy(self) : ivec2 -> ivec2 { x: self.z, y: self.y };
-    fn zz(self) : ivec2 -> ivec2 { x: self.z, y: self.z };
-    fn xxx(self) : ivec3 -> ivec3 { x: self.x, y: self.x, z: self.x };
-    fn xxy(self) : ivec3 -> ivec3 { x: self.x, y: self.x, z: self.y };
-    fn xxz(self) : ivec3 -> ivec3 { x: self.x, y: self.x, z: self.z };
-    fn xyx(self) : ivec3 -> ivec3 { x: self.x, y: self.y, z: self.x };
-    fn xyy(self) : ivec3 -> ivec3 { x: self.x, y: self.y, z: self.y };
-    fn xzx(self) : ivec3 -> ivec3 { x: self.x, y: self.z, z: self.x };
-    fn xzy(self) : ivec3 -> ivec3 { x: self.x, y: self.z, z: self.y };
-    fn xzz(self) : ivec3 -> ivec3 { x: self.x, y: self.z, z: self.z };
-    fn yxx(self) : ivec3 -> ivec3 { x: self.y, y: self.x, z: self.x };
-    fn yxy(self) : ivec3 -> ivec3 { x: self.y, y: self.x, z: self.y };
-    fn yxz(self) : ivec3 -> ivec3 { x: self.y, y: self.x, z: self.z };
-    fn yyx(self) : ivec3 -> ivec3 { x: self.y, y: self.y, z: self.x };
-    fn yyy(self) : ivec3 -> ivec3 { x: self.y, y: self.y, z: self.y };
-    fn yyz(self) : ivec3 -> ivec3 { x: self.y, y: self.y, z: self.z };
-    fn yzx(self) : ivec3 -> ivec3 { x: self.y, y: self.z, z: self.x };
-    fn yzy(self) : ivec3 -> ivec3 { x: self.y, y: self.z, z: self.y };
-    fn yzz(self) : ivec3 -> ivec3 { x: self.y, y: self.z, z: self.z };
-    fn zxx(self) : ivec3 -> ivec3 { x: self.z, y: self.x, z: self.x };
-    fn zxy(self) : ivec3 -> ivec3 { x: self.z, y: self.x, z: self.y };
-    fn zxz(self) : ivec3 -> ivec3 { x: self.z, y: self.x, z: self.z };
-    fn zyx(self) : ivec3 -> ivec3 { x: self.z, y: self.y, z: self.x };
-    fn zyy(self) : ivec3 -> ivec3 { x: self.z, y: self.y, z: self.y };
-    fn zyz(self) : ivec3 -> ivec3 { x: self.z, y: self.y, z: self.z };
-    fn zzx(self) : ivec3 -> ivec3 { x: self.z, y: self.z, z: self.x };
-    fn zzy(self) : ivec3 -> ivec3 { x: self.z, y: self.z, z: self.y };
-    fn zzz(self) : ivec3 -> ivec3 { x: self.z, y: self.z, z: self.z };
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn new(i32 x, i32 y, i32 z) : ivec3 { ivec3 { x: x, y: y, z: z } }
+    fn new(i32 s) : ivec3 { ivec3 { x: s, y: s, z: s } }
+    fn new(ivec2 xy, i32 z) : ivec3 { ivec3 { x: xy.x, y: xy.y, z: z } }
+    fn opAdd(self, ivec3 o) : ivec3 { ivec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z } }
+    fn opAdd(self, i32 s) : ivec3 { ivec3 { x: self.x + s, y: self.y + s, z: self.z + s } }
+    fn opSub(self, ivec3 o) : ivec3 { ivec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z } }
+    fn opSub(self, i32 s) : ivec3 { ivec3 { x: self.x - s, y: self.y - s, z: self.z - s } }
+    fn opMul(self, ivec3 o) : ivec3 { ivec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z } }
+    fn opMul(self, i32 s) : ivec3 { ivec3 { x: self.x * s, y: self.y * s, z: self.z * s } }
+    fn opDiv(self, ivec3 o) : ivec3 { ivec3 { x: self.x / o.x, y: self.y / o.y, z: self.z / o.z } }
+    fn opDiv(self, i32 s) : ivec3 { ivec3 { x: self.x / s, y: self.y / s, z: self.z / s } }
+    fn opRMul(self, i32 s) : ivec3 { ivec3 { x: s * self.x, y: s * self.y, z: s * self.z } }
+    fn opNeg(self) : ivec3 { ivec3 { x: -self.x, y: -self.y, z: -self.z } }
+    fn dot(self, ivec3 o) : i32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn cross(self, ivec3 o) : ivec3 { ivec3 { x: self.y * o.z - self.z * o.y, y: self.z * o.x - self.x * o.z, z: self.x * o.y - self.y * o.x } }
+    fn xx(self) : ivec2 { ivec2 { x: self.x, y: self.x } }
+    fn xy(self) : ivec2 { ivec2 { x: self.x, y: self.y } }
+    fn xz(self) : ivec2 { ivec2 { x: self.x, y: self.z } }
+    fn yx(self) : ivec2 { ivec2 { x: self.y, y: self.x } }
+    fn yy(self) : ivec2 { ivec2 { x: self.y, y: self.y } }
+    fn yz(self) : ivec2 { ivec2 { x: self.y, y: self.z } }
+    fn zx(self) : ivec2 { ivec2 { x: self.z, y: self.x } }
+    fn zy(self) : ivec2 { ivec2 { x: self.z, y: self.y } }
+    fn zz(self) : ivec2 { ivec2 { x: self.z, y: self.z } }
+    fn xxx(self) : ivec3 { ivec3 { x: self.x, y: self.x, z: self.x } }
+    fn xxy(self) : ivec3 { ivec3 { x: self.x, y: self.x, z: self.y } }
+    fn xxz(self) : ivec3 { ivec3 { x: self.x, y: self.x, z: self.z } }
+    fn xyx(self) : ivec3 { ivec3 { x: self.x, y: self.y, z: self.x } }
+    fn xyy(self) : ivec3 { ivec3 { x: self.x, y: self.y, z: self.y } }
+    fn xzx(self) : ivec3 { ivec3 { x: self.x, y: self.z, z: self.x } }
+    fn xzy(self) : ivec3 { ivec3 { x: self.x, y: self.z, z: self.y } }
+    fn xzz(self) : ivec3 { ivec3 { x: self.x, y: self.z, z: self.z } }
+    fn yxx(self) : ivec3 { ivec3 { x: self.y, y: self.x, z: self.x } }
+    fn yxy(self) : ivec3 { ivec3 { x: self.y, y: self.x, z: self.y } }
+    fn yxz(self) : ivec3 { ivec3 { x: self.y, y: self.x, z: self.z } }
+    fn yyx(self) : ivec3 { ivec3 { x: self.y, y: self.y, z: self.x } }
+    fn yyy(self) : ivec3 { ivec3 { x: self.y, y: self.y, z: self.y } }
+    fn yyz(self) : ivec3 { ivec3 { x: self.y, y: self.y, z: self.z } }
+    fn yzx(self) : ivec3 { ivec3 { x: self.y, y: self.z, z: self.x } }
+    fn yzy(self) : ivec3 { ivec3 { x: self.y, y: self.z, z: self.y } }
+    fn yzz(self) : ivec3 { ivec3 { x: self.y, y: self.z, z: self.z } }
+    fn zxx(self) : ivec3 { ivec3 { x: self.z, y: self.x, z: self.x } }
+    fn zxy(self) : ivec3 { ivec3 { x: self.z, y: self.x, z: self.y } }
+    fn zxz(self) : ivec3 { ivec3 { x: self.z, y: self.x, z: self.z } }
+    fn zyx(self) : ivec3 { ivec3 { x: self.z, y: self.y, z: self.x } }
+    fn zyy(self) : ivec3 { ivec3 { x: self.z, y: self.y, z: self.y } }
+    fn zyz(self) : ivec3 { ivec3 { x: self.z, y: self.y, z: self.z } }
+    fn zzx(self) : ivec3 { ivec3 { x: self.z, y: self.z, z: self.x } }
+    fn zzy(self) : ivec3 { ivec3 { x: self.z, y: self.z, z: self.y } }
+    fn zzz(self) : ivec3 { ivec3 { x: self.z, y: self.z, z: self.z } }
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
         core.fmt(ref b, self.x, spec);
         ref b.write(", ");
@@ -621,11 +621,11 @@ impl ivec3 {
     }
 }
 
-fn dot<T>(T a, T b) : f32 -> a.dot(b);
-fn cross(vec3 a, vec3 b) : vec3 -> a.cross(b);
-fn length<T>(T v) : f32 -> v.length;
-fn normalize<T>(T v) : T -> v.normalized;
-fn distance<T>(T a, T b) : f32 -> a.distance(b);
+fn dot<T>(T a, T b) : f32 { a.dot(b) }
+fn cross(vec3 a, vec3 b) : vec3 { a.cross(b) }
+fn length<T>(T v) : f32 { v.length }
+fn normalize<T>(T v) : T { v.normalized }
+fn distance<T>(T a, T b) : f32 { a.distance(b) }
 
 // quat: rotation quaternion (x, y, z, w).
 struct quat {
@@ -636,30 +636,32 @@ struct quat {
 }
 
 impl quat {
-    fn new(f32 x, f32 y, f32 z, f32 w) : quat -> quat { x: x, y: y, z: z, w: w };
-    fn identity() : quat -> quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
-    fn axisAngle(vec3 axis, Angle a) : quat -> {
+    fn new(f32 x, f32 y, f32 z, f32 w) : quat { quat { x: x, y: y, z: z, w: w } }
+    fn identity() : quat { quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+    fn axisAngle(vec3 axis, Angle a) : quat {
         let n = axis.normalized;
         let s = sin(a * 0.5);
         quat { x: n.x * s, y: n.y * s, z: n.z * s, w: cos(a * 0.5) }
     }
-    fn opMul(self, quat o) : quat -> quat {
-        x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
-        y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
-        z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
-        w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
-    };
-    fn opMul(self, vec3 v) : vec3 -> {
+    fn opMul(self, quat o) : quat {
+        quat {
+            x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+            y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+            z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+            w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+        }
+    }
+    fn opMul(self, vec3 v) : vec3 {
         let u = vec3(self.x, self.y, self.z);
         let t = u.cross(v) * 2.0;
         v + t * self.w + u.cross(t)
     }
-    fn conjugate(self) : quat -> quat { x: -self.x, y: -self.y, z: -self.z, w: self.w };
-    fn normalized(self) : quat -> {
+    fn conjugate(self) : quat { quat { x: -self.x, y: -self.y, z: -self.z, w: self.w } }
+    fn normalized(self) : quat {
         let l = core.fsqrt(self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w);
         quat { x: self.x / l, y: self.y / l, z: self.z / l, w: self.w / l }
     }
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("quat(");
         core.fmt(ref b, self.x, spec); ref b.write(", ");
         core.fmt(ref b, self.y, spec); ref b.write(", ");
@@ -674,48 +676,48 @@ struct mat4 {
 }
 
 impl mat4 {
-    fn identity() : mat4 -> {
+    fn identity() : mat4 {
         var r = mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] };
         r
     }
-    fn new(f32 diag) : mat4 -> {
+    fn new(f32 diag) : mat4 {
         var r = mat4.identity();
         r.m[0] = diag; r.m[5] = diag; r.m[10] = diag; r.m[15] = diag;
         r
     }
-    fn at(view self, int col, int row) : f32 -> self.m[col * 4 + row];
-    fn translate(vec3 t) : mat4 -> {
+    fn at(view self, int col, int row) : f32 { self.m[col * 4 + row] }
+    fn translate(vec3 t) : mat4 {
         var r = mat4.identity();
         r.m[12] = t.x; r.m[13] = t.y; r.m[14] = t.z;
         r
     }
-    fn scale(vec3 s) : mat4 -> {
+    fn scale(vec3 s) : mat4 {
         var r = mat4.identity();
         r.m[0] = s.x; r.m[5] = s.y; r.m[10] = s.z;
         r
     }
-    fn rotateX(Angle a) : mat4 -> {
+    fn rotateX(Angle a) : mat4 {
         let c = cos(a);
         let s = sin(a);
         var r = mat4.identity();
         r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c;
         r
     }
-    fn rotateY(Angle a) : mat4 -> {
+    fn rotateY(Angle a) : mat4 {
         let c = cos(a);
         let s = sin(a);
         var r = mat4.identity();
         r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c;
         r
     }
-    fn rotateZ(Angle a) : mat4 -> {
+    fn rotateZ(Angle a) : mat4 {
         let c = cos(a);
         let s = sin(a);
         var r = mat4.identity();
         r.m[0] = c; r.m[1] = s; r.m[4] = -s; r.m[5] = c;
         r
     }
-    fn perspective(Angle fovy, f32 aspect, f32 near, f32 far) : mat4 -> {
+    fn perspective(Angle fovy, f32 aspect, f32 near, f32 far) : mat4 {
         let f = 1.0 / tan(fovy * 0.5);
         var r = mat4.new(0.0);
         r.m[0] = f / aspect;
@@ -726,7 +728,7 @@ impl mat4 {
         r.m[15] = 0.0;
         r
     }
-    fn opMul(self, mat4 o) : mat4 -> {
+    fn opMul(self, mat4 o) : mat4 {
         var r = mat4.new(0.0);
         for c in 0..4 {
             for row in 0..4 {
@@ -739,13 +741,15 @@ impl mat4 {
         }
         r
     }
-    fn opMul(self, vec4 v) : vec4 -> vec4 {
-        x: self.m[0] * v.x + self.m[4] * v.y + self.m[8] * v.z + self.m[12] * v.w,
-        y: self.m[1] * v.x + self.m[5] * v.y + self.m[9] * v.z + self.m[13] * v.w,
-        z: self.m[2] * v.x + self.m[6] * v.y + self.m[10] * v.z + self.m[14] * v.w,
-        w: self.m[3] * v.x + self.m[7] * v.y + self.m[11] * v.z + self.m[15] * v.w,
-    };
-    fn transposed(self) : mat4 -> {
+    fn opMul(self, vec4 v) : vec4 {
+        vec4 {
+            x: self.m[0] * v.x + self.m[4] * v.y + self.m[8] * v.z + self.m[12] * v.w,
+            y: self.m[1] * v.x + self.m[5] * v.y + self.m[9] * v.z + self.m[13] * v.w,
+            z: self.m[2] * v.x + self.m[6] * v.y + self.m[10] * v.z + self.m[14] * v.w,
+            w: self.m[3] * v.x + self.m[7] * v.y + self.m[11] * v.z + self.m[15] * v.w,
+        }
+    }
+    fn transposed(self) : mat4 {
         var r = mat4.new(0.0);
         for c in 0..4 {
             for row in 0..4 {
@@ -754,7 +758,7 @@ impl mat4 {
         }
         r
     }
-    fn format(view self, ref StrBuf b, str spec) -> {
+    fn format(view self, ref StrBuf b, str spec) {
         ref b.write("mat4[");
         for row in 0..4 {
             if row > 0 { ref b.write("; "); }
@@ -766,4 +770,3 @@ impl mat4 {
         ref b.write("]");
     }
 }
-

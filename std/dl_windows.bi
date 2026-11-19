@@ -6,8 +6,8 @@
 
 const CRT = "ucrtbase.dll";
 
-fn sysOpen(str name) : *u8 -> unsafe { LoadLibraryA(name.cstr()) };
+fn sysOpen(str name) : *u8 unsafe { LoadLibraryA(name.cstr()) }
 
-fn sysSym(*u8 h, str name) : *u8 -> unsafe { GetProcAddress(h, name.cstr()) };
+fn sysSym(*u8 h, str name) : *u8 unsafe { GetProcAddress(h, name.cstr()) }
 
-fn sysClose(*u8 h) -> unsafe { FreeLibrary(h); };
+fn sysClose(*u8 h) unsafe { FreeLibrary(h); }

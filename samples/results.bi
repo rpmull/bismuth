@@ -5,7 +5,7 @@
 enum ParseErr { Empty, NotANumber(str text), Negative(int value) }
 enum AppError { from ParseErr, TooBig }
 
-fn parseCount(str text) : int ! ParseErr -> {
+fn parseCount(str text) : int ! ParseErr {
     let t = text.trim();
     if t == "" { return ParseErr.Empty; }
     let n = t.parseInt().or(-1);
@@ -15,7 +15,7 @@ fn parseCount(str text) : int ! ParseErr -> {
 }
 
 // `?` hands a ParseErr up; AppError converts it because it says `from ParseErr`.
-fn total(str a, str b) : int ! AppError -> {
+fn total(str a, str b) : int ! AppError {
     let x = parseCount(a)?;
     let y = parseCount(b)?;
     if x + y > 1000 { return AppError.TooBig; }
@@ -27,7 +27,7 @@ struct User {
     str? nickname = null;
 }
 
-fn main() -> {
+fn main() {
     for text in ["42", "  7 ", "", "seven", "-3"] {
         match parseCount(text) {
             Ok(n) => print("[{text}] -> {n}"),

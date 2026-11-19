@@ -4,7 +4,7 @@ struct Body {
     f32  mass;
 }
 
-fn energy(view List<Body> bs) : f32 -> {
+fn energy(view List<Body> bs) : f32 {
     var e = 0.0;
     for i, b in bs {
         e += 0.5 * b.mass * b.vel.dot(b.vel);
@@ -18,7 +18,7 @@ fn energy(view List<Body> bs) : f32 -> {
     e
 }
 
-fn step(ref List<Body> bs, f32 dt) -> {
+fn step(ref List<Body> bs, f32 dt) {
     let n = bs.len;
     for i in 0..n {
         var j = i + 1;
@@ -36,7 +36,7 @@ fn step(ref List<Body> bs, f32 dt) -> {
     for b in ref bs { b.pos += b.vel * dt; }
 }
 
-fn main() -> {
+fn main() {
     var bs = List<Body>();
     for k in 0..5 {
         let f = f32(k);

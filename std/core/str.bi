@@ -2,10 +2,9 @@
 // convention). Literals live in read-only data; built strings share a
 // reference-counted buffer, so copying a str is a counter increment.
 
-
 // allocStr returns a buffer block for n bytes: [rc i64][cap i64][data n+1].
 // The data starts 16 bytes into the block.
-fn allocStrBlock(int cap) : *u8 -> unsafe {
+fn allocStrBlock(int cap) : *u8 unsafe {
     let block = malloc(16 + cap + 1);
     if mem.isNull(block) { panic("out of memory"); }
     let hdr = mem.cast<i64>(block);
@@ -15,7 +14,7 @@ fn allocStrBlock(int cap) : *u8 -> unsafe {
 }
 
 // strFromBytes copies n bytes into a new str.
-fn strFromBytes(*u8 p, int n) : str -> unsafe {
+fn strFromBytes(*u8 p, int n) : str unsafe {
     if n == 0 { return ""; }
     let block = allocStrBlock(n);
     let data = mem.offset(block, 16);
@@ -24,7 +23,7 @@ fn strFromBytes(*u8 p, int n) : str -> unsafe {
     core.makeStr(data, n, block)
 }
 
-fn strEq(view str a, view str b) : bool -> unsafe {
+fn strEq(view str a, view str b) : bool unsafe {
     let n = core.strLen(a);
     if n != core.strLen(b) { return false; }
     let pa = core.strData(a);
@@ -33,7 +32,7 @@ fn strEq(view str a, view str b) : bool -> unsafe {
     memcmp(pa, pb, n) == 0
 }
 
-fn strCmp(view str a, view str b) : int -> unsafe {
+fn strCmp(view str a, view str b) : int unsafe {
     let na = core.strLen(a);
     let nb = core.strLen(b);
     let n = na < nb ? na : nb;
@@ -42,7 +41,7 @@ fn strCmp(view str a, view str b) : int -> unsafe {
     na < nb ? -1 : (na > nb ? 1 : 0)
 }
 
-fn strHash(view str s) : u64 -> unsafe { hashBytes(core.strData(s), core.strLen(s)) };
+fn strHash(view str s) : u64 unsafe { hashBytes(core.strData(s), core.strLen(s)) }
 
 // ---------------------------------------------------------------- StrBuf
 
@@ -54,18 +53,18 @@ struct StrBuf {
 }
 
 impl StrBuf {
-    fn new() : StrBuf -> StrBuf { data: mem.null<u8>(), len: 0, cap: 0 };
+    fn new() : StrBuf { StrBuf { data: mem.null<u8>(), len: 0, cap: 0 } }
 
-    fn withCapacity(int n) : StrBuf -> {
+    fn withCapacity(int n) : StrBuf {
         var b = StrBuf.new();
         ref b.reserve(n);
         b
     }
 
-    fn len(view self) : int -> self.len;
-    fn isEmpty(view self) : bool -> self.len == 0;
+    fn len(view self) : int { self.len }
+    fn isEmpty(view self) : bool { self.len == 0 }
 
-    fn reserve(ref self, int extra) -> unsafe {
+    fn reserve(ref self, int extra) unsafe {
         let need = self.len + extra;
         if need <= self.cap { return; }
         var c = self.cap * 2;
@@ -83,24 +82,24 @@ impl StrBuf {
         self.cap = c;
     }
 
-    fn writeBytes(ref self, *u8 p, int n) -> unsafe {
+    fn writeBytes(ref self, *u8 p, int n) unsafe {
         if n <= 0 { return; }
         if self.len + n > self.cap { ref self.reserve(n); }
         memcpy(mem.offset(self.data, self.len), p, n);
         self.len += n;
     }
 
-    fn write(ref self, view str s) -> unsafe {
+    fn write(ref self, view str s) unsafe {
         ref self.writeBytes(core.strData(s), core.strLen(s));
     }
 
-    fn writeByte(ref self, u8 b) -> unsafe {
+    fn writeByte(ref self, u8 b) unsafe {
         if self.len + 1 > self.cap { ref self.reserve(1); }
         self.data[self.len] = b;
         self.len += 1;
     }
 
-    fn writeChar(ref self, char c) -> {
+    fn writeChar(ref self, char c) {
         let u = u32(c);
         if u < 0x80 {
             ref self.writeByte(u8.wrap(u));
@@ -119,7 +118,7 @@ impl StrBuf {
         }
     }
 
-    fn writeRepeat(ref self, u8 b, int n) -> {
+    fn writeRepeat(ref self, u8 b, int n) {
         var i = 0;
         while i < n {
             ref self.writeByte(b);
@@ -128,7 +127,7 @@ impl StrBuf {
     }
 
     // take moves the contents into a str and leaves the buffer empty.
-    fn take(ref self) : str -> unsafe {
+    fn take(ref self) : str unsafe {
         if self.len == 0 {
             return "";
         }
@@ -142,23 +141,23 @@ impl StrBuf {
     }
 
     // str copies the contents.
-    fn str(view self) : str -> unsafe { strFromBytes(self.data, self.len) };
+    fn str(view self) : str unsafe { strFromBytes(self.data, self.len) }
 
-    fn clear(ref self) -> { self.len = 0; }
+    fn clear(ref self) { self.len = 0; }
 
-    fn byteAt(view self, int i) : u8 -> unsafe { self.data[core.checkIndex(i, self.len)] };
+    fn byteAt(view self, int i) : u8 unsafe { self.data[core.checkIndex(i, self.len)] }
 
-    fn truncate(ref self, int n) -> {
+    fn truncate(ref self, int n) {
         if n < self.len { self.len = n; }
     }
 
-    fn rawData(view self) : *u8 -> self.data;
+    fn rawData(view self) : *u8 { self.data }
 
-    fn drop(ref self) -> unsafe {
+    fn drop(ref self) unsafe {
         if !mem.isNull(self.data) { free(mem.offset(self.data, -16)); }
     }
 
-    fn clone(view self) : StrBuf -> unsafe {
+    fn clone(view self) : StrBuf unsafe {
         var b = StrBuf.new();
         ref b.writeBytes(self.data, self.len);
         b
@@ -174,10 +173,10 @@ struct OutBuf {
     int tty; // 0 unknown, 1 tty, 2 not a tty
 }
 
-fn stdoutState() : *OutBuf -> unsafe { core.static<OutBuf>("rt.stdout") };
-fn stdoutLock() : *u8 -> unsafe { mem.cast<u8>(core.static<[64]u8>("rt.stdout.lock")) };
+fn stdoutState() : *OutBuf unsafe { core.static<OutBuf>("rt.stdout") }
+fn stdoutLock() : *u8 unsafe { mem.cast<u8>(core.static<[64]u8>("rt.stdout.lock")) }
 
-fn stdoutWrite(view str s) -> unsafe {
+fn stdoutWrite(view str s) unsafe {
     let o = stdoutState();
     rawLock(stdoutLock());
     if o[0].tty == 0 {
@@ -204,14 +203,14 @@ fn stdoutWrite(view str s) -> unsafe {
     rawUnlock(stdoutLock());
 }
 
-fn flushLocked(*OutBuf o) -> unsafe {
+fn flushLocked(*OutBuf o) unsafe {
     if o[0].len > 0 {
         writeAll(1, o[0].data, o[0].len);
         o[0].len = 0;
     }
 }
 
-fn flushStdout() -> unsafe {
+fn flushStdout() unsafe {
     rawLock(stdoutLock());
     flushLocked(stdoutState());
     rawUnlock(stdoutLock());
@@ -220,16 +219,16 @@ fn flushStdout() -> unsafe {
 // ---------------------------------------------------------------- str methods
 
 impl str {
-    fn len(view self) : int -> core.strLen(self);
-    fn isEmpty(view self) : bool -> core.strLen(self) == 0;
+    fn len(view self) : int { core.strLen(self) }
+    fn isEmpty(view self) : bool { core.strLen(self) == 0 }
 
     // raw pointer to the NUL-terminated bytes (for C interop)
-    fn cstr(view self) : *u8 -> core.strData(self);
+    fn cstr(view self) : *u8 { core.strData(self) }
 
-    fn byteAt(view self, int i) : u8 -> unsafe { core.strData(self)[core.checkIndex(i, core.strLen(self))] };
+    fn byteAt(view self, int i) : u8 unsafe { core.strData(self)[core.checkIndex(i, core.strLen(self))] }
 
     // sub copies bytes [a, b).
-    fn sub(view self, int a, int b) : str -> unsafe {
+    fn sub(view self, int a, int b) : str unsafe {
         let n = core.strLen(self);
         var lo = a < 0 ? 0 : a;
         var hi = b > n ? n : b;
@@ -237,7 +236,7 @@ impl str {
         strFromBytes(mem.offset(core.strData(self), lo), hi - lo)
     }
 
-    fn find(view self, view str needle, int from = 0) : int? -> unsafe {
+    fn find(view self, view str needle, int from = 0) : int? unsafe {
         let n = core.strLen(self);
         let m = core.strLen(needle);
         let p = core.strData(self);
@@ -251,7 +250,7 @@ impl str {
         null
     }
 
-    fn rfind(view self, view str needle) : int? -> unsafe {
+    fn rfind(view self, view str needle) : int? unsafe {
         let n = core.strLen(self);
         let m = core.strLen(needle);
         if m > n { return null; }
@@ -263,20 +262,20 @@ impl str {
         null
     }
 
-    fn contains(view self, view str needle) : bool -> self.find(needle) != null;
+    fn contains(view self, view str needle) : bool { self.find(needle) != null }
 
-    fn startsWith(view self, view str p) : bool -> unsafe {
+    fn startsWith(view self, view str p) : bool unsafe {
         let m = core.strLen(p);
         m <= core.strLen(self) && memcmp(core.strData(self), core.strData(p), m) == 0
     }
 
-    fn endsWith(view self, view str p) : bool -> unsafe {
+    fn endsWith(view self, view str p) : bool unsafe {
         let m = core.strLen(p);
         let n = core.strLen(self);
         m <= n && memcmp(mem.offset(core.strData(self), n - m), core.strData(p), m) == 0
     }
 
-    fn split(view self, view str sep) : List<str> -> {
+    fn split(view self, view str sep) : List<str> {
         var out = List<str>.new();
         let n = core.strLen(self);
         let m = core.strLen(sep);
@@ -296,7 +295,7 @@ impl str {
         }
     }
 
-    fn lines(view self) : List<str> -> {
+    fn lines(view self) : List<str> {
         var out = List<str>.new();
         let n = core.strLen(self);
         var start = 0;
@@ -314,20 +313,20 @@ impl str {
         out
     }
 
-    fn trimStart(view self) : str -> {
+    fn trimStart(view self) : str {
         let n = core.strLen(self);
         var i = 0;
         while i < n && isSpaceByte(self.byteAt(i)) { i += 1; }
         self.sub(i, n)
     }
 
-    fn trimEnd(view self) : str -> {
+    fn trimEnd(view self) : str {
         var n = core.strLen(self);
         while n > 0 && isSpaceByte(self.byteAt(n - 1)) { n -= 1; }
         self.sub(0, n)
     }
 
-    fn trim(view self) : str -> {
+    fn trim(view self) : str {
         let n = core.strLen(self);
         var a = 0;
         while a < n && isSpaceByte(self.byteAt(a)) { a += 1; }
@@ -336,7 +335,7 @@ impl str {
         self.sub(a, b)
     }
 
-    fn toUpper(view self) : str -> {
+    fn toUpper(view self) : str {
         var b = StrBuf.withCapacity(core.strLen(self));
         var i = 0;
         while i < core.strLen(self) {
@@ -347,7 +346,7 @@ impl str {
         ref b.take()
     }
 
-    fn toLower(view self) : str -> {
+    fn toLower(view self) : str {
         var b = StrBuf.withCapacity(core.strLen(self));
         var i = 0;
         while i < core.strLen(self) {
@@ -358,7 +357,7 @@ impl str {
         ref b.take()
     }
 
-    fn replace(view self, view str from, view str to) : str -> {
+    fn replace(view self, view str from, view str to) : str {
         if core.strLen(from) == 0 { return self; }
         var b = StrBuf.new();
         var start = 0;
@@ -374,7 +373,7 @@ impl str {
         }
     }
 
-    fn repeat(view self, int n) : str -> {
+    fn repeat(view self, int n) : str {
         var b = StrBuf.withCapacity(core.strLen(self) * n);
         var i = 0;
         while i < n {
@@ -384,22 +383,22 @@ impl str {
         ref b.take()
     }
 
-    fn concat(view self, view str other) : str -> {
+    fn concat(view self, view str other) : str {
         var b = StrBuf.withCapacity(core.strLen(self) + core.strLen(other));
         ref b.write(self);
         ref b.write(other);
         ref b.take()
     }
 
-    fn chars(view self) : StrChars -> StrChars { s: self, i: 0 };
+    fn chars(view self) : StrChars { StrChars { s: self, i: 0 } }
 
-    fn charCount(view self) : int -> {
+    fn charCount(view self) : int {
         var n = 0;
         for c in self.chars() { n += 1; }
         n
     }
 
-    fn bytes(view self) : List<u8> -> unsafe {
+    fn bytes(view self) : List<u8> unsafe {
         var out = List<u8>.withCapacity(core.strLen(self));
         var i = 0;
         while i < core.strLen(self) {
@@ -409,7 +408,7 @@ impl str {
         out
     }
 
-    fn parseInt(view self) : int ! ParseError -> unsafe {
+    fn parseInt(view self) : int ! ParseError unsafe {
         let t = self.trim();
         if t.isEmpty() { return ParseError.Empty; }
         let n = core.strLen(t);
@@ -438,7 +437,7 @@ impl str {
         neg ? -v : v
     }
 
-    fn parseFloat(view self) : f64 ! ParseError -> unsafe {
+    fn parseFloat(view self) : f64 ! ParseError unsafe {
         let t = self.trim();
         if t.isEmpty() { return ParseError.Empty; }
         var end = mem.null<u8>();
@@ -450,7 +449,7 @@ impl str {
     }
 }
 
-fn isSpaceByte(u8 c) : bool -> c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12;
+fn isSpaceByte(u8 c) : bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
 
 // Iterates the UTF-8 characters of a str.
 struct StrChars {
@@ -459,7 +458,7 @@ struct StrChars {
 }
 
 impl StrChars {
-    fn next(ref self) : char? -> {
+    fn next(ref self) : char? {
         let n = core.strLen(self.s);
         if self.i >= n { return null; }
         let b0 = u32(self.s.byteAt(self.i));
@@ -485,13 +484,13 @@ impl StrChars {
 }
 
 impl char {
-    fn code(self) : int -> int(self);
-    fn isDigit(self) : bool -> self >= '0' && self <= '9';
-    fn isAlpha(self) : bool -> (self >= 'a' && self <= 'z') || (self >= 'A' && self <= 'Z');
-    fn isAlnum(self) : bool -> self.isDigit() || self.isAlpha();
-    fn isSpace(self) : bool -> self == ' ' || self == '\t' || self == '\n' || self == '\r';
-    fn isUpper(self) : bool -> self >= 'A' && self <= 'Z';
-    fn isLower(self) : bool -> self >= 'a' && self <= 'z';
-    fn toUpper(self) : char -> self.isLower() ? char(u32(self) - 32) : self;
-    fn toLower(self) : char -> self.isUpper() ? char(u32(self) + 32) : self;
+    fn code(self) : int { int(self) }
+    fn isDigit(self) : bool { self >= '0' && self <= '9' }
+    fn isAlpha(self) : bool { (self >= 'a' && self <= 'z') || (self >= 'A' && self <= 'Z') }
+    fn isAlnum(self) : bool { self.isDigit() || self.isAlpha() }
+    fn isSpace(self) : bool { self == ' ' || self == '\t' || self == '\n' || self == '\r' }
+    fn isUpper(self) : bool { self >= 'A' && self <= 'Z' }
+    fn isLower(self) : bool { self >= 'a' && self <= 'z' }
+    fn toUpper(self) : char { self.isLower() ? char(u32(self) - 32) : self }
+    fn toLower(self) : char { self.isUpper() ? char(u32(self) + 32) : self }
 }
