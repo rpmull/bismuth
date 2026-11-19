@@ -60,9 +60,11 @@ bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
 
-`bic` compiles straight to a native x86-64 executable for the machine it
-runs on, or for another with `--target`: ELF on Linux, PE (`.exe`) on
-Windows, Mach-O on macOS (which Apple Silicon Macs run through Rosetta 2).
+`bic` compiles straight to a native executable for the machine it runs
+on, or for another with `--target`: ELF on Linux, PE (`.exe`) on Windows,
+Mach-O on macOS (x86-64, which Apple Silicon Macs run through Rosetta 2).
+On Linux it also writes arm64 executables (`--arch arm64`, the default on
+arm64 Linux; see [docs/arm64.md](docs/arm64.md)).
 It has its own optimizer, machine-code backend and linkers, with no C
 compiler, assembler or linker in the pipeline. Programs link dynamically
 against the system's C library: glibc and libm on Linux, the Universal C
@@ -81,7 +83,7 @@ each, with their expected output.
 | `compiler/` | lexer, parser, type checker, IR lowering, C header import, editor analysis (`analysis.go`) |
 | `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/opt` | the optimizer |
-| `compiler/x86`, `compiler/elf`, `compiler/backend` | x86-64 encoder, ELF writer, instruction selection and register allocation |
+| `compiler/x86`, `compiler/arm64`, `compiler/elf`, `compiler/backend` | x86-64 and AArch64 encoders, ELF writer, instruction selection and register allocation |
 | `format/` | the formatter behind `bic fmt` |
 | `lsp/`, `cmd/bils` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
