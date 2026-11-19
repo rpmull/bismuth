@@ -194,6 +194,8 @@ type Checker struct {
 	Spawns  []*Spawn
 	Lambdas []*Lambda
 	ParFors []*ForStmt
+	// Shaders holds the compiled shader stages (CheckShaders).
+	Shaders map[*FuncInst]*ShaderOut
 
 	cfg *Config
 	// declared but unused warnings etc.
@@ -1000,7 +1002,7 @@ func (c *Checker) resolveStruct(s *StructT) {
 			if st, ok := ft.(*StructT); ok && st.resolving && !st.resolved {
 				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> or %s?", d.Name, st.Name, st.Name)
 			}
-			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos}
+			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos, Attrs: fd.Attrs}
 			pad = 0
 			s.Fields = append(s.Fields, f)
 			c.lintName(fd.Pos, fd.Name, "field")

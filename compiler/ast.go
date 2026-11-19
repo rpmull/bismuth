@@ -268,6 +268,7 @@ type Param struct {
 	Mode    ParamMode
 	Default Expr
 	Sym     *Symbol
+	Attrs   []Attr // @uniform, @vertexIndex, ... on shader entry parameters
 }
 type Lambda struct {
 	EB
@@ -507,7 +508,8 @@ type Attr struct {
 	Pos  Pos
 	Name string
 	Args []FieldInit
-	Arg  Expr
+	Arg  Expr   // the last positional argument
+	All  []Expr // every positional argument, in order
 }
 
 type TypeParam struct {
@@ -548,6 +550,7 @@ type FieldDecl struct {
 	Priv    bool
 	Align   int
 	Pad     int // @pad(n) pseudo-field when Name == ""
+	Attrs   []Attr
 }
 
 type StructDecl struct {

@@ -35,6 +35,10 @@ func CompileFile(path string, std StdSource, cfg *Config) *Result {
 	if d.HasErrors() {
 		return r
 	}
+	c.CheckShaders()
+	if d.HasErrors() {
+		return r
+	}
 	L := NewLower(c, d)
 	if cfg != nil && cfg.NoChecks {
 		L.Checks = false

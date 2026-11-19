@@ -141,6 +141,7 @@ func (p *Parser) attrs() []Attr {
 					a.Args = append(a.Args, FieldInit{Pos: fp, Name: n, X: p.expr()})
 				} else {
 					a.Arg = p.expr()
+					a.All = append(a.All, a.Arg)
 				}
 				if !p.accept(",") {
 					break
@@ -312,6 +313,7 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 			fd.Variadic = true
 			break
 		}
+		pattrs := p.attrs()
 		mode := PCopy
 		if p.is("ref") {
 			p.adv()
@@ -330,7 +332,7 @@ func (p *Parser) fnDecl(attrs []Attr) *FnDecl {
 		} else {
 			ty := p.typ()
 			name := p.ident()
-			prm := Param{Pos: pp, Name: name, Type: ty, Mode: mode}
+			prm := Param{Pos: pp, Name: name, Type: ty, Mode: mode, Attrs: pattrs}
 			if p.accept("=") {
 				prm.Default = p.expr()
 			}
@@ -462,7 +464,7 @@ func (p *Parser) structDecl(attrs []Attr) *StructDecl {
 	for !p.is("}") && p.tok().Kind != TEOF {
 		fp := p.pos()
 		fattrs := p.attrs()
-		fd := FieldDecl{Pos: fp}
+		fd := FieldDecl{Pos: fp, Attrs: fattrs}
 		isPad := false
 		for _, a := range fattrs {
 			switch a.Name {
