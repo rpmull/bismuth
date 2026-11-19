@@ -587,7 +587,13 @@ func (fb *fnBuilder) lowerReturn(b *ir.Block) {
 			uses = append(uses, rRAX)
 		}
 	}
-	if fb.retBufSlot >= 0 {
+	if fb.retBufSlot >= 0 && fb.win64() {
+		// a struct of 1, 2, 4 or 8 bytes, in RAX
+		t := fb.mf.newVreg(clsGPR)
+		fb.loadBytes(t, slotOp(fb.retBufSlot, 0), sig.RetSize)
+		fb.copy(rRAX, t)
+		uses = append(uses, rRAX)
+	} else if fb.retBufSlot >= 0 {
 		n := 1
 		if sig.RetSize > 8 {
 			n = 2
@@ -607,7 +613,8 @@ func (fb *fnBuilder) lowerReturn(b *ir.Block) {
 			uses = append(uses, r)
 		}
 	}
-	if sig.RetMem && fb.retMemArg != noReg {
+	if fb.retMemArg != noReg {
+		// sig.RetMem, or a Win64 struct result through a hidden pointer
 		fb.copy(rRAX, fb.retMemArg)
 		uses = append(uses, rRAX)
 	}

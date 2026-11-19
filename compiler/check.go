@@ -1396,6 +1396,17 @@ func (c *Checker) checkFnBody(fi *FuncInst) {
 			c.coerce(x, s.Type, false)
 		}
 	}
+	if fd.ExportC {
+		// C passes and returns bitwise copies: nothing may own memory
+		for i, p := range fd.Params {
+			if t := fi.PTypes[i].Type; c.needsDrop(t) {
+				c.errf(p.Pos, "an export c fn parameter cannot own memory (%s is not a C type)", t)
+			}
+		}
+		if c.needsDrop(fi.Ret) {
+			c.errf(fd.Pos, "an export c fn result cannot own memory (%s is not a C type)", fi.Ret)
+		}
+	}
 	if fd.ExternC || fd.Body == nil {
 		return
 	}

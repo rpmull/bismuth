@@ -1476,7 +1476,8 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				t := c.check(call.Args[0].X, nil)
 				if !ok || id.Sym == nil || id.Sym.Kind != SFunc {
 					c.errf(call.Pos, "core.fnAddr needs a function name")
-				} else if ft, ok := t.(*FuncT); ok {
+				} else if ft, ok := t.(*FuncT); ok && (id.Sym.Fn == nil || !id.Sym.Fn.ExportC) {
+					// an export c fn takes structs by value with the C ABI
 					for _, p := range ft.Params {
 						if _, isS := c.scalarType(p.Type); !isS || p.Mode != PCopy {
 							c.errf(call.Pos, "core.fnAddr needs a function with scalar parameters (C callable)")

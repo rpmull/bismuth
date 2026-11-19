@@ -20,6 +20,15 @@ func (L *Lower) callFiVals(fi *FuncInst, vals []*ir.Value) lval {
 	if fi.Decl.ExternC {
 		return L.callExtern(fi, vals)
 	}
+	if fi.Decl.ExportC {
+		// the function is compiled for C callers: call it the same way
+		var ps []Type
+		for _, p := range fi.PTypes {
+			ps = append(ps, p.Type)
+		}
+		sig := L.cSig(ps, fi.Ret, false)
+		return L.emitCCall(L.fnName(fi), sig, fi.Ret, vals, nil, isNever(fi.Ret))
+	}
 	sh := L.fiSig(fi)
 	var args []*ir.Value
 	var sret *ir.Value
@@ -184,7 +193,7 @@ func (L *Lower) callExpr(call *Call) lval {
 	switch call.Kind {
 	case CFunc:
 		fi := call.Inst
-		args := L.callArgs(call, fi.Decl.ExternC)
+		args := L.callArgs(call, fi.Decl.ExternC || fi.Decl.ExportC)
 		if fi.Decl.Variadic {
 			L.pendingVariadic = L.variadicArgs(call.Variadic)
 			defer func() { L.pendingVariadic = nil }()
