@@ -475,6 +475,9 @@ type Block struct {
 	Func       *Func
 	// Likely: 0 unknown, 1 Succs[0] likely, -1 Succs[1] likely (for If).
 	Likely int8
+	// Pos is the source position of the block's control transfer (a
+	// return statement, a loop's back edge); zero if unknown.
+	Pos Pos
 }
 
 func (b *Block) String() string { return fmt.Sprintf("b%d", b.ID) }

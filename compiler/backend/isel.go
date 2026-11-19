@@ -1019,6 +1019,11 @@ func (fb *fnBuilder) build() error {
 		if err := fb.terminator(b); err != nil {
 			return fmt.Errorf("%s: b%d: %w", f.Name, b.ID, err)
 		}
+		if b.Pos.Known() {
+			fb.cur.term.pos = b.Pos
+		} else {
+			fb.cur.term.pos = fb.curPos
+		}
 	}
 	fb.curPos = ir.Pos{}
 	fb.phiCopies()

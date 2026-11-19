@@ -436,6 +436,7 @@ func (L *Lower) jump(to *ir.Block) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockPlain
+	b.Pos = L.fs.pos
 	b.AddEdge(to)
 	L.fs.b = nil
 }
@@ -446,6 +447,7 @@ func (L *Lower) branch(cond *ir.Value, t, f *ir.Block) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockIf
+	b.Pos = L.fs.pos
 	b.SetControl(cond)
 	b.AddEdge(t)
 	b.AddEdge(f)

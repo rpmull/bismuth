@@ -578,6 +578,9 @@ func inlineCall(f *ir.Func, cv *ir.Value, callee *ir.Func) []*ir.Value {
 	for _, cb := range callee.Blocks {
 		nb := bm[cb]
 		nb.Likely = cb.Likely
+		if cb.Pos.Known() {
+			nb.Pos = inlPos(cb.Pos)
+		}
 		nb.SwitchVals = append([]int64(nil), cb.SwitchVals...)
 		for _, s := range cb.Succs {
 			nb.Succs = append(nb.Succs, bm[s])

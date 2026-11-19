@@ -393,6 +393,7 @@ func (c condExpr) invert() condExpr {
 }
 
 type term struct {
+	pos   ir.Pos // source position (line tables)
 	kind  termKind
 	cond  condExpr // tBr: succs[0] if cond else succs[1]
 	succs []*mblock

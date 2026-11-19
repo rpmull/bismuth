@@ -287,7 +287,7 @@ func (f *Func) Clone() *Func {
 	bm := map[*Block]*Block{}
 	vm := map[*Value]*Value{}
 	for _, b := range f.Blocks {
-		nb := &Block{ID: b.ID, Kind: b.Kind, Func: &g, Likely: b.Likely,
+		nb := &Block{ID: b.ID, Kind: b.Kind, Func: &g, Likely: b.Likely, Pos: b.Pos,
 			SwitchVals: append([]int64(nil), b.SwitchVals...)}
 		bm[b] = nb
 		g.Blocks = append(g.Blocks, nb)

@@ -644,6 +644,7 @@ func (e *a64emitter) atomic(in *inst) {
 }
 
 func (e *a64emitter) term(b *mblock, next *mblock, lbl func(*mblock) arm64.Label) {
+	e.dbg.line(b.term.pos)
 	a := e.a
 	t := &b.term
 	isNext := func(s *mblock) bool { return next != nil && resolve(s) == next }

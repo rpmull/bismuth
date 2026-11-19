@@ -273,6 +273,7 @@ func (L *Lower) retDefault() {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockRet
+	b.Pos = L.fs.pos
 	if L.fs.f.Ret != ir.Void {
 		b.SetControl(L.zeroScalar(L.fs.f.Ret))
 	}
@@ -292,6 +293,7 @@ func (L *Lower) ret(v *ir.Value) {
 	}
 	b := L.fs.b
 	b.Kind = ir.BlockRet
+	b.Pos = L.fs.pos
 	if v != nil && L.fs.f.Ret != ir.Void {
 		b.SetControl(v)
 	}
