@@ -601,9 +601,16 @@ func (L *Lower) tryExpr(t *Try) lval {
 	return L.ownedRead(L.ptrAdd(p, L.variantFieldOffset(r.Variant("Ok"), 0)), resultOk(r))
 }
 
+// ownedRead takes the payload at p (inside the value `?` or `!` unwraps).
 func (L *Lower) ownedRead(p *ir.Value, t Type) lval {
 	if L.isAgg(t) {
-		return lval{v: p, agg: true, owned: true}
+		// move it to a slot of its own: p is computed on the success path
+		// only, and a statement temporary (`f(g()?)`) must be an address
+		// that is valid, and zeroed, from the statement's start
+		tmp := L.allocaT(t)
+		s, _ := L.sizeOf(t)
+		L.memcpy(tmp, p, s)
+		return lval{v: tmp, agg: true, owned: true}
 	}
 	st, _ := L.scalarOf(t)
 	if st == ir.Void {

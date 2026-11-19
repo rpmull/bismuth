@@ -26,7 +26,9 @@
 // consumed while the variables its lambdas use are alive: build and run
 // it in one function, or pass lambdas that capture nothing. The same holds
 // for the source: a query reads the List or collection it came from in
-// place, which must outlive it and not change while it runs.
+// place, which must outlive it and not change while it runs (a temporary,
+// as in `for w in s.split(" ").query()`, lives until the end of its
+// statement or loop).
 
 import collections;
 

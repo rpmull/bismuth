@@ -30,7 +30,7 @@ func bic(t *testing.T) string {
 var interpOnly = map[string]bool{
 	"basics.bi": true, "features.bi": true,
 	"collections_set.bi": true, "collections_seq.bi": true, "collections_sorted.bi": true,
-	"collections_drops.bi": true, "linq_ops.bi": true, "linq_sources.bi": true,
+	"collections_drops.bi": true, "linq_ops.bi": true, "linq_sources.bi": true, "temps.bi": true,
 }
 
 func TestRun(t *testing.T) {

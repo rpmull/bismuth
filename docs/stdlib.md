@@ -126,6 +126,9 @@ local variables by reference, so a query must run while the variables its
 lambdas use are alive: build and consume it in one function, or return
 only queries whose lambdas capture nothing. And a query reads its source
 in place, so the source must outlive it and stay unchanged while it runs.
+A temporary source lives until the end of its statement, or until the
+loop ends for a `for` loop's iterable, so `for w in s.split(" ").query()`
+and `let n = s.split(" ").query().count();` are fine.
 This is also why `selectMany` takes a lambda that returns a List rather
 than a query: a query built inside that lambda would hold lambdas
 capturing the lambda's own parameter.
