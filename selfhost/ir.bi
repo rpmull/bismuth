@@ -110,6 +110,7 @@ fn ult(int x, int y) : bool {
 //   RET    return a (-1: no value)
 struct Func {
     str name;
+    bool noReturn;
     int nparams;
     int nvregs;
     int nslots;
@@ -126,7 +127,7 @@ struct Func {
 
 fn newFunc(str name, int nparams) : Func {
     Func {
-        name: name, nparams: nparams, nvregs: nparams, nslots: 0,
+        name: name, noReturn: false, nparams: nparams, nvregs: nparams, nslots: 0,
         op: List<int>(), dst: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), imm: List<int>(),
         args: List<int>(), blocks: List<List<int>>(),
     }
@@ -187,6 +188,39 @@ impl Func {
         out
     }
 
+    fn succCount(view self, int blk) : int {
+        let n = self.blocks[blk].len();
+        if n == 0 { return 0; }
+        let o = self.op[self.blocks[blk][n - 1]];
+        if o == O_JMP { return 1; }
+        if o == O_BR || o == O_BRCMP { return 2; }
+        0
+    }
+
+    fn succAt(view self, int blk, int k) : int {
+        let t = self.blocks[blk][self.blocks[blk].len() - 1];
+        let o = self.op[t];
+        if o == O_JMP { return self.a[t]; }
+        if o == O_BR { return if k == 0 { self.b[t] } else { self.c[t] }; }
+        if k == 0 { self.imm[t] } else { self.d[t] }
+    }
+
+    // useCount is the number of registers instruction i reads; useAt gives them.
+    fn useCount(view self, int i) : int {
+        let o = self.op[i];
+        if o == O_CONST || o == O_GADDR || o == O_SLOT || o == O_JMP || o == O_NOP { return 0; }
+        if o == O_CALL || o == O_SYSCALL { return self.b[i]; }
+        if o == O_MOV || o == O_NEG || o == O_NOT || o == O_LOAD || o == O_BR { return 1; }
+        if o == O_RET { return if self.a[i] >= 0 { 1 } else { 0 }; }
+        2
+    }
+
+    fn useAt(view self, int i, int k) : int {
+        let o = self.op[i];
+        if o == O_CALL || o == O_SYSCALL { return self.args[self.a[i] + k]; }
+        if k == 0 { self.a[i] } else { self.b[i] }
+    }
+
     // hasDst reports whether instruction i writes its dst register.
     fn hasDst(view self, int i) : bool {
         let o = self.op[i];
@@ -232,4 +266,6 @@ struct Program {
     List<Func> funcs;
     List<u8> data;
     int entry;
+    int initFn;
+    int exitFn;
 }

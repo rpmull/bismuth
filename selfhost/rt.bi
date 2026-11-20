@@ -7,11 +7,32 @@
 //
 // Layouts: a str points to [len: 8 bytes][bytes][0]; a List or StrBuf
 // points to [data][len][cap]; a struct points to its fields, 8 bytes each.
-// Globals: 0 heap cursor, 1 heap end, 2 argc, 3 argv.
+// Globals: 0 heap cursor, 1 heap end, 2 argc, 3 argv, 8 + k the free
+// list of blocks of 2^k bytes.
+//
+// Memory comes in power-of-two blocks of at least 16 bytes. free(p, n)
+// returns a block to its size's free list (its first word links the
+// list); alloc takes from there first, else carves a new block from 64 MB
+// chunks mapped with mmap. Blocks are not zeroed: every caller writes what
+// it reads. Strings are never freed:
+// they are shared freely, without counts.
 
 const SOURCE = r"
+fn sizeClass(int n) : int {
+    var k = 4;
+    while (1 << k) < n { k += 1; }
+    k
+}
+
 fn alloc(int n) : int {
-    let sz = (n + 15) & -16;
+    let k = sizeClass(n);
+    let sz = 1 << k;
+    let list = __global(8) + k * 8;
+    let p = __load(list);
+    if p != 0 {
+        __store(list, __load(p));
+        return p;
+    }
     var cur = __load(__global(0));
     if cur + sz > __load(__global(1)) {
         var chunk = 67108864;
@@ -25,6 +46,13 @@ fn alloc(int n) : int {
     }
     __store(__global(0), cur + sz);
     cur
+}
+
+fn free(int p, int n) {
+    if p == 0 { return; }
+    let list = __global(8) + sizeClass(n) * 8;
+    __store(p, __load(list));
+    __store(list, p);
 }
 
 fn init(int sp) {
@@ -48,9 +76,24 @@ fn copyBytes(int dst, int src, int n) {
     }
 }
 
-fn listNew() : int { alloc(24) }
+fn listNew() : int {
+    let l = alloc(24);
+    __store(l, 0);
+    __store(l + 8, 0);
+    __store(l + 16, 0);
+    l
+}
 
-fn sbNew() : int { alloc(24) }
+fn sbNew() : int { listNew() }
+
+fn listWithCap(int n, int esize) : int {
+    let l = listNew();
+    if n > 0 {
+        __store(l, alloc(n * esize));
+        __store(l + 16, n);
+    }
+    l
+}
 
 fn grow(int l, int esize, int need) {
     var c = __load(l + 16) * 2;
@@ -58,6 +101,7 @@ fn grow(int l, int esize, int need) {
     if c < need { c = need; }
     let nd = alloc(c * esize);
     copyBytes(nd, __load(l), __load(l + 8) * esize);
+    free(__load(l), __load(l + 16) * esize);
     __store(l, nd);
     __store(l + 16, c);
 }
@@ -77,7 +121,7 @@ fn push1(int l, int v) {
 }
 
 fn listCloneFlat(int l, int esize) : int {
-    let r = alloc(24);
+    let r = listNew();
     let n = __load(l + 8);
     if n > 0 {
         let d = alloc(n * esize);
@@ -97,6 +141,7 @@ fn truncate(int l, int n) {
 fn newStr(int n) : int {
     let s = alloc(n + 9);
     __store(s, n);
+    __store8(s + 8 + n, 0);
     s
 }
 
@@ -177,6 +222,11 @@ fn sbWriteBool(int sb, int v) {
     if v != 0 { sbWrite(sb, `true`); } else { sbWrite(sb, `false`); }
 }
 
+fn sbFree(int sb) {
+    free(__load(sb), __load(sb + 16));
+    free(sb, 24);
+}
+
 fn sbStr(int sb) : int {
     let n = __load(sb + 8);
     let r = newStr(n);
@@ -199,6 +249,7 @@ fn print(int s) {
     sbWrite(sb, s);
     push1(sb, 10);
     writeAll(1, __load(sb), __load(sb + 8));
+    sbFree(sb);
 }
 
 fn eprint(int s) {
@@ -206,6 +257,7 @@ fn eprint(int s) {
     sbWrite(sb, s);
     push1(sb, 10);
     writeAll(2, __load(sb), __load(sb + 8));
+    sbFree(sb);
 }
 
 fn panic(int msg) {
@@ -276,7 +328,9 @@ fn readText(int path) : int {
         __store(sb + 8, __load(sb + 8) + r);
     }
     __syscall(3, fd);
-    sbStr(sb)
+    let text = sbStr(sb);
+    sbFree(sb);
+    text
 }
 
 fn writeBytes(int path, int data) : int {

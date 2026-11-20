@@ -123,8 +123,8 @@ fn main() {
     let mainFn = mainSym % gen.SYM_SHIFT;
     if g.fnPCount[mainFn] != 0 || g.fnRet[mainFn] != gen.TY_VOID { util.die("{input}: error: main must take no arguments and return nothing"); }
     g.prog.entry = ref g.requestFn(mainFn);
-    let initFn = ref g.rtFn("init");
-    let exitFn = ref g.rtFn("exit");
+    g.prog.initFn = ref g.rtFn("init");
+    g.prog.exitFn = ref g.rtFn("exit");
     ref g.run();
 
     if optimize { opt.optimize(ref g.prog); }
@@ -134,10 +134,22 @@ fn main() {
     }
 
     var c = cg.newCg();
-    ref c.genProgram(g.prog, initFn, exitFn);
+    ref c.genProgram(g.prog);
     let dOff = elf.dataOffset(c.asm.code.len());
     ref c.patchData(elf.BASE + dOff);
-    let image = elf.build(c.asm.code, g.prog.data);
+    var names = List<str>();
+    var starts = List<int>();
+    var sizes = List<int>();
+    var k = 0;
+    while k < g.prog.funcs.len() {
+        if g.prog.funcs[k].blocks.len() > 0 {
+            ref names.push(g.prog.funcs[k].name);
+            ref starts.push(c.fnStart[k]);
+            ref sizes.push(c.fnEnd[k] - c.fnStart[k]);
+        }
+        k += 1;
+    }
+    let image = elf.build(c.asm.code, g.prog.data, names, starts, sizes);
     fs.writeBytes(output, image).expect("cannot write {output}");
     fs.setExecutable(output).expect("cannot make {output} executable");
 }

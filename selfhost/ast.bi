@@ -48,6 +48,7 @@ const N_IMPORT = 43;
 const N_MODULE = 44;
 const N_PRANGE = 45;
 const N_TICK = 46;
+const N_LISTLIT = 47;
 
 // receiver and parameter modes
 const M_VALUE = 0;

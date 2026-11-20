@@ -114,6 +114,13 @@ impl IntMap {
         m
     }
 
+    // withSize makes a map that holds n keys without growing.
+    fn withSize(int n) : IntMap {
+        var size = 16;
+        while size < n * 2 { size *= 2; }
+        IntMap { keys: ints(size, -1), vals: ints(size, 0), count: 0, mask: size - 1 }
+    }
+
     fn get(view self, int k) : int {
         var i = hashInt(k) & self.mask;
         while self.keys[i] >= 0 {
@@ -183,6 +190,27 @@ fn lineCol(view str src, int off) : str {
         i += 1;
     }
     "{line}:{col}"
+}
+
+// ints makes a list of n copies of v.
+fn ints(int n, int v) : List<int> {
+    var out = List<int>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref out.push(v);
+        i += 1;
+    }
+    out
+}
+
+fn bools(int n, bool v) : List<bool> {
+    var out = List<bool>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref out.push(v);
+        i += 1;
+    }
+    out
 }
 
 fn die(str msg) {

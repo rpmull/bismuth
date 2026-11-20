@@ -684,6 +684,15 @@ impl Parser {
                 let n = ref tr.node(ast.N_NEWLIST, ps);
                 let ty = ref self.parseType(ref tr);
                 tr.a[n] = tr.a[ty];
+                if self.kind() == lexer.P_DOT {
+                    // List<T>.withCapacity(n)
+                    ref self.adv();
+                    if ref self.ident(tr) != "withCapacity" { return self.fail(tr, "the only List function supported is withCapacity"); }
+                    ref self.expect(tr, lexer.P_LPAREN, "'('");
+                    tr.b[n] = ref self.expr(ref tr);
+                    ref self.expect(tr, lexer.P_RPAREN, "')'");
+                    return n;
+                }
                 ref self.expect(tr, lexer.P_LPAREN, "'('");
                 ref self.expect(tr, lexer.P_RPAREN, "')'");
                 return n;
@@ -702,6 +711,21 @@ impl Parser {
             ref self.expect(tr, lexer.P_RPAREN, "')'");
             self.noStruct = saved;
             return e;
+        }
+        if k == lexer.P_LBRACK {
+            ref self.adv();
+            let saved = self.noStruct;
+            self.noStruct = 0;
+            var items = List<int>();
+            while self.kind() != lexer.P_RBRACK {
+                ref items.push(ref self.expr(ref tr));
+                if !ref self.accept(lexer.P_COMMA) { break; }
+            }
+            ref self.expect(tr, lexer.P_RBRACK, "']'");
+            self.noStruct = saved;
+            let n = ref tr.node(ast.N_LISTLIT, ps);
+            ref tr.setList(n, items);
+            return n;
         }
         if k == lexer.K_IF { return ref self.parseIf(ref tr); }
         if k == lexer.K_MATCH { return ref self.parseMatch(ref tr); }

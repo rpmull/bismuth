@@ -89,6 +89,67 @@ impl Asm {
         }
     }
 
+    // rex3 emits a REX prefix for reg, [base + index*scale].
+    fn rex3(ref self, bool w, int r, int index, int base, bool force) {
+        var v = 64;
+        if w { v |= 8; }
+        if r >= 8 { v |= 4; }
+        if index >= 8 { v |= 2; }
+        if base >= 8 { v |= 1; }
+        if v != 64 || force { ref self.b(v); }
+    }
+
+    // memIdx encodes reg, [base + index*scale + disp] (scale 1, 2, 4 or 8;
+    // index is not RSP).
+    fn memIdx(ref self, int reg, int base, int index, int scale, int disp) {
+        let r = reg & 7;
+        let ss = match scale { 1 => 0, 2 => 1, 4 => 2, _ => 3 };
+        let sib = ss * 64 + (index & 7) * 8 + (base & 7);
+        if disp == 0 && (base & 7) != 5 {
+            ref self.b(r * 8 + 4);
+            ref self.b(sib);
+        } else if fitsI8(disp) {
+            ref self.b(64 + r * 8 + 4);
+            ref self.b(sib);
+            ref self.b(disp);
+        } else {
+            ref self.b(128 + r * 8 + 4);
+            ref self.b(sib);
+            ref self.d32(disp);
+        }
+    }
+
+    fn loadIdx(ref self, int dst, int base, int index, int scale, int disp) {
+        ref self.rex3(true, dst, index, base, false);
+        ref self.b(139);
+        ref self.memIdx(dst, base, index, scale, disp);
+    }
+
+    fn load8Idx(ref self, int dst, int base, int index, int scale, int disp) {
+        ref self.rex3(false, dst, index, base, false);
+        ref self.b(15);
+        ref self.b(182);
+        ref self.memIdx(dst, base, index, scale, disp);
+    }
+
+    fn storeIdx(ref self, int base, int index, int scale, int disp, int src) {
+        ref self.rex3(true, src, index, base, false);
+        ref self.b(137);
+        ref self.memIdx(src, base, index, scale, disp);
+    }
+
+    fn store8Idx(ref self, int base, int index, int scale, int disp, int src) {
+        ref self.rex3(false, src, index, base, src >= 4);
+        ref self.b(136);
+        ref self.memIdx(src, base, index, scale, disp);
+    }
+
+    fn xchg(ref self, int x, int y) {
+        ref self.rex(true, x, y, false);
+        ref self.b(135);
+        ref self.modrr(x, y);
+    }
+
     fn modrr(ref self, int reg, int rm) { ref self.b(192 + (reg & 7) * 8 + (rm & 7)); }
 
     // ------------------------------------------------------------ moves

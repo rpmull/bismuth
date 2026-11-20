@@ -8,6 +8,7 @@
 
 import ir;
 import x86;
+import util;
 
 const LOC_NONE = 0;
 const LOC_REG = 1;
@@ -15,10 +16,12 @@ const LOC_MEM = 2;
 const LOC_CONST = 3;
 const LOC_GADDR = 4;
 const LOC_SLOT = 5;
+const LOC_FOLD = 6;
 
 struct Cg {
     x86.Asm asm;
     List<int> fnStart;
+    List<int> fnEnd;
     List<int> callFix;
     List<int> callTarget;
     List<int> dataFix;
@@ -37,14 +40,32 @@ struct Cg {
     int nspill;
     int curLayout;
     int plDisp;
+    List<int> defCount;
+    List<bool> remat;
+    List<int> instPos;
+    List<int> bStart;
+    List<int> bEnd;
+    List<int> callPos;
+    int maxPos;
+    List<bool> noReturn;
+    List<int> defInst;
+    List<int> instBlock;
+    List<int> foldBase;
+    List<int> foldIndex;
+    List<int> foldScale;
+    List<int> start;
+    List<int> end;
 }
 
 fn newCg() : Cg {
     Cg {
-        asm: x86.newAsm(), fnStart: List<int>(), callFix: List<int>(), callTarget: List<int>(),
+        asm: x86.newAsm(), fnStart: List<int>(), fnEnd: List<int>(), callFix: List<int>(), callTarget: List<int>(),
         dataFix: List<int>(), dataOff: List<int>(),
         loc: List<int>(), locVal: List<int>(), order: List<int>(), layoutOf: List<int>(), blockPos: List<int>(),
         jumpFix: List<int>(), jumpBlock: List<int>(), saved: List<int>(), nsave: 0, nslots: 0, nspill: 0, curLayout: 0, plDisp: 0,
+        defCount: List<int>(), remat: List<bool>(), instPos: List<int>(), bStart: List<int>(), bEnd: List<int>(),
+        callPos: List<int>(), maxPos: 0, noReturn: List<bool>(), defInst: List<int>(), instBlock: List<int>(),
+        foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), start: List<int>(), end: List<int>(),
     }
 }
 
@@ -116,22 +137,26 @@ fn sortByKey(view List<int> items, view List<int> keys) : List<int> {
 impl Cg {
     // ---------------------------------------------------------------- whole program
 
-    fn genProgram(ref self, view ir.Program p, int initFn, int exitFn) {
+    fn genProgram(ref self, view ir.Program p) {
+        self.noReturn = List<bool>.withCapacity(p.funcs.len());
+        for fn0 in p.funcs { ref self.noReturn.push(fn0.noReturn); }
         // entry stub: init(rsp); main(); exit(0)
         ref self.asm.movRR(x86.RDI, x86.RSP);
-        ref self.callTo(initFn);
+        ref self.callTo(p.initFn);
         ref self.callTo(p.entry);
         ref self.asm.movRI(x86.RDI, 0);
-        ref self.callTo(exitFn);
+        ref self.callTo(p.exitFn);
         var i = 0;
         while i < p.funcs.len() {
             ref self.fnStart.push(0);
+            ref self.fnEnd.push(0);
             i += 1;
         }
         i = 0;
         while i < p.funcs.len() {
             self.fnStart[i] = self.asm.pos();
-            ref self.genFunc(p.funcs[i]);
+            if p.funcs[i].blocks.len() > 0 { ref self.genFunc(p.funcs[i]); }
+            self.fnEnd[i] = self.asm.pos();
             i += 1;
         }
         var k = 0;
@@ -160,108 +185,226 @@ impl Cg {
     // ---------------------------------------------------------------- one function
 
     fn genFunc(ref self, view ir.Func f) {
+        ref self.layout(f);
+        ref self.classify(f);
+        ref self.number(f);
+        ref self.foldAddresses(f);
+        ref self.intervals(f);
+        ref self.allocate(f);
+        ref self.emitFunc(f);
+    }
+
+    fn layout(ref self, view ir.Func f) {
         let nb = f.blocks.len();
-        let nv = f.nvregs;
         // layout: reachable blocks in index order
-        var reach = List<bool>();
+        var reach = util.bools(nb, false);
         var i = 0;
-        while i < nb {
-            ref reach.push(false);
-            i += 1;
-        }
         var stack = List<int>();
         ref stack.push(0);
         reach[0] = true;
         while stack.len() > 0 {
             let b = stack[stack.len() - 1];
             ref stack.truncate(stack.len() - 1);
-            for s in f.succs(b) {
+            var q = 0;
+            while q < f.succCount(b) {
+                let s = f.succAt(b, q);
                 if !reach[s] {
                     reach[s] = true;
                     ref stack.push(s);
                 }
+                q += 1;
             }
         }
+        // reachable blocks in index order: a bounds check's panic block sits
+        // right after the check, which keeps live intervals short
         self.order = List<int>();
-        self.layoutOf = List<int>();
+        self.layoutOf = util.ints(nb, -1);
         i = 0;
         while i < nb {
             if reach[i] {
-                ref self.layoutOf.push(self.order.len());
+                self.layoutOf[i] = self.order.len();
                 ref self.order.push(i);
-            } else {
-                ref self.layoutOf.push(-1);
             }
             i += 1;
         }
+    }
+
+    fn classify(ref self, view ir.Func f) {
+        let nv = f.nvregs;
+        var i = 0;
         // definitions and rematerializable values
-        var defCount = List<int>();
-        var defInst = List<int>();
+        self.defCount = List<int>();
+        self.defInst = List<int>();
         i = 0;
         while i < nv {
-            ref defCount.push(if i < f.nparams { 1 } else { 0 });
-            ref defInst.push(-1);
+            ref self.defCount.push(if i < f.nparams { 1 } else { 0 });
+            ref self.defInst.push(-1);
             i += 1;
         }
         for b in self.order {
             for ins in f.blocks[b] {
                 if f.hasDst(ins) {
-                    defCount[f.dst[ins]] += 1;
-                    defInst[f.dst[ins]] = ins;
+                    self.defCount[f.dst[ins]] += 1;
+                    self.defInst[f.dst[ins]] = ins;
                 }
             }
         }
         self.loc = List<int>();
         self.locVal = List<int>();
-        var remat = List<bool>();
+        self.remat = List<bool>();
         i = 0;
         while i < nv {
             var k = LOC_NONE;
             var v = 0;
-            if defCount[i] == 1 && defInst[i] >= 0 {
-                let o = f.op[defInst[i]];
+            if self.defCount[i] == 1 && self.defInst[i] >= 0 {
+                let o = f.op[self.defInst[i]];
                 if o == ir.O_CONST {
                     k = LOC_CONST;
-                    v = f.imm[defInst[i]];
+                    v = f.imm[self.defInst[i]];
                 } else if o == ir.O_GADDR {
                     k = LOC_GADDR;
-                    v = f.imm[defInst[i]];
+                    v = f.imm[self.defInst[i]];
                 } else if o == ir.O_SLOT {
                     k = LOC_SLOT;
-                    v = f.imm[defInst[i]];
+                    v = f.imm[self.defInst[i]];
                 }
             }
             ref self.loc.push(k);
             ref self.locVal.push(v);
-            ref remat.push(k != LOC_NONE);
+            ref self.remat.push(k != LOC_NONE);
             i += 1;
         }
+    }
+
+    fn number(ref self, view ir.Func f) {
+        var i = 0;
         // positions
-        var instPos = List<int>();
-        i = 0;
-        while i < f.op.len() {
-            ref instPos.push(-1);
-            i += 1;
-        }
-        var bStart = List<int>();
-        var bEnd = List<int>();
+        self.instPos = util.ints(f.op.len(), -1);
+        self.instBlock = util.ints(f.op.len(), -1);
+        self.bStart = List<int>();
+        self.bEnd = List<int>();
         var pos = 2;
-        var callPos = List<int>();
+        self.callPos = List<int>();
         for b in self.order {
-            ref bStart.push(pos);
+            ref self.bStart.push(pos);
             for ins in f.blocks[b] {
-                instPos[ins] = pos;
+                self.instPos[ins] = pos;
+                self.instBlock[ins] = self.bStart.len() - 1;
                 let o = f.op[ins];
-                if o == ir.O_CALL || o == ir.O_SYSCALL { ref callPos.push(pos); }
+                if (o == ir.O_CALL && !self.noReturn[f.imm[ins]]) || o == ir.O_SYSCALL { ref self.callPos.push(pos); }
                 pos += 2;
             }
-            ref bEnd.push(pos - 2);
+            ref self.bEnd.push(pos - 2);
             pos += 2;
         }
-        let maxPos = pos;
-        // liveness
-        let words = (nv + 31) / 32;
+        self.maxPos = pos;
+    }
+
+    // single reports whether v is assigned once (not a parameter) and read
+    // only by instruction user, in the same block.
+    fn foldable(view self, view ir.Func f, view List<int> uses, int v, int user) : bool {
+        v >= f.nparams && self.defCount[v] == 1 && uses[v] == 1 && self.loc[v] == LOC_NONE && self.defInst[v] >= 0 &&
+            self.instBlock[self.defInst[v]] == self.instBlock[user]
+    }
+
+    // foldAddresses finds loads and stores whose address is base + index or
+    // base + (index << k) computed just for them, and addresses them as
+    // [base + index*scale] instead; the add and shift then emit nothing.
+    fn foldAddresses(ref self, view ir.Func f) {
+        self.foldBase = util.ints(f.op.len(), -1);
+        self.foldIndex = util.ints(f.op.len(), -1);
+        self.foldScale = util.ints(f.op.len(), 0);
+        var uses = util.ints(f.nvregs, 0);
+        for b in self.order {
+            for ins in f.blocks[b] {
+                let nu = f.useCount(ins);
+                var q = 0;
+                while q < nu {
+                    uses[f.useAt(ins, q)] += 1;
+                    q += 1;
+                }
+            }
+        }
+        for b in self.order {
+            for ins in f.blocks[b] {
+                let o = f.op[ins];
+                if o != ir.O_LOAD && o != ir.O_STORE { continue; }
+                let a = f.a[ins];
+                if !self.foldable(f, uses, a, ins) { continue; }
+                let add = self.defInst[a];
+                if f.op[add] != ir.O_ADD { continue; }
+                let x = f.a[add];
+                let y = f.b[add];
+                if self.loc[x] != LOC_NONE || self.loc[y] != LOC_NONE { continue; }
+                var index = y;
+                var scale = 1;
+                if self.foldable(f, uses, y, add) && f.op[self.defInst[y]] == ir.O_SHL {
+                    let sh = self.defInst[y];
+                    let k = f.b[sh];
+                    if self.loc[k] == LOC_CONST && self.locVal[k] >= 1 && self.locVal[k] <= 3 && self.loc[f.a[sh]] == LOC_NONE {
+                        index = f.a[sh];
+                        scale = 1 << self.locVal[k];
+                        self.loc[y] = LOC_FOLD;
+                        self.remat[y] = true;
+                    }
+                }
+                self.loc[a] = LOC_FOLD;
+                self.remat[a] = true;
+                self.foldBase[ins] = x;
+                self.foldIndex[ins] = index;
+                self.foldScale[ins] = scale;
+            }
+        }
+    }
+
+    fn intervals(ref self, view ir.Func f) {
+        let nv = f.nvregs;
+        var i = 0;
+        // Registers used only in the block that defines them (most
+        // temporaries) get their intervals from positions alone; liveness
+        // bitsets cover only the registers that cross blocks.
         let nl = self.order.len();
+        var defBlock = List<int>();
+        var global = List<bool>();
+        i = 0;
+        while i < nv {
+            ref defBlock.push(-1);
+            ref global.push(!self.remat[i] && (i < f.nparams || self.defCount[i] != 1));
+            i += 1;
+        }
+        var li = 0;
+        while li < nl {
+            for ins in f.blocks[self.order[li]] {
+                if f.hasDst(ins) { defBlock[f.dst[ins]] = li; }
+            }
+            li += 1;
+        }
+        li = 0;
+        while li < nl {
+            for ins in f.blocks[self.order[li]] {
+                let nu = f.useCount(ins);
+                var q = 0;
+                while q < nu {
+                    let u = f.useAt(ins, q);
+                    if defBlock[u] != li && !self.remat[u] { global[u] = true; }
+                    q += 1;
+                }
+            }
+            li += 1;
+        }
+        var gIndex = List<int>();
+        var gList = List<int>();
+        i = 0;
+        while i < nv {
+            if global[i] {
+                ref gIndex.push(gList.len());
+                ref gList.push(i);
+            } else {
+                ref gIndex.push(-1);
+            }
+            i += 1;
+        }
+        let words = (gList.len() + 31) / 32;
         var use = List<int>();
         var def = List<int>();
         var liveIn = List<int>();
@@ -274,40 +417,47 @@ impl Cg {
             ref liveOut.push(0);
             i += 1;
         }
-        var li = 0;
+        li = 0;
         while li < nl {
             let b = self.order[li];
             let base = li * words;
             for ins in f.blocks[b] {
-                for u in f.uses(ins) {
-                    if !remat[u] {
-                        let w = base + u / 32;
-                        let bit = 1 << (u % 32);
+                let nu = f.useCount(ins);
+                var q = 0;
+                while q < nu {
+                    let g = gIndex[f.useAt(ins, q)];
+                    q += 1;
+                    if g >= 0 {
+                        let w = base + g / 32;
+                        let bit = 1 << (g % 32);
                         if def[w] & bit == 0 { use[w] = use[w] | bit; }
                     }
                 }
                 if f.hasDst(ins) {
-                    let d = f.dst[ins];
-                    if !remat[d] {
-                        let w = base + d / 32;
-                        def[w] = def[w] | (1 << (d % 32));
+                    let g = gIndex[f.dst[ins]];
+                    if g >= 0 {
+                        let w = base + g / 32;
+                        def[w] = def[w] | (1 << (g % 32));
                     }
                 }
             }
             li += 1;
         }
-        var changed = true;
+        var changed = words > 0;
         while changed {
             changed = false;
             li = nl - 1;
             while li >= 0 {
                 let b = self.order[li];
                 let base = li * words;
-                let ss = f.succs(b);
+                let ns = f.succCount(b);
+                let s0 = if ns > 0 { self.layoutOf[f.succAt(b, 0)] * words } else { 0 };
+                let s1 = if ns > 1 { self.layoutOf[f.succAt(b, 1)] * words } else { 0 };
                 var w = 0;
                 while w < words {
                     var out = 0;
-                    for s in ss { out = out | liveIn[self.layoutOf[s] * words + w]; }
+                    if ns > 0 { out = liveIn[s0 + w]; }
+                    if ns > 1 { out = out | liveIn[s1 + w]; }
                     let inn = use[base + w] | (out & (def[base + w] ^ 4294967295));
                     if out != liveOut[base + w] || inn != liveIn[base + w] {
                         liveOut[base + w] = out;
@@ -320,17 +470,17 @@ impl Cg {
             }
         }
         // intervals
-        var start = List<int>();
-        var end = List<int>();
+        self.start = List<int>();
+        self.end = List<int>();
         i = 0;
         while i < nv {
-            ref start.push(maxPos + 10);
-            ref end.push(-1);
+            ref self.start.push(self.maxPos + 10);
+            ref self.end.push(-1);
             i += 1;
         }
         i = 0;
         while i < f.nparams {
-            start[i] = 0;
+            self.start[i] = 0;
             i += 1;
         }
         li = 0;
@@ -339,49 +489,64 @@ impl Cg {
             let base = li * words;
             var w = 0;
             while w < words {
-                let bitsIn = liveIn[base + w];
-                let bitsOut = liveOut[base + w];
-                if bitsIn != 0 || bitsOut != 0 {
-                    var k = 0;
-                    while k < 32 {
-                        let v = w * 32 + k;
-                        if (bitsIn >> k) & 1 == 1 {
-                            if bStart[li] < start[v] { start[v] = bStart[li]; }
-                            if bStart[li] > end[v] { end[v] = bStart[li]; }
-                        }
-                        if (bitsOut >> k) & 1 == 1 {
-                            if bEnd[li] > end[v] { end[v] = bEnd[li]; }
-                            if bEnd[li] < start[v] { start[v] = bEnd[li]; }
-                        }
-                        k += 1;
+                var bitsIn = liveIn[base + w];
+                var bitsOut = liveOut[base + w];
+                var k = 0;
+                while bitsIn != 0 || bitsOut != 0 {
+                    let v = gList[w * 32 + k];
+                    if bitsIn & 1 == 1 {
+                        if self.bStart[li] < self.start[v] { self.start[v] = self.bStart[li]; }
+                        if self.bStart[li] > self.end[v] { self.end[v] = self.bStart[li]; }
                     }
+                    if bitsOut & 1 == 1 {
+                        if self.bEnd[li] > self.end[v] { self.end[v] = self.bEnd[li]; }
+                        if self.bEnd[li] < self.start[v] { self.start[v] = self.bEnd[li]; }
+                    }
+                    bitsIn = bitsIn >> 1;
+                    bitsOut = bitsOut >> 1;
+                    k += 1;
                 }
                 w += 1;
             }
             for ins in f.blocks[b] {
-                let p = instPos[ins];
-                for u in f.uses(ins) {
-                    if !remat[u] {
-                        if p > end[u] { end[u] = p; }
-                        if p < start[u] { start[u] = p; }
+                let p = self.instPos[ins];
+                let nu = f.useCount(ins);
+                var q = 0;
+                while q < nu {
+                    let u = f.useAt(ins, q);
+                    q += 1;
+                    if !self.remat[u] {
+                        if p > self.end[u] { self.end[u] = p; }
+                        if p < self.start[u] { self.start[u] = p; }
                     }
                 }
                 if f.hasDst(ins) {
                     let d = f.dst[ins];
-                    if !remat[d] {
-                        if p < start[d] { start[d] = p; }
-                        if p > end[d] { end[d] = p; }
+                    if !self.remat[d] {
+                        if p < self.start[d] { self.start[d] = p; }
+                        if p > self.end[d] { self.end[d] = p; }
                     }
+                }
+                if self.foldBase[ins] >= 0 {
+                    let fb = self.foldBase[ins];
+                    let fx = self.foldIndex[ins];
+                    if p > self.end[fb] { self.end[fb] = p; }
+                    if p > self.end[fx] { self.end[fx] = p; }
                 }
             }
             li += 1;
         }
+    }
+
+    fn allocate(ref self, view ir.Func f) {
+        let nv = f.nvregs;
+        var i = 0;
         // calls before each position, to test whether an interval spans one
         var callsBefore = List<int>();
         i = 0;
         var ci = 0;
-        while i <= maxPos + 12 {
-            while ci < callPos.len() && callPos[ci] < i { ci += 1; }
+        while i <= self.maxPos + 12 {
+            while ci < self.callPos.len() && self.callPos[ci] < i { ci += 1; }
             ref callsBefore.push(ci);
             i += 1;
         }
@@ -389,39 +554,38 @@ impl Cg {
         var cands = List<int>();
         i = 0;
         while i < nv {
-            if !remat[i] && end[i] >= 0 && !(i < f.nparams && end[i] == 0) { ref cands.push(i); }
+            if !self.remat[i] && self.end[i] >= 0 && !(i < f.nparams && self.end[i] == 0) { ref cands.push(i); }
             i += 1;
         }
-        let sorted = sortByKey(cands, start);
-        var regOwner = List<int>();
-        i = 0;
-        while i < 16 {
-            ref regOwner.push(-1);
-            i += 1;
-        }
+        let sorted = sortByKey(cands, self.start);
+        var regOwner = util.ints(16, -1);
         var active = List<int>();
-        var usedSaved = List<bool>();
-        i = 0;
-        while i < 16 {
-            ref usedSaved.push(false);
-            i += 1;
-        }
+        var usedSaved = util.bools(16, false);
         self.nspill = 0;
         for v in sorted {
-            let s = start[v];
-            // expire
-            var na = List<int>();
-            for a in active {
-                if end[a] <= s {
+            let s = self.start[v];
+            // expire, compacting the active list in place
+            var keep = 0;
+            var q = 0;
+            while q < active.len() {
+                let a = active[q];
+                if self.end[a] <= s {
                     regOwner[self.locVal[a]] = -1;
                 } else {
-                    ref na.push(a);
+                    active[keep] = a;
+                    keep += 1;
                 }
+                q += 1;
             }
-            active = na;
-            let crosses = callsBefore[end[v]] - callsBefore[s + 1] > 0;
+            ref active.truncate(keep);
+            let crosses = callsBefore[self.end[v]] - callsBefore[s + 1] > 0;
             var r = -1;
-            if !crosses {
+            if !crosses && v < f.nparams && v < 6 {
+                // a parameter stays in the register it arrives in, when it can
+                let ar = argReg(v);
+                if (ar == x86.RSI || ar == x86.RDI || ar == x86.R8 || ar == x86.R9) && regOwner[ar] < 0 { r = ar; }
+            }
+            if r < 0 && !crosses {
                 r = self.freeReg(regOwner, false);
             }
             if r < 0 { r = self.freeReg(regOwner, true); }
@@ -430,16 +594,23 @@ impl Cg {
                 var victim = -1;
                 for a in active {
                     let ar = self.locVal[a];
-                    if (isCalleeSaved(ar) || !crosses) && (victim < 0 || end[a] > end[victim]) { victim = a; }
+                    if (isCalleeSaved(ar) || !crosses) && (victim < 0 || self.end[a] > self.end[victim]) { victim = a; }
                 }
-                if victim >= 0 && end[victim] > end[v] {
+                if victim >= 0 && self.end[victim] > self.end[v] {
                     r = self.locVal[victim];
                     self.loc[victim] = LOC_MEM;
                     self.locVal[victim] = self.nspill;
                     self.nspill += 1;
-                    var na2 = List<int>();
-                    for a in active { if a != victim { ref na2.push(a); } }
-                    active = na2;
+                    var keep2 = 0;
+                    var q2 = 0;
+                    while q2 < active.len() {
+                        if active[q2] != victim {
+                            active[keep2] = active[q2];
+                            keep2 += 1;
+                        }
+                        q2 += 1;
+                    }
+                    ref active.truncate(keep2);
                 } else {
                     self.loc[v] = LOC_MEM;
                     self.locVal[v] = self.nspill;
@@ -461,6 +632,13 @@ impl Cg {
         }
         self.nsave = self.saved.len();
         self.nslots = f.nslots;
+    }
+
+    fn emitFunc(ref self, view ir.Func f) {
+        let nb = f.blocks.len();
+        let nl = self.order.len();
+        var i = 0;
+        var li = 0;
         // emit
         ref self.prologue(f);
         self.blockPos = List<int>();
@@ -476,7 +654,11 @@ impl Cg {
             let b = self.order[li];
             self.curLayout = li;
             self.blockPos[b] = self.asm.pos();
-            for ins in f.blocks[b] { ref self.genInst(f, ins); }
+            for ins in f.blocks[b] {
+                ref self.genInst(f, ins);
+                // nothing after a call that never returns is reached
+                if f.op[ins] == ir.O_CALL && self.noReturn[f.imm[ins]] { break; }
+            }
             li += 1;
         }
         var k = 0;
@@ -565,7 +747,7 @@ impl Cg {
     // (rbpRel: LOC_MEM values are rbp offsets, else spill indices).
     fn parMove(ref self, view List<int> dsts, view List<int> sk, view List<int> sv, bool rbpRel) {
         let n = dsts.len();
-        var done = List<bool>();
+        var done = List<bool>.withCapacity(n);
         var i = 0;
         while i < n {
             ref done.push(sk[i] != LOC_REG || sv[i] == dsts[i]);
@@ -595,6 +777,23 @@ impl Cg {
             }
             if left == 0 { break; }
             if !progress {
+                // a cycle: two registers trade places with xchg, longer
+                // cycles go through the stack
+                if left == 2 {
+                    var x = -1;
+                    var y = -1;
+                    i = 0;
+                    while i < n {
+                        if !done[i] { if x < 0 { x = i; } else { y = i; } }
+                        i += 1;
+                    }
+                    if dsts[x] == sv[y] && dsts[y] == sv[x] {
+                        ref self.asm.xchg(dsts[x], dsts[y]);
+                        done[x] = true;
+                        done[y] = true;
+                        break;
+                    }
+                }
                 i = 0;
                 while i < n {
                     if !done[i] { ref self.asm.push(sv[i]); }
@@ -811,6 +1010,20 @@ impl Cg {
             let t = self.dstReg(d);
             ref self.asm.setcc(x86.ccCode(c), t);
             ref self.finish(d, t);
+            return;
+        }
+        if (o == ir.O_LOAD || o == ir.O_STORE) && self.foldBase[i] >= 0 {
+            let base = ref self.useReg(self.foldBase[i], x86.R11);
+            let index = ref self.useReg(self.foldIndex[i], x86.RCX);
+            let sc = self.foldScale[i];
+            if o == ir.O_LOAD {
+                let t = self.dstReg(d);
+                if f.c[i] == 1 { ref self.asm.load8Idx(t, base, index, sc, f.imm[i]); } else { ref self.asm.loadIdx(t, base, index, sc, f.imm[i]); }
+                ref self.finish(d, t);
+            } else {
+                let r = ref self.useReg(b, x86.RAX);
+                if f.c[i] == 1 { ref self.asm.store8Idx(base, index, sc, f.imm[i], r); } else { ref self.asm.storeIdx(base, index, sc, f.imm[i], r); }
+            }
             return;
         }
         if o == ir.O_LOAD {

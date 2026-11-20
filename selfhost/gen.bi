@@ -42,12 +42,14 @@ const LV_PTR = 1;
 const PL_REG = 0;
 const PL_MEM = 1;
 
-const GLOBALS_SIZE = 256;
+const GLOBALS_SIZE = 512;
 
 // queue item kinds
 const Q_FN = 0;
 const Q_CLONE = 1;
 const Q_NAME = 2;
+const Q_DROP = 3;
+const Q_TRUNC = 4;
 
 struct Gen {
     ast.Ast tr;
@@ -89,6 +91,8 @@ struct Gen {
 
     util.IntMap cloneFns;
     util.IntMap nameFns;
+    util.IntMap dropFns;
+    util.IntMap truncFns;
     util.StrMap strLits;
 
     List<int> qKind;
@@ -108,6 +112,7 @@ struct Gen {
     List<int> scopeMarks;
     List<int> breakTargets;
     List<int> contTargets;
+    List<int> loopMarks;
     util.StrMap refNames;
     int lastType;
     bool lastOwned;
@@ -118,12 +123,13 @@ struct Gen {
     int plLocal;
     int symKind;
     int symId;
+    bool recvOwned;
 }
 
 fn newGen() : Gen {
     var g = Gen {
         tr: ast.newAst(),
-        prog: ir.Program { funcs: List<ir.Func>(), data: List<u8>(), entry: -1 },
+        prog: ir.Program { funcs: List<ir.Func>(), data: List<u8>(), entry: -1, initFn: -1, exitFn: -1 },
         modNames: List<str>(), modNodes: List<int>(), rtModule: -1, syms: util.StrMap.new(),
         tKind: List<int>(), tElem: List<int>(), tName: List<str>(), tModule: List<int>(), tNode: List<int>(),
         tFieldStart: List<int>(), tFieldCount: List<int>(), listTypes: util.IntMap.new(),
@@ -132,12 +138,12 @@ fn newGen() : Gen {
         fnRet: List<int>(), fnPStart: List<int>(), fnPCount: List<int>(), fnIr: List<int>(),
         pType: List<int>(), pMode: List<int>(), pName: List<str>(),
         cNode: List<int>(), cModule: List<int>(),
-        cloneFns: util.IntMap.new(), nameFns: util.IntMap.new(), strLits: util.StrMap.new(),
+        cloneFns: util.IntMap.new(), nameFns: util.IntMap.new(), dropFns: util.IntMap.new(), truncFns: util.IntMap.new(), strLits: util.StrMap.new(),
         qKind: List<int>(), qArg: List<int>(), qIr: List<int>(),
         f: ir.newFunc("", 0), curModule: 0, curBlock: 0, retType: TY_VOID,
         lName: List<str>(), lReg: List<int>(), lType: List<int>(), lStore: List<int>(), lMut: List<bool>(), lMode: List<int>(),
-        scopeMarks: List<int>(), breakTargets: List<int>(), contTargets: List<int>(), refNames: util.StrMap.new(),
-        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, symKind: 0, symId: 0,
+        scopeMarks: List<int>(), breakTargets: List<int>(), contTargets: List<int>(), loopMarks: List<int>(), refNames: util.StrMap.new(),
+        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, symKind: 0, symId: 0, recvOwned: false,
     };
     ref g.addPrim("void");
     ref g.addPrim("int");
@@ -508,6 +514,22 @@ impl Gen {
 
     fn pushScope(ref self) { ref self.scopeMarks.push(self.lName.len()); }
 
+    // owns reports whether local i holds a value this function must drop.
+    fn owns(view self, int i) : bool {
+        self.lStore[i] == LV_REG && self.lMode[i] == ast.M_VALUE && self.isAgg(self.lType[i])
+    }
+
+    // dropLocals drops the owned locals from index `from` on, newest first,
+    // except the register `keep` (a value being moved out).
+    fn dropLocals(ref self, int from, int keep) {
+        if self.f.terminated(self.curBlock) { return; }
+        var i = self.lName.len() - 1;
+        while i >= from {
+            if self.owns(i) && self.lReg[i] != keep { ref self.dropVal(self.lReg[i], self.lType[i]); }
+            i -= 1;
+        }
+    }
+
     fn popScope(ref self) {
         let mark = self.scopeMarks[self.scopeMarks.len() - 1];
         ref self.scopeMarks.truncate(self.scopeMarks.len() - 1);
@@ -685,6 +707,26 @@ impl Gen {
         id
     }
 
+    fn dropFn(ref self, int t) : int {
+        let have = self.dropFns.get(t);
+        if have >= 0 { return have; }
+        let id = self.prog.funcs.len();
+        ref self.prog.funcs.push(ir.newFunc("drop.{self.tName[t]}", 1));
+        ref self.dropFns.put(t, id);
+        ref self.enqueue(Q_DROP, t, id);
+        id
+    }
+
+    fn truncFn(ref self, int t) : int {
+        let have = self.truncFns.get(t);
+        if have >= 0 { return have; }
+        let id = self.prog.funcs.len();
+        ref self.prog.funcs.push(ir.newFunc("truncate.{self.tName[t]}", 2));
+        ref self.truncFns.put(t, id);
+        ref self.enqueue(Q_TRUNC, t, id);
+        id
+    }
+
     fn nameFn(ref self, int t) : int {
         let have = self.nameFns.get(t);
         if have >= 0 { return have; }
@@ -702,9 +744,35 @@ impl Gen {
             let k = self.qKind[qi];
             if k == Q_FN { ref self.genFn(self.qArg[qi]); }
             else if k == Q_CLONE { ref self.genClone(self.qArg[qi]); }
+            else if k == Q_DROP { ref self.genDrop(self.qArg[qi]); }
+            else if k == Q_TRUNC { ref self.genTrunc(self.qArg[qi]); }
             else { ref self.genName(self.qArg[qi]); }
+            self.verify();
             self.prog.funcs[self.qIr[qi]] = self.f;
             qi += 1;
+        }
+    }
+
+    // verify checks that every block reachable from the entry ends in a
+    // jump, branch or return.
+    fn verify(view self) {
+        var seen = util.bools(self.f.blocks.len(), false);
+        var stack = List<int>();
+        ref stack.push(0);
+        seen[0] = true;
+        while stack.len() > 0 {
+            let b = stack[stack.len() - 1];
+            ref stack.truncate(stack.len() - 1);
+            if !self.f.terminated(b) { util.die("internal error: block {b} of {self.f.name} has no terminator"); }
+            var q = 0;
+            while q < self.f.succCount(b) {
+                let s = self.f.succAt(b, q);
+                if !seen[s] {
+                    seen[s] = true;
+                    ref stack.push(s);
+                }
+                q += 1;
+            }
         }
     }
 
@@ -766,6 +834,88 @@ impl Gen {
         ref self.ret(q);
     }
 
+    fn dropVal(ref self, int v, int t) {
+        if !self.isAgg(t) { return; }
+        let fnId = ref self.dropFn(t);
+        var args = List<int>();
+        ref args.push(v);
+        ref self.call(fnId, args, false);
+    }
+
+    // shellSize is the size of the object an aggregate value points to.
+    fn shellSize(view self, int t) : int {
+        if self.tKind[t] == TK_STRUCT { self.tFieldCount[t] * 8 } else { 24 }
+    }
+
+    // dropFields drops what an object owns, leaving its shell allocated.
+    fn dropFields(ref self, int p, int t) {
+        if self.tKind[t] == TK_STRUCT {
+            var i = 0;
+            while i < self.tFieldCount[t] {
+                let ft = self.fldType[self.tFieldStart[t] + i];
+                if self.isAgg(ft) { ref self.dropVal(ref self.load(p, i * 8, 8), ft); }
+                i += 1;
+            }
+            return;
+        }
+        // a List or StrBuf: its elements, then its buffer
+        if self.tKind[t] == TK_LIST && self.isAgg(self.tElem[t]) {
+            ref self.dropElems(p, ref self.konst(0), self.tElem[t]);
+        }
+        let es = if t == TY_STRBUF { 1 } else { self.elemSize(t) };
+        ref self.rt2("free", ref self.load(p, 0, 8), ref self.bin(ir.O_MUL, ref self.load(p, 16, 8), ref self.konst(es)));
+    }
+
+    // dropElems drops the elements of list p from index `from` to its end.
+    fn dropElems(ref self, int p, int from, int et) {
+        let i = ref self.copyReg(from);
+        let hdr = ref self.block();
+        let body = ref self.block();
+        let done = ref self.block();
+        ref self.jmp(hdr);
+        ref self.setBlock(hdr);
+        ref self.brcmp(ir.CC_LT, i, ref self.load(p, 8, 8), body, done);
+        ref self.setBlock(body);
+        let data = ref self.load(p, 0, 8);
+        ref self.dropVal(ref self.load(ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3))), 0, 8), et);
+        ref self.emit(ir.O_ADD, i, i, ref self.konst(1), -1, -1, 0);
+        ref self.jmp(hdr);
+        ref self.setBlock(done);
+    }
+
+    fn freeShell(ref self, int p, int t) {
+        ref self.rt2("free", p, ref self.konst(self.shellSize(t)));
+    }
+
+    fn genDrop(ref self, int t) {
+        self.f = ir.newFunc("drop.{self.tName[t]}", 1);
+        self.curBlock = ref self.block();
+        let live = ref self.block();
+        let none = ref self.block();
+        ref self.brcmp(ir.CC_EQ, 0, ref self.konst(0), none, live);
+        ref self.setBlock(none);
+        ref self.ret(-1);
+        ref self.setBlock(live);
+        ref self.dropFields(0, t);
+        ref self.freeShell(0, t);
+        ref self.ret(-1);
+    }
+
+    // genTrunc makes truncate(list, n) for lists whose elements own memory.
+    fn genTrunc(ref self, int t) {
+        self.f = ir.newFunc("truncate.{self.tName[t]}", 2);
+        self.curBlock = ref self.block();
+        let ok = ref self.block();
+        let skip = ref self.block();
+        ref self.brcmp(ir.CC_LT, 1, ref self.load(0, 8, 8), ok, skip);
+        ref self.setBlock(ok);
+        ref self.dropElems(0, 1, self.tElem[t]);
+        ref self.jmp(skip);
+        ref self.setBlock(skip);
+        ref self.rt2("truncate", 0, 1);
+        ref self.ret(-1);
+    }
+
     fn genName(ref self, int t) {
         self.f = ir.newFunc("name.{self.tName[t]}", 1);
         self.curBlock = ref self.block();
@@ -798,11 +948,15 @@ impl Gen {
 
     fn genFn(ref self, int fid) {
         let n = self.fnNode[fid];
+        let nm = self.fnName[fid];
         let selfT = self.fnSelf[fid];
         let recv = self.fnRecv[fid];
         var np = self.fnPCount[fid];
         if recv != ast.M_NONE { np += 1; }
         self.f = ir.newFunc(self.prog.funcs[self.fnIr[fid]].name, np);
+        // the runtime's panics and exit never return, so code generation
+        // need not keep registers alive across calls to them
+        self.f.noReturn = self.fnModule[fid] == self.rtModule && (nm == "panic" || nm == "panicIndex" || nm == "panicConv" || nm == "matchFail" || nm == "exit");
         self.curModule = self.fnModule[fid];
         self.retType = self.fnRet[fid];
         self.lName = List<str>();
@@ -848,6 +1002,9 @@ impl Gen {
         }
         let v = ref self.genBlockValue(self.tr.b[n], self.retType);
         if !self.f.terminated(self.curBlock) {
+            let vt = self.lastType;
+            ref self.dropLocals(0, v);
+            self.lastType = vt;
             if self.retType == TY_VOID {
                 ref self.ret(-1);
             } else {
@@ -877,11 +1034,30 @@ impl Gen {
         var v = -1;
         self.lastType = TY_VOID;
         let tail = self.tr.a[b];
+        let mark = self.scopeMarks[self.scopeMarks.len() - 1];
         if tail >= 0 {
-            v = ref self.ownedExpr(tail, want);
+            let li = if self.tr.kind[tail] == ast.N_NAME { self.findLocal(self.tr.s[tail]) } else { -1 };
+            if li >= mark && self.owns(li) {
+                // the block's own local dies here: move it out
+                v = self.lReg[li];
+                self.lastType = self.lType[li];
+            } else {
+                v = ref self.ownedExpr(tail, want);
+            }
         }
+        let t = self.lastType;
+        ref self.dropLocals(mark, v);
         ref self.popScope();
+        self.lastType = t;
+        self.lastOwned = true;
         v
+    }
+
+    // discard drops an owned aggregate value nothing uses.
+    fn discard(ref self, int v) {
+        if v >= 0 && self.lastOwned && self.isAgg(self.lastType) && !self.f.terminated(self.curBlock) {
+            ref self.dropVal(v, self.lastType);
+        }
     }
 
     fn genStmt(ref self, int s) {
@@ -889,11 +1065,11 @@ impl Gen {
         if k == ast.N_LET { ref self.genLet(s); return; }
         if k == ast.N_ASSIGN { ref self.genAssign(s); return; }
         if k == ast.N_EXPRSTMT {
-            ref self.genExpr(self.tr.a[s], -1);
+            ref self.discard(ref self.genExpr(self.tr.a[s], -1));
             return;
         }
         if k == ast.N_IF || k == ast.N_MATCH || k == ast.N_BLOCK {
-            ref self.genExpr(s, -1);
+            ref self.discard(ref self.genExpr(s, -1));
             return;
         }
         if k == ast.N_WHILE {
@@ -906,9 +1082,11 @@ impl Gen {
             ref self.setBlock(body);
             ref self.breakTargets.push(done);
             ref self.contTargets.push(hdr);
-            ref self.genBlockValue(self.tr.b[s], -1);
+            ref self.loopMarks.push(self.lName.len());
+            ref self.discard(ref self.genBlockValue(self.tr.b[s], -1));
             ref self.breakTargets.truncate(self.breakTargets.len() - 1);
             ref self.contTargets.truncate(self.contTargets.len() - 1);
+            ref self.loopMarks.truncate(self.loopMarks.len() - 1);
             ref self.jmp(hdr);
             ref self.setBlock(done);
             return;
@@ -926,14 +1104,16 @@ impl Gen {
             ref self.setBlock(hdr);
             ref self.brcmp(if self.tr.d[s] == 1 { ir.CC_LE } else { ir.CC_LT }, i, hi, body, done);
             ref self.setBlock(body);
+            ref self.loopMarks.push(self.lName.len());
             ref self.pushScope();
             let x = ref self.copyReg(i);
             ref self.addLocal(self.tr.s[s], x, TY_INT, LV_REG, false, ast.M_VALUE);
             ref self.breakTargets.push(done);
             ref self.contTargets.push(cont);
-            ref self.genBlockValue(self.tr.c[s], -1);
+            ref self.discard(ref self.genBlockValue(self.tr.c[s], -1));
             ref self.breakTargets.truncate(self.breakTargets.len() - 1);
             ref self.contTargets.truncate(self.contTargets.len() - 1);
+            ref self.loopMarks.truncate(self.loopMarks.len() - 1);
             ref self.popScope();
             ref self.jmp(cont);
             ref self.setBlock(cont);
@@ -957,14 +1137,16 @@ impl Gen {
             let n = ref self.load(lst, 8, 8);
             ref self.brcmp(ir.CC_LT, i, n, body, done);
             ref self.setBlock(body);
+            ref self.loopMarks.push(self.lName.len());
             ref self.pushScope();
             let x = ref self.elemLoad(lst, i, lt);
             ref self.addLocal(self.tr.s[s], x, self.tElem[lt], LV_REG, false, ast.M_VIEW);
             ref self.breakTargets.push(done);
             ref self.contTargets.push(cont);
-            ref self.genBlockValue(self.tr.b[s], -1);
+            ref self.discard(ref self.genBlockValue(self.tr.b[s], -1));
             ref self.breakTargets.truncate(self.breakTargets.len() - 1);
             ref self.contTargets.truncate(self.contTargets.len() - 1);
+            ref self.loopMarks.truncate(self.loopMarks.len() - 1);
             ref self.popScope();
             ref self.jmp(cont);
             ref self.setBlock(cont);
@@ -976,6 +1158,7 @@ impl Gen {
         if k == ast.N_BREAK || k == ast.N_CONTINUE {
             if self.breakTargets.len() == 0 { self.fail(s, "break or continue outside a loop"); }
             let top = self.breakTargets.len() - 1;
+            ref self.dropLocals(self.loopMarks[top], -1);
             if k == ast.N_BREAK { ref self.jmp(self.breakTargets[top]); } else { ref self.jmp(self.contTargets[top]); }
             ref self.dead();
             return;
@@ -984,6 +1167,7 @@ impl Gen {
             let x = self.tr.a[s];
             if x < 0 {
                 if self.retType != TY_VOID { self.fail(s, "return needs a value"); }
+                ref self.dropLocals(0, -1);
                 ref self.ret(-1);
             } else {
                 var v = -1;
@@ -996,6 +1180,7 @@ impl Gen {
                     v = ref self.ownedExpr(x, self.retType);
                 }
                 if self.lastType != self.retType { self.fail(s, "return type is {self.tName[self.retType]}, not {self.tName[self.lastType]}"); }
+                ref self.dropLocals(0, v);
                 ref self.ret(v);
             }
             ref self.dead();
@@ -1070,11 +1255,16 @@ impl Gen {
         if op == lexer.P_ASSIGN {
             if pk == PL_REG {
                 if self.isAgg(pt) && self.lMode[plocal] == ast.M_REF {
+                    // replace the caller's object in place
+                    ref self.dropFields(preg, pt);
                     ref self.copyInto(preg, v, pt);
+                    ref self.freeShell(v, pt);
                 } else {
+                    if self.isAgg(pt) && self.owns(plocal) { ref self.dropVal(preg, pt); }
                     ref self.mov(preg, v);
                 }
             } else {
+                if self.isAgg(pt) { ref self.dropVal(ref self.load(preg, poff, psize), pt); }
                 ref self.store(preg, poff, v, psize);
             }
             return;
@@ -1382,11 +1572,19 @@ impl Gen {
         if k == ast.N_NEWLIST {
             let et = ref self.resolveType(self.tr.a[e], self.curModule);
             let t = ref self.listOf(et);
-            let r = ref self.rt0("listNew");
+            var r = -1;
+            if self.tr.b[e] >= 0 {
+                let n = ref self.genExpr(self.tr.b[e], TY_INT);
+                if self.lastType != TY_INT { return self.fail(e, "withCapacity takes an int"); }
+                r = ref self.rt2("listWithCap", n, ref self.konst(self.elemSize(t)));
+            } else {
+                r = ref self.rt0("listNew");
+            }
             self.lastType = t;
             self.lastOwned = true;
             return r;
         }
+        if k == ast.N_LISTLIT { return ref self.genListLit(e, want); }
         if k == ast.N_IF { return ref self.genIf(e, want); }
         if k == ast.N_MATCH { return ref self.genMatch(e, want); }
         if k == ast.N_BLOCK {
@@ -1473,6 +1671,33 @@ impl Gen {
         ref self.bin(iop, x, y)
     }
 
+    // genListLit builds [a, b, ...]: a List of the expected element type,
+    // or of the first element's type.
+    fn genListLit(ref self, int e, int want) : int {
+        var et = -1;
+        if want >= 0 && self.tKind[want] == TK_LIST { et = self.tElem[want]; }
+        let n = self.tr.count(e);
+        if et < 0 && n == 0 { return self.fail(e, "an empty list literal needs a known type"); }
+        var vals = List<int>();
+        var i = 0;
+        while i < n {
+            let x = self.tr.kid(e, i);
+            let v = ref self.ownedExpr(x, et);
+            if et < 0 { et = self.lastType; }
+            if self.lastType != et { return self.fail(x, "list element is a {self.tName[self.lastType]}, not a {self.tName[et]}"); }
+            ref vals.push(v);
+            i += 1;
+        }
+        let t = ref self.listOf(et);
+        let l = ref self.rt0("listNew");
+        for v in vals {
+            if self.elemSize(t) == 1 { ref self.rt2("push1", l, v); } else { ref self.rt2("push8", l, v); }
+        }
+        self.lastType = t;
+        self.lastOwned = true;
+        l
+    }
+
     fn genInterp(ref self, int e) : int {
         let sb = ref self.rt0("sbNew");
         var i = 0;
@@ -1497,6 +1722,7 @@ impl Gen {
             i += 1;
         }
         let r = ref self.rt1("sbStr", sb);
+        ref self.rt1("sbFree", sb);
         self.lastType = TY_STR;
         self.lastOwned = true;
         r
@@ -1748,6 +1974,7 @@ impl Gen {
                 if self.fnRecv[fid] == ast.M_REF { ref self.checkMutable(obj); }
                 var recv = objv;
                 if self.fnRecv[fid] == ast.M_VALUE && !owned { recv = ref self.cloneVal(objv, t); }
+                self.recvOwned = owned;
                 return ref self.genUserCall(e, fid, recv, t);
             }
             return self.fail(e, "{self.tName[t]} has no method {m}");
@@ -1759,7 +1986,16 @@ impl Gen {
         let np = self.fnPCount[fid];
         self.argCount(e, np);
         var args = List<int>();
-        if recv >= 0 { ref args.push(recv); }
+        // owned temporaries the callee only borrows, dropped after the call
+        var temps = List<int>();
+        var tempTypes = List<int>();
+        if recv >= 0 {
+            ref args.push(recv);
+            if self.recvOwned && self.fnRecv[fid] != ast.M_VALUE && self.isAgg(recvType) {
+                ref temps.push(recv);
+                ref tempTypes.push(recvType);
+            }
+        }
         var i = 0;
         while i < np {
             let pi = self.fnPStart[fid] + i;
@@ -1778,7 +2014,12 @@ impl Gen {
                     ref args.push(ref self.genAddr(a, t));
                 }
             } else if mode == ast.M_VIEW {
-                ref args.push(ref self.viewArg(e, i, t));
+                let v = ref self.viewArg(e, i, t);
+                ref args.push(v);
+                if self.lastOwned && self.isAgg(t) {
+                    ref temps.push(v);
+                    ref tempTypes.push(t);
+                }
             } else {
                 ref args.push(ref self.typedArg(e, i, t));
             }
@@ -1787,6 +2028,11 @@ impl Gen {
         let irFn = ref self.requestFn(fid);
         let rt = self.fnRet[fid];
         let r = ref self.call(irFn, args, rt != TY_VOID);
+        var q = 0;
+        while q < temps.len() {
+            ref self.dropVal(temps[q], tempTypes[q]);
+            q += 1;
+        }
         self.lastType = rt;
         self.lastOwned = true;
         r
@@ -2030,17 +2276,21 @@ impl Gen {
             self.lastType = TY_VOID;
             return -1;
         }
-        if m == "clear" {
-            self.argCount(e, 0);
+        if m == "clear" || m == "truncate" {
+            self.argCount(e, if m == "clear" { 0 } else { 1 });
             ref self.checkMutable(self.tr.a[self.tr.a[e]]);
-            ref self.store(l, 8, ref self.konst(0), 8);
-            self.lastType = TY_VOID;
-            return -1;
-        }
-        if m == "truncate" {
-            self.argCount(e, 1);
-            ref self.checkMutable(self.tr.a[self.tr.a[e]]);
-            ref self.rt2("truncate", l, ref self.typedArg(e, 0, TY_INT));
+            let n = if m == "clear" { ref self.konst(0) } else { ref self.typedArg(e, 0, TY_INT) };
+            if self.isAgg(et) {
+                let fnId = ref self.truncFn(t);
+                var args = List<int>();
+                ref args.push(l);
+                ref args.push(n);
+                ref self.call(fnId, args, false);
+            } else if m == "clear" {
+                ref self.store(l, 8, n, 8);
+            } else {
+                ref self.rt2("truncate", l, n);
+            }
             self.lastType = TY_VOID;
             return -1;
         }

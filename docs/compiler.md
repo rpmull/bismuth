@@ -249,6 +249,22 @@ while SPIR-V needs typed access chains and structured control flow. The
 CPU copies of the same functions go through the normal pipeline. Programs
 without shader stages compile exactly as before.
 
+## Self-hosted compiler (`selfhost/`)
+
+A second Bismuth compiler, written in Bismuth, lives in `selfhost/`: about
+7,300 lines covering the subset of the language they are written in
+(structs, plain enums, `match`, `List`, `str`, `StrBuf`, modules,
+`ref`/`view`, value semantics and drops), compiling straight to static
+x86-64 Linux executables with a runtime of its own over system calls. `bic`
+builds it once; that build builds it again, and the result builds a
+byte-identical copy of itself. It has its own optimizer (copy and constant
+propagation, local value numbering with load forwarding, inlining, dead-code
+elimination) and a linear-scan register allocator; built by itself it
+compiles its own source in about 1.5 times the time the `bic -O2` build of
+the same source takes. `go test ./tests -run SelfHost` checks the fixed
+point and runs its test programs through both builds. The design is in
+[selfhost/README.md](../selfhost/README.md).
+
 ## Performance
 
 `bench/run.sh` builds each benchmark in every profile, its C twin with

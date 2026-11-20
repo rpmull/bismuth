@@ -1,8 +1,866 @@
-// opt: IR optimizations (filled in below) and an IR printer.
+// opt: IR optimizations and an IR printer.
+//
+// The IR is not in SSA form, but most registers are assigned once (the
+// temporaries lowering creates, and let bindings). A register with a
+// single definition holds one value wherever it is read, since its
+// definition comes before every use. The passes rely on that:
+//
+//   - copy propagation: d = s with d and s each assigned once
+//   - constant folding and algebraic simplification
+//   - local value numbering: repeated arithmetic, address computations and
+//     loads within a block reuse the first result; a store forwards its
+//     value to later loads of the same address until memory may change
+//   - dead code elimination of unused pure instructions
+//   - branch folding, jump threading and merging a block into its only
+//     predecessor
+//   - inlining of small functions, then the passes again on the result
 
 import ir;
+import util;
+
+const INLINE_MAX = 30;
+const INLINE_TINY = 0;
+const INLINE_SLACK = 60;
+const CALLER_MAX = 3000;
 
 fn optimize(ref ir.Program p) {
+    var i = 0;
+    while i < p.funcs.len() {
+        simplify(ref p.funcs[i]);
+        i += 1;
+    }
+    var round = 0;
+    while round < 2 {
+        var any = false;
+        var sizes = List<int>.withCapacity(p.funcs.len());
+        var g = 0;
+        while g < p.funcs.len() {
+            ref sizes.push(if inlinable(p.funcs[g], g) { instCount(p.funcs[g]) } else { -1 });
+            g += 1;
+        }
+        i = 0;
+        while i < p.funcs.len() {
+            if inlineCalls(ref p, i, sizes) {
+                simplify(ref p.funcs[i]);
+                any = true;
+            }
+            i += 1;
+        }
+        if !any { break; }
+        round += 1;
+    }
+    removeDead(ref p);
+}
+
+// ---------------------------------------------------------------- facts
+
+// Facts records, per register, how many times it is assigned and by which
+// instruction (for registers assigned once).
+struct Facts {
+    List<int> defCount;
+    List<int> defInst;
+    List<int> useCount;
+}
+
+fn facts(view ir.Func f) : Facts {
+    var fa = Facts { defCount: List<int>(), defInst: List<int>(), useCount: List<int>() };
+    var v = 0;
+    while v < f.nvregs {
+        ref fa.defCount.push(if v < f.nparams { 1 } else { 0 });
+        ref fa.defInst.push(-1);
+        ref fa.useCount.push(0);
+        v += 1;
+    }
+    for blk in f.blocks {
+        for i in blk {
+            if f.hasDst(i) {
+                let d = f.dst[i];
+                fa.defCount[d] += 1;
+                fa.defInst[d] = i;
+            }
+            let nu = f.useCount(i);
+            var k = 0;
+            while k < nu {
+                fa.useCount[f.useAt(i, k)] += 1;
+                k += 1;
+            }
+        }
+    }
+    fa
+}
+
+fn single(view Facts fa, int v) : bool { fa.defCount[v] == 1 }
+
+fn isConst(view ir.Func f, view Facts fa, int v) : bool {
+    fa.defCount[v] == 1 && fa.defInst[v] >= 0 && f.op[fa.defInst[v]] == ir.O_CONST
+}
+
+fn constOf(view ir.Func f, view Facts fa, int v) : int { f.imm[fa.defInst[v]] }
+
+// ---------------------------------------------------------------- operands
+
+// replaceUses rewrites the register operands of instruction i through map.
+fn replaceUses(ref ir.Func f, int i, view List<int> map) : bool {
+    let o = f.op[i];
+    var changed = false;
+    if o == ir.O_CONST || o == ir.O_GADDR || o == ir.O_SLOT || o == ir.O_JMP || o == ir.O_NOP { return false; }
+    if o == ir.O_CALL || o == ir.O_SYSCALL {
+        var k = 0;
+        while k < f.b[i] {
+            let j = f.a[i] + k;
+            let r = map[f.args[j]];
+            if r != f.args[j] {
+                f.args[j] = r;
+                changed = true;
+            }
+            k += 1;
+        }
+        return changed;
+    }
+    if f.a[i] >= 0 {
+        let r = map[f.a[i]];
+        if r != f.a[i] {
+            f.a[i] = r;
+            changed = true;
+        }
+    }
+    let two = !(o == ir.O_MOV || o == ir.O_NEG || o == ir.O_NOT || o == ir.O_LOAD || o == ir.O_BR || o == ir.O_RET);
+    if two && f.b[i] >= 0 {
+        let r = map[f.b[i]];
+        if r != f.b[i] {
+            f.b[i] = r;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn setOp(ref ir.Func f, int i, int op, int a, int b, int imm) {
+    f.op[i] = op;
+    f.a[i] = a;
+    f.b[i] = b;
+    f.imm[i] = imm;
+}
+
+fn isPow2(int v) : int {
+    if v <= 0 { return -1; }
+    var k = 0;
+    var x = 1;
+    while x < v && k < 62 {
+        x *= 2;
+        k += 1;
+    }
+    if x == v { k } else { -1 }
+}
+
+fn fitsSmall(int v) : bool { v > -1073741824 && v < 1073741824 }
+
+// ---------------------------------------------------------------- simplify
+
+fn simplify(ref ir.Func f) {
+    var iter = 0;
+    while iter < 4 {
+        var changed = false;
+        removeUnreachable(ref f);
+        // propagation, folding and value numbering change operands and
+        // turn definitions into simpler ones, but never add or remove a
+        // definition, so one set of facts serves all three
+        let fa = facts(f);
+        if propagate(ref f, fa) { changed = true; }
+        if fold(ref f, fa) { changed = true; }
+        if f.nvregs == fa.defCount.len() {
+            if valueNumber(ref f, fa) { changed = true; }
+        }
+        if f.nvregs == fa.defCount.len() {
+            if dce(ref f, fa) { changed = true; }
+        }
+        if threadJumps(ref f) { changed = true; }
+        if mergeBlocks(ref f) { changed = true; }
+        if !changed { break; }
+        iter += 1;
+    }
+    compact(ref f);
+}
+
+// compact rebuilds f with only the instructions its blocks still hold,
+// numbering them and its registers densely (parameters keep theirs).
+fn compact(ref ir.Func f) {
+    var g = ir.newFunc(f.name, f.nparams);
+    g.noReturn = f.noReturn;
+    g.nslots = f.nslots;
+    var regMap = util.ints(f.nvregs, -1);
+    var p = 0;
+    while p < f.nparams {
+        regMap[p] = p;
+        p += 1;
+    }
+    var b = 0;
+    while b < f.blocks.len() {
+        ref g.newBlock();
+        b += 1;
+    }
+    b = 0;
+    while b < f.blocks.len() {
+        for i in f.blocks[b] {
+            let o = f.op[i];
+            let nu = f.useCount(i);
+            var dst = f.dst[i];
+            if f.hasDst(i) {
+                if regMap[dst] < 0 { regMap[dst] = ref g.newReg(); }
+                dst = regMap[dst];
+            }
+            var a = f.a[i];
+            var bb = f.b[i];
+            if o == ir.O_CALL || o == ir.O_SYSCALL {
+                a = g.args.len();
+                var k = 0;
+                while k < nu {
+                    let u = f.args[f.a[i] + k];
+                    if regMap[u] < 0 { regMap[u] = ref g.newReg(); }
+                    ref g.args.push(regMap[u]);
+                    k += 1;
+                }
+            } else {
+                if nu >= 1 {
+                    if regMap[a] < 0 { regMap[a] = ref g.newReg(); }
+                    a = regMap[a];
+                }
+                if nu >= 2 {
+                    if regMap[bb] < 0 { regMap[bb] = ref g.newReg(); }
+                    bb = regMap[bb];
+                }
+            }
+            let ni = ref g.inst(o, dst, a, bb, f.c[i], f.d[i], f.imm[i]);
+            ref g.blocks[b].push(ni);
+        }
+        b += 1;
+    }
+    f = g;
+}
+
+fn removeUnreachable(ref ir.Func f) {
+    let nb = f.blocks.len();
+    var seen = util.bools(nb, false);
+    var i = 0;
+    var stack = List<int>();
+    ref stack.push(0);
+    seen[0] = true;
+    while stack.len() > 0 {
+        let b = stack[stack.len() - 1];
+        ref stack.truncate(stack.len() - 1);
+        var q = 0;
+        while q < f.succCount(b) {
+            let s = f.succAt(b, q);
+            if !seen[s] {
+                seen[s] = true;
+                ref stack.push(s);
+            }
+            q += 1;
+        }
+    }
+    i = 0;
+    while i < nb {
+        if !seen[i] && f.blocks[i].len() > 0 { ref f.blocks[i].clear(); }
+        i += 1;
+    }
+}
+
+// propagate replaces each register copied once from a register assigned
+// once with the original.
+fn propagate(ref ir.Func f, view Facts fa) : bool {
+    var map = List<int>.withCapacity(f.nvregs);
+    var v = 0;
+    while v < f.nvregs {
+        ref map.push(v);
+        v += 1;
+    }
+    var any = false;
+    for blk in f.blocks {
+        for i in blk {
+            if f.op[i] == ir.O_MOV {
+                let d = f.dst[i];
+                let s = f.a[i];
+                if d != s && single(fa, d) && single(fa, s) && (fa.defInst[s] >= 0 || s < f.nparams) {
+                    map[d] = s;
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any { return false; }
+    // resolve chains
+    v = 0;
+    while v < f.nvregs {
+        var r = map[v];
+        var guard = 0;
+        while map[r] != r && guard < 64 {
+            r = map[r];
+            guard += 1;
+        }
+        map[v] = r;
+        v += 1;
+    }
+    var changed = false;
+    for blk in f.blocks {
+        for i in blk {
+            if replaceUses(ref f, i, map) { changed = true; }
+        }
+    }
+    changed
+}
+
+fn fold(ref ir.Func f, view Facts fa) : bool {
+    var changed = false;
+    var b = 0;
+    while b < f.blocks.len() {
+        var k = 0;
+        while k < f.blocks[b].len() {
+            let i = f.blocks[b][k];
+            let nv = f.nvregs;
+            if foldInst(ref f, fa, i) {
+                changed = true;
+                // a new register makes the facts stale: start over
+                if f.nvregs != nv { return true; }
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+    changed
+}
+
+fn foldInst(ref ir.Func f, view Facts fa, int i) : bool {
+    let o = f.op[i];
+    let a = f.a[i];
+    let b = f.b[i];
+    if o >= ir.O_ADD && o <= ir.O_SHR {
+        let ca = isConst(f, fa, a);
+        let cb = isConst(f, fa, b);
+        if ca && cb {
+            let x = constOf(f, fa, a);
+            let y = constOf(f, fa, b);
+            var ok = fitsSmall(x) && fitsSmall(y);
+            var r = 0;
+            if ok {
+                r = match o {
+                    3 => x + y,
+                    4 => x - y,
+                    5 => if x > -65536 && x < 65536 && y > -65536 && y < 65536 { x * y } else { 0 },
+                    6 => if y != 0 { x / y } else { 0 },
+                    7 => if y != 0 { x % y } else { 0 },
+                    8 => x & y,
+                    9 => x | y,
+                    10 => x ^ y,
+                    11 => if y >= 0 && y < 24 && x >= 0 && x < 1048576 { x << y } else { 0 },
+                    _ => if y >= 0 && y < 63 { x >> y } else { 0 },
+                };
+                if o == ir.O_MUL && !(x > -65536 && x < 65536 && y > -65536 && y < 65536) { ok = false; }
+                if (o == ir.O_DIV || o == ir.O_REM) && y == 0 { ok = false; }
+                if o == ir.O_SHL && !(y >= 0 && y < 24 && x >= 0 && x < 1048576) { ok = false; }
+                if o == ir.O_SHR && !(y >= 0 && y < 63) { ok = false; }
+            }
+            if ok {
+                setOp(ref f, i, ir.O_CONST, -1, -1, r);
+                return true;
+            }
+            return false;
+        }
+        if cb {
+            let y = constOf(f, fa, b);
+            if (y == 0 && (o == ir.O_ADD || o == ir.O_SUB || o == ir.O_OR || o == ir.O_XOR || o == ir.O_SHL || o == ir.O_SHR)) || (y == 1 && (o == ir.O_MUL || o == ir.O_DIV)) {
+                setOp(ref f, i, ir.O_MOV, a, -1, 0);
+                return true;
+            }
+            if y == 0 && (o == ir.O_MUL || o == ir.O_AND) {
+                setOp(ref f, i, ir.O_CONST, -1, -1, 0);
+                return true;
+            }
+            if o == ir.O_MUL {
+                let k = isPow2(y);
+                if k > 0 {
+                    // turn x * 2^k into x << k, reusing b's slot for a new constant
+                    let c = ref f.newReg();
+                    let ci = ref f.inst(ir.O_CONST, c, -1, -1, -1, -1, k);
+                    ref insertBefore(ref f, i, ci);
+                    setOp(ref f, i, ir.O_SHL, a, c, 0);
+                    return true;
+                }
+            }
+        }
+        if ca && (o == ir.O_ADD || o == ir.O_MUL || o == ir.O_AND || o == ir.O_OR || o == ir.O_XOR) {
+            let x = constOf(f, fa, a);
+            if (x == 0 && (o == ir.O_ADD || o == ir.O_OR || o == ir.O_XOR)) || (x == 1 && o == ir.O_MUL) {
+                setOp(ref f, i, ir.O_MOV, b, -1, 0);
+                return true;
+            }
+        }
+        return false;
+    }
+    if o == ir.O_CMP && isConst(f, fa, a) && isConst(f, fa, b) {
+        let r = if ir.evalCC(f.c[i], constOf(f, fa, a), constOf(f, fa, b)) { 1 } else { 0 };
+        setOp(ref f, i, ir.O_CONST, -1, -1, r);
+        return true;
+    }
+    if o == ir.O_BRCMP {
+        if isConst(f, fa, a) && isConst(f, fa, b) {
+            let t = if ir.evalCC(f.c[i], constOf(f, fa, a), constOf(f, fa, b)) { f.imm[i] } else { f.d[i] };
+            setOp(ref f, i, ir.O_JMP, t, -1, 0);
+            return true;
+        }
+        if f.imm[i] == f.d[i] {
+            setOp(ref f, i, ir.O_JMP, f.imm[i], -1, 0);
+            return true;
+        }
+        // branch on (x cc y) != 0 or == 0: branch on the comparison itself
+        if (f.c[i] == ir.CC_NE || f.c[i] == ir.CC_EQ) && isConst(f, fa, b) && constOf(f, fa, b) == 0 && single(fa, a) && fa.defInst[a] >= 0 {
+            let di = fa.defInst[a];
+            if f.op[di] == ir.O_CMP && single(fa, f.a[di]) && single(fa, f.b[di]) {
+                let cc = if f.c[i] == ir.CC_NE { f.c[di] } else { ir.negateCC(f.c[di]) };
+                f.a[i] = f.a[di];
+                f.b[i] = f.b[di];
+                f.c[i] = cc;
+                return true;
+            }
+        }
+        return false;
+    }
+    if o == ir.O_BR && isConst(f, fa, a) {
+        let t = if constOf(f, fa, a) != 0 { f.b[i] } else { f.c[i] };
+        setOp(ref f, i, ir.O_JMP, t, -1, 0);
+        return true;
+    }
+    false
+}
+
+// insertBefore puts instruction ni just before instruction i in its block.
+fn insertBefore(ref ir.Func f, int i, int ni) {
+    var b = 0;
+    while b < f.blocks.len() {
+        var k = 0;
+        let n = f.blocks[b].len();
+        while k < n {
+            if f.blocks[b][k] == i {
+                var nl = List<int>();
+                var j = 0;
+                while j < n {
+                    if j == k { ref nl.push(ni); }
+                    ref nl.push(f.blocks[b][j]);
+                    j += 1;
+                }
+                f.blocks[b] = nl;
+                return;
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+}
+
+// ---------------------------------------------------------------- value numbering
+
+fn lvnKey(int op, int a, int b, int c, int imm, int epoch) : int {
+    var h = op * 1000003 + (a + 7) * 8191;
+    h = (h & 268435455) * 31 + (b + 7) * 131 + (c + 3) * 17;
+    h = (h & 268435455) * 31 + (imm & 268435455) + epoch * 65537;
+    h & 1073741823
+}
+
+fn valueNumber(ref ir.Func f, view Facts fa) : bool {
+    var changed = false;
+    var table = util.IntMap.withSize(f.op.len() * 2);
+    // stamp[i] is the block whose table entry instruction i is; entries of
+    // other blocks are ignored
+    var stamp = util.ints(f.op.len(), -1);
+    var n = 0;
+    var b = 0;
+    while b < f.blocks.len() {
+        var epoch = 0;
+        var k = 0;
+        while k < f.blocks[b].len() {
+            let i = f.blocks[b][k];
+            let o = f.op[i];
+            if o == ir.O_STORE || o == ir.O_CALL || o == ir.O_SYSCALL {
+                epoch += 1;
+                if o == ir.O_STORE && f.c[i] == 8 && single(fa, f.a[i]) && single(fa, f.b[i]) {
+                    // forward the stored value to later loads of the address
+                    let key = lvnKey(ir.O_LOAD, f.a[i], -1, 8, f.imm[i], epoch + b * 4096);
+                    ref table.put(key, i + 1000000000);
+                    stamp[i] = b;
+                }
+            } else if f.hasDst(i) && single(fa, f.dst[i]) {
+                let pure = (o >= ir.O_ADD && o <= ir.O_LOAD && o != ir.O_DIV && o != ir.O_REM) || o == ir.O_GADDR || o == ir.O_SLOT || o == ir.O_CONST;
+                var operandsOk = pure;
+                if pure && o != ir.O_CONST && o != ir.O_GADDR && o != ir.O_SLOT {
+                    if !single(fa, f.a[i]) { operandsOk = false; }
+                    let unaryOp = o == ir.O_NEG || o == ir.O_NOT || o == ir.O_LOAD;
+                    if !unaryOp && !single(fa, f.b[i]) { operandsOk = false; }
+                }
+                if pure && operandsOk {
+                    let bb = if o == ir.O_NEG || o == ir.O_NOT || o == ir.O_LOAD { -1 } else { f.b[i] };
+                    let ep = (if o == ir.O_LOAD { epoch } else { 0 }) + b * 4096;
+                    let key = lvnKey(o, f.a[i], bb, f.c[i], f.imm[i], ep);
+                    let prev = table.get(key);
+                    var hit = -1;
+                    if prev >= 1000000000 {
+                        let si = prev - 1000000000;
+                        if stamp[si] == b && o == ir.O_LOAD && f.a[si] == f.a[i] && f.imm[si] == f.imm[i] && f.c[i] == 8 { hit = f.b[si]; }
+                    } else if prev >= 0 && stamp[prev] == b {
+                        if f.op[prev] == o && f.a[prev] == f.a[i] && f.c[prev] == f.c[i] && f.imm[prev] == f.imm[i] && (bb < 0 || f.b[prev] == f.b[i]) {
+                            hit = f.dst[prev];
+                        }
+                    }
+                    if hit >= 0 && hit != f.dst[i] {
+                        setOp(ref f, i, ir.O_MOV, hit, -1, 0);
+                        changed = true;
+                    } else if hit < 0 {
+                        ref table.put(key, i);
+                        stamp[i] = b;
+                    }
+                }
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------- dead code
+
+fn dce(ref ir.Func f, view Facts fa) : bool {
+    var counts = util.ints(f.nvregs, 0);
+    var v = 0;
+    for blk in f.blocks {
+        for i in blk {
+            let nu = f.useCount(i);
+            var k = 0;
+            while k < nu {
+                counts[f.useAt(i, k)] += 1;
+                k += 1;
+            }
+        }
+    }
+    var dead = util.bools(f.op.len(), false);
+    var n = 0;
+    var work = List<int>();
+    for blk in f.blocks {
+        for i in blk {
+            if f.hasDst(i) && f.isPure(i) && counts[f.dst[i]] == 0 {
+                ref work.push(i);
+            } else if f.op[i] == ir.O_MOV && f.a[i] == f.dst[i] {
+                ref work.push(i);
+            }
+        }
+    }
+    if work.len() == 0 { return false; }
+    while work.len() > 0 {
+        let i = work[work.len() - 1];
+        ref work.truncate(work.len() - 1);
+        if dead[i] { continue; }
+        dead[i] = true;
+        let nu = f.useCount(i);
+        var k = 0;
+        while k < nu {
+            let u = f.useAt(i, k);
+            counts[u] -= 1;
+            if counts[u] == 0 && fa.defCount[u] == 1 {
+                let di = fa.defInst[u];
+                if di >= 0 && !dead[di] && f.isPure(di) { ref work.push(di); }
+            }
+            k += 1;
+        }
+    }
+    var b = 0;
+    while b < f.blocks.len() {
+        var any = false;
+        for i in f.blocks[b] { if dead[i] { any = true; } }
+        if any {
+            var keep = List<int>();
+            for i in f.blocks[b] { if !dead[i] { ref keep.push(i); } }
+            f.blocks[b] = keep;
+        }
+        b += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------- control flow
+
+fn retarget(view ir.Func f, view List<int> fwd, int t) : int {
+    var x = t;
+    var guard = 0;
+    while fwd[x] >= 0 && fwd[x] != x && guard < 32 {
+        x = fwd[x];
+        guard += 1;
+    }
+    x
+}
+
+// threadJumps sends branches to empty blocks straight to their targets.
+fn threadJumps(ref ir.Func f) : bool {
+    var fwd = List<int>();
+    var b = 0;
+    var any = false;
+    while b < f.blocks.len() {
+        var t = -1;
+        if b != 0 && f.blocks[b].len() == 1 {
+            let i = f.blocks[b][0];
+            if f.op[i] == ir.O_JMP && f.a[i] != b {
+                t = f.a[i];
+                any = true;
+            }
+        }
+        ref fwd.push(t);
+        b += 1;
+    }
+    if !any { return false; }
+    var changed = false;
+    b = 0;
+    while b < f.blocks.len() {
+        let n = f.blocks[b].len();
+        if n > 0 {
+            let i = f.blocks[b][n - 1];
+            let o = f.op[i];
+            if o == ir.O_JMP {
+                let t = retarget(f, fwd, f.a[i]);
+                if t != f.a[i] {
+                    f.a[i] = t;
+                    changed = true;
+                }
+            } else if o == ir.O_BR {
+                let t = retarget(f, fwd, f.b[i]);
+                let e = retarget(f, fwd, f.c[i]);
+                if t != f.b[i] || e != f.c[i] {
+                    f.b[i] = t;
+                    f.c[i] = e;
+                    changed = true;
+                }
+            } else if o == ir.O_BRCMP {
+                let t = retarget(f, fwd, f.imm[i]);
+                let e = retarget(f, fwd, f.d[i]);
+                if t != f.imm[i] || e != f.d[i] {
+                    f.imm[i] = t;
+                    f.d[i] = e;
+                    changed = true;
+                }
+            }
+        }
+        b += 1;
+    }
+    changed
+}
+
+// mergeBlocks appends a block to its predecessor when that predecessor
+// jumps only to it and nothing else jumps to it.
+fn mergeBlocks(ref ir.Func f) : bool {
+    let nb = f.blocks.len();
+    var preds = util.ints(nb, 0);
+    var i = 0;
+    var b = 0;
+    while b < nb {
+        var q = 0;
+        while q < f.succCount(b) {
+            preds[f.succAt(b, q)] += 1;
+            q += 1;
+        }
+        b += 1;
+    }
+    var changed = false;
+    b = 0;
+    while b < nb {
+        var n = f.blocks[b].len();
+        while n > 0 {
+            let last = f.blocks[b][n - 1];
+            if f.op[last] != ir.O_JMP { break; }
+            let t = f.a[last];
+            if t == b || t == 0 || preds[t] != 1 || f.blocks[t].len() == 0 { break; }
+            ref f.blocks[b].truncate(n - 1);
+            var moved = List<int>();
+            for x in f.blocks[t] { ref moved.push(x); }
+            for x in moved { ref f.blocks[b].push(x); }
+            ref f.blocks[t].clear();
+            preds[t] = 0;
+            changed = true;
+            n = f.blocks[b].len();
+        }
+        b += 1;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------- inlining
+
+fn instCount(view ir.Func f) : int {
+    var n = 0;
+    for blk in f.blocks { n += blk.len(); }
+    n
+}
+
+// inlinable reports whether calls to f (function g) may be replaced by its body.
+fn inlinable(view ir.Func f, int g) : bool {
+    if f.noReturn || f.blocks.len() == 0 || instCount(f) > INLINE_MAX { return false; }
+    for blk in f.blocks {
+        for i in blk {
+            // recursion, and system calls (the runtime's slow paths)
+            if f.op[i] == ir.O_CALL && f.imm[i] == g { return false; }
+            if f.op[i] == ir.O_SYSCALL { return false; }
+        }
+    }
+    true
+}
+
+// inlineCalls inlines the small functions f calls, one level deep: calls
+// inside the copies it makes wait for the next round. sizes[g] is g's size,
+// or -1 when g cannot be inlined. Tiny functions (accessors, the list
+// runtime's fast paths) are always inlined, up to CALLER_MAX; others while
+// the caller has grown by at most half its size plus INLINE_SLACK.
+fn inlineCalls(ref ir.Program p, int fi, view List<int> sizes) : bool {
+    var changed = false;
+    let size0 = instCount(p.funcs[fi]);
+    let budget = size0 + size0 / 2 + INLINE_SLACK;
+    var size = size0;
+    var copied = List<bool>();
+    var b = 0;
+    while b < p.funcs[fi].blocks.len() {
+        while copied.len() < p.funcs[fi].blocks.len() { ref copied.push(false); }
+        if copied[b] {
+            b += 1;
+            continue;
+        }
+        var k = 0;
+        while k < p.funcs[fi].blocks[b].len() {
+            let i = p.funcs[fi].blocks[b][k];
+            let target = if p.funcs[fi].op[i] == ir.O_CALL { p.funcs[fi].imm[i] } else { -1 };
+            let gs = if target >= 0 && target != fi { sizes[target] } else { -1 };
+            if gs >= 0 && size < CALLER_MAX && (gs <= INLINE_TINY || size < budget) {
+                size += gs;
+                let callee = p.funcs[target];
+                let first = p.funcs[fi].blocks.len();
+                inlineAt(ref p.funcs[fi], b, k, callee);
+                while copied.len() < p.funcs[fi].blocks.len() { ref copied.push(false); }
+                // the callee's copied blocks; the last new block holds the rest of b
+                var c = first;
+                while c < p.funcs[fi].blocks.len() - 1 {
+                    copied[c] = true;
+                    c += 1;
+                }
+                changed = true;
+                k = p.funcs[fi].blocks[b].len();
+            } else {
+                k += 1;
+            }
+        }
+        b += 1;
+    }
+    changed
+}
+
+// inlineAt replaces the call at position k of block b with a copy of g.
+fn inlineAt(ref ir.Func f, int b, int k, view ir.Func g) {
+    let call = f.blocks[b][k];
+    let regBase = f.nvregs;
+    f.nvregs += g.nvregs;
+    let slotBase = f.nslots;
+    f.nslots += g.nslots;
+    let blockBase = f.blocks.len();
+    var bi = 0;
+    while bi < g.blocks.len() {
+        ref f.newBlock();
+        bi += 1;
+    }
+    let cont = ref f.newBlock();
+    // the instructions after the call move to cont
+    var rest = List<int>();
+    var j = k + 1;
+    while j < f.blocks[b].len() {
+        ref rest.push(f.blocks[b][j]);
+        j += 1;
+    }
+    f.blocks[cont] = rest;
+    ref f.blocks[b].truncate(k);
+    // arguments into the callee's parameter registers
+    var p = 0;
+    while p < g.nparams {
+        let arg = f.args[f.a[call] + p];
+        let mi = ref f.inst(ir.O_MOV, regBase + p, arg, -1, -1, -1, 0);
+        ref f.blocks[b].push(mi);
+        p += 1;
+    }
+    let ji = ref f.inst(ir.O_JMP, -1, blockBase, -1, -1, -1, 0);
+    ref f.blocks[b].push(ji);
+    let dst = f.dst[call];
+    bi = 0;
+    while bi < g.blocks.len() {
+        for gi in g.blocks[bi] {
+            let o = g.op[gi];
+            var ni = -1;
+            if o == ir.O_RET {
+                if dst >= 0 && g.a[gi] >= 0 {
+                    let mi = ref f.inst(ir.O_MOV, dst, g.a[gi] + regBase, -1, -1, -1, 0);
+                    ref f.blocks[blockBase + bi].push(mi);
+                }
+                ni = ref f.inst(ir.O_JMP, -1, cont, -1, -1, -1, 0);
+            } else if o == ir.O_CALL || o == ir.O_SYSCALL {
+                let start = f.args.len();
+                var q = 0;
+                while q < g.b[gi] {
+                    ref f.args.push(g.args[g.a[gi] + q] + regBase);
+                    q += 1;
+                }
+                let nd = if g.dst[gi] >= 0 { g.dst[gi] + regBase } else { -1 };
+                ni = ref f.inst(o, nd, start, g.b[gi], -1, -1, g.imm[gi]);
+            } else if o == ir.O_JMP {
+                ni = ref f.inst(o, -1, g.a[gi] + blockBase, -1, -1, -1, 0);
+            } else if o == ir.O_BR {
+                ni = ref f.inst(o, -1, g.a[gi] + regBase, g.b[gi] + blockBase, g.c[gi] + blockBase, -1, 0);
+            } else if o == ir.O_BRCMP {
+                ni = ref f.inst(o, -1, g.a[gi] + regBase, g.b[gi] + regBase, g.c[gi], g.d[gi] + blockBase, g.imm[gi] + blockBase);
+            } else if o == ir.O_SLOT {
+                ni = ref f.inst(o, g.dst[gi] + regBase, -1, -1, -1, -1, g.imm[gi] + slotBase);
+            } else {
+                let na = if g.a[gi] >= 0 { g.a[gi] + regBase } else { -1 };
+                let nb = if g.b[gi] >= 0 { g.b[gi] + regBase } else { -1 };
+                let nd = if g.dst[gi] >= 0 { g.dst[gi] + regBase } else { -1 };
+                ni = ref f.inst(o, nd, na, nb, g.c[gi], g.d[gi], g.imm[gi]);
+            }
+            ref f.blocks[blockBase + bi].push(ni);
+        }
+        bi += 1;
+    }
+}
+
+// removeDead empties functions no call reaches from the entry points.
+fn removeDead(ref ir.Program p) {
+    let n = p.funcs.len();
+    var live = util.bools(n, false);
+    var i = 0;
+    var stack = List<int>();
+    ref stack.push(p.entry);
+    ref stack.push(p.initFn);
+    ref stack.push(p.exitFn);
+    for s in stack { live[s] = true; }
+    while stack.len() > 0 {
+        let g = stack[stack.len() - 1];
+        ref stack.truncate(stack.len() - 1);
+        for blk in p.funcs[g].blocks {
+            for x in blk {
+                if p.funcs[g].op[x] == ir.O_CALL && !live[p.funcs[g].imm[x]] {
+                    live[p.funcs[g].imm[x]] = true;
+                    ref stack.push(p.funcs[g].imm[x]);
+                }
+            }
+        }
+    }
+    i = 0;
+    while i < n {
+        if !live[i] {
+            let name = p.funcs[i].name;
+            let nr = p.funcs[i].noReturn;
+            p.funcs[i] = ir.newFunc(name, 0);
+            p.funcs[i].noReturn = nr;
+        }
+        i += 1;
+    }
 }
 
 fn opName(int o) : str {
