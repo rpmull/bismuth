@@ -48,6 +48,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
+| `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
@@ -310,4 +311,48 @@ copied as written. `%-d` (and so on) drops the padding. English names only.
 `%z`, `%Z` and `%s` know the offset on a `ZonedDateTime` and a `Timestamp`
 (UTC); on a `DateTime`, `%z` and `%Z` print nothing and `%s` reads it as
 UTC.
+
+## cli
+
+`import std.cli;`. A `Command` declares flags, positional arguments and
+subcommands; `parse(args)` reads a `List<str>` (the arguments without the
+program's name) into `Matches`, or stops with a `CliError`. Tests pass
+their own lists; `parseOs()` reads `os.args()` from index 1, and with
+`parseOrExit(args)` prints the help and exits with 0 on `--help`, or
+prints the error and usage to stderr and exits with 2.
+
+| Declare (`ref cmd.…`) | Read (`m.…`) | |
+|---|---|---|
+| `boolFlag(name, short = null, help = "")` | `bool(name)` | false unless given; `--name=true/false` (also `yes/no`, `on/off`, `1/0`) |
+| `intFlag(name, short, help, def = 0, required = false, valueName = "N")` | `int(name)` | read with `str.parseInt` |
+| `floatFlag(..., f64 def = 0.0, ..., valueName = "X")` | `float(name)` | read with `str.parseFloat` |
+| `strFlag(..., str def = "", ..., valueName = "VALUE")` | `str(name)` | |
+| `listFlag(name, short, help, required, valueName)` | `list(name)` | repeatable; values in order |
+| `arg(name, help = "", required = true)` | `str(name)` | the next positional argument, `""` when absent |
+| `restArgs(name, help = "", required = false)` | `list(name)` | the remaining positional arguments |
+| `command(sub)` | `command`, `sub() : Matches?` | a subcommand; its name is the first positional argument, and the words after it are its own |
+
+`isSet(name)` reports whether a flag or argument was given. Reading an
+undeclared name, or one of another kind, panics. Declaring a flag name
+twice, a short form longer than one character, or positional arguments
+beside subcommands panics too: those are mistakes in the program.
+
+Accepted forms: `--name value`, `--name=value`, `-n value`, `-nvalue`,
+`-n=value`; bundled short bools ending in at most one value flag
+(`-vkw 640`); `--` to end the flags; `-` and negative numbers (`-3`, when
+no short flag is a digit) as positionals. `--help` and `-h` (unless the
+program declares them) stop parsing with a `Help` error whose message is
+the generated help: the about text, a usage line, and aligned
+`Arguments`, `Options` (with defaults, `(required)` and `(repeatable)`)
+and `Commands` sections.
+
+`CliError { kind, message, suggestion, usage, command }`: `kind` is an
+`ErrorKind` (`Help`, `UnknownFlag`, `MissingValue`, `BadValue`,
+`MissingFlag`, `MissingArg`, `UnexpectedArg`, `UnknownCommand`,
+`MissingCommand`); `message` is one line, as `unknown flag --verbos (did
+you mean --verbose?)`, and is what printing the error shows;
+`suggestion` is the closest declared flag or command within about one edit
+per three letters (optimal string alignment distance, so swapped
+neighbours count as one edit), or `""`; `usage` and `command` are the
+usage line and full name (`git remote add`) of the command that failed.
 

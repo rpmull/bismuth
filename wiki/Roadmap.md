@@ -81,6 +81,9 @@ done.)
   zone's history (`GetTimeZoneInformationForYear` per year, where today the
   current rule is applied to every year) and IANA names without a
   `ZONEINFO` directory (Windows ships no zone files).
+- **Command-line flags** (`std.cli`): flags inherited by subcommands,
+  values from environment variables, choices restricted to a set, a
+  `--no-name` form for bools, and shell completion scripts.
 
 ## Open design questions
 

@@ -13,6 +13,7 @@ Start at **[Home](Home.md)**.
 | [Inheritance and components](Inheritance-and-Components.md) | | |
 | | [C interop](C-Interop.md) | |
 | | [Dates and times](Dates-and-Times.md) | |
+| | [Command-line flags](Command-Line-Flags.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
 can also be pushed to the repository's wiki as it is. Every complete
