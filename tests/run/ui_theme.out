@@ -1,0 +1,35 @@
+themes: frost cream pastel steel* cobalt* cocoa* fjord* slate* deepsea* midnight* obsidian* 
+accents: cobalt blue mint rose violet peach ice teal seafoam indigo 
+deepsea is Deep Sea, rose swatch (168, 78, 113, 255), "nope" is null
+midnight+cobalt: accent (111, 143, 230, 255), bg0 (23, 26, 38, 255), innerHi (228, 231, 245, 26), shadow (2, 3, 6, 153), dark true
+cream+rose: innerHi (255, 255, 255, 255), innerLo (86, 101, 124, 41), dark false
+graphite resolved: sunken (59, 60, 61, 255), line (95, 96, 98, 199), heading (44, 44, 46, 255), hover (66, 69, 74, 255), danger (214, 97, 97, 255)
+modern: soft controls, soft windows, comfortable -> modern
+studio: outlined controls, outline windows, compact -> studio
+minimal: flat controls, soft windows, comfortable -> minimal
+soft: soft controls, glass windows, spacious -> soft
+floating: soft controls, soft windows, comfortable -> modern
+blueprint: underlined controls, outline windows, compact -> blueprint
+pixel: pixel controls, hard windows, comfortable -> pixel
+pixel + spacious is custom; ids back: Hard shadow, Compact
+modern: pad 8.0x4.0, spacing 5.0, border 0.0, notch 0.0, button (36, 42, 61, 255), field (18, 20, 30, 255), window (28, 32, 46, 255), shadow (0, 0, 0, 89)+4.0
+studio: pad 8.0x3.0, spacing 4.0, border 1.0, notch 0.0, button (36, 42, 61, 89), field (18, 20, 30, 140), window (23, 26, 38, 255), shadow (0, 0, 0, 0)+0.0
+minimal: pad 8.0x4.0, spacing 5.0, border 0.0, notch 0.0, button (228, 231, 245, 11), field (228, 231, 245, 13), window (28, 32, 46, 255), shadow (0, 0, 0, 89)+4.0
+soft: pad 8.0x5.0, spacing 7.0, border 0.0, notch 0.0, button (36, 42, 61, 255), field (18, 20, 30, 255), window (28, 32, 46, 237), shadow (0, 0, 0, 89)+4.0
+floating: pad 8.0x4.0, spacing 5.0, border 0.0, notch 0.0, button (36, 42, 61, 255), field (18, 20, 30, 255), window (28, 32, 46, 255), shadow (0, 0, 0, 89)+4.0
+blueprint: pad 8.0x3.0, spacing 4.0, border 0.0, notch 0.0, button (36, 42, 61, 179), field (0, 0, 0, 0), window (23, 26, 38, 255), shadow (0, 0, 0, 0)+0.0
+pixel: pad 8.0x4.0, spacing 5.0, border 1.0, notch 2.0, button (36, 42, 61, 255), field (18, 20, 30, 255), window (23, 26, 38, 255), shadow (2, 3, 6, 140)+4.0
+frost soft: border 1.0 (light themes outline filled controls)
+pixel at 1.5: border 1.0, notch 2.0, shadow 3.0, window shadow 6.0
+default: border 0.0, soft controls, outline windows
+sticker at (16, 41): outline (86, 101, 124, 255), shadow (171, 160, 165, 255)
+  corner (255, 250, 240) (the window), notch (255, 250, 240), top (86, 101, 124), step (86, 101, 124)
+  inner highlight (255, 255, 255), fill (255, 243, 218)
+window shadow (hard, 4px): inside the window (255, 250, 240), outline (86, 101, 124), shadow (170, 160, 164), past it (0, 0, 0)
+pixel: image 34a6781b0c7b24bd
+steel modern: image bd6e8637adb133f7
+steel studio: image 72df4de88364f9c7
+steel minimal: image 9b8a50b2fe363b30
+steel soft: image b3e352d372556629
+steel blueprint: image b10434b60a606fb2
+medieval: image a971809ca09c27bc

@@ -46,7 +46,7 @@ impl State {
         let i = ref self.behave(id, r);
         if self.visible(r) {
             let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
-            ref self.drawRect(r, bg);
+            ref self.drawFrame(r, bg, i.held && i.hovered ? FrameKind.Pressed : FrameKind.Raised);
             ref self.drawText(r.x + ((r.w - tw) * 0.5).floor(), r.y + t.padY, text, t.text);
         }
         i.clicked
@@ -63,7 +63,7 @@ impl State {
         if i.clicked { value = !value; }
         if self.visible(r) {
             let bx = Rect.new(r.x, r.y, fh, fh);
-            ref self.drawRect(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+            ref self.drawFrame(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg), FrameKind.Sunken);
             if value { ref self.drawRect(bx.shrink((fh * 0.25).floor()), t.check); }
             if !text.isEmpty() { ref self.drawText(r.x + fh + t.padX, r.y + t.padY, text, t.text); }
         }
@@ -95,7 +95,7 @@ impl State {
     fn drawSlider(ref self, view Rect f, f32 pos, view str value, Interaction i) {
         if !self.visible(f) { return; }
         let t = self.theme;
-        ref self.drawRect(f, i.held ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+        ref self.drawFrame(f, i.held ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg), FrameKind.Sunken);
         let room = f.w - 2.0 * t.border - t.grab;
         let gx = f.x + t.border + (room * pos.clampTo(0.0, 1.0)).floor();
         ref self.drawRect(Rect.new(gx, f.y + 2.0, t.grab, f.h - 4.0), i.held ? t.grabActive : t.grabColor);
@@ -146,8 +146,11 @@ impl State {
         let r = ref self.place(0.0, self.frameH());
         if !self.visible(r) { return; }
         let f = fraction.clampTo(0.0, 1.0);
-        ref self.drawRect(r, t.frameBg);
-        ref self.drawRect(Rect.new(r.x, r.y, (r.w * f).floor(), r.h), t.grabColor);
+        ref self.drawFrame(r, t.frameBg, FrameKind.Sunken);
+        // inside the outline, when the frame has one
+        let outlined = t.controlStyle == ControlStyle.Pixel || (t.frameBorder > 0.0 && t.controlStyle != ControlStyle.Underlined);
+        let bar = outlined ? r.shrink(max(t.frameBorder, 1.0)) : r;
+        ref self.drawRect(Rect.new(bar.x, bar.y, (bar.w * f).floor(), bar.h), t.grabColor);
         let text = overlay.isEmpty() ? "{int((f * 100.0).round())}%" : overlay;
         let tw = ref self.textW(text);
         ref self.drawText(r.x + ((r.w - tw) * 0.5).floor(), r.y + t.padY, text, t.text);
@@ -201,7 +204,7 @@ impl State {
 
         if self.visible(r) {
             let editing = self.focus == id;
-            ref self.drawRect(f, editing ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+            ref self.drawFrame(f, editing ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg), FrameKind.Sunken);
             if !text.isEmpty() { ref self.drawText(f.right() + t.spacingX, r.y + t.padY, text, t.text); }
             let inner = Rect.new(f.x + t.padX, f.y, f.w - 2.0 * t.padX, f.h);
             if editing {
@@ -389,7 +392,8 @@ impl State {
             ref self.open.set(id, open);
         }
         if self.visible(r) {
-            ref self.drawRect(r, i.held && i.hovered ? t.headerActive : (i.hovered ? t.headerHover : t.header));
+            ref self.drawFrame(r, i.held && i.hovered ? t.headerActive : (i.hovered ? t.headerHover : t.header),
+                i.held && i.hovered ? FrameKind.Pressed : FrameKind.Raised);
             ref self.drawArrow(r.x + t.padX, r.y + t.padY, open, t.text);
             ref self.drawText(r.x + t.padX + self.lineH(), r.y + t.padY, shown(label), t.text);
         }

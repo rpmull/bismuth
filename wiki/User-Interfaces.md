@@ -199,6 +199,54 @@ literal, `ui.Theme { fontSize: 18.0, padX: 8.0 }`. On a high-DPI display,
 `ui.new(scale: 2.0)` or `gui.setScale(2.0)` doubles every metric and
 rasterizes the font again at twice the size, so text stays sharp.
 
+### Themes from Claymore
+
+The editor theming of [Claymore](https://git.philab.io/ryan/claymore)
+works here too: a theme is a **palette** of a few colours, drawn in an
+**appearance**.
+
+```bismuth
+let gui = ui.new(theme: ui.Theme.claymore());     // Claymore's default: Midnight with Cobalt
+
+// Pyxra's cozy look: cream paper, rose accent, pixel stickers
+let cozy = ui.Theme.claymore(ui.PixelTheme.Cream, ui.Accent.Rose,
+                             ui.Appearance.fromPreset(ui.Preset.Pixel));
+gui.setTheme(cozy);
+
+// your own palette: give the core colours, the rest is derived
+let mine = ui.Palette {
+    accent: ui.hex(0xe4a47c), accentSoft: ui.hex(0xa86747), accentMuted: ui.hex(0x754d3d),
+    bg00: ui.hex(0x101010), bg0: ui.hex(0x181818), bg1: ui.hex(0x202020),
+    bg2: ui.hex(0x2a2a2a), bg3: ui.hex(0x444444),
+    text: ui.hex(0xeeeeee), textDim: ui.hex(0x999999), warning: ui.hex(0xf0c070),
+};
+gui.setTheme(ui.Theme.fromPalette(mine, ui.Appearance { controls: ui.ControlStyle.Outlined }));
+```
+
+| | |
+|---|---|
+| Base themes | `ui.PixelTheme`: Frost, Cream, Pastel (light); Steel, Cobalt, Cocoa, Fjord, Slate, Deep Sea, Midnight, Obsidian (dark). `id()`, `name()`, `isDark()`, `swatch()`, `fromId(id)`, `all()` |
+| Accents | `ui.Accent`: Cobalt, Blue, Mint, Rose, Violet, Peach, Ice, Teal, Seafoam, Indigo. `id()`, `name()`, `swatch()`, `fromId(id)`, `all()` |
+| Palettes | `ui.Palette`: `pixel(theme, accent)`, `claymore()`, `graphite()`, `solarized()`, `medieval()`, or your own; `resolved()` fills in the pixel-chrome colours left at zero alpha |
+| Appearance | `ui.Appearance { controls, windows, density }`: `ui.ControlStyle` Soft, Outlined, Flat, Underlined, Pixel; `ui.WindowStyle` Soft, Glass, Outline, Flat, HardShadow; `ui.Density` Compact, Comfortable, Spacious |
+| Presets | `ui.Appearance.fromPreset(ui.Preset.X)`: Modern (the default), Studio, Minimal, Soft, Floating, Blueprint, Pixel; `appearance.preset()` names the one it equals, or null |
+| Theme | `ui.Theme.claymore(theme, accent, look)`, `ui.Theme.fromPalette(palette, look)`; the theme's `accent`, `warning` and `danger` colour your own labels |
+
+Every enum saves by the same id string Claymore uses (`"deepsea"`,
+`"rose"`, `"pixel"`, `"hard"`), so a setting moves between the two.
+`fromPalette` follows Claymore's `Clay_ApplyEditorStyle`: the same
+colour mixes, and its 16-pixel design metrics, at scale 1.
+
+The **Pixel** controls are Claymore's "sticker" frames: a 1-pixel outline
+with notched corners, a 1-pixel highlight inside the top of raised
+controls (an inner shadow in fields and pressed buttons) and a hard,
+unblurred drop shadow. Edges stay one pixel per whole step of scale, so
+they stay crisp at 1.5.
+
+std.ui draws square corners and has no docking, so Claymore's corner
+radius and its tab and panel styles are not here. Floating is the same
+as Modern for that reason.
+
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License). `ui.withFont(fs.read("font.ttf")?)` uses any TrueType font
 instead; `.otf` fonts with CFF outlines are not read yet.

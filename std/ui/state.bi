@@ -308,6 +308,96 @@ impl State {
         if l < 0 { ref self.root.border(r, c, t); } else { ref self.windows[l].list.border(r, c, t); }
     }
 
+    // drawFrame draws a control's frame in the theme's ControlStyle: a
+    // filled rectangle (outlined when frameBorder is set), a line under an
+    // Underlined field, or a Pixel sticker.
+    fn drawFrame(ref self, Rect r, Rgba8 fill, FrameKind kind) {
+        let t = self.theme;
+        if t.controlStyle == ControlStyle.Pixel {
+            ref self.drawSticker(r, fill, kind);
+            return;
+        }
+        if t.controlStyle == ControlStyle.Underlined && kind == FrameKind.Sunken {
+            if fill.a > 0 { ref self.drawRect(r, fill); }
+            let e = max(t.border, 1.0);
+            ref self.drawRect(Rect.new(r.x, r.bottom() - e, r.w, e), t.frameBorderColor);
+            return;
+        }
+        ref self.drawRect(r, fill);
+        if t.frameBorder > 0.0 { ref self.drawBorder(r, t.frameBorderColor, t.frameBorder); }
+    }
+
+    // drawSticker is Claymore's pixel frame (ClayDrawPixelBox): a hard
+    // shadow under raised frames, the fill and a 1px outline with notched
+    // corners, and a 1px line inside the top, a highlight on raised frames
+    // and an inner shadow in wells and pressed ones.
+    fn drawSticker(ref self, Rect r, Rgba8 fill, FrameKind kind) {
+        let t = self.theme;
+        let n = t.frameNotch;
+        let e = max(t.frameBorder, 1.0);
+        if kind == FrameKind.Raised && t.frameShadowOffset > 0.0 && t.frameShadow.a > 0 {
+            let o = t.frameShadowOffset;
+            ref self.notchedFill(Rect.new(r.x + o, r.y + o, r.w, r.h), n, t.frameShadow);
+        }
+        if fill.a > 0 { ref self.notchedFill(r, n, fill); }
+        ref self.notchedOutline(r, e, n, t.frameBorderColor);
+        let inner = kind == FrameKind.Raised ? t.frameInnerHi : t.frameInnerLo;
+        let inset = max(n, e);
+        if inner.a > 0 && r.w > inset * 2.0 && r.h > e * 3.0 {
+            ref self.drawRect(Rect.new(r.x + inset, r.y + e, r.w - 2.0 * inset, e), inner);
+        }
+    }
+
+    // notchedFill fills r with its corners cut n deep, as three strips that
+    // do not overlap, so a translucent fill does not double up.
+    fn notchedFill(ref self, Rect r, f32 n, Rgba8 c) {
+        if n <= 0.0 || r.w <= n * 2.0 || r.h <= n * 2.0 {
+            ref self.drawRect(r, c);
+            return;
+        }
+        ref self.drawRect(Rect.new(r.x + n, r.y, r.w - 2.0 * n, r.h), c);
+        ref self.drawRect(Rect.new(r.x, r.y + n, n, r.h - 2.0 * n), c);
+        ref self.drawRect(Rect.new(r.right() - n, r.y + n, n, r.h - 2.0 * n), c);
+    }
+
+    // notchedOutline outlines the notched box e thick, with a step inside
+    // each notch so a corner reads as a one-step pixel curve.
+    fn notchedOutline(ref self, Rect r, f32 e, f32 n, Rgba8 c) {
+        if n <= 0.0 || r.w <= n * 2.0 + e || r.h <= n * 2.0 + e {
+            ref self.drawBorder(r, c, e);
+            return;
+        }
+        let x1 = r.right();
+        let y1 = r.bottom();
+        ref self.drawRect(Rect.new(r.x + n, r.y, r.w - 2.0 * n, e), c);         // top
+        ref self.drawRect(Rect.new(r.x + n, y1 - e, r.w - 2.0 * n, e), c);      // bottom
+        ref self.drawRect(Rect.new(r.x, r.y + n, e, r.h - 2.0 * n), c);         // left
+        ref self.drawRect(Rect.new(x1 - e, r.y + n, e, r.h - 2.0 * n), c);      // right
+        ref self.drawRect(Rect.new(r.x + n - e, r.y + n - e, e, e), c);         // the steps
+        ref self.drawRect(Rect.new(x1 - n, r.y + n - e, e, e), c);
+        ref self.drawRect(Rect.new(r.x + n - e, y1 - n, e, e), c);
+        ref self.drawRect(Rect.new(x1 - n, y1 - n, e, e), c);
+    }
+
+    // drawWindowShadow draws the theme's shadow under a window's box: an
+    // offset copy for HardShadow, or layers that fade out from the edge.
+    fn drawWindowShadow(ref self, Rect box) {
+        let t = self.theme;
+        let o = t.windowShadowOffset;
+        if t.windowShadow.a == 0 || o <= 0.0 { return; }
+        if t.windowStyle == WindowStyle.HardShadow {
+            ref self.drawRect(Rect.new(box.x + o, box.y + o, box.w, box.h), t.windowShadow);
+            return;
+        }
+        let layers = 4;
+        let each = scaleAlpha(t.windowShadow, 1.0 / f32(layers));
+        let dy = (o * 0.5).floor();
+        for k in 0..layers {
+            let g = (o * f32(k + 1) / f32(layers)).floor();
+            ref self.drawRect(Rect.new(box.x - g, box.y + dy - g, box.w + 2.0 * g, box.h + 2.0 * g), each);
+        }
+    }
+
     fn drawTriangle(ref self, vec2 a, vec2 b, vec2 c, Rgba8 col) {
         let l = self.layer();
         if l < 0 { ref self.root.triangle(a, b, c, col); } else { ref self.windows[l].list.triangle(a, b, c, col); }
@@ -533,13 +623,14 @@ impl State {
         }
         let collapsed = self.windows[wi].collapsed;
         let front = self.order[self.order.len() - 1] == wi;
+        ref self.drawWindowShadow(collapsed ? bar : rect);
         if !collapsed {
             ref self.drawRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg);
         }
         ref self.drawRect(bar, front ? t.titleBgActive : t.titleBg);
         ref self.drawBorder(collapsed ? bar : rect, t.windowBorder, t.border);
-        ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.text);
-        ref self.drawTextIn(bar, rect.x + t.padX + self.lineH(), rect.y + t.padY, self.windows[wi].title, t.text);
+        ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.titleText);
+        ref self.drawTextIn(bar, rect.x + t.padX + self.lineH(), rect.y + t.padY, self.windows[wi].title, t.titleText);
         ref self.regions.pop();
         if collapsed {
             ref self.ids.pop();
