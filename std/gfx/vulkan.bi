@@ -679,22 +679,32 @@ struct VkShaderObj {
 // VkSetCache is a descriptor set made for one pipeline layout from a
 // bindings object (or none), for the ring of one generation.
 struct VkSetCache {
-    u32 pipeline;
+    u32 layout;               // the VkLayout's id
     int gen;
     [2]u64 sets;
     [2]u64 pools;
 }
 
-struct VkPipeObj {
-    u64 pipeline;
+// VkLayout is a pipeline layout and its two descriptor set layouts,
+// shared by the pipelines whose stages bind the same kinds of resources at
+// the same places: draws switching between them keep their descriptor
+// sets bound.
+struct VkLayout {
+    u32 id;                   // never reused, so set caches can name it
+    str key;
+    int refs;
     u64 layout;
     [2]u64 setLayouts;
     [2]bool setUsed;          // the set has bindings
     [2]bool setNeedsBindings; // it has images or samplers
     int ndyn;                 // dynamic uniform offsets, in set then binding order
     [16]int dynSlots;         // the uniform slot of each
-    [16]int dynSizes;
     VkSetCache own;           // sets that need no bindings object
+}
+
+struct VkPipeObj {
+    u64 pipeline;
+    *VkLayout lay;
 }
 
 const VK_BIND_CACHE = 4;
@@ -824,6 +834,8 @@ struct Vk {
     int ringGen;
     List<u64> setPools;
     u64 emptySetLayout;
+    List<*VkLayout> layouts;
+    u32 nextLayout;
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
@@ -918,6 +930,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0, List<VkDoomed>());
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1, List<VkDoomed>());
     mem.write(mem.addr(v[0].setPools), 0, List<u64>());
+    mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
     s[0].be = mem.cast<u8>(v);
     var missing = "";
     let none = mem.null<u8>();
@@ -1743,48 +1756,7 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let d = o.desc;
     let p = mem.cast<VkPipeObj>(calloc(1, sizeof(VkPipeObj)));
     defer if mem.isNull(o.be) { vkFreePipe(v, p); }
-
-    // a descriptor set layout per stage: set 0 vertex, set 1 fragment
-    for stage in 0..2 {
-        let code = stage == 0 ? d.vertex : d.fragment;
-        var [16]VkDescriptorSetLayoutBinding bs;
-        var nb = 0;
-        for i in 0..int(code.bindingCount) {
-            let b = code.bindings[i];
-            if int(b.set) != stage { return GfxError.Invalid("{code.name}: binding {i} is in descriptor set {b.set}, not {stage}"); }
-            let i32 kind = match b.kind { Uniform => 8, Texture => 2, Sampler => 0, _ => 7 };
-            if b.kind != ShaderBindingKind.Uniform { p[0].setNeedsBindings[stage] = true; }
-            bs[nb] = VkDescriptorSetLayoutBinding {
-                binding: u32.wrap(b.binding), descriptorType: kind, count: 1, stages: stage == 0 ? 1 : 16, immutableSamplers: mem.null<u64>(),
-            };
-            nb += 1;
-        }
-        p[0].setUsed[stage] = nb > 0;
-        if nb == 0 {
-            p[0].setLayouts[stage] = v[0].emptySetLayout;
-        } else {
-            var ci = VkDescriptorSetLayoutCreateInfo { sType: 32, next: none, flags: 0, bindingCount: u32.wrap(nb), bindings: mem.cast<VkDescriptorSetLayoutBinding>(mem.addr(bs)) };
-            vkCheck(v[0].createSetLayout(dev, mem.addr(ci), none, mem.addr(p[0].setLayouts[stage])), "vkCreateDescriptorSetLayout")?;
-        }
-    }
-    // dynamic offsets: set 0's uniforms then set 1's, in binding order
-    for stage in 0..2 {
-        let code = stage == 0 ? d.vertex : d.fragment;
-        for b in 0..16 {
-            for i in 0..int(code.bindingCount) {
-                let x = code.bindings[i];
-                if x.kind == ShaderBindingKind.Uniform && int(x.binding) == b {
-                    p[0].dynSlots[p[0].ndyn] = int(x.slot);
-                    p[0].dynSizes[p[0].ndyn] = int(x.size);
-                    p[0].ndyn += 1;
-                }
-            }
-        }
-    }
-    var lci = VkPipelineLayoutCreateInfo {
-        sType: 30, next: none, flags: 0, setLayoutCount: 2, setLayouts: mem.cast<u64>(mem.addr(p[0].setLayouts)), pushRangeCount: 0, pushRanges: none,
-    };
-    vkCheck(v[0].createPipelineLayout(dev, mem.addr(lci), none, mem.addr(p[0].layout)), "vkCreatePipelineLayout")?;
+    p[0].lay = vkLayoutFor(v, d)?;
 
     let vso = s[0].shaders.get(o.vs.id);
     let fso = s[0].shaders.get(o.fs.id);
@@ -1861,22 +1833,130 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         sType: 28, next: mem.cast<u8>(mem.addr(ri)), flags: 0, stageCount: 2, stages: mem.cast<VkPipelineShaderStageCreateInfo>(mem.addr(stages)),
         vertexInput: mem.addr(vi), inputAssembly: mem.addr(ia), tessellation: none, viewport: mem.addr(vp), raster: mem.addr(rs),
         multisample: mem.addr(ms), depthStencil: mem.addr(ds), blend: mem.addr(cb), dynamic: mem.addr(dy),
-        layout: p[0].layout, renderPass: 0, subpass: 0, basePipeline: 0, basePipelineIndex: -1,
+        layout: p[0].lay[0].layout, renderPass: 0, subpass: 0, basePipeline: 0, basePipelineIndex: -1,
     };
     let r = v[0].createGraphicsPipelines(dev, 0, 1, mem.addr(gci), none, mem.addr(p[0].pipeline));
     if r != 0 { return GfxError.Failed("vkCreateGraphicsPipelines ({d.vertex.name}, {d.fragment.name}) failed (VkResult {r})"); }
     o.be = mem.cast<u8>(p);
 }
 
-// vkFreePipe destroys a pipeline's objects now (a failed creation).
-fn vkFreePipe(*Vk v, *VkPipeObj p) unsafe {
+// vkLayoutKey names what a pipeline's layout depends on: per stage, each
+// binding's kind, slot and binding number.
+fn vkLayoutKey(view PipelineDesc d) : str {
+    var k = "";
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            k = "{k}{b.kind}:{b.slot}:{b.binding},";
+        }
+        k = "{k}|";
+    }
+    k
+}
+
+// vkLayoutFor returns the layout shared by pipelines whose stages bind
+// like d's, making it the first time.
+fn vkLayoutFor(*Vk v, view PipelineDesc d) : *VkLayout ! GfxError unsafe {
+    let key = vkLayoutKey(d);
+    for l in v[0].layouts {
+        if l[0].key == key {
+            l[0].refs += 1;
+            return l;
+        }
+    }
     let dev = v[0].device;
     let none = mem.null<u8>();
-    if p[0].pipeline != 0 { v[0].destroyPipeline(dev, p[0].pipeline, none); }
-    if p[0].layout != 0 { v[0].destroyPipelineLayout(dev, p[0].layout, none); }
-    for i in 0..2 {
-        if p[0].setLayouts[i] != 0 && p[0].setLayouts[i] != v[0].emptySetLayout { v[0].destroySetLayout(dev, p[0].setLayouts[i], none); }
+    let l = mem.cast<VkLayout>(calloc(1, sizeof(VkLayout)));
+    mem.write(mem.addr(l[0].key), 0, key);
+    v[0].nextLayout += 1;
+    l[0].id = v[0].nextLayout;
+    l[0].refs = 1;
+    match vkMakeLayout(v, d, l) {
+        Ok => {},
+        Err(e) => {
+            for i in 0..2 {
+                if l[0].setLayouts[i] != 0 && l[0].setLayouts[i] != v[0].emptySetLayout { v[0].destroySetLayout(dev, l[0].setLayouts[i], none); }
+            }
+            mem.drop(l, 0);
+            free(mem.cast<u8>(l));
+            return e;
+        },
     }
+    ref v[0].layouts.push(l);
+    l
+}
+
+fn vkMakeLayout(*Vk v, view PipelineDesc d, *VkLayout l) : void ! GfxError unsafe {
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    // a descriptor set layout per stage: set 0 vertex, set 1 fragment
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        var [16]VkDescriptorSetLayoutBinding bs;
+        var nb = 0;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            if int(b.set) != stage { return GfxError.Invalid("{code.name}: binding {i} is in descriptor set {b.set}, not {stage}"); }
+            let i32 kind = match b.kind { Uniform => 8, Texture => 2, Sampler => 0, _ => 7 };
+            if b.kind != ShaderBindingKind.Uniform { l[0].setNeedsBindings[stage] = true; }
+            bs[nb] = VkDescriptorSetLayoutBinding {
+                binding: u32.wrap(b.binding), descriptorType: kind, count: 1, stages: stage == 0 ? 1 : 16, immutableSamplers: mem.null<u64>(),
+            };
+            nb += 1;
+        }
+        l[0].setUsed[stage] = nb > 0;
+        if nb == 0 {
+            l[0].setLayouts[stage] = v[0].emptySetLayout;
+        } else {
+            var ci = VkDescriptorSetLayoutCreateInfo { sType: 32, next: none, flags: 0, bindingCount: u32.wrap(nb), bindings: mem.cast<VkDescriptorSetLayoutBinding>(mem.addr(bs)) };
+            vkCheck(v[0].createSetLayout(dev, mem.addr(ci), none, mem.addr(l[0].setLayouts[stage])), "vkCreateDescriptorSetLayout")?;
+        }
+    }
+    // dynamic offsets: set 0's uniforms then set 1's, in binding order
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        for b in 0..16 {
+            for i in 0..int(code.bindingCount) {
+                let x = code.bindings[i];
+                if x.kind == ShaderBindingKind.Uniform && int(x.binding) == b {
+                    l[0].dynSlots[l[0].ndyn] = int(x.slot);
+                    l[0].ndyn += 1;
+                }
+            }
+        }
+    }
+    var lci = VkPipelineLayoutCreateInfo {
+        sType: 30, next: none, flags: 0, setLayoutCount: 2, setLayouts: mem.cast<u64>(mem.addr(l[0].setLayouts)), pushRangeCount: 0, pushRanges: none,
+    };
+    vkCheck(v[0].createPipelineLayout(dev, mem.addr(lci), none, mem.addr(l[0].layout)), "vkCreatePipelineLayout")?;
+}
+
+// vkReleaseLayout drops a pipeline's reference; the last one dooms it.
+fn vkReleaseLayout(*Vk v, *VkLayout l) unsafe {
+    l[0].refs -= 1;
+    if l[0].refs > 0 { return; }
+    vkDoomSets(v, l[0].own);
+    vkDoom(v, DOOM_LAYOUT, l[0].layout, 0);
+    for i in 0..2 {
+        if l[0].setLayouts[i] != v[0].emptySetLayout { vkDoom(v, DOOM_SET_LAYOUT, l[0].setLayouts[i], 0); }
+    }
+    for i in 0..v[0].layouts.len() {
+        if v[0].layouts[i] == l {
+            let last = v[0].layouts.len() - 1;
+            v[0].layouts[i] = v[0].layouts[last];
+            ref v[0].layouts.pop();
+            break;
+        }
+    }
+    mem.drop(l, 0);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(mem.cast<u8>(l)), 0);
+}
+
+// vkFreePipe destroys a pipeline's objects now (a failed creation).
+fn vkFreePipe(*Vk v, *VkPipeObj p) unsafe {
+    if p[0].pipeline != 0 { v[0].destroyPipeline(v[0].device, p[0].pipeline, mem.null<u8>()); }
+    if !mem.isNull(mem.cast<u8>(p[0].lay)) { vkReleaseLayout(v, p[0].lay); }
     free(mem.cast<u8>(p));
 }
 
@@ -1889,14 +1969,10 @@ fn vkDoomSets(*Vk v, VkSetCache c) unsafe {
 fn vkDropPipeline(*DevState s, *PipelineObj o) unsafe {
     let v = vkState(s);
     let p = mem.cast<VkPipeObj>(o[0].be);
-    vkDoomSets(v, p[0].own);
-    // sets cached on bindings objects for this pipeline go when they do,
-    // or when the slot is reused (the pipeline's id differs then)
+    // sets cached on bindings objects for its layout go when they do, or
+    // when their cache slot is reused
     vkDoom(v, DOOM_PIPELINE, p[0].pipeline, 0);
-    vkDoom(v, DOOM_LAYOUT, p[0].layout, 0);
-    for i in 0..2 {
-        if p[0].setLayouts[i] != v[0].emptySetLayout { vkDoom(v, DOOM_SET_LAYOUT, p[0].setLayouts[i], 0); }
-    }
+    vkReleaseLayout(v, p[0].lay);
     vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
 }
 
@@ -1944,8 +2020,8 @@ fn vkAllocSet(*Vk v, u64 layout, ref u64 pool) : u64 unsafe {
 // vkMakeSets makes the pipeline's descriptor sets for a bindings object
 // (null for none): uniforms point at the ring, textures and samplers at
 // the bindings' images and samplers.
-fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkPipeObj p, *BindingsObj bo, u32 pipeId) : VkSetCache unsafe {
-    var c = VkSetCache { pipeline: pipeId, gen: v[0].ringGen, sets: [0, 0], pools: [0, 0] };
+fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo) : VkSetCache unsafe {
+    var c = VkSetCache { layout: p[0].id, gen: v[0].ringGen, sets: [0, 0], pools: [0, 0] };
     for stage in 0..2 {
         if !p[0].setUsed[stage] { continue; }
         var u64 pool = 0;
@@ -1994,28 +2070,28 @@ fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkPipeObj p, *BindingsObj bo
     c
 }
 
-// vkSets returns the cached sets of a pipeline with a bindings object (or
-// none), making them on a miss.
-fn vkSets(*DevState s, *Vk v, *PipelineObj po, u32 pipeId, *BindingsObj bo) : *VkSetCache unsafe {
-    let p = mem.cast<VkPipeObj>(po[0].be);
+// vkSets returns the cached sets of a pipeline's layout with a bindings
+// object (or none), making them on a miss.
+fn vkSets(*DevState s, *Vk v, *PipelineObj po, *BindingsObj bo) : *VkSetCache unsafe {
+    let p = mem.cast<VkPipeObj>(po[0].be)[0].lay;
     let gen = v[0].ringGen;
     if !(p[0].setNeedsBindings[0] || p[0].setNeedsBindings[1]) || mem.isNull(bo) {
         let c = mem.addr(p[0].own);
-        if c[0].gen != gen || c[0].pipeline != pipeId {
+        if c[0].gen != gen || c[0].layout != p[0].id {
             vkDoomSets(v, c[0]);
-            c[0] = vkMakeSets(s, v, po, p, bo, pipeId);
+            c[0] = vkMakeSets(s, v, po, p, bo);
         }
         return c;
     }
     let b = mem.cast<VkBindObj>(bo[0].be);
     for i in 0..VK_BIND_CACHE {
         let c = mem.offset(mem.cast<VkSetCache>(mem.addr(b[0].cache)), i);
-        if c[0].pipeline == pipeId && c[0].gen == gen { return c; }
+        if c[0].layout == p[0].id && c[0].gen == gen { return c; }
     }
     let c = mem.offset(mem.cast<VkSetCache>(mem.addr(b[0].cache)), b[0].next);
     b[0].next = (b[0].next + 1) % VK_BIND_CACHE;
     vkDoomSets(v, c[0]);
-    c[0] = vkMakeSets(s, v, po, p, bo, pipeId);
+    c[0] = vkMakeSets(s, v, po, p, bo);
     c
 }
 
@@ -2139,6 +2215,10 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e) unsafe {
     var setsDirty = true;
     var [16]u32 unif;         // ring offsets by uniform slot
     var [16]u32 dyn;
+    // what is bound: draws that change neither keep it
+    var u64 boundLayout = 0;
+    var [2]u64 boundSets;
+    var [16]u32 boundDyn;
     let ring = v[0].ring.map;
     let regionBase = v[0].slot * v[0].ringRegion;
     let words = e[0].words;
@@ -2149,13 +2229,22 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e) unsafe {
         if op == OP_DRAW || op == OP_DRAW_INDEXED {
             if mem.isNull(po) { panic("gfx: draw with no pipeline set"); }
             if setsDirty {
-                let c = vkSets(s, v, po, pipeId, bo);
-                for k in 0..p[0].ndyn { dyn[k] = unif[p[0].dynSlots[k]]; }
-                let first = p[0].setUsed[0] ? 0 : 1;
-                let count = (p[0].setUsed[0] ? 1 : 0) + (p[0].setUsed[1] ? 1 : 0);
-                if count > 0 {
-                    v[0].cmdBindDescriptorSets(cb, 0, p[0].layout, u32.wrap(first), u32.wrap(count),
-                        mem.offset(mem.cast<u64>(mem.addr(c[0].sets)), first), u32.wrap(p[0].ndyn), mem.cast<u32>(mem.addr(dyn)));
+                let l = p[0].lay;
+                let c = vkSets(s, v, po, bo);
+                var same = l[0].layout == boundLayout && c[0].sets[0] == boundSets[0] && c[0].sets[1] == boundSets[1];
+                for k in 0..l[0].ndyn {
+                    dyn[k] = unif[l[0].dynSlots[k]];
+                    if dyn[k] != boundDyn[k] { same = false; }
+                }
+                let first = l[0].setUsed[0] ? 0 : 1;
+                let count = (l[0].setUsed[0] ? 1 : 0) + (l[0].setUsed[1] ? 1 : 0);
+                if count > 0 && !same {
+                    v[0].cmdBindDescriptorSets(cb, 0, l[0].layout, u32.wrap(first), u32.wrap(count),
+                        mem.offset(mem.cast<u64>(mem.addr(c[0].sets)), first), u32.wrap(l[0].ndyn), mem.cast<u32>(mem.addr(dyn)));
+                    boundLayout = l[0].layout;
+                    boundSets[0] = c[0].sets[0];
+                    boundSets[1] = c[0].sets[1];
+                    for k in 0..l[0].ndyn { boundDyn[k] = dyn[k]; }
                 }
                 setsDirty = false;
             }
@@ -2360,7 +2449,12 @@ fn vkDestroy(*Vk v) unsafe {
     // the loader stays loaded: drivers may keep threads running
     mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0);
     mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1);
+    for l in v[0].layouts {
+        mem.drop(l, 0);
+        free(mem.cast<u8>(l));
+    }
     mem.drop(mem.addr(v[0].setPools), 0);
+    mem.drop(mem.addr(v[0].layouts), 0);
     free(mem.cast<u8>(v));
 }
 
