@@ -232,6 +232,114 @@ impl Ui {
 
     // typeface is a copy of the font at its current size, glyphs and atlas.
     fn typeface(view self) : Typeface { self.s.face }
+
+    // pushTheme draws everything up to popTheme with t, a theme in this
+    // context's scale: start from theme() and change what you need,
+    //     var t = gui.theme();
+    //     t.button = ui.hex(0xa84e71);
+    //     gui.pushTheme(t);
+    //     gui.button("Delete");
+    //     gui.popTheme();
+    // The font size stays as it is. Pushes must be popped by endFrame.
+    fn pushTheme(view self, Theme t) { ref self.s.pushTheme(t); }
+    fn popTheme(view self) { ref self.s.popTheme(); }
+
+    // ---------------------------------------------------------------- overlays
+
+    // beginOverlay starts a layer drawn above every window, for tooltips,
+    // dropdowns, menus and popups. It has no chrome: draw it yourself, and
+    // place items in r from its top-left corner. With input it takes the
+    // mouse over r ahead of the windows under it (from the next frame, as
+    // windows do); a tooltip passes false so the mouse still reaches what
+    // is under it. Begin it every frame it shows; end it with endOverlay.
+    fn beginOverlay(view self, str label, Rect r, bool input = true) { ref self.s.beginOverlay(label, r, input); }
+    fn endOverlay(view self) { ref self.s.endOverlay(); }
+
+    // ---------------------------------------------------------------- custom widgets
+
+    // reserve places an item w by h pixels in the layout, as a widget
+    // does (w <= 0: the rest of the line), and returns where it went.
+    // With interact and the drawing calls below, it is how widgets of your
+    // own are made:
+    //     let r = gui.reserve(120.0, 24.0);
+    //     let i = gui.interact("tab##scene", r);
+    //     gui.fillRect(r, i.hovered ? hover : bg, rounding: 6.0, corners: ui.Corners.top());
+    //     if i.clicked { selected = 0; }
+    fn reserve(view self, f32 w, f32 h) : Rect { ref self.s.place(w, h) }
+
+    // interact is what the mouse did to the area r this frame, as an item
+    // with this label: hovered, pressed, held, clicked. Only the topmost
+    // window's or overlay's items under the mouse are hovered.
+    fn interact(view self, str label, Rect r) : Interaction { ref self.s.behave(self.s.id(label), r) }
+
+    // isVisible is whether any of r shows in the current window or region.
+    fn isVisible(view self, Rect r) : bool { self.s.visible(r) }
+
+    // isHovered is whether the mouse is over r, in the window under it.
+    fn isHovered(view self, Rect r) : bool { self.s.hoverable(r) }
+
+    // contentRect is the area items are laid out in: the current window's
+    // or region's, from the left edge to the right, top to the cursor's line.
+    fn contentRect(view self) : Rect {
+        let r = self.s.region();
+        Rect.new(r.left + r.indent, r.cursorY, r.right - r.left - r.indent, r.clip.bottom() - r.cursorY)
+    }
+
+    // mousePos is where the mouse is; isMouseDown, isMousePressed (went down
+    // this frame) and isMouseReleased (went up) report a button.
+    fn mousePos(view self) : vec2 { self.s.mouse }
+    fn isMouseDown(view self, window.MouseButton b) : bool { self.s.down[buttonIndex(b)] }
+    fn isMousePressed(view self, window.MouseButton b) : bool { self.s.pressed[buttonIndex(b)] }
+    fn isMouseReleased(view self, window.MouseButton b) : bool { self.s.released[buttonIndex(b)] }
+
+    // ---------------------------------------------------------------- drawing
+
+    // These draw into the current window (or overlay, or the background)
+    // on top of what it has drawn so far, clipped to it, anti-aliased.
+    // Rounding is a corner radius in pixels; corners picks which.
+
+    fn fillRect(view self, Rect r, Rgba8 c, f32 rounding = 0.0, Corners corners = Corners {}) { ref self.s.fillRect(r, c, rounding, corners); }
+
+    // strokeRect outlines r inside its edge.
+    fn strokeRect(view self, Rect r, Rgba8 c, f32 rounding = 0.0, f32 thickness = 1.0, Corners corners = Corners {}) {
+        ref self.s.strokeRect(r, c, rounding, thickness, corners);
+    }
+
+    // fillRectGradient goes from one colour to the other, top to bottom
+    // or (horizontal) left to right.
+    fn fillRectGradient(view self, Rect r, Rgba8 from, Rgba8 to, bool horizontal = false, f32 rounding = 0.0, Corners corners = Corners {}) {
+        ref self.s.fillRectGradient(r, from, to, horizontal, rounding, corners);
+    }
+
+    fn fillCircle(view self, vec2 center, f32 radius, Rgba8 c) { ref self.s.fillCircle(center, radius, c); }
+    fn strokeCircle(view self, vec2 center, f32 radius, Rgba8 c, f32 thickness = 1.0) { ref self.s.strokeCircle(center, radius, c, thickness); }
+
+    fn line(view self, vec2 a, vec2 b, Rgba8 c, f32 thickness = 1.0) { ref self.s.stroke([a, b], c, thickness, false); }
+
+    // polyline joins the points with lines (and the last to the first if closed).
+    fn polyline(view self, view List<vec2> points, Rgba8 c, f32 thickness = 1.0, bool closed = false) {
+        ref self.s.stroke(points, c, thickness, closed);
+    }
+
+    // fillConvex fills a convex polygon (either winding).
+    fn fillConvex(view self, view List<vec2> points, Rgba8 c) { ref self.s.fillPoly(points, c); }
+
+    fn fillTriangle(view self, vec2 a, vec2 b, vec2 c, Rgba8 col) { ref self.s.fillPoly([a, b, c], col); }
+
+    // shadow draws a drop shadow for a box r: moved by (dx, dy), grown by
+    // spread, blurred over blur pixels (0: a hard shadow), with the box's
+    // rounding. Draw it before the box. hollow leaves out the shadow's
+    // solid middle, for a see-through box: only its blurred edge shows.
+    fn shadow(view self, Rect r, Rgba8 c, f32 blur = 8.0, f32 dx = 0.0, f32 dy = 0.0, f32 rounding = 0.0, f32 spread = 0.0, bool hollow = false) {
+        ref self.s.shadow(r, c, blur, dx, dy, rounding, spread, hollow);
+    }
+
+    // drawText draws a line of text with its top-left corner at (x, y).
+    fn drawText(view self, f32 x, f32 y, str text, Rgba8 c) { ref self.s.drawText(x, y, text, c); }
+
+    // pushClip limits drawing to r (within the current clip) until popClip.
+    fn pushClip(view self, Rect r) { ref self.s.pushClip(r); }
+    fn popClip(view self) { ref self.s.popClip(); }
 }
 
 impl State {

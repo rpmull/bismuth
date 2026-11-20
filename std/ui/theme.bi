@@ -13,8 +13,22 @@ struct Theme {
     f32 indent = 18.0;          // a tree level
     f32 scrollbar = 12.0;
     f32 grab = 12.0;            // a slider's handle
-    f32 border = 1.0;
+    f32 border = 1.0;           // a window's outline, and table borders
     f32 minWindow = 64.0;       // the smallest a window can be resized to
+
+    // Shape, as Dear ImGui's style: corner rounding, outlines and shadows.
+    // All zero by default: square, flat, unoutlined frames.
+    f32 windowRounding = 0.0;
+    f32 frameRounding = 0.0;    // buttons, fields, checkboxes, sliders, bars, headers
+    f32 grabRounding = 0.0;     // a slider's handle
+    f32 scrollbarRounding = 0.0;
+    f32 frameBorderSize = 0.0;  // outline around frames, 0 for none
+    f32 windowShadowSize = 0.0; // blur of a window's drop shadow (0 with an offset: a hard shadow)
+    f32 windowShadowX = 0.0;
+    f32 windowShadowY = 0.0;
+    f32 buttonShadowSize = 0.0; // the same under buttons and headers
+    f32 buttonShadowX = 0.0;
+    f32 buttonShadowY = 0.0;
 
     Rgba8 text = rgba(255, 255, 255, 255);
     Rgba8 textDim = rgba(128, 128, 128, 255);
@@ -46,6 +60,10 @@ struct Theme {
     Rgba8 tableRowAlt = rgba(255, 255, 255, 15);
     Rgba8 resizeGrip = rgba(66, 150, 250, 51);
     Rgba8 resizeGripActive = rgba(66, 150, 250, 242);
+    Rgba8 titleText = rgba(255, 255, 255, 255);
+    Rgba8 frameBorder = rgba(110, 110, 128, 128);
+    Rgba8 windowShadow = rgba(0, 0, 0, 0);
+    Rgba8 buttonShadow = rgba(0, 0, 0, 0);
 }
 
 impl Theme {
@@ -56,6 +74,7 @@ impl Theme {
     fn light() : Theme {
         Theme {
             text: rgba(0, 0, 0, 255),
+            titleText: rgba(0, 0, 0, 255),
             textDim: rgba(153, 153, 153, 255),
             windowBg: rgba(240, 240, 240, 255),
             windowBorder: rgba(0, 0, 0, 77),
@@ -85,6 +104,17 @@ impl Theme {
         t.grab = (self.grab * s).round();
         t.border = max((self.border * s).round(), 1.0);
         t.minWindow = (self.minWindow * s).round();
+        t.windowRounding = self.windowRounding * s;
+        t.frameRounding = self.frameRounding * s;
+        t.grabRounding = self.grabRounding * s;
+        t.scrollbarRounding = self.scrollbarRounding * s;
+        t.frameBorderSize = self.frameBorderSize > 0.0 ? max((self.frameBorderSize * s).round(), 1.0) : 0.0;
+        t.windowShadowSize = self.windowShadowSize * s;
+        t.windowShadowX = (self.windowShadowX * s).round();
+        t.windowShadowY = (self.windowShadowY * s).round();
+        t.buttonShadowSize = self.buttonShadowSize * s;
+        t.buttonShadowX = (self.buttonShadowX * s).round();
+        t.buttonShadowY = (self.buttonShadowY * s).round();
         t
     }
 }

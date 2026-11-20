@@ -1,0 +1,14 @@
+rounded box: inside 255, edge middle 255/0, corner pixel 0, across the curve 0 44 185 255
+top corners only: top-left 0, bottom-left 255
+outline: on it 255 255, inside 0, corner 0
+circle: centre 255, edge 255 229 0, diagonal out 0
+1px line: on it 128/128, beside 0
+soft shadow across its left edge: 255 146 74 20 0 0 0 
+hard shadow: moved 255, its old corner 0, new corner 255
+gradient: below the strip (188, 0, 67), bottom (3, 0, 252); across: left (0, 242, 0), right (0, 7, 0)
+button 28,41 54x23: outline (255, 0, 0), corner cut (14, 14, 14), hard shadow (0, 255, 0)
+window: rounded corner (0, 0, 0), shadow under it 176 88 11 0, inside (26, 26, 26)
+at scale 2: frameRounding 12.0, frameBorderSize 2.0, windowShadowY 8.0
+pushTheme: pushed (200, 0, 0), after pop (26, 60, 100)
+custom widget at 8,8 40x20: [][hc][h] clicked 1, visible true
+over both (input off from the third frame, in effect the next):  overlay overlay window 
