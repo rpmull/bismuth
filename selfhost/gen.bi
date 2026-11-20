@@ -189,6 +189,19 @@ fn lastDot(view str s) : int {
 impl Gen {
     // ---------------------------------------------------------------- errors
 
+    // isIntLit reports whether e is an integer literal, possibly negated;
+    // intLitVal is its value.
+    fn isIntLit(view self, int e) : bool {
+        let k = self.tr.kind[e];
+        if k == ast.N_INT { return true; }
+        k == ast.N_UNARY && self.tr.a[e] == lexer.P_MINUS && self.tr.kind[self.tr.b[e]] == ast.N_INT && self.tr.s[self.tr.b[e]] == ""
+    }
+
+    fn intLitVal(view self, int e) : int {
+        if self.tr.kind[e] == ast.N_INT { return self.tr.a[e]; }
+        -self.tr.a[self.tr.b[e]]
+    }
+
     fn unparen(view self, int e) : int {
         var x = e;
         while self.tr.kind[x] == ast.N_PAREN { x = self.tr.a[x]; }
@@ -1610,7 +1623,7 @@ impl Gen {
         var x = -1;
         var y = -1;
         var t = -1;
-        if self.tr.kind[l] == ast.N_INT && self.tr.kind[r] != ast.N_INT {
+        if self.isIntLit(l) && !self.isIntLit(r) {
             self.safeUse = self.tr.kind[r] == ast.N_NAME;
             y = ref self.genExpr(r, -1);
             t = self.lastType;
@@ -1653,8 +1666,8 @@ impl Gen {
             self.lastType = TY_F64;
             return ref self.fconst(util.parseFloat(self.tr.s[e], false));
         }
-        if k == ast.N_INT {
-            let v = self.tr.a[e];
+        if k == ast.N_INT || self.isIntLit(e) {
+            let v = self.intLitVal(e);
             if want == TY_F64 {
                 self.lastType = TY_F64;
                 return ref self.fconst(util.parseFloat("{v}", false));
@@ -1787,7 +1800,7 @@ impl Gen {
         if self.tr.a[n] >= 0 { w = ref self.resolveType(self.tr.a[n], self.curModule); }
         let x = self.tr.b[n];
         let xk = self.tr.kind[x];
-        if xk != ast.N_INT && xk != ast.N_STR && xk != ast.N_BOOL && !(xk == ast.N_FIELD || xk == ast.N_NAME) {
+        if !self.isIntLit(x) && xk != ast.N_STR && xk != ast.N_BOOL && !(xk == ast.N_FIELD || xk == ast.N_NAME) {
             self.fail(n, "a const must be a literal");
         }
         let v = ref self.genExpr(x, w);
@@ -2368,7 +2381,7 @@ impl Gen {
         if name == "u8" {
             self.argCount(e, 1);
             let a = self.arg(e, 0);
-            if self.tr.kind[a] == ast.N_INT {
+            if self.isIntLit(a) {
                 return ref self.genExpr(a, TY_U8);
             }
             let v = ref self.genExpr(a, TY_INT);
@@ -2413,7 +2426,7 @@ impl Gen {
         if name == "__bits" { return args[0]; }
         if name == "__global" {
             let r = ref self.reg();
-            if self.tr.kind[self.arg(e, 0)] != ast.N_INT { return self.fail(e, "__global takes a constant"); }
+            if !self.isIntLit(self.arg(e, 0)) { return self.fail(e, "__global takes a constant"); }
             ref self.emit(ir.O_GADDR, r, -1, -1, -1, -1, self.tr.a[self.arg(e, 0)] * 8);
             return r;
         }

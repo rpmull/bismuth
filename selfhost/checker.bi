@@ -362,6 +362,26 @@ impl Checker {
 
     fn hasErrors(view self) : bool { self.errors > 0 }
 
+    // fileOf and lineOf give a node's file name and line.
+    fn fileOf(view self, int node) : str { self.tr.fileNames[self.tr.pos[node] / 4294967296] }
+
+    fn lineOf(view self, int node) : int {
+        let p = self.tr.pos[node];
+        let src = self.tr.fileSrcs[p / 4294967296];
+        let off = p % 4294967296;
+        var line = 1;
+        var i = 0;
+        while i < off && i < src.len() {
+            if src.byteAt(i) == 10 { line += 1; }
+            i += 1;
+        }
+        line
+    }
+
+    // finalType is the type an expression ends up as: its conversion, or
+    // its own type.
+    fn finalType(view self, int e) : int { if self.nTo[e] >= 0 { self.nTo[e] } else { self.nT[e] } }
+
     // posStr renders a node's position as file:line:col.
     fn posStr(view self, int node) : str {
         if node < 0 { return "-"; }
@@ -2215,7 +2235,7 @@ impl Checker {
         if bound == "Copy" { return !ref self.needsDrop(t); }
         if bound == "Any" || bound == "Send" || bound == "Fmt" || bound == "Arith" { return true; }
         // a struct: T must be it or extend it (T: Component)
-        let r = cexpr.satisfiesStruct(ref self, t, bound);
+        let r = cvirt.satisfiesStruct(ref self, t, bound);
         if r >= 0 { return r == 1; }
         true
     }

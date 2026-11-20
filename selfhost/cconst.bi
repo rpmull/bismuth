@@ -1,6 +1,317 @@
-// cconst: constants (a port of const.go).
-import checker;
+// cconst: compile-time constants (a port of const.go).
 
-fn constEval(ref checker.Checker c, int e) : int { -1 }
-fn constOf(ref checker.Checker c, int sym) : int { -1 }
-fn checkComptimeAssert(ref checker.Checker c, int a) {}
+import ast;
+import lexer;
+import util;
+import types;
+import checker;
+import cexpr;
+import cimport;
+
+// constOf evaluates (once) the value and type of a const symbol.
+fn constOf(ref checker.Checker c, int s) : int {
+    if s < 0 { return -1; }
+    if c.syConst[s] >= 0 || c.syConstDecl[s] < 0 { return c.syConst[s]; }
+    let cd = c.syConstDecl[s];
+    let name = c.tr.s[cd];
+    if c.syType[s] == types.K_NEVER {
+        ref c.errf(cd, "constant {name} depends on itself");
+        return -1;
+    }
+    c.syType[s] = types.K_NEVER;
+    let saveMod = c.mod;
+    let saveScope = c.scope;
+    let saveEnv = c.env;
+    let saveCur = c.cur;
+    c.mod = c.modOf(cd);
+    c.scope = -1;
+    c.env = -1;
+    c.cur = -1;
+    var want = -1;
+    if c.tr.a[cd] >= 0 { want = ref c.resolveType(c.tr.a[cd]); }
+    let x = c.tr.b[cd];
+    var t = cexpr.check(ref c, x, want);
+    if want >= 0 {
+        cexpr.coerce(ref c, x, want, false);
+        t = want;
+    }
+    let v = constEval(ref c, x);
+    if v < 0 {
+        ref c.errf(x, "const {name} must be a compile-time constant");
+        c.syType[s] = types.K_VOID;
+        c.mod = saveMod;
+        c.scope = saveScope;
+        c.env = saveEnv;
+        c.cur = saveCur;
+        return -1;
+    }
+    if want < 0 && (t == types.K_UINT || t == types.K_UFLOAT) { c.syUntyped[s] = true; }
+    if t == types.K_UINT { t = types.K_I64; } else if t == types.K_UFLOAT { t = types.K_F32; }
+    c.syType[s] = t;
+    c.syConst[s] = v;
+    c.mod = saveMod;
+    c.scope = saveScope;
+    c.env = saveEnv;
+    c.cur = saveCur;
+    v
+}
+
+// floatLitVal is a float literal's value; floatLitSuffix its suffix.
+fn floatLitVal(view checker.Checker c, int n) : f64 {
+    let s = c.tr.s[n];
+    var k = 0;
+    while k < s.len() && s.byteAt(k) != 102 { k += 1; }
+    core.bitcast<f64>(util.parseFloat(s.sub(0, k), false))
+}
+
+fn floatLitSuffix(view checker.Checker c, int n) : str {
+    let s = c.tr.s[n];
+    var k = 0;
+    while k < s.len() && s.byteAt(k) != 102 { k += 1; }
+    s.sub(k, s.len())
+}
+
+// argExpr is the expression of a call argument (inside a name or ref mark).
+fn argExpr(view checker.Checker c, int a) : int {
+    let k = c.tr.kind[a];
+    if k == ast.N_NAMEDARG { return argExpr(c, c.tr.a[a]); }
+    if k == ast.N_REF { return c.tr.a[a]; }
+    a
+}
+
+// constEval folds e to a constant if possible (-1 if not). e must already
+// be checked for nodes that need type information (sizeof, consts).
+fn constEval(ref checker.Checker c, int e) : int {
+    if e < 0 { return -1; }
+    let k = c.tr.kind[e];
+    if k == ast.N_INT {
+        let v = c.tr.a[e];
+        return ref c.constInt(v, v < 0);
+    }
+    if k == ast.N_FLOAT { return ref c.constFloat(floatLitVal(c, e)); }
+    if k == ast.N_BOOL { return ref c.constBool(c.tr.a[e] == 1); }
+    if k == ast.N_CHAR {
+        let v = ref c.newConst(checker.CV_CHAR);
+        c.cvI[v] = c.tr.a[e];
+        return v;
+    }
+    if k == ast.N_STR { return ref c.constStr(c.tr.s[e]); }
+    if k == ast.N_INTERP {
+        var sb = StrBuf.new();
+        var i = 0;
+        while i < c.tr.count(e) {
+            let p = c.tr.kid(e, i);
+            if c.tr.kind[p] != ast.N_STR { return -1; }
+            ref sb.write(c.tr.s[p]);
+            i += 1;
+        }
+        return ref c.constStr(sb.str());
+    }
+    if k == ast.N_PAREN { return constEval(ref c, c.tr.a[e]); }
+    if k == ast.N_STRUCTLIT {
+        let st = c.nRef[e];
+        if st < 0 || c.ty.kind[st] != types.T_STRUCT || c.tr.f[e] == 1 { return -1; }
+        if c.nL1n[e] == 0 && c.ty.sFields[c.ty.info[st]].len() > 0 { return -1; }
+        for f in c.l1(e) {
+            if f < 0 { return -1; }
+            if constEval(ref c, f) < 0 { return -1; }
+        }
+        let v = ref c.newConst(checker.CV_AGG);
+        c.cvX[v] = e;
+        return v;
+    }
+    if k == ast.N_SIZEOF || k == ast.N_OFFSETOF || k == ast.N_ALIGNOF {
+        if c.nT[e] < 0 { cexpr.check(ref c, e, -1); }
+        let val = c.nRef[e];
+        if val < 0 { return -1; }
+        return ref c.constInt(val, false);
+    }
+    if k == ast.N_NAME {
+        var s = c.nSym[e];
+        if s < 0 { s = c.lookupIn(c.curScope(), c.tr.s[e]); }
+        if s >= 0 && c.syKind[s] == checker.S_CONST { return constOf(ref c, s); }
+        return -1;
+    }
+    if k == ast.N_FIELD {
+        let s = c.nSym[e];
+        if s >= 0 && c.syKind[s] == checker.S_CONST { return constOf(ref c, s); }
+        let cs = c.nRef3[e];
+        let mk = c.nKind[e];
+        if cs >= 0 && (mk == checker.MK_CMEMBER || mk == checker.MK_CFIELD) {
+            let cv = cimport.cSymConst(ref c, cs);
+            if cv >= 0 { return cv; }
+        }
+        if mk == checker.MK_STATIC && c.nStr[e] != "" && c.nT[e] >= 0 {
+            let cv = cexpr.builtinTypeConst(ref c, e);
+            if cv >= 0 { return cv; }
+        }
+        return -1;
+    }
+    if k == ast.N_UNARY {
+        let x = constEval(ref c, c.tr.b[e]);
+        if x < 0 { return -1; }
+        let op = c.tr.a[e];
+        if op == lexer.P_MINUS {
+            if c.cvKind[x] == checker.CV_INT { return ref c.constInt(-c.cvI[x], false); }
+            if c.cvKind[x] == checker.CV_FLOAT { return ref c.constFloat(-c.cvF[x]); }
+        } else if op == lexer.P_BANG {
+            if c.cvKind[x] == checker.CV_BOOL { return ref c.constBool(!c.cvB[x]); }
+        } else if op == lexer.P_TILDE {
+            if c.cvKind[x] == checker.CV_INT { return ref c.constInt(c.cvI[x] ^ -1, false); }
+        }
+        return -1;
+    }
+    if k == ast.N_BINARY {
+        let l = constEval(ref c, c.tr.b[e]);
+        let r = constEval(ref c, c.tr.c[e]);
+        if l < 0 || r < 0 || c.cvKind[l] == checker.CV_AGG || c.cvKind[r] == checker.CV_AGG { return -1; }
+        return constBinary(ref c, checker.opStr(c.tr.a[e]), l, r);
+    }
+    if k == ast.N_TERNARY {
+        let cv = constEval(ref c, c.tr.a[e]);
+        if cv < 0 || c.cvKind[cv] != checker.CV_BOOL { return -1; }
+        if c.cvB[cv] { return constEval(ref c, c.tr.b[e]); }
+        return constEval(ref c, c.tr.c[e]);
+    }
+    if k == ast.N_CALL {
+        // explicit numeric conversions of constants: f32(3), u8(200)
+        if c.nKind[e] == checker.CK_CONVERT && c.tr.count(e) == 1 {
+            let x = constEval(ref c, argExpr(c, c.tr.kid(e, 0)));
+            if x < 0 { return -1; }
+            let to = c.nRef[e];
+            if c.ty.isFloat(to) { return ref c.constFloat(c.asFloat(x)); }
+            if c.ty.isInt(to) {
+                if c.cvKind[x] == checker.CV_FLOAT { return ref c.constInt(f64ToInt(c.cvF[x]), false); }
+                return ref c.constInt(c.cvI[x], c.cvU[x]);
+            }
+        }
+    }
+    -1
+}
+
+// f64ToInt truncates toward zero as Go's int64(f) does for values in range.
+fn f64ToInt(f64 f) : int { int(f) }
+
+fn constBinary(ref checker.Checker c, view str op, int l, int r) : int {
+    let lk = c.cvKind[l];
+    let rk = c.cvKind[r];
+    if lk == checker.CV_STR && rk == checker.CV_STR {
+        if op == "==" { return ref c.constBool(c.cvS[l] == c.cvS[r]); }
+        if op == "!=" { return ref c.constBool(c.cvS[l] != c.cvS[r]); }
+        return -1;
+    }
+    if lk == checker.CV_BOOL && rk == checker.CV_BOOL {
+        let a = c.cvB[l];
+        let b = c.cvB[r];
+        if op == "&&" { return ref c.constBool(a && b); }
+        if op == "||" { return ref c.constBool(a || b); }
+        if op == "==" { return ref c.constBool(a == b); }
+        if op == "!=" { return ref c.constBool(a != b); }
+        return -1;
+    }
+    if lk == checker.CV_FLOAT || rk == checker.CV_FLOAT {
+        let a = c.asFloat(l);
+        let b = c.asFloat(r);
+        if op == "+" { return ref c.constFloat(a + b); }
+        if op == "-" { return ref c.constFloat(a - b); }
+        if op == "*" { return ref c.constFloat(a * b); }
+        if op == "/" { return ref c.constFloat(a / b); }
+        if op == "==" { return ref c.constBool(a == b); }
+        if op == "!=" { return ref c.constBool(a != b); }
+        if op == "<" { return ref c.constBool(a < b); }
+        if op == "<=" { return ref c.constBool(a <= b); }
+        if op == ">" { return ref c.constBool(a > b); }
+        if op == ">=" { return ref c.constBool(a >= b); }
+        return -1;
+    }
+    let a = c.cvI[l];
+    let b = c.cvI[r];
+    if op == "+" { return ref c.constInt(a + b, false); }
+    if op == "-" { return ref c.constInt(a - b, false); }
+    if op == "*" { return ref c.constInt(a * b, false); }
+    if op == "/" {
+        if b == 0 { return -1; }
+        return ref c.constInt(a / b, false);
+    }
+    if op == "%" {
+        if b == 0 { return -1; }
+        return ref c.constInt(a % b, false);
+    }
+    if op == "&" { return ref c.constInt(a & b, false); }
+    if op == "|" { return ref c.constInt(a | b, false); }
+    if op == "^" { return ref c.constInt(a ^ b, false); }
+    if op == "<<" { return ref c.constInt(shiftLeft(a, b), false); }
+    if op == ">>" { return ref c.constInt(shiftRight(a, b), false); }
+    if op == "==" { return ref c.constBool(a == b); }
+    if op == "!=" { return ref c.constBool(a != b); }
+    if op == "<" { return ref c.constBool(a < b); }
+    if op == "<=" { return ref c.constBool(a <= b); }
+    if op == ">" { return ref c.constBool(a > b); }
+    if op == ">=" { return ref c.constBool(a >= b); }
+    -1
+}
+
+// shiftLeft and shiftRight shift as Go does with an unsigned count:
+// counts of 64 or more (or negative, read as huge) give 0, or -1 for a
+// negative value shifted right.
+fn shiftLeft(int a, int b) : int {
+    if b < 0 || b >= 64 { return 0; }
+    a << b
+}
+
+fn shiftRight(int a, int b) : int {
+    if b < 0 || b >= 64 { return if a < 0 { -1 } else { 0 }; }
+    a >> b
+}
+
+// fitsInt reports whether constant v fits in integer type t (prim, ranged
+// or distinct).
+fn fitsInt(view checker.Checker c, int v, int t) : bool {
+    if c.ty.kind[t] == types.T_RANGED {
+        let ri = c.ty.info[t];
+        if c.ty.rIsF[ri] {
+            let f = c.asFloat(v);
+            return f >= c.ty.rFLo[ri] && f <= c.ty.rFHi[ri];
+        }
+        if c.cvU[v] { return false; }
+        return c.cvI[v] >= c.ty.rLo[ri] && c.cvI[v] <= c.ty.rHi[ri];
+    }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    if c.cvU[v] { return k == types.K_U64; }
+    let x = c.cvI[v];
+    if x < 0 { return x >= types.intLo(k); }
+    let hi = types.intHi(k);
+    hi < 0 || x <= hi
+}
+
+fn checkComptimeAssert(ref checker.Checker c, int a) {
+    let x = c.tr.a[a];
+    cexpr.check(ref c, x, types.K_BOOL);
+    let v = constEval(ref c, x);
+    if v < 0 || c.cvKind[v] != checker.CV_BOOL {
+        ref c.errf(a, "comptime assert needs a constant boolean expression");
+        return;
+    }
+    if !c.cvB[v] {
+        var msg = "";
+        if c.tr.b[a] >= 0 {
+            let m = constEval(ref c, c.tr.b[a]);
+            if m >= 0 && c.cvKind[m] == checker.CV_STR { msg = ": {c.cvS[m]}"; }
+        }
+        var detail = "";
+        if c.tr.kind[x] == ast.N_BINARY {
+            let l = constEval(ref c, c.tr.b[x]);
+            let r = constEval(ref c, c.tr.c[x]);
+            if l >= 0 && r >= 0 && c.cvKind[l] == checker.CV_INT && c.cvKind[r] == checker.CV_INT {
+                detail = " ({c.cvI[l]} {checker.opStr(c.tr.a[x])} {c.cvI[r]})";
+            }
+        }
+        ref c.errf(a, "comptime assert failed{detail}{msg}");
+    }
+}
+
+fn unparenNode(view checker.Checker c, int e) : int {
+    var x = e;
+    while x >= 0 && c.tr.kind[x] == ast.N_PAREN { x = c.tr.a[x]; }
+    x
+}

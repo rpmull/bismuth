@@ -1336,11 +1336,6 @@ impl Parser {
         if k == lexer.P_MINUS || k == lexer.P_BANG || k == lexer.P_TILDE || k == lexer.P_STAR || k == lexer.P_AMP {
             ref self.adv();
             let x = ref self.unary(ref tr);
-            if k == lexer.P_MINUS && tr.kind[x] == ast.N_INT && tr.s[x] == "" {
-                tr.a[x] = -tr.a[x];
-                tr.pos[x] = ps;
-                return x;
-            }
             let n = ref tr.node(ast.N_UNARY, ps);
             tr.a[n] = k;
             tr.b[n] = x;
@@ -1665,6 +1660,7 @@ impl Parser {
             let n = ref tr.node(ast.N_INT, ps);
             tr.a[n] = self.t.ival[self.p];
             tr.s[n] = intSuffix(self.text());
+            tr.s2[n] = self.text();
             ref self.adv();
             return n;
         }

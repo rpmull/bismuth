@@ -109,7 +109,7 @@ const N_ERROR = 85;
 // Types: N_TNAME s dotted name, list2 type arguments; N_TLIST a element;
 //   N_TNULL a; N_TRESULT a ok, b err; N_TPTR a; N_TTUPLE list; N_TFN list
 //   N_TPARAM (a type, b mode), a result, f FT_*; N_TARRAY a length, b element.
-// Expressions: N_INT a value (wrapped), s suffix; N_FLOAT s text; N_CHAR a
+// Expressions: N_INT a value (wrapped), s suffix, s2 text; N_FLOAT s text; N_CHAR a
 //   code point; N_CALL a callee, list args, list2 type arguments, f 1 ref-marked;
 //   N_NAMEDARG s name, a value; N_FMT a value, s spec; N_INDEX a, b index (list:
 //   more indices); N_LAMBDA list params, a body; N_TYPETEST a value, b type,

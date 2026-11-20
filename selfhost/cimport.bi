@@ -9,3 +9,4 @@ fn cType(ref checker.Checker c, int cm, str name, int node) : int { -1 }
 fn cModString(view checker.Checker c, int cm) : str { "C module" }
 fn cNamedString(view checker.Checker c, int t) : str { "C type" }
 fn cNamedSize(ref checker.Checker c, int t) : int { -1 }
+fn cSymConst(ref checker.Checker c, int cs) : int { -1 }
