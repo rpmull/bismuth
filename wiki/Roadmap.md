@@ -47,7 +47,7 @@ done.)
 | Feature | Today |
 |---|---|
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
-| `net` `codec: .json` and `tickRate` | accepted and reserved |
+| `net` `codec: .json` and `tickRate` | accepted and reserved; `std.encoding.json` exists, but messages would need every type the binary codec sends (enums with data) to have a JSON form first |
 | HTTP/2, `gzip`, cookies, streaming request/response bodies | not yet; bodies are read whole into memory |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |

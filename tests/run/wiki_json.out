@@ -1,0 +1,16 @@
+glTF 2.0, 3 nodes
+root: 2 children
+wheel: mesh tire at x 1.0
+light: 0 children
+error at 1:13: unexpected character ']'
+{"player":"ryan","volume":65,"fullscreen":false,"recent":["forest","caves"],"lastLevel":"caves"}
+ryan 65 2 caves
+alex 80 false 0 none
+error at 1:29: expected an integer, got a string
+{
+  "player": "alex",
+  "volume": 80,
+  "fullscreen": false,
+  "recent": [],
+  "lastLevel": null
+}

@@ -18,6 +18,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `primes.bi` | a sieve, recursion and loops: number crunching |
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
 | `calendar.bi` | `import std.cli` and `std.time`: a `cal`-like month calendar with flags, ISO week numbers and month arithmetic |
+| `json.bi` | `import std.encoding.json`: walk a parsed document, decode a `List` of structs, encode them back compact and pretty |
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
 | `processes.bi` | `import std.os.process`: starting copies of itself as workers, arguments, piped stdin and stdout, exit codes |
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |

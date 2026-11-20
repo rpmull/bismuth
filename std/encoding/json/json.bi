@@ -228,13 +228,13 @@ impl Value {
                 // the binding is the payload in place; mutate it through its address
                 let lp = mem.addr(ms);
                 let p = ms.asSlice().data();
-                var i = 0;
-                while i < ms.len {
+                var i = ms.len - 1;
+                while i >= 0 {
                     if strEq(p[i].key, key) {
                         p[i].value = mem.take(v);
                         return;
                     }
-                    i += 1;
+                    i -= 1;
                 }
                 ref lp[0].push(Member { key: mem.take(key), value: mem.take(v) });
             },

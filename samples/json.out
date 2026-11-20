@@ -1,0 +1,22 @@
+3 scores, 555 points, first by ryan
+alex: 340 (no team)
+ryan: 120 (red)
+sam: 95 (blue)
+{"name":"alex","points":340,"team":null}
+[
+  {
+    "name": "alex",
+    "points": 340,
+    "team": null
+  },
+  {
+    "name": "ryan",
+    "points": 120,
+    "team": "red"
+  },
+  {
+    "name": "sam",
+    "points": 95,
+    "team": "blue"
+  }
+]
