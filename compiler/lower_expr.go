@@ -605,8 +605,8 @@ func (L *Lower) convert(r lval, from, to Type) lval {
 	}
 	if n, ok := to.(*NullableT); ok {
 		if from == to {
-			// already a T? (the Ok of a T? ! E): wrapping it again would
-			// mark a null as present
+			// already a T?: the Ok payload of a T? ! E, where wrapping it
+			// again would turn null into a present zero value
 			return r
 		}
 		tmp := L.allocaT(to)

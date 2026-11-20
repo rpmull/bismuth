@@ -120,15 +120,20 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
+| `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
+| `std.time` (calendar) | dates, times, Unix timestamps, time zones (IANA, fixed, POSIX rules), RFC 3339, `strftime` | [Dates and times](Dates-and-Times.md) |
+| `std.cli` | command-line flags, positional arguments, subcommands, `--help` and suggestions | [Command-line flags](Command-Line-Flags.md) |
 | `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
 | `std.db.sqlite` | SQLite databases through the system's library: parameters, rows into structs, transactions | [Databases with SQLite](Databases.md) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
 | `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
+| `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
+| `std.ui` | an immediate-mode GUI: windows, layout, widgets, TrueType text, a CPU renderer | [User interfaces](User-Interfaces.md) |
 
 ## Compiler intrinsics
 

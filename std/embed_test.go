@@ -1,13 +1,20 @@
 package std
 
-import "testing"
+import (
+	"bytes"
+	"encoding/base64"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 func TestModules(t *testing.T) {
 	has := map[string]bool{}
 	for _, m := range (Source{}).Modules() {
 		has[m] = true
 	}
-	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.time", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.db.sqlite"} {
+	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite"} {
 		if !has[want] {
 			t.Errorf("missing module %s", want)
 		}
@@ -46,5 +53,35 @@ func TestModuleParts(t *testing.T) {
 		if k != "net/net.bi" && k != "net/net_linux.bi" && k != "net/net_unix.bi" {
 			t.Errorf("std.net has %s", k)
 		}
+	}
+}
+
+// The built-in font in ui/fontdata.bi must be ui/fonts/InstrumentSans-UI.ttf,
+// whose licence (ui/fonts/OFL.txt) it is distributed under.
+func TestUIFontData(t *testing.T) {
+	src, err := os.ReadFile("ui/fontdata.bi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttf, err := os.ReadFile("ui/fonts/InstrumentSans-UI.ttf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("ui/fonts/OFL.txt"); err != nil {
+		t.Fatal(err)
+	}
+	var b64 strings.Builder
+	for _, m := range regexp.MustCompile(`(?m)^\s+"([A-Za-z0-9+/=]+)",$`).FindAllStringSubmatch(string(src), -1) {
+		b64.WriteString(m[1])
+	}
+	got, err := base64.StdEncoding.DecodeString(b64.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, ttf) {
+		t.Errorf("ui/fontdata.bi holds %d bytes that differ from ui/fonts/InstrumentSans-UI.ttf (%d bytes)", len(got), len(ttf))
+	}
+	if _, ok := (Source{}).File("ui/fonts/OFL.txt"); ok {
+		t.Errorf("ui/fonts is compiled into bic")
 	}
 }

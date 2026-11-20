@@ -1,0 +1,7 @@
+2024-01-31 is a Wednesday, day 31, ISO week 5
+a month later: 2024-02-29; a year after that: 2025-02-28
+launch at 1710003600 = 2024-03-09T17:00:00Z
+in New York: 2024-03-09T12:00:00-05:00 (EST), Saturday 9 March, 12:00 PM
+in India: 2024-03-09T22:30:00+05:30
+same time tomorrow: 2024-03-10T12:00:00-04:00 EDT, 23 hours later
+2024-03-10T02:30:00 in New York: Gap, so at() gives 2024-03-10T03:30:00-04:00
