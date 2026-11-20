@@ -120,6 +120,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
+| `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
 | `std.time` (calendar) | dates, times, Unix timestamps, time zones (IANA, fixed, POSIX rules), RFC 3339, `strftime` | [Dates and times](Dates-and-Times.md) |

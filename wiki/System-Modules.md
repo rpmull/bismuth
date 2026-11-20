@@ -1,8 +1,8 @@
 # System modules
 
-The modules for talking to the machine: `std.os`, `std.io.fs`, `std.time`,
-`std.rand` and `std.gfx.image` (used in code as `os`, `fs`, `time`, `rand`
-and `image`). They behave the same on Linux, Windows and macOS. Per-OS details
+The modules for talking to the machine: `std.os`, `std.os.process`,
+`std.io.fs`, `std.time`, `std.rand` and `std.gfx.image` (used in code as
+`os`, `process`, `fs`, `time`, `rand` and `image`). They behave the same on Linux, Windows and macOS. Per-OS details
 live in `*_linux.bi`, `*_windows.bi`, `*_darwin.bi` and `*_unix.bi` files
 inside `std/`.
 
@@ -50,6 +50,100 @@ took under a second: true
 | `os.env(name) : str?` | an environment variable, or null |
 | `os.exit(code) : never` | exit now; pending `defer`s don't run |
 | `os.pid()`, `os.hostname()`, `os.cpuCount()` | process and machine facts |
+
+## process
+
+`std.os.process` runs other programs: give it the arguments as a list,
+and they reach the program exactly as written. There is no shell in
+between, so spaces, quotes and `*` in an argument need no escaping (and
+pipes and redirections aren't available: do them with the streams below).
+
+```bismuth
+let r = process.run(["git", "status", "--short"])?;
+print("git said {r.stdout} and exited with {r.status}");
+```
+
+`run` waits for the program and returns an `Output`: its `status`, and
+everything it wrote to `stdout` and `stderr`. For more control, `start`
+returns a `Child` while the program runs. `Options` say what each
+standard stream is connected to (`.inherit`, the default; `.pipe`; or
+`.discard`), the working directory and the environment:
+
+```bismuth
+var opts = process.Options { stdout: .pipe, cwd: "build" };
+ref opts.setEnv("CC", "clang");
+ref opts.removeEnv("CFLAGS");
+let make = process.start(["make", "-j8"], opts)?;
+var List<u8> chunk = [];
+while make.readStdout(ref chunk)? > 0 {
+    print("{chunk.len} bytes of output so far");
+}
+print("make: {make.wait()?}");
+```
+
+| `Child` | |
+|---|---|
+| `pid()` | the process id |
+| `writeStdin(text)`, `writeStdinBytes(bytes)`, `closeStdin()` | feed a piped stdin; closing it ends the child's input |
+| `readStdout(ref buf, max)`, `readStderr(ref buf, max)` | append what has arrived (waiting for some); 0 at the end |
+| `readStdoutText()`, `readStderrText()` | read one stream to its end |
+| `output(input = "")` | feed stdin, read stdout and stderr together, wait: an `Output` |
+| `wait()`, `tryWait()` | the `ExitStatus`; `tryWait` returns null while it runs |
+| `kill()` | end it now (SIGKILL; `TerminateProcess` on Windows) |
+
+An `ExitStatus` has `code` (an `int?`), `signal` (set instead of `code`
+when a signal ended it, on Linux and macOS) and `success()`. Errors are
+`process.ProcessError`: `NotFound`, `PermissionDenied`, `InvalidInput`,
+`NotPiped` and `Io`.
+
+When both stdout and stderr are piped, read them with `output`: reading
+one to its end while the program fills the other pipe would leave both
+waiting. `output` serves whichever is ready.
+
+A complete program that runs itself as the child, so it works anywhere:
+
+```bismuth
+import std.os;
+import std.os.process;
+
+// As the child, it shouts back its input, says where the greeting came
+// from, and fails on purpose.
+fn child() unsafe {
+    var [256]u8 buf;
+    let n = core.read(0, mem.cast<u8>(mem.addr(buf)), 256);
+    let input = n > 0 ? core.strFromBytes(mem.cast<u8>(mem.addr(buf)), n) : "";
+    print("{os.env("GREETING") ?? "hi"}, {input.toUpper()}!");
+    eprint("a warning on stderr");
+    os.exit(3);
+}
+
+fn main() : void ! process.ProcessError {
+    let args = os.args();
+    if args.len > 1 && args[1] == "--child" {
+        unsafe { child(); }
+    }
+
+    var opts = process.Options { stdin: .pipe, stdout: .pipe, stderr: .pipe };
+    ref opts.setEnv("GREETING", "hello");
+    let c = process.start([args[0], "--child"], opts)?;
+    let out = c.output("world")?;
+    print("stdout: {out.stdout.trimEnd()}");
+    print("stderr: {out.stderr.trimEnd()}");
+    print("status: {out.status}, success: {out.status.success()}");
+
+    match process.run(["surely-not-installed-anywhere"]) {
+        Ok(r) => print("it ran?"),
+        Err(e) => print("error: {e}"),
+    }
+}
+```
+
+```
+stdout: hello, WORLD!
+stderr: a warning on stderr
+status: exit code 3, success: false
+error: ProcessError.NotFound("surely-not-installed-anywhere")
+```
 
 ## fs
 
