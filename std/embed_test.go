@@ -14,12 +14,12 @@ func TestModules(t *testing.T) {
 	for _, m := range (Source{}).Modules() {
 		has[m] = true
 	}
-	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.ui", "std.gamepad"} {
+	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite", "std.rand", "std.noise", "std.collision", "std.io.compression.deflate", "std.io.compression.zlib", "std.io.compression.gzip", "std.crypto", "std.encoding.hex", "std.encoding.base64", "std.uuid"} {
 		if !has[want] {
 			t.Errorf("missing module %s", want)
 		}
 	}
-	for _, not := range []string{"std.io", "std.interop", "std.io.compression", "std.io.fs.fs_windows", "net", "fs"} {
+	for _, not := range []string{"std.io", "std.db", "std.interop", "std.io.compression", "std.io.fs.fs_windows", "net", "fs", "std.encoding"} {
 		if has[not] {
 			t.Errorf("%s listed as a module", not)
 		}

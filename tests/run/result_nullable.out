@@ -1,0 +1,6 @@
+var null x
+return -9 3
+literal -9 4
+match null one true
+passed -9 4
+ok, null true

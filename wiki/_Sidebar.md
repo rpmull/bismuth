@@ -14,12 +14,16 @@
 - [Collections and queries](Collections-and-Queries.md)
 - [Networking](Networking.md)
 - [System modules](System-Modules.md)
+- [Compression and images](Compression-and-Images.md)
 - [Dates and times](Dates-and-Times.md)
 - [Command-line flags](Command-Line-Flags.md)
+- [Hashing, random numbers and UUIDs](Hashing-and-Random.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [User interfaces](User-Interfaces.md)
 - [Gamepads](Gamepads.md)
+- [Game maths](Game-Math.md)
 - [C interop](C-Interop.md)
+- [Databases with SQLite](Databases.md)
 
 **Reference**
 - [Tooling](Tooling.md)

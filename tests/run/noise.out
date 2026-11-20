@@ -1,0 +1,26 @@
+perlin: -6250 -4561 1442 at lattice points 0 0
+perlin repeats every 256: true true
+simplex: 3772 5300 -2522 6202 8654
+value: 5566 -7189 -1947
+cellular: f1 4251 f2 10920 id 3042089027 value 7083 | 3d manhattan f1 7539 f2 12190 id 1321959327
+same cell, same id: true
+perlin2: min -8853 max 9885 mean 22 check 88218673
+perlin3: min -7473 max 7906 mean -87 check 750271259
+simplex2: min -9964 max 9855 mean 21 check 350398226
+simplex3: min -8685 max 8679 mean -24 check 652376306
+simplexXY: min -9474 max 9105 mean -178 check 683906347
+value2: min -9752 max 9909 mean 165 check 233096998
+value3: min -9657 max 8813 mean 85 check 412267722
+cell f1: min 88 max 10909 mean 4407 check 639405284
+cell f2-f1: min 0 max 11312 mean 2685 check 627412046
+cell sq: min 1 max 11901 mean 2328 check 93932162
+cell manhattan: min 196 max 11790 mean 5076 check 298702264
+cell chebyshev: min 1155 max 11970 mean 6295 check 655476748
+cell3 f1: min 332 max 10308 mean 5074 check 800206701
+fbm: min -8331 max 8434 mean 17 check 206872586
+fbm perlin 3d: min -5264 max 5227 mean 55 check 724194826
+ridged: min 228 max 9318 mean 3545 check 934859644
+ridged value 3d: min 1286 max 9134 mean 5219 check 934275265
+turbulence: min 752 max 9044 mean 4694 check 382718966
+turbulence 3d: min 353 max 7188 mean 3266 check 766029021
+seeds: 100 of 100 equal for one seed, 99 of 100 differ for another

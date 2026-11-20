@@ -119,14 +119,21 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
+| `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
 | `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
 | `std.time` (calendar) | dates, times, Unix timestamps, time zones (IANA, fixed, POSIX rules), RFC 3339, `strftime` | [Dates and times](Dates-and-Times.md) |
 | `std.cli` | command-line flags, positional arguments, subcommands, `--help` and suggestions | [Command-line flags](Command-Line-Flags.md) |
-| `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
-| `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
+| `std.rand` | a seedable fast PRNG: unbiased ranges, normal, exponential and Poisson distributions, weighted choice, shuffles, random points | [System modules](System-Modules.md#rand), [Game maths](Game-Math.md#randomness) |
+| `std.noise` | seedable Perlin, OpenSimplex2, value and cellular noise; fbm, ridged, turbulence | [Game maths](Game-Math.md#noise) |
+| `std.collision` | 2D and 3D overlap tests, closest points, ray casts, SAT, a uniform grid and a dynamic AABB tree | [Game maths](Game-Math.md#collision) |
+| `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output, PNG in and out | [System modules](System-Modules.md#image), [PNG](Compression-and-Images.md#png) |
+| `std.db.sqlite` | SQLite databases through the system's library: parameters, rows into structs, transactions | [Databases with SQLite](Databases.md) |
+| `std.crypto` | SHA-1/224/256/384/512, HMAC, HKDF, PBKDF2, constant-time compare, secure random bytes from the OS | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) |
+| `std.encoding.hex`, `std.encoding.base64` | bytes as hex and base64 text (standard and URL-safe, padded or not) and back | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#hex-and-base64) |
+| `std.uuid` | UUID v4 and v7, parse and format | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#uuids) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
 | `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |

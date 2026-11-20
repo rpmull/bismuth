@@ -1,0 +1,5 @@
+refused: 99999 is not believable
+ryan: 1200 (red)
+alex: 900 (no clan)
+2 scores, 2100 points
+error 1299: NOT NULL constraint failed: scores.points

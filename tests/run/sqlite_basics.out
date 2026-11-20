@@ -1,0 +1,38 @@
+available true
+Db(open)
+inserted id 1
+inserted id 2, changed 1
+  1 ryan 4.25 active=true avatar=[1, 2, 254, 255] clan=red level=7
+  2 alex 3.50 active=false avatar=[] clan=- level=-1
+by name: 1 RYAN
+columns ["id", "name", "rating", "avatar", "clan"]
+  {id: 1, name: 'ryan', rating: 4.25, avatar: x'0102feff', clan: 'red'}
+  id 1 name ryan rating 4.25 avatar 4 clan red
+  {id: 2, name: 'alex', rating: 3.5, avatar: x'', clan: NULL}
+  id 2 name alex rating 3.50 avatar 0 clan none
+count 2 total 7.75
+value 2 is INTEGER
+  error 20 (primary 20): column clan is NULL
+  error 20 (primary 20): column rating is REAL, not INTEGER
+  error 25 (primary 25): no column named nope (columns: id, name, rating, avatar, clan)
+  error 25 (primary 25): no column 9 (the row has 5)
+errors:
+  error 1 (primary 1): no such table: missing
+  error 2067 (primary 19): UNIQUE constraint failed: players.name
+  unique? true
+  error 25 (primary 25): the statement takes 2 parameter(s), 1 given
+  error 25 (primary 25): no column named points for Score.points (columns: name)
+  error 20 (primary 20): column points is REAL, not INTEGER, for field points
+  error 20 (primary 20): column points is NULL, but field points is not nullable
+  error 20 (primary 20): column qty holds 300, which does not fit field qty
+  error 21 (primary 21): rows map onto structs, and i64 is not one
+  error 1 (primary 1): near "this": syntax error
+inserted 50
+  p49 4900
+  p48 4800
+  p47 4700
+low 3: p0, a, b
+cache: k=4 count 3
+cache: total 15
+Db(closed)
+  error 21 (primary 21): the database is closed

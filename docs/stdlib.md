@@ -50,13 +50,23 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
 | `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
-| `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
+| `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `next32` `below(n)` `range(lo, hi)` `index(n)` (unbiased, Lemire's method) `float` `float32` `uniform` `chance` `bernoulli` `normal` `exponential` `poisson` `shuffle` `choose` `inCircle` `onCircle` `inSphere` `onSphere` `inDisc`; `Weighted.new(weights) : Weighted ! WeightError` with `sample(ref rng)` (alias method); global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)`; see [below](#rand) |
+| `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
+| `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
-| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket`; `sha1`, `base64Encode`, `base64Decode` |
+| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
+| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
+| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
+| `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
+| `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`write(chunk) : List<u8> ! DecodeError`, `finish`, `done`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
+| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
+| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
@@ -284,9 +294,232 @@ Reading `/dev/input` needs the access logind gives the seat's user to
 joysticks, or the `input` group; nodes that can't be read are skipped and
 tried again when their permissions change.
 
+## rand
+
+`import std.rand;`, then `var rng = rand.Rng.new(seed);` and call its
+methods with `ref`. The generator is xoshiro256** seeded through
+splitmix64. Everything in the module uses integer arithmetic and IEEE
+`+ - * /` and square roots only: `ln` and `exp` are fdlibm's algorithms
+written out in the module rather than the C library's, so a seed gives
+the same numbers on Linux, Windows and macOS, on x86-64 and arm64, and at
+every optimization level.
+
+| Method | What |
+|---|---|
+| `below(n) : u64` | uniform in [0, n), with no modulo bias (Lemire's multiply-and-reject; one 64-bit multiply when n fits in 32 bits) |
+| `range(lo, hi) : int`, `index(n) : int` | uniform in [lo, hi] (both ends), and in [0, n); `below`, `range` and `index` panic on an empty range |
+| `float() : f64`, `float32() : f32`, `uniform(lo, hi) : f64` | uniform in [0, 1) from 53 or 24 random bits, and in [lo, hi) |
+| `chance(p)`, `bernoulli(p)` | true with probability p |
+| `normal(mean = 0, sd = 1) : f64` | Marsaglia's polar form of Box-Muller; the second value of each pair is kept for the next call |
+| `exponential(rate = 1) : f64` | mean 1 / rate |
+| `poisson(mean) : int` | Knuth's product method below 10, Hormann's transformed rejection (PTRS) from 10 up |
+| `shuffle(ref list)`, `choose(list) : T?` | Fisher-Yates in place; a copy of a random element, null when empty |
+| `inCircle(r)`, `onCircle(r) : vec2` | uniform in the disc and on the circle of radius r (rejection, no trigonometry) |
+| `inSphere(r)`, `onSphere(r) : vec3` | uniform in the ball and on the sphere (Marsaglia 1972) |
+| `inDisc(center, normal, r) : vec3` | uniform on a flat disc facing normal |
+
+`rand.Weighted.new(weights)` builds Vose's alias table in O(n) and returns
+`Weighted ! WeightError` (`Empty`, `Invalid(index)` for a negative, NaN
+or infinite weight, `ZeroTotal`); `w.sample(ref rng)` then picks index i
+with probability `weights[i] / total` in O(1).
+
+## noise
+
+`import std.noise;`, then `let n = noise.Noise.new(seed);`. A `Noise`
+holds its seed, Perlin's permutation and OpenSimplex2's gradient tables
+(about 1.3 KB), built once; sampling allocates nothing, and methods take
+it by `view`. Every function has `(x, y)`, `(x, y, z)`, `vec2` and `vec3`
+forms, takes and returns `f32`, and uses no libm, so a seed gives the same
+values on every platform.
+
+| Method | What |
+|---|---|
+| `perlin` | Ken Perlin's improved gradient noise (2002), about [-1, 1]; repeats every 256 units |
+| `simplex` | OpenSimplex2 (KdotJPG's patent-free simplex-style noise), about [-1, 1], no repeat; 3D uses the lattice's general orientation |
+| `simplexXY(x, y, z)` | 3D OpenSimplex2 oriented for good XY slices: 2D maps that change along z (height or time) |
+| `value` | random values at integer points, blended with Perlin's quintic, in [-1, 1] |
+| `cellular(.., metric = .Euclidean, jitter = 1.0) : Cell` | Worley noise: `f1` and `f2`, the distances to the nearest and second nearest feature point, and `id`, a hash of the nearest point's cell (`value()` maps it to [0, 1)). `Metric` is `Euclidean`, `EuclideanSq`, `Manhattan` or `Chebyshev`; jitter (0 to 1) is how far points stray from their cell's center. F1 and F2 are exact: after the 3x3 (3x3x3) block, rings further out are searched while they could hold a nearer point |
+| `fbm(.., Fractal)` | fractal Brownian motion, about [-1, 1] |
+| `ridged(.., Fractal)` | ridged multifractal, in [0, 1] |
+| `turbulence(.., Fractal)` | the sum of absolute octaves, in [0, 1] |
+
+`Fractal { basis = .Simplex, octaves = 5, lacunarity = 2.0, gain = 0.5 }`
+picks the basis (`Perlin`, `Simplex` or `Value`); each octave gets its own
+seed (or offset, for Perlin), so octaves don't line up at the origin. On
+an x86-64 desktop one sample takes about 11 ns for 2D Perlin, 16 ns for
+2D OpenSimplex2, 25 ns for 3D OpenSimplex2 and 80 ns for 2D cellular.
+
+## collision
+
+`import std.collision;`. Shapes are plain structs on `vec2` and `vec3`,
+passed by copy; overlap tests count touching as overlapping.
+
+| Type | Methods |
+|---|---|
+| `Aabb2 { min, max }`, `Aabb3` | `new` `around(center, half)` `of(points)` `center` `half` `size` `area`/`perimeter` (2D), `volume`/`surfaceArea` (3D) `contains(point or box)` `overlaps(box, Circle or Sphere)` `union` `grown(m)` `closestPoint` |
+| `Circle { center, radius }`, `Sphere` | `contains` `overlaps(Circle/Sphere, box, capsule)` `bounds` `closestPoint` |
+| `Capsule2 { a, b, radius }`, `Capsule3` | `overlaps(capsule, Circle/Sphere)` `contains` `bounds` `segment` |
+| `Segment2 { a, b }`, `Segment3` | `closestPoint(p)`; `closestPoints(other) : (p, q)` (Ericson 5.1.9); `Segment2.intersect(other) : vec2?` (collinear overlaps meet at the point nearest `a`) |
+| `Triangle { a, b, c }` | `normal` `bounds` `closestPoint` (by Voronoi region) |
+| `Plane { normal, d }` | `new(normal, point)` `through(a, b, c)` `distance` (signed) `closestPoint` `overlaps(Sphere or Aabb3)` |
+| `Ray2 { origin, dir }`, `Ray3` | `at(t)`; `cast(shape, maxT) : Hit2? / Hit3?` against `Aabb2` (slab), `Circle`, `Segment2`; `Aabb3` (slab), `Sphere`, `Plane`, `Triangle` (Moller-Trumbore, with barycentric `u` `v`) |
+
+`dir` need not be unit length: `t` is in units of it. Casts report hits
+with `0 <= t <= maxT`, with a normal facing the ray; a ray starting inside
+a solid shape hits at `t = 0` with a zero normal. Planes and triangles are
+hit from either side.
+
+Polygons are `List<vec2>` in either winding. `pointInPolygon(poly, p)`
+uses the even-odd rule (any simple polygon). `sat(a, b) : Contact2?` tests
+two convex polygons on every edge normal: null when they are apart,
+otherwise the `normal` (unit, from a toward b) and `depth` of least
+penetration, with containment handled; `contact.mtv()` is the translation
+that moves `a` out. `closestPointOnPolygon(poly, p)` finds the nearest
+point on the boundary.
+
+Two broadphases, generic over `Aabb2` and `Aabb3`, hand out int ids,
+reuse removed ids and their storage, and append to a caller's list in
+`query`, so a steady frame allocates nothing:
+
+- `Grid<B>.new(cellSize)`: `insert(box) : int` `remove(id)` `move(id, box)`
+  (refiles only when the box's cells change) `query(box, ref out)` (each
+  overlapping id once, exact box test) `box(id)` `len`. For many objects of
+  similar size.
+- `AabbTree<B>.new(margin = 0.1)`: `insert(box, data) : int` `remove(id)`
+  `move(id, box) : bool` (false while the box stays inside its fat box)
+  `query(box, ref out)` (ids whose fat boxes overlap) `data(id)` `fatBox(id)`
+  `height` `len` `validate`. A Box2D-style dynamic tree: leaves hold boxes
+  grown by the margin, insertion picks the sibling of least added cost
+  (perimeter in 2D, surface area in 3D) and rotations keep it balanced.
+
+## deflate, zlib and gzip
+
+`std.io.compression.deflate` is the deflate format (RFC 1951) and its two
+framings: zlib (RFC 1950: a 2-byte header and an Adler-32 trailer, as in
+PNG) and gzip (RFC 1952: a member header and a CRC-32 and size trailer, as
+in `.gz` files and HTTP). `std.io.compression.zlib` and
+`std.io.compression.gzip` are the one-shot calls for each framing.
+
+```bismuth
+import std.io.compression.gzip;
+import std.io.compression.deflate;
+
+let gz = gzip.compress(data);              // level 6; 0 (stored) to 9
+let back = gzip.decompress(gz)?;           // List<u8> ! DecodeError
+let raw = deflate.compress(data, 1);       // bare deflate, fastest level
+let crc = deflate.crc32(data);
+```
+
+- **Levels** follow zlib's: 0 stores, 1-3 match greedily, 4-9 match lazily
+  with longer hash chains; outside 0..9 is clamped. Each block of up to
+  16384 symbols is written stored, with the fixed codes or with its own
+  codes, whichever is smallest. Output sizes are within a few bytes of
+  zlib's at the same level.
+- **Errors** are `DecodeError.TooShort` (the input ends inside the stream)
+  and `BadData` (anything else: a bad code, a distance too far back, a
+  wrong checksum or size, bytes after the end). gzip files may hold
+  several members, decoded in turn; other bytes after the end are an
+  error. zlib streams with a preset dictionary are refused.
+- **Gzip output** has no name and time 0, and says OS "unknown", so the
+  same input gives the same bytes on every OS.
+- **Streams**: `Inflater.new(format)` takes input a chunk at a time
+  (`write(chunk)` returns the bytes decoded so far), keeping the 32 KiB
+  window and any partial input; `finish()` is `TooShort` unless the stream
+  ended. `Deflater.new(format, level)` returns compressed bytes from
+  `write` as blocks fill and the rest, with the trailer, from `finish()`.
+  Its output is the one-shot output for the same input whatever the chunks.
+- **Speed**: decoding uses table lookups (10 bits for literals and
+  lengths, 8 for distances, with subtables for longer codes) and a fast
+  loop that refills 64 bits at once and copies matches 8 bytes at a time;
+  it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
+  time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+
+## PNG
+
+`std.gfx.image` reads and writes PNG.
+
+```bismuth
+import std.gfx.image;
+
+let img = image.Image.loadPng("sprite.png")?;    // Image ! PngError
+let c = img[3, 4];                                // Color { r, g, b, a }
+img.savePng("copy.png")?;                         // void ! fs.IoError
+let bytes = img.encodePng(image.PngColor.Rgba, 9);
+```
+
+Decoding takes every colour type (grey, RGB, palette, grey with alpha,
+RGBA), bit depths 1, 2, 4, 8 and 16, `tRNS` transparency, Adam7
+interlacing and all five filters, and checks every chunk's CRC. Pixels
+come out as 8-bit RGBA: low depths are scaled up, 16-bit samples keep their
+high byte. Other ancillary chunks (gamma, colour profiles, text) are
+skipped, so colours are not gamma-corrected; an unknown critical chunk is
+an error. `PngError` is `NotPng`, `BadChunk(what)`, `BadCrc(chunk)`,
+`BadHeader`, `BadData`, `Unsupported(chunk)`, `TooLarge` (over 2^28
+pixels) or an `fs.IoError` from `loadPng`.
+
+Encoding writes 8-bit RGB, or RGBA when a pixel is not opaque
+(`PngColor.Auto`, the default; `Rgb` and `Rgba` force one), with one IDAT
+chunk. Each row takes the filter whose output has the smallest sum of
+absolute values, libpng's heuristic. `rgba()` and `Image.fromRgba(w, h,
+bytes)` move pixels in and out as bytes.
+
+## crypto
+
+`import std.crypto;` gives hashes, MACs, key derivation and secure random
+numbers, written in Bismuth like the rest of std. There are no ciphers.
+
+```bismuth
+import std.crypto;
+
+let digest = crypto.sha256("abc".bytes());             // List<u8>, 32 bytes
+print("{digest:hex}");                                 // ba7816bf...
+var h = crypto.Hasher.new(crypto.Hash.Sha512);         // incremental
+ref h.update(part1);
+ref h.updateStr("more");
+let d = h.finish();                                    // h can go on
+let tag = crypto.hmac(crypto.Hash.Sha256, key, message);
+let ok = crypto.constantTimeEqual(tag, received);
+let okm = crypto.hkdf(crypto.Hash.Sha256, secret, salt, info, 32)?;
+let stored = crypto.pbkdf2(crypto.Hash.Sha256, password, salt, 600000, 32)?;
+let salt = crypto.randomBytes(16)?;
+```
+
+| Item | What |
+|---|---|
+| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512`; `size()` (digest bytes), `blockSize()`, `name()` |
+| `Hasher` | `new(Hash)`, `update(List<u8>)`, `updateStr(str)`, `updateSlice(Slice<u8>)`, `finish() : List<u8>` (works on a copy, so hashing can go on), `reset()`, `algo()`; `updateRaw(p, n)` and `finishInto(p)` for pointers, in `unsafe` |
+| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` |
+| `Hmac` | `new(Hash, key)`, `update`, `updateStr`, `finish`, `algo`; `hmac(Hash, key, data)` (RFC 2104; keys longer than a block are hashed first) |
+| HKDF (RFC 5869) | `hkdf(Hash, secret, salt, info, length)`, `hkdfExtract(Hash, secret, salt)`, `hkdfExpand(Hash, prk, info, length)`; `length` up to 255 hash lengths |
+| PBKDF2 (RFC 8018) | `pbkdf2(Hash, password, salt, iterations, length)` |
+| Compare | `constantTimeEqual(a, b)`: whether two byte lists are equal, in time that depends only on their length |
+| Random | `randomBytes(n)`, `randomFill(ref buf)`, `randomU64()`, `randomRange(lo, hi)` (unbiased): the OS's generator, `getrandom` on Linux, `getentropy` on macOS, `ProcessPrng` (bcryptprimitives.dll) on Windows |
+
+Fallible calls return `CryptoError`: `Invalid(why)` for an argument out
+of range (an HKDF length over 255 hash lengths, fewer than one PBKDF2
+iteration), `Random(why)` if the OS gives no random bytes. `==` on two
+`List<u8>` compares their storage, not their bytes; compare digests and
+MACs with `constantTimeEqual`.
+
+SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
+registers and the round constants as immediates (`std/crypto/sha2.bi`,
+generated by `tools/gensha2.py`); `bench/sha256` compares them with C and
+Rust. SHA-1 is there for protocols that still need it (the WebSocket
+handshake, TOTP); it is broken for collision resistance, so don't use it
+for new signatures or integrity checks. For games and simulations,
+`std.rand` is faster and can be seeded.
+
+`std.uuid` makes RFC 9562 UUIDs: `uuid.v4()` (122 random bits) and
+`uuid.v7()` (Unix milliseconds, then a 12-bit counter, then 62 random
+bits; each is greater than the last one the process made, even when the
+clock steps back, so they sort by creation and keep database indexes
+compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
+`{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
+has no random bytes, which no supported OS does.
+
 ## Compiler intrinsics
 
-`mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. User code rarely needs them.
+`mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
 
 ## Wire format (`core.encode` / `net`)
 
@@ -338,8 +571,15 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, compression (`gzip`), cookies, streaming bodies (a body is read
+HTTP/2, cookies, streaming bodies (a body is read
 into memory whole), and a handler cannot recover from a panic.
+
+**gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
+`deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
+`Content-Length` from `fields`; a body that fails to decode is
+`HttpError.BadResponse`. A request that sets `Accept-Encoding` itself gets
+the body as sent. On the server, `resp.gzipFor(req)` gzips a body of 1 KiB
+or more when the request accepts gzip, and adds `Vary: Accept-Encoding`.
 
 **Reliable UDP** (`{ proto: .udp, reliable: true }`, both sides): each
 message is numbered and acknowledged; the sender resends it every 25 ms
@@ -545,4 +785,64 @@ you mean --verbose?)`, and is what printing the error shows;
 per three letters (optimal string alignment distance, so swapped
 neighbours count as one edit), or `""`; `usage` and `command` are the
 usage line and full name (`git remote add`) of the command that failed.
+
+## sqlite
+
+`import std.db.sqlite;` then `sqlite.open("game.db")?`. The module loads
+the system's SQLite when a program first opens a database:
+`libsqlite3.so.0` (or `libsqlite3.so`) on Linux, `/usr/lib/libsqlite3.dylib`
+on macOS, `winsqlite3.dll` (System32, Windows 10 and 11) or a `sqlite3.dll`
+on the search path on Windows; `BISMUTH_LIBSQLITE` names another file.
+Without one, `open` returns `SqlError` with code `UNAVAILABLE` (-1) and
+`available()` is false. There is no bundled C and nothing to build.
+
+```bismuth
+import std.db.sqlite;
+
+struct Score { str name; int points; }
+
+let db = sqlite.open("game.db")?;                  // also ":memory:", and Options
+db.exec("create table if not exists scores (name text, points int)")?;
+db.exec("insert into scores values (?, ?)", "ryan", 1200)?;
+for s in db.query<Score>("select name, points from scores where points > ?", 1000)? {
+    print("{s.name} {s.points}");
+}
+```
+
+| Item | What |
+|---|---|
+| `open(path, Options)` | `Options { readOnly = false, create = true, uri = false, busyTimeout = 5.s, cacheSize = 32 }`; extended result codes are on |
+| `Db` | a handle: copies share the connection, which closes when the last one goes away or at `close()` (for every copy). One thread at a time |
+| `exec(sql, a, b, ...)` | runs a statement with up to eight parameters and returns the rows changed; without parameters `sql` may hold several statements |
+| `query<T>(sql, ...)` | `List<T>`: each row into a struct, field by column name (exact, else ASCII case-insensitive); extra columns are ignored, a missing one is an error unless the field is `T?` |
+| `rows(sql, ...)` | `List<Row>`, untyped |
+| `prepare(sql)` | `Stmt`, outside the cache: `bind(i, v)` (from 1), `step() : bool`, `row()`, `get<T>()`, `exec()`, `query<T>()`, `rows()`, `reset()`, `sql()`; finalized when its last copy goes away |
+| `begin()` | `Tx` with `commit()`, `rollback()`, `isDone()`; dropping its last copy without either rolls back, so `?` undoes the work. Inside a transaction `begin` makes a savepoint |
+| `Row` | `int` `f64` `str` `blob` `bool` by index (from 0) or name, refusing NULL; `intOrNull` `f64OrNull` `strOrNull` `blobOrNull` `boolOrNull` give `T?`; `value` (a `Value`), `isNull`, `len`, `name`, `index`, `columns`; prints as `{name: 'ryan', points: 1200}` |
+| `Value` | `Null`, `Int(int)`, `Real(f64)`, `Text(str)`, `Blob(List<u8>)`; `typeName`, `isNull`, `sql` (an SQL literal) |
+| `SqlError` | `code` (SQLite's extended result code, or `UNAVAILABLE`), `message`, `primary()`; constants `OK` ... `NOTADB`, `CONSTRAINT_UNIQUE`, `CONSTRAINT_NOTNULL`, `CONSTRAINT_PRIMARYKEY`, `CONSTRAINT_FOREIGNKEY`, `CONSTRAINT_CHECK` |
+
+**Parameters** bind by type: integers as INTEGER (`u64` as its bits),
+`f64`/`f32` as REAL, `bool` as 0 or 1, `str` as TEXT, `List<u8>` as BLOB,
+a null `T?` or `Value.Null` as NULL, and a `Value` as what it holds. The
+count must match the statement's (`RANGE` otherwise). `exec`, `query` and
+`rows` bind without copying (`SQLITE_STATIC`) and reset the statement
+before returning; `Stmt.bind` copies.
+
+**Columns into fields**: integer fields take INTEGER, checked to fit the
+field's type; `f64` and `f32` take REAL or INTEGER; `bool` takes INTEGER
+(nonzero is true); `str` takes TEXT; `List<u8>` takes BLOB or TEXT's bytes;
+`T?` of these also takes NULL. A mismatch, or NULL in a field that is not
+nullable, is a `SqlError` with code `MISMATCH`; the struct must not have
+virtual methods or be packed. The library reads the struct's layout from
+`core.fields<T>()` and matches it with the columns once per cached
+statement, then fills each row in place with no per-row lookups.
+
+**The statement cache** keeps up to `cacheSize` prepared statements per
+connection, keyed by SQL text, and evicts the least recently used. Build
+SQL with `?` parameters rather than interpolation so one text is reused
+(and so values can't change the SQL).
+
+Not supported yet: user-defined SQL functions, the backup and incremental
+blob APIs, and `sqlite3_interrupt`.
 

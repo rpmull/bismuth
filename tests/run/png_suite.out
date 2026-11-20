@@ -1,0 +1,31 @@
+basn0g01: 32x32 crc32 0da28714, 0 translucent, encoded round trip true
+basn0g02: 32x32 crc32 2e3fe285, 0 translucent, encoded round trip true
+basn0g04: 32x32 crc32 8d0f641b, 0 translucent, encoded round trip true
+basn0g08: 32x32 crc32 c395683c, 0 translucent, encoded round trip true
+basn0g16: 32x32 crc32 8b47d810, 0 translucent, encoded round trip true
+basn2c08: 32x32 crc32 2fb54036, 0 translucent, encoded round trip true
+basn2c16: 32x32 crc32 f3bb75e6, 0 translucent, encoded round trip true
+basn3p04: 32x32 crc32 671f880f, 0 translucent, encoded round trip true
+basn4a16: 32x32 crc32 9c7c3556, 1024 translucent, encoded round trip true
+basn6a08: 32x32 crc32 a74df32c, 992 translucent, encoded round trip true
+basn6a16: 32x32 crc32 285be560, 1024 translucent, encoded round trip true
+basi0g04: 32x32 crc32 8d0f641b, 0 translucent, encoded round trip true
+basi2c16: 32x32 crc32 f3bb75e6, 0 translucent, encoded round trip true
+basi3p08: 32x32 crc32 39528682, 0 translucent, encoded round trip true
+basi6a08: 32x32 crc32 a74df32c, 992 translucent, encoded round trip true
+s09n3p02: 9x9 crc32 44d29bb4, 0 translucent, encoded round trip true
+tbbn1g04: 32x32 crc32 8c439037, 516 translucent, encoded round trip true
+tbgn3p08: 32x32 crc32 f9bef5ed, 503 translucent, encoded round trip true
+tbrn2c08: 32x32 crc32 f9bef5ed, 503 translucent, encoded round trip true
+f02n0g08: 32x32 crc32 c03634d7, 0 translucent, encoded round trip true
+basi0g04 = basn0g04: true
+basi2c16 = basn2c16: true
+basi6a08 = basn6a08: true
+opaque: colour type 2, 105 bytes; forced RGBA: colour type 6, 113 bytes
+translucent: colour type 6, pixel Color { r: 1, g: 2, b: 3, a: 128 }, same true
+saved and loaded: true
+fromRgba: Color { r: 40, g: 50, b: 60, a: 0 }
+flipped bit: Err(PngError.BadCrc("IDAT"))
+not a PNG: Err(PngError.NotPng)
+cut short: Err(PngError.BadChunk("chunk length past the end of the file"))
+missing file: true

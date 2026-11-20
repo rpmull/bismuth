@@ -1,0 +1,14 @@
+crc32 ffab723a adler32 1d540489
+crc32 in two parts true, of nothing 00000000
+empty (0 bytes): levels 0-9 to 5 2 2 2 2 2 2 2 2 2; zlib 8, gzip 20; round trips true
+one byte (1 bytes): levels 0-9 to 6 3 3 3 3 3 3 3 3 3; zlib 9, gzip 21; round trips true
+text (34039 bytes): levels 0-9 to 34044 6413 5883 5258 5135 4886 4513 4398 4362 4362; zlib 4519, gzip 4380; round trips true
+runs (60093 bytes): levels 0-9 to 60098 1287 1267 1244 969 992 929 885 647 594; zlib 935, gzip 612; round trips true
+noise (20000 bytes): levels 0-9 to 20005 20010 20010 20010 20010 20010 20010 20010 20010 20010; zlib 20016, gzip 20028; round trips true
+high bytes (3000 bytes): levels 0-9 to 3005 55 55 55 42 42 42 42 42 42; zlib 48, gzip 60; round trips true
+flipped bit: true
+cut gzip: Err(TooShort)
+two zlib streams: Err(BadData)
+two gzip members: 24
+not deflate: Err(BadData), not gzip: Err(BadData)
+half a stream: output so far true, finish Err(TooShort)

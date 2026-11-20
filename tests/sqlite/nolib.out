@@ -1,0 +1,3 @@
+available false version []
+open: true SQLite was not found (tried /nonexistent/libsqlite3.so)
+Err(SQLite was not found (tried /nonexistent/libsqlite3.so) (sqlite code -1))

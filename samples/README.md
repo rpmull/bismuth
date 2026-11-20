@@ -18,10 +18,14 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `primes.bi` | a sieve, recursion and loops: number crunching |
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
 | `calendar.bi` | `import std.cli` and `std.time`: a `cal`-like month calendar with flags, ISO week numbers and month arithmetic |
+| `terrain.bi` | `std.noise`, `std.rand` and `std.collision`: an island from fractal noise, weighted random trees, a ray cast |
+| `compression.bi` | `import std.io.compression.gzip` and `std.gfx.image`: gzip a text and read it back, encode a sprite as PNG, CRC-32 checks |
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
 | `processes.bi` | `import std.os.process`: starting copies of itself as workers, arguments, piped stdin and stdout, exit codes |
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
 | `gamepad_menu.bi` | `import std.gamepad`: a virtual pad's events (`ButtonDown`, `Connected`) and deadzoned stick driving a menu, no hardware needed |
+| `highscores.bi` | `import std.db.sqlite`: a table in SQLite, `?` parameters, rows read into a struct, a transaction |
+| `signing.bi` | `import std.crypto`: SHA-256 checksums, a key from a password with PBKDF2, HMAC-signed tokens checked in constant time, a UUID |
 
 ## Running them
 

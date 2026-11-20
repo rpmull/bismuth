@@ -273,6 +273,11 @@ conversion checks on in bic and Rust:
 | 2M interpolated strings, split and join | 45 ms | 49 ms | 63 ms |
 | binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 62 ms | 78 ms | 75 ms |
 | 20M virtual calls over 1000 components of 4 kinds (C: function-pointer tables; Rust: `Box<dyn Trait>`) | 21 ms | 107 ms | 94 ms |
+| SHA-256 of 64 MB, then 100000 chained hashes of 32 bytes (`std.crypto`; C and Rust: portable round loops, no SHA instructions)* | 191 ms | 188 ms | 224 ms |
+
+\* From a later run on the same runner, with the x86-64 backend's `ror`
+selection. Without it each rotate was a copy, two shifts and an or, and in
+a local measurement the program took about 1.3 times as long as gcc's.
 
 Timings on the runner vary by about 10% between runs. bic is ahead of
 or level with gcc on eight of the nine (the hash map is 16% behind) and
@@ -534,7 +539,7 @@ Not implemented yet:
   [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
-  HTTP/2, HTTP compression and cookies, streaming HTTP bodies, and a
+  HTTP/2 and cookies, streaming HTTP bodies, and a
   Windows CA store for TLS (OpenSSL there needs `caFile` or
   `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
   ([stdlib.md](stdlib.md#networking)).

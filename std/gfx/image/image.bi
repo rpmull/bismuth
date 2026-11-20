@@ -1,4 +1,5 @@
-// image: in-memory RGBA images with img[x, y] access, saved as PPM/PGM.
+// image: in-memory RGBA images with img[x, y] access, saved as PPM/PGM, and
+// PNG in and out (png.bi).
 
 import std.io.fs;
 

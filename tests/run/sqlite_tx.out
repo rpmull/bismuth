@@ -1,0 +1,24 @@
+start: ann=100 bob=50
+after 30: ann=70 bob=80 in tx false
+refused: bob cannot pay 500
+after 500: ann=70 bob=80 in tx false
+inside: 
+rolled back: ann=70 bob=80
+dropped: ann=70 bob=80 in tx false
+outer first: a transaction inside this one is still open
+savepoints: ann=70 bob=80 dee=9 in tx false
+twice: 21 the transaction has already ended
+  bob 80 bob
+  ann 70 ann
+  auto2 20 auto2
+  auto1 10 auto1
+stepped 4, rich bob,ann, sql select name, balance from accounts where balance >= ? order by balance desc, name
+rows again 2
+bind 3: 25
+two statements: 21
+  bytes: [0, 1, 2, 3, 255] {k: 'bytes', v: x'00010203ff'}
+  text: [104, 101, 108, 108, 111] {k: 'text', v: 'hello'}
+read-only: true attempt to write a readonly database
+missing dir: 14
+no create: 14
+file removed true
