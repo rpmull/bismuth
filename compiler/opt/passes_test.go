@@ -611,6 +611,37 @@ b3: <- b1
 	sameBehaviour(t, before, m, "f", []uint64{0}, []uint64{3}, []uint64{^uint64(1)})
 }
 
+// An Undef inside a loop (the inliner copies a callee's undefs into the
+// caller's loops, as `?` on a call in a loop of a `void ! E` function
+// does) has no value to simulate: the trip count is unknown, and the
+// simulation must not fold it as an op with operands.
+func TestUnrollUndefInLoop(t *testing.T) {
+	src := `func @f(i64) i64 export {
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Const [0]
+  v2:i64 = Const [3]
+  Plain -> b1
+b1: <- b0 b2
+  v3:i64 = Phi v1 v6
+  v4:i1 = ICmp [slt] v3 v2
+  If v4 -> b2 b3
+b2: <- b1
+  v5:i64 = Undef
+  v7:i64 = Add v5 v0
+  v6:i64 = Add v3 v7
+  Plain -> b1
+b3: <- b1
+  Ret v3
+}`
+	m := runPasses(t, src, "unroll")
+	if len(loopBlocks(m.Func("f"))) == 0 {
+		t.Fatalf("unrolled a loop whose trip count depends on an undef:\n%s", m)
+	}
+	optimized(t, src, 2)
+	optimized(t, src, 3)
+}
+
 func TestTailRecursion(t *testing.T) {
 	src := `func @gcd(i64, i64) i64 export {
 b0:

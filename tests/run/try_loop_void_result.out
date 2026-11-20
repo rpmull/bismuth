@@ -1,0 +1,9 @@
+stepByValue true
+stepInline true
+exitOnValue n=3
+exitOnValue true
+failsFirst false
+failsFirst ok true
+failsLater false
+countUntilBad Err
+done
