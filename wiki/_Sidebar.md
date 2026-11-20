@@ -25,6 +25,7 @@
 - [JSON](JSON.md)
 - [Audio](Audio.md)
 - [Data formats](Data-Formats.md)
+- [Regular expressions](Regular-Expressions.md)
 - [C interop](C-Interop.md)
 - [Databases with SQLite](Databases.md)
 

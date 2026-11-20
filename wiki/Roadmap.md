@@ -42,6 +42,13 @@ back unless committed ([Databases with SQLite](Databases.md)). Not yet:
 user-defined SQL functions, the backup and incremental blob APIs, and
 sharing one connection between threads.
 
+Also new: regular expressions, `std.text.regex`: a Thompson NFA run
+by a lazy DFA, a Pike VM and a bounded backtracker, so every search is
+linear in the text ([Regular expressions](Regular-Expressions.md)). Left
+for later: Unicode classes (`\p{L}`), Unicode-aware `\w` and `\b`, and
+multi-character case folds; backreferences and look-around are left out
+on purpose, as they can't be matched in linear time.
+
 ### Suggested order of the graphics work
 
 1. Renderer slice 2 (#16)

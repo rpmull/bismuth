@@ -64,6 +64,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Game maths](Game-Math.md) | `std.noise` (Perlin, OpenSimplex2, cellular, fractals), `std.rand` distributions, `std.collision` (overlaps, rays, SAT, grid and AABB tree) |
 | [JSON](JSON.md) | `std.encoding.json`: walk parsed documents by key and index, `encode`/`decode<T>` of your structs, errors with line and column |
 | [Audio](Audio.md) | `std.audio`: playing sounds and streams through PulseAudio, ALSA and WASAPI, the mixer, WAV, offline rendering for tests |
+| [Regular expressions](Regular-Expressions.md) | `std.text.regex`: linear-time patterns over UTF-8, groups, replace, split |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 | [Databases with SQLite](Databases.md) | `std.db.sqlite`: statements with parameters, rows into structs, transactions |
 

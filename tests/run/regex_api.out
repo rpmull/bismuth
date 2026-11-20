@@ -1,0 +1,37 @@
+pattern (?<user>[\w.]+)@(?<host>\w+)\.(com|org), 3 groups: ["", "user", "host", ""]
+host is group 2, nope is -1
+isMatch true false
+find 5..21 len 16 'ryan@example.com' as ryan@example.com
+findAt 10: 25..39 a.lex@site.org
+findAt past the end: true
+4 groups: 'ryan@example.com' user 'ryan' host 'example' tld 'com'
+user at 5..9, group 9: true '', name x: true
+expand: ryan at example (com) $5 [ryan@example.com]
+each: ryan / example
+each: a.lex / site
+(a)|(b) on xb: 1 true -1, 2 'b'
+from 20/11/2026 to 2026-12-24
+from 20.11.2026 to 24.12.2026
+from <date> to 2026-12-24
+from $y to $y
+no dates
+from 2026y to 2026y
+[ a b c ]
+-a-b-c-
+ete ete
+["a", "b", "c", "", "d"]
+[""] ["", ""] ["abc"]
+["a", "b,c,d"] [] ["a", "b"]
+["", "a", "b", "c", ""]
+a* on baaac: [0,0][1,4][5,5]
+\b on 'ab cd': [0,0][2,2][3,3][5,5]
+empty on 'é日': [0,0][2,2][5,5]
+letters: 16
+1\+1=2\? \(yes\) \[x\] \{y\} a\|b \^\$ \\ \.\*
+escaped matches itself: true
+dots: [0,1][2,3], negated: [0,1][2,3]
+literal b: [2,3], empty: [0,0][1,1][2,2][3,3][4,4]
+[1,7]
+copy true, fresh ryan@example.com
+long: 100000..100009 = 42
+sum 49
