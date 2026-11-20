@@ -961,7 +961,7 @@ func (c *Checker) checkIndex(ix *Index) Type {
 		c.errf(ix.Pos, "%s may be null", n)
 		return tVoid
 	}
-	slot := c.findMethodQuiet(xt, "slot")
+	slot, pre := c.pickSlot(xt, ix)
 	if slot == nil {
 		// through deref (Rc<List<T>>)
 		if d := c.findMethodQuiet(xt, "deref"); d != nil {
@@ -980,12 +980,49 @@ func (c *Checker) checkIndex(ix *Index) Type {
 	}
 	for i, ie := range ix.Idx {
 		if i < len(slot.PTypes) {
-			c.check(ie, slot.PTypes[i].Type)
+			if !(pre && i == 0) {
+				c.check(ie, slot.PTypes[i].Type)
+			}
 			c.coerce(ie, slot.PTypes[i].Type, false)
 		}
 	}
 	ix.Slot = slot
 	return p.Elem
+}
+
+// pickSlot finds the slot method that x[i] calls. A type may declare
+// several, such as v[0] and v["key"] on a JSON value: then the type of the
+// first index picks one, and pre reports that it is already checked.
+func (c *Checker) pickSlot(xt Type, ix *Index) (slot *FuncInst, pre bool) {
+	var cands []mcand
+	for _, cd := range c.methodCandidates(xt, "slot") {
+		if len(cd.fd.TypeParams) == 0 && cd.fd.HasSelf {
+			cands = append(cands, cd)
+		}
+	}
+	if len(cands) == 0 {
+		return nil, false
+	}
+	if len(cands) == 1 || len(ix.Idx) == 0 {
+		cd := cands[0]
+		return c.instFn(cd.fd, cd.env, cd.selfFor(xt), cd.fd.Pos), false
+	}
+	t := c.check(ix.Idx[0], nil)
+	var first *FuncInst
+	for _, cd := range cands {
+		fi := c.instFn(cd.fd, cd.env, cd.selfFor(xt), cd.fd.Pos)
+		if first == nil {
+			first = fi
+		}
+		if len(fi.PTypes) != len(ix.Idx) {
+			continue
+		}
+		pt := fi.PTypes[0].Type
+		if t == pt || (t == Type(tUInt) || isInt(t)) && isInt(pt) {
+			return fi, true
+		}
+	}
+	return first, true
 }
 
 func (c *Checker) checkIntArg(e Expr) {
