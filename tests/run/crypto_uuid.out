@@ -1,0 +1,24 @@
+lengths 32 32 0 100000
+differ true nonzero true
+filled 64 nonzero true
+dice in range true, all six seen true
+full range true one 5 bad CryptoError.Invalid("randomRange: 2 > 1")
+u64s differ true
+negative length CryptoError.Invalid("randomBytes: negative length -1")
+v4 version 4 variant 2 length 36 millis null
+v4 repeats 0
+v7 version 7 variant 2 clock ok true ordered true
+f81d4fae-7dec-11d0-a765-00a0c91e6bf6 F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6 version 1
+F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6 -> true
+{f81d4fae-7dec-11d0-a765-00a0c91e6bf6} -> true
+urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6 -> true
+f81d4fae7dec11d0a76500a0c91e6bf6 -> true
+bad [] true
+bad [f81d4fae-7dec-11d0-a765-00a0c91e6bf] true
+bad [f81d4fae-7dec-11d0-a765_00a0c91e6bf6] true
+bad [g81d4fae-7dec-11d0-a765-00a0c91e6bf6] true
+bad [f81d4fae7-dec-11d0-a765-00a0c91e6bf6] true
+bytes round trip true f81d4fae7dec11d0a76500a0c91e6bf6 short ParseError.Invalid("15 bytes, not 16")
+nil 00000000-0000-0000-0000-000000000000 true max ffffffff-ffff-ffff-ffff-ffffffffffff false true
+v7 round trip true true
+map 1 2
