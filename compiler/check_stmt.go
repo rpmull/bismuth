@@ -351,6 +351,25 @@ func rootSym(e Expr) *Symbol {
 	return nil
 }
 
+// safeMember finds a ?. member access on the way to a place (x?.f, x?.f.g)
+func safeMember(e Expr) *Member {
+	for {
+		switch v := e.(type) {
+		case *Paren:
+			e = v.X
+		case *Member:
+			if v.Safe {
+				return v
+			}
+			e = v.X
+		case *Index:
+			e = v.X
+		default:
+			return nil
+		}
+	}
+}
+
 func isPlaceExpr(e Expr) bool {
 	switch v := e.(type) {
 	case *Ident:
@@ -358,6 +377,9 @@ func isPlaceExpr(e Expr) bool {
 	case *SelfExpr:
 		return true
 	case *Member:
+		if v.Safe {
+			return false // x?.f is a value, null when x is: nothing to write to
+		}
 		switch v.Kind {
 		case MField, MTupleField, MSwizzle, MRcField, MCField:
 			if v.Kind == MRcField {
@@ -382,6 +404,11 @@ func isPlaceExpr(e Expr) bool {
 // requireMutable checks that e is an assignable place and records
 // parallel-for write rules.
 func (c *Checker) requireMutable(e Expr, p Pos) {
+	if m := safeMember(e); m != nil {
+		x := exprName(m.X)
+		c.errf(p, "cannot assign through ?.: check %s against null first (if %s != null { %s.%s = ... })", x, x, x, m.Name)
+		return
+	}
 	if !isPlaceExpr(e) {
 		c.errf(p, "cannot assign to this expression")
 		return
