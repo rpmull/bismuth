@@ -251,6 +251,10 @@ const DOOM12_CPU_SAMPLER = 5;
 const DOOM12_RTV = 6;
 const DOOM12_DSV = 7;
 const DOOM12_FREE = 8;         // a: a malloc'ed block
+const DOOM12_PLACE = 9;        // a: the D12Heap, b: offset << 32 | size
+
+const D12_HEAP_SIZE = 64 << 20;
+const D12_PLACED_MAX = 16 << 20;     // larger resources are committed
 
 struct D12Doomed {
     int kind;
@@ -258,11 +262,28 @@ struct D12Doomed {
     u64 b;
 }
 
+// D12Heap is a 64 MB default heap that small resources are placed in, one
+// kind each (buffers, textures, render target and depth textures), as
+// resource heap tier 1 requires.
+struct D12Heap {
+    *u8 heap;
+    int kind;
+    List<u64> free;      // offset << 32 | size, by offset
+}
+
+// D12Place is where a placed resource sits, or a committed one (heap null).
+struct D12Place {
+    *D12Heap heap;
+    int offset;
+    int size;
+}
+
 struct D12Mem {
     *u8 res;
     *u8 map;
     u64 va;
     int size;
+    D12Place place;
 }
 
 struct D12 {
@@ -303,6 +324,8 @@ struct D12 {
     *u8 depthRes;
     int depthDsv;
     [2]List<D12Doomed> doomed;
+    List<*D12Heap> heaps;
+    D12Place depthPlace;
     [2]D12Mem upload;
     [2]int uploadUsed;
     D12Mem ring;
@@ -317,6 +340,7 @@ struct D12Buf {
 }
 
 struct D12Img {
+    D12Place place;
     *u8 res;
     int srv;          // in cpuViews
     int rtv;          // in rtvs, or -1
@@ -420,6 +444,7 @@ fn d12Open(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.addr(d[0].cpuSamplers.free), 0, List<int>());
     mem.write(mem.addr(d[0].rtvs.free), 0, List<int>());
     mem.write(mem.addr(d[0].dsvs.free), 0, List<int>());
+    mem.write(mem.addr(d[0].heaps), 0, List<*D12Heap>());
     s[0].be = mem.cast<u8>(d);
     match d12OpenIn(s, d, n) {
         Ok => {},
@@ -627,6 +652,7 @@ fn d12Targets(*DevState s, *D12 d) : void ! GfxError unsafe {
     if s[0].depth {
         let z = d12Texture(s, d, s[0].width, s[0].height, PixelFormat.Depth32F, true)?;
         d[0].depthRes = z.res;
+        d[0].depthPlace = z.place;
         d[0].depthDsv = z.dsv;
     }
 }
@@ -638,6 +664,7 @@ fn d12DropTargets(*D12 d) unsafe {
     }
     if !mem.isNull(d[0].depthRes) {
         release(d[0].depthRes);
+        d12FreePlace(d[0].depthPlace);
         ref d[0].dsvs.free.push(d[0].depthDsv);
         d[0].depthRes = mem.null<u8>();
     }
@@ -683,6 +710,10 @@ fn d12KillSlot(*D12 d, int f) unsafe {
         else if k == DOOM12_RTV { ref d[0].rtvs.free.push(int(x.a)); }
         else if k == DOOM12_DSV { ref d[0].dsvs.free.push(int(x.a)); }
         else if k == DOOM12_FREE { free(core.bitcast<*u8>(x.a)); }
+        else if k == DOOM12_PLACE {
+            let h = mem.cast<D12Heap>(core.bitcast<*u8>(x.a));
+            vkGiveRange(ref h[0].free, int(x.b >> 32), int(x.b & 4294967295));
+        }
     }
     ref l[0].clear();
 }
@@ -740,6 +771,102 @@ fn d12Resource(*D12 d, u32 heap, D12ResourceDesc rd, u32 state, *D12ClearValue c
     res
 }
 
+struct D12HeapDesc2 {
+    u64 size;
+    D12HeapProps props;
+    u64 alignment;
+    u32 flags;
+}
+
+struct D12AllocInfo {
+    u64 size;
+    u64 alignment;
+}
+
+type DevCreateHeap12 = extern c fn(*u8, *D12HeapDesc2, *Guid, **u8) : i32;
+type DevCreatePlaced = extern c fn(*u8, *u8, u64, *D12ResourceDesc, u32, *D12ClearValue, *Guid, **u8) : i32;
+type DevAllocInfo = extern com fn(*u8, u32, u32, *D12ResourceDesc) : D12AllocInfo;
+
+// IID_ID3D12Heap {6b3b2502-6e51-45b3-90ee-9884265e8df3}
+fn iidD12Heap2() : Guid { guid(0x6b3b2502, 0x6e51, 0x45b3, 0x90, 0xee, 0x98, 0x84, 0x26, 0x5e, 0x8d, 0xf3) }
+
+// d12DefaultResource makes a resource in a default heap: placed in one of
+// the device's 64 MB heaps when it is small (a committed resource is an
+// allocation of its own, and costs a hundred times as much to make),
+// else committed. kind: 0 buffer, 1 texture, 2 render target or depth.
+fn d12DefaultResource(*D12 d, int kind, D12ResourceDesc rd, u32 state, ref D12Place place) : *u8 ! GfxError unsafe {
+    place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
+    var desc = rd;
+    let DevAllocInfo info = com(d[0].device, 25);
+    var a = D12AllocInfo { size: 0, alignment: 0 };
+    if kind == 1 {
+        // small textures may sit on 4 KB boundaries
+        desc.alignment = 4096;
+        a = info(d[0].device, 0, 1, mem.addr(desc));
+        if a.alignment != 4096 {
+            desc.alignment = 0;
+            a = info(d[0].device, 0, 1, mem.addr(desc));
+        }
+    } else {
+        a = info(d[0].device, 0, 1, mem.addr(desc));
+    }
+    if a.size == 0 || int(a.size) > D12_PLACED_MAX || a.size == 18446744073709551615 {
+        return d12Resource(d, 1, rd, state, mem.null<D12ClearValue>());
+    }
+    let size = int(a.size);
+    let align = int(a.alignment) < 1 ? 65536 : int(a.alignment);
+    var heap = mem.null<D12Heap>();
+    var off = -1;
+    for h in d[0].heaps {
+        if h[0].kind != kind { continue; }
+        off = vkTakeRange(ref h[0].free, size, align);
+        if off >= 0 {
+            heap = h;
+            break;
+        }
+    }
+    if off < 0 {
+        // ALLOW_ONLY_BUFFERS, ALLOW_ONLY_NON_RT_DS_TEXTURES, ALLOW_ONLY_RT_DS_TEXTURES
+        let u32 flags = kind == 0 ? 192 : kind == 1 ? 68 : 132;
+        var hd = D12HeapDesc2 {
+            size: u64(D12_HEAP_SIZE), props: D12HeapProps { kind: 1, cpuPage: 0, pool: 0, creationMask: 1, visibleMask: 1 },
+            alignment: 0, flags: flags,
+        };
+        var iid = iidD12Heap2();
+        var hp = mem.null<u8>();
+        let DevCreateHeap12 ch = com(d[0].device, 28);
+        let h = ch(d[0].device, mem.addr(hd), mem.addr(iid), mem.addr(hp));
+        if h < 0 { return d12Resource(d, 1, rd, state, mem.null<D12ClearValue>()); }
+        heap = mem.cast<D12Heap>(calloc(1, sizeof(D12Heap)));
+        heap[0].heap = hp;
+        heap[0].kind = kind;
+        mem.write(mem.addr(heap[0].free), 0, List<u64>());
+        ref heap[0].free.push(u64(D12_HEAP_SIZE));
+        ref d[0].heaps.push(heap);
+        off = vkTakeRange(ref heap[0].free, size, align);
+    }
+    var riid = iidD12Resource();
+    var res = mem.null<u8>();
+    let DevCreatePlaced cp = com(d[0].device, 29);
+    let h2 = cp(d[0].device, heap[0].heap, u64(off), mem.addr(desc), state, mem.null<D12ClearValue>(), mem.addr(riid), mem.addr(res));
+    if h2 < 0 {
+        vkGiveRange(ref heap[0].free, off, size);
+        return GfxError.Failed("CreatePlacedResource ({rd.width}x{rd.height}) failed ({hr(h2)})");
+    }
+    place = D12Place { heap: heap, offset: off, size: size };
+    res
+}
+
+fn d12FreePlace(D12Place p) unsafe {
+    if !mem.isNull(mem.cast<u8>(p.heap)) { vkGiveRange(ref p.heap[0].free, p.offset, p.size); }
+}
+
+fn d12DoomPlace(*D12 d, D12Place p) unsafe {
+    if !mem.isNull(mem.cast<u8>(p.heap)) {
+        d12Doom(d, DOOM12_PLACE, core.bitcast<u64>(mem.cast<u8>(p.heap)), (u64(p.offset) << 32) | u64(p.size));
+    }
+}
+
 fn d12BufferDesc(int size) : D12ResourceDesc {
     D12ResourceDesc {
         dimension: 1, alignment: 0, width: u64(size), height: 1, depthOrArray: 1, mips: 1, format: 0,
@@ -750,7 +877,13 @@ fn d12BufferDesc(int size) : D12ResourceDesc {
 // d12MakeBuffer makes a buffer: in an upload heap, mapped, when host is
 // set; else in a default heap, in COPY_DEST.
 fn d12MakeBuffer(*D12 d, int size, bool host) : D12Mem ! GfxError unsafe {
-    let res = d12Resource(d, host ? 2 : 1, d12BufferDesc(size), host ? ST_GENERIC_READ : ST_COPY_DEST, mem.null<D12ClearValue>())?;
+    var place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
+    var res = mem.null<u8>();
+    if host {
+        res = d12Resource(d, 2, d12BufferDesc(size), ST_GENERIC_READ, mem.null<D12ClearValue>())?;
+    } else {
+        res = d12DefaultResource(d, 0, d12BufferDesc(size), ST_COPY_DEST, ref place)?;
+    }
     var p = mem.null<u8>();
     if host {
         let ResMap map = com(res, 8);
@@ -761,7 +894,7 @@ fn d12MakeBuffer(*D12 d, int size, bool host) : D12Mem ! GfxError unsafe {
         }
     }
     let ComGetU64 va = com(res, 11);
-    D12Mem { res: res, map: p, va: va(res), size: size }
+    D12Mem { res: res, map: p, va: va(res), size: size, place: place }
 }
 
 fn d12GrowRing(*D12 d, int size) : void ! GfxError unsafe {
@@ -854,6 +987,7 @@ fn d12DropBuffer(*DevState s, *BufferObj o) unsafe {
     let b = mem.cast<D12Buf>(o[0].be);
     d12DoomObj(d, b[0].copies[0].res);
     d12DoomObj(d, b[0].copies[1].res);
+    d12DoomPlace(d, b[0].copies[0].place);
     d12Doom(d, DOOM12_FREE, core.bitcast<u64>(o[0].be), 0);
 }
 
@@ -865,8 +999,9 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target) : D
         dimension: 3, alignment: 0, width: u64(w), height: u32.wrap(h), depthOrArray: 1, mips: 1, format: dxgiFormat(f),
         sampleCount: 1, sampleQuality: 0, layout: 0, flags: flags,
     };
-    let res = d12Resource(d, 1, rd, depth ? ST_DEPTH_WRITE : ST_COPY_DEST, mem.null<D12ClearValue>())?;
-    var img = D12Img { res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f) };
+    var place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
+    let res = d12DefaultResource(d, target ? 2 : 1, rd, depth ? ST_DEPTH_WRITE : ST_COPY_DEST, ref place)?;
+    var img = D12Img { place: place, res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f) };
     if depth {
         img.dsv = d12Slot(mem.addr(d[0].dsvs));
         let DevCreateView12 dv = com(d[0].device, 21);
@@ -928,6 +1063,7 @@ fn d12DropImage(*DevState s, *ImageObj o) unsafe {
     let d = d12State(s);
     let x = mem.cast<D12Img>(o[0].be);
     d12DoomObj(d, x[0].res);
+    d12DoomPlace(d, x[0].place);
     if x[0].srv >= 0 { d12Doom(d, DOOM12_CPU_VIEW, u64(x[0].srv), 0); }
     if x[0].rtv >= 0 { d12Doom(d, DOOM12_RTV, u64(x[0].rtv), 0); }
     if x[0].dsv >= 0 { d12Doom(d, DOOM12_DSV, u64(x[0].dsv), 0); }
@@ -1443,6 +1579,12 @@ fn d12Destroy(*DevState s, *D12 d) unsafe {
         release(d[0].allocators[f]);
     }
     release(d[0].ring.res);
+    for h in d[0].heaps {
+        release(h[0].heap);
+        mem.drop(h, 0);
+        free(mem.cast<u8>(h));
+    }
+    mem.drop(mem.addr(d[0].heaps), 0);
     release(d[0].viewHeap);
     release(d[0].samplerHeap);
     release(d[0].cpuViews.heap);
