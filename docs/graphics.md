@@ -287,7 +287,8 @@ dev.commit();
 | `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger |
 | `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`; `dev.updateImage(img, bytes)` replaces the pixels |
 | `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | |
-| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share (`D3DCompile` and `newLibraryWithSource` cost milliseconds); `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment` |
+| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share; `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment`. Stages load from the DXBC or Metal library bic precompiled where it could ([shaders.md §3.1](shaders.md#31-precompiled-binaries)); `dev.sourceCompiles()` counts those compiled from source |
+| `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
 | `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
 | `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
@@ -389,8 +390,10 @@ the GUI need (`std/gfx/shaders.bi`) are Bismuth from the start.
    debuggable. This is a large compiler project (#17).
 
 SPIRV-Cross and other external toolchains are not needed at any stage.
-Compiling at load costs startup time on D3D11 and Metal; a build-time
-cache of compiled blobs (`.bic-cache`) removes that when it matters.
+Compiling at load would cost startup time on D3D and Metal, so bic
+precompiles DXBC on Windows and Metal libraries on macOS into
+`ShaderCode`, and D3D caches what it had to compile on disk
+([shaders.md §3.1](shaders.md#31-precompiled-binaries)).
 
 ## 4. What "as fast as bgfx" means
 
@@ -609,8 +612,7 @@ logged on.
 2. Renderer slice 3: compute passes and storage buffers (the shaders
    exist, #17), mipmaps, MSAA, sampling depth images, translating a pass's
    encoders in parallel (Vulkan secondary command buffers, D3D12 command
-   lists per thread, Metal parallel render encoders), a pipeline cache on
-   disk (`.bic-cache`) for D3DCompile and MSL, GPU timestamps in the
+   lists per thread, Metal parallel render encoders), GPU timestamps in the
    benchmarks, and running them against bgfx on d6, razer and the macbook.
 3. `std ui` (#21): the context, layout, widgets, TrueType text and the
    CPU renderer are in (§5); next is drawing it through slice 2's

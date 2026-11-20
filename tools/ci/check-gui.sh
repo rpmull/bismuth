@@ -80,9 +80,10 @@ gfxdraw() {
   case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=$exe.exe cpu=$cpu.exe ;; esac
   if [ ! -x "$exe" ]; then
     "$bic" build --no-lint -o "$exe" tests/gpu/gfxdraw.bi && "$bic" build --no-lint -o "$cpu" tests/gpu/draw.bi \
-      && "$cpu" | tr -d '\r' >"$out/draw.txt" || { bad "tests/gpu/gfxdraw.bi does not build"; return; }
+      && "$cpu" | tr -d '\r' >"$out/draw.txt" && "$bic" shader --no-lint -o "$out/shaders" tests/gpu/draw.bi >/dev/null \
+      || { bad "tests/gpu/gfxdraw.bi does not build"; return; }
   fi
-  BISMUTH_GFX=$be "$exe" 2>"$out/gfxdraw.err" | tr -d '\r' >"$out/gfxdraw.txt"
+  BISMUTH_GFX=$be BISMUTH_TEST_SHADERS=$out/shaders "$exe" 2>"$out/gfxdraw.err" | tr -d '\r' >"$out/gfxdraw.txt"
   if grep -q '^skip:' "$out/gfxdraw.txt"; then
     echo "skip  gfxdraw, $be: $(head -1 "$out/gfxdraw.txt")"
     return
@@ -96,18 +97,45 @@ gfxdraw() {
               s != "" && NF == 6 { split(cpu[s " " $1 " " $2], c, " ");
                 for (i = 3; i <= 6; i++) if ($i - c[i] > 1 || c[i] - $i > 1) { print "FAIL " s " pixel " $1 "," $2 ": " $0 " want " cpu[s " " $1 " " $2]; break } }' \
           "$out/draw.txt" "$out/gfxdraw.txt")
-  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 12 ]; then
+  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 15 ]; then
     bad "gfxdraw, $be ($adapter)"
     echo "$diff"
     cat "$out/gfxdraw.err"
   else
-    ok "gfxdraw, $be ($adapter): pixels match the CPU, $(grep -c '^ok' <<<"$diff") checks"
+    ok "gfxdraw, $be ($adapter): pixels match the CPU, $(grep -c '^ok' <<<"$diff") checks, $(grep '^source compiles' "$out/gfxdraw.txt")"
+  fi
+}
+
+# shadercache <backend>: with the precompiled DXBC ignored, the first run
+# compiles HLSL and fills an empty shader cache; the second compiles none
+shadercache() {
+  local be=$1 exe=$out/gfxdraw.exe cache=$out/shader-cache-$1 n1 n2
+  rm -rf "$cache"
+  local run=(env BISMUTH_GFX="$be" BISMUTH_SHADER_BINARIES=0 BISMUTH_SHADER_CACHE="$cache" BISMUTH_TEST_SHADERS="$out/shaders" "$exe")
+  "${run[@]}" 2>/dev/null | tr -d '\r' >"$out/cache1.txt"
+  if grep -q '^skip:' "$out/cache1.txt"; then
+    echo "skip  shader cache, $be: $(head -1 "$out/cache1.txt")"
+    return
+  fi
+  n1=$(sed -n 's/^source compiles: //p' "$out/cache1.txt")
+  n2=$("${run[@]}" 2>/dev/null | tr -d '\r' | sed -n 's/^source compiles: //p')
+  if [ "${n1:-0}" -gt 0 ] && [ "$n2" = 0 ]; then
+    ok "shader cache, $be: $n1 HLSL compiles, then none ($(ls "$cache" | wc -l) cached)"
+  else
+    bad "shader cache, $be: source compiles ${n1:-?} then ${n2:-?}, want some then 0"
   fi
 }
 
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
     for be in vulkan d3d12 d3d11; do gfxdraw $be; done
+    # bic on Windows precompiles HLSL: packages carry DXBC and D3D loads it
+    if [ -s "$out/shaders/colorVs.dxbc" ] && grep -q '^source compiles: 0$' "$out/gfxdraw.txt"; then
+      ok "precompiled DXBC: bic shader wrote colorVs.dxbc and gfxdraw, d3d11 compiled no HLSL"
+    else
+      bad "precompiled DXBC: $(ls "$out/shaders" | tr '\n' ' '), $(grep '^source compiles' "$out/gfxdraw.txt")"
+    fi
+    for be in d3d12 d3d11; do shadercache $be; done
     if "$bic" build --no-lint -o "$out/events.exe" tests/gui/events_windows.bi; then
       got=$("$out/events.exe" | tr -d '\r')
       if [ "$got" = "$(tr -d '\r' < tests/gui/events_windows.out)" ]; then

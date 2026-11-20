@@ -1124,6 +1124,7 @@ fn d12DropSampler(*DevState s, *SamplerObj o) unsafe {
 fn d12Shader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe { d3dShader(s, ref o) }
 fn d12DropShader(*DevState s, *ShaderObj o) unsafe {
     let d = d12State(s);
+    // the blob (if any) and the D3DCode, after the GPU is done with them
     d12DoomObj(d, mem.cast<D3DCode>(o[0].be)[0].blob);
     d12Doom(d, DOOM12_FREE, core.bitcast<u64>(o[0].be), 0);
 }

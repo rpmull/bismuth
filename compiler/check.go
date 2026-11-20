@@ -229,6 +229,12 @@ type Config struct {
 	// ReadFile, when set, reads imported user modules in place of the disk
 	// (a language server passes the editor's unsaved buffers through it).
 	ReadFile func(path string) (string, error)
+	// Precompile, when set, turns each compiled shader stage's HLSL and
+	// MSL into the backends' binaries (out.DXBC, out.MetalLib) where the
+	// host has their compilers, so programs load them instead of
+	// compiling at run time. A failure only warns: the program then
+	// compiles the source when it loads the shader.
+	Precompile func(out *ShaderOut) error
 }
 
 // StdSource provides the embedded standard library.

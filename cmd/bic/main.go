@@ -22,8 +22,10 @@ usage:
   bic run   [flags] file.bi [args...]   compile and run
   bic check [flags] file.bi     type-check only
   bic ir    [flags] file.bi     print the (optimized) IR
-  bic shader [-o dir] [--entry fn] file.bi   write each shader stage as
-                                SPIR-V (.spv), MSL (.metal) and HLSL (.hlsl)
+  bic shader [-o dir] [--entry fn] file.bi   write each shader stage as a
+                                shader package (.bishader, for gfx.loadShader) and
+                                as SPIR-V (.spv), MSL (.metal) and HLSL (.hlsl), with
+                                DXBC (.dxbc) on Windows and a .metallib on macOS
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
@@ -152,6 +154,10 @@ func main() {
 
 	// (and C headers are read as on Linux, to match it)
 	cfg := &compiler.Config{NoLint: *noLint, NoChecks: prof.unchecked, Target: stdOS, Debug: prof.g}
+	// precompiled D3D and Metal shader binaries where this host can make them (#68)
+	if cmd == "build" || cmd == "run" || cmd == "shader" {
+		cfg.Precompile = precompileHook(stdOS, cmd == "shader")
+	}
 	res := compiler.CompileFile(file, std.Source{OS: stdOS}, cfg)
 	if msg := compiler.FormatDiags(res.Diags, tty); msg != "" {
 		fmt.Fprint(os.Stderr, msg)

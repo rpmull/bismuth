@@ -324,6 +324,17 @@ made at run time); a program that loads unsigned third-party dylibs
 with `codesign --entitlements` by hand. `--sign-identity` needs macOS;
 elsewhere build the bundle and sign it on a Mac.
 
+## bic shader
+
+`bic shader [-o dir] [--entry fn] file.bi` writes each shader stage in a
+program (or only `fn`) to `dir` as `<fn>.bishader`, a package
+`gfx.loadShader` reads, and as `.spv`, `.metal` and `.hlsl`, with `.dxbc`
+on Windows and `.metallib` on a Mac with Xcode. `bic build` and `bic run`
+put the same binaries in the program's `ShaderCode`s when the host can
+make them for the target, cached under the user's cache folder
+(`bismuth/shaders`); `BIC_SHADER_BINARIES=0` turns that off. See
+[shaders.md §3.1](shaders.md#31-precompiled-binaries).
+
 ## bic bindgen
 
 ```sh

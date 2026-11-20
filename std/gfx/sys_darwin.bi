@@ -13,6 +13,8 @@
 // Untested: written and compiled, but not yet run on a Mac (#26).
 
 import std.interop.objc;
+import std.interop.dl;
+import std.os;
 
 const VK_LIB = "libvulkan.1.dylib";
 const VK_SURFACE_EXT = "VK_EXT_metal_surface";
@@ -375,23 +377,50 @@ fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
     let m = mtlState(s);
     let pool = objc.poolPush();
     defer objc.poolPop(pool);
-    let src = cz(o.code.msl);
-    defer free(src);
-    let ns = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), src);
-    var err = mem.null<u8>();
-    let lib = objc.send<extern c fn(*u8, *u8, *u8, *u8, **u8) : *u8>()(m[0].device, objc.sel("newLibraryWithSource:options:error:"),
-        ns, mem.null<u8>(), mem.addr(err));
+    var lib = mtlLibraryFromData(m[0].device, o.code);
     if mem.isNull(lib) {
-        let why = mem.isNull(err) ? "" : objc.toStr(objc.call(err, "localizedDescription"));
-        return GfxError.Failed("compiling {o.code.name}'s MSL failed: {why}");
+        let src = cz(o.code.msl);
+        defer free(src);
+        let ns = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), src);
+        var err = mem.null<u8>();
+        lib = objc.send<extern c fn(*u8, *u8, *u8, *u8, **u8) : *u8>()(m[0].device, objc.sel("newLibraryWithSource:options:error:"),
+            ns, mem.null<u8>(), mem.addr(err));
+        if mem.isNull(lib) {
+            let why = mem.isNull(err) ? "" : objc.toStr(objc.call(err, "localizedDescription"));
+            return GfxError.Failed("compiling {o.code.name}'s MSL failed: {why}");
+        }
+        s[0].sourceCompiles += 1;
     }
     let name = cz(o.code.entry);
     defer free(name);
     let fname = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), name);
     let func = objc.msg1(lib, objc.sel("newFunctionWithName:"), fname);
     objc.call(lib, "release");
-    if mem.isNull(func) { return GfxError.Failed("{o.code.name}'s MSL has no function {o.code.entry}"); }
+    if mem.isNull(func) { return GfxError.Failed("{o.code.name}'s Metal library has no function {o.code.entry}"); }
     o.be = func;
+}
+
+type DispatchDataCreate = extern c fn(*u8, u64, *u8, *u8) : *u8;
+type DispatchRelease = extern c fn(*u8);
+
+// mtlLibraryFromData loads the stage's precompiled Metal library (bic made
+// one where it ran on macOS), or returns null to compile its MSL: there is
+// none, BISMUTH_SHADER_BINARIES=0, or this device refuses it (a library
+// built for a newer Metal).
+fn mtlLibraryFromData(*u8 device, view ShaderCode c) : *u8 unsafe {
+    if c.metallib.len() == 0 || (os.env("BISMUTH_SHADER_BINARIES") ?? "") == "0" { return mem.null<u8>(); }
+    let sys = dl.open("/usr/lib/libSystem.B.dylib");
+    if sys == null { return mem.null<u8>(); }
+    let create = sys.sym("dispatch_data_create");
+    let rel = sys.sym("dispatch_release");
+    if mem.isNull(create) || mem.isNull(rel) { return mem.null<u8>(); }
+    // a null destructor (DISPATCH_DATA_DESTRUCTOR_DEFAULT) copies the bytes
+    let data = core.bitcast<DispatchDataCreate>(create)(core.strData(c.metallib), u64(c.metallib.len()), mem.null<u8>(), mem.null<u8>());
+    if mem.isNull(data) { return mem.null<u8>(); }
+    var err = mem.null<u8>();
+    let lib = objc.send<extern c fn(*u8, *u8, *u8, **u8) : *u8>()(device, objc.sel("newLibraryWithData:error:"), data, mem.addr(err));
+    core.bitcast<DispatchRelease>(rel)(data);
+    lib
 }
 
 fn sysDropShader(*DevState s, *ShaderObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }

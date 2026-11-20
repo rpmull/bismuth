@@ -248,3 +248,42 @@ func TestShaderInterface(t *testing.T) {
 		t.Errorf("fragment texture binding %+v", b)
 	}
 }
+
+// Config.Precompile runs once per stage after it compiles, and a failure
+// is a warning: the stage is still compiled, and loads from source.
+func TestShaderPrecompileHook(t *testing.T) {
+	ResetState()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "main.bi")
+	if err := os.WriteFile(p, []byte(shaderPrograms["builtins"]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	cfg := &Config{NoLint: true, Precompile: func(o *ShaderOut) error {
+		seen = append(seen, o.Module.Name)
+		if o.Module.Name == "uiFs" {
+			return fmt.Errorf("no compiler")
+		}
+		o.DXBC = []byte("DXBC" + o.Module.Name)
+		return nil
+	}}
+	res := CompileFile(p, std.Source{}, cfg)
+	if res.Diags.HasErrors() {
+		t.Fatalf("compile errors:\n%s", FormatDiags(res.Diags, false))
+	}
+	if len(seen) != 6 {
+		t.Errorf("Precompile ran for %v, want the 6 stages", seen)
+	}
+	for _, o := range res.Checker.Shaders {
+		want := "DXBC" + o.Module.Name
+		if o.Module.Name == "uiFs" {
+			want = ""
+		}
+		if string(o.DXBC) != want {
+			t.Errorf("%s: DXBC %q, want %q", o.Module.Name, o.DXBC, want)
+		}
+	}
+	if d := FormatDiags(res.Diags, false); !strings.Contains(d, "shader uiFs: no precompiled binary (no compiler)") {
+		t.Errorf("no warning for the failed stage:\n%s", d)
+	}
+}

@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"git.philab.io/ryan/bismuth/compiler/ir"
-	"git.philab.io/ryan/bismuth/compiler/shader"
 )
 
 // shaderFnOf returns the function an expression names (core.shader's
@@ -65,6 +64,8 @@ func (L *Lower) shaderCode(call *Call) lval {
 	setStr("spirv", string(out.SPIRV))
 	setStr("msl", out.MSL)
 	setStr("hlsl", out.HLSL)
+	setStr("dxbc", string(out.DXBC))
+	setStr("metallib", string(out.MetalLib))
 	setInt(tmp, st, "groupX", m.Workgroup[0])
 	setInt(tmp, st, "groupY", m.Workgroup[1])
 	setInt(tmp, st, "groupZ", m.Workgroup[2])
@@ -97,13 +98,7 @@ func (L *Lower) shaderCode(call *Call) lval {
 		setInt(p, es, "offset", a.Offset)
 		setInt(p, es, "format", int(a.Format))
 	}
-	var binds []shader.Binding
-	for _, p := range m.Params {
-		switch p.Kind {
-		case shader.PUniform, shader.PTexture, shader.PSampler, shader.PStorage:
-			binds = append(binds, p.Binding)
-		}
-	}
+	binds := out.Bindings()
 	n := limit("bindings", len(binds))
 	setInt(tmp, st, "bindingCount", n)
 	for i := 0; i < n; i++ {

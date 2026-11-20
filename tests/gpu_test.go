@@ -183,8 +183,16 @@ func TestGfxDrawGPU(t *testing.T) {
 		t.Fatalf("bic run draw.bi: %v\n%s", err, out)
 	}
 	cpu := string(out)
+	// the shader packages gfxdraw.bi loads
+	shaders := t.TempDir()
+	cmd = exec.Command(exe, "shader", "--no-lint", "-o", shaders, "draw.bi")
+	cmd.Dir = "gpu"
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bic shader draw.bi: %v\n%s", err, out)
+	}
 	cmd = exec.Command(exe, "run", "--no-lint", "gfxdraw.bi")
 	cmd.Dir = "gpu"
+	cmd.Env = append(os.Environ(), "BISMUTH_TEST_SHADERS="+shaders)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -230,8 +238,8 @@ func TestGfxDrawGPU(t *testing.T) {
 			checks++
 		}
 	}
-	if checks < 12 {
-		t.Errorf("%d checks passed, want 12:\n%s", checks, gpu)
+	if checks < 15 {
+		t.Errorf("%d checks passed, want 15:\n%s", checks, gpu)
 	}
 }
 
