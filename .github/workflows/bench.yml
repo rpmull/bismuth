@@ -68,7 +68,11 @@ jobs:
             echo "::endgroup::"
             echo "::group::$b: compile time by optimizer pass (this bic, then base)"
             BIC_PASSTIME=1 ./bic build -o /tmp/bench-$b bench/$b.bi
-            if [ -x bic-base ]; then BIC_PASSTIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true; fi
+            echo "optimized IR: $(./bic ir bench/$b.bi | wc -l) lines, $(./bic ir bench/$b.bi | grep -c '^func') functions"
+            if [ -x bic-base ]; then
+              BIC_PASSTIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true
+              echo "base optimized IR: $(./bic-base ir bench/$b.bi | wc -l) lines, $(./bic-base ir bench/$b.bi | grep -c '^func') functions"
+            fi
             echo "::endgroup::"
             echo "::group::$b: gcc -O2 for the C twin"
             gcc -O2 -S -masm=intel -fno-asynchronous-unwind-tables -o - bench/$b.c

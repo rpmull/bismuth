@@ -176,11 +176,14 @@ func indVarExit(lc *loopCtx, f *ir.Func, l *ir.Loop) bool {
 	return changed
 }
 
-// foldGuards folds tests "x == c" (or !=) in loop l that can't hold: x is
-// affine over the iterations 0..t the loop runs, and c is a header phi
-// that starts at a constant x never takes and changes only on the paths
-// where the test holds. Then the test never holds and c never changes. A
-// List's capacity check in a loop of pushes into a list made with enough
+// foldGuards folds tests "x pred c" in loop l that go the same way on
+// every iteration: x is affine over the iterations 0..t the loop runs,
+// and c is a header phi that starts at a constant and changes only on
+// the paths the test sends away from that way. With c at its start, an
+// ordered comparison with a linear x decides the same at both ends of x's
+// range, hence everywhere (== and != : c is outside the range), so c
+// never changes and the test never sends the other way. A List's
+// capacity check in a loop of pushes into a list made with enough
 // capacity is such a test.
 func foldGuards(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) (affine, bool), t int64, phIdx, latIdx int) bool {
 	changed := false
@@ -193,16 +196,12 @@ func foldGuards(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) 
 		if g.Op != ir.OpICmp || g.Args[0].Type != ir.I64 {
 			continue
 		}
-		gp := ir.Pred(g.AuxInt)
-		if gp != ir.PredEQ && gp != ir.PredNE {
-			continue
-		}
-		fire := 0 // the successor taken when x == c
-		if gp == ir.PredNE {
-			fire = 1
-		}
 		for k := 0; k < 2; k++ {
 			x, c := g.Args[k], g.Args[1-k]
+			p := ir.Pred(g.AuxInt)
+			if k == 1 {
+				p = p.Swapped() // x on the left
+			}
 			if c.Op != ir.OpPhi || c.Block != h {
 				continue
 			}
@@ -222,14 +221,34 @@ func foldGuards(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) 
 			if lo > hi {
 				lo, hi = hi, lo
 			}
-			if v := int64(c0); v >= lo && v <= hi {
+			var always bool
+			switch p {
+			case ir.PredEQ, ir.PredNE:
+				if v := int64(c0); v >= lo && v <= hi {
+					continue
+				}
+				always = p == ir.PredNE
+			case ir.PredULT, ir.PredULE, ir.PredUGT, ir.PredUGE:
+				if lo < 0 || int64(c0) < 0 {
+					continue // unsigned order is linear only on one side of 0
+				}
+				fallthrough
+			default:
+				a := ir.ICmpBits(p, ir.I64, uint64(lo), c0)
+				if a != ir.ICmpBits(p, ir.I64, uint64(hi), c0) {
+					continue
+				}
+				always = a
+			}
+			stay := 1 // the successor the test always takes
+			if always {
+				stay = 0
+			}
+			away := b.Succs[1-stay]
+			if len(away.Preds) != 1 || !keptUnlessFired(lc, l, c, c.Args[latIdx], away, 0) {
 				continue
 			}
-			fs := b.Succs[fire]
-			if len(fs.Preds) != 1 || !keptUnlessFired(lc, l, c, c.Args[latIdx], fs, 0) {
-				continue
-			}
-			b.SetControl(f.ConstInt(ir.I1, int64(1-fire)))
+			b.SetControl(f.ConstInt(ir.I1, b2i(always)))
 			changed = true
 			break
 		}
