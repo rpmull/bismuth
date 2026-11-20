@@ -649,7 +649,6 @@ fn preTransformVertices(ref Scene s, bool normalize = false) {
 // the kinds in remove (PRIM_* bits).
 fn sortByPrimitiveType(ref Scene s, int remove = 0) {
     var parts = List<List<Mesh>>();
-    var changed = false;
     for i in 0..s.meshes.len {
         var l = List<Mesh>();
         let m = mem.take(s.meshes[i]);
@@ -658,7 +657,6 @@ fn sortByPrimitiveType(ref Scene s, int remove = 0) {
         if single && (prims & remove) == 0 {
             ref l.push(m);
         } else {
-            changed = true;
             let starts = m.faceStarts();
             for kind in [PRIM_POINT, PRIM_LINE, PRIM_TRIANGLE, PRIM_POLYGON] {
                 if (prims & kind) == 0 || (remove & kind) != 0 { continue; }
@@ -669,21 +667,19 @@ fn sortByPrimitiveType(ref Scene s, int remove = 0) {
         }
         ref parts.push(l);
     }
-    if changed { replaceMeshes(ref s, ref parts); }
+    replaceMeshes(ref s, ref parts);
 }
 
 // splitLargeMeshesByFaces splits meshes with more than limit faces.
 fn splitLargeMeshesByFaces(ref Scene s, int limit) {
     if limit <= 0 { return; }
     var parts = List<List<Mesh>>();
-    var changed = false;
     for i in 0..s.meshes.len {
         var l = List<Mesh>();
         let m = mem.take(s.meshes[i]);
         if m.faceSizes.len <= limit {
             ref l.push(m);
         } else {
-            changed = true;
             let starts = m.faceStarts();
             var f = 0;
             var part = 0;
@@ -701,7 +697,7 @@ fn splitLargeMeshesByFaces(ref Scene s, int limit) {
         }
         ref parts.push(l);
     }
-    if changed { replaceMeshes(ref s, ref parts); }
+    replaceMeshes(ref s, ref parts);
 }
 
 // splitLargeMeshesByVertices splits meshes with more than limit
@@ -709,14 +705,12 @@ fn splitLargeMeshesByFaces(ref Scene s, int limit) {
 fn splitLargeMeshesByVertices(ref Scene s, int limit) {
     if limit <= 0 { return; }
     var parts = List<List<Mesh>>();
-    var changed = false;
     for i in 0..s.meshes.len {
         var l = List<Mesh>();
         let m = mem.take(s.meshes[i]);
         if m.positions.len <= limit {
             ref l.push(m);
         } else {
-            changed = true;
             let starts = m.faceStarts();
             var seen = List<int>();
             for v in 0..m.positions.len { ref seen.push(-1); }
@@ -744,21 +738,19 @@ fn splitLargeMeshesByVertices(ref Scene s, int limit) {
         }
         ref parts.push(l);
     }
-    if changed { replaceMeshes(ref s, ref parts); }
+    replaceMeshes(ref s, ref parts);
 }
 
 // splitByBoneCount splits meshes with more than maxBones bones so each
 // part needs at most maxBones (for a fixed-size bone palette in a shader).
 fn splitByBoneCount(ref Scene s, int maxBones = 60) {
     var parts = List<List<Mesh>>();
-    var changed = false;
     for i in 0..s.meshes.len {
         var l = List<Mesh>();
         let m = mem.take(s.meshes[i]);
         if m.bones.len <= maxBones {
             ref l.push(m);
         } else {
-            changed = true;
             // the bones of each vertex
             var vb = List<List<int>>();
             for v in 0..m.positions.len { ref vb.push(List<int>()); }
@@ -798,7 +790,7 @@ fn splitByBoneCount(ref Scene s, int maxBones = 60) {
         }
         ref parts.push(l);
     }
-    if changed { replaceMeshes(ref s, ref parts); }
+    replaceMeshes(ref s, ref parts);
 }
 
 // ---------------------------------------------------------------- bones
