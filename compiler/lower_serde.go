@@ -101,13 +101,13 @@ func (L *Lower) genSer(rw, t Type, v, w *ir.Value) {
 		L.genSer(rw, d.Base, v, w)
 		return
 	}
-	if p, ok := t.(*Prim); ok && isVecKind(p.K) {
+	if st, ok := t.(*StructT); ok && isMathStruct(st) {
 		// vectors and matrices: an array of their components
-		ek, n := vecInfo(p.K)
-		L.rwCall(rw, "beginArray", w, L.i64(int64(n)))
-		for i := 0; i < n; i++ {
-			at := L.ptrAdd(v, int64(i)*4)
-			if ek == KF32 {
+		comps := L.mathComponents(st)
+		L.rwCall(rw, "beginArray", w, L.i64(int64(len(comps))))
+		for _, c := range comps {
+			at := L.ptrAdd(v, c.off)
+			if c.k == KF32 {
 				L.rwCall(rw, "writeFloat", w, L.emit(ir.OpFPExt, ir.F64, L.load(ir.F32, at)), L.iconst(ir.I1, 1))
 			} else {
 				L.rwCall(rw, "writeInt", w, L.emit(ir.OpSExt, ir.I64, L.load(ir.I32, at)))
@@ -280,13 +280,14 @@ func (L *Lower) genDeser(rw, t Type, out, r *ir.Value) {
 		L.genDeser(rw, d.Base, out, r)
 		return
 	}
-	if p, ok := t.(*Prim); ok && isVecKind(p.K) {
-		ek, n := vecInfo(p.K)
+	if st, ok := t.(*StructT); ok && isMathStruct(st) {
+		comps := L.mathComponents(st)
+		n := int64(len(comps))
 		L.deOk(L.rwCall(rw, "beginArray", r))
-		for i := 0; i < n; i++ {
-			L.deFixedElem(rw, prim(ek), L.ptrAdd(out, int64(i)*4), r, int64(n))
+		for _, c := range comps {
+			L.deFixedElem(rw, prim(c.k), L.ptrAdd(out, c.off), r, n)
 		}
-		L.deFixedEnd(rw, r, int64(n))
+		L.deFixedEnd(rw, r, n)
 		return
 	}
 	if e, ok := t.(*EnumT); ok {
@@ -512,4 +513,34 @@ func rangedOf(t Type) (*RangedT, bool) {
 			return nil, false
 		}
 	}
+}
+
+type mathComp struct {
+	off int64
+	k   Kind
+}
+
+// mathComponents lists the f32 or i32 components of a math struct in
+// order, with their offsets (mat4's [16]f32 is sixteen of them).
+func (L *Lower) mathComponents(st *StructT) []mathComp {
+	L.sizeOf(st)
+	var out []mathComp
+	var walk func(t Type, off int64)
+	walk = func(t Type, off int64) {
+		switch v := t.(type) {
+		case *StructT:
+			for _, f := range v.Fields {
+				walk(f.Type, off+L.fieldOffset(v, f))
+			}
+		case *ArrayT:
+			es, _ := L.sizeOf(v.Elem)
+			for i := int64(0); i < v.N; i++ {
+				walk(v.Elem, off+i*es)
+			}
+		case *Prim:
+			out = append(out, mathComp{off: off, k: v.K})
+		}
+	}
+	walk(st, 0)
+	return out
 }

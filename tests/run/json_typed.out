@@ -75,7 +75,7 @@ list err 1:7: unexpected character ']'
 list err JsonError.Mismatch(1, 5, "expected an integer, got a string")
 {"t":[1.0,2.5,-3.0],"r":[0.0,0.0,0.0,1.0],"cell":[-1,2]}
 2.5 -3.0 -1 same true
-vec3 err 1:6: expected an array of 3 elements
+vec3 err 1:7: expected an array of 3 elements
 {"name":"root","kids":[{"name":"a","kids":[]},{"name":"b","kids":[{"name":"c","kids":[]}]}]}
 tree 2 c same true
 {"id":3,"tag":"t"}

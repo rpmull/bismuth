@@ -50,9 +50,6 @@ func (c *Checker) checkSerdeType(t Type, dec bool, p Pos, seen map[Type]bool) {
 		case KBool, KI8, KI16, KI32, KI64, KU8, KU16, KU32, KU64, KF32, KF64, KChar, KStr:
 			return
 		}
-		if isVecKind(v.K) {
-			return // an array of its components
-		}
 		bad("")
 	case *RangedT:
 		if dec && v.IsF {
@@ -74,6 +71,9 @@ func (c *Checker) checkSerdeType(t Type, dec bool, p Pos, seen map[Type]bool) {
 			}
 			c.checkSerdeType(v.Args[1], dec, p, seen)
 			return
+		}
+		if isMathStruct(v) {
+			return // an array of its components
 		}
 		if v.Mod != nil && v.Mod.IsStd {
 			bad("")
@@ -143,4 +143,17 @@ func (c *Checker) serdeDefault(st *StructT, f *Field) {
 	c.coerce(d, f.Type, false)
 	c.mod, c.scope, c.env = saveMod, saveScope, saveEnv
 	c.serdeDefaults[f] = d
+}
+
+// isMathStruct reports whether st is one of std's vectors, quat or mat4,
+// which serialize as a flat array of their components.
+func isMathStruct(st *StructT) bool {
+	if st.Mod == nil || !st.Mod.IsStd || st.Decl == nil || len(st.Args) > 0 {
+		return false
+	}
+	switch st.Decl.Name {
+	case "vec2", "vec3", "vec4", "ivec2", "ivec3", "quat", "mat4":
+		return true
+	}
+	return false
 }
