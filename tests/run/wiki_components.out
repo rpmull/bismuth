@@ -1,0 +1,9 @@
+poison takes hold of 1
+  poison ticks, 2 left
+  poison ticks, 1 left
+  poison ticks, 0 left
+health 70
+spinner at 360.0 degrees
+health on 1: spinner? false
+poison on 1: spinner? false
+spinner on 2: spinner? true

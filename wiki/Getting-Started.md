@@ -209,7 +209,8 @@ bic fmt --check .      # for CI: list unformatted files, exit 1 if any
   language area each, with their expected output beside them.
 - Read the [Language tour](Language-Tour.md), which covers everything in
   order. Coming from C++? Start with
-  [Bismuth for C++ programmers](Coming-From-CPP.md).
+  [Bismuth for C++ programmers](Coming-From-CPP.md). Building an engine's
+  components? See [Inheritance and components](Inheritance-and-Components.md).
 - Browse the [examples](../examples): a window with a rendered frame, and a
   particle demo that calls a C library.
 

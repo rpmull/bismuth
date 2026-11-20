@@ -184,3 +184,28 @@ Or generate a whole library's bindings with `bic bindgen raylib.h -o raylib.bi`
 and `import raylib as rl;`. C structs, enums, constants and function
 pointers map directly, `str` passes as `const char*`, and raw-pointer
 functions are marked `unsafe` automatically. [More](C-Interop.md).
+
+## 13. Components without the class machinery
+
+```bismuth
+struct Component {
+    int entity;
+    virtual fn update(ref self, f32 dt) { }    // a hook with a default
+    virtual fn name(view self) : str;          // required
+}
+
+struct Spinner : Component {
+    f32 angle = 0.0;
+    fn update(ref self, f32 dt) { self.angle += 90.0 * dt; }
+    fn name(view self) : str { "spinner" }
+}
+```
+
+Single inheritance and `virtual fn` hooks, the shape of an engine's script
+components, and nothing else from class-based languages: no constructors,
+no `protected`, no hidden slicing (a `Spinner` turns into a `Component`
+only by `view`/`ref` or as a `Shared` handle). Overrides need no keyword
+but are checked against what they replace. Because the whole program is
+compiled at once, calls are direct wherever no other struct could be
+behind them, and a hook called over a mixed scene runs five times as fast
+as C's function-pointer tables. [More](Inheritance-and-Components.md).

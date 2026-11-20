@@ -137,8 +137,11 @@ with `.`, `?.` or an operator, or following a line ending in one, or in
 aligned struct fields and match arms stay aligned. Trailing whitespace goes,
 blank-line runs collapse to one, CRLF files stay CRLF.
 
-`--fix` rewrites the old function form (`fn f() : T -> { ... }`, which was
-replaced in November 2026) into the current one (`fn f() : T { ... }`).
+`--fix` rewrites syntax the language has replaced: the old function form
+(`fn f() : T -> { ... }`, replaced in November 2026) into the current one
+(`fn f() : T { ... }`), and `Rc<T>`, renamed `Shared<T>` the same month,
+into `Shared<T>` (a file that declares a type of its own named `Rc` is left
+alone).
 
 ## bils, the language server
 

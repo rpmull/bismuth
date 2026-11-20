@@ -496,6 +496,9 @@ What changes:
   once, so a virtual call is direct whenever no struct that could be
   behind the receiver replaces the method: C++'s `final`, inferred.
 
+[Inheritance and components](Inheritance-and-Components.md) walks through
+a whole scene of components, with the error messages you'll meet.
+
 A family of structs isn't always the best fit. In C++ you'd also reach for
 a base class for two separate reasons, and Bismuth has a tool for each,
 plus a third for when you want per-object behavior without a type per
