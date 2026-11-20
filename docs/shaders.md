@@ -175,8 +175,10 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
 `core.shader(f)` is a compile-time intrinsic. Its argument names a stage
 function (`core.shader(spriteVs)`, `core.shader(gfx.uiFs)`), and its value
 is a `ShaderCode` (prelude, `std/core/shader.bi`) whose strings point at
-constant data in the executable: nothing is compiled or allocated at run
-time, and no tool is needed at build time.
+constant data in the executable: nothing is allocated at run time, and no
+tool is needed at build time. Where the platform's shader compiler is on
+the build host it also holds that backend's binary (§3.1), so the program
+compiles no shader source when it starts.
 
 ```bismuth
 struct ShaderCode {
@@ -184,8 +186,10 @@ struct ShaderCode {
     str name;               // the Bismuth function
     str entry;              // entry point in all three languages: <name>_main
     str spirv;              // SPIR-V 1.3 module bytes (Vulkan 1.1)
-    str msl;                // MSL 2.0 source: newLibraryWithSource at load
-    str hlsl;               // HLSL source: D3DCompile vs_5_0/ps_5_0/cs_5_0 at load
+    str msl;                // MSL 2.0 source
+    str hlsl;               // HLSL source for vs_5_0/ps_5_0/cs_5_0
+    str dxbc;               // the HLSL as DXBC, when bic ran on Windows; else ""
+    str metallib;           // the MSL as a Metal library, when bic ran on a Mac with Xcode; else ""
     i32 groupX; i32 groupY; i32 groupZ;            // compute workgroup size
     i32 bufferCount;  [8]ShaderVertexBuffer buffers;   // stride, instance
     i32 attrCount;    [16]ShaderVertexAttr attrs;      // location, buffer, offset, format
@@ -194,9 +198,66 @@ struct ShaderCode {
 ```
 
 `code.binding(ShaderBindingKind.Texture, 0)` finds a binding by kind and
-slot. `bic shader file.bi [-o dir] [--entry fn]` writes each stage as
-`<fn>.spv`, `<fn>.metal` and `<fn>.hlsl`, for inspection and for tools
-like spirv-val, RenderDoc or a shader cache.
+slot.
+
+### 3.1 Precompiled binaries
+
+Each backend gets bytecode it can create a shader from without a compiler
+when the program has it:
+
+| Backend | Binary | Made by bic where | Without it |
+|---|---|---|---|
+| Vulkan | `spirv` | everywhere (bic emits SPIR-V itself) | — |
+| D3D11, D3D12 | `dxbc` (SM 5.0) | Windows: `D3DCompile` from `d3dcompiler_47.dll`, `/O3`, strict | HLSL compiled at load, then kept in the shader cache |
+| Metal | `metallib` | macOS with Xcode: `xcrun metal` (`-mmacosx-version-min=11.0`) and `metallib` | `newLibraryWithSource` at load |
+
+`bic build` and `bic run` precompile for the target when the host can
+(a Windows build of a Windows program, a macOS build of a macOS one). A
+stage that fails to compile is a warning and loads from source. bic keeps
+what it compiled under the user's cache folder (`bismuth/shaders`), keyed
+by the compiler, its options and the source, so a rebuild compiles only
+the stages that changed. `BIC_SHADER_BINARIES=0` turns it off.
+
+At load, std.gfx takes the binary, else the source:
+
+- **D3D11/D3D12**: `dxbc` when it is a whole DXBC container; else the
+  shader cache, `BISMUTH_SHADER_CACHE` (a folder, or `off`) or
+  `%LOCALAPPDATA%\bismuth\shader-cache`, whose files hold the compiled
+  source as well as the bytecode, so a hash collision is a miss; else
+  `D3DCompile` with bic's options, saved to the cache. A cross-compiled
+  Windows program compiles its HLSL on its first run only.
+- **Metal**: `newLibraryWithData:error:` on `metallib`; if there is none,
+  or the device refuses it, `newLibraryWithSource`.
+- `BISMUTH_SHADER_BINARIES=0` ignores `dxbc` and `metallib`, to test the
+  fallback.
+
+`dev.sourceCompiles()` counts the shaders a device compiled from source;
+a build made on Windows and on macOS keeps it at 0 (`tests/gpu/gfxdraw.bi`
+checks it on every backend CI runs).
+
+### 3.2 Shader packages: `bic shader`
+
+`bic shader file.bi [-o dir] [--entry fn]` writes each stage as
+`<fn>.bishader`, a package with everything `ShaderCode` holds, and as
+`<fn>.spv`, `<fn>.metal` and `<fn>.hlsl` (with `<fn>.dxbc` and
+`<fn>.metallib` where it made them), for tools like spirv-val, RenderDoc
+or Xcode's shader debugger. It precompiles for every backend the host
+can, whatever the target. `gfx.loadShader(path) : ShaderCode ! GfxError`
+reads a package (`gfx.parseShader(bytes)` one in memory), for shaders a
+program was not compiled with: mods, tools, hot reload.
+
+```bismuth
+let vs = gfx.loadShader("shaders/waterVs.bishader")?;
+let fs = gfx.loadShader("shaders/waterFs.bishader")?;
+let pip = dev.pipeline({ vertex: vs, fragment: fs })?;
+```
+
+A package is little-endian: `BISHADER`, version 1 (u32), the stage; the
+name, entry, SPIR-V, MSL, HLSL, DXBC and metallib, each a u32 length and
+its bytes; the workgroup size; then the vertex buffers (stride, instance),
+attributes (location, buffer, offset, format) and bindings (kind, slot,
+size, set, binding, metal, hlsl), each a u32 count and i32s, with
+`ShaderCode`'s enum values.
 
 ### In the renderer (#16)
 
@@ -213,14 +274,15 @@ let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shade
   descriptor set layout per stage (set 0 from `vs.bindings`, set 1 from
   `fs.bindings`, with the stage's visibility), uniform blocks as
   `UNIFORM_BUFFER_DYNAMIC` so draws only change offsets.
-- **D3D11/D3D12**: `D3DCompile(vs.hlsl, entry: vs.entry, target "vs_5_0")`
-  once per `dev.shader` (pipelines made with `dev.pipelineWith` share it);
+- **D3D11/D3D12**: `vs.dxbc`, or the HLSL compiled (§3.1), once per
+  `dev.shader` (pipelines made with `dev.pipelineWith` share it);
   input layout elements `TEXCOORD`, semantic index = location, input
   slot = buffer, per-instance from `buffers[i].instance`; registers from
   `bindings[k].hlsl`. The D3D12 root signature has a root constant buffer
   view per uniform block, then per stage a descriptor table of textures
   (t0..) and one of samplers (s0..).
-- **Metal**: `newLibraryWithSource(vs.msl)`, function `vs.entry`;
+- **Metal**: `newLibraryWithData(vs.metallib)`, or
+  `newLibraryWithSource(vs.msl)` (§3.1), function `vs.entry`;
   `MTLVertexDescriptor` attribute `location` at `bufferIndex 16 + buffer`;
   buffers, textures and samplers at `bindings[k].metal`.
 - **Compute**: not in `std.gfx` yet; `groupX..Z` is the threadgroup size
@@ -283,9 +345,10 @@ Vulkan (lavapipe in CI) from the SPIR-V bic wrote, and the three results
 are compared; and std.gfx's color and GUI shaders draw the same triangles
 in a software rasterizer that calls them as functions and through Vulkan
 into an offscreen image, pixel for pixel (`tests/gpu_test.go`, with small
-dlopen-based harnesses in `tests/gpu`). Not verified yet: the MSL with a
-Metal compiler and the HLSL with D3DCompile/dxc, which need the macOS and
-Windows runners (#16 will load them there).
+dlopen-based harnesses in `tests/gpu`). On Windows the HLSL is compiled by
+D3DCompile when bic builds (§3.1) and drawn through D3D11 and D3D12 by the
+same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
+`metal` on the opt-in macOS run.
 
 ## 5. Later
 
@@ -294,6 +357,5 @@ Windows runners (#16 will load them there).
 - Texture arrays, cube maps, depth textures and comparison samplers,
   storage textures, and atomics and workgroup memory for compute.
 - Push constants / root constants for small per-draw data.
-- A build-time cache of compiled HLSL/MSL (DXBC/DXIL, metallib) where a
-  platform compiler exists, keyed by the source hash.
+- DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).

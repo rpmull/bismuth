@@ -602,16 +602,10 @@ fn d3dSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
 fn d3dDropSampler(*DevState s, *SamplerObj o) unsafe { release(o[0].be); }
 
 fn d3dShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
-    let code = d3dCompile(o.code)?;
-    let x = mem.cast<D3DCode>(calloc(1, sizeof(D3DCode)));
-    x[0] = code;
-    o.be = mem.cast<u8>(x);
+    o.be = mem.cast<u8>(d3dCode(s, o.code)?);
 }
 
-fn d3dDropShader(*DevState s, *ShaderObj o) unsafe {
-    release(mem.cast<D3DCode>(o[0].be)[0].blob);
-    free(o[0].be);
-}
+fn d3dDropShader(*DevState s, *ShaderObj o) unsafe { d3dFreeCode(mem.cast<D3DCode>(o[0].be)); }
 
 fn d3dBlendDesc(Blend b) : D3D11RtBlend {
     // ZERO 1, ONE 2, SRC_ALPHA 5, INV_SRC_ALPHA 6; ADD 1

@@ -1,8 +1,11 @@
 // What the Direct3D 11 and 12 backends share: COM calls through vtable
-// slots, DXGI formats, and HLSL compiled at load by D3DCompile from
-// d3dcompiler_47.dll, which every Windows 10 and 11 has.
+// slots, DXGI formats, and shader bytecode: the DXBC bic compiled ahead of
+// time, else a copy cached on disk, else HLSL compiled at load by
+// D3DCompile from d3dcompiler_47.dll, which every Windows 10 and 11 has.
 
 import std.interop.dl;
+import std.io.fs;
+import std.os;
 
 struct Guid {
     u32 a;
@@ -21,6 +24,9 @@ type D3DCompileFn = extern c fn(*u8, u64, *u8, *u8, *u8, *u8, *u8, u32, u32, **u
 @link("kernel32") extern c fn CreateEventW(*u8 attrs, i32 manual, i32 initial, *u16 name) : *u8;
 @link("kernel32") extern c fn WaitForSingleObject(*u8 h, u32 ms) : u32;
 @link("kernel32") extern c fn CloseHandle(*u8 h) : i32;
+@link("kernel32") extern c fn MoveFileExW(*u16 from, *u16 to, u32 flags) : i32;
+@link("kernel32") extern c fn GetCurrentProcessId() : u32;
+@link("kernel32") extern c fn MultiByteToWideChar(u32 cp, u32 flags, *u8 s, i32 n, *u16 out, i32 cap) : i32;
 
 // com returns method i of a COM object's vtable.
 fn com<T>(*u8 obj, int i) : T unsafe {
@@ -118,29 +124,79 @@ fn d3dInputLayout(view ShaderCode vs, *D3DInputElement out) : int unsafe {
     n
 }
 
-// D3DCode is a compiled stage: the blob holding its bytecode.
+// D3DCode is a stage's bytecode: in a blob from D3DCompile, or (blob
+// null) in the bytes after the struct, in the same allocation. Free it
+// with d3dFreeCode.
 struct D3DCode {
     *u8 blob;
     *u8 code;
     u64 size;
 }
 
+fn d3dFreeCode(*D3DCode x) unsafe {
+    if mem.isNull(x) { return; }
+    release(x[0].blob);
+    free(mem.cast<u8>(x));
+}
+
+// d3dCodeBytes copies bytecode into a D3DCode.
+fn d3dCodeBytes(*u8 p, int n) : *D3DCode unsafe {
+    let raw = calloc(1, sizeof(D3DCode) + n);
+    let x = mem.cast<D3DCode>(raw);
+    let code = mem.offset(raw, sizeof(D3DCode));
+    mem.copy(code, p, n);
+    x[0] = D3DCode { blob: mem.null<u8>(), code: code, size: u64(n) };
+    x
+}
+
+// isDXBC says whether bytes look like a whole DXBC container: the magic,
+// and the total size its header gives. D3D checks the rest (its checksum)
+// when it makes the shader.
+fn isDXBC(view str b) : bool {
+    if b.len() < 32 || b.sub(0, 4) != "DXBC" { return false; }
+    var u32 n = 0;
+    for i in 0..4 { n |= u32(b.byteAt(24 + i)) << u32(8 * i); }
+    int(n) == b.len()
+}
+
+// d3dCode returns a stage's bytecode: its precompiled DXBC; else the copy
+// in the shader cache from an earlier run; else its HLSL compiled now,
+// which counts in Device.sourceCompiles and is saved to the cache.
+// BISMUTH_SHADER_BINARIES=0 ignores precompiled DXBC.
+fn d3dCode(*DevState s, view ShaderCode c) : *D3DCode ! GfxError unsafe {
+    if (os.env("BISMUTH_SHADER_BINARIES") ?? "") != "0" && isDXBC(c.dxbc) {
+        return d3dCodeBytes(core.strData(c.dxbc), c.dxbc.len());
+    }
+    let target = c.stage == ShaderStage.Vertex ? "vs_5_0" : c.stage == ShaderStage.Fragment ? "ps_5_0" : "cs_5_0";
+    // the key: what D3DCompile is given; the file holds it, so a hash
+    // collision is a miss, never the wrong shader
+    let key = "{target}\n{c.entry}\n{c.hlsl}";
+    let path = d3dCachePath(key);
+    if path != "" {
+        let got = d3dCacheRead(path, key);
+        if got != "" { return d3dCodeBytes(core.strData(got), got.len()); }
+    }
+    let x = d3dCompile(c, target)?;
+    s[0].sourceCompiles += 1;
+    if path != "" { d3dCacheWrite(path, key, x); }
+    x
+}
+
 // d3dCompile compiles a stage's HLSL for shader model 5.0.
-fn d3dCompile(view ShaderCode c) : D3DCode ! GfxError unsafe {
+fn d3dCompile(view ShaderCode c, str target) : *D3DCode ! GfxError unsafe {
     // loaded once by the OS; later opens only count references
     let lib = dl.open("d3dcompiler_47.dll");
     if lib == null { return GfxError.Unavailable("d3dcompiler_47.dll is not there"); }
     let sym = lib.sym("D3DCompile");
     if mem.isNull(sym) { return GfxError.Unavailable("d3dcompiler_47.dll has no D3DCompile"); }
     let compile = core.bitcast<D3DCompileFn>(sym);
-    let target = c.stage == ShaderStage.Vertex ? "vs_5_0" : c.stage == ShaderStage.Fragment ? "ps_5_0" : "cs_5_0";
     let entry = cz(c.entry);
     let name = cz(c.name);
     defer free(entry);
     defer free(name);
     var blob = mem.null<u8>();
     var errs = mem.null<u8>();
-    // D3DCOMPILE_OPTIMIZATION_LEVEL3 | ENABLE_STRICTNESS
+    // D3DCOMPILE_OPTIMIZATION_LEVEL3 | ENABLE_STRICTNESS, as bic compiles
     let h = compile(c.hlsl.cstr(), u64(c.hlsl.len()), name, mem.null<u8>(), mem.null<u8>(), entry, target.cstr(), 32768 | 2048, 0,
         mem.addr(blob), mem.addr(errs));
     if h < 0 {
@@ -156,7 +212,96 @@ fn d3dCompile(view ShaderCode c) : D3DCode ! GfxError unsafe {
     release(errs);
     let BlobPointer p = com(blob, 3);
     let BlobSize n = com(blob, 4);
-    D3DCode { blob: blob, code: p(blob), size: n(blob) }
+    let x = mem.cast<D3DCode>(calloc(1, sizeof(D3DCode)));
+    x[0] = D3DCode { blob: blob, code: p(blob), size: n(blob) };
+    x
+}
+
+// ---------------------------------------------------------------- shader cache
+
+// d3dCacheDir is where compiled HLSL is kept between runs:
+// BISMUTH_SHADER_CACHE, else %LOCALAPPDATA%\bismuth\shader-cache; "" if
+// there is nowhere, or BISMUTH_SHADER_CACHE=off.
+fn d3dCacheDir() : str {
+    let env = os.env("BISMUTH_SHADER_CACHE") ?? "";
+    if env == "off" { return ""; }
+    if env != "" {
+        if !fs.exists(env) { tryMakeDir(env); }
+        return fs.exists(env) ? env : "";
+    }
+    let base = os.env("LOCALAPPDATA") ?? "";
+    if base == "" { return ""; }
+    let top = "{base}\\bismuth";
+    let dir = "{top}\\shader-cache";
+    if !fs.exists(dir) {
+        if !fs.exists(top) { tryMakeDir(top); }
+        tryMakeDir(dir);
+    }
+    fs.exists(dir) ? dir : ""
+}
+
+// d3dCachePath names key's file: 64-bit FNV-1a of the key, and its length.
+fn d3dCachePath(view str key) : str {
+    let dir = d3dCacheDir();
+    if dir == "" { return ""; }
+    var u64 h = 14695981039346656037;
+    for i in 0..key.len() {
+        h ^= u64(key.byteAt(i));
+        h *= 1099511628211;
+    }
+    "{dir}\\{hex64(h)}-{key.len()}.dxbc"
+}
+
+fn tryMakeDir(str d) { match fs.makeDir(d) { Ok(_) => {}, Err(_) => {} } }
+
+// wz converts to a NUL-terminated UTF-16 string the caller frees.
+fn wz(str s) : *u16 unsafe {
+    let n = i32.wrap(s.len());
+    let out = mem.cast<u16>(calloc(int(n) + 1, 2));
+    if n > 0 { MultiByteToWideChar(65001, 0, s.cstr(), n, out, n + 1); }
+    out
+}
+
+fn hex64(u64 v) : str {
+    let digits = "0123456789abcdef";
+    var b = StrBuf.new();
+    for i in 0..16 {
+        let d = int((v >> u64(60 - 4 * i)) & 15);
+        ref b.writeByte(digits.byteAt(d));
+    }
+    ref b.take()
+}
+
+// A cache file is the key, then the DXBC: "BISC", the key's length (u32),
+// the key, the bytecode.
+fn d3dCacheRead(str path, view str key) : str {
+    let data = match fs.readText(path) { Ok(d) => d, Err(_) => { return ""; } };
+    let head = 8 + key.len();
+    if data.len() <= head || data.sub(0, 4) != "BISC" { return ""; }
+    var u32 n = 0;
+    for i in 0..4 { n |= u32(data.byteAt(4 + i)) << u32(8 * i); }
+    if int(n) != key.len() || data.sub(8, head) != key { return ""; }
+    let code = data.sub(head, data.len());
+    isDXBC(code) ? code : ""
+}
+
+// d3dCacheWrite saves bytecode for key, to a temporary file renamed over
+// path, so a reader never sees half a file. Failing is only a miss later.
+fn d3dCacheWrite(str path, view str key, *D3DCode x) unsafe {
+    var b = StrBuf.new();
+    ref b.writeBytes("BISC".cstr(), 4);
+    let n = key.len();
+    for i in 0..4 { ref b.writeByte(u8((n >> (8 * i)) & 255)); }
+    ref b.writeBytes(core.strData(key), n);
+    ref b.writeBytes(x[0].code, int(x[0].size));
+    let tmp = "{path}.{GetCurrentProcessId()}.tmp";
+    if fs.write(tmp, ref b.take()).isErr() { return; }
+    let wtmp = wz(tmp);
+    let wpath = wz(path);
+    defer free(mem.cast<u8>(wtmp));
+    defer free(mem.cast<u8>(wpath));
+    // MOVEFILE_REPLACE_EXISTING
+    if MoveFileExW(wtmp, wpath, 1) == 0 { match fs.remove(tmp) { Ok(_) => {}, Err(_) => {} } }
 }
 
 // d3dWait blocks until a D3D12 fence reaches value.

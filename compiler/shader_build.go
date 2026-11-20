@@ -21,8 +21,27 @@ type ShaderOut struct {
 	SPIRV  []byte
 	MSL    string
 	HLSL   string
-	Bufs   []shader.VertexBuffer
-	Attrs  []shader.VertexAttr
+	// DXBC is the HLSL compiled for shader model 5.0 (vs_5_0, ps_5_0,
+	// cs_5_0), which Direct3D 11 and 12 both create shaders from;
+	// MetalLib is the MSL compiled into a Metal library. Each is empty
+	// unless Config.Precompile could make it on this host.
+	DXBC     []byte
+	MetalLib []byte
+	Bufs     []shader.VertexBuffer
+	Attrs    []shader.VertexAttr
+}
+
+// Bindings are the stage's resource bindings in parameter order: what
+// ShaderCode.bindings holds.
+func (o *ShaderOut) Bindings() []shader.Binding {
+	var binds []shader.Binding
+	for _, p := range o.Module.Params {
+		switch p.Kind {
+		case shader.PUniform, shader.PTexture, shader.PSampler, shader.PStorage:
+			binds = append(binds, p.Binding)
+		}
+	}
+	return binds
 }
 
 // stageOf reads a function's stage attribute.
@@ -62,7 +81,13 @@ func (c *Checker) CheckShaders() {
 		if _, done := c.Shaders[fi]; done {
 			continue
 		}
-		c.Shaders[fi] = c.compileShader(fi, st, wg, a)
+		out := c.compileShader(fi, st, wg, a)
+		c.Shaders[fi] = out
+		if out != nil && c.cfg != nil && c.cfg.Precompile != nil {
+			if err := c.cfg.Precompile(out); err != nil {
+				c.d.Warnf(fi.Decl.Pos, "shader %s: no precompiled binary (%v); it is compiled from source when loaded", fi.Decl.Name, err)
+			}
+		}
 	}
 }
 

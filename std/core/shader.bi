@@ -15,6 +15,8 @@ struct ShaderCode {
     str spirv;    // SPIR-V 1.3 module (Vulkan 1.1), little-endian words
     str msl;      // Metal Shading Language 2.0 source
     str hlsl;     // HLSL source for shader model 5.0 (vs_5_0, ps_5_0, cs_5_0)
+    str dxbc;     // the HLSL compiled to DXBC, when bic ran where d3dcompiler is (Windows); else empty
+    str metallib; // the MSL compiled to a Metal library, when bic ran where Xcode is (macOS); else empty
     i32 groupX;   // compute: workgroup size
     i32 groupY;
     i32 groupZ;
