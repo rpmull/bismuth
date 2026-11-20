@@ -155,6 +155,9 @@ struct D3D11 {
     *u8 cb;             // the uniform buffer
     int cbSize;
     bool warp;
+    [2]*u8 frameQueries;   // an event query per frame in flight
+    [2]bool queried;
+    int slot;
 }
 
 struct D3D11Buf {
@@ -259,6 +262,13 @@ const C11_CLEAR_STATE = 110;
 const C11_VS_CBS1 = 119;
 const C11_PS_CBS1 = 123;
 
+const D11_CREATE_QUERY = 24;
+const C11_END = 28;
+const C11_GET_DATA = 29;
+
+type DevCreateQuery = extern c fn(*u8, *u32, **u8) : i32;
+type CtxGetData = extern c fn(*u8, *u8, *u8, u32, u32) : i32;
+
 // IID_ID3D11DeviceContext1 {bb2c6faa-b5fb-4082-8e6b-388b8cfa90e1}
 fn iidContext1() : Guid { guid(0xbb2c6faa, 0xb5fb, 0x4082, 0x8e, 0x6b, 0x38, 0x8b, 0x8c, 0xfa, 0x90, 0xe1) }
 
@@ -352,6 +362,13 @@ fn d3dOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
 
 fn d3dSetup(*DevState s, *D3D11 d) : void ! GfxError unsafe {
     d3dGrowUniforms(d, 1 << 20)?;
+    // D3D11_QUERY_DESC { D3D11_QUERY_EVENT, 0 }
+    var [2]u32 qd;
+    let DevCreateQuery cq = com(d[0].device, D11_CREATE_QUERY);
+    for f in 0..2 {
+        let h = cq(d[0].device, mem.cast<u32>(mem.addr(qd)), mem.addr(d[0].frameQueries[f]));
+        if h < 0 { return GfxError.Failed("CreateQuery (event) failed ({hr(h)})"); }
+    }
     if !s[0].headless { d3dTarget(s, d)?; }
 }
 
@@ -928,11 +945,31 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
     }
 }
 
+// d3dThrottle keeps two frames in flight, as the other backends do: a
+// device with no swapchain has nothing else holding the CPU back, and
+// the driver would queue frames (and rename the uniform buffer) without
+// end.
+fn d3dThrottle(*D3D11 d) unsafe {
+    let f = d[0].slot;
+    if !d[0].queried[f] { return; }
+    let CtxGetData gd = com(d[0].ctx, C11_GET_DATA);
+    var u32 done = 0;
+    while gd(d[0].ctx, d[0].frameQueries[f], mem.cast<u8>(mem.addr(done)), 4, 0) == 1 {}
+    d[0].queried[f] = false;
+}
+
 fn d3dCommit(*DevState s) unsafe {
     let d = d3d11State(s);
-    if mem.isNull(d[0].swap) { return; }
-    let SwapPresent p = com(d[0].swap, 8);
-    p(d[0].swap, s[0].vsync ? 1 : 0, 0);
+    let f = d[0].slot;
+    let CtxSetPtr end = com(d[0].ctx, C11_END);
+    end(d[0].ctx, d[0].frameQueries[f]);
+    d[0].queried[f] = true;
+    d[0].slot = 1 - f;
+    if !mem.isNull(d[0].swap) {
+        let SwapPresent p = com(d[0].swap, 8);
+        p(d[0].swap, s[0].vsync ? 1 : 0, 0);
+    }
+    d3dThrottle(d);
 }
 
 fn d3dClose(*DevState s) unsafe {
@@ -944,6 +981,8 @@ fn d3dClose(*DevState s) unsafe {
         cs(d[0].ctx);
     }
     release(d[0].cb);
+    release(d[0].frameQueries[0]);
+    release(d[0].frameQueries[1]);
     release(d[0].rtv);
     release(d[0].dsv);
     release(d[0].depthTex);

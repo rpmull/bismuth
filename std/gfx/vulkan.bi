@@ -640,6 +640,29 @@ const DOOM_LAYOUT = 8;
 const DOOM_SET_LAYOUT = 9;
 const DOOM_SET = 10;        // a: the pool, b: the set
 const DOOM_FREE = 11;       // a: a malloc'ed block
+const DOOM_SUBALLOC = 12;   // a: the VkBlock, b: offset << 32 | size
+
+const VK_BLOCK_SIZE = 64 << 20;       // device-local memory comes in blocks of this
+const VK_DEDICATED = 16 << 20;        // resources this large get their own allocation
+
+// VkBlock is a block of device-local memory that buffers (or images: the
+// two never share a block, so buffer-image granularity cannot bite) are
+// placed in. free holds its free ranges, offset << 32 | size, by offset.
+struct VkBlock {
+    u64 mem;
+    u32 typeIndex;
+    bool images;
+    List<u64> free;
+}
+
+// VkAlloc is where a resource's memory is: a block and an offset, or a
+// dedicated allocation (block null).
+struct VkAlloc {
+    u64 mem;
+    u64 offset;
+    *VkBlock block;
+    int size;
+}
 
 struct VkDoomed {
     int kind;
@@ -653,6 +676,7 @@ struct VkMem {
     u64 mem;
     *u8 map;
     int size;
+    VkAlloc alloc;       // for device-local buffers
 }
 
 struct VkBufObj {
@@ -666,6 +690,7 @@ struct VkImgObj {
     u64 iview;
     i32 format;
     u32 aspect;
+    VkAlloc alloc;
 }
 
 struct VkSmpObj {
@@ -836,6 +861,7 @@ struct Vk {
     u64 emptySetLayout;
     List<*VkLayout> layouts;
     u32 nextLayout;
+    List<*VkBlock> blocks;
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
@@ -931,6 +957,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1, List<VkDoomed>());
     mem.write(mem.addr(v[0].setPools), 0, List<u64>());
     mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
+    mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
     s[0].be = mem.cast<u8>(v);
     var missing = "";
     let none = mem.null<u8>();
@@ -1262,6 +1289,105 @@ fn vkAllocate(*Vk v, VkMemoryRequirements req, u32 want, u32 fallback) : u64 ! G
     m
 }
 
+// vkSuballoc places a resource with these requirements in a block of
+// device-local memory, making a block when none has room; large ones get
+// their own allocation.
+fn vkSuballoc(*Vk v, VkMemoryRequirements req, bool images) : VkAlloc ! GfxError unsafe {
+    let size = int(req.size);
+    if size > VK_DEDICATED {
+        let m = vkAllocate(v, req, 1, 0)?;
+        return VkAlloc { mem: m, offset: 0, block: mem.null<VkBlock>(), size: size };
+    }
+    var t = vkMemType(v, req.typeBits, 1);
+    if t < 0 { t = vkMemType(v, req.typeBits, 0); }
+    if t < 0 { return GfxError.Failed("no Vulkan memory type for {size} bytes"); }
+    let align = int(req.alignment) < 1 ? 1 : int(req.alignment);
+    for b in v[0].blocks {
+        if int(b[0].typeIndex) != t || b[0].images != images { continue; }
+        let off = vkTakeRange(ref b[0].free, size, align);
+        if off >= 0 { return VkAlloc { mem: b[0].mem, offset: u64(off), block: b, size: size }; }
+    }
+    var ai = VkMemoryAllocateInfo { sType: 5, next: mem.null<u8>(), size: u64(VK_BLOCK_SIZE), typeIndex: u32.wrap(t) };
+    var u64 m = 0;
+    let r = v[0].allocateMemory(v[0].device, mem.addr(ai), mem.null<u8>(), mem.addr(m));
+    if r != 0 {
+        // no room for a block: try this resource on its own
+        let own = vkAllocate(v, req, 1, 0)?;
+        return VkAlloc { mem: own, offset: 0, block: mem.null<VkBlock>(), size: size };
+    }
+    let b = mem.cast<VkBlock>(calloc(1, sizeof(VkBlock)));
+    b[0].mem = m;
+    b[0].typeIndex = u32.wrap(t);
+    b[0].images = images;
+    mem.write(mem.addr(b[0].free), 0, List<u64>());
+    ref b[0].free.push(u64(VK_BLOCK_SIZE));          // offset 0, the whole block
+    ref v[0].blocks.push(b);
+    let off = vkTakeRange(ref b[0].free, size, align);
+    VkAlloc { mem: m, offset: u64(off), block: b, size: size }
+}
+
+// vkTakeRange takes size bytes at a multiple of align from the first free
+// range with room, or returns -1.
+fn vkTakeRange(ref List<u64> free, int size, int align) : int {
+    for i in 0..free.len() {
+        let x = free[i];
+        let off = int(x >> 32);
+        let n = int(x & 4294967295);
+        let at = (off + align - 1) / align * align;
+        if at + size > off + n { continue; }
+        let tail = off + n - (at + size);
+        // the head stays where it is, the tail goes after it
+        if at > off {
+            free[i] = (u64(off) << 32) | u64(at - off);
+            if tail > 0 { ref free.insert(i + 1, (u64(at + size) << 32) | u64(tail)); }
+        } else if tail > 0 {
+            free[i] = (u64(at + size) << 32) | u64(tail);
+        } else {
+            ref free.remove(i);
+        }
+        return at;
+    }
+    -1
+}
+
+// vkGiveRange returns a range to the block's free list, joining neighbours.
+fn vkGiveRange(ref List<u64> free, int off, int size) {
+    var i = 0;
+    while i < free.len() && int(free[i] >> 32) < off { i += 1; }
+    var start = off;
+    var end = off + size;
+    if i > 0 {
+        let p = free[i - 1];
+        if int(p >> 32) + int(p & 4294967295) == start {
+            start = int(p >> 32);
+            ref free.remove(i - 1);
+            i -= 1;
+        }
+    }
+    if i < free.len() && int(free[i] >> 32) == end {
+        end = int(free[i] >> 32) + int(free[i] & 4294967295);
+        ref free.remove(i);
+    }
+    ref free.insert(i, (u64(start) << 32) | u64(end - start));
+}
+
+// vkFreeAlloc frees memory now: the GPU must be done with it.
+fn vkFreeAlloc(*Vk v, VkAlloc a) unsafe {
+    if mem.isNull(mem.cast<u8>(a.block)) {
+        if a.mem != 0 { v[0].freeMemory(v[0].device, a.mem, mem.null<u8>()); }
+        return;
+    }
+    vkGiveRange(ref a.block[0].free, int(a.offset), a.size);
+}
+
+fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
+    if mem.isNull(mem.cast<u8>(a.block)) {
+        vkDoom(v, DOOM_MEMORY, a.mem, 0);
+        return;
+    }
+    vkDoom(v, DOOM_SUBALLOC, core.bitcast<u64>(mem.cast<u8>(a.block)), (a.offset << 32) | u64(a.size));
+}
+
 // vkMakeBuffer makes a buffer with its own memory: host-visible and mapped
 // when host is set, else device-local.
 fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe {
@@ -1273,7 +1399,18 @@ fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe
     vkCheck(v[0].createBuffer(dev, mem.addr(ci), mem.null<u8>(), mem.addr(b)), "vkCreateBuffer")?;
     var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
     v[0].getBufferMemoryRequirements(dev, b, mem.addr(req));
-    let m = match vkAllocate(v, req, host ? 6 : 1, host ? 2 : 0) {
+    if !host {
+        let a = match vkSuballoc(v, req, false) {
+            Ok(a) => a,
+            Err(e) => {
+                v[0].destroyBuffer(dev, b, mem.null<u8>());
+                return e;
+            },
+        };
+        v[0].bindBufferMemory(dev, b, a.mem, a.offset);
+        return VkMem { buf: b, mem: 0, map: mem.null<u8>(), size: size, alloc: a };
+    }
+    let m = match vkAllocate(v, req, 6, 2) {
         Ok(m) => m,
         Err(e) => {
             v[0].destroyBuffer(dev, b, mem.null<u8>());
@@ -1290,7 +1427,7 @@ fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe
             return GfxError.Failed("vkMapMemory failed (VkResult {r})");
         }
     }
-    VkMem { buf: b, mem: m, map: p, size: size }
+    VkMem { buf: b, mem: m, map: p, size: size, alloc: VkAlloc { mem: 0, offset: 0, block: mem.null<VkBlock>(), size: 0 } }
 }
 
 fn vkDoom(*Vk v, int kind, u64 a, u64 b) unsafe {
@@ -1304,7 +1441,7 @@ fn vkDoom(*Vk v, int kind, u64 a, u64 b) unsafe {
 
 fn vkDoomMem(*Vk v, VkMem m) unsafe {
     vkDoom(v, DOOM_BUFFER, m.buf, 0);
-    vkDoom(v, DOOM_MEMORY, m.mem, 0);
+    if m.mem != 0 { vkDoom(v, DOOM_MEMORY, m.mem, 0); } else { vkDoomAlloc(v, m.alloc); }
 }
 
 fn vkKill(*Vk v, VkDoomed d) unsafe {
@@ -1324,6 +1461,10 @@ fn vkKill(*Vk v, VkDoomed d) unsafe {
         var set = d.b;
         v[0].freeDescriptorSets(dev, d.a, 1, mem.addr(set));
     } else if k == DOOM_FREE { free(core.bitcast<*u8>(d.a)); }
+    else if k == DOOM_SUBALLOC {
+        let b = mem.cast<VkBlock>(core.bitcast<*u8>(d.a));
+        vkGiveRange(ref b[0].free, int(d.b >> 32), int(d.b & 4294967295));
+    }
 }
 
 // vkKillSlot destroys what slot f's frame doomed; its fence has passed.
@@ -1486,7 +1627,7 @@ fn vkDropImages(*Vk v) unsafe {
     if v[0].depth.image != 0 {
         v[0].destroyImageView(v[0].device, v[0].depth.iview, none);
         v[0].destroyImage(v[0].device, v[0].depth.image, none);
-        v[0].freeMemory(v[0].device, v[0].depth.mem, none);
+        vkFreeAlloc(v, v[0].depth.alloc);
         v[0].depth.image = 0;
     }
 }
@@ -1583,24 +1724,24 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
     vkCheck(v[0].createImage(dev, mem.addr(ci), mem.null<u8>(), mem.addr(img)), "vkCreateImage ({o.width}x{o.height} {o.format})")?;
     var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
     v[0].getImageMemoryRequirements(dev, img, mem.addr(req));
-    let m = match vkAllocate(v, req, 1, 0) {
-        Ok(m) => m,
+    let a = match vkSuballoc(v, req, true) {
+        Ok(a) => a,
         Err(e) => {
             v[0].destroyImage(dev, img, mem.null<u8>());
             return e;
         },
     };
-    v[0].bindImageMemory(dev, img, m, 0);
+    v[0].bindImageMemory(dev, img, a.mem, a.offset);
     let aspect = u32(depth ? 2 : 1);
     let iview = match vkView(v, img, format, aspect) {
         Ok(x) => x,
         Err(e) => {
             v[0].destroyImage(dev, img, mem.null<u8>());
-            v[0].freeMemory(dev, m, mem.null<u8>());
+            vkFreeAlloc(v, a);
             return e;
         },
     };
-    VkImgObj { image: img, mem: m, iview: iview, format: format, aspect: aspect }
+    VkImgObj { image: img, mem: 0, iview: iview, format: format, aspect: aspect, alloc: a }
 }
 
 fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
@@ -1651,7 +1792,7 @@ fn vkDropImage(*DevState s, *ImageObj o) unsafe {
     let i = mem.cast<VkImgObj>(o[0].be);
     vkDoom(v, DOOM_VIEW, i[0].iview, 0);
     vkDoom(v, DOOM_IMAGE, i[0].image, 0);
-    vkDoom(v, DOOM_MEMORY, i[0].mem, 0);
+    vkDoomAlloc(v, i[0].alloc);
     vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
 }
 
@@ -2431,6 +2572,12 @@ fn vkDestroy(*Vk v) unsafe {
             v[0].freeMemory(dev, v[0].ring.mem, none);
         }
         for p in v[0].setPools { v[0].destroyDescriptorPool(dev, p, none); }
+        for b in v[0].blocks {
+            v[0].freeMemory(dev, b[0].mem, none);
+            mem.drop(b, 0);
+            free(mem.cast<u8>(b));
+        }
+        ref v[0].blocks.clear();
         if v[0].emptySetLayout != 0 { v[0].destroySetLayout(dev, v[0].emptySetLayout, none); }
         var i = 0;
         while i < VK_FRAMES {
@@ -2455,6 +2602,7 @@ fn vkDestroy(*Vk v) unsafe {
     }
     mem.drop(mem.addr(v[0].setPools), 0);
     mem.drop(mem.addr(v[0].layouts), 0);
+    mem.drop(mem.addr(v[0].blocks), 0);
     free(mem.cast<u8>(v));
 }
 
