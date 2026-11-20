@@ -302,6 +302,10 @@ func inlinable(callee *ir.Func, call *ir.Value) bool {
 	return true
 }
 
+// maxInlineCycle is the most functions a recursive cycle may have for its
+// members to be inlined into each other.
+const maxInlineCycle = 4
+
 type inlineBudget struct {
 	tiny, hint, single, normal, loop, maxCaller int
 }
@@ -327,10 +331,12 @@ func Inline(c *Ctx) bool {
 	}
 	sccs := callGraphSCCs(m)
 	sccOf := map[string]int{}
+	c.sccSize = map[int]int{}
 	for i, s := range sccs {
 		for _, f := range s {
 			sccOf[f.Name] = i
 		}
+		c.sccSize[i] = len(s)
 	}
 	// call-site counts
 	sites := map[string]int{}
@@ -374,10 +380,12 @@ func (c *Ctx) InlineInto(f *ir.Func) bool {
 	m := c.M
 	sccs := callGraphSCCs(m)
 	sccOf := map[string]int{}
+	c.sccSize = map[int]int{}
 	for i, s := range sccs {
 		for _, g := range s {
 			sccOf[g.Name] = i
 		}
+		c.sccSize[i] = len(s)
 	}
 	sites := map[string]int{}
 	addrTaken := map[string]bool{}
@@ -430,12 +438,14 @@ func (c *Ctx) inlineInto(f *ir.Func, sccOf map[string]int, sites map[string]int,
 				continue
 			}
 			cs := funcSize(c, callee)
-			if sccOf[callee.Name] == sccOf[f.Name] {
-				// another member of f's recursive cycle: only small ones
-				// that don't call themselves, a few levels deep, so a cycle
-				// of small functions (drop glue through Shared handles)
-				// becomes one self-recursive function
-				if cs > bud.normal || depth[cv] >= 3 || selfRecursive(callee) {
+			if k := sccOf[callee.Name]; k == sccOf[f.Name] {
+				// another member of f's recursive cycle: only in a short
+				// cycle of small functions that don't call themselves, a
+				// few levels deep, so it becomes one self-recursive
+				// function (the drop glue of a tree of Shared nodes). The
+				// big cycles that panic paths tie library code into are
+				// left alone.
+				if c.sccSize[k] > maxInlineCycle || cs > bud.normal || depth[cv] >= 3 || selfRecursive(callee) {
 					continue
 				}
 			}

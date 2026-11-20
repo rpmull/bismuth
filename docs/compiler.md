@@ -157,7 +157,7 @@ Passes that matter most for library-heavy code:
   receives points into them, so a function that doesn't let their
   address out treats them like its own stack slots (`Shared.new` sees the
   argument it moved out of is zero, and drops nothing).
-- **Cycles of small functions** are inlined into each other (never a
+- **Short cycles of small functions** (up to four) are inlined into each other (never a
   function into itself; `RecursiveInline` does that), so the four glue
   functions that drop a tree of `Shared` nodes become one recursive drop.
 - **Virtual calls** with at most six structs behind the receiver compare

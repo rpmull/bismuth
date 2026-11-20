@@ -86,6 +86,9 @@ type Ctx struct {
 	funcs map[string]*ir.Func
 	attrs map[string]*FuncAttrs
 	nocap map[string][]bool // per defined function: parameter k is nocapture
+	// sccSize: the number of functions in each call-graph cycle, by the
+	// index the inliner gives the cycle
+	sccSize map[int]int
 }
 
 // FuncAttrs are inferred function properties.
