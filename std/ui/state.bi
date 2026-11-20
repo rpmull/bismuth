@@ -242,9 +242,9 @@ impl State {
         self.hoveredWin = 0;
         var k = self.order.len() - 1;
         while k >= 0 {
-            let w = self.windows[self.order[k]];
-            if w.lastFrame == self.frame - 1 && self.winHitRect(w).contains(self.mouse) {
-                self.hoveredWin = w.id;
+            let wi = self.order[k];
+            if self.windows[wi].lastFrame == self.frame - 1 && self.winHitRect(self.windows[wi]).contains(self.mouse) {
+                self.hoveredWin = self.windows[wi].id;
                 break;
             }
             k -= 1;
