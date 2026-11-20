@@ -137,7 +137,7 @@ table in [docs/compiler.md](docs/compiler.md#performance). Lambdas passed
 to library code are specialized and inlined as Rust's closures are, and
 reference counts stay non-atomic until a program starts a second thread.
 
-[`samples/`](samples/) has twenty-four small programs to compile, one language area
+[`samples/`](samples/) has twenty-five small programs to compile, one language area
 each, with their expected output.
 
 ## Layout
@@ -176,7 +176,9 @@ and on both installs, reinstalls, upgrades and uninstalls the release
 packages (`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
-and publishes `v0.1.<commit count>` with the packages.
+and publishes `v0.1.<commit count>` with the packages. For a change you're
+confident in, tick **Skip tests**: the run builds and publishes only, which
+takes minutes instead of the full test matrix, and the release notes say so.
 
 ## Status and roadmap
 

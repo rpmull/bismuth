@@ -48,6 +48,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
+| `std.io.stdin` | standard input: `readLine() : str?` (no line ending; null at the end of input), `prompt(question) : str?`, `lines()` (`for line in stdin.lines()`), `readAll() : str`; one shared buffer, so they mix without losing input |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
 | `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `next32` `below(n)` `range(lo, hi)` `index(n)` (unbiased, Lemire's method) `float` `float32` `uniform` `chance` `bernoulli` `normal` `exponential` `poisson` `shuffle` `choose` `inCircle` `onCircle` `inSphere` `onSphere` `inDisc`; `Weighted.new(weights) : Weighted ! WeightError` with `sample(ref rng)` (alias method); global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)`; see [below](#rand) |
@@ -202,7 +203,9 @@ gui.render(frame, ref img);
 | Layout | lines top to bottom; `sameLine()`, `separator()`, `spacing()`, `columns(n)` / `endColumns()`, `beginTable(label, headers)` / `endTable()`, `pushId(s)` / `popId()` |
 | Widgets | `label(text)`, `labelColored(text, Rgba8)`, `button(label) : bool`, `checkbox(label, ref bool) : bool`, `sliderInt(label, ref int, lo, hi) : bool`, `sliderFloat(label, ref f32, lo, hi, decimals) : bool`, `textField(label, ref str) : bool`, `progressBar(fraction, overlay)`, `collapsingHeader(label, defaultOpen) : bool`, `treeNode(label, defaultOpen) : bool` / `treePop()` |
 | State | `id(label)`, `hotId()`, `activeId()`, `focusId()`, `itemRect()`, `itemHovered()`, `windowRect(title) : Rect?`, `windowScroll(title)`, `caret() : (int, int)` |
-| Look | `Theme` (colors, padding, spacing, font size; `Theme.dark()`, `Theme.light()`), `theme()`, `setTheme(t)`, `scale()`, `setScale(s)`, `measure(text)`, `lineHeight()` |
+| Look | `Theme` (colors, padding, spacing, font size; `windowRounding` `frameRounding` `grabRounding` `scrollbarRounding`, `frameBorderSize` `frameBorder`, `windowShadow*` and `buttonShadow*` (size, X, Y, color), `titleText`; `Theme.dark()`, `Theme.light()`), `theme()`, `setTheme(t)`, `pushTheme(t)` / `popTheme()`, `scale()`, `setScale(s)`, `measure(text)`, `lineHeight()`; `hex(0xRRGGBB, alpha)`, `mixColor(a, b, t)`, `withAlpha(c, a)` |
+| Custom widgets | `reserve(w, h) : Rect`, `interact(label, rect) : Interaction { hovered, pressed, held, clicked }`, `isVisible(r)`, `isHovered(r)`, `contentRect()`, `mousePos()`, `isMouseDown(b)` `isMousePressed(b)` `isMouseReleased(b)`; `beginOverlay(label, rect, input)` / `endOverlay()` above every window (tooltips, dropdowns, popups) |
+| Drawing | into the current window, anti-aliased: `fillRect(r, c, rounding, corners)`, `strokeRect(r, c, rounding, thickness, corners)`, `fillRectGradient(r, from, to, horizontal, rounding, corners)`, `fillCircle` `strokeCircle`, `line`, `polyline(points, c, thickness, closed)`, `fillConvex(points, c)`, `fillTriangle`, `shadow(r, c, blur, dx, dy, rounding, spread, hollow)`, `drawText(x, y, text, c)`, `pushClip(r)` / `popClip()`; `Corners` (`all` `top` `bottom` `left` `right` `none`, or fields); the same on `DrawList` |
 | Output | `DrawData { width, height, vertices: List<gfx.UiVertex>, indices: List<u32>, cmds: List<DrawCmd>, atlasWidth, atlasHeight, atlasVersion }`, `DrawCmd { clip, texture, indexOffset, indexCount }`; `atlas() : Atlas` (`width`, `height`, `pixels` one byte each, `version`, `rgba()`); `renderFrame(frame, atlas, ref img)`, `imageChecksum(img)` |
 | Text | `Font.parse(bytes) : Font ! FontError` (`glyphIndex`, `advance`, `leftBearing`, `box`, `outline`, `scaleForPixelHeight`), `rasterize(font, glyph, scale) : GlyphBitmap`, `Typeface.new(font, size)` (`glyph(cp)`, `measure(s)`, `atlas`), `defaultFontData()`; `utf8Decode`, `utf8Next`, `utf8Prev`, `utf8Write`, `utf8Count` |
 
@@ -213,7 +216,8 @@ back: click or Tab to focus, arrows (with ctrl, by word), Home, End,
 Backspace, Delete, ctrl+A, shift or a mouse drag to select; Enter or a
 click elsewhere ends editing, Escape restores the text from before. Not
 yet: kerning, the clipboard, IME composition, keyboard navigation other
-than Tab, images in the GUI, and the GPU path.
+than Tab, images in the GUI, built-in menus and tab bars (overlays and
+custom widgets make them: `samples/editor_chrome.bi`), and the GPU path.
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License, `std/ui/fonts/`).

@@ -1,8 +1,9 @@
 # System modules
 
 The modules for talking to the machine: `std.os`, `std.os.process`,
-`std.io.fs`, `std.time`, `std.rand` and `std.gfx.image` (used in code as
-`os`, `process`, `fs`, `time`, `rand` and `image`). They behave the same on Linux, Windows and macOS. Per-OS details
+`std.io.fs`, `std.io.stdin`, `std.time`, `std.rand` and `std.gfx.image`
+(used in code as `os`, `process`, `fs`, `stdin`, `time`, `rand` and
+`image`). They behave the same on Linux, Windows and macOS. Per-OS details
 live in `*_linux.bi`, `*_windows.bi`, `*_darwin.bi` and `*_unix.bi` files
 inside `std/`.
 
@@ -174,6 +175,38 @@ Packed structs read and write as raw bytes with no copying beyond the
 buffer: `Header.fromBytes(bytes)?` and `header.bytes()`. For other types,
 `core.encode`/`core.decode` give a compact binary format, handy for save
 files ([Standard library overview](Standard-Library.md#compiler-intrinsics)).
+
+## stdin
+
+`std.io.stdin` reads the program's standard input: what someone types at
+the terminal, or what another program pipes in.
+
+```bismuth
+import std.io.stdin;
+
+fn main() {
+    let name = stdin.prompt("Your name: ") ?? "nobody";
+    let age = (stdin.prompt("Age: ") ?? "").trim().parseInt().or(0);
+    print("Hello {name}, next year you'll be {age + 1}.");
+
+    for line in stdin.lines() {          // the rest, until the end of input
+        print("> {line}");
+    }
+}
+```
+
+| Function | |
+|---|---|
+| `stdin.readLine() : str?` | the next line, without `\n` or `\r\n`; `""` for an empty line, null at the end of input |
+| `stdin.prompt(question) : str?` | prints `question` without a newline, then `readLine()` |
+| `stdin.lines()` | each line in turn: `for line in stdin.lines()` |
+| `stdin.readAll() : str` | everything left, up to the end of input |
+
+They share one buffer, so they can be mixed without losing input between
+them, and anything printed without a newline shows before the program
+waits. The end of input is Ctrl+D at a terminal (Ctrl+Z, Enter on
+Windows), or the end of whatever was piped in. Bytes come through
+unchanged, so UTF-8 stays UTF-8. Read from one thread at a time.
 
 ## time
 

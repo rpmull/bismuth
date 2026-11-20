@@ -1,0 +1,15 @@
+--ask:
+  name? age? 
+  hello Ryan, next year 42
+  [first]
+  []
+  [last, no newline]
+  3 more lines, then the end
+--many:
+  3000 lines, numbers adding up to 4498500
+--mixed:
+  first [one], then 10 bytes: [two
+  three]
+  after the end: readLine null, readAll []
+--empty:
+  readLine on no input: null

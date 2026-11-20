@@ -46,7 +46,7 @@ impl State {
         let i = ref self.behave(id, r);
         if self.visible(r) {
             let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
-            ref self.drawRect(r, bg);
+            ref self.drawFrame(r, bg, true);
             ref self.drawText(r.x + ((r.w - tw) * 0.5).floor(), r.y + t.padY, text, t.text);
         }
         i.clicked
@@ -63,8 +63,8 @@ impl State {
         if i.clicked { value = !value; }
         if self.visible(r) {
             let bx = Rect.new(r.x, r.y, fh, fh);
-            ref self.drawRect(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
-            if value { ref self.drawRect(bx.shrink((fh * 0.25).floor()), t.check); }
+            ref self.drawFrame(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+            if value { ref self.fillRect(bx.shrink((fh * 0.25).floor()), t.check, t.frameRounding * 0.5); }
             if !text.isEmpty() { ref self.drawText(r.x + fh + t.padX, r.y + t.padY, text, t.text); }
         }
         i.clicked
@@ -95,10 +95,10 @@ impl State {
     fn drawSlider(ref self, view Rect f, f32 pos, view str value, Interaction i) {
         if !self.visible(f) { return; }
         let t = self.theme;
-        ref self.drawRect(f, i.held ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+        ref self.drawFrame(f, i.held ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
         let room = f.w - 2.0 * t.border - t.grab;
         let gx = f.x + t.border + (room * pos.clampTo(0.0, 1.0)).floor();
-        ref self.drawRect(Rect.new(gx, f.y + 2.0, t.grab, f.h - 4.0), i.held ? t.grabActive : t.grabColor);
+        ref self.fillRect(Rect.new(gx, f.y + 2.0, t.grab, f.h - 4.0), i.held ? t.grabActive : t.grabColor, t.grabRounding);
         let tw = ref self.textW(value);
         ref self.drawTextIn(f, f.x + ((f.w - tw) * 0.5).floor(), f.y + t.padY, value, t.text);
     }
@@ -146,8 +146,16 @@ impl State {
         let r = ref self.place(0.0, self.frameH());
         if !self.visible(r) { return; }
         let f = fraction.clampTo(0.0, 1.0);
-        ref self.drawRect(r, t.frameBg);
-        ref self.drawRect(Rect.new(r.x, r.y, (r.w * f).floor(), r.h), t.grabColor);
+        ref self.drawFrame(r, t.frameBg);
+        let done = Rect.new(r.x, r.y, (r.w * f).floor(), r.h);
+        if t.frameRounding < 0.5 {
+            ref self.drawRect(done, t.grabColor);
+        } else if done.w > 0.0 {
+            // the frame's rounded shape, cut off where the bar ends
+            ref self.pushClip(done);
+            ref self.fillRect(r, t.grabColor, t.frameRounding);
+            ref self.popClip();
+        }
         let text = overlay.isEmpty() ? "{int((f * 100.0).round())}%" : overlay;
         let tw = ref self.textW(text);
         ref self.drawText(r.x + ((r.w - tw) * 0.5).floor(), r.y + t.padY, text, t.text);
@@ -201,7 +209,7 @@ impl State {
 
         if self.visible(r) {
             let editing = self.focus == id;
-            ref self.drawRect(f, editing ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
+            ref self.drawFrame(f, editing ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
             if !text.isEmpty() { ref self.drawText(f.right() + t.spacingX, r.y + t.padY, text, t.text); }
             let inner = Rect.new(f.x + t.padX, f.y, f.w - 2.0 * t.padX, f.h);
             if editing {
@@ -389,7 +397,7 @@ impl State {
             ref self.open.set(id, open);
         }
         if self.visible(r) {
-            ref self.drawRect(r, i.held && i.hovered ? t.headerActive : (i.hovered ? t.headerHover : t.header));
+            ref self.drawFrame(r, i.held && i.hovered ? t.headerActive : (i.hovered ? t.headerHover : t.header), true);
             ref self.drawArrow(r.x + t.padX, r.y + t.padY, open, t.text);
             ref self.drawText(r.x + t.padX + self.lineH(), r.y + t.padY, shown(label), t.text);
         }
@@ -409,7 +417,7 @@ impl State {
             ref self.open.set(id, open);
         }
         if self.visible(r) {
-            if i.hovered { ref self.drawRect(r, i.held ? t.headerActive : t.headerHover); }
+            if i.hovered { ref self.fillRect(r, i.held ? t.headerActive : t.headerHover, t.frameRounding); }
             ref self.drawArrow(r.x + t.padX, r.y + t.padY, open, t.text);
             ref self.drawText(r.x + t.padX + self.lineH(), r.y + t.padY, shown(label), t.text);
         }
