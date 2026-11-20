@@ -356,16 +356,16 @@ static void churn() {
         double t0 = now();
         for (auto& b : bufs) b = bgfx::createVertexBuffer(bgfx::copy(data.data(), uint32_t(data.size())), bytes);
         for (auto& b : bufs) bgfx::destroy(b);
-        double t1 = now();
         bgfx::frame();
+        double t1 = now();
         s["us_per_create_destroy"].push_back((t1 - t0) / 1000.0 / 1000.0);
     });
     run("churn", "1k 64x64 images a frame", {{"us_per_create_destroy", "us", false}}, [&](Samples& s) {
         double t0 = now();
         for (auto& x : imgs) x = bgfx::createTexture2D(64, 64, false, 1, bgfx::TextureFormat::RGBA8, 0, bgfx::copy(pixels.data(), uint32_t(pixels.size())));
         for (auto& x : imgs) bgfx::destroy(x);
-        double t1 = now();
         bgfx::frame();
+        double t1 = now();
         s["us_per_create_destroy"].push_back((t1 - t0) / 1000.0 / 1000.0);
     });
     std::vector<bgfx::DynamicVertexBufferHandle> dyn(64);

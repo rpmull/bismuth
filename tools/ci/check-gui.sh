@@ -164,7 +164,7 @@ case "$(uname -s)" in
     native=0
     [ "$(uname -m)" = x86_64 ] && native=1
     vulkan=0
-    ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1 && vulkan=1
+    for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do ls "$d"/*.json >/dev/null 2>&1 && vulkan=1; done
     [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     [ $vulkan = 1 ] && [ $native = 1 ] && gfxdraw vulkan

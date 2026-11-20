@@ -26,8 +26,10 @@
 //               over 50 pipelines: CPU frame time (recording and commit,
 //               once the pass is open) and the frame interval, median and p99
 //   churn       1k buffers and 1k 64x64 images made and destroyed a
-//               frame: µs per create+destroy; 64 MB of dynamic buffer
-//               updates a frame: GB/s
+//               frame: µs per create+destroy, the frame's commit included
+//               (bgfx makes and destroys them in frame()); 64 MB of
+//               dynamic buffer updates a frame: GB/s of the update calls,
+//               and the frame time with the commit
 //
 // Output: one tab-separated line per result:
 //   bismuth <backend> <bench> <case> <metric> <value> <unit>
@@ -436,8 +438,8 @@ fn churn(view Bench b) {
         let t0 = now();
         for i in 0..1000 { ref bufs.push(b.dev.buffer({ usage: .Vertex, data: gfx.bytes(data) }).expect("buffer")); }
         for x in bufs { b.dev.destroyBuffer(x); }
-        let t1 = now();
         b.dev.commit();
+        let t1 = now();
         ref s.add("us_per_create_destroy", f64(t1 - t0) / 1000.0 / 1000.0);
     });
     b.run("churn", "1k 64x64 images a frame", [res("us_per_create_destroy", "us")], (ref Samples s) => {
@@ -445,8 +447,8 @@ fn churn(view Bench b) {
         let t0 = now();
         for i in 0..1000 { ref imgs.push(b.dev.image({ width: 64, height: 64, data: gfx.bytes(pixels) }).expect("image")); }
         for x in imgs { b.dev.destroyImage(x); }
-        let t1 = now();
         b.dev.commit();
+        let t1 = now();
         ref s.add("us_per_create_destroy", f64(t1 - t0) / 1000.0 / 1000.0);
     });
     // 64 MB of dynamic data a frame: 64 buffers of 1 MB
