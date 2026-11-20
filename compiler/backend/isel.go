@@ -170,6 +170,45 @@ func (fb *fnBuilder) analyze() {
 			}
 		}
 	}
+	// a rotate's two shifts are emitted as part of its ror
+	for _, b := range fb.order {
+		for _, v := range b.Values {
+			if _, _, ok := fb.rotateOf(v); ok && !fb.absorb[v.Args[0].ID] && !fb.absorb[v.Args[1].ID] {
+				fb.absorb[v.Args[0].ID] = true
+				fb.absorb[v.Args[1].ID] = true
+			}
+		}
+	}
+}
+
+// rotateOf matches v = x<<k | x>>(n-k), in either order, with k a constant
+// in 1..n-1 and n the width of v's 32- or 64-bit type, where the Or is the
+// only user of both shifts. It returns x and the right-rotate count n-k.
+// Hashes and PRNGs are made of these; without ror each costs a copy, two
+// shifts and an or.
+func (fb *fnBuilder) rotateOf(v *ir.Value) (*ir.Value, int64, bool) {
+	if v.Op != ir.OpOr || (v.Type != ir.I32 && v.Type != ir.I64) {
+		return nil, 0, false
+	}
+	l, r := v.Args[0], v.Args[1]
+	if l.Op == ir.OpLShr {
+		l, r = r, l
+	}
+	if l.Op != ir.OpShl || r.Op != ir.OpLShr || l.Args[0] != r.Args[0] {
+		return nil, 0, false
+	}
+	if l.Type != v.Type || r.Type != v.Type || fb.nuses[l.ID] != 1 || fb.nuses[r.ID] != 1 {
+		return nil, 0, false
+	}
+	kl, kr := l.Args[1], r.Args[1]
+	if kl.Op != ir.OpConst || kr.Op != ir.OpConst {
+		return nil, 0, false
+	}
+	n := int64(v.Type.Bits())
+	if kl.AuxInt <= 0 || kr.AuxInt <= 0 || kl.AuxInt+kr.AuxInt != n {
+		return nil, 0, false
+	}
+	return l.Args[0], kr.AuxInt, true
 }
 
 func (fb *fnBuilder) canDeferCmp(v *ir.Value) bool {
@@ -608,8 +647,8 @@ func (fb *fnBuilder) reg(v *ir.Value) vreg {
 			r := fb.newReg(v.Type)
 			fb.load(r, v.Type, fb.addr(v.Args[0]))
 			return r
-		case ir.OpShl, ir.OpMul, ir.OpAdd:
-			// absorbed index expression needed as a value: compute it now
+		case ir.OpShl, ir.OpLShr, ir.OpMul, ir.OpAdd:
+			// absorbed index expression (or rotate half) needed as a value: compute it now
 			r := fb.newReg(v.Type)
 			fb.genArith(v, r)
 			return r
@@ -1300,6 +1339,11 @@ func (fb *fnBuilder) genArith(v *ir.Value, d vreg) {
 		fb.alu(x86.AND, sz, d, ob)
 		return
 	case ir.OpOr, ir.OpXor:
+		if x, k, ok := fb.rotateOf(v); ok && fb.absorb[v.Args[0].ID] && fb.absorb[v.Args[1].ID] {
+			fb.valueInto(d, x)
+			fb.shiftImm(x86.ROR, sz, d, k)
+			return
+		}
 		if v.Op == ir.OpXor && b.Op == ir.OpConst && b.ConstInt() == -1 && t != ir.I1 {
 			fb.valueInto(d, a)
 			fb.emit(&inst{op: mUnary, sub: uint8(x86.NOT), sz: sz, a: regOp(d)})
