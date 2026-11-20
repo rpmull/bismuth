@@ -16,7 +16,7 @@ case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") 
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
-BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch}
+BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
 # BASE=path/to/another/bic adds its default build, to compare compilers
