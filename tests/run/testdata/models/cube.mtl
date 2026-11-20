@@ -1,0 +1,17 @@
+# materials for cube.obj
+newmtl red
+Ka 0 0 0
+Kd 1 0 0
+Ks 0.5 0.5 0.5
+Ns 32
+d 1
+illum 2
+map_Kd -s 2 2 1 -clamp on red.png
+
+newmtl blue
+Kd 0 0 1
+d 0.5
+Pr 0.25
+Pm 1
+illum 1
+norm -bm 0.5 blue_normal.png

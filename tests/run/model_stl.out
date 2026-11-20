@@ -1,0 +1,9 @@
+STL (ASCII): root tetra, 1 mesh, 12 vertices, 4 faces, normals true
+first normal (0.0, 0.0, -1.0), bounds (0.0, 0.0, 0.0) (1.0, 1.0, 1.0), material DefaultMaterial
+joined: 4 vertices, 4 faces
+STL (binary): 284 bytes, 4 faces, same positions true, colours 0
+coloured: facet 0 (1.0, 0.0, 0.0, 1.0), facet 3 (0.6, 0.6, 0.6, 1.0)
+ascii: solid tetra, 4 faces
+STL:4: vertex needs three numbers
+unknown model format: the bytes match no format
+missing file: true, can load true false

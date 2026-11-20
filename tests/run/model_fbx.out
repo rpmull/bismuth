@@ -1,0 +1,30 @@
+Autodesk FBX (binary) 7400, up axis 1, unit 1.0, 30.0 fps, 0 warnings
+node 0 RootNode, parent -1, meshes []
+node 1 Plane, parent 0, meshes [0, 1]
+node 2 Bone, parent 0, meshes []
+node 3 Bone_1, parent 2, meshes []
+Plane tag flag, (1, 0, 0) lands at (1.000, 4.000, 3.000)
+mesh Plane: 4 vertices, 1 faces, material Green, uv set map1 (0.0, 1.0, 0.0), bone Bone with 2 weights, offset (0.0, 0.0, -5.0)
+mesh Plane: 3 vertices, 1 faces, material Plain, uv set map1 (1.0, 1.0, 0.0), bone Bone with 2 weights, offset (0.0, 0.0, -5.0)
+Green: diffuse (0.0, 0.5, 0.0), shininess 20.0, phong true; texture *0, uv set 0, scale (2.0, 3.0)
+Plain: diffuse (1.0, 1.0, 1.0), gouraud true
+embedded tex.png (png): 7 bytes, compressed true
+animation Take 001: 30.0 ticks at 30.0 per second, 1 channel: Bone, 2 keys, x 0.0 -> 10.0 at 30.0
+pose at 15: Bone at (5.0, 0.0, 0.0), Bone_1 at (5.0, 1.0, 0.0)
+Autodesk FBX (ASCII) 7400, up axis 1, unit 1.0, 30.0 fps, 0 warnings
+node 0 RootNode, parent -1, meshes []
+node 1 Plane, parent 0, meshes [0, 1]
+node 2 Bone, parent 0, meshes []
+node 3 Bone_1, parent 2, meshes []
+Plane tag flag, (1, 0, 0) lands at (1.000, 4.000, 3.000)
+mesh Plane: 4 vertices, 1 faces, material Green, uv set map1 (0.0, 1.0, 0.0), bone Bone with 2 weights, offset (0.0, 0.0, -5.0)
+mesh Plane: 3 vertices, 1 faces, material Plain, uv set map1 (1.0, 1.0, 0.0), bone Bone with 2 weights, offset (0.0, 0.0, -5.0)
+Green: diffuse (0.0, 0.5, 0.0), shininess 20.0, phong true; texture *0, uv set 0, scale (2.0, 3.0)
+Plain: diffuse (1.0, 1.0, 1.0), gouraud true
+embedded tex.png (png): 7 bytes, compressed true
+animation Take 001: 30.0 ticks at 30.0 per second, 1 channel: Bone, 2 keys, x 0.0 -> 10.0 at 30.0
+pose at 15: Bone at (5.0, 0.0, 0.0), Bone_1 at (5.0, 1.0, 0.0)
+quality Plane: 4 vertices, 2 triangles, tangents true, weight sum 2.0
+quality Plane: 3 vertices, 1 triangles, tangents true, weight sum 2.0
+pre-transformed: 1 node, 2 meshes, 0 animations, bones 0, vertex 1 at (1.000, 4.000, 3.000)
+FBX: not supported: version 6100 files (FBX 2010 and older); save as FBX 2011 or later

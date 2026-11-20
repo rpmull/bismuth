@@ -67,7 +67,7 @@ done.)
 | HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported) |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
-| A glTF loader for meshes and scenes | planned on top of `std.collision` and the JSON module |
+| A glTF loader for meshes and scenes | planned in `std.gfx.model`, beside FBX, OBJ and STL, on the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
 | Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
 | Ogg Vorbis in `std.audio` | `decode` recognises Ogg files and returns `Unsupported`; WAV works. The decoder is a follow-up |

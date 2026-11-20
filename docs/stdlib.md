@@ -67,6 +67,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
+| `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
@@ -468,6 +469,116 @@ Encoding writes 8-bit RGB, or RGBA when a pixel is not opaque
 chunk. Each row takes the filter whose output has the smallest sum of
 absolute values, libpng's heuristic. `rgba()` and `Image.fromRgba(w, h,
 bytes)` move pixels in and out as bytes.
+
+## model
+
+`std.gfx.model` reads 3D models into one scene structure and runs
+post-processing steps over them, covering what Assimp does for FBX, OBJ
+and STL, and writes OBJ and STL.
+
+```bismuth
+import std.gfx.model;
+
+let scene = model.load("ship.fbx", model.Options {
+    steps: model.Steps.realtimeQuality(),    // triangles, smooth normals, tangents, shared vertices, ...
+})?;
+for m in scene.meshes {
+    // positions, normals, tangents, bitangents, uvs[k], colors[k]; indices, three per triangle
+    let mat = scene.materials[m.material];
+    print("{m.name}: {m.vertexCount()} vertices, {m.faceCount()} triangles, {mat.name}");
+}
+let world = scene.globalTransform(scene.findNode("turret") ?? 0);
+let pose = scene.pose(0, 12.5);                 // animation 0 at tick 12.5: every node's matrix
+model.save(scene, "ship.obj")?;                 // and ship.mtl
+```
+
+**Formats.** The format comes from `Options.format`, the file's bytes or
+its extension:
+
+- **FBX** 7.1 to 7.7 (FBX 2011 and later), binary (32- and 64-bit record
+  headers, zlib-compressed arrays) and ASCII. Models become nodes with the
+  full FBX transform (translation, rotation in any of the six orders,
+  scaling, pre- and post-rotation, rotation and scaling pivots and
+  offsets); geometric transforms are baked into the meshes. Meshes are
+  split by material, with normals, tangents and binormals, every uv and
+  colour layer, mapped by polygon vertex, control point, polygon or all
+  the same, direct or indexed; line geometry becomes line meshes. Skins
+  give bones (offset `TransformLink⁻¹ · Transform`) and weights; blend
+  shapes give morph targets. Materials read Lambert and Phong properties
+  and Maya and 3ds Max PBR ones, keep every property in `extra`, and get
+  their textures (and layered textures) by the property they feed, with
+  uv transforms, wrap modes and uv set names; video content becomes
+  embedded textures (`path` is `"*N"`). Cameras, lights and every
+  animation stack follow: animated nodes are sampled at each key time
+  through the whole transform, so pivots and pre-rotations animate
+  right, and blend shape channels become morph animations.
+  `GlobalSettings` go to `scene.meta` (`UpAxis`, `UnitScaleFactor`,
+  `FrameRate`, ...). Older files are `Unsupported`, as in Assimp.
+- **OBJ** with its **MTL** libraries: `o` and `g` become nodes and each
+  material used a mesh; polygons, polylines (`l`) and points (`p`),
+  negative indices, `v x y z r g b` vertex colours, 3-component texture
+  coordinates. MTL colours, `Ns` `Ni` `d` `Tr` `illum`, the PBR extension
+  (`Pr` `Pm` `Ps` `Pc` `Pcr` `aniso` `anisor`) and every map with its
+  options (`-o` `-s` `-clamp` `-bm` `-type sphere`, ...). Free-form
+  curves and surfaces are skipped with a warning.
+- **STL**, ASCII (every `solid` a mesh) and binary, with per-facet
+  colours as VisCAM, SolidView and Materialise Magics write them.
+
+**The scene** is Assimp's `aiScene` as Bismuth data: `nodes[0]` is the
+root, and nodes, meshes, materials, embedded textures, animations,
+cameras and lights refer to each other by index or name. A `Mesh` has
+`positions` and, empty or one per vertex, `normals`, `tangents`,
+`bitangents`, up to 8 `colors` and 8 `uvs` sets (`uvComponents`,
+`uvNames`); faces are `indices` back to back, `faceSizes[i]` each, with
+`primitives` the `PRIM_POINT`/`LINE`/`TRIANGLE`/`POLYGON` bits present;
+`bones` (`offset`, `weights`, `node`, `armature`), `morphTargets` and
+`bounds`. Loaders give one vertex per face corner; `joinIdenticalVertices`
+shares them. A `Material` has the classic colours and factors, the PBR
+ones (`baseColor`, `metallic`, `roughness`, sheen, clearcoat,
+transmission, anisotropy), `shading`, `twoSided`, `textures`
+(`TextureRef { kind, path, uvSet, mapping, op, wrapU, wrapV, transform,
+strength }`, `kind` one of Assimp's texture types) and `extra`.
+`Animation`s hold node channels (translation, rotation and scaling keys,
+with `sample`) and morph channels, timed in ticks. `Scene.pose(anim, t)`
+and `Scene.skin(mesh, node, pose)` give the matrices to draw a skinned,
+animated mesh.
+
+**Post-processing** runs the steps set in `Steps`, in Assimp's order, from
+`load` or later with `process(ref scene, steps)`; each is also a function
+of its own (`model.triangulate(ref scene)`):
+
+| Step | Does |
+|---|---|
+| `triangulate` | polygons to triangles by ear clipping, so concave ones come out right |
+| `genNormals`, `genSmoothNormals` (`smoothAngle`), `forceGenNormals`, `dropNormals` | flat or smooth normals where a mesh has none (or always) |
+| `calcTangentSpace` (`uvSetForTangents`, `tangentSmoothAngle`) | tangents and bitangents |
+| `joinIdenticalVertices` | one vertex per distinct set of attributes, weights and morph data |
+| `makeLeftHanded`, `flipUvs`, `flipWindingOrder` | Direct3D conventions; together `Steps.convertToLeftHanded()` |
+| `preTransformVertices` (`preTransformNormalize`) | every node's transform baked in, one node, meshes merged by material |
+| `optimizeGraph` (`keepNodes`), `optimizeMeshes`, `findInstances` | fewer nodes and draw calls, shared duplicate meshes |
+| `removeRedundantMaterials` (`keepMaterials`), `removeComponent` (`remove`) | drop duplicate and unused materials, or whole kinds of data |
+| `sortByPrimitiveType` (`sortRemove`), `findDegenerates` (`degeneratesRemove`, `degeneratesCheckArea`), `findInvalidData` | one primitive kind per mesh; collapsed faces; NaN, constant or zero data and repeated keys |
+| `splitLargeMeshes` (`splitVertexLimit`, `splitTriangleLimit`), `splitByBoneCount` (`maxBones`) | meshes that fit index and bone palette limits |
+| `limitBoneWeights` (`maxWeights`), `debone` (`deboneThreshold`, `deboneAllOrNone`), `populateArmatureData` | four weights per vertex; rigid parts out of the skin; bone nodes and armatures |
+| `improveCacheLocality` (`cacheSize`) | triangle order for the vertex cache (Tipsify), vertices in first-use order |
+| `genUvCoords`, `transformUvCoords` | sphere, cylinder, box and plane mappings and uv transforms baked into uv sets |
+| `fixInfacingNormals`, `globalScale` (`scale`), `embedTextures`, `genBoundingBoxes`, `validateDataStructure` | flipped normals turned out; scale; texture files read into the scene; bounds (always kept); a broken scene is `ModelError.Invalid` |
+
+`Steps.realtimeFast()`, `realtimeQuality()` and `realtimeMaxQuality()`
+are Assimp's `aiProcessPreset_TargetRealtime_*`. Importer settings are in
+`Options.obj`, `Options.fbx` (Assimp's `AI_CONFIG_IMPORT_FBX_*`: which
+layers, materials, textures, cameras, lights, animations, skins and blend
+shapes to read, strict mode, conversion to metres) and `Options.stl`.
+Problems a file survives are in `scene.warnings`; the rest are
+`ModelError` (`UnknownFormat`, `Syntax(format, line, msg)`,
+`BadData(format, msg)`, `Unsupported(format, what)`, `Invalid(msg)`, or an
+`fs.IoError`), with `message()`.
+
+**Writing.** `save(scene, path)` writes `.obj` (and the `.mtl` beside it)
+or binary `.stl`; `encodeObj(scene, mtlName) : (str, str)`,
+`encodeStl(scene) : List<u8>` and `encodeStlAscii(scene)` give the bytes.
+Every mesh instance is written with its node's global transform, as
+Assimp's exporters do.
 
 ## crypto
 

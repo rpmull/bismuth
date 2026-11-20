@@ -1,0 +1,24 @@
+Wavefront OBJ: 2 nodes, 2 meshes, 2 materials, 0 warnings
+node Cube, parent 0, meshes [0, 1]
+Cube: 12 vertices, 3 faces, 6 triangles, uv sets 1, normals true, material red, bounds (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+Cube_blue: 12 vertices, 3 faces, 6 triangles, uv sets 1, normals true, material blue, bounds (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+red: Kd (1.0, 0.0, 0.0), Ks (0.5, 0.5, 0.5), Ns 32.0, d 1.0, illum 2, phong true
+red map: red.png, diffuse true, scale (2.0, 2.0), clamped true
+blue: base colour (0.0, 0.0, 1.0, 0.5), roughness 0.25, metallic 1.0, pbr true, translucent true
+blue map: blue_normal.png, normals true, strength 0.5
+triangulated Cube: 12 vertices, 6 faces, all triangles true
+triangulated Cube_blue: 12 vertices, 6 faces, all triangles true
+smoothed Cube: 8 vertices, 6 faces, uv sets 0, unit normals true
+smoothed Cube_blue: 8 vertices, 6 faces, uv sets 0, unit normals true
+max quality Cube: 12 vertices, 6 faces, tangents true
+max quality Cube_blue: 12 vertices, 6 faces, tangents true
+validated true
+left-handed: (-1.0, -1.0, -1.0) uv (0.0, 1.0, 0.0) first index 3
+shapes: DefaultMaterial, 10 vertices, 4 faces, primitives 11, colour (1.0, 0.0, 0.0, 1.0)
+sorted: 1 faces of kind 1, 1 vertices
+sorted: 2 faces of kind 2, 3 vertices
+sorted: 4 faces of kind 4, 6 vertices
+ear clipped area 3.0, node meshes [0, 1, 2]
+without points and lines: 1 mesh, 4 faces
+written and read: 2 meshes, 2 materials, same vertices true, red Kd (1.0, 0.0, 0.0), map red.png scale (2.0, 2.0)
+invalid scene: mesh 0 (m) has no vertices; mesh 0 (m) has no faces; mesh 0 (m) uses material 0, out of range
