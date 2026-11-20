@@ -1,0 +1,47 @@
+frame: 480 vertices, 238 triangles, 7 commands, 40ae54b84cb16cfb
+  clip 0,0 640x480: 117 indices from 0
+  clip 21,43 346x276: 372 indices from 117
+  clip 28,249 320x60: 96 indices from 489
+  clip 21,43 346x276: 12 indices from 585
+  clip 0,0 640x480: 84 indices from 597
+  clip 301,223 198x96: 30 indices from 681
+  clip 0,0 640x480: 3 indices from 711
+  Behind: 8,8 55x23
+  one: 28,51 23x23
+  two: 59,51 35x23
+  three: 102,51 33x23
+  separator: 28,78 332x1
+  Go 0: 28,83 30x23
+  Go 1: 141,83 30x23
+  Go 2: 254,83 30x23
+  Go 3: 28,110 30x23
+  Go 4: 141,110 30x23
+  header Score: 200,139 35x23
+  last cell: 200,220 23x23
+  log line 0: 34,252 55x23
+  log line 11: 34,549 56x23
+  log: 28,249 332x60
+  tail 5: 28,456 29x23
+  on top: 308,231 39x23
+clicked Go 3, 1 clicks
+background button: 1
+tail 5 at 28,456 29x23, under Small: false
+wheel down: Layout 20,20 360x300 scroll 51.0, Small 300,200 200x120
+wheel down 5: Layout 20,20 360x300 scroll 167.0, Small 300,200 200x120
+wheel up 2: Layout 20,20 360x300 scroll 65.0, Small 300,200 200x120
+log scrolled: first line at 34,136 55x23, window scroll 65.0
+scrollbar dragged up: Layout 20,20 360x300 scroll 0.0, Small 300,200 200x120
+title dragged: Layout 70,50 360x300 scroll 0.0, Small 300,200 200x120
+  drawn last: 71,73 346x276
+Small's arrow under Layout: contents shown
+Small raised and collapsed: contents hidden, 5 commands
+Small open again: contents shown
+resized: Layout 70,50 260x350 scroll 0.0, Small 300,200 200x120
+resized to the minimum: Layout 70,50 64x64 scroll 0.0, Small 300,200 200x120
+scale 2: line height 33 (1: 17), font 32 px, atlas 256x256
+  one: 36,81 46x45
+  two: 98,81 70x45
+  three: 184,81 66x45
+  Go 4: 150,196 60x45
+  header Score: 212,251 70x45
+scale 1.5: line height 25, two at 129,97 52x35, atlas version 191

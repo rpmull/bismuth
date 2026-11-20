@@ -11,6 +11,7 @@ missing.
 | `std.window` | native windows and input events | Win32, Wayland (xdg-shell) and X11 (xcb), Cocoa |
 | `std.gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
 | `std.gfx.image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
+| `std.ui` | an immediate-mode GUI that draws with `gfx`'s GUI shaders | (see [User interfaces](User-Interfaces.md)) |
 | `std.interop.objc` | the Objective-C runtime | macOS |
 
 The renderer is being built in slices. **Today `gfx` clears and presents
@@ -238,7 +239,8 @@ fn main() {
   `.metal` and `.hlsl` files for inspection.
 - **Built-in shaders** in `std.gfx`: `colorVs`/`colorFs` (colored
   vertices), `spriteVs`/`spriteFs` (textured quads) and `uiVs`/`uiFs` (GUI:
-  pixel positions, an atlas, 8-bit colors).
+  pixel positions, an atlas, 8-bit colors; what [`std.ui`](User-Interfaces.md)
+  draws with).
 - **On the CPU** they are ordinary functions: `Texture2D.new(w, h, texels)`
   and `Sampler { filter: SamplerFilter.Nearest }` sample on the CPU, and
   `bic run --interp` steps through them in the IR interpreter.

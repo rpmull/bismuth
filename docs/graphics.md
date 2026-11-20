@@ -387,6 +387,105 @@ widgets stay out of std: an app that wants them can call Cocoa or Win32
 through `objc` and C interop. Accessibility is a later layer that exports
 the immediate-mode tree, as egui does with AccessKit.
 
+### `std ui`: the first slice
+
+`std.ui` (#21, `std/ui/`) is written and draws on the CPU; it does not
+draw on the GPU yet, because `gfx` cannot (§8). It is renderer-independent
+on purpose: a frame ends as plain data, and one small function will hand
+that data to `gfx` once the renderer's slice 2 (#16) exists.
+
+- **Context.** `ui.new()` returns a `Ui` handle (shared state, so widget
+  calls need no `ref`): `if gui.button("Save") { ... }`. The state kept
+  between frames is what Dear ImGui keeps: the hot, active and focused
+  ids, window rectangles, z-order and scroll offsets, open tree nodes, and
+  the text field being edited. Ids are FNV-1a hashes of labels under an id
+  stack (windows, tree nodes, tables, `pushId`).
+- **Input** comes from `std.window` events (`gui.feed(e)`) or from calls
+  that tests make directly (`mouseMove`, `mouseDown`, `wheel`, `key`,
+  `typeText`). Keys and typed text are queued in arrival order, so a text
+  field applies "type, Backspace, type" in one frame as typed.
+- **Layout**: lines stacking down a region, `sameLine`, equal `columns`,
+  tables with headers, indentation for tree nodes, scrolling regions, and
+  windows (title bar to drag, an arrow to collapse, a grip to resize,
+  raised by a click, a scrollbar and the wheel). Metrics are pixels at
+  scale 1; `setScale` multiplies them and bakes the font again.
+- **Text**: a TrueType parser and an exact-area rasterizer in Bismuth
+  (`font.bi`, `raster.bi`, after stb_truetype and font-rs: simple and
+  composite glyphs, cmap formats 4 and 12, no hinting or kerning yet), a
+  single-channel glyph atlas packed in shelves with a white texel for
+  shapes (`atlas.bi`), UTF-8 throughout. The built-in font is a 15 KB
+  Latin subset of Instrument Sans (SIL OFL), stored in `fontdata.bi`.
+- **Output**: a `DrawData` per frame, as Dear ImGui's `ImDrawData`:
+  `gfx.UiVertex` vertices (20 bytes: pixel position, atlas uv, `Rgba8`),
+  32-bit indices, and commands, each a run of indices with one scissor
+  rectangle and one texture. Every shape samples the atlas, so commands
+  change only with the scissor: a typical window adds two or three, and
+  runs that share a scissor are merged across windows.
+- **CPU reference renderer** (`cpu.bi`, `gui.render(frame, ref img)`):
+  runs `gfx.uiVs` and `gfx.uiFs` on the CPU, snaps vertices to 1/16 pixel,
+  fills by the top-left rule within the scissor rectangle, and blends
+  straight alpha. It is what the tests check pixels against, and it is
+  integer arithmetic where the GPU's rules are exact, so frames are the
+  same bytes on every OS.
+
+#### What it needs from slice 2, and the call sequence
+
+The GPU path is one pipeline and one draw per command. Slice 2 needs to
+provide, beyond §2's list:
+
+| Need | For std.ui |
+|---|---|
+| A pipeline from `core.shader(gfx.uiVs)` and `core.shader(gfx.uiFs)` | vertex layout from `UiVertex` (stride 20: `Float2` at 0, `Float2` at 8, `Unorm8x4` at 16), triangle lists, no depth, **no culling** (both windings are drawn), blend `SrcAlpha, OneMinusSrcAlpha` for color and `One, OneMinusSrcAlpha` for alpha |
+| Dynamic vertex and index buffers, written once a frame | `frame.vertices` and `frame.indices` as bytes; 32-bit indices; sizes change every frame, so `update` grows the buffer (per frame in flight) |
+| `setUniforms` | `gfx.UiUniforms.forScreen(width, height)`: pixels to clip space |
+| An image and its upload | the atlas, uploaded as RGBA8 with each coverage byte `a` as `(255, 255, 255, a)` (D3D11 has no channel swizzle, so not R8), again whenever `frame.atlasVersion` changes; the atlas only grows taller, and a later step can upload the changed rows only |
+| A sampler | linear or nearest, clamped: glyphs sit on whole pixels and sample texel centers, so both give the same pixels |
+| **Scissor rectangles**, set per draw | not in §2's encoder yet: `setScissor(rect)` as dynamic state (Vulkan `VK_DYNAMIC_STATE_SCISSOR` and `vkCmdSetScissor`, D3D11 `RSSetScissorRects` with a scissor-enabled rasterizer state, D3D12 `RSSetScissorRects`, Metal `setScissorRect:`), in framebuffer pixels, clamped to it |
+| `drawIndexed(count, firstIndex)` | one per command, base vertex 0 |
+
+```bismuth
+// once
+let pip = dev.pipeline({ vertex: core.shader(gfx.uiVs), fragment: core.shader(gfx.uiFs),
+                         blend: .alpha, cull: .none, colorFormat: dev.swapchainFormat() })?;
+var vb = dev.buffer({ usage: .vertex, dynamic: true })?;
+var ib = dev.buffer({ usage: .index, dynamic: true })?;
+let smp = dev.sampler({ filter: .linear, wrap: .clamp })?;
+var atlas = dev.image({ width: 1, height: 1, format: .rgba8 })?;
+var uploaded = 0;
+
+// every frame
+let frame = gui.endFrame();
+if frame.atlasVersion != uploaded {
+    let a = gui.atlas();           // or update the image in place while its size is the same
+    atlas = dev.image({ width: a.width, height: a.height, format: .rgba8, data: a.rgba() })?;
+    uploaded = frame.atlasVersion;
+}
+dev.update(vb, frame.vertices.bytes());
+dev.update(ib, frame.indices.bytes());
+if dev.beginPass({ clear: gfx.rgb(0.1, 0.1, 0.1) }) {
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings({ vertex: [vb], index: ib, images: [atlas], samplers: [smp] });
+    ref enc.setUniforms(0, gfx.UiUniforms.forScreen(f32(frame.width), f32(frame.height)));
+    for c in frame.cmds {
+        ref enc.setScissor(c.clip);
+        ref enc.drawIndexed(c.indexCount, firstIndex: c.indexOffset);
+    }
+    dev.endPass();
+}
+dev.commit();
+```
+
+That body becomes `ui.draw(ref enc, frame)` in std.ui, with the pipeline,
+buffers and atlas image in a small `ui.GpuState`. The names of `gfx`
+calls above follow §2's sketch and will follow whatever #16 settles on.
+The pipeline state above is already checked: `TestUIFrameGPU` in
+`tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
+through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a
+dynamic scissor per draw), and compares the pixels with
+`ui.renderFrame`'s. It runs where a C compiler and a Vulkan driver are
+installed (lavapipe will do) and skips elsewhere.
+
 ## 6. Compiler and toolchain prerequisites
 
 | Need | Status |
@@ -427,7 +526,11 @@ logged on.
    bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
    match; D3D12; multithreaded encoders; pipelines from `core.shader`; triangle
    and sprite examples; the benchmarks against bgfx.
-2. `std ui` (immediate mode), text rendering and input (#21).
+2. `std ui` (#21): the context, layout, widgets, TrueType text and the
+   CPU renderer are in (§5); next is drawing it through slice 2's
+   pipeline, buffers and scissor rectangles as §5 lays out, then
+   `std window`'s text input on X11, Win32 and Cocoa, IME composition,
+   the clipboard, cursor shapes, kerning, and an accessibility tree.
 
 Native Wayland (#18), `.app` bundles with Windows resources (#19),
 struct-valued C callbacks on Windows (#20) and Bismuth shaders (#17, see

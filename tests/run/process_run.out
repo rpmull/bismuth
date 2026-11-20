@@ -1,0 +1,47 @@
+exit 0: exit code 0, success true
+exit 1: exit code 1, success false
+exit 3: exit code 3, success false
+exit 42: exit code 42, success false
+exit 255: exit code 255, success false
+stderr test: exit code 7 out [to stdout] err [to stderr]
+before the child
+hello from the child
+after the child: exit code 0
+discarded: exit code 0
+echo: 12 bytes, exit code 0
+echo text: HELLO|WORLD
+big echo: 1500000 bytes, same true, exit code 0
+big: out 1500000 err 1500000, sums match true
+PROC_A=one
+PROC_B=<unset>
+PROC_C=three
+PROC_A=<unset>
+PROC_D=four
+PROC_A=<unset>
+in run/: true, in tests/: false
+in run/: false, in tests/: true
+<plain>
+<two words>
+<>
+<q"uote>
+<back\slash>
+<trail\>
+<trail two\\>
+<\"lead>
+<both \" x>
+<"">
+<\\"\\>
+<tab	here>
+<ünï cødé>
+<a&b|c<d>e^f>
+<%PATH%>
+arguments came back unchanged: true
+pid set: true
+running: true
+killed: success false
+tryWait after: true
+kill again: ok
+missing program: ProcessError.NotFound("no-such-program-bismuth-test")
+missing directory: ProcessError.NotFound("no-such-dir-bismuth-test")
+no program: ProcessError.InvalidInput("no program to run")
+not piped: ProcessError.NotPiped("stdout")

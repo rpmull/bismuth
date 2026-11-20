@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"os"
 	"os/exec"
@@ -165,6 +166,119 @@ func TestDrawShadersGPU(t *testing.T) {
 			t.Errorf("%s: only %d pixels drawn", pass.name, covered)
 		}
 	}
+}
+
+// TestUIFrameGPU draws a std.ui frame (tests/gpu/guiframe.bi) through
+// Vulkan as docs/graphics.md §5 says the renderer will: gfx.uiVs and uiFs,
+// straight alpha blending, no culling, a scissor rectangle per draw command
+// and the atlas as RGBA8; and compares the pixels with std.ui's CPU
+// renderer, which the ui_* tests check everywhere else.
+func TestUIFrameGPU(t *testing.T) {
+	exe := bic(t)
+	dir := t.TempDir()
+	cmd := exec.Command(exe, "run", "--no-lint", "guiframe.bi")
+	cmd.Dir = "gpu"
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bic run guiframe.bi: %v\n%s", err, out)
+	}
+	cpu := string(out)
+	if out, err := exec.Command(exe, "shader", "--no-lint", "-o", dir, "gpu/draw.bi").CombinedOutput(); err != nil {
+		t.Fatalf("bic shader: %v\n%s", err, out)
+	}
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler for the Vulkan harness")
+	}
+	harness := filepath.Join(dir, "vkdraw")
+	if out, err := exec.Command(cc, "-O1", "-o", harness, "gpu/vkdraw.c", "-ldl").CombinedOutput(); err != nil {
+		t.Skipf("building the Vulkan harness: %v\n%s", err, out)
+	}
+	size := strings.Fields(section(cpu, "frame:")[0])
+	w, _ := strconv.Atoi(size[0])
+	h, _ := strconv.Atoi(size[1])
+	// the triangles' vertices in draw order: x y u v r g b a, as UiVertex's 20 bytes
+	var vb bytes.Buffer
+	for _, line := range section(cpu, "vertices:") {
+		f := strings.Fields(line)
+		for _, s := range f[:4] {
+			v, _ := strconv.ParseFloat(s, 32)
+			binary.Write(&vb, binary.LittleEndian, float32(v))
+		}
+		for _, s := range f[4:] {
+			v, _ := strconv.Atoi(s)
+			vb.WriteByte(byte(v))
+		}
+	}
+	var db bytes.Buffer
+	draws := section(cpu, "draws:")
+	for _, line := range draws {
+		for _, s := range strings.Fields(line) {
+			v, _ := strconv.Atoi(s)
+			binary.Write(&db, binary.LittleEndian, int32(v))
+		}
+	}
+	// the atlas's coverage bytes as white RGBA8 texels with that alpha (Atlas.rgba)
+	atlas := section(cpu, "atlas:")
+	asize := strings.Fields(atlas[0])
+	var tb bytes.Buffer
+	for _, row := range atlas[1:] {
+		b, err := hex.DecodeString(row)
+		if err != nil {
+			t.Fatalf("atlas row: %v", err)
+		}
+		for _, a := range b {
+			tb.Write([]byte{255, 255, 255, a})
+		}
+	}
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, b, 0o644)
+		return p
+	}
+	var ub bytes.Buffer
+	binary.Write(&ub, binary.LittleEndian, []float32{2 / float32(w), -2 / float32(h), -1, 1})
+	spv := func(n string) string { return filepath.Join(dir, n+".spv") }
+	run := exec.Command(harness, size[0], size[1], spv("uiVs"), "uiVs_main", spv("uiFs"), "uiFs_main",
+		write("gui.vtx", vb.Bytes()), "20", strconv.Itoa(vb.Len()/20), "0:f2:0,1:f2:8,2:u8n4:16",
+		write("gui.uni", ub.Bytes()), write("gui.tex", tb.Bytes()), asize[0], asize[1])
+	run.Env = append(os.Environ(), "VKDRAW_DRAWS="+write("gui.draws", db.Bytes()))
+	out, err = run.CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 77 {
+		t.Skipf("no Vulkan device: %s", out)
+	}
+	if err != nil {
+		t.Fatalf("vkdraw: %v\n%s", err, out)
+	}
+	want := section(cpu, "cpu:")
+	got := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(want) != w*h || len(got) != w*h {
+		t.Fatalf("%d CPU and %d GPU pixels, want %d", len(want), len(got), w*h)
+	}
+	// blending rounds a little differently on GPUs: allow a few steps
+	off, bad := 0, 0
+	for i := range want {
+		a, b := strings.Fields(want[i]), strings.Fields(got[i])
+		worst := 0
+		for c := 2; c < 6; c++ {
+			x, _ := strconv.Atoi(a[c])
+			y, _ := strconv.Atoi(b[c])
+			if d := x - y; d > worst {
+				worst = d
+			} else if -d > worst {
+				worst = -d
+			}
+		}
+		if worst > 1 {
+			off++
+		}
+		if worst > 3 {
+			if bad++; bad <= 10 {
+				t.Errorf("pixel (%s, %s): GPU %v, CPU %v", a[0], a[1], b[2:], a[2:])
+			}
+		}
+	}
+	t.Logf("%d draws, %d triangles; %d of %d pixels differ by more than 1, %d by more than 3", len(draws), vb.Len()/60, off, w*h, bad)
 }
 
 // section returns the lines after a header line, up to the next header.
