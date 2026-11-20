@@ -25,6 +25,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
 | `gamepad_menu.bi` | `import std.gamepad`: a virtual pad's events (`ButtonDown`, `Connected`) and deadzoned stick driving a menu, no hardware needed |
 | `highscores.bi` | `import std.db.sqlite`: a table in SQLite, `?` parameters, rows read into a struct, a transaction |
+| `signing.bi` | `import std.crypto`: SHA-256 checksums, a key from a password with PBKDF2, HMAC-signed tokens checked in constant time, a UUID |
 
 ## Running them
 

@@ -16,6 +16,7 @@
 // server parses requests (bodies too), routes them by method and path
 // pattern, and serves each connection on its own task.
 
+import std.encoding.base64;
 import std.net;
 import std.net.tls;
 import std.net.ws;
@@ -822,7 +823,7 @@ fn withBody(str method, str url, str body, str contentType) : Request {
 }
 
 // basicAuth is an Authorization header value for user and password.
-fn basicAuth(str user, str password) : str { "Basic {ws.base64Encode("{user}:{password}".bytes())}" }
+fn basicAuth(str user, str password) : str { "Basic {base64.encode("{user}:{password}".bytes())}" }
 
 // requestHead is the request line and header block.
 fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : str {

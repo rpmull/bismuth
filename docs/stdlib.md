@@ -56,8 +56,12 @@ part of the name is what the code uses, or `as` picks another
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
-| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket`; `sha1`, `base64Encode`, `base64Decode` |
+| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
+| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
+| `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
+| `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
 | `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`write(chunk) : List<u8> ! DecodeError`, `finish`, `done`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
@@ -458,6 +462,60 @@ Encoding writes 8-bit RGB, or RGBA when a pixel is not opaque
 chunk. Each row takes the filter whose output has the smallest sum of
 absolute values, libpng's heuristic. `rgba()` and `Image.fromRgba(w, h,
 bytes)` move pixels in and out as bytes.
+
+## crypto
+
+`import std.crypto;` gives hashes, MACs, key derivation and secure random
+numbers, written in Bismuth like the rest of std. There are no ciphers.
+
+```bismuth
+import std.crypto;
+
+let digest = crypto.sha256("abc".bytes());             // List<u8>, 32 bytes
+print("{digest:hex}");                                 // ba7816bf...
+var h = crypto.Hasher.new(crypto.Hash.Sha512);         // incremental
+ref h.update(part1);
+ref h.updateStr("more");
+let d = h.finish();                                    // h can go on
+let tag = crypto.hmac(crypto.Hash.Sha256, key, message);
+let ok = crypto.constantTimeEqual(tag, received);
+let okm = crypto.hkdf(crypto.Hash.Sha256, secret, salt, info, 32)?;
+let stored = crypto.pbkdf2(crypto.Hash.Sha256, password, salt, 600000, 32)?;
+let salt = crypto.randomBytes(16)?;
+```
+
+| Item | What |
+|---|---|
+| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512`; `size()` (digest bytes), `blockSize()`, `name()` |
+| `Hasher` | `new(Hash)`, `update(List<u8>)`, `updateStr(str)`, `updateSlice(Slice<u8>)`, `finish() : List<u8>` (works on a copy, so hashing can go on), `reset()`, `algo()`; `updateRaw(p, n)` and `finishInto(p)` for pointers, in `unsafe` |
+| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` |
+| `Hmac` | `new(Hash, key)`, `update`, `updateStr`, `finish`, `algo`; `hmac(Hash, key, data)` (RFC 2104; keys longer than a block are hashed first) |
+| HKDF (RFC 5869) | `hkdf(Hash, secret, salt, info, length)`, `hkdfExtract(Hash, secret, salt)`, `hkdfExpand(Hash, prk, info, length)`; `length` up to 255 hash lengths |
+| PBKDF2 (RFC 8018) | `pbkdf2(Hash, password, salt, iterations, length)` |
+| Compare | `constantTimeEqual(a, b)`: whether two byte lists are equal, in time that depends only on their length |
+| Random | `randomBytes(n)`, `randomFill(ref buf)`, `randomU64()`, `randomRange(lo, hi)` (unbiased): the OS's generator, `getrandom` on Linux, `getentropy` on macOS, `ProcessPrng` (bcryptprimitives.dll) on Windows |
+
+Fallible calls return `CryptoError`: `Invalid(why)` for an argument out
+of range (an HKDF length over 255 hash lengths, fewer than one PBKDF2
+iteration), `Random(why)` if the OS gives no random bytes. `==` on two
+`List<u8>` compares their storage, not their bytes; compare digests and
+MACs with `constantTimeEqual`.
+
+SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
+registers and the round constants as immediates (`std/crypto/sha2.bi`,
+generated by `tools/gensha2.py`); `bench/sha256` compares them with C and
+Rust. SHA-1 is there for protocols that still need it (the WebSocket
+handshake, TOTP); it is broken for collision resistance, so don't use it
+for new signatures or integrity checks. For games and simulations,
+`std.rand` is faster and can be seeded.
+
+`std.uuid` makes RFC 9562 UUIDs: `uuid.v4()` (122 random bits) and
+`uuid.v7()` (Unix milliseconds, then a 12-bit counter, then 62 random
+bits; each is greater than the last one the process made, even when the
+clock steps back, so they sort by creation and keep database indexes
+compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
+`{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
+has no random bytes, which no supported OS does.
 
 ## Compiler intrinsics
 

@@ -17,6 +17,7 @@
 - [Compression and images](Compression-and-Images.md)
 - [Dates and times](Dates-and-Times.md)
 - [Command-line flags](Command-Line-Flags.md)
+- [Hashing, random numbers and UUIDs](Hashing-and-Random.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [User interfaces](User-Interfaces.md)
 - [Gamepads](Gamepads.md)
