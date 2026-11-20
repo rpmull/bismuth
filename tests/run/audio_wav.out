@@ -1,0 +1,20 @@
+u8: 5 frames x 1 at 8000 Hz: -8388608 -4194304 0 4194304 8323072
+s16 stereo: 3 frames x 2 at 44100 Hz: -8388608 -256 0 256 4194304 8388352
+s16 junk chunk: 3 frames x 2 at 44100 Hz: -8388608 -256 0 256 4194304 8388352
+s24: 6 frames x 1 at 48000 Hz: -8388608 -1 0 1 4194304 8388607
+s24 extensible: 6 frames x 1 at 48000 Hz: -8388608 -1 0 1 4194304 8388607
+s32: 3 frames x 2 at 96000 Hz: -8388608 -1 0 1 4194304 8388608
+f32: 6 frames x 1 at 22050 Hz: -8388608 -4194304 0 2097152 1048576 8388608
+f32 extensible: 3 frames x 2 at 22050 Hz: -8388608 -4194304 0 2097152 1048576 8388608
+f64: 3 frames x 1 at 22050 Hz: -6291456 4194304 524288
+5.1: 2 frames x 2 at 48000 Hz: 0 65536 393216 458752
+truncated: 4 frames x 1 at 8000 Hz: -8388608 -256 0 256
+mp3 in wav: AudioError.Unsupported("WAV: format tag 85")
+12-bit: AudioError.Unsupported("WAV: 12-bit PCM")
+no rate: AudioError.BadData("WAV: sample rate 0")
+not wav: AudioError.BadData("WAV: no RIFF WAVE header")
+decode junk: AudioError.Unsupported("not a WAV or Ogg Vorbis file")
+no data: AudioError.BadData("WAV: no data chunk")
+rifx: AudioError.Unsupported("WAV: big-endian RIFX files")
+load: 3 frames x 2 at 44100 Hz: -8388608 -256 0 256 4194304 8388352
+missing file: Io error
