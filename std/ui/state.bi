@@ -19,6 +19,8 @@ struct Win {
     f32 contentH;
     int lastFrame;
     DrawList list;
+    bool overlay = false;        // beginOverlay's: above every window, no chrome
+    bool input = true;           // whether it takes the mouse
 }
 
 // ScrollState is a scrolling region's offset and the height its content
@@ -122,6 +124,7 @@ struct State {
     List<Region> regions;
     Map<u32, bool> open;         // tree nodes and collapsing headers
     Map<u32, ScrollState> scrolls;
+    List<Theme> themes;          // pushTheme's stack of the themes it replaced
 }
 
 const FNV_OFFSET = 2166136261;
@@ -145,7 +148,7 @@ priv fn newState(Font font, Theme theme, f32 scale) : State {
         base: theme, theme: t, scale: scale, face: Typeface.new(font, t.fontSize),
         events: List<InEvent>(), ids: List<u32>(), edit: EditState {},
         windows: List<Win>(), order: List<int>(), root: DrawList.new(), regions: List<Region>(),
-        open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(),
+        open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(), themes: List<Theme>(),
     }
 }
 
@@ -239,15 +242,17 @@ impl State {
         self.height = height;
         let screen = Rect.new(0.0, 0.0, f32(width), f32(height));
         // the window under the mouse, from where windows were last frame
+        // (overlays first: they are on top)
         self.hoveredWin = 0;
-        var k = self.order.len() - 1;
-        while k >= 0 {
-            let wi = self.order[k];
-            if self.windows[wi].lastFrame == self.frame - 1 && self.winHitRect(self.windows[wi]).contains(self.mouse) {
-                self.hoveredWin = self.windows[wi].id;
-                break;
+        for pass in 0..2 {
+            var k = self.order.len() - 1;
+            while k >= 0 && self.hoveredWin == 0 {
+                let w = self.windows[self.order[k]];
+                if w.overlay == (pass == 0) && w.input && w.lastFrame == self.frame - 1 && self.winHitRect(w).contains(self.mouse) {
+                    self.hoveredWin = w.id;
+                }
+                k -= 1;
             }
-            k -= 1;
         }
         self.hot = 0;
         self.activeSeen = false;
@@ -277,9 +282,13 @@ impl State {
         d.atlasWidth = self.face.atlas.width;
         d.atlasHeight = self.face.atlas.height;
         d.atlasVersion = self.face.atlas.version;
+        if self.themes.len() != 0 { panic("ui: endFrame with a theme pushed: a pushTheme was not popped"); }
         ref d.append(self.root);
-        for i in self.order {
-            if self.windows[i].lastFrame == self.frame { ref d.append(self.windows[i].list); }
+        for pass in 0..2 {
+            for i in self.order {
+                let w = self.windows[i];
+                if w.overlay == (pass == 1) && w.lastFrame == self.frame { ref d.append(w.list); }
+            }
         }
         // input is used up
         self.pressed = [false, false, false];
@@ -308,99 +317,75 @@ impl State {
         if l < 0 { ref self.root.border(r, c, t); } else { ref self.windows[l].list.border(r, c, t); }
     }
 
-    // drawFrame draws a control's frame in the theme's ControlStyle: a
-    // filled rectangle (outlined when frameBorder is set), a line under an
-    // Underlined field, or a Pixel sticker.
-    fn drawFrame(ref self, Rect r, Rgba8 fill, FrameKind kind) {
-        let t = self.theme;
-        if t.controlStyle == ControlStyle.Pixel {
-            ref self.drawSticker(r, fill, kind);
-            return;
-        }
-        if t.controlStyle == ControlStyle.Underlined && kind == FrameKind.Sunken {
-            if fill.a > 0 { ref self.drawRect(r, fill); }
-            let e = max(t.border, 1.0);
-            ref self.drawRect(Rect.new(r.x, r.bottom() - e, r.w, e), t.frameBorderColor);
-            return;
-        }
-        ref self.drawRect(r, fill);
-        if t.frameBorder > 0.0 { ref self.drawBorder(r, t.frameBorderColor, t.frameBorder); }
-    }
-
-    // drawSticker is Claymore's pixel frame (ClayDrawPixelBox): a hard
-    // shadow under raised frames, the fill and a 1px outline with notched
-    // corners, and a 1px line inside the top, a highlight on raised frames
-    // and an inner shadow in wells and pressed ones.
-    fn drawSticker(ref self, Rect r, Rgba8 fill, FrameKind kind) {
-        let t = self.theme;
-        let n = t.frameNotch;
-        let e = max(t.frameBorder, 1.0);
-        if kind == FrameKind.Raised && t.frameShadowOffset > 0.0 && t.frameShadow.a > 0 {
-            let o = t.frameShadowOffset;
-            ref self.notchedFill(Rect.new(r.x + o, r.y + o, r.w, r.h), n, t.frameShadow);
-        }
-        if fill.a > 0 { ref self.notchedFill(r, n, fill); }
-        ref self.notchedOutline(r, e, n, t.frameBorderColor);
-        let inner = kind == FrameKind.Raised ? t.frameInnerHi : t.frameInnerLo;
-        let inset = max(n, e);
-        if inner.a > 0 && r.w > inset * 2.0 && r.h > e * 3.0 {
-            ref self.drawRect(Rect.new(r.x + inset, r.y + e, r.w - 2.0 * inset, e), inner);
-        }
-    }
-
-    // notchedFill fills r with its corners cut n deep, as three strips that
-    // do not overlap, so a translucent fill does not double up.
-    fn notchedFill(ref self, Rect r, f32 n, Rgba8 c) {
-        if n <= 0.0 || r.w <= n * 2.0 || r.h <= n * 2.0 {
-            ref self.drawRect(r, c);
-            return;
-        }
-        ref self.drawRect(Rect.new(r.x + n, r.y, r.w - 2.0 * n, r.h), c);
-        ref self.drawRect(Rect.new(r.x, r.y + n, n, r.h - 2.0 * n), c);
-        ref self.drawRect(Rect.new(r.right() - n, r.y + n, n, r.h - 2.0 * n), c);
-    }
-
-    // notchedOutline outlines the notched box e thick, with a step inside
-    // each notch so a corner reads as a one-step pixel curve.
-    fn notchedOutline(ref self, Rect r, f32 e, f32 n, Rgba8 c) {
-        if n <= 0.0 || r.w <= n * 2.0 + e || r.h <= n * 2.0 + e {
-            ref self.drawBorder(r, c, e);
-            return;
-        }
-        let x1 = r.right();
-        let y1 = r.bottom();
-        ref self.drawRect(Rect.new(r.x + n, r.y, r.w - 2.0 * n, e), c);         // top
-        ref self.drawRect(Rect.new(r.x + n, y1 - e, r.w - 2.0 * n, e), c);      // bottom
-        ref self.drawRect(Rect.new(r.x, r.y + n, e, r.h - 2.0 * n), c);         // left
-        ref self.drawRect(Rect.new(x1 - e, r.y + n, e, r.h - 2.0 * n), c);      // right
-        ref self.drawRect(Rect.new(r.x + n - e, r.y + n - e, e, e), c);         // the steps
-        ref self.drawRect(Rect.new(x1 - n, r.y + n - e, e, e), c);
-        ref self.drawRect(Rect.new(r.x + n - e, y1 - n, e, e), c);
-        ref self.drawRect(Rect.new(x1 - n, y1 - n, e, e), c);
-    }
-
-    // drawWindowShadow draws the theme's shadow under a window's box: an
-    // offset copy for HardShadow, or layers that fade out from the edge.
-    fn drawWindowShadow(ref self, Rect box) {
-        let t = self.theme;
-        let o = t.windowShadowOffset;
-        if t.windowShadow.a == 0 || o <= 0.0 { return; }
-        if t.windowStyle == WindowStyle.HardShadow {
-            ref self.drawRect(Rect.new(box.x + o, box.y + o, box.w, box.h), t.windowShadow);
-            return;
-        }
-        let layers = 4;
-        let each = scaleAlpha(t.windowShadow, 1.0 / f32(layers));
-        let dy = (o * 0.5).floor();
-        for k in 0..layers {
-            let g = (o * f32(k + 1) / f32(layers)).floor();
-            ref self.drawRect(Rect.new(box.x - g, box.y + dy - g, box.w + 2.0 * g, box.h + 2.0 * g), each);
-        }
-    }
-
     fn drawTriangle(ref self, vec2 a, vec2 b, vec2 c, Rgba8 col) {
         let l = self.layer();
         if l < 0 { ref self.root.triangle(a, b, c, col); } else { ref self.windows[l].list.triangle(a, b, c, col); }
+    }
+
+    // The shapes of shapes.bi, into the current layer.
+
+    fn fillRect(ref self, Rect r, Rgba8 c, f32 rounding = 0.0, Corners corners = Corners {}) {
+        let l = self.layer();
+        if l < 0 { ref self.root.fillRect(r, c, rounding, corners); } else { ref self.windows[l].list.fillRect(r, c, rounding, corners); }
+    }
+
+    fn strokeRect(ref self, Rect r, Rgba8 c, f32 rounding = 0.0, f32 thickness = 1.0, Corners corners = Corners {}) {
+        let l = self.layer();
+        if l < 0 {
+            ref self.root.strokeRect(r, c, rounding, thickness, corners);
+        } else {
+            ref self.windows[l].list.strokeRect(r, c, rounding, thickness, corners);
+        }
+    }
+
+    fn fillRectGradient(ref self, Rect r, Rgba8 from, Rgba8 to, bool horizontal, f32 rounding, Corners corners) {
+        let l = self.layer();
+        if l < 0 {
+            ref self.root.fillRectGradient(r, from, to, horizontal, rounding, corners);
+        } else {
+            ref self.windows[l].list.fillRectGradient(r, from, to, horizontal, rounding, corners);
+        }
+    }
+
+    fn fillPoly(ref self, view List<vec2> pts, Rgba8 c) {
+        let l = self.layer();
+        if l < 0 { ref self.root.fillPoly(pts, c); } else { ref self.windows[l].list.fillPoly(pts, c); }
+    }
+
+    fn stroke(ref self, view List<vec2> pts, Rgba8 c, f32 thickness, bool closed) {
+        let l = self.layer();
+        if l < 0 { ref self.root.stroke(pts, c, thickness, closed); } else { ref self.windows[l].list.stroke(pts, c, thickness, closed); }
+    }
+
+    fn fillCircle(ref self, vec2 center, f32 radius, Rgba8 c) {
+        let l = self.layer();
+        if l < 0 { ref self.root.fillCircle(center, radius, c); } else { ref self.windows[l].list.fillCircle(center, radius, c); }
+    }
+
+    fn strokeCircle(ref self, vec2 center, f32 radius, Rgba8 c, f32 thickness) {
+        let l = self.layer();
+        if l < 0 { ref self.root.strokeCircle(center, radius, c, thickness); } else { ref self.windows[l].list.strokeCircle(center, radius, c, thickness); }
+    }
+
+    fn shadow(ref self, Rect r, Rgba8 c, f32 blur, f32 dx, f32 dy, f32 rounding, f32 spread, bool hollow) {
+        let l = self.layer();
+        if l < 0 {
+            ref self.root.shadow(r, c, blur, dx, dy, rounding, spread, hollow);
+        } else {
+            ref self.windows[l].list.shadow(r, c, blur, dx, dy, rounding, spread, hollow);
+        }
+    }
+
+    // drawFrame draws a widget's frame as the theme says: a shadow under a
+    // raised one (a button or header), the fill with frameRounding, and an
+    // outline of frameBorderSize. With the default theme it is one rectangle.
+    fn drawFrame(ref self, Rect r, Rgba8 fill, bool raised = false) {
+        let t = self.theme;
+        if raised && t.buttonShadow.a > 0 && (t.buttonShadowSize > 0.0 || t.buttonShadowX != 0.0 || t.buttonShadowY != 0.0) {
+            ref self.shadow(r, t.buttonShadow, t.buttonShadowSize, t.buttonShadowX, t.buttonShadowY, t.frameRounding, 0.0, false);
+        }
+        ref self.fillRect(r, fill, t.frameRounding);
+        if t.frameBorderSize > 0.0 { ref self.strokeRect(r, t.frameBorder, t.frameRounding, t.frameBorderSize); }
     }
 
     fn drawText(ref self, f32 x, f32 y, view str s, Rgba8 c) {
@@ -562,6 +547,16 @@ impl State {
 
     fn titleH(view self) : f32 { self.lineH() + 2.0 * self.theme.padY }
 
+    // frontWindow is the window drawn on top of the others (overlays aside), or -1.
+    fn frontWindow(view self) : int {
+        var k = self.order.len() - 1;
+        while k >= 0 {
+            if !self.windows[self.order[k]].overlay { return self.order[k]; }
+            k -= 1;
+        }
+        -1
+    }
+
     fn winHitRect(view self, view Win w) : Rect {
         w.collapsed ? Rect.new(w.rect.x, w.rect.y, w.rect.w, self.titleH()) : w.rect
     }
@@ -622,13 +617,17 @@ impl State {
             self.windows[wi].rect = rect;
         }
         let collapsed = self.windows[wi].collapsed;
-        let front = self.order[self.order.len() - 1] == wi;
-        ref self.drawWindowShadow(collapsed ? bar : rect);
-        if !collapsed {
-            ref self.drawRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg);
+        let front = self.frontWindow() == wi;
+        let box = collapsed ? bar : rect;
+        let wr = t.windowRounding;
+        if t.windowShadow.a > 0 && (t.windowShadowSize > 0.0 || t.windowShadowX != 0.0 || t.windowShadowY != 0.0) {
+            ref self.shadow(box, t.windowShadow, t.windowShadowSize, t.windowShadowX, t.windowShadowY, wr, 0.0, t.windowBg.a < 255);
         }
-        ref self.drawRect(bar, front ? t.titleBgActive : t.titleBg);
-        ref self.drawBorder(collapsed ? bar : rect, t.windowBorder, t.border);
+        if !collapsed {
+            ref self.fillRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg, wr, Corners.bottom());
+        }
+        ref self.fillRect(bar, front ? t.titleBgActive : t.titleBg, wr, collapsed ? Corners.all() : Corners.top());
+        ref self.strokeRect(box, t.windowBorder, wr, t.border);
         ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.titleText);
         ref self.drawTextIn(bar, rect.x + t.padX + self.lineH(), rect.y + t.padY, self.windows[wi].title, t.titleText);
         ref self.regions.pop();
@@ -681,9 +680,64 @@ impl State {
             self.windows[wi].rect = nr;
         }
         let gc = gi.held ? t.resizeGripActive : (gi.hovered ? t.buttonHover : t.resizeGrip);
-        ref self.drawTriangle(vec2(grip.right(), grip.y), vec2(grip.right(), grip.bottom()), vec2(grip.x, grip.bottom()), gc);
+        // inside a rounded corner: its corner on the arc's middle
+        let k = (t.windowRounding * 0.29).floor();
+        ref self.drawTriangle(vec2(grip.right() - k, grip.y - k), vec2(grip.right() - k, grip.bottom() - k), vec2(grip.x - k, grip.bottom() - k), gc);
         ref self.regions.pop();
         ref self.ids.pop();
+    }
+
+    // beginOverlay starts a layer above every window, for a tooltip, a
+    // dropdown, a popup or a drag preview: no title, background or border,
+    // just what you draw and place in it. Items are laid out in r from its
+    // top-left corner. With input, it takes the mouse over r ahead of the
+    // windows under it; a tooltip passes false. End it with endOverlay.
+    fn beginOverlay(ref self, view str label, Rect r, bool input = true) {
+        let id = self.id(label);
+        var wi = self.findWindow(id);
+        if wi < 0 {
+            ref self.windows.push(Win {
+                id: id, title: shown(label), rect: r, collapsed: false, scroll: 0.0, contentH: 0.0,
+                lastFrame: 0, list: DrawList.new(), overlay: true,
+            });
+            wi = self.windows.len() - 1;
+            ref self.order.push(wi);
+        }
+        if self.windows[wi].lastFrame == self.frame { panic("ui: overlay \"{label}\" begun twice in a frame"); }
+        self.windows[wi].lastFrame = self.frame;
+        self.windows[wi].rect = r;
+        self.windows[wi].input = input;
+        // the latest overlay begun is on top
+        ref self.bringToFront(wi);
+        let screen = Rect.new(0.0, 0.0, f32(self.width), f32(self.height));
+        ref self.windows[wi].list.reset(screen);
+        ref self.ids.push(id);
+        ref self.regions.push(Region {
+            id: id, layer: wi, clip: screen, left: r.x, right: r.right(), top: r.y, cursorY: r.y, maxY: r.y,
+        });
+    }
+
+    fn endOverlay(ref self) {
+        let reg = self.region();
+        if reg.layer < 0 || reg.id != self.windows[reg.layer].id || !self.windows[reg.layer].overlay || reg.cols > 0 {
+            panic("ui: endOverlay without beginOverlay, or inside a window, scrolling region, columns or table");
+        }
+        ref self.regions.pop();
+        ref self.ids.pop();
+    }
+
+    // pushTheme draws what follows with t until popTheme: a whole theme,
+    // in this context's scale (start from theme() and change fields). The
+    // font stays as it is.
+    fn pushTheme(ref self, Theme t) {
+        ref self.themes.push(self.theme);
+        self.theme = t;
+    }
+
+    fn popTheme(ref self) {
+        if self.themes.len() == 0 { panic("ui: popTheme without pushTheme"); }
+        self.theme = self.themes[self.themes.len() - 1];
+        ref self.themes.pop();
     }
 
     // scrollbar draws a vertical scrollbar at the right of area when the
@@ -714,9 +768,9 @@ impl State {
             s = (p.clampTo(0.0, 1.0) * maxScroll).floor();
         }
         let gy = track.y + (room * s / maxScroll).floor();
-        ref self.drawRect(track, t.scrollbarBg);
+        ref self.fillRect(track, t.scrollbarBg, t.scrollbarRounding);
         let gc = i.held ? t.scrollbarGrabActive : (i.hovered ? t.scrollbarGrabHover : t.scrollbarGrab);
-        ref self.drawRect(Rect.new(track.x + 2.0, gy + 2.0, track.w - 4.0, grabH - 4.0), gc);
+        ref self.fillRect(Rect.new(track.x + 2.0, gy + 2.0, track.w - 4.0, grabH - 4.0), gc, t.scrollbarRounding);
         s
     }
 
@@ -730,7 +784,7 @@ impl State {
         let parent = self.region();
         let st = self.scrolls.get(id) ?? ScrollState { scroll: 0.0, contentH: 0.0 };
         let t = self.theme;
-        ref self.drawRect(outer, t.frameBg);
+        ref self.fillRect(outer, t.frameBg, t.frameRounding);
         ref self.ids.push(id);
         let bar = st.contentH > outer.h ? t.scrollbar : 0.0;
         let clip = parent.clip.intersect(Rect.new(outer.x, outer.y, outer.w - bar, outer.h));

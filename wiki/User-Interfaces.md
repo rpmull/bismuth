@@ -17,7 +17,9 @@ needs nothing installed.
 | | |
 |---|---|
 | Widgets | labels, buttons, checkboxes, int and float sliders, text fields, progress bars, collapsing headers, tree nodes, tables |
-| Layout | lines, `sameLine`, columns, tables, scrolling regions, windows you drag, resize, collapse and scroll |
+| Layout | lines, `sameLine`, columns, tables, scrolling regions, windows you drag, resize, collapse and scroll, overlays above them |
+| Theming | colors, padding, corner rounding, outlines, soft or hard drop shadows, per widget with `pushTheme` |
+| Your own widgets | `reserve` a place, `interact` with it, draw it: rounded rectangles, gradients, circles, lines, polygons, shadows, text |
 | Text | TrueType fonts rasterized in Bismuth, UTF-8, a glyph atlas, DPI scaling |
 | Output | vertices, indices and a few draw commands a frame, as Dear ImGui's `ImDrawData` |
 | Drawing | on the CPU into an image today; on the GPU once `std.gfx` draws ([Roadmap](Roadmap.md)) |
@@ -199,53 +201,111 @@ literal, `ui.Theme { fontSize: 18.0, padX: 8.0 }`. On a high-DPI display,
 `ui.new(scale: 2.0)` or `gui.setScale(2.0)` doubles every metric and
 rasterizes the font again at twice the size, so text stays sharp.
 
-### Themes from Claymore
+Besides colors, a theme has Dear ImGui's shape settings, all zero by
+default (square, flat, no outlines):
 
-The editor theming of [Claymore](https://git.philab.io/ryan/claymore)
-works here too: a theme is a **palette** of a few colours, drawn in an
-**appearance**.
+| Field | Effect |
+|---|---|
+| `windowRounding`, `frameRounding`, `grabRounding`, `scrollbarRounding` | corner radius of windows; of buttons, fields, checkboxes, sliders, progress bars and headers; of slider handles; of scrollbars |
+| `frameBorderSize`, `frameBorder` | an outline around every frame, and its color (`border` and `windowBorder` are a window's) |
+| `windowShadowSize`, `windowShadowX`, `windowShadowY`, `windowShadow` | a drop shadow under windows: blur, offset and color. Blur 0 with an offset is a hard shadow |
+| `buttonShadowSize`, `buttonShadowX`, `buttonShadowY`, `buttonShadow` | the same under buttons and collapsing headers |
+| `titleText` | a window title's color |
 
 ```bismuth
-let gui = ui.new(theme: ui.Theme.claymore());     // Claymore's default: Midnight with Cobalt
-
-// Pyxra's cozy look: cream paper, rose accent, pixel stickers
-let cozy = ui.Theme.claymore(ui.PixelTheme.Cream, ui.Accent.Rose,
-                             ui.Appearance.fromPreset(ui.Preset.Pixel));
-gui.setTheme(cozy);
-
-// your own palette: give the core colours, the rest is derived
-let mine = ui.Palette {
-    accent: ui.hex(0xe4a47c), accentSoft: ui.hex(0xa86747), accentMuted: ui.hex(0x754d3d),
-    bg00: ui.hex(0x101010), bg0: ui.hex(0x181818), bg1: ui.hex(0x202020),
-    bg2: ui.hex(0x2a2a2a), bg3: ui.hex(0x444444),
-    text: ui.hex(0xeeeeee), textDim: ui.hex(0x999999), warning: ui.hex(0xf0c070),
+let rounded = ui.Theme {
+    windowRounding: 8.0, frameRounding: 5.0, grabRounding: 4.0,
+    windowShadowSize: 18.0, windowShadowY: 6.0, windowShadow: ui.hex(0x000000, 0.55),
+    button: ui.hex(0x2b3248), buttonHover: ui.hex(0x363e58), check: ui.hex(0x6f8fe6),
 };
-gui.setTheme(ui.Theme.fromPalette(mine, ui.Appearance { controls: ui.ControlStyle.Outlined }));
+let gui = ui.new(theme: rounded);
 ```
 
-| | |
+`ui.hex(0xRRGGBB, alpha)` writes a color, and `ui.mixColor(a, b, t)` and
+`ui.withAlpha(c, a)` derive one from another, so a theme can be built
+from a few base colors.
+
+To restyle part of a frame, push a changed copy of the theme and pop it
+after: the copy is in the context's scale, as `gui.theme()` returns it.
+
+```bismuth
+var danger = gui.theme();
+danger.button = ui.hex(0xa84e71);
+gui.pushTheme(danger);
+if gui.button("Delete") { remove(); }
+gui.popTheme();
+```
+
+## Your own widgets
+
+The built-in widgets are made of three steps you can use too: place an
+item in the layout, ask what the mouse did to it, and draw it. A widget
+of your own is a function:
+
+```bismuth
+// toggle is a switch with a knob that slides across
+fn toggle(ui.Ui gui, str label, ref bool on) : bool {
+    let h = f32(gui.lineHeight());
+    let r = gui.reserve(2.0 * h + 8.0 + gui.measure(label), h);   // its place in the layout
+    let it = gui.interact(label, r);                                // hovered, pressed, held, clicked
+    if it.clicked { on = !on; }
+    let track = ui.Rect.new(r.x, r.y, 2.0 * h, h);
+    gui.fillRect(track, on ? ui.hex(0x2a9d8f) : ui.hex(0x3a4260), rounding: h * 0.5);
+    let knob = vec2(on ? track.right() - h * 0.5 : track.x + h * 0.5, r.y + h * 0.5);
+    gui.shadow(ui.Rect.new(knob.x - h * 0.4, knob.y - h * 0.4, h * 0.8, h * 0.8), ui.hex(0x000000, 0.3), blur: 4.0, dy: 1.0, rounding: h * 0.4);
+    gui.fillCircle(knob, h * 0.4, ui.hex(0xffffff));
+    gui.drawText(track.right() + 8.0, r.y, label, gui.theme().text);
+    it.clicked
+}
+```
+
+| Call | Does |
 |---|---|
-| Base themes | `ui.PixelTheme`: Frost, Cream, Pastel (light); Steel, Cobalt, Cocoa, Fjord, Slate, Deep Sea, Midnight, Obsidian (dark). `id()`, `name()`, `isDark()`, `swatch()`, `fromId(id)`, `all()` |
-| Accents | `ui.Accent`: Cobalt, Blue, Mint, Rose, Violet, Peach, Ice, Teal, Seafoam, Indigo. `id()`, `name()`, `swatch()`, `fromId(id)`, `all()` |
-| Palettes | `ui.Palette`: `pixel(theme, accent)`, `claymore()`, `graphite()`, `solarized()`, `medieval()`, or your own; `resolved()` fills in the pixel-chrome colours left at zero alpha |
-| Appearance | `ui.Appearance { controls, windows, density }`: `ui.ControlStyle` Soft, Outlined, Flat, Underlined, Pixel; `ui.WindowStyle` Soft, Glass, Outline, Flat, HardShadow; `ui.Density` Compact, Comfortable, Spacious |
-| Presets | `ui.Appearance.fromPreset(ui.Preset.X)`: Modern (the default), Studio, Minimal, Soft, Floating, Blueprint, Pixel; `appearance.preset()` names the one it equals, or null |
-| Theme | `ui.Theme.claymore(theme, accent, look)`, `ui.Theme.fromPalette(palette, look)`; the theme's `accent`, `warning` and `danger` colour your own labels |
+| `gui.reserve(w, h) : Rect` | places an item `w` by `h` (`w <= 0`: the rest of the line), after the last one or beside it with `sameLine` |
+| `gui.interact(label, rect) : Interaction` | `hovered`, `pressed` (went down on it), `held`, `clicked` (released over it); only the top window's items under the mouse are hovered |
+| `gui.isVisible(rect)`, `gui.isHovered(rect)`, `gui.contentRect()` | whether it shows; whether the mouse is over it; where items are being laid out |
+| `gui.mousePos()`, `gui.isMouseDown(b)`, `gui.isMousePressed(b)`, `gui.isMouseReleased(b)` | the mouse |
+| `gui.fillRect(r, c, rounding, corners)`, `gui.strokeRect(r, c, rounding, thickness, corners)` | rounded rectangles and outlines; `ui.Corners.top()`, `.bottom()`, `.left()`, `.right()`, `.all()` or any mix picks the rounded corners |
+| `gui.fillRectGradient(r, from, to, horizontal, rounding, corners)` | a vertical or horizontal gradient |
+| `gui.fillCircle(c, radius, col)`, `gui.strokeCircle(c, radius, col, thickness)` | circles |
+| `gui.line(a, b, c, thickness)`, `gui.polyline(points, c, thickness, closed)`, `gui.fillConvex(points, c)`, `gui.fillTriangle(a, b, c, col)` | lines and polygons |
+| `gui.shadow(r, c, blur, dx, dy, rounding, spread, hollow)` | a soft drop shadow for a box (blur 0: a hard one); draw it before the box |
+| `gui.drawText(x, y, text, c)`, `gui.measure(text)`, `gui.lineHeight()` | text |
+| `gui.pushClip(r)` / `gui.popClip()` | draw only inside `r` |
 
-Every enum saves by the same id string Claymore uses (`"deepsea"`,
-`"rose"`, `"pixel"`, `"hard"`), so a setting moves between the two.
-`fromPalette` follows Claymore's `Clay_ApplyEditorStyle`: the same
-colour mixes, and its 16-pixel design metrics, at scale 1.
+Everything draws into the current window (or the background, or an
+overlay), on top of what is there, clipped to it. Edges are
+anti-aliased the way Dear ImGui's are, with a one-pixel fringe that fades
+out, and a rectangle with no rounding stays an exact quad. Shapes go into
+the same `DrawData` as the widgets, so the GPU path draws them too.
 
-The **Pixel** controls are Claymore's "sticker" frames: a 1-pixel outline
-with notched corners, a 1-pixel highlight inside the top of raised
-controls (an inner shadow in fields and pressed buttons) and a hard,
-unblurred drop shadow. Edges stay one pixel per whole step of scale, so
-they stay crisp at 1.5.
+### Overlays: tooltips, dropdowns, popups
 
-std.ui draws square corners and has no docking, so Claymore's corner
-radius and its tab and panel styles are not here. Floating is the same
-as Modern for that reason.
+`gui.beginOverlay(label, rect, input)` ... `gui.endOverlay()` draws above
+every window. An overlay has no chrome: draw it and place items in it as
+anywhere else. With `input`, the default, it takes the mouse over `rect`
+ahead of the windows under it, so a dropdown's items can be clicked; a
+tooltip passes `input: false` so the mouse still reaches what is under
+it. Begin it on each frame it should show:
+
+```bismuth
+if gui.itemHovered() {
+    let m = gui.mousePos();
+    let r = ui.Rect.new(m.x + 12.0, m.y + 18.0, gui.measure(tip) + 16.0, f32(gui.lineHeight()) + 8.0);
+    gui.beginOverlay("##tooltip", r, input: false);
+    gui.shadow(r, ui.hex(0x000000, 0.4), blur: 10.0, dy: 3.0, rounding: 6.0);
+    gui.fillRect(r, gui.theme().windowBg, rounding: 6.0);
+    gui.drawText(r.x + 8.0, r.y + 4.0, tip, gui.theme().text);
+    gui.endOverlay();
+}
+```
+
+[`samples/editor_chrome.bi`](../samples/editor_chrome.bi) builds an
+editor's chrome this way, the parts of Claymore's interface: centred mode
+tabs, a tool strip with drawn icons and tooltips, panel headers, a
+dropdown, toggle switches and a status bar. Its own `Look` struct draws
+them three ways: rounded and dark with soft shadows, pixel-art stickers
+with notched corners and hard shadows, and soft pills with gradients.
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License). `ui.withFont(fs.read("font.ttf")?)` uses any TrueType font
@@ -288,8 +348,9 @@ mouse, held down or being edited (compare with `gui.id(label)`), and
   rectangles from renderer slice 2 (#16).
 - Text input events outside Wayland, IME composition (preedit), the
   clipboard, mouse cursor shapes.
-- Kerning, images and custom drawing inside the GUI, keyboard navigation
-  beyond Tab, menus, popups and tooltips, docking.
+- Kerning, images inside the GUI, keyboard navigation beyond Tab,
+  built-in menus, combo boxes, tab bars and tooltips (your own are
+  overlays and custom widgets, as in `samples/editor_chrome.bi`), docking.
 - An accessibility tree for screen readers.
 
 The [standard library reference](../docs/stdlib.md#ui) lists the whole
