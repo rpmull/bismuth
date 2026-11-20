@@ -479,9 +479,12 @@ dev.commit();
 That body becomes `ui.draw(ref enc, frame)` in std.ui, with the pipeline,
 buffers and atlas image in a small `ui.GpuState`. The names of `gfx`
 calls above follow §2's sketch and will follow whatever #16 settles on.
-The check that the GPU path is right is the one `tests/gpu` makes for the
-shaders: draw the same `DrawData` through Vulkan (lavapipe in CI) and
-compare its pixels with `ui.renderFrame`'s.
+The pipeline state above is already checked: `TestUIFrameGPU` in
+`tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
+through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a
+dynamic scissor per draw), and compares the pixels with
+`ui.renderFrame`'s. It runs where a C compiler and a Vulkan driver are
+installed (lavapipe will do) and skips elsewhere.
 
 ## 6. Compiler and toolchain prerequisites
 
