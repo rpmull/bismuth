@@ -9,15 +9,15 @@ missing.
 | Namespace | What it does | Backends |
 |---|---|---|
 | `std.window` | native windows and input events | Win32, Wayland (xdg-shell) and X11 (xcb), Cocoa |
-| `std.gfx` | a GPU device, passes, presentation | Vulkan (Linux, Windows), Direct3D 11 (Windows), Metal (macOS) |
+| `std.gfx` | a GPU device: buffers, images, pipelines, draws from any thread, presentation | Vulkan (Linux, Windows), Direct3D 12 and 11 (Windows), Metal (macOS) |
 | `std.gfx.image` | CPU-side images | (see [System modules](System-Modules.md#image)) |
 | `std.ui` | an immediate-mode GUI that draws with `gfx`'s GUI shaders | (see [User interfaces](User-Interfaces.md)) |
 | `std.interop.objc` | the Objective-C runtime | macOS |
 
-The renderer is being built in slices. **Today `gfx` clears and presents
-frames**, and [shaders are written in Bismuth](#shaders) and compiled by
-`bic`; buffers, pipelines and draws come in the next slice
-([Roadmap](Roadmap.md)). The full design, including the comparison with
+`gfx` draws: buffers, images, samplers and pipelines made from
+descriptor literals, [shaders written in Bismuth](#shaders) and compiled
+by `bic`, and per-thread encoders that record draws. Compute passes,
+mipmaps and MSAA come next ([Roadmap](Roadmap.md)). The full design, including the comparison with
 SDL, GLFW, sokol, bgfx and WebGPU, is in
 [`docs/graphics.md`](../docs/graphics.md).
 
@@ -137,60 +137,71 @@ frames are what shows.
 
 ## gfx
 
+This is [`examples/triangle/main.bi`](../examples/triangle/main.bi), trimmed:
+
 ```bismuth
-let dev = gfx.open(w, { backend: gfx.Backend.Auto, vsync: true })?;
+let dev = gfx.open(w, { vsync: true })?;
+// the pipeline takes its vertex layout and bindings from the shaders' types
+let pip = dev.pipeline({ vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs) })?;
+var vertices = List<gfx.ColorVertex>();
+ref vertices.push(gfx.ColorVertex { pos: vec3(0.0, 0.6, 0.0), color: vec4(1.0, 0.3, 0.2, 1.0) });
+ref vertices.push(gfx.ColorVertex { pos: vec3(-0.6, -0.45, 0.0), color: vec4(0.2, 0.9, 0.3, 1.0) });
+ref vertices.push(gfx.ColorVertex { pos: vec3(0.6, -0.45, 0.0), color: vec4(0.2, 0.4, 1.0, 1.0) });
+let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vertices) })?;
+let bind = dev.bindings({ vertex: [vb] })?;
+
+while running {
+    // ... events, dev.resize on Resize ...
+    if dev.beginPass({ clear: gfx.rgb(0.08, 0.08, 0.1) }) {     // false while minimized
+        var enc = dev.encoder();                                // one per thread
+        ref enc.setPipeline(pip);
+        ref enc.setBindings(bind);
+        ref enc.setUniforms(0, gfx.Transform { mvp: mat4.rotateZ(angle) });
+        ref enc.draw(0, 3);
+        dev.endPass();
+    }
+    dev.commit();                                               // submit and present
+}
+dev.close();
+```
+
+```bash
+bic run examples/triangle/main.bi
+bic run examples/sprites/main.bi --count 20000 --threads 4   # textured, blended, recorded on 4 threads
+bic run examples/sprites/main.bi --backend d3d12            # vulkan, d3d12, d3d11 or metal
 ```
 
 | | |
 |---|---|
-| `gfx.open(window, Options { backend, vsync }) : Device ! GfxError` | `Backend.Auto` picks Vulkan, then D3D11 on Windows, and Metal on macOS |
-| `dev.beginPass(PassDesc { clear }) : bool` | start drawing into the swapchain; `false` when there's nothing to draw into (minimized) |
-| `dev.endPass()`, `dev.commit()` | end the pass; submit and present |
-| `dev.resize(w, h)` | after a `Resize` event |
-| `dev.backend()`, `dev.adapter()`, `dev.width()`, `dev.height()` | what you got |
-| `gfx.rgb(r, g, b)`, `gfx.rgba(r, g, b, a)` | colors from floats |
-| `dev.close()` | |
+| `gfx.open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError` | `depth: true` gives the window a depth buffer; `debug: true` (or `BISMUTH_GFX_DEBUG=1`) turns on the API's validation layer where installed |
+| `gfx.headless(Options) : Device ! GfxError` | no window: draw into images and read them back (tests, tools, servers) |
+| `dev.buffer({ usage: .Vertex/.Index, data, size, dynamic })` | `gfx.bytes(list)` views a list as bytes; `dev.update(buf, bytes)` rewrites a dynamic buffer once a frame |
+| `dev.image({ width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F`, `Depth32F`; `dev.updateImage`; `dev.readImage` reads a render target back |
+| `dev.sampler({ filter, wrap })` | `.Nearest`/`.Linear`, `.Clamp`/`.Repeat`/`.Mirror` |
+| `dev.pipeline({ vertex, fragment, blend, cull, frontFace, depthCompare, depthWrite, primitive, indexType, colorFormat, depthFormat })` | everything but the resources; formats default to the window's |
+| `dev.bindings({ vertex: [vb], index: ib, images: [img], samplers: [smp] })` | a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
+| `dev.beginPass({ clear, action, color, depth })`, `dev.endPass()` | into the window, or into a render target image |
+| `dev.encoder()` | for the open pass; record on any thread, one encoder per thread |
+| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor`, `setViewport`, `draw`, `drawIndexed` | |
+| `dev.commit()` | submit and present |
+| `dev.destroyBuffer(b)` … `destroyBindings`, `dev.close()` | objects go once the GPU is done with them |
+| `dev.resize(w, h)`, `dev.backend()`, `dev.adapter()`, `dev.width()`, `dev.height()`, `dev.stats()` | |
 
-`BISMUTH_GFX=vulkan|d3d11|metal` overrides the backend choice. When a
-driver is missing, `gfx.open` returns `GfxError.Unavailable` with the
-reason.
+Objects are named by generational 32-bit handles, so a destroyed object's
+handle is refused instead of reaching whatever reuses its slot. A
+uniform block set with `setUniforms` is copied when recorded, so the value
+can change right after. `BISMUTH_GFX=vulkan|d3d12|d3d11|metal` overrides
+the backend choice. When a driver is missing, `gfx.open` returns
+`GfxError.Unavailable` with the reason.
 
 | OS | Backend | Status |
 |---|---|---|
-| Linux | Vulkan 1.1 (Wayland or xcb surface) | clear and present, swapchain recreation, two frames in flight; tested in CI on lavapipe and an NVIDIA RTX 3060 (X11), and on lavapipe under headless weston (Wayland; `check-gui.sh` runs it where weston is installed) |
-| Windows | Vulkan, Direct3D 11 | tested in CI on an AMD RX 6600 XT; D3D11 falls back to WARP, so it works in VMs |
-| Windows | Direct3D 12 | planned (the fast path) |
-| macOS | Metal | builds; not yet run in CI |
+| Linux | Vulkan 1.3 or 1.2 with dynamic rendering (Wayland or xcb surface) | tested in CI: pixels against the CPU rasterizer on lavapipe and an AMD iGPU, the examples under Xvfb and headless weston |
+| Windows | Vulkan, Direct3D 12, Direct3D 11 | tested in CI on an AMD RX 6600 XT, headless pixel tests on each; D3D12 and D3D11 fall back to WARP, so they work in VMs |
+| macOS | Metal | builds; not yet run (#26) |
 
-### Where `gfx` is going
-
-The API is shaped like sokol and WebGPU, with bgfx-style per-thread
-encoders. The next slice adds the drawing half, with the same call shapes,
-so today's programs carry over:
-
-```bismuth
-let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs),
-                         blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
-let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
-if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
-    var enc = dev.encoder();                 // one per thread
-    ref enc.setPipeline(pip);
-    ref enc.setBindings({ vertex: [vb], images: [atlas], samplers: [linear] });
-    for s in sprites {
-        ref enc.setUniforms(0, s.transform);
-        ref enc.draw(0, 6);
-    }
-    dev.endPass();
-}
-dev.commit();
-```
-
-*(Planned API, not available yet.)* Handles are generational 32-bit
-indices, so there's no reference counting or hashing per draw, and the
-use-after-destroy check compiles away with `--unchecked`. Pipelines take
-their shaders, vertex layouts and bindings from `core.shader` (below). The
-goal is to match bgfx's draw throughput, measured with published
-benchmarks.
+How it compares with bgfx on the same scenes is in
+[`bench/gfx/RESULTS.md`](../bench/gfx/RESULTS.md).
 
 ## Shaders
 

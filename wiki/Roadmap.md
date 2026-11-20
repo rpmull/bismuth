@@ -13,10 +13,10 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | **Native arm64 code** | Linux arm64 is done and tested in CI on a Raspberry Pi, including C structs by value (HFAs in V registers, AAPCS64 in both directions) and the first arm64 optimizations (division by constants, shifted operands and `madd`, `cbz`). Left: Mach-O arm64 for Apple Silicon (so Macs stop needing Rosetta 2) and Windows on Arm, both waiting on hardware to test on. |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | **Run everything on a real Mac** | macOS executables, std on Darwin, the Cocoa window, Metal, `.app` bundles and the installer are built and checked structurally, but haven't run in CI yet. Waiting on the macOS runner. |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | **Debug information** | Done: `-g`/`--debug` carry source positions through the optimizer to DWARF line tables, functions and variables (location lists at `-Og`) for ELF (x86-64 and arm64; gdb and lldb step by source line and print locals) and Mach-O (a `__DWARF` segment lldb reads without a dSYM), and CodeView in a PDB beside Windows executables (checked with `llvm-pdbutil`). Left: run it in lldb on a Mac and in Visual Studio, WinDbg and RemedyBG on Windows; inlined frames (`DW_TAG_inlined_subroutine`) at `-O2`, lexical scopes, variables split by SROA, call frame information. |
-| [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | `gfx` learns to draw: buffers, images, samplers, pipelines, bindings, per-thread encoders, draws; Vulkan dynamic rendering; D3D11 and Metal to match; a new **Direct3D 12** backend; triangle and sprite examples; benchmarks against bgfx. |
+| [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | **Done.** `gfx` draws: buffers, images, samplers, shaders, pipelines and bindings from descriptor literals behind generational handles; per-thread encoders whose command streams `endPass` translates in order; Vulkan dynamic rendering, Direct3D 11 and Metal to match, and a new **Direct3D 12** backend; headless devices for tests and tools; `examples/triangle` and `examples/sprites`; pixel tests against the CPU rasterizer on every backend CI has; benchmarks against bgfx in `bench/gfx` ([RESULTS.md](../bench/gfx/RESULTS.md)). Next: compute passes, mipmaps, MSAA, parallel translation, a pipeline cache. |
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | **Done.** Functions marked `@vertex`, `@fragment` or `@compute`, in a checked subset of the language (scalars, vectors, `mat4`, structs, fixed arrays, control flow), compile to SPIR-V, MSL and HLSL with no external toolchain; `core.shader(fn)` embeds them at compile time. Vertex layouts and bindings come from the struct types; the same functions run on the CPU and in the interpreter, and CI runs a compute shader on Vulkan (lavapipe) against the CPU. Built-in color, sprite and GUI shaders are in `std.gfx`. Next: `match`, `ref` parameters, more texture kinds. See [`docs/shaders.md`](../docs/shaders.md). |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
-| [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; frames come out as vertices, indices and draw commands, which a CPU renderer draws with the GUI shaders for the tests ([User interfaces](User-Interfaces.md)). Left: drawing through `gfx` once #16 lands (the design is in [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice)), text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
+| [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; frames come out as vertices, indices and draw commands, which a CPU renderer draws with the GUI shaders for the tests ([User interfaces](User-Interfaces.md)). Left: drawing through `gfx`, which #16 now allows (the design is in [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice)), text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
 
 Recently finished: game maths (`std.noise`, distributions and weighted
 choice in `std.rand`, `std.collision` with a grid and an AABB tree;
@@ -51,12 +51,14 @@ on purpose, as they can't be matched in linear time.
 
 ### Suggested order of the graphics work
 
-1. Renderer slice 2 (#16)
-2. `std ui` on the GPU, text input and IME (#21; the CPU side is in)
+1. `std ui` on the GPU, text input and IME (#21; the CPU side is in, and
+   `gfx` can now draw it)
+2. Renderer slice 3: compute passes, mipmaps, MSAA, parallel translation,
+   a pipeline cache
 
 (Native Wayland, #18, `.app` bundles with Windows resources, #19,
-struct-valued C callbacks on Windows, #20, and Bismuth shaders, #17, are
-done.)
+struct-valued C callbacks on Windows, #20, Bismuth shaders, #17, and
+renderer slice 2, #16, are done.)
 
 ## In the spec, not implemented yet
 

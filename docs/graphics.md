@@ -408,21 +408,32 @@ machine:
 | frame time | clear and present only; then a typical frame (1k sprites, 50 pipelines) | CPU frame time (median, p99) and present-to-present interval | same median, no worse p99 |
 | resource churn | create and destroy 1k buffers and images a frame; 64 MB of dynamic uploads a frame | µs per create/destroy; upload GB/s | within 10% of bgfx |
 
-How they run:
+How they run (#16, `bench/gfx`):
 
-- Built with `bic build -O 3`, CPU timed with `time.now()` around record
-  and commit, GPU timed with timestamp queries.
-- Vsync off; each run 10 s after a 2 s warm-up; median of 5 runs.
-- Machines: torus (AMD RX 6600 XT; Vulkan, D3D11, later D3D12), d6 (AMD
-  iGPU), razer (NVIDIA RTX 3060 Mobile, Linux Vulkan), macbook (Metal).
-- Results in `bench/gfx/RESULTS.md`, with the bgfx commit and driver
-  versions. A regression run in CI is not possible on headless Linux
-  runners; lavapipe numbers measure the CPU side only and are kept apart.
-
-The slice has only the clear-and-present frame. On lavapipe under Xvfb,
-which does not throttle presents, `examples/window` presents about 1,600
-frames a second. That number reflects CPU cost in lavapipe and Xvfb, not
-ours.
+- `bench/gfx/gfxbench.bi` is std.gfx's side, built with `bic build -O 3`;
+  `bench/gfx/bgfxbench.cpp` is bgfx's, built against a bgfx checkout
+  (`build-bgfxbench.bat`) with drawstress's own shaders. Both run
+  **headless** (std.gfx's `gfx.headless`, bgfx's headless mode) into a
+  1280x720 RGBA8 target with a D32F depth buffer, so presentation is not
+  measured and a CI runner's service session will do. bgfx runs
+  single-threaded (`renderFrame` before `init`), so `bgfx::frame()`
+  translates and submits on the calling thread, as `commit()` does.
+- CPU timed with the high-resolution clock around recording and commit.
+  std.gfx's record and CPU times start once the pass is open, because
+  `beginPass` is where it waits for the GPU to free the frame slot; bgfx
+  waits inside `frame()`, which therefore holds any GPU wait. The frame
+  interval is comparable across both.
+- Each case: `--warmup` seconds, then `--secs` seconds of frames, `--runs`
+  times; a run's result is the median over its frames, and the reported
+  value the median over runs. The defaults are the 2 s, 10 s and 5 runs
+  above; the `bench-gfx` workflow (run by hand) uses 1 s, 5 s and 3 to fit
+  a CI job.
+- `.github/workflows/bench-gfx.yml` runs both on the Windows runner (torus)
+  on each of Vulkan, D3D12 and D3D11, and std.gfx alone on the Linux
+  runner; `bench/gfx/results.py` makes the tables. Results, with the bgfx
+  commit, drivers and the cases' caveats, are in `bench/gfx/RESULTS.md`.
+- Not measured yet: GPU time (timestamp queries), d6, razer and the
+  macbook (no bgfx built there, and the macOS runner is down, #26).
 
 ## 5. GUI: immediate mode first
 
@@ -582,11 +593,18 @@ logged on.
 
 ## 8. Next slices
 
-1. Renderer slice 2 (#16): buffers, images, samplers, pipelines,
-   bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
-   match; D3D12; multithreaded encoders; pipelines from `core.shader`; triangle
-   and sprite examples; the benchmarks against bgfx.
-2. `std ui` (#21): the context, layout, widgets, TrueType text and the
+1. Renderer slice 2 (#16) is in: buffers, images, samplers, shaders,
+   pipelines, bindings and draws; Vulkan dynamic rendering; D3D11 and
+   Metal to match; D3D12; multithreaded encoders; pipelines from
+   `core.shader`; headless devices; the triangle and sprite examples;
+   the benchmarks against bgfx (`bench/gfx/RESULTS.md`).
+2. Renderer slice 3: compute passes and storage buffers (the shaders
+   exist, #17), mipmaps, MSAA, sampling depth images, translating a pass's
+   encoders in parallel (Vulkan secondary command buffers, D3D12 command
+   lists per thread, Metal parallel render encoders), a pipeline cache on
+   disk (`.bic-cache`) for D3DCompile and MSL, GPU timestamps in the
+   benchmarks, and running them against bgfx on d6, razer and the macbook.
+3. `std ui` (#21): the context, layout, widgets, TrueType text and the
    CPU renderer are in (§5); next is drawing it through slice 2's
    pipeline, buffers and scissor rectangles as §5 lays out, then
    `std window`'s text input on X11, Win32 and Cocoa, IME composition,
