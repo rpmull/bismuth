@@ -1199,6 +1199,12 @@ func (c *Checker) resolveVirtuals(s *StructT) {
 	if s.virtDone {
 		return
 	}
+	// the base and the own methods are known only once s is resolved (a
+	// std struct may first be met here, by a call through its base)
+	c.resolveStruct(s)
+	if s.virtDone {
+		return // resolveStruct did it
+	}
 	s.virtDone = true
 	b := s.Base
 	if b != nil {
