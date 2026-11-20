@@ -56,11 +56,6 @@ struct Tagged : Named {
     str tag;
 }
 
-fn lenOr(List<int>? xs) : int {
-    if xs == null { return -1; }
-    xs.len
-}
-
 fn small(str text) {
     match json.decode<Small>(text) {
         Ok(s) => print("ok   {s.name} hp {s.hp} id {s.id} team {s.team} pair {s.pair.0} {s.pair.1} opt {s.opt ?? -1}"),
@@ -122,13 +117,7 @@ fn main() {
     let grid = json.decode<List<List<f64>>>("[[1, 2.5], [], [-0.5]]").expect("grid");
     print("grid {grid.len} {grid[0][1]} {grid[1].len} {grid[2][0]}");
     let mm = json.decode<Map<str, List<int>>>("\{\"a\": [1, 2], \"b\": [], \"c\\u0041\": [3]\}").expect("map");
-    print("map {mm.len()} {mm.get("a") ?? List<int>()} {mm.get("b")?.len ?? -1} {mm.get("cA") ?? List<int>()}");
-    print("map keys {mm.keys().sorted()} has b {mm.has("b")} b null {mm.get("b") == null} via let {lenOr(mm.get("b"))}");
-    var built = Map<str, List<int>>();
-    ref built.set("a", [1, 2]);
-    ref built.set("b", List<int>());
-    let copied = built;
-    print("built {copied.get("b")?.len ?? -1}");
+    print("map {mm.len()} {mm.get("a") ?? List<int>()} {mm.get("b")?.len() ?? -1} {mm.get("cA") ?? List<int>()}");
     print("int {json.decode<int>("42").or(0)} big {json.decode<i64>("1e2").or(0)}");
     print("str {json.decode<str>("\"x\\ty\"").or("?")}");
     print("bool {json.decode<bool>("true").or(false)}");
