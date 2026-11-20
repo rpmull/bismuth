@@ -854,10 +854,18 @@ func (L *Lower) memberExpr(m *Member) lval {
 			return lval{v: L.fconst(st, 2.220446049250313e-16)}
 		}
 	case MBuiltin:
+		if m.Safe {
+			return L.safeMember(m)
+		}
 		if m.Builtin == "len" {
 			return lval{v: L.i64(m.X.Ty().(*ArrayT).N)}
 		}
 	case MProp:
+		// x?.len on a nullable x: the method runs only when x has a
+		// value, exactly as x?.len() does, and the result is nullable.
+		if m.Safe {
+			return L.safeMember(m)
+		}
 		var via []*FuncInst
 		if m.Deref != nil {
 			via = []*FuncInst{m.Deref}
@@ -889,8 +897,15 @@ func (L *Lower) safeMember(m *Member) lval {
 		var vt Type
 		switch m.Kind {
 		case MProp:
-			val = L.methodCallV(m.Method, inner, nil, nil, m.VSlot, m.VRecv)
+			var via []*FuncInst
+			if m.Deref != nil {
+				via = []*FuncInst{m.Deref}
+			}
+			val = L.methodCallV(m.Method, inner, nil, via, m.VSlot, m.VRecv)
 			vt = m.Method.Ret
+		case MBuiltin:
+			val = lval{v: L.i64(n.Elem.(*ArrayT).N)}
+			vt = tI64
 		default:
 			ft, _ := L.memberFieldType(m, n.Elem)
 			vt = ft
