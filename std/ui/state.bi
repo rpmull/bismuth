@@ -1,0 +1,727 @@
+// The context's state: input for the frame, the ID stack, hot, active and
+// focused items, windows and their layers, and the layout cursor. Widgets
+// (widgets.bi) are methods on it; ui.bi wraps it in the Ui handle.
+
+// InEvent is a key or typed text, kept in arrival order so that a text
+// field applies "type, backspace, type" as typed within one frame.
+enum InEvent {
+    Key(window.Key key, bool shift, bool ctrl),
+    Text(str text),
+}
+
+// Win is a window's state, kept between frames.
+struct Win {
+    u32 id;
+    str title;
+    Rect rect;
+    bool collapsed;
+    f32 scroll;
+    f32 contentH;
+    int lastFrame;
+    DrawList list;
+}
+
+// ScrollState is a scrolling region's offset and the height its content
+// had last frame.
+struct ScrollState {
+    f32 scroll;
+    f32 contentH;
+}
+
+// Region is a box items are laid out in: the screen, a window's content,
+// a scrolling region. Lines stack downwards from the cursor.
+struct Region {
+    u32 id;
+    int layer;          // the window whose list it draws into, -1 for the background
+    Rect clip;          // what is visible: items outside are not drawn or clickable
+    f32 left;
+    f32 right;
+    f32 top;            // where content starts, scrolled
+    f32 cursorY;        // the next line
+    f32 indent = 0.0;
+    f32 lineX = 0.0;    // after the last item on the current line
+    f32 lineY = 0.0;
+    f32 lineH = 0.0;
+    bool sameLine = false;
+    f32 maxY = 0.0;     // the lowest item's bottom
+    // columns and tables: items fill cols cells a row
+    int cols = 0;
+    int col = 0;
+    int row = 0;
+    f32 colW = 0.0;
+    f32 cellX = 0.0;    // padding inside a cell
+    f32 cellY = 0.0;
+    f32 rowY = 0.0;
+    f32 rowH = 0.0;
+    bool table = false;
+    f32 tableTop = 0.0;
+    Rect outer = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };    // a scrolling region's box
+}
+
+// EditState is the text field being edited: its own copy of the text,
+// the caret and the selection's other end (byte offsets on code point
+// boundaries), and how far the text is scrolled left.
+struct EditState {
+    u32 id = 0;
+    str text = "";
+    str original = "";
+    int caret = 0;
+    int anchor = 0;
+    f32 scrollX = 0.0;
+}
+
+// Interaction is what the mouse did to an item this frame.
+struct Interaction {
+    bool hovered = false;
+    bool pressed = false;   // the button went down on it
+    bool held = false;      // it is down, and went down on it
+    bool clicked = false;   // released over it after going down on it
+}
+
+struct State {
+    Theme base;
+    Theme theme;
+    f32 scale;
+    Typeface face;
+    int frame = 0;
+    int width = 0;
+    int height = 0;
+
+    // input
+    vec2 mouse = vec2(-1.0, -1.0);
+    [3]bool down = [false, false, false];
+    [3]bool pressed = [false, false, false];
+    [3]bool released = [false, false, false];
+    f32 wheel = 0.0;
+    bool shift = false;
+    bool ctrl = false;
+    List<InEvent> events;
+
+    // items
+    List<u32> ids;
+    u32 hot = 0;
+    u32 active = 0;
+    bool activeSeen = false;
+    vec2 dragOffset = vec2(0.0, 0.0);
+    u32 focus = 0;
+    bool focusSeen = false;
+    bool focusClaimed = false;
+    bool tabPending = false;
+    EditState edit;
+    Rect lastItem = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    u32 lastId = 0;
+    bool lastHovered = false;
+    f32 nextWidth = 0.0;         // nextItemWidth's, for the next slider or text field
+
+    // layers
+    List<Win> windows;
+    List<int> order;             // indices into windows, back to front
+    u32 hoveredWin = 0;          // the window under the mouse (0: none, the background)
+    bool wheelUsed = false;
+    DrawList root;
+    List<Region> regions;
+    Map<u32, bool> open;         // tree nodes and collapsing headers
+    Map<u32, ScrollState> scrolls;
+}
+
+const FNV_OFFSET = 2166136261;
+const FNV_PRIME = 16777619;
+
+priv fn hashStr(u32 seed, view str s) : u32 {
+    var h = seed;
+    for i in 0..s.len() { h = u32.wrap(u64(h ^ u32(s.byteAt(i))) * FNV_PRIME); }
+    h == 0 ? 1 : h
+}
+
+// shown is a label as displayed: text from "##" on only makes the id unique.
+priv fn shown(view str label) : str {
+    let at = label.find("##");
+    at == null ? label : label.sub(0, at)
+}
+
+priv fn newState(Font font, Theme theme, f32 scale) : State {
+    let t = theme.scaled(scale);
+    State {
+        base: theme, theme: t, scale: scale, face: Typeface.new(font, t.fontSize),
+        events: List<InEvent>(), ids: List<u32>(), edit: EditState {},
+        windows: List<Win>(), order: List<int>(), root: DrawList.new(), regions: List<Region>(),
+        open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(),
+    }
+}
+
+impl State {
+    // ---------------------------------------------------------------- input
+
+    fn mouseMove(ref self, f32 x, f32 y) { self.mouse = vec2(x, y); }
+
+    fn mouseButton(ref self, int b, bool isDown) {
+        if b < 0 || b > 2 { return; }
+        if isDown && !self.down[b] { self.pressed[b] = true; }
+        if !isDown && self.down[b] { self.released[b] = true; }
+        self.down[b] = isDown;
+    }
+
+    fn keyDown(ref self, window.Key k) {
+        match k {
+            LeftShift => { self.shift = true; },
+            RightShift => { self.shift = true; },
+            LeftControl => { self.ctrl = true; },
+            RightControl => { self.ctrl = true; },
+            _ => {},
+        }
+        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl));
+    }
+
+    fn keyUp(ref self, window.Key k) {
+        match k {
+            LeftShift => { self.shift = false; },
+            RightShift => { self.shift = false; },
+            LeftControl => { self.ctrl = false; },
+            RightControl => { self.ctrl = false; },
+            _ => {},
+        }
+    }
+
+    fn typeText(ref self, str t) { ref self.events.push(InEvent.Text(t)); }
+
+    fn feed(ref self, window.Event e) {
+        match e {
+            MouseMove(x, y) => ref self.mouseMove(x, y),
+            MouseDown(b) => ref self.mouseButton(buttonIndex(b), true),
+            MouseUp(b) => ref self.mouseButton(buttonIndex(b), false),
+            Scroll(dx, dy) => { self.wheel += dy; },
+            KeyDown(k, repeat) => ref self.keyDown(k),
+            KeyUp(k) => ref self.keyUp(k),
+            Text(t) => ref self.typeText(t),
+            Resize(w, h) => {
+                self.width = w;
+                self.height = h;
+            },
+            Focus(f) => {
+                if !f {
+                    self.shift = false;
+                    self.ctrl = false;
+                }
+            },
+            Close => {},
+        }
+    }
+
+    // ---------------------------------------------------------------- metrics
+
+    fn lineH(view self) : f32 { f32(self.face.lineHeight) }
+
+    // frameH is the height of a framed item: a line of text and padding.
+    fn frameH(view self) : f32 { self.lineH() + 2.0 * self.theme.padY }
+
+    fn textW(ref self, view str s) : f32 { (ref self.face.measure(s)).ceil() }
+
+    // ---------------------------------------------------------------- ids
+
+    fn id(view self, view str label) : u32 { hashStr(self.ids[self.ids.len() - 1], label) }
+
+    fn pushId(ref self, view str s) {
+        let h = self.id(s);
+        ref self.ids.push(h);
+    }
+
+    fn popId(ref self) {
+        if self.ids.len() <= 1 { panic("ui: popId without pushId"); }
+        ref self.ids.pop();
+    }
+
+    // ---------------------------------------------------------------- frames
+
+    fn beginFrame(ref self, int width, int height) {
+        if self.regions.len() > 0 { panic("ui: beginFrame twice, or a frame not ended"); }
+        self.frame += 1;
+        self.width = width;
+        self.height = height;
+        let screen = Rect.new(0.0, 0.0, f32(width), f32(height));
+        // the window under the mouse, from where windows were last frame
+        self.hoveredWin = 0;
+        var k = self.order.len() - 1;
+        while k >= 0 {
+            let w = self.windows[self.order[k]];
+            if w.lastFrame == self.frame - 1 && self.winHitRect(w).contains(self.mouse) {
+                self.hoveredWin = w.id;
+                break;
+            }
+            k -= 1;
+        }
+        self.hot = 0;
+        self.activeSeen = false;
+        self.focusSeen = false;
+        self.focusClaimed = false;
+        self.wheelUsed = false;
+        ref self.ids.clear();
+        ref self.ids.push(FNV_OFFSET);
+        ref self.root.reset(screen);
+        let pad = self.theme.windowPad;
+        ref self.regions.push(Region {
+            id: 0, layer: -1, clip: screen, left: pad, right: f32(width) - pad,
+            top: pad, cursorY: pad,
+        });
+    }
+
+    fn endFrame(ref self) : DrawData {
+        if self.regions.len() != 1 {
+            panic("ui: endFrame inside a window or region: a beginWindow, beginScroll, columns or beginTable was not ended");
+        }
+        ref self.regions.pop();
+        if self.ids.len() != 1 { panic("ui: endFrame with ids pushed: a pushId or treeNode was not popped"); }
+        if self.active != 0 && !self.activeSeen { self.active = 0; }
+        if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
+        if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
+        var d = DrawData.new(self.width, self.height);
+        d.atlasWidth = self.face.atlas.width;
+        d.atlasHeight = self.face.atlas.height;
+        d.atlasVersion = self.face.atlas.version;
+        ref d.append(self.root);
+        for i in self.order {
+            if self.windows[i].lastFrame == self.frame { ref d.append(self.windows[i].list); }
+        }
+        // input is used up
+        self.pressed = [false, false, false];
+        self.released = [false, false, false];
+        self.wheel = 0.0;
+        ref self.events.clear();
+        d
+    }
+
+    fn unfocus(ref self) {
+        self.focus = 0;
+        self.edit = EditState {};
+    }
+
+    // ---------------------------------------------------------------- drawing into the current layer
+
+    fn layer(view self) : int { self.regions[self.regions.len() - 1].layer }
+
+    fn drawRect(ref self, Rect r, Rgba8 c) {
+        let l = self.layer();
+        if l < 0 { ref self.root.rect(r, c); } else { ref self.windows[l].list.rect(r, c); }
+    }
+
+    fn drawBorder(ref self, Rect r, Rgba8 c, f32 t) {
+        let l = self.layer();
+        if l < 0 { ref self.root.border(r, c, t); } else { ref self.windows[l].list.border(r, c, t); }
+    }
+
+    fn drawTriangle(ref self, vec2 a, vec2 b, vec2 c, Rgba8 col) {
+        let l = self.layer();
+        if l < 0 { ref self.root.triangle(a, b, c, col); } else { ref self.windows[l].list.triangle(a, b, c, col); }
+    }
+
+    fn drawText(ref self, f32 x, f32 y, view str s, Rgba8 c) {
+        let l = self.layer();
+        if l < 0 { ref self.root.text(ref self.face, x, y, s, c); } else { ref self.windows[l].list.text(ref self.face, x, y, s, c); }
+    }
+
+    fn pushClip(ref self, Rect r) {
+        let l = self.layer();
+        if l < 0 { ref self.root.pushClip(r); } else { ref self.windows[l].list.pushClip(r); }
+    }
+
+    fn popClip(ref self) {
+        let l = self.layer();
+        if l < 0 { ref self.root.popClip(); } else { ref self.windows[l].list.popClip(); }
+    }
+
+    // drawTextIn draws text that may not fit in box, clipping it only when
+    // it doesn't: a clip rectangle of its own would end the draw command.
+    fn drawTextIn(ref self, view Rect box, f32 x, f32 y, view str s, Rgba8 c) {
+        let w = ref self.face.measure(s);
+        if x >= box.x && x + w <= box.right() && y >= box.y && y + self.lineH() <= box.bottom() {
+            ref self.drawText(x, y, s, c);
+            return;
+        }
+        ref self.pushClip(box);
+        ref self.drawText(x, y, s, c);
+        ref self.popClip();
+    }
+
+    // arrow draws a tree node's triangle: pointing right, or down when open.
+    fn drawArrow(ref self, f32 x, f32 y, bool open, Rgba8 c) {
+        let s = (self.lineH() * 0.25).floor();
+        let cx = x + s;
+        let cy = y + (self.lineH() * 0.5).floor();
+        if open {
+            ref self.drawTriangle(vec2(cx - s, cy - s * 0.5), vec2(cx + s, cy - s * 0.5), vec2(cx, cy + s * 0.75), c);
+        } else {
+            ref self.drawTriangle(vec2(cx - s * 0.5, cy - s), vec2(cx + s * 0.75, cy), vec2(cx - s * 0.5, cy + s), c);
+        }
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    fn region(view self) : Region { self.regions[self.regions.len() - 1] }
+
+    // nextItemWidth sets the next slider's or text field's width (not
+    // counting its label).
+    fn nextItemWidth(ref self, f32 w) { self.nextWidth = w; }
+
+    // itemWidth is the width a slider or text field gets: nextItemWidth's,
+    // else what is left of the line minus the label.
+    fn itemWidth(ref self, f32 labelW, f32 least) : f32 {
+        let w = self.nextWidth;
+        self.nextWidth = 0.0;
+        if w > 0.0 { return w; }
+        max(self.avail() - labelW, least)
+    }
+
+    // avail is the width left on the current line.
+    fn avail(view self) : f32 {
+        let r = self.region();
+        if r.cols > 0 { return r.colW - 2.0 * r.cellX - (r.table ? 0.0 : self.theme.spacingX); }
+        if r.sameLine && r.lineH > 0.0 { return r.right - r.lineX - self.theme.spacingX; }
+        r.right - r.left - r.indent
+    }
+
+    // place puts the next item, w x h pixels (w <= 0: the rest of the
+    // line), and returns where it goes.
+    fn place(ref self, f32 width, f32 h) : Rect {
+        let sp = self.theme.spacingX;
+        let n = self.regions.len() - 1;
+        var r = self.regions[n];
+        var x = 0.0;
+        var y = 0.0;
+        var w = width;
+        if r.cols > 0 {
+            ref self.stripe(r);
+            let cell = r.left + r.indent + f32(r.col) * r.colW;
+            x = cell + r.cellX;
+            y = r.rowY + r.cellY;
+            let cw = r.colW - 2.0 * r.cellX - (r.table ? 0.0 : sp);
+            if w <= 0.0 || w > cw { w = cw; }
+            r.rowH = max(r.rowH, h + 2.0 * r.cellY);
+            r.col += 1;
+            if r.col == r.cols { finishRow(ref r, self.theme.spacingY); }
+        } else if r.sameLine && r.lineH > 0.0 {
+            x = r.lineX + sp;
+            y = r.lineY;
+            if w <= 0.0 { w = r.right - x; }
+            r.lineX = x + w;
+            r.lineH = max(r.lineH, h);
+            r.cursorY = r.lineY + r.lineH + self.theme.spacingY;
+        } else {
+            x = r.left + r.indent;
+            y = r.cursorY;
+            if w <= 0.0 { w = r.right - x; }
+            r.lineX = x + w;
+            r.lineY = y;
+            r.lineH = h;
+            r.cursorY = y + h + self.theme.spacingY;
+        }
+        r.sameLine = false;
+        r.maxY = max(r.maxY, y + h);
+        self.regions[n] = r;
+        let rect = Rect.new(x, y, max(w, 0.0), h);
+        self.lastItem = rect;
+        rect
+    }
+
+    fn sameLine(ref self) {
+        let n = self.regions.len() - 1;
+        self.regions[n].sameLine = true;
+    }
+
+    // visible reports whether r shows in the current region at all.
+    fn visible(view self, view Rect r) : bool { r.overlaps(self.region().clip) }
+
+    // ---------------------------------------------------------------- interaction
+
+    // hoverable reports whether the mouse is over r, in the window under
+    // the mouse and inside the region's visible part.
+    fn hoverable(view self, view Rect r) : bool {
+        let reg = self.region();
+        let layerId = reg.layer < 0 ? 0 : self.windows[reg.layer].id;
+        layerId == self.hoveredWin && reg.clip.contains(self.mouse) && r.contains(self.mouse)
+    }
+
+    // behave is the button logic every clickable item shares: it becomes
+    // active when the left button goes down over it, stays active while the
+    // button is held (wherever the mouse goes), and is clicked when the
+    // button comes up over it.
+    fn behave(ref self, u32 id, Rect r) : Interaction {
+        var res = Interaction {};
+        let over = self.hoverable(r);
+        if over && (self.active == 0 || self.active == id) {
+            self.hot = id;
+            res.hovered = true;
+        }
+        if over && self.active == 0 && self.pressed[0] {
+            self.active = id;
+            res.pressed = true;
+        }
+        if self.active == id {
+            self.activeSeen = true;
+            if self.released[0] || !self.down[0] {
+                res.clicked = over;
+                self.active = 0;
+            } else {
+                res.held = true;
+            }
+        }
+        self.lastId = id;
+        self.lastHovered = res.hovered;
+        res
+    }
+
+    // ---------------------------------------------------------------- windows
+
+    fn titleH(view self) : f32 { self.lineH() + 2.0 * self.theme.padY }
+
+    fn winHitRect(view self, view Win w) : Rect {
+        w.collapsed ? Rect.new(w.rect.x, w.rect.y, w.rect.w, self.titleH()) : w.rect
+    }
+
+    fn findWindow(view self, u32 id) : int {
+        for i in 0..self.windows.len() {
+            if self.windows[i].id == id { return i; }
+        }
+        -1
+    }
+
+    fn bringToFront(ref self, int wi) {
+        let at = self.order.indexOf(wi);
+        if at != null { ref self.order.remove(at); }
+        ref self.order.push(wi);
+    }
+
+    // beginWindow starts a window. It returns false when the window is
+    // collapsed (only its title bar shows): then skip its contents and
+    // don't call endWindow.
+    fn beginWindow(ref self, view str title, Rect initial) : bool {
+        let id = self.id(title);
+        var wi = self.findWindow(id);
+        if wi < 0 {
+            ref self.windows.push(Win {
+                id: id, title: shown(title), rect: initial, collapsed: false, scroll: 0.0, contentH: 0.0,
+                lastFrame: 0, list: DrawList.new(),
+            });
+            wi = self.windows.len() - 1;
+            ref self.order.push(wi);
+        }
+        if self.windows[wi].lastFrame == self.frame { panic("ui: window \"{title}\" begun twice in a frame"); }
+        self.windows[wi].lastFrame = self.frame;
+        let screen = Rect.new(0.0, 0.0, f32(self.width), f32(self.height));
+        ref self.windows[wi].list.reset(screen);
+        // a click anywhere on it brings it to the front
+        if self.pressed[0] && self.hoveredWin == id { ref self.bringToFront(wi); }
+        ref self.ids.push(id);
+        let th = self.titleH();
+        let t = self.theme;
+        // a region for the title bar, so its items draw into this window
+        ref self.regions.push(Region {
+            id: id, layer: wi, clip: screen, left: 0.0, right: 0.0, top: 0.0, cursorY: 0.0,
+        });
+
+        // title bar: the collapse arrow, then dragging moves the window
+        var rect = self.windows[wi].rect;
+        let arrow = Rect.new(rect.x, rect.y, th, th);
+        let ai = ref self.behave(self.id("#collapse"), arrow);
+        if ai.clicked { self.windows[wi].collapsed = !self.windows[wi].collapsed; }
+        let bar = Rect.new(rect.x, rect.y, rect.w, th);
+        let tid = self.id("#title");
+        let ti = ref self.behave(tid, bar);
+        if ti.pressed { self.dragOffset = self.mouse - vec2(rect.x, rect.y); }
+        if ti.held {
+            rect.x = (self.mouse.x - self.dragOffset.x).floor();
+            rect.y = (self.mouse.y - self.dragOffset.y).floor();
+            self.windows[wi].rect = rect;
+        }
+        let collapsed = self.windows[wi].collapsed;
+        let front = self.order[self.order.len() - 1] == wi;
+        if !collapsed {
+            ref self.drawRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg);
+        }
+        ref self.drawRect(bar, front ? t.titleBgActive : t.titleBg);
+        ref self.drawBorder(collapsed ? bar : rect, t.windowBorder, t.border);
+        ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.text);
+        ref self.drawTextIn(bar, rect.x + t.padX + self.lineH(), rect.y + t.padY, self.windows[wi].title, t.text);
+        ref self.regions.pop();
+        if collapsed {
+            ref self.ids.pop();
+            return false;
+        }
+
+        // the content, scrolled, beside a scrollbar when it was too tall last frame
+        let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
+        let bar2 = self.windows[wi].contentH > area.h ? t.scrollbar : 0.0;
+        let clip = Rect.new(area.x + t.border, area.y, area.w - 2.0 * t.border - bar2, area.h - t.border);
+        ref self.windows[wi].list.pushClip(clip);
+        let top = area.y + t.windowPad - self.windows[wi].scroll;
+        ref self.regions.push(Region {
+            id: id, layer: wi, clip: clip, left: area.x + t.windowPad, right: area.right() - t.windowPad - bar2,
+            top: top, cursorY: top, maxY: top,
+        });
+        true
+    }
+
+    fn endWindow(ref self) {
+        let reg = self.region();
+        if reg.layer < 0 || reg.id != self.windows[reg.layer].id || reg.cols > 0 {
+            panic("ui: endWindow without beginWindow, or inside a scrolling region, columns or table");
+        }
+        ref self.regions.pop();
+        let wi = reg.layer;
+        let t = self.theme;
+        let rect = self.windows[wi].rect;
+        let th = self.titleH();
+        let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
+        // content height, from the top padding to the bottom padding
+        let contentH = reg.maxY - reg.top + 2.0 * t.windowPad;
+        self.windows[wi].contentH = contentH;
+        ref self.windows[wi].list.popClip();
+        // back in the window's own region for the scrollbar and grip
+        ref self.regions.push(Region { id: reg.id, layer: wi, clip: rect, left: 0.0, right: 0.0, top: 0.0, cursorY: 0.0 });
+        // the resize grip at the bottom right, then the scrollbar above it
+        let g = (self.lineH() * 0.75).floor();
+        let grip = Rect.new(rect.right() - g, rect.bottom() - g, g, g);
+        let gi = ref self.behave(self.id("#resize"), grip);
+        let sc = ref self.scrollbar(self.id("#scroll"), area, contentH, self.windows[wi].scroll, self.hoveredWin == reg.id, g);
+        self.windows[wi].scroll = sc;
+        if gi.pressed { self.dragOffset = vec2(rect.right(), rect.bottom()) - self.mouse; }
+        if gi.held {
+            var nr = rect;
+            nr.w = max((self.mouse.x + self.dragOffset.x - rect.x).floor(), t.minWindow);
+            nr.h = max((self.mouse.y + self.dragOffset.y - rect.y).floor(), t.minWindow);
+            self.windows[wi].rect = nr;
+        }
+        let gc = gi.held ? t.resizeGripActive : (gi.hovered ? t.buttonHover : t.resizeGrip);
+        ref self.drawTriangle(vec2(grip.right(), grip.y), vec2(grip.right(), grip.bottom()), vec2(grip.x, grip.bottom()), gc);
+        ref self.regions.pop();
+        ref self.ids.pop();
+    }
+
+    // scrollbar draws a vertical scrollbar at the right of area when the
+    // content is taller, handles dragging it and the mouse wheel, and
+    // returns the scroll offset (kept within range). The bottom pixels of
+    // area are left to a resize grip.
+    fn scrollbar(ref self, u32 id, Rect area, f32 contentH, f32 scroll, bool hovered, f32 bottom) : f32 {
+        let t = self.theme;
+        let maxScroll = max(contentH - area.h, 0.0);
+        var s = scroll;
+        if hovered && self.wheel != 0.0 && !self.wheelUsed && maxScroll > 0.0 && area.contains(self.mouse) {
+            s -= self.wheel * self.lineH() * 3.0;
+            self.wheelUsed = true;
+        }
+        s = s.clampTo(0.0, maxScroll).floor();
+        if maxScroll <= 0.0 { return 0.0; }
+        let track = Rect.new(area.right() - t.scrollbar - t.border, area.y, t.scrollbar, area.h - max(t.border, bottom));
+        let grabH = max((track.h * track.h / contentH).floor(), t.grab);
+        let room = track.h - grabH;
+        let grabY = track.y + (room * s / maxScroll).floor();
+        let i = ref self.behave(id, track);
+        if i.pressed {
+            let onGrab = self.mouse.y >= grabY && self.mouse.y < grabY + grabH;
+            self.dragOffset = vec2(0.0, onGrab ? self.mouse.y - grabY : (grabH * 0.5).floor());
+        }
+        if i.held && room > 0.0 {
+            let p = (self.mouse.y - self.dragOffset.y - track.y) / room;
+            s = (p.clampTo(0.0, 1.0) * maxScroll).floor();
+        }
+        let gy = track.y + (room * s / maxScroll).floor();
+        ref self.drawRect(track, t.scrollbarBg);
+        let gc = i.held ? t.scrollbarGrabActive : (i.hovered ? t.scrollbarGrabHover : t.scrollbarGrab);
+        ref self.drawRect(Rect.new(track.x + 2.0, gy + 2.0, track.w - 4.0, grabH - 4.0), gc);
+        s
+    }
+
+    // ---------------------------------------------------------------- scrolling regions
+
+    // beginScroll starts a region h pixels tall, as wide as the line, whose
+    // content scrolls. Always pair it with endScroll.
+    fn beginScroll(ref self, view str label, f32 h) {
+        let id = self.id(label);
+        let outer = ref self.place(0.0, h);
+        let parent = self.region();
+        let st = self.scrolls.get(id) ?? ScrollState { scroll: 0.0, contentH: 0.0 };
+        let t = self.theme;
+        ref self.drawRect(outer, t.frameBg);
+        ref self.ids.push(id);
+        let bar = st.contentH > outer.h ? t.scrollbar : 0.0;
+        let clip = parent.clip.intersect(Rect.new(outer.x, outer.y, outer.w - bar, outer.h));
+        ref self.pushClip(clip);
+        let top = outer.y + t.padY - st.scroll;
+        ref self.regions.push(Region {
+            id: id, layer: parent.layer, clip: clip, left: outer.x + t.padX, right: outer.right() - t.padX - bar,
+            top: top, cursorY: top, maxY: top, outer: outer,
+        });
+    }
+
+    fn endScroll(ref self) {
+        let reg = self.region();
+        if self.regions.len() < 2 || reg.cols > 0 || (reg.layer >= 0 && reg.id == self.windows[reg.layer].id) {
+            panic("ui: endScroll without beginScroll");
+        }
+        ref self.regions.pop();
+        ref self.popClip();
+        let t = self.theme;
+        let outer = reg.outer;
+        let contentH = reg.maxY - reg.top + 2.0 * t.padY;
+        let st = self.scrolls.get(reg.id) ?? ScrollState { scroll: 0.0, contentH: 0.0 };
+        let layerId = reg.layer < 0 ? 0 : self.windows[reg.layer].id;
+        let over = layerId == self.hoveredWin && self.region().clip.contains(self.mouse);
+        let s = ref self.scrollbar(hashStr(reg.id, "#scroll"), outer, contentH, st.scroll, over, 0.0);
+        ref self.scrolls.set(reg.id, ScrollState { scroll: s, contentH: contentH });
+        self.lastItem = outer;
+        ref self.ids.pop();
+    }
+
+    // ---------------------------------------------------------------- columns and tables
+
+    fn beginCells(ref self, int n, bool table, f32 cellX, f32 cellY) {
+        if n < 1 { panic("ui: columns need at least one column"); }
+        let k = self.regions.len() - 1;
+        var r = self.regions[k];
+        if r.cols > 0 { panic("ui: columns or a table inside columns or a table"); }
+        let width = r.right - r.left - r.indent;
+        r.cols = n;
+        r.col = 0;
+        r.row = 0;
+        r.table = table;
+        r.cellX = cellX;
+        r.cellY = cellY;
+        r.colW = table ? (width / f32(n)).floor() : ((width + self.theme.spacingX) / f32(n)).floor();
+        r.rowY = r.cursorY;
+        r.rowH = 0.0;
+        r.tableTop = r.rowY;
+        r.sameLine = false;
+        self.regions[k] = r;
+    }
+
+    fn endCells(ref self) : Region {
+        let k = self.regions.len() - 1;
+        var r = self.regions[k];
+        if r.cols == 0 { panic("ui: endColumns or endTable without columns or beginTable"); }
+        if r.col > 0 { finishRow(ref r, self.theme.spacingY); }
+        let ended = r;
+        r.cols = 0;
+        r.table = false;
+        r.cursorY = r.rowY + (ended.table ? self.theme.spacingY : 0.0);
+        r.lineH = 0.0;
+        r.maxY = max(r.maxY, r.rowY);
+        self.regions[k] = r;
+        ended
+    }
+}
+
+// finishRow moves a region's cells down to the next row.
+priv fn finishRow(ref Region r, f32 spacingY) {
+    r.rowY += r.rowH + (r.table ? 0.0 : spacingY);
+    r.maxY = max(r.maxY, r.rowY);
+    r.rowH = 0.0;
+    r.col = 0;
+    r.row += 1;
+}
+
+priv fn buttonIndex(window.MouseButton b) : int {
+    match b {
+        Left => 0,
+        Right => 1,
+        Middle => 2,
+        Other => -1,
+    }
+}
