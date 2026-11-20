@@ -8,7 +8,7 @@
 //
 // Build (from a bgfx checkout built with its genie/VS project; see
 // bench/gfx/build-bgfxbench.bat):
-//   cl /O2 /EHsc /MT /std:c++17 /I<bgfx>/include /I<bx>/include /I<bimg>/include
+//   cl /O2 /EHsc /MT /std:c++20 /Zc:__cplusplus /Zc:preprocessor /I<bgfx>/include /I<bx>/include /I<bimg>/include
 //      /I<bx>/include/compat/msvc /I<bgfx>/examples/17-drawstress bgfxbench.cpp
 //      bgfxRelease.lib bimgRelease.lib bxRelease.lib user32.lib gdi32.lib
 //

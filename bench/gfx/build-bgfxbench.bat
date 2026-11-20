@@ -9,7 +9,7 @@ if "%BGFX%"=="" (echo usage: build-bgfxbench.bat path\to\bgfx & exit /b 2)
 set LIBS=%BGFX%\.build\win64_vs2022\bin
 for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
-cl /nologo /O2 /EHsc /MT /std:c++17 /DNDEBUG /DBX_CONFIG_DEBUG=0 ^
+cl /nologo /O2 /EHsc /MT /std:c++20 /Zc:__cplusplus /Zc:preprocessor /DNDEBUG /DBX_CONFIG_DEBUG=0 ^
   /I"%BGFX%\include" /I"%BGFX%\..\bx\include" /I"%BGFX%\..\bx\include\compat\msvc" /I"%BGFX%\..\bimg\include" ^
   /I"%BGFX%\examples\17-drawstress" "%~dp0bgfxbench.cpp" /Fe"%~dp0bgfxbench.exe" /Fo"%TEMP%\\" ^
   /link /LIBPATH:"%LIBS%" bgfxRelease.lib bimgRelease.lib bxRelease.lib user32.lib gdi32.lib psapi.lib
