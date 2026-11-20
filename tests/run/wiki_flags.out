@@ -1,0 +1,17 @@
+width 640, quality 90%, keep true
+tags ["holiday", "beach"], images ["a.jpg", "b.jpg"]
+error: unknown flag --widht (did you mean --width?)
+Usage: resize [options] --width <PX> <images>...
+Resizes images.
+
+Usage: resize [options] --width <PX> <images>...
+
+Arguments:
+  <images>...        files to resize
+
+Options:
+  -w, --width <PX>   new width in pixels (required)
+  -q, --quality <X>  JPEG quality, 0 to 1 [default: 0.9]
+  -k, --keep         keep the originals
+  -t, --tag <TAG>    add a tag (repeatable)
+  -h, --help         print this help

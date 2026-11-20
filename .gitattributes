@@ -1,6 +1,7 @@
 *.bi text eol=lf
 *.out text eol=lf
 *.sh text eol=lf
+tests/run/testdata/zoneinfo*/** binary
 # data fixtures are read byte for byte (some hold CRLF on purpose)
 *.toml -text
 *.csv -text
