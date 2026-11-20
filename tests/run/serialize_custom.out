@@ -1,0 +1,48 @@
+array of 2
+  object of 8
+    name:
+    str apple
+    count:
+    int 3
+    weight:
+    float 0.5 f32
+    kind:
+    str Small
+    note:
+    null
+    flags:
+    array of 2
+      bool true
+      char x
+    pair:
+    array of 2
+      int -1
+      int 2
+    id:
+    uint 18446744073709551615
+  object of 8
+    name:
+    str melon
+    count:
+    int 255
+    weight:
+    float 2.25 f32
+    kind:
+    str Large
+    note:
+    int 7
+    flags:
+    array of 2
+      bool false
+      char y
+    pair:
+    array of 2
+      int 300
+      int -300
+    id:
+    uint 5
+object of 1
+  only:
+  array of 2
+    float 1.5 f64
+    float -2.0 f64

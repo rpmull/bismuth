@@ -22,6 +22,7 @@
 - [User interfaces](User-Interfaces.md)
 - [Gamepads](Gamepads.md)
 - [Game maths](Game-Math.md)
+- [JSON](JSON.md)
 - [C interop](C-Interop.md)
 - [Databases with SQLite](Databases.md)
 

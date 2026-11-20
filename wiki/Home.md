@@ -61,6 +61,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
 | [Game maths](Game-Math.md) | `std.noise` (Perlin, OpenSimplex2, cellular, fractals), `std.rand` distributions, `std.collision` (overlaps, rays, SAT, grid and AABB tree) |
+| [JSON](JSON.md) | `std.encoding.json`: walk parsed documents by key and index, `encode`/`decode<T>` of your structs, errors with line and column |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 | [Databases with SQLite](Databases.md) | `std.db.sqlite`: statements with parameters, rows into structs, transactions |
 

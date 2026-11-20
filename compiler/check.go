@@ -204,6 +204,10 @@ type Checker struct {
 
 	writesMemo map[*FuncInst]*fnWrites // see checkTaskSharing
 
+	// serdeDefaults are struct fields' default values, checked for
+	// core.deserialize to fill missing fields with (check_serde.go)
+	serdeDefaults map[*Field]Expr
+
 	cfg *Config
 	// declared but unused warnings etc.
 	structList []*StructT

@@ -1,0 +1,82 @@
+{"name":"ryan","id":7,"hp":90,"team":"Blue","tags":["a","b\"c"],"nickname":null,"pos":{"x":1.5,"y":-0.25},"pair":[3,true],"rgb":[255,128,0],"score":0.1,"initial":"r","big":18446744073709551615}
+{
+  "name": "ryan",
+  "id": 7,
+  "hp": 90,
+  "team": "Blue",
+  "tags": [
+    "a",
+    "b\"c"
+  ],
+  "nickname": null,
+  "pos": {
+    "x": 1.5,
+    "y": -0.25
+  },
+  "pair": [
+    3,
+    true
+  ],
+  "rgb": [
+    255,
+    128,
+    0
+  ],
+  "score": 0.1,
+  "initial": "r",
+  "big": 18446744073709551615
+}
+same true
+ryan 7 90 Blue 2 b"c - 1.5 -0.25
+3 true 255 128 0 0.1 r 18446744073709551615 7
+q 65535 hp 100 Red 0 qq -1.0 2.0 -5 1.0 é 0 7
+ok   s hp 50 id 1 team Blue pair 0 false opt -1
+ok   s hp 3 id 1 team Blue pair 9 true opt 4
+ok   s hp 50 id 1 team Blue pair 0 false opt -1
+err  1:9: missing field "name"
+err  1:10: expected a string, got a number
+err  1:46: 101 is out of range 0..=100
+err  1:21: 70000 is out of range 0..=65535
+err  1:21: -1 is out of range 0..=65535
+err  1:21: expected an integer, got 1.5
+err  1:32: "Green" is not a Team
+err  1:51: expected an array of 2 elements
+err  1:57: expected an array of 2 elements
+err  1:47: duplicate field "name"
+err  1:39: expected a string key
+err  1:40: unexpected text after the document
+err  1:1: expected an object, got an array
+err  3:10: expected a string, got a bool
+err  1:47: expected an integer, got a string
+[1,2,3]
+[1,null,3]
+"a\"b\né"
+[1,"two",3.5]
+{"only":1}
+ints [1, 2, 3]
+grid 3 2.5 0 -0.5
+map 3 [1, 2] 0 [3]
+int 42 big 100
+str x	y
+bool true
+f32 0.1
+u64 18446744073709551615
+null -1 6
+team Red
+arr 5
+u8 err 1:1: 256 is out of range 0..=255
+u8 err 1:1: -1 is out of range 0..=255
+u8 err 1:1: expected an integer, got a string
+u8 err 1:1: expected an integer, got 1.5
+u8 err 1:1: expected an integer, got an array
+u8 err 1:1: unexpected end of input
+char err 1:1: expected a one-character string
+list err 1:7: unexpected character ']'
+list err JsonError.Mismatch(1, 5, "expected an integer, got a string")
+{"t":[1.0,2.5,-3.0],"r":[0.0,0.0,0.0,1.0],"cell":[-1,2]}
+2.5 -3.0 -1 same true
+vec3 err 1:7: expected an array of 3 elements
+{"name":"root","kids":[{"name":"a","kids":[]},{"name":"b","kids":[{"name":"c","kids":[]}]}]}
+tree 2 c same true
+{"id":3,"tag":"t"}
+4 u

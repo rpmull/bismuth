@@ -1,0 +1,81 @@
+ok   {"a":[1,2.5,-3,true,false,null],"s":"tab\tnl\nq\"bs\\sl/","o":{},"e":[]}
+ok   "café € 🚀 \u0001"
+ok   "raw UTF-8: café € 🚀"
+ok   42
+ok   [0,0,7,-12,9223372036854775807,-9223372036854775808,9.223372036854776e+18]
+ok   [1.0,0.1,-2.5,1000.0,0.01,1.5e+300,1.2345678901234568e+29,1e-06,2.2250738585072014e-308]
+ok   [3.141592653589793,1e+22,1e+23,5e-324,0.30000000000000004]
+err  1:1: unexpected end of input
+err  1:7: unexpected character ']'
+err  1:4: expected ',' or ']'
+err  1:6: expected ':' after the key
+err  1:9: expected a string key
+err  1:2: expected a string key
+err  1:2: leading zero in a number
+err  1:4: expected a digit after '.'
+err  1:3: expected a digit
+err  1:4: expected a digit in the exponent
+err  1:2: unexpected character '.'
+err  1:2: unexpected character '+'
+err  1:2: number out of range
+err  1:1: invalid literal (expected true)
+err  1:1: invalid literal (expected null)
+err  1:5: unexpected text after the document
+err  1:14: unterminated string
+err  1:6: invalid escape '\x'
+err  1:2: \u needs four hex digits
+err  1:2: unpaired surrogate in \u escape
+err  1:2: unpaired surrogate in \u escape
+err  1:5: control character in a string (escape it)
+err  4:5: invalid literal (expected false)
+err  1:15: unexpected character '@'
+err  1:3: invalid UTF-8 in a string
+err  1:3: invalid UTF-8 in a string
+err  1:3: invalid UTF-8 in a string
+err  1:3: invalid UTF-8 in a string
+err  1:3: invalid UTF-8 in a string
+err  1:1: unexpected character 'N'
+err  1:513: nesting deeper than 512
+version 2.0
+mesh 0, name cube
+missing -1 true true
+translation x 1.0 y 2.5
+scale as int 2, as float 2.0
+2.5 as int true
+by position 2.0 2
+duplicate key: last wins: last
+kinds object array int string null
+len 5 2 0
+has true false keys ["asset", "nodes", "count", "name", "name"]
+node 0: 3 members, first key mesh
+node 1: 2 members, first key children
+member version = "2.0"
+sum 0.5
+{"name":"ryan","hp":90,"tags":["a",0.5,null],"empty":{},"none":[]}
+{
+  "name": "ryan",
+  "hp": 90,
+  "tags": [
+    "a",
+    0.5,
+    null
+  ],
+  "empty": {},
+  "none": []
+}
+{
+    "name": "ryan",
+    "hp": 90,
+    "tags": [
+        "a",
+        0.5,
+        null
+    ],
+    "empty": {},
+    "none": []
+}
+removed true false: {"name":"ryan","hp":90,"empty":{},"none":[]}
+pretty scalar 1
+{"a":[1,2.5,-3,true,false,null,"\u0000\u001f\"\\"],"b":{"c":{}},"d":[[]],"e":1e+100} same true
+bytes [1,2]
+line 3 col 3: JsonError.Syntax(3, 3, "unexpected character 'x'")

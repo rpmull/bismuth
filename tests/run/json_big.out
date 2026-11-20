@@ -1,0 +1,6 @@
+input 3222651 bytes, output 2707463 bytes, pretty 4471464 bytes, 12000 elements
+active 4017, nested sum 24238, stable true true
+input checksum bdcca299a6648d9e
+output checksum 38915fe0da9eb130
+pretty checksum 75397a7e537bf070
+last {"id":11999,"name":"item-42237","price":42237.35,"pos":[237.5,-694.25,0.023],"active":false,"note":"line\n\"quoted\" café 🚀 8","tags":["a","bb","ccc"],"big":2124448610326711,"none":null,"nested":{"k":2,"empty":[],"obj":{}}}

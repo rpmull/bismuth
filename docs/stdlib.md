@@ -67,6 +67,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
+| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
@@ -516,6 +517,57 @@ clock steps back, so they sort by creation and keep database indexes
 compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
 `{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
 has no random bytes, which no supported OS does.
+
+## json
+
+`import std.encoding.json;` then `json.parse(text)`. Parsing is one pass
+over the bytes: strings without escapes are copied in one go, nothing is
+allocated per character, and numbers are read without going through text
+again where the result is exact. It is strict RFC 8259: no comments,
+trailing commas, leading zeros, `NaN` or single quotes; strings must be
+valid UTF-8 with control characters escaped, and `\u` escapes must pair
+their surrogates. Nesting stops at 512 levels. A `JsonError` is
+`Syntax(line, col, message)` or, from `decode`, `Mismatch(line, col,
+message)`; `e.message()` is `"line:col: message"`, the column counted in
+characters.
+
+A number without a fraction or an exponent that fits in an `int` is an
+`Int`; every other number is a `Float` (a number too large for an f64 is an
+error). Floats are written in the shortest form that reads back as the
+same f64 (`0.1`, `1.0`, `1e+30`), so writing what was parsed gives the same
+values back; NaN and the infinities, which JSON can't hold, are written as
+`null`. Objects keep their members in order; a repeated key keeps both
+members, and lookups find the last, as JavaScript does.
+
+```bismuth
+let doc = json.parse(text)?;
+let mesh = doc["nodes"][0]["mesh"].int() ?? -1;   // a missing key or index gives Null
+for node in doc["nodes"] { print(node["name"].str() ?? "unnamed"); }
+var o = json.object();
+ref o.set("hp", json.Value.Int(100));
+print(json.pretty(o));
+```
+
+`v["key"]` and `v[i]` return a place, not a copy, so walking a large
+document costs nothing; on a missing member they give a shared `Null`
+(assign through `set`, not through a missing index). `v[i]` on an object is
+its i-th member's value. `items()` and `members()` are slices of an
+array's elements and an object's members.
+
+**Typed encoding.** `json.encode(value)` and `json.decode<T>(text)` go
+straight between JSON text and Bismuth values, through code the compiler
+generates for each type (`core.serialize` and `core.deserialize`, which
+call a `Writer`'s and a `Reader`'s methods). A struct is an object of its
+non-`priv` fields by name; `List<T>`, tuples, fixed arrays, vectors and
+matrices are arrays; `Map<str, V>` is an object; an enum without data is
+its variant's name; `T?` is `null` or the `T`; a `char` is a one-character
+string. Decoding, a missing field takes its default value (a `T?` field
+without one is `null`), `priv` fields take their defaults, members the
+struct has no field for are skipped, and a missing field without a
+default, a duplicate key, a number outside the field's type or ranged type,
+or an array of the wrong length is a `Mismatch` error at its position.
+Enums with data, `Shared<T>`, pointers and maps with non-`str` keys have
+no JSON form yet and are compile errors.
 
 ## Compiler intrinsics
 
