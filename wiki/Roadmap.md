@@ -88,6 +88,12 @@ done.)
   values from environment variables, choices restricted to a set, a
   `--no-name` form for bools, and shell completion scripts.
 
+- **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
+  CSV rows and TOML tables into structs by field name, which needs the
+  compiler to give per-type field names (shared with the JSON work);
+  CSV over `net` streams (their reads are async); keeping comments and
+  layout when a TOML document is edited and written back; TOML 1.1.
+
 ## Open design questions
 
 These are from the [spec](../docs/spec.md#open-questions) and are

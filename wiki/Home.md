@@ -57,6 +57,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Command-line flags](Command-Line-Flags.md) | `std.cli`: declared flags, positional arguments, subcommands, generated `--help`, errors with suggestions |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
+| [Data formats](Data-Formats.md) | `std.encoding.csv` (a streaming CSV reader and writer) and `std.encoding.toml` (TOML 1.0, read and written) |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 

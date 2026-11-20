@@ -19,6 +19,7 @@
 - [Windows and graphics](Graphics-and-Windows.md)
 - [User interfaces](User-Interfaces.md)
 - [Gamepads](Gamepads.md)
+- [Data formats](Data-Formats.md)
 - [C interop](C-Interop.md)
 
 **Reference**

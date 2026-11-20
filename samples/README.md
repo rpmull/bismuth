@@ -21,6 +21,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
 | `processes.bi` | `import std.os.process`: starting copies of itself as workers, arguments, piped stdin and stdout, exit codes |
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
+| `dataformats.bi` | `import std.encoding.toml` and `std.encoding.csv`: a TOML config ranks the rows of a CSV table, written back out as CSV |
 | `gamepad_menu.bi` | `import std.gamepad`: a virtual pad's events (`ButtonDown`, `Connected`) and deadzoned stick driving a menu, no hardware needed |
 
 ## Running them
