@@ -1,0 +1,20 @@
+[] [] [] [] []
+[f] [Zg==] [Zg] [66] [66]
+[fo] [Zm8=] [Zm8] [666f] [666F]
+[foo] [Zm9v] [Zm9v] [666f6f] [666F6F]
+[foob] [Zm9vYg==] [Zm9vYg] [666f6f62] [666F6F62]
+[fooba] [Zm9vYmE=] [Zm9vYmE] [666f6f6261] [666F6F6261]
+[foobar] [Zm9vYmFy] [Zm9vYmFy] [666f6f626172] [666F6F626172]
+std +/+/PgA= url -_-_PgA= url raw -_-_PgA raw +/+/PgA
+lengths 8 7 0
+round trips true
+wrapped [102, 111, 111, 98, 97, 114] padded url [251, 255, 191, 191, 62, 0]
+bad [Zm9v!] true
+bad [Z] true
+bad [Zm9vY] true
+bad [Zg=] true
+bad [Zg===] true
+bad [Zg==Zg==] true
+bad [=Zg] true
+bad [Zm9v=] true
+hex [0, 255, 127, 128] [] odd true bad true ParseError.Invalid("0x12")
