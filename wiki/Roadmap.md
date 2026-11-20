@@ -16,7 +16,7 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | `gfx` learns to draw: buffers, images, samplers, pipelines, bindings, per-thread encoders, draws; Vulkan dynamic rendering; D3D11 and Metal to match; a new **Direct3D 12** backend; triangle and sprite examples; benchmarks against bgfx. |
 | [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | **Done.** Functions marked `@vertex`, `@fragment` or `@compute`, in a checked subset of the language (scalars, vectors, `mat4`, structs, fixed arrays, control flow), compile to SPIR-V, MSL and HLSL with no external toolchain; `core.shader(fn)` embeds them at compile time. Vertex layouts and bindings come from the struct types; the same functions run on the CPU and in the interpreter, and CI runs a compute shader on Vulkan (lavapipe) against the CPU. Built-in color, sprite and GUI shaders are in `std.gfx`. Next: `match`, `ref` parameters, more texture kinds. See [`docs/shaders.md`](../docs/shaders.md). |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
-| [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | An immediate-mode GUI on `gfx` (`if ui.button("Save") { ... }`): layout, widgets, a TrueType rasterizer and glyph atlas, text input with IME, clipboard, DPI scaling; later an accessibility tree. |
+| [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; frames come out as vertices, indices and draw commands, which a CPU renderer draws with the GUI shaders for the tests ([User interfaces](User-Interfaces.md)). Left: drawing through `gfx` once #16 lands (the design is in [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice)), text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
 
 Recently finished: running programs with `std.os.process` (arguments as a
 list with no shell, pipes, exit codes and signals, environment and working
@@ -36,7 +36,7 @@ in a bound error value (#22).
 ### Suggested order of the graphics work
 
 1. Renderer slice 2 (#16)
-2. `std ui`, text rendering and input (#21)
+2. `std ui` on the GPU, text input and IME (#21; the CPU side is in)
 
 (Native Wayland, #18, `.app` bundles with Windows resources, #19,
 struct-valued C callbacks on Windows, #20, and Bismuth shaders, #17, are
@@ -51,6 +51,7 @@ done.)
 | HTTP/2, `gzip`, cookies, streaming request/response bodies | not yet; bodies are read whole into memory |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
+| Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
 ## Toolchain and compiler
 

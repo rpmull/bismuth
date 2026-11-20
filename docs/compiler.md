@@ -544,6 +544,8 @@ Not implemented yet:
   profiles (#8).
 - In C bindings: extern variables, bit-fields, unions with named members
   and typed function pointers (see [c-interop.md](c-interop.md#status)).
+- Gamepads on macOS: `std.gamepad` returns `GamepadError.Unsupported`
+  there until it has an IOKit HID backend ([stdlib.md](stdlib.md#gamepad)).
 - Tasks run on their own OS threads. `parallel for` runs on the shared
   pool. Cancellation is cooperative: blocking std operations (sleep,
   channels, sockets) check it.
