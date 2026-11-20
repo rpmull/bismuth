@@ -45,6 +45,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          echo "testing ${GITHUB_SHA:0:7}; ${GITHUB_REF#refs/heads/} is at ${head:0:7}"
           if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
             echo "::error::superseded by ${head:0:7}, a newer push to this branch"
             exit 1
@@ -107,6 +108,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          echo "testing ${GITHUB_SHA:0:7}; ${GITHUB_REF#refs/heads/} is at ${head:0:7}"
           if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
             echo "::error::superseded by ${head:0:7}, a newer push to this branch"
             exit 1
@@ -142,6 +144,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          echo "testing ${GITHUB_SHA:0:7}; ${GITHUB_REF#refs/heads/} is at ${head:0:7}"
           if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
             echo "::error::superseded by ${head:0:7}, a newer push to this branch"
             exit 1
@@ -170,6 +173,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          echo "testing ${GITHUB_SHA:0:7}; ${GITHUB_REF#refs/heads/} is at ${head:0:7}"
           if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
             echo "::error::superseded by ${head:0:7}, a newer push to this branch"
             exit 1
