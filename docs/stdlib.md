@@ -48,7 +48,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
-| `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)` |
+| `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
+| `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
@@ -409,3 +410,139 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## time
+
+`import std.time;`. Two clocks, which must not be mixed up:
+
+- `time.now() : Instant` reads the **monotonic** clock. It never goes back
+  and its zero is arbitrary; use it to measure elapsed time (`a - b`,
+  `i.elapsed()`), for timeouts and frame loops.
+- `Timestamp.now()` reads the **wall clock**: Unix time, seconds since
+  1970-01-01T00:00:00Z. It names the same instant everywhere, so it is what
+  to store, send and show, but the system can step it backwards or
+  forwards (manual changes, NTP), so never time anything with it.
+  `time.unixMillis()` is the same clock in milliseconds.
+
+The calendar is the proleptic Gregorian one (dates before 1582 counted as
+if the Gregorian rules already applied; year 0 is 1 BC) with no leap
+seconds, as in ISO 8601 and Unix time. Dates convert to day counts with
+Howard Hinnant's `days_from_civil` and `civil_from_days`, so every
+conversion is a handful of integer operations with no tables or loops.
+Years run from `MIN_YEAR` (-999999) to `MAX_YEAR` (999999). None of the
+types below allocates, except a named `Zone`'s shared table and the
+strings the text functions return.
+
+| Type | What | Methods |
+|---|---|---|
+| `Date { year, month, day }` | a calendar date | `new(y, m, d) : Date ! TimeError` (checked), `fromUnixDays(n)`, `fromOrdinal(y, n)`, `fromIsoWeek(y, w, Weekday)`, `unixDays` `isValid` `weekday` `dayOfYear` `isoWeek` (`IsoWeek { year, week }`) `isLeapYear` `daysInMonth` `addDays` `addMonths` `addYears` (clamping the day: 01-31 + 1 month is 02-28 or 02-29) `daysUntil` `at(Time)` `atMidnight` `strftime`, `parse` (`YYYY-MM-DD`), `<` |
+| `Time { hour, minute, second, nano }` | a time of day | `new(h, m, s = 0, nano = 0)` (checked), `fromSecondOfDay`, `secondOfDay` `isValid` `strftime`, `parse` (`HH:MM[:SS[.f]]`), `<` |
+| `DateTime { date, time }` | both, with no zone | `new(y, mo, d, h = 0, mi = 0, s = 0, nano = 0)`, `fromUnix(secs, nano)` (read in UTC), `year` ... `nano` `weekday` `dayOfYear` `isoWeek` `unixSeconds` `asUtc` `withOffset(secs)` (to a `Timestamp`), `addDays` `addMonths` `addYears`, `+ Duration`, `minus(Duration)`, `a - b : Duration`, `strftime`, `parse`, `<` |
+| `Timestamp { secs, nanos }` | a wall-clock instant: Unix seconds, and nanoseconds 0 to 999999999 | `now()`, `fromUnix(secs, nanos)`, `fromUnixMillis`, `fromUnixNanos`, `unixMillis` `unixNanos`, `utc() : DateTime`, `inZone(zone)` `local()` `: ZonedDateTime`, `+ Duration`, `minus(Duration)`, `a - b : Duration` (panics past 292 years), `rfc3339` `strftime`, `parse` (RFC 3339), `<` |
+| `Zone` | a time zone; cheap to copy | `Zone.utc()`, `Zone.fixed(secs)`, `Zone.load(name, dir = "")`, `Zone.fromTzif(name, bytes)`, `Zone.posix(rule)`; `name` `isFixed` `offsetAt(ts)` `infoAt(ts) : ZoneOffset { seconds, dst, abbr }` `nextTransition(ts) : Timestamp?` `resolve(DateTime) : LocalResult` `at(DateTime) : ZonedDateTime` `now()` |
+| `ZonedDateTime { local, offset, timestamp, zone }` | an instant and its wall-clock reading in a zone | `ZonedDateTime.of(ts, zone)`, `date` `time` `year` ... `nano` `weekday` `abbr` `isDst` `withZone`, `addDays` `addMonths` `addYears` (calendar: the same wall-clock time, resolved again), `+ Duration` `minus` (exact time), `a - b`, `<` (by instant), `rfc3339` `strftime` |
+| `Weekday` | `Monday` to `Sunday` | `number` (ISO: 1 to 7), `fromNumber`, `name`, `shortName` |
+
+Also `isLeapYear(y)`, `daysInMonth(y, m)`, `daysInYear(y)`,
+`daysFromCivil(y, m, d)`, `civilFromDays(n)`, `monthName(m)`,
+`monthShortName(m)`, and `hours(n)`, `days(n)`, `weeks(n)` for the
+`Duration`s the prelude has no suffix for. Errors are `TimeError`:
+`OutOfRange(what)`, `BadFormat(text, why)`, `UnknownZone(name)`,
+`BadZoneData(name)`.
+
+**Zones.** `Zone.load("Europe/Paris")` reads a TZif file (RFC 8536,
+versions 1 to 4, including the TZ rule at the end of version 2+ files that
+covers times after the table, which "slim" files rely on): from `dir` when
+given, else from the directory in `ZONEINFO` when set, else from
+`/usr/share/zoneinfo` (and `/usr/lib/zoneinfo`, `/usr/share/lib/zoneinfo`,
+`/etc/zoneinfo`). Windows has no zone files, so there `load` needs `dir`
+or `ZONEINFO`; `"UTC"` loads anywhere. `localZone()` is `TZ` when it is
+set (empty for UTC, a zone name, a path to a TZif file, or a POSIX rule
+such as `CET-1CEST,M3.5.0,M10.5.0/3`, with or without a leading `:`), else
+`/etc/localtime` on Linux and macOS, and on Windows the system setting from
+`GetDynamicTimeZoneInformation`, turned into a rule (its current rule is
+applied to every year). Whatever can't be read gives UTC, as C's `tzset`
+does. A zone's offsets are seconds east of UTC.
+
+**Gaps and overlaps.** `zone.resolve(local)` maps a wall-clock reading to
+instants: `Unique`; `Overlap` when the clocks went back and it happened
+twice (`earlier` and `later`); or `Gap` when the clocks jumped over it
+(`earlier` is the reading taken with the offset after the jump, `later`
+with the one before). `zone.at(local)` takes the later one in a gap (so
+02:30 in a 02:00 to 03:00 jump is 03:30) and the earlier one in an
+overlap, as RFC 5545 and JavaScript's Temporal do by default. Both look a
+day either side of the reading, which is enough for every real zone.
+
+**Text.** `print` shows `Date`, `Time`, `DateTime` and `Timestamp` in
+ISO 8601 and RFC 3339 form (`2024-02-29`, `09:05:07.12`,
+`2024-02-29T09:05:07.12`, `2024-02-29T14:05:07.12Z`; fractions without
+trailing zeros; years outside 0 to 9999 with a sign) and a
+`ZonedDateTime` with its offset (`2024-02-29T09:05:07.12-05:00`, `Z` for
+UTC, `+HH:MM:SS` for historical offsets that aren't whole minutes).
+`parseRfc3339(s) : ZonedDateTime ! TimeError` reads RFC 3339 into a
+fixed-offset zone; it also takes `t`, `z` and a space for `T`, `+HHMM` and
+`+HH` offsets, a comma before the fraction, and more than nine fraction
+digits (the rest are dropped). Leap seconds (`:60`) are refused.
+
+`strftime(pattern)` on every type takes these directives; anything else is
+copied as written. `%-d` (and so on) drops the padding. English names only.
+
+| | | | |
+|---|---|---|---|
+| `%Y` year (4+ digits) | `%y` year % 100 | `%C` century | `%G` ISO week year |
+| `%m` month 01-12 | `%d` day 01-31 | `%e` day, space-padded | `%j` day of year 001-366 |
+| `%H` hour 00-23 | `%I` hour 01-12 | `%p` AM/PM | `%M` minute |
+| `%S` second | `%L` milliseconds | `%f` microseconds | `%N` nanoseconds |
+| `%a` `Mon` | `%A` `Monday` | `%b` `%h` `Jan` | `%B` `January` |
+| `%u` weekday 1-7, Monday 1 | `%w` weekday 0-6, Sunday 0 | `%V` ISO week 01-53 | `%s` Unix seconds |
+| `%F` `%Y-%m-%d` | `%T` `%H:%M:%S` | `%R` `%H:%M` | `%n` `%t` `%%` |
+| `%z` `-0500` | `%:z` `-05:00` | `%Z` `EST` | |
+
+`%z`, `%Z` and `%s` know the offset on a `ZonedDateTime` and a `Timestamp`
+(UTC); on a `DateTime`, `%z` and `%Z` print nothing and `%s` reads it as
+UTC.
+
+## cli
+
+`import std.cli;`. A `Command` declares flags, positional arguments and
+subcommands; `parse(args)` reads a `List<str>` (the arguments without the
+program's name) into `Matches`, or stops with a `CliError`. Tests pass
+their own lists; `parseOs()` reads `os.args()` from index 1, and with
+`parseOrExit(args)` prints the help and exits with 0 on `--help`, or
+prints the error and usage to stderr and exits with 2.
+
+| Declare (`ref cmd.…`) | Read (`m.…`) | |
+|---|---|---|
+| `boolFlag(name, short = null, help = "")` | `bool(name)` | false unless given; `--name=true/false` (also `yes/no`, `on/off`, `1/0`) |
+| `intFlag(name, short, help, def = 0, required = false, valueName = "N")` | `int(name)` | read with `str.parseInt` |
+| `floatFlag(..., f64 def = 0.0, ..., valueName = "X")` | `float(name)` | read with `str.parseFloat` |
+| `strFlag(..., str def = "", ..., valueName = "VALUE")` | `str(name)` | |
+| `listFlag(name, short, help, required, valueName)` | `list(name)` | repeatable; values in order |
+| `arg(name, help = "", required = true)` | `str(name)` | the next positional argument, `""` when absent |
+| `restArgs(name, help = "", required = false)` | `list(name)` | the remaining positional arguments |
+| `command(sub)` | `command`, `sub() : Matches?` | a subcommand; its name is the first positional argument, and the words after it are its own |
+
+`isSet(name)` reports whether a flag or argument was given. Reading an
+undeclared name, or one of another kind, panics. Declaring a flag name
+twice, a short form longer than one character, or positional arguments
+beside subcommands panics too: those are mistakes in the program.
+
+Accepted forms: `--name value`, `--name=value`, `-n value`, `-nvalue`,
+`-n=value`; bundled short bools ending in at most one value flag
+(`-vkw 640`); `--` to end the flags; `-` and negative numbers (`-3`, when
+no short flag is a digit) as positionals. `--help` and `-h` (unless the
+program declares them) stop parsing with a `Help` error whose message is
+the generated help: the about text, a usage line, and aligned
+`Arguments`, `Options` (with defaults, `(required)` and `(repeatable)`)
+and `Commands` sections.
+
+`CliError { kind, message, suggestion, usage, command }`: `kind` is an
+`ErrorKind` (`Help`, `UnknownFlag`, `MissingValue`, `BadValue`,
+`MissingFlag`, `MissingArg`, `UnexpectedArg`, `UnknownCommand`,
+`MissingCommand`); `message` is one line, as `unknown flag --verbos (did
+you mean --verbose?)`, and is what printing the error shows;
+`suggestion` is the closest declared flag or command within about one edit
+per three letters (optimal string alignment distance, so swapped
+neighbours count as one edit), or `""`; `usage` and `command` are the
+usage line and full name (`git remote add`) of the command that failed.
+

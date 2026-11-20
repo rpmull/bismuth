@@ -76,6 +76,18 @@ done.)
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 
+## Standard library
+
+- **Dates and times** (`std.time`): parsing by a `strftime` pattern
+  (`strptime`); names of months and days in languages other than English;
+  leap seconds (Unix time, and so `std.time`, has none); on Windows, the
+  zone's history (`GetTimeZoneInformationForYear` per year, where today the
+  current rule is applied to every year) and IANA names without a
+  `ZONEINFO` directory (Windows ships no zone files).
+- **Command-line flags** (`std.cli`): flags inherited by subcommands,
+  values from environment variables, choices restricted to a set, a
+  `--no-name` form for bools, and shell completion scripts.
+
 ## Open design questions
 
 These are from the [spec](../docs/spec.md#open-questions) and are

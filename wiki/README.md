@@ -12,6 +12,8 @@ Start at **[Home](Home.md)**.
 | [For C++ programmers](Coming-From-CPP.md) | [User interfaces](User-Interfaces.md) | |
 | [Inheritance and components](Inheritance-and-Components.md) | | |
 | | [C interop](C-Interop.md) | |
+| | [Dates and times](Dates-and-Times.md) | |
+| | [Command-line flags](Command-Line-Flags.md) | |
 | | [Gamepads](Gamepads.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
