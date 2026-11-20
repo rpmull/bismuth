@@ -1638,3 +1638,57 @@ fn removeBoundsChecks(ref ir.Func f) : bool {
     }
     changed
 }
+
+// loopDepth counts, for each block, the natural loops containing it.
+fn loopDepth(view ir.Func f) : List<int> {
+    let nb = f.blocks.len();
+    var depth = util.ints(nb, 0);
+    if nb == 0 { return depth; }
+    var rpoNum = util.ints(nb, -1);
+    var preds = List<List<int>>.withCapacity(nb);
+    var i = 0;
+    while i < nb {
+        ref preds.push(List<int>());
+        i += 1;
+    }
+    let idom = dominators(f, ref rpoNum, ref preds);
+    // one body per header (back edges to one header form one loop)
+    var headerOf = util.ints(nb, -1);
+    var bodies = List<List<bool>>();
+    var b = 0;
+    while b < nb {
+        if idom[b] >= 0 {
+            var q = 0;
+            while q < f.succCount(b) {
+                let h = f.succAt(b, q);
+                if dominates(idom, h, b) {
+                    if headerOf[h] < 0 {
+                        headerOf[h] = bodies.len();
+                        ref bodies.push(util.bools(nb, false));
+                    }
+                    let li = headerOf[h];
+                    bodies[li][h] = true;
+                    var work = List<int>();
+                    ref work.push(b);
+                    while work.len() > 0 {
+                        let x = work[work.len() - 1];
+                        ref work.truncate(work.len() - 1);
+                        if bodies[li][x] { continue; }
+                        bodies[li][x] = true;
+                        for pb in preds[x] { if !bodies[li][pb] { ref work.push(pb); } }
+                    }
+                }
+                q += 1;
+            }
+        }
+        b += 1;
+    }
+    for body in bodies {
+        i = 0;
+        while i < nb {
+            if body[i] { depth[i] += 1; }
+            i += 1;
+        }
+    }
+    depth
+}

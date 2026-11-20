@@ -11,6 +11,7 @@
 import ir;
 import x86;
 import util;
+import opt;
 
 const LOC_NONE = 0;
 const LOC_REG = 1;
@@ -227,17 +228,48 @@ impl Cg {
                 q += 1;
             }
         }
-        // reachable blocks in index order: a bounds check's panic block sits
-        // right after the check, which keeps live intervals short
+        // a trace layout: after each block, an unplaced successor (a jump's
+        // target, else the not-taken side of a branch) so it falls through;
+        // otherwise the lowest unplaced block. Blocks that call a function
+        // that never returns (the panics) go last.
         self.order = List<int>();
         self.layoutOf = util.ints(nb, -1);
+        var cold = util.bools(nb, false);
         i = 0;
         while i < nb {
             if reach[i] {
-                self.layoutOf[i] = self.order.len();
-                ref self.order.push(i);
+                for ins in f.blocks[i] {
+                    if f.op[ins] == ir.O_CALL && self.noReturn[f.imm[ins]] { cold[i] = true; }
+                }
             }
             i += 1;
+        }
+        var next = 0;
+        var cur = 0;
+        while cur >= 0 {
+            self.layoutOf[cur] = self.order.len();
+            ref self.order.push(cur);
+            var pick = -1;
+            let ns = f.succCount(cur);
+            if ns == 1 {
+                let t = f.succAt(cur, 0);
+                if self.layoutOf[t] < 0 && !cold[t] { pick = t; }
+            } else if ns == 2 {
+                let e = f.succAt(cur, 1);
+                let t = f.succAt(cur, 0);
+                if self.layoutOf[e] < 0 && !cold[e] { pick = e; }
+                else if self.layoutOf[t] < 0 && !cold[t] { pick = t; }
+            }
+            if pick < 0 {
+                while next < nb && (!reach[next] || cold[next] || self.layoutOf[next] >= 0) { next += 1; }
+                if next < nb { pick = next; }
+            }
+            if pick < 0 {
+                var c = 0;
+                while c < nb && (!reach[c] || self.layoutOf[c] >= 0) { c += 1; }
+                if c < nb { pick = c; }
+            }
+            cur = pick;
         }
     }
 
@@ -798,26 +830,11 @@ impl Cg {
     // blocks from h to b a loop.
     fn spillWeights(view self, view ir.Func f) : List<int> {
         let nl = self.order.len();
-        var depth = util.ints(nl + 1, 0);
+        let depthOf = opt.loopDepth(f);
+        var weight = util.ints(f.nvregs, 0);
         var li = 0;
         while li < nl {
-            let b = self.order[li];
-            var q = 0;
-            while q < f.succCount(b) {
-                let h = self.layoutOf[f.succAt(b, q)];
-                if h >= 0 && h <= li {
-                    depth[h] += 1;
-                    depth[li + 1] -= 1;
-                }
-                q += 1;
-            }
-            li += 1;
-        }
-        var weight = util.ints(f.nvregs, 0);
-        var d = 0;
-        li = 0;
-        while li < nl {
-            d += depth[li];
+            let d = depthOf[self.order[li]];
             var w = 1;
             var k = 0;
             while k < d && k < 6 {
