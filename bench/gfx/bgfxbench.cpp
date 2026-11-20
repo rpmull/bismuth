@@ -407,10 +407,12 @@ int main(int argc, char** argv) {
     bgfx::renderFrame();     // no render thread: frame() renders on this one
     bgfx::Init init;
     init.type = g.renderer;
-    init.resolution.width = W;
-    init.resolution.height = H;
+    // no window: bgfx's headless mode, whose backbuffer is 0x0; the frame
+    // buffer below is the target
+    init.resolution.width = 0;
+    init.resolution.height = 0;
     init.resolution.reset = BGFX_RESET_NONE;
-    init.platformData.nwh = nullptr;      // no window: draw into a frame buffer
+    init.platformData.nwh = nullptr;
     init.limits.maxEncoders = 9;
     if (!bgfx::init(init)) {
         fprintf(stderr, "bgfx::init failed for %s\n", g.backend.c_str());
