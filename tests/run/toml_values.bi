@@ -1,6 +1,7 @@
 // std.encoding.toml: reading values, building and writing documents, errors.
 import std.encoding.toml;
 import std.io.fs;
+import std.time;
 
 fn check(str label, str text) {
     match toml.parse(text) {
@@ -22,7 +23,7 @@ fn main() : void ! toml.TomlError {
     print("limits {names.join(" ")} ({limits.len()} {limits[0].typeName()})");
     let started = doc.getDateTime("started");
     if started != null {
-        print("started {started} kind {started.kind} hour {started.hour} ms {started.nanos / 1000000} offset {started.offset}");
+        print("started {started} kind {started.kind} hour {started.time.hour} ms {started.time.nano / 1000000} offset {started.offset}s, a {started.date.weekday()}, unix {started.instant()?.secs ?? 0}");
     }
     for key in ["local", "day", "alarm"] {
         let v = doc.get(key);
@@ -61,7 +62,7 @@ fn main() : void ! toml.TomlError {
     var ports = db.getArray("ports") ?? toml.Array.new();
     ref ports.push(toml.Value.Integer(5432));
     ref ports.push(toml.Value.Float(1.5));
-    ref ports.push(toml.Value.DateTime(toml.DateTime { kind: .LocalDate, year: 2026, month: 1, day: 2 }));
+    ref ports.push(toml.Value.DateTime(toml.DateTime { kind: .LocalDate, date: time.Date { year: 2026, month: 1, day: 2 } }));
     ref cfg.set("odd key", toml.Value.Integer(2));
     printRaw(toml.encode(cfg));
     print("snapshot {snapshot}");

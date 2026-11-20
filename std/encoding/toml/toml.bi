@@ -8,6 +8,8 @@
 // Tables and arrays are handles: copying one shares it, as copying a
 // Shared does, so walking a tree copies no data. Use deepCopy() for a copy.
 
+import std.time;
+
 enum TomlError {
     Syntax(int line, int col, str why),
 }
@@ -25,43 +27,40 @@ impl TomlError {
 
 enum DateKind { OffsetDateTime, LocalDateTime, LocalDate, LocalTime }
 
-// DateTime is any of TOML's four date and time values; kind says which
-// fields mean something. offset is in minutes east of UTC.
+// DateTime is any of TOML's four date and time values, on std.time's
+// Date and Time; kind says which parts mean something. offset is in
+// seconds east of UTC, as in std.time. A second of 60 (a leap second)
+// is kept as written.
 struct DateTime {
     DateKind kind;
-    int year = 0;
-    int month = 0;
-    int day = 0;
-    int hour = 0;
-    int minute = 0;
-    int second = 0;
-    int nanos = 0;
+    time.Date date = time.Date { year: 0 };
+    time.Time time = time.Time {};
     int offset = 0;
 
     fn hasDate(view self) : bool { self.kind != DateKind.LocalTime }
     fn hasTime(view self) : bool { self.kind != DateKind.LocalDate }
 
+    // local is the date and time without the offset.
+    fn local(view self) : time.DateTime { time.DateTime { date: self.date, time: self.time } }
+
+    // instant is the moment an offset date-time names.
+    fn instant(view self) : time.Timestamp? {
+        if self.kind != DateKind.OffsetDateTime { return null; }
+        self.local().withOffset(self.offset)
+    }
+
     // format writes RFC 3339, as TOML does.
     fn format(view self, ref StrBuf b, str spec) {
         if self.hasDate() {
-            ref b.write("{self.year:04}-{self.month:02}-{self.day:02}");
+            ref b.write("{self.date}");
             if self.hasTime() { ref b.writeByte(84); }
         }
-        if self.hasTime() {
-            ref b.write("{self.hour:02}:{self.minute:02}:{self.second:02}");
-            if self.nanos > 0 {
-                var digits = "{self.nanos:09}";
-                var n = 9;
-                while n > 1 && digits.byteAt(n - 1) == 48 { n -= 1; }
-                ref b.writeByte(46);
-                ref b.write(digits.sub(0, n));
-            }
-        }
+        if self.hasTime() { ref b.write("{self.time}"); }
         if self.kind == DateKind.OffsetDateTime {
             if self.offset == 0 {
                 ref b.writeByte(90);
             } else {
-                let o = self.offset < 0 ? -self.offset : self.offset;
+                let o = (self.offset < 0 ? -self.offset : self.offset) / 60;
                 ref b.write("{self.offset < 0 ? "-" : "+"}{o / 60:02}:{o % 60:02}");
             }
         }
@@ -355,15 +354,6 @@ fn hexVal(u8 c) : int {
     if c <= 57 { return int(c - 48); }
     if c >= 97 { return int(c - 87); }
     int(c - 55)
-}
-
-fn daysIn(int year, int month) : int {
-    if month == 2 {
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-        return leap ? 29 : 28;
-    }
-    if month == 4 || month == 6 || month == 9 || month == 11 { return 30; }
-    31
 }
 
 impl Parser {
@@ -1029,8 +1019,9 @@ impl Parser {
         if !(self.digits(start, 4) && self.at(start + 4) == MINUS && self.digits(start + 5, 2) && self.at(start + 7) == MINUS && self.digits(start + 8, 2)) {
             return self.fail(start, "invalid date");
         }
-        var d = DateTime { kind: .LocalDate, year: self.num(start, 4), month: self.num(start + 5, 2), day: self.num(start + 8, 2) };
-        if d.month < 1 || d.month > 12 || d.day < 1 || d.day > daysIn(d.year, d.month) { return self.fail(start, "invalid date"); }
+        var d = DateTime { kind: .LocalDate, date: time.Date { year: self.num(start, 4), month: self.num(start + 5, 2), day: self.num(start + 8, 2) } };
+        let dd = d.date;
+        if dd.month < 1 || dd.month > 12 || dd.day < 1 || dd.day > time.daysInMonth(dd.year, dd.month) { return self.fail(start, "invalid date"); }
         self.pos = start + 10;
         let sep = self.peek();
         let timeNext = sep == 84 || sep == 116 || (sep == SPACE && self.digits(self.pos + 1, 2) && self.at(self.pos + 3) == COLON);
@@ -1051,7 +1042,7 @@ impl Parser {
             let h = self.num(o, 2);
             let m = self.num(o + 3, 2);
             if h > 23 || m > 59 { return self.fail(self.pos, "invalid offset"); }
-            d.offset = (z == MINUS ? -1 : 1) * (h * 60 + m);
+            d.offset = (z == MINUS ? -1 : 1) * (h * 3600 + m * 60);
             d.kind = .OffsetDateTime;
             self.pos = o + 5;
         }
@@ -1065,11 +1056,12 @@ impl Parser {
         if !(self.digits(t, 2) && self.at(t + 2) == COLON && self.digits(t + 3, 2) && self.at(t + 5) == COLON && self.digits(t + 6, 2)) {
             return self.fail(t, "invalid time");
         }
-        d.hour = self.num(t, 2);
-        d.minute = self.num(t + 3, 2);
-        d.second = self.num(t + 6, 2);
-        if d.hour > 23 || d.minute > 59 || d.second > 60 { return self.fail(t, "invalid time"); }
+        let hour = self.num(t, 2);
+        let minute = self.num(t + 3, 2);
+        let second = self.num(t + 6, 2);
+        if hour > 23 || minute > 59 || second > 60 { return self.fail(t, "invalid time"); }
         self.pos = t + 8;
+        var nano = 0;
         if self.peek() == DOT {
             self.pos += 1;
             var k = 0;
@@ -1085,8 +1077,9 @@ impl Parser {
                 ns *= 10;
                 k += 1;
             }
-            d.nanos = ns;
+            nano = ns;
         }
+        d.time = time.Time { hour: hour, minute: minute, second: second, nano: nano };
         if d.kind == DateKind.LocalTime && (isBare(self.peek()) || self.peek() == COLON || self.peek() == DOT || self.peek() == PLUS) {
             return self.fail(t, "invalid time");
         }
