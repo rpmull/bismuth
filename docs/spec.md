@@ -115,7 +115,7 @@ let u16 n = id;               // error: EntityId is not u16
 
 ### Generics
 
-Generics use angle brackets. Constraints follow `:`.
+Generics use angle brackets. Constraints follow `:`; a struct name as a constraint accepts that struct and the structs extending it ([Inheritance](#inheritance-and-virtual-methods)).
 
 ```bismuth
 fn max<T: Ord>(T a, T b) : T { a > b ? a : b }
@@ -225,15 +225,22 @@ let log   = (str msg) => { print("[game] {msg}"); };
 
 ### Methods
 
-Methods go in an `impl` block. The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
+Methods are written in the struct's body, after or among its fields, or in an `impl` block of the type (which is how methods are added to enums, to types from other modules, and to every instance of a generic type at once). The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A function without a receiver is a static function, called on the type (`Counter.make(5)`). A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
 
 ```bismuth
-impl Player {
+struct Player {
+    str name;
+    Hp  hp = 100;
+
     fn isAlive(view self) : bool { self.hp > 0 }
 
     fn takeHit(ref self, int dmg) {
         self.hp = Hp.clamp(self.hp - dmg);
     }
+}
+
+impl Player {
+    fn named(str name) : Player { Player { name: name } }
 }
 
 ref player.takeHit(25);     // `ref` marks the mutating call
@@ -328,6 +335,49 @@ let label = match hp {
 
 Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
 
+## Inheritance and virtual methods
+
+A struct can extend one other struct. It starts with all of the base's fields, at the same offsets, and gets all of its methods. There are no constructors, no access levels beyond `priv`, no multiple inheritance and no hidden allocation: a derived struct is a struct, built with a literal that names the base's fields too.
+
+```bismuth
+struct Component {
+    int  entity;
+    bool enabled = true;
+
+    virtual fn start(ref self) { }               // a hook with a default
+    virtual fn update(ref self, f32 dt) { }
+    virtual fn name(view self) : str;            // required: no default
+
+    fn describe(view self) : str { "{self.name()}#{self.entity}" }
+}
+
+struct Spinner : Component {
+    f32 speed = 90.0;
+    f32 angle = 0.0;
+
+    fn update(ref self, f32 dt) { self.angle += self.speed * dt; }
+    fn name(view self) : str { "spinner" }
+}
+
+let s = Spinner { entity: 1, speed: 45.0 };
+print(s.describe());                              // spinner#1
+```
+
+- **`virtual fn`** marks a method that structs extending this one may replace. A derived struct replaces it by declaring a method with the same name, receiver mode, parameters and result; anything else is an error, and so is declaring a method with the name of one of the base's methods that is not virtual. A virtual method takes `view self` or `ref self`, has no type parameters and is not `async`.
+- **Required methods** are virtual methods written with `;` instead of a body. A struct whose own or inherited set of methods still has one can't be built (no literal, no `new`); structs extending it that give it a body can.
+- **`super.m(...)`** calls the base's version of `m` from a method of a derived struct, with no dispatch: `ref super.update(dt);`.
+- **Passing.** A derived struct is passed by `view` or `ref` wherever its base is expected (`fn draw(view Component c)` takes a `Spinner`), with no copy and no conversion: the base is its prefix. It is not converted to its base by value (`let Component c = spinner;` is an error); a base method taking `self` by copy receives a copy of the base part only.
+- **Families of objects.** `Shared<Spinner>` converts to `Shared<Component>` (and `Weak` likewise), so lists of mixed components are `List<Shared<Component>>`. Calling a virtual method through the handle runs the object's own method, and dropping the last handle drops the whole object, its derived fields included, running each level's `drop` from the most derived down.
+- **Type tests.** `x is Spinner` is a `bool`; `x as Spinner` turns a `Shared<Component>` (or `Shared<Component>?`) into a `Shared<Spinner>?` that is `null` when the object is something else.
+- **Generic bounds.** A struct name is a bound: `fn firstOf<T: Component>(...)` accepts `Component` and the structs extending it.
+- **Assignment through a reference** replaces the base part and keeps the object what it is: in `fn reset(ref Component c) { c = ... }` given a `Spinner`, the spinner's own fields are untouched.
+
+A family's virtual methods start in its first struct: a struct extending one that has none can't add any, and once the first has some, every level can add more. Generic and `packed` structs can't extend or be extended yet.
+
+### Cost
+
+A struct with virtual methods has a pointer to its type's method table (vtable) in its first 8 bytes, as in C++; one without them has none, so plain data reuse (`struct Named : Point`) costs nothing. A call is direct when the compiler can see that every struct which could be behind the receiver uses the same method; the program is compiled whole, so that is the case for any struct nothing extends, or whose extensions keep the method. Otherwise, when a handful of structs can be behind the receiver, the call compares the object's vtable pointer with theirs and calls the matching method directly (so small methods are inlined); with more, it loads the method from the vtable, and the optimizer turns that back into a direct call wherever it sees which struct an object was built as.
+
 ## Errors and nulls
 
 Recoverable errors are values, written `T ! E`, and `?` passes them up. Missing values are `T?`, handled with `?.` and `??`. Neither lets an unhandled case through the compiler.
@@ -367,7 +417,7 @@ enum GameError { from LoadError, from NetError, Quit }
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
 The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
-A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through an `Rc`, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
+A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through a `Shared` handle, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
 
 ```bismuth
 let me = players.find(p => p.name == "ryan");   // Player?
@@ -383,8 +433,8 @@ let sure = me!;                    // crash if null; flagged by the linter
 ```
 
 A `T?` is the value followed by a flag byte (padded to `T`'s alignment),
-except for the reference-counted handles `Rc<T>?` and `Weak<T>?`, which
-are one word with null as the zero pointer, so a tree of `Rc<Node>?`
+except for the reference-counted handles `Shared<T>?` and `Weak<T>?`, which
+are one word with null as the zero pointer, so a tree of `Shared<Node>?`
 children costs no more memory than C pointers.
 
 ## Memory
@@ -394,12 +444,12 @@ By default, memory is managed with no tracing garbage collector, so there are no
 | Kind | Where it lives | Freed when |
 |---|---|---|
 | Primitives, vectors, structs | Stack or inline in their container | Scope ends |
-| `new T { ... }` | Heap, reference-counted (`Rc<T>`) | Last reference drops |
+| `new T { ... }` | Heap, reference-counted (`Shared<T>`) | Last reference drops |
 | `arena.alloc<T>(n)` | An arena you own | `arena.free()` or `arena.reset()` |
 | `mem.alloc<T>(n)` | Raw heap | `mem.free(ptr)`, inside `unsafe` |
 
 ```bismuth
-let tree = new SceneNode { name: "root" };     // Rc<SceneNode>
+let tree = new SceneNode { name: "root" };     // Shared<SceneNode>
 let weakParent = tree.weak();                   // breaks cycles
 ```
 
@@ -487,7 +537,7 @@ parallel for p in particles reduce (+) alive = 0 {
 
 For state shared outside these patterns, use `Atomic<T>`, `Mutex<T>`, or channels (`Chan<T>`). The compiler rejects writes to plain shared data from a parallel body or a spawned task.
 
-That includes objects behind an `Rc`. When an `Rc<T>` (or `Weak<T>`) is reachable from what a task is given (a spawned call's arguments and receiver, or the variables a parallel body captures; through fields, tuples, nullables, enums, arrays and type arguments such as `List<Rc<T>>`, but not raw pointers), the code the task runs must not write into a `T` through an `Rc`: no assignment, `ref` argument, `ref` method call or `for ... in ref` whose place goes through one, in the task's body or in any function it calls. Calling a function value the task was given counts as a write, since its code is unknown. Reading is allowed, and so is writing objects the task creates itself. Not checked: what closures handed to a task capture, and writes by the spawning side while a task reads.
+That includes objects behind a `Shared` handle. When a `Shared<T>` (or `Weak<T>`) is reachable from what a task is given (a spawned call's arguments and receiver, or the variables a parallel body captures; through fields, tuples, nullables, enums, arrays and type arguments such as `List<Shared<T>>`, but not raw pointers), the code the task runs must not write into a `T` through a `Shared` handle: no assignment, `ref` argument, `ref` method call or `for ... in ref` whose place goes through one, in the task's body or in any function it calls. Calling a function value the task was given counts as a write, since its code is unknown. Reading is allowed, and so is writing objects the task creates itself. Not checked: what closures handed to a task capture, and writes by the spawning side while a task reads.
 
 ## Modules and namespaces
 
@@ -797,4 +847,5 @@ fn main() : void ! GameError {
 - [ ] **Units of measure.** Only `Angle` is built in. Should `m`, `s` and `m/s` become checked types like `Angle`?
 - [ ] **Contracts.** The survey left out `expect`/`ensure`. Ranged types cover part of that need. Are invariant checks wanted too?
 - [ ] **Default alignment.** Should plain structs stay naturally aligned, or should `packed` be the default with an aligned opt-out?
+- [ ] **Interfaces.** A struct has one base. Should there be field-less interfaces a struct can take several of (dispatched through a second pointer, as Go's interfaces are), or do bases and generic bounds cover enough?
 - [ ] **Hot reload scope.** Should `@hot` be per function, per module, or the whole program in dev builds?

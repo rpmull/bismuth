@@ -130,7 +130,7 @@ methods taking `self` or `view self`; calls of other non-stage functions;
 
 **Not in the subset** (each with its own error): `str` and string
 interpolation (so `print`), `f64` (Metal has no doubles), 8- and 16-bit
-integers and `char`, the heap (`new`, `Rc`, `List`, `Map`, arenas),
+integers and `char`, the heap (`new`, `Shared`, `List`, `Map`, arenas),
 closures and function values, nullable types, results and `?`, pointers and
 `unsafe`, `async`/`await`/`spawn`, `parallel for`, `defer`, `match` (use `if`
 for now), tuples, enums with data, ranged types (their checks don't run on

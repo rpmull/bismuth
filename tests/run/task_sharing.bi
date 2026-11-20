@@ -1,5 +1,5 @@
-// What tasks may share (see tests/errors/task_shared_rc.bi for what they
-// may not): an Rc they only read, Rc objects they create and write
+// What tasks may share (see tests/errors/task_shared_handle.bi for what they
+// may not): a Shared object they only read, Shared objects they create and write
 // themselves, and Mutex, Atomic and Chan handles.
 struct Score { int points; }
 
@@ -8,7 +8,7 @@ struct Config {
     int step;
 }
 
-fn total(Rc<Config> c, int n) : int {
+fn total(Shared<Config> c, int n) : int {
     var t = 0;
     for i in 0..n { t += c.step; }
     t
@@ -24,7 +24,7 @@ fn bumpMany(Mutex<Score> s, int n) {
     for i in 0..n { s.lock(sc => { sc.points += 1; }); }
 }
 
-fn mixed(Rc<Config> c, Mutex<Score> m, int n) {
+fn mixed(Shared<Config> c, Mutex<Score> m, int n) {
     for i in 0..n { m.lock(sc => { sc.points += c.step; }); }
 }
 
@@ -39,7 +39,7 @@ fn main() {
     let cfg = new Config { name: "fast", step: 3 };
     let a = spawn total(cfg, 10);
     let b = spawn total(cfg, 20);
-    print("read-only Rc: {await a} {await b} ({cfg.name})");
+    print("read-only Shared object: {await a} {await b} ({cfg.name})");
 
     let o1 = spawn ownWork(1000);
     let o2 = spawn ownWork(2000);
@@ -55,7 +55,7 @@ fn main() {
     let x2 = spawn mixed(cfg, score, 100);
     await x1;
     await x2;
-    print("mutex and a read-only Rc: {score.get().points}");
+    print("mutex and a read-only Shared object: {score.get().points}");
 
     let hits = Atomic<int>(0);
     let h1 = spawn count(hits, 10_000);

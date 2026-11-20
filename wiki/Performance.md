@@ -7,24 +7,25 @@ Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performanc
 
 ## Benchmarks
 
-[`bench/`](../bench) has eight programs, each with a C twin and a Rust
+[`bench/`](../bench) has nine programs, each with a C twin and a Rust
 twin that produce identical output. Default `bic` build (`-O2`, bounds and
 conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
-(also with bounds checks); x86-64 Linux, 4 cores, best of 5:
+(also with bounds checks); x86-64 Linux, best of 5, all from one run:
 
 | Benchmark | bic (default) | gcc -O2 | rustc -O3 |
 |---|---|---|---|
-| fib(35), recursive | **16 ms** | 18 ms | 24 ms |
-| sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | **318 ms** |
-| n-body, `vec3` library math | 200 ms | 207 ms | **144 ms** |
-| mandelbrot 1600×1200, f64 | 199 ms | 203 ms | **193 ms** |
-| sort 5M random ints | 150 ms | 690 ms (`qsort`) | **125 ms** |
-| 2M inserts + 4M lookups, `Map<int, int>` | 317 ms | **277 ms** | 369 ms |
-| 2M interpolated strings, split and join | **57 ms** | 73 ms | 73 ms |
-| binary trees, 40 × depth 16, `Rc<Node>?` | 143 ms | 137 ms | **125 ms** |
+| fib(35), recursive | **11 ms** | 13 ms | 20 ms |
+| sieve, 50M, `List<bool>` with checked access | 255 ms | **249 ms** | 252 ms |
+| n-body, `vec3` library math | 208 ms | 211 ms | **153 ms** |
+| mandelbrot 1600×1200, f64 | 179 ms | 178 ms | **177 ms** |
+| sort 5M random ints | 103 ms | 507 ms (`qsort`) | **73 ms** |
+| 2M inserts + 4M lookups, `Map<int, int>` | 206 ms | **177 ms** | 241 ms |
+| 2M interpolated strings, split and join | **45 ms** | 49 ms | 63 ms |
+| binary trees, 40 × depth 16, `Shared<Node>?` | **62 ms** | 78 ms | 75 ms |
+| 20M virtual calls over mixed components | **21 ms** | 107 ms | 94 ms |
 
 Timings vary by about 10% between runs. **bic is level with or ahead of gcc
-on seven of the eight, and ahead of Rust on four**, with checks enabled.
+on eight of the nine, and ahead of Rust on five**, with checks enabled.
 Rust's lead on n-body comes from LLVM vectorizing the unrolled loops with
 `sqrtps`, and on sorting from ipnsort's sorting networks.
 
@@ -37,6 +38,7 @@ Reproduce them:
 ```bash
 bench/run.sh              # every profile, plus gcc and rustc, checking outputs match
 QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
+BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
 ```
 
 ## Why it's fast
@@ -57,14 +59,28 @@ QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
   bounds-check elimination remove checks in loops (n-body: 231 → 200 ms).
 - **Single-threaded until proven otherwise.** Reference counts and the
   stdout lock are non-atomic until the program starts a second thread.
-- **Compact memory.** `Rc<T>?` and `Weak<T>?` are one word (null is the
-  zero pointer), and an `Rc` box keeps both counts in one word (binary
+- **Compact memory.** `Shared<T>?` and `Weak<T>?` are one word (null is the
+  zero pointer), and a `Shared` box keeps both counts in one word (binary
   trees: 226 → 143 ms).
 - **Fast formatting.** Two-digits-at-a-time integer printing and a direct
   write path (string benchmark: 96 → 57 ms; 2M printed lines: 101 → 56 ms,
   vs 70 ms for C's `printf`).
-- **Dead-loop deletion**, an introsort, an open-addressing hash map with an
-  unchecked mask, and jump tables for dense `match`es.
+- **Virtual calls that aren't.** The whole program is compiled at once,
+  so a call of a `virtual fn` is direct when no struct that could be
+  behind it replaces the method. When a few can, the call compares the
+  object's vtable with theirs and calls each method directly, inlined if
+  small: 20M calls over a mixed list of components take a fifth of the
+  time of C's function-pointer tables or Rust's `dyn` (see the table).
+- **Loops with known trip counts.** Filling a list made with room for n
+  elements with n pushes becomes a `memset`, and the list's length is
+  known afterwards, so the loops that read it need no bounds checks.
+- **Owned arguments stay private.** A function knows nothing else points
+  into the copy of a struct it was given, so moving out of it leaves
+  nothing to drop (`new T { }` builds the object straight into its box).
+- **Recursive drops in one function.** Dropping a tree of `Shared` nodes
+  runs one recursive function, not four glue functions per node.
+- **Dead-loop deletion**, an introsort, an open-addressing hash map that
+  probes once per insert, and jump tables for dense `match`es.
 
 ## Build profiles
 
@@ -105,7 +121,7 @@ The reasoning, from measurements:
    `for x in query` in hot loops: pushing is about twice as fast as pulling
    for tiny bodies. Chains of `where`/`select`/`sum` become one loop.
 4. **Use arenas for per-frame data.** `Arena.reset()` is O(1) and there's no
-   per-object free. Keep arena types plain (no `str`/`List`/`Rc` fields).
+   per-object free. Keep arena types plain (no `str`/`List`/`Shared` fields).
 5. **Pre-size collections** with `List<T>.withCapacity(n)` when you know the
    size.
 6. **Use `parallel for`** for independent per-element work; tune with

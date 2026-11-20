@@ -3,23 +3,23 @@
 
 struct Node {
     int id;
-    Rc<Node>? next;
+    Shared<Node>? next;
 }
 
 struct Holder {
-    Rc<Node>? a;
+    Shared<Node>? a;
     Weak<Node>? w;
     int tail;
 }
 
-fn chainLen(Rc<Node>? n) : int {
+fn chainLen(Shared<Node>? n) : int {
     match n {
         null => 0,
         x => 1 + chainLen(x.next),
     }
 }
 
-fn describe(Rc<Node>? n) : str {
+fn describe(Shared<Node>? n) : str {
     match n {
         null => "none",
         x => "node {x.id}",
@@ -27,7 +27,7 @@ fn describe(Rc<Node>? n) : str {
 }
 
 fn main() {
-    var Rc<Node>? empty = null;
+    var Shared<Node>? empty = null;
     print("empty is null: {empty == null}, len {chainLen(empty)}, {describe(empty)}");
     let c = new Node { id: 3, next: null };
     let b = new Node { id: 2, next: c };
@@ -35,7 +35,7 @@ fn main() {
     print("chain {chainLen(a)} first {describe(a)} second {describe(a.next)}");
     print("safe nav: {a.next?.id ?? -1} {c.next?.id ?? -1}");
     print("refcount of c: {c.refCount()}");
-    var Rc<Node>? opt = c;
+    var Shared<Node>? opt = c;
     print("after copy into nullable: {c.refCount()}");
     opt = null;
     print("after clearing it: {c.refCount()}");
@@ -49,8 +49,8 @@ fn main() {
     h.a = null;
     print("holder cleared: {h.a == null} {h.tail}");
 
-    // nullable Rc in collections
-    var List<Rc<Node>?> xs = [a, null, c, null];
+    // nullable Shared in collections
+    var List<Shared<Node>?> xs = [a, null, c, null];
     var nulls = 0;
     for x in xs { if x == null { nulls += 1; } }
     print("list: {xs.len} items, {nulls} null");

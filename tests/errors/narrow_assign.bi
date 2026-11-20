@@ -5,11 +5,11 @@
 // error: 21:13: error: cannot assign a nullable value to cur here
 // error: 28:18: error: p may be null
 // error: 32:19: error: cannot pass by ref q while it is narrowed
-struct Node { int value; Rc<Node>? next; }
+struct Node { int value; Shared<Node>? next; }
 struct P { int hp; }
 fn clear(ref P? p) { p = null; }
 fn main() {
-    var Rc<Node>? cur = new Node { value: 1, next: null };
+    var Shared<Node>? cur = new Node { value: 1, next: null };
     while cur != null {
         if cur.value > 0 { cur = cur.next; }
         print("{cur.value}");

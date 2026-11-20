@@ -470,7 +470,7 @@ impl<K, V> Map<K, V> {
     priv fn findSlot(view self, view K k) : int unsafe {
         if self.cap == 0 { return -1; }
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
         loop {
             let u = self.used[i];
             if u == 0 { return -1; }
@@ -479,7 +479,8 @@ impl<K, V> Map<K, V> {
         }
     }
 
-    priv fn grow(ref self) unsafe {
+    // out of line: the loops that insert keep their registers
+    @noinline priv fn grow(ref self) unsafe {
         let oldK = self.ks;
         let oldV = self.vs;
         let oldU = self.used;
@@ -506,7 +507,7 @@ impl<K, V> Map<K, V> {
 
     priv fn insertRaw(ref self, K k, V v) unsafe {
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
         while self.used[i] == 1 { i = (i + 1) & mask; }
         if self.used[i] == 2 { self.tombs -= 1; }
         mem.write(self.ks, i, mem.take(k));
@@ -515,16 +516,36 @@ impl<K, V> Map<K, V> {
         self.count += 1;
     }
 
-    // set inserts or replaces the value for k.
+    // set inserts or replaces the value for k. One probe finds the key, or
+    // the slot it goes in: the first deleted slot on the way, else the
+    // empty one that ends the run.
     fn set(ref self, K k, V v) unsafe {
-        let at = self.findSlot(k);
-        if at >= 0 {
-            mem.drop(self.vs, at);
-            mem.write(self.vs, at, mem.take(v));
-            return;
-        }
         if (self.count + self.tombs + 1) * 4 > self.cap * 3 { ref self.grow(); }
-        ref self.insertRaw(mem.take(k), mem.take(v));
+        let mask = self.cap - 1;
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
+        var spare = -1;
+        loop {
+            let u = self.used[i];
+            if u == 0 { break; }
+            if u == 1 {
+                if self.ks[i] == k {
+                    mem.drop(self.vs, i);
+                    mem.write(self.vs, i, mem.take(v));
+                    return;
+                }
+            } else if spare < 0 {
+                spare = i;
+            }
+            i = (i + 1) & mask;
+        }
+        if spare >= 0 {
+            i = spare;
+            self.tombs -= 1;
+        }
+        mem.write(self.ks, i, mem.take(k));
+        mem.write(self.vs, i, mem.take(v));
+        self.used[i] = 1;
+        self.count += 1;
     }
 
     fn get(view self, view K k) : V? unsafe {
@@ -645,14 +666,14 @@ impl<K, V> MapIter<K, V> {
     }
 }
 
-// ---------------------------------------------------------------- Rc
+// ---------------------------------------------------------------- Shared
 
 // The box's counts share one word: strong references in the low 32 bits
 // and weak ones in the high 32. All strong references together hold one
 // extra weak count, released when the last of them has dropped the value,
 // so whichever drop takes the weak count to zero frees the box, and never
 // while the value is still being dropped.
-struct RcBox<T> {
+struct SharedBox<T> {
     int counts;
     T value;
 }
@@ -661,17 +682,17 @@ const int RC_ONE = 1;
 const int RC_WEAK_ONE = 4294967296;
 const int RC_STRONG_MASK = 4294967295;
 
-// Rc<T>: a reference-counted heap value (what `new T { ... }` makes).
+// Shared<T>: a reference-counted shared object (what `new T { ... }` makes).
 // Fields and methods of T are reached through it directly.
-struct Rc<T> {
-    priv *RcBox<T> p;
+struct Shared<T> {
+    priv *SharedBox<T> p;
 }
 
-impl<T> Rc<T> {
-    fn new(T value) : Rc<T> unsafe {
-        let b = mem.alloc<RcBox<T>>(1);
-        mem.write(b, 0, RcBox<T> { counts: RC_ONE + RC_WEAK_ONE, value: mem.take(value) });
-        Rc<T> { p: b }
+impl<T> Shared<T> {
+    fn new(T value) : Shared<T> unsafe {
+        let b = mem.alloc<SharedBox<T>>(1);
+        mem.write(b, 0, SharedBox<T> { counts: RC_ONE + RC_WEAK_ONE, value: mem.take(value) });
+        Shared<T> { p: b }
     }
 
     fn deref(view self) : *T unsafe { mem.addr(self.p[0].value) }
@@ -683,16 +704,20 @@ impl<T> Rc<T> {
         Weak<T> { p: self.p }
     }
 
-    fn clone(view self) : Rc<T> unsafe {
+    fn clone(view self) : Shared<T> unsafe {
         rcAdd(mem.addr(self.p[0].counts), RC_ONE);
-        Rc<T> { p: self.p }
+        Shared<T> { p: self.p }
     }
 
     fn drop(ref self) unsafe {
-        if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_ONE) & RC_STRONG_MASK) == 1 {
+        let c = mem.addr(self.p[0].counts);
+        let old = rcAdd(c, 0 - RC_ONE);
+        if (old & RC_STRONG_MASK) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
-            // release the strong references' weak count
-            if (rcAdd(mem.addr(self.p[0].counts), 0 - RC_WEAK_ONE) >> 32) == 1 {
+            // release the strong references' weak count. When the word held
+            // nothing else there are no Weak handles, and none can be made
+            // (that takes a Shared one), so the box is freed straight away.
+            if old == RC_ONE + RC_WEAK_ONE || (rcAdd(c, 0 - RC_WEAK_ONE) >> 32) == 1 {
                 mem.free(self.p);
             }
         }
@@ -705,18 +730,18 @@ impl<T> Rc<T> {
 
 // Weak<T> does not keep the value alive; it breaks reference cycles.
 struct Weak<T> {
-    priv *RcBox<T> p;
+    priv *SharedBox<T> p;
 }
 
 impl<T> Weak<T> {
     // get returns a strong reference if the value is still alive.
-    fn get(view self) : Rc<T>? unsafe {
+    fn get(view self) : Shared<T>? unsafe {
         let c = mem.addr(self.p[0].counts);
         loop {
             let s = core.atomicLoad(c);
             if (s & RC_STRONG_MASK) == 0 { return null; }
             if core.atomicCas(c, s, s + RC_ONE) {
-                return Rc<T> { p: self.p };
+                return Shared<T> { p: self.p };
             }
         }
     }

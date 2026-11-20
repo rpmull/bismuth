@@ -3,7 +3,7 @@
 // a non-null one keeps it. Writes through a narrowed variable are allowed.
 struct Node {
     int value;
-    Rc<Node>? next;
+    Shared<Node>? next;
 }
 
 struct P { int hp; }
@@ -14,7 +14,7 @@ impl P {
 
 fn heal(ref P p) { p.hp += 10; }
 
-fn chain() : Rc<Node>? {
+fn chain() : Shared<Node>? {
     let c = new Node { value: 3, next: null };
     let b = new Node { value: 2, next: c };
     new Node { value: 1, next: b }

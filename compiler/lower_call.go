@@ -222,7 +222,7 @@ func (L *Lower) callExpr(call *Call) lval {
 		if call.Safe {
 			return L.safeMethodCall(call)
 		}
-		return L.methodCall(call.Inst, call.Recv, call, call.RecvVia)
+		return L.methodCallV(call.Inst, call.Recv, call, call.RecvVia, call.VSlot, call.VRecv)
 	case CCFn:
 		ft := call.Callee.Ty().(*CFnT)
 		fp := L.scalar(call.Callee)
@@ -289,21 +289,7 @@ func (L *Lower) callClosure(clo *ir.Value, ft *FuncT, vals []*ir.Value) lval {
 
 // methodCall calls fi with receiver expression recv.
 func (L *Lower) methodCall(fi *FuncInst, recv Expr, call *Call, via []*FuncInst) lval {
-	var rv *ir.Value
-	if len(via) > 0 {
-		cur := L.placePtr(recv)
-		for _, vf := range via {
-			r := L.callFiVals(vf, []*ir.Value{L.recvFromPtr(vf, cur)})
-			if vf.Decl.Name == "deref" {
-				cur = r.v
-			} else {
-				cur = L.placeOfLval(r, vf.Ret)
-			}
-		}
-		rv = L.recvFromPtr(fi, cur)
-	} else {
-		rv = L.argVal(recv, fi.Decl.SelfMode, fi.Self)
-	}
+	rv := L.recvVal(fi, recv, via)
 	vals := []*ir.Value{rv}
 	if call != nil {
 		vals = append(vals, L.callArgs(call, fi.Decl.ExternC)...)
@@ -332,7 +318,7 @@ func (L *Lower) safeMethodCall(call *Call) lval {
 		yes, no, join := L.newBlock(), L.newBlock(), L.newBlock()
 		L.branch(has, yes, no)
 		L.setBlock(yes)
-		r := L.methodCall(fi, inner, call, call.RecvVia)
+		r := L.methodCallV(fi, inner, call, call.RecvVia, call.VSlot, call.VRecv)
 		if dst != nil {
 			if fi.Ret == rt {
 				L.moveInto(dst, r, rt)
@@ -566,6 +552,7 @@ func (L *Lower) structLitExpr(sl *StructLit) lval {
 	default:
 		return lval{}
 	}
+	L.setVtable(tmp, st)
 	if sl.New && sl.NewFn != nil {
 		return L.callFiVals(sl.NewFn, []*ir.Value{tmp})
 	}
@@ -663,7 +650,19 @@ func (L *Lower) ownedRead(p *ir.Value, t Type) lval {
 
 func (L *Lower) unwrapExpr(u *Unwrap) lval {
 	xt := finalType(u.X)
-	p := L.ownLval(L.expr(u.X), xt)
+	xv := L.expr(u.X)
+	if n, ok := xt.(*NullableT); ok && xv.agg && !xv.owned {
+		// x! of a place: test it there and lend the value, as the place
+		// itself would be (a consumer that needs its own copy makes one)
+		okB, badB := L.newBlock(), L.newBlock()
+		L.branch(L.nullHas(xv.v, xt), okB, badB)
+		L.setBlock(badB)
+		curPos = u.Pos
+		L.panicMsg("unwrapped a null value")
+		L.setBlock(okB)
+		return L.placeRead(xv.v, n.Elem)
+	}
+	p := L.ownLval(xv, xt)
 	okB, badB := L.newBlock(), L.newBlock()
 	if n, ok := xt.(*NullableT); ok {
 		has := L.nullHas(p, xt)
@@ -1399,12 +1398,22 @@ func (L *Lower) intrinsic(call *Call) lval {
 // drop(p), copy(dst, src), eq(a, b) i1, hash(p) i64, fmt(sb, p, spec),
 // bytes(out, p), frombytes(p, in).
 func (L *Lower) callGlue(kind string, t Type, args ...*ir.Value) *ir.Value {
+	f := L.glueFunc(kind, t)
+	v := L.emit(ir.OpCall, f.Sig.Ret, args...)
+	v.Sym = f.Name
+	v.Sig = &ir.Sig{Params: f.Sig.Params, Ret: f.Sig.Ret}
+	return v
+}
+
+// glueFunc returns the generated glue function of the kind for t, queueing
+// its body the first time.
+func (L *Lower) glueFunc(kind string, t Type) *ir.Func {
 	key := kind + ":" + typeKey(t)
 	f, ok := L.glue[key]
 	var params []ir.Type
 	ret := ir.Void
 	switch kind {
-	case "drop", "hash":
+	case "drop", "dropx", "hash":
 		params = []ir.Type{ir.Ptr}
 		if kind == "hash" {
 			ret = ir.I64
@@ -1431,10 +1440,7 @@ func (L *Lower) callGlue(kind string, t Type, args ...*ir.Value) *ir.Value {
 		gf := f
 		L.glueQ = append(L.glueQ, func() { L.genGlue(kind, t, gf) })
 	}
-	v := L.emit(ir.OpCall, ret, args...)
-	v.Sym = f.Name
-	v.Sig = &ir.Sig{Params: params, Ret: ret}
-	return v
+	return f
 }
 
 func (L *Lower) genGlue(kind string, t Type, f *ir.Func) {
@@ -1445,6 +1451,9 @@ func (L *Lower) genGlue(kind string, t Type, f *ir.Func) {
 	switch kind {
 	case "drop":
 		L.genDrop(t, p[0])
+		L.ret(nil)
+	case "dropx":
+		L.genDropExact(t.(*StructT), p[0])
 		L.ret(nil)
 	case "copy":
 		L.genCopy(t, p[0], p[1])
@@ -1529,14 +1538,12 @@ func (L *Lower) genDrop(t Type, p *ir.Value) {
 			})
 		})
 	case *StructT:
-		if v.DropHook != nil {
-			s, _ := L.sizeOf(v)
-			z := L.isZeroMem(p, s)
-			L.ifThen(L.emit(ir.OpNot, ir.I1, z), func() { L.callFiVals(v.DropHook, []*ir.Value{p}) })
+		if v.Poly && len(v.Subs) > 0 {
+			// the value may be of a struct extending v
+			L.genDropVirtual(v, p)
+			return
 		}
-		for _, f := range v.Fields {
-			L.dropAt(L.ptrAdd(p, L.fieldOffset(v, f)), f.Type)
-		}
+		L.genDropExact(v, p)
 	case *EnumT:
 		L.eachVariant(v, p, func(vr *Variant) {
 			for i, f := range vr.Fields {
@@ -2042,6 +2049,7 @@ func (L *Lower) genDec(t Type, out, data, n, pos *ir.Value) {
 			L.callGlue("frombytes", x, out, p)
 			return
 		}
+		L.setVtable(out, x)
 		if x.Decl == L.c.listDecl {
 			el := x.Args[0]
 			es, _ := L.sizeOf(el)

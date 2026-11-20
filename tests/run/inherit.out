@@ -1,0 +1,21 @@
+cart starts at (0.0, 0.0, 0.0)
+ball starts at (0.0, 1.0, 0.0)
+  and bounces
+spinner#1 after 3 ticks
+mover:cart#2 after 3 ticks
+mover:ball#3 after 3 ticks
+spinner angle 135.0
+cart at (1.5, 0.0, 0.0)
+ball at (0.0, 5.0, 0.0)
+is Mover: false true true
+is Bouncer: false true
+first mover cart, first bouncer ball
+spinner#9 is a spinner: true
+area 9.0, sliced 0.0
+retagged keeps area 9.0
+big: 16.0, square true
+corner at 4.0, 4.0, len2 32.0, sum 8.0
+counter 6
+drop mover cart
+drop bouncer after 1 bounce(s)
+drop mover ball

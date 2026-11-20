@@ -106,6 +106,14 @@ func newAliasInfo(c *Ctx, f *ir.Func) *aliasInfo {
 			}
 		}
 	}
+	// a no-alias parameter whose address the function never lets out is,
+	// inside the function, as private as a non-escaping alloca: only
+	// pointers derived from it reach its memory, and no call receives it
+	for i, p := range f.ParamValues {
+		if i < len(f.NoAlias) && f.NoAlias[i] && p.Type == ir.Ptr && !allocaEscapes(p, u) {
+			ai.local[p] = true
+		}
+	}
 	return ai
 }
 

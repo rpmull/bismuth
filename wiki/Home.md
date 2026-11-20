@@ -41,7 +41,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Language tour](Language-Tour.md) | The whole language, one section at a time, with runnable examples |
 | [Best features](Best-Features.md) | What makes Bismuth different, and why it was designed that way |
 | [Bismuth for C++ programmers](Coming-From-CPP.md) | `struct` and `impl` instead of classes, and every other C++ feature mapped to its Bismuth equivalent |
-| [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Rc` and `Weak`, `drop` and `defer`, arenas, threads |
+| [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Shared` and `Weak`, `drop` and `defer`, arenas, threads |
 | [Concurrency](Concurrency.md) | `async`/`await`, `spawn`, `parallel for`, reductions, `Atomic`, `Mutex`, `Chan` |
 
 ## Libraries
@@ -89,4 +89,4 @@ them; when the two disagree, `docs/` wins.
   TCP/UDP/TLS/HTTP/WebSocket, windows and a GPU device, all written in
   Bismuth and compiled with your program.
 - **Fast by default.** The default build is `-O2` with bounds checks on, and
-  it runs level with `gcc -O2` on seven of eight benchmarks.
+  it runs level with or ahead of `gcc -O2` on eight of nine benchmarks.

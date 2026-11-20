@@ -205,7 +205,7 @@ bic fmt --check .      # for CI: list unformatted files, exit 1 if any
 
 ## 7. Learn the language
 
-- Work through the [samples](../samples): eleven short programs, one
+- Work through the [samples](../samples): twelve short programs, one
   language area each, with their expected output beside them.
 - Read the [Language tour](Language-Tour.md), which covers everything in
   order. Coming from C++? Start with

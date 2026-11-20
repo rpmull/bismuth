@@ -99,7 +99,7 @@ cancelled when its scope ends. [More](Concurrency.md).
 ## 6. No garbage collector, no ceremony
 
 Values live on the stack or inline in their containers. Shared objects are
-reference-counted (`new T { }` → `Rc<T>`, with `Weak<T>` for back
+reference-counted (`new T { }` → `Shared<T>`, with `Weak<T>` for back
 pointers), so there are no collection pauses mid-frame. Per-frame and
 per-level data goes in an `Arena` that's freed or reset in O(1). `defer`
 handles cleanup on every exit path. Raw pointers exist, but only inside
@@ -110,8 +110,9 @@ and you never call `free` in safe code.
 ## 7. Fast by default, checked by default
 
 The default build is **`-O2` with bounds and conversion checks on**, and it
-runs level with or ahead of `gcc -O2` on seven of eight benchmarks and
-ahead of Rust on four. Lambdas passed to library code are specialized and
+runs level with or ahead of `gcc -O2` on eight of nine benchmarks and
+ahead of Rust on five; virtual calls over a mixed list run five times as
+fast as C's function-pointer tables. Lambdas passed to library code are specialized and
 inlined, library `vec3` math compiles to the same register code as
 hand-written C, and sorting is 4.6× faster than C's `qsort`. There's no
 "debug build is unplayable" problem and no "release build has no checks"

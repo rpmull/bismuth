@@ -164,6 +164,11 @@ type Member struct {
 	CSym *CSym
 	// smart-pointer access through X.deref()
 	Deref *FuncInst
+	// VSlot is set when Method is a virtual method: the call may dispatch
+	// through the receiver's vtable (lowering decides; see Lower.dispatch).
+	// VRecv is the receiver's static struct type.
+	VSlot *VSlot
+	VRecv *StructT
 }
 
 type Index struct {
@@ -226,6 +231,24 @@ type Call struct {
 	LazyTask bool
 	// callee is a FuncT-typed struct field or other value
 	Callee Expr
+	// virtual method call: the slot and the receiver's static struct type
+	// (nil for super.m(...), which always calls the base's method)
+	VSlot *VSlot
+	VRecv *StructT
+	// Super: super.m(...), the base's own method, called without dispatch
+	Super bool
+}
+
+// TypeTest is `x is T` (a bool) or `x as T` (an Rc<T>?): x is a struct
+// with virtual methods, or a handle to one, and T a struct derived from it.
+type TypeTest struct {
+	EB
+	X      Expr
+	Type   TypeExpr
+	As     bool
+	Target *StructT // resolved T
+	Handle bool     // X is an Rc<S> or Rc<S>? handle
+	Null   bool     // X is a nullable handle
 }
 
 type Unary struct {
@@ -544,6 +567,12 @@ type FnDecl struct {
 	Hot        bool
 	HotReload  string
 	Variadic   bool // extern c fn f(T a, ...)
+	// Virtual marks `virtual fn`: a method derived structs may replace.
+	// A virtual fn written with `;` in place of a body is required: every
+	// derived struct that is built must give it one.
+	Virtual bool
+	// InStruct is set for methods written inside a struct's body.
+	InStruct bool
 }
 
 type FieldDecl struct {
@@ -561,7 +590,12 @@ type StructDecl struct {
 	Pos        Pos
 	Name       string
 	TypeParams []TypeParam
-	Fields     []FieldDecl
+	// Base is the struct this one extends (`struct Spinner : Component`).
+	Base   TypeExpr
+	Fields []FieldDecl
+	// Methods holds the functions written inside the body, as an impl
+	// block of the struct (also listed in File.Impls).
+	Methods *ImplDecl
 	Packed     bool
 	Endian     string // "", "be", "le"
 	Mod        *Module

@@ -105,6 +105,7 @@ type Field struct {
 	Offset  int64
 	Pos     Pos
 	Attrs   []Attr // @position, @depth, @flat on shader interface structs
+	Owner   *StructT // the struct that declares the field (a base, for inherited ones)
 }
 
 // StructT is a concrete struct type (generic structs are instantiated).
@@ -127,6 +128,77 @@ type StructT struct {
 	CloneHook  *FuncInst
 	FormatHook *FuncInst
 	hooksDone  bool
+
+	// Inheritance. Base is the struct this one extends: its fields come
+	// first, at the same offsets, so a pointer to this struct is a pointer
+	// to its Base. Subs are the structs that extend this one directly.
+	Base *StructT
+	Subs []*StructT
+	// Poly: the struct has virtual methods (its own or inherited), and so
+	// a vtable pointer at offset 0.
+	Poly bool
+	// Slots are the virtual methods, the root's first; Impls[i] is the
+	// method this struct uses for Slots[i] (its own, an inherited one, or
+	// nil while required and missing). Abstract: some Impls[i] is nil or
+	// required, so the struct can't be built.
+	Slots    []*VSlot
+	Impls    []*VImpl
+	Abstract bool
+	virtDone bool
+}
+
+// VSlot is one virtual method of a family of structs.
+type VSlot struct {
+	Name  string
+	Index int
+	Decl  *FnDecl  // the declaration that introduced it
+	Owner *StructT // the struct that declares it
+}
+
+// VImpl is the method a struct uses for a virtual slot: Fn declared on
+// Owner (the struct itself or one of its bases). Required (abstract)
+// slots without a body have Fn.Body == nil.
+type VImpl struct {
+	Fn    *FnDecl
+	Owner *StructT
+}
+
+// fieldMod is the module that declares field f of s (a base's module for
+// an inherited field), which priv is relative to.
+func fieldMod(f *Field, s *StructT) *Module {
+	if f.Owner != nil {
+		return f.Owner.Mod
+	}
+	return s.Mod
+}
+
+// Extends reports whether s is b or derives from it.
+func (s *StructT) Extends(b *StructT) bool {
+	for x := s; x != nil; x = x.Base {
+		if x == b {
+			return true
+		}
+	}
+	return false
+}
+
+// Root is the first struct of s's family.
+func (s *StructT) Root() *StructT {
+	r := s
+	for r.Base != nil {
+		r = r.Base
+	}
+	return r
+}
+
+// Slot finds the virtual slot named name.
+func (s *StructT) Slot(name string) *VSlot {
+	for _, sl := range s.Slots {
+		if sl.Name == name {
+			return sl
+		}
+	}
+	return nil
 }
 
 func (s *StructT) String() string { return s.Name }
@@ -316,7 +388,7 @@ func (d *DistinctT) String() string { return d.Name }
 
 // BuiltinT covers the runtime-provided generic handle types.
 type BuiltinT struct {
-	Kind string // "Rc", "Weak", "Task", "Slice", "Arena", "Atomic", "Mutex", "Chan"
+	Kind string // "Shared", "Weak", "Task", "Slice", "Arena", "Atomic", "Mutex", "Chan"
 	Elem Type
 }
 
@@ -957,5 +1029,5 @@ func nicheNullable(t Type) bool {
 	if !ok || st.Decl == nil || st.Decl.Mod == nil || !st.Decl.Mod.IsStd {
 		return false
 	}
-	return (st.Decl.Name == "Rc" || st.Decl.Name == "Weak") && len(st.Decl.Fields) == 1
+	return (st.Decl.Name == "Shared" || st.Decl.Name == "Weak") && len(st.Decl.Fields) == 1
 }

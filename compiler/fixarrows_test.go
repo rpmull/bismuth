@@ -70,3 +70,16 @@ func TestFixArrows(t *testing.T) {
 		t.Error("a file with other syntax errors should be refused")
 	}
 }
+
+func TestFixRenames(t *testing.T) {
+	src := "struct Node { Rc<Node>? next; }\nfn f(List<Rc<Node>> xs) : Rc<Node> { xs[0] }\nfn g() { let x = m.Rc<int>; let Rc = 1; }\n"
+	want := "struct Node { Shared<Node>? next; }\nfn f(List<Shared<Node>> xs) : Shared<Node> { xs[0] }\nfn g() { let x = m.Rc<int>; let Rc = 1; }\n"
+	got, n := FixRenames("t.bi", src)
+	if got != want || n != 3 {
+		t.Errorf("FixRenames = %d\n%s\nwant 3\n%s", n, got, want)
+	}
+	own := "struct Rc<T> { T v; }\nfn f(Rc<int> r) {}\n"
+	if got, n := FixRenames("t.bi", own); got != own || n != 0 {
+		t.Errorf("a file with its own Rc was rewritten:\n%s", got)
+	}
+}

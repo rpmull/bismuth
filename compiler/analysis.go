@@ -1276,7 +1276,7 @@ func cSig(cs *CSym) string {
 // ---------------- source text helpers ----------------
 
 var declWords = map[string]bool{"struct": true, "enum": true, "type": true, "distinct": true, "const": true,
-	"priv": true, "fn": true, "async": true, "unsafe": true, "impl": true, "export": true, "extern": true}
+	"priv": true, "virtual": true, "fn": true, "async": true, "unsafe": true, "impl": true, "export": true, "extern": true}
 
 // declStart backs up from a declaration's name over its keywords.
 func (f *SrcFile) declStart(l Loc) Loc {

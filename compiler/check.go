@@ -832,6 +832,13 @@ func (c *Checker) resolveTyName(v *TyName) Type {
 		}
 	}
 	sym := c.lookupTypeSym(v)
+	if sym == nil && v.Mod == "" && v.Name == "Rc" {
+		// Rc<T> was renamed Shared<T> in November 2026
+		if s := c.prelude.lookup("Shared"); s != nil && s.Kind == SType {
+			c.warnf(v.Pos, "Rc is now called Shared; write Shared<...> (`bic fmt --fix -w .` rewrites it)")
+			sym = s
+		}
+	}
 	if sym == nil {
 		if v.Mod == "" {
 			if s := c.curScope().lookup(v.Name); s != nil {
@@ -1032,6 +1039,18 @@ func (c *Checker) resolveStruct(s *StructT) {
 	d := s.Decl
 	c.withDeclEnv(d.Mod, d.TypeParams, s.Args, func() {
 		c.selfType = s
+		if d.Base != nil {
+			c.resolveBase(s)
+		}
+		own := c.declaresVirtual(s)
+		if own && s.Base != nil && !s.Base.Poly {
+			c.errf(d.Pos, "%s extends %s, which has no virtual methods, so %s can't add any: a family's virtual methods start in its first struct (declare one in %s)", d.Name, s.Base, d.Name, s.Base.Root())
+			own = false
+		}
+		s.Poly = (s.Base != nil && s.Base.Poly) || own
+		if s.Poly && s.Packed {
+			c.errf(d.Pos, "a packed struct cannot have virtual methods")
+		}
 		pad := 0
 		for _, fd := range d.Fields {
 			if fd.Name == "" {
@@ -1044,10 +1063,16 @@ func (c *Checker) resolveStruct(s *StructT) {
 			}
 			if st := byValueStruct(ft); st != nil && st.resolving && !st.resolved {
 				// T? and [N]T hold the T inline, so they don't break the cycle
-				c.errf(fd.Pos, "struct %s contains itself by value; use Rc<%s> (or Rc<%s>? for an optional link)", d.Name, st.Name, st.Name)
+				c.errf(fd.Pos, "struct %s contains itself by value; use Shared<%s> (or Shared<%s>? for an optional link)", d.Name, st.Name, st.Name)
 				continue
 			}
-			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos, Attrs: fd.Attrs}
+			if s.Base != nil {
+				if bf := s.Base.Field(fd.Name); bf != nil {
+					c.errf(fd.Pos, "field %s is already in %s, which %s extends (declared at %s)", fd.Name, s.Base, d.Name, bf.Pos)
+					continue
+				}
+			}
+			f := &Field{Name: fd.Name, Type: ft, Priv: fd.Priv, Default: fd.Default, Align: fd.Align, PadPre: pad, Index: len(s.Fields), Pos: fd.Pos, Attrs: fd.Attrs, Owner: s}
 			pad = 0
 			s.Fields = append(s.Fields, f)
 			c.lintName(fd.Pos, fd.Name, "field")
@@ -1057,13 +1082,37 @@ func (c *Checker) resolveStruct(s *StructT) {
 	s.resolved = true
 	s.resolving = false
 	// layout
+	if !layoutStruct(s, func(t Type) (int64, int64, bool) { return c.sizeAlign(t) }) {
+		s.Size = -1
+	}
+	if s.Base != nil && s.Poly && s.Size >= 0 && s.AlignV > s.Root().AlignV {
+		c.errf(d.Pos, "%s is aligned to %d bytes, more than %s (%d): a struct with virtual methods can't raise its family's alignment", s, s.AlignV, s.Root(), s.Root().AlignV)
+	}
+	if len(d.TypeParams) == 0 && (s.Poly || s.Base != nil) {
+		c.resolveVirtuals(s)
+	}
+}
+
+// layoutStruct places the struct's own fields after its header (the
+// vtable pointer, or the whole base) and sets Size and AlignV. Inherited
+// fields keep the base's offsets. It is false when a field's size is
+// unknown (C opaque types); size gives a type's size and alignment.
+func layoutStruct(s *StructT, size func(Type) (int64, int64, bool)) bool {
 	var off, maxA int64 = 0, 1
-	ok := true
-	for _, f := range s.Fields {
-		sz, al, ok2 := c.sizeAlign(f.Type)
-		if !ok2 {
-			ok = false
-			break
+	first := 0
+	if s.Base != nil {
+		if s.Base.Size < 0 {
+			return false
+		}
+		off, maxA = s.Base.Size, s.Base.AlignV
+		first = len(s.Base.Fields)
+	} else if s.Poly {
+		off, maxA = 8, 8
+	}
+	for _, f := range s.Fields[first:] {
+		sz, al, ok := size(f.Type)
+		if !ok {
+			return false
 		}
 		off += int64(f.PadPre)
 		if s.Packed {
@@ -1079,13 +1128,194 @@ func (c *Checker) resolveStruct(s *StructT) {
 			maxA = al
 		}
 	}
-	if ok {
-		off += int64(s.TailPad)
-		s.Size = alignUp(off, maxA)
-		s.AlignV = maxA
-	} else {
-		s.Size = -1
+	off += int64(s.TailPad)
+	s.Size = alignUp(off, maxA)
+	s.AlignV = maxA
+	return true
+}
+
+// resolveBase resolves the struct s extends and takes its fields.
+func (c *Checker) resolveBase(s *StructT) {
+	d := s.Decl
+	bt := c.resolveType(d.Base)
+	b, ok := bt.(*StructT)
+	switch {
+	case !ok:
+		if bt != Type(tVoid) {
+			c.errf(d.Pos, "%s can only extend a struct, not %s", d.Name, bt)
+		}
+		return
+	case b.Decl == nil || b.Decl.Mod == nil:
+		c.errf(d.Pos, "%s cannot extend %s", d.Name, b)
+		return
+	case len(d.TypeParams) > 0 || len(b.Args) > 0:
+		c.errf(d.Pos, "generic structs cannot extend or be extended yet (%s : %s)", d.Name, b)
+		return
+	case d.Packed || b.Packed:
+		c.errf(d.Pos, "packed structs cannot extend or be extended (%s : %s)", d.Name, b)
+		return
 	}
+	if b.resolving && !b.resolved {
+		c.errf(d.Pos, "%s extends itself through %s", d.Name, b)
+		return
+	}
+	c.resolveStruct(b)
+	if b.Extends(s) {
+		c.errf(d.Pos, "%s extends itself through %s", d.Name, b)
+		return
+	}
+	s.Base = b
+	b.Subs = append(b.Subs, s)
+	s.Fields = append(s.Fields, b.Fields...)
+	// inherited hooks are found through the base (see structHooks)
+}
+
+// ownMethods are the methods declared on s itself (in its body or in impl
+// blocks of it), by name.
+func (c *Checker) ownMethods(s *StructT) map[string][]implEntry {
+	return c.methods[headOf(s)]
+}
+
+// declaresVirtual reports whether s's own methods include a virtual one.
+func (c *Checker) declaresVirtual(s *StructT) bool {
+	for _, es := range c.ownMethods(s) {
+		for _, e := range es {
+			if e.Fn.Virtual {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// protocolHooks may be written on a struct and on structs extending it
+// without either being virtual: each level's drop runs, and clone and
+// format belong to the exact type.
+var protocolHooks = map[string]bool{"drop": true, "clone": true, "format": true}
+
+// resolveVirtuals builds s's virtual slots and the method it uses for
+// each, checking that overrides match what they replace.
+func (c *Checker) resolveVirtuals(s *StructT) {
+	if s.virtDone {
+		return
+	}
+	s.virtDone = true
+	b := s.Base
+	if b != nil {
+		c.resolveVirtuals(b)
+		s.Slots = append(s.Slots, b.Slots...)
+		s.Impls = append(s.Impls, b.Impls...)
+	}
+	own := c.ownMethods(s)
+	var names []string
+	for n := range own {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		es := own[name]
+		var withSelf []*FnDecl
+		for _, e := range es {
+			if e.Fn.HasSelf {
+				withSelf = append(withSelf, e.Fn)
+			} else if e.Fn.Virtual {
+				c.errf(e.Fn.Pos, "virtual fn %s needs a receiver: view self or ref self", name)
+			}
+		}
+		if len(withSelf) == 0 {
+			continue
+		}
+		fd := withSelf[0]
+		slot := s.Slot(name)
+		isVirt := slot != nil || fd.Virtual
+		if isVirt && len(withSelf) > 1 {
+			c.errf(withSelf[1].Pos, "virtual fn %s cannot be overloaded", name)
+		}
+		if slot == nil && !fd.Virtual {
+			if b != nil && !protocolHooks[name] {
+				if bf := c.inheritedMethod(b, name); bf != nil {
+					c.errf(fd.Pos, "%s.%s replaces %s.%s, which is not virtual; write `virtual fn %s` in %s to let structs that extend it replace it", s, name, bf.owner, name, name, bf.owner)
+				}
+			}
+			continue
+		}
+		if len(fd.TypeParams) > 0 {
+			c.errf(fd.Pos, "virtual fn %s cannot have type parameters", name)
+			continue
+		}
+		if fd.SelfMode == PCopy {
+			c.errf(fd.Pos, "virtual fn %s takes view self or ref self, not a copy", name)
+			continue
+		}
+		if fd.Async {
+			c.errf(fd.Pos, "virtual fn %s cannot be async", name)
+			continue
+		}
+		if slot == nil {
+			slot = &VSlot{Name: name, Index: len(s.Slots), Decl: fd, Owner: s}
+			s.Slots = append(s.Slots, slot)
+			s.Impls = append(s.Impls, &VImpl{Fn: fd, Owner: s})
+			continue
+		}
+		// an override: it must take and return what the slot does
+		if fd.Body == nil {
+			c.errf(fd.Pos, "%s.%s overrides %s.%s, so it needs a body", s, name, slot.Owner, name)
+		}
+		if msg := c.overrideMismatch(slot, fd, s); msg != "" {
+			c.errf(fd.Pos, "%s.%s does not match %s.%s: %s", s, name, slot.Owner, name, msg)
+			continue
+		}
+		s.Impls[slot.Index] = &VImpl{Fn: fd, Owner: s}
+	}
+	s.Abstract = false
+	for _, im := range s.Impls {
+		if im.Fn.Body == nil {
+			s.Abstract = true
+		}
+	}
+}
+
+// overrideMismatch describes how fd, declared on s, differs from the
+// virtual method it replaces ("" when it matches).
+func (c *Checker) overrideMismatch(slot *VSlot, fd *FnDecl, s *StructT) string {
+	sd := slot.Decl
+	if fd.SelfMode != sd.SelfMode {
+		return fmt.Sprintf("the receiver is %sself, not %sself", fd.SelfMode, sd.SelfMode)
+	}
+	if len(fd.Params) != len(sd.Params) {
+		return fmt.Sprintf("it takes %d parameter(s), not %d", len(fd.Params), len(sd.Params))
+	}
+	bps, bret := c.fnSig(sd, map[string]Type{}, slot.Owner)
+	ps, ret := c.fnSig(fd, map[string]Type{}, s)
+	for i := range ps {
+		if ps[i].Mode != bps[i].Mode || ps[i].Type != bps[i].Type {
+			return fmt.Sprintf("parameter %s is %s%s, not %s%s", fd.Params[i].Name, ps[i].Mode, ps[i].Type, bps[i].Mode, bps[i].Type)
+		}
+	}
+	if ret != bret {
+		return fmt.Sprintf("it returns %s, not %s", ret, bret)
+	}
+	if fd.Unsafe != sd.Unsafe {
+		return "one of them is unsafe"
+	}
+	return ""
+}
+
+type inherited struct {
+	fd    *FnDecl
+	owner *StructT
+}
+
+// inheritedMethod finds a method with self named name on b or its bases.
+func (c *Checker) inheritedMethod(b *StructT, name string) *inherited {
+	for x := b; x != nil; x = x.Base {
+		for _, e := range c.ownMethods(x)[name] {
+			if e.Fn.HasSelf {
+				return &inherited{e.Fn, x}
+			}
+		}
+	}
+	return nil
 }
 
 func (c *Checker) resolveEnum(e *EnumT) {
@@ -1229,6 +1459,10 @@ func (c *Checker) satisfies(t Type, bound string) bool {
 	case "Any", "Send", "Fmt", "Arith":
 		return true
 	}
+	// a struct: T must be it or extend it (T: Component)
+	if isStruct, ok := c.satisfiesStruct(t, bound); isStruct {
+		return ok
+	}
 	// unknown bounds are accepted (documented as hints)
 	return true
 }
@@ -1243,6 +1477,7 @@ func (c *Checker) enqueue(fi *FuncInst) {
 
 // CheckAll checks the main module and drains the instantiation queue.
 func (c *Checker) CheckAll() {
+	c.resolveFamilies()
 	// user modules: check every non-generic function, consts and asserts
 	for _, m := range c.userMods() {
 		c.mod = m
@@ -1341,6 +1576,11 @@ func (c *Checker) structHooks(s *StructT) {
 	for _, h := range []string{"drop", "clone", "format"} {
 		fi := c.findMethod(s, h, s.Decl.Pos)
 		if fi == nil {
+			continue
+		}
+		if fi.Self != Type(s) && h != "format" {
+			// drop and clone belong to each level: a base's drop runs from
+			// the drop of what extends it (genDropExact)
 			continue
 		}
 		switch h {

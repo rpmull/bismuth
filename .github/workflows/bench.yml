@@ -1,0 +1,80 @@
+# Runs the benchmarks in bench/ by hand: each one built with bic, its C twin
+# with gcc -O2 and its Rust twin with rustc -C opt-level=3 (when the runner
+# has rustc), outputs checked against each other, best of RUNS. The table
+# is in the job's log; docs/compiler.md#performance has the reference
+# numbers.
+name: bench
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs per program (the best is kept)
+        default: "5"
+      all:
+        description: Every build profile, not only the default
+        type: boolean
+        default: false
+      only:
+        description: Benchmarks to run (space-separated; empty for all)
+        default: ""
+      dump:
+        description: Benchmarks to print the optimized IR and machine code of (space-separated)
+        default: ""
+      base:
+        description: Also time the bic built from this branch or commit ("base"; empty for none)
+        default: "main"
+jobs:
+  bench:
+    runs-on: [ubuntu-24.04, x64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      - name: bic
+        env:
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          go build -o bic ./cmd/bic
+          if [ -n "$BASE_REF" ]; then
+            git fetch -q --depth=1 origin "$BASE_REF"
+            git worktree add -q /tmp/bench-base FETCH_HEAD
+            (cd /tmp/bench-base && go build -o "$OLDPWD/bic-base" ./cmd/bic)
+            git worktree remove --force /tmp/bench-base
+          fi
+      - name: benchmarks
+        env:
+          RUNS: ${{ inputs.runs }}
+          ALL: ${{ inputs.all }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          gcc --version | head -1
+          command -v rustc >/dev/null && rustc --version || echo "no rustc on this runner: Rust twins skipped"
+          if [ "$ALL" != "true" ]; then export QUICK=1; fi
+          if [ -x bic-base ]; then export BASE=./bic-base; fi
+          sh bench/run.sh ./bic $ONLY
+      - name: generated code
+        if: ${{ inputs.dump != '' }}
+        env:
+          DUMP: ${{ inputs.dump }}
+        run: |
+          for b in $DUMP; do
+            echo "::group::$b: optimized IR"
+            ./bic ir bench/$b.bi
+            echo "::endgroup::"
+            echo "::group::$b: machine code of its own functions"
+            ./bic build -o /tmp/bench-$b bench/$b.bi
+            objdump -d --no-show-raw-insn -M intel /tmp/bench-$b | awk -v m="$b" '$0 ~ "^[0-9a-f]+ <(main>|" m "\\.|[A-Z])" {p=1} /^$/ {if (p) print; p=0} p'
+            echo "::endgroup::"
+            echo "::group::$b: compile time by optimizer pass (this bic, then base)"
+            BIC_PASSTIME=1 ./bic build -o /tmp/bench-$b bench/$b.bi
+            echo "optimized IR: $(./bic ir bench/$b.bi | wc -l) lines, $(./bic ir bench/$b.bi | grep -c '^func') functions"
+            if [ -x bic-base ]; then
+              BIC_PASSTIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true
+              echo "base optimized IR: $(./bic-base ir bench/$b.bi | wc -l) lines, $(./bic-base ir bench/$b.bi | grep -c '^func') functions"
+            fi
+            echo "::endgroup::"
+            echo "::group::$b: gcc -O2 for the C twin"
+            gcc -O2 -S -masm=intel -fno-asynchronous-unwind-tables -o - bench/$b.c
+            echo "::endgroup::"
+          done
