@@ -49,6 +49,11 @@ fn optimize(ref ir.Program p) {
         if !any { break; }
         round += 1;
     }
+    i = 0;
+    while i < p.funcs.len() {
+        if p.funcs[i].blocks.len() > 0 && hoistLoops(ref p.funcs[i]) { simplify(ref p.funcs[i]); }
+        i += 1;
+    }
     removeDead(ref p);
 }
 
@@ -187,6 +192,7 @@ fn simplify(ref ir.Func f) {
 fn compact(ref ir.Func f) {
     var g = ir.newFunc(f.name, f.nparams);
     g.noReturn = f.noReturn;
+    g.noInline = f.noInline;
     g.nslots = f.nslots;
     var regMap = util.ints(f.nvregs, -1);
     var p = 0;
@@ -337,33 +343,29 @@ fn foldInst(ref ir.Func f, view Facts fa, int i) : bool {
         let ca = isConst(f, fa, a);
         let cb = isConst(f, fa, b);
         if ca && cb {
+            // integers wrap in both compilers, so folding is exact; only
+            // shifts out of range and division traps are left alone
             let x = constOf(f, fa, a);
             let y = constOf(f, fa, b);
-            var ok = fitsSmall(x) && fitsSmall(y);
-            var r = 0;
+            var ok = true;
+            if (o == ir.O_SHL || o == ir.O_SHR) && (y < 0 || y > 63) { ok = false; }
+            if (o == ir.O_DIV || o == ir.O_REM) && (y == 0 || (y == -1 && x == -9223372036854775807 - 1)) { ok = false; }
             if ok {
-                r = match o {
+                let r = match o {
                     3 => x + y,
                     4 => x - y,
-                    5 => if x > -65536 && x < 65536 && y > -65536 && y < 65536 { x * y } else { 0 },
-                    6 => if y != 0 { x / y } else { 0 },
-                    7 => if y != 0 { x % y } else { 0 },
+                    5 => x * y,
+                    6 => x / y,
+                    7 => x % y,
                     8 => x & y,
                     9 => x | y,
                     10 => x ^ y,
-                    11 => if y >= 0 && y < 24 && x >= 0 && x < 1048576 { x << y } else { 0 },
-                    _ => if y >= 0 && y < 63 { x >> y } else { 0 },
+                    11 => x << y,
+                    _ => x >> y,
                 };
-                if o == ir.O_MUL && !(x > -65536 && x < 65536 && y > -65536 && y < 65536) { ok = false; }
-                if (o == ir.O_DIV || o == ir.O_REM) && y == 0 { ok = false; }
-                if o == ir.O_SHL && !(y >= 0 && y < 24 && x >= 0 && x < 1048576) { ok = false; }
-                if o == ir.O_SHR && !(y >= 0 && y < 63) { ok = false; }
-            }
-            if ok {
                 setOp(ref f, i, ir.O_CONST, -1, -1, r);
                 return true;
             }
-            return false;
         }
         if cb {
             let y = constOf(f, fa, b);
@@ -391,6 +393,26 @@ fn foldInst(ref ir.Func f, view Facts fa, int i) : bool {
             let x = constOf(f, fa, a);
             if (x == 0 && (o == ir.O_ADD || o == ir.O_OR || o == ir.O_XOR)) || (x == 1 && o == ir.O_MUL) {
                 setOp(ref f, i, ir.O_MOV, b, -1, 0);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (o == ir.O_LOAD || o == ir.O_STORE) && single(fa, a) && fa.defInst[a] >= 0 {
+        let ai = fa.defInst[a];
+        if f.op[ai] == ir.O_ADD && single(fa, f.a[ai]) && isConst(f, fa, f.b[ai]) {
+            let c = constOf(f, fa, f.b[ai]) + f.imm[i];
+            if c > -1073741824 && c < 1073741824 {
+                f.a[i] = f.a[ai];
+                f.imm[i] = c;
+                return true;
+            }
+        }
+        if f.op[ai] == ir.O_SUB && single(fa, f.a[ai]) && isConst(f, fa, f.b[ai]) {
+            let c = f.imm[i] - constOf(f, fa, f.b[ai]);
+            if c > -1073741824 && c < 1073741824 {
+                f.a[i] = f.a[ai];
+                f.imm[i] = c;
                 return true;
             }
         }
@@ -474,16 +496,29 @@ fn valueNumber(ref ir.Func f, view Facts fa) : bool {
     var n = 0;
     var b = 0;
     while b < f.blocks.len() {
+        // loads are keyed by epochs that stores bump: any store or call
+        // bumps `epoch`, which keys untagged loads; untagged stores and calls
+        // also bump `world`; a tagged store bumps its tag's count. A tagged
+        // load's key combines world with its tag's count, and string loads
+        // need neither, since strings never change.
         var epoch = 0;
+        var world = 0;
+        var tagEpoch = util.IntMap.new();
         var k = 0;
         while k < f.blocks[b].len() {
             let i = f.blocks[b][k];
             let o = f.op[i];
             if o == ir.O_STORE || o == ir.O_CALL || o == ir.O_SYSCALL {
                 epoch += 1;
+                if o != ir.O_STORE || f.d[i] == 0 {
+                    world += 1;
+                } else {
+                    let te = tagEpoch.get(f.d[i]);
+                    ref tagEpoch.put(f.d[i], if te < 0 { 1 } else { te + 1 });
+                }
                 if o == ir.O_STORE && f.c[i] == 8 && single(fa, f.a[i]) && single(fa, f.b[i]) {
                     // forward the stored value to later loads of the address
-                    let key = lvnKey(ir.O_LOAD, f.a[i], -1, 8, f.imm[i], epoch + b * 4096);
+                    let key = lvnKey(ir.O_LOAD, f.a[i], -1, 8, f.imm[i], loadEpoch(f.d[i], epoch, world, tagEpoch) + b * 4096);
                     ref table.put(key, i + 1000000000);
                     stamp[i] = b;
                 }
@@ -497,15 +532,15 @@ fn valueNumber(ref ir.Func f, view Facts fa) : bool {
                 }
                 if pure && operandsOk {
                     let bb = if o == ir.O_NEG || o == ir.O_NOT || o == ir.O_LOAD { -1 } else { f.b[i] };
-                    let ep = (if o == ir.O_LOAD { epoch } else { 0 }) + b * 4096;
+                    let ep = (if o == ir.O_LOAD { loadEpoch(f.d[i], epoch, world, tagEpoch) } else { 0 }) + b * 4096;
                     let key = lvnKey(o, f.a[i], bb, f.c[i], f.imm[i], ep);
                     let prev = table.get(key);
                     var hit = -1;
                     if prev >= 1000000000 {
                         let si = prev - 1000000000;
-                        if stamp[si] == b && o == ir.O_LOAD && f.a[si] == f.a[i] && f.imm[si] == f.imm[i] && f.c[i] == 8 { hit = f.b[si]; }
+                        if stamp[si] == b && o == ir.O_LOAD && f.a[si] == f.a[i] && f.imm[si] == f.imm[i] && f.c[i] == 8 && f.d[si] == f.d[i] { hit = f.b[si]; }
                     } else if prev >= 0 && stamp[prev] == b {
-                        if f.op[prev] == o && f.a[prev] == f.a[i] && f.c[prev] == f.c[i] && f.imm[prev] == f.imm[i] && (bb < 0 || f.b[prev] == f.b[i]) {
+                        if f.op[prev] == o && f.a[prev] == f.a[i] && f.c[prev] == f.c[i] && f.imm[prev] == f.imm[i] && (bb < 0 || f.b[prev] == f.b[i]) && (o != ir.O_LOAD || f.d[prev] == f.d[i]) {
                             hit = f.dst[prev];
                         }
                     }
@@ -523,6 +558,13 @@ fn valueNumber(ref ir.Func f, view Facts fa) : bool {
         b += 1;
     }
     changed
+}
+
+fn loadEpoch(int tag, int epoch, int world, view util.IntMap tagEpoch) : int {
+    if tag == 0 { return epoch; }
+    if tag == 2 { return 0; }
+    let te = tagEpoch.get(tag);
+    world * 65536 + (if te < 0 { 0 } else { te }) + 1
 }
 
 // ---------------------------------------------------------------- dead code
@@ -698,7 +740,7 @@ fn instCount(view ir.Func f) : int {
 
 // inlinable reports whether calls to f (function g) may be replaced by its body.
 fn inlinable(view ir.Func f, int g) : bool {
-    if f.noReturn || f.blocks.len() == 0 || instCount(f) > INLINE_MAX { return false; }
+    if f.noReturn || f.noInline || f.blocks.len() == 0 || instCount(f) > INLINE_MAX { return false; }
     for blk in f.blocks {
         for i in blk {
             // recursion, and system calls (the runtime's slow paths)
@@ -858,6 +900,7 @@ fn removeDead(ref ir.Program p) {
             let nr = p.funcs[i].noReturn;
             p.funcs[i] = ir.newFunc(name, 0);
             p.funcs[i].noReturn = nr;
+            p.funcs[i].noInline = true;
         }
         i += 1;
     }
@@ -923,4 +966,340 @@ fn dump(view ir.Program p) : str {
         i += 1;
     }
     sb.str()
+}
+
+// ---------------------------------------------------------------- loops
+
+// dominators computes each reachable block's immediate dominator (-1 for
+// unreachable blocks) by the Cooper, Harvey and Kennedy iteration over
+// reverse postorder; rpoNum gives each block's position in that order.
+fn dominators(view ir.Func f, ref List<int> rpoNum, ref List<List<int>> preds) : List<int> {
+    let nb = f.blocks.len();
+    var post = List<int>();
+    var seen = util.bools(nb, false);
+    // iterative postorder: a stack of (block, next successor index)
+    var stack = List<int>();
+    var next = List<int>();
+    ref stack.push(0);
+    ref next.push(0);
+    seen[0] = true;
+    while stack.len() > 0 {
+        let top = stack.len() - 1;
+        let b = stack[top];
+        let k = next[top];
+        if k < f.succCount(b) {
+            next[top] = k + 1;
+            let sb = f.succAt(b, k);
+            if !seen[sb] {
+                seen[sb] = true;
+                ref stack.push(sb);
+                ref next.push(0);
+            }
+        } else {
+            ref post.push(b);
+            ref stack.truncate(top);
+            ref next.truncate(top);
+        }
+    }
+    var i = 0;
+    while i < post.len() {
+        rpoNum[post[i]] = post.len() - 1 - i;
+        i += 1;
+    }
+    for b in post {
+        var q = 0;
+        while q < f.succCount(b) {
+            ref preds[f.succAt(b, q)].push(b);
+            q += 1;
+        }
+    }
+    var idom = util.ints(nb, -1);
+    idom[0] = 0;
+    var changed = true;
+    while changed {
+        changed = false;
+        var r = post.len() - 1;
+        while r >= 0 {
+            let b = post[r];
+            r -= 1;
+            if b == 0 { continue; }
+            var nd = -1;
+            for pb in preds[b] {
+                if idom[pb] < 0 { continue; }
+                if nd < 0 {
+                    nd = pb;
+                } else {
+                    var x = pb;
+                    var y = nd;
+                    while x != y {
+                        while rpoNum[x] > rpoNum[y] { x = idom[x]; }
+                        while rpoNum[y] > rpoNum[x] { y = idom[y]; }
+                    }
+                    nd = x;
+                }
+            }
+            if nd >= 0 && idom[b] != nd {
+                idom[b] = nd;
+                changed = true;
+            }
+        }
+    }
+    idom
+}
+
+fn dominates(view List<int> idom, int h, int b0) : bool {
+    var b = b0;
+    while true {
+        if b == h { return true; }
+        if b == 0 || idom[b] < 0 { return false; }
+        b = idom[b];
+    }
+    false
+}
+
+// retargetEdge sends block b's jumps to `from` to `to` instead.
+fn retargetEdge(ref ir.Func f, int b, int from, int to) {
+    let t = f.blocks[b][f.blocks[b].len() - 1];
+    let o = f.op[t];
+    if o == ir.O_JMP && f.a[t] == from { f.a[t] = to; }
+    if o == ir.O_BR {
+        if f.b[t] == from { f.b[t] = to; }
+        if f.c[t] == from { f.c[t] = to; }
+    }
+    if o == ir.O_BRCMP {
+        if f.imm[t] == from { f.imm[t] = to; }
+        if f.d[t] == from { f.d[t] = to; }
+    }
+}
+
+// hoistLoops moves loop-invariant work to a block before each loop:
+// arithmetic on values from outside the loop, and loads of headers,
+// fields and strings that nothing in the loop can overwrite (no call, and
+// no store that may alias; strings never change). Element loads stay, as
+// their bounds checks guard them.
+fn hoistLoops(ref ir.Func f) : bool {
+    let nb0 = f.blocks.len();
+    var rpoNum = util.ints(nb0, -1);
+    var preds = List<List<int>>.withCapacity(nb0);
+    var i = 0;
+    while i < nb0 {
+        ref preds.push(List<int>());
+        i += 1;
+    }
+    let idom = dominators(f, ref rpoNum, ref preds);
+    // loop headers and their bodies, smallest (innermost) first
+    var headers = List<int>();
+    var bodies = List<List<bool>>();
+    var b = 0;
+    while b < nb0 {
+        if idom[b] >= 0 {
+            var q = 0;
+            while q < f.succCount(b) {
+                let h = f.succAt(b, q);
+                if dominates(idom, h, b) {
+                    var body = util.bools(nb0, false);
+                    var k = 0;
+                    while k < headers.len() {
+                        if headers[k] == h { body = bodies[k]; }
+                        k += 1;
+                    }
+                    body[h] = true;
+                    var work = List<int>();
+                    if !body[b] {
+                        body[b] = true;
+                        ref work.push(b);
+                    }
+                    while work.len() > 0 {
+                        let x = work[work.len() - 1];
+                        ref work.truncate(work.len() - 1);
+                        for pb in preds[x] {
+                            if !body[pb] {
+                                body[pb] = true;
+                                ref work.push(pb);
+                            }
+                        }
+                    }
+                    var found = false;
+                    k = 0;
+                    while k < headers.len() {
+                        if headers[k] == h {
+                            bodies[k] = body;
+                            found = true;
+                        }
+                        k += 1;
+                    }
+                    if !found {
+                        ref headers.push(h);
+                        ref bodies.push(body);
+                    }
+                }
+                q += 1;
+            }
+        }
+        b += 1;
+    }
+    if headers.len() == 0 { return false; }
+    var sizes = List<int>();
+    for body in bodies {
+        var n = 0;
+        for x in body { if x { n += 1; } }
+        ref sizes.push(n);
+    }
+    var order = List<int>();
+    i = 0;
+    while i < headers.len() {
+        ref order.push(i);
+        i += 1;
+    }
+    // insertion sort by size
+    i = 1;
+    while i < order.len() {
+        let v = order[i];
+        var j = i - 1;
+        while j >= 0 && sizes[order[j]] > sizes[v] {
+            order[j + 1] = order[j];
+            j -= 1;
+        }
+        order[j + 1] = v;
+        i += 1;
+    }
+    // innermost first; a new preheader joins the bodies of the loops
+    // around its header, and replaces the header's outside predecessors
+    let fa = facts(f);
+    var changed = false;
+    for li in order {
+        let nb = f.blocks.len();
+        let h = headers[li];
+        let pre = hoistLoop(ref f, h, bodies[li], preds[h], fa);
+        if pre >= 0 { changed = true; }
+        if f.blocks.len() > nb {
+            // grow every body to the new block count
+            var k = 0;
+            while k < bodies.len() {
+                while bodies[k].len() < f.blocks.len() { ref bodies[k].push(false); }
+                if k != li && bodies[k][h] { bodies[k][pre] = true; }
+                k += 1;
+            }
+            var outside = List<int>();
+            var inner = List<int>();
+            for pb in preds[h] {
+                if bodies[li][pb] { ref inner.push(pb); } else { ref outside.push(pb); }
+            }
+            ref inner.push(pre);
+            preds[h] = inner;
+            while preds.len() < f.blocks.len() { ref preds.push(List<int>()); }
+            preds[pre] = outside;
+        }
+    }
+    changed
+}
+
+// hoistLoop hoists what it can out of the loop at header h and returns the
+// block it hoisted into, or -1.
+fn hoistLoop(ref ir.Func f, int h, view List<bool> body, view List<int> hpreds, view Facts fa) : int {
+    // facts about the loop
+    var hasCall = false;
+    var storeTags = List<int>();
+    var storeOffs = List<int>();
+    var b = 0;
+    while b < body.len() {
+        if body[b] {
+            for x in f.blocks[b] {
+                let o = f.op[x];
+                if o == ir.O_CALL || o == ir.O_SYSCALL { hasCall = true; }
+                if o == ir.O_STORE {
+                    ref storeTags.push(f.d[x]);
+                    ref storeOffs.push(f.imm[x]);
+                }
+            }
+        }
+        b += 1;
+    }
+    var inside = util.bools(f.nvregs, false);
+    b = 0;
+    while b < body.len() {
+        if body[b] {
+            for x in f.blocks[b] {
+                if f.hasDst(x) { inside[f.dst[x]] = true; }
+            }
+        }
+        b += 1;
+    }
+    // candidates, in block order
+    var moved = List<int>();
+    var progress = true;
+    while progress {
+        progress = false;
+        b = 0;
+        while b < body.len() {
+            if body[b] {
+                for x in f.blocks[b] {
+                    if !f.hasDst(x) || fa.defCount[f.dst[x]] != 1 || !inside[f.dst[x]] { continue; }
+                    let o = f.op[x];
+                    var ok = o == ir.O_CONST || o == ir.O_GADDR || o == ir.O_MOV || (o >= ir.O_ADD && o <= ir.O_CMP && o != ir.O_DIV && o != ir.O_REM);
+                    if o == ir.O_LOAD {
+                        let tag = f.d[x];
+                        if tag == 2 {
+                            ok = true;
+                        } else if tag != 0 && tag < ir.TAG_ELEM && !hasCall {
+                            ok = true;
+                            var k = 0;
+                            while k < storeTags.len() {
+                                if ir.mayAlias(tag, f.imm[x], storeTags[k], storeOffs[k]) { ok = false; }
+                                k += 1;
+                            }
+                        }
+                    }
+                    if !ok { continue; }
+                    let nu = f.useCount(x);
+                    var k = 0;
+                    while k < nu {
+                        let u = f.useAt(x, k);
+                        if inside[u] || fa.defCount[u] != 1 { ok = false; }
+                        k += 1;
+                    }
+                    if ok {
+                        ref moved.push(x);
+                        inside[f.dst[x]] = false;
+                        progress = true;
+                    }
+                }
+            }
+            b += 1;
+        }
+    }
+    if moved.len() == 0 { return -1; }
+    // the preheader: the only outside predecessor when it jumps only here,
+    // else a new block the outside predecessors are sent through
+    var outside = List<int>();
+    for pb in hpreds { if !body[pb] { ref outside.push(pb); } }
+    if outside.len() == 0 { return -1; }
+    var pre = -1;
+    if outside.len() == 1 && f.succCount(outside[0]) == 1 {
+        pre = outside[0];
+    } else {
+        pre = ref f.newBlock();
+        let j = ref f.inst(ir.O_JMP, -1, h, -1, -1, -1, 0);
+        ref f.blocks[pre].push(j);
+        for pb in outside { retargetEdge(ref f, pb, h, pre); }
+    }
+    // remove the moved instructions from the loop, then insert them before
+    // the preheader's jump, in the order found
+    var isMoved = util.bools(f.op.len(), false);
+    for x in moved { isMoved[x] = true; }
+    b = 0;
+    while b < body.len() {
+        if body[b] {
+            var keep = List<int>();
+            for x in f.blocks[b] { if !isMoved[x] { ref keep.push(x); } }
+            f.blocks[b] = keep;
+        }
+        b += 1;
+    }
+    let n = f.blocks[pre].len();
+    let term = f.blocks[pre][n - 1];
+    ref f.blocks[pre].truncate(n - 1);
+    for x in moved { ref f.blocks[pre].push(x); }
+    ref f.blocks[pre].push(term);
+    pre
 }

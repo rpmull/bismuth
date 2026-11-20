@@ -92,14 +92,30 @@ fn ult(int x, int y) : bool {
     x >= 0
 }
 
+// Memory tags (the d field of LOAD and STORE): 0 unknown, 1 a List or
+// StrBuf header, 2 a string (never written once made), TAG_FIELD + t a
+// field of struct type t, TAG_ELEM + e an element of a List<e>.
+const TAG_FIELD = 1000;
+const TAG_ELEM = 1000000;
+
+// mayAlias reports whether two accesses can touch the same memory; the
+// offsets matter for headers and fields, which are reached from the
+// object's own pointer.
+fn mayAlias(int t1, int off1, int t2, int off2) : bool {
+    if t1 == 0 || t2 == 0 { return true; }
+    if t1 != t2 { return false; }
+    if t1 >= TAG_ELEM { return true; }
+    off1 == off2
+}
+
 // Inst fields: op, dst, a, b, c, d, imm.
 //   CONST  dst = imm
 //   MOV    dst = a
 //   binop  dst = a op b
 //   NEG/NOT dst = op a
 //   CMP    dst = (a cc b), cc in c
-//   LOAD   dst = mem[a + imm], size c (1 or 8)
-//   STORE  mem[a + imm] = b, size c
+//   LOAD   dst = mem[a + imm], size c (1 or 8), memory tag d
+//   STORE  mem[a + imm] = b, size c, memory tag d
 //   GADDR  dst = address of data offset imm
 //   SLOT   dst = address of stack slot imm
 //   CALL   dst = function imm (args a..a+b in the arg pool); dst -1 when unused
@@ -111,6 +127,7 @@ fn ult(int x, int y) : bool {
 struct Func {
     str name;
     bool noReturn;
+    bool noInline;
     int nparams;
     int nvregs;
     int nslots;
@@ -127,7 +144,7 @@ struct Func {
 
 fn newFunc(str name, int nparams) : Func {
     Func {
-        name: name, noReturn: false, nparams: nparams, nvregs: nparams, nslots: 0,
+        name: name, noReturn: false, noInline: false, nparams: nparams, nvregs: nparams, nslots: 0,
         op: List<int>(), dst: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), imm: List<int>(),
         args: List<int>(), blocks: List<List<int>>(),
     }

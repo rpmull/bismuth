@@ -44,6 +44,15 @@ const PL_MEM = 1;
 
 const GLOBALS_SIZE = 512;
 
+// Memory tags on loads and stores: what the access touches. Accesses with
+// different tags never overlap; 0 is unknown (the runtime's intrinsics and
+// ref'd scalar slots) and may overlap anything. See ir.mayAlias.
+const TAG_HDR = 1;
+const TAG_STR = 2;
+
+fn fieldTag(int t) : int { ir.TAG_FIELD + t }
+fn elemTag(int et) : int { ir.TAG_ELEM + et }
+
 // queue item kinds
 const Q_FN = 0;
 const Q_CLONE = 1;
@@ -121,6 +130,7 @@ struct Gen {
     int plOff;
     int plSize;
     int plLocal;
+    int plTag;
     int symKind;
     int symId;
     bool recvOwned;
@@ -143,7 +153,7 @@ fn newGen() : Gen {
         f: ir.newFunc("", 0), curModule: 0, curBlock: 0, retType: TY_VOID,
         lName: List<str>(), lReg: List<int>(), lType: List<int>(), lStore: List<int>(), lMut: List<bool>(), lMode: List<int>(),
         scopeMarks: List<int>(), breakTargets: List<int>(), contTargets: List<int>(), loopMarks: List<int>(), refNames: util.StrMap.new(),
-        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, symKind: 0, symId: 0, recvOwned: false,
+        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, plTag: 0, symKind: 0, symId: 0, recvOwned: false,
     };
     ref g.addPrim("void");
     ref g.addPrim("int");
@@ -579,14 +589,15 @@ impl Gen {
         r
     }
 
-    fn load(ref self, int addr, int off, int size) : int {
+    // load and store carry a memory tag (see TAG_HDR) for alias analysis.
+    fn load(ref self, int addr, int off, int size, int tag) : int {
         let r = ref self.reg();
-        ref self.emit(ir.O_LOAD, r, addr, -1, size, -1, off);
+        ref self.emit(ir.O_LOAD, r, addr, -1, size, tag, off);
         r
     }
 
-    fn store(ref self, int addr, int off, int val, int size) {
-        ref self.emit(ir.O_STORE, -1, addr, val, size, -1, off);
+    fn store(ref self, int addr, int off, int val, int size, int tag) {
+        ref self.emit(ir.O_STORE, -1, addr, val, size, tag, off);
     }
 
     fn jmp(ref self, int target) {
@@ -800,7 +811,7 @@ impl Gen {
             let q = ref self.rt2("listCloneFlat", p, ref self.konst(self.elemSize(t)));
             if self.isAgg(e) {
                 let i = ref self.konst(0);
-                let n = ref self.load(q, 8, 8);
+                let n = ref self.load(q, 8, 8, TAG_HDR);
                 let hdr = ref self.block();
                 let body = ref self.block();
                 let done = ref self.block();
@@ -808,11 +819,11 @@ impl Gen {
                 ref self.setBlock(hdr);
                 ref self.brcmp(ir.CC_LT, i, n, body, done);
                 ref self.setBlock(body);
-                let data = ref self.load(q, 0, 8);
+                let data = ref self.load(q, 0, 8, TAG_HDR);
                 let addr = ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3)));
-                let x = ref self.load(addr, 0, 8);
+                let x = ref self.load(addr, 0, 8, elemTag(e));
                 let y = ref self.cloneVal(x, e);
-                ref self.store(addr, 0, y, 8);
+                ref self.store(addr, 0, y, 8, elemTag(e));
                 ref self.emit(ir.O_ADD, i, i, ref self.konst(1), -1, -1, 0);
                 ref self.jmp(hdr);
                 ref self.setBlock(done);
@@ -826,9 +837,9 @@ impl Gen {
         var i = 0;
         while i < nf {
             let ft = self.fldType[self.tFieldStart[t] + i];
-            let x = ref self.load(p, i * 8, 8);
+            let x = ref self.load(p, i * 8, 8, fieldTag(t));
             let y = ref self.cloneVal(x, ft);
-            ref self.store(q, i * 8, y, 8);
+            ref self.store(q, i * 8, y, 8, fieldTag(t));
             i += 1;
         }
         ref self.ret(q);
@@ -853,7 +864,7 @@ impl Gen {
             var i = 0;
             while i < self.tFieldCount[t] {
                 let ft = self.fldType[self.tFieldStart[t] + i];
-                if self.isAgg(ft) { ref self.dropVal(ref self.load(p, i * 8, 8), ft); }
+                if self.isAgg(ft) { ref self.dropVal(ref self.load(p, i * 8, 8, fieldTag(t)), ft); }
                 i += 1;
             }
             return;
@@ -863,7 +874,7 @@ impl Gen {
             ref self.dropElems(p, ref self.konst(0), self.tElem[t]);
         }
         let es = if t == TY_STRBUF { 1 } else { self.elemSize(t) };
-        ref self.rt2("free", ref self.load(p, 0, 8), ref self.bin(ir.O_MUL, ref self.load(p, 16, 8), ref self.konst(es)));
+        ref self.rt2("free", ref self.load(p, 0, 8, TAG_HDR), ref self.bin(ir.O_MUL, ref self.load(p, 16, 8, TAG_HDR), ref self.konst(es)));
     }
 
     // dropElems drops the elements of list p from index `from` to its end.
@@ -874,10 +885,10 @@ impl Gen {
         let done = ref self.block();
         ref self.jmp(hdr);
         ref self.setBlock(hdr);
-        ref self.brcmp(ir.CC_LT, i, ref self.load(p, 8, 8), body, done);
+        ref self.brcmp(ir.CC_LT, i, ref self.load(p, 8, 8, TAG_HDR), body, done);
         ref self.setBlock(body);
-        let data = ref self.load(p, 0, 8);
-        ref self.dropVal(ref self.load(ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3))), 0, 8), et);
+        let data = ref self.load(p, 0, 8, TAG_HDR);
+        ref self.dropVal(ref self.load(ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3))), 0, 8, elemTag(et)), et);
         ref self.emit(ir.O_ADD, i, i, ref self.konst(1), -1, -1, 0);
         ref self.jmp(hdr);
         ref self.setBlock(done);
@@ -907,7 +918,7 @@ impl Gen {
         self.curBlock = ref self.block();
         let ok = ref self.block();
         let skip = ref self.block();
-        ref self.brcmp(ir.CC_LT, 1, ref self.load(0, 8, 8), ok, skip);
+        ref self.brcmp(ir.CC_LT, 1, ref self.load(0, 8, 8, TAG_HDR), ok, skip);
         ref self.setBlock(ok);
         ref self.dropElems(0, 1, self.tElem[t]);
         ref self.jmp(skip);
@@ -936,10 +947,14 @@ impl Gen {
     // copyInto overwrites the object at dst with the owned object src.
     fn copyInto(ref self, int dst, int src, int t) {
         var n = 3;
-        if self.tKind[t] == TK_STRUCT { n = self.tFieldCount[t]; }
+        var tag = TAG_HDR;
+        if self.tKind[t] == TK_STRUCT {
+            n = self.tFieldCount[t];
+            tag = fieldTag(t);
+        }
         var i = 0;
         while i < n {
-            ref self.store(dst, i * 8, ref self.load(src, i * 8, 8), 8);
+            ref self.store(dst, i * 8, ref self.load(src, i * 8, 8, tag), 8, tag);
             i += 1;
         }
     }
@@ -957,6 +972,10 @@ impl Gen {
         // the runtime's panics and exit never return, so code generation
         // need not keep registers alive across calls to them
         self.f.noReturn = self.fnModule[fid] == self.rtModule && (nm == "panic" || nm == "panicIndex" || nm == "panicConv" || nm == "matchFail" || nm == "exit");
+        // the runtime's slow paths stay calls, out of the loops they sit in
+        self.f.noInline = self.fnModule[fid] == self.rtModule && (nm == "grow" || nm == "reserve" || nm == "copyBytes" ||
+            nm == "sbWrite" || nm == "sbWriteInt" || nm == "sbWriteBool" || nm == "sbStr" || nm == "strSub" || nm == "newStr" ||
+            nm == "print" || nm == "eprint" || nm == "args" || nm == "readText" || nm == "writeBytes");
         self.curModule = self.fnModule[fid];
         self.retType = self.fnRet[fid];
         self.lName = List<str>();
@@ -992,7 +1011,7 @@ impl Gen {
                 ref self.addLocal(self.pName[pi], r, t, LV_PTR, true, mode);
             } else if mode == ast.M_VALUE && !self.isAgg(t) && self.refNames.has(self.pName[pi]) {
                 let slot = ref self.newSlot();
-                ref self.store(slot, 0, r, 8);
+                ref self.store(slot, 0, r, 8, 0);
                 ref self.addLocal(self.pName[pi], slot, t, LV_PTR, true, mode);
             } else {
                 ref self.addLocal(self.pName[pi], r, t, LV_REG, mode == ast.M_VALUE, mode);
@@ -1072,22 +1091,29 @@ impl Gen {
             ref self.discard(ref self.genExpr(s, -1));
             return;
         }
+        // Loops are rotated: the test runs once before the loop and again at
+        // the bottom (the latch, a block made after the body so it is laid
+        // out last), so an iteration takes one branch. continue jumps to an
+        // early block that only jumps to the latch; jump threading removes it.
         if k == ast.N_WHILE {
-            let hdr = ref self.block();
             let body = ref self.block();
+            let cont = ref self.block();
             let done = ref self.block();
-            ref self.jmp(hdr);
-            ref self.setBlock(hdr);
             ref self.genCond(self.tr.a[s], body, done);
             ref self.setBlock(body);
             ref self.breakTargets.push(done);
-            ref self.contTargets.push(hdr);
+            ref self.contTargets.push(cont);
             ref self.loopMarks.push(self.lName.len());
             ref self.discard(ref self.genBlockValue(self.tr.b[s], -1));
             ref self.breakTargets.truncate(self.breakTargets.len() - 1);
             ref self.contTargets.truncate(self.contTargets.len() - 1);
             ref self.loopMarks.truncate(self.loopMarks.len() - 1);
-            ref self.jmp(hdr);
+            let latch = ref self.block();
+            ref self.jmp(latch);
+            ref self.setBlock(cont);
+            ref self.jmp(latch);
+            ref self.setBlock(latch);
+            ref self.genCond(self.tr.a[s], body, done);
             ref self.setBlock(done);
             return;
         }
@@ -1096,13 +1122,11 @@ impl Gen {
             if !self.isIntLike(self.lastType) { self.fail(s, "range bounds must be integers"); }
             let i = ref self.copyReg(lo);
             let hi = ref self.copyReg(ref self.genExpr(self.tr.b[s], TY_INT));
-            let hdr = ref self.block();
             let body = ref self.block();
             let cont = ref self.block();
             let done = ref self.block();
-            ref self.jmp(hdr);
-            ref self.setBlock(hdr);
-            ref self.brcmp(if self.tr.d[s] == 1 { ir.CC_LE } else { ir.CC_LT }, i, hi, body, done);
+            let cc = if self.tr.d[s] == 1 { ir.CC_LE } else { ir.CC_LT };
+            ref self.brcmp(cc, i, hi, body, done);
             ref self.setBlock(body);
             ref self.loopMarks.push(self.lName.len());
             ref self.pushScope();
@@ -1115,10 +1139,13 @@ impl Gen {
             ref self.contTargets.truncate(self.contTargets.len() - 1);
             ref self.loopMarks.truncate(self.loopMarks.len() - 1);
             ref self.popScope();
-            ref self.jmp(cont);
+            let latch = ref self.block();
+            ref self.jmp(latch);
             ref self.setBlock(cont);
+            ref self.jmp(latch);
+            ref self.setBlock(latch);
             ref self.emit(ir.O_ADD, i, i, ref self.konst(1), -1, -1, 0);
-            ref self.jmp(hdr);
+            ref self.brcmp(cc, i, hi, body, done);
             ref self.setBlock(done);
             return;
         }
@@ -1127,19 +1154,19 @@ impl Gen {
             let lt = self.lastType;
             if self.tKind[lt] != TK_LIST { self.fail(s, "for ... in needs a List, not {self.tName[lt]}"); }
             let lst = ref self.copyReg(l);
-            let i = ref self.konst(0);
-            let hdr = ref self.block();
+            let i = ref self.copyReg(ref self.konst(0));
             let body = ref self.block();
             let cont = ref self.block();
             let done = ref self.block();
-            ref self.jmp(hdr);
-            ref self.setBlock(hdr);
-            let n = ref self.load(lst, 8, 8);
-            ref self.brcmp(ir.CC_LT, i, n, body, done);
+            ref self.brcmp(ir.CC_LT, i, ref self.load(lst, 8, 8, TAG_HDR), body, done);
             ref self.setBlock(body);
             ref self.loopMarks.push(self.lName.len());
             ref self.pushScope();
-            let x = ref self.elemLoad(lst, i, lt);
+            // i < len was just tested, so the element needs no bounds check
+            let data = ref self.load(lst, 0, 8, TAG_HDR);
+            let es = self.elemSize(lt);
+            let addr = if es == 1 { ref self.bin(ir.O_ADD, data, i) } else { ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3))) };
+            let x = ref self.load(addr, 0, es, elemTag(self.tElem[lt]));
             ref self.addLocal(self.tr.s[s], x, self.tElem[lt], LV_REG, false, ast.M_VIEW);
             ref self.breakTargets.push(done);
             ref self.contTargets.push(cont);
@@ -1148,10 +1175,13 @@ impl Gen {
             ref self.contTargets.truncate(self.contTargets.len() - 1);
             ref self.loopMarks.truncate(self.loopMarks.len() - 1);
             ref self.popScope();
-            ref self.jmp(cont);
+            let latch = ref self.block();
+            ref self.jmp(latch);
             ref self.setBlock(cont);
+            ref self.jmp(latch);
+            ref self.setBlock(latch);
             ref self.emit(ir.O_ADD, i, i, ref self.konst(1), -1, -1, 0);
-            ref self.jmp(hdr);
+            ref self.brcmp(ir.CC_LT, i, ref self.load(lst, 8, 8, TAG_HDR), body, done);
             ref self.setBlock(done);
             return;
         }
@@ -1200,7 +1230,7 @@ impl Gen {
         let name = self.tr.s[s];
         if !self.isAgg(t) && self.refNames.has(name) {
             let slot = ref self.newSlot();
-            ref self.store(slot, 0, v, 8);
+            ref self.store(slot, 0, v, 8, 0);
             ref self.addLocal(name, slot, t, LV_PTR, mut, ast.M_VALUE);
         } else {
             let r = ref self.copyReg(v);
@@ -1247,6 +1277,7 @@ impl Gen {
             if self.lastType != pt { self.fail(s, "mismatched types {self.tName[pt]} and {self.tName[self.lastType]}"); }
         }
         ref self.genPlace(lhs);
+        let ptag = self.plTag;
         let pk = self.plKind;
         let preg = self.plReg;
         let poff = self.plOff;
@@ -1264,12 +1295,12 @@ impl Gen {
                     ref self.mov(preg, v);
                 }
             } else {
-                if self.isAgg(pt) { ref self.dropVal(ref self.load(preg, poff, psize), pt); }
-                ref self.store(preg, poff, v, psize);
+                if self.isAgg(pt) { ref self.dropVal(ref self.load(preg, poff, psize, ptag), pt); }
+                ref self.store(preg, poff, v, psize, ptag);
             }
             return;
         }
-        let cur = if pk == PL_REG { preg } else { ref self.load(preg, poff, psize) };
+        let cur = if pk == PL_REG { preg } else { ref self.load(preg, poff, psize, ptag) };
         let y = v;
         let iop = match op {
             44 => ir.O_ADD,
@@ -1286,7 +1317,7 @@ impl Gen {
             ref self.emit(iop, preg, cur, y, -1, -1, 0);
         } else {
             let r = ref self.bin(iop, cur, y);
-            ref self.store(preg, poff, r, psize);
+            ref self.store(preg, poff, r, psize, ptag);
         }
     }
 
@@ -1302,6 +1333,7 @@ impl Gen {
             if !self.lMut[li] && !(self.lMode[li] == ast.M_REF) { self.fail(e, "{name} cannot be assigned (it is a let binding or a view)"); }
             self.lastType = self.lType[li];
             self.plLocal = li;
+            self.plTag = 0;
             if self.lStore[li] == LV_PTR {
                 self.plKind = PL_MEM;
                 self.plReg = self.lReg[li];
@@ -1322,6 +1354,7 @@ impl Gen {
             self.plReg = obj;
             self.plOff = fi * 8;
             self.plSize = 8;
+            self.plTag = fieldTag(t);
             self.lastType = self.fldType[self.tFieldStart[t] + fi];
             return;
         }
@@ -1336,6 +1369,7 @@ impl Gen {
             self.plReg = ref self.elemAddr(lst, idx, lt);
             self.plOff = 0;
             self.plSize = self.elemSize(lt);
+            self.plTag = elemTag(self.tElem[lt]);
             self.lastType = self.tElem[lt];
             return;
         }
@@ -1367,9 +1401,26 @@ impl Gen {
         self.fail(node, "{self.tName[t]} has no field {name}")
     }
 
+    // genPush appends v to list l inline; only a full list calls the
+    // runtime, to grow it.
+    fn genPush(ref self, int l, int v, int es, int tag) {
+        let n = ref self.load(l, 8, 8, TAG_HDR);
+        let full = ref self.block();
+        let ok = ref self.block();
+        ref self.brcmp(ir.CC_EQ, n, ref self.load(l, 16, 8, TAG_HDR), full, ok);
+        ref self.setBlock(full);
+        ref self.rt3("grow", l, ref self.konst(es), ref self.bin(ir.O_ADD, n, ref self.konst(1)));
+        ref self.jmp(ok);
+        ref self.setBlock(ok);
+        let data = ref self.load(l, 0, 8, TAG_HDR);
+        let addr = if es == 1 { ref self.bin(ir.O_ADD, data, n) } else { ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, n, ref self.konst(3))) };
+        ref self.store(addr, 0, v, es, tag);
+        ref self.store(l, 8, ref self.bin(ir.O_ADD, n, ref self.konst(1)), 8, TAG_HDR);
+    }
+
     // elemAddr bounds-checks idx and returns the element's address.
     fn elemAddr(ref self, int lst, int idx, int lt) : int {
-        let n = ref self.load(lst, 8, 8);
+        let n = ref self.load(lst, 8, 8, TAG_HDR);
         let ok = ref self.block();
         let bad = ref self.block();
         ref self.brcmp(ir.CC_ULT, idx, n, ok, bad);
@@ -1377,14 +1428,14 @@ impl Gen {
         ref self.rt2("panicIndex", idx, n);
         ref self.ret(-1);
         ref self.setBlock(ok);
-        let data = ref self.load(lst, 0, 8);
+        let data = ref self.load(lst, 0, 8, TAG_HDR);
         if self.elemSize(lt) == 1 { return ref self.bin(ir.O_ADD, data, idx); }
         ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, idx, ref self.konst(3)))
     }
 
     fn elemLoad(ref self, int lst, int idx, int lt) : int {
         let a = ref self.elemAddr(lst, idx, lt);
-        ref self.load(a, 0, self.elemSize(lt))
+        ref self.load(a, 0, self.elemSize(lt), elemTag(self.tElem[lt]))
     }
 
     // ---------------------------------------------------------------- conditions
@@ -1524,7 +1575,7 @@ impl Gen {
             if li >= 0 {
                 self.lastType = self.lType[li];
                 self.lastOwned = false;
-                if self.lStore[li] == LV_PTR { return ref self.load(self.lReg[li], 0, 8); }
+                if self.lStore[li] == LV_PTR { return ref self.load(self.lReg[li], 0, 8, 0); }
                 return self.lReg[li];
             }
             return ref self.genStatic(e, want);
@@ -1537,7 +1588,7 @@ impl Gen {
             let fi = self.fieldIndex(t, self.tr.s[e], e);
             self.lastType = self.fldType[self.tFieldStart[t] + fi];
             self.lastOwned = false;
-            return ref self.load(obj, fi * 8, 8);
+            return ref self.load(obj, fi * 8, 8, fieldTag(t));
         }
         if k == ast.N_INDEX {
             let lst = ref self.genExpr(self.tr.a[e], -1);
@@ -1691,7 +1742,7 @@ impl Gen {
         let t = ref self.listOf(et);
         let l = ref self.rt0("listNew");
         for v in vals {
-            if self.elemSize(t) == 1 { ref self.rt2("push1", l, v); } else { ref self.rt2("push8", l, v); }
+            ref self.genPush(l, v, self.elemSize(t), elemTag(self.tElem[t]));
         }
         self.lastType = t;
         self.lastOwned = true;
@@ -1775,7 +1826,7 @@ impl Gen {
         let p = ref self.rt1("alloc", ref self.konst(nf * 8));
         i = 0;
         while i < nf {
-            ref self.store(p, i * 8, vals[i], 8);
+            ref self.store(p, i * 8, vals[i], 8, fieldTag(t));
             i += 1;
         }
         self.lastType = t;
@@ -2104,15 +2155,15 @@ impl Gen {
         }
         self.lastType = TY_INT;
         self.lastOwned = true;
-        if name == "__load" { return ref self.load(args[0], 0, 8); }
-        if name == "__load8" { return ref self.load(args[0], 0, 1); }
+        if name == "__load" { return ref self.load(args[0], 0, 8, 0); }
+        if name == "__load8" { return ref self.load(args[0], 0, 1, 0); }
         if name == "__store" {
-            ref self.store(args[0], 0, args[1], 8);
+            ref self.store(args[0], 0, args[1], 8, 0);
             self.lastType = TY_VOID;
             return -1;
         }
         if name == "__store8" {
-            ref self.store(args[0], 0, args[1], 1);
+            ref self.store(args[0], 0, args[1], 1, 0);
             self.lastType = TY_VOID;
             return -1;
         }
@@ -2222,12 +2273,12 @@ impl Gen {
         if m == "len" {
             self.argCount(e, 0);
             self.lastType = TY_INT;
-            return ref self.load(s, 0, 8);
+            return ref self.load(s, 0, 8, TAG_STR);
         }
         if m == "byteAt" {
             self.argCount(e, 1);
             let i = ref self.typedArg(e, 0, TY_INT);
-            let n = ref self.load(s, 0, 8);
+            let n = ref self.load(s, 0, 8, TAG_STR);
             let ok = ref self.block();
             let bad = ref self.block();
             ref self.brcmp(ir.CC_ULT, i, n, ok, bad);
@@ -2237,7 +2288,7 @@ impl Gen {
             ref self.setBlock(ok);
             self.lastType = TY_U8;
             self.lastOwned = true;
-            return ref self.load(ref self.bin(ir.O_ADD, s, i), 8, 1);
+            return ref self.load(ref self.bin(ir.O_ADD, s, i), 8, 1, TAG_STR);
         }
         if m == "sub" {
             self.argCount(e, 2);
@@ -2250,7 +2301,7 @@ impl Gen {
         if m == "isEmpty" {
             self.argCount(e, 0);
             self.lastType = TY_BOOL;
-            return ref self.cmp(ir.CC_EQ, ref self.load(s, 0, 8), ref self.konst(0));
+            return ref self.cmp(ir.CC_EQ, ref self.load(s, 0, 8, TAG_STR), ref self.konst(0));
         }
         self.fail(e, "unsupported str method {m}")
     }
@@ -2261,18 +2312,18 @@ impl Gen {
         if m == "len" {
             self.argCount(e, 0);
             self.lastType = TY_INT;
-            return ref self.load(l, 8, 8);
+            return ref self.load(l, 8, 8, TAG_HDR);
         }
         if m == "isEmpty" {
             self.argCount(e, 0);
             self.lastType = TY_BOOL;
-            return ref self.cmp(ir.CC_EQ, ref self.load(l, 8, 8), ref self.konst(0));
+            return ref self.cmp(ir.CC_EQ, ref self.load(l, 8, 8, TAG_HDR), ref self.konst(0));
         }
         if m == "push" {
             self.argCount(e, 1);
             ref self.checkMutable(self.tr.a[self.tr.a[e]]);
             let v = ref self.typedArg(e, 0, et);
-            if self.elemSize(t) == 1 { ref self.rt2("push1", l, v); } else { ref self.rt2("push8", l, v); }
+            ref self.genPush(l, v, self.elemSize(t), elemTag(self.tElem[t]));
             self.lastType = TY_VOID;
             return -1;
         }
@@ -2287,7 +2338,7 @@ impl Gen {
                 ref args.push(n);
                 ref self.call(fnId, args, false);
             } else if m == "clear" {
-                ref self.store(l, 8, n, 8);
+                ref self.store(l, 8, n, 8, TAG_HDR);
             } else {
                 ref self.rt2("truncate", l, n);
             }
@@ -2302,7 +2353,7 @@ impl Gen {
         if m == "len" {
             self.argCount(e, 0);
             self.lastType = TY_INT;
-            return ref self.load(b, 8, 8);
+            return ref self.load(b, 8, 8, TAG_HDR);
         }
         if m == "write" {
             self.argCount(e, 1);
@@ -2312,7 +2363,7 @@ impl Gen {
         }
         if m == "writeByte" {
             self.argCount(e, 1);
-            ref self.rt2("push1", b, ref self.typedArg(e, 0, TY_U8));
+            ref self.genPush(b, ref self.typedArg(e, 0, TY_U8), 1, elemTag(TY_STRBUF));
             self.lastType = TY_VOID;
             return -1;
         }
@@ -2323,7 +2374,7 @@ impl Gen {
         }
         if m == "clear" {
             self.argCount(e, 0);
-            ref self.store(b, 8, ref self.konst(0), 8);
+            ref self.store(b, 8, ref self.konst(0), 8, TAG_HDR);
             self.lastType = TY_VOID;
             return -1;
         }

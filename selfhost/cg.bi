@@ -53,6 +53,8 @@ struct Cg {
     List<int> foldBase;
     List<int> foldIndex;
     List<int> foldScale;
+    List<int> savers;
+    List<int> saveSlot;
     List<int> start;
     List<int> end;
 }
@@ -65,7 +67,7 @@ fn newCg() : Cg {
         jumpFix: List<int>(), jumpBlock: List<int>(), saved: List<int>(), nsave: 0, nslots: 0, nspill: 0, curLayout: 0, plDisp: 0,
         defCount: List<int>(), remat: List<bool>(), instPos: List<int>(), bStart: List<int>(), bEnd: List<int>(),
         callPos: List<int>(), maxPos: 0, noReturn: List<bool>(), defInst: List<int>(), instBlock: List<int>(),
-        foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), start: List<int>(), end: List<int>(),
+        foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), savers: List<int>(), saveSlot: List<int>(), start: List<int>(), end: List<int>(),
     }
 }
 
@@ -286,7 +288,7 @@ impl Cg {
         var pos = 2;
         self.callPos = List<int>();
         for b in self.order {
-            ref self.bStart.push(pos);
+            ref self.bStart.push(pos - 1);
             for ins in f.blocks[b] {
                 self.instPos[ins] = pos;
                 self.instBlock[ins] = self.bStart.len() - 1;
@@ -294,7 +296,7 @@ impl Cg {
                 if (o == ir.O_CALL && !self.noReturn[f.imm[ins]]) || o == ir.O_SYSCALL { ref self.callPos.push(pos); }
                 pos += 2;
             }
-            ref self.bEnd.push(pos - 2);
+            ref self.bEnd.push(pos - 1);
             pos += 2;
         }
         self.maxPos = pos;
@@ -558,10 +560,22 @@ impl Cg {
             i += 1;
         }
         let sorted = sortByKey(cands, self.start);
+        // spill cost per unit of interval length: a short temporary frees
+        // almost nothing when spilled, a long rarely used value a lot
+        var weight = self.spillWeights(f);
+        i = 0;
+        while i < nv {
+            if self.end[i] >= self.start[i] && self.end[i] >= 0 {
+                weight[i] = weight[i] * 4096 / (self.end[i] - self.start[i] + 2);
+            }
+            i += 1;
+        }
         var regOwner = util.ints(16, -1);
         var active = List<int>();
         var usedSaved = util.bools(16, false);
         self.nspill = 0;
+        self.savers = List<int>();
+        self.saveSlot = util.ints(nv, -1);
         for v in sorted {
             let s = self.start[v];
             // expire, compacting the active list in place
@@ -589,18 +603,23 @@ impl Cg {
                 r = self.freeReg(regOwner, false);
             }
             if r < 0 { r = self.freeReg(regOwner, true); }
+            if r < 0 && crosses {
+                // a caller-saved register, saved around the calls it spans
+                r = self.freeReg(regOwner, false);
+            }
             if r < 0 {
-                // spill the active interval that ends last, if it ends after v
+                // spill whichever of v and the active intervals it could
+                // displace is used least (uses in loops count more)
                 var victim = -1;
                 for a in active {
-                    let ar = self.locVal[a];
-                    if (isCalleeSaved(ar) || !crosses) && (victim < 0 || self.end[a] > self.end[victim]) { victim = a; }
+                    if victim < 0 || weight[a] < weight[victim] { victim = a; }
                 }
-                if victim >= 0 && self.end[victim] > self.end[v] {
+                if victim >= 0 && weight[victim] < weight[v] {
                     r = self.locVal[victim];
                     self.loc[victim] = LOC_MEM;
                     self.locVal[victim] = self.nspill;
                     self.nspill += 1;
+                    self.saveSlot[victim] = -1;
                     var keep2 = 0;
                     var q2 = 0;
                     while q2 < active.len() {
@@ -621,8 +640,17 @@ impl Cg {
             self.loc[v] = LOC_REG;
             self.locVal[v] = r;
             regOwner[r] = v;
+            if crosses && !isCalleeSaved(r) {
+                self.saveSlot[v] = self.nspill;
+                self.nspill += 1;
+            }
             if isCalleeSaved(r) { usedSaved[r] = true; }
             ref active.push(v);
+        }
+        i = 0;
+        while i < nv {
+            if self.saveSlot[i] >= 0 && self.loc[i] == LOC_REG { ref self.savers.push(i); }
+            i += 1;
         }
         self.saved = List<int>();
         i = 0;
@@ -667,6 +695,56 @@ impl Cg {
             ref self.asm.patch32(at, self.blockPos[self.jumpBlock[k]] - (at + 4));
             k += 1;
         }
+    }
+
+    // spillWeights scores each register by its definitions and uses, each
+    // counting 8 times more per loop it is inside. Loops are found from the
+    // layout: a jump back from block b to an earlier block h makes the
+    // blocks from h to b a loop.
+    fn spillWeights(view self, view ir.Func f) : List<int> {
+        let nl = self.order.len();
+        var depth = util.ints(nl + 1, 0);
+        var li = 0;
+        while li < nl {
+            let b = self.order[li];
+            var q = 0;
+            while q < f.succCount(b) {
+                let h = self.layoutOf[f.succAt(b, q)];
+                if h >= 0 && h <= li {
+                    depth[h] += 1;
+                    depth[li + 1] -= 1;
+                }
+                q += 1;
+            }
+            li += 1;
+        }
+        var weight = util.ints(f.nvregs, 0);
+        var d = 0;
+        li = 0;
+        while li < nl {
+            d += depth[li];
+            var w = 1;
+            var k = 0;
+            while k < d && k < 6 {
+                w *= 8;
+                k += 1;
+            }
+            for ins in f.blocks[self.order[li]] {
+                let nu = f.useCount(ins);
+                var q = 0;
+                while q < nu {
+                    weight[f.useAt(ins, q)] += w;
+                    q += 1;
+                }
+                if f.hasDst(ins) { weight[f.dst[ins]] += w; }
+                if self.foldBase[ins] >= 0 {
+                    weight[self.foldBase[ins]] += w;
+                    weight[self.foldIndex[ins]] += w;
+                }
+            }
+            li += 1;
+        }
+        weight
     }
 
     fn freeReg(view self, view List<int> owner, bool calleeSaved) : int {
@@ -1050,6 +1128,9 @@ impl Cg {
             ref self.finish(d, t);
             return;
         }
+        if o == ir.O_CALL || o == ir.O_SYSCALL {
+            if o == ir.O_SYSCALL || !self.noReturn[f.imm[i]] { ref self.saveAround(f, i, true); }
+        }
         if o == ir.O_CALL {
             let n = f.b[i];
             var extra = 0;
@@ -1072,12 +1153,14 @@ impl Cg {
             ref self.callTo(f.imm[i]);
             if extra > 0 { ref self.asm.aluRI(x86.ALU_ADD, x86.RSP, extra * 8); }
             if d >= 0 && (self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM) { ref self.finish(d, x86.RAX); }
+            if !self.noReturn[f.imm[i]] { ref self.saveAround(f, i, false); }
             return;
         }
         if o == ir.O_SYSCALL {
             ref self.argMoves(f, a, f.b[i], true);
             ref self.asm.syscall();
             if d >= 0 && (self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM) { ref self.finish(d, x86.RAX); }
+            ref self.saveAround(f, i, false);
             return;
         }
         if o == ir.O_JMP {
@@ -1106,6 +1189,19 @@ impl Cg {
             if a >= 0 { ref self.useInto(a, x86.RAX); }
             ref self.epilogue();
             return;
+        }
+    }
+
+    // saveAround stores (before) or reloads (after) the caller-saved
+    // registers holding values live across the call at instruction i.
+    fn saveAround(ref self, view ir.Func f, int i, bool before) {
+        let p = self.instPos[i];
+        for v in self.savers {
+            // not the call's own result, which may be live around a loop
+            if self.start[v] < p && self.end[v] > p && v != f.dst[i] {
+                let off = self.spillOff(self.saveSlot[v]);
+                if before { ref self.asm.store(x86.RBP, off, self.locVal[v]); } else { ref self.asm.load(self.locVal[v], x86.RBP, off); }
+            }
         }
     }
 
