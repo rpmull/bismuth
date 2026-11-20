@@ -12,6 +12,7 @@ Start at **[Home](Home.md)**.
 | [For C++ programmers](Coming-From-CPP.md) | | |
 | [Inheritance and components](Inheritance-and-Components.md) | | |
 | | [C interop](C-Interop.md) | |
+| | [Gamepads](Gamepads.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
 can also be pushed to the repository's wiki as it is. Every complete

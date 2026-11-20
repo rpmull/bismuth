@@ -49,6 +49,7 @@ done.)
 | HTTP/2, `gzip`, cookies, streaming request/response bodies | not yet; bodies are read whole into memory |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
+| Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
 ## Toolchain and compiler
 
