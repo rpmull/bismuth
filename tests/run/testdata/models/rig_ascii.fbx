@@ -1,0 +1,205 @@
+; FBX 7.4.0 project file
+; written by tools/genmodels.py
+
+FBXHeaderExtension: {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "bismuth genmodels.py"
+}
+GlobalSettings: {
+	Version: 1000
+	Properties70: {
+		P: "UpAxis", "int", "Integer", "", 1
+		P: "UpAxisSign", "int", "Integer", "", 1
+		P: "FrontAxis", "int", "Integer", "", 2
+		P: "FrontAxisSign", "int", "Integer", "", 1
+		P: "UnitScaleFactor", "double", "Number", "", 1.0
+		P: "TimeMode", "enum", "", "", 6
+	}
+}
+Definitions: {
+	Version: 100
+	ObjectType: "Model" {
+		Count: 3
+		PropertyTemplate: "FbxNode" {
+			Properties70: {
+				P: "Lcl Scaling", "Lcl Scaling", "", "A", 1.0, 1.0, 1.0
+				P: "RotationOrder", "enum", "", "", 0
+			}
+		}
+	}
+}
+Objects: {
+	Geometry: 1001, "Geometry::PlaneGeo", "Mesh" {
+		Vertices: *15 {
+			a: 0.0,0.0,0.0,1.0,0.0,0.0,1.0,1.0,0.0,0.0,1.0,0.0,2.0,0.0,0.0
+		}
+		PolygonVertexIndex: *7 {
+			a: 0,1,2,-4,1,4,-3
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *21 {
+				a: 0.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: "map1"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *10 {
+				a: 0.0,0.0,1.0,0.0,1.0,1.0,0.0,1.0,2.0,0.0
+			}
+			UVIndex: *7 {
+				a: 0,1,2,3,1,4,2
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *2 {
+				a: 0,1
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement: {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+		}
+	}
+	Model: 2001, "Model::Plane", "Mesh" {
+		Version: 232
+		Properties70: {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 1.0, 2.0, 3.0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A", 0.0, 0.0, 90.0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A", 2.0, 2.0, 2.0
+			P: "Tag", "KString", "", "U", "flag"
+		}
+		Shading: "T"
+		Culling: "CullingOff"
+	}
+	Model: 2002, "Model::Bone", "LimbNode" {
+		Version: 232
+		Properties70: {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0.0, 0.0, 0.0
+		}
+	}
+	Model: 2003, "Model::Bone", "LimbNode" {
+		Version: 232
+		Properties70: {
+			P: "Lcl Translation", "Lcl Translation", "", "A", 0.0, 1.0, 0.0
+		}
+	}
+	NodeAttribute: 3001, "NodeAttribute::", "LimbNode" {
+		TypeFlags: "Skeleton"
+	}
+	Material: 4001, "Material::Green", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70: {
+			P: "DiffuseColor", "Color", "", "A", 0.0, 1.0, 0.0
+			P: "DiffuseFactor", "Number", "", "A", 0.5
+			P: "Opacity", "double", "Number", "", 1.0
+			P: "ShininessExponent", "double", "Number", "", 20.0
+		}
+	}
+	Material: 4002, "Material::Plain", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		Properties70: {
+			P: "DiffuseColor", "Color", "", "A", 1.0, 1.0, 1.0
+		}
+	}
+	Texture: 5001, "Texture::Tex", "" {
+		Type: "TextureVideoClip"
+		FileName: "C:/assets/tex.png"
+		RelativeFilename: "tex.png"
+		Properties70: {
+			P: "UVSet", "KString", "", "", "map1"
+			P: "Scaling", "Vector", "", "A", 2.0, 3.0, 1.0
+		}
+	}
+	Video: 5101, "Video::TexVideo", "Clip" {
+		Type: "Clip"
+		RelativeFilename: "tex.png"
+		Content: "UE5HREFUQQ=="
+	}
+	Deformer: 6001, "Deformer::Skin", "Skin" {
+		Version: 101
+		Link_DeformAcuracy: 50.0
+	}
+	Deformer: 6002, "SubDeformer::Cluster", "Cluster" {
+		Version: 100
+		Indexes: *3 {
+			a: 0,1,4
+		}
+		Weights: *3 {
+			a: 1.0,0.5,0.25
+		}
+		Transform: *16 {
+			a: 1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0
+		}
+		TransformLink: *16 {
+			a: 1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,5.0,1.0
+		}
+	}
+	AnimationStack: 7001, "AnimStack::Take 001", "" {
+		Properties70: {
+			P: "LocalStop", "KTime", "Time", "", 46186158000
+		}
+	}
+	AnimationLayer: 7002, "AnimLayer::BaseLayer", ""
+	AnimationCurveNode: 7003, "AnimCurveNode::T", "" {
+		Properties70: {
+			P: "d|X", "Number", "", "A", 0.0
+			P: "d|Y", "Number", "", "A", 0.0
+			P: "d|Z", "Number", "", "A", 0.0
+		}
+	}
+	AnimationCurve: 7004, "AnimCurve::", "" {
+		Default: 0.0
+		KeyVer: 4008
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 0.0,10.0
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+}
+Connections: {
+	C: "OO", 2001, 0
+	C: "OO", 2002, 0
+	C: "OO", 2003, 2002
+	C: "OO", 3001, 2002
+	C: "OO", 1001, 2001
+	C: "OO", 4001, 2001
+	C: "OO", 4002, 2001
+	C: "OP", 5001, 4001, "DiffuseColor"
+	C: "OO", 5101, 5001
+	C: "OO", 6001, 1001
+	C: "OO", 6002, 6001
+	C: "OO", 2002, 6002
+	C: "OO", 7002, 7001
+	C: "OO", 7003, 7002
+	C: "OP", 7003, 2002, "Lcl Translation"
+	C: "OP", 7004, 7003, "d|X"
+}

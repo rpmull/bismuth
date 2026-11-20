@@ -131,6 +131,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.noise` | seedable Perlin, OpenSimplex2, value and cellular noise; fbm, ridged, turbulence | [Game maths](Game-Math.md#noise) |
 | `std.collision` | 2D and 3D overlap tests, closest points, ray casts, SAT, a uniform grid and a dynamic AABB tree | [Game maths](Game-Math.md#collision) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output, PNG in and out | [System modules](System-Modules.md#image), [PNG](Compression-and-Images.md#png) |
+| `std.gfx.model` | 3D models: FBX, OBJ/MTL and STL into scenes of nodes, meshes, materials, bones, morph targets, cameras, lights and animations; Assimp's post-processing steps; OBJ and STL out | [3D models](3D-Models.md) |
 | `std.db.sqlite` | SQLite databases through the system's library: parameters, rows into structs, transactions | [Databases with SQLite](Databases.md) |
 | `std.crypto` | SHA-1/224/256/384/512, HMAC, HKDF, PBKDF2, constant-time compare, secure random bytes from the OS | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) |
 | `std.encoding.hex`, `std.encoding.base64` | bytes as hex and base64 text (standard and URL-safe, padded or not) and back | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#hex-and-base64) |

@@ -11,3 +11,4 @@ tests/run/testdata/pngsuite/** binary
 # data fixtures are read byte for byte (some hold CRLF on purpose)
 *.toml -text
 *.csv -text
+tests/run/testdata/models/** binary

@@ -15,6 +15,7 @@
 - [Networking](Networking.md)
 - [System modules](System-Modules.md)
 - [Compression and images](Compression-and-Images.md)
+- [3D models](3D-Models.md)
 - [Dates and times](Dates-and-Times.md)
 - [Command-line flags](Command-Line-Flags.md)
 - [Hashing, random numbers and UUIDs](Hashing-and-Random.md)
