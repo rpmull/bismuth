@@ -50,6 +50,9 @@ func (c *Checker) checkSerdeType(t Type, dec bool, p Pos, seen map[Type]bool) {
 		case KBool, KI8, KI16, KI32, KI64, KU8, KU16, KU32, KU64, KF32, KF64, KChar, KStr:
 			return
 		}
+		if isVecKind(v.K) {
+			return // an array of its components
+		}
 		bad("")
 	case *RangedT:
 		if dec && v.IsF {

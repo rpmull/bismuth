@@ -101,6 +101,21 @@ func (L *Lower) genSer(rw, t Type, v, w *ir.Value) {
 		L.genSer(rw, d.Base, v, w)
 		return
 	}
+	if p, ok := t.(*Prim); ok && isVecKind(p.K) {
+		// vectors and matrices: an array of their components
+		ek, n := vecInfo(p.K)
+		L.rwCall(rw, "beginArray", w, L.i64(int64(n)))
+		for i := 0; i < n; i++ {
+			at := L.ptrAdd(v, int64(i)*4)
+			if ek == KF32 {
+				L.rwCall(rw, "writeFloat", w, L.emit(ir.OpFPExt, ir.F64, L.load(ir.F32, at)), L.iconst(ir.I1, 1))
+			} else {
+				L.rwCall(rw, "writeInt", w, L.emit(ir.OpSExt, ir.I64, L.load(ir.I32, at)))
+			}
+		}
+		L.rwCall(rw, "endArray", w)
+		return
+	}
 	if e, ok := t.(*EnumT); ok {
 		tag := L.load(ir.I32, v)
 		for _, vr := range e.Variants {
@@ -263,6 +278,15 @@ func (L *Lower) newOf(st *StructT) *ir.Value {
 func (L *Lower) genDeser(rw, t Type, out, r *ir.Value) {
 	if d, ok := t.(*DistinctT); ok {
 		L.genDeser(rw, d.Base, out, r)
+		return
+	}
+	if p, ok := t.(*Prim); ok && isVecKind(p.K) {
+		ek, n := vecInfo(p.K)
+		L.deOk(L.rwCall(rw, "beginArray", r))
+		for i := 0; i < n; i++ {
+			L.deFixedElem(rw, prim(ek), L.ptrAdd(out, int64(i)*4), r, int64(n))
+		}
+		L.deFixedEnd(rw, r, int64(n))
 		return
 	}
 	if e, ok := t.(*EnumT); ok {

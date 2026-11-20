@@ -42,6 +42,12 @@ struct Node {
     List<Node> kids;
 }
 
+struct Xf {
+    vec3  t;
+    vec4  r;
+    ivec2 cell;
+}
+
 struct Named {
     int id;
 }
@@ -137,6 +143,17 @@ fn main() {
     match json.decode<List<int>>("[1, \"2\"]") {
         Ok(xs) => print("{xs}"),
         Err(e) => print("list err {e}"),
+    }
+
+    // vectors are arrays of their components
+    let xf = Xf { t: vec3(1, 2.5, -3), r: vec4(0, 0, 0, 1), cell: ivec2(-1, 2) };
+    let xt = json.encode(xf);
+    print(xt);
+    let xb = json.decode<Xf>(xt).expect("xf");
+    print("{xb.t.y} {xb.t.z} {xb.cell.x} same {json.encode(xb) == xt}");
+    match json.decode<vec3>("[1, 2]") {
+        Ok(v) => print("{v.x}"),
+        Err(e) => print("vec3 err {e.message()}"),
     }
 
     // recursive types and inheritance
