@@ -191,31 +191,54 @@ fn sbWrite(int sb, int s) {
     __store(sb + 8, len + n);
 }
 
-fn sbWriteInt(int sb, int v) {
-    var digits = 1;
+// intLen is the number of characters v prints as.
+fn intLen(int v) : int {
+    var n = 1;
     var t = v;
-    while t >= 10 || t <= -10 {
+    if t < 0 {
+        n = 2;
+        if t <= -10 { t = t / 10; n = 3; }
+        t = -t;
+    }
+    while t >= 10 {
         t = t / 10;
-        digits += 1;
+        n += 1;
     }
-    var total = digits;
-    if v < 0 { total += 1; }
-    reserve(sb, total);
-    let len = __load(sb + 8);
-    let base = __load(sb) + len;
-    if v < 0 { __store8(base, 45); }
-    var p = base + total - 1;
+    n
+}
+
+// writeInt writes v's len characters at p.
+fn writeInt(int p, int v, int len) {
+    if v < 0 { __store8(p, 45); }
+    var q = p + len - 1;
     var x = v;
-    var k = 0;
-    while k < digits {
+    if x < 0 {
+        // the last digit first, so -x cannot overflow
         var d = x % 10;
-        if d < 0 { d = -d; }
-        __store8(p, 48 + d);
-        x = x / 10;
-        p -= 1;
-        k += 1;
+        __store8(q, 48 - d);
+        q -= 1;
+        x = -(x / 10);
+        if x == 0 { return; }
     }
-    __store(sb + 8, len + total);
+    while true {
+        __store8(q, 48 + x % 10);
+        x = x / 10;
+        if x == 0 { return; }
+        q -= 1;
+    }
+}
+
+fn sbWriteInt(int sb, int v) {
+    let n = intLen(v);
+    reserve(sb, n);
+    let len = __load(sb + 8);
+    writeInt(__load(sb) + len, v, n);
+    __store(sb + 8, len + n);
+}
+
+fn boolStr(int v) : int {
+    if v != 0 { return __bits(`true`); }
+    __bits(`false`)
 }
 
 fn sbWriteBool(int sb, int v) {

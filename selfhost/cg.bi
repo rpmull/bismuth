@@ -565,7 +565,7 @@ impl Cg {
                         if hint[src] < 0 { hint[src] = d; }
                     }
                 }
-                if o == ir.O_DIV || o == ir.O_REM {
+                if o == ir.O_DIV || o == ir.O_REM || o == ir.O_MULHI {
                     // cqo and idiv overwrite RDX: nothing live across them, nor
                     // the divisor, may sit there
                     for x in dense { noRdx[x] = true; }
@@ -1155,6 +1155,17 @@ impl Cg {
             if self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM {
                 ref self.finish(d, if o == ir.O_DIV { x86.RAX } else { x86.RDX });
             }
+            return;
+        }
+        if o == ir.O_MULHI {
+            // one-operand imul: RDX:RAX = RAX * b
+            ref self.useInto(a, x86.RAX);
+            if self.loc[b] == LOC_REG { ref self.asm.imul1R(self.locVal[b]); }
+            else {
+                ref self.materialize(self.loc[b], self.locVal[b], x86.RCX);
+                ref self.asm.imul1R(x86.RCX);
+            }
+            if self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM { ref self.finish(d, x86.RDX); }
             return;
         }
         if o == ir.O_SHL || o == ir.O_SHR {

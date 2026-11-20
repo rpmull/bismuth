@@ -193,6 +193,7 @@ fn simplify(ref ir.Func f) {
         let fa = facts(f);
         if propagate(ref f, fa) { changed = true; }
         if fold(ref f, fa) { changed = true; }
+        if expandDivs(ref f) { changed = true; }
         if f.nvregs == fa.defCount.len() {
             if valueNumber(ref f, fa) { changed = true; }
         }
@@ -933,6 +934,139 @@ fn removeDead(ref ir.Program p) {
     }
 }
 
+// ---------------------------------------------------------------- division by constants
+
+// expandDivs rewrites every division and remainder by a constant >= 2.
+fn expandDivs(ref ir.Func f) : bool {
+    var any = false;
+    for blk in f.blocks {
+        for x in blk { if f.op[x] == ir.O_DIV || f.op[x] == ir.O_REM { any = true; } }
+    }
+    if !any { return false; }
+    let fa = facts(f);
+    var todo = List<int>();
+    for blk in f.blocks {
+        for x in blk {
+            if (f.op[x] == ir.O_DIV || f.op[x] == ir.O_REM) && isConst(f, fa, f.b[x]) {
+                let d = constOf(f, fa, f.b[x]);
+                if d >= 2 && d <= 4611686018427387904 { ref todo.push(x); }
+            }
+        }
+    }
+    for x in todo { divByConst(ref f, x, f.a[x], constOf(f, fa, f.b[x])); }
+    todo.len() > 0
+}
+
+// divByConst rewrites instruction i, x / d or x % d for a constant d >= 2,
+// into shifts (d a power of two) or a multiply by a magic number (Hacker's
+// Delight, chapter 10): q = mulhi(x, m) [+ x] >> s, plus one when x < 0.
+fn divByConst(ref ir.Func f, int i, int x, int d) {
+    let isRem = f.op[i] == ir.O_REM;
+    var code = List<int>();
+    let k = isPow2(d);
+    var q = -1;
+    if k > 0 {
+        // q = (x + ((x >> 63) & (d - 1))) >> k, rounding toward zero
+        let sign = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_SHR, sign, x, ref newConst(ref f, ref code, 63), -1, -1, 0));
+        let bias = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_AND, bias, sign, ref newConst(ref f, ref code, d - 1), -1, -1, 0));
+        let t = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_ADD, t, x, bias, -1, -1, 0));
+        q = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_SHR, q, t, ref newConst(ref f, ref code, k), -1, -1, 0));
+    } else {
+        let mg = magic(d);
+        let m = mg[0];
+        let sh = mg[1];
+        var t = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_MULHI, t, x, ref newConst(ref f, ref code, m), -1, -1, 0));
+        if m < 0 {
+            let t2 = ref f.newReg();
+            ref code.push(ref f.inst(ir.O_ADD, t2, t, x, -1, -1, 0));
+            t = t2;
+        }
+        if sh > 0 {
+            let t3 = ref f.newReg();
+            ref code.push(ref f.inst(ir.O_SHR, t3, t, ref newConst(ref f, ref code, sh), -1, -1, 0));
+            t = t3;
+        }
+        let sign = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_SHR, sign, x, ref newConst(ref f, ref code, 63), -1, -1, 0));
+        q = ref f.newReg();
+        ref code.push(ref f.inst(ir.O_SUB, q, t, sign, -1, -1, 0));
+    }
+    for ci in code { insertBefore(ref f, i, ci); }
+    if isRem {
+        // x - q * d
+        let p = ref f.newReg();
+        let pi = ref f.inst(ir.O_MUL, p, q, ref newConstBefore(ref f, i, d), -1, -1, 0);
+        insertBefore(ref f, i, pi);
+        setOp(ref f, i, ir.O_SUB, x, p, 0);
+    } else {
+        setOp(ref f, i, ir.O_MOV, q, -1, 0);
+    }
+}
+
+fn newConst(ref ir.Func f, ref List<int> code, int v) : int {
+    let r = ref f.newReg();
+    ref code.push(ref f.inst(ir.O_CONST, r, -1, -1, -1, -1, v));
+    r
+}
+
+fn newConstBefore(ref ir.Func f, int i, int v) : int {
+    let r = ref f.newReg();
+    let ci = ref f.inst(ir.O_CONST, r, -1, -1, -1, -1, v);
+    insertBefore(ref f, i, ci);
+    r
+}
+
+fn uge(int x, int y) : bool { !ir.ult(x, y) }
+
+// magic computes the multiplier and shift for signed division by d >= 3
+// (not a power of two), with 64-bit wrapping arithmetic standing in for
+// unsigned arithmetic.
+fn magic(int d) : List<int> {
+    let two63 = -9223372036854775807 - 1;
+    let max = 9223372036854775807;
+    // t = 2^63; anc = t - 1 - t % d
+    let tRem = (max % d + 1) % d;
+    let anc = max - tRem;
+    // q1, r1 = 2^63 / anc, 2^63 % anc
+    var q1 = max / anc;
+    var r1 = max - q1 * anc + 1;
+    if uge(r1, anc) {
+        q1 += 1;
+        r1 -= anc;
+    }
+    var q2 = max / d;
+    var r2 = max - q2 * d + 1;
+    if uge(r2, d) {
+        q2 += 1;
+        r2 -= d;
+    }
+    var p = 63;
+    while true {
+        p += 1;
+        q1 = q1 * 2;
+        r1 = r1 * 2;
+        if uge(r1, anc) {
+            q1 += 1;
+            r1 -= anc;
+        }
+        q2 = q2 * 2;
+        r2 = r2 * 2;
+        if uge(r2, d) {
+            q2 += 1;
+            r2 -= d;
+        }
+        let delta = d - r2;
+        if !(ir.ult(q1, delta) || (q1 == delta && r1 == 0)) { break; }
+    }
+    let List<int> r = [q2 + 1, p - 64];
+    r
+}
+
 fn opName(int o) : str {
     match o {
         0 => "nop",
@@ -960,7 +1094,8 @@ fn opName(int o) : str {
         22 => "br",
         23 => "brcmp",
         24 => "ret",
-        _ => "slot",
+        25 => "slot",
+        _ => "mulhi",
     }
 }
 

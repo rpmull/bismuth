@@ -303,6 +303,13 @@ impl Asm {
         }
     }
 
+    // imul1R multiplies RAX by src into RDX:RAX (signed).
+    fn imul1R(ref self, int src) {
+        ref self.rex(true, 0, src, false);
+        ref self.b(247);
+        ref self.modrr(5, src);
+    }
+
     fn cqo(ref self) {
         ref self.b(72);
         ref self.b(153);

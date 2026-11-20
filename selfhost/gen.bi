@@ -134,6 +134,10 @@ struct Gen {
     int symKind;
     int symId;
     bool recvOwned;
+    bool safeUse;
+    bool freshStr;
+    List<bool> lFresh;
+    List<bool> lEscaped;
 }
 
 fn newGen() : Gen {
@@ -153,7 +157,7 @@ fn newGen() : Gen {
         f: ir.newFunc("", 0), curModule: 0, curBlock: 0, retType: TY_VOID,
         lName: List<str>(), lReg: List<int>(), lType: List<int>(), lStore: List<int>(), lMut: List<bool>(), lMode: List<int>(),
         scopeMarks: List<int>(), breakTargets: List<int>(), contTargets: List<int>(), loopMarks: List<int>(), refNames: util.StrMap.new(),
-        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, plTag: 0, symKind: 0, symId: 0, recvOwned: false,
+        lastType: TY_VOID, lastOwned: false, plKind: 0, plReg: 0, plOff: 0, plSize: 8, plLocal: -1, plTag: 0, symKind: 0, symId: 0, recvOwned: false, safeUse: false, freshStr: false, lFresh: List<bool>(), lEscaped: List<bool>(),
     };
     ref g.addPrim("void");
     ref g.addPrim("int");
@@ -519,6 +523,8 @@ impl Gen {
         ref self.lStore.push(store);
         ref self.lMut.push(mut);
         ref self.lMode.push(mode);
+        ref self.lFresh.push(false);
+        ref self.lEscaped.push(false);
         id
     }
 
@@ -540,6 +546,21 @@ impl Gen {
         }
     }
 
+    // dropFreshStrings frees the scope's fresh strings that were only read
+    // (lengths, bytes, comparisons, interpolation, StrBuf.write, print).
+    // It runs at the scope's normal end only, where every use is known.
+    fn dropFreshStrings(ref self, int from, int keep) {
+        if self.f.terminated(self.curBlock) { return; }
+        var i = self.lName.len() - 1;
+        while i >= from {
+            if self.lFresh[i] && !self.lEscaped[i] && self.lReg[i] != keep {
+                let v = self.lReg[i];
+                ref self.rt2("free", v, ref self.bin(ir.O_ADD, ref self.load(v, 0, 8, TAG_STR), ref self.konst(9)));
+            }
+            i -= 1;
+        }
+    }
+
     fn popScope(ref self) {
         let mark = self.scopeMarks[self.scopeMarks.len() - 1];
         ref self.scopeMarks.truncate(self.scopeMarks.len() - 1);
@@ -549,6 +570,8 @@ impl Gen {
         ref self.lStore.truncate(mark);
         ref self.lMut.truncate(mark);
         ref self.lMode.truncate(mark);
+        ref self.lFresh.truncate(mark);
+        ref self.lEscaped.truncate(mark);
     }
 
     // ---------------------------------------------------------------- emission
@@ -984,6 +1007,8 @@ impl Gen {
         self.lStore = List<int>();
         self.lMut = List<bool>();
         self.lMode = List<int>();
+        self.lFresh = List<bool>();
+        self.lEscaped = List<bool>();
         self.scopeMarks = List<int>();
         self.breakTargets = List<int>();
         self.contTargets = List<int>();
@@ -1066,6 +1091,7 @@ impl Gen {
         }
         let t = self.lastType;
         ref self.dropLocals(mark, v);
+        ref self.dropFreshStrings(mark, v);
         ref self.popScope();
         self.lastType = t;
         self.lastOwned = true;
@@ -1223,6 +1249,14 @@ impl Gen {
         var want = -1;
         if self.tr.a[s] >= 0 { want = ref self.resolveType(self.tr.a[s], self.curModule); }
         let v = ref self.ownedExpr(self.tr.b[s], want);
+        // fresh only straight from a producer, never through if, match,
+        // blocks or calls (a branch could yield a literal or a shared string)
+        let init = self.tr.b[s];
+        var fresh = self.freshStr && self.tr.kind[init] == ast.N_INTERP;
+        if self.freshStr && self.tr.kind[init] == ast.N_CALL && self.tr.kind[self.tr.a[init]] == ast.N_FIELD {
+            let m = self.tr.s[self.tr.a[init]];
+            fresh = m == "sub" || m == "str";
+        }
         let t = self.lastType;
         if t == TY_VOID { self.fail(s, "{self.tr.s[s]} would have type void"); }
         if want >= 0 && t != want { self.fail(s, "cannot use {self.tName[t]} as {self.tName[want]}"); }
@@ -1234,7 +1268,10 @@ impl Gen {
             ref self.addLocal(name, slot, t, LV_PTR, mut, ast.M_VALUE);
         } else {
             let r = ref self.copyReg(v);
-            ref self.addLocal(name, r, t, LV_REG, mut, ast.M_VALUE);
+            let li = ref self.addLocal(name, r, t, LV_REG, mut, ast.M_VALUE);
+            // a new string only this let holds: freed at the scope's end
+            // unless it escapes (see dropFreshStrings)
+            if t == TY_STR && !mut && fresh { self.lFresh[li] = true; }
         }
     }
 
@@ -1518,14 +1555,18 @@ impl Gen {
         var y = -1;
         var t = -1;
         if self.tr.kind[l] == ast.N_INT && self.tr.kind[r] != ast.N_INT {
+            self.safeUse = self.tr.kind[r] == ast.N_NAME;
             y = ref self.genExpr(r, -1);
             t = self.lastType;
             x = ref self.genExpr(l, t);
         } else {
+            self.safeUse = self.tr.kind[l] == ast.N_NAME;
             x = ref self.genExpr(l, -1);
             t = self.lastType;
+            self.safeUse = self.tr.kind[r] == ast.N_NAME;
             y = ref self.genExpr(r, t);
         }
+        self.safeUse = false;
         if self.lastType != t { self.fail(e, "mismatched types {self.tName[t]} and {self.tName[self.lastType]}"); }
         self.plReg = x;
         self.plOff = y;
@@ -1550,6 +1591,7 @@ impl Gen {
     fn genExpr(ref self, int e, int want) : int {
         let k = self.tr.kind[e];
         self.lastOwned = true;
+        self.freshStr = false;
         if k == ast.N_INT {
             let v = self.tr.a[e];
             if want == TY_U8 {
@@ -1573,6 +1615,9 @@ impl Gen {
             let name = if k == ast.N_SELF { "self" } else { self.tr.s[e] };
             let li = self.findLocal(name);
             if li >= 0 {
+                // a string read anywhere but a reading position may be kept
+                if !self.safeUse { self.lEscaped[li] = true; }
+                self.safeUse = false;
                 self.lastType = self.lType[li];
                 self.lastOwned = false;
                 if self.lStore[li] == LV_PTR { return ref self.load(self.lReg[li], 0, 8, 0); }
@@ -1749,33 +1794,94 @@ impl Gen {
         l
     }
 
+    // genInterp builds an interpolated string in one allocation: the
+    // parts are evaluated, their lengths summed, and each is written in
+    // place (literal text byte by byte, numbers by the runtime).
     fn genInterp(ref self, int e) : int {
-        let sb = ref self.rt0("sbNew");
+        let n = self.tr.count(e);
+        var vals = List<int>.withCapacity(n);
+        var kinds = List<int>.withCapacity(n);
+        var lens = List<int>.withCapacity(n);
+        var total = -1;
+        var fixed = 0;
         var i = 0;
-        while i < self.tr.count(e) {
+        while i < n {
             let p = self.tr.kid(e, i);
-            let v = ref self.genExpr(p, -1);
+            if self.tr.kind[p] == ast.N_STR {
+                // literal text: written directly
+                ref vals.push(p);
+                ref kinds.push(0);
+                ref lens.push(-1);
+                fixed += self.tr.s[p].len();
+                i += 1;
+                continue;
+            }
+            self.safeUse = self.tr.kind[p] == ast.N_NAME;
+            var v = ref self.genExpr(p, -1);
+            self.safeUse = false;
             let t = self.lastType;
-            if t == TY_STR {
-                ref self.rt2("sbWrite", sb, v);
-            } else if self.isIntLike(t) {
-                ref self.rt2("sbWriteInt", sb, v);
-            } else if t == TY_BOOL {
-                ref self.rt2("sbWriteBool", sb, v);
-            } else if self.tKind[t] == TK_ENUM {
-                let fnId = ref self.nameFn(t);
-                var args = List<int>();
-                ref args.push(v);
-                ref self.rt2("sbWrite", sb, ref self.call(fnId, args, true));
+            var len = -1;
+            var kind = 1;
+            if self.isIntLike(t) {
+                kind = 2;
+                len = ref self.rt1("intLen", v);
             } else {
-                return self.fail(p, "cannot interpolate a {self.tName[t]}");
+                if t == TY_BOOL {
+                    v = ref self.rt1("boolStr", v);
+                } else if self.tKind[t] == TK_ENUM {
+                    let fnId = ref self.nameFn(t);
+                    var args = List<int>();
+                    ref args.push(v);
+                    v = ref self.call(fnId, args, true);
+                } else if t != TY_STR {
+                    return self.fail(p, "cannot interpolate a {self.tName[t]}");
+                }
+                len = ref self.load(v, 0, 8, TAG_STR);
+            }
+            ref vals.push(v);
+            ref kinds.push(kind);
+            ref lens.push(len);
+            total = if total < 0 { len } else { ref self.bin(ir.O_ADD, total, len) };
+            i += 1;
+        }
+        var size = ref self.konst(fixed);
+        if total >= 0 { size = ref self.bin(ir.O_ADD, total, size); }
+        let r = ref self.rt1("newStr", size);
+        var pos = ref self.bin(ir.O_ADD, r, ref self.konst(8));
+        i = 0;
+        while i < n {
+            let k = kinds[i];
+            if k == 0 {
+                let text = self.tr.s[vals[i]];
+                var j = 0;
+                while j + 8 <= text.len() {
+                    var word = 0;
+                    var q = 7;
+                    while q >= 0 {
+                        word = (word << 8) | int(text.byteAt(j + q));
+                        q -= 1;
+                    }
+                    ref self.store(pos, j, ref self.konst(word), 8, 0);
+                    j += 8;
+                }
+                while j < text.len() {
+                    ref self.store(pos, j, ref self.konst(int(text.byteAt(j))), 1, 0);
+                    j += 1;
+                }
+                if text.len() > 0 { pos = ref self.bin(ir.O_ADD, pos, ref self.konst(text.len())); }
+            } else {
+                if k == 2 {
+                    ref self.rt3("writeInt", pos, vals[i], lens[i]);
+                } else {
+                    ref self.rt3("copyBytes", pos, ref self.bin(ir.O_ADD, vals[i], ref self.konst(8)), lens[i]);
+                }
+                pos = ref self.bin(ir.O_ADD, pos, lens[i]);
             }
             i += 1;
         }
-        let r = ref self.rt1("sbStr", sb);
-        ref self.rt1("sbFree", sb);
         self.lastType = TY_STR;
         self.lastOwned = true;
+        self.freshStr = true;
         r
     }
 
@@ -1866,7 +1972,9 @@ impl Gen {
     }
 
     fn genMatch(ref self, int e, int want) : int {
+        self.safeUse = self.tr.kind[self.tr.a[e]] == ast.N_NAME;
         let v = ref self.copyReg(ref self.genExpr(self.tr.a[e], -1));
+        self.safeUse = false;
         let st = self.lastType;
         let r = ref self.reg();
         let done = ref self.block();
@@ -2011,7 +2119,9 @@ impl Gen {
             }
             if sk != S_NONE { return self.fail(e, "cannot call a method on this"); }
             // a method call on a value
+            self.safeUse = self.tr.kind[obj] == ast.N_NAME;
             let objv = ref self.genExpr(obj, -1);
+            self.safeUse = false;
             let t = self.lastType;
             let owned = self.lastOwned;
             if t == TY_STR { return ref self.genStrMethod(e, objv, m); }
@@ -2102,7 +2212,9 @@ impl Gen {
     fn genBuiltin(ref self, int e, str name, int want) : int {
         if name == "print" || name == "eprint" {
             self.argCount(e, 1);
+            self.safeUse = self.tr.kind[self.arg(e, 0)] == ast.N_NAME;
             let s = ref self.viewArg(e, 0, TY_STR);
+            self.safeUse = false;
             ref self.rt1(name, s);
             self.lastType = TY_VOID;
             return -1;
@@ -2296,7 +2408,9 @@ impl Gen {
             let b = ref self.typedArg(e, 1, TY_INT);
             self.lastType = TY_STR;
             self.lastOwned = true;
-            return ref self.rt3("strSub", s, a, b);
+            let r = ref self.rt3("strSub", s, a, b);
+            self.freshStr = true;
+            return r;
         }
         if m == "isEmpty" {
             self.argCount(e, 0);
@@ -2357,7 +2471,10 @@ impl Gen {
         }
         if m == "write" {
             self.argCount(e, 1);
-            ref self.rt2("sbWrite", b, ref self.viewArg(e, 0, TY_STR));
+            self.safeUse = self.tr.kind[self.arg(e, 0)] == ast.N_NAME;
+            let sv = ref self.viewArg(e, 0, TY_STR);
+            self.safeUse = false;
+            ref self.rt2("sbWrite", b, sv);
             self.lastType = TY_VOID;
             return -1;
         }
@@ -2370,7 +2487,9 @@ impl Gen {
         if m == "str" {
             self.argCount(e, 0);
             self.lastType = TY_STR;
-            return ref self.rt1("sbStr", b);
+            let r = ref self.rt1("sbStr", b);
+            self.freshStr = true;
+            return r;
         }
         if m == "clear" {
             self.argCount(e, 0);

@@ -28,6 +28,7 @@ const O_BR = 22;
 const O_BRCMP = 23;
 const O_RET = 24;
 const O_SLOT = 25;
+const O_MULHI = 26;
 
 // condition codes
 const CC_EQ = 0;
@@ -124,6 +125,7 @@ fn mayAlias(int t1, int off1, int t2, int off2) : bool {
 //   BR     if a != 0 goto block b else block c
 //   BRCMP  if (a cc b) goto block imm else block d, cc in c
 //   RET    return a (-1: no value)
+//   MULHI  dst = high 64 bits of the signed 128-bit product a * b
 struct Func {
     str name;
     bool noReturn;
@@ -274,7 +276,7 @@ impl Func {
     // isPure reports whether instruction i can be removed when its result is unused.
     fn isPure(view self, int i) : bool {
         let o = self.op[i];
-        o == O_CONST || o == O_MOV || (o >= O_ADD && o <= O_LOAD && o != O_DIV && o != O_REM) || o == O_GADDR || o == O_SLOT
+        o == O_CONST || o == O_MOV || (o >= O_ADD && o <= O_LOAD && o != O_DIV && o != O_REM) || o == O_GADDR || o == O_SLOT || o == O_MULHI
     }
 }
 
