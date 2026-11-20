@@ -31,6 +31,12 @@ fn optimize(ref ir.Program p) {
         simplify(ref p.funcs[i]);
         i += 1;
     }
+    i = 0;
+    while i < p.funcs.len() {
+        if accumulateRecursion(ref p.funcs[i], i) { simplify(ref p.funcs[i]); }
+        if inlineSelf(ref p.funcs[i], i) { simplify(ref p.funcs[i]); }
+        i += 1;
+    }
     var round = 0;
     while round < 2 {
         var any = false;
@@ -201,7 +207,9 @@ fn simplify(ref ir.Func f) {
             if dce(ref f, fa) { changed = true; }
         }
         if threadJumps(ref f) { changed = true; }
+        if duplicateReturns(ref f) { changed = true; }
         if mergeBlocks(ref f) { changed = true; }
+        if localCopies(ref f) { changed = true; }
         if !changed { break; }
         iter += 1;
     }
@@ -1691,4 +1699,231 @@ fn loopDepth(view ir.Func f) : List<int> {
         }
     }
     depth
+}
+
+// ---------------------------------------------------------------- returns and copies
+
+// duplicateReturns replaces a jump to a block that only returns with the
+// return itself.
+fn duplicateReturns(ref ir.Func f) : bool {
+    var changed = false;
+    var b = 0;
+    while b < f.blocks.len() {
+        let n = f.blocks[b].len();
+        if n > 0 {
+            let t = f.blocks[b][n - 1];
+            if f.op[t] == ir.O_JMP {
+                let target = f.a[t];
+                if target != b && f.blocks[target].len() == 1 && f.op[f.blocks[target][0]] == ir.O_RET {
+                    let r = f.blocks[target][0];
+                    let ni = ref f.inst(ir.O_RET, -1, f.a[r], -1, -1, -1, 0);
+                    f.blocks[b][n - 1] = ni;
+                    changed = true;
+                }
+            }
+        }
+        b += 1;
+    }
+    changed
+}
+
+// localCopies forwards copies within a block: after d = s, later reads of
+// d read s, until either is assigned again. It covers registers assigned
+// more than once, which propagate leaves alone.
+fn localCopies(ref ir.Func f) : bool {
+    var src = util.ints(f.nvregs, -1);
+    var changed = false;
+    var b = 0;
+    while b < f.blocks.len() {
+        var live = List<int>();
+        for x in f.blocks[b] {
+            // rewrite reads
+            let nu = f.useCount(x);
+            var k = 0;
+            while k < nu {
+                let u = f.useAt(x, k);
+                if src[u] >= 0 {
+                    let o = f.op[x];
+                    if o == ir.O_CALL || o == ir.O_SYSCALL {
+                        f.args[f.a[x] + k] = src[u];
+                    } else if k == 0 {
+                        f.a[x] = src[u];
+                    } else {
+                        f.b[x] = src[u];
+                    }
+                    changed = true;
+                }
+                k += 1;
+            }
+            if f.hasDst(x) {
+                let d = f.dst[x];
+                // d's old copies, and copies of d, end here
+                var kept = List<int>();
+                for v in live {
+                    if v == d || src[v] == d { src[v] = -1; } else { ref kept.push(v); }
+                }
+                live = kept;
+                if f.op[x] == ir.O_MOV && f.a[x] != d {
+                    src[d] = f.a[x];
+                    ref live.push(d);
+                }
+            }
+        }
+        for v in live { src[v] = -1; }
+        b += 1;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------- recursion
+
+// accumulateRecursion turns returns of x + f(...) in f itself into a loop:
+// an accumulator adds x, the parameters take the call's arguments, and
+// control goes back to the start; other returns return accumulator + value.
+fn accumulateRecursion(ref ir.Func f, int me) : bool {
+    if f.blocks.len() == 0 || f.nparams == 0 { return false; }
+    let fa = facts(f);
+    var tails = List<int>();
+    var b = 0;
+    while b < f.blocks.len() {
+        let n = f.blocks[b].len();
+        if n >= 3 {
+            let r = f.blocks[b][n - 1];
+            if f.op[r] == ir.O_RET && f.a[r] >= 0 {
+                let v = f.a[r];
+                let ai = if single(fa, v) { fa.defInst[v] } else { -1 };
+                if ai >= 0 && f.op[ai] == ir.O_ADD && f.blocks[b][n - 2] == ai {
+                    let c = f.b[ai];
+                    let ci = if single(fa, c) && fa.useCount[c] == 1 { fa.defInst[c] } else { -1 };
+                    if ci >= 0 && f.op[ci] == ir.O_CALL && f.imm[ci] == me && f.b[ci] == f.nparams && blockHas(f, b, ci) && pureAfter(f, b, ci, n - 2) {
+                        ref tails.push(b);
+                    }
+                }
+            }
+        }
+        b += 1;
+    }
+    if tails.len() == 0 { return false; }
+    // the old entry moves to a new block; the entry starts the accumulator
+    let head = ref f.newBlock();
+    var moved = List<int>();
+    for x in f.blocks[0] { ref moved.push(x); }
+    f.blocks[head] = moved;
+    b = 0;
+    while b < f.blocks.len() {
+        if b != 0 && f.blocks[b].len() > 0 { retargetEdge(ref f, b, 0, head); }
+        b += 1;
+    }
+    let acc = ref f.newReg();
+    var entry = List<int>();
+    ref entry.push(ref f.inst(ir.O_CONST, acc, -1, -1, -1, -1, 0));
+    ref entry.push(ref f.inst(ir.O_JMP, -1, head, -1, -1, -1, 0));
+    f.blocks[0] = entry;
+    var isTail = util.bools(f.blocks.len(), false);
+    for t in tails { isTail[t] = true; }
+    b = 0;
+    while b < f.blocks.len() {
+        let n = f.blocks[b].len();
+        if n > 0 && f.op[f.blocks[b][n - 1]] == ir.O_RET {
+            let r = f.blocks[b][n - 1];
+            if isTail[b] {
+                let ai = f.blocks[b][n - 2];
+                let ci = fa.defInst[f.b[ai]];
+                let other = f.a[ai];
+                var code = List<int>();
+                for x in f.blocks[b] {
+                    if x != ci && x != ai && x != r { ref code.push(x); }
+                }
+                ref code.push(ref f.inst(ir.O_ADD, acc, acc, other, -1, -1, 0));
+                var tmps = List<int>();
+                var k = 0;
+                while k < f.nparams {
+                    let t = ref f.newReg();
+                    ref code.push(ref f.inst(ir.O_MOV, t, f.args[f.a[ci] + k], -1, -1, -1, 0));
+                    ref tmps.push(t);
+                    k += 1;
+                }
+                k = 0;
+                while k < f.nparams {
+                    ref code.push(ref f.inst(ir.O_MOV, k, tmps[k], -1, -1, -1, 0));
+                    k += 1;
+                }
+                ref code.push(ref f.inst(ir.O_JMP, -1, head, -1, -1, -1, 0));
+                f.blocks[b] = code;
+            } else if f.a[r] >= 0 {
+                let sum = ref f.newReg();
+                let ni = ref f.inst(ir.O_ADD, sum, acc, f.a[r], -1, -1, 0);
+                ref f.blocks[b].truncate(n - 1);
+                ref f.blocks[b].push(ni);
+                ref f.blocks[b].push(ref f.inst(ir.O_RET, -1, sum, -1, -1, -1, 0));
+            }
+        }
+        b += 1;
+    }
+    true
+}
+
+fn blockHas(view ir.Func f, int b, int x) : bool {
+    for y in f.blocks[b] { if y == x { return true; } }
+    false
+}
+
+// pureAfter: between instruction x and position end of block b, nothing
+// writes memory, calls or traps.
+fn pureAfter(view ir.Func f, int b, int x, int end) : bool {
+    var seen = false;
+    var k = 0;
+    while k < end {
+        let y = f.blocks[b][k];
+        if seen && !f.isPure(y) { return false; }
+        if y == x { seen = true; }
+        k += 1;
+    }
+    seen
+}
+
+// inlineSelf inlines a small recursive function into itself twice, so
+// three levels run per call.
+fn inlineSelf(ref ir.Func f, int me) : bool {
+    if f.noInline || f.noReturn || f.blocks.len() == 0 || instCount(f) > 40 { return false; }
+    var changed = false;
+    var round = 0;
+    while round < 2 {
+        let copy = f;
+        var sites = List<int>();
+        var blocksAt = List<int>();
+        var b = 0;
+        let nb = f.blocks.len();
+        while b < nb {
+            for x in f.blocks[b] {
+                if f.op[x] == ir.O_CALL && f.imm[x] == me {
+                    ref sites.push(x);
+                    ref blocksAt.push(b);
+                }
+            }
+            b += 1;
+        }
+        if sites.len() == 0 || sites.len() > 2 { return changed; }
+        var k = 0;
+        while k < sites.len() {
+            // the call may have moved to a continuation block
+            var bb = 0;
+            var pos = -1;
+            while bb < f.blocks.len() && pos < 0 {
+                var q = 0;
+                while q < f.blocks[bb].len() {
+                    if f.blocks[bb][q] == sites[k] { pos = q; }
+                    q += 1;
+                }
+                if pos < 0 { bb += 1; }
+            }
+            if pos >= 0 {
+                inlineAt(ref f, bb, pos, copy);
+                changed = true;
+            }
+            k += 1;
+        }
+        round += 1;
+    }
+    changed
 }
