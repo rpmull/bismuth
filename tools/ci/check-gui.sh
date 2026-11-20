@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Windowed programs: builds examples/window for every target, then runs
-# what this host can show. Windows: the window event test
+# Windowed programs: builds examples/window, examples/triangle and
+# examples/sprites for every target, then runs what this host can show.
+# Everywhere a backend opens, tests/gpu/gfxdraw.bi draws on a headless
+# device with each of the host's backends (Vulkan; Direct3D 12 and 11 on
+# Windows; Metal on macOS) and its pixels are compared with
+# tests/gpu/draw.bi's CPU rasterizer; headless devices need no desktop,
+# so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
@@ -27,11 +32,13 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
 
 for t in linux windows macos; do
-  if "$bic" build --no-lint --target "$t" -o "$out/window-$t" examples/window/main.bi; then
-    ok "examples/window builds for $t"
-  else
-    bad "examples/window for $t"
-  fi
+  for ex in window triangle sprites; do
+    if "$bic" build --no-lint --target "$t" -o "$out/$ex-$t" "examples/$ex/main.bi"; then
+      ok "examples/$ex builds for $t"
+    else
+      bad "examples/$ex for $t"
+    fi
+  done
 done
 "$bic" build --no-lint --gui --target windows -o "$out/window-gui.exe" examples/window/main.bi \
   && ok "examples/window builds with --gui" || bad "examples/window --gui"
@@ -65,8 +72,41 @@ frames() { # name, command...
   fi
 }
 
+# gfxdraw <backend>: tests/gpu/gfxdraw.bi on a headless device, its color
+# and GUI pixels within 1 of draw.bi's CPU rasterizer and every check ok
+gfxdraw() {
+  local be=$1 exe=$out/gfxdraw cpu=$out/draw
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=$exe.exe cpu=$cpu.exe ;; esac
+  if [ ! -x "$exe" ]; then
+    "$bic" build --no-lint -o "$exe" tests/gpu/gfxdraw.bi && "$bic" build --no-lint -o "$cpu" tests/gpu/draw.bi \
+      && "$cpu" | tr -d '\r' >"$out/draw.txt" || { bad "tests/gpu/gfxdraw.bi does not build"; return; }
+  fi
+  BISMUTH_GFX=$be "$exe" 2>"$out/gfxdraw.err" | tr -d '\r' >"$out/gfxdraw.txt"
+  if grep -q '^skip:' "$out/gfxdraw.txt"; then
+    echo "skip  gfxdraw, $be: $(head -1 "$out/gfxdraw.txt")"
+    return
+  fi
+  local adapter
+  adapter=$(tr -d '\r' <"$out/gfxdraw.err" | sed -n 's/^adapter: //p')
+  local diff
+  diff=$(awk 'NR == FNR { if ($1 ~ /:$/) s = $1; else if (s != "") cpu[s " " $1 " " $2] = $0; next }
+              $1 ~ /:$/ { s = $1; next }
+              /^(ok|FAIL) / { print; next }
+              s != "" && NF == 6 { split(cpu[s " " $1 " " $2], c, " ");
+                for (i = 3; i <= 6; i++) if ($i - c[i] > 1 || c[i] - $i > 1) { print "FAIL " s " pixel " $1 "," $2 ": " $0 " want " cpu[s " " $1 " " $2]; break } }' \
+          "$out/draw.txt" "$out/gfxdraw.txt")
+  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 12 ]; then
+    bad "gfxdraw, $be ($adapter)"
+    echo "$diff"
+    cat "$out/gfxdraw.err"
+  else
+    ok "gfxdraw, $be ($adapter): pixels match the CPU, $(grep -c '^ok' <<<"$diff") checks"
+  fi
+}
+
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
+    for be in vulkan d3d12 d3d11; do gfxdraw $be; done
     if "$bic" build --no-lint -o "$out/events.exe" tests/gui/events_windows.bi; then
       got=$("$out/events.exe" | tr -d '\r')
       if [ "$got" = "$(tr -d '\r' < tests/gui/events_windows.out)" ]; then
@@ -100,6 +140,16 @@ case "$(uname -s)" in
         echo "skip  examples/window, Vulkan: no vulkan-1.dll on this host"
       fi
       frames "examples/window, Direct3D 11" "${run[@]}" --backend d3d11
+      frames "examples/window, Direct3D 12" "${run[@]}" --backend d3d12
+      for ex in triangle sprites; do
+        "$bic" build --no-lint -o "$out/$ex.exe" "examples/$ex/main.bi"
+        exrun=("${run[@]:0:${#run[@]}-1}" "$(cygpath -w "$out/$ex.exe")")
+        [ "${run[0]}" = "$out/window.exe" ] && exrun=("$out/$ex.exe")
+        for be in vulkan d3d12 d3d11; do
+          if [ $be = vulkan ] && [ ! -f "${SYSTEMROOT:-C:/Windows}/System32/vulkan-1.dll" ]; then continue; fi
+          frames "examples/$ex, $be" "${exrun[@]}" --backend $be
+        done
+      done
       # the --app build: GUI subsystem, per-monitor-v2 and UTF-8 manifest,
       # icon; stdout still reaches the log, which is redirected
       frames "examples/window --app (manifest, icon), Direct3D 11" "${run_app[@]}" --backend d3d11
@@ -114,10 +164,16 @@ case "$(uname -s)" in
     native=0
     [ "$(uname -m)" = x86_64 ] && native=1
     vulkan=0
-    ls /usr/share/vulkan/icd.d/*.json >/dev/null 2>&1 && vulkan=1
+    ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1 && vulkan=1
+    [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
+    [ $vulkan = 1 ] && [ $native = 1 ] && gfxdraw vulkan
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
+      for ex in triangle sprites; do
+        "$bic" build --no-lint -o "$out/$ex" "examples/$ex/main.bi"
+        frames "examples/$ex, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/$ex" --backend vulkan
+      done
     else
       echo "skip  examples/window under Xvfb: needs xvfb-run and a Vulkan driver (mesa-vulkan-drivers)"
     fi
@@ -162,8 +218,13 @@ case "$(uname -s)" in
     fi
     ;;
   Darwin)
+    gfxdraw metal
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
+    for ex in triangle sprites; do
+      "$bic" build --no-lint -o "$out/$ex" "examples/$ex/main.bi"
+      frames "examples/$ex, Metal" "$out/$ex" --backend metal
+    done
     plutil -lint "$out/Window.app/Contents/Info.plist" "$out/Window.app/Contents/_CodeSignature/CodeResources" >/dev/null \
       && ok "Window.app: Info.plist and CodeResources are valid" || bad "Window.app: plutil -lint"
     if codesign --verify --strict --verbose=2 "$out/Window.app" 2>"$out/log"; then

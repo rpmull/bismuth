@@ -1282,7 +1282,10 @@ fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe
 
 fn vkDoom(*Vk v, int kind, u64 a, u64 b) unsafe {
     if a == 0 && b == 0 { return; }
-    let l = mem.offset(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), v[0].slot);
+    // the frame being recorded may use it; between frames, the last one
+    // submitted may: it goes once that frame's slot is waited for
+    let f = v[0].open ? v[0].slot : (v[0].slot + VK_FRAMES - 1) % VK_FRAMES;
+    let l = mem.offset(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), f);
     ref l[0].push(VkDoomed { kind: kind, a: a, b: b });
 }
 

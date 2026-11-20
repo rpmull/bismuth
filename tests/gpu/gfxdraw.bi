@@ -274,8 +274,28 @@ fn checks(gfx.Device dev) {
         Ok(b) => check(false, "a stale handle is refused"),
         Err(e) => check(true, "a stale handle is refused"),
     }
+    // objects destroyed right after the frames that used them were
+    // committed stay alive until those frames are done
+    for f in 0..8 {
+        let fvb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+        let fbind = dev.bindings({ vertex: [fvb] }).expect("bindings");
+        let fpip = dev.pipeline({ vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8 }).expect("pipeline");
+        dev.beginPass({ color: rt });
+        enc = dev.encoder();
+        ref enc.setPipeline(fpip);
+        ref enc.setBindings(fbind);
+        ref enc.setUniforms(0, id);
+        for k in 0..200 { ref enc.draw(0, 6); }
+        dev.endPass();
+        dev.commit();
+        dev.destroyBindings(fbind);
+        dev.destroyBuffer(fvb);
+        dev.destroyPipeline(fpip);
+    }
+    px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, S, 8, 8) == [255, 0, 0, 255], "destroying objects the frames in flight use");
     let st = dev.stats();
-    check(st.passes == 1 && st.draws == 1 && st.encoders == 1, "stats");
+    check(st.passes == 1 && st.draws == 200 && st.encoders == 1, "stats");
 }
 
 fn main() {

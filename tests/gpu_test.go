@@ -230,8 +230,8 @@ func TestGfxDrawGPU(t *testing.T) {
 			checks++
 		}
 	}
-	if checks < 11 {
-		t.Errorf("%d checks passed, want 11:\n%s", checks, gpu)
+	if checks < 12 {
+		t.Errorf("%d checks passed, want 12:\n%s", checks, gpu)
 	}
 }
 

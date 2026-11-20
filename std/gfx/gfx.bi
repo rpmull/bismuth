@@ -1051,3 +1051,29 @@ fn wordRect(*u32 words, int i) : Rect unsafe {
         w: int(i32.wrap(int(words[i + 3]))), h: int(i32.wrap(int(words[i + 4]))),
     }
 }
+
+// copyUniforms copies an encoder's uniform blocks to dst from offset at,
+// each at a multiple of align, as the encoder's replay will find them,
+// and returns the offset after them.
+fn copyUniforms(*EncState e, *u8 dst, int at, int align) : int unsafe {
+    let words = e[0].words;
+    let n = e[0].len;
+    var off = at;
+    var i = 0;
+    while i < n {
+        let op = int(words[i] & 255);
+        if op == OP_UNIFORMS {
+            let size = int(words[i + 1]);
+            mem.copy(mem.offset(dst, off), mem.cast<u8>(mem.offset(words, i + 2)), size);
+            off += (size + align - 1) & -align;
+            i += 2 + (size + 3) / 4;
+        } else if op == OP_PIPELINE || op == OP_BINDINGS {
+            i += 2;
+        } else if op == OP_DRAW {
+            i += 4;
+        } else {
+            i += 5;     // scissor, viewport, drawIndexed
+        }
+    }
+    off
+}
