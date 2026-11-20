@@ -604,6 +604,11 @@ func (L *Lower) convert(r lval, from, to Type) lval {
 		}
 	}
 	if n, ok := to.(*NullableT); ok {
+		if from == to {
+			// already a T? (the Ok of a T? ! E): wrapping it again would
+			// mark a null as present
+			return r
+		}
 		tmp := L.allocaT(to)
 		if from == Type(tNull) {
 			s, _ := L.sizeOf(to)
