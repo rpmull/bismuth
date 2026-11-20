@@ -54,6 +54,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.io.compression.lz4` |
 | [System modules](System-Modules.md) | `std.os`, `std.io.fs`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
+| [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 

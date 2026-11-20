@@ -1,0 +1,55 @@
+built-in font: 14780 bytes, fnv fa624a84acc042d8, same as the file: true
+units/em 1000, ascent 970, descent -250, gap 0, 201 glyphs
+U+0041 glyph 1: advance 728 bearing 36 box 36,0 to 692,720, 3 contours, 12 lines, 0 curves
+U+0067 glyph 76: advance 606 bearing 42 box 42,-215 to 526,519, 2 contours, 7 lines, 26 curves
+U+0020 glyph 129: advance 200 bearing 0 box empty, 0 contours, 0 lines, 0 curves
+U+0040 glyph 165: advance 853 bearing 50 box 50,-10 to 803,730, 2 contours, 6 lines, 59 curves
+U+00E9 glyph 71: advance 564 bearing 40 box 40,-10 to 524,740, 2 contours, 9 lines, 21 curves
+U+00C5 glyph 6: advance 728 bearing 36 box 36,0 to 692,986, 5 contours, 12 lines, 16 curves
+U+2026 glyph 135: advance 655 bearing 76 box 76,0 to 579,103, 3 contours, 12 lines, 0 curves
+U+20AC glyph 175: advance 701 bearing 0 box 0,-10 to 655,730, 3 contours, 10 lines, 24 curves
+U+4E00 glyph 0: advance 676 bearing 86 box empty, 0 contours, 0 lines, 0 curves
+13px: U+0041 8x8@0,-8 ink 4027 957fd7a35bf4a926; U+0067 6x9@0,-6 ink 4338 1455f0cd3b6319f3; U+00E9 6x9@0,-8 ink 3722 7d9ce89acf9aaa63; U+0040 9x9@0,-8 ink 6244 77f83ebb965b1c49; U+20AC 7x9@0,-8 ink 5009 26e3be40ed5ac3f8;
+16px: U+0041 10x10@0,-10 ink 5969 e86fa8532a2e225e; U+0067 7x10@0,-7 ink 6647 921cb4f265223ac0; U+00E9 7x11@0,-10 ink 5646 91dd6f3b65951723; U+0040 11x11@0,-10 ink 9786 98cdc5e0194f24f5; U+20AC 9x11@0,-10 ink 7713 794fa51e388509d8;
+24px: U+0041 14x15@0,-15 ink 13211 c4fa8722457ab0aa; U+0067 11x16@0,-11 ink 15385 f529d8ea87e5fbac; U+00E9 11x16@0,-15 ink 13233 de770fea1ab6f2ea; U+0040 16x16@0,-15 ink 21864 3afa8a4d93db55cf; U+20AC 13x16@0,-15 ink 16531 e53270bb2467f0a0;
+48px: U+0041 27x29@1,-29 ink 52562 7b065dc0195befbd; U+0067 20x30@1,-21 ink 61439 b49302eacf334698; U+00E9 20x31@1,-30 ink 51994 83c99c872579d67; U+0040 31x30@1,-29 ink 87695 7e71786b60382cdc; U+20AC 26x30@0,-29 ink 67566 b51fb0ef1bedbca1;
+'a' and '@' at 14px:
+  .+##+.
+  -#--#-
+  .--+#-
+  -#+-#-
+  ++.-#-
+  -###+-
+  .--...
+  ...----...
+  .-+#+++#-.
+  .++-++-+#.
+  -#-#++#-#-
+  -+-+.-#-+-
+  ++++.-#-#-
+  -+-#++#+-.
+  .#+-----..
+  .-+##+#-..
+  ...---....
+square: [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0]
+triangle: [128, 0]
+16px: ascent 13, line height 17, 95 glyphs baked, atlas 256x64 e4778f2385d62fab
+  measure "Hello, world" = 71 px
+  measure "Save" = 30 px
+  measure "Wireframe" = 66 px
+  measure "Ünïcødé …" = 62 px
+  measure "" = 0 px
+16px after: 100 glyphs, atlas 256x64 77151e23ea359f22 version 200
+é in the atlas at 9,42, 7x11 at 0,-10, advance 473/64 px
+32px: ascent 26, line height 33, measure "Hello, world" = 142 px, atlas 256x256
+96px: 191 glyphs, atlas 1024x1024 8253f819037f421d
+empty: FontError.BadFont("too short")
+OTTO: FontError.BadFont("CFF outlines (.otf) are not supported")
+cut short: FontError.BadFont("missing a table (head, hhea, maxp, hmtx, loca, glyf or cmap)")
+decode: U+0061/1 U+00E9/2 U+20AC/3 U+1F600/4 U+FFFD/1 U+0021/1
+count 6, next of 1 is 3, prev of 6 is 3, prev of 10 is 6, prev of 11 is 10
+encode: Aé€😀 (10 bytes)
+malformed 1 bytes: U+FFFD/1
+malformed 2 bytes: U+FFFD/1
+malformed 2 bytes: U+FFFD/1
+malformed 3 bytes: U+FFFD/1
