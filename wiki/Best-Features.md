@@ -110,8 +110,9 @@ and you never call `free` in safe code.
 ## 7. Fast by default, checked by default
 
 The default build is **`-O2` with bounds and conversion checks on**, and it
-runs level with or ahead of `gcc -O2` on seven of eight benchmarks and
-ahead of Rust on four. Lambdas passed to library code are specialized and
+runs level with or ahead of `gcc -O2` on eight of nine benchmarks and
+ahead of Rust on five; virtual calls over a mixed list run five times as
+fast as C's function-pointer tables. Lambdas passed to library code are specialized and
 inlined, library `vec3` math compiles to the same register code as
 hand-written C, and sorting is 4.6× faster than C's `qsort`. There's no
 "debug build is unplayable" problem and no "release build has no checks"

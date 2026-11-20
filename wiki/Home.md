@@ -89,4 +89,4 @@ them; when the two disagree, `docs/` wins.
   TCP/UDP/TLS/HTTP/WebSocket, windows and a GPU device, all written in
   Bismuth and compiled with your program.
 - **Fast by default.** The default build is `-O2` with bounds checks on, and
-  it runs level with `gcc -O2` on seven of eight benchmarks.
+  it runs level with or ahead of `gcc -O2` on eight of nine benchmarks.

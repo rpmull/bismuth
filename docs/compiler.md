@@ -254,28 +254,35 @@ without shader stages compile exactly as before.
 `bench/run.sh` builds each benchmark in every profile, its C twin with
 gcc and its Rust twin with rustc, and checks that the outputs match
 (`QUICK=1` runs only the default build against `gcc -O2` and
-`rustc -C opt-level=3`). Default-profile numbers, x86-64 Linux (4 cores),
-best of 5, with bounds and conversion checks on in bic and Rust:
+`rustc -C opt-level=3`; `BASE=other/bic` adds another bic's default
+build). The `bench` workflow runs it on the mesh's runner by hand, with
+the `main` branch's bic as the base, and can print a benchmark's
+optimized IR, machine code, compile time by optimizer pass
+(`BIC_PASSTIME=1`) and gcc's assembly for its C twin. Default-profile
+numbers, x86-64 Linux, best of 5, all from one run, with bounds and
+conversion checks on in bic and Rust:
 
 | benchmark | bic (default, -O2) | gcc -O2 | rustc -O3 |
 |---|---|---|---|
-| fib(35), recursive | 16 ms | 18 ms | 24 ms |
-| sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | 318 ms |
-| n-body, `vec3` library math | 200 ms | 207 ms | 144 ms |
-| mandelbrot 1600×1200, f64 | 199 ms | 203 ms | 193 ms |
-| sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 150 ms | 690 ms | 125 ms |
-| 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 317 ms | 277 ms | 369 ms |
-| 2M interpolated strings, split and join | 57 ms | 73 ms | 73 ms |
-| binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 143 ms | 137 ms | 125 ms |
+| fib(35), recursive | 11 ms | 13 ms | 20 ms |
+| sieve, 50M, `List<bool>` with checked access | 255 ms | 249 ms | 252 ms |
+| n-body, `vec3` library math | 208 ms | 211 ms | 153 ms |
+| mandelbrot 1600×1200, f64 | 179 ms | 178 ms | 177 ms |
+| sort 5M random ints (`List.sort`; C: `qsort`; Rust: `sort_unstable`) | 103 ms | 507 ms | 73 ms |
+| 2M inserts + 4M lookups, `Map<int, int>` (C: open addressing; Rust: `HashMap`) | 206 ms | 177 ms | 241 ms |
+| 2M interpolated strings, split and join | 45 ms | 49 ms | 63 ms |
+| binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 62 ms | 78 ms | 75 ms |
+| 20M virtual calls over 1000 components of 4 kinds (C: function-pointer tables; Rust: `Box<dyn Trait>`) | 21 ms | 107 ms | 94 ms |
 
-Timings on this machine vary by about 10% between runs. bic is ahead of
-or level with gcc on seven of the eight and ahead of Rust on four. Rust's
-lead on n-body comes from LLVM propagating the list length (5) from the
-pushes and vectorizing the unrolled loops with `sqrtps`; on sorting from
-ipnsort's sorting networks. Vector math written with library structs and
-operator methods compiles to the same register code as hand-written C,
-because inlining, SROA (including mixed-width slots), sret copy elision
-and scalar promotion remove the temporaries.
+Timings on the runner vary by about 10% between runs. bic is ahead of
+or level with gcc on eight of the nine (the hash map is 16% behind) and
+ahead of Rust on five, level on two more. Rust's lead on n-body comes
+from LLVM propagating the list length (5) from the pushes and vectorizing
+the unrolled loops with `sqrtps`; on sorting from ipnsort's sorting
+networks. Vector math written with library structs and operator methods
+compiles to the same register code as hand-written C, because inlining,
+SROA (including mixed-width slots), sret copy elision and scalar
+promotion remove the temporaries.
 
 What changed to get here, measured on the same benchmarks: closure
 specialization and the introsort took sorting from 568 ms to 150 ms;
@@ -287,6 +294,16 @@ dead-loop deletion removed a 50M-iteration empty loop from the sieve.
 pointer) and a `Shared` box's two counts share one word, which took binary
 trees from 226 ms to 143 ms; printing skips the stdout lock until a second thread starts
 (2M lines: 101 ms → 56 ms, `printf`: 70 ms).
+
+With inheritance came the next round, against `main`'s bic in the same
+run where it can build the program: trip counts (the sieve's fill loop
+is a `memset` and its bounds checks are gone: 278 → 255 ms); `x!` of a
+place lending instead of copying, private owned arguments and inlining
+within short recursive cycles (binary trees 1.3× gcc's time before, now
+ahead of both); one probe per `Map.set`, an unchecked probe start and
+`grow` out of line (228 → 206 ms); and virtual calls of a few known
+structs compared and called directly (21 ms, against 107 ms through
+vtables).
 
 The optimizer also has type-based alias analysis behind
 `opt.Ctx.TypeBasedAlias`. It is off by default until the frontend formally

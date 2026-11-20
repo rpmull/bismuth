@@ -7,24 +7,25 @@ Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performanc
 
 ## Benchmarks
 
-[`bench/`](../bench) has eight programs, each with a C twin and a Rust
+[`bench/`](../bench) has nine programs, each with a C twin and a Rust
 twin that produce identical output. Default `bic` build (`-O2`, bounds and
 conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
-(also with bounds checks); x86-64 Linux, 4 cores, best of 5:
+(also with bounds checks); x86-64 Linux, best of 5, all from one run:
 
 | Benchmark | bic (default) | gcc -O2 | rustc -O3 |
 |---|---|---|---|
-| fib(35), recursive | **16 ms** | 18 ms | 24 ms |
-| sieve, 50M, `List<bool>` with checked access | 339 ms | 330 ms | **318 ms** |
-| n-body, `vec3` library math | 200 ms | 207 ms | **144 ms** |
-| mandelbrot 1600×1200, f64 | 199 ms | 203 ms | **193 ms** |
-| sort 5M random ints | 150 ms | 690 ms (`qsort`) | **125 ms** |
-| 2M inserts + 4M lookups, `Map<int, int>` | 317 ms | **277 ms** | 369 ms |
-| 2M interpolated strings, split and join | **57 ms** | 73 ms | 73 ms |
-| binary trees, 40 × depth 16, `Shared<Node>?` | 143 ms | 137 ms | **125 ms** |
+| fib(35), recursive | **11 ms** | 13 ms | 20 ms |
+| sieve, 50M, `List<bool>` with checked access | 255 ms | **249 ms** | 252 ms |
+| n-body, `vec3` library math | 208 ms | 211 ms | **153 ms** |
+| mandelbrot 1600×1200, f64 | 179 ms | 178 ms | **177 ms** |
+| sort 5M random ints | 103 ms | 507 ms (`qsort`) | **73 ms** |
+| 2M inserts + 4M lookups, `Map<int, int>` | 206 ms | **177 ms** | 241 ms |
+| 2M interpolated strings, split and join | **45 ms** | 49 ms | 63 ms |
+| binary trees, 40 × depth 16, `Shared<Node>?` | **62 ms** | 78 ms | 75 ms |
+| 20M virtual calls over mixed components | **21 ms** | 107 ms | 94 ms |
 
 Timings vary by about 10% between runs. **bic is level with or ahead of gcc
-on seven of the eight, and ahead of Rust on four**, with checks enabled.
+on eight of the nine, and ahead of Rust on five**, with checks enabled.
 Rust's lead on n-body comes from LLVM vectorizing the unrolled loops with
 `sqrtps`, and on sorting from ipnsort's sorting networks.
 
@@ -37,6 +38,7 @@ Reproduce them:
 ```bash
 bench/run.sh              # every profile, plus gcc and rustc, checking outputs match
 QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
+BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
 ```
 
 ## Why it's fast
