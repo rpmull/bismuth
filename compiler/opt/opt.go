@@ -50,6 +50,7 @@ package opt
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sort"
 	"time"
 
@@ -89,6 +90,10 @@ type Ctx struct {
 	// sccSize: the number of functions in each call-graph cycle, by the
 	// index the inliner gives the cycle
 	sccSize map[int]int
+
+	// the pass running and the function it runs on, for a panic's report
+	curPass string
+	curFunc *ir.Func
 }
 
 // FuncAttrs are inferred function properties.
@@ -246,7 +251,9 @@ func (c *Ctx) run(name string, p FuncPass, f *ir.Func) bool {
 		start := time.Now()
 		defer func() { passTimes[name] += time.Since(start) }()
 	}
+	c.curPass, c.curFunc = name, f
 	ch := p(c, f)
+	c.curPass, c.curFunc = "", nil
 	if c.Trace != nil {
 		if !ch {
 			name += "(unchanged)"
@@ -268,6 +275,8 @@ var passTimes map[string]time.Duration
 
 // timed runs a module pass, adding its time to passTimes.
 func (c *Ctx) timed(name string, f func()) {
+	c.curPass, c.curFunc = name, nil
+	defer func() { c.curPass = "" }()
 	if passTimes == nil {
 		f()
 		return
@@ -309,7 +318,7 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("%v", r)
+			err = fmt.Errorf("%v%s\n%s", r, c.panicWhere(), debug.Stack()) // DEBUG: stack
 		}
 	}()
 	m := c.M
@@ -380,6 +389,18 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	})
 	GlobalDCE(c)
 	return m.Verify()
+}
+
+// panicWhere names the pass and function that were running, for the
+// error a recovered panic becomes.
+func (c *Ctx) panicWhere() string {
+	switch {
+	case c.curPass != "" && c.curFunc != nil:
+		return fmt.Sprintf(" (in %s on %s)", c.curPass, c.curFunc.Name)
+	case c.curPass != "":
+		return fmt.Sprintf(" (in %s)", c.curPass)
+	}
+	return ""
 }
 
 func (c *Ctx) traceModule(name string) {
