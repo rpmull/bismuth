@@ -176,7 +176,9 @@ and on both installs, reinstalls, upgrades and uninstalls the release
 packages (`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
-and publishes `v0.1.<commit count>` with the packages.
+and publishes `v0.1.<commit count>` with the packages. For a change you're
+confident in, tick **Skip tests**: the run builds and publishes only, which
+takes minutes instead of the full test matrix, and the release notes say so.
 
 ## Status and roadmap
 

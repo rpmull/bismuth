@@ -15,6 +15,12 @@
 #
 # The version is 0.1.<commits reachable from the dispatched commit>: the
 # same commit always releases as the same version, each later one higher.
+#
+# Fast release: tick "Skip tests" for a change you're confident in (docs,
+# std additions, small language fixes that CI already passed on their
+# branch). The run then only builds the packages and publishes them: no
+# compiler tests, no per-platform program checks, no install tests. The
+# release notes say the tests were skipped.
 name: release
 on:
   workflow_dispatch:
@@ -33,9 +39,16 @@ on:
         description: Test on macOS (needs the macOS runner)
         type: boolean
         default: false
+      skip-tests:
+        description: Skip all tests, build and publish only (fast release)
+        type: boolean
+        default: false
 concurrency:
   group: bismuth-release
   cancel-in-progress: false
+env:
+  # (true from the web form, "true" from an API dispatch)
+  SKIP_TESTS: ${{ inputs.skip-tests == true || inputs.skip-tests == 'true' }}
 jobs:
   build:
     # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
@@ -64,11 +77,18 @@ jobs:
           ]
           JSON
           )
-          if [ "$targets" = "[]" ]; then echo "::error::Pick at least one platform to test on"; exit 1; fi
+          if [ "$SKIP_TESTS" = true ]; then
+            echo "::warning::Fast release: tests skipped"
+            # never run, but the test job's matrix still has to parse
+            if [ "$targets" = "[]" ]; then targets='[{"runner":["ubuntu-24.04","x64"],"os":"linux","name":"linux-x86_64"}]'; fi
+          elif [ "$targets" = "[]" ]; then
+            echo "::error::Pick at least one platform to test on"; exit 1
+          fi
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
+        if: env.SKIP_TESTS != 'true'
         run: go vet ./cmd/... ./std/... ./install/... && go test -timeout 25m ./...
       - name: builds for every platform
         run: bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
@@ -92,6 +112,7 @@ jobs:
           retention-days: 7
   test:
     needs: build
+    if: ${{ !(inputs.skip-tests == true || inputs.skip-tests == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -133,6 +154,8 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
   publish:
     needs: [build, test]
+    # after the tests pass, or straight after the build on a fast release
+    if: ${{ always() && needs.build.result == 'success' && (needs.test.result == 'success' || (needs.test.result == 'skipped' && (inputs.skip-tests == true || inputs.skip-tests == 'true'))) }}
     # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
     runs-on: [ubuntu-24.04, x64]
     timeout-minutes: 20
@@ -176,6 +199,10 @@ jobs:
             echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
             echo
             echo "On macOS, a bic downloaded by a browser is quarantined (install.sh clears it): xattr -d com.apple.quarantine bic"
+            if [ "$SKIP_TESTS" = true ]; then
+              echo
+              echo "Fast release: built and published without the release tests."
+            fi
             if [ -n "$prev" ]; then
               echo
               echo "Changes since $prev:"
