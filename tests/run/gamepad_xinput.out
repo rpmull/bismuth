@@ -1,0 +1,12 @@
+XINPUT_STATE is 16 bytes
+rest: buttons 0 [] axes 0 0 0 0 0 0
+A: buttons 1 [A] axes 0 0 0 0 0 0
+B X Y: buttons 14 [B X Y] axes 0 0 0 0 0 0
+dpad up right, start, back: buttons 18512 [Back Start DpadUp DpadRight] axes 0 0 0 0 0 0
+dpad down left, thumbs, shoulders: buttons 14208 [LeftStick RightStick LeftShoulder RightShoulder DpadDown DpadLeft] axes 0 0 0 0 0 0
+guide (XInputGetStateEx): buttons 32 [Guide] axes 0 0 0 0 0 0
+everything: buttons 32767 [A B X Y Back Guide Start LeftStick RightStick LeftShoulder RightShoulder DpadUp DpadDown DpadLeft DpadRight] axes 1000 -1000 -1000 1000 1000 1000
+left stick up: y reads negative: buttons 0 [] axes 0 -1000 0 0 0 0
+right stick down-left: buttons 0 [] axes 0 0 -500 500 0 0
+triggers: buttons 0 [] axes 0 0 0 0 118 502
+at the thresholds: lx 0 ry 0 lt 0 rt 2

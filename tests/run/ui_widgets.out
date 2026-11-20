@@ -1,0 +1,53 @@
+frame 1: 297 vertices, 147 triangles, 3 commands, 1b61aff2e56c99bf
+  item 18,41 42x23
+  item 18,68 95x23
+  item 18,95 284x23
+  item 18,122 284x23
+  item 18,149 284x23
+  item 18,176 284x23
+  item 18,203 284x23
+over Save: hot true, active false
+held: hot true, active true, saves 0
+  297 vertices, 147 triangles, 3 commands, deb351b844097edf
+dragged off: hot false, active true
+released over it: saves 1 wire false count 10 speed 1.00 name "ryan" city "Lyon" changes 0
+released off it: saves 1 wire false count 10 speed 1.00 name "ryan" city "Lyon" changes 0
+checkbox: saves 1 wire true count 10 speed 1.00 name "ryan" city "Lyon" changes 1
+checkbox label: saves 1 wire false count 10 speed 1.00 name "ryan" city "Lyon" changes 2
+slider: active true, count 0
+  drag to x 68: count 4
+  drag to x 118: count 8
+  drag to x 168: count 13
+  drag to x 218: count 17
+  drag to x 268: count 20
+  released: active 0, changes 8
+speed slider clicked: saves 1 wire false count 20 speed 0.48 name "ryan" city "Lyon" changes 9
+Name focused true, caret 4 anchor 4
+typed: saves 1 wire false count 20 speed 0.48 name "ryanabé" city "Lyon" changes 10
+edited: saves 1 wire false count 20 speed 0.48 name "ryanaXbé" city "Lyon" changes 11
+  caret 0 anchor 6 (selected)
+typed over the selection: saves 1 wire false count 20 speed 0.48 name "Zbé" city "Lyon" changes 12
+ctrl+A, Delete, typed, ctrl+Left, ctrl+Backspace: saves 1 wire false count 20 speed 0.48 name "name" city "Lyon" changes 13
+  caret 0 anchor 0
+Escape restores: saves 1 wire false count 20 speed 0.48 name "ryan" city "Lyon" changes 14
+  focused false
+drag-selected: caret 3 anchor 0
+typed over it: saves 1 wire false count 20 speed 0.48 name "Brn" city "Lyon" changes 15
+Tab: saves 1 wire false count 20 speed 0.48 name "Br!n" city "Paris" changes 17
+after Enter: focused false
+City clicked: focused true
+clicked outside: focused false
+header open true, node open false, 9 items
+node open true, 10 items
+  item 18,41 42x23
+  item 18,68 95x23
+  item 18,95 284x23
+  item 18,122 284x23
+  item 18,149 284x23
+  item 18,176 284x23
+  item 18,203 284x23
+  item 18,230 284x23
+  item 36,257 93x23
+  item 18,284 86x23
+header closed: false, 7 items
+last frame: 301 vertices, 149 triangles, 3 commands, 95775fc140f4fcbd

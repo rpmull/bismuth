@@ -1,0 +1,7 @@
+replay connected as pad 0
+ship at (0, 0), 0 shots, boost false
+ship at (0, 0), 0 shots, boost false
+ship at (50, 0), 1 shots, boost false
+ship at (200, 0), 1 shots, boost true
+ship at (200, -150), 1 shots, boost true
+ship at (200, -150), 1 shots, boost false

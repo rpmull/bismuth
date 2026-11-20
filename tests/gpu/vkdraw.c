@@ -9,6 +9,12 @@
 // sampled nearest, clamped) and its sampler are set 1 bindings 0 and 1.
 // The image is cleared to 0 and printed as "x y r g b a" per pixel, rows
 // from the top. Exit status 77 means no Vulkan device.
+//
+// With VKDRAW_DRAWS naming a file of draws (int32 first vertex, vertex
+// count and scissor x, y, width, height each), it draws as std.ui's
+// frames are drawn (docs/graphics.md §5): straight alpha blending over a
+// target cleared to opaque black, and each draw with its scissor
+// rectangle, set as dynamic state.
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -67,6 +73,7 @@ typedef struct { int32_t sType; const void *next; uint32_t flags; uint32_t clamp
 typedef struct { int32_t sType; const void *next; uint32_t flags; uint32_t samples; uint32_t shading; float minShading; const void *mask; uint32_t a2c, a2o; } MSState;
 typedef struct { uint32_t enable; int32_t sc, dc, cop, sa, da, aop; uint32_t mask; } BlendAttach;
 typedef struct { int32_t sType; const void *next; uint32_t flags; uint32_t logic; int32_t logicOp; uint32_t n; const BlendAttach *a; float consts[4]; } BlendState;
+typedef struct { int32_t sType; const void *next; uint32_t flags; uint32_t n; const int32_t *states; } DynState;
 typedef struct { int32_t sType; const void *next; uint32_t flags; uint32_t ns; const StageInfo *stages; const VtxState *vtx; const IAState *ia; const void *tess; const VPState *vp; const RSState *rs; const MSState *ms; const void *ds; const BlendState *cb; const void *dyn; VkND layout; VkND pass; uint32_t subpass; VkND base; int32_t baseIndex; } PipeInfo;
 typedef struct { int32_t sType; const void *next; VkND pass; VkND fb; Rect area; uint32_t nc; const float *clear; } PassBegin;
 typedef struct { uint64_t off; uint32_t rowLen, imgHeight; uint32_t aspect, mip, baseLayer, layers; int32_t x, y, z; uint32_t w, h, d; } CopyRegion;
@@ -195,6 +202,14 @@ int main(int argc, char **argv) {
 	void *pixels;
 	VkND rb = buffer(0x2, 0, (size_t)W * H * 4, &pixels); // TRANSFER_DST
 	int textured = argc == 15;
+	const char *drawsPath = getenv("VKDRAW_DRAWS");
+	int32_t *draws = 0;
+	size_t ndraws = 0;
+	if (drawsPath) {
+		size_t n;
+		draws = readFile(drawsPath, &n);
+		ndraws = n / 24;
+	}
 	VkND tex = 0, texView = 0, staging = 0, smp = 0;
 	uint32_t tw = 0, th = 0;
 	if (textured) {
@@ -273,10 +288,13 @@ int main(int argc, char **argv) {
 	VPState vps = {22, 0, 0, 1, &vp, 1, &sc};
 	RSState rs = {23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 	MSState ms = {24, 0, 0, 1, 0, 0, 0, 0, 0};
-	BlendAttach ba = {0, 0, 0, 0, 0, 0, 0, 0xF};
+	// with draws: color SrcAlpha, OneMinusSrcAlpha; alpha One, OneMinusSrcAlpha
+	BlendAttach ba = {draws ? 1u : 0u, 6, 7, 0, 1, 7, 0, 0xF};
 	BlendState bs = {26, 0, 0, 0, 0, 1, &ba, {0, 0, 0, 0}};
+	int32_t dynStates[1] = {1}; // VK_DYNAMIC_STATE_SCISSOR
+	DynState dyn = {27, 0, 0, 1, dynStates};
 	StageInfo st[2] = {{18, 0, 0, 0x1, module(argv[3]), argv[4], 0}, {18, 0, 0, 0x10, module(argv[5]), argv[6], 0}};
-	PipeInfo pli = {28, 0, 0, 2, st, &vs, &ia, 0, &vps, &rs, &ms, 0, &bs, 0, layout, pass, 0, 0, -1};
+	PipeInfo pli = {28, 0, 0, 2, st, &vs, &ia, 0, &vps, &rs, &ms, 0, &bs, draws ? &dyn : 0, layout, pass, 0, 0, -1};
 	VkND pipe;
 	FN(vkCreateGraphicsPipelines, VkHandle, VkND, uint32_t, const PipeInfo *, const void *, VkND *);
 	CHECK(vkCreateGraphicsPipelines(dev, 0, 1, &pli, 0, &pipe));
@@ -304,7 +322,7 @@ int main(int argc, char **argv) {
 		ImgBarrier toRead = {45, 0, 0x1000, 0x20, 7, 5, ~0u, ~0u, tex, {1, 0, 1, 0, 1}};
 		vkCmdPipelineBarrier(cb, 0x1000, 0x80, 0, 0, 0, 0, 0, 1, &toRead);
 	}
-	float clear[4] = {0, 0, 0, 0};
+	float clear[4] = {0, 0, 0, draws ? 1.0f : 0.0f};
 	PassBegin pb = {43, 0, pass, fb, {0, 0, W, H}, 1, clear};
 	VFN(vkCmdBeginRenderPass, VkHandle, const PassBegin *, int32_t);
 	vkCmdBeginRenderPass(cb, &pb, 0);
@@ -316,7 +334,17 @@ int main(int argc, char **argv) {
 	VFN(vkCmdBindVertexBuffers, VkHandle, uint32_t, uint32_t, const VkND *, const uint64_t *);
 	vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &zero);
 	VFN(vkCmdDraw, VkHandle, uint32_t, uint32_t, uint32_t, uint32_t);
-	vkCmdDraw(cb, (uint32_t)atoi(argv[9]), 1, 0, 0);
+	if (draws) {
+		VFN(vkCmdSetScissor, VkHandle, uint32_t, uint32_t, const Rect *);
+		for (size_t i = 0; i < ndraws; i++) {
+			const int32_t *d = draws + i * 6;
+			Rect r = {d[2], d[3], (uint32_t)d[4], (uint32_t)d[5]};
+			vkCmdSetScissor(cb, 0, 1, &r);
+			vkCmdDraw(cb, (uint32_t)d[1], 1, (uint32_t)d[0], 0);
+		}
+	} else {
+		vkCmdDraw(cb, (uint32_t)atoi(argv[9]), 1, 0, 0);
+	}
 	VFN(vkCmdEndRenderPass, VkHandle);
 	vkCmdEndRenderPass(cb);
 	CopyRegion down = {0, 0, 0, 1, 0, 0, 1, 0, 0, 0, W, H, 1};
