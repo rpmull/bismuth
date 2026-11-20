@@ -56,7 +56,7 @@ fn spriteVs(SpriteVertex v, @uniform Transform t) : SpriteVaryings {
 }
 
 @fragment
-fn spriteFs(SpriteVaryings i, Texture2D tex, Sampler smp) : vec4 {
+fn spriteFs(SpriteVaryings i, Texture2D tex, core.Sampler smp) : vec4 {
     tex.sample(smp, i.uv) * i.color
 }
 
@@ -92,6 +92,6 @@ fn uiVs(UiVertex v, @uniform UiUniforms u) : UiVaryings {
 }
 
 @fragment
-fn uiFs(UiVaryings i, Texture2D atlas, Sampler smp) : vec4 {
+fn uiFs(UiVaryings i, Texture2D atlas, core.Sampler smp) : vec4 {
     atlas.sample(smp, i.uv) * i.color
 }

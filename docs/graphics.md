@@ -1,11 +1,16 @@
 # Windows, rendering and GUI
 
-Status: design, plus a first working slice (issue #10). The slice has
+Status: design, plus two working slices. The first (issue #10) has
 `std window`, `std gfx` (clear and present), `std dl`, `std objc`, C function
 pointer types and `bic build --gui`. Its example is `examples/window`.
 Native Wayland (#18) followed: `std window` on `xdg-shell` with
 libdecor or server-side decorations, xkbcommon text, and a Vulkan
-surface for it in `std gfx`.
+surface for it in `std gfx`. The second (#16) makes `gfx` draw: buffers,
+images, samplers, shaders, pipelines and bindings behind generational
+handles, per-thread encoders, Vulkan dynamic rendering, Direct3D 11 and
+Metal to match, a new Direct3D 12 backend, headless devices, the
+`examples/triangle` and `examples/sprites` programs, and the benchmarks
+against bgfx in `bench/gfx` (§4).
 
 Decisions taken with the owner:
 
@@ -14,7 +19,7 @@ Decisions taken with the owner:
 | Renderer API shape | sokol_gfx / WebGPU style: explicit immutable objects, passes, per-thread encoders |
 | Shaders | Written in Bismuth and compiled by bic to SPIR-V, MSL and HLSL (done, #17: [shaders.md](shaders.md)) |
 | Calling Vulkan, COM and Objective-C | A C function pointer type (`extern c fn(...) : R`), with libraries loaded at run time |
-| Windows backends | Vulkan and Direct3D 11 now (D3D11 falls back to WARP). Tested on mesh hosts that have Vulkan drivers. D3D12 comes later |
+| Windows backends | Vulkan, Direct3D 12 and Direct3D 11 (D3D12 and D3D11 fall back to WARP) |
 
 ## 1. Platform layer
 
@@ -257,13 +262,13 @@ with defaults and is immutable.
 ```bismuth
 // shaders are Bismuth functions; core.shader embeds their SPIR-V, MSL and HLSL
 // and their vertex and binding layouts at compile time (docs/shaders.md)
-let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs),
-                         blend: .alpha, depth: .none, colorFormat: dev.swapchainFormat() })?;
-let vb = dev.buffer({ data: quad.bytes(), usage: .vertex })?;
-if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
+let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs), blend: .Alpha })?;
+let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(quad) })?;
+let bind = dev.bindings({ vertex: [vb], images: [atlas], samplers: [linear] })?;
+if dev.beginPass({ clear: gfx.rgb(0.0, 0.0, 0.0) }) {
     var enc = dev.encoder();
     ref enc.setPipeline(pip);
-    ref enc.setBindings({ vertex: [vb], images: [atlas], samplers: [linear] });
+    ref enc.setBindings(bind);
     for s in sprites {
         ref enc.setUniforms(0, s.transform);
         ref enc.draw(0, 6);
@@ -273,18 +278,69 @@ if dev.beginPass({ clear: gfx.rgb(0, 0, 0) }) {
 dev.commit();
 ```
 
-The slice implements `open`, `resize`, `beginPass` (clear only), `endPass`,
-`commit` and `close`, with the same call shapes so programs carry over.
+### The API, as built (#16)
+
+| Call | What it does |
+|---|---|
+| `gfx.open(window, Options { backend, vsync, depth, debug })` | a device drawing into the window; `depth: true` gives the window's passes a `Depth32F` depth buffer, `debug: true` (or `BISMUTH_GFX_DEBUG=1`) the API's validation layer where installed |
+| `gfx.headless(Options)` | a device with no window: passes draw into render target images, `readImage` reads them back (tests, tools, benchmarks; it needs no desktop session) |
+| `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger |
+| `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`; `dev.updateImage(img, bytes)` replaces the pixels |
+| `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | |
+| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share (`D3DCompile` and `newLibraryWithSource` cost milliseconds); `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment` |
+| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's |
+| `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
+| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
+| `dev.encoder()` | an encoder for the open pass; one per thread |
+| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor(rect)`, `setViewport(rect)`, `draw(first, count, instances)`, `drawIndexed(count, firstIndex, baseVertex, instances)` | recorded into the encoder's command stream |
+| `dev.commit()` | submits the frame and presents it |
+| `dev.readImage(img)` | a render target's pixels; waits for the GPU |
+| `dev.destroyBuffer` … `destroyBindings`, `dev.close()` | objects go once the frames in flight are done with them; `close` frees what is left |
+| `dev.stats()` | the last frame's passes, encoders, draws and uniform bytes |
+
+Notes on the choices:
+
+- **Handles.** An id is `generation << 16 | slot`, generations from 1, so
+  `0` is never an id and a destroyed object's handle is refused
+  (`bindings`) or panics (in a recorded command) instead of reaching
+  whatever reuses the slot.
+- **Uniforms** (`setUniforms(slot, value)`) are copied into the encoder's
+  stream when recorded, which keeps recording thread-local, and into the
+  backend's per-frame ring when the pass is translated: one host-visible
+  buffer with a region per frame in flight, blocks at 256-byte offsets.
+  Vulkan binds them as `UNIFORM_BUFFER_DYNAMIC` descriptors with dynamic
+  offsets, so a pipeline's descriptor set depends only on its layout and
+  the bindings' images and samplers, and is made once and cached; D3D12
+  binds root constant buffer views (a GPU address, no descriptor); D3D11
+  maps one dynamic constant buffer per pass and binds 256-byte windows of
+  it with `VSSetConstantBuffers1` (Direct3D 11.1); Metal sets buffer
+  offsets. The slot's block goes to every stage of the pipeline that has
+  that slot.
+- **Encoders** record into a compact word stream (a draw is four or five
+  32-bit words); `endPass` translates the pass's encoders, in the order
+  they were made, into the frame's command buffer. Recording needs no
+  lock; only `dev.encoder()` takes one.
+- **Passes and barriers.** Images live in shader-read layout outside
+  passes; a pass moves its render target to attachment layout and back,
+  and the window's image to present at `commit`. Uploads (immutable
+  buffers and images, `updateImage`) are copies recorded into the frame's
+  command buffer ahead of the next pass, from a per-frame staging buffer.
+- **Scissor and viewport** are dynamic state everywhere, as std.ui needs
+  (§5).
+- **Not yet:** compute passes, storage buffers, mipmaps, MSAA, depth
+  textures as shader inputs, instanced vertex buffers with a step rate
+  other than 1, secondary command buffers for parallel translation, and a
+  pipeline cache on disk.
 
 ### Backends
 
 | OS | Backend | Status |
 |---|---|---|
-| Linux | Vulkan 1.1 (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice: clear and present, swapchain recreation, 2 frames in flight |
-| Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice |
-| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
-| Windows | Direct3D 12 | next (#16): the fast path on Windows, as in bgfx and SDL3 GPU |
-| macOS | Metal (`CAMetalLayer` on the content view) | slice, untested (no macOS runner) |
+| Linux | Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering` (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice 2: draws, dynamic rendering, 2 frames in flight |
+| Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice 2 |
+| Windows | Direct3D 12 (`d3d12.dll`, `dxgi.dll`; the first hardware adapter, then WARP) | slice 2 (#16): root signatures from the shaders' bindings, root CBVs for uniforms |
+| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice 2; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
+| macOS | Metal (`CAMetalLayer` on the content view) | slice 2, untested (no macOS runner, #26) |
 | macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
 
 Every API is loaded at run time (`dl`), and their functions are called
@@ -295,13 +351,12 @@ returns a struct), and Objective-C through `objc_msgSend`. A program
 built with `gfx` starts on any machine, and `gfx.open` returns
 `GfxError.Unavailable` with the reason when a driver is missing. Vulkan
 code lives once in `std/gfx/vulkan.bi` and only the surface is per-OS.
-`Backend.Auto` takes Vulkan, then D3D11 on Windows, and Metal on macOS.
-`BISMUTH_GFX=vulkan|d3d11|metal` overrides it.
+`Backend.Auto` takes Vulkan, then D3D12, then D3D11 on Windows, and Metal
+on macOS. `BISMUTH_GFX=vulkan|d3d12|d3d11|metal` overrides it.
 
-In the slice the Vulkan clear is a transfer (`vkCmdClearColorImage` between
-two barriers). Slice 2 replaces it with dynamic rendering
-(`VK_KHR_dynamic_rendering`, core in 1.3), so passes need no
-`VkRenderPass`/`VkFramebuffer` objects and pipelines need no render pass.
+Passes on Vulkan are dynamic rendering (`VK_KHR_dynamic_rendering`, core
+in 1.3), so there are no `VkRenderPass`/`VkFramebuffer` objects and
+pipelines name their attachment formats instead of a render pass.
 
 ## 3. Shaders
 
@@ -353,21 +408,32 @@ machine:
 | frame time | clear and present only; then a typical frame (1k sprites, 50 pipelines) | CPU frame time (median, p99) and present-to-present interval | same median, no worse p99 |
 | resource churn | create and destroy 1k buffers and images a frame; 64 MB of dynamic uploads a frame | µs per create/destroy; upload GB/s | within 10% of bgfx |
 
-How they run:
+How they run (#16, `bench/gfx`):
 
-- Built with `bic build -O 3`, CPU timed with `time.now()` around record
-  and commit, GPU timed with timestamp queries.
-- Vsync off; each run 10 s after a 2 s warm-up; median of 5 runs.
-- Machines: torus (AMD RX 6600 XT; Vulkan, D3D11, later D3D12), d6 (AMD
-  iGPU), razer (NVIDIA RTX 3060 Mobile, Linux Vulkan), macbook (Metal).
-- Results in `bench/gfx/RESULTS.md`, with the bgfx commit and driver
-  versions. A regression run in CI is not possible on headless Linux
-  runners; lavapipe numbers measure the CPU side only and are kept apart.
-
-The slice has only the clear-and-present frame. On lavapipe under Xvfb,
-which does not throttle presents, `examples/window` presents about 1,600
-frames a second. That number reflects CPU cost in lavapipe and Xvfb, not
-ours.
+- `bench/gfx/gfxbench.bi` is std.gfx's side, built with `bic build -O 3`;
+  `bench/gfx/bgfxbench.cpp` is bgfx's, built against a bgfx checkout
+  (`build-bgfxbench.bat`) with drawstress's own shaders. Both run
+  **headless** (std.gfx's `gfx.headless`, bgfx's headless mode) into a
+  1280x720 RGBA8 target with a D32F depth buffer, so presentation is not
+  measured and a CI runner's service session will do. bgfx runs
+  single-threaded (`renderFrame` before `init`), so `bgfx::frame()`
+  translates and submits on the calling thread, as `commit()` does.
+- CPU timed with the high-resolution clock around recording and commit.
+  std.gfx's record and CPU times start once the pass is open, because
+  `beginPass` is where it waits for the GPU to free the frame slot; bgfx
+  waits inside `frame()`, which therefore holds any GPU wait. The frame
+  interval is comparable across both.
+- Each case: `--warmup` seconds, then `--secs` seconds of frames, `--runs`
+  times; a run's result is the median over its frames, and the reported
+  value the median over runs. The defaults are the 2 s, 10 s and 5 runs
+  above; the `bench-gfx` workflow (run by hand) uses 1 s, 5 s and 3 to fit
+  a CI job.
+- `.github/workflows/bench-gfx.yml` runs both on the Windows runner (torus)
+  on each of Vulkan, D3D12 and D3D11, and std.gfx alone on the Linux
+  runner; `bench/gfx/results.py` makes the tables. Results, with the bgfx
+  commit, drivers and the cases' caveats, are in `bench/gfx/RESULTS.md`.
+- Not measured yet: GPU time (timestamp queries), d6, razer and the
+  macbook (no bgfx built there, and the macOS runner is down, #26).
 
 ## 5. GUI: immediate mode first
 
@@ -430,8 +496,9 @@ that data to `gfx` once the renderer's slice 2 (#16) exists.
 
 #### What it needs from slice 2, and the call sequence
 
-The GPU path is one pipeline and one draw per command. Slice 2 needs to
-provide, beyond §2's list:
+The GPU path is one pipeline and one draw per command. Slice 2 (#16)
+provides all of it, scissor rectangles included; the table is what it was
+asked for:
 
 | Need | For std.ui |
 |---|---|
@@ -446,29 +513,33 @@ provide, beyond §2's list:
 ```bismuth
 // once
 let pip = dev.pipeline({ vertex: core.shader(gfx.uiVs), fragment: core.shader(gfx.uiFs),
-                         blend: .alpha, cull: .none, colorFormat: dev.swapchainFormat() })?;
-var vb = dev.buffer({ usage: .vertex, dynamic: true })?;
-var ib = dev.buffer({ usage: .index, dynamic: true })?;
-let smp = dev.sampler({ filter: .linear, wrap: .clamp })?;
-var atlas = dev.image({ width: 1, height: 1, format: .rgba8 })?;
+                         blend: .Alpha, cull: .None })?;
+let vb = dev.buffer({ usage: .Vertex, size: 1 << 16, dynamic: true })?;
+let ib = dev.buffer({ usage: .Index, size: 1 << 16, dynamic: true })?;
+let smp = dev.sampler({ filter: .Linear, wrap: .Clamp })?;
+var atlas = dev.image({ width: 1, height: 1, format: .Rgba8 })?;
+var bind = dev.bindings({ vertex: [vb], index: ib, images: [atlas], samplers: [smp] })?;
 var uploaded = 0;
 
 // every frame
 let frame = gui.endFrame();
 if frame.atlasVersion != uploaded {
-    let a = gui.atlas();           // or update the image in place while its size is the same
-    atlas = dev.image({ width: a.width, height: a.height, format: .rgba8, data: a.rgba() })?;
+    let a = gui.atlas();           // or dev.updateImage(atlas, ...) while its size is the same
+    dev.destroyBindings(bind);
+    dev.destroyImage(atlas);
+    atlas = dev.image({ width: a.width, height: a.height, format: .Rgba8, data: a.rgba() })?;
+    bind = dev.bindings({ vertex: [vb], index: ib, images: [atlas], samplers: [smp] })?;
     uploaded = frame.atlasVersion;
 }
-dev.update(vb, frame.vertices.bytes());
-dev.update(ib, frame.indices.bytes());
+dev.update(vb, gfx.bytes(frame.vertices));
+dev.update(ib, gfx.bytes(frame.indices));
 if dev.beginPass({ clear: gfx.rgb(0.1, 0.1, 0.1) }) {
     var enc = dev.encoder();
     ref enc.setPipeline(pip);
-    ref enc.setBindings({ vertex: [vb], index: ib, images: [atlas], samplers: [smp] });
+    ref enc.setBindings(bind);
     ref enc.setUniforms(0, gfx.UiUniforms.forScreen(f32(frame.width), f32(frame.height)));
     for c in frame.cmds {
-        ref enc.setScissor(c.clip);
+        ref enc.setScissor(c.clip);       // as a gfx.Rect in pixels
         ref enc.drawIndexed(c.indexCount, firstIndex: c.indexOffset);
     }
     dev.endPass();
@@ -477,8 +548,8 @@ dev.commit();
 ```
 
 That body becomes `ui.draw(ref enc, frame)` in std.ui, with the pipeline,
-buffers and atlas image in a small `ui.GpuState`. The names of `gfx`
-calls above follow §2's sketch and will follow whatever #16 settles on.
+buffers and atlas image in a small `ui.GpuState` (#21). The calls above
+are #16's.
 The pipeline state above is already checked: `TestUIFrameGPU` in
 `tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
 through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a
@@ -501,15 +572,16 @@ installed (lavapipe will do) and skips elsewhere.
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returned `Ok` | **done** (#22, fixed in #29): a block arm is converted to the match's type, so the error is returned as `Err`; `tests/run/matcharms.bi` covers it |
 
-## 7. What runs where (this slice)
+## 7. What runs where
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
-| `gfx` | Vulkan: CI runs `examples/window` under Xvfb and, where weston is installed, under `weston --backend=headless` (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
+| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `go test` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
 | packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
-`tools/ci/check-gui.sh` builds `examples/window` for every target, with
+`tools/ci/check-gui.sh` builds `examples/window`, `triangle` and `sprites`
+for every target, `examples/window` also with
 `--gui`, and packaged with `--app` and the Bismuth icon for Windows and
 macOS, on every CI host, then runs what the host can show. Windows
 CI runners (and ssh) run in session 0, where windows and input work but
@@ -522,11 +594,18 @@ logged on.
 
 ## 8. Next slices
 
-1. Renderer slice 2 (#16): buffers, images, samplers, pipelines,
-   bindings and draws; Vulkan dynamic rendering; D3D11 and Metal to
-   match; D3D12; multithreaded encoders; pipelines from `core.shader`; triangle
-   and sprite examples; the benchmarks against bgfx.
-2. `std ui` (#21): the context, layout, widgets, TrueType text and the
+1. Renderer slice 2 (#16) is in: buffers, images, samplers, shaders,
+   pipelines, bindings and draws; Vulkan dynamic rendering; D3D11 and
+   Metal to match; D3D12; multithreaded encoders; pipelines from
+   `core.shader`; headless devices; the triangle and sprite examples;
+   the benchmarks against bgfx (`bench/gfx/RESULTS.md`).
+2. Renderer slice 3: compute passes and storage buffers (the shaders
+   exist, #17), mipmaps, MSAA, sampling depth images, translating a pass's
+   encoders in parallel (Vulkan secondary command buffers, D3D12 command
+   lists per thread, Metal parallel render encoders), a pipeline cache on
+   disk (`.bic-cache`) for D3DCompile and MSL, GPU timestamps in the
+   benchmarks, and running them against bgfx on d6, razer and the macbook.
+3. `std ui` (#21): the context, layout, widgets, TrueType text and the
    CPU renderer are in (§5); next is drawing it through slice 2's
    pipeline, buffers and scissor rectangles as §5 lays out, then
    `std window`'s text input on X11, Win32 and Cocoa, IME composition,

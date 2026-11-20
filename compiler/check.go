@@ -696,6 +696,16 @@ func (c *Checker) curScope() *Scope {
 }
 
 func (c *Checker) lookupTypeSym(tn *TyName) *Symbol {
+	if tn.Mod == "core" {
+		// core.T names the prelude's T, for a module whose own T shadows it
+		// (std.gfx's Sampler handle and the shader Sampler type)
+		if ms := c.curScope().lookup("core"); ms != nil && ms.Kind == SBuiltin {
+			if s := c.prelude.lookup(tn.Name); s != nil && s.Kind == SType {
+				return s
+			}
+			return nil
+		}
+	}
 	if tn.Mod != "" {
 		ms := c.curScope().lookup(tn.Mod)
 		if ms == nil {

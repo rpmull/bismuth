@@ -4,7 +4,7 @@
 //
 //   bic run main.bi                       # until the window is closed or Esc
 //   bic run main.bi --frames 120          # stop after 120 frames (CI)
-//   bic run main.bi --backend d3d11       # vulkan, d3d11 or metal
+//   bic run main.bi --backend d3d11       # vulkan, d3d12, d3d11 or metal
 //   bic build --gui main.bi               # Windows: no console window
 //
 // Space pauses the color cycle; the mouse's x position tints the frame.
@@ -33,6 +33,7 @@ fn parseArgs() : Args {
             a.backend = match argv[i + 1] {
                 "vulkan" => gfx.Backend.Vulkan,
                 "d3d11" => gfx.Backend.D3D11,
+                "d3d12" => gfx.Backend.D3D12,
                 "metal" => gfx.Backend.Metal,
                 _ => gfx.Backend.Auto,
             };

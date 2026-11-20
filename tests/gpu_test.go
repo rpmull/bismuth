@@ -168,6 +168,73 @@ func TestDrawShadersGPU(t *testing.T) {
 	}
 }
 
+// TestGfxDrawGPU draws through std.gfx itself on a headless device
+// (tests/gpu/gfxdraw.bi): draw.bi's color and GUI triangles, whose pixels
+// must match draw.bi's CPU rasterizer, then checks of scissors, depth,
+// culling, blending, encoder order across threads, uniforms per draw,
+// image updates and stale handles, each printing ok or FAIL. It skips
+// where no backend opens (no Vulkan driver; lavapipe will do).
+func TestGfxDrawGPU(t *testing.T) {
+	exe := bic(t)
+	cmd := exec.Command(exe, "run", "--no-lint", "draw.bi")
+	cmd.Dir = "gpu"
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bic run draw.bi: %v\n%s", err, out)
+	}
+	cpu := string(out)
+	cmd = exec.Command(exe, "run", "--no-lint", "gfxdraw.bi")
+	cmd.Dir = "gpu"
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("bic run gfxdraw.bi: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+	gpu := stdout.String()
+	if strings.HasPrefix(gpu, "skip:") {
+		t.Skip(strings.TrimSpace(gpu))
+	}
+	t.Log(strings.TrimSpace(stderr.String()))
+	pixels := func(s, name string) []string {
+		var r []string
+		for _, line := range section(s, name) {
+			if line != "" && line[0] >= '0' && line[0] <= '9' {
+				r = append(r, line)
+			}
+		}
+		return r
+	}
+	for _, name := range []string{"color:", "ui:"} {
+		want, got := pixels(cpu, name), pixels(gpu, name)
+		if len(want) != 64 || len(got) != 64 {
+			t.Fatalf("%s %d CPU and %d GPU pixels, want 64", name, len(want), len(got))
+		}
+		for i := range want {
+			w, g := strings.Fields(want[i]), strings.Fields(got[i])
+			for c := 2; c < 6; c++ {
+				a, _ := strconv.Atoi(w[c])
+				b, _ := strconv.Atoi(g[c])
+				if a-b > 1 || b-a > 1 {
+					t.Errorf("%s pixel (%s, %s): GPU %v, CPU %v", name, w[0], w[1], g[2:], w[2:])
+					break
+				}
+			}
+		}
+	}
+	checks := 0
+	for _, line := range strings.Split(gpu, "\n") {
+		if strings.HasPrefix(line, "FAIL ") {
+			t.Error(line)
+		}
+		if strings.HasPrefix(line, "ok ") {
+			checks++
+		}
+	}
+	if checks < 12 {
+		t.Errorf("%d checks passed, want 12:\n%s", checks, gpu)
+	}
+}
+
 // TestUIFrameGPU draws a std.ui frame (tests/gpu/guiframe.bi) through
 // Vulkan as docs/graphics.md §5 says the renderer will: gfx.uiVs and uiFs,
 // straight alpha blending, no culling, a scissor rectangle per draw command

@@ -344,8 +344,10 @@ mouse, held down or being edited (compare with `gui.id(label)`), and
 
 ## Not there yet
 
-- Drawing on the GPU: it needs buffers, pipelines and scissor
-  rectangles from renderer slice 2 (#16).
+- Drawing on the GPU: `gfx` has what it needs since renderer slice 2
+  (#16); the call sequence is in
+  [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice), and
+  `ui.draw` is next (#21).
 - Text input events outside Wayland, IME composition (preedit), the
   clipboard, mouse cursor shapes.
 - Kerning, images inside the GUI, keyboard navigation beyond Tab,

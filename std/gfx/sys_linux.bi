@@ -56,7 +56,22 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     }
 }
 
-fn sysBegin(*DevState s, Color c) : bool { vkBegin(s, c) }
-fn sysEnd(*DevState s) { vkEnd(s) }
+fn sysBegin(*DevState s, ref PassRec rec) : bool { vkBegin(s, ref rec) }
+fn sysEnd(*DevState s, *PassRec rec) { vkEnd(s, rec) }
 fn sysCommit(*DevState s) { vkCommit(s) }
 fn sysClose(*DevState s) { vkClose(s) }
+fn sysBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError { vkBuffer(s, ref o, data) }
+fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError { vkImage(s, ref o, data) }
+fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError { vkSampler(s, ref o) }
+fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError { vkShader(s, ref o) }
+fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError { vkPipeline(s, ref o) }
+fn sysBindings(*DevState s, ref BindingsObj o) : void ! GfxError { vkBindings(s, ref o) }
+fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) { vkUpdate(s, o, data) }
+fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) { vkUpdateImage(s, o, data) }
+fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError { vkReadImage(s, o) }
+fn sysDropBuffer(*DevState s, *BufferObj o) { vkDropBuffer(s, o) }
+fn sysDropImage(*DevState s, *ImageObj o) { vkDropImage(s, o) }
+fn sysDropSampler(*DevState s, *SamplerObj o) { vkDropSampler(s, o) }
+fn sysDropShader(*DevState s, *ShaderObj o) { vkDropShader(s, o) }
+fn sysDropPipeline(*DevState s, *PipelineObj o) { vkDropPipeline(s, o) }
+fn sysDropBindings(*DevState s, *BindingsObj o) { vkDropBindings(s, o) }

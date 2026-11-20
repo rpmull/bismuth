@@ -100,9 +100,12 @@ parameter order (uniform and storage buffers share Metal's buffer table).
 
 - Clip space has y up and depth 0..1, as in D3D and Metal. The SPIR-V
   vertex stage negates `position.y`, so Vulkan renders the same image with
-  a normal (positive-height) viewport; as a consequence a Vulkan pipeline
-  sees the triangle's winding flipped, and `frontFace` must be the reverse
-  of the D3D/Metal setting.
+  a normal (positive-height) viewport. Winding is unaffected: Vulkan's
+  front-face test measures area in framebuffer coordinates with y down
+  and a sign that makes on-screen counter-clockwise "counter-clockwise",
+  so a triangle that is counter-clockwise on screen is counter-clockwise
+  to Vulkan, D3D and Metal alike. `std.gfx`'s `frontFace: .Ccw` means
+  that on every backend (`tests/gpu/gfxdraw.bi` checks it).
 - Texture coordinates start at the top-left texel; fragment positions at
   the top-left pixel (pixel centers at .5).
 - Matrices are column-major (`mat4.m[col * 4 + row]`), as uniform data and
@@ -195,32 +198,33 @@ slot. `bic shader file.bi [-o dir] [--entry fn]` writes each stage as
 `<fn>.spv`, `<fn>.metal` and `<fn>.hlsl`, for inspection and for tools
 like spirv-val, RenderDoc or a shader cache.
 
-### For the renderer (#16)
+### In the renderer (#16)
 
-The shape proposed for #16: a pipeline takes two `ShaderCode`s and builds
-everything from them.
+A `std.gfx` pipeline takes two `ShaderCode`s and builds everything from
+them ([graphics.md §2](graphics.md#the-api-as-built-16)):
 
 ```bismuth
-let vs = core.shader(gfx.spriteVs);
-let fs = core.shader(gfx.spriteFs);
-let pip = dev.pipeline({ vertex: vs, fragment: fs, blend: .alpha, colorFormat: dev.swapchainFormat() })?;
+let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shader(gfx.spriteFs), blend: .Alpha })?;
 ```
 
 - **Vulkan**: `vkCreateShaderModule(vs.spirv)`, entry `vs.entry`; vertex
   input bindings from `vs.buffers` (binding i, stride, input rate) and
   attributes from `vs.attrs` (location, binding, format, offset); one
   descriptor set layout per stage (set 0 from `vs.bindings`, set 1 from
-  `fs.bindings`, with the stage's visibility). Front face: see §1.
+  `fs.bindings`, with the stage's visibility), uniform blocks as
+  `UNIFORM_BUFFER_DYNAMIC` so draws only change offsets.
 - **D3D11/D3D12**: `D3DCompile(vs.hlsl, entry: vs.entry, target "vs_5_0")`
-  (cached by hash when wanted); input layout elements `TEXCOORD`,
-  semantic index = location, input slot = buffer, per-instance from
-  `buffers[i].instance`; registers from `bindings[k].hlsl` (D3D12 root
-  signature: per-stage descriptor tables over the same registers).
+  once per `dev.shader` (pipelines made with `dev.pipelineWith` share it);
+  input layout elements `TEXCOORD`, semantic index = location, input
+  slot = buffer, per-instance from `buffers[i].instance`; registers from
+  `bindings[k].hlsl`. The D3D12 root signature has a root constant buffer
+  view per uniform block, then per stage a descriptor table of textures
+  (t0..) and one of samplers (s0..).
 - **Metal**: `newLibraryWithSource(vs.msl)`, function `vs.entry`;
   `MTLVertexDescriptor` attribute `location` at `bufferIndex 16 + buffer`;
-  set buffers, textures and samplers at `bindings[k].metal`.
-- **Compute**: the same with `groupX..Z` as the threadgroup size Metal
-  needs at dispatch (Vulkan and D3D compile it into the shader).
+  buffers, textures and samplers at `bindings[k].metal`.
+- **Compute**: not in `std.gfx` yet; `groupX..Z` is the threadgroup size
+  Metal needs at dispatch (Vulkan and D3D compile it into the shader).
 
 The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 (`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),

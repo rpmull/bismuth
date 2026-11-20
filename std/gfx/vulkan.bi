@@ -2,12 +2,23 @@
 // time, its functions reached through vkGetInstanceProcAddr and
 // vkGetDeviceProcAddr into a dispatch table of `extern c fn` fields.
 //
-// Frames: two in flight, each with a command buffer, a fence and an
-// "image acquired" semaphore; a "rendering done" semaphore per swapchain
-// image. This first slice clears the swapchain image with a transfer
-// (vkCmdClearColorImage) between barriers; render passes with pipelines
-// replace that when draws arrive. The window surface comes from
-// vkSurface (surface_<os>.bi).
+// Vulkan 1.3, or 1.2 with VK_KHR_dynamic_rendering: passes are
+// vkCmdBeginRendering/vkCmdEndRendering, so there are no VkRenderPass or
+// VkFramebuffer objects and pipelines name their attachment formats.
+//
+// Frames: two in flight, each with a command buffer, a fence, an "image
+// acquired" semaphore, a staging buffer for uploads, and a list of objects
+// to destroy once its fence has passed; a "rendering done" semaphore per
+// swapchain image. Uploads (immutable buffers and images, updateImage) are
+// copies recorded into the frame's command buffer ahead of the next pass.
+// Dynamic buffers have two host-visible copies, and update() writes the
+// one the GPU is not reading. Uniforms go through one host-visible ring
+// with a region per frame: each block's bytes are copied there when a
+// pass is translated, and draws bind descriptor sets with dynamic offsets
+// into it, so a set depends only on the pipeline's layout and the
+// bindings' images and samplers, and is made once and cached.
+//
+// The window surface comes from vkSurface (sys_<os>.bi).
 
 import std.interop.dl;
 
@@ -15,6 +26,44 @@ const VK_SUCCESS = 0;
 const VK_SUBOPTIMAL = 1000001003;
 const VK_ERROR_OUT_OF_DATE = -1000001004;
 const VK_FRAMES = 2;
+const VK_UNIFORM_ALIGN = 256;      // minUniformBufferOffsetAlignment is at most 256 everywhere
+const VK_WHOLE = 18446744073709551615;
+const VK_API_1_2 = 4202496;
+const VK_API_1_3 = 4206592;
+
+// image layouts
+const LAYOUT_UNDEFINED = 0;
+const LAYOUT_COLOR = 2;
+const LAYOUT_DEPTH = 3;
+const LAYOUT_READ = 5;
+const LAYOUT_TRANSFER_SRC = 6;
+const LAYOUT_TRANSFER_DST = 7;
+const LAYOUT_PRESENT = 1000001002;
+
+// pipeline stages
+const STAGE_TOP = 1;
+const STAGE_VERTEX_INPUT = 4;
+const STAGE_VERTEX_SHADER = 8;
+const STAGE_FRAGMENT_SHADER = 128;
+const STAGE_EARLY_TESTS = 256;
+const STAGE_LATE_TESTS = 512;
+const STAGE_COLOR_OUTPUT = 1024;
+const STAGE_TRANSFER = 4096;
+const STAGE_HOST = 16384;
+
+// access flags
+const ACCESS_INDEX = 2;
+const ACCESS_VERTEX = 4;
+const ACCESS_UNIFORM = 8;
+const ACCESS_SHADER_READ = 32;
+const ACCESS_COLOR_READ = 128;
+const ACCESS_COLOR_WRITE = 256;
+const ACCESS_DEPTH_READ = 512;
+const ACCESS_DEPTH_WRITE = 1024;
+const ACCESS_TRANSFER_READ = 2048;
+const ACCESS_TRANSFER_WRITE = 4096;
+const ACCESS_HOST_READ = 8192;
+const ACCESS_HOST_WRITE = 16384;
 
 struct VkApplicationInfo {
     i32 sType;
@@ -59,9 +108,38 @@ struct VkDeviceCreateInfo {
     *u8 features;
 }
 
+// VkPhysicalDeviceDynamicRenderingFeatures
+struct VkDynamicRenderingFeatures {
+    i32 sType;
+    *u8 next;
+    u32 dynamicRendering;
+}
+
 struct VkExtent2D {
     u32 width;
     u32 height;
+}
+
+struct VkExtent3D {
+    u32 width;
+    u32 height;
+    u32 depth;
+}
+
+struct VkRect2D {
+    i32 x;
+    i32 y;
+    u32 width;
+    u32 height;
+}
+
+struct VkViewport {
+    f32 x;
+    f32 y;
+    f32 width;
+    f32 height;
+    f32 minDepth;
+    f32 maxDepth;
 }
 
 struct VkSurfaceCapabilities {
@@ -134,6 +212,13 @@ struct VkImageSubresourceRange {
     u32 layerCount;
 }
 
+struct VkImageSubresourceLayers {
+    u32 aspectMask;
+    u32 mipLevel;
+    u32 baseArrayLayer;
+    u32 layerCount;
+}
+
 struct VkImageMemoryBarrier {
     i32 sType;
     *u8 next;
@@ -145,6 +230,13 @@ struct VkImageMemoryBarrier {
     u32 dstFamily;
     u64 image;
     VkImageSubresourceRange range;
+}
+
+struct VkMemoryBarrier {
+    i32 sType;
+    *u8 next;
+    u32 srcAccess;
+    u32 dstAccess;
 }
 
 struct VkSubmitInfo {
@@ -170,15 +262,495 @@ struct VkPresentInfo {
     *i32 results;
 }
 
+struct VkBufferCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u64 size;
+    u32 usage;
+    i32 sharingMode;
+    u32 familyCount;
+    *u32 families;
+}
+
+struct VkMemoryRequirements {
+    u64 size;
+    u64 alignment;
+    u32 typeBits;
+}
+
+struct VkMemoryAllocateInfo {
+    i32 sType;
+    *u8 next;
+    u64 size;
+    u32 typeIndex;
+}
+
+struct VkImageCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    i32 imageType;
+    i32 format;
+    VkExtent3D extent;
+    u32 mipLevels;
+    u32 arrayLayers;
+    u32 samples;
+    i32 tiling;
+    u32 usage;
+    i32 sharingMode;
+    u32 familyCount;
+    *u32 families;
+    i32 initialLayout;
+}
+
+struct VkImageViewCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u64 image;
+    i32 viewType;
+    i32 format;
+    [4]i32 components;
+    VkImageSubresourceRange range;
+}
+
+struct VkSamplerCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    i32 magFilter;
+    i32 minFilter;
+    i32 mipmapMode;
+    i32 addressU;
+    i32 addressV;
+    i32 addressW;
+    f32 mipLodBias;
+    u32 anisotropyEnable;
+    f32 maxAnisotropy;
+    u32 compareEnable;
+    i32 compareOp;
+    f32 minLod;
+    f32 maxLod;
+    i32 borderColor;
+    u32 unnormalized;
+}
+
+struct VkShaderModuleCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u64 codeSize;
+    *u32 code;
+}
+
+struct VkDescriptorSetLayoutBinding {
+    u32 binding;
+    i32 descriptorType;
+    u32 count;
+    u32 stages;
+    *u64 immutableSamplers;
+}
+
+struct VkDescriptorSetLayoutCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 bindingCount;
+    *VkDescriptorSetLayoutBinding bindings;
+}
+
+struct VkPipelineLayoutCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 setLayoutCount;
+    *u64 setLayouts;
+    u32 pushRangeCount;
+    *u8 pushRanges;
+}
+
+struct VkDescriptorPoolSize {
+    i32 kind;
+    u32 count;
+}
+
+struct VkDescriptorPoolCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 maxSets;
+    u32 sizeCount;
+    *VkDescriptorPoolSize sizes;
+}
+
+struct VkDescriptorSetAllocateInfo {
+    i32 sType;
+    *u8 next;
+    u64 pool;
+    u32 count;
+    *u64 layouts;
+}
+
+struct VkDescriptorImageInfo {
+    u64 sampler;
+    u64 iview;
+    i32 layout;
+}
+
+struct VkDescriptorBufferInfo {
+    u64 buffer;
+    u64 offset;
+    u64 range;
+}
+
+struct VkWriteDescriptorSet {
+    i32 sType;
+    *u8 next;
+    u64 set;
+    u32 binding;
+    u32 arrayElement;
+    u32 count;
+    i32 kind;
+    *VkDescriptorImageInfo images;
+    *VkDescriptorBufferInfo buffers;
+    *u64 texelViews;
+}
+
+struct VkPipelineShaderStageCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 stage;
+    u64 module;
+    *u8 name;
+    *u8 specialization;
+}
+
+struct VkVertexInputBindingDescription {
+    u32 binding;
+    u32 stride;
+    i32 inputRate;
+}
+
+struct VkVertexInputAttributeDescription {
+    u32 location;
+    u32 binding;
+    i32 format;
+    u32 offset;
+}
+
+struct VkPipelineVertexInputStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 bindingCount;
+    *VkVertexInputBindingDescription bindings;
+    u32 attributeCount;
+    *VkVertexInputAttributeDescription attributes;
+}
+
+struct VkPipelineInputAssemblyStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    i32 topology;
+    u32 primitiveRestart;
+}
+
+struct VkPipelineViewportStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 viewportCount;
+    *VkViewport viewports;
+    u32 scissorCount;
+    *VkRect2D scissors;
+}
+
+struct VkPipelineRasterizationStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 depthClamp;
+    u32 discard;
+    i32 polygonMode;
+    u32 cullMode;
+    i32 frontFace;
+    u32 depthBias;
+    f32 depthBiasConstant;
+    f32 depthBiasClamp;
+    f32 depthBiasSlope;
+    f32 lineWidth;
+}
+
+struct VkPipelineMultisampleStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 samples;
+    u32 sampleShading;
+    f32 minSampleShading;
+    *u32 sampleMask;
+    u32 alphaToCoverage;
+    u32 alphaToOne;
+}
+
+struct VkStencilOpState {
+    i32 failOp;
+    i32 passOp;
+    i32 depthFailOp;
+    i32 compareOp;
+    u32 compareMask;
+    u32 writeMask;
+    u32 reference;
+}
+
+struct VkPipelineDepthStencilStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 depthTest;
+    u32 depthWrite;
+    i32 depthCompare;
+    u32 depthBounds;
+    u32 stencilTest;
+    VkStencilOpState front;
+    VkStencilOpState back;
+    f32 minDepthBounds;
+    f32 maxDepthBounds;
+}
+
+struct VkPipelineColorBlendAttachmentState {
+    u32 enable;
+    i32 srcColor;
+    i32 dstColor;
+    i32 colorOp;
+    i32 srcAlpha;
+    i32 dstAlpha;
+    i32 alphaOp;
+    u32 writeMask;
+}
+
+struct VkPipelineColorBlendStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 logicOpEnable;
+    i32 logicOp;
+    u32 attachmentCount;
+    *VkPipelineColorBlendAttachmentState attachments;
+    [4]f32 constants;
+}
+
+struct VkPipelineDynamicStateCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 count;
+    *i32 states;
+}
+
+struct VkPipelineRenderingCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 viewMask;
+    u32 colorCount;
+    *i32 colorFormats;
+    i32 depthFormat;
+    i32 stencilFormat;
+}
+
+struct VkGraphicsPipelineCreateInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    u32 stageCount;
+    *VkPipelineShaderStageCreateInfo stages;
+    *VkPipelineVertexInputStateCreateInfo vertexInput;
+    *VkPipelineInputAssemblyStateCreateInfo inputAssembly;
+    *u8 tessellation;
+    *VkPipelineViewportStateCreateInfo viewport;
+    *VkPipelineRasterizationStateCreateInfo raster;
+    *VkPipelineMultisampleStateCreateInfo multisample;
+    *VkPipelineDepthStencilStateCreateInfo depthStencil;
+    *VkPipelineColorBlendStateCreateInfo blend;
+    *VkPipelineDynamicStateCreateInfo dynamic;
+    u64 layout;
+    u64 renderPass;
+    u32 subpass;
+    u64 basePipeline;
+    i32 basePipelineIndex;
+}
+
+struct VkClearValue {
+    [4]f32 v;    // a color, or depth then stencil
+}
+
+struct VkRenderingAttachmentInfo {
+    i32 sType;
+    *u8 next;
+    u64 iview;
+    i32 layout;
+    u32 resolveMode;
+    u64 resolveView;
+    i32 resolveLayout;
+    i32 loadOp;
+    i32 storeOp;
+    VkClearValue clear;
+}
+
+struct VkRenderingInfo {
+    i32 sType;
+    *u8 next;
+    u32 flags;
+    VkRect2D area;
+    u32 layerCount;
+    u32 viewMask;
+    u32 colorCount;
+    *VkRenderingAttachmentInfo colors;
+    *VkRenderingAttachmentInfo depth;
+    *VkRenderingAttachmentInfo stencil;
+}
+
+struct VkBufferCopy {
+    u64 src;
+    u64 dst;
+    u64 size;
+}
+
+struct VkBufferImageCopy {
+    u64 bufferOffset;
+    u32 rowLength;
+    u32 imageHeight;
+    VkImageSubresourceLayers layers;
+    [3]i32 offset;
+    VkExtent3D extent;
+}
+
+// objects to destroy when a frame's fence has passed
+const DOOM_BUFFER = 1;
+const DOOM_MEMORY = 2;
+const DOOM_IMAGE = 3;
+const DOOM_VIEW = 4;
+const DOOM_SAMPLER = 5;
+const DOOM_MODULE = 6;
+const DOOM_PIPELINE = 7;
+const DOOM_LAYOUT = 8;
+const DOOM_SET_LAYOUT = 9;
+const DOOM_SET = 10;        // a: the pool, b: the set
+const DOOM_FREE = 11;       // a: a malloc'ed block
+const DOOM_SUBALLOC = 12;   // a: the VkBlock, b: offset << 32 | size
+
+const VK_BLOCK_SIZE = 64 << 20;       // device-local memory comes in blocks of this
+const VK_DEDICATED = 16 << 20;        // resources this large get their own allocation
+
+// VkBlock is a block of device-local memory that buffers (or images: the
+// two never share a block, so buffer-image granularity cannot bite) are
+// placed in. free holds its free ranges, offset << 32 | size, by offset.
+struct VkBlock {
+    u64 mem;
+    u32 typeIndex;
+    bool images;
+    List<u64> free;
+}
+
+// VkAlloc is where a resource's memory is: a block and an offset, or a
+// dedicated allocation (block null).
+struct VkAlloc {
+    u64 mem;
+    u64 offset;
+    *VkBlock block;
+    int size;
+}
+
+struct VkDoomed {
+    int kind;
+    u64 a;
+    u64 b;
+}
+
+// VkMem is a buffer with its memory, mapped when host-visible.
+struct VkMem {
+    u64 buf;
+    u64 mem;
+    *u8 map;
+    int size;
+    VkAlloc alloc;       // for device-local buffers
+}
+
+struct VkBufObj {
+    [2]VkMem copies;     // one for immutable buffers; two for dynamic ones
+    int active;          // the copy draws read
+}
+
+struct VkImgObj {
+    u64 image;
+    u64 mem;
+    u64 iview;
+    i32 format;
+    u32 aspect;
+    VkAlloc alloc;
+}
+
+struct VkSmpObj {
+    u64 sampler;
+}
+
+struct VkShaderObj {
+    u64 module;
+}
+
+// VkSetCache is a descriptor set made for one pipeline layout from a
+// bindings object (or none), for the ring of one generation.
+struct VkSetCache {
+    u32 layout;               // the VkLayout's id
+    int gen;
+    [2]u64 sets;
+    [2]u64 pools;
+}
+
+// VkLayout is a pipeline layout and its two descriptor set layouts,
+// shared by the pipelines whose stages bind the same kinds of resources at
+// the same places: draws switching between them keep their descriptor
+// sets bound.
+struct VkLayout {
+    u32 id;                   // never reused, so set caches can name it
+    str key;
+    int refs;
+    u64 layout;
+    [2]u64 setLayouts;
+    [2]bool setUsed;          // the set has bindings
+    [2]bool setNeedsBindings; // it has images or samplers
+    int ndyn;                 // dynamic uniform offsets, in set then binding order
+    [16]int dynSlots;         // the uniform slot of each
+    VkSetCache own;           // sets that need no bindings object
+}
+
+struct VkPipeObj {
+    u64 pipeline;
+    *VkLayout lay;
+}
+
+const VK_BIND_CACHE = 4;
+
+struct VkBindObj {
+    [4]VkSetCache cache;
+    int next;
+}
+
 // Vk is the backend state: the dispatch table, then the objects.
 struct Vk {
     *u8 lib;
     extern c fn(*u8, *u8) : *u8 getInstanceProcAddr;
     extern c fn(*u8, *u8) : *u8 getDeviceProcAddr;
     extern c fn(*VkInstanceCreateInfo, *u8, **u8) : i32 createInstance;
+    extern c fn(*u32) : i32 enumerateInstanceVersion;
     extern c fn(*u8, *u8) destroyInstance;
     extern c fn(*u8, *u32, **u8) : i32 enumeratePhysicalDevices;
     extern c fn(*u8, *u8) getPhysicalDeviceProperties;
+    extern c fn(*u8, *u8) getMemoryProperties;
+    extern c fn(*u8, *u8, *u32, *u8) : i32 enumerateDeviceExtensions;
     extern c fn(*u8, *u32, *u8) getQueueFamilyProperties;
     extern c fn(*u8, u32, u64, *u32) : i32 getSurfaceSupport;
     extern c fn(*u8, u64, *VkSurfaceCapabilities) : i32 getSurfaceCapabilities;
@@ -200,8 +772,6 @@ struct Vk {
     extern c fn(*u8, *VkCommandBufferBeginInfo) : i32 beginCommandBuffer;
     extern c fn(*u8) : i32 endCommandBuffer;
     extern c fn(*u8, u32) : i32 resetCommandBuffer;
-    extern c fn(*u8, u32, u32, u32, u32, *u8, u32, *u8, u32, *VkImageMemoryBarrier) cmdPipelineBarrier;
-    extern c fn(*u8, u64, i32, *Color, u32, *VkImageSubresourceRange) cmdClearColorImage;
     extern c fn(*u8, u32, *VkSubmitInfo, u64) : i32 queueSubmit;
     extern c fn(*u8, *VkFlagsCreateInfo, *u8, *u64) : i32 createSemaphore;
     extern c fn(*u8, u64, *u8) destroySemaphore;
@@ -209,33 +779,95 @@ struct Vk {
     extern c fn(*u8, u64, *u8) destroyFence;
     extern c fn(*u8, u32, *u64, u32, u64) : i32 waitForFences;
     extern c fn(*u8, u32, *u64) : i32 resetFences;
+    extern c fn(*u8, *VkBufferCreateInfo, *u8, *u64) : i32 createBuffer;
+    extern c fn(*u8, u64, *u8) destroyBuffer;
+    extern c fn(*u8, u64, *VkMemoryRequirements) getBufferMemoryRequirements;
+    extern c fn(*u8, u64, u64, u64) : i32 bindBufferMemory;
+    extern c fn(*u8, *VkImageCreateInfo, *u8, *u64) : i32 createImage;
+    extern c fn(*u8, u64, *u8) destroyImage;
+    extern c fn(*u8, u64, *VkMemoryRequirements) getImageMemoryRequirements;
+    extern c fn(*u8, u64, u64, u64) : i32 bindImageMemory;
+    extern c fn(*u8, *VkMemoryAllocateInfo, *u8, *u64) : i32 allocateMemory;
+    extern c fn(*u8, u64, *u8) freeMemory;
+    extern c fn(*u8, u64, u64, u64, u32, **u8) : i32 mapMemory;
+    extern c fn(*u8, *VkImageViewCreateInfo, *u8, *u64) : i32 createImageView;
+    extern c fn(*u8, u64, *u8) destroyImageView;
+    extern c fn(*u8, *VkSamplerCreateInfo, *u8, *u64) : i32 createSampler;
+    extern c fn(*u8, u64, *u8) destroySampler;
+    extern c fn(*u8, *VkShaderModuleCreateInfo, *u8, *u64) : i32 createShaderModule;
+    extern c fn(*u8, u64, *u8) destroyShaderModule;
+    extern c fn(*u8, *VkDescriptorSetLayoutCreateInfo, *u8, *u64) : i32 createSetLayout;
+    extern c fn(*u8, u64, *u8) destroySetLayout;
+    extern c fn(*u8, *VkPipelineLayoutCreateInfo, *u8, *u64) : i32 createPipelineLayout;
+    extern c fn(*u8, u64, *u8) destroyPipelineLayout;
+    extern c fn(*u8, *VkDescriptorPoolCreateInfo, *u8, *u64) : i32 createDescriptorPool;
+    extern c fn(*u8, u64, *u8) destroyDescriptorPool;
+    extern c fn(*u8, *VkDescriptorSetAllocateInfo, *u64) : i32 allocateDescriptorSets;
+    extern c fn(*u8, u64, u32, *u64) : i32 freeDescriptorSets;
+    extern c fn(*u8, u32, *VkWriteDescriptorSet, u32, *u8) updateDescriptorSets;
+    extern c fn(*u8, u64, u32, *VkGraphicsPipelineCreateInfo, *u8, *u64) : i32 createGraphicsPipelines;
+    extern c fn(*u8, u64, *u8) destroyPipeline;
+    extern c fn(*u8, u32, u32, u32, u32, *VkMemoryBarrier, u32, *u8, u32, *VkImageMemoryBarrier) cmdPipelineBarrier;
+    extern c fn(*u8, *VkRenderingInfo) cmdBeginRendering;
+    extern c fn(*u8) cmdEndRendering;
+    extern c fn(*u8, i32, u64) cmdBindPipeline;
+    extern c fn(*u8, u32, u32, *u64, *u64) cmdBindVertexBuffers;
+    extern c fn(*u8, u64, u64, i32) cmdBindIndexBuffer;
+    extern c fn(*u8, i32, u64, u32, u32, *u64, u32, *u32) cmdBindDescriptorSets;
+    extern c fn(*u8, u32, u32, u32, u32) cmdDraw;
+    extern c fn(*u8, u32, u32, u32, i32, u32) cmdDrawIndexed;
+    extern c fn(*u8, u32, u32, *VkViewport) cmdSetViewport;
+    extern c fn(*u8, u32, u32, *VkRect2D) cmdSetScissor;
+    extern c fn(*u8, u64, u64, u32, *VkBufferCopy) cmdCopyBuffer;
+    extern c fn(*u8, u64, u64, i32, u32, *VkBufferImageCopy) cmdCopyBufferToImage;
+    extern c fn(*u8, u64, i32, u64, u32, *VkBufferImageCopy) cmdCopyImageToBuffer;
 
     *u8 instance;
     *u8 physical;
     *u8 device;
     *u8 queue;
     u32 family;
+    u32 apiVersion;
+    [1024]u8 memProps;      // VkPhysicalDeviceMemoryProperties
     u64 surface;
     u64 swapchain;
     i32 format;
     i32 colorSpace;
     i32 presentMode;
-    u32 compositeAlpha;
     u32 imageCount;
     u32 imageIndex;
+    bool acquired;          // a swapchain image is acquired for this frame
+    bool swapUsed;          // and a pass drew into it
     [8]u64 images;
+    [8]u64 views;
     [8]u64 renderDone;      // per swapchain image
+    VkImgObj depth;         // the window's depth buffer, with Options.depth
     u64 pool;
     [2]*u8 cmd;
-    [2]u64 acquired;        // per frame in flight
+    [2]u64 acquiredSem;     // per frame in flight
     [2]u64 fences;
-    int frame;
+    [2]bool submitted;      // the slot's fence will be signaled
+    int slot;               // the frame in flight being recorded
+    bool open;              // its command buffer is recording
+    bool uploads;           // copies recorded since the last pass
+    [2]List<VkDoomed> doomed;
+    [2]VkMem staging;
+    [2]int stagingUsed;
+    VkMem ring;             // uniforms: VK_FRAMES regions of ringRegion bytes
+    int ringRegion;
+    int ringUsed;
+    int ringGen;
+    List<u64> setPools;
+    u64 emptySetLayout;
+    List<*VkLayout> layouts;
+    u32 nextLayout;
+    List<*VkBlock> blocks;
 }
 
 fn vkNull<T>() : T unsafe { core.bitcast<T>(mem.null<u8>()) }
 
-// vkSym looks a function up through getInstanceProcAddr (or the device's
-// table), as the loader wants; a missing one names itself in the error.
+// vkInst looks a function up through getInstanceProcAddr; a missing one
+// names itself in missing.
 fn vkInst<T>(*Vk v, *u8 inst, str name, ref str missing) : T unsafe {
     let p = v[0].getInstanceProcAddr(inst, name.cstr());
     if mem.isNull(p) && missing == "" { missing = name; }
@@ -248,12 +880,57 @@ fn vkDev<T>(*Vk v, str name, ref str missing) : T unsafe {
     core.bitcast<T>(p)
 }
 
+// vkDev2 looks up a core name, else its extension's name.
+fn vkDev2<T>(*Vk v, str name, str ext, ref str missing) : T unsafe {
+    var p = v[0].getDeviceProcAddr(v[0].device, name.cstr());
+    if mem.isNull(p) { p = v[0].getDeviceProcAddr(v[0].device, ext.cstr()); }
+    if mem.isNull(p) && missing == "" { missing = name; }
+    core.bitcast<T>(p)
+}
+
 fn vkCheck(i32 r, str what) : void ! GfxError {
     if r != 0 { return GfxError.Failed("{what} failed (VkResult {r})"); }
 }
 
 // fnOk reports whether a dispatch table entry was loaded.
 fn fnOk<T>(T f) : bool unsafe { !mem.isNull(core.bitcast<*u8>(f)) }
+
+fn vkState(*DevState s) : *Vk unsafe { mem.cast<Vk>(s[0].be) }
+
+// ---------------------------------------------------------------- formats
+
+fn vkFormat(PixelFormat f) : i32 {
+    match f {
+        Rgba8 => 37,
+        Bgra8 => 44,
+        R8 => 9,
+        Rgba16F => 97,
+        Rgba32F => 109,
+        Depth32F => 126,
+        _ => 0,
+    }
+}
+
+fn vkVertexFormat(ShaderVertexFormat f) : i32 {
+    match f {
+        Float => 100,
+        Float2 => 103,
+        Float3 => 106,
+        Float4 => 109,
+        Int => 99,
+        Int2 => 102,
+        Int3 => 105,
+        Int4 => 108,
+        Uint => 98,
+        Uint2 => 101,
+        Uint3 => 104,
+        Uint4 => 107,
+        Unorm8x4 => 37,
+        None => 0,
+    }
+}
+
+// ---------------------------------------------------------------- open
 
 // vkOpen sets up the device, or frees what it made and leaves be null.
 fn vkOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
@@ -276,50 +953,77 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     let v = mem.cast<Vk>(calloc(1, sizeof(Vk)));
     v[0].lib = lib.handle;
     v[0].getInstanceProcAddr = core.bitcast<extern c fn(*u8, *u8) : *u8>(gipa);
+    mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0, List<VkDoomed>());
+    mem.write(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1, List<VkDoomed>());
+    mem.write(mem.addr(v[0].setPools), 0, List<u64>());
+    mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
+    mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
     s[0].be = mem.cast<u8>(v);
     var missing = "";
     let none = mem.null<u8>();
+    let headless = s[0].headless;
 
-    // instance with the surface extensions this OS needs
+    // the instance, with the surface extensions this OS needs
     v[0].createInstance = vkInst(v, none, "vkCreateInstance", ref missing);
     if missing != "" { return GfxError.Unavailable("Vulkan loader lacks {missing}"); }
+    var u32 loaderVersion = 4198400;           // 1.1 when the loader cannot say
+    var miss2 = "";
+    v[0].enumerateInstanceVersion = vkInst(v, none, "vkEnumerateInstanceVersion", ref miss2);
+    if fnOk(v[0].enumerateInstanceVersion) { v[0].enumerateInstanceVersion(mem.addr(loaderVersion)); }
+    if loaderVersion < VK_API_1_2 { return GfxError.Unavailable("the Vulkan loader is older than 1.2"); }
     var app = VkApplicationInfo {
         sType: 0, next: none, appName: "bismuth".cstr(), appVersion: 1,
-        engineName: "bismuth gfx".cstr(), engineVersion: 1, apiVersion: 4198400,   // VK_API_VERSION_1_1
+        engineName: "bismuth gfx".cstr(), engineVersion: 2, apiVersion: loaderVersion >= VK_API_1_3 ? VK_API_1_3 : VK_API_1_2,
     };
-    // the OS's surface extension; on Linux the window's kind picks it
     let surfaceExt = n.kind == window.NATIVE_WAYLAND ? "VK_KHR_wayland_surface" : VK_SURFACE_EXT;
     var [2]*u8 exts;
     exts[0] = "VK_KHR_surface".cstr();
     exts[1] = surfaceExt.cstr();
+    var [1]*u8 layers;
+    layers[0] = "VK_LAYER_KHRONOS_validation".cstr();
     var ici = VkInstanceCreateInfo {
-        sType: 1, next: none, flags: 0, app: mem.addr(app), layerCount: 0, layers: mem.null<*u8>(),
-        extensionCount: 2, extensions: mem.cast<*u8>(mem.addr(exts)),
+        sType: 1, next: none, flags: 0, app: mem.addr(app), layerCount: s[0].debug ? 1 : 0, layers: mem.cast<*u8>(mem.addr(layers)),
+        extensionCount: headless ? 0 : 2, extensions: mem.cast<*u8>(mem.addr(exts)),
     };
     var inst = none;
-    let r = v[0].createInstance(mem.addr(ici), none, mem.addr(inst));
-    if r != 0 { return GfxError.Unavailable("vkCreateInstance failed (VkResult {r}): no driver with {surfaceExt}"); }
+    var r = v[0].createInstance(mem.addr(ici), none, mem.addr(inst));
+    if r != 0 && s[0].debug {
+        eprint("gfx: no Vulkan validation layer (VkResult {r}); going on without it");
+        ici.layerCount = 0;
+        r = v[0].createInstance(mem.addr(ici), none, mem.addr(inst));
+    }
+    if r != 0 {
+        if headless { return GfxError.Unavailable("vkCreateInstance failed (VkResult {r})"); }
+        return GfxError.Unavailable("vkCreateInstance failed (VkResult {r}): no driver with {surfaceExt}");
+    }
     v[0].instance = inst;
     v[0].destroyInstance = vkInst(v, inst, "vkDestroyInstance", ref missing);
     v[0].enumeratePhysicalDevices = vkInst(v, inst, "vkEnumeratePhysicalDevices", ref missing);
     v[0].getPhysicalDeviceProperties = vkInst(v, inst, "vkGetPhysicalDeviceProperties", ref missing);
+    v[0].getMemoryProperties = vkInst(v, inst, "vkGetPhysicalDeviceMemoryProperties", ref missing);
+    v[0].enumerateDeviceExtensions = vkInst(v, inst, "vkEnumerateDeviceExtensionProperties", ref missing);
     v[0].getQueueFamilyProperties = vkInst(v, inst, "vkGetPhysicalDeviceQueueFamilyProperties", ref missing);
-    v[0].getSurfaceSupport = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceSupportKHR", ref missing);
-    v[0].getSurfaceCapabilities = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", ref missing);
-    v[0].getSurfaceFormats = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceFormatsKHR", ref missing);
-    v[0].getSurfacePresentModes = vkInst(v, inst, "vkGetPhysicalDeviceSurfacePresentModesKHR", ref missing);
-    v[0].destroySurface = vkInst(v, inst, "vkDestroySurfaceKHR", ref missing);
     v[0].createDevice = vkInst(v, inst, "vkCreateDevice", ref missing);
     v[0].getDeviceProcAddr = vkInst(v, inst, "vkGetDeviceProcAddr", ref missing);
+    if !headless {
+        v[0].getSurfaceSupport = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceSupportKHR", ref missing);
+        v[0].getSurfaceCapabilities = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", ref missing);
+        v[0].getSurfaceFormats = vkInst(v, inst, "vkGetPhysicalDeviceSurfaceFormatsKHR", ref missing);
+        v[0].getSurfacePresentModes = vkInst(v, inst, "vkGetPhysicalDeviceSurfacePresentModesKHR", ref missing);
+        v[0].destroySurface = vkInst(v, inst, "vkDestroySurfaceKHR", ref missing);
+    }
     if missing != "" { return GfxError.Unavailable("Vulkan instance lacks {missing}"); }
 
-    match vkSurface(v, n) {
-        Ok(sf) => { v[0].surface = sf; },
-        Err(e) => { return e; },
+    if !headless {
+        match vkSurface(v, n) {
+            Ok(sf) => { v[0].surface = sf; },
+            Err(e) => { return e; },
+        }
     }
 
-    // a GPU with a queue family that draws and presents to the surface;
-    // discrete GPUs first, then integrated, then anything (lavapipe)
+    // a GPU with a queue family that draws (and presents to the surface),
+    // and dynamic rendering; discrete GPUs first, then integrated, then
+    // anything (lavapipe)
     var u32 count = 0;
     v[0].enumeratePhysicalDevices(inst, mem.addr(count), mem.null<*u8>());
     if count == 0 { return GfxError.Unavailable("no Vulkan devices"); }
@@ -331,55 +1035,110 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     var best = -1;
     var bestScore = -1;
     var u32 bestFamily = 0;
+    var bestNeedsExt = false;
+    var reason = "no Vulkan device can present to this window";
     var i = 0;
     while i < int(count) {
         v[0].getPhysicalDeviceProperties(pds[i], props);
+        let api = mem.cast<u32>(props)[0];
         let kind = mem.cast<i32>(props)[4];        // deviceType
         let score = kind == 2 ? 3 : kind == 1 ? 2 : 1;
-        let fam = vkFindFamily(v, pds[i]);
-        if fam >= 0 && score > bestScore {
+        let fam = vkFindFamily(v, pds[i], headless);
+        let needsExt = api < VK_API_1_3;
+        var ok = fam >= 0;
+        if ok && api < VK_API_1_2 { ok = false; reason = "the Vulkan device is older than 1.2"; }
+        if ok && needsExt && !vkHasExt(v, pds[i], "VK_KHR_dynamic_rendering") {
+            ok = false;
+            reason = "the Vulkan device has neither 1.3 nor VK_KHR_dynamic_rendering";
+        }
+        if ok && score > bestScore {
             best = i;
             bestScore = score;
             bestFamily = u32.wrap(fam);
+            bestNeedsExt = needsExt;
         }
         i += 1;
     }
-    if best < 0 { return GfxError.Unavailable("no Vulkan device can present to this window"); }
+    if best < 0 { return GfxError.Unavailable(reason); }
     v[0].physical = pds[best];
     v[0].family = bestFamily;
     v[0].getPhysicalDeviceProperties(v[0].physical, props);
+    v[0].apiVersion = mem.cast<u32>(props)[0];
     let namep = mem.offset(props, 20);
     s[0].adapter = core.strFromBytes(namep, core.strlen(namep));
+    v[0].getMemoryProperties(v[0].physical, mem.cast<u8>(mem.addr(v[0].memProps)));
 
-    // device and queue
+    // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
     var qci = VkDeviceQueueCreateInfo { sType: 2, next: none, flags: 0, family: bestFamily, count: 1, priorities: mem.addr(prio) };
-    var [1]*u8 dexts;
-    dexts[0] = "VK_KHR_swapchain".cstr();
+    var [2]*u8 dexts;
+    var u32 ndext = 0;
+    if !headless {
+        dexts[0] = "VK_KHR_swapchain".cstr();
+        ndext = 1;
+    }
+    if bestNeedsExt {
+        dexts[int(ndext)] = "VK_KHR_dynamic_rendering".cstr();
+        ndext += 1;
+    }
+    var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };
     var dci = VkDeviceCreateInfo {
-        sType: 3, next: none, flags: 0, queueInfoCount: 1, queueInfos: mem.addr(qci),
-        layerCount: 0, layers: mem.null<*u8>(), extensionCount: 1, extensions: mem.cast<*u8>(mem.addr(dexts)), features: none,
+        sType: 3, next: mem.cast<u8>(mem.addr(dyn)), flags: 0, queueInfoCount: 1, queueInfos: mem.addr(qci),
+        layerCount: 0, layers: mem.null<*u8>(), extensionCount: ndext, extensions: mem.cast<*u8>(mem.addr(dexts)), features: none,
     };
     var dev = none;
     let rd = v[0].createDevice(v[0].physical, mem.addr(dci), none, mem.addr(dev));
     if rd != 0 { return GfxError.Failed("vkCreateDevice failed (VkResult {rd})"); }
     v[0].device = dev;
+    vkLoadDevice(v, headless, ref missing);
+    if missing != "" { return GfxError.Unavailable("Vulkan device lacks {missing}"); }
+    var q = none;
+    v[0].getDeviceQueue(dev, bestFamily, 0, mem.addr(q));
+    v[0].queue = q;
+
+    if headless {
+        s[0].swapFormat = PixelFormat.Rgba8;
+    } else {
+        vkPickSurfaceFormat(s, v)?;
+    }
+
+    // per-frame command buffers, fences and semaphores
+    var pci = VkCommandPoolCreateInfo { sType: 39, next: none, flags: 2, family: bestFamily };
+    vkCheck(v[0].createCommandPool(dev, mem.addr(pci), none, mem.addr(v[0].pool)), "vkCreateCommandPool")?;
+    var ai = VkCommandBufferAllocateInfo { sType: 40, next: none, pool: v[0].pool, level: 0, count: 2 };
+    vkCheck(v[0].allocateCommandBuffers(dev, mem.addr(ai), mem.cast<*u8>(mem.addr(v[0].cmd))), "vkAllocateCommandBuffers")?;
+    var fi = 0;
+    while fi < VK_FRAMES {
+        var sci = VkFlagsCreateInfo { sType: 9, next: none, flags: 0 };
+        vkCheck(v[0].createSemaphore(dev, mem.addr(sci), none, mem.addr(v[0].acquiredSem[fi])), "vkCreateSemaphore")?;
+        var fci = VkFlagsCreateInfo { sType: 8, next: none, flags: 1 };     // signaled
+        vkCheck(v[0].createFence(dev, mem.addr(fci), none, mem.addr(v[0].fences[fi])), "vkCreateFence")?;
+        v[0].submitted[fi] = true;
+        fi += 1;
+    }
+    var eci = VkDescriptorSetLayoutCreateInfo { sType: 32, next: none, flags: 0, bindingCount: 0, bindings: mem.null<VkDescriptorSetLayoutBinding>() };
+    vkCheck(v[0].createSetLayout(dev, mem.addr(eci), none, mem.addr(v[0].emptySetLayout)), "vkCreateDescriptorSetLayout")?;
+    vkGrowRing(v, 1 << 20)?;
+    if !headless { vkSwapchain(s, v)?; }
+}
+
+fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].destroyDevice = vkDev(v, "vkDestroyDevice", ref missing);
     v[0].getDeviceQueue = vkDev(v, "vkGetDeviceQueue", ref missing);
     v[0].deviceWaitIdle = vkDev(v, "vkDeviceWaitIdle", ref missing);
-    v[0].createSwapchain = vkDev(v, "vkCreateSwapchainKHR", ref missing);
-    v[0].destroySwapchain = vkDev(v, "vkDestroySwapchainKHR", ref missing);
-    v[0].getSwapchainImages = vkDev(v, "vkGetSwapchainImagesKHR", ref missing);
-    v[0].acquireNextImage = vkDev(v, "vkAcquireNextImageKHR", ref missing);
-    v[0].queuePresent = vkDev(v, "vkQueuePresentKHR", ref missing);
+    if !headless {
+        v[0].createSwapchain = vkDev(v, "vkCreateSwapchainKHR", ref missing);
+        v[0].destroySwapchain = vkDev(v, "vkDestroySwapchainKHR", ref missing);
+        v[0].getSwapchainImages = vkDev(v, "vkGetSwapchainImagesKHR", ref missing);
+        v[0].acquireNextImage = vkDev(v, "vkAcquireNextImageKHR", ref missing);
+        v[0].queuePresent = vkDev(v, "vkQueuePresentKHR", ref missing);
+    }
     v[0].createCommandPool = vkDev(v, "vkCreateCommandPool", ref missing);
     v[0].destroyCommandPool = vkDev(v, "vkDestroyCommandPool", ref missing);
     v[0].allocateCommandBuffers = vkDev(v, "vkAllocateCommandBuffers", ref missing);
     v[0].beginCommandBuffer = vkDev(v, "vkBeginCommandBuffer", ref missing);
     v[0].endCommandBuffer = vkDev(v, "vkEndCommandBuffer", ref missing);
     v[0].resetCommandBuffer = vkDev(v, "vkResetCommandBuffer", ref missing);
-    v[0].cmdPipelineBarrier = vkDev(v, "vkCmdPipelineBarrier", ref missing);
-    v[0].cmdClearColorImage = vkDev(v, "vkCmdClearColorImage", ref missing);
     v[0].queueSubmit = vkDev(v, "vkQueueSubmit", ref missing);
     v[0].createSemaphore = vkDev(v, "vkCreateSemaphore", ref missing);
     v[0].destroySemaphore = vkDev(v, "vkDestroySemaphore", ref missing);
@@ -387,28 +1146,106 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].destroyFence = vkDev(v, "vkDestroyFence", ref missing);
     v[0].waitForFences = vkDev(v, "vkWaitForFences", ref missing);
     v[0].resetFences = vkDev(v, "vkResetFences", ref missing);
-    if missing != "" { return GfxError.Unavailable("Vulkan device lacks {missing}"); }
-    var q = none;
-    v[0].getDeviceQueue(dev, bestFamily, 0, mem.addr(q));
-    v[0].queue = q;
+    v[0].createBuffer = vkDev(v, "vkCreateBuffer", ref missing);
+    v[0].destroyBuffer = vkDev(v, "vkDestroyBuffer", ref missing);
+    v[0].getBufferMemoryRequirements = vkDev(v, "vkGetBufferMemoryRequirements", ref missing);
+    v[0].bindBufferMemory = vkDev(v, "vkBindBufferMemory", ref missing);
+    v[0].createImage = vkDev(v, "vkCreateImage", ref missing);
+    v[0].destroyImage = vkDev(v, "vkDestroyImage", ref missing);
+    v[0].getImageMemoryRequirements = vkDev(v, "vkGetImageMemoryRequirements", ref missing);
+    v[0].bindImageMemory = vkDev(v, "vkBindImageMemory", ref missing);
+    v[0].allocateMemory = vkDev(v, "vkAllocateMemory", ref missing);
+    v[0].freeMemory = vkDev(v, "vkFreeMemory", ref missing);
+    v[0].mapMemory = vkDev(v, "vkMapMemory", ref missing);
+    v[0].createImageView = vkDev(v, "vkCreateImageView", ref missing);
+    v[0].destroyImageView = vkDev(v, "vkDestroyImageView", ref missing);
+    v[0].createSampler = vkDev(v, "vkCreateSampler", ref missing);
+    v[0].destroySampler = vkDev(v, "vkDestroySampler", ref missing);
+    v[0].createShaderModule = vkDev(v, "vkCreateShaderModule", ref missing);
+    v[0].destroyShaderModule = vkDev(v, "vkDestroyShaderModule", ref missing);
+    v[0].createSetLayout = vkDev(v, "vkCreateDescriptorSetLayout", ref missing);
+    v[0].destroySetLayout = vkDev(v, "vkDestroyDescriptorSetLayout", ref missing);
+    v[0].createPipelineLayout = vkDev(v, "vkCreatePipelineLayout", ref missing);
+    v[0].destroyPipelineLayout = vkDev(v, "vkDestroyPipelineLayout", ref missing);
+    v[0].createDescriptorPool = vkDev(v, "vkCreateDescriptorPool", ref missing);
+    v[0].destroyDescriptorPool = vkDev(v, "vkDestroyDescriptorPool", ref missing);
+    v[0].allocateDescriptorSets = vkDev(v, "vkAllocateDescriptorSets", ref missing);
+    v[0].freeDescriptorSets = vkDev(v, "vkFreeDescriptorSets", ref missing);
+    v[0].updateDescriptorSets = vkDev(v, "vkUpdateDescriptorSets", ref missing);
+    v[0].createGraphicsPipelines = vkDev(v, "vkCreateGraphicsPipelines", ref missing);
+    v[0].destroyPipeline = vkDev(v, "vkDestroyPipeline", ref missing);
+    v[0].cmdPipelineBarrier = vkDev(v, "vkCmdPipelineBarrier", ref missing);
+    v[0].cmdBeginRendering = vkDev2(v, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR", ref missing);
+    v[0].cmdEndRendering = vkDev2(v, "vkCmdEndRendering", "vkCmdEndRenderingKHR", ref missing);
+    v[0].cmdBindPipeline = vkDev(v, "vkCmdBindPipeline", ref missing);
+    v[0].cmdBindVertexBuffers = vkDev(v, "vkCmdBindVertexBuffers", ref missing);
+    v[0].cmdBindIndexBuffer = vkDev(v, "vkCmdBindIndexBuffer", ref missing);
+    v[0].cmdBindDescriptorSets = vkDev(v, "vkCmdBindDescriptorSets", ref missing);
+    v[0].cmdDraw = vkDev(v, "vkCmdDraw", ref missing);
+    v[0].cmdDrawIndexed = vkDev(v, "vkCmdDrawIndexed", ref missing);
+    v[0].cmdSetViewport = vkDev(v, "vkCmdSetViewport", ref missing);
+    v[0].cmdSetScissor = vkDev(v, "vkCmdSetScissor", ref missing);
+    v[0].cmdCopyBuffer = vkDev(v, "vkCmdCopyBuffer", ref missing);
+    v[0].cmdCopyBufferToImage = vkDev(v, "vkCmdCopyBufferToImage", ref missing);
+    v[0].cmdCopyImageToBuffer = vkDev(v, "vkCmdCopyImageToBuffer", ref missing);
+}
 
-    // surface format: BGRA8 UNORM as on D3D11 and Metal, else the first
+// vkFindFamily returns a queue family of pd with graphics that presents to
+// the surface (any with graphics when headless), or -1.
+fn vkFindFamily(*Vk v, *u8 pd, bool headless) : int unsafe {
+    var u32 n = 0;
+    v[0].getQueueFamilyProperties(pd, mem.addr(n), mem.null<u8>());
+    if n > 32 { n = 32; }
+    let fp = calloc(32, 24);
+    defer free(fp);
+    v[0].getQueueFamilyProperties(pd, mem.addr(n), fp);
+    var i = 0;
+    while i < int(n) {
+        let flags = mem.cast<u32>(fp)[i * 6];
+        var u32 ok = 1;
+        if !headless { v[0].getSurfaceSupport(pd, u32.wrap(i), v[0].surface, mem.addr(ok)); }
+        if (flags & 1) != 0 && ok != 0 { return i; }
+        i += 1;
+    }
+    -1
+}
+
+// vkHasExt reports whether the device offers an extension.
+fn vkHasExt(*Vk v, *u8 pd, str name) : bool unsafe {
+    var u32 n = 0;
+    v[0].enumerateDeviceExtensions(pd, mem.null<u8>(), mem.addr(n), mem.null<u8>());
+    if n == 0 { return false; }
+    let buf = calloc(int(n), 260);         // VkExtensionProperties
+    defer free(buf);
+    v[0].enumerateDeviceExtensions(pd, mem.null<u8>(), mem.addr(n), buf);
+    var i = 0;
+    while i < int(n) {
+        let p = mem.offset(buf, i * 260);
+        if core.strFromBytes(p, core.strlen(p)) == name { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn vkPickSurfaceFormat(*DevState s, *Vk v) : void ! GfxError unsafe {
+    // BGRA8 UNORM as on D3D and Metal, else RGBA8 UNORM
     var u32 nf = 0;
     v[0].getSurfaceFormats(v[0].physical, v[0].surface, mem.addr(nf), mem.null<i32>());
     if nf == 0 { return GfxError.Failed("the surface has no formats"); }
     if nf > 64 { nf = 64; }
     var [128]i32 fmts;
     v[0].getSurfaceFormats(v[0].physical, v[0].surface, mem.addr(nf), mem.cast<i32>(mem.addr(fmts)));
-    v[0].format = fmts[0];
-    v[0].colorSpace = fmts[1];
+    v[0].format = 0;
     var j = 0;
     while j < int(nf) {
-        if fmts[2 * j] == 44 {          // VK_FORMAT_B8G8R8A8_UNORM
-            v[0].format = 44;
+        if fmts[2 * j] == 44 || (fmts[2 * j] == 37 && v[0].format != 44) {
+            v[0].format = fmts[2 * j];
             v[0].colorSpace = fmts[2 * j + 1];
         }
         j += 1;
     }
+    if v[0].format == 0 { return GfxError.Failed("the surface offers neither BGRA8 nor RGBA8 (first format {fmts[0]})"); }
+    s[0].swapFormat = v[0].format == 44 ? PixelFormat.Bgra8 : PixelFormat.Rgba8;
     // present mode: FIFO (always there) with vsync; else MAILBOX, IMMEDIATE
     v[0].presentMode = 2;
     if !s[0].vsync {
@@ -424,42 +1261,294 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
             k += 1;
         }
     }
-
-    // per-frame command buffers, fences and semaphores
-    var pci = VkCommandPoolCreateInfo { sType: 39, next: none, flags: 2, family: bestFamily };
-    vkCheck(v[0].createCommandPool(dev, mem.addr(pci), none, mem.addr(v[0].pool)), "vkCreateCommandPool")?;
-    var ai = VkCommandBufferAllocateInfo { sType: 40, next: none, pool: v[0].pool, level: 0, count: 2 };
-    vkCheck(v[0].allocateCommandBuffers(dev, mem.addr(ai), mem.cast<*u8>(mem.addr(v[0].cmd))), "vkAllocateCommandBuffers")?;
-    var fi = 0;
-    while fi < VK_FRAMES {
-        var sci = VkFlagsCreateInfo { sType: 9, next: none, flags: 0 };
-        vkCheck(v[0].createSemaphore(dev, mem.addr(sci), none, mem.addr(v[0].acquired[fi])), "vkCreateSemaphore")?;
-        var fci = VkFlagsCreateInfo { sType: 8, next: none, flags: 1 };     // signaled
-        vkCheck(v[0].createFence(dev, mem.addr(fci), none, mem.addr(v[0].fences[fi])), "vkCreateFence")?;
-        fi += 1;
-    }
-    vkSwapchain(s, v)?;
 }
 
-// vkFindFamily returns a queue family of pd with graphics that presents to
-// the surface, or -1.
-fn vkFindFamily(*Vk v, *u8 pd) : int unsafe {
-    var u32 n = 0;
-    v[0].getQueueFamilyProperties(pd, mem.addr(n), mem.null<u8>());
-    if n > 32 { n = 32; }
-    let fp = calloc(32, 24);
-    defer free(fp);
-    v[0].getQueueFamilyProperties(pd, mem.addr(n), fp);
+// ---------------------------------------------------------------- memory
+
+// vkMemType finds a memory type among bits with the flags, or -1.
+fn vkMemType(*Vk v, u32 bits, u32 want) : int unsafe {
+    let mp = mem.cast<u32>(mem.addr(v[0].memProps));
+    let n = int(mp[0]);
     var i = 0;
-    while i < int(n) {
-        let flags = mem.cast<u32>(fp)[i * 6];
-        var u32 ok = 0;
-        v[0].getSurfaceSupport(pd, u32.wrap(i), v[0].surface, mem.addr(ok));
-        if (flags & 1) != 0 && ok != 0 { return i; }
+    while i < n && i < 32 {
+        let flags = mp[1 + 2 * i];
+        if ((bits >> u32.wrap(i)) & 1) != 0 && (flags & want) == want { return i; }
         i += 1;
     }
     -1
 }
+
+fn vkAllocate(*Vk v, VkMemoryRequirements req, u32 want, u32 fallback) : u64 ! GfxError unsafe {
+    var t = vkMemType(v, req.typeBits, want);
+    if t < 0 { t = vkMemType(v, req.typeBits, fallback); }
+    if t < 0 { return GfxError.Failed("no Vulkan memory type for {req.size} bytes (flags {want})"); }
+    var ai = VkMemoryAllocateInfo { sType: 5, next: mem.null<u8>(), size: req.size, typeIndex: u32.wrap(t) };
+    var u64 m = 0;
+    let r = v[0].allocateMemory(v[0].device, mem.addr(ai), mem.null<u8>(), mem.addr(m));
+    if r != 0 { return GfxError.Failed("vkAllocateMemory of {req.size} bytes failed (VkResult {r})"); }
+    m
+}
+
+// vkSuballoc places a resource with these requirements in a block of
+// device-local memory, making a block when none has room; large ones get
+// their own allocation.
+fn vkSuballoc(*Vk v, VkMemoryRequirements req, bool images) : VkAlloc ! GfxError unsafe {
+    let size = int(req.size);
+    if size > VK_DEDICATED {
+        let m = vkAllocate(v, req, 1, 0)?;
+        return VkAlloc { mem: m, offset: 0, block: mem.null<VkBlock>(), size: size };
+    }
+    var t = vkMemType(v, req.typeBits, 1);
+    if t < 0 { t = vkMemType(v, req.typeBits, 0); }
+    if t < 0 { return GfxError.Failed("no Vulkan memory type for {size} bytes"); }
+    let align = int(req.alignment) < 1 ? 1 : int(req.alignment);
+    for b in v[0].blocks {
+        if int(b[0].typeIndex) != t || b[0].images != images { continue; }
+        let off = vkTakeRange(ref b[0].free, size, align);
+        if off >= 0 { return VkAlloc { mem: b[0].mem, offset: u64(off), block: b, size: size }; }
+    }
+    var ai = VkMemoryAllocateInfo { sType: 5, next: mem.null<u8>(), size: u64(VK_BLOCK_SIZE), typeIndex: u32.wrap(t) };
+    var u64 m = 0;
+    let r = v[0].allocateMemory(v[0].device, mem.addr(ai), mem.null<u8>(), mem.addr(m));
+    if r != 0 {
+        // no room for a block: try this resource on its own
+        let own = vkAllocate(v, req, 1, 0)?;
+        return VkAlloc { mem: own, offset: 0, block: mem.null<VkBlock>(), size: size };
+    }
+    let b = mem.cast<VkBlock>(calloc(1, sizeof(VkBlock)));
+    b[0].mem = m;
+    b[0].typeIndex = u32.wrap(t);
+    b[0].images = images;
+    mem.write(mem.addr(b[0].free), 0, List<u64>());
+    ref b[0].free.push(u64(VK_BLOCK_SIZE));          // offset 0, the whole block
+    ref v[0].blocks.push(b);
+    let off = vkTakeRange(ref b[0].free, size, align);
+    VkAlloc { mem: m, offset: u64(off), block: b, size: size }
+}
+
+// vkTakeRange takes size bytes at a multiple of align from the first free
+// range with room, or returns -1.
+fn vkTakeRange(ref List<u64> free, int size, int align) : int {
+    for i in 0..free.len() {
+        let x = free[i];
+        let off = int(x >> 32);
+        let n = int(x & 4294967295);
+        let at = (off + align - 1) / align * align;
+        if at + size > off + n { continue; }
+        let tail = off + n - (at + size);
+        // the head stays where it is, the tail goes after it
+        if at > off {
+            free[i] = (u64(off) << 32) | u64(at - off);
+            if tail > 0 { ref free.insert(i + 1, (u64(at + size) << 32) | u64(tail)); }
+        } else if tail > 0 {
+            free[i] = (u64(at + size) << 32) | u64(tail);
+        } else {
+            ref free.remove(i);
+        }
+        return at;
+    }
+    -1
+}
+
+// vkGiveRange returns a range to the block's free list, joining neighbours.
+fn vkGiveRange(ref List<u64> free, int off, int size) {
+    var i = 0;
+    while i < free.len() && int(free[i] >> 32) < off { i += 1; }
+    var start = off;
+    var end = off + size;
+    if i > 0 {
+        let p = free[i - 1];
+        if int(p >> 32) + int(p & 4294967295) == start {
+            start = int(p >> 32);
+            ref free.remove(i - 1);
+            i -= 1;
+        }
+    }
+    if i < free.len() && int(free[i] >> 32) == end {
+        end = int(free[i] >> 32) + int(free[i] & 4294967295);
+        ref free.remove(i);
+    }
+    ref free.insert(i, (u64(start) << 32) | u64(end - start));
+}
+
+// vkFreeAlloc frees memory now: the GPU must be done with it.
+fn vkFreeAlloc(*Vk v, VkAlloc a) unsafe {
+    if mem.isNull(mem.cast<u8>(a.block)) {
+        if a.mem != 0 { v[0].freeMemory(v[0].device, a.mem, mem.null<u8>()); }
+        return;
+    }
+    vkGiveRange(ref a.block[0].free, int(a.offset), a.size);
+}
+
+fn vkDoomAlloc(*Vk v, VkAlloc a) unsafe {
+    if mem.isNull(mem.cast<u8>(a.block)) {
+        vkDoom(v, DOOM_MEMORY, a.mem, 0);
+        return;
+    }
+    vkDoom(v, DOOM_SUBALLOC, core.bitcast<u64>(mem.cast<u8>(a.block)), (a.offset << 32) | u64(a.size));
+}
+
+// vkMakeBuffer makes a buffer with its own memory: host-visible and mapped
+// when host is set, else device-local.
+fn vkMakeBuffer(*Vk v, int size, u32 usage, bool host) : VkMem ! GfxError unsafe {
+    let dev = v[0].device;
+    var ci = VkBufferCreateInfo {
+        sType: 12, next: mem.null<u8>(), flags: 0, size: u64(size), usage: usage, sharingMode: 0, familyCount: 0, families: mem.null<u32>(),
+    };
+    var u64 b = 0;
+    vkCheck(v[0].createBuffer(dev, mem.addr(ci), mem.null<u8>(), mem.addr(b)), "vkCreateBuffer")?;
+    var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
+    v[0].getBufferMemoryRequirements(dev, b, mem.addr(req));
+    if !host {
+        let a = match vkSuballoc(v, req, false) {
+            Ok(a) => a,
+            Err(e) => {
+                v[0].destroyBuffer(dev, b, mem.null<u8>());
+                return e;
+            },
+        };
+        v[0].bindBufferMemory(dev, b, a.mem, a.offset);
+        return VkMem { buf: b, mem: 0, map: mem.null<u8>(), size: size, alloc: a };
+    }
+    let m = match vkAllocate(v, req, 6, 2) {
+        Ok(m) => m,
+        Err(e) => {
+            v[0].destroyBuffer(dev, b, mem.null<u8>());
+            return e;
+        },
+    };
+    v[0].bindBufferMemory(dev, b, m, 0);
+    var p = mem.null<u8>();
+    if host {
+        let r = v[0].mapMemory(dev, m, 0, VK_WHOLE, 0, mem.addr(p));
+        if r != 0 {
+            v[0].destroyBuffer(dev, b, mem.null<u8>());
+            v[0].freeMemory(dev, m, mem.null<u8>());
+            return GfxError.Failed("vkMapMemory failed (VkResult {r})");
+        }
+    }
+    VkMem { buf: b, mem: m, map: p, size: size, alloc: VkAlloc { mem: 0, offset: 0, block: mem.null<VkBlock>(), size: 0 } }
+}
+
+fn vkDoom(*Vk v, int kind, u64 a, u64 b) unsafe {
+    if a == 0 && b == 0 { return; }
+    // the frame being recorded may use it; between frames, the last one
+    // submitted may: it goes once that frame's slot is waited for
+    let f = v[0].open ? v[0].slot : (v[0].slot + VK_FRAMES - 1) % VK_FRAMES;
+    let l = mem.offset(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), f);
+    ref l[0].push(VkDoomed { kind: kind, a: a, b: b });
+}
+
+fn vkDoomMem(*Vk v, VkMem m) unsafe {
+    vkDoom(v, DOOM_BUFFER, m.buf, 0);
+    if m.mem != 0 { vkDoom(v, DOOM_MEMORY, m.mem, 0); } else { vkDoomAlloc(v, m.alloc); }
+}
+
+fn vkKill(*Vk v, VkDoomed d) unsafe {
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    let k = d.kind;
+    if k == DOOM_BUFFER { v[0].destroyBuffer(dev, d.a, none); }
+    else if k == DOOM_MEMORY { v[0].freeMemory(dev, d.a, none); }
+    else if k == DOOM_IMAGE { v[0].destroyImage(dev, d.a, none); }
+    else if k == DOOM_VIEW { v[0].destroyImageView(dev, d.a, none); }
+    else if k == DOOM_SAMPLER { v[0].destroySampler(dev, d.a, none); }
+    else if k == DOOM_MODULE { v[0].destroyShaderModule(dev, d.a, none); }
+    else if k == DOOM_PIPELINE { v[0].destroyPipeline(dev, d.a, none); }
+    else if k == DOOM_LAYOUT { v[0].destroyPipelineLayout(dev, d.a, none); }
+    else if k == DOOM_SET_LAYOUT { v[0].destroySetLayout(dev, d.a, none); }
+    else if k == DOOM_SET {
+        var set = d.b;
+        v[0].freeDescriptorSets(dev, d.a, 1, mem.addr(set));
+    } else if k == DOOM_FREE { free(core.bitcast<*u8>(d.a)); }
+    else if k == DOOM_SUBALLOC {
+        let b = mem.cast<VkBlock>(core.bitcast<*u8>(d.a));
+        vkGiveRange(ref b[0].free, int(d.b >> 32), int(d.b & 4294967295));
+    }
+}
+
+// vkKillSlot destroys what slot f's frame doomed; its fence has passed.
+fn vkKillSlot(*Vk v, int f) unsafe {
+    let l = mem.offset(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), f);
+    for d in l[0] { vkKill(v, d); }
+    ref l[0].clear();
+}
+
+// ---------------------------------------------------------------- frames
+
+// vkFrame makes sure the frame's command buffer is recording: it waits
+// for the slot's last frame, frees what that frame doomed, and starts the
+// staging and uniform regions over.
+fn vkFrame(*Vk v) unsafe {
+    if v[0].open { return; }
+    let f = v[0].slot;
+    let dev = v[0].device;
+    if v[0].submitted[f] {
+        v[0].waitForFences(dev, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+        v[0].resetFences(dev, 1, mem.addr(v[0].fences[f]));
+        v[0].submitted[f] = false;
+    }
+    vkKillSlot(v, f);
+    v[0].stagingUsed[f] = 0;
+    v[0].ringUsed = 0;
+    let cb = v[0].cmd[f];
+    v[0].resetCommandBuffer(cb, 0);
+    var bi = VkCommandBufferBeginInfo { sType: 42, next: mem.null<u8>(), flags: 1, inheritance: mem.null<u8>() };
+    v[0].beginCommandBuffer(cb, mem.addr(bi));
+    v[0].open = true;
+}
+
+// vkStage returns room for n bytes in the frame's staging buffer, as the
+// buffer and the offset; a larger buffer replaces it when it is full.
+fn vkStage(*Vk v, int n, ref u64 buf) : int unsafe {
+    let f = v[0].slot;
+    let off = (v[0].stagingUsed[f] + 15) & -16;
+    if off + n > v[0].staging[f].size {
+        var size = v[0].staging[f].size * 2;
+        if size < (4 << 20) { size = 4 << 20; }
+        while size < n { size *= 2; }
+        let old = v[0].staging[f];
+        let nb = vkMakeBuffer(v, size, 1, true).expect("gfx: Vulkan staging buffer");
+        // copies already recorded this frame read the old one
+        if old.buf != 0 { vkDoomMem(v, old); }
+        v[0].staging[f] = nb;
+        v[0].stagingUsed[f] = n;
+        buf = nb.buf;
+        return 0;
+    }
+    v[0].stagingUsed[f] = off + n;
+    buf = v[0].staging[f].buf;
+    off
+}
+
+fn vkStagePtr(*Vk v, int off) : *u8 unsafe { mem.offset(v[0].staging[v[0].slot].map, off) }
+
+// vkGrowRing makes a uniform ring with regions of at least size bytes.
+fn vkGrowRing(*Vk v, int size) : void ! GfxError unsafe {
+    var region = v[0].ringRegion * 2;
+    if region < size { region = size; }
+    let nb = vkMakeBuffer(v, region * VK_FRAMES, 16, true)?;     // UNIFORM_BUFFER
+    if v[0].ring.buf != 0 { vkDoomMem(v, v[0].ring); }
+    v[0].ring = nb;
+    v[0].ringRegion = region;
+    v[0].ringGen += 1;
+}
+
+fn vkImageBarrier(*Vk v, *u8 cb, u64 image, u32 aspect, i32 from, i32 to, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage) unsafe {
+    var b = VkImageMemoryBarrier {
+        sType: 45, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess, oldLayout: from, newLayout: to,
+        srcFamily: 4294967295, dstFamily: 4294967295, image: image,
+        range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    };
+    v[0].cmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, mem.null<VkMemoryBarrier>(), 0, mem.null<u8>(), 1, mem.addr(b));
+}
+
+fn vkMemoryBarrier(*Vk v, *u8 cb, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage) unsafe {
+    var b = VkMemoryBarrier { sType: 46, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess };
+    v[0].cmdPipelineBarrier(cb, srcStage, dstStage, 0, 1, mem.addr(b), 0, mem.null<u8>(), 0, mem.null<VkImageMemoryBarrier>());
+}
+
+// ---------------------------------------------------------------- swapchain
 
 // vkSwapchain (re)creates the swapchain for the device's current size.
 fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
@@ -482,9 +1571,6 @@ fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
     w = w < caps.minImageExtent.width ? caps.minImageExtent.width : w > caps.maxImageExtent.width ? caps.maxImageExtent.width : w;
     h = h < caps.minImageExtent.height ? caps.minImageExtent.height : h > caps.maxImageExtent.height ? caps.maxImageExtent.height : h;
     if w == 0 || h == 0 { return; }     // minimized: no swapchain until it has a size
-    if (caps.supportedUsageFlags & 2) == 0 {
-        return GfxError.Failed("the swapchain cannot be a transfer destination");
-    }
     var images = caps.minImageCount + 1;
     if caps.maxImageCount != 0 && images > caps.maxImageCount { images = caps.maxImageCount; }
     if images > 8 { images = 8; }
@@ -496,7 +1582,7 @@ fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
     var ci = VkSwapchainCreateInfo {
         sType: 1000001000, next: none, flags: 0, surface: v[0].surface, minImageCount: images,
         imageFormat: v[0].format, imageColorSpace: v[0].colorSpace, imageExtent: VkExtent2D { width: w, height: h },
-        imageArrayLayers: 1, imageUsage: 18,     // TRANSFER_DST | COLOR_ATTACHMENT
+        imageArrayLayers: 1, imageUsage: 16,     // COLOR_ATTACHMENT
         imageSharingMode: 0, queueFamilyIndexCount: 0, queueFamilyIndices: mem.null<u32>(),
         preTransform: caps.currentTransform, compositeAlpha: alpha, presentMode: v[0].presentMode,
         clipped: 1, oldSwapchain: old,
@@ -513,106 +1599,989 @@ fn vkSwapchain(*DevState s, *Vk v) : void ! GfxError unsafe {
     while i < int(n) {
         var sci = VkFlagsCreateInfo { sType: 9, next: none, flags: 0 };
         vkCheck(v[0].createSemaphore(dev, mem.addr(sci), none, mem.addr(v[0].renderDone[i])), "vkCreateSemaphore")?;
+        v[0].views[i] = vkView(v, v[0].images[i], v[0].format, 1)?;
         i += 1;
     }
     s[0].width = int(w);
     s[0].height = int(h);
     s[0].resized = false;
+    if s[0].depth {
+        var o = ImageObj { width: int(w), height: int(h), format: PixelFormat.Depth32F, renderTarget: true, be: mem.null<u8>() };
+        v[0].depth = vkMakeImage(v, ref o)?;
+        vkFrame(v);
+        vkImageBarrier(v, v[0].cmd[v[0].slot], v[0].depth.image, 2, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
+    }
 }
 
 fn vkDropImages(*Vk v) unsafe {
+    let none = mem.null<u8>();
     var i = 0;
     while i < int(v[0].imageCount) {
-        v[0].destroySemaphore(v[0].device, v[0].renderDone[i], mem.null<u8>());
+        v[0].destroySemaphore(v[0].device, v[0].renderDone[i], none);
+        v[0].destroyImageView(v[0].device, v[0].views[i], none);
         v[0].renderDone[i] = 0;
+        v[0].views[i] = 0;
         i += 1;
     }
     v[0].imageCount = 0;
+    if v[0].depth.image != 0 {
+        v[0].destroyImageView(v[0].device, v[0].depth.iview, none);
+        v[0].destroyImage(v[0].device, v[0].depth.image, none);
+        vkFreeAlloc(v, v[0].depth.alloc);
+        v[0].depth.image = 0;
+    }
 }
 
-fn vkBarrier(*Vk v, *u8 cb, u64 image, i32 from, i32 to, u32 srcAccess, u32 dstAccess, u32 srcStage, u32 dstStage) unsafe {
-    var b = VkImageMemoryBarrier {
-        sType: 45, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess, oldLayout: from, newLayout: to,
-        srcFamily: 4294967295, dstFamily: 4294967295, image: image,
-        range: VkImageSubresourceRange { aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+fn vkView(*Vk v, u64 image, i32 format, u32 aspect) : u64 ! GfxError unsafe {
+    var [4]i32 identity;
+    var ci = VkImageViewCreateInfo {
+        sType: 15, next: mem.null<u8>(), flags: 0, image: image, viewType: 1, format: format, components: identity,
+        range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
     };
-    v[0].cmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, mem.null<u8>(), 0, mem.null<u8>(), 1, mem.addr(b));
+    var u64 iview = 0;
+    vkCheck(v[0].createImageView(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(iview)), "vkCreateImageView")?;
+    iview
 }
 
-fn vkBegin(*DevState s, Color clear) : bool unsafe {
-    let v = mem.cast<Vk>(s[0].be);
+// ---------------------------------------------------------------- objects
+
+fn vkBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let usage = u32(o.usage == BufferUsage.Vertex ? 128 : 64) | 2;     // VERTEX or INDEX, TRANSFER_DST
+    let b = mem.cast<VkBufObj>(calloc(1, sizeof(VkBufObj)));
+    if o.dynamic {
+        for i in 0..2 {
+            match vkMakeBuffer(v, o.size, usage, true) {
+                Ok(m) => { b[0].copies[i] = m; },
+                Err(e) => {
+                    if i == 1 { vkDoomMem(v, b[0].copies[0]); }
+                    free(mem.cast<u8>(b));
+                    return e;
+                },
+            }
+        }
+        if data.len() > 0 {
+            mem.copy(b[0].copies[0].map, data.data(), data.len());
+            o.frameUpdated = s[0].frame;
+        }
+    } else {
+        match vkMakeBuffer(v, o.size, usage, false) {
+            Ok(m) => { b[0].copies[0] = m; },
+            Err(e) => {
+                free(mem.cast<u8>(b));
+                return e;
+            },
+        }
+        vkFrame(v);
+        var u64 sb = 0;
+        let off = vkStage(v, data.len(), ref sb);
+        mem.copy(vkStagePtr(v, off), data.data(), data.len());
+        var region = VkBufferCopy { src: u64(off), dst: 0, size: u64(data.len()) };
+        v[0].cmdCopyBuffer(v[0].cmd[v[0].slot], sb, b[0].copies[0].buf, 1, mem.addr(region));
+        v[0].uploads = true;
+    }
+    o.be = mem.cast<u8>(b);
+}
+
+fn vkUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
+    let v = vkState(s);
+    vkFrame(v);
+    let b = mem.cast<VkBufObj>(o[0].be);
+    let next = 1 - b[0].active;
+    if data.len() > b[0].copies[next].size {
+        var size = b[0].copies[next].size * 2;
+        while size < data.len() { size *= 2; }
+        let usage = u32(o[0].usage == BufferUsage.Vertex ? 128 : 64) | 2;
+        vkDoomMem(v, b[0].copies[next]);
+        b[0].copies[next] = vkMakeBuffer(v, size, usage, true).expect("gfx: growing a Vulkan buffer");
+        if size > o[0].size { o[0].size = size; }
+    }
+    mem.copy(b[0].copies[next].map, data.data(), data.len());
+    b[0].active = next;
+}
+
+fn vkDropBuffer(*DevState s, *BufferObj o) unsafe {
+    let v = vkState(s);
+    let b = mem.cast<VkBufObj>(o[0].be);
+    vkDoomMem(v, b[0].copies[0]);
+    vkDoomMem(v, b[0].copies[1]);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
+    let dev = v[0].device;
+    let depth = isDepth(o.format);
+    let format = vkFormat(o.format);
+    var usage = u32(7);       // TRANSFER_SRC | TRANSFER_DST | SAMPLED
+    if o.renderTarget { usage = usage | (depth ? 32 : 16); }
+    var ci = VkImageCreateInfo {
+        sType: 14, next: mem.null<u8>(), flags: 0, imageType: 1, format: format,
+        extent: VkExtent3D { width: u32.wrap(o.width), height: u32.wrap(o.height), depth: 1 },
+        mipLevels: 1, arrayLayers: 1, samples: 1, tiling: 0, usage: usage, sharingMode: 0, familyCount: 0,
+        families: mem.null<u32>(), initialLayout: 0,
+    };
+    var u64 img = 0;
+    vkCheck(v[0].createImage(dev, mem.addr(ci), mem.null<u8>(), mem.addr(img)), "vkCreateImage ({o.width}x{o.height} {o.format})")?;
+    var req = VkMemoryRequirements { size: 0, alignment: 0, typeBits: 0 };
+    v[0].getImageMemoryRequirements(dev, img, mem.addr(req));
+    let a = match vkSuballoc(v, req, true) {
+        Ok(a) => a,
+        Err(e) => {
+            v[0].destroyImage(dev, img, mem.null<u8>());
+            return e;
+        },
+    };
+    v[0].bindImageMemory(dev, img, a.mem, a.offset);
+    let aspect = u32(depth ? 2 : 1);
+    let iview = match vkView(v, img, format, aspect) {
+        Ok(x) => x,
+        Err(e) => {
+            v[0].destroyImage(dev, img, mem.null<u8>());
+            vkFreeAlloc(v, a);
+            return e;
+        },
+    };
+    VkImgObj { image: img, mem: 0, iview: iview, format: format, aspect: aspect, alloc: a }
+}
+
+fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let made = vkMakeImage(v, ref o)?;
+    let i = mem.cast<VkImgObj>(calloc(1, sizeof(VkImgObj)));
+    i[0] = made;
+    o.be = mem.cast<u8>(i);
+    vkFrame(v);
+    let cb = v[0].cmd[v[0].slot];
+    if isDepth(o.format) {
+        vkImageBarrier(v, cb, made.image, 2, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
+    } else if data.len() > 0 {
+        vkUpload(v, i, o.width, o.height, LAYOUT_UNDEFINED, data);
+    } else {
+        vkImageBarrier(v, cb, made.image, 1, LAYOUT_UNDEFINED, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TOP, STAGE_FRAGMENT_SHADER);
+    }
+}
+
+// vkUpload records a copy of data into the whole image, which ends in
+// LAYOUT_READ.
+fn vkUpload(*Vk v, *VkImgObj i, int width, int height, i32 from, Slice<u8> data) unsafe {
+    let cb = v[0].cmd[v[0].slot];
+    var u64 sb = 0;
+    let off = vkStage(v, data.len(), ref sb);
+    mem.copy(vkStagePtr(v, off), data.data(), data.len());
+    vkImageBarrier(v, cb, i[0].image, 1, from, LAYOUT_TRANSFER_DST, 0, ACCESS_TRANSFER_WRITE,
+        STAGE_FRAGMENT_SHADER | STAGE_VERTEX_SHADER | STAGE_TRANSFER, STAGE_TRANSFER);
+    var region = VkBufferImageCopy {
+        bufferOffset: u64(off), rowLength: 0, imageHeight: 0,
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(width), height: u32.wrap(height), depth: 1 },
+    };
+    v[0].cmdCopyBufferToImage(cb, sb, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(region));
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_DST, LAYOUT_READ, ACCESS_TRANSFER_WRITE, ACCESS_SHADER_READ,
+        STAGE_TRANSFER, STAGE_FRAGMENT_SHADER | STAGE_VERTEX_SHADER);
+}
+
+fn vkUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
+    let v = vkState(s);
+    if isDepth(o[0].format) { panic("gfx: updateImage of a depth image"); }
+    vkFrame(v);
+    vkUpload(v, mem.cast<VkImgObj>(o[0].be), o[0].width, o[0].height, LAYOUT_READ, data);
+}
+
+fn vkDropImage(*DevState s, *ImageObj o) unsafe {
+    let v = vkState(s);
+    let i = mem.cast<VkImgObj>(o[0].be);
+    vkDoom(v, DOOM_VIEW, i[0].iview, 0);
+    vkDoom(v, DOOM_IMAGE, i[0].image, 0);
+    vkDoomAlloc(v, i[0].alloc);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
+    let v = vkState(s);
+    if v[0].acquired { return GfxError.Invalid("readImage after a pass into the window: commit() first"); }
+    if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
+    let n = o[0].width * o[0].height * formatSize(o[0].format);
+    let rb = vkMakeBuffer(v, n, 2, true)?;        // TRANSFER_DST
+    vkFrame(v);
+    let f = v[0].slot;
+    let cb = v[0].cmd[f];
+    let i = mem.cast<VkImgObj>(o[0].be);
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_READ, LAYOUT_TRANSFER_SRC, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
+        STAGE_COLOR_OUTPUT | STAGE_TRANSFER, STAGE_TRANSFER);
+    var region = VkBufferImageCopy {
+        bufferOffset: 0, rowLength: 0, imageHeight: 0,
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(o[0].width), height: u32.wrap(o[0].height), depth: 1 },
+    };
+    v[0].cmdCopyImageToBuffer(cb, i[0].image, LAYOUT_TRANSFER_SRC, rb.buf, 1, mem.addr(region));
+    vkImageBarrier(v, cb, i[0].image, 1, LAYOUT_TRANSFER_SRC, LAYOUT_READ, 0, ACCESS_SHADER_READ, STAGE_TRANSFER, STAGE_FRAGMENT_SHADER);
+    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_HOST_READ, STAGE_TRANSFER, STAGE_HOST);
+    // submit the frame so far and wait for it; recording goes on in the same slot
+    v[0].endCommandBuffer(cb);
+    var cbs = cb;
+    var si = VkSubmitInfo {
+        sType: 4, next: mem.null<u8>(), waitCount: 0, waitSemaphores: mem.null<u64>(), waitStages: mem.null<u32>(),
+        commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: 0, signalSemaphores: mem.null<u64>(),
+    };
+    let r = v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
+    v[0].submitted[f] = true;
+    v[0].open = false;
+    if r != 0 { return GfxError.Failed("vkQueueSubmit failed (VkResult {r})"); }
+    v[0].waitForFences(v[0].device, 1, mem.addr(v[0].fences[f]), 1, VK_WHOLE);
+    var out = List<u8>.withCapacity(n);
+    for k in 0..n { ref out.push(rb.map[k]); }
+    v[0].destroyBuffer(v[0].device, rb.buf, mem.null<u8>());
+    v[0].freeMemory(v[0].device, rb.mem, mem.null<u8>());
+    out
+}
+
+fn vkSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let i32 filter = o.desc.filter == Filter.Linear ? 1 : 0;
+    let i32 wrap = match o.desc.wrap { Clamp => 2, Repeat => 0, Mirror => 1 };
+    var ci = VkSamplerCreateInfo {
+        sType: 31, next: mem.null<u8>(), flags: 0, magFilter: filter, minFilter: filter, mipmapMode: 0,
+        addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, anisotropyEnable: 0, maxAnisotropy: 1.0,
+        compareEnable: 0, compareOp: 0, minLod: 0.0, maxLod: 0.25, borderColor: 0, unnormalized: 0,
+    };
+    let x = mem.cast<VkSmpObj>(calloc(1, sizeof(VkSmpObj)));
+    let r = v[0].createSampler(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(x[0].sampler));
+    if r != 0 {
+        free(mem.cast<u8>(x));
+        return GfxError.Failed("vkCreateSampler failed (VkResult {r})");
+    }
+    o.be = mem.cast<u8>(x);
+}
+
+fn vkDropSampler(*DevState s, *SamplerObj o) unsafe {
+    let v = vkState(s);
+    vkDoom(v, DOOM_SAMPLER, mem.cast<VkSmpObj>(o[0].be)[0].sampler, 0);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+fn vkShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let code = o.code.spirv;
+    if code.len() == 0 || code.len() % 4 != 0 { return GfxError.Invalid("{o.code.name} has no SPIR-V"); }
+    // the module's words, aligned
+    let words = mem.cast<u32>(calloc(code.len() / 4, 4));
+    defer free(mem.cast<u8>(words));
+    mem.copy(mem.cast<u8>(words), code.cstr(), code.len());
+    var ci = VkShaderModuleCreateInfo { sType: 16, next: mem.null<u8>(), flags: 0, codeSize: u64(code.len()), code: words };
+    let x = mem.cast<VkShaderObj>(calloc(1, sizeof(VkShaderObj)));
+    let r = v[0].createShaderModule(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(x[0].module));
+    if r != 0 {
+        free(mem.cast<u8>(x));
+        return GfxError.Failed("vkCreateShaderModule of {o.code.name} failed (VkResult {r})");
+    }
+    o.be = mem.cast<u8>(x);
+}
+
+fn vkDropShader(*DevState s, *ShaderObj o) unsafe {
+    let v = vkState(s);
+    vkDoom(v, DOOM_MODULE, mem.cast<VkShaderObj>(o[0].be)[0].module, 0);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+// cz copies a string with a terminating zero, for C.
+fn cz(str x) : *u8 unsafe {
+    let p = calloc(x.len() + 1, 1);
+    mem.copy(p, x.cstr(), x.len());
+    p
+}
+
+fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
+    let v = vkState(s);
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    let d = o.desc;
+    let p = mem.cast<VkPipeObj>(calloc(1, sizeof(VkPipeObj)));
+    defer if mem.isNull(o.be) { vkFreePipe(v, p); }
+    p[0].lay = vkLayoutFor(v, d)?;
+
+    let vso = s[0].shaders.get(o.vs.id);
+    let fso = s[0].shaders.get(o.fs.id);
+    let vsEntry = cz(d.vertex.entry);
+    let fsEntry = cz(d.fragment.entry);
+    defer free(vsEntry);
+    defer free(fsEntry);
+    var [2]VkPipelineShaderStageCreateInfo stages;
+    stages[0] = VkPipelineShaderStageCreateInfo {
+        sType: 18, next: none, flags: 0, stage: 1, module: mem.cast<VkShaderObj>(vso[0].be)[0].module, name: vsEntry, specialization: none,
+    };
+    stages[1] = VkPipelineShaderStageCreateInfo {
+        sType: 18, next: none, flags: 0, stage: 16, module: mem.cast<VkShaderObj>(fso[0].be)[0].module, name: fsEntry, specialization: none,
+    };
+    var [8]VkVertexInputBindingDescription vbs;
+    for i in 0..int(d.vertex.bufferCount) {
+        let b = d.vertex.buffers[i];
+        vbs[i] = VkVertexInputBindingDescription { binding: u32.wrap(i), stride: u32.wrap(b.stride), inputRate: b.instance ? 1 : 0 };
+    }
+    var [16]VkVertexInputAttributeDescription attrs;
+    for i in 0..int(d.vertex.attrCount) {
+        let a = d.vertex.attrs[i];
+        attrs[i] = VkVertexInputAttributeDescription {
+            location: u32.wrap(a.location), binding: u32.wrap(a.buffer), format: vkVertexFormat(a.format), offset: u32.wrap(a.offset),
+        };
+    }
+    var vi = VkPipelineVertexInputStateCreateInfo {
+        sType: 19, next: none, flags: 0, bindingCount: u32.wrap(d.vertex.bufferCount), bindings: mem.cast<VkVertexInputBindingDescription>(mem.addr(vbs)),
+        attributeCount: u32.wrap(d.vertex.attrCount), attributes: mem.cast<VkVertexInputAttributeDescription>(mem.addr(attrs)),
+    };
+    let i32 topology = match d.primitive { Points => 0, Lines => 1, LineStrip => 2, Triangles => 3, TriangleStrip => 4 };
+    var ia = VkPipelineInputAssemblyStateCreateInfo { sType: 20, next: none, flags: 0, topology: topology, primitiveRestart: 0 };
+    var vp = VkPipelineViewportStateCreateInfo {
+        sType: 22, next: none, flags: 0, viewportCount: 1, viewports: mem.null<VkViewport>(), scissorCount: 1, scissors: mem.null<VkRect2D>(),
+    };
+    // Vulkan finds the winding in framebuffer coordinates (y down) after
+    // the SPIR-V vertex stage's y flip, which leaves counter-clockwise on
+    // screen counter-clockwise there
+    var rs = VkPipelineRasterizationStateCreateInfo {
+        sType: 23, next: none, flags: 0, depthClamp: 0, discard: 0, polygonMode: 0,
+        cullMode: match d.cull { None => 0, Front => 1, Back => 2 },
+        frontFace: d.frontFace == Winding.Ccw ? 0 : 1,
+        depthBias: 0, depthBiasConstant: 0.0, depthBiasClamp: 0.0, depthBiasSlope: 0.0, lineWidth: 1.0,
+    };
+    var ms = VkPipelineMultisampleStateCreateInfo {
+        sType: 24, next: none, flags: 0, samples: 1, sampleShading: 0, minSampleShading: 0.0, sampleMask: mem.null<u32>(), alphaToCoverage: 0, alphaToOne: 0,
+    };
+    let keep = VkStencilOpState { failOp: 0, passOp: 0, depthFailOp: 0, compareOp: 7, compareMask: 0, writeMask: 0, reference: 0 };
+    let hasDepth = d.depthFormat != PixelFormat.None;
+    let test = hasDepth && (d.depthCompare != Compare.Always || d.depthWrite);
+    var ds = VkPipelineDepthStencilStateCreateInfo {
+        sType: 25, next: none, flags: 0, depthTest: test ? 1 : 0, depthWrite: test && d.depthWrite ? 1 : 0,
+        depthCompare: vkCompare(d.depthCompare), depthBounds: 0, stencilTest: 0, front: keep, back: keep, minDepthBounds: 0.0, maxDepthBounds: 1.0,
+    };
+    var att = match d.blend {
+        None => VkPipelineColorBlendAttachmentState { enable: 0, srcColor: 1, dstColor: 0, colorOp: 0, srcAlpha: 1, dstAlpha: 0, alphaOp: 0, writeMask: 15 },
+        Alpha => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 6, dstColor: 7, colorOp: 0, srcAlpha: 1, dstAlpha: 7, alphaOp: 0, writeMask: 15 },
+        Premultiplied => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 1, dstColor: 7, colorOp: 0, srcAlpha: 1, dstAlpha: 7, alphaOp: 0, writeMask: 15 },
+        Additive => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 6, dstColor: 1, colorOp: 0, srcAlpha: 1, dstAlpha: 1, alphaOp: 0, writeMask: 15 },
+    };
+    var cb = VkPipelineColorBlendStateCreateInfo {
+        sType: 26, next: none, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: 1, attachments: mem.addr(att), constants: [0.0, 0.0, 0.0, 0.0],
+    };
+    var [2]i32 dynStates;
+    dynStates[0] = 0;     // VIEWPORT
+    dynStates[1] = 1;     // SCISSOR
+    var dy = VkPipelineDynamicStateCreateInfo { sType: 27, next: none, flags: 0, count: 2, states: mem.cast<i32>(mem.addr(dynStates)) };
+    var i32 colorFormat = vkFormat(d.colorFormat);
+    var ri = VkPipelineRenderingCreateInfo {
+        sType: 1000044002, next: none, viewMask: 0, colorCount: 1, colorFormats: mem.addr(colorFormat),
+        depthFormat: hasDepth ? vkFormat(d.depthFormat) : 0, stencilFormat: 0,
+    };
+    var gci = VkGraphicsPipelineCreateInfo {
+        sType: 28, next: mem.cast<u8>(mem.addr(ri)), flags: 0, stageCount: 2, stages: mem.cast<VkPipelineShaderStageCreateInfo>(mem.addr(stages)),
+        vertexInput: mem.addr(vi), inputAssembly: mem.addr(ia), tessellation: none, viewport: mem.addr(vp), raster: mem.addr(rs),
+        multisample: mem.addr(ms), depthStencil: mem.addr(ds), blend: mem.addr(cb), dynamic: mem.addr(dy),
+        layout: p[0].lay[0].layout, renderPass: 0, subpass: 0, basePipeline: 0, basePipelineIndex: -1,
+    };
+    let r = v[0].createGraphicsPipelines(dev, 0, 1, mem.addr(gci), none, mem.addr(p[0].pipeline));
+    if r != 0 { return GfxError.Failed("vkCreateGraphicsPipelines ({d.vertex.name}, {d.fragment.name}) failed (VkResult {r})"); }
+    o.be = mem.cast<u8>(p);
+}
+
+// vkLayoutKey names what a pipeline's layout depends on: per stage, each
+// binding's kind, slot and binding number.
+fn vkLayoutKey(view PipelineDesc d) : str {
+    var k = "";
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            k = "{k}{b.kind}:{b.slot}:{b.binding},";
+        }
+        k = "{k}|";
+    }
+    k
+}
+
+// vkLayoutFor returns the layout shared by pipelines whose stages bind
+// like d's, making it the first time.
+fn vkLayoutFor(*Vk v, view PipelineDesc d) : *VkLayout ! GfxError unsafe {
+    let key = vkLayoutKey(d);
+    for l in v[0].layouts {
+        if l[0].key == key {
+            l[0].refs += 1;
+            return l;
+        }
+    }
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    let l = mem.cast<VkLayout>(calloc(1, sizeof(VkLayout)));
+    mem.write(mem.addr(l[0].key), 0, key);
+    v[0].nextLayout += 1;
+    l[0].id = v[0].nextLayout;
+    l[0].refs = 1;
+    match vkMakeLayout(v, d, l) {
+        Ok => {},
+        Err(e) => {
+            for i in 0..2 {
+                if l[0].setLayouts[i] != 0 && l[0].setLayouts[i] != v[0].emptySetLayout { v[0].destroySetLayout(dev, l[0].setLayouts[i], none); }
+            }
+            mem.drop(l, 0);
+            free(mem.cast<u8>(l));
+            return e;
+        },
+    }
+    ref v[0].layouts.push(l);
+    l
+}
+
+fn vkMakeLayout(*Vk v, view PipelineDesc d, *VkLayout l) : void ! GfxError unsafe {
+    let dev = v[0].device;
+    let none = mem.null<u8>();
+    // a descriptor set layout per stage: set 0 vertex, set 1 fragment
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        var [16]VkDescriptorSetLayoutBinding bs;
+        var nb = 0;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            if int(b.set) != stage { return GfxError.Invalid("{code.name}: binding {i} is in descriptor set {b.set}, not {stage}"); }
+            let i32 kind = match b.kind { Uniform => 8, Texture => 2, Sampler => 0, _ => 7 };
+            if b.kind != ShaderBindingKind.Uniform { l[0].setNeedsBindings[stage] = true; }
+            bs[nb] = VkDescriptorSetLayoutBinding {
+                binding: u32.wrap(b.binding), descriptorType: kind, count: 1, stages: stage == 0 ? 1 : 16, immutableSamplers: mem.null<u64>(),
+            };
+            nb += 1;
+        }
+        l[0].setUsed[stage] = nb > 0;
+        if nb == 0 {
+            l[0].setLayouts[stage] = v[0].emptySetLayout;
+        } else {
+            var ci = VkDescriptorSetLayoutCreateInfo { sType: 32, next: none, flags: 0, bindingCount: u32.wrap(nb), bindings: mem.cast<VkDescriptorSetLayoutBinding>(mem.addr(bs)) };
+            vkCheck(v[0].createSetLayout(dev, mem.addr(ci), none, mem.addr(l[0].setLayouts[stage])), "vkCreateDescriptorSetLayout")?;
+        }
+    }
+    // dynamic offsets: set 0's uniforms then set 1's, in binding order
+    for stage in 0..2 {
+        let code = stage == 0 ? d.vertex : d.fragment;
+        for b in 0..16 {
+            for i in 0..int(code.bindingCount) {
+                let x = code.bindings[i];
+                if x.kind == ShaderBindingKind.Uniform && int(x.binding) == b {
+                    l[0].dynSlots[l[0].ndyn] = int(x.slot);
+                    l[0].ndyn += 1;
+                }
+            }
+        }
+    }
+    var lci = VkPipelineLayoutCreateInfo {
+        sType: 30, next: none, flags: 0, setLayoutCount: 2, setLayouts: mem.cast<u64>(mem.addr(l[0].setLayouts)), pushRangeCount: 0, pushRanges: none,
+    };
+    vkCheck(v[0].createPipelineLayout(dev, mem.addr(lci), none, mem.addr(l[0].layout)), "vkCreatePipelineLayout")?;
+}
+
+// vkReleaseLayout drops a pipeline's reference; the last one dooms it.
+fn vkReleaseLayout(*Vk v, *VkLayout l) unsafe {
+    l[0].refs -= 1;
+    if l[0].refs > 0 { return; }
+    vkDoomSets(v, l[0].own);
+    vkDoom(v, DOOM_LAYOUT, l[0].layout, 0);
+    for i in 0..2 {
+        if l[0].setLayouts[i] != v[0].emptySetLayout { vkDoom(v, DOOM_SET_LAYOUT, l[0].setLayouts[i], 0); }
+    }
+    for i in 0..v[0].layouts.len() {
+        if v[0].layouts[i] == l {
+            let last = v[0].layouts.len() - 1;
+            v[0].layouts[i] = v[0].layouts[last];
+            ref v[0].layouts.pop();
+            break;
+        }
+    }
+    mem.drop(l, 0);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(mem.cast<u8>(l)), 0);
+}
+
+// vkFreePipe destroys a pipeline's objects now (a failed creation).
+fn vkFreePipe(*Vk v, *VkPipeObj p) unsafe {
+    if p[0].pipeline != 0 { v[0].destroyPipeline(v[0].device, p[0].pipeline, mem.null<u8>()); }
+    if !mem.isNull(mem.cast<u8>(p[0].lay)) { vkReleaseLayout(v, p[0].lay); }
+    free(mem.cast<u8>(p));
+}
+
+fn vkDoomSets(*Vk v, VkSetCache c) unsafe {
+    for i in 0..2 {
+        if c.sets[i] != 0 { vkDoom(v, DOOM_SET, c.pools[i], c.sets[i]); }
+    }
+}
+
+fn vkDropPipeline(*DevState s, *PipelineObj o) unsafe {
+    let v = vkState(s);
+    let p = mem.cast<VkPipeObj>(o[0].be);
+    // sets cached on bindings objects for its layout go when they do, or
+    // when their cache slot is reused
+    vkDoom(v, DOOM_PIPELINE, p[0].pipeline, 0);
+    vkReleaseLayout(v, p[0].lay);
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+fn vkBindings(*DevState s, ref BindingsObj o) : void ! GfxError unsafe {
+    o.be = calloc(1, sizeof(VkBindObj));
+}
+
+fn vkDropBindings(*DevState s, *BindingsObj o) unsafe {
+    let v = vkState(s);
+    let b = mem.cast<VkBindObj>(o[0].be);
+    for i in 0..VK_BIND_CACHE { vkDoomSets(v, b[0].cache[i]); }
+    vkDoom(v, DOOM_FREE, core.bitcast<u64>(o[0].be), 0);
+}
+
+// vkAllocSet allocates a descriptor set, adding a pool when they are full.
+fn vkAllocSet(*Vk v, u64 layout, ref u64 pool) : u64 unsafe {
+    let dev = v[0].device;
+    var lay = layout;
+    var u64 set = 0;
+    let np = v[0].setPools.len();
+    if np > 0 {
+        let p = v[0].setPools[np - 1];
+        var ai = VkDescriptorSetAllocateInfo { sType: 34, next: mem.null<u8>(), pool: p, count: 1, layouts: mem.addr(lay) };
+        if v[0].allocateDescriptorSets(dev, mem.addr(ai), mem.addr(set)) == 0 {
+            pool = p;
+            return set;
+        }
+    }
+    var [3]VkDescriptorPoolSize sizes;
+    sizes[0] = VkDescriptorPoolSize { kind: 8, count: 4096 };
+    sizes[1] = VkDescriptorPoolSize { kind: 2, count: 4096 };
+    sizes[2] = VkDescriptorPoolSize { kind: 0, count: 4096 };
+    var ci = VkDescriptorPoolCreateInfo { sType: 33, next: mem.null<u8>(), flags: 1, maxSets: 2048, sizeCount: 3, sizes: mem.cast<VkDescriptorPoolSize>(mem.addr(sizes)) };
+    var u64 p = 0;
+    let r = v[0].createDescriptorPool(dev, mem.addr(ci), mem.null<u8>(), mem.addr(p));
+    if r != 0 { panic("gfx: vkCreateDescriptorPool failed (VkResult {r})"); }
+    ref v[0].setPools.push(p);
+    var ai = VkDescriptorSetAllocateInfo { sType: 34, next: mem.null<u8>(), pool: p, count: 1, layouts: mem.addr(lay) };
+    let r2 = v[0].allocateDescriptorSets(dev, mem.addr(ai), mem.addr(set));
+    if r2 != 0 { panic("gfx: vkAllocateDescriptorSets failed (VkResult {r2})"); }
+    pool = p;
+    set
+}
+
+// vkMakeSets makes the pipeline's descriptor sets for a bindings object
+// (null for none): uniforms point at the ring, textures and samplers at
+// the bindings' images and samplers.
+fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo) : VkSetCache unsafe {
+    var c = VkSetCache { layout: p[0].id, gen: v[0].ringGen, sets: [0, 0], pools: [0, 0] };
+    for stage in 0..2 {
+        if !p[0].setUsed[stage] { continue; }
+        var u64 pool = 0;
+        let set = vkAllocSet(v, p[0].setLayouts[stage], ref pool);
+        c.sets[stage] = set;
+        c.pools[stage] = pool;
+        let code = stage == 0 ? po[0].desc.vertex : po[0].desc.fragment;
+        var [16]VkWriteDescriptorSet writes;
+        var [16]VkDescriptorImageInfo imgs;
+        var [16]VkDescriptorBufferInfo bufs;
+        var n = 0;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            let k = int(b.slot);
+            var i32 kind = 8;
+            match b.kind {
+                Uniform => {
+                    bufs[n] = VkDescriptorBufferInfo { buffer: v[0].ring.buf, offset: 0, range: u64(int(b.size)) };
+                },
+                Texture => {
+                    kind = 2;
+                    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
+                    let io = s[0].images.get(bo[0].images[k].id);
+                    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+                    if isDepth(io[0].format) { panic("gfx: sampling depth images is not supported yet"); }
+                    imgs[n] = VkDescriptorImageInfo { sampler: 0, iview: mem.cast<VkImgObj>(io[0].be)[0].iview, layout: LAYOUT_READ };
+                },
+                Sampler => {
+                    kind = 0;
+                    if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
+                    let so = s[0].samplers.get(bo[0].samplers[k].id);
+                    if mem.isNull(so) { panic("gfx: bindings use a destroyed sampler"); }
+                    imgs[n] = VkDescriptorImageInfo { sampler: mem.cast<VkSmpObj>(so[0].be)[0].sampler, iview: 0, layout: 0 };
+                },
+                _ => {},
+            }
+            writes[n] = VkWriteDescriptorSet {
+                sType: 35, next: mem.null<u8>(), set: set, binding: u32.wrap(b.binding), arrayElement: 0, count: 1, kind: kind,
+                images: mem.offset(mem.cast<VkDescriptorImageInfo>(mem.addr(imgs)), n),
+                buffers: mem.offset(mem.cast<VkDescriptorBufferInfo>(mem.addr(bufs)), n), texelViews: mem.null<u64>(),
+            };
+            n += 1;
+        }
+        v[0].updateDescriptorSets(v[0].device, u32.wrap(n), mem.cast<VkWriteDescriptorSet>(mem.addr(writes)), 0, mem.null<u8>());
+    }
+    c
+}
+
+// vkSets returns the cached sets of a pipeline's layout with a bindings
+// object (or none), making them on a miss.
+fn vkSets(*DevState s, *Vk v, *PipelineObj po, *BindingsObj bo) : *VkSetCache unsafe {
+    let p = mem.cast<VkPipeObj>(po[0].be)[0].lay;
+    let gen = v[0].ringGen;
+    if !(p[0].setNeedsBindings[0] || p[0].setNeedsBindings[1]) || mem.isNull(bo) {
+        let c = mem.addr(p[0].own);
+        if c[0].gen != gen || c[0].layout != p[0].id {
+            vkDoomSets(v, c[0]);
+            c[0] = vkMakeSets(s, v, po, p, bo);
+        }
+        return c;
+    }
+    let b = mem.cast<VkBindObj>(bo[0].be);
+    for i in 0..VK_BIND_CACHE {
+        let c = mem.offset(mem.cast<VkSetCache>(mem.addr(b[0].cache)), i);
+        if c[0].layout == p[0].id && c[0].gen == gen { return c; }
+    }
+    let c = mem.offset(mem.cast<VkSetCache>(mem.addr(b[0].cache)), b[0].next);
+    b[0].next = (b[0].next + 1) % VK_BIND_CACHE;
+    vkDoomSets(v, c[0]);
+    c[0] = vkMakeSets(s, v, po, p, bo);
+    c
+}
+
+// ---------------------------------------------------------------- passes
+
+fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
+    let v = vkState(s);
+    vkFrame(v);
+    if rec.desc.color.id != 0 || v[0].acquired { return true; }
     let dev = v[0].device;
     if s[0].resized || v[0].swapchain == 0 {
         match vkSwapchain(s, v) { Ok => {}, Err(e) => { return false; } }
         if v[0].swapchain == 0 { return false; }
+        rec.width = s[0].width;
+        rec.height = s[0].height;
     }
-    let f = v[0].frame;
-    v[0].waitForFences(dev, 1, mem.addr(v[0].fences[f]), 1, 18446744073709551615);
+    let f = v[0].slot;
     var u32 idx = 0;
-    let r = v[0].acquireNextImage(dev, v[0].swapchain, 18446744073709551615, v[0].acquired[f], 0, mem.addr(idx));
+    let r = v[0].acquireNextImage(dev, v[0].swapchain, VK_WHOLE, v[0].acquiredSem[f], 0, mem.addr(idx));
     if r == VK_ERROR_OUT_OF_DATE {
         s[0].resized = true;
         return false;
     }
     if r != VK_SUCCESS && r != VK_SUBOPTIMAL { return false; }
     v[0].imageIndex = idx;
-    v[0].resetFences(dev, 1, mem.addr(v[0].fences[f]));
-    let cb = v[0].cmd[f];
-    v[0].resetCommandBuffer(cb, 0);
-    var bi = VkCommandBufferBeginInfo { sType: 42, next: mem.null<u8>(), flags: 1, inheritance: mem.null<u8>() };
-    v[0].beginCommandBuffer(cb, mem.addr(bi));
-    let img = v[0].images[int(idx)];
-    // UNDEFINED -> TRANSFER_DST_OPTIMAL, after the acquire
-    vkBarrier(v, cb, img, 0, 7, 0, 4096, 4096, 4096);
-    var c = clear;
-    var range = VkImageSubresourceRange { aspectMask: 1, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 };
-    v[0].cmdClearColorImage(cb, img, 7, mem.addr(c), 1, mem.addr(range));
+    v[0].acquired = true;
+    v[0].swapUsed = false;
     true
 }
 
-fn vkEnd(*DevState s) unsafe {
-    let v = mem.cast<Vk>(s[0].be);
-    let f = v[0].frame;
-    // TRANSFER_DST_OPTIMAL -> PRESENT_SRC
-    vkBarrier(v, v[0].cmd[f], v[0].images[int(v[0].imageIndex)], 7, 1000001002, 4096, 0, 4096, 8192);
+// vkEnd translates the pass's encoders into the frame's command buffer.
+fn vkEnd(*DevState s, *PassRec rec) unsafe {
+    let v = vkState(s);
+    let cb = v[0].cmd[v[0].slot];
+    let d = rec[0].desc;
+
+    // every uniform block of the pass fits in the ring's region
+    var need = 0;
+    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount { need += passEncoder(s, i)[0].uniformBytes; }
+    if v[0].ringUsed + need > v[0].ringRegion { vkGrowRing(v, v[0].ringUsed + need).expect("gfx: Vulkan uniform ring"); }
+
+    if v[0].uploads {
+        vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_VERTEX | ACCESS_INDEX | ACCESS_SHADER_READ, STAGE_TRANSFER,
+            STAGE_VERTEX_INPUT | STAGE_VERTEX_SHADER | STAGE_FRAGMENT_SHADER);
+        v[0].uploads = false;
+    }
+
+    // attachments into their layouts
+    var u64 colorView = 0;
+    var u64 colorImage = 0;
+    if d.color.id != 0 {
+        let io = mem.cast<VkImgObj>(s[0].images.get(d.color.id)[0].be);
+        colorView = io[0].iview;
+        colorImage = io[0].image;
+        vkImageBarrier(v, cb, colorImage, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
+            STAGE_FRAGMENT_SHADER | STAGE_VERTEX_SHADER | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
+    } else {
+        let idx = int(v[0].imageIndex);
+        colorView = v[0].views[idx];
+        colorImage = v[0].images[idx];
+        vkImageBarrier(v, cb, colorImage, 1, v[0].swapUsed ? LAYOUT_COLOR : LAYOUT_UNDEFINED, LAYOUT_COLOR,
+            v[0].swapUsed ? ACCESS_COLOR_WRITE : 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
+        v[0].swapUsed = true;
+    }
+    var u64 depthView = 0;
+    var u64 depthImage = 0;
+    if d.depth.id != 0 {
+        let zo = mem.cast<VkImgObj>(s[0].images.get(d.depth.id)[0].be);
+        depthView = zo[0].iview;
+        depthImage = zo[0].image;
+    } else if d.color.id == 0 && s[0].depth {
+        depthView = v[0].depth.iview;
+        depthImage = v[0].depth.image;
+    }
+    if depthImage != 0 {
+        vkImageBarrier(v, cb, depthImage, 2, LAYOUT_DEPTH, LAYOUT_DEPTH, ACCESS_DEPTH_WRITE, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE,
+            STAGE_LATE_TESTS, STAGE_EARLY_TESTS | STAGE_LATE_TESTS);
+    }
+
+    let i32 load = match d.action { Clear => 1, Load => 0, DontCare => 2 };
+    var color = VkRenderingAttachmentInfo {
+        sType: 1000044001, next: mem.null<u8>(), iview: colorView, layout: LAYOUT_COLOR, resolveMode: 0, resolveView: 0, resolveLayout: 0,
+        loadOp: load, storeOp: 0, clear: VkClearValue { v: [d.clear.r, d.clear.g, d.clear.b, d.clear.a] },
+    };
+    var depth = VkRenderingAttachmentInfo {
+        sType: 1000044001, next: mem.null<u8>(), iview: depthView, layout: LAYOUT_DEPTH, resolveMode: 0, resolveView: 0, resolveLayout: 0,
+        loadOp: load, storeOp: 0, clear: VkClearValue { v: [d.clearDepth, 0.0, 0.0, 0.0] },
+    };
+    let w = rec[0].width;
+    let h = rec[0].height;
+    var ri = VkRenderingInfo {
+        sType: 1000044000, next: mem.null<u8>(), flags: 0, area: VkRect2D { x: 0, y: 0, width: u32.wrap(w), height: u32.wrap(h) },
+        layerCount: 1, viewMask: 0, colorCount: 1, colors: mem.addr(color),
+        depth: depthImage != 0 ? mem.addr(depth) : mem.null<VkRenderingAttachmentInfo>(), stencil: mem.null<VkRenderingAttachmentInfo>(),
+    };
+    v[0].cmdBeginRendering(cb, mem.addr(ri));
+    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount {
+        vkReplay(s, v, cb, rec, passEncoder(s, i));
+    }
+    v[0].cmdEndRendering(cb);
+    if d.color.id != 0 {
+        vkImageBarrier(v, cb, colorImage, 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ,
+            STAGE_COLOR_OUTPUT, STAGE_FRAGMENT_SHADER | STAGE_VERTEX_SHADER);
+    }
+}
+
+// vkReplay records one encoder's commands.
+fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e) unsafe {
+    let w = rec[0].width;
+    let h = rec[0].height;
+    var vp = VkViewport { x: 0.0, y: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
+    v[0].cmdSetViewport(cb, 0, 1, mem.addr(vp));
+    var sc = VkRect2D { x: 0, y: 0, width: u32.wrap(w), height: u32.wrap(h) };
+    v[0].cmdSetScissor(cb, 0, 1, mem.addr(sc));
+
+    var po = mem.null<PipelineObj>();
+    var p = mem.null<VkPipeObj>();
+    var u32 pipeId = 0;
+    var bo = mem.null<BindingsObj>();
+    var u32 bindId = 0;
+    var setsDirty = true;
+    var [16]u32 unif;         // ring offsets by uniform slot
+    var [16]u32 dyn;
+    // what is bound: draws that change neither keep it
+    var u64 boundLayout = 0;
+    var [2]u64 boundSets;
+    var [16]u32 boundDyn;
+    let ring = v[0].ring.map;
+    let regionBase = v[0].slot * v[0].ringRegion;
+    let words = e[0].words;
+    let n = e[0].len;
+    var i = 0;
+    while i < n {
+        let op = int(words[i] & 255);
+        if op == OP_DRAW || op == OP_DRAW_INDEXED {
+            if mem.isNull(po) { panic("gfx: draw with no pipeline set"); }
+            if setsDirty {
+                let l = p[0].lay;
+                let c = vkSets(s, v, po, bo);
+                var same = l[0].layout == boundLayout && c[0].sets[0] == boundSets[0] && c[0].sets[1] == boundSets[1];
+                for k in 0..l[0].ndyn {
+                    dyn[k] = unif[l[0].dynSlots[k]];
+                    if dyn[k] != boundDyn[k] { same = false; }
+                }
+                let first = l[0].setUsed[0] ? 0 : 1;
+                let count = (l[0].setUsed[0] ? 1 : 0) + (l[0].setUsed[1] ? 1 : 0);
+                if count > 0 && !same {
+                    v[0].cmdBindDescriptorSets(cb, 0, l[0].layout, u32.wrap(first), u32.wrap(count),
+                        mem.offset(mem.cast<u64>(mem.addr(c[0].sets)), first), u32.wrap(l[0].ndyn), mem.cast<u32>(mem.addr(dyn)));
+                    boundLayout = l[0].layout;
+                    boundSets[0] = c[0].sets[0];
+                    boundSets[1] = c[0].sets[1];
+                    for k in 0..l[0].ndyn { boundDyn[k] = dyn[k]; }
+                }
+                setsDirty = false;
+            }
+            if op == OP_DRAW {
+                v[0].cmdDraw(cb, words[i + 2], words[i + 3], words[i + 1], 0);
+                i += 4;
+            } else {
+                if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
+                v[0].cmdDrawIndexed(cb, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), 0);
+                i += 5;
+            }
+        } else if op == OP_UNIFORMS {
+            let slot = int(words[i] >> 8);
+            let size = int(words[i + 1]);
+            let off = v[0].ringUsed;
+            mem.copy(mem.offset(ring, regionBase + off), mem.cast<u8>(mem.offset(words, i + 2)), size);
+            v[0].ringUsed = off + ((size + VK_UNIFORM_ALIGN - 1) & -VK_UNIFORM_ALIGN);
+            if slot < 16 { unif[slot] = u32.wrap(regionBase + off); }
+            setsDirty = true;
+            i += 2 + (size + 3) / 4;
+        } else if op == OP_PIPELINE {
+            let id = words[i + 1];
+            if id != pipeId {
+                po = s[0].pipelines.get(id);
+                if mem.isNull(po) { panic("gfx: setPipeline with a destroyed pipeline"); }
+                if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
+                    panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
+                }
+                p = mem.cast<VkPipeObj>(po[0].be);
+                pipeId = id;
+                v[0].cmdBindPipeline(cb, 0, p[0].pipeline);
+                setsDirty = true;
+            }
+            i += 2;
+        } else if op == OP_BINDINGS {
+            let id = words[i + 1];
+            if id != bindId {
+                bo = s[0].bindings.get(id);
+                if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
+                bindId = id;
+                vkBindBuffers(s, v, cb, bo);
+                setsDirty = true;
+            }
+            i += 2;
+        } else if op == OP_SCISSOR {
+            let r = clampRect(wordRect(words, i), w, h);
+            var x = VkRect2D { x: i32.wrap(r.x), y: i32.wrap(r.y), width: u32.wrap(r.w), height: u32.wrap(r.h) };
+            v[0].cmdSetScissor(cb, 0, 1, mem.addr(x));
+            i += 5;
+        } else if op == OP_VIEWPORT {
+            var x = VkViewport {
+                x: f32(int(i32.wrap(int(words[i + 1])))), y: f32(int(i32.wrap(int(words[i + 2])))),
+                width: f32(int(i32.wrap(int(words[i + 3])))), height: f32(int(i32.wrap(int(words[i + 4])))), minDepth: 0.0, maxDepth: 1.0,
+            };
+            v[0].cmdSetViewport(cb, 0, 1, mem.addr(x));
+            i += 5;
+        } else {
+            panic("gfx: corrupt command stream (op {op})");
+        }
+    }
+}
+
+fn vkBindBuffers(*DevState s, *Vk v, *u8 cb, *BindingsObj bo) unsafe {
+    let n = bo[0].nvertex;
+    if n > 0 {
+        var [8]u64 bufs;
+        var [8]u64 offs;
+        for k in 0..n {
+            let b = s[0].buffers.get(bo[0].vertex[k].id);
+            if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
+            let vb = mem.cast<VkBufObj>(b[0].be);
+            bufs[k] = vb[0].copies[vb[0].active].buf;
+            offs[k] = u64(bo[0].vertexOffsets[k]);
+        }
+        v[0].cmdBindVertexBuffers(cb, 0, u32.wrap(n), mem.cast<u64>(mem.addr(bufs)), mem.cast<u64>(mem.addr(offs)));
+    }
+    if bo[0].index.id != 0 {
+        let b = s[0].buffers.get(bo[0].index.id);
+        if mem.isNull(b) { panic("gfx: bindings use a destroyed index buffer"); }
+        let ib = mem.cast<VkBufObj>(b[0].be);
+        v[0].cmdBindIndexBuffer(cb, ib[0].copies[ib[0].active].buf, u64(bo[0].indexOffset), 1);
+    }
 }
 
 fn vkCommit(*DevState s) unsafe {
-    let v = mem.cast<Vk>(s[0].be);
-    let f = v[0].frame;
+    let v = vkState(s);
+    if !v[0].open { return; }
+    let f = v[0].slot;
     let cb = v[0].cmd[f];
-    v[0].endCommandBuffer(cb);
-    var u32 stage = 4096;       // the clear (a transfer) waits for the acquire
-    var cbs = cb;
+    let present = v[0].acquired && v[0].swapUsed;
     let idx = int(v[0].imageIndex);
+    if v[0].acquired && !v[0].swapUsed {
+        // acquired but never drawn: present it cleared
+        vkImageBarrier(v, cb, v[0].images[idx], 1, LAYOUT_UNDEFINED, LAYOUT_PRESENT, 0, 0, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
+    } else if present {
+        vkImageBarrier(v, cb, v[0].images[idx], 1, LAYOUT_COLOR, LAYOUT_PRESENT, ACCESS_COLOR_WRITE, 0, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
+    }
+    v[0].endCommandBuffer(cb);
+    var u32 stage = STAGE_COLOR_OUTPUT;
+    var cbs = cb;
+    let acquired = v[0].acquired;
     var si = VkSubmitInfo {
-        sType: 4, next: mem.null<u8>(), waitCount: 1, waitSemaphores: mem.addr(v[0].acquired[f]), waitStages: mem.addr(stage),
-        commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: 1, signalSemaphores: mem.addr(v[0].renderDone[idx]),
+        sType: 4, next: mem.null<u8>(), waitCount: acquired ? 1 : 0, waitSemaphores: mem.addr(v[0].acquiredSem[f]), waitStages: mem.addr(stage),
+        commandBufferCount: 1, commandBuffers: mem.addr(cbs), signalCount: acquired ? 1 : 0, signalSemaphores: mem.addr(v[0].renderDone[idx]),
     };
     v[0].queueSubmit(v[0].queue, 1, mem.addr(si), v[0].fences[f]);
-    var sc = v[0].swapchain;
-    var u32 ii = v[0].imageIndex;
-    var pi = VkPresentInfo {
-        sType: 1000001001, next: mem.null<u8>(), waitCount: 1, waitSemaphores: mem.addr(v[0].renderDone[idx]),
-        swapchainCount: 1, swapchains: mem.addr(sc), imageIndices: mem.addr(ii), results: mem.null<i32>(),
-    };
-    let r = v[0].queuePresent(v[0].queue, mem.addr(pi));
-    if r == VK_ERROR_OUT_OF_DATE || r == VK_SUBOPTIMAL { s[0].resized = true; }
-    v[0].frame = (f + 1) % VK_FRAMES;
+    v[0].submitted[f] = true;
+    v[0].open = false;
+    if acquired {
+        var sc = v[0].swapchain;
+        var u32 ii = v[0].imageIndex;
+        var pi = VkPresentInfo {
+            sType: 1000001001, next: mem.null<u8>(), waitCount: 1, waitSemaphores: mem.addr(v[0].renderDone[idx]),
+            swapchainCount: 1, swapchains: mem.addr(sc), imageIndices: mem.addr(ii), results: mem.null<i32>(),
+        };
+        let r = v[0].queuePresent(v[0].queue, mem.addr(pi));
+        if r == VK_ERROR_OUT_OF_DATE || r == VK_SUBOPTIMAL { s[0].resized = true; }
+        v[0].acquired = false;
+        v[0].swapUsed = false;
+    }
+    v[0].slot = (f + 1) % VK_FRAMES;
+}
+
+// ---------------------------------------------------------------- close
+
+fn vkClose(*DevState s) unsafe {
+    let v = vkState(s);
+    if mem.isNull(mem.cast<u8>(v)) { return; }
+    // what the program did not destroy
+    vkDropAll(s);
+    vkDestroy(v);
+}
+
+// vkDropAll dooms every live object (close() frees them with the rest).
+fn vkDropAll(*DevState s) unsafe {
+    for i in 0..s[0].bindings.used {
+        let id = s[0].bindings.idAt(i);
+        if id != 0 { vkDropBindings(s, s[0].bindings.get(id)); }
+    }
+    for i in 0..s[0].pipelines.used {
+        let id = s[0].pipelines.idAt(i);
+        if id != 0 { vkDropPipeline(s, s[0].pipelines.get(id)); }
+    }
+    for i in 0..s[0].shaders.used {
+        let id = s[0].shaders.idAt(i);
+        if id != 0 { vkDropShader(s, s[0].shaders.get(id)); }
+    }
+    for i in 0..s[0].samplers.used {
+        let id = s[0].samplers.idAt(i);
+        if id != 0 { vkDropSampler(s, s[0].samplers.get(id)); }
+    }
+    for i in 0..s[0].images.used {
+        let id = s[0].images.idAt(i);
+        if id != 0 { vkDropImage(s, s[0].images.get(id)); }
+    }
+    for i in 0..s[0].buffers.used {
+        let id = s[0].buffers.idAt(i);
+        if id != 0 { vkDropBuffer(s, s[0].buffers.get(id)); }
+    }
 }
 
 fn vkDestroy(*Vk v) unsafe {
     let none = mem.null<u8>();
     let dev = v[0].device;
-    if !mem.isNull(dev) && !fnOk(v[0].resetFences) {
+    if !mem.isNull(dev) && !fnOk(v[0].cmdCopyImageToBuffer) {
         // the device's table is incomplete: only destroy it
         if fnOk(v[0].destroyDevice) { v[0].destroyDevice(dev, none); }
     } else if !mem.isNull(dev) {
+        if v[0].open {
+            v[0].endCommandBuffer(v[0].cmd[v[0].slot]);
+        }
         v[0].deviceWaitIdle(dev);
+        vkKillSlot(v, 0);
+        vkKillSlot(v, 1);
         vkDropImages(v);
+        for f in 0..VK_FRAMES {
+            if v[0].staging[f].buf != 0 {
+                v[0].destroyBuffer(dev, v[0].staging[f].buf, none);
+                v[0].freeMemory(dev, v[0].staging[f].mem, none);
+            }
+        }
+        if v[0].ring.buf != 0 {
+            v[0].destroyBuffer(dev, v[0].ring.buf, none);
+            v[0].freeMemory(dev, v[0].ring.mem, none);
+        }
+        for p in v[0].setPools { v[0].destroyDescriptorPool(dev, p, none); }
+        for b in v[0].blocks {
+            v[0].freeMemory(dev, b[0].mem, none);
+            mem.drop(b, 0);
+            free(mem.cast<u8>(b));
+        }
+        ref v[0].blocks.clear();
+        if v[0].emptySetLayout != 0 { v[0].destroySetLayout(dev, v[0].emptySetLayout, none); }
         var i = 0;
         while i < VK_FRAMES {
-            if v[0].acquired[i] != 0 { v[0].destroySemaphore(dev, v[0].acquired[i], none); }
+            if v[0].acquiredSem[i] != 0 { v[0].destroySemaphore(dev, v[0].acquiredSem[i], none); }
             if v[0].fences[i] != 0 { v[0].destroyFence(dev, v[0].fences[i], none); }
             i += 1;
         }
@@ -625,7 +2594,18 @@ fn vkDestroy(*Vk v) unsafe {
         if fnOk(v[0].destroyInstance) { v[0].destroyInstance(v[0].instance, none); }
     }
     // the loader stays loaded: drivers may keep threads running
+    mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 0);
+    mem.drop(mem.cast<List<VkDoomed>>(mem.addr(v[0].doomed)), 1);
+    for l in v[0].layouts {
+        mem.drop(l, 0);
+        free(mem.cast<u8>(l));
+    }
+    mem.drop(mem.addr(v[0].setPools), 0);
+    mem.drop(mem.addr(v[0].layouts), 0);
+    mem.drop(mem.addr(v[0].blocks), 0);
     free(mem.cast<u8>(v));
 }
 
-fn vkClose(*DevState s) unsafe { vkDestroy(mem.cast<Vk>(s[0].be)); }
+fn vkCompare(Compare c) : i32 {
+    match c { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 }
+}

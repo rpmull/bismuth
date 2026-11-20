@@ -1,13 +1,61 @@
 // gfx on macOS: Metal, drawing into a CAMetalLayer set on the window's
-// content view. Vulkan (MoltenVK) can join later through vulkan.bi.
+// content view (or with no window, into images only). Vulkan (MoltenVK)
+// can join later through vulkan.bi.
+//
+// Buffers and the uniform ring are shared-storage MTLBuffers written
+// directly (dynamic buffers have a copy per frame in flight); images are
+// textures filled with replaceRegion; a pipeline is an
+// MTLRenderPipelineState from the stages' MSL, compiled at load, with a
+// vertex descriptor whose buffers sit at index 16 + i, plus a depth
+// stencil state. Each frame is one command buffer; before a frame slot is
+// reused, the command buffer that last used it is waited for.
+//
+// Untested: written and compiled, but not yet run on a Mac (#26).
 
 import std.interop.objc;
 
 const VK_LIB = "libvulkan.1.dylib";
 const VK_SURFACE_EXT = "VK_EXT_metal_surface";
+const MTL_FRAMES = 2;
 
 struct CGSize { f64 w; f64 h; }
 struct MTLClearColor { f64 r; f64 g; f64 b; f64 a; }
+struct MTLViewport { f64 x; f64 y; f64 w; f64 h; f64 znear; f64 zfar; }
+struct MTLScissorRect { u64 x; u64 y; u64 w; u64 h; }
+struct MTLOrigin { u64 x; u64 y; u64 z; }
+struct MTLSize { u64 w; u64 h; u64 d; }
+struct MTLRegion { MTLOrigin origin; MTLSize size; }
+
+// selectors used per draw, looked up once
+struct MtlSel {
+    *u8 setPipeline;
+    *u8 setDepth;
+    *u8 setCull;
+    *u8 setWinding;
+    *u8 setVertexBuffer;
+    *u8 setFragmentBuffer;
+    *u8 setVertexOffset;
+    *u8 setFragmentOffset;
+    *u8 setVertexTexture;
+    *u8 setFragmentTexture;
+    *u8 setVertexSampler;
+    *u8 setFragmentSampler;
+    *u8 setViewport;
+    *u8 setScissor;
+    *u8 draw;
+    *u8 drawIndexed;
+}
+
+struct MtlMem {
+    *u8 buf;
+    *u8 map;
+    int size;
+}
+
+struct MtlDoomed {
+    int kind;      // 1 release an object, 2 free a block
+    *u8 p;
+}
 
 struct Mtl {
     *u8 device;
@@ -15,11 +63,35 @@ struct Mtl {
     *u8 layer;
     *u8 pool;           // the frame's autorelease pool
     *u8 drawable;
-    *u8 cmd;
-    *u8 enc;
+    *u8 cmd;            // the frame's command buffer, retained
+    [2]*u8 last;        // each slot's last command buffer, retained
+    int slot;
+    bool open;
+    *u8 depthTex;       // the window's depth buffer, with Options.depth
+    MtlMem ring;
+    int ringRegion;
+    int ringUsed;
+    [2]List<MtlDoomed> doomed;
+    MtlSel sel;
+}
+
+struct MtlBuf {
+    [2]MtlMem copies;
+    int active;
+}
+
+struct MtlPipe {
+    *u8 state;
+    *u8 depth;
+    u64 primitive;
+    u64 indexType;
+    u64 cull;
+    u64 winding;
 }
 
 fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError { GfxError.Unavailable("Vulkan on macOS (MoltenVK) is not wired up yet") }
+
+fn mtlState(*DevState s) : *Mtl unsafe { mem.cast<Mtl>(s[0].be) }
 
 fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match s[0].backend {
@@ -27,7 +99,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
         Metal => {},
         _ => { return GfxError.Unavailable("{s[0].backend} is not available on macOS; use Metal"); },
     }
-    if n.kind != window.NATIVE_COCOA { return GfxError.Unavailable("Metal needs a Cocoa window"); }
+    if !s[0].headless && n.kind != window.NATIVE_COCOA { return GfxError.Unavailable("Metal needs a Cocoa window"); }
     if !objc.load() { return GfxError.Unavailable("no Objective-C runtime"); }
     let metal = objc.framework("Metal");
     if metal == null { return GfxError.Unavailable("Metal.framework is not there"); }
@@ -38,70 +110,615 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     if mem.isNull(device) { return GfxError.Unavailable("no Metal device"); }
     let pool = objc.poolPush();
     let m = mem.cast<Mtl>(calloc(1, sizeof(Mtl)));
+    mem.write(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 0, List<MtlDoomed>());
+    mem.write(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 1, List<MtlDoomed>());
     m[0].device = device;
     m[0].queue = objc.call(device, "newCommandQueue");
     s[0].adapter = objc.toStr(objc.call(device, "name"));
-    let layer = objc.call(objc.cls("CAMetalLayer"), "layer");
-    objc.call(layer, "retain");
-    objc.msg1(layer, objc.sel("setDevice:"), device);
-    objc.msgU(layer, objc.sel("setPixelFormat:"), 80);            // MTLPixelFormatBGRA8Unorm
-    objc.msgB(layer, objc.sel("setFramebufferOnly:"), true);
-    objc.msgB(layer, objc.sel("setDisplaySyncEnabled:"), s[0].vsync);
-    let k = objc.msgRetF(n.display, objc.sel("backingScaleFactor"));
-    objc.send<extern c fn(*u8, *u8, f64)>()(layer, objc.sel("setContentsScale:"), k);
-    m[0].layer = layer;
-    mtlSize(s, m);
-    objc.msgB(n.window, objc.sel("setWantsLayer:"), true);
-    objc.msg1(n.window, objc.sel("setLayer:"), layer);
-    objc.poolPop(pool);
+    m[0].sel = MtlSel {
+        setPipeline: objc.sel("setRenderPipelineState:"),
+        setDepth: objc.sel("setDepthStencilState:"),
+        setCull: objc.sel("setCullMode:"),
+        setWinding: objc.sel("setFrontFacingWinding:"),
+        setVertexBuffer: objc.sel("setVertexBuffer:offset:atIndex:"),
+        setFragmentBuffer: objc.sel("setFragmentBuffer:offset:atIndex:"),
+        setVertexOffset: objc.sel("setVertexBufferOffset:atIndex:"),
+        setFragmentOffset: objc.sel("setFragmentBufferOffset:atIndex:"),
+        setVertexTexture: objc.sel("setVertexTexture:atIndex:"),
+        setFragmentTexture: objc.sel("setFragmentTexture:atIndex:"),
+        setVertexSampler: objc.sel("setVertexSamplerState:atIndex:"),
+        setFragmentSampler: objc.sel("setFragmentSamplerState:atIndex:"),
+        setViewport: objc.sel("setViewport:"),
+        setScissor: objc.sel("setScissorRect:"),
+        draw: objc.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:"),
+        drawIndexed: objc.sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:"),
+    };
     s[0].be = mem.cast<u8>(m);
+    if s[0].headless {
+        s[0].swapFormat = PixelFormat.Rgba8;
+    } else {
+        s[0].swapFormat = PixelFormat.Bgra8;
+        let layer = objc.call(objc.cls("CAMetalLayer"), "layer");
+        objc.call(layer, "retain");
+        objc.msg1(layer, objc.sel("setDevice:"), device);
+        objc.msgU(layer, objc.sel("setPixelFormat:"), 80);            // MTLPixelFormatBGRA8Unorm
+        objc.msgB(layer, objc.sel("setFramebufferOnly:"), true);
+        objc.msgB(layer, objc.sel("setDisplaySyncEnabled:"), s[0].vsync);
+        let k = objc.msgRetF(n.display, objc.sel("backingScaleFactor"));
+        objc.send<extern c fn(*u8, *u8, f64)>()(layer, objc.sel("setContentsScale:"), k);
+        m[0].layer = layer;
+        mtlSize(s, m);
+        objc.msgB(n.window, objc.sel("setWantsLayer:"), true);
+        objc.msg1(n.window, objc.sel("setLayer:"), layer);
+    }
+    objc.poolPop(pool);
+    match mtlGrowRing(m, 1 << 20) {
+        Ok => {},
+        Err(e) => {
+            sysClose(s);
+            s[0].be = mem.null<u8>();
+            return e;
+        },
+    }
 }
 
 fn mtlSize(*DevState s, *Mtl m) unsafe {
     let size = CGSize { w: f64(s[0].width), h: f64(s[0].height) };
     objc.send<extern c fn(*u8, *u8, CGSize)>()(m[0].layer, objc.sel("setDrawableSize:"), size);
     s[0].resized = false;
+    if s[0].depth {
+        mtlDoomObj(m, m[0].depthTex);
+        m[0].depthTex = mtlTexture(m, s[0].width, s[0].height, PixelFormat.Depth32F, true).or(mem.null<u8>());
+    }
 }
 
-fn sysBegin(*DevState s, Color c) : bool unsafe {
-    let m = mem.cast<Mtl>(s[0].be);
-    if s[0].resized { mtlSize(s, m); }
-    m[0].pool = objc.poolPush();
-    let d = objc.call(m[0].layer, "nextDrawable");
-    if mem.isNull(d) {
-        objc.poolPop(m[0].pool);
-        return false;
+// mtlDoomList is where an object destroyed now waits: the open frame's
+// slot, else the last submitted one's (as in vulkan.bi)
+fn mtlDoomList(*Mtl m) : *List<MtlDoomed> unsafe {
+    let f = m[0].open ? m[0].slot : (m[0].slot + MTL_FRAMES - 1) % MTL_FRAMES;
+    mem.offset(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), f)
+}
+
+fn mtlDoomObj(*Mtl m, *u8 obj) unsafe {
+    if mem.isNull(obj) { return; }
+    ref mtlDoomList(m)[0].push(MtlDoomed { kind: 1, p: obj });
+}
+
+fn mtlDoomFree(*Mtl m, *u8 p) unsafe {
+    ref mtlDoomList(m)[0].push(MtlDoomed { kind: 2, p: p });
+}
+
+fn mtlKillSlot(*Mtl m, int f) unsafe {
+    let l = mem.offset(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), f);
+    for x in l[0] {
+        if x.kind == 1 { objc.call(x.p, "release"); } else { free(x.p); }
     }
-    m[0].drawable = d;
-    let rp = objc.call(objc.cls("MTLRenderPassDescriptor"), "renderPassDescriptor");
-    let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), 0);
-    objc.msg1(ca, objc.sel("setTexture:"), objc.call(d, "texture"));
-    objc.msgU(ca, objc.sel("setLoadAction:"), 2);       // MTLLoadActionClear
-    objc.msgU(ca, objc.sel("setStoreAction:"), 1);      // MTLStoreActionStore
-    let cc = MTLClearColor { r: f64(c.r), g: f64(c.g), b: f64(c.b), a: f64(c.a) };
-    objc.send<extern c fn(*u8, *u8, MTLClearColor)>()(ca, objc.sel("setClearColor:"), cc);
-    m[0].cmd = objc.call(m[0].queue, "commandBuffer");
-    m[0].enc = objc.msg1(m[0].cmd, objc.sel("renderCommandEncoderWithDescriptor:"), rp);
+    ref l[0].clear();
+}
+
+// mtlFrame starts the frame's command buffer, after the slot's last one.
+fn mtlFrame(*Mtl m) unsafe {
+    if m[0].open { return; }
+    let f = m[0].slot;
+    if !mem.isNull(m[0].last[f]) {
+        objc.call(m[0].last[f], "waitUntilCompleted");
+        objc.call(m[0].last[f], "release");
+        m[0].last[f] = mem.null<u8>();
+    }
+    mtlKillSlot(m, f);
+    m[0].ringUsed = 0;
+    m[0].pool = objc.poolPush();
+    m[0].cmd = objc.call(objc.call(m[0].queue, "commandBuffer"), "retain");
+    m[0].open = true;
+}
+
+fn mtlBuffer(*Mtl m, int size, Slice<u8> data) : MtlMem ! GfxError unsafe {
+    // MTLResourceStorageModeShared, write-combined CPU cache mode
+    let opts = u64(1);
+    var buf = mem.null<u8>();
+    if data.len() > 0 {
+        buf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64) : *u8>()(m[0].device, objc.sel("newBufferWithBytes:length:options:"), data.data(), u64(data.len()), opts);
+    } else {
+        buf = objc.send<extern c fn(*u8, *u8, u64, u64) : *u8>()(m[0].device, objc.sel("newBufferWithLength:options:"), u64(size), opts);
+    }
+    if mem.isNull(buf) { return GfxError.Failed("newBuffer of {size} bytes failed"); }
+    MtlMem { buf: buf, map: objc.call(buf, "contents"), size: size }
+}
+
+fn mtlGrowRing(*Mtl m, int size) : void ! GfxError unsafe {
+    var region = m[0].ringRegion * 2;
+    if region < size { region = size; }
+    let nb = mtlBuffer(m, region * MTL_FRAMES, noBytes())?;
+    mtlDoomObj(m, m[0].ring.buf);
+    m[0].ring = nb;
+    m[0].ringRegion = region;
+}
+
+fn mtlFormat(PixelFormat f) : u64 {
+    match f { Rgba8 => 70, Bgra8 => 80, R8 => 10, Rgba16F => 115, Rgba32F => 125, Depth32F => 252, _ => 0 }
+}
+
+fn mtlVertexFormat(ShaderVertexFormat f) : u64 {
+    match f {
+        Float => 28, Float2 => 29, Float3 => 30, Float4 => 31, Int => 32, Int2 => 33, Int3 => 34, Int4 => 35,
+        Uint => 36, Uint2 => 37, Uint3 => 38, Uint4 => 39, Unorm8x4 => 9, None => 0,
+    }
+}
+
+fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target) : *u8 ! GfxError unsafe {
+    let td = objc.send<extern c fn(*u8, *u8, u64, u64, u64, i8) : *u8>()(objc.cls("MTLTextureDescriptor"),
+        objc.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), mtlFormat(f), u64(w), u64(h), 0);
+    var usage = u64(1);                      // ShaderRead
+    if target { usage = usage | 4; }         // RenderTarget
+    objc.msgU(td, objc.sel("setUsage:"), usage);
+    if isDepth(f) { objc.msgU(td, objc.sel("setStorageMode:"), 2); }      // Private
+    let tex = objc.msg1(m[0].device, objc.sel("newTextureWithDescriptor:"), td);
+    if mem.isNull(tex) { return GfxError.Failed("newTextureWithDescriptor ({w}x{h} {f}) failed"); }
+    tex
+}
+
+fn mtlReplace(*u8 tex, int w, int h, int ps, Slice<u8> data) unsafe {
+    let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(w), h: u64(h), d: 1 } };
+    objc.send<extern c fn(*u8, *u8, MTLRegion, u64, *u8, u64)>()(tex, objc.sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
+        region, 0, data.data(), u64(w * ps));
+}
+
+// ---------------------------------------------------------------- objects
+
+fn sysBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let b = mem.cast<MtlBuf>(calloc(1, sizeof(MtlBuf)));
+    let copies = o.dynamic ? 2 : 1;
+    for i in 0..copies {
+        match mtlBuffer(m, o.size, i == 0 ? data : noBytes()) {
+            Ok(x) => { b[0].copies[i] = x; },
+            Err(e) => {
+                if i == 1 { objc.call(b[0].copies[0].buf, "release"); }
+                free(mem.cast<u8>(b));
+                return e;
+            },
+        }
+    }
+    if o.dynamic && data.len() > 0 { o.frameUpdated = s[0].frame; }
+    o.be = mem.cast<u8>(b);
+}
+
+fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
+    let m = mtlState(s);
+    mtlFrame(m);
+    let b = mem.cast<MtlBuf>(o[0].be);
+    let next = 1 - b[0].active;
+    if data.len() > b[0].copies[next].size {
+        var size = b[0].copies[next].size * 2;
+        while size < data.len() { size *= 2; }
+        mtlDoomObj(m, b[0].copies[next].buf);
+        b[0].copies[next] = mtlBuffer(m, size, noBytes()).expect("gfx: growing a Metal buffer");
+        if size > o[0].size { o[0].size = size; }
+    }
+    mem.copy(b[0].copies[next].map, data.data(), data.len());
+    b[0].active = next;
+}
+
+fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
+    let m = mtlState(s);
+    let b = mem.cast<MtlBuf>(o[0].be);
+    mtlDoomObj(m, b[0].copies[0].buf);
+    mtlDoomObj(m, b[0].copies[1].buf);
+    mtlDoomFree(m, o[0].be);
+}
+
+fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget)?;
+    if data.len() > 0 { mtlReplace(tex, o.width, o.height, formatSize(o.format), data); }
+    o.be = tex;
+}
+
+fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
+    // replaceRegion is immediate: wait for the frames that may sample it
+    let m = mtlState(s);
+    for f in 0..MTL_FRAMES {
+        if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "waitUntilCompleted"); }
+    }
+    mtlReplace(o[0].be, o[0].width, o[0].height, formatSize(o[0].format), data);
+}
+
+fn sysDropImage(*DevState s, *ImageObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
+
+fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
+    let m = mtlState(s);
+    if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
+    if !mem.isNull(m[0].drawable) { return GfxError.Invalid("readImage after a pass into the window: commit() first"); }
+    mtlFrame(m);
+    let blit = objc.call(m[0].cmd, "blitCommandEncoder");
+    objc.msg1(blit, objc.sel("synchronizeResource:"), o[0].be);
+    objc.call(blit, "endEncoding");
+    let cmd = m[0].cmd;
+    objc.call(cmd, "commit");
+    objc.call(cmd, "waitUntilCompleted");
+    let f = m[0].slot;
+    if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "release"); }
+    m[0].last[f] = cmd;
+    m[0].cmd = mem.null<u8>();
+    m[0].open = false;
+    objc.poolPop(m[0].pool);
+    let ps = formatSize(o[0].format);
+    let n = o[0].width * o[0].height * ps;
+    let buf = calloc(n, 1);
+    defer free(buf);
+    let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(o[0].width), h: u64(o[0].height), d: 1 } };
+    objc.send<extern c fn(*u8, *u8, *u8, u64, MTLRegion, u64)>()(o[0].be, objc.sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
+        buf, u64(o[0].width * ps), region, 0);
+    var out = List<u8>.withCapacity(n);
+    for i in 0..n { ref out.push(buf[i]); }
+    out
+}
+
+fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let sd = objc.call(objc.call(objc.cls("MTLSamplerDescriptor"), "alloc"), "init");
+    let filter = u64(o.desc.filter == Filter.Linear ? 1 : 0);
+    let wrap = u64(match o.desc.wrap { Clamp => 0, Repeat => 2, Mirror => 3 });
+    objc.msgU(sd, objc.sel("setMinFilter:"), filter);
+    objc.msgU(sd, objc.sel("setMagFilter:"), filter);
+    objc.msgU(sd, objc.sel("setSAddressMode:"), wrap);
+    objc.msgU(sd, objc.sel("setTAddressMode:"), wrap);
+    let smp = objc.msg1(m[0].device, objc.sel("newSamplerStateWithDescriptor:"), sd);
+    objc.call(sd, "release");
+    if mem.isNull(smp) { return GfxError.Failed("newSamplerStateWithDescriptor failed"); }
+    o.be = smp;
+}
+
+fn sysDropSampler(*DevState s, *SamplerObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
+
+fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let pool = objc.poolPush();
+    defer objc.poolPop(pool);
+    let src = cz(o.code.msl);
+    defer free(src);
+    let ns = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), src);
+    var err = mem.null<u8>();
+    let lib = objc.send<extern c fn(*u8, *u8, *u8, *u8, **u8) : *u8>()(m[0].device, objc.sel("newLibraryWithSource:options:error:"),
+        ns, mem.null<u8>(), mem.addr(err));
+    if mem.isNull(lib) {
+        let why = mem.isNull(err) ? "" : objc.toStr(objc.call(err, "localizedDescription"));
+        return GfxError.Failed("compiling {o.code.name}'s MSL failed: {why}");
+    }
+    let name = cz(o.code.entry);
+    defer free(name);
+    let fname = objc.msg1(objc.cls("NSString"), objc.sel("stringWithUTF8String:"), name);
+    let func = objc.msg1(lib, objc.sel("newFunctionWithName:"), fname);
+    objc.call(lib, "release");
+    if mem.isNull(func) { return GfxError.Failed("{o.code.name}'s MSL has no function {o.code.entry}"); }
+    o.be = func;
+}
+
+fn sysDropShader(*DevState s, *ShaderObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
+
+fn mtlBlendFactors(Blend b) : [4]u64 {
+    // src color, dst color, src alpha, dst alpha: Zero 0, One 1, SourceAlpha 4, OneMinusSourceAlpha 5
+    match b {
+        None => [1, 0, 1, 0],
+        Alpha => [4, 5, 1, 5],
+        Premultiplied => [1, 5, 1, 5],
+        Additive => [4, 1, 1, 1],
+    }
+}
+
+fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    let d = o.desc;
+    let pool = objc.poolPush();
+    defer objc.poolPop(pool);
+    let pd = objc.call(objc.call(objc.cls("MTLRenderPipelineDescriptor"), "alloc"), "init");
+    defer objc.call(pd, "release");
+    objc.msg1(pd, objc.sel("setVertexFunction:"), s[0].shaders.get(o.vs.id)[0].be);
+    objc.msg1(pd, objc.sel("setFragmentFunction:"), s[0].shaders.get(o.fs.id)[0].be);
+    let ca = objc.msgU(objc.call(pd, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), 0);
+    objc.msgU(ca, objc.sel("setPixelFormat:"), mtlFormat(d.colorFormat));
+    if d.blend != Blend.None {
+        let f = mtlBlendFactors(d.blend);
+        objc.msgB(ca, objc.sel("setBlendingEnabled:"), true);
+        objc.msgU(ca, objc.sel("setSourceRGBBlendFactor:"), f[0]);
+        objc.msgU(ca, objc.sel("setDestinationRGBBlendFactor:"), f[1]);
+        objc.msgU(ca, objc.sel("setSourceAlphaBlendFactor:"), f[2]);
+        objc.msgU(ca, objc.sel("setDestinationAlphaBlendFactor:"), f[3]);
+    }
+    if d.depthFormat != PixelFormat.None { objc.msgU(pd, objc.sel("setDepthAttachmentPixelFormat:"), mtlFormat(d.depthFormat)); }
+    let vd = objc.call(objc.cls("MTLVertexDescriptor"), "vertexDescriptor");
+    let attrs = objc.call(vd, "attributes");
+    for i in 0..int(d.vertex.attrCount) {
+        let a = d.vertex.attrs[i];
+        let x = objc.msgU(attrs, objc.sel("objectAtIndexedSubscript:"), u64(int(a.location)));
+        objc.msgU(x, objc.sel("setFormat:"), mtlVertexFormat(a.format));
+        objc.msgU(x, objc.sel("setOffset:"), u64(int(a.offset)));
+        objc.msgU(x, objc.sel("setBufferIndex:"), u64(16 + int(a.buffer)));
+    }
+    let layouts = objc.call(vd, "layouts");
+    for i in 0..int(d.vertex.bufferCount) {
+        let b = d.vertex.buffers[i];
+        let x = objc.msgU(layouts, objc.sel("objectAtIndexedSubscript:"), u64(16 + i));
+        objc.msgU(x, objc.sel("setStride:"), u64(int(b.stride)));
+        objc.msgU(x, objc.sel("setStepFunction:"), b.instance ? 2 : 1);
+    }
+    objc.msg1(pd, objc.sel("setVertexDescriptor:"), vd);
+    var err = mem.null<u8>();
+    let state = objc.send<extern c fn(*u8, *u8, *u8, **u8) : *u8>()(m[0].device, objc.sel("newRenderPipelineStateWithDescriptor:error:"), pd, mem.addr(err));
+    if mem.isNull(state) {
+        let why = mem.isNull(err) ? "" : objc.toStr(objc.call(err, "localizedDescription"));
+        return GfxError.Failed("newRenderPipelineState ({d.vertex.name}, {d.fragment.name}) failed: {why}");
+    }
+    let dd = objc.call(objc.call(objc.cls("MTLDepthStencilDescriptor"), "alloc"), "init");
+    let test = d.depthFormat != PixelFormat.None && (d.depthCompare != Compare.Always || d.depthWrite);
+    let cmp = u64(match d.depthCompare { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 });
+    objc.msgU(dd, objc.sel("setDepthCompareFunction:"), test ? cmp : 7);
+    objc.msgB(dd, objc.sel("setDepthWriteEnabled:"), test && d.depthWrite);
+    let ds = objc.msg1(m[0].device, objc.sel("newDepthStencilStateWithDescriptor:"), dd);
+    objc.call(dd, "release");
+    let p = mem.cast<MtlPipe>(calloc(1, sizeof(MtlPipe)));
+    p[0].state = state;
+    p[0].depth = ds;
+    p[0].primitive = match d.primitive { Points => 0, Lines => 1, LineStrip => 2, Triangles => 3, TriangleStrip => 4 };
+    p[0].indexType = d.indexType == IndexType.U16 ? 0 : 1;
+    p[0].cull = match d.cull { None => 0, Front => 1, Back => 2 };
+    p[0].winding = d.frontFace == Winding.Ccw ? 1 : 0;
+    o.be = mem.cast<u8>(p);
+}
+
+fn sysDropPipeline(*DevState s, *PipelineObj o) unsafe {
+    let m = mtlState(s);
+    let p = mem.cast<MtlPipe>(o[0].be);
+    mtlDoomObj(m, p[0].state);
+    mtlDoomObj(m, p[0].depth);
+    mtlDoomFree(m, o[0].be);
+}
+
+fn sysBindings(*DevState s, ref BindingsObj o) : void ! GfxError {}
+fn sysDropBindings(*DevState s, *BindingsObj o) {}
+
+// ---------------------------------------------------------------- passes
+
+fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
+    let m = mtlState(s);
+    mtlFrame(m);
+    if rec.desc.color.id != 0 || !mem.isNull(m[0].drawable) { return true; }
+    if s[0].resized { mtlSize(s, m); }
+    let d = objc.call(m[0].layer, "nextDrawable");
+    if mem.isNull(d) { return false; }
+    m[0].drawable = objc.call(d, "retain");
     true
 }
 
-fn sysEnd(*DevState s) unsafe {
-    let m = mem.cast<Mtl>(s[0].be);
-    objc.call(m[0].enc, "endEncoding");
+fn sysEnd(*DevState s, *PassRec rec) unsafe {
+    let m = mtlState(s);
+    let desc = rec[0].desc;
+    var need = 0;
+    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount { need += passEncoder(s, i)[0].uniformBytes; }
+    if m[0].ringUsed + need > m[0].ringRegion { mtlGrowRing(m, m[0].ringUsed + need).expect("gfx: Metal uniform ring"); }
+
+    let rp = objc.call(objc.cls("MTLRenderPassDescriptor"), "renderPassDescriptor");
+    let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), 0);
+    var target = mem.null<u8>();
+    var depth = mem.null<u8>();
+    if desc.color.id != 0 {
+        target = s[0].images.get(desc.color.id)[0].be;
+    } else {
+        target = objc.call(m[0].drawable, "texture");
+        depth = m[0].depthTex;
+    }
+    if desc.depth.id != 0 { depth = s[0].images.get(desc.depth.id)[0].be; }
+    let load = u64(match desc.action { Clear => 2, Load => 1, DontCare => 0 });
+    objc.msg1(ca, objc.sel("setTexture:"), target);
+    objc.msgU(ca, objc.sel("setLoadAction:"), load);
+    objc.msgU(ca, objc.sel("setStoreAction:"), 1);
+    let cc = MTLClearColor { r: f64(desc.clear.r), g: f64(desc.clear.g), b: f64(desc.clear.b), a: f64(desc.clear.a) };
+    objc.send<extern c fn(*u8, *u8, MTLClearColor)>()(ca, objc.sel("setClearColor:"), cc);
+    if !mem.isNull(depth) {
+        let da = objc.call(rp, "depthAttachment");
+        objc.msg1(da, objc.sel("setTexture:"), depth);
+        objc.msgU(da, objc.sel("setLoadAction:"), load);
+        objc.msgU(da, objc.sel("setStoreAction:"), 1);
+        objc.send<extern c fn(*u8, *u8, f64)>()(da, objc.sel("setClearDepth:"), f64(desc.clearDepth));
+    }
+    let enc = objc.msg1(m[0].cmd, objc.sel("renderCommandEncoderWithDescriptor:"), rp);
+    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount {
+        mtlReplay(s, m, enc, rec, passEncoder(s, i));
+    }
+    objc.call(enc, "endEncoding");
+}
+
+fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e) unsafe {
+    let sl = m[0].sel;
+    let w = rec[0].width;
+    let h = rec[0].height;
+    let setPtr = objc.send<extern c fn(*u8, *u8, *u8)>();
+    let setU = objc.send<extern c fn(*u8, *u8, u64)>();
+    let setBuf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64)>();
+    let setAt = objc.send<extern c fn(*u8, *u8, *u8, u64)>();
+    let setViewport = objc.send<extern c fn(*u8, *u8, MTLViewport)>();
+    let setScissor = objc.send<extern c fn(*u8, *u8, MTLScissorRect)>();
+    let draw = objc.send<extern c fn(*u8, *u8, u64, u64, u64, u64)>();
+    let drawIdx = objc.send<extern c fn(*u8, *u8, u64, u64, u64, *u8, u64, u64, i64, u64)>();
+    setViewport(enc, sl.setViewport, MTLViewport { x: 0.0, y: 0.0, w: f64(w), h: f64(h), znear: 0.0, zfar: 1.0 });
+    setScissor(enc, sl.setScissor, MTLScissorRect { x: 0, y: 0, w: u64(w), h: u64(h) });
+
+    var po = mem.null<PipelineObj>();
+    var p = mem.null<MtlPipe>();
+    var u32 pipeId = 0;
+    var bo = mem.null<BindingsObj>();
+    var u32 bindId = 0;
+    var unifDirty = true;
+    var texDirty = true;
+    var [16]u64 unif;
+    let ring = m[0].ring;
+    let regionBase = m[0].slot * m[0].ringRegion;
+    let words = e[0].words;
+    let n = e[0].len;
+    var i = 0;
+    while i < n {
+        let op = int(words[i] & 255);
+        if op == OP_DRAW || op == OP_DRAW_INDEXED {
+            if mem.isNull(po) { panic("gfx: draw with no pipeline set"); }
+            if unifDirty {
+                for k in 0..po[0].nuniforms {
+                    let u = po[0].uniforms[k];
+                    setBuf(enc, u.stage == 0 ? sl.setVertexBuffer : sl.setFragmentBuffer, ring.buf, unif[u.slot], u64(u.metal));
+                }
+                unifDirty = false;
+            }
+            if texDirty {
+                mtlBindTextures(s, enc, sl, po, bo);
+                texDirty = false;
+            }
+            if op == OP_DRAW {
+                draw(enc, sl.draw, p[0].primitive, u64(words[i + 1]), u64(words[i + 2]), u64(words[i + 3]));
+                i += 4;
+            } else {
+                if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
+                let ib = s[0].buffers.get(bo[0].index.id);
+                if mem.isNull(ib) { panic("gfx: bindings use a destroyed index buffer"); }
+                let x = mem.cast<MtlBuf>(ib[0].be);
+                let isz = p[0].indexType == 0 ? 2 : 4;
+                let off = u64(bo[0].indexOffset + int(words[i + 2]) * isz);
+                drawIdx(enc, sl.drawIndexed, p[0].primitive, u64(words[i + 1]), p[0].indexType, x[0].copies[x[0].active].buf, off,
+                    u64(words[i + 4]), i64(int(i32.wrap(int(words[i + 3])))), 0);
+                i += 5;
+            }
+        } else if op == OP_UNIFORMS {
+            let slot = int(words[i] >> 8);
+            let size = int(words[i + 1]);
+            let off = m[0].ringUsed;
+            mem.copy(mem.offset(ring.map, regionBase + off), mem.cast<u8>(mem.offset(words, i + 2)), size);
+            m[0].ringUsed = off + ((size + 255) & -256);
+            if slot < 16 { unif[slot] = u64(regionBase + off); }
+            unifDirty = true;
+            i += 2 + (size + 3) / 4;
+        } else if op == OP_PIPELINE {
+            let id = words[i + 1];
+            if id != pipeId {
+                po = s[0].pipelines.get(id);
+                if mem.isNull(po) { panic("gfx: setPipeline with a destroyed pipeline"); }
+                if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
+                    panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
+                }
+                p = mem.cast<MtlPipe>(po[0].be);
+                pipeId = id;
+                setPtr(enc, sl.setPipeline, p[0].state);
+                setPtr(enc, sl.setDepth, p[0].depth);
+                setU(enc, sl.setCull, p[0].cull);
+                setU(enc, sl.setWinding, p[0].winding);
+                unifDirty = true;
+                texDirty = true;
+            }
+            i += 2;
+        } else if op == OP_BINDINGS {
+            let id = words[i + 1];
+            if id != bindId {
+                bo = s[0].bindings.get(id);
+                if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
+                bindId = id;
+                for k in 0..bo[0].nvertex {
+                    let b = s[0].buffers.get(bo[0].vertex[k].id);
+                    if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
+                    let x = mem.cast<MtlBuf>(b[0].be);
+                    setBuf(enc, sl.setVertexBuffer, x[0].copies[x[0].active].buf, u64(bo[0].vertexOffsets[k]), u64(16 + k));
+                }
+                texDirty = true;
+            }
+            i += 2;
+        } else if op == OP_SCISSOR {
+            let r = clampRect(wordRect(words, i), w, h);
+            setScissor(enc, sl.setScissor, MTLScissorRect { x: u64(r.x), y: u64(r.y), w: u64(r.w), h: u64(r.h) });
+            i += 5;
+        } else if op == OP_VIEWPORT {
+            let r = wordRect(words, i);
+            setViewport(enc, sl.setViewport, MTLViewport { x: f64(r.x), y: f64(r.y), w: f64(r.w), h: f64(r.h), znear: 0.0, zfar: 1.0 });
+            i += 5;
+        } else {
+            panic("gfx: corrupt command stream (op {op})");
+        }
+    }
+}
+
+fn mtlBindTextures(*DevState s, *u8 enc, MtlSel sl, *PipelineObj po, *BindingsObj bo) unsafe {
+    let setAt = objc.send<extern c fn(*u8, *u8, *u8, u64)>();
+    for stage in 0..2 {
+        let code = stage == 0 ? po[0].desc.vertex : po[0].desc.fragment;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            let k = int(b.slot);
+            if b.kind == ShaderBindingKind.Texture {
+                if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
+                let io = s[0].images.get(bo[0].images[k].id);
+                if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+                setAt(enc, stage == 0 ? sl.setVertexTexture : sl.setFragmentTexture, io[0].be, u64(int(b.metal)));
+            } else if b.kind == ShaderBindingKind.Sampler {
+                if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
+                let so = s[0].samplers.get(bo[0].samplers[k].id);
+                if mem.isNull(so) { panic("gfx: bindings use a destroyed sampler"); }
+                setAt(enc, stage == 0 ? sl.setVertexSampler : sl.setFragmentSampler, so[0].be, u64(int(b.metal)));
+            }
+        }
+    }
 }
 
 fn sysCommit(*DevState s) unsafe {
-    let m = mem.cast<Mtl>(s[0].be);
-    objc.msg1(m[0].cmd, objc.sel("presentDrawable:"), m[0].drawable);
+    let m = mtlState(s);
+    if !m[0].open { return; }
+    if !mem.isNull(m[0].drawable) {
+        objc.msg1(m[0].cmd, objc.sel("presentDrawable:"), m[0].drawable);
+        objc.call(m[0].drawable, "release");
+        m[0].drawable = mem.null<u8>();
+    }
     objc.call(m[0].cmd, "commit");
+    let f = m[0].slot;
+    if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "release"); }
+    m[0].last[f] = m[0].cmd;
+    m[0].cmd = mem.null<u8>();
+    m[0].open = false;
     objc.poolPop(m[0].pool);
+    m[0].slot = (f + 1) % MTL_FRAMES;
 }
 
 fn sysClose(*DevState s) unsafe {
-    let m = mem.cast<Mtl>(s[0].be);
+    let m = mtlState(s);
     if mem.isNull(mem.cast<u8>(m)) { return; }
-    objc.call(m[0].layer, "release");
+    if m[0].open { sysCommit(s); }
+    for f in 0..MTL_FRAMES {
+        if !mem.isNull(m[0].last[f]) {
+            objc.call(m[0].last[f], "waitUntilCompleted");
+            objc.call(m[0].last[f], "release");
+        }
+    }
+    for i in 0..s[0].pipelines.used {
+        let id = s[0].pipelines.idAt(i);
+        if id != 0 { sysDropPipeline(s, s[0].pipelines.get(id)); }
+    }
+    for i in 0..s[0].shaders.used {
+        let id = s[0].shaders.idAt(i);
+        if id != 0 { sysDropShader(s, s[0].shaders.get(id)); }
+    }
+    for i in 0..s[0].samplers.used {
+        let id = s[0].samplers.idAt(i);
+        if id != 0 { sysDropSampler(s, s[0].samplers.get(id)); }
+    }
+    for i in 0..s[0].images.used {
+        let id = s[0].images.idAt(i);
+        if id != 0 { sysDropImage(s, s[0].images.get(id)); }
+    }
+    for i in 0..s[0].buffers.used {
+        let id = s[0].buffers.idAt(i);
+        if id != 0 { sysDropBuffer(s, s[0].buffers.get(id)); }
+    }
+    mtlKillSlot(m, 0);
+    mtlKillSlot(m, 1);
+    if !mem.isNull(m[0].ring.buf) { objc.call(m[0].ring.buf, "release"); }
+    if !mem.isNull(m[0].depthTex) { objc.call(m[0].depthTex, "release"); }
+    if !mem.isNull(m[0].layer) { objc.call(m[0].layer, "release"); }
     objc.call(m[0].queue, "release");
     objc.call(m[0].device, "release");
+    mem.drop(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 0);
+    mem.drop(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 1);
     free(mem.cast<u8>(m));
 }

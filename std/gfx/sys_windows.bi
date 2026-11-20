@@ -30,18 +30,75 @@ fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError unsafe {
 fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     match s[0].backend {
         Auto => {
+            // Vulkan, then Direct3D 12, then Direct3D 11 (with WARP, it always works)
             s[0].backend = Backend.Vulkan;
             match vkOpen(s, n) { Ok => { return; }, Err(e) => {} }
+            s[0].backend = Backend.D3D12;
+            match d12Open(s, n) { Ok => { return; }, Err(e) => {} }
             s[0].backend = Backend.D3D11;
             d3dOpen(s, n)
         },
         Vulkan => vkOpen(s, n),
+        D3D12 => d12Open(s, n),
         D3D11 => d3dOpen(s, n),
         Metal => GfxError.Unavailable("Metal is not available on Windows"),
     }
 }
 
-fn sysBegin(*DevState s, Color c) : bool unsafe { s[0].backend == Backend.Vulkan ? vkBegin(s, c) : d3dBegin(s, c) }
-fn sysEnd(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkEnd(s); } else { d3dEnd(s); } }
-fn sysCommit(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkCommit(s); } else { d3dCommit(s); } }
-fn sysClose(*DevState s) unsafe { if s[0].backend == Backend.Vulkan { vkClose(s); } else { d3dClose(s); } }
+fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
+    match s[0].backend { Vulkan => vkBegin(s, ref rec), D3D12 => d12Begin(s, ref rec), _ => d3dBegin(s, ref rec) }
+}
+fn sysEnd(*DevState s, *PassRec rec) unsafe {
+    match s[0].backend { Vulkan => vkEnd(s, rec), D3D12 => d12End(s, rec), _ => d3dEnd(s, rec) }
+}
+fn sysCommit(*DevState s) unsafe {
+    match s[0].backend { Vulkan => vkCommit(s), D3D12 => d12Commit(s), _ => d3dCommit(s) }
+}
+fn sysClose(*DevState s) unsafe {
+    match s[0].backend { Vulkan => vkClose(s), D3D12 => d12Close(s), _ => d3dClose(s) }
+}
+fn sysBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkBuffer(s, ref o, data), D3D12 => d12Buffer(s, ref o, data), _ => d3dBuffer(s, ref o, data) }
+}
+fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkImage(s, ref o, data), D3D12 => d12Image(s, ref o, data), _ => d3dImage(s, ref o, data) }
+}
+fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkSampler(s, ref o), D3D12 => d12Sampler(s, ref o), _ => d3dSampler(s, ref o) }
+}
+fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkShader(s, ref o), D3D12 => d12Shader(s, ref o), _ => d3dShader(s, ref o) }
+}
+fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkPipeline(s, ref o), D3D12 => d12Pipeline(s, ref o), _ => d3dPipeline(s, ref o) }
+}
+fn sysBindings(*DevState s, ref BindingsObj o) : void ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkBindings(s, ref o), D3D12 => d12Bindings(s, ref o), _ => d3dBindings(s, ref o) }
+}
+fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
+    match s[0].backend { Vulkan => vkUpdate(s, o, data), D3D12 => d12Update(s, o, data), _ => d3dUpdate(s, o, data) }
+}
+fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
+    match s[0].backend { Vulkan => vkUpdateImage(s, o, data), D3D12 => d12UpdateImage(s, o, data), _ => d3dUpdateImage(s, o, data) }
+}
+fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkReadImage(s, o), D3D12 => d12ReadImage(s, o), _ => d3dReadImage(s, o) }
+}
+fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropBuffer(s, o), D3D12 => d12DropBuffer(s, o), _ => d3dDropBuffer(s, o) }
+}
+fn sysDropImage(*DevState s, *ImageObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropImage(s, o), D3D12 => d12DropImage(s, o), _ => d3dDropImage(s, o) }
+}
+fn sysDropSampler(*DevState s, *SamplerObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropSampler(s, o), D3D12 => d12DropSampler(s, o), _ => d3dDropSampler(s, o) }
+}
+fn sysDropShader(*DevState s, *ShaderObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropShader(s, o), D3D12 => d12DropShader(s, o), _ => d3dDropShader(s, o) }
+}
+fn sysDropPipeline(*DevState s, *PipelineObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropPipeline(s, o), D3D12 => d12DropPipeline(s, o), _ => d3dDropPipeline(s, o) }
+}
+fn sysDropBindings(*DevState s, *BindingsObj o) unsafe {
+    match s[0].backend { Vulkan => vkDropBindings(s, o), D3D12 => d12DropBindings(s, o), _ => d3dDropBindings(s, o) }
+}

@@ -1,0 +1,121 @@
+# Runs bench/gfx by hand: std.gfx (gfxbench.bi) against bgfx (bgfxbench.cpp)
+# on the same scenes, per backend, on the Windows runner (torus: AMD RX
+# 6600 XT) and, when asked, for std.gfx alone on the x86-64 Linux runner. Both draw on
+# headless devices, so the runners' service sessions are enough. bgfx is
+# not built here: the runner needs a bgfx checkout with its Release x64
+# libraries built (genie vs2022), named by the bgfx input. Results are in
+# the jobs' logs and in the bench-gfx artifact; bench/gfx/RESULTS.md has
+# the reference numbers and bench/gfx/results.py turns the TSV into its
+# tables.
+name: bench-gfx
+on:
+  workflow_dispatch:
+    inputs:
+      secs:
+        description: Seconds measured per case and run
+        default: "5"
+      warmup:
+        description: Seconds of warm-up per case and run
+        default: "1"
+      runs:
+        description: Runs per case (the median is kept)
+        default: "3"
+      only:
+        description: Benchmarks to run (drawstress submit threads frame churn; empty for all)
+        default: ""
+      backends:
+        description: Windows backends
+        default: "vulkan d3d12 d3d11"
+      bgfx:
+        description: The bgfx checkout on the Windows runner (empty to skip bgfx)
+        default: 'C:\Projects\claymore\external\bgfx'
+      linux:
+        description: Also run std.gfx on the Linux runner's GPU
+        type: boolean
+        default: false
+# one benchmark run at a time: two would share torus's GPU and skew both
+concurrency:
+  group: bench-gfx
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: [ubuntu-24.04, x64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Go
+        run: bash tools/ci/setup-go.sh
+      # bic for this commit, kept on the runner host beside the job folders
+      # (the runner sweeps only those), so dispatching the same commit
+      # again skips the Go build
+      - name: gfxbench
+        run: |
+          cache=$(cd "$GITHUB_WORKSPACE/.." && pwd)/.bic-cache/${{ github.sha }}
+          if [ -x "$cache/bic" ]; then cp "$cache/bic" bic; else go build -o bic ./cmd/bic && mkdir -p "$cache" && cp bic "$cache/"; fi
+          find "$(dirname "$cache")" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+          mkdir -p out
+          ./bic build --no-lint -O 3 -o out/gfxbench bench/gfx/gfxbench.bi
+          ./bic build --no-lint -O 3 --target windows -o out/gfxbench.exe bench/gfx/gfxbench.bi
+      - name: std.gfx on Linux (Vulkan)
+        if: ${{ inputs.linux == true || inputs.linux == 'true' }}
+        env:
+          SECS: ${{ inputs.secs }}
+          WARMUP: ${{ inputs.warmup }}
+          RUNS: ${{ inputs.runs }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          out/gfxbench --backend vulkan --secs "$SECS" --warmup "$WARMUP" --runs "$RUNS" $ONLY | tee out/linux.tsv \
+            || echo "no Vulkan device on this runner"
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: gfxbench
+          path: out/
+          retention-days: 7
+  windows:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Git Bash first
+        shell: powershell
+        run: |
+          $git = Join-Path $env:ProgramFiles 'Git'
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $git 'bin'), (Join-Path $git 'usr\bin')
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
+        with:
+          name: gfxbench
+          path: out
+      - name: bgfxbench
+        if: ${{ inputs.bgfx != '' }}
+        shell: cmd
+        run: call bench\gfx\build-bgfxbench.bat "${{ inputs.bgfx }}"
+      - name: benchmarks
+        env:
+          SECS: ${{ inputs.secs }}
+          WARMUP: ${{ inputs.warmup }}
+          RUNS: ${{ inputs.runs }}
+          ONLY: ${{ inputs.only }}
+          BACKENDS: ${{ inputs.backends }}
+        run: |
+          args=(--secs "$SECS" --warmup "$WARMUP" --runs "$RUNS" $ONLY)
+          : > out/windows.tsv
+          for be in $BACKENDS; do
+            echo "::group::std.gfx, $be"
+            out/gfxbench.exe --backend $be "${args[@]}" | tr -d '\r' | tee -a out/windows.tsv || echo "std.gfx on $be failed"
+            echo "::endgroup::"
+            if [ -x bench/gfx/bgfxbench.exe ]; then
+              echo "::group::bgfx, $be"
+              bench/gfx/bgfxbench.exe --backend $be "${args[@]}" | tr -d '\r' | tee -a out/windows.tsv || echo "bgfx on $be failed"
+              echo "::endgroup::"
+            fi
+          done
+          python bench/gfx/results.py out/windows.tsv || true
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
+        with:
+          name: bench-gfx
+          path: out/*.tsv
+          retention-days: 30
