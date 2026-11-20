@@ -18,7 +18,9 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; frames come out as vertices, indices and draw commands, which a CPU renderer draws with the GUI shaders for the tests ([User interfaces](User-Interfaces.md)). Left: drawing through `gfx` once #16 lands (the design is in [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice)), text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
 
-Recently finished: shaders written in Bismuth (#17); C#-style dotted namespaces for imports, with the
+Recently finished: running programs with `std.os.process` (arguments as a
+list with no shell, pipes, exit codes and signals, environment and working
+directory, on Linux, macOS and Windows); shaders written in Bismuth (#17); C#-style dotted namespaces for imports, with the
 standard library under `std` (`import std.net.http;`); native Wayland
 windows with variadic C function pointer types (#18); app packaging (#19:
 `bic build --app` writes signed macOS `.app` bundles, and Windows

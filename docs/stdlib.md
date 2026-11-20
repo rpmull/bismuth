@@ -46,6 +46,7 @@ part of the name is what the code uses, or `as` picks another
 | Namespace | Contents |
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
+| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)` |
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
@@ -351,3 +352,60 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+## Processes
+
+`std.os.process` runs other programs. Arguments are a `List<str>` and
+reach the program unchanged: there is no shell, so nothing in them is
+expanded or split. A name without a path separator is looked up in `PATH`.
+
+```bismuth
+let r = process.run(["git", "status", "--short"])?;
+if !r.status.success() { eprint(r.stderr); }
+
+let c = process.start(["sort"], { stdin: .pipe, stdout: .pipe })?;
+let out = c.output("b\na\n")?;        // feeds stdin, reads stdout, waits
+```
+
+Each of the child's stdin, stdout and stderr is `.inherit` (this
+program's own, the default for `start`), `.pipe` or `.discard` (the null
+device). `run` pipes stdout and stderr and returns them with the exit
+status. `output(input)` writes `input` to a piped stdin while it reads
+stdout and stderr together (poll on Linux and macOS, a thread per pipe on
+Windows), so a child that writes a lot to both never waits on a full pipe.
+`readStdout` and `readStderr` read what has arrived, for streaming;
+reading one pipe to its end while the child fills the other can wait
+forever, which is what `output` is for. `wait` closes stdin first.
+Starting a child that inherits stdout or stderr flushes this program's
+stdout, so their lines come out in order.
+
+`Options.env` changes the child's environment in order: `setEnv(name,
+value)`, `removeEnv(name)`, and `clearEnv: true` to start from nothing.
+`cwd` sets its working directory. On Windows, names compare without case.
+
+`ExitStatus` has the exit `code`, or on Linux and macOS the `signal` that
+ended the process (`code` is then null); `kill()` sends SIGKILL there and
+calls `TerminateProcess` with exit code 1 on Windows. A `Child` is a
+handle: copies share the process, and when the last goes away its pipes
+are closed. The process is not killed then; one never waited for is
+reaped if it has already ended.
+
+Errors are `ProcessError`: `NotFound(path)` (the program or the working
+directory), `PermissionDenied(path)`, `InvalidInput(reason)` (an empty
+argument list, a NUL byte, a bad variable name), `NotPiped(stream)` and
+`Io(message)`.
+
+Per OS: on Linux, glibc's `posix_spawnp` (a `clone(CLONE_VM |
+CLONE_VFORK)` and `execve`, with exec errors returned to the caller), pipes
+from `pipe2(O_CLOEXEC)`, and every descriptor above 2 closed in the child
+(glibc 2.34; a working directory needs 2.29). On macOS, `posix_spawnp`
+with `POSIX_SPAWN_CLOEXEC_DEFAULT`. The child starts with no signals
+blocked and SIGPIPE at its default; this program ignores SIGPIPE once it
+pipes a child's stdin, so writing to a child that has exited is an error
+rather than the end of the program. On Windows, `CreateProcessW` with the
+command line quoted as the C runtime parses it back (`CommandLineToArgvW`
+rules: quotes around arguments with spaces, tabs or quotes, `\"` for a
+quote, backslashes doubled only before a quote), UTF-16 throughout, and an
+explicit handle list, so the child inherits its three handles and nothing
+else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
+by other rules, so run `cmd.exe /c` with your own quoting.
