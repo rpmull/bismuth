@@ -18,6 +18,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `primes.bi` | a sieve, recursion and loops: number crunching |
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
+| `highscores.bi` | `import std.db.sqlite`: a table in SQLite, `?` parameters, rows read into a struct, a transaction |
 
 ## Running them
 

@@ -53,6 +53,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket`; `sha1`, `base64Encode`, `base64Decode` |
+| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
@@ -219,3 +220,64 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+## sqlite
+
+`import std.db.sqlite;` then `sqlite.open("game.db")?`. The module loads
+the system's SQLite when a program first opens a database:
+`libsqlite3.so.0` (or `libsqlite3.so`) on Linux, `/usr/lib/libsqlite3.dylib`
+on macOS, `winsqlite3.dll` (System32, Windows 10 and 11) or a `sqlite3.dll`
+on the search path on Windows; `BISMUTH_LIBSQLITE` names another file.
+Without one, `open` returns `SqlError` with code `UNAVAILABLE` (-1) and
+`available()` is false. There is no bundled C and nothing to build.
+
+```bismuth
+import std.db.sqlite;
+
+struct Score { str name; int points; }
+
+let db = sqlite.open("game.db")?;                  // also ":memory:", and Options
+db.exec("create table if not exists scores (name text, points int)")?;
+db.exec("insert into scores values (?, ?)", "ryan", 1200)?;
+for s in db.query<Score>("select name, points from scores where points > ?", 1000)? {
+    print("{s.name} {s.points}");
+}
+```
+
+| Item | What |
+|---|---|
+| `open(path, Options)` | `Options { readOnly = false, create = true, uri = false, busyTimeout = 5.s, cacheSize = 32 }`; extended result codes are on |
+| `Db` | a handle: copies share the connection, which closes when the last one goes away or at `close()` (for every copy). One thread at a time |
+| `exec(sql, a, b, ...)` | runs a statement with up to eight parameters and returns the rows changed; without parameters `sql` may hold several statements |
+| `query<T>(sql, ...)` | `List<T>`: each row into a struct, field by column name (exact, else ASCII case-insensitive); extra columns are ignored, a missing one is an error unless the field is `T?` |
+| `rows(sql, ...)` | `List<Row>`, untyped |
+| `prepare(sql)` | `Stmt`, outside the cache: `bind(i, v)` (from 1), `step() : bool`, `row()`, `get<T>()`, `exec()`, `query<T>()`, `rows()`, `reset()`, `sql()`; finalized when its last copy goes away |
+| `begin()` | `Tx` with `commit()`, `rollback()`, `isDone()`; dropping its last copy without either rolls back, so `?` undoes the work. Inside a transaction `begin` makes a savepoint |
+| `Row` | `int` `f64` `str` `blob` `bool` by index (from 0) or name, refusing NULL; `intOrNull` `f64OrNull` `strOrNull` `blobOrNull` `boolOrNull` give `T?`; `value` (a `Value`), `isNull`, `len`, `name`, `index`, `columns`; prints as `{name: 'ryan', points: 1200}` |
+| `Value` | `Null`, `Int(int)`, `Real(f64)`, `Text(str)`, `Blob(List<u8>)`; `typeName`, `isNull`, `sql` (an SQL literal) |
+| `SqlError` | `code` (SQLite's extended result code, or `UNAVAILABLE`), `message`, `primary()`; constants `OK` ... `NOTADB`, `CONSTRAINT_UNIQUE`, `CONSTRAINT_NOTNULL`, `CONSTRAINT_PRIMARYKEY`, `CONSTRAINT_FOREIGNKEY`, `CONSTRAINT_CHECK` |
+
+**Parameters** bind by type: integers as INTEGER (`u64` as its bits),
+`f64`/`f32` as REAL, `bool` as 0 or 1, `str` as TEXT, `List<u8>` as BLOB,
+a null `T?` or `Value.Null` as NULL, and a `Value` as what it holds. The
+count must match the statement's (`RANGE` otherwise). `exec`, `query` and
+`rows` bind without copying (`SQLITE_STATIC`) and reset the statement
+before returning; `Stmt.bind` copies.
+
+**Columns into fields**: integer fields take INTEGER, checked to fit the
+field's type; `f64` and `f32` take REAL or INTEGER; `bool` takes INTEGER
+(nonzero is true); `str` takes TEXT; `List<u8>` takes BLOB or TEXT's bytes;
+`T?` of these also takes NULL. A mismatch, or NULL in a field that is not
+nullable, is a `SqlError` with code `MISMATCH`; the struct must not have
+virtual methods or be packed. The library reads the struct's layout from
+`core.fields<T>()` and matches it with the columns once per cached
+statement, then fills each row in place with no per-row lookups.
+
+**The statement cache** keeps up to `cacheSize` prepared statements per
+connection, keyed by SQL text, and evicts the least recently used. Build
+SQL with `?` parameters rather than interpolation so one text is reused
+(and so values can't change the SQL).
+
+Not supported yet: user-defined SQL functions, the backup and incremental
+blob APIs, and `sqlite3_interrupt`.
+

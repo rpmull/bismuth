@@ -16,6 +16,7 @@
 - [System modules](System-Modules.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [C interop](C-Interop.md)
+- [Databases with SQLite](Databases.md)
 
 **Reference**
 - [Tooling](Tooling.md)

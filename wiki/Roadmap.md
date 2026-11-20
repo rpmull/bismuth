@@ -31,6 +31,13 @@ profiles and gcc-style flags (#8), checked-in C bindings with
 a rendered frame on all three OSes (#10), and a fix for match arms ending
 in a bound error value (#22).
 
+The standard library gained SQLite (`std.db.sqlite`): the system's
+library loaded at run time, `?` parameters, a prepared-statement cache,
+rows into structs by column name, untyped rows, and transactions that roll
+back unless committed ([Databases with SQLite](Databases.md)). Not yet:
+user-defined SQL functions, the backup and incremental blob APIs, and
+sharing one connection between threads.
+
 ### Suggested order of the graphics work
 
 1. Renderer slice 2 (#16)
