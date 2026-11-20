@@ -12,6 +12,13 @@ from collections import OrderedDict
 RATES = ("gb_per_s",)
 
 
+def num(v):
+    """Three significant digits, without exponents."""
+    if v >= 100:
+        return f"{v:,.0f}"
+    return f"{v:.3g}"
+
+
 def main(paths):
     rows = OrderedDict()   # (backend, bench, case, metric) -> {lib: (value, unit)}
     for path in paths:
@@ -33,10 +40,11 @@ def main(paths):
             ours = libs.get("bismuth")
             theirs = libs.get("bgfx")
             unit = (ours or theirs)[1]
-            fmt = lambda v: "—" if v is None else f"{v[0]:.3g} {unit}"
+            fmt = lambda v: "—" if v is None else f"{num(v[0])} {unit}"
             ratio = "—"
             if ours and theirs and theirs[0] > 0:
-                ratio = f"{ours[0] / theirs[0]:.2f}"
+                r = ours[0] / theirs[0]
+                ratio = f"{r:.2f}" if r >= 0.1 else f"{r:.3f}"
                 if metric.endswith(RATES):
                     ratio += " (rate)"
             print(f"| {bench} | {case} | {metric} | {fmt(ours)} | {fmt(theirs)} | {ratio} |")
