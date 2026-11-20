@@ -1,12 +1,13 @@
 // audio: sound playback through the OS's own audio API, with a mixer on
-// its own thread and decoders for WAV and Ogg Vorbis.
+// its own thread and a WAV decoder (Ogg Vorbis is recognised, not yet
+// decoded).
 //
 //     let dev = audio.open()?;                  // the default output device
 //     defer dev.close();
 //     let boom = audio.load("boom.wav")?;
 //     let v = dev.play(boom, { volume: 0.8, pan: -0.3 });
-//     let music = dev.play(audio.load("theme.ogg")?, { looping: true });
-//     ref music.setPitch(1.1);
+//     let music = dev.play(audio.load("theme.wav")?, { looping: true });
+//     music.setPitch(1.1);
 //
 // The mixer runs at the device's rate (48 kHz unless the device insists
 // on another) in 32-bit float, stereo, and converts each pass to the
@@ -132,14 +133,15 @@ fn firstTwo(view List<f32> s, int ch) : List<f32> {
     out
 }
 
-// decode reads a WAV or Ogg Vorbis file's bytes, by their signature.
+// decode reads a WAV file's bytes (and, later, Ogg Vorbis), by their
+// signature.
 fn decode(view List<u8> bytes) : Sound ! AudioError {
     if hasMagic(bytes, 0, "RIFF") || hasMagic(bytes, 0, "RIFX") { return decodeWav(bytes); }
     if hasMagic(bytes, 0, "OggS") { return decodeVorbis(bytes); }
     AudioError.Unsupported("not a WAV or Ogg Vorbis file")
 }
 
-// load reads and decodes a WAV or Ogg Vorbis file.
+// load reads and decodes a sound file (see decode).
 fn load(str path) : Sound ! AudioError {
     match fs.read(path) {
         Ok(b) => decode(b),

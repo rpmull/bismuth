@@ -58,6 +58,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
+| [Audio](Audio.md) | `std.audio`: playing sounds and streams through PulseAudio, ALSA and WASAPI, the mixer, WAV, offline rendering for tests |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 
 ## Reference

@@ -51,6 +51,8 @@ done.)
 | HTTP/2, `gzip`, cookies, streaming request/response bodies | not yet; bodies are read whole into memory |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
+| Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
+| Ogg Vorbis in `std.audio` | `decode` recognises Ogg files and returns `Unsupported`; WAV works. The decoder is a follow-up |
 | Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
 ## Toolchain and compiler

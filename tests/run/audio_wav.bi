@@ -118,6 +118,8 @@ fn main() {
     let List<u8> junk = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
     show("not wav", audio.decodeWav(junk));
     show("decode junk", audio.decode(junk));
+    let List<u8> ogg = [79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
+    show("ogg", audio.decode(ogg));
     var noData = wav(1, 1, 8000, 16, d16);
     ref noData.truncate(36);
     show("no data", audio.decodeWav(noData));
