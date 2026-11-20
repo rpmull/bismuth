@@ -86,6 +86,7 @@ fn main() {
     var output = "";
     var optimize = true;
     var dumpIr = false;
+    var parseOnly = false;
     var i = 1;
     while i < args.len() {
         let a = args[i];
@@ -97,6 +98,8 @@ fn main() {
             optimize = false;
         } else if a == "--ir" {
             dumpIr = true;
+        } else if a == "--parse" {
+            parseOnly = true;
         } else if startsWith(a, "-") {
             usage();
         } else {
@@ -105,6 +108,13 @@ fn main() {
         i += 1;
     }
     if input == "" { usage(); }
+    if parseOnly {
+        // check that a file parses (no imports, no code)
+        var tr = ast.newAst();
+        if !fs.exists(input) { util.die("error: cannot read {input}"); }
+        parser.parseFile(ref tr, "main", input, fs.readText(input).or(""), false);
+        return;
+    }
     if output == "" {
         output = baseName(input);
         if output.len() > 3 && output.sub(output.len() - 3, output.len()) == ".bi" { output = output.sub(0, output.len() - 3); }

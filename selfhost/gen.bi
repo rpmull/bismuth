@@ -187,6 +187,12 @@ fn lastDot(view str s) : int {
 impl Gen {
     // ---------------------------------------------------------------- errors
 
+    fn unparen(view self, int e) : int {
+        var x = e;
+        while self.tr.kind[x] == ast.N_PAREN { x = self.tr.a[x]; }
+        x
+    }
+
     fn fail(view self, int node, str msg) : int {
         util.die("{self.tr.where(node)}: error: {msg}");
         -1
@@ -986,6 +992,8 @@ impl Gen {
 
     fn genFn(ref self, int fid) {
         let n = self.fnNode[fid];
+        if self.tr.e[n] >= 0 { self.fail(n, "generic functions are not supported yet"); }
+        if self.tr.b[n] < 0 { self.fail(n, "extern functions are not supported yet"); }
         let nm = self.fnName[fid];
         let selfT = self.fnSelf[fid];
         let recv = self.fnRecv[fid];
@@ -1246,6 +1254,7 @@ impl Gen {
     }
 
     fn genLet(ref self, int s) {
+        if self.tr.f[s] == 1 { self.fail(s, "tuple destructuring is not supported yet"); }
         var want = -1;
         if self.tr.a[s] >= 0 { want = ref self.resolveType(self.tr.a[s], self.curModule); }
         let v = ref self.ownedExpr(self.tr.b[s], want);
@@ -1492,7 +1501,8 @@ impl Gen {
         }
     }
 
-    fn genCond(ref self, int e, int t, int f) {
+    fn genCond(ref self, int e0, int t, int f) {
+        let e = self.unparen(e0);
         let k = self.tr.kind[e];
         if k == ast.N_BINARY {
             let op = self.tr.a[e];
@@ -1588,7 +1598,8 @@ impl Gen {
         v
     }
 
-    fn genExpr(ref self, int e, int want) : int {
+    fn genExpr(ref self, int e0, int want) : int {
+        let e = self.unparen(e0);
         let k = self.tr.kind[e];
         self.lastOwned = true;
         self.freshStr = false;
@@ -2075,10 +2086,35 @@ impl Gen {
         v
     }
 
+    // genNewList makes List<et>() or, with cap >= 0, List<et>.withCapacity(cap).
+    fn genNewList(ref self, int elemNode, int capNode) : int {
+        let et = ref self.resolveType(elemNode, self.curModule);
+        let t = ref self.listOf(et);
+        var r = -1;
+        if capNode >= 0 {
+            let n = ref self.genExpr(capNode, TY_INT);
+            if self.lastType != TY_INT { return self.fail(capNode, "withCapacity takes an int"); }
+            r = ref self.rt2("listWithCap", n, ref self.konst(self.elemSize(t)));
+        } else {
+            r = ref self.rt0("listNew");
+        }
+        self.lastType = t;
+        self.lastOwned = true;
+        r
+    }
+
     fn genCall(ref self, int e, int want) : int {
         let callee = self.tr.a[e];
         let ck = self.tr.kind[callee];
         self.lastOwned = true;
+        if ck == ast.N_NAME && self.tr.s[callee] == "List" && self.tr.count2(e) == 1 && self.tr.count(e) == 0 {
+            return ref self.genNewList(self.tr.kid2(e, 0), -1);
+        }
+        if ck == ast.N_FIELD && self.tr.s[callee] == "withCapacity" && self.tr.kind[self.tr.a[callee]] == ast.N_TYPEEXPR {
+            let tn = self.tr.a[self.tr.a[callee]];
+            if self.tr.kind[tn] == ast.N_TLIST && self.tr.count(e) == 1 { return ref self.genNewList(self.tr.a[tn], self.tr.kid(e, 0)); }
+        }
+        if self.tr.count2(e) > 0 { return self.fail(e, "generic calls are not supported yet"); }
         if ck == ast.N_NAME {
             let name = self.tr.s[callee];
             if self.findLocal(name) < 0 {

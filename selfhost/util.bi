@@ -175,6 +175,16 @@ impl IntMap {
 
 fn hashInt(int k) : int { ((k & 268435455) * 40503 + (k >> 28)) & 1073741823 }
 
+// lastByte gives the index of the last byte b in s, or -1.
+fn lastByte(view str s, int b) : int {
+    var i = s.len() - 1;
+    while i >= 0 {
+        if int(s.byteAt(i)) == b { return i; }
+        i -= 1;
+    }
+    -1
+}
+
 // lineCol renders an offset into src as "line:col".
 fn lineCol(view str src, int off) : str {
     var line = 1;

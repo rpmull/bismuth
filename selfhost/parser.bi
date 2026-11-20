@@ -1,4 +1,7 @@
-// parser: recursive descent from tokens to the syntax tree.
+// parser: recursive descent from tokens to the syntax tree, for the whole
+// language (a port of the reference compiler's parser.go). Errors are
+// recorded rather than fatal, so speculative parses (type arguments, typed
+// let bindings) can back out; parseFile reports the first error.
 
 import lexer;
 import ast;
@@ -11,12 +14,19 @@ struct Parser {
     int file;
     int base;
     int noStruct;
+    bool bad;
+    int errOff;
+    str errMsg;
+    bool specOk;
+    bool patIsChar;
 }
 
 // precedence levels, as in the reference compiler
+const PREC_COALESCE = 1;
 const PREC_OR = 2;
 const PREC_AND = 3;
 const PREC_CMP = 4;
+const PREC_RANGE = 5;
 const PREC_BITOR = 6;
 const PREC_BITXOR = 7;
 const PREC_BITAND = 8;
@@ -28,6 +38,8 @@ const PREC_MUL = 11;
 const OP_SHR = 200;
 
 impl Parser {
+    // ---------------------------------------------------------------- tokens
+
     fn kind(view self) : int { self.t.kind[self.p] }
     fn kindAt(view self, int k) : int {
         let j = self.p + k;
@@ -35,38 +47,80 @@ impl Parser {
     }
     fn pos(view self) : int { self.file * 4294967296 + self.base + self.t.start[self.p] }
     fn text(view self) : str { self.src.sub(self.t.start[self.p], self.t.end[self.p]) }
-    fn textAt(view self, int k) : str { self.src.sub(self.t.start[self.p + k], self.t.end[self.p + k]) }
-    fn adv(ref self) { self.p += 1; }
-
-    fn fail(view self, view ast.Ast tr, str msg) : int {
-        let off = self.base + self.t.start[self.p];
-        util.die("{tr.fileNames[self.file]}:{ast.lineColOf(tr.fileSrcs[self.file], off)}: error: {msg}");
-        -1
+    fn textAt(view self, int k) : str {
+        let j = self.p + k;
+        if j >= self.t.kind.len() { return ""; }
+        self.src.sub(self.t.start[j], self.t.end[j])
+    }
+    fn adv(ref self) {
+        if self.p < self.t.kind.len() - 1 { self.p += 1; }
     }
 
-    fn expect(ref self, view ast.Ast tr, int k, str what) {
-        if self.kind() != k { self.fail(tr, "expected {what}"); }
-        self.p += 1;
+    fn fail(ref self, str msg) {
+        if !self.bad {
+            self.bad = true;
+            self.errOff = self.base + self.t.start[self.p];
+            self.errMsg = msg;
+        }
+    }
+
+    fn describe(view self) : str {
+        let k = self.kind();
+        if k == lexer.T_EOF { return "end of file"; }
+        if k == lexer.T_STR || k == lexer.T_RAW { return "string literal"; }
+        if k == lexer.T_CHAR { return "char literal"; }
+        "'{self.text()}'"
+    }
+
+    // errExpected records an error and skips a token, so loops progress.
+    fn errExpected(ref self, str what) {
+        ref self.fail("expected {what}, found {self.describe()}");
+        if self.kind() != lexer.T_EOF { ref self.adv(); }
+    }
+
+    fn expect(ref self, int k, str what) {
+        if self.kind() == k {
+            ref self.adv();
+        } else {
+            ref self.errExpected(what);
+        }
     }
 
     fn accept(ref self, int k) : bool {
         if self.kind() == k {
-            self.p += 1;
+            ref self.adv();
             return true;
         }
         false
     }
 
-    // ident accepts an identifier or a keyword used as a name (after '.').
-    fn ident(ref self, view ast.Ast tr) : str {
-        let k = self.kind();
-        if k != lexer.T_IDENT && k < 100 { self.fail(tr, "expected a name"); }
-        let s = self.text();
-        self.p += 1;
-        s
+    fn isIdentText(view self, str s) : bool { self.kind() == lexer.T_IDENT && self.text() == s }
+    fn isIdentAt(view self, int k, str s) : bool { self.kindAt(k) == lexer.T_IDENT && self.textAt(k) == s }
+
+    // ident reads an identifier.
+    fn ident(ref self) : str {
+        if self.kind() == lexer.T_IDENT {
+            let s = self.text();
+            ref self.adv();
+            return s;
+        }
+        ref self.errExpected("identifier");
+        "_error"
     }
 
-    fn isIdentText(view self, str s) : bool { self.kind() == lexer.T_IDENT && self.text() == s }
+    // name reads an identifier or a keyword used as a name (after '.').
+    fn name(ref self) : str {
+        let k = self.kind();
+        if k == lexer.T_IDENT || k >= 100 {
+            let s = self.text();
+            ref self.adv();
+            return s;
+        }
+        ref self.errExpected("identifier");
+        "_error"
+    }
+
+    fn errNode(ref self, ref ast.Ast tr) : int { ref tr.node(ast.N_ERROR, self.pos()) }
 
     // ---------------------------------------------------------------- files
 
@@ -75,242 +129,717 @@ impl Parser {
         tr.s[m] = name;
         var decls = List<int>();
         while self.kind() != lexer.T_EOF {
-            if self.isIdentText("priv") { ref self.adv(); }
-            let k = self.kind();
-            if k == lexer.K_IMPORT {
-                let n = ref tr.node(ast.N_IMPORT, self.pos());
-                ref self.adv();
-                var sb = StrBuf.new();
-                ref sb.write(ref self.ident(tr));
-                while ref self.accept(lexer.P_DOT) {
-                    ref sb.write(".");
-                    ref sb.write(ref self.ident(tr));
-                }
-                if self.isIdentText("as") { self.fail(tr, "import ... as is not supported"); }
-                tr.s[n] = sb.str();
-                ref self.expect(tr, lexer.P_SEMI, "';'");
-                ref decls.push(n);
-            } else if k == lexer.K_CONST {
-                ref decls.push(ref self.parseConst(ref tr));
-            } else if k == lexer.K_FN {
-                ref decls.push(ref self.parseFn(ref tr));
-            } else if k == lexer.K_STRUCT {
-                ref decls.push(ref self.parseStruct(ref tr));
-            } else if k == lexer.K_ENUM {
-                ref decls.push(ref self.parseEnum(ref tr));
-            } else if k == lexer.K_IMPL {
-                ref decls.push(ref self.parseImpl(ref tr));
-            } else {
-                self.fail(tr, "expected a declaration (fn, struct, enum, impl, const, import)");
-            }
+            let start = self.p;
+            ref self.item(ref tr, ref decls);
+            if self.p == start { ref self.errExpected("a declaration"); }
         }
         ref tr.setList(m, decls);
         m
     }
 
-    fn parseConst(ref self, ref ast.Ast tr) : int {
-        let n = ref tr.node(ast.N_CONST, self.pos());
-        ref self.adv();
-        if !(self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_ASSIGN) {
-            tr.a[n] = ref self.parseType(ref tr);
+    fn attrs(ref self, ref ast.Ast tr) : List<int> {
+        var out = List<int>();
+        while self.kind() == lexer.P_AT {
+            let a = ref tr.node(ast.N_ATTR, self.pos());
+            ref self.adv();
+            var sb = StrBuf.new();
+            ref sb.write(ref self.ident());
+            while self.kind() == lexer.P_DOT {
+                ref self.adv();
+                ref sb.write(".");
+                ref sb.write(ref self.ident());
+            }
+            tr.s[a] = sb.str();
+            var args = List<int>();
+            if ref self.accept(lexer.P_LPAREN) {
+                while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                    if self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_COLON {
+                        let fi = ref tr.node(ast.N_FIELDINIT, self.pos());
+                        tr.s[fi] = ref self.ident();
+                        ref self.adv();
+                        tr.a[fi] = ref self.expr(ref tr);
+                        ref args.push(fi);
+                    } else {
+                        ref args.push(ref self.expr(ref tr));
+                    }
+                    if !ref self.accept(lexer.P_COMMA) { break; }
+                }
+                ref self.expect(lexer.P_RPAREN, "')'");
+            }
+            ref tr.setList(a, args);
+            ref out.push(a);
         }
-        tr.s[n] = ref self.ident(tr);
-        ref self.expect(tr, lexer.P_ASSIGN, "'='");
-        tr.b[n] = ref self.expr(ref tr);
-        ref self.expect(tr, lexer.P_SEMI, "';'");
-        n
+        out
     }
 
-    fn parseType(ref self, ref ast.Ast tr) : int {
-        let ps = self.pos();
-        if self.isIdentText("List") && self.kindAt(1) == lexer.P_LT {
+    fn item(ref self, ref ast.Ast tr, ref List<int> decls) {
+        let attrs = ref self.attrs(ref tr);
+        var priv = false;
+        if self.isIdentText("priv") {
+            priv = true;
             ref self.adv();
+        }
+        let k = self.kind();
+        if k == lexer.K_IMPORT {
+            ref decls.push(ref self.importDecl(ref tr));
+        } else if k == lexer.K_FN || k == lexer.K_ASYNC || k == lexer.K_UNSAFE || self.isIdentText("export") || self.isIdentText("extern") {
+            let fd = ref self.fnDecl(ref tr, attrs);
+            if priv { tr.f[fd] = tr.f[fd] | ast.FN_PRIV; }
+            ref decls.push(fd);
+        } else if k == lexer.K_STRUCT {
+            ref decls.push(ref self.structDecl(ref tr, attrs));
+        } else if k == lexer.K_ENUM {
+            ref decls.push(ref self.enumDecl(ref tr));
+        } else if k == lexer.K_IMPL {
+            ref decls.push(ref self.implDecl(ref tr));
+        } else if k == lexer.K_TYPE || self.isIdentText("distinct") {
+            ref decls.push(ref self.typeDecl(ref tr));
+        } else if k == lexer.K_CONST {
+            ref decls.push(ref self.constDecl(ref tr));
+        } else if k == lexer.K_COMPTIME {
+            ref decls.push(ref self.comptimeAssert(ref tr));
+        } else {
+            ref self.fail("expected a declaration (fn, struct, enum, impl, type, const, import), found {self.describe()}");
             ref self.adv();
-            let n = ref tr.node(ast.N_TLIST, ps);
-            tr.a[n] = ref self.parseType(ref tr);
-            ref self.expect(tr, lexer.P_GT, "'>'");
+            while self.kind() != lexer.T_EOF {
+                let k2 = self.kind();
+                if k2 == lexer.K_FN || k2 == lexer.K_STRUCT || k2 == lexer.K_ENUM || k2 == lexer.K_IMPL || k2 == lexer.K_CONST || k2 == lexer.K_IMPORT || k2 == lexer.P_AT { break; }
+                ref self.adv();
+            }
+        }
+    }
+
+    fn importDecl(ref self, ref ast.Ast tr) : int {
+        let n = ref tr.node(ast.N_IMPORT, self.pos());
+        ref self.adv();
+        if self.isIdentText("c") && self.kindAt(1) == lexer.T_STR {
+            ref self.adv();
+            tr.f[n] = 1;
+            tr.a[n] = ref self.primary(ref tr);
+            if self.isIdentText("as") {
+                ref self.adv();
+                tr.s2[n] = ref self.ident();
+            }
+            var links = List<int>();
+            if self.isIdentText("link") {
+                ref self.adv();
+                ref links.push(ref self.primary(ref tr));
+                while ref self.accept(lexer.P_COMMA) { ref links.push(ref self.primary(ref tr)); }
+            }
+            ref tr.setList(n, links);
+            ref self.expect(lexer.P_SEMI, "';'");
             return n;
         }
-        let n = ref tr.node(ast.N_TNAME, ps);
         var sb = StrBuf.new();
-        ref sb.write(ref self.ident(tr));
-        while self.kind() == lexer.P_DOT && self.kindAt(1) == lexer.T_IDENT {
+        var last = ref self.ident();
+        ref sb.write(last);
+        while self.kind() == lexer.P_DOT {
             ref self.adv();
+            last = ref self.ident();
             ref sb.write(".");
-            ref sb.write(ref self.ident(tr));
+            ref sb.write(last);
         }
         tr.s[n] = sb.str();
-        if self.kind() == lexer.P_QUESTION { self.fail(tr, "nullable types are not supported"); }
-        if self.kind() == lexer.P_LT { self.fail(tr, "generic types other than List are not supported"); }
+        tr.s2[n] = last;
+        if self.isIdentText("as") {
+            ref self.adv();
+            tr.s2[n] = ref self.ident();
+        }
+        ref self.expect(lexer.P_SEMI, "';'");
         n
     }
 
-    fn parseFn(ref self, ref ast.Ast tr) : int {
-        let n = ref tr.node(ast.N_FN, self.pos());
+    fn typeParams(ref self, ref ast.Ast tr) : int {
+        if self.kind() != lexer.P_LT { return -1; }
+        let holder = ref tr.node(ast.N_TYPEPARAM, self.pos());
         ref self.adv();
-        tr.s[n] = ref self.ident(tr);
-        tr.c[n] = ast.M_NONE;
-        if self.kind() == lexer.P_LT { self.fail(tr, "generic functions are not supported"); }
-        ref self.expect(tr, lexer.P_LPAREN, "'('");
-        var params = List<int>();
-        var first = true;
-        while self.kind() != lexer.P_RPAREN {
-            var mode = ast.M_VALUE;
-            if ref self.accept(lexer.K_REF) { mode = ast.M_REF; } else if ref self.accept(lexer.K_VIEW) { mode = ast.M_VIEW; }
-            if first && self.kind() == lexer.K_SELF {
-                ref self.adv();
-                tr.c[n] = mode;
-            } else {
-                let pn = ref tr.node(ast.N_PARAM, self.pos());
-                tr.b[pn] = mode;
-                tr.a[pn] = ref self.parseType(ref tr);
-                tr.s[pn] = ref self.ident(tr);
-                if self.kind() == lexer.P_ASSIGN { self.fail(tr, "default arguments are not supported"); }
-                ref params.push(pn);
+        var tps = List<int>();
+        while self.kind() != lexer.P_GT && self.kind() != lexer.T_EOF {
+            let tp = ref tr.node(ast.N_TYPEPARAM, self.pos());
+            tr.s[tp] = ref self.ident();
+            var bounds = List<int>();
+            if ref self.accept(lexer.P_COLON) {
+                while true {
+                    let b = ref tr.node(ast.N_NAME, self.pos());
+                    tr.s[b] = ref self.ident();
+                    ref bounds.push(b);
+                    if !ref self.accept(lexer.P_PLUS) { break; }
+                }
             }
-            first = false;
+            ref tr.setList(tp, bounds);
+            ref tps.push(tp);
             if !ref self.accept(lexer.P_COMMA) { break; }
         }
-        ref self.expect(tr, lexer.P_RPAREN, "')'");
-        ref tr.setList(n, params);
-        if ref self.accept(lexer.P_COLON) {
-            tr.a[n] = ref self.parseType(ref tr);
+        ref self.expect(lexer.P_GT, "'>'");
+        ref tr.setList(holder, tps);
+        holder
+    }
+
+    fn fnDecl(ref self, ref ast.Ast tr, view List<int> attrs) : int {
+        let n = ref tr.node(ast.N_FN, self.pos());
+        tr.c[n] = ast.M_NONE;
+        var flags = 0;
+        while true {
+            if self.isIdentText("export") {
+                ref self.adv();
+                if self.isIdentText("c") { ref self.adv(); }
+                flags = flags | ast.FN_EXPORTC;
+            } else if self.isIdentText("extern") {
+                ref self.adv();
+                if self.isIdentText("c") { ref self.adv(); }
+                flags = flags | ast.FN_EXTERNC;
+            } else if self.kind() == lexer.K_ASYNC {
+                ref self.adv();
+                flags = flags | ast.FN_ASYNC;
+            } else if self.kind() == lexer.K_UNSAFE {
+                ref self.adv();
+                flags = flags | ast.FN_UNSAFE;
+            } else if self.isIdentText("virtual") {
+                ref self.adv();
+                flags = flags | ast.FN_VIRTUAL;
+            } else {
+                break;
+            }
         }
-        if self.kind() == lexer.K_UNSAFE { self.fail(tr, "unsafe is not supported"); }
-        tr.b[n] = ref self.parseBlock(ref tr);
+        ref self.expect(lexer.K_FN, "'fn'");
+        tr.pos[n] = self.pos();
+        if self.kind() == lexer.K_NEW {
+            ref self.adv();
+            tr.s[n] = "new";
+        } else {
+            tr.s[n] = ref self.ident();
+        }
+        tr.e[n] = ref self.typeParams(ref tr);
+        ref self.expect(lexer.P_LPAREN, "'('");
+        var params = List<int>();
+        var hasSelf = false;
+        while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+            let pp = self.pos();
+            if self.kind() == lexer.P_ELLIPSIS {
+                ref self.adv();
+                flags = flags | ast.FN_VARIADIC;
+                break;
+            }
+            let pattrs = ref self.attrs(ref tr);
+            var mode = ast.M_VALUE;
+            if ref self.accept(lexer.K_REF) { mode = ast.M_REF; } else if ref self.accept(lexer.K_VIEW) { mode = ast.M_VIEW; }
+            if self.kind() == lexer.K_SELF {
+                ref self.adv();
+                if params.len() > 0 || hasSelf { ref self.fail("self must be the first parameter"); }
+                hasSelf = true;
+                tr.c[n] = mode;
+            } else {
+                let pn = ref tr.node(ast.N_PARAM, pp);
+                tr.b[pn] = mode;
+                tr.a[pn] = ref self.typ(ref tr);
+                tr.s[pn] = ref self.ident();
+                if ref self.accept(lexer.P_ASSIGN) { tr.c[pn] = ref self.expr(ref tr); }
+                ref tr.setList2(pn, pattrs);
+                ref params.push(pn);
+            }
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        ref self.expect(lexer.P_RPAREN, "')'");
+        ref tr.setList(n, params);
+        ref tr.setList2(n, attrs);
+        if ref self.accept(lexer.P_COLON) { tr.a[n] = ref self.typ(ref tr); }
+        for at in attrs {
+            if tr.s[at] == "hot" { flags = flags | ast.FN_HOT; }
+            if tr.s[at] == "test" { flags = flags | ast.FN_TEST; }
+        }
+        if (flags & (ast.FN_EXTERNC | ast.FN_VIRTUAL)) != 0 && self.kind() == lexer.P_SEMI {
+            ref self.adv();
+            tr.f[n] = flags;
+            tr.d[n] = tr.kind.len();
+            return n;
+        }
+        if self.kind() == lexer.P_LBRACE {
+            tr.b[n] = ref self.parseBlock(ref tr);
+        } else if self.kind() == lexer.K_UNSAFE && self.kindAt(1) == lexer.P_LBRACE {
+            // fn f() : T unsafe { ... }: safe to call, its body unsafe
+            let u = ref tr.node(ast.N_UNSAFE, self.pos());
+            ref self.adv();
+            tr.a[u] = ref self.parseBlock(ref tr);
+            tr.b[n] = u;
+        } else if self.kind() == lexer.P_THINARROW {
+            ref self.fail("functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } (bic fmt --fix -w rewrites them)");
+            ref self.adv();
+            tr.b[n] = ref self.expr(ref tr);
+        } else {
+            ref self.errExpected("a function body \{ ... }");
+        }
+        tr.f[n] = flags;
         tr.d[n] = tr.kind.len();
         n
     }
 
-    fn parseStruct(ref self, ref ast.Ast tr) : int {
-        let n = ref tr.node(ast.N_STRUCT, self.pos());
-        ref self.adv();
-        tr.s[n] = ref self.ident(tr);
-        if self.kind() != lexer.P_LBRACE { self.fail(tr, "expected '\{' (generic, packed and derived structs are not supported)"); }
-        ref self.adv();
-        var members = List<int>();
-        while self.kind() != lexer.P_RBRACE {
-            if self.isIdentText("priv") { ref self.adv(); }
-            if self.kind() == lexer.K_FN {
-                ref members.push(ref self.parseFn(ref tr));
+    // methodAhead reports whether a struct body continues with a method
+    // rather than a field.
+    fn methodAhead(view self) : bool {
+        var i = 0;
+        if self.isIdentAt(0, "priv") { i = 1; }
+        while true {
+            let k = self.kindAt(i);
+            if k == lexer.K_FN {
+                let k2 = self.kindAt(i + 1);
+                return k2 == lexer.T_IDENT || k2 == lexer.K_NEW;
+            }
+            if k == lexer.K_ASYNC || k == lexer.K_UNSAFE || self.isIdentAt(i, "virtual") {
+                i += 1;
             } else {
-                let f = ref tr.node(ast.N_FIELDDECL, self.pos());
-                tr.a[f] = ref self.parseType(ref tr);
-                tr.s[f] = ref self.ident(tr);
-                if ref self.accept(lexer.P_ASSIGN) { tr.b[f] = ref self.expr(ref tr); }
-                ref self.expect(tr, lexer.P_SEMI, "';'");
-                ref members.push(f);
+                return false;
             }
         }
+        false
+    }
+
+    fn structDecl(ref self, ref ast.Ast tr, view List<int> attrs) : int {
+        let n = ref tr.node(ast.N_STRUCT, self.pos());
         ref self.adv();
+        tr.pos[n] = self.pos();
+        tr.s[n] = ref self.ident();
+        tr.e[n] = ref self.typeParams(ref tr);
+        if ref self.accept(lexer.P_COLON) { tr.a[n] = ref self.typ(ref tr); }
+        if self.isIdentText("packed") {
+            ref self.adv();
+            tr.f[n] = ast.ST_PACKED;
+            if ref self.accept(lexer.P_LPAREN) {
+                let en = ref self.ident();
+                if en != "be" && en != "le" { ref self.fail("packed byte order must be be or le"); }
+                tr.s2[n] = en;
+                ref self.expect(lexer.P_RPAREN, "')'");
+            }
+        }
+        ref self.expect(lexer.P_LBRACE, "'\{'");
+        var members = List<int>();
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
+            let fp = self.pos();
+            let fattrs = ref self.attrs(ref tr);
+            if self.methodAhead() {
+                var priv = false;
+                if self.isIdentText("priv") {
+                    ref self.adv();
+                    priv = true;
+                }
+                let m = ref self.fnDecl(ref tr, fattrs);
+                tr.f[m] = tr.f[m] | ast.FN_INSTRUCT;
+                if priv { tr.f[m] = tr.f[m] | ast.FN_PRIV; }
+                ref members.push(m);
+                continue;
+            }
+            let fd = ref tr.node(ast.N_FIELDDECL, fp);
+            ref tr.setList2(fd, fattrs);
+            var isPad = false;
+            for at in fattrs {
+                if tr.s[at] == "align" && tr.count(at) > 0 { tr.c[fd] = tr.a[tr.kid(at, 0)]; }
+                if tr.s[at] == "pad" && tr.count(at) > 0 {
+                    tr.d[fd] = tr.a[tr.kid(at, 0)];
+                    isPad = true;
+                }
+            }
+            if isPad && self.kind() == lexer.P_SEMI {
+                ref self.adv();
+                ref members.push(fd);
+                continue;
+            }
+            if self.isIdentText("priv") {
+                ref self.adv();
+                tr.f[fd] = ast.FD_PRIV;
+            }
+            tr.pos[fd] = self.pos();
+            tr.a[fd] = ref self.typ(ref tr);
+            tr.s[fd] = ref self.ident();
+            if ref self.accept(lexer.P_ASSIGN) { tr.b[fd] = ref self.expr(ref tr); }
+            ref self.expect(lexer.P_SEMI, "';'");
+            ref members.push(fd);
+        }
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         ref tr.setList(n, members);
+        ref tr.setList2(n, attrs);
         n
     }
 
-    fn parseEnum(ref self, ref ast.Ast tr) : int {
+    fn enumDecl(ref self, ref ast.Ast tr) : int {
         let n = ref tr.node(ast.N_ENUM, self.pos());
         ref self.adv();
-        tr.s[n] = ref self.ident(tr);
-        ref self.expect(tr, lexer.P_LBRACE, "'\{'");
+        tr.pos[n] = self.pos();
+        tr.s[n] = ref self.ident();
+        tr.e[n] = ref self.typeParams(ref tr);
+        ref self.expect(lexer.P_LBRACE, "'\{'");
         var vs = List<int>();
-        while self.kind() != lexer.P_RBRACE {
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
             let v = ref tr.node(ast.N_VARIANT, self.pos());
-            tr.s[v] = ref self.ident(tr);
-            if self.kind() == lexer.P_LPAREN { self.fail(tr, "enum variants with data are not supported"); }
+            var fields = List<int>();
+            if self.isIdentText("from") {
+                ref self.adv();
+                let ft = ref self.typ(ref tr);
+                tr.a[v] = ft;
+                tr.s[v] = tr.s[ft];
+                let dot = util.lastByte(tr.s[ft], 46);
+                if dot >= 0 { tr.s[v] = tr.s[ft].sub(dot + 1, tr.s[ft].len()); }
+            } else {
+                tr.s[v] = ref self.ident();
+                if ref self.accept(lexer.P_LPAREN) {
+                    while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                        let pn = ref tr.node(ast.N_PARAM, self.pos());
+                        tr.a[pn] = ref self.typ(ref tr);
+                        if self.kind() == lexer.T_IDENT { tr.s[pn] = ref self.ident(); }
+                        ref fields.push(pn);
+                        if !ref self.accept(lexer.P_COMMA) { break; }
+                    }
+                    ref self.expect(lexer.P_RPAREN, "')'");
+                }
+            }
+            ref tr.setList(v, fields);
             ref vs.push(v);
-            if !ref self.accept(lexer.P_COMMA) { break; }
+            if !ref self.accept(lexer.P_COMMA) {
+                if self.kind() == lexer.P_SEMI {
+                    ref self.fail("enum variants are separated by ',', not ';'");
+                    ref self.adv();
+                    continue;
+                }
+                break;
+            }
         }
-        ref self.expect(tr, lexer.P_RBRACE, "'\}'");
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         ref tr.setList(n, vs);
         n
     }
 
-    fn parseImpl(ref self, ref ast.Ast tr) : int {
+    fn implDecl(ref self, ref ast.Ast tr) : int {
         let n = ref tr.node(ast.N_IMPL, self.pos());
         ref self.adv();
-        if self.kind() == lexer.P_LT { self.fail(tr, "generic impl blocks are not supported"); }
-        tr.s[n] = ref self.ident(tr);
-        ref self.expect(tr, lexer.P_LBRACE, "'\{'");
+        tr.e[n] = ref self.typeParams(ref tr);
+        let tt = ref self.typ(ref tr);
+        tr.a[n] = tt;
+        tr.s[n] = tr.s[tt];
+        if tr.kind[tt] == ast.N_TLIST { tr.s[n] = "List"; }
+        ref self.expect(lexer.P_LBRACE, "'\{'");
         var fns = List<int>();
-        while self.kind() != lexer.P_RBRACE {
-            if self.isIdentText("priv") { ref self.adv(); }
-            if self.kind() != lexer.K_FN { self.fail(tr, "expected fn"); }
-            ref fns.push(ref self.parseFn(ref tr));
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
+            let attrs = ref self.attrs(ref tr);
+            var priv = false;
+            if self.isIdentText("priv") {
+                ref self.adv();
+                priv = true;
+            }
+            let k = self.kind();
+            if !(k == lexer.K_FN || k == lexer.K_ASYNC || k == lexer.K_UNSAFE || self.isIdentText("extern") || self.isIdentText("virtual")) {
+                ref self.errExpected("fn in impl block");
+                continue;
+            }
+            let fd = ref self.fnDecl(ref tr, attrs);
+            if priv { tr.f[fd] = tr.f[fd] | ast.FN_PRIV; }
+            ref fns.push(fd);
         }
-        ref self.adv();
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         ref tr.setList(n, fns);
         n
+    }
+
+    fn typeDecl(ref self, ref ast.Ast tr) : int {
+        let n = ref tr.node(ast.N_TYPEDECL, self.pos());
+        if self.isIdentText("distinct") {
+            ref self.adv();
+            tr.f[n] = 1;
+        }
+        ref self.expect(lexer.K_TYPE, "'type'");
+        tr.pos[n] = self.pos();
+        tr.s[n] = ref self.ident();
+        ref self.expect(lexer.P_ASSIGN, "'='");
+        tr.a[n] = ref self.typ(ref tr);
+        if ref self.accept(lexer.K_IN) {
+            let r = ref self.binary(ref tr, PREC_RANGE);
+            if tr.kind[r] == ast.N_RANGE {
+                tr.b[n] = tr.a[r];
+                tr.c[n] = tr.b[r];
+                tr.d[n] = tr.c[r];
+            } else {
+                ref self.fail("expected a range like 0..=100");
+            }
+        }
+        ref self.expect(lexer.P_SEMI, "';'");
+        n
+    }
+
+    fn constDecl(ref self, ref ast.Ast tr) : int {
+        let n = ref tr.node(ast.N_CONST, self.pos());
+        ref self.adv();
+        if !(self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_ASSIGN) {
+            tr.a[n] = ref self.typ(ref tr);
+        }
+        tr.pos[n] = self.pos();
+        tr.s[n] = ref self.ident();
+        ref self.expect(lexer.P_ASSIGN, "'='");
+        tr.b[n] = ref self.expr(ref tr);
+        ref self.expect(lexer.P_SEMI, "';'");
+        n
+    }
+
+    fn comptimeAssert(ref self, ref ast.Ast tr) : int {
+        let n = ref tr.node(ast.N_ASSERT, self.pos());
+        tr.f[n] = 1;
+        ref self.adv();
+        if self.isIdentText("assert") { ref self.adv(); } else { ref self.errExpected("assert after comptime"); }
+        tr.a[n] = ref self.expr(ref tr);
+        if ref self.accept(lexer.P_COMMA) { tr.b[n] = ref self.expr(ref tr); }
+        ref self.expect(lexer.P_SEMI, "';'");
+        n
+    }
+
+    // ---------------------------------------------------------------- types
+
+    fn typ(ref self, ref ast.Ast tr) : int {
+        let t = ref self.typeAtomPost(ref tr);
+        if self.kind() == lexer.P_BANG && self.kindAt(1) != lexer.P_ASSIGN {
+            let n = ref tr.node(ast.N_TRESULT, self.pos());
+            ref self.adv();
+            tr.a[n] = t;
+            tr.b[n] = ref self.typeAtomPost(ref tr);
+            return n;
+        }
+        t
+    }
+
+    fn typeAtomPost(ref self, ref ast.Ast tr) : int {
+        var t = ref self.typeAtom(ref tr);
+        while self.kind() == lexer.P_QUESTION {
+            let n = ref tr.node(ast.N_TNULL, self.pos());
+            tr.a[n] = t;
+            t = n;
+            ref self.adv();
+        }
+        t
+    }
+
+    fn typeAtom(ref self, ref ast.Ast tr) : int {
+        let ps = self.pos();
+        let k = self.kind();
+        if k == lexer.P_STAR {
+            ref self.adv();
+            let n = ref tr.node(ast.N_TPTR, ps);
+            tr.a[n] = ref self.typeAtom(ref tr);
+            return n;
+        }
+        if k == lexer.P_LPAREN {
+            ref self.adv();
+            var elems = List<int>();
+            while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                ref elems.push(ref self.typ(ref tr));
+                if !ref self.accept(lexer.P_COMMA) { break; }
+            }
+            ref self.expect(lexer.P_RPAREN, "')'");
+            if elems.len() == 1 { return elems[0]; }
+            let n = ref tr.node(ast.N_TTUPLE, ps);
+            ref tr.setList(n, elems);
+            return n;
+        }
+        if k == lexer.P_LBRACK {
+            ref self.adv();
+            let n = ref tr.node(ast.N_TARRAY, ps);
+            tr.a[n] = ref self.expr(ref tr);
+            ref self.expect(lexer.P_RBRACK, "']'");
+            tr.b[n] = ref self.typeAtom(ref tr);
+            return n;
+        }
+        if k == lexer.K_FN || (self.isIdentText("extern") && self.kindAt(1) == lexer.T_IDENT && (self.textAt(1) == "c" || self.textAt(1) == "com") && self.kindAt(2) == lexer.K_FN) {
+            let n = ref tr.node(ast.N_TFN, ps);
+            var flags = 0;
+            if self.isIdentText("extern") {
+                ref self.adv();
+                if self.text() == "com" { flags = flags | ast.FT_COM; }
+                ref self.adv();
+                flags = flags | ast.FT_C;
+            }
+            ref self.adv();
+            ref self.expect(lexer.P_LPAREN, "'('");
+            var params = List<int>();
+            while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                if self.kind() == lexer.P_ELLIPSIS {
+                    ref self.adv();
+                    flags = flags | ast.FT_VARIADIC;
+                    break;
+                }
+                let pn = ref tr.node(ast.N_TPARAM, self.pos());
+                tr.b[pn] = ast.M_VALUE;
+                if ref self.accept(lexer.K_REF) { tr.b[pn] = ast.M_REF; } else if ref self.accept(lexer.K_VIEW) { tr.b[pn] = ast.M_VIEW; }
+                tr.a[pn] = ref self.typ(ref tr);
+                // an optional parameter name
+                if self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_COMMA || self.kindAt(1) == lexer.P_RPAREN) { ref self.adv(); }
+                ref params.push(pn);
+                if !ref self.accept(lexer.P_COMMA) { break; }
+            }
+            ref self.expect(lexer.P_RPAREN, "')'");
+            ref tr.setList(n, params);
+            if ref self.accept(lexer.P_COLON) {
+                var r = ref self.typeAtomPost(ref tr);
+                if self.kind() == lexer.P_BANG && self.kindAt(1) != lexer.P_ASSIGN {
+                    let rn = ref tr.node(ast.N_TRESULT, self.pos());
+                    ref self.adv();
+                    tr.a[rn] = r;
+                    tr.b[rn] = ref self.typeAtomPost(ref tr);
+                    r = rn;
+                }
+                tr.a[n] = r;
+            }
+            tr.f[n] = flags;
+            return n;
+        }
+        if k == lexer.K_SELF {
+            ref self.adv();
+            let n = ref tr.node(ast.N_TNAME, ps);
+            tr.s[n] = "Self";
+            return n;
+        }
+        if k != lexer.T_IDENT {
+            ref self.errExpected("type");
+            let n = ref tr.node(ast.N_TNAME, ps);
+            tr.s[n] = "_error";
+            return n;
+        }
+        let nm = ref self.ident();
+        var full = nm;
+        if self.kind() == lexer.P_DOT && self.kindAt(1) == lexer.T_IDENT {
+            ref self.adv();
+            full = "{nm}.{ref self.ident()}";
+        }
+        var args = List<int>();
+        if self.kind() == lexer.P_LT {
+            ref self.adv();
+            args = ref self.typeArgsRest(ref tr);
+        }
+        if full == "List" && args.len() == 1 {
+            let n = ref tr.node(ast.N_TLIST, ps);
+            tr.a[n] = args[0];
+            return n;
+        }
+        let n = ref tr.node(ast.N_TNAME, ps);
+        tr.s[n] = full;
+        ref tr.setList2(n, args);
+        n
+    }
+
+    // typeArgsRest parses after '<' up to and including '>'.
+    fn typeArgsRest(ref self, ref ast.Ast tr) : List<int> {
+        var args = List<int>();
+        while self.kind() != lexer.P_GT && self.kind() != lexer.T_EOF {
+            ref args.push(ref self.typ(ref tr));
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        ref self.expect(lexer.P_GT, "'>'");
+        args
+    }
+
+    fn looksLikeTypeStart(view self) : bool {
+        let k = self.kind();
+        k == lexer.T_IDENT || k == lexer.P_STAR || k == lexer.P_LPAREN || k == lexer.P_LBRACK || k == lexer.K_FN || k == lexer.K_SELF || self.isIdentText("extern")
+    }
+
+    // tryTypeArgs speculatively parses <T, U>; it succeeds only when the
+    // next token is '(' or '.', or '{' starting a struct literal. On
+    // failure the position and errors are restored and ok is false.
+    fn tryTypeArgs(ref self, ref ast.Ast tr) : List<int> {
+        var args = List<int>();
+        self.specOk = false;
+        if self.kind() != lexer.P_LT { return args; }
+        let save = self.p;
+        let saveBad = self.bad;
+        ref self.adv();
+        var ok = true;
+        while self.kind() != lexer.P_GT {
+            if self.kind() == lexer.T_EOF || !self.looksLikeTypeStart() {
+                ok = false;
+                break;
+            }
+            ref args.push(ref self.typ(ref tr));
+            if self.bad && !saveBad {
+                ok = false;
+                break;
+            }
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        if ok && self.kind() == lexer.P_GT {
+            ref self.adv();
+            let k = self.kind();
+            if k == lexer.P_LPAREN || k == lexer.P_DOT {
+                self.specOk = true;
+                return args;
+            }
+            if k == lexer.P_LBRACE && (self.noStruct == 0 || self.fieldInitAhead()) {
+                self.specOk = true;
+                return args;
+            }
+        }
+        self.p = save;
+        self.bad = saveBad;
+        List<int>()
     }
 
     // ---------------------------------------------------------------- statements
 
     fn parseBlock(ref self, ref ast.Ast tr) : int {
         let n = ref tr.node(ast.N_BLOCK, self.pos());
-        ref self.expect(tr, lexer.P_LBRACE, "'\{'");
+        ref self.expect(lexer.P_LBRACE, "'\{'");
         let saved = self.noStruct;
         self.noStruct = 0;
         var stmts = List<int>();
-        while self.kind() != lexer.P_RBRACE {
-            let k = self.kind();
-            if k == lexer.K_IF || k == lexer.K_MATCH || k == lexer.P_LBRACE {
-                var s = -1;
-                if k == lexer.K_IF { s = ref self.parseIf(ref tr); }
-                else if k == lexer.K_MATCH { s = ref self.parseMatch(ref tr); }
-                else { s = ref self.parseBlock(ref tr); }
-                if self.kind() == lexer.P_RBRACE {
-                    tr.a[n] = s;
-                } else if self.kind() == lexer.P_DOT || self.kind() == lexer.P_SEMI && false {
-                    self.fail(tr, "unexpected '.' after a block");
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
+            let start = self.p;
+            let s = ref self.parseStmt(ref tr);
+            if s < -1 {
+                // an expression without ';': the block's value if last
+                let e = -s - 2;
+                if tr.kind[e] == ast.N_IF && tr.c[e] < 0 {
+                    // an if without else has no value
+                    ref stmts.push(e);
+                } else if self.kind() == lexer.P_RBRACE {
+                    tr.a[n] = e;
                 } else {
-                    ref self.accept(lexer.P_SEMI);
-                    ref stmts.push(s);
+                    ref stmts.push(e);
                 }
-            } else {
-                let s = ref self.parseStmt(ref tr);
-                if s < 0 {
-                    // a tail expression: the block's value
-                    tr.a[n] = -s - 2;
-                    if self.kind() != lexer.P_RBRACE { self.fail(tr, "expected ';'"); }
-                } else {
-                    ref stmts.push(s);
-                }
+            } else if s >= 0 {
+                ref stmts.push(s);
             }
+            if self.p == start { ref self.adv(); }
         }
-        ref self.adv();
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         self.noStruct = saved;
         ref tr.setList(n, stmts);
         n
     }
 
-    // parseStmt returns a statement node, or -(expr + 2) for an expression
-    // left without ';' before the block's closing brace.
+    // parseStmt returns a statement node, -1 for nothing (a lone ';'), or
+    // -(expr + 2) for an expression without ';' (a possible block value).
     fn parseStmt(ref self, ref ast.Ast tr) : int {
         let ps = self.pos();
         let k = self.kind();
-        if k == lexer.K_LET || k == lexer.K_VAR {
-            let n = ref tr.node(ast.N_LET, ps);
-            tr.c[n] = if k == lexer.K_VAR { 1 } else { 0 };
+        if k == lexer.P_SEMI {
             ref self.adv();
-            if !(self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_ASSIGN) {
-                tr.a[n] = ref self.parseType(ref tr);
-            }
-            tr.s[n] = ref self.ident(tr);
-            ref self.expect(tr, lexer.P_ASSIGN, "'=' (every variable needs an initial value)");
-            tr.b[n] = ref self.expr(ref tr);
-            ref self.expect(tr, lexer.P_SEMI, "';'");
-            return n;
+            return -1;
         }
+        if k == lexer.K_LET || k == lexer.K_VAR { return ref self.letStmt(ref tr); }
         if k == lexer.K_RETURN {
             let n = ref tr.node(ast.N_RETURN, ps);
             ref self.adv();
-            if self.kind() != lexer.P_SEMI { tr.a[n] = ref self.expr(ref tr); }
-            ref self.expect(tr, lexer.P_SEMI, "';'");
+            if self.kind() != lexer.P_SEMI && self.kind() != lexer.P_RBRACE { tr.a[n] = ref self.expr(ref tr); }
+            ref self.expect(lexer.P_SEMI, "';'");
             return n;
         }
         if k == lexer.K_BREAK || k == lexer.K_CONTINUE {
             let n = ref tr.node(if k == lexer.K_BREAK { ast.N_BREAK } else { ast.N_CONTINUE }, ps);
             ref self.adv();
-            ref self.expect(tr, lexer.P_SEMI, "';'");
+            ref self.expect(lexer.P_SEMI, "';'");
+            return n;
+        }
+        if k == lexer.K_DEFER {
+            ref self.adv();
+            let n = ref tr.node(ast.N_DEFER, ps);
+            if self.kind() == lexer.P_LBRACE {
+                tr.a[n] = ref self.parseBlock(ref tr);
+            } else {
+                let s = ref self.parseStmt(ref tr);
+                tr.a[n] = if s < -1 { -s - 2 } else { s };
+            }
             return n;
         }
         if k == lexer.K_WHILE {
@@ -322,33 +851,54 @@ impl Parser {
             tr.b[n] = ref self.parseBlock(ref tr);
             return n;
         }
-        if k == lexer.K_FOR {
+        if k == lexer.K_LOOP {
+            let n = ref tr.node(ast.N_WHILE, ps);
             ref self.adv();
-            let name = ref self.ident(tr);
-            ref self.expect(tr, lexer.K_IN, "'in'");
-            if self.kind() == lexer.K_REF { self.fail(tr, "for ... in ref is not supported"); }
-            self.noStruct += 1;
-            let lo = ref self.binary(ref tr, PREC_BITOR);
-            var n = -1;
-            if self.kind() == lexer.P_DOTDOT || self.kind() == lexer.P_DOTDOTEQ {
-                n = ref tr.node(ast.N_FORRANGE, ps);
-                tr.d[n] = if self.kind() == lexer.P_DOTDOTEQ { 1 } else { 0 };
-                ref self.adv();
-                tr.a[n] = lo;
-                tr.b[n] = ref self.binary(ref tr, PREC_BITOR);
-                self.noStruct -= 1;
-                tr.c[n] = ref self.parseBlock(ref tr);
-            } else {
-                n = ref tr.node(ast.N_FORIN, ps);
-                tr.a[n] = lo;
-                self.noStruct -= 1;
-                tr.b[n] = ref self.parseBlock(ref tr);
-            }
-            tr.s[n] = name;
+            let t = ref tr.node(ast.N_BOOL, ps);
+            tr.a[t] = 1;
+            tr.a[n] = t;
+            tr.b[n] = ref self.parseBlock(ref tr);
             return n;
         }
-        if k == lexer.K_DEFER || k == lexer.K_LOOP || k == lexer.K_UNSAFE {
-            return self.fail(tr, "this statement is not supported");
+        if k == lexer.K_FOR { return ref self.forStmt(ref tr, false, List<int>()); }
+        if self.isIdentText("parallel") && (self.kindAt(1) == lexer.K_FOR || (self.kindAt(1) == lexer.P_LPAREN && self.parenThenFor())) {
+            ref self.adv();
+            var opts = List<int>();
+            if ref self.accept(lexer.P_LPAREN) {
+                opts = ref self.parOpts(ref tr);
+                ref self.expect(lexer.P_RPAREN, "')'");
+            }
+            return ref self.forStmt(ref tr, true, opts);
+        }
+        if k == lexer.K_COMPTIME { return ref self.comptimeAssert(ref tr); }
+        if k == lexer.P_LBRACE {
+            let b = ref self.parseBlock(ref tr);
+            return -b - 2;
+        }
+        if k == lexer.K_IF {
+            let e = ref self.parseIf(ref tr);
+            ref self.accept(lexer.P_SEMI);
+            return -e - 2;
+        }
+        if k == lexer.K_MATCH {
+            let e = ref self.parseMatch(ref tr);
+            if ref self.accept(lexer.P_SEMI) {
+                let n = ref tr.node(ast.N_EXPRSTMT, ps);
+                tr.a[n] = e;
+                return n;
+            }
+            return -e - 2;
+        }
+        if k == lexer.K_UNSAFE && self.kindAt(1) == lexer.P_LBRACE {
+            ref self.adv();
+            let u = ref tr.node(ast.N_UNSAFE, ps);
+            tr.a[u] = ref self.parseBlock(ref tr);
+            if ref self.accept(lexer.P_SEMI) {
+                let n = ref tr.node(ast.N_EXPRSTMT, ps);
+                tr.a[n] = u;
+                return n;
+            }
+            return -u - 2;
         }
         let e = ref self.expr(ref tr);
         let op = self.kind();
@@ -358,13 +908,190 @@ impl Parser {
             tr.a[n] = op;
             tr.b[n] = e;
             tr.c[n] = ref self.expr(ref tr);
-            ref self.expect(tr, lexer.P_SEMI, "';'");
+            ref self.expect(lexer.P_SEMI, "';'");
             return n;
         }
-        if self.kind() == lexer.P_RBRACE { return -e - 2; }
-        ref self.expect(tr, lexer.P_SEMI, "';'");
+        if ref self.accept(lexer.P_SEMI) {
+            let n = ref tr.node(ast.N_EXPRSTMT, ps);
+            tr.a[n] = e;
+            return n;
+        }
+        let ek = tr.kind[e];
+        if ek == ast.N_IF || ek == ast.N_MATCH || ek == ast.N_BLOCK || ek == ast.N_UNSAFE || self.kind() == lexer.P_RBRACE { return -e - 2; }
+        ref self.errExpected("';'");
         let n = ref tr.node(ast.N_EXPRSTMT, ps);
         tr.a[n] = e;
+        n
+    }
+
+    fn parenThenFor(view self) : bool {
+        var depth = 0;
+        var k = 1;
+        while true {
+            let t = self.kindAt(k);
+            if t == lexer.P_LPAREN { depth += 1; }
+            else if t == lexer.P_RPAREN {
+                depth -= 1;
+                if depth == 0 { return self.kindAt(k + 1) == lexer.K_FOR; }
+            } else if t == lexer.T_EOF { return false; }
+            k += 1;
+        }
+        false
+    }
+
+    fn parOpts(ref self, ref ast.Ast tr) : List<int> {
+        var opts = List<int>();
+        while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+            let fi = ref tr.node(ast.N_FIELDINIT, self.pos());
+            let nm = ref self.ident();
+            tr.s[fi] = nm;
+            ref self.expect(lexer.P_COLON, "':'");
+            if nm == "tile" {
+                // 16x16 lexes as an int then the identifier x16
+                if self.kind() == lexer.T_INT && self.kindAt(1) == lexer.T_IDENT && self.textAt(1).byteAt(0) == 120 {
+                    let w = self.text();
+                    ref self.adv();
+                    let h = self.text();
+                    ref self.adv();
+                    let sn = ref tr.node(ast.N_STR, tr.pos[fi]);
+                    tr.s[sn] = "{w}{h}";
+                    tr.a[fi] = sn;
+                } else {
+                    ref self.errExpected("tile size like 16x16");
+                }
+            } else {
+                tr.a[fi] = ref self.expr(ref tr);
+            }
+            ref opts.push(fi);
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        opts
+    }
+
+    fn forStmt(ref self, ref ast.Ast tr, bool parallel, view List<int> opts) : int {
+        let ps = self.pos();
+        ref self.adv();
+        var flags = 0;
+        if parallel { flags = flags | ast.FOR_PARALLEL; }
+        if ref self.accept(lexer.K_AWAIT) { flags = flags | ast.FOR_AWAIT; }
+        var iters = List<int>();
+        var index = "";
+        while true {
+            let it = ref tr.node(ast.N_FORITER, self.pos());
+            var nm = ref self.ident();
+            if !parallel && self.kind() == lexer.P_COMMA && self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN {
+                // for i, x in xs
+                ref self.adv();
+                index = nm;
+                nm = ref self.ident();
+            }
+            ref self.expect(lexer.K_IN, "'in'");
+            if ref self.accept(lexer.K_REF) { flags = flags | ast.FOR_REF; }
+            self.noStruct += 1;
+            tr.a[it] = ref self.expr(ref tr);
+            self.noStruct -= 1;
+            tr.s[it] = nm;
+            ref iters.push(it);
+            if self.kind() == lexer.P_COMMA && self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN {
+                ref self.adv();
+                continue;
+            }
+            break;
+        }
+        var extras = List<int>();
+        for o in opts { ref extras.push(o); }
+        while self.isIdentText("reduce") {
+            ref self.adv();
+            while true {
+                ref self.expect(lexer.P_LPAREN, "'('");
+                let rs = ref tr.node(ast.N_REDUCE, self.pos());
+                tr.a[rs] = self.kind();
+                tr.s2[rs] = self.text();
+                ref self.adv();
+                ref self.expect(lexer.P_RPAREN, "')'");
+                tr.s[rs] = ref self.ident();
+                ref self.expect(lexer.P_ASSIGN, "'='");
+                self.noStruct += 1;
+                tr.b[rs] = ref self.expr(ref tr);
+                self.noStruct -= 1;
+                ref extras.push(rs);
+                if self.kind() == lexer.P_COMMA && self.kindAt(1) == lexer.P_LPAREN {
+                    ref self.adv();
+                    continue;
+                }
+                break;
+            }
+        }
+        let body = ref self.parseBlock(ref tr);
+        let first = iters[0];
+        let x = tr.a[first];
+        var n = -1;
+        var rest = List<int>();
+        var i = 1;
+        while i < iters.len() {
+            ref rest.push(iters[i]);
+            i += 1;
+        }
+        if tr.kind[x] == ast.N_RANGE {
+            n = ref tr.node(ast.N_FORRANGE, ps);
+            tr.a[n] = tr.a[x];
+            tr.b[n] = tr.b[x];
+            tr.c[n] = body;
+            tr.d[n] = tr.c[x];
+        } else {
+            n = ref tr.node(ast.N_FORIN, ps);
+            tr.a[n] = x;
+            tr.b[n] = body;
+        }
+        tr.s[n] = tr.s[first];
+        tr.s2[n] = index;
+        tr.f[n] = flags;
+        ref tr.setList(n, rest);
+        ref tr.setList2(n, extras);
+        n
+    }
+
+    fn letStmt(ref self, ref ast.Ast tr) : int {
+        let n = ref tr.node(ast.N_LET, self.pos());
+        tr.c[n] = if self.kind() == lexer.K_VAR { 1 } else { 0 };
+        ref self.adv();
+        if self.kind() == lexer.P_LPAREN {
+            // tuple destructuring
+            ref self.adv();
+            var names = List<int>();
+            while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                let nn = ref tr.node(ast.N_NAME, self.pos());
+                tr.s[nn] = ref self.ident();
+                ref names.push(nn);
+                if !ref self.accept(lexer.P_COMMA) { break; }
+            }
+            ref self.expect(lexer.P_RPAREN, "')'");
+            ref tr.setList(n, names);
+            tr.f[n] = 1;
+        } else {
+            // a typed binding: Type name (= | ;)
+            let save = self.p;
+            let saveBad = self.bad;
+            var typed = false;
+            if self.looksLikeTypeStart() && !(self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI)) {
+                let t = ref self.typ(ref tr);
+                if (self.bad == saveBad) && self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI) {
+                    tr.a[n] = t;
+                    typed = true;
+                }
+            }
+            if !typed {
+                self.p = save;
+                self.bad = saveBad;
+            }
+            tr.s[n] = ref self.ident();
+        }
+        if ref self.accept(lexer.P_ASSIGN) {
+            tr.b[n] = ref self.expr(ref tr);
+        } else if tr.c[n] == 0 {
+            ref self.fail("let binding needs a value");
+        }
+        ref self.expect(lexer.P_SEMI, "';'");
         n
     }
 
@@ -391,19 +1118,19 @@ impl Parser {
         self.noStruct += 1;
         tr.a[n] = ref self.expr(ref tr);
         self.noStruct -= 1;
-        ref self.expect(tr, lexer.P_LBRACE, "'\{'");
+        ref self.expect(lexer.P_LBRACE, "'\{'");
         let saved = self.noStruct;
         self.noStruct = 0;
         var arms = List<int>();
-        while self.kind() != lexer.P_RBRACE {
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
             let arm = ref tr.node(ast.N_ARM, self.pos());
             var pats = List<int>();
             while true {
                 ref pats.push(ref self.parsePattern(ref tr));
                 if !ref self.accept(lexer.P_PIPE) { break; }
             }
-            if self.kind() == lexer.K_IF { self.fail(tr, "match guards are not supported"); }
-            ref self.expect(tr, lexer.P_ARROW, "'=>'");
+            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.expr(ref tr); }
+            ref self.expect(lexer.P_ARROW, "'=>'");
             ref tr.setList(arm, pats);
             var isBlock = false;
             if self.kind() == lexer.P_LBRACE {
@@ -414,13 +1141,41 @@ impl Parser {
             }
             ref arms.push(arm);
             if !ref self.accept(lexer.P_COMMA) {
+                if self.kind() == lexer.P_SEMI {
+                    ref self.fail("match arms are separated by ',', not ';'");
+                    ref self.adv();
+                    continue;
+                }
                 if !isBlock || self.kind() == lexer.P_RBRACE { break; }
             }
         }
-        ref self.expect(tr, lexer.P_RBRACE, "'\}'");
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         self.noStruct = saved;
         ref tr.setList(n, arms);
         n
+    }
+
+    // literalValue reads an integer, negative integer, char or bool for a
+    // pattern; it returns false (leaving the position) for anything else.
+    fn patValue(ref self, ref ast.Ast tr) : int {
+        let k = self.kind();
+        if k == lexer.T_INT || (k == lexer.P_MINUS && self.kindAt(1) == lexer.T_INT) {
+            var neg = false;
+            if ref self.accept(lexer.P_MINUS) { neg = true; }
+            var v = self.t.ival[self.p];
+            if neg { v = -v; }
+            ref self.adv();
+            self.patIsChar = false;
+            return v;
+        }
+        if k == lexer.T_CHAR {
+            let v = decodeChar(self.text());
+            ref self.adv();
+            self.patIsChar = true;
+            return v;
+        }
+        ref self.errExpected("a constant");
+        0
     }
 
     fn parsePattern(ref self, ref ast.Ast tr) : int {
@@ -430,36 +1185,40 @@ impl Parser {
             ref self.adv();
             return ref tr.node(ast.N_PWILD, ps);
         }
-        if k == lexer.T_INT || k == lexer.P_MINUS {
-            var neg = false;
-            if ref self.accept(lexer.P_MINUS) { neg = true; }
-            if self.kind() != lexer.T_INT { return self.fail(tr, "expected an integer"); }
-            var v = self.t.ival[self.p];
-            if neg { v = -v; }
+        if k == lexer.K_NULL {
             ref self.adv();
+            return ref tr.node(ast.N_PNULL, ps);
+        }
+        if k == lexer.T_INT || k == lexer.T_CHAR || (k == lexer.P_MINUS && self.kindAt(1) == lexer.T_INT) {
+            let v = ref self.patValue(ref tr);
+            let isChar = self.patIsChar;
             if self.kind() == lexer.P_DOTDOT || self.kind() == lexer.P_DOTDOTEQ {
                 let n = ref tr.node(ast.N_PRANGE, ps);
                 tr.c[n] = if self.kind() == lexer.P_DOTDOTEQ { 1 } else { 0 };
                 ref self.adv();
-                var neg2 = false;
-                if ref self.accept(lexer.P_MINUS) { neg2 = true; }
-                if self.kind() != lexer.T_INT { return self.fail(tr, "expected an integer"); }
-                var w = self.t.ival[self.p];
-                if neg2 { w = -w; }
-                ref self.adv();
                 tr.a[n] = v;
-                tr.b[n] = w;
+                tr.b[n] = ref self.patValue(ref tr);
+                tr.f[n] = if isChar { 1 } else { 0 };
                 return n;
             }
             let n = ref tr.node(ast.N_PINT, ps);
             tr.a[n] = v;
+            tr.f[n] = if isChar { 1 } else { 0 };
             return n;
         }
-        if k == lexer.T_STR {
+        if k == lexer.T_STR || k == lexer.T_RAW {
             let e = ref self.primary(ref tr);
-            if tr.kind[e] != ast.N_STR { return self.fail(tr, "interpolated strings cannot be patterns"); }
+            if tr.kind[e] != ast.N_STR {
+                ref self.fail("interpolated strings cannot be patterns");
+                return e;
+            }
             let n = ref tr.node(ast.N_PSTR, ps);
             tr.s[n] = tr.s[e];
+            return n;
+        }
+        if k == lexer.T_FLOAT {
+            let n = ref tr.node(ast.N_PLIT, ps);
+            tr.a[n] = ref self.primary(ref tr);
             return n;
         }
         if k == lexer.K_TRUE || k == lexer.K_FALSE {
@@ -470,25 +1229,49 @@ impl Parser {
             return n;
         }
         ref self.accept(lexer.P_DOT);
-        var name = ref self.ident(tr);
-        while ref self.accept(lexer.P_DOT) { name = ref self.ident(tr); }
-        if self.kind() == lexer.P_LPAREN { return self.fail(tr, "variant bindings are not supported"); }
         let n = ref tr.node(ast.N_PNAME, ps);
-        tr.s[n] = name;
+        var nm = ref self.ident();
+        if ref self.accept(lexer.P_DOT) {
+            tr.s2[n] = nm;
+            nm = ref self.ident();
+        }
+        tr.s[n] = nm;
+        var binds = List<int>();
+        if ref self.accept(lexer.P_LPAREN) {
+            tr.f[n] = 1;
+            while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                let bn = ref tr.node(ast.N_NAME, self.pos());
+                tr.s[bn] = ref self.ident();
+                ref binds.push(bn);
+                if !ref self.accept(lexer.P_COMMA) { break; }
+            }
+            ref self.expect(lexer.P_RPAREN, "')'");
+        }
+        ref tr.setList(n, binds);
         n
     }
 
     // ---------------------------------------------------------------- expressions
 
     fn expr(ref self, ref ast.Ast tr) : int {
-        let e = ref self.binary(ref tr, PREC_OR);
-        if self.kind() == lexer.P_QUESTION { return self.fail(tr, "'?' is not supported"); }
-        if self.kind() == lexer.P_QQ { return self.fail(tr, "'??' is not supported"); }
-        e
+        let l = ref self.tryLambda(ref tr);
+        if l >= 0 { return l; }
+        let c = ref self.binary(ref tr, PREC_COALESCE);
+        if self.kind() == lexer.P_QUESTION {
+            let n = ref tr.node(ast.N_TERNARY, self.pos());
+            ref self.adv();
+            tr.a[n] = c;
+            tr.b[n] = ref self.expr(ref tr);
+            ref self.expect(lexer.P_COLON, "':'");
+            tr.c[n] = ref self.expr(ref tr);
+            return n;
+        }
+        c
     }
 
     fn binPrec(view self) : int {
         let k = self.kind();
+        if k == lexer.P_QQ { return PREC_COALESCE; }
         if k == lexer.P_OROR { return PREC_OR; }
         if k == lexer.P_ANDAND { return PREC_AND; }
         if k == lexer.P_EQ || k == lexer.P_NE || k == lexer.P_LT || k == lexer.P_LE || k == lexer.P_GE { return PREC_CMP; }
@@ -496,6 +1279,7 @@ impl Parser {
             if self.kindAt(1) == lexer.P_GT && self.t.start[self.p + 1] == self.t.end[self.p] { return PREC_SHIFT; }
             return PREC_CMP;
         }
+        if k == lexer.P_DOTDOT || k == lexer.P_DOTDOTEQ { return PREC_RANGE; }
         if k == lexer.P_PIPE { return PREC_BITOR; }
         if k == lexer.P_CARET { return PREC_BITXOR; }
         if k == lexer.P_AMP { return PREC_BITAND; }
@@ -508,6 +1292,16 @@ impl Parser {
     fn binary(ref self, ref ast.Ast tr, int minPrec) : int {
         var l = ref self.unary(ref tr);
         while true {
+            if (self.isIdentText("is") || self.isIdentText("as")) && PREC_CMP >= minPrec && self.kindAt(1) == lexer.T_IDENT && self.textAt(1) != "is" && self.textAt(1) != "as" {
+                // x is Spinner, x as Spinner: binds like a comparison
+                let n = ref tr.node(ast.N_TYPETEST, self.pos());
+                tr.c[n] = if self.isIdentText("as") { 1 } else { 0 };
+                ref self.adv();
+                tr.a[n] = l;
+                tr.b[n] = ref self.typeAtom(ref tr);
+                l = n;
+                continue;
+            }
             let prec = self.binPrec();
             if prec < minPrec || prec < 0 { break; }
             let ps = self.pos();
@@ -517,7 +1311,16 @@ impl Parser {
                 ref self.adv();
             }
             ref self.adv();
-            let r = ref self.binary(ref tr, prec + 1);
+            if op == lexer.P_DOTDOT || op == lexer.P_DOTDOTEQ {
+                let n = ref tr.node(ast.N_RANGE, ps);
+                tr.a[n] = l;
+                tr.b[n] = ref self.binary(ref tr, prec + 1);
+                tr.c[n] = if op == lexer.P_DOTDOTEQ { 1 } else { 0 };
+                l = n;
+                continue;
+            }
+            // ?? is right-associative
+            let r = if op == lexer.P_QQ { ref self.binary(ref tr, prec) } else { ref self.binary(ref tr, prec + 1) };
             let n = ref tr.node(ast.N_BINARY, ps);
             tr.a[n] = op;
             tr.b[n] = l;
@@ -530,11 +1333,12 @@ impl Parser {
     fn unary(ref self, ref ast.Ast tr) : int {
         let ps = self.pos();
         let k = self.kind();
-        if k == lexer.P_MINUS || k == lexer.P_BANG || k == lexer.P_TILDE {
+        if k == lexer.P_MINUS || k == lexer.P_BANG || k == lexer.P_TILDE || k == lexer.P_STAR || k == lexer.P_AMP {
             ref self.adv();
             let x = ref self.unary(ref tr);
-            if k == lexer.P_MINUS && tr.kind[x] == ast.N_INT {
+            if k == lexer.P_MINUS && tr.kind[x] == ast.N_INT && tr.s[x] == "" {
                 tr.a[x] = -tr.a[x];
+                tr.pos[x] = ps;
                 return x;
             }
             let n = ref tr.node(ast.N_UNARY, ps);
@@ -544,107 +1348,313 @@ impl Parser {
         }
         if k == lexer.K_REF {
             ref self.adv();
+            let x = ref self.unary(ref tr);
+            // `ref f.write(x)?` marks the call; ? and ! bind outside the ref
+            var outer = -1;
+            var inner = x;
+            var parent = -1;
+            while tr.kind[inner] == ast.N_TRY || tr.kind[inner] == ast.N_UNWRAP {
+                if outer < 0 { outer = x; }
+                parent = inner;
+                inner = tr.a[inner];
+            }
+            if tr.kind[inner] == ast.N_CALL {
+                tr.f[inner] = 1;
+                if outer >= 0 {
+                    let r = ref tr.node(ast.N_REF, ps);
+                    tr.a[r] = inner;
+                    tr.a[parent] = r;
+                    return outer;
+                }
+            }
             let n = ref tr.node(ast.N_REF, ps);
-            tr.a[n] = ref self.unary(ref tr);
+            tr.a[n] = x;
             return n;
         }
-        let p = ref self.primary(ref tr);
-        ref self.postfix(ref tr, p)
+        if k == lexer.K_AWAIT {
+            ref self.adv();
+            let n = ref tr.node(ast.N_AWAIT, ps);
+            let p0 = ref self.primary(ref tr);
+            tr.a[n] = ref self.postfix(ref tr, p0, true);
+            return ref self.postfix(ref tr, n, false);
+        }
+        if k == lexer.K_SPAWN {
+            ref self.adv();
+            let n = ref tr.node(ast.N_SPAWN, ps);
+            let p0 = ref self.primary(ref tr);
+            tr.a[n] = ref self.postfix(ref tr, p0, false);
+            return n;
+        }
+        if k == lexer.K_NEW {
+            ref self.adv();
+            let p0 = ref self.primary(ref tr);
+            let x = ref self.postfix(ref tr, p0, false);
+            if tr.kind[x] == ast.N_STRUCTLIT {
+                tr.f[x] = 1;
+            } else {
+                ref self.fail("new must be followed by a struct literal: new T \{ ... }");
+            }
+            return x;
+        }
+        let p0 = ref self.primary(ref tr);
+        ref self.postfix(ref tr, p0, false)
+    }
+
+    // canStartExprAt reports whether token k could start an operand: it
+    // tells a postfix ? (error propagation) from a ternary.
+    fn canStartExprAt(view self, int k) : bool {
+        let t = self.kindAt(k);
+        if t == lexer.T_IDENT || t == lexer.T_INT || t == lexer.T_FLOAT || t == lexer.T_STR || t == lexer.T_RAW || t == lexer.T_CHAR { return true; }
+        if t == lexer.K_SELF || t == lexer.K_NULL || t == lexer.K_TRUE || t == lexer.K_FALSE || t == lexer.K_NEW || t == lexer.K_MATCH || t == lexer.K_IF || t == lexer.K_AWAIT || t == lexer.K_SPAWN || t == lexer.K_UNSAFE || t == lexer.K_REF { return true; }
+        t == lexer.P_LPAREN || t == lexer.P_MINUS || t == lexer.P_BANG || t == lexer.P_TILDE || t == lexer.P_LBRACK
     }
 
     // dotted renders a name chain (a.b.C) as a string, or "" if e is not one.
     fn dotted(view self, view ast.Ast tr, int e) : str {
         if tr.kind[e] == ast.N_NAME { return tr.s[e]; }
-        if tr.kind[e] == ast.N_FIELD {
-            let l = self.dotted(tr, tr.a[e]);
-            if l == "" { return ""; }
-            return "{l}.{tr.s[e]}";
-        }
+        if tr.kind[e] == ast.N_FIELD && tr.kind[tr.a[e]] == ast.N_NAME { return "{tr.s[tr.a[e]]}.{tr.s[e]}"; }
         ""
     }
 
-    fn structLitAhead(view self) : bool {
-        if self.kind() != lexer.P_LBRACE { return false; }
+    fn fieldInitAhead(view self) : bool {
         let k1 = self.kindAt(1);
-        if (k1 == lexer.T_IDENT || k1 >= 100) && self.kindAt(2) == lexer.P_COLON { return true; }
-        k1 == lexer.P_RBRACE && self.noStruct == 0
+        (k1 == lexer.T_IDENT) && self.kindAt(2) == lexer.P_COLON
     }
 
-    fn postfix(ref self, ref ast.Ast tr, int start) : int {
-        var e = start;
+    fn structLitAhead(view self) : bool { self.kindAt(1) == lexer.P_RBRACE || self.fieldInitAhead() }
+
+    fn postfix(ref self, ref ast.Ast tr, int start, bool stopAtTry) : int {
+        var x = start;
         while true {
             let k = self.kind();
             let ps = self.pos();
             if k == lexer.P_DOT {
                 ref self.adv();
-                let n = ref tr.node(ast.N_FIELD, ps);
-                tr.a[n] = e;
-                tr.s[n] = ref self.ident(tr);
-                e = n;
-            } else if k == lexer.P_LPAREN {
-                ref self.adv();
-                let saved = self.noStruct;
-                self.noStruct = 0;
-                var args = List<int>();
-                while self.kind() != lexer.P_RPAREN {
-                    if self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_COLON {
-                        return self.fail(tr, "named arguments are not supported");
-                    }
-                    ref args.push(ref self.expr(ref tr));
-                    if !ref self.accept(lexer.P_COMMA) { break; }
+                if self.kind() == lexer.T_INT {
+                    // tuple field .0
+                    let n = ref tr.node(ast.N_FIELD, ps);
+                    tr.a[n] = x;
+                    tr.s[n] = self.text();
+                    ref self.adv();
+                    x = n;
+                    continue;
                 }
-                ref self.expect(tr, lexer.P_RPAREN, "')'");
-                self.noStruct = saved;
-                let n = ref tr.node(ast.N_CALL, ps);
-                tr.a[n] = e;
-                ref tr.setList(n, args);
-                e = n;
+                if self.kind() == lexer.T_FLOAT {
+                    // x.0.1 lexes as x . 0.1
+                    let txt = self.text();
+                    let dot = util.lastByte(txt, 46);
+                    ref self.adv();
+                    let n1 = ref tr.node(ast.N_FIELD, ps);
+                    tr.a[n1] = x;
+                    tr.s[n1] = txt.sub(0, dot);
+                    let n2 = ref tr.node(ast.N_FIELD, ps);
+                    tr.a[n2] = n1;
+                    tr.s[n2] = txt.sub(dot + 1, txt.len());
+                    x = n2;
+                    continue;
+                }
+                let n = ref tr.node(ast.N_FIELD, ps);
+                tr.a[n] = x;
+                tr.s[n] = ref self.name();
+                x = n;
+            } else if k == lexer.P_QDOT {
+                ref self.adv();
+                let n = ref tr.node(ast.N_FIELD, ps);
+                tr.a[n] = x;
+                tr.f[n] = 1;
+                if self.kind() == lexer.T_INT {
+                    tr.s[n] = self.text();
+                    ref self.adv();
+                } else {
+                    tr.s[n] = ref self.ident();
+                }
+                x = n;
+            } else if k == lexer.P_LPAREN {
+                x = ref self.call(ref tr, x, List<int>());
+            } else if k == lexer.P_LT {
+                let xk = tr.kind[x];
+                if xk != ast.N_NAME && xk != ast.N_FIELD { return x; }
+                let args = ref self.tryTypeArgs(ref tr);
+                if !self.specOk { return x; }
+                if self.kind() == lexer.P_LPAREN {
+                    x = ref self.call(ref tr, x, args);
+                } else if self.kind() == lexer.P_LBRACE {
+                    let nm = self.dotted(tr, x);
+                    if nm == "" {
+                        ref self.fail("expected a type name before '\{'");
+                        return x;
+                    }
+                    let tn = ref self.typeNode(ref tr, nm, args, tr.pos[x]);
+                    x = ref self.structLit(ref tr, tn, tr.pos[x]);
+                } else {
+                    let nm = self.dotted(tr, x);
+                    if nm == "" {
+                        ref self.fail("expected a type name");
+                        return x;
+                    }
+                    let tn = ref self.typeNode(ref tr, nm, args, tr.pos[x]);
+                    let n = ref tr.node(ast.N_TYPEEXPR, ps);
+                    tr.a[n] = tn;
+                    x = n;
+                }
             } else if k == lexer.P_LBRACK {
                 ref self.adv();
                 let saved = self.noStruct;
                 self.noStruct = 0;
                 let n = ref tr.node(ast.N_INDEX, ps);
-                tr.a[n] = e;
-                tr.b[n] = ref self.expr(ref tr);
-                ref self.expect(tr, lexer.P_RBRACK, "']'");
+                tr.a[n] = x;
+                var idx = List<int>();
+                while self.kind() != lexer.P_RBRACK && self.kind() != lexer.T_EOF {
+                    ref idx.push(ref self.expr(ref tr));
+                    if !ref self.accept(lexer.P_COMMA) { break; }
+                }
+                ref self.expect(lexer.P_RBRACK, "']'");
                 self.noStruct = saved;
-                e = n;
-            } else if k == lexer.P_LBRACE && self.structLitAhead() {
-                let name = self.dotted(tr, e);
-                if name == "" { break; }
-                let last = tr.s[e];
-                let c0 = int(last.byteAt(0));
-                if c0 < 65 || c0 > 90 { break; }
-                e = ref self.structLit(ref tr, name, tr.pos[e]);
-            } else if k == lexer.P_QDOT || k == lexer.P_BANG && self.kindAt(1) != lexer.P_ASSIGN && false {
-                return self.fail(tr, "'?.' is not supported");
+                if idx.len() > 0 { tr.b[n] = idx[0]; }
+                ref tr.setList(n, idx);
+                x = n;
+            } else if k == lexer.P_QUESTION {
+                if stopAtTry || self.canStartExprAt(1) { return x; }
+                ref self.adv();
+                let n = ref tr.node(ast.N_TRY, ps);
+                tr.a[n] = x;
+                x = n;
+            } else if k == lexer.P_BANG && !self.canStartExprAt(1) && self.kindAt(1) != lexer.P_ASSIGN {
+                ref self.adv();
+                let n = ref tr.node(ast.N_UNWRAP, ps);
+                tr.a[n] = x;
+                x = n;
+            } else if k == lexer.P_LBRACE && ((self.noStruct == 0 && self.structLitAhead()) || (self.noStruct > 0 && self.fieldInitAhead())) {
+                let nm = self.dotted(tr, x);
+                if nm == "" { return x; }
+                let tn = ref self.typeNode(ref tr, nm, List<int>(), tr.pos[x]);
+                x = ref self.structLit(ref tr, tn, tr.pos[x]);
             } else {
-                break;
+                return x;
             }
         }
-        e
+        x
     }
 
-    fn structLit(ref self, ref ast.Ast tr, str name, int ps) : int {
+    fn typeNode(ref self, ref ast.Ast tr, str nm, view List<int> args, int ps) : int {
+        if nm == "List" && args.len() == 1 {
+            let n = ref tr.node(ast.N_TLIST, ps);
+            tr.a[n] = args[0];
+            return n;
+        }
+        let n = ref tr.node(ast.N_TNAME, ps);
+        tr.s[n] = nm;
+        ref tr.setList2(n, args);
+        n
+    }
+
+    fn structLit(ref self, ref ast.Ast tr, int tn, int ps) : int {
         let n = ref tr.node(ast.N_STRUCTLIT, ps);
-        let tn = ref tr.node(ast.N_TNAME, ps);
-        tr.s[tn] = name;
         tr.a[n] = tn;
-        ref self.adv();
+        ref self.expect(lexer.P_LBRACE, "'\{'");
         let saved = self.noStruct;
         self.noStruct = 0;
         var inits = List<int>();
-        while self.kind() != lexer.P_RBRACE {
+        while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
             let fi = ref tr.node(ast.N_FIELDINIT, self.pos());
-            tr.s[fi] = ref self.ident(tr);
-            ref self.expect(tr, lexer.P_COLON, "':'");
+            tr.s[fi] = ref self.ident();
+            ref self.expect(lexer.P_COLON, "':'");
             tr.a[fi] = ref self.expr(ref tr);
             ref inits.push(fi);
             if !ref self.accept(lexer.P_COMMA) { break; }
         }
-        ref self.expect(tr, lexer.P_RBRACE, "'\}'");
         self.noStruct = saved;
+        ref self.expect(lexer.P_RBRACE, "'\}'");
         ref tr.setList(n, inits);
+        n
+    }
+
+    fn call(ref self, ref ast.Ast tr, int callee, view List<int> targs) : int {
+        var ps = self.pos();
+        if tr.kind[callee] == ast.N_FIELD { ps = tr.pos[callee]; }
+        let n = ref tr.node(ast.N_CALL, ps);
+        tr.a[n] = callee;
+        ref self.expect(lexer.P_LPAREN, "'('");
+        let saved = self.noStruct;
+        self.noStruct = 0;
+        var args = List<int>();
+        while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+            if self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_COLON {
+                let na = ref tr.node(ast.N_NAMEDARG, self.pos());
+                tr.s[na] = ref self.ident();
+                ref self.adv();
+                tr.a[na] = ref self.expr(ref tr);
+                ref args.push(na);
+            } else {
+                ref args.push(ref self.expr(ref tr));
+            }
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        self.noStruct = saved;
+        ref self.expect(lexer.P_RPAREN, "')'");
+        ref tr.setList(n, args);
+        ref tr.setList2(n, targs);
+        n
+    }
+
+    // tryLambda parses x => ... or (params) => ...; it returns -1 when the
+    // tokens are not a lambda.
+    fn tryLambda(ref self, ref ast.Ast tr) : int {
+        let ps = self.pos();
+        if self.kind() == lexer.T_IDENT && self.kindAt(1) == lexer.P_ARROW {
+            let pn = ref tr.node(ast.N_PARAM, ps);
+            tr.s[pn] = ref self.ident();
+            tr.b[pn] = ast.M_VALUE;
+            ref self.adv();
+            var params = List<int>();
+            ref params.push(pn);
+            return ref self.lambdaBody(ref tr, ps, params);
+        }
+        if self.kind() != lexer.P_LPAREN { return -1; }
+        var depth = 0;
+        var k = 0;
+        while true {
+            let t = self.kindAt(k);
+            if t == lexer.P_LPAREN { depth += 1; }
+            else if t == lexer.P_RPAREN {
+                depth -= 1;
+                if depth == 0 { break; }
+            } else if t == lexer.T_EOF { return -1; }
+            k += 1;
+        }
+        if self.kindAt(k + 1) != lexer.P_ARROW { return -1; }
+        ref self.adv();
+        var params = List<int>();
+        while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+            let pn = ref tr.node(ast.N_PARAM, self.pos());
+            tr.b[pn] = ast.M_VALUE;
+            if ref self.accept(lexer.K_REF) { tr.b[pn] = ast.M_REF; } else if ref self.accept(lexer.K_VIEW) { tr.b[pn] = ast.M_VIEW; }
+            if self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_COMMA || self.kindAt(1) == lexer.P_RPAREN) {
+                tr.s[pn] = ref self.ident();
+            } else {
+                tr.a[pn] = ref self.typ(ref tr);
+                tr.s[pn] = ref self.ident();
+            }
+            ref params.push(pn);
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        ref self.expect(lexer.P_RPAREN, "')'");
+        ref self.expect(lexer.P_ARROW, "'=>'");
+        ref self.lambdaBody(ref tr, ps, params)
+    }
+
+    fn lambdaBody(ref self, ref ast.Ast tr, int ps, view List<int> params) : int {
+        let n = ref tr.node(ast.N_LAMBDA, ps);
+        ref tr.setList(n, params);
+        if self.kind() == lexer.P_LBRACE {
+            let saved = self.noStruct;
+            self.noStruct = 0;
+            tr.a[n] = ref self.parseBlock(ref tr);
+            self.noStruct = saved;
+        } else {
+            tr.a[n] = ref self.expr(ref tr);
+        }
+        tr.d[n] = tr.kind.len();
         n
     }
 
@@ -654,6 +1664,13 @@ impl Parser {
         if k == lexer.T_INT {
             let n = ref tr.node(ast.N_INT, ps);
             tr.a[n] = self.t.ival[self.p];
+            tr.s[n] = intSuffix(self.text());
+            ref self.adv();
+            return n;
+        }
+        if k == lexer.T_FLOAT {
+            let n = ref tr.node(ast.N_FLOAT, ps);
+            tr.s[n] = self.text();
             ref self.adv();
             return n;
         }
@@ -665,75 +1682,126 @@ impl Parser {
         if k == lexer.T_RAW || k == lexer.T_TICK {
             let n = ref tr.node(ast.N_STR, ps);
             tr.s[n] = self.text();
+            tr.f[n] = 1;
             ref self.adv();
             return n;
         }
-        if k == lexer.T_CHAR { return self.fail(tr, "char literals are not supported"); }
+        if k == lexer.T_CHAR {
+            let n = ref tr.node(ast.N_CHAR, ps);
+            tr.a[n] = decodeChar(self.text());
+            ref self.adv();
+            return n;
+        }
+        if k == lexer.T_IDENT {
+            let txt = self.text();
+            if (txt == "sizeof" || txt == "alignof") && self.kindAt(1) == lexer.P_LPAREN {
+                ref self.adv();
+                ref self.adv();
+                let n = ref tr.node(if txt == "sizeof" { ast.N_SIZEOF } else { ast.N_ALIGNOF }, ps);
+                tr.a[n] = ref self.typ(ref tr);
+                ref self.expect(lexer.P_RPAREN, "')'");
+                return n;
+            }
+            if txt == "offsetof" && self.kindAt(1) == lexer.P_LPAREN {
+                ref self.adv();
+                ref self.adv();
+                let n = ref tr.node(ast.N_OFFSETOF, ps);
+                tr.a[n] = ref self.typ(ref tr);
+                ref self.expect(lexer.P_COMMA, "','");
+                tr.s[n] = ref self.ident();
+                ref self.expect(lexer.P_RPAREN, "')'");
+                return n;
+            }
+            let n = ref tr.node(ast.N_NAME, ps);
+            tr.s[n] = txt;
+            ref self.adv();
+            return n;
+        }
         if k == lexer.K_TRUE || k == lexer.K_FALSE {
             let n = ref tr.node(ast.N_BOOL, ps);
             tr.a[n] = if k == lexer.K_TRUE { 1 } else { 0 };
             ref self.adv();
             return n;
         }
+        if k == lexer.K_NULL {
+            ref self.adv();
+            return ref tr.node(ast.N_NULL, ps);
+        }
         if k == lexer.K_SELF {
             ref self.adv();
             return ref tr.node(ast.N_SELF, ps);
         }
-        if k == lexer.T_IDENT {
-            if self.text() == "List" && self.kindAt(1) == lexer.P_LT {
-                let n = ref tr.node(ast.N_NEWLIST, ps);
-                let ty = ref self.parseType(ref tr);
-                tr.a[n] = tr.a[ty];
-                if self.kind() == lexer.P_DOT {
-                    // List<T>.withCapacity(n)
-                    ref self.adv();
-                    if ref self.ident(tr) != "withCapacity" { return self.fail(tr, "the only List function supported is withCapacity"); }
-                    ref self.expect(tr, lexer.P_LPAREN, "'('");
-                    tr.b[n] = ref self.expr(ref tr);
-                    ref self.expect(tr, lexer.P_RPAREN, "')'");
-                    return n;
-                }
-                ref self.expect(tr, lexer.P_LPAREN, "'('");
-                ref self.expect(tr, lexer.P_RPAREN, "')'");
-                return n;
-            }
-            let n = ref tr.node(ast.N_NAME, ps);
-            tr.s[n] = self.text();
+        if k == lexer.K_IF { return ref self.parseIf(ref tr); }
+        if k == lexer.K_MATCH { return ref self.parseMatch(ref tr); }
+        if k == lexer.K_UNSAFE {
             ref self.adv();
+            let n = ref tr.node(ast.N_UNSAFE, ps);
+            tr.a[n] = ref self.parseBlock(ref tr);
             return n;
         }
         if k == lexer.P_LPAREN {
             ref self.adv();
             let saved = self.noStruct;
             self.noStruct = 0;
+            if ref self.accept(lexer.P_RPAREN) {
+                self.noStruct = saved;
+                return ref tr.node(ast.N_TUPLE, ps);
+            }
             let e = ref self.expr(ref tr);
-            if self.kind() == lexer.P_COMMA { return self.fail(tr, "tuples are not supported"); }
-            ref self.expect(tr, lexer.P_RPAREN, "')'");
+            if self.kind() == lexer.P_COMMA {
+                var elems = List<int>();
+                ref elems.push(e);
+                while ref self.accept(lexer.P_COMMA) {
+                    if self.kind() == lexer.P_RPAREN { break; }
+                    ref elems.push(ref self.expr(ref tr));
+                }
+                ref self.expect(lexer.P_RPAREN, "')'");
+                self.noStruct = saved;
+                let n = ref tr.node(ast.N_TUPLE, ps);
+                ref tr.setList(n, elems);
+                return n;
+            }
+            ref self.expect(lexer.P_RPAREN, "')'");
             self.noStruct = saved;
-            return e;
+            let n = ref tr.node(ast.N_PAREN, ps);
+            tr.a[n] = e;
+            return n;
+        }
+        if k == lexer.P_LBRACE {
+            if self.structLitAhead() { return ref self.structLit(ref tr, -1, ps); }
+            let saved = self.noStruct;
+            self.noStruct = 0;
+            let b = ref self.parseBlock(ref tr);
+            self.noStruct = saved;
+            return b;
+        }
+        if k == lexer.P_DOT && self.kindAt(1) == lexer.T_IDENT {
+            ref self.adv();
+            let n = ref tr.node(ast.N_ENUMSHORT, ps);
+            tr.s[n] = ref self.ident();
+            return n;
         }
         if k == lexer.P_LBRACK {
             ref self.adv();
             let saved = self.noStruct;
             self.noStruct = 0;
             var items = List<int>();
-            while self.kind() != lexer.P_RBRACK {
+            while self.kind() != lexer.P_RBRACK && self.kind() != lexer.T_EOF {
                 ref items.push(ref self.expr(ref tr));
                 if !ref self.accept(lexer.P_COMMA) { break; }
             }
-            ref self.expect(tr, lexer.P_RBRACK, "']'");
+            ref self.expect(lexer.P_RBRACK, "']'");
             self.noStruct = saved;
             let n = ref tr.node(ast.N_LISTLIT, ps);
             ref tr.setList(n, items);
             return n;
         }
-        if k == lexer.K_IF { return ref self.parseIf(ref tr); }
-        if k == lexer.K_MATCH { return ref self.parseMatch(ref tr); }
-        self.fail(tr, "expected an expression")
+        ref self.errExpected("expression");
+        ref self.errNode(ref tr)
     }
 
     // parseString decodes the current string token into N_STR, or N_INTERP
-    // when it interpolates expressions.
+    // when it interpolates expressions (each N_FMT when it has a spec).
     fn parseString(ref self, ref ast.Ast tr) : int {
         let ps = self.pos();
         let s0 = self.t.start[self.p];
@@ -745,21 +1813,7 @@ impl Parser {
             let c = int(self.src.byteAt(i));
             let d = if i + 1 < e0 { int(self.src.byteAt(i + 1)) } else { 0 };
             if c == 92 {
-                if d == 110 { ref sb.writeByte(10); }
-                else if d == 116 { ref sb.writeByte(9); }
-                else if d == 114 { ref sb.writeByte(13); }
-                else if d == 48 { ref sb.writeByte(0); }
-                else if d == 92 || d == 34 || d == 39 || d == 123 || d == 125 { ref sb.writeByte(u8(d)); }
-                else if d == 120 {
-                    let h1 = lexer.hexVal(int(self.src.byteAt(i + 2)));
-                    let h2 = lexer.hexVal(int(self.src.byteAt(i + 3)));
-                    if h1 < 0 || h2 < 0 { return self.fail(tr, "bad \\x escape"); }
-                    ref sb.writeByte(u8(h1 * 16 + h2));
-                    i += 2;
-                } else {
-                    return self.fail(tr, "unsupported escape in string");
-                }
-                i += 2;
+                i = ref self.escape(ref sb, i, e0);
             } else if c == 123 && d == 123 {
                 ref sb.writeByte(123);
                 i += 2;
@@ -777,7 +1831,7 @@ impl Parser {
                 var k = j;
                 var depth = 0;
                 var inStr = false;
-                while true {
+                while k < e0 {
                     let ch = int(self.src.byteAt(k));
                     if inStr {
                         if ch == 92 { k += 1; } else if ch == 34 { inStr = false; }
@@ -792,10 +1846,24 @@ impl Parser {
                     k += 1;
                 }
                 let inner = self.src.sub(j, k);
-                let toks = lexer.lex(tr.fileNames[self.file], inner, false);
-                var sub = Parser { t: toks, p: 0, src: inner, file: self.file, base: self.base + j, noStruct: 0 };
-                let e = ref sub.expr(ref tr);
-                if sub.kind() != lexer.T_EOF { return sub.fail(tr, "format specs and extra tokens in interpolations are not supported"); }
+                let cut = splitSpec(inner);
+                let exprText = if cut >= 0 { inner.sub(0, cut) } else { inner };
+                let toks = lexer.lex(tr.fileNames[self.file], exprText, false);
+                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: self.base + j, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false };
+                if toks.kind.len() == 1 { ref self.fail("empty interpolation \{}; write \{\{}} for literal braces"); }
+                var e = ref sub.expr(ref tr);
+                if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
+                if sub.bad && !self.bad {
+                    self.bad = true;
+                    self.errOff = sub.errOff;
+                    self.errMsg = sub.errMsg;
+                }
+                if cut >= 0 {
+                    let fm = ref tr.node(ast.N_FMT, tr.pos[e]);
+                    tr.a[fm] = e;
+                    tr.s[fm] = inner.sub(cut + 1, inner.len());
+                    e = fm;
+                }
                 ref parts.push(e);
                 i = k + 1;
             } else {
@@ -817,14 +1885,162 @@ impl Parser {
         ref tr.setList(n, parts);
         n
     }
+
+    // escape decodes the escape at i (a backslash) into sb and returns the
+    // index after it.
+    fn escape(ref self, ref StrBuf sb, int i, int end) : int {
+        let d = if i + 1 < end { int(self.src.byteAt(i + 1)) } else { 0 };
+        if d == 110 { ref sb.writeByte(10); }
+        else if d == 116 { ref sb.writeByte(9); }
+        else if d == 114 { ref sb.writeByte(13); }
+        else if d == 48 { ref sb.writeByte(0); }
+        else if d == 92 || d == 34 || d == 39 || d == 123 || d == 125 { ref sb.writeByte(u8(d)); }
+        else if d == 120 {
+            let h1 = if i + 2 < end { lexer.hexVal(int(self.src.byteAt(i + 2))) } else { -1 };
+            let h2 = if i + 3 < end { lexer.hexVal(int(self.src.byteAt(i + 3))) } else { -1 };
+            if h1 < 0 || h2 < 0 {
+                ref self.fail("bad \\x escape");
+                return i + 2;
+            }
+            ref sb.writeByte(u8(h1 * 16 + h2));
+            return i + 4;
+        } else if d == 117 && i + 2 < end && self.src.byteAt(i + 2) == 123 {
+            var k = i + 3;
+            var v = 0;
+            while k < end && self.src.byteAt(k) != 125 {
+                let h = lexer.hexVal(int(self.src.byteAt(k)));
+                if h < 0 { break; }
+                v = v * 16 + h;
+                k += 1;
+            }
+            if k >= end || self.src.byteAt(k) != 125 {
+                ref self.fail("bad \\u escape, use \\u\{XXXX}");
+                return k;
+            }
+            writeUtf8(ref sb, v);
+            return k + 1;
+        } else {
+            ref self.fail("unknown escape \\{self.src.sub(i + 1, i + 2)}");
+        }
+        i + 2
+    }
 }
 
-// parseFile parses one source file into an N_MODULE node.
+// intSuffix gives an integer literal's type suffix (u8, i32), or "".
+fn intSuffix(view str s) : str {
+    let hex = s.len() > 1 && s.byteAt(0) == 48 && (s.byteAt(1) == 120 || s.byteAt(1) == 88);
+    var i = if hex { 2 } else { 0 };
+    while i < s.len() {
+        let c = s.byteAt(i);
+        if c == 105 || c == 117 { return s.sub(i, s.len()); }
+        i += 1;
+    }
+    ""
+}
+
+fn writeUtf8(ref StrBuf sb, int v) {
+    if v < 128 {
+        ref sb.writeByte(u8(v));
+    } else if v < 2048 {
+        ref sb.writeByte(u8(192 | (v >> 6)));
+        ref sb.writeByte(u8(128 | (v & 63)));
+    } else if v < 65536 {
+        ref sb.writeByte(u8(224 | (v >> 12)));
+        ref sb.writeByte(u8(128 | ((v >> 6) & 63)));
+        ref sb.writeByte(u8(128 | (v & 63)));
+    } else {
+        ref sb.writeByte(u8(240 | (v >> 18)));
+        ref sb.writeByte(u8(128 | ((v >> 12) & 63)));
+        ref sb.writeByte(u8(128 | ((v >> 6) & 63)));
+        ref sb.writeByte(u8(128 | (v & 63)));
+    }
+}
+
+// decodeChar gives the code point of a char literal's text (between the quotes).
+fn decodeChar(view str s) : int {
+    if s.len() == 0 { return 0; }
+    let c = int(s.byteAt(0));
+    if c == 92 && s.len() >= 2 {
+        let d = int(s.byteAt(1));
+        if d == 110 { return 10; }
+        if d == 116 { return 9; }
+        if d == 114 { return 13; }
+        if d == 48 { return 0; }
+        if d == 120 && s.len() >= 4 { return lexer.hexVal(int(s.byteAt(2))) * 16 + lexer.hexVal(int(s.byteAt(3))); }
+        if d == 117 {
+            var v = 0;
+            var k = 3;
+            while k < s.len() && s.byteAt(k) != 125 {
+                v = v * 16 + lexer.hexVal(int(s.byteAt(k)));
+                k += 1;
+            }
+            return v;
+        }
+        return d;
+    }
+    if c < 128 { return c; }
+    // UTF-8
+    if c < 224 { return ((c & 31) << 6) | (int(s.byteAt(1)) & 63); }
+    if c < 240 { return ((c & 15) << 12) | ((int(s.byteAt(1)) & 63) << 6) | (int(s.byteAt(2)) & 63); }
+    ((c & 7) << 18) | ((int(s.byteAt(1)) & 63) << 12) | ((int(s.byteAt(2)) & 63) << 6) | (int(s.byteAt(3)) & 63)
+}
+
+// splitSpec finds the colon that starts a format spec in "expr:spec" (the
+// last one outside brackets and strings, when what follows looks like a
+// spec), or -1.
+fn splitSpec(view str s) : int {
+    var depth = 0;
+    var inStr = false;
+    var last = -1;
+    var i = 0;
+    while i < s.len() {
+        let c = int(s.byteAt(i));
+        if inStr {
+            if c == 92 { i += 1; } else if c == 34 { inStr = false; }
+        } else if c == 34 {
+            inStr = true;
+        } else if c == 40 || c == 91 || c == 123 {
+            depth += 1;
+        } else if c == 41 || c == 93 || c == 125 {
+            depth -= 1;
+        } else if c == 58 && depth == 0 {
+            last = i;
+        }
+        i += 1;
+    }
+    if last < 0 || last == s.len() - 1 { return -1; }
+    let spec = s.sub(last + 1, s.len());
+    if spec == "hex" || spec == "HEX" || spec == "bin" || spec == "%" || spec == "?" { return last; }
+    let chars = "<>^+-#0123456789.xXbBoeEfFgG%sdhcp?";
+    var start = 0;
+    if spec.len() >= 2 {
+        let c1 = int(spec.byteAt(1));
+        let c0 = int(spec.byteAt(0));
+        if (c1 == 60 || c1 == 62 || c1 == 94) && c0 >= 32 && c0 <= 126 { start = 1; }
+    }
+    var j = start;
+    while j < spec.len() {
+        var found = false;
+        var q = 0;
+        while q < chars.len() {
+            if chars.byteAt(q) == spec.byteAt(j) { found = true; }
+            q += 1;
+        }
+        if !found { return -1; }
+        j += 1;
+    }
+    last
+}
+
+// parseFile parses one source file into an N_MODULE node, or reports the
+// first error and exits.
 fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks) : int {
     let file = tr.fileNames.len();
     ref tr.fileNames.push(fileName);
     ref tr.fileSrcs.push(src);
     let toks = lexer.lex(fileName, src, allowTicks);
-    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0 };
-    ref p.parseModule(ref tr, modName)
+    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false };
+    let m = ref p.parseModule(ref tr, modName);
+    if p.bad { util.die("{fileName}:{ast.lineColOf(src, p.errOff)}: error: {p.errMsg}"); }
+    m
 }

@@ -11,6 +11,7 @@ const T_STR = 3;
 const T_CHAR = 4;
 const T_RAW = 5;
 const T_TICK = 6;
+const T_FLOAT = 7;
 
 const P_LPAREN = 10;
 const P_RPAREN = 11;
@@ -91,6 +92,10 @@ const K_DEFER = 125;
 const K_UNSAFE = 126;
 const K_LOOP = 127;
 const K_OTHER = 128;
+const K_ASYNC = 129;
+const K_AWAIT = 130;
+const K_SPAWN = 131;
+const K_COMPTIME = 132;
 
 struct Tokens {
     List<int> kind;
@@ -129,14 +134,15 @@ fn keywords() : util.StrMap {
     ref m.put("defer", K_DEFER);
     ref m.put("unsafe", K_UNSAFE);
     ref m.put("loop", K_LOOP);
-    ref m.put("async", K_OTHER);
-    ref m.put("await", K_OTHER);
-    ref m.put("spawn", K_OTHER);
-    ref m.put("comptime", K_OTHER);
+    ref m.put("async", K_ASYNC);
+    ref m.put("await", K_AWAIT);
+    ref m.put("spawn", K_SPAWN);
+    ref m.put("comptime", K_COMPTIME);
     m
 }
 
-fn isIdentStart(int c) : bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+// Bytes from 128 up belong to UTF-8 encoded letters: identifiers may use them.
+fn isIdentStart(int c) : bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c >= 128 }
 fn isDigit(int c) : bool { c >= 48 && c <= 57 }
 fn isIdentChar(int c) : bool { isIdentStart(c) || isDigit(c) }
 
@@ -202,19 +208,27 @@ impl Lexer {
         }
     }
 
+    // number scans an integer or float literal with an optional type
+    // suffix (5u8, 2.0f32). An integer's value wraps to 64 bits; the parser
+    // reads the suffix from the token's text.
     fn number(ref self) {
         let s = self.i;
         var v = 0;
-        if self.at(0) == 48 && (self.at(1) == 120 || self.at(1) == 88) {
+        var isFloat = false;
+        let c1 = self.at(1);
+        if self.at(0) == 48 && (c1 == 120 || c1 == 88 || c1 == 98 || c1 == 66 || c1 == 111) {
+            let base = if c1 == 120 || c1 == 88 { 16 } else if c1 == 111 { 8 } else { 2 };
             self.i += 2;
-            while hexVal(self.at(0)) >= 0 || self.at(0) == 95 {
-                if self.at(0) != 95 { v = v * 16 + hexVal(self.at(0)); }
-                self.i += 1;
-            }
-        } else if self.at(0) == 48 && (self.at(1) == 98 || self.at(1) == 66) {
-            self.i += 2;
-            while self.at(0) == 48 || self.at(0) == 49 || self.at(0) == 95 {
-                if self.at(0) != 95 { v = v * 2 + (self.at(0) - 48); }
+            while true {
+                let c = self.at(0);
+                if c == 95 {
+                    self.i += 1;
+                    continue;
+                }
+                let d = hexVal(c);
+                // in hex, a suffix starts with i or u; f is a digit
+                if d < 0 || d >= base { break; }
+                v = v * base + d;
                 self.i += 1;
             }
         } else {
@@ -222,10 +236,30 @@ impl Lexer {
                 if self.at(0) != 95 { v = v * 10 + (self.at(0) - 48); }
                 self.i += 1;
             }
-            if self.at(0) == 46 && isDigit(self.at(1)) { self.fail(s, "floating-point literals are not supported"); }
+            // a fraction only when '.' is followed by a digit (4.mb, 0..10)
+            if self.at(0) == 46 && isDigit(self.at(1)) {
+                isFloat = true;
+                self.i += 1;
+                while isDigit(self.at(0)) || self.at(0) == 95 { self.i += 1; }
+            }
+            if self.at(0) == 101 || self.at(0) == 69 {
+                var j = 1;
+                if self.at(1) == 45 || self.at(1) == 43 { j = 2; }
+                if isDigit(self.at(j)) {
+                    isFloat = true;
+                    self.i += j;
+                    while isDigit(self.at(0)) { self.i += 1; }
+                }
+            }
         }
-        if isIdentStart(self.at(0)) { self.fail(s, "integer literal suffixes are not supported"); }
-        ref self.add(T_INT, s, self.i, v);
+        // a type suffix: f32, u8, i64
+        let sc = self.at(0);
+        if (sc == 102 || sc == 105 || sc == 117) && isDigit(self.at(1)) {
+            if sc == 102 { isFloat = true; }
+            self.i += 1;
+            while isDigit(self.at(0)) { self.i += 1; }
+        }
+        ref self.add(if isFloat { T_FLOAT } else { T_INT }, s, self.i, v);
     }
 
     // str scans a quoted literal; the token covers the text between the quotes.
@@ -367,8 +401,6 @@ impl Lexer {
                 ref self.str(39, T_CHAR);
             } else if c == 96 && allowTicks {
                 ref self.str(96, T_TICK);
-            } else if c >= 128 {
-                self.fail(self.i, "non-ASCII characters outside strings are not supported");
             } else {
                 ref self.punct();
             }

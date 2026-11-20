@@ -49,6 +49,97 @@ const N_MODULE = 44;
 const N_PRANGE = 45;
 const N_TICK = 46;
 const N_LISTLIT = 47;
+const N_FLOAT = 48;
+const N_CHAR = 49;
+const N_NULL = 50;
+const N_TRY = 51;
+const N_UNWRAP = 52;
+const N_TERNARY = 53;
+const N_RANGE = 54;
+const N_LAMBDA = 55;
+const N_ENUMSHORT = 56;
+const N_TUPLE = 57;
+const N_PAREN = 58;
+const N_UNSAFE = 59;
+const N_AWAIT = 60;
+const N_SPAWN = 61;
+const N_SIZEOF = 62;
+const N_OFFSETOF = 63;
+const N_ALIGNOF = 64;
+const N_TYPETEST = 65;
+const N_TYPEEXPR = 66;
+const N_NAMEDARG = 67;
+const N_FMT = 68;
+const N_DEFER = 69;
+const N_ASSERT = 70;
+const N_PNULL = 71;
+const N_PLIT = 72;
+const N_TNULL = 73;
+const N_TRESULT = 74;
+const N_TPTR = 75;
+const N_TTUPLE = 76;
+const N_TFN = 77;
+const N_TPARAM = 78;
+const N_TARRAY = 79;
+const N_TYPEPARAM = 80;
+const N_ATTR = 81;
+const N_TYPEDECL = 82;
+const N_FORITER = 83;
+const N_REDUCE = 84;
+const N_ERROR = 85;
+
+// Node fields beyond kind, a..d, s, pos and the child list:
+//   e     a further slot (type parameters, guards, iterator lists)
+//   f     flags (FN_*, ST_*, FOR_*, and 1 for ?. members, new T {}, ref-marked calls)
+//   s2    a second string (index names, C names, aliases, endianness)
+//   list2 a second child list (type arguments, attributes, reduce clauses)
+//
+// Declarations:
+//   N_FN       s name, list params, a result type, b body (-1 extern), c receiver
+//              mode, d last node id, e N_TYPEPARAM list holder (-1), list2 attributes
+//   N_PARAM    s name, a type, b mode, c default, list2 attributes
+//   N_STRUCT   s name, list members, a base type, e type params, s2 endianness, list2 attributes
+//   N_FIELDDECL s name, a type, b default, c @align, d @pad, list2 attributes
+//   N_ENUM     s name, list variants, e type params
+//   N_VARIANT  s name, list fields (N_PARAM), a from-type
+//   N_IMPL     s target's name, a target type, e type params, list fns
+//   N_TYPEDECL s name, a type, b low, c high, d inclusive, f 1 distinct
+//   N_IMPORT   s path, s2 alias, f 1 for import c (a header N_STR, list links)
+//   N_TYPEPARAM s name, list bounds (N_NAME)
+// Types: N_TNAME s dotted name, list2 type arguments; N_TLIST a element;
+//   N_TNULL a; N_TRESULT a ok, b err; N_TPTR a; N_TTUPLE list; N_TFN list
+//   N_TPARAM (a type, b mode), a result, f FT_*; N_TARRAY a length, b element.
+// Expressions: N_INT a value (wrapped), s suffix; N_FLOAT s text; N_CHAR a
+//   code point; N_CALL a callee, list args, list2 type arguments, f 1 ref-marked;
+//   N_NAMEDARG s name, a value; N_FMT a value, s spec; N_INDEX a, b index (list:
+//   more indices); N_LAMBDA list params, a body; N_TYPETEST a value, b type,
+//   c 1 for as; N_TYPEEXPR a type; N_RANGE a lo, b hi, c inclusive.
+// Statements: N_FORRANGE and N_FORIN take s2 an index name, f FOR_*, list more
+//   iterators (N_FORITER s, a), list2 reduce clauses (N_REDUCE a op, s, b init)
+//   and options (N_FIELDINIT); N_LET with f 1 destructures into list (N_NAME);
+//   N_DEFER a statement; N_ASSERT a cond, b message, f 1 comptime.
+
+const FN_ASYNC = 1;
+const FN_UNSAFE = 2;
+const FN_EXPORTC = 4;
+const FN_EXTERNC = 8;
+const FN_VIRTUAL = 16;
+const FN_VARIADIC = 32;
+const FN_PRIV = 64;
+const FN_TEST = 128;
+const FN_HOT = 256;
+const FN_INSTRUCT = 512;
+
+const ST_PACKED = 1;
+const FD_PRIV = 1;
+
+const FOR_REF = 1;
+const FOR_AWAIT = 2;
+const FOR_PARALLEL = 4;
+
+const FT_C = 1;
+const FT_VARIADIC = 2;
+const FT_COM = 4;
 
 // receiver and parameter modes
 const M_VALUE = 0;
@@ -62,10 +153,15 @@ struct Ast {
     List<int> b;
     List<int> c;
     List<int> d;
+    List<int> e;
+    List<int> f;
     List<str> s;
+    List<str> s2;
     List<int> pos;
     List<int> lstart;
     List<int> lcount;
+    List<int> lstart2;
+    List<int> lcount2;
     List<int> kids;
     List<str> fileNames;
     List<str> fileSrcs;
@@ -73,8 +169,9 @@ struct Ast {
 
 fn newAst() : Ast {
     Ast {
-        kind: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(),
-        s: List<str>(), pos: List<int>(), lstart: List<int>(), lcount: List<int>(), kids: List<int>(),
+        kind: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), e: List<int>(), f: List<int>(),
+        s: List<str>(), s2: List<str>(), pos: List<int>(), lstart: List<int>(), lcount: List<int>(),
+        lstart2: List<int>(), lcount2: List<int>(), kids: List<int>(),
         fileNames: List<str>(), fileSrcs: List<str>(),
     }
 }
@@ -87,12 +184,26 @@ impl Ast {
         ref self.b.push(-1);
         ref self.c.push(-1);
         ref self.d.push(-1);
+        ref self.e.push(-1);
+        ref self.f.push(0);
         ref self.s.push("");
+        ref self.s2.push("");
         ref self.pos.push(pos);
         ref self.lstart.push(0);
         ref self.lcount.push(0);
+        ref self.lstart2.push(0);
+        ref self.lcount2.push(0);
         id
     }
+
+    fn setList2(ref self, int n, view List<int> items) {
+        self.lstart2[n] = self.kids.len();
+        self.lcount2[n] = items.len();
+        for x in items { ref self.kids.push(x); }
+    }
+
+    fn kid2(view self, int n, int i) : int { self.kids[self.lstart2[n] + i] }
+    fn count2(view self, int n) : int { self.lcount2[n] }
 
     fn setList(ref self, int n, view List<int> items) {
         self.lstart[n] = self.kids.len();
