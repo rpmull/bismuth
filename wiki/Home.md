@@ -58,6 +58,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
+| [Regular expressions](Regular-Expressions.md) | `std.text.regex`: linear-time patterns over UTF-8, groups, replace, split |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 
 ## Reference

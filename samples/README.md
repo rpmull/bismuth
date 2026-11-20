@@ -22,6 +22,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `processes.bi` | `import std.os.process`: starting copies of itself as workers, arguments, piped stdin and stdout, exit codes |
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
 | `gamepad_menu.bi` | `import std.gamepad`: a virtual pad's events (`ButtonDown`, `Connected`) and deadzoned stick driving a menu, no hardware needed |
+| `regex.bi` | `import std.text.regex`: named groups over log lines, `findAll`, `replaceAll` with `${name}`, `split`, a bad pattern's error |
 
 ## Running them
 

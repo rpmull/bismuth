@@ -131,6 +131,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
 | `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
+| `std.text.regex` | regular expressions: linear-time search, groups, replace, split | [Regular expressions](Regular-Expressions.md) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
 | `std.ui` | an immediate-mode GUI: windows, layout, widgets, TrueType text, a CPU renderer | [User interfaces](User-Interfaces.md) |
 

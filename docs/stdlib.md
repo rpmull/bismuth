@@ -61,6 +61,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
+| `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
@@ -283,6 +284,51 @@ XInput DLL), `Failed(why)` (out of pad numbers) and `BadMapping(why)`.
 Reading `/dev/input` needs the access logind gives the seat's user to
 joysticks, or the `input` group; nodes that can't be read are skipped and
 tried again when their permissions change.
+
+## regex
+
+`import std.text.regex;` then `let re = regex.compile(r"(\d+)-(\d+)")?;`.
+Write patterns as raw strings: in a normal string `{` interpolates. The
+guide is [wiki/Regular-Expressions.md](../wiki/Regular-Expressions.md).
+
+| Item | What |
+|---|---|
+| `compile(str) : Regex ! RegexError` | parses and compiles a pattern; `RegexError.Syntax(pos, message)` with `pos` a byte offset in the pattern, or `TooBig(size)` past 50,000 instructions; `e.message()` is one line |
+| `escape(str) : str` | backslashes the metacharacters, so the result matches the text itself |
+| `Regex` | `isMatch(hay)`; `find(hay)` and `findAt(hay, from) : Match?` (the leftmost match at or after byte `from`); `findAll(hay)` (an iterator of `Match`); `captures(hay)`, `capturesAt(hay, from) : Captures?` and `capturesAll(hay)`; `replace(hay, template)`, `replaceAll`, `replaceN(hay, template, n)` (`n < 0`: all), `replaceAllWith(hay, fn(view Captures) : str)`; `split(hay)`, `splitN(hay, n)`; `pattern()`, `groupCount()` (without group 0), `groupNames()` (`""` for unnamed groups), `groupIndex(name) : int?`; `fresh()`. Interpolates as its pattern |
+| `Match` | `start`, `end` (byte offsets, `end` exclusive), `text()`, `len()`, `isEmpty()`; interpolates as its text |
+| `Captures` | `len()` (groups, group 0 included), `get(i) : Match?`, `name(n) : Match?`, `text(i)` (`""` when the group took no part), `start(i)`, `end(i)` (-1 then), `expand(template, ref StrBuf)` |
+
+Syntax: literals and `\` escapes (`\t \n \r \f \v \a \e`, `\x41`,
+`\x{1F600}`, `\u00e9`, any punctuation); `.` (any character but `\n`,
+any with `(?s)`); sets `[a-z]`, `[^...]`, with `\d \w \s \D \W \S` and
+POSIX classes `[[:alpha:]]`, `[[:^digit:]]` (`alnum alpha ascii blank cntrl
+digit graph lower print punct space upper word xdigit`) inside; `^ $`
+(text, or line with `(?m)`), `\A \z`, `\b \B`; groups `(x)`, `(?<name>x)`,
+`(?P<name>x)`, `(?:x)`; `x|y`; `* + ? {n} {n,} {n,m}` (counts up to 1000),
+each lazy with a trailing `?`; flags `(?imsx)`, `(?i:x)`, `(?-i)`. `\d \w
+\s \b` and the POSIX classes are ASCII; `(?i)` folds case with Unicode's
+simple folds (Latin, Greek, Cyrillic, Armenian, Georgian, Glagolitic,
+Coptic, fullwidth and Deseret letters, and the Kelvin and Ångström signs).
+Not supported, each refused by `compile` with its own message:
+backreferences, look-around, atomic groups, possessive repetition, `\p`
+Unicode classes.
+
+Matching is leftmost-first, as in Perl, Python, Go and Rust. `findAll`,
+`replaceAll` and `split` skip an empty match that starts where the
+previous match ended. Offsets are bytes and always fall between
+characters; bytes that are not valid UTF-8 match no set, not even `.`.
+
+Every search is linear in the text. The pattern compiles to a Thompson
+NFA (and a reversed copy); a search first looks for a literal prefix, or
+a literal every match must contain, with `memchr`; then a lazy DFA, whose
+states are built as needed and kept in the `Regex`, runs forward to the
+end of the leftmost match and backward over the reversed program to its
+start; groups come from a bounded backtracker for short matches and a
+Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
+and leaves that search to the Pike VM. Copies of a `Regex` share its
+caches, so a `Regex` is not for use by two threads at once: give each its
+own `fresh()` copy.
 
 ## Compiler intrinsics
 
