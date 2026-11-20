@@ -1314,7 +1314,7 @@ var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": tru
 	"checkIndex": true, "checks": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
-	"encode": true, "decode": true, "shader": true}
+	"encode": true, "decode": true, "shader": true, "serialize": true, "deserialize": true}
 
 func (c *Checker) typeArg(call *Call, i int) Type {
 	if i < len(call.TypeArgs) {
@@ -1675,6 +1675,27 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 				ptrArg(0, tU8)
 				intArg(1)
 				c.check(call.Args[2].X, tI64)
+			}
+			return c.mkResult(t, c.preludeType("DecodeError", call.Pos), call.Pos)
+		case "serialize":
+			// core.serialize(view T v, ref W w): w's write methods for v (check_serde.go)
+			if args(2) {
+				t := c.defaultType(call.Args[0].X, c.check(call.Args[0].X, nil))
+				wt := c.check(call.Args[1].X, nil)
+				c.checkSerde(t, wt, false, call.Pos)
+			}
+			return tVoid
+		case "deserialize":
+			// core.deserialize<T>(ref R r) : T ! DecodeError, from r's read methods
+			t := c.typeArg(call, 0)
+			if t == nil {
+				c.errf(call.Pos, "core.deserialize<T>(ref r) needs a type")
+				t = tI64
+			}
+			call.ConvTo = t
+			if args(1) {
+				rt := c.check(call.Args[0].X, nil)
+				c.checkSerde(t, rt, true, call.Pos)
 			}
 			return c.mkResult(t, c.preludeType("DecodeError", call.Pos), call.Pos)
 		case "callPtr":

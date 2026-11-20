@@ -1382,6 +1382,27 @@ func (L *Lower) intrinsic(call *Call) lval {
 		L.jump(join)
 		L.setBlock(join)
 		return lval{v: out, agg: true, owned: true}
+	case "core.serialize":
+		L.callSerde(false, finalType(call.Final[1]), finalType(call.Final[0]), L.placePtr(call.Final[0]), L.addrOf(call.Final[1]))
+		return lval{}
+	case "core.deserialize":
+		t := call.ConvTo
+		rt := call.T
+		res, _ := isResult(rt)
+		out := L.allocaT(rt)
+		s, _ := L.sizeOf(rt)
+		L.memzero(out, s)
+		okAt := L.ptrAdd(out, L.variantFieldOffset(res.Variant("Ok"), 0))
+		ok := L.callSerde(true, finalType(call.Final[0]), t, okAt, L.addrOf(call.Final[0]))
+		bad, join := L.newBlock(), L.newBlock()
+		L.branch(ok, join, bad)
+		L.setBlock(bad)
+		L.dropAt(okAt, t)
+		L.memzero(out, s)
+		L.store(out, L.iconst(ir.I32, 1))
+		L.jump(join)
+		L.setBlock(join)
+		return lval{v: out, agg: true, owned: true}
 	case "core.callPtr":
 		// core.callPtr(fnptr, arg) : *u8 — call a C-ABI fn(*u8) : *u8
 		v := L.emit(ir.OpCallInd, ir.Ptr, a(0), a(1))
