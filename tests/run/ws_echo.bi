@@ -1,6 +1,8 @@
 // WebSocket over loopback: http.Server.websocket routes, ws.connect, text
 // and binary messages, ping, fragmented and masked frames written by hand,
 // close codes both ways; and the SHA-1 and base64 the handshake uses.
+import std.crypto;
+import std.encoding.base64;
 import std.net;
 import std.net.http;
 import std.net.ws;
@@ -25,11 +27,11 @@ fn frame(int first, view List<u8> payload) : str {
 }
 
 fn main() : void ! ws.WsError {
-    print("base64 [{ws.base64Encode("".bytes())}] {ws.base64Encode("f".bytes())} {ws.base64Encode("fo".bytes())} {ws.base64Encode("foo".bytes())} {ws.base64Encode("foobar".bytes())}");
-    print("decode {ws.base64Decode("Zm9vYmE=").expect("b64")} {ws.base64Decode("Zm9vYmE").expect("b64")} url-safe {ws.base64Decode("-_8").expect("b64")} bad {ws.base64Decode("Zm9v!").isErr()}");
-    print("sha1 abc {ws.sha1("abc".bytes()):hex}");
-    print("sha1 empty {ws.sha1("".bytes()):hex}");
-    print("sha1 448 bits {ws.sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()):hex}");
+    print("base64 [{base64.encode("".bytes())}] {base64.encode("f".bytes())} {base64.encode("fo".bytes())} {base64.encode("foo".bytes())} {base64.encode("foobar".bytes())}");
+    print("decode {base64.decode("Zm9vYmE=").expect("b64")} {base64.decode("Zm9vYmE").expect("b64")} url-safe {base64.decode("-_8").expect("b64")} bad {base64.decode("Zm9v!").isErr()}");
+    print("sha1 abc {crypto.sha1("abc".bytes()):hex}");
+    print("sha1 empty {crypto.sha1("".bytes()):hex}");
+    print("sha1 448 bits {crypto.sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()):hex}");
     print("accept {ws.acceptKey("dGhlIHNhbXBsZSBub25jZQ==")}");
 
     let closes = Chan<str>(8);

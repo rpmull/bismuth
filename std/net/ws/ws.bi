@@ -10,9 +10,11 @@
 //
 // Servers accept sockets through http.Server.websocket(pattern, handler).
 // Pings are answered, fragmented messages joined, and a close frame from
-// the peer is answered and ends recv with WsError.Closed. Also here: the
-// SHA-1 and base64 the handshake needs.
+// the peer is answered and ends recv with WsError.Closed. The handshake's
+// SHA-1 and base64 come from std.crypto and std.encoding.base64.
 
+import std.crypto;
+import std.encoding.base64;
 import std.net;
 import std.net.http;
 import std.net.tls;
@@ -67,7 +69,7 @@ fn socketOf(net.Stream s, bool client, int maxMessage) : Socket {
 }
 
 // acceptKey is Sec-WebSocket-Accept for a Sec-WebSocket-Key.
-fn acceptKey(str key) : str { base64Encode(sha1("{key}{ACCEPT_GUID}".bytes())) }
+fn acceptKey(str key) : str { base64.encode(crypto.sha1("{key}{ACCEPT_GUID}".bytes())) }
 
 fn nextRandom() : u64 unsafe {
     let cell = mem.cast<int>(core.static<[1]int>("ws.seed"));
@@ -88,7 +90,7 @@ async fn connect(str url, Options opts = {}) : Socket ! WsError {
     let r2 = nextRandom();
     for i in 0..8 { ref keyBytes.push(u8.wrap(r1 >> u64(i * 8))); }
     for i in 0..8 { ref keyBytes.push(u8.wrap(r2 >> u64(i * 8))); }
-    let key = base64Encode(keyBytes);
+    let key = base64.encode(keyBytes);
     var b = StrBuf.new();
     ref b.write("GET {u.target()} HTTP/1.1\r\nHost: {u.authority()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
     ref b.write("Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n");
@@ -289,147 +291,4 @@ impl Socket {
         self.wlock.store(0);
         r?;
     }
-}
-
-// ---------------------------------------------------------------- base64, SHA-1
-
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-// base64Encode encodes bytes as standard base64 with padding.
-fn base64Encode(view List<u8> data) : str {
-    var b = StrBuf.withCapacity((data.len + 2) / 3 * 4);
-    var i = 0;
-    while i + 2 < data.len {
-        let v = (int(data[i]) << 16) | (int(data[i + 1]) << 8) | int(data[i + 2]);
-        ref b.writeByte(B64.byteAt((v >> 18) & 63));
-        ref b.writeByte(B64.byteAt((v >> 12) & 63));
-        ref b.writeByte(B64.byteAt((v >> 6) & 63));
-        ref b.writeByte(B64.byteAt(v & 63));
-        i += 3;
-    }
-    let left = data.len - i;
-    if left == 1 {
-        let v = int(data[i]) << 16;
-        ref b.writeByte(B64.byteAt((v >> 18) & 63));
-        ref b.writeByte(B64.byteAt((v >> 12) & 63));
-        ref b.write("==");
-    } else if left == 2 {
-        let v = (int(data[i]) << 16) | (int(data[i + 1]) << 8);
-        ref b.writeByte(B64.byteAt((v >> 18) & 63));
-        ref b.writeByte(B64.byteAt((v >> 12) & 63));
-        ref b.writeByte(B64.byteAt((v >> 6) & 63));
-        ref b.writeByte(61);
-    }
-    ref b.take()
-}
-
-fn b64Val(u8 c) : int {
-    if c >= 65 && c <= 90 { return int(c) - 65; }
-    if c >= 97 && c <= 122 { return int(c) - 71; }
-    if c >= 48 && c <= 57 { return int(c) + 4; }
-    if c == 43 || c == 45 { return 62; }   // + (and - of the URL alphabet)
-    if c == 47 || c == 95 { return 63; }   // / (and _)
-    -1
-}
-
-// base64Decode decodes standard or URL-safe base64; padding is optional
-// and whitespace is skipped.
-fn base64Decode(str text) : List<u8> ! ParseError {
-    var out = List<u8>();
-    var acc = 0;
-    var bits = 0;
-    var i = 0;
-    var ended = false;
-    while i < text.len {
-        let c = text.byteAt(i);
-        i += 1;
-        if c == 61 {
-            ended = true;
-            continue;
-        }
-        if c == 32 || c == 10 || c == 13 || c == 9 { continue; }
-        let v = b64Val(c);
-        if v < 0 || ended { return ParseError.Invalid(text); }
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            ref out.push(u8.wrap(acc >> bits));
-            acc = acc & ((1 << bits) - 1);
-        }
-    }
-    if bits >= 6 { return ParseError.Invalid(text); }
-    out
-}
-
-fn rotl32(u32 x, u32 n) : u32 { (x << n) | (x >> (32 - n)) }
-
-// sha1 is the SHA-1 digest of data (20 bytes). Not for security: the
-// WebSocket handshake and checksums.
-fn sha1(view List<u8> data) : List<u8> {
-    var u32 h0 = 0x67452301;
-    var u32 h1 = 0xEFCDAB89;
-    var u32 h2 = 0x98BADCFE;
-    var u32 h3 = 0x10325476;
-    var u32 h4 = 0xC3D2E1F0;
-    var msg = data.clone();
-    let bitLen = u64.wrap(data.len) * 8;
-    ref msg.push(128);
-    while msg.len % 64 != 56 { ref msg.push(0); }
-    var sh = 56;
-    while sh >= 0 {
-        ref msg.push(u8.wrap(bitLen >> u64(sh)));
-        sh -= 8;
-    }
-    var [80]u32 w;
-    var off = 0;
-    while off < msg.len {
-        for t in 0..16 {
-            let j = off + t * 4;
-            w[t] = (u32(msg[j]) << 24) | (u32(msg[j + 1]) << 16) | (u32(msg[j + 2]) << 8) | u32(msg[j + 3]);
-        }
-        for t in 16..80 { w[t] = rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1); }
-        var a = h0;
-        var b = h1;
-        var c = h2;
-        var d = h3;
-        var e = h4;
-        for t in 0..80 {
-            var u32 f = 0;
-            var u32 k = 0;
-            if t < 20 {
-                f = (b & c) | (~b & d);
-                k = 0x5A827999;
-            } else if t < 40 {
-                f = b ^ c ^ d;
-                k = 0x6ED9EBA1;
-            } else if t < 60 {
-                f = (b & c) | (b & d) | (c & d);
-                k = 0x8F1BBCDC;
-            } else {
-                f = b ^ c ^ d;
-                k = 0xCA62C1D6;
-            }
-            let tmp = rotl32(a, 5) + f + e + k + w[t];
-            e = d;
-            d = c;
-            c = rotl32(b, 30);
-            b = a;
-            a = tmp;
-        }
-        h0 += a;
-        h1 += b;
-        h2 += c;
-        h3 += d;
-        h4 += e;
-        off += 64;
-    }
-    var out = List<u8>.withCapacity(20);
-    for h in [h0, h1, h2, h3, h4] {
-        ref out.push(u8.wrap(h >> 24));
-        ref out.push(u8.wrap(h >> 16));
-        ref out.push(u8.wrap(h >> 8));
-        ref out.push(u8.wrap(h));
-    }
-    out
 }
