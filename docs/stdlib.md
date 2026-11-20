@@ -70,9 +70,11 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
+| `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
+| `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
@@ -568,6 +570,67 @@ default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
 Enums with data, `Shared<T>`, pointers and maps with non-`str` keys have
 no JSON form yet and are compile errors.
+
+## audio
+
+`import std.audio;` plays sounds through the OS's own audio API and mixes
+them on a thread of its own.
+
+```bismuth
+let dev = audio.open()?;                       // the default output device
+defer dev.close();
+let hit = audio.load("hit.wav")?;
+let v = dev.play(hit, { volume: 0.8, pan: -0.3, pitch: 1.2 });
+let music = dev.play(audio.load("theme.wav")?, { looping: true });
+music.setVolume(0.5);
+```
+
+**Backends.** On Linux, PulseAudio's simple API (`libpulse-simple.so.0`,
+which PipeWire's pulse server also serves), then ALSA (`libasound.so.2`,
+the `default` device, or `Options.device`, or `BISMUTH_ALSA_DEVICE`);
+both are loaded at run time, as OpenSSL is for TLS, so a program starts
+on any machine and `open` returns `AudioError.NoDevice` where there is no
+sound server or card. On Windows, WASAPI in shared mode, event-driven,
+through COM vtable calls (`std.interop.com`); the stream asks for 32-bit
+float at the mixer's rate and lets Windows convert, else takes the
+device's mix format. macOS has no device backend yet (`Unsupported`).
+`BISMUTH_AUDIO=pulse|alsa|wasapi|offline` overrides `Auto`. ALSA's error
+messages are silenced while it is in use.
+
+**The mixer** runs at the device's rate (48 kHz by default) in 32-bit
+float stereo and converts each pass to the device's format: `F32`, `I16`,
+`I24`, `I32` or `U8`, little-endian, any channel count (mono is the
+average of left and right; channels past the second are silent). Each
+voice reads its source with a 32.32 fixed-point position, so pitch
+changes and loops are exact, with linear (default) or Catmull-Rom cubic
+interpolation (`interp: audio.Interp.Cubic`). Mono sources pan with
+constant power (centre is -3 dB per side), stereo ones by balance.
+Volume, pan and stop ramp over one pass (`periodFrames`, 10 ms by
+default), so they don't click. Output is clipped to -1..1. The mixing
+path calls no libm, so a mix is bit-identical on every OS.
+
+**Voices and streams** are handles: a voice that has finished, been
+stopped or whose device was closed ignores every call, and the device's
+memory goes with its last handle. `queue(channels, rate)` returns a
+`Stream` that plays what `push` gives it (silence while empty, ending
+after `finish` once drained); `stream(channels, rate, feed)` calls `feed`
+on the mixer thread to append up to `frames` frames, until it returns
+false. A stream has its own rate and is resampled like a sound. The
+mixer's mutex is held while a pass is mixed, so device calls wait at most
+that long, and `feed` must not call into the device.
+
+**Offline rendering.** `audio.offline(rate, channels, sample)` (or
+`backend: Offline`) opens a device whose backend renders into memory:
+`render(frames)` mixes that many frames, `output()` takes the bytes.
+Tests use it to check mixes byte for byte without a sound card. Other
+outputs extend `Backend` (`open`, `wait`, `lock`, `commit`, `close`,
+`name`, `realtime`) and open with `openWith([new MyBackend { ... }])`.
+
+**Decoding.** `decodeWav` reads RIFF WAVE: PCM at 8, 16, 24 and 32 bits,
+32- and 64-bit float, and `WAVE_FORMAT_EXTENSIBLE`; more than two
+channels fold to the first two. `decode` and `load` pick the format by
+signature; Ogg Vorbis is recognised but not decoded yet
+(`AudioError.Unsupported`).
 
 ## Compiler intrinsics
 

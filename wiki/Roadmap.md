@@ -62,6 +62,8 @@ done.)
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
 | A glTF loader for meshes and scenes | planned on top of `std.collision` and the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
+| Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
+| Ogg Vorbis in `std.audio` | `decode` recognises Ogg files and returns `Unsupported`; WAV works. The decoder is a follow-up |
 | Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
 ## Toolchain and compiler

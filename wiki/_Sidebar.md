@@ -23,6 +23,7 @@
 - [Gamepads](Gamepads.md)
 - [Game maths](Game-Math.md)
 - [JSON](JSON.md)
+- [Audio](Audio.md)
 - [C interop](C-Interop.md)
 - [Databases with SQLite](Databases.md)
 
