@@ -1,0 +1,25 @@
+gamepad true guid 030000005e0400008e02000014010000
+from database false: 030000005e0400008e02000014010000,Microsoft X-Box 360 pad,a:b0,b:b1,x:b2,y:b3,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b10,leftshoulder:b4,rightshoulder:b5,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,
+xbox at rest: [] axes 0 0 0 0 0 0
+xbox A #1: [A] axes 0 0 0 0 0 0
+xbox X+Y, dpad up-left #1: [A X Y DpadUp DpadLeft] axes 0 0 0 0 0 0
+xbox sticks #1: [A X Y DpadUp DpadLeft] axes 1000 -1000 -500 500 0 0
+xbox triggers #1: [A X Y DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+xbox two frames #1: [X Y DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+xbox two frames #2: [X Y Back Guide Start DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+xbox unknown codes #1: [X Y Back Guide Start DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+xbox no report yet: no frame
+xbox report #1: [X Y Back Guide Start LeftShoulder RightShoulder DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+xbox dropped: no frame
+resync true
+xbox after resync: [B X Y Back Guide Start LeftShoulder RightShoulder DpadUp DpadLeft] axes 1000 -1000 -500 500 1000 251
+ps4 030000004c050000cc09000011810000 from database true: PS4 Controller
+ps4 at rest: [] axes 4 4 4 4 0 0
+ps4 cross, square, triangle #1: [A X Y] axes 4 4 4 4 0 0
+ps4 L2 half, stick right-down #1: [A X Y DpadDown DpadRight] axes 1000 1000 4 4 502 0
+pro ZL, ZR, capture #1: [] axes 0 0 0 0 1000 1000
+joy-con hat right-down, axis 1 up, axis 0 left #1: [DpadUp] axes 1000 1000 0 610 0 0
+joy-con hat left-up, axis 1 a little down #1: [] axes -1000 -1000 0 610 0 0
+usb 03000000790000000600000007010000,USB Gamepad,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,back:b8,start:b9,leftstick:b10,rightstick:b11,leftx:a0,lefty:a1,rightx:a2,righty:a3,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,
+usb buttons 1, 7, 10 #1: [A Start] axes -4 -4 1000 -4 1000 0
+keyboard is a gamepad: false

@@ -137,7 +137,7 @@ table in [docs/compiler.md](docs/compiler.md#performance). Lambdas passed
 to library code are specialized and inlined as Rust's closures are, and
 reference counts stay non-atomic until a program starts a second thread.
 
-[`samples/`](samples/) has thirteen small programs to compile, one language area
+[`samples/`](samples/) has fourteen small programs to compile, one language area
 each, with their expected output.
 
 ## Layout
@@ -181,7 +181,7 @@ and publishes `v0.1.<commit count>` with the packages.
 ## Status and roadmap
 
 [docs/compiler.md](docs/compiler.md#status) lists what is implemented and
-what is not yet (hot reload, HTTP/2, a Windows CA store for TLS). Planned work:
+what is not yet (hot reload, HTTP/2, a Windows CA store for TLS, gamepads on macOS). Planned work:
 
 | Issue | What |
 |---|---|

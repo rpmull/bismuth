@@ -16,6 +16,7 @@
 - [System modules](System-Modules.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [User interfaces](User-Interfaces.md)
+- [Gamepads](Gamepads.md)
 - [C interop](C-Interop.md)
 
 **Reference**

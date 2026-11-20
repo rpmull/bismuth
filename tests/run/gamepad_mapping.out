@@ -1,0 +1,24 @@
+ok 030000004c050000cc09000011810000 "PS4 Controller" platform=Linux binds=21
+   030000004c050000cc09000011810000,PS4 Controller,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b11,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b12,righttrigger:a5,rightx:a3,righty:a4,start:b9,x:b3,y:b2,platform:Linux,
+ok 030000007e0500000620000001000000 "Joy-Con (L)" platform= binds=8
+   030000007e0500000620000001000000,Joy-Con (L),+leftx:h0.2,-leftx:h0.8,lefty:a1~,dpup:-a3,dpdown:+a3,lefttrigger:b6,righttrigger:+a5,rightx:a2~,
+ok ffffffffffffffffffffffffffffffff "Any" platform= binds=1
+   ffffffffffffffffffffffffffffffff,Any,a:b0,
+error GamepadError.BadMapping("a mapping needs a GUID and a name")
+error GamepadError.BadMapping("a GUID is 32 hex digits: \"0300\"")
+error GamepadError.BadMapping("a GUID is 32 hex digits: \"03000000g0000000000000000000000z\"")
+error GamepadError.BadMapping("expected target:source: \"a\"")
+error GamepadError.BadMapping("a source is bN, aN, +aN, -aN, aN~ or hH.M: \"a:q3\"")
+error GamepadError.BadMapping("a hat is hH.M: \"dpup:h0\"")
+error GamepadError.BadMapping("a hat direction is a mask of 1 (up), 2, 4 and 8 (left): \"dpup:h0.0\"")
+error GamepadError.BadMapping("only an axis can be driven in one direction: \"+a:b0\"")
+error GamepadError.BadMapping("a source is bN, aN, +aN, -aN, aN~ or hH.M: \"a:+b0\"")
+error GamepadError.BadMapping("expected a number after a, b or h: \"leftx:a\"")
+ps4 bluetooth: PS4 Controller 21
+switch pro: Nintendo Switch Pro Controller
+xbox 360 (needs none): none
+any version: My 360
+mine first: My PS4
+exact version: PS4 Controller
+unknown: none
+guid 05004c050000cc09000000810000 05004c050000cc0900000000

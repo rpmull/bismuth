@@ -56,6 +56,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
+| `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
@@ -197,6 +198,89 @@ than Tab, images in the GUI, and the GPU path.
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License, `std/ui/fonts/`).
+
+## gamepad
+
+`import std.gamepad;` reads game controllers in one standard layout, named
+after an Xbox pad: `Button` (`A` `B` `X` `Y` `Back` `Guide` `Start`
+`LeftStick` `RightStick` `LeftShoulder` `RightShoulder` `DpadUp`
+`DpadDown` `DpadLeft` `DpadRight`) and `Axis` (`LeftX` `LeftY` `RightX`
+`RightY` `LeftTrigger` `RightTrigger`). `A` is the bottom face button on
+every pad. Sticks read -1..1 with y positive down, as window coordinates
+are; triggers read 0..1. It is a module of its own rather than part of
+`std.window`, because pads need no window (a server, a tool, a test), but
+it follows the same event model: iterating `Gamepads` reads the devices
+once and yields what changed, without blocking.
+
+```bismuth
+let pads = gamepad.open()?;
+defer pads.close();
+for e in pads {
+    match e {
+        Connected(p) => print("pad {p}: {pads.name(p)}"),
+        ButtonDown(p, b) => if b == gamepad.Button.A { pads.rumble(p, 0.3, 0.6, 150.ms); },
+        _ => {},
+    }
+}
+let move = pads.leftStick(0);    // vec2, after the deadzone; (0, 0) without pad 0
+```
+
+Pads are numbered from 0 as they connect, taking the lowest free number
+(up to 8); pads already plugged in arrive as `Connected` events on the
+first read. A `Connected` pad's state is taken as it is, so a button held
+while plugging in is down without a `ButtonDown`. `AxisMove` carries the
+value after deadzones and only comes when that value changes. Programs that
+only poll state call `update()` once a frame instead of iterating.
+
+| Platform | Backend | Hotplug | Rumble |
+|---|---|---|---|
+| Linux | evdev: every `/dev/input/event*` with joystick or gamepad buttons, through the `EVIOCG*` ioctls | inotify on `/dev/input`, else a listing once a second | `FF_RUMBLE`, where the driver has it (xpad, hid-playstation, hid-nintendo, ...) |
+| Windows | XInput, loaded at run time (`xinput1_4.dll`, else `xinput9_1_0.dll`); `XInputGetStateEx` for the Guide button | connected slots every read, empty ones once a second | both motors; the duration is kept by the reads |
+| macOS | not yet: `open` returns `GamepadError.Unsupported` | | |
+
+**Deadzones.** `Deadzones { left = 0.24, right = 0.27, trigger = 0.12,
+outer = 0.98 }` (XInput's recommended thresholds) is set with `open` or
+`setDeadzones`. Sticks get a radial deadzone: inside the radius they read
+(0, 0), and beyond it the length is rescaled from radius..outer to 0..1
+with the direction kept, so the smallest move past the deadzone is small,
+and a stick's square corners are clamped to the unit circle. Triggers
+get the same on one axis. `gamepad.radial(v, inner, outer)`,
+`gamepad.linear(x, inner, outer)` and `applyDeadzones(frame, dz)` are the
+functions behind it. `rawState(pad)` gives a frame before deadzones.
+
+**Mappings (Linux).** A pad whose driver follows the kernel's gamepad
+layout (`BTN_SOUTH` is A, `BTN_EAST` B, `BTN_X` X, `BTN_Y` Y, `ABS_X`/`ABS_Y`
+the left stick, `ABS_RX`/`ABS_RY` the right, `ABS_Z`/`ABS_RZ` the triggers,
+`ABS_HAT0X`/`Y` the d-pad), as xpad's Xbox pads do, needs no mapping. Others
+are mapped by lines in SDL's [GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)
+format, found by the pad's GUID (bus, vendor, product and version): first
+the program's (`Options.mappings`, `addMappings(text)`, which takes a whole
+`gamecontrollerdb.txt`, and the `SDL_GAMECONTROLLERCONFIG` variable), then a
+small built-in subset of the database for PlayStation 3, 4 and 5 pads, the
+Switch Pro controller, 8BitDo pads, the Logitech Dual Action and the Steam
+Deck (`std/gamepad/mappings_db.bi`, under the database's zlib licence,
+quoted there). A line with version 0 matches any version, and the name CRC
+of newer SDL GUIDs is ignored. Joystick-style pads (`BTN_TRIGGER`,
+`BTN_THUMB`, ...) without a line get a guess. `gamepad.parseMapping(line) :
+Mapping ! GamepadError` reads one line; `Mapping.str()` writes it back.
+
+**Virtual pads.** `open({ devices: false })` reads no devices (and works on
+every OS); `addVirtual(name)` adds a pad that `setVirtual(pad, frame)`
+drives, with the same events and deadzones as a device, for replays, tests
+and on-screen pads. `Frame` has `down`, `axis`, `leftStick`, `rightStick`,
+`press`, `release` and `set`.
+
+**Translators.** The parts that turn raw input into frames are pure code,
+compiled on every OS and tested on all of them: `Evdev` (from a
+`DeviceInfo` and its `RawEvent`s: `feed` returns true when a `SYN_REPORT`
+completes a frame; after `SYN_DROPPED` it sets `resync`) and
+`fromXInput(XInputState) : Frame`.
+
+Errors are `GamepadError.Unsupported(why)` (no backend on this OS, or no
+XInput DLL), `Failed(why)` (out of pad numbers) and `BadMapping(why)`.
+Reading `/dev/input` needs the access logind gives the seat's user to
+joysticks, or the `input` group; nodes that can't be read are skipped and
+tried again when their permissions change.
 
 ## Compiler intrinsics
 
