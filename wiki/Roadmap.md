@@ -108,6 +108,12 @@ done.)
   (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
   and BLAKE2, and SHA-256 on the CPU's SHA instructions.
 
+- **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
+  CSV rows and TOML tables into structs by field name, which needs the
+  compiler to give per-type field names (shared with the JSON work);
+  CSV over `net` streams (their reads are async); keeping comments and
+  layout when a TOML document is edited and written back; TOML 1.1.
+
 ## Open design questions
 
 These are from the [spec](../docs/spec.md#open-questions) and are

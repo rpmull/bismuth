@@ -1,0 +1,557 @@
+array-array-subtables.toml: {"arr":[{"subtab":{"val":{"type":"integer","value":"1"}}},{"subtab":{"val":{"type":"integer","value":"2"}}}]}
+array-array.toml: {"ints":[{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"3"}],"floats":[{"type":"float","value":"1.1"},{"type":"float","value":"2.1"},{"type":"float","value":"3.1"}],"strings":[{"type":"string","value":"a"},{"type":"string","value":"b"},{"type":"string","value":"c"}],"dates":[{"type":"datetime","value":"1987-07-05T17:45:00Z"},{"type":"datetime","value":"1979-05-27T07:32:00Z"},{"type":"datetime","value":"2006-06-01T11:00:00Z"}],"comments":[{"type":"integer","value":"1"},{"type":"integer","value":"2"}]}
+array-bool.toml: {"a":[{"type":"bool","value":"true"},{"type":"bool","value":"false"}]}
+array-empty.toml: {"thevoid":[[[[[]]]]]}
+array-hetergeneous.toml: {"mixed":[[{"type":"integer","value":"1"},{"type":"integer","value":"2"}],[{"type":"string","value":"a"},{"type":"string","value":"b"}],[{"type":"float","value":"1.1"},{"type":"float","value":"2.1"}]]}
+array-mixed-int-array.toml: {"arrays-and-ints":[{"type":"integer","value":"1"},[{"type":"string","value":"Arrays are not integers."}]]}
+array-mixed-int-float.toml: {"ints-and-floats":[{"type":"integer","value":"1"},{"type":"float","value":"1.1"}]}
+array-mixed-int-string.toml: {"strings-and-ints":[{"type":"string","value":"hi"},{"type":"integer","value":"42"}]}
+array-mixed-string-table.toml: {"contributors":[{"type":"string","value":"Foo Bar <foo@example.com>"},{"name":{"type":"string","value":"Baz Qux"},"email":{"type":"string","value":"bazqux@example.com"},"url":{"type":"string","value":"https://example.com/bazqux"}}],"mixed":[{"k":{"type":"string","value":"a"}},{"type":"string","value":"b"},{"type":"integer","value":"1"}]}
+array-nested-double.toml: {"nest":[[[{"type":"string","value":"a"}],[{"type":"integer","value":"1"},{"type":"integer","value":"2"},[{"type":"integer","value":"3"}]]]]}
+array-nested-inline-table.toml: {"a":[{"b":{}}]}
+array-nested.toml: {"nest":[[{"type":"string","value":"a"}],[{"type":"string","value":"b"}]]}
+array-nospaces.toml: {"ints":[{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"3"}]}
+array-open-parent-table.toml: {"parent-table":{"arr":[{},{}],"not-arr":{"type":"integer","value":"1"}}}
+array-string-quote-comma-2.toml: {"title":[{"type":"string","value":" \", "}]}
+array-string-quote-comma.toml: {"title":[{"type":"string","value":"Client: \"XXXX\", Job: XXXX"},{"type":"string","value":"Code: XXXX"}]}
+array-string-with-comma-2.toml: {"title":[{"type":"string","value":"Client: XXXX,\u000aJob: XXXX"},{"type":"string","value":"Code: XXXX"}]}
+array-string-with-comma.toml: {"title":[{"type":"string","value":"Client: XXXX, Job: XXXX"},{"type":"string","value":"Code: XXXX"}]}
+array-strings.toml: {"string_array":[{"type":"string","value":"all"},{"type":"string","value":"strings"},{"type":"string","value":"are the same"},{"type":"string","value":"type"}]}
+array-table-array-string-backslash.toml: {"foo":[{"bar":{"type":"string","value":"\"{{baz}}\""}}]}
+array-trailing-comma.toml: {"arr-1":[{"type":"integer","value":"1"}],"arr-2":[{"type":"integer","value":"2"},{"type":"integer","value":"3"}],"arr-3":[{"type":"integer","value":"4"}],"arr-4":[{"type":"integer","value":"5"},{"type":"integer","value":"6"}]}
+bool-bool.toml: {"t":{"type":"bool","value":"true"},"f":{"type":"bool","value":"false"}}
+comment-after-literal-no-ws.toml: {"inf":{"type":"float","value":"inf"},"nan":{"type":"float","value":"nan"},"true":{"type":"bool","value":"true"},"false":{"type":"bool","value":"false"}}
+comment-at-eof.toml: {"key":{"type":"string","value":"value"}}
+comment-at-eof2.toml: {"key":{"type":"string","value":"value"}}
+comment-everywhere.toml: {"group":{"answer":{"type":"integer","value":"42"},"more":[{"type":"integer","value":"42"},{"type":"integer","value":"42"}],"dt":{"type":"datetime","value":"1979-05-27T07:32:12-07:00"},"d":{"type":"date-local","value":"1979-05-27"}}}
+comment-noeol.toml: {}
+comment-nonascii.toml: {}
+comment-tricky.toml: {"section":{"one":{"type":"string","value":"11"},"two":{"type":"string","value":"22#"},"three":{"type":"string","value":"#"},"four":{"type":"string","value":"# no comment\u000a# nor this\u000a#also not comment"},"five":{"type":"float","value":"5.5"},"six":{"type":"integer","value":"6"},"8":{"type":"string","value":"eight"},"ten":{"type":"float","value":"1000.0"},"eleven":{"type":"float","value":"11.1"}},"hash#tag":{"#!":{"type":"string","value":"hash bang"},"arr3":[{"type":"string","value":"#"},{"type":"string","value":"#"},{"type":"string","value":"###"}],"arr4":[{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"3"},{"type":"integer","value":"4"}],"arr5":[[[[[{"type":"string","value":"#"}]]]]],"tbl1":{"#":{"type":"string","value":"}#"}}}}
+datetime-datetime.toml: {"space":{"type":"datetime","value":"1987-07-05T17:45:00Z"},"lower":{"type":"datetime","value":"1987-07-05T17:45:00Z"}}
+datetime-edge.toml: {"first-offset":{"type":"datetime","value":"0001-01-01T00:00:00Z"},"first-local":{"type":"datetime-local","value":"0001-01-01T00:00:00"},"first-date":{"type":"date-local","value":"0001-01-01"},"last-offset":{"type":"datetime","value":"9999-12-31T23:59:59Z"},"last-local":{"type":"datetime-local","value":"9999-12-31T23:59:59"},"last-date":{"type":"date-local","value":"9999-12-31"}}
+datetime-leap-year.toml: {"2000-datetime":{"type":"datetime","value":"2000-02-29T15:15:15Z"},"2000-datetime-local":{"type":"datetime-local","value":"2000-02-29T15:15:15"},"2000-date":{"type":"date-local","value":"2000-02-29"},"2024-datetime":{"type":"datetime","value":"2024-02-29T15:15:15Z"},"2024-datetime-local":{"type":"datetime-local","value":"2024-02-29T15:15:15"},"2024-date":{"type":"date-local","value":"2024-02-29"}}
+datetime-local-date.toml: {"bestdayever":{"type":"date-local","value":"1987-07-05"}}
+datetime-local-time.toml: {"besttimeever":{"type":"time-local","value":"17:45:00"},"milliseconds":{"type":"time-local","value":"10:32:00.555"}}
+datetime-local.toml: {"local":{"type":"datetime-local","value":"1987-07-05T17:45:00"},"milli":{"type":"datetime-local","value":"1977-12-21T10:32:00.555"},"space":{"type":"datetime-local","value":"1987-07-05T17:45:00"}}
+datetime-milliseconds.toml: {"utc1":{"type":"datetime","value":"1987-07-05T17:45:56.123Z"},"utc2":{"type":"datetime","value":"1987-07-05T17:45:56.6Z"},"wita1":{"type":"datetime","value":"1987-07-05T17:45:56.123+08:00"},"wita2":{"type":"datetime","value":"1987-07-05T17:45:56.6+08:00"}}
+datetime-timezone.toml: {"utc":{"type":"datetime","value":"1987-07-05T17:45:56Z"},"pdt":{"type":"datetime","value":"1987-07-05T17:45:56-05:00"},"nzst":{"type":"datetime","value":"1987-07-05T17:45:56+12:00"},"nzdt":{"type":"datetime","value":"1987-07-05T17:45:56+13:00"}}
+empty-file.toml: {}
+example.toml: {"best-day-ever":{"type":"datetime","value":"1987-07-05T17:45:00Z"},"numtheory":{"boring":{"type":"bool","value":"false"},"perfection":[{"type":"integer","value":"6"},{"type":"integer","value":"28"},{"type":"integer","value":"496"}]}}
+float-exponent.toml: {"lower":{"type":"float","value":"300.0"},"upper":{"type":"float","value":"300.0"},"neg":{"type":"float","value":"0.03"},"pos":{"type":"float","value":"300.0"},"zero":{"type":"float","value":"3.0"},"pointlower":{"type":"float","value":"310.0"},"pointupper":{"type":"float","value":"310.0"},"minustenth":{"type":"float","value":"-0.1"}}
+float-float.toml: {"pi":{"type":"float","value":"3.14"},"pospi":{"type":"float","value":"3.14"},"negpi":{"type":"float","value":"-3.14"},"zero-intpart":{"type":"float","value":"0.123"},"leading-zero-fractional":{"type":"float","value":"0.0123"}}
+float-inf-and-nan.toml: {"nan":{"type":"float","value":"nan"},"nan_neg":{"type":"float","value":"nan"},"nan_plus":{"type":"float","value":"nan"},"infinity":{"type":"float","value":"inf"},"infinity_neg":{"type":"float","value":"-inf"},"infinity_plus":{"type":"float","value":"inf"}}
+float-long.toml: {"longpi":{"type":"float","value":"3.141592653589793"},"neglongpi":{"type":"float","value":"-3.141592653589793"}}
+float-max-int.toml: {"max_float":{"type":"float","value":"9007199254740991.0"},"min_float":{"type":"float","value":"-9007199254740991.0"}}
+float-underscore.toml: {"before":{"type":"float","value":"3141.5927"},"after":{"type":"float","value":"3141.5927"},"exponent":{"type":"float","value":"300000000000000.0"}}
+float-zero.toml: {"zero":{"type":"float","value":"0.0"},"signed-pos":{"type":"float","value":"0.0"},"signed-neg":{"type":"float","value":"-0.0"},"exponent":{"type":"float","value":"0.0"},"exponent-two-0":{"type":"float","value":"0.0"},"exponent-signed-pos":{"type":"float","value":"0.0"},"exponent-signed-neg":{"type":"float","value":"-0.0"}}
+implicit-and-explicit-after.toml: {"a":{"b":{"c":{"answer":{"type":"integer","value":"42"}}},"better":{"type":"integer","value":"43"}}}
+implicit-and-explicit-before.toml: {"a":{"better":{"type":"integer","value":"43"},"b":{"c":{"answer":{"type":"integer","value":"42"}}}}}
+implicit-groups.toml: {"a":{"b":{"c":{"answer":{"type":"integer","value":"42"}}}}}
+inline-table-array-values.toml: {"a":{"a":[]},"b":{"a":[{"type":"integer","value":"1"},{"type":"integer","value":"2"}],"b":[{"type":"integer","value":"3"},{"type":"integer","value":"4"}]}}
+inline-table-array.toml: {"arr":[{"a":{"type":"integer","value":"1"}},{"a":{"type":"integer","value":"2"}}],"people":[{"first_name":{"type":"string","value":"Bruce"},"last_name":{"type":"string","value":"Springsteen"}},{"first_name":{"type":"string","value":"Eric"},"last_name":{"type":"string","value":"Clapton"}},{"first_name":{"type":"string","value":"Bob"},"last_name":{"type":"string","value":"Seger"}}]}
+inline-table-bool.toml: {"a":{"a":{"type":"bool","value":"true"},"b":{"type":"bool","value":"false"}}}
+inline-table-empty.toml: {"empty1":{},"empty2":{},"empty_in_array":[{"not_empty":{"type":"integer","value":"1"}},{}],"empty_in_array2":[{},{"not_empty":{"type":"integer","value":"1"}}],"many_empty":[{},{},{}],"nested_empty":{"empty":{}},"with_cmt":{}}
+inline-table-end-in-bool.toml: {"black":{"python":{"type":"string","value":">3.6"},"version":{"type":"string","value":">=18.9b0"},"allow_prereleases":{"type":"bool","value":"true"}}}
+inline-table-inline-table.toml: {"name":{"first":{"type":"string","value":"Tom"},"last":{"type":"string","value":"Preston-Werner"}},"point":{"x":{"type":"integer","value":"1"},"y":{"type":"integer","value":"2"}},"simple":{"a":{"type":"integer","value":"1"}},"str-key":{"a":{"type":"integer","value":"1"}},"table-array":[{"a":{"type":"integer","value":"1"}},{"b":{"type":"integer","value":"2"}}]}
+inline-table-key-dotted-1.toml: {"a":{"a":{"b":{"type":"integer","value":"1"}}},"b":{"a":{"b":{"type":"integer","value":"1"}}},"c":{"a":{"b":{"type":"integer","value":"1"}}},"d":{"a":{"b":{"type":"integer","value":"1"}}},"e":{"a":{"b":{"type":"integer","value":"1"}}}}
+inline-table-key-dotted-2.toml: {"many":{"dots":{"here":{"dot":{"dot":{"dot":{"a":{"b":{"c":{"type":"integer","value":"1"},"d":{"type":"integer","value":"2"}}}}}}}}}}
+inline-table-key-dotted-3.toml: {"tbl":{"a":{"b":{"c":{"d":{"e":{"type":"integer","value":"1"}}}}},"x":{"a":{"b":{"c":{"d":{"e":{"type":"integer","value":"1"}}}}}}}}
+inline-table-key-dotted-4.toml: {"arr":[{"t":{"a":{"b":{"type":"integer","value":"1"}}},"T":{"a":{"b":{"type":"integer","value":"1"}}}},{"t":{"a":{"b":{"type":"integer","value":"2"}}},"T":{"a":{"b":{"type":"integer","value":"2"}}}}]}
+inline-table-key-dotted-5.toml: {"arr-1":[{"a":{"b":{"type":"integer","value":"1"}}}],"arr-2":[{"type":"string","value":"str"},{"a":{"b":{"type":"integer","value":"1"}}}],"arr-3":[{"a":{"b":{"type":"integer","value":"1"}}},{"a":{"b":{"type":"integer","value":"2"}}}],"arr-4":[{"type":"string","value":"str"},{"a":{"b":{"type":"integer","value":"1"}}},{"a":{"b":{"type":"integer","value":"2"}}}]}
+inline-table-key-dotted-6.toml: {"top":{"dot":{"dot":[{"dot":{"dot":{"dot":{"type":"integer","value":"1"}}}},{"dot":{"dot":{"dot":{"type":"integer","value":"2"}}}}]}}}
+inline-table-key-dotted-7.toml: {"arr":[{"a":{"b":[{"c":{"d":{"type":"integer","value":"1"}}}]}}]}
+inline-table-multiline.toml: {"tbl_multiline":{"a":{"type":"integer","value":"1"},"b":{"type":"string","value":"multiline\u000a"},"c":{"type":"string","value":"and yet\u000aanother line"},"d":{"type":"integer","value":"4"}}}
+inline-table-nest.toml: {"tbl_tbl_empty":{"tbl_0":{}},"tbl_tbl_val":{"tbl_1":{"one":{"type":"integer","value":"1"}}},"tbl_arr_tbl":{"arr_tbl":[{"one":{"type":"integer","value":"1"}}]},"arr_tbl_tbl":[{"tbl":{"one":{"type":"integer","value":"1"}}}],"arr_arr_tbl_empty":[[{}]],"arr_arr_tbl_val":[[{"one":{"type":"integer","value":"1"}}]],"arr_arr_tbls":[[{"one":{"type":"integer","value":"1"}},{"two":{"type":"integer","value":"2"}}]]}
+inline-table-spaces.toml: {"clap-1":{"version":{"type":"string","value":"4"},"features":[{"type":"string","value":"derive"},{"type":"string","value":"cargo"}]},"clap-2":{"version":{"type":"string","value":"4"},"features":[{"type":"string","value":"derive"},{"type":"string","value":"cargo"}],"nest":{"a":{"type":"string","value":"x"},"b":[{"type":"float","value":"1.5"},{"type":"float","value":"9.0"}]}}}
+integer-float64-max.toml: {"max_int":{"type":"integer","value":"9007199254740991"},"min_int":{"type":"integer","value":"-9007199254740991"}}
+integer-integer.toml: {"answer":{"type":"integer","value":"42"},"posanswer":{"type":"integer","value":"42"},"neganswer":{"type":"integer","value":"-42"},"zero":{"type":"integer","value":"0"}}
+integer-literals.toml: {"bin1":{"type":"integer","value":"214"},"bin2":{"type":"integer","value":"5"},"oct1":{"type":"integer","value":"342391"},"oct2":{"type":"integer","value":"493"},"oct3":{"type":"integer","value":"501"},"hex1":{"type":"integer","value":"3735928559"},"hex2":{"type":"integer","value":"3735928559"},"hex3":{"type":"integer","value":"3735928559"},"hex4":{"type":"integer","value":"2439"}}
+integer-long.toml: {"int64-max":{"type":"integer","value":"9223372036854775807"},"int64-max-neg":{"type":"integer","value":"-9223372036854775808"}}
+integer-underscore.toml: {"kilo":{"type":"integer","value":"1000"},"x":{"type":"integer","value":"1111"}}
+integer-zero.toml: {"d1":{"type":"integer","value":"0"},"d2":{"type":"integer","value":"0"},"d3":{"type":"integer","value":"0"},"h1":{"type":"integer","value":"0"},"h2":{"type":"integer","value":"0"},"h3":{"type":"integer","value":"0"},"o1":{"type":"integer","value":"0"},"a2":{"type":"integer","value":"0"},"a3":{"type":"integer","value":"0"},"b1":{"type":"integer","value":"0"},"b2":{"type":"integer","value":"0"},"b3":{"type":"integer","value":"0"}}
+key-alphanum.toml: {"alpha":{"type":"string","value":"a"},"123":{"type":"string","value":"num"},"000111":{"type":"string","value":"leading"},"10e3":{"type":"string","value":"false float"},"one1two2":{"type":"string","value":"mixed"},"with-dash":{"type":"string","value":"dashed"},"under_score":{"type":"string","value":"___"},"34-11":{"type":"integer","value":"23"},"2018_10":{"001":{"type":"integer","value":"1"}},"a-a-a":{"_":{"type":"bool","value":"false"}}}
+key-case-sensitive.toml: {"sectioN":{"type":"string","value":"NN"},"section":{"name":{"type":"string","value":"lower"},"NAME":{"type":"string","value":"upper"},"Name":{"type":"string","value":"capitalized"}},"Section":{"name":{"type":"string","value":"different section!!"},"μ":{"type":"string","value":"greek small letter mu"},"Μ":{"type":"string","value":"greek capital letter MU"},"M":{"type":"string","value":"latin letter M"}}}
+key-dotted-1.toml: {"name":{"first":{"type":"string","value":"Arthur"},"last":{"type":"string","value":"Dent"}},"many":{"dots":{"dot":{"dot":{"dot":{"type":"integer","value":"42"}}}}}}
+key-dotted-2.toml: {"count":{"a":{"type":"integer","value":"1"},"b":{"type":"integer","value":"2"},"c":{"type":"integer","value":"3"},"d":{"type":"integer","value":"4"},"e":{"type":"integer","value":"5"},"f":{"type":"integer","value":"6"},"g":{"type":"integer","value":"7"},"h":{"type":"integer","value":"8"},"i":{"type":"integer","value":"9"},"j":{"type":"integer","value":"10"},"k":{"type":"integer","value":"11"},"l":{"type":"integer","value":"12"}}}
+key-dotted-3.toml: {"top":{"key":{"type":"integer","value":"1"}},"tbl":{"a":{"b":{"c":{"type":"float","value":"42.666"}}}},"a":{"few":{"dots":{"polka":{"dot":{"type":"string","value":"again?"},"dance-with":{"type":"string","value":"Dot"}}}}}}
+key-dotted-4.toml: {"top":{"key":{"type":"integer","value":"1"}},"arr":[{"a":{"b":{"c":{"type":"integer","value":"1"},"d":{"type":"integer","value":"2"}}}},{"a":{"b":{"c":{"type":"integer","value":"3"},"d":{"type":"integer","value":"4"}}}}]}
+key-dotted-empty.toml: {"":{"x":{"type":"string","value":"empty.x"}},"x":{"":{"type":"string","value":"x.empty"}},"a":{"":{"":{"type":"string","value":"empty.empty"}}}}
+key-empty-1.toml: {"":{"type":"string","value":"blank"}}
+key-empty-2.toml: {"":{"type":"string","value":"blank"}}
+key-empty-3.toml: {"":{"type":"integer","value":"0"}}
+key-equals-nospace.toml: {"answer":{"type":"integer","value":"42"}}
+key-escapes.toml: {"\u000a":{"type":"string","value":"newline"},"\u0008":{"type":"string","value":"bell"},"À":{"type":"string","value":"latin capital letter A with grave"},"\"":{"type":"string","value":"just a quote"},"backsp\u0008\u0008":{},"\"quoted\"":{"quote":{"type":"bool","value":"true"}},"a.b":{"À":{}}}
+key-numeric-dotted.toml: {"1":{"2":{"type":"integer","value":"3"}}}
+key-numeric.toml: {"1":{"type":"integer","value":"1"}}
+key-quoted-dots.toml: {"plain":{"type":"integer","value":"1"},"with.dot":{"type":"integer","value":"2"},"plain_table":{"plain":{"type":"integer","value":"3"},"with.dot":{"type":"integer","value":"4"}},"table":{"withdot":{"plain":{"type":"integer","value":"5"},"key.with.dots":{"type":"integer","value":"6"}}}}
+key-quoted-unicode.toml: {"\u0000":{"type":"string","value":"null"},"\\u0000":{"type":"string","value":"different key"},"\u0008 \u000c A \u007f  ÿ ퟿  ￿ 𐀀 􏿿":{"type":"string","value":"escaped key"},"~  ÿ ퟿  ￿ 𐀀 􏿿":{"type":"string","value":"basic key"},"l ~  ÿ ퟿  ￿ 𐀀 􏿿":{"type":"string","value":"literal key"}}
+key-space.toml: {"a b":{"type":"integer","value":"1"}," c d ":{"type":"integer","value":"2"}," tbl ":{"\u0009tab\u0009tab\u0009":{"type":"string","value":"tab"}}}
+key-special-chars.toml: {"=~!@$^&*()_+-`1234567890[]|/?><.,;:'=":{"type":"integer","value":"1"}}
+key-special-word.toml: {"false":{"type":"bool","value":"false"},"true":{"type":"integer","value":"1"},"inf":{"type":"integer","value":"100000000"},"nan":{"type":"string","value":"ceci n'est pas un nombre"}}
+key-start.toml: {"-key":{"-key":{"type":"integer","value":"1"}},"_key":{"_key":{"type":"integer","value":"2"}},"1key":{"1key":{"type":"integer","value":"3"}},"-":{"-":{"type":"integer","value":"4"}},"_":{"_":{"type":"integer","value":"5"}},"1":{"1":{"type":"integer","value":"6"}},"---":{"---":{"type":"integer","value":"7"}},"___":{"___":{"type":"integer","value":"8"}},"111":{"111":{"type":"integer","value":"9"}},"inline":{"---":{"---":{"type":"integer","value":"10"},"___":{"type":"integer","value":"11"},"111":{"type":"integer","value":"12"}}}}
+key-zero.toml: {"0":{"type":"integer","value":"0"}}
+newline-crlf.toml: {"os":{"type":"string","value":"DOS"},"newline":{"type":"string","value":"crlf"}}
+newline-lf.toml: {"os":{"type":"string","value":"unix"},"newline":{"type":"string","value":"lf"}}
+spec-array-0.toml: {"integers":[{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"3"}],"colors":[{"type":"string","value":"red"},{"type":"string","value":"yellow"},{"type":"string","value":"green"}],"nested_arrays_of_ints":[[{"type":"integer","value":"1"},{"type":"integer","value":"2"}],[{"type":"integer","value":"3"},{"type":"integer","value":"4"},{"type":"integer","value":"5"}]],"nested_mixed_array":[[{"type":"integer","value":"1"},{"type":"integer","value":"2"}],[{"type":"string","value":"a"},{"type":"string","value":"b"},{"type":"string","value":"c"}]],"string_array":[{"type":"string","value":"all"},{"type":"string","value":"strings"},{"type":"string","value":"are the same"},{"type":"string","value":"type"}],"numbers":[{"type":"float","value":"0.1"},{"type":"float","value":"0.2"},{"type":"float","value":"0.5"},{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"5"}],"contributors":[{"type":"string","value":"Foo Bar <foo@example.com>"},{"name":{"type":"string","value":"Baz Qux"},"email":{"type":"string","value":"bazqux@example.com"},"url":{"type":"string","value":"https://example.com/bazqux"}}]}
+spec-array-1.toml: {"integers2":[{"type":"integer","value":"1"},{"type":"integer","value":"2"},{"type":"integer","value":"3"}],"integers3":[{"type":"integer","value":"1"},{"type":"integer","value":"2"}]}
+spec-array-of-tables-0.toml: {"products":[{"name":{"type":"string","value":"Hammer"},"sku":{"type":"integer","value":"738594937"}},{},{"name":{"type":"string","value":"Nail"},"sku":{"type":"integer","value":"284758393"},"color":{"type":"string","value":"gray"}}]}
+spec-array-of-tables-1.toml: {"fruits":[{"name":{"type":"string","value":"apple"},"physical":{"color":{"type":"string","value":"red"},"shape":{"type":"string","value":"round"}},"varieties":[{"name":{"type":"string","value":"red delicious"}},{"name":{"type":"string","value":"granny smith"}}]},{"name":{"type":"string","value":"banana"},"varieties":[{"name":{"type":"string","value":"plantain"}}]}]}
+spec-array-of-tables-2.toml: {"points":[{"x":{"type":"integer","value":"1"},"y":{"type":"integer","value":"2"},"z":{"type":"integer","value":"3"}},{"x":{"type":"integer","value":"7"},"y":{"type":"integer","value":"8"},"z":{"type":"integer","value":"9"}},{"x":{"type":"integer","value":"2"},"y":{"type":"integer","value":"4"},"z":{"type":"integer","value":"8"}}]}
+spec-boolean-0.toml: {"bool1":{"type":"bool","value":"true"},"bool2":{"type":"bool","value":"false"}}
+spec-comment-0.toml: {"key":{"type":"string","value":"value"},"another":{"type":"string","value":"# This is not a comment"}}
+spec-example-1-compact.toml: {"title":{"type":"string","value":"TOML Example"},"owner":{"name":{"type":"string","value":"Lance Uppercut"},"dob":{"type":"datetime","value":"1979-05-27T07:32:00-08:00"}},"database":{"server":{"type":"string","value":"192.168.1.1"},"ports":[{"type":"integer","value":"8001"},{"type":"integer","value":"8001"},{"type":"integer","value":"8002"}],"connection_max":{"type":"integer","value":"5000"},"enabled":{"type":"bool","value":"true"}},"servers":{"alpha":{"ip":{"type":"string","value":"10.0.0.1"},"dc":{"type":"string","value":"eqdc10"}},"beta":{"ip":{"type":"string","value":"10.0.0.2"},"dc":{"type":"string","value":"eqdc10"}}},"clients":{"data":[[{"type":"string","value":"gamma"},{"type":"string","value":"delta"}],[{"type":"integer","value":"1"},{"type":"integer","value":"2"}]],"hosts":[{"type":"string","value":"alpha"},{"type":"string","value":"omega"}]}}
+spec-example-1.toml: {"title":{"type":"string","value":"TOML Example"},"owner":{"name":{"type":"string","value":"Lance Uppercut"},"dob":{"type":"datetime","value":"1979-05-27T07:32:00-08:00"}},"database":{"server":{"type":"string","value":"192.168.1.1"},"ports":[{"type":"integer","value":"8001"},{"type":"integer","value":"8001"},{"type":"integer","value":"8002"}],"connection_max":{"type":"integer","value":"5000"},"enabled":{"type":"bool","value":"true"}},"servers":{"alpha":{"ip":{"type":"string","value":"10.0.0.1"},"dc":{"type":"string","value":"eqdc10"}},"beta":{"ip":{"type":"string","value":"10.0.0.2"},"dc":{"type":"string","value":"eqdc10"}}},"clients":{"data":[[{"type":"string","value":"gamma"},{"type":"string","value":"delta"}],[{"type":"integer","value":"1"},{"type":"integer","value":"2"}]],"hosts":[{"type":"string","value":"alpha"},{"type":"string","value":"omega"}]}}
+spec-float-0.toml: {"flt1":{"type":"float","value":"1.0"},"flt2":{"type":"float","value":"3.1415"},"flt3":{"type":"float","value":"-0.01"},"flt4":{"type":"float","value":"5e+22"},"flt5":{"type":"float","value":"1000000.0"},"flt6":{"type":"float","value":"-0.02"},"flt7":{"type":"float","value":"6.626e-34"}}
+spec-float-1.toml: {"flt8":{"type":"float","value":"224617.445991228"}}
+spec-float-2.toml: {"sf1":{"type":"float","value":"inf"},"sf2":{"type":"float","value":"inf"},"sf3":{"type":"float","value":"-inf"},"sf4":{"type":"float","value":"nan"},"sf5":{"type":"float","value":"nan"},"sf6":{"type":"float","value":"nan"}}
+spec-inline-table-0.toml: {"name":{"first":{"type":"string","value":"Tom"},"last":{"type":"string","value":"Preston-Werner"}},"point":{"x":{"type":"integer","value":"1"},"y":{"type":"integer","value":"2"}},"animal":{"type":{"name":{"type":"string","value":"pug"}}}}
+spec-inline-table-1.toml: {"name":{"first":{"type":"string","value":"Tom"},"last":{"type":"string","value":"Preston-Werner"}},"point":{"x":{"type":"integer","value":"1"},"y":{"type":"integer","value":"2"}},"animal":{"type":{"name":{"type":"string","value":"pug"}}}}
+spec-inline-table-2.toml: {"product":{"type":{"name":{"type":"string","value":"Nail"}}}}
+spec-inline-table-3.toml: {"product":{"type":{"name":{"type":"string","value":"Nail"}}}}
+spec-integer-0.toml: {"int1":{"type":"integer","value":"99"},"int2":{"type":"integer","value":"42"},"int3":{"type":"integer","value":"0"},"int4":{"type":"integer","value":"-17"}}
+spec-integer-1.toml: {"int5":{"type":"integer","value":"1000"},"int6":{"type":"integer","value":"5349221"},"int7":{"type":"integer","value":"5349221"},"int8":{"type":"integer","value":"12345"}}
+spec-integer-2.toml: {"hex1":{"type":"integer","value":"3735928559"},"hex2":{"type":"integer","value":"3735928559"},"hex3":{"type":"integer","value":"3735928559"},"oct1":{"type":"integer","value":"342391"},"oct2":{"type":"integer","value":"493"},"bin1":{"type":"integer","value":"214"}}
+spec-key-value-pair-0.toml: {"key":{"type":"string","value":"value"}}
+spec-keys-0.toml: {"key":{"type":"string","value":"value"},"bare_key":{"type":"string","value":"value"},"bare-key":{"type":"string","value":"value"},"1234":{"type":"string","value":"value"}}
+spec-keys-1.toml: {"127.0.0.1":{"type":"string","value":"value"},"character encoding":{"type":"string","value":"value"},"ʎǝʞ":{"type":"string","value":"value"},"key2":{"type":"string","value":"value"},"quoted \"value\"":{"type":"string","value":"value"}}
+spec-keys-3.toml: {"name":{"type":"string","value":"Orange"},"physical":{"color":{"type":"string","value":"orange"},"shape":{"type":"string","value":"round"}},"site":{"google.com":{"type":"bool","value":"true"}}}
+spec-keys-4.toml: {"fruit":{"name":{"type":"string","value":"banana"},"color":{"type":"string","value":"yellow"},"flavor":{"type":"string","value":"banana"}}}
+spec-keys-5.toml: {"apple":{"type":{"type":"string","value":"fruit"},"skin":{"type":"string","value":"thin"},"color":{"type":"string","value":"red"}},"orange":{"type":{"type":"string","value":"fruit"},"skin":{"type":"string","value":"thick"},"color":{"type":"string","value":"orange"}}}
+spec-keys-6.toml: {"apple":{"type":{"type":"string","value":"fruit"},"skin":{"type":"string","value":"thin"},"color":{"type":"string","value":"red"}},"orange":{"type":{"type":"string","value":"fruit"},"skin":{"type":"string","value":"thick"},"color":{"type":"string","value":"orange"}}}
+spec-keys-7.toml: {"3":{"14159":{"type":"string","value":"pi"}}}
+spec-local-date-0.toml: {"ld1":{"type":"date-local","value":"1979-05-27"}}
+spec-local-date-time-0.toml: {"ldt1":{"type":"datetime-local","value":"1979-05-27T07:32:00"},"ldt2":{"type":"datetime-local","value":"1979-05-27T00:32:00.999"}}
+spec-local-time-0.toml: {"lt1":{"type":"time-local","value":"07:32:00"},"lt2":{"type":"time-local","value":"00:32:00.999"}}
+spec-offset-date-time-0.toml: {"odt1":{"type":"datetime","value":"1979-05-27T07:32:00Z"},"odt2":{"type":"datetime","value":"1979-05-27T00:32:00-07:00"},"odt3":{"type":"datetime","value":"1979-05-27T00:32:00.999-07:00"}}
+spec-offset-date-time-1.toml: {"odt4":{"type":"datetime","value":"1979-05-27T07:32:00Z"}}
+spec-string-0.toml: {"str":{"type":"string","value":"I'm a string. \"You can quote me\". Name\u0009José\u000aLocation\u0009SF."}}
+spec-string-1.toml: {"str1":{"type":"string","value":"Roses are red\u000aViolets are blue"}}
+spec-string-2.toml: {"str2":{"type":"string","value":"Roses are red\u000aViolets are blue"},"str3":{"type":"string","value":"Roses are red\u000d\u000aViolets are blue"}}
+spec-string-3.toml: {"str1":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"str2":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"str3":{"type":"string","value":"The quick brown fox jumps over the lazy dog."}}
+spec-string-4.toml: {"str4":{"type":"string","value":"Here are two quotation marks: \"\". Simple enough."},"str5":{"type":"string","value":"Here are three quotation marks: \"\"\"."},"str6":{"type":"string","value":"Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"."},"str7":{"type":"string","value":"\"This,\" she said, \"is just a pointless statement.\""}}
+spec-string-5.toml: {"winpath":{"type":"string","value":"C:\\Users\\nodejs\\templates"},"winpath2":{"type":"string","value":"\\\\ServerX\\admin$\\system32\\"},"quoted":{"type":"string","value":"Tom \"Dubs\" Preston-Werner"},"regex":{"type":"string","value":"<\\i\\c*\\s*>"}}
+spec-string-6.toml: {"regex2":{"type":"string","value":"I [dw]on't need \\d{2} apples"},"lines":{"type":"string","value":"The first newline is\u000atrimmed in raw strings.\u000a   All other whitespace\u000a   is preserved.\u000a"}}
+spec-string-7.toml: {"quot15":{"type":"string","value":"Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\""},"apos15":{"type":"string","value":"Here are fifteen apostrophes: '''''''''''''''"},"str":{"type":"string","value":"'That,' she said, 'is still pointless.'"}}
+spec-table-0.toml: {"table":{}}
+spec-table-1.toml: {"table-1":{"key1":{"type":"string","value":"some string"},"key2":{"type":"integer","value":"123"}},"table-2":{"key1":{"type":"string","value":"another string"},"key2":{"type":"integer","value":"456"}}}
+spec-table-2.toml: {"dog":{"tater.man":{"type":{"name":{"type":"string","value":"pug"}}}}}
+spec-table-3.toml: {"a":{"b":{"c":{}}},"d":{"e":{"f":{}}},"g":{"h":{"i":{}}},"j":{"ʞ":{"l":{}}}}
+spec-table-4.toml: {"x":{"y":{"z":{"w":{}}}}}
+spec-table-5.toml: {"fruit":{"apple":{},"orange":{}},"animal":{}}
+spec-table-6.toml: {"fruit":{"apple":{},"orange":{}},"animal":{}}
+spec-table-7.toml: {"name":{"type":"string","value":"Fido"},"breed":{"type":"string","value":"pug"},"owner":{"name":{"type":"string","value":"Regina Dogman"},"member_since":{"type":"date-local","value":"1999-08-04"}}}
+spec-table-8.toml: {"fruit":{"apple":{"color":{"type":"string","value":"red"},"taste":{"sweet":{"type":"bool","value":"true"}}}}}
+spec-table-9.toml: {"fruit":{"apple":{"color":{"type":"string","value":"red"},"taste":{"sweet":{"type":"bool","value":"true"}},"texture":{"smooth":{"type":"bool","value":"true"}}}}}
+string-double-quote-escape.toml: {"test":{"type":"string","value":"\"one\""}}
+string-empty.toml: {"answer":{"type":"string","value":""}}
+string-ends-in-whitespace-escape.toml: {"beee":{"type":"string","value":"heeee\u000ageeee"}}
+string-escape-tricky.toml: {"end_esc":{"type":"string","value":"String does not end here\" but ends here\\"},"lit_end_esc":{"type":"string","value":"String ends here\\"},"multiline_unicode":{"type":"string","value":" "},"multiline_not_unicode":{"type":"string","value":"\\u0041"},"multiline_end_esc":{"type":"string","value":"When will it end? \"\"\"...\"\"\" should be here\""},"lit_multiline_not_unicode":{"type":"string","value":"\\u007f"},"lit_multiline_end":{"type":"string","value":"There is no escape\\"}}
+string-escaped-escape.toml: {"answer":{"type":"string","value":"\\x64"}}
+string-escapes.toml: {"backspace":{"type":"string","value":"|\u0008."},"tab":{"type":"string","value":"|\u0009."},"newline":{"type":"string","value":"|\u000a."},"formfeed":{"type":"string","value":"|\u000c."},"carriage":{"type":"string","value":"|\u000d."},"quote":{"type":"string","value":"|\"."},"backslash":{"type":"string","value":"|\\."},"delete":{"type":"string","value":"|\u007f."},"unitseparator":{"type":"string","value":"|\u001f."},"notunicode1":{"type":"string","value":"|\\u."},"notunicode2":{"type":"string","value":"|\\u."},"notunicode3":{"type":"string","value":"|\\u0075."},"notunicode4":{"type":"string","value":"|\\u."}}
+string-multiline-empty.toml: {"empty-1":{"type":"string","value":""},"empty-2":{"type":"string","value":""},"empty-3":{"type":"string","value":""},"empty-4":{"type":"string","value":""}}
+string-multiline-escaped-crlf.toml: {"0":{"type":"string","value":""}}
+string-multiline-quotes.toml: {"lit_one":{"type":"string","value":"'one quote'"},"lit_two":{"type":"string","value":"''two quotes''"},"lit_one_space":{"type":"string","value":" 'one quote' "},"lit_two_space":{"type":"string","value":" ''two quotes'' "},"one":{"type":"string","value":"\"one quote\""},"two":{"type":"string","value":"\"\"two quotes\"\""},"one_space":{"type":"string","value":" \"one quote\" "},"two_space":{"type":"string","value":" \"\"two quotes\"\" "},"mismatch1":{"type":"string","value":"aaa'''bbb"},"mismatch2":{"type":"string","value":"aaa\"\"\"bbb"},"escaped":{"type":"string","value":"lol\"\"\""},"five-quotes":{"type":"string","value":"Closing with five quotes\u000a\"\""},"four-quotes":{"type":"string","value":"Closing with four quotes\u000a\""}}
+string-multiline.toml: {"equivalent_one":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"equivalent_two":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"equivalent_three":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"whitespace-after-bs":{"type":"string","value":"The quick brown fox jumps over the lazy dog."},"no-space":{"type":"string","value":"ab"},"keep-ws-before":{"type":"string","value":"a   \u0009b"},"escape-bs-1":{"type":"string","value":"a \\\u000ab"},"escape-bs-2":{"type":"string","value":"a \\b"},"escape-bs-3":{"type":"string","value":"a \\\\\u000a  b"}}
+string-nl.toml: {"nl_mid":{"type":"string","value":"val\u000aue"},"nl_end":{"type":"string","value":"value\u000a"},"lit_nl_end":{"type":"string","value":"value\\n"},"lit_nl_mid":{"type":"string","value":"val\\nue"},"lit_nl_uni":{"type":"string","value":"val\\ue"}}
+string-quoted-unicode.toml: {"escaped_string":{"type":"string","value":"\u0000 \u0008 \u000c A \u007f  ÿ ퟿  ￿ 𐀀 􏿿"},"not_escaped_string":{"type":"string","value":"\\u0000 \\u0008 \\u000c \\U00000041 \\u007f \\u0080 \\u00ff \\ud7ff \\ue000 \\uffff \\U00010000 \\U0010ffff"},"basic_string":{"type":"string","value":"~  ÿ ퟿  ￿ 𐀀 􏿿"},"literal_string":{"type":"string","value":"~  ÿ ퟿  ￿ 𐀀 􏿿"}}
+string-raw-multiline.toml: {"oneline":{"type":"string","value":"This string has a ' quote character."},"firstnl":{"type":"string","value":"This string has a ' quote character."},"multiline":{"type":"string","value":"This string\u000ahas ' a quote character\u000aand more than\u000aone newline\u000ain it."},"multiline_with_tab":{"type":"string","value":"First line\u000a\u0009 Followed by a tab"},"this-str-has-apostrophes":{"type":"string","value":"' there's one already\u000a'' two more\u000a''"}}
+string-raw.toml: {"backspace":{"type":"string","value":"This string has a \\b backspace character."},"tab":{"type":"string","value":"This string has a \\t tab character."},"unescaped_tab":{"type":"string","value":"This string has an \u0009 unescaped tab character."},"newline":{"type":"string","value":"This string has a \\n new line character."},"formfeed":{"type":"string","value":"This string has a \\f form feed character."},"carriage":{"type":"string","value":"This string has a \\r carriage return character."},"slash":{"type":"string","value":"This string has a \\/ slash character."},"backslash":{"type":"string","value":"This string has a \\\\ backslash character."}}
+string-simple.toml: {"answer":{"type":"string","value":"You are not drinking enough whisky."}}
+string-start-mb.toml: {"s1":{"type":"string","value":"§"},"s2":{"type":"string","value":"§"},"s3":{"type":"string","value":"§"},"s4":{"type":"string","value":"§"},"s5":{"type":"string","value":"§"},"s6":{"type":"string","value":"§"},"s7":{"type":"string","value":"§"}}
+string-unicode-escape.toml: {"delta-1":{"type":"string","value":"δ"},"delta-2":{"type":"string","value":"δ"},"a":{"type":"string","value":"a"},"b":{"type":"string","value":"b"},"c":{"type":"string","value":"c"},"null-1":{"type":"string","value":"\u0000"},"null-2":{"type":"string","value":"\u0000"},"ml-delta-1":{"type":"string","value":"δ"},"ml-delta-2":{"type":"string","value":"δ"},"ml-a":{"type":"string","value":"a"},"ml-b":{"type":"string","value":"b"},"ml-c":{"type":"string","value":"c"},"ml-null-1":{"type":"string","value":"\u0000"},"ml-null-2":{"type":"string","value":"\u0000"}}
+string-unicode-literal.toml: {"answer":{"type":"string","value":"δ"}}
+string-with-pound.toml: {"pound":{"type":"string","value":"We see no # comments here."},"poundcomment":{"type":"string","value":"But there are # some comments here."}}
+table-array-implicit-and-explicit-after.toml: {"a":{"b":[{"x":{"type":"integer","value":"1"}}],"y":{"type":"integer","value":"2"}}}
+table-array-implicit.toml: {"albums":{"songs":[{"name":{"type":"string","value":"Glory Days"}}]}}
+table-array-many.toml: {"people":[{"first_name":{"type":"string","value":"Bruce"},"last_name":{"type":"string","value":"Springsteen"}},{"first_name":{"type":"string","value":"Eric"},"last_name":{"type":"string","value":"Clapton"}},{"first_name":{"type":"string","value":"Bob"},"last_name":{"type":"string","value":"Seger"}}]}
+table-array-nest.toml: {"albums":[{"name":{"type":"string","value":"Born to Run"},"songs":[{"name":{"type":"string","value":"Jungleland"}},{"name":{"type":"string","value":"Meeting Across the River"}}]},{"name":{"type":"string","value":"Born in the USA"},"songs":[{"name":{"type":"string","value":"Glory Days"}},{"name":{"type":"string","value":"Dancing in the Dark"}}]}]}
+table-array-one.toml: {"people":[{"first_name":{"type":"string","value":"Bruce"},"last_name":{"type":"string","value":"Springsteen"}}]}
+table-array-table-array.toml: {"a":[{"b":[{"c":{"d":{"type":"string","value":"val0"}}},{"c":{"d":{"type":"string","value":"val1"}}}]}]}
+table-array-within-dotted.toml: {"fruit":{"apple":{"color":{"type":"string","value":"red"},"seeds":[{"size":{"type":"integer","value":"2"}}]}}}
+table-empty-name.toml: {"":{"x":{"type":"integer","value":"1"},"a":{"x":{"type":"integer","value":"2"}}},"a":{"":{"x":{"type":"integer","value":"3"}}}}
+table-empty.toml: {"a":{}}
+table-keyword-with-values.toml: {"true":{"k":{"type":"integer","value":"1"}},"false":{"k":{"type":"integer","value":"2"}},"inf":{"k":{"type":"integer","value":"3"}},"nan":{"k":{"type":"integer","value":"4"}}}
+table-keyword.toml: {"true":{},"false":{},"inf":{},"nan":{}}
+table-names-with-values.toml: {"a":{"b":{"c":{"key":{"type":"integer","value":"1"}}},"b.c":{"key":{"type":"integer","value":"2"}},"d.e":{"key":{"type":"integer","value":"3"}}," x ":{"key":{"type":"integer","value":"4"}}},"d":{"e":{"f":{"key":{"type":"integer","value":"5"}}}},"g":{"h":{"i":{"key":{"type":"integer","value":"6"}}}},"j":{"ʞ":{"l":{"key":{"type":"integer","value":"7"}}}},"x":{"1":{"2":{"key":{"type":"integer","value":"8"}}}}}
+table-names.toml: {"a":{"b":{"c":{}},"b.c":{},"d.e":{}," x ":{}},"d":{"e":{"f":{}}},"g":{"h":{"i":{}}},"j":{"ʞ":{"l":{}}},"x":{"1":{"2":{}}}}
+table-no-eol.toml: {"table":{}}
+table-sub-empty.toml: {"a":{"b":{}}}
+table-sub.toml: {"a":{"key":{"type":"integer","value":"1"},"extend":{"key":{"type":"integer","value":"2"},"more":{"key":{"type":"integer","value":"3"}}}}}
+table-whitespace.toml: {"valid key":{}}
+table-with-literal-string.toml: {"a":{"\"b\"":{"c":{"answer":{"type":"integer","value":"42"}}}}}
+table-with-pound.toml: {"key#group":{"answer":{"type":"integer","value":"42"}}}
+table-with-single-quotes.toml: {"a":{"b":{"c":{"answer":{"type":"integer","value":"42"}}}}}
+table-without-super-with-values.toml: {"x":{"y":{"z":{"w":{"a":{"type":"integer","value":"1"},"b":{"type":"integer","value":"2"}}}},"c":{"type":"integer","value":"3"},"d":{"type":"integer","value":"4"}}}
+table-without-super.toml: {"x":{"y":{"z":{"w":{}}}}}
+array-double-comma-1.toml: 1:21: expected a value
+array-double-comma-2.toml: 1:23: expected a value
+array-extend-defined-aot.toml: 3:1: cannot add keys to arr: it is defined elsewhere
+array-extending-table.toml: 5:1: cannot add to the array a
+array-missing-separator-1.toml: 1:14: expected , or ] in an array
+array-missing-separator-2.toml: 1:13: expected , or ] in an array
+array-no-close-1.toml: 2:1: expected , or ] in an array
+array-no-close-2.toml: 2:1: array is not closed
+array-no-close-3.toml: 2:1: expected , or ] in an array
+array-no-close-4.toml: 1:25: expected , or } in an inline table
+array-no-close-5.toml: 2:1: expected , or ] in an array
+array-no-close-6.toml: 1:26: expected , or } in an inline table
+array-no-close-7.toml: 2:1: expected , or ] in an array
+array-no-close-8.toml: 2:1: array is not closed
+array-no-close-table-1.toml: 1:16: expected , or } in an inline table
+array-no-close-table-2.toml: 1:17: expected , or } in an inline table
+array-no-comma-1.toml: 1:20: expected , or ] in an array
+array-no-comma-2.toml: 1:18: expected , or ] in an array
+array-no-comma-3.toml: 2:1: expected , or ] in an array
+array-only-comma-1.toml: 1:17: expected a value
+array-only-comma-2.toml: 1:17: expected a value
+array-tables-1.toml: 4:1: fruit is already defined as an array
+array-tables-2.toml: 9:3: fruit.variety is already defined as an array
+array-text-after-array-entries.toml: 2:46: expected a value
+array-text-before-array-separator.toml: 2:46: expected , or ] in an array
+array-text-in-array.toml: 3:3: expected a value
+bool-almost-false-with-extra.toml: 1:27: expected a value
+bool-almost-false.toml: 1:27: expected a value
+bool-almost-true-with-extra.toml: 1:27: expected a value
+bool-almost-true.toml: 1:27: expected a value
+bool-capitalized-false.toml: 1:28: expected a value
+bool-capitalized-true.toml: 1:28: expected a value
+bool-just-f.toml: 1:27: expected a value
+bool-just-t.toml: 1:27: expected a value
+bool-mixed-case-false.toml: 1:27: expected a value
+bool-mixed-case-true.toml: 1:27: expected a value
+bool-mixed-case.toml: 1:27: expected a value
+bool-starting-same-false.toml: 1:27: expected a value
+bool-starting-same-true.toml: 1:27: expected a value
+bool-wrong-case-false.toml: 1:27: expected a value
+bool-wrong-case-true.toml: 1:27: expected a value
+control-bare-cr.toml: 2:1: carriage return without a line feed
+control-bare-formfeed.toml: 1:21: expected a value
+control-bare-null.toml: 1:34: expected the end of the line
+control-bare-vertical-tab.toml: 1:21: expected a value
+control-comment-cr.toml: 1:47: carriage return without a line feed
+control-comment-del.toml: 1:27: control character in a comment
+control-comment-ff.toml: 1:27: control character in a comment
+control-comment-lf.toml: 1:27: control character in a comment
+control-comment-null.toml: 1:27: control character in a comment
+control-comment-us.toml: 1:27: control character in a comment
+control-multi-cr.toml: 1:21: carriage return without a line feed
+control-multi-del.toml: 1:21: control character in a string
+control-multi-lf.toml: 1:21: control character in a string
+control-multi-null.toml: 1:21: control character in a string
+control-multi-us.toml: 1:21: control character in a string
+control-rawmulti-cr.toml: 1:24: carriage return without a line feed
+control-rawmulti-del.toml: 1:24: control character in a string
+control-rawmulti-lf.toml: 1:24: control character in a string
+control-rawmulti-null.toml: 1:24: control character in a string
+control-rawmulti-us.toml: 1:24: control character in a string
+control-rawstring-cr.toml: 1:23: newline in a single-line string
+control-rawstring-del.toml: 1:23: control character in a string
+control-rawstring-lf.toml: 1:23: control character in a string
+control-rawstring-null.toml: 1:23: control character in a string
+control-rawstring-us.toml: 1:23: control character in a string
+control-string-bs.toml: 1:25: control character in a string
+control-string-cr.toml: 1:20: newline in a single-line string
+control-string-del.toml: 1:20: control character in a string
+control-string-lf.toml: 1:20: control character in a string
+control-string-null.toml: 1:20: control character in a string
+control-string-us.toml: 1:20: control character in a string
+datetime-feb-29.toml: 1:21: invalid date
+datetime-feb-30.toml: 1:36: invalid date
+datetime-hour-over.toml: 2:16: invalid time
+datetime-mday-over.toml: 3:5: invalid date
+datetime-mday-under.toml: 3:5: invalid date
+datetime-minute-over.toml: 2:16: invalid time
+datetime-month-over.toml: 2:5: invalid date
+datetime-month-under.toml: 2:5: invalid date
+datetime-no-leads-month.toml: 2:12: invalid date
+datetime-no-leads-with-milli.toml: 2:14: invalid date
+datetime-no-leads.toml: 2:12: invalid date
+datetime-no-secs.toml: 2:22: invalid time
+datetime-no-t.toml: 2:8: invalid date
+datetime-offset-overflow-hour.toml: 2:24: invalid offset
+datetime-offset-overflow-minute.toml: 3:24: invalid offset
+datetime-second-over.toml: 3:16: invalid time
+datetime-time-no-leads.toml: 2:16: invalid time
+datetime-y10k.toml: 2:5: invalid number
+encoding-bad-codepoint.toml: 1:30: invalid UTF-8
+encoding-bad-utf8-at-end.toml: 5:11: invalid UTF-8
+encoding-bad-utf8-in-comment.toml: 1:3: invalid UTF-8
+encoding-bad-utf8-in-multiline-literal.toml: 2:10: invalid UTF-8
+encoding-bad-utf8-in-multiline.toml: 2:10: invalid UTF-8
+encoding-bad-utf8-in-string-literal.toml: 2:8: invalid UTF-8
+encoding-bad-utf8-in-string.toml: 2:8: invalid UTF-8
+encoding-bom-not-at-start-1.toml: 1:18: invalid UTF-8
+encoding-bom-not-at-start-2.toml: 1:19: invalid UTF-8
+encoding-utf16-bom.toml: 1:1: invalid UTF-8
+encoding-utf16-comment.toml: 1:1: expected a key
+encoding-utf16-key.toml: 1:1: expected a key
+float-double-point-1.toml: 1:18: invalid float
+float-double-point-2.toml: 1:18: invalid float
+float-exp-double-e-1.toml: 1:18: invalid float
+float-exp-double-e-2.toml: 1:18: invalid float
+float-exp-double-us.toml: 1:17: invalid float
+float-exp-leading-us.toml: 1:18: invalid float
+float-exp-point-1.toml: 1:15: invalid float
+float-exp-point-2.toml: 1:15: invalid float
+float-exp-point-3.toml: 1:15: invalid float
+float-exp-trailing-us-1.toml: 1:21: invalid float
+float-exp-trailing-us-2.toml: 1:21: invalid float
+float-exp-trailing-us.toml: 1:19: invalid float
+float-inf-capital.toml: 1:5: expected a value
+float-inf-incomplete-1.toml: 1:20: invalid number
+float-inf-incomplete-2.toml: 1:20: invalid number
+float-inf-incomplete-3.toml: 1:20: invalid number
+float-inf_underscore.toml: 1:18: invalid number
+float-leading-point-neg.toml: 1:21: invalid float
+float-leading-point-plus.toml: 1:22: invalid float
+float-leading-point.toml: 1:17: expected a value
+float-leading-us.toml: 1:14: expected a value
+float-leading-zero-neg.toml: 1:20: leading zeros are not allowed
+float-leading-zero-plus.toml: 1:21: leading zeros are not allowed
+float-leading-zero.toml: 1:16: leading zeros are not allowed
+float-nan-capital.toml: 1:5: expected a value
+float-nan-incomplete-1.toml: 1:20: invalid number
+float-nan-incomplete-2.toml: 1:20: invalid number
+float-nan-incomplete-3.toml: 1:20: invalid number
+float-nan_underscore.toml: 1:18: invalid number
+float-trailing-point-min.toml: 1:22: invalid float
+float-trailing-point-plus.toml: 1:23: invalid float
+float-trailing-point.toml: 1:18: invalid float
+float-trailing-us-exp-1.toml: 1:21: invalid float
+float-trailing-us-exp-2.toml: 1:21: invalid float
+float-trailing-us.toml: 1:15: invalid float
+float-us-after-point.toml: 1:18: invalid float
+float-us-before-point.toml: 1:19: invalid float
+inline-table-bad-key-syntax.toml: 1:16: expected a key
+inline-table-double-comma.toml: 1:10: expected a key
+inline-table-duplicate-key-1.toml: 2:9: duplicate key b
+inline-table-duplicate-key-2.toml: 1:29: duplicate key table2.dupe
+inline-table-duplicate-key-3.toml: 1:42: cannot add keys to fruit: it is defined elsewhere
+inline-table-duplicate-key-4.toml: 1:22: cannot add keys to a.b: it is defined elsewhere
+inline-table-empty-1.toml: 1:6: expected a key
+inline-table-empty-2.toml: 1:6: expected a key
+inline-table-empty-3.toml: 1:6: expected a key
+inline-table-linebreak-1.toml: 3:18: expected , or } in an inline table
+inline-table-linebreak-2.toml: 1:10: expected a key
+inline-table-linebreak-3.toml: 1:9: expected , or } in an inline table
+inline-table-linebreak-4.toml: 1:14: expected a key
+inline-table-no-close-1.toml: 1:4: expected a key
+inline-table-no-close-2.toml: 1:7: expected , or } in an inline table
+inline-table-no-comma-1.toml: 1:12: expected , or } in an inline table
+inline-table-no-comma-2.toml: 1:31: expected , or } in an inline table
+inline-table-overwrite-01.toml: 3:1: duplicate key a
+inline-table-overwrite-02.toml: 3:1: cannot add to the inline table a
+inline-table-overwrite-03.toml: 2:1: cannot add keys to a: it is defined elsewhere
+inline-table-overwrite-04.toml: 3:1: cannot add to the inline table inline-t
+inline-table-overwrite-05.toml: 3:1: cannot add to the inline table inline-t
+inline-table-overwrite-06.toml: 1:14: cannot add keys to b: it is defined elsewhere
+inline-table-overwrite-07.toml: 1:29: cannot add keys to inner.table: it is defined elsewhere
+inline-table-overwrite-08.toml: 1:35: cannot add keys to inner: it is defined elsewhere
+inline-table-overwrite-09.toml: 5:1: cannot add keys to nested: it is defined elsewhere
+inline-table-overwrite-10.toml: 4:15: duplicate key b
+inline-table-trailing-comma.toml: 3:20: trailing comma in an inline table
+integer-capital-bin.toml: 1:15: invalid number
+integer-capital-hex.toml: 1:15: invalid number
+integer-capital-oct.toml: 1:15: invalid number
+integer-double-sign-nex.toml: 1:19: invalid number
+integer-double-sign-plus.toml: 1:20: invalid number
+integer-double-us.toml: 1:13: invalid number
+integer-incomplete-bin.toml: 1:18: invalid number
+integer-incomplete-hex.toml: 1:18: invalid number
+integer-incomplete-oct.toml: 1:18: invalid number
+integer-invalid-bin.toml: 1:15: invalid number
+integer-invalid-hex-1.toml: 1:17: invalid number
+integer-invalid-hex-2.toml: 1:17: invalid number
+integer-invalid-hex.toml: 1:15: invalid number
+integer-invalid-oct.toml: 1:15: invalid number
+integer-leading-us-bin.toml: 1:18: expected a value
+integer-leading-us-hex.toml: 1:18: expected a value
+integer-leading-us-oct.toml: 1:18: expected a value
+integer-leading-us.toml: 1:14: expected a value
+integer-leading-zero-1.toml: 1:18: leading zeros are not allowed
+integer-leading-zero-2.toml: 1:18: leading zeros are not allowed
+integer-leading-zero-3.toml: 1:18: leading zeros are not allowed
+integer-leading-zero-sign-1.toml: 1:23: leading zeros are not allowed
+integer-leading-zero-sign-2.toml: 1:23: leading zeros are not allowed
+integer-leading-zero-sign-3.toml: 1:23: leading zeros are not allowed
+integer-negative-bin.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-negative-hex.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-negative-oct.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-positive-bin.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-positive-hex.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-positive-oct.toml: 1:16: a hexadecimal, octal or binary integer has no sign
+integer-text-after-integer.toml: 1:13: expected the end of the line
+integer-trailing-us-bin.toml: 1:19: invalid number
+integer-trailing-us-hex.toml: 1:19: invalid number
+integer-trailing-us-oct.toml: 1:19: invalid number
+integer-trailing-us.toml: 1:15: invalid number
+integer-us-after-bin.toml: 1:16: invalid number
+integer-us-after-hex.toml: 1:16: invalid number
+integer-us-after-oct.toml: 1:16: invalid number
+key-after-array.toml: 1:14: expected the end of the line
+key-after-table.toml: 1:9: expected the end of the line
+key-after-value.toml: 1:15: expected the end of the line
+key-bare-invalid-character.toml: 1:5: expected = after a key
+key-dotted-redefine-table-1.toml: 2:1: cannot add keys to a: it is defined elsewhere
+key-dotted-redefine-table-2.toml: 4:1: cannot add keys to a.b: it is defined elsewhere
+key-duplicate-keys-1.toml: 2:1: duplicate key name
+key-duplicate-keys-2.toml: 2:1: duplicate key dupe
+key-duplicate-keys-3.toml: 2:1: duplicate key spelling
+key-duplicate-keys-4.toml: 2:1: duplicate key spelling
+key-empty.toml: 1:2: expected a key
+key-end-in-escape.toml: 1:28: unknown escape
+key-escape.toml: 1:1: expected a key
+key-hash.toml: 1:2: expected = after a key
+key-newline-1.toml: 1:8: expected = after a key
+key-newline-2.toml: 1:8: newline in a single-line string
+key-newline-3.toml: 1:8: newline in a single-line string
+key-newline-4.toml: 1:1: a key cannot be a multi-line string
+key-newline-5.toml: 1:1: a key cannot be a multi-line string
+key-no-eol.toml: 1:7: expected the end of the line
+key-open-bracket.toml: 1:6: expected ] after a table name
+key-partial-quoted.toml: 1:8: expected = after a key
+key-quoted-unclosed-1.toml: 1:9: newline in a single-line string
+key-quoted-unclosed-2.toml: 1:5: newline in a single-line string
+key-single-open-bracket.toml: 1:2: expected a key
+key-space.toml: 1:3: expected = after a key
+key-special-character.toml: 1:1: expected a key
+key-start-bracket.toml: 2:6: expected ] after a table name
+key-start-dot.toml: 1:1: expected a key
+key-two-equals-1.toml: 1:6: expected a value
+key-two-equals-2.toml: 1:3: expected a value
+key-two-equals-3.toml: 1:3: expected a value
+key-without-value-1.toml: 1:4: expected = after a key
+key-without-value-2.toml: 1:7: expected a value
+key-without-value-3.toml: 1:6: expected = after a key
+key-without-value-4.toml: 1:9: expected a value
+key-without-value-5.toml: 1:6: expected = after a key
+key-without-value-6.toml: 1:8: expected a value
+key-without-value-7.toml: 1:4: expected a key
+local-date-feb-29.toml: 1:21: invalid date
+local-date-feb-30.toml: 1:36: invalid date
+local-date-mday-over.toml: 3:5: invalid date
+local-date-mday-under.toml: 3:5: invalid date
+local-date-month-over.toml: 2:5: invalid date
+local-date-month-under.toml: 2:5: invalid date
+local-date-no-leads-with-milli.toml: 2:14: invalid date
+local-date-no-leads.toml: 2:12: invalid date
+local-date-trailing-t.toml: 2:16: invalid time
+local-date-y10k.toml: 2:5: invalid number
+local-datetime-feb-29.toml: 1:21: invalid date
+local-datetime-feb-30.toml: 1:36: invalid date
+local-datetime-hour-over.toml: 2:16: invalid time
+local-datetime-mday-over.toml: 3:5: invalid date
+local-datetime-mday-under.toml: 3:5: invalid date
+local-datetime-minute-over.toml: 2:16: invalid time
+local-datetime-month-over.toml: 2:5: invalid date
+local-datetime-month-under.toml: 2:5: invalid date
+local-datetime-no-leads-with-milli.toml: 2:14: invalid date
+local-datetime-no-leads.toml: 2:12: invalid date
+local-datetime-no-secs.toml: 2:22: invalid time
+local-datetime-no-t.toml: 2:8: invalid date
+local-datetime-second-over.toml: 3:16: invalid time
+local-datetime-time-no-leads.toml: 2:16: invalid time
+local-datetime-y10k.toml: 2:5: invalid number
+local-time-hour-over.toml: 2:5: invalid time
+local-time-minute-over.toml: 2:5: invalid time
+local-time-no-secs.toml: 2:11: invalid time
+local-time-second-over.toml: 3:5: invalid time
+local-time-time-no-leads-2.toml: 2:5: invalid time
+local-time-time-no-leads.toml: 2:6: expected the end of the line
+spec-inline-table-2-0.toml: 3:1: cannot add keys to type: it is defined elsewhere
+spec-inline-table-3-0.toml: 3:1: duplicate key type
+spec-key-value-pair-1.toml: 1:7: expected a value
+spec-keys-2.toml: 1:1: expected a key
+spec-string-4-0.toml: 2:46: expected the end of the line
+spec-string-7-0.toml: 3:43: too many quotes at the end of a string
+spec-table-9-0.toml: 5:1: table fruit.apple is already defined
+spec-table-9-1.toml: 6:1: table fruit.apple.taste is already defined
+string-bad-byte-escape.toml: 1:12: unknown escape
+string-bad-concat.toml: 1:21: expected the end of the line
+string-bad-escape-1.toml: 1:41: unknown escape
+string-bad-escape-2.toml: 1:41: unknown escape
+string-bad-escape-3.toml: 1:16: newline in a single-line string
+string-bad-hex-esc-1.toml: 1:18: unknown escape
+string-bad-hex-esc-2.toml: 1:18: unknown escape
+string-bad-hex-esc-3.toml: 1:18: unknown escape
+string-bad-hex-esc-4.toml: 1:18: unknown escape
+string-bad-hex-esc-5.toml: 1:18: unknown escape
+string-bad-multiline.toml: 1:20: newline in a single-line string
+string-bad-slash-escape.toml: 1:41: unknown escape
+string-bad-uni-esc-1.toml: 1:21: \u needs 4 hex digits
+string-bad-uni-esc-2.toml: 1:21: \U needs 8 hex digits
+string-bad-uni-esc-3.toml: 1:21: \U needs 8 hex digits
+string-bad-uni-esc-4.toml: 1:21: \U needs 8 hex digits
+string-bad-uni-esc-5.toml: 1:21: \U needs 8 hex digits
+string-bad-uni-esc-6.toml: 1:70: not a Unicode scalar value
+string-bad-uni-esc-7.toml: 1:18: \u needs 4 hex digits
+string-basic-byte-escapes.toml: 1:11: unknown escape
+string-basic-multiline-out-of-range-unicode-escape-1.toml: 1:8: not a Unicode scalar value
+string-basic-multiline-out-of-range-unicode-escape-2.toml: 1:8: not a Unicode scalar value
+string-basic-multiline-quotes.toml: 1:46: expected the end of the line
+string-basic-multiline-unknown-escape.toml: 1:8: unknown escape
+string-basic-out-of-range-unicode-escape-1.toml: 1:6: not a Unicode scalar value
+string-basic-out-of-range-unicode-escape-2.toml: 1:6: not a Unicode scalar value
+string-basic-unknown-escape.toml: 1:6: unknown escape
+string-literal-multiline-quotes-1.toml: 1:23: too many quotes at the end of a string
+string-literal-multiline-quotes-2.toml: 1:24: too many quotes at the end of a string
+string-missing-quotes.toml: 1:8: expected a value
+string-multiline-bad-escape-1.toml: 1:9: unknown escape
+string-multiline-bad-escape-2.toml: 2:9: unknown escape
+string-multiline-bad-escape-3.toml: 2:9: unknown escape
+string-multiline-bad-escape-4.toml: 1:13: string is not closed
+string-multiline-escape-space-1.toml: 2:7: unknown escape
+string-multiline-escape-space-2.toml: 4:5: unknown escape
+string-multiline-lit-no-close-1.toml: 1:11: string is not closed
+string-multiline-lit-no-close-2.toml: 1:3: string is not closed
+string-multiline-lit-no-close-3.toml: 1:13: string is not closed
+string-multiline-lit-no-close-4.toml: 1:7: string is not closed
+string-multiline-no-close-1.toml: 1:11: string is not closed
+string-multiline-no-close-2.toml: 1:3: string is not closed
+string-multiline-no-close-3.toml: 1:13: string is not closed
+string-multiline-no-close-4.toml: 1:7: string is not closed
+string-multiline-no-close-5.toml: 1:7: string is not closed
+string-multiline-quotes-1.toml: 1:18: too many quotes at the end of a string
+string-no-close-1.toml: 1:42: newline in a single-line string
+string-no-close-2.toml: 1:29: newline in a single-line string
+string-no-close-3.toml: 1:42: newline in a single-line string
+string-no-close-4.toml: 1:29: newline in a single-line string
+string-text-after-string.toml: 1:41: expected the end of the line
+string-wrong-close.toml: 1:39: newline in a single-line string
+table-append-to-array-with-dotted-keys.toml: 4:1: cannot add keys to b: it is defined elsewhere
+table-append-with-dotted-keys-1.toml: 17:3: cannot add keys to b: it is defined elsewhere
+table-append-with-dotted-keys-2.toml: 8:3: cannot add keys to b: it is defined elsewhere
+table-array-empty.toml: 1:3: expected a key
+table-array-implicit.toml: 13:1: albums is already defined as a table
+table-array-no-close-1.toml: 1:10: expected ]] after a table name
+table-array-no-close-2.toml: 1:27: expected ]] after a table name
+table-duplicate-key-dotted-array.toml: 4:1: fruit.apple is already defined as a table
+table-duplicate-key-dotted-table.toml: 4:1: table fruit.apple is already defined
+table-duplicate-key-dotted-table2.toml: 4:1: table fruit.apple.taste is already defined
+table-duplicate-key-table.toml: 4:1: fruit.type is already defined as a string
+table-duplicate-table-array.toml: 2:1: tbl is already defined as a table
+table-duplicate-table-array2.toml: 2:1: tbl is already defined as an array
+table-duplicate.toml: 4:1: table a is already defined
+table-empty-implicit-table.toml: 1:10: expected a key
+table-empty.toml: 1:2: expected a key
+table-equals-sign.toml: 1:6: expected ] after a table name
+table-llbrace.toml: 1:3: expected a key
+table-nested-brackets-close.toml: 1:4: expected the end of the line
+table-nested-brackets-open.toml: 1:3: expected ] after a table name
+table-no-close-1.toml: 1:8: expected ] after a table name
+table-no-close-2.toml: 1:25: expected ] after a table name
+table-no-close-3.toml: 1:21: newline in a single-line string
+table-no-close-4.toml: 1:2: expected a key
+table-no-close-5.toml: 1:11: expected ] after a table name
+table-overwrite-array-in-parent.toml: 4:1: duplicate key arr
+table-overwrite-bool-with-array.toml: 2:1: a is already defined as a bool
+table-overwrite-with-deep-table.toml: 2:1: a is already an integer
+table-redefine-1.toml: 5:1: a.b is already defined as an integer
+table-redefine-2.toml: 3:1: table t1.t2 is already defined
+table-redefine-3.toml: 3:1: table t1.t2.t3 is already defined
+table-rrbrace.toml: 1:9: expected ]] after a table name
+table-super-twice.toml: 3:1: table a is already defined
+table-text-after-table.toml: 1:9: expected the end of the line
+table-whitespace.toml: 1:10: expected ] after a table name
+table-with-pound.toml: 1:5: expected ] after a table name
+185 valid documents read and round-tripped, 371 invalid ones rejected

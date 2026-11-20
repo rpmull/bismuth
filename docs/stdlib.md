@@ -77,6 +77,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
+| `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
+| `std.encoding.toml` | TOML 1.0: `parse(text) : Table ! TomlError`, `encode(table) : str`; `Table` (`get` `at(path)` `set` `has` `getStr` `getInt` `getFloat` `getBool` `getDateTime` `getArray` `getTable` `keys`, `for k, v in t`, `equals` `deepCopy`), `Array`, `Value` (`String` `Integer` `Float` `Boolean` `DateTime` `Array` `Table`; `asStr` ... `typeName` `str`), `DateTime` on `std.time`'s `Date` and `Time`; see [below](#toml) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
 
 ## collections
@@ -631,6 +633,92 @@ outputs extend `Backend` (`open`, `wait`, `lock`, `commit`, `close`,
 channels fold to the first two. `decode` and `load` pick the format by
 signature; Ogg Vorbis is recognised but not decoded yet
 (`AudioError.Unsupported`).
+
+## csv
+
+`import std.encoding.csv;` reads and writes comma-separated values as RFC
+4180 defines them: quoted fields, doubled quotes inside them, line breaks
+inside quotes, and rows ending in CRLF or LF. `Options` sets the
+`delimiter` and `quote` (ASCII `char`s), `header: true` (the first record
+names the columns) and the `mode`; blank lines are skipped and a UTF-8
+byte order mark is dropped.
+
+```bismuth
+var r = csv.parse(text, { header: true });
+let names = ref r.header()?;                // Slice<str>
+let age = r.column("age") ?? 1;
+for row in r {
+    total += row[age].parseInt().or(0);      // row[i] is a Field
+    print(row.field("name")?.str() ?? "?");
+}
+if r.err() != null { /* a for loop stops at the first error */ }
+```
+
+A `Row` and its `Field`s are views into the reader's buffer: reading a
+record allocates nothing per field, and a field is copied only when
+`str()` (or `toList()`) asks for it. A field with doubled quotes is
+unescaped into a scratch buffer the reader reuses. A row is valid until
+the next read. `ref r.read()` returns `Row? ! CsvError`, null at the end;
+`for row in r` stops at the first error and keeps it in `r.err()`. A
+`Reader` is a handle, so the copy a `for` loop takes shares its position.
+`fromFile(f)` reads an open `fs.File` in chunks, holding only the record
+being read; a record that runs past a chunk is read again once the next
+chunk is in.
+
+`.strict` (the default) rejects a quote inside an unquoted field, text
+after a closing quote, a quote that is never closed, and a record whose
+field count differs from the first record's. `.lenient` takes stray
+quotes as text, runs an unclosed quote to the end of the input and allows
+ragged rows. Errors are `CsvError.Syntax(line, col, why)`, or an
+`IoError` from the file; `message()` gives `line:col: why`, with the
+column counted in characters.
+
+`writer(opts)` builds text in memory. `field(s)` quotes a field when it
+holds the delimiter, the quote or a line break; `value(v)` writes any
+value as `"{v}"` would; `endRow()` ends the row with `\n` (`\r\n` with
+`crlf: true`). A row of one empty field is written `""`, so it doesn't
+read back as a blank line. `take()` hands over the text and `flush(ref f)`
+writes it to a file.
+
+## toml
+
+`import std.encoding.toml;` reads TOML 1.0 into a tree and writes it back.
+
+```bismuth
+let cfg = toml.parse(text)?;                 // Table ! TomlError
+let port = cfg.at("server.port")?.asInt() ?? 8080;
+for k, v in cfg { print("{k} = {v.str()} ({v.typeName()})"); }
+var server = cfg.getTable("server") ?? toml.Table.new();
+ref server.set("port", toml.Value.Integer(9090));   // cfg shares server
+print(toml.encode(cfg));
+```
+
+`Value` is an enum of `String`, `Integer` (`int`), `Float` (`f64`, with
+`inf` and `nan`), `Boolean`, `DateTime`, `Array` and `Table`. A
+`DateTime` keeps its `kind` (`OffsetDateTime`, `LocalDateTime`,
+`LocalDate`, `LocalTime`) beside a `std.time` `Date` and `Time` and an
+offset in seconds; `local()` gives a `time.DateTime` and `instant()` the
+`time.Timestamp` of an offset date-time. A `Table` keeps keys in the
+order they were added. Tables and arrays are handles: copying one shares
+it, so walking a tree copies nothing and changes made through a copy show
+in the document; `deepCopy()` copies. `equals` compares deeply.
+
+The parser checks all of TOML 1.0: the four string kinds (a newline right
+after the opening `"""` or `'''` is dropped, and CRLF in a multi-line
+string becomes LF), integers with `_` and `0x`, `0o` or `0b` (range
+checked), floats, dates and times (ranges, leap years), UTF-8, and the
+rules on defining tables: no duplicate keys, no `[table]` twice, no
+`[table]` for a table made by dotted keys, no dotted keys into a table
+made by a header, nothing added to inline tables or to arrays not made by
+`[[ ]]`. Errors are `TomlError.Syntax(line, col, why)`. It passes every
+TOML 1.0 case of [toml-test](https://github.com/toml-lang/toml-test)
+v1.6.0 (185 valid, 371 invalid); they are in `tests/run/toml-test`,
+under its MIT licence (`tests/run/toml-test/LICENSE`).
+
+`encode` writes a table's plain values first, then a `[header]` for each
+table inside it and `[[header]]`s for each array of tables; a table
+holding only tables gets no header of its own. Comments and the input's
+layout are not kept. What it writes parses back to an equal tree.
 
 ## Compiler intrinsics
 

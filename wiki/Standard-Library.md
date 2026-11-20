@@ -142,6 +142,8 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.audio` | sound playback: a mixer thread, voices and streams, WAV; PulseAudio, ALSA, WASAPI, offline | [Audio](Audio.md) |
 | `std.interop.com` | calling COM objects through their vtables (Windows) | [Audio](Audio.md#backends) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
+| `std.encoding.csv` | CSV: a streaming reader with views into its buffer, strict and lenient modes, a writer | [Data formats](Data-Formats.md#csv) |
+| `std.encoding.toml` | TOML 1.0: a parser into a tree of values, and a writer | [Data formats](Data-Formats.md#toml) |
 | `std.ui` | an immediate-mode GUI: windows, layout, widgets, TrueType text, a CPU renderer | [User interfaces](User-Interfaces.md) |
 
 ## Compiler intrinsics

@@ -59,6 +59,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | `std.crypto` (SHA-2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid` |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
+| [Data formats](Data-Formats.md) | `std.encoding.csv` (a streaming CSV reader and writer) and `std.encoding.toml` (TOML 1.0, read and written) |
 | [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
 | [Game maths](Game-Math.md) | `std.noise` (Perlin, OpenSimplex2, cellular, fractals), `std.rand` distributions, `std.collision` (overlaps, rays, SAT, grid and AABB tree) |
 | [JSON](JSON.md) | `std.encoding.json`: walk parsed documents by key and index, `encode`/`decode<T>` of your structs, errors with line and column |

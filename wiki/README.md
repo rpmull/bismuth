@@ -21,6 +21,7 @@ Start at **[Home](Home.md)**.
 | | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | |
 | | [JSON](JSON.md) | |
 | | [Audio](Audio.md) | |
+| | [Data formats](Data-Formats.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
 can also be pushed to the repository's wiki as it is. Every complete

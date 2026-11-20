@@ -24,6 +24,7 @@
 - [Game maths](Game-Math.md)
 - [JSON](JSON.md)
 - [Audio](Audio.md)
+- [Data formats](Data-Formats.md)
 - [C interop](C-Interop.md)
 - [Databases with SQLite](Databases.md)
 
