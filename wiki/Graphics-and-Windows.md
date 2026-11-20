@@ -196,7 +196,7 @@ the backend choice. When a driver is missing, `gfx.open` returns
 
 | OS | Backend | Status |
 |---|---|---|
-| Linux | Vulkan 1.3 or 1.2 with dynamic rendering (Wayland or xcb surface) | tested in CI: pixels against the CPU rasterizer on lavapipe and an AMD iGPU, the examples under Xvfb and headless weston |
+| Linux | Vulkan 1.3 or 1.2 with dynamic rendering (Wayland or xcb surface) | tested: pixels against the CPU rasterizer on lavapipe, AMD iGPUs (RADV) run the benchmarks; the examples run under Xvfb and headless weston in CI |
 | Windows | Vulkan, Direct3D 12, Direct3D 11 | tested in CI on an AMD RX 6600 XT, headless pixel tests on each; D3D12 and D3D11 fall back to WARP, so they work in VMs |
 | macOS | Metal | builds; not yet run (#26) |
 

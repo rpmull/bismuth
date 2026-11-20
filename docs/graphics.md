@@ -572,15 +572,16 @@ installed (lavapipe will do) and skips elsewhere.
 | MSVC C++ methods returning structs (COM) pass the result pointer after `this` | **done** (#20): COM method pointer types, `extern com fn(*u8) : D3D12_CPU_DESCRIPTOR_HANDLE`, for D3D12's `GetDesc` and `GetCPUDescriptorHandleForHeapStart` |
 | A miscompile found on the way: a `match` arm whose block ends in a bound error value, in a function returning a result, returned `Ok` | **done** (#22, fixed in #29): a block arm is converted to the match's type, so the error is returned as `Err`; `tests/run/matcharms.bi` covers it |
 
-## 7. What runs where (this slice)
+## 7. What runs where
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
-| `gfx` | Vulkan: CI runs `examples/window` under Xvfb and, where weston is installed, under `weston --backend=headless` (lavapipe on mulab-02; NVIDIA RTX 3060 on razer); checked by hand on lavapipe, including the pixels (screen grab) after a resize | Vulkan and D3D11: CI runs `examples/window` on torus's AMD RX 6600 XT, 60 frames each with vsync | Metal: builds; not run |
+| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `go test` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
 | packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
-`tools/ci/check-gui.sh` builds `examples/window` for every target, with
+`tools/ci/check-gui.sh` builds `examples/window`, `triangle` and `sprites`
+for every target, `examples/window` also with
 `--gui`, and packaged with `--app` and the Bismuth icon for Windows and
 macOS, on every CI host, then runs what the host can show. Windows
 CI runners (and ssh) run in session 0, where windows and input work but

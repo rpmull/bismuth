@@ -1,6 +1,6 @@
 # Runs bench/gfx by hand: std.gfx (gfxbench.bi) against bgfx (bgfxbench.cpp)
 # on the same scenes, per backend, on the Windows runner (torus: AMD RX
-# 6600 XT) and, for std.gfx alone, on the x86-64 Linux runner. Both draw on
+# 6600 XT) and, when asked, for std.gfx alone on the x86-64 Linux runner. Both draw on
 # headless devices, so the runners' service sessions are enough. bgfx is
 # not built here: the runner needs a bgfx checkout with its Release x64
 # libraries built (genie vs2022), named by the bgfx input. Results are in
@@ -29,6 +29,14 @@ on:
       bgfx:
         description: The bgfx checkout on the Windows runner (empty to skip bgfx)
         default: 'C:\Projects\claymore\external\bgfx'
+      linux:
+        description: Also run std.gfx on the Linux runner's GPU
+        type: boolean
+        default: false
+# one benchmark run at a time: two would share torus's GPU and skew both
+concurrency:
+  group: bench-gfx
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: [ubuntu-24.04, x64]
@@ -37,13 +45,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Go
         run: bash tools/ci/setup-go.sh
+      # bic for this commit, kept on the runner host beside the job folders
+      # (the runner sweeps only those), so dispatching the same commit
+      # again skips the Go build
       - name: gfxbench
         run: |
-          go build -o bic ./cmd/bic
+          cache=$(cd "$GITHUB_WORKSPACE/.." && pwd)/.bic-cache/${{ github.sha }}
+          if [ -x "$cache/bic" ]; then cp "$cache/bic" bic; else go build -o bic ./cmd/bic && mkdir -p "$cache" && cp bic "$cache/"; fi
+          find "$(dirname "$cache")" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
           mkdir -p out
           ./bic build --no-lint -O 3 -o out/gfxbench bench/gfx/gfxbench.bi
           ./bic build --no-lint -O 3 --target windows -o out/gfxbench.exe bench/gfx/gfxbench.bi
       - name: std.gfx on Linux (Vulkan)
+        if: ${{ inputs.linux == true || inputs.linux == 'true' }}
         env:
           SECS: ${{ inputs.secs }}
           WARMUP: ${{ inputs.warmup }}

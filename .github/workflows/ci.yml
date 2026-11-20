@@ -12,16 +12,25 @@
 # It runs on the mesh's own git (git.philab.io): its runners are the hosts
 # enabled under git settings › runners, which run each step on the host
 # itself with its own tools.
+#
+# A push that only touches documentation (Markdown, docs/, wiki/) runs
+# nothing, and a newer push to a branch cancels that branch's run still
+# queued or running: the mesh has one Windows runner and a few Linux ones,
+# and a superseded commit's results are not worth their time.
 name: ci
 on:
   push:
     branches-ignore: [main]
+    paths-ignore: ['**.md', 'docs/**', 'wiki/**']
   workflow_dispatch:
     inputs:
       macos:
         description: Also test on macOS (needs the macOS runner)
         type: boolean
         default: false
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   linux:
     # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
