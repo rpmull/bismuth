@@ -133,35 +133,31 @@ fn constOf(view ir.Func f, view Facts fa, int v) : int { f.imm[fa.defInst[v]] }
 // replaceUses rewrites the register operands of instruction i through map.
 fn replaceUses(ref ir.Func f, int i, view List<int> map) : bool {
     let o = f.op[i];
+    let nu = f.useCount(i);
     var changed = false;
-    if o == ir.O_CONST || o == ir.O_GADDR || o == ir.O_SLOT || o == ir.O_JMP || o == ir.O_NOP { return false; }
-    if o == ir.O_CALL || o == ir.O_SYSCALL {
-        var k = 0;
-        while k < f.b[i] {
+    var k = 0;
+    while k < nu {
+        if o == ir.O_CALL || o == ir.O_SYSCALL {
             let j = f.a[i] + k;
             let r = map[f.args[j]];
             if r != f.args[j] {
                 f.args[j] = r;
                 changed = true;
             }
-            k += 1;
+        } else if k == 0 {
+            let r = map[f.a[i]];
+            if r != f.a[i] {
+                f.a[i] = r;
+                changed = true;
+            }
+        } else {
+            let r = map[f.b[i]];
+            if r != f.b[i] {
+                f.b[i] = r;
+                changed = true;
+            }
         }
-        return changed;
-    }
-    if f.a[i] >= 0 {
-        let r = map[f.a[i]];
-        if r != f.a[i] {
-            f.a[i] = r;
-            changed = true;
-        }
-    }
-    let two = !(o == ir.O_MOV || o == ir.O_NEG || o == ir.O_NOT || o == ir.O_LOAD || o == ir.O_BR || o == ir.O_RET);
-    if two && f.b[i] >= 0 {
-        let r = map[f.b[i]];
-        if r != f.b[i] {
-            f.b[i] = r;
-            changed = true;
-        }
+        k += 1;
     }
     changed
 }
@@ -221,6 +217,11 @@ fn simplify(ref ir.Func f) {
 fn compact(ref ir.Func f) {
     var g = ir.newFunc(f.name, f.nparams);
     g.noReturn = f.noReturn;
+    var pc = 0;
+    while pc < f.nparams {
+        g.cls[pc] = f.cls[pc];
+        pc += 1;
+    }
     g.noInline = f.noInline;
     g.nslots = f.nslots;
     var regMap = util.ints(f.nvregs, -1);
@@ -241,7 +242,7 @@ fn compact(ref ir.Func f) {
             let nu = f.useCount(i);
             var dst = f.dst[i];
             if f.hasDst(i) {
-                if regMap[dst] < 0 { regMap[dst] = ref g.newReg(); }
+                if regMap[dst] < 0 { regMap[dst] = ref g.newRegOf(f.cls[dst]); }
                 dst = regMap[dst];
             }
             var a = f.a[i];
@@ -251,17 +252,17 @@ fn compact(ref ir.Func f) {
                 var k = 0;
                 while k < nu {
                     let u = f.args[f.a[i] + k];
-                    if regMap[u] < 0 { regMap[u] = ref g.newReg(); }
+                    if regMap[u] < 0 { regMap[u] = ref g.newRegOf(f.cls[u]); }
                     ref g.args.push(regMap[u]);
                     k += 1;
                 }
             } else {
                 if nu >= 1 {
-                    if regMap[a] < 0 { regMap[a] = ref g.newReg(); }
+                    if regMap[a] < 0 { regMap[a] = ref g.newRegOf(f.cls[a]); }
                     a = regMap[a];
                 }
                 if nu >= 2 {
-                    if regMap[bb] < 0 { regMap[bb] = ref g.newReg(); }
+                    if regMap[bb] < 0 { regMap[bb] = ref g.newRegOf(f.cls[bb]); }
                     bb = regMap[bb];
                 }
             }
@@ -706,7 +707,7 @@ fn threadJumps(ref ir.Func f) : bool {
                     f.c[i] = e;
                     changed = true;
                 }
-            } else if o == ir.O_BRCMP {
+            } else if o == ir.O_BRCMP || o == ir.O_BRFCMP {
                 let t = retarget(f, fwd, f.imm[i]);
                 let e = retarget(f, fwd, f.d[i]);
                 if t != f.imm[i] || e != f.d[i] {
@@ -838,6 +839,7 @@ fn inlineAt(ref ir.Func f, int b, int k, view ir.Func g) {
     let call = f.blocks[b][k];
     let regBase = f.nvregs;
     f.nvregs += g.nvregs;
+    for c in g.cls { ref f.cls.push(c); }
     let slotBase = f.nslots;
     f.nslots += g.nslots;
     let blockBase = f.blocks.len();
@@ -893,11 +895,14 @@ fn inlineAt(ref ir.Func f, int b, int k, view ir.Func g) {
                 ni = ref f.inst(o, -1, g.a[gi] + regBase, g.b[gi] + blockBase, g.c[gi] + blockBase, -1, 0);
             } else if o == ir.O_BRCMP {
                 ni = ref f.inst(o, -1, g.a[gi] + regBase, g.b[gi] + regBase, g.c[gi], g.d[gi] + blockBase, g.imm[gi] + blockBase);
+            } else if o == ir.O_BRFCMP {
+                ni = ref f.inst(o, g.dst[gi], g.a[gi] + regBase, g.b[gi] + regBase, g.c[gi], g.d[gi] + blockBase, g.imm[gi] + blockBase);
             } else if o == ir.O_SLOT {
                 ni = ref f.inst(o, g.dst[gi] + regBase, -1, -1, -1, -1, g.imm[gi] + slotBase);
             } else {
-                let na = if g.a[gi] >= 0 { g.a[gi] + regBase } else { -1 };
-                let nb = if g.b[gi] >= 0 { g.b[gi] + regBase } else { -1 };
+                let nu = g.useCount(gi);
+                let na = if nu >= 1 && g.a[gi] >= 0 { g.a[gi] + regBase } else { g.a[gi] };
+                let nb = if nu >= 2 && g.b[gi] >= 0 { g.b[gi] + regBase } else { g.b[gi] };
                 let nd = if g.dst[gi] >= 0 { g.dst[gi] + regBase } else { -1 };
                 ni = ref f.inst(o, nd, na, nb, g.c[gi], g.d[gi], g.imm[gi]);
             }
@@ -1236,7 +1241,7 @@ fn retargetEdge(ref ir.Func f, int b, int from, int to) {
         if f.b[t] == from { f.b[t] = to; }
         if f.c[t] == from { f.c[t] = to; }
     }
-    if o == ir.O_BRCMP {
+    if o == ir.O_BRCMP || o == ir.O_BRFCMP {
         if f.imm[t] == from { f.imm[t] = to; }
         if f.d[t] == from { f.d[t] = to; }
     }
@@ -1838,7 +1843,7 @@ fn accumulateRecursion(ref ir.Func f, int me) : bool {
                 var tmps = List<int>();
                 var k = 0;
                 while k < f.nparams {
-                    let t = ref f.newReg();
+                    let t = ref f.newRegOf(f.cls[k]);
                     ref code.push(ref f.inst(ir.O_MOV, t, f.args[f.a[ci] + k], -1, -1, -1, 0));
                     ref tmps.push(t);
                     k += 1;

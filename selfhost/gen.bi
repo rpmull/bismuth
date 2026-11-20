@@ -20,6 +20,7 @@ const TY_STR = 4;
 const TY_STRBUF = 5;
 const TY_RESSTR = 6;
 const TY_RESVOID = 7;
+const TY_F64 = 8;
 
 const TK_PRIM = 0;
 const TK_LIST = 1;
@@ -167,6 +168,7 @@ fn newGen() : Gen {
     ref g.addPrim("StrBuf");
     ref g.addPrim("result<str>");
     ref g.addPrim("result<void>");
+    ref g.addPrim("f64");
     var i = 0;
     while i < GLOBALS_SIZE {
         ref g.prog.data.push(0);
@@ -243,6 +245,7 @@ impl Gen {
         if s == "int" || s == "i64" { return TY_INT; }
         if s == "u8" || s == "byte" { return TY_U8; }
         if s == "bool" { return TY_BOOL; }
+        if s == "f64" { return TY_F64; }
         if s == "str" { return TY_STR; }
         if s == "void" { return TY_VOID; }
         if s == "StrBuf" { return TY_STRBUF; }
@@ -601,7 +604,7 @@ impl Gen {
     fn mov(ref self, int dst, int src) { ref self.emit(ir.O_MOV, dst, src, -1, -1, -1, 0); }
 
     fn copyReg(ref self, int src) : int {
-        let r = ref self.reg();
+        let r = ref self.f.newRegOf(self.f.cls[src]);
         ref self.mov(r, src);
         r
     }
@@ -626,7 +629,27 @@ impl Gen {
     }
 
     fn store(ref self, int addr, int off, int val, int size, int tag) {
+        if self.f.cls[val] == ir.CLS_FLOAT {
+            ref self.emit(ir.O_FSTORE, -1, addr, val, 8, tag, off);
+            return;
+        }
         ref self.emit(ir.O_STORE, -1, addr, val, size, tag, off);
+    }
+
+    // loadT loads a value of type t.
+    fn loadT(ref self, int addr, int off, int size, int tag, int t) : int {
+        if t == TY_F64 {
+            let r = ref self.f.newFReg();
+            ref self.emit(ir.O_FLOAD, r, addr, -1, 8, tag, off);
+            return r;
+        }
+        ref self.load(addr, off, size, tag)
+    }
+
+    fn fconst(ref self, int bits) : int {
+        let r = ref self.f.newFReg();
+        ref self.emit(ir.O_FCONST, r, -1, -1, 8, -1, bits);
+        r
     }
 
     fn jmp(ref self, int target) {
@@ -1040,6 +1063,7 @@ impl Gen {
             let pi = self.fnPStart[fid] + i;
             let t = self.pType[pi];
             let mode = self.pMode[pi];
+            if t == TY_F64 && mode != ast.M_REF { self.f.cls[r] = ir.CLS_FLOAT; }
             if mode == ast.M_REF && !self.isAgg(t) {
                 ref self.addLocal(self.pName[pi], r, t, LV_PTR, true, mode);
             } else if mode == ast.M_VALUE && !self.isAgg(t) && self.refNames.has(self.pName[pi]) {
@@ -1200,7 +1224,7 @@ impl Gen {
             let data = ref self.load(lst, 0, 8, TAG_HDR);
             let es = self.elemSize(lt);
             let addr = if es == 1 { ref self.bin(ir.O_ADD, data, i) } else { ref self.bin(ir.O_ADD, data, ref self.bin(ir.O_SHL, i, ref self.konst(3))) };
-            let x = ref self.load(addr, 0, es, elemTag(self.tElem[lt]));
+            let x = ref self.loadT(addr, 0, es, elemTag(self.tElem[lt]), self.tElem[lt]);
             ref self.addLocal(self.tr.s[s], x, self.tElem[lt], LV_REG, false, ast.M_VIEW);
             ref self.breakTargets.push(done);
             ref self.contTargets.push(cont);
@@ -1318,7 +1342,7 @@ impl Gen {
             v = ref self.ownedExpr(self.tr.c[s], pt);
             if self.lastType != pt { self.fail(s, "cannot assign {self.tName[self.lastType]} to {self.tName[pt]}"); }
         } else {
-            if !self.isIntLike(pt) && pt != TY_BOOL { self.fail(s, "compound assignment needs an integer"); }
+            if !self.isIntLike(pt) && pt != TY_BOOL && pt != TY_F64 { self.fail(s, "compound assignment needs an integer"); }
             v = ref self.genExpr(self.tr.c[s], pt);
             if self.lastType != pt { self.fail(s, "mismatched types {self.tName[pt]} and {self.tName[self.lastType]}"); }
         }
@@ -1346,8 +1370,26 @@ impl Gen {
             }
             return;
         }
-        let cur = if pk == PL_REG { preg } else { ref self.load(preg, poff, psize, ptag) };
+        let cur = if pk == PL_REG { preg } else { ref self.loadT(preg, poff, psize, ptag, pt) };
         let y = v;
+        if pt == TY_F64 {
+            let fop = match op {
+                44 => ir.O_FADD,
+                45 => ir.O_FSUB,
+                46 => ir.O_FMUL,
+                47 => ir.O_FDIV,
+                _ => -1,
+            };
+            if fop < 0 { self.fail(s, "operator needs integers, not f64"); }
+            if pk == PL_REG {
+                ref self.emit(fop, preg, cur, y, 8, -1, 0);
+            } else {
+                let r = ref self.f.newFReg();
+                ref self.emit(fop, r, cur, y, 8, -1, 0);
+                ref self.store(preg, poff, r, psize, ptag);
+            }
+            return;
+        }
         let iop = match op {
             44 => ir.O_ADD,
             45 => ir.O_SUB,
@@ -1481,7 +1523,7 @@ impl Gen {
 
     fn elemLoad(ref self, int lst, int idx, int lt) : int {
         let a = ref self.elemAddr(lst, idx, lt);
-        ref self.load(a, 0, self.elemSize(lt), elemTag(self.tElem[lt]))
+        ref self.loadT(a, 0, self.elemSize(lt), elemTag(self.tElem[lt]), self.tElem[lt])
     }
 
     // ---------------------------------------------------------------- conditions
@@ -1530,6 +1572,10 @@ impl Gen {
                     let r = ref self.rt2("strEq", x, y);
                     let z = ref self.konst(0);
                     ref self.brcmp(if op == lexer.P_EQ { ir.CC_NE } else { ir.CC_EQ }, r, z, t, f);
+                    return;
+                }
+                if ot == TY_F64 {
+                    ref self.emit(ir.O_BRFCMP, 8, x, y, self.ccOf(op), f, t);
                     return;
                 }
                 self.checkComparable(e, ot, op);
@@ -1603,8 +1649,16 @@ impl Gen {
         let k = self.tr.kind[e];
         self.lastOwned = true;
         self.freshStr = false;
+        if k == ast.N_FLOAT {
+            self.lastType = TY_F64;
+            return ref self.fconst(util.parseFloat(self.tr.s[e], false));
+        }
         if k == ast.N_INT {
             let v = self.tr.a[e];
+            if want == TY_F64 {
+                self.lastType = TY_F64;
+                return ref self.fconst(util.parseFloat("{v}", false));
+            }
             if want == TY_U8 {
                 if v < 0 || v > 255 { self.fail(e, "{v} does not fit in u8"); }
                 self.lastType = TY_U8;
@@ -1631,7 +1685,7 @@ impl Gen {
                 self.safeUse = false;
                 self.lastType = self.lType[li];
                 self.lastOwned = false;
-                if self.lStore[li] == LV_PTR { return ref self.load(self.lReg[li], 0, 8, 0); }
+                if self.lStore[li] == LV_PTR { return ref self.loadT(self.lReg[li], 0, 8, 0, self.lType[li]); }
                 return self.lReg[li];
             }
             return ref self.genStatic(e, want);
@@ -1644,7 +1698,7 @@ impl Gen {
             let fi = self.fieldIndex(t, self.tr.s[e], e);
             self.lastType = self.fldType[self.tFieldStart[t] + fi];
             self.lastOwned = false;
-            return ref self.load(obj, fi * 8, 8, fieldTag(t));
+            return ref self.loadT(obj, fi * 8, 8, fieldTag(t), self.lastType);
         }
         if k == ast.N_INDEX {
             let lst = ref self.genExpr(self.tr.a[e], -1);
@@ -1669,6 +1723,12 @@ impl Gen {
                 return ref self.bin(ir.O_XOR, x, ref self.konst(1));
             }
             let x = ref self.genExpr(self.tr.b[e], want);
+            if self.lastType == TY_F64 && op == lexer.P_MINUS {
+                self.lastOwned = true;
+                let r = ref self.f.newFReg();
+                ref self.emit(ir.O_FNEG, r, x, -1, 8, -1, 0);
+                return r;
+            }
             if self.lastType != TY_INT { return self.fail(e, "unary operator needs an int"); }
             self.lastOwned = true;
             let r = ref self.reg();
@@ -1758,6 +1818,20 @@ impl Gen {
         let x = self.plReg;
         let y = self.plOff;
         let t = self.lastType;
+        if t == TY_F64 {
+            let fop = match op {
+                20 => ir.O_FADD,
+                21 => ir.O_FSUB,
+                22 => ir.O_FMUL,
+                23 => ir.O_FDIV,
+                _ => -1,
+            };
+            if fop < 0 { return self.fail(e, "operator needs integers, not f64"); }
+            self.lastOwned = true;
+            let r = ref self.f.newFReg();
+            ref self.emit(fop, r, x, y, 8, -1, 0);
+            return r;
+        }
         if !self.isIntLike(t) && !(t == TY_BOOL && (op == lexer.P_AMP || op == lexer.P_PIPE || op == lexer.P_CARET)) {
             return self.fail(e, "operator needs integers, not {self.tName[t]}");
         }
@@ -1979,6 +2053,7 @@ impl Gen {
         self.lastType = t;
         self.lastOwned = true;
         if t == TY_VOID { return -1; }
+        if t == TY_F64 { self.f.cls[r] = ir.CLS_FLOAT; }
         r
     }
 
@@ -2024,6 +2099,7 @@ impl Gen {
         self.lastType = rt;
         self.lastOwned = true;
         if rt == TY_VOID { return -1; }
+        if rt == TY_F64 { self.f.cls[r] = ir.CLS_FLOAT; }
         r
     }
 
@@ -2225,6 +2301,7 @@ impl Gen {
         let irFn = ref self.requestFn(fid);
         let rt = self.fnRet[fid];
         let r = ref self.call(irFn, args, rt != TY_VOID);
+        if rt == TY_F64 { self.f.cls[r] = ir.CLS_FLOAT; }
         var q = 0;
         while q < temps.len() {
             ref self.dropVal(temps[q], tempTypes[q]);
@@ -2262,9 +2339,27 @@ impl Gen {
             self.lastType = TY_VOID;
             return -1;
         }
+        if name == "f64" {
+            self.argCount(e, 1);
+            let v = ref self.genExpr(self.arg(e, 0), TY_F64);
+            self.lastOwned = true;
+            if self.lastType == TY_F64 { return v; }
+            if !self.isIntLike(self.lastType) { return self.fail(e, "f64() converts numbers, not {self.tName[self.lastType]}"); }
+            self.lastType = TY_F64;
+            let r = ref self.f.newFReg();
+            ref self.emit(ir.O_I2F, r, v, -1, 8, -1, 0);
+            return r;
+        }
         if name == "int" {
             self.argCount(e, 1);
             let v = ref self.genExpr(self.arg(e, 0), TY_INT);
+            if self.lastType == TY_F64 {
+                self.lastType = TY_INT;
+                self.lastOwned = true;
+                let r = ref self.reg();
+                ref self.emit(ir.O_F2I, r, v, -1, 8, -1, 0);
+                return r;
+            }
             if !self.isIntLike(self.lastType) { return self.fail(e, "int() converts integers, not {self.tName[self.lastType]}"); }
             self.lastType = TY_INT;
             self.lastOwned = true;

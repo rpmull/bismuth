@@ -30,6 +30,45 @@ const O_RET = 24;
 const O_SLOT = 25;
 const O_MULHI = 26;
 
+// Floating point. Float registers (class 1) hold f64 or f32 values; each
+// operation's size field says which (8 or 4).
+//   FCONST  dst = the float with bits imm (f64 bits; c 4 rounds to f32)
+//   FADD..FDIV dst = a op b, size c
+//   FNEG, FSQRT, FABS dst = op a, size c
+//   FCMP    int dst = (a cc b), cc in c, size d
+//   BRFCMP  if (a cc b) goto block imm else block d, cc in c, size in dst
+//   I2F     float dst (size c) = the int a
+//   F2I     int dst = a (size c) truncated toward zero
+//   F2F     float dst (size c) = a converted from the other size
+//   FBITS   int dst = the bits of float a (size c); BITSF float dst = bits a
+//   FLOAD   float dst = mem[a + imm], size c, tag d; FSTORE mem[a + imm] = b
+//   FMIN, FMAX dst = min/max(a, b), size c
+const O_FCONST = 27;
+const O_FADD = 28;
+const O_FSUB = 29;
+const O_FMUL = 30;
+const O_FDIV = 31;
+const O_FNEG = 32;
+const O_FSQRT = 33;
+const O_FCMP = 34;
+const O_BRFCMP = 35;
+const O_I2F = 36;
+const O_F2I = 37;
+const O_F2F = 38;
+const O_FBITS = 39;
+const O_BITSF = 40;
+const O_FLOAD = 41;
+const O_FSTORE = 42;
+const O_FABS = 43;
+const O_FMIN = 44;
+const O_FMAX = 45;
+
+// register classes
+const CLS_INT = 0;
+const CLS_FLOAT = 1;
+
+fn isFloatOp(int o) : bool { o >= O_FCONST && o <= O_FMAX }
+
 // condition codes
 const CC_EQ = 0;
 const CC_NE = 1;
@@ -133,6 +172,7 @@ struct Func {
     int nparams;
     int nvregs;
     int nslots;
+    List<int> cls;
     List<int> op;
     List<int> dst;
     List<int> a;
@@ -144,9 +184,19 @@ struct Func {
     List<List<int>> blocks;
 }
 
+fn ints0(int n) : List<int> {
+    var out = List<int>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref out.push(0);
+        i += 1;
+    }
+    out
+}
+
 fn newFunc(str name, int nparams) : Func {
     Func {
-        name: name, noReturn: false, noInline: false, nparams: nparams, nvregs: nparams, nslots: 0,
+        name: name, noReturn: false, noInline: false, nparams: nparams, nvregs: nparams, nslots: 0, cls: ints0(nparams),
         op: List<int>(), dst: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), imm: List<int>(),
         args: List<int>(), blocks: List<List<int>>(),
     }
@@ -155,8 +205,17 @@ fn newFunc(str name, int nparams) : Func {
 impl Func {
     fn newReg(ref self) : int {
         self.nvregs += 1;
+        ref self.cls.push(CLS_INT);
         self.nvregs - 1
     }
+
+    fn newFReg(ref self) : int {
+        self.nvregs += 1;
+        ref self.cls.push(CLS_FLOAT);
+        self.nvregs - 1
+    }
+
+    fn newRegOf(ref self, int c) : int { if c == CLS_FLOAT { ref self.newFReg() } else { ref self.newReg() } }
 
     fn newBlock(ref self) : int {
         ref self.blocks.push(List<int>());
@@ -177,7 +236,7 @@ impl Func {
 
     fn isTerm(view self, int i) : bool {
         let o = self.op[i];
-        o == O_JMP || o == O_BR || o == O_BRCMP || o == O_RET
+        o == O_JMP || o == O_BR || o == O_BRCMP || o == O_BRFCMP || o == O_RET
     }
 
     // terminated reports whether block b already ends in a jump or return.
@@ -212,7 +271,7 @@ impl Func {
         if n == 0 { return 0; }
         let o = self.op[self.blocks[blk][n - 1]];
         if o == O_JMP { return 1; }
-        if o == O_BR || o == O_BRCMP { return 2; }
+        if o == O_BR || o == O_BRCMP || o == O_BRFCMP { return 2; }
         0
     }
 
@@ -227,9 +286,10 @@ impl Func {
     // useCount is the number of registers instruction i reads; useAt gives them.
     fn useCount(view self, int i) : int {
         let o = self.op[i];
-        if o == O_CONST || o == O_GADDR || o == O_SLOT || o == O_JMP || o == O_NOP { return 0; }
+        if o == O_CONST || o == O_GADDR || o == O_SLOT || o == O_JMP || o == O_NOP || o == O_FCONST { return 0; }
         if o == O_CALL || o == O_SYSCALL { return self.b[i]; }
         if o == O_MOV || o == O_NEG || o == O_NOT || o == O_LOAD || o == O_BR { return 1; }
+        if o == O_FNEG || o == O_FSQRT || o == O_FABS || o == O_I2F || o == O_F2I || o == O_F2F || o == O_FBITS || o == O_BITSF || o == O_FLOAD { return 1; }
         if o == O_RET { return if self.a[i] >= 0 { 1 } else { 0 }; }
         2
     }
@@ -243,40 +303,15 @@ impl Func {
     // hasDst reports whether instruction i writes its dst register.
     fn hasDst(view self, int i) : bool {
         let o = self.op[i];
-        if o == O_STORE || o == O_JMP || o == O_BR || o == O_BRCMP || o == O_RET || o == O_NOP { return false; }
+        if o == O_STORE || o == O_JMP || o == O_BR || o == O_BRCMP || o == O_RET || o == O_NOP || o == O_FSTORE || o == O_BRFCMP { return false; }
         self.dst[i] >= 0
-    }
-
-    // uses lists the registers instruction i reads.
-    fn uses(view self, int i) : List<int> {
-        var out = List<int>();
-        let o = self.op[i];
-        if o == O_CONST || o == O_GADDR || o == O_SLOT || o == O_JMP || o == O_NOP { return out; }
-        if o == O_CALL || o == O_SYSCALL {
-            var k = 0;
-            while k < self.b[i] {
-                ref out.push(self.args[self.a[i] + k]);
-                k += 1;
-            }
-            return out;
-        }
-        if o == O_MOV || o == O_NEG || o == O_NOT || o == O_LOAD || o == O_BR {
-            ref out.push(self.a[i]);
-            return out;
-        }
-        if o == O_RET {
-            if self.a[i] >= 0 { ref out.push(self.a[i]); }
-            return out;
-        }
-        ref out.push(self.a[i]);
-        ref out.push(self.b[i]);
-        out
     }
 
     // isPure reports whether instruction i can be removed when its result is unused.
     fn isPure(view self, int i) : bool {
         let o = self.op[i];
-        o == O_CONST || o == O_MOV || (o >= O_ADD && o <= O_LOAD && o != O_DIV && o != O_REM) || o == O_GADDR || o == O_SLOT || o == O_MULHI
+        o == O_CONST || o == O_MOV || (o >= O_ADD && o <= O_LOAD && o != O_DIV && o != O_REM) || o == O_GADDR || o == O_SLOT || o == O_MULHI ||
+            (isFloatOp(o) && o != O_BRFCMP && o != O_FSTORE)
     }
 }
 

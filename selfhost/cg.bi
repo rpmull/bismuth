@@ -20,6 +20,11 @@ const LOC_CONST = 3;
 const LOC_GADDR = 4;
 const LOC_SLOT = 5;
 const LOC_FOLD = 6;
+const LOC_FCONST = 7;
+
+// float scratch registers; XMM0-XMM13 are allocated, all caller-saved
+const XS0 = 15;
+const XS1 = 14;
 
 struct Cg {
     x86.Asm asm;
@@ -67,6 +72,7 @@ struct Cg {
     List<int> callLivePool;
     List<int> start;
     List<int> end;
+    List<int> cls;
 }
 
 fn newCg() : Cg {
@@ -78,7 +84,7 @@ fn newCg() : Cg {
         defCount: List<int>(), remat: List<bool>(), instPos: List<int>(), bStart: List<int>(), bEnd: List<int>(),
         callPos: List<int>(), maxPos: 0, noReturn: List<bool>(), defInst: List<int>(), instBlock: List<int>(),
         foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), saveSlot: List<int>(), lvWords: 0, lvOut: List<int>(), lvList: List<int>(),
-        callLiveStart: List<int>(), callLiveCount: List<int>(), callLivePool: List<int>(), start: List<int>(), end: List<int>(),
+        callLiveStart: List<int>(), callLiveCount: List<int>(), callLivePool: List<int>(), start: List<int>(), end: List<int>(), cls: List<int>(),
     }
 }
 
@@ -103,6 +109,59 @@ fn sysReg(int k) : int {
         5 => x86.R8,
         _ => x86.R9,
     }
+}
+
+fn classColors(int c) : int { if c == ir.CLS_FLOAT { 14 } else { 12 } }
+
+// intParamIndex is the position of parameter p among the integer
+// parameters, floatParamIndex among the float ones.
+fn intParamIndex(view ir.Func f, int p) : int {
+    var n = 0;
+    var i = 0;
+    while i < p {
+        if f.cls[i] == ir.CLS_INT { n += 1; }
+        i += 1;
+    }
+    n
+}
+
+fn floatParamIndex(view ir.Func f, int p) : int { p - intParamIndex(f, p) }
+
+// f64ToF32Bits rounds the f64 with bits b to f32 (round to nearest even)
+// and returns its bits.
+fn f64ToF32Bits(int b) : int {
+    let sign = (b >> 63) & 1;
+    let e = (b >> 52) & 2047;
+    let m = b & 4503599627370495;
+    if e == 2047 {
+        // infinity or NaN
+        return (sign << 31) | 2139095040 | (if m != 0 { 4194304 | (m >> 29) } else { 0 });
+    }
+    if e == 0 && m == 0 { return sign << 31; }
+    var exp = e - 1023 + 127;
+    var mant = m | 4503599627370496;
+    // mant has 53 bits; f32 keeps 24
+    var shift = 29;
+    if exp <= 0 {
+        shift = 29 + 1 - exp;
+        exp = 0;
+    }
+    if shift > 60 { return sign << 31; }
+    let keep = mant >> shift;
+    let rest = mant & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    var r = keep;
+    if rest > half || (rest == half && (keep & 1) == 1) { r += 1; }
+    if exp == 0 {
+        // subnormal: r may have rounded up into the normal range
+        return (sign << 31) | r;
+    }
+    if r >= 16777216 {
+        r = r >> 1;
+        exp += 1;
+    }
+    if exp >= 255 { return (sign << 31) | 2139095040; }
+    (sign << 31) | (exp << 23) | (r & 8388607)
 }
 
 fn isCalleeSaved(int r) : bool { r == x86.RBX || r == x86.RBP || r >= x86.R12 }
@@ -296,6 +355,7 @@ impl Cg {
         self.loc = List<int>();
         self.locVal = List<int>();
         self.remat = List<bool>();
+        self.cls = f.cls;
         i = 0;
         while i < nv {
             var k = LOC_NONE;
@@ -311,6 +371,10 @@ impl Cg {
                 } else if o == ir.O_SLOT {
                     k = LOC_SLOT;
                     v = f.imm[self.defInst[i]];
+                } else if o == ir.O_FCONST {
+                    k = LOC_FCONST;
+                    v = f.imm[self.defInst[i]];
+                    if f.c[self.defInst[i]] == 4 { v = f64ToF32Bits(v); }
                 }
             }
             ref self.loc.push(k);
@@ -372,7 +436,7 @@ impl Cg {
         for b in self.order {
             for ins in f.blocks[b] {
                 let o = f.op[ins];
-                if o != ir.O_LOAD && o != ir.O_STORE { continue; }
+                if o != ir.O_LOAD && o != ir.O_STORE && o != ir.O_FLOAD && o != ir.O_FSTORE { continue; }
                 let a = f.a[ins];
                 if !self.foldable(f, uses, a, ins) { continue; }
                 let add = self.defInst[a];
@@ -578,8 +642,9 @@ impl Cg {
                     let d = f.dst[ins];
                     present[d] = true;
                     let src = if o == ir.O_MOV { f.a[ins] } else { -1 };
+                    let dc = self.cls[d];
                     for x in dense {
-                        if x != d && x != src {
+                        if x != d && x != src && self.cls[x] == dc {
                             ref adj[d].push(x);
                             ref adj[x].push(d);
                         }
@@ -643,8 +708,10 @@ impl Cg {
                 while x < dense.len() {
                     var y = x + 1;
                     while y < dense.len() {
-                        ref adj[dense[x]].push(dense[y]);
-                        ref adj[dense[y]].push(dense[x]);
+                        if self.cls[dense[x]] == self.cls[dense[y]] {
+                            ref adj[dense[x]].push(dense[y]);
+                            ref adj[dense[y]].push(dense[x]);
+                        }
                         y += 1;
                     }
                     x += 1;
@@ -674,7 +741,6 @@ impl Cg {
             i += 1;
         }
         // simplify
-        let colors = 12;
         let weight = self.spillWeights(f);
         var deg = util.ints(nv, 0);
         var removed = util.bools(nv, true);
@@ -686,7 +752,7 @@ impl Cg {
                 removed[i] = false;
                 deg[i] = adj[i].len();
                 remaining += 1;
-                if deg[i] < colors { ref low.push(i); }
+                if deg[i] < classColors(self.cls[i]) { ref low.push(i); }
             }
             i += 1;
         }
@@ -724,7 +790,7 @@ impl Cg {
             for n in adj[v] {
                 if !removed[n] {
                     deg[n] -= 1;
-                    if deg[n] == colors - 1 { ref low.push(n); }
+                    if deg[n] == classColors(self.cls[n]) - 1 { ref low.push(n); }
                 }
             }
         }
@@ -742,6 +808,34 @@ impl Cg {
             for n in adj[v] {
                 if colored[n] && self.loc[n] == LOC_REG { busy[self.locVal[n]] = true; }
             }
+            if self.cls[v] == ir.CLS_FLOAT {
+                var r = -1;
+                let h = hint[v];
+                if h >= 0 && colored[h] && self.loc[h] == LOC_REG && !busy[self.locVal[h]] { r = self.locVal[h]; }
+                if r < 0 && v < f.nparams {
+                    let fp = floatParamIndex(f, v);
+                    if fp < 8 && !busy[fp] && !crosses[v] { r = fp; }
+                }
+                var x = 0;
+                while r < 0 && x < 14 {
+                    if !busy[x] { r = x; }
+                    x += 1;
+                }
+                if r < 0 {
+                    self.loc[v] = LOC_MEM;
+                    self.locVal[v] = self.nspill;
+                    self.nspill += 1;
+                } else {
+                    self.loc[v] = LOC_REG;
+                    self.locVal[v] = r;
+                    if crosses[v] {
+                        self.saveSlot[v] = self.nspill;
+                        self.nspill += 1;
+                    }
+                }
+                colored[v] = true;
+                continue;
+            }
             if noRdx[v] { busy[x86.RDX] = true; }
             var r = -1;
             let h = hint[v];
@@ -749,8 +843,8 @@ impl Cg {
                 r = self.locVal[h];
                 if crosses[v] && !isCalleeSaved(r) && self.anyFree(busy, true) >= 0 { r = -1; }
             }
-            if r < 0 && !crosses[v] && v < f.nparams && v < 6 {
-                let ar = argReg(v);
+            if r < 0 && !crosses[v] && v < f.nparams && intParamIndex(f, v) < 6 {
+                let ar = argReg(intParamIndex(f, v));
                 if (ar == x86.RSI || ar == x86.RDI || ar == x86.R8 || ar == x86.R9) && !busy[ar] { r = ar; }
             }
             if r < 0 { r = self.anyFree(busy, crosses[v]); }
@@ -903,24 +997,50 @@ impl Cg {
         var dsts = List<int>();
         var sk = List<int>();
         var sv = List<int>();
+        var fdsts = List<int>();
+        var fsk = List<int>();
+        var fsv = List<int>();
+        var ni = 0;
+        var nf = 0;
+        var nstack = 0;
         var p = 0;
         while p < f.nparams {
-            let srcKind = if p < 6 { LOC_REG } else { LOC_MEM };
-            let srcVal = if p < 6 { argReg(p) } else { 8 + 8 * (p - 6) };
+            let isF = f.cls[p] == ir.CLS_FLOAT;
+            var srcKind = LOC_REG;
+            var srcVal = 0;
+            if isF && nf < 8 {
+                srcVal = nf;
+                nf += 1;
+            } else if !isF && ni < 6 {
+                srcVal = argReg(ni);
+                ni += 1;
+            } else {
+                srcKind = LOC_MEM;
+                srcVal = 8 + 8 * nstack;
+                nstack += 1;
+            }
             if self.loc[p] == LOC_MEM {
+                let off = self.fr(self.spillOff(self.locVal[p]));
                 if srcKind == LOC_REG {
-                    ref self.asm.store(x86.RSP, self.fr(self.spillOff(self.locVal[p])), srcVal);
+                    if isF { ref self.asm.sseM(x86.PF_F2, false, x86.SSE_STORE, srcVal, x86.RSP, off); } else { ref self.asm.store(x86.RSP, off, srcVal); }
                 } else {
                     ref self.asm.load(x86.RAX, x86.RSP, self.fr(srcVal));
-                    ref self.asm.store(x86.RSP, self.fr(self.spillOff(self.locVal[p])), x86.RAX);
+                    ref self.asm.store(x86.RSP, off, x86.RAX);
                 }
             } else if self.loc[p] == LOC_REG {
-                ref dsts.push(self.locVal[p]);
-                ref sk.push(srcKind);
-                ref sv.push(srcVal);
+                if isF {
+                    ref fdsts.push(self.locVal[p]);
+                    ref fsk.push(srcKind);
+                    ref fsv.push(srcVal);
+                } else {
+                    ref dsts.push(self.locVal[p]);
+                    ref sk.push(srcKind);
+                    ref sv.push(srcVal);
+                }
             }
             p += 1;
         }
+        ref self.fParMove(fdsts, fsk, fsv, true);
         ref self.parMove(dsts, sk, sv, true);
     }
 
@@ -1076,6 +1196,304 @@ impl Cg {
         ref self.useReg(v, x86.R11)
     }
 
+    // ---------------------------------------------------------------- floats
+
+    fn isF(view self, int v) : bool { self.cls[v] == ir.CLS_FLOAT }
+
+    // fMaterialize loads a float constant with bits v into xmm register x
+    // (through RAX).
+    fn fMaterialize(ref self, int bits, int x) {
+        if bits == 0 {
+            ref self.asm.sse(0, false, x86.SSE_XORPS, x, x);
+            return;
+        }
+        ref self.asm.movRI(x86.RAX, bits);
+        ref self.asm.b(x86.PF_66);
+        ref self.asm.rex(true, x, x86.RAX, false);
+        ref self.asm.b(15);
+        ref self.asm.b(x86.SSE_MOVD_TO);
+        ref self.asm.modrr(x, x86.RAX);
+    }
+
+    fn fMove(ref self, int dst, int src) {
+        if dst != src { ref self.asm.sse(0, false, x86.SSE_MOVAPS, dst, src); }
+    }
+
+    fn fLoadSpill(ref self, int x, int s) {
+        ref self.asm.sseM(x86.PF_F2, false, x86.SSE_LOAD, x, x86.RSP, self.fr(self.spillOff(s)));
+    }
+
+    fn fStoreSpill(ref self, int s, int x) {
+        ref self.asm.sseM(x86.PF_F2, false, x86.SSE_STORE, x, x86.RSP, self.fr(self.spillOff(s)));
+    }
+
+    // fUse returns an xmm register holding float v, loading it into scratch if needed.
+    fn fUse(ref self, int v, int scratch) : int {
+        let k = self.loc[v];
+        if k == LOC_REG { return self.locVal[v]; }
+        if k == LOC_MEM { ref self.fLoadSpill(scratch, self.locVal[v]); }
+        else if k == LOC_FCONST { ref self.fMaterialize(self.locVal[v], scratch); }
+        scratch
+    }
+
+    fn fUseInto(ref self, int v, int x) {
+        let r = ref self.fUse(v, x);
+        ref self.fMove(x, r);
+    }
+
+    fn fDst(view self, int v) : int { if self.loc[v] == LOC_REG { self.locVal[v] } else { XS0 } }
+
+    fn fFinish(ref self, int v, int x) {
+        if self.loc[v] == LOC_REG { ref self.fMove(self.locVal[v], x); }
+        else if self.loc[v] == LOC_MEM { ref self.fStoreSpill(self.locVal[v], x); }
+    }
+
+    // fOp performs t = t op v for a scalar SSE operation of the given size.
+    fn fOp(ref self, int op, int size, int t, int v) {
+        let pf = x86.scalarPrefix(size);
+        if self.loc[v] == LOC_MEM && size == 8 {
+            ref self.asm.sseM(pf, false, op, t, x86.RSP, self.fr(self.spillOff(self.locVal[v])));
+        } else {
+            let r = ref self.fUse(v, XS1);
+            ref self.asm.sse(pf, false, op, t, r);
+        }
+    }
+
+    // fParMove is parMove for xmm registers: sources are registers, stack
+    // offsets (LOC_MEM; spill indices unless rbpRel) or float constants.
+    fn fParMove(ref self, view List<int> dsts, view List<int> sk0, view List<int> sv0, bool rbpRel) {
+        let n = dsts.len();
+        var sk = sk0;
+        var sv = sv0;
+        var done = List<bool>.withCapacity(n);
+        var i = 0;
+        while i < n {
+            ref done.push(sk[i] != LOC_REG || sv[i] == dsts[i]);
+            i += 1;
+        }
+        while true {
+            var left = 0;
+            var progress = false;
+            i = 0;
+            while i < n {
+                if !done[i] {
+                    var blocked = false;
+                    var j = 0;
+                    while j < n {
+                        if j != i && !done[j] && sk[j] == LOC_REG && sv[j] == dsts[i] { blocked = true; }
+                        j += 1;
+                    }
+                    if !blocked {
+                        ref self.fMove(dsts[i], sv[i]);
+                        done[i] = true;
+                        progress = true;
+                    } else {
+                        left += 1;
+                    }
+                }
+                i += 1;
+            }
+            if left == 0 { break; }
+            if !progress {
+                // a cycle: park one source in the scratch register
+                i = 0;
+                while i < n && done[i] { i += 1; }
+                ref self.fMove(XS0, sv[i]);
+                sv[i] = XS0;
+            }
+        }
+        i = 0;
+        while i < n {
+            let k = sk[i];
+            if k == LOC_MEM {
+                if rbpRel { ref self.asm.sseM(x86.PF_F2, false, x86.SSE_LOAD, dsts[i], x86.RSP, self.fr(sv[i])); } else { ref self.fLoadSpill(dsts[i], sv[i]); }
+            } else if k == LOC_FCONST {
+                ref self.fMaterialize(sv[i], dsts[i]);
+            }
+            i += 1;
+        }
+    }
+
+    // fCompare emits ucomis for the IR condition cc on a and b and returns
+    // the x86 condition that holds when it is true; EQ and NE also depend
+    // on the parity flag (unordered), which the caller handles.
+    fn fCompare(ref self, int cc, int size, int a, int b) : int {
+        var x = a;
+        var y = b;
+        var xcc = 7;
+        if cc == ir.CC_LT || cc == ir.CC_LE {
+            x = b;
+            y = a;
+        }
+        if cc == ir.CC_LE || cc == ir.CC_GE { xcc = 3; }
+        if cc == ir.CC_EQ { xcc = 4; }
+        if cc == ir.CC_NE { xcc = 5; }
+        let rx = ref self.fUse(x, XS0);
+        let pf = if size == 4 { 0 } else { x86.PF_66 };
+        if self.loc[y] == LOC_MEM {
+            ref self.asm.sseM(pf, false, x86.SSE_UCOMI, rx, x86.RSP, self.fr(self.spillOff(self.locVal[y])));
+        } else {
+            let ry = ref self.fUse(y, XS1);
+            ref self.asm.sse(pf, false, x86.SSE_UCOMI, rx, ry);
+        }
+        xcc
+    }
+
+    fn genFloat(ref self, view ir.Func f, int i) {
+        let o = f.op[i];
+        let d = f.dst[i];
+        let a = f.a[i];
+        let b = f.b[i];
+        let size = f.c[i];
+        if o == ir.O_MOV {
+            if self.loc[d] == LOC_REG { ref self.fUseInto(a, self.locVal[d]); }
+            else if self.loc[a] == LOC_REG { ref self.fFinish(d, self.locVal[a]); }
+            else {
+                ref self.fUseInto(a, XS0);
+                ref self.fFinish(d, XS0);
+            }
+            return;
+        }
+        if o == ir.O_FCONST {
+            let t = self.fDst(d);
+            ref self.fMaterialize(if size == 4 { f64ToF32Bits(f.imm[i]) } else { f.imm[i] }, t);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FADD || o == ir.O_FSUB || o == ir.O_FMUL || o == ir.O_FDIV || o == ir.O_FMIN || o == ir.O_FMAX {
+            let comm = o == ir.O_FADD || o == ir.O_FMUL;
+            var x = a;
+            var y = b;
+            var t = self.fDst(d);
+            if self.regOf(y) == t && self.regOf(x) != t {
+                if comm {
+                    x = b;
+                    y = a;
+                } else {
+                    t = XS0;
+                }
+            }
+            let op = match o {
+                28 => x86.SSE_ADD,
+                29 => x86.SSE_SUB,
+                30 => x86.SSE_MUL,
+                31 => x86.SSE_DIV,
+                44 => x86.SSE_MIN,
+                _ => x86.SSE_MAX,
+            };
+            ref self.fUseInto(x, t);
+            ref self.fOp(op, size, t, y);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FNEG || o == ir.O_FABS {
+            let t = self.fDst(d);
+            ref self.fUseInto(a, t);
+            var mask = 0;
+            if o == ir.O_FNEG { mask = if size == 4 { 2147483648 } else { -9223372036854775807 - 1 }; }
+            else { mask = if size == 4 { 2147483647 } else { 9223372036854775807 }; }
+            ref self.fMaterialize(mask, XS1);
+            ref self.asm.sse(0, false, if o == ir.O_FNEG { x86.SSE_XORPS } else { x86.SSE_ANDPS }, t, XS1);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FSQRT {
+            let t = self.fDst(d);
+            let r = ref self.fUse(a, t);
+            ref self.asm.sse(x86.scalarPrefix(size), false, x86.SSE_SQRT, t, r);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FCMP {
+            let xcc = ref self.fCompare(f.c[i], f.d[i], a, b);
+            let t = self.dstReg(d);
+            ref self.asm.setcc(xcc, t);
+            if xcc == 4 || xcc == 5 {
+                // EQ: ZF and not PF; NE: not ZF or PF
+                ref self.asm.setcc(if xcc == 4 { 11 } else { 10 }, x86.RCX);
+                ref self.asm.aluRR(if xcc == 4 { x86.ALU_AND } else { x86.ALU_OR }, t, x86.RCX);
+            }
+            ref self.finish(d, t);
+            return;
+        }
+        if o == ir.O_BRFCMP {
+            let t = f.imm[i];
+            let e = f.d[i];
+            let xcc = ref self.fCompare(f.c[i], f.dst[i], a, b);
+            if xcc == 4 {
+                ref self.jccTo(10, e);
+                ref self.branch(4, t, e);
+            } else if xcc == 5 {
+                ref self.jccTo(10, t);
+                ref self.branch(5, t, e);
+            } else {
+                ref self.branch(xcc, t, e);
+            }
+            return;
+        }
+        if o == ir.O_I2F {
+            let t = self.fDst(d);
+            let r = ref self.useReg(a, x86.R11);
+            ref self.asm.sse(x86.scalarPrefix(size), true, x86.SSE_CVTSI2, t, r);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_F2I {
+            let t = self.dstReg(d);
+            let r = ref self.fUse(a, XS0);
+            ref self.asm.sse(x86.scalarPrefix(size), true, x86.SSE_CVTT2SI, t, r);
+            ref self.finish(d, t);
+            return;
+        }
+        if o == ir.O_F2F {
+            // size is the destination's: cvtsd2ss to f32, cvtss2sd to f64
+            let t = self.fDst(d);
+            let r = ref self.fUse(a, XS1);
+            ref self.asm.sse(if size == 4 { x86.PF_F2 } else { x86.PF_F3 }, false, x86.SSE_CVTF2F, t, r);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FBITS {
+            let t = self.dstReg(d);
+            let r = ref self.fUse(a, XS0);
+            ref self.asm.b(x86.PF_66);
+            ref self.asm.rex(size == 8, r, t, false);
+            ref self.asm.b(15);
+            ref self.asm.b(x86.SSE_MOVD_FROM);
+            ref self.asm.modrr(r, t);
+            ref self.finish(d, t);
+            return;
+        }
+        if o == ir.O_BITSF {
+            let t = self.fDst(d);
+            let r = ref self.useReg(a, x86.R11);
+            ref self.asm.b(x86.PF_66);
+            ref self.asm.rex(size == 8, t, r, false);
+            ref self.asm.b(15);
+            ref self.asm.b(x86.SSE_MOVD_TO);
+            ref self.asm.modrr(t, r);
+            ref self.fFinish(d, t);
+            return;
+        }
+        if o == ir.O_FLOAD || o == ir.O_FSTORE {
+            let pf = x86.scalarPrefix(size);
+            var val = 0;
+            if o == ir.O_FSTORE { val = ref self.fUse(b, XS0); }
+            let t = if o == ir.O_FLOAD { self.fDst(d) } else { val };
+            let op = if o == ir.O_FLOAD { x86.SSE_LOAD } else { x86.SSE_STORE };
+            if self.foldBase[i] >= 0 {
+                let base = ref self.useReg(self.foldBase[i], x86.R11);
+                let index = ref self.useReg(self.foldIndex[i], x86.RCX);
+                ref self.asm.sseIdx(pf, op, t, base, index, self.foldScale[i], f.imm[i]);
+            } else {
+                let base = ref self.baseOf(a, f.imm[i]);
+                ref self.asm.sseM(pf, false, op, t, base, self.plDisp);
+            }
+            if o == ir.O_FLOAD { ref self.fFinish(d, t); }
+            return;
+        }
+    }
+
     // ---------------------------------------------------------------- instructions
 
     fn jumpTo(ref self, int blk) {
@@ -1135,6 +1553,10 @@ impl Cg {
         if f.hasDst(i) && (self.loc[d] == LOC_NONE || self.loc[d] >= LOC_CONST) {
             // rematerialized or dead
             if o != ir.O_CALL && o != ir.O_SYSCALL && o != ir.O_DIV && o != ir.O_REM { return; }
+        }
+        if (o == ir.O_MOV && self.isF(d)) || ir.isFloatOp(o) {
+            ref self.genFloat(f, i);
+            return;
         }
         if o == ir.O_CONST {
             if self.loc[d] == LOC_REG { ref self.asm.movRI(self.locVal[d], f.imm[i]); }
@@ -1258,30 +1680,61 @@ impl Cg {
         }
         if o == ir.O_CALL {
             let n = f.b[i];
+            // arguments: the first six integers in registers, the first
+            // eight floats in xmm0-xmm7, the rest on the stack in order
+            var onStack = util.bools(n, false);
+            var ni = 0;
+            var nf = 0;
             var extra = 0;
-            if n > 6 {
-                extra = n - 6;
-                var k = n - 1;
-                while k >= 6 {
+            var k = 0;
+            while k < n {
+                if self.isF(f.args[a + k]) {
+                    if nf < 8 { nf += 1; } else { onStack[k] = true; }
+                } else {
+                    if ni < 6 { ni += 1; } else { onStack[k] = true; }
+                }
+                if onStack[k] { extra += 1; }
+                k += 1;
+            }
+            if extra % 2 == 1 {
+                // keep the stack 16-byte aligned at the call
+                ref self.asm.aluRI(x86.ALU_SUB, x86.RSP, 8);
+                self.spDelta += 8;
+                extra += 1;
+            }
+            k = n - 1;
+            while k >= 0 {
+                if onStack[k] {
                     let v = f.args[a + k];
-                    if self.loc[v] == LOC_REG { ref self.asm.push(self.locVal[v]); }
-                    else if self.loc[v] == LOC_MEM { ref self.asm.pushM(x86.RSP, self.fr(self.spillOff(self.locVal[v]))); }
+                    if self.loc[v] == LOC_MEM { ref self.asm.pushM(x86.RSP, self.fr(self.spillOff(self.locVal[v]))); }
+                    else if self.isF(v) {
+                        if self.loc[v] == LOC_FCONST {
+                            ref self.asm.movRI(x86.RAX, self.locVal[v]);
+                            ref self.asm.push(x86.RAX);
+                        } else {
+                            ref self.asm.aluRI(x86.ALU_SUB, x86.RSP, 8);
+                            ref self.asm.sseM(x86.PF_F2, false, x86.SSE_STORE, self.locVal[v], x86.RSP, 0);
+                        }
+                    }
+                    else if self.loc[v] == LOC_REG { ref self.asm.push(self.locVal[v]); }
                     else if self.isImm(v) { ref self.asm.pushImm(self.locVal[v]); }
                     else {
                         ref self.materialize(self.loc[v], self.locVal[v], x86.RAX);
                         ref self.asm.push(x86.RAX);
                     }
                     self.spDelta += 8;
-                    k -= 1;
                 }
+                k -= 1;
             }
-            ref self.argMoves(f, a, if n > 6 { 6 } else { n }, false);
+            ref self.callArgMoves(f, a, n, onStack);
             ref self.callTo(f.imm[i]);
             if extra > 0 {
                 ref self.asm.aluRI(x86.ALU_ADD, x86.RSP, extra * 8);
                 self.spDelta = 0;
             }
-            if d >= 0 && (self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM) { ref self.finish(d, x86.RAX); }
+            if d >= 0 && (self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM) {
+                if self.isF(d) { ref self.fFinish(d, 0); } else { ref self.finish(d, x86.RAX); }
+            }
             if !self.noReturn[f.imm[i]] { ref self.saveAround(f, i, false); }
             return;
         }
@@ -1315,7 +1768,9 @@ impl Cg {
             return;
         }
         if o == ir.O_RET {
-            if a >= 0 { ref self.useInto(a, x86.RAX); }
+            if a >= 0 {
+                if self.isF(a) { ref self.fUseInto(a, 0); } else { ref self.useInto(a, x86.RAX); }
+            }
             ref self.epilogue();
             return;
         }
@@ -1329,10 +1784,41 @@ impl Cg {
             let v = self.callLivePool[self.callLiveStart[i] + k];
             if self.loc[v] == LOC_REG && self.saveSlot[v] >= 0 {
                 let off = self.spillOff(self.saveSlot[v]);
-                if before { ref self.asm.store(x86.RSP, self.fr(off), self.locVal[v]); } else { ref self.asm.load(self.locVal[v], x86.RSP, self.fr(off)); }
+                if self.isF(v) {
+                    ref self.asm.sseM(x86.PF_F2, false, if before { x86.SSE_STORE } else { x86.SSE_LOAD }, self.locVal[v], x86.RSP, self.fr(off));
+                } else if before { ref self.asm.store(x86.RSP, self.fr(off), self.locVal[v]); } else { ref self.asm.load(self.locVal[v], x86.RSP, self.fr(off)); }
             }
             k += 1;
         }
+    }
+
+    // callArgMoves moves the register arguments of a call into place.
+    fn callArgMoves(ref self, view ir.Func f, int start, int n, view List<bool> onStack) {
+        var dsts = List<int>();
+        var sk = List<int>();
+        var sv = List<int>();
+        var fdsts = List<int>();
+        var fsk = List<int>();
+        var fsv = List<int>();
+        var k = 0;
+        while k < n {
+            let v = f.args[start + k];
+            if !onStack[k] {
+                if self.isF(v) {
+                    ref fdsts.push(fdsts.len());
+                    ref fsk.push(self.loc[v]);
+                    ref fsv.push(self.locVal[v]);
+                } else {
+                    ref dsts.push(argReg(dsts.len()));
+                    ref sk.push(self.loc[v]);
+                    ref sv.push(self.locVal[v]);
+                }
+            }
+            k += 1;
+        }
+        // float constants go through RAX, so the float moves come first
+        ref self.fParMove(fdsts, fsk, fsv, false);
+        ref self.parMove(dsts, sk, sv, false);
     }
 
     fn argMoves(ref self, view ir.Func f, int start, int n, bool sys) {

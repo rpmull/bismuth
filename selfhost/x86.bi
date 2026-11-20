@@ -161,6 +161,36 @@ impl Asm {
         ref self.modrr(src, dst);
     }
 
+    // ------------------------------------------------------------ SSE
+
+    // sse emits [prefix] [REX] 0F op with ModRM reg, rm (registers).
+    // prefix 0 means none; xmm registers are numbered 0..15 like the others.
+    fn sse(ref self, int prefix, bool w, int op, int reg, int rm) {
+        if prefix != 0 { ref self.b(prefix); }
+        ref self.rex(w, reg, rm, false);
+        ref self.b(15);
+        ref self.b(op);
+        ref self.modrr(reg, rm);
+    }
+
+    // sseM is sse with a memory operand [base + disp].
+    fn sseM(ref self, int prefix, bool w, int op, int reg, int base, int disp) {
+        if prefix != 0 { ref self.b(prefix); }
+        ref self.rex(w, reg, base, false);
+        ref self.b(15);
+        ref self.b(op);
+        ref self.mem(reg, base, disp);
+    }
+
+    // sseIdx is sse with [base + index*scale + disp].
+    fn sseIdx(ref self, int prefix, int op, int reg, int base, int index, int scale, int disp) {
+        if prefix != 0 { ref self.b(prefix); }
+        ref self.rex3(false, reg, index, base, false);
+        ref self.b(15);
+        ref self.b(op);
+        ref self.memIdx(reg, base, index, scale, disp);
+    }
+
     // mov32 copies the low 32 bits of src into dst, zeroing the rest.
     fn mov32(ref self, int dst, int src) {
         ref self.rex(false, src, dst, false);
@@ -436,3 +466,29 @@ fn ccCode(int cc) : int {
         _ => 3,
     }
 }
+
+// SSE prefixes and opcodes
+const PF_F2 = 242;
+const PF_F3 = 243;
+const PF_66 = 102;
+const SSE_LOAD = 16;
+const SSE_STORE = 17;
+const SSE_MOVAPS = 40;
+const SSE_ADD = 88;
+const SSE_MUL = 89;
+const SSE_SUB = 92;
+const SSE_DIV = 94;
+const SSE_SQRT = 81;
+const SSE_MIN = 93;
+const SSE_MAX = 95;
+const SSE_UCOMI = 46;
+const SSE_CVTSI2 = 42;
+const SSE_CVTT2SI = 44;
+const SSE_CVTF2F = 90;
+const SSE_MOVD_TO = 110;
+const SSE_MOVD_FROM = 126;
+const SSE_XORPS = 87;
+const SSE_ANDPS = 84;
+
+// scalarPrefix is the prefix of a scalar operation on floats of size 8 or 4.
+fn scalarPrefix(int size) : int { if size == 4 { PF_F3 } else { PF_F2 } }
