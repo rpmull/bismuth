@@ -128,6 +128,8 @@ struct Pool<T> {
 let ids = List<EntityId>();
 ```
 
+A call can give the leading type arguments and leave the rest to be inferred from its arguments: given `fn query<T, A>(str sql, A a) : List<T>`, `query<Score>("... where points > ?", 1000)` takes `A` to be `int`.
+
 ## Variables and passing
 
 `let` bindings cannot be reassigned. `var` bindings can. A type is optional and comes before the name, as in parameters.

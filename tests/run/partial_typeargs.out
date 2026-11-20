@@ -1,0 +1,9 @@
+3 1.5
+bool(str ryan, i64 7)
+bool(str ryan, u8 7)
+bool(str ryan, i32 7)
+scores: str
+scores: str where i64 1000
+scores: str where str ryan, f32 2.5
+scores: str where i16 1000
+0

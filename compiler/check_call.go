@@ -616,8 +616,10 @@ func (c *Checker) callDecl(call *Call, fd *FnDecl, implEnv map[string]Type, self
 		inf[k] = v
 	}
 	if len(call.TypeArgs) > 0 {
-		if len(call.TypeArgs) != len(fd.TypeParams) {
-			c.errf(call.Pos, "%s expects %d type argument(s)", fd.Name, len(fd.TypeParams))
+		// the leading type arguments may be given and the rest inferred
+		// from the arguments: db.query<Score>(sql, 1000)
+		if len(call.TypeArgs) > len(fd.TypeParams) {
+			c.errf(call.Pos, "%s expects %d type argument(s), got %d", fd.Name, len(fd.TypeParams), len(call.TypeArgs))
 		}
 		for i, ta := range call.TypeArgs {
 			if i < len(fd.TypeParams) {
@@ -808,6 +810,9 @@ func (c *Checker) slotArgs(call *Call, names []string, defaults []Expr, quiet bo
 }
 
 func (c *Checker) candFits(call *Call, cd mcand, recv Type, pre map[Expr]Type) bool {
+	if len(call.TypeArgs) > len(cd.fd.TypeParams) {
+		return false
+	}
 	si := c.declSig(cd.fd, cd.env, recv)
 	idx, ok := c.slotArgs(call, si.names, si.defaults, true)
 	if !ok {
