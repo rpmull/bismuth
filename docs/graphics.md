@@ -455,10 +455,10 @@ the immediate-mode tree, as egui does with AccessKit.
 
 ### `std ui`: the first slice
 
-`std.ui` (#21, `std/ui/`) is written and draws on the CPU; it does not
-draw on the GPU yet, because `gfx` cannot (§8). It is renderer-independent
-on purpose: a frame ends as plain data, and one small function will hand
-that data to `gfx` once the renderer's slice 2 (#16) exists.
+`std.ui` (#21, `std/ui/`) draws on the GPU through `gfx` (`ui.gpu`,
+`std/ui/gpu.bi`) and on the CPU (`cpu.bi`). It is renderer-independent on
+purpose: a frame ends as plain data, and a small piece of std.ui hands
+that data to `gfx`.
 
 - **Context.** `ui.new()` returns a `Ui` handle (shared state, so widget
   calls need no `ref`): `if gui.button("Save") { ... }`. The state kept
@@ -547,9 +547,16 @@ if dev.beginPass({ clear: gfx.rgb(0.1, 0.1, 0.1) }) {
 dev.commit();
 ```
 
-That body becomes `ui.draw(ref enc, frame)` in std.ui, with the pipeline,
-buffers and atlas image in a small `ui.GpuState` (#21). The calls above
-are #16's.
+That body is now std.ui's own: `var g = ui.gpu(dev)?` makes the pipeline
+and sampler once, `ref g.upload(gui, frame)?` (before the pass) writes
+the buffers, growing them in powers of two from 64 KiB, and uploads the
+atlas when its version changes, and `g.draw(ref enc, frame)` records the
+draws. `TestUIDrawGPU` (`tests/gpu/uidraw.bi`) draws frames with it on a
+headless device, over a scene in the same pass and with the atlas and
+buffers growing, and compares every pixel with the CPU renderer's.
+Shapes put their vertices on the 1/16-pixel grid, Vulkan's minimum
+subpixel precision and the CPU renderer's, so anti-aliased edges land in
+the same place on GPUs with finer precision (lavapipe's is 1/256).
 The pipeline state above is already checked: `TestUIFrameGPU` in
 `tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
 through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a

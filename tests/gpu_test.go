@@ -401,3 +401,35 @@ func compareBuffers(t *testing.T, what string, want, got map[string][]float64, t
 		}
 	}
 }
+
+// TestUIDrawGPU draws std.ui frames through std.gfx with ui.gpu on a
+// headless device (tests/gpu/uidraw.bi), which compares each with the CPU
+// renderer's pixels and prints ok or FAIL lines. It skips where no
+// backend opens (no Vulkan driver; lavapipe will do).
+func TestUIDrawGPU(t *testing.T) {
+	exe := bic(t)
+	cmd := exec.Command(exe, "run", "--no-lint", "uidraw.bi")
+	cmd.Dir = "gpu"
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("bic run uidraw.bi: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	if strings.HasPrefix(out, "skip:") {
+		t.Skip(strings.TrimSpace(out))
+	}
+	t.Log(strings.TrimSpace(stderr.String()))
+	oks := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "FAIL") {
+			t.Error(line)
+		}
+		if strings.HasPrefix(line, "ok ") {
+			oks++
+		}
+	}
+	if oks != 3 {
+		t.Errorf("%d ok lines, want 3:\n%s", oks, out)
+	}
+}
