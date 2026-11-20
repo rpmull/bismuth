@@ -10,7 +10,7 @@ import (
 
 // ui/fonts holds the source of ui/fontdata.bi and its licence, not std code.
 //
-//go:embed cli core collections db linq gamepad gfx io interop net os rand time window ui/*.bi
+//go:embed cli collections collision core db gamepad gfx interop io linq net noise os rand time window ui/*.bi
 var files embed.FS
 
 // Root is the namespace the standard library lives in: std.net is

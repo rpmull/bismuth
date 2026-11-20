@@ -216,6 +216,11 @@ A fast, seedable generator (xoshiro256**, seeded through splitmix64).
 Use your own seeded `Rng` for anything that must replay deterministically,
 such as procedural generation or lockstep simulations.
 
+Ranges are unbiased (`below(n)` uses Lemire's method). There are also
+`normal`, `exponential`, `poisson`, `shuffle`, `choose`, weighted choice
+with `rand.Weighted`, and random points in and on circles, spheres and
+discs: see [Game maths](Game-Math.md#randomness).
+
 ## image
 
 A simple CPU-side RGBA image, mostly for tools, tests and procedural

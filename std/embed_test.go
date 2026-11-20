@@ -14,7 +14,7 @@ func TestModules(t *testing.T) {
 	for _, m := range (Source{}).Modules() {
 		has[m] = true
 	}
-	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite"} {
+	for _, want := range []string{"std.core", "std.io.fs", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite", "std.rand", "std.noise", "std.collision"} {
 		if !has[want] {
 			t.Errorf("missing module %s", want)
 		}
