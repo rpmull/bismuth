@@ -94,10 +94,23 @@ deliberately undecided. Feedback is welcome on the issue tracker.
   should `packed` be the default with an aligned opt-out?
 - **Hot reload scope.** Per function (`@hot`), per module, or the whole
   program in dev builds?
+- **Interfaces.** A struct extends at most one other. Should there also be
+  interfaces without fields that a struct can take several of (dispatched
+  through a second pointer, as Go's are), or do base structs, generic
+  bounds and function-typed fields cover enough? See
+  [Inheritance and components](Inheritance-and-Components.md#when-to-use-something-else).
 
 ## How the language changes
 
 Breaking syntax changes come with an automatic rewrite. When function
 bodies moved from `fn f() : T -> { ... }` to `fn f() : T { ... }` in
 November 2026, the old form became an error and `bic fmt --fix -w .`
-rewrites it. Expect the same for any future change.
+rewrites it. When `Rc<T>` was renamed `Shared<T>` the same month, `Rc`
+kept compiling with a warning, and the same command renames it. Expect
+the same for any future change.
+
+Added in November 2026: struct inheritance with `virtual fn`, required
+methods, `super`, `is` and `as`, and methods written in a struct's body
+([Inheritance and components](Inheritance-and-Components.md)). Generic
+structs can't extend or be extended yet, and there are no field-less
+interfaces (an open question above).

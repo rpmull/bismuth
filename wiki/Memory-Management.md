@@ -414,6 +414,11 @@ between; copy it into a local first: `let target = boss.target;`.
   Use `Shared` deliberately, for things that really are shared.
 - **It's cheap.** A handle is one machine word. The count updates are plain
   additions while your program has one thread (section 11).
+- **A handle to a derived struct is a handle to its base.** With
+  `struct Boss : Enemy`, a `Shared<Boss>` converts to a `Shared<Enemy>`
+  (when `Enemy` has `virtual` methods), so one `List<Shared<Enemy>>` can
+  hold every kind, and the last handle to go drops the object as the
+  `Boss` it is. See [Inheritance and components](Inheritance-and-Components.md).
 
 ## 8. Loops of references, and `Weak`
 

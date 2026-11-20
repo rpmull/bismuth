@@ -360,6 +360,9 @@ angle 90.0
   `Shared<Spinner>?`, null when it is something else.
 - Dropping the last handle drops the whole object, each level's `drop`
   first-derived-first.
+- [Inheritance and components](Inheritance-and-Components.md) builds a
+  scene of components step by step, with `GetComponent`-style lookups,
+  error messages and a C#/Unity mapping.
 - A struct with virtual methods carries a vtable pointer (8 bytes); one
   without has none. Calls are direct whenever no struct that could be
   behind the receiver replaces the method, which the compiler sees because
@@ -911,6 +914,7 @@ exempt.
 
 ## Next
 
+- [Inheritance and components](Inheritance-and-Components.md): base structs, hooks and scenes
 - [Concurrency](Concurrency.md): `async`, `spawn`, `parallel for`
 - [Collections and queries](Collections-and-Queries.md): the data structures you'll use daily
 - [Best features](Best-Features.md): the reasoning behind the design
