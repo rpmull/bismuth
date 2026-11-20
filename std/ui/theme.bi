@@ -1,0 +1,90 @@
+// Theme: colors and metrics. Metrics are in pixels at scale 1; the
+// context multiplies them (and the font size) by its DPI scale.
+
+fn rgba(int r, int g, int b, int a) : Rgba8 { Rgba8.new(u8.clamp(r), u8.clamp(g), u8.clamp(b), u8.clamp(a)) }
+
+struct Theme {
+    f32 fontSize = 16.0;        // pixels from ascender to descender
+    f32 padX = 6.0;             // inside buttons, fields and sliders
+    f32 padY = 3.0;
+    f32 spacingX = 8.0;         // between items on a line
+    f32 spacingY = 4.0;         // between lines
+    f32 windowPad = 8.0;
+    f32 indent = 18.0;          // a tree level
+    f32 scrollbar = 12.0;
+    f32 grab = 12.0;            // a slider's handle
+    f32 border = 1.0;
+    f32 minWindow = 64.0;       // the smallest a window can be resized to
+
+    Rgba8 text = rgba(255, 255, 255, 255);
+    Rgba8 textDim = rgba(128, 128, 128, 255);
+    Rgba8 windowBg = rgba(15, 15, 15, 240);
+    Rgba8 windowBorder = rgba(110, 110, 128, 128);
+    Rgba8 titleBg = rgba(10, 10, 10, 255);
+    Rgba8 titleBgActive = rgba(41, 74, 122, 255);
+    Rgba8 frameBg = rgba(41, 74, 122, 138);
+    Rgba8 frameBgHover = rgba(66, 150, 250, 102);
+    Rgba8 frameBgActive = rgba(66, 150, 250, 171);
+    Rgba8 button = rgba(66, 150, 250, 102);
+    Rgba8 buttonHover = rgba(66, 150, 250, 255);
+    Rgba8 buttonActive = rgba(15, 135, 250, 255);
+    Rgba8 check = rgba(66, 150, 250, 255);
+    Rgba8 grabColor = rgba(61, 133, 224, 255);
+    Rgba8 grabActive = rgba(66, 150, 250, 255);
+    Rgba8 header = rgba(66, 150, 250, 79);
+    Rgba8 headerHover = rgba(66, 150, 250, 204);
+    Rgba8 headerActive = rgba(66, 150, 250, 255);
+    Rgba8 separator = rgba(110, 110, 128, 128);
+    Rgba8 scrollbarBg = rgba(5, 5, 5, 135);
+    Rgba8 scrollbarGrab = rgba(79, 79, 79, 255);
+    Rgba8 scrollbarGrabHover = rgba(105, 105, 105, 255);
+    Rgba8 scrollbarGrabActive = rgba(130, 130, 130, 255);
+    Rgba8 selection = rgba(66, 150, 250, 89);
+    Rgba8 caret = rgba(255, 255, 255, 255);
+    Rgba8 tableHeaderBg = rgba(48, 48, 51, 255);
+    Rgba8 tableBorder = rgba(79, 79, 89, 255);
+    Rgba8 tableRowAlt = rgba(255, 255, 255, 15);
+    Rgba8 resizeGrip = rgba(66, 150, 250, 51);
+    Rgba8 resizeGripActive = rgba(66, 150, 250, 242);
+}
+
+impl Theme {
+    // dark is the default theme, Dear ImGui's dark colors.
+    fn dark() : Theme { Theme {} }
+
+    // light swaps in light backgrounds and dark text.
+    fn light() : Theme {
+        Theme {
+            text: rgba(0, 0, 0, 255),
+            textDim: rgba(153, 153, 153, 255),
+            windowBg: rgba(240, 240, 240, 255),
+            windowBorder: rgba(0, 0, 0, 77),
+            titleBg: rgba(245, 245, 245, 255),
+            titleBgActive: rgba(209, 209, 209, 255),
+            frameBg: rgba(255, 255, 255, 255),
+            scrollbarBg: rgba(250, 250, 250, 135),
+            scrollbarGrab: rgba(176, 176, 176, 204),
+            caret: rgba(0, 0, 0, 255),
+            tableHeaderBg: rgba(199, 222, 250, 255),
+            tableBorder: rgba(145, 145, 163, 255),
+            tableRowAlt: rgba(77, 77, 77, 23),
+        }
+    }
+
+    // scaled multiplies the metrics by s (a display's DPI scale).
+    fn scaled(view self, f32 s) : Theme {
+        var t = self;
+        t.fontSize = (self.fontSize * s).round();
+        t.padX = (self.padX * s).round();
+        t.padY = (self.padY * s).round();
+        t.spacingX = (self.spacingX * s).round();
+        t.spacingY = (self.spacingY * s).round();
+        t.windowPad = (self.windowPad * s).round();
+        t.indent = (self.indent * s).round();
+        t.scrollbar = (self.scrollbar * s).round();
+        t.grab = (self.grab * s).round();
+        t.border = max((self.border * s).round(), 1.0);
+        t.minWindow = (self.minWindow * s).round();
+        t
+    }
+}

@@ -19,6 +19,8 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
 | `calendar.bi` | `import std.cli` and `std.time`: a `cal`-like month calendar with flags, ISO week numbers and month arithmetic |
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
+| `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
+| `gamepad_menu.bi` | `import std.gamepad`: a virtual pad's events (`ButtonDown`, `Connected`) and deadzoned stick driving a menu, no hardware needed |
 
 ## Running them
 
