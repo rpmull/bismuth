@@ -73,6 +73,16 @@ done.)
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 
+## Standard library
+
+- **Cryptography beyond hashing**: `std.crypto` has SHA-1 and SHA-2, HMAC,
+  HKDF, PBKDF2, a constant-time compare and the OS's random bytes, and
+  `std.uuid` makes v4 and v7 UUIDs
+  ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)). Not yet:
+  ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
+  (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
+  and BLAKE2, and SHA-256 on the CPU's SHA instructions.
+
 ## Open design questions
 
 These are from the [spec](../docs/spec.md#open-questions) and are

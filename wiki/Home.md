@@ -53,6 +53,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Collections and queries](Collections-and-Queries.md) | `List`, `Map`, `Slice`, `std.collections` (Set, Deque, SortedMap, ...), `std.linq` |
 | [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.io.compression.lz4` |
 | [System modules](System-Modules.md) | `std.os`, `std.io.fs`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
+| [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | `std.crypto` (SHA-2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid` |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 

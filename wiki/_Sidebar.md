@@ -14,6 +14,7 @@
 - [Collections and queries](Collections-and-Queries.md)
 - [Networking](Networking.md)
 - [System modules](System-Modules.md)
+- [Hashing, random numbers and UUIDs](Hashing-and-Random.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [C interop](C-Interop.md)
 

@@ -123,6 +123,9 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
 | `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
+| `std.crypto` | SHA-1/224/256/384/512, HMAC, HKDF, PBKDF2, constant-time compare, secure random bytes from the OS | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) |
+| `std.encoding.hex`, `std.encoding.base64` | bytes as hex and base64 text (standard and URL-safe, padded or not) and back | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#hex-and-base64) |
+| `std.uuid` | UUID v4 and v7, parse and format | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#uuids) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |

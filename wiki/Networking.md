@@ -231,8 +231,8 @@ echo: hello
 `Socket`: `send(text)`, `sendBinary(bytes)`, `recv() : Message` (`Text` or
 `Binary`), `ping`, `close(code, reason)`, `isClosed`. `ws.Options` sets
 subprotocols, extra headers, a timeout, TLS options, a proxy and a maximum
-message size. The module also exports `sha1`, `base64Encode` and
-`base64Decode`.
+message size. The handshake's SHA-1 and base64 are in `std.crypto` and
+`std.encoding.base64` ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)).
 
 ## TLS
 
