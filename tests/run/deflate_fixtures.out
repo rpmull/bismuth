@@ -1,0 +1,12 @@
+text.txt: 9267 bytes, crc32 928ad677
+text.gz: 9267 bytes, crc32 928ad677
+named.gz: 9267 bytes, crc32 928ad677
+two-members.gz: 1500 bytes, crc32 2d75f984
+noise.gz: 3000 bytes, crc32 2610bb63
+text.zz: 9267 bytes, crc32 928ad677
+text-stored.zz: 2000 bytes, crc32 f325480f
+text-fixed.def: 9267 bytes, crc32 928ad677
+text.gz in 7-byte pieces: crc32 928ad677, finished true
+named.gz in 7-byte pieces: crc32 928ad677, finished true
+two-members.gz in 7-byte pieces: crc32 2d75f984, finished true
+ours: gzip 511 bytes (GNU gzip -9: 511), back 928ad677

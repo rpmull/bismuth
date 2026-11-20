@@ -19,6 +19,7 @@
 import std.net;
 import std.net.tls;
 import std.net.ws;
+import std.io.compression.deflate;
 
 enum HttpError {
     BadUrl(str url),
@@ -486,6 +487,16 @@ impl Response {
         self
     }
 
+    // gzipFor returns the response with its body gzipped when req accepts
+    // gzip and the body is long enough (1 KiB) for it to pay.
+    fn gzipFor(self, view Request req) : Response {
+        ref self.fields.add("Vary", "Accept-Encoding");
+        if self.body.len < 1024 || self.fields.has("Content-Encoding") || !acceptsGzip(req.headers.get("Accept-Encoding")) { return self; }
+        self.body = bytesToStr(deflate.compress(self.body.bytes(), 6, deflate.Format.Gzip));
+        ref self.fields.set("Content-Encoding", "gzip");
+        self
+    }
+
     fn header(view self, str name) : str? { self.fields.get(name) }
 
     // ok reports a 2xx status.
@@ -730,8 +741,10 @@ impl Client {
             let bodyFailed = !req.body.isEmpty() && (await s.writeText(req.body)).isErr();
             match await readResponse(s, req.method == "HEAD") {
                 Ok(rk) => {
-                    let (resp, reusable) = rk;
+                    let (got, reusable) = rk;
                     if reusable && !bodyFailed && self.keepAlive { self.putIdle(key, s); } else { s.close(); }
+                    var resp = got;
+                    if !req.headers.has("Accept-Encoding") { gunzipBody(ref resp)?; }
                     return resp;
                 },
                 Err(e) => {
@@ -818,6 +831,8 @@ fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : st
     ref b.write("{req.method} {target} HTTP/1.1\r\n");
     if !req.headers.has("Host") { ref b.write("Host: {u.authority()}\r\n"); }
     if !req.headers.has("User-Agent") { ref b.write("User-Agent: bismuth\r\n"); }
+    // gzip unless the caller chose encodings; roundTrip decodes it
+    if !req.headers.has("Accept-Encoding") { ref b.write("Accept-Encoding: gzip\r\n"); }
     if !u.user.isEmpty() && !req.headers.has("Authorization") {
         let colon = u.user.find(":");
         let name = colon == null ? urlDecode(u.user) : urlDecode(u.user.sub(0, colon));
@@ -835,6 +850,45 @@ fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : st
     if !keepAlive { ref b.write("Connection: close\r\n"); }
     ref b.write("\r\n");
     ref b.take()
+}
+
+// acceptsGzip reports whether an Accept-Encoding value takes gzip (not
+// with q=0).
+fn acceptsGzip(str? value) : bool {
+    if value == null { return false; }
+    for t in value.split(",") {
+        let parts = t.split(";");
+        let name = parts[0].trim();
+        if !eqFold(name, "gzip") && !eqFold(name, "x-gzip") { continue; }
+        for k in 1..parts.len {
+            let p = parts[k].trim();
+            if p.startsWith("q=") && p.sub(2, p.len).trim().parseFloat().or(1.0) == 0.0 { return false; }
+        }
+        return true;
+    }
+    false
+}
+
+fn bytesToStr(view List<u8> b) : str unsafe { strFromBytes(b.asSlice().data(), b.len) }
+
+// gunzipBody decodes a body the server gzipped (or zlib-wrapped, as
+// "deflate"), as the client asked for, and drops the encoding's fields.
+fn gunzipBody(ref Response r) : void ! HttpError {
+    let enc = r.fields.get("Content-Encoding");
+    if enc == null { return; }
+    let e = enc.trim();
+    var format = deflate.Format.Gzip;
+    if eqFold(e, "deflate") {
+        format = deflate.Format.Zlib;
+    } else if !eqFold(e, "gzip") && !eqFold(e, "x-gzip") {
+        return;
+    }
+    match deflate.decompress(r.body.bytes(), format) {
+        Ok(b) => { r.body = bytesToStr(b); },
+        Err(err) => { return HttpError.BadResponse; },
+    }
+    ref r.fields.remove("Content-Encoding");
+    ref r.fields.remove("Content-Length");
 }
 
 // readResponse reads one response; the flag says whether the connection

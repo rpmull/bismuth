@@ -10,6 +10,7 @@ one that fits:
 | TLS | `std.net.tls` (also `net.tls` after `import std.net;`) | encrypting any stream |
 | Byte streams and datagrams | `net.tcpConnect`, `net.tcpListen`, `net.udpBind` | your own protocols |
 | Compression | `std.io.compression.lz4` | message bodies, save files |
+| | `std.io.compression.gzip`, `.zlib`, `.deflate` | files and HTTP bodies; see [Compression and images](Compression-and-Images.md) |
 
 Every socket operation is `async` and must be awaited (or spawned). Every
 wait can time out and stops promptly when its task is cancelled. See
@@ -182,7 +183,16 @@ For a long-running server, `await app.listen(":8080")?;` instead.
   its own task up to `maxConnections`, and limits bodies to `maxBodyBytes`.
   Braces in a string are written `{{` and `}}`, as in the JSON above.
 
-Not supported yet: HTTP/2, `gzip`, cookies, streaming bodies (a body is read
+The client sends `Accept-Encoding: gzip` and decodes gzip bodies, so
+`resp.body` is plain text; set `Accept-Encoding` yourself to get the body
+as sent. A handler gzips its answer with `.gzipFor(req)`, which does so
+only when the client accepts gzip and the body is at least 1 KiB:
+
+```bismuth
+ref app.get("/report", req => http.Response.text(200, bigReport()).gzipFor(req));
+```
+
+Not supported yet: HTTP/2, cookies, streaming bodies (a body is read
 whole into memory), and recovering from a panic in a handler. See the
 [Roadmap](Roadmap.md).
 

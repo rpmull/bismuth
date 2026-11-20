@@ -59,7 +59,10 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket`; `sha1`, `base64Encode`, `base64Decode` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`write(chunk) : List<u8> ! DecodeError`, `finish`, `done`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
+| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
+| `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
@@ -385,6 +388,77 @@ reuse removed ids and their storage, and append to a caller's list in
   grown by the margin, insertion picks the sibling of least added cost
   (perimeter in 2D, surface area in 3D) and rotations keep it balanced.
 
+## deflate, zlib and gzip
+
+`std.io.compression.deflate` is the deflate format (RFC 1951) and its two
+framings: zlib (RFC 1950: a 2-byte header and an Adler-32 trailer, as in
+PNG) and gzip (RFC 1952: a member header and a CRC-32 and size trailer, as
+in `.gz` files and HTTP). `std.io.compression.zlib` and
+`std.io.compression.gzip` are the one-shot calls for each framing.
+
+```bismuth
+import std.io.compression.gzip;
+import std.io.compression.deflate;
+
+let gz = gzip.compress(data);              // level 6; 0 (stored) to 9
+let back = gzip.decompress(gz)?;           // List<u8> ! DecodeError
+let raw = deflate.compress(data, 1);       // bare deflate, fastest level
+let crc = deflate.crc32(data);
+```
+
+- **Levels** follow zlib's: 0 stores, 1-3 match greedily, 4-9 match lazily
+  with longer hash chains; outside 0..9 is clamped. Each block of up to
+  16384 symbols is written stored, with the fixed codes or with its own
+  codes, whichever is smallest. Output sizes are within a few bytes of
+  zlib's at the same level.
+- **Errors** are `DecodeError.TooShort` (the input ends inside the stream)
+  and `BadData` (anything else: a bad code, a distance too far back, a
+  wrong checksum or size, bytes after the end). gzip files may hold
+  several members, decoded in turn; other bytes after the end are an
+  error. zlib streams with a preset dictionary are refused.
+- **Gzip output** has no name and time 0, and says OS "unknown", so the
+  same input gives the same bytes on every OS.
+- **Streams**: `Inflater.new(format)` takes input a chunk at a time
+  (`write(chunk)` returns the bytes decoded so far), keeping the 32 KiB
+  window and any partial input; `finish()` is `TooShort` unless the stream
+  ended. `Deflater.new(format, level)` returns compressed bytes from
+  `write` as blocks fill and the rest, with the trailer, from `finish()`.
+  Its output is the one-shot output for the same input whatever the chunks.
+- **Speed**: decoding uses table lookups (10 bits for literals and
+  lengths, 8 for distances, with subtables for longer codes) and a fast
+  loop that refills 64 bits at once and copies matches 8 bytes at a time;
+  it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
+  time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+
+## PNG
+
+`std.gfx.image` reads and writes PNG.
+
+```bismuth
+import std.gfx.image;
+
+let img = image.Image.loadPng("sprite.png")?;    // Image ! PngError
+let c = img[3, 4];                                // Color { r, g, b, a }
+img.savePng("copy.png")?;                         // void ! fs.IoError
+let bytes = img.encodePng(image.PngColor.Rgba, 9);
+```
+
+Decoding takes every colour type (grey, RGB, palette, grey with alpha,
+RGBA), bit depths 1, 2, 4, 8 and 16, `tRNS` transparency, Adam7
+interlacing and all five filters, and checks every chunk's CRC. Pixels
+come out as 8-bit RGBA: low depths are scaled up, 16-bit samples keep their
+high byte. Other ancillary chunks (gamma, colour profiles, text) are
+skipped, so colours are not gamma-corrected; an unknown critical chunk is
+an error. `PngError` is `NotPng`, `BadChunk(what)`, `BadCrc(chunk)`,
+`BadHeader`, `BadData`, `Unsupported(chunk)`, `TooLarge` (over 2^28
+pixels) or an `fs.IoError` from `loadPng`.
+
+Encoding writes 8-bit RGB, or RGBA when a pixel is not opaque
+(`PngColor.Auto`, the default; `Rgb` and `Rgba` force one), with one IDAT
+chunk. Each row takes the filter whose output has the smallest sum of
+absolute values, libpng's heuristic. `rgba()` and `Image.fromRgba(w, h,
+bytes)` move pixels in and out as bytes.
+
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
@@ -439,8 +513,15 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, compression (`gzip`), cookies, streaming bodies (a body is read
+HTTP/2, cookies, streaming bodies (a body is read
 into memory whole), and a handler cannot recover from a panic.
+
+**gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
+`deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
+`Content-Length` from `fields`; a body that fails to decode is
+`HttpError.BadResponse`. A request that sets `Accept-Encoding` itself gets
+the body as sent. On the server, `resp.gzipFor(req)` gzips a body of 1 KiB
+or more when the request accepts gzip, and adds `Vary: Accept-Encoding`.
 
 **Reliable UDP** (`{ proto: .udp, reliable: true }`, both sides): each
 message is numbered and acknowledged; the sender resends it every 25 ms

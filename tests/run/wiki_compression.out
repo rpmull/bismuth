@@ -1,0 +1,4 @@
+log: 15390 bytes, gzipped 1218
+same after the round trip: true
+streamed: 15390 bytes, complete true
+checker.png: 198 bytes, 64x64, corner Color { r: 40, g: 40, b: 60, a: 255 }

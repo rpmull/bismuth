@@ -20,7 +20,7 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 
 Recently finished: game maths (`std.noise`, distributions and weighted
 choice in `std.rand`, `std.collision` with a grid and an AABB tree;
-[Game maths](Game-Math.md)); running programs with `std.os.process` (arguments as a
+[Game maths](Game-Math.md)); deflate, zlib and gzip (`std.io.compression`, streamed too) and PNG decoding and encoding in `std.gfx.image`, with gzip bodies in the HTTP client; running programs with `std.os.process` (arguments as a
 list with no shell, pipes, exit codes and signals, environment and working
 directory, on Linux, macOS and Windows); shaders written in Bismuth (#17); C#-style dotted namespaces for imports, with the
 standard library under `std` (`import std.net.http;`); native Wayland
@@ -57,7 +57,7 @@ done.)
 |---|---|
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
 | `net` `codec: .json` and `tickRate` | accepted and reserved |
-| HTTP/2, `gzip`, cookies, streaming request/response bodies | not yet; bodies are read whole into memory |
+| HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported) |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
 | A glTF loader for meshes and scenes | planned on top of `std.collision` and the JSON module |

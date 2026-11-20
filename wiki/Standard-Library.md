@@ -119,6 +119,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
+| `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
 | `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
@@ -128,7 +129,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.rand` | a seedable fast PRNG: unbiased ranges, normal, exponential and Poisson distributions, weighted choice, shuffles, random points | [System modules](System-Modules.md#rand), [Game maths](Game-Math.md#randomness) |
 | `std.noise` | seedable Perlin, OpenSimplex2, value and cellular noise; fbm, ridged, turbulence | [Game maths](Game-Math.md#noise) |
 | `std.collision` | 2D and 3D overlap tests, closest points, ray casts, SAT, a uniform grid and a dynamic AABB tree | [Game maths](Game-Math.md#collision) |
-| `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
+| `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output, PNG in and out | [System modules](System-Modules.md#image), [PNG](Compression-and-Images.md#png) |
 | `std.db.sqlite` | SQLite databases through the system's library: parameters, rows into structs, transactions | [Databases with SQLite](Databases.md) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |

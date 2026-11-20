@@ -244,6 +244,9 @@ fn main() {
 `savePpm(path)`. `Color.new(r, g, b, a = 255)`, `Color.gray(f32)`,
 `Color.rgbf(f32, f32, f32)`.
 
+PNG files load with `Image.loadPng(path)` and save with `savePng(path)`;
+see [Compression and images](Compression-and-Images.md#png).
+
 ## Loading libraries at run time
 
 `dl` is covered on the [C interop](C-Interop.md#loading-libraries-at-run-time)

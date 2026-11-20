@@ -534,7 +534,7 @@ Not implemented yet:
   [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
-  HTTP/2, HTTP compression and cookies, streaming HTTP bodies, and a
+  HTTP/2 and cookies, streaming HTTP bodies, and a
   Windows CA store for TLS (OpenSSL there needs `caFile` or
   `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
   ([stdlib.md](stdlib.md#networking)).

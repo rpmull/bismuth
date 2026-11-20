@@ -1,0 +1,6 @@
+gzip level 1: 887 bytes -> 305
+gzip level 6: 887 bytes -> 276
+gzip level 9: 887 bytes -> 276
+crc32 before 746e4018, after 746e4018
+png: 187 bytes, colour type 6 (RGBA), pixels match true
+gunzip a PNG: BadData

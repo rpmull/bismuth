@@ -19,6 +19,7 @@ on Linux, Windows and macOS and checks the output byte for byte.
 | `wordcount.bi` | strings: `split`, `trim`, `replace`, a word count in a `Map` |
 | `calendar.bi` | `import std.cli` and `std.time`: a `cal`-like month calendar with flags, ISO week numbers and month arithmetic |
 | `terrain.bi` | `std.noise`, `std.rand` and `std.collision`: an island from fractal noise, weighted random trees, a ray cast |
+| `compression.bi` | `import std.io.compression.gzip` and `std.gfx.image`: gzip a text and read it back, encode a sprite as PNG, CRC-32 checks |
 | `queries.bi` | `import std.linq`: lazy `where` / `orderBy` / `thenBy` / `groupBy` / `join` queries, collecting into a `SortedSet` |
 | `processes.bi` | `import std.os.process`: starting copies of itself as workers, arguments, piped stdin and stdout, exit codes |
 | `gui.bi` | `import std.ui`: an immediate-mode GUI driven by scripted clicks and typing, drawn on the CPU |
