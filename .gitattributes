@@ -1,3 +1,6 @@
 *.bi text eol=lf
 *.out text eol=lf
 *.sh text eol=lf
+*.png binary
+*.gz binary
+*.zz binary
