@@ -1,0 +1,23 @@
+arena: 16 players at 60.0 Hz, map canyon
+map is 256 by 128
+started on a Friday, 2026-11-20 at 18:00 UTC
+bot scout skill 3
+bot tank skill 5
+title = "arena"
+max_players = 16
+tick_rate = 60.0
+started = 2026-11-20T18:00:00Z
+
+[map]
+name = "mesa"
+size = [256, 128]
+night = true
+
+[[bots]]
+name = "scout"
+skill = 3
+
+[[bots]]
+name = "tank"
+skill = 5
+error: 3:1: expected , or ] in an array

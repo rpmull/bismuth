@@ -1,0 +1,8 @@
+09:14:02 WARN: disk 91% full on /dev/sda1
+09:17:11 ERROR: timeout after 30s talking to db-2
+address 10.0.0.7 at byte 105
+address 10.0.0.12 at byte 224
+2026-11-20 09:15:40 INFO login ***@example.com from 10.0.0.7
+errors: 1
+["disk", "db-2", "cache", "web"]
+bad pattern: unclosed group at position 0

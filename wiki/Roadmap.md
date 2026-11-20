@@ -42,6 +42,13 @@ back unless committed ([Databases with SQLite](Databases.md)). Not yet:
 user-defined SQL functions, the backup and incremental blob APIs, and
 sharing one connection between threads.
 
+Also new: regular expressions, `std.text.regex`: a Thompson NFA run
+by a lazy DFA, a Pike VM and a bounded backtracker, so every search is
+linear in the text ([Regular expressions](Regular-Expressions.md)). Left
+for later: Unicode classes (`\p{L}`), Unicode-aware `\w` and `\b`, and
+multi-character case folds; backreferences and look-around are left out
+on purpose, as they can't be matched in linear time.
+
 ### Suggested order of the graphics work
 
 1. Renderer slice 2 (#16)
@@ -56,12 +63,14 @@ done.)
 | Feature | Today |
 |---|---|
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
-| `net` `codec: .json` and `tickRate` | accepted and reserved |
+| `net` `codec: .json` and `tickRate` | accepted and reserved; `std.encoding.json` exists, but messages would need every type the binary codec sends (enums with data) to have a JSON form first |
 | HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported) |
 | A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
 | A glTF loader for meshes and scenes | planned on top of `std.collision` and the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
+| Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
+| Ogg Vorbis in `std.audio` | `decode` recognises Ogg files and returns `Unsupported`; WAV works. The decoder is a follow-up |
 | Gamepads on macOS (`std.gamepad`) | `gamepad.open` returns `Unsupported` (virtual pads work); IOKit HID is planned. Linux (evdev) and Windows (XInput) are done |
 
 ## Toolchain and compiler
@@ -105,6 +114,12 @@ done.)
   ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
   (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
   and BLAKE2, and SHA-256 on the CPU's SHA instructions.
+
+- **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
+  CSV rows and TOML tables into structs by field name, which needs the
+  compiler to give per-type field names (shared with the JSON work);
+  CSV over `net` streams (their reads are async); keeping comments and
+  layout when a TOML document is edited and written back; TOML 1.1.
 
 ## Open design questions
 

@@ -67,13 +67,19 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
+| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
+| `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
+| `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
+| `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
+| `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
+| `std.encoding.toml` | TOML 1.0: `parse(text) : Table ! TomlError`, `encode(table) : str`; `Table` (`get` `at(path)` `set` `has` `getStr` `getInt` `getFloat` `getBool` `getDateTime` `getArray` `getTable` `keys`, `for k, v in t`, `equals` `deepCopy`), `Array`, `Value` (`String` `Integer` `Float` `Boolean` `DateTime` `Array` `Table`; `asStr` ... `typeName` `str`), `DateTime` on `std.time`'s `Date` and `Time`; see [below](#toml) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
 
 ## collections
@@ -516,6 +522,249 @@ clock steps back, so they sort by creation and keep database indexes
 compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
 `{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
 has no random bytes, which no supported OS does.
+
+## json
+
+`import std.encoding.json;` then `json.parse(text)`. Parsing is one pass
+over the bytes: strings without escapes are copied in one go, nothing is
+allocated per character, and numbers are read without going through text
+again where the result is exact. It is strict RFC 8259: no comments,
+trailing commas, leading zeros, `NaN` or single quotes; strings must be
+valid UTF-8 with control characters escaped, and `\u` escapes must pair
+their surrogates. Nesting stops at 512 levels. A `JsonError` is
+`Syntax(line, col, message)` or, from `decode`, `Mismatch(line, col,
+message)`; `e.message()` is `"line:col: message"`, the column counted in
+characters.
+
+A number without a fraction or an exponent that fits in an `int` is an
+`Int`; every other number is a `Float` (a number too large for an f64 is an
+error). Floats are written in the shortest form that reads back as the
+same f64 (`0.1`, `1.0`, `1e+30`), so writing what was parsed gives the same
+values back; NaN and the infinities, which JSON can't hold, are written as
+`null`. Objects keep their members in order; a repeated key keeps both
+members, and lookups find the last, as JavaScript does.
+
+```bismuth
+let doc = json.parse(text)?;
+let mesh = doc["nodes"][0]["mesh"].int() ?? -1;   // a missing key or index gives Null
+for node in doc["nodes"] { print(node["name"].str() ?? "unnamed"); }
+var o = json.object();
+ref o.set("hp", json.Value.Int(100));
+print(json.pretty(o));
+```
+
+`v["key"]` and `v[i]` return a place, not a copy, so walking a large
+document costs nothing; on a missing member they give a shared `Null`
+(assign through `set`, not through a missing index). `v[i]` on an object is
+its i-th member's value. `items()` and `members()` are slices of an
+array's elements and an object's members.
+
+**Typed encoding.** `json.encode(value)` and `json.decode<T>(text)` go
+straight between JSON text and Bismuth values, through code the compiler
+generates for each type (`core.serialize` and `core.deserialize`, which
+call a `Writer`'s and a `Reader`'s methods). A struct is an object of its
+non-`priv` fields by name; `List<T>`, tuples, fixed arrays, vectors and
+matrices are arrays; `Map<str, V>` is an object; an enum without data is
+its variant's name; `T?` is `null` or the `T`; a `char` is a one-character
+string. Decoding, a missing field takes its default value (a `T?` field
+without one is `null`), `priv` fields take their defaults, members the
+struct has no field for are skipped, and a missing field without a
+default, a duplicate key, a number outside the field's type or ranged type,
+or an array of the wrong length is a `Mismatch` error at its position.
+Enums with data, `Shared<T>`, pointers and maps with non-`str` keys have
+no JSON form yet and are compile errors.
+
+## audio
+
+`import std.audio;` plays sounds through the OS's own audio API and mixes
+them on a thread of its own.
+
+```bismuth
+let dev = audio.open()?;                       // the default output device
+defer dev.close();
+let hit = audio.load("hit.wav")?;
+let v = dev.play(hit, { volume: 0.8, pan: -0.3, pitch: 1.2 });
+let music = dev.play(audio.load("theme.wav")?, { looping: true });
+music.setVolume(0.5);
+```
+
+**Backends.** On Linux, PulseAudio's simple API (`libpulse-simple.so.0`,
+which PipeWire's pulse server also serves), then ALSA (`libasound.so.2`,
+the `default` device, or `Options.device`, or `BISMUTH_ALSA_DEVICE`);
+both are loaded at run time, as OpenSSL is for TLS, so a program starts
+on any machine and `open` returns `AudioError.NoDevice` where there is no
+sound server or card. On Windows, WASAPI in shared mode, event-driven,
+through COM vtable calls (`std.interop.com`); the stream asks for 32-bit
+float at the mixer's rate and lets Windows convert, else takes the
+device's mix format. macOS has no device backend yet (`Unsupported`).
+`BISMUTH_AUDIO=pulse|alsa|wasapi|offline` overrides `Auto`. ALSA's error
+messages are silenced while it is in use.
+
+**The mixer** runs at the device's rate (48 kHz by default) in 32-bit
+float stereo and converts each pass to the device's format: `F32`, `I16`,
+`I24`, `I32` or `U8`, little-endian, any channel count (mono is the
+average of left and right; channels past the second are silent). Each
+voice reads its source with a 32.32 fixed-point position, so pitch
+changes and loops are exact, with linear (default) or Catmull-Rom cubic
+interpolation (`interp: audio.Interp.Cubic`). Mono sources pan with
+constant power (centre is -3 dB per side), stereo ones by balance.
+Volume, pan and stop ramp over one pass (`periodFrames`, 10 ms by
+default), so they don't click. Output is clipped to -1..1. The mixing
+path calls no libm, so a mix is bit-identical on every OS.
+
+**Voices and streams** are handles: a voice that has finished, been
+stopped or whose device was closed ignores every call, and the device's
+memory goes with its last handle. `queue(channels, rate)` returns a
+`Stream` that plays what `push` gives it (silence while empty, ending
+after `finish` once drained); `stream(channels, rate, feed)` calls `feed`
+on the mixer thread to append up to `frames` frames, until it returns
+false. A stream has its own rate and is resampled like a sound. The
+mixer's mutex is held while a pass is mixed, so device calls wait at most
+that long, and `feed` must not call into the device.
+
+**Offline rendering.** `audio.offline(rate, channels, sample)` (or
+`backend: Offline`) opens a device whose backend renders into memory:
+`render(frames)` mixes that many frames, `output()` takes the bytes.
+Tests use it to check mixes byte for byte without a sound card. Other
+outputs extend `Backend` (`open`, `wait`, `lock`, `commit`, `close`,
+`name`, `realtime`) and open with `openWith([new MyBackend { ... }])`.
+
+**Decoding.** `decodeWav` reads RIFF WAVE: PCM at 8, 16, 24 and 32 bits,
+32- and 64-bit float, and `WAVE_FORMAT_EXTENSIBLE`; more than two
+channels fold to the first two. `decode` and `load` pick the format by
+signature; Ogg Vorbis is recognised but not decoded yet
+(`AudioError.Unsupported`).
+
+## csv
+
+`import std.encoding.csv;` reads and writes comma-separated values as RFC
+4180 defines them: quoted fields, doubled quotes inside them, line breaks
+inside quotes, and rows ending in CRLF or LF. `Options` sets the
+`delimiter` and `quote` (ASCII `char`s), `header: true` (the first record
+names the columns) and the `mode`; blank lines are skipped and a UTF-8
+byte order mark is dropped.
+
+```bismuth
+var r = csv.parse(text, { header: true });
+let names = ref r.header()?;                // Slice<str>
+let age = r.column("age") ?? 1;
+for row in r {
+    total += row[age].parseInt().or(0);      // row[i] is a Field
+    print(row.field("name")?.str() ?? "?");
+}
+if r.err() != null { /* a for loop stops at the first error */ }
+```
+
+A `Row` and its `Field`s are views into the reader's buffer: reading a
+record allocates nothing per field, and a field is copied only when
+`str()` (or `toList()`) asks for it. A field with doubled quotes is
+unescaped into a scratch buffer the reader reuses. A row is valid until
+the next read. `ref r.read()` returns `Row? ! CsvError`, null at the end;
+`for row in r` stops at the first error and keeps it in `r.err()`. A
+`Reader` is a handle, so the copy a `for` loop takes shares its position.
+`fromFile(f)` reads an open `fs.File` in chunks, holding only the record
+being read; a record that runs past a chunk is read again once the next
+chunk is in.
+
+`.strict` (the default) rejects a quote inside an unquoted field, text
+after a closing quote, a quote that is never closed, and a record whose
+field count differs from the first record's. `.lenient` takes stray
+quotes as text, runs an unclosed quote to the end of the input and allows
+ragged rows. Errors are `CsvError.Syntax(line, col, why)`, or an
+`IoError` from the file; `message()` gives `line:col: why`, with the
+column counted in characters.
+
+`writer(opts)` builds text in memory. `field(s)` quotes a field when it
+holds the delimiter, the quote or a line break; `value(v)` writes any
+value as `"{v}"` would; `endRow()` ends the row with `\n` (`\r\n` with
+`crlf: true`). A row of one empty field is written `""`, so it doesn't
+read back as a blank line. `take()` hands over the text and `flush(ref f)`
+writes it to a file.
+
+## toml
+
+`import std.encoding.toml;` reads TOML 1.0 into a tree and writes it back.
+
+```bismuth
+let cfg = toml.parse(text)?;                 // Table ! TomlError
+let port = cfg.at("server.port")?.asInt() ?? 8080;
+for k, v in cfg { print("{k} = {v.str()} ({v.typeName()})"); }
+var server = cfg.getTable("server") ?? toml.Table.new();
+ref server.set("port", toml.Value.Integer(9090));   // cfg shares server
+print(toml.encode(cfg));
+```
+
+`Value` is an enum of `String`, `Integer` (`int`), `Float` (`f64`, with
+`inf` and `nan`), `Boolean`, `DateTime`, `Array` and `Table`. A
+`DateTime` keeps its `kind` (`OffsetDateTime`, `LocalDateTime`,
+`LocalDate`, `LocalTime`) beside a `std.time` `Date` and `Time` and an
+offset in seconds; `local()` gives a `time.DateTime` and `instant()` the
+`time.Timestamp` of an offset date-time. A `Table` keeps keys in the
+order they were added. Tables and arrays are handles: copying one shares
+it, so walking a tree copies nothing and changes made through a copy show
+in the document; `deepCopy()` copies. `equals` compares deeply.
+
+The parser checks all of TOML 1.0: the four string kinds (a newline right
+after the opening `"""` or `'''` is dropped, and CRLF in a multi-line
+string becomes LF), integers with `_` and `0x`, `0o` or `0b` (range
+checked), floats, dates and times (ranges, leap years), UTF-8, and the
+rules on defining tables: no duplicate keys, no `[table]` twice, no
+`[table]` for a table made by dotted keys, no dotted keys into a table
+made by a header, nothing added to inline tables or to arrays not made by
+`[[ ]]`. Errors are `TomlError.Syntax(line, col, why)`. It passes every
+TOML 1.0 case of [toml-test](https://github.com/toml-lang/toml-test)
+v1.6.0 (185 valid, 371 invalid); they are in `tests/run/toml-test`,
+under its MIT licence (`tests/run/toml-test/LICENSE`).
+
+`encode` writes a table's plain values first, then a `[header]` for each
+table inside it and `[[header]]`s for each array of tables; a table
+holding only tables gets no header of its own. Comments and the input's
+layout are not kept. What it writes parses back to an equal tree.
+
+## regex
+
+`import std.text.regex;` then `let re = regex.compile(r"(\d+)-(\d+)")?;`.
+Write patterns as raw strings: in a normal string `{` interpolates. The
+guide is [wiki/Regular-Expressions.md](../wiki/Regular-Expressions.md).
+
+| Item | What |
+|---|---|
+| `compile(str) : Regex ! RegexError` | parses and compiles a pattern; `RegexError.Syntax(pos, message)` with `pos` a byte offset in the pattern, or `TooBig(size)` past 50,000 instructions; `e.message()` is one line |
+| `escape(str) : str` | backslashes the metacharacters, so the result matches the text itself |
+| `Regex` | `isMatch(hay)`; `find(hay)` and `findAt(hay, from) : Match?` (the leftmost match at or after byte `from`); `findAll(hay)` (an iterator of `Match`); `captures(hay)`, `capturesAt(hay, from) : Captures?` and `capturesAll(hay)`; `replace(hay, template)`, `replaceAll`, `replaceN(hay, template, n)` (`n < 0`: all), `replaceAllWith(hay, fn(view Captures) : str)`; `split(hay)`, `splitN(hay, n)`; `pattern()`, `groupCount()` (without group 0), `groupNames()` (`""` for unnamed groups), `groupIndex(name) : int?`; `fresh()`. Interpolates as its pattern |
+| `Match` | `start`, `end` (byte offsets, `end` exclusive), `text()`, `len()`, `isEmpty()`; interpolates as its text |
+| `Captures` | `len()` (groups, group 0 included), `get(i) : Match?`, `name(n) : Match?`, `text(i)` (`""` when the group took no part), `start(i)`, `end(i)` (-1 then), `expand(template, ref StrBuf)` |
+
+Syntax: literals and `\` escapes (`\t \n \r \f \v \a \e`, `\x41`,
+`\x{1F600}`, `\u00e9`, any punctuation); `.` (any character but `\n`,
+any with `(?s)`); sets `[a-z]`, `[^...]`, with `\d \w \s \D \W \S` and
+POSIX classes `[[:alpha:]]`, `[[:^digit:]]` (`alnum alpha ascii blank cntrl
+digit graph lower print punct space upper word xdigit`) inside; `^ $`
+(text, or line with `(?m)`), `\A \z`, `\b \B`; groups `(x)`, `(?<name>x)`,
+`(?P<name>x)`, `(?:x)`; `x|y`; `* + ? {n} {n,} {n,m}` (counts up to 1000),
+each lazy with a trailing `?`; flags `(?imsx)`, `(?i:x)`, `(?-i)`. `\d \w
+\s \b` and the POSIX classes are ASCII; `(?i)` folds case with Unicode's
+simple folds (Latin, Greek, Cyrillic, Armenian, Georgian, Glagolitic,
+Coptic, fullwidth and Deseret letters, and the Kelvin and Ångström signs).
+Not supported, each refused by `compile` with its own message:
+backreferences, look-around, atomic groups, possessive repetition, `\p`
+Unicode classes.
+
+Matching is leftmost-first, as in Perl, Python, Go and Rust. `findAll`,
+`replaceAll` and `split` skip an empty match that starts where the
+previous match ended. Offsets are bytes and always fall between
+characters; bytes that are not valid UTF-8 match no set, not even `.`.
+
+Every search is linear in the text. The pattern compiles to a Thompson
+NFA (and a reversed copy); a search first looks for a literal prefix, or
+a literal every match must contain, with `memchr`; then a lazy DFA, whose
+states are built as needed and kept in the `Regex`, runs forward to the
+end of the leftmost match and backward over the reversed program to its
+start; groups come from a bounded backtracker for short matches and a
+Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
+and leaves that search to the Pike VM. Copies of a `Regex` share its
+caches, so a `Regex` is not for use by two threads at once: give each its
+own `fresh()` copy.
 
 ## Compiler intrinsics
 

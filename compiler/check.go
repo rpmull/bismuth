@@ -204,6 +204,10 @@ type Checker struct {
 
 	writesMemo map[*FuncInst]*fnWrites // see checkTaskSharing
 
+	// serdeDefaults are struct fields' default values, checked for
+	// core.deserialize to fill missing fields with (check_serde.go)
+	serdeDefaults map[*Field]Expr
+
 	cfg *Config
 	// declared but unused warnings etc.
 	structList []*StructT
@@ -1198,6 +1202,12 @@ var protocolHooks = map[string]bool{"drop": true, "clone": true, "format": true}
 func (c *Checker) resolveVirtuals(s *StructT) {
 	if s.virtDone {
 		return
+	}
+	// the base and the own methods are known only once s is resolved (a
+	// std struct may first be met here, by a call through its base)
+	c.resolveStruct(s)
+	if s.virtDone {
+		return // resolveStruct did it
 	}
 	s.virtDone = true
 	b := s.Base

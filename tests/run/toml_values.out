@@ -1,0 +1,78 @@
+title Bismuth "server"
+ints 31 493 165 9223372036854775807 -9223372036854775808
+ratio 6.02e+23 port as float 8080.0
+limits inf -inf nan -0.0 1000.5 (5 float)
+started 2026-11-20T09:30:00.25+01:00 kind OffsetDateTime hour 9 ms 250 offset 3600s, a Friday, unix 1795163400
+local: 2026-11-20T09:30:00 is datetime-local
+day: 2026-02-28 is date-local
+alarm: 07:15:30.5 is time-local
+motd Welcome, friend.|Line two has ""quotes"".<tab>Tabbed.
+path C:\temp\no escapes
+tls true cert cert.pem body 1048576
+missing true true wrong type true
+user ada with 2 roles, editor -
+user lin with 0 roles, editor hx
+title:string version:integer mask:integer flags:integer big:integer small:integer ratio:float limits:array started:datetime local:datetime-local day:date-local alarm:time-local motd:string path:string server:table users:array
+title = "Bismuth \"server\""
+version = 31
+mask = 493
+flags = 165
+big = 9223372036854775807
+small = -9223372036854775808
+ratio = 6.02e+23
+limits = [inf, -inf, nan, -0.0, 1000.5]
+started = 2026-11-20T09:30:00.25+01:00
+local = 2026-11-20T09:30:00
+day = 2026-02-28
+alarm = 07:15:30.5
+motd = "Welcome, friend.\nLine two has \"\"quotes\"\".\tTabbed."
+path = "C:\\temp\\no escapes"
+
+[server]
+host = "0.0.0.0"
+port = 8080
+
+[server.tls]
+enabled = true
+cert = "cert.pem"
+
+[server.limits]
+body = 1048576
+
+[[users]]
+name = "ada"
+roles = ["admin", "dev"]
+
+[[users]]
+name = "lin"
+roles = []
+
+[users.profile]
+shell = "bash"
+
+[users.profile.editor]
+name = "hx"
+round trip equal true
+name = "demo \"one\"\n"
+"odd key" = 2
+
+[db]
+ports = [5432, 1.5, 2026-01-02]
+user = "root"
+snapshot { name = "demo \"one\"\n", "odd key" = 1, db = { ports = [], user = "root" } }
+equal false true
+dup key: 3:1: duplicate key a
+dup table: 3:1: table x is already defined
+dotted then header: 3:1: table fruit.apple is already defined
+header then dotted: 4:1: cannot add keys to b: it is defined elsewhere
+inline is closed: 2:1: cannot add to the inline table a
+static array: 2:1: a is already defined as an array
+bad value: 2:5: expected a value
+bad date: 1:5: invalid date
+bad escape: 1:6: unknown escape
+overflow: 1:5: integer out of range
+leading zero: 1:5: leading zeros are not allowed
+no newline: 1:7: expected the end of the line
+utf-8 column: 1:9: expected the end of the line
+crlf ok: ok { a = 1, b = "x\ny" }
+bare cr: 1:6: carriage return without a line feed

@@ -1,6 +1,10 @@
 package compiler
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
 
 // Checking of struct inheritance and virtual methods (see lower_virtual.go
 // for how they are compiled).
@@ -40,17 +44,23 @@ func structUpcast(from, to Type) bool {
 	return ok && ok2 && fs != ts && fs.Extends(ts)
 }
 
-// resolveFamilies resolves every non-generic struct of the user's modules
-// before any function is checked, so each struct knows all the structs
-// that extend it (calls are compiled knowing every override), and checks
-// the virtual methods of each family.
+// resolveFamilies resolves every non-generic struct of the user's modules,
+// and every struct of the loaded std modules that extends another, before
+// any function is checked, so each struct knows all the structs that
+// extend it (calls are compiled knowing every override), and checks the
+// virtual methods of each family.
 func (c *Checker) resolveFamilies() {
 	var poly []*StructT
-	for _, m := range c.userMods() {
+	for _, m := range c.familyMods() {
 		c.mod = m
 		for _, f := range m.Files {
 			for _, sd := range f.Structs {
 				if len(sd.TypeParams) > 0 {
+					continue
+				}
+				// a std struct that extends nothing is resolved when used:
+				// only those extending another add to a family
+				if m.IsStd && sd.Base == nil {
 					continue
 				}
 				st := c.instStruct(sd, nil)
@@ -85,6 +95,20 @@ func (c *Checker) resolveFamilies() {
 			}
 		}
 	}
+}
+
+// familyMods are the user's modules, then the std modules loaded so far,
+// in name order: the modules whose structs can form families.
+func (c *Checker) familyMods() []*Module {
+	mods := c.userMods()
+	var std []*Module
+	for k, m := range c.mods {
+		if !strings.HasPrefix(k, "main:") && m.IsStd {
+			std = append(std, m)
+		}
+	}
+	sort.Slice(std, func(i, j int) bool { return std[i].Name < std[j].Name })
+	return append(mods, std...)
 }
 
 // checkInheritedHooks rejects a struct that would copy a base's state

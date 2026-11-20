@@ -1,0 +1,36 @@
+# A server's configuration
+title = 'Bismuth "server"'
+version = 0x1F
+mask = 0o755
+flags = 0b1010_0101
+big = 9_223_372_036_854_775_807
+small = -9223372036854775808
+ratio = 6.02e23
+limits = [inf, -inf, nan, -0.0, 1_000.5]
+started = 2026-11-20T09:30:00.250+01:00
+local = 2026-11-20 09:30:00
+day = 2026-02-28
+alarm = 07:15:30.5
+motd = """
+Welcome, \
+    friend.
+Line two has ""quotes"".\tTabbed."""
+path = '''C:\temp\no escapes'''
+
+[server]
+host = "0.0.0.0"
+port = 8080
+tls.enabled = true
+tls.cert = "cert.pem"
+
+[server.limits]
+body = 1_048_576
+
+[[users]]
+name = "ada"
+roles = ["admin", "dev"]
+
+[[users]]
+name = "lin"
+roles = []
+profile = { shell = "bash", editor.name = "hx" }

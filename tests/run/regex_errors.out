@@ -1,0 +1,48 @@
+(abc: unclosed group at position 0
+abc): unmatched ) at position 3
+a(b(c)d: unclosed group at position 1
+[abc: unclosed character class at position 0
+[^: unclosed character class at position 0
+[]: unclosed character class at position 0
+[z-a]: invalid range: its end comes before its start at position 1
+[a-\d]: invalid range: a class can't end it at position 1
+[[:alfa:]]: unknown POSIX class [:alfa:] at position 1
+*a: repetition without an expression at position 0
+a|+: repetition without an expression at position 2
+(?:?): repetition without an expression at position 3
+{2}: repetition without an expression at position 0
+a{2,1}: repeat counts out of order at position 1
+a{1001}: repeat count above 1000 at position 1
+a{2}{1001,}: repeat count above 1000 at position 4
+a++: possessive repetition is not supported at position 2
+a\: trailing backslash at position 1
+\q: invalid escape at position 0
+\1: backreferences are not supported at position 0
+(a)\1: backreferences are not supported at position 3
+\pL: Unicode classes (\p) are not supported at position 0
+\x4: invalid code point escape at position 0
+\x{110000}: invalid code point escape at position 0
+\x{D800}: invalid code point escape at position 0
+\x{12: unclosed code point escape at position 0
+(?=a): look-ahead is not supported at position 0
+(?!a): look-ahead is not supported at position 0
+(?<=a): look-behind is not supported at position 0
+(?<!a): look-behind is not supported at position 0
+(?>a): atomic groups are not supported at position 0
+(?z): unknown flag at position 2
+(?i: unclosed group at position 0
+(?): missing flags at position 2
+(?-): missing flags at position 3
+(?i-m-s): flags negated twice at position 5
+(?<name: unclosed group name at position 3
+(?<>a): empty group name at position 3
+(?<1a>a): invalid character in group name at position 3
+(?<a-b>a): invalid character in group name at position 4
+(?<x>a)(?P<x>b): duplicate group name x at position 11
+((((((((((a{1000}){1000}))))))))): pattern too large: 50013 instructions, more than 50000
+300 (: groups nested too deeply at position 200
+a{,2}: compiled
+a{x: compiled
+(?i)(?-i)a: compiled
+[a-]: compiled
+\_\-\ : compiled

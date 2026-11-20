@@ -1,0 +1,31 @@
+rfc: [["a", "b", "c"], ["1", "x,y", "say \"hi\""], ["2", "two\r\nlines", ""]]
+lf: [["a", "b"], ["1", "2"]]
+no final newline: [["a", "b"], ["1", "2"]]
+blank lines: [["a", "b"], ["1", "2"]]
+empty fields: [["", "", ""], ["", "x", ""]]
+one empty field: [[""]]
+bom: [["a", "b"], ["1", "2"]]
+tabs: [["a", "b c", "d\te"]]
+semicolons: [["1", "2,5", "3"]]
+single quotes: [["a,b", "it's"]]
+lone cr: [["a\rb", "c"]]
+utf-8: [["größe", "naïve, café"]]
+bare quote: error 2:4: quote in an unquoted field
+after quote: error 2:5: text after a closing quote
+unclosed: error 2:3: quoted field is not closed
+field count: error 3:1: record has 1 fields, the first had 2
+column in chars: error 1:4: quote in an unquoted field
+after multiline: error 2:3: text after a closing quote
+lenient bare quote: [["a", "b"], ["x", "y\"z"]]
+lenient inner quotes: [["say \"hi\" now", "x"]]
+lenient unclosed: [["a", "de\nf\n"]]
+lenient ragged: [["a", "b"], ["1"], ["1", "2", "3"]]
+header ["name", "age", "city"], age is column 1
+line 2: Ada (3 bytes) eq Ada true city London missing true past end true
+line 3: Lin, Jr. (8 bytes) eq Ada false city New
+York missing true past end true
+line 5: Grace (5 bytes) eq Ada false city Arlington missing true past end true
+ages 162
+fields before the error 4, error 3:3: quoted field is not closed
+int 42 | int -7 | ParseError.Invalid("x") | int 9223372036854775807 | int -9223372036854775808 | float 9.223372036854776e+18 | float 2500.0 | float 1.25 | ParseError.Empty
+file: 102783 bytes, 3000 rows, sum 4498500, 429 multi-line, lines ok true

@@ -1,0 +1,3 @@
+default device: ok
+CoreAudio: refused
+offline: offline 44100 Hz 1 ch I16

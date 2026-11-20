@@ -1,0 +1,33 @@
+tone: 1500 frames, 1 channel at 44100 Hz, 34013 us
+stereo: 300 frames, 2 channels at 22050 Hz
+1ch F32: 10000 bytes, fnv e6f9b7, 2500 frames, 1 playing
+1ch I16: 5000 bytes, fnv 423ee75, 2500 frames, 1 playing
+1ch I24: 7500 bytes, fnv 1a4ca87c, 2500 frames, 1 playing
+1ch I32: 10000 bytes, fnv cf6bc362, 2500 frames, 1 playing
+1ch U8: 2500 bytes, fnv 6b4726ca, 2500 frames, 1 playing
+2ch F32: 20000 bytes, fnv c9db66b1, 2500 frames, 1 playing
+2ch I16: 10000 bytes, fnv 858c46cc, 2500 frames, 1 playing
+2ch I24: 15000 bytes, fnv 34ae35a0, 2500 frames, 1 playing
+2ch I32: 20000 bytes, fnv 21c79252, 2500 frames, 1 playing
+2ch U8: 5000 bytes, fnv 36a0b897, 2500 frames, 1 playing
+4ch F32: 40000 bytes, fnv 64d23091, 2500 frames, 1 playing
+4ch I16: 20000 bytes, fnv 7a9c44fc, 2500 frames, 1 playing
+4ch I24: 30000 bytes, fnv 96a95b10, 2500 frames, 1 playing
+4ch I32: 40000 bytes, fnv 4f083e92, 2500 frames, 1 playing
+4ch U8: 10000 bytes, fnv bf27e4cf, 2500 frames, 1 playing
+centre: 11585 11585
+pan ramp: 12785 8689 .. 16383 0
+master 0.5: 8192 0
+paused: 0 0, position 10, playing true
+seek to 60: 16384 16384 0 0, playing false, position -1
+after the end: playing 0
+clipped: 32767 -32767 32767
+stopAll: playing 0
+queue: 101 frames left, playing true
+underrun: 2 frames left, playing true
+finished: 0 frames left, playing false
+queue output: 4816 bytes, fnv afc4ce6b
+stream: made 753, playing true
+stream: playing false, voices 0
+stream output: 10000 bytes, fnv 12822c95
+render after close: true, backend 

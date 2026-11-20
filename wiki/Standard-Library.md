@@ -120,6 +120,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
+| `std.encoding.json` | JSON values (parse, walk, build, write) and `encode`/`decode<T>` of structs | [JSON](JSON.md) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
 | `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
@@ -138,7 +139,12 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
 | `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
+| `std.audio` | sound playback: a mixer thread, voices and streams, WAV; PulseAudio, ALSA, WASAPI, offline | [Audio](Audio.md) |
+| `std.interop.com` | calling COM objects through their vtables (Windows) | [Audio](Audio.md#backends) |
+| `std.text.regex` | regular expressions: linear-time search, groups, replace, split | [Regular expressions](Regular-Expressions.md) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
+| `std.encoding.csv` | CSV: a streaming reader with views into its buffer, strict and lenient modes, a writer | [Data formats](Data-Formats.md#csv) |
+| `std.encoding.toml` | TOML 1.0: a parser into a tree of values, and a writer | [Data formats](Data-Formats.md#toml) |
 | `std.ui` | an immediate-mode GUI: windows, layout, widgets, TrueType text, a CPU renderer | [User interfaces](User-Interfaces.md) |
 
 ## Compiler intrinsics

@@ -1,0 +1,4 @@
+id,text,note\n1,plain,\n2,"a,b","say ""hi"""\n3,"two\nlines","cr\rhere"\n4, spaces kept ,""""""\n""\n5,2.5,true\n
+[["id", "text", "note"], ["1", "plain", ""], ["2", "a,b", "say \"hi\""], ["3", "two\nlines", "cr\rhere"], ["4", " spaces kept ", "\"\""], [""], ["5", "2.5", "true"]]
+"a	b"	c,d	e\r\nx		y\r\n then 0 bytes
+file sum 499500 want 499500 fields ok true
