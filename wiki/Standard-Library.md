@@ -125,7 +125,9 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
 | `std.time` (calendar) | dates, times, Unix timestamps, time zones (IANA, fixed, POSIX rules), RFC 3339, `strftime` | [Dates and times](Dates-and-Times.md) |
 | `std.cli` | command-line flags, positional arguments, subcommands, `--help` and suggestions | [Command-line flags](Command-Line-Flags.md) |
-| `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
+| `std.rand` | a seedable fast PRNG: unbiased ranges, normal, exponential and Poisson distributions, weighted choice, shuffles, random points | [System modules](System-Modules.md#rand), [Game maths](Game-Math.md#randomness) |
+| `std.noise` | seedable Perlin, OpenSimplex2, value and cellular noise; fbm, ridged, turbulence | [Game maths](Game-Math.md#noise) |
+| `std.collision` | 2D and 3D overlap tests, closest points, ray casts, SAT, a uniform grid and a dynamic AABB tree | [Game maths](Game-Math.md#collision) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |

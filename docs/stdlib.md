@@ -50,7 +50,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
 | `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
-| `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
+| `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `next32` `below(n)` `range(lo, hi)` `index(n)` (unbiased, Lemire's method) `float` `float32` `uniform` `chance` `bernoulli` `normal` `exponential` `poisson` `shuffle` `choose` `inCircle` `onCircle` `inSphere` `onSphere` `inDisc`; `Weighted.new(weights) : Weighted ! WeightError` with `sample(ref rng)` (alias method); global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)`; see [below](#rand) |
+| `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
+| `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
@@ -283,6 +285,104 @@ XInput DLL), `Failed(why)` (out of pad numbers) and `BadMapping(why)`.
 Reading `/dev/input` needs the access logind gives the seat's user to
 joysticks, or the `input` group; nodes that can't be read are skipped and
 tried again when their permissions change.
+
+## rand
+
+`import std.rand;`, then `var rng = rand.Rng.new(seed);` and call its
+methods with `ref`. The generator is xoshiro256** seeded through
+splitmix64. Everything in the module uses integer arithmetic and IEEE
+`+ - * /` and square roots only: `ln` and `exp` are fdlibm's algorithms
+written out in the module rather than the C library's, so a seed gives
+the same numbers on Linux, Windows and macOS, on x86-64 and arm64, and at
+every optimization level.
+
+| Method | What |
+|---|---|
+| `below(n) : u64` | uniform in [0, n), with no modulo bias (Lemire's multiply-and-reject; one 64-bit multiply when n fits in 32 bits) |
+| `range(lo, hi) : int`, `index(n) : int` | uniform in [lo, hi] (both ends), and in [0, n); `below`, `range` and `index` panic on an empty range |
+| `float() : f64`, `float32() : f32`, `uniform(lo, hi) : f64` | uniform in [0, 1) from 53 or 24 random bits, and in [lo, hi) |
+| `chance(p)`, `bernoulli(p)` | true with probability p |
+| `normal(mean = 0, sd = 1) : f64` | Marsaglia's polar form of Box-Muller; the second value of each pair is kept for the next call |
+| `exponential(rate = 1) : f64` | mean 1 / rate |
+| `poisson(mean) : int` | Knuth's product method below 10, Hormann's transformed rejection (PTRS) from 10 up |
+| `shuffle(ref list)`, `choose(list) : T?` | Fisher-Yates in place; a copy of a random element, null when empty |
+| `inCircle(r)`, `onCircle(r) : vec2` | uniform in the disc and on the circle of radius r (rejection, no trigonometry) |
+| `inSphere(r)`, `onSphere(r) : vec3` | uniform in the ball and on the sphere (Marsaglia 1972) |
+| `inDisc(center, normal, r) : vec3` | uniform on a flat disc facing normal |
+
+`rand.Weighted.new(weights)` builds Vose's alias table in O(n) and returns
+`Weighted ! WeightError` (`Empty`, `Invalid(index)` for a negative, NaN
+or infinite weight, `ZeroTotal`); `w.sample(ref rng)` then picks index i
+with probability `weights[i] / total` in O(1).
+
+## noise
+
+`import std.noise;`, then `let n = noise.Noise.new(seed);`. A `Noise`
+holds its seed, Perlin's permutation and OpenSimplex2's gradient tables
+(about 1.3 KB), built once; sampling allocates nothing, and methods take
+it by `view`. Every function has `(x, y)`, `(x, y, z)`, `vec2` and `vec3`
+forms, takes and returns `f32`, and uses no libm, so a seed gives the same
+values on every platform.
+
+| Method | What |
+|---|---|
+| `perlin` | Ken Perlin's improved gradient noise (2002), about [-1, 1]; repeats every 256 units |
+| `simplex` | OpenSimplex2 (KdotJPG's patent-free simplex-style noise), about [-1, 1], no repeat; 3D uses the lattice's general orientation |
+| `simplexXY(x, y, z)` | 3D OpenSimplex2 oriented for good XY slices: 2D maps that change along z (height or time) |
+| `value` | random values at integer points, blended with Perlin's quintic, in [-1, 1] |
+| `cellular(.., metric = .Euclidean, jitter = 1.0) : Cell` | Worley noise: `f1` and `f2`, the distances to the nearest and second nearest feature point, and `id`, a hash of the nearest point's cell (`value()` maps it to [0, 1)). `Metric` is `Euclidean`, `EuclideanSq`, `Manhattan` or `Chebyshev`; jitter (0 to 1) is how far points stray from their cell's center. F1 and F2 are exact: after the 3x3 (3x3x3) block, rings further out are searched while they could hold a nearer point |
+| `fbm(.., Fractal)` | fractal Brownian motion, about [-1, 1] |
+| `ridged(.., Fractal)` | ridged multifractal, in [0, 1] |
+| `turbulence(.., Fractal)` | the sum of absolute octaves, in [0, 1] |
+
+`Fractal { basis = .Simplex, octaves = 5, lacunarity = 2.0, gain = 0.5 }`
+picks the basis (`Perlin`, `Simplex` or `Value`); each octave gets its own
+seed (or offset, for Perlin), so octaves don't line up at the origin. On
+an x86-64 desktop one sample takes about 11 ns for 2D Perlin, 16 ns for
+2D OpenSimplex2, 25 ns for 3D OpenSimplex2 and 80 ns for 2D cellular.
+
+## collision
+
+`import std.collision;`. Shapes are plain structs on `vec2` and `vec3`,
+passed by copy; overlap tests count touching as overlapping.
+
+| Type | Methods |
+|---|---|
+| `Aabb2 { min, max }`, `Aabb3` | `new` `around(center, half)` `of(points)` `center` `half` `size` `area`/`perimeter` (2D), `volume`/`surfaceArea` (3D) `contains(point or box)` `overlaps(box, Circle or Sphere)` `union` `grown(m)` `closestPoint` |
+| `Circle { center, radius }`, `Sphere` | `contains` `overlaps(Circle/Sphere, box, capsule)` `bounds` `closestPoint` |
+| `Capsule2 { a, b, radius }`, `Capsule3` | `overlaps(capsule, Circle/Sphere)` `contains` `bounds` `segment` |
+| `Segment2 { a, b }`, `Segment3` | `closestPoint(p)`; `closestPoints(other) : (p, q)` (Ericson 5.1.9); `Segment2.intersect(other) : vec2?` (collinear overlaps meet at the point nearest `a`) |
+| `Triangle { a, b, c }` | `normal` `bounds` `closestPoint` (by Voronoi region) |
+| `Plane { normal, d }` | `new(normal, point)` `through(a, b, c)` `distance` (signed) `closestPoint` `overlaps(Sphere or Aabb3)` |
+| `Ray2 { origin, dir }`, `Ray3` | `at(t)`; `cast(shape, maxT) : Hit2? / Hit3?` against `Aabb2` (slab), `Circle`, `Segment2`; `Aabb3` (slab), `Sphere`, `Plane`, `Triangle` (Moller-Trumbore, with barycentric `u` `v`) |
+
+`dir` need not be unit length: `t` is in units of it. Casts report hits
+with `0 <= t <= maxT`, with a normal facing the ray; a ray starting inside
+a solid shape hits at `t = 0` with a zero normal. Planes and triangles are
+hit from either side.
+
+Polygons are `List<vec2>` in either winding. `pointInPolygon(poly, p)`
+uses the even-odd rule (any simple polygon). `sat(a, b) : Contact2?` tests
+two convex polygons on every edge normal: null when they are apart,
+otherwise the `normal` (unit, from a toward b) and `depth` of least
+penetration, with containment handled; `contact.mtv()` is the translation
+that moves `a` out. `closestPointOnPolygon(poly, p)` finds the nearest
+point on the boundary.
+
+Two broadphases, generic over `Aabb2` and `Aabb3`, hand out int ids,
+reuse removed ids and their storage, and append to a caller's list in
+`query`, so a steady frame allocates nothing:
+
+- `Grid<B>.new(cellSize)`: `insert(box) : int` `remove(id)` `move(id, box)`
+  (refiles only when the box's cells change) `query(box, ref out)` (each
+  overlapping id once, exact box test) `box(id)` `len`. For many objects of
+  similar size.
+- `AabbTree<B>.new(margin = 0.1)`: `insert(box, data) : int` `remove(id)`
+  `move(id, box) : bool` (false while the box stays inside its fat box)
+  `query(box, ref out)` (ids whose fat boxes overlap) `data(id)` `fatBox(id)`
+  `height` `len` `validate`. A Box2D-style dynamic tree: leaves hold boxes
+  grown by the margin, insertion picks the sibling of least added cost
+  (perimeter in 2D, surface area in 3D) and rotations keep it balanced.
 
 ## Compiler intrinsics
 
