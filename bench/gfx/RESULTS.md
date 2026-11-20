@@ -226,6 +226,14 @@ Run 380 of `bench-gfx` (20 November 2026, this branch's commit `000b6ca`); the r
 
 ## Reading the numbers
 
+- **Vulkan drawstress, a correction.** These runs predate #67: std.gfx's
+  Vulkan backend bound every index buffer as 32-bit, and drawstress's cube
+  uses 16-bit indices, so on Vulkan the GPU read wrong indices. The CPU
+  side (recording and commit, `*_ms_per_10k`) made the same calls and
+  stands; the Vulkan `frame_ms` rows for drawstress and threads may be
+  low, as the GPU drew less than it should have. D3D12 and D3D11 were not
+  affected. A rerun after #67 will replace them.
+
 - **Recording** (`record_*`) is the cost of the API calls that describe
   draws: std.gfx's encoders append four or five 32-bit words a draw; bgfx's
   encoders fill a draw state and sort key. **Commit** is the translation
