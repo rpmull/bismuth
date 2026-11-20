@@ -1,0 +1,6 @@
+hello worker 0: 2762 primes in [0, 25000) (exit code 0)
+hello worker 1: 2371 primes in [25000, 50000) (exit code 1)
+hello worker 2: 2260 primes in [50000, 75000) (exit code 2)
+hello worker 3: 2199 primes in [75000, 100000) (exit code 3)
+9592 primes below 100000
+ran a worker: hello nobody: 4 primes in [0, 10), success false

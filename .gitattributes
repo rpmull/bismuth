@@ -4,4 +4,6 @@
 *.png binary
 *.gz binary
 *.zz binary
-tests/run/data/** binary
+tests/run/testdata/zoneinfo*/** binary
+tests/run/testdata/compression/** binary
+tests/run/testdata/pngsuite/** binary
