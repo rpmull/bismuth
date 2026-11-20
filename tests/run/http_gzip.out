@@ -1,0 +1,9 @@
+client sends Accept-Encoding: gzip
+decoded: 16290 bytes, same true, Content-Encoding null, Vary Accept-Encoding
+short: too short to bother, Content-Encoding null
+as sent: Content-Encoding gzip, gzip true, smaller true
+by hand: same true
+gzip;q=0: Content-Encoding null, same true
+server stopped: Ok
+deflate: zlib wrapped
+corrupt: HttpError.BadResponse

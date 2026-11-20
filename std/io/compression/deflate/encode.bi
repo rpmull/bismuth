@@ -71,7 +71,8 @@ impl Deflate {
     fn keepFrom(view self) : int {
         var k = self.pos - WSIZE - 1;
         if self.blockStart < k { k = self.blockStart; }
-        k < 0 ? 0 : k
+        // whole windows only: prev is indexed by position mod WSIZE
+        k < 0 ? 0 : k & ~WMASK
     }
 
     // shift moves every position down by s, after the caller moved the
@@ -119,7 +120,7 @@ impl Deflate {
         }
         // one-shot input past 2^29 bytes: rebase so positions fit in i32
         if self.pos - self.base > 536870912 && !flush {
-            ref self.shift(self.pos - WSIZE - 1 - self.base, false);
+            ref self.shift((self.pos - WSIZE - 1 - self.base) & ~WMASK, false);
         }
     }
 

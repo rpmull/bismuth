@@ -14,6 +14,7 @@ Start at **[Home](Home.md)**.
 | | [C interop](C-Interop.md) | |
 | | [Dates and times](Dates-and-Times.md) | |
 | | [Command-line flags](Command-Line-Flags.md) | |
+| | [Compression and images](Compression-and-Images.md) | |
 | | [Gamepads](Gamepads.md) | |
 
 The pages use Gitea wiki names (`Home.md`, `_Sidebar.md`), so this folder
