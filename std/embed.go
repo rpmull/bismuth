@@ -8,7 +8,9 @@ import (
 	"strings"
 )
 
-//go:embed core collections crypto encoding linq gfx io interop net os rand time uuid window
+// ui/fonts holds the source of ui/fontdata.bi and its licence, not std code.
+//
+//go:embed cli core collections crypto encoding linq gamepad gfx io interop net os rand time uuid window ui/*.bi
 var files embed.FS
 
 // Root is the namespace the standard library lives in: std.net is

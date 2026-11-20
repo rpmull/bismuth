@@ -52,9 +52,13 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Standard library overview](Standard-Library.md) | How `import` and the `std.*` namespaces work, the prelude, every module at a glance |
 | [Collections and queries](Collections-and-Queries.md) | `List`, `Map`, `Slice`, `std.collections` (Set, Deque, SortedMap, ...), `std.linq` |
 | [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.io.compression.lz4` |
-| [System modules](System-Modules.md) | `std.os`, `std.io.fs`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
+| [System modules](System-Modules.md) | `std.os`, `std.os.process`, `std.io.fs`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
+| [Dates and times](Dates-and-Times.md) | `std.time`'s calendar: `Date`, `DateTime`, `Timestamp`, time zones, DST gaps and overlaps, RFC 3339, `strftime` |
+| [Command-line flags](Command-Line-Flags.md) | `std.cli`: declared flags, positional arguments, subcommands, generated `--help`, errors with suggestions |
 | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | `std.crypto` (SHA-2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid` |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
+| [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
+| [Gamepads](Gamepads.md) | `std.gamepad`: controllers in an Xbox layout, hotplug, deadzones, rumble, SDL mappings, virtual pads |
 | [C interop](C-Interop.md) | `extern c fn`, `bic bindgen`, `import c`, linking, C function pointers |
 
 ## Reference

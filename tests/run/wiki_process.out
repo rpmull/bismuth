@@ -1,0 +1,4 @@
+stdout: hello, WORLD!
+stderr: a warning on stderr
+status: exit code 3, success: false
+error: ProcessError.NotFound("surely-not-installed-anywhere")

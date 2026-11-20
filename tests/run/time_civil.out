@@ -1,0 +1,80 @@
+leap 1900: false feb has 28 days
+leap 2000: true feb has 29 days
+leap 2023: false feb has 28 days
+leap 2024: true feb has 29 days
+leap 2100: false feb has 28 days
+leap 2400: true feb has 29 days
+leap 0: true feb has 29 days
+leap -4: true feb has 29 days
+leap -100: false feb has 28 days
+1970-01-01: day 0 Thursday doy 1 week 1970-W1
+1969-12-31: day -1 Wednesday doy 365 week 1970-W1
+2000-02-29: day 11016 Tuesday doy 60 week 2000-W9
+2000-03-01: day 11017 Wednesday doy 61 week 2000-W9
+1900-02-28: day -25509 Wednesday doy 59 week 1900-W9
+1900-03-01: day -25508 Thursday doy 60 week 1900-W9
+2024-02-29: day 19782 Thursday doy 60 week 2024-W9
+0001-01-01: day -719162 Monday doy 1 week 1-W1
+0000-02-29: day -719469 Tuesday doy 60 week 0-W9
+-0001-12-31: day -719529 Friday doy 365 week -1-W52
+9999-12-31: day 2932896 Friday doy 365 week 9999-W52
+new 1900-2-29: TimeError.OutOfRange("day 29 of 1900-02")
+new 2000-2-29: 2000-02-29
+new 2100-2-29: TimeError.OutOfRange("day 29 of 2100-02")
+new 2023-2-29: TimeError.OutOfRange("day 29 of 2023-02")
+new 2024-2-30: TimeError.OutOfRange("day 30 of 2024-02")
+new 2024-13-1: TimeError.OutOfRange("month 13")
+new 2024-4-31: TimeError.OutOfRange("day 31 of 2024-04")
+new 2024-0-1: TimeError.OutOfRange("month 0")
+round trips bad 0; 1900 to 2100 has 73414 days, 49 of them February 29th
+2021-01-03 Sun #7: ISO 2020-W53
+2021-01-04 Mon #1: ISO 2021-W1
+2024-12-30 Mon #1: ISO 2025-W1
+2026-01-01 Thu #4: ISO 2026-W1
+2008-12-29 Mon #1: ISO 2009-W1
+2010-01-03 Sun #7: ISO 2009-W53
+2020-12-31 Thu #4: ISO 2020-W53
+1900-01-01 Mon #1: ISO 1900-W1
+2020-W53-7 is 2021-01-03
+2021-W53 true
+2000 day 60 is 2000-02-29, 1900 day 60 is 1900-03-01
+days in 1900 365, 2000 366
+2024-01-31 +1 month: 2024-02-29
+2023-01-31 +1 month: 2023-02-28
+1900-01-31 +1 month: 1900-02-28
+2000-01-31 +1 month: 2000-02-29
+2024-03-31 -1 month: 2024-02-29
+2024-05-15 -17 months: 2022-12-15
+2024-02-29 +1 year: 2025-02-28, +4: 2028-02-29
+1896-02-29 +4 years: 1900-02-28
+2024-12-31 +1 day: 2025-01-01, 2025-03-01 -1 day: 2025-02-28
+1999-12-31 to 2000-12-31: 366 days
+compare true true true
+time 0:0:0.0: 00:00:00 second 0
+time 23:59:59.999999999: 23:59:59.999999999 second 86399
+time 24:0:0.0: TimeError.OutOfRange("hour 24")
+time 12:60:0.0: TimeError.OutOfRange("minute 60")
+time 12:0:60.0: TimeError.OutOfRange("second 60")
+time 1:2:3.1000000000: TimeError.OutOfRange("nanosecond 1000000000")
+second 90061 of a day: 01:01:01, -1: 23:59:59
+unix 0: 1970-01-01T00:00:00 Thursday -> true
+unix -1: 1969-12-31T23:59:59 Wednesday -> true
+unix 951782400: 2000-02-29T00:00:00 Tuesday -> true
+unix 951868799: 2000-02-29T23:59:59 Tuesday -> true
+unix -2208988800: 1900-01-01T00:00:00 Monday -> true
+unix 1709210096: 2024-02-29T12:34:56 Thursday -> true
+unix 253402300799: 9999-12-31T23:59:59 Friday -> true
+unix -62135596800: 0001-01-01T00:00:00 Monday -> true
+unix 4102444800: 2100-01-01T00:00:00 Friday -> true
+ts 2024-02-29T12:34:56.123456789Z millis 1709210096123 nanos 1709210096123456789
+from millis 1969-12-31T23:59:59.999Z, from nanos 1969-12-31T23:59:58.5Z
+carry 1970-01-01T00:00:09.999999999Z 1970-01-01T00:00:12.5Z
++90m 2024-02-29T14:04:56.123456789Z -1s 2024-02-29T12:34:55.123456789Z -1.2s 2024-02-29T12:34:54.923456789Z +2d 2024-03-02T12:34:56.123456789Z
+diff 3599876543211 ns, -3599876 ms, order true true true
+hours 10800 s, weeks 1209600 s
+2024-02-28T23:30:00 +1h = 2024-02-29T00:30:00; +1d = 2024-02-29T23:30:00; -24h = 2024-02-27T23:30:00
+1900-02-28T23:30:00 +1h = 1900-03-01T00:30:00
+dt span 696 h; as UTC 2024-02-28T23:30:00Z; at +05:30 2024-02-28T18:00:00Z
+parts 2024 2 28 23 30 0 0 59
+bad dt true true
+wall clock sane true true

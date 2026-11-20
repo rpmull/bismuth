@@ -46,8 +46,10 @@ part of the name is what the code uses, or `as` picks another
 | Namespace | Contents |
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
+| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
-| `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)` |
+| `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
+| `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `range(lo, hi)` `float` `chance`; global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
@@ -60,7 +62,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
+| `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
+| `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
@@ -153,6 +157,136 @@ and `let n = s.split(" ").query().count();` are fine.
 This is also why `selectMany` takes a lambda that returns a List rather
 than a query: a query built inside that lambda would hold lambdas
 capturing the lambda's own parameter.
+
+## ui
+
+`import std.ui;` is an immediate-mode GUI in the style of Dear ImGui,
+written in Bismuth: the interface is code that runs every frame, and a
+widget draws itself and says what happened to it in one call. A frame
+ends as a `DrawData` (vertices, indices, draw commands) for a renderer;
+until `gfx` draws (#16), `render` draws it into a `std.gfx.image` on the
+CPU. The design and what the GPU path needs are in
+[graphics.md §5](graphics.md#std-ui-the-first-slice).
+
+```bismuth
+let gui = ui.new();                                   // ui.new(theme: ui.Theme.light(), scale: 2.0)
+gui.beginFrame(width, height);
+if gui.beginWindow("Settings", ui.Rect.new(20.0, 20.0, 300.0, 200.0)) {
+    gui.sliderInt("Volume", ref volume, 0, 100);
+    if gui.button("Save") { save(); }
+    gui.endWindow();                                  // only when beginWindow returned true
+}
+let frame = gui.endFrame();
+gui.render(frame, ref img);
+```
+
+| Area | API |
+|---|---|
+| Context | `new(theme, scale)`, `withFont(ttf, theme, scale) : Ui ! FontError`; `Ui` is a handle (copies share the context) |
+| Frames | `beginFrame(width, height)`, `endFrame() : DrawData`, `render(frame, ref image.Image)` |
+| Input | `feed(window.Event)`; or `mouseMove(x, y)`, `mouseDown(b)`, `mouseUp(b)`, `wheel(dy)`, `keyDown(k)`, `keyUp(k)`, `key(k)`, `typeText(s)` |
+| Windows and regions | `beginWindow(title, Rect) : bool` / `endWindow()` (dragged by the title, collapsed by its arrow, resized by the grip, raised by a click, scrolled by the wheel and scrollbar); `beginScroll(label, height)` / `endScroll()` |
+| Layout | lines top to bottom; `sameLine()`, `separator()`, `spacing()`, `columns(n)` / `endColumns()`, `beginTable(label, headers)` / `endTable()`, `pushId(s)` / `popId()` |
+| Widgets | `label(text)`, `labelColored(text, Rgba8)`, `button(label) : bool`, `checkbox(label, ref bool) : bool`, `sliderInt(label, ref int, lo, hi) : bool`, `sliderFloat(label, ref f32, lo, hi, decimals) : bool`, `textField(label, ref str) : bool`, `progressBar(fraction, overlay)`, `collapsingHeader(label, defaultOpen) : bool`, `treeNode(label, defaultOpen) : bool` / `treePop()` |
+| State | `id(label)`, `hotId()`, `activeId()`, `focusId()`, `itemRect()`, `itemHovered()`, `windowRect(title) : Rect?`, `windowScroll(title)`, `caret() : (int, int)` |
+| Look | `Theme` (colors, padding, spacing, font size; `Theme.dark()`, `Theme.light()`), `theme()`, `setTheme(t)`, `scale()`, `setScale(s)`, `measure(text)`, `lineHeight()` |
+| Output | `DrawData { width, height, vertices: List<gfx.UiVertex>, indices: List<u32>, cmds: List<DrawCmd>, atlasWidth, atlasHeight, atlasVersion }`, `DrawCmd { clip, texture, indexOffset, indexCount }`; `atlas() : Atlas` (`width`, `height`, `pixels` one byte each, `version`, `rgba()`); `renderFrame(frame, atlas, ref img)`, `imageChecksum(img)` |
+| Text | `Font.parse(bytes) : Font ! FontError` (`glyphIndex`, `advance`, `leftBearing`, `box`, `outline`, `scaleForPixelHeight`), `rasterize(font, glyph, scale) : GlyphBitmap`, `Typeface.new(font, size)` (`glyph(cp)`, `measure(s)`, `atlas`), `defaultFontData()`; `utf8Decode`, `utf8Next`, `utf8Prev`, `utf8Write`, `utf8Count` |
+
+A label's text after `##` is not shown, only hashed into the id
+(`"Delete##3"`). Ids are unique per window, tree node, table and
+`pushId`. Text fields edit a copy while focused and write each change
+back: click or Tab to focus, arrows (with ctrl, by word), Home, End,
+Backspace, Delete, ctrl+A, shift or a mouse drag to select; Enter or a
+click elsewhere ends editing, Escape restores the text from before. Not
+yet: kerning, the clipboard, IME composition, keyboard navigation other
+than Tab, images in the GUI, and the GPU path.
+
+The built-in font is a Latin subset of Instrument Sans (SIL Open Font
+License, `std/ui/fonts/`).
+
+## gamepad
+
+`import std.gamepad;` reads game controllers in one standard layout, named
+after an Xbox pad: `Button` (`A` `B` `X` `Y` `Back` `Guide` `Start`
+`LeftStick` `RightStick` `LeftShoulder` `RightShoulder` `DpadUp`
+`DpadDown` `DpadLeft` `DpadRight`) and `Axis` (`LeftX` `LeftY` `RightX`
+`RightY` `LeftTrigger` `RightTrigger`). `A` is the bottom face button on
+every pad. Sticks read -1..1 with y positive down, as window coordinates
+are; triggers read 0..1. It is a module of its own rather than part of
+`std.window`, because pads need no window (a server, a tool, a test), but
+it follows the same event model: iterating `Gamepads` reads the devices
+once and yields what changed, without blocking.
+
+```bismuth
+let pads = gamepad.open()?;
+defer pads.close();
+for e in pads {
+    match e {
+        Connected(p) => print("pad {p}: {pads.name(p)}"),
+        ButtonDown(p, b) => if b == gamepad.Button.A { pads.rumble(p, 0.3, 0.6, 150.ms); },
+        _ => {},
+    }
+}
+let move = pads.leftStick(0);    // vec2, after the deadzone; (0, 0) without pad 0
+```
+
+Pads are numbered from 0 as they connect, taking the lowest free number
+(up to 8); pads already plugged in arrive as `Connected` events on the
+first read. A `Connected` pad's state is taken as it is, so a button held
+while plugging in is down without a `ButtonDown`. `AxisMove` carries the
+value after deadzones and only comes when that value changes. Programs that
+only poll state call `update()` once a frame instead of iterating.
+
+| Platform | Backend | Hotplug | Rumble |
+|---|---|---|---|
+| Linux | evdev: every `/dev/input/event*` with joystick or gamepad buttons, through the `EVIOCG*` ioctls | inotify on `/dev/input`, else a listing once a second | `FF_RUMBLE`, where the driver has it (xpad, hid-playstation, hid-nintendo, ...) |
+| Windows | XInput, loaded at run time (`xinput1_4.dll`, else `xinput9_1_0.dll`); `XInputGetStateEx` for the Guide button | connected slots every read, empty ones once a second | both motors; the duration is kept by the reads |
+| macOS | not yet: `open` returns `GamepadError.Unsupported` | | |
+
+**Deadzones.** `Deadzones { left = 0.24, right = 0.27, trigger = 0.12,
+outer = 0.98 }` (XInput's recommended thresholds) is set with `open` or
+`setDeadzones`. Sticks get a radial deadzone: inside the radius they read
+(0, 0), and beyond it the length is rescaled from radius..outer to 0..1
+with the direction kept, so the smallest move past the deadzone is small,
+and a stick's square corners are clamped to the unit circle. Triggers
+get the same on one axis. `gamepad.radial(v, inner, outer)`,
+`gamepad.linear(x, inner, outer)` and `applyDeadzones(frame, dz)` are the
+functions behind it. `rawState(pad)` gives a frame before deadzones.
+
+**Mappings (Linux).** A pad whose driver follows the kernel's gamepad
+layout (`BTN_SOUTH` is A, `BTN_EAST` B, `BTN_X` X, `BTN_Y` Y, `ABS_X`/`ABS_Y`
+the left stick, `ABS_RX`/`ABS_RY` the right, `ABS_Z`/`ABS_RZ` the triggers,
+`ABS_HAT0X`/`Y` the d-pad), as xpad's Xbox pads do, needs no mapping. Others
+are mapped by lines in SDL's [GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)
+format, found by the pad's GUID (bus, vendor, product and version): first
+the program's (`Options.mappings`, `addMappings(text)`, which takes a whole
+`gamecontrollerdb.txt`, and the `SDL_GAMECONTROLLERCONFIG` variable), then a
+small built-in subset of the database for PlayStation 3, 4 and 5 pads, the
+Switch Pro controller, 8BitDo pads, the Logitech Dual Action and the Steam
+Deck (`std/gamepad/mappings_db.bi`, under the database's zlib licence,
+quoted there). A line with version 0 matches any version, and the name CRC
+of newer SDL GUIDs is ignored. Joystick-style pads (`BTN_TRIGGER`,
+`BTN_THUMB`, ...) without a line get a guess. `gamepad.parseMapping(line) :
+Mapping ! GamepadError` reads one line; `Mapping.str()` writes it back.
+
+**Virtual pads.** `open({ devices: false })` reads no devices (and works on
+every OS); `addVirtual(name)` adds a pad that `setVirtual(pad, frame)`
+drives, with the same events and deadzones as a device, for replays, tests
+and on-screen pads. `Frame` has `down`, `axis`, `leftStick`, `rightStick`,
+`press`, `release` and `set`.
+
+**Translators.** The parts that turn raw input into frames are pure code,
+compiled on every OS and tested on all of them: `Evdev` (from a
+`DeviceInfo` and its `RawEvent`s: `feed` returns true when a `SYN_REPORT`
+completes a frame; after `SYN_DROPPED` it sets `resync`) and
+`fromXInput(XInputState) : Frame`.
+
+Errors are `GamepadError.Unsupported(why)` (no backend on this OS, or no
+XInput DLL), `Failed(why)` (out of pad numbers) and `BadMapping(why)`.
+Reading `/dev/input` needs the access logind gives the seat's user to
+joysticks, or the `input` group; nodes that can't be read are skipped and
+tried again when their permissions change.
 
 ## crypto
 
@@ -277,3 +411,196 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+## Processes
+
+`std.os.process` runs other programs. Arguments are a `List<str>` and
+reach the program unchanged: there is no shell, so nothing in them is
+expanded or split. A name without a path separator is looked up in `PATH`.
+
+```bismuth
+let r = process.run(["git", "status", "--short"])?;
+if !r.status.success() { eprint(r.stderr); }
+
+let c = process.start(["sort"], { stdin: .pipe, stdout: .pipe })?;
+let out = c.output("b\na\n")?;        // feeds stdin, reads stdout, waits
+```
+
+Each of the child's stdin, stdout and stderr is `.inherit` (this
+program's own, the default for `start`), `.pipe` or `.discard` (the null
+device). `run` pipes stdout and stderr and returns them with the exit
+status. `output(input)` writes `input` to a piped stdin while it reads
+stdout and stderr together (poll on Linux and macOS, a thread per pipe on
+Windows), so a child that writes a lot to both never waits on a full pipe.
+`readStdout` and `readStderr` read what has arrived, for streaming;
+reading one pipe to its end while the child fills the other can wait
+forever, which is what `output` is for. `wait` closes stdin first.
+Starting a child that inherits stdout or stderr flushes this program's
+stdout, so their lines come out in order.
+
+`Options.env` changes the child's environment in order: `setEnv(name,
+value)`, `removeEnv(name)`, and `clearEnv: true` to start from nothing.
+`cwd` sets its working directory. On Windows, names compare without case.
+
+`ExitStatus` has the exit `code`, or on Linux and macOS the `signal` that
+ended the process (`code` is then null); `kill()` sends SIGKILL there and
+calls `TerminateProcess` with exit code 1 on Windows. A `Child` is a
+handle: copies share the process, and when the last goes away its pipes
+are closed. The process is not killed then; one never waited for is
+reaped if it has already ended.
+
+Errors are `ProcessError`: `NotFound(path)` (the program or the working
+directory), `PermissionDenied(path)`, `InvalidInput(reason)` (an empty
+argument list, a NUL byte, a bad variable name), `NotPiped(stream)` and
+`Io(message)`.
+
+Per OS: on Linux, glibc's `posix_spawnp` (a `clone(CLONE_VM |
+CLONE_VFORK)` and `execve`, with exec errors returned to the caller), pipes
+from `pipe2(O_CLOEXEC)`, and every descriptor above 2 closed in the child
+(glibc 2.34; a working directory needs 2.29). On macOS, `posix_spawnp`
+with `POSIX_SPAWN_CLOEXEC_DEFAULT`. The child starts with no signals
+blocked and SIGPIPE at its default; this program ignores SIGPIPE once it
+pipes a child's stdin, so writing to a child that has exited is an error
+rather than the end of the program. On Windows, `CreateProcessW` with the
+command line quoted as the C runtime parses it back (`CommandLineToArgvW`
+rules: quotes around arguments with spaces, tabs or quotes, `\"` for a
+quote, backslashes doubled only before a quote), UTF-16 throughout, and an
+explicit handle list, so the child inherits its three handles and nothing
+else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
+by other rules, so run `cmd.exe /c` with your own quoting.
+
+## time
+
+`import std.time;`. Two clocks, which must not be mixed up:
+
+- `time.now() : Instant` reads the **monotonic** clock. It never goes back
+  and its zero is arbitrary; use it to measure elapsed time (`a - b`,
+  `i.elapsed()`), for timeouts and frame loops.
+- `Timestamp.now()` reads the **wall clock**: Unix time, seconds since
+  1970-01-01T00:00:00Z. It names the same instant everywhere, so it is what
+  to store, send and show, but the system can step it backwards or
+  forwards (manual changes, NTP), so never time anything with it.
+  `time.unixMillis()` is the same clock in milliseconds.
+
+The calendar is the proleptic Gregorian one (dates before 1582 counted as
+if the Gregorian rules already applied; year 0 is 1 BC) with no leap
+seconds, as in ISO 8601 and Unix time. Dates convert to day counts with
+Howard Hinnant's `days_from_civil` and `civil_from_days`, so every
+conversion is a handful of integer operations with no tables or loops.
+Years run from `MIN_YEAR` (-999999) to `MAX_YEAR` (999999). None of the
+types below allocates, except a named `Zone`'s shared table and the
+strings the text functions return.
+
+| Type | What | Methods |
+|---|---|---|
+| `Date { year, month, day }` | a calendar date | `new(y, m, d) : Date ! TimeError` (checked), `fromUnixDays(n)`, `fromOrdinal(y, n)`, `fromIsoWeek(y, w, Weekday)`, `unixDays` `isValid` `weekday` `dayOfYear` `isoWeek` (`IsoWeek { year, week }`) `isLeapYear` `daysInMonth` `addDays` `addMonths` `addYears` (clamping the day: 01-31 + 1 month is 02-28 or 02-29) `daysUntil` `at(Time)` `atMidnight` `strftime`, `parse` (`YYYY-MM-DD`), `<` |
+| `Time { hour, minute, second, nano }` | a time of day | `new(h, m, s = 0, nano = 0)` (checked), `fromSecondOfDay`, `secondOfDay` `isValid` `strftime`, `parse` (`HH:MM[:SS[.f]]`), `<` |
+| `DateTime { date, time }` | both, with no zone | `new(y, mo, d, h = 0, mi = 0, s = 0, nano = 0)`, `fromUnix(secs, nano)` (read in UTC), `year` ... `nano` `weekday` `dayOfYear` `isoWeek` `unixSeconds` `asUtc` `withOffset(secs)` (to a `Timestamp`), `addDays` `addMonths` `addYears`, `+ Duration`, `minus(Duration)`, `a - b : Duration`, `strftime`, `parse`, `<` |
+| `Timestamp { secs, nanos }` | a wall-clock instant: Unix seconds, and nanoseconds 0 to 999999999 | `now()`, `fromUnix(secs, nanos)`, `fromUnixMillis`, `fromUnixNanos`, `unixMillis` `unixNanos`, `utc() : DateTime`, `inZone(zone)` `local()` `: ZonedDateTime`, `+ Duration`, `minus(Duration)`, `a - b : Duration` (panics past 292 years), `rfc3339` `strftime`, `parse` (RFC 3339), `<` |
+| `Zone` | a time zone; cheap to copy | `Zone.utc()`, `Zone.fixed(secs)`, `Zone.load(name, dir = "")`, `Zone.fromTzif(name, bytes)`, `Zone.posix(rule)`; `name` `isFixed` `offsetAt(ts)` `infoAt(ts) : ZoneOffset { seconds, dst, abbr }` `nextTransition(ts) : Timestamp?` `resolve(DateTime) : LocalResult` `at(DateTime) : ZonedDateTime` `now()` |
+| `ZonedDateTime { local, offset, timestamp, zone }` | an instant and its wall-clock reading in a zone | `ZonedDateTime.of(ts, zone)`, `date` `time` `year` ... `nano` `weekday` `abbr` `isDst` `withZone`, `addDays` `addMonths` `addYears` (calendar: the same wall-clock time, resolved again), `+ Duration` `minus` (exact time), `a - b`, `<` (by instant), `rfc3339` `strftime` |
+| `Weekday` | `Monday` to `Sunday` | `number` (ISO: 1 to 7), `fromNumber`, `name`, `shortName` |
+
+Also `isLeapYear(y)`, `daysInMonth(y, m)`, `daysInYear(y)`,
+`daysFromCivil(y, m, d)`, `civilFromDays(n)`, `monthName(m)`,
+`monthShortName(m)`, and `hours(n)`, `days(n)`, `weeks(n)` for the
+`Duration`s the prelude has no suffix for. Errors are `TimeError`:
+`OutOfRange(what)`, `BadFormat(text, why)`, `UnknownZone(name)`,
+`BadZoneData(name)`.
+
+**Zones.** `Zone.load("Europe/Paris")` reads a TZif file (RFC 8536,
+versions 1 to 4, including the TZ rule at the end of version 2+ files that
+covers times after the table, which "slim" files rely on): from `dir` when
+given, else from the directory in `ZONEINFO` when set, else from
+`/usr/share/zoneinfo` (and `/usr/lib/zoneinfo`, `/usr/share/lib/zoneinfo`,
+`/etc/zoneinfo`). Windows has no zone files, so there `load` needs `dir`
+or `ZONEINFO`; `"UTC"` loads anywhere. `localZone()` is `TZ` when it is
+set (empty for UTC, a zone name, a path to a TZif file, or a POSIX rule
+such as `CET-1CEST,M3.5.0,M10.5.0/3`, with or without a leading `:`), else
+`/etc/localtime` on Linux and macOS, and on Windows the system setting from
+`GetDynamicTimeZoneInformation`, turned into a rule (its current rule is
+applied to every year). Whatever can't be read gives UTC, as C's `tzset`
+does. A zone's offsets are seconds east of UTC.
+
+**Gaps and overlaps.** `zone.resolve(local)` maps a wall-clock reading to
+instants: `Unique`; `Overlap` when the clocks went back and it happened
+twice (`earlier` and `later`); or `Gap` when the clocks jumped over it
+(`earlier` is the reading taken with the offset after the jump, `later`
+with the one before). `zone.at(local)` takes the later one in a gap (so
+02:30 in a 02:00 to 03:00 jump is 03:30) and the earlier one in an
+overlap, as RFC 5545 and JavaScript's Temporal do by default. Both look a
+day either side of the reading, which is enough for every real zone.
+
+**Text.** `print` shows `Date`, `Time`, `DateTime` and `Timestamp` in
+ISO 8601 and RFC 3339 form (`2024-02-29`, `09:05:07.12`,
+`2024-02-29T09:05:07.12`, `2024-02-29T14:05:07.12Z`; fractions without
+trailing zeros; years outside 0 to 9999 with a sign) and a
+`ZonedDateTime` with its offset (`2024-02-29T09:05:07.12-05:00`, `Z` for
+UTC, `+HH:MM:SS` for historical offsets that aren't whole minutes).
+`parseRfc3339(s) : ZonedDateTime ! TimeError` reads RFC 3339 into a
+fixed-offset zone; it also takes `t`, `z` and a space for `T`, `+HHMM` and
+`+HH` offsets, a comma before the fraction, and more than nine fraction
+digits (the rest are dropped). Leap seconds (`:60`) are refused.
+
+`strftime(pattern)` on every type takes these directives; anything else is
+copied as written. `%-d` (and so on) drops the padding. English names only.
+
+| | | | |
+|---|---|---|---|
+| `%Y` year (4+ digits) | `%y` year % 100 | `%C` century | `%G` ISO week year |
+| `%m` month 01-12 | `%d` day 01-31 | `%e` day, space-padded | `%j` day of year 001-366 |
+| `%H` hour 00-23 | `%I` hour 01-12 | `%p` AM/PM | `%M` minute |
+| `%S` second | `%L` milliseconds | `%f` microseconds | `%N` nanoseconds |
+| `%a` `Mon` | `%A` `Monday` | `%b` `%h` `Jan` | `%B` `January` |
+| `%u` weekday 1-7, Monday 1 | `%w` weekday 0-6, Sunday 0 | `%V` ISO week 01-53 | `%s` Unix seconds |
+| `%F` `%Y-%m-%d` | `%T` `%H:%M:%S` | `%R` `%H:%M` | `%n` `%t` `%%` |
+| `%z` `-0500` | `%:z` `-05:00` | `%Z` `EST` | |
+
+`%z`, `%Z` and `%s` know the offset on a `ZonedDateTime` and a `Timestamp`
+(UTC); on a `DateTime`, `%z` and `%Z` print nothing and `%s` reads it as
+UTC.
+
+## cli
+
+`import std.cli;`. A `Command` declares flags, positional arguments and
+subcommands; `parse(args)` reads a `List<str>` (the arguments without the
+program's name) into `Matches`, or stops with a `CliError`. Tests pass
+their own lists; `parseOs()` reads `os.args()` from index 1, and with
+`parseOrExit(args)` prints the help and exits with 0 on `--help`, or
+prints the error and usage to stderr and exits with 2.
+
+| Declare (`ref cmd.…`) | Read (`m.…`) | |
+|---|---|---|
+| `boolFlag(name, short = null, help = "")` | `bool(name)` | false unless given; `--name=true/false` (also `yes/no`, `on/off`, `1/0`) |
+| `intFlag(name, short, help, def = 0, required = false, valueName = "N")` | `int(name)` | read with `str.parseInt` |
+| `floatFlag(..., f64 def = 0.0, ..., valueName = "X")` | `float(name)` | read with `str.parseFloat` |
+| `strFlag(..., str def = "", ..., valueName = "VALUE")` | `str(name)` | |
+| `listFlag(name, short, help, required, valueName)` | `list(name)` | repeatable; values in order |
+| `arg(name, help = "", required = true)` | `str(name)` | the next positional argument, `""` when absent |
+| `restArgs(name, help = "", required = false)` | `list(name)` | the remaining positional arguments |
+| `command(sub)` | `command`, `sub() : Matches?` | a subcommand; its name is the first positional argument, and the words after it are its own |
+
+`isSet(name)` reports whether a flag or argument was given. Reading an
+undeclared name, or one of another kind, panics. Declaring a flag name
+twice, a short form longer than one character, or positional arguments
+beside subcommands panics too: those are mistakes in the program.
+
+Accepted forms: `--name value`, `--name=value`, `-n value`, `-nvalue`,
+`-n=value`; bundled short bools ending in at most one value flag
+(`-vkw 640`); `--` to end the flags; `-` and negative numbers (`-3`, when
+no short flag is a digit) as positionals. `--help` and `-h` (unless the
+program declares them) stop parsing with a `Help` error whose message is
+the generated help: the about text, a usage line, and aligned
+`Arguments`, `Options` (with defaults, `(required)` and `(repeatable)`)
+and `Commands` sections.
+
+`CliError { kind, message, suggestion, usage, command }`: `kind` is an
+`ErrorKind` (`Help`, `UnknownFlag`, `MissingValue`, `BadValue`,
+`MissingFlag`, `MissingArg`, `UnexpectedArg`, `UnknownCommand`,
+`MissingCommand`); `message` is one line, as `unknown flag --verbos (did
+you mean --verbose?)`, and is what printing the error shows;
+`suggestion` is the closest declared flag or command within about one edit
+per three letters (optimal string alignment distance, so swapped
+neighbours count as one edit), or `""`; `usage` and `command` are the
+usage line and full name (`git remote add`) of the command that failed.
+

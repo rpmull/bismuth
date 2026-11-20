@@ -1,5 +1,12 @@
-// time: clocks, instants and sleeping. Durations come from the prelude
-// (2.s, 16.ms, 1.5.s).
+// time: clocks, instants and sleeping; calendar dates and times
+// (civil.bi), time zones (zone.bi) and their text forms (format.bi).
+// Durations come from the prelude (2.s, 16.ms, 1.5.s).
+//
+// There are two clocks. The monotonic clock (now, Instant) never goes back
+// and its zero means nothing outside the process: measure intervals with
+// it. The wall clock (Timestamp.now, unixMillis) is Unix time, the same on
+// every machine, but the system may step it either way at any moment:
+// store and show it, never time anything with it.
 
 // Instant is a point on the monotonic clock.
 struct Instant {
