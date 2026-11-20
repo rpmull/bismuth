@@ -6,6 +6,7 @@
 @cname("unlink") extern c fn c_unlink(*u8 path) : i32;
 @cname("mkdir") extern c fn c_mkdir(*u8 path, i32 mode) : i32;
 @cname("access") extern c fn c_access(*u8 path, i32 mode) : i32;
+@cname("chmod") extern c fn c_chmod(*u8 path, i32 mode) : i32;
 @cname("closedir") extern c fn c_closedir(*u8 dir) : i32;
 @cname("lseek") extern c fn c_lseek(i32 fd, int off, i32 whence) : int;
 

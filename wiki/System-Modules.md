@@ -157,7 +157,7 @@ can fail returns `T ! fs.IoError`.
 | `fs.read(path) : List<u8>` | a whole file as bytes |
 | `fs.write(path, text)`, `fs.append(path, text)` | create/truncate, or append |
 | `fs.writeBytes(path, bytes)` | write a `List<u8>` |
-| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.makeDir(path)` | |
+| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.setExecutable(path)`, `fs.makeDir(path)` | `setExecutable` sets mode 0755; it does nothing on Windows |
 | `fs.listDir(path) : List<str>` | entry names |
 | `fs.open(path, mode) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append` or `.readWrite` |
 
