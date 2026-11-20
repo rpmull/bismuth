@@ -470,7 +470,7 @@ impl<K, V> Map<K, V> {
     priv fn findSlot(view self, view K k) : int unsafe {
         if self.cap == 0 { return -1; }
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
         loop {
             let u = self.used[i];
             if u == 0 { return -1; }
@@ -479,7 +479,8 @@ impl<K, V> Map<K, V> {
         }
     }
 
-    priv fn grow(ref self) unsafe {
+    // out of line: the loops that insert keep their registers
+    @noinline priv fn grow(ref self) unsafe {
         let oldK = self.ks;
         let oldV = self.vs;
         let oldU = self.used;
@@ -506,7 +507,7 @@ impl<K, V> Map<K, V> {
 
     priv fn insertRaw(ref self, K k, V v) unsafe {
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
         while self.used[i] == 1 { i = (i + 1) & mask; }
         if self.used[i] == 2 { self.tombs -= 1; }
         mem.write(self.ks, i, mem.take(k));
@@ -521,7 +522,7 @@ impl<K, V> Map<K, V> {
     fn set(ref self, K k, V v) unsafe {
         if (self.count + self.tombs + 1) * 4 > self.cap * 3 { ref self.grow(); }
         let mask = self.cap - 1;
-        var i = int(u64.wrap(core.hash(k)) & u64.wrap(mask));
+        var i = core.bitcast<int>(core.hash(k)) & mask;   // mask >= 0: no range check
         var spare = -1;
         loop {
             let u = self.used[i];

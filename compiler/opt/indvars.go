@@ -136,6 +136,9 @@ func indVarExit(lc *loopCtx, f *ir.Func, l *ir.Loop) bool {
 		return false
 	}
 	changed := foldGuards(lc, f, l, affOf, t, phIdx, latIdx)
+	if memsetLoop(lc, f, l, affOf, t, ex, ph) {
+		changed = true
+	}
 	// values used after the loop that the exiting iteration computed
 	exitVal := func(v *ir.Value) *ir.Value {
 		if v.Block == nil || !l.Contains(v.Block) || !lc.dom.Dominates(v.Block, ex) {
@@ -232,6 +235,76 @@ func foldGuards(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) 
 		}
 	}
 	return changed
+}
+
+// memsetLoop turns the single store of an innermost loop that stores a
+// constant byte to consecutive addresses, and does nothing else that
+// touches memory, into one Memset before the loop (what filling a List
+// with pushes becomes once its capacity check is gone). The loop is left
+// with nothing observable for DeleteDeadLoops.
+func memsetLoop(lc *loopCtx, f *ir.Func, l *ir.Loop, affOf func(*ir.Value, int) (affine, bool), t int64, ex, ph *ir.Block) bool {
+	if len(l.Children) > 0 {
+		return false
+	}
+	var st *ir.Value
+	for _, b := range l.Blocks {
+		for _, v := range b.Values {
+			switch {
+			case v.Op == ir.OpStore:
+				if st != nil {
+					return false
+				}
+				st = v
+			case v.Op == ir.OpPhi, v.Op == ir.OpCopy, v.Op.IsPure():
+			default:
+				return false
+			}
+		}
+	}
+	if st == nil || (st.Args[1].Type != ir.I8 && st.Args[1].Type != ir.I1) {
+		return false
+	}
+	val, ok := cbits(st.Args[1])
+	if !ok {
+		return false
+	}
+	addr := st.Args[0]
+	if addr.Op != ir.OpPtrAdd || definedIn(l, addr.Args[0]) {
+		return false
+	}
+	ax, ok := affOf(addr.Args[1], 0)
+	if !ok || ax.step != 1 {
+		return false
+	}
+	// how many iterations run the store: all t+1 when it comes before the
+	// exit test, t when it comes after it on the way to the back edge
+	lat := l.Latches()[0]
+	var n int64
+	switch {
+	case lc.dom.Dominates(st.Block, ex):
+		n = t + 1
+	case lc.dom.Dominates(ex, st.Block) && lc.dom.Dominates(st.Block, lat):
+		n = t
+	default:
+		return false
+	}
+	if n <= 0 {
+		return false
+	}
+	// constants go to the entry block, which may be ph: make them first
+	off, by, cnt := f.ConstInt(ir.I64, ax.base), f.ConstInt(ir.I8, int64(val&0xff)), f.ConstInt(ir.I64, n)
+	at := len(ph.Values)
+	dst := addr.Args[0]
+	if ax.base != 0 {
+		dst = ph.InsertNew(at, ir.OpPtrAdd, ir.Ptr, dst, off)
+		dst.Pos = st.Pos
+		at++
+	}
+	ms := ph.InsertNew(at, ir.OpMemset, ir.Void, dst, by, cnt)
+	ms.Pos = st.Pos
+	killValue(st)
+	compact(f)
+	return true
 }
 
 // keptUnlessFired reports whether v, the value phi c gets on the back
