@@ -1,0 +1,19 @@
+# Rule  NAME FROM TO   -   IN  ON      AT    SAVE LETTER
+Rule    US   1967 2006 -   Oct lastSun 2:00  0    S
+Rule    US   1967 1973 -   Apr lastSun 2:00  1:00 D
+Rule    US   1974 only -   Jan 6       2:00  1:00 D
+Rule    US   1975 only -   Feb lastSun 2:00  1:00 D
+Rule    US   1976 1986 -   Apr lastSun 2:00  1:00 D
+Rule    US   1987 2006 -   Apr Sun>=1  2:00  1:00 D
+Rule    US   2007 max  -   Mar Sun>=8  2:00  1:00 D
+Rule    US   2007 max  -   Nov Sun>=1  2:00  0    S
+Zone America/New_York -4:56:02 - LMT 1883 Nov 18 17:00u
+                      -5:00 US E%sT
+Rule    EU   1981 max  -   Mar lastSun 1:00u 1:00 S
+Rule    EU   1996 max  -   Oct lastSun 1:00u 0    -
+Rule    EU   1981 1995 -   Sep lastSun 1:00u 0    -
+Zone Europe/London 0:00 EU GMT/BST
+Rule    LH   2008 max  -   Apr Sun>=1  2:00  0    -
+Rule    LH   2008 max  -   Oct Sun>=1  2:00  0:30 -
+Zone Australia/Lord_Howe 10:30 LH +1030/+11
+Zone Asia/Kolkata 5:30 - IST

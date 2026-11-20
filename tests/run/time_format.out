@@ -1,0 +1,42 @@
+2024-02-29 | 09:05:07.12 | 2024-02-29T09:05:07.12 | 2024-02-29T09:05:07.12Z
+2024-01-02T03:04:05 01:02:03.0000004
++12345-06-07 -0044-03-15 0033-01-01
+ok  2024-02-29T12:30:45Z -> 2024-02-29T12:30:45Z = 2024-02-29T12:30:45Z offset 0 zone UTC
+ok  2024-02-29t12:30:45.5z -> 2024-02-29T12:30:45.5Z = 2024-02-29T12:30:45.5Z offset 0 zone UTC
+ok  2024-02-29 12:30:45.123456789+05:30 -> 2024-02-29T12:30:45.123456789+05:30 = 2024-02-29T07:00:45.123456789Z offset 19800 zone +05:30
+ok  1999-12-31T23:59:59-08:00 -> 1999-12-31T23:59:59-08:00 = 2000-01-01T07:59:59Z offset -28800 zone -08:00
+ok  2024-02-29T12:30:45.1234567891-00:00 -> 2024-02-29T12:30:45.123456789Z = 2024-02-29T12:30:45.123456789Z offset 0 zone UTC
+ok  2024-02-29T12:30:45,25+0100 -> 2024-02-29T12:30:45.25+01:00 = 2024-02-29T11:30:45.25Z offset 3600 zone +01:00
+ok  2024-02-29T12:30:45+01 -> 2024-02-29T12:30:45+01:00 = 2024-02-29T11:30:45Z offset 3600 zone +01:00
+ok  1900-02-28T23:00:00-04:56 -> 1900-02-28T23:00:00-04:56 = 1900-03-01T03:56:00Z offset -17760 zone -04:56
+ok  +12345-01-01T00:00:00Z -> +12345-01-01T00:00:00Z = +12345-01-01T00:00:00Z offset 0 zone UTC
+ok  -0044-03-15T12:00:00Z -> -0044-03-15T12:00:00Z = -0044-03-15T12:00:00Z offset 0 zone UTC
+bad []: TimeError.BadFormat("", "a date, YYYY-MM-DD")
+bad [2024-02-29]: TimeError.BadFormat("2024-02-29", "a time after the date")
+bad [2024-02-29T12:30Z]: TimeError.BadFormat("2024-02-29T12:30Z", "a time, HH:MM:SS")
+bad [2024-02-30T12:30:00Z]: TimeError.OutOfRange("day 30 of 2024-02")
+bad [1900-02-29T00:00:00Z]: TimeError.OutOfRange("day 29 of 1900-02")
+bad [2024-02-29T24:00:00Z]: TimeError.OutOfRange("hour 24")
+bad [2024-02-29T23:59:60Z]: TimeError.OutOfRange("second 60")
+bad [2024-2-29T12:30:00Z]: TimeError.BadFormat("2024-2-29T12:30:00Z", "a date, YYYY-MM-DD")
+bad [2024-02-29T12:30:00]: TimeError.BadFormat("2024-02-29T12:30:00", "an offset, Z or +HH:MM")
+bad [2024-02-29T12:30:00+24:00]: TimeError.OutOfRange("offset +24:00")
+bad [2024-02-29T12:30:00.Z]: TimeError.BadFormat("2024-02-29T12:30:00.Z", "digits after the decimal point")
+bad [2024-02-29T12:30:00Z junk]: TimeError.BadFormat("2024-02-29T12:30:00Z junk", "nothing after the offset")
+bad [2024-02-29X12:30:00Z]: TimeError.BadFormat("2024-02-29X12:30:00Z", "T between the date and the time")
+bad [+123-01-01T00:00:00Z]: TimeError.BadFormat("+123-01-01T00:00:00Z", "a date, YYYY-MM-DD")
+timestamp 951778800001
+rfc3339 1969-12-31T23:59:59.000000005Z 2024-06-01T08:00:00-03:30
+date 2000-02-29 true true
+time 07:08:00 07:08:09.01 true
+datetime 2024-02-29T07:08:00 2024-02-29T07:08:09 true
+date error: TimeError.BadFormat("2024/02/29", "a date, YYYY-MM-DD")
+2024-03-05 07:08:09 -0500 -05:00 -05:00|24 20  5 065 07 AM|123 123456 123456789|Tue Tuesday Mar Mar March|2 2 10 2024|2024-03-05 07:08:09 07:08|1709640489|5/3 7:08|%|%Q|
+	|
+Sunday 03 January 2021, 11:00 PM, ISO 2020-W53-7, day 003, 1609714800
+Mon 30 Dec: 12 PM, ISO 2025-W01, zone []
+Tuesday 29 February 2000 (day 060 of a leap year)
+12:30 AM
+%c? 1970-01-01 00:00:00 UTC +0000 0
+Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec
+Monday Tuesday Wednesday Thursday Friday Saturday Sunday

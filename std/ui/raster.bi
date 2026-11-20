@@ -1,0 +1,168 @@
+// The glyph rasterizer: exact area coverage, as in font-rs and
+// stb_truetype's second rasterizer. Each line segment adds, to the cells
+// it crosses, the signed area it covers to its right; a running sum along
+// the rows then gives every pixel's coverage, which is anti-aliased with no
+// supersampling. Quadratic curves are flattened into lines first, finer
+// the more they bend.
+
+struct Raster {
+    int w;
+    int h;
+    priv List<f32> acc;
+}
+
+impl Raster {
+    fn new(int w, int h) : Raster {
+        var acc = List<f32>.withCapacity(w * h + w + 2);
+        for i in 0..w * h + w + 2 { ref acc.push(0.0); }
+        Raster { w: w, h: h, acc: acc }
+    }
+
+    // line adds the segment (x0, y0)-(x1, y1), in pixels with y down.
+    fn line(ref self, f32 x0, f32 y0, f32 x1, f32 y1) {
+        if y0 == y1 { return; }
+        var f32 dir = 1.0;
+        var ax = x0;
+        var ay = y0;
+        var bx = x1;
+        var by = y1;
+        if y0 > y1 {
+            dir = -1.0;
+            ax = x1;
+            ay = y1;
+            bx = x0;
+            by = y0;
+        }
+        let dxdy = (bx - ax) / (by - ay);
+        var x = ax;
+        if ay < 0.0 { x -= ay * dxdy; }
+        var y = ay < 0.0 ? 0 : int(ay);
+        let yEnd = min(self.h, int(by.ceil()));
+        while y < yEnd {
+            let row = y * self.w;
+            let dy = min(f32(y + 1), by) - max(f32(y), ay);
+            let xnext = x + dxdy * dy;
+            let d = dy * dir;
+            let lo = min(x, xnext);
+            let hi = max(x, xnext);
+            let lof = lo.floor();
+            let loi = int(lof);
+            let hic = hi.ceil();
+            let hii = int(hic);
+            if loi >= 0 {
+                if hii <= loi + 1 {
+                    // within one cell: split by where the segment's middle is
+                    let xm = 0.5 * (x + xnext) - lof;
+                    self.acc[row + loi] += d - d * xm;
+                    self.acc[row + loi + 1] += d * xm;
+                } else {
+                    let s = 1.0 / (hi - lo);
+                    let x0f = lo - lof;
+                    let a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
+                    let x1f = hi - hic + 1.0;
+                    let am = 0.5 * s * x1f * x1f;
+                    self.acc[row + loi] += d * a0;
+                    if hii == loi + 2 {
+                        self.acc[row + loi + 1] += d * (1.0 - a0 - am);
+                    } else {
+                        let a1 = s * (1.5 - x0f);
+                        self.acc[row + loi + 1] += d * (a1 - a0);
+                        var xi = loi + 2;
+                        while xi < hii - 1 {
+                            self.acc[row + xi] += d * s;
+                            xi += 1;
+                        }
+                        let a2 = a1 + f32(hii - loi - 3) * s;
+                        self.acc[row + hii - 1] += d * (1.0 - a2 - am);
+                    }
+                    self.acc[row + hii] += d * am;
+                }
+            }
+            x = xnext;
+            y += 1;
+        }
+    }
+
+    // quad adds a quadratic curve from (x0, y0) through the control point
+    // (cx, cy) to (x1, y1), as about as many lines as it needs to stay within
+    // a fraction of a pixel of the curve.
+    fn quad(ref self, f32 x0, f32 y0, f32 cx, f32 cy, f32 x1, f32 y1) {
+        let devx = x0 - 2.0 * cx + x1;
+        let devy = y0 - 2.0 * cy + y1;
+        let devsq = devx * devx + devy * devy;
+        if devsq < 0.333 {
+            ref self.line(x0, y0, x1, y1);
+            return;
+        }
+        let n = 1 + int((3.0 * devsq).sqrt().sqrt());
+        let step = 1.0 / f32(n);
+        var px = x0;
+        var py = y0;
+        var f32 t = 0.0;
+        for i in 1..n {
+            t += step;
+            let u = 1.0 - t;
+            let qx = u * u * x0 + 2.0 * u * t * cx + t * t * x1;
+            let qy = u * u * y0 + 2.0 * u * t * cy + t * t * y1;
+            ref self.line(px, py, qx, qy);
+            px = qx;
+            py = qy;
+        }
+        ref self.line(px, py, x1, y1);
+    }
+
+    // coverage sums the cells into one byte per pixel (0 empty, 255 full).
+    // Overlapping contours count once, as nonzero filling would.
+    fn coverage(view self) : List<u8> {
+        var out = List<u8>.withCapacity(self.w * self.h);
+        var f32 sum = 0.0;
+        for i in 0..self.w * self.h {
+            sum += self.acc[i];
+            let a = sum.abs().min(1.0);
+            ref out.push(u8.clamp(a * 255.0 + 0.5));
+        }
+        out
+    }
+}
+
+// GlyphBitmap is a glyph's coverage: w x h bytes, row by row, placed at
+// (x0, y0) pixels from the pen position on the baseline (y down).
+struct GlyphBitmap {
+    int x0;
+    int y0;
+    int w;
+    int h;
+    List<u8> pixels;
+}
+
+// rasterize draws a glyph at a scale from font units to pixels (see
+// Font.scaleForPixelHeight).
+fn rasterize(view Font font, int glyph, f32 scale) : GlyphBitmap {
+    let b = font.box(glyph);
+    if b == null { return GlyphBitmap { x0: 0, y0: 0, w: 0, h: 0, pixels: List<u8>() }; }
+    // the box in pixels, y down
+    let ix0 = int((f32(b.x0) * scale).floor());
+    let iy0 = int((f32(-b.y1) * scale).floor());
+    let ix1 = int((f32(b.x1) * scale).ceil());
+    let iy1 = int((f32(-b.y0) * scale).ceil());
+    let w = ix1 - ix0;
+    let h = iy1 - iy0;
+    if w <= 0 || h <= 0 { return GlyphBitmap { x0: ix0, y0: iy0, w: 0, h: 0, pixels: List<u8>() }; }
+    var r = Raster.new(w, h);
+    let ox = f32(ix0);
+    let oy = f32(iy0);
+    var f32 px = 0.0;
+    var f32 py = 0.0;
+    for v in font.outline(glyph) {
+        let x = v.x * scale - ox;
+        let y = -v.y * scale - oy;
+        match v.kind {
+            Move => {},
+            Line => ref r.line(px, py, x, y),
+            Quad => ref r.quad(px, py, v.cx * scale - ox, -v.cy * scale - oy, x, y),
+        }
+        px = x;
+        py = y;
+    }
+    GlyphBitmap { x0: ix0, y0: iy0, w: w, h: h, pixels: r.coverage() }
+}

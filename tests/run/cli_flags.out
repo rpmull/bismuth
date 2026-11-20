@@ -1,0 +1,145 @@
+[--to out a.txt] verbose=false all=false force=false jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=0 source=a.txt more=[] set(jobs)=false set(more)=false
+[--to=out --jobs=8 --ratio 0.25 --mode=safe --exclude *.o --exclude=*.tmp a.txt b.txt c.txt] verbose=false all=false force=false jobs=8 ratio%=25 mode=safe to=out exclude=["*.o", "*.tmp"] offset=0 source=a.txt more=["b.txt", "c.txt"] set(jobs)=true set(more)=true
+[--to out --verbose=false --all=yes a.txt] verbose=false all=true force=false jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=0 source=a.txt more=[] set(jobs)=false set(more)=false
+[-vaf --to out a.txt] verbose=true all=true force=true jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=0 source=a.txt more=[] set(jobs)=false set(more)=false
+[-vj8 --to out a.txt] verbose=true all=false force=false jobs=8 ratio%=50 mode=fast to=out exclude=[] offset=0 source=a.txt more=[] set(jobs)=true set(more)=false
+[-j 2 -m=slow -xA -x B --to out a.txt] verbose=false all=false force=false jobs=2 ratio%=50 mode=slow to=out exclude=["A", "B"] offset=0 source=a.txt more=[] set(jobs)=true set(more)=false
+[-vx *.bak --to out a.txt] verbose=true all=false force=false jobs=4 ratio%=50 mode=fast to=out exclude=["*.bak"] offset=0 source=a.txt more=[] set(jobs)=false set(more)=false
+[--to out -- -v --jobs a.txt] verbose=false all=false force=false jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=0 source=-v more=["--jobs", "a.txt"] set(jobs)=false set(more)=true
+[--to out - --offset -5] verbose=false all=false force=false jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=-5 source=- more=[] set(jobs)=false set(more)=false
+[--to out a.txt -3] verbose=false all=false force=false jobs=4 ratio%=50 mode=fast to=out exclude=[] offset=0 source=a.txt more=["-3"] set(jobs)=false set(more)=true
+[--to with_space a_b.txt] verbose=false all=false force=false jobs=4 ratio%=50 mode=fast to=with space exclude=[] offset=0 source=a b.txt more=[] set(jobs)=false set(more)=false
+[--to out --verbos a.txt] UnknownFlag: unknown flag --verbos (did you mean --verbose?)
+  suggestion --verbose
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --exlude x a.txt] UnknownFlag: unknown flag --exlude (did you mean --exclude?)
+  suggestion --exclude
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --jbos 3 a.txt] UnknownFlag: unknown flag --jbos (did you mean --jobs?)
+  suggestion --jobs
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --zzz a.txt] UnknownFlag: unknown flag --zzz
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out -verbose a.txt] UnknownFlag: unknown flag -e in -verbose (did you mean --verbose?)
+  suggestion --verbose
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out -vq a.txt] UnknownFlag: unknown flag -q in -vq
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out a.txt --jobs] MissingValue: --jobs needs a value <N>
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out -j] MissingValue: -j needs a value <N>
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --jobs many a.txt] BadValue: --jobs: "many" is not an integer
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --ratio fast a.txt] BadValue: --ratio: "fast" is not a number
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --force=maybe a.txt] BadValue: --force: "maybe" is not true or false
+  Usage: tool [options] --to <DIR> <source> [more...]
+[a.txt] MissingFlag: missing required flag --to <DIR>
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out] MissingArg: missing argument <source>
+  Usage: tool [options] --to <DIR> <source> [more...]
+[] MissingFlag: missing required flag --to <DIR>
+  Usage: tool [options] --to <DIR> <source> [more...]
+[--to out --help] Help: Copies files, carefully.
+
+Usage: tool [options] --to <DIR> <source> [more...]
+
+Arguments:
+  <source>              file to copy
+  [more...]             more files to copy
+
+Options:
+  -v, --verbose         print each file
+  -a, --all             include hidden files
+  -f, --force
+  -j, --jobs <N>        copies at once [default: 4]
+      --ratio <X>       compression ratio [default: 0.5]
+  -m, --mode <MODE>     copy mode [default: fast]
+      --to <DIR>        destination directory (required)
+  -x, --exclude <GLOB>  skip files matching (repeatable)
+      --offset <BYTES>  start at this byte
+  -h, --help            print this help
+
+Copies files, carefully.
+
+Usage: tool [options] --to <DIR> <source> [more...]
+
+Arguments:
+  <source>              file to copy
+  [more...]             more files to copy
+
+Options:
+  -v, --verbose         print each file
+  -a, --all             include hidden files
+  -f, --force
+  -j, --jobs <N>        copies at once [default: 4]
+      --ratio <X>       compression ratio [default: 0.5]
+  -m, --mode <MODE>     copy mode [default: fast]
+      --to <DIR>        destination directory (required)
+  -x, --exclude <GLOB>  skip files matching (repeatable)
+      --offset <BYTES>  start at this byte
+  -h, --help            print this help
+
+Usage: tool [options] --to <DIR> <source> [more...]
+[status] quiet=false dir= command=status
+[-q -C /src commit -m fix --amend a.bi b.bi] quiet=true dir=/src command=commit message=fix amend=true paths=["a.bi", "b.bi"]
+[commit --message=wip] quiet=false dir= command=commit message=wip amend=false paths=[]
+[remote add origin https://example.com/r.git] quiet=false dir= command=remote remote add origin https://example.com/r.git fetch=false
+[remote add -f origin https://example.com/r.git] quiet=false dir= command=remote remote add origin https://example.com/r.git fetch=true
+[remote remove origin] quiet=false dir= command=remote remote remove origin
+[comit -m x] UnknownCommand: unknown command comit (did you mean commit?) | Usage: git [options] <command> [args...]
+[remote ad x y] UnknownCommand: unknown command ad (did you mean add?) | Usage: git remote <command> [args...]
+[frobnicate] UnknownCommand: unknown command frobnicate | Usage: git [options] <command> [args...]
+[commit] MissingFlag: missing required flag --message <MSG> | Usage: git commit [options] --message <MSG> [paths...]
+[commit -m x --amned] UnknownFlag: unknown flag --amned (did you mean --amend?) | Usage: git commit [options] --message <MSG> [paths...]
+[remote] MissingCommand: missing command: one of add, remove | Usage: git remote <command> [args...]
+[remote add origin] MissingArg: missing argument <url> | Usage: git remote add [options] <name> <url>
+[status extra] UnexpectedArg: unexpected argument extra | Usage: git status
+[-h] help for git:
+A version control system.
+
+Usage: git [options] <command> [args...]
+
+Options:
+  -q, --quiet      say less
+  -C, --dir <DIR>  run as if started in DIR
+  -h, --help       print this help
+
+Commands:
+  commit           Record changes.
+  remote           Manage remotes.
+  status           Show the working tree status.
+[remote --help] help for git remote:
+Manage remotes.
+
+Usage: git remote <command> [args...]
+
+Options:
+  -h, --help  print this help
+
+Commands:
+  add         Add a remote.
+  remove      Remove a remote.
+[remote add -h] help for git remote add:
+Add a remote.
+
+Usage: git remote add [options] <name> <url>
+
+Arguments:
+  <name>
+  <url>
+
+Options:
+  -f, --fetch  fetch after adding
+  -h, --help   print this help
+human=true names=["a", "b"]
+Usage: hosts [options] [names...]
+
+Arguments:
+  [names...]
+
+Options:
+  -h, --human  sizes for humans
+      --help   print this help
+
