@@ -57,6 +57,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new` |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gfx` | `open(window, Options { backend, vsync }) : Device ! GfxError`; `beginPass(PassDesc { clear })` `endPass` `commit` `resize` `backend` `adapter` `close`; `rgb` `rgba`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 11 (Windows), Metal (macOS), loaded at run time |
+| `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
@@ -149,6 +150,53 @@ and `let n = s.split(" ").query().count();` are fine.
 This is also why `selectMany` takes a lambda that returns a List rather
 than a query: a query built inside that lambda would hold lambdas
 capturing the lambda's own parameter.
+
+## ui
+
+`import std.ui;` is an immediate-mode GUI in the style of Dear ImGui,
+written in Bismuth: the interface is code that runs every frame, and a
+widget draws itself and says what happened to it in one call. A frame
+ends as a `DrawData` (vertices, indices, draw commands) for a renderer;
+until `gfx` draws (#16), `render` draws it into a `std.gfx.image` on the
+CPU. The design and what the GPU path needs are in
+[graphics.md §5](graphics.md#std-ui-the-first-slice).
+
+```bismuth
+let gui = ui.new();                                   // ui.new(theme: ui.Theme.light(), scale: 2.0)
+gui.beginFrame(width, height);
+if gui.beginWindow("Settings", ui.Rect.new(20.0, 20.0, 300.0, 200.0)) {
+    gui.sliderInt("Volume", ref volume, 0, 100);
+    if gui.button("Save") { save(); }
+    gui.endWindow();                                  // only when beginWindow returned true
+}
+let frame = gui.endFrame();
+gui.render(frame, ref img);
+```
+
+| Area | API |
+|---|---|
+| Context | `new(theme, scale)`, `withFont(ttf, theme, scale) : Ui ! FontError`; `Ui` is a handle (copies share the context) |
+| Frames | `beginFrame(width, height)`, `endFrame() : DrawData`, `render(frame, ref image.Image)` |
+| Input | `feed(window.Event)`; or `mouseMove(x, y)`, `mouseDown(b)`, `mouseUp(b)`, `wheel(dy)`, `keyDown(k)`, `keyUp(k)`, `key(k)`, `typeText(s)` |
+| Windows and regions | `beginWindow(title, Rect) : bool` / `endWindow()` (dragged by the title, collapsed by its arrow, resized by the grip, raised by a click, scrolled by the wheel and scrollbar); `beginScroll(label, height)` / `endScroll()` |
+| Layout | lines top to bottom; `sameLine()`, `separator()`, `spacing()`, `columns(n)` / `endColumns()`, `beginTable(label, headers)` / `endTable()`, `pushId(s)` / `popId()` |
+| Widgets | `label(text)`, `labelColored(text, Rgba8)`, `button(label) : bool`, `checkbox(label, ref bool) : bool`, `sliderInt(label, ref int, lo, hi) : bool`, `sliderFloat(label, ref f32, lo, hi, decimals) : bool`, `textField(label, ref str) : bool`, `progressBar(fraction, overlay)`, `collapsingHeader(label, defaultOpen) : bool`, `treeNode(label, defaultOpen) : bool` / `treePop()` |
+| State | `id(label)`, `hotId()`, `activeId()`, `focusId()`, `itemRect()`, `itemHovered()`, `windowRect(title) : Rect?`, `windowScroll(title)`, `caret() : (int, int)` |
+| Look | `Theme` (colors, padding, spacing, font size; `Theme.dark()`, `Theme.light()`), `theme()`, `setTheme(t)`, `scale()`, `setScale(s)`, `measure(text)`, `lineHeight()` |
+| Output | `DrawData { width, height, vertices: List<gfx.UiVertex>, indices: List<u32>, cmds: List<DrawCmd>, atlasWidth, atlasHeight, atlasVersion }`, `DrawCmd { clip, texture, indexOffset, indexCount }`; `atlas() : Atlas` (`width`, `height`, `pixels` one byte each, `version`, `rgba()`); `renderFrame(frame, atlas, ref img)`, `imageChecksum(img)` |
+| Text | `Font.parse(bytes) : Font ! FontError` (`glyphIndex`, `advance`, `leftBearing`, `box`, `outline`, `scaleForPixelHeight`), `rasterize(font, glyph, scale) : GlyphBitmap`, `Typeface.new(font, size)` (`glyph(cp)`, `measure(s)`, `atlas`), `defaultFontData()`; `utf8Decode`, `utf8Next`, `utf8Prev`, `utf8Write`, `utf8Count` |
+
+A label's text after `##` is not shown, only hashed into the id
+(`"Delete##3"`). Ids are unique per window, tree node, table and
+`pushId`. Text fields edit a copy while focused and write each change
+back: click or Tab to focus, arrows (with ctrl, by word), Home, End,
+Backspace, Delete, ctrl+A, shift or a mouse drag to select; Enter or a
+click elsewhere ends editing, Escape restores the text from before. Not
+yet: kerning, the clipboard, IME composition, keyboard navigation other
+than Tab, images in the GUI, and the GPU path.
+
+The built-in font is a Latin subset of Instrument Sans (SIL Open Font
+License, `std/ui/fonts/`).
 
 ## Compiler intrinsics
 

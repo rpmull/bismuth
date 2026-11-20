@@ -228,7 +228,7 @@ The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 `Transform`, texture and sampler) and `uiVs`/`uiFs` (`UiVertex` = `vec2 pos;
 vec2 uv; Rgba8 color`, 20 bytes; `UiUniforms { vec2 scale; vec2 offset }`
 with `UiUniforms.forScreen(w, h)`; an atlas texture and sampler) for the
-GUI (#21).
+GUI (#21, `std.ui`: see [graphics.md §5](graphics.md#std-ui-the-first-slice)).
 
 ## 4. How bic compiles them
 
