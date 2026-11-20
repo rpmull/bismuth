@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-//go:embed core collections linq gfx io interop net os rand time window
+//go:embed core collections collision linq gfx io interop net noise os rand time window
 var files embed.FS
 
 // Root is the namespace the standard library lives in: std.net is
