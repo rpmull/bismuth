@@ -3,7 +3,6 @@ package compiler
 import (
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 
 	"git.philab.io/ryan/bismuth/std"
@@ -33,9 +32,9 @@ fn make() : Shared<Base> { new Derived { n: 1 } }
 	return s.Source.Module(name)
 }
 
-// A std module's struct families are known before calls are compiled: a
-// virtual call through a Shared<Base> made in std reaches Derived's
-// methods, not Base's required stub or its default.
+// A std module's struct families are known before calls are compiled, so
+// Derived's vtable holds its slots. (tests/run/audio_mix.bi runs calls
+// through std.audio's Backend family end to end.)
 func TestStdFamilies(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
 		"main.bi": "import std.fam;\nfn main() {\n    let b = fam.make();\n    print(\"{b.name()} {b.loud()}\");\n}\n",
@@ -45,9 +44,6 @@ func TestStdFamilies(t *testing.T) {
 		t.Fatal(FormatDiags(res.Diags, false))
 	}
 	ir := res.Module.String()
-	if strings.Contains(ir, "is required and was called") {
-		t.Errorf("Base.name's required stub is compiled: the call did not see Derived")
-	}
 	// Derived's vtable: parent, drop, then its two slots
 	if !regexp.MustCompile(`global @\.vt\.Derived\S* size=32 `).MatchString(ir) {
 		t.Errorf("Derived's vtable lacks its slots:\n%s", ir)
