@@ -19,6 +19,8 @@ import ir;
 import util;
 
 const INLINE_MAX = 30;
+const INLINE_LOOP = 90;
+const INLINE_ONCE = 400;
 const INLINE_TINY = 0;
 const INLINE_SLACK = 60;
 const CALLER_MAX = 3000;
@@ -38,9 +40,21 @@ fn optimize(ref ir.Program p) {
             ref sizes.push(if inlinable(p.funcs[g], g) { instCount(p.funcs[g]) } else { -1 });
             g += 1;
         }
+        // call sites per function, not counting calls to itself
+        var sites = util.ints(p.funcs.len(), 0);
+        g = 0;
+        while g < p.funcs.len() {
+            for blk in p.funcs[g].blocks {
+                for x in blk {
+                    if p.funcs[g].op[x] == ir.O_CALL && p.funcs[g].imm[x] != g { sites[p.funcs[g].imm[x]] += 1; }
+                }
+            }
+            g += 1;
+        }
+        sites[p.entry] += 1;
         i = 0;
         while i < p.funcs.len() {
-            if inlineCalls(ref p, i, sizes) {
+            if inlineCalls(ref p, i, sizes, sites) {
                 simplify(ref p.funcs[i]);
                 any = true;
             }
@@ -49,9 +63,15 @@ fn optimize(ref ir.Program p) {
         if !any { break; }
         round += 1;
     }
+    var noRet = List<bool>.withCapacity(p.funcs.len());
+    for fn0 in p.funcs { ref noRet.push(fn0.noReturn); }
     i = 0;
     while i < p.funcs.len() {
-        if p.funcs[i].blocks.len() > 0 && hoistLoops(ref p.funcs[i]) { simplify(ref p.funcs[i]); }
+        if p.funcs[i].blocks.len() > 0 {
+            var again = hoistLoops(ref p.funcs[i], noRet);
+            if removeBoundsChecks(ref p.funcs[i]) { again = true; }
+            if again { simplify(ref p.funcs[i]); }
+        }
         i += 1;
     }
     removeDead(ref p);
@@ -740,7 +760,7 @@ fn instCount(view ir.Func f) : int {
 
 // inlinable reports whether calls to f (function g) may be replaced by its body.
 fn inlinable(view ir.Func f, int g) : bool {
-    if f.noReturn || f.noInline || f.blocks.len() == 0 || instCount(f) > INLINE_MAX { return false; }
+    if f.noReturn || f.noInline || f.blocks.len() == 0 || instCount(f) > INLINE_ONCE { return false; }
     for blk in f.blocks {
         for i in blk {
             // recursion, and system calls (the runtime's slow paths)
@@ -756,12 +776,13 @@ fn inlinable(view ir.Func f, int g) : bool {
 // or -1 when g cannot be inlined. Tiny functions (accessors, the list
 // runtime's fast paths) are always inlined, up to CALLER_MAX; others while
 // the caller has grown by at most half its size plus INLINE_SLACK.
-fn inlineCalls(ref ir.Program p, int fi, view List<int> sizes) : bool {
+fn inlineCalls(ref ir.Program p, int fi, view List<int> sizes, view List<int> sites) : bool {
     var changed = false;
     let size0 = instCount(p.funcs[fi]);
     let budget = size0 + size0 / 2 + INLINE_SLACK;
     var size = size0;
     var copied = List<bool>();
+    var inLoop = loopBlocks(p.funcs[fi]);
     var b = 0;
     while b < p.funcs[fi].blocks.len() {
         while copied.len() < p.funcs[fi].blocks.len() { ref copied.push(false); }
@@ -774,12 +795,18 @@ fn inlineCalls(ref ir.Program p, int fi, view List<int> sizes) : bool {
             let i = p.funcs[fi].blocks[b][k];
             let target = if p.funcs[fi].op[i] == ir.O_CALL { p.funcs[fi].imm[i] } else { -1 };
             let gs = if target >= 0 && target != fi { sizes[target] } else { -1 };
-            if gs >= 0 && size < CALLER_MAX && (gs <= INLINE_TINY || size < budget) {
+            // small functions within the round's budget; larger ones where
+            // the call runs in a loop, and any function called from here alone
+            var limit = if size < budget { INLINE_MAX } else { INLINE_TINY };
+            if inLoop[b] && limit < INLINE_LOOP { limit = INLINE_LOOP; }
+            if gs >= 0 && sites[target] == 1 { limit = INLINE_ONCE; }
+            if gs >= 0 && gs <= limit && size < CALLER_MAX {
                 size += gs;
                 let callee = p.funcs[target];
                 let first = p.funcs[fi].blocks.len();
                 inlineAt(ref p.funcs[fi], b, k, callee);
                 while copied.len() < p.funcs[fi].blocks.len() { ref copied.push(false); }
+                while inLoop.len() < p.funcs[fi].blocks.len() { ref inLoop.push(inLoop[b]); }
                 // the callee's copied blocks; the last new block holds the rest of b
                 var c = first;
                 while c < p.funcs[fi].blocks.len() - 1 {
@@ -1077,7 +1104,7 @@ fn retargetEdge(ref ir.Func f, int b, int from, int to) {
 // fields and strings that nothing in the loop can overwrite (no call, and
 // no store that may alias; strings never change). Element loads stay, as
 // their bounds checks guard them.
-fn hoistLoops(ref ir.Func f) : bool {
+fn hoistLoops(ref ir.Func f, view List<bool> noRet) : bool {
     let nb0 = f.blocks.len();
     var rpoNum = util.ints(nb0, -1);
     var preds = List<List<int>>.withCapacity(nb0);
@@ -1170,7 +1197,7 @@ fn hoistLoops(ref ir.Func f) : bool {
     for li in order {
         let nb = f.blocks.len();
         let h = headers[li];
-        let pre = hoistLoop(ref f, h, bodies[li], preds[h], fa);
+        let pre = hoistLoop(ref f, h, bodies[li], preds[h], fa, noRet);
         if pre >= 0 { changed = true; }
         if f.blocks.len() > nb {
             // grow every body to the new block count
@@ -1196,7 +1223,7 @@ fn hoistLoops(ref ir.Func f) : bool {
 
 // hoistLoop hoists what it can out of the loop at header h and returns the
 // block it hoisted into, or -1.
-fn hoistLoop(ref ir.Func f, int h, view List<bool> body, view List<int> hpreds, view Facts fa) : int {
+fn hoistLoop(ref ir.Func f, int h, view List<bool> body, view List<int> hpreds, view Facts fa, view List<bool> noRet) : int {
     // facts about the loop
     var hasCall = false;
     var storeTags = List<int>();
@@ -1206,7 +1233,7 @@ fn hoistLoop(ref ir.Func f, int h, view List<bool> body, view List<int> hpreds, 
         if body[b] {
             for x in f.blocks[b] {
                 let o = f.op[x];
-                if o == ir.O_CALL || o == ir.O_SYSCALL { hasCall = true; }
+                if (o == ir.O_CALL && !noRet[f.imm[x]]) || o == ir.O_SYSCALL { hasCall = true; }
                 if o == ir.O_STORE {
                     ref storeTags.push(f.d[x]);
                     ref storeOffs.push(f.imm[x]);
@@ -1302,4 +1329,177 @@ fn hoistLoop(ref ir.Func f, int h, view List<bool> body, view List<int> hpreds, 
     for x in moved { ref f.blocks[pre].push(x); }
     ref f.blocks[pre].push(term);
     pre
+}
+
+// loopBlocks marks the blocks inside some loop: those on a path from a
+// back edge's target to its source, the target dominating the source.
+fn loopBlocks(view ir.Func f) : List<bool> {
+    let nb = f.blocks.len();
+    var inLoop = util.bools(nb, false);
+    if nb == 0 { return inLoop; }
+    var rpoNum = util.ints(nb, -1);
+    var preds = List<List<int>>.withCapacity(nb);
+    var i = 0;
+    while i < nb {
+        ref preds.push(List<int>());
+        i += 1;
+    }
+    let idom = dominators(f, ref rpoNum, ref preds);
+    var b = 0;
+    while b < nb {
+        if idom[b] >= 0 {
+            var q = 0;
+            while q < f.succCount(b) {
+                let h = f.succAt(b, q);
+                if dominates(idom, h, b) {
+                    inLoop[h] = true;
+                    var work = List<int>();
+                    if !inLoop[b] || b == h {
+                        inLoop[b] = true;
+                        ref work.push(b);
+                    }
+                    var seen = util.bools(nb, false);
+                    seen[h] = true;
+                    while work.len() > 0 {
+                        let x = work[work.len() - 1];
+                        ref work.truncate(work.len() - 1);
+                        if seen[x] { continue; }
+                        seen[x] = true;
+                        inLoop[x] = true;
+                        for pb in preds[x] { if !seen[pb] { ref work.push(pb); } }
+                    }
+                }
+                q += 1;
+            }
+        }
+        b += 1;
+    }
+    inLoop
+}
+
+// ---------------------------------------------------------------- bounds checks
+
+// nonNegative finds registers that never hold a negative value: every
+// assignment is a constant >= 0, a list or string length, a copy of such a
+// register, or such a register plus a constant >= 0 (an index counting up).
+fn nonNegative(view ir.Func f) : List<bool> {
+    var nn = util.bools(f.nvregs, true);
+    var i = 0;
+    while i < f.nparams {
+        nn[i] = false;
+        i += 1;
+    }
+    var changed = true;
+    while changed {
+        changed = false;
+        for blk in f.blocks {
+            for x in blk {
+                if !f.hasDst(x) { continue; }
+                let d = f.dst[x];
+                if !nn[d] { continue; }
+                let o = f.op[x];
+                var ok = false;
+                if o == ir.O_CONST { ok = f.imm[x] >= 0; }
+                else if o == ir.O_MOV { ok = nn[f.a[x]]; }
+                else if o == ir.O_LOAD { ok = (f.d[x] == 1 && f.imm[x] == 8) || (f.d[x] == 2 && f.imm[x] == 0); }
+                else if o == ir.O_ADD { ok = nn[f.a[x]] && nn[f.b[x]] && constNonNeg(f, f.b[x]); }
+                if !ok {
+                    nn[d] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+    nn
+}
+
+// constNonNeg: b is assigned only constants >= 0 (so a + b cannot wrap
+// below zero; counting past 2^63 is out of reach).
+fn constNonNeg(view ir.Func f, int b) : bool {
+    var any = false;
+    for blk in f.blocks {
+        for x in blk {
+            if f.hasDst(x) && f.dst[x] == b {
+                if f.op[x] != ir.O_CONST || f.imm[x] < 0 || f.imm[x] > 1073741824 { return false; }
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+// removeBoundsChecks drops an index check i <u n in a block entered only
+// through branches taken on i < n (or i <u n) for the same i and n, when i
+// is never negative and neither is assigned before the check.
+fn removeBoundsChecks(ref ir.Func f) : bool {
+    let nb = f.blocks.len();
+    var preds = List<List<int>>.withCapacity(nb);
+    var i = 0;
+    while i < nb {
+        ref preds.push(List<int>());
+        i += 1;
+    }
+    var b = 0;
+    while b < nb {
+        var q = 0;
+        while q < f.succCount(b) {
+            ref preds[f.succAt(b, q)].push(b);
+            q += 1;
+        }
+        b += 1;
+    }
+    var nn = List<bool>();
+    var haveNN = false;
+    var changed = false;
+    b = 0;
+    while b < nb {
+        if preds[b].len() == 0 || b == 0 {
+            b += 1;
+            continue;
+        }
+        // the fact every way in establishes: x < y
+        var fx = -1;
+        var fy = -1;
+        var agree = true;
+        for pb in preds[b] {
+            let t = f.blocks[pb][f.blocks[pb].len() - 1];
+            var x = -1;
+            var y = -1;
+            if f.op[t] == ir.O_BRCMP && f.imm[t] != f.d[t] {
+                let cc = f.c[t];
+                if f.imm[t] == b && (cc == ir.CC_LT || cc == ir.CC_ULT) {
+                    x = f.a[t];
+                    y = f.b[t];
+                } else if f.d[t] == b && (cc == ir.CC_GE || cc == ir.CC_UGE) {
+                    x = f.a[t];
+                    y = f.b[t];
+                }
+            }
+            if x < 0 { agree = false; }
+            else if fx < 0 {
+                fx = x;
+                fy = y;
+            } else if fx != x || fy != y { agree = false; }
+        }
+        if agree && fx >= 0 {
+            if !haveNN {
+                nn = nonNegative(f);
+                haveNN = true;
+            }
+            if nn[fx] {
+                for x in f.blocks[b] {
+                    let o = f.op[x];
+                    if o == ir.O_BRCMP && f.c[x] == ir.CC_ULT && f.a[x] == fx && f.b[x] == fy {
+                        setOp(ref f, x, ir.O_JMP, f.imm[x], -1, 0);
+                        changed = true;
+                        break;
+                    }
+                    if f.hasDst(x) && (f.dst[x] == fx || f.dst[x] == fy) { break; }
+                    if f.isTerm(x) { break; }
+                }
+            }
+        }
+        b += 1;
+    }
+    changed
 }

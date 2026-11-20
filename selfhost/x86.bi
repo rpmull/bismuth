@@ -161,6 +161,13 @@ impl Asm {
         ref self.modrr(src, dst);
     }
 
+    // mov32 copies the low 32 bits of src into dst, zeroing the rest.
+    fn mov32(ref self, int dst, int src) {
+        ref self.rex(false, src, dst, false);
+        ref self.b(137);
+        ref self.modrr(src, dst);
+    }
+
     fn movRI(ref self, int dst, int v) {
         if v == 0 {
             // xor r32, r32 (clears flags: never between a compare and its use)

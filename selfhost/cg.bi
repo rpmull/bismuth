@@ -3,8 +3,10 @@
 // linear-scan register allocation. Constants, data addresses and stack-slot
 // addresses are rematerialized at their uses instead of holding registers.
 // Calls use RDI, RSI, RDX, RCX, R8, R9 for the first six arguments and the
-// stack for the rest, and return in RAX; RBX, R12-R15 and RBP are
-// preserved. RAX, RCX, RDX and R11 are scratch registers.
+// stack for the rest, and return in RAX; RBX, RBP and R12-R15 are
+// preserved. There is no frame pointer: the frame is addressed from RSP.
+// RAX, RCX and R11 are scratch registers; RDX is allocated, except to
+// values live across a division.
 
 import ir;
 import x86;
@@ -40,6 +42,8 @@ struct Cg {
     int nspill;
     int curLayout;
     int plDisp;
+    int frame;
+    int spDelta;
     List<int> defCount;
     List<bool> remat;
     List<int> instPos;
@@ -53,8 +57,13 @@ struct Cg {
     List<int> foldBase;
     List<int> foldIndex;
     List<int> foldScale;
-    List<int> savers;
     List<int> saveSlot;
+    int lvWords;
+    List<int> lvOut;
+    List<int> lvList;
+    List<int> callLiveStart;
+    List<int> callLiveCount;
+    List<int> callLivePool;
     List<int> start;
     List<int> end;
 }
@@ -64,10 +73,11 @@ fn newCg() : Cg {
         asm: x86.newAsm(), fnStart: List<int>(), fnEnd: List<int>(), callFix: List<int>(), callTarget: List<int>(),
         dataFix: List<int>(), dataOff: List<int>(),
         loc: List<int>(), locVal: List<int>(), order: List<int>(), layoutOf: List<int>(), blockPos: List<int>(),
-        jumpFix: List<int>(), jumpBlock: List<int>(), saved: List<int>(), nsave: 0, nslots: 0, nspill: 0, curLayout: 0, plDisp: 0,
+        jumpFix: List<int>(), jumpBlock: List<int>(), saved: List<int>(), nsave: 0, nslots: 0, nspill: 0, curLayout: 0, plDisp: 0, frame: 0, spDelta: 0,
         defCount: List<int>(), remat: List<bool>(), instPos: List<int>(), bStart: List<int>(), bEnd: List<int>(),
         callPos: List<int>(), maxPos: 0, noReturn: List<bool>(), defInst: List<int>(), instBlock: List<int>(),
-        foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), savers: List<int>(), saveSlot: List<int>(), start: List<int>(), end: List<int>(),
+        foldBase: List<int>(), foldIndex: List<int>(), foldScale: List<int>(), saveSlot: List<int>(), lvWords: 0, lvOut: List<int>(), lvList: List<int>(),
+        callLiveStart: List<int>(), callLiveCount: List<int>(), callLivePool: List<int>(), start: List<int>(), end: List<int>(),
     }
 }
 
@@ -94,7 +104,7 @@ fn sysReg(int k) : int {
     }
 }
 
-fn isCalleeSaved(int r) : bool { r == x86.RBX || r >= x86.R12 }
+fn isCalleeSaved(int r) : bool { r == x86.RBX || r == x86.RBP || r >= x86.R12 }
 
 // sortByKey sorts items by keys[item] (stable merge sort).
 fn sortByKey(view List<int> items, view List<int> keys) : List<int> {
@@ -192,7 +202,7 @@ impl Cg {
         ref self.number(f);
         ref self.foldAddresses(f);
         ref self.intervals(f);
-        ref self.allocate(f);
+        ref self.color(f);
         ref self.emitFunc(f);
     }
 
@@ -471,186 +481,262 @@ impl Cg {
                 li -= 1;
             }
         }
-        // intervals
-        self.start = List<int>();
-        self.end = List<int>();
-        i = 0;
+        self.lvWords = words;
+        self.lvOut = liveOut;
+        self.lvList = gList;
+    }
+
+    // ---------------------------------------------------------------- register allocation
+
+    // color assigns registers by graph coloring (Chaitin and Briggs, with
+    // optimistic coloring). Two registers interfere when one is written
+    // while the other is live; liveness is exact per instruction, so values
+    // not live inside a loop do not compete for registers there. A value
+    // live across a call that returns prefers a callee-saved register, and
+    // otherwise takes a caller-saved one stored and reloaded around those
+    // calls. Copies hint their two registers toward one color. Nodes that
+    // cannot be colored live in stack slots; instruction selection reaches
+    // them through the scratch registers.
+    fn color(ref self, view ir.Func f) {
+        let nv = f.nvregs;
+        let nl = self.order.len();
+        let words = self.lvWords;
+        var adj = List<List<int>>.withCapacity(nv);
+        var i = 0;
         while i < nv {
-            ref self.start.push(self.maxPos + 10);
-            ref self.end.push(-1);
+            ref adj.push(List<int>());
             i += 1;
         }
-        i = 0;
-        while i < f.nparams {
-            self.start[i] = 0;
-            i += 1;
-        }
-        li = 0;
-        while li < nl {
+        var crosses = util.bools(nv, false);
+        var noRdx = util.bools(nv, false);
+        var present = util.bools(nv, false);
+        var hint = util.ints(nv, -1);
+        self.callLiveStart = util.ints(f.op.len(), 0);
+        self.callLiveCount = util.ints(f.op.len(), 0);
+        self.callLivePool = List<int>();
+        var dense = List<int>();
+        var where = util.ints(nv, -1);
+        var li = nl - 1;
+        while li >= 0 {
             let b = self.order[li];
-            let base = li * words;
+            for x in dense { where[x] = -1; }
+            ref dense.clear();
             var w = 0;
             while w < words {
-                var bitsIn = liveIn[base + w];
-                var bitsOut = liveOut[base + w];
+                var bits = self.lvOut[li * words + w];
                 var k = 0;
-                while bitsIn != 0 || bitsOut != 0 {
-                    let v = gList[w * 32 + k];
-                    if bitsIn & 1 == 1 {
-                        if self.bStart[li] < self.start[v] { self.start[v] = self.bStart[li]; }
-                        if self.bStart[li] > self.end[v] { self.end[v] = self.bStart[li]; }
+                while bits != 0 {
+                    if bits & 1 == 1 {
+                        let v = self.lvList[w * 32 + k];
+                        present[v] = true;
+                        where[v] = dense.len();
+                        ref dense.push(v);
                     }
-                    if bitsOut & 1 == 1 {
-                        if self.bEnd[li] > self.end[v] { self.end[v] = self.bEnd[li]; }
-                        if self.bEnd[li] < self.start[v] { self.start[v] = self.bEnd[li]; }
-                    }
-                    bitsIn = bitsIn >> 1;
-                    bitsOut = bitsOut >> 1;
+                    bits = bits >> 1;
                     k += 1;
                 }
                 w += 1;
             }
-            for ins in f.blocks[b] {
-                let p = self.instPos[ins];
-                let nu = f.useCount(ins);
-                var q = 0;
-                while q < nu {
-                    let u = f.useAt(ins, q);
-                    q += 1;
-                    if !self.remat[u] {
-                        if p > self.end[u] { self.end[u] = p; }
-                        if p < self.start[u] { self.start[u] = p; }
+            var q = f.blocks[b].len() - 1;
+            while q >= 0 {
+                let ins = f.blocks[b][q];
+                q -= 1;
+                let o = f.op[ins];
+                if f.hasDst(ins) && !self.remat[f.dst[ins]] {
+                    let d = f.dst[ins];
+                    present[d] = true;
+                    let src = if o == ir.O_MOV { f.a[ins] } else { -1 };
+                    for x in dense {
+                        if x != d && x != src {
+                            ref adj[d].push(x);
+                            ref adj[x].push(d);
+                        }
+                    }
+                    if where[d] >= 0 {
+                        // remove d: move the last member into its place
+                        let last = dense[dense.len() - 1];
+                        dense[where[d]] = last;
+                        where[last] = where[d];
+                        ref dense.truncate(dense.len() - 1);
+                        where[d] = -1;
+                    }
+                    if src >= 0 && !self.remat[src] {
+                        if hint[d] < 0 { hint[d] = src; }
+                        if hint[src] < 0 { hint[src] = d; }
                     }
                 }
-                if f.hasDst(ins) {
-                    let d = f.dst[ins];
-                    if !self.remat[d] {
-                        if p < self.start[d] { self.start[d] = p; }
-                        if p > self.end[d] { self.end[d] = p; }
+                if o == ir.O_DIV || o == ir.O_REM {
+                    // cqo and idiv overwrite RDX: nothing live across them, nor
+                    // the divisor, may sit there
+                    for x in dense { noRdx[x] = true; }
+                    if !self.remat[f.b[ins]] { noRdx[f.b[ins]] = true; }
+                }
+                if (o == ir.O_CALL && !self.noReturn[f.imm[ins]]) || o == ir.O_SYSCALL {
+                    self.callLiveStart[ins] = self.callLivePool.len();
+                    self.callLiveCount[ins] = dense.len();
+                    for x in dense {
+                        crosses[x] = true;
+                        ref self.callLivePool.push(x);
                     }
+                }
+                let nu = f.useCount(ins);
+                var k = 0;
+                while k < nu {
+                    let u = f.useAt(ins, k);
+                    if !self.remat[u] && where[u] < 0 {
+                        present[u] = true;
+                        where[u] = dense.len();
+                        ref dense.push(u);
+                    }
+                    k += 1;
                 }
                 if self.foldBase[ins] >= 0 {
                     let fb = self.foldBase[ins];
                     let fx = self.foldIndex[ins];
-                    if p > self.end[fb] { self.end[fb] = p; }
-                    if p > self.end[fx] { self.end[fx] = p; }
+                    if where[fb] < 0 {
+                        present[fb] = true;
+                        where[fb] = dense.len();
+                        ref dense.push(fb);
+                    }
+                    if where[fx] < 0 {
+                        present[fx] = true;
+                        where[fx] = dense.len();
+                        ref dense.push(fx);
+                    }
                 }
             }
-            li += 1;
+            if b == 0 {
+                // parameters are all written at entry: those live interfere
+                var x = 0;
+                while x < dense.len() {
+                    var y = x + 1;
+                    while y < dense.len() {
+                        ref adj[dense[x]].push(dense[y]);
+                        ref adj[dense[y]].push(dense[x]);
+                        y += 1;
+                    }
+                    x += 1;
+                }
+            }
+            li -= 1;
         }
-    }
-
-    fn allocate(ref self, view ir.Func f) {
-        let nv = f.nvregs;
-        var i = 0;
-        // calls before each position, to test whether an interval spans one
-        var callsBefore = List<int>();
-        i = 0;
-        var ci = 0;
-        while i <= self.maxPos + 12 {
-            while ci < self.callPos.len() && self.callPos[ci] < i { ci += 1; }
-            ref callsBefore.push(ci);
-            i += 1;
-        }
-        // linear scan
-        var cands = List<int>();
-        i = 0;
-        while i < nv {
-            if !self.remat[i] && self.end[i] >= 0 && !(i < f.nparams && self.end[i] == 0) { ref cands.push(i); }
-            i += 1;
-        }
-        let sorted = sortByKey(cands, self.start);
-        // spill cost per unit of interval length: a short temporary frees
-        // almost nothing when spilled, a long rarely used value a lot
-        var weight = self.spillWeights(f);
+        // deduplicate neighbor lists
+        var ids = List<int>.withCapacity(nv);
         i = 0;
         while i < nv {
-            if self.end[i] >= self.start[i] && self.end[i] >= 0 {
-                weight[i] = weight[i] * 4096 / (self.end[i] - self.start[i] + 2);
+            ref ids.push(i);
+            i += 1;
+        }
+        i = 0;
+        while i < nv {
+            if adj[i].len() > 1 {
+                let sorted = sortByKey(adj[i], ids);
+                var uniq = List<int>.withCapacity(sorted.len());
+                var prev = -1;
+                for x in sorted {
+                    if x != prev { ref uniq.push(x); }
+                    prev = x;
+                }
+                adj[i] = uniq;
             }
             i += 1;
         }
-        var regOwner = util.ints(16, -1);
-        var active = List<int>();
+        // simplify
+        let colors = 12;
+        let weight = self.spillWeights(f);
+        var deg = util.ints(nv, 0);
+        var removed = util.bools(nv, true);
+        var low = List<int>();
+        var remaining = 0;
+        i = 0;
+        while i < nv {
+            if present[i] {
+                removed[i] = false;
+                deg[i] = adj[i].len();
+                remaining += 1;
+                if deg[i] < colors { ref low.push(i); }
+            }
+            i += 1;
+        }
+        var stack = List<int>.withCapacity(remaining);
+        var scan = 0;
+        while remaining > 0 {
+            var v = -1;
+            while low.len() > 0 && v < 0 {
+                let c = low[low.len() - 1];
+                ref low.truncate(low.len() - 1);
+                if !removed[c] { v = c; }
+            }
+            if v < 0 {
+                // no node is trivially colorable: push the cheapest to spill
+                // per neighbor, and hope (optimistic coloring)
+                var best = -1;
+                var bestCost = 0;
+                i = 0;
+                while i < nv {
+                    if !removed[i] {
+                        let cost = weight[i] * 64 / (deg[i] + 1);
+                        if best < 0 || cost < bestCost {
+                            best = i;
+                            bestCost = cost;
+                        }
+                    }
+                    i += 1;
+                }
+                v = best;
+                scan += 1;
+            }
+            removed[v] = true;
+            ref stack.push(v);
+            remaining -= 1;
+            for n in adj[v] {
+                if !removed[n] {
+                    deg[n] -= 1;
+                    if deg[n] == colors - 1 { ref low.push(n); }
+                }
+            }
+        }
+        // select
+        self.loc = self.loc;
         var usedSaved = util.bools(16, false);
         self.nspill = 0;
-        self.savers = List<int>();
         self.saveSlot = util.ints(nv, -1);
-        for v in sorted {
-            let s = self.start[v];
-            // expire, compacting the active list in place
-            var keep = 0;
-            var q = 0;
-            while q < active.len() {
-                let a = active[q];
-                if self.end[a] <= s {
-                    regOwner[self.locVal[a]] = -1;
-                } else {
-                    active[keep] = a;
-                    keep += 1;
-                }
-                q += 1;
+        var colored = util.bools(nv, false);
+        var k2 = stack.len() - 1;
+        while k2 >= 0 {
+            let v = stack[k2];
+            k2 -= 1;
+            var busy = util.bools(16, false);
+            for n in adj[v] {
+                if colored[n] && self.loc[n] == LOC_REG { busy[self.locVal[n]] = true; }
             }
-            ref active.truncate(keep);
-            let crosses = callsBefore[self.end[v]] - callsBefore[s + 1] > 0;
+            if noRdx[v] { busy[x86.RDX] = true; }
             var r = -1;
-            if !crosses && v < f.nparams && v < 6 {
-                // a parameter stays in the register it arrives in, when it can
+            let h = hint[v];
+            if h >= 0 && colored[h] && self.loc[h] == LOC_REG && !busy[self.locVal[h]] && (!crosses[v] || isCalleeSaved(self.locVal[h]) || true) {
+                r = self.locVal[h];
+                if crosses[v] && !isCalleeSaved(r) && self.anyFree(busy, true) >= 0 { r = -1; }
+            }
+            if r < 0 && !crosses[v] && v < f.nparams && v < 6 {
                 let ar = argReg(v);
-                if (ar == x86.RSI || ar == x86.RDI || ar == x86.R8 || ar == x86.R9) && regOwner[ar] < 0 { r = ar; }
+                if (ar == x86.RSI || ar == x86.RDI || ar == x86.R8 || ar == x86.R9) && !busy[ar] { r = ar; }
             }
-            if r < 0 && !crosses {
-                r = self.freeReg(regOwner, false);
-            }
-            if r < 0 { r = self.freeReg(regOwner, true); }
-            if r < 0 && crosses {
-                // a caller-saved register, saved around the calls it spans
-                r = self.freeReg(regOwner, false);
-            }
+            if r < 0 { r = self.anyFree(busy, crosses[v]); }
+            if r < 0 { r = self.anyFree(busy, !crosses[v]); }
             if r < 0 {
-                // spill whichever of v and the active intervals it could
-                // displace is used least (uses in loops count more)
-                var victim = -1;
-                for a in active {
-                    if victim < 0 || weight[a] < weight[victim] { victim = a; }
-                }
-                if victim >= 0 && weight[victim] < weight[v] {
-                    r = self.locVal[victim];
-                    self.loc[victim] = LOC_MEM;
-                    self.locVal[victim] = self.nspill;
-                    self.nspill += 1;
-                    self.saveSlot[victim] = -1;
-                    var keep2 = 0;
-                    var q2 = 0;
-                    while q2 < active.len() {
-                        if active[q2] != victim {
-                            active[keep2] = active[q2];
-                            keep2 += 1;
-                        }
-                        q2 += 1;
-                    }
-                    ref active.truncate(keep2);
-                } else {
-                    self.loc[v] = LOC_MEM;
-                    self.locVal[v] = self.nspill;
-                    self.nspill += 1;
-                    continue;
-                }
-            }
-            self.loc[v] = LOC_REG;
-            self.locVal[v] = r;
-            regOwner[r] = v;
-            if crosses && !isCalleeSaved(r) {
-                self.saveSlot[v] = self.nspill;
+                self.loc[v] = LOC_MEM;
+                self.locVal[v] = self.nspill;
                 self.nspill += 1;
+            } else {
+                self.loc[v] = LOC_REG;
+                self.locVal[v] = r;
+                if isCalleeSaved(r) { usedSaved[r] = true; }
+                if crosses[v] && !isCalleeSaved(r) {
+                    self.saveSlot[v] = self.nspill;
+                    self.nspill += 1;
+                }
             }
-            if isCalleeSaved(r) { usedSaved[r] = true; }
-            ref active.push(v);
-        }
-        i = 0;
-        while i < nv {
-            if self.saveSlot[i] >= 0 && self.loc[i] == LOC_REG { ref self.savers.push(i); }
-            i += 1;
+            colored[v] = true;
         }
         self.saved = List<int>();
         i = 0;
@@ -660,6 +746,14 @@ impl Cg {
         }
         self.nsave = self.saved.len();
         self.nslots = f.nslots;
+    }
+
+    // anyFree picks a register not in busy: callee-saved ones first when
+    // calleeFirst, else caller-saved ones first.
+    fn anyFree(view self, view List<bool> busy, bool calleeFirst) : int {
+        let order = if calleeFirst { [x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15, x86.RBP, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.RDX] } else { [x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.RDX, x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15, x86.RBP] };
+        for r in order { if !busy[r] { return r; } }
+        -1
     }
 
     fn emitFunc(ref self, view ir.Func f) {
@@ -696,6 +790,7 @@ impl Cg {
             k += 1;
         }
     }
+
 
     // spillWeights scores each register by its definitions and uses, each
     // counting 8 times more per loop it is inside. Loops are found from the
@@ -771,17 +866,20 @@ impl Cg {
         ((n * 8) + 15) & -16
     }
 
+    // The frame has no frame pointer: offsets below are from the frame's
+    // top (the stack pointer at entry), and fr turns them into offsets from
+    // RSP, which sits frameSize below it, plus whatever is pushed for a call.
     fn slotOff(view self, int s) : int { -8 * (self.nsave + s + 1) }
     fn spillOff(view self, int s) : int { -8 * (self.nsave + self.nslots + s + 1) }
+    fn fr(view self, int off) : int { self.frame + off + self.spDelta }
 
     fn prologue(ref self, view ir.Func f) {
-        ref self.asm.push(x86.RBP);
-        ref self.asm.movRR(x86.RBP, x86.RSP);
-        let fs = self.frameSize();
-        if fs > 0 { ref self.asm.aluRI(x86.ALU_SUB, x86.RSP, fs); }
+        self.frame = self.frameSize();
+        self.spDelta = 0;
+        if self.frame > 0 { ref self.asm.aluRI(x86.ALU_SUB, x86.RSP, self.frame); }
         var k = 0;
         while k < self.nsave {
-            ref self.asm.store(x86.RBP, -8 * (k + 1), self.saved[k]);
+            ref self.asm.store(x86.RSP, self.fr(-8 * (k + 1)), self.saved[k]);
             k += 1;
         }
         // parameters: memory destinations first, then register moves
@@ -791,13 +889,13 @@ impl Cg {
         var p = 0;
         while p < f.nparams {
             let srcKind = if p < 6 { LOC_REG } else { LOC_MEM };
-            let srcVal = if p < 6 { argReg(p) } else { 16 + 8 * (p - 6) };
+            let srcVal = if p < 6 { argReg(p) } else { 8 + 8 * (p - 6) };
             if self.loc[p] == LOC_MEM {
                 if srcKind == LOC_REG {
-                    ref self.asm.store(x86.RBP, self.spillOff(self.locVal[p]), srcVal);
+                    ref self.asm.store(x86.RSP, self.fr(self.spillOff(self.locVal[p])), srcVal);
                 } else {
-                    ref self.asm.load(x86.RAX, x86.RBP, srcVal);
-                    ref self.asm.store(x86.RBP, self.spillOff(self.locVal[p]), x86.RAX);
+                    ref self.asm.load(x86.RAX, x86.RSP, self.fr(srcVal));
+                    ref self.asm.store(x86.RSP, self.fr(self.spillOff(self.locVal[p])), x86.RAX);
                 }
             } else if self.loc[p] == LOC_REG {
                 ref dsts.push(self.locVal[p]);
@@ -812,11 +910,10 @@ impl Cg {
     fn epilogue(ref self) {
         var k = 0;
         while k < self.nsave {
-            ref self.asm.load(self.saved[k], x86.RBP, -8 * (k + 1));
+            ref self.asm.load(self.saved[k], x86.RSP, self.fr(-8 * (k + 1)));
             k += 1;
         }
-        ref self.asm.movRR(x86.RSP, x86.RBP);
-        ref self.asm.pop(x86.RBP);
+        if self.frame > 0 { ref self.asm.aluRI(x86.ALU_ADD, x86.RSP, self.frame); }
         ref self.asm.ret();
     }
 
@@ -893,7 +990,7 @@ impl Cg {
             let k = sk[i];
             if k != LOC_REG {
                 if k == LOC_MEM && rbpRel {
-                    ref self.asm.load(dsts[i], x86.RBP, sv[i]);
+                    ref self.asm.load(dsts[i], x86.RSP, self.fr(sv[i]));
                 } else {
                     ref self.materialize(k, sv[i], dsts[i]);
                 }
@@ -914,10 +1011,10 @@ impl Cg {
 
     // materialize loads a non-register operand into r.
     fn materialize(ref self, int k, int v, int r) {
-        if k == LOC_MEM { ref self.asm.load(r, x86.RBP, self.spillOff(v)); }
+        if k == LOC_MEM { ref self.asm.load(r, x86.RSP, self.fr(self.spillOff(v))); }
         else if k == LOC_CONST { ref self.asm.movRI(r, v); }
         else if k == LOC_GADDR { ref self.movAddr(r, v); }
-        else if k == LOC_SLOT { ref self.asm.lea(r, x86.RBP, self.slotOff(v)); }
+        else if k == LOC_SLOT { ref self.asm.lea(r, x86.RSP, self.fr(self.slotOff(v))); }
     }
 
     // useReg returns a register holding v, loading it into scratch if needed.
@@ -935,7 +1032,7 @@ impl Cg {
 
     fn finish(ref self, int v, int r) {
         if self.loc[v] == LOC_REG { ref self.asm.movRR(self.locVal[v], r); }
-        else if self.loc[v] == LOC_MEM { ref self.asm.store(x86.RBP, self.spillOff(self.locVal[v]), r); }
+        else if self.loc[v] == LOC_MEM { ref self.asm.store(x86.RSP, self.fr(self.spillOff(self.locVal[v])), r); }
     }
 
     fn isImm(view self, int v) : bool { self.loc[v] == LOC_CONST && x86.fitsI32(self.locVal[v]) }
@@ -945,7 +1042,7 @@ impl Cg {
     fn applyALU(ref self, int op, int t, int v) {
         if self.isImm(v) { ref self.asm.aluRI(op, t, self.locVal[v]); }
         else if self.loc[v] == LOC_REG { ref self.asm.aluRR(op, t, self.locVal[v]); }
-        else if self.loc[v] == LOC_MEM { ref self.asm.aluRM(op, t, x86.RBP, self.spillOff(self.locVal[v])); }
+        else if self.loc[v] == LOC_MEM { ref self.asm.aluRM(op, t, x86.RSP, self.fr(self.spillOff(self.locVal[v]))); }
         else {
             let r = ref self.useReg(v, x86.R11);
             ref self.asm.aluRR(op, t, r);
@@ -955,8 +1052,8 @@ impl Cg {
     // base returns a register and displacement addressing [v + off].
     fn baseOf(ref self, int v, int off) : int {
         if self.loc[v] == LOC_SLOT {
-            self.plDisp = self.slotOff(self.locVal[v]) + off;
-            return x86.RBP;
+            self.plDisp = self.fr(self.slotOff(self.locVal[v]) + off);
+            return x86.RSP;
         }
         self.plDisp = off;
         ref self.useReg(v, x86.R11)
@@ -1024,7 +1121,7 @@ impl Cg {
         }
         if o == ir.O_CONST {
             if self.loc[d] == LOC_REG { ref self.asm.movRI(self.locVal[d], f.imm[i]); }
-            else if x86.fitsI32(f.imm[i]) { ref self.asm.storeImm(x86.RBP, self.spillOff(self.locVal[d]), f.imm[i]); }
+            else if x86.fitsI32(f.imm[i]) { ref self.asm.storeImm(x86.RSP, self.fr(self.spillOff(self.locVal[d])), f.imm[i]); }
             else {
                 ref self.asm.movRI(x86.RAX, f.imm[i]);
                 ref self.finish(d, x86.RAX);
@@ -1035,7 +1132,7 @@ impl Cg {
             if self.loc[d] == LOC_REG {
                 ref self.useInto(a, self.locVal[d]);
             } else if self.isImm(a) {
-                ref self.asm.storeImm(x86.RBP, self.spillOff(self.locVal[d]), self.locVal[a]);
+                ref self.asm.storeImm(x86.RSP, self.fr(self.spillOff(self.locVal[d])), self.locVal[a]);
             } else {
                 let r = ref self.useReg(a, x86.RAX);
                 ref self.finish(d, r);
@@ -1050,7 +1147,7 @@ impl Cg {
             ref self.useInto(a, x86.RAX);
             ref self.asm.cqo();
             if self.loc[b] == LOC_REG { ref self.asm.idivR(self.locVal[b]); }
-            else if self.loc[b] == LOC_MEM { ref self.asm.idivM(x86.RBP, self.spillOff(self.locVal[b])); }
+            else if self.loc[b] == LOC_MEM { ref self.asm.idivM(x86.RSP, self.fr(self.spillOff(self.locVal[b]))); }
             else {
                 ref self.materialize(self.loc[b], self.locVal[b], x86.RCX);
                 ref self.asm.idivR(x86.RCX);
@@ -1140,18 +1237,22 @@ impl Cg {
                 while k >= 6 {
                     let v = f.args[a + k];
                     if self.loc[v] == LOC_REG { ref self.asm.push(self.locVal[v]); }
-                    else if self.loc[v] == LOC_MEM { ref self.asm.pushM(x86.RBP, self.spillOff(self.locVal[v])); }
+                    else if self.loc[v] == LOC_MEM { ref self.asm.pushM(x86.RSP, self.fr(self.spillOff(self.locVal[v]))); }
                     else if self.isImm(v) { ref self.asm.pushImm(self.locVal[v]); }
                     else {
                         ref self.materialize(self.loc[v], self.locVal[v], x86.RAX);
                         ref self.asm.push(x86.RAX);
                     }
+                    self.spDelta += 8;
                     k -= 1;
                 }
             }
             ref self.argMoves(f, a, if n > 6 { 6 } else { n }, false);
             ref self.callTo(f.imm[i]);
-            if extra > 0 { ref self.asm.aluRI(x86.ALU_ADD, x86.RSP, extra * 8); }
+            if extra > 0 {
+                ref self.asm.aluRI(x86.ALU_ADD, x86.RSP, extra * 8);
+                self.spDelta = 0;
+            }
             if d >= 0 && (self.loc[d] == LOC_REG || self.loc[d] == LOC_MEM) { ref self.finish(d, x86.RAX); }
             if !self.noReturn[f.imm[i]] { ref self.saveAround(f, i, false); }
             return;
@@ -1195,13 +1296,14 @@ impl Cg {
     // saveAround stores (before) or reloads (after) the caller-saved
     // registers holding values live across the call at instruction i.
     fn saveAround(ref self, view ir.Func f, int i, bool before) {
-        let p = self.instPos[i];
-        for v in self.savers {
-            // not the call's own result, which may be live around a loop
-            if self.start[v] < p && self.end[v] > p && v != f.dst[i] {
+        var k = 0;
+        while k < self.callLiveCount[i] {
+            let v = self.callLivePool[self.callLiveStart[i] + k];
+            if self.loc[v] == LOC_REG && self.saveSlot[v] >= 0 {
                 let off = self.spillOff(self.saveSlot[v]);
-                if before { ref self.asm.store(x86.RBP, off, self.locVal[v]); } else { ref self.asm.load(self.locVal[v], x86.RBP, off); }
+                if before { ref self.asm.store(x86.RSP, self.fr(off), self.locVal[v]); } else { ref self.asm.load(self.locVal[v], x86.RSP, self.fr(off)); }
             }
+            k += 1;
         }
     }
 
@@ -1245,12 +1347,19 @@ impl Cg {
             } else {
                 ref self.useInto(a, t);
                 if self.loc[b] == LOC_REG { ref self.asm.imulRR(t, self.locVal[b]); }
-                else if self.loc[b] == LOC_MEM { ref self.asm.imulRM(t, x86.RBP, self.spillOff(self.locVal[b])); }
+                else if self.loc[b] == LOC_MEM { ref self.asm.imulRM(t, x86.RSP, self.fr(self.spillOff(self.locVal[b]))); }
                 else {
                     let rb = ref self.useReg(b, x86.R11);
                     ref self.asm.imulRR(t, rb);
                 }
             }
+            ref self.finish(d, t);
+            return;
+        }
+        if o == ir.O_AND && self.loc[b] == LOC_CONST && self.locVal[b] == 4294967295 {
+            // zero-extending 32-bit move
+            let ra = ref self.useReg(a, t);
+            ref self.asm.mov32(t, ra);
             ref self.finish(d, t);
             return;
         }
