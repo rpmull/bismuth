@@ -1315,7 +1315,7 @@ func (c *Checker) sliceElem(t Type) Type {
 
 // coreIntrinsics are compiler-provided core.* functions; other core.x
 // names refer to the std core module.
-var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true,
+var coreIntrinsics = map[string]bool{"fmt": true, "fmtQuoted": true, "hash": true, "typeName": true, "fields": true,
 	"checkIndex": true, "checks": true, "strData": true, "strBuf": true, "strLen": true, "makeStr": true, "fnAddr": true,
 	"atomicAdd": true, "atomicXchg": true, "atomicStore": true, "atomicLoad": true, "atomicCas": true,
 	"fsqrt": true, "fabs": true, "bitcast": true, "callPtr": true, "static": true,
@@ -1546,6 +1546,17 @@ func (c *Checker) intrinsicCall(call *Call, mod, name string, want Type) Type {
 		case "typeName":
 			t := c.typeArg(call, 0)
 			if t == nil {
+				t = tVoid
+			}
+			call.ConvTo = t
+			args(0)
+			return tStr
+		case "fields":
+			// core.fields<T>() : str, T's field layout for library code
+			// that fills structs from outside data (std.db.sqlite)
+			t := c.typeArg(call, 0)
+			if t == nil {
+				c.errf(call.Pos, "core.fields<T>() needs a type")
 				t = tVoid
 			}
 			call.ConvTo = t

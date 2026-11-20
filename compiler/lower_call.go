@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"strings"
 
 	"git.philab.io/ryan/bismuth/compiler/ir"
 )
@@ -1297,6 +1298,8 @@ func (L *Lower) intrinsic(call *Call) lval {
 		return lval{v: L.hashAt(finalType(call.Final[0]), L.placePtr(call.Final[0]))}
 	case "core.typeName":
 		return lval{v: L.strLit(call.ConvTo.String()), agg: true, owned: true}
+	case "core.fields":
+		return lval{v: L.strLit(L.fieldsDesc(call.ConvTo)), agg: true, owned: true}
 	case "core.checks":
 		if L.Checks {
 			return lval{v: L.iconst(ir.I1, 1)}
@@ -1390,6 +1393,44 @@ func (L *Lower) intrinsic(call *Call) lval {
 	}
 	L.d.Errorf(call.Pos, "internal: unknown intrinsic %s", call.Builtin)
 	return lval{v: L.i64(0)}
+}
+
+// fieldsDesc is core.fields<T>(): "" unless T is a struct, else a line
+// "<size> <flags>" (flags: "-", or "v" for a vtable and "p" for packed)
+// and one line "<offset> <name> <type>" per field, in order. Distinct
+// types are written as their base type.
+func (L *Lower) fieldsDesc(t Type) string {
+	st, ok := t.(*StructT)
+	if !ok {
+		return ""
+	}
+	size, _ := L.sizeOf(st)
+	flags := ""
+	if st.Poly {
+		flags += "v"
+	}
+	if st.Packed {
+		flags += "p"
+	}
+	if flags == "" {
+		flags = "-"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d %s", size, flags)
+	for _, f := range st.Fields {
+		fmt.Fprintf(&b, "\n%d %s %s", L.fieldOffset(st, f), f.Name, fieldsTypeName(f.Type))
+	}
+	return b.String()
+}
+
+func fieldsTypeName(t Type) string {
+	switch v := t.(type) {
+	case *DistinctT:
+		return fieldsTypeName(v.Base)
+	case *NullableT:
+		return fieldsTypeName(v.Elem) + "?"
+	}
+	return t.String()
 }
 
 // ---------------- glue functions ----------------

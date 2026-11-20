@@ -1,0 +1,9 @@
+Point: [8 - | 0 x f32 | 4 y f32]
+Named: [32 - | 0 x f32 | 4 y f32 | 8 name str]
+Pixel: [4 p | 0 r u8 | 1 g u8 | 2 v u16]
+Comp: [16 v | 8 entity i64]
+Pair: [32 - | 0 a str | 24 b i64]
+Tagged: [40 - | 0 id u16 | 2 owner u16? | 8 data List<u8> | 32 on bool?]
+int: []
+str?: []
+same text each time: true, sizeof 32
