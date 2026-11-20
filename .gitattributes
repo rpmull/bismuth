@@ -1,3 +1,6 @@
 *.bi text eol=lf
 *.out text eol=lf
 *.sh text eol=lf
+# data fixtures are read byte for byte (some hold CRLF on purpose)
+*.toml -text
+*.csv -text
