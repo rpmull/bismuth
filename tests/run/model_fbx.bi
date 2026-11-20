@@ -45,7 +45,7 @@ fn main() : void ! model.ModelError {
     print("pre-transformed: {flat.nodes.len} node, {flat.meshes.len} meshes, {flat.animations.len} animations, bones {flat.meshes[0].bones.len}, vertex 1 at {flat.meshes[0].positions[1]:.3}");
 
     // what an older FBX gets
-    let old = "; FBX 6.1.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\nObjects:  {\n}\n";
+    let old = "; FBX 6.1.0 project file\nFBXHeaderExtension:  \{\n\tFBXVersion: 6100\n\}\nObjects:  \{\n\}\n";
     match model.loadBytes(old.bytes(), model.Options { format: model.Format.Fbx }) {
         Ok(x) => print("loaded"),
         Err(e) => print(e.message()),
