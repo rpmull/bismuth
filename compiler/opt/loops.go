@@ -650,7 +650,10 @@ func tripCount(lc *loopCtx, l *ir.Loop, max int) (int, *ir.Block) {
 			}
 			return 0, false
 		}
-		if depth > 20 || !v.Op.IsPure() || v.Op == ir.OpParam || v.Op == ir.OpGlobalAddr || v.Op == ir.OpFuncAddr || v.Op == ir.OpPtrAdd || !definedIn(l, v) {
+		// an Undef has no value to simulate (the inliner copies a callee's
+		// undefs, such as the unwritten payload of an error result, into
+		// the caller's loops); nor do ops without operands Fold could take
+		if depth > 20 || !v.Op.IsPure() || len(v.Args) == 0 || v.Op == ir.OpUndef || v.Op == ir.OpPtrAdd || !definedIn(l, v) {
 			return 0, false
 		}
 		var a [3]uint64

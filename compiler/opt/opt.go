@@ -50,7 +50,6 @@ package opt
 import (
 	"fmt"
 	"os"
-	"runtime/debug"
 	"sort"
 	"time"
 
@@ -318,7 +317,7 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("%v%s\n%s", r, c.panicWhere(), debug.Stack()) // DEBUG: stack
+			err = fmt.Errorf("%v%s", r, c.panicWhere())
 		}
 	}()
 	m := c.M
