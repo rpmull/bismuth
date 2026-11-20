@@ -122,6 +122,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
 | `std.io.fs` | read, write, append, list, create and remove files and directories | [System modules](System-Modules.md#fs) |
 | `std.time` | monotonic `Instant`s, wall-clock milliseconds, `sleep` | [System modules](System-Modules.md#time) |
+| `std.time` (calendar) | dates, times, Unix timestamps, time zones (IANA, fixed, POSIX rules), RFC 3339, `strftime` | [Dates and times](Dates-and-Times.md) |
 | `std.rand` | a seedable fast PRNG and global helpers | [System modules](System-Modules.md#rand) |
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output | [System modules](System-Modules.md#image) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |

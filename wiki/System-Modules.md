@@ -94,6 +94,9 @@ files ([Standard library overview](Standard-Library.md#compiler-intrinsics)).
 `100.ns` or `3.minutes`; compare them with `<`; convert with `.secs()`
 (`f64`) and `.millis()` (`int`). They print as `16.0ms`.
 
+Dates, times of day, wall-clock `Timestamp`s, time zones and formatting
+are on their own page: [Dates and times](Dates-and-Times.md).
+
 A frame loop:
 
 ```bismuth
