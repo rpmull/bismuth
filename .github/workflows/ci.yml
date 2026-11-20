@@ -14,9 +14,11 @@
 # itself with its own tools.
 #
 # A push that only touches documentation (Markdown, docs/, wiki/) runs
-# nothing, and a newer push to a branch cancels that branch's run still
-# queued or running: the mesh has one Windows runner and a few Linux ones,
-# and a superseded commit's results are not worth their time.
+# nothing, and a push's run stops at the start of each job once its branch
+# has moved on to a newer commit (whose own run tests what matters): the
+# mesh has one Windows runner and a few Linux ones. The `concurrency`
+# setting says the same for forges that cancel superseded runs; the mesh's
+# git does not yet, so the jobs check for themselves.
 name: ci
 on:
   push:
@@ -38,6 +40,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # stop when a newer push to this branch is being tested
+      - name: superseded?
+        if: github.event_name == 'push'
+        run: |
+          head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::superseded by ${head:0:7}, a newer push to this branch"
+            exit 1
+          fi
       - name: Go
         run: bash tools/ci/setup-go.sh
       - name: compiler tests
@@ -91,6 +102,15 @@ jobs:
           if (-not (Test-Path (Join-Path $git 'bin\bash.exe'))) { throw 'Git for Windows is required on the runner host' }
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $git 'bin'), (Join-Path $git 'usr\bin')
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # stop when a newer push to this branch is being tested
+      - name: superseded?
+        if: github.event_name == 'push'
+        run: |
+          head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::superseded by ${head:0:7}, a newer push to this branch"
+            exit 1
+          fi
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-dist
@@ -117,6 +137,15 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # stop when a newer push to this branch is being tested
+      - name: superseded?
+        if: github.event_name == 'push'
+        run: |
+          head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::superseded by ${head:0:7}, a newer push to this branch"
+            exit 1
+          fi
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-dist
@@ -136,6 +165,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # stop when a newer push to this branch is being tested
+      - name: superseded?
+        if: github.event_name == 'push'
+        run: |
+          head=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+          if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::superseded by ${head:0:7}, a newer push to this branch"
+            exit 1
+          fi
       - uses: forgejo/download-artifact@769f970437aa3291b13f35dc23fc87967d7fb19f # v7
         with:
           name: bic-dist
