@@ -1,0 +1,21 @@
+radial (0, 0) in 240..980 -> (0, 0) length 0
+radial (200, 100) in 240..980 -> (0, 0) length 0
+radial (240, 0) in 240..980 -> (0, 0) length 0
+radial (250, 0) in 240..980 -> (14, 0) length 14
+radial (610, 0) in 240..980 -> (500, 0) length 500
+radial (0, -980) in 240..980 -> (0, -1000) length 1000
+radial (800, 800) in 240..980 -> (707, 707) length 1000
+radial (-300, 400) in 240..980 -> (-211, 281) length 351
+radial (500, 0) in 0..1000 -> (500, 0) length 500
+radial (600, 0) in 500..500 -> (1000, 0) length 1000
+linear 0 -> 0
+linear 100 -> 0
+linear 120 -> 0
+linear 200 -> 93
+linear 560 -> 512
+linear 990 -> 1000
+linear 1000 -> 1000
+linear -500 -> -442
+defaults left 240 right 270 trigger 120 outer 980
+frame buttons 1 A true B false
+frame left (0, 0) right (0, 887) triggers 0 558
