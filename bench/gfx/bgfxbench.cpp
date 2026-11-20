@@ -412,7 +412,6 @@ int main(int argc, char** argv) {
     init.resolution.reset = BGFX_RESET_NONE;
     init.platformData.nwh = nullptr;      // no window: draw into a frame buffer
     init.limits.maxEncoders = 9;
-    init.limits.transientVbSize = 64 << 20;
     if (!bgfx::init(init)) {
         fprintf(stderr, "bgfx::init failed for %s\n", g.backend.c_str());
         return 1;
