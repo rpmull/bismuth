@@ -1,0 +1,7 @@
+find(-1): Bad
+find(0): null true, -1
+find(1): null true, -1
+find(2): null false, 2
+Ok(null) Ok(null) Ok(Status { code: 5, signal: null })
+Ok(null) Ok(8)
+Ok("none") Ok("none") Ok("code 7")
