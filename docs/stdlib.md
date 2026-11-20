@@ -74,7 +74,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` `image` `sampler` `shader` `pipeline` `pipelineWith` `bindings`, with `update` `updateImage` `readImage` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth })` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed`; `bytes(list)`, `rgb` `rgba`, `stats`; built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
-| `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `render` (CPU); TrueType text; see [below](#ui) |
+| `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
@@ -177,9 +177,9 @@ capturing the lambda's own parameter.
 `import std.ui;` is an immediate-mode GUI in the style of Dear ImGui,
 written in Bismuth: the interface is code that runs every frame, and a
 widget draws itself and says what happened to it in one call. A frame
-ends as a `DrawData` (vertices, indices, draw commands) for a renderer;
-until `ui.draw` hands it to `gfx` (#21; `gfx` draws since #16), `render` draws it into a `std.gfx.image` on the
-CPU. The design and what the GPU path needs are in
+ends as a `DrawData` (vertices, indices, draw commands): `ui.gpu(dev)`
+draws it through `gfx`, and `render` draws it into a `std.gfx.image` on
+the CPU. The design is in
 [graphics.md §5](graphics.md#std-ui-the-first-slice).
 
 ```bismuth
@@ -207,6 +207,7 @@ gui.render(frame, ref img);
 | Custom widgets | `reserve(w, h) : Rect`, `interact(label, rect) : Interaction { hovered, pressed, held, clicked }`, `isVisible(r)`, `isHovered(r)`, `contentRect()`, `mousePos()`, `isMouseDown(b)` `isMousePressed(b)` `isMouseReleased(b)`; `beginOverlay(label, rect, input)` / `endOverlay()` above every window (tooltips, dropdowns, popups) |
 | Drawing | into the current window, anti-aliased: `fillRect(r, c, rounding, corners)`, `strokeRect(r, c, rounding, thickness, corners)`, `fillRectGradient(r, from, to, horizontal, rounding, corners)`, `fillCircle` `strokeCircle`, `line`, `polyline(points, c, thickness, closed)`, `fillConvex(points, c)`, `fillTriangle`, `shadow(r, c, blur, dx, dy, rounding, spread, hollow)`, `drawText(x, y, text, c)`, `pushClip(r)` / `popClip()`; `Corners` (`all` `top` `bottom` `left` `right` `none`, or fields); the same on `DrawList` |
 | Output | `DrawData { width, height, vertices: List<gfx.UiVertex>, indices: List<u32>, cmds: List<DrawCmd>, atlasWidth, atlasHeight, atlasVersion }`, `DrawCmd { clip, texture, indexOffset, indexCount }`; `atlas() : Atlas` (`width`, `height`, `pixels` one byte each, `version`, `rgba()`); `renderFrame(frame, atlas, ref img)`, `imageChecksum(img)` |
+| GPU | `gpu(dev, format) : Gpu ! gfx.GfxError` (format: the window's by default, or a render target's); `Gpu.upload(gui, frame)` once a frame before the pass, `Gpu.draw(ref enc, frame)` inside it, `Gpu.destroy()`; see `examples/ui` |
 | Text | `Font.parse(bytes) : Font ! FontError` (`glyphIndex`, `advance`, `leftBearing`, `box`, `outline`, `scaleForPixelHeight`), `rasterize(font, glyph, scale) : GlyphBitmap`, `Typeface.new(font, size)` (`glyph(cp)`, `measure(s)`, `atlas`), `defaultFontData()`; `utf8Decode`, `utf8Next`, `utf8Prev`, `utf8Write`, `utf8Count` |
 
 A label's text after `##` is not shown, only hashed into the id
@@ -217,7 +218,7 @@ Backspace, Delete, ctrl+A, shift or a mouse drag to select; Enter or a
 click elsewhere ends editing, Escape restores the text from before. Not
 yet: kerning, the clipboard, IME composition, keyboard navigation other
 than Tab, images in the GUI, built-in menus and tab bars (overlays and
-custom widgets make them: `samples/editor_chrome.bi`), and the GPU path.
+custom widgets make them: `samples/editor_chrome.bi`).
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License, `std/ui/fonts/`).

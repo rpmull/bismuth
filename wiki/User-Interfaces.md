@@ -22,7 +22,7 @@ needs nothing installed.
 | Your own widgets | `reserve` a place, `interact` with it, draw it: rounded rectangles, gradients, circles, lines, polygons, shadows, text |
 | Text | TrueType fonts rasterized in Bismuth, UTF-8, a glyph atlas, DPI scaling |
 | Output | vertices, indices and a few draw commands a frame, as Dear ImGui's `ImDrawData` |
-| Drawing | on the CPU into an image today; on the GPU once `std.gfx` draws ([Roadmap](Roadmap.md)) |
+| Drawing | on the GPU through `std.gfx` (`ui.gpu`: Vulkan, Direct3D 12 and 11, Metal), over your own scene; or on the CPU into an image, for tests and tools |
 
 ## A complete program
 
@@ -132,29 +132,47 @@ Things to notice:
 ## In a window
 
 With a real window, the frame loop feeds `std.window`'s events to the GUI
-and draws the result. Until the renderer can draw triangles (renderer
-slice 2), `render` draws on the CPU; a game blits that image or waits for
-the GPU path, which takes the same `DrawData`.
+and draws the frame it makes with `std.gfx`. `ui.gpu(dev)` holds what
+that needs on one device (a pipeline, buffers that grow with the frames,
+the font atlas as an image); each frame is uploaded before the pass and
+drawn inside it, after whatever the pass draws first:
 
 ```bismuth
 let w = window.open({ title: "tools", width: 960, height: 540 })?;
 w.textInput(true);                                  // Text events for text fields
+let dev = gfx.open(w)?;
 let gui = ui.new();
+var g = ui.gpu(dev)?;
 var running = true;
 while running {
     for e in w {
         match e {
             Close => { running = false; },
+            Resize(width, height) => dev.resize(width, height),
             _ => {},
         }
         gui.feed(e);                                // mouse, keys, text, Resize
     }
-    gui.beginFrame(w.width(), w.height());
+    gui.beginFrame(dev.width(), dev.height());
     // ... the interface ...
     let frame = gui.endFrame();
-    // draw frame: vertices, indices, frame.cmds with their scissor rectangles
+    ref g.upload(gui, frame)?;                      // once a frame, before the pass
+    if dev.beginPass({ clear: gfx.rgb(0.1, 0.1, 0.1) }) {
+        var enc = dev.encoder();
+        // ... the scene ...
+        g.draw(ref enc, frame);                     // the GUI on top
+        dev.endPass();
+    }
+    dev.commit();
 }
+ref g.destroy();
+dev.close();
 ```
+
+`g.draw` sets its pipeline and draws one command per scissor rectangle,
+then leaves the scissor at the whole frame. For a render target instead
+of the window, make it with that image's format: `ui.gpu(dev, .Rgba8)`.
+[`examples/ui`](../examples/ui/main.bi) is a whole program.
 
 ## Layout
 
@@ -277,7 +295,7 @@ Everything draws into the current window (or the background, or an
 overlay), on top of what is there, clipped to it. Edges are
 anti-aliased the way Dear ImGui's are, with a one-pixel fringe that fades
 out, and a rectangle with no rounding stays an exact quad. Shapes go into
-the same `DrawData` as the widgets, so the GPU path draws them too.
+the same `DrawData` as the widgets, so `ui.gpu` draws them on the GPU too.
 
 ### Overlays: tooltips, dropdowns, popups
 
@@ -326,11 +344,12 @@ instead; `.otf` fonts with CFF outlines are not read yet.
   when to upload it again; `gui.atlas()` has its pixels.
 
 `gui.render(frame, ref img)` draws it into a `std.gfx.image` the way a GPU
-will: it runs `uiVs` and `uiFs` on the CPU, with the GPU's fill rules,
+does: it runs `uiVs` and `uiFs` on the CPU, with the GPU's fill rules,
 scissor rectangles and alpha blending. The tests compare its pixels, so
-how a GUI looks is checked on every platform without a GPU. How the GPU
-path will draw the same data is in
-[`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice).
+how a GUI looks is checked on every platform without a GPU, and
+`tests/gpu/uidraw.bi` checks that `ui.gpu` draws the same pixels on a
+GPU. Shapes put their vertices on the 1/16-pixel grid every GPU
+rasterizes on, so anti-aliased edges come out the same everywhere.
 
 ## Testing a GUI
 
@@ -344,10 +363,6 @@ mouse, held down or being edited (compare with `gui.id(label)`), and
 
 ## Not there yet
 
-- Drawing on the GPU: `gfx` has what it needs since renderer slice 2
-  (#16); the call sequence is in
-  [`docs/graphics.md`](../docs/graphics.md#std-ui-the-first-slice), and
-  `ui.draw` is next (#21).
 - Text input events outside Wayland, IME composition (preedit), the
   clipboard, mouse cursor shapes.
 - Kerning, images inside the GUI, keyboard navigation beyond Tab,

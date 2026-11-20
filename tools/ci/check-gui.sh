@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Windowed programs: builds examples/window, examples/triangle and
-# examples/sprites for every target, then runs what this host can show.
+# Windowed programs: builds examples/window, examples/triangle,
+# examples/sprites and examples/ui for every target, then runs what this
+# host can show.
 # Everywhere a backend opens, tests/gpu/gfxdraw.bi draws on a headless
 # device with each of the host's backends (Vulkan; Direct3D 12 and 11 on
 # Windows; Metal on macOS) and its pixels are compared with
@@ -32,7 +33,7 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
 
 for t in linux windows macos; do
-  for ex in window triangle sprites; do
+  for ex in window triangle sprites ui; do
     if "$bic" build --no-lint --target "$t" -o "$out/$ex-$t" "examples/$ex/main.bi"; then
       ok "examples/$ex builds for $t"
     else
@@ -141,7 +142,7 @@ case "$(uname -s)" in
       fi
       frames "examples/window, Direct3D 11" "${run[@]}" --backend d3d11
       frames "examples/window, Direct3D 12" "${run[@]}" --backend d3d12
-      for ex in triangle sprites; do
+      for ex in triangle sprites ui; do
         "$bic" build --no-lint -o "$out/$ex.exe" "examples/$ex/main.bi"
         exrun=("${run[@]:0:${#run[@]}-1}" "$(cygpath -w "$out/$ex.exe")")
         [ "${run[0]}" = "$out/window.exe" ] && exrun=("$out/$ex.exe")
@@ -170,7 +171,7 @@ case "$(uname -s)" in
     [ $vulkan = 1 ] && [ $native = 1 ] && gfxdraw vulkan
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
-      for ex in triangle sprites; do
+      for ex in triangle sprites ui; do
         "$bic" build --no-lint -o "$out/$ex" "examples/$ex/main.bi"
         frames "examples/$ex, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/$ex" --backend vulkan
       done
@@ -221,7 +222,7 @@ case "$(uname -s)" in
     gfxdraw metal
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
-    for ex in triangle sprites; do
+    for ex in triangle sprites ui; do
       "$bic" build --no-lint -o "$out/$ex" "examples/$ex/main.bi"
       frames "examples/$ex, Metal" "$out/$ex" --backend metal
     done

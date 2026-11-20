@@ -49,6 +49,16 @@ priv fn faded(Rgba8 c) : Rgba8 { Rgba8.new(c.r, c.g, c.b, 0) }
 
 priv fn scaledAlpha(Rgba8 c, f32 k) : Rgba8 { Rgba8.new(c.r, c.g, c.b, u8.clamp(int((f32(c.a) * k).round()))) }
 
+// at is a shape's vertex at p, snapped to the 1/16-pixel grid: the
+// coarsest that GPUs rasterize on (Vulkan's minimum subpixel precision)
+// and the CPU renderer's. A fringe vertex off the grid would put an
+// anti-aliased edge a little differently on each, and on the grid they
+// all draw the same pixels.
+priv fn at(vec2 p, Rgba8 c) : gfx.UiVertex {
+    let w = white();
+    vtx((p.x * 16.0).round() / 16.0, (p.y * 16.0).round() / 16.0, w.x, w.y, c)
+}
+
 // sinQ and cosQ are sine and cosine for 0 <= x <= pi/2, as polynomials
 // in f64 (error below 1e-9 there).
 priv fn sinQ(f64 x) : f64 {
@@ -221,11 +231,11 @@ impl DrawList {
         let base = ref self.reserve(3 * (n - 2) + 6 * n);
         for i in 0..n {
             let q = p[i] - dm[i] * 0.5;
-            ref self.vertices.push(vtx(q.x, q.y, w.x, w.y, c[i]));
+            ref self.vertices.push(at(q, c[i]));
         }
         for i in 0..n {
             let q = p[i] + dm[i] * 0.5;
-            ref self.vertices.push(vtx(q.x, q.y, w.x, w.y, faded(c[i])));
+            ref self.vertices.push(at(q, faded(c[i])));
         }
         let un = u32(n);
         for i in 1..(n - 1) {
@@ -274,10 +284,10 @@ impl DrawList {
             let b = p[i] + dm[i] * half;
             let e = p[i] - dm[i] * half;
             let f = p[i] - dm[i] * (half + 1.0);
-            ref self.vertices.push(vtx(a.x, a.y, w.x, w.y, clear));
-            ref self.vertices.push(vtx(b.x, b.y, w.x, w.y, col));
-            ref self.vertices.push(vtx(e.x, e.y, w.x, w.y, col));
-            ref self.vertices.push(vtx(f.x, f.y, w.x, w.y, clear));
+            ref self.vertices.push(at(a, clear));
+            ref self.vertices.push(at(b, col));
+            ref self.vertices.push(at(e, col));
+            ref self.vertices.push(at(f, clear));
         }
         for i in 0..ne {
             let s = base + u32(i * 4);
@@ -379,7 +389,7 @@ impl DrawList {
         let base = ref self.reserve(ni);
         for k in 0..(steps + 1) {
             let col = scaledAlpha(c, alphas[k]);
-            for p in rings[k] { ref self.vertices.push(vtx(p.x, p.y, w.x, w.y, col)); }
+            for p in rings[k] { ref self.vertices.push(at(p, col)); }
         }
         if !hollow {
             for i in 1..(np - 1) {
