@@ -66,6 +66,10 @@ jobs:
             ./bic build -o /tmp/bench-$b bench/$b.bi
             objdump -d --no-show-raw-insn -M intel /tmp/bench-$b | awk -v m="$b" '$0 ~ "^[0-9a-f]+ <(main>|" m "\\.|[A-Z])" {p=1} /^$/ {if (p) print; p=0} p'
             echo "::endgroup::"
+            echo "::group::$b: compile time by optimizer pass (this bic, then base)"
+            BIC_PASSTIME=1 ./bic build -o /tmp/bench-$b bench/$b.bi
+            if [ -x bic-base ]; then BIC_PASSTIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true; fi
+            echo "::endgroup::"
             echo "::group::$b: gcc -O2 for the C twin"
             gcc -O2 -S -masm=intel -fno-asynchronous-unwind-tables -o - bench/$b.c
             echo "::endgroup::"

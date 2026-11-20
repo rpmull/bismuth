@@ -201,18 +201,6 @@ func (s *StructT) Slot(name string) *VSlot {
 	return nil
 }
 
-// HeaderSize is the room the struct's own layout starts after: the vtable
-// pointer of a root with virtual methods, or the whole base.
-func (s *StructT) HeaderSize() int64 {
-	if s.Base != nil {
-		return s.Base.Size
-	}
-	if s.Poly {
-		return 8
-	}
-	return 0
-}
-
 func (s *StructT) String() string { return s.Name }
 
 type Variant struct {

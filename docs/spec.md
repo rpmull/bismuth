@@ -376,7 +376,7 @@ A family's virtual methods start in its first struct: a struct extending one tha
 
 ### Cost
 
-A struct with virtual methods has a pointer to its type's method table (vtable) in its first 8 bytes, as in C++; one without them has none, so plain data reuse (`struct Named : Point`) costs nothing. A call is direct when the compiler can see that every struct which could be behind the receiver uses the same method; the program is compiled whole, so that is the case for any struct nothing extends, or whose extensions keep the method. Otherwise the call loads the method from the vtable, and the optimizer turns it back into a direct (and inlinable) call wherever it sees which struct an object was built as.
+A struct with virtual methods has a pointer to its type's method table (vtable) in its first 8 bytes, as in C++; one without them has none, so plain data reuse (`struct Named : Point`) costs nothing. A call is direct when the compiler can see that every struct which could be behind the receiver uses the same method; the program is compiled whole, so that is the case for any struct nothing extends, or whose extensions keep the method. Otherwise, when a handful of structs can be behind the receiver, the call compares the object's vtable pointer with theirs and calls the matching method directly (so small methods are inlined); with more, it loads the method from the vtable, and the optimizer turns that back into a direct call wherever it sees which struct an object was built as.
 
 ## Errors and nulls
 

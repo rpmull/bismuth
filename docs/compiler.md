@@ -72,11 +72,14 @@ dispatch:
 - **Calls.** A call of a virtual method is direct when every struct that
   can be behind the receiver (its static type and everything extending
   it, the ones that can be built) uses the same method; the program is
-  compiled whole, so this is the common case. Otherwise it loads the slot
-  from the receiver's vtable and calls it indirectly. A struct literal
-  stores the vtable's address, so after inlining, store-to-load forwarding
-  and `loadConstGlobal` turn the load into a `FuncAddr` and the call into
-  a direct, inlinable one.
+  compiled whole, so this is the common case. Otherwise, when at most six
+  structs can be behind it, the call compares the receiver's vtable
+  pointer with each one's (all but the last, the only one left) and calls
+  that struct's method directly. Beyond six it loads the slot from the
+  vtable and calls it indirectly; a struct literal stores the vtable's
+  address, so after inlining, store-to-load forwarding and
+  `loadConstGlobal` turn that load into a `FuncAddr` and the call into a
+  direct, inlinable one.
 - **Drops.** The drop glue of a struct with virtual methods that something
   extends calls the vtable's `dropx` (none for a zeroed, moved-out value),
   which runs each level's `drop` hook from the most derived and drops
@@ -136,6 +139,33 @@ Passes that matter most for library-heavy code:
 - **Dead-loop deletion** (`deadloop.go`) removes loops with no observable
   effect whose exit test provably ends them, such as `List<bool>.drop`
   walking every element to drop nothing.
+- **Trip counts** (`indvars.go`). When a loop's single exit test compares
+  an induction variable (a header phi stepping by a constant) with a
+  constant, the iteration it leaves on is computed. Values that step by a
+  constant are then replaced after the loop by their final values (a
+  `List` filled by n pushes has length n afterwards, so the loops reading
+  it lose their bounds checks); a test `x == c` that x can't reach while c
+  only changes when the test holds is folded (`List.push`'s capacity check
+  in a list made with room); and a loop left storing one byte to
+  consecutive addresses becomes a `Memset`.
+- **Bounds-check elimination** (`bce.go`) proves comparisons from
+  dominating branches, value ranges and induction over phis, including
+  that sums and products of bounded non-negative values stay
+  non-negative (`j = i * i; j += i`).
+- **Private arguments.** The frontend marks the result slot and the owned
+  copies of aggregate arguments `NoAlias`: nothing else the function
+  receives points into them, so a function that doesn't let their
+  address out treats them like its own stack slots (`Shared.new` sees the
+  argument it moved out of is zero, and drops nothing).
+- **Cycles of small functions** are inlined into each other (never a
+  function into itself; `RecursiveInline` does that), so the four glue
+  functions that drop a tree of `Shared` nodes become one recursive drop.
+- **Virtual calls** with at most six structs behind the receiver compare
+  the vtable pointer with theirs and call each method directly (see
+  [Inheritance](#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo)):
+  the branch needs one load instead of two, small methods are inlined,
+  and conditional branches over a repeating mix of structs predict better
+  than an indirect call.
 
 Reference counts of strings and `Shared` are plain adds until std starts a
 second thread (`threadStart` sets `rt.threaded` first); programs that never

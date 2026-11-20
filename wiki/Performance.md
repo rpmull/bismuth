@@ -63,8 +63,22 @@ QUICK=1 bench/run.sh      # just the default build against gcc -O2 and rustc -O3
 - **Fast formatting.** Two-digits-at-a-time integer printing and a direct
   write path (string benchmark: 96 → 57 ms; 2M printed lines: 101 → 56 ms,
   vs 70 ms for C's `printf`).
-- **Dead-loop deletion**, an introsort, an open-addressing hash map with an
-  unchecked mask, and jump tables for dense `match`es.
+- **Virtual calls that aren't.** The whole program is compiled at once,
+  so a call of a `virtual fn` is direct when no struct that could be
+  behind it replaces the method. When a few can, the call compares the
+  object's vtable with theirs and calls each method directly, inlined if
+  small: 20M calls over a mixed list of components take a fifth of the
+  time of C's function-pointer tables or Rust's `dyn` (see the table).
+- **Loops with known trip counts.** Filling a list made with room for n
+  elements with n pushes becomes a `memset`, and the list's length is
+  known afterwards, so the loops that read it need no bounds checks.
+- **Owned arguments stay private.** A function knows nothing else points
+  into the copy of a struct it was given, so moving out of it leaves
+  nothing to drop (`new T { }` builds the object straight into its box).
+- **Recursive drops in one function.** Dropping a tree of `Shared` nodes
+  runs one recursive function, not four glue functions per node.
+- **Dead-loop deletion**, an introsort, an open-addressing hash map that
+  probes once per insert, and jump tables for dense `match`es.
 
 ## Build profiles
 

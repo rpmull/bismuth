@@ -49,6 +49,9 @@ package opt
 
 import (
 	"fmt"
+	"os"
+	"sort"
+	"time"
 
 	"git.philab.io/ryan/bismuth/compiler/ir"
 )
@@ -236,6 +239,10 @@ func defined(f *ir.Func) bool { return f.Linkage != ir.LinkImport && len(f.Block
 
 // run applies a pass and handles verification / tracing.
 func (c *Ctx) run(name string, p FuncPass, f *ir.Func) bool {
+	if passTimes != nil {
+		start := time.Now()
+		defer func() { passTimes[name] += time.Since(start) }()
+	}
 	ch := p(c, f)
 	if c.Trace != nil {
 		if !ch {
@@ -251,6 +258,35 @@ func (c *Ctx) run(name string, p FuncPass, f *ir.Func) bool {
 	return ch
 }
 
+// passTimes, with BIC_PASSTIME set in the environment, collects the time
+// each function pass takes over a whole optimization, for finding what
+// makes compiles slow; it is printed to stderr at the end.
+var passTimes map[string]time.Duration
+
+// timed runs a module pass, adding its time to passTimes.
+func (c *Ctx) timed(name string, f func()) {
+	if passTimes == nil {
+		f()
+		return
+	}
+	start := time.Now()
+	f()
+	passTimes[name] += time.Since(start)
+}
+
+func reportPassTimes(total time.Duration) {
+	var names []string
+	for n := range passTimes {
+		names = append(names, n)
+	}
+	sort.Slice(names, func(i, j int) bool { return passTimes[names[i]] > passTimes[names[j]] })
+	fmt.Fprintf(os.Stderr, "optimize: %v\n", total.Round(time.Microsecond))
+	for _, n := range names {
+		fmt.Fprintf(os.Stderr, "  %-14s %v\n", n, passTimes[n].Round(time.Microsecond))
+	}
+	passTimes = nil
+}
+
 // Optimize optimizes the module in place.
 func Optimize(m *ir.Module, level int) error {
 	return OptimizeWith(&Ctx{M: m, Level: level}, level)
@@ -263,6 +299,11 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	}
 	c.Level = level
 	c.Refresh()
+	if os.Getenv("BIC_PASSTIME") != "" {
+		passTimes = map[string]time.Duration{}
+		start := time.Now()
+		defer func() { reportPassTimes(time.Since(start)) }()
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%v", r)
@@ -305,7 +346,7 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	}
 	for r := 0; r < rounds; r++ {
 		c.ComputeAttrs()
-		Inline(c)
+		c.timed("inline", func() { Inline(c) })
 		c.traceModule("inline")
 		c.Refresh()
 		c.ComputeAttrs()
@@ -319,7 +360,7 @@ func OptimizeWith(c *Ctx, level int) (err error) {
 	if !c.Size && SpecializeClosures(c) {
 		c.traceModule("specialize")
 		c.ComputeAttrs()
-		Inline(c)
+		c.timed("inline", func() { Inline(c) })
 		c.traceModule("inline")
 		c.Refresh()
 	}
