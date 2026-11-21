@@ -100,6 +100,7 @@ bic build game.bi           # build ./game (game.exe on Windows): -O2, all check
 bic build --debug game.bi   # debugger-friendly: -Og -g, no inlining
 bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
 bic build --unchecked app.bi   # drop bounds/overflow/division checks
+bic build --allocator=bismuth server.bi   # every allocation to BismuthAllocator, made for threads
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)
 bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe with the icon

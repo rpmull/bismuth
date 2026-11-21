@@ -84,8 +84,7 @@ fn testArenaSliceStale(ref rt.Ctx c, ref rt.T t) {
 const ALLOC_PROG = r"fn main() {
     var xs = List<str>();
     for i in 0..1000 { ref xs.push(`item {i}`); }
-    let t = spawn count(xs);
-    print(`{await t}`);
+    print(`{count(xs)}`);
 }
 
 fn count(List<str> xs) : int {

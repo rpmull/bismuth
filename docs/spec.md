@@ -456,6 +456,8 @@ let tree = new SceneNode { name: "root" };     // Shared<SceneNode>
 let weakParent = tree.weak();                   // breaks cycles
 ```
 
+The heap is the C library's `malloc` unless the program picks another: `--allocator=bismuth` (std's `BismuthAllocator`, made for threaded programs) or its own struct marked `@allocator` (see [stdlib.md](stdlib.md#allocators)).
+
 ### Arenas
 
 Arenas suit per-frame and per-level data: allocate many objects, then free them all in one call.
