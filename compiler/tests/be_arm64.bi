@@ -36,7 +36,7 @@ fn TestARM64(ref t.T tt) {
     let List<str> names = ["ReturnCode", "Hello", "Fib", "LoopPhis", "PhiSwapCycles", "CriticalEdges", "LoadStoreOrdering",
         "CrossBlockValues", "MiscOps", "Switch", "MemoryOps", "GlobalsAndFuncPtrs", "ManyArgs", "Atomics", "RegisterPressure",
         "DlsymExport", "AlignedAllocaAndDebug", "CStructABI", "CStructABIAAPCS", "DivByConst", "ShiftOperands", "IntBinOps",
-        "IntCompares", "Conversions", "FloatOps", "SelectForms", "RandomPrograms"];
+        "IntCompares", "Conversions", "FloatOps", "SelectForms", "MulHi", "RandomPrograms"];
     for n in names {
         var st = t.newT("{tt.name}/{n}");
         runARM64(n, ref st);
@@ -73,6 +73,7 @@ fn runARM64(view str n, ref t.T st) {
         "Conversions" => be_ops.conversions(ref st, a),
         "FloatOps" => be_ops.floatOps(ref st, a),
         "SelectForms" => be_ops.selectForms(ref st, a),
+        "MulHi" => be_ops.mulHi(ref st, a),
         _ => be_fuzz.randomPrograms(ref st, a),
     }
 }

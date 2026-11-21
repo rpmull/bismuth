@@ -11,3 +11,6 @@ fn sysInit() {}
 // rawLock guards stdout: a zeroed pthread mutex is a ready one on Linux.
 fn rawLock(*u8 m) unsafe { pthread_mutex_lock(m); }
 fn rawUnlock(*u8 m) unsafe { pthread_mutex_unlock(m); }
+
+// BismuthAllocator maps memory with these flags
+const MAP_PRIVATE_ANON = 34;    // MAP_PRIVATE | MAP_ANONYMOUS

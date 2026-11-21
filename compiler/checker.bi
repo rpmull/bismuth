@@ -115,6 +115,8 @@ struct Checker {
     List<str> embSrcs;
     str userDir;
     str cc;                 // the C compiler import c runs ("": $CC, else cc)
+    str allocOpt;           // --allocator: "" (or "c") for the C library's heap, "bismuth"
+    int allocT;             // the struct behind every allocation (ccall.checkAllocator), -1 for the C library
     List<str> includes;     // extra include directories for import c
     // editor tooling (Go's Config.ReadFile and the analysis): open editor
     // text by path (an index in overlayText), and soft, which records
@@ -264,6 +266,9 @@ struct Checker {
     List<int> structList;
     List<int> enumList;
     util.IntMap serdeDefaults;
+    // serdeHooks: a type's own serialize<W> / deserialize<R> methods,
+    // instantiated for a writer or reader (key "ser:rw:t" or "de:rw:t")
+    util.StrMap serdeHooks;
 
     // constants
     List<int> cvKind;
@@ -321,7 +326,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
     var c = Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
-        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", includes: List<str>(),
+        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", allocOpt: "", allocT: -1, includes: List<str>(),
         overlay: util.StrMap.new(), overlayText: List<str>(), soft: false,
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
         mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
@@ -344,7 +349,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
-        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(),
+        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),

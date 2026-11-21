@@ -1243,12 +1243,8 @@ fn parFor(ref lower.Lower L, int v) {
     } else {
         nj = call2(ref L, ref L.std("parJobs"), n1, chunk);
     }
-    var mp = List<int>();
-    ref mp.push(ir.I64);
-    let malloc = ref L.libc("malloc", mp, ir.PTR);
-    var fp = List<int>();
-    ref fp.push(ir.PTR);
-    let free = ref L.libc("free", fp, ir.VOID);
+    let malloc = lcall.heapFn(ref L, "malloc");
+    let free = lcall.heapFn(ref L, "free");
     var arrs = List<int>();
     i = 0;
     while i < reduce.len() {
@@ -1259,7 +1255,7 @@ fn parFor(ref lower.Lower L, int v) {
         let bytes = ref L.emit2(ir.OP_MUL, ir.I64, nj1, sv);
         var margs = List<int>();
         ref margs.push(bytes);
-        let arr = ref L.callC(malloc, margs);
+        let arr = lcall.heapCall(ref L, malloc, margs);
         let ap = envAt(ref L, envP, redPtr[i]);
         ref L.store(ap, arr);
         let mk = stmtBegin(ref L);
@@ -1321,7 +1317,7 @@ fn parFor(ref lower.Lower L, int v) {
         ref L.setBlock(done);
         var fargs = List<int>();
         ref fargs.push(arrs[i]);
-        ref L.callC(free, fargs);
+        lcall.heapCall(ref L, free, fargs);
         i += 1;
     }
 }

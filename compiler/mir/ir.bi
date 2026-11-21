@@ -112,7 +112,10 @@ const OP_ATOMICCAS = 56;
 const OP_FENCE = 57;
 const OP_PHI = 58;
 const OP_COPY = 59;
-const OP_COUNT = 60;
+// UMulH is the high 64 bits of the unsigned 128-bit product of two i64s
+// (core.mulHi): MUL on x86-64, UMULH on arm64
+const OP_UMULH = 60;
+const OP_COUNT = 61;
 
 fn opName(int o) : str {
     match o {
@@ -176,6 +179,7 @@ fn opName(int o) : str {
         57 => "Fence",
         58 => "Phi",
         59 => "Copy",
+        60 => "UMulH",
         _ => "Op({o})",
     }
 }
@@ -205,7 +209,8 @@ fn readsMemory(int o) : bool {
 
 // isCommutative reports whether arguments 0 and 1 may be swapped.
 fn isCommutative(int o) : bool {
-    o == OP_ADD || o == OP_MUL || o == OP_AND || o == OP_OR || o == OP_XOR || o == OP_FADD || o == OP_FMUL || o == OP_FMIN || o == OP_FMAX
+    o == OP_ADD || o == OP_MUL || o == OP_AND || o == OP_OR || o == OP_XOR || o == OP_FADD || o == OP_FMUL || o == OP_FMIN || o == OP_FMAX ||
+        o == OP_UMULH
 }
 
 // comparison predicates (AuxInt of ICmp and FCmp)

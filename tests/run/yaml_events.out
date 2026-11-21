@@ -1,0 +1,61 @@
++STR @1:1
++DOC --- @2:1
++MAP @3:1
+=VAL :seq @3:1
++SEQ [] &s @3:6
+=VAL :a @3:10
+=VAL 'b @3:13
+=VAL "c\n @3:18
+-SEQ @3:23
+=VAL :ref @4:1
+=ALI *s @4:6
+=VAL :block @5:1
+=VAL |line 1\nline 2 @5:8
+=VAL :fold @8:1
+=VAL >folded text\n @8:7
+-MAP @11:1
+-DOC ... @11:1
+-STR @12:1
+---
+plain: text
+single: 'it''s'
+double: "tab\there é \x01"
+literal: |
+  a
+    b
+  c
+folded: >-
+  one two
+
+  three
+
+
+  four
+anchored: &list [1, !!str 2]
+again: *list
+local: !point
+  x: 1
+...
+
+same events back, styles included: true
+example 1: [Mark McGwire, Sammy Sosa, Ken Griffey]
+example 2: {hr: 65, avg: 0.278, rbi: 147}
+example 3: {american: [Boston Red Sox, Detroit Tigers], national: [New York Mets, Chicago Cubs]}
+example 4: [{name: Mark McGwire, hr: 65}, {name: Sammy Sosa, hr: 63}]
+example 5: [[name, hr, avg], [Mark McGwire, 65, 0.278]]
+example 6: {Mark McGwire: {hr: 65, avg: 0.278}, Sammy Sosa: {hr: 63, avg: 0.288}}
+example 7: {hr: [Mark McGwire, Sammy Sosa], rbi: [Sammy Sosa, Ken Griffey]}
+example 8: {[Detroit Tigers, Chicago cubs]: ['2001-07-23'], [New York Yankees, Atlanta Braves]: ['2001-07-02', '2001-08-12', '2001-08-14']}
+example 9: [{item: Super Hoop, quantity: 1}, {item: Basketball, quantity: 4}]
+example 10: "\\//||\\/||\n// ||  ||__\n"
+example 11: "Mark McGwire's year was crippled by a knee injury.\n"
+example 12: "Sammy Sosa completed another fine season with great stats.\n\n  63 Home Runs\n  0.288 Batting Average\n\nWhat a year!\n"
+example 13: {name: Mark McGwire, accomplishment: "Mark set a major league home run record in 1998.\n", stats: "65 Home Runs\n0.278 Batting Average\n"}
+example 14: {unicode: Sosa did fine.☺, control: "\b1998\t1999\t2000\n", hex esc: "\r\n is \r\n", single: '"Howdy!" he cried.', quoted: ' # Not a ''comment''.', tie-fighter: '|\-*-/|'}
+example 15: {plain: This unquoted scalar spans many lines., quoted: "So does this quoted scalar.\n"}
+example 16: {canonical: 12345, decimal: 12345, octal: 12, hexadecimal: 12}
+example 17: {canonical: 1230.15, exponential: 1230.15, fixed: 1230.15, negative infinity: -.inf, not a number: .nan}
+example 18: {null: null, booleans: [true, false], string: '012345'}
+example 19: {not-date: '2002-04-28', picture: "R0lGODlhDAAMAIQAAP//9/X\n", application specific tag: !something "The semantics of the tag\nabove may be different for\ndifferent documents.\n"}
+example 20: !<tag:clarkevans.com,2002:shape> [!<tag:clarkevans.com,2002:circle> {center: {x: 73, 'y': 129}, radius: 7}, !<tag:clarkevans.com,2002:line> {start: {x: 73, 'y': 129}, finish: {x: 89, 'y': 102}}]
+example 21: {Mark McGwire: null, Sammy Sosa: null, Ken Griff: null}

@@ -28,6 +28,7 @@ library type.
 | | `Slice<T>`: `len` `sub` `toList` `count` `countWhere` `filter` `map` `each` `fold` `find` `findIndex` `any` `all` `contains` `indexOf` `sum` `min` `max` `sortBy` (copy) `sorted` `reversed` `join` `reverseInPlace` `sortInPlace` |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
 | Memory | `Shared<T>` (what `new T { }` makes; fields reached through it), `Weak<T>` (`s.weak()`, `w.get()`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
+| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`; `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
@@ -70,6 +71,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.ssh.sftp` | SFTP version 3: `open(client) : Sftp` with `read` `write` `openFile` `stat` `lstat` `setstat` `readDir` `mkdir` `rmdir` `remove` `rename` `posixRename` `realpath` `readlink` `symlink`, `File` (`read` `readAt` `write` `writeAt` `readAll` `stat` `close`), `Attrs`; `serve(channel, root, ServeOptions)` for servers; see [below](#sftp) |
 | `std.net.quic` | QUIC v1 (RFC 9000, 9001, 9002) with datagrams (RFC 9221), in Bismuth on `std.net.tls`: `connect(addr, ClientConfig { tls, transport }) : Connection`, `listen(addr, ServerConfig { tls, transport, retry, maxConnections }) : Endpoint`, `endpoint(addr)`; `Endpoint.connect` `accept(timeout)` `port` `localAddr` `connectionCount`; `Connection.openStream` `openUniStream` `acceptStream` `acceptUniStream` `sendDatagram` `recvDatagram` `maxDatagramSize` `close(code, reason)` `closed` `isClosed` `remoteAddr` `alpn` `info` `stats` `keyUpdate`; `Stream.read` `readAll` `readExact` `readText` `write` `writeAll` `writeText` `finish` `flush` `reset(code)` `stopSending(code)` `setReadTimeout` `setWriteTimeout`; `Options { idleTimeout, keepAlive, handshakeTimeout, maxStreamsBidi, maxStreamsUni, streamWindow, connectionWindow, sendBuffer, maxDatagramSize, datagramQueue, mtuDiscovery }`, `QuicError`; see [QUIC](#quic) |
 | `std.net.http3` | HTTP/3 (RFC 9114) with QPACK (RFC 9204) and WebTransport: client `connect(addr, ClientConfig { tls, transport, http })` → `Client` (`send` `get` `post` `open` → `Exchange` with `write` `writeText` `finish` `response` `read` `readAll` `cancel`; `webtransport(path)`), server `Server.new(fn(ref ServerRequest))` / `Server.routes(http.Server)` with `webtransport(pattern, fn(Session))`, `listen(addr, ServerConfig)`, `serve(endpoint)`; `ServerRequest` (`head`, `read` `readAll` `respond` `write` `finish` `send`); `Session` (`acceptStream` `acceptUniStream` `openStream` `openUniStream` `sendDatagram` `recvDatagram` `close`); `Options { qpackTableCapacity, maxFieldSectionSize, webtransport, maxBodyBytes }`, `H3Error`; QPACK's `encodeFields`, `Decoder`, `huffmanEncode`/`huffmanDecode`; see [HTTP/3](#http3-and-webtransport) |
+| `std.net.url` | WHATWG URLs: `parse(text) : Url ! UrlError`, `parseWith(text, base)`, `resolve(base, text)`, `canParse`, `normalize`; `Url` getters `href` `protocol` `scheme` `username` `password` `host` `hostname` `port` `portOrDefault` `pathname` `segments` `search` `query` `hash` `fragment` `origin` `hostKind`, setters `setHref` `setProtocol` `setUsername` `setPassword` `setHost` `setHostname` `setPort` `setPathname` `setSearch` `setHash` `setQuery` `setFragment`, `join(ref)`, `equals`; query pairs `params` `param` `paramAll` `hasParam` `setParam` `appendParam` `deleteParam` `setParams` `sortParams`; `percentEncode(s, EncodeSet)`, `percentDecode`, `percentDecodeBytes`, `formEncode`, `formDecode`, `parseHost`, `domainToAscii`, `domainToUnicode`, `punycodeEncode`, `punycodeDecode`; see [below](#url) |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
@@ -84,7 +86,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
-| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
+| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.window.x11` | the X server's screen and input, for screen sharing and remote control: `open(Options { display, shm }) : Display ! X11Error`; `Display.capture(x, y, w, h, ref frame, PixelFormat)` (MIT-SHM, else GetImage; RGBA or BGRA) `captureFrame`, `moveTo` `moveBy` `button` `click` `scroll` `key` `keysym` `typeKeysym` (XTEST), `keycodeOf` `keysymOf`, `pointer` `isKeyDown`, `cursor() : Cursor` (XFIXES), `width` `height` `refreshSize` `sync` `close`; libxcb loaded at run time; see [below](#x11-capture-and-input) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
@@ -99,6 +101,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
 | `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
 | `std.encoding.toml` | TOML 1.0: `parse(text) : Table ! TomlError`, `encode(table) : str`; `Table` (`get` `at(path)` `set` `has` `getStr` `getInt` `getFloat` `getBool` `getDateTime` `getArray` `getTable` `keys`, `for k, v in t`, `equals` `deepCopy`), `Array`, `Value` (`String` `Integer` `Float` `Boolean` `DateTime` `Array` `Table`; `asStr` ... `typeName` `str`), `DateTime` on `std.time`'s `Date` and `Time`; see [below](#toml) |
+| `std.encoding.yaml` | YAML 1.2: `parse(text, Options) : Value ! YamlError` (the first document), `parseAll`, `stringify(v)`, `stringifyAll`, `stringifyFlow`; `encode(value)`, `decode<T>(text)`, `decodeAll<T>`, `decodeValue<T>` (typed, with `@serde` attributes, as json's); `Value` (`Null` `Bool` `Int` `Float` `Str` `Seq` `Map` `Tagged`) with `v["key"]`, `v[i]`, `bool` `int` `float` `str` `tag` `untagged` `kind` `keys` `items` `entries` `set` `push` `equals`; events: `Parser` (`next() : Event`), `parseEvents`, `Event` (`kind` `anchor` `tag` `value` `style` `flow` `implicit` `line` `col`), `eventText`; `Emitter` (`emit(event)`, `value(v)`, `doc(d)`, `take`); `load(text) : List<Doc>` (documents as node graphs); `Options { maxAliasNodes, maxDepth }`; see [below](#yaml) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
 
 ## collections
@@ -906,8 +909,89 @@ without one is `null`), `priv` fields take their defaults, members the
 struct has no field for are skipped, and a missing field without a
 default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
-Enums with data, `Shared<T>`, pointers and maps with non-`str` keys have
-no JSON form yet and are compile errors.
+`Shared<T>`, pointers and maps with non-`str` keys have no JSON form
+and are compile errors.
+
+**Attributes.** `@serde(...)` on a struct, field, enum or variant shapes
+the JSON as serde's attributes do in Rust:
+
+```bismuth
+@serde(renameAll: "snake_case")
+struct Container {
+    str containerId;                          // "container_id"
+    @serde(rename: "Names") List<str> names;
+    @serde(alias: "img") str image;           // also read from "img"
+    @serde(skipIfNull) str? status = null;    // left out when null
+    @serde(skipIfEmpty) List<str> labels;     // left out when empty
+    @serde(default) int restarts;             // missing: 0 ("" for a str)
+    @serde(skip) int cache = 0;               // never written, read as its default
+    @serde(flatten) Meta meta;                // Meta's members inline
+    @serde(flatten) Map<str, json.Value> rest;   // every other member
+}
+
+@serde(tag: "type", renameAll: "snake_case")
+enum Event {
+    Started(str id, int pid),                 // {"type": "started", "id": ..., "pid": ...}
+    Stopped(StopInfo),                        // StopInfo's members beside "type"
+    @serde(other) Unknown,                    // any other "type"
+}
+```
+
+| On | Options |
+|---|---|
+| struct | `renameAll: "..."` (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`), `denyUnknownFields` (an unknown member is an error), `default` (every missing field takes its default or empty value) |
+| field | `rename: "..."`, `alias: "..."` (read under another name too; repeatable), `skip`, `skipIfNull` (a `T?`), `skipIfEmpty` (a `str`, `List`, `Map` or `T?`), `default` (missing: the field's default, else `0`, `false`, `""`, empty, `null`, or a struct of those), `flatten` (a struct's members, or a `Map<str, V>` that takes the members no field does) |
+| enum | `renameAll: "..."` (variant names), `tag: "type"` (internally tagged), `tag:` with `content: "data"` (adjacently tagged: `{"type": "Name", "data": ...}`), `untagged` (the data alone; reading tries the variants in order) |
+| variant | `rename: "..."`, `alias: "..."`, `other` (a variant without data taken for a tag no variant has) |
+
+An enum with data and no attribute is externally tagged: `{"Name":
+data}`, and `"Name"` for its variants without data. A variant's data is
+the value itself when it is one unnamed value (`Text(str)`), an object of
+its names when they are named (`Move(int x, int y)`), and an array when
+there are several unnamed values. An internally tagged variant must hold
+named values, one struct or one `Map<str, V>`, whose members go beside
+the tag; the tag may come anywhere in the object. Misused attributes are
+compile errors that name the options the place takes. `bic ts` writes
+TypeScript declarations for the types marked `@ts`, in this shape, for a
+web client ([tooling.md](tooling.md#bic-ts)).
+
+**Dynamic values in typed data.** A `json.Value` field (or `List<Value>`,
+`Map<str, Value>`) takes any JSON. A `json.RawValue` field keeps its
+member's text as it was (`raw.text`, `raw.value()` parses it) and is
+written back verbatim. Any type can do the same by declaring
+`fn serialize<W>(view self, ref W w)` and a static
+`fn deserialize<R>(ref R r, ref T out) : bool`, which `encode` and
+`decode` then call instead of generated code (with any writer or reader,
+so the same methods serve `std.encoding.yaml`). `toValue(x)` and
+`fromValue<T>(v)` convert between typed values and `Value`.
+
+**Value.** Besides lookups and building, `v.equals(w)` compares as JSON
+means it (numbers by value, `1 == 1.0`; objects whatever their order),
+`v.get(key) : Value?` copies a member, and `v.pointer("/nodes/0/name")`
+follows an RFC 6901 JSON Pointer.
+
+**Streaming.** `json.Pull` reads a document as it arrives, in pieces of
+any size, and hands out tokens without building the tree:
+
+```bismuth
+var p = json.Pull.new();                 // Pull.new(many: true) for JSON Lines
+ref p.feed(chunk);                       // each piece as it comes (feedStr for text)
+loop {
+    match ref p.next()? {
+        NeedMore => break,               // feed more, or finish() at the end of input
+        End => break,
+        Key(k) => ..., Str(s) => ..., Int(i) => ..., Float(f) => ..., Bool(b) => ...,
+        Null => ..., BeginObject => ..., EndObject => ..., BeginArray => ..., EndArray => ...,
+    }
+}
+```
+
+Tokens come only once complete (a number split between pieces waits for
+the next), the grammar is checked as they come, and errors carry the
+line and column. `depth()` is the nesting at the current token. Writing,
+`Writer.drain()` hands over the text written so far and keeps the
+writer's place, so a large document goes out in pieces; `writeRaw`
+writes text that is already JSON.
 
 ## audio
 
@@ -926,7 +1010,7 @@ music.setVolume(0.5);
 **Backends.** On Linux, PulseAudio's simple API (`libpulse-simple.so.0`,
 which PipeWire's pulse server also serves), then ALSA (`libasound.so.2`,
 the `default` device, or `Options.device`, or `BISMUTH_ALSA_DEVICE`);
-both are loaded at run time, as OpenSSL is for TLS, so a program starts
+both are loaded at run time, so a program starts
 on any machine and `open` returns `AudioError.NoDevice` where there is no
 sound server or card. On Windows, WASAPI in shared mode, event-driven,
 through COM vtable calls (`std.interop.com`); the stream asks for 32-bit
@@ -1056,6 +1140,69 @@ table inside it and `[[header]]`s for each array of tables; a table
 holding only tables gets no header of its own. Comments and the input's
 layout are not kept. What it writes parses back to an equal tree.
 
+## yaml
+
+`import std.encoding.yaml;` reads and writes YAML 1.2: docker compose
+files, CI workflows, Kubernetes manifests.
+
+```bismuth
+let doc = yaml.parse(text)?;                          // Value ! YamlError
+let image = doc["services"]["web"]["image"].str() ?? "";
+let cfg = yaml.decode<Compose>(text)?;                // into structs
+print(yaml.encode(cfg));                              // block style
+
+var p = yaml.Parser.new(text);                        // events, one at a time
+loop {
+    let e = ref p.next()?;
+    if e.kind == yaml.EventKind.StreamEnd { break; }
+}
+```
+
+The whole language is read: block and flow collections, the five scalar
+styles (plain, single and double quoted with every escape, literal `|` and
+folded `>` with chomping and indentation indicators), multi-document
+streams, comments, `%YAML` and `%TAG` directives, anchors and aliases,
+tags (`!!str`, `!local`, `!e!handle`, `!<verbatim>`) and complex keys.
+Errors are `YamlError.Syntax(line, col, message)` (and `Mismatch` from
+`decode`), with 1-based positions. It passes every case of the
+[yaml-test-suite](https://github.com/yaml/yaml-test-suite) (data of
+2022-01-17, which includes every example of the YAML 1.2 spec): the 308
+valid streams give the suite's events exactly, the 94 invalid ones are
+errors.
+
+**Values.** Plain scalars are resolved with the YAML 1.2 core schema:
+`null`, `~` and empty are `Null`; `true`/`false` (three spellings)
+`Bool`; decimal, `0o` and `0x` integers `Int`; floats with `.inf` and
+`.nan` `Float`; the rest, and every quoted or block scalar, `Str`. Explicit
+`!!str`, `!!int`, `!!float`, `!!bool` and `!!null` tags are obeyed; a node
+with a tag outside the core schema is `Tagged(tag, [value])`. Merge keys
+(`<<: *defaults`, `<<: [*a, *b]`) are applied, the mapping's own keys
+winning. Mappings keep their order, and keys may be any value (`v["k"]`
+finds string keys). Aliases are shared while parsing (`load` gives each
+document as a graph of nodes); building a tree expands them, and
+`Options.maxAliasNodes` (a million by default) caps how many nodes that
+may add, which stops billion-laughs documents with an error.
+
+**Typed.** `encode` and `decode<T>` follow the same rules and `@serde`
+attributes as `std.encoding.json` (see [json](#json)), through the same
+compiler-generated code. Reading, a field takes what YAML allows it: a
+`str` field takes any scalar's text (`version: 3.8` reads as `"3.8"`), a
+`bool` field also takes `yes`/`no`/`on`/`off`, and an empty value is an
+empty `str`, `List` or `Map`. A `yaml.Value` field takes any node, so
+loosely typed parts of a file (a compose `command` that is a string or a
+list, a workflow's `on:`) stay as they are.
+
+**Writing.** `stringify` and `encode` write block style with two-space
+indentation: strings plain when they read back as the same string (and
+not as `yes`, `no`, `on` or `off` to YAML 1.1 readers either), single
+quoted when printable, multi-line ones as literal blocks, the rest
+double quoted with escapes; empty collections as `[]` and `{}`; shared
+nodes with anchors. The `Emitter` also takes events, and documents read
+with `load`: their scalar styles, flow collections, anchors, tags and
+directives are kept, so what it writes parses back to the same events
+(checked against every valid case of the test suite). Comments are not
+kept.
+
 ## regex
 
 `import std.text.regex;` then `let re = regex.compile(r"(\d+)-(\d+)")?;`.
@@ -1100,6 +1247,90 @@ Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
 and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
+
+## Allocators
+
+Every allocation a program makes goes to one heap: strings, lists, maps,
+`new`, closures, tasks, `mem.alloc`, `allocZeroed`, `realloc` and `free`,
+and std's `malloc`, `calloc`, `realloc` and `free`. By default that is the
+C library's `malloc`. A program can pick another:
+
+- `bic build --allocator=bismuth` (and `bic run`) sends them all to
+  `BismuthAllocator`, std's heap for threaded programs such as servers.
+  `--allocator=c` is the default spelled out.
+- A struct marked `@allocator` receives them all through its static
+  functions `alloc(int size) : *u8`, `allocZeroed(int size) : *u8`,
+  `realloc(*u8 p, int size) : *u8` and `free(*u8 p)`, which have the C
+  library's meanings. A program has one at most, and not together with
+  `--allocator`. It must not allocate through the program's heap itself;
+  one built on the C library calls `cMalloc` and friends.
+
+```bismuth
+@allocator
+struct Counting {
+    fn alloc(int size) : *u8 unsafe { core.atomicAdd(allocs(), 1); cMalloc(size) }
+    fn allocZeroed(int size) : *u8 unsafe { core.atomicAdd(allocs(), 1); cCalloc(1, size) }
+    fn realloc(*u8 p, int size) : *u8 unsafe { cRealloc(p, size) }
+    fn free(*u8 p) unsafe { cFree(p); }
+}
+
+fn allocs() : *int unsafe { core.static<int>("app.allocs") }
+```
+
+`cMalloc`, `cCalloc`, `cRealloc` and `cFree` are always the C library's.
+Memory that a C library allocates and leaves to the caller to free, or
+frees itself, must go through them (std's X11 code frees xcb's replies
+with `cFree`). A program that picks no allocator compiles exactly as
+before; `--interp` always runs with the C library's heap.
+
+**BismuthAllocator** is mimalloc's design written in Bismuth, with no
+lock and no atomic operation on the common path. Memory comes from the
+system (`mmap`, `VirtualAlloc`) in 4 MiB segments aligned to their size,
+each 64 pages of 64 KiB. Every thread has a heap that owns its segments
+and serves each of 44 size classes (16-byte steps to 128 bytes, then four
+per doubling up to 64 KiB) from a page run whose free list is linked 4 KiB
+at a time. The owning thread frees onto a page's local list; another
+thread pushes onto the page's thread-free list with one CAS, and the owner
+takes those back when the page runs dry. A page whose blocks have all come
+back returns to its segment; a heap keeps one empty segment and unmaps the
+rest. Blocks over 64 KiB are runs of pages of their own up to 1 MiB and
+mappings of their own above. Blocks are 16-byte aligned. A heap is found
+through a pthread key (fiber-local storage on Windows); when its thread
+ends, the next new thread takes it over with everything in it. Blocks
+other threads free into a page are reused once the owning thread
+allocates from that size class again.
+
+Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
+`bench/alloc.bi` (eight threads; strings and lists; every sixteenth
+round's batch freed by the next thread), and a test of the heaps alone
+(eight threads each allocating a million blocks of 8 B to 32 KiB, keeping
+a window of 1024 and handing a quarter to the next thread to free):
+
+| heap | bench/alloc | heaps alone | peak memory (heaps alone) |
+|---|---|---|---|
+| glibc 2.39 `malloc` | 2320 ms | 367 ms | 148 MB |
+| `BismuthAllocator` | – | 137 ms | 99 MB |
+| mimalloc 2.1 (`LD_PRELOAD`) | 823 ms | 140 ms | 161 MB |
+| jemalloc 5.3 | 706 ms | 157 ms | 131 MB |
+| tcmalloc 2.15 | 681 ms | 115 ms | 56 MB |
+
+With bic itself picking the heap, the bench workflow measured these on
+another 4-core x86-64 machine (best of 5 runs):
+
+| benchmark | default (glibc) | `--allocator=bismuth` | C twin, gcc -O2 | Rust twin |
+|---|---|---|---|---|
+| alloc | 966 ms | 270 ms | 804 ms | 1947 ms |
+| trees | 71 ms | 63 ms | 77 ms | 70 ms |
+| strs | 44 ms | 49 ms | 51 ms | 65 ms |
+| maps | 220 ms | 209 ms | 206 ms | 259 ms |
+
+On one thread (5 million allocate-and-free pairs, and 60 rounds of
+65536 small blocks allocated, then freed) the two heaps take the same
+time, about 120 ms. A segment whose pages have all come back is unmapped
+unless it is its heap's spare, as is a huge block when it is freed: a
+thread that allocates 1.5 million small blocks (143 MB resident) and
+frees them leaves the process at 22 MB. Pages that stay in use are not
+given back in part.
 
 ## vt
 
@@ -1199,6 +1430,8 @@ whose chunks of 64 rows are copied only when written.
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
+
+`core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input; carries are computed with unsigned compares rather than the flags register. The optimizer folds them on constants. Shader code cannot use them.
 
 ## Wire format (`core.encode` / `net`)
 
@@ -1764,6 +1997,67 @@ links already in the tree are followed by the OS, so serve trees whose
 links stay inside; clients may make links only with `symlinks: true`.
 Its file calls are per OS: `statx` on Linux, the 64-bit-inode `stat` on
 macOS, the C runtime on Windows (no owners or links there).
+
+## url
+
+`import std.net.url;` parses URLs as the [WHATWG URL
+Standard](https://url.spec.whatwg.org) does, which is what browsers,
+`fetch` and Node's `URL` do, and keeps the parts the URL API shows.
+
+```bismuth
+var u = url.parse("HTTP://Example.COM:80/a/./b/../c?x=1#top")?;
+print(u.href());                        // http://example.com/a/c?x=1#top
+print("{u.hostname()} {u.portOrDefault() ?? 0} {u.pathname()}");   // example.com 80 /a/c
+let next = u.join("../d?y=2")?;         // http://example.com/d?y=2
+print(u.param("x") ?? "-");             // 1
+ref u.setParam("q", "a b&c");           // ?x=1&q=a+b%26c
+ref u.setHost("api.example.com:8080");
+```
+
+Parsing is the standard's state machine, run over the input's bytes:
+leading and trailing spaces and C0 controls and every tab and newline are
+dropped, the scheme and domains are lowercased, a scheme's default port
+is dropped, `.` and `..` segments are resolved, `\` counts as `/` in
+special URLs (`http`, `https`, `ws`, `wss`, `ftp`, `file`), and what a
+part can't hold is percent-encoded with that part's encode set (UTF-8,
+uppercase hex; existing `%XX` escapes are kept). `parse(text)` needs an
+absolute URL; `parseWith(text, base)`, `resolve(baseText, text)` and
+`u.join(text)` resolve a relative reference (`../x`, `?q`, `//host/p`,
+`#f`). A `UrlError` is `MissingScheme` (relative, no base),
+`MissingHost`, `BadPort(port)` or `BadHost(host, why)`; `message()` says
+it in words. `normalize(text)` is the href of the parsed URL, the
+standard's normal form, and `u.equals(v, excludeFragments)` compares two.
+
+Hosts are domains, IPv4 addresses (in every form the standard reads:
+`0x7f.1`, `3232235521`, octal parts), bracketed IPv6 addresses (written
+as RFC 5952 text), opaque hosts of non-special URLs, or the empty host of
+`file:///`; `hostKind()` says which. A domain with non-ASCII characters
+goes through UTS #46 (the IDNA mapping table of Unicode 17.0.0, in
+`idna_table.bi`: case folding, compatibility forms, ignored and
+disallowed code points) and Punycode into `xn--` labels;
+`domainToAscii` and `domainToUnicode` do that on their own, and
+`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the NFC
+normalization of the mapped domain (input already in NFC, which is
+nearly all of it, is unaffected) and the bidi rule of RFC 5893.
+
+The setters (`setProtocol`, `setHost`, `setPort`, `setPathname`,
+`setSearch`, `setHash`, ...) run the parser from the state for their
+part, as the URL API's do: a value that doesn't fit is ignored (a special
+scheme can't become a non-special one, a URL without a host takes no
+port). `setHref` reports a parse failure. Query parameters are the
+query read and written as `application/x-www-form-urlencoded` pairs, as
+`URLSearchParams` has them: `params()`, `param(name) : str?` (the first),
+`paramAll`, `hasParam`, and `setParam` (replaces the first, drops the
+rest), `appendParam`, `deleteParam`, `setParams`, `sortParams`, which
+rewrite the whole query. `formEncode`/`formDecode` do the same on text,
+and `percentEncode(s, set)` encodes with any of the standard's sets
+(`EncodeSet.C0Control`, `Fragment`, `Query`, `SpecialQuery`, `Path`,
+`Userinfo`, `Component`, `Form`; `Form` writes spaces as `+`).
+
+The tests run every case of the web-platform-tests `urltestdata.json`
+(904) and `setters_tests.json` (284), and the `toascii.json` cases that
+need neither NFC nor the bidi rule (77 of 87). `std.net.http` keeps its
+own small `Url` for requests.
 
 ## Processes
 

@@ -193,3 +193,42 @@ fn tlsInit() unsafe {
 fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
 fn tlsGet() : *u8 unsafe { TlsGetValue(u32.wrap(tlsCell()[0])) }
 fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }
+
+// ---------------------------------------------------------------- BismuthAllocator
+
+@link("kernel32") @cname("VirtualAlloc") extern c fn heapVirtualAlloc(*u8 addr, u64 size, u32 kind, u32 protect) : *u8;
+@link("kernel32") @cname("VirtualFree") extern c fn heapVirtualFree(*u8 addr, u64 size, u32 kind) : i32;
+@link("kernel32") @cname("FlsAlloc") extern c fn heapFlsAlloc(*u8 callback) : u32;
+@link("kernel32") @cname("FlsGetValue") extern c fn heapFlsGetValue(u32 index) : *u8;
+@link("kernel32") @cname("FlsSetValue") extern c fn heapFlsSetValue(u32 index, *u8 value) : i32;
+
+const HEAP_MEM_COMMIT = 12288;      // MEM_COMMIT | MEM_RESERVE
+const HEAP_MEM_RESERVE = 8192;      // MEM_RESERVE
+const HEAP_MEM_RELEASE = 32768;     // MEM_RELEASE
+
+// heapOsMap maps n bytes of zeroed memory aligned to align (a power of
+// two), or returns null. VirtualAlloc aligns to 64 KiB; for more, it
+// reserves n + align bytes to find an aligned address, releases them and
+// maps there, trying again if another thread took the address meanwhile.
+fn heapOsMap(int n, int align) : *u8 unsafe {
+    if align <= 65536 { return heapVirtualAlloc(mem.null<u8>(), u64.wrap(n), u32(HEAP_MEM_COMMIT), 4); }
+    var tries = 0;
+    while tries < 16 {
+        let p = heapVirtualAlloc(mem.null<u8>(), u64.wrap(n + align), u32(HEAP_MEM_RESERVE), 1);
+        if mem.isNull(p) { return p; }
+        heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE));
+        let b = (core.bitcast<int>(p) + align - 1) & (0 - align);
+        let q = heapVirtualAlloc(core.bitcast<*u8>(b), u64.wrap(n), u32(HEAP_MEM_COMMIT), 4);
+        if !mem.isNull(q) { return q; }
+        tries += 1;
+    }
+    mem.null<u8>()
+}
+
+fn heapOsUnmap(*u8 p, int n) unsafe { heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE)); }
+
+// The heap's thread-local slot: fiber-local storage, whose callback gets
+// the heap when its thread ends.
+fn heapTlsNew(*u8 dtor) : int unsafe { int(heapFlsAlloc(dtor)) }
+fn heapTlsGet(int key) : *u8 unsafe { heapFlsGetValue(u32.wrap(key)) }
+fn heapTlsSet(int key, *u8 v) unsafe { heapFlsSetValue(u32.wrap(key), v); }
