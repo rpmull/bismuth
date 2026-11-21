@@ -47,6 +47,9 @@ part of the name is what the code uses, or `as` picks another
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
+| `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
+| `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `setExecutable`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.io.stdin` | standard input: `readLine() : str?` (no line ending; null at the end of input), `prompt(question) : str?`, `lines()` (`for line in stdin.lines()`), `readAll() : str`; one shared buffer, so they mix without losing input |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
@@ -1015,6 +1018,220 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## unix
+
+`std.os.unix` holds the Linux and macOS system calls that `std.os` leaves
+out, typed: what a server would otherwise take from Rust's `libc` and
+`nix`. Each struct layout and number that differs between the two systems
+(and their errno, signal and ioctl encodings) is in a per-OS file, so the
+same code builds for both. A failed call is a `SysError { call, code }`:
+the call (`"ioctl(TUNSETIFF)"`, `"statvfs /data"`) and errno, with
+`message()` (strerror), `isPermission()`, `isNotFound()` and
+`wouldBlock()`; it prints as `statvfs /x: No such file or directory
+(errno 2)`.
+
+```bismuth
+import std.os.unix;
+
+let n = unix.raiseNofileLimit()?;       // soft RLIMIT_NOFILE up to the hard limit
+let st = unix.statvfs("/var/lib/phosphorus")?;
+print("{st.available} of {st.total} bytes free, {n} descriptors");
+let si = unix.sysinfo()?;               // uptime, load, memory, swap, processes
+```
+
+**Processes and users.** `setsid`, `getsid`, `setpgid`, `getpgid`,
+`kill`, `killpg` and `processExists(pid)` (true for a live process this one
+may not signal); `pid`, `ppid`, the `SIG*` numbers. `uid`, `euid`, `gid`,
+`egid`, `setuid` and `setgid` (drop privileges with `setgid` first), and
+`userById(uid)` / `userByName(name) : User?` (`name`, `uid`, `gid`,
+`gecos`, `home`, `shell`) through `getpwuid_r`, so directory services
+work too; `userName(uid)` is the common case.
+
+**Limits and the machine.** `getrlimit(Resource)` and `setrlimit` take a
+`Resource` (`.Nofile`, `.Core`, `.Stack`, ...; the numbers differ per OS)
+and a `Limit { soft, hard }` where `null` is unlimited.
+`raiseNofileLimit()` raises the soft limit on descriptors to the hard
+one, capped at what the kernel allows a process (`fs.nr_open` on Linux,
+`kern.maxfilesperproc` on macOS, where `setrlimit` refuses more), and
+returns it. `uname()`, `statvfs(path) : FsStats` (`total`, `free`,
+`available` to unprivileged users, in bytes; `statfs` on macOS, whose
+`statvfs` counts in 32 bits), `sysinfo() : SysInfo` (`sysinfo(2)` on
+Linux, `sysctl` on macOS), `loadavg()` and `uptime()`.
+
+**ioctl.** `ioctl(fd, request, *u8)` is `unsafe`: what the pointer must
+point to depends on the request. `ioctlWith<T>(fd, request, ref T)` is safe
+for requests that encode their argument's size: it refuses (EINVAL) unless
+that size is `sizeof(T)`. `io`, `ior`, `iow`, `iowr` and `ioc` build
+request codes as C's `_IO*` macros do, with the target's encoding (two
+direction bits and 14 size bits on Linux, BSD's three and 13 on macOS),
+and `iocDir`/`iocSize` take one apart: `unix.iow(int('T'), 202, 4)` is
+`TUNSETIFF`, `0x400454ca`.
+
+**TUN devices.** `openTun(TunOptions)` creates an interface whose packets
+the program reads and writes: on Linux through `/dev/net/tun` and
+`TUNSETIFF` (TUN or TAP, `IFF_NO_PI` unless `packetInfo`, optionally
+`IFF_MULTI_QUEUE`), on macOS by connecting a `PF_SYSTEM` socket to
+`com.apple.net.utun_control` (`CTLIOCGINFO`; TUN only, `utunN` names). On
+macOS each packet carries a 4-byte address family, which `read` strips
+and `write` adds (from the IP version) with `readv`/`writev`, so code sees
+bare IP packets on both systems. `read(ref buf)` puts one packet in `buf`,
+reusing its storage; `setMtu`, `up`, `down` and `setAddress(ip, prefix)`
+configure the interface with `SIOCSIF*` ioctls on an `AF_INET` datagram
+socket (on a utun, `SIOCAIFADDR` with the address as its point-to-point
+destination), and the same calls exist for any interface by name
+(`interfaceMtu("lo")`). It needs root or `CAP_NET_ADMIN`: without it
+`openTun` fails with `isPermission()`, and where the kernel has no TUN
+driver with `isNotFound()`. Linux adds `setPersist`, `setOwner` and
+`setGroup`. IPv4 addresses only, for now.
+
+**Watching files.** `watcher()` gives a `Watcher`; `add(path)` returns
+a watch id and `read(timeoutMs)` the changes since the last read (empty
+on a timeout), each a `Change { watch, path, name, kind, isDir }` with
+`kind` one of `Created`, `Modified`, `Attrib`, `Removed`, `Renamed` and
+`Overflow`. On Linux it is inotify: changes inside a watched directory
+name the entry. On macOS it is a kqueue with an `EVFILT_VNODE` filter per
+path, each on an `O_EVTONLY` descriptor, which reports only that the
+directory changed (`Modified`, name `""`). Neither recurses. Linux's raw
+interface is there too: `inotifyInit(nonBlocking)`, `addWatch(path,
+mask)` with the `IN_*` bits, `rmWatch`, `read`, and
+`parseInotifyEvents(bytes)`, which decodes `struct inotify_event` records.
+
+Every descriptor here (`Tun.fd()`, `Watcher.fd()`, `Inotify.fd()`) is an
+ordinary one that `poll(2)` waits on, so an event loop can wait on it
+beside sockets; `waitReadable(fd, timeoutMs)` waits on one, and
+`setNonBlocking` switches `O_NONBLOCK`.
+
+## windows
+
+`std.os.windows` is the Windows side: what Rust's `windows-sys` gives a
+server, typed. Calls fail with `WinError { call, code }`, the code from
+`GetLastError` (or the status a registry function returns) with
+`message()` from `FormatMessageW` ("Access is denied."), `isNotFound()`
+and `isAccessDenied()`; the `ERROR_*` codes that come up are constants.
+
+```bismuth
+import std.os.windows;
+
+let k = windows.createKey(.CurrentUser, "Software\\Phosphorus")?;
+defer k.close();
+k.setStr("Home", "C:\\phosphorus")?;
+let port = k.getDword("Port").or(7777);
+let mem = windows.memoryStatus()?;
+let disk = windows.diskSpace("C:\\")?;
+```
+
+**Registry.** `openKey(root, path, access)` and `createKey` (which makes
+missing keys on the way) under `Root.CurrentUser`, `.LocalMachine`,
+`.ClassesRoot`, `.Users` or `.CurrentConfig`, with `Access.Read`,
+`.ReadWrite` or `.All` (always the 64-bit view). A `Key` reads values as a
+`Value` (`Str`, `ExpandStr`, `Binary`, `Dword`, `Qword`, `MultiStr`,
+`None`, `Other(kind, bytes)`) or by type (`getStr` takes `REG_SZ` and
+`REG_EXPAND_SZ` unexpanded, `getDword`, `getQword`, `getBinary`,
+`getMultiStr`; another type is error 1629), writes them (`setStr` ...
+`setMultiStr`, whose strings cannot be empty), lists `subkeys()` and
+`values()`, and deletes with `deleteValue`, `deleteSubKey` and
+`deleteSubTree`; `deleteTree(root, path)` removes a key and everything
+under it. Value name `""` is the key's default value.
+
+**Processes and jobs.** `openProcess(pid)` opens another process (by
+default with the rights to query, wait for and terminate it):
+`terminate(code)`, `wait(timeoutMs)`, `exitCode() : int?` (null while it
+runs), `isRunning`, `path`. `listProcesses()` snapshots every process
+with Toolhelp32 (`pid`, `parentPid`, `threads`, `exe`). `createJob()` makes
+a job object; `assignPid(child.pid())` puts a process in it, and
+`setLimits(JobLimits { killOnClose: true })` ends every process in it when
+its last handle closes, so helpers cannot outlive a server that crashes.
+`activeProcesses()` and `terminate(code)` act on the whole job.
+
+**The machine.** `cpuTimes()` (idle, kernel and user time since boot from
+`GetSystemTimes`; two samples give `cpuUsage(a, b)`, 0.0 to 1.0),
+`memoryStatus()` (`GlobalMemoryStatusEx`, bytes), `diskSpace(dir)`
+(`GetDiskFreeSpaceExW`: `total`, `free`, `available` to this user) and
+`uptimeMs()`. `adapters()` lists network adapters with
+`GetAdaptersAddresses`: GUID `name`, `friendlyName`, `description`, `mac`
+(and `macBytes`), `mtu`, `kind` (`IF_TYPE_*`), `up`, link speeds, `luid`,
+unicast `addresses` (with prefix lengths) and `gateways`, IPv6 as RFC 5952
+text.
+
+**Wintun.** `loadWintun(path)` loads `wintun.dll` at run time, from the
+program's directory or System32 only (`LOAD_LIBRARY_SEARCH_*`, against
+planted DLLs), and binds its functions by name; a missing DLL is error
+126. `createAdapter(name, tunnelType, guid)` (a fixed GUID keeps Windows
+from seeing a new network on every run) or `openAdapter(name)` gives a
+`WintunAdapter` (`luid`, `close`), and `startSession(capacity)` a
+`WintunSession` over rings of a power-of-two size from 128 KiB to 64 MiB:
+`receive(ref buf)` takes a packet without waiting (false when none is
+there), `read(ref buf, timeoutMs)` waits on the session's read event,
+`send(packet)` queues one (error 111 while the ring is full), `end()`
+stops. `logToStderr()` routes the driver's log there. Administrator
+rights are needed to create an adapter.
+
+**UTF-16.** `wide(s)` is a `str` as the NUL-terminated UTF-16 that W
+functions take (`wide(s).asSlice().data()`), `toUtf16` the same without
+the NUL, `fromUtf16`, `fromWide(p, n)` and `fromWideZ(p)` the other way.
+Invalid UTF-8 becomes U+FFFD per maximal invalid subsequence (as Rust's
+`from_utf8_lossy` does), unpaired surrogates become U+FFFD. These, and
+`ipText`, are plain Bismuth and work on every OS.
+
+## Windows services
+
+`std.os.windows.service` runs a program as a Windows service and manages
+services through the Service Control Manager, as Rust's
+`windows-service` does.
+
+```bismuth
+import std.os.windows;
+import std.os.windows.service;
+
+fn serve(service.Service s) {
+    let server = startServer();
+    s.setRunning();
+    for c in s.controls() {
+        if c == .Stop || c == .Shutdown { break; }
+    }
+    server.stop();          // STOP_PENDING was reported when Stop arrived
+}                           // returning reports STOPPED
+
+fn main() {
+    match service.run("phosphorus", serve) {
+        Ok(_) => {},
+        Err(e) => {
+            if e.code != windows.ERROR_FAILED_SERVICE_CONTROLLER_CONNECT { panic("{e}"); }
+            runInConsole();  // not started by the SCM
+        },
+    }
+}
+```
+
+`run(name, fn, RunOptions)` hands the main thread to
+`StartServiceCtrlDispatcherW` and returns once the service has stopped, or
+at once with `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT` when the SCM did not
+start the program. The SCM calls back through `export c fn`s: the service
+function (its `ServiceMain`) on a thread the SCM starts, after
+`RegisterServiceCtrlHandlerExW` and a `START_PENDING` report; the control
+handler on the main thread, which answers `INTERROGATE` itself, reports
+`STOP_PENDING` (with `RunOptions.stopWaitHint`) for stop, shutdown and
+preshutdown, `PAUSE_PENDING`/`CONTINUE_PENDING` for pause and continue,
+and queues every control as a `Control` (`Stop`, `Shutdown`,
+`Preshutdown`, `Pause`, `Continue`, `ParamChange`, `SessionChange(event)`,
+`PowerEvent(event)`, `Custom(code)`, `Other`) on the channel
+`controls()` returns. `RunOptions` says which controls are accepted (stop
+and shutdown by default); none are while a state is pending, so a stop
+never overtakes a start. `setRunning`, `setPaused`, `setStartPending` and
+`setStopPending` report progress (pending reports count checkpoints),
+`setExitCode` and `setServiceExitCode` what `STOPPED` carries, and
+`args()` the start parameters. One service per process
+(`SERVICE_WIN32_OWN_PROCESS`).
+
+The SCM side: `install(Config { name, displayName, description, path,
+args, start, delayedAutoStart, account, password, dependencies,
+restartOnFailure, restartDelayMs })` (`path` `""` is this program; the
+command line is quoted, so a path with spaces cannot be hijacked; needs
+administrator rights), `uninstall(name)`, `exists`, `start(name, args)`,
+`stop`, `pause`, `resume`, `sendControl(name, 128..255)`, `query(name) :
+Status { state, pid, exitCode, serviceExitCode, checkpoint, waitHint,
+controlsAccepted }` and `waitFor(name, State, timeoutMs)`.
 
 ## time
 
