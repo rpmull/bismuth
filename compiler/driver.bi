@@ -18,6 +18,7 @@ import mbe.arm64_isel;
 import dlls;
 import mlsp.server as lspserver;
 import compat;
+import memtrim;
 import app;
 import drvlib;
 import stdpack;
@@ -310,6 +311,7 @@ fn main() {
             os.exit(1);
         }
         m = mem.take(oc.m);
+        memtrim.release();
         if timing { t0 = phase("optimize", t0); }
     }
     if cmd == "ir" {
@@ -324,7 +326,9 @@ fn main() {
             osys.mkdirTemp("", "bic-run", ref tmpDir);
             exe = "{tmpDir}/{exeName(file, target)}";
         }
-        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        var once = prof;
+        once.consume = true;    // m is not used after this build
+        let werr = drvlib.writeExe(ref m, exe, once, target, arch, gui, fl.af);
         if werr != "" {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
@@ -383,7 +387,9 @@ fn main() {
         } else if exe == "" {
             exe = exeName(file, target);
         }
-        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        var once = prof;
+        once.consume = true;    // m is not used after this build
+        let werr = drvlib.writeExe(ref m, exe, once, target, arch, gui, fl.af);
         if werr != "" {
             ew("codegen: {werr}\n");
             if arm64_isel.isUnsupported(werr) { ew("bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it\n"); }

@@ -60,7 +60,9 @@ fn rpo(view ir.Func f) : List<int> {
 struct DomTree {
     bool post;
     List<int> idom;
-    List<List<int>> children;
+    // the children of block b are cList[cStart[b] .. cStart[b + 1]]
+    List<int> cStart;
+    List<int> cList;
     List<int> pre;
     List<int> end;
     List<int> order;
@@ -73,9 +75,9 @@ struct DomTree {
         self.idom[b]
     }
 
-    fn childrenOf(view self, int b) : List<int> {
-        if b >= self.children.len() { return List<int>(); }
-        self.children[b]
+    fn childrenOf(view self, int b) : Slice<int> {
+        if b + 1 >= self.cStart.len() { return self.cList.asSlice().sub(0, 0); }
+        self.cList.asSlice().sub(self.cStart[b], self.cStart[b + 1])
     }
 
     fn reachable(view self, int b) : bool { b < self.reach.len() && self.reach[b] }
@@ -99,7 +101,7 @@ struct DomTree {
 
     fn walkPre(view self, int b, ref List<int> out) {
         ref out.push(b);
-        for c in self.children[b] { self.walkPre(c, ref out); }
+        for c in self.childrenOf(b) { self.walkPre(c, ref out); }
     }
 }
 
@@ -155,14 +157,9 @@ fn intersect(view List<int> idx, int a0, int b0) : int {
 fn buildDom(view ir.Func f, List<int> order, bool post, view List<int> roots) : DomTree {
     let n = f.numBlocks();
     var d = DomTree {
-        post: post, idom: util.ints(n, -1), children: List<List<int>>.withCapacity(n),
+        post: post, idom: util.ints(n, -1), cStart: util.ints(n + 1, 0), cList: List<int>(),
         pre: util.ints(n, 0), end: util.ints(n, 0), order: order, reach: util.bools(n, false),
     };
-    var k = 0;
-    while k < n {
-        ref d.children.push(List<int>());
-        k += 1;
-    }
     var num = util.ints(n, -1);
     var i = 0;
     while i < d.order.len() {
@@ -187,13 +184,7 @@ fn buildDom(view ir.Func f, List<int> order, bool post, view List<int> roots) : 
                 i += 1;
                 continue;
             }
-            var nd = -2;
-            let ps = if post { f.bSuccs[b] } else { f.bPreds[b] };
-            for p in ps {
-                let pi = num[p];
-                if pi < 0 || idx[pi] == -2 { continue; }
-                if nd == -2 { nd = pi; } else { nd = intersect(idx, pi, nd); }
-            }
+            let nd = if post { meet(f.bSuccs[b], num, idx) } else { meet(f.bPreds[b], num, idx) };
             if nd != -2 && idx[i] != nd {
                 idx[i] = nd;
                 changed = true;
@@ -201,13 +192,34 @@ fn buildDom(view ir.Func f, List<int> order, bool post, view List<int> roots) : 
             i += 1;
         }
     }
+    // children by parent, each parent's in order
     i = 0;
     while i < d.order.len() {
-        let b = d.order[i];
         if idx[i] >= 0 {
             let p = d.order[idx[i]];
-            d.idom[b] = p;
-            ref d.children[p].push(b);
+            d.idom[d.order[i]] = p;
+            d.cStart[p + 1] += 1;
+        }
+        i += 1;
+    }
+    var k = 0;
+    while k < n {
+        d.cStart[k + 1] += d.cStart[k];
+        k += 1;
+    }
+    d.cList = util.ints(d.cStart[n], 0);
+    var pos = util.ints(n, 0);
+    k = 0;
+    while k < n {
+        pos[k] = d.cStart[k];
+        k += 1;
+    }
+    i = 0;
+    while i < d.order.len() {
+        if idx[i] >= 0 {
+            let p = d.order[idx[i]];
+            d.cList[pos[p]] = d.order[i];
+            pos[p] += 1;
         }
         i += 1;
     }
@@ -220,11 +232,27 @@ fn buildDom(view ir.Func f, List<int> order, bool post, view List<int> roots) : 
     d
 }
 
+// meet is the nearest common dominator (by order index) of the processed
+// blocks among ps (-2 for none yet).
+fn meet(view List<int> ps, view List<int> num, view List<int> idx) : int {
+    var nd = -2;
+    for p in ps {
+        let pi = num[p];
+        if pi < 0 || idx[pi] == -2 { continue; }
+        if nd == -2 { nd = pi; } else { nd = intersect(idx, pi, nd); }
+    }
+    nd
+}
+
 fn dfsNum(ref DomTree d, int b, int cnt0) : int {
     d.pre[b] = cnt0;
     var cnt = cnt0 + 1;
-    let cs = d.children[b];
-    for c in cs { cnt = dfsNum(ref d, c, cnt); }
+    var k = d.cStart[b];
+    let e = d.cStart[b + 1];
+    while k < e {
+        cnt = dfsNum(ref d, d.cList[k], cnt);
+        k += 1;
+    }
     d.end[b] = cnt;
     cnt
 }
@@ -260,19 +288,24 @@ fn frontiers(view DomTree d, view ir.Func f) : List<List<int>> {
         k += 1;
     }
     for b in d.order {
-        let ps = if d.post { f.bSuccs[b] } else { f.bPreds[b] };
-        if ps.len() < 2 { continue; }
-        for p in ps {
-            if !d.reachable(p) { continue; }
-            var r = p;
-            while r != -1 && r != d.idom[b] {
-                if !containsInt(df[r], b) { ref df[r].push(b); }
-                if r == d.idom[r] { break; }
-                r = d.idom[r];
-            }
-        }
+        if d.post { frontierOf(d, f.bSuccs[b], b, ref df); } else { frontierOf(d, f.bPreds[b], b, ref df); }
     }
     df
+}
+
+// frontierOf adds b to the frontier of each block between one of its CFG
+// predecessors ps (successors, post-dominance) and its immediate dominator.
+fn frontierOf(view DomTree d, view List<int> ps, int b, ref List<List<int>> df) {
+    if ps.len() < 2 { return; }
+    for p in ps {
+        if !d.reachable(p) { continue; }
+        var r = p;
+        while r != -1 && r != d.idom[b] {
+            if !containsInt(df[r], b) { ref df[r].push(b); }
+            if r == d.idom[r] { break; }
+            r = d.idom[r];
+        }
+    }
 }
 
 // LoopForest holds the natural loops of a function, as parallel lists by
@@ -452,43 +485,72 @@ fn setDepth(ref LoopForest lf, int l, int dep) {
 }
 
 // UseInfo lists, for every value, the values using it as an argument
-// (once per use) and the blocks using it as a control.
+// (once per use) and the blocks using it as a control. The lists are kept
+// back to back (vList, cList), value v's at [vStart[v], vStart[v + 1]), so
+// building one costs a few allocations rather than two per value, and the
+// accessors return views into them.
 struct UseInfo {
-    List<List<int>> vals;
-    List<List<int>> ctrl;
+    List<int> vStart;
+    List<int> vList;
+    List<int> cStart;
+    List<int> cList;
 
-    fn valueUsers(view self, int v) : List<int> {
-        if v >= self.vals.len() { return List<int>(); }
-        self.vals[v]
+    fn valueUsers(view self, int v) : Slice<int> {
+        if v + 1 >= self.vStart.len() { return self.vList.asSlice().sub(0, 0); }
+        self.vList.asSlice().sub(self.vStart[v], self.vStart[v + 1])
     }
 
     // valueCount and controlCount are valueUsers(v).len() and
-    // controlUsers(v).len() without copying the list.
-    fn valueCount(view self, int v) : int { if v >= self.vals.len() { 0 } else { self.vals[v].len() } }
-    fn controlCount(view self, int v) : int { if v >= self.ctrl.len() { 0 } else { self.ctrl[v].len() } }
+    // controlUsers(v).len()
+    fn valueCount(view self, int v) : int { if v + 1 >= self.vStart.len() { 0 } else { self.vStart[v + 1] - self.vStart[v] } }
+    fn controlCount(view self, int v) : int { if v + 1 >= self.cStart.len() { 0 } else { self.cStart[v + 1] - self.cStart[v] } }
 
-    fn controlUsers(view self, int v) : List<int> {
-        if v >= self.ctrl.len() { return List<int>(); }
-        self.ctrl[v]
+    fn controlUsers(view self, int v) : Slice<int> {
+        if v + 1 >= self.cStart.len() { return self.cList.asSlice().sub(0, 0); }
+        self.cList.asSlice().sub(self.cStart[v], self.cStart[v + 1])
     }
 }
 
 fn users(view ir.Func f) : UseInfo {
     let n = f.numValues();
-    var u = UseInfo { vals: List<List<int>>.withCapacity(n), ctrl: List<List<int>>.withCapacity(n) };
+    var vStart = util.ints(n + 1, 0);
+    var cStart = util.ints(n + 1, 0);
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            for a in f.vArgs[v] { vStart[a + 1] += 1; }
+        }
+        for c in f.bControls[b] { cStart[c + 1] += 1; }
+    }
     var k = 0;
     while k < n {
-        ref u.vals.push(List<int>());
-        ref u.ctrl.push(List<int>());
+        vStart[k + 1] += vStart[k];
+        cStart[k + 1] += cStart[k];
+        k += 1;
+    }
+    var vList = util.ints(vStart[n], 0);
+    var cList = util.ints(cStart[n], 0);
+    // next free slot of each value's list
+    var vPos = util.ints(n, 0);
+    var cPos = util.ints(n, 0);
+    k = 0;
+    while k < n {
+        vPos[k] = vStart[k];
+        cPos[k] = cStart[k];
         k += 1;
     }
     for b in f.blocks {
         for v in f.bValues[b] {
-            for a in f.vArgs[v] { ref u.vals[a].push(v); }
+            for a in f.vArgs[v] {
+                vList[vPos[a]] = v;
+                vPos[a] += 1;
+            }
         }
-        for c in f.bControls[b] { ref u.ctrl[c].push(b); }
+        for c in f.bControls[b] {
+            cList[cPos[c]] = b;
+            cPos[c] += 1;
+        }
     }
-    u
+    UseInfo { vStart: vStart, vList: vList, cStart: cStart, cList: cList }
 }
 
 // replaceUses rewrites every use of old (args and controls) to nw and
@@ -633,7 +695,14 @@ fn splitPreds(ref ir.Func f, int b, view List<int> preds) : int {
 // emptyDom is a placeholder tree with no blocks (dominates nothing).
 fn emptyDom() : DomTree {
     DomTree {
-        post: false, idom: List<int>(), children: List<List<int>>(), pre: List<int>(), end: List<int>(),
+        post: false, idom: List<int>(), cStart: List<int>(), cList: List<int>(), pre: List<int>(), end: List<int>(),
         order: List<int>(), reach: List<bool>(),
+    }
+}
+
+fn emptyLoops() : LoopForest {
+    LoopForest {
+        header: List<int>(), blocks: List<List<int>>(), parent: List<int>(), children: List<List<int>>(),
+        depth: List<int>(), inLoop: List<List<bool>>(), innermost: List<int>(),
     }
 }
