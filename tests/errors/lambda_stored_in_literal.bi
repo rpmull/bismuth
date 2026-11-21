@@ -20,3 +20,9 @@ fn main() {
     ref ok.push(Holder { f: () => m });
     print("{ok[1].f()}");
 }
+fn wrap(fn() : int f) : Holder { Holder { f: f } }
+fn a8(ref List<Holder> hs, int n) { var local = n; let h = Holder { f: () => local }; ref hs.push(h); }
+fn a9(ref List<Holder> hs, int n) { var local = n; ref hs.push(wrap(() => local)); }
+// a local holding the literal, or a call that builds one around the lambda
+// error: 24:93: error: this lambda captures local by reference and is stored in hs, which outlives local
+// error: 25:58: error: this lambda captures local by reference and is stored in hs, which outlives local
