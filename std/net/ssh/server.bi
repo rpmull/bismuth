@@ -4,7 +4,7 @@
 //
 //   var cfg = ssh.ServerConfig.new([hostKey]);
 //   ref cfg.onPublicKey((str user, ssh.PublicKey k) => ssh.isAuthorized(keys, k));
-//   ref cfg.onSession((ssh.Session s) => { ... s.channel.writeText("hi")?; s.channel.exit(0) ... });
+//   ref cfg.onSession((view ssh.Session s) => { ... await s.channel.writeText("hi") ...; await s.channel.exit(0) ... });
 //   spawn ssh.serve(listener, cfg);
 
 import std.net;
@@ -29,7 +29,7 @@ struct ServerConfig {
     priv str kbdInstruction = "";
     priv List<Prompt> kbdPrompts = [];
     priv fn(str, List<str>) : bool kbdAuth = (str u, List<str> a) => false;
-    priv fn(Session) session = (Session s) => {};
+    priv fn(view Session) session = (view Session s) => {};
     priv fn(str, int) : bool directTcpip = (str h, int p) => false;
     priv fn(str, int) : bool tcpipForward = (str a, int p) => false;
 
@@ -65,7 +65,7 @@ struct ServerConfig {
     // onSession runs for each session channel once the client asks for
     // exec, shell or a subsystem, on a task of its own. When it returns
     // the session ends (exit status 0 unless it called exit).
-    fn onSession(ref self, fn(Session) f) { self.session = f; }
+    fn onSession(ref self, fn(view Session) f) { self.session = f; }
 
     // onDirectTcpip decides whether a client may open a connection to
     // (host, port) through the server; the server connects and copies.

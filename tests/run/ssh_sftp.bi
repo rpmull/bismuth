@@ -22,7 +22,7 @@ fn same(view List<u8> a, view List<u8> b) : bool {
     true
 }
 
-fn handle(ssh.Session s) {
+fn handle(view ssh.Session s) {
     if s.mode != "subsystem" { return; }
     let opts = s.command == "sftp-ro" ? sftp.ServeOptions { readOnly: true } : sftp.ServeOptions {};
     match await sftp.serve(s.channel, ROOT, opts) {

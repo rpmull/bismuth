@@ -302,7 +302,7 @@ A server takes callbacks: who may log in, and what each session does.
 var cfg = ssh.ServerConfig.new([ssh.PrivateKey.load("host_ed25519")?]);
 let allowed = ssh.parseAuthorizedKeys(fs.readText("authorized_keys")?);
 ref cfg.onPublicKey((str user, ssh.PublicKey k) => ssh.isAuthorized(allowed, k));
-ref cfg.onSession((ssh.Session s) => {
+ref cfg.onSession((view ssh.Session s) => {
     if s.mode == "subsystem" && s.command == "sftp" {
         let ignored = await sftp.serve(s.channel, "/srv/files");
         return;

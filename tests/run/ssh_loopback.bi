@@ -33,7 +33,7 @@ fn checksum(view List<u8> b) : int {
 }
 
 // handle serves the test's session commands.
-fn handle(ssh.Session s) {
+fn handle(view ssh.Session s) {
     let ch = s.channel;
     if s.mode == "subsystem" {
         // "upper": echo the input in capitals until EOF

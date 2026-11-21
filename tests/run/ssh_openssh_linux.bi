@@ -356,7 +356,7 @@ fn againstSshd(ref Run r, str dir, int port, str user) : void ! TestError {
 
 // handle serves OpenSSH's sessions: SFTP from root, cat, exit N, a
 // terminal's description, and anything else echoed back.
-fn handle(ssh.Session s, str root) {
+fn handle(view ssh.Session s, str root) {
     let ch = s.channel;
     if s.mode == "subsystem" && s.command == "sftp" {
         let ignored = await sftp.serve(ch, root, sftp.ServeOptions { symlinks: true });
@@ -387,7 +387,7 @@ fn againstOpenssh(ref Run r, str dir, str sshBin, str sftpBin, str user) : void 
     ref cfg.onKeyboardInteractive("", "", [ssh.Prompt { text: "Password: ", echo: false }], (str u, List<str> a) => a[0] == "secret");
     let root = "{dir}/served";
     let ignored = fs.makeDir(root);
-    ref cfg.onSession((ssh.Session s) => handle(s, root));
+    ref cfg.onSession((view ssh.Session s) => handle(s, root));
     ref cfg.onDirectTcpip((str h, int p) => h == "127.0.0.1");
     let l = net.tcpListen("127.0.0.1:0")?;
     let port = l.port();
