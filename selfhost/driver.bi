@@ -9,6 +9,8 @@ import checker;
 import sbuild;
 import lower;
 import bindgen;
+import stdpack;
+import version;
 import mir.ir;
 import mir.verify;
 import mir.print as irp;
@@ -18,7 +20,6 @@ import std.io.fs;
 import std.os;
 import std.os.process;
 
-const VERSION = "0.1.0";
 
 const USAGE = "bic — the Bismuth compiler
 
@@ -310,13 +311,9 @@ fn exeName(view str file, view str target) : str {
 
 fn isTTY() : bool { unsafe { core.isatty(2) != 0 } }
 
-// stdDir finds the standard library sources: $BIC_STD, or std beside the
-// executable's directory (bin/../std), or the source tree's.
-fn stdDir() : str {
-    let e = os.env("BIC_STD") ?? "";
-    if e != "" { return e; }
-    "/home/user/bismuth/std"
-}
+// stdDir is $BIC_STD, a std directory to read instead of the embedded
+// sources (for working on std); "" for the embedded ones.
+fn stdDir() : str { os.env("BIC_STD") ?? "" }
 
 // ---------------------------------------------------------------- main
 
@@ -339,8 +336,8 @@ fn main() {
         os.exit(2);
     }
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
-        print("bic {VERSION}");
-        print("profiles: default \{default -O2 false false}, --debug \{debug -O1 true false}, --release \{release -O2 false false}");
+        print("bic {version.VERSION}");
+        print("profiles: default {profileStr(profileNamed("default"))}, --debug {profileStr(profileNamed("debug"))}, --release {profileStr(profileNamed("release"))}");
         return;
     }
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
@@ -372,6 +369,17 @@ fn main() {
 
     // compile (Go's compiler.CompileFile)
     var c = checker.newChecker(ast.newAst(), stdDir(), stdOS);
+    if c.stdDir == "" {
+        var paths = List<str>();
+        var srcs = List<str>();
+        var k = 0;
+        while k < stdpack.count() {
+            ref paths.push(stdpack.path(k));
+            ref srcs.push(stdpack.source(k));
+            k += 1;
+        }
+        ref c.useEmbeddedStd(paths, srcs);
+    }
     c.noLint = fl.noLint;
     c.noChecks = prof.unchecked;
     c.debug = prof.g;

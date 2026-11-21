@@ -108,6 +108,9 @@ struct Checker {
     bool noChecks;
     bool debug;
     str stdDir;
+    // the embedded standard library (useEmbeddedStd): used when stdDir is ""
+    List<str> embPaths;
+    List<str> embSrcs;
     str userDir;
     str cc;                 // the C compiler import c runs ("": $CC, else cc)
     List<str> includes;     // extra include directories for import c
@@ -301,7 +304,7 @@ fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
     var c = Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
-        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, userDir: ".", cc: "", includes: List<str>(),
+        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", includes: List<str>(),
         overlay: util.StrMap.new(), overlayText: List<str>(), soft: false,
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
         mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
@@ -846,8 +849,8 @@ impl Checker {
         if have >= 0 { return have; }
         if !isStdPath(name) || name == STD_ROOT { return -1; }
         let rel = dotsToSlashes(name.sub(STD_ROOT.len() + 1, name.len()));
-        let dir = "{self.stdDir}/{rel}";
-        let names = fs.listDir(dir).or(List<str>());
+        let dir = if self.stdDir == "" { "std/{rel}" } else { "{self.stdDir}/{rel}" };
+        let names = self.stdList(rel);
         var files = List<str>();
         var any = false;
         for n in names {
@@ -860,7 +863,7 @@ impl Checker {
         let m = ref self.newModule(name, dir, true);
         ref self.mods.put("std:{name}", m);
         for n in sorted {
-            let src = fs.readText("{dir}/{n}").or("");
+            let src = self.stdRead("{rel}/{n}");
             let f = ref self.parse(name, "std/{rel}/{n}", src);
             ref self.mFiles[m].push(f);
         }
@@ -1079,8 +1082,65 @@ impl Checker {
     // stdNamespaces lists every std directory that holds .bi files.
     fn stdNamespaces(view self) : List<str> {
         var out = List<str>();
+        if self.stdDir == "" {
+            self.walkEmb("", STD_ROOT, ref out);
+            return out;
+        }
         self.walkStd(self.stdDir, STD_ROOT, ref out);
         out
+    }
+
+    // useEmbeddedStd makes the checker read std from these sources (paths
+    // relative to std/) instead of a directory.
+    fn useEmbeddedStd(ref self, List<str> paths, List<str> srcs) {
+        self.stdDir = "";
+        self.embPaths = paths;
+        self.embSrcs = srcs;
+    }
+
+    // stdList lists the entries of std directory rel (files and
+    // directories), from disk or the embedded sources.
+    fn stdList(view self, view str rel) : List<str> {
+        if self.stdDir != "" { return fs.listDir("{self.stdDir}/{rel}").or(List<str>()); }
+        var out = List<str>();
+        let pre = if rel == "" { "" } else { "{rel}/" };
+        for p in self.embPaths {
+            if !p.startsWith(pre) { continue; }
+            let rest = p.sub(pre.len(), p.len());
+            let slash = rest.find("/") ?? -1;
+            let n = if slash >= 0 { rest.sub(0, slash) } else { rest };
+            var dup = false;
+            for x in out {
+                if x == n { dup = true; }
+            }
+            if !dup { ref out.push(n); }
+        }
+        out
+    }
+
+    fn stdRead(view self, view str rel) : str {
+        if self.stdDir != "" { return fs.readText("{self.stdDir}/{rel}").or(""); }
+        var i = 0;
+        while i < self.embPaths.len() {
+            if self.embPaths[i] == rel { return self.embSrcs[i]; }
+            i += 1;
+        }
+        ""
+    }
+
+    fn walkEmb(view self, str rel, str ns, ref List<str> out) {
+        let names = self.stdList(rel);
+        var hasBi = false;
+        for n in names {
+            if n.len() > 3 && n.sub(n.len() - 3, n.len()) == ".bi" { hasBi = true; }
+        }
+        if hasBi && ns != STD_ROOT { ref out.push(ns); }
+        for n in sortStrs(names) {
+            if n.len() == 0 || n.byteAt(0) == 46 { continue; }
+            if n.len() > 3 && n.sub(n.len() - 3, n.len()) == ".bi" { continue; }
+            let sub = if rel == "" { n } else { "{rel}/{n}" };
+            self.walkEmb(sub, "{ns}.{n}", ref out);
+        }
     }
 
     fn walkStd(view self, str dir, str ns, ref List<str> out) {
