@@ -334,12 +334,13 @@ impl Checker {
             let src = self.tr.fileSrcs[f];
             line = 1;
             col = 1;
-            var i = 0;
+            if off >= ast.VIRTUAL_POS { col = off - ast.VIRTUAL_POS + 1; }
+            var i = if off >= ast.VIRTUAL_POS { off } else { 0 };
             while i < off && i < src.len() {
                 if src.byteAt(i) == 10 {
                     line += 1;
                     col = 1;
-                } else if src.byteAt(i) < 128 || src.byteAt(i) >= 192 {
+                } else {
                     col += 1;
                 }
                 i += 1;
@@ -370,6 +371,7 @@ impl Checker {
         let src = self.tr.fileSrcs[p / 4294967296];
         let off = p % 4294967296;
         var line = 1;
+        if off >= ast.VIRTUAL_POS { return 1; }
         var i = 0;
         while i < off && i < src.len() {
             if src.byteAt(i) == 10 { line += 1; }
@@ -383,10 +385,11 @@ impl Checker {
         let p = self.tr.pos[node];
         let src = self.tr.fileSrcs[p / 4294967296];
         let off = p % 4294967296;
+        if off >= ast.VIRTUAL_POS { return off - ast.VIRTUAL_POS + 1; }
         var col = 1;
         var i = 0;
         while i < off && i < src.len() {
-            if src.byteAt(i) == 10 { col = 1; } else if src.byteAt(i) < 128 || src.byteAt(i) >= 192 { col += 1; }
+            if src.byteAt(i) == 10 { col = 1; } else { col += 1; }
             i += 1;
         }
         col
@@ -398,7 +401,7 @@ impl Checker {
 
     // posStr renders a node's position as file:line:col.
     fn posStr(view self, int node) : str {
-        if node < 0 { return "-"; }
+        if node < 0 { return ":0:0"; }
         self.tr.where(node)
     }
 
@@ -1940,7 +1943,8 @@ impl Checker {
     fn declaresVirtual(view self, int s) : bool {
         for n in self.ownMethodNames(s) {
             let mi = self.ownMethods(s, n);
-            for fd in self.methodFns[mi] {
+            let fdList1 = self.methodFns[mi];
+            for fd in fdList1 {
                 if self.tr.f[fd] & ast.FN_VIRTUAL != 0 { return true; }
             }
         }
@@ -1968,7 +1972,8 @@ impl Checker {
         for name in names {
             let mi = self.ownMethods(s, name);
             var withSelf = List<int>();
-            for fd in self.methodFns[mi] {
+            let fdList2 = self.methodFns[mi];
+            for fd in fdList2 {
                 if self.hasSelf(fd) {
                     ref withSelf.push(fd);
                 } else if self.tr.f[fd] & ast.FN_VIRTUAL != 0 {
@@ -2025,7 +2030,8 @@ impl Checker {
             self.ty.sImpls[si][self.ty.slIndex[slot]] = ref self.newVImpl(fd, s);
         }
         self.ty.sAbstract[si] = false;
-        for im in self.ty.sImpls[si] {
+        let imList3 = self.ty.sImpls[si];
+        for im in imList3 {
             if self.tr.b[self.ty.viFn[im]] < 0 { self.ty.sAbstract[si] = true; }
         }
     }
@@ -2265,7 +2271,8 @@ impl Checker {
         cvirt.resolveFamilies(ref self);
         for m in self.userMods() {
             self.mod = m;
-            for f in self.mFiles[m] {
+            let fList4 = self.mFiles[m];
+            for f in fList4 {
                 var di = 0;
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
@@ -2334,7 +2341,8 @@ impl Checker {
         ref self.drain();
         for m in self.userMods() {
             self.mod = m;
-            for f in self.mFiles[m] {
+            let fList5 = self.mFiles[m];
+            for f in fList5 {
                 var di = 0;
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
@@ -2446,7 +2454,8 @@ impl Checker {
     fn checkFieldDefaults(ref self, int s) {
         let saveScope = self.scope;
         self.scope = -1;
-        for f in self.ty.sFields[self.ty.info[s]] {
+        let fList6 = self.ty.sFields[self.ty.info[s]];
+        for f in fList6 {
             let def = self.ty.fDefault[f];
             if def >= 0 {
                 let x = ref self.cloneExpr(def);
@@ -2733,7 +2742,8 @@ impl Checker {
             for v in self.ty.enumVariants(t) {
                 var off = 0;
                 var va = 1;
-                for f in self.ty.vFields[v] {
+                let fList7 = self.ty.vFields[v];
+                for f in fList7 {
                     let s = ref self.sizeOf(self.ty.fType[f]);
                     if s < 0 { return -1; }
                     let a = self.lastAlign;
@@ -2893,7 +2903,8 @@ impl Checker {
         if k == types.T_ENUM {
             ref self.resolveEnum(t);
             for v in self.ty.enumVariants(t) {
-                for f in self.ty.vFields[v] {
+                let fList8 = self.ty.vFields[v];
+                for f in fList8 {
                     if ref self.needsDrop(self.ty.fType[f]) { return true; }
                 }
             }
@@ -2910,7 +2921,8 @@ impl Checker {
 
     fn familyNeedsDrop(ref self, int st) : bool {
         if ref self.needsDropExact(st) { return true; }
-        for sub in self.ty.sSubs[self.ty.info[st]] {
+        let subList9 = self.ty.sSubs[self.ty.info[st]];
+        for sub in subList9 {
             if ref self.familyNeedsDrop(sub) { return true; }
         }
         false
@@ -2925,7 +2937,8 @@ impl Checker {
             if self.ty.sDropHook[self.ty.info[x]] >= 0 { return true; }
             x = self.ty.sBase[self.ty.info[x]];
         }
-        for f in self.ty.sFields[self.ty.info[st]] {
+        let fList10 = self.ty.sFields[self.ty.info[st]];
+        for f in fList10 {
             if ref self.needsDrop(self.ty.fType[f]) { return true; }
         }
         false

@@ -298,7 +298,8 @@ fn genDropExact(ref lower.Lower L, int v, int p) {
         }
         x = L.c.ty.sBase[xi];
     }
-    for f in L.c.ty.sFields[L.c.ty.info[v]] {
+    let fList1 = L.c.ty.sFields[L.c.ty.info[v]];
+    for f in fList1 {
         let off = ref L.fieldOffset(v, f);
         let q = ref L.ptrAdd(p, off);
         lexpr.dropAt(ref L, q, L.c.ty.fType[f]);

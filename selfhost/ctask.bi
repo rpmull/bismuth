@@ -225,12 +225,14 @@ fn rcTargets(ref checker.Checker c, int t, ref util.StrMap set, ref List<int> se
             addTarget(c, ref set, ref setTypes, c.ty.listAt(t, 0));
         }
         for a in c.ty.listOf(t) { rcTargets(ref c, a, ref set, ref setTypes, ref seen); }
-        for f in c.ty.sFields[si] {
+        let fList1 = c.ty.sFields[si];
+        for f in fList1 {
             if c.ty.kind[c.ty.fType[f]] != types.T_PTR { rcTargets(ref c, c.ty.fType[f], ref set, ref setTypes, ref seen); }
         }
     } else if k == types.T_ENUM {
         for a in c.ty.listOf(t) { rcTargets(ref c, a, ref set, ref setTypes, ref seen); }
-        for v in c.ty.eVariants[c.ty.info[t]] {
+        let vList2 = c.ty.eVariants[c.ty.info[t]];
+        for v in vList2 {
             for f in c.ty.vFields[v] { rcTargets(ref c, c.ty.fType[f], ref set, ref setTypes, ref seen); }
         }
     } else if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_DISTINCT {
@@ -294,7 +296,8 @@ fn checkTaskSharing(ref checker.Checker c) {
         var targets = util.StrMap.new();
         var tt = List<int>();
         var seen = util.IntMap.new();
-        for s in c.cxCaptures[ctx] {
+        let sList3 = c.cxCaptures[ctx];
+        for s in sList3 {
             if c.syKind[s] == checker.S_VAR && !c.syReduce[s] { rcTargets(ref c, c.syType[s], ref targets, ref tt, ref seen); }
         }
         let fnGiven = targets.get(FN_VALUE_KEY) >= 0;

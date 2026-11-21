@@ -595,7 +595,8 @@ fn structLitExpr(ref lower.Lower L, int sl) : lower.Lval {
         let si = L.c.ty.info[st];
         if L.c.ty.sPacked[si] || L.c.ty.sTailPad[si] > 0 || hasPadding(L, st) { ref L.memzero(tmp, s); }
         var i = 0;
-        for f in L.c.ty.sFields[si] {
+        let fList1 = L.c.ty.sFields[si];
+        for f in fList1 {
             if i < finals.len() && finals[i] >= 0 {
                 let off = ref L.fieldOffset(st, f);
                 let p = ref L.ptrAdd(tmp, off);
@@ -607,7 +608,8 @@ fn structLitExpr(ref lower.Lower L, int sl) : lower.Lval {
         let s = ref L.sizeOf(st);
         ref L.memzero(tmp, s);
         var i = 0;
-        for f in L.c.ty.rFields[L.c.ty.info[st]] {
+        let fList2 = L.c.ty.rFields[L.c.ty.info[st]];
+        for f in fList2 {
             if i < finals.len() && finals[i] >= 0 {
                 let off = ref L.fieldOffset(st, f);
                 let p = ref L.ptrAdd(tmp, off);
@@ -628,7 +630,8 @@ fn structLitExpr(ref lower.Lower L, int sl) : lower.Lval {
 }
 
 fn hasPadding(view lower.Lower L, int s) : bool {
-    for f in L.c.ty.sFields[L.c.ty.info[s]] {
+    let fList3 = L.c.ty.sFields[L.c.ty.info[s]];
+    for f in fList3 {
         if L.c.ty.fPadPre[f] > 0 { return true; }
     }
     false
@@ -1707,7 +1710,8 @@ fn fieldsDesc(ref lower.Lower L, int t) : str {
     if flags == "" { flags = "-"; }
     var b = StrBuf.new();
     ref b.write("{size} {flags}");
-    for f in L.c.ty.sFields[si] {
+    let fList4 = L.c.ty.sFields[si];
+    for f in fList4 {
         let off = ref L.fieldOffset(t, f);
         ref b.write("\n{off} {L.c.ty.fName[f]} {fieldsTypeName(L, L.c.ty.fType[f])}");
     }
@@ -1897,7 +1901,8 @@ fn genDrop(ref lower.Lower L, int t, int p) {
         for vr in L.c.ty.enumVariants(t) {
             let j = variantIf(ref L, tag, vr);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList5 = L.c.ty.vFields[vr];
+            for f in fList5 {
                 let off = ref L.variantFieldOffset(vr, i);
                 let q = ref L.ptrAdd(p, off);
                 lexpr.dropAt(ref L, q, L.c.ty.fType[f]);
@@ -1974,7 +1979,8 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
             return;
         }
         ref L.memcpy(dst, src, s);
-        for f in L.c.ty.sFields[si] {
+        let fList6 = L.c.ty.sFields[si];
+        for f in fList6 {
             let ft = L.c.ty.fType[f];
             if ref L.c.needsDrop(ft) {
                 let off = ref L.fieldOffset(t, f);
@@ -1987,7 +1993,8 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
         for vr in L.c.ty.enumVariants(t) {
             let j = variantIf(ref L, tag, vr);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList7 = L.c.ty.vFields[vr];
+            for f in fList7 {
                 let ft = L.c.ty.fType[f];
                 if ref L.c.needsDrop(ft) {
                     let off = ref L.variantFieldOffset(vr, i);
@@ -2049,7 +2056,8 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
     let done = ref L.newBlock();
     let k = L.c.ty.kind[t];
     if k == types.T_STRUCT {
-        for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        let fList8 = L.c.ty.sFields[L.c.ty.info[t]];
+        for f in fList8 {
             let off = ref L.fieldOffset(t, f);
             eqField(ref L, L.c.ty.fType[f], a, b, off, done);
         }
@@ -2067,7 +2075,8 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
             ref L.branch(cv, isV, other);
             ref L.setBlock(isV);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList9 = L.c.ty.vFields[vr];
+            for f in fList9 {
                 let off = ref L.variantFieldOffset(vr, i);
                 eqField(ref L, L.c.ty.fType[f], a, b, off, done);
                 i += 1;
@@ -2133,7 +2142,8 @@ fn genHash(ref lower.Lower L, int t, int p) : int {
     ref L.store(h, seed);
     let k = L.c.ty.kind[t];
     if k == types.T_STRUCT {
-        for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        let fList10 = L.c.ty.sFields[L.c.ty.info[t]];
+        for f in fList10 {
             let off = ref L.fieldOffset(t, f);
             hashField(ref L, h, L.c.ty.fType[f], p, off);
         }
@@ -2145,7 +2155,8 @@ fn genHash(ref lower.Lower L, int t, int p) : int {
         for vr in L.c.ty.enumVariants(t) {
             let j = variantIf(ref L, tag2, vr);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList11 = L.c.ty.vFields[vr];
+            for f in fList11 {
                 let off = ref L.variantFieldOffset(vr, i);
                 hashField(ref L, h, L.c.ty.fType[f], p, off);
                 i += 1;
@@ -2198,7 +2209,8 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
         }
         puts(ref L, write, sb, "{L.c.typeStr(t)} \{ ");
         var first = true;
-        for f in L.c.ty.sFields[si] {
+        let fList12 = L.c.ty.sFields[si];
+        for f in fList12 {
             if L.c.ty.fPriv[f] { continue; }
             if !first { puts(ref L, write, sb, ", "); }
             first = false;
@@ -2306,7 +2318,8 @@ fn genBytes(ref lower.Lower L, int st, int a, int b, bool enc) {
 fn bytesWalk(ref lower.Lower L, int st, int t, int a, int b, int off) {
     let k = L.c.ty.kind[t];
     if k == types.T_STRUCT {
-        for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        let fList13 = L.c.ty.sFields[L.c.ty.info[t]];
+        for f in fList13 {
             let fo = ref L.fieldOffset(t, f);
             bytesWalk(ref L, st, L.c.ty.fType[f], a, b, off + fo);
         }
@@ -2448,7 +2461,8 @@ fn genEnc(ref lower.Lower L, int t, int v, int sb) {
             ref L.setBlock(done);
             return;
         }
-        for f in L.c.ty.sFields[si] {
+        let fList14 = L.c.ty.sFields[si];
+        for f in fList14 {
             let off = ref L.fieldOffset(t, f);
             encAt(ref L, L.c.ty.fType[f], v, off, sb);
         }
@@ -2458,7 +2472,8 @@ fn genEnc(ref lower.Lower L, int t, int v, int sb) {
         for vr in L.c.ty.enumVariants(t) {
             let j = variantIf(ref L, tag, vr);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList15 = L.c.ty.vFields[vr];
+            for f in fList15 {
                 let off = ref L.variantFieldOffset(vr, i);
                 encAt(ref L, L.c.ty.fType[f], v, off, sb);
                 i += 1;
@@ -2616,7 +2631,8 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
             ref L.setBlock(done);
             return;
         }
-        for f in L.c.ty.sFields[si] {
+        let fList16 = L.c.ty.sFields[si];
+        for f in fList16 {
             let off = ref L.fieldOffset(t, f);
             decAt(ref L, L.c.ty.fType[f], out, off, data, n, pos);
         }
@@ -2636,7 +2652,8 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
         for vr in L.c.ty.enumVariants(t) {
             let j = variantIf(ref L, tag2, vr);
             var i = 0;
-            for f in L.c.ty.vFields[vr] {
+            let fList17 = L.c.ty.vFields[vr];
+            for f in fList17 {
                 let off = ref L.variantFieldOffset(vr, i);
                 decAt(ref L, L.c.ty.fType[f], out, off, data, n, pos);
                 i += 1;

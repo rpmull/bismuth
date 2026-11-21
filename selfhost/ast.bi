@@ -226,7 +226,12 @@ impl Ast {
     }
 }
 
+// VIRTUAL_POS marks an offset that stands for line 1, column off - VIRTUAL_POS
+// + 1 whatever the file holds (see the parser's nested interpolations).
+const VIRTUAL_POS = 2147483648;
+
 fn lineColOf(view str src, int off) : str {
+    if off >= VIRTUAL_POS { return "1:{off - VIRTUAL_POS + 1}"; }
     var line = 1;
     var col = 1;
     var i = 0;

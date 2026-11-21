@@ -84,7 +84,8 @@ fn checkSerdeType(ref checker.Checker c, int t, bool dec, int p, ref util.IntMap
             return;
         }
         ref c.resolveStruct(t);
-        for f in c.ty.sFields[si] {
+        let fList1 = c.ty.sFields[si];
+        for f in fList1 {
             if c.ty.fPriv[f] {
                 // not written; read back as its default
                 if dec && c.ty.fDefault[f] >= 0 { serdeDefault(ref c, t, f); }

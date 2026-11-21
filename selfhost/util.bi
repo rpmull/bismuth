@@ -704,7 +704,7 @@ fn quoteBytes(view List<u8> s) : str {
             continue;
         }
         let r = utf8Rune(s, i, w);
-        if r < 160 || r == 173 || (r >= 8232 && r <= 8233) || (r >= 65520 && r <= 65535) {
+        if !isPrintRune(r) {
             if r <= 65535 { ref sb.write("\\u{hex4(r)}"); } else { ref sb.write("\\U00{hex4(r >> 16)}{hex4(r & 65535)}"); }
         } else {
             var k = 0;
@@ -751,4 +751,26 @@ fn utf8Rune(view List<u8> s, int i, int w) : int {
         k += 1;
     }
     r
+}
+
+// isPrintRune approximates Go's strconv.IsPrint for runes above U+007F:
+// controls, format characters, separators other than space, surrogates
+// and private use are not printable.
+fn isPrintRune(int r) : bool {
+    if r < 161 { return false; }
+    if r == 173 { return false; }
+    if r >= 1536 && r <= 1541 { return false; }
+    if r == 1564 || r == 1757 || r == 1807 || r == 2192 || r == 2193 || r == 2274 || r == 6158 { return false; }
+    if r >= 8192 && r <= 8202 { return false; }
+    if r >= 8203 && r <= 8207 { return false; }
+    if r >= 8232 && r <= 8239 { return false; }
+    if r == 8287 { return false; }
+    if r >= 8288 && r <= 8303 { return false; }
+    if r == 12288 { return false; }
+    if r >= 55296 && r <= 63743 { return false; }
+    if r == 65279 { return false; }
+    if r >= 65520 && r <= 65531 { return false; }
+    if r == 65534 || r == 65535 { return false; }
+    if r >= 917504 { return false; }
+    true
 }

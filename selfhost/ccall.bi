@@ -749,7 +749,8 @@ fn variantCall(ref checker.Checker c, int call, int vr) : int {
     c.nKind[call] = checker.CK_VARIANT;
     c.nRef[call] = vr;
     var si = newSig();
-    for f in c.ty.vFields[vr] {
+    let fList1 = c.ty.vFields[vr];
+    for f in fList1 {
         ref si.names.push(c.ty.fName[f]);
         ref si.ptypes.push(ast.M_VALUE);
         ref si.ptypes.push(c.ty.fType[f]);

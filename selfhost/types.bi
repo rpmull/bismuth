@@ -482,21 +482,24 @@ impl Types {
     fn isBuiltin(view self, int t, view str kind) : bool { self.kind[t] == T_BUILTIN && self.name[t] == kind }
 
     fn hasPayload(view self, int e) : bool {
-        for v in self.eVariants[self.info[e]] {
+        let vList1 = self.eVariants[self.info[e]];
+        for v in vList1 {
             if self.vFields[v].len() > 0 { return true; }
         }
         false
     }
 
     fn variant(view self, int e, view str name) : int {
-        for v in self.eVariants[self.info[e]] {
+        let vList2 = self.eVariants[self.info[e]];
+        for v in vList2 {
             if self.vName[v] == name { return v; }
         }
         -1
     }
 
     fn field(view self, int s, view str name) : int {
-        for f in self.sFields[self.info[s]] {
+        let fList3 = self.sFields[self.info[s]];
+        for f in fList3 {
             if self.fName[f] == name { return f; }
         }
         -1
@@ -547,7 +550,8 @@ impl Types {
     }
 
     fn slot(view self, int s, view str name) : int {
-        for sl in self.sSlots[self.info[s]] {
+        let slList4 = self.sSlots[self.info[s]];
+        for sl in slList4 {
             if self.slName[sl] == name { return sl; }
         }
         -1

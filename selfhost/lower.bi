@@ -347,7 +347,8 @@ impl Lower {
         var off = 0;
         var maxA = 1;
         var maxS = 0;
-        for f in self.c.ty.rFields[ri] {
+        let fList1 = self.c.ty.rFields[ri];
+        for f in fList1 {
             let sz = ref self.sizeOf(self.c.ty.fType[f]);
             let al = self.out1;
             if kind == "union" {
@@ -381,7 +382,8 @@ impl Lower {
     fn enumPayloadBase(ref self, int e) : int {
         var maxA = 4;
         for v in self.c.ty.enumVariants(e) {
-            for f in self.c.ty.vFields[v] {
+            let fList2 = self.c.ty.vFields[v];
+            for f in fList2 {
                 let a = ref self.alignOf(self.c.ty.fType[f]);
                 if a > maxA { maxA = a; }
             }
@@ -392,7 +394,8 @@ impl Lower {
     fn variantFieldOffset(ref self, int v, int idx) : int {
         var off = ref self.enumPayloadBase(self.c.ty.vEnum[v]);
         var i = 0;
-        for f in self.c.ty.vFields[v] {
+        let fList3 = self.c.ty.vFields[v];
+        for f in fList3 {
             let s = ref self.sizeOf(self.c.ty.fType[f]);
             off = types.alignUp(off, self.out1);
             if i == idx { return off; }
@@ -874,7 +877,8 @@ impl Lower {
         }
         let k = self.c.ty.kind[t];
         if k == types.T_STRUCT {
-            for f in self.c.ty.sFields[self.c.ty.info[t]] {
+            let fList4 = self.c.ty.sFields[self.c.ty.info[t]];
+            for f in fList4 {
                 let fo = ref self.fieldOffset(t, f);
                 ref self.hfaWalk(self.c.ty.fType[f], off + fo);
             }
@@ -884,7 +888,8 @@ impl Lower {
                 self.hfaOk = false;
                 return;
             }
-            for f in self.c.ty.rFields[ri] {
+            let fList5 = self.c.ty.rFields[ri];
+            for f in fList5 {
                 let fo = ref self.fieldOffset(t, f);
                 ref self.hfaWalk(self.c.ty.fType[f], off + fo);
             }
@@ -920,12 +925,14 @@ impl Lower {
         }
         let k = self.c.ty.kind[t];
         if k == types.T_STRUCT {
-            for f in self.c.ty.sFields[self.c.ty.info[t]] {
+            let fList6 = self.c.ty.sFields[self.c.ty.info[t]];
+            for f in fList6 {
                 let fo = ref self.fieldOffset(t, f);
                 ref self.ecWalk(self.c.ty.fType[f], off + fo);
             }
         } else if k == types.T_CNAMED {
-            for f in self.c.ty.rFields[self.c.ty.info[t]] {
+            let fList7 = self.c.ty.rFields[self.c.ty.info[t]];
+            for f in fList7 {
                 let fo = ref self.fieldOffset(t, f);
                 ref self.ecWalk(self.c.ty.fType[f], off + fo);
             }

@@ -21,6 +21,7 @@ struct Parser {
     bool patIsChar;
     int arrows;
     int arrowOff;
+    bool nested;
 }
 
 // precedence levels, as in the reference compiler
@@ -1490,15 +1491,16 @@ impl Parser {
                         ref self.fail("expected a type name before '\{'");
                         return x;
                     }
-                    let tn = ref self.typeNode(ref tr, nm, args, tr.pos[x]);
-                    x = ref self.structLit(ref tr, tn, tr.pos[x]);
+                    let tp = tyNamePos(tr, x);
+                    let tn = ref self.typeNode(ref tr, nm, args, tp);
+                    x = ref self.structLit(ref tr, tn, tp);
                 } else {
                     let nm = self.dotted(tr, x);
                     if nm == "" {
                         ref self.fail("expected a type name");
                         return x;
                     }
-                    let tn = ref self.typeNode(ref tr, nm, args, tr.pos[x]);
+                    let tn = ref self.typeNode(ref tr, nm, args, tyNamePos(tr, x));
                     let n = ref tr.node(ast.N_TYPEEXPR, ps);
                     tr.a[n] = tn;
                     x = n;
@@ -1533,8 +1535,9 @@ impl Parser {
             } else if k == lexer.P_LBRACE && ((self.noStruct == 0 && self.structLitAhead()) || (self.noStruct > 0 && self.fieldInitAhead())) {
                 let nm = self.dotted(tr, x);
                 if nm == "" { return x; }
-                let tn = ref self.typeNode(ref tr, nm, List<int>(), tr.pos[x]);
-                x = ref self.structLit(ref tr, tn, tr.pos[x]);
+                let tp = tyNamePos(tr, x);
+                let tn = ref self.typeNode(ref tr, nm, List<int>(), tp);
+                x = ref self.structLit(ref tr, tn, tp);
             } else {
                 return x;
             }
@@ -1856,7 +1859,11 @@ impl Parser {
                 let cut = splitSpec(inner);
                 let exprText = if cut >= 0 { inner.sub(0, cut) } else { inner };
                 let toks = lexer.lex(tr.fileNames[self.file], exprText, false);
-                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: self.base + j, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0 };
+                // Go positions the interpolations of a string that is itself inside
+                // an interpolation relative to the enclosing interpolation's text
+                // (from line 1, column 1): kept for identical positions
+                let subBase = if self.nested { ast.VIRTUAL_POS + j } else { self.base + j };
+                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true };
                 if toks.kind.len() == 1 { ref self.fail("empty interpolation \{}; write \{\{}} for literal braces"); }
                 var e = ref sub.expr(ref tr);
                 if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
@@ -2046,7 +2053,7 @@ fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks
     ref tr.fileNames.push(fileName);
     ref tr.fileSrcs.push(src);
     let toks = lexer.lex(fileName, src, allowTicks);
-    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0 };
+    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: false };
     let m = ref p.parseModule(ref tr, modName);
     if p.bad { util.die("{fileName}:{ast.lineColOf(src, p.errOff)}: error: {p.errMsg}"); }
     if p.arrows > 0 {
@@ -2062,4 +2069,11 @@ fn patNodeValue(view ast.Ast tr, int n) : int {
     if k == ast.N_INT || k == ast.N_CHAR { return tr.a[n]; }
     if k == ast.N_UNARY && tr.a[n] == lexer.P_MINUS && tr.kind[tr.b[n]] == ast.N_INT { return -tr.a[tr.b[n]]; }
     0
+}
+
+// tyNamePos is the position of the type name an expression stands for:
+// a qualified name (mod.T) is at its module name, as in Go.
+fn tyNamePos(view ast.Ast tr, int x) : int {
+    if tr.kind[x] == ast.N_FIELD && tr.kind[tr.a[x]] == ast.N_NAME { return tr.pos[tr.a[x]]; }
+    tr.pos[x]
 }

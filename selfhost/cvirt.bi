@@ -50,7 +50,8 @@ fn resolveFamilies(ref checker.Checker c) {
     var poly = List<int>();
     for m in familyMods(c) {
         c.mod = m;
-        for f in c.mFiles[m] {
+        let fList1 = c.mFiles[m];
+        for f in fList1 {
             var di = 0;
             while di < c.tr.count(f) {
                 let sd = c.tr.kid(f, di);
@@ -86,7 +87,8 @@ fn resolveFamilies(ref checker.Checker c) {
         ref c.structHooks(st);
         checkInheritedHooks(ref c, st);
         // every method a vtable holds is checked and compiled
-        for im in c.ty.sImpls[c.ty.info[st]] {
+        let imList2 = c.ty.sImpls[c.ty.info[st]];
+        for im in imList2 {
             if im >= 0 {
                 let fd = c.ty.viFn[im];
                 ref c.instFn(fd, ref c.newEnv(), c.ty.viOwner[im], fd);
