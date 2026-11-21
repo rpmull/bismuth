@@ -2,6 +2,8 @@
 async fn risky(int i) : int {
     catchPanics();
     let xs = [1, 2, 3];
+    // an explicit panic: --unchecked builds drop the index check
+    if i >= xs.len() { panic("index {i} out of range for length {xs.len()}"); }
     xs[i] * 10
 }
 
