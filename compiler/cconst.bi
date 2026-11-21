@@ -152,12 +152,18 @@ fn constEval(ref checker.Checker c, int e) : int {
         if x < 0 { return -1; }
         let op = c.tr.a[e];
         if op == lexer.P_MINUS {
-            if c.cvKind[x] == checker.CV_INT { return ref c.constInt(-c.cvI[x], false); }
+            if c.cvKind[x] == checker.CV_INT {
+                let v = ref c.constInt(-c.cvI[x], false);
+                return wrapTo(ref c, v, e);
+            }
             if c.cvKind[x] == checker.CV_FLOAT { return ref c.constFloat(-c.cvF[x]); }
         } else if op == lexer.P_BANG {
             if c.cvKind[x] == checker.CV_BOOL { return ref c.constBool(!c.cvB[x]); }
         } else if op == lexer.P_TILDE {
-            if c.cvKind[x] == checker.CV_INT { return ref c.constInt(c.cvI[x] ^ -1, false); }
+            if c.cvKind[x] == checker.CV_INT {
+                let v = ref c.constInt(c.cvI[x] ^ -1, false);
+                return wrapTo(ref c, v, e);
+            }
         }
         return -1;
     }
@@ -169,7 +175,8 @@ fn constEval(ref checker.Checker c, int e) : int {
         // they divide, compare and shift right as unsigned, as at run time
         let lU64 = isU64(c, c.nT[c.tr.b[e]]);
         let uns = c.cvU[l] || c.cvU[r] || lU64 || isU64(c, c.nT[c.tr.c[e]]);
-        return constBinary(ref c, checker.opStr(c.tr.a[e]), l, r, uns, lU64);
+        let v = constBinary(ref c, checker.opStr(c.tr.a[e]), l, r, uns, lU64);
+        return wrapTo(ref c, v, e);
     }
     if k == ast.N_TERNARY {
         let cv = constEval(ref c, c.tr.a[e]);
@@ -191,6 +198,25 @@ fn constEval(ref checker.Checker c, int e) : int {
         }
     }
     -1
+}
+
+// wrapTo wraps the integer constant v, the value of the arithmetic node
+// e, to the width of e's type, as the arithmetic does at run time: with
+// const u8 B = 200, B * 2 is 144 and ~B is 55. Untyped arithmetic (whose
+// fit is checked where it gets its type), 64-bit and ranged types keep v.
+fn wrapTo(ref checker.Checker c, int v, int e) : int {
+    if v < 0 || c.cvKind[v] != checker.CV_INT || e >= c.nT.len() { return v; }
+    let t = c.nT[e];
+    if t < 0 || c.ty.kind[t] == types.T_RANGED { return v; }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    if k < types.K_I8 || k > types.K_U64 { return v; }
+    let bits = types.intBits(k);
+    if bits >= 64 { return v; }
+    let x = c.cvI[v];
+    var w = x & ((1 << bits) - 1);
+    if k <= types.K_I64 && w >= 1 << (bits - 1) { w -= 1 << bits; }
+    if w == x { return v; }
+    ref c.constInt(w, false)
 }
 
 // f64ToInt truncates toward zero as Go's int64(f) does for values in range.
