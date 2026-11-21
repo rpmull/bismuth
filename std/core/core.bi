@@ -234,3 +234,14 @@ fn hashBytes(*u8 p, int n) : u64 unsafe {
     }
     h
 }
+
+// ---------------------------------------------------------------- the C library's heap
+
+// malloc, calloc, realloc and free (above) are the program's heap: the C
+// library's, or the allocator it was built with (--allocator, @allocator).
+// cMalloc, cCalloc, cRealloc and cFree are always the C library's, for
+// memory that C code allocates or frees and for allocators built on it.
+@cname("malloc") extern c fn cMalloc(int n) : *u8;
+@cname("calloc") extern c fn cCalloc(int n, int size) : *u8;
+@cname("realloc") extern c fn cRealloc(*u8 p, int n) : *u8;
+@cname("free") extern c fn cFree(*u8 p);

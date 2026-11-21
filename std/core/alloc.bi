@@ -1,0 +1,539 @@
+// BismuthAllocator: a heap for threaded programs, after mimalloc's design,
+// that `bic build --allocator=bismuth` puts behind every allocation
+// (docs/stdlib.md#allocators).
+//
+// Memory comes from the system in 4 MiB segments aligned to their size,
+// so a block's segment is its address with the low 22 bits cleared. A
+// segment is 64 pages of 64 KiB: page 0 holds the segment's header and
+// the descriptors of the other 63. Each thread has a heap that owns its
+// segments. A heap serves each size class (bin) from a current page run,
+// one page for blocks up to 8 KiB and eight pages up to 64 KiB, whose
+// blocks are linked lazily, 4 KiB at a time. Up to 1 MiB, a block is a
+// run of its own; above that, a block is a mapping of its own.
+//
+// Allocating takes the head of the current page's free list, with no
+// lock and no atomic operation. The owning thread frees onto the page's
+// local list; other threads push onto its thread-free list with a CAS.
+// When the current page runs dry, its local and thread-free blocks become
+// its free list again, or it goes to the bin's full list and the heap
+// tries a few of those (round robin) before it takes a fresh page. A page
+// whose blocks have all come back is given back to its segment, and the
+// heap keeps one empty segment, unmapping others. A large block freed by
+// another thread gives its run back at once (a segment's page mask is
+// changed with CAS); a huge block is unmapped by whoever frees it.
+//
+// Blocks are 16-byte aligned. A thread's heap is found through a
+// thread-local slot (pthread keys, Windows fiber-local storage); when the
+// thread ends, its heap with all its pages goes to a pool, and the next
+// new thread takes it over, so no memory is stranded in dead threads.
+// The allocator never calls the C library's malloc.
+
+const HEAP_SEG_SIZE = 4194304;
+const HEAP_PAGE_SHIFT = 16;
+const HEAP_PAGE_SIZE = 65536;
+const HEAP_BINS = 45;               // bin 0 is unused; bin 44 is 64 KiB
+const HEAP_SMALL_MAX = 8192;        // one-page runs up to here, eight-page runs above
+const HEAP_MEDIUM_MAX = 65536;      // the largest binned block
+const HEAP_LARGE_MAX = 1048576;     // a run per block up to here, a mapping above
+const HEAP_SWEEP = 16;              // full pages tried before a fresh page
+
+// HeapPage describes a run of pages (on its first page; every page of the
+// run records where the run starts in head).
+struct HeapPage {
+    *u8 free;          // blocks to allocate from
+    *u8 localFree;     // blocks the owning thread has freed since
+    int threadFree;    // blocks other threads freed: a list pushed with CAS
+    int used;          // blocks out, counting those in threadFree
+    int blockSize;     // 0 while the run is not in use
+    int capacity;      // blocks in the run
+    int reserved;      // blocks linked so far; the rest are untouched
+    int bin;           // size class; 0 for a large block
+    int pages;         // pages in the run
+    int head;          // index of the run's first page
+    bool current;      // the heap's current page for its bin
+    *HeapPage next;    // the bin's full list (circular)
+    *HeapPage prev;
+    *u8 start;         // the first block
+}
+
+// HeapSeg is a segment's header, followed by its 64 page descriptors.
+struct HeapSeg {
+    int huge;          // 1: one block, mapped for itself
+    int size;          // bytes mapped
+    *Heap heap;        // the heap that allocates from it (null when huge)
+    int used;          // pages in use, bit i for page i (bit 0 is this header)
+    *HeapSeg next;
+    *HeapSeg prev;
+}
+
+// Heap is one thread's: its segments and, per bin, the current page and
+// the full list.
+struct Heap {
+    *HeapSeg segs;
+    *Heap nextFree;    // the pool of heaps whose threads ended
+    [45]*HeapPage cur;
+    [45]*HeapPage full;
+}
+
+struct HeapGlobals {
+    int lock;          // spin lock for creating the slot and the pool
+    int ready;         // the thread-local slot exists
+    int key;           // the slot
+    *Heap pool;
+}
+
+// BismuthAllocator is the allocator interface (@allocator) over the
+// calling thread's heap.
+struct BismuthAllocator {
+    // alloc returns n bytes (at least one), 16-byte aligned, or null when
+    // the system has no more memory.
+    fn alloc(int n) : *u8 unsafe {
+        let h = heapGet();
+        if mem.isNull(h) { return mem.null<u8>(); }
+        if n <= HEAP_MEDIUM_MAX {
+            let bin = heapBin(n);
+            let pg = h[0].cur[bin];
+            if !mem.isNull(pg) {
+                let b = pg[0].free;
+                if !mem.isNull(b) {
+                    pg[0].free = mem.cast<*u8>(b)[0];
+                    pg[0].used += 1;
+                    return b;
+                }
+            }
+            return heapAllocSlow(h, bin);
+        }
+        heapAllocBig(h, n)
+    }
+
+    // allocZeroed is alloc with the bytes cleared.
+    fn allocZeroed(int n) : *u8 unsafe {
+        let p = BismuthAllocator.alloc(n);
+        // a huge block is a fresh mapping: zero already
+        if !mem.isNull(p) && n <= HEAP_LARGE_MAX { memset(p, 0, n < 1 ? 1 : n); }
+        p
+    }
+
+    // realloc resizes the block at p (null: a new one) to n bytes, in
+    // place when the block's size class still fits, and returns it (null
+    // when the system has no more memory; p is then left as it was).
+    fn realloc(*u8 p, int n) : *u8 unsafe {
+        if mem.isNull(p) { return BismuthAllocator.alloc(n); }
+        let have = heapUsable(p);
+        if n <= have && (n > have / 2 || have <= 64) { return p; }
+        let q = BismuthAllocator.alloc(n);
+        if mem.isNull(q) { return q; }
+        memcpy(q, p, n < have ? n : have);
+        BismuthAllocator.free(p);
+        q
+    }
+
+    // free gives back a block from alloc, allocZeroed or realloc, from any
+    // thread; null is ignored.
+    fn free(*u8 p) unsafe {
+        if mem.isNull(p) { return; }
+        let seg = heapSegOf(p);
+        if seg[0].huge != 0 {
+            heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+            return;
+        }
+        let pg = heapPageOf(seg, p);
+        if seg[0].heap == heapPeek() {
+            if pg[0].bin == 0 {
+                heapRunRelease(seg, pg);
+                heapSegCheck(seg);
+                return;
+            }
+            mem.cast<*u8>(p)[0] = pg[0].localFree;
+            pg[0].localFree = p;
+            pg[0].used -= 1;
+            if pg[0].used == 0 && !pg[0].current { heapPageRetire(seg[0].heap, pg); }
+            return;
+        }
+        if pg[0].bin == 0 {
+            heapRunRelease(seg, pg);
+            return;
+        }
+        let tf = mem.addr(pg[0].threadFree);
+        loop {
+            let old = core.atomicLoad(tf);
+            mem.cast<int>(p)[0] = old;
+            if core.atomicCas(tf, old, core.bitcast<int>(p)) { return; }
+        }
+    }
+
+    // usableSize is the number of bytes the block at p can hold.
+    fn usableSize(*u8 p) : int unsafe { heapUsable(p) }
+}
+
+fn heapGlobals() : *HeapGlobals unsafe { core.static<HeapGlobals>("rt.heap") }
+
+// heapBin is the size class of an n-byte block: 16-byte steps up to 128
+// bytes, then four classes per doubling.
+priv fn heapBin(int n) : int {
+    let g = (n + 15) >> 4;
+    if g <= 8 { return g < 1 ? 1 : g; }
+    let w = g - 1;
+    var b = 0;
+    var x = w;
+    if x >= 256 {
+        x = x >> 8;
+        b += 8;
+    }
+    if x >= 16 {
+        x = x >> 4;
+        b += 4;
+    }
+    if x >= 4 {
+        x = x >> 2;
+        b += 2;
+    }
+    if x >= 2 { b += 1; }
+    8 + (b - 3) * 4 + ((w >> (b - 2)) & 3) + 1
+}
+
+// heapBinSize is the block size of a bin.
+priv fn heapBinSize(int bin) : int {
+    if bin <= 8 { return bin * 16; }
+    let k = bin - 9;
+    ((5 + k % 4) << (k / 4 + 1)) * 16
+}
+
+priv fn heapSegOf(*u8 p) : *HeapSeg unsafe { core.bitcast<*HeapSeg>(core.bitcast<int>(p) & (0 - HEAP_SEG_SIZE)) }
+
+priv fn heapPages(*HeapSeg seg) : *HeapPage unsafe { mem.cast<HeapPage>(mem.offset(mem.cast<u8>(seg), sizeof(HeapSeg))) }
+
+// heapPageOf is the descriptor of the run holding p.
+priv fn heapPageOf(*HeapSeg seg, *u8 p) : *HeapPage unsafe {
+    let ps = heapPages(seg);
+    let i = (core.bitcast<int>(p) - core.bitcast<int>(seg)) >> HEAP_PAGE_SHIFT;
+    mem.offset(ps, ps[i].head)
+}
+
+priv fn heapUsable(*u8 p) : int unsafe {
+    let seg = heapSegOf(p);
+    heapPageOf(seg, p)[0].blockSize
+}
+
+// ---------------------------------------------------------------- threads
+
+// heapPeek is the calling thread's heap, or null when it has none yet.
+priv fn heapPeek() : *Heap unsafe {
+    let g = heapGlobals();
+    if core.atomicLoad(mem.addr(g[0].ready)) == 0 { return mem.null<Heap>(); }
+    mem.cast<Heap>(heapTlsGet(g[0].key))
+}
+
+// heapGet is the calling thread's heap, made (or taken from the pool) on
+// its first allocation; null if the system has no memory for one.
+priv fn heapGet() : *Heap unsafe {
+    let h = heapPeek();
+    if !mem.isNull(h) { return h; }
+    let g = heapGlobals();
+    heapLock(g);
+    if g[0].ready == 0 {
+        g[0].key = heapTlsNew(core.fnAddr(bicHeapThreadExit));
+        core.atomicStore(mem.addr(g[0].ready), 1);
+    }
+    var n = g[0].pool;
+    if !mem.isNull(n) {
+        g[0].pool = n[0].nextFree;
+        n[0].nextFree = mem.null<Heap>();
+    }
+    heapUnlock(g);
+    if mem.isNull(n) {
+        n = mem.cast<Heap>(heapOsMap(HEAP_PAGE_SIZE, HEAP_PAGE_SIZE));
+        if mem.isNull(n) { return n; }
+    }
+    heapTlsSet(g[0].key, mem.cast<u8>(n));
+    n
+}
+
+priv fn heapLock(*HeapGlobals g) unsafe {
+    while !core.atomicCas(mem.addr(g[0].lock), 0, 1) { sysYield(); }
+}
+
+priv fn heapUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].lock), 0); }
+
+// bicHeapThreadExit runs when a thread with a heap ends: the heap goes to
+// the pool for the next thread. While a process exits, Windows runs it
+// for the last thread after killing the others, perhaps one holding the
+// lock: then the heap is left as it is rather than waited for.
+export c fn bicHeapThreadExit(*u8 p) unsafe {
+    if mem.isNull(p) { return; }
+    let h = mem.cast<Heap>(p);
+    let g = heapGlobals();
+    var tries = 0;
+    while !core.atomicCas(mem.addr(g[0].lock), 0, 1) {
+        tries += 1;
+        if tries > 10000 { return; }
+        sysYield();
+    }
+    h[0].nextFree = g[0].pool;
+    g[0].pool = h;
+    heapUnlock(g);
+}
+
+// ---------------------------------------------------------------- pages
+
+priv fn heapAllocSlow(*Heap h, int bin) : *u8 unsafe {
+    var pg = h[0].cur[bin];
+    if !mem.isNull(pg) {
+        heapPageCollect(pg);
+        if mem.isNull(pg[0].free) { heapPageExtend(pg); }
+        if !mem.isNull(pg[0].free) { return heapPageTake(pg); }
+        // full: onto the full list
+        pg[0].current = false;
+        heapFullPush(h, bin, pg);
+        h[0].cur[bin] = mem.null<HeapPage>();
+    }
+    pg = heapSweep(h, bin);
+    if mem.isNull(pg) {
+        pg = heapPageNew(h, bin);
+        if mem.isNull(pg) { return mem.null<u8>(); }
+    }
+    pg[0].current = true;
+    h[0].cur[bin] = pg;
+    heapPageTake(pg)
+}
+
+priv fn heapPageTake(*HeapPage pg) : *u8 unsafe {
+    let b = pg[0].free;
+    pg[0].free = mem.cast<*u8>(b)[0];
+    pg[0].used += 1;
+    b
+}
+
+// heapPageCollect makes the blocks freed into the page, by its thread and
+// by others, its free list (which is empty).
+priv fn heapPageCollect(*HeapPage pg) unsafe {
+    if !mem.isNull(pg[0].localFree) {
+        pg[0].free = pg[0].localFree;
+        pg[0].localFree = mem.null<u8>();
+    }
+    let tf = mem.addr(pg[0].threadFree);
+    if core.atomicLoad(tf) == 0 { return; }
+    let list = core.bitcast<*u8>(core.atomicXchg(tf, 0));
+    // count the list and put it in front of free
+    var n = 1;
+    var last = list;
+    loop {
+        let nx = mem.cast<*u8>(last)[0];
+        if mem.isNull(nx) { break; }
+        last = nx;
+        n += 1;
+    }
+    mem.cast<*u8>(last)[0] = pg[0].free;
+    pg[0].free = list;
+    pg[0].used -= n;
+}
+
+// heapPageExtend links up to 4 KiB of the run's untouched blocks.
+priv fn heapPageExtend(*HeapPage pg) unsafe {
+    let left = pg[0].capacity - pg[0].reserved;
+    if left <= 0 { return; }
+    let bs = pg[0].blockSize;
+    var k = 4096 / bs;
+    if k < 1 { k = 1; }
+    if k > left { k = left; }
+    let first = mem.offset(pg[0].start, pg[0].reserved * bs);
+    var b = first;
+    var i = 1;
+    while i < k {
+        let nx = mem.offset(b, bs);
+        mem.cast<*u8>(b)[0] = nx;
+        b = nx;
+        i += 1;
+    }
+    mem.cast<*u8>(b)[0] = pg[0].free;
+    pg[0].free = first;
+    pg[0].reserved += k;
+}
+
+// heapSweep tries up to HEAP_SWEEP pages of the bin's full list, in turn,
+// for blocks freed into them since they filled. It returns a page with
+// free blocks taken off the list, or null.
+priv fn heapSweep(*Heap h, int bin) : *HeapPage unsafe {
+    var i = 0;
+    while i < HEAP_SWEEP {
+        let pg = h[0].full[bin];
+        if mem.isNull(pg) { return pg; }
+        h[0].full[bin] = pg[0].next;
+        if !mem.isNull(pg[0].localFree) || core.atomicLoad(mem.addr(pg[0].threadFree)) != 0 {
+            heapPageCollect(pg);
+            heapFullRemove(h, bin, pg);
+            return pg;
+        }
+        i += 1;
+    }
+    mem.null<HeapPage>()
+}
+
+priv fn heapFullPush(*Heap h, int bin, *HeapPage pg) unsafe {
+    let f = h[0].full[bin];
+    if mem.isNull(f) {
+        pg[0].next = pg;
+        pg[0].prev = pg;
+        h[0].full[bin] = pg;
+        return;
+    }
+    // before the head: last in turn
+    let last = f[0].prev;
+    pg[0].next = f;
+    pg[0].prev = last;
+    last[0].next = pg;
+    f[0].prev = pg;
+}
+
+priv fn heapFullRemove(*Heap h, int bin, *HeapPage pg) unsafe {
+    if pg[0].next == pg {
+        h[0].full[bin] = mem.null<HeapPage>();
+    } else {
+        pg[0].prev[0].next = pg[0].next;
+        pg[0].next[0].prev = pg[0].prev;
+        if h[0].full[bin] == pg { h[0].full[bin] = pg[0].next; }
+    }
+    pg[0].next = mem.null<HeapPage>();
+    pg[0].prev = mem.null<HeapPage>();
+}
+
+// heapPageRetire gives back a page on the full list whose blocks have all
+// come back.
+priv fn heapPageRetire(*Heap h, *HeapPage pg) unsafe {
+    heapFullRemove(h, pg[0].bin, pg);
+    let seg = heapSegOf(pg[0].start);
+    heapRunRelease(seg, pg);
+    heapSegCheck(seg);
+}
+
+priv fn heapPageNew(*Heap h, int bin) : *HeapPage unsafe {
+    let bs = heapBinSize(bin);
+    let np = bs <= HEAP_SMALL_MAX ? 1 : 8;
+    let pg = heapRunAlloc(h, np);
+    if mem.isNull(pg) { return pg; }
+    pg[0].blockSize = bs;
+    pg[0].capacity = (np << HEAP_PAGE_SHIFT) / bs;
+    pg[0].bin = bin;
+    heapPageExtend(pg);
+    pg
+}
+
+// heapAllocBig allocates a block over 64 KiB: a run of pages up to 1 MiB,
+// a mapping of its own above.
+priv fn heapAllocBig(*Heap h, int n) : *u8 unsafe {
+    if n <= HEAP_LARGE_MAX {
+        let np = (n + HEAP_PAGE_SIZE - 1) >> HEAP_PAGE_SHIFT;
+        let pg = heapRunAlloc(h, np);
+        if mem.isNull(pg) { return mem.null<u8>(); }
+        pg[0].blockSize = np << HEAP_PAGE_SHIFT;
+        pg[0].capacity = 1;
+        pg[0].used = 1;
+        return pg[0].start;
+    }
+    let size = (n + 2 * HEAP_PAGE_SIZE - 1) & (0 - HEAP_PAGE_SIZE);
+    let seg = mem.cast<HeapSeg>(heapOsMap(size, HEAP_SEG_SIZE));
+    if mem.isNull(seg) { return mem.null<u8>(); }
+    seg[0].huge = 1;
+    seg[0].size = size;
+    let pg = mem.offset(heapPages(seg), 1);
+    pg[0].head = 1;
+    pg[0].blockSize = size - HEAP_PAGE_SIZE;
+    pg[0].start = mem.offset(mem.cast<u8>(seg), HEAP_PAGE_SIZE);
+    pg[0].start
+}
+
+// ---------------------------------------------------------------- segments
+
+// heapRunAlloc takes np free pages in a row from one of the heap's
+// segments, mapping a new one when none has room, and returns the run's
+// descriptor (zeroed but for where the run is).
+priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
+    let want = (1 << np) - 1;
+    var seg = h[0].segs;
+    loop {
+        if mem.isNull(seg) {
+            seg = heapSegNew(h);
+            if mem.isNull(seg) { return mem.null<HeapPage>(); }
+        }
+        let um = mem.addr(seg[0].used);
+        var old = core.atomicLoad(um);
+        var i = 1;
+        while old != -1 && i + np <= 64 {
+            let m = want << i;
+            if (old & m) == 0 {
+                if core.atomicCas(um, old, old | m) {
+                    let ps = heapPages(seg);
+                    let pg = mem.offset(ps, i);
+                    var j = 0;
+                    while j < np {
+                        ps[i + j].head = i;
+                        j += 1;
+                    }
+                    pg[0].free = mem.null<u8>();
+                    pg[0].localFree = mem.null<u8>();
+                    pg[0].threadFree = 0;
+                    pg[0].used = 0;
+                    pg[0].capacity = 0;
+                    pg[0].reserved = 0;
+                    pg[0].bin = 0;
+                    pg[0].pages = np;
+                    pg[0].current = false;
+                    pg[0].next = mem.null<HeapPage>();
+                    pg[0].prev = mem.null<HeapPage>();
+                    pg[0].start = mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT);
+                    return pg;
+                }
+                // another thread gave pages back meanwhile: look again
+                old = core.atomicLoad(um);
+                continue;
+            }
+            i += 1;
+        }
+        seg = seg[0].next;
+    }
+}
+
+// heapRunRelease gives a run's pages back to its segment. Any thread may
+// do it (the segment's mask changes with CAS); only the owning thread
+// takes pages.
+priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg) unsafe {
+    let i = pg[0].head;
+    let np = pg[0].pages;
+    pg[0].blockSize = 0;
+    let m = ((1 << np) - 1) << i;
+    let um = mem.addr(seg[0].used);
+    loop {
+        let old = core.atomicLoad(um);
+        if core.atomicCas(um, old, old & ~m) { return; }
+    }
+}
+
+priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
+    let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
+    if mem.isNull(seg) { return seg; }
+    seg[0].size = HEAP_SEG_SIZE;
+    seg[0].heap = h;
+    seg[0].used = 1;
+    seg[0].next = h[0].segs;
+    if !mem.isNull(h[0].segs) { h[0].segs[0].prev = seg; }
+    h[0].segs = seg;
+    seg
+}
+
+// heapSegCheck runs on the owning thread when a segment may have become
+// empty: the heap keeps one empty segment and unmaps the others.
+priv fn heapSegCheck(*HeapSeg seg) unsafe {
+    if core.atomicLoad(mem.addr(seg[0].used)) != 1 { return; }
+    let h = seg[0].heap;
+    var s = h[0].segs;
+    while !mem.isNull(s) {
+        if s != seg && core.atomicLoad(mem.addr(s[0].used)) == 1 {
+            // another empty one: unmap this
+            if !mem.isNull(seg[0].prev) { seg[0].prev[0].next = seg[0].next; } else { h[0].segs = seg[0].next; }
+            if !mem.isNull(seg[0].next) { seg[0].next[0].prev = seg[0].prev; }
+            heapOsUnmap(mem.cast<u8>(seg), HEAP_SEG_SIZE);
+            return;
+        }
+        s = s[0].next;
+    }
+}

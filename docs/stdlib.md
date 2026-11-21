@@ -28,6 +28,7 @@ library type.
 | | `Slice<T>`: `len` `sub` `toList` `count` `countWhere` `filter` `map` `each` `fold` `find` `findIndex` `any` `all` `contains` `indexOf` `sum` `min` `max` `sortBy` (copy) `sorted` `reversed` `join` `reverseInPlace` `sortInPlace` |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
 | Memory | `Shared<T>` (what `new T { }` makes; fields reached through it), `Weak<T>` (`s.weak()`, `w.get()`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
+| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`; `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
@@ -1247,6 +1248,90 @@ and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
 
+## Allocators
+
+Every allocation a program makes goes to one heap: strings, lists, maps,
+`new`, closures, tasks, `mem.alloc`, `allocZeroed`, `realloc` and `free`,
+and std's `malloc`, `calloc`, `realloc` and `free`. By default that is the
+C library's `malloc`. A program can pick another:
+
+- `bic build --allocator=bismuth` (and `bic run`) sends them all to
+  `BismuthAllocator`, std's heap for threaded programs such as servers.
+  `--allocator=c` is the default spelled out.
+- A struct marked `@allocator` receives them all through its static
+  functions `alloc(int size) : *u8`, `allocZeroed(int size) : *u8`,
+  `realloc(*u8 p, int size) : *u8` and `free(*u8 p)`, which have the C
+  library's meanings. A program has one at most, and not together with
+  `--allocator`. It must not allocate through the program's heap itself;
+  one built on the C library calls `cMalloc` and friends.
+
+```bismuth
+@allocator
+struct Counting {
+    fn alloc(int size) : *u8 unsafe { core.atomicAdd(allocs(), 1); cMalloc(size) }
+    fn allocZeroed(int size) : *u8 unsafe { core.atomicAdd(allocs(), 1); cCalloc(1, size) }
+    fn realloc(*u8 p, int size) : *u8 unsafe { cRealloc(p, size) }
+    fn free(*u8 p) unsafe { cFree(p); }
+}
+
+fn allocs() : *int unsafe { core.static<int>("app.allocs") }
+```
+
+`cMalloc`, `cCalloc`, `cRealloc` and `cFree` are always the C library's.
+Memory that a C library allocates and leaves to the caller to free, or
+frees itself, must go through them (std's X11 code frees xcb's replies
+with `cFree`). A program that picks no allocator compiles exactly as
+before; `--interp` always runs with the C library's heap.
+
+**BismuthAllocator** is mimalloc's design written in Bismuth, with no
+lock and no atomic operation on the common path. Memory comes from the
+system (`mmap`, `VirtualAlloc`) in 4 MiB segments aligned to their size,
+each 64 pages of 64 KiB. Every thread has a heap that owns its segments
+and serves each of 44 size classes (16-byte steps to 128 bytes, then four
+per doubling up to 64 KiB) from a page run whose free list is linked 4 KiB
+at a time. The owning thread frees onto a page's local list; another
+thread pushes onto the page's thread-free list with one CAS, and the owner
+takes those back when the page runs dry. A page whose blocks have all come
+back returns to its segment; a heap keeps one empty segment and unmaps the
+rest. Blocks over 64 KiB are runs of pages of their own up to 1 MiB and
+mappings of their own above. Blocks are 16-byte aligned. A heap is found
+through a pthread key (fiber-local storage on Windows); when its thread
+ends, the next new thread takes it over with everything in it. Blocks
+other threads free into a page are reused once the owning thread
+allocates from that size class again.
+
+Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
+`bench/alloc.bi` (eight threads; strings and lists; every sixteenth
+round's batch freed by the next thread), and a test of the heaps alone
+(eight threads each allocating a million blocks of 8 B to 32 KiB, keeping
+a window of 1024 and handing a quarter to the next thread to free):
+
+| heap | bench/alloc | heaps alone | peak memory (heaps alone) |
+|---|---|---|---|
+| glibc 2.39 `malloc` | 2320 ms | 367 ms | 148 MB |
+| `BismuthAllocator` | – | 137 ms | 99 MB |
+| mimalloc 2.1 (`LD_PRELOAD`) | 823 ms | 140 ms | 161 MB |
+| jemalloc 5.3 | 706 ms | 157 ms | 131 MB |
+| tcmalloc 2.15 | 681 ms | 115 ms | 56 MB |
+
+With bic itself picking the heap, the bench workflow measured these on
+another 4-core x86-64 machine (best of 5 runs):
+
+| benchmark | default (glibc) | `--allocator=bismuth` | C twin, gcc -O2 | Rust twin |
+|---|---|---|---|---|
+| alloc | 966 ms | 270 ms | 804 ms | 1947 ms |
+| trees | 71 ms | 63 ms | 77 ms | 70 ms |
+| strs | 44 ms | 49 ms | 51 ms | 65 ms |
+| maps | 220 ms | 209 ms | 206 ms | 259 ms |
+
+On one thread (5 million allocate-and-free pairs, and 60 rounds of
+65536 small blocks allocated, then freed) the two heaps take the same
+time, about 120 ms. A segment whose pages have all come back is unmapped
+unless it is its heap's spare, as is a huge block when it is freed: a
+thread that allocates 1.5 million small blocks (143 MB resident) and
+frees them leaves the process at 22 MB. Pages that stay in use are not
+given back in part.
+
 ## vt
 
 `import std.term.vt;` emulates a terminal without showing it: feed it what
@@ -1345,6 +1430,8 @@ whose chunks of 64 rows are copied only when written.
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
+
+`core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input; carries are computed with unsigned compares rather than the flags register. The optimizer folds them on constants. Shader code cannot use them.
 
 ## Wire format (`core.encode` / `net`)
 

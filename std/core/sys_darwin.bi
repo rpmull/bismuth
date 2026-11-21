@@ -15,3 +15,6 @@ fn rawLock(*u8 m) unsafe {
     while !core.atomicCas(p, 0, 1) { sched_yield(); }
 }
 fn rawUnlock(*u8 m) unsafe { core.atomicStore(mem.cast<int>(m), 0); }
+
+// BismuthAllocator maps memory with these flags
+const MAP_PRIVATE_ANON = 4098;  // MAP_PRIVATE | MAP_ANONYMOUS

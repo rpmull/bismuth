@@ -61,7 +61,7 @@ jobs:
       - name: compiler tests
         run: ./bic run tests/runner.bi -- --bic ./bic
       - name: programs, native
-        run: for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
+        run: for p in "" -O0 --debug -O3 -Os --unchecked --allocator=bismuth; do bash tools/ci/check-programs.sh ./bic $p; done
       # builds examples/window everywhere; runs it under Xvfb (X11) and a
       # headless weston (Wayland) on Vulkan, and the Wayland event test in
       # weston nested in Xvfb, as far as the host has xvfb-run, weston,

@@ -137,7 +137,7 @@ fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u3
     let r = reply(conn, cookie, mem.null<u8>());
     if mem.isNull(r) { return 0; }
     let a = mem.cast<u32>(r)[2];
-    free(r);
+    cFree(r);
     a
 }
 
@@ -187,7 +187,7 @@ fn x11Pump(*State s) unsafe {
         let e = nextXEvent(s);
         if mem.isNull(e) { break; }
         handleXEvent(s, e);
-        free(e);
+        cFree(e);
     }
 }
 
@@ -216,7 +216,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             let nx = x.pollForQueuedEvent(x.conn);
             if !mem.isNull(nx) {
                 if (int(nx[0]) & 127) == 2 && int(nx[1]) == detail && u32At(nx, 4) == u32At(e, 4) {
-                    free(nx);
+                    cFree(nx);
                     push(s, Event.KeyDown(keyFromEvdev(detail - 8), true));
                     return;
                 }
@@ -243,7 +243,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
 
 fn x11Close(*State s) unsafe {
     let x = s[0].sys.x;
-    if !mem.isNull(x.pending) { free(x.pending); }
+    if !mem.isNull(x.pending) { cFree(x.pending); }
     x.destroyWindow(x.conn, x.win);
     x.flush(x.conn);
     x.disconnect(x.conn);

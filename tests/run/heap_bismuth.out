@@ -1,0 +1,3 @@
+4 threads, 30000 rounds each: 0 bad blocks
+40 short-lived threads: 8000 blocks freed by main, 0 bad blocks
+realloc: 42, 32 bytes

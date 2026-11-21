@@ -7,6 +7,7 @@ import minstall.fpath;
 import util;
 import ast;
 import checker;
+import ccall;
 import sbuild;
 import lower;
 import bindgen;
@@ -70,6 +71,9 @@ flags:
                default is arm64 on arm64 Linux and amd64 elsewhere
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
+  --allocator a  c (the C library's malloc, the default) or bismuth
+               (BismuthAllocator, for threaded programs): what every
+               allocation calls, unless a struct is marked @allocator
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
 
@@ -279,6 +283,9 @@ fn main() {
     if !c.hasErrors() { ref c.checkAll(); }
     if cmd == "ts" { os.exit(tsMain(ref c, file, fl.out, tty)); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
+    // --interp runs with the C library's heap
+    if !interpret { c.allocOpt = fl.allocator; }
+    if !c.hasErrors() && !interpret { ccall.checkAllocator(ref c); }
     if timing { t0 = phase("check", t0); }
     var m = ir.newModule();
     if !c.hasErrors() {
