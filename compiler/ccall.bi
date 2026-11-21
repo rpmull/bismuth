@@ -1359,6 +1359,14 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let mode = si.ptypes[2 * ii];
         modes[ii] = mode;
         if isDefault[ii] {
+            let src = si.defaults[ii];
+            if c.defaulting.contains(src) {
+                // checking this default led back to a call that needs it
+                // again (fn f(int a = f())): it would expand forever
+                ref c.errf(a, "default value of parameter {si.names[ii]} depends on itself (it calls a function that needs this default again)");
+                continue;
+            }
+            ref c.defaulting.push(src);
             let saveMod = c.mod;
             let saveScope = c.scope;
             let saveEnv = c.env;
@@ -1369,6 +1377,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             c.selfType = si.defSelf;
             cexpr.check(ref c, a, pt);
             cexpr.coerce(ref c, a, pt, false);
+            ref c.defaulting.pop();
             c.mod = saveMod;
             c.scope = saveScope;
             c.env = saveEnv;

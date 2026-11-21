@@ -653,6 +653,18 @@ fn checkReturn(ref checker.Checker c, int v) {
         return;
     }
     cexpr.check(ref c, x, ret);
+    if ret == types.K_VOID {
+        // A function without a return type returns nothing: `return v;`
+        // there is an error, unless v is itself void (`return f();` for
+        // a void f) or never returns. (A body's tail expression is
+        // different: its value is discarded, as for a statement.)
+        let et = c.nT[x];
+        if et >= 0 && et != types.K_VOID && et != types.K_NEVER {
+            let what = if c.cxKind[c.cur] == checker.CX_LAMBDA { "lambda" } else { "function" };
+            ref c.errf(x, "cannot return a value of type {c.typeStr(et)} from a {what} with no return type");
+            return;
+        }
+    }
     cexpr.coerceReturn(ref c, x, ret);
 }
 

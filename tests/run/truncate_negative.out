@@ -1,0 +1,9 @@
+List.truncate(2): len 2
+List.truncate(9): len 4
+List.truncate(0): len 0
+List.truncate(-1) panicked: List.truncate: negative length -1
+StrBuf.truncate(3): len 3
+StrBuf.truncate(9): len 5
+StrBuf.truncate(0): len 0
+StrBuf.truncate(-2) panicked: StrBuf.truncate: negative length -2
+hell
