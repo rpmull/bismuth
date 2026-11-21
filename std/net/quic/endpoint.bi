@@ -724,21 +724,60 @@ fn hookAlert(*u8 ctx, int desc) unsafe {
 // ---------------------------------------------------------------- clients
 
 // connectOn starts a client connection on an endpoint and waits for its
-// handshake.
+// handshake. A name with several addresses (localhost as ::1 and
+// 127.0.0.1, say) is tried address by address: one that does not answer
+// within a second gives way to the next, and the last gets the whole
+// handshake timeout.
 async fn connectOn(*EpBox ep, str addr, ClientConfig cfg) : Connection ! QuicError unsafe {
     let (host, port) = match net.splitHostPort(addr) {
         Ok(v) => v,
         Err(e) => { return QuicError.BadAddress(addr); },
     };
-    let to = match net.resolveAddr(addr) {
+    let all = match net.resolveAll(addr, true, false) {
         Ok(a) => a,
         Err(e) => { return fromNet(e); },
     };
+    var addrs = List<net.Addr>();
+    for a in all {
+        var seen = false;
+        for b in addrs { if sameAddr(a, b) { seen = true; } }
+        if !seen { ref addrs.push(a); }
+    }
+    if addrs.len() == 0 { return QuicError.BadAddress(addr); }
+    let name = host.startsWith("[") ? host.sub(1, host.len - 1) : host;
+    let hs = cfg.transport.handshakeTimeout.nanos > 0 ? cfg.transport.handshakeTimeout.nanos : 10000000000;
+    var i = 0;
+    loop {
+        let last = i == addrs.len() - 1;
+        let r = await attempt(ep, addrs[i], name, cfg, last ? 0 : min(1000000000, hs / 2));
+        match r {
+            Ok(conn) => { return conn; },
+            Err(e) => {
+                // only silence moves on to the next address
+                if last || !isNoAnswer(e) { return e; }
+            },
+        }
+        i += 1;
+    }
+}
+
+fn isNoAnswer(view QuicError e) : bool {
+    match e {
+        Refused(r) => r == NO_ANSWER,
+        _ => false,
+    }
+}
+
+const NO_ANSWER = "no answer from this address";
+
+// attempt makes one connection to one address. With answerNs > 0, a
+// server silent that long ends it with Refused(NO_ANSWER).
+async fn attempt(*EpBox ep, net.Addr to, str host, ClientConfig cfg, int answerNs) : Connection ! QuicError unsafe {
     let scid = randomBytes(CID_LEN);
     let dcid = randomBytes(CID_LEN);
     let cr = newCore(false, cfg.transport, to, scid, dcid, dcid, ep[0].resetKey, core.nowNanos());
     let c = newConnBox(ep, cr);
-    c[0].host = host.startsWith("[") ? host.sub(1, host.len - 1) : host;
+    c[0].host = host;
     c[0].client = cfg;
     register(ep, c, "");
     connRetain(c);
@@ -749,6 +788,7 @@ async fn connectOn(*EpBox ep, str addr, ClientConfig cfg) : Connection ! QuicErr
     // the handle is made first so an error path releases what it holds
     let conn = connectionOf(c);
     connRelease(c);
+    let answerBy = answerNs > 0 ? core.nowNanos() + answerNs : 0;
     lock(c);
     loop {
         if c[0].core.hsComplete && c[0].core.state == ST_ESTABLISHED { break; }
@@ -757,7 +797,14 @@ async fn connectOn(*EpBox ep, str addr, ClientConfig cfg) : Connection ! QuicErr
             unlock(c);
             return e;
         }
-        let w = waitSlice(c[0].sync, 0);
+        if answerBy != 0 && !c[0].core.gotPeerScid && !c[0].core.retried && core.nowNanos() >= answerBy {
+            // nothing came back: give up on this address without a word
+            ref c[0].core.terminate(QuicError.Refused(NO_ANSWER));
+            unlock(c);
+            wake(c);
+            return QuicError.Refused(NO_ANSWER);
+        }
+        let w = waitSlice(c[0].sync, answerBy != 0 && !c[0].core.gotPeerScid ? answerBy : 0);
         if w == 2 {
             unlock(c);
             return QuicError.Cancelled;
