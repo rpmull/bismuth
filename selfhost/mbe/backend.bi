@@ -1,0 +1,308 @@
+// backend: compiles an ir.Module to an x86-64 executable (a port of
+// compiler/backend/backend.go; ELF only so far: the PE, Mach-O and AArch64
+// paths panic "not ported").
+//
+// Pipeline per function: instruction selection (isel.bi, isel_call.bi)
+// produces MIR over virtual registers with physical-register constraints
+// for the calling convention; phi nodes are eliminated with parallel
+// copies on (split) edges; iterated register coalescing assigns registers
+// (regalloc.bi); the emitter lays out the frame and blocks and encodes
+// machine code with mx86 (emit.bi). melf links the result.
+
+import util;
+import mir.ir;
+import mir.verify;
+import mx86.x86;
+import mx86.asm;
+import melf.elf;
+import mbe.mir;
+import mbe.isel;
+import mbe.regalloc;
+import mbe.emit;
+import mbe.debug;
+
+// Options controls code generation (see Go's backend.Options).
+struct Options {
+    int optLevel;
+    bool size;
+    bool debug;
+    bool framePointer;
+    str interp;
+    List<str> runPath;
+    str os;
+    bool gui;
+    str arch;
+    str name;
+    bool debugInfo;
+    str compDir;
+    str pdbName;
+    // dumpMIR collects each function's machine IR after allocation in
+    // ModState.mirDump (Go's DumpMIR callback)
+    bool dumpMIR;
+}
+
+fn defaultOptions() : Options {
+    Options {
+        optLevel: 2, size: false, debug: false, framePointer: false, interp: "", runPath: List<str>(), os: "", gui: false, arch: "",
+        name: "", debugInfo: false, compDir: "", pdbName: "", dumpMIR: false,
+    }
+}
+
+const POOL_SYM = "__bic.const";
+
+// ConstPool is the module's pool of float constants and masks.
+struct ConstPool {
+    List<u8> data;
+    util.StrMap idx;
+}
+
+fn newConstPool() : ConstPool { ConstPool { data: List<u8>(), idx: util.StrMap.new() } }
+
+impl ConstPool {
+    fn add(ref self, view List<u8> b, int align, str key) : int {
+        let have = self.idx.get(key);
+        if have >= 0 { return have; }
+        while self.data.len() % align != 0 { ref self.data.push(u8(0)); }
+        let off = self.data.len();
+        for x in b { ref self.data.push(x); }
+        ref self.idx.put(key, off);
+        off
+    }
+
+    fn add32(ref self, int x) : int {
+        var b = List<u8>();
+        pushLE(ref b, x, 4);
+        ref self.add(b, 4, "4:{x}:0")
+    }
+
+    fn add64(ref self, int x) : int {
+        var b = List<u8>();
+        pushLE(ref b, x, 8);
+        ref self.add(b, 8, "8:{x}:0")
+    }
+
+    fn add128(ref self, int lo, int hi) : int {
+        var b = List<u8>();
+        pushLE(ref b, lo, 8);
+        pushLE(ref b, hi, 8);
+        ref self.add(b, 16, "16:{lo}:{hi}")
+    }
+}
+
+fn pushLE(ref List<u8> b, int x, int n) {
+    var i = 0;
+    while i < n {
+        ref b.push(u8((x >> (8 * i)) & 255));
+        i += 1;
+    }
+}
+
+struct ModState {
+    Options opts;
+    asm.Asm asm;
+    util.StrMap funcs;
+    isel.FB fb;
+    List<str> mirDump;
+}
+
+// compile translates the module to an executable image (Go's Compile);
+// errors panic with Go's message.
+fn compile(ref ir.Module m, view Options opts) : List<u8> {
+    let verr = verify.verifyModule(m);
+    if verr != "" { panic("backend: invalid IR: {verr}"); }
+    var ms = ModState { opts: opts, asm: asm.newAsm(), funcs: util.StrMap.new(), fb: isel.newFB(opts.os), mirDump: List<str>() };
+    if opts.arch != "" && opts.arch != "amd64" {
+        if opts.arch == "arm64" { panic("not ported: arm64 backend"); }
+        panic("backend: unknown target architecture \"{opts.arch}\"");
+    }
+    for g in m.globals {
+        if ms.fb.globalLink.get(g.name) >= 0 { panic("backend: duplicate global {g.name}"); }
+        ref ms.fb.globalLink.put(g.name, g.linkage);
+    }
+    var defined = List<int>();
+    var i = 0;
+    while i < m.funcs.len() {
+        let name = m.funcs[i].name;
+        ref ms.funcs.put(name, i);
+        if m.funcs[i].linkage != ir.LINK_IMPORT {
+            if ms.fb.globalLink.get(name) >= 0 { panic("backend: {name} is both a function and a global"); }
+            ref ms.fb.funcLabel.put(name, ref ms.asm.newLabel());
+            ref defined.push(i);
+        }
+        i += 1;
+    }
+    var entry = m.entry;
+    if entry == "" { entry = "main"; }
+    if ms.fb.funcLabel.get(entry) < 0 { panic("backend: entry function \"{entry}\" is not defined"); }
+    let fp = opts.debug || opts.framePointer || opts.debugInfo;
+    var ends = List<int>();
+    var dfs = List<debug.FnDebug>();
+    for fi in defined {
+        isel.reset(ref ms.fb, m.funcs[fi]);
+        isel.build(ref ms.fb, m.funcs[fi]);
+        let ffp = fp || ms.fb.mf.maxAlign() > 16;
+        var colors = List<int>();
+        let used = regalloc.allocate(ref ms.fb.mf, ffp, ref colors);
+        if opts.dumpMIR { ref ms.mirDump.push(ms.fb.mf.toString()); }
+        var falign = 16;
+        if opts.size { falign = 1; }
+        var e = emit.newEmitter(ffp, opts.os == "windows", falign);
+        let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
+        if opts.debugInfo { e.dbg = debug.newFnDebug(fi, fl); }
+        emit.emitFunc(ref e, ref ms.asm, ref ms.fb.mf, fl, used);
+        let end = ref ms.asm.newLabel();
+        ref ms.asm.bind(end);
+        ref ends.push(end);
+        if e.dbg.on {
+            e.dbg.end = end;
+            ref dfs.push(e.dbg);
+        }
+    }
+    ref ms.asm.finish();
+    if ms.asm.err != "" { panic(ms.asm.err); }
+
+    var p = elf.newProgram();
+    p.text = ms.asm.buf;
+    p.textRelocs = ms.asm.relocs;
+    p.entry = entry;
+    p.interp = opts.interp;
+    p.runPath = opts.runPath;
+    if opts.debugInfo { panic("not ported: debug information (-g)"); }
+    i = 0;
+    while i < defined.len() {
+        let f = m.funcs[defined[i]];
+        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(f.name));
+        let end = ms.asm.labelOffset(ends[i]);
+        ref p.addSymbol(f.name, elf.TEXT, start, end - start, true, f.linkage == ir.LINK_EXPORT);
+        i += 1;
+    }
+    link(ref ms, m, ref p)
+}
+
+// SecBuf is a data section being laid out.
+struct SecBuf {
+    List<u8> data;
+    int align;
+}
+
+fn place(ref SecBuf s, view ir.Global g, int size, int align) : int {
+    while s.data.len() % align != 0 { ref s.data.push(u8(0)); }
+    let off = s.data.len();
+    var i = 0;
+    while i < size {
+        if i < g.data.len() { ref s.data.push(g.data[i]); } else { ref s.data.push(u8(0)); }
+        i += 1;
+    }
+    if align > s.align { s.align = align; }
+    off
+}
+
+fn addLib(ref elf.Program p, ref util.StrMap seen, bool linux, str l0) {
+    var l = l0;
+    if linux && l != "" && ir.libFile("linux", l) != l {
+        // a library named without its file ("gfx"): libgfx.so, found
+        // beside the executable as on Windows, else on the system path
+        l = ir.libFile("linux", l);
+        if p.runPath.len() == 0 { ref p.runPath.push("$ORIGIN"); }
+    }
+    if l != "" && seen.get(l) < 0 {
+        ref seen.put(l, 1);
+        ref p.needed.push(l);
+    }
+}
+
+// link lays out the module's data and constant pool around the generated
+// code and writes the executable for the target OS.
+fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : List<u8> {
+    let opts = ms.opts;
+    var ro = SecBuf { data: List<u8>(), align: 0 };
+    var relro = SecBuf { data: List<u8>(), align: 0 };
+    var data = SecBuf { data: List<u8>(), align: 0 };
+    var bssSize = 0;
+    var bssAlign = 1;
+    // globals by decreasing alignment (a stable sort)
+    var order = List<int>();
+    var i = 0;
+    while i < m.globals.len() {
+        var j = order.len();
+        ref order.push(i);
+        while j > 0 && m.globals[order[j - 1]].align < m.globals[i].align {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = i;
+        i += 1;
+    }
+    for gi in order {
+        let g = m.globals[gi];
+        if g.linkage == ir.LINK_IMPORT {
+            ref p.importData.put(g.name, 1);
+            continue;
+        }
+        var size = g.size;
+        if g.data.len() > size { size = g.data.len(); }
+        var align = g.align;
+        if align < 1 { align = 1; }
+        var sec = 0;
+        var off = 0;
+        if g.relOff.len() > 0 && g.readOnly {
+            sec = elf.RELRO;
+            off = place(ref relro, g, size, align);
+        } else if g.readOnly {
+            sec = elf.RODATA;
+            off = place(ref ro, g, size, align);
+        } else if g.hasData || g.relOff.len() > 0 {
+            sec = elf.DATA;
+            off = place(ref data, g, size, align);
+        } else {
+            while bssSize % align != 0 { bssSize += 1; }
+            off = bssSize;
+            bssSize += size;
+            if align > bssAlign { bssAlign = align; }
+            sec = elf.BSS;
+        }
+        ref p.addSymbol(g.name, sec, off, size, false, g.linkage == ir.LINK_EXPORT);
+        var k = 0;
+        while k < g.relOff.len() {
+            let roff = g.relOff[k];
+            let rsym = g.relSym[k];
+            if roff < 0 || roff + 8 > size { panic("backend: relocation in {g.name} at {roff} out of range"); }
+            if sec != elf.RELRO && sec != elf.DATA { panic("backend: relocation in {g.name}"); }
+            if ms.funcs.get(rsym) < 0 && ms.fb.globalLink.get(rsym) < 0 { panic("backend: relocation in {g.name} against unknown symbol {rsym}"); }
+            ref p.addDataReloc(sec, off + roff, rsym, g.relAddend[k]);
+            k += 1;
+        }
+    }
+    if ms.fb.pool.data.len() > 0 {
+        while ro.data.len() % 16 != 0 { ref ro.data.push(u8(0)); }
+        ref p.addSymbol(POOL_SYM, elf.RODATA, ro.data.len(), ms.fb.pool.data.len(), false, false);
+        for b in ms.fb.pool.data { ref ro.data.push(b); }
+        if ro.align < 16 { ro.align = 16; }
+    }
+    p.rodata = ro.data;
+    p.rodataAlign = ro.align;
+    p.relro = relro.data;
+    p.relroAlign = relro.align;
+    p.data = data.data;
+    p.dataAlign = data.align;
+    p.bssSize = bssSize;
+    p.bssAlign = bssAlign;
+
+    // Libraries.
+    var seen = util.StrMap.new();
+    let linux = opts.os == "" || opts.os == "linux";
+    addLib(ref p, ref seen, linux, "libc.so.6");
+    addLib(ref p, ref seen, linux, "libm.so.6");
+    for l in m.libs { addLib(ref p, ref seen, linux, l); }
+    for f in m.funcs {
+        if f.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, f.lib); }
+    }
+    for g in m.globals {
+        if g.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, g.lib); }
+    }
+    if linux { return elf.link(ref p); }
+    if opts.os == "windows" { panic("not ported: PE executables (Windows)"); }
+    if opts.os == "darwin" { panic("not ported: Mach-O executables (macOS)"); }
+    panic("backend: unknown target OS \"{opts.os}\"");
+    List<u8>()
+}
