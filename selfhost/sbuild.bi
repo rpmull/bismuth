@@ -15,6 +15,7 @@ import mshader.sir;
 import mshader.slayout;
 import mshader.spirv;
 import mshader.stext;
+import shaderbin;
 
 struct B {
     sir.Module m;
@@ -103,6 +104,12 @@ fn checkShaders(ref checker.Checker c) {
         if c.shaders.get(fi) >= 0 { continue; }
         let o = compileShader(ref c, fi, st, wg, a);
         ref c.shaders.put(fi, o + 1);
+        if o >= 0 && c.shBinModes != 0 {
+            let err = shaderbin.precompile(ref c.shOuts[o], c.shBinModes, ref c.shBinIDs);
+            if err != "" {
+                ref c.warnf(c.fiDecl[fi], "shader {c.shOuts[o].m.name}: no precompiled binary ({err}); it is compiled from source when loaded");
+            }
+        }
     }
 }
 

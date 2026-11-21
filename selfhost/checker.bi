@@ -291,6 +291,10 @@ struct Checker {
     sir.Sh sh;
     List<sir.Out> shOuts;
     util.IntMap shaders;
+    // precompiled shader binaries to make (shaderbin.modes; Go's
+    // Config.Precompile) and the compilers' names, asked once per build
+    int shBinModes;
+    List<str> shBinIDs;
 
     // scratch results for ported functions with several results: the
     // callee sets them just before returning, the caller reads them at once
@@ -332,7 +336,7 @@ fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),
         nL1: List<int>(), nL1n: List<int>(), nL2: List<int>(), nL2n: List<int>(), nL3: List<int>(), nL3n: List<int>(), nL4: List<int>(), nL4n: List<int>(), pool: List<int>(),
-        sh: sir.newSh(), shOuts: List<sir.Out>(), shaders: util.IntMap.new(),
+        sh: sir.newSh(), shOuts: List<sir.Out>(), shaders: util.IntMap.new(), shBinModes: 0, shBinIDs: List<str>(),
         out1: 0, out2: 0, outOk: false, outStr: "",
     };
     c.universe = ref c.newScope(-1);

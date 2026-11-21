@@ -12,6 +12,7 @@ import tests.tool_install;
 import tests.tool_lsp_server;
 import tests.tool_lsp_target;
 import tests.tool_profile;
+import tests.tool_shaderbin;
 
 fn register(ref t.Suite s) {
     tool_app.register(ref s);
@@ -23,6 +24,7 @@ fn register(ref t.Suite s) {
     tool_lsp_server.register(ref s);
     tool_lsp_target.register(ref s);
     tool_profile.register(ref s);
+    tool_shaderbin.register(ref s);
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -36,5 +38,6 @@ fn run(str name, ref t.T tt) : bool {
     if tool_lsp_server.run(name, ref tt) { return true; }
     if tool_lsp_target.run(name, ref tt) { return true; }
     if tool_profile.run(name, ref tt) { return true; }
+    if tool_shaderbin.run(name, ref tt) { return true; }
     false
 }

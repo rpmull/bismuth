@@ -24,6 +24,7 @@ import version;
 import mir.ir;
 import mir.interp;
 import mshader.sir;
+import shaderbin;
 import mir.verify;
 import mir.print as irp;
 import mopt.opt;
@@ -260,6 +261,7 @@ fn main() {
     c.soft = true;
     c.noChecks = prof.unchecked;
     c.debug = prof.g;
+    c.shBinModes = shaderbin.modes(stdOS, cmd == "shader");
     let src = fs.readText(file);
     if src.isErr() {
         ew("{file}:0:0: error: open {file}: no such file or directory\n1 error(s)\n");
