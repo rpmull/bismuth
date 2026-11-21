@@ -343,7 +343,7 @@ let label = match hp {
 
 A plain name in a pattern binds the value, unless it names a constant (`MAX`, or `mod.MAX`): then the arm compares against the constant's value, as a literal does.
 
-Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
+Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples, as `for (k, v) in pairs` and `for i, (k, v) in pairs` do for each element (not with `in ref`). There is no nested destructuring in parameters.
 
 ## Inheritance and virtual methods
 
