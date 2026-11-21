@@ -149,43 +149,6 @@ fn modSub(view U256 a, view U256 b, view Modulus md) : U256 {
 // modNeg is -a mod m, for a below m.
 fn modNeg(view U256 a, view Modulus md) : U256 { modSub(u256Zero(), a, md) }
 
-// montMul is a * b / R mod m, for a below R and b below m (CIOS).
-fn montMul(view U256 a, view U256 b, view Modulus md) : U256 unsafe {
-    var [10]u64 tt;
-    let t = mem.cast<u64>(mem.addr(tt));
-    for i in 0..10 { t[i] = 0; }
-    let ap = mem.cast<u64>(mem.addr(a.v));
-    let bp = mem.cast<u64>(mem.addr(b.v));
-    let mp = mem.cast<u64>(mem.addr(md.m.v));
-    let m0inv = md.m0inv;
-    for i in 0..8 {
-        let bi = bp[i];
-        var u64 c = 0;
-        for j in 0..8 {
-            let x = t[j] + ap[j] * bi + c;
-            t[j] = x & 0xffffffff;
-            c = x >> 32;
-        }
-        var x = t[8] + c;
-        t[8] = x & 0xffffffff;
-        t[9] = x >> 32;
-        let q = (t[0] * m0inv) & 0xffffffff;
-        x = t[0] + q * mp[0];
-        c = x >> 32;
-        for j in 1..8 {
-            x = t[j] + q * mp[j] + c;
-            t[j - 1] = x & 0xffffffff;
-            c = x >> 32;
-        }
-        x = t[8] + c;
-        t[7] = x & 0xffffffff;
-        t[8] = t[9] + (x >> 32);
-    }
-    var r = u256Zero();
-    for i in 0..8 { r.v[i] = t[i]; }
-    modReduceOnce(r, t[8], md.m)
-}
-
 fn montSq(view U256 a, view Modulus md) : U256 { montMul(a, a, md) }
 
 // toMont is a * R mod m, for a below R.
