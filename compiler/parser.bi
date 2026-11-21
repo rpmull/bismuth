@@ -259,7 +259,7 @@ impl Parser {
         } else if k == lexer.K_IMPL {
             ref decls.push(ref self.implDecl(ref tr));
         } else if k == lexer.K_TYPE || self.isIdentText("distinct") {
-            ref decls.push(ref self.typeDecl(ref tr));
+            ref decls.push(ref self.typeDecl(ref tr, attrs));
         } else if k == lexer.K_CONST {
             ref decls.push(ref self.constDecl(ref tr));
         } else if k == lexer.K_COMPTIME {
@@ -651,8 +651,9 @@ impl Parser {
         n
     }
 
-    fn typeDecl(ref self, ref ast.Ast tr) : int {
+    fn typeDecl(ref self, ref ast.Ast tr, view List<int> attrs) : int {
         let n = ref tr.node(ast.N_TYPEDECL, self.pos());
+        ref tr.setList2(n, attrs);
         if self.isIdentText("distinct") {
             ref self.adv();
             tr.f[n] = 1;
