@@ -193,6 +193,8 @@ struct TaskBlock {
     int state;       // 0 running, 1 finished (atomic; set under lock)
     int cancelled;   // atomic
     int detached;    // atomic: runs on when its handles are gone
+    int recover;     // catchPanics: a panic ends the task, not the program
+    str panicMsg;    // set when it ended in a panic
     int lock;        // spin lock: state and waiters
     WaitQ waiters;   // tasks and threads awaiting it
     *Fiber fiber;    // the fiber running it while state is 0
@@ -218,7 +220,7 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
     schedStart();
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
-        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, lock: 0,
+        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, recover: 0, panicMsg: "", lock: 0,
         waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
         fiber: mem.null<Fiber>(), run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
@@ -233,6 +235,10 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
 // taskRun runs t on the current fiber, then wakes whoever awaits it.
 fn taskRun(*TaskBlock t) unsafe {
     t[0].run(t[0].result);
+    taskFinish(t);
+}
+
+fn taskFinish(*TaskBlock t) unsafe {
     spinLock(mem.addr(t[0].lock));
     core.atomicStore(mem.addr(t[0].state), 1);
     t[0].fiber = mem.null<Fiber>();
@@ -241,9 +247,37 @@ fn taskRun(*TaskBlock t) unsafe {
     taskUnref(t);
 }
 
+// catchPanics makes a panic in the current task end only the task: the
+// task finishes at once (its pending defers and drops do not run, and
+// locks it holds stay held), Task.panicked reports the message, and
+// awaiting it panics the awaiting task in turn. A server runs each request
+// this way so one bad request cannot take the process down.
+fn catchPanics() unsafe {
+    let t = currentTask();
+    if !mem.isNull(t) { t[0].recover = 1; }
+}
+
+// taskPanicExit ends the current task for a panic if it catches panics;
+// otherwise it returns (and the program aborts).
+fn taskPanicExit(str msg) unsafe {
+    let w = curWorker();
+    if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
+    let f = w[0].cur;
+    let t = f[0].task;
+    if mem.isNull(t) || t[0].recover == 0 { return; }
+    t[0].panicMsg = msg;
+    t[0].resultSize = -1; // no result to drop
+    taskFinish(t);
+    // the stack holds the abandoned frames: start this fiber afresh later
+    let w2 = curWorker();
+    w2[0].after = AFTER_PANIC;
+    ctxSwitchOut(w2, f);
+}
+
 fn taskUnref(*TaskBlock t) unsafe {
     if core.atomicAdd(mem.addr(t[0].refs), -1) == 1 {
         if t[0].state == 1 && t[0].resultSize > 0 { t[0].dropResult(t[0].result); }
+        mem.drop(mem.addr(t[0].panicMsg), 0);
         free(t[0].result);
         free(mem.cast<u8>(t));
     }
@@ -325,7 +359,11 @@ fn taskWaitAny(*int hs, int n) : int unsafe {
     found
 }
 
-fn taskResult(*u8 h) : *u8 unsafe { mem.cast<TaskBlock>(h)[0].result }
+fn taskResult(*u8 h) : *u8 unsafe {
+    let t = mem.cast<TaskBlock>(h);
+    if t[0].resultSize < 0 { panic("awaited task panicked: {t[0].panicMsg}"); }
+    t[0].result
+}
 
 fn taskDone(*u8 h) : bool unsafe { core.atomicLoad(mem.addr(mem.cast<TaskBlock>(h)[0].state)) == 1 }
 
@@ -346,6 +384,18 @@ struct Task<T> {
 
 impl<T> Task<T> {
     fn done(view self) : bool { taskDone(self.h) }
+
+    // wait waits for the task to finish, without taking its result (so a
+    // panicked task can be told apart before awaiting it).
+    fn wait(view self) { taskJoin(self.h); }
+
+    // panicked is the message of the panic that ended the task (one that
+    // called catchPanics), or null.
+    fn panicked(view self) : str? unsafe {
+        let t = mem.cast<TaskBlock>(self.h);
+        if core.atomicLoad(mem.addr(t[0].state)) == 1 && t[0].resultSize < 0 { return t[0].panicMsg; }
+        null
+    }
 
     // cancel asks the task to stop: its waits (sleep, sockets, channels)
     // return at once, reporting cancellation.

@@ -145,18 +145,21 @@ fn writeAll(i32 fd, *u8 p, int n) unsafe {
 fn panic(str msg) : never {
     flushStdout();
     eprint("panic: {msg}");
+    taskPanicExit(msg);
     abort();
 }
 
 fn panicAt(str pos, str msg) : never {
     flushStdout();
     eprint("panic at {pos}: {msg}");
+    taskPanicExit("{pos}: {msg}");
     abort();
 }
 
 fn panicIndex(int i, int n) : never {
     flushStdout();
     eprint("panic: index {i} out of range for length {n}");
+    taskPanicExit("index {i} out of range for length {n}");
     abort();
 }
 

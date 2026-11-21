@@ -42,6 +42,7 @@ const WAKE_CLOSED = 3;
 const AFTER_PARK = 1;
 const AFTER_YIELD = 2;
 const AFTER_EXIT = 3;
+const AFTER_PANIC = 4;
 
 // Fiber is a task's stack and saved registers. Fibers are pooled and
 // their structs never freed, so a stale wake (one whose generation no
@@ -423,6 +424,9 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
     } else if after == AFTER_YIELD {
         gPutList(f, f, 1);
     } else if after == AFTER_EXIT {
+        fiberRelease(f);
+    } else if after == AFTER_PANIC {
+        ctxFiberCool(f);
         fiberRelease(f);
     }
     if core.atomicLoad(mem.addr(w[0].handoff)) == 2 {
