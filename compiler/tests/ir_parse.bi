@@ -89,6 +89,37 @@ fn TestParseRoundTrip(ref t.T t) {
     if f.vUses[v0] != 7 { ref t.errorf("uses of v0 = {f.vUses[v0]}"); }
 }
 
+const UMULH_TEXT = "func @f(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:i64 = UMulH v0 v1
+  Ret v2
+\}
+";
+
+// TestUMulH: UMulH prints and parses back, runs in the interpreter, and
+// the verifier wants it on i64.
+fn TestUMulH(ref t.T t) {
+    let m = parse.parseModule(UMULH_TEXT);
+    let e = verify.verifyModule(m);
+    if e != "" {
+        ref t.errorf(e);
+        return;
+    }
+    let s = irp.moduleString(m);
+    if s != UMULH_TEXT {
+        ref t.errorf("round trip mismatch:\n--- got\n{s}\n--- want\n{UMULH_TEXT}");
+        return;
+    }
+    let r = interp.interp(m, "f", [-1, -1]);
+    if r.err != "" || r.r != -2 { ref t.errorf("UMulH -1 -1 = {r.r} {r.err}, want -2"); }
+    let r2 = interp.interp(m, "f", [4294967296, 12884901888]);
+    if r2.err != "" || r2.r != 3 { ref t.errorf("UMulH 2^32 3*2^32 = {r2.r} {r2.err}, want 3"); }
+    let bad = parse.parseModule("func @g(i32, i32) i32 \{\nb0:\n  v0:i32 = Param [0]\n  v1:i32 = Param [1]\n  v2:i32 = UMulH v0 v1\n  Ret v2\n\}\n");
+    if !verify.verifyModule(bad).contains("UMulH on i32") { ref t.errorf("verifier accepted UMulH on i32: {verify.verifyModule(bad)}"); }
+}
+
 const BAD_0 = "func @f() void \{\nb0:\n  v0:i64 = Bogus\n  Ret\n\}\n";
 const BAD_1 = "func @f() void \{\nb0:\n  v0:i64 = Add v1 v2\n  Ret\n\}\n";
 const BAD_2 = "func @f() void \{\nb0:\n  Plain -> b7\n\}\n";
@@ -343,6 +374,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestInterpTraps");
     ref s.add("TestInterpTruncToI1");
     ref s.add("TestInterpMemoryAndAtomics");
+    ref s.add("TestUMulH");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -352,5 +384,6 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestInterpTraps" { TestInterpTraps(ref tt); return true; }
     if name == "TestInterpTruncToI1" { TestInterpTruncToI1(ref tt); return true; }
     if name == "TestInterpMemoryAndAtomics" { TestInterpMemoryAndAtomics(ref tt); return true; }
+    if name == "TestUMulH" { TestUMulH(ref tt); return true; }
     false
 }

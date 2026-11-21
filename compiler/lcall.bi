@@ -1440,6 +1440,46 @@ fn two(int a, int b) : List<int> {
 
 fn i1const(ref lower.Lower L, bool b) : int { ref L.iconst(ir.I1, if b { 1 } else { 0 }) }
 
+// limbOp lowers core.mulWide to (UMulH, Mul) and core.addCarry and
+// core.subBorrow to an add or subtract and unsigned compares, with no
+// branches: the carry (borrow) in is 0 or 1, and at most one of the two
+// steps can carry.
+fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    let x = fa(ref L, call, 0);
+    let y = fa(ref L, call, 1);
+    var r0 = -1;
+    var r1 = -1;
+    if b == "core.mulWide" {
+        r1 = ref L.emit2(ir.OP_MUL, ir.I64, x, y);
+        r0 = ref L.emit2(ir.OP_UMULH, ir.I64, x, y);
+    } else {
+        let cin = fa(ref L, call, 2);
+        var c1 = -1;
+        var c2 = -1;
+        if b == "core.addCarry" {
+            let s1 = ref L.emit2(ir.OP_ADD, ir.I64, x, y);
+            c1 = lstmt.icmp(ref L, ir.PRED_ULT, s1, x);
+            r0 = ref L.emit2(ir.OP_ADD, ir.I64, s1, cin);
+            c2 = lstmt.icmp(ref L, ir.PRED_ULT, r0, s1);
+        } else {
+            let d1 = ref L.emit2(ir.OP_SUB, ir.I64, x, y);
+            c1 = lstmt.icmp(ref L, ir.PRED_ULT, x, y);
+            r0 = ref L.emit2(ir.OP_SUB, ir.I64, d1, cin);
+            c2 = lstmt.icmp(ref L, ir.PRED_ULT, d1, cin);
+        }
+        let z1 = ref L.emit1(ir.OP_ZEXT, ir.I64, c1);
+        let z2 = ref L.emit1(ir.OP_ZEXT, ir.I64, c2);
+        r1 = ref L.emit2(ir.OP_OR, ir.I64, z1, z2);
+    }
+    let t = L.c.tyOf(call);
+    let tmp = ref L.allocaT(t);
+    let p0 = ref L.ptrAdd(tmp, ref L.tupleOffset(t, 0));
+    ref L.store(p0, r0);
+    let p1 = ref L.ptrAdd(tmp, ref L.tupleOffset(t, 1));
+    ref L.store(p1, r1);
+    lower.lv(tmp, true, true)
+}
+
 fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     let b = L.c.nStr[call];
     let finals = L.c.l1(call);
@@ -1633,6 +1673,12 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         let x = fa(ref L, call, 0);
         return scal(ref L.emit1(if b == "core.fsqrt" { ir.OP_FSQRT } else { ir.OP_FABS }, L.vtype(x), x));
     }
+    if b == "core.mulHi" {
+        let x = fa(ref L, call, 0);
+        let y = fa(ref L, call, 1);
+        return scal(ref L.emit2(ir.OP_UMULH, ir.I64, x, y));
+    }
+    if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
     if b == "core.bitcast" {
         let x = fa(ref L, call, 0);
         let st = ref L.scalarOf(convTo);

@@ -886,6 +886,8 @@ own `fresh()` copy.
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
 
+`core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input; carries are computed with unsigned compares rather than the flags register. The optimizer folds them on constants. Shader code cannot use them.
+
 ## Wire format (`core.encode` / `net`)
 
 Packed structs are their exact bytes (with their declared byte order).

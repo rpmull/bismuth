@@ -1671,6 +1671,10 @@ fn isCoreIntrinsic(view str name) : bool {
         "atomicCas" => true,
         "fsqrt" => true,
         "fabs" => true,
+        "mulHi" => true,
+        "mulWide" => true,
+        "addCarry" => true,
+        "subBorrow" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -2037,6 +2041,26 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
                 ref c.errf(call, "core.{name} needs a float");
             }
             return t;
+        }
+        if name == "mulHi" || name == "mulWide" || name == "addCarry" || name == "subBorrow" {
+            // 64-bit limb arithmetic: mulHi(a, b) is the high half of the
+            // 128-bit product, mulWide(a, b) is (hi, lo), addCarry(a, b, c)
+            // is (sum, carry) and subBorrow(a, b, c) is (diff, borrow)
+            let n = if name == "addCarry" || name == "subBorrow" { 3 } else { 2 };
+            if intrArgs(ref c, call, mod, name, n) {
+                var k = 0;
+                while k < n {
+                    let x = callArg(c, call, k);
+                    cexpr.check(ref c, x, types.K_U64);
+                    cexpr.coerce(ref c, x, types.K_U64, false);
+                    k += 1;
+                }
+            }
+            if name == "mulHi" { return types.K_U64; }
+            var ts = List<int>();
+            ref ts.push(types.K_U64);
+            ref ts.push(types.K_U64);
+            return ref c.ty.mkTuple(ts);
         }
         if name == "bitcast" {
             var t = typeArg(ref c, call, 0);
