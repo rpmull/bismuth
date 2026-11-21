@@ -58,6 +58,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
+| `std.net.url` | WHATWG URLs: `parse(text) : Url ! UrlError`, `parseWith(text, base)`, `resolve(base, text)`, `canParse`, `normalize`; `Url` getters `href` `protocol` `scheme` `username` `password` `host` `hostname` `port` `portOrDefault` `pathname` `segments` `search` `query` `hash` `fragment` `origin` `hostKind`, setters `setHref` `setProtocol` `setUsername` `setPassword` `setHost` `setHostname` `setPort` `setPathname` `setSearch` `setHash` `setQuery` `setFragment`, `join(ref)`, `equals`; query pairs `params` `param` `paramAll` `hasParam` `setParam` `appendParam` `deleteParam` `setParams` `sortParams`; `percentEncode(s, EncodeSet)`, `percentDecode`, `percentDecodeBytes`, `formEncode`, `formDecode`, `parseHost`, `domainToAscii`, `domainToUnicode`, `punycodeEncode`, `punycodeDecode`; see [below](#url) |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -958,6 +959,67 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+## url
+
+`import std.net.url;` parses URLs as the [WHATWG URL
+Standard](https://url.spec.whatwg.org) does, which is what browsers,
+`fetch` and Node's `URL` do, and keeps the parts the URL API shows.
+
+```bismuth
+var u = url.parse("HTTP://Example.COM:80/a/./b/../c?x=1#top")?;
+print(u.href());                        // http://example.com/a/c?x=1#top
+print("{u.hostname()} {u.portOrDefault() ?? 0} {u.pathname()}");   // example.com 80 /a/c
+let next = u.join("../d?y=2")?;         // http://example.com/d?y=2
+print(u.param("x") ?? "-");             // 1
+ref u.setParam("q", "a b&c");           // ?x=1&q=a+b%26c
+ref u.setHost("api.example.com:8080");
+```
+
+Parsing is the standard's state machine, run over the input's bytes:
+leading and trailing spaces and C0 controls and every tab and newline are
+dropped, the scheme and domains are lowercased, a scheme's default port
+is dropped, `.` and `..` segments are resolved, `\` counts as `/` in
+special URLs (`http`, `https`, `ws`, `wss`, `ftp`, `file`), and what a
+part can't hold is percent-encoded with that part's encode set (UTF-8,
+uppercase hex; existing `%XX` escapes are kept). `parse(text)` needs an
+absolute URL; `parseWith(text, base)`, `resolve(baseText, text)` and
+`u.join(text)` resolve a relative reference (`../x`, `?q`, `//host/p`,
+`#f`). A `UrlError` is `MissingScheme` (relative, no base),
+`MissingHost`, `BadPort(port)` or `BadHost(host, why)`; `message()` says
+it in words. `normalize(text)` is the href of the parsed URL, the
+standard's normal form, and `u.equals(v, excludeFragments)` compares two.
+
+Hosts are domains, IPv4 addresses (in every form the standard reads:
+`0x7f.1`, `3232235521`, octal parts), bracketed IPv6 addresses (written
+as RFC 5952 text), opaque hosts of non-special URLs, or the empty host of
+`file:///`; `hostKind()` says which. A domain with non-ASCII characters
+goes through UTS #46 (the IDNA mapping table of Unicode 17.0.0, in
+`idna_table.bi`: case folding, compatibility forms, ignored and
+disallowed code points) and Punycode into `xn--` labels;
+`domainToAscii` and `domainToUnicode` do that on their own, and
+`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the NFC
+normalization of the mapped domain (input already in NFC, which is
+nearly all of it, is unaffected) and the bidi rule of RFC 5893.
+
+The setters (`setProtocol`, `setHost`, `setPort`, `setPathname`,
+`setSearch`, `setHash`, ...) run the parser from the state for their
+part, as the URL API's do: a value that doesn't fit is ignored (a special
+scheme can't become a non-special one, a URL without a host takes no
+port). `setHref` reports a parse failure. Query parameters are the
+query read and written as `application/x-www-form-urlencoded` pairs, as
+`URLSearchParams` has them: `params()`, `param(name) : str?` (the first),
+`paramAll`, `hasParam`, and `setParam` (replaces the first, drops the
+rest), `appendParam`, `deleteParam`, `setParams`, `sortParams`, which
+rewrite the whole query. `formEncode`/`formDecode` do the same on text,
+and `percentEncode(s, set)` encodes with any of the standard's sets
+(`EncodeSet.C0Control`, `Fragment`, `Query`, `SpecialQuery`, `Path`,
+`Userinfo`, `Component`, `Form`; `Form` writes spaces as `+`).
+
+The tests run every case of the web-platform-tests `urltestdata.json`
+(904) and `setters_tests.json` (284), and the `toascii.json` cases that
+need neither NFC nor the bidi rule (77 of 87). `std.net.http` keeps its
+own small `Url` for requests.
 
 ## Processes
 
