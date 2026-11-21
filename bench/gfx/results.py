@@ -3,6 +3,8 @@
 case metric value unit) into Markdown tables, one per backend: each metric
 for std.gfx and bgfx side by side, with std.gfx's value as a share of
 bgfx's (below 1.00 is faster for times, above 1.00 is faster for rates).
+std.gfx's sorted submit cases are set against bgfx's case of the same
+name without ", sorted", since bgfx sorts every view.
 
     python3 bench/gfx/results.py out/windows.tsv [more.tsv ...]
 """
@@ -39,6 +41,9 @@ def main(paths):
                 continue
             ours = libs.get("bismuth")
             theirs = libs.get("bgfx")
+            if theirs is None and case.endswith(", sorted"):
+                # bgfx always sorts: its in-order case is the one to compare with
+                theirs = rows.get((be, bench, case[: -len(", sorted")], metric), {}).get("bgfx")
             unit = (ours or theirs)[1]
             fmt = lambda v: "—" if v is None else f"{num(v[0])} {unit}"
             ratio = "—"

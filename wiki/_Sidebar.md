@@ -8,6 +8,7 @@
 - [Inheritance and components](Inheritance-and-Components.md)
 - [For C++ programmers](Coming-From-CPP.md)
 - [Concurrency](Concurrency.md)
+- [Design patterns](Design-Patterns.md)
 
 **Libraries**
 - [Standard library](Standard-Library.md)
@@ -18,7 +19,7 @@
 - [3D models](3D-Models.md)
 - [Dates and times](Dates-and-Times.md)
 - [Command-line flags](Command-Line-Flags.md)
-- [Hashing, random numbers and UUIDs](Hashing-and-Random.md)
+- [Hashing, encryption and signatures](Hashing-and-Random.md)
 - [Windows and graphics](Graphics-and-Windows.md)
 - [User interfaces](User-Interfaces.md)
 - [Gamepads](Gamepads.md)

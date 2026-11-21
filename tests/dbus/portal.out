@@ -1,0 +1,11 @@
+portal name: 1
+portal: CreateSession a{sv} token <'bismuth_create'>
+portal: SelectSources oa{sv} on the session true: types <uint32 1> multiple <false> cursor_mode <uint32 2>
+portal: Start osa{sv} parent ''
+portal: OpenPipeWireRemote oa{sv}
+portal: Session.Close on the session true
+example: ScreenCast portal version 5, sources 3, cursor modes 7
+example: session /org/freedesktop/portal/desktop/session/1_1/bismuth_session
+example: stream: PipeWire node 42, 1920x1080
+example: PipeWire remote: a descriptor true
+portal: done

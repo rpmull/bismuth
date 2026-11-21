@@ -1,0 +1,7 @@
+echo hello from 0
+echo hello from 1
+echo hello from 2
+echo hello from 3
+echo hello from 4
+refused when nobody listens: true
+abstract: echo hello from 9, no file: true

@@ -1,4 +1,4 @@
-OpenSSL loaded: true
+TLS available: true
 version true tls true
 secure hello
 end: 0

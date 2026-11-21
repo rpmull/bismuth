@@ -82,6 +82,7 @@ const NF_NULLABLE = 256;
 const NF_DIVERGES = 512;
 const NF_ONTASK = 1024;
 const NF_ASERR = 2048;
+const NF_INPLACE = 4096;   // a for loop advances its iterator variable itself
 
 // const value kinds
 const CV_INT = 0;
@@ -234,9 +235,20 @@ struct Checker {
     int env;
     int selfType;
     int unsafeN;
+    // the integer literal being checked as the operand of a unary minus
+    // (-128 fits in i8 although 128 does not); -1 for none
+    int negLit;
     int symID;
     int lastAlign;
     int lastRet;
+    // structs whose layout is being computed, innermost last: one met again
+    // contains itself by value (through a generic struct, as Page<S> in S)
+    List<int> laying;
+    // copy warnings on by-value parameters, held until checkAll knows which
+    // functions are used as values (whose type fixes the parameter mode)
+    List<int> cwNode;
+    List<int> cwFn;
+    List<str> cwMsg;
 
     int resultDecl;
     int strbufDecl;
@@ -332,7 +344,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, symID: 0, lastAlign: 1, lastRet: 0,
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
@@ -448,6 +460,26 @@ impl Checker {
             ref sb.write("\n");
         }
         sb.str()
+    }
+
+    // errorCount is the number of errors formatDiags shows: an error
+    // reported twice at the same place (a constant checked at each use)
+    // counts once.
+    fn errorCount(view self) : int {
+        var seen = util.StrMap.new();
+        var n = 0;
+        var k = 0;
+        while k < self.dMsg.len() {
+            if !self.dWarn[k] {
+                let line = "{self.dFile[k]}:{self.dLine[k]}:{self.dCol[k]}: {self.dMsg[k]}";
+                if !seen.has(line) {
+                    ref seen.put(line, 1);
+                    n += 1;
+                }
+            }
+            k += 1;
+        }
+        n
     }
 
     fn diagLess(view self, int a, int b) : bool {
@@ -1980,6 +2012,13 @@ impl Checker {
     // layoutStruct places the struct's own fields after its header (the
     // vtable pointer, or the whole base) and sets its size and alignment.
     fn layoutStruct(ref self, int s) : bool {
+        ref self.laying.push(s);
+        let ok = ref self.layoutFields(s);
+        ref self.laying.pop();
+        ok
+    }
+
+    fn layoutFields(ref self, int s) : bool {
         let si = self.ty.info[s];
         var off = 0;
         var maxA = 1;
@@ -2479,6 +2518,13 @@ impl Checker {
         self.mod = -1;
         ref self.drain();
         ctask.checkTaskSharing(ref self);
+        // a function used as a value keeps its parameter modes: no advice
+        var i = 0;
+        while i < self.cwNode.len() {
+            if self.scPaths[self.universe].get("cexpr:fnval{self.cwFn[i]}") < 0 { ref self.diag(self.cwNode[i], self.cwMsg[i], true); }
+            i += 1;
+        }
+        ref self.cwNode.clear();
     }
 
     fn hasMethods(view self, int sd) : bool {
@@ -2648,8 +2694,10 @@ impl Checker {
             ref self.lintName(p, self.tr.s[p], "var");
             if self.tr.b[p] == ast.M_VALUE && fl & ast.FN_EXTERNC == 0 {
                 let sz = ref self.sizeOf(pt);
-                if sz > 64 {
-                    ref self.warnf(p, "parameter {self.tr.s[p]} copies {sz} bytes; consider `view {self.typeStr(pt)} {self.tr.s[p]}`");
+                if sz > 64 && !(self.mod >= 0 && self.mIsStd[self.mod]) {
+                    ref self.cwNode.push(p);
+                    ref self.cwFn.push(fd);
+                    ref self.cwMsg.push("parameter {self.tr.s[p]} copies {sz} bytes; consider `view {self.typeStr(pt)} {self.tr.s[p]}`");
                 }
             }
             if self.tr.c[p] >= 0 {
@@ -2847,6 +2895,13 @@ impl Checker {
             return types.alignUp(off, maxA);
         }
         if k == types.T_STRUCT {
+            if self.laying.contains(t) {
+                let si0 = self.ty.info[t];
+                let d = self.ty.sDecl[si0];
+                let sn = self.typeStr(t);
+                if d >= 0 { ref self.errf(d, "struct {sn} contains itself by value through {self.typeStr(self.laying[self.laying.len() - 1])}; use Shared<{sn}> (or Shared<{sn}>? for an optional link)"); }
+                return -1;
+            }
             ref self.resolveStruct(t);
             let si = self.ty.info[t];
             if self.ty.sSize[si] < 0 { return -1; }

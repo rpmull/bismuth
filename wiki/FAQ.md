@@ -111,6 +111,9 @@ unwrapped result, use parentheses: `(fs.readText(p)?).len`.
 That's the pre-November-2026 function syntax. Run `bic fmt --fix -w .` to
 rewrite it.
 
+**`Rc is now called Shared` (warning)**
+`Rc<T>` was renamed `Shared<T>`; `bic fmt --fix -w .` rewrites it too.
+
 **`@hot: hot reload is not implemented yet`**
 A warning, not an error: the function compiles normally. See the
 [Roadmap](Roadmap.md#in-the-spec-not-implemented-yet).
@@ -130,11 +133,11 @@ Put `libfoo.so` / `foo.dll` / `libfoo.dylib` beside the executable (or
 beside the `.bi` file for `bic run`). Linux executables search their own
 directory first (RUNPATH `$ORIGIN`).
 
-**TLS calls return `Unsupported`.**
-OpenSSL isn't installed where the program runs. Install OpenSSL 3 (or 1.1),
-or point `BISMUTH_LIBSSL` and `BISMUTH_LIBCRYPTO` at the libraries. On
-Windows, also give `caFile` or set `SSL_CERT_FILE`, since OpenSSL there has
-no CA store.
+**TLS fails with "certificate verify failed: unknown issuer".**
+The server's certificate does not chain to a CA the system trusts (a
+private CA, or a self-signed certificate). Give the CA with `caFile` or
+`roots`, or pin the server's key with `tls.Verifier.pinned`. TLS itself
+needs no library: it is written in Bismuth.
 
 **`gfx.open` fails with `Unavailable`.**
 The GPU driver or API isn't present (no Vulkan loader on Linux, for
@@ -142,8 +145,10 @@ example). The error says which. Try `BISMUTH_GFX=d3d11` on Windows, which
 also works in VMs through WARP.
 
 **`window.open` fails with `NoDisplay`.**
-There's no display server (an SSH session or a container). Set `DISPLAY`,
-or run under `Xvfb` for testing.
+There's no display server (an SSH session or a container). On Linux,
+`window` uses Wayland when `WAYLAND_DISPLAY` is set and X11 otherwise
+(`BISMUTH_WINDOW=x11` or `wayland` forces one). Set `WAYLAND_DISPLAY` or
+`DISPLAY`, or run under `Xvfb` for testing.
 
 **Output from a C library and from `print` comes out of order.**
 They use separate buffers. Let one side do the printing, or flush C's

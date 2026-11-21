@@ -1091,23 +1091,38 @@ impl Parser {
         if ref self.accept(lexer.K_AWAIT) { flags = flags | ast.FOR_AWAIT; }
         var iters = List<int>();
         var index = "";
+        // for (k, v) in pairs: each tuple pattern is a hidden loop variable
+        // that a let (k, v) at the top of the body unpacks
+        var unpacks = List<int>();
         while true {
             let it = ref tr.node(ast.N_FORITER, self.pos());
-            var nm = ref self.ident();
-            if !parallel && self.kind() == lexer.P_COMMA && self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN {
-                // for i, x in xs
-                ref self.adv();
-                index = nm;
+            var nm = "";
+            if self.kind() == lexer.P_LPAREN {
+                nm = ref self.forTuple(ref tr, ref unpacks);
+            } else {
                 nm = ref self.ident();
+                if !parallel && self.kind() == lexer.P_COMMA && (self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN || self.tuplePatternAt(1)) {
+                    // for i, x in xs; for i, (a, b) in xs
+                    ref self.adv();
+                    index = nm;
+                    if self.kind() == lexer.P_LPAREN {
+                        nm = ref self.forTuple(ref tr, ref unpacks);
+                    } else {
+                        nm = ref self.ident();
+                    }
+                }
             }
             ref self.expect(lexer.K_IN, "'in'");
-            if ref self.accept(lexer.K_REF) { flags = flags | ast.FOR_REF; }
+            if ref self.accept(lexer.K_REF) {
+                flags = flags | ast.FOR_REF;
+                if unpacks.len() > 0 { ref self.failAt(self.nodeOff(tr, unpacks[0]), "for ref cannot unpack a tuple; bind the element and unpack it in the body"); }
+            }
             self.noStruct += 1;
             tr.a[it] = ref self.expr(ref tr);
             self.noStruct -= 1;
             tr.s[it] = nm;
             ref iters.push(it);
-            if self.kind() == lexer.P_COMMA && self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN {
+            if self.kind() == lexer.P_COMMA && (self.kindAt(1) == lexer.T_IDENT && self.kindAt(2) == lexer.K_IN || self.tuplePatternAt(1)) {
                 ref self.adv();
                 continue;
             }
@@ -1138,6 +1153,16 @@ impl Parser {
             }
         }
         let body = ref self.parseBlock(ref tr);
+        if unpacks.len() > 0 {
+            var stmts = List<int>();
+            for u in unpacks { ref stmts.push(u); }
+            var j = 0;
+            while j < tr.count(body) {
+                ref stmts.push(tr.kid(body, j));
+                j += 1;
+            }
+            ref tr.setList(body, stmts);
+        }
         let first = iters[0];
         let x = tr.a[first];
         var n = -1;
@@ -1167,6 +1192,45 @@ impl Parser {
         ref tr.setList(n, rest);
         ref tr.setList2(n, extras);
         n
+    }
+
+    // tuplePatternAt reports whether the tokens from k on are a tuple
+    // pattern followed by in: ( name, name, ... ) in
+    fn tuplePatternAt(view self, int k) : bool {
+        if self.kindAt(k) != lexer.P_LPAREN { return false; }
+        var j = k + 1;
+        while self.kindAt(j) == lexer.T_IDENT {
+            j += 1;
+            if self.kindAt(j) == lexer.P_RPAREN { return self.kindAt(j + 1) == lexer.K_IN; }
+            if self.kindAt(j) != lexer.P_COMMA { return false; }
+            j += 1;
+        }
+        false
+    }
+
+    // forTuple parses a for loop's tuple pattern (a, b, ...), adds to
+    // unpacks the let that unpacks it, and returns the hidden name of the
+    // loop variable it unpacks (one no source can spell).
+    fn forTuple(ref self, ref ast.Ast tr, ref List<int> unpacks) : str {
+        let n = ref tr.node(ast.N_LET, self.pos());
+        let hidden = "_for({self.p})";
+        ref self.adv();
+        var names = List<int>();
+        while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+            let nn = ref tr.node(ast.N_NAME, self.pos());
+            tr.s[nn] = ref self.ident();
+            ref names.push(nn);
+            if !ref self.accept(lexer.P_COMMA) { break; }
+        }
+        ref self.expect(lexer.P_RPAREN, "')'");
+        if names.len() < 2 { ref self.failAt(self.nodeOff(tr, n), "a tuple pattern needs at least two names"); }
+        ref tr.setList(n, names);
+        tr.f[n] = 1;
+        let v = ref tr.node(ast.N_NAME, tr.pos[n]);
+        tr.s[v] = hidden;
+        tr.b[n] = v;
+        ref unpacks.push(n);
+        hidden
     }
 
     fn letStmt(ref self, ref ast.Ast tr) : int {
@@ -1500,8 +1564,18 @@ impl Parser {
         if k == lexer.K_AWAIT {
             ref self.adv();
             let n = ref tr.node(ast.N_AWAIT, ps);
+            // await ref obj.method(): an async method that changes its receiver
+            let isRef = ref self.accept(lexer.K_REF);
             let p0 = ref self.primary(ref tr);
-            tr.a[n] = ref self.postfix(ref tr, p0, true);
+            let x = ref self.postfix(ref tr, p0, true);
+            if isRef {
+                if tr.kind[x] == ast.N_CALL {
+                    tr.f[x] = 1;
+                } else {
+                    ref self.failAt(ps % 4294967296, "`await ref` must be followed by a call: await ref obj.method()");
+                }
+            }
+            tr.a[n] = x;
             return ref self.postfix(ref tr, n, false);
         }
         if k == lexer.K_SPAWN {
@@ -2010,23 +2084,11 @@ impl Parser {
                     }
                 }
                 var sub = Parser { t: mem.take(toks), p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: self.soft, rel: self.nested, relLine: rl, relCol: rc };
-                // Go reports the interpolation's lexing errors at their
-                // positions in its text
+                // the interpolation's lexing errors, at their place in the
+                // source (sub positions its text as its tokens are)
                 var k2 = 0;
                 while k2 < lexOffs.len() {
-                    var rl = 0;
-                    var rc = 0;
-                    var q = 0;
-                    while q < lexOffs[k2] && q < exprText.len() {
-                        if exprText.byteAt(q) == 10 {
-                            rl += 1;
-                            rc = 0;
-                        } else {
-                            rc += 1;
-                        }
-                        q += 1;
-                    }
-                    ref self.failAt(ast.REL_POS + rl * 65536 + rc, lexMsgs[k2]);
+                    ref self.failAt(sub.offOf(lexOffs[k2]), lexMsgs[k2]);
                     k2 += 1;
                 }
                 if toks.kind.len() == 1 && !self.soft { ref self.fail("empty interpolation \{}; write \{\{}\} for literal braces"); }

@@ -1,0 +1,20 @@
+2048 pkcs1 re-encodes true
+2048 pkcs8 re-encodes true
+2048 pkcs8 and pkcs1 agree true
+2048: 2048 bits
+  pkcs1v15 sha-256 as openssl true verifies true
+  pkcs1v15 sha-512 as openssl true verifies true
+  pss sha-256 verifies true salted true other message false
+  pss sha-384 verifies true
+1025: 1025 bits
+  pkcs1v15 sha-256 as openssl true verifies true
+  pkcs1v15 sha-512 as openssl true verifies true
+  pss sha-256 verifies true salted true other message false
+  pss sha-384 verifies true
+1025 with q > p: 1025 bits
+  pkcs1v15 sha-256 as openssl true verifies true
+  pkcs1v15 sha-512 as openssl true verifies true
+  pss sha-256 verifies true salted true other message false
+  pss sha-384 verifies true
+  re-encodes true
+corrupt qinv refused true

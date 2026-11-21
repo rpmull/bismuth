@@ -23,6 +23,9 @@ struct Profile {
     bool size;
     bool g;
     bool unchecked;
+    // consume lets writeExe free the module's function bodies as it emits
+    // them (the driver builds a module once; tests build one twice)
+    bool consume = false;
 }
 
 fn profileNamed(view str n) : Profile {
@@ -217,6 +220,7 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
     opts.size = p.size;
     opts.framePointer = framePointers(p);
     opts.debugInfo = p.g;
+    opts.freeBodies = p.consume;
     opts.os = target;
     opts.arch = arch;
     opts.name = baseName(path);

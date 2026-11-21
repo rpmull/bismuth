@@ -85,12 +85,15 @@ struct Lfn {
     bool isMain;
     int pos;
     List<bool> orphan;
+    // tail: the if, match or block being lowered as the function's result,
+    // whose value may move a local out (nothing reads the local after)
+    int tail;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
     Lfn {
         fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
-        allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(),
+        allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
     }
 }
 
