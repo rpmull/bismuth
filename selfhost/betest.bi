@@ -2,7 +2,7 @@
 // program with the Bismuth frontend (or, with -ir, reads IR text such as
 // `bic ir` prints), compiles it with mbe and writes the executable:
 //
-//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows] FILE OUT
+//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] FILE OUT
 //
 // The options are those Go's bic gives the backend for the level (see
 // cmd/bic/codegen.go): frame pointers at -O0 and -O1. -mir prints each
@@ -40,11 +40,12 @@ fn main() {
         else if a == "-mir" { dump = true; }
         else if a == "-g" { g = true; }
         else if a == "-windows" { target = "windows"; }
+        else if a == "-macos" { target = "darwin"; }
         else { ref files.push(a); }
         i += 1;
     }
     if files.len() != 2 {
-        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows] FILE OUT\n");
+        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] FILE OUT\n");
         os.exit(2);
     }
     let path = files[0];

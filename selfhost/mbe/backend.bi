@@ -17,6 +17,7 @@ import mx86.asm;
 import melf.elf;
 import mpe.pe;
 import mpe.rsrc;
+import mmacho.macho;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
@@ -358,7 +359,18 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         let l = pe.linkDebug(ref p, libIdx, libs, cfg);
         return Output { img: l.img, pdb: l.pdb };
     }
-    if opts.os == "darwin" { panic("not ported: Mach-O executables (macOS)"); }
+    if opts.os == "darwin" {
+        var libIdx = util.StrMap.new();
+        var libs = List<str>();
+        for f in m.funcs {
+            if f.linkage == ir.LINK_IMPORT {
+                ref libIdx.put(f.name, libs.len());
+                ref libs.push(f.lib);
+            }
+        }
+        let needed = p.needed;
+        return Output { img: macho.link(ref p, libIdx, libs, needed, opts.name), pdb: List<u8>() };
+    }
     panic("backend: unknown target OS \"{opts.os}\"");
     Output { img: List<u8>(), pdb: List<u8>() }
 }
