@@ -2,7 +2,7 @@
 // program with the Bismuth frontend (or, with -ir, reads IR text such as
 // `bic ir` prints), compiles it with mbe and writes the executable:
 //
-//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] FILE OUT
+//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] [-gui] [-app] [-icon F] [-app-name N] [-app-id I] [-app-version V] [-company C] [-copyright C] [-manifest F] FILE OUT
 //
 // The options are those Go's bic gives the backend for the level (see
 // cmd/bic/codegen.go): frame pointers at -O0 and -O1. -mir prints each
@@ -14,6 +14,7 @@ import ast;
 import mir.ir;
 import mir.parse;
 import mbe.backend;
+import app;
 import std.io.fs;
 import std.os;
 
@@ -26,6 +27,8 @@ fn main() {
     var g = false;
     var target = "";
     var files = List<str>();
+    var af = app.noAppFlags();
+    var gui = false;
     var i = 1;
     while i < args.len() {
         let a = args[i];
@@ -41,11 +44,20 @@ fn main() {
         else if a == "-g" { g = true; }
         else if a == "-windows" { target = "windows"; }
         else if a == "-macos" { target = "darwin"; }
+        else if a == "-gui" { gui = true; }
+        else if a == "-app" { af.app = true; }
+        else if a == "-icon" { i += 1; af.icon = args[i]; }
+        else if a == "-app-name" { i += 1; af.name = args[i]; }
+        else if a == "-app-id" { i += 1; af.id = args[i]; }
+        else if a == "-app-version" { i += 1; af.version = args[i]; }
+        else if a == "-company" { i += 1; af.company = args[i]; }
+        else if a == "-copyright" { i += 1; af.copyright = args[i]; }
+        else if a == "-manifest" { i += 1; af.manifest = args[i]; }
         else { ref files.push(a); }
         i += 1;
     }
     if files.len() != 2 {
-        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] FILE OUT\n");
+        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows|-macos] [-gui] [-app] [-icon F] [-app-name N] [-app-id I] [-app-version V] [-company C] [-copyright C] [-manifest F] FILE OUT\n");
         os.exit(2);
     }
     let path = files[0];
@@ -77,8 +89,22 @@ fn main() {
     opts.compDir = os.env("PWD") ?? "";
     opts.name = basename(files[1]);
     opts.dumpMIR = dump;
-    let out = files[1];
+    var out = files[1];
+    if af.app && target == "windows" { gui = true; }
+    opts.gui = gui;
+    var tgt = "linux";
+    if target != "" { tgt = target; }
+    var aerr = app.check(af, "build", tgt, "linux");
+    if aerr != "" {
+        eprint("bic: {aerr}\n");
+        os.exit(2);
+    }
     if target == "windows" {
+        opts.resources = app.winResources(af, out, gui, ref aerr);
+        if aerr != "" {
+            eprint("bic: {aerr}\n");
+            os.exit(2);
+        }
         // as bic's writeExe: the PDB beside the executable, named absolute
         var pdbPath = out;
         let dot = lastDot(out);
@@ -89,6 +115,22 @@ fn main() {
         let r = backend.compileDebug(ref m, opts);
         fs.writeBytes(out, r.img).expect("cannot write {out}");
         if r.pdb.len() > 0 { fs.writeBytes(pdbPath, r.pdb).expect("cannot write {pdbPath}"); }
+        return;
+    }
+    if target == "darwin" && af.app {
+        out = app.bundlePath(af, out, path);
+        let b = app.appBundle(af, out, ref aerr);
+        if aerr != "" {
+            eprint("bic: {aerr}\n");
+            os.exit(2);
+        }
+        opts.name = b.executable;
+        let img = backend.compile(ref m, opts);
+        let e = app.writeBundle(img, out, b);
+        if e != "" {
+            eprint("bic: {e}\n");
+            os.exit(1);
+        }
         return;
     }
     let img = backend.compile(ref m, opts);
