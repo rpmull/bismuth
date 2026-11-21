@@ -2143,9 +2143,7 @@ fn newParseErrors() : ParseErrors {
 // went wrong in pe; with soft, lexing errors are recorded there too
 // instead of ending the program.
 fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks, bool soft, ref ParseErrors pe) : int {
-    let file = tr.fileNames.len();
-    ref tr.fileNames.push(fileName);
-    ref tr.fileSrcs.push(src);
+    let file = ref tr.addFile(fileName, src);
     var lexErr = "";
     var lexOff = 0;
     var toks = lexer.Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() };

@@ -111,6 +111,12 @@ struct Checker {
     str userDir;
     str cc;                 // the C compiler import c runs ("": $CC, else cc)
     List<str> includes;     // extra include directories for import c
+    // editor tooling (Go's Config.ReadFile and the analysis): open editor
+    // text by path (an index in overlayText), and soft, which records
+    // syntax errors as diagnostics instead of ending the program
+    util.StrMap overlay;
+    List<str> overlayText;
+    bool soft;
 
     // modules
     List<str> mName;
@@ -296,6 +302,7 @@ fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
         target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, userDir: ".", cc: "", includes: List<str>(),
+        overlay: util.StrMap.new(), overlayText: List<str>(), soft: false,
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
         mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
         scParent: List<int>(), scSyms: List<util.StrMap>(), scPaths: List<util.StrMap>(), scHasPaths: List<bool>(), universe: 0, prelude: 0,
@@ -343,20 +350,8 @@ impl Checker {
             let f = p / 4294967296;
             let off = p % 4294967296;
             file = self.tr.fileNames[f];
-            let src = self.tr.fileSrcs[f];
-            line = 1;
-            col = 1;
-            if off >= ast.VIRTUAL_POS { col = off - ast.VIRTUAL_POS + 1; }
-            var i = if off >= ast.VIRTUAL_POS { off } else { 0 };
-            while i < off && i < src.len() {
-                if src.byteAt(i) == 10 {
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-                i += 1;
-            }
+            line = self.tr.lineAt(f, off);
+            col = self.tr.colAt(f, off);
         }
         ref self.dFile.push(file);
         ref self.dLine.push(line);
@@ -380,31 +375,13 @@ impl Checker {
 
     fn lineOf(view self, int node) : int {
         let p = self.tr.pos[node];
-        let src = self.tr.fileSrcs[p / 4294967296];
-        let off = p % 4294967296;
-        var line = 1;
-        if off >= ast.VIRTUAL_POS { return 1; }
-        var i = 0;
-        while i < off && i < src.len() {
-            if src.byteAt(i) == 10 { line += 1; }
-            i += 1;
-        }
-        line
+        self.tr.lineAt(p / 4294967296, p % 4294967296)
     }
 
-    // colOf is a node's column (in characters, from 1).
+    // colOf is a node's column (in bytes, from 1).
     fn colOf(view self, int node) : int {
         let p = self.tr.pos[node];
-        let src = self.tr.fileSrcs[p / 4294967296];
-        let off = p % 4294967296;
-        if off >= ast.VIRTUAL_POS { return off - ast.VIRTUAL_POS + 1; }
-        var col = 1;
-        var i = 0;
-        while i < off && i < src.len() {
-            if src.byteAt(i) == 10 { col = 1; } else { col += 1; }
-            i += 1;
-        }
-        col
+        self.tr.colAt(p / 4294967296, p % 4294967296)
     }
 
     // finalType is the type an expression ends up as: its conversion, or
@@ -784,10 +761,51 @@ impl Checker {
 
     // parse parses a file into the tree and returns its N_MODULE node.
     fn parse(ref self, str modName, str path, str src) : int {
-        let m = parser.parseFile(ref self.tr, modName, path, src, false);
+        if !self.soft {
+            let m = parser.parseFile(ref self.tr, modName, path, src, false);
+            ref self.grow();
+            return m;
+        }
+        var pe = parser.newParseErrors();
+        let m = parser.parseFileE(ref self.tr, modName, path, src, false, true, ref pe);
         ref self.grow();
+        let file = self.tr.fileNames.len() - 1;
+        if pe.bad { ref self.diagOff(file, pe.errOff, pe.errMsg); }
+        if pe.arrows > 0 { ref self.diagOff(file, pe.arrowOff, parser.arrowMessage(pe.arrows)); }
         m
     }
+
+    // diagOff reports an error at a byte offset of a parsed file.
+    fn diagOff(ref self, int file, int off, str msg) {
+        let src = self.tr.fileSrcs[file];
+        var line = 1;
+        var col = 1;
+        var i = 0;
+        while i < off && i < src.len() {
+            if src.byteAt(i) == 10 {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+            i += 1;
+        }
+        ref self.dFile.push(self.tr.fileNames[file]);
+        ref self.dLine.push(line);
+        ref self.dCol.push(col);
+        ref self.dMsg.push(msg);
+        ref self.dWarn.push(false);
+        self.errors += 1;
+    }
+
+    // readUser reads a user file: the editor's text when it has one.
+    fn readUser(view self, view str path) : str {
+        let i = self.overlay.get(path);
+        if i >= 0 { return self.overlayText[i]; }
+        fs.readText(path).or("")
+    }
+
+    fn userExists(view self, view str path) : bool { self.overlay.has(path) || fs.exists(path) }
 
     // loadMain loads the program's main file and, through its imports,
     // the modules it uses.
@@ -876,10 +894,10 @@ impl Checker {
         if self.targetOS() != "windows" { ref cands.push("{base}_unix.bi"); }
         var path = "";
         for cand in cands {
-            if path == "" && fs.exists(cand) { path = cand; }
+            if path == "" && self.userExists(cand) { path = cand; }
         }
         if path == "" { return -1; }
-        let src = fs.readText(path).or("");
+        let src = self.readUser(path);
         let m = ref self.newModule(name, self.userDir, false);
         ref self.mods.put("main:{name}", m);
         let f = ref self.parse(name, path, src);

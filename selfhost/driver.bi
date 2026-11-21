@@ -380,15 +380,20 @@ fn main() {
         eprint("{file}:0:0: error: open {file}: no such file or directory\n1 error(s)\n");
         os.exit(1);
     }
+    let timing = (os.env("BIC_TIME") ?? "") != "";
+    var t0 = core.nowNanos();
     ref c.loadMain(file, src.or(""));
+    if timing { t0 = phase("parse", t0); }
     if !c.hasErrors() { ref c.checkAll(); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
+    if timing { t0 = phase("check", t0); }
     var m = ir.newModule();
     if !c.hasErrors() {
         var L = lower.newLower(c);
         if prof.unchecked { L.checks = false; }
         if prof.g { L.debug = true; }
         ref L.lowerModule();
+        if timing { t0 = phase("lower", t0); }
         c = mem.take(L.c);
         m = mem.take(L.m);
         if !c.hasErrors() {
@@ -417,6 +422,7 @@ fn main() {
             os.exit(1);
         }
         m = mem.take(oc.m);
+        if timing { t0 = phase("optimize", t0); }
     }
     if cmd == "ir" {
         print(irp.moduleString(m).trimEnd());
@@ -466,6 +472,7 @@ fn main() {
         var exe = fl.out;
         if exe == "" { exe = exeName(file, target); }
         writeExe(ref m, exe, prof, target, arch, gui);
+        if timing { phase("backend", t0); }
         return;
     }
     eprint("unknown command \"{cmd}\"\n{USAGE}");
@@ -505,3 +512,9 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
 }
 
 extern c fn getpid() : i32;
+
+fn phase(view str name, int t0) : int {
+    let t = core.nowNanos();
+    eprint("{name}: {(t - t0) / 1000000} ms\n");
+    t
+}

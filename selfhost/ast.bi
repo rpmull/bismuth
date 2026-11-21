@@ -168,6 +168,7 @@ struct Ast {
     List<int> kids;
     List<str> fileNames;
     List<str> fileSrcs;
+    List<List<int>> lineStarts;   // per file: the offset each line starts at
 }
 
 fn newAst() : Ast {
@@ -175,7 +176,7 @@ fn newAst() : Ast {
         kind: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), e: List<int>(), f: List<int>(),
         s: List<str>(), s2: List<str>(), pos: List<int>(), lstart: List<int>(), lcount: List<int>(),
         lstart2: List<int>(), lcount2: List<int>(), kids: List<int>(),
-        fileNames: List<str>(), fileSrcs: List<str>(),
+        fileNames: List<str>(), fileSrcs: List<str>(), lineStarts: List<List<int>>(),
     }
 }
 
@@ -217,12 +218,44 @@ impl Ast {
     fn kid(view self, int n, int i) : int { self.kids[self.lstart[n] + i] }
     fn count(view self, int n) : int { self.lcount[n] }
 
+    // addFile registers a source file and its line starts; it returns the
+    // file's index.
+    fn addFile(ref self, str name, str src) : int {
+        let f = self.fileNames.len();
+        ref self.fileNames.push(name);
+        var starts = List<int>();
+        ref starts.push(0);
+        let n = src.len();
+        var i = 0;
+        while i < n {
+            if src.byteAt(i) == 10 { ref starts.push(i + 1); }
+            i += 1;
+        }
+        ref self.fileSrcs.push(src);
+        ref self.lineStarts.push(starts);
+        f
+    }
+
+    // lineAt is the line (from 1) of byte offset off in file f.
+    fn lineAt(view self, int f, int off) : int {
+        if off >= VIRTUAL_POS { return 1; }
+        lineIndex(self.lineStarts[f], clampOff(off, self.fileSrcs[f].len())) + 1
+    }
+
+    // colAt is the column (in bytes, from 1) of byte offset off in file f.
+    fn colAt(view self, int f, int off) : int {
+        if off >= VIRTUAL_POS { return off - VIRTUAL_POS + 1; }
+        let o = clampOff(off, self.fileSrcs[f].len());
+        let ls = self.lineStarts[f];
+        o - ls[lineIndex(ls, o)] + 1
+    }
+
     // where renders a node's position as "file:line:col".
     fn where(view self, int n) : str {
         let p = self.pos[n];
         let f = p / 4294967296;
         let off = p % 4294967296;
-        "{self.fileNames[f]}:{lineColOf(self.fileSrcs[f], off)}"
+        "{self.fileNames[f]}:{self.lineAt(f, off)}:{self.colAt(f, off)}"
     }
 }
 
@@ -245,4 +278,17 @@ fn lineColOf(view str src, int off) : str {
         i += 1;
     }
     "{line}:{col}"
+}
+
+fn clampOff(int off, int n) : int { if off < 0 { 0 } else if off > n { n } else { off } }
+
+// lineIndex is the index of the last line start <= o.
+fn lineIndex(view List<int> starts, int o) : int {
+    var lo = 0;
+    var hi = starts.len() - 1;
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if starts[mid] <= o { lo = mid; } else { hi = mid - 1; }
+    }
+    lo
 }
