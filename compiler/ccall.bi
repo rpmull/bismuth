@@ -788,12 +788,18 @@ struct SigInfo {
     int defMod;
     int defEnv;
     int defSelf;
+    // for a nullable expected type and a non-nullable result: the type
+    // parameters the expected type's non-null form suggests (the expected
+    // types of non-contextual arguments), and those the expected type
+    // gives (of contextual ones, and for any left unbound); -1 for none
+    int softEnv;
+    int wantEnv;
 }
 
 fn newSig() : SigInfo {
     SigInfo {
         names: List<str>(), defaults: List<int>(), ptypes: List<int>(), ret: -1, tparams: List<str>(),
-        variadic: false, defMod: -1, defEnv: -1, defSelf: -1,
+        variadic: false, defMod: -1, defEnv: -1, defSelf: -1, softEnv: -1, wantEnv: -1,
     }
 }
 
@@ -846,7 +852,15 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
         }
     }
     // the expected type can fix the return type's params: let List<int> xs = make()
-    if want >= 0 && c.ty.hasTypeParams(si.ret) {
+    if want >= 0 && c.ty.hasTypeParams(si.ret) && c.ty.kind[want] == types.T_NULLABLE && c.ty.kind[si.ret] != types.T_NULLABLE {
+        // a result widens to a nullable expected type, so that only
+        // suggests the params: the arguments decide them (let int? b =
+        // id(v) is id<int> when v is an int)
+        let tmp = ref c.newEnv();
+        if ref c.unify(si.ret, want, tmp) { si.wantEnv = tmp; }
+        let soft = ref c.newEnv();
+        if ref c.unify(si.ret, c.ty.elem[want], soft) { si.softEnv = soft; }
+    } else if want >= 0 && c.ty.hasTypeParams(si.ret) {
         let tmp = ref c.newEnv();
         if ref c.unify(si.ret, want, tmp) {
             var i = 0;
@@ -1272,6 +1286,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         i += 1;
         if a < 0 || isDefault[i - 1] || cexpr.isContextual(c, a) { continue; }
         var w = ref c.subst(pt0, inf);
+        if si.softEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.softEnv); }
         if c.ty.hasTypeParams(w) || taskElemTmpl(c, w) >= 0 {
             w = -1;
         }
@@ -1310,6 +1325,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         if a < 0 || isDefault[i - 1] || !cexpr.isContextual(c, a) { continue; }
         if c.tr.kind[a] == ast.N_LAMBDA { continue; }
         var w = ref c.subst(pt0, inf);
+        if si.wantEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.wantEnv); }
         if c.ty.hasTypeParams(w) {
             w = -1;
         }
@@ -1326,7 +1342,8 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let pt0 = si.ptypes[2 * i + 1];
         i += 1;
         if a < 0 || c.tr.kind[a] != ast.N_LAMBDA || isDefault[i - 1] { continue; }
-        let w = ref c.subst(pt0, inf);
+        var w = ref c.subst(pt0, inf);
+        if si.wantEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.wantEnv); }
         var wf = -1;
         if w >= 0 && c.ty.kind[w] == types.T_FUNC { wf = w; }
         if wf < 0 {
@@ -1337,6 +1354,15 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let t = cexpr.checkLambda(ref c, a, wf);
         if c.ty.hasTypeParams(pt0) {
             ref c.unify(pt0, t, inf);
+        }
+    }
+    if si.wantEnv >= 0 {
+        // what the arguments left open comes from the expected type
+        var k = 0;
+        while k < c.envNames[si.wantEnv].len() {
+            let nm = c.envNames[si.wantEnv][k];
+            if c.envGet(inf, nm) < 0 { ref c.envSet(inf, nm, c.envTypes[si.wantEnv][k]); }
+            k += 1;
         }
     }
     for tp in si.tparams {
