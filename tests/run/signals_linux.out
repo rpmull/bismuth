@@ -1,0 +1,3 @@
+SIGUSR1 SIGHUP
+shutdown on SIGTERM
+still running
