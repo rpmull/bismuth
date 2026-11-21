@@ -316,6 +316,19 @@ fn main() : void ! ssh.SshError {
         Err(e) => print("sleep: {e.message()}"),
     }
 
+    // a writer waiting on a full window ends when the connection closes
+    let c5 = await login(port, ssh.Algorithms {})?;
+    var stuck = await c5.openSession()?;
+    await stuck.exec("sleep")?;
+    let w = spawn writeAndEof(stuck, pattern(8000000));
+    let waited = sleep(300.ms);
+    print("writer blocked: {!w.done()}");
+    c5.close();
+    match await w {
+        Ok(v) => print("the blocked writer finished"),
+        Err(e) => print("blocked writer: {e.message()}"),
+    }
+
     c.close();
     match await c.exec("echo closed") {
         Ok(o) => print("exec after close"),

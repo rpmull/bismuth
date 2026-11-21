@@ -45,6 +45,7 @@ struct Core {
     int txSeq;
     int txBytes;
     int txPackets;
+    int writing;            // 1 while a packet is being written (atomic)
     bool kexSending;        // our KEXINIT is out, our NEWKEYS is not
     bool kexActive;         // a key exchange has started and not finished
     List<u8> ourKexInit;
@@ -136,7 +137,7 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
         localVersion: VERSION, remoteVersion: "", algs: Algorithms {}, host: "", port: 22,
         hostCheck: (str h, int p, PublicKey k) => false, scfg: ServerConfig.new([]),
         keepaliveNs: 0, keepaliveMax: 3, rekeyBytes: REKEY_BYTES, rekeyNs: REKEY_NANOS,
-        tx: noCipher(), txSeq: 0, txBytes: 0, txPackets: 0, kexSending: false, kexActive: false,
+        tx: noCipher(), txSeq: 0, txBytes: 0, txPackets: 0, writing: 0, kexSending: false, kexActive: false,
         ourKexInit: List<u8>(), deferred: List<List<u8>>(), padRng: rng,
         rx: noCipher(), rxSeq: 0, rxBytes: 0, rxPackets: 0, rxTotal: 0, inb: ByteQueue.new(),
         rxNext: noCipher(), rxNextReady: false,
@@ -240,8 +241,11 @@ fn fail(*Core c, SshError e) unsafe {
 }
 
 // sendDisconnect sends SSH_MSG_DISCONNECT, skipping the wait for a key
-// exchange (it may go out at any time).
+// exchange (it may go out at any time). When a writer is stuck in the
+// middle of a packet (the peer is not reading), it is skipped: the
+// socket's shutdown then frees that writer.
 fn sendDisconnect(*Core c, int reason, str why) unsafe {
+    if core.atomicLoad(mem.addr(c[0].writing)) != 0 { return; }
     var w = Writer.msg(MSG_DISCONNECT);
     ref w.uint32(reason);
     ref w.text(why);
@@ -352,7 +356,10 @@ fn writePacketLocked(*Core c, *u8 payload, int n) : void ! SshError unsafe {
     ref c[0].padRng.xorRaw(pp, pp, pad);
     ref c[0].tx.seal(c[0].txSeq, buf, 4 + len);
     let pkt = List<u8>.fromRaw(buf, total, total);
-    match await c[0].stream.writeAll(pkt) {
+    core.atomicStore(mem.addr(c[0].writing), 1);
+    let wr = await c[0].stream.writeAll(pkt);
+    core.atomicStore(mem.addr(c[0].writing), 0);
+    match wr {
         Ok(v) => {},
         Err(e) => { return netError(e); },
     }

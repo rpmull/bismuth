@@ -49,4 +49,6 @@ remote forward: echo remote 0
 remote forward: echo remote 1
 cancelled forward: closed
 sleep: ssh: timed out
+writer blocked: true
+blocked writer: ssh: closed
 after close: ssh: closed

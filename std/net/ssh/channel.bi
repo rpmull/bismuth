@@ -133,8 +133,8 @@ fn openChannel(*Core c, view str kind, view List<u8> extra, int deadline) : int 
         match waitStep(c, deadline) {
             Ok(v) => {},
             Err(e) => {
-                // a late answer finds the slot failed and closes it
-                c[0].chans[id].state = CH_FAILED;
+                // abandoned: a late confirmation closes the channel, a
+                // late failure frees it
                 c[0].chans[id].handles = 0;
                 core.syncUnlock(c[0].sync);
                 return e;
