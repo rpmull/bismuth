@@ -235,6 +235,9 @@ struct Checker {
     int env;
     int selfType;
     int unsafeN;
+    // the integer literal being checked as the operand of a unary minus
+    // (-128 fits in i8 although 128 does not); -1 for none
+    int negLit;
     int symID;
     int lastAlign;
     int lastRet;
@@ -338,7 +341,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(),

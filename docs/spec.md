@@ -94,6 +94,8 @@ let d = u8(300);        // error at compile time: 300 does not fit in u8
 let e = u8.wrap(300);   // ok, explicit wrapping
 ```
 
+A float converts to an integer type by truncating toward zero, and panics when the truncated value does not fit (or is NaN): `u8(255.9)` is 255, `u8(256.0)` panics. `T.clamp(x)` and `T.check(x)` treat a float the same way, and NaN as below the range. Shift counts are taken modulo the operand's width, in constants as at run time, and constants of type `u64` above `int`'s range divide, compare and shift right as unsigned.
+
 ### Ranged and distinct types
 
 A ranged type is checked wherever a value enters it. A distinct type has the same layout as its base but cannot be mixed with it.
