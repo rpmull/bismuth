@@ -262,6 +262,9 @@ struct Checker {
     List<int> spawns;
     List<int> lambdas;
     List<int> parFors;
+    // iterating: the iterables (places) of the for loops being checked,
+    // innermost last; changing one in its loop's body is an error
+    List<int> iterating;
     List<str> links;
     List<int> structList;
     List<int> enumList;
@@ -348,7 +351,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
-        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
+        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
@@ -2091,7 +2094,7 @@ impl Checker {
         }
         self.ty.sBase[si] = bt;
         ref self.ty.sSubs[bi].push(s);
-        for f in self.ty.sFields[bi] { ref self.ty.sFields[si].push(f); }
+        for f in self.ty.sFields[bi].clone() { ref self.ty.sFields[si].push(f); }
     }
 
     // ownMethodNames lists the names of the methods declared on s itself.
@@ -2128,8 +2131,8 @@ impl Checker {
         if b >= 0 {
             ref self.resolveVirtuals(b);
             let bi = self.ty.info[b];
-            for x in self.ty.sSlots[bi] { ref self.ty.sSlots[si].push(x); }
-            for x in self.ty.sImpls[bi] { ref self.ty.sImpls[si].push(x); }
+            for x in self.ty.sSlots[bi].clone() { ref self.ty.sSlots[si].push(x); }
+            for x in self.ty.sImpls[bi].clone() { ref self.ty.sImpls[si].push(x); }
         }
         let names = sortStrs(self.ownMethodNames(s));
         for name in names {

@@ -326,6 +326,8 @@ enum Shape {
 
 `for x in it` works on any value with `next(ref self) : T?` (or an `iter()` that returns one) and runs until `next` returns null. When `it` is a `var` (or a `ref` parameter) the loop advances that variable itself, so whatever the iterator records while running is there after the loop and a `break` leaves it where it stopped; over any other expression it iterates a copy.
 
+A loop over a collection that is a variable or field (`for x in xs`, `for k, v in m`, `for x in s.items`) holds the addresses of its elements, so the body may not change the collection: calling a `ref` method on it (`ref xs.push(...)`, `ref m.remove(k)`), passing it by `ref`, or assigning it or anything that holds it (`s = ...` in a loop over `s.items`) is an error, since growing, shrinking or replacing it frees the storage the loop is reading. Writing its elements (`xs[i] = ...`, `for x in ref xs`) is fine. Collect the changes and apply them after the loop, or loop over a copy (`for x in xs.clone()`). Indexes other than two different integer literals count as the same element, so `for x in ll[i]` may not change `ll[j]` either. What a `ref` method of a struct that holds the collection does to it is not checked.
+
 ### Match
 
 `match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.

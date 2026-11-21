@@ -938,6 +938,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                         ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} on a temporary value");
                     } else {
                         cstmt.checkMutablePlace(ref c, mx, call, "mutate");
+                        cstmt.checkIterChange(ref c, mx, call, false);
                     }
                 }
             } else {
@@ -1396,6 +1397,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
                 if !c.ty.isNullable(pt) || !cnarrow.narrowedWhole(ref c, a, a, "pass by ref") {
                     cstmt.checkMutablePlace(ref c, a, a, "pass by ref");
                 }
+                cstmt.checkIterChange(ref c, a, a, false);
             }
         } else {
             if refs[ii] {
