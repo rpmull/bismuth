@@ -175,23 +175,26 @@ fn serveRequest(Server srv, *Box b, ref Reader r, int firstType) : void ! H3Erro
         (ref sr.send(http.Response.text(501, "CONNECT is not served\n")))?;
         return;
     }
-    let app = srv.app;
-    if app != null {
-        let body = (ref sr.readAll(b[0].opts.maxBodyBytes))?;
-        var full = sr.head;
-        full.body = bytesToStr(body);
-        let resp = app.handle(full);
-        (ref sr.send(resp))?;
-    } else {
-        let handler = srv.handler;
-        handler(ref sr);
-        if !sr.finished {
-            if !sr.responded {
-                (ref sr.send(http.Response.text(500, "no response\n")))?;
-            } else {
-                (ref sr.finish())?;
+    // an http.Server holds functions, so its nullable is matched, not compared
+    match srv.app {
+        null => {
+            let handler = srv.handler;
+            handler(ref sr);
+            if !sr.finished {
+                if !sr.responded {
+                    (ref sr.send(http.Response.text(500, "no response\n")))?;
+                } else {
+                    (ref sr.finish())?;
+                }
             }
-        }
+        },
+        app => {
+            let body = (ref sr.readAll(b[0].opts.maxBodyBytes))?;
+            var full = sr.head;
+            full.body = bytesToStr(body);
+            let resp = app.handle(full);
+            (ref sr.send(resp))?;
+        },
     }
     // what the client may still send of a body nobody read is refused
     if !sr.r.eof { r.s.stopSending(H3_NO_ERROR); }

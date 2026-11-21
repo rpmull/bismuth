@@ -5,8 +5,10 @@
 # Everywhere a backend opens, tests/gpu/gfxdraw.bi draws on a headless
 # device with each of the host's backends (Vulkan; Direct3D 12 and 11 on
 # Windows; Metal on macOS) and its pixels are compared with
-# tests/gpu/draw.bi's CPU rasterizer; headless devices need no desktop,
-# so this runs in a Windows service session too. Windows: the window event test
+# tests/gpu/draw.bi's CPU rasterizer, and tests/gpu/gfxmore.bi runs its
+# checks of compute passes, storage buffers, mipmaps, MSAA, depth
+# sampling, sorted passes, parallel translation and GPU timing; headless
+# devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
@@ -97,12 +99,36 @@ gfxdraw() {
               s != "" && NF == 6 { split(cpu[s " " $1 " " $2], c, " ");
                 for (i = 3; i <= 6; i++) if ($i - c[i] > 1 || c[i] - $i > 1) { print "FAIL " s " pixel " $1 "," $2 ": " $0 " want " cpu[s " " $1 " " $2]; break } }' \
           "$out/draw.txt" "$out/gfxdraw.txt")
-  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 15 ]; then
+  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 16 ]; then
     bad "gfxdraw, $be ($adapter)"
     echo "$diff"
     cat "$out/gfxdraw.err"
   else
     ok "gfxdraw, $be ($adapter): pixels match the CPU, $(grep -c '^ok' <<<"$diff") checks, $(grep '^source compiles' "$out/gfxdraw.txt")"
+  fi
+}
+
+# gfxmore <backend>: tests/gpu/gfxmore.bi on a headless device, every
+# check ok
+gfxmore() {
+  local be=$1 exe=$out/gfxmore
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=$exe.exe ;; esac
+  if [ ! -x "$exe" ]; then
+    "$bic" build --no-lint -o "$exe" tests/gpu/gfxmore.bi || { bad "tests/gpu/gfxmore.bi does not build"; return; }
+  fi
+  BISMUTH_GFX=$be "$exe" 2>"$out/gfxmore.err" | tr -d '\r' >"$out/gfxmore.txt"
+  if grep -q '^skip:' "$out/gfxmore.txt"; then
+    echo "skip  gfxmore, $be: $(head -1 "$out/gfxmore.txt")"
+    return
+  fi
+  local adapter n
+  adapter=$(tr -d '\r' <"$out/gfxmore.err" | sed -n 's/^adapter: //p')
+  n=$(grep -c '^ok' "$out/gfxmore.txt")
+  if grep -q '^FAIL' "$out/gfxmore.txt" || [ "$n" -lt 23 ]; then
+    bad "gfxmore, $be ($adapter)"
+    cat "$out/gfxmore.txt" "$out/gfxmore.err"
+  else
+    ok "gfxmore, $be ($adapter): $n checks"
   fi
 }
 
@@ -128,7 +154,7 @@ shadercache() {
 
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    for be in vulkan d3d12 d3d11; do gfxdraw $be; done
+    for be in vulkan d3d12 d3d11; do gfxdraw $be; gfxmore $be; done
     # bic on Windows precompiles HLSL: packages carry DXBC and D3D loads it
     if [ -s "$out/shaders/colorVs.dxbc" ] && grep -q '^source compiles: 0$' "$out/gfxdraw.txt"; then
       ok "precompiled DXBC: bic shader wrote colorVs.dxbc and gfxdraw, d3d11 compiled no HLSL"
@@ -177,6 +203,7 @@ case "$(uname -s)" in
         for be in vulkan d3d12 d3d11; do
           if [ $be = vulkan ] && [ ! -f "${SYSTEMROOT:-C:/Windows}/System32/vulkan-1.dll" ]; then continue; fi
           frames "examples/$ex, $be" "${exrun[@]}" --backend $be
+          [ $ex = triangle ] && frames "examples/triangle, $be, 4x MSAA" "${exrun[@]}" --backend $be --samples 4
         done
       done
       # the --app build: GUI subsystem, per-monitor-v2 and UTF-8 manifest,
@@ -196,13 +223,14 @@ case "$(uname -s)" in
     for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do ls "$d"/*.json >/dev/null 2>&1 && vulkan=1; done
     [ -n "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && vulkan=1
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
-    [ $vulkan = 1 ] && [ $native = 1 ] && gfxdraw vulkan
+    if [ $vulkan = 1 ] && [ $native = 1 ]; then gfxdraw vulkan; gfxmore vulkan; fi
     if command -v xvfb-run >/dev/null && [ $vulkan = 1 ] && [ $native = 1 ]; then
       frames "examples/window, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/window" --backend vulkan
       for ex in triangle sprites ui; do
         "$bic" build --no-lint -o "$out/$ex" "examples/$ex/main.bi"
         frames "examples/$ex, Vulkan under Xvfb (X11)" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/$ex" --backend vulkan
       done
+      frames "examples/triangle, Vulkan under Xvfb (X11), 4x MSAA" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/triangle" --backend vulkan --samples 4
     else
       echo "skip  examples/window under Xvfb: needs xvfb-run and a Vulkan driver (mesa-vulkan-drivers)"
     fi
@@ -248,6 +276,7 @@ case "$(uname -s)" in
     ;;
   Darwin)
     gfxdraw metal
+    gfxmore metal
     "$bic" build --no-lint -o "$out/window" examples/window/main.bi
     frames "examples/window, Metal" "$out/window" --backend metal
     for ex in triangle sprites ui; do

@@ -19,5 +19,5 @@ server: client answered "thanks"
 == an http.Server's routes over HTTP/3
 GET /users/42: 200 application/json {"id": "42"}
 POST /upload: 201 stored 10 bytes
-DELETE /users/42: 405 allow GET
+DELETE /users/42: 405 allow GET, HEAD
 WebTransport, a server without it: not supported: WebTransport (the server does not offer it)

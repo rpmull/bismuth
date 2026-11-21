@@ -7,7 +7,7 @@ Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performanc
 
 ## Benchmarks
 
-[`bench/`](../bench) has nine programs, each with a C twin and a Rust
+[`bench/`](../bench) has ten programs, each with a C twin and a Rust
 twin that produce identical output. Default `bic` build (`-O2`, bounds and
 conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
 (also with bounds checks); x86-64 Linux, best of 5, all from one run:
@@ -23,15 +23,22 @@ conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
 | 2M interpolated strings, split and join | **45 ms** | 49 ms | 63 ms |
 | binary trees, 40 × depth 16, `Shared<Node>?` | **62 ms** | 78 ms | 75 ms |
 | 20M virtual calls over mixed components | **21 ms** | 107 ms | 94 ms |
+| SHA-256 of 64 MB, then 100000 chained hashes (`std.crypto`)* | 191 ms | **188 ms** | 224 ms |
+
+\* From a later run on the same runner, after the x86-64 backend learned to
+select `ror` for rotates. The C and Rust twins use portable round loops,
+no SHA instructions.
 
 Timings vary by about 10% between runs. **bic is level with or ahead of gcc
-on eight of the nine, and ahead of Rust on five**, with checks enabled.
+on eight of the nine in the main run (the hash map is 16% behind), and
+ahead of Rust on five**, with checks enabled.
 Rust's lead on n-body comes from LLVM vectorizing the unrolled loops with
 `sqrtps`, and on sorting from ipnsort's sorting networks.
 
 On a Raspberry Pi 4 (Cortex-A72), the native arm64 backend is within 5% of
-gcc on fib and 12% on the sieve; n-body is where the missing
-arm64-specific folding shows most ([`docs/arm64.md`](../docs/arm64.md)).
+gcc on fib and 12% on the sieve, and furthest behind on n-body
+([`docs/arm64.md`](../docs/arm64.md)). Those numbers predate the arm64
+operand-folding work and haven't been re-measured on the Pi.
 
 Reproduce them:
 
@@ -137,8 +144,9 @@ The reasoning, from measurements:
 
 - **Auto-vectorization**: the optimizer doesn't generate SIMD loops
   (`vec3`/`vec4` storage is SIMD-friendly, but the loops are scalar).
-- **arm64 peephole work**: magic-number division, `madd`/shifted-operand
-  folding, `ldp`/`stp` pairing, `cbz`/`tbz`.
+- **More arm64 code-generation work**: `ldp`/`stp` for adjacent accesses,
+  tail duplication and LSE atomics (magic-number division, `madd` and
+  shifted-operand folding and `cbz`/`cbnz` are done).
 - **Type-based alias analysis** exists behind a flag and is off until the
   frontend formally guarantees it's safe.
 - **Profile-guided optimization** and per-package optimization levels

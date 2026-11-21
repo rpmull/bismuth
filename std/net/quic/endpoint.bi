@@ -32,7 +32,7 @@ struct ClientConfig {
 struct ConnBox {
     int rc;                            // the endpoint's table, handles, the handshake task
     int users;                         // Connection and Stream handles: none left closes it
-    Sync sync;
+    TaskSync sync;
     Core core;
     *EpBox ep;
     bool registered;
@@ -48,7 +48,7 @@ struct ConnBox {
 // EpBox is an endpoint's shared state.
 struct EpBox {
     int rc;                            // Endpoint, Connection and Stream handles
-    Sync sync;
+    TaskSync sync;
     net.UdpSocket sock;
     i32 family;
     bool closed;
@@ -70,10 +70,10 @@ struct EpBox {
 // waitSlice waits on a monitor whose lock is held, at most until
 // deadline (0: no limit) and at most one slice: 0 when woken or the slice
 // ended (check the condition again), 1 at the deadline, 2 when the task
-// was cancelled. Every wait of std.net.quic and std.net.http3 comes here
-// (blocking the thread on the condition, as Chan's waits do): a runtime
-// that parks tasks instead has this one function to change.
-fn waitSlice(view Sync s, int deadline) : int unsafe {
+// was cancelled. Every wait of std.net.quic and std.net.http3 comes here;
+// the monitors are TaskSyncs, so a waiting task parks and its thread runs
+// other tasks.
+fn waitSlice(view TaskSync s, int deadline) : int unsafe {
     if core.taskCancelled() { return 2; }
     var ns = WAIT_SLICE;
     if deadline != 0 {
@@ -81,7 +81,7 @@ fn waitSlice(view Sync s, int deadline) : int unsafe {
         if left <= 0 { return 1; }
         if left < ns { ns = left; }
     }
-    core.syncWaitFor(s, ns);
+    core.taskSyncWaitFor(s, ns);
     0
 }
 
@@ -99,7 +99,7 @@ fn connRelease(*ConnBox c) unsafe {
             mem.drop(st, 0);
             mem.free(st);
         }
-        core.syncFree(c[0].sync);
+        core.taskSyncFree(c[0].sync);
         mem.drop(c, 0);
         mem.free(c);
     }
@@ -108,15 +108,15 @@ fn connRelease(*ConnBox c) unsafe {
 fn newConnBox(*EpBox ep, Core cr) : *ConnBox unsafe {
     let c = mem.alloc<ConnBox>(1);
     mem.write(c, 0, ConnBox {
-        rc: 1, users: 0, sync: core.syncNew(), core: cr, ep: ep, registered: false, queuedAccept: false, hsFinished: false, host: "",
+        rc: 1, users: 0, sync: core.taskSyncNew(), core: cr, ep: ep, registered: false, queuedAccept: false, hsFinished: false, host: "",
         client: null, scratch: tls.Buf.withCapacity(2048), batch: tls.Buf.withCapacity(16384), lens: List<int>(),
     });
     c
 }
 
-fn lock(*ConnBox c) unsafe { core.syncLock(c[0].sync); }
-fn unlock(*ConnBox c) unsafe { core.syncUnlock(c[0].sync); }
-fn wake(*ConnBox c) unsafe { core.syncNotify(c[0].sync); }
+fn lock(*ConnBox c) unsafe { core.taskSyncLock(c[0].sync); }
+fn unlock(*ConnBox c) unsafe { core.taskSyncUnlock(c[0].sync); }
+fn wake(*ConnBox c) unsafe { core.taskSyncNotify(c[0].sync); }
 
 // transmit sends whatever the connection has to send now. The caller
 // does not hold the lock.
@@ -177,12 +177,12 @@ fn noteTimer(*EpBox ep, int t, bool wakeTask) unsafe {
 fn syncCids(*ConnBox c) unsafe {
     if c[0].core.cidsAdded.len() == 0 && c[0].core.cidsRemoved.len() == 0 { return; }
     let ep = c[0].ep;
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     if c[0].registered {
         for k in c[0].core.cidsAdded { ref ep[0].byCid.set(k, c); }
         for k in c[0].core.cidsRemoved { ref ep[0].byCid.remove(k); }
     }
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     ref c[0].core.cidsAdded.clear();
     ref c[0].core.cidsRemoved.clear();
 }
@@ -229,7 +229,7 @@ fn newEndpoint(str addr, ServerConfig? server) : *EpBox ! QuicError unsafe {
     }
     let ep = mem.alloc<EpBox>(1);
     mem.write(ep, 0, EpBox {
-        rc: 1, sync: core.syncNew(), sock: sock, family: la.family, closed: false, server: server,
+        rc: 1, sync: core.taskSyncNew(), sock: sock, family: la.family, closed: false, server: server,
         byCid: Map<u64, *ConnBox>(), byOdcid: Map<str, *ConnBox>(), conns: List<*ConnBox>(), acceptQ: List<*ConnBox>(),
         resetKey: randomBytes(32), tokenKey: randomBytes(32), tasks: List<Task<void>>(), driver: List<Task<void>>(), nextScan: 0, wakeAddr: wakeAddr,
     });
@@ -240,10 +240,10 @@ fn newEndpoint(str addr, ServerConfig? server) : *EpBox ! QuicError unsafe {
 // epShutdown stops the endpoint's tasks, ends its connections at once
 // and closes the socket.
 fn epShutdown(*EpBox ep) unsafe {
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     ep[0].closed = true;
     let conns = ep[0].conns;
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     // tell peers, then stop
     for c in conns {
         lock(c);
@@ -264,20 +264,20 @@ fn epShutdown(*EpBox ep) unsafe {
     ref ep[0].conns.clear();
     for c in ep[0].acceptQ { connRelease(c); }
     ref ep[0].acceptQ.clear();
-    core.syncFree(ep[0].sync);
+    core.taskSyncFree(ep[0].sync);
     mem.drop(ep, 0);
     mem.free(ep);
 }
 
 // register adds a connection to the endpoint's tables.
 fn register(*EpBox ep, *ConnBox c, str odcidKey) unsafe {
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     connRetain(c);
     ref ep[0].conns.push(c);
     c[0].registered = true;
     for k in c[0].core.cidsAdded { ref ep[0].byCid.set(k, c); }
     if odcidKey != "" { ref ep[0].byOdcid.set(odcidKey, c); }
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     ref c[0].core.cidsAdded.clear();
 }
 
@@ -331,14 +331,14 @@ async fn drive(*EpBox ep) unsafe {
 
 // scan runs the timers of every connection and forgets the closed ones.
 fn scan(*EpBox ep, int now) unsafe {
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     let conns = ep[0].conns;
     // finished handshake tasks
     var i = 0;
     while i < ep[0].tasks.len() {
         if ep[0].tasks[i].done() { ref ep[0].tasks.swapRemove(i); } else { i += 1; }
     }
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     // from here on connections lower it to their next timer
     core.atomicStore(mem.addr(ep[0].nextScan), now + SCAN_SLICE);
     var dead = List<*ConnBox>();
@@ -366,7 +366,7 @@ fn unregister(*EpBox ep, *ConnBox c) unsafe {
     for x in c[0].core.ourCids { ref keys.push(cidKey(x.id)); }
     let odcidKey = odcidKeyOf(c[0].core.odcid, c[0].core.peerAddr);
     unlock(c);
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     for k in keys {
         let cur = ep[0].byCid.get(k);
         if cur != null && cur == c { ref ep[0].byCid.remove(k); }
@@ -384,7 +384,7 @@ fn unregister(*EpBox ep, *ConnBox c) unsafe {
         }
     }
     c[0].registered = false;
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     if found { connRelease(c); }
 }
 
@@ -403,7 +403,7 @@ fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) unsafe {
     } else {
         dcid = listOf(mem.offset(p, 1), CID_LEN);
     }
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     var c = mem.null<ConnBox>();
     if dcid.len() == CID_LEN {
         let found = ep[0].byCid.get(cidKey(dcid));
@@ -415,7 +415,7 @@ fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) unsafe {
     }
     if !mem.isNull(c) { connRetain(c); }
     let isServer = ep[0].server != null;
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     if mem.isNull(c) {
         if !isServer { return; }
         if long && version != QUIC_V1 {
@@ -484,9 +484,9 @@ fn acceptInitial(*EpBox ep, *u8 p, int n, view net.Addr from, view List<u8> dcid
         retryScid = dcid;
         validated = true;
     }
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     let full = ep[0].closed || ep[0].conns.len() >= cfg.maxConnections;
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     if full { return mem.null<ConnBox>(); }
     let ourScid = randomBytes(CID_LEN);
     var cr = newCore(true, cfg.transport, from, ourScid, scid, odcid, ep[0].resetKey, core.nowNanos());
@@ -504,9 +504,9 @@ fn acceptInitial(*EpBox ep, *u8 p, int n, view net.Addr from, view List<u8> dcid
     // the handshake task holds a reference of its own
     connRetain(c);
     let t = spawn handshake(c);
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     ref ep[0].tasks.push(t);
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     c
 }
 
@@ -648,14 +648,14 @@ async fn handshake(*ConnBox c) unsafe {
     wake(c);
     if ok && server {
         let ep = c[0].ep;
-        core.syncLock(ep[0].sync);
+        core.taskSyncLock(ep[0].sync);
         if !ep[0].closed {
             connRetain(c);
             ref ep[0].acceptQ.push(c);
             c[0].queuedAccept = true;
         }
-        core.syncNotify(ep[0].sync);
-        core.syncUnlock(ep[0].sync);
+        core.taskSyncNotify(ep[0].sync);
+        core.taskSyncUnlock(ep[0].sync);
     }
     connRelease(c);
 }
@@ -743,9 +743,9 @@ async fn connectOn(*EpBox ep, str addr, ClientConfig cfg) : Connection ! QuicErr
     register(ep, c, "");
     connRetain(c);
     let t = spawn handshake(c);
-    core.syncLock(ep[0].sync);
+    core.taskSyncLock(ep[0].sync);
     ref ep[0].tasks.push(t);
-    core.syncUnlock(ep[0].sync);
+    core.taskSyncUnlock(ep[0].sync);
     // the handle is made first so an error path releases what it holds
     let conn = connectionOf(c);
     connRelease(c);

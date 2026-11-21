@@ -59,7 +59,7 @@ C types map **by size on the target**:
 | `T*` | `*T` |
 | struct | a Bismuth `struct` with the same fields (natural alignment matches C) |
 | enum | `type E = i32;` plus `const` values |
-| function pointer | `extern c fn(A, B) : R` |
+| function pointer | `extern c fn(A, B) : R` (`bic bindgen` writes `*void` for now) |
 
 Structs pass and return by value with the target's C ABI (SysV, Win64,
 AAPCS64).
@@ -265,6 +265,13 @@ functions, `extern com fn` behaves exactly like `extern c fn`. To
 implement a method that C++ calls, write the hidden pointer out in an
 `export c fn`: `export c fn getDesc(*Obj obj, *Desc out) : *Desc` stores
 the result to `out[0]` and returns `out`.
+
+`import std.interop.com;` has the common pieces: `com.method<T>(obj, slot)`
+reads a vtable slot as a function of type `T`, `com.release(obj)` and
+`com.query(obj, iid)` call `IUnknown`, `com.guid(...)` builds an IID or
+CLSID, and `com.failed(hr)` and `com.hex(hr)` check and print an
+`HRESULT`. On Windows, `com.create(clsid, iid, ref hr)` calls
+`CoCreateInstance`. `std.audio`'s WASAPI backend is written with it.
 
 ## Objective-C
 

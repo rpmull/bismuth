@@ -1,6 +1,6 @@
 # Windows, rendering and GUI
 
-Status: design, plus two working slices. The first (issue #10) has
+Status: design, plus three working slices. The first (issue #10) has
 `std window`, `std gfx` (clear and present), `std dl`, `std objc`, C function
 pointer types and `bic build --gui`. Its example is `examples/window`.
 Native Wayland (#18) followed: `std window` on `xdg-shell` with
@@ -10,7 +10,10 @@ images, samplers, shaders, pipelines and bindings behind generational
 handles, per-thread encoders, Vulkan dynamic rendering, Direct3D 11 and
 Metal to match, a new Direct3D 12 backend, headless devices, the
 `examples/triangle` and `examples/sprites` programs, and the benchmarks
-against bgfx in `bench/gfx` (§4).
+against bgfx in `bench/gfx` (§4). The third (#63) adds compute passes and
+storage buffers, mipmaps, MSAA targets and resolves, sampling depth
+images, sorted passes, translating a pass's encoders in parallel, GPU
+timestamps, and a pipeline cache on disk for Metal (§2, "Slice 3").
 
 Decisions taken with the owner:
 
@@ -240,8 +243,8 @@ with defaults and is immutable.
   sokol: no reference counting, no hashing, and a use-after-destroy check
   that `--unchecked` compiles away.
 - **Passes**: `beginPass(desc)` with clear/load/store per attachment,
-  either into the swapchain or into images. Draws happen inside a pass.
-  Compute passes come later.
+  either into the swapchain or into images. Draws happen inside a pass;
+  dispatches inside a compute pass (`beginCompute()`, slice 3).
 - **Encoders**: `dev.encoder()` gives one per thread. It records
   `setPipeline`, `setBindings`, `setUniforms` (a per-frame ring buffer,
   like sokol's uniform blocks or bgfx's `setUniform`) and
@@ -251,7 +254,7 @@ with defaults and is immutable.
   command lists, Metal parallel render encoders, or a replay on D3D11's
   immediate context. It can do that on the `parallel for` pool and submit
   in encoder order. bgfx-style sort keys are an option per pass, not a
-  requirement.
+  requirement (`PassDesc.sort`, slice 3).
 - **No hidden tracking.** Images declare their usage at creation; barriers
   and layout transitions come from pass boundaries, since every resource's
   state at a pass edge is known from the pass descriptor.
@@ -328,20 +331,102 @@ Notes on the choices:
   command buffer ahead of the next pass, from a per-frame staging buffer.
 - **Scissor and viewport** are dynamic state everywhere, as std.ui needs
   (§5).
-- **Not yet:** compute passes, storage buffers, mipmaps, MSAA, depth
-  textures as shader inputs, instanced vertex buffers with a step rate
-  other than 1, secondary command buffers for parallel translation, and a
-  pipeline cache on disk.
+- **Not yet:** storage textures, atomics and workgroup memory in compute
+  stages (they wait on the shaders, [shaders.md §5](shaders.md#5-later)),
+  instanced vertex buffers with a step rate other than 1, indirect draws
+  and dispatches, comparison samplers for depth images, and a pipeline
+  cache on disk for Vulkan and Direct3D 12 pipelines (Direct3D's compiled
+  HLSL and Metal's pipelines are cached).
+
+### Slice 3 (#63)
+
+| Call | What it does |
+|---|---|
+| `dev.computePipeline(ComputeDesc { compute })` | a pipeline that runs a `@compute` stage; destroyed with `destroyPipeline` |
+| `dev.beginCompute()`, `enc.dispatch(x, y, z)`, `dev.endPass()` | a compute pass: encoders record dispatches of compute pipelines, x × y × z workgroups of the stage's `@compute` size |
+| `BufferDesc { usage: .Storage }`, `BufferDesc.storage` | a storage buffer, zeroed when made without data; `storage: true` makes a vertex or index buffer one too (not on Direct3D 11). A dynamic storage buffer (`update` each frame) is read-only to shaders |
+| `BindingsDesc.storage` | a stage's k-th storage parameter (`Slice<T>` or `view Slice<T>`, in parameter order) reads `storage[k]`. Compute stages write `Slice<T>`; any stage reads `view Slice<T>` (vertex pulling, say) |
+| `dev.readBuffer(buf)` | a buffer's bytes, once the GPU has finished what was committed |
+| `ImageDesc.mipLevels` (0: a full chain), `dev.generateMipmaps(img)`, `SamplerDesc.mipFilter` (`.None`, `.Nearest`, `.Linear`) | mipmapped images: levels below 0 are made from level 0 when the image is made with data and by `updateImage`, and by `generateMipmaps` for a render target a pass drew into. `sampleLevel` reads a level |
+| `ImageDesc.samples`, `PipelineDesc.samples`, `PassDesc.resolve`, `Options.samples` | MSAA: multisampled render targets (2, 4 or 8 samples), resolved into a single-sample image at the end of a pass; the window's passes with `Options.samples` draw into a multisampled target resolved into the window. Pipelines default to the window's sample count; a pass's must match. Multisampled images are neither sampled nor read back |
+| depth images in `BindingsDesc.images` | a `Depth32F` render target is sampled as a `Texture2D`, its depth in `.r` |
+| `PassDesc.sort`, `enc.setSortKey(key)` | a sorted pass: draws go in order of sort key, then pipeline, then bindings, each with the state it was recorded with |
+| `Options.parallel` (default on), `BISMUTH_GFX_THREADS=1` | a pass with several encoders and at least 1,024 draws is translated on the `parallel for` pool: Vulkan secondary command buffers, Direct3D 12 command lists, a Metal parallel render command encoder |
+| `Options.timing`, `Stats.gpuMs`, `Stats.dispatches` | the GPU time of the latest frame the GPU has finished, from timestamp queries (Vulkan, Direct3D 12 and 11) or the command buffers' GPU times (Metal); -1 without |
+
+How each part works:
+
+- **Compute and storage buffers.** Compute pipelines share the pools,
+  handles and bindings of render pipelines; their stage's bindings get
+  the same treatment as a vertex stage's (uniform blocks through the
+  ring, textures and samplers through the bindings). Barriers come from
+  pass edges, as for images: on Vulkan a compute pass starts with a
+  memory barrier from what came before (uploads, shader and attachment
+  writes) and ends with one making its writes visible to vertex input,
+  every shader stage and copies; dispatches in a pass are ordered by a
+  barrier between them, so each sees what the ones before wrote, as in
+  WebGPU. Direct3D 12 tracks a storage buffer's state (a render pass moves
+  the buffers its bindings name to a read state before it starts; a
+  compute pass moves each to UAV or read as a dispatch binds it, with a
+  UAV barrier between dispatches); storage buffers are root SRVs and UAVs
+  there, a GPU address each. Direct3D 11 and Metal order the dispatches
+  themselves. On Direct3D 11 storage buffers are structured buffers, whose
+  element stride is fixed when they are made: a storage buffer is made
+  when a pass first binds it, with that binding's stride, and binding it
+  with another stride later panics.
+- **Mipmaps.** Vulkan blits each level from the one above
+  (`vkCmdBlitImage`, linear where the format allows), Direct3D 11 calls
+  `GenerateMips`, Metal a blit encoder's `generateMipmapsForTexture:`, and
+  Direct3D 12, which has neither, draws each level from the one above
+  with `mipVs`/`mipFs` (built-in shaders, [shaders.md §3](shaders.md#in-the-renderer-16)).
+  A pass into a mipmapped render target draws level 0.
+- **MSAA.** Vulkan resolves through dynamic rendering's resolve
+  attachment, Metal with the `StoreAndMultisampleResolve` store action,
+  Direct3D 11 and 12 with `ResolveSubresource` after the pass. A
+  multisampled target is stored, not discarded, so a later pass can
+  `.Load` it; it stays in its attachment layout between passes.
+- **Depth images** rest in a shader-read state between passes, as color
+  render targets do, and move to the depth attachment state for a pass;
+  on Direct3D they are `R32_TYPELESS` with `D32_FLOAT` and `R32_FLOAT`
+  views. The window's own depth buffer is not an image and is not
+  sampled.
+- **Sorted passes** are backend-independent (`std/gfx/sort.bi`): at
+  `endPass` each draw is collected with the state in force when it was
+  recorded (pipeline, bindings, uniform blocks, scissor, viewport), the
+  draws are radix-sorted on (key << 32 | pipeline slot << 16 | bindings
+  slot), stably, and written into new command streams that restate only
+  what changes between draws. The backends translate those streams
+  instead of the encoders, with nothing of their own; a pass whose draws
+  are in order already is translated as recorded. There are as many
+  streams as the pass had encoders, so parallel translation applies to
+  sorted passes too. A draw recorded with no bindings keeps the previous
+  draw's.
+- **Parallel translation.** Each stream gets its own command buffer (or
+  list, or subordinate encoder), its own range of the uniform ring, worked
+  out before the threads start, and records on the `parallel for` pool;
+  they run in stream order. On Vulkan the pass's descriptor sets are made
+  under a lock (a draw takes it only when its pipeline or bindings
+  change); Direct3D 12 splits the frame's command list around the pass
+  and executes the lists in order at commit. Direct3D 11 replays on its
+  immediate context, on one thread.
+- **Pipeline cache.** Direct3D keeps the DXBC it compiled from HLSL
+  between runs ([shaders.md §3.1](shaders.md#31-precompiled-binaries)).
+  Metal keeps pipelines in an `MTLBinaryArchive` in the same cache
+  folder (`BISMUTH_SHADER_CACHE`, else `~/Library/Caches/bismuth/shader-cache`,
+  macOS 11 and later): a pipeline is made from the archive when it is
+  there, else made and added, and the archive is written at `close`. MSL
+  with no precompiled library is still compiled at load.
+
 
 ### Backends
 
 | OS | Backend | Status |
 |---|---|---|
-| Linux | Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering` (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice 2: draws, dynamic rendering, 2 frames in flight |
-| Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice 2 |
-| Windows | Direct3D 12 (`d3d12.dll`, `dxgi.dll`; the first hardware adapter, then WARP) | slice 2 (#16): root signatures from the shaders' bindings, root CBVs for uniforms |
-| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice 2; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
-| macOS | Metal (`CAMetalLayer` on the content view) | slice 2, untested (no macOS runner, #26) |
+| Linux | Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering` (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice 3: draws, compute, mipmaps, MSAA, secondary command buffers, timestamps; 2 frames in flight |
+| Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice 3 |
+| Windows | Direct3D 12 (`d3d12.dll`, `dxgi.dll`; the first hardware adapter, then WARP) | slice 3: root signatures from the shaders' bindings, root CBVs for uniforms and root SRVs/UAVs for storage buffers, command lists per stream |
+| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice 3, translated on one thread; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
+| macOS | Metal (`CAMetalLayer` on the content view) | slice 3, untested (no macOS runner, #26) |
 | macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
 
 Every API is loaded at run time (`dl`), and their functions are called
@@ -406,8 +491,8 @@ machine:
 | Benchmark | Scene | Metric | Target |
 |---|---|---|---|
 | draw-call throughput | bgfx's `17-drawstress`: N cubes, each its own draw with its own transform uniform | most draws per frame at 60 fps; CPU ms per 10k draws | within 10% of bgfx, or better |
-| submission cost | 100k draws, no state change between them; then with a pipeline or bindings change every 1, 10 or 100 draws | ns per recorded draw (encoder), ns per draw at commit | within 10% of bgfx |
-| multithreaded submission | the same, recorded from 1, 2, 4 and 8 threads | speedup over 1 thread | scales at least as well as bgfx's encoders |
+| submission cost | 100k draws, no state change between them; then with a pipeline or bindings change every 1, 10 or 100 draws, in recorded order and in a sorted pass (slice 3; bgfx always sorts) | ns per recorded draw (encoder), ns per draw at commit | within 10% of bgfx |
+| multithreaded submission | the same, recorded from 1, 2, 4 and 8 threads | speedup over 1 thread, of recording and of commit (slice 3 translates the encoders in parallel) | scales at least as well as bgfx's encoders |
 | frame time | clear and present only; then a typical frame (1k sprites, 50 pipelines) | CPU frame time (median, p99) and present-to-present interval | same median, no worse p99 |
 | resource churn | create and destroy 1k buffers and images a frame; 64 MB of dynamic uploads a frame | µs per create/destroy; upload GB/s | within 10% of bgfx |
 
@@ -435,8 +520,14 @@ How they run (#16, `bench/gfx`):
   on each of Vulkan, D3D12 and D3D11, and std.gfx alone on the Linux
   runner; `bench/gfx/results.py` makes the tables. Results, with the bgfx
   commit, drivers and the cases' caveats, are in `bench/gfx/RESULTS.md`.
-- Not measured yet: GPU time (timestamp queries), d6, razer and the
-  macbook (no bgfx built there, and the macOS runner is down, #26).
+- GPU time (slice 3): every case but churn also reports `gpu_ms`, the
+  GPU's time for a frame: std.gfx's from timestamp queries
+  (`Options.timing`, `Stats.gpuMs`), bgfx's from its frame timer. On
+  lavapipe the queries add about 11 µs to a frame's CPU time;
+  `gfxbench --no-gpu-time` leaves them out.
+- Not measured yet: d6, razer and the macbook (no bgfx built there, and
+  the macOS runner is down, #26), and slice 3's sorted and parallel cases
+  against bgfx on torus (#89).
 
 ## 5. GUI: immediate mode first
 
@@ -588,6 +679,7 @@ installed (lavapipe will do) and skips elsewhere.
 |---|---|---|---|
 | `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
 | `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `tests/runner.bi` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
+| `gfx` slice 3 (#63) | Vulkan: `tests/gpu/gfxmore.bi` (23 checks: compute dispatches read back against the CPU, dynamic storage buffers, vertex pulling from a compute pass's output, mipmaps, 4x MSAA resolves, sampled depth, sorted passes, parallel translation, timestamps) in `tests/runner.bi` and `check-gui.sh`, clean under the Khronos validation layer with synchronization validation on lavapipe; `examples/triangle --samples 4` under Xvfb | `gfxmore.bi` on each of Vulkan, Direct3D 12 and Direct3D 11 on torus, and `examples/triangle --samples 4` on each | Metal: builds; not run (#26) |
 | packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
 `tools/ci/check-gui.sh` builds `examples/window`, `triangle` and `sprites`
@@ -609,11 +701,14 @@ logged on.
    Metal to match; D3D12; multithreaded encoders; pipelines from
    `core.shader`; headless devices; the triangle and sprite examples;
    the benchmarks against bgfx (`bench/gfx/RESULTS.md`).
-2. Renderer slice 3: compute passes and storage buffers (the shaders
-   exist, #17), mipmaps, MSAA, sampling depth images, translating a pass's
-   encoders in parallel (Vulkan secondary command buffers, D3D12 command
-   lists per thread, Metal parallel render encoders), GPU timestamps in the
-   benchmarks, and running them against bgfx on d6, razer and the macbook.
+2. Renderer slice 3 (#63) is in: compute passes and storage buffers,
+   mipmaps, MSAA and resolves, sampling depth images, sorted passes,
+   translating a pass's encoders in parallel (Vulkan secondary command
+   buffers, D3D12 command lists, Metal parallel render encoders), GPU
+   timestamps in the benchmarks, and Metal's pipeline archive (§2,
+   "Slice 3"). Left for #89: running the benchmarks against bgfx on d6,
+   razer and the macbook, and again on torus for the sorted and parallel
+   cases; the lavapipe crash seen with Mesa 26.
 3. `std ui` (#21): the context, layout, widgets, TrueType text and the
    CPU renderer are in (§5); next is drawing it through slice 2's
    pipeline, buffers and scissor rectangles as §5 lays out, then

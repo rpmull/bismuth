@@ -340,7 +340,7 @@ fn appendRaw(ref List<u8> out, *u8 p, int n) unsafe {
 // Box is one HTTP/3 connection's shared state.
 struct Box {
     int rc;
-    Sync sync;
+    TaskSync sync;
     quic.Connection qc;
     bool server;
     Options opts;
@@ -377,7 +377,7 @@ fn boxRetain(*Box b) unsafe { core.atomicAdd(mem.addr(b[0].rc), 1); }
 fn boxRelease(*Box b) unsafe {
     if core.atomicAdd(mem.addr(b[0].rc), -1) == 1 {
         for id, s in b[0].sessions { sessionRelease(s); }
-        core.syncFree(b[0].sync);
+        core.taskSyncFree(b[0].sync);
         mem.drop(b, 0);
         mem.free(b);
     }
@@ -400,7 +400,7 @@ fn shutdown(*Box b, int code, str reason) unsafe {
         b[0].closed = true;
         var tasks = b[0].tasks;
         b[0].tasks = List<Task<void>>();
-        core.syncNotify(b[0].sync);
+        core.taskSyncNotify(b[0].sync);
         unlockBox(b);
         if tasks.len() == 0 { return; }
         for t in tasks { t.cancel(); }
@@ -409,15 +409,15 @@ fn shutdown(*Box b, int code, str reason) unsafe {
     }
 }
 
-fn lockBox(*Box b) unsafe { core.syncLock(b[0].sync); }
-fn unlockBox(*Box b) unsafe { core.syncUnlock(b[0].sync); }
+fn lockBox(*Box b) unsafe { core.taskSyncLock(b[0].sync); }
+fn unlockBox(*Box b) unsafe { core.taskSyncUnlock(b[0].sync); }
 
 // fail closes the connection for an HTTP/3 error.
 fn fail(*Box b, int code, str reason) unsafe {
     b[0].qc.close(code, reason);
     lockBox(b);
     b[0].closed = true;
-    core.syncNotify(b[0].sync);
+    core.taskSyncNotify(b[0].sync);
     unlockBox(b);
 }
 
@@ -433,7 +433,7 @@ fn failWith(*Box b, view H3Error e) unsafe {
 // and QPACK streams, and the tasks that read the peer's.
 async fn startConn(quic.Connection qc, bool server, Options opts) : *Box ! H3Error unsafe {
     let b = mem.alloc<Box>(1);
-    mem.write(b, 0, Box { rc: 1, sync: core.syncNew(), qc: qc, server: server, opts: opts, qdec: Decoder.new(opts.qpackTableCapacity) });
+    mem.write(b, 0, Box { rc: 1, sync: core.taskSyncNew(), qc: qc, server: server, opts: opts, qdec: Decoder.new(opts.qpackTableCapacity) });
     b[0].qdec.maxFieldSection = opts.maxFieldSectionSize;
     match await openOwn(b) {
         Ok(v) => {},
@@ -566,7 +566,7 @@ async fn controlStream(*Box b, quic.Stream s) : void ! H3Error unsafe {
             lockBox(b);
             b[0].peer = st;
             b[0].gotSettings = true;
-            core.syncNotify(b[0].sync);
+            core.taskSyncNotify(b[0].sync);
             unlockBox(b);
         } else if typ == FRAME_GOAWAY {
             var rd = tls.Rd.over(payload);
@@ -574,7 +574,7 @@ async fn controlStream(*Box b, quic.Stream s) : void ! H3Error unsafe {
             lockBox(b);
             let bad = b[0].goaway >= 0 && id > b[0].goaway;
             if !bad { b[0].goaway = id; }
-            core.syncNotify(b[0].sync);
+            core.taskSyncNotify(b[0].sync);
             unlockBox(b);
             if bad { return H3Error.Protocol(H3_ID_ERROR, "GOAWAY with a larger ID"); }
         } else if typ == FRAME_DATA || typ == FRAME_HEADERS || typ == FRAME_PUSH_PROMISE {

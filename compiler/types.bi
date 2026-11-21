@@ -596,7 +596,11 @@ impl Types {
             if self.eIsResult[self.info[t]] && self.ll[t] == 2 { return "{self.show(self.listAt(t, 0))} ! {self.show(self.listAt(t, 1))}"; }
             return self.name[t];
         }
-        if k == T_NULLABLE { return "{self.show(self.elem[t])}?"; }
+        if k == T_NULLABLE {
+            let ek = self.kind[self.elem[t]];
+            if ek == T_FUNC || ek == T_CFN { return "({self.show(self.elem[t])})?"; }
+            return "{self.show(self.elem[t])}?";
+        }
         if k == T_PTR { return "*{self.show(self.elem[t])}"; }
         if k == T_ARRAY { return "[{self.n[t]}]{self.show(self.elem[t])}"; }
         if k == T_TUPLE {

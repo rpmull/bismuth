@@ -25,7 +25,8 @@ when you keep it. A row is valid until the next read.
 
 The reader follows RFC 4180: a field in quotes may hold the delimiter,
 line breaks and doubled quotes (`"say ""hi"""` is `say "hi"`), and rows
-end in `\n` or `\r\n`. Options:
+end in `\n` or `\r\n`. Blank lines are skipped and a UTF-8 byte order
+mark is dropped. Options:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -40,12 +41,14 @@ it: check `r.err()` after the loop, as the program below does. With
 `read()` the error comes back as a result. `csv.fromFile(f, options)`
 reads an open file in chunks, so a file larger than memory streams
 through; `csv.readAll(text)` reads everything into lists of strings when
-that's simpler.
+that's simpler. Errors are `CsvError.Syntax(line, col, why)`, or an
+`fs.IoError` from the file; `message()` gives `line:col: why`.
 
-`csv.writer()` builds CSV text: `field(s)` for a string, `value(v)` for
-any value, `endRow()`, or `writeRow([...])` for a whole row. Fields are
-quoted only when they need it. `take()` returns the text, and
-`flush(ref file)` writes it out as it grows.
+`csv.writer(options)` builds CSV text: `field(s)` for a string, `value(v)`
+for any value, `endRow()`, or `writeRow([...])` for a whole row. Fields are
+quoted only when they need it. `str()` copies the text, `take()` hands it
+over, and `flush(ref file)` writes it out and empties the writer, so a
+large file can be written as it grows.
 
 This program totals sales per region and writes the totals as CSV:
 
@@ -111,7 +114,10 @@ import std.encoding.toml;
 `toml.parse(text)` returns the document's root `Table`. Look values up by
 key (`get`, or typed `getStr`, `getInt`, `getFloat`, `getBool`,
 `getDateTime`, `getArray`, `getTable`, each null when the key is missing
-or holds another type) or by dotted path with `at("server.port")`. A
+or holds another type; `getFloat` also takes an integer) or by dotted
+path with `at("server.port")`. `set(key, value)`, `has`, `keys` and `len`
+work as on a `Map`, and an `Array` has `len`, `get(i)`, `a[i]` and
+`push`. A
 `Value` is an enum (`String`, `Integer`, `Float`, `Boolean`, `DateTime`,
 `Array`, `Table`) with `asStr()`, `asInt()` and so on, `typeName()`, and
 `str()` for its TOML text. `for k, v in table` walks a table in the
@@ -119,8 +125,9 @@ document's order.
 
 Dates and times keep which of TOML's four kinds they are (offset
 date-time, local date-time, local date, local time) and hold a
-`std.time` `Date` and `Time`, so `d.date.weekday()` and `d.instant()` (a
-`time.Timestamp`) work on them directly.
+`std.time` `Date` and `Time`, so `d.date.weekday()` works on them
+directly; `d.local()` is a `time.DateTime`, and `d.instant()` a
+`time.Timestamp?` (null unless the value has an offset).
 
 Tables and arrays are **handles**: a copy shares the table, the way a
 `Shared` does. Looking things up never copies a subtree, and a table
@@ -218,7 +225,7 @@ error: 3:1: expected , or ] in an array
 ## Not yet
 
 - Reading CSV rows or TOML tables straight into your structs by field
-  name. That needs the compiler to describe a struct's fields to library
-  code, which is planned together with JSON support.
+  name, as [`json.decode<T>`](JSON.md#structs) and `std.db.sqlite`'s
+  `query<T>` do.
 - CSV over network streams (`net` reads are async).
 - Keeping comments and layout when a TOML file is edited and written back.

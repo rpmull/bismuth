@@ -38,22 +38,22 @@ struct Endpoint {
         let ep = self.b;
         if ep[0].server == null { return QuicError.Io("accept on a client endpoint"); }
         let deadline = deadlineOf(timeout);
-        core.syncLock(ep[0].sync);
+        core.taskSyncLock(ep[0].sync);
         loop {
             if ep[0].closed {
-                core.syncUnlock(ep[0].sync);
+                core.taskSyncUnlock(ep[0].sync);
                 return QuicError.Closed;
             }
             if ep[0].acceptQ.len() > 0 {
                 let c = ref ep[0].acceptQ.remove(0);
-                core.syncUnlock(ep[0].sync);
+                core.taskSyncUnlock(ep[0].sync);
                 let conn = connectionOf(c);
                 connRelease(c);
                 return conn;
             }
             let w = waitSlice(ep[0].sync, deadline);
             if w != 0 {
-                core.syncUnlock(ep[0].sync);
+                core.taskSyncUnlock(ep[0].sync);
                 return waitError(w);
             }
         }
@@ -71,9 +71,9 @@ struct Endpoint {
 
     // connectionCount is the number of connections the endpoint has.
     fn connectionCount(view self) : int unsafe {
-        core.syncLock(self.b[0].sync);
+        core.taskSyncLock(self.b[0].sync);
         let n = self.b[0].conns.len();
-        core.syncUnlock(self.b[0].sync);
+        core.taskSyncUnlock(self.b[0].sync);
         n
     }
 

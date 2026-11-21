@@ -28,3 +28,45 @@ const EINPROGRESS = 36;
 const O_NONBLOCK = 4;
 // struct sockaddr starts with sa_len, then an 8-bit sa_family
 const SA_FAMILY_BYTE = true;
+
+// socket options (sockopt.bi)
+@cname("if_nametoindex") extern c fn c_if_nametoindex(*u8 name) : u32;
+
+const SO_REUSEPORT = 512;
+// SO_LINGER_SEC: SO_LINGER counts in clock ticks on macOS
+const SO_LINGER = 4224;
+const TCP_KEEPIDLE = 16;     // TCP_KEEPALIVE
+const TCP_KEEPINTVL = 257;
+const TCP_KEEPCNT = 258;
+const IP_TTL = 4;
+const IPV6_UNICAST_HOPS = 4;
+const IP_BOUND_IF = 25;
+const IPV6_BOUND_IF = 125;
+
+// lingerFill writes a struct linger (int l_onoff, int l_linger) and
+// returns its size.
+fn lingerFill(*u8 p, bool on, int secs) : u32 unsafe {
+    let q = mem.cast<i32>(p);
+    q[0] = on ? 1 : 0;
+    q[1] = i32.wrap(secs);
+    8
+}
+
+// lingerRead is the linger time in seconds, -1 when lingering is off.
+fn lingerRead(*u8 p) : int unsafe {
+    let q = mem.cast<i32>(p);
+    q[0] == 0 ? -1 : int(q[1])
+}
+
+// bindDevice limits a socket to one interface (IP_BOUND_IF, or
+// IPV6_BOUND_IF for IPv6 sockets, by interface index).
+fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
+    if fd < 0 { return NetError.Closed; }
+    let idx = c_if_nametoindex(name.cstr());
+    if idx == 0 { return NetError.Io("no network interface {name}"); }
+    var i32 v = i32.wrap(int(idx));
+    let r = family == AF_INET6
+        ? c_setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, mem.cast<u8>(mem.addr(v)), 4)
+        : c_setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, mem.cast<u8>(mem.addr(v)), 4);
+    if r != 0 { return NetError.Io("cannot bind to device {name} (error {sockErr()})"); }
+}

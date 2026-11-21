@@ -118,6 +118,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.tls` | TLS 1.3 and 1.2 client and server, written in Bismuth (no OpenSSL) | [Networking](Networking.md#tls) |
 | `std.net.http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
+| `std.net.ssh`, `std.net.ssh.sftp` | SSH-2 client and server (exec, terminals, port forwarding, ssh-agent, known_hosts) and SFTP | [Networking](Networking.md#ssh-and-sftp) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
 | `std.encoding.json` | JSON values (parse, walk, build, write) and `encode`/`decode<T>` of structs | [JSON](JSON.md) |
@@ -141,7 +142,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.uuid` | UUID v4 and v7, parse and format | [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md#uuids) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
-| `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
+| `std.gfx` | a GPU device: Vulkan, Direct3D 12 and 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
 | `std.audio` | sound playback: a mixer thread, voices and streams, WAV; PulseAudio, ALSA, WASAPI, offline | [Audio](Audio.md) |
 | `std.interop.com` | calling COM objects through their vtables (Windows) | [Audio](Audio.md#backends) |
@@ -154,9 +155,10 @@ interpolation, `join`, or a `StrBuf` for loops.
 ## Compiler intrinsics
 
 `mem.*` (raw allocation, reads, writes, moves, `size`, `align`, `forget`)
-and `core.*` (`fmt`, `hash`, `encode`/`decode`, `typeName`, atomics,
-`bitcast`, `fnAddr`) are what the library is built from. Application code
-rarely needs them, and most `mem` operations require `unsafe`. Two that are
+and `core.*` (`fmt`, `hash`, `encode`/`decode`, `typeName`, `fields`,
+`serialize`/`deserialize`, atomics, `bitcast`, `fnAddr`) are what the
+library is built from. Application code
+rarely needs them, and most `mem` operations require `unsafe`. Some that are
 useful directly:
 
 - `core.encode(value, ref buf)` and `core.decode<T>(bytes, len, ref pos)`
@@ -164,6 +166,9 @@ useful directly:
   The format is specified in
   [`docs/stdlib.md`](../docs/stdlib.md#wire-format-coreencode--net).
 - `core.typeName<T>()` for debugging and logging.
+- `core.fields<T>()` describes a struct's layout (each field's offset,
+  name and type) for code that fills one from outside data, as
+  `std.db.sqlite`'s `query<T>` does.
 
 ## Writing your own library
 

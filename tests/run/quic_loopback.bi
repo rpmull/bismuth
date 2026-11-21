@@ -75,7 +75,8 @@ async fn echo(view quic.Connection c, view List<u8> data) : List<u8> ! quic.Quic
 // relay forwards datagrams between the client (whoever is not the
 // server) and the server, dropping every 11th and swapping every 7th
 // with the one after it.
-async fn relay(net.UdpSocket sock, net.Addr server) : void ! net.NetError {
+async fn relay(net.UdpSocket sock, int serverPort) : void ! net.NetError {
+    let server = net.resolveAddr("127.0.0.1:{serverPort}")?;
     var client = net.emptyAddr();
     var count = 0;
     var heldData = List<u8>();
@@ -361,7 +362,7 @@ fn main() : void ! quic.QuicError unsafe {
     let ep9 = quic.listen("127.0.0.1:0", { tls: scfg })?;
     let lossy = spawn serveEcho(ep9, 1);
     let rsock = net.udpBind("127.0.0.1:0").expect("relay");
-    let relayTask = spawn relay(rsock, net.resolveAddr("127.0.0.1:{ep9.port()}").expect("addr"));
+    let relayTask = spawn relay(rsock, ep9.port());
     let c9 = await quic.connect("127.0.0.1:{rsock.port()}", client)?;
     let data = pattern(1048576, 42);
     let back9 = await echo(c9, data)?;

@@ -48,7 +48,7 @@ fn newSession(*Box b, view quic.Stream connect, http.Request req) : *SessionBox 
     mem.write(s, 0, SessionBox { rc: 1, id: connect.id, b: b, request: req, connect: connect });
     lockBox(b);
     ref b[0].sessions.set(connect.id, s);
-    core.syncNotify(b[0].sync);
+    core.taskSyncNotify(b[0].sync);
     unlockBox(b);
     s
 }
@@ -68,7 +68,7 @@ fn endSession(*SessionBox s) unsafe {
     ref s[0].uni.clear();
     ref s[0].datagrams.clear();
     let removed = ref b[0].sessions.remove(s[0].id);
-    core.syncNotify(b[0].sync);
+    core.taskSyncNotify(b[0].sync);
     unlockBox(b);
     for x in bidi {
         x.reset(WT_SESSION_GONE);
@@ -123,7 +123,7 @@ fn queueStream(*Box b, quic.Stream st, int id, bool uni) unsafe {
     let ok = !s[0].closed && q < WT_MAX_QUEUED;
     if ok {
         if uni { ref s[0].uni.push(st); } else { ref s[0].bidi.push(st); }
-        core.syncNotify(b[0].sync);
+        core.taskSyncNotify(b[0].sync);
     }
     unlockBox(b);
     if !ok {
@@ -150,7 +150,7 @@ async fn datagramLoop(*Box b) unsafe {
         if s != null && !s[0].closed {
             if s[0].datagrams.len() >= WT_MAX_QUEUED { ref s[0].datagrams.remove(0); }
             ref s[0].datagrams.push(payload);
-            core.syncNotify(b[0].sync);
+            core.taskSyncNotify(b[0].sync);
         }
         unlockBox(b);
     }
@@ -201,11 +201,15 @@ fn serveWebTransport(Server srv, *Box b, ref ServerRequest sr) : void ! H3Error 
     var req = sr.head;
     req.params = params;
     let s = newSession(b, sr.r.s, req);
+    // one reference for the watcher, one for this function: the watcher
+    // may end the session (and drop the table's) before the handler returns
+    sessionRetain(s);
     sessionRetain(s);
     let watcher = spawn watchConnect(s, sr.r);
     let f = handler[0].handler;
     f(sessionHandle(s));
     endSession(s);
+    sessionRelease(s);
     sr.finished = true;
     let fin = await sr.r.s.finish();
     sr.r.s.stopSending(H3_NO_ERROR);
