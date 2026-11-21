@@ -37,13 +37,14 @@ impl DocBuilder {
         if self.stack.len == 0 { return; }
         let ix = self.stack[self.stack.len - 1];
         ref self.stack.pop();
-        let kids = self.pending[self.pending.len - 1];
-        ref self.pending.pop();
+        let top = self.pending.len - 1;
+        let count = self.pending[top].len;
         self.doc.nodes[ix].first = self.doc.kids.len;
-        self.doc.nodes[ix].count = kids.len;
+        self.doc.nodes[ix].count = count;
         // an empty collection can only be written in flow style
-        if kids.len == 0 { self.doc.nodes[ix].flow = true; }
-        for k in kids.asSlice() { ref self.doc.kids.push(k); }
+        if count == 0 { self.doc.nodes[ix].flow = true; }
+        for k in self.pending[top].asSlice() { ref self.doc.kids.push(k); }
+        ref self.pending.pop();
         ref self.attach(ix);
     }
 

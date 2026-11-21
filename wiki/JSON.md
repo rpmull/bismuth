@@ -169,5 +169,36 @@ network wire format. Decoding works the same way with the `Reader`, which
 parses as it goes; a struct field's name is compared with the key where it
 lies in the text, so decoding allocates only the values it keeps.
 
-Not supported yet: enums with data, `Shared<T>` fields and maps with
-non-`str` keys (each is a compile error), and `net`'s `codec: .json`.
+## Attributes, enums with data and dynamic fields
+
+`@serde(...)` attributes shape the JSON as serde's do in Rust, for APIs
+whose names and layout you don't choose:
+
+```bismuth
+@serde(renameAll: "snake_case")
+struct Container {
+    str containerId;                       // "container_id"
+    @serde(rename: "Names") List<str> names;
+    @serde(skipIfNull) str? status = null;
+    @serde(default) int restarts;          // 0 when missing
+    @serde(flatten) Map<str, json.Value> rest;   // every other member
+}
+
+@serde(tag: "type")
+enum Event {
+    Started(str id, int pid),              // {"type": "Started", "id": ..., "pid": ...}
+    Stopped(StopInfo),
+}
+```
+
+Enums with data are externally tagged (`{"Started": {...}}`) unless the
+enum says `tag:` (internally tagged), `tag:` and `content:` (adjacently
+tagged) or `untagged`. A `json.Value` field holds any JSON, and a
+`json.RawValue` field keeps a member's text untouched. The whole list is
+in [docs/stdlib.md](../docs/stdlib.md#json).
+
+For input that arrives in pieces, `json.Pull` hands out tokens as soon
+as they are complete, without building the document.
+
+Not supported: `Shared<T>` fields and maps with non-`str` keys (each is a
+compile error), and `net`'s `codec: .json`.

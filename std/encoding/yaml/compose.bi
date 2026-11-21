@@ -108,11 +108,11 @@ impl Composer {
     priv fn close(ref self, ref Doc d) {
         let ix = self.stack[self.stack.len - 1];
         ref self.stack.pop();
-        let kids = self.pending[self.pending.len - 1];
-        ref self.pending.pop();
+        let top = self.pending.len - 1;
         d.nodes[ix].first = d.kids.len;
-        d.nodes[ix].count = kids.len;
-        for k in kids.asSlice() { ref d.kids.push(k); }
+        d.nodes[ix].count = self.pending[top].len;
+        for k in self.pending[top].asSlice() { ref d.kids.push(k); }
+        ref self.pending.pop();
         ref self.attach(ref d, ix);
     }
 

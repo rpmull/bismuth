@@ -77,9 +77,13 @@ impl Parser {
         p[0]
     }
 
-    priv fn kind(ref self) : int {
-        let t = ref self.tok();
-        t.kind
+    priv fn kind(ref self) : int unsafe {
+        let p = ref self.sc.peekToken();
+        if mem.isNull(p) {
+            ref self.tok();
+            return T_STREAM_END;
+        }
+        p[0].kind
     }
 
     priv fn take(ref self) : Tok {
