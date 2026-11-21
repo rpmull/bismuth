@@ -52,7 +52,7 @@ impl Core {
                 hasInitial = true;
                 initialAe = pl.ae;
             }
-            ref plans.push(pl);
+            ref plans.push(mem.take(pl));
         }
         if plans.len() == 0 { return false; }
         // a datagram with an Initial packet is padded to 1200 bytes (RFC 9000 14.1)
@@ -395,7 +395,7 @@ impl Core {
         sp[0].tx.seal(mem.offset(out.data(), start), hdrLen, pnLen, pl[0].pn, plen);
         let size = out.len() - start;
         let ae = pl[0].ae;
-        ref sp[0].sent.push(SentPacket { pn: pl[0].pn, time: now, size: size, ackEliciting: ae, inFlight: ae, frames: pl[0].frames });
+        ref sp[0].sent.push(SentPacket { pn: pl[0].pn, time: now, size: size, ackEliciting: ae, inFlight: ae, frames: mem.take(pl[0].frames) });
         sp[0].nextPn += 1;
         self.packetsSent += 1;
         if level == LEVEL_APP { self.phasePackets += 1; }
@@ -441,7 +441,7 @@ impl Core {
             while pl.payload.len() + pnLen < 4 { ref pl.payload.put8(0); }
             used += pl.hdrLen + pl.payload.len() + TAG_LEN;
             if level == LEVEL_INITIAL { hasInitial = true; }
-            ref plans.push(pl);
+            ref plans.push(mem.take(pl));
         }
         if plans.len() == 0 { return; }
         if hasInitial && !self.server && used < MIN_INITIAL_SIZE {
