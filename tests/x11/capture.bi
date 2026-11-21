@@ -156,6 +156,18 @@ fn main() {
         return;
     }
     let (server, display) = first;
+    // some Xvfb builds come without XTEST, which the input half needs
+    match x11.open({ display: display }) {
+        Ok(d) => {
+            if !d.hasXtest() {
+                print("skip: this Xvfb has no XTEST");
+                server.kill().expect("kill");
+                server.wait().expect("wait");
+                return;
+            }
+        },
+        Err(_) => {},
+    }
     match screen24(display) {
         Ok(x) => {},
         Err(e) => print("failed: {e}"),
