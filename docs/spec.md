@@ -134,6 +134,8 @@ let ids = List<EntityId>();
 
 A call can give the leading type arguments and leave the rest to be inferred from its arguments: given `fn query<T, A>(str sql, A a) : List<T>`, `query<Score>("... where points > ?", 1000)` takes `A` to be `int`.
 
+Each set of type arguments gets its own instance, made at compile time. A generic that uses itself with an ever deeper type argument (`f<List<T>>` inside `f<T>`, or a field `List<A<List<T>>>` in `struct A<T>`) would need endless instances, so type arguments may nest at most 64 levels deep.
+
 ## Variables and passing
 
 `let` bindings cannot be reassigned. `var` bindings can. A type is optional and comes before the name, as in parameters.

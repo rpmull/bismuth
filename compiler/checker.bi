@@ -36,6 +36,11 @@ const S_MODULE = 4;
 const S_CMOD = 5;
 const S_BUILTIN = 6;
 
+// how deep type arguments may nest in an instance of a generic: deeper
+// ones come from a generic that uses itself with an ever deeper type
+// argument (f<List<T>> in f<T>), which would instantiate forever
+const MAX_TYPE_NESTING = 64;
+
 // syTypeVal of a type declaration while its definition is being resolved
 const TYPEDECL_RESOLVING = -2;
 
@@ -256,6 +261,13 @@ struct Checker {
     // structs and enums needsDrop is in, innermost last: met again, they
     // contain themselves by value (an error reported by sizeOf)
     List<int> dropping;
+    // the function instance whose body is being checked (-1 for none), and
+    // those in which an instantiation went too deep: the rest of their
+    // errors would only be about the types left incomplete there
+    int checkingFi;
+    util.IntMap quietFis;
+    // typeDepth's results by type
+    util.IntMap tyDepth;
     // copy warnings on by-value parameters, held until checkAll knows which
     // functions are used as values (whose type fixes the parameter mode)
     List<int> cwNode;
@@ -356,7 +368,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
@@ -377,6 +389,7 @@ impl Checker {
     // ---------------------------------------------------------------- diagnostics
 
     fn diag(ref self, int node, str msg, bool warn) {
+        if self.checkingFi >= 0 && self.quietFis.get(self.checkingFi) >= 0 { return; }
         var file = "";
         var line = 0;
         var col = 0;
@@ -1913,6 +1926,11 @@ impl Checker {
         self.ty.sEndian[si] = self.tr.s2[d];
         self.ty.sSize[si] = -1;
         ref self.ty.intern.put(key, s);
+        if ref self.tooDeep(d, args, "struct") {
+            // left without fields, so it instantiates nothing further
+            self.ty.sState[si] = 1;
+            return s;
+        }
         var concrete = true;
         for a in args { if self.ty.hasTypeParams(a) { concrete = false; } }
         if concrete { ref self.structList.push(s); }
@@ -1928,10 +1946,66 @@ impl Checker {
         let e = ref self.ty.newEnum(d, self.modOf(d), name, args);
         self.ty.eIsResult[self.ty.info[e]] = d == self.resultDecl;
         ref self.ty.intern.put(key, e);
+        if ref self.tooDeep(d, args, "enum") {
+            // left without variants, so it instantiates nothing further
+            self.ty.eResolved[self.ty.info[e]] = true;
+            return e;
+        }
         var concrete = true;
         for a in args { if self.ty.hasTypeParams(a) { concrete = false; } }
         if concrete { ref self.enumList.push(e); }
         e
+    }
+
+    // tooDeep reports (at generic struct or enum d) type arguments nested
+    // deeper than MAX_TYPE_NESTING. A std generic only gets a looser limit:
+    // the user generic that nests it (List<A<List<T>>> in A<T>) reaches
+    // the limit soon after and is the one to blame.
+    fn tooDeep(ref self, int d, view List<int> args, view str kind) : bool {
+        let limit = self.nestingLimit(d);
+        var deep = false;
+        for a in args { if ref self.typeDepth(a) > limit { deep = true; } }
+        if !deep { return false; }
+        let n = self.tr.s[d];
+        ref self.errf(d, "generic {kind} {n} is instantiated with type arguments nested over {limit} levels deep: does it use itself with an ever deeper type argument (like {n}<List<T>> in {n}<T>)?");
+        if self.checkingFi >= 0 { ref self.quietFis.put(self.checkingFi, 1); }
+        true
+    }
+
+    // typeDepth is how deep t nests type arguments and the elements of T?,
+    // arrays, pointers, tuples and function types: 0 for int, 1 for
+    // List<int>, 2 for List<int?>. Remembered, as a type can share its
+    // parts (a tuple (T, T) of a big T).
+    fn typeDepth(ref self, int t) : int {
+        if t < 0 { return 0; }
+        let have = self.tyDepth.get(t);
+        if have >= 0 { return have; }
+        let k = self.ty.kind[t];
+        var d = 0;
+        if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_BUILTIN {
+            if self.ty.elem[t] >= 0 { d = 1 + ref self.typeDepth(self.ty.elem[t]); }
+        } else if k == types.T_TUPLE || k == types.T_STRUCT || k == types.T_ENUM || k == types.T_FUNC {
+            var i = 0;
+            while i < self.ty.ll[t] {
+                // a function type's list alternates parameter modes and types
+                if k != types.T_FUNC || i % 2 == 1 {
+                    let x = 1 + ref self.typeDepth(self.ty.listAt(t, i));
+                    if x > d { d = x; }
+                }
+                i += 1;
+            }
+            if k == types.T_FUNC && self.ty.elem[t] >= 0 {
+                let x = 1 + ref self.typeDepth(self.ty.elem[t]);
+                if x > d { d = x; }
+            }
+        }
+        ref self.tyDepth.put(t, d);
+        d
+    }
+
+    fn nestingLimit(view self, int d) : int {
+        let m = self.modOf(d);
+        if m >= 0 && self.mIsStd[m] { 4 * MAX_TYPE_NESTING } else { MAX_TYPE_NESTING }
     }
 
     fn argNames(view self, view List<int> args) : str {
@@ -2435,6 +2509,19 @@ impl Checker {
             let t = self.envGet(e, self.tr.s[tp]);
             if t >= 0 { ref self.checkBounds(tp, t, pos); }
         }
+        if self.fiGeneric[fi] && env >= 0 {
+            let limit = self.nestingLimit(fd);
+            var deep = false;
+            for n in self.envNames[e] {
+                if ref self.typeDepth(self.envGet(e, n)) > limit { deep = true; }
+            }
+            if deep {
+                // its body is not checked, so it instantiates nothing further
+                ref self.errf(pos, "generic fn {self.tr.s[fd]} is instantiated with type arguments nested over {limit} levels deep: does it call itself with an ever deeper type argument (like {self.tr.s[fd]}<List<T>> in {self.tr.s[fd]}<T>)?");
+                if self.checkingFi >= 0 { ref self.quietFis.put(self.checkingFi, 1); }
+                return fi;
+            }
+        }
         let body = self.tr.b[fd];
         if body >= 0 {
             if self.fiGeneric[fi] { self.fiBody[fi] = ref self.cloneExpr(body); } else { self.fiBody[fi] = body; }
@@ -2711,6 +2798,8 @@ impl Checker {
         let saveCur = self.cur;
         let saveSelf = self.selfType;
         let saveUnsafe = self.unsafeN;
+        let saveFi = self.checkingFi;
+        self.checkingFi = fi;
         let fl = self.tr.f[fd];
         let m = self.modOf(fd);
         self.mod = m;
@@ -2798,6 +2887,7 @@ impl Checker {
         self.cur = saveCur;
         self.selfType = saveSelf;
         self.unsafeN = saveUnsafe;
+        self.checkingFi = saveFi;
     }
 
     // checkBody checks a function or lambda body against its return type.
