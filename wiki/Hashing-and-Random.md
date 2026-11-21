@@ -2,7 +2,7 @@
 
 `std.crypto` hashes, authenticates and derives keys, encrypts (AES-GCM,
 ChaCha20-Poly1305), agrees on keys (X25519, P-256), signs (Ed25519,
-ECDSA P-256; RSA signatures it verifies), reads and writes keys in their
+ECDSA P-256, RSA), reads and writes keys in their
 standard encodings, and reads secure random bytes from the operating
 system. `std.encoding.hex` and `std.encoding.base64` turn bytes into text
 and back, `std.encoding.der` and `std.encoding.pem` read and write ASN.1
@@ -247,7 +247,7 @@ MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=
 | `crypto.X25519Key.generate()` | key agreement: `publicKey()` to send, `sharedSecret(theirs)` to derive keys from with HKDF |
 | `crypto.Ed25519Key.generate()`, `fromSeed(seed32)` | signatures: `sign(message)`; anyone checks them with `crypto.ed25519Verify(publicKey, message, sig)` |
 | `crypto.P256Key.generate()` | ECDSA and ECDH on NIST P-256, for TLS, JWS (ES256) and certificates: `sign`, `signDer`, `sharedSecret`; `P256PublicKey.decode(bytes)` and `verify` |
-| `crypto.RsaPublicKey` | checks RSA signatures (PKCS#1 v1.5 and PSS) from certificates, JWS (RS256, PS256) and SSH |
+| `crypto.RsaPublicKey`, `crypto.RsaPrivateKey` | RSA signatures (PKCS#1 v1.5 and PSS), as certificates, JWS (RS256, PS256) and SSH use them; signing is slow (7 ms for 2048 bits), so prefer Ed25519 or P-256 keys for new uses |
 | `crypto.PrivateKey.parsePem(text)`, `crypto.PublicKey.parsePem(text)` | keys as OpenSSL and other tools write them: PKCS#8, SEC1, SubjectPublicKeyInfo, PKCS#1; `encodePem()` writes them back |
 
 A nonce ("number used once") must differ for every message sealed under
@@ -265,7 +265,7 @@ reference](../docs/stdlib.md#crypto) lists every call.
 
 ## Not here yet
 
-RSA signing and RSA keys of your own, P-384 and P-521, password hashes
+RSA key generation, P-384 and P-521, password hashes
 built to resist GPUs (Argon2, scrypt, bcrypt), SHA-3, encrypted PEM keys,
 and use of the CPU's AES and SHA instructions are left for later.
 [`std.net.tls`](Networking.md) still covers encrypted connections through

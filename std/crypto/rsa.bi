@@ -1,12 +1,16 @@
-// RSA signature verification (RFC 8017): PKCS#1 v1.5 and PSS with SHA-256,
-// SHA-384 or SHA-512 (and SHA-1 or SHA-224 for old PKCS#1 v1.5
-// signatures), on public keys of 1024 to 16384 bits. Only public data is
-// involved, so the arithmetic need not be constant-time; it is Montgomery
-// multiplication over 32-bit limbs.
+// RSA signatures (RFC 8017): PKCS#1 v1.5 and PSS with SHA-256, SHA-384 or
+// SHA-512 (and SHA-1 or SHA-224 for old PKCS#1 v1.5 signatures).
+// Verification takes public keys of 1024 to 16384 bits and need not be
+// constant-time. Signing (RsaPrivateKey, from a PKCS#1 or PKCS#8 key) uses
+// the Chinese remainder theorem with constant-time Montgomery arithmetic
+// and fixed-window exponentiation, and checks every signature with the
+// public key before returning it, so a fault cannot leak a factor. All
+// arithmetic is over 32-bit limbs; there is no key generation.
 //
 //   let key = crypto.RsaPublicKey.parsePkcs1(der)?;             // or PublicKey.parseSpki
 //   let ok = key.verifyPkcs1v15(crypto.Hash.Sha256, message, sig);
 //   let ok2 = key.verifyPss(crypto.Hash.Sha256, message, sig);   // salt as long as the hash
+//   let sig2 = privateKey.signPss(crypto.Hash.Sha256, message)?;
 
 // PSS_SALT_HASH asks verifyPss for a salt as long as the digest (TLS 1.3,
 // JWS); PSS_SALT_ANY accepts any salt length.
@@ -327,4 +331,388 @@ fn natMontMul(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe
     }
     if t[k] != 0 || natCmp(t, n, k) >= 0 { natSub(t, n, k); }
     core.memcpy(mem.cast<u8>(out), mem.cast<u8>(t), k * 8);
+}
+
+// ---------------------------------------------------------------- private keys
+
+// RsaPrime is one prime factor of a private key with what exponentiation
+// modulo it needs: the private exponent reduced mod (prime - 1).
+struct RsaPrime {
+    List<u64> m;          // the prime, 32-bit limbs
+    u64 m0inv;
+    List<u64> r2;         // R^2 mod m
+    List<u8> exp;         // d mod (m - 1), big-endian, its length kept
+}
+
+// rsaPrime prepares a prime and its CRT exponent, or null when the prime
+// is even or too small.
+fn rsaPrime(view List<u8> prime, view List<u8> exp) : RsaPrime? unsafe {
+    let mag = stripZeros(prime);
+    if mag.len() < 32 || (mag[mag.len() - 1] & 1) == 0 { return null; }
+    let k = (mag.len() + 3) / 4;
+    var m = List<u64>.withCapacity(k);
+    for i in 0..k { ref m.push(0); }
+    natFromBe(dataOf(mag), mag.len(), m.asSlice().data(), k);
+    if natCmpLen(stripZeros(exp), mag) >= 0 { return null; }
+    let n0 = m[0];
+    var u64 x = 1;
+    for i in 0..5 { x = (x * (2 - n0 * x)) & 0xffffffff; }
+    var r = List<u64>.withCapacity(k);
+    for i in 0..k { ref r.push(0); }
+    r[0] = 1;
+    let rp = r.asSlice().data();
+    let mp = m.asSlice().data();
+    for i in 0..64 * k {
+        var u64 c = 0;
+        for j in 0..k {
+            let v = (rp[j] << 1) | c;
+            rp[j] = v & 0xffffffff;
+            c = v >> 32;
+        }
+        if c != 0 || natCmp(rp, mp, k) >= 0 { natSub(rp, mp, k); }
+    }
+    RsaPrime { m: m, m0inv: (0 - x) & 0xffffffff, r2: r, exp: exp }
+}
+
+// natCmpLen compares two big-endian magnitudes without leading zeros.
+fn natCmpLen(view List<u8> a, view List<u8> b) : int {
+    if a.len() != b.len() { return a.len() < b.len() ? -1 : 1; }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return a[i] < b[i] ? -1 : 1; }
+    }
+    0
+}
+
+// natMontMulCt is natMontMul with the final subtraction done by masking,
+// for secret operands.
+fn natMontMulCt(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe {
+    for j in 0..k + 2 { t[j] = 0; }
+    for i in 0..k {
+        let bi = b[i];
+        var u64 c = 0;
+        for j in 0..k {
+            let x = t[j] + a[j] * bi + c;
+            t[j] = x & 0xffffffff;
+            c = x >> 32;
+        }
+        var x = t[k] + c;
+        t[k] = x & 0xffffffff;
+        t[k + 1] = x >> 32;
+        let q = (t[0] * n0inv) & 0xffffffff;
+        x = t[0] + q * n[0];
+        c = x >> 32;
+        for j in 1..k {
+            x = t[j] + q * n[j] + c;
+            t[j - 1] = x & 0xffffffff;
+            c = x >> 32;
+        }
+        x = t[k] + c;
+        t[k - 1] = x & 0xffffffff;
+        t[k] = t[k + 1] + (x >> 32);
+    }
+    // out = t - n when t >= n, without branching on which
+    var u64 borrow = 0;
+    for j in 0..k {
+        let d = t[j] - n[j] - borrow;
+        out[j] = d & 0xffffffff;
+        borrow = d >> 63;
+    }
+    let keepT = 0 - ((t[k] | (borrow ^ 1)) ^ 1);
+    for j in 0..k { out[j] = out[j] ^ ((out[j] ^ t[j]) & keepT); }
+}
+
+// natModAddCt is a + b mod n for a and b below n, into out, in constant
+// time; t is k scratch limbs.
+fn natModAddCt(*u64 a, *u64 b, *u64 n, int k, *u64 t, *u64 out) unsafe {
+    var u64 c = 0;
+    for j in 0..k {
+        let x = a[j] + b[j] + c;
+        t[j] = x & 0xffffffff;
+        c = x >> 32;
+    }
+    var u64 borrow = 0;
+    for j in 0..k {
+        let d = t[j] - n[j] - borrow;
+        out[j] = d & 0xffffffff;
+        borrow = d >> 63;
+    }
+    let keepT = 0 - ((c | (borrow ^ 1)) ^ 1);
+    for j in 0..k { out[j] = out[j] ^ ((out[j] ^ t[j]) & keepT); }
+}
+
+// natModSubCt is a - b mod n for a and b below n, into out.
+fn natModSubCt(*u64 a, *u64 b, *u64 n, int k, *u64 out) unsafe {
+    var u64 borrow = 0;
+    for j in 0..k {
+        let d = a[j] - b[j] - borrow;
+        out[j] = d & 0xffffffff;
+        borrow = d >> 63;
+    }
+    let mask = 0 - borrow;
+    var u64 c = 0;
+    for j in 0..k {
+        let x = out[j] + (n[j] & mask) + c;
+        out[j] = x & 0xffffffff;
+        c = x >> 32;
+    }
+}
+
+// rsaReduceMont reduces the kx-limb x modulo the prime, in Montgomery form
+// (x R mod m), into out: Horner's rule over k-limb chunks, top first.
+fn rsaReduceMont(view RsaPrime pr, *u64 x, int kx, *u64 scratch, *u64 out) unsafe {
+    let k = pr.m.len();
+    let m = pr.m.asSlice().data();
+    let r2 = pr.r2.asSlice().data();
+    let chunk = scratch;
+    let a = mem.offset(scratch, k);
+    let b = mem.offset(scratch, 2 * k);
+    let t = mem.offset(scratch, 3 * k);    // k + 2
+    for j in 0..k { out[j] = 0; }
+    var top = (kx + k - 1) / k - 1;
+    while top >= 0 {
+        for j in 0..k {
+            let i = top * k + j;
+            chunk[j] = i < kx ? x[i] : 0;
+        }
+        natMontMulCt(out, r2, m, pr.m0inv, k, t, a);       // acc R^2 = (acc R) R
+        natMontMulCt(chunk, r2, m, pr.m0inv, k, t, b);     // chunk R
+        natModAddCt(a, b, m, k, t, out);
+        top -= 1;
+    }
+}
+
+// rsaExpMont raises base (Montgomery form) to the prime's CRT exponent
+// with fixed 4-bit windows and constant-time table reads, leaving the
+// result in Montgomery form in out.
+fn rsaExpMont(view RsaPrime pr, *u64 base, *u64 out) unsafe {
+    let k = pr.m.len();
+    let m = pr.m.asSlice().data();
+    let table = mem.alloc<u64>(16 * k + 2 * k + 2);
+    defer mem.free(mem.cast<u8>(table));
+    let sel = mem.offset(table, 16 * k);
+    let t = mem.offset(table, 17 * k);
+    // table[0] = R mod m (one), table[i] = base^i
+    for j in 0..k { sel[j] = 0; }
+    sel[0] = 1;
+    natMontMulCt(sel, pr.r2.asSlice().data(), m, pr.m0inv, k, t, table);
+    core.memcpy(mem.cast<u8>(mem.offset(table, k)), mem.cast<u8>(base), k * 8);
+    for i in 2..16 { natMontMulCt(mem.offset(table, (i - 1) * k), base, m, pr.m0inv, k, t, mem.offset(table, i * k)); }
+    core.memcpy(mem.cast<u8>(out), mem.cast<u8>(table), k * 8);
+    let e = pr.exp;
+    for byte in 0..e.len() {
+        for half in 0..2 {
+            for s in 0..4 { natMontMulCt(out, out, m, pr.m0inv, k, t, out); }
+            let w = half == 0 ? u64(e[byte] >> 4) : u64(e[byte] & 15);
+            for j in 0..k { sel[j] = 0; }
+            for i in 0..16 {
+                let mask = 0 - ctEq64(w, u64(i));
+                let row = mem.offset(table, i * k);
+                for j in 0..k { sel[j] = sel[j] | (row[j] & mask); }
+            }
+            natMontMulCt(out, sel, m, pr.m0inv, k, t, out);
+        }
+    }
+    wipe(mem.cast<u8>(table), (16 * k + 2 * k + 2) * 8);
+}
+
+// RsaPrivateKey is an RSA key pair from its PKCS#1 encoding; it signs
+// with the Chinese remainder theorem in constant time, and checks each
+// signature with the public key before returning it.
+struct RsaPrivateKey {
+    priv RsaPublicKey pub;
+    priv List<List<u8>> parts;   // n, e, d, p, q, dp, dq, qinv as encoded
+    priv RsaPrime p;
+    priv RsaPrime q;
+    priv List<u64> qinv;         // q^-1 mod p, p's limb count
+    priv List<u64> qlimbs;
+
+    // fromParts builds a key from the eight PKCS#1 integers (big-endian):
+    // n, e, d, p, q, d mod (p - 1), d mod (q - 1), q^-1 mod p. The parts
+    // are checked to fit together.
+    fn fromParts(view List<List<u8>> parts) : RsaPrivateKey ! CryptoError unsafe {
+        if parts.len() != 8 { return CryptoError.Invalid("rsa: a private key has 8 parts, not {parts.len()}"); }
+        let pub = RsaPublicKey.new(parts[0], parts[1])?;
+        let pp = rsaPrime(parts[3], parts[5]);
+        let qq = rsaPrime(parts[4], parts[6]);
+        if pp == null || qq == null { return CryptoError.Invalid("rsa: bad prime factors"); }
+        // n = p q
+        let kp = pp.m.len();
+        let kq = qq.m.len();
+        let prod = mem.alloc<u64>(kp + kq);
+        defer mem.free(mem.cast<u8>(prod));
+        natMul(pp.m.asSlice().data(), kp, qq.m.asSlice().data(), kq, prod);
+        let kn = pub.n.len();
+        var same = true;
+        for i in 0..max(kn, kp + kq) {
+            let a = i < kn ? pub.n[i] : 0;
+            let b = i < kp + kq ? prod[i] : 0;
+            if a != b { same = false; }
+        }
+        if !same { return CryptoError.Invalid("rsa: n is not p q"); }
+        let qi = stripZeros(parts[7]);
+        if natCmpLen(qi, stripZeros(parts[3])) >= 0 { return CryptoError.Invalid("rsa: q^-1 mod p out of range"); }
+        var qinv = List<u64>.withCapacity(kp);
+        for i in 0..kp { ref qinv.push(0); }
+        natFromBe(dataOf(qi), qi.len(), qinv.asSlice().data(), kp);
+        // q qinv = 1 mod p
+        let kmax = max(kp, kq);
+        let work = mem.alloc<u64>(kp + kq + 7 * kmax + 4);
+        defer mem.free(mem.cast<u8>(work));
+        let qq2 = mem.offset(work, kp + kq);
+        let sc = mem.offset(qq2, kmax);
+        let one = mem.offset(sc, 4 * kmax + 2);
+        let t = mem.offset(one, kmax);
+        natMul(qinv.asSlice().data(), kp, qq.m.asSlice().data(), kq, work);
+        rsaReduceMont(pp, work, kp + kq, sc, qq2);
+        for j in 0..kmax { one[j] = 0; }
+        one[0] = 1;
+        natMontMulCt(qq2, one, pp.m.asSlice().data(), pp.m0inv, kp, t, qq2);
+        var isOne = qq2[0] == 1;
+        for j in 1..kp { if qq2[j] != 0 { isOne = false; } }
+        if !isOne { return CryptoError.Invalid("rsa: q^-1 mod p is wrong"); }
+        var copy = List<List<u8>>();
+        for part in parts { ref copy.push(part); }
+        RsaPrivateKey { pub: pub, parts: copy, p: pp, q: qq, qinv: qinv, qlimbs: qq.m }
+    }
+
+    fn publicKey(view self) : RsaPublicKey { self.pub }
+    fn bits(view self) : int { self.pub.bits() }
+    fn size(view self) : int { self.pub.size() }
+
+    // privateOp is m^d mod n for the size()-byte message representative
+    // em, by CRT, checked against the public key; null if em is not below
+    // n or the check fails.
+    priv fn privateOp(view self, view List<u8> em) : List<u8>? unsafe {
+        let size = self.size();
+        let kn = self.pub.n.len();
+        let kp = self.p.m.len();
+        let kq = self.q.m.len();
+        let kmax = max(kp, kq);
+        // c: kn; m1, m2, h, diff, one: kmax each; t: kmax + 2;
+        // scratch for rsaReduceMont: 4 kmax + 2; prod: kp + kq
+        let total = kn + 5 * kmax + (kmax + 2) + (4 * kmax + 2) + kp + kq;
+        let buf = mem.alloc<u64>(total);
+        defer mem.free(mem.cast<u8>(buf));
+        let c = buf;
+        let m1 = mem.offset(c, kn);
+        let m2 = mem.offset(m1, kmax);
+        let h = mem.offset(m2, kmax);
+        let diff = mem.offset(h, kmax);
+        let one = mem.offset(diff, kmax);
+        let t = mem.offset(one, kmax);
+        let scratch = mem.offset(t, kmax + 2);
+        let prod = mem.offset(scratch, 4 * kmax + 2);
+        natFromBe(dataOf(em), size, c, kn);
+        if natCmp(c, self.pub.n.asSlice().data(), kn) >= 0 { return null; }
+        let pm = self.p.m.asSlice().data();
+        let qm = self.q.m.asSlice().data();
+        // m1 = c^dp mod p and m2 = c^dq mod q, in Montgomery form
+        rsaReduceMont(self.p, c, kn, scratch, h);
+        rsaExpMont(self.p, h, m1);
+        rsaReduceMont(self.q, c, kn, scratch, h);
+        rsaExpMont(self.q, h, m2);
+        // m2 out of Montgomery form: below q
+        for j in 0..kmax { one[j] = 0; }
+        one[0] = 1;
+        natMontMulCt(m2, one, qm, self.q.m0inv, kq, t, m2);
+        // h = qinv (m1 - m2) mod p: R m2 mod p, the difference in
+        // Montgomery form, then times the plain qinv
+        rsaReduceMont(self.p, m2, kq, scratch, h);
+        natModSubCt(m1, h, pm, kp, diff);
+        natMontMulCt(diff, self.qinv.asSlice().data(), pm, self.p.m0inv, kp, t, h);
+        // m = m2 + h q, below n
+        natMul(h, kp, qm, kq, prod);
+        var u64 carry = 0;
+        for j in 0..kp + kq {
+            let x = prod[j] + (j < kq ? m2[j] : 0) + carry;
+            prod[j] = x & 0xffffffff;
+            carry = x >> 32;
+        }
+        let out = mem.alloc<u8>(size);
+        natToBe(prod, kp + kq, out, size);
+        let sig = List<u8>.fromRaw(out, size, size);
+        wipe(mem.cast<u8>(buf), total * 8);
+        // a fault in the computation must not leak a factor: check it
+        let back = self.pub.publicOp(sig);
+        if back == null || !constantTimeEqual(back, em) { return null; }
+        sig
+    }
+
+    // signPkcs1v15 signs message hashed with h, RSASSA-PKCS1-v1_5.
+    fn signPkcs1v15(view self, Hash h, view List<u8> message) : List<u8> ! CryptoError {
+        self.signPkcs1v15Digest(h, hash(h, message))
+    }
+
+    // signPkcs1v15Digest signs a digest computed by the caller.
+    fn signPkcs1v15Digest(view self, Hash h, view List<u8> digest) : List<u8> ! CryptoError {
+        if digest.len() != h.size() { return CryptoError.Invalid("rsa: a {h.name()} digest is {h.size()} bytes, not {digest.len()}"); }
+        let prefix = digestInfoPrefix(h);
+        let size = self.size();
+        let tlen = prefix.len() + digest.len();
+        if size < tlen + 11 { return CryptoError.Invalid("rsa: key too small for {h.name()}"); }
+        var em = List<u8>.withCapacity(size);
+        ref em.push(0);
+        ref em.push(1);
+        for i in 0..size - tlen - 3 { ref em.push(0xff); }
+        ref em.push(0);
+        ref em.append(prefix);
+        ref em.append(digest);
+        let sig = self.privateOp(em);
+        if sig == null { return CryptoError.Invalid("rsa: the signature did not verify (a fault or a bad key)"); }
+        sig
+    }
+
+    // signPss signs message hashed with h, RSASSA-PSS with MGF1 over h and
+    // a random salt as long as the digest (what TLS 1.3 requires).
+    fn signPss(view self, Hash h, view List<u8> message) : List<u8> ! CryptoError {
+        self.signPssDigest(h, hash(h, message))
+    }
+
+    // signPssDigest signs a digest computed by the caller.
+    fn signPssDigest(view self, Hash h, view List<u8> digest) : List<u8> ! CryptoError {
+        let hlen = h.size();
+        if digest.len() != hlen { return CryptoError.Invalid("rsa: a {h.name()} digest is {hlen} bytes, not {digest.len()}"); }
+        let emBits = self.bits() - 1;
+        let emLen = (emBits + 7) / 8;
+        if emLen < 2 * hlen + 2 { return CryptoError.Invalid("rsa: key too small for PSS with {h.name()}"); }
+        let salt = randomBytes(hlen)?;
+        var hs = Hasher.new(h);
+        var zeros = List<u8>();
+        for j in 0..8 { ref zeros.push(0); }
+        ref hs.update(zeros);
+        ref hs.update(digest);
+        ref hs.update(salt);
+        let hh = hs.finish();
+        let dbLen = emLen - hlen - 1;
+        var db = List<u8>.withCapacity(dbLen);
+        for i in 0..dbLen - hlen - 1 { ref db.push(0); }
+        ref db.push(1);
+        ref db.append(salt);
+        let mask = mgf1(h, hh, dbLen);
+        for i in 0..dbLen { db[i] = db[i] ^ mask[i]; }
+        db[0] = db[0] & u8.wrap(0xff >> (8 * emLen - emBits));
+        var em = List<u8>.withCapacity(self.size());
+        for i in 0..self.size() - emLen { ref em.push(0); }
+        ref em.append(db);
+        ref em.append(hh);
+        ref em.push(0xbc);
+        let sig = self.privateOp(em);
+        if sig == null { return CryptoError.Invalid("rsa: the signature did not verify (a fault or a bad key)"); }
+        sig
+    }
+}
+
+// natMul writes the (ka + kb)-limb product of a and b to out.
+fn natMul(*u64 a, int ka, *u64 b, int kb, *u64 out) unsafe {
+    for j in 0..ka + kb { out[j] = 0; }
+    for i in 0..ka {
+        var u64 c = 0;
+        let ai = a[i];
+        for j in 0..kb {
+            let x = out[i + j] + ai * b[j] + c;
+            out[i + j] = x & 0xffffffff;
+            c = x >> 32;
+        }
+        out[i + kb] = c;
+    }
 }

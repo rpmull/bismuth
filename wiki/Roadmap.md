@@ -111,11 +111,11 @@ renderer slice 2, #16, are done.)
   `--no-name` form for bools, and shell completion scripts.
 - **Cryptography**: `std.crypto` has SHA-1, SHA-2 and BLAKE2b, HMAC,
   HKDF, PBKDF2, AES-GCM, ChaCha20-Poly1305 and XChaCha20-Poly1305, X25519,
-  Ed25519, ECDSA and ECDH on P-256, RSA signature verification, PKCS#8 and
+  Ed25519, ECDSA and ECDH on P-256, RSA signatures, PKCS#8 and
   SubjectPublicKeyInfo keys with PEM, a constant-time compare and the OS's
   random bytes, and `std.uuid` makes v4 and v7 UUIDs
   ([Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md)).
-  Not yet: RSA signing, P-384, memory-hard password hashes (Argon2,
+  Not yet: RSA key generation, P-384, memory-hard password hashes (Argon2,
   scrypt), SHA-3, and the CPU's AES and SHA instructions.
 
 - **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading

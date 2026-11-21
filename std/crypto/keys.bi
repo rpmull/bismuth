@@ -3,8 +3,8 @@
 // 5280, RFC 8410), PKCS#1 RSA public keys (RFC 8017), their PEM forms,
 // and ECDSA signatures as DER.
 //
-//   let key = crypto.PrivateKey.parsePem(fs.readText("key.pem")?)?;     // PRIVATE KEY or EC PRIVATE KEY
-//   match key { Ed25519(k) => ..., X25519(k) => ..., P256(k) => ... }
+//   let key = crypto.PrivateKey.parsePem(fs.readText("key.pem")?)?;     // PRIVATE KEY, EC or RSA PRIVATE KEY
+//   match key { Ed25519(k) => ..., X25519(k) => ..., P256(k) => ..., Rsa(k) => ... }
 //   let pub = crypto.PublicKey.parsePem(text)?;                          // PUBLIC KEY or RSA PUBLIC KEY
 //   let spki = pub.encodeSpki();
 
@@ -27,11 +27,12 @@ enum PrivateKey {
     Ed25519(Ed25519Key key),
     X25519(X25519Key key),
     P256(P256Key key),
+    Rsa(RsaPrivateKey key),
 }
 
 impl PrivateKey {
     // parsePkcs8 reads a PKCS#8 PrivateKeyInfo (or RFC 5958's
-    // OneAsymmetricKey) holding an Ed25519, X25519 or P-256 key.
+    // OneAsymmetricKey) holding an Ed25519, X25519, P-256 or RSA key.
     fn parsePkcs8(view List<u8> data) : PrivateKey ! CryptoError {
         match pkcs8Read(data) {
             Ok(k) => k,
@@ -39,12 +40,13 @@ impl PrivateKey {
         }
     }
 
-    // parsePem reads a "PRIVATE KEY" (PKCS#8) or "EC PRIVATE KEY" (SEC1)
-    // PEM block.
+    // parsePem reads a "PRIVATE KEY" (PKCS#8), "EC PRIVATE KEY" (SEC1) or
+    // "RSA PRIVATE KEY" (PKCS#1) PEM block.
     fn parsePem(view str text) : PrivateKey ! CryptoError {
         let block = pemBlock(text)?;
         if block.label == "PRIVATE KEY" { return PrivateKey.parsePkcs8(block.bytes); }
         if block.label == "EC PRIVATE KEY" { return PrivateKey.P256(P256Key.parseSec1(block.bytes)?); }
+        if block.label == "RSA PRIVATE KEY" { return PrivateKey.Rsa(RsaPrivateKey.parsePkcs1(block.bytes)?); }
         CryptoError.Encoding("pem: a {block.label} block is not a private key std.crypto reads")
     }
 
@@ -53,6 +55,7 @@ impl PrivateKey {
             Ed25519(k) => PublicKey.Ed25519(k.publicKey()),
             X25519(k) => PublicKey.X25519(k.publicKey()),
             P256(k) => PublicKey.P256(k.publicKey()),
+            Rsa(k) => PublicKey.Rsa(k.publicKey()),
         }
     }
 
@@ -78,6 +81,12 @@ impl PrivateKey {
                 ref w.writeOid(OID_P256);
                 ref w.end();
                 ref w.writeOctetString(k.sec1(false));
+            },
+            Rsa(k) => {
+                ref w.writeOid(OID_RSA);
+                ref w.writeNull();
+                ref w.end();
+                ref w.writeOctetString(k.encodePkcs1());
             },
         }
         ref w.end();
@@ -144,6 +153,10 @@ fn pkcs8Read(view List<u8> data) : PrivateKey ! der.DerError {
         if curve != OID_P256 { return der.DerError.Malformed(keyAt, "EC curve {curve} (only P-256 is supported)"); }
         let key = sec1Read(body, true)?;
         return PrivateKey.P256(key);
+    }
+    if oid == OID_RSA {
+        let key = rsaPrivateRead(body, keyAt)?;
+        return PrivateKey.Rsa(key);
     }
     der.DerError.Malformed(keyAt, "unsupported key algorithm {oid}")
 }
@@ -390,6 +403,45 @@ fn rsaPkcs1Read(view List<u8> data, int base) : RsaPublicKey ! der.DerError {
     let e = ref r.readUnsigned()?;
     r.finish()?;
     match RsaPublicKey.new(n, e) {
+        Ok(k) => k,
+        Err(err) => der.DerError.Malformed(base, "{err}"),
+    }
+}
+
+impl RsaPrivateKey {
+    // parsePkcs1 reads a PKCS#1 RSAPrivateKey ("RSA PRIVATE KEY"), two
+    // primes only.
+    fn parsePkcs1(view List<u8> data) : RsaPrivateKey ! CryptoError {
+        match rsaPrivateRead(data, 0) {
+            Ok(k) => k,
+            Err(e) => derFail("pkcs1", e),
+        }
+    }
+
+    // encodePkcs1 is the key as a PKCS#1 RSAPrivateKey.
+    fn encodePkcs1(view self) : List<u8> {
+        var w = der.Writer.new();
+        ref w.begin(der.SEQUENCE);
+        ref w.writeInt(0);
+        for part in self.parts { ref w.writeUnsigned(part); }
+        ref w.end();
+        ref w.take()
+    }
+
+    fn encodePem(view self) : str { pem.encode("RSA PRIVATE KEY", self.encodePkcs1()) }
+}
+
+fn rsaPrivateRead(view List<u8> data, int base) : RsaPrivateKey ! der.DerError {
+    var top = der.Reader.new(data);
+    var r = ref top.readSequence()?;
+    top.finish()?;
+    let at = r.offset();
+    let version = ref r.readInt()?;
+    if version != 0 { return der.DerError.Malformed(base + at, "RSAPrivateKey version {version} (multi-prime keys are not supported)"); }
+    var parts = List<List<u8>>();
+    for i in 0..8 { ref parts.push(ref r.readUnsigned()?); }
+    r.finish()?;
+    match RsaPrivateKey.fromParts(parts) {
         Ok(k) => k,
         Err(err) => der.DerError.Malformed(base, "{err}"),
     }
