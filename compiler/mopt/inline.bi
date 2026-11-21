@@ -447,6 +447,7 @@ fn inlineModule(ref opt.Ctx c) : bool {
             if inlineInto(ref c, ref f, ref g, bud) {
                 changed = true;
                 opt.cleanup(c, ref f, false);
+                opt.shrink(ref f);
                 forgetSize(ref g, fi);
             }
             opt.putFunc(ref c, fi, ref f);
