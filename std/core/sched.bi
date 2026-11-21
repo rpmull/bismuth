@@ -1184,21 +1184,14 @@ fn pollNotify(*PollDesc pd, bool r, bool w) unsafe {
 fn waitIo(int fd, bool write, int deadline) : int unsafe {
     let pd = pdGet(fd);
     if mem.isNull(pd) { return -1; }
+    // a readiness edge seen while nobody waited may be stale (the data
+    // was read since), and the caller may hold a blocking descriptor:
+    // drop it and ask the descriptor itself
     spinLock(mem.addr(pd[0].lock));
-    if write && pd[0].wready != 0 {
-        pd[0].wready = 0;
-        spinUnlock(mem.addr(pd[0].lock));
-        return WAKE_OK;
-    }
-    if !write && pd[0].rready != 0 {
-        pd[0].rready = 0;
-        spinUnlock(mem.addr(pd[0].lock));
-        return WAKE_OK;
-    }
+    if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
     spinUnlock(mem.addr(pd[0].lock));
-    // readiness the poller reported before this wait (or never will, as
-    // it reports changes): ask directly
     if pollNow(fd, write) { return WAKE_OK; }
+    // an edge from here on is new: it is taken below or wakes the waiter
     spinLock(mem.addr(pd[0].lock));
     if write && pd[0].wready != 0 {
         pd[0].wready = 0;
