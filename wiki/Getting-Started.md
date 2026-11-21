@@ -40,6 +40,7 @@ bic version
 ```
 bic 0.1.31
 installed: bic 0.1.31 in /home/you/.local/bin
+profiles: default -O2, --debug -O1 -g, --release -O2
 ```
 
 Later, `bic upgrade` installs the newest release in place and
@@ -49,13 +50,16 @@ Later, `bic upgrade` installs the newest release in place and
 
 ### From source
 
-You need Go 1.22 or newer. `bic` has no other build or runtime dependencies
-besides the system's C library.
+`bic` is written in Bismuth and builds itself: `tools/ci/bootstrap.sh`
+downloads the latest released `bic` and uses it to build this checkout's.
+It has no other build or runtime dependencies besides the system's C
+library.
 
 ```bash
 git clone https://git.philab.io/ryan/bismuth.git
 cd bismuth
-go build -o out/ ./cmd/bic ./cmd/bils
+tools/ci/bootstrap.sh out/bic
+(cd compiler && ../out/bic build --no-lint -o ../out/bils bils.bi)
 out/bic install
 ```
 
@@ -205,13 +209,14 @@ bic fmt --check .      # for CI: list unformatted files, exit 1 if any
 
 ## 7. Learn the language
 
-- Work through the [samples](../samples): twelve short programs, one
-  language area each, with their expected output beside them.
+- Work through the [samples](../samples): twenty-five short programs, one
+  language area or library each, with their expected output beside them.
 - Read the [Language tour](Language-Tour.md), which covers everything in
   order. Coming from C++? Start with
   [Bismuth for C++ programmers](Coming-From-CPP.md). Building an engine's
   components? See [Inheritance and components](Inheritance-and-Components.md).
-- Browse the [examples](../examples): a window with a rendered frame, and a
+- Browse the [examples](../examples): a window with a rendered frame, a
+  spinning triangle, bouncing sprites, a GUI drawn on the GPU, and a
   particle demo that calls a C library.
 
 ```bash

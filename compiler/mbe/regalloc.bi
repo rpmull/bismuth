@@ -1,0 +1,1088 @@
+// regalloc: register allocation by iterated register coalescing (George &
+// Appel) over the MIR (a port of compiler/backend/regalloc.go): liveness
+// analysis, an interference graph with precolored physical registers,
+// conservative coalescing (Briggs for virtual pairs, George for
+// precolored), spill cost = sum of 10^loopdepth over occurrences divided by
+// degree, and spill code rewriting with a restart. Values live across
+// calls interfere with all caller-saved registers and therefore end up in
+// callee-saved registers (or memory).
+
+import util;
+import mir.eval;
+import mx86.x86;
+import mx86.insts;
+import mbe.mir;
+import mbe.arm64_mir;
+
+// ---------------------------------------------------------------------------
+// CFG helpers
+
+fn computePreds(ref mir.MFunc mf) {
+    for h in mf.blocks { ref mf.bl[h].preds.clear(); }
+    for h in mf.blocks {
+        let ss = mf.bl[h].term.succs;
+        for s in ss { ref mf.bl[s].preds.push(h); }
+    }
+}
+
+struct LoopState {
+    List<int> idx;
+    List<bool> visited;
+    List<int> post;
+}
+
+// ldfs is Go's recursive dfs closure, the postorder of the blocks
+// reachable from i, with an explicit stack: native stacks don't grow as
+// Go's do, and a function of thousands of blocks went that deep.
+fn ldfs(view mir.MFunc mf, ref LoopState st, int i) {
+    var stack = List<int>();
+    var next = List<int>();
+    st.visited[i] = true;
+    ref stack.push(i);
+    ref next.push(0);
+    while stack.len() > 0 {
+        let top = stack.len() - 1;
+        let b = stack[top];
+        let h = mf.blocks[b];
+        let k = next[top];
+        if k < mf.bl[h].term.succs.len() {
+            next[top] = k + 1;
+            let si = st.idx[mf.bl[h].term.succs[k]];
+            if !st.visited[si] {
+                st.visited[si] = true;
+                ref stack.push(si);
+                ref next.push(0);
+            }
+        } else {
+            ref st.post.push(b);
+            ref stack.truncate(top);
+            ref next.truncate(top);
+        }
+    }
+}
+
+fn intersect(view List<int> rpoNum, view List<int> idom, int a0, int b0) : int {
+    var a = a0;
+    var b = b0;
+    while a != b {
+        while rpoNum[a] > rpoNum[b] { a = idom[a]; }
+        while rpoNum[b] > rpoNum[a] { b = idom[b]; }
+    }
+    a
+}
+
+fn dominates(view List<int> idom, int a, int b0) : bool {
+    var b = b0;
+    while true {
+        if a == b { return true; }
+        if b == 0 || idom[b] < 0 { return false; }
+        b = idom[b];
+    }
+    false
+}
+
+// computeLoopDepth sets the blocks' depth from natural loops.
+fn computeLoopDepth(ref mir.MFunc mf) {
+    computePreds(ref mf);
+    let n = mf.blocks.len();
+    var st = LoopState { idx: util.ints(mf.bl.len(), -1), visited: util.bools(n, false), post: List<int>() };
+    var i = 0;
+    while i < n {
+        st.idx[mf.blocks[i]] = i;
+        mf.bl[mf.blocks[i]].depth = 0;
+        i += 1;
+    }
+    // RPO from entry
+    ldfs(mf, ref st, 0);
+    var rpoNum = util.ints(n, -1);
+    var rpo = List<int>();
+    i = st.post.len() - 1;
+    while i >= 0 {
+        rpoNum[st.post[i]] = rpo.len();
+        ref rpo.push(st.post[i]);
+        i -= 1;
+    }
+    var idom = util.ints(n, -1);
+    idom[0] = 0;
+    var changed = true;
+    while changed {
+        changed = false;
+        var k = 1;
+        while k < rpo.len() {
+            let bi = rpo[k];
+            var nd = -1;
+            for p in mf.bl[mf.blocks[bi]].preds {
+                let pi = st.idx[p];
+                if idom[pi] < 0 { continue; }
+                if nd < 0 { nd = pi; } else { nd = intersect(rpoNum, idom, pi, nd); }
+            }
+            if nd >= 0 && idom[bi] != nd {
+                idom[bi] = nd;
+                changed = true;
+            }
+            k += 1;
+        }
+    }
+    // loop bodies by header
+    var hdr = util.IntMap.new();
+    var bodies = List<List<bool>>();
+    for bi in rpo {
+        for s in mf.bl[mf.blocks[bi]].term.succs {
+            let h = st.idx[s];
+            if rpoNum[h] >= 0 && dominates(idom, h, bi) {
+                var k = hdr.get(h);
+                if k < 0 {
+                    k = bodies.len();
+                    ref hdr.put(h, k);
+                    var body = util.bools(n, false);
+                    body[h] = true;
+                    ref bodies.push(body);
+                }
+                var stack = List<int>();
+                ref stack.push(bi);
+                while stack.len() > 0 {
+                    let x = stack[stack.len() - 1];
+                    ref stack.pop();
+                    if bodies[k][x] { continue; }
+                    bodies[k][x] = true;
+                    for p in mf.bl[mf.blocks[x]].preds {
+                        if rpoNum[st.idx[p]] >= 0 { ref stack.push(st.idx[p]); }
+                    }
+                }
+            }
+        }
+    }
+    for body in bodies {
+        var x = 0;
+        while x < n {
+            if body[x] { mf.bl[mf.blocks[x]].depth += 1; }
+            x += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sets
+
+fn newBitset(int n) : List<int> { util.ints((n + 63) / 64, 0) }
+fn bsHas(view List<int> s, int i) : bool { (s[i >> 6] & (1 << (i & 63))) != 0 }
+fn bsAdd(ref List<int> s, int i) { s[i >> 6] = s[i >> 6] | (1 << (i & 63)); }
+
+// bsMembers lists the members in increasing order (Go's forEach).
+fn bsMembers(view List<int> s) : List<int> {
+    var out = List<int>();
+    var w = 0;
+    while w < s.len() {
+        var x = s[w];
+        while x != 0 {
+            let t = x & -x;
+            ref out.push(w * 64 + eval.tz64(x));
+            x = x ^ t;
+        }
+        w += 1;
+    }
+    out
+}
+
+// SparseSet supports O(1) add/remove/has and iteration over members.
+struct SparseSet {
+    List<int> dense;
+    List<int> sparse;
+}
+
+fn newSparseSet(int n) : SparseSet { SparseSet { dense: List<int>(), sparse: util.ints(n, 0) } }
+
+impl SparseSet {
+    fn has(view self, int i) : bool {
+        let p = self.sparse[i];
+        p < self.dense.len() && self.dense[p] == i
+    }
+
+    fn add(ref self, int i) {
+        if !self.has(i) {
+            self.sparse[i] = self.dense.len();
+            ref self.dense.push(i);
+        }
+    }
+
+    fn remove(ref self, int i) {
+        if self.has(i) {
+            let p = self.sparse[i];
+            let last = self.dense[self.dense.len() - 1];
+            self.dense[p] = last;
+            self.sparse[last] = p;
+            ref self.dense.truncate(self.dense.len() - 1);
+        }
+    }
+
+    fn clear(ref self) { ref self.dense.clear(); }
+}
+
+// ---------------------------------------------------------------------------
+// Liveness
+
+struct LiveInfo {
+    List<List<int>> liveIn;
+    List<List<int>> liveOut;
+}
+
+// instRegs lists an instruction's used and defined registers (Go's
+// instRegs; the stack pointer is left out).
+fn instRegs(view mir.MFunc mf, view mir.Inst ins, ref List<int> uses, ref List<int> defs) {
+    let refs = mir.regRefs(ins);
+    var k = 0;
+    while k < refs.len() {
+        let r = mir.getReg(ins, refs[k]);
+        let role = refs[k + 1];
+        k += 2;
+        if mf.fixedReg(r) { continue; }
+        if role & mir.ROLE_USE != 0 { ref uses.push(r); }
+        if role & mir.ROLE_DEF != 0 { ref defs.push(r); }
+    }
+}
+
+fn termRegs(view mir.Term t, ref List<int> uses, ref List<int> defs) {
+    let refs = mir.termRefs(t);
+    var k = 0;
+    while k < refs.len() {
+        let r = mir.getTermReg(t, refs[k]);
+        let role = refs[k + 1];
+        k += 2;
+        if role & mir.ROLE_USE != 0 { ref uses.push(r); }
+        if role & mir.ROLE_DEF != 0 { ref defs.push(r); }
+    }
+}
+
+fn see(ref List<int> g, ref List<int> k, view List<int> uses, view List<int> defs) {
+    for u in uses {
+        if !bsHas(k, u) { bsAdd(ref g, u); }
+    }
+    for d in defs { bsAdd(ref k, d); }
+}
+
+fn liveness(ref mir.MFunc mf) : LiveInfo {
+    let n = mf.cls.len();
+    let nb = mf.blocks.len();
+    var li = LiveInfo { liveIn: List<List<int>>(), liveOut: List<List<int>>() };
+    var gen = List<List<int>>();
+    var kill = List<List<int>>();
+    var i = 0;
+    while i < nb {
+        let h = mf.blocks[i];
+        mf.bl[h].id = i;
+        var g = newBitset(n);
+        var k = newBitset(n);
+        for ins in mf.bl[h].insts {
+            var us = List<int>();
+            var ds = List<int>();
+            instRegs(mf, ins, ref us, ref ds);
+            see(ref g, ref k, us, ds);
+        }
+        var us = List<int>();
+        var ds = List<int>();
+        termRegs(mf.bl[h].term, ref us, ref ds);
+        see(ref g, ref k, us, ds);
+        ref gen.push(g);
+        ref kill.push(k);
+        ref li.liveIn.push(newBitset(n));
+        ref li.liveOut.push(newBitset(n));
+        i += 1;
+    }
+    let words = (n + 63) / 64;
+    var changed = true;
+    while changed {
+        changed = false;
+        i = nb - 1;
+        while i >= 0 {
+            let h = mf.blocks[i];
+            for s in mf.bl[h].term.succs {
+                let si = mf.bl[s].id;
+                var w = 0;
+                while w < words {
+                    li.liveOut[i][w] = li.liveOut[i][w] | li.liveIn[si][w];
+                    w += 1;
+                }
+            }
+            var w = 0;
+            while w < words {
+                let nw = gen[i][w] | (li.liveOut[i][w] & ~kill[i][w]);
+                if nw != li.liveIn[i][w] {
+                    li.liveIn[i][w] = nw;
+                    changed = true;
+                }
+                w += 1;
+            }
+            i -= 1;
+        }
+    }
+    li
+}
+
+// ---------------------------------------------------------------------------
+// Iterated register coalescing
+
+const ST_PRECOLORED = 0;
+const ST_INITIAL = 1;
+const ST_SIMPLIFY = 2;
+const ST_FREEZE = 3;
+const ST_SPILL = 4;
+const ST_SPILLED = 5;
+const ST_COALESCED = 6;
+const ST_COLORED = 7;
+const ST_SELECT = 8;
+const ST_UNUSED = 9;
+
+const MV_WORKLIST = 0;
+const MV_ACTIVE = 1;
+const MV_COALESCED = 2;
+const MV_CONSTRAINED = 3;
+const MV_FROZEN = 4;
+
+const INF_DEGREE = 1073741824;
+
+struct Irc {
+    int n;
+    List<int> k;
+    List<List<int>> colors;
+    List<int> cls;
+    List<bool> noSpill;
+    List<List<int>> adjList;
+    List<int> degree;
+    List<int> alias;
+    List<int> color;
+    List<int> state;
+    List<int> wlPos;
+    List<List<int>> moveList;
+    List<int> mvDst;
+    List<int> mvSrc;
+    List<int> mstate;
+    List<f64> cost;
+    bool useBits;
+    List<int> adjBits;
+    util.IntMap adjMap;
+
+    List<int> simplifyWL;
+    List<int> freezeWL;
+    List<int> spillWL;
+    List<int> worklistMoves;
+    List<int> selectStack;
+    List<int> spilled;
+    List<int> mark;
+    int stamp;
+}
+
+fn newIrc() : Irc {
+    Irc {
+        n: 0, k: List<int>(), colors: List<List<int>>(), cls: List<int>(), noSpill: List<bool>(), adjList: List<List<int>>(),
+        degree: List<int>(), alias: List<int>(), color: List<int>(), state: List<int>(), wlPos: List<int>(), moveList: List<List<int>>(),
+        mvDst: List<int>(), mvSrc: List<int>(), mstate: List<int>(), cost: List<f64>(), useBits: true, adjBits: List<int>(), adjMap: util.IntMap.new(),
+        simplifyWL: List<int>(), freezeWL: List<int>(), spillWL: List<int>(), worklistMoves: List<int>(), selectStack: List<int>(),
+        spilled: List<int>(), mark: List<int>(), stamp: 0,
+    }
+}
+
+impl Irc {
+    fn adjHas(view self, int u0, int v0) : bool {
+        var u = u0;
+        var v = v0;
+        if self.useBits {
+            if u > v {
+                u = v0;
+                v = u0;
+            }
+            let i = v * (v + 1) / 2 + u;
+            return (self.adjBits[i >> 6] & (1 << (i & 63))) != 0;
+        }
+        self.adjMap.get((u << 32) | v) >= 0
+    }
+
+    fn adjAdd(ref self, int u0, int v0) {
+        var u = u0;
+        var v = v0;
+        if self.useBits {
+            if u > v {
+                u = v0;
+                v = u0;
+            }
+            let i = v * (v + 1) / 2 + u;
+            self.adjBits[i >> 6] = self.adjBits[i >> 6] | (1 << (i & 63));
+            return;
+        }
+        ref self.adjMap.put((u << 32) | v, 1);
+        ref self.adjMap.put((v << 32) | u, 1);
+    }
+
+    fn addEdge(ref self, int u, int v) {
+        if u == v || self.cls[u] != self.cls[v] || self.adjHas(u, v) { return; }
+        ref self.adjAdd(u, v);
+        if self.state[u] != ST_PRECOLORED {
+            ref self.adjList[u].push(v);
+            self.degree[u] += 1;
+        }
+        if self.state[v] != ST_PRECOLORED {
+            ref self.adjList[v].push(u);
+            self.degree[v] += 1;
+        }
+    }
+
+    fn K(view self, int i) : int { self.k[self.cls[i]] }
+
+    fn wlAdd(ref self, int st, int i) {
+        self.state[i] = st;
+        if st == ST_SIMPLIFY {
+            self.wlPos[i] = self.simplifyWL.len();
+            ref self.simplifyWL.push(i);
+        } else if st == ST_FREEZE {
+            self.wlPos[i] = self.freezeWL.len();
+            ref self.freezeWL.push(i);
+        } else {
+            self.wlPos[i] = self.spillWL.len();
+            ref self.spillWL.push(i);
+        }
+    }
+
+    fn wlRemove(ref self, int st, int i) {
+        let p = self.wlPos[i];
+        if st == ST_SIMPLIFY {
+            let last = self.simplifyWL[self.simplifyWL.len() - 1];
+            self.simplifyWL[p] = last;
+            self.wlPos[last] = p;
+            ref self.simplifyWL.truncate(self.simplifyWL.len() - 1);
+        } else if st == ST_FREEZE {
+            let last = self.freezeWL[self.freezeWL.len() - 1];
+            self.freezeWL[p] = last;
+            self.wlPos[last] = p;
+            ref self.freezeWL.truncate(self.freezeWL.len() - 1);
+        } else {
+            let last = self.spillWL[self.spillWL.len() - 1];
+            self.spillWL[p] = last;
+            self.wlPos[last] = p;
+            ref self.spillWL.truncate(self.spillWL.len() - 1);
+        }
+    }
+
+    fn moveTo(ref self, int i, int st) {
+        let cur = self.state[i];
+        if cur == ST_SIMPLIFY || cur == ST_FREEZE || cur == ST_SPILL { ref self.wlRemove(cur, i); }
+        if st == ST_SIMPLIFY || st == ST_FREEZE || st == ST_SPILL { ref self.wlAdd(st, i); } else { self.state[i] = st; }
+    }
+
+    fn moveRelated(view self, int n) : bool {
+        for m in self.moveList[n] {
+            let s = self.mstate[m];
+            if s == MV_ACTIVE || s == MV_WORKLIST { return true; }
+        }
+        false
+    }
+
+    fn enableMoves(ref self, int n) {
+        let cnt = self.moveList[n].len();
+        var i = 0;
+        while i < cnt {
+            let m = self.moveList[n][i];
+            if self.mstate[m] == MV_ACTIVE {
+                self.mstate[m] = MV_WORKLIST;
+                ref self.worklistMoves.push(m);
+            }
+            i += 1;
+        }
+    }
+
+    fn adjActive(view self, int m) : bool {
+        let s = self.state[m];
+        s != ST_SELECT && s != ST_COALESCED
+    }
+
+    fn decrementDegree(ref self, int m) {
+        if self.state[m] == ST_PRECOLORED { return; }
+        let d = self.degree[m];
+        self.degree[m] -= 1;
+        if d == self.K(m) {
+            ref self.enableMoves(m);
+            let cnt = self.adjList[m].len();
+            var i = 0;
+            while i < cnt {
+                let x = self.adjList[m][i];
+                if self.adjActive(x) { ref self.enableMoves(x); }
+                i += 1;
+            }
+            if self.state[m] == ST_SPILL {
+                if self.moveRelated(m) { ref self.moveTo(m, ST_FREEZE); } else { ref self.moveTo(m, ST_SIMPLIFY); }
+            }
+        }
+    }
+
+    fn getAlias(view self, int n0) : int {
+        var n = n0;
+        while self.state[n] == ST_COALESCED { n = self.alias[n]; }
+        n
+    }
+
+    fn addWorkList(ref self, int u) {
+        if self.state[u] != ST_PRECOLORED && !self.moveRelated(u) && self.degree[u] < self.K(u) && self.state[u] == ST_FREEZE { ref self.moveTo(u, ST_SIMPLIFY); }
+    }
+
+    fn ok(view self, int t, int r) : bool { self.degree[t] < self.K(t) || self.state[t] == ST_PRECOLORED || self.adjHas(t, r) }
+
+    // conservative is the Briggs test: the merged node has fewer than K
+    // neighbors of significant degree.
+    fn conservative(ref self, int u, int v) : bool {
+        var k = 0;
+        let kk = self.K(u);
+        self.stamp += 1;
+        let st = self.stamp;
+        var pass = 0;
+        while pass < 2 {
+            let x = if pass == 0 { u } else { v };
+            for nn in self.adjList[x] {
+                let s = self.state[nn];
+                if s == ST_SELECT || s == ST_COALESCED || self.mark[nn] == st { continue; }
+                self.mark[nn] = st;
+                if self.state[nn] == ST_PRECOLORED || self.degree[nn] >= kk {
+                    k += 1;
+                    if k >= kk { return false; }
+                }
+            }
+            pass += 1;
+        }
+        true
+    }
+
+    fn combine(ref self, int u, int v) {
+        ref self.moveTo(v, ST_COALESCED);
+        self.alias[v] = u;
+        let mv = self.moveList[v];
+        for m in mv { ref self.moveList[u].push(m); }
+        ref self.enableMoves(v);
+        let cnt = self.adjList[v].len();
+        var i = 0;
+        while i < cnt {
+            let t = self.adjList[v][i];
+            if self.adjActive(t) {
+                ref self.addEdge(t, u);
+                ref self.decrementDegree(t);
+            }
+            i += 1;
+        }
+        if self.degree[u] >= self.K(u) && self.state[u] == ST_FREEZE { ref self.moveTo(u, ST_SPILL); }
+    }
+
+    fn coalesce(ref self) {
+        let m = self.worklistMoves[self.worklistMoves.len() - 1];
+        ref self.worklistMoves.truncate(self.worklistMoves.len() - 1);
+        if self.mstate[m] != MV_WORKLIST { return; }
+        let x = self.getAlias(self.mvDst[m]);
+        let y = self.getAlias(self.mvSrc[m]);
+        var u = x;
+        var v = y;
+        if self.state[y] == ST_PRECOLORED {
+            u = y;
+            v = x;
+        }
+        if u == v {
+            self.mstate[m] = MV_COALESCED;
+            ref self.addWorkList(u);
+        } else if self.state[v] == ST_PRECOLORED || self.adjHas(u, v) {
+            self.mstate[m] = MV_CONSTRAINED;
+            ref self.addWorkList(u);
+            ref self.addWorkList(v);
+        } else {
+            var okAll = false;
+            if self.state[u] == ST_PRECOLORED {
+                okAll = true;
+                for t in self.adjList[v] {
+                    if self.adjActive(t) && okAll && !self.ok(t, u) { okAll = false; }
+                }
+            } else {
+                okAll = ref self.conservative(u, v);
+            }
+            if okAll {
+                self.mstate[m] = MV_COALESCED;
+                ref self.combine(u, v);
+                ref self.addWorkList(u);
+            } else {
+                self.mstate[m] = MV_ACTIVE;
+            }
+        }
+    }
+
+    fn freezeMoves(ref self, int u) {
+        let ml = self.moveList[u];
+        for m in ml {
+            let s = self.mstate[m];
+            if s != MV_ACTIVE && s != MV_WORKLIST { continue; }
+            let x = self.mvDst[m];
+            let y = self.mvSrc[m];
+            var v = 0;
+            if self.getAlias(y) == self.getAlias(u) { v = self.getAlias(x); } else { v = self.getAlias(y); }
+            self.mstate[m] = MV_FROZEN;
+            if self.state[v] == ST_FREEZE && !self.moveRelated(v) && self.degree[v] < self.K(v) { ref self.moveTo(v, ST_SIMPLIFY); }
+        }
+    }
+
+    fn freeze(ref self) {
+        let u = self.freezeWL[self.freezeWL.len() - 1];
+        ref self.moveTo(u, ST_SIMPLIFY);
+        ref self.freezeMoves(u);
+    }
+
+    fn simplify(ref self) {
+        let n = self.simplifyWL[self.simplifyWL.len() - 1];
+        ref self.wlRemove(ST_SIMPLIFY, n);
+        self.state[n] = ST_SELECT;
+        ref self.selectStack.push(n);
+        let cnt = self.adjList[n].len();
+        var i = 0;
+        while i < cnt {
+            let m = self.adjList[n][i];
+            if self.adjActive(m) { ref self.decrementDegree(m); }
+            i += 1;
+        }
+    }
+
+    fn selectSpill(ref self) {
+        var best = -1;
+        var f64 bestCost = core.bitcast<f64>(9218868437227405312);
+        for n in self.spillWL {
+            var f64 c = self.cost[n] / f64(self.degree[n] + 1);
+            if self.noSpill[n] { c = core.bitcast<f64>(9218868437227405312); }
+            if best < 0 || c < bestCost {
+                best = n;
+                bestCost = c;
+            }
+        }
+        ref self.moveTo(best, ST_SIMPLIFY);
+        ref self.freezeMoves(best);
+    }
+
+    fn assignColors(ref self) {
+        while self.selectStack.len() > 0 {
+            let n = self.selectStack[self.selectStack.len() - 1];
+            ref self.selectStack.truncate(self.selectStack.len() - 1);
+            let c = self.cls[n];
+            var forbidden = util.bools(mir.FIRST_VIRT, false);
+            for w0 in self.adjList[n] {
+                let w = self.getAlias(w0);
+                let s = self.state[w];
+                if s == ST_COLORED || s == ST_PRECOLORED { forbidden[self.color[w]] = true; }
+            }
+            var chosen = -1;
+            // biased coloring: prefer a move partner's color
+            for m in self.moveList[n] {
+                var p = self.getAlias(self.mvDst[m]);
+                if p == n { p = self.getAlias(self.mvSrc[m]); }
+                let s = self.state[p];
+                if (s == ST_COLORED || s == ST_PRECOLORED) && !forbidden[self.color[p]] && self.cls[p] == c {
+                    chosen = self.color[p];
+                    break;
+                }
+            }
+            if chosen < 0 {
+                for col in self.colors[c] {
+                    if !forbidden[col] {
+                        chosen = col;
+                        break;
+                    }
+                }
+            }
+            if chosen < 0 {
+                self.state[n] = ST_SPILLED;
+                ref self.spilled.push(n);
+            } else {
+                self.state[n] = ST_COLORED;
+                self.color[n] = chosen;
+            }
+        }
+        var i = mir.FIRST_VIRT;
+        while i < self.n {
+            if self.state[i] == ST_COALESCED { self.color[i] = self.color[self.getAlias(i)]; }
+            i += 1;
+        }
+    }
+
+    fn touch(ref self, int r, f64 w) {
+        self.cost[r] = self.cost[r] + w;
+        if self.state[r] == ST_UNUSED { self.state[r] = ST_INITIAL; }
+    }
+}
+
+// step is one instruction of the interference graph's build, walking
+// backwards (Go's closure in run).
+fn step(ref Irc a, ref SparseSet live, ref List<bool> crossed, view List<int> uses, view List<int> defs0, bool isMove, bool early, bool isCall, f64 w) {
+    for r in uses { ref a.touch(r, w); }
+    for r in defs0 { ref a.touch(r, w); }
+    if isMove {
+        ref live.remove(uses[0]);
+        let m = a.mvDst.len();
+        ref a.mvDst.push(defs0[0]);
+        ref a.mvSrc.push(uses[0]);
+        ref a.mstate.push(MV_WORKLIST);
+        ref a.moveList[defs0[0]].push(m);
+        ref a.moveList[uses[0]].push(m);
+        ref a.worklistMoves.push(m);
+    }
+    var defs = defs0;
+    if isCall {
+        // The clobbered registers interfere with every value live across
+        // the call; add those edges once per value.
+        for l in live.dense {
+            if l >= mir.FIRST_VIRT && !crossed[l] {
+                crossed[l] = true;
+                for d in defs { ref a.addEdge(l, d); }
+            }
+        }
+        for d in defs { ref live.remove(d); }
+        defs = List<int>();
+    }
+    for d in defs { ref live.add(d); }
+    for d in defs {
+        for l in live.dense { ref a.addEdge(l, d); }
+    }
+    if early {
+        for d in defs {
+            for u in uses { ref a.addEdge(d, u); }
+        }
+    }
+    for d in defs { ref live.remove(d); }
+    for u in uses { ref live.add(u); }
+}
+
+// run performs one round of allocation. It returns the spilled nodes
+// (empty on success, with a.color filled in).
+fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
+    let n = mf.cls.len();
+    a.n = n;
+    a.k = List<int>();
+    ref a.k.push(a.colors[0].len());
+    ref a.k.push(a.colors[1].len());
+    a.cls = mf.cls;
+    a.noSpill = mf.noSpill;
+    a.adjList = List<List<int>>.withCapacity(n);
+    a.moveList = List<List<int>>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref a.adjList.push(List<int>());
+        ref a.moveList.push(List<int>());
+        i += 1;
+    }
+    a.degree = util.ints(n, 0);
+    a.alias = util.ints(n, 0);
+    a.color = util.ints(n, -1);
+    a.state = util.ints(n, ST_UNUSED);
+    a.wlPos = util.ints(n, 0);
+    a.cost = List<f64>.withCapacity(n);
+    i = 0;
+    while i < n {
+        ref a.cost.push(f64(0));
+        i += 1;
+    }
+    a.mark = util.ints(n, 0);
+    a.stamp = 0;
+    a.mvDst = List<int>();
+    a.mvSrc = List<int>();
+    a.mstate = List<int>();
+    a.simplifyWL = List<int>();
+    a.freezeWL = List<int>();
+    a.spillWL = List<int>();
+    a.worklistMoves = List<int>();
+    a.selectStack = List<int>();
+    a.spilled = List<int>();
+    if n <= 16384 {
+        a.useBits = true;
+        a.adjBits = util.ints((n * (n + 1) / 2 + 63) / 64, 0);
+        a.adjMap = util.IntMap.new();
+    } else {
+        a.useBits = false;
+        a.adjBits = List<int>();
+        a.adjMap = util.IntMap.new();
+    }
+    i = 0;
+    while i < mir.FIRST_VIRT && i < n {
+        a.state[i] = ST_PRECOLORED;
+        a.color[i] = i;
+        a.degree[i] = INF_DEGREE;
+        i += 1;
+    }
+    // Build.
+    var live = newSparseSet(n);
+    var crossed = util.bools(n, false);
+    var bi = 0;
+    while bi < mf.blocks.len() {
+        let h = mf.blocks[bi];
+        var f64 w = f64(1);
+        var d = 0;
+        while d < mf.bl[h].depth && d < 6 {
+            w = w * f64(10);
+            d += 1;
+        }
+        ref live.clear();
+        for x in bsMembers(li.liveOut[bi]) { ref live.add(x); }
+        var tu = List<int>();
+        var td = List<int>();
+        termRegs(mf.bl[h].term, ref tu, ref td);
+        step(ref a, ref live, ref crossed, tu, td, false, mf.bl[h].term.kind == mir.T_SWITCH, false, w);
+        var k = mf.bl[h].insts.len() - 1;
+        while k >= 0 {
+            let ins = mf.bl[h].insts[k];
+            var u = List<int>();
+            var df = List<int>();
+            instRegs(mf, ins, ref u, ref df);
+            let isMove = ins.op == mir.M_COPY && ins.a.kind == mir.O_REG && ins.b.kind == mir.O_REG && ins.a.reg != ins.b.reg;
+            step(ref a, ref live, ref crossed, u, df, isMove, ins.early, ins.op == mir.M_CALL, w);
+            k -= 1;
+        }
+        bi += 1;
+    }
+    // Make worklists.
+    i = mir.FIRST_VIRT;
+    while i < n {
+        if a.state[i] == ST_INITIAL {
+            if a.degree[i] >= a.K(i) {
+                ref a.wlAdd(ST_SPILL, i);
+            } else if a.moveRelated(i) {
+                ref a.wlAdd(ST_FREEZE, i);
+            } else {
+                ref a.wlAdd(ST_SIMPLIFY, i);
+            }
+        }
+        i += 1;
+    }
+    while true {
+        if a.simplifyWL.len() > 0 {
+            ref a.simplify();
+        } else if a.worklistMoves.len() > 0 {
+            ref a.coalesce();
+        } else if a.freezeWL.len() > 0 {
+            ref a.freeze();
+        } else if a.spillWL.len() > 0 {
+            ref a.selectSpill();
+        } else {
+            ref a.assignColors();
+            return a.spilled;
+        }
+    }
+    a.spilled
+}
+
+fn spillMov(int t, view mir.Opnd a, view mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
+    var ins = mir.mk(mir.M_MOV, 8, a, b);
+    ins.pos = pos;
+    ins.id = ref mf.newInstId();
+    ins
+}
+
+// canFoldSpill reports whether operand b of in may be an 8-byte stack slot.
+fn canFoldSpill(view mir.Inst ins) : bool {
+    let op = ins.op;
+    if op == mir.M_ALU || op == mir.M_IMUL2 || op == mir.M_CMOV { return ins.a.kind == mir.O_REG; }
+    if op == mir.M_MOV { return ins.a.kind == mir.O_REG && ins.sz <= 8; }
+    if op == mir.M_MOVZX || op == mir.M_MOVSX || op == mir.M_CVTSI2S || op == mir.M_CVTTS2SI || op == mir.M_SSEDEF { return true; }
+    if op == mir.M_SSE {
+        let s = ins.sse;
+        return s == insts.ADDSS || s == insts.ADDSD || s == insts.SUBSS || s == insts.SUBSD || s == insts.MULSS || s == insts.MULSD ||
+            s == insts.DIVSS || s == insts.DIVSD || s == insts.MINSS || s == insts.MINSD || s == insts.MAXSS || s == insts.MAXSD ||
+            s == insts.UCOMISS || s == insts.UCOMISD;
+    }
+    false
+}
+
+fn regIn(view mir.Opnd o, int r) : bool {
+    (o.kind == mir.O_REG && o.reg == r) || (o.kind == mir.O_MEM && (o.base == r || o.index == r))
+}
+
+fn inList(view List<int> l, int r) : bool {
+    for x in l {
+        if x == r { return true; }
+    }
+    false
+}
+
+fn hasLoad(view List<mir.Inst> l, int t) : bool {
+    for ins in l {
+        if ins.a.kind == mir.O_REG && ins.a.reg == t { return true; }
+    }
+    false
+}
+
+fn hasStore(view List<mir.Inst> l, int t) : bool {
+    for ins in l {
+        if ins.b.kind == mir.O_REG && ins.b.reg == t { return true; }
+    }
+    false
+}
+
+// rewriteSpills inserts loads/stores for spilled vregs.
+fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
+    var slotOf = util.IntMap.new();
+    for s in spilled {
+        let sl = ref mf.newSlot(8, 8);
+        ref slotOf.put(s, sl);
+        if mf.trackSpills { ref mf.spill.put(s, sl); }
+    }
+    let hs = mf.blocks;
+    for h in hs {
+        var out = List<mir.Inst>();
+        let ins0 = mf.bl[h].insts;
+        for orig in ins0 {
+            var ins = orig;
+            // direct memory forms for copies
+            if ins.op == mir.M_COPY {
+                let sd = slotOf.get(ins.a.reg) >= 0;
+                let ss = slotOf.get(ins.b.reg) >= 0;
+                if sd && !ss {
+                    ref out.push(spillMovKeep(ins, mir.slotOp(slotOf.get(ins.a.reg), 0), ins.b, ref mf));
+                    continue;
+                }
+                if ss && !sd {
+                    ref out.push(spillMovKeep(ins, ins.a, mir.slotOp(slotOf.get(ins.b.reg), 0), ref mf));
+                    continue;
+                }
+            }
+            // use a spilled source directly as a memory operand where possible
+            if ins.b.kind == mir.O_REG {
+                let slot = slotOf.get(ins.b.reg);
+                if slot >= 0 && canFoldSpill(ins) && !regIn(ins.a, ins.b.reg) && !inList(ins.uses, ins.b.reg) { ins.b = mir.slotOp(slot, 0); }
+            }
+            var pre = List<mir.Inst>();
+            var post = List<mir.Inst>();
+            var temps = util.IntMap.new();
+            let refs = mir.regRefs(ins);
+            var k = 0;
+            while k < refs.len() {
+                let sl = refs[k];
+                let role = refs[k + 1];
+                k += 2;
+                let r = mir.getReg(ins, sl);
+                let slot = slotOf.get(r);
+                if slot < 0 { continue; }
+                var t = temps.get(r);
+                if t < 0 {
+                    t = ref mf.newVreg(mf.classOf(r));
+                    mf.noSpill[t] = true;
+                    ref temps.put(r, t);
+                }
+                mir.setReg(ref ins, sl, t);
+                if role & mir.ROLE_USE != 0 && !hasLoad(pre, t) { ref pre.push(spillMov(t, mir.regOp(t), mir.slotOp(slot, 0), ins.pos, ref mf)); }
+                if role & mir.ROLE_DEF != 0 && !hasStore(post, t) { ref post.push(spillMov(t, mir.slotOp(slot, 0), mir.regOp(t), ins.pos, ref mf)); }
+            }
+            for x in pre { ref out.push(x); }
+            ref out.push(ins);
+            for x in post { ref out.push(x); }
+        }
+        var pre = List<mir.Inst>();
+        var temps = util.IntMap.new();
+        var term = mf.bl[h].term;
+        let refs = mir.termRefs(term);
+        var k = 0;
+        while k < refs.len() {
+            let sl = refs[k];
+            let role = refs[k + 1];
+            k += 2;
+            let r = mir.getTermReg(term, sl);
+            let slot = slotOf.get(r);
+            if slot < 0 { continue; }
+            if role & mir.ROLE_DEF != 0 { panic("backend: spilled terminator def {mir.vregString(r)}"); }
+            var t = temps.get(r);
+            if t < 0 {
+                t = ref mf.newVreg(mf.classOf(r));
+                mf.noSpill[t] = true;
+                ref temps.put(r, t);
+                ref pre.push(spillMov(t, mir.regOp(t), mir.slotOp(slot, 0), 0, ref mf));
+            }
+            mir.setTermReg(ref term, sl, t);
+        }
+        mf.bl[h].term = term;
+        for x in pre { ref out.push(x); }
+        mf.bl[h].insts = out;
+    }
+}
+
+// spillMovKeep is the (new) mov a spilled copy becomes, with the copy's
+// position.
+fn spillMovKeep(view mir.Inst ins, view mir.Opnd a, view mir.Opnd b, ref mir.MFunc mf) : mir.Inst {
+    var m = mir.mk(mir.M_MOV, 8, a, b);
+    m.pos = ins.pos;
+    m.id = ref mf.newInstId();
+    m
+}
+
+// allocate runs register allocation to completion and rewrites all
+// registers to physical ones. It returns the set of used physical
+// registers (by number) and the final colors in colorsOut.
+fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List<bool> {
+    computeLoopDepth(ref mf);
+    var a = newIrc();
+    var fallback0 = x86.R11;
+    var fallback1 = x86.X15;
+    if mf.arm64 {
+        a.colors = arm64_mir.a64Colors();
+        fallback0 = arm64_mir.A64_FALLBACK_GPR;
+        fallback1 = arm64_mir.A64_FALLBACK_FPR;
+    } else {
+        var c0 = List<int>();
+        for r in [x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11, x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15] { ref c0.push(r); }
+        if !framePointer { ref c0.push(x86.RBP); }
+        var c1 = List<int>();
+        var i = 0;
+        while i < 16 {
+            ref c1.push(x86.X0 + i);
+            i += 1;
+        }
+        ref a.colors.push(c0);
+        ref a.colors.push(c1);
+    }
+    var used = util.bools(mir.FIRST_VIRT, false);
+    var round = 0;
+    while true {
+        if round > 30 { panic("backend: register allocation did not converge in {mf.name}"); }
+        let li = liveness(ref mf);
+        let spilled = run(ref a, ref mf, li);
+        mf.raRounds += 1;
+        if spilled.len() == 0 { break; }
+        rewriteSpills(ref mf, spilled);
+        round += 1;
+    }
+    colorsOut = a.color;
+    // Rewrite to physical registers.
+    let hs = mf.blocks;
+    for h in hs {
+        var out = List<mir.Inst>();
+        let ins0 = mf.bl[h].insts;
+        for orig in ins0 {
+            var ins = orig;
+            let refs = mir.regRefs(ins);
+            var k = 0;
+            while k < refs.len() {
+                let sl = refs[k];
+                k += 2;
+                let r = mir.getReg(ins, sl);
+                if mf.fixedReg(r) || r < 0 { continue; }
+                var c = a.color[r];
+                if c < 0 {
+                    // never live (e.g. dead definition without interference info)
+                    c = if mf.classOf(r) == mir.CLS_XMM { fallback1 } else { fallback0 };
+                }
+                mir.setReg(ref ins, sl, c);
+                used[c] = true;
+            }
+            if ins.op == mir.M_COPY && ins.a.reg == ins.b.reg { continue; }
+            ref out.push(ins);
+        }
+        mf.bl[h].insts = out;
+        var term = mf.bl[h].term;
+        let refs = mir.termRefs(term);
+        var k = 0;
+        while k < refs.len() {
+            let sl = refs[k];
+            k += 2;
+            let r = mir.getTermReg(term, sl);
+            if mf.fixedReg(r) || r < 0 { continue; }
+            var c = a.color[r];
+            if c < 0 { c = if mf.classOf(r) == mir.CLS_XMM { fallback1 } else { fallback0 }; }
+            mir.setTermReg(ref term, sl, c);
+            used[c] = true;
+        }
+        mf.bl[h].term = term;
+    }
+    used
+}

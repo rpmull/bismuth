@@ -1,5 +1,5 @@
 // std.gfx's built-in color and GUI shaders, drawn by a small software
-// rasterizer that calls them on the CPU. tests/gpu_test.go draws the same
+// rasterizer that calls them on the CPU. tests/rt_gpu.bi draws the same
 // triangles from their SPIR-V through Vulkan (tests/gpu/vkdraw.c) and
 // compares the pixels, which pins the conventions the backends share:
 // clip space y up, column-major matrices, uv (0, 0) at the top-left

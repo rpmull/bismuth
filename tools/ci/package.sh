@@ -1,44 +1,59 @@
 #!/usr/bin/env bash
-# Cross-builds bic and bils for every platform they run on and packages
-# each pair with the docs and samples:
+# Builds bic and bils for every platform they run on, with one bic on one
+# Linux machine (bic cross-compiles), and packages each pair with the docs
+# and samples:
 #
 #   tools/ci/package.sh VERSION [OUT]
 #
-# OUT (default out/) gets bic-VERSION-<platform>.tar.gz (.zip for Windows),
-# the install scripts (install.sh, install.ps1), SHA256SUMS of all of them,
-# and dist/<platform>/bic[.exe] and bils[.exe] (the bare binaries, for the
-# test jobs). Both are pure Go: one Linux machine builds them all.
+# The building bic is $BIC, else one made by tools/ci/bootstrap.sh from a
+# released bic. OUT (default out/) gets bic-VERSION-<platform>.tar.gz
+# (.zip for Windows), the install scripts (install.sh, install.ps1),
+# SHA256SUMS of all of them, and dist/<platform>/bic[.exe] and bils[.exe]
+# (the bare binaries, for the test jobs).
+#
+# Both macOS packages hold x86-64 executables, which Apple Silicon runs
+# through Rosetta 2, as it does the programs bic builds there.
 set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
 version=$1
-out=${2:-out}
+out=$(realpath -m "${2:-out}")
+src=$root/compiler
 rm -rf "$out"
 mkdir -p "$out/dist"
-targets="linux/amd64:linux-x86_64 linux/arm64:linux-arm64 windows/amd64:windows-x86_64 darwin/amd64:macos-x86_64 darwin/arm64:macos-arm64"
-for t in $targets; do
-  goos=${t%%/*}
-  rest=${t#*/}
-  goarch=${rest%%:*}
+bic=${BIC:-}
+if [ -z "$bic" ]; then
+  bic=$out/boot/bic
+  bash "$root/tools/ci/bootstrap.sh" "$bic" "$version"
+fi
+bic=$(realpath "$bic")
+for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-x86_64 macos:amd64:macos-x86_64 macos:amd64:macos-arm64; do
+  target=${t%%:*}
+  rest=${t#*:}
+  arch=${rest%%:*}
   name=${rest#*:}
   x=
-  [ "$goos" = windows ] && x=.exe
-  mkdir -p "$out/dist/$name"
-  for tool in bic bils; do
-    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags "-s -w -X main.version=$version -X git.philab.io/ryan/bismuth/lsp.Version=$version" -o "$out/dist/$name/$tool$x" "./cmd/$tool"
-  done
+  [ "$target" = windows ] && x=.exe
+  dir=$out/dist/$name
+  mkdir -p "$dir"
+  flags=(--release --target "$target" --arch "$arch")
+  echo "== $name"
+  # build.sh writes the generated sources (the embedded std, the version)
+  bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}"
+  (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bils$x" bils.bi)
   pkg="bic-$version-$name"
   stage="$out/stage/$pkg"
   mkdir -p "$stage/samples" "$stage/docs"
-  cp "$out/dist/$name/bic$x" "$out/dist/$name/bils$x" "$stage/"
-  cp README.md "$stage/"
-  cp docs/*.md "$stage/docs/"
-  cp samples/*.bi samples/*.out samples/README.md "$stage/samples/"
-  if [ "$goos" = windows ]; then
+  cp "$dir/bic$x" "$dir/bils$x" "$stage/"
+  cp "$root/README.md" "$stage/"
+  cp "$root"/docs/*.md "$stage/docs/"
+  cp "$root"/samples/*.bi "$root"/samples/*.out "$root"/samples/README.md "$stage/samples/"
+  if [ "$target" = windows ]; then
     (cd "$out/stage" && python3 -m zipfile -c "../$pkg.zip" "$pkg")
   else
     tar -C "$out/stage" -czf "$out/$pkg.tar.gz" "$pkg"
   fi
 done
-rm -rf "$out/stage"
-cp scripts/install.sh scripts/install.ps1 "$out/"
+rm -rf "$out/stage" "$out/boot"
+cp "$root/scripts/install.sh" "$root/scripts/install.ps1" "$out/"
 (cd "$out" && sha256sum bic-*.tar.gz bic-*.zip install.sh install.ps1 > SHA256SUMS)
 ls -l "$out"

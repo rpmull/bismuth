@@ -1,0 +1,1439 @@
+// server: bils, the Bismuth language server (a port of lsp/server.go and
+// lsp/main.go). It speaks the Language Server Protocol over stdio and
+// answers from the frontend: the same parser and checker as `bic check`,
+// so editor diagnostics are exactly the compiler's.
+//
+// Go's server runs diagnostics on timers in goroutines; this one is a
+// single loop that runs due diagnostics whenever it is waiting for input.
+
+import version as bicversion;
+import mlsp.rpc;
+import mlsp.pos;
+import mlsp.items;
+import eanalysis;
+import outline;
+import complete;
+import srcfmt;
+import stdpack;
+import util;
+import std.encoding.json;
+import std.encoding.hex;
+import std.crypto;
+import std.io.fs;
+import std.os;
+
+
+// Options configure a Server.
+struct Options {
+    int delayMs;        // how long diagnostics wait after the last edit (default 250ms)
+    str logPath;        // "" discards logs, "-" is stderr
+    // stdDir is where std sources are written for go-to-definition into
+    // the standard library (default: the user cache directory)
+    str stdDir;
+    // stdSrc is the std sources the checker reads ("": the embedded std,
+    // embPaths and embSrcs, as bic carries it)
+    str stdSrc;
+    List<str> embPaths;
+    List<str> embSrcs;
+}
+
+struct Doc {
+    str uri;
+    str path;
+    str text;
+    int version;
+}
+
+// Result is a handler's answer: JSON text, or an error.
+struct Result {
+    str json;
+    bool isErr;
+    int code;
+    str msg;
+}
+
+fn ok(str j) : Result { Result { json: j, isErr: false, code: 0, msg: "" } }
+fn fail(int code, str msg) : Result { Result { json: "", isErr: true, code: code, msg: msg } }
+fn none() : Result { ok("null") }
+
+// Server is one language server session.
+struct Server {
+    Options opt;
+    rpc.Reader input;
+    List<Doc> docs;
+    // analyses cached by uri: version, text and the analysis
+    List<str> cUri;
+    List<bool> cForced;
+    List<int> cVersion;
+    List<str> cText;
+    List<eanalysis.Analysis> cA;
+    // diagnostics timers: uri and deadline (ns)
+    List<str> tUri;
+    List<int> tAt;
+    List<str> roots;
+    bool utf8;
+    bool noLint;
+    str target;
+    bool hierSyms;
+    bool snippets;
+    bool inited;
+    bool shutdown;
+    str stdDir;
+    bool stdDone;
+    str runErr;
+}
+
+fn newServer(view Options o) : Server {
+    var opt = o;
+    if opt.delayMs == 0 { opt.delayMs = 250; }
+    Server {
+        opt: opt, input: rpc.newReader(0), docs: List<Doc>(), cUri: List<str>(), cForced: List<bool>(), cVersion: List<int>(), cText: List<str>(),
+        cA: List<eanalysis.Analysis>(), tUri: List<str>(), tAt: List<int>(), roots: List<str>(), utf8: false, noLint: false, target: "",
+        hierSyms: false, snippets: false, inited: false, shutdown: false, stdDir: "", stdDone: false, runErr: "",
+    }
+}
+
+// lspMain runs the server on stdio with command-line flags and returns the
+// process exit code (Go's lsp.Main); stdSrc is where the std sources are,
+// "" for the std embedded in the executable (stdpack).
+fn lspMain(view List<str> args, str stdSrc) : int {
+    var version = false;
+    var logPath = "";
+    var delay = 250;
+    var i = 0;
+    while i < args.len() {
+        let a = args[i];
+        i += 1;
+        if a == "--" { break; }
+        if !a.startsWith("-") || a == "-" { break; }
+        var name = a.sub(1, a.len());
+        if name.startsWith("-") { name = name.sub(1, name.len()); }
+        var value = "";
+        var hasValue = false;
+        let eq = name.find("=");
+        if eq != null {
+            value = name.sub(eq + 1, name.len());
+            name = name.sub(0, eq);
+            hasValue = true;
+        }
+        if name == "version" || name == "stdio" { continue; }
+        if name == "log" || name == "delay" {
+            if !hasValue {
+                if i >= args.len() {
+                    eprint("flag needs an argument: -{name}");
+                    return 2;
+                }
+                value = args[i];
+                i += 1;
+            }
+            if name == "log" { logPath = value; } else {
+                var okd = false;
+                delay = parseDurationMs(value, ref okd);
+                if !okd {
+                    eprint("invalid value {rpc.goQuote(value)} for flag -delay: parse error");
+                    return 2;
+                }
+            }
+            continue;
+        }
+        eprint("flag provided but not defined: -{name}");
+        return 2;
+    }
+    for a in args {
+        if a == "-version" || a == "--version" { version = true; }
+    }
+    if version {
+        print("bils {bicversion.VERSION}");
+        return 0;
+    }
+    var s = newServer(Options { delayMs: delay, logPath: logPath, stdDir: "", stdSrc: stdSrc, embPaths: List<str>(), embSrcs: List<str>() });
+    if stdSrc == "" {
+        var k = 0;
+        while k < stdpack.count() {
+            ref s.opt.embPaths.push(stdpack.path(k));
+            ref s.opt.embSrcs.push(stdpack.source(k));
+            k += 1;
+        }
+    }
+    if delay == 0 { s.opt.delayMs = 0; }
+    if !ref s.run() {
+        eprint("bils: {s.runErr}");
+        return 1;
+    }
+    0
+}
+
+// parseDurationMs is time.ParseDuration in milliseconds.
+fn parseDurationMs(view str s, ref bool okd) : int {
+    okd = false;
+    if s == "0" {
+        okd = true;
+        return 0;
+    }
+    var i = 0;
+    var total = 0.0;
+    var f64 sum = 0.0;
+    var any = false;
+    while i < s.len() {
+        var j = i;
+        while j < s.len() && ((s.byteAt(j) >= 48 && s.byteAt(j) <= 57) || s.byteAt(j) == 46) { j += 1; }
+        if j == i { return 0; }
+        let num = util.parseFloat(s.sub(i, j), false);
+        let v = core.bitcast<f64>(num);
+        var k = j;
+        while k < s.len() && !((s.byteAt(k) >= 48 && s.byteAt(k) <= 57) || s.byteAt(k) == 46) { k += 1; }
+        let unit = s.sub(j, k);
+        var f64 ms = 0.0;
+        if unit == "ns" { ms = v / 1000000.0; }
+        else if unit == "us" || unit == "µs" { ms = v / 1000.0; }
+        else if unit == "ms" { ms = v; }
+        else if unit == "s" { ms = v * 1000.0; }
+        else if unit == "m" { ms = v * 60000.0; }
+        else if unit == "h" { ms = v * 3600000.0; }
+        else { return 0; }
+        sum = sum + ms;
+        any = true;
+        i = k;
+    }
+    if !any { return 0; }
+    okd = true;
+    int(sum)
+}
+
+impl Server {
+    fn logf(view self, view str msg) {
+        if self.opt.logPath == "" { return; }
+        if self.opt.logPath == "-" {
+            eprint("bils: {msg}");
+            return;
+        }
+        match fs.append(self.opt.logPath, "bils: {msg}\n") {
+            Ok(x) => {},
+            Err(e) => {},
+        }
+    }
+
+    // run serves until the client sends exit or closes the input; false
+    // (the error in runErr) when that is not a clean shutdown.
+    fn run(ref self) : bool {
+        loop {
+            ref self.fireDue();
+            if !self.input.buffered() {
+                let wait = self.nextWait();
+                if !ref self.input.waitReadable(wait) { continue; }
+            }
+            var m = rpc.Message { v: json.Value.Null, id: "", method: "", parseError: false, errMsg: "" };
+            let r = rpc.readMessage(ref self.input, ref m);
+            if r == 1 {
+                if self.shutdown { return true; }
+                self.runErr = "client closed the connection without shutdown";
+                return false;
+            }
+            if r == 2 {
+                self.runErr = m.errMsg;
+                return false;
+            }
+            if m.parseError {
+                self.reply("", fail(rpc.CODE_PARSE_ERROR, m.errMsg));
+                continue;
+            }
+            if m.method == "exit" {
+                if self.shutdown { return true; }
+                self.runErr = "exit without shutdown";
+                return false;
+            }
+            ref self.dispatch(m);
+        }
+        true
+    }
+
+    fn nextWait(view self) : int {
+        if self.tUri.len() == 0 { return -1; }
+        var best = self.tAt[0];
+        for t in self.tAt {
+            if t < best { best = t; }
+        }
+        let now = unsafe { core.nowNanos() };
+        let ms = (best - now + 999999) / 1000000;
+        if ms < 0 { return 0; }
+        ms
+    }
+
+    // fireDue publishes the diagnostics whose timers have run out, by uri.
+    fn fireDue(ref self) {
+        loop {
+            let now = unsafe { core.nowNanos() };
+            var pick = -1;
+            var i = 0;
+            while i < self.tUri.len() {
+                if self.tAt[i] <= now && (pick < 0 || eanalysis.strLess(self.tUri[i], self.tUri[pick])) { pick = i; }
+                i += 1;
+            }
+            if pick < 0 { return; }
+            let uri = self.tUri[pick];
+            ref self.tUri.remove(pick);
+            ref self.tAt.remove(pick);
+            ref self.publish(uri);
+        }
+    }
+
+    fn send(view self, view str body) { unsafe { rpc.writeMessage(body); } }
+
+    fn reply(view self, view str id0, view Result r) {
+        let id = if id0 == "" { "null" } else { "{id0}" };
+        if r.isErr {
+            self.send("\{\"error\":\{\"code\":{r.code},\"message\":{rpc.jstr(r.msg)}},\"id\":{id},\"jsonrpc\":\"2.0\"}");
+        } else {
+            self.send("\{\"id\":{id},\"jsonrpc\":\"2.0\",\"result\":{r.json}}");
+        }
+    }
+
+    fn notify(view self, view str method, view str params) {
+        self.send("\{\"jsonrpc\":\"2.0\",\"method\":{rpc.jstr(method)},\"params\":{params}}");
+    }
+
+    fn dispatch(ref self, view rpc.Message m) {
+        let isReq = m.id != "";
+        if !self.inited && m.method != "initialize" {
+            if isReq { self.reply(m.id, fail(rpc.CODE_NOT_INITIALIZED, "not initialized")); }
+            return;
+        }
+        var known = false;
+        let res = ref self.handle(m.method, m.v["params"], ref known);
+        if !known {
+            if isReq { self.reply(m.id, fail(rpc.CODE_METHOD_NOT_FOUND, "unsupported method {m.method}")); }
+            return;
+        }
+        if !isReq {
+            if res.isErr { self.logf("{m.method}: {res.msg}"); }
+            return;
+        }
+        self.reply(m.id, res);
+    }
+
+    // handle runs the handler of method mt with params p and returns its
+    // result; known is false for a method the server doesn't handle.
+    fn handle(ref self, view str mt, view json.Value p, ref bool known) : Result {
+        known = true;
+        var res = none();
+        if mt == "initialize" { res = ref self.initialize(p); }
+        else if mt == "initialized" || mt == "$/cancelRequest" || mt == "$/setTrace" { res = none(); }
+        else if mt == "shutdown" { res = ref self.shutdownReq(); }
+        else if mt == "workspace/didChangeConfiguration" { res = ref self.didChangeConfiguration(p); }
+        else if mt == "workspace/didChangeWatchedFiles" { res = ref self.didChangeWatchedFiles(); }
+        else if mt == "workspace/didChangeWorkspaceFolders" { res = ref self.didChangeWorkspaceFolders(p); }
+        else if mt == "workspace/symbol" { res = ref self.workspaceSymbol(p); }
+        else if mt == "textDocument/didOpen" { res = ref self.didOpen(p); }
+        else if mt == "textDocument/didChange" { res = ref self.didChange(p); }
+        else if mt == "textDocument/didSave" { res = ref self.didSave(); }
+        else if mt == "textDocument/didClose" { res = ref self.didClose(p); }
+        else if mt == "textDocument/hover" { res = ref self.hover(p); }
+        else if mt == "textDocument/definition" { res = ref self.definition(p); }
+        else if mt == "textDocument/typeDefinition" { res = ref self.typeDefinition(p); }
+        else if mt == "textDocument/references" { res = ref self.references(p); }
+        else if mt == "textDocument/documentHighlight" { res = ref self.documentHighlight(p); }
+        else if mt == "textDocument/documentSymbol" { res = ref self.documentSymbol(p); }
+        else if mt == "textDocument/completion" { res = ref items.completion(ref self, p); }
+        else if mt == "textDocument/signatureHelp" { res = ref items.signatureHelp(ref self, p); }
+        else if mt == "textDocument/formatting" { res = ref self.formatting(p); }
+        else if mt == "textDocument/prepareRename" { res = ref self.prepareRename(p); }
+        else if mt == "textDocument/rename" { res = ref self.rename(p); }
+        else if mt == "textDocument/inlayHint" { res = ref self.inlayHint(p); }
+        else if mt == "textDocument/semanticTokens/full" { res = ref self.semanticTokens(p); }
+        else { known = false; }
+        res
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    fn initialize(ref self, view json.Value p) : Result {
+        for f in p["workspaceFolders"] {
+            let path = pos.uriToPath(f["uri"].str() ?? "");
+            if path != "" { ref self.roots.push(path); }
+        }
+        if self.roots.len() == 0 {
+            let path = pos.uriToPath(p["rootUri"].str() ?? "");
+            if path != "" {
+                ref self.roots.push(path);
+            } else if (p["rootPath"].str() ?? "") != "" {
+                ref self.roots.push(p["rootPath"].str() ?? "");
+            }
+        }
+        for e in p["capabilities"]["general"]["positionEncodings"] {
+            if (e.str() ?? "") == "utf-8" { self.utf8 = true; }
+        }
+        self.hierSyms = p["capabilities"]["textDocument"]["documentSymbol"]["hierarchicalDocumentSymbolSupport"].bool() ?? false;
+        self.snippets = p["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"].bool() ?? false;
+        ref self.applySettings(p["initializationOptions"]);
+        self.inited = true;
+        let enc = if self.utf8 { "utf-8" } else { "utf-16" };
+        var semT = List<str>();
+        for t in semTypes() { ref semT.push(rpc.jstr(t)); }
+        var semM = List<str>();
+        for t in semMods() { ref semM.push(rpc.jstr(t)); }
+        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
+    }
+
+    // applySettings reads {"lint": bool} from the bismuth settings section
+    // (or the object itself).
+    fn applySettings(ref self, view json.Value raw) {
+        if !raw.isObject() { return; }
+        var set = raw;
+        if raw.has("bismuth") && raw["bismuth"].isObject() { set = raw["bismuth"]; }
+        let lint = set["lint"];
+        if lint.isBool() { self.noLint = !(lint.bool() ?? true); }
+        let target = set["target"];
+        if target.isStr() {
+            var okt = false;
+            let t = targetOS(target.str() ?? "", ref okt);
+            if okt {
+                self.target = t;
+            } else {
+                self.logf("unknown target {rpc.goQuote(target.str() ?? "")} (linux, windows or macos); keeping {self.targetOS()}");
+            }
+        }
+    }
+
+    // targetOS is the OS programs are checked for: the target setting,
+    // else this machine's, as bic builds by default.
+    fn targetOS(view self) : str {
+        if self.target != "" { return "{self.target}"; }
+        hostOS()
+    }
+
+    fn shutdownReq(ref self) : Result {
+        self.shutdown = true;
+        self.tUri = List<str>();
+        self.tAt = List<int>();
+        none()
+    }
+
+    fn didChangeConfiguration(ref self, view json.Value p) : Result {
+        ref self.applySettings(p["settings"]);
+        ref self.invalidate();
+        ref self.scheduleAll(0);
+        none()
+    }
+
+    fn didChangeWatchedFiles(ref self) : Result {
+        ref self.invalidate();
+        ref self.scheduleAll(self.opt.delayMs);
+        none()
+    }
+
+    fn didChangeWorkspaceFolders(ref self, view json.Value p) : Result {
+        for r in p["event"]["removed"] {
+            let path = pos.uriToPath(r["uri"].str() ?? "");
+            var i = 0;
+            while i < self.roots.len() {
+                if self.roots[i] == path {
+                    ref self.roots.remove(i);
+                    break;
+                }
+                i += 1;
+            }
+        }
+        for a in p["event"]["added"] {
+            let path = pos.uriToPath(a["uri"].str() ?? "");
+            if path != "" { ref self.roots.push(path); }
+        }
+        none()
+    }
+
+    // ---------------------------------------------------------------- documents
+
+    fn docIndex(view self, view str uri) : int {
+        var i = 0;
+        while i < self.docs.len() {
+            if self.docs[i].uri == uri { return i; }
+            i += 1;
+        }
+        -1
+    }
+
+    fn didOpen(ref self, view json.Value p) : Result {
+        let td = p["textDocument"];
+        let uri = td["uri"].str() ?? "";
+        let path = pos.uriToPath(uri);
+        if path == "" { return none(); }
+        let d = Doc { uri: uri, path: path, text: td["text"].str() ?? "", version: td["version"].int() ?? 0 };
+        let i = self.docIndex(uri);
+        if i >= 0 { self.docs[i] = d; } else { ref self.docs.push(d); }
+        ref self.invalidate();
+        ref self.scheduleAll(0);
+        none()
+    }
+
+    fn didChange(ref self, view json.Value p) : Result {
+        let uri = p["textDocument"]["uri"].str() ?? "";
+        let i = self.docIndex(uri);
+        if i < 0 { return none(); }
+        for c in p["contentChanges"] {
+            let text = c["text"].str() ?? "";
+            if c["range"].isObject() {
+                let r = c["range"];
+                self.docs[i].text = applyChange(self.docs[i].text, r["start"]["line"].int() ?? 0, r["start"]["character"].int() ?? 0,
+                    r["end"]["line"].int() ?? 0, r["end"]["character"].int() ?? 0, text, self.utf8);
+            } else {
+                self.docs[i].text = text;
+            }
+        }
+        self.docs[i].version = p["textDocument"]["version"].int() ?? 0;
+        ref self.invalidate();
+        ref self.scheduleAll(self.opt.delayMs);
+        none()
+    }
+
+    fn didSave(ref self) : Result {
+        ref self.invalidate();
+        ref self.scheduleAll(0);
+        none()
+    }
+
+    fn didClose(ref self, view json.Value p) : Result {
+        let uri = p["textDocument"]["uri"].str() ?? "";
+        let i = self.docIndex(uri);
+        if i >= 0 { ref self.docs.remove(i); }
+        ref self.invalidate();
+        var k = 0;
+        while k < self.tUri.len() {
+            if self.tUri[k] == uri {
+                ref self.tUri.remove(k);
+                ref self.tAt.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        self.notify("textDocument/publishDiagnostics", "\{\"diagnostics\":[],\"uri\":{rpc.jstr(uri)}}");
+        ref self.scheduleAll(self.opt.delayMs);
+        none()
+    }
+
+    // invalidate drops every cached analysis: a change to one file can
+    // change the analysis of any file that imports it.
+    fn invalidate(ref self) {
+        self.cUri = List<str>();
+        self.cForced = List<bool>();
+        self.cVersion = List<int>();
+        self.cText = List<str>();
+        self.cA = List<eanalysis.Analysis>();
+    }
+
+    // scheduleAll (re)starts the diagnostics timer of every open document.
+    fn scheduleAll(ref self, int delayMs) {
+        if self.shutdown { return; }
+        let at = unsafe { core.nowNanos() } + delayMs * 1000000;
+        for d in self.docs {
+            var found = false;
+            var k = 0;
+            while k < self.tUri.len() {
+                if self.tUri[k] == d.uri {
+                    self.tAt[k] = at;
+                    found = true;
+                }
+                k += 1;
+            }
+            if !found {
+                ref self.tUri.push(d.uri);
+                ref self.tAt.push(at);
+            }
+        }
+    }
+
+    // analysis returns the index of an up-to-date analysis of the document
+    // (forced: checked even with syntax errors, for completion and
+    // signature help).
+    fn analysis(ref self, view Doc d, bool force) : int {
+        var i = 0;
+        while i < self.cUri.len() {
+            if self.cUri[i] == d.uri && self.cForced[i] == force {
+                if self.cVersion[i] == d.version && self.cText[i] == d.text { return i; }
+                ref self.cUri.remove(i);
+                ref self.cForced.remove(i);
+                ref self.cVersion.remove(i);
+                ref self.cText.remove(i);
+                ref self.cA.remove(i);
+                break;
+            }
+            i += 1;
+        }
+        let a = ref self.analyzeText(d.path, d.text, self.noLint, force);
+        ref self.cUri.push(d.uri);
+        ref self.cForced.push(force);
+        ref self.cVersion.push(d.version);
+        ref self.cText.push(d.text);
+        ref self.cA.push(a);
+        self.cA.len() - 1
+    }
+
+    fn analyzeText(ref self, view str path, view str text, bool noLint, bool force) : eanalysis.Analysis {
+        var o = eanalysis.AnalyzeOptions {
+            stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: self.targetOS(), noLint: noLint,
+            overlayPaths: List<str>(), overlayTexts: List<str>(), force: force,
+        };
+        for d in self.docs {
+            if d.path != path {
+                ref o.overlayPaths.push(d.path);
+                ref o.overlayTexts.push(d.text);
+            }
+        }
+        let a = eanalysis.analyze("{path}", "{text}", o);
+        self.logf("analyzed {path} for {self.targetOS()} (force={force})");
+        a
+    }
+
+    // isStdPath reports whether path is one of the std files written out
+    // for go-to-definition.
+    fn isStdPath(view self, view str path) : bool {
+        if self.opt.stdDir != "" && path.startsWith("{self.opt.stdDir}/") { return true; }
+        path.contains("/bismuth/std-")
+    }
+
+    // publish analyzes one document and sends its diagnostics.
+    fn publish(ref self, view str uri) {
+        var send = false;
+        let params = ref self.publishParams(uri, ref send);
+        if send { self.notify("textDocument/publishDiagnostics", params); }
+    }
+
+    // publishParams are the params of the publishDiagnostics notification
+    // for one document; send is false when it has none to send (not open,
+    // not a .bi file, or a std file).
+    fn publishParams(ref self, view str uri, ref bool send) : str {
+        send = false;
+        let i = self.docIndex(uri);
+        if i < 0 { return ""; }
+        let d = self.docs[i];
+        if !d.path.endsWith(".bi") || self.isStdPath(d.path) { return ""; }
+        let ai = ref self.analysis(d, false);
+        let diags = self.diagnostics(d, ai);
+        send = true;
+        "\{\"diagnostics\":{diags},\"uri\":{rpc.jstr(uri)},\"version\":{d.version}}"
+    }
+
+    fn diagnostics(view self, view Doc d, int ai) : str {
+        var out = List<str>();
+        let ls = pos.lineStarts(d.text);
+        var seen = util.StrMap.new();
+        let a = self.cA[ai];
+        var k = 0;
+        while k < a.dMsg.len() {
+            let file = a.dFile[k];
+            let line = a.dLine[k];
+            let col = a.dCol[k];
+            k += 1;
+            var sev = 1;
+            if a.dWarn[k - 1] { sev = 2; }
+            var msg = a.dMsg[k - 1];
+            var sl = 0;
+            var sc = 0;
+            var el = 0;
+            var ec = 0;
+            if file == d.path || file == "" {
+                self.diagRange(d.text, ls, line, col, ref sl, ref sc, ref el, ref ec);
+            } else {
+                // a problem in a module this file imports: report it at the import
+                let ii = a.imports.get(file);
+                if ii < 0 || a.dWarn[k - 1] { continue; }
+                let imp = a.importNodes[ii];
+                let il = nodeLocOf(a, imp);
+                self.diagRange(d.text, ls, il.line, il.col, ref sl, ref sc, ref el, ref ec);
+                el = sl;
+                let lt = pos.lineAt(d.text, ls, sl);
+                ec = pos.byteToUnits(lt, lt.len(), self.utf8);
+                var okr = false;
+                var rel = pos.relPath(pos.dirOf(d.path), file, ref okr);
+                if !okr { rel = file; }
+                msg = "{rel}:{line}:{col}: {msg}";
+            }
+            let key = "\{\{\{sl} {sc}} \{{el} {ec}}\}|{sev}|{msg}";
+            if seen.has(key) { continue; }
+            ref seen.put(key, 1);
+            ref out.push("\{\"range\":{jrange(sl, sc, el, ec)},\"severity\":{sev},\"source\":\"bic\",\"message\":{rpc.jstr(msg)}}");
+        }
+        rpc.jarr(out)
+    }
+
+    // diagRange covers the token at a 1-based line and byte column.
+    fn diagRange(view self, view str text, view List<int> ls, int line0, int col0, ref int sl, ref int sc, ref int el, ref int ec) {
+        var line = line0;
+        var col = col0;
+        if line < 1 {
+            line = 1;
+            col = 1;
+        }
+        var l = line - 1;
+        if l >= ls.len() { l = ls.len() - 1; }
+        let lt = pos.lineAt(text, ls, l);
+        var b = col - 1;
+        if b > lt.len() { b = lt.len(); }
+        if b < 0 { b = 0; }
+        var e = b;
+        if e < lt.len() && pos.isIdentByte(int(lt.byteAt(e))) {
+            while e < lt.len() && pos.isIdentByte(int(lt.byteAt(e))) { e += 1; }
+        } else if e < lt.len() && lt.byteAt(e) == 34 {
+            e += 1;
+            while e < lt.len() && lt.byteAt(e) != 34 {
+                if lt.byteAt(e) == 92 { e += 1; }
+                e += 1;
+            }
+            if e < lt.len() { e += 1; }
+        } else if e < lt.len() {
+            e += 1;
+        }
+        if e > lt.len() { e = lt.len(); }
+        sl = l;
+        sc = pos.byteToUnits(lt, b, self.utf8);
+        el = l;
+        ec = pos.byteToUnits(lt, e, self.utf8);
+    }
+
+    // ---------------------------------------------------------------- positions
+
+    // at decodes a position request into the document and a location.
+    fn at(view self, view json.Value p, ref eanalysis.Loc l) : int {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 { return -1; }
+        let d = self.docs[i];
+        let ls = pos.lineStarts(d.text);
+        let line = p["position"]["line"].int() ?? 0;
+        let lt = pos.lineAt(d.text, ls, line);
+        l = eanalysis.mkLoc(d.path, line + 1, pos.unitsToByte(lt, p["position"]["character"].int() ?? 0, self.utf8) + 1);
+        i
+    }
+
+    // fileText returns the text of any file the server can show positions in.
+    fn fileText(ref self, view str path, int ai) : str {
+        for d in self.docs {
+            if d.path == path { return "{d.text}"; }
+        }
+        if ai >= 0 {
+            let f = ref self.cA[ai].file(path);
+            if f >= 0 { return "{self.cA[ai].fileList[f].src}"; }
+        }
+        fs.readText(path).or("")
+    }
+
+    // location converts a location of a name of n bytes to an LSP
+    // location, writing std files out first; "" when it has none.
+    fn location(ref self, view eanalysis.Loc l, int n, int ai) : str {
+        if l.file == "" { return ""; }
+        var path = "{l.file}";
+        var text = "";
+        if path.startsWith("std/") {
+            let dir = ref self.stdRoot();
+            if dir == "" { return ""; }
+            var okr = false;
+            text = self.stdSource(path.sub(4, path.len()), ref okr);
+            if !okr { return ""; }
+            path = pos.joinPath(dir, path.sub(4, path.len()));
+        } else {
+            text = ref self.fileText(path, ai);
+        }
+        let ls = pos.lineStarts(text);
+        let lt = pos.lineAt(text, ls, l.line - 1);
+        let b = l.col - 1;
+        "\{\"uri\":{rpc.jstr(pos.pathToURI(path))},\"range\":{jrange(l.line - 1, pos.byteToUnits(lt, b, self.utf8), l.line - 1, pos.byteToUnits(lt, b + n, self.utf8))}}"
+    }
+
+    fn rangeOf(view self, view str text, view List<int> ls, view eanalysis.Loc from, view eanalysis.Loc to) : str {
+        let lf = pos.lineAt(text, ls, from.line - 1);
+        let lt = pos.lineAt(text, ls, to.line - 1);
+        jrange(from.line - 1, pos.byteToUnits(lf, from.col - 1, self.utf8), to.line - 1, pos.byteToUnits(lt, to.col - 1, self.utf8))
+    }
+
+    // stdRoot writes the std sources to a cache directory once, so
+    // definitions inside the standard library open as real files.
+    fn stdRoot(ref self) : str {
+        if self.stdDone { return "{self.stdDir}"; }
+        self.stdDone = true;
+        var files = List<str>();
+        if self.opt.stdSrc == "" {
+            for p in complete.sortWalk(self.opt.embPaths) { ref files.push("std/{p}"); }
+        } else {
+            files = stdFiles(self.opt.stdSrc);
+        }
+        var h = crypto.Hasher.new(crypto.Hash.Sha256);
+        var srcs = List<str>();
+        for f in files {
+            var okr = false;
+            let src = self.stdSource(f.sub(4, f.len()), ref okr);
+            ref srcs.push(src);
+            unsafe {
+                ref h.updateStr(f);
+                ref h.updateStr("\x00");
+                ref h.updateStr(src);
+                ref h.updateStr("\x00");
+            }
+        }
+        let sum = unsafe { h.finish() };
+        var base = self.opt.stdDir;
+        if base == "" {
+            var cd = os.env("XDG_CACHE_HOME") ?? "";
+            if cd == "" || !cd.startsWith("/") {
+                let home = os.env("HOME") ?? "";
+                if home != "" { cd = "{home}/.cache"; } else { cd = os.env("TMPDIR") ?? "/tmp"; }
+            }
+            base = pos.joinPath(cd, "bismuth");
+        }
+        let dir = pos.joinPath(base, "std-{hex.encode(sum).sub(0, 12)}");
+        if fs.exists(pos.joinPath(dir, ".complete")) {
+            self.stdDir = dir;
+            return "{dir}";
+        }
+        var k = 0;
+        while k < files.len() {
+            let p = pos.joinPath(dir, files[k].sub(4, files[k].len()));
+            mkdirAll(pos.dirOf(p));
+            match fs.write(p, srcs[k]) {
+                Ok(x) => {},
+                Err(e) => {
+                    self.logf("std: {e}");
+                    return "";
+                },
+            }
+            k += 1;
+        }
+        match fs.write(pos.joinPath(dir, ".complete"), "") {
+            Ok(x) => {},
+            Err(e) => {},
+        }
+        self.stdDir = dir;
+        "{dir}"
+    }
+
+    // stdSource is a std file's text by its path relative to std/.
+    fn stdSource(view self, view str rel, ref bool okr) : str {
+        okr = true;
+        if self.opt.stdSrc == "" {
+            var i = 0;
+            while i < self.opt.embPaths.len() {
+                if self.opt.embPaths[i] == rel { return "{self.opt.embSrcs[i]}"; }
+                i += 1;
+            }
+            okr = false;
+            return "";
+        }
+        match fs.readText("{self.opt.stdSrc}/{rel}") {
+            Ok(t) => { return t; },
+            Err(e) => {
+                okr = false;
+                return "";
+            },
+        }
+    }
+
+    // ---------------------------------------------------------------- hover
+
+    // occAt finds the occurrence at a position request: the analysis index
+    // and the occurrence (-1 for none); the document in di.
+    fn occAt(ref self, view json.Value p, ref int di, ref int occ) : int {
+        var l = eanalysis.noLoc();
+        di = self.at(p, ref l);
+        occ = -1;
+        if di < 0 { return -1; }
+        let d = self.docs[di];
+        var ai = ref self.analysis(d, false);
+        occ = ref self.cA[ai].occAt(l);
+        if occ < 0 && !self.cA[ai].checked {
+            ai = ref self.analysis(d, true);
+            occ = ref self.cA[ai].occAt(l);
+        }
+        ai
+    }
+
+    fn hover(ref self, view json.Value p) : Result {
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        let d = self.docs[di];
+        let ls = pos.lineStarts(d.text);
+        let ol = self.cA[ai].oLoc[o];
+        let rng = self.rangeOf(d.text, ls, ol, eanalysis.mkLoc(ol.file, ol.line, ol.col + self.cA[ai].oLen[o]));
+        ok("\{\"contents\":\{\"kind\":\"markdown\",\"value\":{rpc.jstr(hoverText(self.cA[ai], o))}},\"range\":{rng}}")
+    }
+
+    // ---------------------------------------------------------------- navigation
+
+    fn definition(ref self, view json.Value p) : Result {
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        let e = self.cA[ai].oEnt[o];
+        var n = self.cA[ai].eName[e].len();
+        if self.cA[ai].eKind[e] == eanalysis.EMODULE { n = 0; }
+        let def = self.cA[ai].eDef[e];
+        let loc = ref self.location(def, n, ai);
+        if loc == "" { return none(); }
+        ok("[{loc}]")
+    }
+
+    fn typeDefinition(ref self, view json.Value p) : Result {
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        var t = self.cA[ai].oType[o];
+        let e0 = self.cA[ai].oEnt[o];
+        if t == "" { t = self.cA[ai].eType[e0]; }
+        // strip nullable, result and generic arguments down to the head type
+        if t.endsWith("?") { t = t.sub(0, t.len() - 1); }
+        let r = t.find(" ! ");
+        if r != null { t = t.sub(0, r); }
+        let g = t.find("<");
+        if g != null { t = t.sub(0, g); }
+        let dot = util.lastByte(t, 46);
+        if dot >= 0 { t = t.sub(dot + 1, t.len()); }
+        var e = 0;
+        while e < self.cA[ai].eKind.len() {
+            if self.cA[ai].eKind[e] == eanalysis.ETYPE && self.cA[ai].eName[e] == t && self.cA[ai].eDef[e].file != "" {
+                let def = self.cA[ai].eDef[e];
+                let loc = ref self.location(def, t.len(), ai);
+                if loc != "" { return ok("[{loc}]"); }
+            }
+            e += 1;
+        }
+        none()
+    }
+
+    fn references(ref self, view json.Value p) : Result {
+        let incl = p["context"]["includeDeclaration"].bool() ?? false;
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        var out = List<str>();
+        let e = self.cA[ai].oEnt[o];
+        for r in self.cA[ai].references(e) {
+            if self.cA[ai].oDef[r] && !incl { continue; }
+            let rl = self.cA[ai].oLoc[r];
+            let loc = ref self.location(rl, self.cA[ai].oLen[r], ai);
+            if loc != "" { ref out.push(loc); }
+        }
+        let def = self.cA[ai].eDef[e];
+        if incl && def.file != "" && def.file.startsWith("std/") {
+            let loc = ref self.location(def, self.cA[ai].eName[e].len(), ai);
+            if loc != "" { ref out.insert(0, loc); }
+        }
+        ok(rpc.jarr(out))
+    }
+
+    fn documentHighlight(ref self, view json.Value p) : Result {
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        let d = self.docs[di];
+        let ls = pos.lineStarts(d.text);
+        var out = List<str>();
+        for r in self.cA[ai].references(self.cA[ai].oEnt[o]) {
+            let rl = self.cA[ai].oLoc[r];
+            if rl.file != d.path { continue; }
+            var kind = 2; // read
+            if self.cA[ai].oDef[r] { kind = 3; } // write
+            ref out.push("\{\"range\":{self.rangeOf(d.text, ls, rl, eanalysis.mkLoc(rl.file, rl.line, rl.col + self.cA[ai].oLen[r]))},\"kind\":{kind}}");
+        }
+        ok(rpc.jarr(out))
+    }
+
+    // ---------------------------------------------------------------- symbols
+
+    fn documentSymbol(ref self, view json.Value p) : Result {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 { return none(); }
+        let d = self.docs[i];
+        let o = outline.parseOutline(d.path, d.text);
+        let ls = pos.lineStarts(d.text);
+        if !self.hierSyms {
+            var out = List<str>();
+            self.flat(d, ls, o, o.top, "", ref out);
+            return ok(rpc.jarrNil(out));
+        }
+        ok(self.conv(d, ls, o, o.top))
+    }
+
+    fn flat(view self, view Doc d, view List<int> ls, view outline.Outline o, view List<int> its, view str parent, ref List<str> out) {
+        for it in its {
+            var cn = "";
+            if parent != "" { cn = ",\"containerName\":{rpc.jstr(parent)}"; }
+            ref out.push("\{\"name\":{rpc.jstr(o.name[it])},\"kind\":{symbolKind(o, it)},\"location\":\{\"uri\":{rpc.jstr(d.uri)},\"range\":{self.rangeOf(d.text, ls, o.start[it], o.end[it])}}{cn}}");
+            self.flat(d, ls, o, o.children[it], o.name[it], ref out);
+        }
+    }
+
+    fn conv(view self, view Doc d, view List<int> ls, view outline.Outline o, view List<int> its) : str {
+        var out = List<str>();
+        for it in its {
+            let sl = o.sel[it];
+            var sel = self.rangeOf(d.text, ls, sl, eanalysis.mkLoc(sl.file, sl.line, sl.col + o.name[it].len()));
+            if o.typeKind[it] == "impl" {
+                let st = o.start[it];
+                sel = self.rangeOf(d.text, ls, st, eanalysis.mkLoc(st.file, st.line, st.col + 4));
+            }
+            let full = self.rangeOf(d.text, ls, o.start[it], o.end[it]);
+            var detail = "";
+            if o.detail[it] != "" { detail = ",\"detail\":{rpc.jstr(o.detail[it])}"; }
+            var children = "";
+            if o.children[it].len() > 0 { children = ",\"children\":{self.conv(d, ls, o, o.children[it])}"; }
+            ref out.push("\{\"name\":{rpc.jstr(o.name[it])}{detail},\"kind\":{symbolKind(o, it)},\"range\":{full},\"selectionRange\":{sel}{children}}");
+        }
+        rpc.jarr(out)
+    }
+
+    fn workspaceSymbol(ref self, view json.Value p) : Result {
+        let q = (p["query"].str() ?? "").toLower();
+        var files = util.StrMap.new();
+        var paths = List<str>();
+        for d in self.docs {
+            if !files.has(d.path) {
+                ref files.put(d.path, 1);
+                ref paths.push(d.path);
+            }
+        }
+        for root in self.roots { walkRoot(root, root, ref files, ref paths); }
+        let sorted = complete.sortStrs(paths);
+        var out = List<str>();
+        for path in sorted {
+            var text = "";
+            var found = false;
+            for d in self.docs {
+                if d.path == path && !found {
+                    text = d.text;
+                    found = true;
+                }
+            }
+            if !found {
+                match fs.readText(path) {
+                    Ok(t) => { text = t; },
+                    Err(e) => { continue; },
+                }
+            }
+            let ls = pos.lineStarts(text);
+            let o = outline.parseOutline(path, text);
+            self.wsWalk(path, text, ls, o, o.top, "", q, ref out);
+            if out.len() > 1000 { break; }
+        }
+        ok(rpc.jarr(out))
+    }
+
+    fn wsWalk(view self, view str path, view str text, view List<int> ls, view outline.Outline o, view List<int> its, view str parent, view str q,
+        ref List<str> out) {
+        for it in its {
+            if o.typeKind[it] != "impl" && fuzzy(o.name[it].toLower(), q) {
+                let sl = o.sel[it];
+                var cn = "";
+                if parent != "" { cn = ",\"containerName\":{rpc.jstr(parent)}"; }
+                let rng = self.rangeOf(text, ls, sl, eanalysis.mkLoc(path, sl.line, sl.col + o.name[it].len()));
+                ref out.push("\{\"name\":{rpc.jstr(o.name[it])},\"kind\":{symbolKind(o, it)},\"location\":\{\"uri\":{rpc.jstr(pos.pathToURI(path))},\"range\":{rng}}{cn}}");
+            }
+            var parentName = o.name[it];
+            if o.typeKind[it] == "impl" { parentName = eanalysis.trimPrefix(o.name[it], "impl "); }
+            self.wsWalk(path, text, ls, o, o.children[it], parentName, q, ref out);
+        }
+    }
+
+    // ---------------------------------------------------------------- formatting
+
+    fn formatting(ref self, view json.Value p) : Result {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 { return none(); }
+        let d = self.docs[i];
+        let tabSize = p["options"]["tabSize"].int() ?? 0;
+        let spaces = p["options"]["insertSpaces"].bool() ?? false;
+        let r = srcfmt.formatSrc(d.text, srcfmt.FmtOptions { tabSize: tabSize, useTabs: !spaces && tabSize > 0 });
+        if !r.ok { return fail(rpc.CODE_REQUEST_FAILED, "bic fmt: {srcfmt.errorText(r)}"); }
+        if r.out == d.text { return ok("[]"); }
+        ok("[{minimalEdit(d.text, r.out, self.utf8)}]")
+    }
+
+    // ---------------------------------------------------------------- rename
+
+    fn prepareRename(ref self, view json.Value p) : Result {
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        let e = self.cA[ai].oEnt[o];
+        if !renamable(self.cA[ai], e) {
+            return fail(rpc.CODE_REQUEST_FAILED, "{self.cA[ai].eName[e]} cannot be renamed here (it is not declared in this workspace)");
+        }
+        let d = self.docs[di];
+        let ls = pos.lineStarts(d.text);
+        let ol = self.cA[ai].oLoc[o];
+        let rng = self.rangeOf(d.text, ls, ol, eanalysis.mkLoc(ol.file, ol.line, ol.col + self.cA[ai].oLen[o]));
+        ok("\{\"placeholder\":{rpc.jstr(self.cA[ai].eName[e])},\"range\":{rng}}")
+    }
+
+    fn rename(ref self, view json.Value p) : Result {
+        let nn = p["newName"].str() ?? "";
+        var di = -1;
+        var o = -1;
+        let ai = ref self.occAt(p, ref di, ref o);
+        if o < 0 { return none(); }
+        let e = self.cA[ai].oEnt[o];
+        if !renamable(self.cA[ai], e) { return fail(rpc.CODE_REQUEST_FAILED, "{self.cA[ai].eName[e]} cannot be renamed"); }
+        var bad = nn == "" || !pos.isIdentStartByte(int(nn.byteAt(0)));
+        var k = 0;
+        while !bad && k < nn.len() {
+            if !pos.isIdentByte(int(nn.byteAt(k))) { bad = true; }
+            k += 1;
+        }
+        if bad { return fail(rpc.CODE_INVALID_PARAMS, "{rpc.goQuote(nn)} is not an identifier"); }
+        if items.keyword(nn) { return fail(rpc.CODE_INVALID_PARAMS, "{nn} is a keyword"); }
+        var uris = List<str>();
+        var edits = List<List<str>>();
+        for r in self.cA[ai].references(e) {
+            let rl = self.cA[ai].oLoc[r];
+            let text = ref self.fileText(rl.file, ai);
+            let ls = pos.lineStarts(text);
+            let rng = self.rangeOf(text, ls, rl, eanalysis.mkLoc(rl.file, rl.line, rl.col + self.cA[ai].oLen[r]));
+            var uri = pos.pathToURI(rl.file);
+            for d in self.docs {
+                if d.path == rl.file { uri = d.uri; }
+            }
+            var ui = -1;
+            var j = 0;
+            while j < uris.len() {
+                if uris[j] == uri { ui = j; }
+                j += 1;
+            }
+            if ui < 0 {
+                ui = uris.len();
+                ref uris.push(uri);
+                ref edits.push(List<str>());
+            }
+            ref edits[ui].push("\{\"range\":{rng},\"newText\":{rpc.jstr(nn)}}");
+        }
+        // map keys in order
+        let sorted = complete.sortStrs(uris);
+        var parts = List<str>();
+        for u in sorted {
+            var j = 0;
+            while j < uris.len() {
+                if uris[j] == u { ref parts.push("{rpc.jstr(u)}:{rpc.jarr(edits[j])}"); }
+                j += 1;
+            }
+        }
+        ok("\{\"changes\":\{{eanalysis.joinStrs(parts, ",")}}\}")
+    }
+
+    // ---------------------------------------------------------------- inlay hints & semantic tokens
+
+    fn inlayHint(ref self, view json.Value p) : Result {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 { return none(); }
+        let d = self.docs[i];
+        let ai = ref self.analysis(d, false);
+        let ls = pos.lineStarts(d.text);
+        let startLine = p["range"]["start"]["line"].int() ?? 0;
+        let endLine = p["range"]["end"]["line"].int() ?? 0;
+        var out = List<str>();
+        var k = 0;
+        while k < self.cA[ai].hAt.len() {
+            let h = self.cA[ai].hAt[k];
+            let label = self.cA[ai].hLabel[k];
+            k += 1;
+            if h.file != d.path || h.line - 1 < startLine || h.line - 1 > endLine { continue; }
+            let lt = pos.lineAt(d.text, ls, h.line - 1);
+            ref out.push("\{\"position\":{jpos(h.line - 1, pos.byteToUnits(lt, h.col - 1, self.utf8))},\"label\":{rpc.jstr(eanalysis.trimSpace(label))},\"kind\":1,\"paddingRight\":true}");
+        }
+        ok(rpc.jarr(out))
+    }
+
+    fn semanticTokens(ref self, view json.Value p) : Result {
+        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
+        if i < 0 { return none(); }
+        let d = self.docs[i];
+        let ai = ref self.analysis(d, false);
+        let ls = pos.lineStarts(d.text);
+        var data = List<int>();
+        var prevLine = 0;
+        var prevChar = 0;
+        for o in self.cA[ai].occsIn(d.path) {
+            let e = self.cA[ai].oEnt[o];
+            let t = semType(self.cA[ai], e);
+            if t < 0 { continue; }
+            var mods = 0;
+            if self.cA[ai].oDef[o] { mods = mods | 1; }
+            let ek = self.cA[ai].eKind[e];
+            if (ek == eanalysis.EVAR && !self.cA[ai].eMutable[e]) || ek == eanalysis.ECONST { mods = mods | 2; }
+            if self.cA[ai].eStd[e] || self.cA[ai].eTypeKind[e] == "prim" { mods = mods | 4; }
+            let ol = self.cA[ai].oLoc[o];
+            let line = ol.line - 1;
+            let lt = pos.lineAt(d.text, ls, line);
+            let ch = pos.byteToUnits(lt, ol.col - 1, self.utf8);
+            let n = pos.byteToUnits(lt, ol.col - 1 + self.cA[ai].oLen[o], self.utf8) - ch;
+            let dl = line - prevLine;
+            var dc = ch;
+            if dl == 0 { dc = ch - prevChar; }
+            ref data.push(dl);
+            ref data.push(dc);
+            ref data.push(n);
+            ref data.push(t);
+            ref data.push(mods);
+            prevLine = line;
+            prevChar = ch;
+        }
+        ok("\{\"data\":{rpc.jints(data)}}")
+    }
+}
+
+// nodeLocOf is an analysis node's location (Go's imp.Pos).
+fn nodeLocOf(view eanalysis.Analysis a, int n) : eanalysis.Loc {
+    var b = a;
+    ref b.nodeLoc(n)
+}
+
+// hostOS is the OS this server runs on (Go's runtime.GOOS, folded to
+// linux, windows or darwin).
+fn hostOS() : str {
+    if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
+    if fs.exists("/System/Library/CoreServices") { return "darwin"; }
+    "linux"
+}
+
+// targetOS names a target as std.Source does ("" is this machine's).
+fn targetOS(view str name, ref bool okt) : str {
+    let n = name.trim().toLower();
+    okt = true;
+    if n == "" { return ""; }
+    if n == "linux" { return "linux"; }
+    if n == "windows" { return "windows"; }
+    if n == "macos" || n == "darwin" { return "darwin"; }
+    okt = false;
+    ""
+}
+
+fn jpos(int line, int ch) : str { "\{\"line\":{line},\"character\":{ch}}" }
+
+fn jrange(int sl, int sc, int el, int ec) : str { "\{\"start\":{jpos(sl, sc)},\"end\":{jpos(el, ec)}}" }
+
+// applyChange applies one contentChange with a range to text.
+fn applyChange(view str text, int sl, int sc, int el, int ec, view str newText, bool utf8) : str {
+    let ls = pos.lineStarts(text);
+    var a = offAt(text, ls, sl, sc, utf8);
+    var b = offAt(text, ls, el, ec, utf8);
+    if b < a {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    "{text.sub(0, a)}{newText}{text.sub(b, text.len())}"
+}
+
+fn offAt(view str text, view List<int> ls, int line, int ch, bool utf8) : int {
+    if line >= ls.len() { return text.len(); }
+    if line < 0 { return 0; }
+    ls[line] + pos.unitsToByte(pos.lineAt(text, ls, line), ch, utf8)
+}
+
+fn hoverText(view eanalysis.Analysis a, int o) : str {
+    let e = a.oEnt[o];
+    var b = StrBuf.new();
+    var sig = a.eSig[e];
+    if sig == "" { sig = a.eName[e]; }
+    ref b.write("```bismuth\n{sig}\n```\n");
+    var notes = List<str>();
+    let k = a.eKind[e];
+    let parent = a.eParent[e];
+    if k == eanalysis.EFIELD {
+        if parent != "" { ref notes.push("field of `{parent}`"); }
+    } else if k == eanalysis.EMETHOD {
+        if parent != "" { ref notes.push("method of `{parent}`"); }
+    } else if k == eanalysis.EVARIANT {
+        if parent != "" { ref notes.push("variant of `{parent}`"); }
+    } else if k == eanalysis.EPARAM {
+        if a.eMutable[e] { ref notes.push("parameter, passed by `ref`"); } else { ref notes.push("parameter"); }
+    } else if k == eanalysis.EVAR {
+        if a.eMutable[e] { ref notes.push("local variable (`var`)"); } else { ref notes.push("local binding (`let`)"); }
+    } else if k == eanalysis.ECSYM {
+        if parent != "" { ref notes.push("from C module `{parent}`"); }
+    }
+    let ot = a.oType[o];
+    if ot != "" && ot != a.eType[e] && (k == eanalysis.EVAR || k == eanalysis.EPARAM || k == eanalysis.EFIELD) { ref notes.push("type here: `{ot}`"); }
+    if a.eStd[e] && a.eDef[e].file != "" { ref notes.push("defined in `{a.eDef[e].file}`"); }
+    if notes.len() > 0 { ref b.write("\n{eanalysis.joinStrs(notes, " · ")}\n"); }
+    if a.eDoc[e] != "" { ref b.write("\n---\n\n{a.eDoc[e]}\n"); }
+    b.str()
+}
+
+fn symbolKind(view outline.Outline o, int it) : int {
+    let k = o.kind[it];
+    if k == eanalysis.ETYPE {
+        let tk = o.typeKind[it];
+        if tk == "struct" { return 23; }
+        if tk == "enum" { return 10; }
+        if tk == "impl" { return 3; }
+        return 5;
+    }
+    if k == eanalysis.EFIELD { return 8; }
+    if k == eanalysis.EVARIANT { return 22; }
+    if k == eanalysis.ECONST { return 14; }
+    if k == eanalysis.EMETHOD { return 6; }
+    if k == eanalysis.EFUNC { return 12; }
+    13
+}
+
+// fuzzy reports whether every rune of q appears in s in order.
+fn fuzzy(view str s0, view str q) : bool {
+    var s = "{s0}";
+    var i = 0;
+    while i < q.len() {
+        var w = 0;
+        pos.runeAt(q, i, ref w);
+        let r = q.sub(i, i + w);
+        let at = s.find(r);
+        if at == null { return false; }
+        s = s.sub(at + r.len(), s.len());
+        i += w;
+    }
+    true
+}
+
+// minimalEdit replaces only the lines that differ between old and new.
+fn minimalEdit(view str old, view str new2, bool utf8) : str {
+    let ol = splitAfterNL(old);
+    let nl = splitAfterNL(new2);
+    var pre = 0;
+    while pre < ol.len() && pre < nl.len() && ol[pre] == nl[pre] { pre += 1; }
+    var suf = 0;
+    while suf < ol.len() - pre && suf < nl.len() - pre && ol[ol.len() - 1 - suf] == nl[nl.len() - 1 - suf] { suf += 1; }
+    let ls = pos.lineStarts(old);
+    let endLine = ol.len() - suf;
+    var el = 0;
+    var ec = 0;
+    if endLine >= ls.len() {
+        let last = ls.len() - 1;
+        el = last;
+        ec = pos.byteToUnits(pos.lineAt(old, ls, last), old.len() - ls[last], utf8);
+    } else {
+        el = endLine;
+        ec = 0;
+    }
+    var b = StrBuf.new();
+    var i = pre;
+    while i < nl.len() - suf {
+        ref b.write(nl[i]);
+        i += 1;
+    }
+    "\{\"range\":{jrange(pre, 0, el, ec)},\"newText\":{rpc.jstr(b.str())}}"
+}
+
+// splitAfterNL is strings.SplitAfter(s, "\n").
+fn splitAfterNL(view str s) : List<str> {
+    var out = List<str>();
+    var start = 0;
+    var i = 0;
+    while i < s.len() {
+        if s.byteAt(i) == 10 {
+            ref out.push(s.sub(start, i + 1));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    ref out.push(s.sub(start, s.len()));
+    out
+}
+
+fn renamable(view eanalysis.Analysis a, int e) : bool {
+    let def = a.eDef[e];
+    if def.file == "" || def.file.startsWith("std/") || a.eStd[e] { return false; }
+    let k = a.eKind[e];
+    if k == eanalysis.EMODULE || k == eanalysis.ECSYM || k == eanalysis.EBUILTIN { return false; }
+    true
+}
+
+fn semTypes() : List<str> {
+    ["namespace", "type", "struct", "enum", "typeParameter", "parameter", "variable", "property", "enumMember", "function", "method"]
+}
+
+fn semMods() : List<str> { ["declaration", "readonly", "defaultLibrary"] }
+
+fn semType(view eanalysis.Analysis a, int e) : int {
+    let k = a.eKind[e];
+    if k == eanalysis.EMODULE { return 0; }
+    if k == eanalysis.ETYPE {
+        let tk = a.eTypeKind[e];
+        if tk == "struct" { return 2; }
+        if tk == "enum" { return 3; }
+        return 1;
+    }
+    if k == eanalysis.ETYPEPARAM { return 4; }
+    if k == eanalysis.EPARAM { return 5; }
+    if k == eanalysis.EVAR || k == eanalysis.ECONST { return 6; }
+    if k == eanalysis.EFIELD || k == eanalysis.EBUILTIN { return 7; }
+    if k == eanalysis.EVARIANT { return 8; }
+    if k == eanalysis.EFUNC { return 9; }
+    if k == eanalysis.EMETHOD { return 10; }
+    if k == eanalysis.ECSYM {
+        if a.eTypeKind[e] == "func" || a.eSig[e].startsWith("extern c fn") { return 9; }
+        if a.eTypeKind[e] == "type" { return 1; }
+        return 6;
+    }
+    -1
+}
+
+// stdFiles lists the std files Go embeds, as "std/<path>", in the order
+// fs.WalkDir visits them.
+fn stdFiles(view str root) : List<str> {
+    var out = List<str>();
+    walkStdFiles(root, "", ref out);
+    out
+}
+
+fn embeddedTop(view str n) : bool {
+    n == "audio" || n == "cli" || n == "collections" || n == "collision" || n == "core" || n == "crypto" || n == "db" || n == "encoding" ||
+        n == "gamepad" || n == "gfx" || n == "interop" || n == "io" || n == "linq" || n == "net" || n == "noise" || n == "os" || n == "rand" ||
+        n == "text" || n == "time" || n == "uuid" || n == "window" || n == "ui"
+}
+
+fn walkStdFiles(view str root, view str rel, ref List<str> out) {
+    let dir = if rel == "" { "{root}" } else { "{root}/{rel}" };
+    match fs.listDir(dir) {
+        Ok(names) => {
+            for n in names {
+                let sub = if rel == "" { "{n}" } else { "{rel}/{n}" };
+                if complete.isDir("{root}/{sub}") {
+                    if rel == "" && !embeddedTop(n) { continue; }
+                    if rel == "ui" { continue; } // only ui/*.bi is embedded
+                    walkStdFiles(root, sub, ref out);
+                } else if rel != "" && n.endsWith(".bi") {
+                    ref out.push("std/{sub}");
+                }
+            }
+        },
+        Err(e) => {},
+    }
+}
+
+fn mkdirAll(view str dir) {
+    if dir == "" || dir == "/" || dir == "." || fs.exists(dir) { return; }
+    mkdirAll(pos.dirOf(dir));
+    match fs.makeDir(dir) {
+        Ok(x) => {},
+        Err(e) => {},
+    }
+}
+
+// walkRoot collects the .bi files under root for workspace symbols.
+fn walkRoot(view str root, view str dir, ref util.StrMap files, ref List<str> paths) {
+    if paths.len() >= 5000 { return; }
+    match fs.listDir(dir) {
+        Ok(names) => {
+            for n in names {
+                if paths.len() >= 5000 { return; }
+                let p = pos.joinPath(dir, n);
+                if complete.isDir(p) {
+                    if n.startsWith(".") || n == "node_modules" || n == "target" || n == "vendor" { continue; }
+                    walkRoot(root, p, ref files, ref paths);
+                } else if n.endsWith(".bi") && !files.has(p) {
+                    ref files.put(p, 1);
+                    ref paths.push(p);
+                }
+            }
+        },
+        Err(e) => {},
+    }
+}

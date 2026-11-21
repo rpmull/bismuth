@@ -538,6 +538,7 @@ struct DevState {
     int     lock;
     Stats   stats;
     Stats   last;
+    int     sourceCompiles;   // shaders compiled from HLSL or MSL text
 }
 
 // A Device is a handle; copies name the same device. close() it once,
@@ -573,6 +574,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         inFrame: false,
         inPass: false,
         frame: 0,
+        sourceCompiles: 0,
         swapFormat: PixelFormat.Bgra8,
         be: mem.null<u8>(),
         buffers: Pool<BufferObj>.new(),
@@ -666,6 +668,13 @@ impl Device {
 
     // stats counts the last committed frame's passes, encoders and draws.
     fn stats(view self) : Stats unsafe { self.p[0].last }
+
+    // sourceCompiles counts the shaders this device compiled from HLSL or
+    // MSL text: those whose ShaderCode had no DXBC or Metal library for it
+    // (bic made none where it ran) and, on D3D, no copy in the shader
+    // cache. 0 on Vulkan, which takes SPIR-V. A shipped build compiled on
+    // Windows and macOS keeps it at 0.
+    fn sourceCompiles(view self) : int unsafe { self.p[0].sourceCompiles }
 
     // resize follows the window's framebuffer size (its Resize events).
     fn resize(view self, int width, int height) unsafe {

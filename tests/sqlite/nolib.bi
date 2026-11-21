@@ -1,4 +1,4 @@
-// Without SQLite (tests/sqlite_test.go runs this with BISMUTH_LIBSQLITE
+// Without SQLite (tests/rt_misc.bi runs this with BISMUTH_LIBSQLITE
 // naming a missing file), opening a database fails cleanly with code
 // UNAVAILABLE.
 import std.db.sqlite;

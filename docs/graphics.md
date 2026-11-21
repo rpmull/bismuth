@@ -287,7 +287,8 @@ dev.commit();
 | `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger |
 | `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`; `dev.updateImage(img, bytes)` replaces the pixels |
 | `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | |
-| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share (`D3DCompile` and `newLibraryWithSource` cost milliseconds); `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment` |
+| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share; `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment`. Stages load from the DXBC or Metal library bic precompiled where it could ([shaders.md §3.1](shaders.md#31-precompiled-binaries)); `dev.sourceCompiles()` counts those compiled from source |
+| `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
 | `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
 | `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
@@ -389,8 +390,10 @@ the GUI need (`std/gfx/shaders.bi`) are Bismuth from the start.
    debuggable. This is a large compiler project (#17).
 
 SPIRV-Cross and other external toolchains are not needed at any stage.
-Compiling at load costs startup time on D3D11 and Metal; a build-time
-cache of compiled blobs (`.bic-cache`) removes that when it matters.
+Compiling at load would cost startup time on D3D and Metal, so bic
+precompiles DXBC on Windows and Metal libraries on macOS into
+`ShaderCode`, and D3D caches what it had to compile on disk
+([shaders.md §3.1](shaders.md#31-precompiled-binaries)).
 
 ## 4. What "as fast as bgfx" means
 
@@ -558,7 +561,7 @@ Shapes put their vertices on the 1/16-pixel grid, Vulkan's minimum
 subpixel precision and the CPU renderer's, so anti-aliased edges land in
 the same place on GPUs with finer precision (lavapipe's is 1/256).
 The pipeline state above is already checked: `TestUIFrameGPU` in
-`tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
+`tests/rt_gpu.bi` draws a std.ui frame (`tests/gpu/guiframe.bi`)
 through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a
 dynamic scissor per draw), and compares the pixels with
 `ui.renderFrame`'s. It runs where a C compiler and a Vulkan driver are
@@ -584,7 +587,7 @@ installed (lavapipe will do) and skips elsewhere.
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
-| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `go test` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
+| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `tests/runner.bi` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
 | packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
 `tools/ci/check-gui.sh` builds `examples/window`, `triangle` and `sprites`
@@ -609,8 +612,7 @@ logged on.
 2. Renderer slice 3: compute passes and storage buffers (the shaders
    exist, #17), mipmaps, MSAA, sampling depth images, translating a pass's
    encoders in parallel (Vulkan secondary command buffers, D3D12 command
-   lists per thread, Metal parallel render encoders), a pipeline cache on
-   disk (`.bic-cache`) for D3DCompile and MSL, GPU timestamps in the
+   lists per thread, Metal parallel render encoders), GPU timestamps in the
    benchmarks, and running them against bgfx on d6, razer and the macbook.
 3. `std ui` (#21): the context, layout, widgets, TrueType text and the
    CPU renderer are in (§5); next is drawing it through slice 2's

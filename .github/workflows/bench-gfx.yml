@@ -43,15 +43,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Go
-        run: bash tools/ci/setup-go.sh
       # bic for this commit, kept on the runner host beside the job folders
       # (the runner sweeps only those), so dispatching the same commit
-      # again skips the Go build
+      # again skips the bootstrap
       - name: gfxbench
         run: |
           cache=$(cd "$GITHUB_WORKSPACE/.." && pwd)/.bic-cache/${{ github.sha }}
-          if [ -x "$cache/bic" ]; then cp "$cache/bic" bic; else go build -o bic ./cmd/bic && mkdir -p "$cache" && cp bic "$cache/"; fi
+          if [ -x "$cache/bic" ]; then cp "$cache/bic" bic; else bash tools/ci/bootstrap.sh ./bic && mkdir -p "$cache" && cp bic "$cache/"; fi
           find "$(dirname "$cache")" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
           mkdir -p out
           ./bic build --no-lint -O 3 -o out/gfxbench bench/gfx/gfxbench.bi

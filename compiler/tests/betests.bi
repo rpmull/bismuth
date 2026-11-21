@@ -1,0 +1,192 @@
+// betests: registers and dispatches this area's unit tests (see tests/t.bi):
+// the backend, the assemblers, the object file writers, icons and the
+// compiler package's own tests, ported from Go (one module per Go test
+// file: be_* compiler/backend, x86_*, arm64_*, obj_* elf/pe/macho, icon_*,
+// comp_* the compiler package; compiler/fixarrows_test.go is
+// tests/tool_fixarrows.bi, in tooltests).
+
+import tests.t;
+import tests.be_basic;
+import tests.be_cfg;
+import tests.be_misc;
+import tests.be_ops;
+import tests.be_fold;
+import tests.be_div;
+import tests.be_fuzz;
+import tests.be_bench;
+import tests.be_optcross;
+import tests.be_scale;
+import tests.be_abi;
+import tests.be_aapcs;
+import tests.be_arm64;
+import tests.x86_asm;
+import tests.arm64_asm;
+import tests.obj_elf;
+import tests.obj_pe;
+import tests.obj_macho;
+import tests.icon_icon;
+import tests.comp_analysis;
+import tests.comp_cinterop;
+import tests.comp_shader;
+import tests.comp_stdfamily;
+
+fn register(ref t.Suite s) {
+    ref s.add("TestReturnCode");
+    ref s.add("TestHello");
+    ref s.add("TestFib");
+    ref s.add("TestLoopPhis");
+    ref s.add("TestPhiSwapCycles");
+    ref s.add("TestCriticalEdges");
+    ref s.add("TestLoadStoreOrdering");
+    ref s.add("TestCrossBlockValues");
+    ref s.add("TestMiscOps");
+    ref s.add("TestSwitch");
+    ref s.add("TestMemoryOps");
+    ref s.add("TestGlobalsAndFuncPtrs");
+    ref s.add("TestVariadicCallInd");
+    ref s.add("TestManyArgs");
+    ref s.add("TestAtomics");
+    ref s.add("TestRegisterPressure");
+    ref s.add("TestAlignedAllocaAndDebug");
+    ref s.add("TestDlsymExport");
+    ref s.add("TestIntBinOps");
+    ref s.add("TestIntCompares");
+    ref s.add("TestConversions");
+    ref s.add("TestFloatOps");
+    ref s.add("TestSelectForms");
+    ref s.add("TestShiftOperands");
+    ref s.add("TestRotates");
+    ref s.add("TestDivByConst");
+    ref s.add("TestRandomPrograms");
+    ref s.add("TestBenchSieve");
+    ref s.add("TestBenchNbody");
+    ref s.add("TestOptCross");
+    ref s.add("TestOptCrossRandom");
+    ref s.add("TestLargeFunctionCompileTime");
+    ref s.add("TestCStructABI");
+    ref s.add("TestCStructABIAAPCS");
+    ref s.add("TestARM64");
+    ref s.add("TestARM64Unsupported");
+    ref s.add("TestEncodingsAgainstGNUAs");
+    ref s.add("TestJumpRelaxation");
+    ref s.add("TestRIPAndRelocs");
+    ref s.add("TestEncodings");
+    ref s.add("TestBitmaskRoundTrip");
+    ref s.add("TestFPImm8");
+    ref s.add("TestAsmLabelsAndRelocs");
+    ref s.add("TestHelloPutsExit");
+    ref s.add("TestLibmAndRunpath");
+    ref s.add("TestARM64HelloPutsExit");
+    ref s.add("TestDefaultManifest");
+    ref s.add("TestIconAndVersionResources");
+    ref s.add("TestParseICO");
+    ref s.add("TestInfoPlist");
+    ref s.add("TestBundleSignature");
+    ref s.add("TestSignBundleRejects");
+    ref s.add("TestBoxResize");
+    ref s.add("TestNotSquare");
+    ref s.add("TestICOFromPNG");
+    ref s.add("TestICOSource");
+    ref s.add("TestICNS");
+    ref s.add("TestAnalyzeTestPrograms");
+    ref s.add("TestAnalyzeErrorPrograms");
+    ref s.add("TestMemberCompletions");
+    ref s.add("TestCTypeSizesPerTarget");
+    ref s.add("TestBindgenTypeSizesPerTarget");
+    ref s.add("TestLibFilePerTarget");
+    ref s.add("TestLinkNames");
+    ref s.add("TestIsGenerated");
+    ref s.add("TestGeneratedFilesSkipLint");
+    ref s.add("TestPerTargetModuleFiles");
+    ref s.add("TestImportCWithoutCC");
+    ref s.add("TestStructConsts");
+    ref s.add("TestBindgenGolden");
+    ref s.add("TestShaderOutputsValidate");
+    ref s.add("TestShaderDeterministic");
+    ref s.add("TestShaderInterface");
+    ref s.add("TestShaderPrecompileHook");
+    ref s.add("TestStdFamilies");
+}
+
+// run runs test name if it is this area's, and reports whether it was.
+fn run(str name, ref t.T tt) : bool {
+    match name {
+        "TestReturnCode" => be_basic.TestReturnCode(ref tt),
+        "TestHello" => be_basic.TestHello(ref tt),
+        "TestFib" => be_basic.TestFib(ref tt),
+        "TestLoopPhis" => be_basic.TestLoopPhis(ref tt),
+        "TestPhiSwapCycles" => be_cfg.TestPhiSwapCycles(ref tt),
+        "TestCriticalEdges" => be_cfg.TestCriticalEdges(ref tt),
+        "TestLoadStoreOrdering" => be_cfg.TestLoadStoreOrdering(ref tt),
+        "TestCrossBlockValues" => be_cfg.TestCrossBlockValues(ref tt),
+        "TestMiscOps" => be_cfg.TestMiscOps(ref tt),
+        "TestSwitch" => be_misc.TestSwitch(ref tt),
+        "TestMemoryOps" => be_misc.TestMemoryOps(ref tt),
+        "TestGlobalsAndFuncPtrs" => be_misc.TestGlobalsAndFuncPtrs(ref tt),
+        "TestVariadicCallInd" => be_misc.TestVariadicCallInd(ref tt),
+        "TestManyArgs" => be_misc.TestManyArgs(ref tt),
+        "TestAtomics" => be_misc.TestAtomics(ref tt),
+        "TestRegisterPressure" => be_misc.TestRegisterPressure(ref tt),
+        "TestAlignedAllocaAndDebug" => be_misc.TestAlignedAllocaAndDebug(ref tt),
+        "TestDlsymExport" => be_misc.TestDlsymExport(ref tt),
+        "TestIntBinOps" => be_ops.TestIntBinOps(ref tt),
+        "TestIntCompares" => be_ops.TestIntCompares(ref tt),
+        "TestConversions" => be_ops.TestConversions(ref tt),
+        "TestFloatOps" => be_ops.TestFloatOps(ref tt),
+        "TestSelectForms" => be_ops.TestSelectForms(ref tt),
+        "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
+        "TestRotates" => be_fold.TestRotates(ref tt),
+        "TestDivByConst" => be_div.TestDivByConst(ref tt),
+        "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
+        "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
+        "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
+        "TestOptCross" => be_optcross.TestOptCross(ref tt),
+        "TestOptCrossRandom" => be_optcross.TestOptCrossRandom(ref tt),
+        "TestLargeFunctionCompileTime" => be_scale.TestLargeFunctionCompileTime(ref tt),
+        "TestCStructABI" => be_abi.TestCStructABI(ref tt),
+        "TestCStructABIAAPCS" => be_aapcs.TestCStructABIAAPCS(ref tt),
+        "TestARM64" => be_arm64.TestARM64(ref tt),
+        "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
+        "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
+        "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
+        "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
+        "TestEncodings" => arm64_asm.TestEncodings(ref tt),
+        "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),
+        "TestFPImm8" => arm64_asm.TestFPImm8(ref tt),
+        "TestAsmLabelsAndRelocs" => arm64_asm.TestAsmLabelsAndRelocs(ref tt),
+        "TestHelloPutsExit" => obj_elf.TestHelloPutsExit(ref tt),
+        "TestLibmAndRunpath" => obj_elf.TestLibmAndRunpath(ref tt),
+        "TestARM64HelloPutsExit" => obj_elf.TestARM64HelloPutsExit(ref tt),
+        "TestDefaultManifest" => obj_pe.TestDefaultManifest(ref tt),
+        "TestIconAndVersionResources" => obj_pe.TestIconAndVersionResources(ref tt),
+        "TestParseICO" => obj_pe.TestParseICO(ref tt),
+        "TestInfoPlist" => obj_macho.TestInfoPlist(ref tt),
+        "TestBundleSignature" => obj_macho.TestBundleSignature(ref tt),
+        "TestSignBundleRejects" => obj_macho.TestSignBundleRejects(ref tt),
+        "TestBoxResize" => icon_icon.TestBoxResize(ref tt),
+        "TestNotSquare" => icon_icon.TestNotSquare(ref tt),
+        "TestICOFromPNG" => icon_icon.TestICOFromPNG(ref tt),
+        "TestICOSource" => icon_icon.TestICOSource(ref tt),
+        "TestICNS" => icon_icon.TestICNS(ref tt),
+        "TestAnalyzeTestPrograms" => comp_analysis.TestAnalyzeTestPrograms(ref tt),
+        "TestAnalyzeErrorPrograms" => comp_analysis.TestAnalyzeErrorPrograms(ref tt),
+        "TestMemberCompletions" => comp_analysis.TestMemberCompletions(ref tt),
+        "TestCTypeSizesPerTarget" => comp_cinterop.TestCTypeSizesPerTarget(ref tt),
+        "TestBindgenTypeSizesPerTarget" => comp_cinterop.TestBindgenTypeSizesPerTarget(ref tt),
+        "TestLibFilePerTarget" => comp_cinterop.TestLibFilePerTarget(ref tt),
+        "TestLinkNames" => comp_cinterop.TestLinkNames(ref tt),
+        "TestIsGenerated" => comp_cinterop.TestIsGenerated(ref tt),
+        "TestGeneratedFilesSkipLint" => comp_cinterop.TestGeneratedFilesSkipLint(ref tt),
+        "TestPerTargetModuleFiles" => comp_cinterop.TestPerTargetModuleFiles(ref tt),
+        "TestImportCWithoutCC" => comp_cinterop.TestImportCWithoutCC(ref tt),
+        "TestStructConsts" => comp_cinterop.TestStructConsts(ref tt),
+        "TestBindgenGolden" => comp_cinterop.TestBindgenGolden(ref tt),
+        "TestShaderOutputsValidate" => comp_shader.TestShaderOutputsValidate(ref tt),
+        "TestShaderDeterministic" => comp_shader.TestShaderDeterministic(ref tt),
+        "TestShaderInterface" => comp_shader.TestShaderInterface(ref tt),
+        "TestShaderPrecompileHook" => comp_shader.TestShaderPrecompileHook(ref tt),
+        "TestStdFamilies" => comp_stdfamily.TestStdFamilies(ref tt),
+        _ => { return false; },
+    }
+    true
+}

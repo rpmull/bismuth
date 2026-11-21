@@ -1,6 +1,6 @@
 // fs: files and directories.
 
-// The C calls (c_open, c_close, c_unlink, c_mkdir, c_access, c_lseek), the
+// The C calls (c_open, c_close, c_unlink, c_mkdir, c_access, c_chmod, c_lseek), the
 // open flags and directory listing (dirOpen, dirNext, dirClose) are per OS:
 // fs_unix.bi, fs_linux.bi, fs_darwin.bi and fs_windows.bi.
 
@@ -152,6 +152,12 @@ fn exists(str path) : bool unsafe { c_access(path.cstr(), 0) == 0 }
 
 fn remove(str path) : void ! IoError unsafe {
     if c_unlink(path.cstr()) != 0 { return ioError(path); }
+}
+
+// setExecutable makes a file readable and executable by everyone and
+// writable by its owner (mode 0755). On Windows it does nothing.
+fn setExecutable(str path) : void ! IoError unsafe {
+    if c_chmod(path.cstr(), 493) != 0 { return ioError(path); }
 }
 
 fn makeDir(str path) : void ! IoError unsafe {

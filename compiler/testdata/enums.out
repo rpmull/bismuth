@@ -1,0 +1,9 @@
+Add 5 -> 5
+Mul 7 -> 35
+Sub 3 -> 32
+Div 4 -> 8
+light Red
+light Green
+light Yellow
+light Red
+true true true

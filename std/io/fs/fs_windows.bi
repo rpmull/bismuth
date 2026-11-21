@@ -23,6 +23,9 @@ const O_BINARY = 32768;
 
 fn c_mkdir(*u8 path, i32 mode) : i32 unsafe { crtMkdir(path) }
 
+// Windows decides what runs by extension, so there is no mode to set.
+fn c_chmod(*u8 path, i32 mode) : i32 { 0 }
+
 // A listing: [0..8) the find handle, [8] whether data holds an unread
 // entry, [16..) WIN32_FIND_DATAA (320 bytes; cFileName at 44).
 fn dirOpen(str path) : *u8 unsafe {

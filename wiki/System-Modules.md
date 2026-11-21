@@ -49,7 +49,7 @@ took under a second: true
 |---|---|
 | `os.args() : List<str>` | the command line; `args[0]` is the program |
 | `os.env(name) : str?` | an environment variable, or null |
-| `os.exit(code) : never` | exit now; pending `defer`s don't run |
+| `os.exit(code) : never` | exit now, after flushing stdout; pending `defer`s don't run |
 | `os.pid()`, `os.hostname()`, `os.cpuCount()` | process and machine facts |
 
 ## process
@@ -65,10 +65,12 @@ print("git said {r.stdout} and exited with {r.status}");
 ```
 
 `run` waits for the program and returns an `Output`: its `status`, and
-everything it wrote to `stdout` and `stderr`. For more control, `start`
+everything it wrote to `stdout` and `stderr` (it always pipes those two,
+whatever the options say). For more control, `start`
 returns a `Child` while the program runs. `Options` say what each
 standard stream is connected to (`.inherit`, the default; `.pipe`; or
-`.discard`), the working directory and the environment:
+`.discard`), the working directory (`cwd`) and the environment
+(`setEnv`, `removeEnv`, and `clearEnv: true` to start from an empty one):
 
 ```bismuth
 var opts = process.Options { stdout: .pipe, cwd: "build" };
@@ -149,7 +151,8 @@ error: ProcessError.NotFound("surely-not-installed-anywhere")
 ## fs
 
 Paths are strings; `/` works as a separator on every OS. Every call that
-can fail returns `T ! fs.IoError`.
+can fail returns `T ! fs.IoError`, which is `NotFound(path)`,
+`PermissionDenied(path)`, `Exists(path)` or `Other(message)`.
 
 | Function | |
 |---|---|
@@ -157,7 +160,7 @@ can fail returns `T ! fs.IoError`.
 | `fs.read(path) : List<u8>` | a whole file as bytes |
 | `fs.write(path, text)`, `fs.append(path, text)` | create/truncate, or append |
 | `fs.writeBytes(path, bytes)` | write a `List<u8>` |
-| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.makeDir(path)` | |
+| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.setExecutable(path)`, `fs.makeDir(path)` | `setExecutable` sets mode 0755; it does nothing on Windows |
 | `fs.listDir(path) : List<str>` | entry names |
 | `fs.open(path, mode) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append` or `.readWrite` |
 
@@ -213,9 +216,9 @@ unchanged, so UTF-8 stays UTF-8. Read from one thread at a time.
 | | |
 |---|---|
 | `time.now() : Instant` | a monotonic clock reading |
-| `instant.elapsed() : Duration`, `a - b`, `a.since(b)` | intervals |
+| `instant.elapsed() : Duration`, `a - b`, `a.since(b)`, `instant + d` | intervals |
 | `time.unixMillis() : int` | wall-clock time |
-| `time.sleep(d)` (also `sleep(d)` in the prelude) | wait; returns early if the task is cancelled |
+| `time.sleep(d)` (also `sleep(d)` in the prelude) | wait; returns `false` early if the task is cancelled |
 
 `Duration` is a prelude type: write durations as `16.ms`, `2.s`, `5.us`,
 `100.ns` or `3.minutes`; compare them with `<`; convert with `.secs()`
@@ -243,7 +246,7 @@ A fast, seedable generator (xoshiro256**, seeded through splitmix64).
 | | |
 |---|---|
 | `rand.Rng.new(seed)`, `rand.Rng.fromTime()` | your own generator; call its methods with `ref` |
-| `rng.next() : u64`, `rng.range(lo, hi)` (both ends inclusive), `rng.float() : f64` in [0, 1), `rng.chance(p) : bool` | |
+| `rng.next() : u64`, `rng.range(lo, hi)` (both ends inclusive), `rng.index(n)` in [0, n), `rng.float() : f64` in [0, 1), `rng.uniform(lo, hi) : f64`, `rng.chance(p) : bool` | |
 | `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)` | a global generator, for quick use |
 
 Use your own seeded `Rng` for anything that must replay deterministically,
@@ -273,8 +276,10 @@ fn main() {
 ```
 
 `Image.new(w, h)`, `img[x, y]` (read and write), `w`, `h`,
-`normalAt(x, y)` (a surface normal from the image as a height map),
-`savePpm(path)`. `Color.new(r, g, b, a = 255)`, `Color.gray(f32)`,
+`savePpm(path)`, `checksum()` (a quick fingerprint of the pixels, for
+tests). `normalAt(x, y)` is the normal of a built-in bumpy height field
+sized to the image, for lighting demos; it doesn't read the pixels.
+`Color.new(r, g, b, a = 255)`, `Color.gray(f32)`,
 `Color.rgbf(f32, f32, f32)`.
 
 PNG files load with `Image.loadPng(path)` and save with `savePng(path)`;

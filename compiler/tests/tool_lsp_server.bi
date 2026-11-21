@@ -1,0 +1,348 @@
+// tool_lsp_server: lsp/server_test.go — the language server (mlsp),
+// driven in-process: requests and notifications go through
+// Server.handle, the server's dispatch without the JSON-RPC framing, and
+// the diagnostics a document's timer would publish come from
+// Server.publishParams.
+
+import tests.t;
+import tests.toolutil;
+import mlsp.server;
+import mlsp.pos;
+import mlsp.rpc;
+import stdpack;
+import std.encoding.json;
+
+fn register(ref t.Suite s) {
+    ref s.add("TestDiagnosticsAndEdits");
+    ref s.add("TestHoverDefinitionReferences");
+    ref s.add("TestCompletionAndSignatures");
+    ref s.add("TestSymbolsFormattingRename");
+    ref s.add("TestPositionsUTF16");
+}
+
+fn run(str name, ref t.T tt) : bool {
+    if name == "TestDiagnosticsAndEdits" { TestDiagnosticsAndEdits(ref tt); return true; }
+    if name == "TestHoverDefinitionReferences" { TestHoverDefinitionReferences(ref tt); return true; }
+    if name == "TestCompletionAndSignatures" { TestCompletionAndSignatures(ref tt); return true; }
+    if name == "TestSymbolsFormattingRename" { TestSymbolsFormattingRename(ref tt); return true; }
+    if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
+    false
+}
+
+const SAMPLE = "import math2;
+
+// A player in the arena.
+struct Player \{
+    str  name;
+    int  hp = 100;
+\}
+
+impl Player \{
+    // Takes damage.
+    fn takeHit(ref self, int dmg) \{
+        self.hp = self.hp - dmg;
+    \}
+\}
+
+fn heal(ref Player p, int amount) \{
+    p.hp = p.hp + amount;
+\}
+
+fn main() \{
+    var p = Player \{ name: \"ryan\" \};
+    ref p.takeHit(30);
+    heal(ref p, 5);
+    let total = math2.double(p.hp);
+    print(\"\{p.name\} has \{total\}\");
+\}
+";
+
+const SAMPLE_MATH = "// Small helpers.
+fn double(int x) : int \{ x * 2 \}
+";
+
+const PRINT_LINE = "    print(\"\{p.name\} has \{total\}\");";
+
+// Client is a server session with its workspace, a temporary directory
+// holding main.bi and math2.bi.
+struct Client {
+    server.Server s;
+    str dir;
+    bool ok;
+}
+
+fn startServer(ref t.T tt) : Client {
+    let dir = toolutil.tempDir();
+    var c = Client { s: server.newServer(server.Options { delayMs: 10, logPath: "", stdDir: "{dir}/.cache", stdSrc: "", embPaths: List<str>(), embSrcs: List<str>() }), dir: dir, ok: true };
+    var k = 0;
+    while k < stdpack.count() {
+        ref c.s.opt.embPaths.push(stdpack.path(k));
+        ref c.s.opt.embSrcs.push(stdpack.source(k));
+        k += 1;
+    }
+    if toolutil.write("{dir}/main.bi", SAMPLE) != "" || toolutil.write("{dir}/math2.bi", SAMPLE_MATH) != "" {
+        ref tt.errorf("cannot write the workspace in {dir}");
+        c.ok = false;
+        return c;
+    }
+    ref c.call(ref tt, "initialize", "\{\"rootUri\":{rpc.jstr(pos.pathToURI(dir))},\"capabilities\":\{\"textDocument\":\{\"documentSymbol\":\{\"hierarchicalDocumentSymbolSupport\":true\},\"completion\":\{\"completionItem\":\{\"snippetSupport\":true\}\}\}\}\}");
+    ref c.notify(ref tt, "initialized", "\{\}");
+    c
+}
+
+fn parse(ref t.T tt, view str what, view str text) : json.Value {
+    match json.parse(text) {
+        Ok(v) => v,
+        Err(e) => {
+            ref tt.errorf("{what}: decoding {text}: {e.message()}");
+            json.Value.Null
+        },
+    }
+}
+
+impl Client {
+    // send runs a request or notification; known is false for a method
+    // the server doesn't handle.
+    fn send(ref self, ref t.T tt, view str method, view str params) : server.Result {
+        let p = parse(ref tt, method, params);
+        var known = false;
+        let r = ref self.s.handle(method, p, ref known);
+        if !known { return server.fail(rpc.CODE_METHOD_NOT_FOUND, "unsupported method {method}"); }
+        r
+    }
+
+    fn notify(ref self, ref t.T tt, view str method, view str params) { ref self.send(ref tt, method, params); }
+
+    // call sends a request and decodes its result; isErr in r for an error.
+    fn call(ref self, ref t.T tt, view str method, view str params) : json.Value {
+        var err = false;
+        let r = ref self.callErr(ref tt, method, params, ref err);
+        r
+    }
+
+    fn callErr(ref self, ref t.T tt, view str method, view str params, ref bool isErr) : json.Value {
+        let r = ref self.send(ref tt, method, params);
+        isErr = r.isErr;
+        if r.isErr { return json.Value.Null; }
+        parse(ref tt, method, r.json)
+    }
+
+    // diagnostics are what the server publishes for uri.
+    fn diagnostics(ref self, ref t.T tt, view str uri) : json.Value {
+        var send = false;
+        let params = ref self.s.publishParams(uri, ref send);
+        if !send {
+            ref tt.errorf("no diagnostics for {uri}");
+            return json.array();
+        }
+        let p = parse(ref tt, "publishDiagnostics", params);
+        if (p["uri"].str() ?? "") != uri { ref tt.errorf("diagnostics for {p["uri"].str() ?? ""}, not {uri}"); }
+        p["diagnostics"]
+    }
+
+    fn open(ref self, ref t.T tt, view str path, view str text) : str {
+        let uri = pos.pathToURI(path);
+        ref self.notify(ref tt, "textDocument/didOpen", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)},\"languageId\":\"bismuth\",\"version\":1,\"text\":{rpc.jstr(text)}\}\}");
+        uri
+    }
+
+    fn cleanup(view self) { toolutil.removeAll(self.dir); }
+}
+
+// Position is an LSP position.
+struct Position {
+    int line;
+    int character;
+}
+
+fn jpos(view Position p) : str { "\{\"line\":{p.line},\"character\":{p.character}\}" }
+
+fn posStr(view Position p) : str { "\{{p.line} {p.character}\}" }
+
+// posOf finds the n-th (0-based) occurrence of needle in text and returns
+// its LSP position plus off bytes.
+fn posOf(view str text, view str needle, int n, int off) : Position {
+    var i = -1;
+    var k = 0;
+    while k <= n {
+        let j = text.find(needle, i + 1);
+        if j == null { panic("needle not found: {needle}"); }
+        i = j;
+        k += 1;
+    }
+    i += off;
+    var line = 0;
+    var lineStart = 0;
+    var x = 0;
+    while x < i {
+        if text.byteAt(x) == 10 {
+            line += 1;
+            lineStart = x + 1;
+        }
+        x += 1;
+    }
+    Position { line: line, character: i - lineStart }
+}
+
+fn at(view str uri, view Position p) : str { "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"position\":{jpos(p)}\}" }
+
+fn startOf(view json.Value r) : Position {
+    Position { line: r["start"]["line"].int() ?? -1, character: r["start"]["character"].int() ?? -1 }
+}
+
+fn labels(view json.Value list) : List<str> {
+    var out = List<str>();
+    for it in list["items"] { ref out.push(it["label"].str() ?? ""); }
+    out
+}
+
+fn TestDiagnosticsAndEdits(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let uri = ref c.open(ref tt, "{c.dir}/main.bi", SAMPLE);
+    let ds0 = ref c.diagnostics(ref tt, uri);
+    if ds0.len() != 0 {
+        ref tt.errorf("expected no diagnostics, got {ds0.toJson()}");
+        c.cleanup();
+        return;
+    }
+    // introduce a type error with an incremental edit
+    let p = posOf(SAMPLE, "heal(ref p, 5)", 0, 12);
+    let end = Position { line: p.line, character: p.character + 1 };
+    ref c.notify(ref tt, "textDocument/didChange", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)},\"version\":2\},\"contentChanges\":[\{\"range\":\{\"start\":{jpos(p)},\"end\":{jpos(end)}\},\"text\":\"\\\"five\\\"\"\}]\}");
+    var ds = ref c.diagnostics(ref tt, uri);
+    if ds.len() == 0 || (ds[0]["severity"].int() ?? 0) != 1 || startOf(ds[0]["range"]).line != p.line {
+        ref tt.errorf("expected an error on line {p.line}, got {ds.toJson()}");
+        c.cleanup();
+        return;
+    }
+    // an error in an imported module shows at the import
+    ref c.open(ref tt, "{c.dir}/math2.bi", "fn double(int x) : int \{ x * \"2\" \}\n");
+    ds = ref c.diagnostics(ref tt, uri);
+    if ds.len() < 2 { ref tt.errorf("expected the edit's error and the import's, got {ds.toJson()}"); }
+    var found = false;
+    for d in ds {
+        if startOf(d["range"]).line == 0 && (d["message"].str() ?? "").contains("math2.bi:1:") { found = true; }
+    }
+    if !found { ref tt.errorf("expected the imported module's error at the import, got {ds.toJson()}"); }
+    c.cleanup();
+}
+
+fn TestHoverDefinitionReferences(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let uri = ref c.open(ref tt, "{c.dir}/main.bi", SAMPLE);
+    ref c.diagnostics(ref tt, uri);
+
+    var h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(SAMPLE, "takeHit(30)", 0, 2)));
+    var hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("fn takeHit(ref self, int dmg)") || !hv.contains("Takes damage.") { ref tt.errorf("method hover: {rpc.goQuote(hv)}"); }
+    h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(SAMPLE, "total", 0, 1)));
+    hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("let i64 total") { ref tt.errorf("variable hover: {rpc.goQuote(hv)}"); }
+    h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(SAMPLE, "Player \{", 1, 0)));
+    hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("struct Player \{") || !hv.contains("A player in the arena.") { ref tt.errorf("type hover: {rpc.goQuote(hv)}"); }
+
+    var locs = ref c.call(ref tt, "textDocument/definition", at(uri, posOf(SAMPLE, "heal(ref p", 0, 1)));
+    let healAt = posOf(SAMPLE, "heal", 0, 0);
+    if locs.len() != 1 || posStr(startOf(locs[0]["range"])) != posStr(healAt) { ref tt.errorf("definition of heal: {locs.toJson()}"); }
+    locs = ref c.call(ref tt, "textDocument/definition", at(uri, posOf(SAMPLE, "math2.double", 0, 7)));
+    if locs.len() != 1 || !(locs[0]["uri"].str() ?? "").endsWith("/math2.bi") || startOf(locs[0]["range"]).line != 1 {
+        ref tt.errorf("definition in another module: {locs.toJson()}");
+    }
+    locs = ref c.call(ref tt, "textDocument/definition", at(uri, posOf(SAMPLE, "print(", 0, 1)));
+    if locs.len() != 1 || !(locs[0]["uri"].str() ?? "").contains("/.cache/") || !(locs[0]["uri"].str() ?? "").endsWith("core/core.bi") {
+        ref tt.errorf("definition in std: {locs.toJson()}");
+    }
+
+    let refs = ref c.call(ref tt, "textDocument/references", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"position\":{jpos(posOf(SAMPLE, "hp = 100", 0, 0))},\"context\":\{\"includeDeclaration\":true\}\}");
+    // declaration, self.hp twice, p.hp twice, p.hp in main
+    if refs.len() != 6 { ref tt.errorf("references to hp: {refs.len()} {refs.toJson()}"); }
+    c.cleanup();
+}
+
+fn TestCompletionAndSignatures(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let text = SAMPLE.replace(PRINT_LINE, "    p.\n");
+    let uri = ref c.open(ref tt, "{c.dir}/main.bi", text);
+    ref c.diagnostics(ref tt, uri);
+
+    var list = ref c.call(ref tt, "textDocument/completion", at(uri, posOf(text, "    p.\n", 0, 6)));
+    var ls = labels(list);
+    for want in ["name", "hp", "takeHit"] {
+        if !ls.contains(want) { ref tt.errorf("member completion lacks {want}: {ls.join(" ")}"); }
+    }
+    list = ref c.call(ref tt, "textDocument/completion", at(uri, posOf(text, "math2.double", 0, 6)));
+    ls = labels(list);
+    if !ls.contains("double") { ref tt.errorf("module completion lacks double: {ls.join(" ")}"); }
+    list = ref c.call(ref tt, "textDocument/completion", at(uri, posOf(text, "let total", 0, 4)));
+    ls = labels(list);
+    for want in ["p", "heal", "Player", "print", "List", "while"] {
+        if !ls.contains(want) { ref tt.errorf("scope completion lacks {want}"); }
+    }
+
+    let text2 = SAMPLE.replace(PRINT_LINE, "    heal(ref p, ");
+    let uri2 = ref c.open(ref tt, "{c.dir}/other.bi", text2);
+    var sh = ref c.call(ref tt, "textDocument/signatureHelp", at(uri2, posOf(text2, "heal(ref p, \n", 0, 12)));
+    if sh["signatures"].len() != 1 || (sh["activeParameter"].int() ?? -1) != 1 || sh["signatures"][0]["parameters"].len() != 2 {
+        ref tt.errorf("signature help: {sh.toJson()}");
+    }
+    sh = ref c.call(ref tt, "textDocument/signatureHelp", at(uri2, posOf(text2, "takeHit(30)", 0, 8)));
+    if sh["signatures"].len() != 1 || sh["signatures"][0]["parameters"].len() != 1 || (sh["signatures"][0]["parameters"][0]["label"].str() ?? "") != "int dmg" {
+        ref tt.errorf("method signature help: {sh.toJson()}");
+    }
+    c.cleanup();
+}
+
+fn TestSymbolsFormattingRename(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let messy = SAMPLE.replace("        self.hp = self.hp - dmg;", "  self.hp = self.hp - dmg;   ");
+    let uri = ref c.open(ref tt, "{c.dir}/main.bi", messy);
+    ref c.diagnostics(ref tt, uri);
+    let td = "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\}\}";
+
+    let syms = ref c.call(ref tt, "textDocument/documentSymbol", td);
+    var names = List<str>();
+    for s in syms { ref names.push(s["name"].str() ?? ""); }
+    if names.join(",") != "Player,impl Player,heal,main" { ref tt.errorf("document symbols: {names.join(" ")}"); }
+
+    let edits = ref c.call(ref tt, "textDocument/formatting", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"options\":\{\"tabSize\":4,\"insertSpaces\":true\}\}");
+    if edits.len() != 1 || (edits[0]["newText"].str() ?? "") != "        self.hp = self.hp - dmg;\n" { ref tt.errorf("formatting: {edits.toJson()}"); }
+
+    var isErr = false;
+    let we = ref c.callErr(ref tt, "textDocument/rename", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"position\":{jpos(posOf(messy, "amount", 0, 0))},\"newName\":\"healing\"\}", ref isErr);
+    if isErr {
+        ref tt.errorf("rename refused");
+        c.cleanup();
+        return;
+    }
+    let n = we["changes"][uri].len();
+    if n != 2 { ref tt.errorf("rename amount: {n} edits {we.toJson()}"); }
+    ref c.callErr(ref tt, "textDocument/prepareRename", at(uri, posOf(messy, "print(", 0, 0)), ref isErr);
+    if !isErr { ref tt.errorf("renaming a std function should be refused"); }
+
+    let ws = ref c.call(ref tt, "workspace/symbol", "\{\"query\":\"dbl\"\}");
+    if ws.len() != 1 || (ws[0]["name"].str() ?? "") != "double" { ref tt.errorf("workspace symbols: {ws.toJson()}"); }
+
+    let hints = ref c.call(ref tt, "textDocument/inlayHint", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":100,\"character\":0\}\}\}");
+    if hints.len() != 2 || (hints[0]["label"].str() ?? "") != "Player" || (hints[1]["label"].str() ?? "") != "i64" { ref tt.errorf("inlay hints: {hints.toJson()}"); }
+
+    let toks = ref c.call(ref tt, "textDocument/semanticTokens/full", td);
+    let nd = toks["data"].len();
+    if nd == 0 || nd % 5 != 0 { ref tt.errorf("semantic tokens: {toks["data"].toJson()}"); }
+    c.cleanup();
+}
+
+fn TestPositionsUTF16(ref t.T tt) {
+    let line = "let s = \"é😀\"; x";
+    let b = line.find("x") ?? -1;
+    let u = pos.byteToUnits(line, b, false);
+    if u != 15 {
+        ref tt.errorf("utf-16 units: {u}");
+        return;
+    }
+    if pos.unitsToByte(line, u, false) != b { ref tt.errorf("round trip"); }
+}

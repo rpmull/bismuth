@@ -1,0 +1,342 @@
+// gvn: dominator-based common subexpression elimination, phi merging,
+// pure call elimination and redundant load forwarding (a port of
+// compiler/opt/gvn.go).
+
+import util;
+import mir.ir;
+import mir.eval;
+import mir.analysis;
+import mopt.opt;
+import mopt.cfg;
+import mopt.alias;
+import mopt.sroa;
+
+fn gvnPass(view opt.Ctx c, ref ir.Func f) : bool {
+    cfg.removeUnreachable(ref f);
+    opt.copyElim(ref f);
+    let dom = analysis.dominators(f);
+    var changed = cse(ref f, dom);
+    if pureCalls(c, ref f, dom) { changed = true; }
+    if loadForward(c, ref f, dom) { changed = true; }
+    if changed {
+        opt.copyElim(ref f);
+        opt.dce(ref f);
+    }
+    changed
+}
+
+fn cseable(view ir.Func f, int v) : bool {
+    let op = f.vOp[v];
+    if op == ir.OP_PARAM || op == ir.OP_COPY || op == ir.OP_PHI || op == ir.OP_ALLOCA { return false; }
+    eval.isPure(op) && f.vArgs[v].len() <= 3
+}
+
+fn keyOf(view ir.Func f, int v) : str {
+    let op = f.vOp[v];
+    let t = f.vType[v];
+    var aux = f.vAuxInt[v];
+    if op == ir.OP_CONST && ir.isFloat(t) {
+        aux = core.bitcast<int>(f.vAuxFloat[v]);
+    } else if op == ir.OP_CONST {
+        aux = eval.constBits(f, v);
+    }
+    var a0 = 0;
+    var a1 = 0;
+    var a2 = 0;
+    let n = f.vArgs[v].len();
+    if n > 0 { a0 = f.vArgs[v][0]; }
+    if n > 1 { a1 = f.vArgs[v][1]; }
+    if n > 2 { a2 = f.vArgs[v][2]; }
+    if ir.isCommutative(op) && a0 > a1 {
+        let x = a0;
+        a0 = a1;
+        a1 = x;
+    }
+    if op == ir.OP_ICMP && a0 > a1 {
+        let x = a0;
+        a0 = a1;
+        a1 = x;
+        aux = ir.swapped(aux);
+    }
+    "{op},{t},{aux},{f.vAux2[v]},{n},{a0},{a1},{a2},{f.vSym[v]}"
+}
+
+struct Cse {
+    util.StrMap table;
+    bool changed;
+}
+
+fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
+    var s = Cse { table: util.StrMap.new(), changed: false };
+    cseWalk(ref f, dom, ref s, f.entry());
+    if s.changed {
+        let bs = f.blocks;
+        for b in bs { cfg.fixPhiOrder(ref f, b); }
+    }
+    s.changed
+}
+
+fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int b) {
+    var added = List<str>();
+    // identical phis in the same block
+    let phis = cfg.phisOf(f, b);
+    var i = 0;
+    while i < phis.len() {
+        let p = phis[i];
+        if f.vOp[p] == ir.OP_PHI {
+            var j = 0;
+            while j < i {
+                let q = phis[j];
+                if f.vOp[q] == ir.OP_PHI && f.vType[q] == f.vType[p] {
+                    var same = true;
+                    var k = 0;
+                    while k < f.vArgs[p].len() {
+                        if f.vArgs[p][k] != f.vArgs[q][k] {
+                            same = false;
+                            break;
+                        }
+                        k += 1;
+                    }
+                    if same {
+                        ref f.becomeCopy(p, q);
+                        s.changed = true;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    let vs = f.bValues[b];
+    for v in vs {
+        // resolve copies created during this walk
+        var ai = 0;
+        while ai < f.vArgs[v].len() {
+            let a = f.vArgs[v][ai];
+            if f.vOp[a] == ir.OP_COPY {
+                var r = a;
+                while f.vOp[r] == ir.OP_COPY { r = f.vArgs[r][0]; }
+                ref f.setArg(v, ai, r);
+            }
+            ai += 1;
+        }
+        if !cseable(f, v) { continue; }
+        let k = keyOf(f, v);
+        let w = s.table.get(k);
+        if w >= 0 {
+            ref f.becomeCopy(v, w);
+            s.changed = true;
+            continue;
+        }
+        ref s.table.put(k, v);
+        ref added.push(k);
+    }
+    let cs = dom.childrenOf(b);
+    for ch in cs { cseWalk(ref f, dom, ref s, ch); }
+    for k in added { ref s.table.put(k, -1); }
+}
+
+// ---------------------------------------------------------------- load forwarding
+
+struct Fwd {
+    alias.Info ai;
+    int budget;
+}
+
+fn loadForward(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom) : bool {
+    var lf = Fwd { ai: alias.newInfo(c, f), budget: 0 };
+    var changed = false;
+    for b in dom.order {
+        var i = 0;
+        while i < f.bValues[b].len() {
+            let v = f.bValues[b][i];
+            if f.vOp[v] != ir.OP_LOAD || f.vBlock[v] != b {
+                i += 1;
+                continue;
+            }
+            lf.budget = 400;
+            let r = available(c, ref f, dom, ref lf, v);
+            if r >= 0 {
+                ref f.becomeCopy(v, r);
+                changed = true;
+                i = f.index(v);
+            }
+            i += 1;
+        }
+    }
+    changed
+}
+
+// convertForLoad converts a value of the same size as ld's type (-1 if no
+// exact conversion exists).
+fn convertForLoad(ref ir.Func f, int x, int ld, bool fromLoad) : int {
+    let t = f.vType[ld];
+    let xt = f.vType[x];
+    if xt == t { return x; }
+    if ir.size(xt) != ir.size(t) { return -1; }
+    if xt == ir.I1 && t == ir.I8 {
+        if fromLoad { return -1; }
+        return opt.insertBefore1(ref f, ld, ir.OP_ZEXT, t, x);
+    }
+    if xt == ir.I8 && t == ir.I1 { return opt.insertBefore1(ref f, ld, ir.OP_TRUNC, t, x); }
+    sroa.convertTo(ref f, x, t, ld)
+}
+
+fn available(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom, ref Fwd lf, int ld) : int {
+    let l = alias.typedLoc(f, f.vArgs[ld][0], f.vType[ld]);
+    var b = f.vBlock[ld];
+    var idx = f.index(ld);
+    while true {
+        var i = idx - 1;
+        while i >= 0 {
+            lf.budget -= 1;
+            if lf.budget <= 0 { return -1; }
+            let w = f.bValues[b][i];
+            var stop = false;
+            let r = match_(c, ref f, ref lf, w, ld, l, ref stop);
+            if r >= 0 || stop { return r; }
+            i -= 1;
+        }
+        let d = dom.idomOf(b);
+        if d < 0 { return -1; }
+        if !(f.bPreds[b].len() == 1 && f.bPreds[b][0] == d) && regionWrites(c, f, ref lf, d, b, l) { return -1; }
+        b = d;
+        idx = f.bValues[d].len();
+    }
+    -1
+}
+
+// match_ checks one earlier instruction w: a value for ld, or -1 with
+// stop set if w may clobber the location.
+fn match_(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int w, int ld, view alias.Loc l, ref bool stop) : int {
+    let op = f.vOp[w];
+    if op == ir.OP_STORE {
+        let sl = alias.typedLoc(f, f.vArgs[w][0], f.vType[f.vArgs[w][1]]);
+        if alias.mustEqual(f, sl, l) {
+            let r = convertForLoad(ref f, f.vArgs[w][1], ld, false);
+            if r >= 0 { return r; }
+            stop = true;
+            return -1;
+        }
+        if alias.mayAlias(lf.ai, f, sl, l) { stop = true; }
+        return -1;
+    }
+    if op == ir.OP_LOAD {
+        if alias.mustEqual(f, alias.loc(f, f.vArgs[w][0], ir.size(f.vType[w])), l) {
+            let r = convertForLoad(ref f, w, ld, true);
+            if r >= 0 { return r; }
+        }
+        return -1;
+    }
+    if op == ir.OP_MEMSET {
+        let wl = alias.writeLoc(f, w);
+        if alias.mustCover(f, wl, l) && f.vOp[f.vArgs[w][1]] == ir.OP_CONST {
+            let by = eval.constBits(f, f.vArgs[w][1]) & 255;
+            var bits = 0;
+            var i = 0;
+            while i < l.size {
+                bits = bits | (by << (8 * i));
+                i += 1;
+            }
+            let lt = f.vType[ld];
+            if (lt == ir.I1 && by > 1) || (lt == ir.PTR && bits != 0) {
+                stop = true;
+                return -1;
+            }
+            return eval.constOfBits(ref f, lt, bits);
+        }
+        if alias.mayAlias(lf.ai, f, wl, l) { stop = true; }
+        return -1;
+    }
+    if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
+        let wl = alias.writeLoc(f, w);
+        if alias.mustCover(f, wl, l) {
+            // read the same bytes from the source, just before the copy
+            let delta = l.off - wl.off;
+            var src = f.vArgs[w][1];
+            if delta != 0 {
+                let k = ref f.constIntValue(ir.I64, delta);
+                src = opt.insertBefore2(ref f, w, ir.OP_PTRADD, ir.PTR, src, k);
+            }
+            return opt.insertBefore1(ref f, w, ir.OP_LOAD, f.vType[ld], src);
+        }
+        if alias.mayAlias(lf.ai, f, wl, l) { stop = true; }
+        return -1;
+    }
+    if alias.writes(lf.ai, c, f, w, l) { stop = true; }
+    -1
+}
+
+// regionWrites reports whether any block on a path from d to b (excluding
+// d) may write l.
+fn regionWrites(view opt.Ctx c, view ir.Func f, ref Fwd lf, int d, int b, view alias.Loc l) : bool {
+    var seen = util.bools(f.numBlocks(), false);
+    seen[d] = true;
+    var stack = f.bPreds[b];
+    var n = 0;
+    while stack.len() > 0 {
+        let x = stack[stack.len() - 1];
+        ref stack.pop();
+        if seen[x] { continue; }
+        seen[x] = true;
+        n += 1;
+        if n > 64 { return true; }
+        for w in f.bValues[x] {
+            lf.budget -= 1;
+            if alias.writes(lf.ai, c, f, w, l) { return true; }
+        }
+        if lf.budget <= 0 { return true; }
+        for p in f.bPreds[x] { ref stack.push(p); }
+    }
+    false
+}
+
+// pureCalls removes unused calls to functions that neither write memory
+// nor fail to return, and merges identical calls to functions that also
+// don't read memory when one dominates the other.
+fn pureCalls(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom) : bool {
+    var changed = false;
+    var seenIdx = util.StrMap.new();
+    var seen = List<List<int>>();
+    for b in dom.order {
+        let vs = f.bValues[b];
+        for v in vs {
+            if f.vOp[v] != ir.OP_CALL || f.vBlock[v] != b { continue; }
+            if !c.removable(f.vSym[v]) { continue; }
+            let a = c.attrs(f.vSym[v]);
+            if f.vUses[v] == 0 {
+                opt.killValue(ref f, v);
+                changed = true;
+                continue;
+            }
+            if !c.aNoRead[a] || f.vType[v] == ir.VOID { continue; }
+            var key = StrBuf.new();
+            ref key.write(f.vSym[v]);
+            ref key.write("|");
+            for x in f.vArgs[v] { ref key.write("{x},"); }
+            let k = key.str();
+            var si = seenIdx.get(k);
+            if si >= 0 {
+                let ws = seen[si];
+                for w in ws {
+                    if f.vBlock[w] >= 0 && f.vType[w] == f.vType[v] && analysis.valueDominates(dom, f, w, v) {
+                        ref f.becomeCopy(v, w);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if f.vOp[v] == ir.OP_CALL {
+                if si < 0 {
+                    si = seen.len();
+                    ref seenIdx.put(k, si);
+                    ref seen.push(List<int>());
+                }
+                ref seen[si].push(v);
+            }
+        }
+    }
+    if changed { opt.compact(ref f); }
+    changed
+}

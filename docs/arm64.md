@@ -16,11 +16,11 @@ bic run prog.bi                    # on arm64 Linux: native
 
 | | |
 |---|---|
-| Encoder (`compiler/arm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
+| Encoder (`compiler/marm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
 | Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
-| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.go`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
+| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.bi`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
 | Register allocation | the shared iterated register coalescing allocator |
-| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter, C struct calls both ways against a gcc-built library (`TestCStructABI`, `TestCStructABIAAPCS`, `tests/cfnptr_test.go`; so far under qemu-aarch64 only); on mulab-pi (Raspberry Pi 4, Cortex-A72, ARMv8.0, Debian 13), on mulab-pi5 (Raspberry Pi 5, Cortex-A76, ARMv8.2) and under qemu-aarch64. CI's `arm64` job runs on mulab-pi5 for every push: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
+| Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter, C struct calls both ways against a gcc-built library (`TestCStructABI`, `TestCStructABIAAPCS`, `TestCFnPtrStructs`; so far under qemu-aarch64 only); on mulab-pi (Raspberry Pi 4, Cortex-A72, ARMv8.0, Debian 13), on mulab-pi5 (Raspberry Pi 5, Cortex-A76, ARMv8.2) and under qemu-aarch64. CI's `arm64` job runs on mulab-pi5 for every push: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
 | Not yet | Mach-O (Apple Silicon) and Windows on Arm, which need hardware to test on; they return `backend.UnsupportedError` |
 | Performance | see below; magic-number division, shifted-operand and `madd` folding and `cbz`/`cbnz` are done; no tail duplication, `ldp`/`stp` for adjacent accesses or LSE atomics yet |
 
@@ -43,34 +43,34 @@ instructions in these programs; it hasn't been re-measured on the Pi.)
 
 ## Splitting the backend
 
-What `compiler/backend` already shares, unchanged in behaviour:
+What `compiler/mbe` already shares, unchanged in behaviour:
 
-- **The MIR skeleton** (`mir.go`): blocks, terminators (`tJmp`, `tBr`,
+- **The MIR skeleton** (`mir.bi`): blocks, terminators (`tJmp`, `tBr`,
   `tSwitch`, `tRet`), operands (registers, immediates, memory with frame
   areas, symbols and the GOT), copies, calls with implicit uses and
   clobbers, and the 8-byte spill moves.
-- **Instruction selection's skeleton** (`isel.go`): block layout order,
+- **Instruction selection's skeleton** (`isel.bi`): block layout order,
   use counts and users, which values are absorbed into their uses (constants,
   addresses, compares that feed only a branch or select), phi elimination
   with parallel copies and critical-edge splitting (`phiCopies`).
-- **Register allocation** (`regalloc.go`): liveness, the interference graph,
+- **Register allocation** (`regalloc.bi`): liveness, the interference graph,
   George/Appel coalescing, spill costs and spill rewriting. It sees an
   instruction only through `visitRegs` (which registers it uses and defines)
   and two predicates (is it a copy, is it a call), so nothing in it is
   x86-specific except the register file.
 - **Frame slots** (`newSlot`, `fSlot`/`fInArg`/`fOutArg` operands): the
   emitters lay them out.
-- **Data layout and linking** (`backend.go`, now `modState.link`).
+- **Data layout and linking** (`backend.bi`, now `modState.link`).
 
 What is per target:
 
 | | x86-64 | AArch64 |
 |---|---|---|
 | register file | 0..15 GPRs, 16..31 XMM | 0..30 X0–X30, 31 SP, 32..63 V0–V31, 64 XZR |
-| opcodes | two-address `m*` forms with memory operands | three-address `ma*` forms (`arm64_mir.go`) |
-| selection | `isel*.go`, `win64.go` | `arm64_isel.go` |
+| opcodes | two-address `m*` forms with memory operands | three-address `ma*` forms (`arm64_mir.bi`) |
+| selection | `isel*.bi`, `win64.bi` | `arm64_isel.bi` |
 | allocation order, clobbers | SysV / Win64 lists | `a64Colors`, `a64CallClobbers` |
-| emitter | `emit.go` with `compiler/x86` | `arm64_emit.go` with `compiler/arm64` |
+| emitter | `emit.bi` with `compiler/mx86` | `arm64_emit.bi` with `compiler/marm64` |
 
 The first slice keeps one `mfunc`/`inst` type and gives each target its own
 opcode range, so the allocator and phi elimination are reused as they are:
@@ -102,7 +102,7 @@ with the per-target `inst` payload behind it, and code relocations as one
 neutral `link.Reloc` type instead of `x86.Reloc` and `arm64.Reloc` side by
 side in `elf.Program`.
 
-## Encoder (`compiler/arm64`)
+## Encoder (`compiler/marm64`)
 
 Pure functions return one 32-bit instruction word (`AddImm`, `LdStImm`,
 `Fcsel`, ...); `Asm` collects them with labels (B/BL, B.cond, CBZ, ADR
@@ -114,10 +114,11 @@ encoder can reject the one its operand position doesn't take. Logical
 immediates are encoded with LLVM's algorithm and tested exhaustively against
 the Arm ARM's `DecodeBitMasks` (all 5334 64-bit and 1302 32-bit values).
 
-`arm64_test.go` assembles every case with `llvm-mc -triple=aarch64
--mattr=+lse -show-encoding` and compares words; without llvm-mc it compares
-with `testdata/llvm-mc.golden` (`go test ./compiler/arm64 -run Encodings
--update` rewrites it).
+`compiler/tests/arm64_asm.bi` assembles every case with `llvm-mc
+-triple=aarch64 -mattr=+lse -show-encoding` and compares words; without
+llvm-mc it compares with `compiler/tests/testdata/llvm-mc.golden`
+(`BIC_UPDATE_GOLDEN=1 bic run --no-lint unittest.bi -run TestEncodings`
+in `compiler/` rewrites it).
 
 ## Calling conventions
 
@@ -152,7 +153,7 @@ always holds a frame record when a function has a frame, so debuggers and
 per-OS argument area layout and a variadic flag per argument, which the IR's
 `Sig.Variadic` plus the fixed parameter count already give).
 
-**C structs by value** (done, `arm64_call.go`). The frontend describes
+**C structs by value** (done, `arm64_call.bi`). The frontend describes
 each struct argument and result target-neutrally in `ir.ArgInfo` and
 `ir.Sig`: its size, its alignment and, when it is a homogeneous
 floating-point aggregate, an `ir.HFA` (one to four `f32` or `f64` members
@@ -181,8 +182,8 @@ are passed as plain composites, not HFAs.
 
 **Windows ARM64** (later) is AAPCS64 with X18 reserved for the TEB,
 variadic floats passed in integer registers, and a PE/COFF image with
-ARM64 base relocations; `compiler/pe` would grow the same `Arch` switch as
-`compiler/elf`.
+ARM64 base relocations; `compiler/mpe` would grow the same `Arch` switch as
+`compiler/melf`.
 
 ## Addressing
 
@@ -211,14 +212,14 @@ dynamic relocations `R_AARCH64_GLOB_DAT`, `R_AARCH64_RELATIVE` and
 with 4, 16 (Apple M-series under Asahi, Raspberry Pi 5) or 64 KB pages, and
 an executable aligned for 4 KB fails to load on the others.
 
-**Mach-O (next).** `compiler/macho` gets the same `Arch` switch:
+**Mach-O (next).** `compiler/mmacho` gets the same `Arch` switch:
 `CPU_TYPE_ARM64` (0x0100000c), 16 KB pages and segment alignment, the
 AArch64 code and relocations patched as for ELF, and imports bound
 through `__DATA_CONST,__got`.
 
 - *Code signature.* Mandatory on Apple Silicon: the kernel kills an
   unsigned arm64 process. macho already writes an ad-hoc SHA-256 signature
-  (`codesign.go`); for arm64 the page size it hashes stays 4 KB
+  (`codesign.bi`); for arm64 the page size it hashes stays 4 KB
   (`CS_PAGE_SIZE`), the signature must cover the final file, and any
   post-link edit invalidates it.
 - *Fixups: `LC_DYLD_INFO_ONLY` vs `LC_DYLD_CHAINED_FIXUPS`.* Keep the

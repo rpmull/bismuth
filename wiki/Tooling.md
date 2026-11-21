@@ -4,11 +4,11 @@ Everything ships as two binaries built from this repository:
 
 | Binary | What |
 |---|---|
-| `bic` | the compiler (`build`, `run`, `check`, `ir`), C binding generator (`bindgen`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
+| `bic` | the compiler (`build`, `run`, `check`, `ir`), shader packager (`shader`), C binding generator (`bindgen`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
 | `bils` | the language server on its own, for editors that expect a dedicated binary |
 
-`bic` is a single Go program with no runtime dependencies beyond the
-system's C library. It contains its own optimizer, x86-64 and AArch64
+`bic` is written in Bismuth and builds itself; it is a single executable
+with no runtime dependencies beyond the system's C library. It contains its own optimizer, x86-64 and AArch64
 backends and ELF/PE/Mach-O writers: there's no C compiler, assembler or
 linker in the pipeline. The full reference is
 [`docs/tooling.md`](../docs/tooling.md).
@@ -21,6 +21,7 @@ bic build game.bi               # write ./game (game.exe for Windows)
 bic build -o out/game game.bi   # choose the output path
 bic check file.bi               # type-check only
 bic ir file.bi                  # print the optimized IR
+bic shader -o shaders game.bi   # write each shader stage as a .bishader package, SPIR-V, MSL and HLSL
 bic fmt -w .                    # format every .bi file under .
 bic bindgen gfx.h -o gfx.bi     # Bismuth bindings for a C header
 bic lsp                         # language server on stdio (same as bils)
@@ -31,6 +32,7 @@ bic version                     # this bic, the installed one, and what each pro
 
 | Flag | Effect |
 |---|---|
+| `-o path` | the output file (default: the source's name without `.bi`, plus `.exe` for Windows) |
 | *(none)*, `--release` | `-O2` with bounds, division and conversion checks: everyday and shipping builds |
 | `--debug` | `-Og -g`: no inlining, frame pointers, all checks, for stepping in a debugger |
 | `-O0` `-O1` `-O2` `-O3` `-Os` `-Og` | gcc-style optimization levels (also `-O 2`, `-O=2`); the last one given wins |
@@ -41,6 +43,8 @@ bic version                     # this bic, the installed one, and what each pro
 | `--gui` | Windows: a GUI-subsystem program, started without a console window |
 | `--app` | macOS: write a `.app` bundle; Windows: the same as `--gui` ([below](#gui-programs-icons-and-app-bundles)) |
 | `--icon`, `--app-name`, `--app-id`, `--app-version`, `--company`, `--copyright` | the icon and the version/bundle information of a Windows or macOS program |
+| `--manifest file` | Windows: embed this application manifest instead of the default |
+| `--sign-identity id` | macOS, on a Mac: sign the `.app` with a Developer ID and the hardened runtime, for notarization |
 | `--interp` | run through the IR interpreter instead of native code |
 | `--no-lint` | silence naming-convention warnings |
 
@@ -88,6 +92,29 @@ notarize with `xcrun notarytool` and staple. The steps, and what each
 file holds, are in
 [`docs/tooling.md`](../docs/tooling.md#gui-programs-icons-manifests-and-app-bundles).
 
+## bic shader
+
+Functions marked `@vertex`, `@fragment` or `@compute` are compiled to
+SPIR-V, MSL and HLSL with the rest of the program, and `core.shader(f)`
+gives the program a stage as a `ShaderCode` ([shaders](../docs/shaders.md)). `bic build` and `bic run`
+also precompile them where the host can make the binary for the target:
+DXBC on Windows (through `d3dcompiler_47.dll`) and a Metal library on a
+Mac with Xcode. The results are cached under the user's cache folder
+(`bismuth/shaders`), and `BIC_SHADER_BINARIES=0` turns this off. Without
+a binary, the program compiles the shader from source when it loads it.
+
+```bash
+bic shader game.bi                      # every stage, into the current directory
+bic shader -o shaders --entry waterVs game.bi   # one stage, into shaders/
+```
+
+Flags go before the file. `bic shader` writes each stage as `<fn>.bishader`, a package that
+`gfx.loadShader(path)` reads at run time (for mods, tools and shaders the
+program wasn't built with), and as `<fn>.spv`, `<fn>.metal` and
+`<fn>.hlsl` for tools such as `spirv-val`, RenderDoc or Xcode, with
+`<fn>.dxbc` on Windows and `<fn>.metallib` on a Mac with Xcode. See
+[`docs/shaders.md`](../docs/shaders.md#32-shader-packages-bic-shader).
+
 ## Installing, upgrading and removing
 
 ```bash
@@ -124,7 +151,8 @@ SHA-256 doesn't match the release's `SHA256SUMS`.
 ```bash
 bic fmt file.bi             # print the formatted file
 bic fmt -w src/             # rewrite every .bi file under src/
-bic fmt --check .           # list unformatted files, exit 1 if any (for CI)
+bic fmt -l .                # list files whose formatting differs
+bic fmt --check .           # the same, and exit 1 if any (for CI)
 bic fmt < in.bi > out.bi    # stdin to stdout
 bic fmt --fix -w .          # also rewrite syntax the language no longer accepts
 bic fmt --tabs -w .         # indent with tabs (--indent n sets the width; default 4)
@@ -178,7 +206,7 @@ the diagnostics delay.
 
 | Editor | Setup |
 |---|---|
-| **VS Code**, VSCodium, Open VSX hosts | `cd editors/vscode && npm install && npx @vscode/vsce package && code --install-extension bismuth-0.1.0.vsix`. Settings: `bismuth.server.path`, `bismuth.server.args`, `bismuth.lint`, `bismuth.trace.server`. Command: **Bismuth: Restart Language Server**. |
+| **VS Code**, VSCodium, Open VSX hosts | `cd editors/vscode && npm install && npx @vscode/vsce package && code --install-extension bismuth-0.1.0.vsix`. Settings: `bismuth.server.path`, `bismuth.server.args`, `bismuth.lint`, `bismuth.target`, `bismuth.trace.server`. Command: **Bismuth: Restart Language Server**. |
 | **Neovim** 0.10+ | copy `editors/nvim/bismuth.lua` to `~/.config/nvim/plugin/`. It registers the filetype, indentation and starts `bils` with `vim.lsp.start`. |
 | **Helix** | merge `editors/helix/languages.toml` into `~/.config/helix/languages.toml` (format-on-save included). There's no tree-sitter grammar yet, so highlighting comes from semantic tokens. |
 | **Sulfur** | Extensions → Optional language extensions → `bismuth` |
@@ -191,6 +219,7 @@ the diagnostics delay.
 bic ir -O2 game.bi | less        # the optimized SSA IR, per function
 bic ir -O0 game.bi               # straight out of lowering
 bic run --interp game.bi         # run through the IR interpreter
+BIC_TIME=1 bic build game.bi     # time each phase: parse, check, lower, optimize, backend
 ```
 
 `bic ir` is the quickest way to check that a lambda was inlined, a bounds
@@ -212,7 +241,9 @@ lldb ./game         # breakpoint set -f game.bi -l 42, run, thread step-over, fr
 
 Linux and macOS executables carry DWARF (on macOS in the executable
 itself, no dSYM needed); a Windows build writes `game.pdb` beside
-`game.exe` for Visual Studio, WinDbg and RemedyBG. `-g` with the default
+`game.exe` for Visual Studio, WinDbg and RemedyBG (checked with
+`llvm-pdbutil` so far, not yet in those debuggers; lldb on a Mac hasn't
+been tried yet either). `-g` with the default
 `-O2` keeps line tables for `perf report` and backtraces, but inlined
 functions show as their caller and their variables are not shown. Debug
 information is never loaded at run time and doesn't change the code.
@@ -224,19 +255,24 @@ their source (gdb: `directory /path/to/bismuth`).
 
 ## Working on the compiler
 
+The compiler is in `compiler/`, written in Bismuth
+([`compiler/README.md`](../compiler/README.md)). It is built by a `bic`:
+
 ```bash
-go build -o out/ ./cmd/bic ./cmd/bils
-go test ./...                     # compiler unit tests, both Bismuth suites, cross builds
-BIC_INTERP=1 go test ./tests/     # run test programs through the IR interpreter
+tools/ci/bootstrap.sh out/bic        # from the latest released bic: stages 1, 2, 3; 2 and 3 must match
+compiler/build.sh bic out/bic        # one build with the bic you have
+(cd compiler && ../out/bic run --no-lint unittest.bi)   # compiler unit tests (-v, -run SUBSTRING)
+out/bic run tests/runner.bi -- --bic out/bic           # integration tests (-v, -run REGEXP)
+BIC_INTERP=1 out/bic run tests/runner.bi -- --bic out/bic   # test programs through the IR interpreter
 tools/ci/check-programs.sh out/bic   # every sample and test against its .out file
-bench/run.sh                      # benchmarks against gcc and rustc (QUICK=1 for the short table)
+bench/run.sh out/bic                 # benchmarks against gcc and rustc (QUICK=1 for the short table)
 ```
 
-The pipeline: lexer → parser → checker (`compiler/*.go`) → lowering to
-Bismuth IR, an SSA over machine scalars (`compiler/ir`) → optimizer
-(`compiler/opt`: inlining, closure specialization, SROA, mem2reg, GVN,
-SCCP, loop passes, bounds-check elimination, dead-store and dead-loop
-elimination...) → instruction selection and register allocation
-(`compiler/backend`) → encoders (`compiler/x86`, `compiler/arm64`) →
-executable writers (`compiler/elf`, `compiler/pe`, `compiler/macho`).
+The pipeline: lexer → parser → checker (`compiler/checker.bi` and its
+`c*.bi` parts) → lowering to Bismuth IR, an SSA over machine scalars
+(`compiler/mir`) → optimizer (`compiler/mopt`: inlining, closure
+specialization, SROA, mem2reg, GVN, SCCP, loop passes, bounds-check
+elimination, dead-store and dead-loop elimination...) → instruction selection and register allocation
+(`compiler/mbe`) → encoders (`compiler/mx86`, `compiler/marm64`) →
+executable writers (`compiler/melf`, `compiler/mpe`, `compiler/mmacho`).
 [`docs/compiler.md`](../docs/compiler.md) describes each stage.

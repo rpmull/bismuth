@@ -1,4 +1,4 @@
-// Without OpenSSL (tests/tls_test.go runs this with BISMUTH_LIBSSL naming
+// Without OpenSSL (tests/rt_misc.bi runs this with BISMUTH_LIBSSL naming
 // a missing file), TLS fails cleanly with Unsupported and the rest works.
 import std.net;
 import std.net.tls;

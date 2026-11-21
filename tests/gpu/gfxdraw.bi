@@ -1,4 +1,4 @@
-// std.gfx drawing on a headless device, for tests/gpu_test.go.
+// std.gfx drawing on a headless device, for tests/rt_gpu.bi.
 //
 // "color:" and "ui:" draw the same triangles as draw.bi into 8x8 RGBA8
 // render targets and print their pixels in the same form, so the test
@@ -8,8 +8,13 @@
 // no blending, as the CPU writes the fragment stage's result). The checks after them print "ok <what>" or "FAIL <what>":
 // scissor rectangles, depth testing, culling and winding, encoders
 // translated in the order they were made (recorded on other threads),
-// uniforms changing per draw, updateImage, and stale handles.
+// uniforms changing per draw, updateImage, and stale handles; then
+// shaders loaded from the .bishader packages `bic shader` wrote to
+// $BISMUTH_TEST_SHADERS (from draw.bi), and none compiled from source
+// where bic precompiled them for this backend. It prints "source
+// compiles: <n>" (Device.sourceCompiles), which check-gui.sh reads.
 import std.gfx;
+import std.os;
 
 const W = 8;
 const H = 8;
@@ -319,6 +324,69 @@ fn checks(gfx.Device dev) {
     check(st.passes == 1 && st.draws == 1 && st.encoders == 1, "stats");
 }
 
+// sameShader compares a loaded package with the stage this program was
+// compiled with; DXBC and Metal libraries are not compared, as the
+// compilers need not make the same bytes twice.
+fn sameShader(view ShaderCode a, view ShaderCode b) : bool {
+    if a.stage != b.stage || a.name != b.name || a.entry != b.entry || a.spirv != b.spirv || a.msl != b.msl || a.hlsl != b.hlsl { return false; }
+    if a.bufferCount != b.bufferCount || a.attrCount != b.attrCount || a.bindingCount != b.bindingCount { return false; }
+    for i in 0..int(a.bufferCount) {
+        if a.buffers[i].stride != b.buffers[i].stride || a.buffers[i].instance != b.buffers[i].instance { return false; }
+    }
+    for i in 0..int(a.attrCount) {
+        let x = a.attrs[i];
+        let y = b.attrs[i];
+        if x.location != y.location || x.buffer != y.buffer || x.offset != y.offset || x.format != y.format { return false; }
+    }
+    for i in 0..int(a.bindingCount) {
+        let x = a.bindings[i];
+        let y = b.bindings[i];
+        if x.kind != y.kind || x.slot != y.slot || x.size != y.size || x.set != y.set || x.binding != y.binding || x.metal != y.metal || x.hlsl != y.hlsl { return false; }
+    }
+    true
+}
+
+fn packages(gfx.Device dev) {
+    let dir = os.env("BISMUTH_TEST_SHADERS") ?? "";
+    if dir == "" {
+        print("FAIL shader packages: BISMUTH_TEST_SHADERS is not set");
+        return;
+    }
+    let lv = gfx.loadShader("{dir}/colorVs.bishader").expect("colorVs.bishader");
+    let lf = gfx.loadShader("{dir}/colorFs.bishader").expect("colorFs.bishader");
+    check(sameShader(lv, core.shader(gfx.colorVs)) && sameShader(lf, core.shader(gfx.colorFs)), "shader packages hold what core.shader gives");
+    var vs = List<gfx.ColorVertex>();
+    quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(0.0, 1.0, 0.0, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    let pip = dev.pipeline({ vertex: lv, fragment: lf, colorFormat: .Rgba8 }).expect("pipeline from packages");
+    let rt = target(dev, 4, 4);
+    dev.beginPass({ color: rt, clear: gfx.rgba(0.0, 0.0, 0.0, 0.0) });
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 2, 2) == [0, 255, 0, 255], "drawing with shaders from packages");
+}
+
+// precompiled checks that no shader was compiled from source where bic
+// gave this backend a binary: SPIR-V for Vulkan always, DXBC when bic ran
+// on Windows, a Metal library when it ran on a Mac with Xcode.
+fn precompiled(gfx.Device dev) {
+    let n = dev.sourceCompiles();
+    print("source compiles: {n}");
+    let c = core.shader(gfx.colorVs);
+    let b = dev.backend();
+    let have = (os.env("BISMUTH_SHADER_BINARIES") ?? "") != "0" && (b == gfx.Backend.Vulkan
+        || ((b == gfx.Backend.D3D11 || b == gfx.Backend.D3D12) && c.dxbc.len() > 0)
+        || (b == gfx.Backend.Metal && c.metallib.len() > 0));
+    check(!have || n == 0, "no shader compiled from source where bic precompiled it ({n} were)");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -331,5 +399,7 @@ fn main() {
     colorPass(dev);
     uiPass(dev);
     checks(dev);
+    packages(dev);
+    precompiled(dev);
     dev.close();
 }
