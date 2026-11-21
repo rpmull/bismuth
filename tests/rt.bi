@@ -411,3 +411,93 @@ fn section(view str s, view str header) : List<str> {
 fn quote(view str s) : str {
     "\"{s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
 }
+
+// ---------------------------------------------------------------- builds
+
+// build runs bic build with flags on file into out; false (after a fatal
+// error on t) when it fails.
+fn build(view Ctx c, ref T t, view List<str> flags, str file, str out) : bool {
+    var argv = List<str>();
+    ref argv.push(c.bic);
+    ref argv.push("build");
+    ref argv.push("--no-lint");
+    ref argv.append(flags);
+    ref argv.push("-o");
+    ref argv.push(out);
+    ref argv.push(file);
+    let r = combined(cmd(argv));
+    if !r.ok() {
+        ref t.fatal("bic build {flags.join(" ")} {file}: {r.status()}\n{r.out}");
+        return false;
+    }
+    true
+}
+
+// crossBuild compiles file for target (linux, windows or darwin) and arch
+// (amd64, arm64 or "" for the default) at -O2 and returns the image; null
+// after a fatal error on t.
+fn crossBuild(ref Ctx c, ref T t, str file, str target, str arch = "") : List<u8>? {
+    let dir = tempDir(ref c);
+    var flags = List<str>();
+    ref flags.push("--target");
+    ref flags.push(target == "darwin" ? "macos" : target);
+    if arch != "" {
+        ref flags.push("--arch");
+        ref flags.push(arch);
+    }
+    let out = target == "windows" ? "{dir}/prog.exe" : "{dir}/prog";
+    if !build(c, ref t, flags, file, out) { return null; }
+    let img = readBytes(out);
+    if img == null { ref t.fatal("{file} for {target}: no image at {out}"); }
+    img
+}
+
+// bicRun runs `bic run --no-lint [flags] file [args]` in dir with stderr
+// interleaved.
+fn bicRun(view Ctx c, str dir, view List<str> flags, str file, view List<str> args, view List<str> env) : Res {
+    var argv = List<str>();
+    ref argv.push(c.bic);
+    ref argv.push("run");
+    ref argv.push("--no-lint");
+    ref argv.append(flags);
+    ref argv.push(file);
+    ref argv.append(args);
+    var cm = cmd(argv);
+    cm.dir = dir;
+    cm.env = env.clone();
+    combined(cm)
+}
+
+// arm64Command is the command line that runs an arm64 Linux executable
+// here: itself on an arm64 Linux host, else under qemu-aarch64 with the
+// aarch64-linux-gnu sysroot; null when neither is possible.
+fn arm64Command(view Ctx c, str exe, view List<str> args) : List<str>? {
+    var argv = List<str>();
+    if c.goos == "linux" && c.goarch == "arm64" {
+        ref argv.push(exe);
+        ref argv.append(args);
+        return argv;
+    }
+    let q = lookPath("qemu-aarch64");
+    if q == null { return null; }
+    let sysroot = "/usr/aarch64-linux-gnu";
+    if !fs.exists("{sysroot}/lib/ld-linux-aarch64.so.1") { return null; }
+    ref argv.push(q);
+    ref argv.push("-L");
+    ref argv.push(sysroot);
+    ref argv.push(exe);
+    ref argv.append(args);
+    argv
+}
+
+// writeExe writes an executable image (mode 0755).
+fn writeExe(ref T t, str path, view List<u8> img) : bool {
+    if !writeBytes(ref t, path, img) { return false; }
+    match fs.setExecutable(path) {
+        Ok(_) => true,
+        Err(e) => {
+            ref t.fatal("chmod {path}: {e}");
+            false
+        },
+    }
+}
