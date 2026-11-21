@@ -36,6 +36,9 @@ const S_MODULE = 4;
 const S_CMOD = 5;
 const S_BUILTIN = 6;
 
+// syTypeVal of a type declaration while its definition is being resolved
+const TYPEDECL_RESOLVING = -2;
+
 // function context kinds
 const CX_FN = 0;
 const CX_LAMBDA = 1;
@@ -246,6 +249,13 @@ struct Checker {
     // structs whose layout is being computed, innermost last: one met again
     // contains itself by value (through a generic struct, as Page<S> in S)
     List<int> laying;
+    // default argument expressions being checked at a call (ccall.bindArgs),
+    // innermost last: one met again depends on itself, as in
+    // fn f(int a = f())
+    List<int> defaulting;
+    // structs and enums needsDrop is in, innermost last: met again, they
+    // contain themselves by value (an error reported by sizeOf)
+    List<int> dropping;
     // copy warnings on by-value parameters, held until checkAll knows which
     // functions are used as values (whose type fixes the parameter mode)
     List<int> cwNode;
@@ -346,7 +356,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
@@ -1819,6 +1829,12 @@ impl Checker {
 
     fn resolveTypeDecl(ref self, int sym, int d) : int {
         if self.syTypeVal[sym] >= 0 { return self.syTypeVal[sym]; }
+        if self.syTypeVal[sym] == TYPEDECL_RESOLVING {
+            // met again while resolving its own definition: type T = U; type U = T;
+            ref self.errf(d, "type {self.tr.s[d]} is defined in terms of itself");
+            return types.K_VOID;
+        }
+        self.syTypeVal[sym] = TYPEDECL_RESOLVING;
         let saveMod = self.mod;
         let saveEnv = self.env;
         let saveScope = self.scope;
@@ -2502,7 +2518,12 @@ impl Checker {
                 while di < self.tr.count(f) {
                     let d = self.tr.kid(f, di);
                     di += 1;
-                    if self.tr.kind[d] == ast.N_ENUM && self.tr.e[d] < 0 { ref self.resolveEnum(ref self.instEnum(d, List<int>())); }
+                    if self.tr.kind[d] == ast.N_ENUM && self.tr.e[d] < 0 {
+                        let et = ref self.instEnum(d, List<int>());
+                        ref self.resolveEnum(et);
+                        // lays it out, reporting one that contains itself by value
+                        ref self.sizeOf(et);
+                    }
                 }
                 di = 0;
                 while di < self.tr.count(f) {
@@ -2948,28 +2969,49 @@ impl Checker {
                 self.lastAlign = 4;
                 return 4;
             }
-            var maxS = 0;
-            var maxA = 4;
-            for v in self.ty.enumVariants(t) {
-                var off = 0;
-                var va = 1;
-                let fList7 = self.ty.vFields[v];
-                for f in fList7 {
-                    let s = ref self.sizeOf(self.ty.fType[f]);
-                    if s < 0 { return -1; }
-                    let a = self.lastAlign;
-                    off = types.alignUp(off, a) + s;
-                    if a > va { va = a; }
+            if self.laying.contains(t) {
+                let d = self.ty.eDecl[self.ty.info[t]];
+                let en = self.typeStr(t);
+                if d >= 0 {
+                    if self.laying[self.laying.len() - 1] == t {
+                        ref self.errf(d, "enum {en} contains itself by value; use Shared<{en}> (or Shared<{en}>? for an optional link)");
+                    } else {
+                        ref self.errf(d, "enum {en} contains itself by value through {self.typeStr(self.laying[self.laying.len() - 1])}; use Shared<{en}> (or Shared<{en}>? for an optional link)");
+                    }
                 }
-                off = types.alignUp(off, va);
-                if off > maxS { maxS = off; }
-                if va > maxA { maxA = va; }
+                return -1;
             }
-            self.lastAlign = maxA;
-            return types.alignUp(types.alignUp(4, maxA) + maxS, maxA);
+            ref self.laying.push(t);
+            let s = ref self.enumSize(t);
+            ref self.laying.pop();
+            return s;
         }
         if k == types.T_CNAMED { return cimport.cNamedSize(ref self, t); }
         -1
+    }
+
+    // enumSize is the size of enum t with payloads: a 4-byte tag, then
+    // room for the largest variant's fields.
+    fn enumSize(ref self, int t) : int {
+        var maxS = 0;
+        var maxA = 4;
+        for v in self.ty.enumVariants(t) {
+            var off = 0;
+            var va = 1;
+            let fList7 = self.ty.vFields[v];
+            for f in fList7 {
+                let s = ref self.sizeOf(self.ty.fType[f]);
+                if s < 0 { return -1; }
+                let a = self.lastAlign;
+                off = types.alignUp(off, a) + s;
+                if a > va { va = a; }
+            }
+            off = types.alignUp(off, va);
+            if off > maxS { maxS = off; }
+            if va > maxA { maxA = va; }
+        }
+        self.lastAlign = maxA;
+        types.alignUp(types.alignUp(4, maxA) + maxS, maxA)
     }
 
     // nicheNullable reports whether t is a Shared<T>? or Weak<T>? stored
@@ -3104,6 +3146,25 @@ impl Checker {
     fn needsDrop(ref self, int t) : bool {
         let k = self.ty.kind[t];
         if k == types.T_PRIM { return t == types.K_STR; }
+        if k == types.T_STRUCT || k == types.T_ENUM {
+            if self.dropping.contains(t) { return false; }
+            ref self.dropping.push(t);
+            let r = ref self.needsDropNamed(t);
+            ref self.dropping.pop();
+            return r;
+        }
+        if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return ref self.needsDrop(self.ty.elem[t]); }
+        if k == types.T_TUPLE {
+            for e in self.ty.listOf(t) {
+                if ref self.needsDrop(e) { return true; }
+            }
+        }
+        false
+    }
+
+    // needsDropNamed is needsDrop for a struct or enum.
+    fn needsDropNamed(ref self, int t) : bool {
+        let k = self.ty.kind[t];
         if k == types.T_STRUCT {
             ref self.resolveStruct(t);
             ref self.structHooks(t);
@@ -3118,13 +3179,6 @@ impl Checker {
                 for f in fList8 {
                     if ref self.needsDrop(self.ty.fType[f]) { return true; }
                 }
-            }
-            return false;
-        }
-        if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return ref self.needsDrop(self.ty.elem[t]); }
-        if k == types.T_TUPLE {
-            for e in self.ty.listOf(t) {
-                if ref self.needsDrop(e) { return true; }
             }
         }
         false
