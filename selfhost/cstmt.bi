@@ -668,13 +668,15 @@ fn iterName(view checker.Checker c, int v, int i) : str { c.tr.s[iterNode(c, v, 
 fn forBody(view checker.Checker c, int v) : int { if c.tr.kind[v] == ast.N_FORRANGE { c.tr.c[v] } else { c.tr.b[v] } }
 
 // iterX is iterator i's iterable (ForIter.X). A range loop's first
-// iterable gets an N_RANGE node over its bounds (Go's RangeExpr; its
-// position is the low bound's, Go's is the operator's).
+// iterable gets an N_RANGE node over its bounds (Go's RangeExpr, at the
+// range operator: the parser keeps its position in e, negated).
 fn iterX(ref checker.Checker c, int v, int i) : int {
     if i > 0 { return c.tr.a[c.tr.kid(v, i - 1)]; }
     if c.tr.kind[v] == ast.N_FORIN { return c.tr.a[v]; }
     let lo = c.tr.a[v];
-    let r = ref c.tr.node(ast.N_RANGE, c.tr.pos[lo]);
+    var rp = c.tr.pos[lo];
+    if c.tr.e[v] < -1 { rp = -c.tr.e[v] - 2; }
+    let r = ref c.tr.node(ast.N_RANGE, rp);
     c.tr.a[r] = lo;
     c.tr.b[r] = c.tr.b[v];
     c.tr.c[r] = c.tr.d[v];

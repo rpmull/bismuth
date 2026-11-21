@@ -101,31 +101,67 @@ fn addEdit(ref List<int> eFrom, ref List<int> eTo, ref List<str> eWith, int from
     ref eWith.push(with);
 }
 
-// diagsText is FormatDiags of a parse: its first syntax error and the
-// old-function-body error, in position order.
+// diagsText is FormatDiags of a parse: its syntax errors and the
+// old-function-body error, in position order, each line once.
 fn diagsText(view str path, view str src, view parser.ParseErrors pe) : str {
-    var offs = List<int>();
-    var msgs = List<str>();
-    if pe.bad {
-        ref offs.push(pe.errOff);
-        ref msgs.push(pe.errMsg);
-    }
+    var offs = pe.errOffs.clone();
+    var msgs = pe.errMsgs.clone();
     if pe.arrows > 0 {
-        if offs.len() > 0 && pe.arrowOff < offs[0] {
-            ref offs.insert(0, pe.arrowOff);
-            ref msgs.insert(0, parser.arrowMessage(pe.arrows));
-        } else {
-            ref offs.push(pe.arrowOff);
-            ref msgs.push(parser.arrowMessage(pe.arrows));
-        }
+        ref offs.push(pe.arrowOff);
+        ref msgs.push(parser.arrowMessage(pe.arrows));
     }
-    var b = StrBuf.new();
+    var lines = List<str>();
+    var keys = List<int>();
     var i = 0;
     while i < offs.len() {
-        ref b.write("{path}:{util.lineCol(src, offs[i])}: error: {msgs[i]}\n");
+        var lc = "";
+        var line = 1;
+        var col = 1;
+        if offs[i] >= ast.REL_POS {
+            line = (offs[i] - ast.REL_POS) / 65536 + 1;
+            col = (offs[i] - ast.REL_POS) % 65536 + 1;
+        } else if offs[i] >= ast.VIRTUAL_POS {
+            col = offs[i] - ast.VIRTUAL_POS + 1;
+        } else {
+            var j = 0;
+            while j < offs[i] && j < src.len() {
+                if src.byteAt(j) == 10 {
+                    line += 1;
+                    col = 1;
+                } else {
+                    col += 1;
+                }
+                j += 1;
+            }
+        }
+        ref lines.push("{path}:{line}:{col}: error: {msgs[i]}");
+        ref keys.push(line * 1000000 + col);
         i += 1;
     }
-    b.str()
+    // stable sort by position
+    var a = 1;
+    while a < lines.len() {
+        var b = a;
+        while b > 0 && keys[b] < keys[b - 1] {
+            let tk = keys[b - 1];
+            keys[b - 1] = keys[b];
+            keys[b] = tk;
+            let tl = lines[b - 1];
+            lines[b - 1] = lines[b];
+            lines[b] = tl;
+            b -= 1;
+        }
+        a += 1;
+    }
+    var out = StrBuf.new();
+    var seen = util.StrMap.new();
+    for l in lines {
+        if seen.has(l) { continue; }
+        ref seen.put(l, 1);
+        ref out.write(l);
+        ref out.write("\n");
+    }
+    out.str()
 }
 
 // fixRenames rewrites names the language has renamed, and returns the new

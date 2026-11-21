@@ -166,6 +166,10 @@ struct Lexer {
     bool bad;
     int errOff;
     str errMsg;
+    // every error in soft mode, in order (Go's lexer goes on after each)
+    List<int> errOffs;
+    List<str> errMsgs;
+    bool ticks;
 }
 
 impl Lexer {
@@ -176,6 +180,8 @@ impl Lexer {
 
     fn fail(ref self, int off, str msg) {
         if !self.soft { util.die("{self.name}:{util.lineCol(self.src, off)}: error: {msg}"); }
+        ref self.errOffs.push(off);
+        ref self.errMsgs.push(msg);
         if !self.bad {
             self.bad = true;
             self.errOff = off;
@@ -399,6 +405,18 @@ impl Lexer {
             };
         }
         if k < 0 {
+            if self.soft {
+                // Go: unexpected character 'r', skipping the whole rune
+                var w = 0;
+                let r = runeAt(self.src, s, ref w);
+                ref self.fail(s, "unexpected character {quoteRune(r)}");
+                self.i += w;
+                // Go then lexes the next token straight after the white
+                // space, comments included (its next2)
+                while self.i < self.src.len() && (self.at(0) == 32 || self.at(0) == 10 || self.at(0) == 9 || self.at(0) == 13) { self.i += 1; }
+                if self.i < self.src.len() { ref self.one(); }
+                return;
+            }
             ref self.fail(s, "unexpected character");
             self.i += 1;
             return;
@@ -407,33 +425,205 @@ impl Lexer {
         ref self.add(k, s, self.i, 0);
     }
 
+    // ---- Go's lexing of literals, for soft mode: the same token extents
+    // and errors as the reference lexer (which goes on after an error)
+
+    // goRaw scans r"..." from the r.
+    fn goRaw(ref self) {
+        let p = self.i;
+        self.i += 2;
+        let s = self.i;
+        let n = self.src.len();
+        loop {
+            if self.i >= n {
+                ref self.fail(p, "unterminated raw string");
+                break;
+            }
+            if self.at(0) == 34 { break; }
+            self.i += 1;
+        }
+        ref self.add(T_RAW, s, self.i, 0);
+        self.toks.at[self.toks.at.len() - 1] = p;
+        if self.i < n { self.i += 1; }
+    }
+
+    // goEscape moves past the escape at a backslash, reporting bad ones
+    // (p is the literal's position).
+    fn goEscape(ref self, int p) {
+        self.i += 1;
+        let n = self.src.len();
+        if self.i >= n { return; }
+        let c = self.at(0);
+        if c == 110 || c == 116 || c == 114 || c == 48 || c == 92 || c == 34 || c == 39 || c == 123 || c == 125 {
+            self.i += 1;
+            return;
+        }
+        if c == 120 {
+            if self.i + 2 < n && hexVal(self.at(1)) >= 0 && hexVal(self.at(2)) >= 0 {
+                self.i += 3;
+                return;
+            }
+            ref self.fail(p, "bad \\x escape");
+            self.i += 1;
+            return;
+        }
+        if c == 117 {
+            if self.at(1) == 123 {
+                var end = -1;
+                var j = self.i;
+                while j < n {
+                    if self.src.byteAt(j) == 125 {
+                        end = j - self.i;
+                        break;
+                    }
+                    j += 1;
+                }
+                if end > 0 {
+                    self.i += end + 1;
+                    return;
+                }
+            }
+            ref self.fail(p, "bad \\u escape, use \\u\{XXXX}");
+            self.i += 1;
+            return;
+        }
+        var b = StrBuf.new();
+        ref b.writeChar(char(u32(c)));
+        ref self.fail(self.i, "unknown escape \\{b.str()}");
+        self.i += 1;
+    }
+
+    // goStr scans "..." with its interpolations.
+    fn goStr(ref self) {
+        let p = self.i;
+        self.i += 1;
+        let s = self.i;
+        let n = self.src.len();
+        var end = n;
+        loop {
+            if self.i >= n {
+                ref self.fail(p, "unterminated string literal");
+                end = n;
+                break;
+            }
+            let c = self.at(0);
+            if c == 34 {
+                end = self.i;
+                self.i += 1;
+                break;
+            }
+            if c == 92 {
+                ref self.goEscape(p);
+                continue;
+            }
+            if c == 123 {
+                if self.at(1) == 123 {
+                    self.i += 2;
+                    continue;
+                }
+                self.i += 1;
+                let ep = self.i;
+                var depth = 0;
+                let start = self.i;
+                var inStr = false;
+                while self.i < n {
+                    let ch = self.at(0);
+                    if inStr {
+                        if ch == 92 { self.i += 1; } else if ch == 34 { inStr = false; }
+                        self.i += 1;
+                        continue;
+                    }
+                    if ch == 34 {
+                        inStr = true;
+                    } else if ch == 123 {
+                        depth += 1;
+                    } else if ch == 125 {
+                        if depth == 0 { break; }
+                        depth -= 1;
+                    } else if ch == 10 {
+                        break;
+                    }
+                    self.i += 1;
+                }
+                if self.i > n { self.i = n; }
+                let inner = self.src.sub(start, self.i);
+                if self.at(0) != 125 {
+                    ref self.fail(ep, "unterminated interpolation in string");
+                } else {
+                    self.i += 1;
+                }
+                if trimBlank(specExpr(inner)) == "" { ref self.fail(ep, "empty interpolation \{}; write \{\{}\} for literal braces"); }
+                continue;
+            }
+            self.i += 1;
+        }
+        ref self.add(T_STR, s, end, 0);
+        self.toks.at[self.toks.at.len() - 1] = p;
+    }
+
+    // goChar scans a char literal: one character or escape, then '.
+    fn goChar(ref self) {
+        let p = self.i;
+        self.i += 1;
+        let s = self.i;
+        let n = self.src.len();
+        if self.i < n && self.at(0) == 92 {
+            ref self.goEscape(p);
+        } else if self.i < n {
+            var w = 0;
+            runeAt(self.src, self.i, ref w);
+            self.i += w;
+        }
+        if self.i > n { self.i = n; }
+        let e = self.i;
+        if self.i >= n || self.at(0) != 39 {
+            ref self.fail(p, "unterminated char literal");
+        } else {
+            self.i += 1;
+        }
+        ref self.add(T_CHAR, s, e, 0);
+        self.toks.at[self.toks.at.len() - 1] = p;
+    }
+
     fn run(ref self, bool allowTicks) {
         let n = self.src.len();
+        self.ticks = allowTicks;
         while true {
             ref self.skipSpace();
             if self.i >= n { break; }
-            let c = self.at(0);
-            if c == 114 && self.at(1) == 34 {
-                self.i += 1;
-                ref self.str(34, T_RAW);
-            } else if isIdentStart(c) {
-                let s = self.i;
-                while isIdentChar(self.at(0)) { self.i += 1; }
-                let k = self.kw.get(self.src.sub(s, self.i));
-                if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
-            } else if isDigit(c) {
-                ref self.number();
-            } else if c == 34 {
-                ref self.str(34, T_STR);
-            } else if c == 39 {
-                ref self.str(39, T_CHAR);
-            } else if c == 96 && allowTicks {
-                ref self.str(96, T_TICK);
-            } else {
-                ref self.punct();
-            }
+            ref self.one();
         }
         ref self.add(T_EOF, n, n, 0);
+    }
+
+    // one lexes the token at i.
+    fn one(ref self) {
+        let c = self.at(0);
+        if self.soft && c == 114 && self.at(1) == 34 {
+            ref self.goRaw();
+        } else if self.soft && c == 34 {
+            ref self.goStr();
+        } else if self.soft && c == 39 {
+            ref self.goChar();
+        } else if c == 114 && self.at(1) == 34 {
+            self.i += 1;
+            ref self.str(34, T_RAW);
+        } else if isIdentStart(c) {
+            let s = self.i;
+            while isIdentChar(self.at(0)) { self.i += 1; }
+            let k = self.kw.get(self.src.sub(s, self.i));
+            if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
+        } else if isDigit(c) {
+            ref self.number();
+        } else if c == 34 {
+            ref self.str(34, T_STR);
+        } else if c == 39 {
+            ref self.str(39, T_CHAR);
+        } else if c == 96 && self.ticks {
+            ref self.str(96, T_TICK);
+        } else {
+            ref self.punct();
+        }
     }
 }
 
@@ -450,16 +640,131 @@ fn newLexer(str name, str src, bool soft) : Lexer {
         i: 0,
         toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() },
         kw: keywords(),
-        soft: soft, bad: false, errOff: 0, errMsg: "",
+        soft: soft, bad: false, errOff: 0, errMsg: "", errOffs: List<int>(), errMsgs: List<str>(), ticks: false,
     }
 }
 
 // lexSoft lexes like lex but records the first error in err and errOff
 // instead of ending the program (err is "" without one).
 fn lexSoft(str name, str src, bool allowTicks, ref str err, ref int errOff) : Tokens {
+    var offs = List<int>();
+    var msgs = List<str>();
+    let t = lexAll(name, src, allowTicks, ref offs, ref msgs);
+    err = if msgs.len() > 0 { msgs[0] } else { "" };
+    errOff = if offs.len() > 0 { offs[0] } else { 0 };
+    t
+}
+
+// lexAll lexes as Go's lexer does, going on after errors, and leaves every
+// error in offs and msgs.
+fn lexAll(str name, str src, bool allowTicks, ref List<int> offs, ref List<str> msgs) : Tokens {
     var lx = newLexer(name, src, true);
     ref lx.run(allowTicks);
-    err = lx.errMsg;
-    errOff = lx.errOff;
+    offs = lx.errOffs;
+    msgs = lx.errMsgs;
     lx.toks
+}
+
+// runeAt decodes the UTF-8 rune at s[i] (0xFFFD and width 1 for a bad byte).
+fn runeAt(view str s, int i, ref int w) : int {
+    let c = int(s.byteAt(i));
+    w = 1;
+    if c < 128 { return c; }
+    var n = 0;
+    var r = 0;
+    var min = 0;
+    if c >= 194 && c <= 223 {
+        n = 2;
+        r = c & 31;
+        min = 128;
+    } else if c >= 224 && c <= 239 {
+        n = 3;
+        r = c & 15;
+        min = 2048;
+    } else if c >= 240 && c <= 244 {
+        n = 4;
+        r = c & 7;
+        min = 65536;
+    } else {
+        return 65533;
+    }
+    if i + n > s.len() { return 65533; }
+    var k = 1;
+    while k < n {
+        let d = int(s.byteAt(i + k));
+        if d < 128 || d > 191 { return 65533; }
+        r = (r << 6) | (d & 63);
+        k += 1;
+    }
+    if r < min || (r >= 55296 && r <= 57343) { return 65533; }
+    w = n;
+    r
+}
+
+// quoteRune is strconv.QuoteRune (Go's %q of a rune).
+fn quoteRune(int r) : str {
+    if r == 39 { return "'\\''"; }
+    if r == 92 { return "'\\\\'"; }
+    if r == 7 { return "'\\a'"; }
+    if r == 8 { return "'\\b'"; }
+    if r == 12 { return "'\\f'"; }
+    if r == 10 { return "'\\n'"; }
+    if r == 13 { return "'\\r'"; }
+    if r == 9 { return "'\\t'"; }
+    if r == 11 { return "'\\v'"; }
+    let hexd = "0123456789abcdef";
+    if r < 32 || r == 127 { return "'\\x{hexd.sub(r >> 4, (r >> 4) + 1)}{hexd.sub(r & 15, (r & 15) + 1)}'"; }
+    var b = StrBuf.new();
+    ref b.writeChar(char(u32(r)));
+    "'{b.str()}'"
+}
+
+// specExpr is the expression part of an interpolation (Go's splitSpec).
+fn specExpr(view str s) : str {
+    var depth = 0;
+    var inStr = false;
+    var last = -1;
+    var i = 0;
+    while i < s.len() {
+        let c = int(s.byteAt(i));
+        if inStr {
+            if c == 92 { i += 1; } else if c == 34 { inStr = false; }
+            i += 1;
+            continue;
+        }
+        if c == 34 { inStr = true; }
+        else if c == 40 || c == 91 || c == 123 { depth += 1; }
+        else if c == 41 || c == 93 || c == 125 { depth -= 1; }
+        else if c == 58 && depth == 0 { last = i; }
+        i += 1;
+    }
+    if last < 0 { return "{s}"; }
+    let spec = s.sub(last + 1, s.len());
+    if spec == "" { return "{s}"; }
+    if spec == "hex" || spec == "HEX" || spec == "bin" || spec == "%" || spec == "?" { return s.sub(0, last); }
+    var rest = spec;
+    if spec.len() >= 2 && (spec.byteAt(1) == 60 || spec.byteAt(1) == 62 || spec.byteAt(1) == 94) && spec.byteAt(0) >= 32 && spec.byteAt(0) <= 126 {
+        rest = spec.sub(1, spec.len());
+    }
+    let chars = "<>^+-#0123456789.xXbBoeEfFgG%sdhcp?";
+    var k = 0;
+    while k < rest.len() {
+        var found = false;
+        var q = 0;
+        while q < chars.len() {
+            if chars.byteAt(q) == rest.byteAt(k) { found = true; }
+            q += 1;
+        }
+        if !found { return "{s}"; }
+        k += 1;
+    }
+    s.sub(0, last)
+}
+
+fn trimBlank(view str s) : str {
+    var a = 0;
+    var e = s.len();
+    while a < e && (s.byteAt(a) == 32 || (s.byteAt(a) >= 9 && s.byteAt(a) <= 13)) { a += 1; }
+    while e > a && (s.byteAt(e - 1) == 32 || (s.byteAt(e - 1) >= 9 && s.byteAt(e - 1) <= 13)) { e -= 1; }
+    s.sub(a, e)
 }

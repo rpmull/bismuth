@@ -238,12 +238,14 @@ impl Ast {
 
     // lineAt is the line (from 1) of byte offset off in file f.
     fn lineAt(view self, int f, int off) : int {
+        if off >= REL_POS { return (off - REL_POS) / 65536 + 1; }
         if off >= VIRTUAL_POS { return 1; }
         lineIndex(self.lineStarts[f], clampOff(off, self.fileSrcs[f].len())) + 1
     }
 
     // colAt is the column (in bytes, from 1) of byte offset off in file f.
     fn colAt(view self, int f, int off) : int {
+        if off >= REL_POS { return (off - REL_POS) % 65536 + 1; }
         if off >= VIRTUAL_POS { return off - VIRTUAL_POS + 1; }
         let o = clampOff(off, self.fileSrcs[f].len());
         let ls = self.lineStarts[f];
@@ -262,8 +264,13 @@ impl Ast {
 // VIRTUAL_POS marks an offset that stands for line 1, column off - VIRTUAL_POS
 // + 1 whatever the file holds (see the parser's nested interpolations).
 const VIRTUAL_POS = 2147483648;
+// REL_POS marks an offset that stands for line 1 + (off - REL_POS) / 65536,
+// column 1 + (off - REL_POS) % 65536: a position relative to an
+// interpolation's text, where Go reports the lexing errors inside one.
+const REL_POS = 3221225472;
 
 fn lineColOf(view str src, int off) : str {
+    if off >= REL_POS { return "{(off - REL_POS) / 65536 + 1}:{(off - REL_POS) % 65536 + 1}"; }
     if off >= VIRTUAL_POS { return "1:{off - VIRTUAL_POS + 1}"; }
     var line = 1;
     var col = 1;

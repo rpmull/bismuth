@@ -31,6 +31,19 @@ struct Parser {
     List<int> arrowSemi;
     List<int> arrowEnd;
     List<bool> arrowMulti;
+    // every error, in order (soft mode reports them all, as Go's parser
+    // does; the first is also in bad, errOff and errMsg)
+    List<int> errOffs;
+    List<str> errMsgs;
+    // soft: lexing errors (escapes, interpolations) were reported by the
+    // lexer, as Go's lexer reports them
+    bool soft;
+    // rel: the positions of a string nested in an interpolation are
+    // relative to the enclosing interpolation's text, as in Go (relLine,
+    // relCol: where this text starts in it, from 0; see REL_POS)
+    bool rel;
+    int relLine;
+    int relCol;
 }
 
 const ARROW_BLOCK = 0;   // -> { ... }
@@ -61,7 +74,26 @@ impl Parser {
         let j = self.p + k;
         if j < self.t.kind.len() { self.t.kind[j] } else { lexer.T_EOF }
     }
-    fn pos(view self) : int { self.file * 4294967296 + self.base + self.t.at[self.p] }
+    fn pos(view self) : int { self.file * 4294967296 + self.offOf(self.t.at[self.p]) }
+
+    // offOf is the position offset of source offset at.
+    fn offOf(view self, int at) : int {
+        if !self.rel { return self.base + at; }
+        var l = 0;
+        var c = 0;
+        var i = 0;
+        while i < at && i < self.src.len() {
+            if self.src.byteAt(i) == 10 {
+                l += 1;
+                c = 0;
+            } else {
+                c += 1;
+            }
+            i += 1;
+        }
+        if l == 0 { return ast.REL_POS + self.relLine * 65536 + self.relCol + c; }
+        ast.REL_POS + (self.relLine + l) * 65536 + c
+    }
     fn text(view self) : str { self.src.sub(self.t.start[self.p], self.t.end[self.p]) }
     fn textAt(view self, int k) : str {
         let j = self.p + k;
@@ -72,13 +104,31 @@ impl Parser {
         if self.p < self.t.kind.len() - 1 { self.p += 1; }
     }
 
-    fn fail(ref self, str msg) {
+    fn fail(ref self, str msg) { ref self.failAt(self.offOf(self.t.at[self.p]), msg); }
+
+    fn failAt(ref self, int off, str msg) {
+        ref self.errOffs.push(off);
+        ref self.errMsgs.push(msg);
         if !self.bad {
             self.bad = true;
-            self.errOff = self.base + self.t.at[self.p];
+            self.errOff = off;
             self.errMsg = msg;
         }
     }
+
+    // errCount and restoreErrors back speculative parses out.
+    fn errCount(view self) : int { self.errOffs.len() }
+
+    fn restoreErrors(ref self, int n) {
+        while self.errOffs.len() > n {
+            ref self.errOffs.pop();
+            ref self.errMsgs.pop();
+        }
+        if n == 0 { self.bad = false; }
+    }
+
+    // nodeOff is the source offset of a node's position.
+    fn nodeOff(view self, view ast.Ast tr, int n) : int { tr.pos[n] % 4294967296 }
 
     fn describe(view self) : str {
         let k = self.kind();
@@ -147,7 +197,7 @@ impl Parser {
         while self.kind() != lexer.T_EOF {
             let start = self.p;
             ref self.item(ref tr, ref decls);
-            if self.p == start { ref self.errExpected("a declaration"); }
+            if self.p == start { ref self.errExpected("declaration"); }
         }
         ref tr.setList(m, decls);
         m
@@ -616,7 +666,7 @@ impl Parser {
                 tr.c[n] = tr.b[r];
                 tr.d[n] = tr.c[r];
             } else {
-                ref self.fail("expected a range like 0..=100");
+                ref self.failAt(self.nodeOff(tr, r), "expected a range like 0..=100");
             }
         }
         ref self.expect(lexer.P_SEMI, "';'");
@@ -804,7 +854,7 @@ impl Parser {
         self.specOk = false;
         if self.kind() != lexer.P_LT { return args; }
         let save = self.p;
-        let saveBad = self.bad;
+        let saveN = self.errCount();
         ref self.adv();
         var ok = true;
         while self.kind() != lexer.P_GT {
@@ -813,7 +863,7 @@ impl Parser {
                 break;
             }
             ref args.push(ref self.typ(ref tr));
-            if self.bad && !saveBad {
+            if self.errCount() != saveN {
                 ok = false;
                 break;
             }
@@ -832,7 +882,7 @@ impl Parser {
             }
         }
         self.p = save;
-        self.bad = saveBad;
+        ref self.restoreErrors(saveN);
         List<int>()
     }
 
@@ -1099,6 +1149,9 @@ impl Parser {
             tr.b[n] = tr.b[x];
             tr.c[n] = body;
             tr.d[n] = tr.c[x];
+            // the range operator's position (Go's RangeExpr), kept negative
+            // so that walks do not take it for a child node
+            tr.e[n] = -(tr.pos[x] + 2);
         } else {
             n = ref tr.node(ast.N_FORIN, ps);
             tr.a[n] = x;
@@ -1132,25 +1185,25 @@ impl Parser {
         } else {
             // a typed binding: Type name (= | ;)
             let save = self.p;
-            let saveBad = self.bad;
+            let saveN = self.errCount();
             var typed = false;
             if self.looksLikeTypeStart() && !(self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI)) {
                 let t = ref self.typ(ref tr);
-                if (self.bad == saveBad) && self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI) {
+                if self.errCount() == saveN && self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI) {
                     tr.a[n] = t;
                     typed = true;
                 }
             }
             if !typed {
                 self.p = save;
-                self.bad = saveBad;
+                ref self.restoreErrors(saveN);
             }
             tr.s[n] = ref self.ident();
         }
         if ref self.accept(lexer.P_ASSIGN) {
             tr.b[n] = ref self.expr(ref tr);
         } else if tr.c[n] == 0 {
-            ref self.fail("let binding needs a value");
+            ref self.failAt(self.nodeOff(tr, n), "let binding needs a value");
         }
         ref self.expect(lexer.P_SEMI, "';'");
         n
@@ -1277,8 +1330,10 @@ impl Parser {
         if k == lexer.T_STR || k == lexer.T_RAW {
             let e = ref self.primary(ref tr);
             if tr.kind[e] != ast.N_STR {
-                ref self.fail("interpolated strings cannot be patterns");
-                return e;
+                // a literal pattern that is no constant: the checker says so
+                let pl = ref tr.node(ast.N_PLIT, ps);
+                tr.a[pl] = e;
+                return pl;
             }
             let n = ref tr.node(ast.N_PSTR, ps);
             tr.s[n] = tr.s[e];
@@ -1297,6 +1352,10 @@ impl Parser {
             return n;
         }
         ref self.accept(lexer.P_DOT);
+        if k != lexer.T_IDENT && self.kind() != lexer.T_IDENT {
+            ref self.errExpected("pattern");
+            return ref tr.node(ast.N_PWILD, ps);
+        }
         let n = ref tr.node(ast.N_PNAME, ps);
         var nm = ref self.ident();
         if ref self.accept(lexer.P_DOT) {
@@ -1455,7 +1514,7 @@ impl Parser {
             if tr.kind[x] == ast.N_STRUCTLIT {
                 tr.f[x] = 1;
             } else {
-                ref self.fail("new must be followed by a struct literal: new T \{ ... }");
+                ref self.failAt(ps % 4294967296, "new must be followed by a struct literal: new T \{ ... }");
             }
             return x;
         }
@@ -1583,7 +1642,7 @@ impl Parser {
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
                 x = n;
-            } else if k == lexer.P_BANG && !self.canStartExprAt(1) && self.kindAt(1) != lexer.P_ASSIGN {
+            } else if k == lexer.P_BANG && !self.canStartExprAt(1) {
                 ref self.adv();
                 let n = ref tr.node(ast.N_UNWRAP, ps);
                 tr.a[n] = x;
@@ -1908,25 +1967,68 @@ impl Parser {
                     } else if ch == 125 {
                         if depth == 0 { break; }
                         depth -= 1;
+                    } else if ch == 10 {
+                        break;
                     }
                     k += 1;
                 }
                 let inner = self.src.sub(j, k);
                 let cut = splitSpec(inner);
                 let exprText = if cut >= 0 { inner.sub(0, cut) } else { inner };
-                let toks = lexer.lex(tr.fileNames[self.file], exprText, false);
+                var lexOffs = List<int>();
+                var lexMsgs = List<str>();
+                var toks = lexer.Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() };
+                if self.soft {
+                    toks = lexer.lexAll(tr.fileNames[self.file], exprText, false, ref lexOffs, ref lexMsgs);
+                } else {
+                    toks = lexer.lex(tr.fileNames[self.file], exprText, false);
+                }
                 // Go positions the interpolations of a string that is itself inside
                 // an interpolation relative to the enclosing interpolation's text
                 // (from line 1, column 1): kept for identical positions
-                let subBase = if self.nested { ast.VIRTUAL_POS + j } else { self.base + j };
-                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>() };
-                if toks.kind.len() == 1 { ref self.fail("empty interpolation \{}; write \{\{}} for literal braces"); }
+                let subBase = self.base + j;
+                // where the nested text starts in this one (from 0)
+                var rl = 0;
+                var rc = 0;
+                if self.nested {
+                    var q = 0;
+                    while q < j && q < self.src.len() {
+                        if self.src.byteAt(q) == 10 {
+                            rl += 1;
+                            rc = 0;
+                        } else {
+                            rc += 1;
+                        }
+                        q += 1;
+                    }
+                }
+                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: self.soft, rel: self.nested, relLine: rl, relCol: rc };
+                // Go reports the interpolation's lexing errors at their
+                // positions in its text
+                var k2 = 0;
+                while k2 < lexOffs.len() {
+                    var rl = 0;
+                    var rc = 0;
+                    var q = 0;
+                    while q < lexOffs[k2] && q < exprText.len() {
+                        if exprText.byteAt(q) == 10 {
+                            rl += 1;
+                            rc = 0;
+                        } else {
+                            rc += 1;
+                        }
+                        q += 1;
+                    }
+                    ref self.failAt(ast.REL_POS + rl * 65536 + rc, lexMsgs[k2]);
+                    k2 += 1;
+                }
+                if toks.kind.len() == 1 && !self.soft { ref self.fail("empty interpolation \{}; write \{\{}\} for literal braces"); }
                 var e = ref sub.expr(ref tr);
                 if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
-                if sub.bad && !self.bad {
-                    self.bad = true;
-                    self.errOff = sub.errOff;
-                    self.errMsg = sub.errMsg;
+                k2 = 0;
+                while k2 < sub.errOffs.len() {
+                    ref self.failAt(sub.errOffs[k2], sub.errMsgs[k2]);
+                    k2 += 1;
                 }
                 if cut >= 0 {
                     let fm = ref tr.node(ast.N_FMT, tr.pos[e]);
@@ -1935,7 +2037,7 @@ impl Parser {
                     e = fm;
                 }
                 ref parts.push(e);
-                i = k + 1;
+                i = if k < e0 && self.src.byteAt(k) == 125 { k + 1 } else { k };
             } else {
                 ref sb.writeByte(u8(c));
                 i += 1;
@@ -1969,7 +2071,7 @@ impl Parser {
             let h1 = if i + 2 < end { lexer.hexVal(int(self.src.byteAt(i + 2))) } else { -1 };
             let h2 = if i + 3 < end { lexer.hexVal(int(self.src.byteAt(i + 3))) } else { -1 };
             if h1 < 0 || h2 < 0 {
-                ref self.fail("bad \\x escape");
+                if !self.soft { ref self.fail("bad \\x escape"); }
                 return i + 2;
             }
             ref sb.writeByte(u8(h1 * 16 + h2));
@@ -1984,13 +2086,13 @@ impl Parser {
                 k += 1;
             }
             if k >= end || self.src.byteAt(k) != 125 {
-                ref self.fail("bad \\u escape, use \\u\{XXXX}");
+                if !self.soft { ref self.fail("bad \\u escape, use \\u\{XXXX}"); }
                 return k;
             }
             writeUtf8(ref sb, v);
             return k + 1;
         } else {
-            ref self.fail("unknown escape \\{self.src.sub(i + 1, i + 2)}");
+            if !self.soft { ref self.fail("unknown escape \\{self.src.sub(i + 1, i + 2)}"); }
         }
         i + 2
     }
@@ -2123,6 +2225,9 @@ struct ParseErrors {
     bool bad;
     int errOff;
     str errMsg;
+    // every error, lexing errors first (soft mode)
+    List<int> errOffs;
+    List<str> errMsgs;
     int arrows;
     int arrowOff;
     List<int> arrowAt;
@@ -2134,7 +2239,7 @@ struct ParseErrors {
 
 fn newParseErrors() : ParseErrors {
     ParseErrors {
-        bad: false, errOff: 0, errMsg: "", arrows: 0, arrowOff: 0, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(),
+        bad: false, errOff: 0, errMsg: "", errOffs: List<int>(), errMsgs: List<str>(), arrows: 0, arrowOff: 0, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(),
         arrowEnd: List<int>(), arrowMulti: List<bool>(),
     }
 }
@@ -2146,18 +2251,32 @@ fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src, bool allowTick
     let file = ref tr.addFile(fileName, src);
     var lexErr = "";
     var lexOff = 0;
+    var lexOffs = List<int>();
+    var lexMsgs = List<str>();
     var toks = lexer.Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() };
     if soft {
-        toks = lexer.lexSoft(fileName, src, allowTicks, ref lexErr, ref lexOff);
+        toks = lexer.lexAll(fileName, src, allowTicks, ref lexOffs, ref lexMsgs);
+        if lexMsgs.len() > 0 {
+            lexErr = lexMsgs[0];
+            lexOff = lexOffs[0];
+        }
     } else {
         toks = lexer.lex(fileName, src, allowTicks);
     }
     var p = Parser {
         t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false,
         arrows: 0, arrowOff: 0, nested: false, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(),
-        arrowMulti: List<bool>(),
+        arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: soft, rel: false, relLine: 0, relCol: 0,
     };
     let m = ref p.parseModule(ref tr, modName);
+    pe.errOffs = lexOffs;
+    pe.errMsgs = lexMsgs;
+    var k = 0;
+    while k < p.errOffs.len() {
+        ref pe.errOffs.push(p.errOffs[k]);
+        ref pe.errMsgs.push(p.errMsgs[k]);
+        k += 1;
+    }
     pe.bad = p.bad;
     pe.errOff = p.errOff;
     pe.errMsg = p.errMsg;

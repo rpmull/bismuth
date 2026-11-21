@@ -773,7 +773,11 @@ impl Checker {
         let m = parser.parseFileE(ref self.tr, modName, path, src, false, true, ref pe);
         ref self.grow();
         let file = self.tr.fileNames.len() - 1;
-        if pe.bad { ref self.diagOff(file, pe.errOff, pe.errMsg); }
+        var k = 0;
+        while k < pe.errOffs.len() {
+            ref self.diagOff(file, pe.errOffs[k], pe.errMsgs[k]);
+            k += 1;
+        }
         if pe.arrows > 0 { ref self.diagOff(file, pe.arrowOff, parser.arrowMessage(pe.arrows)); }
         m
     }
@@ -784,6 +788,16 @@ impl Checker {
         var line = 1;
         var col = 1;
         var i = 0;
+        if off >= ast.REL_POS {
+            // a position relative to an interpolation's text (as Go reports
+            // the lexing errors inside one)
+            line = (off - ast.REL_POS) / 65536 + 1;
+            col = (off - ast.REL_POS) % 65536 + 1;
+            i = off;
+        } else if off >= ast.VIRTUAL_POS {
+            col = off - ast.VIRTUAL_POS + 1;
+            i = off;
+        }
         while i < off && i < src.len() {
             if src.byteAt(i) == 10 {
                 line += 1;
