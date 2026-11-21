@@ -24,6 +24,7 @@
 // name and signature there, so lookups by name still work; module passes
 // (inline, globaldce, specialize) see every function in place.
 
+import memtrim;
 import util;
 import mir.ir;
 import mir.eval;
@@ -484,6 +485,8 @@ fn eachFunc(ref Ctx c, int st) {
             stage(c, ref f, st);
         }
     }
+    // what the stage freed on the worker threads goes back to the system
+    memtrim.release();
     var k = 0;
     while k < idx.len() {
         putFunc(ref c, idx[k], ref work[k]);
@@ -651,9 +654,14 @@ fn copyElim(ref ir.Func f) : bool {
         }
     }
     for b in bs {
-        let vs = f.bValues[b];
-        var out = List<int>.withCapacity(vs.len());
-        for v in vs {
+        // rebuild only the blocks that hold a dead copy
+        var dead = false;
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_COPY && f.vUses[v] == 0 { dead = true; }
+        }
+        if !dead { continue; }
+        var out = List<int>.withCapacity(f.bValues[b].len());
+        for v in f.bValues[b] {
             if f.vOp[v] == ir.OP_COPY && f.vUses[v] == 0 {
                 ref f.resetArgs(v);
                 f.vBlock[v] = -1;

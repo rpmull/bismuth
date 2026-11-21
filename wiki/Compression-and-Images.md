@@ -82,6 +82,9 @@ let raw = deflate.compress(bytes, 6, deflate.Format.Raw);
 let back = gzip.decompress(gz)?;
 ```
 
+`deflate.decompress(bytes, format)` reads any of the three framings, and
+`gzip.isGzip(bytes)` checks for gzip's magic bytes before you try.
+
 Levels are zlib's: 0 only stores, 1 to 3 take the first good match, 4 to 9
 look further and wait a byte to see whether a longer match starts there.
 Sizes come out within a few bytes of zlib's at the same level. A gzip file
@@ -102,6 +105,10 @@ var inf = deflate.Inflater.new(deflate.Format.Gzip);
 for piece in pieces { consume(ref inf.write(piece)?); }
 ref inf.finish()?;          // TooShort if the stream hasn't ended
 ```
+
+`inf.done()` says whether the stream has ended, so you know when to stop
+feeding it; bytes after the end, other than another gzip member, are
+`BadData`.
 
 `Deflater` is the other direction. `write` returns whatever compressed
 output is ready, often nothing for small pieces, and `finish` the rest:
@@ -136,10 +143,15 @@ Any PNG decodes to 8-bit RGBA: grey, RGB, palette and alpha images, bit
 depths 1 to 16, transparency from `tRNS`, and interlaced files. Every
 chunk's CRC is checked. 16-bit samples keep their high byte, and gamma and
 colour profiles are ignored, which is what games and tools usually want.
+`Image.decodePng(bytes)` decodes from memory. A `PngError` is `NotPng`,
+`BadChunk(what)`, `BadCrc(chunk)`, `BadHeader`, `BadData`,
+`Unsupported(chunk)` (an unknown critical chunk), `TooLarge` (over 2^28
+pixels), or an `fs.IoError` from `loadPng`.
 
-`encodePng()` writes RGB if every pixel is opaque and RGBA otherwise
-(`image.PngColor.Rgb` and `Rgba` choose), filtering each row the way
-libpng does by default. `img.rgba()` gives the pixels as bytes and
+`encodePng(color = PngColor.Auto, level = 6)` writes RGB if every pixel is opaque
+and RGBA otherwise (`image.PngColor.Rgb` and `Rgba` choose), filtering
+each row the way libpng does by default; `level` is the deflate level.
+`savePng(path, color, level)` takes the same two settings. `img.rgba()` gives the pixels as bytes and
 `Image.fromRgba(w, h, bytes)` takes them back, for handing to a GPU or a C
 library.
 

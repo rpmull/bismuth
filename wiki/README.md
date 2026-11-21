@@ -10,8 +10,8 @@ Start at **[Home](Home.md)**.
 | [Memory management](Memory-Management.md) | [System modules](System-Modules.md) | [FAQ and troubleshooting](FAQ.md) |
 | [Concurrency](Concurrency.md) | [Windows and graphics](Graphics-and-Windows.md) | |
 | [For C++ programmers](Coming-From-CPP.md) | [User interfaces](User-Interfaces.md) | |
-| [Inheritance and components](Inheritance-and-Components.md) | | |
-| | [C interop](C-Interop.md) | |
+| [Inheritance and components](Inheritance-and-Components.md) | [3D models](3D-Models.md) | |
+| [Design patterns](Design-Patterns.md) | [C interop](C-Interop.md) | |
 | | [Dates and times](Dates-and-Times.md) | |
 | | [Command-line flags](Command-Line-Flags.md) | |
 | | [Compression and images](Compression-and-Images.md) | |

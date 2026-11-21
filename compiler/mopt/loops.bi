@@ -36,12 +36,20 @@ fn dirtyDown(view analysis.LoopForest lf, view List<bool> dirty, int x) : bool {
 // loopSimplify gives every natural loop a preheader, a single latch and
 // dedicated exit blocks.
 fn loopSimplify(ref ir.Func f) : bool {
+    var lc = LoopCtx { dom: analysis.emptyDom(), lf: analysis.emptyLoops() };
+    simplifyLoops(ref f, ref lc)
+}
+
+// simplifyLoops is loopSimplify that also leaves in lc the dominator tree
+// and loops of f as it returns it, when its last sweep changed nothing
+// (else lc.dom is empty and lc.lf too).
+fn simplifyLoops(ref ir.Func f, ref LoopCtx lc) : bool {
     cfg.removeUnreachable(ref f);
     var changed = false;
     var sweep = 0;
     while sweep < 64 {
-        let dom = analysis.dominators(f);
-        let lf = analysis.loops(f, dom);
+        var dom = analysis.dominators(f);
+        var lf = analysis.loops(f, dom);
         // loops whose structure changed this sweep; their relatives' block
         // sets are stale until the next sweep
         var dirty = util.bools(lf.count(), false);
@@ -94,7 +102,11 @@ fn loopSimplify(ref ir.Func f) : bool {
             }
             l += 1;
         }
-        if !did { break; }
+        if !did {
+            lc.dom = mem.take(dom);
+            lc.lf = mem.take(lf);
+            break;
+        }
         changed = true;
         sweep += 1;
     }
@@ -108,10 +120,14 @@ struct LoopCtx {
 }
 
 fn newLoopCtx(ref ir.Func f) : LoopCtx {
-    loopSimplify(ref f);
-    let dom = analysis.dominators(f);
-    let lf = analysis.loops(f, dom);
-    LoopCtx { dom: dom, lf: lf }
+    var lc = LoopCtx { dom: analysis.emptyDom(), lf: analysis.emptyLoops() };
+    simplifyLoops(ref f, ref lc);
+    if lc.dom.order.len() == 0 {
+        // 64 sweeps that all changed something: analyze what is left
+        lc.dom = analysis.dominators(f);
+        lc.lf = analysis.loops(f, lc.dom);
+    }
+    lc
 }
 
 // definedIn reports whether v is defined inside loop l.
