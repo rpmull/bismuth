@@ -147,9 +147,9 @@ fn mul256Ref(view List<u64> x, view List<u64> y) : List<u64> {
 
 fn main() {
     // folded at compile time
-    print(core.mulHi(0xffffffffffffffff, 0xffffffffffffffff));
-    print(core.mulHi(0x123456789abcdef0, 0xfedcba9876543210));
-    print(core.mulHi(0x100000000, 0x100000000));
+    print("{core.mulHi(0xffffffffffffffff, 0xffffffffffffffff)}");
+    print("{core.mulHi(0x123456789abcdef0, 0xfedcba9876543210)}");
+    print("{core.mulHi(0x100000000, 0x100000000)}");
     let (h, l) = core.mulWide(0xffffffffffffffff, 2);
     print("{h} {l}");
     let (s, c) = core.addCarry(0xffffffffffffffff, 1, 1);
