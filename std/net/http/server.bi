@@ -627,7 +627,8 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         let resp = sp[0].dispatch(req, m);
         let st = conn.st;
         if st[0].broken { return; }
-        closeAfter = st[0].closeAfter;
+        // a handler may end the connection with Connection: close
+        closeAfter = st[0].closeAfter || hasToken(resp.fields.get("connection"), "close");
         // a body the handler left unread: drained below if it is short,
         // else the connection ends (and so does one whose client still
         // waits for 100 Continue)
