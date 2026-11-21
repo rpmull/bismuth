@@ -110,12 +110,14 @@ fn testSqliteCrossBuilds(ref rt.Ctx c, ref rt.T t) {
 // ---------------------------------------------------------------- TLS
 
 // TLS over loopback. The certificates are made at test time with the
-// openssl command (Go's harness used its own crypto): a CA and a server
-// certificate for localhost and 127.0.0.1 signed by it. tls/loopback.bi
-// then runs a TLS echo server, https and wss with them; it prints "skip:
-// no OpenSSL" on a machine without libssl, and the test skips.
-// tls/nolib.bi runs with BISMUTH_LIBSSL naming a missing library, so TLS
-// must fail cleanly.
+// openssl command (std.net.tls itself loads no library, so this also
+// checks that certificates OpenSSL makes parse and verify): a CA and a
+// server certificate for localhost and 127.0.0.1 signed by it.
+// tls/loopback.bi then runs a TLS echo server, https and wss with them.
+// tls/nolib.bi runs with BISMUTH_LIBSSL naming a missing library, which
+// TLS must not need. tls/interop.bi talks to `openssl s_server` and
+// `openssl s_client` when the command exists (it prints "skip: ..."
+// without it).
 fn testTLS(ref rt.Ctx c, ref rt.T t) {
     if c.interp {
         ref t.skip("needs native code (threads and sockets)");
@@ -125,6 +127,20 @@ fn testTLS(ref rt.Ctx c, ref rt.T t) {
     if maybe != null {
         var s = maybe;
         loopback(ref c, ref s);
+        rt.endSub(ref c, ref t, ref s);
+    }
+    let maybe3 = rt.sub(ref c, t, "interop");
+    if maybe3 != null {
+        var s = maybe3;
+        let got = runTLSProgram(c, ref s, "interop.bi", List<str>());
+        if got != null {
+            if got.startsWith("skip:") {
+                ref s.skip(got.trim());
+            } else {
+                let want = rt.readText("{c.tests}/tls/interop.out") ?? "";
+                if got != want { ref s.errorf("output mismatch\n--- got\n{got}--- want\n{want}"); }
+            }
+        }
         rt.endSub(ref c, ref t, ref s);
     }
     let maybe2 = rt.sub(ref c, t, "nolib");
@@ -144,10 +160,6 @@ fn loopback(ref rt.Ctx c, ref rt.T t) {
     if !makeCerts(ref t, dir) { return; }
     let got = runTLSProgram(c, ref t, "loopback.bi", ["BI_TLS_DIR={dir}"]);
     if got == null { return; }
-    if got == "skip: no OpenSSL\n" {
-        ref t.skip("no OpenSSL on this machine");
-        return;
-    }
     let want = rt.readText("{c.tests}/tls/loopback.out") ?? "";
     if got != want { ref t.errorf("output mismatch\n--- got\n{got}--- want\n{want}"); }
 }
@@ -195,7 +207,7 @@ fn makeCerts(ref rt.T t, str dir) : bool {
 
 // The TLS programs build for every target, as the ones in run/ do.
 fn testTLSCrossBuilds(ref rt.Ctx c, ref rt.T t) {
-    for f in ["loopback.bi", "nolib.bi"] {
+    for f in ["loopback.bi", "nolib.bi", "interop.bi"] {
         let p = "{c.tests}/tls/{f}";
         for target in ["windows", "darwin"] {
             if rt.crossBuild(ref c, ref t, p, target) == null { return; }

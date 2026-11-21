@@ -34,7 +34,7 @@
 // with the framework in rt.bi, the executable-format readers in rt_bin.bi
 // and rt_dwarf.bi, and per-OS bits in rt_sys_*.bi and rt_host_*.bi. What
 // a machine lacks (gdb, lldb, wine, qemu-aarch64, a C compiler, the SQLite
-// or OpenSSL library, a Vulkan device) is skipped with a message.
+// library, the openssl command, a Vulkan device) is skipped with a message.
 
 import std.os;
 import std.io.fs;
