@@ -1,0 +1,1239 @@
+// The task scheduler behind `spawn` and `await`: M:N, many tasks on a few
+// OS threads, as Go's and Tokio's runtimes are.
+//
+// Each task runs on a fiber, a small stack of its own (reserved, so only
+// the pages a task touches cost memory). Worker threads, one per core,
+// take fibers from their own run queue (taking from the global queue and
+// stealing half of another worker's when theirs is empty) and switch to
+// them. A fiber that waits (a socket, a timer, a channel, another task)
+// parks: it switches back to its worker, which runs something else, and a
+// waker later puts it back on a run queue. Sockets wait in one poller per
+// process (epoll on Linux, kqueue on macOS, AFD and an I/O completion port
+// on Windows), so thousands of idle connections cost no threads.
+//
+// A task that blocks its thread instead (a long computation, a blocking C
+// call, a file read) is noticed by the monitor thread after 10 ms, which
+// then lets another thread take over the waiting work, so blocking code
+// keeps working as it did when each task had a thread. `blocking(f)` hands
+// the thread over at once, for calls known to block.
+//
+// The per-OS pieces (switching stacks, the poller, threads) are in
+// sched_unix.bi, sched_linux.bi, sched_darwin.bi and sched_windows.bi.
+
+const RT_MAXW = 512;            // worker threads at most, blocked ones included
+const RT_RQ = 256;              // a worker's run queue, in fibers
+const RT_STACK = 1048576;       // a fiber's reserved stack
+const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
+const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
+
+// a fiber's park state (word & 3)
+const FS_RUNNING = 0;
+const FS_WAITING = 1;  // about to park: wakers may claim it, the worker requeues
+const FS_PARKED = 2;   // parked: a waker that claims it requeues it
+const FS_WOKEN = 3;    // claimed by a waker (the reason is in bits 2-3)
+
+// why a parked fiber woke
+const WAKE_OK = 0;
+const WAKE_TIMEOUT = 1;
+const WAKE_CANCEL = 2;
+const WAKE_CLOSED = 3;
+
+// what the worker does after a fiber switches back to it
+const AFTER_PARK = 1;
+const AFTER_YIELD = 2;
+const AFTER_EXIT = 3;
+
+// Fiber is a task's stack and saved registers. Fibers are pooled and
+// their structs never freed, so a stale wake (one whose generation no
+// longer matches) is always safe to attempt.
+struct Fiber {
+    *u8 ctx;          // saved context: a jmp_buf (Unix) or the OS fiber (Windows)
+    *u8 stack;        // the stack's mapping (Unix), null until first run
+    int started;      // 1 once the stack has been entered
+    int guarded;      // 1 when a guard page sits below the stack (Unix)
+    *TaskBlock task;  // the task it runs, null while pooled
+    int word;         // atomic: gen << 4 | reason << 2 | state
+    *Fiber link;      // run queue and pool link
+}
+
+struct Worker {
+    int id;
+    *u8 ctx;          // the worker's own context (its thread's stack)
+    *u8 uc;           // a ucontext buffer for starting fibers (Unix)
+    *Fiber cur;
+    int after;
+    *int afterLock;
+    *int rq;          // RT_RQ fiber pointers, as ints
+    int rqHead;       // atomic: advanced by the owner and by stealers
+    int rqTail;       // atomic: written by the owner only
+    int runnext;      // atomic: a fiber to run next (the one just woken)
+    int tick;         // atomic: fibers started, for the monitor
+    int tickAt;       // when tick last changed (monitor's view)
+    int seenTick;     // monitor's last look at tick
+    int handoff;      // atomic: 1 while counted as blocked
+    int spinning;
+    int rng;
+    *Fiber cache;     // idle fibers kept by this worker (no lock)
+    int ncache;
+}
+
+struct Sched {
+    int started;      // atomic: 0, 1 starting, 2 running
+    int lock;         // spin lock: global queue
+    *Fiber gHead;
+    *Fiber gTail;
+    int gLen;         // atomic
+    *int workers;     // RT_MAXW Worker pointers, as ints
+    int nworkers;     // atomic
+    int target;
+    int nidle;        // atomic: parked on idle or in the poller
+    int nblocked;     // atomic
+    int nspinning;    // atomic
+    int polling;      // atomic: a worker waits in the poller
+    int pollUntil;    // atomic: its deadline (0: none)
+    Sync idle;
+    int wakes;        // guarded by idle: wake-ups for parked workers
+    int sleepers;     // guarded by idle
+    // fiber pool
+    int poolLock;
+    *Fiber pool;      // idle fibers with stacks, most recently used first
+    int npool;
+    *Fiber cold;      // idle fibers whose stack pages were given back
+    // timers: a binary min-heap of (when, fiber, gen), guarded by tlock
+    int tlock;
+    *int tWhen;
+    *int tFiber;
+    *int tGen;
+    *int tSlot;       // where the entry's index is kept (a Timer's idx field)
+    int tLen;
+    int tCap;
+    int tNext;        // atomic: earliest deadline, 0 when none
+}
+
+fn sched() : *Sched unsafe { core.static<Sched>("rt.sched") }
+
+// ---------------------------------------------------------------- helpers
+
+fn ptrBits(*u8 p) : int unsafe {
+    var q = p;
+    mem.cast<int>(mem.addr(q))[0]
+}
+
+fn bitsPtr(int x) : *u8 unsafe { mem.offset(mem.null<u8>(), x) }
+
+fn fiberBits(*Fiber f) : int unsafe { ptrBits(mem.cast<u8>(f)) }
+fn bitsFiber(int x) : *Fiber unsafe { mem.cast<Fiber>(bitsPtr(x)) }
+
+fn spinLock(*int l) unsafe {
+    if core.atomicCas(l, 0, 1) { return; }
+    var n = 0;
+    loop {
+        while core.atomicLoad(l) != 0 {
+            n += 1;
+            if n > 64 {
+                sysYield();
+                n = 0;
+            }
+        }
+        if core.atomicCas(l, 0, 1) { return; }
+    }
+}
+
+fn spinUnlock(*int l) unsafe { core.atomicStore(l, 0); }
+
+// curWorker is the worker running on this thread, null off the scheduler.
+fn curWorker() : *Worker unsafe {
+    if !tlsReady() { return mem.null<Worker>(); }
+    mem.cast<Worker>(tlsGet())
+}
+
+// curFiber is the fiber running on this thread, null outside a task.
+fn curFiber() : *Fiber unsafe {
+    let w = curWorker();
+    if mem.isNull(w) { return mem.null<Fiber>(); }
+    w[0].cur
+}
+
+// inTask reports whether the caller runs as a scheduled task (on a fiber),
+// where waits park the task instead of blocking the thread.
+fn inTask() : bool unsafe { !mem.isNull(curFiber()) }
+
+// ---------------------------------------------------------------- start
+
+fn schedStart() unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(s[0].started)) == 2 { return; }
+    if !core.atomicCas(mem.addr(s[0].started), 0, 1) {
+        while core.atomicLoad(mem.addr(s[0].started)) != 2 { sysYield(); }
+        return;
+    }
+    if !tlsReady() { tlsInit(); }
+    s[0].idle = syncNew();
+    s[0].workers = mem.cast<int>(calloc(RT_MAXW, 8));
+    s[0].target = cpuCount();
+    if s[0].target > RT_MAXW / 2 { s[0].target = RT_MAXW / 2; }
+    s[0].tCap = 64;
+    s[0].tWhen = mem.cast<int>(calloc(64, 8));
+    s[0].tFiber = mem.cast<int>(calloc(64, 8));
+    s[0].tGen = mem.cast<int>(calloc(64, 8));
+    s[0].tSlot = mem.cast<int>(calloc(64, 8));
+    pollInit();
+    var i = 0;
+    while i < s[0].target {
+        newWorker(false);
+        i += 1;
+    }
+    core.atomicStore(mem.addr(s[0].started), 2);
+    threadStart(3, mem.null<u8>());
+}
+
+// newWorker starts one more worker thread; false at RT_MAXW. A spinning
+// one starts out looking for work, counted in nspinning by the caller.
+fn newWorker(bool spinning) : bool unsafe {
+    let s = sched();
+    let id = core.atomicAdd(mem.addr(s[0].nworkers), 1);
+    if id >= RT_MAXW {
+        core.atomicAdd(mem.addr(s[0].nworkers), -1);
+        return false;
+    }
+    let w = mem.cast<Worker>(calloc(1, mem.size<Worker>()));
+    w[0].id = id;
+    w[0].rq = mem.cast<int>(calloc(RT_RQ, 8));
+    w[0].rng = id * 2654435761 + 1;
+    w[0].spinning = spinning ? 1 : 0;
+    ctxWorkerInit(w);
+    core.atomicStore(mem.offset(s[0].workers, id), ptrBits(mem.cast<u8>(w)));
+    threadStart(2, mem.cast<u8>(w));
+    true
+}
+
+fn workerAt(int i) : *Worker unsafe {
+    mem.cast<Worker>(bitsPtr(core.atomicLoad(mem.offset(sched()[0].workers, i))))
+}
+
+// ---------------------------------------------------------------- run queues
+
+// rqPut puts f on w's queue, moving half of a full queue to the global one.
+fn rqPut(*Worker w, *Fiber f) unsafe {
+    loop {
+        let h = core.atomicLoad(mem.addr(w[0].rqHead));
+        let t = w[0].rqTail;
+        if t - h < RT_RQ {
+            core.atomicStore(mem.offset(w[0].rq, t % RT_RQ), fiberBits(f));
+            core.atomicStore(mem.addr(w[0].rqTail), t + 1);
+            return;
+        }
+        if rqSpill(w, h, t, f) { return; }
+    }
+}
+
+// rqSpill moves the older half of a full queue and f to the global queue.
+fn rqSpill(*Worker w, int h, int t, *Fiber f) : bool unsafe {
+    let n = (t - h) / 2;
+    var first = mem.null<Fiber>();
+    var last = mem.null<Fiber>();
+    var i = 0;
+    while i < n {
+        let g = bitsFiber(core.atomicLoad(mem.offset(w[0].rq, (h + i) % RT_RQ)));
+        if mem.isNull(first) { first = g; } else { last[0].link = g; }
+        last = g;
+        i += 1;
+    }
+    if !core.atomicCas(mem.addr(w[0].rqHead), h, h + n) { return false; }
+    last[0].link = f;
+    f[0].link = mem.null<Fiber>();
+    gPutList(first, f, n + 1);
+    true
+}
+
+fn rqGet(*Worker w) : *Fiber unsafe {
+    let nx = core.atomicLoad(mem.addr(w[0].runnext));
+    if nx != 0 && core.atomicCas(mem.addr(w[0].runnext), nx, 0) { return bitsFiber(nx); }
+    loop {
+        let h = core.atomicLoad(mem.addr(w[0].rqHead));
+        let t = core.atomicLoad(mem.addr(w[0].rqTail));
+        if t == h { return mem.null<Fiber>(); }
+        let f = core.atomicLoad(mem.offset(w[0].rq, h % RT_RQ));
+        if core.atomicCas(mem.addr(w[0].rqHead), h, h + 1) { return bitsFiber(f); }
+    }
+}
+
+fn rqLen(*Worker w) : int unsafe {
+    core.atomicLoad(mem.addr(w[0].rqTail)) - core.atomicLoad(mem.addr(w[0].rqHead))
+}
+
+// rqSteal takes half of v's queue into w's (w's is empty) and returns one
+// of them to run.
+fn rqSteal(*Worker w, *Worker v) : *Fiber unsafe {
+    loop {
+        let h = core.atomicLoad(mem.addr(v[0].rqHead));
+        let t = core.atomicLoad(mem.addr(v[0].rqTail));
+        let n = t - h;
+        if n <= 0 {
+            // a woken fiber waiting in runnext, when v is busy with another
+            let nx = core.atomicLoad(mem.addr(v[0].runnext));
+            if nx != 0 && core.atomicLoad(mem.addr(v[0].handoff)) != 0 && core.atomicCas(mem.addr(v[0].runnext), nx, 0) {
+                return bitsFiber(nx);
+            }
+            return mem.null<Fiber>();
+        }
+        let take = n - n / 2;
+        if take > RT_RQ / 2 { continue; } // a torn read: v's queue moved meanwhile
+        let mt = w[0].rqTail;
+        var i = 0;
+        while i < take {
+            let f = core.atomicLoad(mem.offset(v[0].rq, (h + i) % RT_RQ));
+            core.atomicStore(mem.offset(w[0].rq, (mt + i) % RT_RQ), f);
+            i += 1;
+        }
+        if core.atomicCas(mem.addr(v[0].rqHead), h, h + take) {
+            // keep all but the last, which runs now
+            let last = core.atomicLoad(mem.offset(w[0].rq, (mt + take - 1) % RT_RQ));
+            if take > 1 { core.atomicStore(mem.addr(w[0].rqTail), mt + take - 1); }
+            return bitsFiber(last);
+        }
+    }
+}
+
+fn gPutList(*Fiber first, *Fiber last, int n) unsafe {
+    let s = sched();
+    spinLock(mem.addr(s[0].lock));
+    last[0].link = mem.null<Fiber>();
+    if mem.isNull(s[0].gTail) { s[0].gHead = first; } else { s[0].gTail[0].link = first; }
+    s[0].gTail = last;
+    core.atomicAdd(mem.addr(s[0].gLen), n);
+    spinUnlock(mem.addr(s[0].lock));
+}
+
+// gGet takes a fiber to run from the global queue, and moves a fair share
+// of the rest to w's queue.
+fn gGet(*Worker w) : *Fiber unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(s[0].gLen)) == 0 { return mem.null<Fiber>(); }
+    spinLock(mem.addr(s[0].lock));
+    let f = s[0].gHead;
+    if mem.isNull(f) {
+        spinUnlock(mem.addr(s[0].lock));
+        return f;
+    }
+    let len = core.atomicLoad(mem.addr(s[0].gLen));
+    var n = len / (s[0].target + 1);
+    if n > RT_RQ / 2 { n = RT_RQ / 2; }
+    let room = RT_RQ - rqLen(w);
+    if n > room { n = room; }
+    s[0].gHead = f[0].link;
+    var took = 1;
+    while took <= n && !mem.isNull(s[0].gHead) {
+        let g = s[0].gHead;
+        s[0].gHead = g[0].link;
+        let t = w[0].rqTail;
+        core.atomicStore(mem.offset(w[0].rq, t % RT_RQ), fiberBits(g));
+        core.atomicStore(mem.addr(w[0].rqTail), t + 1);
+        took += 1;
+    }
+    if mem.isNull(s[0].gHead) { s[0].gTail = mem.null<Fiber>(); }
+    core.atomicAdd(mem.addr(s[0].gLen), -took);
+    spinUnlock(mem.addr(s[0].lock));
+    f
+}
+
+// ready makes f runnable. A fiber woken on a worker runs next there (it
+// is likely the one the running fiber talks to); others go to the global
+// queue. Then an idle worker is woken if work may wait for one.
+fn ready(*Fiber f, bool next) unsafe {
+    let w = curWorker();
+    if !mem.isNull(w) && core.atomicLoad(mem.addr(w[0].handoff)) == 0 {
+        if next {
+            // runs as soon as the current fiber waits: no other worker is
+            // needed for it (the monitor hands it off if that takes long)
+            let old = core.atomicXchg(mem.addr(w[0].runnext), fiberBits(f));
+            if old == 0 { return; }
+            rqPut(w, bitsFiber(old));
+        } else {
+            rqPut(w, f);
+        }
+    } else {
+        gPutList(f, f, 1);
+    }
+    wakeWorker();
+}
+
+// wakeWorker gets one more worker looking for work, unless one already
+// is: a parked one, the one in the poller, or a new thread.
+fn wakeWorker() unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(s[0].nspinning)) != 0 { return; }
+    if core.atomicLoad(mem.addr(s[0].nidle)) == 0 && activeWorkers() >= s[0].target { return; }
+    if !core.atomicCas(mem.addr(s[0].nspinning), 0, 1) { return; }
+    syncLock(s[0].idle);
+    if s[0].sleepers > s[0].wakes {
+        s[0].wakes += 1;
+        syncNotify(s[0].idle);
+        syncUnlock(s[0].idle);
+        return;
+    }
+    syncUnlock(s[0].idle);
+    if core.atomicLoad(mem.addr(s[0].polling)) != 0 {
+        core.atomicAdd(mem.addr(s[0].nspinning), -1);
+        pollWake();
+        return;
+    }
+    if activeWorkers() < s[0].target && newWorker(true) { return; }
+    core.atomicAdd(mem.addr(s[0].nspinning), -1);
+}
+
+fn activeWorkers() : int unsafe {
+    let s = sched();
+    core.atomicLoad(mem.addr(s[0].nworkers)) - core.atomicLoad(mem.addr(s[0].nidle)) - core.atomicLoad(mem.addr(s[0].nblocked))
+}
+
+// ---------------------------------------------------------------- workers
+
+fn workerMain(*u8 arg) : *u8 unsafe {
+    let w = mem.cast<Worker>(arg);
+    tlsSet(arg);
+    ctxThreadInit(w);
+    loop {
+        let f = findWork(w);
+        runFiber(w, f);
+    }
+}
+
+fn runFiber(*Worker w, *Fiber f) unsafe {
+    if w[0].spinning != 0 {
+        w[0].spinning = 0;
+        // the last spinner found work: let another look for more
+        if core.atomicAdd(mem.addr(sched()[0].nspinning), -1) == 1 { wakeWorker(); }
+    }
+    w[0].cur = f;
+    core.atomicAdd(mem.addr(w[0].tick), 1);
+    ctxSwitchIn(w, f);
+    // back on the worker's own stack
+    ctxCheck(f);
+    w[0].cur = mem.null<Fiber>();
+    let after = w[0].after;
+    w[0].after = 0;
+    if after == AFTER_PARK {
+        if !mem.isNull(w[0].afterLock) { spinUnlock(w[0].afterLock); }
+        let word = core.atomicLoad(mem.addr(f[0].word));
+        if word & 3 != FS_WAITING || !core.atomicCas(mem.addr(f[0].word), word, (word & -4) | FS_PARKED) {
+            // woken before it was parked
+            rqPut(w, f);
+        }
+    } else if after == AFTER_YIELD {
+        gPutList(f, f, 1);
+    } else if after == AFTER_EXIT {
+        fiberRelease(f);
+    }
+    if core.atomicLoad(mem.addr(w[0].handoff)) == 2 {
+        // the monitor counted this worker as blocked: it is back
+        core.atomicStore(mem.addr(w[0].handoff), 0);
+        core.atomicAdd(mem.addr(sched()[0].nblocked), -1);
+    }
+}
+
+// findWork returns the next fiber for w, waiting for one if there is none.
+fn findWork(*Worker w) : *Fiber unsafe {
+    let s = sched();
+    loop {
+        // more workers running than cores (one came back from blocking):
+        // this one goes idle
+        if w[0].spinning == 0 && activeWorkers() > s[0].target {
+            idleWait(w, false);
+            continue;
+        }
+        runTimers();
+        // now and then the global queue first, so it is never starved
+        if core.atomicLoad(mem.addr(w[0].tick)) % 61 == 0 {
+            let g = gGet(w);
+            if !mem.isNull(g) { return g; }
+        }
+        var f = rqGet(w);
+        if !mem.isNull(f) { return f; }
+        f = gGet(w);
+        if !mem.isNull(f) { return f; }
+        f = pollReadyNow(w);
+        if !mem.isNull(f) { return f; }
+        // look for work to steal, as one of a few spinning workers
+        if w[0].spinning == 0 && 2 * core.atomicLoad(mem.addr(s[0].nspinning)) < activeWorkers() {
+            w[0].spinning = 1;
+            core.atomicAdd(mem.addr(s[0].nspinning), 1);
+        }
+        if w[0].spinning != 0 {
+            f = stealWork(w);
+            if !mem.isNull(f) { return f; }
+            w[0].spinning = 0;
+            core.atomicAdd(mem.addr(s[0].nspinning), -1);
+            // re-check after dropping out of spinning, or work readied
+            // meanwhile could wait for a worker that never comes
+            if core.atomicLoad(mem.addr(s[0].gLen)) > 0 || anyQueued() {
+                w[0].spinning = 1;
+                core.atomicAdd(mem.addr(s[0].nspinning), 1);
+                continue;
+            }
+        }
+        idleWait(w, true);
+    }
+}
+
+fn stealWork(*Worker w) : *Fiber unsafe {
+    let n = core.atomicLoad(mem.addr(sched()[0].nworkers));
+    var round = 0;
+    while round < 4 {
+        var r = w[0].rng;
+        r = r ^ (r << 13);
+        r = r ^ (r >> 7);
+        r = r ^ (r << 17);
+        w[0].rng = r;
+        let start = (r & 0x7fffffff) % n;
+        var i = 0;
+        while i < n {
+            let v = workerAt((start + i) % n);
+            if !mem.isNull(v) && v != w {
+                let f = rqSteal(w, v);
+                if !mem.isNull(f) { return f; }
+            }
+            i += 1;
+        }
+        let g = gGet(w);
+        if !mem.isNull(g) { return g; }
+        round += 1;
+    }
+    mem.null<Fiber>()
+}
+
+fn anyQueued() : bool unsafe {
+    let n = core.atomicLoad(mem.addr(sched()[0].nworkers));
+    var i = 0;
+    while i < n {
+        let v = workerAt(i);
+        if !mem.isNull(v) && (rqLen(v) > 0 || (core.atomicLoad(mem.addr(v[0].runnext)) != 0 && core.atomicLoad(mem.addr(v[0].handoff)) != 0)) { return true; }
+        i += 1;
+    }
+    false
+}
+
+// idleWait parks the worker until there may be work: in the poller, when
+// no other worker is there and poll is true, or on the idle condition.
+fn idleWait(*Worker w, bool poll) unsafe {
+    let s = sched();
+    core.atomicAdd(mem.addr(s[0].nidle), 1);
+    if poll && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+        var timeout = -1;
+        let next = core.atomicLoad(mem.addr(s[0].tNext));
+        if next != 0 {
+            timeout = next - nowNanos();
+            if timeout < 0 { timeout = 0; }
+        }
+        core.atomicStore(mem.addr(s[0].pollUntil), next);
+        // sockets made ready put their fibers on this worker's queue
+        pollWait(timeout);
+        core.atomicStore(mem.addr(s[0].polling), 0);
+        core.atomicAdd(mem.addr(s[0].nidle), -1);
+        if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
+        return;
+    }
+    syncLock(s[0].idle);
+    s[0].sleepers += 1;
+    var waited = 0;
+    while s[0].wakes == 0 && waited < 4 {
+        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
+        syncWaitFor(s[0].idle, 50000000);
+        waited += 1;
+    }
+    s[0].sleepers -= 1;
+    if s[0].wakes > 0 {
+        s[0].wakes -= 1;
+        // woken by wakeWorker, which counted this worker as spinning
+        w[0].spinning = 1;
+    }
+    syncUnlock(s[0].idle);
+    core.atomicAdd(mem.addr(s[0].nidle), -1);
+}
+
+// ---------------------------------------------------------------- fibers
+
+const RT_CACHE = 32; // idle fibers a worker keeps for itself
+
+fn fiberGet() : *Fiber unsafe {
+    let s = sched();
+    let w = curWorker();
+    if !mem.isNull(w) && !mem.isNull(w[0].cache) {
+        let c = w[0].cache;
+        w[0].cache = c[0].link;
+        w[0].ncache -= 1;
+        c[0].link = mem.null<Fiber>();
+        return c;
+    }
+    spinLock(mem.addr(s[0].poolLock));
+    var f = s[0].pool;
+    if !mem.isNull(f) {
+        s[0].pool = f[0].link;
+        s[0].npool -= 1;
+        spinUnlock(mem.addr(s[0].poolLock));
+        f[0].link = mem.null<Fiber>();
+        return f;
+    }
+    f = s[0].cold;
+    if !mem.isNull(f) {
+        s[0].cold = f[0].link;
+        spinUnlock(mem.addr(s[0].poolLock));
+        f[0].link = mem.null<Fiber>();
+        return f;
+    }
+    spinUnlock(mem.addr(s[0].poolLock));
+    let n = mem.cast<Fiber>(calloc(1, mem.size<Fiber>()));
+    ctxFiberInit(n);
+    n
+}
+
+// fiberRelease pools a fiber whose task finished (on its worker, after it
+// switched away). The monitor gives back the pages of idle fibers past
+// RT_FREE_STACKS (poolTrim), off the workers' path.
+fn fiberRelease(*Fiber f) unsafe {
+    let s = sched();
+    f[0].task = mem.null<TaskBlock>();
+    let w = curWorker();
+    if w[0].ncache < RT_CACHE {
+        f[0].link = w[0].cache;
+        w[0].cache = f;
+        w[0].ncache += 1;
+        return;
+    }
+    spinLock(mem.addr(s[0].poolLock));
+    f[0].link = s[0].pool;
+    s[0].pool = f;
+    s[0].npool += 1;
+    spinUnlock(mem.addr(s[0].poolLock));
+}
+
+// poolTrim gives back the stack pages of up to 512 of the least recently
+// used idle fibers past RT_FREE_STACKS; they move to the cold list.
+fn poolTrim() unsafe {
+    let s = sched();
+    if s[0].npool <= RT_FREE_STACKS { return; }
+    spinLock(mem.addr(s[0].poolLock));
+    var keep = s[0].pool;
+    var i = 1;
+    while i < RT_FREE_STACKS && !mem.isNull(keep) {
+        keep = keep[0].link;
+        i += 1;
+    }
+    if mem.isNull(keep) || mem.isNull(keep[0].link) {
+        spinUnlock(mem.addr(s[0].poolLock));
+        return;
+    }
+    // the oldest are at the end: skip to the last 512
+    var cut = keep;
+    var n = s[0].npool - RT_FREE_STACKS;
+    while n > 512 {
+        cut = cut[0].link;
+        n -= 1;
+    }
+    let first = cut[0].link;
+    cut[0].link = mem.null<Fiber>();
+    s[0].npool -= n;
+    spinUnlock(mem.addr(s[0].poolLock));
+    var f = first;
+    var last = first;
+    while !mem.isNull(f) {
+        ctxFiberCool(f);
+        last = f;
+        f = f[0].link;
+    }
+    spinLock(mem.addr(s[0].poolLock));
+    last[0].link = s[0].cold;
+    s[0].cold = first;
+    spinUnlock(mem.addr(s[0].poolLock));
+}
+
+// fiberMain is where every fiber starts: it runs tasks until the process
+// ends, going back to the pool between them.
+fn fiberMain() unsafe {
+    loop {
+        let f = curFiber();
+        let t = f[0].task;
+        taskRun(t);
+        let w = curWorker();
+        w[0].after = AFTER_EXIT;
+        ctxSwitchOut(w, f);
+    }
+}
+
+// ---------------------------------------------------------------- parking
+
+// Parker is one wait: a fiber's (f and the generation it waits as) or,
+// off the scheduler, a thread's (sync and signaled). A Waiter puts a
+// Parker in a WaitQ; several Waiters may share one Parker (waiting for
+// the first of several things).
+struct Parker {
+    *Fiber f;
+    int gen;
+    Sync sync;
+    int signaled;
+    int reason;
+}
+
+struct Waiter {
+    *Parker p;
+    *Waiter next;
+    *Waiter prev;
+    int linked;
+}
+
+struct WaitQ {
+    *Waiter head;
+    *Waiter tail;
+}
+
+fn waitqPush(*WaitQ q, *Waiter w) unsafe {
+    w[0].next = mem.null<Waiter>();
+    w[0].prev = q[0].tail;
+    if mem.isNull(q[0].tail) { q[0].head = w; } else { q[0].tail[0].next = w; }
+    q[0].tail = w;
+    w[0].linked = 1;
+}
+
+fn waitqRemove(*WaitQ q, *Waiter w) unsafe {
+    if w[0].linked == 0 { return; }
+    if mem.isNull(w[0].prev) { q[0].head = w[0].next; } else { w[0].prev[0].next = w[0].next; }
+    if mem.isNull(w[0].next) { q[0].tail = w[0].prev; } else { w[0].next[0].prev = w[0].prev; }
+    w[0].linked = 0;
+}
+
+// waitqWakeOne wakes the first waiter that is still waiting; false if
+// there was none. The caller holds the queue's lock.
+fn waitqWakeOne(*WaitQ q, int reason) : bool unsafe {
+    while !mem.isNull(q[0].head) {
+        let w = q[0].head;
+        waitqRemove(q, w);
+        if parkerWake(w[0].p, reason) { return true; }
+    }
+    false
+}
+
+fn waitqWakeAll(*WaitQ q, int reason) unsafe {
+    while !mem.isNull(q[0].head) {
+        let w = q[0].head;
+        waitqRemove(q, w);
+        parkerWake(w[0].p, reason);
+    }
+}
+
+// parkerInit readies p for one wait by the caller. Call it with the lock
+// of every queue p will join held, right before parkerWait.
+fn parkerInit(*Parker p) unsafe {
+    let f = curFiber();
+    p[0].f = f;
+    p[0].signaled = 0;
+    p[0].reason = WAKE_OK;
+    if !mem.isNull(f) {
+        let gen = (core.atomicLoad(mem.addr(f[0].word)) >> 4) + 1;
+        p[0].gen = gen;
+        core.atomicStore(mem.addr(f[0].word), (gen << 4) | FS_WAITING);
+    } else {
+        p[0].sync = syncNew();
+    }
+}
+
+// parkerWait waits until p is woken, until deadline (a nowNanos time, 0
+// for none) or, for a task and when cancellable, until it is cancelled.
+// lock (may be null) is held on entry and released once the waiter can be
+// woken. Returns why it woke (WAKE_*). The caller then takes its Waiters
+// out of their queues (those still linked) and calls parkerDone.
+fn parkerWait(*Parker p, *int lock, int deadline, bool cancellable) : int unsafe {
+    let f = p[0].f;
+    if mem.isNull(f) {
+        syncLock(p[0].sync);
+        if !mem.isNull(lock) { spinUnlock(lock); }
+        while p[0].signaled == 0 {
+            if deadline != 0 {
+                let left = deadline - nowNanos();
+                if left <= 0 {
+                    p[0].signaled = 1;
+                    p[0].reason = WAKE_TIMEOUT;
+                    break;
+                }
+                syncWaitFor(p[0].sync, left < 50000000 ? left : 50000000);
+            } else {
+                syncWait(p[0].sync);
+            }
+        }
+        let r = p[0].reason;
+        syncUnlock(p[0].sync);
+        return r;
+    }
+    // a cancel that came before WAITING was visible
+    if cancellable && taskCancelled() {
+        let word = core.atomicLoad(mem.addr(f[0].word));
+        if word & 3 == FS_WAITING && core.atomicCas(mem.addr(f[0].word), word, (word & -16) | (WAKE_CANCEL << 2) | FS_WOKEN) {
+            if !mem.isNull(lock) { spinUnlock(lock); }
+            core.atomicStore(mem.addr(f[0].word), word & -16);
+            return WAKE_CANCEL;
+        }
+    }
+    var slot = -1;
+    if deadline != 0 { timerAdd(deadline, f, p[0].gen, mem.addr(slot)); }
+    let w = curWorker();
+    w[0].after = AFTER_PARK;
+    w[0].afterLock = lock;
+    ctxSwitchOut(w, f);
+    // resumed, perhaps on another worker
+    if deadline != 0 { timerDel(mem.addr(slot)); }
+    let word = core.atomicLoad(mem.addr(f[0].word));
+    core.atomicStore(mem.addr(f[0].word), word & -16);
+    (word >> 2) & 3
+}
+
+// parkerDone ends a wait once p is in no queue any more.
+fn parkerDone(*Parker p) unsafe {
+    if mem.isNull(p[0].f) { syncFree(p[0].sync); }
+}
+
+// parkerAbandon ends a wait that parkerInit began but that did not park
+// (its Waiters, if any, already out of their queues).
+fn parkerAbandon(*Parker p) unsafe {
+    let f = p[0].f;
+    if mem.isNull(f) {
+        syncFree(p[0].sync);
+        return;
+    }
+    core.atomicStore(mem.addr(f[0].word), p[0].gen << 4);
+}
+
+// parkerWake wakes p for reason; false if it was woken already (or is
+// not waiting any more).
+fn parkerWake(*Parker p, int reason) : bool unsafe {
+    let f = p[0].f;
+    if mem.isNull(f) {
+        syncLock(p[0].sync);
+        let first = p[0].signaled == 0;
+        if first {
+            p[0].signaled = 1;
+            p[0].reason = reason;
+            syncNotify(p[0].sync);
+        }
+        syncUnlock(p[0].sync);
+        return first;
+    }
+    fiberWake(f, p[0].gen, reason)
+}
+
+// fiberWake wakes f if it still waits as generation gen.
+fn fiberWake(*Fiber f, int gen, int reason) : bool unsafe {
+    loop {
+        let word = core.atomicLoad(mem.addr(f[0].word));
+        let st = word & 3;
+        if word >> 4 != gen || (st != FS_WAITING && st != FS_PARKED) { return false; }
+        if core.atomicCas(mem.addr(f[0].word), word, (gen << 4) | (reason << 2) | FS_WOKEN) {
+            if st == FS_PARKED { ready(f, reason == WAKE_OK); }
+            return true;
+        }
+    }
+}
+
+// fiberInterrupt wakes f from whatever it waits for, as cancelled.
+fn fiberInterrupt(*Fiber f) unsafe {
+    let word = core.atomicLoad(mem.addr(f[0].word));
+    let st = word & 3;
+    if st == FS_WAITING || st == FS_PARKED { fiberWake(f, word >> 4, WAKE_CANCEL); }
+}
+
+// yield lets other tasks run before the caller continues.
+fn yield() unsafe {
+    let f = curFiber();
+    if mem.isNull(f) {
+        sysYield();
+        return;
+    }
+    let w = curWorker();
+    w[0].after = AFTER_YIELD;
+    ctxSwitchOut(w, f);
+}
+
+// ---------------------------------------------------------------- timers
+
+fn timerSwap(*Sched s, int i, int j) unsafe {
+    let a = s[0].tWhen[i];
+    s[0].tWhen[i] = s[0].tWhen[j];
+    s[0].tWhen[j] = a;
+    let b = s[0].tFiber[i];
+    s[0].tFiber[i] = s[0].tFiber[j];
+    s[0].tFiber[j] = b;
+    let c = s[0].tGen[i];
+    s[0].tGen[i] = s[0].tGen[j];
+    s[0].tGen[j] = c;
+    let d = s[0].tSlot[i];
+    s[0].tSlot[i] = s[0].tSlot[j];
+    s[0].tSlot[j] = d;
+    mem.cast<int>(bitsPtr(s[0].tSlot[i]))[0] = i;
+    mem.cast<int>(bitsPtr(s[0].tSlot[j]))[0] = j;
+}
+
+fn timerUp(*Sched s, int i0) unsafe {
+    var i = i0;
+    while i > 0 {
+        let p = (i - 1) / 2;
+        if s[0].tWhen[p] <= s[0].tWhen[i] { return; }
+        timerSwap(s, i, p);
+        i = p;
+    }
+}
+
+fn timerDown(*Sched s, int i0) unsafe {
+    var i = i0;
+    loop {
+        let l = 2 * i + 1;
+        if l >= s[0].tLen { return; }
+        var m = l;
+        if l + 1 < s[0].tLen && s[0].tWhen[l + 1] < s[0].tWhen[l] { m = l + 1; }
+        if s[0].tWhen[i] <= s[0].tWhen[m] { return; }
+        timerSwap(s, i, m);
+        i = m;
+    }
+}
+
+fn timerNextUpdate(*Sched s) unsafe {
+    core.atomicStore(mem.addr(s[0].tNext), s[0].tLen > 0 ? s[0].tWhen[0] : 0);
+}
+
+// timerAdd wakes (f, gen) with WAKE_TIMEOUT at when; slot keeps the
+// entry's heap index for timerDel (-1 once it has fired).
+fn timerAdd(int when, *Fiber f, int gen, *int slot) unsafe {
+    let s = sched();
+    spinLock(mem.addr(s[0].tlock));
+    if s[0].tLen == s[0].tCap {
+        let nc = s[0].tCap * 2;
+        s[0].tWhen = mem.cast<int>(realloc(mem.cast<u8>(s[0].tWhen), nc * 8));
+        s[0].tFiber = mem.cast<int>(realloc(mem.cast<u8>(s[0].tFiber), nc * 8));
+        s[0].tGen = mem.cast<int>(realloc(mem.cast<u8>(s[0].tGen), nc * 8));
+        s[0].tSlot = mem.cast<int>(realloc(mem.cast<u8>(s[0].tSlot), nc * 8));
+        s[0].tCap = nc;
+    }
+    let i = s[0].tLen;
+    s[0].tLen = i + 1;
+    s[0].tWhen[i] = when;
+    s[0].tFiber[i] = fiberBits(f);
+    s[0].tGen[i] = gen;
+    s[0].tSlot[i] = ptrBits(mem.cast<u8>(slot));
+    slot[0] = i;
+    timerUp(s, i);
+    let first = s[0].tWhen[0] == when;
+    timerNextUpdate(s);
+    spinUnlock(mem.addr(s[0].tlock));
+    // the poller sleeps until the earliest timer: wake it for an earlier one
+    if first && core.atomicLoad(mem.addr(s[0].polling)) != 0 {
+        let until = core.atomicLoad(mem.addr(s[0].pollUntil));
+        if until == 0 || when < until { pollWake(); }
+    }
+}
+
+fn timerRemoveAt(*Sched s, int i) unsafe {
+    let last = s[0].tLen - 1;
+    if i != last { timerSwap(s, i, last); }
+    mem.cast<int>(bitsPtr(s[0].tSlot[last]))[0] = -1;
+    s[0].tLen = last;
+    if i != last {
+        timerDown(s, i);
+        timerUp(s, i);
+    }
+}
+
+fn timerDel(*int slot) unsafe {
+    if slot[0] < 0 { return; }
+    let s = sched();
+    spinLock(mem.addr(s[0].tlock));
+    if slot[0] >= 0 { timerRemoveAt(s, slot[0]); }
+    timerNextUpdate(s);
+    spinUnlock(mem.addr(s[0].tlock));
+}
+
+// runTimers fires the timers that are due.
+fn runTimers() unsafe {
+    let s = sched();
+    let next = core.atomicLoad(mem.addr(s[0].tNext));
+    if next == 0 { return; }
+    let now = nowNanos();
+    if next > now { return; }
+    var [32]int fs;
+    var [32]int gens;
+    loop {
+        var n = 0;
+        spinLock(mem.addr(s[0].tlock));
+        while n < 32 && s[0].tLen > 0 && s[0].tWhen[0] <= now {
+            fs[n] = s[0].tFiber[0];
+            gens[n] = s[0].tGen[0];
+            timerRemoveAt(s, 0);
+            n += 1;
+        }
+        timerNextUpdate(s);
+        spinUnlock(mem.addr(s[0].tlock));
+        var i = 0;
+        while i < n {
+            fiberWake(bitsFiber(fs[i]), gens[i], WAKE_TIMEOUT);
+            i += 1;
+        }
+        if n < 32 { return; }
+    }
+}
+
+// ---------------------------------------------------------------- monitor
+
+// monitorMain fires timers when every worker is busy, and hands off the
+// work queued behind a task that has held its thread for RT_HANDOFF_NS.
+fn monitorMain(*u8 arg) : *u8 unsafe {
+    let s = sched();
+    var delay = 1000000;
+    loop {
+        sleepRaw(delay);
+        let now = nowNanos();
+        var busy = false;
+        if core.atomicLoad(mem.addr(s[0].polling)) == 0 { runTimers(); }
+        let n = core.atomicLoad(mem.addr(s[0].nworkers));
+        var i = 0;
+        while i < n {
+            let w = workerAt(i);
+            if !mem.isNull(w) {
+                let t = core.atomicLoad(mem.addr(w[0].tick));
+                if t != w[0].seenTick || mem.isNull(w[0].cur) {
+                    w[0].seenTick = t;
+                    w[0].tickAt = now;
+                } else if now - w[0].tickAt >= RT_HANDOFF_NS && core.atomicLoad(mem.addr(w[0].handoff)) == 0 {
+                    busy = true;
+                    if rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 {
+                        if core.atomicCas(mem.addr(w[0].handoff), 0, 2) {
+                            core.atomicAdd(mem.addr(s[0].nblocked), 1);
+                            wakeWorker();
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        poolTrim();
+        delay = busy ? 1000000 : 10000000;
+    }
+}
+
+// blocking runs f, which blocks its thread (a blocking C call, a long
+// computation), and first lets another thread take over this one's other
+// work. Outside a task it just runs f.
+fn blocking<T>(fn() : T f) : T unsafe {
+    let w = curWorker();
+    if mem.isNull(w) || mem.isNull(w[0].cur) { return f(); }
+    let s = sched();
+    var mine = false;
+    if core.atomicCas(mem.addr(w[0].handoff), 0, 1) {
+        mine = true;
+        core.atomicAdd(mem.addr(s[0].nblocked), 1);
+        wakeWorker();
+    }
+    let r = f();
+    if mine {
+        // the task may have moved threads while f ran; leave the count
+        // on the worker that took it
+        if core.atomicCas(mem.addr(w[0].handoff), 1, 0) { core.atomicAdd(mem.addr(s[0].nblocked), -1); }
+    }
+    r
+}
+
+// ---------------------------------------------------------------- sockets
+
+// PollDesc is the poller's record for one file descriptor or socket:
+// readiness seen while no task waited, and the tasks waiting.
+struct PollDesc {
+    int lock;
+    int fd;
+    int registered;
+    int rready;
+    int wready;
+    WaitQ rq;
+    WaitQ wq;
+    *PollDesc link;
+    PollOs os;
+}
+
+// PollTable maps descriptors to PollDescs (open addressing on fd).
+struct PollTable {
+    int lock;
+    *int keys;   // fd + 1, 0 empty, -1 deleted
+    *int vals;
+    int cap;
+    int len;
+    *PollDesc free;
+}
+
+fn pollTable() : *PollTable unsafe { core.static<PollTable>("rt.polltab") }
+
+fn pdHash(int fd, int cap) : int { ((fd >> 2) * 2654435761) & (cap - 1) }
+
+fn pdFind(*PollTable t, int fd) : int unsafe {
+    if t[0].cap == 0 { return -1; }
+    var i = pdHash(fd, t[0].cap);
+    loop {
+        let k = t[0].keys[i];
+        if k == 0 { return -1; }
+        if k == fd + 1 { return i; }
+        i = (i + 1) & (t[0].cap - 1);
+    }
+}
+
+fn pdInsert(*PollTable t, int fd, *PollDesc pd) unsafe {
+    if (t[0].len + 1) * 2 > t[0].cap {
+        let oldK = t[0].keys;
+        let oldV = t[0].vals;
+        let oldC = t[0].cap;
+        let nc = oldC == 0 ? 64 : oldC * 2;
+        t[0].keys = mem.cast<int>(calloc(nc, 8));
+        t[0].vals = mem.cast<int>(calloc(nc, 8));
+        t[0].cap = nc;
+        t[0].len = 0;
+        var i = 0;
+        while i < oldC {
+            if oldK[i] > 0 { pdInsert(t, oldK[i] - 1, mem.cast<PollDesc>(bitsPtr(oldV[i]))); }
+            i += 1;
+        }
+        if oldC > 0 {
+            free(mem.cast<u8>(oldK));
+            free(mem.cast<u8>(oldV));
+        }
+    }
+    var i = pdHash(fd, t[0].cap);
+    while t[0].keys[i] > 0 { i = (i + 1) & (t[0].cap - 1); }
+    t[0].keys[i] = fd + 1;
+    t[0].vals[i] = ptrBits(mem.cast<u8>(pd));
+    t[0].len += 1;
+}
+
+// pdGet returns fd's PollDesc, registering fd with the poller the first
+// time; null if the poller refuses it (not a pollable descriptor).
+fn pdGet(int fd) : *PollDesc unsafe {
+    let t = pollTable();
+    spinLock(mem.addr(t[0].lock));
+    let i = pdFind(t, fd);
+    if i >= 0 {
+        let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[i]));
+        spinUnlock(mem.addr(t[0].lock));
+        return pd;
+    }
+    var pd = t[0].free;
+    if mem.isNull(pd) {
+        pd = mem.cast<PollDesc>(calloc(1, mem.size<PollDesc>()));
+    } else {
+        t[0].free = pd[0].link;
+    }
+    pd[0].fd = fd;
+    pd[0].rready = 0;
+    pd[0].wready = 0;
+    pd[0].link = mem.null<PollDesc>();
+    if !pollRegister(pd) {
+        pd[0].link = t[0].free;
+        t[0].free = pd;
+        spinUnlock(mem.addr(t[0].lock));
+        return mem.null<PollDesc>();
+    }
+    pd[0].registered = 1;
+    pdInsert(t, fd, pd);
+    spinUnlock(mem.addr(t[0].lock));
+    pd
+}
+
+// pollClose forgets fd before it is closed: tasks waiting on it wake with
+// an error. Call it before closing any descriptor a task may have waited on.
+fn pollClose(int fd) unsafe {
+    if core.atomicLoad(mem.addr(sched()[0].started)) != 2 { return; }
+    let t = pollTable();
+    spinLock(mem.addr(t[0].lock));
+    let i = pdFind(t, fd);
+    if i < 0 {
+        spinUnlock(mem.addr(t[0].lock));
+        return;
+    }
+    let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[i]));
+    t[0].keys[i] = -1;
+    t[0].len -= 1;
+    spinLock(mem.addr(pd[0].lock));
+    pollDeregister(pd);
+    pd[0].registered = 0;
+    waitqWakeAll(mem.addr(pd[0].rq), WAKE_CLOSED);
+    waitqWakeAll(mem.addr(pd[0].wq), WAKE_CLOSED);
+    spinUnlock(mem.addr(pd[0].lock));
+    pd[0].link = t[0].free;
+    t[0].free = pd;
+    spinUnlock(mem.addr(t[0].lock));
+}
+
+// pollNotify records readiness the poller reported for pd and wakes its
+// waiters (onto the polling worker's queue).
+fn pollNotify(*PollDesc pd, bool r, bool w) unsafe {
+    spinLock(mem.addr(pd[0].lock));
+    if r && !waitqWakeOne(mem.addr(pd[0].rq), WAKE_OK) { pd[0].rready = 1; }
+    if w && !waitqWakeOne(mem.addr(pd[0].wq), WAKE_OK) { pd[0].wready = 1; }
+    // more readers: let them all retry (accept loops on one listener)
+    if r { waitqWakeAll(mem.addr(pd[0].rq), WAKE_OK); }
+    spinUnlock(mem.addr(pd[0].lock));
+}
+
+// waitIo waits, as a task, until fd is readable (write false) or writable,
+// until deadline (0: none). Returns WAKE_OK, WAKE_TIMEOUT, WAKE_CANCEL,
+// WAKE_CLOSED, or -1 when fd cannot be polled (the caller polls itself).
+fn waitIo(int fd, bool write, int deadline) : int unsafe {
+    let pd = pdGet(fd);
+    if mem.isNull(pd) { return -1; }
+    spinLock(mem.addr(pd[0].lock));
+    if write && pd[0].wready != 0 {
+        pd[0].wready = 0;
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
+    }
+    if !write && pd[0].rready != 0 {
+        pd[0].rready = 0;
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
+    }
+    spinUnlock(mem.addr(pd[0].lock));
+    // readiness the poller reported before this wait (or never will, as
+    // it reports changes): ask directly
+    if pollNow(fd, write) { return WAKE_OK; }
+    spinLock(mem.addr(pd[0].lock));
+    if write && pd[0].wready != 0 {
+        pd[0].wready = 0;
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
+    }
+    if !write && pd[0].rready != 0 {
+        pd[0].rready = 0;
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
+    }
+    if pd[0].registered == 0 {
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_CLOSED;
+    }
+    var Parker p;
+    var Waiter wt;
+    wt.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
+    waitqPush(q, mem.addr(wt));
+    pollArm(pd, write);
+    let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
+    if wt.linked != 0 {
+        spinLock(mem.addr(pd[0].lock));
+        waitqRemove(q, mem.addr(wt));
+        spinUnlock(mem.addr(pd[0].lock));
+    }
+    parkerDone(mem.addr(p));
+    r
+}
+
+// pollReadyNow returns a fiber made ready by sockets, without waiting,
+// unless another worker is in the poller.
+fn pollReadyNow(*Worker w) : *Fiber unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(sched()[0].started)) != 2 { return mem.null<Fiber>(); }
+    if !core.atomicCas(mem.addr(s[0].polling), 0, 1) { return mem.null<Fiber>(); }
+    pollWait(0);
+    core.atomicStore(mem.addr(s[0].polling), 0);
+    rqGet(w)
+}

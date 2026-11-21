@@ -153,16 +153,30 @@ export c fn bicPoolThread(*u8 arg) : u32 unsafe {
     0
 }
 
-export c fn bicTaskThread(*u8 arg) : u32 unsafe {
-    taskMain(arg);
+export c fn bicWorkerThread(*u8 arg) : u32 unsafe {
+    workerMain(arg);
     0
 }
 
-// threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
-// thread with an 8 MB stack, as Linux and macOS give their main thread.
+export c fn bicMonitorThread(*u8 arg) : u32 unsafe {
+    monitorMain(arg);
+    0
+}
+
+export c fn bicFnThread(*u8 arg) : u32 unsafe {
+    threadFnMain(arg);
+    0
+}
+
+// threadStart runs poolWorker (which 0), a scheduler worker (2), the
+// scheduler's monitor (3) or a startThread function (4) on a new thread
+// with an 8 MB stack, as Linux and macOS give their main thread.
 fn threadStart(int which, *u8 arg) unsafe {
     markThreaded();
-    let start = which == 0 ? core.fnAddr(bicPoolThread) : core.fnAddr(bicTaskThread);
+    var start = core.fnAddr(bicPoolThread);
+    if which == 2 { start = core.fnAddr(bicWorkerThread); }
+    if which == 3 { start = core.fnAddr(bicMonitorThread); }
+    if which == 4 { start = core.fnAddr(bicFnThread); }
     // STACK_SIZE_PARAM_IS_A_RESERVATION
     let h = CreateThread(mem.null<u8>(), 8388608, start, arg, 65536, mem.null<u32>());
     if !mem.isNull(h) { CloseHandle(h); }

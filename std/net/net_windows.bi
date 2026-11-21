@@ -67,7 +67,11 @@ fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsaf
     int(wsRecvfrom(sockH(fd), buf, ioLen(n), flags, addr, mem.cast<i32>(len)))
 }
 
-fn c_close(i32 fd) : i32 unsafe { wsClose(sockH(fd)) }
+// c_close closes a socket, first waking any task waiting on it.
+fn c_close(i32 fd) : i32 unsafe {
+    core.pollClose(int(fd));
+    wsClose(sockH(fd))
+}
 
 fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 unsafe {
     wsSetsockopt(sockH(fd), level, name, val, i32.wrap(int(len)))
