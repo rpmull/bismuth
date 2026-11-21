@@ -460,12 +460,12 @@ fn cfnArch(ref rt.Ctx c, ref rt.T t, str arch) {
         if img == null { return; }
         let exe = "{dir}/prog";
         if !rt.writeExe(ref t, exe, img) { return; }
-        let argv = rt.arm64Command(c, exe, [so]);
-        if argv == null {
+        let cm = rt.arm64Command(c, exe, [so]);
+        if cm == null {
             ref t.skip("no qemu-aarch64 to run arm64 code");
             return;
         }
-        out = rt.combined(rt.cmd(argv));
+        out = rt.combined(cm);
     }
     if !out.ok() {
         ref t.fatal("{out.status()}\n{out.out}");

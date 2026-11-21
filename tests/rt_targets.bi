@@ -202,9 +202,9 @@ fn testARM64LinuxImages(ref rt.Ctx c, ref rt.T t) {
         let dir = rt.tempDir(ref c);
         let exe = "{dir}/prog";
         if !rt.writeExe(ref t, exe, img) { return; }
-        let argv = rt.arm64Command(c, exe, []);
-        if argv == null { continue; }   // no arm64 host or qemu-aarch64 here
-        var cm = rt.cmd(argv);
+        let maybeCmd = rt.arm64Command(c, exe, []);
+        if maybeCmd == null { continue; }   // no arm64 host or qemu-aarch64 here
+        var cm = maybeCmd;
         cm.dir = rt.dirOf(f);
         let r = rt.output(cm);
         rt.removeAll(dir);

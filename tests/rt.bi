@@ -477,15 +477,17 @@ fn bicRun(view Ctx c, str dir, view List<str> flags, str file, view List<str> ar
     combined(cm)
 }
 
-// arm64Command is the command line that runs an arm64 Linux executable
-// here: itself on an arm64 Linux host, else under qemu-aarch64 with the
-// aarch64-linux-gnu sysroot; null when neither is possible.
-fn arm64Command(view Ctx c, str exe, view List<str> args) : List<str>? {
+// arm64Command is the command that runs an arm64 Linux executable here:
+// itself on an arm64 Linux host, else under qemu-aarch64 with the
+// aarch64-linux-gnu sysroot (also named in QEMU_LD_PREFIX, so the
+// programs it starts, which binfmt_misc hands to qemu, find their loader
+// too); null when neither is possible.
+fn arm64Command(view Ctx c, str exe, view List<str> args) : Cmd? {
     var argv = List<str>();
     if c.goos == "linux" && c.goarch == "arm64" {
         ref argv.push(exe);
         ref argv.append(args);
-        return argv;
+        return cmd(argv);
     }
     let q = lookPath("qemu-aarch64");
     if q == null { return null; }
@@ -496,7 +498,9 @@ fn arm64Command(view Ctx c, str exe, view List<str> args) : List<str>? {
     ref argv.push(sysroot);
     ref argv.push(exe);
     ref argv.append(args);
-    argv
+    var cm = cmd(argv);
+    ref cm.env.push("QEMU_LD_PREFIX={sysroot}");
+    cm
 }
 
 // writeExe writes an executable image (mode 0755).
