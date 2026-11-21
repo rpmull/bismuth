@@ -251,12 +251,12 @@ fn readSome(int h, str name, ref List<u8> buf, int max) : int ! ProcessError uns
     var [65536]u8 tmp;
     let n = sysRead(h, mem.cast<u8>(mem.addr(tmp)), max < 65536 ? max : 65536);
     if n < 0 { return ProcessError.Io("{name}: read failed"); }
+    if n == 0 { return 0; }
+    // one copy into the list's storage, not a push per byte
     ref buf.reserve(n);
-    var i = 0;
-    while i < n {
-        ref buf.push(tmp[i]);
-        i += 1;
-    }
+    let d = buf.asSlice().data();
+    core.memcpy(mem.offset(d, buf.len()), mem.cast<u8>(mem.addr(tmp)), n);
+    mem.write(mem.addr(buf), 0, List<u8>.fromRaw(d, buf.len() + n, buf.capacity()));
     n
 }
 
