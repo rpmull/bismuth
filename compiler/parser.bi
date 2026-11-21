@@ -1237,7 +1237,18 @@ impl Parser {
         let n = ref tr.node(ast.N_LET, self.pos());
         tr.c[n] = if self.kind() == lexer.K_VAR { 1 } else { 0 };
         ref self.adv();
+        // `let (A, B) name = ...` is a typed binding with a tuple (or
+        // parenthesised) type; `let (a, b) = ...` unpacks a tuple
+        var tupleType = false;
         if self.kind() == lexer.P_LPAREN {
+            let save = self.p;
+            let saveN = self.errCount();
+            let t = ref self.typ(ref tr);
+            tupleType = self.errCount() == saveN && self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI);
+            self.p = save;
+            ref self.restoreErrors(saveN);
+        }
+        if self.kind() == lexer.P_LPAREN && !tupleType {
             // tuple destructuring
             ref self.adv();
             var names = List<int>();

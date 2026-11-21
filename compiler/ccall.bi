@@ -961,7 +961,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
 
-        } else if refMarked(c, call) && via.len() == 0 {
+        } else if refMarked(c, call) {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
     }
