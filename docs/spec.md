@@ -210,6 +210,8 @@ With no return type, the function returns `void`:
 fn reset(ref Player p) { p.hp = 100; }
 ```
 
+Such a function's `return` takes no value: `return 5;` in it is an error. `return f();` is allowed when `f` itself returns `void`.
+
 ### Default and named arguments
 
 ```bismuth
