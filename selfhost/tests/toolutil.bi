@@ -132,3 +132,7 @@ fn compileFile(view str file, view str target, ref str diags) : ir.Module {
     if c.hasErrors() { diags = c.formatDiags(); }
     m
 }
+
+// hostOS is the OS the tests run on (Go's runtime.GOOS, folded to linux,
+// windows or darwin).
+fn hostOS() : str { osys.hostOS() }

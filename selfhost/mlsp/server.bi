@@ -299,9 +299,24 @@ impl Server {
             if isReq { self.reply(m.id, fail(rpc.CODE_NOT_INITIALIZED, "not initialized")); }
             return;
         }
-        let p = m.v["params"];
+        var known = false;
+        let res = ref self.handle(m.method, m.v["params"], ref known);
+        if !known {
+            if isReq { self.reply(m.id, fail(rpc.CODE_METHOD_NOT_FOUND, "unsupported method {m.method}")); }
+            return;
+        }
+        if !isReq {
+            if res.isErr { self.logf("{m.method}: {res.msg}"); }
+            return;
+        }
+        self.reply(m.id, res);
+    }
+
+    // handle runs the handler of method mt with params p and returns its
+    // result; known is false for a method the server doesn't handle.
+    fn handle(ref self, view str mt, view json.Value p, ref bool known) : Result {
+        known = true;
         var res = none();
-        let mt = m.method;
         if mt == "initialize" { res = ref self.initialize(p); }
         else if mt == "initialized" || mt == "$/cancelRequest" || mt == "$/setTrace" { res = none(); }
         else if mt == "shutdown" { res = ref self.shutdownReq(); }
@@ -326,15 +341,8 @@ impl Server {
         else if mt == "textDocument/rename" { res = ref self.rename(p); }
         else if mt == "textDocument/inlayHint" { res = ref self.inlayHint(p); }
         else if mt == "textDocument/semanticTokens/full" { res = ref self.semanticTokens(p); }
-        else {
-            if isReq { self.reply(m.id, fail(rpc.CODE_METHOD_NOT_FOUND, "unsupported method {mt}")); }
-            return;
-        }
-        if !isReq {
-            if res.isErr { self.logf("{mt}: {res.msg}"); }
-            return;
-        }
-        self.reply(m.id, res);
+        else { known = false; }
+        res
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -391,7 +399,7 @@ impl Server {
     // else this machine's, as bic builds by default.
     fn targetOS(view self) : str {
         if self.target != "" { return "{self.target}"; }
-        "linux"
+        hostOS()
     }
 
     fn shutdownReq(ref self) : Result {
@@ -584,13 +592,24 @@ impl Server {
 
     // publish analyzes one document and sends its diagnostics.
     fn publish(ref self, view str uri) {
+        var send = false;
+        let params = ref self.publishParams(uri, ref send);
+        if send { self.notify("textDocument/publishDiagnostics", params); }
+    }
+
+    // publishParams are the params of the publishDiagnostics notification
+    // for one document; send is false when it has none to send (not open,
+    // not a .bi file, or a std file).
+    fn publishParams(ref self, view str uri, ref bool send) : str {
+        send = false;
         let i = self.docIndex(uri);
-        if i < 0 { return; }
+        if i < 0 { return ""; }
         let d = self.docs[i];
-        if !d.path.endsWith(".bi") || self.isStdPath(d.path) { return; }
+        if !d.path.endsWith(".bi") || self.isStdPath(d.path) { return ""; }
         let ai = ref self.analysis(d, false);
         let diags = self.diagnostics(d, ai);
-        self.notify("textDocument/publishDiagnostics", "\{\"diagnostics\":{diags},\"uri\":{rpc.jstr(uri)},\"version\":{d.version}}");
+        send = true;
+        "\{\"diagnostics\":{diags},\"uri\":{rpc.jstr(uri)},\"version\":{d.version}}"
     }
 
     fn diagnostics(view self, view Doc d, int ai) : str {
@@ -1166,6 +1185,14 @@ impl Server {
 fn nodeLocOf(view eanalysis.Analysis a, int n) : eanalysis.Loc {
     var b = a;
     ref b.nodeLoc(n)
+}
+
+// hostOS is the OS this server runs on (Go's runtime.GOOS, folded to
+// linux, windows or darwin).
+fn hostOS() : str {
+    if (os.env("OS") ?? "") == "Windows_NT" { return "windows"; }
+    if fs.exists("/System/Library/CoreServices") { return "darwin"; }
+    "linux"
 }
 
 // targetOS names a target as std.Source does ("" is this machine's).
