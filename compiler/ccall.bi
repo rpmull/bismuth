@@ -946,6 +946,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
             if c.hasFlag(call, checker.NF_SAFE) {
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
+
         } else if refMarked(c, call) && via.len() == 0 {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
@@ -956,6 +957,17 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         ref c.setConv(c.tr.a[m], cands.owner[pick]);
     }
     let t = callDecl(ref c, call, fd, cands.env[pick], selfT, want);
+    if m >= 0 && c.tr.c[fd] == ast.M_REF {
+        // a lambda handed to a mutating method may be kept in the receiver
+        // (push, set, a field): checked once the arguments are
+        let root = cstmt.rootSym(c, c.tr.a[m]);
+        let rt = c.tyOf(c.tr.a[m]);
+        var ai = 0;
+        while root >= 0 && rt >= 0 && ai < c.tr.count(call) {
+            cexpr.storeCheck(ref c, callArg(c, call, ai), root, call, rt);
+            ai += 1;
+        }
+    }
     if m >= 0 {
         c.nKind[call] = checker.CK_METHOD;
         if recv >= 0 && c.ty.kind[recv] == types.T_STRUCT && !c.hasFlag(call, checker.NF_SUPER) {

@@ -420,6 +420,7 @@ fn checkAssign(ref checker.Checker c, int v) {
     if op == lexer.P_ASSIGN {
         cexpr.check(ref c, r, lt);
         cexpr.coerce(ref c, r, lt, false);
+        cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
         return;
     }
     let bop = assignBaseOp(op);
