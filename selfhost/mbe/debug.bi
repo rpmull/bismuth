@@ -43,18 +43,33 @@ fn newFnDebug(int fi, int start, debugvars.Tracker vars) : FnDebug {
     d
 }
 
+// The hooks work on either assembler (x86-64 or AArch64, Go's mark
+// closure): both keep labels as a table of code offsets, so a hook takes
+// that table and the current code position (the *At forms; the plain ones
+// take the x86-64 assembler).
+
 // mark binds a new label at the current code position.
 fn mark(ref asm.Asm a) : int {
-    let l = ref a.newLabel();
-    ref a.bind(l);
-    l
+    let pos = a.buf.len();
+    markAt(ref a.labels, pos)
+}
+
+// markAt binds a new label at code position pos of the label table.
+fn markAt(ref List<int> labels, int pos) : int {
+    ref labels.push(pos);
+    labels.len() - 1
 }
 
 // line records that the code emitted next comes from p.
 fn line(ref FnDebug d, ref asm.Asm a, int p) {
+    let pos = a.buf.len();
+    lineAt(ref d, ref a.labels, pos, p);
+}
+
+fn lineAt(ref FnDebug d, ref List<int> labels, int pos, int p) {
     if !d.on || !ir.posKnown(p) || ir.sameLine(p, d.last) { return; }
     d.last = p;
-    ref d.rowLabel.push(mark(ref a));
+    ref d.rowLabel.push(markAt(ref labels, pos));
     ref d.rowPos.push(p);
 }
 
@@ -63,7 +78,14 @@ fn isStdFile(view str name) : bool { name.len() > 4 && name.sub(0, 4) == "std/" 
 // debugInfo describes the compiled functions for mdbg (labels are turned
 // into final code offsets by the finished assembler).
 fn debugInfo(view List<FnDebug> fns, view asm.Asm a, view ir.Module m, str compDir, str name, int codeSize) : dbg.Info {
+    debugInfoAt(fns, a.labels, dbg.AMD64, m, compDir, name, codeSize)
+}
+
+// debugInfoAt is debugInfo for the label table of a finished assembler
+// for arch (dbg.AMD64 or dbg.ARM64).
+fn debugInfoAt(view List<FnDebug> fns, view List<int> labels, int arch, view ir.Module m, str compDir, str name, int codeSize) : dbg.Info {
     var info = dbg.newInfo();
+    info.arch = arch;
     info.producer = "bic (Bismuth)";
     info.codeSize = codeSize;
     info.compDir = compDir;
@@ -72,13 +94,13 @@ fn debugInfo(view List<FnDebug> fns, view asm.Asm a, view ir.Module m, str compD
         let f = m.funcs[d.fi];
         var df = dbg.Func {
             name: f.name, file: dfile(ref info, ref fileIdx, m, ir.posFile(f.pos)), line: ir.posLine(f.pos),
-            lo: a.labelOffset(d.start), hi: a.labelOffset(d.end), external: f.linkage == ir.LINK_EXPORT, artificial: !ir.posKnown(f.pos),
+            lo: labels[d.start], hi: labels[d.end], external: f.linkage == ir.LINK_EXPORT, artificial: !ir.posKnown(f.pos),
             lAddr: List<int>(), lFile: List<int>(), lLine: List<int>(), lCol: List<int>(), vars: List<dbg.Var>(), frameSize: d.frameSize & 4294967295,
         };
         if info.name == "" && ir.posKnown(f.pos) && !isStdFile(m.fileName(ir.posFile(f.pos))) { info.name = m.fileName(ir.posFile(f.pos)); }
         var i = 0;
         while i < d.rowLabel.len() {
-            let addr = a.labelOffset(d.rowLabel[i]);
+            let addr = labels[d.rowLabel[i]];
             let p = d.rowPos[i];
             let fl = dfile(ref info, ref fileIdx, m, ir.posFile(p));
             // stable insertion by address
@@ -103,7 +125,7 @@ fn debugInfo(view List<FnDebug> fns, view asm.Asm a, view ir.Module m, str compD
         if d.vars.on && d.vars.resolved {
             var t = d.vars;
             debugvars.end(ref t, d.end);
-            df.vars = debugvars.finish(t, a, f, ref info, ref fileIdx, m);
+            df.vars = debugvars.finish(t, labels, f, ref info, ref fileIdx, m);
         }
         ref info.funcs.push(df);
     }

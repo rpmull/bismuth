@@ -23,11 +23,14 @@ import marm64.insts;
 import marm64.asm;
 import melf.elf;
 import melf.elf_arm64;
+import mdbg.dbg;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
 import mbe.emit;
 import mbe.backend;
+import mbe.debug;
+import mbe.debugvars;
 import mbe.arm64_mir as am;
 import mbe.arm64_isel as ai;
 
@@ -48,12 +51,13 @@ struct E64 {
     List<List<int>> tabTargets;
     util.StrMap galign;   // global name -> alignment
     str err;
+    debug.FnDebug dbg;    // debug information (off without)
 }
 
 fn newE64(util.StrMap galign) : E64 {
     E64 {
         frame: false, saved: List<int>(), saveArea: 0, locals: 0, realign: 0, labels: List<int>(), hasCbz: false, cbzReg: 0, cbzSz: 0,
-        tabLabel: List<int>(), tabTargets: List<List<int>>(), galign: galign, err: "",
+        tabLabel: List<int>(), tabTargets: List<List<int>>(), galign: galign, err: "", dbg: debug.noFnDebug(),
     }
 }
 
@@ -328,7 +332,7 @@ fn epilogue(view E64 e, ref asm.Asm a, view mir.MFunc mf) {
 
 fn lbl(view E64 e, view mir.MFunc mf, int b) : int { e.labels[emit.resolve(mf, b)] }
 
-fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view List<bool> used) {
+fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, view ir.Func f, int funcLabel, view List<bool> used) {
     layoutFrame(ref e, ref mf, used);
     if e.err != "" { return; }
     e.labels = util.ints(mf.bl.len(), -1);
@@ -341,12 +345,17 @@ fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view List
     ref a.align(16);
     ref a.bind(funcLabel);
     prologue(ref e, ref a, mf);
+    if e.dbg.on {
+        e.dbg.frameSize = 16 + e.saveArea + e.locals;
+        debugvars.prologueDone(ref e.dbg, mf, f);
+    }
     let start = emit.resolve(mf, mf.blocks[0]);
     if emitted.len() == 0 || emitted[0] != start { ref a.bLabel(lbl(e, mf, start)); }
     var bi = 0;
     while bi < emitted.len() {
         let b = emitted[bi];
         ref a.bind(e.labels[b]);
+        debugvars.blockAt(ref e.dbg, ref a.labels, a.len(), b);
         var n = mf.bl[b].insts.len();
         e.hasCbz = false;
         if n > 0 && a64CbzCompare(mf, mf.bl[b].insts[n - 1], mf.bl[b].term) {
@@ -358,11 +367,14 @@ fn emitFunc(ref E64 e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view List
         }
         var k = 0;
         while k < n {
+            debug.lineAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].insts[k].pos);
+            debugvars.instAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].insts[k]);
             inst(ref e, ref a, mf, mf.bl[b].insts[k]);
             k += 1;
         }
         var next = -1;
         if bi + 1 < emitted.len() { next = emitted[bi + 1]; }
+        debugvars.endBlockAt(ref e.dbg, ref a.labels, a.len(), b);
         term(ref e, ref a, mf, b, next);
         bi += 1;
     }
@@ -635,6 +647,7 @@ fn bcond(view E64 e, ref asm.Asm a, int c, int l) {
 }
 
 fn term(ref E64 e, ref asm.Asm a, view mir.MFunc mf, int b, int next) {
+    debug.lineAt(ref e.dbg, ref a.labels, a.len(), mf.bl[b].term.pos);
     let t = mf.bl[b].term;
     if t.kind == mir.T_JMP {
         if !isNext(mf, next, t.succs[0]) { ref a.bLabel(lbl(e, mf, t.succs[0])); }
@@ -836,6 +849,7 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
     }
     var extStart = List<int>();
     var extEnd = List<int>();
+    var dfs = List<debug.FnDebug>();
     for fi in defined {
         isel.reset(ref ms.fb, m.funcs[fi]);
         ms.fb.err = "";
@@ -844,12 +858,22 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
             err = ms.fb.err;
             return List<u8>();
         }
+        var tracker = debugvars.noTracker();
+        if opts.debugInfo {
+            tracker = debugvars.trackVars(ms.fb, m.funcs[fi]);
+            ms.fb.mf.trackSpills = tracker.on;
+        }
         var colors = List<int>();
         let used = regalloc.allocate(ref ms.fb.mf, true, ref colors);
+        if tracker.on { tracker.colors = colors; }
         if opts.dumpMIR { eprint(ms.fb.mf.toString()); }
         var e = newE64(galign);
         let start = ms.fb.funcLabel.get(m.funcs[fi].name);
-        emitFunc(ref e, ref a, ref ms.fb.mf, start, used);
+        if opts.debugInfo {
+            e.dbg = debug.newFnDebug(fi, start, tracker);
+            e.dbg.typeSize = m.dbgTypes.size;
+        }
+        emitFunc(ref e, ref a, ref ms.fb.mf, m.funcs[fi], start, used);
         if e.err != "" {
             err = e.err;
             return List<u8>();
@@ -857,6 +881,12 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         if a.err != "" { panic("backend: {m.funcs[fi].name}: internal error: {a.err}"); }
         ref extStart.push(a.labelOffset(start));
         ref extEnd.push(a.len());
+        if e.dbg.on {
+            let end = ref a.newLabel();
+            ref a.bind(end);
+            e.dbg.end = end;
+            ref dfs.push(e.dbg);
+        }
     }
     ref a.finish();
     if a.err != "" {
@@ -870,6 +900,11 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
     p.entry = entry;
     p.interp = opts.interp;
     p.runPath = opts.runPath;
+    if opts.debugInfo {
+        p.hasDebug = true;
+        p.debug = debug.debugInfoAt(dfs, a.labels, dbg.ARM64, m, opts.compDir, opts.name, a.buf.len());
+        p.debug.types = m.dbgTypes;
+    }
     i = 0;
     while i < defined.len() {
         let f = m.funcs[defined[i]];

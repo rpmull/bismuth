@@ -369,41 +369,58 @@ fn prologueDone(ref debug.FnDebug d, view mir.MFunc mf, view ir.Func f) {
 }
 
 fn block(ref debug.FnDebug d, ref asm.Asm a, int h) {
+    let pos = a.buf.len();
+    blockAt(ref d, ref a.labels, pos, h);
+}
+
+fn inst(ref debug.FnDebug d, ref asm.Asm a, view mir.Inst x) {
+    let pos = a.buf.len();
+    instAt(ref d, ref a.labels, pos, x);
+}
+
+fn endBlock(ref debug.FnDebug d, ref asm.Asm a, int h) {
+    let pos = a.buf.len();
+    endBlockAt(ref d, ref a.labels, pos, h);
+}
+
+// The *At hooks take the emitting assembler's label table and code
+// position (see debug.bi).
+
+fn blockAt(ref debug.FnDebug d, ref List<int> labels, int pos, int h) {
     if !d.on || !d.vars.on { return; }
     d.vars.here = -1;
-    d.vars.hasPrev = false;
     var st = d.vars.blockIn[h];
     var i = 0;
     while i < st.len() {
         if st[i] < 0 { st[i] = -1; }
         i += 1;
     }
-    set(ref d.vars, ref a, st);
+    set(ref d.vars, ref labels, pos, st);
 }
 
-fn inst(ref debug.FnDebug d, ref asm.Asm a, view mir.Inst x) {
+fn instAt(ref debug.FnDebug d, ref List<int> labels, int pos, view mir.Inst x) {
     if !d.on || !d.vars.on { return; }
     d.vars.here = -1;
     var st = d.vars.cur;
     if d.vars.hasPrev { kill(d.vars, ref st, d.vars.prev); }
     apply(d.vars, ref st, beforeOf(d.vars, x.id));
-    set(ref d.vars, ref a, st);
+    set(ref d.vars, ref labels, pos, st);
     d.vars.prev = x;
     d.vars.hasPrev = true;
 }
 
-fn endBlock(ref debug.FnDebug d, ref asm.Asm a, int h) {
+fn endBlockAt(ref debug.FnDebug d, ref List<int> labels, int pos, int h) {
     if !d.on || !d.vars.on { return; }
     d.vars.here = -1;
     var st = d.vars.cur;
     if d.vars.hasPrev { kill(d.vars, ref st, d.vars.prev); }
     apply(d.vars, ref st, d.vars.atEnd[h]);
-    set(ref d.vars, ref a, st);
+    set(ref d.vars, ref labels, pos, st);
     d.vars.hasPrev = false;
 }
 
 // set moves to state st at the current code position.
-fn set(ref Tracker t, ref asm.Asm a, view List<int> st) {
+fn set(ref Tracker t, ref List<int> labels, int pos, view List<int> st) {
     var v = 0;
     while v < st.len() {
         let i = st[v];
@@ -412,14 +429,14 @@ fn set(ref Tracker t, ref asm.Asm a, view List<int> st) {
             continue;
         }
         if t.openOn[v] {
-            let l = label(ref t, ref a);
+            let l = label(ref t, ref labels, pos);
             ref t.rStart[v].push(t.openStart[v]);
             ref t.rEnd[v].push(l);
             ref t.rVal[v].push(t.openVal[v]);
             t.openOn[v] = false;
         }
         if i >= 0 {
-            let l = label(ref t, ref a);
+            let l = label(ref t, ref labels, pos);
             t.openOn[v] = true;
             t.openStart[v] = l;
             t.openVal[v] = i;
@@ -429,8 +446,8 @@ fn set(ref Tracker t, ref asm.Asm a, view List<int> st) {
     }
 }
 
-fn label(ref Tracker t, ref asm.Asm a) : int {
-    if t.here < 0 { t.here = debug.mark(ref a); }
+fn label(ref Tracker t, ref List<int> labels, int pos) : int {
+    if t.here < 0 { t.here = debug.markAt(ref labels, pos); }
     t.here
 }
 
@@ -454,7 +471,7 @@ fn sameLoc(view dbg.Loc a, view dbg.Loc b) : bool {
 
 // finish returns the variables with their locations over code offsets;
 // files maps the variables' position files (Go's file callback).
-fn finish(view Tracker t, view asm.Asm a, view ir.Func f, ref dbg.Info info, ref util.IntMap fileIdx, view ir.Module m) : List<dbg.Var> {
+fn finish(view Tracker t, view List<int> labels, view ir.Func f, ref dbg.Info info, ref util.IntMap fileIdx, view ir.Module m) : List<dbg.Var> {
     var out = List<dbg.Var>();
     var v = 0;
     while v < t.varSlot.len() {
@@ -472,8 +489,8 @@ fn finish(view Tracker t, view asm.Asm a, view ir.Func f, ref dbg.Info info, ref
         }
         var r = 0;
         while r < t.rStart[v].len() {
-            let lo = a.labelOffset(t.rStart[v][r]);
-            let hi = a.labelOffset(t.rEnd[v][r]);
+            let lo = labels[t.rStart[v][r]];
+            let hi = labels[t.rEnd[v][r]];
             if eval.ule(hi, lo) {
                 r += 1;
                 continue;
