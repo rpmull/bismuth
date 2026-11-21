@@ -27,6 +27,8 @@ import tests.icon_icon;
 import tests.comp_analysis;
 import tests.comp_fixarrows;
 import tests.comp_cinterop;
+import tests.comp_shader;
+import tests.comp_stdfamily;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -103,6 +105,11 @@ fn register(ref t.Suite s) {
     ref s.add("TestImportCWithoutCC");
     ref s.add("TestStructConsts");
     ref s.add("TestBindgenGolden");
+    ref s.add("TestShaderOutputsValidate");
+    ref s.add("TestShaderDeterministic");
+    ref s.add("TestShaderInterface");
+    ref s.add("TestShaderPrecompileHook");
+    ref s.add("TestStdFamilies");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -182,6 +189,11 @@ fn run(str name, ref t.T tt) : bool {
         "TestImportCWithoutCC" => comp_cinterop.TestImportCWithoutCC(ref tt),
         "TestStructConsts" => comp_cinterop.TestStructConsts(ref tt),
         "TestBindgenGolden" => comp_cinterop.TestBindgenGolden(ref tt),
+        "TestShaderOutputsValidate" => comp_shader.TestShaderOutputsValidate(ref tt),
+        "TestShaderDeterministic" => comp_shader.TestShaderDeterministic(ref tt),
+        "TestShaderInterface" => comp_shader.TestShaderInterface(ref tt),
+        "TestShaderPrecompileHook" => comp_shader.TestShaderPrecompileHook(ref tt),
+        "TestStdFamilies" => comp_stdfamily.TestStdFamilies(ref tt),
         _ => { return false; },
     }
     true
