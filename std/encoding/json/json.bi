@@ -23,6 +23,16 @@ enum Value {
     Object(List<Member> members),
 }
 
+// What a reader's peekKind says comes next; the compiler's code for enums
+// with data relies on KIND_STR being 4.
+const KIND_NULL = 0;
+const KIND_BOOL = 1;
+const KIND_INT = 2;
+const KIND_FLOAT = 3;
+const KIND_STR = 4;
+const KIND_ARRAY = 5;
+const KIND_OBJECT = 6;
+
 // Member is one key and value of an object.
 struct Member {
     str key;
@@ -274,7 +284,194 @@ impl Value {
 
     // toJson is stringify(self).
     fn toJson(view self) : str { stringify(self) }
+
+    // equals compares deeply, as JSON means it: numbers by value (1 and
+    // 1.0 are equal), objects as sets of members whatever their order
+    // (with a repeated key, the last one counts), arrays element by element.
+    fn equals(view self, view Value o) : bool unsafe {
+        match self {
+            Null => o.isNull(),
+            Bool(b) => match o { Bool(c) => b == c, _ => false },
+            Int(i) => match o {
+                Int(j) => i == j,
+                Float(g) => f64(i) == g && (floatToInt(g) ?? (i == 0 ? 1 : 0)) == i,
+                _ => false,
+            },
+            Float(f) => match o {
+                Float(g) => f == g,
+                Int(j) => f64(j) == f && (floatToInt(f) ?? (j == 0 ? 1 : 0)) == j,
+                _ => false,
+            },
+            Str(s) => match o { Str(t) => s == t, _ => false },
+            Array(a) => match o {
+                Array(b) => {
+                    if a.len != b.len { return false; }
+                    var i = 0;
+                    while i < a.len {
+                        if !a[i].equals(b[i]) { return false; }
+                        i += 1;
+                    }
+                    true
+                },
+                _ => false,
+            },
+            Object(ms) => match o {
+                Object(ns) => {
+                    // every key of each side, with the last value, matches on the other
+                    for m in ms.asSlice() {
+                        if !o.has(m.key) || !self.slot(m.key)[0].equals(o.slot(m.key)[0]) { return false; }
+                    }
+                    for m in ns.asSlice() { if !self.has(m.key) { return false; } }
+                    true
+                },
+                _ => false,
+            },
+        }
+    }
+
+    // get is a copy of the member key, or null when there is none.
+    fn get(view self, view str key) : Value? unsafe {
+        if !self.has(key) { return null; }
+        self.slot(key)[0]
+    }
+
+    // pointer follows an RFC 6901 JSON Pointer ("/nodes/0/name", with ~1
+    // for "/" and ~0 for "~" in keys) and gives a copy of what it names,
+    // or null. "" is the whole value.
+    fn pointer(view self, view str ptr) : Value? unsafe {
+        if ptr.isEmpty() { return self; }
+        if !ptr.startsWith("/") { return null; }
+        var cur = mem.addr(self);
+        var first = true;
+        for raw in ptr.split("/") {
+            if first {
+                first = false;
+                continue;
+            }
+            let tok = raw.replace("~1", "/").replace("~0", "~");
+            if cur[0].isObject() {
+                if !cur[0].has(tok) { return null; }
+                cur = cur[0].slot(tok);
+            } else if cur[0].isArray() {
+                let ix = tok.parseInt().or(-1);
+                if ix < 0 || ix >= cur[0].len() || (tok.len() > 1 && tok.startsWith("0")) { return null; }
+                cur = cur[0].slot(ix);
+            } else {
+                return null;
+            }
+        }
+        cur[0]
+    }
+
+    // serialize writes the value to any core.serialize writer, so a Value
+    // can be a field of a struct that encode writes (any JSON goes there).
+    fn serialize<W>(view self, ref W w) {
+        match self {
+            Null => ref w.writeNull(),
+            Bool(b) => ref w.writeBool(b),
+            Int(i) => ref w.writeInt(i),
+            Float(f) => ref w.writeFloat(f, false),
+            Str(s) => ref w.writeStr(s),
+            Array(items) => {
+                ref w.beginArray(items.len);
+                for x in items.asSlice() { x.serialize(ref w); }
+                ref w.endArray();
+            },
+            Object(ms) => {
+                ref w.beginObject(ms.len);
+                for m in ms.asSlice() {
+                    ref w.key(m.key);
+                    m.value.serialize(ref w);
+                }
+                ref w.endObject();
+            },
+        }
+    }
+
+    // deserialize reads any value from a core.deserialize reader: a Value
+    // field takes whatever JSON its member holds.
+    fn deserialize<R>(ref R r, ref Value out) : bool {
+        let k = ref r.peekKind();
+        if k == KIND_NULL {
+            ref r.readNull();
+            out = Value.Null;
+            return ref r.ok();
+        }
+        if k == KIND_BOOL {
+            var b = false;
+            if !ref r.readBool(ref b) { return false; }
+            out = Value.Bool(b);
+            return true;
+        }
+        if k == KIND_INT {
+            var i = 0;
+            if !ref r.readInt(ref i, -9223372036854775807 - 1, 9223372036854775807) { return false; }
+            out = Value.Int(i);
+            return true;
+        }
+        if k == KIND_FLOAT {
+            var f64 f = 0.0;
+            if !ref r.readFloat(ref f) { return false; }
+            out = Value.Float(f);
+            return true;
+        }
+        if k == KIND_STR {
+            var s = "";
+            if !ref r.readStr(ref s) { return false; }
+            out = Value.Str(s);
+            return true;
+        }
+        if k == KIND_ARRAY {
+            if !ref r.beginArray() { return false; }
+            var items = List<Value>();
+            while ref r.more() {
+                var x = Value.Null;
+                if !Value.deserialize(ref r, ref x) { return false; }
+                ref items.push(x);
+            }
+            if !ref r.ok() { return false; }
+            out = Value.Array(items);
+            return true;
+        }
+        if k == KIND_OBJECT {
+            if !ref r.beginObject() { return false; }
+            var ms = List<Member>();
+            while ref r.nextKey() {
+                let key = r.key();
+                var x = Value.Null;
+                if !Value.deserialize(ref r, ref x) { return false; }
+                ref ms.push(Member { key: key, value: x });
+            }
+            if !ref r.ok() { return false; }
+            out = Value.Object(ms);
+            return true;
+        }
+        ref r.skipValue();
+        ref r.ok()
+    }
 }
+
+// RawValue is JSON text kept as it is. A RawValue field is written out
+// verbatim by encode, and decode stores the member's text in it without
+// parsing it into anything, to be decoded later or passed on unchanged.
+struct RawValue {
+    str text = "null";
+
+    // value parses the text.
+    fn value(view self) : Value ! JsonError { parse(self.text) }
+
+    fn serialize<W>(view self, ref W w) { ref w.writeRaw(self.text); }
+
+    fn deserialize<R>(ref R r, ref RawValue out) : bool { ref r.readRaw(ref out.text) }
+}
+
+// toValue turns anything encode can write into a Value.
+fn toValue<T>(view T value) : Value {
+    parse(encode(value)).or(Value.Null)
+}
+
+// fromValue reads a T out of a Value, as decode reads it from text.
+fn fromValue<T>(view Value v) : T ! JsonError { decode<T>(stringify(v)) }
 
 fn floatToInt(f64 f) : int? {
     // 2^63 is exact as an f64; anything at or past it doesn't fit

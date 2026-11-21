@@ -12,6 +12,7 @@ import sbuild;
 import lower;
 import bindgen;
 import srcfmt;
+import tsgen;
 import minstall.bicinstall;
 import minstall.osys;
 import mbe.arm64_emit;
@@ -48,6 +49,8 @@ usage:
                                 shader package (.bishader, for gfx.loadShader) and
                                 as SPIR-V (.spv), MSL (.metal) and HLSL (.hlsl), with
                                 DXBC (.dxbc) on Windows and a .metallib on macOS
+  bic ts    [-o file.d.ts] file.bi   write TypeScript declarations for the
+                                types marked @ts, as std.encoding.json writes them
   bic fmt   [-w|-l|--check] [paths...]   format source (stdin without paths)
   bic bindgen [flags] header.h   write Bismuth declarations for a C header
   bic lsp                       run the language server (bils) on stdio
@@ -278,6 +281,7 @@ fn main() {
     ref c.loadMain(file, src.or(""));
     if timing { t0 = phase("parse", t0); }
     if !c.hasErrors() { ref c.checkAll(); }
+    if cmd == "ts" { os.exit(tsMain(ref c, file, fl.out, tty)); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
     // --interp runs with the C library's heap
     if !interpret { c.allocOpt = fl.allocator; }
@@ -434,6 +438,34 @@ fn phase(view str name, int t0) : int {
     let t = core.nowNanos();
     ew("{name}: {(t - t0) / 1000000} ms\n");
     t
+}
+
+// ---------------------------------------------------------------- bic ts
+
+// tsMain writes the TypeScript declarations of a checked program's @ts
+// types to out (stdout for ""); see tsgen.
+fn tsMain(ref checker.Checker c, view str file, view str out, bool tty) : int {
+    var text = "";
+    if !c.hasErrors() { text = tsgen.generate(ref c, file); }
+    let msg = c.formatDiagsColor(tty);
+    if msg != "" { ew(msg); }
+    if c.hasErrors() {
+        ew("{c.errors} error(s)\n");
+        return 1;
+    }
+    if text == "" {
+        ew("bic: no struct, enum or type in {file} or the modules it imports is marked @ts\n");
+        return 1;
+    }
+    if out == "" {
+        printRaw(text);
+        return 0;
+    }
+    if fs.write(out, text).isErr() {
+        ew("bic: open {out}: cannot write\n");
+        return 1;
+    }
+    0
 }
 
 // ---------------------------------------------------------------- bic shader
