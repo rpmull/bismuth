@@ -33,6 +33,12 @@
 // submits the frame and presents it. Two frames are in flight: a dynamic
 // buffer has a copy per frame, and uniforms go through a per-frame ring.
 //
+// Compute passes (beginCompute, enc.dispatch) run compute pipelines over
+// storage buffers; images can have mip levels and be multisampled; a
+// sorted pass (PassDesc.sort) reorders its draws by key, pipeline and
+// bindings (sort.bi); and a pass recorded on several encoders is
+// translated on several threads where the backend can (Options.parallel).
+//
 // Backends: Vulkan 1.3 (dynamic rendering) on Linux and Windows
 // (vulkan.bi), Direct3D 12 and Direct3D 11 on Windows (d3d12_windows.bi,
 // d3d11_windows.bi), Metal on macOS (sys_darwin.bi). Every API is loaded
@@ -61,6 +67,9 @@ struct Options {
     bool    vsync = true;
     bool    depth = false;   // give the window's passes a Depth32F depth buffer
     bool    debug = false;   // the API's validation layer, where it is installed
+    int     samples = 1;     // MSAA for the window's passes: 1, 2, 4 or 8, resolved into the window at each pass's end
+    bool    parallel = true; // translate a pass's encoders on several threads where the backend can (Vulkan, D3D12, Metal)
+    bool    timing = false;  // measure each frame's GPU time with timestamp queries (Stats.gpuMs)
 }
 
 struct Color {
@@ -110,7 +119,10 @@ enum PixelFormat {
     Depth32F,
 }
 
-enum BufferUsage { Vertex, Index }
+// A Storage buffer is read and written by compute stages (Slice<T>
+// parameters) and read by any stage (view Slice<T>); a vertex or index
+// buffer made with BufferDesc.storage is one as well.
+enum BufferUsage { Vertex, Index, Storage }
 
 enum IndexType { U16, U32 }
 
@@ -132,6 +144,8 @@ enum Winding { Ccw, Cw }
 enum Compare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
 
 enum Filter { Nearest, Linear }
+// MipFilter picks between an image's mip levels: None reads level 0 only.
+enum MipFilter { None, Nearest, Linear }
 enum Wrap { Clamp, Repeat, Mirror }
 
 enum LoadAction { Clear, Load, DontCare }
@@ -151,22 +165,26 @@ fn sliceBytes<T>(Slice<T> xs) : Slice<u8> unsafe {
 
 struct BufferDesc {
     BufferUsage usage = BufferUsage.Vertex;
-    Slice<u8>   data = noBytes();     // the contents (immutable buffers need them)
+    Slice<u8>   data = noBytes();     // the contents (immutable buffers need them, storage buffers start zeroed without)
     int         size = 0;             // bytes; 0: data's length
-    bool        dynamic = false;      // written with update() each frame; a copy per frame in flight
+    bool        dynamic = false;      // written with update() each frame; a copy per frame in flight (read-only to shaders)
+    bool        storage = false;      // a vertex or index buffer that shaders also bind as a storage buffer
 }
 
 struct ImageDesc {
     int         width;
     int         height;
     PixelFormat format = PixelFormat.Rgba8;
-    Slice<u8>   data = noBytes();     // rows top to bottom, tightly packed
+    Slice<u8>   data = noBytes();     // level 0's rows top to bottom, tightly packed
     bool        renderTarget = false; // a pass can draw into it (color or depth)
+    int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
+    int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
 }
 
 struct SamplerDesc {
-    Filter filter = Filter.Linear;
-    Wrap   wrap = Wrap.Clamp;
+    Filter    filter = Filter.Linear;
+    Wrap      wrap = Wrap.Clamp;
+    MipFilter mipFilter = MipFilter.Linear;
 }
 
 struct PipelineDesc {
@@ -181,13 +199,22 @@ struct PipelineDesc {
     bool        depthWrite = false;
     PixelFormat colorFormat = PixelFormat.Default;
     PixelFormat depthFormat = PixelFormat.Default;
+    int         samples = 0;                     // 0: the window's (Options.samples); a pass's samples must match
+}
+
+// ComputeDesc describes a compute pipeline: a @compute stage, run by
+// enc.dispatch in compute passes (dev.beginCompute()).
+struct ComputeDesc {
+    ShaderCode compute;
 }
 
 // BindingsDesc is what one draw reads: vertex buffers by slot (the vertex
 // stage's struct parameters in order), an index buffer for drawIndexed,
 // and images and samplers by slot. A stage's texture k and sampler k
 // (its k-th Texture2D and Sampler parameters) read images[k] and
-// samplers[k], in either stage.
+// samplers[k], in either stage; its k-th storage buffer (Slice<T> or
+// view Slice<T> parameter, of either kind, in parameter order) reads
+// storage[k].
 struct BindingsDesc {
     List<Buffer>  vertex = List<Buffer>();
     List<int>     vertexOffsets = List<int>();   // bytes, per vertex buffer; missing ones are 0
@@ -195,16 +222,21 @@ struct BindingsDesc {
     int           indexOffset = 0;
     List<Image>   images = List<Image>();
     List<Sampler> samplers = List<Sampler>();
+    List<Buffer>  storage = List<Buffer>();
 }
 
 // PassDesc describes a pass: into the window's swapchain when color is
-// not set, else into a render target image.
+// not set, else into a render target image. A multisampled color target
+// resolves into resolve at the pass's end; the window's does into the
+// window.
 struct PassDesc {
     Color      clear = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     LoadAction action = LoadAction.Clear;
     Image      color = Image {};
     Image      depth = Image {};      // a Depth32F render target; the window's own with Options.depth
     f32        clearDepth = 1.0;
+    Image      resolve = Image {};    // a single-sample render target of color's size and format
+    bool       sort = false;          // draw in order of sort key (enc.setSortKey), then pipeline, then bindings
 }
 
 // Stats counts the last committed frame's work.
@@ -213,7 +245,11 @@ struct Stats {
     int encoders;
     int draws;
     int uniformBytes;
+    int dispatches;
+    f64 gpuMs;           // with Options.timing: the GPU time of the latest frame the GPU finished; -1 when not known
 }
+
+fn noStats() : Stats { Stats { passes: 0, encoders: 0, draws: 0, uniformBytes: 0, dispatches: 0, gpuMs: -1.0 } }
 
 // ---------------------------------------------------------------- pools
 
@@ -306,6 +342,7 @@ struct BufferObj {
     BufferUsage usage;
     int  size;
     bool dynamic;
+    bool storage;        // shaders may bind it as a storage buffer
     int  frameUpdated;   // the frame its last update() wrote
     *u8  be;
 }
@@ -315,6 +352,8 @@ struct ImageObj {
     int         height;
     PixelFormat format;
     bool        renderTarget;
+    int         mipLevels;
+    int         samples;
     *u8         be;
 }
 
@@ -331,7 +370,7 @@ struct ShaderObj {
 
 // UniformUse is one uniform block a pipeline's stage reads.
 struct UniformUse {
-    int stage;     // 0 vertex, 1 fragment
+    int stage;     // 0 vertex (or compute), 1 fragment
     int slot;
     int size;
     int set;       // Vulkan descriptor set and binding
@@ -340,17 +379,42 @@ struct UniformUse {
     int hlsl;      // D3D register b<hlsl>
 }
 
+// StorageUse is one storage buffer a pipeline's stage binds: the stage's
+// index-th storage parameter, read from BindingsDesc.storage[index].
+struct StorageUse {
+    int  stage;
+    int  index;
+    bool write;    // Slice<T> (read-write) rather than view Slice<T>
+    int  stride;
+    int  set;
+    int  binding;
+    int  metal;
+    int  hlsl;     // u<hlsl> when written, else t<hlsl>
+}
+
+// A compute pipeline (compute is set) keeps its stage in desc.vertex and
+// in vs; desc.fragment is the same code and fs is not set. stageCount
+// says how many of desc's stages a backend looks at.
 struct PipelineObj {
     PipelineDesc desc;
     Shader       vs;
     Shader       fs;
+    bool         compute;
     bool         ownShaders;            // made from ShaderCode: destroy them with it
     int          nuniforms;
     [16]UniformUse uniforms;
     int          nimages;               // textures read, over both stages: slots 0..nimages-1
     int          nsamplers;
     int          nbuffers;              // vertex buffers
+    int          nstorage;
+    [16]StorageUse storage;
+    int          nstorageSlots;         // BindingsDesc.storage entries read: 0..nstorageSlots-1
     *u8          be;
+}
+
+impl PipelineObj {
+    fn stageCount(view self) : int { self.compute ? 1 : 2 }
+    fn stageCode(view self, int stage) : ShaderCode { stage == 0 ? self.desc.vertex : self.desc.fragment }
 }
 
 struct BindingsObj {
@@ -363,6 +427,8 @@ struct BindingsObj {
     [16]Image  images;
     int        nsamplers;
     [16]Sampler samplers;
+    int        nstorage;
+    [16]Buffer storage;
     *u8        be;
 }
 
@@ -375,6 +441,17 @@ const OP_SCISSOR = 4;
 const OP_VIEWPORT = 5;
 const OP_DRAW = 6;          // first, count, instances
 const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances
+const OP_DISPATCH = 8;      // x, y, z workgroups
+const OP_SORT_KEY = 9;      // the key for the following draws (sorted passes)
+
+// opWords is the length in words of the command at words[i].
+fn opWords(*u32 words, int i) : int unsafe {
+    let op = int(words[i] & 255);
+    if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
+    if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
+    if op == OP_DRAW || op == OP_DISPATCH { return 4; }
+    5       // scissor, viewport, drawIndexed
+}
 
 // EncState is an encoder's command stream, kept by the device and reused
 // every frame.
@@ -383,7 +460,7 @@ struct EncState {
     int  len;
     int  cap;
     int  pass;
-    int  draws;
+    int  draws;            // draws and dispatches
     int  uniformBytes;     // the uniform data's size, each block rounded up to 256
 }
 
@@ -492,18 +569,49 @@ impl Encoder {
         e[0].len += 5;
         e[0].draws += 1;
     }
+
+    // dispatch runs the compute pipeline on x * y * z workgroups (each
+    // the stage's @compute size). In a compute pass, each dispatch sees
+    // what the ones before it wrote.
+    fn dispatch(ref self, int x, int y = 1, int z = 1) unsafe {
+        let e = self.p;
+        if e[0].len + 4 > e[0].cap { self.grow(4); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_DISPATCH;
+        w[1] = u32.wrap(x);
+        w[2] = u32.wrap(y);
+        w[3] = u32.wrap(z);
+        e[0].len += 4;
+        e[0].draws += 1;
+    }
+
+    // setSortKey sets the key of the following draws, in a pass made with
+    // PassDesc.sort: draws go in key order, and within a key grouped by
+    // pipeline and bindings. Keys are 0 until set. Other passes ignore it.
+    fn setSortKey(ref self, u32 key) unsafe {
+        let e = self.p;
+        if e[0].len + 2 > e[0].cap { self.grow(2); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_SORT_KEY;
+        w[1] = key;
+        e[0].len += 2;
+    }
 }
 
 // ---------------------------------------------------------------- device state
 
 struct PassRec {
     PassDesc desc;
+    bool     compute;     // a compute pass: dispatches, no attachments
     int      firstEnc;
     int      encCount;
     int      width;       // the target's size
     int      height;
     PixelFormat colorFormat;
     PixelFormat depthFormat;
+    int      samples;
+    int      sorted;      // with desc.sort: the first of the sorted streams in DevState.sortEncs, which replace the encoders
+    int      sortedCount;
 }
 
 // DevState is the heap half of a Device; be (backend) points to the
@@ -516,6 +624,9 @@ struct DevState {
     bool    vsync;
     bool    depth;
     bool    debug;
+    int     samples;      // the window's passes' MSAA samples
+    bool    parallel;     // Options.parallel
+    bool    timing;       // Options.timing
     bool    headless;
     bool    resized;
     bool    inFrame;      // a swapchain image is acquired for this frame
@@ -538,7 +649,9 @@ struct DevState {
     int     lock;
     Stats   stats;
     Stats   last;
+    f64     gpuMs;            // the backend's latest GPU frame time, or -1
     int     sourceCompiles;   // shaders compiled from HLSL or MSL text
+    Sorter  sorter;           // sorted passes' streams and scratch (sort.bi)
 }
 
 // A Device is a handle; copies name the same device. close() it once,
@@ -569,6 +682,9 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         vsync: o.vsync,
         depth: o.depth,
         debug: o.debug || (os.env("BISMUTH_GFX_DEBUG") ?? "") == "1",
+        samples: o.samples < 1 ? 1 : o.samples,
+        parallel: o.parallel && (os.env("BISMUTH_GFX_THREADS") ?? "") != "1",
+        timing: o.timing,
         headless: headless,
         resized: false,
         inFrame: false,
@@ -588,8 +704,10 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         nencs: 0,
         usedEncs: 0,
         lock: 0,
-        stats: Stats { passes: 0, encoders: 0, draws: 0, uniformBytes: 0 },
-        last: Stats { passes: 0, encoders: 0, draws: 0, uniformBytes: 0 },
+        stats: noStats(),
+        last: noStats(),
+        gpuMs: -1.0,
+        sorter: newSorter(),
     });
     p
 }
@@ -609,12 +727,14 @@ fn freeState(*DevState p) unsafe {
         i += 1;
     }
     if !mem.isNull(p[0].encs) { mem.free(p[0].encs); }
+    ref p[0].sorter.release();
     mem.drop(p, 0);
     mem.free(p);
 }
 
 // open makes a device drawing into the window.
 fn open(window.Window w, Options o = Options {}) : Device ! GfxError unsafe {
+    if !validSamples(o.samples) { return GfxError.Invalid("Options.samples is {o.samples}; it is 1, 2, 4 or 8"); }
     let p = newState(o, w.width(), w.height(), false);
     match sysOpen(p, w.native()) {
         Ok => Device { p: p },
@@ -652,6 +772,28 @@ fn formatSize(PixelFormat f) : int {
 }
 
 fn isDepth(PixelFormat f) : bool { f == PixelFormat.Depth32F }
+
+fn validSamples(int n) : bool { n == 1 || n == 2 || n == 4 || n == 8 }
+
+// fullMips is the number of levels in a full mip chain of a w x h image.
+fn fullMips(int w, int h) : int {
+    var n = 1;
+    var m = w > h ? w : h;
+    while m > 1 {
+        m = m / 2;
+        n += 1;
+    }
+    n
+}
+
+// mipSize is a level's size: halved per level, at least 1.
+fn mipSize(int size, int level) : int {
+    let x = size >> level;
+    x < 1 ? 1 : x
+}
+
+// isStorage reports whether shaders may bind the buffer as a storage buffer.
+fn isStorage(view BufferObj b) : bool { b.usage == BufferUsage.Storage || b.storage }
 
 impl Device {
     fn backend(view self) : Backend unsafe { self.p[0].backend }
@@ -693,8 +835,10 @@ impl Device {
         if size == 0 { size = d.data.len(); }
         if size <= 0 { return GfxError.Invalid("a buffer needs a size or data"); }
         if d.data.len() > size { return GfxError.Invalid("buffer data ({d.data.len()} bytes) is larger than its size ({size})"); }
-        if !d.dynamic && d.data.len() == 0 { return GfxError.Invalid("an immutable buffer needs its data"); }
-        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, frameUpdated: -1, be: mem.null<u8>() };
+        let storage = d.usage == BufferUsage.Storage || d.storage;
+        if !d.dynamic && d.data.len() == 0 && !storage { return GfxError.Invalid("an immutable buffer needs its data"); }
+        if storage && size % 4 != 0 { return GfxError.Invalid("a storage buffer's size is a multiple of 4 bytes, not {size}"); }
+        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, storage: d.storage, frameUpdated: -1, be: mem.null<u8>() };
         sysBuffer(s, ref o, d.data)?;
         Buffer { id: ref s[0].buffers.add(o) }
     }
@@ -707,8 +851,21 @@ impl Device {
         if d.data.len() != 0 && d.data.len() != d.width * d.height * ps {
             return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format} needs {d.width * d.height * ps}");
         }
-        var o = ImageObj { width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, be: mem.null<u8>() };
+        let full = fullMips(d.width, d.height);
+        let mips = d.mipLevels == 0 ? full : d.mipLevels;
+        if mips < 1 || mips > full { return GfxError.Invalid("a {d.width}x{d.height} image has 1 to {full} mip levels, not {d.mipLevels}"); }
+        if mips > 1 && isDepth(d.format) { return GfxError.Invalid("depth images have one mip level"); }
+        if !validSamples(d.samples) { return GfxError.Invalid("an image has 1, 2, 4 or 8 samples, not {d.samples}"); }
+        if d.samples > 1 {
+            if !d.renderTarget { return GfxError.Invalid("a multisampled image is a render target"); }
+            if mips > 1 { return GfxError.Invalid("a multisampled image has one mip level"); }
+            if d.data.len() != 0 { return GfxError.Invalid("a multisampled image takes no data"); }
+        }
+        var o = ImageObj {
+            width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples, be: mem.null<u8>(),
+        };
         sysImage(s, ref o, d.data)?;
+        if mips > 1 && d.data.len() != 0 { sysGenerateMipmaps(s, mem.addr(o)); }
         Image { id: ref s[0].images.add(o) }
     }
 
@@ -724,7 +881,6 @@ impl Device {
     // library. A pipeline made from ShaderCode makes its own.
     fn shader(view self, ShaderCode code) : Shader ! GfxError unsafe {
         let s = self.p;
-        if code.stage == ShaderStage.Compute { return GfxError.Invalid("{code.name} is a compute stage; pipelines take vertex and fragment stages"); }
         var o = ShaderObj { code: code, refs: 1, be: mem.null<u8>() };
         sysShader(s, ref o)?;
         Shader { id: ref s[0].shaders.add(o) }
@@ -769,6 +925,8 @@ impl Device {
         let vo = s[0].shaders.get(vs.id);
         let fo = s[0].shaders.get(fs.id);
         if mem.isNull(vo) || mem.isNull(fo) { return GfxError.Invalid("pipeline: a destroyed shader"); }
+        if vo[0].code.stage != ShaderStage.Vertex { return GfxError.Invalid("{vo[0].code.name} is not a @vertex stage"); }
+        if fo[0].code.stage != ShaderStage.Fragment { return GfxError.Invalid("{fo[0].code.name} is not a @fragment stage"); }
         var desc = d;
         desc.vertex = vo[0].code;
         desc.fragment = fo[0].code;
@@ -776,32 +934,39 @@ impl Device {
         if desc.depthFormat == PixelFormat.Default { desc.depthFormat = s[0].depth ? PixelFormat.Depth32F : PixelFormat.None; }
         if isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0 { return GfxError.Invalid("{desc.colorFormat} is not a color format"); }
         if desc.depthFormat != PixelFormat.None && !isDepth(desc.depthFormat) { return GfxError.Invalid("{desc.depthFormat} is not a depth format"); }
-        var [16]UniformUse noUniforms;
-        var o = PipelineObj {
-            desc: desc, vs: vs, fs: fs, ownShaders: false, nuniforms: 0, uniforms: noUniforms,
-            nimages: 0, nsamplers: 0, nbuffers: int(desc.vertex.bufferCount), be: mem.null<u8>(),
-        };
-        for stage in 0..2 {
-            let code = stage == 0 ? desc.vertex : desc.fragment;
-            for i in 0..int(code.bindingCount) {
-                let b = code.bindings[i];
-                match b.kind {
-                    Uniform => {
-                        if o.nuniforms == 16 { return GfxError.Invalid("pipeline: more than 16 uniform blocks"); }
-                        o.uniforms[o.nuniforms] = UniformUse {
-                            stage: stage, slot: int(b.slot), size: int(b.size), set: int(b.set), binding: int(b.binding), metal: int(b.metal), hlsl: int(b.hlsl),
-                        };
-                        o.nuniforms += 1;
-                    },
-                    Texture => { if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; } },
-                    Sampler => { if int(b.slot) + 1 > o.nsamplers { o.nsamplers = int(b.slot) + 1; } },
-                    _ => { return GfxError.Invalid("{code.name}: storage buffers need compute passes, which gfx does not have yet"); },
-                }
-            }
-        }
+        if desc.samples == 0 { desc.samples = s[0].samples; }
+        if !validSamples(desc.samples) { return GfxError.Invalid("a pipeline has 1, 2, 4 or 8 samples, not {desc.samples}"); }
+        var o = newPipelineObj(desc, vs, fs, false);
+        bindingUses(ref o)?;
         sysPipeline(s, ref o)?;
         vo[0].refs += 1;
         fo[0].refs += 1;
+        Pipeline { id: ref s[0].pipelines.add(o) }
+    }
+
+    // computePipeline makes a pipeline that runs a @compute stage in
+    // compute passes. It is destroyed with destroyPipeline.
+    fn computePipeline(view self, ComputeDesc d) : Pipeline ! GfxError unsafe {
+        let s = self.p;
+        if d.compute.stage != ShaderStage.Compute { return GfxError.Invalid("{d.compute.name} is not a @compute stage"); }
+        let cs = self.shader(d.compute)?;
+        var desc = PipelineDesc { vertex: d.compute, fragment: d.compute, colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, samples: 1 };
+        var o = newPipelineObj(desc, cs, Shader {}, true);
+        o.ownShaders = true;
+        match bindingUses(ref o) {
+            Ok => {},
+            Err(e) => {
+                self.destroyShader(cs);
+                return e;
+            },
+        }
+        match sysPipeline(s, ref o) {
+            Ok => {},
+            Err(e) => {
+                self.destroyShader(cs);
+                return e;
+            },
+        }
         Pipeline { id: ref s[0].pipelines.add(o) }
     }
 
@@ -809,13 +974,16 @@ impl Device {
         let s = self.p;
         if d.vertex.len() > 8 { return GfxError.Invalid("bindings: more than 8 vertex buffers"); }
         if d.images.len() > 16 || d.samplers.len() > 16 { return GfxError.Invalid("bindings: more than 16 images or samplers"); }
+        if d.storage.len() > 16 { return GfxError.Invalid("bindings: more than 16 storage buffers"); }
         var [8]Buffer vbs;
         var [8]int vofs;
         var [16]Image imgs;
         var [16]Sampler smps;
+        var [16]Buffer sbs;
         var o = BindingsObj {
             nvertex: d.vertex.len(), vertex: vbs, vertexOffsets: vofs, index: d.index, indexOffset: d.indexOffset,
-            nimages: d.images.len(), images: imgs, nsamplers: d.samplers.len(), samplers: smps, be: mem.null<u8>(),
+            nimages: d.images.len(), images: imgs, nsamplers: d.samplers.len(), samplers: smps,
+            nstorage: d.storage.len(), storage: sbs, be: mem.null<u8>(),
         };
         for i in 0..d.vertex.len() {
             let b = s[0].buffers.get(d.vertex[i].id);
@@ -830,8 +998,16 @@ impl Device {
             if b[0].usage != BufferUsage.Index { return GfxError.Invalid("bindings: the index buffer is not an index buffer"); }
         }
         for i in 0..d.images.len() {
-            if mem.isNull(s[0].images.get(d.images[i].id)) { return GfxError.Invalid("bindings: image {i} is destroyed or not set"); }
+            let im = s[0].images.get(d.images[i].id);
+            if mem.isNull(im) { return GfxError.Invalid("bindings: image {i} is destroyed or not set"); }
+            if im[0].samples > 1 { return GfxError.Invalid("bindings: image {i} is multisampled; shaders read the image a pass resolves it into"); }
             o.images[i] = d.images[i];
+        }
+        for i in 0..d.storage.len() {
+            let b = s[0].buffers.get(d.storage[i].id);
+            if mem.isNull(b) { return GfxError.Invalid("bindings: storage buffer {i} is destroyed or not set"); }
+            if !isStorage(b[0]) { return GfxError.Invalid("bindings: buffer {i} is not a storage buffer (BufferUsage.Storage, or BufferDesc.storage)"); }
+            o.storage[i] = d.storage[i];
         }
         for i in 0..d.samplers.len() {
             if mem.isNull(s[0].samplers.get(d.samplers[i].id)) { return GfxError.Invalid("bindings: sampler {i} is destroyed or not set"); }
@@ -863,7 +1039,21 @@ impl Device {
             panic("gfx: updateImage needs {o[0].width * o[0].height * formatSize(o[0].format)} bytes, got {data.len()}");
         }
         if s[0].inPass { panic("gfx: updateImage inside a pass"); }
+        if o[0].samples > 1 { panic("gfx: updateImage of a multisampled image"); }
         sysUpdateImage(s, o, data);
+        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
+    }
+
+    // generateMipmaps remakes an image's mip levels below 0 from level 0,
+    // each a box-filtered half of the one above. Images made with data,
+    // and updateImage, do it themselves; a render target drawn into by a
+    // pass needs it before it is sampled with mips.
+    fn generateMipmaps(view self, Image img) unsafe {
+        let s = self.p;
+        let o = s[0].images.get(img.id);
+        if mem.isNull(o) { panic("gfx: generateMipmaps of a destroyed image"); }
+        if s[0].inPass { panic("gfx: generateMipmaps inside a pass"); }
+        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
     }
 
     // readImage reads a render target's pixels back, rows top to bottom.
@@ -873,7 +1063,20 @@ impl Device {
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { return GfxError.Invalid("readImage: a destroyed image"); }
         if s[0].inPass { return GfxError.Invalid("readImage inside a pass"); }
+        if o[0].samples > 1 { return GfxError.Invalid("readImage of a multisampled image: read the image a pass resolves it into"); }
         sysReadImage(s, o)
+    }
+
+    // readBuffer reads a buffer's contents back (a storage buffer that
+    // compute passes wrote, say). It waits for the GPU to finish
+    // everything committed so far; commit() the passes that write it
+    // first.
+    fn readBuffer(view self, Buffer buf) : List<u8> ! GfxError unsafe {
+        let s = self.p;
+        let o = s[0].buffers.get(buf.id);
+        if mem.isNull(o) { return GfxError.Invalid("readBuffer: a destroyed buffer"); }
+        if s[0].inPass { return GfxError.Invalid("readBuffer inside a pass"); }
+        sysReadBuffer(s, o)
     }
 
     // destroy* free an object once the frames in flight are done with it.
@@ -921,7 +1124,7 @@ impl Device {
         sysDropPipeline(s, o);
         ref s[0].pipelines.remove(x.id);
         self.destroyShader(vs);
-        self.destroyShader(fs);
+        if fs.id != 0 { self.destroyShader(fs); }
     }
 
     fn destroyBindings(view self, Bindings x) unsafe {
@@ -941,8 +1144,9 @@ impl Device {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginPass while a pass is open"); }
         var rec = PassRec {
-            desc: d, firstEnc: s[0].usedEncs, encCount: 0, width: s[0].width, height: s[0].height,
+            desc: d, compute: false, firstEnc: s[0].usedEncs, encCount: 0, width: s[0].width, height: s[0].height,
             colorFormat: s[0].swapFormat, depthFormat: s[0].depth ? PixelFormat.Depth32F : PixelFormat.None,
+            samples: s[0].samples, sorted: 0, sortedCount: 0,
         };
         if d.color.id != 0 {
             let c = s[0].images.get(d.color.id);
@@ -952,21 +1156,48 @@ impl Device {
             rec.height = c[0].height;
             rec.colorFormat = c[0].format;
             rec.depthFormat = PixelFormat.None;
+            rec.samples = c[0].samples;
         } else {
             if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color"); }
             if s[0].width <= 0 || s[0].height <= 0 { return false; }
+            if d.resolve.id != 0 { panic("gfx: a pass into the window resolves into the window; PassDesc.resolve is for image targets"); }
         }
         if d.depth.id != 0 {
             let z = s[0].images.get(d.depth.id);
             if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a Depth32F render target"); }
             if z[0].width != rec.width || z[0].height != rec.height { panic("gfx: the depth image's size differs from the color target's"); }
+            if z[0].samples != rec.samples { panic("gfx: the depth image has {z[0].samples} samples, the color target {rec.samples}"); }
             rec.depthFormat = z[0].format;
+        }
+        if d.resolve.id != 0 {
+            let r = s[0].images.get(d.resolve.id);
+            if mem.isNull(r) || !r[0].renderTarget || r[0].samples != 1 { panic("gfx: a pass resolves into a single-sample color render target"); }
+            if rec.samples == 1 { panic("gfx: PassDesc.resolve needs a multisampled color target"); }
+            if r[0].width != rec.width || r[0].height != rec.height || r[0].format != rec.colorFormat {
+                panic("gfx: the resolve image ({r[0].width}x{r[0].height} {r[0].format}) differs from the color target ({rec.width}x{rec.height} {rec.colorFormat})");
+            }
         }
         if !sysBegin(s, ref rec) { return false; }
         ref s[0].passes.push(rec);
         s[0].inPass = true;
         s[0].stats.passes += 1;
         true
+    }
+
+    // beginCompute starts a compute pass: encoders record dispatches of
+    // compute pipelines into it. What a compute pass writes is visible to
+    // the passes after it, and to readBuffer once committed.
+    fn beginCompute(view self) unsafe {
+        let s = self.p;
+        if s[0].inPass { panic("gfx: beginCompute while a pass is open"); }
+        var rec = PassRec {
+            desc: PassDesc {}, compute: true, firstEnc: s[0].usedEncs, encCount: 0, width: 0, height: 0,
+            colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, samples: 1, sorted: 0, sortedCount: 0,
+        };
+        if !sysBegin(s, ref rec) { panic("gfx: beginCompute failed"); }
+        ref s[0].passes.push(rec);
+        s[0].inPass = true;
+        s[0].stats.passes += 1;
     }
 
     // encoder returns an encoder for the open pass. Call it once per
@@ -1007,10 +1238,11 @@ impl Device {
         rec[0].encCount = s[0].usedEncs - rec[0].firstEnc;
         for i in rec[0].firstEnc..s[0].usedEncs {
             let e = s[0].encs[i];
-            s[0].stats.draws += e[0].draws;
+            if rec[0].compute { s[0].stats.dispatches += e[0].draws; } else { s[0].stats.draws += e[0].draws; }
             s[0].stats.uniformBytes += e[0].uniformBytes;
         }
         s[0].stats.encoders += rec[0].encCount;
+        if rec[0].desc.sort && !rec[0].compute && rec[0].encCount > 0 { sortPass(s, rec); }
         sysEnd(s, rec);
         s[0].inPass = false;
     }
@@ -1023,9 +1255,11 @@ impl Device {
         sysCommit(s);
         ref s[0].passes.clear();
         s[0].usedEncs = 0;
+        s[0].sorter.used = 0;
         s[0].inFrame = false;
         s[0].last = s[0].stats;
-        s[0].stats = Stats { passes: 0, encoders: 0, draws: 0, uniformBytes: 0 };
+        s[0].last.gpuMs = s[0].gpuMs;
+        s[0].stats = noStats();
         s[0].frame += 1;
     }
 
@@ -1039,6 +1273,92 @@ impl Device {
 
 // passEncoder returns encoder i of the frame (for the backends).
 fn passEncoder(*DevState s, int i) : *EncState unsafe { s[0].encs[i] }
+
+// passStreams is the number of command streams a backend translates for
+// a pass, and passStream(s, rec, k) the k-th, in order: the pass's
+// encoders, or for a sorted pass the streams sortPass made from them.
+fn passStreams(*PassRec rec) : int unsafe { rec[0].sortedCount > 0 ? rec[0].sortedCount : rec[0].encCount }
+
+fn passStream(*DevState s, *PassRec rec, int k) : *EncState unsafe {
+    if rec[0].sortedCount > 0 { return s[0].sorter.streams[rec[0].sorted + k]; }
+    s[0].encs[rec[0].firstEnc + k]
+}
+
+// passUniformBytes is the ring room a pass's uniform blocks take.
+fn passUniformBytes(*DevState s, *PassRec rec) : int unsafe {
+    var need = 0;
+    for k in 0..passStreams(rec) { need += passStream(s, rec, k)[0].uniformBytes; }
+    need
+}
+
+// passDraws counts a pass's draws (or dispatches).
+fn passDraws(*DevState s, *PassRec rec) : int unsafe {
+    var n = 0;
+    for k in 0..passStreams(rec) { n += passStream(s, rec, k)[0].draws; }
+    n
+}
+
+// newPipelineObj is a pipeline with no bindings worked out yet.
+fn newPipelineObj(PipelineDesc desc, Shader vs, Shader fs, bool compute) : PipelineObj {
+    var [16]UniformUse noUniforms;
+    var [16]StorageUse noStorage;
+    PipelineObj {
+        desc: desc, vs: vs, fs: fs, compute: compute, ownShaders: false, nuniforms: 0, uniforms: noUniforms,
+        nimages: 0, nsamplers: 0, nbuffers: compute ? 0 : int(desc.vertex.bufferCount),
+        nstorage: 0, storage: noStorage, nstorageSlots: 0, be: mem.null<u8>(),
+    }
+}
+
+// bindingUses fills in what a pipeline's stages bind: uniform blocks,
+// image and sampler slots, and storage buffers.
+fn bindingUses(ref PipelineObj o) : void ! GfxError {
+    for stage in 0..o.stageCount() {
+        let code = o.stageCode(stage);
+        var nstore = 0;
+        for i in 0..int(code.bindingCount) {
+            let b = code.bindings[i];
+            match b.kind {
+                Uniform => {
+                    if o.nuniforms == 16 { return GfxError.Invalid("pipeline: more than 16 uniform blocks"); }
+                    o.uniforms[o.nuniforms] = UniformUse {
+                        stage: stage, slot: int(b.slot), size: int(b.size), set: int(b.set), binding: int(b.binding), metal: int(b.metal), hlsl: int(b.hlsl),
+                    };
+                    o.nuniforms += 1;
+                },
+                Texture => { if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; } },
+                Sampler => { if int(b.slot) + 1 > o.nsamplers { o.nsamplers = int(b.slot) + 1; } },
+                Storage => {
+                    if !o.compute { return GfxError.Invalid("{code.name}: vertex and fragment stages read storage buffers (view Slice<T>); writing them takes a @compute stage"); }
+                    if o.nstorage == 16 { return GfxError.Invalid("pipeline: more than 16 storage buffers"); }
+                    o.storage[o.nstorage] = StorageUse {
+                        stage: stage, index: nstore, write: true, stride: int(b.size), set: int(b.set), binding: int(b.binding), metal: int(b.metal), hlsl: int(b.hlsl),
+                    };
+                    o.nstorage += 1;
+                    nstore += 1;
+                },
+                StorageReadOnly => {
+                    if o.nstorage == 16 { return GfxError.Invalid("pipeline: more than 16 storage buffers"); }
+                    o.storage[o.nstorage] = StorageUse {
+                        stage: stage, index: nstore, write: false, stride: int(b.size), set: int(b.set), binding: int(b.binding), metal: int(b.metal), hlsl: int(b.hlsl),
+                    };
+                    o.nstorage += 1;
+                    nstore += 1;
+                },
+            }
+        }
+        if nstore > o.nstorageSlots { o.nstorageSlots = nstore; }
+    }
+}
+
+// storageBuffer returns storage buffer index of the bindings, which the
+// stage `who` reads (and writes when write is set), or panics.
+fn storageBuffer(*DevState s, *BindingsObj bo, int index, bool write, str who) : *BufferObj unsafe {
+    if mem.isNull(bo) || index >= bo[0].nstorage { panic("gfx: {who} reads storage buffer {index}, and the bindings have no storage buffer {index}"); }
+    let b = s[0].buffers.get(bo[0].storage[index].id);
+    if mem.isNull(b) { panic("gfx: bindings use a destroyed storage buffer"); }
+    if write && b[0].dynamic { panic("gfx: {who} writes storage buffer {index}, which is dynamic (read-only to shaders)"); }
+    b
+}
 
 // clampRect clamps r to a w x h target.
 fn clampRect(Rect r, int w, int h) : Rect {
@@ -1075,14 +1395,8 @@ fn copyUniforms(*EncState e, *u8 dst, int at, int align) : int unsafe {
             let size = int(words[i + 1]);
             mem.copy(mem.offset(dst, off), mem.cast<u8>(mem.offset(words, i + 2)), size);
             off += (size + align - 1) & -align;
-            i += 2 + (size + 3) / 4;
-        } else if op == OP_PIPELINE || op == OP_BINDINGS {
-            i += 2;
-        } else if op == OP_DRAW {
-            i += 4;
-        } else {
-            i += 5;     // scissor, viewport, drawIndexed
         }
+        i += opWords(words, i);
     }
     off
 }

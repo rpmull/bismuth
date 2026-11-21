@@ -7,6 +7,11 @@ the same machine, headless, into a 1280x720 RGBA8 target with a D32F depth
 buffer. Lower is better for times, higher for GB/s; the last column is
 std.gfx's value over bgfx's.
 
+These results are from before renderer slice 3 (#63), which added sorted
+passes (the submit benchmark's ", sorted" cases), translating a pass's
+encoders in parallel (the threads benchmark's `commit_ms`) and GPU time
+for every case (`gpu_ms`). They have not been run on torus yet (#89).
+
 ## Setup
 
 | | |
