@@ -47,6 +47,7 @@ part of the name is what the code uses, or `as` picks another
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `setExecutable`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.io.stdin` | standard input: `readLine() : str?` (no line ending; null at the end of input), `prompt(question) : str?`, `lines()` (`for line in stdin.lines()`), `readAll() : str`; one shared buffer, so they mix without losing input |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
@@ -71,6 +72,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
+| `std.window.x11` | the X server's screen and input, for screen sharing and remote control: `open(Options { display, shm }) : Display ! X11Error`; `Display.capture(x, y, w, h, ref frame, PixelFormat)` (MIT-SHM, else GetImage; RGBA or BGRA) `captureFrame`, `moveTo` `moveBy` `button` `click` `scroll` `key` `keysym` `typeKeysym` (XTEST), `keycodeOf` `keysymOf`, `pointer` `isKeyDown`, `cursor() : Cursor` (XFIXES), `width` `height` `refreshSize` `sync` `close`; libxcb loaded at run time; see [below](#x11-capture-and-input) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` `image` `sampler` `shader` `pipeline` `pipelineWith` `bindings`, with `update` `updateImage` `readImage` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth })` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed`; `bytes(list)`, `rgb` `rgba`, `stats`; built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
@@ -1015,6 +1017,163 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## D-Bus
+
+`std.os.dbus` talks to the session and system buses (and to peers) in
+Bismuth from the socket up, with no libdbus: what Rust programs get from
+rustbus or zbus.
+
+```bismuth
+import std.os.dbus;
+
+let bus = await dbus.session()?;
+let v = await bus.getProperty("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice",
+    "org.freedesktop.UPower.Device", "Percentage")?;
+print("battery {v.asF64() ?? 0.0:.0}%");
+
+for m in await bus.subscribe({ iface: "org.freedesktop.login1.Manager", member: "PrepareForSleep" })? {
+    print("sleeping: {m.body[0].asBool() ?? false}");
+}
+```
+
+**Connecting.** `session()` reads `DBUS_SESSION_BUS_ADDRESS`, else uses
+`$XDG_RUNTIME_DIR/bus` or `/run/user/UID/bus`; `system()` reads
+`DBUS_SYSTEM_BUS_ADDRESS`, else `/var/run/dbus/system_bus_socket`;
+`connect(address)` takes any address list (`unix:path=...`,
+`unix:abstract=...`, several separated by `;`, values `%`-escaped).
+The connection authenticates with SASL EXTERNAL as the process's uid,
+negotiates Unix descriptor passing (`canPassFds()`), and says `Hello`
+(`uniqueName()`); `{ hello: false }` is for peer-to-peer connections.
+Other transports (`tcp:`, `launchd:`, `autolaunch:`) are
+`DbusError.Unsupported`, and so is connecting on Windows and macOS; the
+message and wire code works everywhere.
+
+**Values.** A `Value` is one value of any type: `Byte` `Bool` `Int16`
+`Uint16` `Int32` `Uint32` `Int64` `Uint64` `Double` `Str` `ObjectPath`
+`Signature` `Fd`, `Bytes` (an `ay`, kept as bytes), `Array(elem, items)`
+(the element signature, so empty arrays have a type), `Dict(key, val,
+entries)`, `Struct(fields)` and `Variant`. `sig()` is its signature, so a
+body is just a `List<Value>`. `variant(v)`, `strs(list)`, `paths`,
+`array`, `dict` and `VarDict` (the `a{sv}` options most APIs take) build
+them; `asStr` `asBool` `asU32` `asInt` `asF64` `asFd` `asStrs` `asBytes`
+`items` `entries` `get(key)` read them and look through variants, so a
+property or an `a{sv}` entry needs no unwrapping. `str()` prints a value
+as gdbus does (`{'a': <uint16 5>}`); interpolating a `Value` directly
+prints the enum's generated form.
+
+**Calls and messages.** `call(msg, timeout = 25.s)` sends a method call
+and waits for its reply; an error reply is `DbusError.Remote(name,
+message)`. `callMethod(dest, path, iface, member, args)` returns the
+reply's body. `send` sends without waiting and returns the serial for
+`waitReply`. Messages are built with `methodCall`, `signal`,
+`methodReturn` and `errorReply`, or as a `Message { ... }` literal (flags
+`NO_REPLY_EXPECTED`, `NO_AUTO_START`, `ALLOW_INTERACTIVE_AUTHORIZATION`);
+names, paths and the body's types are checked before anything is sent.
+A `Conn` is for one task at a time: while it waits for a reply it keeps
+the other messages it reads (signals, calls to this side) for `receive`,
+`waitSignal` and `subscribe`, in order.
+
+**Signals.** `addMatch(Match { kind, sender, iface, member, path,
+pathNamespace, destination, args })` asks the bus for the messages a rule
+matches (`Match.rule()` is its text, `type='signal',interface=...`);
+`waitSignal(rule)` returns the next match, and `subscribe(rule)` adds it
+and gives a `for` loop over the matches, which ends when the connection
+closes (`err()` says why). `Match.matches(msg)` applies a rule here (a
+well-known sender name is not compared: messages carry unique names).
+
+**Descriptors.** `Fd` values travel as `SCM_RIGHTS` control messages
+beside the message (`h` on the wire is an index into them). A received
+message's descriptors are in `fds`, and its `Fd` values name them; they
+are the receiver's to close (`closeFds()`). This is what the
+xdg-desktop-portal ScreenCast API needs: `OpenPipeWireRemote` returns the
+PipeWire socket as an `h`. [`examples/screencast`](../examples/screencast/main.bi)
+runs the whole flow (CreateSession, SelectSources, Start,
+OpenPipeWireRemote), listening for each request's `Response` signal on
+the request path built from the unique name and a `handle_token`.
+
+**Properties.** `getProperty(dest, path, iface, name)` (the value
+without its variant), `setProperty(..., value)` and
+`getAllProperties(dest, path, iface) : Map<str, Value>`. Bus helpers:
+`requestName(name, flags)` (`NAME_ALLOW_REPLACEMENT`,
+`NAME_REPLACE_EXISTING`, `NAME_DO_NOT_QUEUE`; answers `NAME_PRIMARY_OWNER`
+...), `releaseName`, `nameOwner`, `listNames`.
+
+**The wire.** Messages are written little-endian and read in either byte
+order, with the specification's checks: alignment and zero padding,
+UTF-8 strings without NUL, object paths, signatures (at most 255 bytes,
+32 nested arrays and 32 structs, dict entries only in arrays with basic
+keys), booleans 0 or 1, array lengths that end on an element (at most 64
+MiB), variants nested at most 64 deep, messages at most 128 MiB, the
+header fields each message type needs. `marshal(values)` and
+`unmarshal(bytes, sig, big)` do bodies alone; `Message.encode(serial)`
+and `decodeMessage(bytes, fds)` whole messages. `tests/run/dbus_wire.bi`
+checks them against messages captured from libdbus and GDBus.
+
+Errors are `DbusError`: `Io`, `Address`, `Auth`, `Protocol` (malformed
+input), `Marshal` (values that don't fit their signature, bad names),
+`Remote(name, message)`, `Timeout`, `Closed`, `Cancelled` and
+`Unsupported`. Waits are `net.waitFd`'s: in slices, so a cancelled task
+stops waiting, and `0.s` is no time limit.
+
+## X11 capture and input
+
+`std.window.x11` reads the screen of an X server and drives its pointer
+and keyboard, as a screen-sharing host does (what Rust programs get from
+x11rb's shm, xtest and xfixes):
+
+```bismuth
+import std.window.x11;
+
+let d = x11.open()?;                  // $DISPLAY; x11.open({ display: ":1" })
+var frame = x11.Frame {};
+loop {
+    d.capture(0, 0, d.width(), d.height(), ref frame)?;   // RGBA, rows top to bottom
+    encodeAndSend(frame.pixels);
+    // ... input from the viewer:
+    d.moveTo(x, y)?;
+    d.button(x11.BUTTON_LEFT, true)?;
+    d.typeKeysym(x11.keysymOf('a'))?;
+}
+```
+
+**Capture.** With MIT-SHM the server copies the rectangle into a System
+V shared memory segment (made once at the screen's size, `shmget` and
+`shmat`, removed with the last process that has it), one round trip and
+no pixels through the socket; without it (a remote display, no
+libxcb-shm, or `{ shm: false }`) `GetImage` sends them through the
+socket. The pixels are converted to RGBA, or BGRA (`.Bgra`, a plain copy
+on the usual layout), with alpha 255; 16-bit (5-6-5) and other TrueColor
+layouts are converted through their channel masks. Capturing into the
+same `Frame` at the same size reuses its memory. A rectangle outside the
+screen is `X11Error.BadRect`; `refreshSize()` reads the size again after
+a mode change.
+
+**Input.** `moveTo(x, y)` and `moveBy(dx, dy)` move the pointer,
+`button(n, down)`, `click(n)` and `scroll(dx, dy)` (buttons 4 to 7) press
+buttons, `key(keycode, down)` presses keys by keycode (evdev code + 8 on
+Linux servers), and `keysym(sym, down)` and `typeKeysym(sym)` by keysym,
+looked up in the server's keyboard map (`keycodeOf`; `refreshKeymap()`
+after a layout change). `keysymOf(char)` is a character's keysym, and
+`XK_RETURN`, `XK_LEFT`, `XK_SHIFT_L` and the like name the rest. A keysym
+no key has is an error: nothing remaps a spare keycode. `pointer()` and
+`isKeyDown(keycode)` ask the server what it sees. This is XTEST's
+FakeInput, so it needs the extension (`hasXtest()`).
+
+**Cursor.** `cursor()` is the pointer's image from XFIXES (`hasXfixes()`):
+its position, hot spot, size, a serial that changes with the image, and
+straight-alpha RGBA pixels, for drawing the cursor over frames that leave
+it out.
+
+libxcb.so.1, libxcb-shm.so.0, libxcb-xtest.so.0 and libxcb-xfixes.so.0
+are loaded at run time; without libxcb `open` is
+`X11Error.NoDisplay`, and a missing extension is
+`X11Error.NoExtension(name)` when it is used. `connection()` is the
+`xcb_connection_t*` for calls of your own. On Wayland this works through
+XWayland only for X clients' windows; capturing a Wayland desktop goes
+through the ScreenCast portal ([D-Bus](#d-bus)). Windows and macOS have
+no X server: `open` is `X11Error.Unsupported` there.
+`tests/x11/capture.bi` runs all of it on Xvfb.
 
 ## time
 
