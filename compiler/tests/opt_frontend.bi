@@ -158,9 +158,16 @@ fn TestVec3SROA(ref t.T t) {
         if level >= 2 {
             let n = opt.countOps(f, [ir.OP_ALLOCA, ir.OP_MEMCPY, ir.OP_STORE, ir.OP_CALL]);
             if n != 0 { ref t.errorf("level {level}: {n} allocas/memcpys/stores/calls remain:\n{h.funcText(m, f)}"); }
-            // 6 field loads, 3 fadds (p+q), 3 fadds (s+s), 3 fmul + 2 fadd (dot)
-            let nl = opt.countOps(f, [ir.OP_LOAD]);
-            if nl != 6 { ref t.errorf("level {level}: {nl} loads, want 6:\n{h.funcText(m, f)}"); }
+            // 6 field loads, 3 fadds (p+q), 3 fadds (s+s), 3 fmul + 2 fadd
+            // (dot); the vectorizer loads x and y together (a vector load
+            // counts its lanes)
+            var nl = 0;
+            for b in f.blocks {
+                for v in f.bValues[b] {
+                    if f.vOp[v] == ir.OP_LOAD { nl += ir.lanes(f.vType[v]); }
+                }
+            }
+            if nl != 6 { ref t.errorf("level {level}: {nl} loaded fields, want 6:\n{h.funcText(m, f)}"); }
         }
     }
 }

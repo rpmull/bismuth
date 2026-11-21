@@ -191,7 +191,8 @@ fn walk(view ir.Func f, view analysis.UseInfo u, ref Analysis st, ref Walk w, in
             if !w.ok { return; }
         } else if op == ir.OP_LOAD {
             let n = ir.size(f.vType[x]);
-            if off < 0 || off + n > w.size {
+            // vector accesses keep the alloca whole
+            if off < 0 || off + n > w.size || ir.isVec(f.vType[x]) {
                 w.ok = false;
                 return;
             }
@@ -205,7 +206,7 @@ fn walk(view ir.Func f, view analysis.UseInfo u, ref Analysis st, ref Walk w, in
             }
             let vt = f.vType[f.vArgs[x][1]];
             let n = ir.size(vt);
-            if off < 0 || off + n > w.size {
+            if off < 0 || off + n > w.size || ir.isVec(vt) {
                 w.ok = false;
                 return;
             }

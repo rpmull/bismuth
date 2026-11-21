@@ -101,12 +101,19 @@ no-return `panicIndex` block) so the optimizer can prove them away.
 
 ## IR (`compiler/mir`)
 
-SSA over `i1 i8 i16 i32 i64 f32 f64 ptr`, with explicit memory (`Alloca`,
-`Load`, `Store`, `PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for
-struct-by-value arguments and returns, and atomics. The module has a text
-printer and parser, a verifier, dominator and loop analyses, and an
-interpreter (`bic run --interp`) that serves as the oracle for optimizer
-tests.
+SSA over `i1 i8 i16 i32 i64 f32 f64 ptr` and the SIMD vector types
+`f32x2 f32x4 f64x2`, with explicit memory (`Alloca`, `Load`, `Store`,
+`PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for struct-by-value
+arguments and returns, and atomics. Vectors are made only by the
+vectorizer: the float arithmetic ops (`FAdd` .. `FMax`, `FNeg`, `FSqrt`,
+`FAbs`) work lane by lane on them, `Load`/`Store` move them (unaligned),
+`VBuild` packs scalars, `VSplat` copies one to every lane and
+`VExtract [lane]` reads one; they are never constants, call arguments or
+results. The module has a text printer and parser, a verifier, dominator
+and loop analyses, and an interpreter (`bic run --interp`, vectors
+included) that serves as the oracle for optimizer tests.
+`mir/scalarize.bi` turns vectors back into scalars for a backend without
+SIMD lowering.
 
 ## Optimizer (`compiler/mopt`)
 
@@ -118,8 +125,8 @@ short loops, dead-loop deletion, strength reduction, bounds-check
 elimination, if-conversion, switch formation and tail-recursion
 elimination, iterated to a fixed point. `-O3` raises inlining and unrolling
 budgets. `-Os` (`opt.Ctx.Size`) runs the `-O2` pipeline with small inlining
-and unrolling budgets, no recursive self-inlining and no closure
-specialization. Every pass is checked by the IR verifier and a differential fuzzer
+and unrolling budgets, no recursive self-inlining, no closure
+specialization and no vectorization. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
 
@@ -164,6 +171,23 @@ Passes that matter most for library-heavy code:
 - **Short cycles of small functions** (up to four) are inlined into each other (never a
   function into itself; `RecursiveInline` does that), so the four glue
   functions that drop a tree of `Shared` nodes become one recursive drop.
+- **SLP vectorization** (`slp.bi`), last in the `-O2`/`-O3` pipeline on
+  x86-64 (`opt.Ctx.vectorize`; the driver turns it off for arm64). Seeds
+  are float stores to consecutive offsets from one pointer (four `f32`s
+  become an `f32x4`, two an `f32x2`, two `f64`s an `f64x2`; a `vec3`'s
+  x and y pack and z stays scalar) and the two alike operands of one
+  scalar op (the `x*x` and `y*y` of a dot product). From a seed the tree
+  grows through ops that are the same in every lane; its leaves are
+  consecutive loads (one vector load), one scalar in every lane (a splat),
+  lanes of a vector made earlier, or a build. Nothing is reassociated, so
+  results are bit-identical to the scalar code: a reduction is computed
+  as vector lanes that are extracted and added in the original order.
+  Vector loads and stores move only past memory operations alias analysis
+  proves independent; a lane used before its vector exists stays scalar,
+  and lanes used outside the tree are extracted (lane 0 is free). A cost
+  model counts the instructions saved against the splats, builds and
+  extracts added. `vec2`/`vec4` arithmetic, `mat4 * vec4` and n-body's
+  velocity updates become `mulps`/`addps`/`subps` on whole vectors.
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo)):
@@ -181,8 +205,16 @@ instruction. Programs exporting C-callable functions set the flag at start.
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. Registers are assigned by iterated register coalescing
-(George & Appel) with loop-depth-weighted spill costs. The ELF writer emits a
+small memory copies. Vector values live in XMM registers (the float
+class): `f32x2` loads and stores are `movsd`, 16-byte ones `movups`;
+arithmetic is the packed SSE2 forms (`addps` .. `sqrtpd`, `xorps`/`andps`
+with lane masks for negation and absolute value, `cmpps` for
+`fmin`/`fmax`'s NaN rule), never with a memory operand; splats and builds
+are `shufps`, `unpcklps` and `movlhps`, lane extraction `pshufd` (lane 0
+is the register itself). A spilled vector gets a 16-byte slot. Baseline
+SSE2 only, so the code runs on every x86-64. Registers are assigned by
+iterated register coalescing (George & Appel) with loop-depth-weighted
+spill costs. The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
 RELRO) and a symbol table for profilers. Calls between Bismuth functions
 follow the SysV x86-64 ABI on every OS, including struct-by-value C calls
@@ -192,7 +224,9 @@ An AArch64 backend (`--arch arm64`, Linux ELF for now) shares the MIR,
 phi elimination and the register allocator; its encoder is
 `compiler/marm64` and its selector and emitter `arm64_isel.bi`,
 `arm64_call.bi` (AAPCS64 calls, C structs by value in both directions
-included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. [arm64.md](arm64.md) has
+included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. It has no
+NEON lowering: vector values, which the vectorizer doesn't make for arm64,
+are scalarized first. [arm64.md](arm64.md) has
 the design; Mach-O and Windows output are what it doesn't do yet.
 
 ### Targets

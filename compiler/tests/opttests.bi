@@ -11,6 +11,7 @@ import tests.opt_measure;
 import tests.opt_nocapture;
 import tests.opt_passes;
 import tests.opt_sroa_fuzz;
+import tests.opt_slp;
 import tests.opt_stress;
 
 fn register(ref t.Suite s) {
@@ -23,6 +24,7 @@ fn register(ref t.Suite s) {
     opt_nocapture.register(ref s);
     opt_passes.register(ref s);
     opt_sroa_fuzz.register(ref s);
+    opt_slp.register(ref s);
     opt_stress.register(ref s);
 }
 
@@ -37,6 +39,7 @@ fn run(str name, ref t.T tt) : bool {
     if opt_nocapture.run(name, ref tt) { return true; }
     if opt_passes.run(name, ref tt) { return true; }
     if opt_sroa_fuzz.run(name, ref tt) { return true; }
+    if opt_slp.run(name, ref tt) { return true; }
     if opt_stress.run(name, ref tt) { return true; }
     false
 }

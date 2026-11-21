@@ -15,6 +15,10 @@
 //	s: (c.size) as 2 with small inlining and unrolling budgets.
 //	3: as 2 with larger budgets and more rounds.
 //
+// At levels 2 and 3 (not -Os) the last stage ends with SLP vectorization
+// (mopt/slp.bi) when Ctx.vectorize is set: the driver clears it for
+// targets without SIMD lowering (arm64).
+//
 // Functions. Per-function passes take (ref Ctx c, ref ir.Func f): the
 // driver takes f out of c.m.funcs (takeFunc) and leaves a stub with its
 // name and signature there, so lookups by name still work; module passes
@@ -44,6 +48,7 @@ import mopt.bce;
 import mopt.deadloop;
 import mopt.specialize;
 import mopt.tailrec;
+import mopt.slp;
 
 // Ctx carries module-level information shared by passes.
 struct Ctx {
@@ -59,6 +64,8 @@ struct Ctx {
     bool traceIR;
     // type-based alias analysis (see Go's Ctx.TypeBasedAlias)
     bool typeBasedAlias;
+    // vectorize runs the SLP vectorizer (levels 2 and 3, not -Os)
+    bool vectorize;
     util.StrMap punning;
 
     // name -> index in m.funcs
@@ -87,7 +94,7 @@ struct Ctx {
 
 fn newCtx(view ir.Module m, int level, bool size) : Ctx {
     var c = Ctx {
-        m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, punning: util.StrMap.new(),
+        m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),
         aNoWrite: List<bool>(), aNoRead: List<bool>(), aNoIO: List<bool>(), aNoReturn: List<bool>(), aTerm: List<bool>(),
         hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(),
@@ -228,7 +235,8 @@ const P_LAYOUT = 23;
 const P_DEADLOOPS = 24;
 const P_INDVARS = 25;
 const P_RECINLINE = 26;
-const P_COUNT = 27;
+const P_SLP = 27;
+const P_COUNT = 28;
 
 fn passName(int p) : str {
     match p {
@@ -258,7 +266,8 @@ fn passName(int p) : str {
         23 => "layout",
         24 => "deadloops",
         25 => "indvars",
-        _ => "recinline",
+        26 => "recinline",
+        _ => "slp",
     }
 }
 
@@ -300,7 +309,8 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         23 => layout.layoutPass(c, ref f),
         24 => deadloop.deleteDeadLoops(c, ref f),
         25 => indvars.indVarExits(c, ref f),
-        _ => inline.recursiveInline(c, ref f),
+        26 => inline.recursiveInline(c, ref f),
+        _ => slp.slpPass(c, ref f),
     }
 }
 
@@ -406,7 +416,19 @@ fn stage(view Ctx c, ref ir.Func f, int st) {
         run(c, ref f, P_TAILREC);
         if !c.size { run(c, ref f, P_RECINLINE); }
         mainPipeline(c, ref f);
+        vectorizeStage(c, ref f);
         finish(c, ref f);
+    }
+}
+
+// vectorizeStage runs the SLP vectorizer and, when it made vectors,
+// hoists their loop-invariant splats and cleans up.
+fn vectorizeStage(view Ctx c, ref ir.Func f) {
+    if !c.vectorize || c.size || c.level < 2 { return; }
+    if run(c, ref f, P_SLP) {
+        run(c, ref f, P_LICM);
+        run(c, ref f, P_GVN);
+        run(c, ref f, P_DCE);
     }
 }
 
@@ -468,6 +490,7 @@ fn eachFunc(ref Ctx c, int st) {
                 traceModule(c, "inline-devirt");
                 if st == ST_FINAL {
                     mainPipeline(c, ref f);
+                    vectorizeStage(c, ref f);
                     finish(c, ref f);
                 } else {
                     mainPipeline(c, ref f);

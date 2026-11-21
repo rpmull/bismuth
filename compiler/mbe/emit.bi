@@ -228,6 +228,8 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
             ref a.sse(insts.XORPS, dst, x86.R(dst));
         }
         ref a.sse(ins.sse, dst, op(e, mf, ins.b));
+    } else if o == mir.M_SSEI || o == mir.M_SSEIDEF {
+        ref a.sseImm(ins.sse, preg(mf, ins.a.reg), op(e, mf, ins.b), ins.imm);
     } else if o == mir.M_CMPS {
         ref a.cmps(sz == 8, ins.imm, preg(mf, ins.a.reg), op(e, mf, ins.b));
     } else if o == mir.M_CVTSI2S {

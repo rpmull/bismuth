@@ -193,7 +193,7 @@ fn constOfBits(ref ir.Func f, int t, int x) : int {
 
 // isPure reports whether op computes its result only from its operands.
 fn isPure(int o) : bool {
-    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY
+    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || (o >= ir.OP_VBUILD && o <= ir.OP_VEXTRACT)
 }
 
 // canTrap reports whether a pure op can be undefined for some operands.
@@ -252,6 +252,8 @@ fn fcmp(int p, f64 x, f64 y) : bool {
 // AuxInt. It stores the result in r and reports whether it is defined.
 fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
     r = 0;
+    // vector values have no canonical bits in one int (see foldVec)
+    if ir.isVec(t) || ir.isVec(at) || op >= ir.OP_VBUILD { return false; }
     if op == ir.OP_ADD { r = mask(t, a[0] + a[1]); return true; }
     if op == ir.OP_SUB { r = mask(t, a[0] - a[1]); return true; }
     if op == ir.OP_MUL { r = mask(t, a[0] * a[1]); return true; }
@@ -359,4 +361,56 @@ fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
     if op == ir.OP_PTRADD { r = a[0] + a[1]; return true; }
     if op == ir.OP_COPY { r = a[0]; return true; }
     false
+}
+
+// ---------------------------------------------------------------- vectors
+
+// A vector value is held as two ints: lo, its first 8 bytes, and hi, the
+// next 8 (0 for an 8-byte F32X2). Lane i of an F32 vector is the 32 bits
+// at byte 4i, of an F64X2 the 64 bits at byte 8i; lanes hold canonical
+// scalar bits.
+
+// laneBits returns lane i of the vector (lo, hi) of type t.
+fn laneBits(int t, int lo, int hi, int i) : int {
+    if ir.elemType(t) == ir.F64 { return if i == 0 { lo } else { hi }; }
+    let w = if i < 2 { lo } else { hi };
+    lshr(w, 32 * (i & 1)) & 4294967295
+}
+
+// setLane stores canonical scalar bits x into lane i of (lo, hi).
+fn setLane(int t, ref int lo, ref int hi, int i, int x) {
+    if ir.elemType(t) == ir.F64 {
+        if i == 0 { lo = x; } else { hi = x; }
+        return;
+    }
+    let sh = 32 * (i & 1);
+    let m = 4294967295 << sh;
+    let y = (x & 4294967295) << sh;
+    if i < 2 { lo = (lo & ~m) | y; } else { hi = (hi & ~m) | y; }
+}
+
+// laneBytes is the byte mask (bit k: byte k) of lane i of type t.
+fn laneBytes(int t, int i) : int {
+    let n = ir.size(ir.elemType(t));
+    ((1 << n) - 1) << (n * i)
+}
+
+// foldLanes evaluates a lane-wise op (FAdd..FMax, FNeg, FSqrt, FAbs) on
+// vectors a = (alo, ahi) and b = (blo, bhi) of type t, lane by lane with
+// the scalar semantics; the result is in (lo, hi).
+fn foldLanes(int op, int t, int alo, int ahi, int blo, int bhi, ref int lo, ref int hi) {
+    lo = 0;
+    hi = 0;
+    let et = ir.elemType(t);
+    var args = List<int>();
+    var i = 0;
+    while i < ir.lanes(t) {
+        ref args.clear();
+        ref args.push(laneBits(t, alo, ahi, i));
+        ref args.push(laneBits(t, blo, bhi, i));
+        var r = 0;
+        fold(op, et, et, 0, args, ref r);
+        setLane(t, ref lo, ref hi, i, r);
+        i += 1;
+    }
 }

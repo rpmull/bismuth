@@ -92,7 +92,8 @@ renderer slice 2, #16, are done.)
   `parallel for` already uses the shared pool.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
-- **Performance**: auto-vectorization; on arm64, `tbz`, `ldp`/`stp`
+- **Performance**: loop vectorization and NEON (SLP vectorization of
+  vector math is done for x86-64); on arm64, `tbz`, `ldp`/`stp`
   pairing of adjacent accesses and LSE atomics; type-based alias analysis
   turned on once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),

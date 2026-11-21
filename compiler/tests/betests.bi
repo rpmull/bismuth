@@ -21,6 +21,7 @@ import tests.be_abi;
 import tests.be_aapcs;
 import tests.be_arm64;
 import tests.x86_asm;
+import tests.be_simd;
 import tests.arm64_asm;
 import tests.obj_elf;
 import tests.obj_pe;
@@ -71,6 +72,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestARM64Unsupported");
     ref s.add("TestEncodingsAgainstGNUAs");
     ref s.add("TestJumpRelaxation");
+    ref s.add("TestSIMDEncodings");
+    ref s.add("TestSIMDOps");
+    ref s.add("TestSIMDOpsARM64");
+    ref s.add("TestScalarize");
     ref s.add("TestRIPAndRelocs");
     ref s.add("TestEncodings");
     ref s.add("TestBitmaskRoundTrip");
@@ -152,6 +157,10 @@ fn run(str name, ref t.T tt) : bool {
         "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
         "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
         "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
+        "TestSIMDEncodings" => x86_asm.TestSIMDEncodings(ref tt),
+        "TestSIMDOps" => be_simd.TestSIMDOps(ref tt),
+        "TestSIMDOpsARM64" => be_simd.TestSIMDOpsARM64(ref tt),
+        "TestScalarize" => be_simd.TestScalarize(ref tt),
         "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
         "TestEncodings" => arm64_asm.TestEncodings(ref tt),
         "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),

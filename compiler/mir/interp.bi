@@ -126,6 +126,8 @@ struct Frame {
     int fi;
     List<int> vals;
     List<int> und;
+    // the high 8 bytes of 16-byte vector values (empty until one is set)
+    List<int> hi;
     List<int> allocas;
     List<int> temps;
     List<int> args;
@@ -141,7 +143,7 @@ struct Frame {
 fn newFrame(view ir.Func f, int fi, List<int> args, List<int> aund, List<int> temps) : Frame {
     let n = f.numValues();
     Frame {
-        fi: fi, vals: util.ints(n, 0), und: util.ints(n, 0), allocas: List<int>(), temps: temps, args: args, aund: aund,
+        fi: fi, vals: util.ints(n, 0), und: util.ints(n, 0), hi: List<int>(), allocas: List<int>(), temps: temps, args: args, aund: aund,
         b: f.entry(), prev: -1, prevSucc: 0, i: 0, entered: false, callV: -1,
     }
 }
@@ -235,6 +237,7 @@ fn getLE(view List<u8> b, int off, int n) : int {
 // fullMask is the mask of a completely undefined value of type t.
 fn fullMask(int t) : int {
     let n = ir.size(t);
+    if n >= 16 { return 65535; }
     if n >= 8 { return 255; }
     (1 << n) - 1
 }
@@ -665,6 +668,7 @@ impl Interpreter {
         var b = fr.b;
         var phiTmp = List<int>();
         var phiUnd = List<int>();
+        var phiHi = List<int>();
         var a = List<int>();
         while true {
             var i = fr.i;
@@ -675,11 +679,14 @@ impl Interpreter {
                     let np = f.numPhis(b);
                     ref phiTmp.clear();
                     ref phiUnd.clear();
+                    ref phiHi.clear();
+                    let wide = fr.hi.len() > 0;
                     var k = 0;
                     while k < np {
                         let x = f.vArgs[f.bValues[b][k]][j];
                         ref phiTmp.push(fr.vals[x]);
                         ref phiUnd.push(fr.und[x]);
+                        if wide { ref phiHi.push(fr.hi[x]); }
                         k += 1;
                     }
                     k = 0;
@@ -687,6 +694,7 @@ impl Interpreter {
                         let v = f.bValues[b][k];
                         fr.vals[v] = phiTmp[k];
                         fr.und[v] = phiUnd[k];
+                        if wide { fr.hi[v] = phiHi[k]; }
                         k += 1;
                     }
                     i = np;
@@ -707,6 +715,11 @@ impl Interpreter {
                 let op = f.vOp[v];
                 var r = 0;
                 var u = 0;
+                if ir.isVec(f.vType[v]) || op == ir.OP_VEXTRACT || (op == ir.OP_STORE && ir.isVec(f.vType[f.vArgs[v][1]])) {
+                    if !ref self.vecStep(m, f, ref fr, v) { break; }
+                    i += 1;
+                    continue;
+                }
                 if op != ir.OP_CONST && op != ir.OP_COPY { self.ops += 1; }
                 if op == ir.OP_CONST {
                     r = eval.constBits(f, v);
@@ -991,6 +1004,89 @@ impl Interpreter {
             fr.i = 0;
         }
         ACT_ERR
+    }
+
+    // vecStep executes value v, which has a vector type or reads a vector
+    // (eval's laneBits says how vectors are held); false if it failed.
+    fn vecStep(ref self, view ir.Module m, view ir.Func f, ref Frame fr, int v) : bool {
+        let op = f.vOp[v];
+        let t = f.vType[v];
+        if op != ir.OP_COPY { self.ops += 1; }
+        var lo = 0;
+        var hi = 0;
+        var u = 0;
+        if op == ir.OP_LOAD || op == ir.OP_STORE {
+            let p = f.vArgs[v][0];
+            if fr.und[p] != 0 {
+                ref self.ub("vector {ir.opName(op)} through undef pointer (v{v})");
+                return false;
+            }
+            let addr = fr.vals[p];
+            let vt = if op == ir.OP_LOAD { t } else { f.vType[f.vArgs[v][1]] };
+            let wide = ir.size(vt) == 16;
+            if op == ir.OP_LOAD {
+                lo = ref self.load(addr, ir.I64);
+                u = self.lUnd;
+                if wide && !self.failed {
+                    hi = ref self.load(addr + 8, ir.I64);
+                    u = u | (self.lUnd << 8);
+                }
+            } else {
+                let x = f.vArgs[v][1];
+                if ref self.store(addr, ir.I64, fr.vals[x], fr.und[x] & 255) && wide {
+                    ref self.store(addr + 8, ir.I64, hiOf(fr, x), (fr.und[x] >> 8) & 255);
+                }
+            }
+            if self.failed {
+                ref self.wrap("{f.name} v{v}: ");
+                return false;
+            }
+            if op == ir.OP_STORE { return true; }
+        } else if op == ir.OP_COPY {
+            let x = f.vArgs[v][0];
+            lo = fr.vals[x];
+            hi = hiOf(fr, x);
+            u = fr.und[x];
+        } else if op == ir.OP_UNDEF {
+            u = fullMask(t);
+        } else if op == ir.OP_SELECT {
+            let c = f.vArgs[v][0];
+            let x = if (fr.vals[c] & 1) != 0 { f.vArgs[v][1] } else { f.vArgs[v][2] };
+            lo = fr.vals[x];
+            hi = hiOf(fr, x);
+            u = if fr.und[c] != 0 { fullMask(t) } else { fr.und[x] };
+        } else if op == ir.OP_VBUILD || op == ir.OP_VSPLAT {
+            var k = 0;
+            while k < ir.lanes(t) {
+                let x = f.vArgs[v][if op == ir.OP_VBUILD { k } else { 0 }];
+                eval.setLane(t, ref lo, ref hi, k, fr.vals[x]);
+                if fr.und[x] != 0 { u = u | eval.laneBytes(t, k); }
+                k += 1;
+            }
+        } else if op == ir.OP_VEXTRACT {
+            let x = f.vArgs[v][0];
+            let xt = f.vType[x];
+            let k = f.vAuxInt[v];
+            lo = eval.laneBits(xt, fr.vals[x], hiOf(fr, x), k);
+            if (fr.und[x] & eval.laneBytes(xt, k)) != 0 { u = fullMask(t); }
+        } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
+            let x = f.vArgs[v][0];
+            let y = if f.vArgs[v].len() > 1 { f.vArgs[v][1] } else { x };
+            eval.foldLanes(op, t, fr.vals[x], hiOf(fr, x), fr.vals[y], hiOf(fr, y), ref lo, ref hi);
+            var k = 0;
+            while k < ir.lanes(t) {
+                let lm = eval.laneBytes(t, k);
+                if ((fr.und[x] | fr.und[y]) & lm) != 0 { u = u | lm; }
+                k += 1;
+            }
+        } else {
+            ref self.ub("cannot evaluate {irp.valueString(m, f, v)}");
+            return false;
+        }
+        fr.vals[v] = lo;
+        setHi(ref fr, f.numValues(), v, hi);
+        fr.und[v] = u;
+        true
     }
 
     // ---------------------------------------------------------------- libc subset
@@ -1357,6 +1453,18 @@ impl Interpreter {
         }
         out.str()
     }
+}
+
+// hiOf is the high half of a 16-byte vector value of fr (0 for others).
+fn hiOf(view Frame fr, int v) : int { if fr.hi.len() == 0 { 0 } else { fr.hi[v] } }
+
+// setHi sets it, making room for the halves (n values) on first use.
+fn setHi(ref Frame fr, int n, int v, int x) {
+    if fr.hi.len() == 0 {
+        if x == 0 { return; }
+        fr.hi = util.ints(n, 0);
+    }
+    fr.hi[v] = x;
 }
 
 fn isFlag(u8 c) : bool { c == u8(45) || c == u8(43) || c == u8(32) || c == u8(35) || c == u8(48) }
