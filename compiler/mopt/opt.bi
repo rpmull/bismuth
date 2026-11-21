@@ -84,6 +84,9 @@ struct Ctx {
     List<List<bool>> nocap;
     // the number of functions in each call-graph cycle, by cycle index
     util.IntMap sccSize;
+    // bounds-check elimination versions loops (bce.versionLoops): in the
+    // last per-function stage
+    bool versionLoops;
 
     // the function taken out of m.funcs (-1 for none)
     int cur;
@@ -97,7 +100,7 @@ fn newCtx(view ir.Module m, int level, bool size) : Ctx {
         m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),
         aNoWrite: List<bool>(), aNoRead: List<bool>(), aNoIO: List<bool>(), aNoReturn: List<bool>(), aTerm: List<bool>(),
-        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(),
+        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(), versionLoops: false,
         cur: -1, curPass: "", curFunc: "",
     };
     ref c.refresh();
@@ -391,6 +394,7 @@ fn optimizeWith(ref Ctx c, int level) : str {
         ref c.refresh();
     }
     inline.computeAttrs(ref c);
+    c.versionLoops = true;
     eachFunc(ref c, ST_FINAL);
     inline.globalDCE(ref c);
     verify.verifyModule(c.m)

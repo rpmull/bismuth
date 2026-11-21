@@ -13,6 +13,7 @@ import tests.opt_passes;
 import tests.opt_sroa_fuzz;
 import tests.opt_slp;
 import tests.opt_stress;
+import tests.opt_version;
 
 fn register(ref t.Suite s) {
     opt_alias.register(ref s);
@@ -26,6 +27,7 @@ fn register(ref t.Suite s) {
     opt_sroa_fuzz.register(ref s);
     opt_slp.register(ref s);
     opt_stress.register(ref s);
+    opt_version.register(ref s);
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -41,5 +43,6 @@ fn run(str name, ref t.T tt) : bool {
     if opt_sroa_fuzz.run(name, ref tt) { return true; }
     if opt_slp.run(name, ref tt) { return true; }
     if opt_stress.run(name, ref tt) { return true; }
+    if opt_version.run(name, ref tt) { return true; }
     false
 }

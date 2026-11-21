@@ -240,7 +240,9 @@ fn licm(view opt.Ctx c, ref ir.Func f) : bool {
                             if c.aNoRead[a] || !callReadsLoopWritten(ai, c, f, writers, v) { ok = guaranteedToExecute(f, lc, l, b); }
                         }
                     } else {
-                        ok = safeToSpeculate(f, v);
+                        // constants go too: values computed from them
+                        // (a field's offset) are then invariant
+                        ok = op == ir.OP_CONST || safeToSpeculate(f, v);
                     }
                     if !ok {
                         i += 1;

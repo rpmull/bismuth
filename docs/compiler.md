@@ -162,7 +162,14 @@ Passes that matter most for library-heavy code:
 - **Bounds-check elimination** (`bce.bi`) proves comparisons from
   dominating branches, value ranges and induction over phis, including
   that sums and products of bounded non-negative values stay
-  non-negative (`j = i * i; j += i`).
+  non-negative (`j = i * i; j += i`). Checks it cannot prove in a small
+  innermost counted loop, whose index changes by a constant on every
+  iteration (`c[i * n + j]` in a loop over `j`) and whose length is
+  loop-invariant, are proved in the preheader instead by testing the
+  first and the last index: the loop is versioned into a copy without
+  them, entered when the test passes, and the original, which panics at
+  the same iteration as before (matmul: 339 → 264 ms; at `-O2` and
+  `-O3`, in the last per-function stage, not at `-Os`).
 - **Private arguments.** The frontend marks the result slot and the owned
   copies of aggregate arguments `NoAlias`: nothing else the function
   receives points into them, so a function that doesn't let their
