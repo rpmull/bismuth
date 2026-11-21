@@ -87,6 +87,9 @@ const N_TYPEDECL = 82;
 const N_FORITER = 83;
 const N_REDUCE = 84;
 const N_ERROR = 85;
+// N_PLACE is made by lowering only: an expression whose value is at the IR
+// address a (Go's placeExpr); its type is its annotation.
+const N_PLACE = 86;
 
 // Node fields beyond kind, a..d, s, pos and the child list:
 //   e     a further slot (type parameters, guards, iterator lists)

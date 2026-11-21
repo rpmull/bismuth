@@ -378,6 +378,20 @@ impl Checker {
         line
     }
 
+    // colOf is a node's column (in characters, from 1).
+    fn colOf(view self, int node) : int {
+        let p = self.tr.pos[node];
+        let src = self.tr.fileSrcs[p / 4294967296];
+        let off = p % 4294967296;
+        var col = 1;
+        var i = 0;
+        while i < off && i < src.len() {
+            if src.byteAt(i) == 10 { col = 1; } else if src.byteAt(i) < 128 || src.byteAt(i) >= 192 { col += 1; }
+            i += 1;
+        }
+        col
+    }
+
     // finalType is the type an expression ends up as: its conversion, or
     // its own type.
     fn finalType(view self, int e) : int { if self.nTo[e] >= 0 { self.nTo[e] } else { self.nT[e] } }
@@ -2852,7 +2866,7 @@ impl Checker {
 // valueSlots says which of a node's slots a..e (bits 1, 2, 4, 8, 16) hold
 // plain values rather than child nodes.
 fn valueSlots(int k) : int {
-    if k == ast.N_INT || k == ast.N_CHAR || k == ast.N_UNARY || k == ast.N_BINARY || k == ast.N_ASSIGN || k == ast.N_REDUCE { return 1; }
+    if k == ast.N_INT || k == ast.N_CHAR || k == ast.N_UNARY || k == ast.N_BINARY || k == ast.N_ASSIGN || k == ast.N_REDUCE || k == ast.N_PLACE { return 1; }
     if k == ast.N_BOOL || k == ast.N_PINT { return 3; }
     if k == ast.N_PRANGE { return 7; }
     if k == ast.N_RANGE || k == ast.N_TYPETEST || k == ast.N_LET { return 4; }
