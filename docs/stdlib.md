@@ -944,10 +944,28 @@ a window of 1024 and handing a quarter to the next thread to free):
 | heap | bench/alloc | heaps alone | peak memory (heaps alone) |
 |---|---|---|---|
 | glibc 2.39 `malloc` | 2320 ms | 367 ms | 148 MB |
-| `BismuthAllocator` | (CI) | 137 ms | 99 MB |
+| `BismuthAllocator` | – | 137 ms | 99 MB |
 | mimalloc 2.1 (`LD_PRELOAD`) | 823 ms | 140 ms | 161 MB |
 | jemalloc 5.3 | 706 ms | 157 ms | 131 MB |
 | tcmalloc 2.15 | 681 ms | 115 ms | 56 MB |
+
+With bic itself picking the heap, the bench workflow measured these on
+another 4-core x86-64 machine (best of 5 runs):
+
+| benchmark | default (glibc) | `--allocator=bismuth` | C twin, gcc -O2 | Rust twin |
+|---|---|---|---|---|
+| alloc | 966 ms | 270 ms | 804 ms | 1947 ms |
+| trees | 71 ms | 63 ms | 77 ms | 70 ms |
+| strs | 44 ms | 49 ms | 51 ms | 65 ms |
+| maps | 220 ms | 209 ms | 206 ms | 259 ms |
+
+On one thread (5 million allocate-and-free pairs, and 60 rounds of
+65536 small blocks allocated, then freed) the two heaps take the same
+time, about 120 ms. A segment whose pages have all come back is unmapped
+unless it is its heap's spare, as is a huge block when it is freed: a
+thread that allocates 1.5 million small blocks (143 MB resident) and
+frees them leaves the process at 22 MB. Pages that stay in use are not
+given back in part.
 
 ## Compiler intrinsics
 
