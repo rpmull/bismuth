@@ -20,6 +20,7 @@
 // name and signature there, so lookups by name still work; module passes
 // (inline, globaldce, specialize) see every function in place.
 
+import memtrim;
 import util;
 import mir.ir;
 import mir.eval;
@@ -448,6 +449,8 @@ fn eachFunc(ref Ctx c, int st) {
             stage(c, ref f, st);
         }
     }
+    // what the stage freed on the worker threads goes back to the system
+    memtrim.release();
     var k = 0;
     while k < idx.len() {
         putFunc(ref c, idx[k], ref work[k]);

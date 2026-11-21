@@ -18,6 +18,7 @@ import mbe.arm64_isel;
 import dlls;
 import mlsp.server as lspserver;
 import compat;
+import memtrim;
 import app;
 import drvlib;
 import stdpack;
@@ -307,6 +308,7 @@ fn main() {
             os.exit(1);
         }
         m = mem.take(oc.m);
+        memtrim.release();
         if timing { t0 = phase("optimize", t0); }
     }
     if cmd == "ir" {
