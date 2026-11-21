@@ -2,7 +2,8 @@
 // the backend, the assemblers, the object file writers, icons and the
 // compiler package's own tests, ported from Go (one module per Go test
 // file: be_* compiler/backend, x86_*, arm64_*, obj_* elf/pe/macho, icon_*,
-// comp_* the compiler package).
+// comp_* the compiler package; compiler/fixarrows_test.go is
+// tests/tool_fixarrows.bi, in tooltests).
 
 import tests.t;
 import tests.be_basic;
@@ -25,7 +26,6 @@ import tests.obj_pe;
 import tests.obj_macho;
 import tests.icon_icon;
 import tests.comp_analysis;
-import tests.comp_fixarrows;
 import tests.comp_cinterop;
 import tests.comp_shader;
 import tests.comp_stdfamily;
@@ -91,10 +91,6 @@ fn register(ref t.Suite s) {
     ref s.add("TestAnalyzeTestPrograms");
     ref s.add("TestAnalyzeErrorPrograms");
     ref s.add("TestMemberCompletions");
-    ref s.add("TestOldArrowIsOneErrorPerFile");
-    ref s.add("TestNewBodies");
-    ref s.add("TestFixArrows");
-    ref s.add("TestFixRenames");
     ref s.add("TestCTypeSizesPerTarget");
     ref s.add("TestBindgenTypeSizesPerTarget");
     ref s.add("TestLibFilePerTarget");
@@ -175,10 +171,6 @@ fn run(str name, ref t.T tt) : bool {
         "TestAnalyzeTestPrograms" => comp_analysis.TestAnalyzeTestPrograms(ref tt),
         "TestAnalyzeErrorPrograms" => comp_analysis.TestAnalyzeErrorPrograms(ref tt),
         "TestMemberCompletions" => comp_analysis.TestMemberCompletions(ref tt),
-        "TestOldArrowIsOneErrorPerFile" => comp_fixarrows.TestOldArrowIsOneErrorPerFile(ref tt),
-        "TestNewBodies" => comp_fixarrows.TestNewBodies(ref tt),
-        "TestFixArrows" => comp_fixarrows.TestFixArrows(ref tt),
-        "TestFixRenames" => comp_fixarrows.TestFixRenames(ref tt),
         "TestCTypeSizesPerTarget" => comp_cinterop.TestCTypeSizesPerTarget(ref tt),
         "TestBindgenTypeSizesPerTarget" => comp_cinterop.TestBindgenTypeSizesPerTarget(ref tt),
         "TestLibFilePerTarget" => comp_cinterop.TestLibFilePerTarget(ref tt),
