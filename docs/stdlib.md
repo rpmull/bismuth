@@ -83,6 +83,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
 | `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
 | `std.encoding.toml` | TOML 1.0: `parse(text) : Table ! TomlError`, `encode(table) : str`; `Table` (`get` `at(path)` `set` `has` `getStr` `getInt` `getFloat` `getBool` `getDateTime` `getArray` `getTable` `keys`, `for k, v in t`, `equals` `deepCopy`), `Array`, `Value` (`String` `Integer` `Float` `Boolean` `DateTime` `Array` `Table`; `asStr` ... `typeName` `str`), `DateTime` on `std.time`'s `Date` and `Time`; see [below](#toml) |
+| `std.encoding.yaml` | YAML 1.2: `parse(text, Options) : Value ! YamlError` (the first document), `parseAll`, `stringify(v)`, `stringifyAll`, `stringifyFlow`; `encode(value)`, `decode<T>(text)`, `decodeAll<T>`, `decodeValue<T>` (typed, with `@serde` attributes, as json's); `Value` (`Null` `Bool` `Int` `Float` `Str` `Seq` `Map` `Tagged`) with `v["key"]`, `v[i]`, `bool` `int` `float` `str` `tag` `untagged` `kind` `keys` `items` `entries` `set` `push` `equals`; events: `Parser` (`next() : Event`), `parseEvents`, `Event` (`kind` `anchor` `tag` `value` `style` `flow` `implicit` `line` `col`), `eventText`; `Emitter` (`emit(event)`, `value(v)`, `doc(d)`, `take`); `load(text) : List<Doc>` (documents as node graphs); `Options { maxAliasNodes, maxDepth }`; see [below](#yaml) |
 | `std.linq` | lazy queries: `xs.query().where(...).orderBy(...).select(...).toList()` over List, Slice, Map and every collection; see [below](#linq) |
 
 ## collections
@@ -916,6 +917,69 @@ under its MIT licence (`tests/run/toml-test/LICENSE`).
 table inside it and `[[header]]`s for each array of tables; a table
 holding only tables gets no header of its own. Comments and the input's
 layout are not kept. What it writes parses back to an equal tree.
+
+## yaml
+
+`import std.encoding.yaml;` reads and writes YAML 1.2: docker compose
+files, CI workflows, Kubernetes manifests.
+
+```bismuth
+let doc = yaml.parse(text)?;                          // Value ! YamlError
+let image = doc["services"]["web"]["image"].str() ?? "";
+let cfg = yaml.decode<Compose>(text)?;                // into structs
+print(yaml.encode(cfg));                              // block style
+
+var p = yaml.Parser.new(text);                        // events, one at a time
+loop {
+    let e = ref p.next()?;
+    if e.kind == yaml.EventKind.StreamEnd { break; }
+}
+```
+
+The whole language is read: block and flow collections, the five scalar
+styles (plain, single and double quoted with every escape, literal `|` and
+folded `>` with chomping and indentation indicators), multi-document
+streams, comments, `%YAML` and `%TAG` directives, anchors and aliases,
+tags (`!!str`, `!local`, `!e!handle`, `!<verbatim>`) and complex keys.
+Errors are `YamlError.Syntax(line, col, message)` (and `Mismatch` from
+`decode`), with 1-based positions. It passes every case of the
+[yaml-test-suite](https://github.com/yaml/yaml-test-suite) (data of
+2022-01-17, which includes every example of the YAML 1.2 spec): the 308
+valid streams give the suite's events exactly, the 94 invalid ones are
+errors.
+
+**Values.** Plain scalars are resolved with the YAML 1.2 core schema:
+`null`, `~` and empty are `Null`; `true`/`false` (three spellings)
+`Bool`; decimal, `0o` and `0x` integers `Int`; floats with `.inf` and
+`.nan` `Float`; the rest, and every quoted or block scalar, `Str`. Explicit
+`!!str`, `!!int`, `!!float`, `!!bool` and `!!null` tags are obeyed; a node
+with a tag outside the core schema is `Tagged(tag, [value])`. Merge keys
+(`<<: *defaults`, `<<: [*a, *b]`) are applied, the mapping's own keys
+winning. Mappings keep their order, and keys may be any value (`v["k"]`
+finds string keys). Aliases are shared while parsing (`load` gives each
+document as a graph of nodes); building a tree expands them, and
+`Options.maxAliasNodes` (a million by default) caps how many nodes that
+may add, which stops billion-laughs documents with an error.
+
+**Typed.** `encode` and `decode<T>` follow the same rules and `@serde`
+attributes as `std.encoding.json` (see [json](#json)), through the same
+compiler-generated code. Reading, a field takes what YAML allows it: a
+`str` field takes any scalar's text (`version: 3.8` reads as `"3.8"`), a
+`bool` field also takes `yes`/`no`/`on`/`off`, and an empty value is an
+empty `str`, `List` or `Map`. A `yaml.Value` field takes any node, so
+loosely typed parts of a file (a compose `command` that is a string or a
+list, a workflow's `on:`) stay as they are.
+
+**Writing.** `stringify` and `encode` write block style with two-space
+indentation: strings plain when they read back as the same string (and
+not as `yes`, `no`, `on` or `off` to YAML 1.1 readers either), single
+quoted when printable, multi-line ones as literal blocks, the rest
+double quoted with escapes; empty collections as `[]` and `{}`; shared
+nodes with anchors. The `Emitter` also takes events, and documents read
+with `load`: their scalar styles, flow collections, anchors, tags and
+directives are kept, so what it writes parses back to the same events
+(checked against every valid case of the test suite). Comments are not
+kept.
 
 ## regex
 
