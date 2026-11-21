@@ -143,7 +143,7 @@ fn compile(ref ir.Module m, view Options opts) : List<u8> {
         let ffp = fp || ms.fb.mf.maxAlign() > 16;
         var colors = List<int>();
         let used = regalloc.allocate(ref ms.fb.mf, ffp, ref colors);
-        if opts.dumpMIR { ref ms.mirDump.push(ms.fb.mf.toString()); }
+        if opts.dumpMIR { eprint(ms.fb.mf.toString()); }
         var falign = 16;
         if opts.size { falign = 1; }
         var e = emit.newEmitter(ffp, opts.os == "windows", falign);
@@ -167,7 +167,10 @@ fn compile(ref ir.Module m, view Options opts) : List<u8> {
     p.entry = entry;
     p.interp = opts.interp;
     p.runPath = opts.runPath;
-    if opts.debugInfo { panic("not ported: debug information (-g)"); }
+    if opts.debugInfo {
+        p.hasDebug = true;
+        p.debug = debug.debugInfo(dfs, ms.asm, m, opts.compDir, opts.name, ms.asm.buf.len());
+    }
     i = 0;
     while i < defined.len() {
         let f = m.funcs[defined[i]];

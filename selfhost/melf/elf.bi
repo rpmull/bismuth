@@ -17,6 +17,8 @@ import util;
 import mx86.x86;
 import mx86.asm;
 import mx86.insts;
+import mdbg.dbg;
+import mdbg.dwarf;
 
 const AMD64 = 0;
 const ARM64 = 1;
@@ -70,11 +72,11 @@ struct Program {
     str entry;
     str interp;
 
-    // debug: DWARF sections to add (not loaded at run time); their data
-    // is made by debugSections once the text address is known
+    // debug, when hasDebug, describes the program for debuggers: link adds
+    // DWARF sections (not loaded at run time). Code offsets in it are
+    // relative to text.
     bool hasDebug;
-    List<str> dbgNames;
-    List<List<u8>> dbgData;
+    dbg.Info debug;
 }
 
 fn newProgram() : Program {
@@ -83,7 +85,7 @@ fn newProgram() : Program {
         data: List<u8>(), dataAlign: 0, bssSize: 0, bssAlign: 0, drSection: List<int>(), drOff: List<int>(), drSym: List<str>(), drAddend: List<int>(),
         symName: List<str>(), symSection: List<int>(), symOff: List<int>(), symSize: List<int>(), symFunc: List<bool>(), symExport: List<bool>(),
         importData: util.StrMap.new(), needed: List<str>(), runPath: List<str>(), entry: "", interp: "",
-        hasDebug: false, dbgNames: List<str>(), dbgData: List<List<u8>>(),
+        hasDebug: false, debug: dbg.newInfo(),
     }
 }
 
@@ -787,11 +789,12 @@ fn link(ref Program p0) : List<u8> {
     for n in sh.name { ref nameOff.push(ref shstr.add(n)); }
     if p0.hasDebug {
         // DWARF: non-allocated sections after the section names' table
+        let secs = dwarf.DWARF(ref p0.debug, L.textOff + stubLen);
         i = 0;
-        while i < p0.dbgNames.len() {
-            ref sh.add(p0.dbgNames[i], SHT_PROGBITS, 0, 0, img.len(), p0.dbgData[i].len(), 0, 0, 1, 0);
-            ref nameOff.push(ref shstr.add(p0.dbgNames[i]));
-            appendBytes(ref img, p0.dbgData[i]);
+        while i < secs.names.len() {
+            ref sh.add(secs.names[i], SHT_PROGBITS, 0, 0, img.len(), secs.data[i].len(), 0, 0, 1, 0);
+            ref nameOff.push(ref shstr.add(secs.names[i]));
+            appendBytes(ref img, secs.data[i]);
             i += 1;
         }
     }
