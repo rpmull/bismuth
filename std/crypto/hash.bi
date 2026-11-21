@@ -15,8 +15,10 @@
 
 // CryptoError is what the fallible calls return.
 enum CryptoError {
-    Invalid(str why),   // an argument out of range, such as an HKDF length
+    Invalid(str why),   // an argument out of range, such as an HKDF length or a key size
     Random(str why),    // the OS gave no random bytes
+    Auth,               // a sealed message failed authentication: tampered, or the wrong key or nonce
+    Encoding(str why),  // a key, point or DER/PEM structure that does not decode
 }
 
 // Hash names a hash function.
