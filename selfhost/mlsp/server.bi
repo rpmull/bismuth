@@ -13,6 +13,7 @@ import eanalysis;
 import outline;
 import complete;
 import srcfmt;
+import stdpack;
 import util;
 import std.encoding.json;
 import std.encoding.hex;
@@ -30,8 +31,11 @@ struct Options {
     // stdDir is where std sources are written for go-to-definition into
     // the standard library (default: the user cache directory)
     str stdDir;
-    // stdSrc is the std sources the checker reads
+    // stdSrc is the std sources the checker reads ("": the embedded std,
+    // embPaths and embSrcs, as bic carries it)
     str stdSrc;
+    List<str> embPaths;
+    List<str> embSrcs;
 }
 
 struct Doc {
@@ -91,7 +95,8 @@ fn newServer(view Options o) : Server {
 }
 
 // lspMain runs the server on stdio with command-line flags and returns the
-// process exit code (Go's lsp.Main); stdSrc is where the std sources are.
+// process exit code (Go's lsp.Main); stdSrc is where the std sources are,
+// "" for the std embedded in the executable (stdpack).
 fn lspMain(view List<str> args, str stdSrc) : int {
     var version = false;
     var logPath = "";
@@ -142,7 +147,15 @@ fn lspMain(view List<str> args, str stdSrc) : int {
         print("bils {VERSION}");
         return 0;
     }
-    var s = newServer(Options { delayMs: delay, logPath: logPath, stdDir: "", stdSrc: stdSrc });
+    var s = newServer(Options { delayMs: delay, logPath: logPath, stdDir: "", stdSrc: stdSrc, embPaths: List<str>(), embSrcs: List<str>() });
+    if stdSrc == "" {
+        var k = 0;
+        while k < stdpack.count() {
+            ref s.opt.embPaths.push(stdpack.path(k));
+            ref s.opt.embSrcs.push(stdpack.source(k));
+            k += 1;
+        }
+    }
     if delay == 0 { s.opt.delayMs = 0; }
     if !ref s.run() {
         eprint("bils: {s.runErr}");
@@ -548,7 +561,8 @@ impl Server {
 
     fn analyzeText(ref self, view str path, view str text, bool noLint, bool force) : eanalysis.Analysis {
         var o = eanalysis.AnalyzeOptions {
-            stdDir: self.opt.stdSrc, target: self.targetOS(), noLint: noLint, overlayPaths: List<str>(), overlayTexts: List<str>(), force: force,
+            stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: self.targetOS(), noLint: noLint,
+            overlayPaths: List<str>(), overlayTexts: List<str>(), force: force,
         };
         for d in self.docs {
             if d.path != path {
@@ -691,10 +705,9 @@ impl Server {
         if path.startsWith("std/") {
             let dir = ref self.stdRoot();
             if dir == "" { return ""; }
-            match fs.readText("{self.opt.stdSrc}/{path.sub(4, path.len())}") {
-                Ok(t) => { text = t; },
-                Err(e) => { return ""; },
-            }
+            var okr = false;
+            text = self.stdSource(path.sub(4, path.len()), ref okr);
+            if !okr { return ""; }
             path = pos.joinPath(dir, path.sub(4, path.len()));
         } else {
             text = ref self.fileText(path, ai);
@@ -716,11 +729,17 @@ impl Server {
     fn stdRoot(ref self) : str {
         if self.stdDone { return "{self.stdDir}"; }
         self.stdDone = true;
-        let files = stdFiles(self.opt.stdSrc);
+        var files = List<str>();
+        if self.opt.stdSrc == "" {
+            for p in complete.sortWalk(self.opt.embPaths) { ref files.push("std/{p}"); }
+        } else {
+            files = stdFiles(self.opt.stdSrc);
+        }
         var h = crypto.Hasher.new(crypto.Hash.Sha256);
         var srcs = List<str>();
         for f in files {
-            let src = fs.readText("{self.opt.stdSrc}/{f.sub(4, f.len())}").or("");
+            var okr = false;
+            let src = self.stdSource(f.sub(4, f.len()), ref okr);
             ref srcs.push(src);
             unsafe {
                 ref h.updateStr(f);
@@ -763,6 +782,27 @@ impl Server {
         }
         self.stdDir = dir;
         "{dir}"
+    }
+
+    // stdSource is a std file's text by its path relative to std/.
+    fn stdSource(view self, view str rel, ref bool okr) : str {
+        okr = true;
+        if self.opt.stdSrc == "" {
+            var i = 0;
+            while i < self.opt.embPaths.len() {
+                if self.opt.embPaths[i] == rel { return "{self.opt.embSrcs[i]}"; }
+                i += 1;
+            }
+            okr = false;
+            return "";
+        }
+        match fs.readText("{self.opt.stdSrc}/{rel}") {
+            Ok(t) => { return t; },
+            Err(e) => {
+                okr = false;
+                return "";
+            },
+        }
     }
 
     // ---------------------------------------------------------------- hover

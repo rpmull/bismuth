@@ -38,6 +38,7 @@ impl OutlineCtx {
     fn loc(view self, int n) : eanalysis.Loc {
         let p = self.tr.pos[n];
         let off = p % 4294967296;
+        if off >= ast.REL_POS { return eanalysis.mkLoc(self.f.path, (off - ast.REL_POS) / 65536 + 1, (off - ast.REL_POS) % 65536 + 1); }
         if off >= ast.VIRTUAL_POS { return eanalysis.mkLoc(self.f.path, 1, off - ast.VIRTUAL_POS + 1); }
         self.f.locAt(off)
     }

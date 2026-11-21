@@ -477,7 +477,9 @@ fn isIdentByte(int c) : bool { c == 95 || (c >= 97 && c <= 122) || (c >= 65 && c
 
 // AnalyzeOptions configures analyze.
 struct AnalyzeOptions {
-    str stdDir;                 // the std sources
+    str stdDir;                 // the std sources ("": embPaths and embSrcs)
+    List<str> embPaths;         // the embedded std: paths relative to std/
+    List<str> embSrcs;
     str target;                 // the OS whose std the program is checked against
     bool noLint;
     // the editor's text for files it has open (paths and texts)
@@ -556,6 +558,8 @@ struct Analysis {
     // line starts of each parsed file, by file index
     List<List<int>> lineStarts;
     str stdDir;
+    List<str> embPaths;
+    List<str> embSrcs;
     str target;
 }
 
@@ -564,6 +568,7 @@ fn locKey(view Loc l) : str { "{l.file}:{l.line}:{l.col}" }
 // analyze parses, checks and indexes the file at path with contents src.
 fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     var c = checker.newChecker(ast.newAst(), o.stdDir, o.target);
+    if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
     c.noLint = o.noLint;
     c.soft = true;
     var k = 0;
@@ -588,7 +593,7 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
         hAt: List<Loc>(), hLabel: List<str>(), scFile: List<str>(), scStart: List<Loc>(), scEnd: List<Loc>(), scLocals: List<List<int>>(),
         imports: util.StrMap.new(), importNodes: List<int>(), c: c, main: -1, members: util.StrMap.new(), memberTypes: List<int>(),
         insts: util.IntMap.new(), instLists: List<List<int>>(), symPos: util.IntMap.new(), lineStarts: List<List<int>>(),
-        stdDir: o.stdDir, target: o.target,
+        stdDir: o.stdDir, embPaths: o.embPaths, embSrcs: o.embSrcs, target: o.target,
     };
     a.main = ref a.c.loadMain(path, src);
     a.parsed = !a.c.hasErrors();
@@ -623,6 +628,7 @@ impl Analysis {
         let off = p % 4294967296;
         if f < 0 || f >= self.c.tr.fileNames.len() { return noLoc(); }
         let file = self.c.tr.fileNames[f];
+        if off >= ast.REL_POS { return mkLoc(file, (off - ast.REL_POS) / 65536 + 1, (off - ast.REL_POS) % 65536 + 1); }
         if off >= ast.VIRTUAL_POS { return mkLoc(file, 1, off - ast.VIRTUAL_POS + 1); }
         while self.lineStarts.len() <= f { ref self.lineStarts.push(List<int>()); }
         if self.lineStarts[f].len() == 0 {
@@ -650,6 +656,16 @@ impl Analysis {
     fn read(view self, view str p, ref bool ok) : str {
         ok = true;
         if p == self.path { return "{self.src}"; }
+        if p.startsWith("std/") && self.stdDir == "" {
+            let rel = p.sub(4, p.len());
+            var i = 0;
+            while i < self.embPaths.len() {
+                if self.embPaths[i] == rel { return "{self.embSrcs[i]}"; }
+                i += 1;
+            }
+            ok = false;
+            return "";
+        }
         if p.startsWith("std/") {
             match fs.readText("{self.stdDir}/{p.sub(4, p.len())}") {
                 Ok(t) => { return t; },

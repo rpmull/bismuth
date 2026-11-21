@@ -284,6 +284,66 @@ fn scopeCompletions(ref eanalysis.Analysis a, view eanalysis.Loc l) : List<Compl
     ad.out
 }
 
+// stdModulesEmb lists the std modules of the embedded std (paths relative
+// to std/), in the order std.Source.Modules walks the embedded tree.
+fn stdModulesEmb(view List<str> paths) : List<str> {
+    var dirs = List<str>();
+    var seen = util.StrMap.new();
+    var direct = util.StrMap.new();
+    for p in paths {
+        let slash = util.lastByte(p, 47);
+        if slash < 0 { continue; }
+        let d = p.sub(0, slash);
+        if p.endsWith(".bi") { ref direct.put(d, 1); }
+        // every ancestor directory
+        var i = 0;
+        while i <= d.len() {
+            if i == d.len() || d.byteAt(i) == 47 {
+                let a = d.sub(0, i);
+                if !seen.has(a) {
+                    ref seen.put(a, 1);
+                    ref dirs.push(a);
+                }
+            }
+            i += 1;
+        }
+    }
+    let sorted = sortWalk(dirs);
+    var out = List<str>();
+    for d in sorted {
+        if direct.has(d) { ref out.push("std.{d.replace("/", ".")}"); }
+    }
+    out
+}
+
+// walkLess orders paths as fs.WalkDir visits them: component by component.
+fn walkLess(view str a, view str b) : bool {
+    let ap = a.split("/");
+    let bp = b.split("/");
+    var i = 0;
+    while i < ap.len() && i < bp.len() {
+        if ap[i] != bp[i] { return eanalysis.strLess(ap[i], bp[i]); }
+        i += 1;
+    }
+    ap.len() < bp.len()
+}
+
+fn sortWalk(view List<str> xs) : List<str> {
+    var out = xs.clone();
+    var a = 1;
+    while a < out.len() {
+        var b = a;
+        while b > 0 && walkLess(out[b], out[b - 1]) {
+            let t = out[b - 1];
+            out[b - 1] = out[b];
+            out[b] = t;
+            b -= 1;
+        }
+        a += 1;
+    }
+    out
+}
+
 // stdModules lists the std modules that can be imported (every directory
 // of std with .bi files, as std.Source.Modules walks the embedded tree).
 fn stdModules(view str stdDir) : List<str> {

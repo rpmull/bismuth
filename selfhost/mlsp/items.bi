@@ -206,7 +206,9 @@ fn pad4(int i) : str {
 fn importItems(ref server.Server s, view server.Doc d) : List<Item> {
     ref s.analysis(d, false);
     var items = List<Item>();
-    for m in complete.stdModules(s.opt.stdSrc) {
+    var mods = List<str>();
+    if s.opt.stdSrc == "" { mods = complete.stdModulesEmb(s.opt.embPaths); } else { mods = complete.stdModules(s.opt.stdSrc); }
+    for m in mods {
         if m == "std.core" { continue; }
         ref items.push(Item { json: itemJson(m, 9, "std module", "", "1{m}", "", "", 0), sortText: "1{m}" });
     }
