@@ -149,6 +149,18 @@ fn screen16(str display) : void ! x11.X11Error {
     print("16-bit: root {f.pixel(0, 0):x} window {f.pixel(10, 10):x}");
 }
 
+fn missingExtensions(str display) : str {
+    match x11.open({ display: display }) {
+        Ok(d) => {
+            var miss = List<str>();
+            if !d.hasXtest() { ref miss.push("XTEST"); }
+            if !d.hasXfixes() { ref miss.push("XFIXES"); }
+            miss.join(" or ")
+        },
+        Err(e) => "",
+    }
+}
+
 fn main() {
     let first = startXvfb("320x240x24");
     if first == null {
@@ -156,6 +168,15 @@ fn main() {
         return;
     }
     let (server, display) = first;
+    // the runner skips a machine without the XTEST or XFIXES client
+    // libraries (libxcb-xtest0, libxcb-xfixes0), as one without Xvfb
+    let missing = missingExtensions(display);
+    if !missing.isEmpty() {
+        server.kill().expect("kill");
+        server.wait().expect("wait");
+        print("skip: no {missing}");
+        return;
+    }
     match screen24(display) {
         Ok(x) => {},
         Err(e) => print("failed: {e}"),
