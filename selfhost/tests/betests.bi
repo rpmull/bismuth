@@ -18,6 +18,8 @@ import tests.be_scale;
 import tests.be_abi;
 import tests.be_aapcs;
 import tests.be_arm64;
+import tests.x86_asm;
+import tests.arm64_asm;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -56,6 +58,13 @@ fn register(ref t.Suite s) {
     ref s.add("TestCStructABIAAPCS");
     ref s.add("TestARM64");
     ref s.add("TestARM64Unsupported");
+    ref s.add("TestEncodingsAgainstGNUAs");
+    ref s.add("TestJumpRelaxation");
+    ref s.add("TestRIPAndRelocs");
+    ref s.add("TestEncodings");
+    ref s.add("TestBitmaskRoundTrip");
+    ref s.add("TestFPImm8");
+    ref s.add("TestAsmLabelsAndRelocs");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -97,6 +106,13 @@ fn run(str name, ref t.T tt) : bool {
         "TestCStructABIAAPCS" => be_aapcs.TestCStructABIAAPCS(ref tt),
         "TestARM64" => be_arm64.TestARM64(ref tt),
         "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
+        "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
+        "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
+        "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
+        "TestEncodings" => arm64_asm.TestEncodings(ref tt),
+        "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),
+        "TestFPImm8" => arm64_asm.TestFPImm8(ref tt),
+        "TestAsmLabelsAndRelocs" => arm64_asm.TestAsmLabelsAndRelocs(ref tt),
         _ => { return false; },
     }
     true
