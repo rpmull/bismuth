@@ -950,7 +950,9 @@ its names when they are named (`Move(int x, int y)`), and an array when
 there are several unnamed values. An internally tagged variant must hold
 named values, one struct or one `Map<str, V>`, whose members go beside
 the tag; the tag may come anywhere in the object. Misused attributes are
-compile errors that name the options the place takes.
+compile errors that name the options the place takes. `bic ts` writes
+TypeScript declarations for the types marked `@ts`, in this shape, for a
+web client ([tooling.md](tooling.md#bic-ts)).
 
 **Dynamic values in typed data.** A `json.Value` field (or `List<Value>`,
 `Map<str, Value>`) takes any JSON. A `json.RawValue` field keeps its

@@ -106,6 +106,7 @@ bic build --app --icon icon.png game.bi    # macOS: game.app; Windows: GUI .exe 
 bic check file.bi           # type-check only
 bic ir file.bi              # print the optimized IR
 bic bindgen gfx.h -o gfx.bi # Bismuth bindings for a C header, to check in
+bic ts -o api.d.ts api.bi   # TypeScript declarations for the types marked @ts
 bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
@@ -149,7 +150,7 @@ each, with their expected output.
 
 | Path | What |
 |---|---|
-| `compiler/` | bic, written in Bismuth ([compiler/README.md](compiler/README.md)): the driver (`driver.bi`), lexer, parser, type checker, IR lowering, C headers (`cimport.bi`, `bindgen.bi`), editor analysis (`eanalysis.bi`), the formatter behind `bic fmt` (`srcfmt.bi`), and bils (`bils.bi`) |
+| `compiler/` | bic, written in Bismuth ([compiler/README.md](compiler/README.md)): the driver (`driver.bi`), lexer, parser, type checker, IR lowering, C headers (`cimport.bi`, `bindgen.bi`), editor analysis (`eanalysis.bi`), the formatter behind `bic fmt` (`srcfmt.bi`), TypeScript declarations for `bic ts` (`tsgen.bi`), and bils (`bils.bi`) |
 | `compiler/mir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/mopt` | the optimizer |
 | `compiler/mbe`, `compiler/mx86`, `compiler/marm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
