@@ -34,7 +34,7 @@ struct Recipe {
     List<str> cxxflags;   // for C++ sources
 }
 
-const RECIPE_VERSION = "1";
+const RECIPE_VERSION = "2";
 
 // recipe returns the recipe named name, or one with an empty name.
 fn recipe(view str name) : Recipe {
@@ -287,6 +287,9 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
             let isCxx = src.endsWith(".cpp") || src.endsWith(".cc");
             var argv = if isCxx { cxx.clone() } else { cc.clone() };
             for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            // gcc's AArch64 atomics call helpers in libgcc.a (outline
+            // atomics), which bic does not link: inline them
+            if arch == "arm64" { ref argv.push("-mno-outline-atomics"); }
             for f in r.cflags { ref argv.push(f); }
             if isCxx {
                 for f in r.cxxflags { ref argv.push(f); }

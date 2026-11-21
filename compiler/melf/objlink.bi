@@ -664,6 +664,21 @@ fn stub(ref Linker l, ref elf.Program p, view str sym) : str {
     name
 }
 
+// isLibgcc reports whether a symbol is one of the helpers C compilers
+// call in their static runtime library (libgcc.a, compiler-rt): outline
+// atomics, 128-bit and soft-float arithmetic. No shared library a program
+// links defines them, so a reference would fail when it starts.
+fn isLibgcc(view str s) : bool {
+    if s.startsWith("__aarch64_") { return true; }
+    for h in ["__divti3", "__udivti3", "__modti3", "__umodti3", "__udivmodti4", "__muloti4", "__multi3", "__popcountdi2",
+            "__popcountsi2", "__clzdi2", "__ctzdi2", "__ashlti3", "__ashrti3", "__lshrti3", "__fixunsdfti", "__fixdfti",
+            "__floattidf", "__floatuntidf", "__extendhfsf2", "__truncsfhf2", "__addtf3", "__multf3", "__divtf3", "__subtf3",
+            "__extenddftf2", "__trunctfdf2", "__fixtfsi", "__floatsitf", "__cpu_indicator_init", "__cpu_model"] {
+        if s == h { return true; }
+    }
+    false
+}
+
 fn relocName(int machine, int t) : str {
     if machine == EM_AARCH64 { return "R_AARCH64 type {t}"; }
     "R_X86_64 type {t}"
@@ -700,6 +715,10 @@ fn relocate(ref Linker l, ref elf.Program p, int oi, int rs, view List<u8> d) {
         if l.err != "" { return; }
         if !tg.defined && tg.weak { ref p.weakImports.put(tg.sym, 1); }
         let where = "{l.objs[oi].name}({secName}+{off})";
+        if !tg.defined && !tg.weak && isLibgcc(tg.sym) {
+            l.err = "{where}: {tg.sym} is a helper in the C compiler's runtime library (libgcc or compiler-rt), which bic does not link; on arm64 build with -mno-outline-atomics";
+            return;
+        }
         if kind == elf.TEXT {
             if !a64 {
                 if t == R_X86_64_PC32 || t == R_X86_64_PLT32 {
