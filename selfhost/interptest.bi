@@ -1,0 +1,50 @@
+// interptest: checks and lowers a program, optionally optimizes it, and
+// runs its main in the IR interpreter as `bic run --interp` does (a
+// development driver). interptest FILE [-O0|-O1|-O2|-O3|-Os]
+import checker;
+import sbuild;
+import lower;
+import mir.interp;
+import mopt.opt;
+import ast;
+import std.io.fs;
+import std.os;
+
+fn main() {
+    let args = os.args();
+    let path = args[1];
+    var level = 0;
+    var size = false;
+    if args.len() > 2 {
+        let a = args[2];
+        if a == "-O1" { level = 1; }
+        if a == "-O2" { level = 2; }
+        if a == "-O3" { level = 3; }
+        if a == "-Os" {
+            level = 2;
+            size = true;
+        }
+    }
+    var c = checker.newChecker(ast.newAst(), "/home/user/bismuth/std", "linux");
+    ref c.loadMain(path, fs.readText(path).or(""));
+    if !c.hasErrors() { ref c.checkAll(); }
+    if !c.hasErrors() { sbuild.checkShaders(ref c); }
+    let diags = c.formatDiags();
+    if diags != "" { interp.writeStderr(diags); }
+    if c.hasErrors() {
+        os.exit(1);
+    }
+    var L = lower.newLower(c);
+    ref L.lowerModule();
+    if level == 0 {
+        os.exit(interp.runInterp(L.m));
+    }
+    var oc = opt.newCtx(mem.take(L.m), level, false);
+    oc.size = size;
+    let e = opt.optimizeWith(ref oc, level);
+    if e != "" {
+        eprint("optimizer: {e}");
+        os.exit(1);
+    }
+    os.exit(interp.runInterp(oc.m));
+}
