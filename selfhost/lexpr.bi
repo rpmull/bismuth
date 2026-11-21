@@ -230,8 +230,13 @@ fn addrOf(ref lower.Lower L, int e) : int {
             return ref L.ptrAdd(base, off);
         }
         if mk == checker.MK_CMEMBER {
-            ref L.c.errf(e, "C modules are not supported yet");
-            return ref L.alloca(8, 8);
+            let cs = L.c.nRef3[e];
+            if L.c.cst.sKind[cs] == "var" {
+                let ga = ref L.emit0(ir.OP_GLOBALADDR, ir.PTR);
+                ref L.setSym(ga, L.c.cst.sName[cs]);
+                importData(ref L, L.c.cst.sName[cs], L.c.cst.sLib[cs]);
+                return ga;
+            }
         }
     } else if k == ast.N_INDEX {
         return indexAddr(ref L, e);
@@ -818,7 +823,16 @@ fn fmtInto(ref lower.Lower L, int sb, int t, int p, int spec, bool quoted) {
         call2(ref L, ref L.method(strbufType(ref L), "write"), sb, sl);
         return;
     } else if k == types.T_CNAMED {
-        ref L.c.errf(-1, "C types are not supported yet");
+        if L.c.ty.rCKind[L.c.ty.info[v]] == "enum" || L.c.ty.elem[v] >= 0 {
+            let f = ref L.std("fmtInt");
+            let ld = ref L.load(ir.I32, p);
+            let x = ref L.emit1(ir.OP_SEXT, ir.I64, ld);
+            call3(ref L, f, sb, x, spec);
+            return;
+        }
+        let w = ref L.method(strbufType(ref L), "write");
+        let sl = ref L.strLit("<{L.c.ty.name[v]}>");
+        call2(ref L, w, sb, sl);
         return;
     }
     lcall.callGlue3(ref L, "fmt", t, sb, p, spec);
@@ -835,7 +849,28 @@ fn memberExpr(ref lower.Lower L, int m) : lower.Lval {
         if L.c.syKind[s] == checker.S_CONST { return constVal(ref L, L.c.syConst[s], t); }
         if L.c.syKind[s] == checker.S_FUNC { return lcall.fnValue(ref L, L.c.nInst[m]); }
     } else if mk == checker.MK_CMEMBER {
-        ref L.c.errf(m, "C modules are not supported yet");
+        let cs = L.c.nRef3[m];
+        let ck = L.c.cst.sKind[cs];
+        if L.c.cst.sHasConst[cs] && ck == "const" { return constVal(ref L, L.c.cst.sConst[cs], t); }
+        if ck == "var" {
+            let p = addrOf(ref L, m);
+            return placeRead(ref L, p, t);
+        }
+        if ck == "macro" && L.c.cst.sHasBytes[cs] {
+            // value computed by the C compiler at import time
+            let name = ".cmacro.{L.c.tr.s[m]}";
+            if L.m.globalIndex(name) < 0 {
+                var g = ir.newGlobal(name, L.c.cst.sBytes[cs].len(), 8);
+                g.data = L.c.cst.sBytes[cs];
+                g.hasData = true;
+                g.readOnly = true;
+                ref L.m.addGlobal(g);
+            }
+            let ga = ref L.emit0(ir.OP_GLOBALADDR, ir.PTR);
+            ref L.setSym(ga, name);
+            return placeRead(ref L, ga, t);
+        }
+        ref L.c.errf(m, "C macro {L.c.tr.s[m]} could not be evaluated");
         return lower.lv(ref L.i64(0), false, false);
     } else if mk == checker.MK_VARIANT {
         return variantConst(ref L, L.c.nRef[m]);

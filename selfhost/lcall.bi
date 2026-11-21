@@ -286,10 +286,7 @@ fn callExpr(ref lower.Lower L, int call) : lower.Lval {
         }
         return owned(tmp);
     }
-    if kind == checker.CK_C {
-        ref L.c.errf(call, "C modules are not supported yet");
-        return scal(ref L.i64(0));
-    }
+    if kind == checker.CK_C { return cCallExpr(ref L, call); }
     if kind == checker.CK_STRUCTCTOR { return lexpr.expr(ref L, L.c.l1(call)[0]); }
     if kind == checker.CK_BUILTIN { return builtinCall(ref L, call); }
     ref L.c.errf(call, "internal: unresolved call");
@@ -441,6 +438,43 @@ fn safeBuiltinCall(ref lower.Lower L, int call) : lower.Lval {
     ref L.jump(join);
     ref L.setBlock(join);
     lexpr.valueEnd(ref L, rt, dst)
+}
+
+// cCallExpr calls a function of an imported C header.
+fn cCallExpr(ref lower.Lower L, int call) : lower.Lval {
+    let s = L.c.nRef3[call];
+    var ps = List<int>();
+    let params = L.c.cst.sParams[s];
+    var i = 0;
+    while i < params.len() {
+        if L.c.cst.sCStr[s][i] { ref ps.push(ref L.c.ty.mkPtr(types.K_I8)); } else { ref ps.push(params[i]); }
+        i += 1;
+    }
+    let ret = L.c.cst.sRet[s];
+    let name = L.c.cst.sName[s];
+    let sig = ref L.cSig(ps, ret, L.c.cst.sVariadic[s]);
+    ref L.m.importFunc(name, sig, L.c.cst.sLib[s]);
+    var vals = List<int>();
+    let finals = L.c.l1(call);
+    i = 0;
+    while i < finals.len() {
+        let a = finals[i];
+        if i < L.c.cst.sCStr[s].len() && L.c.cst.sCStr[s][i] {
+            let pp = lexpr.placePtr(ref L, a);
+            ref vals.push(ref L.load(ir.PTR, pp));
+            i += 1;
+            continue;
+        }
+        let t = L.c.finalType(a);
+        if ref L.isAgg(t) {
+            ref vals.push(lexpr.placePtr(ref L, a));
+        } else {
+            ref vals.push(lexpr.scalar(ref L, a));
+        }
+        i += 1;
+    }
+    let extra = variadicArgs(ref L, L.c.l4(call));
+    emitCCall(ref L, name, sig, ret, vals, extra, false)
 }
 
 // variadicArgs lowers C variadic arguments with default promotions.

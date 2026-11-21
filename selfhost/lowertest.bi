@@ -13,7 +13,7 @@ fn main() {
     let path = args[1];
     var c = checker.newChecker(ast.newAst(), "/home/user/bismuth/std", "linux");
     ref c.loadMain(path, fs.readText(path).or(""));
-    ref c.checkAll();
+    if !c.hasErrors() { ref c.checkAll(); }
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
     if c.hasErrors() {
         eprint(c.formatDiags());
