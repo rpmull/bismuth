@@ -11,7 +11,7 @@
 //	RX segment: .text (starting with _start)
 //	RW segment: .dynamic, .got, .data.rel.ro (RELRO) | .data, .bss
 //
-// The AArch64 target is not ported (Link panics for it).
+// objlink.bi merges static C objects and archives into a Program first.
 
 import util;
 import mx86.x86;
@@ -30,6 +30,11 @@ const RODATA = 1;
 const RELRO = 2;
 const DATA = 3;
 const BSS = 4;
+
+// PC-relative data relocation kinds (Program.xr*): write the 32- or
+// 64-bit S + A - P.
+const XR_PC32 = 0;
+const XR_PC64 = 1;
 
 fn sectionName(int s) : str {
     let names = ["text", "rodata", "relro", "data", "bss"];
@@ -64,8 +69,22 @@ struct Program {
     List<bool> symFunc;
     List<bool> symExport;
 
-    // importData names imported symbols that are data objects
+    // xr* are PC-relative relocations in data (a C switch table's
+    // entries), to defined symbols only; parallel lists
+    List<int> xrSection;
+    List<int> xrOff;
+    List<int> xrKind;
+    List<str> xrSym;
+    List<int> xrAddend;
+
+    // textAlign, when over 16, is the alignment code in text needs (from a
+    // linked C object)
+    int textAlign;
+
+    // importData names imported symbols that are data objects, and
+    // weakImports those a missing definition of leaves null
     util.StrMap importData;
+    util.StrMap weakImports;
 
     List<str> needed;
     List<str> runPath;
@@ -85,7 +104,8 @@ fn newProgram() : Program {
         arch: AMD64, text: List<u8>(), textRelocs: List<x86.Reloc>(), rodata: List<u8>(), rodataAlign: 0, relro: List<u8>(), relroAlign: 0,
         data: List<u8>(), dataAlign: 0, bssSize: 0, bssAlign: 0, drSection: List<int>(), drOff: List<int>(), drSym: List<str>(), drAddend: List<int>(),
         symName: List<str>(), symSection: List<int>(), symOff: List<int>(), symSize: List<int>(), symFunc: List<bool>(), symExport: List<bool>(),
-        importData: util.StrMap.new(), needed: List<str>(), runPath: List<str>(), entry: "", interp: "",
+        xrSection: List<int>(), xrOff: List<int>(), xrKind: List<int>(), xrSym: List<str>(), xrAddend: List<int>(), textAlign: 0,
+        importData: util.StrMap.new(), weakImports: util.StrMap.new(), needed: List<str>(), runPath: List<str>(), entry: "", interp: "",
         hasDebug: false, debug: dbg.newInfo(),
     }
 }
@@ -105,6 +125,14 @@ impl Program {
         ref self.drOff.push(off);
         ref self.drSym.push(sym);
         ref self.drAddend.push(addend);
+    }
+
+    fn addXReloc(ref self, int section, int off, int kind, str sym, int addend) {
+        ref self.xrSection.push(section);
+        ref self.xrOff.push(off);
+        ref self.xrKind.push(kind);
+        ref self.xrSym.push(sym);
+        ref self.xrAddend.push(addend);
     }
 }
 
@@ -141,6 +169,7 @@ const R_X86_64_GLOB_DAT = 6;
 const R_X86_64_RELATIVE = 8;
 const STB_LOCAL = 0;
 const STB_GLOBAL = 1;
+const STB_WEAK = 2;
 const STT_OBJECT = 1;
 const STT_FUNC = 2;
 const SHT_PROGBITS = 1;
@@ -410,6 +439,10 @@ fn link(ref Program p0) : List<u8> {
         if sa.err != "" { panic(sa.err); }
         stub = sa.buf;
         for r in sa.relocs { ref relocs.push(r); }
+    }
+    // code from C objects may need more than 16-byte alignment
+    if p0.textAlign > TEXT_ALIGNMENT {
+        while stub.len() % p0.textAlign != 0 { ref stub.push(u8(0)); }
     }
     for r0 in p0.textRelocs {
         var r = r0;
@@ -714,7 +747,8 @@ fn link(ref Program p0) : List<u8> {
         if dsImport[i] {
             var typ = STT_FUNC;
             if p0.importData.get(dsName[i]) >= 0 { typ = STT_OBJECT; }
-            img[o + 4] = u8((STB_GLOBAL << 4) | typ);
+            let bind = if p0.weakImports.get(dsName[i]) >= 0 { STB_WEAK } else { STB_GLOBAL };
+            img[o + 4] = u8((bind << 4) | typ);
         } else {
             let d = dsDef[i];
             var typ = STT_OBJECT;
@@ -764,6 +798,25 @@ fn link(ref Program p0) : List<u8> {
     }
     copyAt(ref img, L.relroOff, relro);
     copyAt(ref img, L.dataOff, data);
+    // PC-relative data relocations: file offsets are addresses
+    i = 0;
+    while i < p0.xrSym.len() {
+        let sec = p0.xrSection[i];
+        let size = if sec == RODATA { p0.rodata.len() } else if sec == RELRO { relro.len() } else if sec == DATA { data.len() } else { 0 };
+        let n = if p0.xrKind[i] == XR_PC64 { 8 } else { 4 };
+        if p0.xrOff[i] < 0 || p0.xrOff[i] + n > size { panic("elf: PC-relative data relocation at {p0.xrOff[i]} in {sectionName(sec)} out of bounds"); }
+        let d = defs.get(p0.xrSym[i]);
+        if d < 0 { panic("elf: PC-relative data relocation to undefined symbol {p0.xrSym[i]}"); }
+        let P = secBase(L, sec) + p0.xrOff[i];
+        let v = secBase(L, p.symSection[d]) + p.symOff[d] + p0.xrAddend[i] - P;
+        if n == 4 {
+            if v < -2147483648 || v >= 2147483648 { panic("elf: PC-relative data relocation to {p0.xrSym[i]} out of range"); }
+            put32(ref img, P, v);
+        } else {
+            put64(ref img, P, v);
+        }
+        i += 1;
+    }
 
     // Static symbol table (for debuggers and profilers).
     var strt = newStrtab();

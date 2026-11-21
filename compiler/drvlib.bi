@@ -9,6 +9,7 @@ import util;
 import checker;
 import compat;
 import app;
+import cbuild;
 import mir.ir;
 import mbe.backend;
 import mbe.arm64_emit;
@@ -64,6 +65,7 @@ struct Flags {
     str entry;
     str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
+    List<str> linkStatic;   // --link-static FILE, repeatable: C objects and archives to link in
     List<str> args;
     bool help;      // -h or --help: print the usage
 }
@@ -71,7 +73,8 @@ struct Flags {
 fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), args: List<str>(),
+        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(),
+        args: List<str>(),
         help: false,
     }
 }
@@ -82,7 +85,7 @@ fn boolFlag(view str n) : bool {
 
 fn valueFlag(view str n) : bool {
     n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
-        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity"
+        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static"
 }
 
 // parseFlags reads flags the way Go's flag package does (after gccArgs):
@@ -178,6 +181,7 @@ fn parseFlags(view List<str> argv, ref str err) : Flags {
             else if name == "copyright" { fl.af.copyright = val; }
             else if name == "manifest" { fl.af.manifest = val; }
             else if name == "sign-identity" { fl.af.signIdentity = val; }
+            else if name == "link-static" { ref fl.linkStatic.push(val); }
             i += 1;
             continue;
         }
@@ -220,10 +224,86 @@ fn baseName(view str p) : str {
     "{p}"
 }
 
+// Statics says which static C code a build links: the --link-static
+// files, and the directory of the program's main file (where bundled
+// libraries' sources may be vendored, cbuild.thirdPartyDirs).
+struct Statics {
+    List<str> files;
+    str srcDir;
+}
+
+fn noStatics() : Statics { Statics { files: List<str>(), srcDir: "." } }
+
+// staticInputs lists the C objects and archives to link: the program's
+// @link(static: ...) libraries (bundled ones built by cbuild, lazily
+// linked) and the --link-static files; err says what is wrong.
+fn staticInputs(view ir.Module m, view Statics st, view str target, view str arch, ref List<str> files, ref List<bool> lazy) : str {
+    var seen = util.StrMap.new();
+    var specs = List<str>();
+    for f in m.funcs {
+        if f.linkage == ir.LINK_IMPORT && f.lib.startsWith("static:") && seen.get(f.lib) < 0 {
+            ref seen.put(f.lib, 1);
+            ref specs.push(f.lib.sub(7, f.lib.len()));
+        }
+    }
+    for g in m.globals {
+        if g.linkage == ir.LINK_IMPORT && g.lib.startsWith("static:") && seen.get(g.lib) < 0 {
+            ref seen.put(g.lib, 1);
+            ref specs.push(g.lib.sub(7, g.lib.len()));
+        }
+    }
+    for s in specs {
+        if cbuild.isRecipe(s) {
+            var err = "";
+            let objs = cbuild.build(s, target, arch, st.srcDir, ref err);
+            if err != "" { return err; }
+            for o in objs {
+                ref files.push(o);
+                ref lazy.push(true);
+            }
+        } else {
+            let f = staticFile(s, target);
+            if !fs.exists(f) { return "static library {f} (@link(static: ...)) does not exist"; }
+            ref files.push(f);
+            ref lazy.push(false);
+        }
+    }
+    for f in st.files {
+        if !fs.exists(f) { return "--link-static {f}: no such file"; }
+        ref files.push(f);
+        ref lazy.push(false);
+    }
+    if files.len() > 0 && target != "linux" {
+        let t = if target == "windows" { "Windows" } else { "macOS" };
+        return "static C libraries ({files[0]}) are linked into Linux executables only so far, not {t} ones";
+    }
+    ""
+}
+
+// staticFile is the file a static library path names on the target: as
+// written when it has an extension, else lib<name>.a on Linux and macOS
+// and <name>.lib on Windows, in its directory.
+fn staticFile(view str s, view str target) : str {
+    let slash = util.lastByte(s, 47);
+    let base = s.sub(slash + 1, s.len());
+    if base.contains(".") { return "{s}"; }
+    let dir = s.sub(0, slash + 1);
+    if target == "windows" { return "{dir}{base}.lib"; }
+    "{dir}lib{base}.a"
+}
+
 // writeExe compiles the IR module to a native executable for the target
 // OS and architecture (Go's writeExe); it returns an error or "".
 fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, view str arch, bool gui, view app.AppFlags af) : str {
+    writeExeWith(ref m, path, p, target, arch, gui, af, noStatics())
+}
+
+// writeExeWith is writeExe linking the static C code st and the program
+// name.
+fn writeExeWith(ref ir.Module m, view str path, view Profile p, view str target, view str arch, bool gui, view app.AppFlags af, view Statics st) : str {
     var opts = backend.defaultOptions();
+    let se = staticInputs(m, st, target, arch, ref opts.staticFiles, ref opts.staticLazy);
+    if se != "" { return se; }
     opts.optLevel = p.level;
     opts.size = p.size;
     opts.framePointer = framePointers(p);
@@ -261,6 +341,7 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
         if err != "" { return err; }
     } else {
         let r = backend.compileDebug(ref m, opts);
+        if r.err != "" { return r.err; }
         img = r.img;
         pdb = r.pdb;
     }

@@ -76,6 +76,8 @@ flags:
                allocation calls, unless a struct is marked @allocator
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
+  --link-static file   link a C object (.o) or archive (.a) into the program,
+               for its extern c fns (Linux; repeatable; docs/c-interop.md)
 
 packaging (Windows and macOS; docs/tooling.md):
   --app             macOS: write Name.app (Info.plist, icon, signature);
@@ -339,7 +341,7 @@ fn main() {
         }
         var once = prof;
         once.consume = true;    // m is not used after this build
-        let werr = drvlib.writeExe(ref m, exe, once, target, arch, gui, fl.af);
+        let werr = drvlib.writeExeWith(ref m, exe, once, target, arch, gui, fl.af, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) });
         if werr != "" {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
@@ -400,7 +402,7 @@ fn main() {
         }
         var once = prof;
         once.consume = true;    // m is not used after this build
-        let werr = drvlib.writeExe(ref m, exe, once, target, arch, gui, fl.af);
+        let werr = drvlib.writeExeWith(ref m, exe, once, target, arch, gui, fl.af, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) });
         if werr != "" {
             ew("codegen: {werr}\n");
             if arm64_isel.isUnsupported(werr) { ew("bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it\n"); }

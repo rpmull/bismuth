@@ -1,0 +1,351 @@
+// cbuild: the static C libraries bic builds itself. `@link(static:
+// "sqlite3")` names a recipe here rather than a file: bic compiles the
+// recipe's sources (vendored under third_party/) with the build machine's
+// C compiler, once per source tree, flags, compiler and target, keeps the
+// objects in a cache and links them in like an archive's members (objlink
+// takes the ones the program needs).
+//
+// The sources are found in the first of these that has the recipe's
+// directory: $BIC_THIRD_PARTY; third_party beside the bic executable or
+// one directory up (a package, or bic built in a checkout); beside $BIC_STD
+// (std/../third_party); and the directories from the program's own up to
+// the root (a project that vendors them). The cache is $BIC_CACHE, else
+// $XDG_CACHE_HOME/bic, ~/.cache/bic, ~/Library/Caches/bic on macOS or
+// %LOCALAPPDATA%\bic\cache on Windows.
+//
+// The C compiler is $CC ($CXX for C++), else cc (c++); building for
+// another architecture than the machine's takes <triple>-gcc or clang
+// --target=<triple>.
+
+import minstall.osys;
+import minstall.fpath;
+import std.os;
+import std.os.process;
+import std.io.fs;
+import std.crypto;
+
+// Recipe is how to build a bundled library.
+struct Recipe {
+    str name;
+    str dir;              // under third_party
+    List<str> sources;    // in dir; .c with the C compiler, .cpp with C++
+    List<str> includes;   // -I directories, in dir
+    List<str> cflags;     // for every source
+    List<str> cxxflags;   // for C++ sources
+}
+
+const RECIPE_VERSION = "2";
+
+// recipe returns the recipe named name, or one with an empty name.
+fn recipe(view str name) : Recipe {
+    var r = Recipe { name: "", dir: "", sources: List<str>(), includes: List<str>(), cflags: List<str>(), cxxflags: List<str>() };
+    if name == "sqlite3" {
+        // the amalgamation (https://sqlite.org/amalgamation.html); see
+        // third_party/sqlite/README.md
+        r.name = name;
+        r.dir = "sqlite";
+        ref r.sources.push("sqlite3.c");
+        for f in ["-O2", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DHAVE_USLEEP=1", "-DSQLITE_ENABLE_FTS5",
+                "-DSQLITE_ENABLE_RTREE", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_COLUMN_METADATA"] {
+            ref r.cflags.push(f);
+        }
+        return r;
+    }
+    if name == "openh264" {
+        // Cisco's H.264 encoder, without its assembly and the decoder; see
+        // third_party/openh264/README.md. bic_cxxrt.c stands in for the
+        // pieces of the C++ runtime it uses, so no libstdc++ is needed.
+        r.name = name;
+        r.dir = "openh264";
+        // the C++ sources are listed in sources.txt
+        ref r.sources.push("bic_cxxrt.c");
+        for inc in ["codec/api/wels", "codec/common/inc", "codec/processing/interface", "codec/processing/src/common",
+                "codec/encoder/core/inc", "codec/encoder/plus/inc"] {
+            ref r.includes.push(inc);
+        }
+        for f in ["-O2", "-fno-strict-aliasing", "-fno-common", "-w"] { ref r.cflags.push(f); }
+        for f in ["-fno-exceptions", "-fno-rtti"] { ref r.cxxflags.push(f); }
+        return r;
+    }
+    r
+}
+
+// isRecipe reports whether a static library name is a recipe's (a bare
+// name) rather than a file's.
+fn isRecipe(view str s) : bool { !s.contains("/") && !s.contains("\\") && !s.contains(".") }
+
+// thirdPartyDirs are the directories searched for a recipe's sources.
+fn thirdPartyDirs(view str srcDir) : List<str> {
+    var ds = List<str>();
+    let env = os.env("BIC_THIRD_PARTY") ?? "";
+    if env != "" { ref ds.push(env); }
+    var err = "";
+    let exe = osys.executable(ref err);
+    if err == "" {
+        let d = fpath.dir(exe);
+        ref ds.push(fpath.join(d, "third_party"));
+        ref ds.push(fpath.join(fpath.dir(d), "third_party"));
+    }
+    let std = os.env("BIC_STD") ?? "";
+    if std != "" { ref ds.push(fpath.join(fpath.dir(fpath.clean(std)), "third_party")); }
+    var e2 = "";
+    var d = fpath.abs(srcDir, ref e2);
+    if e2 == "" {
+        loop {
+            ref ds.push(fpath.join(d, "third_party"));
+            let up = fpath.dir(d);
+            if up == d { break; }
+            d = up;
+        }
+    }
+    ds
+}
+
+// cacheDir is where built objects are kept.
+fn cacheDir() : str {
+    let c = os.env("BIC_CACHE") ?? "";
+    if c != "" { return c; }
+    if osys.isWindows() {
+        let l = os.env("LOCALAPPDATA") ?? "";
+        if l != "" { return fpath.join3(l, "bic", "cache"); }
+        return fpath.join(osys.tempDir(), "bic-cache");
+    }
+    let x = os.env("XDG_CACHE_HOME") ?? "";
+    if x != "" { return fpath.join(x, "bic"); }
+    var err = "";
+    let h = osys.homeDir(ref err);
+    if err != "" || h == "" { return fpath.join(osys.tempDir(), "bic-cache"); }
+    if osys.hostOS() == "darwin" { return fpath.join3(h, "Library/Caches", "bic"); }
+    fpath.join3(h, ".cache", "bic")
+}
+
+fn triple(view str arch) : str { if arch == "arm64" { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" } }
+
+fn splitWords(view str s) : List<str> {
+    var r = List<str>();
+    for w in s.split(" ") {
+        if w != "" { ref r.push(w); }
+    }
+    r
+}
+
+// compilerFor is the command (with its leading flags) that compiles C, or
+// C++ with cxx, for Linux on arch; "" in err or why there is none.
+fn compilerFor(view str arch, bool cxx, ref str err) : List<str> {
+    let env = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
+    let native = osys.hostOS() == "linux" && osys.hostArch() == arch;
+    if env != "" { return splitWords(env); }
+    if native {
+        let c = if cxx { "c++" } else { "cc" };
+        var e = "";
+        osys.lookPath(c, ref e);
+        if e == "" { return [c]; }
+        err = "no C compiler ({c}) to build it with: install gcc or clang, or set {if cxx { "CXX" } else { "CC" }}";
+        return List<str>();
+    }
+    let t = triple(arch);
+    let gcc = if cxx { "{t}-g++" } else { "{t}-gcc" };
+    var e = "";
+    osys.lookPath(gcc, ref e);
+    if e == "" { return [gcc]; }
+    let clang = if cxx { "clang++" } else { "clang" };
+    e = "";
+    osys.lookPath(clang, ref e);
+    if e == "" && osys.hostOS() == "linux" { return [clang, "--target={t}"]; }
+    err = "no C compiler for Linux {arch} ({gcc}, or clang with a {t} sysroot): set {if cxx { "CXX" } else { "CC" }} to one";
+    List<str>()
+}
+
+// treeFiles lists the files under dir (relative, sorted), for hashing.
+fn treeFiles(view str root, view str rel, ref List<str> out) {
+    let p = if rel == "" { root } else { fpath.join(root, rel) };
+    for n in fs.listDir(p).or(List<str>()).sorted() {
+        if n.startsWith(".") { continue; }
+        let r = if rel == "" { n } else { "{rel}/{n}" };
+        if fs.listDir(fpath.join(root, r)).isOk() {
+            treeFiles(root, r, ref out);
+        } else {
+            ref out.push(r);
+        }
+    }
+}
+
+fn hexOf(view List<u8> b) : str {
+    var s = StrBuf.new();
+    for x in b { ref s.write("{x:02x}"); }
+    s.str()
+}
+
+// commandText is a compiler's identity: its --version output.
+fn commandText(view List<str> cc) : str {
+    var argv = cc.clone();
+    ref argv.push("--version");
+    match process.run(argv, { stdin: .discard, stderr: .discard }) {
+        Ok(r) => r.stdout,
+        Err(e) => "",
+    }
+}
+
+// build compiles recipe name for Linux on arch (unless the cache has it)
+// and returns its object files; on failure err says why.
+fn build(view str name, view str target, view str arch, view str srcDir, ref str err) : List<str> {
+    err = "";
+    var out = List<str>();
+    let r = recipe(name);
+    if r.name == "" {
+        err = "@link(static: \"{name}\"): bic has no bundled library named {name} (sqlite3, openh264); name an archive or object file instead, as \"./lib{name}.a\"";
+        return out;
+    }
+    if target != "linux" {
+        err = "static library {name}: bundled C libraries are linked into Linux executables only so far";
+        return out;
+    }
+    var root = "";
+    let tried = thirdPartyDirs(srcDir);
+    for d in tried {
+        if fs.exists(fpath.join(d, r.dir)) {
+            root = fpath.join(d, r.dir);
+            break;
+        }
+    }
+    if root == "" {
+        err = "static library {name}: its sources (third_party/{r.dir}) are not in {tried.join(", ")}; set BIC_THIRD_PARTY to the third_party directory of a Bismuth checkout or package";
+        return out;
+    }
+    var sources = r.sources.clone();
+    if name == "openh264" {
+        // the list of its C++ sources, one per line
+        let lst = fs.readText(fpath.join(root, "sources.txt"));
+        if lst.isErr() {
+            err = "static library {name}: cannot read {fpath.join(root, "sources.txt")}";
+            return out;
+        }
+        for line in lst.or("").split("\n") {
+            let t = line.trim();
+            if t != "" && !t.startsWith("#") { ref sources.push(t); }
+        }
+    }
+    var needCxx = false;
+    for s in sources {
+        if s.endsWith(".cpp") || s.endsWith(".cc") { needCxx = true; }
+    }
+    let cc = compilerFor(arch, false, ref err);
+    if err != "" {
+        err = "static library {name}: {err}";
+        return out;
+    }
+    var cxx = List<str>();
+    if needCxx {
+        cxx = compilerFor(arch, true, ref err);
+        if err != "" {
+            err = "static library {name}: {err}";
+            return out;
+        }
+    }
+    // the key: recipe, flags, compilers, and every file of the source tree
+    var h = crypto.Hasher.new(crypto.Hash.Sha256);
+    ref h.updateStr("bic static {RECIPE_VERSION} {name} {arch}\n{cc.join(" ")}\n{commandText(cc)}\n{cxx.join(" ")}\n");
+    if needCxx { ref h.updateStr(commandText(cxx)); }
+    ref h.updateStr("{r.cflags.join(" ")}\n{r.cxxflags.join(" ")}\n{r.includes.join(" ")}\n{sources.join(" ")}\n");
+    var files = List<str>();
+    treeFiles(root, "", ref files);
+    for f in files {
+        ref h.updateStr("{f}\n");
+        match fs.read(fpath.join(root, f)) {
+            Ok(b) => { ref h.update(b); },
+            Err(e) => {},
+        }
+    }
+    let key = hexOf(h.finish()).sub(0, 16);
+    let dir = fpath.join(cacheDir(), "c/{name}-linux-{arch}-{key}");
+    var todo = List<int>();
+    var i = 0;
+    while i < sources.len() {
+        let o = fpath.join(dir, objName(i, sources[i]));
+        ref out.push(o);
+        if !fs.exists(o) { ref todo.push(i); }
+        i += 1;
+    }
+    if todo.len() == 0 { return out; }
+    let me = osys.mkdirAll(dir, 493);
+    if me != "" {
+        err = "static library {name}: cannot make the cache directory {dir}: {me}";
+        return out;
+    }
+    eprint("bic: building {name} from {root} with {cc.join(" ")} (once; kept in {dir})");
+    // up to a compiler per CPU at a time
+    var jobs = os.cpuCount();
+    if jobs < 1 { jobs = 1; }
+    var k = 0;
+    while k < todo.len() {
+        var kids = List<process.Child>();
+        var which = List<int>();
+        while k < todo.len() && kids.len() < jobs {
+            let si = todo[k];
+            k += 1;
+            let src = sources[si];
+            let isCxx = src.endsWith(".cpp") || src.endsWith(".cc");
+            var argv = if isCxx { cxx.clone() } else { cc.clone() };
+            for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            // gcc's AArch64 atomics call helpers in libgcc.a (outline
+            // atomics), which bic does not link: inline them
+            if arch == "arm64" { ref argv.push("-mno-outline-atomics"); }
+            for f in r.cflags { ref argv.push(f); }
+            if isCxx {
+                for f in r.cxxflags { ref argv.push(f); }
+            }
+            for inc in r.includes { ref argv.push("-I{fpath.join(root, inc)}"); }
+            ref argv.push("-o");
+            ref argv.push("{out[si]}.tmp{osys.pid()}");
+            ref argv.push(fpath.join(root, src));
+            match unsafe { process.start(argv, { stdin: .discard }) } {
+                Ok(ch) => {
+                    ref kids.push(ch);
+                    ref which.push(si);
+                },
+                Err(e) => {
+                    err = "static library {name}: cannot run {argv[0]}: {e}";
+                    return out;
+                },
+            }
+        }
+        var j = 0;
+        while j < kids.len() {
+            let si = which[j];
+            let tmp = "{out[si]}.tmp{osys.pid()}";
+            var ok = false;
+            match unsafe { kids[j].wait() } {
+                Ok(es) => { ok = es.success(); },
+                Err(e) => {},
+            }
+            if !ok {
+                if err == "" { err = "static library {name}: compiling {sources[si]} failed"; }
+            } else {
+                let re = osys.rename(tmp, out[si]);
+                if re != "" && err == "" { err = "static library {name}: {re}"; }
+            }
+            j += 1;
+        }
+        if err != "" { return out; }
+    }
+    out
+}
+
+// objName is the cached object of source i.
+fn objName(int i, view str src) : str {
+    var b = src;
+    let s = lastSlash(b);
+    if s >= 0 { b = b.sub(s + 1, b.len()); }
+    let dot = b.find(".") ?? -1;
+    if dot > 0 { b = b.sub(0, dot); }
+    "{i}-{b}.o"
+}
+
+fn lastSlash(view str s) : int {
+    var i = s.len() - 1;
+    while i >= 0 {
+        if s.byteAt(i) == u8(47) { return i; }
+        i -= 1;
+    }
+    -1
+}
