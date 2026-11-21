@@ -2865,6 +2865,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
     var u32 bindId = 0;
     var setsDirty = true;     // the pipeline or bindings changed: look the sets up
     var dynDirty = true;      // a uniform block changed: bind with new offsets
+    var ibDirty = true;       // bind the index buffer with the pipeline's type at the next drawIndexed
     var c = mem.null<VkSetCache>();
     var [16]u32 unif;         // ring offsets by uniform slot
     var [16]u32 dyn;
@@ -2922,6 +2923,10 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 i += 4;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
+                if ibDirty {
+                    vkBindIndex(s, v, cb, po, bo);
+                    ibDirty = false;
+                }
                 v[0].cmdDrawIndexed(cb, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), 0);
                 i += 5;
             }
@@ -2951,6 +2956,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 pipeId = id;
                 v[0].cmdBindPipeline(cb, bindPoint, p[0].pipeline);
                 setsDirty = true;
+                ibDirty = true;
             }
             i += 2;
         } else if op == OP_BINDINGS {
@@ -2961,6 +2967,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 bindId = id;
                 if !compute { vkBindBuffers(s, v, cb, bo); }
                 setsDirty = true;
+                ibDirty = true;
             }
             i += 2;
         } else if op == OP_SCISSOR {
@@ -3001,12 +3008,15 @@ fn vkBindBuffers(*DevState s, *Vk v, *u8 cb, *BindingsObj bo) unsafe {
         }
         v[0].cmdBindVertexBuffers(cb, 0, u32.wrap(n), mem.cast<u64>(mem.addr(bufs)), mem.cast<u64>(mem.addr(offs)));
     }
-    if bo[0].index.id != 0 {
-        let b = s[0].buffers.get(bo[0].index.id);
-        if mem.isNull(b) { panic("gfx: bindings use a destroyed index buffer"); }
-        let ib = mem.cast<VkBufObj>(b[0].be);
-        v[0].cmdBindIndexBuffer(cb, ib[0].copies[ib[0].active].buf, u64(bo[0].indexOffset), 1);
-    }
+}
+
+// vkBindIndex binds the bindings' index buffer as the pipeline's index type.
+fn vkBindIndex(*DevState s, *Vk v, *u8 cb, *PipelineObj po, *BindingsObj bo) unsafe {
+    let b = s[0].buffers.get(bo[0].index.id);
+    if mem.isNull(b) { panic("gfx: bindings use a destroyed index buffer"); }
+    let ib = mem.cast<VkBufObj>(b[0].be);
+    let i32 kind = po[0].desc.indexType == IndexType.U16 ? 0 : 1;      // VK_INDEX_TYPE_UINT16, UINT32
+    v[0].cmdBindIndexBuffer(cb, ib[0].copies[ib[0].active].buf, u64(bo[0].indexOffset), kind);
 }
 
 fn vkCommit(*DevState s) unsafe {
