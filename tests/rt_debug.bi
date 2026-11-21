@@ -429,7 +429,7 @@ fn guidString(view List<u8> g) : str {
     let first = rt_bin.le32(g, 0);
     var b = StrBuf.new();
     ref b.write("\{");
-    ref b.write("{first:x}");
+    ref b.write("{first:08x}");
     ref b.write("-");
     ref b.write(hex2([g[5], g[4]]));
     ref b.write("-");
