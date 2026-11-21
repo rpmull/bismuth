@@ -2,6 +2,8 @@
 //
 //   insttest install|uninstall|upgrade ARGS...   bicinstall.installMain
 //   insttest version                             "bic VERSION" and printInstalled
+//   insttest fetch URL                           upgrade.fetchBytes
+//   insttest unpack ARCHIVE DIR                  upgrade.untar (.tar.gz) or unzip (.zip)
 //   insttest test [RELEASE_URL MARKER]           install/install_test.go's scenarios
 //
 // The tests run in fresh temporary directories, with a fake environment;
@@ -488,6 +490,29 @@ fn main() {
     if cmd == "version" {
         print("bic {version.VERSION}");
         bicinstall.printInstalled(version.VERSION);
+        os.exit(0);
+    }
+    if cmd == "fetch" {
+        var err = "";
+        let b = upgrade.fetchBytes(rest[0], ref err);
+        if err != "" {
+            eprint("fetch: {err}");
+            os.exit(1);
+        }
+        print("{b.len()} bytes: {b.sub(0, 200)}");
+        os.exit(0);
+    }
+    if cmd == "unpack" {
+        var err = "";
+        if rest[0].endsWith(".zip") {
+            err = upgrade.unzip(rest[0], rest[1]);
+        } else {
+            err = upgrade.untar(rest[0], rest[1]);
+        }
+        if err != "" {
+            eprint("unpack: {err}");
+            os.exit(1);
+        }
         os.exit(0);
     }
     if cmd != "test" { os.exit(bicinstall.installMain(cmd, rest)); }

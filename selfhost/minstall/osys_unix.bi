@@ -21,7 +21,7 @@ import std.crypto;
 @cname("rmdir") extern c fn c_rmdir(*u8 path) : i32;
 @cname("mkdir") extern c fn c_mkdir(*u8 path, i32 mode) : i32;
 @cname("chmod") extern c fn c_chmod(*u8 path, i32 mode) : i32;
-@cname("realpath") extern c fn c_realpath(*u8 path, *u8 out) : *u8;
+@cname("readlink") extern c fn c_readlink(*u8 path, *u8 buf, int n) : int;
 @cname("getcwd") extern c fn c_getcwd(*u8 buf, int n) : *u8;
 @cname("getpid") extern c fn c_getpid() : i32;
 
@@ -140,27 +140,84 @@ fn executable(ref str err) : str {
     p
 }
 
-// evalSymlinks is filepath.EvalSymlinks for an existing path; ok is false
-// when it fails.
-fn evalSymlinks(view str p, ref bool ok) : str unsafe {
-    let r = c_realpath(p.cstr(), mem.null<u8>());
-    if mem.isNull(r) {
+// evalSymlinks is filepath.EvalSymlinks (Go's walkSymlinks): each
+// component resolved in turn, a relative path staying relative; ok is
+// false when it fails.
+fn evalSymlinks(view str p0, ref bool ok) : str {
+    ok = false;
+    var path = "{p0}";
+    var volLen = 0;
+    if path.len() > 0 && path.byteAt(0) == 47 { volLen = 1; }
+    var vol = path.sub(0, volLen);
+    var dest = vol;
+    var links = 0;
+    var start = volLen;
+    var end = volLen;
+    while start < path.len() {
+        while start < path.len() && path.byteAt(start) == 47 { start += 1; }
+        end = start;
+        while end < path.len() && path.byteAt(end) != 47 { end += 1; }
+        let comp = path.sub(start, end);
+        if end == start { break; }
+        if comp == "." {
+            start = end;
+            continue;
+        }
+        if comp == ".." {
+            var r = dest.len() - 1;
+            while r >= volLen && dest.byteAt(r) != 47 { r -= 1; }
+            if r < volLen || dest.sub(r + 1, dest.len()) == ".." {
+                if dest.len() > volLen { dest = "{dest}/"; }
+                dest = "{dest}..";
+            } else {
+                dest = dest.sub(0, r);
+            }
+            start = end;
+            continue;
+        }
+        if dest.len() > 0 && dest.byteAt(dest.len() - 1) != 47 { dest = "{dest}/"; }
+        dest = "{dest}{comp}";
+        var fi = newInfo();
+        if lstat(dest, ref fi) != "" { return ""; }
+        if (fi.mode & 61440) != 40960 {
+            if !isDir(fi) && end < path.len() { return ""; }
+            start = end;
+            continue;
+        }
+        links += 1;
+        if links > 255 { return ""; }
+        var lok = false;
+        let link = readlink(dest, ref lok);
+        if !lok || link.len() == 0 { return ""; }
+        path = "{link}{path.sub(end, path.len())}";
+        if link.byteAt(0) == 47 {
+            dest = "/";
+            end = 1;
+            vol = "/";
+            volLen = 1;
+        } else {
+            var r = dest.len() - 1;
+            while r >= volLen && dest.byteAt(r) != 47 { r -= 1; }
+            if r < volLen { dest = vol; } else { dest = dest.sub(0, r); }
+            end = 0;
+        }
+        start = end;
+    }
+    ok = true;
+    fpath.clean(dest)
+}
+
+fn readlink(view str p, ref bool ok) : str unsafe {
+    let buf = mem.alloc<u8>(4096);
+    let n = c_readlink(p.cstr(), buf, 4096);
+    if n < 0 || n >= 4096 {
+        mem.free(buf);
         ok = false;
         return "";
     }
+    let s = core.strFromBytes(buf, n);
+    mem.free(buf);
     ok = true;
-    let s = core.strFromBytes(r, core.strlen(r));
-    core.free(r);
-    if !fpath.isAbs(p) {
-        // EvalSymlinks keeps a relative path relative
-        var e = "";
-        let wd = getwd(ref e);
-        if e == "" {
-            var re = "";
-            let rel = fpath.rel(wd, s, ref re);
-            if re == "" { return rel; }
-        }
-    }
     s
 }
 
