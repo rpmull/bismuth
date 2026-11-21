@@ -60,6 +60,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
 | `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -742,8 +743,8 @@ has no random bytes, which no supported OS does.
 
 ### DER and PEM
 
-`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys now and
-certificates and TLS next. Reading is strict: definite and minimal
+`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys,
+certificates and TLS. Reading is strict: definite and minimal
 lengths, minimal integers, tag numbers below 31. A `Reader` keeps one
 copy of the bytes, shared by the readers of nested elements, so it may
 outlive the list it was made from.
@@ -781,6 +782,66 @@ ParseError` (the first block; text around it is skipped) and
 `pem.decodeAll(text) : List<Block>` (a certificate chain); `Block` has
 `label` and `bytes`. Blocks with RFC 1421 headers (OpenSSL's encrypted
 keys) are refused.
+
+### X.509 certificates
+
+`std.crypto.x509` parses certificates (RFC 5280), verifies chains the way
+webpki does, finds the operating system's trust anchors, and builds and
+signs certificates and certificate requests (what rcgen does), so tests
+and ACME clients need no `openssl` command.
+
+```bismuth
+import std.crypto;
+import std.crypto.x509;
+
+let chain = x509.parsePemAll(fs.readText("chain.pem")?)?;      // leaf first
+let roots = x509.systemRoots()?;                                // or x509.Roots.fromPem(caText)?
+let path = x509.verify(chain[0], chain, roots, { name: "example.com" })?;
+
+let caKey = crypto.PrivateKey.P256(crypto.P256Key.generate()?);
+let ca = x509.selfSigned({ subject: x509.Name.cn("Test CA"), isCa: true }, caKey)?;
+let key = crypto.PrivateKey.Ed25519(crypto.Ed25519Key.generate()?);
+let leaf = x509.issue({ subject: x509.Name.cn("localhost"), dnsNames: ["localhost"],
+                        ipAddresses: ["127.0.0.1"] }, key.publicKey(), ca, caKey)?;
+let request = x509.csr(x509.Name.cn("example.com"), ["example.com"], key)?;   // PKCS#10 DER
+```
+
+| Item | What |
+|---|---|
+| `Certificate` | `raw` (DER), `tbs`, `version`, `serial`, `sigAlg` (OID), `signature`, `issuer` and `subject` (`Name`), `notBefore` and `notAfter` (Unix seconds), `spki`, `dnsNames`, `ipAddresses` (4 or 16 bytes), `emails`, `uris`, `isCa`, `pathLen`, `keyUsage` (`KU_*` bits, -1 when absent), `extKeyUsage` (`EKU_*` OIDs), `subjectKeyId`, `authorityKeyId`, name constraints (`permitted`, `excluded`: `Subtree`s), `unhandledCritical`; `publicKey()` (decoded on demand), `spkiSha256()` (the usual pin), `fingerprint()`, `isSelfIssued()`, `validAt(t)`, `encodePem()` |
+| `Name` | `raw`, `attrs` (`Attribute { oid, value }`); `cn(text)`, `of(attrs)`, `get(oid)`, `commonName()`, `str()` ("CN=..., O=..., C=...") |
+| `verify` | `verify(leaf, intermediates, roots, VerifyOptions { name, time, purpose, maxIntermediates })` returns the path, leaf first and anchor last; `Purpose` `.ServerAuth` (default), `.ClientAuth`, `.Any` |
+| Names | `verifyName(cert, name)`: DNS names against dNSName entries (lowercased, one trailing dot dropped, `*` only as a whole leftmost label matching one label), IPv4 and IPv6 addresses (also `[...]`) against iPAddress entries; the common name is not used |
+| `Roots` | `new()`, `fromPem(text)`, `add(cert)`, `addPem(text)`, `addAll(roots)`, `len()`; `systemRoots()` |
+| Building | `Template { subject, serial, notBefore, notAfter, dnsNames, ipAddresses, emails, uris, isCa, pathLen, keyUsage, extKeyUsage, permitted, excluded }`; `selfSigned(t, key)`, `issue(t, subjectKey, issuerCert, issuerKey)`: Ed25519, ECDSA P-256 with SHA-256, or RSA PKCS#1 v1.5 with SHA-256 signatures, with basicConstraints, keyUsage, subjectAltName, key identifiers and name constraints; `csr(subject, dnsNames, key)` and `parseCsr(der)` (checks the request's signature) |
+| Signatures | `verifySignature(key, algOid, params, message, sig, strict)`: RSA PKCS#1 v1.5 and RSASSA-PSS (SHA-256/384/512), ECDSA with P-256 or P-384, Ed25519 |
+
+Verification builds a path depth first from the leaf through the given
+intermediates (in any order, the leaf among them or not) to a trust
+anchor, trying each candidate issuer whose subject matches (and whose key
+identifier agrees) until one path passes every check: signatures (SHA-1
+and RSA keys under 2048 bits are refused), validity at `time` for every
+certificate but the anchor, `basicConstraints` CA and `keyCertSign` for
+issuers, `pathLenConstraint`, extended key usage on the leaf and on
+issuers that carry one, DNS and IP name constraints from issuers and
+anchors, and no critical extension that is not understood. A leaf that is
+itself one of the roots is trusted as it is (a pinned self-signed
+certificate). Errors are `X509Error` (`Expired`, `NotYetValid`,
+`UnknownIssuer`, `BadSignature`, `NameMismatch`, `NotCa`, `PathTooLong`,
+`UsageMismatch`, `UnhandledCritical`, `NameConstraints`,
+`UnsupportedSignature`, `Malformed`, `Io`) with `message()`.
+
+`systemRoots()` loads the trust store once per process: the files and
+directories named by `SSL_CERT_FILE` and `SSL_CERT_DIR` when set (on every
+OS), else the first CA bundle found among the usual Linux paths
+(`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+...) or the certificate directories; on macOS the system anchors from
+Security.framework (loaded at run time) plus certificates an
+administrator or the user trusts as roots without conditions; on Windows
+the ROOT certificate store (which Windows fills on demand, so a root never
+used on the machine can be missing). Public keys are decoded when a
+signature is checked, so loading a store of a hundred RSA roots takes
+about 10 ms.
 
 ## json
 
