@@ -561,7 +561,7 @@ Shapes put their vertices on the 1/16-pixel grid, Vulkan's minimum
 subpixel precision and the CPU renderer's, so anti-aliased edges land in
 the same place on GPUs with finer precision (lavapipe's is 1/256).
 The pipeline state above is already checked: `TestUIFrameGPU` in
-`tests/gpu_test.go` draws a std.ui frame (`tests/gpu/guiframe.bi`)
+`tests/rt_gpu.bi` draws a std.ui frame (`tests/gpu/guiframe.bi`)
 through Vulkan with it, using `tests/gpu/vkdraw.c` (blending and a
 dynamic scissor per draw), and compares the pixels with
 `ui.renderFrame`'s. It runs where a C compiler and a Vulkan driver are
@@ -587,7 +587,7 @@ installed (lavapipe will do) and skips elsewhere.
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | `window` | Wayland: `check-gui.sh` runs `tests/gui/events_wayland.bi` where weston is installed (weston 13 checked: its X11 backend in Xvfb, kiosk shell, XTest input; with and without libdecor). X11/xcb: tested on Xvfb (keys, mouse, scroll, resize, close via `WM_DELETE_WINDOW`) | Win32: CI runs `tests/gui/events_windows.bi` on torus, posting real messages to the window | Cocoa: builds; not run (no macOS runner) |
-| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `go test` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
+| `gfx` drawing (#16) | Vulkan: `tests/gpu/gfxdraw.bi` on a headless device, its pixels against the CPU rasterizer and 12 checks, in `tests/runner.bi` and `check-gui.sh` where a Vulkan driver is installed (checked on lavapipe and the Linux runners' AMD iGPUs in the benchmark job); `examples/window`, `triangle` and `sprites` under Xvfb | Vulkan, Direct3D 12 and Direct3D 11: CI runs `gfxdraw.bi` headless on each on torus's AMD RX 6600 XT (it needs no desktop, so it runs in the runner's service session), then `examples/window`, `triangle` and `sprites` for 60 presented frames on each | Metal: builds; not run (#26) |
 | packaging (#19) | n/a | CI runs `examples/window --app` (GUI manifest, icon, version information) for 60 D3D11 frames and reads the version and icon back through Windows | `Window.app`: builds; CI checks it with `codesign --verify --strict` and runs it on a Mac (not yet run) |
 
 `tools/ci/check-gui.sh` builds `examples/window`, `triangle` and `sprites`

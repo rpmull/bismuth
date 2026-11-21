@@ -75,7 +75,7 @@ fn main() {
 bic run examples/window/main.bi                    # Esc or close the window to quit
 bic run examples/window/main.bi --backend d3d11    # vulkan, d3d11 or metal
 bic build --gui --target windows examples/window/main.bi   # no console window on Windows
-bic build --app --icon install/assets/bismuth-app.png --target macos examples/window/main.bi   # main.app
+bic build --app --icon compiler/assets/bismuth-app.png --target macos examples/window/main.bi   # main.app
 ```
 
 ### Shipping it: icons and app bundles

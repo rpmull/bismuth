@@ -1,0 +1,332 @@
+// comp_shader: compiler/shader_test.go, against sbuild and mshader (the
+// checker's shader outputs). spirv-val and glslangValidator check the
+// outputs when they are on PATH, as in Go.
+
+import tests.t;
+import tests.be_help as h;
+import tests.comp_help as ch;
+import checker;
+import mshader.sir;
+
+// Shaders is a program's shader stages (the checker keeps them in
+// c.shOuts; names index them).
+struct Shaders {
+    bool ok;
+    checker.Checker c;
+}
+
+impl Shaders {
+    fn get(view self, view str name) : int {
+        var i = 0;
+        while i < self.c.shOuts.len() {
+            if self.c.shOuts[i].m.name == name { return i; }
+            i += 1;
+        }
+        -1
+    }
+}
+
+// compileShaders compiles a program and returns its shader stages.
+fn compileShaders(ref t.T tt, view str src) : Shaders {
+    let dir = h.tempDir(tt);
+    let p = "{dir}/main.bi";
+    h.writeFile(p, src);
+    let res = ch.compileFile(p, "linux", ch.noLint());
+    h.cleanup(dir);
+    if res.hasErrors() {
+        ref tt.errorf("compile errors:\n{res.diags()}");
+        return Shaders { ok: false, c: res.c };
+    }
+    Shaders { ok: true, c: res.c }
+}
+
+fn program(view str name) : str {
+    if name == "builtins" { return prog_builtins(); }
+    if name == "subset" { return prog_subset(); }
+    prog_instanced()
+}
+
+fn stageKeyword(int st) : str {
+    if st == sir.VERTEX { return "vertex "; }
+    if st == sir.FRAGMENT { return "fragment "; }
+    "kernel void "
+}
+
+fn stageFlag(int st) : str {
+    if st == sir.VERTEX { return "vert"; }
+    if st == sir.FRAGMENT { return "frag"; }
+    "comp"
+}
+
+// countByte is strings.Count of a one-byte string.
+fn countByte(view str s, int c) : int {
+    var n = 0;
+    var i = 0;
+    while i < s.len() {
+        if int(s.byteAt(i)) == c { n += 1; }
+        i += 1;
+    }
+    n
+}
+
+fn strOf(view List<u8> b) : str {
+    var sb = StrBuf.new();
+    for c in b { ref sb.writeByte(c); }
+    sb.str()
+}
+
+fn TestShaderOutputsValidate(ref t.T tt) {
+    let spirvVal = h.lookPath("spirv-val");
+    let glslang = h.lookPath("glslangValidator");
+    for name in ["builtins", "instanced", "subset"] {
+        var st = t.newT("{tt.name}/{name}");
+        validate(ref st, name, spirvVal, glslang);
+        for e in st.errors { ref tt.errorf("{st.name}: {e}"); }
+    }
+}
+
+fn validate(ref t.T tt, view str name, view str spirvVal, view str glslang) {
+    let outs = compileShaders(ref tt, program(name));
+    if !outs.ok { return; }
+    if outs.c.shOuts.len() == 0 {
+        ref tt.errorf("no shader stages");
+        return;
+    }
+    let dir = h.tempDir(tt);
+    for o in outs.c.shOuts {
+        let m = o.m;
+        if o.spirv.len() < 20 || o.spirv[0] != u8(3) || o.spirv[1] != u8(2) || o.spirv[2] != u8(35) || o.spirv[3] != u8(7) {
+            ref tt.errorf("{m.name}: not a SPIR-V module");
+        }
+        checkMSL(ref tt, m, o.msl);
+        if !o.hlsl.contains("{m.entryName()}(") { ref tt.errorf("{m.name}: HLSL has no entry point {m.entryName()}"); }
+        let spv = "{dir}/{m.name}.spv";
+        h.writeFile(spv, strOf(o.spirv));
+        if spirvVal != "" {
+            let r = h.runArgv([spirvVal, "--target-env", "vulkan1.1", spv]);
+            if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: spirv-val: exit {r.code}\n{r.out}{r.err}"); }
+        }
+        if glslang != "" {
+            let hl = "{dir}/{m.name}.hlsl";
+            h.writeFile(hl, o.hlsl);
+            let r = h.runArgv([glslang, "-D", "-V", "-S", stageFlag(m.stage), "-e", m.entryName(), "-o", "{dir}/{m.name}.hlsl.spv", hl]);
+            if !r.ok || r.code != 0 { ref tt.errorf("{m.name}: glslangValidator (HLSL): exit {r.code}\n{r.out}{r.err}\n{o.hlsl}"); }
+        }
+    }
+    h.cleanup(dir);
+}
+
+// checkMSL checks what can be checked without a Metal compiler: the entry
+// point, its stage keyword and balanced brackets.
+fn checkMSL(ref t.T tt, view sir.Module m, view str src) {
+    let kw = stageKeyword(m.stage);
+    if !src.contains("#include <metal_stdlib>") || !src.contains(kw) || !src.contains(" {m.entryName()}(") {
+        ref tt.errorf("{m.name}: MSL lacks its {kw}entry point {m.entryName()}:\n{src}");
+    }
+    let List<int> opens = [123, 40, 91];
+    let List<int> closes = [125, 41, 93];
+    var i = 0;
+    while i < 3 {
+        if countByte(src, opens[i]) != countByte(src, closes[i]) { ref tt.errorf("{m.name}: MSL has unbalanced brackets ({opens[i]})"); }
+        i += 1;
+    }
+}
+
+fn sameBytes(view List<u8> a, view List<u8> b) : bool {
+    if a.len() != b.len() { return false; }
+    var i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+// The emitters are deterministic: the same source gives the same bytes.
+fn TestShaderDeterministic(ref t.T tt) {
+    let a = compileShaders(ref tt, prog_subset());
+    let b = compileShaders(ref tt, prog_subset());
+    if !a.ok || !b.ok { return; }
+    for o in a.c.shOuts {
+        let j = b.get(o.m.name);
+        if j < 0 {
+            ref tt.errorf("{o.m.name}: missing from the second compilation");
+            continue;
+        }
+        let p = b.c.shOuts[j];
+        if !sameBytes(o.spirv, p.spirv) || o.msl != p.msl || o.hlsl != p.hlsl { ref tt.errorf("{o.m.name}: two compilations differ"); }
+    }
+}
+
+// Interfaces come from the types: vertex buffers and attributes from the
+// vertex structs, bindings from the resource parameters.
+fn TestShaderInterface(ref t.T tt) {
+    let outs = compileShaders(ref tt, prog_instanced());
+    if !outs.ok { return; }
+    let vi = outs.get("instVs");
+    if vi < 0 {
+        ref tt.errorf("no instVs");
+        return;
+    }
+    let vs = outs.c.shOuts[vi];
+    if vs.bufStride.len() != 2 || vs.bufStride[0] != 8 || vs.bufInstance[0] || vs.bufStride[1] != 24 || !vs.bufInstance[1] {
+        ref tt.errorf("vertex buffers {vs.bufStride} {vs.bufInstance}");
+    }
+    // location, buffer, offset, format
+    let List<int> want = [0, 0, 0, sir.F_FLOAT + 1, 1, 1, 0, sir.F_FLOAT + 3, 2, 1, 16, sir.F_UNORM8X4, 3, 1, 20, sir.F_UINT];
+    if vs.attrLocation.len() != 4 {
+        ref tt.errorf("attrs {vs.attrLocation}");
+        return;
+    }
+    var i = 0;
+    while i < 4 {
+        if vs.attrLocation[i] != want[4 * i] || vs.attrBuffer[i] != want[4 * i + 1] || vs.attrOffset[i] != want[4 * i + 2] || vs.attrFormat[i] != want[4 * i + 3] {
+            ref tt.errorf("attr {i} = \{{vs.attrLocation[i]} {vs.attrBuffer[i]} {vs.attrOffset[i]} {vs.attrFormat[i]}\}, want \{{want[4 * i]} {want[4 * i + 1]} {want[4 * i + 2]} {want[4 * i + 3]}\}");
+        }
+        i += 1;
+    }
+    let sub = compileShaders(ref tt, prog_subset());
+    if !sub.ok { return; }
+    let si = sub.get("simulate");
+    if si < 0 {
+        ref tt.errorf("no simulate");
+        return;
+    }
+    let m = sub.c.shOuts[si].m;
+    var kinds = List<str>();
+    i = 0;
+    while i < m.pKind.len() {
+        if m.pKind[i] != sir.P_BUILTIN {
+            ref kinds.push("{sub.c.sh.vName[m.pVar[i]]}:{m.bKind[i]}:{m.bSet[i]}:{m.bBinding[i]}:{m.bMetal[i]}:{m.bHLSL[i]}:{m.bSize[i]}");
+        }
+        i += 1;
+    }
+    var got = "";
+    for k in kinds {
+        if got != "" { got = "{got} "; }
+        got = "{got}{k}";
+    }
+    let w = "p:0:0:0:0:0:160 ps:3:0:1:1:0:32 weights:4:0:2:2:0:4 out:3:0:3:3:1:4";
+    if got != w { ref tt.errorf("bindings {got}, want {w}"); }
+    let fi = sub.get("quadFs");
+    if fi < 0 {
+        ref tt.errorf("no quadFs");
+        return;
+    }
+    let fm = sub.c.shOuts[fi].m;
+    if fm.bSet[1] != 1 || fm.bKind[1] != sir.BIND_TEXTURE { ref tt.errorf("fragment texture binding set {fm.bSet[1]} kind {fm.bKind[1]}"); }
+}
+
+// Go's Config.Precompile is a callback run for each stage after it
+// compiles (a function value, which Bismuth has not); the port runs
+// shaderbin.precompile from c.shBinModes instead, which tests/tooltests
+// covers.
+fn TestShaderPrecompileHook(ref t.T tt) {
+    ref tt.skip("Config.Precompile is a Go callback; the port's shaderbin.precompile path is tested in tooltests");
+}
+
+// builtins
+fn prog_builtins() : str {
+    "import std.gfx;
+fn main() \{
+    let all = [core.shader(gfx.colorVs), core.shader(gfx.colorFs), core.shader(gfx.spriteVs),
+               core.shader(gfx.spriteFs), core.shader(gfx.uiVs), core.shader(gfx.uiFs)];
+\}"
+}
+
+// subset
+fn prog_subset() : str {
+    "
+struct Particle \{ vec4 pos; vec4 vel; \}
+struct Params \{
+    f32 dt;
+    i32 count;
+    @align(16) vec4 gravity;
+    mat4 xf;
+    [4]vec4 colors;
+\}
+const STEPS = 4;
+enum Mode \{ Plain, Wavy \}
+fn wave(f32 x, i32 n) : f32 \{
+    var s = 0.0;
+    for k in 0..n \{
+        if k > 10 \{ break; \}
+        if k % 2 == 1 \{ continue; \}
+        s += sin((x * f32(k)).rad);
+    \}
+    s
+\}
+fn pick(bool c, f32 a, f32 b) : f32 \{ c ? a : b \}
+fn rowSum(mat4 m, int row) : f32 \{
+    var s = 0.0;
+    for c in 0..4 \{ s += m.m[c * 4 + row]; \}
+    s
+\}
+fn modeOf(i32 i) : Mode \{ i > 2 ? Mode.Wavy : Mode.Plain \}
+@compute(64)
+fn simulate(@globalId ivec3 id, @localIndex i32 li, @uniform view Params p, Slice<Particle> ps, view Slice<f32> weights, Slice<f32> out) \{
+    let i = int(id.x);
+    if i >= int(p.count) \{ return; \}
+    var q = ps[i];
+    q.vel = q.vel + p.gravity * p.dt;
+    q.pos += q.vel * p.dt;
+    if q.pos.y < 0.0 && wave(q.pos.x, STEPS) > -2.0 \{
+        q.pos.y = -q.pos.y;
+        q.vel.y *= -0.5;
+    \}
+    ps[i] = q;
+    ps[i].vel.w = 1.0;
+    var acc = 0.0;
+    var j = 0;
+    while j < 3 && pick(j == 1, 2.0, 1.0) > 0.0 \{
+        acc += weights[j] * pick(j == 1, 2.0, 1.0);
+        j += 1;
+    \}
+    let m = p.xf.transposed();
+    let arr = [1.0, 2.0, 3.0];
+    var t = 0.0;
+    for x in arr \{ t += x; \}
+    for n, x in arr \{ t += x * f32(n); \}
+    let w = if modeOf(i32(i)) == Mode.Wavy \{ wave(1.0, 2) \} else \{ 0.5 \};
+    let bits = (u32(i) << 2) ^ 0xFFu32 | u32(li) >> 1;
+    out[i] = acc + rowSum(m, int(i % 4)) + t + p.colors[2].z + (i > 3 ? wave(1.0, 2) : 0.5) + w + f32(bits & 3);
+\}
+struct VOut \{ @position vec4 pos; vec2 uv; @flat i32 id; ivec2 cell; \}
+@vertex
+fn quadVs(@vertexIndex i32 vid, @instanceIndex i32 inst) : VOut \{
+    let x = f32(vid & 1);
+    let y = f32((vid >> 1) & 1);
+    VOut \{ pos: vec4(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0), uv: vec2(x, y), id: inst, cell: ivec2(vid, inst) \}
+\}
+struct Targets \{ vec4 color; vec4 extra; @depth f32 depth; \}
+fn shade(Texture2D t, Sampler s, vec2 uv) : vec4 \{ t.sample(s, uv) * 0.5 \}
+@fragment
+fn quadFs(VOut i, Texture2D tex, Sampler smp, @frontFacing bool front) : Targets \{
+    let c = shade(tex, smp, i.uv);
+    if c.w < 0.1 \{ discard(); \}
+    let size = tex.size();
+    let texel = tex.load(ivec2(0, 0));
+    var col = vec4(c.xyz.saturate(), 1.0);
+    if !front \{ col = col.zyxw; \}
+    if i.id == 3 && vec2(1.0, 2.0) == i.uv \{ col = texel; \}
+    let r = vec3(1.0, 0.0, 0.0).reflect(vec3(0.0, 1.0, 0.0)).cross(vec3(0.0, 0.0, 1.0));
+    let m = mat4.rotateZ(90.deg) * mat4.perspective(60.deg, 1.5, 0.1, 100.0);
+    Targets \{ color: col + m * vec4(r, 0.0), extra: vec4(f32(size.x), fract(i.uv.x * 4.0), mix(0.0, 1.0, 0.25), smoothstep(0.0, 1.0, i.uv.y)), depth: i.pos.z + exp(0.5) + ln(2.0) + atan(1.0).radians \}
+\}
+fn main() \{\}"
+}
+
+// instanced
+fn prog_instanced() : str {
+    "
+struct Corner \{ vec2 pos; \}
+struct Inst \{ vec4 rect; Rgba8 color; u32 flags; \}
+struct Out \{ @position vec4 pos; vec4 color; @flat u32 flags; \}
+@vertex
+fn instVs(Corner c, @instance Inst i) : Out \{
+    Out \{ pos: vec4(i.rect.xy + c.pos * i.rect.zw, 0.0, 1.0), color: i.color.toVec4(), flags: i.flags \}
+\}
+@fragment
+fn instFs(Out o) : vec4 \{ (o.flags & 1u32) != 0u32 ? o.color : vec4(o.color.xyz, 1.0) \}
+fn main() \{\}"
+}

@@ -1,5 +1,5 @@
 // std.ui drawn through std.gfx (ui.gpu) on a headless device, for
-// tests/gpu_test.go: each frame is drawn by the GPU and by the CPU
+// tests/rt_gpu.bi: each frame is drawn by the GPU and by the CPU
 // renderer and their pixels compared, printing "ok <what>" or
 // "FAIL <what>". The frames have windows with rounded corners and soft
 // shadows, an overlay, clipped and scrolled text, anti-aliased shapes and

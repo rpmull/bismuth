@@ -10,7 +10,7 @@
 //         --drop-tables+=GPOS,GSUB,GDEF,STAT,gasp,prep,fpgm,cvt --name-IDs=0,1,2,3,4,5,6,13,14 \
 //         --no-glyph-names --output-file=InstrumentSans-UI.ttf
 //
-// and written out with `base64 -w 76`. std/embed_test.go checks that the
+// and written out with `base64 -w 76`. compiler/tests/tool_embed.bi checks that the
 // two match.
 
 // defaultFontData is the built-in font's TrueType file.

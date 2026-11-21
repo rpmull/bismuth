@@ -300,12 +300,12 @@ GUI (#21, `std.ui`: see [graphics.md §5](graphics.md#std-ui-the-first-slice)).
 
 ```
 checked AST of the stage and its callees ──builder──▶ shader IR ──▶ SPIR-V (binary)
-     (compiler/shader_build.go)            (compiler/shader)  ├──▶ MSL (text)
+     (compiler/sbuild.bi)                  (compiler/mshader) ├──▶ MSL (text)
                                                               └──▶ HLSL (text)
 ```
 
 The stage is checked like any function; after the whole program is
-checked, `CheckShaders` builds a small typed and structured IR from the
+checked, `checkShaders` builds a small typed and structured IR from the
 checked AST of each stage and everything it calls, then runs the three
 emitters. `core.shader` lowers to a `ShaderCode` constant.
 
@@ -336,7 +336,8 @@ types code uses. The text emitters do the same with `_layout` structs and
 conversion functions, `make_T` constructors in HLSL, and statements in
 place of HLSL's eager `?:`/`&&` when an operand can have effects.
 
-**Verification.** Go tests validate every output of a set of shader
+**Verification.** The compiler's unit tests
+(`compiler/tests/comp_shader.bi`) validate every output of a set of shader
 programs (and the built-ins) with `spirv-val --target-env vulkan1.1` and
 HLSL with `glslangValidator -D` (when installed), and check MSL's shape
 (no Metal compiler on Linux; macOS runs come with the renderer). A
@@ -344,7 +345,7 @@ compute shader runs natively on the CPU, in the IR interpreter and through
 Vulkan (lavapipe in CI) from the SPIR-V bic wrote, and the three results
 are compared; and std.gfx's color and GUI shaders draw the same triangles
 in a software rasterizer that calls them as functions and through Vulkan
-into an offscreen image, pixel for pixel (`tests/gpu_test.go`, with small
+into an offscreen image, pixel for pixel (`tests/rt_gpu.bi`, with small
 dlopen-based harnesses in `tests/gpu`). On Windows the HLSL is compiled by
 D3DCompile when bic builds (§3.1) and drawn through D3D11 and D3D12 by the
 same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's

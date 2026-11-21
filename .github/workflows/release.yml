@@ -1,8 +1,10 @@
 # Releases bic: run by hand (Actions › release › Run workflow) on main.
 # Pushing never releases anything.
 #
-# One Linux job builds bic for every platform (it is pure Go) and runs the
-# compiler's tests; each platform ticked when the run starts then checks
+# One Linux job builds bic from its Bismuth sources with the latest
+# released bic, checks that it reproduces itself (tools/ci/bootstrap.sh),
+# runs the compiler's tests and builds bic for every platform (bic
+# cross-compiles); each platform ticked when the run starts then checks
 # every sample and test program with its own build of bic, compiling them
 # to native executables there and comparing their output byte for byte;
 # each also installs, reinstalls, upgrades and uninstalls its package as a
@@ -33,6 +35,10 @@ on:
         description: Test on Windows x64
         type: boolean
         default: true
+      linux-arm64:
+        description: Test on Linux arm64 (the Raspberry Pi 5 runner)
+        type: boolean
+        default: true
       # off unless the mesh has a runner for it: a job no runner takes stays
       # queued, and the release waits on it
       macos:
@@ -53,7 +59,7 @@ jobs:
   build:
     # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
     runs-on: [ubuntu-24.04, x64]
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
       targets: ${{ steps.targets.outputs.targets }}
@@ -73,6 +79,7 @@ jobs:
           [
             { "runner": ["ubuntu-24.04", "x64"], "os": "linux", "name": "linux-x86_64" },
             { "runner": "windows-2022", "os": "windows", "name": "windows-x86_64" },
+            { "runner": "mulab-pi5", "os": "linux", "name": "linux-arm64" },
             { "runner": "macos-15", "os": "macos", "name": "macos" }
           ]
           JSON
@@ -85,13 +92,18 @@ jobs:
             echo "::error::Pick at least one platform to test on"; exit 1
           fi
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
-      - name: Go
-        run: bash tools/ci/setup-go.sh
+      # a released bic builds stage 1, which builds stage 2, which builds
+      # stage 3: stages 2 and 3 are the same bytes
+      - name: bic, bootstrapped
+        run: bash tools/ci/bootstrap.sh ./bic "${{ steps.version.outputs.version }}"
+      - name: compiler unit tests
+        if: env.SKIP_TESTS != 'true'
+        run: cd compiler && ../bic run --no-lint unittest.bi
       - name: compiler tests
         if: env.SKIP_TESTS != 'true'
-        run: go vet ./cmd/... ./std/... ./install/... && go test -timeout 25m ./...
+        run: ./bic run tests/runner.bi -- --bic ./bic
       - name: builds for every platform
-        run: bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
+        run: BIC=./bic bash tools/ci/package.sh "${{ steps.version.outputs.version }}"
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+
       # refuses a server that isn't github.com)
       - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
@@ -118,7 +130,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.build.outputs.targets) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -176,7 +188,7 @@ jobs:
         run: |
           prev=$(git describe --tags --abbrev=0 --match 'v0.1.*' HEAD^ 2>/dev/null || true)
           {
-            echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS."
+            echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS. bic is written in Bismuth and builds itself."
             echo
             echo "bic builds native x86-64 executables: ELF on Linux, PE (.exe) on Windows, Mach-O on macOS (Apple Silicon runs them through Rosetta 2), and builds for the others with --target. Each package has bic and bils, the language server; samples/ has programs to start with (bic run samples/hello.bi)."
             echo
@@ -195,7 +207,7 @@ jobs:
             echo "| bic-$VERSION-linux-x86_64.tar.gz | Linux x64 |"
             echo "| bic-$VERSION-linux-arm64.tar.gz | Linux arm64: native arm64 executables (the few programs the arm64 backend doesn't cover yet are interpreted by bic run) |"
             echo "| bic-$VERSION-windows-x86_64.zip | Windows 10 and 11, x64 |"
-            echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon |"
+            echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon (an x86-64 bic, through Rosetta 2) |"
             echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
             echo
             echo "On macOS, a bic downloaded by a browser is quarantined (install.sh clears it): xattr -d com.apple.quarantine bic"

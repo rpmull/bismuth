@@ -1,0 +1,2120 @@
+// isel: x86-64 instruction selection (a port of compiler/backend/isel.go).
+// FB is Go's fnBuilder together with the module state it reads (Go's
+// fb.ms): the function labels, the globals' linkage, the constant pool and
+// the target OS. backend.ModState keeps one FB for the whole module and
+// resets its function state for each function.
+//
+// Sub-word integer convention: an I8/I16/I32 value in a register occupies
+// the low bits; the bits above its width are unspecified. Operations whose
+// result depends on those bits (division, right shifts, comparisons at a
+// wider size, conversions, extension) extend explicitly. I8/I16 arithmetic
+// is done with 32-bit instructions; comparisons use the value's own width.
+// I1 values hold 0 or 1 in the low byte (upper bits unspecified).
+
+import util;
+import mir.ir;
+import mir.eval;
+import mx86.x86;
+import mx86.insts;
+import mbe.mir;
+import mbe.backend;
+import mbe.isel_call;
+import mbe.win64;
+import mbe.arm64_isel;
+import mbe.arm64_call;
+
+struct FB {
+    // module state
+    str os;
+    bool arm64;
+    util.StrMap funcLabel;
+    util.StrMap globalLink;
+    backend.ConstPool pool;
+
+    // function state
+    mir.MFunc mf;
+    int cur;
+    List<int> order;
+    List<bool> reach;
+    List<int> mblk;
+    List<int> vregOf;
+    List<int> nuses;
+    // users of each value: the using value (-1 for a block control use)
+    // and the argument index (the block for a control use)
+    List<List<int>> usersV;
+    List<List<int>> usersX;
+    List<int> pos;
+    List<int> epoch;
+    List<int> endEp;
+    List<bool> absorb;
+    List<bool> foldLd;
+    List<int> allocas;
+    int retBufSlot;
+    int retMemArg;
+    int curPos;
+    // err: the AArch64 backend declined the function (an unsupported
+    // error, see arm64_isel.unsupported)
+    str err;
+}
+
+fn newFB(str os) : FB {
+    FB {
+        os: os, arm64: false, funcLabel: util.StrMap.new(), globalLink: util.StrMap.new(), pool: backend.newConstPool(),
+        mf: mir.newMfunc("", false), cur: 0, order: List<int>(), reach: List<bool>(), mblk: List<int>(), vregOf: List<int>(),
+        nuses: List<int>(), usersV: List<List<int>>(), usersX: List<List<int>>(), pos: List<int>(), epoch: List<int>(),
+        endEp: List<int>(), absorb: List<bool>(), foldLd: List<bool>(), allocas: List<int>(), retBufSlot: -1, retMemArg: mir.NOREG, curPos: 0, err: "",
+    }
+}
+
+// reset prepares fb for function f (Go's newFnBuilder).
+fn reset(ref FB fb, view ir.Func f) {
+    fb.mf = mir.newMfunc(f.name, fb.arm64);
+    fb.retBufSlot = -1;
+    fb.retMemArg = mir.NOREG;
+    fb.cur = 0;
+    fb.curPos = 0;
+    let n = f.numValues();
+    fb.vregOf = util.ints(n, mir.NOREG);
+    fb.nuses = util.ints(n, 0);
+    fb.usersV = List<List<int>>.withCapacity(n);
+    fb.usersX = List<List<int>>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref fb.usersV.push(List<int>());
+        ref fb.usersX.push(List<int>());
+        i += 1;
+    }
+    fb.pos = util.ints(n, 0);
+    fb.epoch = util.ints(n, 0);
+    fb.absorb = util.bools(n, false);
+    fb.foldLd = util.bools(n, false);
+    fb.allocas = util.ints(n, -1);
+    let nb = f.numBlocks();
+    fb.reach = util.bools(nb, false);
+    fb.mblk = util.ints(nb, -1);
+    fb.endEp = util.ints(nb, 0);
+    fb.order = List<int>();
+}
+
+// ---------------------------------------------------------------------------
+// Analysis
+
+// succOrder is the order layoutOrder visits b's successors in.
+fn succOrder(view ir.Func f, int b) : List<int> {
+    var s = List<int>();
+    let ss = f.bSuccs[b];
+    if f.bKind[b] == ir.BLOCK_IF && ss.len() == 2 {
+        // visited last = placed first after b
+        if f.bLikely[b] < 0 {
+            ref s.push(ss[0]);
+            ref s.push(ss[1]);
+        } else {
+            ref s.push(ss[1]);
+            ref s.push(ss[0]);
+        }
+        return s;
+    }
+    // for switches and plain blocks: visit in reverse so Succs[0] comes first
+    var i = ss.len() - 1;
+    while i >= 0 {
+        ref s.push(ss[i]);
+        i -= 1;
+    }
+    s
+}
+
+// layoutOrder computes a reverse postorder that places the preferred
+// successor of a two-way branch immediately after it.
+fn layoutOrder(ref FB fb, view ir.Func f) {
+    var visited = util.bools(f.numBlocks(), false);
+    var post = List<int>();
+    var stB = List<int>();
+    var stI = List<int>();
+    var stS = List<List<int>>();
+    let e = f.entry();
+    ref stB.push(e);
+    ref stI.push(0);
+    ref stS.push(succOrder(f, e));
+    visited[e] = true;
+    while stB.len() > 0 {
+        let top = stB.len() - 1;
+        if stI[top] < stS[top].len() {
+            let s = stS[top][stI[top]];
+            stI[top] += 1;
+            if !visited[s] {
+                visited[s] = true;
+                ref stB.push(s);
+                ref stI.push(0);
+                ref stS.push(succOrder(f, s));
+            }
+            continue;
+        }
+        ref post.push(stB[top]);
+        ref stB.pop();
+        ref stI.pop();
+        ref stS.pop();
+    }
+    var i = post.len() - 1;
+    while i >= 0 {
+        ref fb.order.push(post[i]);
+        fb.reach[post[i]] = true;
+        i -= 1;
+    }
+}
+
+fn analyze(ref FB fb, view ir.Func f) {
+    layoutOrder(ref fb, f);
+    for b in fb.order {
+        var ep = 0;
+        var i = 0;
+        for v in f.bValues[b] {
+            fb.pos[v] = i;
+            fb.epoch[v] = ep;
+            var j = 0;
+            for a in f.vArgs[v] {
+                fb.nuses[a] += 1;
+                ref fb.usersV[a].push(v);
+                ref fb.usersX[a].push(j);
+                j += 1;
+            }
+            if ir.hasSideEffects(f.vOp[v]) { ep += 1; }
+            i += 1;
+        }
+        fb.endEp[b] = ep;
+        for c in f.bControls[b] {
+            fb.nuses[c] += 1;
+            ref fb.usersV[c].push(-1);
+            ref fb.usersX[c].push(b);
+        }
+    }
+    for b in fb.order {
+        for v in f.bValues[b] {
+            let op = f.vOp[v];
+            if op == ir.OP_CONST || op == ir.OP_UNDEF || op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR || op == ir.OP_ALLOCA || op == ir.OP_PARAM || op == ir.OP_PHI {
+                fb.absorb[v] = true;
+            } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
+                fb.absorb[v] = canDeferCmp(fb, f, v);
+            }
+        }
+    }
+    if fb.arm64 {
+        arm64_isel.a64Analyze(ref fb, f);
+        return;
+    }
+    analyzeAddrs(ref fb, f);
+    for b in fb.order {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_LOAD && canFoldLoad(fb, f, v) {
+                fb.foldLd[v] = true;
+                fb.absorb[v] = true;
+            }
+        }
+    }
+    // a rotate's two shifts are emitted as part of its ror
+    for b in fb.order {
+        for v in f.bValues[b] {
+            if rotateOf(fb, f, v) >= 0 && !fb.absorb[f.vArgs[v][0]] && !fb.absorb[f.vArgs[v][1]] {
+                fb.absorb[f.vArgs[v][0]] = true;
+                fb.absorb[f.vArgs[v][1]] = true;
+            }
+        }
+    }
+}
+
+// rotateOf matches v = x<<k | x>>(n-k), in either order, with k a constant
+// in 1..n-1 and n the width of v's 32- or 64-bit type, where the Or is the
+// only user of both shifts. It returns x (-1 for no match); rotateCount
+// gives the right-rotate count n-k.
+fn rotateOf(view FB fb, view ir.Func f, int v) : int {
+    let t = f.vType[v];
+    if f.vOp[v] != ir.OP_OR || (t != ir.I32 && t != ir.I64) { return -1; }
+    var l = f.vArgs[v][0];
+    var r = f.vArgs[v][1];
+    if f.vOp[l] == ir.OP_LSHR {
+        let x = l;
+        l = r;
+        r = x;
+    }
+    if f.vOp[l] != ir.OP_SHL || f.vOp[r] != ir.OP_LSHR || f.vArgs[l][0] != f.vArgs[r][0] { return -1; }
+    if f.vType[l] != t || f.vType[r] != t || fb.nuses[l] != 1 || fb.nuses[r] != 1 { return -1; }
+    let kl = f.vArgs[l][1];
+    let kr = f.vArgs[r][1];
+    if f.vOp[kl] != ir.OP_CONST || f.vOp[kr] != ir.OP_CONST { return -1; }
+    let n = ir.bits(t);
+    if f.vAuxInt[kl] <= 0 || f.vAuxInt[kr] <= 0 || f.vAuxInt[kl] + f.vAuxInt[kr] != n { return -1; }
+    f.vArgs[l][0]
+}
+
+fn rotateCount(view ir.Func f, int v) : int {
+    var l = f.vArgs[v][0];
+    var r = f.vArgs[v][1];
+    if f.vOp[l] == ir.OP_LSHR { r = l; }
+    f.vAuxInt[f.vArgs[r][1]]
+}
+
+fn canDeferCmp(view FB fb, view ir.Func f, int v) : bool {
+    if fb.nuses[v] == 0 { return false; }
+    var i = 0;
+    while i < fb.usersV[v].len() {
+        let u = fb.usersV[v][i];
+        let x = fb.usersX[v][i];
+        i += 1;
+        if u < 0 {
+            if x != f.vBlock[v] || f.bKind[x] != ir.BLOCK_IF { return false; }
+            continue;
+        }
+        if f.vOp[u] != ir.OP_SELECT || x != 0 || f.vBlock[u] != f.vBlock[v] { return false; }
+    }
+    true
+}
+
+// scaleOf reports whether v (an offset) can become index*scale: the index
+// value (-1 for none); scaleOfS gives the scale.
+fn scaleOf(view ir.Func f, int v) : int {
+    let t = f.vType[v];
+    if (t != ir.I64 && t != ir.I32) || f.vArgs[v].len() != 2 { return -1; }
+    let c = f.vArgs[v][1];
+    if f.vOp[c] != ir.OP_CONST { return -1; }
+    let x = f.vAuxInt[c];
+    if f.vOp[v] == ir.OP_SHL {
+        if x >= 0 && x <= 3 { return f.vArgs[v][0]; }
+    } else if f.vOp[v] == ir.OP_MUL {
+        if x == 1 || x == 2 || x == 4 || x == 8 { return f.vArgs[v][0]; }
+    }
+    -1
+}
+
+fn scaleOfS(view ir.Func f, int v) : int {
+    let x = f.vAuxInt[f.vArgs[v][1]];
+    if f.vOp[v] == ir.OP_SHL { return 1 << x; }
+    x
+}
+
+// AddrMatch describes base + index*scale + disp (+ frame slot or symbol);
+// consumed are the (value, user) pairs the match folds.
+struct AddrMatch {
+    int base;
+    int index;
+    int scale;
+    int disp;
+    int slot;
+    str sym;
+    int symVal;
+    List<int> cVal;
+    List<int> cUser;
+}
+
+fn isInternalGlobal(view FB fb, view ir.Func f, int v) : bool {
+    if f.vOp[v] != ir.OP_GLOBALADDR { return false; }
+    let l = fb.globalLink.get(f.vSym[v]);
+    l >= 0 && l != ir.LINK_IMPORT
+}
+
+fn isCand(view ir.Func f, int x) : bool {
+    let op = f.vOp[x];
+    op == ir.OP_PTRADD || op == ir.OP_SHL || op == ir.OP_MUL || op == ir.OP_ADD
+}
+
+// fold says whether interior value x may be folded (not materialized):
+// with mat empty it is Go's fb.foldable, else analyzeAddrs' fold.
+fn fold(view FB fb, view ir.Func f, view List<bool> mat, int x) : bool {
+    if !isCand(f, x) { return false; }
+    if mat.len() == 0 { return fb.absorb[x]; }
+    !mat[x]
+}
+
+fn consume(ref AddrMatch am, int v, int u) {
+    ref am.cVal.push(v);
+    ref am.cUser.push(u);
+}
+
+// matchAddr decomposes an address value. With top set, v itself is a
+// PtrAdd being materialized (its own structure is always used).
+fn matchAddr(view FB fb, view ir.Func f, int v, int site, bool top, view List<bool> mat) : AddrMatch {
+    var am = AddrMatch { base: -1, index: -1, scale: 1, disp: 0, slot: -1, sym: "", symVal: -1, cVal: List<int>(), cUser: List<int>() };
+    var offs = List<int>();
+    var owner = -1;
+    var parent = site;
+    if top { parent = v; }
+    var cur = v;
+    var depth = 0;
+    while f.vOp[cur] == ir.OP_PTRADD && depth < 6 {
+        let isTop = depth == 0 && top;
+        if !isTop && !fold(fb, f, mat, cur) { break; }
+        let o = f.vArgs[cur][1];
+        if f.vOp[o] == ir.OP_CONST && x86.fitsInt32(am.disp + f.constInt(o)) {
+            am.disp += f.constInt(o);
+        } else {
+            if offs.len() == 1 { break; }
+            ref offs.push(o);
+            owner = cur;
+        }
+        if !isTop { consume(ref am, cur, parent); }
+        parent = cur;
+        cur = f.vArgs[cur][0];
+        depth += 1;
+    }
+    if f.vOp[cur] == ir.OP_ALLOCA && fb.allocas[cur] >= 0 {
+        am.slot = fb.allocas[cur];
+    } else if isInternalGlobal(fb, f, cur) && offs.len() == 0 {
+        am.sym = f.vSym[cur];
+        am.symVal = cur;
+        consume(ref am, cur, parent);
+    } else {
+        am.base = cur;
+    }
+    for o in offs {
+        let x = scaleOf(f, o);
+        if x >= 0 && fold(fb, f, mat, o) {
+            am.index = x;
+            am.scale = scaleOfS(f, o);
+            consume(ref am, o, owner);
+            continue;
+        }
+        if f.vOp[o] == ir.OP_ADD && f.vType[o] == ir.I64 && f.vOp[f.vArgs[o][1]] == ir.OP_CONST && fold(fb, f, mat, o) {
+            let c = f.constInt(f.vArgs[o][1]);
+            let o0 = f.vArgs[o][0];
+            let x2 = scaleOf(f, o0);
+            if x2 >= 0 && fold(fb, f, mat, o0) && x86.fitsInt32(am.disp + c) {
+                am.index = x2;
+                am.scale = scaleOfS(f, o0);
+                am.disp += c;
+                consume(ref am, o, owner);
+                consume(ref am, o0, o);
+                continue;
+            }
+        }
+        am.index = o;
+        am.scale = 1;
+    }
+    am
+}
+
+fn countConsumed(view AddrMatch am, int nv, ref util.IntMap consumers, ref List<int> count) {
+    var i = 0;
+    while i < am.cVal.len() {
+        let k = am.cVal[i] * nv + am.cUser[i];
+        if consumers.get(k) < 0 {
+            ref consumers.put(k, 1);
+            count[am.cVal[i]] += 1;
+        }
+        i += 1;
+    }
+}
+
+fn analyzeAddrs(ref FB fb, view ir.Func f) {
+    let n = fb.absorb.len();
+    var mat = util.bools(n, false);
+    // distinct users per value (a block control counts as one non-folding user)
+    var nusers = util.ints(n, 0);
+    var mark = util.ints(n, -1);
+    for b in fb.order {
+        for v in f.bValues[b] {
+            var cnt = 0;
+            var ctrl = false;
+            for u in fb.usersV[v] {
+                if u < 0 {
+                    ctrl = true;
+                } else if mark[u] != v {
+                    mark[u] = v;
+                    cnt += 1;
+                }
+            }
+            nusers[v] = cnt;
+            if ctrl { nusers[v] += 1; }
+        }
+    }
+    var count = util.ints(n, 0);
+    var iter = 0;
+    while iter < 50 {
+        count = util.ints(n, 0);
+        var consumers = util.IntMap.new();
+        for b in fb.order {
+            for v in f.bValues[b] {
+                let op = f.vOp[v];
+                if op == ir.OP_LOAD || op == ir.OP_STORE || op == ir.OP_ATOMICLOAD || op == ir.OP_ATOMICSTORE || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG || op == ir.OP_ATOMICCAS || op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE || op == ir.OP_MEMSET {
+                    let am = matchAddr(fb, f, f.vArgs[v][0], v, false, mat);
+                    countConsumed(am, n, ref consumers, ref count);
+                    if (op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE) && f.vOp[f.vArgs[v][1]] == ir.OP_PTRADD {
+                        let am2 = matchAddr(fb, f, f.vArgs[v][1], v, false, mat);
+                        countConsumed(am2, n, ref consumers, ref count);
+                    }
+                } else if op == ir.OP_PTRADD {
+                    if mat[v] {
+                        let am = matchAddr(fb, f, v, v, true, mat);
+                        countConsumed(am, n, ref consumers, ref count);
+                    }
+                }
+            }
+        }
+        // Adds that are computed (not folded into addresses) can fold a
+        // scaled operand: a + (x << k) as lea [a + x*2^k].
+        for b in fb.order {
+            for v in f.bValues[b] {
+                if f.vOp[v] == ir.OP_ADD && (mat[v] || count[v] < nusers[v]) {
+                    let x = addScaledArg(fb, f, v, mat);
+                    if x >= 0 {
+                        let k = x * n + v;
+                        if consumers.get(k) < 0 {
+                            ref consumers.put(k, 1);
+                            count[x] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        var changed = false;
+        for b in fb.order {
+            for v in f.bValues[b] {
+                if isCand(f, v) && !mat[v] && count[v] < nusers[v] {
+                    mat[v] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed { break; }
+        iter += 1;
+    }
+    for b in fb.order {
+        for v in f.bValues[b] {
+            if isCand(f, v) && !mat[v] && nusers[v] > 0 && count[v] == nusers[v] { fb.absorb[v] = true; }
+            // A global address with several uses that cannot all be folded
+            // as RIP-relative operands is computed once into a register.
+            if f.vOp[v] == ir.OP_GLOBALADDR && fb.nuses[v] > 1 && count[v] < nusers[v] { fb.absorb[v] = false; }
+        }
+    }
+}
+
+// addScaledArg returns the scaled-index operand of an Add that can be
+// folded into an LEA (-1 if none).
+fn addScaledArg(view FB fb, view ir.Func f, int v, view List<bool> mat) : int {
+    if f.vType[v] != ir.I64 && f.vType[v] != ir.I32 { return -1; }
+    var i = 1;
+    while i >= 0 {
+        let a = f.vArgs[v][i];
+        let other = f.vArgs[v][1 - i];
+        if scaleOf(f, a) >= 0 && fold(fb, f, mat, a) && a != other && f.vOp[other] != ir.OP_CONST { return a; }
+        i -= 1;
+    }
+    -1
+}
+
+fn isFoldedLoad(view FB fb, view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_LOAD && fb.foldLd[v] }
+
+// loadFoldable reports whether the user u can take the load at argument i
+// as a memory operand.
+fn loadFoldable(view FB fb, view ir.Func f, int u, int i, int ld) : bool {
+    let t = f.vType[ld];
+    let small = t == ir.I1 || t == ir.I8 || t == ir.I16;
+    let op = f.vOp[u];
+    let a0 = f.vArgs[u][0];
+    if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR || op == ir.OP_MUL {
+        if small { return false; }
+        if i == 1 { return a0 != ld; }
+        let a1 = f.vArgs[u][1];
+        return ir.isCommutative(op) && a1 != ld && !isFoldedLoad(fb, f, a1);
+    }
+    if op == ir.OP_ICMP {
+        if !fb.absorb[u] {
+            if f.vArgs[u][0] == f.vArgs[u][1] { return false; }
+        } else {
+            // deferred compare: every use must be in the same memory epoch
+            for w in fb.usersV[u] {
+                var ep = fb.endEp[f.vBlock[u]];
+                if w >= 0 { ep = fb.epoch[w]; }
+                if ep != fb.epoch[ld] { return false; }
+            }
+        }
+        let other = f.vArgs[u][1 - i];
+        if other == ld || isFoldedLoad(fb, f, other) { return false; }
+        return true;
+    }
+    if op == ir.OP_FADD || op == ir.OP_FSUB || op == ir.OP_FMUL || op == ir.OP_FDIV {
+        if i == 1 { return a0 != ld; }
+        let a1 = f.vArgs[u][1];
+        return ir.isCommutative(op) && a1 != ld && !isFoldedLoad(fb, f, a1);
+    }
+    if op == ir.OP_FSQRT || op == ir.OP_FPEXT || op == ir.OP_FPTRUNC || op == ir.OP_FPTOSI { return true; }
+    if op == ir.OP_SEXT || op == ir.OP_ZEXT { return t != ir.I1 || op == ir.OP_ZEXT; }
+    if op == ir.OP_SITOFP { return t == ir.I32 || t == ir.I64; }
+    false
+}
+
+fn canFoldLoad(view FB fb, view ir.Func f, int ld) : bool {
+    if fb.nuses[ld] != 1 || fb.usersV[ld].len() != 1 { return false; }
+    let u = fb.usersV[ld][0];
+    if u < 0 || f.vBlock[u] != f.vBlock[ld] || fb.epoch[u] != fb.epoch[ld] { return false; }
+    loadFoldable(fb, f, u, fb.usersX[ld][0], ld)
+}
+
+// ---------------------------------------------------------------------------
+// Emission helpers
+
+fn emit(ref FB fb, view mir.Inst ins0) {
+    var ins = ins0;
+    ins.pos = fb.curPos;
+    ins.id = ref fb.mf.newInstId();
+    ref fb.mf.bl[fb.cur].insts.push(ins);
+}
+
+fn emit2(ref FB fb, int op, int sz, view mir.Opnd a, view mir.Opnd b) { emit(ref fb, mir.mk(op, sz, a, b)); }
+
+fn classOf(int t) : int { if ir.isFloat(t) { mir.CLS_XMM } else { mir.CLS_GPR } }
+
+fn newReg(ref FB fb, int t) : int { ref fb.mf.newVreg(classOf(t)) }
+
+// def returns the vreg holding v's result.
+fn def(ref FB fb, view ir.Func f, int v) : int {
+    let r = fb.vregOf[v];
+    if r != mir.NOREG { return r; }
+    let nr = newReg(ref fb, f.vType[v]);
+    fb.vregOf[v] = nr;
+    nr
+}
+
+fn copy(ref FB fb, int dst, int src) {
+    if dst != src { emit2(ref fb, mir.M_COPY, 8, mir.regOp(dst), mir.regOp(src)); }
+}
+
+// aluSize is the instruction size used for arithmetic on t.
+fn aluSize(int t) : int { if ir.size(t) == 8 { 8 } else { 4 } }
+
+fn movImm(ref FB fb, int dst, int t, int x0) {
+    var x = x0;
+    if x == 0 {
+        emit(ref fb, mir.mk1(mir.M_ZERO, 4, mir.regOp(dst)));
+        return;
+    }
+    var sz = 8;
+    if ir.size(t) < 8 {
+        sz = 4;
+        x = x & 4294967295;
+    }
+    emit2(ref fb, mir.M_MOV, sz, mir.regOp(dst), mir.immOp(x));
+}
+
+// constReg materializes a constant into a fresh register.
+fn constReg(ref FB fb, view ir.Func f, int v) : int {
+    let r = newReg(ref fb, f.vType[v]);
+    constInto(ref fb, f, r, v);
+    r
+}
+
+fn constInto(ref FB fb, view ir.Func f, int r, int v) {
+    if fb.arm64 {
+        arm64_isel.a64ConstInto(ref fb, f, r, v);
+        return;
+    }
+    let t = f.vType[v];
+    if f.vOp[v] == ir.OP_UNDEF {
+        if ir.isFloat(t) { emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(r))); } else { movImm(ref fb, r, t, 0); }
+        return;
+    }
+    if ir.isFloat(t) {
+        let bitsv = eval.constBits(f, v);
+        if bitsv == 0 {
+            emit(ref fb, mir.mk1(mir.M_ZERO, ir.size(t), mir.regOp(r)));
+            return;
+        }
+        emit2(ref fb, mir.M_MOV, ir.size(t), mir.regOp(r), floatConstMem(ref fb, f, v));
+        return;
+    }
+    movImm(ref fb, r, t, f.constInt(v));
+}
+
+fn floatConstMem(ref FB fb, view ir.Func f, int v) : mir.Opnd { floatBitsMem(ref fb, f.vType[v], eval.constBits(f, v)) }
+
+fn floatBitsMem(ref FB fb, int t, int bitsv) : mir.Opnd {
+    if t == ir.F32 { return mir.symOp(backend.POOL_SYM, ref fb.pool.add32(bitsv & 4294967295)); }
+    mir.symOp(backend.POOL_SYM, ref fb.pool.add64(bitsv))
+}
+
+// reg returns a register holding v, materializing absorbed values.
+fn reg(ref FB fb, view ir.Func f, int v) : int {
+    if fb.arm64 { return arm64_isel.a64Reg(ref fb, f, v); }
+    let op = f.vOp[v];
+    if op == ir.OP_CONST || op == ir.OP_UNDEF { return constReg(ref fb, f, v); }
+    if op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR {
+        if !fb.absorb[v] { return def(ref fb, f, v); }
+        let r = newReg(ref fb, ir.PTR);
+        addrOfSym(ref fb, f, r, v);
+        return r;
+    }
+    if op == ir.OP_ALLOCA {
+        let r = newReg(ref fb, ir.PTR);
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.slotOp(fb.allocas[v], 0));
+        return r;
+    }
+    if fb.absorb[v] {
+        if op == ir.OP_PTRADD {
+            let r = newReg(ref fb, ir.PTR);
+            let m = addrTop(ref fb, f, v);
+            emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), m);
+            return r;
+        }
+        if op == ir.OP_ICMP || op == ir.OP_FCMP {
+            let r = newReg(ref fb, ir.I1);
+            let c = cond(ref fb, f, v);
+            setcc(ref fb, r, c);
+            return r;
+        }
+        if op == ir.OP_LOAD {
+            let r = newReg(ref fb, f.vType[v]);
+            let m = addr(ref fb, f, f.vArgs[v][0]);
+            load(ref fb, r, f.vType[v], m);
+            return r;
+        }
+        if op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_MUL || op == ir.OP_ADD {
+            // absorbed index expression (or rotate half) needed as a value: compute it now
+            let r = newReg(ref fb, f.vType[v]);
+            genArith(ref fb, f, v, r);
+            return r;
+        }
+        if op == ir.OP_PARAM {
+            let r = fb.vregOf[v];
+            if r != mir.NOREG { return r; }
+            panic("backend: param v{v} has no register");
+        }
+        if op == ir.OP_PHI { return def(ref fb, f, v); }
+    }
+    def(ref fb, f, v)
+}
+
+fn addrOfSym(ref FB fb, view ir.Func f, int r, int v) {
+    let sym = f.vSym[v];
+    if f.vOp[v] == ir.OP_FUNCADDR {
+        let l = fb.funcLabel.get(sym);
+        if l >= 0 {
+            emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.labelOp(l));
+            return;
+        }
+        emit2(ref fb, mir.M_MOV, 8, mir.regOp(r), mir.gotOp(sym));
+        return;
+    }
+    if isInternalGlobal(fb, f, v) {
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.symOp(sym, 0));
+        return;
+    }
+    let l = fb.funcLabel.get(sym);
+    if l >= 0 {
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.labelOp(l));
+        return;
+    }
+    emit2(ref fb, mir.M_MOV, 8, mir.regOp(r), mir.gotOp(sym));
+}
+
+// immOk reports whether v is an integer constant usable as an imm32 for an
+// operation of size sz; immVal is its value.
+fn immOk(view ir.Func f, int v, int sz) : bool {
+    let op = f.vOp[v];
+    if op == ir.OP_UNDEF && !ir.isFloat(f.vType[v]) { return true; }
+    if op != ir.OP_CONST || ir.isFloat(f.vType[v]) { return false; }
+    var x = f.constInt(v);
+    if sz < 8 { x = x86.toI32(x); }
+    x86.fitsInt32(x)
+}
+
+fn immVal(view ir.Func f, int v, int sz) : int {
+    if f.vOp[v] == ir.OP_UNDEF { return 0; }
+    var x = f.constInt(v);
+    if sz < 8 { x = x86.toI32(x); }
+    x
+}
+
+// src returns an operand for v: an immediate (if allowed), a folded load's
+// memory operand, a float constant from the pool (if mem allowed), or a
+// register.
+fn src(ref FB fb, view ir.Func f, int v, int sz, bool allowImm, bool allowMem) : mir.Opnd {
+    if allowImm && immOk(f, v, sz) { return mir.immOp(immVal(f, v, sz)); }
+    if allowMem {
+        if isFoldedLoad(fb, f, v) { return addr(ref fb, f, f.vArgs[v][0]); }
+        if f.vOp[v] == ir.OP_CONST && ir.isFloat(f.vType[v]) && eval.constBits(f, v) != 0 { return floatConstMem(ref fb, f, v); }
+    }
+    mir.regOp(reg(ref fb, f, v))
+}
+
+fn addr(ref FB fb, view ir.Func f, int p) : mir.Opnd {
+    let am = matchAddr(fb, f, p, -1, false, List<bool>());
+    addrFrom(ref fb, f, am)
+}
+
+fn addrTop(ref FB fb, view ir.Func f, int p) : mir.Opnd {
+    let am = matchAddr(fb, f, p, p, true, List<bool>());
+    addrFrom(ref fb, f, am)
+}
+
+fn foldable(view FB fb, view ir.Func f, int x) : bool { isCand(f, x) && fb.absorb[x] }
+
+// addrFrom builds a memory operand, inserting LEAs for combinations x86
+// cannot encode directly.
+fn addrFrom(ref FB fb, view ir.Func f, view AddrMatch am) : mir.Opnd {
+    var o = mir.memOp();
+    o.scale = am.scale;
+    o.disp = am.disp;
+    if am.base >= 0 { o.base = reg(ref fb, f, am.base); }
+    if am.index >= 0 { o.index = reg(ref fb, f, am.index); }
+    if am.sym != "" {
+        if o.base == mir.NOREG && o.index == mir.NOREG {
+            o.sym = am.sym;
+            return o;
+        }
+        let t = newReg(ref fb, ir.PTR);
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(t), mir.symOp(am.sym, 0));
+        return combineBase(ref fb, o, t);
+    }
+    if am.slot >= 0 {
+        if o.base == mir.NOREG {
+            o.frame = mir.F_SLOT;
+            o.slot = am.slot;
+            return o;
+        }
+        let t = newReg(ref fb, ir.PTR);
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(t), mir.slotOp(am.slot, 0));
+        return combineBase(ref fb, o, t);
+    }
+    if o.base == mir.NOREG && o.index != mir.NOREG && o.scale == 1 {
+        o.base = o.index;
+        o.index = mir.NOREG;
+    }
+    if o.base == mir.NOREG && o.index == mir.NOREG {
+        // absolute address constant
+        let t = newReg(ref fb, ir.PTR);
+        movImm(ref fb, t, ir.I64, o.disp);
+        o.base = t;
+        o.disp = 0;
+    }
+    o
+}
+
+// combineBase adds register t to memory operand o (which has no symbol/frame).
+fn combineBase(ref FB fb, view mir.Opnd o0, int t) : mir.Opnd {
+    var o = o0;
+    if o.index == mir.NOREG {
+        o.index = o.base;
+        o.scale = 1;
+        o.base = t;
+        return o;
+    }
+    // base + index both used: fold base into t
+    let t2 = newReg(ref fb, ir.PTR);
+    var m = mir.memOp();
+    m.base = t;
+    m.index = o.base;
+    m.scale = 1;
+    emit2(ref fb, mir.M_LEA, 8, mir.regOp(t2), m);
+    o.base = t2;
+    o
+}
+
+fn load(ref FB fb, int dst, int t, view mir.Opnd m) {
+    if t == ir.I1 || t == ir.I8 {
+        var ins = mir.mk(mir.M_MOVZX, 4, mir.regOp(dst), m);
+        ins.sz2 = 1;
+        emit(ref fb, ins);
+    } else if t == ir.I16 {
+        var ins = mir.mk(mir.M_MOVZX, 4, mir.regOp(dst), m);
+        ins.sz2 = 2;
+        emit(ref fb, ins);
+    } else {
+        emit2(ref fb, mir.M_MOV, ir.size(t), mir.regOp(dst), m);
+    }
+}
+
+// storeVal stores value v (of type t) to memory m.
+fn storeVal(ref FB fb, view ir.Func f, view mir.Opnd m, int v) {
+    let t = f.vType[v];
+    let sz = ir.size(t);
+    let op = f.vOp[v];
+    if op == ir.OP_CONST || op == ir.OP_UNDEF {
+        var x = 0;
+        if op == ir.OP_CONST {
+            if ir.isFloat(t) {
+                x = eval.constBits(f, v);
+                if t == ir.F32 { x = x86.toI32(x); }
+            } else {
+                x = f.constInt(v);
+            }
+        }
+        if x86.fitsInt32(x) {
+            emit2(ref fb, mir.M_MOV, sz, m, mir.immOp(x));
+            return;
+        }
+        if ir.isFloat(t) {
+            let r = ref fb.mf.newVreg(mir.CLS_GPR);
+            movImm(ref fb, r, ir.I64, x);
+            emit2(ref fb, mir.M_MOV, sz, m, mir.regOp(r));
+            return;
+        }
+    }
+    let r = reg(ref fb, f, v);
+    emit2(ref fb, mir.M_MOV, sz, m, mir.regOp(r));
+}
+
+// ---------------------------------------------------------------------------
+// Conditions
+
+fn intCond(int p) : int {
+    if p == ir.PRED_EQ { return x86.COND_E; }
+    if p == ir.PRED_NE { return x86.COND_NE; }
+    if p == ir.PRED_SLT { return x86.COND_L; }
+    if p == ir.PRED_SLE { return x86.COND_LE; }
+    if p == ir.PRED_SGT { return x86.COND_G; }
+    if p == ir.PRED_SGE { return x86.COND_GE; }
+    if p == ir.PRED_ULT { return x86.COND_B; }
+    if p == ir.PRED_ULE { return x86.COND_BE; }
+    if p == ir.PRED_UGT { return x86.COND_A; }
+    if p == ir.PRED_UGE { return x86.COND_AE; }
+    panic("backend: bad int predicate {ir.predName(p)}");
+    0
+}
+
+// fcmpSwap and fcmpCond are Go's fcmpPlan: whether to swap the operands
+// of ucomis, and the condition.
+fn fcmpSwap(int p) : bool {
+    p == ir.PRED_FLT || p == ir.PRED_SLT || p == ir.PRED_ULT || p == ir.PRED_FLE || p == ir.PRED_SLE || p == ir.PRED_ULE
+}
+
+fn fcmpCond(int p) : mir.Cond {
+    if p == ir.PRED_FEQ || p == ir.PRED_EQ { return mir.Cond { mode: mir.C_AND, c1: x86.COND_E, c2: x86.COND_NP }; }
+    if p == ir.PRED_FNE || p == ir.PRED_NE { return mir.Cond { mode: mir.C_OR, c1: x86.COND_NE, c2: x86.COND_P }; }
+    if p == ir.PRED_FGT || p == ir.PRED_SGT || p == ir.PRED_UGT { return mir.cond1(x86.COND_A); }
+    if p == ir.PRED_FGE || p == ir.PRED_SGE || p == ir.PRED_UGE { return mir.cond1(x86.COND_AE); }
+    if p == ir.PRED_FLT || p == ir.PRED_SLT || p == ir.PRED_ULT { return mir.cond1(x86.COND_A); }
+    if p == ir.PRED_FLE || p == ir.PRED_SLE || p == ir.PRED_ULE { return mir.cond1(x86.COND_AE); }
+    if p == ir.PRED_FUNO { return mir.cond1(x86.COND_P); }
+    if p == ir.PRED_FORD { return mir.cond1(x86.COND_NP); }
+    panic("backend: bad float predicate {ir.predName(p)}");
+    mir.cond1(0)
+}
+
+fn ucomis(int t) : int { if t == ir.F32 { insts.UCOMISS } else { insts.UCOMISD } }
+
+// cond emits the flag-setting instruction(s) for an I1 value and returns
+// the condition under which it is true. Nothing that clobbers flags may be
+// emitted between this and the consumer.
+fn cond(ref FB fb, view ir.Func f, int c) : mir.Cond {
+    if fb.arm64 { return arm64_isel.a64CondOf(ref fb, f, c); }
+    if fb.absorb[c] && (f.vOp[c] == ir.OP_ICMP || f.vOp[c] == ir.OP_FCMP) { return emitCmp(ref fb, f, c); }
+    let r = reg(ref fb, f, c);
+    emit2(ref fb, mir.M_TEST, 1, mir.regOp(r), mir.regOp(r));
+    mir.cond1(x86.COND_NE)
+}
+
+fn aluIns(int op, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_ALU, sz, a, b);
+    ins.sub = op;
+    ins
+}
+
+fn sseIns(int op, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_SSE, 0, a, b);
+    ins.sse = op;
+    ins
+}
+
+// emitCmp emits the compare for an ICmp/FCmp and returns its condition.
+// All operand materialization happens before the compare itself.
+fn emitCmp(ref FB fb, view ir.Func f, int c) : mir.Cond {
+    var a = f.vArgs[c][0];
+    var b = f.vArgs[c][1];
+    if f.vOp[c] == ir.OP_FCMP {
+        let pr = f.vAuxInt[c];
+        let ce = fcmpCond(pr);
+        if fcmpSwap(pr) {
+            let x = a;
+            a = b;
+            b = x;
+        }
+        let ra = reg(ref fb, f, a);
+        let ob = src(ref fb, f, b, 8, false, true);
+        emit(ref fb, sseIns(ucomis(f.vType[a]), mir.regOp(ra), ob));
+        return ce;
+    }
+    var p = f.vAuxInt[c];
+    let sz = ir.size(f.vType[a]);
+    // put the constant / memory operand second
+    let aImm = immOk(f, a, sz);
+    if aImm && !immOk(f, b, sz) {
+        let x = a;
+        a = b;
+        b = x;
+        p = ir.swapped(p);
+    } else if isFoldedLoad(fb, f, a) && !immOk(f, b, sz) {
+        // cmp [mem], reg is fine
+        let ma = addr(ref fb, f, f.vArgs[a][0]);
+        let rb = reg(ref fb, f, b);
+        emit(ref fb, aluIns(insts.CMP, sz, ma, mir.regOp(rb)));
+        return mir.cond1(intCond(p));
+    }
+    if immOk(f, b, sz) && immVal(f, b, sz) == 0 && (p == ir.PRED_EQ || p == ir.PRED_NE || p == ir.PRED_SLT || p == ir.PRED_SGE) {
+        if isFoldedLoad(fb, f, a) {
+            let oa = addr(ref fb, f, f.vArgs[a][0]);
+            emit(ref fb, aluIns(insts.CMP, sz, oa, mir.immOp(0)));
+        } else {
+            let ra = reg(ref fb, f, a);
+            emit2(ref fb, mir.M_TEST, sz, mir.regOp(ra), mir.regOp(ra));
+        }
+        if p == ir.PRED_SLT { return mir.cond1(x86.COND_S); }
+        if p == ir.PRED_SGE { return mir.cond1(x86.COND_NS); }
+        return mir.cond1(intCond(p));
+    }
+    var oa = mir.noOp();
+    if isFoldedLoad(fb, f, a) { oa = addr(ref fb, f, f.vArgs[a][0]); } else { oa = mir.regOp(reg(ref fb, f, a)); }
+    var ob = src(ref fb, f, b, sz, true, oa.kind == mir.O_REG);
+    if immOk(f, b, sz) && ob.kind == mir.O_IMM { ob = mir.immOp(normImm(immVal(f, b, sz), sz)); }
+    emit(ref fb, aluIns(insts.CMP, sz, oa, ob));
+    mir.cond1(intCond(p))
+}
+
+fn normImm(int x, int sz) : int {
+    if sz == 1 { return x86.toI8(x); }
+    if sz == 2 { return x86.toI16(x); }
+    x
+}
+
+// setcc materializes a condition into an I1 register.
+fn setcc(ref FB fb, int r, view mir.Cond ce) {
+    if ce.mode == mir.C_SINGLE {
+        var ins = mir.mk1(mir.M_SETCC, 1, mir.regOp(r));
+        ins.cc = ce.c1;
+        emit(ref fb, ins);
+        return;
+    }
+    let t = ref fb.mf.newVreg(mir.CLS_GPR);
+    var i1 = mir.mk1(mir.M_SETCC, 1, mir.regOp(r));
+    i1.cc = ce.c1;
+    emit(ref fb, i1);
+    var i2 = mir.mk1(mir.M_SETCC, 1, mir.regOp(t));
+    i2.cc = ce.c2;
+    emit(ref fb, i2);
+    var op = insts.AND;
+    if ce.mode == mir.C_OR { op = insts.OR; }
+    emit(ref fb, aluIns(op, 4, mir.regOp(r), mir.regOp(t)));
+}
+
+// ---------------------------------------------------------------------------
+// Function body
+
+fn build(ref FB fb, view ir.Func f) {
+    analyze(ref fb, f);
+    // Allocas get frame slots.
+    for v in f.bValues[f.entry()] {
+        if f.vOp[v] == ir.OP_ALLOCA {
+            var size = f.vAuxInt[v];
+            var align = f.vAux2[v];
+            if size <= 0 { size = 1; }
+            if align <= 0 { align = 1; }
+            if align & (align - 1) != 0 { panic("{f.name}: alloca alignment {align} is not a power of two"); }
+            fb.allocas[v] = ref fb.mf.newSlot(size, align);
+        }
+    }
+    // Prologue block (parameter moves) then one block per IR block.
+    let pro = ref fb.mf.newBlockH(0, "prologue");
+    ref fb.mf.blocks.push(pro);
+    for b in fb.order {
+        let mb = ref fb.mf.newBlockH(fb.mf.blocks.len(), "b{b}");
+        fb.mblk[b] = mb;
+        ref fb.mf.blocks.push(mb);
+    }
+    fb.mf.bl[pro].term = mir.jmpTerm(fb.mblk[f.entry()]);
+    fb.cur = pro;
+    fb.curPos = f.pos;
+    isel_call.lowerParams(ref fb, f);
+    for b in fb.order {
+        fb.cur = fb.mblk[b];
+        for v in f.bValues[b] {
+            if fb.absorb[v] { continue; }
+            if fb.nuses[v] == 0 && !ir.hasSideEffects(f.vOp[v]) { continue; }
+            fb.curPos = f.vPos[v];
+            value(ref fb, f, v);
+        }
+        if f.bControls[b].len() > 0 && ir.posKnown(f.vPos[f.bControls[b][0]]) { fb.curPos = f.vPos[f.bControls[b][0]]; }
+        terminator(ref fb, f, b);
+        if ir.posKnown(f.bPos[b]) { fb.mf.bl[fb.cur].term.pos = f.bPos[b]; } else { fb.mf.bl[fb.cur].term.pos = fb.curPos; }
+    }
+    fb.curPos = 0;
+    isel_call.phiCopies(ref fb, f);
+}
+
+fn terminator(ref FB fb, view ir.Func f, int b) {
+    let mb = fb.cur;
+    let kind = f.bKind[b];
+    if kind == ir.BLOCK_PLAIN {
+        fb.mf.bl[mb].term = mir.jmpTerm(fb.mblk[f.bSuccs[b][0]]);
+    } else if kind == ir.BLOCK_IF {
+        let ce = cond(ref fb, f, f.bControls[b][0]);
+        var t = mir.newTerm(mir.T_BR);
+        t.cond = ce;
+        ref t.succs.push(fb.mblk[f.bSuccs[b][0]]);
+        ref t.succs.push(fb.mblk[f.bSuccs[b][1]]);
+        fb.mf.bl[mb].term = t;
+    } else if kind == ir.BLOCK_RET {
+        if fb.arm64 { arm64_call.a64LowerReturn(ref fb, f, b); } else { isel_call.lowerReturn(ref fb, f, b); }
+    } else if kind == ir.BLOCK_UNREACHABLE {
+        fb.mf.bl[mb].term = mir.newTerm(mir.T_UNREACHABLE);
+    } else if kind == ir.BLOCK_SWITCH {
+        let c = f.bControls[b][0];
+        let sz = ir.size(f.vType[c]);
+        let r = reg(ref fb, f, c);
+        var t = mir.newTerm(mir.T_SWITCH);
+        for x in f.bSwitchVals[b] { ref t.vals.push(ir.normInt(f.vType[c], x)); }
+        for s in f.bSuccs[b] { ref t.succs.push(fb.mblk[s]); }
+        let t1 = ref fb.mf.newVreg(mir.CLS_GPR);
+        let t2 = ref fb.mf.newVreg(mir.CLS_GPR);
+        fb.mf.noSpill[t1] = true;
+        fb.mf.noSpill[t2] = true;
+        t.reg = r;
+        t.sz = sz;
+        t.t1 = t1;
+        t.t2 = t2;
+        fb.mf.bl[mb].term = t;
+    } else {
+        panic("{f.name}: b{b}: unknown block kind {kind}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Values
+
+fn value(ref FB fb, view ir.Func f, int v) {
+    if fb.arm64 {
+        arm64_isel.a64Value(ref fb, f, v);
+        return;
+    }
+    let op = f.vOp[v];
+    if op == ir.OP_COPY {
+        let d = def(ref fb, f, v);
+        let s = reg(ref fb, f, f.vArgs[v][0]);
+        copy(ref fb, d, s);
+    } else if (op >= ir.OP_ADD && op <= ir.OP_MUL) || (op >= ir.OP_AND && op <= ir.OP_NOT) {
+        let d = def(ref fb, f, v);
+        genArith(ref fb, f, v, d);
+    } else if op >= ir.OP_SDIV && op <= ir.OP_UREM {
+        genDiv(ref fb, f, v);
+    } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
+        genFloat(ref fb, f, v);
+    } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
+        let d = def(ref fb, f, v);
+        let c = emitCmp(ref fb, f, v);
+        setcc(ref fb, d, c);
+    } else if op >= ir.OP_SEXT && op <= ir.OP_BITCAST {
+        genConv(ref fb, f, v);
+    } else if op == ir.OP_SELECT {
+        genSelect(ref fb, f, v);
+    } else if op == ir.OP_LOAD || op == ir.OP_ATOMICLOAD {
+        let d = def(ref fb, f, v);
+        let m = addr(ref fb, f, f.vArgs[v][0]);
+        load(ref fb, d, f.vType[v], m);
+    } else if op == ir.OP_STORE {
+        let m = addr(ref fb, f, f.vArgs[v][0]);
+        storeVal(ref fb, f, m, f.vArgs[v][1]);
+    } else if op == ir.OP_PTRADD {
+        let d = def(ref fb, f, v);
+        let m = addrTop(ref fb, f, v);
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(d), m);
+    } else if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE || op == ir.OP_MEMSET {
+        isel_call.genMem(ref fb, f, v);
+    } else if op == ir.OP_CALL || op == ir.OP_CALLIND {
+        isel_call.lowerCall(ref fb, f, v);
+    } else if op == ir.OP_ATOMICSTORE {
+        let a1 = f.vArgs[v][1];
+        let at = f.vType[a1];
+        let m = addr(ref fb, f, f.vArgs[v][0]);
+        var t = newReg(ref fb, at);
+        valueInto(ref fb, f, t, a1);
+        if ir.isFloat(at) {
+            let g = ref fb.mf.newVreg(mir.CLS_GPR);
+            emit2(ref fb, mir.M_MOV, ir.size(at), mir.regOp(g), mir.regOp(t));
+            t = g;
+        }
+        emit2(ref fb, mir.M_XCHG, ir.size(at), m, mir.regOp(t));
+    } else if op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG {
+        if ir.isFloat(f.vType[v]) { panic("{f.name}: v{v}: float atomic"); }
+        let m = addr(ref fb, f, f.vArgs[v][0]);
+        let d = def(ref fb, f, v);
+        valueInto(ref fb, f, d, f.vArgs[v][1]);
+        var mop = mir.M_XADD;
+        if op == ir.OP_ATOMICXCHG { mop = mir.M_XCHG; }
+        emit2(ref fb, mop, ir.size(f.vType[v]), m, mir.regOp(d));
+    } else if op == ir.OP_ATOMICCAS {
+        let t = f.vType[f.vArgs[v][1]];
+        let m = addr(ref fb, f, f.vArgs[v][0]);
+        let nw = reg(ref fb, f, f.vArgs[v][2]);
+        let exp = reg(ref fb, f, f.vArgs[v][1]);
+        copy(ref fb, mir.R_RAX, exp);
+        var ins = mir.mk(mir.M_CMPXCHG, ir.size(t), m, mir.regOp(nw));
+        ref ins.uses.push(mir.R_RAX);
+        ref ins.defs.push(mir.R_RAX);
+        emit(ref fb, ins);
+        let d = def(ref fb, f, v);
+        var sc = mir.mk1(mir.M_SETCC, 1, mir.regOp(d));
+        sc.cc = x86.COND_E;
+        emit(ref fb, sc);
+    } else if op == ir.OP_FENCE {
+        emit(ref fb, mir.mk0(mir.M_MFENCE, 0));
+    } else if op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR {
+        let d = def(ref fb, f, v);
+        addrOfSym(ref fb, f, d, v);
+    } else if op == ir.OP_PHI || op == ir.OP_PARAM || op == ir.OP_CONST || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
+        // handled elsewhere
+    } else {
+        panic("{f.name}: v{v} ({ir.opName(op)}): unsupported op {ir.opName(op)}");
+    }
+}
+
+// valueInto puts v into register d (copying or materializing).
+fn valueInto(ref FB fb, view ir.Func f, int d, int v) {
+    if f.vOp[v] == ir.OP_CONST || f.vOp[v] == ir.OP_UNDEF {
+        constInto(ref fb, f, d, v);
+        return;
+    }
+    let r = reg(ref fb, f, v);
+    copy(ref fb, d, r);
+}
+
+fn alu(ref FB fb, int op, int sz, int d, view mir.Opnd b) { emit(ref fb, aluIns(op, sz, mir.regOp(d), b)); }
+
+fn unaryIns(int op, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_UNARY, sz, a, b);
+    ins.sub = op;
+    ins
+}
+
+fn shiftImm(ref FB fb, int op, int sz, int d, int n) {
+    if n == 0 { return; }
+    var ins = mir.mk(mir.M_SHIFT, sz, mir.regOp(d), mir.immOp(n));
+    ins.sub = op;
+    emit(ref fb, ins);
+}
+
+fn movzx(int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_MOVZX, 4, a, b);
+    ins.sz2 = sz2;
+    ins
+}
+
+fn movsx(int sz, int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_MOVSX, sz, a, b);
+    ins.sz2 = sz2;
+    ins
+}
+
+// genArith emits integer arithmetic for v into d.
+fn genArith(ref FB fb, view ir.Func f, int v, int d) {
+    let t = f.vType[v];
+    let sz = aluSize(t);
+    let op = f.vOp[v];
+    if t == ir.I1 {
+        // keep I1 values 0/1: arithmetic is modulo 2
+        var o = 0;
+        if op == ir.OP_ADD || op == ir.OP_SUB {
+            o = insts.XOR;
+        } else if op == ir.OP_MUL {
+            o = insts.AND;
+        } else if op == ir.OP_NEG {
+            valueInto(ref fb, f, d, f.vArgs[v][0]);
+            return;
+        } else {
+            o = -1;
+        }
+        if o >= 0 {
+            let ob = src(ref fb, f, f.vArgs[v][1], 4, true, false);
+            valueInto(ref fb, f, d, f.vArgs[v][0]);
+            alu(ref fb, o, 4, d, ob);
+            return;
+        }
+    }
+    if op == ir.OP_NEG {
+        valueInto(ref fb, f, d, f.vArgs[v][0]);
+        emit(ref fb, unaryIns(insts.NEG, sz, mir.regOp(d), mir.noOp()));
+        return;
+    }
+    if op == ir.OP_NOT {
+        valueInto(ref fb, f, d, f.vArgs[v][0]);
+        if t == ir.I1 { alu(ref fb, insts.XOR, 4, d, mir.immOp(1)); } else { emit(ref fb, unaryIns(insts.NOT, sz, mir.regOp(d), mir.noOp())); }
+        return;
+    }
+    if op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_ASHR {
+        genShift(ref fb, f, v, d);
+        return;
+    }
+    var a = f.vArgs[v][0];
+    var b = f.vArgs[v][1];
+    if ir.isCommutative(op) {
+        if (immOk(f, a, sz) && !immOk(f, b, sz)) || isFoldedLoad(fb, f, a) {
+            let x = a;
+            a = b;
+            b = x;
+        }
+    }
+    if op == ir.OP_ADD {
+        let sc = addScaledArg(fb, f, v, List<bool>());
+        if sc >= 0 {
+            let x = scaleOf(f, sc);
+            let s = scaleOfS(f, sc);
+            var other = f.vArgs[v][0];
+            if other == sc { other = f.vArgs[v][1]; }
+            var m = mir.memBase(reg(ref fb, f, other), 0);
+            m.index = reg(ref fb, f, x);
+            m.scale = s;
+            emit2(ref fb, mir.M_LEA, sz, mir.regOp(d), m);
+            return;
+        }
+        if immOk(f, b, sz) {
+            let x = immVal(f, b, sz);
+            let ra = reg(ref fb, f, a);
+            if x == 0 {
+                copy(ref fb, d, ra);
+                return;
+            }
+            emit2(ref fb, mir.M_LEA, sz, mir.regOp(d), mir.memBase(ra, x));
+            return;
+        }
+        if isFoldedLoad(fb, f, b) {
+            valueInto(ref fb, f, d, a);
+            let m = addr(ref fb, f, f.vArgs[b][0]);
+            alu(ref fb, insts.ADD, sz, d, m);
+            return;
+        }
+        let ra = reg(ref fb, f, a);
+        let rb = reg(ref fb, f, b);
+        var m = mir.memBase(ra, 0);
+        m.index = rb;
+        m.scale = 1;
+        emit2(ref fb, mir.M_LEA, sz, mir.regOp(d), m);
+        return;
+    }
+    if op == ir.OP_SUB {
+        if immOk(f, b, sz) && x86.fitsInt32(-immVal(f, b, sz)) {
+            let x = immVal(f, b, sz);
+            let ra = reg(ref fb, f, a);
+            if x == 0 {
+                copy(ref fb, d, ra);
+                return;
+            }
+            emit2(ref fb, mir.M_LEA, sz, mir.regOp(d), mir.memBase(ra, -x));
+            return;
+        }
+        if immOk(f, a, sz) && immVal(f, a, sz) == 0 {
+            valueInto(ref fb, f, d, b);
+            emit(ref fb, unaryIns(insts.NEG, sz, mir.regOp(d), mir.noOp()));
+            return;
+        }
+        let ob = src(ref fb, f, b, sz, true, true);
+        valueInto(ref fb, f, d, a);
+        alu(ref fb, insts.SUB, sz, d, ob);
+        return;
+    }
+    if op == ir.OP_MUL {
+        if f.vOp[b] == ir.OP_CONST {
+            var c = f.constInt(b);
+            if sz == 4 { c = x86.toI32(c); }
+            if mulConst(ref fb, f, d, a, c, sz) { return; }
+        }
+        let ob = src(ref fb, f, b, sz, false, true);
+        valueInto(ref fb, f, d, a);
+        emit2(ref fb, mir.M_IMUL2, sz, mir.regOp(d), ob);
+        return;
+    }
+    if op == ir.OP_AND {
+        if f.vOp[b] == ir.OP_CONST {
+            var c = f.constInt(b);
+            if ir.size(t) < 8 { c = c & 4294967295; }
+            if c == 255 && ir.size(t) > 1 {
+                let r = reg(ref fb, f, a);
+                emit(ref fb, movzx(1, mir.regOp(d), mir.regOp(r)));
+                return;
+            }
+            if c == 65535 && ir.size(t) > 2 {
+                let r = reg(ref fb, f, a);
+                emit(ref fb, movzx(2, mir.regOp(d), mir.regOp(r)));
+                return;
+            }
+            if c == 4294967295 && ir.size(t) == 8 {
+                let r = reg(ref fb, f, a);
+                emit(ref fb, movzx(4, mir.regOp(d), mir.regOp(r)));
+                return;
+            }
+        }
+        let ob = src(ref fb, f, b, sz, true, true);
+        valueInto(ref fb, f, d, a);
+        alu(ref fb, insts.AND, sz, d, ob);
+        return;
+    }
+    if op == ir.OP_OR || op == ir.OP_XOR {
+        let x = rotateOf(fb, f, v);
+        if x >= 0 && fb.absorb[f.vArgs[v][0]] && fb.absorb[f.vArgs[v][1]] {
+            valueInto(ref fb, f, d, x);
+            shiftImm(ref fb, insts.ROR, sz, d, rotateCount(f, v));
+            return;
+        }
+        if op == ir.OP_XOR && f.vOp[b] == ir.OP_CONST && f.constInt(b) == -1 && t != ir.I1 {
+            valueInto(ref fb, f, d, a);
+            emit(ref fb, unaryIns(insts.NOT, sz, mir.regOp(d), mir.noOp()));
+            return;
+        }
+        let ob = src(ref fb, f, b, sz, true, true);
+        valueInto(ref fb, f, d, a);
+        var aop = insts.OR;
+        if op == ir.OP_XOR { aop = insts.XOR; }
+        alu(ref fb, aop, sz, d, ob);
+        return;
+    }
+    panic("genArith: {ir.opName(op)}");
+}
+
+// mulConst emits d = a*c using shifts/LEA/imul-imm; reports success.
+fn mulConst(ref FB fb, view ir.Func f, int d, int a, int c, int sz) : bool {
+    if c == 0 {
+        movImm(ref fb, d, ir.I32, 0);
+        return true;
+    }
+    if c == 1 {
+        valueInto(ref fb, f, d, a);
+        return true;
+    }
+    if c == -1 {
+        valueInto(ref fb, f, d, a);
+        emit(ref fb, unaryIns(insts.NEG, sz, mir.regOp(d), mir.noOp()));
+        return true;
+    }
+    if c == 3 || c == 5 || c == 9 {
+        let ra = reg(ref fb, f, a);
+        var m = mir.memBase(ra, 0);
+        m.index = ra;
+        m.scale = c - 1;
+        emit2(ref fb, mir.M_LEA, sz, mir.regOp(d), m);
+        return true;
+    }
+    if c > 0 && (c & (c - 1)) == 0 {
+        valueInto(ref fb, f, d, a);
+        shiftImm(ref fb, insts.SHL, sz, d, eval.tz64(c));
+        return true;
+    }
+    if x86.fitsInt32(c) {
+        let r = reg(ref fb, f, a);
+        var ins = mir.mk(mir.M_IMUL3, sz, mir.regOp(d), mir.regOp(r));
+        ins.imm = c;
+        emit(ref fb, ins);
+        return true;
+    }
+    false
+}
+
+fn shiftPrep(ref FB fb, view ir.Func f, int v, int d, bool small) {
+    let t = f.vType[v];
+    let a = f.vArgs[v][0];
+    if f.vOp[v] == ir.OP_LSHR && small {
+        let r = reg(ref fb, f, a);
+        emit(ref fb, movzx(ir.size(t), mir.regOp(d), mir.regOp(r)));
+    } else if f.vOp[v] == ir.OP_ASHR && small {
+        let r = reg(ref fb, f, a);
+        emit(ref fb, movsx(4, ir.size(t), mir.regOp(d), mir.regOp(r)));
+    } else {
+        valueInto(ref fb, f, d, a);
+    }
+}
+
+fn genShift(ref FB fb, view ir.Func f, int v, int d) {
+    let t = f.vType[v];
+    let a = f.vArgs[v][0];
+    let cnt = f.vArgs[v][1];
+    let nbits = ir.bits(t);
+    if t == ir.I1 {
+        valueInto(ref fb, f, d, a);
+        return;
+    }
+    let sz = aluSize(t);
+    let small = t == ir.I8 || t == ir.I16;
+    var op = insts.SHL;
+    if f.vOp[v] == ir.OP_LSHR { op = insts.SHR; } else if f.vOp[v] == ir.OP_ASHR { op = insts.SAR; }
+    if f.vOp[cnt] == ir.OP_CONST {
+        var n = f.vAuxInt[cnt] & (nbits - 1);
+        if f.vType[cnt] != ir.I64 { n = eval.mask(f.vType[cnt], f.vAuxInt[cnt]) & (nbits - 1); }
+        shiftPrep(ref fb, f, v, d, small);
+        shiftImm(ref fb, op, sz, d, n);
+        return;
+    }
+    let rc = reg(ref fb, f, cnt);
+    shiftPrep(ref fb, f, v, d, small);
+    copy(ref fb, mir.R_RCX, rc);
+    if small { alu(ref fb, insts.AND, 4, mir.R_RCX, mir.immOp(nbits - 1)); }
+    var ins = mir.mk1(mir.M_SHIFT, sz, mir.regOp(d));
+    ins.sub = op;
+    ref ins.uses.push(mir.R_RCX);
+    emit(ref fb, ins);
+}
+
+// extend32 returns a register holding v extended to 32 bits.
+fn extend32(ref FB fb, view ir.Func f, int v, bool signed) : int {
+    let r = reg(ref fb, f, v);
+    let t = f.vType[v];
+    if ir.size(t) >= 4 { return r; }
+    let d = ref fb.mf.newVreg(mir.CLS_GPR);
+    if t == ir.I1 {
+        emit(ref fb, movzx(1, mir.regOp(d), mir.regOp(r)));
+    } else if signed {
+        emit(ref fb, movsx(4, ir.size(t), mir.regOp(d), mir.regOp(r)));
+    } else {
+        emit(ref fb, movzx(ir.size(t), mir.regOp(d), mir.regOp(r)));
+    }
+    d
+}
+
+fn l1(int a) : List<int> {
+    var l = List<int>();
+    ref l.push(a);
+    l
+}
+
+fn l2(int a, int b) : List<int> {
+    var l = List<int>();
+    ref l.push(a);
+    ref l.push(b);
+    l
+}
+
+fn callIns(int op, int sz, view mir.Opnd b, view List<int> uses, view List<int> defs) : mir.Inst {
+    var ins = mir.mk(op, sz, mir.noOp(), b);
+    for u in uses { ref ins.uses.push(u); }
+    for x in defs { ref ins.defs.push(x); }
+    ins
+}
+
+fn genDiv(ref FB fb, view ir.Func f, int v) {
+    let t = f.vType[v];
+    let op = f.vOp[v];
+    let signed = op == ir.OP_SDIV || op == ir.OP_SREM;
+    let rem = op == ir.OP_SREM || op == ir.OP_UREM;
+    let d = def(ref fb, f, v);
+    let b = f.vArgs[v][1];
+    if f.vOp[b] == ir.OP_CONST && t != ir.I1 {
+        if divConst(ref fb, f, v, d, f.constInt(b)) { return; }
+    }
+    let sz = aluSize(t);
+    let ra = extend32(ref fb, f, f.vArgs[v][0], signed);
+    let rb = extend32(ref fb, f, f.vArgs[v][1], signed);
+    copy(ref fb, mir.R_RAX, ra);
+    if signed {
+        emit(ref fb, callIns(mir.M_CQO, sz, mir.noOp(), l1(mir.R_RAX), l1(mir.R_RDX)));
+    } else {
+        emit(ref fb, mir.mk1(mir.M_ZERO, 4, mir.regOp(mir.R_RDX)));
+    }
+    var dop = insts.DIV;
+    if signed { dop = insts.IDIV; }
+    var ins = callIns(mir.M_UNARY, sz, mir.regOp(rb), l2(mir.R_RAX, mir.R_RDX), l2(mir.R_RAX, mir.R_RDX));
+    ins.sub = dop;
+    emit(ref fb, ins);
+    if rem { copy(ref fb, d, mir.R_RDX); } else { copy(ref fb, d, mir.R_RAX); }
+}
+
+// divConst lowers division by a constant without a div instruction where
+// profitable. Reports whether it handled v.
+fn divConst(ref FB fb, view ir.Func f, int v, int d, int c) : bool {
+    let t = f.vType[v];
+    let op = f.vOp[v];
+    let signed = op == ir.OP_SDIV || op == ir.OP_SREM;
+    let rem = op == ir.OP_SREM || op == ir.OP_UREM;
+    let nb = ir.bits(t);
+    let uc = eval.mask(t, c);
+    if uc == 0 { return false; }
+    let sz = aluSize(t);
+    if !signed {
+        let k = eval.isPow2(uc);
+        if k >= 0 {
+            if rem {
+                let ra = reg(ref fb, f, f.vArgs[v][0]);
+                let mask = uc - 1;
+                if x86.fitsInt32(mask) {
+                    copy(ref fb, d, ra);
+                    alu(ref fb, insts.AND, sz, d, mir.immOp(mask));
+                } else {
+                    let m = ref fb.mf.newVreg(mir.CLS_GPR);
+                    movImm(ref fb, m, ir.I64, mask);
+                    copy(ref fb, d, ra);
+                    alu(ref fb, insts.AND, sz, d, mir.regOp(m));
+                }
+                return true;
+            }
+            let ra = extend32(ref fb, f, f.vArgs[v][0], false);
+            copy(ref fb, d, ra);
+            shiftImm(ref fb, insts.SHR, sz, d, k);
+            return true;
+        }
+        if nb == 32 || nb == 64 {
+            udivMagic(ref fb, f, v, d, uc, rem);
+            return true;
+        }
+        return false;
+    }
+    let sc = ir.normInt(t, c);
+    if sc == 1 || sc == -1 || sc == eval.MIN_INT || (nb == 32 && sc == -2147483648) { return false; }
+    if nb != 32 && nb != 64 { return false; }
+    var abs = sc;
+    if abs < 0 { abs = -abs; }
+    let k = eval.isPow2(abs);
+    if k >= 0 && abs > 0 {
+        // q = (x + ((x >> (n-1)) >>> (n-k))) >> k
+        let x = reg(ref fb, f, f.vArgs[v][0]);
+        let tmp = ref fb.mf.newVreg(mir.CLS_GPR);
+        copy(ref fb, tmp, x);
+        shiftImm(ref fb, insts.SAR, sz, tmp, nb - 1);
+        shiftImm(ref fb, insts.SHR, sz, tmp, nb - k);
+        var m = mir.memBase(tmp, 0);
+        m.index = x;
+        m.scale = 1;
+        let biased = ref fb.mf.newVreg(mir.CLS_GPR);
+        emit2(ref fb, mir.M_LEA, sz, mir.regOp(biased), m);
+        if rem {
+            // r = x - (biased & -2^k)
+            let mk = -(1 << k);
+            if x86.fitsInt32(mk) {
+                alu(ref fb, insts.AND, sz, biased, mir.immOp(mk));
+            } else {
+                let mr = ref fb.mf.newVreg(mir.CLS_GPR);
+                movImm(ref fb, mr, ir.I64, mk);
+                alu(ref fb, insts.AND, sz, biased, mir.regOp(mr));
+            }
+            copy(ref fb, d, x);
+            alu(ref fb, insts.SUB, sz, d, mir.regOp(biased));
+            return true;
+        }
+        copy(ref fb, d, biased);
+        shiftImm(ref fb, insts.SAR, sz, d, k);
+        if sc < 0 { emit(ref fb, unaryIns(insts.NEG, sz, mir.regOp(d), mir.noOp())); }
+        return true;
+    }
+    sdivMagic(ref fb, f, v, d, sc, rem);
+    true
+}
+
+// bitLen is bits.Len64.
+fn bitLen(int x) : int {
+    var n = 0;
+    var y = x;
+    while y != 0 {
+        y = eval.lshr(y, 1);
+        n += 1;
+    }
+    n
+}
+
+// div128 is the quotient of (hi << 64 | lo) / d for hi < d (bits.Div64).
+fn div128(int hi0, int lo0, int d) : int {
+    var hi = hi0;
+    var lo = lo0;
+    var q = 0;
+    var i = 0;
+    while i < 64 {
+        // shift (hi, lo) left by one; the bit shifted out of hi matters
+        let top = hi < 0;
+        hi = (hi << 1) | eval.lshr(lo, 63);
+        lo = lo << 1;
+        q = q << 1;
+        if top || eval.uge(hi, d) {
+            hi = hi - d;
+            q = q | 1;
+        }
+        i += 1;
+    }
+    q
+}
+
+// udivMagic: unsigned division by a non-power-of-two constant (32/64-bit).
+fn udivMagic(ref FB fb, view ir.Func f, int v, int d, int c, bool rem) {
+    let t = f.vType[v];
+    let nb = ir.bits(t);
+    let sz = aluSize(t);
+    let x = reg(ref fb, f, f.vArgs[v][0]);
+    // Granlund-Montgomery: l = ceil(log2 c), m = floor(2^nb*(2^l-c)/c) + 1,
+    // t1 = mulhi(m, x), q = (t1 + ((x - t1) >> 1)) >> (l-1).
+    let l = bitLen(c - 1);
+    let h = eval.shl(1, l) - c;
+    var mlo = 0;
+    if nb == 64 {
+        mlo = div128(h, 0, c) + 1;
+    } else {
+        mlo = (eval.udiv(h << 32, c) + 1) & 4294967295;
+    }
+    let mr = ref fb.mf.newVreg(mir.CLS_GPR);
+    if nb == 32 {
+        // use 64-bit multiply on zero-extended x
+        let xz = ref fb.mf.newVreg(mir.CLS_GPR);
+        emit(ref fb, movzx(4, mir.regOp(xz), mir.regOp(x)));
+        let xr = xz;
+        movImm(ref fb, mr, ir.I64, mlo);
+        let t1 = ref fb.mf.newVreg(mir.CLS_GPR);
+        copy(ref fb, t1, xr);
+        emit2(ref fb, mir.M_IMUL2, 8, mir.regOp(t1), mir.regOp(mr));
+        shiftImm(ref fb, insts.SHR, 8, t1, 32);
+        // q = (t1 + ((x - t1) >> 1)) >> (l-1)
+        let q = ref fb.mf.newVreg(mir.CLS_GPR);
+        copy(ref fb, q, xr);
+        alu(ref fb, insts.SUB, 4, q, mir.regOp(t1));
+        shiftImm(ref fb, insts.SHR, 4, q, 1);
+        alu(ref fb, insts.ADD, 4, q, mir.regOp(t1));
+        shiftImm(ref fb, insts.SHR, 4, q, l - 1);
+        finishURem(ref fb, d, q, x, c, sz, rem);
+        return;
+    }
+    movImm(ref fb, mr, ir.I64, mlo);
+    copy(ref fb, mir.R_RAX, x);
+    var ins = callIns(mir.M_UNARY, 8, mir.regOp(mr), l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
+    ins.sub = insts.MUL;
+    emit(ref fb, ins);
+    let t1 = ref fb.mf.newVreg(mir.CLS_GPR);
+    copy(ref fb, t1, mir.R_RDX);
+    let q = ref fb.mf.newVreg(mir.CLS_GPR);
+    copy(ref fb, q, x);
+    alu(ref fb, insts.SUB, 8, q, mir.regOp(t1));
+    shiftImm(ref fb, insts.SHR, 8, q, 1);
+    alu(ref fb, insts.ADD, 8, q, mir.regOp(t1));
+    shiftImm(ref fb, insts.SHR, 8, q, l - 1);
+    finishURem(ref fb, d, q, x, c, sz, rem);
+}
+
+fn finishURem(ref FB fb, int d, int q, int x, int c, int sz, bool rem) {
+    if !rem {
+        copy(ref fb, d, q);
+        return;
+    }
+    // r = x - q*c
+    if x86.fitsInt32(c) || sz == 4 {
+        var ins = mir.mk(mir.M_IMUL3, sz, mir.regOp(q), mir.regOp(q));
+        ins.imm = x86.toI32(c);
+        emit(ref fb, ins);
+    } else {
+        let cr = ref fb.mf.newVreg(mir.CLS_GPR);
+        movImm(ref fb, cr, ir.I64, c);
+        emit2(ref fb, mir.M_IMUL2, sz, mir.regOp(q), mir.regOp(cr));
+    }
+    copy(ref fb, d, x);
+    alu(ref fb, insts.SUB, sz, d, mir.regOp(q));
+}
+
+// sdivMagic: signed division by a constant (|c| >= 3, not a power of two).
+fn sdivMagic(ref FB fb, view ir.Func f, int v, int d, int c, bool rem) {
+    let t = f.vType[v];
+    let nb = ir.bits(t);
+    let sz = aluSize(t);
+    let m = signedMagic(c, nb);
+    let s = signedMagicShift(c, nb);
+    let x = reg(ref fb, f, f.vArgs[v][0]);
+    let q = ref fb.mf.newVreg(mir.CLS_GPR);
+    if nb == 32 {
+        // 64-bit multiply of sign-extended x by m, take high 32 bits
+        let xs = ref fb.mf.newVreg(mir.CLS_GPR);
+        emit(ref fb, movsx(8, 4, mir.regOp(xs), mir.regOp(x)));
+        let mr = ref fb.mf.newVreg(mir.CLS_GPR);
+        movImm(ref fb, mr, ir.I64, m);
+        copy(ref fb, q, xs);
+        emit2(ref fb, mir.M_IMUL2, 8, mir.regOp(q), mir.regOp(mr));
+        shiftImm(ref fb, insts.SAR, 8, q, 32);
+    } else {
+        let mr = ref fb.mf.newVreg(mir.CLS_GPR);
+        movImm(ref fb, mr, ir.I64, m);
+        copy(ref fb, mir.R_RAX, x);
+        var ins = callIns(mir.M_UNARY, 8, mir.regOp(mr), l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
+        ins.sub = insts.IMUL;
+        emit(ref fb, ins);
+        copy(ref fb, q, mir.R_RDX);
+    }
+    if c > 0 && m < 0 {
+        alu(ref fb, insts.ADD, sz, q, mir.regOp(x));
+    } else if c < 0 && m > 0 {
+        alu(ref fb, insts.SUB, sz, q, mir.regOp(x));
+    }
+    shiftImm(ref fb, insts.SAR, sz, q, s);
+    // q += (q < 0) i.e. add sign bit
+    let sgn = ref fb.mf.newVreg(mir.CLS_GPR);
+    copy(ref fb, sgn, q);
+    shiftImm(ref fb, insts.SHR, sz, sgn, nb - 1);
+    alu(ref fb, insts.ADD, sz, q, mir.regOp(sgn));
+    if !rem {
+        copy(ref fb, d, q);
+        return;
+    }
+    if x86.fitsInt32(c) {
+        var ins = mir.mk(mir.M_IMUL3, sz, mir.regOp(q), mir.regOp(q));
+        ins.imm = c;
+        emit(ref fb, ins);
+    } else {
+        let cr = ref fb.mf.newVreg(mir.CLS_GPR);
+        movImm(ref fb, cr, ir.I64, c);
+        emit2(ref fb, mir.M_IMUL2, sz, mir.regOp(q), mir.regOp(cr));
+    }
+    copy(ref fb, d, x);
+    alu(ref fb, insts.SUB, sz, d, mir.regOp(q));
+}
+
+// signedMagic computes the magic multiplier for signed division by d
+// (Hacker's Delight, figure 10-1), for 32 or 64 bit words (the 32-bit one
+// sign-extended); signedMagicShift the shift.
+fn signedMagic(int d, int nb) : int { magic(d, nb, false) }
+fn signedMagicShift(int d, int nb) : int { magic(d, nb, true) }
+
+fn magic(int d, int nb, bool wantShift) : int {
+    if nb == 32 {
+        let mm = 4294967295;
+        let two31 = 2147483648;
+        var ad = d & mm;
+        if d < 0 { ad = (-d) & mm; }
+        let tt = (two31 + ((d & mm) >> 31)) & mm;
+        let anc = (tt - 1 - tt % ad) & mm;
+        var p = 31;
+        var q1 = two31 / anc;
+        var r1 = (two31 - q1 * anc) & mm;
+        var q2 = two31 / ad;
+        var r2 = (two31 - q2 * ad) & mm;
+        while true {
+            p += 1;
+            q1 = (2 * q1) & mm;
+            r1 = (2 * r1) & mm;
+            if r1 >= anc {
+                q1 = (q1 + 1) & mm;
+                r1 = (r1 - anc) & mm;
+            }
+            q2 = (2 * q2) & mm;
+            r2 = (2 * r2) & mm;
+            if r2 >= ad {
+                q2 = (q2 + 1) & mm;
+                r2 = (r2 - ad) & mm;
+            }
+            let delta = (ad - r2) & mm;
+            if !(q1 < delta || (q1 == delta && r1 == 0)) { break; }
+        }
+        var mag = x86.toI32(q2 + 1);
+        if d < 0 { mag = x86.toI32(-mag); }
+        if wantShift { return p - 32; }
+        return mag;
+    }
+    let two63 = eval.MIN_INT;
+    var ad = d;
+    if d < 0 { ad = -d; }
+    let tt = two63 + eval.lshr(d, 63);
+    let anc = tt - 1 - eval.urem(tt, ad);
+    var p = 63;
+    var q1 = eval.udiv(two63, anc);
+    var r1 = two63 - q1 * anc;
+    var q2 = eval.udiv(two63, ad);
+    var r2 = two63 - q2 * ad;
+    while true {
+        p += 1;
+        q1 = 2 * q1;
+        r1 = 2 * r1;
+        if eval.uge(r1, anc) {
+            q1 += 1;
+            r1 -= anc;
+        }
+        q2 = 2 * q2;
+        r2 = 2 * r2;
+        if eval.uge(r2, ad) {
+            q2 += 1;
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if !(eval.ult(q1, delta) || (q1 == delta && r1 == 0)) { break; }
+    }
+    var mag = q2 + 1;
+    if d < 0 { mag = -mag; }
+    if wantShift { return p - 64; }
+    mag
+}
+
+fn sseArith(int op, int t) : int {
+    let d = t == ir.F64;
+    if op == ir.OP_FADD { return if d { insts.ADDSD } else { insts.ADDSS }; }
+    if op == ir.OP_FSUB { return if d { insts.SUBSD } else { insts.SUBSS }; }
+    if op == ir.OP_FMUL { return if d { insts.MULSD } else { insts.MULSS }; }
+    if op == ir.OP_FDIV { return if d { insts.DIVSD } else { insts.DIVSS }; }
+    if op == ir.OP_FMIN { return if d { insts.MINSD } else { insts.MINSS }; }
+    if op == ir.OP_FMAX { return if d { insts.MAXSD } else { insts.MAXSS }; }
+    if op == ir.OP_FSQRT { return if d { insts.SQRTSD } else { insts.SQRTSS }; }
+    panic("sseArith");
+    0
+}
+
+fn sseDefIns(int op, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_SSEDEF, 0, a, b);
+    ins.sse = op;
+    ins
+}
+
+fn cmpsIns(int sz, view mir.Opnd a, view mir.Opnd b, int pred) : mir.Inst {
+    var ins = mir.mk(mir.M_CMPS, sz, a, b);
+    ins.imm = pred;
+    ins
+}
+
+fn genFloat(ref FB fb, view ir.Func f, int v) {
+    let t = f.vType[v];
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_FNEG || op == ir.OP_FABS {
+        valueInto(ref fb, f, d, f.vArgs[v][0]);
+        var mask = 0;
+        var sop = insts.XORPS;
+        if op == ir.OP_FNEG {
+            mask = eval.MIN_INT;
+            if t == ir.F32 { mask = 2147483648; }
+        } else {
+            sop = insts.ANDPS;
+            mask = 9223372036854775807;
+            if t == ir.F32 { mask = 2147483647; }
+        }
+        let off = ref fb.pool.add128(mask, 0);
+        emit(ref fb, sseIns(sop, mir.regOp(d), mir.symOp(backend.POOL_SYM, off)));
+        return;
+    }
+    if op == ir.OP_FSQRT {
+        let s = src(ref fb, f, f.vArgs[v][0], 8, false, true);
+        emit(ref fb, sseDefIns(sseArith(op, t), mir.regOp(d), s));
+        return;
+    }
+    if op == ir.OP_FMIN || op == ir.OP_FMAX {
+        // C fmin/fmax: if b is NaN return a; otherwise minsd/maxsd(a, b)
+        // (which returns b when a is NaN).
+        let ra = reg(ref fb, f, f.vArgs[v][0]);
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        let tmp = ref fb.mf.newVreg(mir.CLS_XMM);
+        copy(ref fb, tmp, ra);
+        emit(ref fb, sseIns(sseArith(op, t), mir.regOp(tmp), mir.regOp(rb)));
+        let m = ref fb.mf.newVreg(mir.CLS_XMM);
+        copy(ref fb, m, rb);
+        emit(ref fb, cmpsIns(ir.size(t), mir.regOp(m), mir.regOp(rb), insts.CMP_UNORD));
+        let x = ref fb.mf.newVreg(mir.CLS_XMM);
+        copy(ref fb, x, ra);
+        emit(ref fb, sseIns(insts.ANDPS, mir.regOp(x), mir.regOp(m)));
+        emit(ref fb, sseIns(insts.ANDNPS, mir.regOp(m), mir.regOp(tmp)));
+        emit(ref fb, sseIns(insts.ORPS, mir.regOp(m), mir.regOp(x)));
+        copy(ref fb, d, m);
+        return;
+    }
+    var a = f.vArgs[v][0];
+    var b = f.vArgs[v][1];
+    if ir.isCommutative(op) && (f.vOp[a] == ir.OP_CONST || isFoldedLoad(fb, f, a)) {
+        let x = a;
+        a = b;
+        b = x;
+    }
+    let ob = src(ref fb, f, b, 8, false, true);
+    valueInto(ref fb, f, d, a);
+    emit(ref fb, sseIns(sseArith(op, t), mir.regOp(d), ob));
+}
+
+fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(mir.M_CMOV, sz, a, b);
+    ins.cc = cc;
+    ins
+}
+
+fn genSelect(ref FB fb, view ir.Func f, int v) {
+    let c = f.vArgs[v][0];
+    let a = f.vArgs[v][1];
+    let b = f.vArgs[v][2];
+    let d = def(ref fb, f, v);
+    if ir.isFloat(f.vType[v]) {
+        // mask = cond ? ~0 : 0; d = (a & mask) | (b & ~mask)
+        let ra = reg(ref fb, f, a);
+        let rb = reg(ref fb, f, b);
+        let m = ref fb.mf.newVreg(mir.CLS_XMM);
+        if f.vOp[c] == ir.OP_FCMP && fb.absorb[c] && f.vType[f.vArgs[c][0]] == f.vType[v] {
+            var x = f.vArgs[c][0];
+            var y = f.vArgs[c][1];
+            var pred = 0;
+            let p = f.vAuxInt[c];
+            if p == ir.PRED_FEQ || p == ir.PRED_EQ {
+                pred = insts.CMP_EQ;
+            } else if p == ir.PRED_FNE || p == ir.PRED_NE {
+                pred = insts.CMP_NEQ;
+            } else if p == ir.PRED_FLT || p == ir.PRED_SLT || p == ir.PRED_ULT {
+                pred = insts.CMP_LT;
+            } else if p == ir.PRED_FLE || p == ir.PRED_SLE || p == ir.PRED_ULE {
+                pred = insts.CMP_LE;
+            } else if p == ir.PRED_FGT || p == ir.PRED_SGT || p == ir.PRED_UGT {
+                pred = insts.CMP_LT;
+                let z = x;
+                x = y;
+                y = z;
+            } else if p == ir.PRED_FGE || p == ir.PRED_SGE || p == ir.PRED_UGE {
+                pred = insts.CMP_LE;
+                let z = x;
+                x = y;
+                y = z;
+            } else if p == ir.PRED_FUNO {
+                pred = insts.CMP_UNORD;
+            } else {
+                pred = insts.CMP_ORD;
+            }
+            let rx = reg(ref fb, f, x);
+            let ry = reg(ref fb, f, y);
+            copy(ref fb, m, rx);
+            emit(ref fb, cmpsIns(ir.size(f.vType[v]), mir.regOp(m), mir.regOp(ry), pred));
+        } else {
+            let g = ref fb.mf.newVreg(mir.CLS_GPR);
+            let ce = cond(ref fb, f, c);
+            setcc(ref fb, g, ce);
+            emit(ref fb, movzx(1, mir.regOp(g), mir.regOp(g)));
+            emit(ref fb, unaryIns(insts.NEG, 8, mir.regOp(g), mir.noOp()));
+            emit2(ref fb, mir.M_MOV, 8, mir.regOp(m), mir.regOp(g));
+        }
+        let x2 = ref fb.mf.newVreg(mir.CLS_XMM);
+        copy(ref fb, x2, ra);
+        emit(ref fb, sseIns(insts.ANDPS, mir.regOp(x2), mir.regOp(m)));
+        emit(ref fb, sseIns(insts.ANDNPS, mir.regOp(m), mir.regOp(rb)));
+        emit(ref fb, sseIns(insts.ORPS, mir.regOp(m), mir.regOp(x2)));
+        copy(ref fb, d, m);
+        return;
+    }
+    let sz = aluSize(f.vType[v]);
+    let ra = reg(ref fb, f, a);
+    let isAnd = f.vOp[c] == ir.OP_FCMP && fb.absorb[c] && (f.vAuxInt[c] == ir.PRED_FEQ || f.vAuxInt[c] == ir.PRED_EQ);
+    if isAnd {
+        // d = a; if !c1 d = b; if !c2 d = b
+        let rb = reg(ref fb, f, b);
+        copy(ref fb, d, ra);
+        let ce = cond(ref fb, f, c);
+        emit(ref fb, cmovIns(x86.invert(ce.c1), sz, mir.regOp(d), mir.regOp(rb)));
+        emit(ref fb, cmovIns(x86.invert(ce.c2), sz, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    // d = b; flags; cmovcc d, a
+    valueInto(ref fb, f, d, b);
+    let ce = cond(ref fb, f, c);
+    emit(ref fb, cmovIns(ce.c1, sz, mir.regOp(d), mir.regOp(ra)));
+    if ce.mode == mir.C_OR { emit(ref fb, cmovIns(ce.c2, sz, mir.regOp(d), mir.regOp(ra))); }
+}
+
+fn cvtIns(int op, int sz, int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
+    var ins = mir.mk(op, sz, a, b);
+    ins.sz2 = sz2;
+    ins
+}
+
+fn genConv(ref FB fb, view ir.Func f, int v) {
+    let t = f.vType[v];
+    let a = f.vArgs[v][0];
+    let at = f.vType[a];
+    let d = def(ref fb, f, v);
+    let op = f.vOp[v];
+    if op == ir.OP_SEXT || op == ir.OP_ZEXT {
+        if at == t {
+            valueInto(ref fb, f, d, a);
+            return;
+        }
+        var dsz = 4;
+        if ir.size(t) == 8 { dsz = 8; }
+        if at == ir.I1 || op == ir.OP_ZEXT {
+            if ir.size(at) == 4 && dsz == 4 {
+                valueInto(ref fb, f, d, a);
+                return;
+            }
+            let s = src(ref fb, f, a, 8, false, true);
+            emit(ref fb, movzx(ir.size(at), mir.regOp(d), s));
+            return;
+        }
+        if ir.size(at) == 4 && dsz == 4 {
+            valueInto(ref fb, f, d, a);
+            return;
+        }
+        let s = src(ref fb, f, a, 8, false, true);
+        emit(ref fb, movsx(dsz, ir.size(at), mir.regOp(d), s));
+    } else if op == ir.OP_TRUNC {
+        valueInto(ref fb, f, d, a);
+        if t == ir.I1 && at != ir.I1 { alu(ref fb, insts.AND, 4, d, mir.immOp(1)); }
+    } else if op == ir.OP_BITCAST {
+        if ir.isFloat(at) == ir.isFloat(t) {
+            valueInto(ref fb, f, d, a);
+            return;
+        }
+        let r = reg(ref fb, f, a);
+        emit2(ref fb, mir.M_MOV, ir.size(t), mir.regOp(d), mir.regOp(r));
+    } else if op == ir.OP_FPEXT {
+        if at == t {
+            valueInto(ref fb, f, d, a);
+            return;
+        }
+        let s = src(ref fb, f, a, 8, false, true);
+        emit(ref fb, sseDefIns(insts.CVTSS2SD, mir.regOp(d), s));
+    } else if op == ir.OP_FPTRUNC {
+        if at == t {
+            valueInto(ref fb, f, d, a);
+            return;
+        }
+        let s = src(ref fb, f, a, 8, false, true);
+        emit(ref fb, sseDefIns(insts.CVTSD2SS, mir.regOp(d), s));
+    } else if op == ir.OP_SITOFP {
+        var s = mir.noOp();
+        var isz = ir.size(at);
+        if ir.size(at) < 4 {
+            s = mir.regOp(extend32(ref fb, f, a, at != ir.I1));
+            isz = 4;
+        } else {
+            s = src(ref fb, f, a, 8, false, true);
+        }
+        emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d)));
+        emit(ref fb, cvtIns(mir.M_CVTSI2S, ir.size(t), isz, mir.regOp(d), s));
+    } else if op == ir.OP_UITOFP {
+        if ir.size(at) < 8 {
+            // zero-extend to 64 bits, then signed 64-bit conversion
+            let r = reg(ref fb, f, a);
+            let z = ref fb.mf.newVreg(mir.CLS_GPR);
+            emit(ref fb, movzx(ir.size(at), mir.regOp(z), mir.regOp(r)));
+            emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d)));
+            emit(ref fb, cvtIns(mir.M_CVTSI2S, ir.size(t), 8, mir.regOp(d), mir.regOp(z)));
+            return;
+        }
+        // u64: halve with sticky bit if negative, convert, double.
+        let x = reg(ref fb, f, a);
+        let h = ref fb.mf.newVreg(mir.CLS_GPR);
+        let lo = ref fb.mf.newVreg(mir.CLS_GPR);
+        copy(ref fb, h, x);
+        shiftImm(ref fb, insts.SHR, 8, h, 1);
+        copy(ref fb, lo, x);
+        alu(ref fb, insts.AND, 4, lo, mir.immOp(1));
+        alu(ref fb, insts.OR, 8, h, mir.regOp(lo));
+        emit2(ref fb, mir.M_TEST, 8, mir.regOp(x), mir.regOp(x));
+        emit(ref fb, cmovIns(x86.COND_NS, 8, mir.regOp(h), mir.regOp(x)));
+        emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d)));
+        emit(ref fb, cvtIns(mir.M_CVTSI2S, ir.size(t), 8, mir.regOp(d), mir.regOp(h)));
+        let s = ref fb.mf.newVreg(mir.CLS_GPR);
+        copy(ref fb, s, x);
+        shiftImm(ref fb, insts.SAR, 8, s, 63);
+        let m = ref fb.mf.newVreg(mir.CLS_XMM);
+        emit2(ref fb, mir.M_MOV, 8, mir.regOp(m), mir.regOp(s));
+        emit(ref fb, sseIns(insts.ANDPS, mir.regOp(m), mir.regOp(d)));
+        var add = insts.ADDSD;
+        if t == ir.F32 { add = insts.ADDSS; }
+        emit(ref fb, sseIns(add, mir.regOp(d), mir.regOp(m)));
+    } else if op == ir.OP_FPTOSI {
+        var dsz = 4;
+        if ir.size(t) == 8 { dsz = 8; }
+        let s = src(ref fb, f, a, 8, false, true);
+        emit(ref fb, cvtIns(mir.M_CVTTS2SI, dsz, ir.size(at), mir.regOp(d), s));
+    } else if op == ir.OP_FPTOUI {
+        if ir.size(t) < 8 {
+            // convert via 64-bit signed conversion (exact for the u32 range)
+            let s = src(ref fb, f, a, 8, false, true);
+            emit(ref fb, cvtIns(mir.M_CVTTS2SI, 8, ir.size(at), mir.regOp(d), s));
+            return;
+        }
+        // r = x < 2^63 ? cvt(x) : cvt(x - 2^63) ^ (1<<63)
+        let x = reg(ref fb, f, a);
+        var limBits = 4890909195324358656;
+        if at == ir.F32 { limBits = 1593835520; }
+        let limm = floatBitsMem(ref fb, at, limBits);
+        let y = ref fb.mf.newVreg(mir.CLS_XMM);
+        copy(ref fb, y, x);
+        var sub = insts.SUBSD;
+        if at == ir.F32 { sub = insts.SUBSS; }
+        emit(ref fb, sseIns(sub, mir.regOp(y), limm));
+        let hi = ref fb.mf.newVreg(mir.CLS_GPR);
+        emit(ref fb, cvtIns(mir.M_CVTTS2SI, 8, ir.size(at), mir.regOp(hi), mir.regOp(y)));
+        let sign = ref fb.mf.newVreg(mir.CLS_GPR);
+        movImm(ref fb, sign, ir.I64, eval.MIN_INT);
+        alu(ref fb, insts.XOR, 8, hi, mir.regOp(sign));
+        emit(ref fb, cvtIns(mir.M_CVTTS2SI, 8, ir.size(at), mir.regOp(d), mir.regOp(x)));
+        emit(ref fb, sseIns(ucomis(at), mir.regOp(x), limm));
+        emit(ref fb, cmovIns(x86.COND_AE, 8, mir.regOp(d), mir.regOp(hi)));
+    }
+}

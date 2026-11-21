@@ -29,17 +29,21 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Go
-        run: bash tools/ci/setup-go.sh
       - name: bic
         env:
           BASE_REF: ${{ inputs.base }}
         run: |
-          go build -o bic ./cmd/bic
+          bash tools/ci/bootstrap.sh ./bic
           if [ -n "$BASE_REF" ]; then
             git fetch -q --depth=1 origin "$BASE_REF"
             git worktree add -q /tmp/bench-base FETCH_HEAD
-            (cd /tmp/bench-base && go build -o "$OLDPWD/bic-base" ./cmd/bic)
+            # the base's compiler built by this one (bases from before bic
+            # was written in Bismuth have none to build)
+            if [ -f /tmp/bench-base/compiler/build.sh ]; then
+              bash /tmp/bench-base/compiler/build.sh ./bic bic-base
+            else
+              echo "::warning::$BASE_REF has no Bismuth compiler to build: no base timings"
+            fi
             git worktree remove --force /tmp/bench-base
           fi
       - name: benchmarks

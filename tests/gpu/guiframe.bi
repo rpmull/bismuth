@@ -1,4 +1,4 @@
-// A std.ui frame for tests/gpu_test.go: its triangles' vertices in draw
+// A std.ui frame for tests/rt_gpu.bi: its triangles' vertices in draw
 // order, its draws (first vertex, vertex count and scissor rectangle), its
 // atlas and the pixels std.ui's CPU renderer draws from them. The test
 // draws the same frame through Vulkan with the pipeline state

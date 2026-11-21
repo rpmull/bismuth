@@ -5,3 +5,5 @@ editors/vscode/node_modules/
 editors/vscode/*.vsix
 /bils
 /out/
+compiler/stdpack.bi
+compiler/version.bi

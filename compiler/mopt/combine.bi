@@ -1,0 +1,836 @@
+// combine: algebraic simplifications and canonicalizations (a port of
+// compiler/opt/combine.go). Canonical forms: constants are the second
+// operand of commutative ops and compares; x-c becomes x+(-c); constant
+// offsets are pulled outward in PtrAdd chains.
+
+import mir.ir;
+import mir.eval;
+import mopt.opt;
+import mopt.alias;
+
+// instCombine applies the rules until a fixed point.
+fn instCombine(view opt.Ctx c, ref ir.Func f) : bool {
+    opt.copyElim(ref f);
+    var changed = false;
+    var sweep = 0;
+    while sweep < 16 {
+        var ch = false;
+        let bs = f.blocks;
+        for b in bs {
+            var i = 0;
+            while i < f.bValues[b].len() {
+                let v = f.bValues[b][i];
+                if f.vBlock[v] == b && f.vOp[v] != ir.OP_COPY {
+                    if combine(c, ref f, v) { ch = true; }
+                }
+                i += 1;
+            }
+        }
+        if ch {
+            opt.copyElim(ref f);
+            changed = true;
+        } else {
+            break;
+        }
+        sweep += 1;
+    }
+    if changed { opt.dce(ref f); }
+    changed
+}
+
+fn isConst(view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_CONST }
+
+fn isC(view ir.Func f, int v, int x) : bool { f.vOp[v] == ir.OP_CONST && eval.constBits(f, v) == eval.mask(f.vType[v], x) }
+
+fn allOnes(int t) : int { eval.maxUnsigned(t) }
+
+// rewrite turns v into op with aux and the given arguments.
+fn rewrite(ref ir.Func f, int v, int op, int aux, view List<int> args) {
+    for a in args { f.vUses[a] += 1; }
+    ref f.reset(v, op);
+    f.vAuxInt[v] = aux;
+    ref f.setArgs(v, args);
+    for a in args { f.vUses[a] -= 1; }
+}
+
+fn rw1(ref ir.Func f, int v, int op, int aux, int a) { rewrite(ref f, v, op, aux, opt.list1(a)); }
+fn rw2(ref ir.Func f, int v, int op, int aux, int a, int b) { rewrite(ref f, v, op, aux, opt.list2(a, b)); }
+fn rw3(ref ir.Func f, int v, int op, int aux, int a, int b, int c) { rewrite(ref f, v, op, aux, opt.list3(a, b, c)); }
+
+fn kc(ref ir.Func f, int t, int x) : int { eval.constOfBits(ref f, t, eval.mask(t, x)) }
+
+fn ucmpLess(int a, int b) : bool { eval.ult(a, b) }
+
+fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
+    let t = f.vType[v];
+    let op = f.vOp[v];
+    let na = f.vArgs[v].len();
+    // full constant folding
+    if eval.isPure(op) && na > 0 && op != ir.OP_COPY && op != ir.OP_PHI {
+        var args = List<int>();
+        var all = true;
+        for a in f.vArgs[v] {
+            if f.vOp[a] != ir.OP_CONST {
+                all = false;
+                break;
+            }
+            ref args.push(eval.constBits(f, a));
+        }
+        if all {
+            var r = 0;
+            if eval.fold(op, t, f.vType[f.vArgs[v][0]], f.vAuxInt[v], args, ref r) {
+                eval.becomeConstBits(ref f, v, r);
+                return true;
+            }
+        }
+    }
+    if ir.isCommutative(op) && isConst(f, f.vArgs[v][0]) && !isConst(f, f.vArgs[v][1]) {
+        let a0 = f.vArgs[v][0];
+        f.vArgs[v][0] = f.vArgs[v][1];
+        f.vArgs[v][1] = a0;
+        return true;
+    }
+    let x = if na > 0 { f.vArgs[v][0] } else { -1 };
+    let y = if na > 1 { f.vArgs[v][1] } else { -1 };
+    if op == ir.OP_ADD {
+        if isC(f, y, 0) {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if isConst(f, y) && f.vOp[x] == ir.OP_ADD && isConst(f, f.vArgs[x][1]) {
+            let cy = eval.constBits(f, y);
+            let cx = eval.constBits(f, f.vArgs[x][1]);
+            let k = kc(ref f, t, cx + cy);
+            rw2(ref f, v, ir.OP_ADD, 0, f.vArgs[x][0], k);
+            return true;
+        }
+        if f.vOp[y] == ir.OP_NEG {
+            rw2(ref f, v, ir.OP_SUB, 0, x, f.vArgs[y][0]);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_NEG {
+            rw2(ref f, v, ir.OP_SUB, 0, y, f.vArgs[x][0]);
+            return true;
+        }
+        // (a - b) + b -> a
+        if f.vOp[x] == ir.OP_SUB && f.vArgs[x][1] == y {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+        if f.vOp[y] == ir.OP_SUB && f.vArgs[y][1] == x {
+            ref f.becomeCopy(v, f.vArgs[y][0]);
+            return true;
+        }
+    } else if op == ir.OP_SUB {
+        if x == y {
+            ref f.becomeConst(v, 0);
+            return true;
+        }
+        if isConst(f, y) {
+            let cy = eval.constBits(f, y);
+            if cy == 0 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            let k = kc(ref f, t, 0 - cy);
+            rw2(ref f, v, ir.OP_ADD, 0, x, k);
+            return true;
+        }
+        if isC(f, x, 0) {
+            rw1(ref f, v, ir.OP_NEG, 0, y);
+            return true;
+        }
+        if f.vOp[y] == ir.OP_NEG {
+            rw2(ref f, v, ir.OP_ADD, 0, x, f.vArgs[y][0]);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_ADD {
+            if f.vArgs[x][1] == y {
+                ref f.becomeCopy(v, f.vArgs[x][0]);
+                return true;
+            }
+            if f.vArgs[x][0] == y {
+                ref f.becomeCopy(v, f.vArgs[x][1]);
+                return true;
+            }
+        }
+        // (a + c) - b -> (a - b) + c keeps constants outermost
+        if f.vOp[x] == ir.OP_ADD && isConst(f, f.vArgs[x][1]) && f.vUses[x] == 1 {
+            let d = opt.insertBefore2(ref f, v, ir.OP_SUB, t, f.vArgs[x][0], y);
+            rw2(ref f, v, ir.OP_ADD, 0, d, f.vArgs[x][1]);
+            return true;
+        }
+    } else if op == ir.OP_MUL {
+        if isConst(f, y) {
+            let cy = eval.constBits(f, y);
+            if cy == 0 {
+                ref f.becomeConst(v, 0);
+                return true;
+            }
+            if cy == 1 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            if cy == allOnes(t) && t != ir.I1 {
+                rw1(ref f, v, ir.OP_NEG, 0, x);
+                return true;
+            }
+            let k = eval.isPow2(cy);
+            if k >= 0 {
+                let kk = kc(ref f, t, k);
+                rw2(ref f, v, ir.OP_SHL, 0, x, kk);
+                return true;
+            }
+            if f.vOp[x] == ir.OP_MUL && isConst(f, f.vArgs[x][1]) {
+                let cx = eval.constBits(f, f.vArgs[x][1]);
+                let kk = kc(ref f, t, cx * cy);
+                rw2(ref f, v, ir.OP_MUL, 0, f.vArgs[x][0], kk);
+                return true;
+            }
+            // (a + c1) * c2 -> a*c2 + c1*c2 (exposes constant offsets)
+            if f.vOp[x] == ir.OP_ADD && f.vUses[x] == 1 && isConst(f, f.vArgs[x][1]) {
+                let cx = eval.constBits(f, f.vArgs[x][1]);
+                let m = opt.insertBefore2(ref f, v, ir.OP_MUL, t, f.vArgs[x][0], y);
+                let kk = kc(ref f, t, cx * cy);
+                rw2(ref f, v, ir.OP_ADD, 0, m, kk);
+                return true;
+            }
+        }
+    } else if op == ir.OP_UDIV {
+        if isConst(f, y) && eval.constBits(f, y) != 0 {
+            let cy = eval.constBits(f, y);
+            if cy == 1 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            let k = eval.isPow2(cy);
+            if k >= 0 {
+                let kk = kc(ref f, t, k);
+                rw2(ref f, v, ir.OP_LSHR, 0, x, kk);
+                return true;
+            }
+        }
+    } else if op == ir.OP_UREM {
+        if isConst(f, y) && eval.constBits(f, y) != 0 {
+            let cy = eval.constBits(f, y);
+            if cy == 1 {
+                ref f.becomeConst(v, 0);
+                return true;
+            }
+            if eval.isPow2(cy) >= 0 {
+                let kk = kc(ref f, t, cy - 1);
+                rw2(ref f, v, ir.OP_AND, 0, x, kk);
+                return true;
+            }
+        }
+    } else if op == ir.OP_SDIV || op == ir.OP_SREM {
+        if t == ir.I1 { return false; }
+        if !isConst(f, y) { return false; }
+        let cy = eval.constBits(f, y);
+        if cy == 0 { return false; }
+        if cy == 1 || cy == allOnes(t) {
+            if op == ir.OP_SREM {
+                ref f.becomeConst(v, 0);
+            } else if cy == 1 {
+                ref f.becomeCopy(v, x);
+            } else {
+                rw1(ref f, v, ir.OP_NEG, 0, x);
+            }
+            return true;
+        }
+        let k = eval.isPow2(cy);
+        if k < 0 || k >= ir.bits(t) - 1 { return false; }
+        let bits = ir.bits(t);
+        let k1 = kc(ref f, t, bits - 1);
+        let sign = opt.insertBefore2(ref f, v, ir.OP_ASHR, t, x, k1);
+        let k2 = kc(ref f, t, bits - k);
+        let bias = opt.insertBefore2(ref f, v, ir.OP_LSHR, t, sign, k2);
+        let sum = opt.insertBefore2(ref f, v, ir.OP_ADD, t, x, bias);
+        if op == ir.OP_SDIV {
+            let k3 = kc(ref f, t, k);
+            rw2(ref f, v, ir.OP_ASHR, 0, sum, k3);
+        } else {
+            let k3 = kc(ref f, t, 0 - cy);
+            let m = opt.insertBefore2(ref f, v, ir.OP_AND, t, sum, k3);
+            rw2(ref f, v, ir.OP_SUB, 0, x, m);
+        }
+        return true;
+    } else if op == ir.OP_AND {
+        if x == y {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if isConst(f, y) {
+            let cy = eval.constBits(f, y);
+            if cy == 0 {
+                ref f.becomeConst(v, 0);
+                return true;
+            }
+            if cy == allOnes(t) {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            if f.vOp[x] == ir.OP_AND && isConst(f, f.vArgs[x][1]) {
+                let cx = eval.constBits(f, f.vArgs[x][1]);
+                let kk = kc(ref f, t, cx & cy);
+                rw2(ref f, v, ir.OP_AND, 0, f.vArgs[x][0], kk);
+                return true;
+            }
+            if f.vOp[x] == ir.OP_ZEXT {
+                let st = f.vType[f.vArgs[x][0]];
+                if st != ir.I1 && (cy & eval.maxUnsigned(st)) == eval.maxUnsigned(st) {
+                    ref f.becomeCopy(v, x);
+                    return true;
+                }
+            }
+        }
+        if t == ir.I1 && ((f.vOp[x] == ir.OP_NOT && f.vArgs[x][0] == y) || (f.vOp[y] == ir.OP_NOT && f.vArgs[y][0] == x)) {
+            ref f.becomeConst(v, 0);
+            return true;
+        }
+    } else if op == ir.OP_OR {
+        if x == y {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if isConst(f, y) {
+            let cy = eval.constBits(f, y);
+            if cy == 0 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            if cy == allOnes(t) {
+                eval.becomeConstBits(ref f, v, cy);
+                return true;
+            }
+            if f.vOp[x] == ir.OP_OR && isConst(f, f.vArgs[x][1]) {
+                let cx = eval.constBits(f, f.vArgs[x][1]);
+                let kk = kc(ref f, t, cx | cy);
+                rw2(ref f, v, ir.OP_OR, 0, f.vArgs[x][0], kk);
+                return true;
+            }
+        }
+        if t == ir.I1 && ((f.vOp[x] == ir.OP_NOT && f.vArgs[x][0] == y) || (f.vOp[y] == ir.OP_NOT && f.vArgs[y][0] == x)) {
+            ref f.becomeConst(v, 1);
+            return true;
+        }
+    } else if op == ir.OP_XOR {
+        if x == y {
+            ref f.becomeConst(v, 0);
+            return true;
+        }
+        if isConst(f, y) {
+            let cy = eval.constBits(f, y);
+            if cy == 0 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            if cy == allOnes(t) {
+                rw1(ref f, v, ir.OP_NOT, 0, x);
+                return true;
+            }
+            if f.vOp[x] == ir.OP_XOR && isConst(f, f.vArgs[x][1]) {
+                let cx = eval.constBits(f, f.vArgs[x][1]);
+                let kk = kc(ref f, t, cx ^ cy);
+                rw2(ref f, v, ir.OP_XOR, 0, f.vArgs[x][0], kk);
+                return true;
+            }
+        }
+    } else if op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_ASHR {
+        return combineShift(ref f, v, op, t, x, y);
+    } else if op == ir.OP_NEG {
+        if f.vOp[x] == ir.OP_NEG {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_SUB {
+            rw2(ref f, v, ir.OP_SUB, 0, f.vArgs[x][1], f.vArgs[x][0]);
+            return true;
+        }
+    } else if op == ir.OP_NOT {
+        if f.vOp[x] == ir.OP_NOT {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+        if t == ir.I1 && f.vOp[x] == ir.OP_ICMP {
+            rw2(ref f, v, ir.OP_ICMP, ir.inverted(f.vAuxInt[x]), f.vArgs[x][0], f.vArgs[x][1]);
+            return true;
+        }
+        if t == ir.I1 && f.vOp[x] == ir.OP_FCMP {
+            let p = f.vAuxInt[x];
+            var q = -1;
+            if p == ir.PRED_FUNO { q = ir.PRED_FORD; } else if p == ir.PRED_FORD { q = ir.PRED_FUNO; } else if p == ir.PRED_FEQ { q = ir.PRED_FNE; } else if p == ir.PRED_FNE { q = ir.PRED_FEQ; }
+            if q >= 0 {
+                rw2(ref f, v, ir.OP_FCMP, q, f.vArgs[x][0], f.vArgs[x][1]);
+                return true;
+            }
+        }
+    } else if op == ir.OP_ICMP {
+        return combineICmp(ref f, v);
+    } else if op == ir.OP_SELECT {
+        let cond = f.vArgs[v][0];
+        let a = f.vArgs[v][1];
+        let b = f.vArgs[v][2];
+        if isConst(f, cond) {
+            if (eval.constBits(f, cond) & 1) != 0 { ref f.becomeCopy(v, a); } else { ref f.becomeCopy(v, b); }
+            return true;
+        }
+        if a == b {
+            ref f.becomeCopy(v, a);
+            return true;
+        }
+        if f.vOp[cond] == ir.OP_NOT {
+            rw3(ref f, v, ir.OP_SELECT, 0, f.vArgs[cond][0], b, a);
+            return true;
+        }
+        if t == ir.I1 {
+            if isC(f, a, 1) && isC(f, b, 0) {
+                ref f.becomeCopy(v, cond);
+                return true;
+            }
+            if isC(f, a, 0) && isC(f, b, 1) {
+                rw1(ref f, v, ir.OP_NOT, 0, cond);
+                return true;
+            }
+        } else if ir.isInt(t) && f.vType[cond] == ir.I1 {
+            // a counter bump i += c ? 1 : 0 is a setcc, not a cmov
+            if isC(f, a, 1) && isC(f, b, 0) {
+                rw1(ref f, v, ir.OP_ZEXT, 0, cond);
+                return true;
+            }
+            if isC(f, a, 0) && isC(f, b, 1) && f.vOp[cond] == ir.OP_ICMP {
+                let nc = ref f.newValue2(ir.OP_ICMP, ir.I1, f.vArgs[cond][0], f.vArgs[cond][1]);
+                f.vPos[nc] = f.vPos[cond];
+                f.vAuxInt[nc] = ir.inverted(f.vAuxInt[cond]);
+                ref f.insertAt(f.vBlock[v], f.index(v), nc);
+                rw1(ref f, v, ir.OP_ZEXT, 0, nc);
+                return true;
+            }
+        }
+    } else if op == ir.OP_ZEXT || op == ir.OP_SEXT {
+        let xt = f.vType[x];
+        if xt == t {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if f.vOp[x] == op {
+            rw1(ref f, v, op, 0, f.vArgs[x][0]);
+            return true;
+        }
+        // sext of a widening zext is a zext (the value is non-negative)
+        if op == ir.OP_SEXT && f.vOp[x] == ir.OP_ZEXT {
+            let st = f.vType[f.vArgs[x][0]];
+            if ir.size(xt) > ir.size(st) || st == ir.I1 {
+                rw1(ref f, v, ir.OP_ZEXT, 0, f.vArgs[x][0]);
+                return true;
+            }
+        }
+    } else if op == ir.OP_TRUNC {
+        if f.vType[x] == t {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        // the high part of an or does not reach the truncated bits
+        if f.vOp[x] == ir.OP_OR {
+            var k = 0;
+            while k < 2 {
+                if highOnly(f, f.vArgs[x][k], ir.bits(t)) {
+                    rw1(ref f, v, ir.OP_TRUNC, 0, f.vArgs[x][1 - k]);
+                    return true;
+                }
+                k += 1;
+            }
+        }
+        if highOnly(f, x, ir.bits(t)) && t != ir.I1 {
+            ref f.becomeConst(v, 0);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_TRUNC {
+            rw1(ref f, v, ir.OP_TRUNC, 0, f.vArgs[x][0]);
+            return true;
+        }
+        if (f.vOp[x] == ir.OP_ZEXT || f.vOp[x] == ir.OP_SEXT) && f.vType[f.vArgs[x][0]] != ir.I1 {
+            let src = f.vArgs[x][0];
+            let st = f.vType[src];
+            if st == t {
+                ref f.becomeCopy(v, src);
+            } else if ir.size(st) < ir.size(t) {
+                rw1(ref f, v, f.vOp[x], 0, src);
+            } else {
+                rw1(ref f, v, ir.OP_TRUNC, 0, src);
+            }
+            return true;
+        }
+    } else if op == ir.OP_BITCAST {
+        if f.vType[x] == t {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_BITCAST && f.vType[f.vArgs[x][0]] == t {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+    } else if op == ir.OP_PTRADD {
+        if isC(f, y, 0) {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if isConst(f, y) && f.vOp[x] == ir.OP_PTRADD && isConst(f, f.vArgs[x][1]) {
+            let cy = eval.constBits(f, y);
+            let cx = eval.constBits(f, f.vArgs[x][1]);
+            let k = eval.constOfBits(ref f, ir.I64, cx + cy);
+            rw2(ref f, v, ir.OP_PTRADD, 0, f.vArgs[x][0], k);
+            return true;
+        }
+        // p + (a + c) -> (p + a) + c
+        if f.vOp[y] == ir.OP_ADD && f.vUses[y] == 1 && isConst(f, f.vArgs[y][1]) {
+            let cy = eval.constBits(f, f.vArgs[y][1]);
+            let inner = opt.insertBefore2(ref f, v, ir.OP_PTRADD, ir.PTR, x, f.vArgs[y][0]);
+            let k = eval.constOfBits(ref f, ir.I64, cy);
+            rw2(ref f, v, ir.OP_PTRADD, 0, inner, k);
+            return true;
+        }
+        // (p + c) + a -> (p + a) + c
+        if f.vOp[x] == ir.OP_PTRADD && !isConst(f, y) && f.vUses[x] == 1 && isConst(f, f.vArgs[x][1]) {
+            let cx = eval.constBits(f, f.vArgs[x][1]);
+            let inner = opt.insertBefore2(ref f, v, ir.OP_PTRADD, ir.PTR, f.vArgs[x][0], y);
+            let k = eval.constOfBits(ref f, ir.I64, cx);
+            rw2(ref f, v, ir.OP_PTRADD, 0, inner, k);
+            return true;
+        }
+    } else if op == ir.OP_FADD {
+        if isConst(f, y) && eval.constBits(f, y) == negZeroBits(t) {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+    } else if op == ir.OP_FSUB {
+        if isConst(f, y) && eval.constBits(f, y) == 0 {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+    } else if op == ir.OP_FMUL {
+        if isConst(f, y) && f.constFloat(y) == 1.0 {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        // x*2 is exactly x+x
+        if isConst(f, y) && f.constFloat(y) == 2.0 {
+            rw2(ref f, v, ir.OP_FADD, 0, x, x);
+            return true;
+        }
+    } else if op == ir.OP_FDIV {
+        if isConst(f, y) {
+            let d = f.constFloat(y);
+            if d == 1.0 {
+                ref f.becomeCopy(v, x);
+                return true;
+            }
+            // division by a power of two is exact as multiplication
+            if pow2Float(d) {
+                let k = ref f.constFloatValue(t, 1.0 / d);
+                rw2(ref f, v, ir.OP_FMUL, 0, x, k);
+                return true;
+            }
+        }
+    } else if op == ir.OP_FNEG {
+        if f.vOp[x] == ir.OP_FNEG {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+    } else if op == ir.OP_LOAD {
+        let r = loadConstGlobal(c, ref f, v);
+        if r >= 0 {
+            ref f.becomeCopy(v, r);
+            return true;
+        }
+    }
+    false
+}
+
+// pow2Float is Go's math.Frexp(d) giving a fraction of +-0.5 with
+// -120 < exp < 120.
+fn pow2Float(f64 d) : bool {
+    let b = core.bitcast<int>(d);
+    let e = (b >> 52) & 2047;
+    let m = b & 4503599627370495;
+    if e == 0 || e == 2047 || m != 0 { return false; }
+    let ex = e - 1022;
+    ex > -120 && ex < 120
+}
+
+fn combineShift(ref ir.Func f, int v, int op, int t, int x, int y) : bool {
+    let bits = ir.bits(t);
+    if isC(f, x, 0) {
+        ref f.becomeConst(v, 0);
+        return true;
+    }
+    if !isConst(f, y) { return false; }
+    let cy = eval.constBits(f, y);
+    let n = eval.urem(cy, bits);
+    if n == 0 && t != ir.I1 {
+        ref f.becomeCopy(v, x);
+        return true;
+    }
+    if cy != n || f.vType[y] != t {
+        let k = kc(ref f, t, n);
+        rw2(ref f, v, op, 0, x, k);
+        return true;
+    }
+    if op == ir.OP_LSHR && f.vOp[x] == ir.OP_OR && t != ir.I1 {
+        var k = 0;
+        while k < 2 {
+            if lowOnly(f, f.vArgs[x][k], n) {
+                rw2(ref f, v, ir.OP_LSHR, 0, f.vArgs[x][1 - k], y);
+                return true;
+            }
+            k += 1;
+        }
+    }
+    if op == ir.OP_LSHR && lowOnly(f, x, n) && t != ir.I1 {
+        ref f.becomeConst(v, 0);
+        return true;
+    }
+    if f.vOp[x] == op && isConst(f, f.vArgs[x][1]) && f.vType[f.vArgs[x][1]] == t && t != ir.I1 {
+        let m = eval.urem(eval.constBits(f, f.vArgs[x][1]), bits);
+        if m + n < bits {
+            let k = kc(ref f, t, m + n);
+            rw2(ref f, v, op, 0, f.vArgs[x][0], k);
+            return true;
+        }
+        if op == ir.OP_ASHR {
+            let k = kc(ref f, t, bits - 1);
+            rw2(ref f, v, op, 0, f.vArgs[x][0], k);
+            return true;
+        }
+        ref f.becomeConst(v, 0);
+        return true;
+    }
+    if t != ir.I1 && f.vArgs[x].len() == 2 && isC(f, f.vArgs[x][1], n) && f.vType[f.vArgs[x][1]] == t {
+        if op == ir.OP_SHL && f.vOp[x] == ir.OP_LSHR {
+            let k = kc(ref f, t, eval.shl(allOnes(t), n));
+            rw2(ref f, v, ir.OP_AND, 0, f.vArgs[x][0], k);
+            return true;
+        }
+        if op == ir.OP_LSHR && f.vOp[x] == ir.OP_SHL {
+            let k = kc(ref f, t, eval.lshr(allOnes(t), n));
+            rw2(ref f, v, ir.OP_AND, 0, f.vArgs[x][0], k);
+            return true;
+        }
+    }
+    false
+}
+
+fn negZeroBits(int t) : int {
+    if t == ir.F32 { return 2147483648; }
+    eval.MIN_INT
+}
+
+fn combineICmp(ref ir.Func f, int v) : bool {
+    let p = f.vAuxInt[v];
+    let x = f.vArgs[v][0];
+    let y = f.vArgs[v][1];
+    let at = f.vType[x];
+    if isConst(f, x) && !isConst(f, y) {
+        rw2(ref f, v, ir.OP_ICMP, ir.swapped(p), y, x);
+        return true;
+    }
+    if x == y {
+        if p == ir.PRED_EQ || p == ir.PRED_SLE || p == ir.PRED_SGE || p == ir.PRED_ULE || p == ir.PRED_UGE {
+            ref f.becomeConst(v, 1);
+        } else {
+            ref f.becomeConst(v, 0);
+        }
+        return true;
+    }
+    if !isConst(f, y) {
+        // zext/sext on both sides from the same type
+        let xo = f.vOp[x];
+        if (xo == ir.OP_ZEXT || xo == ir.OP_SEXT) && xo == f.vOp[y] && f.vType[f.vArgs[x][0]] == f.vType[f.vArgs[y][0]] && f.vType[f.vArgs[x][0]] != ir.I1 {
+            var q = p;
+            if xo == ir.OP_ZEXT {
+                if p == ir.PRED_SLT { q = ir.PRED_ULT; } else if p == ir.PRED_SLE { q = ir.PRED_ULE; } else if p == ir.PRED_SGT { q = ir.PRED_UGT; } else if p == ir.PRED_SGE { q = ir.PRED_UGE; }
+            }
+            rw2(ref f, v, ir.OP_ICMP, q, f.vArgs[x][0], f.vArgs[y][0]);
+            return true;
+        }
+        return false;
+    }
+    let cy = eval.constBits(f, y);
+    let maxU = eval.maxUnsigned(at);
+    let maxS = eval.maxSigned(at);
+    let minS = eval.mask(at, eval.minSigned(at));
+    if at == ir.I1 {
+        if (p == ir.PRED_EQ && cy == 1) || (p == ir.PRED_NE && cy == 0) {
+            ref f.becomeCopy(v, x);
+            return true;
+        }
+        if (p == ir.PRED_EQ && cy == 0) || (p == ir.PRED_NE && cy == 1) {
+            rw1(ref f, v, ir.OP_NOT, 0, x);
+            return true;
+        }
+        return false;
+    }
+    if p == ir.PRED_ULT {
+        if cy == 0 { return setB(ref f, v, false); }
+        if cy == 1 {
+            let k = eval.constOfBits(ref f, at, 0);
+            rw2(ref f, v, ir.OP_ICMP, ir.PRED_EQ, x, k);
+            return true;
+        }
+    } else if p == ir.PRED_UGE {
+        if cy == 0 { return setB(ref f, v, true); }
+        if cy == 1 {
+            let k = eval.constOfBits(ref f, at, 0);
+            rw2(ref f, v, ir.OP_ICMP, ir.PRED_NE, x, k);
+            return true;
+        }
+        let k = eval.constOfBits(ref f, at, cy - 1);
+        rw2(ref f, v, ir.OP_ICMP, ir.PRED_UGT, x, k);
+        return true;
+    } else if p == ir.PRED_ULE {
+        if cy == maxU { return setB(ref f, v, true); }
+        if cy == 0 {
+            rw2(ref f, v, ir.OP_ICMP, ir.PRED_EQ, x, y);
+            return true;
+        }
+        let k = eval.constOfBits(ref f, at, cy + 1);
+        rw2(ref f, v, ir.OP_ICMP, ir.PRED_ULT, x, k);
+        return true;
+    } else if p == ir.PRED_UGT {
+        if cy == maxU { return setB(ref f, v, false); }
+        if cy == 0 {
+            rw2(ref f, v, ir.OP_ICMP, ir.PRED_NE, x, y);
+            return true;
+        }
+    } else if p == ir.PRED_SLT {
+        if cy == minS { return setB(ref f, v, false); }
+    } else if p == ir.PRED_SGE {
+        if cy == minS { return setB(ref f, v, true); }
+        let k = eval.constOfBits(ref f, at, cy - 1);
+        rw2(ref f, v, ir.OP_ICMP, ir.PRED_SGT, x, k);
+        return true;
+    } else if p == ir.PRED_SGT {
+        if cy == maxS { return setB(ref f, v, false); }
+    } else if p == ir.PRED_SLE {
+        if cy == maxS { return setB(ref f, v, true); }
+        let k = eval.constOfBits(ref f, at, cy + 1);
+        rw2(ref f, v, ir.OP_ICMP, ir.PRED_SLT, x, k);
+        return true;
+    } else if p == ir.PRED_EQ || p == ir.PRED_NE {
+        let xo = f.vOp[x];
+        if xo == ir.OP_ADD {
+            if isConst(f, f.vArgs[x][1]) {
+                let c1 = eval.constBits(f, f.vArgs[x][1]);
+                let k = eval.constOfBits(ref f, at, eval.mask(at, cy - c1));
+                rw2(ref f, v, ir.OP_ICMP, p, f.vArgs[x][0], k);
+                return true;
+            }
+        } else if xo == ir.OP_XOR {
+            if isConst(f, f.vArgs[x][1]) {
+                let c1 = eval.constBits(f, f.vArgs[x][1]);
+                let k = eval.constOfBits(ref f, at, cy ^ c1);
+                rw2(ref f, v, ir.OP_ICMP, p, f.vArgs[x][0], k);
+                return true;
+            }
+        } else if xo == ir.OP_SUB {
+            if cy == 0 {
+                rw2(ref f, v, ir.OP_ICMP, p, f.vArgs[x][0], f.vArgs[x][1]);
+                return true;
+            }
+        } else if xo == ir.OP_ZEXT || xo == ir.OP_SEXT {
+            let src = f.vArgs[x][0];
+            let st = f.vType[src];
+            if !(st == ir.I1 && xo == ir.OP_SEXT) {
+                let back = eval.mask(st, cy);
+                if xo == ir.OP_ZEXT {
+                    if back != cy { return setB(ref f, v, p == ir.PRED_NE); }
+                } else {
+                    if eval.mask(at, eval.signed(st, back)) != cy { return setB(ref f, v, p == ir.PRED_NE); }
+                }
+                let k = eval.constOfBits(ref f, st, back);
+                rw2(ref f, v, ir.OP_ICMP, p, src, k);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn setB(ref ir.Func f, int v, bool b) : bool {
+    ref f.becomeConst(v, if b { 1 } else { 0 });
+    true
+}
+
+// loadConstGlobal folds a load from a read-only global at a constant
+// offset (-1 if it can't).
+fn loadConstGlobal(view opt.Ctx c, ref ir.Func f, int v) : int {
+    var off = 0;
+    var ok = true;
+    let base = alias.ptrBaseOff(f, f.vArgs[v][0], ref off, ref ok);
+    if !ok || f.vOp[base] != ir.OP_GLOBALADDR { return -1; }
+    let gi = c.m.globalIndex(f.vSym[base]);
+    if gi < 0 { return -1; }
+    let g = c.m.globals[gi];
+    if !g.readOnly || g.linkage == ir.LINK_IMPORT { return -1; }
+    let n = ir.size(f.vType[v]);
+    var size = g.size;
+    if g.data.len() > size { size = g.data.len(); }
+    if off < 0 || off + n > size { return -1; }
+    var ri = 0;
+    while ri < g.relOff.len() {
+        let roff = g.relOff[ri];
+        if roff < off + n && off < roff + 8 {
+            if roff == off && n == 8 && f.vType[v] == ir.PTR {
+                let sym = g.relSym[ri];
+                var a = -1;
+                if c.hasFunc(sym) {
+                    a = ref f.newValue0(ir.OP_FUNCADDR, ir.PTR);
+                } else if c.m.globalIndex(sym) >= 0 {
+                    a = ref f.newValue0(ir.OP_GLOBALADDR, ir.PTR);
+                } else {
+                    return -1;
+                }
+                f.vSym[a] = sym;
+                let e = f.entry();
+                ref f.insertAt(e, f.numPhis(e), a);
+                let add = g.relAddend[ri];
+                if add != 0 {
+                    let k = ref f.constIntValue(ir.I64, add);
+                    return opt.insertBefore2(ref f, v, ir.OP_PTRADD, ir.PTR, a, k);
+                }
+                return a;
+            }
+            return -1;
+        }
+        ri += 1;
+    }
+    var x = 0;
+    var i = 0;
+    while i < n {
+        var by = 0;
+        if off + i < g.data.len() { by = int(g.data[off + i]); }
+        x = x | (by << (8 * i));
+        i += 1;
+    }
+    if f.vType[v] == ir.I1 && x > 1 { return -1; }
+    eval.constOfBits(ref f, f.vType[v], x)
+}
+
+// highOnly reports whether all set bits of v lie at or above bit k.
+fn highOnly(view ir.Func f, int v, int k) : bool {
+    if f.vOp[v] == ir.OP_SHL && isConst(f, f.vArgs[v][1]) && f.vType[v] != ir.I1 {
+        let c = eval.urem(eval.constBits(f, f.vArgs[v][1]), ir.bits(f.vType[v]));
+        return c >= k;
+    }
+    false
+}
+
+// lowOnly reports whether all set bits of v lie below bit k.
+fn lowOnly(view ir.Func f, int v, int k) : bool {
+    if f.vOp[v] == ir.OP_ZEXT { return eval.intBits(f.vType[f.vArgs[v][0]]) <= k; }
+    if f.vOp[v] == ir.OP_AND && isConst(f, f.vArgs[v][1]) {
+        let m = eval.constBits(f, f.vArgs[v][1]);
+        return k >= 64 || eval.lshr(m, k) == 0;
+    }
+    false
+}

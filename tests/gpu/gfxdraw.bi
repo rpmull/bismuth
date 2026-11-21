@@ -1,4 +1,4 @@
-// std.gfx drawing on a headless device, for tests/gpu_test.go.
+// std.gfx drawing on a headless device, for tests/rt_gpu.bi.
 //
 // "color:" and "ui:" draw the same triangles as draw.bi into 8x8 RGBA8
 // render targets and print their pixels in the same form, so the test
