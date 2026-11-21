@@ -22,6 +22,7 @@ upgrade: 101 Switching Protocols ok true upgrade x-echo
 no upgrade: 426 ok false upgrade to x-echo
 tunnel: 200 Connection Established ok true
   THROUGH THE TUNNEL
+websocket through the proxy: Message.Text("upstream: hi")
 pipelined: 2 responses, in order true
 half-closed client: HTTP/1.1 200 OK body true
 header order and case: Host=x | X-B=1 | x-a=2 | X-B=3 | CONNECTION=close

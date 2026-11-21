@@ -4,9 +4,11 @@
 // client downloads read chunk by chunk and saved to a file, gzip decoded
 // on the fly, uploads from a producer, protocol switches (a 101 and a
 // CONNECT tunnel) that hand over the raw connection, pipelining,
-// half-close, raw header order, request limits and client timeouts.
+// half-close, raw header order, request limits and client timeouts, and
+// a WebSocket proxy made of a client upgrade, a server upgrade and pipe.
 import std.net;
 import std.net.http;
+import std.net.ws;
 import std.io.fs;
 import std.io.compression.deflate;
 
@@ -120,6 +122,39 @@ fn main() : void ! http.HttpError {
             let ignored = await http.pipe(s, up);
         })
     });
+    // a WebSocket proxy: the upgrade goes upstream, its 101 comes back,
+    // and the two connections are joined
+    var wsApp = http.Server.new();
+    ref wsApp.websocket("/echo", (http.Request req, ws.Socket s) => {
+        loop {
+            match await s.recv() {
+                Ok(m) => match m {
+                    Text(t) => { let ignored = await s.send("upstream: {t}"); },
+                    Binary(b) => {},
+                },
+                Err(e) => { return; },
+            }
+        }
+    });
+    let wl = net.tcpListen("127.0.0.1:0").expect("listen");
+    let wsPort = wl.port();
+    let wsServer = spawn wsApp.serve(wl);
+    ref app.get("/wsproxy", req => {
+        var up = http.Request { url: "http://127.0.0.1:{wsPort}/echo" };
+        for h in req.headers.list {
+            if !http.eqFold(h.name, "host") { ref up.headers.add(h.name, h.value); }
+        }
+        let u = match await http.upgrade(up) {
+            Ok(x) => x,
+            Err(e) => { return http.Response.text(502, "upstream: {e}"); },
+        };
+        if !u.ok() { return http.Response.text(502, "upstream answered {u.response.status}"); }
+        var head = http.Response.new(101);
+        head.fields = u.response.fields;
+        req.upgrade(head, s => {
+            let ignored = await http.pipe(s, u.stream);
+        })
+    });
     ref app.get("/slow", req => {
         sleep(2.s);
         http.Response.text(200, "late")
@@ -212,6 +247,14 @@ fn main() : void ! http.HttpError {
     t.stream.close();
     (await echo).expect("echo");
 
+    let viaProxy = (await ws.connect("ws://127.0.0.1:{port}/wsproxy")).expect("ws through the proxy");
+    (await viaProxy.send("hi")).expect("send");
+    match await viaProxy.recv() {
+        Ok(m) => print("websocket through the proxy: {m}"),
+        Err(e) => print("websocket through the proxy: {e}"),
+    }
+    (await viaProxy.close()).expect("close");
+
     // ------------------------------------------------ raw connections
     let two = await raw(port, "GET /hello?n=1 HTTP/1.1\r\nHost: x\r\n\r\nGET /hello?n=2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     print("pipelined: {two.split("HTTP/1.1 200 OK").len - 1} responses, in order {(two.find("hello 1") ?? 0) < (two.find("hello 2") ?? 0)}");
@@ -268,6 +311,8 @@ fn main() : void ! http.HttpError {
     print("followed by default: {followed.body}");
     c.close();
 
+    wsServer.cancel();
+    let ignored7 = await wsServer;
     server.cancel();
     print("server stopped: {await server}");
 }
