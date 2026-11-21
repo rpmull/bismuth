@@ -1,6 +1,7 @@
 // TLS over loopback, with the certificates tests/rt_misc.bi makes in
-// $BI_TLS_DIR: a CA (ca.pem) and a server certificate for localhost and
-// 127.0.0.1 (cert.pem, key.pem). Prints "skip: no OpenSSL" without one.
+// $BI_TLS_DIR with the openssl command: a CA (ca.pem) and a server
+// certificate for localhost and 127.0.0.1 (cert.pem, key.pem). std.net.tls
+// itself loads no library.
 import std.net;
 import std.net.tls;
 import std.net.http;
@@ -31,11 +32,7 @@ fn verifyFailed(view net.NetError e) : bool {
 }
 
 fn main() : void ! net.NetError {
-    if !tls.available() {
-        print("skip: no OpenSSL");
-        return;
-    }
-    print("OpenSSL loaded: {tls.version().startsWith("OpenSSL")}");
+    print("TLS available: {tls.available()}");
     let dir = os.env("BI_TLS_DIR") ?? ".";
     let ca = "{dir}/ca.pem";
     let cfg = tls.serverConfig("{dir}/cert.pem", "{dir}/key.pem")?;

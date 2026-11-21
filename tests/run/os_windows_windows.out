@@ -1,0 +1,52 @@
+wide: ok
+fromUtf16: ok
+errorMessage: ok
+unknown code: ok
+key path: ok
+getStr: ok
+getStr expand: ok
+getDword: ok
+getQword: ok
+getBinary Ok([0, 1, 2, 255])
+getMultiStr Ok(["alpha", "béta", "gamma"])
+getMultiStr empty: ok
+default value: ok
+get Dword: ok
+type mismatch: ok
+missing value: ok
+has: ok
+setMultiStr refuses empty strings: ok
+set Value: ok
+values: ["", "Big", "Blob", "Generic", "Home", "Name", "None", "Peers", "Port"]
+subkeys: ["Other", "Sub"]
+openKey: ok
+read-only key refuses writes: ok
+deleteValue: ok
+deleteSubKey refuses a key with subkeys: ok
+deleteTree: ok
+openKey missing: ok
+HKLM readable: ok
+currentPid: ok
+path: ok
+running: ok
+listProcesses self: ok
+listProcesses child: ok
+wait: ok
+exit code: ok
+terminate an ended process: ok
+openProcess missing: ok
+activeProcesses: ok
+job exit code: ok
+activeProcesses after: ok
+kill on close: ok
+memoryStatus: ok
+diskSpace: ok
+diskSpace missing: ok
+cpuTimes: ok
+uptimeMs: ok
+adapters: ok
+adapter fields: ok
+loopback: ok
+[82, 26, 47, 107, 93, 11, 51, 76, 158, 55, 45, 28, 75, 159, 122, 16]
+bad GUID: ok
+loadWintun missing: ok

@@ -1,0 +1,171 @@
+== versions, keys and suites
+p256.test Tls13
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+p256.test Tls12
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+ed25519.test Tls13
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [ed25519.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+ed25519.test Tls12
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [ed25519.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+rsa.test Tls13
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+rsa.test Tls12
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_AES_128_GCM_SHA256
+  client TLSv1.3 TLS_AES_128_GCM_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_AES_256_GCM_SHA384
+  client TLSv1.3 TLS_AES_256_GCM_SHA384 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_AES_256_GCM_SHA384 alpn [] sni [localhost] client [-]
+suite TLS_CHACHA20_POLY1305_SHA256
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 alpn [] sni [localhost] client [-]
+suite TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+an RSA suite for an ECDSA certificate
+  client failed: the peer sent the alert handshake_failure
+  server failed: the client offers no TLS 1.2 cipher suite for this server's key
+== groups
+server wants P-256: HelloRetryRequest
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+client leads with P-256
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+TLS 1.2, server wants P-256
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+no group in common
+  client failed: the peer sent the alert handshake_failure
+  server failed: the client offers no group this server speaks
+== ALPN
+both offered: the server's preference
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [h2] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [h2] sni [localhost] client [-]
+http/1.1
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [http/1.1] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [http/1.1] sni [localhost] client [-]
+http/1.1 over TLS 1.2
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [http/1.1] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [http/1.1] sni [localhost] client [-]
+nothing in common
+  client failed: the peer sent the alert no_application_protocol
+  server failed: the client offers no ALPN protocol this server speaks
+client offers none
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+== SNI, resolver and rotation
+SNI a.test
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [a.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [a.test] client [-]
+SNI b.test
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [b.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [b.test] client [-]
+SNI www.b.test
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [b.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [www.b.test] client [-]
+SNI c.test
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [c.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [c.test] client [-]
+SNI d.test
+  client failed: certificate verify failed: certificate is not valid for d.test
+  server failed: the peer sent the alert bad_certificate
+ECDSA and RSA certificates, a client of RSA suites
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+ECDSA and RSA certificates, a client of ECDSA suites
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+before rotation
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+after rotation
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [rotated.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+== client certificates
+required, sent
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [alice]
+required, none
+  client read failed: the peer sent the alert certificate_required
+  server failed: the client sent no certificate
+optional, none
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+required, sent, TLS 1.2
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [alice]
+required, none, TLS 1.2
+  client failed: the peer sent the alert handshake_failure
+  server failed: the client sent no certificate
+required, from another CA
+  client read failed: the peer sent the alert unknown_ca
+  server failed: client certificate verify failed: unknown issuer: no path from CN=mallory to a trusted root
+== verification
+pinned key
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+pinned, another key
+  client failed: certificate verify failed: the certificate's key is not pinned
+  server failed: the peer sent the alert bad_certificate
+custom verifier
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+custom verifier says no
+  client failed: certificate verify failed: not today
+  server failed: the peer sent the alert bad_certificate
+unknown CA
+  client failed: certificate verify failed: unknown issuer: no path from CN=p256.test to a trusted root
+  server failed: the peer sent the alert unknown_ca
+unknown CA, verify false
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+wrong name
+  client failed: certificate verify failed: certificate is not valid for other.test
+  server failed: the peer sent the alert bad_certificate
+by IP address
+  client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [] client [-]
+expired
+  client failed: certificate verify failed: certificate expired: CN=expired.test
+  server failed: the peer sent the alert certificate_expired
+bad signature
+  client failed: certificate verify failed: bad signature on CN=p256.test
+  server failed: the peer sent the alert bad_certificate
+== versions
+client TLS 1.2 only, server TLS 1.3 only
+  client failed: the peer sent the alert protocol_version
+  server failed: the client offers no protocol version this server speaks
+client TLS 1.3 only, server TLS 1.2 only
+  client failed: the peer sent the alert protocol_version
+  server failed: the client offers no protocol version this server speaks
+TLS 1.2 server, default client
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]
+== KeyUpdate and 2 MB
+echoed 2097152 bytes, same true, then the end of the stream (0 more)
+== not TLS
+TLS client, plain server: the peer is not speaking TLS (a record of type 72)
+plain client, TLS server: Ok("server failed: the peer is not speaking TLS (a record of type 71)")

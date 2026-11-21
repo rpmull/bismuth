@@ -1,0 +1,9 @@
+sha384 true
+sha256 true
+wrong hash false
+other message false
+flipped bit false
+point 97 bytes, starts 4
+compressed round trip true
+spki round trip true
+off the curve true

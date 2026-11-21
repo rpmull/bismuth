@@ -273,20 +273,28 @@ let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shade
   attributes from `vs.attrs` (location, binding, format, offset); one
   descriptor set layout per stage (set 0 from `vs.bindings`, set 1 from
   `fs.bindings`, with the stage's visibility), uniform blocks as
-  `UNIFORM_BUFFER_DYNAMIC` so draws only change offsets.
+  `UNIFORM_BUFFER_DYNAMIC` so draws only change offsets, storage
+  buffers as `STORAGE_BUFFER`.
 - **D3D11/D3D12**: `vs.dxbc`, or the HLSL compiled (§3.1), once per
   `dev.shader` (pipelines made with `dev.pipelineWith` share it);
   input layout elements `TEXCOORD`, semantic index = location, input
   slot = buffer, per-instance from `buffers[i].instance`; registers from
   `bindings[k].hlsl`. The D3D12 root signature has a root constant buffer
-  view per uniform block, then per stage a descriptor table of textures
-  (t0..) and one of samplers (s0..).
+  view per uniform block and a root SRV or UAV per storage buffer, then
+  per stage a descriptor table of textures (a range per texture at its t
+  register, since read-only storage buffers take t registers too) and one
+  of samplers (s0..). Direct3D 11 binds storage buffers as structured
+  buffers' views; their stride is `bindings[k].size`.
 - **Metal**: `newLibraryWithData(vs.metallib)`, or
   `newLibraryWithSource(vs.msl)` (§3.1), function `vs.entry`;
   `MTLVertexDescriptor` attribute `location` at `bufferIndex 16 + buffer`;
   buffers, textures and samplers at `bindings[k].metal`.
-- **Compute**: not in `std.gfx` yet; `groupX..Z` is the threadgroup size
-  Metal needs at dispatch (Vulkan and D3D compile it into the shader).
+- **Compute** (#63): `dev.computePipeline({ compute: core.shader(f) })`
+  takes a `@compute` stage, with its bindings as a vertex stage's (set 0
+  on Vulkan); `groupX..Z` is the threadgroup size Metal needs at dispatch
+  (Vulkan and D3D compile it into the shader). A stage's storage
+  parameters, of either kind in parameter order, read
+  `BindingsDesc.storage`.
 
 The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 (`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),
@@ -295,6 +303,9 @@ The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 vec2 uv; Rgba8 color`, 20 bytes; `UiUniforms { vec2 scale; vec2 offset }`
 with `UiUniforms.forScreen(w, h)`; an atlas texture and sampler) for the
 GUI (#21, `std.ui`: see [graphics.md §5](graphics.md#std-ui-the-first-slice)).
+`mipVs`/`mipFs` (a triangle over the target, from `@vertexIndex`, and a
+`sampleLevel` of the level above) make mip levels on Direct3D 12, which
+has no blit that filters.
 
 ## 4. How bic compiles them
 
@@ -355,8 +366,10 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Texture arrays, cube maps, depth textures and comparison samplers,
-  storage textures, and atomics and workgroup memory for compute.
+- Texture arrays, cube maps, depth textures (`depth2d`, so far a depth
+  image is read through a `Texture2D`, its depth in `.r`) and comparison
+  samplers, storage textures, and atomics and workgroup memory for
+  compute.
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).

@@ -1,0 +1,11 @@
+a=1
+bb=2
+ccc=3
+0: a 1
+1: bb 2
+2: ccc 3
+a < bb
+a < ccc
+bb < ccc
+2.5
+20

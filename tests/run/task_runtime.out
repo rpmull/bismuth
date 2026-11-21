@@ -1,0 +1,11 @@
+10000 sleepers: 49995000
+threads bounded: true
+pipeline: 100 values, total 10100, closed true
+lock held across sleep: true
+cancelled while sleeping; woken with nothing
+race: 0
+select: true
+recvTimeout: timed out
+trySend: true false
+sendTimeout: false
+blocking: 1, timer 7

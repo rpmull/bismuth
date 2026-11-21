@@ -1,0 +1,59 @@
+== parsed
+subject CN=leaf issuer CN=Ed25519 Intermediate version 3 serial 03
+validity 1790000000 1830000000 at true
+dns ["leaf.test", "*.wild.test"] ips 2 eku ["1.3.6.1.5.5.7.3.1"] ku 1
+ca true 97 self-issued true inter pathLen 0 sig 1.2.840.10045.4.3.2
+key ids agree true
+pem round trip true
+== verify
+dns: ok, path leaf < Ed25519 Intermediate < Test Root
+upper case, trailing dot: ok, path leaf < Ed25519 Intermediate < Test Root
+wildcard: ok, path leaf < Ed25519 Intermediate < Test Root
+wildcard, two labels: certificate is not valid for a.b.wild.test
+wildcard, bare: certificate is not valid for wild.test
+ipv4: ok, path leaf < Ed25519 Intermediate < Test Root
+ipv6: ok, path leaf < Ed25519 Intermediate < Test Root
+other ip: certificate is not valid for 10.0.0.2
+wrong name: certificate is not valid for other.test
+leaf in the pool: ok, path leaf < Ed25519 Intermediate < Test Root
+no intermediate: unknown issuer: no path from CN=leaf to a trusted root
+no roots: unknown issuer: no path from CN=leaf to a trusted root
+expired: certificate expired: CN=leaf
+not yet valid: certificate not yet valid: CN=leaf
+client auth: extended key usage of CN=leaf does not allow this purpose
+any purpose: ok, path leaf < Ed25519 Intermediate < Test Root
+bad signature: bad signature on CN=leaf
+same name, other key: unknown issuer: no path from CN=leaf to a trusted root
+then the right one: ok, path leaf < Ed25519 Intermediate < Test Root
+non-CA issuer: issuer is not a CA: CN=Not A CA
+past pathlen 0: certificate path too long at CN=Ed25519 Intermediate
+CA without keyCertSign: issuer is not a CA: CN=No keyCertSign
+CA limited to client auth: extended key usage of CN=Client-only CA does not allow this purpose
+inside the constraints: ok, path inside < Constrained CA < Test Root
+outside: name constraints: leaf.test is outside the constraints of CN=Constrained CA
+excluded: name constraints: x.bad.wild.test is outside the constraints of CN=Constrained CA
+ip outside: name constraints: an IP address is outside the constraints of CN=Constrained CA
+rsa: 1.2.840.113549.1.1.11 ok, path leaf < RSA Root
+self-signed leaf as its own anchor: ok, path pinned.test < pinned.test
+== openssl
+root CN=P-384 Root, O=Bismuth Test, C=US 1.2.840.10045.4.3.3; leaf 1.2.840.113549.1.1.10
+rsa-pss under p-384: ok, path pss.example < RSA Intermediate < P-384 Root
+critical extension: unhandled critical extension 1.2.3.4
+sha-1: unsupported signature algorithm sha1WithRSAEncryption
+== names
+leaf.test: true
+LEAF.TEST: true
+x.wild.test: true
+wild.test: false
+.wild.test: false
+x..wild.test: false
+*.wild.test: false
+10.0.0.1: true
+010.0.0.1: false
+::ffff:10.0.0.1: false
+2001:db8:0:0:0:0:0:1: true
+2001:db8::1:0:0:1: false
+: false
+== csr
+subject CN=acme.test, O=Bismuth names ["acme.test", "www.acme.test"] key matches true
+tampered request: true

@@ -1,0 +1,6 @@
+500 internal server error
+200 item 2
+/boom/5: 500
+/ok: 200
+/boom/2: 200
+panics reported: ["/boom/9: no item 9", "/boom/5: no item 5"]

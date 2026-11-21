@@ -1,0 +1,151 @@
+valid '' true
+valid 's' true
+valid 'a{sv}' true
+valid '(ii)' true
+valid 'a(ii)' true
+valid 'aa{sv}' true
+valid 'v' true
+valid 'a{oa{sa{sv}}}' true
+valid '(yqnixtdsogbh)' true
+valid 'ay' true
+valid 'a{ya(ii)}' true
+invalid '()' false
+invalid 'a{vs}' false
+invalid 'a{s}' false
+invalid 'a{sss}' false
+invalid '{ss}' false
+invalid 'a' false
+invalid '(i' false
+invalid 'i)' false
+invalid 'z' false
+invalid 'a{(i)s}' false
+invalid '(a{sv}))' false
+32 arrays true, 33 false
+32 structs true, 33 false
+255 bytes true, 256 false
+split ["s", "a{sv}", "u", "(ii)", "aav"]
+single 'a{sv}' true 'ss' false
+path '/' true
+path '/org/freedesktop/DBus' true
+path '/a_b/C9' true
+path '' false
+path 'a' false
+path '//' false
+path '/a/' false
+path '/a//b' false
+path '/a-b' false
+interface 'org.freedesktop.DBus' true
+interface 'a.b' true
+interface 'a' false
+interface 'a..b' false
+interface '.a.b' false
+interface 'a.b.' false
+interface 'a.1b' false
+interface 'org.ex-ample.App' false
+member 'Hello' true
+member '_x9' true
+member '9x' false
+member 'a.b' false
+member '' false
+bus name ':1.42' true
+bus name ':1.1-a' true
+bus name 'org.ex-ample.App' true
+bus name 'org.freedesktop.DBus' true
+bus name 'a' false
+bus name '1a.b' false
+bus name ':a' false
+libdbus signature suasa{si}vobdyxt
+libdbus body: 128 bytes, same true
+unmarshalled equal true
+  s: 'hello'
+  u: uint32 7
+  as: ['a', 'bc']
+  a{si}: {'k1': 1, 'k2': -2}
+  v: <int16 -3>
+  o: objectpath '/a/b'
+  b: true
+  d: 1.5
+  y: byte 255
+  x: int64 -9
+  t: uint64 18446744073709551615
+gdbus body: (isay)a{sv}ax, 64 bytes, same true
+unmarshalled equal true
+  (isay): (1, 'x', [byte 0x01, 0x02, 0x03])
+  a{sv}: {'a': <uint16 5>, 'b': <@as []>}
+  ax: @ax []
+get a 5 asInt 5 b [] missing true
+struct items 3 bytes [1, 2, 3]
+more: gqba(yv)aoay 05617b73767d00003412000000000000110000000000000001017600017300000400000064656570000000000f000000010000002f000000020000002f78000000000000
+unmarshalled equal true: signature 'a{sv}', uint16 4660, false, [(byte 1, <<'deep'>>)], [objectpath '/', objectpath '/x'], @ay []
+method call serial=1 sender=:1.1 -> destination=org.freedesktop.DBus path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=Hello
+  round trip true, 144 bytes
+method return serial=1 reply_serial=1 sender=org.freedesktop.DBus -> destination=:1.1
+   ':1.1'
+  round trip true, 89 bytes
+signal serial=5 sender=org.freedesktop.DBus path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameOwnerChanged
+   ':1.1'
+   ''
+   ':1.1'
+  round trip true, 189 bytes
+method call serial=2 sender=:1.1 -> destination=org.freedesktop.DBus path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=GetNameOwner
+   'org.freedesktop.DBus'
+  round trip true, 185 bytes
+method return serial=3 reply_serial=2 sender=org.freedesktop.DBus -> destination=:1.1
+   'org.freedesktop.DBus'
+  round trip true, 105 bytes
+signal serial=2 sender=:1.2 path=/org/example/Obj; interface=org.example.Iface; member=Changed
+   'hello'
+   uint32 7
+   ['a', 'bc']
+   {'k1': 1, 'k2': -2}
+   <int16 -3>
+   objectpath '/a/b'
+   true
+   1.5
+   byte 255
+   int64 -9
+   uint64 18446744073709551615
+  round trip true, 264 bytes
+signal serial=2 sender=:1.3 path=/org/example/Obj; interface=org.example.Iface; member=Struct
+   (1, 'x', [byte 0x01, 0x02, 0x03])
+   {'a': <uint16 5>, 'b': <@as []>}
+   @ax []
+  round trip true, 200 bytes
+NameOwnerChanged byte for byte: true
+big-endian: Changed suasa{si}vobdyxt same body true
+  uint64 18446744073709551615 {'k1': 1, 'k2': -2}
+method return serial=10 reply_serial=9 -> destination=:1.7
+   'hi'
+error serial=11 reply_serial=9 -> destination=:1.7 error_name=org.example.Error.Nope
+   'no such thing' text 'no such thing'
+fds sent [7, 9, 7], signature hah
+received fds [40, 41, 42] body handle 40, [handle 41, handle 42]
+too few fds: DbusError.Protocol("the message carries 3 fds but 1 came")
+truncated: DbusError.Protocol("message truncated")
+extra byte: DbusError.Protocol("1 bytes after the message")
+byte order: DbusError.Protocol("bad byte order mark 120")
+version: DbusError.Protocol("protocol version 2")
+no NUL: DbusError.Protocol("string not followed by NUL")
+not UTF-8: DbusError.Protocol("string is not UTF-8 or holds a NUL byte")
+padding: DbusError.Protocol("padding byte is not zero")
+serial 0: DbusError.Protocol("serial 0")
+bool 2: DbusError.Protocol("boolean is 2, not 0 or 1")
+array: DbusError.Protocol("array length doesn't match its elements")
+fd: DbusError.Protocol("fd index 0 but 0 fds came with the message")
+variants: DbusError.Protocol("variants nested too deep")
+two variants: <<byte 5>> 5
+marshal: DbusError.Marshal("a i value where signature 'as' wants 's' at 1")
+marshal: DbusError.Marshal("bad object path 'no/slash'")
+encode: DbusError.Marshal("bad interface name 'noDots'")
+encode: DbusError.Marshal("a method call needs a path and a member")
+unix:path=/run/user/1000/bus -> unix path=/run/user/1000/bus abstract=- [unix:path=/run/user/1000/bus]
+unix:abstract=/tmp/dbus-AbC,guid=0123abcd -> unix path=- abstract=/tmp/dbus-AbC [unix:abstract=/tmp/dbus-AbC,guid=0123abcd]
+tcp:host=localhost,port=1234;unix:path=/tmp/a%20b%3bc -> tcp path=- abstract=- [tcp:host=localhost,port=1234] ; unix path=/tmp/a b;c abstract=- [unix:path=/tmp/a%20b%3bc]
+nocolon -> DbusError.Address("no transport in 'nocolon'")
+unix:path -> DbusError.Address("bad key=value 'path' in 'unix:path'")
+unix:path=%zz -> DbusError.Address("bad escape in '%zz'")
+unix:path=a,path=b -> DbusError.Address("'path' twice in 'unix:path=a,path=b'")
+system default true
+rule type='signal',interface='org.example.Iface',member='Changed',path='/org/example/Obj',arg0='hello'
+rule type='signal',sender='org.example.It'\''s',path_namespace='/org/example'
+matches true true false false false false
