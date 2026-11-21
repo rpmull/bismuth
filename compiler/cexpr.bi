@@ -1394,8 +1394,32 @@ fn checkBinary(ref checker.Checker c, int b, int want) : int {
         }
         lt = check(ref c, l, lw);
         rt = check(ref c, r, operandWant(ref c, lt, op, false));
+        if lw >= 0 && c.ty.isInt(lw) {
+            let res = binaryResult(ref c, op, l, r, lt, rt, b, b);
+            checkLitArithFits(ref c, b, op, l, r, lw);
+            return res;
+        }
     }
     binaryResult(ref c, op, l, r, lt, rt, b, b)
+}
+
+// checkLitArithFits reports untyped literal arithmetic whose folded value
+// does not fit in the narrow integer type it is given: let i8 x = 100 + 100
+// is an error, as let i8 x = 200 is, not a silent wrap to -56 (#193).
+// Operands are checked on their own first, so only this node's step is
+// folded here; 64-bit types keep the wrapping arithmetic of constBinary.
+fn checkLitArithFits(ref checker.Checker c, int b, int op, int l, int r, int t) {
+    if isCmp(op) || op == lexer.P_SHL || op == parser.OP_SHR { return; }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    if k < types.K_I8 || k > types.K_U64 || types.intBits(k) >= 64 { return; }
+    let lv = cconst.constEval(ref c, l);
+    let rv = cconst.constEval(ref c, r);
+    if lv < 0 || rv < 0 || c.cvKind[lv] != checker.CV_INT || c.cvKind[rv] != checker.CV_INT { return; }
+    let v = cconst.constBinary(ref c, checker.opStr(op), lv, rv, false, false);
+    if v < 0 || c.cvKind[v] != checker.CV_INT { return; }
+    if !cconst.fitsInt(c, v, t) {
+        ref c.errf(b, "{c.cvI[v]} does not fit in {rangeDesc(c, t)}");
+    }
 }
 
 fn isCmp(int op) : bool {
