@@ -1,6 +1,7 @@
 // lowertest: checks and lowers a program and prints its IR (a development
 // driver until the new pipeline replaces gen).
 import checker;
+import sbuild;
 import lower;
 import mir.print as irp;
 import ast;
@@ -13,6 +14,7 @@ fn main() {
     var c = checker.newChecker(ast.newAst(), "/home/user/bismuth/std", "linux");
     ref c.loadMain(path, fs.readText(path).or(""));
     ref c.checkAll();
+    if !c.hasErrors() { sbuild.checkShaders(ref c); }
     if c.hasErrors() {
         eprint(c.formatDiags());
         os.exit(1);

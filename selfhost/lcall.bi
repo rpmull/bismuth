@@ -17,6 +17,7 @@ import lstmt;
 import lvirt;
 import lserde;
 import ldebug;
+import mshader.sir;
 
 fn none() : lower.Lval { lower.lv(-1, false, false) }
 fn scal(int v) : lower.Lval { lower.lv(v, false, false) }
@@ -1604,10 +1605,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         if st == L.vtype(x) { return scal(x); }
         return scal(ref L.emit1(ir.OP_BITCAST, st, x));
     }
-    if b == "core.shader" {
-        ref L.c.errf(call, "shaders are not supported yet");
-        return scal(ref L.i64(0));
-    }
+    if b == "core.shader" { return shaderCode(ref L, call, finals); }
     if b == "core.static" {
         let name = "static.{L.c.tr.s[finals[0]]}";
         if L.m.globalIndex(name) < 0 {
@@ -2692,4 +2690,134 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
             i += 1;
         }
     }
+}
+
+// ---------------------------------------------------------------- shaders
+// (a port of shader_lower.go)
+
+fn shFieldPtr(ref lower.Lower L, int base, int st, view str name) : int {
+    ref L.c.resolveStruct(st);
+    let f = lserde.structField(L, st, name);
+    ref L.ptrAdd(base, L.c.ty.fOffset[f])
+}
+
+fn shSetInt(ref lower.Lower L, int base, int st, view str name, int v) {
+    ref L.c.resolveStruct(st);
+    let f = lserde.structField(L, st, name);
+    let t = ref L.scalarOf(L.c.ty.fType[f]);
+    let p = ref L.ptrAdd(base, L.c.ty.fOffset[f]);
+    let x = ref L.iconst(t, v);
+    ref L.store(p, x);
+}
+
+fn shSetStr(ref lower.Lower L, int tmp, int st, view str name, str text) {
+    let f = lserde.structField(L, st, name);
+    let p = ref L.ptrAdd(tmp, L.c.ty.fOffset[f]);
+    let ga = ref L.emit0(ir.OP_GLOBALADDR, ir.PTR);
+    let sym = ref L.strData(text);
+    ref L.setSym(ga, sym);
+    ref L.store(p, ga);
+    let p8 = ref L.ptrAdd(p, 8);
+    let n = ref L.i64(text.len());
+    ref L.store(p8, n);
+    let p16 = ref L.ptrAdd(p, 16);
+    let z = ref L.iconst(ir.PTR, 0);
+    ref L.store(p16, z);
+}
+
+fn bytesStr(view List<u8> bs) : str {
+    var sb = StrBuf.new();
+    for x in bs { ref sb.writeByte(x); }
+    sb.str()
+}
+
+// shElem returns the address of element i of the array field name; its
+// struct type in L.out2.
+fn shElem(ref lower.Lower L, int tmp, int st, view str name, int i) : int {
+    let f = lserde.structField(L, st, name);
+    let es = L.c.ty.elem[L.c.ty.fType[f]];
+    ref L.c.resolveStruct(es);
+    let size = L.c.ty.sSize[L.c.ty.info[es]];
+    let p = ref L.ptrAdd(tmp, L.c.ty.fOffset[f] + i * size);
+    L.out2 = es;
+    p
+}
+
+fn shLimit(ref lower.Lower L, int call, int st, view str field, view str sname, int n) : int {
+    let f = lserde.structField(L, st, field);
+    let max = L.c.ty.n[L.c.ty.fType[f]];
+    if n > max {
+        ref L.c.errf(call, "shader {sname} has {n} {field}; ShaderCode holds {max}");
+        return max;
+    }
+    n
+}
+
+// shaderCode lowers core.shader(f) to a ShaderCode value holding f's
+// compiled code and interface, all constant data.
+fn shaderCode(ref lower.Lower L, int call, view List<int> finals) : lower.Lval {
+    let fi = ccall.shaderFnOf(L.c, finals[0]);
+    let oi = L.c.shaders.get(fi);
+    let st = L.c.nT[call];
+    ref L.c.resolveStruct(st);
+    let tmp = ref L.allocaT(st);
+    let size = ref L.sizeOf(st);
+    ref L.memzero(tmp, size);
+    if oi <= 0 {
+        ref L.c.errf(call, "internal: {L.c.tr.s[L.c.fiDecl[fi]]} was not compiled as a shader");
+        return lower.lv(tmp, true, true);
+    }
+    let o = L.c.shOuts[oi - 1];
+    let m = o.m;
+    shSetInt(ref L, tmp, st, "stage", m.stage);
+    shSetStr(ref L, tmp, st, "name", m.name);
+    shSetStr(ref L, tmp, st, "entry", m.entryName());
+    shSetStr(ref L, tmp, st, "spirv", bytesStr(o.spirv));
+    shSetStr(ref L, tmp, st, "msl", o.msl);
+    shSetStr(ref L, tmp, st, "hlsl", o.hlsl);
+    shSetStr(ref L, tmp, st, "dxbc", bytesStr(o.dxbc));
+    shSetStr(ref L, tmp, st, "metallib", bytesStr(o.metallib));
+    shSetInt(ref L, tmp, st, "groupX", m.wg0);
+    shSetInt(ref L, tmp, st, "groupY", m.wg1);
+    shSetInt(ref L, tmp, st, "groupZ", m.wg2);
+    let nb = shLimit(ref L, call, st, "buffers", m.name, o.bufStride.len());
+    shSetInt(ref L, tmp, st, "bufferCount", nb);
+    var i = 0;
+    while i < nb {
+        let p = shElem(ref L, tmp, st, "buffers", i);
+        let es = L.out2;
+        shSetInt(ref L, p, es, "stride", o.bufStride[i]);
+        shSetInt(ref L, p, es, "instance", if o.bufInstance[i] { 1 } else { 0 });
+        i += 1;
+    }
+    let na = shLimit(ref L, call, st, "attrs", m.name, o.attrLocation.len());
+    shSetInt(ref L, tmp, st, "attrCount", na);
+    i = 0;
+    while i < na {
+        let p = shElem(ref L, tmp, st, "attrs", i);
+        let es = L.out2;
+        shSetInt(ref L, p, es, "location", o.attrLocation[i]);
+        shSetInt(ref L, p, es, "buffer", o.attrBuffer[i]);
+        shSetInt(ref L, p, es, "offset", o.attrOffset[i]);
+        shSetInt(ref L, p, es, "format", o.attrFormat[i]);
+        i += 1;
+    }
+    let binds = o.bindings();
+    let n = shLimit(ref L, call, st, "bindings", m.name, binds.len());
+    shSetInt(ref L, tmp, st, "bindingCount", n);
+    i = 0;
+    while i < n {
+        let bi = binds[i];
+        let p = shElem(ref L, tmp, st, "bindings", i);
+        let es = L.out2;
+        shSetInt(ref L, p, es, "kind", m.bKind[bi]);
+        shSetInt(ref L, p, es, "slot", m.bSlot[bi]);
+        shSetInt(ref L, p, es, "size", m.bSize[bi]);
+        shSetInt(ref L, p, es, "set", m.bSet[bi]);
+        shSetInt(ref L, p, es, "binding", m.bBinding[bi]);
+        shSetInt(ref L, p, es, "metal", m.bMetal[bi]);
+        shSetInt(ref L, p, es, "hlsl", m.bHLSL[bi]);
+        i += 1;
+    }
+    lower.lv(tmp, true, true)
 }

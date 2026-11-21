@@ -687,3 +687,33 @@ fn builtinVarType(ref Sh s, int b) : int {
     if b == BV_GLOBALID || b == BV_LOCALID || b == BV_GROUPID { return ref s.vec(INT, 3); }
     TINT
 }
+
+// Out is one compiled shader stage (Go's compiler.ShaderOut). DXBC and
+// MetalLib stay empty: they are only made on Windows and macOS hosts.
+struct Out {
+    Module m;
+    List<u8> spirv;
+    str msl;
+    str hlsl;
+    List<u8> dxbc;
+    List<u8> metallib;
+    List<int> bufStride;
+    List<bool> bufInstance;
+    List<int> attrLocation;
+    List<int> attrBuffer;
+    List<int> attrOffset;
+    List<int> attrFormat;
+
+    // bindings are the stage's resource bindings in parameter order: the
+    // indexes of its uniform, texture, sampler and storage parameters.
+    fn bindings(view self) : List<int> {
+        var r = List<int>();
+        var i = 0;
+        while i < self.m.pKind.len() {
+            let k = self.m.pKind[i];
+            if k == P_UNIFORM || k == P_TEXTURE || k == P_SAMPLER || k == P_STORAGE { ref r.push(i); }
+            i += 1;
+        }
+        r
+    }
+}
