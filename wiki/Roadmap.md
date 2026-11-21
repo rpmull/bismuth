@@ -13,13 +13,27 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#9](https://git.philab.io/ryan/bismuth/issues/9) | **Native arm64 code** | Linux arm64 is done and tested in CI on a Raspberry Pi, including C structs by value (HFAs in V registers, AAPCS64 in both directions) and the first arm64 optimizations (division by constants, shifted operands and `madd`, `cbz`). Left: Mach-O arm64 for Apple Silicon (so Macs stop needing Rosetta 2) and Windows on Arm, both waiting on hardware to test on. |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | **Run everything on a real Mac** | macOS executables, std on Darwin, the Cocoa window, Metal, `.app` bundles and the installer are built and checked structurally, but haven't run in CI yet. Waiting on the macOS runner. |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | **Debug information** | Done: `-g`/`--debug` carry source positions through the optimizer to DWARF line tables, functions and variables (location lists at `-Og`) for ELF (x86-64 and arm64; gdb and lldb step by source line and print locals) and Mach-O (a `__DWARF` segment lldb reads without a dSYM), and CodeView in a PDB beside Windows executables (checked with `llvm-pdbutil`). Left: run it in lldb on a Mac and in Visual Studio, WinDbg and RemedyBG on Windows; inlined frames (`DW_TAG_inlined_subroutine`) at `-O2`, lexical scopes, variables split by SROA, call frame information. |
-| [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | **Done.** `gfx` draws: buffers, images, samplers, shaders, pipelines and bindings from descriptor literals behind generational handles; per-thread encoders whose command streams `endPass` translates in order; Vulkan dynamic rendering, Direct3D 11 and Metal to match, and a new **Direct3D 12** backend; headless devices for tests and tools; `examples/triangle` and `examples/sprites`; pixel tests against the CPU rasterizer on every backend CI has; benchmarks against bgfx in `bench/gfx` ([RESULTS.md](../bench/gfx/RESULTS.md)). Next: compute passes, mipmaps, MSAA, parallel translation, a pipeline cache. |
-| [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | **Done.** Functions marked `@vertex`, `@fragment` or `@compute`, in a checked subset of the language (scalars, vectors, `mat4`, structs, fixed arrays, control flow), compile to SPIR-V, MSL and HLSL with no external toolchain; `core.shader(fn)` embeds them at compile time. Vertex layouts and bindings come from the struct types; the same functions run on the CPU and in the interpreter, and CI runs a compute shader on Vulkan (lavapipe) against the CPU. Built-in color, sprite and GUI shaders are in `std.gfx`. Next: `match`, `ref` parameters, more texture kinds. See [`docs/shaders.md`](../docs/shaders.md). |
+| [#16](https://git.philab.io/ryan/bismuth/issues/16) | **Renderer slice 2** | **Done.** `gfx` draws: buffers, images, samplers, shaders, pipelines and bindings from descriptor literals behind generational handles; per-thread encoders whose command streams `endPass` translates in order; Vulkan dynamic rendering, Direct3D 11 and Metal to match, and a new **Direct3D 12** backend; headless devices for tests and tools; `examples/triangle` and `examples/sprites`; pixel tests against the CPU rasterizer on every backend CI has; benchmarks against bgfx in `bench/gfx` ([RESULTS.md](../bench/gfx/RESULTS.md)). Next: renderer slice 3, [#63](https://git.philab.io/ryan/bismuth/issues/63). |
+| [#63](https://git.philab.io/ryan/bismuth/issues/63) | **Renderer slice 3** | In progress. Compute passes and storage buffers (the shaders already compile), mipmaps and their generation, MSAA render targets and resolves, sampling depth images; an optional sort key per pass, since `bench/gfx` shows std.gfx about 3 times (Vulkan) to 7 times (Direct3D 11) slower than bgfx when the pipeline changes on every draw, where bgfx sorts draws by state; translating a pass's encoders in parallel (Vulkan secondary command buffers, D3D12 command lists per thread, Metal parallel render encoders), since `commit` is single-threaded; a pipeline cache on disk; GPU timestamps in the benchmarks, and running them against bgfx on more machines. |
+| [#17](https://git.philab.io/ryan/bismuth/issues/17) | **Shaders in Bismuth** | **Done.** Functions marked `@vertex`, `@fragment` or `@compute`, in a checked subset of the language (scalars, vectors, `mat4`, structs, fixed arrays, control flow), compile to SPIR-V, MSL and HLSL with no external toolchain; `core.shader(fn)` embeds them at compile time. Vertex layouts and bindings come from the struct types; the same functions run on the CPU and in the interpreter, and CI runs a compute shader on Vulkan (lavapipe) against the CPU. Built-in color, sprite and GUI shaders are in `std.gfx`. Precompiled DXBC and Metal libraries followed in [#68](https://git.philab.io/ryan/bismuth/issues/68). Next: `match`, `ref` parameters, more texture kinds. See [`docs/shaders.md`](../docs/shaders.md). |
+| [#68](https://git.philab.io/ryan/bismuth/issues/68) | **Precompiled shader binaries** | **Done.** Where bic runs on Windows, `core.shader` also holds DXBC from `d3dcompiler_47.dll`; on a Mac with Xcode, a Metal library. Direct3D and Metal then create shaders without compiling them at startup (`dev.sourceCompiles()` stays 0); a Windows program cross-built on Linux compiles its HLSL once and keeps it in a shader cache on disk (`BISMUTH_SHADER_CACHE`). `bic shader` writes `.bishader` packages, which `gfx.loadShader(path)` reads, for shaders a program wasn't built with. See [Windows and graphics](Graphics-and-Windows.md#precompiled-shaders-and-shader-packages). |
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
 | [#70](https://git.philab.io/ryan/bismuth/issues/70) | **Self-hosting** | **Done.** `bic` is written in Bismuth (`compiler/`) and builds itself: `tools/ci/bootstrap.sh` starts from a released `bic`, and the second and third stages it builds are byte for byte the same. It is a file-for-file port of the Go compiler it replaced, checked against it at every stage (the same diagnostics, the same IR after each optimizer pass, byte-identical executables on every target) ([compiler/README.md](../compiler/README.md)). Building Bismuth no longer needs Go. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; theming with rounded corners, outlines and soft or hard shadows, and custom widgets drawn with anti-aliased shapes, with overlays for tooltips and dropdowns; frames come out as vertices, indices and draw commands, drawn on the GPU through `gfx` (`ui.gpu`, `examples/ui`) and by a CPU renderer for the tests, which check the two give the same pixels ([User interfaces](User-Interfaces.md)). Left: text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
+| [#78](https://git.philab.io/ryan/bismuth/issues/78) | **Libraries to replace Rust in phosphorus** | In progress. What a long-running server with thousands of connections needs from `std`, shipped as one binary with no shared libraries on the host: an M:N task scheduler on epoll, kqueue and IOCP (tasks get an OS thread each today), mpsc and oneshot channels, a pool for blocking calls (`spawn_blocking`), signals, Unix sockets, streaming HTTP bodies, a `Url` type, QUIC and HTTP/3; TLS without OpenSSL (TLS 1.3, SNI, ALPN) and X.509; ECDSA, Ed25519, X25519, ChaCha20-Poly1305 and BLAKE2; SSH and SFTP; a dynamic JSON `Value` and serde-like attributes; YAML; a bundled SQLite; a VT100 terminal emulator; Win32 bindings, Windows services and D-Bus. |
+| [#79](https://git.philab.io/ryan/bismuth/issues/79) | **SIMD vector types** | In progress. The IR has only scalars, so `vec2`–`vec4` arithmetic runs one lane at a time. Vector types in the IR, packed SSE in the x86-64 backend, and an SLP vectorizer that packs matching scalar operations on adjacent memory. |
+| [#80](https://git.philab.io/ryan/bismuth/issues/80) | **Alias analysis by stride and offset** | In progress. Two elements of one list are addresses at the same base plus multiples of the element size, so a store to one field can't overlap a load of another; knowing that lets invariant loads leave loops (nbody's inner loop). |
+| [#81](https://git.philab.io/ryan/bismuth/issues/81) | **False dependencies of scalar float instructions** | In progress. `sqrtss`, `cvtsi2sd` and friends write only the low lane, so the CPU waits for the register's old value; break the dependency as gcc and LLVM do. |
+| [#82](https://git.philab.io/ryan/bismuth/issues/82) | **Float-heavy benchmarks** | In progress. Matrix multiply, a particle update, spectral norm and a small ray tracer in `bench/`, with C and Rust twins, to measure the optimizer work above. |
+| [#83](https://git.philab.io/ryan/bismuth/issues/83) | **Bounds checks in affine loops** | In progress. When every checked index is affine in the loop variable, test the largest one once before the loop and run a copy without checks, keeping the checked loop otherwise so a panic happens at the same iteration. |
+| [#84](https://git.philab.io/ryan/bismuth/issues/84) | **Loop vectorizer for float lists** | To do, after #79. Innermost counted loops over float lists (`c[j] += a * b[j]`) as vector code with a scalar remainder and a run-time overlap check, with bit-identical results (no reassociation). |
 
-Recently finished: game maths (`std.noise`, distributions and weighted
+Recently finished: precompiled shader binaries and `.bishader` packages
+(#68); the compiler written in Bismuth (#70), which since runs the
+optimizer and instruction selection on every core (#76); Windows
+executables no longer up to seven times larger than Linux ones (#74: a
+function that never returns, such as `panic`, is no longer inlined at
+every bounds check); game maths (`std.noise`, distributions and weighted
 choice in `std.rand`, `std.collision` with a grid and an AABB tree;
 [Game maths](Game-Math.md)); deflate, zlib and gzip (`std.io.compression`, streamed too) and PNG decoding and encoding in `std.gfx.image`, with gzip bodies in the HTTP client; running programs with `std.os.process` (arguments as a
 list with no shell, pipes, exit codes and signals, environment and working
@@ -40,8 +54,9 @@ The standard library gained SQLite (`std.db.sqlite`): the system's
 library loaded at run time, `?` parameters, a prepared-statement cache,
 rows into structs by column name, untyped rows, and transactions that roll
 back unless committed ([Databases with SQLite](Databases.md)). Not yet:
-user-defined SQL functions, the backup and incremental blob APIs, and
-sharing one connection between threads.
+user-defined SQL functions, the backup and incremental blob APIs,
+`sqlite3_interrupt`, and sharing one connection between threads; a
+bundled SQLite is part of #78.
 
 Also new: regular expressions, `std.text.regex`: a Thompson NFA run
 by a lazy DFA, a Pike VM and a bounded backtracker, so every search is
@@ -50,15 +65,22 @@ for later: Unicode classes (`\p{L}`), Unicode-aware `\w` and `\b`, and
 multi-character case folds; backreferences and look-around are left out
 on purpose, as they can't be matched in linear time.
 
+### Known bugs
+
+| Issue | Bug | Where it stands |
+|---|---|---|
+| [#71](https://git.philab.io/ryan/bismuth/issues/71) | **A local returned from an `if`-expression branch is moved out and left empty** | To do. After `let alias = if path.len() > 10 { "x" } else { path };`, `path` reads as empty: a local that a branch yields is moved into the result even when it is used afterwards. |
+| [#75](https://git.philab.io/ryan/bismuth/issues/75) | **Copy warning suggests `view` for a function used as a callback** | To do. Following the advice breaks the build when the function is passed as a value whose type takes the parameter by copy (an HTTP handler, say); ignore the warning there. |
+
 ### Suggested order of the graphics work
 
 1. `std ui` text input and IME (#21; it draws on the GPU since `ui.gpu`)
-2. Renderer slice 3: compute passes, mipmaps, MSAA, parallel translation,
-   a pipeline cache
+2. Renderer slice 3 (#63): compute passes, mipmaps, MSAA, sort keys,
+   parallel translation, a pipeline cache
 
 (Native Wayland, #18, `.app` bundles with Windows resources, #19,
-struct-valued C callbacks on Windows, #20, Bismuth shaders, #17, and
-renderer slice 2, #16, are done.)
+struct-valued C callbacks on Windows, #20, Bismuth shaders, #17,
+renderer slice 2, #16, and precompiled shader binaries, #68, are done.)
 
 ## In the spec, not implemented yet
 
@@ -66,9 +88,9 @@ renderer slice 2, #16, are done.)
 |---|---|
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
 | `net` `codec: .json` and `tickRate` | accepted and reserved; `std.encoding.json` exists, but messages would need every type the binary codec sends (enums with data) to have a JSON form first |
-| HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported) |
-| A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
-| Recovering from a panic in an HTTP handler | a handler panic is fatal |
+| HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported). Streaming bodies and HTTP/3 are part of #78 |
+| A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows. TLS without OpenSSL, with the OS's trust store, is part of #78 |
+| Recovering from a panic in an HTTP handler | a handler panic is fatal (part of #78) |
 | A glTF loader for meshes and scenes | planned in `std.gfx.model`, beside FBX, OBJ and STL, on the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
 | Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
@@ -89,12 +111,17 @@ renderer slice 2, #16, are done.)
   `bic bindgen --check` for CI to catch stale bindings. Later, a decision on
   whether `import c` stays or becomes `bindgen` run at build time.
 - **Tasks on a shared scheduler**: tasks currently each get an OS thread;
-  `parallel for` already uses the shared pool.
+  `parallel for` already uses the shared pool. An M:N scheduler on epoll,
+  kqueue and IOCP is part of #78.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
-- **Performance**: auto-vectorization; on arm64, `tbz`, `ldp`/`stp`
-  pairing of adjacent accesses and LSE atomics; type-based alias analysis
-  turned on once the frontend guarantees it.
+- **Performance**: float code is the focus now: SIMD vector types and an
+  SLP vectorizer (#79), a loop vectorizer (#84), alias analysis by stride
+  and offset (#80), no false dependencies in scalar float instructions
+  (#81), bounds checks hoisted out of affine loops (#83), and benchmarks to
+  measure them (#82). Also: on arm64, `tbz`, `ldp`/`stp` pairing of
+  adjacent accesses and LSE atomics; type-based alias analysis turned on
+  once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 
@@ -115,7 +142,8 @@ renderer slice 2, #16, are done.)
   ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)). Not yet:
   ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
   (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
-  and BLAKE2, and SHA-256 on the CPU's SHA instructions.
+  and BLAKE2, and SHA-256 on the CPU's SHA instructions. ECDSA, Ed25519,
+  X25519, ChaCha20-Poly1305 and BLAKE2 are part of #78.
 
 - **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
   CSV rows and TOML tables into structs by field name, which needs the

@@ -73,7 +73,7 @@ fn main() {
 
 ```bash
 bic run examples/window/main.bi                    # Esc or close the window to quit
-bic run examples/window/main.bi --backend d3d11    # vulkan, d3d11 or metal
+bic run examples/window/main.bi --backend d3d11    # vulkan, d3d12, d3d11 or metal
 bic build --gui --target windows examples/window/main.bi   # no console window on Windows
 bic build --app --icon compiler/assets/bismuth-app.png --target macos examples/window/main.bi   # main.app
 ```
@@ -179,6 +179,8 @@ bic run examples/sprites/main.bi --backend d3d12            # vulkan, d3d12, d3d
 | `dev.image({ width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F`, `Depth32F`; `dev.updateImage`; `dev.readImage` reads a render target back |
 | `dev.sampler({ filter, wrap })` | `.Nearest`/`.Linear`, `.Clamp`/`.Repeat`/`.Mirror` |
 | `dev.pipeline({ vertex, fragment, blend, cull, frontFace, depthCompare, depthWrite, primitive, indexType, colorFormat, depthFormat })` | everything but the resources; formats default to the window's |
+| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that several pipelines share |
+| `gfx.loadShader(path) : ShaderCode ! GfxError` | a stage from a `.bishader` package ([below](#precompiled-shaders-and-shader-packages)) |
 | `dev.bindings({ vertex: [vb], index: ib, images: [img], samplers: [smp] })` | a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
 | `dev.beginPass({ clear, action, color, depth })`, `dev.endPass()` | into the window, or into a render target image |
 | `dev.encoder()` | for the open pass; record on any thread, one encoder per thread |
@@ -186,6 +188,7 @@ bic run examples/sprites/main.bi --backend d3d12            # vulkan, d3d12, d3d
 | `dev.commit()` | submit and present |
 | `dev.destroyBuffer(b)` … `destroyBindings`, `dev.close()` | objects go once the GPU is done with them |
 | `dev.resize(w, h)`, `dev.backend()`, `dev.adapter()`, `dev.width()`, `dev.height()`, `dev.stats()` | |
+| `dev.sourceCompiles()` | how many shaders the device compiled from source, for want of a precompiled binary |
 
 Objects are named by generational 32-bit handles, so a destroyed object's
 handle is refused instead of reaching whatever reuses its slot. A
@@ -245,9 +248,9 @@ fn main() {
   for compute, and `@vertexIndex`, `@globalId` and friends are system
   values.
 - **`core.shader(fn)`** returns a `ShaderCode`: the three compiled forms,
-  the vertex buffers and attributes, and where each binding goes on Vulkan,
-  Metal and Direct3D. `bic shader file.bi -o out` writes the `.spv`,
-  `.metal` and `.hlsl` files for inspection.
+  the precompiled binaries where bic could make them (below), the vertex
+  buffers and attributes, and where each binding goes on Vulkan, Metal and
+  Direct3D.
 - **Built-in shaders** in `std.gfx`: `colorVs`/`colorFs` (colored
   vertices), `spriteVs`/`spriteFs` (textured quads) and `uiVs`/`uiFs` (GUI:
   pixel positions, an atlas, 8-bit colors; what [`std.ui`](User-Interfaces.md)
@@ -258,6 +261,47 @@ fn main() {
 
 The design and the full subset are in
 [`docs/shaders.md`](../docs/shaders.md).
+
+### Precompiled shaders and shader packages
+
+Vulkan takes SPIR-V as it is, but Direct3D and Metal would compile the
+HLSL or MSL text every time the program starts. So `bic build` and
+`bic run` also put each backend's binary in `ShaderCode` when the host
+can make it for the target:
+
+| Backend | Binary | Made when bic runs on | Without it |
+|---|---|---|---|
+| Vulkan | `spirv` | any OS | — |
+| Direct3D 12 and 11 | `dxbc` (shader model 5.0) | Windows (`d3dcompiler_47.dll`) | the HLSL is compiled at load and kept in a shader cache on disk |
+| Metal | `metallib` | macOS with Xcode (`xcrun metal`) | `newLibraryWithSource` at load |
+
+A Windows program built on Windows, or a macOS one built on a Mac,
+compiles no shader when it starts; `dev.sourceCompiles()` stays 0. A
+Windows program cross-built on Linux compiles its HLSL on its first run
+and loads it from the cache after that. bic keeps what it compiled under
+the user's cache folder (`bismuth/shaders`), so a rebuild compiles only
+the stages that changed.
+
+`bic shader file.bi -o dir` writes each stage as `<fn>.bishader`, a
+package with everything `ShaderCode` holds, plus `.spv`, `.metal` and
+`.hlsl` files (and `.dxbc` and `.metallib` where it made them) for tools
+such as spirv-val, RenderDoc or Xcode. `--entry fn` writes one stage.
+`gfx.loadShader` reads a package back, for shaders the program wasn't
+compiled with: mods, tools, hot reload.
+
+```bismuth
+let vs = gfx.loadShader("shaders/waterVs.bishader")?;
+let fs = gfx.loadShader("shaders/waterFs.bishader")?;
+let pip = dev.pipeline({ vertex: vs, fragment: fs })?;
+```
+
+| Variable | Effect |
+|---|---|
+| `BIC_SHADER_BINARIES=0` | bic makes no DXBC or Metal libraries |
+| `BISMUTH_SHADER_BINARIES=0` | the program ignores them and compiles from source, to test that path |
+| `BISMUTH_SHADER_CACHE` | the Direct3D shader cache's folder, or `off`; default `%LOCALAPPDATA%\bismuth\shader-cache` |
+
+Details are in [`docs/shaders.md` §3.1–3.2](../docs/shaders.md#31-precompiled-binaries).
 
 ## Using another graphics library
 
