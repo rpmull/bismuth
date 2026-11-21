@@ -2205,3 +2205,84 @@ fn isShaderStage(view checker.Checker c, int fd) : bool {
     }
     false
 }
+
+// ---------------------------------------------------------------- @allocator
+
+// checkAllocator picks the struct every allocation goes through: the
+// program's @allocator struct, or std's BismuthAllocator for
+// --allocator=bismuth. Its static functions alloc, allocZeroed, realloc
+// and free must have the C library's shapes. c.allocT is the struct, or
+// -1 for the C library's heap.
+fn checkAllocator(ref checker.Checker c) {
+    c.allocT = -1;
+    var found = -1;
+    for m in c.userMods() {
+        for f in c.mFiles[m] {
+            var di = 0;
+            while di < c.tr.count(f) {
+                let d = c.tr.kid(f, di);
+                di += 1;
+                if c.tr.kind[d] != ast.N_STRUCT || !hasAttrNamed(c, d, "allocator") { continue; }
+                if found >= 0 {
+                    ref c.errf(d, "a program has one @allocator: {c.tr.s[found]} is one already");
+                    continue;
+                }
+                found = d;
+            }
+        }
+    }
+    var t = -1;
+    if c.allocOpt == "bismuth" {
+        if found >= 0 {
+            ref c.errf(found, "@allocator {c.tr.s[found]} and --allocator=bismuth both pick the allocator; drop one");
+            return;
+        }
+        t = preludeType(ref c, "BismuthAllocator", -1);
+    } else if found >= 0 {
+        if c.typeParamCount(found) > 0 {
+            ref c.errf(found, "an @allocator struct cannot be generic");
+            return;
+        }
+        t = ref c.instStruct(found, List<int>());
+    } else {
+        return;
+    }
+    let u8p = ref c.ty.mkPtr(types.K_U8);
+    let List<int> size = [types.K_I64];
+    let List<int> ptr = [u8p];
+    let List<int> both = [u8p, types.K_I64];
+    var ok = allocatorFn(ref c, t, found, "alloc", size, u8p, "fn alloc(int size) : *u8");
+    ok = allocatorFn(ref c, t, found, "allocZeroed", size, u8p, "fn allocZeroed(int size) : *u8") && ok;
+    ok = allocatorFn(ref c, t, found, "realloc", both, u8p, "fn realloc(*u8 p, int size) : *u8") && ok;
+    ok = allocatorFn(ref c, t, found, "free", ptr, types.K_VOID, "fn free(*u8 p)") && ok;
+    ref c.drain();
+    if ok { c.allocT = t; }
+}
+
+fn hasAttrNamed(view checker.Checker c, int d, view str name) : bool {
+    var i = 0;
+    while i < c.tr.count2(d) {
+        if c.tr.s[c.tr.kid2(d, i)] == name { return true; }
+        i += 1;
+    }
+    false
+}
+
+// allocatorFn checks that t has the static function name with these
+// parameter types and result.
+fn allocatorFn(ref checker.Checker c, int t, int at, str name, view List<int> params, int ret, str want) : bool {
+    let cs = staticCands(ref c, t, name);
+    if cs.fd.len() == 1 && c.typeParamCount(cs.fd[0]) == 0 {
+        let fi = ref c.instFn(cs.fd[0], cs.env[0], selfFor(cs, 0, t), cs.fd[0]);
+        let ps = c.fiPTypes[fi];
+        var same = ps.len() == 2 * params.len() && c.fiRet[fi] == ret;
+        var i = 0;
+        while same && i < params.len() {
+            same = ps[2 * i] == ast.M_VALUE && ps[2 * i + 1] == params[i];
+            i += 1;
+        }
+        if same { return true; }
+    }
+    ref c.errf(at, "@allocator {c.typeStr(t)} needs the static function `{want}`");
+    false
+}

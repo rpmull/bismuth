@@ -1,5 +1,6 @@
-// rt_misc: arenas (tests/arena_test.go), SQLite without its library
-// (sqlite_test.go) and TLS over loopback (tls_test.go).
+// rt_misc: arenas (tests/arena_test.go), the allocator options, SQLite
+// without its library (sqlite_test.go) and TLS over loopback
+// (tls_test.go).
 
 import std.os;
 import rt;
@@ -76,6 +77,110 @@ fn testArenaSliceStale(ref rt.Ctx c, ref rt.T t) {
     if r2.code == 0 || !r2.out.contains("panic: arena: alloc after free()") {
         ref t.errorf("alloc after free: err={r2.status()}, output:\n{r2.out}");
     }
+}
+
+// ---------------------------------------------------------------- allocators
+
+const ALLOC_PROG = r"fn main() {
+    var xs = List<str>();
+    for i in 0..1000 { ref xs.push(`item {i}`); }
+    let t = spawn count(xs);
+    print(`{await t}`);
+}
+
+fn count(List<str> xs) : int {
+    var n = 0;
+    for x in xs { n += x.len; }
+    n
+}
+";
+
+const ALLOC_OWN = r"@allocator
+struct Counting {
+    fn alloc(int size) : *u8 unsafe {
+        count(0);
+        cMalloc(size)
+    }
+    fn allocZeroed(int size) : *u8 unsafe {
+        count(0);
+        cCalloc(1, size)
+    }
+    fn realloc(*u8 p, int size) : *u8 unsafe {
+        if mem.isNull(p) { count(0); }
+        cRealloc(p, size)
+    }
+    fn free(*u8 p) unsafe {
+        if !mem.isNull(p) { count(1); }
+        cFree(p);
+    }
+}
+
+struct Node { int v; }
+
+fn counts() : *int unsafe { mem.cast<int>(core.static<[2]int>(`test.counts`)) }
+fn count(int i) unsafe { core.atomicAdd(mem.offset(counts(), i), 1); }
+
+fn work() : int {
+    var m = Map<str, List<int>>();
+    var total = 0;
+    for i in 0..200 {
+        var l = List<int>();
+        for k in 0..i % 7 { ref l.push(k); }
+        let key = `key-{i}`;
+        ref m.set(key, l);
+        let n = new Node { v: i };
+        let f = (int x) => x + n.v;
+        total += f(1);
+    }
+    for k, v in m { total += k.len + v.len; }
+    total
+}
+
+fn main() {
+    let a0 = unsafe { counts()[0] };
+    let f0 = unsafe { counts()[1] };
+    let n = work();
+    let a = unsafe { counts()[0] } - a0;
+    let fr = unsafe { counts()[1] } - f0;
+    print(`{n} {a > 400} {a - fr}`);
+}
+";
+
+// --allocator=bismuth sends every allocation to BismuthAllocator (and the
+// C library's malloc is not imported at all), --allocator=c and no flag
+// to the C library; --interp runs with the C library's heap; the flag and
+// an @allocator struct together are an error, as is another allocator.
+fn testAllocatorOption(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    let f = "{dir}/alloc.bi";
+    if !rt.writeText(ref t, f, src(ALLOC_PROG)) { return; }
+    let bi = rt.combined(rt.cmd([c.bic, "ir", "-O0", "--allocator=bismuth", f]));
+    if !bi.ok() || !bi.out.contains("BismuthAllocator.alloc") || !bi.out.contains("BismuthAllocator.free") || bi.out.contains("import func @malloc(") ||
+        bi.out.contains("import func @free(") {
+        ref t.errorf("--allocator=bismuth: the IR should call BismuthAllocator and import no malloc or free ({bi.status()})");
+    }
+    for fl in ["", "--allocator=c"] {
+        var List<str> argv = [c.bic, "ir", "-O0"];
+        if fl != "" { ref argv.push(fl); }
+        ref argv.push(f);
+        let r = rt.combined(rt.cmd(argv));
+        if !r.ok() || !r.out.contains("import func @malloc(") || r.out.contains("BismuthAllocator") {
+            ref t.errorf("[{fl}]: the IR should call the C library's malloc ({r.status()})");
+        }
+    }
+    for fl in ["--allocator=bismuth", "-O0 --allocator=bismuth", "--interp --allocator=bismuth"] {
+        if c.interp && !fl.contains("--interp") { continue; }
+        let r = rt.bicRun(c, dir, fl.split(" "), f, [], []);
+        if !r.ok() || r.out != "7890\n" { ref t.errorf("[{fl}]: {r.status()}\n{r.out}"); }
+    }
+    let own = "{dir}/own.bi";
+    if !rt.writeText(ref t, own, src(ALLOC_OWN)) { return; }
+    let r = rt.bicRun(c, dir, [], own, [], []);
+    if !r.ok() || r.out != "21984 true 0\n" { ref t.errorf("@allocator: {r.status()}\n{r.out}"); }
+    let both = rt.bicRun(c, dir, ["--allocator=bismuth"], own, [], []);
+    if both.code == 0 || !both.out.contains("both pick the allocator") { ref t.errorf("@allocator with --allocator=bismuth: {both.status()}\n{both.out}"); }
+    let bad = rt.bicRun(c, dir, ["--allocator=jemalloc"], f, [], []);
+    if bad.code == 0 || !bad.out.contains("invalid value \"jemalloc\" for flag -allocator") { ref t.errorf("--allocator=jemalloc: {bad.status()}\n{bad.out}"); }
 }
 
 // ---------------------------------------------------------------- sqlite

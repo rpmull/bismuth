@@ -59,6 +59,7 @@ struct Flags {
     bool gui;
     bool app;
     str entry;
+    str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
     List<str> args;
     bool help;      // -h or --help: print the usage
@@ -67,7 +68,7 @@ struct Flags {
 fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", af: app.noAppFlags(), args: List<str>(),
+        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), args: List<str>(),
         help: false,
     }
 }
@@ -77,7 +78,7 @@ fn boolFlag(view str n) : bool {
 }
 
 fn valueFlag(view str n) : bool {
-    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "icon" || n == "app-name" || n == "app-id" ||
+    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
         n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity"
 }
 
@@ -159,6 +160,13 @@ fn parseFlags(view List<str> argv, ref str err) : Flags {
             else if name == "target" { fl.target = val; }
             else if name == "arch" { fl.arch = val; }
             else if name == "entry" { fl.entry = val; }
+            else if name == "allocator" {
+                if val != "c" && val != "bismuth" {
+                    err = "invalid value \"{val}\" for flag -allocator: c (the C library's malloc) or bismuth (BismuthAllocator)";
+                    return fl;
+                }
+                fl.allocator = val == "c" ? "" : val;
+            }
             else if name == "icon" { fl.af.icon = val; }
             else if name == "app-name" { fl.af.name = val; }
             else if name == "app-id" { fl.af.id = val; }

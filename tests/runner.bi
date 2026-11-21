@@ -19,7 +19,7 @@
 //
 //   rt_run.bi       TestRun (tests/run/*.bi against .out), TestErrors
 //                   (tests/errors/*.bi and their "// error:" lines)
-//   rt_misc.bi      arenas, SQLite and TLS (certificates by openssl)
+//   rt_misc.bi      arenas, allocators, SQLite and TLS (certificates by openssl)
 //   rt_cabi.bi      C structs by value both ways, C++ vtables, Win64 under
 //                   Wine; C function pointers (x86-64, arm64 under qemu)
 //   rt_cinterop.bi  examples/particles: libraries per target, bindings,
@@ -155,7 +155,7 @@ fn hostArch(str goos) : str {
 // tests lists every test in the order go test ran them (file by file).
 fn tests() : List<str> {
     var l = List<str>();
-    for n in ["TestArenaSliceStale",
+    for n in ["TestArenaSliceStale", "TestAllocatorOption",
             "TestRun", "TestErrors",
             "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
             "TestCFnPtrStructs",
@@ -176,6 +176,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     if name == "TestRun" { rt_run.testRun(ref c, ref t); }
     else if name == "TestErrors" { rt_run.testErrors(ref c, ref t); }
     else if name == "TestArenaSliceStale" { rt_misc.testArenaSliceStale(ref c, ref t); }
+    else if name == "TestAllocatorOption" { rt_misc.testAllocatorOption(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
