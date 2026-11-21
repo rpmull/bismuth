@@ -1158,7 +1158,12 @@ fn pickSlot(ref checker.Checker c, int xt, int ix) : int {
 }
 
 fn checkIntArg(ref checker.Checker c, int e) {
-    let t = check(ref c, e, types.K_I64);
+    var t = check(ref c, e, types.K_I64);
+    if t == types.K_UINT {
+        // an untyped constant expression (N - 1 for a const N) is an int
+        setLitType(ref c, e, types.K_I64);
+        t = types.K_I64;
+    }
     if !c.ty.isInt(t) {
         ref c.errf(e, "index must be an integer, got {c.typeStr(t)}");
         return;
