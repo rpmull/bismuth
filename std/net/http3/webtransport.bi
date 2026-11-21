@@ -91,7 +91,7 @@ fn findSession(*Box b, int id) : *SessionBox unsafe {
             return s;
         }
         if b[0].closed || core.nowNanos() >= deadline || core.taskCancelled() { break; }
-        core.syncWaitFor(b[0].sync, 20000000);
+        let w = quic.waitSlice(b[0].sync, 0);
     }
     unlockBox(b);
     mem.null<SessionBox>()
@@ -252,7 +252,7 @@ struct Session {
                 unlockBox(b);
                 return H3Error.QuicError(quic.QuicError.Timeout);
             }
-            core.syncWaitFor(b[0].sync, 20000000);
+            let w = quic.waitSlice(b[0].sync, 0);
         }
     }
 
@@ -308,7 +308,7 @@ struct Session {
                 unlockBox(b);
                 return H3Error.QuicError(quic.QuicError.Timeout);
             }
-            core.syncWaitFor(b[0].sync, 20000000);
+            let w = quic.waitSlice(b[0].sync, 0);
         }
     }
 

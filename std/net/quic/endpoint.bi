@@ -70,7 +70,9 @@ struct EpBox {
 // waitSlice waits on a monitor whose lock is held, at most until
 // deadline (0: no limit) and at most one slice: 0 when woken or the slice
 // ended (check the condition again), 1 at the deadline, 2 when the task
-// was cancelled.
+// was cancelled. Every wait of std.net.quic and std.net.http3 comes here
+// (blocking the thread on the condition, as Chan's waits do): a runtime
+// that parks tasks instead has this one function to change.
 fn waitSlice(view Sync s, int deadline) : int unsafe {
     if core.taskCancelled() { return 2; }
     var ns = WAIT_SLICE;

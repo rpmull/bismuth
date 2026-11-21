@@ -634,7 +634,7 @@ fn waitSettings(*Box b, Duration d) : bool unsafe {
     lockBox(b);
     while !b[0].gotSettings && !b[0].closed && core.nowNanos() < deadline {
         if core.taskCancelled() { break; }
-        core.syncWaitFor(b[0].sync, 20000000);
+        let w = quic.waitSlice(b[0].sync, 0);
     }
     let ok = b[0].gotSettings;
     unlockBox(b);
