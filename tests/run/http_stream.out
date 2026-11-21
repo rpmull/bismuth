@@ -1,0 +1,50 @@
+chunked upload: 200 got 170 bytes, sum 14100, length -1
+sized upload: 200 got 20 bytes, sum 2060, length 20
+plain body to a streamed route: got 10 bytes, sum 994, length 10
+expect 100-continue: got 23 bytes, sum 2043, length 23
+answered before the body: 403 not reading that
+streamed upload over the limit: 413
+client still works: hello after
+countdown: 200 chunked chunked length -1
+  read 5...4...3...2...1...liftoff
+sized: length 1000 read 1000 done true
+download: 3000000 bytes saved, file 3000000 bytes, same true
+gzip decoded as it streams: true encoding now null
+asked for gzip itself: gzip true
+sse: text/event-stream no-cache
+  event [] id 1 retry 0 data first
+  event [update] id 2 retry 1500 data two|lines
+  event [] id 2 retry 0 data third
+  end, last id 2, error null
+after streamed bodies: hello reused
+upgrade: 101 Switching Protocols ok true upgrade x-echo
+  echo one|echo two|
+no upgrade: 426 ok false upgrade to x-echo
+tunnel: 200 Connection Established ok true
+  THROUGH THE TUNNEL
+websocket through the proxy: Message.Text("upstream: hi")
+pipelined: 2 responses, in order true
+half-closed client: HTTP/1.1 200 OK body true
+header order and case: Host=x | X-B=1 | x-a=2 | X-B=3 | CONNECTION=close
+chunked request with a trailer: buffered 11: hello worl
+100 when the handler reads: HTTP/1.1 100 Continue
+  then HTTP/1.1 200 OK
+long header: HTTP/1.1 431 Request Header Fields Too Large
+long target: HTTP/1.1 414 URI Too Long
+too many fields: HTTP/1.1 431 Request Header Fields Too Large
+body over the limit: HTTP/1.1 413 Content Too Large
+chunked over the limit: HTTP/1.1 413 Content Too Large
+both framings: HTTP/1.1 400 Bad Request
+bad length: HTTP/1.1 400 Bad Request
+two lengths: HTTP/1.1 400 Bad Request
+unknown coding: HTTP/1.1 400 Bad Request
+bad expectation: HTTP/1.1 417 Expectation Failed
+folded field: HTTP/1.1 400 Bad Request
+space before colon: HTTP/1.1 400 Bad Request
+no Host: HTTP/1.1 400 Bad Request
+HTTP/2.0 line: HTTP/1.1 505 HTTP Version Not Supported
+relative target: HTTP/1.1 400 Bad Request
+total timeout: HttpError.Timeout
+redirect refused by policy: 302 /blocked
+followed by default: should not get here
+server stopped: Ok

@@ -9,12 +9,18 @@
 @cname("recv") extern c fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int;
 @cname("sendto") extern c fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int;
 @cname("recvfrom") extern c fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int;
-@cname("close") extern c fn c_close(i32 fd) : i32;
+@cname("close") extern c fn closeRaw(i32 fd) : i32;
 @cname("setsockopt") extern c fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32;
 @cname("getaddrinfo") extern c fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32;
 @cname("freeaddrinfo") extern c fn c_freeaddrinfo(*u8 res);
 @cname("poll") extern c fn c_poll(*u8 fds, u64 n, i32 timeout) : i32;
 @cname("getsockname") extern c fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32;
+
+// c_close closes a socket, first waking any task waiting on it.
+fn c_close(i32 fd) : i32 unsafe {
+    core.pollClose(int(fd));
+    closeRaw(fd)
+}
 
 // struct pollfd: i32 fd, i16 events, i16 revents
 const POLLFD_SIZE = 8;

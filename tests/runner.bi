@@ -163,7 +163,7 @@ fn tests() : List<str> {
             "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
             "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
             "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
-            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestUIFrameGPU", "TestUIDrawGPU",
+            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestUIFrameGPU", "TestUIDrawGPU",
             "TestSelfHost", "TestSelfHostExpectations",
             "TestSqliteNoLib", "TestSqliteCrossBuilds",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
@@ -202,6 +202,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestComputeShaderGPU" { rt_gpu.testComputeShaderGPU(ref c, ref t); }
     else if name == "TestDrawShadersGPU" { rt_gpu.testDrawShadersGPU(ref c, ref t); }
     else if name == "TestGfxDrawGPU" { rt_gpu.testGfxDrawGPU(ref c, ref t); }
+    else if name == "TestGfxMoreGPU" { rt_gpu.testGfxMoreGPU(ref c, ref t); }
     else if name == "TestUIFrameGPU" { rt_gpu.testUIFrameGPU(ref c, ref t); }
     else if name == "TestUIDrawGPU" { rt_gpu.testUIDrawGPU(ref c, ref t); }
     else if name == "TestWindowsImages" { rt_targets.testWindowsImages(ref c, ref t); }

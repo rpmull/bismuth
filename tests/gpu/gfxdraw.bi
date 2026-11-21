@@ -299,8 +299,29 @@ fn checks(gfx.Device dev) {
     }
     px = dev.readImage(rt).expect("readImage");
     check(pixel(px, S, 8, 8) == [255, 0, 0, 255], "destroying objects the frames in flight use");
+    // 16-bit indices: a quad over the whole target from four corners
+    let List<u16> idx16 = [0, 1, 2, 0, 2, 3];
+    var corners = List<gfx.ColorVertex>();
+    for c in [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)] {
+        ref corners.push(gfx.ColorVertex { pos: vec3(c.x, c.y, 0.0), color: vec4(0.0, 1.0, 0.0, 1.0) });
+    }
+    let cvb = dev.buffer({ usage: .Vertex, data: gfx.bytes(corners) }).expect("vertex buffer");
+    let ib16 = dev.buffer({ usage: .Index, data: gfx.bytes(idx16) }).expect("16-bit index buffer");
+    let bind16 = dev.bindings({ vertex: [cvb], index: ib16 }).expect("bindings");
+    let pip16 = dev.pipeline({ vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8, indexType: .U16 }).expect("pipeline");
+    dev.beginPass({ color: rt, clear: gfx.rgba(0.0, 0.0, 0.0, 0.0) });
+    enc = dev.encoder();
+    ref enc.setBindings(bind16);       // before the pipeline: the index type comes from it
+    ref enc.setPipeline(pip16);
+    ref enc.setUniforms(0, id);
+    ref enc.drawIndexed(6);
+    dev.endPass();
+    dev.commit();
+    px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, S, 1, 1) == [0, 255, 0, 255] && pixel(px, S, 14, 14) == [0, 255, 0, 255], "16-bit indices");
+
     let st = dev.stats();
-    check(st.passes == 1 && st.draws == 200 && st.encoders == 1, "stats");
+    check(st.passes == 1 && st.draws == 1 && st.encoders == 1, "stats");
 }
 
 // sameShader compares a loaded package with the stage this program was
