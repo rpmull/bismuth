@@ -190,7 +190,13 @@ fn constEval(ref checker.Checker c, int e) : int {
 }
 
 // f64ToInt truncates toward zero as Go's int64(f) does for values in range.
-fn f64ToInt(f64 f) : int { int(f) }
+fn f64ToInt(f64 f) : int { lexprGoInt(f) }
+
+fn lexprGoInt(f64 f) : int {
+    let f64 lim = 9223372036854775807.0;
+    if f != f || f >= lim || f < -lim { return -9223372036854775807 - 1; }
+    int(f)
+}
 
 fn constBinary(ref checker.Checker c, view str op, int l, int r) : int {
     let lk = c.cvKind[l];

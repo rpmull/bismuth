@@ -361,7 +361,7 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
     }
     if k == ast.N_FLOAT {
         let f = floatLitVal(L, e);
-        return numConst(ref L, f, int(f), t, true);
+        return numConst(ref L, f, goInt(f), t, true);
     }
     if k == ast.N_BOOL { return lower.lv(ref L.iconst(ir.I1, if L.c.tr.a[e] == 1 { 1 } else { 0 }), false, false); }
     if k == ast.N_CHAR { return lower.lv(ref L.iconst(ir.I32, L.c.tr.a[e]), false, false); }
@@ -465,6 +465,14 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
     lower.lv(ref L.i64(0), false, false)
 }
 
+// goInt is Go's int64(f) on x86-64: truncation, and the indefinite
+// integer (minimum int64) when f is out of range or NaN.
+fn goInt(f64 f) : int {
+    let f64 lim = 9223372036854775807.0;
+    if f != f || f >= lim || f < -lim { return -9223372036854775807 - 1; }
+    int(f)
+}
+
 // uintToF64 is float64(uint64(v)).
 fn uintToF64(int v) : f64 {
     if v >= 0 { return f64(v); }
@@ -511,7 +519,7 @@ fn numConst(ref lower.Lower L, f64 f, int i, int t0, bool isF) : lower.Lval {
         let fv = if isF { f } else { f64(i) };
         return lower.lv(ref L.fconst(st, fv), false, false);
     }
-    let iv = if isF { int(f) } else { i };
+    let iv = if isF { goInt(f) } else { i };
     lower.lv(ref L.iconst(st, iv), false, false)
 }
 
@@ -752,7 +760,9 @@ fn formatToStr(ref lower.Lower L, int t, int p) : int {
 
 // fmtInto formats the value at p (type t) into the StrBuf at sb.
 fn fmtInto(ref lower.Lower L, int sb, int t, int p, int spec, bool quoted) {
-    let q = ref L.iconst(ir.I1, if quoted { 1 } else { 0 });
+    // Go makes the false constant first and replaces it when quoted
+    var q = ref L.iconst(ir.I1, 0);
+    if quoted { q = ref L.iconst(ir.I1, 1); }
     let v = L.c.ty.numBase(t);
     let k = L.c.ty.kind[v];
     if k == types.T_PRIM {

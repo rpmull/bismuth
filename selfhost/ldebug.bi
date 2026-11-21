@@ -22,7 +22,8 @@ fn irPos(ref lower.Lower L, int node) : int {
 // returns the previous one.
 fn setPos(ref lower.Lower L, int node) : int {
     let old = L.fs.pos;
-    if node >= 0 { L.fs.pos = irPos(ref L, node); }
+    // lowering's own place nodes have no position (Go's placeExpr)
+    if node >= 0 && L.c.tr.kind[node] != ast.N_PLACE { L.fs.pos = irPos(ref L, node); }
     old
 }
 

@@ -1194,6 +1194,7 @@ fn patResult(ref checker.Checker c, bool catchAll, int vidx, bool isNull, int bv
 fn patLitExpr(ref checker.Checker c, int p) : int {
     let k = c.tr.kind[p];
     if k == ast.N_PLIT { return c.tr.a[p]; }
+    if k == ast.N_PINT && c.tr.e[p] >= 0 { return c.tr.e[p]; }
     var x = -1;
     if k == ast.N_PSTR {
         x = ref c.tr.node(ast.N_STR, c.tr.pos[p]);
@@ -1284,8 +1285,8 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         if !isIntT(c, lt) && lt != types.K_CHAR && !isFloatT(c, lt) {
             ref c.errf(p, "range patterns need a numeric or char scrutinee, not {c.typeStr(st)}");
         }
-        let lo = patBoundExpr(ref c, p, c.tr.a[p]);
-        let hi = patBoundExpr(ref c, p, c.tr.b[p]);
+        let lo = if c.tr.d[p] >= 0 { c.tr.d[p] } else { patBoundExpr(ref c, p, c.tr.a[p]) };
+        let hi = if c.tr.e[p] >= 0 { c.tr.e[p] } else { patBoundExpr(ref c, p, c.tr.b[p]) };
         c.nRef[p] = lo;
         c.nRef2[p] = hi;
         cexpr.check(ref c, lo, lt);

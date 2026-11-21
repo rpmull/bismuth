@@ -1551,11 +1551,11 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         let tmp = ref L.alloca(24, 8);
         let a0 = fa(ref L, call, 0);
         ref L.store(tmp, a0);
-        let a1 = fa(ref L, call, 1);
         let p8 = ref L.ptrAdd(tmp, 8);
+        let a1 = fa(ref L, call, 1);
         ref L.store(p8, a1);
-        let a2 = fa(ref L, call, 2);
         let p16 = ref L.ptrAdd(tmp, 16);
+        let a2 = fa(ref L, call, 2);
         ref L.store(p16, a2);
         return owned(tmp);
     }

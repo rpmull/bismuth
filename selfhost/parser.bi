@@ -1194,19 +1194,26 @@ impl Parser {
             return ref tr.node(ast.N_PNULL, ps);
         }
         if k == lexer.T_INT || k == lexer.T_CHAR || (k == lexer.P_MINUS && self.kindAt(1) == lexer.T_INT) {
-            let v = ref self.patValue(ref tr);
-            let isChar = self.patIsChar;
+            // the value, and (in e, and d for a range's low bound) the
+            // literal as the expression Go parses
+            let lo = ref self.unary(ref tr);
+            let v = patNodeValue(tr, lo);
+            let isChar = tr.kind[lo] == ast.N_CHAR;
             if self.kind() == lexer.P_DOTDOT || self.kind() == lexer.P_DOTDOTEQ {
                 let n = ref tr.node(ast.N_PRANGE, ps);
                 tr.c[n] = if self.kind() == lexer.P_DOTDOTEQ { 1 } else { 0 };
                 ref self.adv();
                 tr.a[n] = v;
-                tr.b[n] = ref self.patValue(ref tr);
+                let hi = ref self.unary(ref tr);
+                tr.b[n] = patNodeValue(tr, hi);
+                tr.d[n] = lo;
+                tr.e[n] = hi;
                 tr.f[n] = if isChar { 1 } else { 0 };
                 return n;
             }
             let n = ref tr.node(ast.N_PINT, ps);
             tr.a[n] = v;
+            tr.e[n] = lo;
             tr.f[n] = if isChar { 1 } else { 0 };
             return n;
         }
@@ -2046,4 +2053,13 @@ fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks
         util.die("{fileName}:{ast.lineColOf(src, p.arrowOff)}: error: functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } ({p.arrows} function(s) in this file; bic fmt --fix -w rewrites them)");
     }
     m
+}
+
+// patNodeValue is the value of a pattern literal: an integer, a negated
+// integer or a character.
+fn patNodeValue(view ast.Ast tr, int n) : int {
+    let k = tr.kind[n];
+    if k == ast.N_INT || k == ast.N_CHAR { return tr.a[n]; }
+    if k == ast.N_UNARY && tr.a[n] == lexer.P_MINUS && tr.kind[tr.b[n]] == ast.N_INT { return -tr.a[tr.b[n]]; }
+    0
 }
