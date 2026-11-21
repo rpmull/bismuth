@@ -982,6 +982,29 @@ impl Checker {
         s
     }
 
+    // checkDupMembers reports a field (of struct d) or variant (of enum d)
+    // declared twice, at the declaration; resolveStruct and resolveEnum
+    // then keep only the first.
+    fn checkDupMembers(ref self, int d) {
+        let isEnum = self.tr.kind[d] == ast.N_ENUM;
+        var seen = util.StrMap.new();
+        var i = 0;
+        while i < self.tr.count(d) {
+            let x = self.tr.kid(d, i);
+            i += 1;
+            if !isEnum && (self.tr.kind[x] != ast.N_FIELDDECL || self.tr.s[x] == "") { continue; }
+            let n = self.tr.s[x];
+            let old = seen.get(n);
+            if old >= 0 {
+                let what = if isEnum { "variant" } else { "field" };
+                let kind = if isEnum { "enum" } else { "struct" };
+                ref self.errf(x, "duplicate {what} {n} in {kind} {self.tr.s[d]} (first declared at {self.posStr(old)})");
+                continue;
+            }
+            ref seen.put(n, x);
+        }
+    }
+
     // collect declares a module's top-level names and registers its impls.
     fn collect(ref self, int m) {
         self.mScope[m] = ref self.newScope(self.prelude);
@@ -1001,6 +1024,7 @@ impl Checker {
                     let s = ref self.declSym(m, self.tr.s[d], S_TYPE, d);
                     self.syTypeDecl[s] = d;
                     ref self.lintName(d, self.tr.s[d], "type");
+                    ref self.checkDupMembers(d);
                     // methods written in the body form an impl of the struct
                     var any = false;
                     var i = 0;
@@ -1020,6 +1044,7 @@ impl Checker {
                     let s = ref self.declSym(m, self.tr.s[d], S_TYPE, d);
                     self.syTypeDecl[s] = d;
                     ref self.lintName(d, self.tr.s[d], "type");
+                    ref self.checkDupMembers(d);
                     var i = 0;
                     while i < self.tr.count(d) {
                         let v = self.tr.kid(d, i);
@@ -1982,6 +2007,8 @@ impl Checker {
                     continue;
                 }
             }
+            // a duplicate field, reported by checkDupMembers
+            if self.ty.field(s, self.tr.s[fd]) >= 0 { continue; }
             let f = ref self.ty.newField(self.tr.s[fd], ft, s);
             self.ty.fPriv[f] = self.tr.f[fd] & ast.FD_PRIV != 0;
             self.ty.fDefault[f] = self.tr.b[fd];
@@ -2276,6 +2303,11 @@ impl Checker {
         var i = 0;
         while i < self.tr.count(d) {
             let vd = self.tr.kid(d, i);
+            if self.ty.variant(e, self.tr.s[vd]) >= 0 {
+                // a duplicate variant, reported by checkDupMembers
+                i += 1;
+                continue;
+            }
             let v = ref self.ty.newVariant(self.tr.s[vd], i, e);
             if self.tr.a[vd] >= 0 {
                 let ft = ref self.resolveType(self.tr.a[vd]);
