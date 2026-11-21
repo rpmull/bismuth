@@ -11,7 +11,7 @@ import mopt.cfg;
 import mopt.alias;
 import mopt.sroa;
 
-fn gvnPass(ref opt.Ctx c, ref ir.Func f) : bool {
+fn gvnPass(view opt.Ctx c, ref ir.Func f) : bool {
     cfg.removeUnreachable(ref f);
     opt.copyElim(ref f);
     let dom = analysis.dominators(f);

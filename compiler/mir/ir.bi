@@ -485,6 +485,12 @@ struct Func {
     List<bool> dvRef;
     List<int> dbgVar;
     List<int> dbgVal;
+
+    // optimizer state while the function is out of the module (mopt):
+    // SROA made it reinterpret memory across type classes; devirtualization
+    // left direct calls worth inlining
+    bool punned;
+    bool devirted;
 }
 
 fn emptyFunc(str name, view List<int> params, int ret) : Func {
@@ -499,7 +505,7 @@ fn emptyFunc(str name, view List<int> params, int ret) : Func {
         bKind: List<int>(), bValues: List<List<int>>(), bControls: List<List<int>>(), bSuccs: List<List<int>>(), bPreds: List<List<int>>(),
         bSwitchVals: List<List<int>>(), bLikely: List<int>(), bPos: List<int>(),
         dvName: List<str>(), dvType: List<int>(), dvPos: List<int>(), dvParam: List<int>(), dvSlot: List<int>(), dvRef: List<bool>(),
-        dbgVar: List<int>(), dbgVal: List<int>(),
+        dbgVar: List<int>(), dbgVal: List<int>(), punned: false, devirted: false,
     }
 }
 

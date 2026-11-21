@@ -30,7 +30,7 @@ fn runPass(ref ir.Module m, view str name) : str {
     while i < c.m.funcs.len() {
         if opt.defined(c.m.funcs[i]) {
             var f = opt.takeFunc(ref c, i);
-            opt.dispatch(ref c, ref f, p);
+            opt.dispatch(c, ref f, p);
             let e = verify.verifyFunc(f);
             opt.putFunc(ref c, i, ref f);
             if e != "" {

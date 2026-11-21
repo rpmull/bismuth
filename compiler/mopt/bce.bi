@@ -545,7 +545,7 @@ fn upperS(ref Prover pr, view ir.Func f, int b, int x, view List<Fact> extra, in
 fn b2i(bool b) : int { if b { 1 } else { 0 } }
 
 // bcePass folds provably constant integer comparisons (see above).
-fn bcePass(ref opt.Ctx c, ref ir.Func f) : bool {
+fn bcePass(view opt.Ctx c, ref ir.Func f) : bool {
     cfg.removeUnreachable(ref f);
     opt.copyElim(ref f);
     var pr = newProver(f);

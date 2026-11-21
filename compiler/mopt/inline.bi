@@ -149,7 +149,7 @@ fn cycleVisit(view ir.Func f, ref List<int> state, int b) : bool {
 
 // devirt turns indirect calls through a known function address into
 // direct calls.
-fn devirt(ref opt.Ctx c, ref ir.Func f) : bool {
+fn devirt(view opt.Ctx c, ref ir.Func f) : bool {
     opt.copyElim(ref f);
     var changed = false;
     let bs = f.blocks;
@@ -370,7 +370,7 @@ fn inlineModule(ref opt.Ctx c) : bool {
             var f = opt.takeFunc(ref c, fi);
             if inlineInto(ref c, ref f, ref g, bud) {
                 changed = true;
-                opt.cleanup(ref c, ref f, false);
+                opt.cleanup(c, ref f, false);
             }
             opt.putFunc(ref c, fi, ref f);
         }
@@ -713,7 +713,7 @@ fn globalWritten(view ir.Func f, int p, view analysis.UseInfo u) : bool {
 
 // recursiveInline inlines a small directly self-recursive function into
 // itself a few levels deep.
-fn recursiveInline(ref opt.Ctx c, ref ir.Func f) : bool {
+fn recursiveInline(view opt.Ctx c, ref ir.Func f) : bool {
     if f.noInline || !opt.defined(f) { return false; }
     var depth = 3;
     var limit = 40;

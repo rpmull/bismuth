@@ -2005,7 +2005,7 @@ impl Parser {
                         q += 1;
                     }
                 }
-                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: self.soft, rel: self.nested, relLine: rl, relCol: rc };
+                var sub = Parser { t: mem.take(toks), p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: self.soft, rel: self.nested, relLine: rl, relCol: rc };
                 // Go reports the interpolation's lexing errors at their
                 // positions in its text
                 var k2 = 0;
@@ -2322,7 +2322,7 @@ fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src, bool allowTick
         toks = lexer.lex(fileName, src, allowTicks);
     }
     var p = Parser {
-        t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false,
+        t: mem.take(toks), p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false,
         arrows: 0, arrowOff: 0, nested: false, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(),
         arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: soft, rel: false, relLine: 0, relCol: 0,
     };

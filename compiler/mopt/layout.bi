@@ -7,7 +7,7 @@ import mopt.opt;
 
 // likelyHints marks branches whose one side can only end in a noreturn
 // call or Unreachable as unlikely to take that side.
-fn likelyHints(ref opt.Ctx c, ref ir.Func f) : bool {
+fn likelyHints(view opt.Ctx c, ref ir.Func f) : bool {
     let cold = coldBlocks(c, f);
     var changed = false;
     for b in f.blocks {
@@ -226,7 +226,7 @@ fn placeConsts(ref ir.Func f) : bool {
 
 // layoutPass orders f.blocks for straight-line fallthrough with cold
 // blocks last (Go's Layout).
-fn layoutPass(ref opt.Ctx c, ref ir.Func f) : bool {
+fn layoutPass(view opt.Ctx c, ref ir.Func f) : bool {
     let cold = coldBlocks(c, f);
     var seen = util.bools(f.numBlocks(), false);
     var post = List<int>();

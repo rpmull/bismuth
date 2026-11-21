@@ -21,7 +21,7 @@ struct Site {
 
 fn isSelf(view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_CALL && f.vSym[v] == f.name && inline.sigCompatible(f, f, v) }
 
-fn tailRec(ref opt.Ctx c, ref ir.Func f) : bool {
+fn tailRec(view opt.Ctx c, ref ir.Func f) : bool {
     if f.sig.variadic || f.sig.retStruct || f.sig.retMem { return false; }
     dupReturns(ref f);
     var sites = List<Site>();

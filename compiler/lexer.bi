@@ -672,7 +672,7 @@ impl Lexer {
 fn lex(str name, str src, bool allowTicks) : Tokens {
     var lx = newLexer(name, src, false);
     ref lx.run(allowTicks);
-    lx.toks
+    mem.take(lx.toks)
 }
 
 fn newLexer(str name, str src, bool soft) : Lexer {
@@ -704,7 +704,7 @@ fn lexAll(str name, str src, bool allowTicks, ref List<int> offs, ref List<str> 
     ref lx.run(allowTicks);
     offs = lx.errOffs;
     msgs = lx.errMsgs;
-    lx.toks
+    mem.take(lx.toks)
 }
 
 // runeAt decodes the UTF-8 rune at s[i] (0xFFFD and width 1 for a bad byte).

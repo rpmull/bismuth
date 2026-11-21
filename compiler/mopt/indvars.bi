@@ -13,7 +13,7 @@ import mir.analysis;
 import mopt.opt;
 import mopt.loops;
 
-fn indVarExits(ref opt.Ctx c, ref ir.Func f) : bool {
+fn indVarExits(view opt.Ctx c, ref ir.Func f) : bool {
     let lc = loops.newLoopCtx(ref f);
     var changed = false;
     var l = 0;

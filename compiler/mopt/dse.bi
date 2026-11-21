@@ -10,7 +10,7 @@ import mopt.opt;
 import mopt.cfg;
 import mopt.alias;
 
-fn dsePass(ref opt.Ctx c, ref ir.Func f) : bool {
+fn dsePass(view opt.Ctx c, ref ir.Func f) : bool {
     cfg.removeUnreachable(ref f);
     opt.copyElim(ref f);
     var ai = alias.newInfo(c, f);

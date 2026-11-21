@@ -8,7 +8,7 @@ import mir.analysis;
 import mopt.opt;
 import mopt.alias;
 
-fn callSlot(ref opt.Ctx c, ref ir.Func f) : bool {
+fn callSlot(view opt.Ctx c, ref ir.Func f) : bool {
     let u = analysis.users(f);
     var haveDom = false;
     var dom = analysis.emptyDom();

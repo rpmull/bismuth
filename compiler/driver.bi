@@ -277,7 +277,7 @@ fn main() {
     if timing { t0 = phase("check", t0); }
     var m = ir.newModule();
     if !c.hasErrors() {
-        var L = lower.newLower(c);
+        var L = lower.newLower(ref c);
         if prof.unchecked { L.checks = false; }
         if prof.g { L.debug = true; }
         ref L.lowerModule();

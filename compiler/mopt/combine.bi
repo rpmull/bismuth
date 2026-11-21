@@ -9,7 +9,7 @@ import mopt.opt;
 import mopt.alias;
 
 // instCombine applies the rules until a fixed point.
-fn instCombine(ref opt.Ctx c, ref ir.Func f) : bool {
+fn instCombine(view opt.Ctx c, ref ir.Func f) : bool {
     opt.copyElim(ref f);
     var changed = false;
     var sweep = 0;
@@ -21,7 +21,7 @@ fn instCombine(ref opt.Ctx c, ref ir.Func f) : bool {
             while i < f.bValues[b].len() {
                 let v = f.bValues[b][i];
                 if f.vBlock[v] == b && f.vOp[v] != ir.OP_COPY {
-                    if combine(ref c, ref f, v) { ch = true; }
+                    if combine(c, ref f, v) { ch = true; }
                 }
                 i += 1;
             }
@@ -61,7 +61,7 @@ fn kc(ref ir.Func f, int t, int x) : int { eval.constOfBits(ref f, t, eval.mask(
 
 fn ucmpLess(int a, int b) : bool { eval.ult(a, b) }
 
-fn combine(ref opt.Ctx c, ref ir.Func f, int v) : bool {
+fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     let t = f.vType[v];
     let op = f.vOp[v];
     let na = f.vArgs[v].len();
@@ -538,7 +538,7 @@ fn combine(ref opt.Ctx c, ref ir.Func f, int v) : bool {
             return true;
         }
     } else if op == ir.OP_LOAD {
-        let r = loadConstGlobal(ref c, ref f, v);
+        let r = loadConstGlobal(c, ref f, v);
         if r >= 0 {
             ref f.becomeCopy(v, r);
             return true;
@@ -763,7 +763,7 @@ fn setB(ref ir.Func f, int v, bool b) : bool {
 
 // loadConstGlobal folds a load from a read-only global at a constant
 // offset (-1 if it can't).
-fn loadConstGlobal(ref opt.Ctx c, ref ir.Func f, int v) : int {
+fn loadConstGlobal(view opt.Ctx c, ref ir.Func f, int v) : int {
     var off = 0;
     var ok = true;
     let base = alias.ptrBaseOff(f, f.vArgs[v][0], ref off, ref ok);

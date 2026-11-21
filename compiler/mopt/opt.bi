@@ -190,10 +190,12 @@ fn putFunc(ref Ctx c, int i, ref ir.Func f) {
 }
 
 // runSroa runs SROA and records punning it introduces.
-fn runSroa(ref Ctx c, ref ir.Func f) : bool {
+fn runSroa(view Ctx c, ref ir.Func f) : bool {
     var pun = false;
-    let ch = sroa.sroa(ref f, ref pun, c.typeBasedAlias && !c.isPunning(f.name));
-    if pun { ref c.markPunning(f.name); }
+    let ch = sroa.sroa(ref f, ref pun, c.typeBasedAlias && !c.isPunning(f.name) && !f.punned);
+    // recorded on f, and in c once the functions are back in the module
+    // (mergePunning): passes on f run while other functions are out too
+    if pun && c.typeBasedAlias { f.punned = true; }
     ch
 }
 
@@ -270,45 +272,41 @@ fn passByName(view str s) : int {
 }
 
 // dispatch runs function pass p on f.
-fn dispatch(ref Ctx c, ref ir.Func f, int p) : bool {
+fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
     match p {
         0 => copyElim(ref f),
         1 => dce(ref f),
-        2 => cfg.simplifyCFG(ref c, ref f),
+        2 => cfg.simplifyCFG(c, ref f),
         3 => mem2reg.mem2Reg(ref f),
-        4 => runSroa(ref c, ref f),
+        4 => runSroa(c, ref f),
         5 => sccp.sccpPass(ref f),
-        6 => combine.instCombine(ref c, ref f),
-        7 => gvn.gvnPass(ref c, ref f),
-        8 => dse.dsePass(ref c, ref f),
-        9 => loops.licm(ref c, ref f),
-        10 => bce.bcePass(ref c, ref f),
-        11 => loops.loopRotate(ref c, ref f),
-        12 => loops.unroll(ref c, ref f),
-        13 => tailrec.tailRec(ref c, ref f),
-        14 => callslot.callSlot(ref c, ref f),
-        15 => promote.promotePass(ref c, ref f),
-        16 => inline.devirt(ref c, ref f),
-        17 => layout.likelyHints(ref c, ref f),
+        6 => combine.instCombine(c, ref f),
+        7 => gvn.gvnPass(c, ref f),
+        8 => dse.dsePass(c, ref f),
+        9 => loops.licm(c, ref f),
+        10 => bce.bcePass(c, ref f),
+        11 => loops.loopRotate(c, ref f),
+        12 => loops.unroll(c, ref f),
+        13 => tailrec.tailRec(c, ref f),
+        14 => callslot.callSlot(c, ref f),
+        15 => promote.promotePass(c, ref f),
+        16 => inline.devirt(c, ref f),
+        17 => layout.likelyHints(c, ref f),
         18 => layout.placeConsts(ref f),
-        19 => cfg.ifConvert(ref c, ref f),
+        19 => cfg.ifConvert(c, ref f),
         20 => loops.loopSimplify(ref f),
-        21 => loops.strengthReduce(ref c, ref f),
-        22 => cfg.formSwitches(ref c, ref f),
-        23 => layout.layoutPass(ref c, ref f),
-        24 => deadloop.deleteDeadLoops(ref c, ref f),
-        25 => indvars.indVarExits(ref c, ref f),
-        _ => inline.recursiveInline(ref c, ref f),
+        21 => loops.strengthReduce(c, ref f),
+        22 => cfg.formSwitches(c, ref f),
+        23 => layout.layoutPass(c, ref f),
+        24 => deadloop.deleteDeadLoops(c, ref f),
+        25 => indvars.indVarExits(c, ref f),
+        _ => inline.recursiveInline(c, ref f),
     }
 }
 
 // run applies a pass and handles verification / tracing.
-fn run(ref Ctx c, ref ir.Func f, int p) : bool {
-    c.curPass = passName(p);
-    c.curFunc = f.name;
-    let ch = dispatch(ref c, ref f, p);
-    c.curPass = "";
-    c.curFunc = "";
+fn run(view Ctx c, ref ir.Func f, int p) : bool {
+    let ch = dispatch(c, ref f, p);
     if c.trace {
         var name = passName(p);
         if !ch { name = "{name}(unchanged)"; }
@@ -345,37 +343,14 @@ fn optimizeWith(ref Ctx c, int level) : str {
     }
     if level == 1 {
         inline.computeAttrs(ref c);
-        i = 0;
-        while i < c.m.funcs.len() {
-            if defined(c.m.funcs[i]) {
-                var f = takeFunc(ref c, i);
-                var k = 0;
-                while k < 2 {
-                    cleanup(ref c, ref f, false);
-                    k += 1;
-                }
-                run(ref c, ref f, P_LIKELY);
-                run(ref c, ref f, P_PLACECONSTS);
-                run(ref c, ref f, P_LAYOUT);
-                putFunc(ref c, i, ref f);
-            }
-            i += 1;
-        }
+        eachFunc(ref c, ST_LEVEL1);
         return verify.verifyModule(c.m);
     }
 
     // early per-function cleanup so the inliner sees realistic sizes
     inline.globalOpt(ref c);
     inline.computeAttrs(ref c);
-    i = 0;
-    while i < c.m.funcs.len() {
-        if defined(c.m.funcs[i]) {
-            var f = takeFunc(ref c, i);
-            cleanup(ref c, ref f, false);
-            putFunc(ref c, i, ref f);
-        }
-        i += 1;
-    }
+    eachFunc(ref c, ST_CLEANUP);
 
     var rounds = 1;
     if level >= 3 { rounds = 2; }
@@ -388,15 +363,7 @@ fn optimizeWith(ref Ctx c, int level) : str {
         traceModule(c, "inline");
         ref c.refresh();
         inline.computeAttrs(ref c);
-        i = 0;
-        while i < c.m.funcs.len() {
-            if defined(c.m.funcs[i]) {
-                var f = takeFunc(ref c, i);
-                mainPipeline(ref c, ref f);
-                putFunc(ref c, i, ref f);
-            }
-            i += 1;
-        }
+        eachFunc(ref c, ST_MAIN);
         inline.globalDCE(ref c);
         traceModule(c, "globaldce");
         ref c.refresh();
@@ -414,82 +381,169 @@ fn optimizeWith(ref Ctx c, int level) : str {
         ref c.refresh();
     }
     inline.computeAttrs(ref c);
-    i = 0;
-    while i < c.m.funcs.len() {
-        if defined(c.m.funcs[i]) {
-            var f = takeFunc(ref c, i);
-            run(ref c, ref f, P_TAILREC);
-            if !c.size { run(ref c, ref f, P_RECINLINE); }
-            mainPipeline(ref c, ref f);
-            run(ref c, ref f, P_LIKELY);
-            run(ref c, ref f, P_PLACECONSTS);
-            run(ref c, ref f, P_LAYOUT);
-            putFunc(ref c, i, ref f);
-        }
-        i += 1;
-    }
+    eachFunc(ref c, ST_FINAL);
     inline.globalDCE(ref c);
     verify.verifyModule(c.m)
 }
 
+// The per-function stages of the pipeline (eachFunc).
+const ST_LEVEL1 = 0;
+const ST_CLEANUP = 1;
+const ST_MAIN = 2;
+const ST_FINAL = 3;
+
+// stage runs per-function stage st on f.
+fn stage(view Ctx c, ref ir.Func f, int st) {
+    if st == ST_LEVEL1 {
+        cleanup(c, ref f, false);
+        cleanup(c, ref f, false);
+        finish(c, ref f);
+    } else if st == ST_CLEANUP {
+        cleanup(c, ref f, false);
+    } else if st == ST_MAIN {
+        mainPipeline(c, ref f);
+    } else {
+        run(c, ref f, P_TAILREC);
+        if !c.size { run(c, ref f, P_RECINLINE); }
+        mainPipeline(c, ref f);
+        finish(c, ref f);
+    }
+}
+
+// finish is the end of the last stage: hints, constants, block layout.
+fn finish(view Ctx c, ref ir.Func f) {
+    run(c, ref f, P_LIKELY);
+    run(c, ref f, P_PLACECONSTS);
+    run(c, ref f, P_LAYOUT);
+}
+
+// eachFunc runs stage st on every defined function. Per-function passes
+// read the module only for other functions' names, signatures, linkage and
+// the attributes computed before the stage, so all functions are taken out
+// of the module and optimized at once, on every core (parallel for),
+// unless the passes are traced or verified, which run in order. The result
+// is the same either way. Afterwards the functions go back, SROA's punning
+// marks are recorded, and the calls devirtualization made direct are
+// inlined, in module order.
+fn eachFunc(ref Ctx c, int st) {
+    var idx = List<int>();
+    var work = List<ir.Func>();
+    var i = 0;
+    while i < c.m.funcs.len() {
+        if defined(c.m.funcs[i]) {
+            ref idx.push(i);
+            ref work.push(takeFunc(ref c, i));
+        }
+        i += 1;
+    }
+    c.cur = -1;
+    if c.trace || c.verify || work.len() < 2 {
+        var k = 0;
+        while k < work.len() {
+            stage(c, ref work[k], st);
+            k += 1;
+        }
+    } else {
+        parallel for f in ref work {
+            stage(c, ref f, st);
+        }
+    }
+    var k = 0;
+    while k < idx.len() {
+        putFunc(ref c, idx[k], ref work[k]);
+        let fi = idx[k];
+        if c.m.funcs[fi].punned {
+            c.m.funcs[fi].punned = false;
+            ref c.markPunning(c.m.funcs[fi].name);
+        }
+        k += 1;
+    }
+    k = 0;
+    while k < idx.len() {
+        let fi = idx[k];
+        if c.m.funcs[fi].devirted {
+            var f = takeFunc(ref c, fi);
+            f.devirted = false;
+            if inline.inlineIntoCur(ref c, ref f) {
+                traceModule(c, "inline-devirt");
+                if st == ST_FINAL {
+                    mainPipeline(c, ref f);
+                    finish(c, ref f);
+                } else {
+                    mainPipeline(c, ref f);
+                }
+            }
+            f.devirted = false;
+            if f.punned {
+                f.punned = false;
+                ref c.markPunning(f.name);
+            }
+            putFunc(ref c, fi, ref f);
+        }
+        k += 1;
+    }
+}
+
 // cleanup is the cheap scalar pipeline.
-fn cleanup(ref Ctx c, ref ir.Func f, bool full) {
-    run(ref c, ref f, P_SIMPLIFYCFG);
-    run(ref c, ref f, P_SROA);
-    run(ref c, ref f, P_MEM2REG);
-    run(ref c, ref f, P_INSTCOMBINE);
-    run(ref c, ref f, P_SCCP);
-    run(ref c, ref f, P_GVN);
-    run(ref c, ref f, P_INSTCOMBINE);
-    run(ref c, ref f, P_DSE);
-    run(ref c, ref f, P_SIMPLIFYCFG);
-    run(ref c, ref f, P_DCE);
+fn cleanup(view Ctx c, ref ir.Func f, bool full) {
+    run(c, ref f, P_SIMPLIFYCFG);
+    run(c, ref f, P_SROA);
+    run(c, ref f, P_MEM2REG);
+    run(c, ref f, P_INSTCOMBINE);
+    run(c, ref f, P_SCCP);
+    run(c, ref f, P_GVN);
+    run(c, ref f, P_INSTCOMBINE);
+    run(c, ref f, P_DSE);
+    run(c, ref f, P_SIMPLIFYCFG);
+    run(c, ref f, P_DCE);
 }
 
 // mainPipeline is the full per-function pipeline (levels 2-3).
-fn mainPipeline(ref Ctx c, ref ir.Func f) {
+fn mainPipeline(view Ctx c, ref ir.Func f) {
     var iters = 2;
     if c.level >= 3 { iters = 3; }
     var i = 0;
     while i < iters {
         var changed = false;
-        if run(ref c, ref f, P_SIMPLIFYCFG) { changed = true; }
-        if run(ref c, ref f, P_SROA) { changed = true; }
-        if run(ref c, ref f, P_MEM2REG) { changed = true; }
-        if run(ref c, ref f, P_INSTCOMBINE) { changed = true; }
-        if run(ref c, ref f, P_SCCP) { changed = true; }
-        if run(ref c, ref f, P_DEVIRT) {
+        if run(c, ref f, P_SIMPLIFYCFG) { changed = true; }
+        if run(c, ref f, P_SROA) { changed = true; }
+        if run(c, ref f, P_MEM2REG) { changed = true; }
+        if run(c, ref f, P_INSTCOMBINE) { changed = true; }
+        if run(c, ref f, P_SCCP) { changed = true; }
+        if run(c, ref f, P_DEVIRT) {
             changed = true;
-            if inline.inlineIntoCur(ref c, ref f) { traceModule(c, "inline-devirt"); }
+            // calls it made direct are inlined once the function is back in
+            // the module (eachFunc): other functions are out of it now
+            f.devirted = true;
         }
-        if run(ref c, ref f, P_GVN) { changed = true; }
-        if run(ref c, ref f, P_INSTCOMBINE) { changed = true; }
-        if run(ref c, ref f, P_DSE) { changed = true; }
-        if run(ref c, ref f, P_CALLSLOT) { changed = true; }
-        if run(ref c, ref f, P_SIMPLIFYCFG) { changed = true; }
-        if run(ref c, ref f, P_SWITCHFORM) { changed = true; }
+        if run(c, ref f, P_GVN) { changed = true; }
+        if run(c, ref f, P_INSTCOMBINE) { changed = true; }
+        if run(c, ref f, P_DSE) { changed = true; }
+        if run(c, ref f, P_CALLSLOT) { changed = true; }
+        if run(c, ref f, P_SIMPLIFYCFG) { changed = true; }
+        if run(c, ref f, P_SWITCHFORM) { changed = true; }
         // loop optimizations
-        if run(ref c, ref f, P_LOOPSIMPLIFY) { changed = true; }
-        if run(ref c, ref f, P_LICM) { changed = true; }
-        if run(ref c, ref f, P_GVN) { changed = true; }
-        if run(ref c, ref f, P_INDVARS) { changed = true; }
-        if run(ref c, ref f, P_BCE) { changed = true; }
-        if run(ref c, ref f, P_DEADLOOPS) { changed = true; }
-        if run(ref c, ref f, P_SIMPLIFYCFG) { changed = true; }
-        if run(ref c, ref f, P_UNROLL) {
+        if run(c, ref f, P_LOOPSIMPLIFY) { changed = true; }
+        if run(c, ref f, P_LICM) { changed = true; }
+        if run(c, ref f, P_GVN) { changed = true; }
+        if run(c, ref f, P_INDVARS) { changed = true; }
+        if run(c, ref f, P_BCE) { changed = true; }
+        if run(c, ref f, P_DEADLOOPS) { changed = true; }
+        if run(c, ref f, P_SIMPLIFYCFG) { changed = true; }
+        if run(c, ref f, P_UNROLL) {
             changed = true;
-            if run(ref c, ref f, P_SCCP) { changed = true; }
-            if run(ref c, ref f, P_SIMPLIFYCFG) { changed = true; }
+            if run(c, ref f, P_SCCP) { changed = true; }
+            if run(c, ref f, P_SIMPLIFYCFG) { changed = true; }
         }
-        if run(ref c, ref f, P_ROTATE) { changed = true; }
-        if run(ref c, ref f, P_LICM) { changed = true; }
-        if run(ref c, ref f, P_PROMOTE) { changed = true; }
-        if run(ref c, ref f, P_STRENGTH) { changed = true; }
-        if run(ref c, ref f, P_INSTCOMBINE) { changed = true; }
-        if run(ref c, ref f, P_GVN) { changed = true; }
-        if run(ref c, ref f, P_IFCONVERT) { changed = true; }
-        if run(ref c, ref f, P_SIMPLIFYCFG) { changed = true; }
-        if run(ref c, ref f, P_DCE) { changed = true; }
+        if run(c, ref f, P_ROTATE) { changed = true; }
+        if run(c, ref f, P_LICM) { changed = true; }
+        if run(c, ref f, P_PROMOTE) { changed = true; }
+        if run(c, ref f, P_STRENGTH) { changed = true; }
+        if run(c, ref f, P_INSTCOMBINE) { changed = true; }
+        if run(c, ref f, P_GVN) { changed = true; }
+        if run(c, ref f, P_IFCONVERT) { changed = true; }
+        if run(c, ref f, P_SIMPLIFYCFG) { changed = true; }
+        if run(c, ref f, P_DCE) { changed = true; }
         if !changed { break; }
         i += 1;
     }

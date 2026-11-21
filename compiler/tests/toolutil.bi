@@ -120,7 +120,7 @@ fn compileFile(view str file, view str target, ref str diags) : ir.Module {
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
     var m = ir.newModule();
     if !c.hasErrors() {
-        var L = lower.newLower(c);
+        var L = lower.newLower(ref c);
         ref L.lowerModule();
         c = mem.take(L.c);
         m = mem.take(L.m);

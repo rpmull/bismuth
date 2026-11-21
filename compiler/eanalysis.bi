@@ -605,9 +605,9 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     ref a.index();
     if a.checked && !o.force && !a.c.hasErrors() {
         // lowering reports a few errors of its own (copying drop-only types)
-        var L = lower.newLower(a.c);
+        var L = lower.newLower(ref a.c);
         ref L.lowerModule();
-        a.c = L.c;
+        a.c = mem.take(L.c);
     }
     a.dFile = a.c.dFile;
     a.dLine = a.c.dLine;

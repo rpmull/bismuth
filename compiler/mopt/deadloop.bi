@@ -13,7 +13,7 @@ import mopt.opt;
 import mopt.cfg;
 import mopt.loops;
 
-fn deleteDeadLoops(ref opt.Ctx c, ref ir.Func f) : bool {
+fn deleteDeadLoops(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     var round = 0;
     while round < 4 {

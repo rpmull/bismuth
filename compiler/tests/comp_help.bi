@@ -70,10 +70,10 @@ fn compileFile(view str path, view str target, view Config cfg) : Result {
     if !c.hasErrors() { sbuild.checkShaders(ref c); }
     var m = ir.newModule();
     if !c.hasErrors() {
-        var L = lower.newLower(c);
+        var L = lower.newLower(ref c);
         ref L.lowerModule();
-        m = L.m;
-        c = L.c;
+        m = mem.take(L.m);
+        c = mem.take(L.c);
     }
     Result { c: c, m: m }
 }

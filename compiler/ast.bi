@@ -248,8 +248,7 @@ impl Ast {
         if off >= REL_POS { return (off - REL_POS) % 65536 + 1; }
         if off >= VIRTUAL_POS { return off - VIRTUAL_POS + 1; }
         let o = clampOff(off, self.fileSrcs[f].len());
-        let ls = self.lineStarts[f];
-        o - ls[lineIndex(ls, o)] + 1
+        o - self.lineStarts[f][lineIndex(self.lineStarts[f], o)] + 1
     }
 
     // where renders a node's position as "file:line:col".

@@ -170,9 +170,11 @@ struct Lower {
     bool ecFloat1;
 }
 
-fn newLower(view checker.Checker c) : Lower {
+// newLower takes the checker over (c is left empty); callers take it
+// back from L.c.
+fn newLower(ref checker.Checker c) : Lower {
     var L = Lower {
-        c: c, m: ir.newModule(), vtables: util.IntMap.new(), vtNames: List<str>(), fnNames: util.IntMap.new(), names: List<str>(),
+        c: mem.take(c), m: ir.newModule(), vtables: util.IntMap.new(), vtNames: List<str>(), fnNames: util.IntMap.new(), names: List<str>(),
         fnIR: util.IntMap.new(), queue: List<int>(), queueHead: 0, used: util.StrMap.new(), glue: util.StrMap.new(),
         gqSerde: List<bool>(), gqKind: List<str>(), gqT: List<int>(), gqRw: List<int>(), gqDec: List<bool>(), gqFn: List<int>(), gqHead: 0,
         strLits: util.StrMap.new(), lamFn: util.IntMap.new(), thunks: util.IntMap.new(), fs: newLfn(-1, -1, 0), saved: List<Lfn>(),

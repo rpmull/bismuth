@@ -101,7 +101,7 @@ fn fixPhiOrder(ref ir.Func f, int b) {
 
 // simplifyCFG folds constant branches, removes unreachable and empty
 // blocks, merges straight-line blocks and simplifies phis.
-fn simplifyCFG(ref opt.Ctx c, ref ir.Func f) : bool {
+fn simplifyCFG(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     var iter = 0;
     while iter < 20 {
@@ -347,7 +347,7 @@ fn speculatable(view ir.Func f, int b, int limit) : bool {
 
 // ifConvert turns small diamonds and triangles that only compute phi
 // inputs into selects.
-fn ifConvert(ref opt.Ctx c, ref ir.Func f) : bool {
+fn ifConvert(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     let bs = f.blocks;
     for b in bs {
@@ -428,7 +428,7 @@ fn ifConvert(ref opt.Ctx c, ref ir.Func f) : bool {
 
 // formSwitches turns chains of equality tests of one value against
 // constants (if x == c1 ... else if x == c2 ...) into a switch.
-fn formSwitches(ref opt.Ctx c, ref ir.Func f) : bool {
+fn formSwitches(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     let bs = f.blocks;
     for b in bs {

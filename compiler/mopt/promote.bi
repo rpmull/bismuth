@@ -12,7 +12,7 @@ import mopt.alias;
 import mopt.loops;
 import mopt.ssaupdate;
 
-fn promotePass(ref opt.Ctx c, ref ir.Func f) : bool {
+fn promotePass(view opt.Ctx c, ref ir.Func f) : bool {
     var lc = loops.newLoopCtx(ref f);
     if lc.lf.count() == 0 { return false; }
     var ai = alias.newInfo(c, f);

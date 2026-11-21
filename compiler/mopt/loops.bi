@@ -184,7 +184,7 @@ fn loopWrites(view alias.Info ai, view opt.Ctx c, view ir.Func f, view List<int>
 
 // licm hoists loop-invariant computations (including loads of locations
 // the loop cannot write, and calls to pure functions) to the preheader.
-fn licm(ref opt.Ctx c, ref ir.Func f) : bool {
+fn licm(view opt.Ctx c, ref ir.Func f) : bool {
     let lc = newLoopCtx(ref f);
     if lc.lf.count() == 0 { return false; }
     let ai = alias.newInfo(c, f);
@@ -312,7 +312,7 @@ fn doneDown(view analysis.LoopForest lf, view List<bool> done, int x) : bool {
 
 // loopRotate turns "while" loops (exit test in the header) into guarded
 // "do-while" loops.
-fn loopRotate(ref opt.Ctx c, ref ir.Func f) : bool {
+fn loopRotate(view opt.Ctx c, ref ir.Func f) : bool {
     var changed = false;
     var sweep = 0;
     while sweep < 32 {
@@ -714,7 +714,7 @@ fn loopSize(view ir.Func f, view analysis.LoopForest lf, int l) : int {
 // unroll fully unrolls innermost loops with a small constant trip count
 // by peeling every iteration; SCCP and simplifycfg then delete the
 // residual loop.
-fn unroll(ref opt.Ctx c, ref ir.Func f) : bool {
+fn unroll(view opt.Ctx c, ref ir.Func f) : bool {
     var maxTrip = 8;
     var budget = 64;
     if c.size {
@@ -758,7 +758,7 @@ fn unroll(ref opt.Ctx c, ref ir.Func f) : bool {
             did = true;
             changed = true;
             sccp.sccpPass(ref f);
-            cfg.simplifyCFG(ref c, ref f);
+            cfg.simplifyCFG(c, ref f);
             break;
         }
         if !did { break; }
@@ -771,7 +771,7 @@ fn unroll(ref opt.Ctx c, ref ir.Func f) : bool {
 
 // strengthReduce replaces multiplications of a basic induction variable
 // by a non-power-of-two constant with a new induction variable.
-fn strengthReduce(ref opt.Ctx c, ref ir.Func f) : bool {
+fn strengthReduce(view opt.Ctx c, ref ir.Func f) : bool {
     let lc = newLoopCtx(ref f);
     var changed = false;
     var l = 0;
@@ -817,7 +817,7 @@ fn strengthReduce(ref opt.Ctx c, ref ir.Func f) : bool {
     }
     if changed {
         opt.copyElim(ref f);
-        combine.instCombine(ref c, ref f);
+        combine.instCombine(c, ref f);
     }
     changed
 }

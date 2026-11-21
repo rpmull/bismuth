@@ -115,7 +115,7 @@ fn TestDbgPunAll(ref t.T t) {
     while i < c.m.funcs.len() {
         if opt.defined(c.m.funcs[i]) {
             var f = opt.takeFunc(ref c, i);
-            opt.cleanup(ref c, ref f, false);
+            opt.cleanup(c, ref f, false);
             opt.putFunc(ref c, i, ref f);
         }
         i += 1;
@@ -126,7 +126,7 @@ fn TestDbgPunAll(ref t.T t) {
     while i < c.m.funcs.len() {
         if opt.defined(c.m.funcs[i]) {
             var f = opt.takeFunc(ref c, i);
-            opt.mainPipeline(ref c, ref f);
+            opt.mainPipeline(c, ref f);
             opt.putFunc(ref c, i, ref f);
         }
         i += 1;

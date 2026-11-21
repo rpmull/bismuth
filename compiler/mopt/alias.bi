@@ -88,7 +88,7 @@ struct Info {
 
 fn newInfo(view opt.Ctx c, view ir.Func f) : Info {
     var ai = Info { escaped: util.IntMap.new(), local: util.IntMap.new(), tbaa: false };
-    ai.tbaa = c.typeBasedAlias && !c.isPunning(f.name);
+    ai.tbaa = c.typeBasedAlias && !c.isPunning(f.name) && !f.punned;
     let u = analysis.users(f);
     for v in f.bValues[f.entry()] {
         if f.vOp[v] == ir.OP_ALLOCA {

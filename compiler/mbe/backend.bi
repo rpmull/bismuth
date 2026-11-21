@@ -166,28 +166,55 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     let fp = opts.debug || opts.framePointer || opts.debugInfo;
     var ends = List<int>();
     var dfs = List<debug.FnDebug>();
-    for fi in defined {
-        isel.reset(ref ms.fb, m.funcs[fi]);
-        isel.build(ref ms.fb, m.funcs[fi]);
-        var tracker = debugvars.noTracker();
-        if opts.debugInfo {
-            tracker = debugvars.trackVars(ms.fb, m.funcs[fi]);
-            ms.fb.mf.trackSpills = tracker.on;
+    // instruction selection and register allocation, on every core: the
+    // functions are dealt to chunks, each with its own function builder and
+    // constant pool (selectChunk); emission is in order below
+    var nchunks = 32;
+    if defined.len() < nchunks { nchunks = defined.len(); }
+    var chunks = List<Chunk>();
+    var k = 0;
+    while k < nchunks {
+        var fb = isel.newFB(opts.os);
+        fb.funcLabel = ms.fb.funcLabel;
+        fb.globalLink = ms.fb.globalLink;
+        ref chunks.push(Chunk { fis: List<int>(), fb: fb, out: List<Selected>() });
+        k += 1;
+    }
+    k = 0;
+    while k < defined.len() {
+        ref chunks[k % nchunks].fis.push(defined[k]);
+        k += 1;
+    }
+    if nchunks > 1 && !opts.dumpMIR {
+        parallel for ch in ref chunks {
+            selectChunk(ref ch, m, opts, fp);
         }
-        let ffp = fp || ms.fb.mf.maxAlign() > 16;
-        var colors = List<int>();
-        let used = regalloc.allocate(ref ms.fb.mf, ffp, ref colors);
-        if tracker.on { tracker.colors = colors; }
-        if opts.dumpMIR { eprint(ms.fb.mf.toString()); }
+    } else {
+        k = 0;
+        while k < nchunks {
+            selectChunk(ref chunks[k], m, opts, fp);
+            k += 1;
+        }
+    }
+    // each chunk's pool offsets, for moving its constants to the module's pool
+    var poolKeys = List<List<str>>();
+    for ch in chunks { ref poolKeys.push(poolKeysOf(ch.fb.pool)); }
+    k = 0;
+    while k < defined.len() {
+        let fi = defined[k];
+        let c = k % nchunks;
+        var sel = mem.take(chunks[c].out[k / nchunks]);
+        movePool(ref sel.mf, chunks[c].fb.pool, poolKeys[c], ref ms.fb.pool);
+        if opts.dumpMIR { eprint(sel.mf.toString()); }
         var falign = 16;
         if opts.size { falign = 1; }
-        var e = emit.newEmitter(ffp, opts.os == "windows", falign);
+        var e = emit.newEmitter(sel.ffp, opts.os == "windows", falign);
         let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
         if opts.debugInfo {
-            e.dbg = debug.newFnDebug(fi, fl, tracker);
+            e.dbg = debug.newFnDebug(fi, fl, sel.tracker);
             e.dbg.typeSize = m.dbgTypes.size;
         }
-        emit.emitFunc(ref e, ref ms.asm, ref ms.fb.mf, m.funcs[fi], fl, used);
+        emit.emitFunc(ref e, ref ms.asm, ref sel.mf, m.funcs[fi], fl, sel.used);
         let end = ref ms.asm.newLabel();
         ref ms.asm.bind(end);
         ref ends.push(end);
@@ -195,6 +222,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
             e.dbg.end = end;
             ref dfs.push(e.dbg);
         }
+        k += 1;
     }
     ref ms.asm.finish();
     if ms.asm.err != "" { panic(ms.asm.err); }
@@ -219,6 +247,91 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         i += 1;
     }
     link(ref ms, m, ref p)
+}
+
+// Chunk is a share of the functions for instruction selection and
+// register allocation: function k of the module's defined ones goes to
+// chunk k % nchunks, its result to out in the same order.
+struct Chunk {
+    List<int> fis;
+    isel.FB fb;
+    List<Selected> out;
+}
+
+// Selected is a function's machine code before emission.
+struct Selected {
+    mir.MFunc mf;
+    List<bool> used;
+    bool ffp;
+    debugvars.Tracker tracker;
+}
+
+// selectChunk selects instructions for and allocates registers in each
+// function of ch.
+fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp) {
+    for fi in ch.fis {
+        isel.reset(ref ch.fb, m.funcs[fi]);
+        isel.build(ref ch.fb, m.funcs[fi]);
+        var tracker = debugvars.noTracker();
+        if opts.debugInfo {
+            tracker = debugvars.trackVars(ch.fb, m.funcs[fi]);
+            ch.fb.mf.trackSpills = tracker.on;
+        }
+        let ffp = fp || ch.fb.mf.maxAlign() > 16;
+        var colors = List<int>();
+        let used = regalloc.allocate(ref ch.fb.mf, ffp, ref colors);
+        if tracker.on { tracker.colors = colors; }
+        ref ch.out.push(Selected { mf: mem.take(ch.fb.mf), used: used, ffp: ffp, tracker: tracker });
+    }
+}
+
+// poolKeysOf lists each pool constant's key at its offset ("" elsewhere).
+fn poolKeysOf(view ConstPool p) : List<str> {
+    var r = List<str>.withCapacity(p.data.len());
+    var i = 0;
+    while i < p.data.len() {
+        ref r.push("");
+        i += 1;
+    }
+    i = 0;
+    while i < p.idx.keys.len() {
+        if p.idx.used[i] { r[p.idx.vals[i]] = p.idx.keys[i]; }
+        i += 1;
+    }
+    r
+}
+
+// movePool adds the pool constants mf uses to the module's pool, in the
+// order they appear in mf, and points mf's operands at them there.
+fn movePool(ref mir.MFunc mf, view ConstPool from, view List<str> keys, ref ConstPool to) {
+    var b = 0;
+    while b < mf.bl.len() {
+        var i = 0;
+        while i < mf.bl[b].insts.len() {
+            movePoolOp(ref mf.bl[b].insts[i].a, from, keys, ref to);
+            movePoolOp(ref mf.bl[b].insts[i].b, from, keys, ref to);
+            movePoolOp(ref mf.bl[b].insts[i].c, from, keys, ref to);
+            movePoolOp(ref mf.bl[b].insts[i].d, from, keys, ref to);
+            i += 1;
+        }
+        b += 1;
+    }
+}
+
+fn movePoolOp(ref mir.Opnd o, view ConstPool from, view List<str> keys, ref ConstPool to) {
+    if o.sym != POOL_SYM { return; }
+    let key = if o.disp >= 0 && o.disp < keys.len() { keys[o.disp] } else { "" };
+    if key == "" { panic("backend: pool offset {o.disp} has no constant"); }
+    // the key is size:lo:hi (ConstPool.add32/add64/add128)
+    var size = 16;
+    if key.startsWith("4:") { size = 4; } else if key.startsWith("8:") { size = 8; }
+    var bytes = List<u8>();
+    var j = 0;
+    while j < size {
+        ref bytes.push(from.data[o.disp + j]);
+        j += 1;
+    }
+    o.disp = ref to.add(bytes, size, key);
 }
 
 // SecBuf is a data section being laid out.

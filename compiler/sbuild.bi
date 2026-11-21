@@ -77,25 +77,16 @@ fn stageOf(view checker.Checker c, int fd, ref List<int> wg, ref int attr) : int
 // checkShaders checks and compiles every shader stage of the program.
 fn checkShaders(ref checker.Checker c) {
     let n = c.fiDecl.len();
-    var insts = List<int>();
+    // stable sort by line: line and index in one key (Go's sort.SliceStable)
+    var keys = List<int>.withCapacity(n);
     var i = 0;
     while i < n {
-        ref insts.push(i);
+        ref keys.push(c.lineOf(c.fiPos[i]) * 4294967296 + i);
         i += 1;
     }
-    // stable sort by line
-    i = 1;
-    while i < insts.len() {
-        let x = insts[i];
-        let lx = c.lineOf(c.fiPos[x]);
-        var j = i - 1;
-        while j >= 0 && c.lineOf(c.fiPos[insts[j]]) > lx {
-            insts[j + 1] = insts[j];
-            j -= 1;
-        }
-        insts[j + 1] = x;
-        i += 1;
-    }
+    ref keys.sort();
+    var insts = List<int>.withCapacity(n);
+    for k in keys { ref insts.push(k % 4294967296); }
     for fi in insts {
         var wg = List<int>();
         var a = -1;

@@ -372,7 +372,7 @@ fn clone(ref opt.Ctx c, ref Sp sp, int fi, int k, view str sym, int env, bool ha
         if h2 != "" { c.m.funcs[gi].vSym[call] = h2; }
     }
     var gf = opt.takeFunc(ref c, gi);
-    inline.devirt(ref c, ref gf);
+    inline.devirt(c, ref gf);
     opt.putFunc(ref c, gi, ref gf);
     gname
 }
