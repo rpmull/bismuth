@@ -507,7 +507,11 @@ fn matchPath(str pattern, str path, ref List<Header> params) : bool {
 
 // ---------------------------------------------------------------- serving
 
-async fn serveLoop(Server srv, net.Listener l, tls.ServerConfig? cfg) : void ! HttpError {
+// serveLoop accepts connections and serves each on its own task. The
+// tasks share srv: they all end (conns is dropped, which cancels and
+// waits for them) before it does.
+async fn serveLoop(Server srv, net.Listener l, tls.ServerConfig? cfg) : void ! HttpError unsafe {
+    let sp = mem.addr(srv);
     var conns = List<Task<void>>();
     loop {
         var i = 0;
@@ -519,7 +523,7 @@ async fn serveLoop(Server srv, net.Listener l, tls.ServerConfig? cfg) : void ! H
             continue;
         }
         match await l.accept(200.ms) {
-            Ok(s) => ref conns.push(spawn serveConn(srv, s, cfg)),
+            Ok(s) => ref conns.push(spawn serveConn(sp, s, cfg)),
             Err(e) => match e {
                 Timeout => {},
                 Cancelled => { return; },
@@ -539,11 +543,11 @@ struct HeadError {
 }
 
 // serveConn serves the requests of one connection, one after another
-// (pipelined requests wait in its read buffer).
-async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) unsafe {
+// (pipelined requests wait in its read buffer), for the server at sp.
+async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
     var s = raw;
     if cfg != null {
-        s = match await cfg.accept(raw, srv.readTimeout) {
+        s = match await cfg.accept(raw, sp[0].readTimeout) {
             Ok(t) => t,
             Err(e) => {
                 raw.close();
@@ -558,15 +562,15 @@ async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) unsafe {
     };
     loop {
         // wait for the next request (a kept-alive connection may idle)
-        match await s.waitReadable(srv.idleTimeout) {
+        match await s.waitReadable(sp[0].idleTimeout) {
             Ok(ready) => { if !ready { return; } },
             Err(e) => { return; },
         }
-        s.setTimeout(srv.readTimeout);
-        var req = match await readRequestHead(s, srv) {
+        s.setTimeout(sp[0].readTimeout);
+        var req = match await readRequestHead(s, sp[0]) {
             Ok(r) => r,
             Err(he) => {
-                if he.status > 0 { await refuse(s, he.status, srv.sendDate); }
+                if he.status > 0 { await refuse(s, he.status, sp[0].sendDate); }
                 return;
             },
         };
@@ -576,32 +580,32 @@ async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         let (mode, length) = match framing(req.headers, false) {
             Ok(f) => f,
             Err(e) => {
-                await refuse(s, 400, srv.sendDate);
+                await refuse(s, 400, sp[0].sendDate);
                 return;
             },
         };
-        if mode == MODE_LENGTH && length > srv.maxBodyBytes {
-            await refuse(s, 413, srv.sendDate);
+        if mode == MODE_LENGTH && length > sp[0].maxBodyBytes {
+            await refuse(s, 413, sp[0].sendDate);
             return;
         }
         var cont = false;
         let expect = req.headers.get("expect");
         if expect != null {
             if !eqFold(expect.trim(), "100-continue") {
-                await refuse(s, 417, srv.sendDate);
+                await refuse(s, 417, sp[0].sendDate);
                 return;
             }
             cont = mode != MODE_DONE && req.version == "HTTP/1.1";
         }
-        let m = srv.find(req);
+        let m = sp[0].find(req);
         req.params = m.params;
-        let streamed = m.index >= 0 && srv.routes[m.index].streamBody;
+        let streamed = m.index >= 0 && sp[0].routes[m.index].streamBody;
         var bst = bodyState(s, mode, length);
-        bst.limit = srv.maxBodyBytes;
+        bst.limit = sp[0].maxBodyBytes;
         bst.cont = cont;
         let body = bodyAlloc(bst);
         if !streamed && mode != MODE_DONE {
-            match await readLimited(body, srv.maxBodyBytes) {
+            match await readLimited(body, sp[0].maxBodyBytes) {
                 Ok(text) => { req.body = text; },
                 Err(e) => {
                     let code = match e {
@@ -610,17 +614,17 @@ async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) unsafe {
                         BadResponse => 400,
                         _ => 0,
                     };
-                    if code > 0 { await refuse(s, code, srv.sendDate); }
+                    if code > 0 { await refuse(s, code, sp[0].sendDate); }
                     return;
                 },
             }
         }
         let conn = connNew(ConnState {
             rc: 1, s: s, head: req.method == "HEAD", http10: req.version == "HTTP/1.0", closeAfter: closeAfter,
-            written: false, broken: false, streamed: streamed, body: body, date: srv.sendDate,
+            written: false, broken: false, streamed: streamed, body: body, date: sp[0].sendDate,
         });
         req.conn = conn;
-        let resp = srv.dispatch(req, m);
+        let resp = sp[0].dispatch(req, m);
         let st = conn.st;
         if st[0].broken { return; }
         closeAfter = st[0].closeAfter;
@@ -640,7 +644,7 @@ async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) unsafe {
             }
         }
         if !st[0].written {
-            if (await writeResponse(s, resp, req.method == "HEAD", closeAfter, srv.sendDate)).isErr() { return; }
+            if (await writeResponse(s, resp, req.method == "HEAD", closeAfter, sp[0].sendDate)).isErr() { return; }
         }
         if drain && !closeAfter && !await body.discard(262144) { return; }
         if closeAfter {

@@ -678,7 +678,6 @@ async fn readBody(net.Stream s, view Headers h, bool untilEof, int limit) : (str
     (all, false)
 }
 
-
 // readResponseHead reads a response's status line and header fields,
 // skipping interim 1xx responses (but not 101); the flag is whether the
 // response came as HTTP/1.1 (so keeps the connection by default).
@@ -949,8 +948,7 @@ impl Client {
             // with Expect: 100-continue the body waits for the server's
             // go-ahead (or a second), and is not sent at all if the server
             // answers first
-            var sendBody = !req.body.isEmpty() || req.upload.on;
-            var early = false;
+            let sendBody = !req.body.isEmpty() || req.upload.on;
             if sendBody && hasToken(req.headers.get("expect"), "100-continue") {
                 match await s.waitReadable(1.s) {
                     Ok(ready) => {
@@ -967,8 +965,6 @@ impl Client {
                                         }
                                     } else {
                                         // a final answer: read it with its first line already taken
-                                        early = true;
-                                        sendBody = false;
                                         return await self.finishEarly(s, line, req, key, deadline);
                                     }
                                 },
