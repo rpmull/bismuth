@@ -958,6 +958,16 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         ref c.setConv(c.tr.a[m], cands.owner[pick]);
     }
     let t = callDecl(ref c, call, fd, cands.env[pick], selfT, want);
+    if m >= 0 && c.tr.c[fd] == ast.M_REF && c.l3(call).len() == 0 && cstmt.isPlaceExpr(c, c.tr.a[m]) {
+        // the receiver of a ref method is passed by ref too
+        let rx = c.tr.a[m];
+        for a in refPlaces(c, call) {
+            if cstmt.pathCovers(c, rx, a) || cstmt.pathCovers(c, a, rx) {
+                ref c.errf(call, "{cstmt.pathName(c, rx)} and {cstmt.pathName(c, a)} overlap: one call cannot take both by ref (one could free or move the other)");
+                break;
+            }
+        }
+    }
     if m >= 0 && c.tr.c[fd] == ast.M_REF {
         // a lambda handed to a mutating method may be kept in the receiver
         // (push, set, a field): checked once the arguments are
@@ -1406,7 +1416,23 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
     }
     ref c.setL2(call, modes);
+    cstmt.checkRefAliases(ref c, refPlaces(c, call), call);
     okAll
+}
+
+// refPlaces lists the places a call passes by ref, its receiver first
+// when it calls a ref method on one (set once its arguments are checked).
+fn refPlaces(view checker.Checker c, int call) : List<int> {
+    var r = List<int>();
+    let slots = c.l1(call);
+    let modes = c.l2(call);
+    var i = 0;
+    while i < slots.len() && i < modes.len() {
+        let a = slots[i];
+        if a >= 0 && modes[i] == ast.M_REF && cstmt.isPlaceExpr(c, a) { ref r.push(a); }
+        i += 1;
+    }
+    r
 }
 
 // ---------------- builtin methods & statics ----------------

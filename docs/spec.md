@@ -151,6 +151,8 @@ Every argument is passed by copy unless you write `ref`. A copy belongs to the f
 
 The call site must also write `ref`, so a call that mutates your data is visible where it happens.
 
+The places one call takes by `ref` (the receiver of a `ref` method among them) must not overlap: passing a variable and a field or element of it (`g(ref xs[0], ref xs)`, `h(ref s, ref s.f)`), or one place twice, is an error, since through one the callee could free or move the storage the other points into. Different variables, different fields (`swap(ref p.x, ref p.y)`) and elements at different integer literal indexes are fine; other indexes count as possibly the same element.
+
 ```bismuth
 fn heal(ref Player p, int amount) {
     p.hp = Hp.clamp(p.hp + amount);

@@ -559,6 +559,27 @@ fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
     }
 }
 
+// checkRefAliases reports places passed by ref to one call (the receiver
+// of a ref method among them) that overlap, one being the other or
+// holding it (xs and xs[0], s and s.f): through one the callee could free
+// or move the storage the other points into.
+fn checkRefAliases(ref checker.Checker c, view List<int> places, int p) {
+    var i = 0;
+    while i < places.len() {
+        var j = i + 1;
+        while j < places.len() {
+            let a = places[i];
+            let b = places[j];
+            if pathCovers(c, a, b) || pathCovers(c, b, a) {
+                ref c.errf(p, "{pathName(c, a)} and {pathName(c, b)} overlap: one call cannot take both by ref (one could free or move the other)");
+                return;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
 // safeMember finds a ?. member access on the way to a place (x?.f, x?.f.g)
 fn safeMember(view checker.Checker c, int e0) : int {
     var e = e0;
