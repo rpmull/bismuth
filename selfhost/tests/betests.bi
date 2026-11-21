@@ -26,6 +26,7 @@ import tests.obj_macho;
 import tests.icon_icon;
 import tests.comp_analysis;
 import tests.comp_fixarrows;
+import tests.comp_cinterop;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -92,6 +93,16 @@ fn register(ref t.Suite s) {
     ref s.add("TestNewBodies");
     ref s.add("TestFixArrows");
     ref s.add("TestFixRenames");
+    ref s.add("TestCTypeSizesPerTarget");
+    ref s.add("TestBindgenTypeSizesPerTarget");
+    ref s.add("TestLibFilePerTarget");
+    ref s.add("TestLinkNames");
+    ref s.add("TestIsGenerated");
+    ref s.add("TestGeneratedFilesSkipLint");
+    ref s.add("TestPerTargetModuleFiles");
+    ref s.add("TestImportCWithoutCC");
+    ref s.add("TestStructConsts");
+    ref s.add("TestBindgenGolden");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -161,6 +172,16 @@ fn run(str name, ref t.T tt) : bool {
         "TestNewBodies" => comp_fixarrows.TestNewBodies(ref tt),
         "TestFixArrows" => comp_fixarrows.TestFixArrows(ref tt),
         "TestFixRenames" => comp_fixarrows.TestFixRenames(ref tt),
+        "TestCTypeSizesPerTarget" => comp_cinterop.TestCTypeSizesPerTarget(ref tt),
+        "TestBindgenTypeSizesPerTarget" => comp_cinterop.TestBindgenTypeSizesPerTarget(ref tt),
+        "TestLibFilePerTarget" => comp_cinterop.TestLibFilePerTarget(ref tt),
+        "TestLinkNames" => comp_cinterop.TestLinkNames(ref tt),
+        "TestIsGenerated" => comp_cinterop.TestIsGenerated(ref tt),
+        "TestGeneratedFilesSkipLint" => comp_cinterop.TestGeneratedFilesSkipLint(ref tt),
+        "TestPerTargetModuleFiles" => comp_cinterop.TestPerTargetModuleFiles(ref tt),
+        "TestImportCWithoutCC" => comp_cinterop.TestImportCWithoutCC(ref tt),
+        "TestStructConsts" => comp_cinterop.TestStructConsts(ref tt),
+        "TestBindgenGolden" => comp_cinterop.TestBindgenGolden(ref tt),
         _ => { return false; },
     }
     true
