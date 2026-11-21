@@ -83,10 +83,17 @@ fn TestModuleParts(ref t.T tt) {
         if ok { ref tt.errorf("{bad} is importable"); }
     }
     var ok = false;
-    for k in moduleFiles("linux", "std.net", ref ok) {
-        if k != "net/net.bi" && k != "net/net_linux.bi" && k != "net/net_unix.bi" { ref tt.errorf("std.net has {k}"); }
-    }
+    let netFiles = moduleFiles("linux", "std.net", ref ok);
     if !ok { ref tt.errorf("no std.net module"); }
+    // the module's own files for Linux: none from a sub-namespace
+    // (net/http/...) or for another OS
+    for k in netFiles {
+        let own = k.startsWith("net/") && !k.sub(4, k.len()).contains("/");
+        if !own || k.endsWith("_windows.bi") || k.endsWith("_darwin.bi") { ref tt.errorf("std.net has {k}"); }
+    }
+    for want in ["net/net.bi", "net/net_linux.bi", "net/net_unix.bi"] {
+        if !netFiles.contains(want) { ref tt.errorf("std.net lacks {want}"); }
+    }
 }
 
 // isB64Line matches ^\s+"([A-Za-z0-9+/=]+)",$ and leaves the group in g.
