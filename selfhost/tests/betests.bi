@@ -20,6 +20,8 @@ import tests.be_aapcs;
 import tests.be_arm64;
 import tests.x86_asm;
 import tests.arm64_asm;
+import tests.obj_elf;
+import tests.obj_pe;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -65,6 +67,12 @@ fn register(ref t.Suite s) {
     ref s.add("TestBitmaskRoundTrip");
     ref s.add("TestFPImm8");
     ref s.add("TestAsmLabelsAndRelocs");
+    ref s.add("TestHelloPutsExit");
+    ref s.add("TestLibmAndRunpath");
+    ref s.add("TestARM64HelloPutsExit");
+    ref s.add("TestDefaultManifest");
+    ref s.add("TestIconAndVersionResources");
+    ref s.add("TestParseICO");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -113,6 +121,12 @@ fn run(str name, ref t.T tt) : bool {
         "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),
         "TestFPImm8" => arm64_asm.TestFPImm8(ref tt),
         "TestAsmLabelsAndRelocs" => arm64_asm.TestAsmLabelsAndRelocs(ref tt),
+        "TestHelloPutsExit" => obj_elf.TestHelloPutsExit(ref tt),
+        "TestLibmAndRunpath" => obj_elf.TestLibmAndRunpath(ref tt),
+        "TestARM64HelloPutsExit" => obj_elf.TestARM64HelloPutsExit(ref tt),
+        "TestDefaultManifest" => obj_pe.TestDefaultManifest(ref tt),
+        "TestIconAndVersionResources" => obj_pe.TestIconAndVersionResources(ref tt),
+        "TestParseICO" => obj_pe.TestParseICO(ref tt),
         _ => { return false; },
     }
     true
