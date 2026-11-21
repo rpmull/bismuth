@@ -255,7 +255,7 @@ impl Parser {
         } else if k == lexer.K_STRUCT {
             ref decls.push(ref self.structDecl(ref tr, attrs));
         } else if k == lexer.K_ENUM {
-            ref decls.push(ref self.enumDecl(ref tr));
+            ref decls.push(ref self.enumDecl(ref tr, attrs));
         } else if k == lexer.K_IMPL {
             ref decls.push(ref self.implDecl(ref tr));
         } else if k == lexer.K_TYPE || self.isIdentText("distinct") {
@@ -570,7 +570,7 @@ impl Parser {
         n
     }
 
-    fn enumDecl(ref self, ref ast.Ast tr) : int {
+    fn enumDecl(ref self, ref ast.Ast tr, view List<int> attrs) : int {
         let n = ref tr.node(ast.N_ENUM, self.pos());
         ref self.adv();
         tr.pos[n] = self.pos();
@@ -579,7 +579,9 @@ impl Parser {
         ref self.expect(lexer.P_LBRACE, "'\{'");
         var vs = List<int>();
         while self.kind() != lexer.P_RBRACE && self.kind() != lexer.T_EOF {
+            let vattrs = ref self.attrs(ref tr);
             let v = ref tr.node(ast.N_VARIANT, self.pos());
+            ref tr.setList2(v, vattrs);
             var fields = List<int>();
             if self.isIdentText("from") {
                 ref self.adv();
@@ -614,6 +616,7 @@ impl Parser {
         }
         ref self.expect(lexer.P_RBRACE, "'\}'");
         ref tr.setList(n, vs);
+        ref tr.setList2(n, attrs);
         n
     }
 

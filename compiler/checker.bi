@@ -252,6 +252,9 @@ struct Checker {
     List<int> structList;
     List<int> enumList;
     util.IntMap serdeDefaults;
+    // serdeHooks: a type's own serialize<W> / deserialize<R> methods,
+    // instantiated for a writer or reader (key "ser:rw:t" or "de:rw:t")
+    util.StrMap serdeHooks;
 
     // constants
     List<int> cvKind;
@@ -332,7 +335,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, symID: 0, lastAlign: 1, lastRet: 0,
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
-        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(),
+        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),

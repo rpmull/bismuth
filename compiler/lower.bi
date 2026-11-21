@@ -984,7 +984,9 @@ impl Lower {
             while self.gqHead < self.gqKind.len() {
                 let g = self.gqHead;
                 self.gqHead += 1;
-                if self.gqSerde[g] {
+                if self.gqSerde[g] && self.gqKind[g] != "" {
+                    lserde.genVariant(ref self, self.gqKind[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
+                } else if self.gqSerde[g] {
                     lserde.genSerde(ref self, self.gqDec[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
                 } else {
                     lcall.genGlue(ref self, self.gqKind[g], self.gqT[g], self.gqFn[g]);
