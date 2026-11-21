@@ -43,10 +43,15 @@ fn coldBlocks(view opt.Ctx c, view ir.Func f) : List<bool> {
             if f.vOp[v] == ir.OP_CALL && c.isNoReturn(f.vSym[v]) { cold[b] = true; }
         }
     }
+    // coldness flows from successors to predecessors, so sweeping the
+    // blocks last to first settles most functions in one pass
     var changed = true;
     while changed {
         changed = false;
-        for b in f.blocks {
+        var i = f.blocks.len() - 1;
+        while i >= 0 {
+            let b = f.blocks[i];
+            i -= 1;
             if cold[b] || f.bSuccs[b].len() == 0 { continue; }
             var all = true;
             for s in f.bSuccs[b] {

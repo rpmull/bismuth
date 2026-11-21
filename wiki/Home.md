@@ -44,6 +44,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Bismuth for C++ programmers](Coming-From-CPP.md) | Structs with methods instead of classes, single inheritance with `virtual`, and every other C++ feature mapped to its Bismuth equivalent |
 | [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Shared` and `Weak`, `drop` and `defer`, arenas, threads |
 | [Concurrency](Concurrency.md) | `async`/`await`, `spawn`, `parallel for`, reductions, `Atomic`, `Mutex`, `Chan` |
+| [Design patterns](Design-Patterns.md) | The patterns that fit Bismuth (state machines, handles, errors per layer, actors, undo by snapshot), applied to a game engine, a server and its clients, and a GUI application |
 
 ## Libraries
 

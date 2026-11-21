@@ -69,6 +69,8 @@ fn sysBindings(*DevState s, ref BindingsObj o) : void ! GfxError { vkBindings(s,
 fn sysUpdate(*DevState s, *BufferObj o, Slice<u8> data) { vkUpdate(s, o, data) }
 fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) { vkUpdateImage(s, o, data) }
 fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError { vkReadImage(s, o) }
+fn sysReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError { vkReadBuffer(s, o) }
+fn sysGenerateMipmaps(*DevState s, *ImageObj o) { vkGenerateMipmaps(s, o) }
 fn sysDropBuffer(*DevState s, *BufferObj o) { vkDropBuffer(s, o) }
 fn sysDropImage(*DevState s, *ImageObj o) { vkDropImage(s, o) }
 fn sysDropSampler(*DevState s, *SamplerObj o) { vkDropSampler(s, o) }

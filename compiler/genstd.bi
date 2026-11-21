@@ -10,7 +10,7 @@
 import std.io.fs;
 import std.os;
 
-const DIRS = "audio cli collections collision core crypto db encoding gamepad gfx interop io linq net noise os rand text time uuid window";
+const DIRS = "audio cli collections collision core crypto db encoding gamepad gfx interop io linq net noise os rand stream sync term text time uuid window";
 
 fn main() {
     let args = os.args();

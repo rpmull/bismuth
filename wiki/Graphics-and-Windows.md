@@ -16,8 +16,9 @@ missing.
 
 `gfx` draws: buffers, images, samplers and pipelines made from
 descriptor literals, [shaders written in Bismuth](#shaders) and compiled
-by `bic`, and per-thread encoders that record draws. Compute passes,
-mipmaps and MSAA come next ([Roadmap](Roadmap.md)). The full design, including the comparison with
+by `bic`, and per-thread encoders that record draws; compute passes and
+storage buffers, mipmaps, MSAA, sampled depth images, sorted passes and
+translation on several threads ([below](#compute-mipmaps-msaa-and-sorting)). The full design, including the comparison with
 SDL, GLFW, sokol, bgfx and WebGPU, is in
 [`docs/graphics.md`](../docs/graphics.md).
 
@@ -73,7 +74,7 @@ fn main() {
 
 ```bash
 bic run examples/window/main.bi                    # Esc or close the window to quit
-bic run examples/window/main.bi --backend d3d11    # vulkan, d3d11 or metal
+bic run examples/window/main.bi --backend d3d11    # vulkan, d3d12, d3d11 or metal
 bic build --gui --target windows examples/window/main.bi   # no console window on Windows
 bic build --app --icon compiler/assets/bismuth-app.png --target macos examples/window/main.bi   # main.app
 ```
@@ -173,19 +174,23 @@ bic run examples/sprites/main.bi --backend d3d12            # vulkan, d3d12, d3d
 
 | | |
 |---|---|
-| `gfx.open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError` | `depth: true` gives the window a depth buffer; `debug: true` (or `BISMUTH_GFX_DEBUG=1`) turns on the API's validation layer where installed |
+| `gfx.open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError` | `depth: true` gives the window a depth buffer; `debug: true` (or `BISMUTH_GFX_DEBUG=1`) turns on the API's validation layer where installed; `samples: 4` draws the window's passes with 4x MSAA; `timing: true` measures each frame's GPU time (`dev.stats().gpuMs`) |
 | `gfx.headless(Options) : Device ! GfxError` | no window: draw into images and read them back (tests, tools, servers) |
-| `dev.buffer({ usage: .Vertex/.Index, data, size, dynamic })` | `gfx.bytes(list)` views a list as bytes; `dev.update(buf, bytes)` rewrites a dynamic buffer once a frame |
-| `dev.image({ width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F`, `Depth32F`; `dev.updateImage`; `dev.readImage` reads a render target back |
-| `dev.sampler({ filter, wrap })` | `.Nearest`/`.Linear`, `.Clamp`/`.Repeat`/`.Mirror` |
+| `dev.buffer({ usage: .Vertex/.Index/.Storage, data, size, dynamic, storage })` | `gfx.bytes(list)` views a list as bytes; `dev.update(buf, bytes)` rewrites a dynamic buffer once a frame; `dev.readBuffer` reads one back |
+| `dev.image({ width, height, format, data, renderTarget, mipLevels, samples })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F`, `Depth32F`; `dev.updateImage`; `dev.readImage` reads a render target back; `mipLevels: 0` for a full chain |
+| `dev.sampler({ filter, wrap, mipFilter })` | `.Nearest`/`.Linear`, `.Clamp`/`.Repeat`/`.Mirror`; mips `.None`/`.Nearest`/`.Linear` |
 | `dev.pipeline({ vertex, fragment, blend, cull, frontFace, depthCompare, depthWrite, primitive, indexType, colorFormat, depthFormat })` | everything but the resources; formats default to the window's |
-| `dev.bindings({ vertex: [vb], index: ib, images: [img], samplers: [smp] })` | a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
-| `dev.beginPass({ clear, action, color, depth })`, `dev.endPass()` | into the window, or into a render target image |
+| `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that several pipelines share |
+| `gfx.loadShader(path) : ShaderCode ! GfxError` | a stage from a `.bishader` package ([below](#precompiled-shaders-and-shader-packages)) |
+| `dev.bindings({ vertex: [vb], index: ib, images: [img], samplers: [smp], storage: [buf] })` | a stage's k-th texture, sampler and storage buffer read `images[k]`, `samplers[k]` and `storage[k]` |
+| `dev.beginPass({ clear, action, color, depth, resolve, sort })`, `dev.endPass()` | into the window, or into a render target image |
+| `dev.computePipeline({ compute })`, `dev.beginCompute()` | a compute pipeline, and a pass for its dispatches |
 | `dev.encoder()` | for the open pass; record on any thread, one encoder per thread |
-| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor`, `setViewport`, `draw`, `drawIndexed` | |
+| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor`, `setViewport`, `draw`, `drawIndexed`, `dispatch(x, y, z)`, `setSortKey(key)` | |
 | `dev.commit()` | submit and present |
 | `dev.destroyBuffer(b)` … `destroyBindings`, `dev.close()` | objects go once the GPU is done with them |
 | `dev.resize(w, h)`, `dev.backend()`, `dev.adapter()`, `dev.width()`, `dev.height()`, `dev.stats()` | |
+| `dev.sourceCompiles()` | how many shaders the device compiled from source, for want of a precompiled binary |
 
 Objects are named by generational 32-bit handles, so a destroyed object's
 handle is refused instead of reaching whatever reuses its slot. A
@@ -202,6 +207,59 @@ the backend choice. When a driver is missing, `gfx.open` returns
 
 How it compares with bgfx on the same scenes is in
 [`bench/gfx/RESULTS.md`](../bench/gfx/RESULTS.md).
+
+### Compute, mipmaps, MSAA and sorting
+
+A compute stage writes storage buffers (`Slice<T>` parameters) and reads
+them with `view Slice<T>`, as any stage can. A compute pass runs it; each
+dispatch sees what the ones before it wrote, and later passes see it all:
+
+```bismuth
+struct Params { u32 count; f32 dt; u32 pad0; u32 pad1; }
+struct Particle { vec4 pos; vec4 vel; }
+
+@compute(64)
+fn step(@globalId ivec3 id, @uniform Params p, Slice<Particle> ps) {
+    let i = int(id.x);
+    if i >= int(p.count) { return; }
+    var q = ps[i];
+    q.vel = q.vel + vec4(0.0, -9.8, 0.0, 0.0) * p.dt;
+    q.pos = q.pos + q.vel * p.dt;
+    ps[i] = q;
+}
+
+let particles = dev.buffer({ usage: .Storage, data: gfx.bytes(start) })?;
+let sim = dev.computePipeline({ compute: core.shader(step) })?;
+let bind = dev.bindings({ storage: [particles] })?;
+dev.beginCompute();
+var enc = dev.encoder();
+ref enc.setPipeline(sim);
+ref enc.setBindings(bind);
+ref enc.setUniforms(0, Params { count: u32(n), dt: 0.016, pad0: 0, pad1: 0 });
+ref enc.dispatch((n + 63) / 64);
+dev.endPass();
+// a render pass's vertex stage can read `view Slice<Particle>` from the same buffer
+```
+
+- **Mipmaps**: `mipLevels: 0` gives an image a full chain, made from
+  level 0 when it is made with data and on `updateImage`;
+  `dev.generateMipmaps(img)` remakes it after a pass drew into level 0.
+  Samplers pick levels with `mipFilter`; shaders read one with
+  `sampleLevel`.
+- **MSAA**: `samples: 4` on a render target and its pipeline, and
+  `resolve:` on the pass, which resolves into a single-sample image at
+  its end; `Options.samples` does the same for the window.
+- **Depth images** made as render targets can be bound as images and
+  sampled: their depth is in `.r`.
+- **Sorted passes**: `beginPass({ ..., sort: true })` draws in order of
+  `enc.setSortKey(key)`, then pipeline, then bindings, as bgfx does; each
+  draw keeps the uniforms, scissor and viewport it was recorded with.
+- **Threads**: a pass recorded on several encoders is also translated on
+  several threads (Vulkan, Direct3D 12, Metal); `Options.parallel: false`
+  or `BISMUTH_GFX_THREADS=1` keeps it on one.
+
+The details, per backend, are in
+[`docs/graphics.md`](../docs/graphics.md#slice-3-63).
 
 ## Shaders
 
@@ -245,9 +303,9 @@ fn main() {
   for compute, and `@vertexIndex`, `@globalId` and friends are system
   values.
 - **`core.shader(fn)`** returns a `ShaderCode`: the three compiled forms,
-  the vertex buffers and attributes, and where each binding goes on Vulkan,
-  Metal and Direct3D. `bic shader file.bi -o out` writes the `.spv`,
-  `.metal` and `.hlsl` files for inspection.
+  the precompiled binaries where bic could make them (below), the vertex
+  buffers and attributes, and where each binding goes on Vulkan, Metal and
+  Direct3D.
 - **Built-in shaders** in `std.gfx`: `colorVs`/`colorFs` (colored
   vertices), `spriteVs`/`spriteFs` (textured quads) and `uiVs`/`uiFs` (GUI:
   pixel positions, an atlas, 8-bit colors; what [`std.ui`](User-Interfaces.md)
@@ -258,6 +316,47 @@ fn main() {
 
 The design and the full subset are in
 [`docs/shaders.md`](../docs/shaders.md).
+
+### Precompiled shaders and shader packages
+
+Vulkan takes SPIR-V as it is, but Direct3D and Metal would compile the
+HLSL or MSL text every time the program starts. So `bic build` and
+`bic run` also put each backend's binary in `ShaderCode` when the host
+can make it for the target:
+
+| Backend | Binary | Made when bic runs on | Without it |
+|---|---|---|---|
+| Vulkan | `spirv` | any OS | — |
+| Direct3D 12 and 11 | `dxbc` (shader model 5.0) | Windows (`d3dcompiler_47.dll`) | the HLSL is compiled at load and kept in a shader cache on disk |
+| Metal | `metallib` | macOS with Xcode (`xcrun metal`) | `newLibraryWithSource` at load |
+
+A Windows program built on Windows, or a macOS one built on a Mac,
+compiles no shader when it starts; `dev.sourceCompiles()` stays 0. A
+Windows program cross-built on Linux compiles its HLSL on its first run
+and loads it from the cache after that. bic keeps what it compiled under
+the user's cache folder (`bismuth/shaders`), so a rebuild compiles only
+the stages that changed.
+
+`bic shader file.bi -o dir` writes each stage as `<fn>.bishader`, a
+package with everything `ShaderCode` holds, plus `.spv`, `.metal` and
+`.hlsl` files (and `.dxbc` and `.metallib` where it made them) for tools
+such as spirv-val, RenderDoc or Xcode. `--entry fn` writes one stage.
+`gfx.loadShader` reads a package back, for shaders the program wasn't
+compiled with: mods, tools, hot reload.
+
+```bismuth
+let vs = gfx.loadShader("shaders/waterVs.bishader")?;
+let fs = gfx.loadShader("shaders/waterFs.bishader")?;
+let pip = dev.pipeline({ vertex: vs, fragment: fs })?;
+```
+
+| Variable | Effect |
+|---|---|
+| `BIC_SHADER_BINARIES=0` | bic makes no DXBC or Metal libraries |
+| `BISMUTH_SHADER_BINARIES=0` | the program ignores them and compiles from source, to test that path |
+| `BISMUTH_SHADER_CACHE` | the Direct3D shader cache's folder, or `off`; default `%LOCALAPPDATA%\bismuth\shader-cache` |
+
+Details are in [`docs/shaders.md` §3.1–3.2](../docs/shaders.md#31-precompiled-binaries).
 
 ## Using another graphics library
 

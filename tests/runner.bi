@@ -19,7 +19,8 @@
 //
 //   rt_run.bi       TestRun (tests/run/*.bi against .out), TestErrors
 //                   (tests/errors/*.bi and their "// error:" lines)
-//   rt_misc.bi      arenas, SQLite and TLS (certificates by openssl)
+//   rt_misc.bi      arenas, SQLite and TLS (certificates by openssl), D-Bus
+//                   (a private dbus-daemon), X11 capture and input (Xvfb)
 //   rt_cabi.bi      C structs by value both ways, C++ vtables, Win64 under
 //                   Wine; C function pointers (x86-64, arm64 under qemu)
 //   rt_cinterop.bi  examples/particles: libraries per target, bindings,
@@ -162,11 +163,12 @@ fn tests() : List<str> {
             "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
             "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
             "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
-            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestUIFrameGPU", "TestUIDrawGPU",
+            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestUIFrameGPU", "TestUIDrawGPU",
             "TestSelfHost", "TestSelfHostExpectations",
             "TestSqliteNoLib", "TestSqliteCrossBuilds",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
-            "TestTLS", "TestTLSCrossBuilds"] {
+            "TestTLS", "TestTLSCrossBuilds",
+            "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
     }
     l
@@ -180,6 +182,9 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
     else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
+    else if name == "TestDbus" { rt_misc.testDbus(ref c, ref t); }
+    else if name == "TestX11" { rt_misc.testX11(ref c, ref t); }
+    else if name == "TestDbusX11CrossBuilds" { rt_misc.testDbusX11CrossBuilds(ref c, ref t); }
     else if name == "TestCStructCallbacks" { rt_cabi.testCStructCallbacks(ref c, ref t); }
     else if name == "TestWin64StructABI" { rt_cabi.testWin64StructABI(ref c, ref t); }
     else if name == "TestWindowsRunPrograms" { rt_cabi.testWindowsRunPrograms(ref c, ref t); }
@@ -197,6 +202,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestComputeShaderGPU" { rt_gpu.testComputeShaderGPU(ref c, ref t); }
     else if name == "TestDrawShadersGPU" { rt_gpu.testDrawShadersGPU(ref c, ref t); }
     else if name == "TestGfxDrawGPU" { rt_gpu.testGfxDrawGPU(ref c, ref t); }
+    else if name == "TestGfxMoreGPU" { rt_gpu.testGfxMoreGPU(ref c, ref t); }
     else if name == "TestUIFrameGPU" { rt_gpu.testUIFrameGPU(ref c, ref t); }
     else if name == "TestUIDrawGPU" { rt_gpu.testUIDrawGPU(ref c, ref t); }
     else if name == "TestWindowsImages" { rt_targets.testWindowsImages(ref c, ref t); }
