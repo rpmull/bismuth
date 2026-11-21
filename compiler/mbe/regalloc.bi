@@ -864,7 +864,7 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
     a.spilled
 }
 
-fn spillMov(int t, mir.Opnd a, mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
+fn spillMov(int t, view mir.Opnd a, view mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
     var ins = mir.mk(mir.M_MOV, 8, a, b);
     ins.pos = pos;
     ins.id = ref mf.newInstId();
@@ -999,7 +999,7 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
 
 // spillMovKeep is the (new) mov a spilled copy becomes, with the copy's
 // position.
-fn spillMovKeep(view mir.Inst ins, mir.Opnd a, mir.Opnd b, ref mir.MFunc mf) : mir.Inst {
+fn spillMovKeep(view mir.Inst ins, view mir.Opnd a, view mir.Opnd b, ref mir.MFunc mf) : mir.Inst {
     var m = mir.mk(mir.M_MOV, 8, a, b);
     m.pos = ins.pos;
     m.id = ref mf.newInstId();

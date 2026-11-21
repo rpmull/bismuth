@@ -153,7 +153,7 @@ const A64_ATOMIC_XCHG = 1;
 const A64_ATOMIC_CAS = 2;
 
 // mi makes an AArch64 instruction.
-fn mi(int op, int sub, int sz, mir.Opnd a, mir.Opnd b, mir.Opnd c, mir.Opnd d) : mir.Inst {
+fn mi(int op, int sub, int sz, view mir.Opnd a, view mir.Opnd b, view mir.Opnd c, view mir.Opnd d) : mir.Inst {
     var ins = mir.mk(op, sz, a, b);
     ins.sub = sub;
     ins.c = c;
@@ -163,7 +163,7 @@ fn mi(int op, int sub, int sz, mir.Opnd a, mir.Opnd b, mir.Opnd c, mir.Opnd d) :
 
 // shifted makes c of an add, sub, and, orr or eor MA_ALU a shifted
 // register operand.
-fn shifted(mir.Inst in0, int s, int amt) : mir.Inst {
+fn shifted(view mir.Inst in0, int s, int amt) : mir.Inst {
     var ins = in0;
     ins.sz2 = s + 1;
     ins.imm = amt;

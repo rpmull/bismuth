@@ -185,7 +185,7 @@ fn csig(view List<int> params, int ret) : ir.Sig {
 impl Mod {
     fn printf(ref self) { ref self.m.importFunc("printf", printfSig(), ""); }
 
-    fn importFn(ref self, str name, ir.Sig s, str lib) : int { ref self.m.importFunc(name, s, lib) }
+    fn importFn(ref self, str name, view ir.Sig s, str lib) : int { ref self.m.importFunc(name, s, lib) }
 
     // str adds a NUL-terminated read-only string global and returns its name.
     fn str(ref self, view str s) : str {
@@ -312,14 +312,14 @@ impl Mod {
         v
     }
 
-    fn call(ref self, int b, view str callee, ir.Sig s, view List<int> args) : int {
+    fn call(ref self, int b, view str callee, view ir.Sig s, view List<int> args) : int {
         let v = ref self.op(b, ir.OP_CALL, s.ret, args);
         self.m.funcs[self.cur].vSym[v] = callee;
         self.m.funcs[self.cur].vSig[v] = ref self.m.funcs[self.cur].addSig(s);
         v
     }
 
-    fn callInd(ref self, int b, ir.Sig s, int fnv, view List<int> args) : int {
+    fn callInd(ref self, int b, view ir.Sig s, int fnv, view List<int> args) : int {
         var as = List<int>();
         ref as.push(fnv);
         for a in args { ref as.push(a); }

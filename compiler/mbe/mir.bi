@@ -153,7 +153,7 @@ fn labelOp(int l) : Opnd {
 }
 
 // withDisp returns a copy of a memory operand displaced by d bytes.
-fn withDisp(Opnd o, int d) : Opnd {
+fn withDisp(view Opnd o, int d) : Opnd {
     var r = o;
     r.disp += d;
     r
@@ -267,7 +267,7 @@ struct Inst {
 
 // mk makes an instruction with the given op, size and operands (the
 // other fields zero; the id is set when it is placed).
-fn mk(int op, int sz, Opnd a, Opnd b) : Inst {
+fn mk(int op, int sz, view Opnd a, view Opnd b) : Inst {
     Inst {
         id: -1, op: op, sz: sz, sz2: 0, sub: 0, cc: 0, sse: 0, a: a, b: b, imm: 0, c: noOp(), d: noOp(), callSym: "", callGOT: false, callLabel: 0,
         callDirect: false, uses: List<int>(), defs: List<int>(), early: false, pos: 0,
@@ -275,7 +275,7 @@ fn mk(int op, int sz, Opnd a, Opnd b) : Inst {
 }
 
 fn mk0(int op, int sz) : Inst { mk(op, sz, noOp(), noOp()) }
-fn mk1(int op, int sz, Opnd a) : Inst { mk(op, sz, a, noOp()) }
+fn mk1(int op, int sz, view Opnd a) : Inst { mk(op, sz, a, noOp()) }
 
 fn instString(view Inst ins) : str {
     if ins.op >= arm64_mir.MA_FIRST { return arm64_mir.a64String(ins); }

@@ -29,7 +29,7 @@ struct Adder {
 fn newAdder(bool member) : Adder { Adder { out: List<Completion>(), seen: util.StrMap.new(), member: member } }
 
 impl Adder {
-    fn add(ref self, Completion c) {
+    fn add(ref self, view Completion c) {
         if c.label == "" || self.seen.has(c.label) { return; }
         if self.member && c.label.startsWith("_") { return; }
         if !self.member && c.label == "_" { return; }

@@ -96,7 +96,7 @@ fn retMemD4(view List<int> params) : ir.Sig {
 }
 
 // export defines a C-ABI function with the given signature (not exported).
-fn export(ref h.Mod m, str name, view List<int> params, int ret, ir.Sig sig) : int {
+fn export(ref h.Mod m, str name, view List<int> params, int ret, view ir.Sig sig) : int {
     let f = ref m.newFunc(name, params, ret);
     m.m.funcs[f].abi = ir.ABI_C;
     m.m.funcs[f].sig = sig;

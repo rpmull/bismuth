@@ -113,7 +113,7 @@ fn externParams(ref lower.Lower L, int fi) : List<int> {
     ps
 }
 
-fn emitCCall(ref lower.Lower L, str name, ir.Sig sig, int ret, view List<int> vals, view List<int> variadic, bool noret) : lower.Lval {
+fn emitCCall(ref lower.Lower L, str name, view ir.Sig sig, int ret, view List<int> vals, view List<int> variadic, bool noret) : lower.Lval {
     var args = List<int>();
     var out = -1;
     if sig.retMem {
@@ -140,7 +140,7 @@ fn emitCCall(ref lower.Lower L, str name, ir.Sig sig, int ret, view List<int> va
 }
 
 // emitCFnCall calls the C function at address fp.
-fn emitCFnCall(ref lower.Lower L, int fp, ir.Sig sig, int ret, view List<int> vals, view List<int> variadic) : lower.Lval {
+fn emitCFnCall(ref lower.Lower L, int fp, view ir.Sig sig, int ret, view List<int> vals, view List<int> variadic) : lower.Lval {
     var args = List<int>();
     ref args.push(fp);
     var out = -1;

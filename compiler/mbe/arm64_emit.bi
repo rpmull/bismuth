@@ -54,7 +54,7 @@ struct E64 {
     debug.FnDebug dbg;    // debug information (off without)
 }
 
-fn newE64(util.StrMap galign) : E64 {
+fn newE64(view util.StrMap galign) : E64 {
     E64 {
         frame: false, saved: List<int>(), saveArea: 0, locals: 0, realign: 0, labels: List<int>(), hasCbz: false, cbzReg: 0, cbzSz: 0,
         tabLabel: List<int>(), tabTargets: List<List<int>>(), galign: galign, err: "", dbg: debug.noFnDebug(),

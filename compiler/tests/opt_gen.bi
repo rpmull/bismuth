@@ -329,7 +329,7 @@ impl Gen {
     }
 
     // call appends a direct call with its signature.
-    fn call(ref self, int ret, view str name, view List<int> args, ir.Sig s) : int {
+    fn call(ref self, int ret, view str name, view List<int> args, view ir.Sig s) : int {
         let cv = ref self.f.append(self.b, ir.OP_CALL, ret, args);
         self.f.vSym[cv] = name;
         self.f.vSig[cv] = ref self.f.addSig(s);

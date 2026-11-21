@@ -550,14 +550,14 @@ fn canFoldLoad(view FB fb, view ir.Func f, int ld) : bool {
 // ---------------------------------------------------------------------------
 // Emission helpers
 
-fn emit(ref FB fb, mir.Inst ins0) {
+fn emit(ref FB fb, view mir.Inst ins0) {
     var ins = ins0;
     ins.pos = fb.curPos;
     ins.id = ref fb.mf.newInstId();
     ref fb.mf.bl[fb.cur].insts.push(ins);
 }
 
-fn emit2(ref FB fb, int op, int sz, mir.Opnd a, mir.Opnd b) { emit(ref fb, mir.mk(op, sz, a, b)); }
+fn emit2(ref FB fb, int op, int sz, view mir.Opnd a, view mir.Opnd b) { emit(ref fb, mir.mk(op, sz, a, b)); }
 
 fn classOf(int t) : int { if ir.isFloat(t) { mir.CLS_XMM } else { mir.CLS_GPR } }
 
@@ -787,7 +787,7 @@ fn addrFrom(ref FB fb, view ir.Func f, view AddrMatch am) : mir.Opnd {
 }
 
 // combineBase adds register t to memory operand o (which has no symbol/frame).
-fn combineBase(ref FB fb, mir.Opnd o0, int t) : mir.Opnd {
+fn combineBase(ref FB fb, view mir.Opnd o0, int t) : mir.Opnd {
     var o = o0;
     if o.index == mir.NOREG {
         o.index = o.base;
@@ -806,7 +806,7 @@ fn combineBase(ref FB fb, mir.Opnd o0, int t) : mir.Opnd {
     o
 }
 
-fn load(ref FB fb, int dst, int t, mir.Opnd m) {
+fn load(ref FB fb, int dst, int t, view mir.Opnd m) {
     if t == ir.I1 || t == ir.I8 {
         var ins = mir.mk(mir.M_MOVZX, 4, mir.regOp(dst), m);
         ins.sz2 = 1;
@@ -821,7 +821,7 @@ fn load(ref FB fb, int dst, int t, mir.Opnd m) {
 }
 
 // storeVal stores value v (of type t) to memory m.
-fn storeVal(ref FB fb, view ir.Func f, mir.Opnd m, int v) {
+fn storeVal(ref FB fb, view ir.Func f, view mir.Opnd m, int v) {
     let t = f.vType[v];
     let sz = ir.size(t);
     let op = f.vOp[v];
@@ -900,13 +900,13 @@ fn cond(ref FB fb, view ir.Func f, int c) : mir.Cond {
     mir.cond1(x86.COND_NE)
 }
 
-fn aluIns(int op, int sz, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn aluIns(int op, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_ALU, sz, a, b);
     ins.sub = op;
     ins
 }
 
-fn sseIns(int op, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn sseIns(int op, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_SSE, 0, a, b);
     ins.sse = op;
     ins
@@ -1172,9 +1172,9 @@ fn valueInto(ref FB fb, view ir.Func f, int d, int v) {
     copy(ref fb, d, r);
 }
 
-fn alu(ref FB fb, int op, int sz, int d, mir.Opnd b) { emit(ref fb, aluIns(op, sz, mir.regOp(d), b)); }
+fn alu(ref FB fb, int op, int sz, int d, view mir.Opnd b) { emit(ref fb, aluIns(op, sz, mir.regOp(d), b)); }
 
-fn unaryIns(int op, int sz, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn unaryIns(int op, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_UNARY, sz, a, b);
     ins.sub = op;
     ins
@@ -1187,13 +1187,13 @@ fn shiftImm(ref FB fb, int op, int sz, int d, int n) {
     emit(ref fb, ins);
 }
 
-fn movzx(int sz2, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn movzx(int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_MOVZX, 4, a, b);
     ins.sz2 = sz2;
     ins
 }
 
-fn movsx(int sz, int sz2, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn movsx(int sz, int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_MOVSX, sz, a, b);
     ins.sz2 = sz2;
     ins
@@ -1474,7 +1474,7 @@ fn l2(int a, int b) : List<int> {
     l
 }
 
-fn callIns(int op, int sz, mir.Opnd b, view List<int> uses, view List<int> defs) : mir.Inst {
+fn callIns(int op, int sz, view mir.Opnd b, view List<int> uses, view List<int> defs) : mir.Inst {
     var ins = mir.mk(op, sz, mir.noOp(), b);
     for u in uses { ref ins.uses.push(u); }
     for x in defs { ref ins.defs.push(x); }
@@ -1834,13 +1834,13 @@ fn sseArith(int op, int t) : int {
     0
 }
 
-fn sseDefIns(int op, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn sseDefIns(int op, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_SSEDEF, 0, a, b);
     ins.sse = op;
     ins
 }
 
-fn cmpsIns(int sz, mir.Opnd a, mir.Opnd b, int pred) : mir.Inst {
+fn cmpsIns(int sz, view mir.Opnd a, view mir.Opnd b, int pred) : mir.Inst {
     var ins = mir.mk(mir.M_CMPS, sz, a, b);
     ins.imm = pred;
     ins
@@ -1902,7 +1902,7 @@ fn genFloat(ref FB fb, view ir.Func f, int v) {
     emit(ref fb, sseIns(sseArith(op, t), mir.regOp(d), ob));
 }
 
-fn cmovIns(int cc, int sz, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_CMOV, sz, a, b);
     ins.cc = cc;
     ins
@@ -1985,7 +1985,7 @@ fn genSelect(ref FB fb, view ir.Func f, int v) {
     if ce.mode == mir.C_OR { emit(ref fb, cmovIns(ce.c2, sz, mir.regOp(d), mir.regOp(ra))); }
 }
 
-fn cvtIns(int op, int sz, int sz2, mir.Opnd a, mir.Opnd b) : mir.Inst {
+fn cvtIns(int op, int sz, int sz2, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(op, sz, a, b);
     ins.sz2 = sz2;
     ins

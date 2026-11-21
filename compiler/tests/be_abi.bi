@@ -119,7 +119,7 @@ fn hfaOffs(int n, int t) : List<int> {
 }
 
 // withHFA adds HFA information (used by AArch64) to a struct argument.
-fn withHFA(AI a0, int n, int t) : AI {
+fn withHFA(view AI a0, int n, int t) : AI {
     var a = a0;
     a.hfaN = n;
     a.hfaElem = t;
@@ -127,7 +127,7 @@ fn withHFA(AI a0, int n, int t) : AI {
     a
 }
 
-fn withAlign(AI a0, int align) : AI {
+fn withAlign(view AI a0, int align) : AI {
     var a = a0;
     a.align = align;
     a
@@ -146,14 +146,14 @@ fn setArgInfo(ref ir.Sig s, view List<AI> ais) {
     for a in ais { ref s.addArgInfo(a.class, a.size, a.c0, a.c1, a.align, a.hfaN, a.hfaElem, a.hfaOff); }
 }
 
-fn withArgs(ir.Sig s0, view List<AI> ais) : ir.Sig {
+fn withArgs(view ir.Sig s0, view List<AI> ais) : ir.Sig {
     var s = s0;
     setArgInfo(ref s, ais);
     s
 }
 
 // retStruct makes s return a struct of size bytes in registers.
-fn retStruct(ir.Sig s0, int size, int c0, int c1, int hfaN, int hfaElem) : ir.Sig {
+fn retStruct(view ir.Sig s0, int size, int c0, int c1, int hfaN, int hfaElem) : ir.Sig {
     var s = s0;
     s.retStruct = true;
     s.retSize = size;
@@ -165,7 +165,7 @@ fn retStruct(ir.Sig s0, int size, int c0, int c1, int hfaN, int hfaElem) : ir.Si
     s
 }
 
-fn retMem(ir.Sig s0) : ir.Sig {
+fn retMem(view ir.Sig s0) : ir.Sig {
     var s = s0;
     s.retMem = true;
     s

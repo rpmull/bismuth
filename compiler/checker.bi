@@ -305,7 +305,7 @@ struct Checker {
     str outStr;
 }
 
-fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
+fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
     var c = Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,

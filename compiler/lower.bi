@@ -170,7 +170,7 @@ struct Lower {
     bool ecFloat1;
 }
 
-fn newLower(checker.Checker c) : Lower {
+fn newLower(view checker.Checker c) : Lower {
     var L = Lower {
         c: c, m: ir.newModule(), vtables: util.IntMap.new(), vtNames: List<str>(), fnNames: util.IntMap.new(), names: List<str>(),
         fnIR: util.IntMap.new(), queue: List<int>(), queueHead: 0, used: util.StrMap.new(), glue: util.StrMap.new(),
@@ -188,7 +188,7 @@ impl Lower {
     // ---------------------------------------------------------------- function state
 
     // enterFn starts building function fn (saving the current one).
-    fn enterFn(ref self, Lfn fs) {
+    fn enterFn(ref self, view Lfn fs) {
         ref self.saved.push(self.fs);
         self.fs = fs;
     }
@@ -469,7 +469,7 @@ impl Lower {
     fn setAux(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAuxInt[v] = x; }
     fn setAux2(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAux2[v] = x; }
     fn setSym(ref self, int v, str s) { self.m.funcs[self.fs.fi].vSym[v] = s; }
-    fn setSig(ref self, int v, ir.Sig s) { self.m.funcs[self.fs.fi].vSig[v] = ref self.m.funcs[self.fs.fi].addSig(s); }
+    fn setSig(ref self, int v, view ir.Sig s) { self.m.funcs[self.fs.fi].vSig[v] = ref self.m.funcs[self.fs.fi].addSig(s); }
     fn vtype(view self, int v) : int { self.m.funcs[self.fs.fi].vType[v] }
     fn vop(view self, int v) : int { self.m.funcs[self.fs.fi].vOp[v] }
     fn paramValue(view self, int i) : int { self.m.funcs[self.fs.fi].paramValues[i] }

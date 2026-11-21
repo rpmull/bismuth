@@ -38,15 +38,15 @@ fn isUnsupported(view str err) : bool { err.startsWith("arm64 backend: ") && err
 // a64sz is the register width used for arithmetic on t.
 fn a64sz(int t) : int { if ir.size(t) == 8 { 8 } else { 4 } }
 
-fn emit(ref isel.FB fb, mir.Inst ins) { isel.emit(ref fb, ins); }
+fn emit(ref isel.FB fb, view mir.Inst ins) { isel.emit(ref fb, ins); }
 
 fn none() : mir.Opnd { mir.noOp() }
 fn r(int x) : mir.Opnd { mir.regOp(x) }
 fn imm(int x) : mir.Opnd { mir.immOp(x) }
 
 // ins2 / ins3 emit an AArch64 form with operands a, b (and c).
-fn ins2(ref isel.FB fb, int op, int sub, int sz, mir.Opnd a, mir.Opnd b) { emit(ref fb, am.mi(op, sub, sz, a, b, none(), none())); }
-fn ins3(ref isel.FB fb, int op, int sub, int sz, mir.Opnd a, mir.Opnd b, mir.Opnd c) { emit(ref fb, am.mi(op, sub, sz, a, b, c, none())); }
+fn ins2(ref isel.FB fb, int op, int sub, int sz, view mir.Opnd a, view mir.Opnd b) { emit(ref fb, am.mi(op, sub, sz, a, b, none(), none())); }
+fn ins3(ref isel.FB fb, int op, int sub, int sz, view mir.Opnd a, view mir.Opnd b, view mir.Opnd c) { emit(ref fb, am.mi(op, sub, sz, a, b, c, none())); }
 
 fn newGPR(ref isel.FB fb) : int { ref fb.mf.newVreg(mir.CLS_GPR) }
 
@@ -231,7 +231,7 @@ fn a64Reg(ref isel.FB fb, view ir.Func f, int v) : int {
 fn tz8(int x) : int { eval.tz64(x) }
 
 // a64Lea computes the address of a memory operand into d.
-fn a64Lea(ref isel.FB fb, int d, mir.Opnd m) {
+fn a64Lea(ref isel.FB fb, int d, view mir.Opnd m) {
     if m.index != mir.NOREG {
         var base = m;
         base.index = mir.NOREG;
@@ -599,9 +599,9 @@ fn a64StoreReg(ref isel.FB fb, view ir.Func f, int v) : int {
     isel.reg(ref fb, f, v)
 }
 
-fn a64Load(ref isel.FB fb, int d, int t, mir.Opnd m) { ins2(ref fb, am.MA_LOAD, 0, ir.size(t), r(d), m); }
+fn a64Load(ref isel.FB fb, int d, int t, view mir.Opnd m) { ins2(ref fb, am.MA_LOAD, 0, ir.size(t), r(d), m); }
 
-fn a64Store(ref isel.FB fb, view ir.Func f, mir.Opnd m, int v) {
+fn a64Store(ref isel.FB fb, view ir.Func f, view mir.Opnd m, int v) {
     let x = a64StoreReg(ref fb, f, v);
     ins2(ref fb, am.MA_STORE, 0, ir.size(f.vType[v]), m, r(x));
 }

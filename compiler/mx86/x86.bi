@@ -181,7 +181,7 @@ struct Operand {
 
 fn R(int r) : Operand { Operand { kind: K_REG, reg: r, imm: 0, mem: noMem() } }
 fn Imm(int x) : Operand { Operand { kind: K_IMM, reg: 0, imm: x, mem: noMem() } }
-fn M(Mem m) : Operand { Operand { kind: K_MEM, reg: 0, imm: 0, mem: m } }
+fn M(view Mem m) : Operand { Operand { kind: K_MEM, reg: 0, imm: 0, mem: m } }
 
 fn operandString(view Operand o) : str {
     if o.kind == K_REG { return regString(o.reg); }

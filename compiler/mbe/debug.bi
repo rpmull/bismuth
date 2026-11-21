@@ -34,7 +34,7 @@ fn noFnDebug() : FnDebug {
     FnDebug { on: false, fi: -1, rowLabel: List<int>(), rowPos: List<int>(), last: 0, start: 0, end: 0, frameSize: 0, vars: debugvars.noTracker(), typeSize: List<int>() }
 }
 
-fn newFnDebug(int fi, int start, debugvars.Tracker vars) : FnDebug {
+fn newFnDebug(int fi, int start, view debugvars.Tracker vars) : FnDebug {
     var d = noFnDebug();
     d.on = true;
     d.fi = fi;

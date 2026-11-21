@@ -742,7 +742,7 @@ impl Func {
     }
 
     // addSig stores a call signature and returns its index.
-    fn addSig(ref self, Sig s) : int {
+    fn addSig(ref self, view Sig s) : int {
         ref self.sigs.push(s);
         self.sigs.len() - 1
     }
@@ -1176,7 +1176,7 @@ impl Module {
     }
 
     // importFunc declares an external function from a shared library.
-    fn importFunc(ref self, str name, Sig sig, str lib) : int {
+    fn importFunc(ref self, str name, view Sig sig, str lib) : int {
         let have = self.funcIdx.get(name);
         if have >= 0 { return have; }
         var f = emptyFunc(name, sig.params, sig.ret);
@@ -1190,7 +1190,7 @@ impl Module {
         id
     }
 
-    fn addGlobal(ref self, Global g) : int {
+    fn addGlobal(ref self, view Global g) : int {
         let id = self.globals.len();
         ref self.globalIdx.put(g.name, id);
         ref self.globals.push(g);

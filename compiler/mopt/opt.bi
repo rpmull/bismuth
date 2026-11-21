@@ -85,7 +85,7 @@ struct Ctx {
     str curFunc;
 }
 
-fn newCtx(ir.Module m, int level, bool size) : Ctx {
+fn newCtx(view ir.Module m, int level, bool size) : Ctx {
     var c = Ctx {
         m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),

@@ -145,7 +145,7 @@ fn eightbyteSize(int size, int j) : int {
     n
 }
 
-fn movIns(int sz, mir.Opnd a, mir.Opnd b) : mir.Inst { mir.mk(mir.M_MOV, sz, a, b) }
+fn movIns(int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst { mir.mk(mir.M_MOV, sz, a, b) }
 
 // loadBytes loads n (1..8) bytes from m into GPR dst (zero-extended).
 fn loadBytes(ref isel.FB fb, int dst, view mir.Opnd m, int n) {

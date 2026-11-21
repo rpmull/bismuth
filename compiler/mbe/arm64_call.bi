@@ -96,7 +96,7 @@ fn onStack(ref Counters k, int size, int align0) : int {
     off
 }
 
-fn scalarLoc(ref Counters k, bool fp, ArgLoc l0) : ArgLoc {
+fn scalarLoc(ref Counters k, bool fp, view ArgLoc l0) : ArgLoc {
     var l = l0;
     if fp && k.nsrn < 8 {
         l.kind = IN_REG;
