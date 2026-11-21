@@ -491,3 +491,264 @@ fn parseFloat(view str s, bool f32) : int {
     if f32 { return ref dec.floatBits(23, 8, -127); }
     ref dec.floatBits(52, 11, -1023)
 }
+
+// ---------------------------------------------------------------- float formatting
+
+impl Decimal {
+    // assign sets the decimal to the non-negative integer v.
+    fn assign(ref self, int v0) {
+        var v = v0;
+        var buf = List<int>();
+        while v > 0 {
+            let q = v / 10;
+            ref buf.push(v - 10 * q);
+            v = q;
+        }
+        ref self.d.clear();
+        var i = buf.len() - 1;
+        while i >= 0 {
+            ref self.d.push(buf[i]);
+            i -= 1;
+        }
+        self.dp = buf.len();
+        ref self.trim();
+    }
+
+    fn roundDown(ref self, int nd) {
+        if nd < 0 || nd >= self.d.len() { return; }
+        ref self.d.truncate(nd);
+        ref self.trim();
+    }
+
+    fn roundUp(ref self, int nd) {
+        if nd < 0 || nd >= self.d.len() { return; }
+        var i = nd - 1;
+        while i >= 0 {
+            if self.d[i] < 9 {
+                self.d[i] += 1;
+                ref self.d.truncate(i + 1);
+                return;
+            }
+            i -= 1;
+        }
+        ref self.d.truncate(1);
+        self.d[0] = 1;
+        self.dp += 1;
+    }
+
+    fn round(ref self, int nd) {
+        if self.shouldRoundUp(nd) { ref self.roundUp(nd); } else { ref self.roundDown(nd); }
+    }
+}
+
+fn newDecimal() : Decimal { Decimal { d: List<int>(), dp: 0, neg: false, trunc: false } }
+
+// roundShortest trims d (the exact value mant * 2^(exp - mantbits)) to the
+// shortest decimal that still reads back as the same float (Go's
+// strconv.roundShortest).
+fn roundShortest(ref Decimal d, int mant, int exp, int mantbits, int bias) {
+    if mant == 0 {
+        ref d.d.clear();
+        return;
+    }
+    let minexp = bias + 1;
+    if exp > minexp && 332 * (d.dp - d.d.len()) >= 100 * (exp - mantbits) { return; }
+    var upper = newDecimal();
+    ref upper.assign(mant * 2 + 1);
+    ref upper.shift(exp - mantbits - 1);
+    var mantlo = 0;
+    var explo = 0;
+    if mant > (1 << mantbits) || exp == minexp {
+        mantlo = mant - 1;
+        explo = exp;
+    } else {
+        mantlo = mant * 2 - 1;
+        explo = exp - 1;
+    }
+    var lower = newDecimal();
+    ref lower.assign(mantlo * 2 + 1);
+    ref lower.shift(explo - mantbits - 1);
+    let inclusive = mant % 2 == 0;
+    var upperdelta = 0;
+    var ui = 0;
+    while true {
+        let mi = ui - upper.dp + d.dp;
+        if mi >= d.d.len() { break; }
+        let li = ui - upper.dp + lower.dp;
+        var l = 0;
+        if li >= 0 && li < lower.d.len() { l = lower.d[li]; }
+        var m = 0;
+        if mi >= 0 { m = d.d[mi]; }
+        var u = 0;
+        if ui < upper.d.len() { u = upper.d[ui]; }
+        let okdown = l != m || (inclusive && li + 1 == lower.d.len());
+        if upperdelta == 0 && m + 1 < u {
+            upperdelta = 2;
+        } else if upperdelta == 0 && m != u {
+            upperdelta = 1;
+        } else if upperdelta == 1 && (m != 9 || u != 0) {
+            upperdelta = 2;
+        }
+        let okup = upperdelta > 0 && (inclusive || upperdelta > 1 || ui + 1 < upper.d.len());
+        if okdown && okup {
+            ref d.round(mi + 1);
+            return;
+        }
+        if okdown {
+            ref d.roundDown(mi + 1);
+            return;
+        }
+        if okup {
+            ref d.roundUp(mi + 1);
+            return;
+        }
+        ui += 1;
+    }
+}
+
+// formatFloatG formats the f64 with bits b as Go's
+// strconv.FormatFloat(f, 'g', -1, 64) does.
+fn formatFloatG(int b) : str {
+    let neg = b < 0;
+    var exp = (b >> 52) & 2047;
+    var mant = b & 4503599627370495;
+    if exp == 2047 {
+        if mant != 0 { return "NaN"; }
+        return if neg { "-Inf" } else { "+Inf" };
+    }
+    if exp == 0 { exp += 1; } else { mant = mant | 4503599627370496; }
+    exp += -1023;
+    var d = newDecimal();
+    ref d.assign(mant);
+    ref d.shift(exp - 52);
+    roundShortest(ref d, mant, exp, 52, -1023);
+    var sb = StrBuf.new();
+    if neg { ref sb.write("-"); }
+    let nd = d.d.len();
+    var eprec = 6;
+    let x = d.dp - 1;
+    if x < -4 || x >= eprec {
+        // %e with nd - 1 fraction digits
+        ref sb.writeByte(u8(48 + (if nd == 0 { 0 } else { d.d[0] })));
+        if nd > 1 {
+            ref sb.write(".");
+            var i = 1;
+            while i < nd {
+                ref sb.writeByte(u8(48 + d.d[i]));
+                i += 1;
+            }
+        }
+        ref sb.write("e");
+        var e = if nd == 0 { 0 } else { d.dp - 1 };
+        if e < 0 {
+            ref sb.write("-");
+            e = -e;
+        } else {
+            ref sb.write("+");
+        }
+        if e < 10 { ref sb.write("0"); }
+        ref sb.write("{e}");
+        return sb.str();
+    }
+    // %f with max(nd - dp, 0) fraction digits
+    if d.dp > 0 {
+        var i = 0;
+        while i < d.dp {
+            ref sb.writeByte(u8(48 + (if i < nd { d.d[i] } else { 0 })));
+            i += 1;
+        }
+    } else {
+        ref sb.write("0");
+    }
+    let prec = if nd - d.dp > 0 { nd - d.dp } else { 0 };
+    if prec > 0 {
+        ref sb.write(".");
+        var i = 0;
+        while i < prec {
+            let j = d.dp + i;
+            ref sb.writeByte(u8(48 + (if j >= 0 && j < nd { d.d[j] } else { 0 })));
+            i += 1;
+        }
+    }
+    sb.str()
+}
+
+// quoteBytes renders bytes as Go's strconv.Quote does for a string.
+fn quoteBytes(view List<u8> s) : str {
+    var sb = StrBuf.new();
+    ref sb.writeByte(34);
+    var i = 0;
+    let n = s.len();
+    while i < n {
+        let c = int(s[i]);
+        if c < 128 {
+            if c == 34 { ref sb.write("\\\""); }
+            else if c == 92 { ref sb.write("\\\\"); }
+            else if c >= 32 && c < 127 { ref sb.writeByte(u8(c)); }
+            else if c == 7 { ref sb.write("\\a"); }
+            else if c == 8 { ref sb.write("\\b"); }
+            else if c == 12 { ref sb.write("\\f"); }
+            else if c == 10 { ref sb.write("\\n"); }
+            else if c == 13 { ref sb.write("\\r"); }
+            else if c == 9 { ref sb.write("\\t"); }
+            else if c == 11 { ref sb.write("\\v"); }
+            else { ref sb.write("\\x{hex2(c)}"); }
+            i += 1;
+            continue;
+        }
+        // a UTF-8 sequence: printable runes stay, invalid bytes are escaped
+        let w = utf8Len(s, i);
+        if w == 0 {
+            ref sb.write("\\x{hex2(c)}");
+            i += 1;
+            continue;
+        }
+        let r = utf8Rune(s, i, w);
+        if r < 160 || r == 173 || (r >= 8232 && r <= 8233) || (r >= 65520 && r <= 65535) {
+            if r <= 65535 { ref sb.write("\\u{hex4(r)}"); } else { ref sb.write("\\U00{hex4(r >> 16)}{hex4(r & 65535)}"); }
+        } else {
+            var k = 0;
+            while k < w {
+                ref sb.writeByte(s[i + k]);
+                k += 1;
+            }
+        }
+        i += w;
+    }
+    ref sb.writeByte(34);
+    sb.str()
+}
+
+fn hex2(int v) : str {
+    let ds = "0123456789abcdef";
+    "{ds.sub((v >> 4) & 15, ((v >> 4) & 15) + 1)}{ds.sub(v & 15, (v & 15) + 1)}"
+}
+
+fn hex4(int v) : str { "{hex2((v >> 8) & 255)}{hex2(v & 255)}" }
+
+// utf8Len is the length of the valid UTF-8 sequence at i (0 if invalid).
+fn utf8Len(view List<u8> s, int i) : int {
+    let c = int(s[i]);
+    var w = 0;
+    if c >= 194 && c <= 223 { w = 2; } else if c >= 224 && c <= 239 { w = 3; } else if c >= 240 && c <= 244 { w = 4; }
+    if w == 0 || i + w > s.len() { return 0; }
+    var k = 1;
+    while k < w {
+        if int(s[i + k]) & 192 != 128 { return 0; }
+        k += 1;
+    }
+    let r = utf8Rune(s, i, w);
+    if (w == 3 && r < 2048) || (w == 4 && (r < 65536 || r > 1114111)) || (r >= 55296 && r <= 57343) { return 0; }
+    w
+}
+
+fn utf8Rune(view List<u8> s, int i, int w) : int {
+    let c = int(s[i]);
+    var r = if w == 2 { c & 31 } else if w == 3 { c & 15 } else { c & 7 };
+    var k = 1;
+    while k < w {
+        r = (r << 6) | (int(s[i + k]) & 63);
+        k += 1;
+    }
+    r
+}

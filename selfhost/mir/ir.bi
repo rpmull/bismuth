@@ -1053,13 +1053,39 @@ struct Module {
     str entry;
     util.StrMap funcIdx;
     util.StrMap globalIdx;
+    // source file names of positions (Go's process-wide FileIndex table):
+    // index 0 is the unknown file
+    List<str> files;
+    util.StrMap fileIdx;
 }
 
 fn newModule() : Module {
-    Module { funcs: List<Func>(), globals: List<Global>(), libs: List<str>(), entry: "", funcIdx: util.StrMap.new(), globalIdx: util.StrMap.new() }
+    var files = List<str>();
+    ref files.push("");
+    Module { funcs: List<Func>(), globals: List<Global>(), libs: List<str>(), entry: "", funcIdx: util.StrMap.new(), globalIdx: util.StrMap.new(), files: files, fileIdx: util.StrMap.new() }
 }
 
 impl Module {
+    // fileIndex is the index of a source file name in the file table.
+    fn fileIndex(ref self, str name) : int {
+        let have = self.fileIdx.get(name);
+        if have >= 0 { return have; }
+        let i = self.files.len();
+        ref self.files.push(name);
+        ref self.fileIdx.put(name, i);
+        i
+    }
+
+    fn fileName(view self, int i) : str { if i <= 0 || i >= self.files.len() { "" } else { self.files[i] } }
+
+    // posString renders a position as Go's Pos.String does.
+    fn posString(view self, int p) : str {
+        if p == 0 { return ""; }
+        var s = "{self.fileName(posFile(p))}:{posLine(p)}:{posCol(p)}";
+        if posInl(p) != 0 { s = "{s} inl={posInl(p)}"; }
+        s
+    }
+
     // funcIndex is the index of the function named name (-1 for none).
     fn funcIndex(view self, view str name) : int { self.funcIdx.get(name) }
 

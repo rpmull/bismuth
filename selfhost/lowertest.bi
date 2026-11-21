@@ -2,6 +2,7 @@
 // driver until the new pipeline replaces gen).
 import checker;
 import lower;
+import mir.print as irp;
 import ast;
 import std.io.fs;
 import std.os;
@@ -18,5 +19,5 @@ fn main() {
     }
     var L = lower.newLower(c);
     ref L.lowerModule();
-    print("funcs {L.m.funcs.len()} globals {L.m.globals.len()}");
+    print(irp.moduleString(L.m));
 }
