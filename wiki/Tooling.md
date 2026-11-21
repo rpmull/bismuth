@@ -7,8 +7,8 @@ Everything ships as two binaries built from this repository:
 | `bic` | the compiler (`build`, `run`, `check`, `ir`), C binding generator (`bindgen`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
 | `bils` | the language server on its own, for editors that expect a dedicated binary |
 
-`bic` is a single Go program with no runtime dependencies beyond the
-system's C library. It contains its own optimizer, x86-64 and AArch64
+`bic` is written in Bismuth and builds itself; it is a single executable
+with no runtime dependencies beyond the system's C library. It contains its own optimizer, x86-64 and AArch64
 backends and ELF/PE/Mach-O writers: there's no C compiler, assembler or
 linker in the pipeline. The full reference is
 [`docs/tooling.md`](../docs/tooling.md).
@@ -224,19 +224,24 @@ their source (gdb: `directory /path/to/bismuth`).
 
 ## Working on the compiler
 
+The compiler is in `compiler/`, written in Bismuth
+([`compiler/README.md`](../compiler/README.md)). It is built by a `bic`:
+
 ```bash
-go build -o out/ ./cmd/bic ./cmd/bils
-go test ./...                     # compiler unit tests, both Bismuth suites, cross builds
-BIC_INTERP=1 go test ./tests/     # run test programs through the IR interpreter
+tools/ci/bootstrap.sh out/bic        # from the latest released bic: stages 1, 2, 3; 2 and 3 must match
+compiler/build.sh bic out/bic        # one build with the bic you have
+(cd compiler && ../out/bic run --no-lint unittest.bi)   # compiler unit tests (-v, -run SUBSTRING)
+out/bic run tests/runner.bi -- --bic out/bic           # integration tests (-v, -run REGEXP)
+BIC_INTERP=1 out/bic run tests/runner.bi -- --bic out/bic   # test programs through the IR interpreter
 tools/ci/check-programs.sh out/bic   # every sample and test against its .out file
-bench/run.sh                      # benchmarks against gcc and rustc (QUICK=1 for the short table)
+bench/run.sh out/bic                 # benchmarks against gcc and rustc (QUICK=1 for the short table)
 ```
 
-The pipeline: lexer → parser → checker (`compiler/*.go`) → lowering to
-Bismuth IR, an SSA over machine scalars (`compiler/ir`) → optimizer
-(`compiler/opt`: inlining, closure specialization, SROA, mem2reg, GVN,
-SCCP, loop passes, bounds-check elimination, dead-store and dead-loop
-elimination...) → instruction selection and register allocation
-(`compiler/backend`) → encoders (`compiler/x86`, `compiler/arm64`) →
-executable writers (`compiler/elf`, `compiler/pe`, `compiler/macho`).
+The pipeline: lexer → parser → checker (`compiler/checker.bi` and its
+`c*.bi` parts) → lowering to Bismuth IR, an SSA over machine scalars
+(`compiler/mir`) → optimizer (`compiler/mopt`: inlining, closure
+specialization, SROA, mem2reg, GVN, SCCP, loop passes, bounds-check
+elimination, dead-store and dead-loop elimination...) → instruction selection and register allocation
+(`compiler/mbe`) → encoders (`compiler/mx86`, `compiler/marm64`) →
+executable writers (`compiler/melf`, `compiler/mpe`, `compiler/mmacho`).
 [`docs/compiler.md`](../docs/compiler.md) describes each stage.

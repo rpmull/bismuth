@@ -50,8 +50,8 @@ The pattern is clear:
   cgo use the C compiler they need anyway. Zig has accepted moving
   `@cImport` out of the language into the build system (translate-c as a
   build step), because the import ties every compile to a C front end and
-  makes caching and tooling harder. bic is a Go program with no C front
-  end, so it borrowed the build machine's: the worst case of the model.
+  makes caching and tooling harder. bic has no C front end of its own,
+  so it borrowed the build machine's: the worst case of the model.
 - **Languages that build without a C toolchain use declarations in their
   own syntax**, generated or hand-written, and checked in: Rust's `-sys`
   crates, Odin, Jai and C#. Generation runs once, on a machine with clang
@@ -218,7 +218,7 @@ Done (#20), structs by value in both directions:
   return in RAX, such as D3D12's 8-byte `D3D12_CPU_DESCRIPTOR_HANDLE`.
   Elsewhere (the Itanium C++ ABI) a method returns as a C function does,
   so the type is called as `extern c fn` there.
-- `tests/cabi_test.go` checks both conventions against a C++ compiler:
+- `tests/rt_cabi.bi` checks both conventions against a C++ compiler:
   a library with struct-valued callbacks, functions and a virtual class,
   built with the system's `c++` on Linux, and with clang for
   `x86_64-pc-windows-msvc` and lld-link for Windows, where the program
@@ -235,7 +235,7 @@ Next:
 - **More of C:** extern variables, unions with named members, typed
   function pointers, and bit-fields.
 - **`bic bindgen --check`** for CI: regenerate and fail if the checked-in
-  bindings are stale (`tests/cinterop_test.go` does this for particles).
+  bindings are stale (`tests/rt_cinterop.bi` does this for particles).
 - **Decide later whether `import c` stays.** Once bindings cover what
   real headers need, `import c` could be reduced to `bic bindgen` run at
   build time, or deprecated.

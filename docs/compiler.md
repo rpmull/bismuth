@@ -1,12 +1,16 @@
 # bic internals
 
+bic is written in Bismuth and builds itself; its sources are in
+`compiler/` ([compiler/README.md](../compiler/README.md) has the module
+layout, how to build it and how to run its tests).
+
 ```
 .bi source ──lexer/parser──▶ AST ──checker──▶ typed AST ──lowering──▶ Bismuth IR
                                                                          │
     ELF / PE / Mach-O executable ◀──x86-64 / arm64 backend◀──optimizer◀───┘
 ```
 
-## Frontend (`compiler/*.go`)
+## Frontend (`compiler/lexer.bi`, `parser.bi`, `checker.bi` and its `c*.bi` parts)
 
 - **Lexer/parser**: newline-insensitive, `;`-terminated grammar from the spec.
   String interpolation is parsed at lex time (`"{expr:spec}"`). Generic `<`
@@ -21,8 +25,8 @@
   `if x == null { return; }`), match exhaustiveness, `ref` checks at call
   sites, the `parallel for` independence rule, and the iteration protocol
   (`len` + `slot` for indexable collections, `next` for iterators).
-- **C headers** (`cimport.go`, `bindgen.go`): the header is preprocessed
-  with `cc -E` and the target's OS macros (`CTargetFlags`), and the
+- **C headers** (`cimport.bi`, `bindgen.bi`): the header is preprocessed
+  with `cc -E` and the target's OS macros (`cTargetFlags`), and the
   declarations (functions, structs, unions, enums, typedefs) are parsed
   with the file each came from, from the line markers. C types are
   mapped with the target's sizes (`long` is 4 bytes on Windows).
@@ -32,7 +36,7 @@
   probe once at import time. Without a C compiler, `import c` reports how to
   generate bindings instead. See [c-interop.md](c-interop.md).
 
-## Lowering (`compiler/lower*.go`)
+## Lowering (`compiler/lower.bi` and `lexpr`, `lstmt`, `lcall`, `lvirt`, `lserde`, `ldebug`)
 
 Every Bismuth type is either a scalar (an SSA value) or an aggregate that
 lives in memory and is handled by address. Each expression result is either
@@ -48,7 +52,7 @@ Generated per-type glue: `drop`, `copy`, `eq`, `hash`, `fmt` (interpolation),
 `bytes`/`frombytes` (packed structs with byte order) and `enc`/`dec` (the
 binary wire format).
 
-### Inheritance and virtual methods (`check_virtual.go`, `lower_virtual.go`)
+### Inheritance and virtual methods (`cvirt.bi`, `lvirt.bi`)
 
 A struct that extends another starts with the base's whole layout (its
 fields are the base's `Field`s, at the same offsets), so passing it by
@@ -95,16 +99,16 @@ dispatch:
 Bounds checks are emitted in one canonical shape (`ICmp uge i, n` → a
 no-return `panicIndex` block) so the optimizer can prove them away.
 
-## IR (`compiler/ir`)
+## IR (`compiler/mir`)
 
 SSA over `i1 i8 i16 i32 i64 f32 f64 ptr`, with explicit memory (`Alloca`,
 `Load`, `Store`, `PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for
-struct-by-value arguments and returns, and atomics. The package has a text
+struct-by-value arguments and returns, and atomics. The module has a text
 printer and parser, a verifier, dominator and loop analyses, and an
 interpreter (`bic run --interp`) that serves as the oracle for optimizer
 tests.
 
-## Optimizer (`compiler/opt`)
+## Optimizer (`compiler/mopt`)
 
 `-O1` (and `-Og`) runs per-function cleanups (simplifycfg, SROA, mem2reg, instcombine,
 SCCP, GVN, DSE, DCE). `-O2` (default) adds global optimization, bottom-up
@@ -121,7 +125,7 @@ optimization.
 
 Passes that matter most for library-heavy code:
 
-- **Closure specialization** (`specialize.go`). A lambda is passed as a
+- **Closure specialization** (`specialize.bi`). A lambda is passed as a
   pointer to its function address and environment. A function that only
   reads such a parameter and passes it on (to itself, as a recursive sort
   does, or to other such functions) is cloned for each lambda its callers
@@ -129,17 +133,17 @@ Passes that matter most for library-heavy code:
   inlined into the clone. This is what monomorphization over closure types
   gives Rust and C++; `List.sort` with `(a, b) => a < b` compiles to a sort
   with an inlined integer compare.
-- **Nocapture inference** (`nocapture.go`). A pointer parameter that the
+- **Nocapture inference** (`nocapture.bi`). A pointer parameter that the
   callee only loads, stores through, compares or passes to other nocapture
   parameters is nocapture (a pessimistic fixed point over the call graph).
   A stack slot whose address only reaches such parameters keeps precise
   alias facts: nothing not derived from it can point into it, and only
   calls that receive it can touch it. A `List` header on the stack stays in
   registers across heap stores and calls like `realloc`.
-- **Dead-loop deletion** (`deadloop.go`) removes loops with no observable
+- **Dead-loop deletion** (`deadloop.bi`) removes loops with no observable
   effect whose exit test provably ends them, such as `List<bool>.drop`
   walking every element to drop nothing.
-- **Trip counts** (`indvars.go`). When a loop's single exit test compares
+- **Trip counts** (`indvars.bi`). When a loop's single exit test compares
   an induction variable (a header phi stepping by a constant) with a
   constant, the iteration it leaves on is computed. Values that step by a
   constant are then replaced after the loop by their final values (a
@@ -148,7 +152,7 @@ Passes that matter most for library-heavy code:
   only changes when the test holds is folded (`List.push`'s capacity check
   in a list made with room); and a loop left storing one byte to
   consecutive addresses becomes a `Memset`.
-- **Bounds-check elimination** (`bce.go`) proves comparisons from
+- **Bounds-check elimination** (`bce.bi`) proves comparisons from
   dominating branches, value ranges and induction over phis, including
   that sums and products of bounded non-negative values stay
   non-negative (`j = i * i; j += i`).
@@ -172,7 +176,7 @@ second thread (`threadStart` sets `rt.threaded` first); programs that never
 start one have the test folded away and contain no `lock`-prefixed
 instruction. Programs exporting C-callable functions set the flag at start.
 
-## Backend (`compiler/x86`, `compiler/arm64`, `compiler/elf`, `compiler/pe`, `compiler/macho`, `compiler/backend`)
+## Backend (`compiler/mx86`, `compiler/marm64`, `compiler/melf`, `compiler/mpe`, `compiler/mmacho`, `compiler/mbe`)
 
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
@@ -186,22 +190,22 @@ in both directions on Linux and macOS.
 
 An AArch64 backend (`--arch arm64`, Linux ELF for now) shares the MIR,
 phi elimination and the register allocator; its encoder is
-`compiler/arm64` and its selector and emitter `arm64_isel.go`,
-`arm64_call.go` (AAPCS64 calls, C structs by value in both directions
-included), `arm64_div.go` and `arm64_emit.go`. [arm64.md](arm64.md) has
+`compiler/marm64` and its selector and emitter `arm64_isel.bi`,
+`arm64_call.bi` (AAPCS64 calls, C structs by value in both directions
+included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. [arm64.md](arm64.md) has
 the design; Mach-O and Windows output are what it doesn't do yet.
 
 ### Targets
 
-`backend.Options.OS` picks the executable format; all three share the
+`backend.Options.os` picks the executable format; all three share the
 code generator and differ only in the C calling convention and the writer,
 which takes the same `elf.Program` (code, data, relocations, symbols):
 
 | Target | Writer | C calls | Notes |
 |---|---|---|---|
-| `linux` | `compiler/elf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
-| `windows` | `compiler/pe` | Microsoft x64 (`win64.go`) | PE32+ console or GUI image, ASLR with base relocations, a `.rsrc` section (manifest, optional icon and version information: `rsrc.go`), imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
-| `darwin` | `compiler/macho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.go`); Apple Silicon runs it through Rosetta 2 |
+| `linux` | `compiler/melf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
+| `windows` | `compiler/mpe` | Microsoft x64 (`win64.bi`) | PE32+ console or GUI image, ASLR with base relocations, a `.rsrc` section (manifest, optional icon and version information: `rsrc.bi`), imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
+| `darwin` | `compiler/mmacho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.bi`); Apple Silicon runs it through Rosetta 2 |
 
 On Windows only the boundary with C changes: calls to C pass arguments in
 RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
@@ -219,7 +223,8 @@ returning a struct on Windows is lowered as a call to the C function
 `R* m(this, R* out, ...)`, MSVC's convention for member functions. `bic build --gui` sets the PE subsystem to GUI (no
 console window).
 
-The standard library has per-OS files picked by suffix (`std/embed.go`):
+The standard library has per-OS files picked by suffix (`wantsFile` in
+`checker.bi`):
 `name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
 for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
 locks and condition variables, clocks, sleeping, task-local storage, file
@@ -229,14 +234,14 @@ modules can do the same: when `m.bi` is missing, `import m` loads
 
 An `extern c fn` names its library with `@link("gfx")`, and `import c`
 with `link "gfx"`. A name without an extension becomes the target's file
-(`ir.LibFile`): `libgfx.so` on Linux, with DT_RUNPATH `$ORIGIN` so the
+(`ir.libFile`): `libgfx.so` on Linux, with DT_RUNPATH `$ORIGIN` so the
 executable finds it beside itself, `gfx.dll` on Windows (the DLL each
 function is imported from), and `libgfx.dylib` on macOS.
 
-## Shaders (`compiler/shader`, `compiler/shader_build.go`)
+## Shaders (`compiler/mshader`, `compiler/sbuild.bi`)
 
 Functions marked `@vertex`, `@fragment` or `@compute` are also compiled
-for GPUs ([shaders.md](shaders.md)). After checking, `CheckShaders` builds
+for GPUs ([shaders.md](shaders.md)). After checking, `checkShaders` builds
 each stage and the functions it calls from their checked AST into a small
 typed, structured shader IR (vector, matrix and struct values, member
 accesses, `if`/`loop`/`break`), rejecting what the shader subset leaves
@@ -249,21 +254,17 @@ while SPIR-V needs typed access chains and structured control flow. The
 CPU copies of the same functions go through the normal pipeline. Programs
 without shader stages compile exactly as before.
 
-## Self-hosted compiler (`selfhost/`)
+## Self-hosting
 
-A second Bismuth compiler, written in Bismuth, lives in `selfhost/`: about
-7,300 lines covering the subset of the language they are written in
-(structs, plain enums, `match`, `List`, `str`, `StrBuf`, modules,
-`ref`/`view`, value semantics and drops), compiling straight to static
-x86-64 Linux executables with a runtime of its own over system calls. `bic`
-builds it once; that build builds it again, and the result builds a
-byte-identical copy of itself. It has its own optimizer (copy and constant
-propagation, local value numbering with load forwarding, inlining, dead-code
-elimination) and a linear-scan register allocator; built by itself it
-compiles its own source in about 1.5 times the time the `bic -O2` build of
-the same source takes. `go test ./tests -run SelfHost` checks the fixed
-point and runs its test programs through both builds. The design is in
-[selfhost/README.md](../selfhost/README.md).
+bic is written in Bismuth and builds itself. `tools/ci/bootstrap.sh`
+starts from a released bic, builds stage 1 from `compiler/`, has stage 1
+build stage 2 and stage 2 build stage 3, and checks that stages 2 and 3
+are byte-identical; `compiler/build.sh` is one such build. The
+integration tests' `TestSelfHost` (`tests/rt_selfhost.bi`) checks the
+same fixed point with the bic under test, at `-O0` too, and runs the
+programs in `compiler/testdata` through stages 1 and 2. bic was first
+written in Go; [compiler/README.md](../compiler/README.md) has the
+history.
 
 ## Performance
 
@@ -502,11 +503,11 @@ headers), IPI, `/names`, the module stream (`S_GPROC32`/`S_LPROC32` per
 function with `S_FRAMEPROC`, the variables, and C13 line tables with the
 file table), and public symbols (`S_PUB32`) with the globals and publics
 hash streams. `bic build --target windows -g` writes it beside the
-executable; `backend.CompileDebug` returns it.
+executable; `backend.compileDebug` returns it.
 
-What is checked here (`tests/debuginfo_test.go`): the line tables of
-Linux x86-64 and arm64, macOS and Windows builds, against Go's
-`debug/dwarf`, `llvm-dwarfdump` (with `--verify`) and `readelf`; gdb and
+What is checked here (`tests/rt_debug.bi`): the line tables of
+Linux x86-64 and arm64, macOS and Windows builds, against the test
+runner's own DWARF reader (`tests/rt_dwarf.bi`), `llvm-dwarfdump` (with `--verify`) and `readelf`; gdb and
 lldb breaking on a source line, stepping and printing arguments and
 locals of a Linux build (the arm64 build was also stepped in lldb under
 `qemu-aarch64 -g`); the Mach-O layout and code signature; and the PDB

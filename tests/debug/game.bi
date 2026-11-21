@@ -1,4 +1,4 @@
-// The program tests/debuginfo_test.go builds with debug information and
+// The program tests/rt_debug.bi builds with debug information and
 // steps through in gdb. Line numbers matter: the test names them.
 
 struct Player {

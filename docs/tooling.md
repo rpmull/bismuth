@@ -178,19 +178,27 @@ moved to the temporary directory and deleted once it exits.
 
 ### Building from source
 
-With Go 1.22+, build both binaries into one directory and install from
-there:
+bic is written in Bismuth and built by a bic. From a checkout,
+`tools/ci/bootstrap.sh` builds it from the latest released bic (stage 1,
+then stages 2 and 3, which must match); build bils beside it with the
+new bic and install from there:
 
 ```sh
-go build -o out/ ./cmd/bic ./cmd/bils && out/bic install
+tools/ci/bootstrap.sh out/bic
+(cd compiler && ../out/bic build --no-lint -o ../out/bils bils.bi)
+out/bic install
 ```
+
+With a bic already installed, `compiler/build.sh bic out/bic` is one
+build instead of three. [compiler/README.md](../compiler/README.md) has
+the details.
 
 ### Tests
 
-`go test ./install` installs, reinstalls, updates and uninstalls into
-temporary homes and prefixes, with the Windows logic run against an
-in-memory registry on every OS (and, on Windows, the real registry under a
-throwaway key). CI runs [`tools/ci/test-install.sh`](../tools/ci/test-install.sh)
+The compiler's unit tests (`compiler/tests/tool_install.bi`) install,
+reinstall, update and uninstall into temporary homes and prefixes, with
+the Windows logic run against an in-memory registry on every OS (and, on
+Windows, the real registry under a throwaway key). CI runs [`tools/ci/test-install.sh`](../tools/ci/test-install.sh)
 on Linux (and macOS) and [`tools/ci/test-install.ps1`](../tools/ci/test-install.ps1)
 on Windows against each build's release packages: the install script,
 `bic install` from the package and from the installed bic, `bic upgrade`
@@ -242,9 +250,8 @@ are too soft.
   `ic10` (the same at 2x, up to 1024 pixels). From a `.ico`, the largest
   PNG or 32-bit image is the source.
 
-[`install/assets/bismuth-app.png`](../install/assets/bismuth-app.png) is
-the Bismuth app icon (drawn by `go run install/assets/appicon.go`); CI
-builds `examples/window` with it.
+[`compiler/assets/bismuth-app.png`](../compiler/assets/bismuth-app.png)
+is the Bismuth app icon; CI builds `examples/window` with it.
 
 ### Windows resources
 

@@ -60,18 +60,21 @@ bic upgrade      # install the latest release in place
 bic uninstall    # remove bic, bils, the PATH entry and the file type
 ```
 
-From a package you unpacked yourself, or from a checkout (Go 1.22+), run
-the same `install`:
+From a package you unpacked yourself, or from a checkout, run the same
+`install`:
 
 ```bash
 ./bic install                                     # from an unpacked package
-go build -o out/ ./cmd/bic ./cmd/bils && out/bic install   # from source
+tools/ci/bootstrap.sh out/bic                     # from a checkout: build bic (below)
+(cd compiler && ../out/bic build --no-lint -o ../out/bils bils.bi)
+out/bic install                                   # installs bils too when it sits beside bic
 ```
 
 `--system`, `--prefix`, `--no-modify-path` and the rest are in
-[docs/tooling.md](docs/tooling.md#installing). `bic` is a single Go program
-with no runtime dependencies besides the system's C library. Editor setups
-for `bils` are in [`editors/`](editors).
+[docs/tooling.md](docs/tooling.md#installing). `bic` is written in
+Bismuth and builds itself ([compiler/README.md](compiler/README.md)); it
+is a single executable with no runtime dependencies besides the system's
+C library. Editor setups for `bils` are in [`editors/`](editors).
 
 ## Platforms
 
@@ -80,7 +83,7 @@ for `bils` are in [`editors/`](editors).
 | Linux x64 | yes | native ELF |
 | Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md)), or x86-64 with `--arch amd64` |
 | Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
-| macOS, Apple Silicon | yes | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| macOS, Apple Silicon | yes (an x86-64 bic, through Rosetta 2) | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
 | macOS, Intel | yes | native Mach-O |
 
 Any of them builds for the others with `--target linux|windows|macos`
@@ -144,32 +147,40 @@ each, with their expected output.
 
 | Path | What |
 |---|---|
-| `cmd/bic`, `cmd/bils` | the compiler driver and the language server binary |
-| `compiler/` | lexer, parser, type checker, IR lowering, C headers (`cimport.go`, `bindgen.go`), editor analysis (`analysis.go`) |
-| `compiler/ir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
-| `compiler/opt` | the optimizer |
-| `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
-| `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
+| `compiler/` | bic, written in Bismuth ([compiler/README.md](compiler/README.md)): the driver (`driver.bi`), lexer, parser, type checker, IR lowering, C headers (`cimport.bi`, `bindgen.bi`), editor analysis (`eanalysis.bi`), the formatter behind `bic fmt` (`srcfmt.bi`), and bils (`bils.bi`) |
+| `compiler/mir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
+| `compiler/mopt` | the optimizer |
+| `compiler/mbe`, `compiler/mx86`, `compiler/marm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
+| `compiler/melf`, `compiler/mpe`, `compiler/mmacho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
+| `compiler/mlsp` | the language server |
+| `compiler/minstall` | `bic install`, `upgrade` and `uninstall`: PATH, file types, in-place updates |
 | `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS. Beyond the prelude, in namespaces under `std` (`import std.net.http;`): `std.collections` (Set, Deque, Queue, Stack, PriorityQueue, LinkedList, SortedMap, SortedSet, BitSet, Counter, MultiMap), `std.linq` (lazy queries), `std.net` (TCP/UDP streams and messages, DNS), `std.net.tls`, `std.net.http` (client and server), `std.net.ws`, `std.io.compression.lz4`, `std.db.sqlite` (SQLite through the system's library), `std.time` (monotonic clock, calendar dates, time zones, RFC 3339), `std.cli` (command-line flags and subcommands), `std.ui` (an immediate-mode GUI), `std.os.process` (running programs), `std.noise` (Perlin, OpenSimplex2, value and cellular noise, fractals), `std.collision` (2D and 3D overlap tests, ray casts, SAT, a grid and an AABB tree), `std.io.compression.deflate`, `.zlib`, `.gzip` (deflate, zlib and gzip, with CRC-32 and Adler-32), `std.gfx.image` (RGBA images, PNG in and out), `std.gfx.model` (FBX, OBJ and STL models with Assimp's post-processing steps; OBJ and STL out), `std.crypto` (SHA-1/2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid`, `std.encoding.json` (JSON values and typed encoding), `std.audio` (sound playback and mixing), `std.encoding.csv`, `std.encoding.toml` (CSV and TOML), `std.text.regex` (regular expressions in linear time), and more in [docs/stdlib.md](docs/stdlib.md) |
-| `selfhost/` | a Bismuth compiler written in Bismuth that compiles itself to a byte-identical copy ([selfhost/README.md](selfhost/README.md)) |
-| `format/` | the formatter behind `bic fmt` |
-| `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
 | `samples/` | small programs to compile, one language area each, with expected output |
 | `examples/` | larger runnable examples, including the spec's full example |
-| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail), cross builds |
-| `install/`, `cmd/bic/install.go` | `bic install`, `upgrade` and `uninstall`: PATH, file types, in-place updates |
+| `tests/` | `run/` (programs + expected output), `errors/` (programs that must fail), and `runner.bi`, the integration tests |
 | `scripts/` | `install.sh` and `install.ps1`, the first-install scripts |
 | `bench/` | Bismuth vs C benchmarks |
 | `tools/ci`, `.github/workflows` | CI and the release workflow (run on the mesh's git) |
 
-## Tests
+## Building and tests
+
+bic is built by a bic; no other compiler is needed.
+`tools/ci/bootstrap.sh` downloads the latest released bic, has it build
+stage 1 from `compiler/`, stage 1 build stage 2 and stage 2 build stage 3,
+and checks that stages 2 and 3 are the same bytes:
 
 ```bash
-go test ./...                    # compiler unit tests, both Bismuth suites, Windows/macOS cross builds, the self-hosting bootstrap
-BIC_INTERP=1 go test ./tests/    # run programs through the IR interpreter
-tools/ci/check-programs.sh bic   # every sample and test program against its .out, natively
-selfhost/bootstrap.sh            # the self-hosted compiler builds itself; stages 2 and 3 must match
+tools/ci/bootstrap.sh ./bic [VERSION]                # bic from a released one, built by itself
+compiler/build.sh BIC ./bic [VERSION] [flags...]     # one build with a bic you already have
+tools/ci/package.sh VERSION [OUT]                    # bic and bils for every platform, packaged (BIC=path uses that bic)
+```
+
+```bash
+(cd compiler && ../bic run --no-lint unittest.bi)    # the compiler's unit tests (-v, -run SUBSTRING)
+./bic run tests/runner.bi -- --bic ./bic             # programs, errors, cross builds, debug info, C interop, GPU, TLS, self-hosting (-v, -run REGEXP)
+BIC_INTERP=1 ./bic run tests/runner.bi -- --bic ./bic   # tests/run's programs through the IR interpreter
+tools/ci/check-programs.sh ./bic [flags]             # every sample and test program against its .out, natively
 ```
 
 CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows

@@ -1,4 +1,4 @@
-// TLS over loopback, with the certificates tests/tls_test.go makes in
+// TLS over loopback, with the certificates tests/rt_misc.bi makes in
 // $BI_TLS_DIR: a CA (ca.pem) and a server certificate for localhost and
 // 127.0.0.1 (cert.pem, key.pem). Prints "skip: no OpenSSL" without one.
 import std.net;

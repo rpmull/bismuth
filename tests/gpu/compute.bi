@@ -1,5 +1,5 @@
 // A compute shader run two ways: on the CPU (main calls crunch once per
-// invocation; bic run, and bic run --interp) and on the GPU (tests/gpu_test.go
+// invocation; bic run, and bic run --interp) and on the GPU (tests/rt_gpu.bi
 // compiles crunch to SPIR-V and dispatches it through Vulkan). Both print
 // the output buffers in vkcompute's format and the test compares them.
 

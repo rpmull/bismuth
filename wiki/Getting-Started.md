@@ -49,13 +49,16 @@ Later, `bic upgrade` installs the newest release in place and
 
 ### From source
 
-You need Go 1.22 or newer. `bic` has no other build or runtime dependencies
-besides the system's C library.
+`bic` is written in Bismuth and builds itself: `tools/ci/bootstrap.sh`
+downloads the latest released `bic` and uses it to build this checkout's.
+It has no other build or runtime dependencies besides the system's C
+library.
 
 ```bash
 git clone https://git.philab.io/ryan/bismuth.git
 cd bismuth
-go build -o out/ ./cmd/bic ./cmd/bils
+tools/ci/bootstrap.sh out/bic
+(cd compiler && ../out/bic build --no-lint -o ../out/bils bils.bi)
 out/bic install
 ```
 
