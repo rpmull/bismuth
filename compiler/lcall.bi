@@ -2253,6 +2253,16 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
         }
         puts(ref L, write, sb, " }");
     } else if k == types.T_ENUM {
+        // the enum's own format(view self, ref StrBuf b, str spec), as for a struct
+        let hook = ccall.findMethodQuiet(ref L.c, t, "format");
+        if hook >= 0 && L.c.fiPTypes[hook].len() == 4 {
+            var args = List<int>();
+            ref args.push(p);
+            ref args.push(sb);
+            ref args.push(spec);
+            callFiVals(ref L, hook, args);
+            return;
+        }
         if !L.c.ty.hasPayload(t) {
             let tag = ref L.load(ir.I32, p);
             for vr in L.c.ty.enumVariants(t) {
