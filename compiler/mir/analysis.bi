@@ -359,13 +359,24 @@ struct LoopForest {
     // exitBlocks returns the distinct out-of-loop successors of loop blocks.
     fn exitBlocks(view self, view ir.Func f, int l) : List<int> {
         var out = List<int>();
-        var seen = util.bools(f.numBlocks(), false);
+        // a loop has few exits: they are deduplicated by searching out
+        // until there are many, then with a table by block id
+        var seen = List<bool>();
         for b in self.blocks[l] {
             for s in f.bSuccs[b] {
-                if !self.contains(l, s) && !seen[s] {
+                if self.contains(l, s) { continue; }
+                if seen.len() > 0 {
+                    if seen[s] { continue; }
                     seen[s] = true;
-                    ref out.push(s);
+                } else {
+                    if containsInt(out, s) { continue; }
+                    if out.len() == 16 {
+                        seen = util.bools(f.numBlocks(), false);
+                        for x in out { seen[x] = true; }
+                        seen[s] = true;
+                    }
                 }
+                ref out.push(s);
             }
         }
         out
