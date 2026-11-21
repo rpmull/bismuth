@@ -725,6 +725,11 @@ fn fromVariant(ref checker.Checker c, int t, int e) : int {
 fn noteUse(ref checker.Checker c, int s) {
     c.syUsed[s] = true;
     if c.cur < 0 || c.syKind[s] != checker.S_VAR { return; }
+    if c.syNarrowOf[s] >= 0 && c.syNarrowCtx[s] != c.cur {
+        // a lambda reading x as non-null can be called after a later
+        // x = maybeNull in the checked region (cnarrow.assignNarrowed)
+        cstmt.stateSet(ref c, "cnarrow:late{s}", 1);
+    }
     var root = s;
     while c.syNarrowOf[root] >= 0 { root = c.syNarrowOf[root]; }
     let rc = c.syCtx[root];
