@@ -114,7 +114,7 @@ fn shape(view opt.Ctx c, ref Sp sp, int fi, int k) : int {
                     var cp = newCP();
                     if closureShape(c, ref sp, fi, name, i, p, u, ref cp) {
                         ref s.put(i, sp.cps.len());
-                        ref sp.cps.push(cp);
+                        ref sp.cps.push(mem.take(cp));
                     }
                 }
                 i += 1;
@@ -122,7 +122,7 @@ fn shape(view opt.Ctx c, ref Sp sp, int fi, int k) : int {
         }
         ref sp.busy.put(name, 0);
         si = sp.shapes.len();
-        ref sp.shapes.push(s);
+        ref sp.shapes.push(mem.take(s));
         ref sp.shapeIdx.put(name, si);
     }
     sp.shapes[si].get(k)

@@ -382,9 +382,16 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
-    // remembered for cexpr.escapeCheck: returning this local returns the lambda
+    // remembered for cexpr.escapeCheck: returning this local returns the
+    // lambda, or what holds one (a task spawned with it, a value a call or
+    // literal built around it)
     let lx = cnarrow.unparen(c, x);
-    if lx >= 0 && c.tr.kind[lx] == ast.N_LAMBDA { stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1); }
+    if lx >= 0 {
+        let lk = c.tr.kind[lx];
+        if lk == ast.N_LAMBDA || lk == ast.N_SPAWN || lk == ast.N_CALL || lk == ast.N_STRUCTLIT || lk == ast.N_LISTLIT || lk == ast.N_TUPLE {
+            stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1);
+        }
+    }
 }
 
 // defaultType turns literal types into concrete defaults (e may be -1).

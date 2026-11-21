@@ -54,7 +54,7 @@ fn removeUnreachable(ref ir.Func f) : bool {
             ref f.bValues[b].clear();
         }
     }
-    f.blocks = out;
+    f.blocks = mem.take(out);
     true
 }
 
@@ -96,7 +96,7 @@ fn fixPhiOrder(ref ir.Func f, int b) {
         if f.vOp[v] == ir.OP_PHI { ref phis.push(v); } else { ref rest.push(v); }
     }
     for v in rest { ref phis.push(v); }
-    f.bValues[b] = phis;
+    f.bValues[b] = mem.take(phis);
 }
 
 // simplifyCFG folds constant branches, removes unreachable and empty
@@ -500,7 +500,7 @@ fn formSwitches(view opt.Ctx c, ref ir.Func f) : bool {
                 }
                 ref kept.push(v);
             }
-            f.bValues[cb] = kept;
+            f.bValues[cb] = mem.take(kept);
             ci += 1;
         }
         ref f.resetBlock(b, ir.BLOCK_SWITCH);

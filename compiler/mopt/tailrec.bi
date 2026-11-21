@@ -84,7 +84,7 @@ fn tailRec(view opt.Ctx c, ref ir.Func f) : bool {
             ref keep.push(v);
         }
     }
-    f.bValues[old] = keep;
+    f.bValues[old] = mem.take(keep);
     var bi = 0;
     while bi < f.blocks.len() {
         if f.blocks[bi] == ne {

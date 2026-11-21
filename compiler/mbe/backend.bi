@@ -194,11 +194,13 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         var fb = isel.newFB(opts.os);
         fb.funcLabel = ms.fb.funcLabel;
         fb.globalLink = ms.fb.globalLink;
-        ref chunks.push(Chunk { fis: List<int>(), fb: fb, out: List<Selected>() });
+        ref chunks.push(Chunk { fis: List<int>(), fb: mem.take(fb), out: List<Selected>() });
         k += 1;
     }
-    // a multiple of nchunks, so each batch starts at chunk 0
-    let batch = nchunks * 32;
+    // a multiple of nchunks, so each batch starts at chunk 0; 8 functions a
+    // chunk keep every core busy, and a batch of selected machine code
+    // (about 0.5 KB an instruction) at a few hundred MB
+    let batch = nchunks * 8;
     var start = 0;
     while start < defined.len() {
         var stop = start + batch;

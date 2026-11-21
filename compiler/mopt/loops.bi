@@ -488,7 +488,7 @@ fn peelLoop(ref ir.Func f, view analysis.LoopForest lf, int l) : bool {
         f.bLikely[nb] = f.bLikely[b];
         var sv = List<int>();
         for x in f.bSwitchVals[b] { ref sv.push(x); }
-        f.bSwitchVals[nb] = sv;
+        f.bSwitchVals[nb] = mem.take(sv);
         let vs = f.bValues[b];
         for v in vs {
             if b == h && f.vOp[v] == ir.OP_PHI {
