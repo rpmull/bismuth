@@ -112,11 +112,11 @@ and you never call `free` in safe code.
 The default build is **`-O2` with bounds and conversion checks on**, and it
 runs level with or ahead of `gcc -O2` on eight of nine benchmarks and
 ahead of Rust on five; virtual calls over a mixed list run five times as
-fast as C's function-pointer tables. Lambdas passed to library code are specialized and
-inlined, library `vec3` math compiles to the same register code as
-hand-written C, and sorting is 4.6× faster than C's `qsort`. There's no
-"debug build is unplayable" problem and no "release build has no checks"
-surprise. [More](Performance.md).
+fast as C's function-pointer tables. Lambdas passed to library code are
+specialized and inlined, library `vec3` math compiles to the same register
+code as hand-written C, and sorting runs about five times as fast as C's
+`qsort`. There's no "debug build is unplayable" problem and no "release
+build has no checks" surprise. [More](Performance.md).
 
 ## 8. A self-contained toolchain that cross-compiles
 
@@ -127,7 +127,7 @@ linker** involved:
 ```bash
 bic build --target windows game.bi    # from Linux or macOS: game.exe
 bic build --target macos game.bi
-bic build --arch arm64 game.bi        # for a Raspberry Pi
+bic build --target linux --arch arm64 game.bi   # for a Raspberry Pi
 ```
 
 Cross builds need no SDK or sysroot. C libraries come in through
@@ -140,9 +140,13 @@ and the language server, and `bic upgrade` keeps them current.
 
 Out of the box: vectors, matrices, quaternions and angle-safe trig;
 `List`, `Map` and eleven more collections; lazy LINQ-style queries that
-compile to plain loops; files, time, random numbers; TCP, UDP (with a
-reliable mode), DNS, TLS, an HTTP/1.1 client and server, WebSocket and lz4;
-native windows and a Vulkan/D3D11/Metal GPU device. It's all Bismuth source
+compile to plain loops; files, processes, time zones, command-line flags,
+random numbers and noise; TCP, UDP (with a reliable mode), DNS, TLS, an
+HTTP/1.1 client and server, WebSocket; SQLite, JSON, CSV, TOML, regular
+expressions, hashing and compression; PNG images and 3D models; audio,
+gamepads, native windows, a Vulkan/Direct3D 12/Direct3D 11/Metal GPU
+device with shaders written in Bismuth, and an immediate-mode GUI. It's all
+Bismuth source
 compiled with your program, so the optimizer sees through it and you can
 read it with go-to-definition. [More](Standard-Library.md).
 
@@ -181,9 +185,10 @@ your hand-aligned columns. [More](Tooling.md).
 ```
 
 Or generate a whole library's bindings with `bic bindgen raylib.h -o raylib.bi`
-and `import raylib as rl;`. C structs, enums, constants and function
-pointers map directly, `str` passes as `const char*`, and raw-pointer
-functions are marked `unsafe` automatically. [More](C-Interop.md).
+and `import raylib as rl;`. C structs, enums and constants map directly
+(structs pass by value with the target's C convention), `str` passes as
+`const char*`, and raw-pointer functions are marked `unsafe` automatically.
+[More](C-Interop.md).
 
 ## 13. Components without the class machinery
 

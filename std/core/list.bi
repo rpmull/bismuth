@@ -53,6 +53,22 @@ impl<T> List<T> {
         self[i]
     }
 
+    // sameElems is what == means on two lists (bic calls it for ==): the
+    // same number of elements, equal in order.
+    fn sameElems(view self, view List<T> o) : bool {
+        if self.count != o.count { return false; }
+        for i, x in self { if !(x == o[i]) { return false; } }
+        true
+    }
+
+    // hashElems is core.hash of a list: its elements' hashes, in order,
+    // so lists that compare equal hash the same.
+    fn hashElems(view self) : u64 {
+        var h = core.hash(self.count);
+        for x in self { h = core.hashMix(h, core.hash(x)); }
+        h
+    }
+
     fn set(ref self, int i, T item) unsafe {
         let p = mem.offset(self.data, core.checkIndex(i, self.count));
         mem.drop(p, 0);
@@ -555,6 +571,33 @@ impl<K, V> Map<K, V> {
     }
 
     fn has(view self, view K k) : bool { self.findSlot(k) >= 0 }
+
+    // sameEntries is what == means on two maps (bic calls it for ==): the
+    // same keys, each with an equal value, in any order.
+    fn sameEntries(view self, view Map<K, V> o) : bool unsafe {
+        if self.count != o.count { return false; }
+        var i = 0;
+        while i < self.cap {
+            if self.used[i] == 1 {
+                let j = o.findSlot(self.ks[i]);
+                if j < 0 || !(self.vs[i] == o.vs[j]) { return false; }
+            }
+            i += 1;
+        }
+        true
+    }
+
+    // hashEntries is core.hash of a map: its entries' hashes, combined in
+    // an order-independent way, so maps that compare equal hash the same.
+    fn hashEntries(view self) : u64 unsafe {
+        var h = core.hash(self.count);
+        var i = 0;
+        while i < self.cap {
+            if self.used[i] == 1 { h = h ^ core.hashMix(core.hash(self.ks[i]), core.hash(self.vs[i])); }
+            i += 1;
+        }
+        h
+    }
 
     // slotOf returns the value's address for in-place updates (null if absent).
     fn slotOf(view self, view K k) : *V unsafe {

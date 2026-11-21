@@ -6,13 +6,13 @@ first opens a database, so building needs nothing extra:
 
 | OS | Library |
 |---|---|
-| Linux | `libsqlite3.so.0` (Debian and Ubuntu: `libsqlite3-0`, usually installed already) |
-| macOS | `/usr/lib/libsqlite3.dylib`, part of the system |
-| Windows 10 and 11 | `winsqlite3.dll` in System32, part of the system |
+| Linux | `libsqlite3.so.0`, else `libsqlite3.so` (Debian and Ubuntu: `libsqlite3-0`, usually installed already; Fedora: `sqlite-libs`) |
+| macOS | `/usr/lib/libsqlite3.dylib`, part of the system; else Homebrew's |
+| Windows 10 and 11 | `winsqlite3.dll` in System32, part of the system; else a `sqlite3.dll` on the DLL search path |
 
 `BISMUTH_LIBSQLITE` names another library file. Without one,
-`sqlite.open` returns an error with code `sqlite.UNAVAILABLE`, and the
-rest of the program keeps working.
+`sqlite.open` returns an error with code `sqlite.UNAVAILABLE` (and
+`sqlite.available()` is false), and the rest of the program keeps working.
 
 The full reference is in
 [`docs/stdlib.md`](../docs/stdlib.md#sqlite).
@@ -190,5 +190,8 @@ code (`sqlite.CONSTRAINT`, 19), and `message` SQLite's text, such as
 `UNIQUE constraint failed: players.name`. The constants for the common
 codes are in the module.
 
-Not yet: user-defined SQL functions, the backup and blob I/O APIs, and
-sharing one connection between threads.
+Not yet: user-defined SQL functions, the backup and blob I/O APIs,
+interrupting a running statement (`sqlite3_interrupt`), and sharing one
+connection between threads. A bundled SQLite, so that a program needs no
+library on the host, is planned in
+[#78](https://git.philab.io/ryan/bismuth/issues/78).

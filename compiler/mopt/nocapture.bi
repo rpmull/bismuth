@@ -14,12 +14,11 @@ import mopt.alias;
 fn computeNoCapture(ref opt.Ctx c, view List<int> fs) {
     c.nocapIdx = util.StrMap.new();
     c.nocap = List<List<bool>>();
-    var uses = List<analysis.UseInfo>();
     for fi in fs {
         ref c.nocapIdx.put(c.m.funcs[fi].name, c.nocap.len());
         ref c.nocap.push(util.bools(c.m.funcs[fi].paramValues.len(), false));
-        ref uses.push(analysis.users(c.m.funcs[fi]));
     }
+    let uses = usersOf(c, fs);
     c.hasNocap = true;
     var changed = true;
     while changed {
@@ -48,6 +47,37 @@ fn computeNoCapture(ref opt.Ctx c, view List<int> fs) {
     }
 }
 
+// UseJob is one function's def-use lists, made by usersOf.
+struct UseJob {
+    int fi;
+    List<analysis.UseInfo> out;
+}
+
+// usersOf lists the uses in functions fs (indexes into c.m.funcs), on
+// every core unless the passes are traced or verified, in the order of fs.
+fn usersOf(view opt.Ctx c, view List<int> fs) : List<analysis.UseInfo> {
+    var jobs = List<UseJob>.withCapacity(fs.len());
+    for fi in fs { ref jobs.push(UseJob { fi: fi, out: List<analysis.UseInfo>() }); }
+    if c.trace || c.verify || jobs.len() < 2 {
+        var k = 0;
+        while k < jobs.len() {
+            ref jobs[k].out.push(analysis.users(c.m.funcs[jobs[k].fi]));
+            k += 1;
+        }
+    } else {
+        parallel for j in ref jobs {
+            ref j.out.push(analysis.users(c.m.funcs[j.fi]));
+        }
+    }
+    var us = List<analysis.UseInfo>.withCapacity(fs.len());
+    var k = 0;
+    while k < jobs.len() {
+        ref us.push(mem.take(jobs[k].out[0]));
+        k += 1;
+    }
+    us
+}
+
 // capturesFree reports whether the pointer p (a parameter or an alloca)
 // is used only in ways that do not capture it.
 fn capturesFree(view opt.Ctx c, view ir.Func f, int p, view analysis.UseInfo u) : bool {
@@ -58,7 +88,7 @@ fn capturesFree(view opt.Ctx c, view ir.Func f, int p, view analysis.UseInfo u) 
 fn capWalk(view opt.Ctx c, view ir.Func f, int p, view analysis.UseInfo u, ref util.IntMap seen) : bool {
     if seen.get(p) >= 0 { return true; }
     ref seen.put(p, 1);
-    if u.controlUsers(p).len() > 0 { return false; }
+    if u.controlCount(p) > 0 { return false; }
     for w in u.valueUsers(p) {
         if f.vBlock[w] < 0 { continue; }
         let op = f.vOp[w];

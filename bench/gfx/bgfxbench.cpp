@@ -100,6 +100,15 @@ struct Result {
     bool p99;
 };
 
+// gpu adds the GPU time of the last frame bgfx measured, where it has
+// timestamps (gfxbench.bi's gpu_ms).
+static void gpu(Samples& s) {
+    const bgfx::Stats* st = bgfx::getStats();
+    if (st->gpuTimerFreq > 0 && st->gpuTimeEnd > st->gpuTimeBegin) {
+        s["gpu_ms"].push_back(double(st->gpuTimeEnd - st->gpuTimeBegin) * 1000.0 / double(st->gpuTimerFreq));
+    }
+}
+
 // run: as Bench.run in gfxbench.bi
 static void run(const char* bench, const std::string& label, std::vector<Result> results, std::function<void(Samples&)> frame) {
     std::vector<Samples> perRun;
@@ -124,6 +133,7 @@ static void run(const char* bench, const std::string& label, std::vector<Result>
             meds.push_back(quantile(it->second, 0.5));
             p99s.push_back(quantile(it->second, 0.99));
         }
+        if (meds.empty()) continue;     // gpu_ms without timestamps
         printf("bgfx\t%s\t%s\t%s\t%s\t%.4f\t%s\n", s_backend, bench, label.c_str(), res.metric, quantile(meds, 0.5), res.unit);
         if (res.p99) printf("bgfx\t%s\t%s\t%s\t%s_p99\t%.4f\t%s\n", s_backend, bench, label.c_str(), res.metric, quantile(p99s, 0.5), res.unit);
         fflush(stdout);
@@ -178,7 +188,8 @@ static void drawstress() {
     double last = now();
     float t = 0.0f;
     run("drawstress", std::to_string(draws) + " draws",
-        {{"record_ms_per_10k", "ms", false}, {"commit_ms_per_10k", "ms", false}, {"cpu_ms_per_10k", "ms", false}, {"frame_ms", "ms", false}},
+        {{"record_ms_per_10k", "ms", false}, {"commit_ms_per_10k", "ms", false}, {"cpu_ms_per_10k", "ms", false}, {"frame_ms", "ms", false},
+         {"gpu_ms", "ms", false}},
         [&](Samples& s) {
             double t0 = now();
             bgfx::Encoder* enc = bgfx::begin();
@@ -192,6 +203,7 @@ static void drawstress() {
             s["commit_ms_per_10k"].push_back((t2 - t1) * per);
             s["cpu_ms_per_10k"].push_back((t2 - t0) * per);
             s["frame_ms"].push_back((t2 - last) / 1e6);
+            gpu(s);
             last = t2;
             t += 0.016f;
         });
@@ -214,7 +226,7 @@ static void submit() {
         for (int every : {1, 10, 100}) {
             if (std::string(kind) == "none" && every != 1) continue;
             std::string label = std::string(kind) == "none" ? "no state change" : std::string(kind) + " change every " + std::to_string(every);
-            run("submit", label, {{"record_ns_per_draw", "ns", false}, {"commit_ns_per_draw", "ns", false}}, [&](Samples& s) {
+            run("submit", label, {{"record_ns_per_draw", "ns", false}, {"commit_ns_per_draw", "ns", false}, {"gpu_ms", "ms", false}}, [&](Samples& s) {
                 double t0 = now();
                 bgfx::Encoder* enc = bgfx::begin();
                 enc->setTransform(ident);
@@ -241,6 +253,7 @@ static void submit() {
                 double t2 = now();
                 s["record_ns_per_draw"].push_back((t1 - t0) / double(n));
                 s["commit_ns_per_draw"].push_back((t2 - t1) / double(n));
+                gpu(s);
             });
         }
     }
@@ -256,7 +269,7 @@ static void threads() {
     int dim = g.dim;
     for (int nt : {1, 2, 4, 8}) {
         run("threads", std::to_string(nt) + " threads, " + std::to_string(dim * dim * dim) + " draws",
-            {{"record_ms", "ms", false}, {"cpu_ms", "ms", false}}, [&](Samples& s) {
+            {{"record_ms", "ms", false}, {"commit_ms", "ms", false}, {"cpu_ms", "ms", false}, {"gpu_ms", "ms", false}}, [&](Samples& s) {
                 double t0 = now();
                 int per = dim / nt;
                 std::vector<std::thread> ts;
@@ -273,7 +286,9 @@ static void threads() {
                 bgfx::frame();
                 double t2 = now();
                 s["record_ms"].push_back((t1 - t0) / 1e6);
+                s["commit_ms"].push_back((t2 - t1) / 1e6);
                 s["cpu_ms"].push_back((t2 - t0) / 1e6);
+                gpu(s);
             });
     }
     bgfx::destroy(vb);
@@ -283,13 +298,14 @@ static void threads() {
 
 static void frame() {
     double last = now();
-    run("frame", "clear only", {{"cpu_ms", "ms", true}, {"frame_ms", "ms", true}}, [&](Samples& s) {
+    run("frame", "clear only", {{"cpu_ms", "ms", true}, {"frame_ms", "ms", true}, {"gpu_ms", "ms", false}}, [&](Samples& s) {
         double t0 = now();
         bgfx::touch(0);
         bgfx::frame();
         double t1 = now();
         s["cpu_ms"].push_back((t1 - t0) / 1e6);
         s["frame_ms"].push_back((t1 - last) / 1e6);
+        gpu(s);
         last = t1;
     });
 
@@ -313,7 +329,7 @@ static void frame() {
     bgfx::TextureHandle tex = bgfx::createTexture2D(64, 64, false, 1, bgfx::TextureFormat::RGBA8, 0, bgfx::copy(texels.data(), uint32_t(texels.size())));
     float t = 0.0f;
     last = now();
-    run("frame", "1k sprites, 50 pipelines", {{"cpu_ms", "ms", true}, {"frame_ms", "ms", true}}, [&](Samples& s) {
+    run("frame", "1k sprites, 50 pipelines", {{"cpu_ms", "ms", true}, {"frame_ms", "ms", true}, {"gpu_ms", "ms", false}}, [&](Samples& s) {
         double t0 = now();
         bgfx::Encoder* enc = bgfx::begin();
         for (int i = 0; i < 1000; i++) {
@@ -334,6 +350,7 @@ static void frame() {
         double t1 = now();
         s["cpu_ms"].push_back((t1 - t0) / 1e6);
         s["frame_ms"].push_back((t1 - last) / 1e6);
+        gpu(s);
         last = t1;
         t += 1.0f;
     });

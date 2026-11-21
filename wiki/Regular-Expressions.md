@@ -25,6 +25,9 @@ let re = regex.compile(r"(\d+)-(\d+)")?;
 `compile` returns `Regex ! RegexError`. A bad pattern is an ordinary error
 value, `RegexError.Syntax(pos, message)`, where `pos` is the byte offset
 in the pattern; `e.message()` reads `unclosed group at position 0`.
+Counts above 1000 and groups nested more than 200 deep are syntax errors
+too, and a pattern that compiles to more than 50,000 instructions is
+`RegexError.TooBig(size)`.
 
 Write patterns as raw strings, `r"..."`. In a normal string, `{` starts
 interpolation and `\` is a string escape, so `"\d{2}"` is not what it
@@ -47,8 +50,9 @@ for m in re.findAll(text) {   // every match, left to right, not overlapping
 }
 ```
 
-A `Match` has `start` and `end`, byte offsets with `end` exclusive, and
-`text()`. Interpolating a `Match` prints its text.
+A `Match` has `start` and `end`, byte offsets with `end` exclusive,
+`text()`, `len()` and `isEmpty()`. Interpolating a `Match` prints its
+text, and interpolating a `Regex` prints its pattern (also `re.pattern()`).
 
 Which match wins is decided as in Perl, Python, Go and Rust: the leftmost
 one, and among the matches starting there, the one the pattern prefers:
@@ -77,8 +81,10 @@ if c != null {
 }
 ```
 
-`captures` returns `Captures?`; `capturesAll` iterates over the groups of
-every match. `get(i)` and `name(n)` give a `Match?`, `null` when the group
+`captures` returns `Captures?`, `capturesAt(text, from)` starts at a byte
+offset, and `capturesAll` iterates over the groups of every match.
+`c.len()` counts the groups, group 0 included. `get(i)` and `name(n)`
+give a `Match?`, `null` when the group
 didn't take part (the `(a)` of `(a)|(b)` matching `b`); `text(i)` gives
 `""` then, and `start(i)` and `end(i)` give -1. `re.groupCount()`,
 `re.groupNames()` and `re.groupIndex(name)` describe the groups.
@@ -98,8 +104,10 @@ date.replaceN(text, "<date>", 2);         // the first two
 In the template, `$1` and `${1}` are group 1, `$name` and `${name}` a
 named group, and `$$` a `$`. A group that didn't take part, or doesn't
 exist, becomes nothing. `${...}` is needed when letters or digits follow:
-`${1}st`. For anything a template can't say, `replaceAllWith` calls a
-function with each match's `Captures`:
+`${1}st`. `replaceN` with a negative count replaces every match, and
+`c.expand(template, ref buf)` appends a template's text for one
+`Captures` to a `StrBuf`. For anything a template can't say,
+`replaceAllWith` calls a function with each match's `Captures`:
 
 ```bismuth
 let n = regex.compile(r"\d+")?;
