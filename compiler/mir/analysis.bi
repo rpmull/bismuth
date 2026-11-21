@@ -414,8 +414,8 @@ fn loops(view ir.Func f, view DomTree d) : LoopForest {
     };
     for o in perm {
         ref lf.header.push(hdr[o]);
-        ref lf.blocks.push(blks[o]);
-        ref lf.inLoop.push(ins[o]);
+        ref lf.blocks.push(mem.take(blks[o]));
+        ref lf.inLoop.push(mem.take(ins[o]));
         ref lf.parent.push(-1);
         ref lf.children.push(List<int>());
         ref lf.depth.push(0);
@@ -461,6 +461,11 @@ struct UseInfo {
         if v >= self.vals.len() { return List<int>(); }
         self.vals[v]
     }
+
+    // valueCount and controlCount are valueUsers(v).len() and
+    // controlUsers(v).len() without copying the list.
+    fn valueCount(view self, int v) : int { if v >= self.vals.len() { 0 } else { self.vals[v].len() } }
+    fn controlCount(view self, int v) : int { if v >= self.ctrl.len() { 0 } else { self.ctrl[v].len() } }
 
     fn controlUsers(view self, int v) : List<int> {
         if v >= self.ctrl.len() { return List<int>(); }
