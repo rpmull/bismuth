@@ -1,11 +1,25 @@
-// tooltests: registers and dispatches this area's unit tests (see tests/t.bi).
+// tooltests: registers and dispatches this area's unit tests (see tests/t.bi):
+// the tools' Go tests (cmd/bic, lsp, format, install, std), one module per
+// Go test file.
 
 import tests.t;
+import tests.tool_app;
+import tests.tool_dlls;
+import tests.tool_format;
+import tests.tool_profile;
 
 fn register(ref t.Suite s) {
+    tool_app.register(ref s);
+    tool_dlls.register(ref s);
+    tool_format.register(ref s);
+    tool_profile.register(ref s);
 }
 
 // run runs test name if it is this area's, and reports whether it was.
 fn run(str name, ref t.T tt) : bool {
+    if tool_app.run(name, ref tt) { return true; }
+    if tool_dlls.run(name, ref tt) { return true; }
+    if tool_format.run(name, ref tt) { return true; }
+    if tool_profile.run(name, ref tt) { return true; }
     false
 }

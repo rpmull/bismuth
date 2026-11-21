@@ -4,6 +4,8 @@
 
 import std.io.fs;
 import std.os;
+import minstall.fpath;
+import minstall.osys;
 
 fn u16at(view List<u8> b, int o) : int {
     if o < 0 || o + 2 > b.len() { return 0; }
@@ -109,26 +111,35 @@ fn isFile(view str p) : bool { fs.exists(p) && fs.listDir(p).isErr() }
 // where it starts: beside the executable, in dirs, in the system
 // directories, the current directory or on PATH.
 fn missingDLLs(view str exe, view List<str> dirs) : List<str> {
+    missingDLLsEnv(exe, dirs, os.env("SystemRoot") ?? "", os.env("PATH") ?? "")
+}
+
+// missingDLLsEnv is missingDLLs with the environment's SystemRoot and PATH
+// given (Go's getenv), joining paths as Go's filepath does on this OS.
+fn missingDLLsEnv(view str exe, view List<str> dirs, view str root, view str pathList) : List<str> {
     let libs = importedDLLs(exe);
     var search = List<str>();
     ref search.push(dirOf(exe));
     for d in dirs { ref search.push(d); }
-    let root = os.env("SystemRoot") ?? "";
     if root != "" {
-        ref search.push("{root}\\System32");
+        ref search.push(fpath.join(root, "System32"));
         ref search.push(root);
     }
-    let wd = os.env("CD") ?? (os.env("PWD") ?? "");
-    if wd != "" { ref search.push(wd); }
-    for p in (os.env("PATH") ?? "").split(";") { ref search.push(p); }
+    var werr = "";
+    let wd = osys.getwd(ref werr);
+    if werr == "" && wd != "" { ref search.push(wd); }
+    if pathList != "" {
+        for p in pathList.split(if osys.isWindows() { ";" } else { ":" }) { ref search.push(p); }
+    }
     var missing = List<str>();
     for lib in libs {
         let low = lib.toLower();
+        // API sets resolve inside the loader, with no file of their own
         if low.startsWith("api-ms-") || low.startsWith("ext-ms-") { continue; }
         var found = false;
         for d in search {
             if d == "" { continue; }
-            if isFile("{d}\\{lib}") {
+            if isFile(fpath.join(d, lib)) {
                 found = true;
                 break;
             }
