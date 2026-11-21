@@ -258,18 +258,24 @@ fn clientHandshake(ref Conn c, view ClientParams p) : void ! net.NetError unsafe
         if msgType(msg) != HS_SERVER_HELLO { return ref c.fail(ALERT_UNEXPECTED_MESSAGE, "expected ServerHello, got message {msgType(msg)}"); }
         sh = ref parseServerHello(ref c, msg)?;
         if sh.hrr { return ref c.fail(ALERT_UNEXPECTED_MESSAGE, "a second HelloRetryRequest"); }
-        if sh.suite != hrrSuite || sh.version != VERSION_13 { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the ServerHello differs from the HelloRetryRequest"); }
+        if sh.suite != hrrSuite || sh.version != VERSION_13 || !sameBytes(sh.sid, sid) {
+            return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the ServerHello differs from the HelloRetryRequest");
+        }
         ref tr.bytes(msg);
         return ref client13(ref c, p, sh, shares[0], tr, false);
     }
     ref tr.bytes(msg);
     if sh.version == VERSION_13 {
         if !tls13 { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the server chose TLS 1.3, which was not offered"); }
+        if !sameBytes(sh.sid, sid) { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the server did not echo the session id"); }
         return ref client13(ref c, p, sh, shares[0], tr, sid.len() > 0);
     }
     if sh.version != VERSION_12 || p.minVersion > VERSION_12 {
         return ref c.fail(ALERT_PROTOCOL_VERSION, "the server chose protocol version 0x{sh.version:x}");
     }
+    // a TLS 1.2 server resuming the session id this client made up for
+    // TLS 1.3's compatibility mode would skip authentication
+    if sid.len() > 0 && sameBytes(sh.sid, sid) { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the server resumes a session that does not exist"); }
     if tls13 && sameBytes(sh.random.asSlice().sub(24, 32).toList(), downgradeMarker()) {
         return ref c.fail(ALERT_ILLEGAL_PARAMETER, "the server signals a downgrade from TLS 1.3");
     }
