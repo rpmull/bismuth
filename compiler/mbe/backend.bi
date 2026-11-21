@@ -9,6 +9,7 @@
 // (regalloc.bi); the emitter lays out the frame and blocks and encodes
 // machine code with mx86 (emit.bi). melf links the result.
 
+import memtrim;
 import util;
 import mir.ir;
 import mir.verify;
@@ -229,6 +230,8 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
                 e.dbg.typeSize = m.dbgTypes.size;
             }
             emit.emitFunc(ref e, ref ms.asm, ref sel.mf, m.funcs[fi], fl, sel.used);
+            // only debug information reads a function's body after this
+            if !opts.debugInfo { releaseBody(ref m.funcs[fi]); }
             let end = ref ms.asm.newLabel();
             ref ms.asm.bind(end);
             ref ends.push(end);
@@ -239,6 +242,8 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
             k += 1;
         }
         start = stop;
+        // the batch's machine code and the bodies emitted are free now
+        memtrim.release();
     }
     ref ms.asm.finish();
     if ms.asm.err != "" { panic(ms.asm.err); }
@@ -256,13 +261,35 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     }
     i = 0;
     while i < defined.len() {
-        let f = m.funcs[defined[i]];
-        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(f.name));
+        let fi = defined[i];
+        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(m.funcs[fi].name));
         let end = ms.asm.labelOffset(ends[i]);
-        ref p.addSymbol(f.name, elf.TEXT, start, end - start, true, f.linkage == ir.LINK_EXPORT);
+        ref p.addSymbol(m.funcs[fi].name, elf.TEXT, start, end - start, true, m.funcs[fi].linkage == ir.LINK_EXPORT);
         i += 1;
     }
     link(ref ms, m, ref p)
+}
+
+// releaseBody frees the values and blocks of a function whose code has
+// been emitted, keeping its name, signature and linkage, which linking
+// reads, and which instruction selection reads of callees.
+fn releaseBody(ref ir.Func f) {
+    f.vOp = List<int>();
+    f.vType = List<int>();
+    f.vArgs = List<List<int>>();
+    f.vBlock = List<int>();
+    f.vAuxInt = List<int>();
+    f.vAuxFloat = List<f64>();
+    f.vAux2 = List<int>();
+    f.vSym = List<str>();
+    f.vSig = List<int>();
+    f.vPos = List<int>();
+    f.vUses = List<int>();
+    f.bValues = List<List<int>>();
+    f.bControls = List<List<int>>();
+    f.bSuccs = List<List<int>>();
+    f.bPreds = List<List<int>>();
+    f.bSwitchVals = List<List<int>>();
 }
 
 // Chunk is a share of the functions for instruction selection and
