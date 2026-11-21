@@ -54,10 +54,10 @@ part of the name is what the code uses, or `as` picks another
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `next32` `below(n)` `range(lo, hi)` `index(n)` (unbiased, Lemire's method) `float` `float32` `uniform` `chance` `bernoulli` `normal` `exponential` `poisson` `shuffle` `choose` `inCircle` `onCircle` `inSphere` `onSphere` `inDisc`; `Weighted.new(weights) : Weighted ! WeightError` with `sample(ref rng)` (alias method); global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)`; see [below](#rand) |
 | `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
-| `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
+| `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `writeRaw` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Socket options: `SockOptions { reuseAddr, reusePort, recvBuffer, sendBuffer, v6Only, noDelay, keepAlive, keepAliveParams, linger, device, bindAddr, ttl }` for `tcpListen(addr, backlog, opts)`, `tcpConnect(addr, timeout, opts)`, `udpBind(addr, opts)`; `KeepAlive { idle, interval, count }`; on open sockets `noDelay` `keepAlive` `setKeepAliveParams` `keepAliveParams` `setLinger` `linger` `setRecvBufferSize` `recvBufferSize` `setSendBufferSize` `sendBufferSize` `setTtl` `ttl` `reuseAddr` `reusePort` `v6Only` `bindDevice` `setRawOption` `rawOption` (see [Networking](#networking)). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
-| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
-| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
+| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
+| `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel }) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -936,8 +936,7 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, cookies, streaming bodies (a body is read
-into memory whole), and a handler cannot recover from a panic.
+HTTP/2, cookies, and recovering from a panic in a handler (below).
 
 **gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
 `deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
@@ -945,6 +944,156 @@ into memory whole), and a handler cannot recover from a panic.
 `HttpError.BadResponse`. A request that sets `Accept-Encoding` itself gets
 the body as sent. On the server, `resp.gzipFor(req)` gzips a body of 1 KiB
 or more when the request accepts gzip, and adds `Vary: Accept-Encoding`.
+
+**Socket options**: `tcpListen`, `tcpConnect` and `udpBind` take a
+`SockOptions`, applied after the socket is made and before it binds,
+listens or connects: `reuseAddr` (`SO_REUSEADDR`; by default on for TCP
+listeners only, and on Windows `SO_EXCLUSIVEADDRUSE`), `reusePort`
+(`SO_REUSEPORT`, Linux and macOS; `NetError.Unsupported` on Windows),
+`recvBuffer` and `sendBuffer` (`SO_RCVBUF`, `SO_SNDBUF`), `v6Only`
+(`IPV6_V6ONLY`; by default an empty host is dual-stack), `noDelay`
+(`TCP_NODELAY`, on by default), `keepAlive` with `keepAliveParams`
+(`TCP_KEEPIDLE`, `TCP_KEEPINTVL`, `TCP_KEEPCNT`, in whole seconds),
+`linger` (`SO_LINGER`: `0.s` makes close reset the connection), `device`
+(only this interface: `SO_BINDTODEVICE` on Linux, which may need
+`CAP_NET_RAW`, `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `Unsupported` on
+Windows), `bindAddr` (connect from this local address) and `ttl`. A
+listener gives the streams it accepts its `noDelay`, `keepAlive` and
+`linger`. The same options are read and changed on open sockets
+(`s.setLinger(0.s)`, `l.recvBufferSize()`, ...); Linux reports buffer sizes
+doubled. `setRawOption(level, name, value)` and `rawOption(level, name)`
+reach any other int option by its system numbers. `shutdown(.Write)` is a
+half-close: the peer reads the end of the stream and can still answer.
+
+**HTTP server**: requests are read within limits: the request line and
+header fields together within `maxHeaderBytes` (64 KiB; 414 for a line
+past it, 431 for fields), at most `maxHeaders` fields (100; 431), a body
+within `maxBodyBytes` (16 MiB; 413, before reading it when its
+`Content-Length` says so). Framing is strict, as RFC 9112 asks against
+request smuggling: `Transfer-Encoding` and `Content-Length` together, a
+bad or conflicting `Content-Length`, a transfer coding that does not end
+in chunked, folded or malformed field lines, a missing `Host` on
+HTTP/1.1 and a target that is not `/...`, a URL, `*` (OPTIONS) or
+`host:port` (CONNECT) get 400; an `Expect` other than `100-continue`
+gets 417, a version other than 1.0 or 1.1 505. Chunk extensions and
+trailer fields are read and dropped. Pipelined requests are answered in
+order, and a client that half-closes after its request still gets its
+answer. Header fields keep their order, case and repeats
+(`req.headers.list`, `headers.values(name)`); values sent are kept on one
+line (CR and LF become spaces) and fields with bad names are dropped.
+Every response gets a `Date` field (`sendDate`).
+
+A route's body is read whole before its handler runs, unless the route
+streams it (`stream(method, pattern, handler)`, or `routeWith` with
+`{ streamBody: true }`): then `req.reader()` reads it as it arrives
+(`read`, `chunk`, `for await c in body.chunks()`, `readAll`, `readText`,
+`readLine`, `saveTo(path)`), still within `maxBodyBytes`
+(`body.error()` is `HttpError.TooLarge` past it), and `100 Continue` goes
+out when the handler first reads, not before. A body the handler leaves
+unread is drained after the response if it is short (256 KiB), else the
+connection closes (as it does when the client still waits for its 100).
+
+A handler sends a response as it is produced with `req.stream(head,
+w => ...)`: `head`'s status and fields, then what the function writes to
+the `BodyWriter` (`write`, `writeText`, `flush`), chunked, or with
+`Content-Length` when `head` has one, or to the end of the connection for
+an HTTP/1.0 client; writes are buffered up to 16 KiB and `flush` sends at
+once. `req.sse(sse => ...)` answers with `text/event-stream` and an
+`SseWriter` (`send(Event { data, event, id, retry })`, `data`, `event`,
+`comment`), flushing each event. `req.upgrade(head, s => ...)` sends
+`head` (a 101 with `Upgrade` and `Connection`) and gives the function the
+raw `net.Stream`, both ways; `req.tunnel(s => ...)` does the same after a
+`200 Connection Established` for a CONNECT (`Server.connect(handler)`,
+the target in `req.path`), and `http.pipe(a, b)` copies two streams into
+each other until both ends close, passing on half-closes: a CONNECT proxy
+or a WebSocket proxy is a few lines. The connection closes when the
+function returns. Because lambdas capture by reference, these run their
+function before they return, inside the handler. Called outside a server
+(`app.handle(req)`), `stream` collects the body into the response.
+
+Routing: `use(mw)` adds middleware, `fn(Request, Next) : Response`, run in
+the order added around every request (404s and 405s too) once it is
+routed; it calls `next.run(req)` to go on, or answers itself (auth, rate
+limits), and may change the request or the response (logging, headers).
+`routeWith(method, pattern, { middleware: [...] }, handler)` adds
+middleware for one route. `nest("/api", api)` mounts another server's
+routes under a prefix, with its middleware inside this server's
+(`nest` copies them). A path that matches routes of other methods gets
+405 with `Allow` (HEAD listed with GET), OPTIONS gets 204 with `Allow`,
+HEAD uses GET routes, a GET without `Upgrade` to a WebSocket route gets
+426, and `fallback(handler)` replaces the 404. Queries and forms decode
+into structs: `req.queryAs<T>()`, `req.formAs<T>()`,
+`http.decodeForm<T>(text)`, fields by name with their defaults when
+missing, values parsed as the field's type (decimal numbers, bools as
+`true`/`false`/`1`/`0`/`on`/`off`/`yes`/`no`, enums by variant name, a
+`List<T>` as comma-separated values, an empty value as null for `T?`),
+and `FormError.Missing`, `Duplicate` or `Invalid` otherwise.
+`req.readJson<T>()` and `Response.jsonOf(status, value)` use
+std.encoding.json. `static("/assets", dir)` serves files (also
+`serveDir(req, root)` and `serveFile(req, path)` in a handler): a
+`Content-Type` by extension, `Accept-Ranges: bytes`, one byte range per
+request (206 with `Content-Range`, 416 past the end; several ranges get
+the whole file), `index.html` for a directory, and 404 for paths with
+`..`; the file goes out in 64 KiB pieces.
+
+**Panics in handlers**: a panic still ends the whole program, as
+everywhere in Bismuth: `panic` prints its message and calls `abort`, and
+a task is an OS thread with nothing to unwind to. Keeping a server up
+after a handler panics needs the runtime's help: a recovery point per
+task (the context the scheduler switches to when it starts the task),
+which `panic` would jump back to instead of aborting when the task asked
+for it, marking the task as panicked with its message, so `await` on it
+returns that (`Task<T>.panicked() : str?`). The server would then run
+each handler as such a task and answer 500. Until the runtime has that,
+handlers should return errors as responses rather than panic.
+
+**HTTP client**: `http.open(req)` (and `Client.open`) returns once the
+response's head has arrived; `resp.reader()` reads the body as it comes,
+gzip or deflate decoded on the fly, and a `Client`'s connection goes back
+to its pool when the body has been read to its end (`reader().close()`
+gives it up). `send` and the one-line calls read the body whole, up to
+`maxResponseBytes` (1 GiB; then `HttpError.TooLarge`). `Request.upload`
+(`http.producer(w => ..., length)`) sends a body as it is produced:
+chunked, or with `Content-Length` when the length is given; with
+`Expect: 100-continue` in the request's headers the body waits for the
+server's 100 (or a second) and is not sent if the server answers first.
+`connectTimeout` limits connecting, `timeout` each wait, and
+`totalTimeout` the whole exchange (each wait is cut to what is left).
+`allowRedirect: (from, to) => ...` is asked before each redirect is
+followed (a refused one is returned as it is); a streamed upload is not
+sent again for a 307 or 308. `postJson(url, value)`,
+`getJson<T>(url)` and `resp.readJson<T>()` use std.encoding.json.
+`http.upgrade(req)` (`Client.upgrade`) sends a request that switches
+protocols, the `Upgrade` and `Connection` fields in its headers, or a
+CONNECT with `target: "host:port"`, and returns the response and, after a
+101 (or a 2xx to CONNECT), the raw stream. `SseReader.of(resp.reader())`
+parses an event stream (`for await e in events`, `lastEventId`).
+
+**WebSocket**: frames follow RFC 6455: a client masks every frame (with
+keys from the OS's secure generator) and a server takes only masked ones,
+a client only unmasked ones; text is checked to be UTF-8, fragment by
+fragment as it arrives; control frames are at most 125 bytes and never
+fragmented; reserved bits without an extension, unknown opcodes and
+continuation frames out of place are errors. Each error sends the close
+code for it (1002 protocol, 1007 bad data, 1009 too big) and ends the
+connection; `recv` returns `WsError.Protocol` or `WsError.TooLarge`.
+`maxFrame` (16 MiB) and `maxMessage` (64 MiB) limit what is accepted.
+Pings are answered with pongs, also between the fragments of a message
+being sent (a message's frames stay together; control frames may go
+between them); `lastPong` tells when the last pong came, `pong` sends an
+unsolicited one. Close frames are checked (codes 1000-1003, 1007-1014,
+3000-4999; a UTF-8 reason), answered with the same code, and reported as
+`WsError.Closed(code, reason)`; `close(code, reason)` starts the closing
+handshake and waits up to 2 s for the answer unless another task is in
+`recv`. `fragmentSize` (or `sendFragmented`) sends long messages as
+several frames. Subprotocols: the client offers `protocols` and rejects
+an answer it did not offer; a server picks the first of its own
+`protocols` the client offered. With `compress: true` on both sides,
+permessage-deflate (RFC 7692) is negotiated without context takeover
+either way, so each message is compressed on its own: messages of 64
+bytes or more go compressed, and senders that end a message with a final
+deflate block or a stored block are read too. A client refuses an
+answer with extensions it did not offer.
 
 **Reliable UDP** (`{ proto: .udp, reliable: true }`, both sides): each
 message is numbered and acknowledged; the sender resends it every 25 ms
