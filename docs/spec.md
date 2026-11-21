@@ -233,7 +233,7 @@ let byHp  = players.sortBy((a, b) => a.hp < b.hp);
 let log   = (str msg) => { print("[game] {msg}"); };
 ```
 
-A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, or inside a struct, list or tuple literal) is an error. So is storing a capturing lambda, by assignment or as an argument of a `ref` method call (`ref fs.push(() => i)`), into a variable declared outside the block that declares a variable it captures, when that variable's type can hold the lambda: a lambda pushed into a list from a loop body would otherwise read the loop's variable after its iteration. Pass such values to the lambda as parameters, or keep them in a `Shared`.
+A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, inside a struct, list or tuple literal, as an argument of a call whose result type can hold it, such as an enum variant or a helper that builds a struct, or as an argument of a spawned call, whose task may run after the function returns) is an error. So is storing a capturing lambda, by assignment or as an argument of a `ref` method call (`ref fs.push(() => i)`), into a variable declared outside the block that declares a variable it captures, when that variable's type can hold the lambda: a lambda pushed into a list from a loop body would otherwise read the loop's variable after its iteration. Pass such values to the lambda as parameters, or keep them in a `Shared`.
 
 ### Methods
 

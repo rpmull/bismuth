@@ -566,6 +566,30 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         escapeCheck(ref c, c.tr.a[x], at);
         return;
     }
+    if k == ast.N_SPAWN {
+        // the task keeps its arguments and may run after this returns
+        let call = c.tr.a[x];
+        if call >= 0 && c.tr.kind[call] == ast.N_CALL {
+            var i = 0;
+            while i < c.tr.count(call) {
+                escapeCheck(ref c, ccall.callArg(c, call, i), at);
+                i += 1;
+            }
+        }
+        return;
+    }
+    if k == ast.N_CALL {
+        // a call whose result can hold an argument may return it inside
+        // (an enum variant, a struct a helper builds)
+        let rt = c.tyOf(x);
+        var i = 0;
+        while rt >= 0 && i < c.tr.count(x) {
+            let a = ccall.callArg(c, x, i);
+            i += 1;
+            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { escapeCheck(ref c, a, at); }
+        }
+        return;
+    }
     if k == ast.N_IF {
         escapeCheck(ref c, c.tr.b[x], at);
         escapeCheck(ref c, c.tr.c[x], at);
