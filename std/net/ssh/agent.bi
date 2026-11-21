@@ -4,7 +4,7 @@
 // pipe on Windows (agent_unix.bi, agent_windows.bi).
 //
 //   var agent = ssh.connectAgent()?;
-//   let r = await client.authAgent("ryan", ref agent)?;
+//   let r = await client.authAgent("ryan", agent)?;
 //   agent.close();
 
 const AGENT_FAILURE = 5;
@@ -28,10 +28,10 @@ struct Agent {
 
     // identities lists the agent's keys (kinds this package cannot use
     // included, as PublicKey.Other).
-    fn identities(ref self) : List<AgentIdentity> ! SshError unsafe {
+    fn identities(view self) : List<AgentIdentity> ! SshError unsafe {
         var w = Writer.new();
         ref w.byte(AGENTC_REQUEST_IDENTITIES);
-        let m = ref self.roundTrip(w)?;
+        let m = self.roundTrip(w)?;
         var r = Reader.over(m);
         if ref r.byte()? != AGENT_IDENTITIES_ANSWER { return SshError.Protocol("ssh-agent refused to list its keys"); }
         let n = ref r.uint32()?;
@@ -50,13 +50,13 @@ struct Agent {
     // sign has the agent sign data with the key whose blob is given;
     // flags are SSH_AGENT_RSA_SHA2_256 (2) or _512 (4) for RSA keys. It
     // returns the signature blob.
-    fn sign(ref self, view List<u8> blob, view List<u8> data, int flags) : List<u8> ! SshError unsafe {
+    fn sign(view self, view List<u8> blob, view List<u8> data, int flags) : List<u8> ! SshError unsafe {
         var w = Writer.new();
         ref w.byte(AGENTC_SIGN_REQUEST);
         ref w.string(blob);
         ref w.string(data);
         ref w.uint32(flags);
-        let m = ref self.roundTrip(w)?;
+        let m = self.roundTrip(w)?;
         var r = Reader.over(m);
         if ref r.byte()? != AGENT_SIGN_RESPONSE { return SshError.Key("ssh-agent refused to sign"); }
         ref r.string()
@@ -72,7 +72,7 @@ struct Agent {
     fn drop(ref self) { ref self.close(); }
 
     // roundTrip sends one message and reads the answer.
-    priv fn roundTrip(ref self, view Writer w) : List<u8> ! SshError unsafe {
+    priv fn roundTrip(view self, view Writer w) : List<u8> ! SshError unsafe {
         if !self.open { return SshError.Closed; }
         var [4]u8 len;
         let lp = mem.cast<u8>(mem.addr(len));

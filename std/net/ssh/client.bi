@@ -237,9 +237,9 @@ impl Client {
     // authAgent signs in with each key the agent holds until one is
     // taken, asking the server first whether it would take a key before
     // having the agent sign.
-    async fn authAgent(view self, str user, ref Agent agent) : AuthResult ! SshError unsafe {
+    async fn authAgent(view self, str user, view Agent agent) : AuthResult ! SshError unsafe {
         authBegin(self.c)?;
-        let ids = ref agent.identities()?;
+        let ids = agent.identities()?;
         var last = AuthResult {};
         for id in ids {
             let alg = self.signatureAlgorithm(id.key);
@@ -255,7 +255,7 @@ impl Client {
                 continue;
             }
             let data = signedData(self.c[0].sessionId, user, alg, id.blob);
-            let sig = ref agent.sign(id.blob, data, agentFlags(alg))?;
+            let sig = agent.sign(id.blob, data, agentFlags(alg))?;
             var w = authRequest(user, "publickey");
             ref w.boolean(true);
             ref w.text(alg);
