@@ -19,6 +19,8 @@ struct ClientParams {
     CertifiedKey? clientCert;
     List<int> suites;            // offered cipher suites, both versions
     List<int> groups;            // offered groups, the first gets a key share
+    bool quic = false;           // a QUIC handshake (quic.bi)
+    List<u8> quicParams = List<u8>();   // its transport parameters
 }
 
 // hashBuf is the digest of a buffer's bytes.
@@ -136,6 +138,10 @@ fn clientHello(view ClientParams p, view List<u8> random, view List<u8> sid, vie
             ref b.close16(c);
         }
     }
+    if p.quic {
+        ref b.put16(EXT_QUIC_TRANSPORT_PARAMETERS);
+        ref b.vec16(p.quicParams);
+    }
     ref b.close16(ex);
     message(HS_CLIENT_HELLO, b)
 }
@@ -209,7 +215,8 @@ fn parseServerHello(ref Conn c, view List<u8> msg) : ServerHello ! net.NetError 
 fn clientHandshake(ref Conn c, view ClientParams p) : void ! net.NetError unsafe {
     let tls13 = p.maxVersion >= VERSION_13;
     let random = randomList(32)?;
-    let sid = tls13 ? randomList(32)? : List<u8>();
+    // QUIC has no middlebox compatibility mode (RFC 9001 8.4)
+    let sid = tls13 && !p.quic ? randomList(32)? : List<u8>();
     var shares = List<KxKey>();
     if tls13 { ref shares.push(kxGenerate(p.groups[0])?); }
     let ch = clientHello(p, random, sid, shares, List<u8>());
@@ -393,13 +400,14 @@ fn client13(ref Conn c, view ClientParams p, view ServerHello sh, view KxKey sha
     let th = hashBuf(h, tr);
     let cHs = deriveSecret(h, sched.handshakeSecret, "c hs traffic", th);
     let sHs = deriveSecret(h, sched.handshakeSecret, "s hs traffic", th);
-    ref c.setReadKey(cipher13(s, sHs))?;
+    ref c.useReadSecret(s, sHs)?;
 
     // EncryptedExtensions
     let ee = ref c.readHandshake()?;
     if msgType(ee) != HS_ENCRYPTED_EXTENSIONS { return ref c.fail(ALERT_UNEXPECTED_MESSAGE, "expected EncryptedExtensions, got message {msgType(ee)}"); }
     var r = bodyOf(ee);
     var ex = ref r.sub16();
+    var gotParams = false;
     while !ex.isEmpty() {
         let typ = ref ex.get16();
         var d = ref ex.sub16();
@@ -415,12 +423,19 @@ fn client13(ref Conn c, view ClientParams p, view ServerHello sh, view KxKey sha
             c.maxSend = min(MAX_PLAIN, lim - 1);
         } else if typ == EXT_SERVER_NAME || typ == EXT_SUPPORTED_GROUPS {
             ref d.skip(d.left());
+        } else if typ == EXT_QUIC_TRANSPORT_PARAMETERS && p.quic {
+            c.quicPeerParams = ref d.bytes(d.left());
+            gotParams = true;
         } else {
             return ref c.fail(ALERT_UNSUPPORTED_EXTENSION, "the server sent extension {typ}, which was not offered");
         }
         if !d.done() { return ref c.fail(ALERT_DECODE_ERROR, "a malformed extension {typ}"); }
     }
     if !ex.done() || !r.done() { return ref c.fail(ALERT_DECODE_ERROR, "malformed EncryptedExtensions"); }
+    if p.quic {
+        if !gotParams { return ref c.fail(ALERT_MISSING_EXTENSION, "the server sent no QUIC transport parameters"); }
+        if c.alpn == "" { return ref c.fail(ALERT_NO_APPLICATION_PROTOCOL, "the server chose no ALPN protocol"); }
+    }
     ref tr.bytes(ee);
 
     // CertificateRequest, Certificate, CertificateVerify
@@ -465,12 +480,12 @@ fn client13(ref Conn c, view ClientParams p, view ServerHello sh, view KxKey sha
     let th2 = hashBuf(h, tr);
     let cAp = deriveSecret(h, sched.masterSecret, "c ap traffic", th2);
     let sAp = deriveSecret(h, sched.masterSecret, "s ap traffic", th2);
-    ref c.setReadKey(cipher13(s, sAp))?;
+    ref c.useReadSecret(s, sAp)?;
 
     // our flight: a compatibility change_cipher_spec, then under the
     // handshake key the client certificate if asked for and Finished
     if sendCcs { ref c.queueCcs(); }
-    ref c.setWriteKey(cipher13(s, cHs));
+    ref c.useWriteSecret(s, cHs);
     if certReq {
         var ck = p.clientCert;
         var scheme = -1;
@@ -496,8 +511,8 @@ fn client13(ref Conn c, view ClientParams p, view ServerHello sh, view KxKey sha
     var fb = Buf.new();
     ref fb.bytes(finishedData(h, cHs, hashBuf(h, tr)));
     ref c.queueHandshake(message(HS_FINISHED, fb));
+    ref c.useWriteSecret(s, cAp);
     ref c.flush()?;
-    ref c.setWriteKey(cipher13(s, cAp));
     c.readSecret = sAp;
     c.writeSecret = cAp;
 }

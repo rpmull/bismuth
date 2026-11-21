@@ -48,6 +48,12 @@ struct Conn {
     List<x509.Certificate> peerCerts = List<x509.Certificate>();
     bool ems = false;             // TLS 1.2: extended master secret in use
     int skipEarly = 0;            // bytes of rejected 0-RTT records still to skip
+    bool quicMode = false;        // QUIC (quic.bi): no records, CRYPTO frames through quic
+    QuicHooks quic = quicNone();
+    int quicRead = 0;             // QUIC: the encryption level messages are read at
+    int quicWrite = 0;            // and written at
+    List<u8> quicLocalParams = List<u8>();   // QUIC: this side's transport parameters
+    List<u8> quicPeerParams = List<u8>();    // and the peer's, from the handshake
 }
 
 fn connNew(i32 fd, bool server) : Conn {
@@ -114,6 +120,7 @@ impl Conn {
 
     // flush sends the records queued in out.
     fn flush(ref self) : void ! net.NetError unsafe {
+        if self.quicMode { return ref self.quicFlush(); }
         ref self.sealHandshake();
         if self.out.len() == 0 { return; }
         let r = ref self.sendAll(self.out.data(), self.out.len());
@@ -140,6 +147,7 @@ impl Conn {
 
     // queueCcs queues a change_cipher_spec record.
     fn queueCcs(ref self) unsafe {
+        if self.quicMode { return; }
         var u8 one = 1;
         ref self.queue(CT_CHANGE_CIPHER_SPEC, mem.addr(one), 1);
     }
@@ -148,7 +156,13 @@ impl Conn {
 
     // queueHandshake queues one handshake message (whole: type, length,
     // body). The messages of a flight share records.
-    fn queueHandshake(ref self, view List<u8> msg) { ref self.hsOut.bytes(msg); }
+    fn queueHandshake(ref self, view List<u8> msg) {
+        if self.quicMode {
+            ref self.quicSend(msg);
+            return;
+        }
+        ref self.hsOut.bytes(msg);
+    }
 
     // sealHandshake seals the queued handshake messages into records.
     fn sealHandshake(ref self) unsafe {
@@ -161,6 +175,14 @@ impl Conn {
     // usually being torn down).
     fn alert(ref self, int desc, bool fatal) unsafe {
         if self.writeFailed || self.sentClose { return; }
+        if self.quicMode {
+            // QUIC has no alerts but the fatal one its CONNECTION_CLOSE carries
+            if fatal {
+                ref self.quicAlert(desc);
+                self.sentClose = true;
+            }
+            return;
+        }
         var [2]u8 a;
         a[0] = fatal ? 2 : 1;
         a[1] = u8.wrap(desc);
@@ -279,6 +301,7 @@ impl Conn {
     // length, body). TLS 1.3's compatibility change_cipher_spec records
     // are skipped.
     fn readHandshake(ref self) : List<u8> ! net.NetError unsafe {
+        if self.quicMode { return ref self.quicReadHandshake(); }
         loop {
             let have = self.hs.len();
             if have >= 4 {
