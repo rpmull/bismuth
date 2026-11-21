@@ -247,8 +247,8 @@ fn taskFinish(*TaskBlock t) unsafe {
     taskUnref(t);
 }
 
-// catchPanics makes a panic in the current task end only the task: the
-// task finishes at once (its pending defers and drops do not run, and
+// catchPanics makes a panic in the current task end only the task,
+// without printing it: the task finishes at once (its pending defers and drops do not run, and
 // locks it holds stay held), Task.panicked reports the message, and
 // awaiting it panics the awaiting task in turn. A server runs each request
 // this way so one bad request cannot take the process down.

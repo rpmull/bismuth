@@ -143,23 +143,23 @@ fn writeAll(i32 fd, *u8 p, int n) unsafe {
 
 // panic stops the program with a message. It never returns.
 fn panic(str msg) : never {
+    taskPanicExit(msg);
     flushStdout();
     eprint("panic: {msg}");
-    taskPanicExit(msg);
     abort();
 }
 
 fn panicAt(str pos, str msg) : never {
+    taskPanicExit("{pos}: {msg}");
     flushStdout();
     eprint("panic at {pos}: {msg}");
-    taskPanicExit("{pos}: {msg}");
     abort();
 }
 
 fn panicIndex(int i, int n) : never {
+    taskPanicExit("index {i} out of range for length {n}");
     flushStdout();
     eprint("panic: index {i} out of range for length {n}");
-    taskPanicExit("index {i} out of range for length {n}");
     abort();
 }
 
