@@ -11,12 +11,18 @@
 //   ref app.get("/hello/:name", req => http.Response.text(200, "hi {req.param("name")}"));
 //   await app.listen(":8080")?;
 //
-// The client follows redirects (Request.maxRedirects), decodes chunked and
-// Content-Length bodies, and with a Client keeps connections alive. The
-// server parses requests (bodies too), routes them by method and path
-// pattern, and serves each connection on its own task.
+// The client follows redirects (Request.maxRedirects, allowRedirect),
+// decodes chunked and Content-Length bodies, gzip and deflate, streams
+// bodies both ways (http.open, Response.reader, Request.upload), and with
+// a Client keeps connections alive. The server (server.bi) reads requests
+// with limits, routes them by method and path pattern through middleware,
+// nested routers and WebSocket routes, streams responses (Request.stream,
+// Request.sse), hands over the raw connection after a 101 or a CONNECT
+// (Request.upgrade, Request.tunnel), and serves each connection on its own
+// task with keep-alive and pipelining.
 
 import std.encoding.base64;
+import std.encoding.json;
 import std.net;
 import std.net.tls;
 import std.net.ws;
@@ -32,6 +38,7 @@ enum HttpError {
     Cancelled,
     TooManyRedirects(str url),
     Tls(str message),
+    TooLarge,
 }
 
 fn fromNet(net.NetError e, str addr) : HttpError {
@@ -43,6 +50,7 @@ fn fromNet(net.NetError e, str addr) : HttpError {
         Cancelled => HttpError.Cancelled,
         Unsupported(w) => HttpError.Unsupported(w),
         Tls(m) => HttpError.Tls(m),
+        TooLarge => HttpError.TooLarge,
         _ => HttpError.Io,
     }
 }
@@ -419,13 +427,22 @@ struct Request {
     int maxRedirects = 10;          // 0: return redirects instead of following them
     tls.Options tlsOptions = {};    // for https (its timeout comes from timeout)
     str proxy = "";                 // an HTTP proxy, "http://host:port"; "" for none
+    Producer upload = {};           // a body written as it is sent (http.producer); body is not sent then
+    Duration connectTimeout = 0.s;  // for connecting; 0: timeout
+    Duration totalTimeout = 0.s;    // for the whole exchange, checked before each wait; 0: none
+    fn(Url, Url) : bool allowRedirect = anyRedirect; // asked (from, to) before each redirect is followed
+    int maxResponseBytes = 1073741824; // a larger response body fails with TooLarge (not for http.open)
+    str target = "";                // the request target as sent, if not the URL's ("host:443" for CONNECT)
     // filled in by the server
     str path = "";                  // the decoded path, "/users/7"
     str query = "";                 // the raw query, after "?"
     str remote = "";                // the client's address
     str version = "";               // "HTTP/1.1"
     List<Header> params = [];       // route parameters: ":id" segments, and "*"
+    priv ServerConn? conn = null;   // the connection the request came on
 }
+
+fn anyRedirect(Url from, Url to) : bool { true }
 
 impl Request {
     fn header(view self, str name) : str? { self.headers.get(name) }
@@ -447,8 +464,21 @@ impl Request {
         null
     }
 
+    // queryPairs is the query, decoded into name/value pairs in order.
+    fn queryPairs(view self) : List<Header> { parseQuery(self.query) }
+
+    // queryAs decodes the query into a struct: fields by name, values
+    // parsed as the field's type (see http.decodeForm).
+    fn queryAs<T>(view self) : T ! FormError { decodeForm<T>(self.query) }
+
     // form decodes an application/x-www-form-urlencoded body.
     fn form(view self) : List<Header> { parseQuery(self.body) }
+
+    // formAs decodes an application/x-www-form-urlencoded body into a struct.
+    fn formAs<T>(view self) : T ! FormError { decodeForm<T>(self.body) }
+
+    // readJson decodes a JSON body.
+    fn readJson<T>(view self) : T ! json.JsonError { json.decode<T>(self.body) }
 
     fn bodyBytes(view self) : List<u8> { self.body.bytes() }
 }
@@ -461,6 +491,8 @@ struct Response {
     str reason = "";                // the status line's text ("OK"); a default when sending
     Headers fields = Headers.new(); // the header fields, parsed
     str url = "";                   // client: the final URL, after redirects
+    bool written = false;           // server: the handler sent it itself (Request.stream, sse, upgrade, tunnel)
+    priv BodyReader? incoming = null; // client: the body still on the connection (http.open)
 }
 
 impl Response {
@@ -474,6 +506,9 @@ impl Response {
     fn text(int status, str body) : Response { Response.new(status, body, "text/plain; charset=utf-8") }
     fn html(int status, str body) : Response { Response.new(status, body, "text/html; charset=utf-8") }
     fn json(int status, str body) : Response { Response.new(status, body, "application/json") }
+
+    // jsonOf is a JSON response with value encoded (std.encoding.json).
+    fn jsonOf<T>(int status, view T value) : Response { Response.new(status, json.encode(value), "application/json") }
 
     // redirect sends the client to location (302 Found unless given).
     fn redirect(str location, int status = 302) : Response {
@@ -504,6 +539,25 @@ impl Response {
     fn ok(view self) : bool { self.status >= 200 && self.status < 300 }
 
     fn bodyBytes(view self) : List<u8> { self.body.bytes() }
+
+    // reader reads the body as it arrives (after http.open or Client.open);
+    // for a body already read, it reads that.
+    fn reader(view self) : BodyReader {
+        let r = self.incoming;
+        if r != null { return r; }
+        memoryBody(self.body)
+    }
+
+    // readJson decodes a JSON body (read whole first, after http.open).
+    async fn readJson<T>(view self) : T ! HttpError {
+        let r = self.incoming;
+        var text = self.body;
+        if r != null { text = await r.readText()?; }
+        match json.decode<T>(text) {
+            Ok(v) => v,
+            Err(e) => HttpError.BadResponse,
+        }
+    }
 }
 
 fn statusText(int code) : str {
@@ -514,6 +568,7 @@ fn statusText(int code) : str {
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        205 => "Reset Content",
         206 => "Partial Content",
         301 => "Moved Permanently",
         302 => "Found",
@@ -530,14 +585,19 @@ fn statusText(int code) : str {
         409 => "Conflict",
         411 => "Length Required",
         413 => "Content Too Large",
+        414 => "URI Too Long",
         415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
         426 => "Upgrade Required",
         429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
         _ => "Status {code}",
     }
 }
@@ -618,6 +678,36 @@ async fn readBody(net.Stream s, view Headers h, bool untilEof, int limit) : (str
     (all, false)
 }
 
+
+// readResponseHead reads a response's status line and header fields,
+// skipping interim 1xx responses (but not 101); the flag is whether the
+// response came as HTTP/1.1 (so keeps the connection by default).
+async fn readResponseHead(net.Stream s) : (Response, bool) ! net.NetError {
+    loop {
+        let line = await s.readLine(MAX_HEADER_LINE)?;
+        if !line.startsWith("HTTP/") { return net.NetError.Decode; }
+        let sp = line.find(" ");
+        if sp == null { return net.NetError.Decode; }
+        let version = line.sub(0, sp);
+        let rest = line.sub(sp + 1, line.len);
+        let sp2 = rest.find(" ");
+        let codeText = sp2 == null ? rest : rest.sub(0, sp2);
+        let reason = sp2 == null ? "" : rest.sub(sp2 + 1, rest.len);
+        let status = codeText.parseInt().or(-1);
+        if codeText.len != 3 || status < 100 || status > 999 { return net.NetError.Decode; }
+        var resp = Response { status: status, reason: reason };
+        await readHeaders(s, ref resp.fields, ref resp.headers)?;
+        if status >= 100 && status < 200 && status != 101 { continue; } // 100 Continue and the like
+        return (resp, version == "HTTP/1.1");
+    }
+}
+
+// keepsAlive reports whether a response leaves the connection open.
+fn keepsAlive(view Response r, bool http11) : bool {
+    let conn = r.fields.get("connection");
+    http11 ? !hasToken(conn, "close") : hasToken(conn, "keep-alive")
+}
+
 // ---------------------------------------------------------------- client
 
 struct PoolConn {
@@ -631,6 +721,18 @@ struct Client {
     priv Mutex<List<PoolConn>> pool;
     bool keepAlive = true;
     int maxIdle = 8;
+}
+
+// Upgraded is the answer to Client.upgrade: the response, and for a 101
+// (or a 2xx to CONNECT) the connection, now the caller's to use both ways.
+struct Upgraded {
+    Response response;
+    net.Stream stream;
+}
+
+impl Upgraded {
+    // ok reports that the server switched protocols (101, or 2xx to CONNECT).
+    fn ok(view self) : bool { !self.stream.isClosed() }
 }
 
 impl Client {
@@ -652,35 +754,73 @@ impl Client {
         await self.send(withBody("PATCH", url, body, contentType))
     }
 
-    // send performs a request, following redirects.
-    async fn send(view self, Request req) : Response ! HttpError {
-        var cur = req;
-        var u = parseUrl(req.url)?;
-        var hops = 0;
-        loop {
-            var resp = await self.roundTrip(cur, u)?;
-            let loc = resp.fields.get("location");
-            let st = resp.status;
-            let redirect = st == 301 || st == 302 || st == 303 || st == 307 || st == 308;
-            if !redirect || loc == null || cur.maxRedirects <= 0 {
-                resp.url = u.str();
-                return resp;
-            }
-            if hops >= cur.maxRedirects { return HttpError.TooManyRedirects(u.str()); }
-            hops += 1;
-            let next = u.resolve(loc)?;
-            if (st == 301 || st == 302 || st == 303) && cur.method != "HEAD" && (st == 303 || cur.method == "POST") {
-                cur.method = "GET";
-                cur.body = "";
-                ref cur.headers.remove("Content-Type");
-                ref cur.headers.remove("Content-Length");
-            }
-            if next.host != u.host || next.port != u.port || next.scheme != u.scheme {
-                ref cur.headers.remove("Authorization");
-                ref cur.headers.remove("Cookie");
-            }
-            u = next;
+    // postJson posts value as JSON (std.encoding.json).
+    async fn postJson<T>(view self, str url, view T value) : Response ! HttpError {
+        await self.send(withBody("POST", url, json.encode(value), "application/json"))
+    }
+
+    // getJson fetches url and decodes its JSON body (a non-2xx status is
+    // HttpError.BadResponse).
+    async fn getJson<T>(view self, str url) : T ! HttpError {
+        var req = Request { url: url };
+        ref req.headers.set("Accept", "application/json");
+        let r = await self.send(req)?;
+        if !r.ok() { return HttpError.BadResponse; }
+        await r.readJson<T>()
+    }
+
+    // send performs a request, following redirects, and reads the whole
+    // response body.
+    async fn send(view self, Request req) : Response ! HttpError { await self.exchange(req, false) }
+
+    // open performs a request, following redirects, and returns once the
+    // response's head has arrived: read its body with resp.reader(), as it
+    // comes. The connection is kept for another request once the body has
+    // been read to its end.
+    async fn open(view self, Request req) : Response ! HttpError { await self.exchange(req, true) }
+
+    // upgrade sends a request that switches protocols (Upgrade, or the
+    // CONNECT method with Request.target) and returns the connection after
+    // a 101 (or a 2xx to CONNECT), for the caller to use both ways.
+    async fn upgrade(view self, Request req) : Upgraded ! HttpError {
+        let u = parseUrl(req.url)?;
+        let deadline = req.totalTimeout.nanos > 0 ? core.nowNanos() + req.totalTimeout.nanos : 0;
+        let s = await self.dial(req, u, deadline)?;
+        s.setTimeout(req.timeout);
+        let viaProxy = !req.proxy.isEmpty() && u.scheme == "http";
+        let head = requestHead(req, u, viaProxy, true);
+        if (await s.writeText(head)).isErr() {
+            s.close();
+            return HttpError.Io;
         }
+        if !req.body.isEmpty() && (await s.writeText(req.body)).isErr() {
+            s.close();
+            return HttpError.Io;
+        }
+        let (resp, h11) = match await readResponseHead(s) {
+            Ok(x) => x,
+            Err(e) => {
+                s.close();
+                return httpErr(e);
+            },
+        };
+        var r = resp;
+        r.url = u.str();
+        if r.status == 101 || (req.method == "CONNECT" && r.ok()) {
+            s.setTimeout(0.s);
+            return Upgraded { response: r, stream: s };
+        }
+        // no switch: read the answer's body, then the connection is done
+        match framing(r.fields, true) {
+            Ok(fr) => {
+                let (mode, length) = fr;
+                let body = bodyAlloc(bodyState(s, mode, length));
+                r.body = (await body.readText()).or("");
+            },
+            Err(e) => {},
+        }
+        s.close();
+        Upgraded { response: r, stream: s }
     }
 
     // close closes the idle connections.
@@ -689,6 +829,63 @@ impl Client {
             for c in l { c.s.close(); }
             ref l.clear();
         });
+    }
+
+    priv async fn exchange(view self, Request req, bool stream) : Response ! HttpError {
+        let deadline = req.totalTimeout.nanos > 0 ? core.nowNanos() + req.totalTimeout.nanos : 0;
+        var cur = req;
+        var u = parseUrl(req.url)?;
+        var hops = 0;
+        loop {
+            var resp = await self.roundTrip(cur, u, deadline)?;
+            let loc = resp.fields.get("location");
+            let st = resp.status;
+            let redirect = st == 301 || st == 302 || st == 303 || st == 307 || st == 308;
+            var follow = redirect && loc != null && cur.maxRedirects > 0;
+            // a streamed upload cannot be sent again for 307 and 308
+            if follow && cur.upload.on && (st == 307 || st == 308) { follow = false; }
+            var next = u;
+            if follow {
+                if hops >= cur.maxRedirects {
+                    resp.reader().close();
+                    return HttpError.TooManyRedirects(u.str());
+                }
+                next = u.resolve(loc ?? "")?;
+                if !cur.allowRedirect(u, next) { follow = false; }
+            }
+            if !follow {
+                resp.url = u.str();
+                if stream { return resp; }
+                let body = resp.reader();
+                match await readLimited(body, cur.maxResponseBytes) {
+                    Ok(text) => { resp.body = text; },
+                    Err(e) => {
+                        body.close();
+                        return e;
+                    },
+                }
+                resp.incoming = null;
+                return resp;
+            }
+            // drop the redirect's body: read a short one so the connection
+            // can be kept, else close it
+            let rb = resp.reader();
+            if !await rb.discard(65536) { rb.close(); }
+            hops += 1;
+            if (st == 301 || st == 302 || st == 303) && cur.method != "HEAD" && (st == 303 || cur.method == "POST") {
+                cur.method = "GET";
+                cur.body = "";
+                cur.upload = Producer {};
+                ref cur.headers.remove("Content-Type");
+                ref cur.headers.remove("Content-Length");
+            }
+            if next.host != u.host || next.port != u.port || next.scheme != u.scheme {
+                ref cur.headers.remove("Authorization");
+                ref cur.headers.remove("Cookie");
+                ref cur.headers.remove("Proxy-Authorization");
+            }
+            u = next;
+        }
     }
 
     priv fn takeIdle(view self, str key) : net.Stream? {
@@ -719,17 +916,29 @@ impl Client {
     }
 
     // dial opens a connection for u: through the proxy if there is one,
-    // with TLS for https and wss.
-    priv async fn dial(view self, view Request req, view Url u) : net.Stream ! HttpError { await dialUrl(req, u) }
+    // with TLS for https and wss, within the connect timeout.
+    priv async fn dial(view self, view Request req, view Url u, int deadline) : net.Stream ! HttpError {
+        var r = req;
+        var t = req.connectTimeout.nanos > 0 ? req.connectTimeout : req.timeout;
+        if deadline > 0 {
+            let left = deadline - core.nowNanos();
+            if left <= 0 { return HttpError.Timeout; }
+            if t.nanos <= 0 || t.nanos > left { t = Duration { nanos: left }; }
+        }
+        r.timeout = t;
+        await dialUrl(r, u)
+    }
 
-    priv async fn roundTrip(view self, view Request req, view Url u) : Response ! HttpError {
+    // roundTrip sends one request and reads the response's head; its body
+    // is left on the connection, behind resp.reader().
+    priv async fn roundTrip(view self, view Request req, view Url u, int deadline) : Response ! HttpError {
         if u.scheme != "http" && u.scheme != "https" { return HttpError.Unsupported("{u.scheme}: URLs"); }
         let key = "{u.scheme}://{u.hostPort()}";
         loop {
             let idle = self.takeIdle(key);
             let reused = idle != null;
-            let s = idle ?? await self.dial(req, u)?;
-            s.setTimeout(req.timeout);
+            let s = idle ?? await self.dial(req, u, deadline)?;
+            s.setTimeout(phaseTimeout(req.timeout, deadline)?);
             let viaProxy = !req.proxy.isEmpty() && u.scheme == "http";
             let head = requestHead(req, u, viaProxy, self.keepAlive);
             if (await s.writeText(head)).isErr() {
@@ -737,21 +946,72 @@ impl Client {
                 if reused { continue; }
                 return HttpError.Io;
             }
+            // with Expect: 100-continue the body waits for the server's
+            // go-ahead (or a second), and is not sent at all if the server
+            // answers first
+            var sendBody = !req.body.isEmpty() || req.upload.on;
+            var early = false;
+            if sendBody && hasToken(req.headers.get("expect"), "100-continue") {
+                match await s.waitReadable(1.s) {
+                    Ok(ready) => {
+                        if ready {
+                            let peek = await s.readLine(MAX_HEADER_LINE);
+                            match peek {
+                                Ok(line) => {
+                                    if line.startsWith("HTTP/1.1 100") || line.startsWith("HTTP/1.0 100") {
+                                        var hs = Headers.new();
+                                        var raw = List<str>();
+                                        if (await readHeaders(s, ref hs, ref raw)).isErr() {
+                                            s.close();
+                                            return HttpError.BadResponse;
+                                        }
+                                    } else {
+                                        // a final answer: read it with its first line already taken
+                                        early = true;
+                                        sendBody = false;
+                                        return await self.finishEarly(s, line, req, key, deadline);
+                                    }
+                                },
+                                Err(e) => {
+                                    s.close();
+                                    if reused { continue; }
+                                    return httpErr(e);
+                                },
+                            }
+                        }
+                    },
+                    Err(e) => {
+                        s.close();
+                        return httpErr(e);
+                    },
+                }
+            }
             // a server may answer (413, say) and close before taking the
             // whole body: read its answer even when sending the body fails
-            let bodyFailed = !req.body.isEmpty() && (await s.writeText(req.body)).isErr();
-            match await readResponse(s, req.method == "HEAD") {
+            var bodyFailed = false;
+            if sendBody {
+                if req.upload.on {
+                    let w = writerNew(s, req.upload.length >= 0 ? W_LENGTH : W_CHUNKED, req.upload.length);
+                    match req.upload.write(w) {
+                        Ok(v) => { bodyFailed = (await w.finish()).isErr(); },
+                        Err(e) => {
+                            s.close();
+                            return e;
+                        },
+                    }
+                } else {
+                    bodyFailed = (await s.writeText(req.body)).isErr();
+                }
+            }
+            match await readResponseHead(s) {
                 Ok(rk) => {
-                    let (got, reusable) = rk;
-                    if reusable && !bodyFailed && self.keepAlive { self.putIdle(key, s); } else { s.close(); }
-                    var resp = got;
-                    if !req.headers.has("Accept-Encoding") { gunzipBody(ref resp)?; }
-                    return resp;
+                    let (got, h11) = rk;
+                    return self.withBody(s, got, h11 && !bodyFailed, req, key, deadline);
                 },
                 Err(e) => {
                     s.close();
                     // a kept-alive connection the server closed meanwhile: retry on a new one
-                    if reused { continue; }
+                    if reused && !req.upload.on { continue; }
                     if bodyFailed { return HttpError.Io; }
                     return match e {
                         Timeout => HttpError.Timeout,
@@ -764,6 +1024,99 @@ impl Client {
                 },
             }
         }
+    }
+
+    // finishEarly reads a response whose status line came while the
+    // request body was held back; the connection is not kept, as the
+    // server expected a body.
+    priv async fn finishEarly(view self, net.Stream s, str first, view Request req, str key, int deadline) : Response ! HttpError {
+        let sp = first.find(" ");
+        let code = sp == null ? -1 : first.sub(sp + 1, first.len).split(" ")[0].parseInt().or(-1);
+        if code < 100 || code > 999 {
+            s.close();
+            return HttpError.BadResponse;
+        }
+        var resp = Response { status: code };
+        let rest = first.sub(sp ?? 0, first.len).trim();
+        let sp2 = rest.find(" ");
+        resp.reason = sp2 == null ? "" : rest.sub(sp2 + 1, rest.len);
+        match await readHeaders(s, ref resp.fields, ref resp.headers) {
+            Ok(v) => {},
+            Err(e) => {
+                s.close();
+                return HttpError.BadResponse;
+            },
+        }
+        self.withBody(s, resp, false, req, key, deadline)
+    }
+
+    // withBody attaches the body reader for resp, framed by its fields.
+    priv fn withBody(view self, net.Stream s, Response resp, bool reusable, view Request req, str key, int deadline) : Response ! HttpError {
+        var r = resp;
+        let noBody = req.method == "HEAD" || r.status < 200 || r.status == 204 || r.status == 304;
+        var mode = MODE_DONE;
+        var length = 0;
+        if !noBody {
+            match framing(r.fields, true) {
+                Ok(fr) => {
+                    let (m, n) = fr;
+                    mode = m;
+                    length = n;
+                },
+                Err(e) => {
+                    s.close();
+                    return HttpError.BadResponse;
+                },
+            }
+        }
+        var st = bodyState(s, mode, length);
+        st.pooled = true;
+        st.client = self;
+        st.key = key;
+        st.reusable = reusable && keepsAlive(r, true) && r.status != 101 && mode != MODE_EOF;
+        st.deadline = deadline;
+        st.timeout = req.timeout;
+        if !req.headers.has("Accept-Encoding") && mode != MODE_DONE {
+            let enc = (r.fields.get("Content-Encoding") ?? "").trim();
+            var fmt = -1;
+            if eqFold(enc, "gzip") || eqFold(enc, "x-gzip") { fmt = 0; }
+            if eqFold(enc, "deflate") { fmt = 1; }
+            if fmt >= 0 {
+                st.inflating = true;
+                st.inf = deflate.Inflater.new(fmt == 0 ? deflate.Format.Gzip : deflate.Format.Zlib);
+                ref r.fields.remove("Content-Encoding");
+                ref r.fields.remove("Content-Length");
+            }
+        }
+        if mode == MODE_DONE {
+            st.finished = true;
+            if st.reusable && self.keepAlive { self.putIdle(key, s); } else { s.close(); }
+        }
+        r.incoming = bodyAlloc(st);
+        r
+    }
+}
+
+// phaseTimeout is the timeout for the next wait: the request's, cut to
+// what is left before the deadline.
+fn phaseTimeout(Duration t, int deadline) : Duration ! HttpError {
+    if deadline == 0 { return t; }
+    let left = deadline - core.nowNanos();
+    if left <= 0 { return HttpError.Timeout; }
+    if t.nanos <= 0 || t.nanos > left { return Duration { nanos: left }; }
+    t
+}
+
+// readLimited reads a whole body as text, failing past limit bytes.
+async fn readLimited(BodyReader body, int limit) : str ! HttpError unsafe {
+    var out = StrBuf.new();
+    var buf = List<u8>();
+    loop {
+        ref buf.clear();
+        let n = await body.read(ref buf, READ_CHUNK)?;
+        if n == 0 { return ref out.take(); }
+        if out.len() + n > limit { return HttpError.TooLarge; }
+        ref out.writeBytes(buf.asSlice().data(), n);
     }
 }
 
@@ -825,14 +1178,35 @@ fn withBody(str method, str url, str body, str contentType) : Request {
 // basicAuth is an Authorization header value for user and password.
 fn basicAuth(str user, str password) : str { "Basic {base64.encode("{user}:{password}".bytes())}" }
 
+// cleanValue keeps a header value on one line: CR and LF would let a
+// value add fields of its own (header injection), so they become spaces.
+fn cleanValue(str v) : str {
+    if !v.contains("\r") && !v.contains("\n") { return v; }
+    v.replace("\r", " ").replace("\n", " ")
+}
+
+// validName reports whether s is a header field name (an RFC 9110 token).
+fn validName(view str s) : bool {
+    if s.isEmpty() { return false; }
+    var i = 0;
+    while i < s.len {
+        let c = s.byteAt(i);
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 33 || (c >= 35 && c <= 39) || c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126;
+        if !ok { return false; }
+        i += 1;
+    }
+    true
+}
+
 // requestHead is the request line and header block.
 fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : str {
     var b = StrBuf.new();
-    let target = absolute ? "{u.scheme}://{u.authority()}{u.target()}" : u.target();
-    ref b.write("{req.method} {target} HTTP/1.1\r\n");
+    var target = absolute ? "{u.scheme}://{u.authority()}{u.target()}" : u.target();
+    if !req.target.isEmpty() { target = req.target; }
+    ref b.write("{req.method} {cleanValue(target).replace(" ", "%20")} HTTP/1.1\r\n");
     if !req.headers.has("Host") { ref b.write("Host: {u.authority()}\r\n"); }
     if !req.headers.has("User-Agent") { ref b.write("User-Agent: bismuth\r\n"); }
-    // gzip unless the caller chose encodings; roundTrip decodes it
+    // gzip unless the caller chose encodings; the response reader decodes it
     if !req.headers.has("Accept-Encoding") { ref b.write("Accept-Encoding: gzip\r\n"); }
     if !u.user.isEmpty() && !req.headers.has("Authorization") {
         let colon = u.user.find(":");
@@ -841,14 +1215,21 @@ fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : st
         ref b.write("Authorization: {basicAuth(name, pass)}\r\n");
     }
     for h in req.headers.list {
-        if eqFold(h.name, "Content-Length") || eqFold(h.name, "Connection") { continue; }
-        ref b.write("{h.name}: {h.value}\r\n");
+        if !validName(h.name) || eqFold(h.name, "Content-Length") || eqFold(h.name, "Transfer-Encoding") { continue; }
+        if eqFold(h.name, "Connection") && !hasToken(h.value, "upgrade") { continue; }
+        ref b.write("{h.name}: {cleanValue(h.value)}\r\n");
     }
     let m = req.method;
-    if !req.body.isEmpty() || m == "POST" || m == "PUT" || m == "PATCH" {
+    if req.upload.on {
+        if req.upload.length >= 0 {
+            ref b.write("Content-Length: {req.upload.length}\r\n");
+        } else {
+            ref b.write("Transfer-Encoding: chunked\r\n");
+        }
+    } else if !req.body.isEmpty() || m == "POST" || m == "PUT" || m == "PATCH" {
         ref b.write("Content-Length: {req.body.len}\r\n");
     }
-    if !keepAlive { ref b.write("Connection: close\r\n"); }
+    if !keepAlive && !req.headers.has("Connection") { ref b.write("Connection: close\r\n"); }
     ref b.write("\r\n");
     ref b.take()
 }
@@ -892,36 +1273,22 @@ fn gunzipBody(ref Response r) : void ! HttpError {
     ref r.fields.remove("Content-Length");
 }
 
-// readResponse reads one response; the flag says whether the connection
-// may carry another request.
+// readResponse reads one response, body included; the flag says whether
+// the connection may carry another request.
 async fn readResponse(net.Stream s, bool isHead) : (Response, bool) ! net.NetError {
-    loop {
-        let line = await s.readLine(MAX_HEADER_LINE)?;
-        if !line.startsWith("HTTP/") { return net.NetError.Decode; }
-        let sp = line.find(" ");
-        if sp == null { return net.NetError.Decode; }
-        let version = line.sub(0, sp);
-        let rest = line.sub(sp + 1, line.len);
-        let sp2 = rest.find(" ");
-        let codeText = sp2 == null ? rest : rest.sub(0, sp2);
-        let reason = sp2 == null ? "" : rest.sub(sp2 + 1, rest.len);
-        let status = codeText.parseInt().or(-1);
-        if status < 100 || status > 999 { return net.NetError.Decode; }
-        var resp = Response { status: status, reason: reason };
-        await readHeaders(s, ref resp.fields, ref resp.headers)?;
-        if status >= 100 && status < 200 && status != 101 { continue; } // 100 Continue and the like
-        let noBody = isHead || status < 200 || status == 204 || status == 304;
-        var delimited = true;
-        if !noBody {
-            let (body, d) = await readBody(s, resp.fields, true, 1073741824)?;
-            resp.body = body;
-            delimited = d;
-        }
-        let conn = resp.fields.get("connection");
-        var keep = version == "HTTP/1.1" ? !hasToken(conn, "close") : hasToken(conn, "keep-alive");
-        if status == 101 { keep = false; }
-        return (resp, keep && delimited);
+    let (head, h11) = await readResponseHead(s)?;
+    var resp = head;
+    let status = resp.status;
+    let noBody = isHead || status < 200 || status == 204 || status == 304;
+    var delimited = true;
+    if !noBody {
+        let (body, d) = await readBody(s, resp.fields, true, 1073741824)?;
+        resp.body = body;
+        delimited = d;
     }
+    var keep = keepsAlive(resp, h11);
+    if status == 101 { keep = false; }
+    (resp, keep && delimited)
 }
 
 // One-shot requests, each on its own connection.
@@ -934,6 +1301,10 @@ fn oneShot() : Client {
 
 // send performs a request on a new connection, following redirects.
 async fn send(Request req) : Response ! HttpError { await oneShot().send(req) }
+
+// open performs a request on a new connection and returns once the
+// response's head has arrived; its body is read with resp.reader().
+async fn open(Request req) : Response ! HttpError { await oneShot().open(req) }
 
 // get fetches a URL with GET.
 async fn get(str url) : Response ! HttpError { await oneShot().send({ url: url }) }
@@ -954,294 +1325,14 @@ async fn patch(str url, str body, str contentType = "application/octet-stream") 
     await oneShot().send(withBody("PATCH", url, body, contentType))
 }
 
-// ---------------------------------------------------------------- server
-
-struct Route {
-    str method;                     // "GET", ...; "*" for any
-    str pattern;                    // "/users/:id", "/static/*"
-    fn(Request) : Response handler;
+// postJson posts value as JSON on a new connection.
+async fn postJson<T>(str url, view T value) : Response ! HttpError {
+    await oneShot().send(withBody("POST", url, json.encode(value), "application/json"))
 }
 
-struct WsRoute {
-    str pattern;
-    fn(Request, ws.Socket) handler;
-}
+// getJson fetches url and decodes its JSON body.
+async fn getJson<T>(str url) : T ! HttpError { await oneShot().getJson<T>(url) }
 
-// Server routes requests to handlers by method and path. Make one with
-// Server.new(), add routes, then listen (or serve on a net.Listener).
-struct Server {
-    priv List<Route> routes;
-    priv List<WsRoute> wsRoutes;
-    int maxBodyBytes = 16777216;    // larger request bodies get 413
-    int maxConnections = 256;       // connections served at once
-    Duration idleTimeout = 30.s;    // a kept-alive connection waits this long for a request
-    Duration readTimeout = 30.s;    // for reading a request once it has started
-}
-
-impl Server {
-    fn new() : Server { Server { routes: List<Route>(), wsRoutes: List<WsRoute>() } }
-
-    // route adds a handler for method ("*": any) and a path pattern:
-    // literal segments, ":name" segments (Request.param("name")), and a
-    // trailing "*" for the rest of the path (Request.param("*")).
-    fn route(ref self, str method, str pattern, fn(Request) : Response handler) {
-        ref self.routes.push(Route { method: method.toUpper(), pattern: pattern, handler: handler });
-    }
-
-    fn get(ref self, str pattern, fn(Request) : Response handler) { ref self.route("GET", pattern, handler); }
-    fn post(ref self, str pattern, fn(Request) : Response handler) { ref self.route("POST", pattern, handler); }
-    fn put(ref self, str pattern, fn(Request) : Response handler) { ref self.route("PUT", pattern, handler); }
-    fn delete(ref self, str pattern, fn(Request) : Response handler) { ref self.route("DELETE", pattern, handler); }
-    fn patch(ref self, str pattern, fn(Request) : Response handler) { ref self.route("PATCH", pattern, handler); }
-    fn any(ref self, str pattern, fn(Request) : Response handler) { ref self.route("*", pattern, handler); }
-
-    // websocket accepts WebSocket connections on a path pattern; the
-    // handler gets the upgrade request and the socket, and the connection
-    // closes when it returns.
-    fn websocket(ref self, str pattern, fn(Request, ws.Socket) handler) {
-        ref self.wsRoutes.push(WsRoute { pattern: pattern, handler: handler });
-    }
-
-    // handle routes one request: 404 when no pattern matches the path, 405
-    // (with Allow) when one does but not for this method. HEAD requests use
-    // GET routes when there is no HEAD route.
-    fn handle(view self, Request req) : Response {
-        var allowed = List<str>();
-        for pass in 0..2 {
-            let want = pass == 0 ? req.method : (req.method == "HEAD" ? "GET" : "");
-            if want.isEmpty() { continue; }
-            for r in self.routes {
-                var params = List<Header>();
-                if !matchPath(r.pattern, req.path, ref params) { continue; }
-                if r.method == "*" || r.method == want {
-                    var q = req;
-                    q.params = params;
-                    return r.handler(q);
-                }
-                if pass == 0 && !allowed.contains(r.method) { ref allowed.push(r.method); }
-            }
-        }
-        if allowed.len > 0 {
-            return Response.text(405, "method not allowed\n").withHeader("Allow", allowed.join(", "));
-        }
-        Response.text(404, "not found\n")
-    }
-
-    // listen serves on addr (":8080") until the task is cancelled.
-    async fn listen(self, str addr) : void ! HttpError {
-        let l = match net.tcpListen(addr) {
-            Ok(l) => l,
-            Err(e) => { return HttpError.Connect(addr); },
-        };
-        await serveLoop(self, l, null)
-    }
-
-    // serve serves connections from l until the task is cancelled.
-    async fn serve(self, net.Listener l) : void ! HttpError { await serveLoop(self, l, null) }
-
-    // serveTls serves https: each connection's TLS handshake uses cfg.
-    async fn serveTls(self, net.Listener l, tls.ServerConfig cfg) : void ! HttpError { await serveLoop(self, l, cfg) }
-}
-
-// serve serves every request on addr with one handler until the task is
-// cancelled.
-async fn serve(str addr, fn(Request) : Response handler) : void ! HttpError {
-    var s = Server.new();
-    ref s.any("/*", handler);
-    await s.listen(addr)
-}
-
-// matchPath matches a path against a route pattern, collecting parameters.
-fn matchPath(str pattern, str path, ref List<Header> params) : bool {
-    if pattern == path { return true; }
-    let ps = pattern.split("/");
-    let xs = path.split("/");
-    var i = 0;
-    while i < ps.len {
-        let p = ps[i];
-        if p == "*" && i == ps.len - 1 {
-            var rest = List<str>();
-            var k = i;
-            while k < xs.len {
-                ref rest.push(xs[k]);
-                k += 1;
-            }
-            ref params.push(Header { name: "*", value: rest.join("/") });
-            return true;
-        }
-        if i >= xs.len { return false; }
-        if p.startsWith(":") && p.len > 1 {
-            if xs[i].isEmpty() { return false; }
-            ref params.push(Header { name: p.sub(1, p.len), value: xs[i] });
-        } else if p != xs[i] {
-            return false;
-        }
-        i += 1;
-    }
-    i == xs.len
-}
-
-async fn serveLoop(Server srv, net.Listener l, tls.ServerConfig? cfg) : void ! HttpError {
-    var conns = List<Task<void>>();
-    loop {
-        var i = 0;
-        while i < conns.len {
-            if conns[i].done() { ref conns.swapRemove(i); } else { i += 1; }
-        }
-        if conns.len >= srv.maxConnections {
-            if !sleep(2.ms) { return; }
-            continue;
-        }
-        match await l.accept(200.ms) {
-            Ok(s) => ref conns.push(spawn serveConn(srv, s, cfg)),
-            Err(e) => match e {
-                Timeout => {},
-                Cancelled => { return; },
-                Closed => { return HttpError.Io; },
-                // a client that went away before accept, or no descriptors
-                // left for a moment: keep serving
-                _ => { if !sleep(10.ms) { return; } },
-            },
-        }
-    }
-}
-
-// serveConn serves the requests of one connection.
-async fn serveConn(Server srv, net.Stream raw, tls.ServerConfig? cfg) {
-    var s = raw;
-    if cfg != null {
-        s = match await cfg.accept(raw, srv.readTimeout) {
-            Ok(t) => t,
-            Err(e) => {
-                raw.close();
-                return;
-            },
-        };
-    }
-    defer s.close();
-    let remote = match s.peerAddr() {
-        Ok(a) => a.str(),
-        Err(e) => "",
-    };
-    loop {
-        // wait for the next request (a kept-alive connection may idle)
-        match await s.waitReadable(srv.idleTimeout) {
-            Ok(ready) => { if !ready { return; } },
-            Err(e) => { return; },
-        }
-        s.setTimeout(srv.readTimeout);
-        var req = match await readRequest(s, srv.maxBodyBytes) {
-            Ok(r) => r,
-            Err(e) => {
-                let resp = match e {
-                    Closed => { return; },
-                    Cancelled => { return; },
-                    Timeout => Response.text(408, "request timeout\n"),
-                    TooLarge => Response.text(413, "request too large\n"),
-                    _ => Response.text(400, "bad request\n"),
-                };
-                if (await writeResponse(s, resp, false, true)).isOk() { await lingerClose(s); }
-                return;
-            },
-        };
-        req.remote = remote;
-        let closeAfter = wantsClose(req);
-        if hasToken(req.headers.get("upgrade"), "websocket") {
-            for r in srv.wsRoutes {
-                var params = List<Header>();
-                if matchPath(r.pattern, req.path, ref params) {
-                    req.params = params;
-                    match await ws.acceptUpgrade(s, req.headers.get("sec-websocket-key")) {
-                        Ok(sock) => r.handler(req, sock),
-                        Err(e) => {
-                            let ignored = await writeResponse(s, Response.text(400, "bad websocket upgrade\n"), false, true);
-                        },
-                    }
-                    return;
-                }
-            }
-        }
-        let resp = srv.handle(req);
-        if (await writeResponse(s, resp, req.method == "HEAD", closeAfter)).isErr() { return; }
-        if closeAfter { return; }
-    }
-}
-
-// lingerClose ends a connection the server gives up on while the client
-// may still be sending: closing with unread input would reset the
-// connection and could lose the response, so it shuts down its side and
-// reads what is left first (up to 64 MB, while data keeps coming).
-async fn lingerClose(net.Stream s) {
-    let ignored = s.shutdown(.Write);
-    s.setReadTimeout(1.s);
-    var buf = List<u8>();
-    var total = 0;
-    while total < 67108864 {
-        ref buf.clear();
-        match await s.read(ref buf) {
-            Ok(n) => {
-                if n == 0 { return; }
-                total += n;
-            },
-            Err(e) => { return; },
-        }
-    }
-}
-
-fn wantsClose(view Request req) : bool {
-    let conn = req.headers.get("connection");
-    if req.version == "HTTP/1.0" { return !hasToken(conn, "keep-alive"); }
-    hasToken(conn, "close")
-}
-
-// readRequest reads one request (its body too) from a client.
-async fn readRequest(net.Stream s, int maxBody) : Request ! net.NetError {
-    var line = await s.readLine(MAX_HEADER_LINE)?;
-    while line.isEmpty() { line = await s.readLine(MAX_HEADER_LINE)?; }
-    let parts = line.split(" ");
-    if parts.len != 3 || !parts[2].startsWith("HTTP/1.") || parts[0].isEmpty() { return net.NetError.Decode; }
-    var req = Request { method: parts[0], url: parts[1], version: parts[2] };
-    var raw = List<str>();
-    await readHeaders(s, ref req.headers, ref raw)?;
-    var target = parts[1];
-    if target.contains("://") {
-        // the absolute form, as sent to proxies
-        match parseUrl(target) {
-            Ok(u) => { target = u.target(); },
-            Err(e) => { return net.NetError.Decode; },
-        }
-    }
-    let qm = target.find("?");
-    req.path = urlDecode(qm == null ? target : target.sub(0, qm));
-    req.query = qm == null ? "" : target.sub(qm + 1, target.len);
-    let te = req.headers.get("transfer-encoding");
-    let cl = req.headers.get("content-length");
-    if hasToken(req.headers.get("expect"), "100-continue") && (te != null || cl != null) {
-        await s.writeText("HTTP/1.1 100 Continue\r\n\r\n")?;
-    }
-    let (body, d) = await readBody(s, req.headers, false, maxBody)?;
-    req.body = body;
-    req
-}
-
-// writeResponse sends a response; noBody leaves the body out (HEAD) but
-// keeps its Content-Length.
-async fn writeResponse(net.Stream s, view Response r, bool noBody, bool close) : void ! net.NetError {
-    var b = StrBuf.new();
-    let reason = r.reason.isEmpty() ? statusText(r.status) : r.reason;
-    ref b.write("HTTP/1.1 {r.status} {reason}\r\n");
-    for h in r.fields.list {
-        if eqFold(h.name, "Content-Length") || eqFold(h.name, "Connection") || eqFold(h.name, "Transfer-Encoding") { continue; }
-        ref b.write("{h.name}: {h.value}\r\n");
-    }
-    for line in r.headers { ref b.write("{line}\r\n"); }
-    let bodyless = r.status < 200 || r.status == 204 || r.status == 304;
-    if !bodyless {
-        if !r.body.isEmpty() && !r.fields.has("Content-Type") { ref b.write("Content-Type: text/plain; charset=utf-8\r\n"); }
-        ref b.write("Content-Length: {r.body.len}\r\n");
-    }
-    if close { ref b.write("Connection: close\r\n"); }
-    ref b.write("\r\n");
-    if !noBody && !bodyless { ref b.write(r.body); }
-    await s.writeText(ref b.take())
-}
+// upgrade sends a request that switches protocols on a new connection
+// (see Client.upgrade).
+async fn upgrade(Request req) : Upgraded ! HttpError { await oneShot().upgrade(req) }
