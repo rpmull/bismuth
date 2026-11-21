@@ -1,11 +1,76 @@
-// betests: registers and dispatches this area's unit tests (see tests/t.bi).
+// betests: registers and dispatches this area's unit tests (see tests/t.bi):
+// the backend, the assemblers, the object file writers, icons and the
+// compiler package's own tests, ported from Go (one module per Go test
+// file: be_* compiler/backend, x86_*, arm64_*, obj_* elf/pe/macho, icon_*,
+// comp_* the compiler package).
 
 import tests.t;
+import tests.be_basic;
+import tests.be_cfg;
+import tests.be_misc;
+import tests.be_ops;
+import tests.be_fold;
+import tests.be_div;
 
 fn register(ref t.Suite s) {
+    ref s.add("TestReturnCode");
+    ref s.add("TestHello");
+    ref s.add("TestFib");
+    ref s.add("TestLoopPhis");
+    ref s.add("TestPhiSwapCycles");
+    ref s.add("TestCriticalEdges");
+    ref s.add("TestLoadStoreOrdering");
+    ref s.add("TestCrossBlockValues");
+    ref s.add("TestMiscOps");
+    ref s.add("TestSwitch");
+    ref s.add("TestMemoryOps");
+    ref s.add("TestGlobalsAndFuncPtrs");
+    ref s.add("TestVariadicCallInd");
+    ref s.add("TestManyArgs");
+    ref s.add("TestAtomics");
+    ref s.add("TestRegisterPressure");
+    ref s.add("TestAlignedAllocaAndDebug");
+    ref s.add("TestDlsymExport");
+    ref s.add("TestIntBinOps");
+    ref s.add("TestIntCompares");
+    ref s.add("TestConversions");
+    ref s.add("TestFloatOps");
+    ref s.add("TestSelectForms");
+    ref s.add("TestShiftOperands");
+    ref s.add("TestRotates");
+    ref s.add("TestDivByConst");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
 fn run(str name, ref t.T tt) : bool {
-    false
+    match name {
+        "TestReturnCode" => be_basic.TestReturnCode(ref tt),
+        "TestHello" => be_basic.TestHello(ref tt),
+        "TestFib" => be_basic.TestFib(ref tt),
+        "TestLoopPhis" => be_basic.TestLoopPhis(ref tt),
+        "TestPhiSwapCycles" => be_cfg.TestPhiSwapCycles(ref tt),
+        "TestCriticalEdges" => be_cfg.TestCriticalEdges(ref tt),
+        "TestLoadStoreOrdering" => be_cfg.TestLoadStoreOrdering(ref tt),
+        "TestCrossBlockValues" => be_cfg.TestCrossBlockValues(ref tt),
+        "TestMiscOps" => be_cfg.TestMiscOps(ref tt),
+        "TestSwitch" => be_misc.TestSwitch(ref tt),
+        "TestMemoryOps" => be_misc.TestMemoryOps(ref tt),
+        "TestGlobalsAndFuncPtrs" => be_misc.TestGlobalsAndFuncPtrs(ref tt),
+        "TestVariadicCallInd" => be_misc.TestVariadicCallInd(ref tt),
+        "TestManyArgs" => be_misc.TestManyArgs(ref tt),
+        "TestAtomics" => be_misc.TestAtomics(ref tt),
+        "TestRegisterPressure" => be_misc.TestRegisterPressure(ref tt),
+        "TestAlignedAllocaAndDebug" => be_misc.TestAlignedAllocaAndDebug(ref tt),
+        "TestDlsymExport" => be_misc.TestDlsymExport(ref tt),
+        "TestIntBinOps" => be_ops.TestIntBinOps(ref tt),
+        "TestIntCompares" => be_ops.TestIntCompares(ref tt),
+        "TestConversions" => be_ops.TestConversions(ref tt),
+        "TestFloatOps" => be_ops.TestFloatOps(ref tt),
+        "TestSelectForms" => be_ops.TestSelectForms(ref tt),
+        "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
+        "TestRotates" => be_fold.TestRotates(ref tt),
+        "TestDivByConst" => be_div.TestDivByConst(ref tt),
+        _ => { return false; },
+    }
+    true
 }
