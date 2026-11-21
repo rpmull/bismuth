@@ -186,6 +186,9 @@ struct Core {
     int recoveryStart = 0;
     int mtuProbePn = -1;
     int mtuProbes = 0;
+    int paceTokens = 0;                // bytes the pacer lets go now
+    int paceLast = 0;
+    int paceAt = 0;                    // when the pacer allows the next packet, 0: not waiting
 
     // timers
     int idleNs = 0;

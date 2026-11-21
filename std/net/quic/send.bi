@@ -30,6 +30,7 @@ impl Core {
             return out.len() > 0;
         }
         if self.keyUpdateDue() { ref self.startKeyUpdate(now); }
+        ref self.paceRefill(now);
         if ref self.wantMtuProbe() {
             ref self.buildMtuProbe(now, ref out);
             return true;
@@ -80,10 +81,12 @@ impl Core {
 
     fn keyUpdateDue(view self) : bool { self.phasePackets >= KEY_UPDATE_AFTER && self.canUpdateKeys() }
 
-    // canAe: congestion control lets an ack-eliciting packet go at level.
+    // canAe: congestion control (and for 1-RTT packets the pacer) lets an
+    // ack-eliciting packet go at level.
     fn canAe(view self, int level) : bool unsafe {
         let sp = self.spaces.slot(level);
-        sp[0].probes > 0 || self.inFlight + self.mds <= self.cwnd
+        if sp[0].probes > 0 { return true; }
+        self.inFlight + self.mds <= self.cwnd && (level != LEVEL_APP || self.paceTokens >= self.mds || self.inFlight == 0)
     }
 
     // headerLen is the header size of a packet at level with pnLen bytes
@@ -105,6 +108,10 @@ impl Core {
         if avail < 16 { return pl; }
         let ae = self.canAe(level);
         let more = ae && ref self.hasPending(level);
+        if !ae && level == LEVEL_APP && self.inFlight + self.mds <= self.cwnd && ref self.hasPending(level) {
+            // only the pacer holds it back: come back when it allows
+            self.paceAt = now + self.paceWait();
+        }
         if sp[0].ackNow || (sp[0].unacked > 0 && more) || (level == LEVEL_APP && sp[0].ackDeadline != 0 && more) {
             ref self.writeAck(level, ref pl.payload, avail, now);
         }
@@ -401,6 +408,7 @@ impl Core {
         if level == LEVEL_APP { self.phasePackets += 1; }
         if ae {
             self.inFlight += size;
+            if level == LEVEL_APP { self.paceTokens -= size; }
             sp[0].aeInFlight += 1;
             sp[0].lastAckEliciting = now;
             self.lastSendAe = now;

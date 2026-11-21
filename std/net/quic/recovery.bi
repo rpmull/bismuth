@@ -240,6 +240,26 @@ impl Core {
         }
     }
 
+    // paceRefill adds the pacer's credit since it last ran (RFC 9002 7.7):
+    // 5/4 of the window per smoothed RTT, a burst of up to 2 ms of it (the
+    // timers' resolution) or 16 datagrams.
+    fn paceRefill(ref self, int now) {
+        let elapsed = min(now - self.paceLast, 10000000);
+        self.paceLast = now;
+        let srtt = max(self.smoothedRtt, 100000);
+        let cap = max(16 * self.mds, 2000000 * self.cwnd / srtt * 5 / 4);
+        if elapsed > 0 { self.paceTokens += elapsed * self.cwnd / srtt * 5 / 4; }
+        if self.paceTokens > cap { self.paceTokens = cap; }
+    }
+
+    // paceWait is how long until the pacer has room for a datagram.
+    fn paceWait(view self) : int {
+        let need = self.mds - self.paceTokens;
+        if need <= 0 { return 0; }
+        let srtt = max(self.smoothedRtt, 100000);
+        max(need * srtt / max(1, self.cwnd) * 4 / 5, 100000)
+    }
+
     // congestionEvent halves the window once per round trip (NewReno).
     fn congestionEvent(ref self, int sentTime, int now) {
         if sentTime <= self.recoveryStart { return; }
@@ -350,6 +370,7 @@ impl Core {
         if self.lossTimer != 0 && self.lossTimer < t { t = self.lossTimer; }
         let ad = self.spaces.slot(LEVEL_APP)[0].ackDeadline;
         if ad != 0 && ad < t { t = ad; }
+        if self.paceAt != 0 && self.paceAt < t { t = self.paceAt; }
         if self.opts.keepAlive.nanos > 0 && self.hsComplete {
             let k = self.lastSendAe + self.opts.keepAlive.nanos;
             if k < t { t = k; }
@@ -369,6 +390,7 @@ impl Core {
             return;
         }
         if self.lossTimer != 0 && now >= self.lossTimer { ref self.onLossTimer(now); }
+        if self.paceAt != 0 && now >= self.paceAt { self.paceAt = 0; }
         let sp = self.spaces.slot(LEVEL_APP);
         if sp[0].ackDeadline != 0 && now >= sp[0].ackDeadline {
             sp[0].ackNow = true;

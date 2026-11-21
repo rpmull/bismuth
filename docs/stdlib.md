@@ -1277,13 +1277,13 @@ credit given back as the application reads; ACKs (at once in the
 handshake, for out-of-order packets and probes, else every second
 packet or within a quarter of the RTT), RTT estimation, packet- and
 time-threshold loss detection, the probe timeout and NewReno
-congestion control with persistent congestion; key updates (by
+congestion control with persistent congestion, and pacing; key updates (by
 `keyUpdate()`, by the peer, and every 4 million packets); path MTU
 probing from 1200 to 1452 bytes; anti-amplification limits; idle timeout
 and keep-alives; CONNECTION_CLOSE with transport and application codes
 (and TLS alerts as CRYPTO_ERROR). A server follows a client whose
 address changes (NAT rebinding). Not supported: 0-RTT and session
-resumption, client-initiated migration, ECN, pacing, CUBIC.
+resumption, client-initiated migration, ECN, CUBIC.
 
 Each connection's state is a sans-I/O core (datagrams in, datagrams
 out, timers) behind a lock; its handshake runs on a task of its own,

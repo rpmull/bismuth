@@ -27,10 +27,10 @@
 // address); transport parameters; connection IDs (issued, retired,
 // stateless reset tokens); streams with stream and connection flow
 // control; ACKs, loss detection and RTT estimation per RFC 9002 with
-// NewReno congestion control and a probe timeout; key updates; path
+// NewReno congestion control, pacing and a probe timeout; key updates; path
 // MTU probing up to 1452 bytes; idle timeout; CONNECTION_CLOSE. Not
 // supported: 0-RTT, session resumption, connection migration by the
-// client (a server follows a client's new address), ECN.
+// client (a server follows a client's new address), ECN, CUBIC.
 
 import std.net;
 import std.net.tls;
