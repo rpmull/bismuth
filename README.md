@@ -151,6 +151,7 @@ each, with their expected output.
 | `compiler/backend`, `compiler/x86`, `compiler/arm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
 | `compiler/elf`, `compiler/pe`, `compiler/macho` | the Linux (ELF, x86-64 and arm64), Windows (PE) and macOS (Mach-O) executable writers |
 | `std/` | the standard library, written in Bismuth; `*_linux`, `*_windows`, `*_darwin`, `*_unix` files per OS. Beyond the prelude, in namespaces under `std` (`import std.net.http;`): `std.collections` (Set, Deque, Queue, Stack, PriorityQueue, LinkedList, SortedMap, SortedSet, BitSet, Counter, MultiMap), `std.linq` (lazy queries), `std.net` (TCP/UDP streams and messages, DNS), `std.net.tls`, `std.net.http` (client and server), `std.net.ws`, `std.io.compression.lz4`, `std.db.sqlite` (SQLite through the system's library), `std.time` (monotonic clock, calendar dates, time zones, RFC 3339), `std.cli` (command-line flags and subcommands), `std.ui` (an immediate-mode GUI), `std.os.process` (running programs), `std.noise` (Perlin, OpenSimplex2, value and cellular noise, fractals), `std.collision` (2D and 3D overlap tests, ray casts, SAT, a grid and an AABB tree), `std.io.compression.deflate`, `.zlib`, `.gzip` (deflate, zlib and gzip, with CRC-32 and Adler-32), `std.gfx.image` (RGBA images, PNG in and out), `std.gfx.model` (FBX, OBJ and STL models with Assimp's post-processing steps; OBJ and STL out), `std.crypto` (SHA-1/2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid`, `std.encoding.json` (JSON values and typed encoding), `std.audio` (sound playback and mixing), `std.encoding.csv`, `std.encoding.toml` (CSV and TOML), `std.text.regex` (regular expressions in linear time), and more in [docs/stdlib.md](docs/stdlib.md) |
+| `selfhost/` | a Bismuth compiler written in Bismuth that compiles itself to a byte-identical copy ([selfhost/README.md](selfhost/README.md)) |
 | `format/` | the formatter behind `bic fmt` |
 | `lsp/` | bils, the language server |
 | `editors/` | VS Code extension and TextMate grammar, Neovim and Helix configurations |
@@ -165,9 +166,10 @@ each, with their expected output.
 ## Tests
 
 ```bash
-go test ./...                    # compiler unit tests, both Bismuth suites, Windows/macOS cross builds
+go test ./...                    # compiler unit tests, both Bismuth suites, Windows/macOS cross builds, the self-hosting bootstrap
 BIC_INTERP=1 go test ./tests/    # run programs through the IR interpreter
 tools/ci/check-programs.sh bic   # every sample and test program against its .out, natively
+selfhost/bootstrap.sh            # the self-hosted compiler builds itself; stages 2 and 3 must match
 ```
 
 CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows

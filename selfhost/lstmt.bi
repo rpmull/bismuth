@@ -1,0 +1,1421 @@
+// lstmt: lowering of functions and statements (a port of lower_stmt.go).
+//
+// Go's closure-taking helpers become pairs: stmtFrame(func() { ... }) is
+// `let fr = stmtBegin(ref L); ...; stmtEnd(ref L, fr, false);`, and
+// exitTo(stop, finish) is `exitTo(ref L, stop);` followed by the finishing
+// code.
+
+import util;
+import ast;
+import types;
+import checker;
+import cexpr;
+import cstmt;
+import mir.ir;
+import lower;
+import lexpr;
+import lcall;
+import ldebug;
+import lvirt;
+
+// ---------------------------------------------------------------- frames
+
+fn pushFrame(ref lower.Lower L, int kind) { ref L.fs.frames.push(lower.newFrame(kind)); }
+
+// popFrame removes the innermost frame and returns it.
+fn popFrame(ref lower.Lower L) : lower.Lframe {
+    let n = L.fs.frames.len();
+    let f = L.fs.frames[n - 1];
+    ref L.fs.frames.truncate(n - 1);
+    f
+}
+
+// scopeFrame is the index of the innermost scope or function frame.
+fn scopeFrame(view lower.Lower L) : int {
+    var i = L.fs.frames.len() - 1;
+    while i >= 0 {
+        let k = L.fs.frames[i].kind;
+        if k == lower.FR_SCOPE || k == lower.FR_FN { return i; }
+        i -= 1;
+    }
+    -1
+}
+
+// addDrop schedules ptr (of type t) to be dropped when the scope exits.
+fn addDrop(ref lower.Lower L, int ptr, int t) {
+    if !ref L.c.needsDrop(t) { return; }
+    let f = scopeFrame(L);
+    ref L.fs.frames[f].aPtr.push(ptr);
+    ref L.fs.frames[f].aType.push(t);
+    ref L.fs.frames[f].aDefer.push(-1);
+}
+
+// registerTemp schedules an owned temporary to be dropped at statement end.
+fn registerTemp(ref lower.Lower L, int ptr, int t) {
+    if !ref L.c.needsDrop(t) { return; }
+    var i = L.fs.frames.len() - 1;
+    while i >= 0 {
+        if L.fs.frames[i].kind == lower.FR_TEMPS {
+            ref L.fs.frames[i].tPtr.push(ptr);
+            ref L.fs.frames[i].tType.push(t);
+            return;
+        }
+        i -= 1;
+    }
+    // no statement frame: drop it at function scope
+    addDrop(ref L, ptr, t);
+}
+
+fn runActions(ref lower.Lower L, view lower.Lframe f) {
+    var j = f.aPtr.len() - 1;
+    while j >= 0 {
+        if f.aDefer[j] >= 0 { stmt(ref L, f.aDefer[j]); } else { lexpr.dropAt(ref L, f.aPtr[j], f.aType[j]); }
+        j -= 1;
+    }
+}
+
+// exitTo emits cleanup for frames [stop, top] (innermost first); the
+// caller then terminates the block.
+fn exitTo(ref lower.Lower L, int stop) {
+    var i = L.fs.frames.len() - 1;
+    while i >= stop {
+        let k = L.fs.frames[i].kind;
+        if k == lower.FR_TEMPS {
+            let stub = ref L.newBlock();
+            let next = ref L.newBlock();
+            ref L.jump(stub);
+            ref L.fs.frames[i].sB.push(stub);
+            ref L.fs.frames[i].sNext.push(next);
+            ref L.setBlock(next);
+        } else if k == lower.FR_SCOPE || k == lower.FR_FN {
+            // defers run with the frame stack cut to this level
+            let saved = L.fs.frames;
+            ref L.fs.frames.truncate(i + 1);
+            let f = L.fs.frames[i];
+            runActions(ref L, f);
+            L.fs.frames = saved;
+        }
+        i -= 1;
+    }
+}
+
+// StmtMark is what stmtBegin records for stmtEnd.
+struct StmtMark {
+    int startB;
+    int startIdx;
+    int allocaBefore;
+}
+
+// stmtBegin opens a statement temps frame (Go's stmtFrame).
+fn stmtBegin(ref lower.Lower L) : StmtMark {
+    pushFrame(ref L, lower.FR_TEMPS);
+    let b = ref L.blk();
+    let n = L.fs.frames.len() - 1;
+    L.fs.frames[n].startB = b;
+    L.fs.frames[n].startIdx = L.m.funcs[L.fs.fi].bValues[b].len();
+    StmtMark { startB: b, startIdx: L.fs.frames[n].startIdx, allocaBefore: L.fs.allocaAt }
+}
+
+// stmtEnd closes it: keep makes the temporaries live until the enclosing
+// scope exits (Go's scopeTempsFrame) instead of dropping them now.
+fn stmtEnd(ref lower.Lower L, view StmtMark mk, bool keep) {
+    let f = popFrame(ref L);
+    if f.tPtr.len() == 0 && f.sB.len() == 0 { return; }
+    // zero-initialize temps at statement start so early exits may drop them
+    var idx = mk.startIdx;
+    let fi = L.fs.fi;
+    if mk.startB == L.m.funcs[fi].entry() { idx += L.fs.allocaAt - mk.allocaBefore; }
+    var k = 0;
+    while k < f.tPtr.len() {
+        let s = ref L.sizeOf(f.tType[k]);
+        let zero = ref L.m.funcs[fi].newValue0(ir.OP_CONST, ir.I8);
+        let n = ref L.m.funcs[fi].newValue0(ir.OP_CONST, ir.I64);
+        L.m.funcs[fi].vAuxInt[n] = s;
+        let ms = ref L.m.funcs[fi].newValue3(ir.OP_MEMSET, ir.VOID, f.tPtr[k], zero, n);
+        L.m.funcs[fi].vPos[zero] = L.fs.pos;
+        L.m.funcs[fi].vPos[n] = L.fs.pos;
+        L.m.funcs[fi].vPos[ms] = L.fs.pos;
+        ref L.m.funcs[fi].insertAt(mk.startB, idx, zero);
+        ref L.m.funcs[fi].insertAt(mk.startB, idx + 1, n);
+        ref L.m.funcs[fi].insertAt(mk.startB, idx + 2, ms);
+        k += 1;
+    }
+    k = 0;
+    while k < f.tPtr.len() {
+        if keep { addDrop(ref L, f.tPtr[k], f.tType[k]); } else { lexpr.dropAt(ref L, f.tPtr[k], f.tType[k]); }
+        k += 1;
+    }
+    let saved = L.fs.b;
+    var j = 0;
+    while j < f.sB.len() {
+        ref L.setBlock(f.sB[j]);
+        var t = 0;
+        while t < f.tPtr.len() {
+            lexpr.dropAt(ref L, f.tPtr[t], f.tType[t]);
+            t += 1;
+        }
+        ref L.jump(f.sNext[j]);
+        j += 1;
+    }
+    L.fs.b = saved;
+}
+
+// ---------------------------------------------------------------- functions
+
+fn newFn(ref lower.Lower L, str name, view lower.SigShape sh) : int { ref L.newFunc(name, sh.params, sh.ret) }
+
+fn genFunc(ref lower.Lower L, int fi) {
+    let fd = L.c.fiDecl[fi];
+    let fl = L.c.tr.f[fd];
+    let name = ref L.fnName(fi);
+    let fret = L.c.fiRet[fi];
+    if fl & ast.FN_EXTERNC != 0 {
+        let sig = ref L.cSig(lcall.externParams(ref L, fi), fret, false);
+        let f = ref L.m.importFunc(name, sig, ldebug.libOf(ref L, fd));
+        if fret == types.K_NEVER { L.m.funcs[f].noReturn = true; }
+        ref L.fnIR.put(fi, f);
+        return;
+    }
+    if fl & ast.FN_VIRTUAL != 0 && L.c.tr.b[fd] < 0 && L.c.fiChecked[fi] {
+        lvirt.genRequiredStub(ref L, fi, name);
+        return;
+    }
+    if L.c.fiBody[fi] < 0 || !L.c.fiChecked[fi] {
+        ref L.fnIR.put(fi, NO_IR);
+        return;
+    }
+    var f = -1;
+    var sh = lower.SigShape { params: List<int>(), ret: ir.VOID, sret: false, env: false };
+    if fl & ast.FN_EXPORTC != 0 {
+        var ps = List<int>();
+        var i = 1;
+        while i < L.c.fiPTypes[fi].len() {
+            ref ps.push(L.c.fiPTypes[fi][i]);
+            i += 2;
+        }
+        let sig = ref L.cSig(ps, fret, false);
+        var params = List<int>();
+        for p in sig.params { ref params.push(p); }
+        if sig.retStruct { ref params.push(ir.PTR); }
+        f = ref L.newFunc(name, params, sig.ret);
+        L.m.funcs[f].sig = sig;
+        L.m.funcs[f].linkage = ir.LINK_EXPORT;
+        L.m.funcs[f].abi = ir.ABI_C;
+        sh = lower.SigShape { params: params, ret: sig.ret, sret: sig.retMem, env: false };
+    } else {
+        sh = ref L.fiSig(fi);
+        f = newFn(ref L, name, sh);
+    }
+    if fret == types.K_NEVER { L.m.funcs[f].noReturn = true; }
+    ref L.fnIR.put(fi, f);
+    var fs = lower.newLfn(f, L.m.funcs[f].entry(), L.m.funcs[f].paramValues.len());
+    fs.ctx = L.c.fiCtx[fi];
+    fs.ret = fret;
+    fs.inst = fi;
+    ref L.enterFn(fs);
+    L.m.funcs[f].pos = ldebug.irPos(ref L, fd);
+    L.fs.pos = L.m.funcs[f].pos;
+    pushFrame(ref L, lower.FR_FN);
+    var pi = 0;
+    let noAlias = fl & ast.FN_EXPORTC == 0;
+    if noAlias { L.m.funcs[f].noAlias = util.bools(L.m.funcs[f].paramValues.len(), false); }
+    if sh.sret {
+        L.fs.sret = L.m.funcs[f].paramValues[0];
+        if noAlias { L.m.funcs[f].noAlias[0] = true; }
+        pi += 1;
+    }
+    if L.m.funcs[f].sig.retStruct && L.m.funcs[f].params.len() == L.m.funcs[f].sig.params.len() + 1 {
+        L.fs.sret = L.m.funcs[f].paramValues[L.m.funcs[f].params.len() - 1];
+    }
+    var nparam = 0;
+    if L.c.hasSelf(fd) {
+        nparam += 1;
+        pi = bindParam(ref L, f, pi, L.c.fiSelfSym[fi], L.c.fiSelf[fi], L.c.tr.c[fd], noAlias, nparam);
+    }
+    var i = 0;
+    while i < L.c.fiParams[fi].len() {
+        nparam += 1;
+        pi = bindParam(ref L, f, pi, L.c.fiParams[fi][i], L.c.fiPTypes[fi][2 * i + 1], L.c.fiPTypes[fi][2 * i], noAlias, nparam);
+        i += 1;
+    }
+    genBody(ref L, L.c.fiBody[fi], fret);
+    popFrame(ref L);
+    ref L.finishFunc();
+    ref L.leaveFn();
+    var a = 0;
+    while a < L.c.tr.count2(fd) {
+        let at = L.c.tr.kid2(fd, a);
+        if L.c.tr.s[at] == "inline" { L.m.funcs[f].inlineHint = true; }
+        if L.c.tr.s[at] == "noinline" { L.m.funcs[f].noInline = true; }
+        a += 1;
+    }
+}
+
+// NO_IR marks a function instance that has no IR function (Go's nil).
+const NO_IR = 1000000000;
+
+// bindParam gives parameter symbol s (type t, mode) its storage from IR
+// parameter pi and returns the next parameter index.
+fn bindParam(ref lower.Lower L, int f, int pi, int s, int t, int mode, bool noAlias, int nparam) : int {
+    let pv = L.m.funcs[f].paramValues[pi];
+    if mode != ast.M_VALUE {
+        ref L.fs.locals.put(s, pv);
+        ldebug.addVar(ref L, s, t, pv, true, nparam);
+        return pi + 1;
+    }
+    let st0 = ref L.scalarOf(t);
+    if st0 >= 0 {
+        let st = lower.voidParam(st0);
+        let slot = ref L.alloca(ir.size(st), ir.size(st));
+        ref L.store(slot, pv);
+        ref L.fs.locals.put(s, slot);
+        ldebug.addVar(ref L, s, t, slot, false, nparam);
+        return pi + 1;
+    }
+    // owned aggregate in caller-provided memory
+    if noAlias { L.m.funcs[f].noAlias[pi] = true; }
+    ref L.fs.locals.put(s, pv);
+    ldebug.addVar(ref L, s, t, pv, true, nparam);
+    addDrop(ref L, pv, t);
+    pi + 1
+}
+
+fn genBody(ref lower.Lower L, int body, int ret) {
+    if L.c.tr.kind[body] == ast.N_BLOCK {
+        var i = 0;
+        while i < L.c.tr.count(body) {
+            stmt(ref L, L.c.tr.kid(body, i));
+            i += 1;
+        }
+        let tail = L.c.tr.a[body];
+        if tail >= 0 {
+            returnExpr(ref L, tail);
+            return;
+        }
+        if L.c.hasFlag(body, checker.NF_DIVERGES) {
+            ref L.unreachable();
+            return;
+        }
+        exitTo(ref L, 0);
+        retDefault(ref L);
+        return;
+    }
+    returnExpr(ref L, body);
+}
+
+// retDefault returns from a function that fell off its end (void, or
+// void ! E which returns Ok).
+fn retDefault(ref lower.Lower L) {
+    if L.fs.b < 0 { return; }
+    if L.fs.sret >= 0 {
+        // zero = Ok for void ! E, null for T?
+        let s = ref L.sizeOf(L.fs.ret);
+        ref L.memzero(L.fs.sret, s);
+    }
+    let b = L.fs.b;
+    let fi = L.fs.fi;
+    L.m.funcs[fi].bKind[b] = ir.BLOCK_RET;
+    L.m.funcs[fi].bPos[b] = L.fs.pos;
+    if L.m.funcs[fi].ret != ir.VOID {
+        let z = zeroScalar(ref L, L.m.funcs[fi].ret);
+        ref L.m.funcs[fi].setControl(b, z);
+    }
+    L.fs.b = -1;
+}
+
+fn zeroScalar(ref lower.Lower L, int t) : int {
+    if ir.isFloat(t) { return ref L.fconst(t, 0.0); }
+    ref L.iconst(t, 0)
+}
+
+fn ret(ref lower.Lower L, int v) {
+    if L.fs.b < 0 { return; }
+    let b = L.fs.b;
+    let fi = L.fs.fi;
+    L.m.funcs[fi].bKind[b] = ir.BLOCK_RET;
+    L.m.funcs[fi].bPos[b] = L.fs.pos;
+    if v >= 0 && L.m.funcs[fi].ret != ir.VOID { ref L.m.funcs[fi].setControl(b, v); }
+    L.fs.b = -1;
+}
+
+// returnExpr evaluates e as the function result and returns.
+fn returnExpr(ref lower.Lower L, int e) {
+    let t = L.c.finalType(e);
+    if L.c.tyOf(e) == types.K_NEVER {
+        let mk = stmtBegin(ref L);
+        lexpr.discard(ref L, e);
+        stmtEnd(ref L, mk, false);
+        ref L.unreachable();
+        return;
+    }
+    let rt = L.fs.ret;
+    if rt == types.K_VOID || (t == types.K_VOID && L.fs.sret < 0) {
+        let mk = stmtBegin(ref L);
+        lexpr.discard(ref L, e);
+        stmtEnd(ref L, mk, false);
+        exitTo(ref L, 0);
+        retDefault(ref L);
+        return;
+    }
+    if L.fs.sret >= 0 {
+        if t == types.K_VOID {
+            // void ! E with a void tail
+            let mk = stmtBegin(ref L);
+            lexpr.discard(ref L, e);
+            stmtEnd(ref L, mk, false);
+            exitTo(ref L, 0);
+            retDefault(ref L);
+            return;
+        }
+        let mk = stmtBegin(ref L);
+        lexpr.storeMoveLocal(ref L, L.fs.sret, e);
+        stmtEnd(ref L, mk, false);
+        exitTo(ref L, 0);
+        ret(ref L, -1);
+        return;
+    }
+    let mk = stmtBegin(ref L);
+    let v = lexpr.scalar(ref L, e);
+    stmtEnd(ref L, mk, false);
+    exitTo(ref L, 0);
+    ret(ref L, v);
+}
+
+// ---------------------------------------------------------------- statements
+
+fn stmt(ref lower.Lower L, int s) {
+    ldebug.setPos(ref L, s);
+    let k = L.c.tr.kind[s];
+    if k == ast.N_LET {
+        letStmt(ref L, s);
+    } else if k == ast.N_ASSIGN {
+        assignStmt(ref L, s);
+    } else if k == ast.N_EXPRSTMT {
+        exprStmt(ref L, L.c.tr.a[s]);
+    } else if k == ast.N_RETURN {
+        if L.c.tr.a[s] < 0 {
+            exitTo(ref L, 0);
+            retDefault(ref L);
+            return;
+        }
+        returnExpr(ref L, L.c.tr.a[s]);
+    } else if k == ast.N_BREAK {
+        let li = loopIndex(L);
+        let target = L.fs.frames[li].brk;
+        exitTo(ref L, li + 1);
+        ref L.jump(target);
+    } else if k == ast.N_CONTINUE {
+        let li = loopIndex(L);
+        let target = L.fs.frames[li].cont;
+        exitTo(ref L, li + 1);
+        ref L.jump(target);
+    } else if k == ast.N_DEFER {
+        let f = scopeFrame(L);
+        ref L.fs.frames[f].aPtr.push(-1);
+        ref L.fs.frames[f].aType.push(-1);
+        ref L.fs.frames[f].aDefer.push(L.c.tr.a[s]);
+    } else if k == ast.N_WHILE {
+        whileStmt(ref L, s);
+    } else if k == ast.N_FORRANGE || k == ast.N_FORIN {
+        if L.c.tr.f[s] & ast.FOR_PARALLEL != 0 { parFor(ref L, s); } else { forStmt(ref L, s); }
+    } else if k == ast.N_ASSERT {
+    } else if cstmt.isStmtKind(k) {
+    } else {
+        // a bare expression in statement position
+        exprStmt(ref L, s);
+    }
+}
+
+fn loopIndex(view lower.Lower L) : int {
+    var i = L.fs.frames.len() - 1;
+    while i >= 0 {
+        if L.fs.frames[i].kind == lower.FR_LOOP { return i; }
+        i -= 1;
+    }
+    0
+}
+
+// localSlot allocates storage for a local symbol.
+fn localSlot(ref lower.Lower L, int s) : int {
+    let p = ref L.allocaT(L.c.syType[s]);
+    ref L.fs.locals.put(s, p);
+    ldebug.addVar(ref L, s, L.c.syType[s], p, false, 0);
+    p
+}
+
+fn letStmt(ref lower.Lower L, int v) {
+    let syms = L.c.l1(v);
+    let x = L.c.tr.b[v];
+    if syms.len() > 0 {
+        let tup = L.c.finalType(x);
+        let tmp = ref L.allocaT(tup);
+        let mk = stmtBegin(ref L);
+        lexpr.storeMove(ref L, tmp, x);
+        stmtEnd(ref L, mk, false);
+        var i = 0;
+        while i < syms.len() {
+            let s = syms[i];
+            let off = ref L.tupleOffset(tup, i);
+            let p = ref L.ptrAdd(tmp, off);
+            ref L.fs.locals.put(s, p);
+            ldebug.addVar(ref L, s, L.c.syType[s], p, true, 0);
+            addDrop(ref L, p, L.c.syType[s]);
+            i += 1;
+        }
+        return;
+    }
+    let s = L.c.nSym[v];
+    let slot = localSlot(ref L, s);
+    if x < 0 {
+        let sz = ref L.sizeOf(L.c.syType[s]);
+        ref L.memzero(slot, sz);
+        addDrop(ref L, slot, L.c.syType[s]);
+        return;
+    }
+    let mk = stmtBegin(ref L);
+    lexpr.storeMove(ref L, slot, x);
+    stmtEnd(ref L, mk, false);
+    addDrop(ref L, slot, L.c.syType[s]);
+}
+
+fn assignStmt(ref lower.Lower L, int v) {
+    let lhs = L.c.tr.b[v];
+    let rhs = L.c.tr.c[v];
+    let lt = L.c.tyOf(lhs);
+    let op = L.c.tr.a[v];
+    let mk = stmtBegin(ref L);
+    if op == 32 {
+        if ref L.isAgg(lt) {
+            let src = lexpr.ownedPtr(ref L, rhs);
+            let dst = lexpr.addrOf(ref L, lhs);
+            replaceAt(ref L, dst, src, lt);
+        } else {
+            let val = lexpr.scalar(ref L, rhs);
+            let dst = lexpr.addrOf(ref L, lhs);
+            ref L.store(dst, val);
+        }
+        stmtEnd(ref L, mk, false);
+        return;
+    }
+    let fi = L.c.nInst[v];
+    if fi >= 0 {
+        // an operator method for op=
+        let dst = lexpr.addrOf(ref L, lhs);
+        var recv = dst;
+        if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE { recv = lexpr.copyValue(ref L, dst, lt); }
+        var args = List<int>();
+        ref args.push(recv);
+        ref args.push(lexpr.argVal(ref L, rhs, L.c.fiPTypes[fi][0], L.c.fiPTypes[fi][1]));
+        let res = lcall.callFiVals(ref L, fi, args);
+        if ref L.isAgg(lt) { replaceAt(ref L, dst, res.v, lt); } else { ref L.store(dst, res.v); }
+        stmtEnd(ref L, mk, false);
+        return;
+    }
+    let dst = lexpr.addrOf(ref L, lhs);
+    let st = ref L.scalarOf(lt);
+    let cur = ref L.load(st, dst);
+    let r = lexpr.scalar(ref L, rhs);
+    var res = lexpr.arith(ref L, cstmt.assignBaseOp(op), L.c.ty.underRanged(lt), cur, r, v);
+    if L.c.ty.kind[lt] == types.T_RANGED { res = lexpr.rangedCheck(ref L, lt, res, L.c.ty.underRanged(lt)); }
+    ref L.store(dst, res);
+    stmtEnd(ref L, mk, false);
+}
+
+// replaceAt drops the value of type t at dst and moves the owned value at
+// src there; a struct with virtual methods keeps its vtable.
+fn replaceAt(ref lower.Lower L, int dst, int src, int t) {
+    let s = ref L.sizeOf(t);
+    if L.c.ty.kind[t] == types.T_STRUCT && L.c.ty.sPoly[L.c.ty.info[t]] {
+        if ref L.c.needsDrop(t) { lcall.callGlue(ref L, "dropx", t, dst); }
+        let d8 = ref L.ptrAdd(dst, 8);
+        let s8 = ref L.ptrAdd(src, 8);
+        ref L.memcpy(d8, s8, s - 8);
+        return;
+    }
+    lexpr.dropAt(ref L, dst, t);
+    ref L.memcpy(dst, src, s);
+}
+
+fn exprStmt(ref lower.Lower L, int e) {
+    let k = L.c.tr.kind[e];
+    if k == ast.N_IF {
+        ifInto(ref L, e, -1);
+        return;
+    }
+    if k == ast.N_MATCH {
+        lcall.matchInto(ref L, e, -1);
+        return;
+    }
+    if k == ast.N_BLOCK {
+        blockInto(ref L, e, -1);
+        return;
+    }
+    if k == ast.N_UNSAFE {
+        blockInto(ref L, L.c.tr.a[e], -1);
+        return;
+    }
+    if k == ast.N_SPAWN {
+        // an unbound task belongs to the enclosing scope
+        let t = L.c.tyOf(e);
+        let slot = ref L.allocaT(t);
+        let mk = stmtBegin(ref L);
+        lexpr.storeMove(ref L, slot, e);
+        stmtEnd(ref L, mk, false);
+        addDrop(ref L, slot, t);
+        return;
+    }
+    let mk = stmtBegin(ref L);
+    lexpr.discard(ref L, e);
+    stmtEnd(ref L, mk, false);
+}
+
+// blockInto lowers a block; if dst >= 0 its tail value is moved there.
+fn blockInto(ref lower.Lower L, int b, int dst) {
+    pushFrame(ref L, lower.FR_SCOPE);
+    var i = 0;
+    while i < L.c.tr.count(b) {
+        stmt(ref L, L.c.tr.kid(b, i));
+        i += 1;
+    }
+    let tail = L.c.tr.a[b];
+    if tail >= 0 {
+        if dst >= 0 && L.c.tyOf(tail) != types.K_NEVER && L.c.finalType(tail) != types.K_VOID {
+            let mk = stmtBegin(ref L);
+            lexpr.storeMoveLocal(ref L, dst, tail);
+            stmtEnd(ref L, mk, false);
+        } else {
+            exprStmt(ref L, tail);
+        }
+    }
+    let f = popFrame(ref L);
+    if L.fs.b >= 0 { runActions(ref L, f); }
+}
+
+// branchInto stores the value of a match arm's or if branch's block in dst,
+// applying the block's conversion.
+fn branchInto(ref lower.Lower L, int b, int dst) {
+    if dst >= 0 && L.c.conv(b) >= 0 && L.c.conv(b) != L.c.tyOf(b) {
+        lexpr.storeMove(ref L, dst, b);
+        return;
+    }
+    blockInto(ref L, b, dst);
+}
+
+fn ifInto(ref lower.Lower L, int v, int dst) {
+    let mk = stmtBegin(ref L);
+    let c = lexpr.scalar(ref L, L.c.tr.a[v]);
+    stmtEnd(ref L, mk, false);
+    let thenB = ref L.newBlock();
+    let elseB = ref L.newBlock();
+    let join = ref L.newBlock();
+    ref L.branch(c, thenB, elseB);
+    ref L.setBlock(thenB);
+    branchInto(ref L, L.c.tr.b[v], dst);
+    ref L.jump(join);
+    ref L.setBlock(elseB);
+    let el = L.c.tr.c[v];
+    if el >= 0 {
+        if L.c.tr.kind[el] == ast.N_BLOCK { branchInto(ref L, el, dst); } else if L.c.tr.kind[el] == ast.N_IF { ifInto(ref L, el, dst); }
+    }
+    ref L.jump(join);
+    ref L.setBlock(join);
+    if L.m.funcs[L.fs.fi].bPreds[join].len() == 0 {
+        L.fs.b = -1;
+        L.m.funcs[L.fs.fi].bKind[join] = ir.BLOCK_UNREACHABLE;
+    }
+}
+
+// ---------------------------------------------------------------- loops
+
+fn loopFrame(ref lower.Lower L, int brk, int cont) {
+    pushFrame(ref L, lower.FR_LOOP);
+    let n = L.fs.frames.len() - 1;
+    L.fs.frames[n].brk = brk;
+    L.fs.frames[n].cont = cont;
+}
+
+fn whileStmt(ref lower.Lower L, int v) {
+    let head = ref L.newBlock();
+    let body = ref L.newBlock();
+    let cont = ref L.newBlock();
+    let exit = ref L.newBlock();
+    ref L.jump(head);
+    ref L.setBlock(head);
+    let cond = L.c.tr.a[v];
+    if L.c.tr.kind[cond] == ast.N_BOOL && L.c.tr.a[cond] == 1 {
+        ref L.jump(body);
+    } else {
+        let mk = stmtBegin(ref L);
+        let c = lexpr.scalar(ref L, cond);
+        stmtEnd(ref L, mk, false);
+        ref L.branch(c, body, exit);
+    }
+    ref L.setBlock(body);
+    loopFrame(ref L, exit, cont);
+    blockInto(ref L, L.c.tr.b[v], -1);
+    ref L.jump(cont);
+    popFrame(ref L);
+    ref L.setBlock(cont);
+    ldebug.setPos(ref L, v);
+    ref L.jump(head);
+    ref L.setBlock(exit);
+    if L.m.funcs[L.fs.fi].bPreds[exit].len() == 0 { L.fs.b = -1; }
+}
+
+fn icmp(ref lower.Lower L, int p, int a, int b) : int {
+    let v = ref L.emit2(ir.OP_ICMP, ir.I1, a, b);
+    ref L.setAux(v, p);
+    v
+}
+
+fn fcmp(ref lower.Lower L, int p, int a, int b) : int {
+    let v = ref L.emit2(ir.OP_FCMP, ir.I1, a, b);
+    ref L.setAux(v, p);
+    v
+}
+
+fn add64(ref lower.Lower L, int a, int n) : int {
+    let c = ref L.i64(n);
+    ref L.emit2(ir.OP_ADD, ir.I64, a, c)
+}
+
+// incr adds 1 to the i64 variable at p.
+fn incr(ref lower.Lower L, int p) {
+    let cur = ref L.load(ir.I64, p);
+    let n = add64(ref L, cur, 1);
+    ref L.store(p, n);
+}
+
+fn forBody(view lower.Lower L, int v) : int { if L.c.tr.kind[v] == ast.N_FORRANGE { L.c.tr.c[v] } else { L.c.tr.b[v] } }
+
+// forColl evaluates a for loop's collection, keeping a temporary alive for
+// the whole loop, and returns a pointer to it.
+fn forColl(ref lower.Lower L, int x) : int {
+    let mk = stmtBegin(ref L);
+    let lv = lexpr.expr(ref L, x);
+    var coll = -1;
+    if lv.owned {
+        coll = lv.v;
+        addDrop(ref L, coll, L.c.finalType(x));
+    } else {
+        coll = lexpr.placeOfLval(ref L, lv, L.c.finalType(x));
+    }
+    stmtEnd(ref L, mk, false);
+    coll
+}
+
+fn call1(ref lower.Lower L, int fi, int a) : int {
+    var args = List<int>();
+    ref args.push(a);
+    lcall.callFiVals(ref L, fi, args).v
+}
+
+fn call2(ref lower.Lower L, int fi, int a, int b) : int {
+    var args = List<int>();
+    ref args.push(a);
+    ref args.push(b);
+    lcall.callFiVals(ref L, fi, args).v
+}
+
+fn forStmt(ref lower.Lower L, int v) {
+    let how = L.c.nKind[v];
+    let itSym = L.c.nSym[v];
+    let idxSym = L.c.nSym2[v];
+    let elem = L.c.nRef[v];
+    pushFrame(ref L, lower.FR_SCOPE);
+    let body = ref L.newBlock();
+    let cont = ref L.newBlock();
+    let exit = ref L.newBlock();
+    if how == cstmt.HOW_RANGE {
+        let et = elem;
+        let st = ref L.scalarOf(et);
+        let mk = stmtBegin(ref L);
+        let lo = lexpr.scalar(ref L, L.c.tr.a[v]);
+        let hi = lexpr.scalar(ref L, L.c.tr.b[v]);
+        stmtEnd(ref L, mk, false);
+        let ivar = ref L.alloca(ir.size(st), ir.size(st));
+        ref L.fs.locals.put(itSym, ivar);
+        ldebug.addVar(ref L, itSym, et, ivar, false, 0);
+        ref L.store(ivar, lo);
+        let signed = L.c.ty.isSigned(et);
+        let lt = if signed { ir.PRED_SLT } else { ir.PRED_ULT };
+        let le = if signed { ir.PRED_SLE } else { ir.PRED_ULE };
+        var idxVar = -1;
+        if idxSym >= 0 {
+            idxVar = ref L.alloca(8, 8);
+            ref L.fs.locals.put(idxSym, idxVar);
+            ldebug.addVar(ref L, idxSym, types.K_I64, idxVar, false, 0);
+            let z = ref L.i64(0);
+            ref L.store(idxVar, z);
+        }
+        if L.c.tr.d[v] != 1 {
+            let head = ref L.newBlock();
+            ref L.jump(head);
+            ref L.setBlock(head);
+            let cur = ref L.load(st, ivar);
+            let c = icmp(ref L, lt, cur, hi);
+            ref L.branch(c, body, exit);
+            // cont increments then goes back to head
+            ref L.setBlock(body);
+            loopFrame(ref L, exit, cont);
+            blockInto(ref L, forBody(L, v), -1);
+            ref L.jump(cont);
+            popFrame(ref L);
+            ref L.setBlock(cont);
+            ldebug.setPos(ref L, v);
+            let c2 = ref L.load(st, ivar);
+            let one = ref L.iconst(st, 1);
+            let nx = ref L.emit2(ir.OP_ADD, st, c2, one);
+            ref L.store(ivar, nx);
+            if idxVar >= 0 { incr(ref L, idxVar); }
+            ref L.jump(head);
+        } else {
+            let c = icmp(ref L, le, lo, hi);
+            ref L.branch(c, body, exit);
+            ref L.setBlock(body);
+            loopFrame(ref L, exit, cont);
+            blockInto(ref L, forBody(L, v), -1);
+            ref L.jump(cont);
+            popFrame(ref L);
+            ref L.setBlock(cont);
+            ldebug.setPos(ref L, v);
+            let c2 = ref L.load(st, ivar);
+            let next = ref L.newBlock();
+            let eq = icmp(ref L, ir.PRED_EQ, c2, hi);
+            ref L.branch(eq, exit, next);
+            ref L.setBlock(next);
+            let one = ref L.iconst(st, 1);
+            let nx = ref L.emit2(ir.OP_ADD, st, c2, one);
+            ref L.store(ivar, nx);
+            if idxVar >= 0 { incr(ref L, idxVar); }
+            ref L.jump(body);
+        }
+    } else if how == cstmt.HOW_ARRAY || how == cstmt.HOW_INDEX {
+        let x = L.c.tr.a[v];
+        let coll = forColl(ref L, x);
+        var n = -1;
+        if how == cstmt.HOW_ARRAY {
+            n = ref L.i64(L.c.ty.n[L.c.tyOf(x)]);
+        } else {
+            let lenFi = L.c.nInst[v];
+            n = call1(ref L, lenFi, lexpr.recvFromPtr(ref L, lenFi, coll));
+        }
+        let ivar = ref L.alloca(8, 8);
+        let z = ref L.i64(0);
+        ref L.store(ivar, z);
+        if idxSym >= 0 {
+            ref L.fs.locals.put(idxSym, ivar);
+            ldebug.addVar(ref L, idxSym, types.K_I64, ivar, false, 0);
+        }
+        let head = ref L.newBlock();
+        ref L.jump(head);
+        ref L.setBlock(head);
+        let i = ref L.load(ir.I64, ivar);
+        let c = icmp(ref L, ir.PRED_SLT, i, n);
+        ref L.branch(c, body, exit);
+        ref L.setBlock(body);
+        let i2 = ref L.load(ir.I64, ivar);
+        var ep = -1;
+        if how == cstmt.HOW_ARRAY {
+            let es = ref L.sizeOf(elem);
+            let esv = ref L.i64(es);
+            let off = ref L.emit2(ir.OP_MUL, ir.I64, i2, esv);
+            ep = ref L.emit2(ir.OP_PTRADD, ir.PTR, coll, off);
+        } else {
+            let slotFi = L.c.nInst2[v];
+            ep = call2(ref L, slotFi, lexpr.recvFromPtr(ref L, slotFi, coll), i2);
+        }
+        ref L.fs.bind.put(itSym, ep);
+        ldebug.addVar(ref L, itSym, elem, ep, true, 0);
+        loopFrame(ref L, exit, cont);
+        blockInto(ref L, forBody(L, v), -1);
+        ref L.jump(cont);
+        popFrame(ref L);
+        ref L.setBlock(cont);
+        ldebug.setPos(ref L, v);
+        incr(ref L, ivar);
+        ref L.jump(head);
+    } else if how == cstmt.HOW_ITER || how == cstmt.HOW_ITER2 {
+        let x = L.c.tr.a[v];
+        let nl = L.c.l3(v);
+        let nextFi = nl[0];
+        let iterFn = if nl.len() > 1 { nl[1] } else { -1 };
+        var itT = L.c.tyOf(x);
+        if iterFn >= 0 { itT = L.c.fiRet[iterFn]; }
+        let itSlot = ref L.allocaT(itT);
+        // the iterator may point into temporaries of its expression, so they
+        // are dropped when the loop ends, after the iterator
+        let mk = stmtBegin(ref L);
+        if iterFn >= 0 {
+            var args = List<int>();
+            ref args.push(lexpr.argVal(ref L, x, L.c.tr.c[L.c.fiDecl[iterFn]], L.c.fiSelf[iterFn]));
+            let r = lcall.callFiVals(ref L, iterFn, args);
+            lexpr.moveInto(ref L, itSlot, r, itT);
+        } else {
+            lexpr.storeMove(ref L, itSlot, x);
+        }
+        stmtEnd(ref L, mk, true);
+        addDrop(ref L, itSlot, itT);
+        let head = ref L.newBlock();
+        ref L.jump(head);
+        ref L.setBlock(head);
+        let nt = L.c.fiRet[nextFi];
+        var nargs = List<int>();
+        ref nargs.push(itSlot);
+        let nx = lcall.callFiVals(ref L, nextFi, nargs);
+        let has = nullHas(ref L, nx.v, nt);
+        ref L.branch(has, body, exit);
+        ref L.setBlock(body);
+        loopFrame(ref L, exit, cont);
+        pushFrame(ref L, lower.FR_SCOPE);
+        let elemP = nx.v;
+        if how == cstmt.HOW_ITER2 {
+            let tup = elem;
+            let o0 = ref L.tupleOffset(tup, 0);
+            let p0 = ref L.ptrAdd(elemP, o0);
+            let o1 = ref L.tupleOffset(tup, 1);
+            let p1 = ref L.ptrAdd(elemP, o1);
+            ref L.fs.locals.put(idxSym, p0);
+            ref L.fs.locals.put(itSym, p1);
+            ldebug.addVar(ref L, idxSym, L.c.ty.listAt(tup, 0), p0, true, 0);
+            ldebug.addVar(ref L, itSym, L.c.ty.listAt(tup, 1), p1, true, 0);
+            addDrop(ref L, p0, L.c.ty.listAt(tup, 0));
+            addDrop(ref L, p1, L.c.ty.listAt(tup, 1));
+        } else {
+            ref L.fs.locals.put(itSym, elemP);
+            ldebug.addVar(ref L, itSym, elem, elemP, true, 0);
+            addDrop(ref L, elemP, elem);
+        }
+        blockInto(ref L, forBody(L, v), -1);
+        let inner = popFrame(ref L);
+        if L.fs.b >= 0 { runActions(ref L, inner); }
+        ref L.jump(cont);
+        popFrame(ref L);
+        ref L.setBlock(cont);
+        ldebug.setPos(ref L, v);
+        ref L.jump(head);
+    }
+    ref L.setBlock(exit);
+    if L.m.funcs[L.fs.fi].bPreds[exit].len() == 0 { L.fs.b = -1; }
+    let f = popFrame(ref L);
+    if L.fs.b >= 0 { runActions(ref L, f); }
+}
+
+fn nullableHasOff(ref lower.Lower L, int t) : int { ref L.sizeOf(L.c.ty.elem[t]) }
+
+// nullHas loads whether the nullable at p holds a value.
+fn nullHas(ref lower.Lower L, int p, int t) : int {
+    if L.c.nicheNullable(t) {
+        let ld = ref L.load(ir.PTR, p);
+        let z = ref L.iconst(ir.PTR, 0);
+        return icmp(ref L, ir.PRED_NE, ld, z);
+    }
+    let off = nullableHasOff(ref L, t);
+    let fp = ref L.ptrAdd(p, off);
+    ref L.load(ir.I1, fp)
+}
+
+// nullMarkSome records that the nullable at p, whose value was just
+// stored, holds it.
+fn nullMarkSome(ref lower.Lower L, int p, int t) {
+    if L.c.nicheNullable(t) { return; }
+    let off = nullableHasOff(ref L, t);
+    let fp = ref L.ptrAdd(p, off);
+    let one = ref L.iconst(ir.I1, 1);
+    ref L.store(fp, one);
+}
+
+// ---------------------------------------------------------------- parallel for
+
+// forIters lists a for node's iterator nodes: the node itself, then its
+// further N_FORITER nodes.
+fn forIters(view lower.Lower L, int v) : List<int> {
+    var out = List<int>();
+    ref out.push(v);
+    var i = 0;
+    while i < L.c.tr.count(v) {
+        ref out.push(L.c.tr.kid(v, i));
+        i += 1;
+    }
+    out
+}
+
+fn reduceClauses(view lower.Lower L, int v) : List<int> {
+    var out = List<int>();
+    var i = 0;
+    while i < L.c.tr.count2(v) {
+        let r = L.c.tr.kid2(v, i);
+        if L.c.tr.kind[r] == ast.N_REDUCE { ref out.push(r); }
+        i += 1;
+    }
+    out
+}
+
+fn parOption(view lower.Lower L, int v, view str name) : int {
+    var i = 0;
+    while i < L.c.tr.count2(v) {
+        let r = L.c.tr.kid2(v, i);
+        if L.c.tr.kind[r] == ast.N_FIELDINIT && L.c.tr.s[r] == name { return r; }
+        i += 1;
+    }
+    -1
+}
+
+fn envAt(ref lower.Lower L, int env, int off) : int { ref L.ptrAdd(env, off) }
+
+fn parFor(ref lower.Lower L, int v) {
+    let ctx = L.c.nRef3[v];
+    let caps = sortedSyms(L.c.cxCaptures[ctx]);
+    let iters = forIters(L, v);
+    let twoD = iters.len() == 2;
+    let how = L.c.nKind[v];
+    let reduce = reduceClauses(L, v);
+    let tile = parOption(L, v, "tile");
+    let tileW = if tile >= 0 { L.c.nRef[tile] } else { 0 };
+    let tileH = if tile >= 0 { L.c.nRef2[tile] } else { 0 };
+    let chunkOpt = parOption(L, v, "chunk");
+    L.labelN += 1;
+    // env layout: [caps ptrs...][lo0][lo1][coll][red ptr, init]...
+    var off = 8 * caps.len();
+    let lo0Off = off;
+    let lo1Off = off + 8;
+    let collOff = off + 16;
+    off += 24;
+    var redPtr = List<int>();
+    var redInit = List<int>();
+    for r in reduce {
+        let s = ref L.sizeOf(L.c.syType[L.c.nSym[r]]);
+        let a = L.out1;
+        ref redPtr.push(off);
+        off += 8;
+        off = types.alignUp(off, a);
+        ref redInit.push(off);
+        off += s;
+    }
+    let envSize = types.alignUp(off, 8);
+
+    // ---- job function: (env, lo, hi, job) or (env, x0, x1, y0, y1, job)
+    var params = List<int>();
+    ref params.push(ir.PTR);
+    ref params.push(ir.I64);
+    ref params.push(ir.I64);
+    ref params.push(ir.I64);
+    if twoD {
+        ref params.push(ir.I64);
+        ref params.push(ir.I64);
+    }
+    let jname = ref L.unique("par.job");
+    let jf = ref L.newFunc(jname, params, ir.VOID);
+    var fs = lower.newLfn(jf, L.m.funcs[jf].entry(), L.m.funcs[jf].paramValues.len());
+    fs.ctx = ctx;
+    fs.ret = types.K_VOID;
+    fs.env = L.m.funcs[jf].paramValues[0];
+    ref L.enterFn(fs);
+    let env = L.paramValue(0);
+    pushFrame(ref L, lower.FR_FN);
+    var i = 0;
+    while i < caps.len() {
+        let p = envAt(ref L, env, 8 * i);
+        let ld = ref L.load(ir.PTR, p);
+        ref L.fs.locals.put(caps[i], ld);
+        i += 1;
+    }
+    // per-job reduce accumulators
+    var accs = List<int>();
+    i = 0;
+    while i < reduce.len() {
+        let r = reduce[i];
+        let inner = L.c.nSym2[r];
+        let acc = ref L.allocaT(L.c.syType[L.c.nSym[r]]);
+        ref L.fs.locals.put(inner, acc);
+        let ip = envAt(ref L, env, redInit[i]);
+        reduceIdentity(ref L, r, acc, ip);
+        ref accs.push(acc);
+        i += 1;
+    }
+    let body = ref L.newBlock();
+    let cont = ref L.newBlock();
+    let exit = ref L.newBlock();
+    let elem = L.c.nRef[v];
+    if twoD {
+        let x0 = L.paramValue(1);
+        let x1 = L.paramValue(2);
+        let y0 = L.paramValue(3);
+        let y1 = L.paramValue(4);
+        let xv = ref L.alloca(8, 8);
+        let yv = ref L.alloca(8, 8);
+        ref L.store(yv, y0);
+        let yHead = ref L.newBlock();
+        let xInit = ref L.newBlock();
+        let xHead = ref L.newBlock();
+        let yNext = ref L.newBlock();
+        ref L.jump(yHead);
+        ref L.setBlock(yHead);
+        let yc = ref L.load(ir.I64, yv);
+        let c1 = icmp(ref L, ir.PRED_SLT, yc, y1);
+        ref L.branch(c1, xInit, exit);
+        ref L.setBlock(xInit);
+        ref L.store(xv, x0);
+        ref L.jump(xHead);
+        ref L.setBlock(xHead);
+        let xc = ref L.load(ir.I64, xv);
+        let c2 = icmp(ref L, ir.PRED_SLT, xc, x1);
+        ref L.branch(c2, body, yNext);
+        ref L.setBlock(body);
+        let p0 = envAt(ref L, env, lo0Off);
+        let lo0 = ref L.load(ir.I64, p0);
+        let p1 = envAt(ref L, env, lo1Off);
+        let lo1 = ref L.load(ir.I64, p1);
+        let xl = ref L.load(ir.I64, xv);
+        let sx = ref L.emit2(ir.OP_ADD, ir.I64, lo0, xl);
+        bindRangeVar(ref L, L.c.nSym[iters[0]], elem, sx);
+        let yl = ref L.load(ir.I64, yv);
+        let sy = ref L.emit2(ir.OP_ADD, ir.I64, lo1, yl);
+        bindRangeVar(ref L, L.c.nSym[iters[1]], L.c.nRef2[v], sy);
+        loopFrame(ref L, exit, cont);
+        blockInto(ref L, forBody(L, v), -1);
+        ref L.jump(cont);
+        popFrame(ref L);
+        ref L.setBlock(cont);
+        incr(ref L, xv);
+        ref L.jump(xHead);
+        ref L.setBlock(yNext);
+        incr(ref L, yv);
+        ref L.jump(yHead);
+    } else {
+        let lo = L.paramValue(1);
+        let hi = L.paramValue(2);
+        let iv = ref L.alloca(8, 8);
+        ref L.store(iv, lo);
+        let head = ref L.newBlock();
+        ref L.jump(head);
+        ref L.setBlock(head);
+        let ic = ref L.load(ir.I64, iv);
+        let c = icmp(ref L, ir.PRED_SLT, ic, hi);
+        ref L.branch(c, body, exit);
+        ref L.setBlock(body);
+        let ii = ref L.load(ir.I64, iv);
+        if how == cstmt.HOW_RANGE {
+            let p0 = envAt(ref L, env, lo0Off);
+            let lo0 = ref L.load(ir.I64, p0);
+            let s = ref L.emit2(ir.OP_ADD, ir.I64, lo0, ii);
+            bindRangeVar(ref L, L.c.nSym[v], elem, s);
+        } else if how == cstmt.HOW_ARRAY {
+            let cp = envAt(ref L, env, collOff);
+            let coll = ref L.load(ir.PTR, cp);
+            let es = ref L.sizeOf(elem);
+            let esv = ref L.i64(es);
+            let o = ref L.emit2(ir.OP_MUL, ir.I64, ii, esv);
+            let ep = ref L.emit2(ir.OP_PTRADD, ir.PTR, coll, o);
+            ref L.fs.bind.put(L.c.nSym[v], ep);
+        } else if how == cstmt.HOW_INDEX {
+            let cp = envAt(ref L, env, collOff);
+            let coll = ref L.load(ir.PTR, cp);
+            let slotFi = L.c.nInst2[v];
+            let ep = call2(ref L, slotFi, lexpr.recvFromPtr(ref L, slotFi, coll), ii);
+            ref L.fs.bind.put(L.c.nSym[v], ep);
+        }
+        loopFrame(ref L, exit, cont);
+        blockInto(ref L, forBody(L, v), -1);
+        ref L.jump(cont);
+        popFrame(ref L);
+        ref L.setBlock(cont);
+        incr(ref L, iv);
+        ref L.jump(head);
+    }
+    ref L.setBlock(exit);
+    let job = L.paramValue(L.m.funcs[jf].paramValues.len() - 1);
+    i = 0;
+    while i < reduce.len() {
+        let s = ref L.sizeOf(L.c.syType[L.c.nSym[reduce[i]]]);
+        let ap = envAt(ref L, env, redPtr[i]);
+        let arr = ref L.load(ir.PTR, ap);
+        let sv = ref L.i64(s);
+        let o = ref L.emit2(ir.OP_MUL, ir.I64, job, sv);
+        let dst = ref L.emit2(ir.OP_PTRADD, ir.PTR, arr, o);
+        ref L.memcpy(dst, accs[i], s);
+        i += 1;
+    }
+    exitTo(ref L, 0);
+    ret(ref L, -1);
+    popFrame(ref L);
+    ref L.finishFunc();
+    ref L.leaveFn();
+
+    // ---- call site
+    for r in reduce {
+        let rs = L.c.nSym[r];
+        let slot = localSlot(ref L, rs);
+        addDrop(ref L, slot, L.c.syType[rs]);
+    }
+    let envP = ref L.alloca(envSize, 8);
+    i = 0;
+    while i < caps.len() {
+        let p = envAt(ref L, envP, 8 * i);
+        let a = lexpr.symAddr(ref L, caps[i]);
+        ref L.store(p, a);
+        i += 1;
+    }
+    let pl0 = envAt(ref L, envP, lo0Off);
+    let z0 = ref L.i64(0);
+    ref L.store(pl0, z0);
+    let pl1 = envAt(ref L, envP, lo1Off);
+    let z1 = ref L.i64(0);
+    ref L.store(pl1, z1);
+    var n1 = -1;
+    var n2 = -1;
+    i = 0;
+    while i < iters.len() {
+        let it = iters[i];
+        var n = -1;
+        if how == cstmt.HOW_RANGE {
+            let mk = stmtBegin(ref L);
+            let symT = L.c.syType[L.c.nSym[it]];
+            let lox = if i == 0 { L.c.tr.a[v] } else { L.c.tr.a[L.c.tr.a[it]] };
+            let hix = if i == 0 { L.c.tr.b[v] } else { L.c.tr.b[L.c.tr.a[it]] };
+            let incl = if i == 0 { L.c.tr.d[v] == 1 } else { L.c.tr.c[L.c.tr.a[it]] == 1 };
+            let a = toI64(ref L, lexpr.scalar(ref L, lox), symT);
+            let b = toI64(ref L, lexpr.scalar(ref L, hix), symT);
+            let lp = envAt(ref L, envP, if i == 0 { lo0Off } else { lo1Off });
+            ref L.store(lp, a);
+            var d = ref L.emit2(ir.OP_SUB, ir.I64, b, a);
+            if incl { d = add64(ref L, d, 1); }
+            let zz = ref L.i64(0);
+            let neg = icmp(ref L, ir.PRED_SLT, d, zz);
+            let z2 = ref L.i64(0);
+            n = ref L.emit3(ir.OP_SELECT, ir.I64, neg, z2, d);
+            stmtEnd(ref L, mk, false);
+        } else if how == cstmt.HOW_ARRAY {
+            let x = if i == 0 { L.c.tr.a[v] } else { L.c.tr.a[it] };
+            let mk = stmtBegin(ref L);
+            let coll = lexpr.placePtr(ref L, x);
+            stmtEnd(ref L, mk, false);
+            let cp = envAt(ref L, envP, collOff);
+            ref L.store(cp, coll);
+            n = ref L.i64(L.c.ty.n[L.c.tyOf(x)]);
+        } else if how == cstmt.HOW_INDEX {
+            let x = if i == 0 { L.c.tr.a[v] } else { L.c.tr.a[it] };
+            let coll = forColl(ref L, x);
+            let cp = envAt(ref L, envP, collOff);
+            ref L.store(cp, coll);
+            let lenFi = L.c.nInst[v];
+            n = call1(ref L, lenFi, lexpr.recvFromPtr(ref L, lenFi, coll));
+        }
+        if i == 0 { n1 = n; } else { n2 = n; }
+        i += 1;
+    }
+    var chunk = ref L.i64(0);
+    if chunkOpt >= 0 {
+        let mk = stmtBegin(ref L);
+        chunk = lexpr.scalar(ref L, L.c.tr.a[chunkOpt]);
+        stmtEnd(ref L, mk, false);
+    }
+    var nj = -1;
+    if twoD {
+        var args = List<int>();
+        ref args.push(n1);
+        ref args.push(n2);
+        ref args.push(ref L.i64(tileW));
+        ref args.push(ref L.i64(tileH));
+        nj = lcall.callFiVals(ref L, ref L.std("parJobs2"), args).v;
+    } else {
+        nj = call2(ref L, ref L.std("parJobs"), n1, chunk);
+    }
+    var mp = List<int>();
+    ref mp.push(ir.I64);
+    let malloc = ref L.libc("malloc", mp, ir.PTR);
+    var fp = List<int>();
+    ref fp.push(ir.PTR);
+    let free = ref L.libc("free", fp, ir.VOID);
+    var arrs = List<int>();
+    i = 0;
+    while i < reduce.len() {
+        let r = reduce[i];
+        let s = ref L.sizeOf(L.c.syType[L.c.nSym[r]]);
+        let nj1 = add64(ref L, nj, 1);
+        let sv = ref L.i64(s);
+        let bytes = ref L.emit2(ir.OP_MUL, ir.I64, nj1, sv);
+        var margs = List<int>();
+        ref margs.push(bytes);
+        let arr = ref L.callC(malloc, margs);
+        let ap = envAt(ref L, envP, redPtr[i]);
+        ref L.store(ap, arr);
+        let mk = stmtBegin(ref L);
+        let ip = envAt(ref L, envP, redInit[i]);
+        lexpr.storeMove(ref L, ip, L.c.tr.b[r]);
+        stmtEnd(ref L, mk, false);
+        ref arrs.push(arr);
+        i += 1;
+    }
+    // closure {job, env}
+    let clo = ref L.alloca(16, 8);
+    let fa = ref L.emit0(ir.OP_FUNCADDR, ir.PTR);
+    ref L.setSym(fa, L.m.funcs[jf].name);
+    ref L.store(clo, fa);
+    let c8 = ref L.ptrAdd(clo, 8);
+    ref L.store(c8, envP);
+    if twoD {
+        var args = List<int>();
+        ref args.push(n1);
+        ref args.push(n2);
+        ref args.push(ref L.i64(tileW));
+        ref args.push(ref L.i64(tileH));
+        ref args.push(clo);
+        lcall.callFiVals(ref L, ref L.std("parallelFor2"), args);
+    } else {
+        var args = List<int>();
+        ref args.push(n1);
+        ref args.push(chunk);
+        ref args.push(clo);
+        lcall.callFiVals(ref L, ref L.std("parallelFor"), args);
+    }
+    // combine partial reductions
+    i = 0;
+    while i < reduce.len() {
+        let r = reduce[i];
+        let outer = L.fs.locals.get(L.c.nSym[r]);
+        let s = ref L.sizeOf(L.c.syType[L.c.nSym[r]]);
+        let ip = envAt(ref L, envP, redInit[i]);
+        ref L.memcpy(outer, ip, s);
+        let jv = ref L.alloca(8, 8);
+        let z = ref L.i64(0);
+        ref L.store(jv, z);
+        let head = ref L.newBlock();
+        let bodyB = ref L.newBlock();
+        let done = ref L.newBlock();
+        ref L.jump(head);
+        ref L.setBlock(head);
+        let jc = ref L.load(ir.I64, jv);
+        let c = icmp(ref L, ir.PRED_SLT, jc, nj);
+        ref L.branch(c, bodyB, done);
+        ref L.setBlock(bodyB);
+        let jl = ref L.load(ir.I64, jv);
+        let sv = ref L.i64(s);
+        let o = ref L.emit2(ir.OP_MUL, ir.I64, jl, sv);
+        let part = ref L.emit2(ir.OP_PTRADD, ir.PTR, arrs[i], o);
+        reduceCombine(ref L, r, outer, part);
+        incr(ref L, jv);
+        ref L.jump(head);
+        ref L.setBlock(done);
+        var fargs = List<int>();
+        ref fargs.push(arrs[i]);
+        ref L.callC(free, fargs);
+        i += 1;
+    }
+}
+
+fn toI64(ref lower.Lower L, int v, int t) : int {
+    if L.vtype(v) == ir.I64 { return v; }
+    if L.c.ty.isSigned(t) { return ref L.emit1(ir.OP_SEXT, ir.I64, v); }
+    ref L.emit1(ir.OP_ZEXT, ir.I64, v)
+}
+
+fn bindRangeVar(ref lower.Lower L, int s, int t, int v64) {
+    let st = ref L.scalarOf(t);
+    let slot = ref L.alloca(ir.size(st), ir.size(st));
+    var val = v64;
+    if st != ir.I64 { val = ref L.emit1(ir.OP_TRUNC, st, v64); }
+    ref L.store(slot, val);
+    ref L.fs.locals.put(s, slot);
+}
+
+fn reduceIdentity(ref lower.Lower L, int r, int acc, int init) {
+    let t = L.c.syType[L.c.nSym[r]];
+    let st = ref L.scalarOf(t);
+    let scalar = st >= 0;
+    let op = L.c.tr.s2[r];
+    if op == "+" || op == "|" || op == "^" || op == "||" {
+        if scalar {
+            let z = zeroScalar(ref L, st);
+            ref L.store(acc, z);
+            return;
+        }
+        let s = ref L.sizeOf(t);
+        ref L.memzero(acc, s);
+        return;
+    }
+    if op == "*" {
+        if scalar {
+            let one = if ir.isFloat(st) { ref L.fconst(st, 1.0) } else { ref L.iconst(st, 1) };
+            ref L.store(acc, one);
+            return;
+        }
+    } else if op == "&&" {
+        let one = ref L.iconst(ir.I1, 1);
+        ref L.store(acc, one);
+        return;
+    } else if op == "&" {
+        let all = ref L.iconst(st, -1);
+        ref L.store(acc, all);
+        return;
+    }
+    let s = ref L.sizeOf(t);
+    ref L.memcpy(acc, init, s);
+}
+
+fn reduceCombine(ref lower.Lower L, int r, int acc, int part) {
+    let t = L.c.syType[L.c.nSym[r]];
+    let st = ref L.scalarOf(t);
+    let op = L.c.tr.s2[r];
+    if st >= 0 {
+        let a = ref L.load(st, acc);
+        let b = ref L.load(st, part);
+        var res = -1;
+        if op == "min" || op == "max" {
+            var lt = -1;
+            if ir.isFloat(st) {
+                lt = fcmp(ref L, if op == "max" { ir.PRED_FGT } else { ir.PRED_FLT }, b, a);
+            } else {
+                var p = if L.c.ty.isSigned(t) { ir.PRED_SLT } else { ir.PRED_ULT };
+                if op == "max" { p = ir.swapped(p); }
+                lt = icmp(ref L, p, b, a);
+            }
+            res = ref L.emit3(ir.OP_SELECT, st, lt, b, a);
+        } else if op == "&&" {
+            res = ref L.emit2(ir.OP_AND, ir.I1, a, b);
+        } else if op == "||" {
+            res = ref L.emit2(ir.OP_OR, ir.I1, a, b);
+        } else {
+            res = lexpr.arith(ref L, L.c.tr.a[r], t, a, b, -1);
+        }
+        ref L.store(acc, res);
+        return;
+    }
+    let name = cexpr.opMethods(L.c.tr.a[r]);
+    if name != "" {
+        let fi = cexpr.findOpMethod(ref L.c, t, name, t, -1);
+        if fi >= 0 {
+            ref L.c.drain();
+            var recv = acc;
+            if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE { recv = lexpr.copyValue(ref L, acc, t); }
+            var arg = part;
+            if L.c.fiPTypes[fi][0] == ast.M_VALUE { arg = lexpr.copyValue(ref L, part, t); }
+            var args = List<int>();
+            ref args.push(recv);
+            ref args.push(arg);
+            let res = lcall.callFiVals(ref L, fi, args);
+            lexpr.dropAt(ref L, acc, t);
+            lexpr.moveInto(ref L, acc, res, t);
+            return;
+        }
+    }
+    ref L.errorf("reduce ({op}) is not supported for {L.c.typeStr(t)}");
+}
+
+// sortedSyms orders symbols by creation (Go sorts by symbol ID).
+fn sortedSyms(view List<int> ss) : List<int> {
+    var r = List<int>.withCapacity(ss.len());
+    for s in ss { ref r.push(s); }
+    var i = 1;
+    while i < r.len() {
+        let x = r[i];
+        var j = i - 1;
+        while j >= 0 && r[j] > x {
+            r[j + 1] = r[j];
+            j -= 1;
+        }
+        r[j + 1] = x;
+        i += 1;
+    }
+    r
+}

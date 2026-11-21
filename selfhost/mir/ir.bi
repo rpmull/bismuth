@@ -1,0 +1,1191 @@
+// ir: Bismuth's mid-level intermediate representation (a port of
+// compiler/ir/ir.go and util.go): a typed SSA form over machine scalars
+// with explicit memory, as in Go. Aggregates live in memory and are
+// accessed with Load, Store, PtrAdd, Memcpy and Memset. Phi values come
+// first in a block; Phi argument i flows in from predecessor i. Every
+// block ends with one control kind.
+//
+// Representation: a Func owns its values and blocks, named by ids that
+// index the Func's parallel lists (v* for values, b* for blocks). A value
+// removed from its block keeps its id (vBlock becomes -1); f.blocks lists
+// the live blocks in order, entry first. Call signatures are Sig structs
+// in f.sigs, named by index (vSig); the function's own is f.sig.
+
+import util;
+
+// machine scalar types
+const VOID = 0;
+const I1 = 1;
+const I8 = 2;
+const I16 = 3;
+const I32 = 4;
+const I64 = 5;
+const F32 = 6;
+const F64 = 7;
+const PTR = 8;
+
+fn typeName(int t) : str {
+    match t {
+        0 => "void",
+        1 => "i1",
+        2 => "i8",
+        3 => "i16",
+        4 => "i32",
+        5 => "i64",
+        6 => "f32",
+        7 => "f64",
+        _ => "ptr",
+    }
+}
+
+// size is the size in bytes of a type in memory.
+fn size(int t) : int {
+    if t == I1 || t == I8 { return 1; }
+    if t == I16 { return 2; }
+    if t == I32 || t == F32 { return 4; }
+    if t == I64 || t == F64 || t == PTR { return 8; }
+    0
+}
+
+fn isInt(int t) : bool { (t >= I1 && t <= I64) || t == PTR }
+fn isFloat(int t) : bool { t == F32 || t == F64 }
+fn bits(int t) : int { size(t) * 8 }
+
+// ops
+const OP_INVALID = 0;
+const OP_CONST = 1;
+const OP_PARAM = 2;
+const OP_GLOBALADDR = 3;
+const OP_FUNCADDR = 4;
+const OP_UNDEF = 5;
+const OP_ADD = 6;
+const OP_SUB = 7;
+const OP_MUL = 8;
+const OP_SDIV = 9;
+const OP_UDIV = 10;
+const OP_SREM = 11;
+const OP_UREM = 12;
+const OP_AND = 13;
+const OP_OR = 14;
+const OP_XOR = 15;
+const OP_SHL = 16;
+const OP_LSHR = 17;
+const OP_ASHR = 18;
+const OP_NEG = 19;
+const OP_NOT = 20;
+const OP_FADD = 21;
+const OP_FSUB = 22;
+const OP_FMUL = 23;
+const OP_FDIV = 24;
+const OP_FNEG = 25;
+const OP_FSQRT = 26;
+const OP_FABS = 27;
+const OP_FMIN = 28;
+const OP_FMAX = 29;
+const OP_ICMP = 30;
+const OP_FCMP = 31;
+const OP_SEXT = 32;
+const OP_ZEXT = 33;
+const OP_TRUNC = 34;
+const OP_SITOFP = 35;
+const OP_UITOFP = 36;
+const OP_FPTOSI = 37;
+const OP_FPTOUI = 38;
+const OP_FPEXT = 39;
+const OP_FPTRUNC = 40;
+const OP_BITCAST = 41;
+const OP_SELECT = 42;
+const OP_ALLOCA = 43;
+const OP_LOAD = 44;
+const OP_STORE = 45;
+const OP_PTRADD = 46;
+const OP_MEMCPY = 47;
+const OP_MEMMOVE = 48;
+const OP_MEMSET = 49;
+const OP_CALL = 50;
+const OP_CALLIND = 51;
+const OP_ATOMICLOAD = 52;
+const OP_ATOMICSTORE = 53;
+const OP_ATOMICADD = 54;
+const OP_ATOMICXCHG = 55;
+const OP_ATOMICCAS = 56;
+const OP_FENCE = 57;
+const OP_PHI = 58;
+const OP_COPY = 59;
+const OP_COUNT = 60;
+
+fn opName(int o) : str {
+    match o {
+        0 => "Invalid",
+        1 => "Const",
+        2 => "Param",
+        3 => "GlobalAddr",
+        4 => "FuncAddr",
+        5 => "Undef",
+        6 => "Add",
+        7 => "Sub",
+        8 => "Mul",
+        9 => "SDiv",
+        10 => "UDiv",
+        11 => "SRem",
+        12 => "URem",
+        13 => "And",
+        14 => "Or",
+        15 => "Xor",
+        16 => "Shl",
+        17 => "LShr",
+        18 => "AShr",
+        19 => "Neg",
+        20 => "Not",
+        21 => "FAdd",
+        22 => "FSub",
+        23 => "FMul",
+        24 => "FDiv",
+        25 => "FNeg",
+        26 => "FSqrt",
+        27 => "FAbs",
+        28 => "FMin",
+        29 => "FMax",
+        30 => "ICmp",
+        31 => "FCmp",
+        32 => "SExt",
+        33 => "ZExt",
+        34 => "Trunc",
+        35 => "SIToFP",
+        36 => "UIToFP",
+        37 => "FPToSI",
+        38 => "FPToUI",
+        39 => "FPExt",
+        40 => "FPTrunc",
+        41 => "Bitcast",
+        42 => "Select",
+        43 => "Alloca",
+        44 => "Load",
+        45 => "Store",
+        46 => "PtrAdd",
+        47 => "Memcpy",
+        48 => "Memmove",
+        49 => "Memset",
+        50 => "Call",
+        51 => "CallInd",
+        52 => "AtomicLoad",
+        53 => "AtomicStore",
+        54 => "AtomicAdd",
+        55 => "AtomicXchg",
+        56 => "AtomicCAS",
+        57 => "Fence",
+        58 => "Phi",
+        59 => "Copy",
+        _ => "Op({o})",
+    }
+}
+
+// opByName maps a printed op name back to the op (OP_INVALID if none).
+fn opByName(view str s) : int {
+    var o = 1;
+    while o < OP_COUNT {
+        if opName(o) == s { return o; }
+        o += 1;
+    }
+    OP_INVALID
+}
+
+// hasSideEffects reports whether a value must not be removed or reordered
+// across other side-effecting values even if unused.
+fn hasSideEffects(int o) : bool {
+    o == OP_STORE || o == OP_MEMCPY || o == OP_MEMMOVE || o == OP_MEMSET || o == OP_CALL || o == OP_CALLIND ||
+        (o >= OP_ATOMICLOAD && o <= OP_FENCE)
+}
+
+// readsMemory reports whether the op's result depends on memory contents.
+fn readsMemory(int o) : bool {
+    o == OP_LOAD || o == OP_CALL || o == OP_CALLIND || o == OP_ATOMICLOAD || o == OP_ATOMICADD || o == OP_ATOMICXCHG ||
+        o == OP_ATOMICCAS || o == OP_MEMCPY || o == OP_MEMMOVE
+}
+
+// isCommutative reports whether arguments 0 and 1 may be swapped.
+fn isCommutative(int o) : bool {
+    o == OP_ADD || o == OP_MUL || o == OP_AND || o == OP_OR || o == OP_XOR || o == OP_FADD || o == OP_FMUL || o == OP_FMIN || o == OP_FMAX
+}
+
+// comparison predicates (AuxInt of ICmp and FCmp)
+const PRED_EQ = 0;
+const PRED_NE = 1;
+const PRED_SLT = 2;
+const PRED_SLE = 3;
+const PRED_SGT = 4;
+const PRED_SGE = 5;
+const PRED_ULT = 6;
+const PRED_ULE = 7;
+const PRED_UGT = 8;
+const PRED_UGE = 9;
+const PRED_FEQ = 10;
+const PRED_FNE = 11;
+const PRED_FLT = 12;
+const PRED_FLE = 13;
+const PRED_FGT = 14;
+const PRED_FGE = 15;
+const PRED_FUNO = 16;
+const PRED_FORD = 17;
+
+fn predName(int p) : str {
+    match p {
+        0 => "eq",
+        1 => "ne",
+        2 => "slt",
+        3 => "sle",
+        4 => "sgt",
+        5 => "sge",
+        6 => "ult",
+        7 => "ule",
+        8 => "ugt",
+        9 => "uge",
+        10 => "feq",
+        11 => "fne",
+        12 => "flt",
+        13 => "fle",
+        14 => "fgt",
+        15 => "fge",
+        16 => "funo",
+        17 => "ford",
+        _ => "pred({p})",
+    }
+}
+
+fn predByName(view str s) : int {
+    var p = 0;
+    while p <= PRED_FORD {
+        if predName(p) == s { return p; }
+        p += 1;
+    }
+    -1
+}
+
+// swapped is the predicate with operands exchanged (a<b == b>a).
+fn swapped(int p) : int {
+    match p {
+        2 => PRED_SGT,
+        3 => PRED_SGE,
+        4 => PRED_SLT,
+        5 => PRED_SLE,
+        6 => PRED_UGT,
+        7 => PRED_UGE,
+        8 => PRED_ULT,
+        9 => PRED_ULE,
+        12 => PRED_FGT,
+        13 => PRED_FGE,
+        14 => PRED_FLT,
+        15 => PRED_FLE,
+        _ => p,
+    }
+}
+
+// inverted is the logical negation for integer predicates.
+fn inverted(int p) : int {
+    match p {
+        0 => PRED_NE,
+        1 => PRED_EQ,
+        2 => PRED_SGE,
+        3 => PRED_SGT,
+        4 => PRED_SLE,
+        5 => PRED_SLT,
+        6 => PRED_UGE,
+        7 => PRED_UGT,
+        8 => PRED_ULE,
+        9 => PRED_ULT,
+        16 => PRED_FORD,
+        17 => PRED_FUNO,
+        _ => p,
+    }
+}
+
+// C ABI argument classes
+const ARG_SCALAR = 0;
+const ARG_STRUCTREGS = 1;
+const ARG_STRUCTMEM = 2;
+
+// SysV eightbyte classes
+const CLASS_INT = 0;
+const CLASS_SSE = 1;
+
+// Sig is a call signature. Per-parameter C ABI information (Go's ArgInfo,
+// with its HFA) is in the parallel ai* lists, empty when every parameter
+// is scalar; aiHfaOff holds 4 offsets per parameter. The result's struct
+// classification is in the ret* fields.
+struct Sig {
+    List<int> params;
+    int ret;
+    bool cabi;
+    bool variadic;
+    List<int> aiClass;
+    List<int> aiSize;
+    List<int> aiC0;
+    List<int> aiC1;
+    List<int> aiAlign;
+    List<int> aiHfaN;
+    List<int> aiHfaElem;
+    List<int> aiHfaOff;
+    bool retStruct;
+    int retSize;
+    int retC0;
+    int retC1;
+    int retHfaN;
+    int retHfaElem;
+    List<int> retHfaOff;
+    bool retMem;
+}
+
+fn newSig(view List<int> params, int ret) : Sig {
+    var ps = List<int>.withCapacity(params.len());
+    for p in params { ref ps.push(p); }
+    Sig {
+        params: ps, ret: ret, cabi: false, variadic: false,
+        aiClass: List<int>(), aiSize: List<int>(), aiC0: List<int>(), aiC1: List<int>(), aiAlign: List<int>(),
+        aiHfaN: List<int>(), aiHfaElem: List<int>(), aiHfaOff: List<int>(),
+        retStruct: false, retSize: 0, retC0: 0, retC1: 0, retHfaN: 0, retHfaElem: VOID, retHfaOff: List<int>(), retMem: false,
+    }
+}
+
+impl Sig {
+    fn hasArgInfo(view self) : bool { self.aiClass.len() > 0 }
+
+    // addArgInfo appends one parameter's C ABI information.
+    fn addArgInfo(ref self, int class, int sz, int c0, int c1, int align, int hfaN, int hfaElem, view List<int> hfaOff) {
+        ref self.aiClass.push(class);
+        ref self.aiSize.push(sz);
+        ref self.aiC0.push(c0);
+        ref self.aiC1.push(c1);
+        ref self.aiAlign.push(align);
+        ref self.aiHfaN.push(hfaN);
+        ref self.aiHfaElem.push(hfaElem);
+        var i = 0;
+        while i < 4 {
+            ref self.aiHfaOff.push(if i < hfaOff.len() { hfaOff[i] } else { 0 });
+            i += 1;
+        }
+    }
+
+    fn show(view self) : str {
+        var sb = StrBuf.new();
+        ref sb.write("(");
+        var i = 0;
+        while i < self.params.len() {
+            if i > 0 { ref sb.write(", "); }
+            ref sb.write(typeName(self.params[i]));
+            i += 1;
+        }
+        if self.variadic { ref sb.write(", ..."); }
+        ref sb.write(") ");
+        ref sb.write(typeName(self.ret));
+        if self.cabi { ref sb.write(" cabi"); }
+        sb.str()
+    }
+}
+
+// hfaContiguous reports whether an HFA's members follow each other without
+// padding.
+fn hfaContiguous(int n, int elem, view List<int> offs, int base) : bool {
+    var i = 0;
+    while i < n {
+        if offs[base + i] != i * size(elem) { return false; }
+        i += 1;
+    }
+    true
+}
+
+// block kinds
+const BLOCK_PLAIN = 0;
+const BLOCK_IF = 1;
+const BLOCK_RET = 2;
+const BLOCK_UNREACHABLE = 3;
+const BLOCK_SWITCH = 4;
+
+fn blockKindName(int k) : str {
+    match k {
+        0 => "Plain",
+        1 => "If",
+        2 => "Ret",
+        3 => "Unreachable",
+        _ => "Switch",
+    }
+}
+
+// linkage
+const LINK_INTERNAL = 0;
+const LINK_EXPORT = 1;
+const LINK_IMPORT = 2;
+
+const ABI_BISMUTH = 0;
+const ABI_C = 1;
+
+// Positions pack Go's ir.Pos {File, Line, Col, Inl} into one int: file
+// (15 bits) << 48 | line (24 bits) << 24 | col (12 bits) << 12 | inl (12
+// bits). 0 is unknown.
+fn mkPos(int file, int line, int col, int inl) : int {
+    ((file & 32767) << 48) | ((line & 16777215) << 24) | ((col & 4095) << 12) | (inl & 4095)
+}
+
+fn posFile(int p) : int { (p >> 48) & 32767 }
+fn posLine(int p) : int { (p >> 24) & 16777215 }
+fn posCol(int p) : int { (p >> 12) & 4095 }
+fn posInl(int p) : int { p & 4095 }
+fn posKnown(int p) : bool { posLine(p) > 0 }
+fn withInl(int p, int inl) : int { (p & -4096) | (inl & 4095) }
+fn sameLine(int p, int q) : bool { posFile(p) == posFile(q) && posLine(p) == posLine(q) && posInl(p) == posInl(q) }
+
+// Func is a function: its signature and, unless imported, its blocks.
+struct Func {
+    str name;
+    List<int> params;
+    int ret;
+    Sig sig;
+    List<int> blocks;
+    int linkage;
+    int abi;
+    bool noReturn;
+    bool inlineHint;
+    bool noInline;
+    str lib;
+    List<bool> noAlias;
+    int pos;
+    List<str> inlCallee;
+    List<int> inlCall;
+    List<int> paramValues;
+    List<Sig> sigs;
+
+    // values
+    List<int> vOp;
+    List<int> vType;
+    List<List<int>> vArgs;
+    List<int> vBlock;
+    List<int> vAuxInt;
+    List<f64> vAuxFloat;
+    List<int> vAux2;
+    List<str> vSym;
+    List<int> vSig;
+    List<int> vPos;
+    List<int> vUses;
+
+    // blocks
+    List<int> bKind;
+    List<List<int>> bValues;
+    List<List<int>> bControls;
+    List<List<int>> bSuccs;
+    List<List<int>> bPreds;
+    List<List<int>> bSwitchVals;
+    List<int> bLikely;
+    List<int> bPos;
+
+    // debug information (filled only when it is requested)
+    List<str> dvName;
+    List<int> dvType;
+    List<int> dvPos;
+    List<int> dvParam;
+    List<int> dvSlot;
+    List<bool> dvRef;
+    List<int> dbgVar;
+    List<int> dbgVal;
+}
+
+fn emptyFunc(str name, view List<int> params, int ret) : Func {
+    var ps = List<int>.withCapacity(params.len());
+    for p in params { ref ps.push(p); }
+    Func {
+        name: name, params: ps, ret: ret, sig: newSig(params, ret), blocks: List<int>(), linkage: LINK_INTERNAL, abi: ABI_BISMUTH,
+        noReturn: false, inlineHint: false, noInline: false, lib: "", noAlias: List<bool>(), pos: 0, inlCallee: List<str>(), inlCall: List<int>(),
+        paramValues: List<int>(), sigs: List<Sig>(),
+        vOp: List<int>(), vType: List<int>(), vArgs: List<List<int>>(), vBlock: List<int>(), vAuxInt: List<int>(), vAuxFloat: List<f64>(),
+        vAux2: List<int>(), vSym: List<str>(), vSig: List<int>(), vPos: List<int>(), vUses: List<int>(),
+        bKind: List<int>(), bValues: List<List<int>>(), bControls: List<List<int>>(), bSuccs: List<List<int>>(), bPreds: List<List<int>>(),
+        bSwitchVals: List<List<int>>(), bLikely: List<int>(), bPos: List<int>(),
+        dvName: List<str>(), dvType: List<int>(), dvPos: List<int>(), dvParam: List<int>(), dvSlot: List<int>(), dvRef: List<bool>(),
+        dbgVar: List<int>(), dbgVal: List<int>(),
+    }
+}
+
+impl Func {
+    fn entry(view self) : int { self.blocks[0] }
+
+    // numValues and numBlocks bound the ids (for dense side tables).
+    fn numValues(view self) : int { self.vOp.len() }
+    fn numBlocks(view self) : int { self.bKind.len() }
+
+    fn newBlock(ref self, int kind) : int {
+        let b = self.bKind.len();
+        ref self.bKind.push(kind);
+        ref self.bValues.push(List<int>());
+        ref self.bControls.push(List<int>());
+        ref self.bSuccs.push(List<int>());
+        ref self.bPreds.push(List<int>());
+        ref self.bSwitchVals.push(List<int>());
+        ref self.bLikely.push(0);
+        ref self.bPos.push(0);
+        ref self.blocks.push(b);
+        b
+    }
+
+    // newValue creates a value with the given arguments, not yet placed in
+    // a block.
+    fn newValue(ref self, int op, int t, view List<int> args) : int {
+        let v = self.vOp.len();
+        ref self.vOp.push(op);
+        ref self.vType.push(t);
+        var as = List<int>.withCapacity(args.len());
+        for a in args {
+            ref as.push(a);
+            self.vUses[a] += 1;
+        }
+        ref self.vArgs.push(as);
+        ref self.vBlock.push(-1);
+        ref self.vAuxInt.push(0);
+        ref self.vAuxFloat.push(0.0);
+        ref self.vAux2.push(0);
+        ref self.vSym.push("");
+        ref self.vSig.push(-1);
+        ref self.vPos.push(0);
+        ref self.vUses.push(0);
+        v
+    }
+
+    fn newValue0(ref self, int op, int t) : int { ref self.newValue(op, t, List<int>()) }
+
+    fn newValue1(ref self, int op, int t, int a) : int {
+        var as = List<int>();
+        ref as.push(a);
+        ref self.newValue(op, t, as)
+    }
+
+    fn newValue2(ref self, int op, int t, int a, int b) : int {
+        var as = List<int>();
+        ref as.push(a);
+        ref as.push(b);
+        ref self.newValue(op, t, as)
+    }
+
+    fn newValue3(ref self, int op, int t, int a, int b, int c) : int {
+        var as = List<int>();
+        ref as.push(a);
+        ref as.push(b);
+        ref as.push(c);
+        ref self.newValue(op, t, as)
+    }
+
+    // append places a new value at the end of block b (Go's b.NewValue).
+    fn append(ref self, int b, int op, int t, view List<int> args) : int {
+        let v = ref self.newValue(op, t, args);
+        self.vBlock[v] = b;
+        ref self.bValues[b].push(v);
+        v
+    }
+
+    fn append0(ref self, int b, int op, int t) : int { ref self.append(b, op, t, List<int>()) }
+
+    fn append1(ref self, int b, int op, int t, int a) : int {
+        let v = ref self.newValue1(op, t, a);
+        self.vBlock[v] = b;
+        ref self.bValues[b].push(v);
+        v
+    }
+
+    fn append2(ref self, int b, int op, int t, int a, int c) : int {
+        let v = ref self.newValue2(op, t, a, c);
+        self.vBlock[v] = b;
+        ref self.bValues[b].push(v);
+        v
+    }
+
+    fn append3(ref self, int b, int op, int t, int a, int c, int d) : int {
+        let v = ref self.newValue3(op, t, a, c, d);
+        self.vBlock[v] = b;
+        ref self.bValues[b].push(v);
+        v
+    }
+
+    // insertAt inserts value v before index i in block b.
+    fn insertAt(ref self, int b, int i, int v) {
+        self.vBlock[v] = b;
+        ref self.bValues[b].push(v);
+        var j = self.bValues[b].len() - 1;
+        while j > i {
+            self.bValues[b][j] = self.bValues[b][j - 1];
+            j -= 1;
+        }
+        self.bValues[b][i] = v;
+    }
+
+    // insertNew creates a value and inserts it before index i in block b.
+    fn insertNew(ref self, int b, int i, int op, int t, view List<int> args) : int {
+        let v = ref self.newValue(op, t, args);
+        ref self.insertAt(b, i, v);
+        v
+    }
+
+    fn setControl(ref self, int b, int v) {
+        for c in self.bControls[b] { self.vUses[c] -= 1; }
+        ref self.bControls[b].clear();
+        if v >= 0 {
+            ref self.bControls[b].push(v);
+            self.vUses[v] += 1;
+        }
+    }
+
+    // control is a block's first control value (-1 for none).
+    fn control(view self, int b) : int { if self.bControls[b].len() > 0 { self.bControls[b][0] } else { -1 } }
+
+    // addEdge links b -> c.
+    fn addEdge(ref self, int b, int c) {
+        ref self.bSuccs[b].push(c);
+        ref self.bPreds[c].push(b);
+    }
+
+    fn computeUses(ref self) {
+        for b in self.blocks {
+            for v in self.bValues[b] { self.vUses[v] = 0; }
+        }
+        for b in self.blocks {
+            for v in self.bValues[b] {
+                for a in self.vArgs[v] { self.vUses[a] += 1; }
+            }
+            for c in self.bControls[b] { self.vUses[c] += 1; }
+        }
+    }
+
+    // ---------------------------------------------------------------- values
+
+    fn arg(view self, int v, int i) : int { self.vArgs[v][i] }
+    fn numArgs(view self, int v) : int { self.vArgs[v].len() }
+
+    fn setArg(ref self, int v, int i, int a) {
+        self.vUses[self.vArgs[v][i]] -= 1;
+        self.vArgs[v][i] = a;
+        self.vUses[a] += 1;
+    }
+
+    fn addArg(ref self, int v, int a) {
+        ref self.vArgs[v].push(a);
+        self.vUses[a] += 1;
+    }
+
+    // resetArgs drops all arguments (adjusting use counts).
+    fn resetArgs(ref self, int v) {
+        for a in self.vArgs[v] { self.vUses[a] -= 1; }
+        ref self.vArgs[v].clear();
+    }
+
+    fn setArgs(ref self, int v, view List<int> args) {
+        for a in args { self.vUses[a] += 1; }
+        ref self.resetArgs(v);
+        for a in args { ref self.vArgs[v].push(a); }
+    }
+
+    // reset turns v into an op without arguments or aux fields.
+    fn reset(ref self, int v, int op) {
+        ref self.resetArgs(v);
+        self.vOp[v] = op;
+        self.vAuxInt[v] = 0;
+        self.vAuxFloat[v] = 0.0;
+        self.vAux2[v] = 0;
+        self.vSym[v] = "";
+        self.vSig[v] = -1;
+    }
+
+    // becomeCopy turns v into a copy of w.
+    fn becomeCopy(ref self, int v, int w) {
+        if v == w { panic("ir: BecomeCopy of itself"); }
+        self.vUses[w] += 1;
+        ref self.reset(v, OP_COPY);
+        ref self.addArg(v, w);
+        self.vUses[w] -= 1;
+    }
+
+    fn becomeConst(ref self, int v, int x) {
+        ref self.reset(v, OP_CONST);
+        self.vAuxInt[v] = normInt(self.vType[v], x);
+    }
+
+    fn isConst(view self, int v) : bool { self.vOp[v] == OP_CONST }
+
+    // constInt is the constant normalized to the type's width (sign-extended).
+    fn constInt(view self, int v) : int { normInt(self.vType[v], self.vAuxInt[v]) }
+
+    fn constFloat(view self, int v) : f64 {
+        if self.vType[v] == F32 { return roundF32(self.vAuxFloat[v]); }
+        self.vAuxFloat[v]
+    }
+
+    fn isConstInt(view self, int v, int x) : bool {
+        self.vOp[v] == OP_CONST && isInt(self.vType[v]) && mask(self.vType[v], self.vAuxInt[v]) == mask(self.vType[v], x)
+    }
+
+    // index is v's position in its block (-1 if not placed).
+    fn index(view self, int v) : int {
+        let b = self.vBlock[v];
+        if b < 0 { return -1; }
+        var i = 0;
+        while i < self.bValues[b].len() {
+            if self.bValues[b][i] == v { return i; }
+            i += 1;
+        }
+        -1
+    }
+
+    // copyValueFields copies op, type and aux fields of src into dst.
+    fn copyValueFields(ref self, int dst, int src) {
+        self.vOp[dst] = self.vOp[src];
+        self.vType[dst] = self.vType[src];
+        self.vAuxInt[dst] = self.vAuxInt[src];
+        self.vAuxFloat[dst] = self.vAuxFloat[src];
+        self.vAux2[dst] = self.vAux2[src];
+        self.vSym[dst] = self.vSym[src];
+        self.vSig[dst] = self.vSig[src];
+        self.vPos[dst] = self.vPos[src];
+    }
+
+    // addSig stores a call signature and returns its index.
+    fn addSig(ref self, Sig s) : int {
+        ref self.sigs.push(s);
+        self.sigs.len() - 1
+    }
+
+    // ---------------------------------------------------------------- blocks
+
+    fn numPhis(view self, int b) : int {
+        var n = 0;
+        for v in self.bValues[b] {
+            if self.vOp[v] != OP_PHI { break; }
+            n += 1;
+        }
+        n
+    }
+
+    fn predIndex(view self, int b, int p) : int {
+        var i = 0;
+        while i < self.bPreds[b].len() {
+            if self.bPreds[b][i] == p { return i; }
+            i += 1;
+        }
+        -1
+    }
+
+    fn succIndex(view self, int b, int s) : int {
+        var i = 0;
+        while i < self.bSuccs[b].len() {
+            if self.bSuccs[b][i] == s { return i; }
+            i += 1;
+        }
+        -1
+    }
+
+    // removePred removes predecessor i of b and the matching phi arguments.
+    fn removePred(ref self, int b, int i) {
+        let n = self.bValues[b].len();
+        var k = 0;
+        while k < n {
+            let v = self.bValues[b][k];
+            if self.vOp[v] != OP_PHI { break; }
+            self.vUses[self.vArgs[v][i]] -= 1;
+            removeAt(ref self.vArgs[v], i);
+            k += 1;
+        }
+        removeAt(ref self.bPreds[b], i);
+    }
+
+    // removeSucc removes successor edge i of b (and b from its preds).
+    fn removeSucc(ref self, int b, int i) {
+        let s = self.bSuccs[b][i];
+        var occ = 0;
+        var j = 0;
+        while j < i {
+            if self.bSuccs[b][j] == s { occ += 1; }
+            j += 1;
+        }
+        j = 0;
+        while j < self.bPreds[s].len() {
+            if self.bPreds[s][j] == b {
+                if occ == 0 {
+                    ref self.removePred(s, j);
+                    break;
+                }
+                occ -= 1;
+            }
+            j += 1;
+        }
+        removeAt(ref self.bSuccs[b], i);
+        if self.bKind[b] == BLOCK_SWITCH && i < self.bSwitchVals[b].len() { removeAt(ref self.bSwitchVals[b], i); }
+    }
+
+    // edgePredIndex is the index in the successor's preds of b's edge i.
+    fn edgePredIndex(view self, int b, int i) : int {
+        let s = self.bSuccs[b][i];
+        var occ = 0;
+        var j = 0;
+        while j < i {
+            if self.bSuccs[b][j] == s { occ += 1; }
+            j += 1;
+        }
+        j = 0;
+        while j < self.bPreds[s].len() {
+            if self.bPreds[s][j] == b {
+                if occ == 0 { return j; }
+                occ -= 1;
+            }
+            j += 1;
+        }
+        -1
+    }
+
+    // redirectSucc points b's edge i at n (dropping the old target's phi
+    // arguments for it; n's phis must be extended by the caller).
+    fn redirectSucc(ref self, int b, int i, int n) {
+        let old = self.bSuccs[b][i];
+        let j = self.edgePredIndex(b, i);
+        ref self.removePred(old, j);
+        self.bSuccs[b][i] = n;
+        ref self.bPreds[n].push(b);
+    }
+
+    fn removeValue(ref self, int b, int v) {
+        var i = 0;
+        while i < self.bValues[b].len() {
+            if self.bValues[b][i] == v {
+                removeAt(ref self.bValues[b], i);
+                ref self.resetArgs(v);
+                self.vBlock[v] = -1;
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    fn resetBlock(ref self, int b, int kind) {
+        ref self.setControl(b, -1);
+        self.bKind[b] = kind;
+        ref self.bSwitchVals[b].clear();
+        self.bLikely[b] = 0;
+    }
+
+    fn removeBlock(ref self, int b) {
+        while self.bSuccs[b].len() > 0 { ref self.removeSucc(b, self.bSuccs[b].len() - 1); }
+        ref self.setControl(b, -1);
+        for v in self.bValues[b] {
+            ref self.resetArgs(v);
+            self.vBlock[v] = -1;
+        }
+        ref self.bValues[b].clear();
+        var i = 0;
+        while i < self.blocks.len() {
+            if self.blocks[i] == b {
+                removeAt(ref self.blocks, i);
+                break;
+            }
+            i += 1;
+        }
+    }
+
+    // ---------------------------------------------------------------- constants
+
+    // constIntValue makes an integer constant in the entry block (Go's
+    // Func.ConstInt).
+    fn constIntValue(ref self, int t, int x) : int {
+        let v = ref self.newValue0(OP_CONST, t);
+        self.vAuxInt[v] = normInt(t, x);
+        let e = self.entry();
+        ref self.insertAt(e, self.numPhis(e), v);
+        v
+    }
+
+    fn constFloatValue(ref self, int t, f64 x) : int {
+        let v = ref self.newValue0(OP_CONST, t);
+        self.vAuxFloat[v] = if t == F32 { roundF32(x) } else { x };
+        let e = self.entry();
+        ref self.insertAt(e, self.numPhis(e), v);
+        v
+    }
+
+    // addInlines records that callee's values are inlined at call and
+    // returns the base to add to inlined positions' inline indexes: an
+    // inlined value's Inl becomes remap(Inl) = base + Inl (Go's closure).
+    fn addInlines(ref self, view Func callee, int call) : int {
+        ref self.inlCallee.push(callee.name);
+        ref self.inlCall.push(call);
+        let site = self.inlCallee.len();
+        var j = 0;
+        while j < callee.inlCallee.len() {
+            var c = callee.inlCall[j];
+            let ci = posInl(c);
+            c = withInl(c, if ci >= 0 && ci <= j { site + ci } else { site });
+            ref self.inlCallee.push(callee.inlCallee[j]);
+            ref self.inlCall.push(c);
+            j += 1;
+        }
+        site
+    }
+}
+
+// remapInl maps a callee position's inline index into the caller after
+// addInlines returned site (Go's remap: 0 -> site, j+1 -> site + j + 1).
+fn remapInl(int p, int site, int calleeInlines) : int {
+    let i = posInl(p);
+    if i >= 0 && i <= calleeInlines { return withInl(p, site + i); }
+    withInl(p, site)
+}
+
+fn removeAt(ref List<int> xs, int i) {
+    var j = i;
+    while j + 1 < xs.len() {
+        xs[j] = xs[j + 1];
+        j += 1;
+    }
+    ref xs.truncate(xs.len() - 1);
+}
+
+// normInt sign-extends x from the width of t.
+fn normInt(int t, int x) : int {
+    if t == I1 { return x & 1; }
+    if t == I8 { return ((x & 255) ^ 128) - 128; }
+    if t == I16 { return ((x & 65535) ^ 32768) - 32768; }
+    if t == I32 { return ((x & 4294967295) ^ 2147483648) - 2147483648; }
+    x
+}
+
+// mask keeps the low bits of x that type t holds (as Go's Mask on uint64).
+fn mask(int t, int x) : int {
+    if t == I1 { return x & 1; }
+    if t == I8 { return x & 255; }
+    if t == I16 { return x & 65535; }
+    if t == I32 { return x & 4294967295; }
+    x
+}
+
+// roundF32 rounds an f64 to the nearest f32 (float64(float32(x))).
+fn roundF32(f64 x) : f64 {
+    let b = core.bitcast<int>(x);
+    let b32 = f64BitsToF32Bits(b);
+    core.bitcast<f64>(f32BitsToF64Bits(b32))
+}
+
+fn float64Bits(f64 x) : int { core.bitcast<int>(x) }
+fn float32Bits(f64 x) : int { f64BitsToF32Bits(core.bitcast<int>(x)) }
+fn floatEq(f64 a, f64 b) : bool { core.bitcast<int>(a) == core.bitcast<int>(b) }
+
+// f64BitsToF32Bits rounds f64 bits to the nearest f32's bits (round to
+// nearest even, like float32(x)).
+fn f64BitsToF32Bits(int b) : int {
+    let sign = (b >> 63) & 1;
+    let e = (b >> 52) & 2047;
+    let m = b & 4503599627370495;
+    if e == 2047 {
+        return (sign << 31) | 2139095040 | (if m != 0 { 4194304 | (m >> 29) } else { 0 });
+    }
+    if e == 0 && m == 0 { return sign << 31; }
+    var exp = e - 1023 + 127;
+    let mant = if e == 0 { m << 1 } else { m | 4503599627370496 };
+    var shift = 29;
+    if exp <= 0 {
+        shift = 29 + 1 - exp;
+        exp = 0;
+    }
+    if shift > 60 { return sign << 31; }
+    let keep = mant >> shift;
+    let rest = mant & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    var r = keep;
+    if rest > half || (rest == half && (keep & 1) == 1) { r += 1; }
+    if exp == 0 { return (sign << 31) | r; }
+    if r >= 16777216 {
+        r = r >> 1;
+        exp += 1;
+    }
+    if exp >= 255 { return (sign << 31) | 2139095040; }
+    (sign << 31) | (exp << 23) | (r & 8388607)
+}
+
+// f32BitsToF64Bits widens f32 bits to the f64 with the same value.
+fn f32BitsToF64Bits(int b) : int {
+    let sign = (b >> 31) & 1;
+    let e = (b >> 23) & 255;
+    var m = b & 8388607;
+    if e == 255 { return (sign << 63) | (2047 << 52) | (m << 29); }
+    if e == 0 {
+        if m == 0 { return sign << 63; }
+        // subnormal: normalize
+        var exp = -126;
+        while m & 8388608 == 0 {
+            m = m << 1;
+            exp -= 1;
+        }
+        m = m & 8388607;
+        return (sign << 63) | ((exp + 1023) << 52) | (m << 29);
+    }
+    (sign << 63) | ((e - 127 + 1023) << 52) | (m << 29)
+}
+
+// Global is a data object. hasData false with size > 0 is zero-filled
+// (bss); relocations write the address of a symbol (plus an addend) at an
+// offset.
+struct Global {
+    str name;
+    List<u8> data;
+    bool hasData;
+    int size;
+    int align;
+    bool readOnly;
+    List<int> relOff;
+    List<str> relSym;
+    List<int> relAddend;
+    int linkage;
+    str lib;
+}
+
+fn newGlobal(str name, int sz, int align) : Global {
+    Global {
+        name: name, data: List<u8>(), hasData: false, size: sz, align: align, readOnly: false,
+        relOff: List<int>(), relSym: List<str>(), relAddend: List<int>(), linkage: LINK_INTERNAL, lib: "",
+    }
+}
+
+// Module is a compiled program: functions, globals, the shared libraries
+// it needs and the symbol of the Bismuth main function.
+struct Module {
+    List<Func> funcs;
+    List<Global> globals;
+    List<str> libs;
+    str entry;
+    util.StrMap funcIdx;
+    util.StrMap globalIdx;
+    // source file names of positions (Go's process-wide FileIndex table):
+    // index 0 is the unknown file
+    List<str> files;
+    util.StrMap fileIdx;
+}
+
+fn newModule() : Module {
+    var files = List<str>();
+    ref files.push("");
+    Module { funcs: List<Func>(), globals: List<Global>(), libs: List<str>(), entry: "", funcIdx: util.StrMap.new(), globalIdx: util.StrMap.new(), files: files, fileIdx: util.StrMap.new() }
+}
+
+impl Module {
+    // fileIndex is the index of a source file name in the file table.
+    fn fileIndex(ref self, str name) : int {
+        let have = self.fileIdx.get(name);
+        if have >= 0 { return have; }
+        let i = self.files.len();
+        ref self.files.push(name);
+        ref self.fileIdx.put(name, i);
+        i
+    }
+
+    fn fileName(view self, int i) : str { if i <= 0 || i >= self.files.len() { "" } else { self.files[i] } }
+
+    // posString renders a position as Go's Pos.String does.
+    fn posString(view self, int p) : str {
+        if p == 0 { return ""; }
+        var s = "{self.fileName(posFile(p))}:{posLine(p)}:{posCol(p)}";
+        if posInl(p) != 0 { s = "{s} inl={posInl(p)}"; }
+        s
+    }
+
+    // funcIndex is the index of the function named name (-1 for none).
+    fn funcIndex(view self, view str name) : int { self.funcIdx.get(name) }
+
+    fn globalIndex(view self, view str name) : int { self.globalIdx.get(name) }
+
+    // newFunc adds a function definition with the given signature; its
+    // entry block holds one OpParam per parameter.
+    fn newFunc(ref self, str name, view List<int> params, int ret) : int {
+        var f = emptyFunc(name, params, ret);
+        let entry = ref f.newBlock(BLOCK_PLAIN);
+        var i = 0;
+        while i < params.len() {
+            let p = ref f.append0(entry, OP_PARAM, params[i]);
+            f.vAuxInt[p] = i;
+            ref f.paramValues.push(p);
+            i += 1;
+        }
+        let id = self.funcs.len();
+        ref self.funcs.push(f);
+        ref self.funcIdx.put(name, id);
+        id
+    }
+
+    // importFunc declares an external function from a shared library.
+    fn importFunc(ref self, str name, Sig sig, str lib) : int {
+        let have = self.funcIdx.get(name);
+        if have >= 0 { return have; }
+        var f = emptyFunc(name, sig.params, sig.ret);
+        f.sig = sig;
+        f.linkage = LINK_IMPORT;
+        f.abi = ABI_C;
+        f.lib = lib;
+        let id = self.funcs.len();
+        ref self.funcs.push(f);
+        ref self.funcIdx.put(name, id);
+        id
+    }
+
+    fn addGlobal(ref self, Global g) : int {
+        let id = self.globals.len();
+        ref self.globalIdx.put(g.name, id);
+        ref self.globals.push(g);
+        id
+    }
+
+    // reindex rebuilds the name indexes after functions or globals were
+    // removed or reordered.
+    fn reindex(ref self) {
+        self.funcIdx = util.StrMap.new();
+        var i = 0;
+        while i < self.funcs.len() {
+            ref self.funcIdx.put(self.funcs[i].name, i);
+            i += 1;
+        }
+        self.globalIdx = util.StrMap.new();
+        i = 0;
+        while i < self.globals.len() {
+            ref self.globalIdx.put(self.globals[i].name, i);
+            i += 1;
+        }
+    }
+}
+
+// libFile is the file a library named without an extension stands for on
+// the target OS (Go's LibFile).
+fn libFile(view str os, str lib) : str {
+    if lib == "" || hasAny(lib, "./\\") { return lib; }
+    if os == "windows" {
+        if lib == "c" || lib == "m" { return "ucrtbase.dll"; }
+        return "{lowerAscii(lib)}.dll";
+    }
+    if os == "darwin" {
+        if lib == "c" || lib == "m" || lib == "System" { return "/usr/lib/libSystem.B.dylib"; }
+        return "lib{lib}.dylib";
+    }
+    if lib == "c" { return "libc.so.6"; }
+    if lib == "m" { return "libm.so.6"; }
+    "lib{lib}.so"
+}
+
+fn hasAny(view str s, view str chars) : bool {
+    var i = 0;
+    while i < s.len() {
+        var j = 0;
+        while j < chars.len() {
+            if s.byteAt(i) == chars.byteAt(j) { return true; }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn lowerAscii(view str s) : str {
+    var sb = StrBuf.new();
+    var i = 0;
+    while i < s.len() {
+        let b = s.byteAt(i);
+        if b >= 65 && b <= 90 { ref sb.writeByte(b + 32); } else { ref sb.writeByte(b); }
+        i += 1;
+    }
+    sb.str()
+}

@@ -1,0 +1,2183 @@
+// ccall: call checking and method lookup (a port of check_call.go).
+//
+// Go's mcand list becomes Cands (parallel lists), sigInfo becomes SigInfo,
+// the precheck map[Expr]Type a util.IntMap (node -> type), and the global
+// maps awaitDirect and argPos the node flags NF_AWAITDIRECT and NF_ARGPOS.
+// implTargetCache lives in the type intern table under "@implTarget:<id>".
+
+import checker;
+import types;
+import ast;
+import util;
+import cexpr;
+import cstmt;
+import cconst;
+import cvirt;
+import cserde;
+import cnarrow;
+import cimport;
+
+// awaitDirect (calls directly under await or spawn) and argPos (calls that
+// are direct call arguments), Go's global maps, as node flags in c.nFlags
+const NF_AWAITDIRECT = 4096;
+const NF_ARGPOS = 8192;
+
+// ---------------- method lookup ----------------
+
+// Cands is a list of method candidates (Go's []mcand): the function, the
+// impl environment and the base struct an inherited method is declared on
+// (-1: the type the method was looked up on).
+struct Cands {
+    List<int> fd;
+    List<int> env;
+    List<int> owner;
+}
+
+// candsFlat lists candidates as fd, env, owner triples.
+fn candsFlat(view Cands cs) : List<int> {
+    var out = List<int>();
+    var i = 0;
+    while i < cs.fd.len() {
+        ref out.push(cs.fd[i]);
+        ref out.push(cs.env[i]);
+        ref out.push(cs.owner[i]);
+        i += 1;
+    }
+    out
+}
+
+fn newCands() : Cands { Cands { fd: List<int>(), env: List<int>(), owner: List<int>() } }
+
+fn addCand(ref Cands r, int fd, int env, int owner) {
+    ref r.fd.push(fd);
+    ref r.env.push(env);
+    ref r.owner.push(owner);
+}
+
+// selfFor is the receiver type candidate i is instantiated with: the base
+// that declares an inherited method, else the receiver's own type.
+fn selfFor(view Cands cs, int i, int t) : int {
+    if cs.owner[i] >= 0 { return cs.owner[i]; }
+    t
+}
+
+// boundsOf lists the bound names of an N_TYPEPARAM node.
+fn boundsOf(view checker.Checker c, int tp) : List<str> {
+    var out = List<str>();
+    var i = 0;
+    while i < c.tr.count(tp) {
+        ref out.push(c.tr.s[c.tr.kid(tp, i)]);
+        i += 1;
+    }
+    out
+}
+
+// matchImpl returns the environment binding impl id's type parameters so
+// that it applies to t; c.outOk says whether it does.
+fn matchImpl(ref checker.Checker c, int id, int t) : int {
+    if c.tr.kind[id] == ast.N_IMPL {
+        let tn = c.tr.a[id];
+        if c.tr.kind[tn] == ast.N_TNAME && c.tnMod(tn) == "" && c.tr.count2(tn) == 0 {
+            let tname = c.tnName(tn);
+            let names = c.typeParamNames(id);
+            let nodes = c.typeParamNodes(id);
+            var k = 0;
+            while k < names.len() {
+                if names[k] == tname {
+                    var bounds = List<str>();
+                    if k < nodes.len() { bounds = boundsOf(c, nodes[k]); }
+                    for b in bounds {
+                        if !ref c.satisfies(t, b) {
+                            c.outOk = false;
+                            return -1;
+                        }
+                    }
+                    // blanket impls apply to primitives only (no accidental matches)
+                    let tk = c.ty.kind[t];
+                    if tk != types.T_PRIM && tk != types.T_RANGED && tk != types.T_DISTINCT {
+                        if bounds.len() == 0 || bounds[0] != "Any" {
+                            c.outOk = false;
+                            return -1;
+                        }
+                    }
+                    let e = ref c.newEnv();
+                    ref c.envSet(e, tname, t);
+                    c.outOk = true;
+                    return e;
+                }
+                k += 1;
+            }
+        }
+    }
+    let saveMod = c.mod;
+    let saveEnv = c.env;
+    let saveScope = c.scope;
+    let saveSelf = c.selfType;
+    c.mod = c.modOf(id);
+    c.scope = -1;
+    c.selfType = -1;
+    if c.typeParamCount(id) == 0 {
+        let key = "@implTarget:{id}";
+        var tgt = c.ty.intern.get(key);
+        if tgt < 0 {
+            c.env = -1;
+            tgt = ref c.implSelfType(id);
+            ref c.ty.intern.put(key, tgt);
+        }
+        c.mod = saveMod;
+        c.env = saveEnv;
+        c.scope = saveScope;
+        c.selfType = saveSelf;
+        let e = ref c.newEnv();
+        c.outOk = tgt == t;
+        return e;
+    }
+    let names = c.typeParamNames(id);
+    c.env = cexpr.placeholderEnv(ref c, names, -1);
+    let tmpl = ref c.implSelfType(id);
+    let env = ref c.newEnv();
+    var ok = ref c.unify(tmpl, t, env);
+    if ok {
+        for n in names {
+            if c.envGet(env, n) < 0 { ok = false; }
+        }
+    }
+    c.mod = saveMod;
+    c.env = saveEnv;
+    c.scope = saveScope;
+    c.selfType = saveSelf;
+    c.outOk = ok;
+    if !ok { return -1; }
+    env
+}
+
+fn methodCandidates(ref checker.Checker c, int t, str name) : Cands {
+    var r = newCands();
+    let h = if t >= 0 { c.headOf(t) } else { "" };
+    if h != "" {
+        let mi = c.methodEntries(h, name);
+        if mi >= 0 {
+            var i = 0;
+            while i < c.methodImpls[mi].len() {
+                let env = matchImpl(ref c, c.methodImpls[mi][i], t);
+                if c.outOk { addCand(ref r, c.methodFns[mi][i], env, -1); }
+                i += 1;
+            }
+        }
+    }
+    if r.fd.len() == 0 {
+        // methods (with self) inherited from the structs t extends
+        if t >= 0 && c.ty.kind[t] == types.T_STRUCT {
+            ref c.resolveStruct(t);
+            var b = c.ty.sBase[c.ty.info[t]];
+            while b >= 0 && r.fd.len() == 0 {
+                let mi = c.ownMethods(b, name);
+                if mi >= 0 {
+                    var i = 0;
+                    while i < c.methodFns[mi].len() {
+                        let fd = c.methodFns[mi][i];
+                        if c.hasSelf(fd) { addCand(ref r, fd, ref c.newEnv(), b); }
+                        i += 1;
+                    }
+                }
+                b = c.ty.sBase[c.ty.info[b]];
+            }
+        }
+    }
+    if r.fd.len() == 0 {
+        let mi = c.methodEntries("*blanket", name);
+        if mi >= 0 {
+            var i = 0;
+            while i < c.methodImpls[mi].len() {
+                let env = matchImpl(ref c, c.methodImpls[mi][i], t);
+                if c.outOk { addCand(ref r, c.methodFns[mi][i], env, -1); }
+                i += 1;
+            }
+        }
+    }
+    r
+}
+
+fn hasMethodNamed(ref checker.Checker c, int t, str name) : bool {
+    methodCandidates(ref c, t, name).fd.len() > 0
+}
+
+// findMethodQuiet finds a non-generic method with self on t.
+fn findMethodQuiet(ref checker.Checker c, int t, str name) : int {
+    let cs = methodCandidates(ref c, t, name);
+    var i = 0;
+    while i < cs.fd.len() {
+        let fd = cs.fd[i];
+        if c.typeParamCount(fd) == 0 && c.hasSelf(fd) {
+            return ref c.instFn(fd, cs.env[i], selfFor(cs, i, t), fd);
+        }
+        i += 1;
+    }
+    -1
+}
+
+fn findMethod(ref checker.Checker c, int t, str name, int node) : int {
+    findMethodQuiet(ref c, t, name)
+}
+
+// checkPrivMethod rejects a call to a `priv fn` method or static function
+// from outside the module that declares it, as for private fields.
+fn checkPrivMethod(ref checker.Checker c, int fd, int t, int p) {
+    let fm = c.modOf(fd);
+    if c.tr.f[fd] & ast.FN_PRIV != 0 && fm >= 0 && c.mod >= 0 && fm != c.mod {
+        ref c.errf(p, "{c.typeStr(t)}.{c.tr.s[fd]} is private to module {c.mName[fm]}");
+    }
+}
+
+// ---------------- calls ----------------
+
+// call arguments: an N_NAMEDARG carries a name; `ref x` (not a ref-marked
+// call) passes a reference, as Go's parser sets Arg.Ref and unwraps X.
+
+fn argName(view checker.Checker c, int a) : str {
+    if c.tr.kind[a] == ast.N_NAMEDARG { return c.tr.s[a]; }
+    ""
+}
+
+fn argRaw(view checker.Checker c, int a) : int {
+    if c.tr.kind[a] == ast.N_NAMEDARG { return c.tr.a[a]; }
+    a
+}
+
+fn argRef(view checker.Checker c, int a) : bool {
+    let x = argRaw(c, a);
+    c.tr.kind[x] == ast.N_REF && c.tr.a[x] >= 0 && c.tr.kind[c.tr.a[x]] != ast.N_CALL
+}
+
+fn argX(view checker.Checker c, int a) : int {
+    let x = argRaw(c, a);
+    if argRef(c, a) { return c.tr.a[x]; }
+    x
+}
+
+// callArg is the expression of call's i-th argument (Go's call.Args[i].X).
+fn callArg(view checker.Checker c, int call, int i) : int { argX(c, c.tr.kid(call, i)) }
+
+fn refMarked(view checker.Checker c, int call) : bool { c.tr.f[call] & 1 != 0 }
+
+fn checkCall(ref checker.Checker c, int call, int want) : int {
+    let t = checkCall1(ref c, call, want);
+    let fi = c.nInst[call];
+    if fi >= 0 && c.tr.f[c.fiDecl[fi]] & ast.FN_ASYNC != 0 && !c.hasFlag(call, checker.NF_LAZYTASK) {
+        if !c.hasFlag(call, NF_AWAITDIRECT) && !c.hasFlag(call, NF_ARGPOS) {
+            ref c.errf(call, "call to async fn {c.tr.s[c.fiDecl[fi]]} must be awaited or spawned (await f(...) / spawn f(...))");
+        }
+    }
+    t
+}
+
+fn checkCall1(ref checker.Checker c, int call, int want) : int {
+    var i = 0;
+    while i < c.tr.count(call) {
+        let ax = callArg(c, call, i);
+        if c.tr.kind[ax] == ast.N_CALL { ref c.setFlag(ax, NF_ARGPOS); }
+        i += 1;
+    }
+    let fnx = c.tr.a[call];
+    let fk = c.tr.kind[fnx];
+    if fk == ast.N_NAME {
+        let name = c.tr.s[fnx];
+        let tp = c.envGet(c.env, name);
+        if tp >= 0 {
+            ref c.setTy(fnx, ref c.ty.mkTypeVal(tp));
+            return typeCall(ref c, call, tp, want);
+        }
+        let s = c.lookupIn(c.curScope(), name);
+        if s < 0 {
+            ref c.errf(fnx, "undefined function {name}{c.stdHint(name)}");
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
+        c.nSym[fnx] = s;
+        let sk = c.syKind[s];
+        if sk == checker.S_FUNC {
+            return callDecl(ref c, call, c.syFn[s], -1, -1, want);
+        }
+        if sk == checker.S_TYPE {
+            var targs = List<int>();
+            var j = 0;
+            while j < c.tr.count2(call) {
+                ref targs.push(ref c.resolveType(c.tr.kid2(call, j)));
+                j += 1;
+            }
+            var t = ref c.typeFromSym(s, targs, fnx);
+            c.tr.lcount2[call] = 0; // they belonged to the type
+            if targs.len() == 0 {
+                let d = c.syTypeDecl[s];
+                if d >= 0 && c.tr.kind[d] == ast.N_STRUCT && c.typeParamCount(d) > 0 {
+                    // List() with expected List<T>
+                    let w = cexpr.unwrapWant(c, want);
+                    if w >= 0 && c.ty.kind[w] == types.T_STRUCT && c.ty.n[w] == d {
+                        t = w;
+                    } else {
+                        ref c.errf(fnx, "{c.tr.s[d]} needs type arguments: {c.tr.s[d]}<...>()");
+                        return types.K_VOID;
+                    }
+                }
+            }
+            ref c.setTy(fnx, ref c.ty.mkTypeVal(t));
+            return typeCall(ref c, call, t, want);
+        }
+        if sk == checker.S_VAR {
+            cexpr.check(ref c, fnx, -1);
+            return closureCall(ref c, call, fnx);
+        }
+        if sk == checker.S_BUILTIN {
+            ref c.errf(fnx, "{name} is a module");
+            return types.K_VOID;
+        }
+        ref c.errf(fnx, "{name} is not callable");
+        return types.K_VOID;
+    }
+    if fk == ast.N_FIELD { return memberCall(ref c, call, fnx, want); }
+    if fk == ast.N_ENUMSHORT {
+        let w = cexpr.unwrapWant(c, want);
+        if w < 0 || c.ty.kind[w] != types.T_ENUM {
+            ref c.errf(fnx, "cannot infer the enum for .{c.tr.s[fnx]}(...)");
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
+        ref c.resolveEnum(w);
+        let vr = c.ty.variant(w, c.tr.s[fnx]);
+        if vr < 0 {
+            ref c.errf(fnx, "{c.typeStr(w)} has no variant {c.tr.s[fnx]}");
+            return w;
+        }
+        c.nRef[fnx] = vr;
+        return variantCall(ref c, call, vr);
+    }
+    if fk == ast.N_TYPEEXPR {
+        let t = ref c.resolveType(c.tr.a[fnx]);
+        ref c.setTy(fnx, ref c.ty.mkTypeVal(t));
+        return typeCall(ref c, call, t, want);
+    }
+    let ft = cexpr.check(ref c, fnx, -1);
+    if ft >= 0 && (c.ty.kind[ft] == types.T_FUNC || c.ty.kind[ft] == types.T_CFN) {
+        return closureCall(ref c, call, fnx);
+    }
+    ref c.errf(call, "{c.typeStr(ft)} is not callable");
+    checkArgsLoose(ref c, call);
+    types.K_VOID
+}
+
+fn checkArgsLoose(ref checker.Checker c, int call) {
+    var i = 0;
+    while i < c.tr.count(call) {
+        cexpr.check(ref c, callArg(c, call, i), -1);
+        i += 1;
+    }
+}
+
+// cfnCall calls through a C function pointer, which needs unsafe: nothing
+// checks that the address really is such a function.
+fn cfnCall(ref checker.Checker c, int call, int callee, int ft) : int {
+    if c.unsafeN == 0 {
+        ref c.errf(call, "calling a C function pointer requires unsafe");
+    }
+    c.nKind[call] = checker.CK_CFN;
+    c.nRef3[call] = callee;
+    var si = newSig();
+    si.ret = c.ty.elem[ft];
+    si.variadic = c.ty.flags[ft] & types.CF_VARIADIC != 0;
+    var i = 0;
+    while i < c.ty.listLen(ft) {
+        ref si.ptypes.push(ast.M_VALUE);
+        ref si.ptypes.push(c.ty.listAt(ft, i));
+        ref si.names.push("");
+        ref si.defaults.push(-1);
+        i += 1;
+    }
+    let inf = ref c.newEnv();
+    bindArgs(ref c, call, si, inf);
+    c.ty.elem[ft]
+}
+
+fn closureCall(ref checker.Checker c, int call, int callee) : int {
+    let ct = c.tyOf(callee);
+    if ct >= 0 && c.ty.kind[ct] == types.T_CFN {
+        return cfnCall(ref c, call, callee, ct);
+    }
+    if ct < 0 || c.ty.kind[ct] != types.T_FUNC {
+        ref c.errf(call, "{c.typeStr(ct)} is not callable");
+        checkArgsLoose(ref c, call);
+        return types.K_VOID;
+    }
+    c.nKind[call] = checker.CK_CLOSURE;
+    c.nRef3[call] = callee;
+    var si = newSig();
+    si.ptypes = c.ty.listOf(ct);
+    si.ret = c.ty.elem[ct];
+    var i = 0;
+    while i < c.ty.listLen(ct) / 2 {
+        ref si.names.push("");
+        ref si.defaults.push(-1);
+        i += 1;
+    }
+    let inf = ref c.newEnv();
+    bindArgs(ref c, call, si, inf);
+    c.ty.elem[ct]
+}
+
+fn memberCall(ref checker.Checker c, int call, int m, int want) : int {
+    let x0 = c.tr.a[m];
+    let name = c.tr.s[m];
+    if c.tr.kind[x0] == ast.N_NAME && c.tr.s[x0] == "super" && c.lookupIn(c.curScope(), "super") < 0 {
+        return superCall(ref c, call, m, want);
+    }
+    let xt = cexpr.check(ref c, x0, -1);
+    let xk = c.ty.kind[xt];
+    if xk == types.T_MODULE {
+        let md = c.ty.n[xt];
+        let s = c.scopeGet(c.mScope[md], name);
+        if s < 0 || (c.syPriv[s] && md != c.mod) {
+            ref c.errf(m, "module {c.mName[md]} has no public function {name}");
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
+        c.nKind[m] = checker.MK_MODULE;
+        c.nSym[m] = s;
+        if c.syKind[s] == checker.S_FUNC {
+            return callDecl(ref c, call, c.syFn[s], -1, -1, want);
+        }
+        if c.syKind[s] == checker.S_TYPE {
+            var targs = List<int>();
+            var j = 0;
+            while j < c.tr.count2(call) {
+                ref targs.push(ref c.resolveType(c.tr.kid2(call, j)));
+                j += 1;
+            }
+            let t = ref c.typeFromSym(s, targs, m);
+            ref c.setTy(m, ref c.ty.mkTypeVal(t));
+            c.tr.lcount2[call] = 0;
+            return typeCall(ref c, call, t, want);
+        }
+        ref c.errf(m, "{c.mName[md]}.{name} is not callable");
+        return types.K_VOID;
+    }
+    if xk == types.T_CMOD {
+        return cimport.cCall(ref c, call, m, c.ty.n[xt]);
+    }
+    if xk == types.T_INTRMOD {
+        let iname = c.ty.name[xt];
+        if iname == "core" && !isCoreIntrinsic(name) {
+            let cm = ref c.loadStd("{checker.STD_ROOT}.core");
+            if cm >= 0 && c.scopeGet(c.mScope[cm], name) >= 0 {
+                ref c.setTy(x0, ref c.ty.mkModule(cm));
+                return memberCall(ref c, call, m, want);
+            }
+        }
+        return intrinsicCall(ref c, call, iname, name, want);
+    }
+    if xk == types.T_TYPEVAL {
+        return staticCall(ref c, call, m, c.ty.elem[xt], want);
+    }
+    var recv = xt;
+    if c.tr.f[m] & 1 != 0 {
+        if !c.ty.isNullable(xt) {
+            ref c.errf(m, "?. needs a nullable value; {c.typeStr(xt)} is never null");
+        } else {
+            recv = c.ty.elem[xt];
+            ref c.setFlag(call, checker.NF_SAFE);
+        }
+    } else if c.ty.isNullable(xt) {
+        let el = c.ty.elem[xt];
+        if hasMethodNamed(ref c, el, name) || name == "str" {
+            ref c.errf(m, "{cexpr.exprName(c, x0)} may be null: use ?.{name}(...) or check it against null first");
+            recv = el;
+        }
+    }
+    if recv == types.K_UINT || recv == types.K_UFLOAT {
+        recv = cstmt.defaultType(ref c, x0, recv);
+    }
+    let t = methodCall(ref c, call, m, recv, want);
+    if c.hasFlag(call, checker.NF_SAFE) && t != types.K_VOID {
+        return ref c.ty.mkNullable(t);
+    }
+    t
+}
+
+// superCall resolves super.name(args) in a method of a struct that
+// extends another: the base's method, called on self without dispatch.
+fn superCall(ref checker.Checker c, int call, int m, int want) : int {
+    let sx = ref c.tr.node(ast.N_SELF, c.tr.pos[c.tr.a[m]]);
+    ref c.grow();
+    var st = -1;
+    if c.lookupIn(c.curScope(), "self") >= 0 {
+        c.tr.a[m] = sx;
+        let t = cexpr.check(ref c, sx, -1);
+        if t >= 0 && c.ty.kind[t] == types.T_STRUCT { st = t; }
+    }
+    if st < 0 || c.ty.sBase[c.ty.info[st]] < 0 {
+        ref c.errf(sx, "super is only valid in methods of a struct that extends another");
+        checkArgsLoose(ref c, call);
+        return types.K_VOID;
+    }
+    ref c.setFlag(call, checker.NF_SUPER);
+    let base = c.ty.sBase[c.ty.info[st]];
+    let name = c.tr.s[m];
+    let sc = selfCands(ref c, base, name);
+    var cands = newCands();
+    var i = 0;
+    while i < sc.fd.len() {
+        var owner = sc.owner[i];
+        if owner < 0 { owner = base; }
+        addCand(ref cands, sc.fd[i], sc.env[i], owner);
+        i += 1;
+    }
+    if cands.fd.len() == 0 {
+        ref c.errf(m, "{c.typeStr(base)} has no method {name}");
+        checkArgsLoose(ref c, call);
+        return types.K_VOID;
+    }
+    i = 0;
+    while i < cands.fd.len() {
+        let fd = cands.fd[i];
+        if c.tr.b[fd] < 0 && c.tr.f[fd] & ast.FN_VIRTUAL != 0 {
+            ref c.errf(m, "{c.typeStr(cands.owner[i])}.{name} is required and has no body to call");
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
+        i += 1;
+    }
+    callCands(ref c, call, cands, st, m, want)
+}
+
+// methodCall resolves recv.name(args).
+fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int {
+    let name = c.tr.s[m];
+    let cands = selfCands(ref c, recv, name);
+    if cands.fd.len() == 0 {
+        // field holding a function
+        if recv >= 0 && c.ty.kind[recv] == types.T_STRUCT {
+            ref c.resolveStruct(recv);
+            let f = c.ty.field(recv, name);
+            if f >= 0 {
+                let ft = c.ty.fType[f];
+                if c.ty.kind[ft] == types.T_CFN {
+                    c.nKind[m] = checker.MK_FIELD;
+                    c.nRef[m] = f;
+                    ref c.setTy(m, ft);
+                    return closureCall(ref c, call, m);
+                }
+                if c.ty.kind[ft] == types.T_FUNC {
+                    c.nKind[m] = checker.MK_FIELD;
+                    c.nRef[m] = f;
+                    ref c.setTy(m, ft);
+                    return closureCall(ref c, call, m);
+                }
+            }
+        }
+        // universal builtins
+        let bt = builtinMethod(ref c, call, m, recv, want);
+        if c.outOk { return bt; }
+        // smart pointer / slice fallbacks
+        for via in ["deref", "asSlice"] {
+            let vf = findMethodQuiet(ref c, recv, via);
+            if vf < 0 { continue; }
+            var inner = c.fiRet[vf];
+            if c.ty.kind[inner] == types.T_PTR && via == "deref" {
+                inner = c.ty.elem[inner];
+            } else if via == "deref" {
+                continue;
+            }
+            if selfCands(ref c, inner, name).fd.len() > 0 || isBuiltinMethodName(c, inner, name) {
+                var rv = c.l3(call);
+                ref rv.push(vf);
+                ref c.setL3(call, rv);
+                return methodCall(ref c, call, m, inner, want);
+            }
+        }
+        ref c.errf(m, "{c.typeStr(recv)} has no method {name}");
+        checkArgsLoose(ref c, call);
+        return types.K_VOID;
+    }
+    callCands(ref c, call, cands, recv, m, want)
+}
+
+fn selfCands(ref checker.Checker c, int t, str name) : Cands {
+    let all = methodCandidates(ref c, t, name);
+    var r = newCands();
+    var i = 0;
+    while i < all.fd.len() {
+        if c.hasSelf(all.fd[i]) { addCand(ref r, all.fd[i], all.env[i], all.owner[i]); }
+        i += 1;
+    }
+    r
+}
+
+fn staticCands(ref checker.Checker c, int t, str name) : Cands {
+    let all = methodCandidates(ref c, t, name);
+    var r = newCands();
+    var i = 0;
+    while i < all.fd.len() {
+        if !c.hasSelf(all.fd[i]) { addCand(ref r, all.fd[i], all.env[i], all.owner[i]); }
+        i += 1;
+    }
+    r
+}
+
+fn staticCall(ref checker.Checker c, int call, int m, int t, int want) : int {
+    let name = c.tr.s[m];
+    if c.ty.kind[t] == types.T_ENUM {
+        ref c.resolveEnum(t);
+        var vr = c.ty.variant(t, name);
+        if vr >= 0 {
+            c.nKind[m] = checker.MK_VARIANT;
+            c.nRef[m] = vr;
+            // generic enum with inferred args from want
+            if c.ty.ll[t] > 0 && c.ty.hasTypeParams(t) {
+                let w = cexpr.unwrapWant(c, want);
+                if w >= 0 && c.ty.kind[w] == types.T_ENUM && c.ty.n[w] == c.ty.n[t] {
+                    vr = c.ty.variant(w, name);
+                }
+            }
+            return variantCall(ref c, call, vr);
+        }
+    }
+    let cands = staticCands(ref c, t, name);
+    if cands.fd.len() > 0 {
+        c.nKind[m] = checker.MK_STATIC;
+        return callCands(ref c, call, cands, t, -1, want);
+    }
+    let rt = builtinStatic(ref c, call, m, t, want);
+    if c.outOk { return rt; }
+    ref c.errf(m, "{c.typeStr(t)} has no static function {name}");
+    checkArgsLoose(ref c, call);
+    types.K_VOID
+}
+
+// typeCall handles T(args): conversions for numeric types, T.new(args) otherwise.
+fn typeCall(ref checker.Checker c, int call, int t, int want) : int {
+    if c.ty.isNumeric(t) || t == types.K_CHAR || t == types.K_BOOL {
+        if c.ty.kind[t] == types.T_PRIM || isRangedOrDistinct(c, t) {
+            return conversion(ref c, call, t);
+        }
+    }
+    if c.ty.kind[t] == types.T_DISTINCT {
+        return conversion(ref c, call, t);
+    }
+    let cands = staticCands(ref c, t, "new");
+    if cands.fd.len() > 0 {
+        return callCands(ref c, call, cands, t, -1, want);
+    }
+    if c.ty.kind[t] == types.T_STRUCT && c.tr.count(call) == 0 {
+        // T() = all fields defaulted
+        let sl = ref c.tr.node(ast.N_STRUCTLIT, c.tr.pos[call]);
+        ref c.grow();
+        let rt = cexpr.checkStructLit(ref c, sl, t);
+        c.nKind[call] = checker.CK_STRUCTCTOR;
+        var fin = List<int>();
+        ref fin.push(sl);
+        ref c.setL1(call, fin);
+        return rt;
+    }
+    ref c.errf(call, "{c.typeStr(t)} cannot be called (define a static fn new on it)");
+    checkArgsLoose(ref c, call);
+    types.K_VOID
+}
+
+fn isRangedOrDistinct(view checker.Checker c, int t) : bool {
+    let k = c.ty.kind[t];
+    k == types.T_RANGED || k == types.T_DISTINCT
+}
+
+fn conversion(ref checker.Checker c, int call, int to) : int {
+    c.nKind[call] = checker.CK_CONVERT;
+    c.nRef[call] = to;
+    if c.tr.count(call) != 1 || argName(c, c.tr.kid(call, 0)) != "" {
+        ref c.errf(call, "conversion {c.typeStr(to)}(x) takes one value");
+        checkArgsLoose(ref c, call);
+        return to;
+    }
+    let x = callArg(c, call, 0);
+    let ft = cexpr.check(ref c, x, -1);
+    if ft == types.K_UINT || ft == types.K_UFLOAT {
+        // literal: check it fits and adopt the target type
+        let cv = cconst.constEval(ref c, x);
+        if cv >= 0 && c.ty.isInt(to) && c.cvKind[cv] == checker.CV_INT && !cconst.fitsInt(c, cv, to) {
+            ref c.errf(call, "{c.cvI[cv]} does not fit in {cexpr.rangeDesc(c, to)}; use {baseName(c, to)}.wrap(x) for wrapping or {baseName(c, to)}.clamp(x)");
+        }
+        if ft == types.K_UFLOAT && c.ty.isInt(to) {
+            cexpr.setLitType(ref c, x, types.K_F64);
+        } else if c.ty.isNumeric(to) {
+            cexpr.setLitType(ref c, x, c.ty.numBase(to));
+        } else {
+            cexpr.setLitType(ref c, x, types.K_I64);
+        }
+        var fin = List<int>();
+        ref fin.push(x);
+        ref c.setL1(call, fin);
+        return to;
+    }
+    var ok = false;
+    if c.ty.isNumeric(to) && c.ty.isNumeric(ft) {
+        ok = true;
+    } else if to == types.K_CHAR && c.ty.isInt(ft) {
+        ok = true;
+    } else if c.ty.isInt(to) && (ft == types.K_CHAR || ft == types.K_BOOL) {
+        ok = true;
+    } else if ft == to {
+        ok = true;
+    }
+    if c.ty.kind[to] == types.T_DISTINCT && !c.ty.isNumeric(c.ty.elem[to]) && ft == c.ty.elem[to] {
+        ok = true;
+    }
+    if ft >= 0 && c.ty.kind[ft] == types.T_DISTINCT && c.ty.elem[ft] == to {
+        ok = true;
+    }
+    if !ok {
+        ref c.errf(call, "cannot convert {c.typeStr(ft)} to {c.typeStr(to)}");
+    }
+    let cv = cconst.constEval(ref c, x);
+    if cv >= 0 && c.ty.isInt(to) && c.cvKind[cv] == checker.CV_INT && !cconst.fitsInt(c, cv, to) {
+        ref c.errf(call, "{c.cvI[cv]} does not fit in {cexpr.rangeDesc(c, to)}; use {baseName(c, to)}.wrap(x)");
+    }
+    var fin = List<int>();
+    ref fin.push(x);
+    ref c.setL1(call, fin);
+    to
+}
+
+fn baseName(view checker.Checker c, int t) : str { c.typeStr(t) }
+
+fn variantCall(ref checker.Checker c, int call, int vr) : int {
+    c.nKind[call] = checker.CK_VARIANT;
+    c.nRef[call] = vr;
+    var si = newSig();
+    let fList1 = c.ty.vFields[vr];
+    for f in fList1 {
+        ref si.names.push(c.ty.fName[f]);
+        ref si.ptypes.push(ast.M_VALUE);
+        ref si.ptypes.push(c.ty.fType[f]);
+        ref si.defaults.push(-1);
+    }
+    let inf = ref c.newEnv();
+    bindArgs(ref c, call, si, inf);
+    c.ty.vEnum[vr]
+}
+
+// ---------------- binding ----------------
+
+// SigInfo is what binding needs of a signature (Go's sigInfo); ptypes holds
+// mode, type pairs and tparams the type parameter names.
+struct SigInfo {
+    List<str> names;
+    List<int> defaults;
+    List<int> ptypes;
+    int ret;
+    List<str> tparams;
+    bool variadic;
+    int defMod;
+    int defEnv;
+    int defSelf;
+}
+
+fn newSig() : SigInfo {
+    SigInfo {
+        names: List<str>(), defaults: List<int>(), ptypes: List<int>(), ret: -1, tparams: List<str>(),
+        variadic: false, defMod: -1, defEnv: -1, defSelf: -1,
+    }
+}
+
+fn declSig(ref checker.Checker c, int fd, int env, int selfT) : SigInfo {
+    let tps = c.typeParamNames(fd);
+    let full = cexpr.placeholderEnv(ref c, tps, env);
+    let ps = ref c.fnSigParams(fd, full, selfT);
+    let ret = c.lastRet;
+    var si = newSig();
+    si.ptypes = ps;
+    si.ret = ret;
+    si.tparams = tps;
+    si.defMod = c.modOf(fd);
+    si.defEnv = env;
+    si.defSelf = selfT;
+    var i = 0;
+    while i < c.tr.count(fd) {
+        let p = c.tr.kid(fd, i);
+        ref si.names.push(c.tr.s[p]);
+        ref si.defaults.push(c.tr.c[p]);
+        i += 1;
+    }
+    si
+}
+
+// callDecl calls a free function declaration.
+fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, int want) : int {
+    var implEnv = implEnv0;
+    if implEnv < 0 { implEnv = ref c.newEnv(); }
+    if c.hasSelf(fd) && selfT < 0 {
+        ref c.errf(call, "{c.tr.s[fd]} is a method");
+    }
+    var si = declSig(ref c, fd, implEnv, selfT);
+    si.variadic = c.tr.f[fd] & ast.FN_VARIADIC != 0;
+    let inf = ref c.copyEnv(implEnv);
+    let ntp = si.tparams.len();
+    if c.tr.count2(call) > 0 {
+        // the leading type arguments may be given and the rest inferred
+        // from the arguments: db.query<Score>(sql, 1000)
+        if c.tr.count2(call) > ntp {
+            ref c.errf(call, "{c.tr.s[fd]} expects {ntp} type argument(s), got {c.tr.count2(call)}");
+        }
+        var i = 0;
+        while i < c.tr.count2(call) {
+            if i < ntp {
+                let ta = ref c.resolveType(c.tr.kid2(call, i));
+                ref c.envSet(inf, si.tparams[i], ta);
+            }
+            i += 1;
+        }
+    }
+    // the expected type can fix the return type's params: let List<int> xs = make()
+    if want >= 0 && c.ty.hasTypeParams(si.ret) {
+        let tmp = ref c.newEnv();
+        if ref c.unify(si.ret, want, tmp) {
+            var i = 0;
+            while i < c.envNames[tmp].len() {
+                let k = c.envNames[tmp][i];
+                if c.envGet(inf, k) < 0 { ref c.envSet(inf, k, c.envTypes[tmp][i]); }
+                i += 1;
+            }
+        }
+    }
+    if !bindArgs(ref c, call, si, inf) {
+        return types.K_VOID;
+    }
+    if c.tr.f[fd] & ast.FN_UNSAFE != 0 && c.unsafeN == 0 {
+        ref c.errf(call, "{c.tr.s[fd]} is unsafe; call it inside unsafe \{ }");
+    }
+    let fi = ref c.instFn(fd, inf, selfT, call);
+    c.nInst[call] = fi;
+    if c.nKind[call] == checker.CK_UNRESOLVED {
+        c.nKind[call] = checker.CK_FUNC;
+    }
+    c.fiRet[fi]
+}
+
+// callCands picks among overloads and calls the method (m is -1 for a
+// static call).
+fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m, int want) : int {
+    let pre = precheck(ref c, call);
+    var ok = List<int>();
+    var i = 0;
+    while i < cands.fd.len() {
+        if candFits(ref c, call, cands, i, recv, pre) { ref ok.push(i); }
+        i += 1;
+    }
+    var pick = -1;
+    if ok.len() == 1 {
+        pick = ok[0];
+    } else if ok.len() == 0 {
+        if cands.fd.len() == 1 {
+            pick = 0; // report precise errors via binding
+        } else {
+            var sigs = List<str>();
+            i = 0;
+            while i < cands.fd.len() {
+                ref sigs.push(sigString(ref c, cands, i, recv));
+                i += 1;
+            }
+            let name = c.tr.s[cands.fd[0]];
+            ref c.errf(call, "no overload of {name} matches these arguments; candidates:\n    {checker.joinStrs(sigs, "\n    ")}");
+            checkArgsLoose(ref c, call);
+            return types.K_VOID;
+        }
+    } else {
+        // prefer exact parameter types
+        var best = ok[0];
+        var bestScore = -1;
+        var tie = false;
+        for k in ok {
+            let s = exactScore(ref c, call, cands, k, recv, pre);
+            if s > bestScore {
+                best = k;
+                bestScore = s;
+                tie = false;
+            } else if s == bestScore {
+                tie = true;
+            }
+        }
+        if tie {
+            ref c.errf(call, "ambiguous call to {c.tr.s[cands.fd[ok[0]]]}");
+        }
+        pick = best;
+    }
+    let fd = cands.fd[pick];
+    checkPrivMethod(ref c, fd, recv, call);
+    if m >= 0 {
+        let mx = c.tr.a[m];
+        c.nKind[call] = checker.CK_METHOD;
+        c.nRecv[call] = mx;
+        c.nMode[call] = c.tr.c[fd];
+        let via = c.l3(call);
+        if c.tr.c[fd] == ast.M_REF {
+            if !refMarked(c, call) {
+                let xn = cexpr.exprName(c, mx);
+                ref c.errf(call, "{c.tr.s[fd]} mutates {xn}: mark the call with ref (`ref {xn}.{c.tr.s[fd]}(...)`)");
+            }
+            if via.len() == 0 || c.tr.s[c.fiDecl[via[via.len() - 1]]] == "deref" {
+                if via.len() == 0 {
+                    if !cstmt.isPlaceExpr(c, mx) {
+                        ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} on a temporary value");
+                    } else {
+                        cstmt.checkMutablePlace(ref c, mx, call, "mutate");
+                    }
+                }
+            } else {
+                ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} through {c.tr.s[c.fiDecl[via[via.len() - 1]]]}");
+            }
+            if c.hasFlag(call, checker.NF_SAFE) {
+                ref c.errf(call, "cannot call a mutating method through ?.");
+            }
+        } else if refMarked(c, call) && via.len() == 0 {
+            ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
+        }
+    }
+    let selfT = selfFor(cands, pick, recv);
+    if cands.owner[pick] >= 0 && m >= 0 && c.l3(call).len() == 0 && c.tyOf(c.tr.a[m]) == recv {
+        // an inherited method gets the receiver as the base it is declared on
+        ref c.setConv(c.tr.a[m], cands.owner[pick]);
+    }
+    let t = callDecl(ref c, call, fd, cands.env[pick], selfT, want);
+    if m >= 0 {
+        c.nKind[call] = checker.CK_METHOD;
+        if recv >= 0 && c.ty.kind[recv] == types.T_STRUCT && !c.hasFlag(call, checker.NF_SUPER) {
+            let sl = virtualSlot(ref c, recv, fd);
+            if sl >= 0 {
+                c.nRef3[call] = sl;
+                c.nRef2[call] = recv;
+            }
+        }
+    }
+    t
+}
+
+// virtualSlot is the virtual slot fd fills when called on a receiver of
+// static type st, or -1 when fd is not a virtual method.
+fn virtualSlot(ref checker.Checker c, int st, int fd) : int {
+    if !c.ty.sPoly[c.ty.info[st]] || !c.hasSelf(fd) {
+        return -1;
+    }
+    ref c.resolveVirtuals(st);
+    let sl = c.ty.slot(st, c.tr.s[fd]);
+    if sl < 0 || c.ty.viFn[c.ty.sImpls[c.ty.info[st]][c.ty.slIndex[sl]]] != fd {
+        return -1;
+    }
+    sl
+}
+
+fn sigString(ref checker.Checker c, view Cands cands, int i, int recv) : str {
+    let fd = cands.fd[i];
+    let si = declSig(ref c, fd, cands.env[i], recv);
+    var ps = List<str>();
+    var k = 0;
+    while k * 2 < si.ptypes.len() {
+        ref ps.push("{types.modePrefix(si.ptypes[2 * k])}{c.typeStr(si.ptypes[2 * k + 1])} {si.names[k]}");
+        k += 1;
+    }
+    "{c.tr.s[fd]}({checker.joinStrs(ps, ", ")})"
+}
+
+// precheck checks non-contextual arguments without an expected type.
+fn precheck(ref checker.Checker c, int call) : util.IntMap {
+    var pre = util.IntMap.new();
+    var i = 0;
+    while i < c.tr.count(call) {
+        let x = callArg(c, call, i);
+        i += 1;
+        if cexpr.isContextual(c, x) { continue; }
+        let t = cexpr.check(ref c, x, -1);
+        ref pre.put(x, t);
+    }
+    pre
+}
+
+// slotArgs returns for each call argument the parameter index; c.outOk
+// says whether the arguments fit the parameters.
+fn slotArgs(ref checker.Checker c, int call, view List<str> names, view List<int> defaults, bool quiet) : List<int> {
+    let na = c.tr.count(call);
+    var idx = util.ints(na, 0);
+    var used = util.bools(names.len(), false);
+    var pos = 0;
+    var i = 0;
+    while i < na {
+        let a = c.tr.kid(call, i);
+        let an = argName(c, a);
+        if an == "" {
+            if pos >= names.len() {
+                c.outOk = false;
+                return List<int>();
+            }
+            idx[i] = pos;
+            used[pos] = true;
+            pos += 1;
+            i += 1;
+            continue;
+        }
+        var found = -1;
+        var j = 0;
+        while j < names.len() {
+            if names[j] == an { found = j; }
+            j += 1;
+        }
+        if found < 0 || used[found] {
+            c.outOk = false;
+            return List<int>();
+        }
+        idx[i] = found;
+        used[found] = true;
+        i += 1;
+    }
+    var j = 0;
+    while j < names.len() {
+        if !used[j] && defaults[j] < 0 {
+            c.outOk = false;
+            return List<int>();
+        }
+        j += 1;
+    }
+    c.outOk = true;
+    idx
+}
+
+fn candFits(ref checker.Checker c, int call, view Cands cands, int ci, int recv, view util.IntMap pre) : bool {
+    let fd = cands.fd[ci];
+    if c.tr.count2(call) > c.typeParamCount(fd) {
+        return false;
+    }
+    let si = declSig(ref c, fd, cands.env[ci], recv);
+    let idx = slotArgs(ref c, call, si.names, si.defaults, true);
+    if !c.outOk {
+        return false;
+    }
+    let inf = ref c.newEnv();
+    var i = 0;
+    while i < c.tr.count(call) {
+        let x = callArg(c, call, i);
+        let pt = si.ptypes[2 * idx[i] + 1];
+        i += 1;
+        let t = pre.get(x);
+        if t >= 0 {
+            if c.ty.hasTypeParams(pt) {
+                if !ref c.unify(pt, t, inf) && !taskArgFits(ref c, pt, x, t, inf) {
+                    return false;
+                }
+                continue;
+            }
+            if !cexpr.assignable(ref c, t, pt) && !taskArgFits(ref c, pt, x, t, inf) && !(t == types.K_UINT && c.ty.isNumeric(pt)) {
+                return false;
+            }
+            continue;
+        }
+        if !contextualFits(ref c, x, pt) {
+            return false;
+        }
+    }
+    true
+}
+
+fn exactScore(ref checker.Checker c, int call, view Cands cands, int ci, int recv, view util.IntMap pre) : int {
+    let si = declSig(ref c, cands.fd[ci], cands.env[ci], recv);
+    let idx = slotArgs(ref c, call, si.names, si.defaults, true);
+    var s = 0;
+    var i = 0;
+    while i < c.tr.count(call) {
+        let x = callArg(c, call, i);
+        let pt = si.ptypes[2 * idx[i] + 1];
+        i += 1;
+        let t = pre.get(x);
+        if t >= 0 && t == pt {
+            s += 2;
+        }
+        if c.tr.kind[x] == ast.N_FLOAT && c.ty.isFloat(pt) {
+            s += 1;
+        }
+        if c.tr.kind[x] == ast.N_INT && c.ty.isInt(pt) {
+            s += 1;
+        }
+    }
+    s
+}
+
+fn contextualFits(ref checker.Checker c, int e, int pt) : bool {
+    let w = cexpr.unwrapWant(c, pt);
+    let k = c.tr.kind[e];
+    if k == ast.N_INT {
+        return (w >= 0 && c.ty.isNumeric(w)) || c.ty.hasTypeParams(pt);
+    }
+    if k == ast.N_FLOAT {
+        return (w >= 0 && c.ty.isFloat(w)) || c.ty.hasTypeParams(pt);
+    }
+    if k == ast.N_UNARY {
+        return contextualFits(ref c, c.tr.b[e], pt);
+    }
+    if k == ast.N_PAREN {
+        return contextualFits(ref c, c.tr.a[e], pt);
+    }
+    if k == ast.N_NULL {
+        if pt >= 0 && (c.ty.kind[pt] == types.T_NULLABLE || c.ty.kind[pt] == types.T_PTR) {
+            return true;
+        }
+        return c.ty.hasTypeParams(pt);
+    }
+    if k == ast.N_LAMBDA {
+        return pt >= 0 && c.ty.kind[pt] == types.T_FUNC && c.ty.listLen(pt) / 2 == c.tr.count(e);
+    }
+    if k == ast.N_STRUCTLIT {
+        return w >= 0 && (c.ty.kind[w] == types.T_STRUCT || c.ty.kind[w] == types.T_CNAMED);
+    }
+    if k == ast.N_ENUMSHORT {
+        if w >= 0 && c.ty.kind[w] == types.T_ENUM {
+            ref c.resolveEnum(w);
+            return c.ty.variant(w, c.tr.s[e]) >= 0;
+        }
+        return false;
+    }
+    true
+}
+
+fn taskArgFits(ref checker.Checker c, int pt, int arg, int at, int inf) : bool {
+    if c.tr.kind[arg] != ast.N_CALL || c.nInst[arg] < 0 || c.tr.f[c.fiDecl[c.nInst[arg]]] & ast.FN_ASYNC == 0 {
+        return false;
+    }
+    let el = taskElemTmpl(c, pt);
+    if el < 0 {
+        return false;
+    }
+    ref c.unify(el, at, inf)
+}
+
+// taskElemTmpl returns the element of a (possibly templated) Task<X>.
+fn taskElemTmpl(view checker.Checker c, int t) : int {
+    if t >= 0 && c.ty.kind[t] == types.T_STRUCT {
+        let si = c.ty.info[t];
+        let d = c.ty.sDecl[si];
+        let md = c.ty.sMod[si];
+        if d >= 0 && c.tr.s[d] == "Task" && md >= 0 && c.mIsStd[md] && c.ty.ll[t] == 1 {
+            return c.ty.listAt(t, 0);
+        }
+    }
+    -1
+}
+
+// bindArgs matches arguments to parameters, infers type parameters (into
+// inf) and checks every argument.
+fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
+    let n = si.ptypes.len() / 2;
+    var slots = util.ints(n, -1);
+    var refs = util.bools(n, false);
+    var pos = 0;
+    var okAll = true;
+    var variadic = c.l4(call);
+    var anyVariadic = false;
+    var ai = 0;
+    while ai < c.tr.count(call) {
+        let a = c.tr.kid(call, ai);
+        ai += 1;
+        let x = argX(c, a);
+        let an = argName(c, a);
+        var i = -1;
+        if an == "" {
+            if pos < n {
+                i = pos;
+                pos += 1;
+            } else if si.variadic {
+                var t = cexpr.check(ref c, x, -1);
+                t = cstmt.defaultType(ref c, x, t);
+                if t == types.K_F32 {
+                    ref c.setConv(x, types.K_F64); // C default promotion
+                }
+                ref variadic.push(x);
+                anyVariadic = true;
+                continue;
+            } else {
+                ref c.errf(x, "too many arguments (expected {n})");
+                cexpr.check(ref c, x, -1);
+                okAll = false;
+                continue;
+            }
+        } else {
+            var j = 0;
+            while j < si.names.len() {
+                if si.names[j] == an { i = j; }
+                j += 1;
+            }
+            if i < 0 {
+                ref c.errf(x, "no parameter named {an}");
+                cexpr.check(ref c, x, -1);
+                okAll = false;
+                continue;
+            }
+        }
+        if slots[i] >= 0 {
+            ref c.errf(x, "parameter {si.names[i]} given twice");
+            okAll = false;
+            continue;
+        }
+        slots[i] = x;
+        refs[i] = argRef(c, a);
+    }
+    if anyVariadic { ref c.setL4(call, variadic); }
+    // defaults
+    var isDefault = util.bools(n, false);
+    var i = 0;
+    while i < n {
+        if slots[i] < 0 {
+            if si.defaults[i] >= 0 {
+                slots[i] = ref c.cloneExpr(si.defaults[i]);
+                isDefault[i] = true;
+            } else {
+                var nm = si.names[i];
+                if nm == "" { nm = "#{i + 1}"; }
+                ref c.errf(call, "missing argument {nm}");
+                okAll = false;
+            }
+        }
+        i += 1;
+    }
+    // pass 1: non-contextual
+    i = 0;
+    while i < n {
+        let a = slots[i];
+        let pt0 = si.ptypes[2 * i + 1];
+        i += 1;
+        if a < 0 || isDefault[i - 1] || cexpr.isContextual(c, a) { continue; }
+        var w = ref c.subst(pt0, inf);
+        if c.ty.hasTypeParams(w) || taskElemTmpl(c, w) >= 0 {
+            w = -1;
+        }
+        let t = cexpr.check(ref c, a, w);
+        if c.tr.kind[a] == ast.N_CALL && c.nInst[a] >= 0 && c.tr.f[c.fiDecl[c.nInst[a]]] & ast.FN_ASYNC != 0 && !c.hasFlag(a, NF_AWAITDIRECT) {
+            let el = taskElemTmpl(c, pt0);
+            if el >= 0 {
+                ref c.unify(el, t, inf);
+                ref c.setFlag(a, checker.NF_LAZYTASK);
+                let tt = cexpr.taskType(ref c, t, a);
+                ref c.setTy(a, tt);
+                let sp = ref c.tr.node(ast.N_SPAWN, c.tr.pos[a]);
+                c.tr.a[sp] = a;
+                ref c.grow();
+                ref c.setTy(sp, c.tyOf(a));
+                c.nRef2[sp] = -c.spawns.len() - 1;
+                ref c.spawns.push(sp);
+                continue;
+            }
+        }
+        if c.ty.hasTypeParams(pt0) {
+            let dt = cstmt.defaultType(ref c, a, t);
+            if !ref c.unify(pt0, dt, inf) {
+                let sp = ref c.subst(pt0, inf);
+                ref c.errf(a, "argument of type {c.typeStr(t)} does not match parameter type {c.typeStr(sp)}");
+                okAll = false;
+            }
+        }
+    }
+    // pass 2: contextual non-lambdas
+    i = 0;
+    while i < n {
+        let a = slots[i];
+        let pt0 = si.ptypes[2 * i + 1];
+        i += 1;
+        if a < 0 || isDefault[i - 1] || !cexpr.isContextual(c, a) { continue; }
+        if c.tr.kind[a] == ast.N_LAMBDA { continue; }
+        var w = ref c.subst(pt0, inf);
+        if c.ty.hasTypeParams(w) {
+            w = -1;
+        }
+        let t = cexpr.check(ref c, a, w);
+        if c.ty.hasTypeParams(pt0) {
+            let dt = cstmt.defaultType(ref c, a, t);
+            ref c.unify(pt0, dt, inf);
+        }
+    }
+    // pass 3: lambdas
+    i = 0;
+    while i < n {
+        let a = slots[i];
+        let pt0 = si.ptypes[2 * i + 1];
+        i += 1;
+        if a < 0 || c.tr.kind[a] != ast.N_LAMBDA || isDefault[i - 1] { continue; }
+        let w = ref c.subst(pt0, inf);
+        var wf = -1;
+        if w >= 0 && c.ty.kind[w] == types.T_FUNC { wf = w; }
+        if wf < 0 {
+            if !c.ty.hasTypeParams(w) {
+                ref c.errf(a, "a lambda cannot be passed as {c.typeStr(w)}");
+            }
+        }
+        let t = cexpr.checkLambda(ref c, a, wf);
+        if c.ty.hasTypeParams(pt0) {
+            ref c.unify(pt0, t, inf);
+        }
+    }
+    for tp in si.tparams {
+        if c.envGet(inf, tp) < 0 {
+            ref c.errf(call, "cannot infer type parameter {tp}; give it explicitly: <...>");
+            ref c.envSet(inf, tp, types.K_VOID);
+            okAll = false;
+        }
+    }
+    // final coercions and modes
+    ref c.setL1(call, slots);
+    var modes = util.ints(n, 0);
+    i = 0;
+    while i < n {
+        let a = slots[i];
+        let ii = i;
+        i += 1;
+        if a < 0 { continue; }
+        let pt = ref c.subst(si.ptypes[2 * ii + 1], inf);
+        let mode = si.ptypes[2 * ii];
+        modes[ii] = mode;
+        if isDefault[ii] {
+            let saveMod = c.mod;
+            let saveScope = c.scope;
+            let saveEnv = c.env;
+            let saveSelf = c.selfType;
+            if si.defMod >= 0 { c.mod = si.defMod; }
+            c.scope = -1;
+            c.env = inf;
+            c.selfType = si.defSelf;
+            cexpr.check(ref c, a, pt);
+            cexpr.coerce(ref c, a, pt, false);
+            c.mod = saveMod;
+            c.scope = saveScope;
+            c.env = saveEnv;
+            c.selfType = saveSelf;
+            continue;
+        }
+        if c.tr.kind[a] == ast.N_CALL && c.hasFlag(a, checker.NF_LAZYTASK) { continue; }
+        if c.tyOf(a) < 0 {
+            cexpr.check(ref c, a, pt);
+        }
+        if mode != ast.M_VALUE && cvirt.structUpcast(c, c.tyOf(a), pt) {
+            // a struct passed by address as a struct it extends
+            ref c.setConv(a, pt);
+        } else {
+            cexpr.coerce(ref c, a, pt, false);
+        }
+        if mode == ast.M_REF {
+            if !refs[ii] {
+                ref c.errf(a, "parameter {si.names[ii]} takes a reference: pass `ref {cexpr.exprName(c, a)}`");
+            }
+            if !cstmt.isPlaceExpr(c, a) {
+                ref c.errf(a, "only variables, fields and elements can be passed by ref");
+            } else {
+                // a ref T parameter can't store null; a ref T? one could
+                if !c.ty.isNullable(pt) || !cnarrow.narrowedWhole(ref c, a, a, "pass by ref") {
+                    cstmt.checkMutablePlace(ref c, a, a, "pass by ref");
+                }
+            }
+        } else {
+            if refs[ii] {
+                ref c.errf(a, "parameter {si.names[ii]} is not a ref parameter; remove `ref`");
+            }
+        }
+    }
+    ref c.setL2(call, modes);
+    okAll
+}
+
+// ---------------- builtin methods & statics ----------------
+
+fn isBuiltinMethodName(view checker.Checker c, int t, view str name) : bool {
+    if name == "str" || name == "hash" { return true; }
+    if name == "bytes" {
+        return t >= 0 && c.ty.kind[t] == types.T_STRUCT && c.ty.sPacked[c.ty.info[t]];
+    }
+    false
+}
+
+// builtinMethod handles methods every type has: x.str(), x.hash(),
+// packed.bytes(); c.outOk says whether it applies.
+fn builtinMethod(ref checker.Checker c, int call, int m, int recv, int want) : int {
+    let name = c.tr.s[m];
+    if name == "str" {
+        if c.tr.count(call) != 0 {
+            c.outOk = false;
+            return -1;
+        }
+        c.nKind[call] = checker.CK_BUILTIN;
+        c.nStr[call] = "str";
+        c.nRecv[call] = c.tr.a[m];
+        c.nMode[call] = ast.M_VIEW;
+        c.outOk = true;
+        return types.K_STR;
+    }
+    if name == "hash" {
+        if c.tr.count(call) != 0 || !cexpr.hasEq(ref c, recv) {
+            c.outOk = false;
+            return -1;
+        }
+        c.nKind[call] = checker.CK_BUILTIN;
+        c.nStr[call] = "hash";
+        c.nRecv[call] = c.tr.a[m];
+        c.nMode[call] = ast.M_VIEW;
+        c.outOk = true;
+        return types.K_U64;
+    }
+    if name == "bytes" {
+        if recv < 0 || c.ty.kind[recv] != types.T_STRUCT || !c.ty.sPacked[c.ty.info[recv]] || c.tr.count(call) != 0 {
+            c.outOk = false;
+            return -1;
+        }
+        checkPlainData(ref c, recv, call);
+        c.nKind[call] = checker.CK_BUILTIN;
+        c.nStr[call] = "bytes";
+        c.nRecv[call] = c.tr.a[m];
+        c.nMode[call] = ast.M_VIEW;
+        c.outOk = true;
+        return ref c.ty.mkArray(c.ty.sSize[c.ty.info[recv]], types.K_U8);
+    }
+    c.outOk = false;
+    -1
+}
+
+fn checkPlainData(ref checker.Checker c, int t, int p) : bool {
+    let k = c.ty.kind[t];
+    if k == types.T_PRIM {
+        if t == types.K_STR || t == types.K_VOID {
+            ref c.errf(p, "{c.typeStr(t)} is not plain data (packed byte encoding needs fixed-size fields)");
+            return false;
+        }
+        return true;
+    }
+    if k == types.T_RANGED || k == types.T_DISTINCT {
+        return checkPlainData(ref c, c.ty.numBase(t), p);
+    }
+    if k == types.T_STRUCT {
+        ref c.resolveStruct(t);
+        let fields = c.ty.sFields[c.ty.info[t]];
+        for f in fields {
+            if !checkPlainData(ref c, c.ty.fType[f], p) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if k == types.T_ARRAY {
+        return checkPlainData(ref c, c.ty.elem[t], p);
+    }
+    if k == types.T_ENUM {
+        ref c.resolveEnum(t);
+        if c.ty.hasPayload(t) {
+            ref c.errf(p, "{c.typeStr(t)} carries data and is not plain data");
+            return false;
+        }
+        return true;
+    }
+    ref c.errf(p, "{c.typeStr(t)} is not plain data");
+    false
+}
+
+// checkEncodable reports types the generated binary encoding cannot handle.
+fn checkEncodable(ref checker.Checker c, int t, int p) {
+    let k = c.ty.kind[t];
+    if k == types.T_PRIM {
+        if t == types.K_VOID {
+            ref c.errf(p, "void cannot be encoded");
+        }
+        return;
+    }
+    if k == types.T_RANGED || k == types.T_DISTINCT { return; }
+    if k == types.T_STRUCT {
+        if c.ty.n[t] == c.listDecl {
+            checkEncodable(ref c, c.ty.listAt(t, 0), p);
+            return;
+        }
+        ref c.resolveStruct(t);
+        let fields = c.ty.sFields[c.ty.info[t]];
+        for f in fields {
+            let ft = c.ty.fType[f];
+            if c.ty.kind[ft] == types.T_PTR {
+                ref c.errf(p, "{c.typeStr(t)} cannot be sent: field {c.ty.fName[f]} is a raw pointer");
+                return;
+            }
+            checkEncodable(ref c, ft, p);
+        }
+        return;
+    }
+    if k == types.T_ENUM {
+        ref c.resolveEnum(t);
+        let vs = c.ty.enumVariants(t);
+        for v in vs {
+            let fs = c.ty.vFields[v];
+            for f in fs { checkEncodable(ref c, c.ty.fType[f], p); }
+        }
+        return;
+    }
+    if k == types.T_NULLABLE {
+        checkEncodable(ref c, c.ty.elem[t], p);
+        return;
+    }
+    if k == types.T_TUPLE {
+        let es = c.ty.listOf(t);
+        for e in es { checkEncodable(ref c, e, p); }
+        return;
+    }
+    if k == types.T_ARRAY {
+        checkEncodable(ref c, c.ty.elem[t], p);
+        return;
+    }
+    ref c.errf(p, "{c.typeStr(t)} cannot be encoded (pointers and functions have no wire form)");
+}
+
+fn preludeType(ref checker.Checker c, str name, int p) : int {
+    let s = c.lookupIn(c.prelude, name);
+    if s < 0 || c.syKind[s] != checker.S_TYPE {
+        ref c.errf(p, "std type {name} is not available");
+        return types.K_VOID;
+    }
+    ref c.typeFromSym(s, List<int>(), p)
+}
+
+// builtinStatic: T.wrap/clamp/check for numeric & ranged types, T.fromBytes;
+// c.outOk says whether it applies.
+fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int {
+    let name = c.tr.s[m];
+    if name == "wrap" || name == "clamp" || name == "check" {
+        if !c.ty.isNumeric(t) {
+            c.outOk = false;
+            return -1;
+        }
+        if c.ty.kind[t] == types.T_DISTINCT {
+            c.outOk = false;
+            return -1;
+        }
+        if name == "wrap" && !c.ty.isInt(t) {
+            ref c.errf(m, "wrap is only defined for integer types");
+        }
+        if name == "wrap" {
+            if c.ty.kind[t] == types.T_RANGED {
+                ref c.errf(m, "ranged types cannot wrap; use clamp or check");
+            }
+        }
+        c.nKind[call] = checker.CK_BUILTIN;
+        c.nStr[call] = name;
+        c.nRef[call] = t;
+        if c.tr.count(call) != 1 {
+            ref c.errf(call, "{c.typeStr(t)}.{name} takes one value");
+            checkArgsLoose(ref c, call);
+            c.outOk = true;
+            return t;
+        }
+        let x = callArg(c, call, 0);
+        var xt = cexpr.check(ref c, x, -1);
+        if xt == types.K_UINT || xt == types.K_UFLOAT {
+            if c.ty.isFloat(t) || xt == types.K_UFLOAT {
+                cexpr.setLitType(ref c, x, types.K_F64);
+            } else {
+                cexpr.setLitType(ref c, x, types.K_I64);
+            }
+            xt = c.tyOf(x);
+        }
+        if !c.ty.isNumeric(xt) {
+            ref c.errf(x, "{c.typeStr(t)}.{name} needs a number, got {c.typeStr(xt)}");
+        }
+        var fin = List<int>();
+        ref fin.push(x);
+        ref c.setL1(call, fin);
+        if name == "check" {
+            let re = preludeType(ref c, "RangeError", m);
+            let r = ref c.mkResult(t, re, m);
+            c.outOk = true;
+            return r;
+        }
+        c.outOk = true;
+        return t;
+    }
+    if name == "fromBytes" {
+        if c.ty.kind[t] != types.T_STRUCT || !c.ty.sPacked[c.ty.info[t]] {
+            c.outOk = false;
+            return -1;
+        }
+        checkPlainData(ref c, t, call);
+        c.nKind[call] = checker.CK_BUILTIN;
+        c.nStr[call] = "fromBytes";
+        c.nRef[call] = t;
+        if c.tr.count(call) != 1 {
+            ref c.errf(call, "fromBytes takes one byte buffer");
+            checkArgsLoose(ref c, call);
+            c.outOk = true;
+            return t;
+        }
+        let x = callArg(c, call, 0);
+        let xt = cexpr.check(ref c, x, -1);
+        var ok2 = false;
+        if xt >= 0 && c.ty.kind[xt] == types.T_ARRAY && c.ty.elem[xt] == types.K_U8 {
+            ok2 = true;
+        } else {
+            let as = findMethodQuiet(ref c, xt, "asSlice");
+            if as >= 0 && sliceElem(c, c.fiRet[as]) == types.K_U8 {
+                ok2 = true;
+            } else if sliceElem(c, xt) == types.K_U8 {
+                ok2 = true;
+            }
+        }
+        if !ok2 {
+            ref c.errf(x, "fromBytes needs bytes ([N]u8, Slice<u8> or List<u8>), got {c.typeStr(xt)}");
+        }
+        var fin = List<int>();
+        ref fin.push(x);
+        ref c.setL1(call, fin);
+        let de = preludeType(ref c, "DecodeError", m);
+        let r = ref c.mkResult(t, de, m);
+        c.outOk = true;
+        return r;
+    }
+    c.outOk = false;
+    -1
+}
+
+fn sliceElem(view checker.Checker c, int t) : int {
+    if t >= 0 && c.ty.kind[t] == types.T_STRUCT {
+        let si = c.ty.info[t];
+        let d = c.ty.sDecl[si];
+        let md = c.ty.sMod[si];
+        if d >= 0 && c.tr.s[d] == "Slice" && md >= 0 && c.mIsStd[md] && c.ty.ll[t] == 1 {
+            return c.ty.listAt(t, 0);
+        }
+    }
+    -1
+}
+
+// ---------------- intrinsics: mem.* and core.* ----------------
+
+// isCoreIntrinsic reports whether name is a compiler-provided core.*
+// function (Go's coreIntrinsics); other core.x names refer to the std core
+// module.
+fn isCoreIntrinsic(view str name) : bool {
+    match name {
+        "fmt" => true,
+        "fmtQuoted" => true,
+        "hash" => true,
+        "typeName" => true,
+        "fields" => true,
+        "checkIndex" => true,
+        "checks" => true,
+        "strData" => true,
+        "strBuf" => true,
+        "strLen" => true,
+        "makeStr" => true,
+        "fnAddr" => true,
+        "atomicAdd" => true,
+        "atomicXchg" => true,
+        "atomicStore" => true,
+        "atomicLoad" => true,
+        "atomicCas" => true,
+        "fsqrt" => true,
+        "fabs" => true,
+        "bitcast" => true,
+        "callPtr" => true,
+        "static" => true,
+        "encode" => true,
+        "decode" => true,
+        "shader" => true,
+        "serialize" => true,
+        "deserialize" => true,
+        _ => false,
+    }
+}
+
+fn typeArg(ref checker.Checker c, int call, int i) : int {
+    if i < c.tr.count2(call) {
+        return ref c.resolveType(c.tr.kid2(call, i));
+    }
+    -1
+}
+
+// intrinsicCall's closures (args, needUnsafe, ptrArg, intArg) as helpers.
+
+fn intrArgs(ref checker.Checker c, int call, view str mod, view str name, int n) : bool {
+    if c.tr.count(call) != n {
+        ref c.errf(call, "{mod}.{name} takes {n} argument(s)");
+        checkArgsLoose(ref c, call);
+        return false;
+    }
+    true
+}
+
+fn intrNeedUnsafe(ref checker.Checker c, int call, view str mod, view str name) {
+    if c.unsafeN == 0 {
+        ref c.errf(call, "{mod}.{name} requires unsafe");
+    }
+}
+
+fn intrPtrArg(ref checker.Checker c, int call, int i, int elem) : int {
+    let x = callArg(c, call, i);
+    var w = -1;
+    if elem >= 0 {
+        w = ref c.ty.mkPtr(elem);
+    }
+    let t = cexpr.check(ref c, x, w);
+    if w >= 0 {
+        cexpr.coerce(ref c, x, w, false);
+    }
+    if t < 0 || c.ty.kind[t] != types.T_PTR {
+        ref c.errf(x, "expected a pointer, got {c.typeStr(t)}");
+        return types.K_VOID;
+    }
+    c.ty.elem[t]
+}
+
+fn intrIntArg(ref checker.Checker c, int call, int i) {
+    let x = callArg(c, call, i);
+    cexpr.check(ref c, x, types.K_I64);
+    cexpr.coerce(ref c, x, types.K_I64, false);
+}
+
+fn intrinsicCall(ref checker.Checker c, int call, str mod, str name, int want) : int {
+    c.nKind[call] = checker.CK_BUILTIN;
+    c.nStr[call] = "{mod}.{name}";
+    let t = intrinsicBody(ref c, call, mod, name, want);
+    // Go's deferred setFinal: the arguments are appended to call.Final
+    var fin = c.l1(call);
+    var i = 0;
+    while i < c.tr.count(call) {
+        ref fin.push(callArg(c, call, i));
+        i += 1;
+    }
+    ref c.setL1(call, fin);
+    t
+}
+
+// intrinsicBody is intrinsicCall's body before its deferred setFinal.
+fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) : int {
+    if mod == "mem" {
+        if name == "alloc" || name == "allocZeroed" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "mem.{name} needs a type: mem.{name}<T>(n)");
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            if intrArgs(ref c, call, mod, name, 1) {
+                intrIntArg(ref c, call, 0);
+            }
+            return ref c.ty.mkPtr(t);
+        }
+        if name == "realloc" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+            let t = typeArg(ref c, call, 0);
+            let el = intrPtrArg(ref c, call, 0, t);
+            intrIntArg(ref c, call, 1);
+            c.nRef[call] = el;
+            return ref c.ty.mkPtr(el);
+        }
+        if name == "free" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if intrArgs(ref c, call, mod, name, 1) {
+                intrPtrArg(ref c, call, 0, -1);
+            }
+            return types.K_VOID;
+        }
+        if name == "write" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 3) { return types.K_VOID; }
+            let el = intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrIntArg(ref c, call, 1);
+            let x2 = callArg(c, call, 2);
+            cexpr.check(ref c, x2, el);
+            cexpr.coerce(ref c, x2, el, false);
+            return types.K_VOID;
+        }
+        if name == "read" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+            let el = intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrIntArg(ref c, call, 1);
+            return el;
+        }
+        if name == "drop" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+            intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrIntArg(ref c, call, 1);
+            return types.K_VOID;
+        }
+        if name == "copy" || name == "move" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 3) { return types.K_VOID; }
+            let el = intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrPtrArg(ref c, call, 1, el);
+            intrIntArg(ref c, call, 2);
+            return types.K_VOID;
+        }
+        if name == "zero" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+            intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrIntArg(ref c, call, 1);
+            return types.K_VOID;
+        }
+        if name == "offset" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+            let el = intrPtrArg(ref c, call, 0, typeArg(ref c, call, 0));
+            intrIntArg(ref c, call, 1);
+            return ref c.ty.mkPtr(el);
+        }
+        if name == "cast" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "mem.cast<T>(p) needs a target type");
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            if intrArgs(ref c, call, mod, name, 1) {
+                intrPtrArg(ref c, call, 0, -1);
+            }
+            return ref c.ty.mkPtr(t);
+        }
+        if name == "null" {
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            intrArgs(ref c, call, mod, name, 0);
+            return ref c.ty.mkPtr(t);
+        }
+        if name == "isNull" {
+            if intrArgs(ref c, call, mod, name, 1) {
+                intrPtrArg(ref c, call, 0, -1);
+            }
+            return types.K_BOOL;
+        }
+        if name == "addr" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if !intrArgs(ref c, call, mod, name, 1) { return types.K_VOID; }
+            let x0 = callArg(c, call, 0);
+            let t = cexpr.check(ref c, x0, -1);
+            if !cstmt.isPlaceExpr(c, x0) {
+                ref c.errf(call, "mem.addr needs a variable, field or element");
+            }
+            return ref c.ty.mkPtr(t);
+        }
+        if name == "size" || name == "align" {
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "mem.{name}<T>() needs a type");
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            intrArgs(ref c, call, mod, name, 0);
+            return types.K_I64;
+        }
+        if name == "needsDrop" {
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            intrArgs(ref c, call, mod, name, 0);
+            return types.K_BOOL;
+        }
+        if name == "take" {
+            if !intrArgs(ref c, call, mod, name, 1) { return types.K_VOID; }
+            let x0 = callArg(c, call, 0);
+            let t = cexpr.check(ref c, x0, -1);
+            if !cstmt.isPlaceExpr(c, x0) {
+                ref c.errf(call, "mem.take needs a variable, field or element");
+            } else {
+                if !cnarrow.narrowedWhole(ref c, x0, call, "move out of") {
+                    cstmt.checkMutablePlace(ref c, x0, call, "move out of");
+                }
+            }
+            return t;
+        }
+        if name == "forget" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if intrArgs(ref c, call, mod, name, 1) {
+                cexpr.check(ref c, callArg(c, call, 0), -1);
+            }
+            return types.K_VOID;
+        }
+    }
+    if mod == "core" {
+        if name == "fmt" {
+            // core.fmt(ref StrBuf b, view T v, str spec)
+            if !intrArgs(ref c, call, mod, name, 3) { return types.K_VOID; }
+            cexpr.check(ref c, callArg(c, call, 0), -1);
+            let x1 = callArg(c, call, 1);
+            let t1 = cexpr.check(ref c, x1, -1);
+            cstmt.defaultType(ref c, x1, t1);
+            let x2 = callArg(c, call, 2);
+            cexpr.check(ref c, x2, types.K_STR);
+            cexpr.coerce(ref c, x2, types.K_STR, false);
+            return types.K_VOID;
+        }
+        if name == "hash" {
+            if !intrArgs(ref c, call, mod, name, 1) { return types.K_U64; }
+            let x0 = callArg(c, call, 0);
+            let t0 = cexpr.check(ref c, x0, -1);
+            cstmt.defaultType(ref c, x0, t0);
+            return types.K_U64;
+        }
+        if name == "typeName" {
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                t = types.K_VOID;
+            }
+            c.nRef[call] = t;
+            intrArgs(ref c, call, mod, name, 0);
+            return types.K_STR;
+        }
+        if name == "fields" {
+            // core.fields<T>() : str, T's field layout for library code
+            // that fills structs from outside data (std.db.sqlite)
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "core.fields<T>() needs a type");
+                t = types.K_VOID;
+            }
+            c.nRef[call] = t;
+            intrArgs(ref c, call, mod, name, 0);
+            return types.K_STR;
+        }
+        if name == "fmtQuoted" {
+            if !intrArgs(ref c, call, mod, name, 3) { return types.K_VOID; }
+            cexpr.check(ref c, callArg(c, call, 0), -1);
+            let x1 = callArg(c, call, 1);
+            let t1 = cexpr.check(ref c, x1, -1);
+            cstmt.defaultType(ref c, x1, t1);
+            let x2 = callArg(c, call, 2);
+            cexpr.check(ref c, x2, types.K_STR);
+            cexpr.coerce(ref c, x2, types.K_STR, false);
+            return types.K_VOID;
+        }
+        if name == "checkIndex" {
+            if intrArgs(ref c, call, mod, name, 2) {
+                intrIntArg(ref c, call, 0);
+                intrIntArg(ref c, call, 1);
+            }
+            return types.K_I64;
+        }
+        if name == "checks" {
+            // true unless built with --unchecked: guards run-time checks
+            // written in Bismuth (the arena slice generation check)
+            intrArgs(ref c, call, mod, name, 0);
+            return types.K_BOOL;
+        }
+        if name == "strData" || name == "strBuf" || name == "strLen" {
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x0 = callArg(c, call, 0);
+                cexpr.check(ref c, x0, types.K_STR);
+                cexpr.coerce(ref c, x0, types.K_STR, false);
+            }
+            if name == "strLen" {
+                return types.K_I64;
+            }
+            return ref c.ty.mkPtr(types.K_U8);
+        }
+        if name == "makeStr" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if intrArgs(ref c, call, mod, name, 3) {
+                intrPtrArg(ref c, call, 0, types.K_U8);
+                intrIntArg(ref c, call, 1);
+                intrPtrArg(ref c, call, 2, types.K_U8);
+            }
+            return types.K_STR;
+        }
+        if name == "fnAddr" {
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x0 = callArg(c, call, 0);
+                let isId = c.tr.kind[x0] == ast.N_NAME;
+                let t = cexpr.check(ref c, x0, -1);
+                let sym = if isId { c.nSym[x0] } else { -1 };
+                if !isId || sym < 0 || c.syKind[sym] != checker.S_FUNC {
+                    ref c.errf(call, "core.fnAddr needs a function name");
+                } else if t >= 0 && c.ty.kind[t] == types.T_FUNC && (c.syFn[sym] < 0 || c.tr.f[c.syFn[sym]] & ast.FN_EXPORTC == 0) {
+                    // an export c fn takes structs by value with the C ABI
+                    let ps = c.ty.listOf(t);
+                    var k = 0;
+                    while k < ps.len() {
+                        if !ref c.scalarType(ps[k + 1]) || ps[k] != ast.M_VALUE {
+                            ref c.errf(call, "core.fnAddr needs a function with scalar parameters (C callable)");
+                        }
+                        k += 2;
+                    }
+                }
+            }
+            return ref c.ty.mkPtr(types.K_U8);
+        }
+        if name == "atomicAdd" || name == "atomicXchg" || name == "atomicStore" || name == "atomicLoad" || name == "atomicCas" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            let n = match name {
+                "atomicLoad" => 1,
+                "atomicCas" => 3,
+                _ => 2,
+            };
+            if !intrArgs(ref c, call, mod, name, n) { return types.K_VOID; }
+            intrPtrArg(ref c, call, 0, types.K_I64);
+            var k = 1;
+            while k < n {
+                intrIntArg(ref c, call, k);
+                k += 1;
+            }
+            if name == "atomicStore" { return types.K_VOID; }
+            if name == "atomicCas" { return types.K_BOOL; }
+            return types.K_I64;
+        }
+        if name == "fsqrt" || name == "fabs" {
+            if !intrArgs(ref c, call, mod, name, 1) { return types.K_F64; }
+            let x0 = callArg(c, call, 0);
+            var t = cexpr.check(ref c, x0, -1);
+            if t == types.K_UFLOAT {
+                t = cstmt.defaultType(ref c, x0, t);
+            }
+            if !c.ty.isFloat(t) {
+                ref c.errf(call, "core.{name} needs a float");
+            }
+            return t;
+        }
+        if name == "bitcast" {
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "core.bitcast<T>(x) needs a target type");
+                t = types.K_I64;
+            }
+            c.nRef[call] = t;
+            if intrArgs(ref c, call, mod, name, 1) {
+                cexpr.check(ref c, callArg(c, call, 0), -1);
+            }
+            return t;
+        }
+        if name == "static" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "core.static<T>(\"name\") needs a type");
+                t = types.K_U8;
+            }
+            c.nRef[call] = t;
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x0 = callArg(c, call, 0);
+                if c.tr.kind[x0] != ast.N_STR {
+                    ref c.errf(call, "core.static needs a string literal name");
+                }
+                cexpr.check(ref c, x0, types.K_STR);
+            }
+            return ref c.ty.mkPtr(t);
+        }
+        if name == "encode" {
+            // core.encode(view T v, ref StrBuf out)
+            if intrArgs(ref c, call, mod, name, 2) {
+                let x0 = callArg(c, call, 0);
+                let t0 = cexpr.check(ref c, x0, -1);
+                let t = cstmt.defaultType(ref c, x0, t0);
+                checkEncodable(ref c, t, call);
+                cexpr.check(ref c, callArg(c, call, 1), -1);
+            }
+            return types.K_VOID;
+        }
+        if name == "decode" {
+            // core.decode<T>(*u8 p, int n, ref int pos) : T ! DecodeError
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "core.decode<T>(p, n, ref pos) needs a type");
+                t = types.K_I64;
+            }
+            c.nRef[call] = t;
+            checkEncodable(ref c, t, call);
+            if intrArgs(ref c, call, mod, name, 3) {
+                intrPtrArg(ref c, call, 0, types.K_U8);
+                intrIntArg(ref c, call, 1);
+                cexpr.check(ref c, callArg(c, call, 2), types.K_I64);
+            }
+            let de = preludeType(ref c, "DecodeError", call);
+            return ref c.mkResult(t, de, call);
+        }
+        if name == "serialize" {
+            // core.serialize(view T v, ref W w): w's write methods for v (check_serde.go)
+            if intrArgs(ref c, call, mod, name, 2) {
+                let x0 = callArg(c, call, 0);
+                let t0 = cexpr.check(ref c, x0, -1);
+                let t = cstmt.defaultType(ref c, x0, t0);
+                let wt = cexpr.check(ref c, callArg(c, call, 1), -1);
+                cserde.checkSerde(ref c, t, wt, false, call);
+            }
+            return types.K_VOID;
+        }
+        if name == "deserialize" {
+            // core.deserialize<T>(ref R r) : T ! DecodeError, from r's read methods
+            var t = typeArg(ref c, call, 0);
+            if t < 0 {
+                ref c.errf(call, "core.deserialize<T>(ref r) needs a type");
+                t = types.K_I64;
+            }
+            c.nRef[call] = t;
+            if intrArgs(ref c, call, mod, name, 1) {
+                let rt = cexpr.check(ref c, callArg(c, call, 0), -1);
+                cserde.checkSerde(ref c, t, rt, true, call);
+            }
+            let de = preludeType(ref c, "DecodeError", call);
+            return ref c.mkResult(t, de, call);
+        }
+        if name == "callPtr" {
+            intrNeedUnsafe(ref c, call, mod, name);
+            if intrArgs(ref c, call, mod, name, 2) {
+                intrPtrArg(ref c, call, 0, -1);
+                intrPtrArg(ref c, call, 1, -1);
+            }
+            return ref c.ty.mkPtr(types.K_U8);
+        }
+        if name == "shader" {
+            // core.shader(f): the shader stage f, compiled at compile time
+            let t = preludeType(ref c, "ShaderCode", call);
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x0 = callArg(c, call, 0);
+                cexpr.check(ref c, x0, -1);
+                let fi = shaderFnOf(c, x0);
+                if fi < 0 {
+                    ref c.errf(call, "core.shader needs the name of a function marked @vertex, @fragment or @compute");
+                } else if !isShaderStage(c, c.fiDecl[fi]) {
+                    ref c.errf(call, "core.shader: {c.tr.s[c.fiDecl[fi]]} is not a shader stage; mark it @vertex, @fragment or @compute(x, y, z)");
+                }
+            }
+            return t;
+        }
+    }
+    ref c.errf(call, "unknown intrinsic {mod}.{name}");
+    checkArgsLoose(ref c, call);
+    ref c.setL1(call, List<int>());
+    types.K_VOID
+}
+
+// shaderFnOf returns the function an expression names (core.shader's
+// argument), or -1 (a port of shader_lower.go's shaderFnOf).
+fn shaderFnOf(view checker.Checker c, int x) : int {
+    let k = c.tr.kind[x];
+    if k == ast.N_NAME {
+        let s = c.nSym[x];
+        if s >= 0 && c.syKind[s] == checker.S_FUNC { return c.nInst[x]; }
+        return -1;
+    }
+    if k == ast.N_FIELD {
+        let s = c.nSym[x];
+        if c.nKind[x] == checker.MK_MODULE && s >= 0 && c.syKind[s] == checker.S_FUNC { return c.nInst[x]; }
+        return -1;
+    }
+    if k == ast.N_PAREN { return shaderFnOf(c, c.tr.a[x]); }
+    -1
+}
+
+// isShaderStage reports whether fd has a stage attribute (the ok result of
+// shader_build.go's stageOf).
+fn isShaderStage(view checker.Checker c, int fd) : bool {
+    var i = 0;
+    while i < c.tr.count2(fd) {
+        let a = c.tr.kid2(fd, i);
+        let n = c.tr.s[a];
+        if n == "vertex" || n == "fragment" || n == "compute" { return true; }
+        i += 1;
+    }
+    false
+}
