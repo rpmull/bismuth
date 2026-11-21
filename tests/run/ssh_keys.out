@@ -1,0 +1,41 @@
+ssh-ed25519 256 SHA256:nwtxZeACggZ0t8LSihRjFwEq94Px5SkIHr5buoBP/iw
+ecdsa-sha2-nistp256 256 SHA256:vytC3x/iZRTOOd/Tc7xCzcKCHn0xkBBSpeEUkzLe/0Y
+ssh-rsa 2048 SHA256:zVwYV4VoS7ZvWA/wTpdpktXVLPDLKTEbPy1scLrjrYU
+public keys as the .pub files: true true true
+parsed .pub equals the key true decode(encode) true
+rsa PEM (PKCS#1) is the same key true
+ecdsa PKCS#8 is the same key true
+encrypted: ssh: the key is encrypted with a passphrase
+mismatch: ssh: key: key type ssh-ed25519 does not match its blob (ssh-rsa)
+unknown kinds are kept: ssh-dss
+ssh-ed25519 written and read back true
+ecdsa-sha2-nistp256 written and read back true
+ssh-rsa written and read back true
+generated P-256 round trip true
+ed25519 signature as ssh-keygen's true
+rsa-sha2-512 signature as ssh-keygen's true
+ssh-keygen's signatures verify: true true true
+on other data: false false false
+rsa-sha2-512: verifies true, not with another key false
+rsa-sha2-256: verifies true, not with another key false
+ssh-rsa: verifies true, not with another key false
+ecdsa-sha2-nistp256: verifies true
+wrong algorithm: ssh: key: an Ed25519 key cannot sign rsa-sha2-256
+known_hosts entries 2
+example.com:22 ed25519 HostStatus.Known
+Example.COM:22 ed25519 HostStatus.Known
+example.com:2222 ecdsa HostStatus.Known
+example.com:22 ecdsa HostStatus.Unknown
+example.org:22 ed25519 HostStatus.Unknown
+example.com:22 another ed25519 HostStatus.Changed(1)
+patterns: HostStatus.Known HostStatus.Unknown HostStatus.Known HostStatus.Unknown HostStatus.Revoked(4)
+a hashed line we write matches HostStatus.Known HostStatus.Unknown
+plain line [host.example]:2022 ssh-ed25519 A
+authorized_keys: 2 keys, options [no-pty,command="echo a b"] comment [rsa test], ed25519 true ecdsa false
+kdf C 64 bytes true, A true, E true
+chacha20-poly1305@openssh.com: sealed as expected true, length true (first 4), opened true, tampered refused true
+aes128-gcm@openssh.com: sealed as expected true, length true (first 4), opened true, tampered refused true
+aes128-gcm@openssh.com: second packet as expected true
+aes128-ctr hmac-sha2-256: sealed as expected true, length true (first 16), opened true, tampered refused true
+aes128-ctr: second packet as expected true
+aes256-ctr hmac-sha2-512-etm@openssh.com: sealed as expected true, length true (first 4), opened true, tampered refused true
