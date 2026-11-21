@@ -419,7 +419,11 @@ impl Checker {
 
     // formatDiags renders the diagnostics sorted by position, without
     // duplicates, as FormatDiags does.
-    fn formatDiags(view self) : str {
+    fn formatDiags(view self) : str { self.formatDiagsColor(false) }
+
+    // formatDiagsColor is Go's FormatDiags: sorted, deduplicated, with the
+    // kind colored on a terminal.
+    fn formatDiagsColor(view self, bool color) : str {
         let n = self.dMsg.len();
         var idx = List<int>.withCapacity(n);
         var i = 0;
@@ -446,6 +450,12 @@ impl Checker {
             let line = "{self.dFile[k]}:{self.dLine[k]}:{self.dCol[k]}: {kind}: {self.dMsg[k]}";
             if seen.has(line) { continue; }
             ref seen.put(line, 1);
+            if color {
+                let col = if self.dWarn[k] { "\u{1b}[33m" } else { "\u{1b}[31m" };
+                ref sb.write("{self.dFile[k]}:{self.dLine[k]}:{self.dCol[k]}: {col}{kind}\u{1b}[0m: {self.dMsg[k]}");
+                ref sb.write("\n");
+                continue;
+            }
             ref sb.write(line);
             ref sb.write("\n");
         }
