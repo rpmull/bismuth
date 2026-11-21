@@ -1267,8 +1267,11 @@ fn operandWant(ref checker.Checker c, int other, int op, bool otherIsRight) : in
 fn binaryResult(ref checker.Checker c, int op, int le, int re, int lt0, int rt0, int p, int b) : int {
     var lt = lt0;
     var rt = rt0;
-    // null comparisons
+    // null comparisons (a null literal typed by the other side counts:
+    // it is what makes `f == null` work for a nullable function value)
     if op == lexer.P_EQ || op == lexer.P_NE {
+        if le >= 0 && c.tr.kind[le] == ast.N_NULL && c.ty.kind[rt] == types.T_NULLABLE { lt = types.K_NULL; }
+        if re >= 0 && c.tr.kind[re] == ast.N_NULL && c.ty.kind[lt] == types.T_NULLABLE { rt = types.K_NULL; }
         if lt == types.K_NULL || rt == types.K_NULL {
             var other = lt;
             var oe = le;
