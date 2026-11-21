@@ -291,10 +291,22 @@ conversion checks on in bic and Rust:
 | binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 62 ms | 78 ms | 75 ms |
 | 20M virtual calls over 1000 components of 4 kinds (C: function-pointer tables; Rust: `Box<dyn Trait>`) | 21 ms | 107 ms | 94 ms |
 | SHA-256 of 64 MB, then 100000 chained hashes of 32 bytes (`std.crypto`; C and Rust: portable round loops, no SHA instructions)* | 191 ms | 188 ms | 224 ms |
+| matmul, 50 × 200×200 f64, i-k-j order, `List<f64>` with checked access† | 363 ms | 125 ms | 137 ms |
+| particles, 4096 × 8000 steps, `List` of `vec3` position/velocity, gravity, damping, floor bounce† | 232 ms | 173 ms | 157 ms |
+| spectral norm, n = 1500, f64† | 158 ms | 133 ms | 193 ms |
+| ray tracer 384×384, 4 samples, 11 spheres and a plane, shadows, 4 bounces, `vec3`† | 109 ms | 204 ms | 60 ms |
 
 \* From a later run on the same runner, with the x86-64 backend's `ror`
 selection. Without it each rotate was a copy, two shifts and an or, and in
 a local measurement the program took about 1.3 times as long as gcc's.
+
+† Float-heavy benchmarks added later, measured in a local
+`QUICK=1 RUNS=5` run on a different, noisier x86-64 Linux machine (4
+cores), not on the runner, so they compare with each other but not with
+the rows above. In that run n-body took 402 / 302 / 263 ms and
+mandelbrot 351 / 331 / 333 ms. Their outputs match bit for bit across
+bic, C and Rust, because each twin does its float operations in the same
+order.
 
 Timings on the runner vary by about 10% between runs. bic is ahead of
 or level with gcc on eight of the nine (the hash map is 16% behind) and

@@ -16,13 +16,13 @@ case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") 
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
-BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256}
+BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256 matmul particles spectral raytrace}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
 # BASE=path/to/another/bic adds its default build, to compare compilers
 [ -n "$BASE" ] && PROFILES="base|$PROFILES"
 command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')
-printf "%-6s %-22s %8s %8s  %s\n" bench profile compile run output
+printf "%-9s %-22s %8s %8s  %s\n" bench profile compile run output
 for b in $BENCHES; do
     rm -f "$OUT/$b.want"
     IFS='|'
@@ -36,7 +36,7 @@ for b in $BENCHES; do
         default) $BIC build -o "$exe" $b.bi ;;
         base)
             if ! $BASE build -o "$exe" $b.bi >/dev/null 2>&1; then
-                printf "%-6s %-22s %8s %8s  %s\n" $b base - - "(the base bic can't build it)"
+                printf "%-9s %-22s %8s %8s  %s\n" $b base - - "(the base bic can't build it)"
                 IFS='|'
                 continue
             fi ;;
@@ -57,7 +57,7 @@ for b in $BENCHES; do
         else
             cp "$exe.txt" "$OUT/$b.want"
         fi
-        printf "%-6s %-22s %6dms %6dms  %s\n" $b "$p" $ct $best "$(tr '\n' ' ' < "$exe.txt")"
+        printf "%-9s %-22s %6dms %6dms  %s\n" $b "$p" $ct $best "$(tr '\n' ' ' < "$exe.txt")"
         IFS='|'
     done
     unset IFS
