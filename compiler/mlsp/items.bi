@@ -249,7 +249,13 @@ fn inStringOrComment(view str s) : bool {
         let c = int(s.byteAt(i));
         if inStr {
             if interp > 0 {
-                if c == 123 { interp += 1; } else if c == 125 { interp -= 1; }
+                if c == 39 {
+                    // a char literal: its braces are not the interpolation's
+                    var j = i + 1;
+                    if j < s.len() && s.byteAt(j) == 92 { j += 2; }
+                    while j < s.len() && s.byteAt(j) != 39 { j += 1; }
+                    if j < s.len() { i = j; }
+                } else if c == 123 { interp += 1; } else if c == 125 { interp -= 1; }
             } else if c == 92 && !raw {
                 i += 1;
             } else if c == 34 {
