@@ -2,7 +2,7 @@
 // program with the Bismuth frontend (or, with -ir, reads IR text such as
 // `bic ir` prints), compiles it with mbe and writes the executable:
 //
-//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] FILE OUT
+//	betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows] FILE OUT
 //
 // The options are those Go's bic gives the backend for the level (see
 // cmd/bic/codegen.go): frame pointers at -O0 and -O1. -mir prints each
@@ -24,6 +24,7 @@ fn main() {
     var fromIR = false;
     var dump = false;
     var g = false;
+    var target = "";
     var files = List<str>();
     var i = 1;
     while i < args.len() {
@@ -38,11 +39,12 @@ fn main() {
         } else if a == "-ir" { fromIR = true; }
         else if a == "-mir" { dump = true; }
         else if a == "-g" { g = true; }
+        else if a == "-windows" { target = "windows"; }
         else { ref files.push(a); }
         i += 1;
     }
     if files.len() != 2 {
-        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] FILE OUT\n");
+        eprint("usage: betest [-O0|-O1|-O2|-Os] [-g] [-ir] [-mir] [-windows] FILE OUT\n");
         os.exit(2);
     }
     let path = files[0];
@@ -59,6 +61,7 @@ fn main() {
             os.exit(1);
         }
         var L = lower.newLower(c);
+        L.debug = g;
         ref L.lowerModule();
         m = L.m;
     }
@@ -67,6 +70,7 @@ fn main() {
     opts.size = size;
     opts.framePointer = g || level <= 1;
     opts.debugInfo = g;
+    opts.os = target;
     opts.compDir = os.env("PWD") ?? "";
     opts.name = basename(files[1]);
     opts.dumpMIR = dump;

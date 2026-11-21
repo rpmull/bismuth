@@ -20,6 +20,7 @@ import mbe.isel;
 import mbe.regalloc;
 import mbe.emit;
 import mbe.debug;
+import mbe.debugvars;
 
 // Options controls code generation (see Go's backend.Options).
 struct Options {
@@ -140,16 +141,22 @@ fn compile(ref ir.Module m, view Options opts) : List<u8> {
     for fi in defined {
         isel.reset(ref ms.fb, m.funcs[fi]);
         isel.build(ref ms.fb, m.funcs[fi]);
+        var tracker = debugvars.noTracker();
+        if opts.debugInfo {
+            tracker = debugvars.trackVars(ms.fb, m.funcs[fi]);
+            ms.fb.mf.trackSpills = tracker.on;
+        }
         let ffp = fp || ms.fb.mf.maxAlign() > 16;
         var colors = List<int>();
         let used = regalloc.allocate(ref ms.fb.mf, ffp, ref colors);
+        if tracker.on { tracker.colors = colors; }
         if opts.dumpMIR { eprint(ms.fb.mf.toString()); }
         var falign = 16;
         if opts.size { falign = 1; }
         var e = emit.newEmitter(ffp, opts.os == "windows", falign);
         let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
-        if opts.debugInfo { e.dbg = debug.newFnDebug(fi, fl); }
-        emit.emitFunc(ref e, ref ms.asm, ref ms.fb.mf, fl, used);
+        if opts.debugInfo { e.dbg = debug.newFnDebug(fi, fl, tracker); }
+        emit.emitFunc(ref e, ref ms.asm, ref ms.fb.mf, m.funcs[fi], fl, used);
         let end = ref ms.asm.newLabel();
         ref ms.asm.bind(end);
         ref ends.push(end);

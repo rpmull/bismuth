@@ -9,6 +9,7 @@ import util;
 import mir.ir;
 import mx86.asm;
 import mdbg.dbg;
+import mbe.debugvars;
 
 // FnDebug collects one function's debug information during emission.
 struct FnDebug {
@@ -23,17 +24,22 @@ struct FnDebug {
     int end;
     // frameSize: stack pointer to CFA distance after the prologue
     int frameSize;
+    // vars tracks variable locations (off without variables); typeSize
+    // gives the size of debugger types by id
+    debugvars.Tracker vars;
+    List<int> typeSize;
 }
 
 fn noFnDebug() : FnDebug {
-    FnDebug { on: false, fi: -1, rowLabel: List<int>(), rowPos: List<int>(), last: 0, start: 0, end: 0, frameSize: 0 }
+    FnDebug { on: false, fi: -1, rowLabel: List<int>(), rowPos: List<int>(), last: 0, start: 0, end: 0, frameSize: 0, vars: debugvars.noTracker(), typeSize: List<int>() }
 }
 
-fn newFnDebug(int fi, int start) : FnDebug {
+fn newFnDebug(int fi, int start, debugvars.Tracker vars) : FnDebug {
     var d = noFnDebug();
     d.on = true;
     d.fi = fi;
     d.start = start;
+    d.vars = vars;
     d
 }
 
@@ -93,6 +99,11 @@ fn debugInfo(view List<FnDebug> fns, view asm.Asm a, view ir.Module m, str compD
             df.lLine[j] = ir.posLine(p);
             df.lCol[j] = ir.posCol(p);
             i += 1;
+        }
+        if d.vars.on && d.vars.resolved {
+            var t = d.vars;
+            debugvars.end(ref t, d.end);
+            df.vars = debugvars.finish(t, a, f, ref info, ref fileIdx, m);
         }
         ref info.funcs.push(df);
     }

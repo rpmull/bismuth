@@ -3,6 +3,7 @@
 // and the function's MIR alongside the Emitter state.
 
 import util;
+import mir.ir;
 import mir.eval;
 import mx86.x86;
 import mx86.asm;
@@ -300,7 +301,7 @@ fn resolve(view mir.MFunc mf, int b0) : int {
 
 fn lbl(view Emitter e, view mir.MFunc mf, int b) : int { e.labels[resolve(mf, b)] }
 
-fn emitFunc(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view List<bool> used) {
+fn emitFunc(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, view ir.Func f, int funcLabel, view List<bool> used) {
     layoutFrame(ref e, ref mf, used);
     e.labels = util.ints(mf.bl.len(), -1);
     var emitted = List<int>();
@@ -327,14 +328,14 @@ fn emitFunc(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view 
     let start = resolve(mf, mf.blocks[0]);
     if e.dbg.on {
         e.dbg.frameSize = 8 + 8 * e.npush + e.frame;
-        debugvars.prologueDone(ref e.dbg, mf);
+        debugvars.prologueDone(ref e.dbg, mf, f);
     }
     if emitted.len() == 0 || emitted[0] != start { ref a.jmp(lbl(e, mf, start)); }
     var bi = 0;
     while bi < emitted.len() {
         let b = emitted[bi];
         ref a.bind(e.labels[b]);
-        debugvars.block(ref e.dbg, mf.bl[b]);
+        debugvars.block(ref e.dbg, ref a, b);
         var k = 0;
         while k < mf.bl[b].insts.len() {
             emitInst(ref e, ref a, ref mf, b, k);
@@ -342,7 +343,7 @@ fn emitFunc(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int funcLabel, view 
         }
         var next = -1;
         if bi + 1 < emitted.len() { next = emitted[bi + 1]; }
-        debugvars.endBlock(ref e.dbg, ref a, mf.bl[b]);
+        debugvars.endBlock(ref e.dbg, ref a, b);
         emitTerm(ref e, ref a, ref mf, b, next);
         bi += 1;
     }
