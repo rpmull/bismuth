@@ -202,16 +202,18 @@ got job 3
 Copies of an `Atomic`, `Mutex` or `Chan` share the same underlying object,
 so pass them to tasks by value.
 
-**Don't share changing state through a `Shared` handle.** `parallel for` rejects
-writes through a shared object, but the compiler doesn't yet catch a
-`spawn`ed task writing through one, and two such tasks will lose updates.
-Use a `Mutex<T>` instead. See
+**Don't share changing state through a `Shared` handle.** The compiler
+rejects writes through a shared object from a `parallel for` body or a
+`spawn`ed task, but it doesn't see what a closure handed to a task
+captures, or the spawning code writing to an object while a task reads it.
+Use a `Mutex<T>` for state that changes. See
 [Memory management](Memory-Management.md#11-memory-and-threads).
 
 ## How it runs
 
-- One scheduler serves both models: `parallel for` jobs run on a pool with
-  one worker per core, so tasks and data jobs don't fight over threads.
+- `parallel for` jobs run on a shared pool with one worker per core.
+  Spawned tasks run on their own OS threads for now; the spec's single
+  scheduler for both models isn't built yet.
 - Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for
   thread safety.

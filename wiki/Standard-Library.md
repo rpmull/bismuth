@@ -134,12 +134,13 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.gfx.image` | CPU images with `img[x, y]`, `Color`, PPM output, PNG in and out | [System modules](System-Modules.md#image), [PNG](Compression-and-Images.md#png) |
 | `std.gfx.model` | 3D models: FBX, OBJ/MTL and STL into scenes of nodes, meshes, materials, bones, morph targets, cameras, lights and animations; Assimp's post-processing steps; OBJ and STL out | [3D models](3D-Models.md) |
 | `std.db.sqlite` | SQLite databases through the system's library: parameters, rows into structs, transactions | [Databases with SQLite](Databases.md) |
-| `std.crypto` | SHA-1/224/256/384/512, HMAC, HKDF, PBKDF2, constant-time compare, secure random bytes from the OS | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) |
-| `std.encoding.hex`, `std.encoding.base64` | bytes as hex and base64 text (standard and URL-safe, padded or not) and back | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#hex-and-base64) |
-| `std.uuid` | UUID v4 and v7, parse and format | [Hashing, random numbers and UUIDs](Hashing-and-Random.md#uuids) |
+| `std.crypto` | SHA-1/224/256/384/512, SHA-512/256, BLAKE2b, HMAC, HKDF, PBKDF2, AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, P-256 ECDSA/ECDH, RSA signatures, PKCS#8/SPKI/PEM keys, constant-time compare, secure random bytes from the OS | [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md) |
+| `std.encoding.hex`, `std.encoding.base64` | bytes as hex and base64 text (standard and URL-safe, padded or not) and back | [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md#hex-and-base64) |
+| `std.encoding.der`, `std.encoding.pem` | ASN.1 DER reader and writer, PEM armor, for keys and certificates | [Standard library reference](../docs/stdlib.md#der-and-pem) |
+| `std.uuid` | UUID v4 and v7, parse and format | [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md#uuids) |
 | `std.interop.dl` | load shared libraries and look up symbols at run time | [C interop](C-Interop.md#loading-libraries-at-run-time) |
 | `std.window` | native windows and input events: Wayland, X11, Win32, Cocoa | [Windows and graphics](Graphics-and-Windows.md) |
-| `std.gfx` | a GPU device: Vulkan, Direct3D 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
+| `std.gfx` | a GPU device: Vulkan, Direct3D 12 and 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
 | `std.audio` | sound playback: a mixer thread, voices and streams, WAV; PulseAudio, ALSA, WASAPI, offline | [Audio](Audio.md) |
 | `std.interop.com` | calling COM objects through their vtables (Windows) | [Audio](Audio.md#backends) |
@@ -152,9 +153,10 @@ interpolation, `join`, or a `StrBuf` for loops.
 ## Compiler intrinsics
 
 `mem.*` (raw allocation, reads, writes, moves, `size`, `align`, `forget`)
-and `core.*` (`fmt`, `hash`, `encode`/`decode`, `typeName`, atomics,
-`bitcast`, `fnAddr`) are what the library is built from. Application code
-rarely needs them, and most `mem` operations require `unsafe`. Two that are
+and `core.*` (`fmt`, `hash`, `encode`/`decode`, `typeName`, `fields`,
+`serialize`/`deserialize`, atomics, `bitcast`, `fnAddr`) are what the
+library is built from. Application code
+rarely needs them, and most `mem` operations require `unsafe`. Some that are
 useful directly:
 
 - `core.encode(value, ref buf)` and `core.decode<T>(bytes, len, ref pos)`
@@ -162,6 +164,9 @@ useful directly:
   The format is specified in
   [`docs/stdlib.md`](../docs/stdlib.md#wire-format-coreencode--net).
 - `core.typeName<T>()` for debugging and logging.
+- `core.fields<T>()` describes a struct's layout (each field's offset,
+  name and type) for code that fills one from outside data, as
+  `std.db.sqlite`'s `query<T>` does.
 
 ## Writing your own library
 

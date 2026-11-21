@@ -25,7 +25,7 @@ fn callSlot(view opt.Ctx c, ref ir.Func f) : bool {
             if f.vOp[m] != ir.OP_MEMCPY || f.vBlock[m] != b || f.vOp[f.vArgs[m][2]] != ir.OP_CONST { continue; }
             let t = f.vArgs[m][1];
             let n = f.constInt(f.vArgs[m][2]);
-            if f.vOp[t] != ir.OP_ALLOCA || f.vAuxInt[t] != n || u.valueUsers(t).len() != 2 || u.controlUsers(t).len() != 0 { continue; }
+            if f.vOp[t] != ir.OP_ALLOCA || f.vAuxInt[t] != n || u.valueCount(t) != 2 || u.controlCount(t) != 0 { continue; }
             var call = -1;
             for w in u.valueUsers(t) {
                 if w != m { call = w; }
@@ -106,7 +106,7 @@ fn after(view ir.Func f, view analysis.DomTree dom, int m, int w) : bool {
 fn eaWalk(view ir.Func f, view analysis.UseInfo u, view analysis.DomTree dom, ref EA e, int p) : bool {
     if e.seen.get(p) >= 0 { return true; }
     ref e.seen.put(p, 1);
-    if u.controlUsers(p).len() > 0 { return false; }
+    if u.controlCount(p) > 0 { return false; }
     for w in u.valueUsers(p) {
         let op = f.vOp[w];
         if op == ir.OP_PTRADD || op == ir.OP_COPY {

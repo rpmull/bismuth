@@ -91,13 +91,14 @@ fn debugInfoAt(view List<FnDebug> fns, view List<int> labels, int arch, view ir.
     info.compDir = compDir;
     var fileIdx = util.IntMap.new();
     for d in fns {
-        let f = m.funcs[d.fi];
+        // the function by index, not copied
+        let fi = d.fi;
         var df = dbg.Func {
-            name: f.name, file: dfile(ref info, ref fileIdx, m, ir.posFile(f.pos)), line: ir.posLine(f.pos),
-            lo: labels[d.start], hi: labels[d.end], external: f.linkage == ir.LINK_EXPORT, artificial: !ir.posKnown(f.pos),
+            name: m.funcs[fi].name, file: dfile(ref info, ref fileIdx, m, ir.posFile(m.funcs[fi].pos)), line: ir.posLine(m.funcs[fi].pos),
+            lo: labels[d.start], hi: labels[d.end], external: m.funcs[fi].linkage == ir.LINK_EXPORT, artificial: !ir.posKnown(m.funcs[fi].pos),
             lAddr: List<int>(), lFile: List<int>(), lLine: List<int>(), lCol: List<int>(), vars: List<dbg.Var>(), frameSize: d.frameSize & 4294967295,
         };
-        if info.name == "" && ir.posKnown(f.pos) && !isStdFile(m.fileName(ir.posFile(f.pos))) { info.name = m.fileName(ir.posFile(f.pos)); }
+        if info.name == "" && ir.posKnown(m.funcs[fi].pos) && !isStdFile(m.fileName(ir.posFile(m.funcs[fi].pos))) { info.name = m.fileName(ir.posFile(m.funcs[fi].pos)); }
         var i = 0;
         while i < d.rowLabel.len() {
             let addr = labels[d.rowLabel[i]];
@@ -125,7 +126,7 @@ fn debugInfoAt(view List<FnDebug> fns, view List<int> labels, int arch, view ir.
         if d.vars.on && d.vars.resolved {
             var t = d.vars;
             debugvars.end(ref t, d.end);
-            df.vars = debugvars.finish(t, labels, f, ref info, ref fileIdx, m);
+            df.vars = debugvars.finish(t, labels, m.funcs[fi], ref info, ref fileIdx, m);
         }
         ref info.funcs.push(df);
     }

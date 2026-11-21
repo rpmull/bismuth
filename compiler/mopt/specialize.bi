@@ -159,7 +159,7 @@ fn closureShape(view opt.Ctx c, ref Sp sp, int fi, view str selfName, int k, int
 }
 
 fn shapeWalk(view opt.Ctx c, ref Sp sp, int fi, view str selfName, int k, view analysis.UseInfo u, ref CP cp, int q, int off) : bool {
-    if u.controlUsers(q).len() > 0 { return false; }
+    if u.controlCount(q) > 0 { return false; }
     for w in u.valueUsers(q) {
         if c.m.funcs[fi].vBlock[w] < 0 { continue; }
         let op = c.m.funcs[fi].vOp[w];
@@ -183,7 +183,7 @@ fn shapeWalk(view opt.Ctx c, ref Sp sp, int fi, view str selfName, int k, view a
             let n = c.m.funcs[fi].vArgs[w][2];
             if off != 0 || c.m.funcs[fi].vArgs[w][1] != q || c.m.funcs[fi].vArgs[w][0] == q || c.m.funcs[fi].vOp[n] != ir.OP_CONST || c.m.funcs[fi].constInt(n) != 16 { return false; }
             let d = c.m.funcs[fi].vArgs[w][0];
-            if c.m.funcs[fi].vOp[d] != ir.OP_ALLOCA || c.m.funcs[fi].vAuxInt[d] != 16 || u.controlUsers(d).len() > 0 { return false; }
+            if c.m.funcs[fi].vOp[d] != ir.OP_ALLOCA || c.m.funcs[fi].vAuxInt[d] != 16 || u.controlCount(d) > 0 { return false; }
             for x in u.valueUsers(d) {
                 if c.m.funcs[fi].vBlock[x] < 0 || x == w { continue; }
                 if !passOn(c, ref sp, fi, selfName, k, x, d, ref cp) { return false; }
@@ -226,7 +226,7 @@ fn constLen(view ir.Func f, int n) : int {
 }
 
 fn contWalk(view opt.Ctx c, ref Sp sp, int gi, view analysis.UseInfo u, ref Cont st, int q, int qoff) : bool {
-    if u.controlUsers(q).len() > 0 { return false; }
+    if u.controlCount(q) > 0 { return false; }
     let off = st.off;
     for w in u.valueUsers(q) {
         if c.m.funcs[gi].vBlock[w] < 0 { continue; }
@@ -293,7 +293,7 @@ fn contWalk(view opt.Ctx c, ref Sp sp, int gi, view analysis.UseInfo u, ref Cont
 }
 
 fn readOnlyUses(view ir.Func f, int p, view analysis.UseInfo u) : bool {
-    if u.controlUsers(p).len() > 0 { return false; }
+    if u.controlCount(p) > 0 { return false; }
     for w in u.valueUsers(p) {
         if f.vBlock[w] < 0 { continue; }
         let op = f.vOp[w];

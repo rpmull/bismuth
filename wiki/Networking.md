@@ -12,8 +12,11 @@ one that fits:
 | Compression | `std.io.compression.lz4` | message bodies, save files |
 | | `std.io.compression.gzip`, `.zlib`, `.deflate` | files and HTTP bodies; see [Compression and images](Compression-and-Images.md) |
 
-Every socket operation is `async` and must be awaited (or spawned). Every
-wait can time out and stops promptly when its task is cancelled. See
+Calls that connect, read or write a socket are `async` and must be awaited
+(or spawned). Opening one (`net.listen`, `tcpListen`, `udpBind`) is a
+plain call, and so are a message `Server`'s `accept`, `receive`,
+`broadcast` and `messages`, which wait in the calling task. Every wait
+stops promptly when its task is cancelled. See
 [Concurrency](Concurrency.md) for the task model.
 
 Each module has its own error type (`net.NetError`, `http.HttpError`,
@@ -85,9 +88,9 @@ let server = net.listen(":7777", {
 
 | API | |
 |---|---|
-| `net.listen(addr, opts) : Server` | `messages<T>()` (an async stream), `receive<T>`, `broadcast(msg)`, `accept`, `port` |
-| `net.connect(addr, opts) : Conn` | `send(msg)`, `recv<T>()`, `request<T>(msg)` |
-| `ListenOptions` | `proto` (`.tcp` / `.udp`), `reliable`, `compress`, `maxClients`, `timeoutMs`, ... |
+| `net.listen(addr, opts) : Server` | `messages<T>()` (for `for await`), `receive<T>`, `broadcast(msg)`, `accept`, `port`, `clientCount`, `close` |
+| `net.connect(addr, opts) : Conn` | `send(msg)`, `recv<T>()`, `request<T>(text)` (sends a `str`, waits for one `T` back), `close` |
+| `ListenOptions` | `proto` (`.tcp` / `.udp`), `reliable`, `compress`, `maxClients` (64), `timeoutMs` (5000), ... |
 
 Listening on an empty host (`":7777"`) takes IPv6 and IPv4 on one socket
 where the OS allows it.
@@ -130,10 +133,15 @@ The client speaks HTTP/1.1 over `http://` and `https://`, reads
 to `maxRedirects` (303, and 301/302 after a POST, become GET; credentials
 are dropped across hosts), and can go through an HTTP proxy (with CONNECT
 for https). A `Client` retries once on a fresh connection when a kept-alive
-one turns out to be closed.
+one turns out to be closed. Errors are `http.HttpError`: `BadUrl`,
+`Connect`, `Timeout`, `Cancelled`, `TooManyRedirects`, `BadResponse`,
+`Tls`, `Unsupported` (https without OpenSSL) and `Io`.
 
-Helpers: `http.parseUrl`, `urlEncode`, `urlDecode`, `parseQuery`,
-`formEncode`, `basicAuth`, and `Response.ok()`.
+A `Response` has `status`, `reason`, `body`, `fields` (the parsed
+`Headers`), `header(name)`, `ok()` (a 2xx status) and `url`, the final URL
+after redirects. Helpers: `http.parseUrl` (a `Url` with `resolve`,
+`hostPort`, `target` and `queryParam`), `urlEncode`, `urlDecode`,
+`parseQuery`, `formEncode` and `basicAuth`.
 
 ### Server
 
@@ -180,7 +188,9 @@ For a long-running server, `await app.listen(":8080")?;` instead.
   or `http.serve(addr, handler)` for a single handler.
 - The server answers 400, 404, 405 (with `Allow`), 408 and 413 itself,
   supports keep-alive and `Expect: 100-continue`, serves each connection on
-  its own task up to `maxConnections`, and limits bodies to `maxBodyBytes`.
+  its own task up to `maxConnections` (256), and limits bodies to
+  `maxBodyBytes` (16 MiB). Those are fields of `Server`, beside
+  `idleTimeout` and `readTimeout` (30 s each).
   Braces in a string are written `{{` and `}}`, as in the JSON above.
 
 The client sends `Accept-Encoding: gzip` and decodes gzip bodies, so
@@ -239,16 +249,19 @@ echo: hello
 ```
 
 `Socket`: `send(text)`, `sendBinary(bytes)`, `recv() : Message` (`Text` or
-`Binary`), `ping`, `close(code, reason)`, `isClosed`. `ws.Options` sets
+`Binary`), `ping`, `close(code = 1000, reason = "")`, `isClosed`, and
+`protocol`, the subprotocol the server chose. Errors are `ws.WsError`:
+`Handshake`, `Protocol`, `Closed(code, reason)` when the peer closes,
+`TooLarge`, or a `net.NetError` or `http.HttpError`. `ws.Options` sets
 subprotocols, extra headers, a timeout, TLS options, a proxy and a maximum
 message size. The handshake's SHA-1 and base64 are in `std.crypto` and
-`std.encoding.base64` ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)).
+`std.encoding.base64` ([Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md)).
 
 ## TLS
 
 TLS uses **OpenSSL, loaded at run time** the first time you use it:
 `libssl.so.3` (or `.1.1`) on Linux, Homebrew's or MacPorts'
-`libssl.3.dylib` on macOS, `libssl-3-x64.dll` on Windows.
+`libssl.3.dylib` on macOS, `libssl-3-x64.dll` (or `-1_1-`) on Windows.
 `BISMUTH_LIBSSL` and `BISMUTH_LIBCRYPTO` point at other files. Without
 OpenSSL, TLS calls return `NetError.Unsupported` and everything else keeps
 working, so a program that only *sometimes* needs TLS still starts
@@ -262,8 +275,8 @@ print(await s.readLine()?);
 
 - `tls.connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout })`
 - `tls.client(stream, host, opts)` upgrades a connected stream (STARTTLS-style).
-- `tls.serverConfig(certFile, keyFile)` then `cfg.accept(stream)` for
-  servers, or `app.serveTls(listener, cfg)` for HTTPS.
+- `tls.serverConfig(certFile, keyFile)` then `cfg.accept(stream, timeout = 10.s)`
+  for servers, or `app.serveTls(listener, cfg)` for HTTPS.
 - `tls.available()` and `tls.version()` report what was loaded.
 
 Clients verify the certificate chain against the system CA store (honouring
@@ -308,10 +321,14 @@ fn main() : void ! net.NetError {
 
 | Type | Methods |
 |---|---|
-| `Stream` (from `tcpConnect`, `accept`, `tls.connect`) | `read` `readExact` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setTimeout` `setReadTimeout` `setWriteTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `close` |
+| `Stream` (from `tcpConnect`, `accept`, `tls.connect`) | `read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setTimeout` `setReadTimeout` `setWriteTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `isClosed` `close` |
 | `Listener` (from `tcpListen`) | `accept(timeout)` `port` `localAddr` `close` |
-| `UdpSocket` (from `udpBind`) | `sendTo(bytes, Addr)` `recvFrom(timeout) : Datagram` `setBroadcast` `port` |
-| Names | `lookup(host) : List<str>` (IPv4 and IPv6), `resolveAddr(addr) : Addr` (`ip` `port` `isV6`) |
+| `UdpSocket` (from `udpBind`) | `sendTo(bytes, Addr)` `recvFrom(timeout) : Datagram` (`data`, `from`) `setBroadcast` `port` `localAddr` `close` |
+| Names | `lookup(host) : List<str>` (IPv4 and IPv6), `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`) |
+
+Errors are `net.NetError`: `BadAddress`, `Refused`, `Timeout`, `Closed`,
+`Cancelled`, `TooLarge`, `Decode`, `Io`, `Unsupported`, `NotFound` (from
+`lookup`, for a name with no address) and `Tls`.
 
 Sockets are non-blocking underneath; every wait polls in slices of at most
 50 ms so cancellation and timeouts take effect promptly (`0.s` means no

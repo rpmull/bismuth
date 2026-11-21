@@ -11,7 +11,16 @@
 // constant buffer, mapped with WRITE_DISCARD once per pass, and each
 // draw binds its blocks at 256-byte offsets with VSSetConstantBuffers1
 // (ID3D11DeviceContext1, Windows 8 and later). The command stream is
-// replayed on the immediate context.
+// replayed on the immediate context, on one thread.
+//
+// Storage buffers are structured buffers, whose element stride D3D11 fixes
+// when the buffer is made: a storage buffer's D3D11 buffer is made when a
+// pass first binds it, with that binding's stride (its data waits in
+// memory until then), and binding it with another stride later panics.
+// Structured buffers cannot be vertex or index buffers here, so
+// BufferDesc.storage is refused. Mip levels come from GenerateMips, MSAA
+// targets are resolved with ResolveSubresource at the pass's end, and
+// depth images are R32_TYPELESS, so that they can be sampled as R32_FLOAT.
 
 // DXGI_SWAP_CHAIN_DESC
 struct DxgiSwapDesc {
@@ -144,6 +153,16 @@ struct D3DRect {
     i32 bottom;
 }
 
+// D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_UNORDERED_ACCESS_VIEW_DESC and
+// D3D11_DEPTH_STENCIL_VIEW_DESC: a format, a dimension, then the union's
+// words (first element and count for buffers; mip slice or most detailed
+// mip and count for textures).
+struct D3D11ViewDesc {
+    u32 format;
+    u32 dim;
+    [4]u32 u;
+}
+
 struct D3D11 {
     *u8 device;
     *u8 ctx;
@@ -158,11 +177,23 @@ struct D3D11 {
     [2]*u8 frameQueries;   // an event query per frame in flight
     [2]bool queried;
     int slot;
+    *u8 msaaTex;           // the window's multisampled target, with Options.samples > 1
+    *u8 msaaRtv;
+    *u8 backTex;           // the swapchain's buffer, which the target resolves into
+    [2]*u8 disjoint;       // with Options.timing: a disjoint query and two timestamps per frame in flight
+    [4]*u8 stamps;
+    [2]bool timed;
 }
 
+// D3D11Buf is a buffer. A storage buffer's buf is made on its first bind
+// (stride 0 until then), from data.
 struct D3D11Buf {
     *u8 buf;
     int size;
+    int stride;          // a storage buffer's element stride, once made
+    *u8 data;            // a storage buffer's bytes until it is made
+    *u8 srv;             // its structured views
+    *u8 uav;
 }
 
 struct D3D11Img {
@@ -175,6 +206,7 @@ struct D3D11Img {
 struct D3D11Pipe {
     *u8 vs;
     *u8 ps;
+    *u8 cs;
     *u8 layout;
     *u8 blend;
     *u8 raster;
@@ -218,12 +250,16 @@ type CtxSetViewports = extern c fn(*u8, u32, *D3DViewport);
 type CtxSetScissors = extern c fn(*u8, u32, *D3DRect);
 type CtxUpdate = extern c fn(*u8, *u8, u32, *u8, *u8, u32, u32);
 type CtxCopy = extern c fn(*u8, *u8, *u8);
+type CtxCopyRegion = extern c fn(*u8, *u8, u32, u32, u32, u32, *u8, u32, *u8);
 type CtxSetCbs1 = extern c fn(*u8, u32, u32, **u8, *u32, *u32);
 
 // ID3D11Device slots
 const D11_CREATE_BUFFER = 3;
 const D11_CREATE_TEX2D = 5;
 const D11_CREATE_SRV = 7;
+const D11_CREATE_UAV = 8;
+const D11_CREATE_CS = 18;
+const D11_CHECK_MSAA = 30;
 const D11_CREATE_RTV = 9;
 const D11_CREATE_DSV = 10;
 const D11_CREATE_LAYOUT = 11;
@@ -254,15 +290,31 @@ const C11_OM_DEPTH = 36;
 const C11_RS_STATE = 43;
 const C11_RS_VIEWPORTS = 44;
 const C11_RS_SCISSORS = 45;
+const C11_DISPATCH = 41;
+const C11_COPY_REGION = 46;
 const C11_COPY_RESOURCE = 47;
 const C11_UPDATE = 48;
 const C11_CLEAR_RTV = 50;
 const C11_CLEAR_DSV = 53;
+const C11_GENERATE_MIPS = 54;
+const C11_RESOLVE = 57;
+const C11_CS_SRV = 67;
+const C11_CS_UAV = 68;
+const C11_CS_SHADER = 69;
+const C11_CS_SAMPLERS = 70;
 const C11_CLEAR_STATE = 110;
 const C11_VS_CBS1 = 119;
 const C11_PS_CBS1 = 123;
+const C11_CS_CBS1 = 124;
+
+type CtxDispatch = extern c fn(*u8, u32, u32, u32);
+type CtxSetUavs = extern c fn(*u8, u32, u32, **u8, *u32);
+type CtxResolve = extern c fn(*u8, *u8, u32, *u8, u32, u32);
+type DevCheckMsaa = extern c fn(*u8, u32, u32, *u32) : i32;
+type DevCreateViewDesc = extern c fn(*u8, *u8, *D3D11ViewDesc, **u8) : i32;
 
 const D11_CREATE_QUERY = 24;
+const C11_BEGIN = 27;
 const C11_END = 28;
 const C11_GET_DATA = 29;
 
@@ -369,7 +421,48 @@ fn d3dSetup(*DevState s, *D3D11 d) : void ! GfxError unsafe {
         let h = cq(d[0].device, mem.cast<u32>(mem.addr(qd)), mem.addr(d[0].frameQueries[f]));
         if h < 0 { return GfxError.Failed("CreateQuery (event) failed ({hr(h)})"); }
     }
+    if s[0].timing {
+        // D3D11_QUERY_TIMESTAMP_DISJOINT and D3D11_QUERY_TIMESTAMP
+        var [2]u32 dq;
+        dq[0] = 3;
+        var [2]u32 tq;
+        tq[0] = 2;
+        for f in 0..2 {
+            let h = cq(d[0].device, mem.cast<u32>(mem.addr(dq)), mem.addr(d[0].disjoint[f]));
+            if h < 0 { return GfxError.Failed("CreateQuery (timestamp disjoint) failed ({hr(h)})"); }
+        }
+        for k in 0..4 {
+            let h = cq(d[0].device, mem.cast<u32>(mem.addr(tq)), mem.addr(d[0].stamps[k]));
+            if h < 0 { return GfxError.Failed("CreateQuery (timestamp) failed ({hr(h)})"); }
+        }
+        d3dStartTiming(d);
+    }
     if !s[0].headless { d3dTarget(s, d)?; }
+}
+
+// d3dStartTiming opens the GPU timing of the frame now starting.
+fn d3dStartTiming(*D3D11 d) unsafe {
+    if mem.isNull(d[0].disjoint[0]) { return; }
+    let f = d[0].slot;
+    let CtxSetPtr begin = com(d[0].ctx, C11_BEGIN);
+    begin(d[0].ctx, d[0].disjoint[f]);
+    let CtxSetPtr end = com(d[0].ctx, C11_END);
+    end(d[0].ctx, d[0].stamps[f * 2]);
+}
+
+// d3dReadTiming reads slot f's frame time once the GPU is done with it.
+fn d3dReadTiming(*DevState s, *D3D11 d, int f) unsafe {
+    if !d[0].timed[f] { return; }
+    d[0].timed[f] = false;
+    let CtxGetData gd = com(d[0].ctx, C11_GET_DATA);
+    var [2]u64 dj;       // D3D11_QUERY_DATA_TIMESTAMP_DISJOINT: frequency, then a BOOL
+    while gd(d[0].ctx, d[0].disjoint[f], mem.cast<u8>(mem.addr(dj)), 16, 0) == 1 {}
+    var u64 t0 = 0;
+    var u64 t1 = 0;
+    while gd(d[0].ctx, d[0].stamps[f * 2], mem.cast<u8>(mem.addr(t0)), 8, 0) == 1 {}
+    while gd(d[0].ctx, d[0].stamps[f * 2 + 1], mem.cast<u8>(mem.addr(t1)), 8, 0) == 1 {}
+    if (dj[1] & 4294967295) != 0 || dj[0] == 0 || t1 < t0 { return; }
+    s[0].gpuMs = f64(t1 - t0) * 1000.0 / f64(dj[0]);
 }
 
 // d3dAdapterName asks DXGI for the adapter's description.
@@ -416,13 +509,22 @@ fn d3dTarget(*DevState s, *D3D11 d) : void ! GfxError unsafe {
     var rtv = mem.null<u8>();
     let DevCreateView cr = com(d[0].device, D11_CREATE_RTV);
     let h2 = cr(d[0].device, buf, mem.null<u8>(), mem.addr(rtv));
-    release(buf);
-    if h2 < 0 { return GfxError.Failed("CreateRenderTargetView failed ({hr(h2)})"); }
+    if h2 < 0 {
+        release(buf);
+        return GfxError.Failed("CreateRenderTargetView failed ({hr(h2)})");
+    }
     d[0].rtv = rtv;
+    d[0].backTex = buf;
     if s[0].depth {
-        let z = d3dTexture(d, s[0].width, s[0].height, PixelFormat.Depth32F, true, noBytes())?;
+        let z = d3dTexture(d, s[0].width, s[0].height, PixelFormat.Depth32F, true, 1, s[0].samples, noBytes())?;
         d[0].depthTex = z.tex;
         d[0].dsv = z.dsv;
+        release(z.srv);
+    }
+    if s[0].samples > 1 {
+        let m = d3dTexture(d, s[0].width, s[0].height, PixelFormat.Bgra8, true, 1, s[0].samples, noBytes())?;
+        d[0].msaaTex = m.tex;
+        d[0].msaaRtv = m.rtv;
     }
 }
 
@@ -432,15 +534,32 @@ fn d3dDropTarget(*D3D11 d) unsafe {
     release(d[0].rtv);
     release(d[0].dsv);
     release(d[0].depthTex);
+    release(d[0].msaaRtv);
+    release(d[0].msaaTex);
+    release(d[0].backTex);
     d[0].rtv = mem.null<u8>();
     d[0].dsv = mem.null<u8>();
     d[0].depthTex = mem.null<u8>();
+    d[0].msaaRtv = mem.null<u8>();
+    d[0].msaaTex = mem.null<u8>();
+    d[0].backTex = mem.null<u8>();
 }
 
 // ---------------------------------------------------------------- objects
 
 fn d3dBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
+    if o.storage { return GfxError.Unavailable("D3D11 cannot bind a vertex or index buffer as a storage buffer (BufferDesc.storage): use a Storage buffer, or Vulkan or D3D12"); }
+    if o.usage == BufferUsage.Storage {
+        // made on its first bind, with the binding's stride
+        let x = mem.cast<D3D11Buf>(calloc(1, sizeof(D3D11Buf)));
+        x[0].size = o.size;
+        x[0].data = calloc(o.size, 1);
+        mem.copy(x[0].data, data.data(), data.len());
+        o.be = mem.cast<u8>(x);
+        if o.dynamic && data.len() > 0 { o.frameUpdated = s[0].frame; }
+        return;
+    }
     let bind = u32(o.usage == BufferUsage.Vertex ? 1 : 2);
     var desc = D3D11BufferDesc { size: u32.wrap(o.size), usage: o.dynamic ? 2 : 1, bind: bind, cpu: o.dynamic ? 65536 : 0, misc: 0, stride: 0 };
     var init = D3D11Init { data: data.data(), pitch: 0, slicePitch: 0 };
@@ -466,7 +585,22 @@ fn d3dBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError uns
 fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
     let d = d3d11State(s);
     let x = mem.cast<D3D11Buf>(o[0].be);
-    if data.len() > x[0].size {
+    if o[0].usage == BufferUsage.Storage {
+        if data.len() > x[0].size {
+            // a larger buffer, made again on its next bind
+            var size = x[0].size * 2;
+            while size < data.len() { size *= 2; }
+            d3dDropStorage(x);
+            if !mem.isNull(x[0].data) { free(x[0].data); }
+            x[0].data = calloc(size, 1);
+            x[0].size = size;
+            o[0].size = size;
+        }
+        if mem.isNull(x[0].buf) {
+            mem.copy(x[0].data, data.data(), data.len());
+            return;
+        }
+    } else if data.len() > x[0].size {
         var size = x[0].size * 2;
         while size < data.len() { size *= 2; }
         let bind = u32(o[0].usage == BufferUsage.Vertex ? 1 : 2);
@@ -491,34 +625,149 @@ fn d3dUpdate(*DevState s, *BufferObj o, Slice<u8> data) unsafe {
 
 fn d3dDropBuffer(*DevState s, *BufferObj o) unsafe {
     let x = mem.cast<D3D11Buf>(o[0].be);
+    d3dDropStorage(x);
     release(x[0].buf);
+    if !mem.isNull(x[0].data) { free(x[0].data); }
     free(o[0].be);
 }
 
-// d3dTexture makes a 2D texture with the views its use needs.
-fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, Slice<u8> data) : D3D11Img ! GfxError unsafe {
+// d3dDropStorage releases a storage buffer's D3D11 buffer and views.
+fn d3dDropStorage(*D3D11Buf x) unsafe {
+    release(x[0].srv);
+    release(x[0].uav);
+    if x[0].stride > 0 { release(x[0].buf); }
+    x[0].srv = mem.null<u8>();
+    x[0].uav = mem.null<u8>();
+    if x[0].stride > 0 { x[0].buf = mem.null<u8>(); }
+    x[0].stride = 0;
+}
+
+// d3dStorage returns a storage buffer made with the stride a binding
+// reads it with: a structured buffer with a shader resource view, and an
+// unordered access view unless it is dynamic.
+fn d3dStorage(*DevState s, *D3D11 d, *BufferObj o, int stride, str who) : *D3D11Buf unsafe {
+    let x = mem.cast<D3D11Buf>(o[0].be);
+    if x[0].stride == stride { return x; }
+    if x[0].stride != 0 {
+        panic("gfx: {who} reads a storage buffer with {stride}-byte elements; D3D11 made it for {x[0].stride}-byte ones (one element type per storage buffer on D3D11)");
+    }
+    if x[0].size % stride != 0 { panic("gfx: a {x[0].size}-byte storage buffer is not a whole number of {who}'s {stride}-byte elements"); }
+    let dynamic = o[0].dynamic;
+    // DYNAMIC (CPU write) and SHADER_RESOURCE, or DEFAULT with UNORDERED_ACCESS too; BUFFER_STRUCTURED
+    var desc = D3D11BufferDesc {
+        size: u32.wrap(x[0].size), usage: dynamic ? 2 : 0, bind: dynamic ? 8 : 136, cpu: dynamic ? 65536 : 0, misc: 64, stride: u32.wrap(stride),
+    };
+    var init = D3D11Init { data: x[0].data, pitch: 0, slicePitch: 0 };
+    var b = mem.null<u8>();
+    let DevCreateBuffer cb = com(d[0].device, D11_CREATE_BUFFER);
+    let h = cb(d[0].device, mem.addr(desc), mem.addr(init), mem.addr(b));
+    if h < 0 { panic("gfx: CreateBuffer (structured, {x[0].size} bytes of {stride}) failed ({hr(h)})"); }
+    let count = u32.wrap(x[0].size / stride);
+    var vd = D3D11ViewDesc { format: 0, dim: 1, u: [0, count, 0, 0] };      // BUFFER: elements 0..count
+    let DevCreateViewDesc sv = com(d[0].device, D11_CREATE_SRV);
+    let h2 = sv(d[0].device, b, mem.addr(vd), mem.addr(x[0].srv));
+    if h2 < 0 { panic("gfx: CreateShaderResourceView (structured buffer) failed ({hr(h2)})"); }
+    if !dynamic {
+        let DevCreateViewDesc uv = com(d[0].device, D11_CREATE_UAV);
+        let h3 = uv(d[0].device, b, mem.addr(vd), mem.addr(x[0].uav));
+        if h3 < 0 { panic("gfx: CreateUnorderedAccessView (structured buffer) failed ({hr(h3)})"); }
+    }
+    x[0].buf = b;
+    x[0].stride = stride;
+    if !dynamic {
+        free(x[0].data);
+        x[0].data = mem.null<u8>();
+    }
+    x
+}
+
+fn d3dReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
+    let d = d3d11State(s);
+    let x = mem.cast<D3D11Buf>(o[0].be);
+    let n = o[0].size;
+    if mem.isNull(x[0].buf) {
+        // a storage buffer no pass has bound yet
+        var out = List<u8>.withCapacity(n);
+        for k in 0..n { ref out.push(x[0].data[k]); }
+        return out;
+    }
+    var desc = D3D11BufferDesc { size: u32.wrap(x[0].size), usage: 3, bind: 0, cpu: 131072, misc: 0, stride: 0 };     // STAGING, CPU read
+    var st = mem.null<u8>();
+    let DevCreateBuffer cb = com(d[0].device, D11_CREATE_BUFFER);
+    let h = cb(d[0].device, mem.addr(desc), mem.null<D3D11Init>(), mem.addr(st));
+    if h < 0 { return GfxError.Failed("CreateBuffer (staging) failed ({hr(h)})"); }
+    defer release(st);
+    let CtxCopy cp = com(d[0].ctx, C11_COPY_RESOURCE);
+    cp(d[0].ctx, st, x[0].buf);
+    var m = D3D11Mapped { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
+    let CtxMap map = com(d[0].ctx, C11_MAP);
+    let r = map(d[0].ctx, st, 0, 1, 0, mem.addr(m));       // READ
+    if r < 0 { return GfxError.Failed("Map (staging) failed ({hr(r)})"); }
+    var out = List<u8>.withCapacity(n);
+    for k in 0..n { ref out.push(m.data[k]); }
+    let CtxUnmap unmap = com(d[0].ctx, C11_UNMAP);
+    unmap(d[0].ctx, st, 0);
+    out
+}
+
+// d3dTexture makes a 2D texture with the views its use needs. A
+// single-sample depth texture is R32_TYPELESS, viewed as D32_FLOAT to
+// draw into and R32_FLOAT to sample; a texture with mips can be a render
+// target, for GenerateMips, and gets level 0 of data (GenerateMips makes
+// the rest).
+fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data) : D3D11Img ! GfxError unsafe {
     let depth = isDepth(f);
+    let ms = samples > 1;
     var bind = u32(depth ? 64 : 8);                    // DEPTH_STENCIL, or SHADER_RESOURCE
-    if target && !depth { bind = bind | 32; }          // RENDER_TARGET
+    if depth && !ms { bind = bind | 8; }               // sampled depth
+    if ms && !depth { bind = 0; }
+    if (target || mips > 1) && !depth { bind = bind | 32; }    // RENDER_TARGET
+    var format = dxgiFormat(f);
+    if depth && !ms { format = 39; }                   // R32_TYPELESS
+    if ms {
+        var u32 levels = 0;
+        let DevCheckMsaa cm = com(d[0].device, D11_CHECK_MSAA);
+        if cm(d[0].device, dxgiFormat(f), u32.wrap(samples), mem.addr(levels)) < 0 || levels == 0 {
+            return GfxError.Invalid("this D3D11 device has no {samples}-sample {f} textures");
+        }
+    }
     var desc = D3D11TexDesc {
-        width: u32.wrap(w), height: u32.wrap(h), mips: 1, arraySize: 1, format: dxgiFormat(f), sampleCount: 1, sampleQuality: 0,
-        usage: 0, bind: bind, cpu: 0, misc: 0,
+        width: u32.wrap(w), height: u32.wrap(h), mips: u32.wrap(mips), arraySize: 1, format: format, sampleCount: u32.wrap(samples), sampleQuality: 0,
+        usage: 0, bind: bind, cpu: 0, misc: mips > 1 ? 1 : 0,       // GENERATE_MIPS
     };
     var init = D3D11Init { data: data.data(), pitch: u32.wrap(w * formatSize(f)), slicePitch: 0 };
     var tex = mem.null<u8>();
     let DevCreateTex2D ct = com(d[0].device, D11_CREATE_TEX2D);
-    let r = ct(d[0].device, mem.addr(desc), data.len() > 0 ? mem.addr(init) : mem.null<D3D11Init>(), mem.addr(tex));
-    if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}) failed ({hr(r)})"); }
+    let withData = data.len() > 0 && mips == 1;
+    let r = ct(d[0].device, mem.addr(desc), withData ? mem.addr(init) : mem.null<D3D11Init>(), mem.addr(tex));
+    if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
+    if data.len() > 0 && mips > 1 {
+        let CtxUpdate up = com(d[0].ctx, C11_UPDATE);
+        up(d[0].ctx, tex, 0, mem.null<u8>(), data.data(), u32.wrap(w * formatSize(f)), 0);
+    }
     var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>() };
     if depth {
-        let DevCreateView cv = com(d[0].device, D11_CREATE_DSV);
-        let r2 = cv(d[0].device, tex, mem.null<u8>(), mem.addr(img.dsv));
+        var dd = D3D11ViewDesc { format: 40, dim: ms ? 5 : 3, u: [0, 0, 0, 0] };     // D32_FLOAT, TEXTURE2D (3) or TEXTURE2DMS (5)
+        let DevCreateViewDesc cv = com(d[0].device, D11_CREATE_DSV);
+        let r2 = cv(d[0].device, tex, mem.addr(dd), mem.addr(img.dsv));
         if r2 < 0 { release(tex); return GfxError.Failed("CreateDepthStencilView failed ({hr(r2)})"); }
+        if !ms {
+            var sd = D3D11ViewDesc { format: 41, dim: 4, u: [0, 1, 0, 0] };         // R32_FLOAT, TEXTURE2D, mip 0, 1 level
+            let DevCreateViewDesc sv = com(d[0].device, D11_CREATE_SRV);
+            let r3 = sv(d[0].device, tex, mem.addr(sd), mem.addr(img.srv));
+            if r3 < 0 {
+                release(img.dsv);
+                release(tex);
+                return GfxError.Failed("CreateShaderResourceView (depth) failed ({hr(r3)})");
+            }
+        }
         return img;
     }
-    let DevCreateView sv = com(d[0].device, D11_CREATE_SRV);
-    let r3 = sv(d[0].device, tex, mem.null<u8>(), mem.addr(img.srv));
-    if r3 < 0 { release(tex); return GfxError.Failed("CreateShaderResourceView failed ({hr(r3)})"); }
+    if !ms {
+        let DevCreateView sv = com(d[0].device, D11_CREATE_SRV);
+        let r3 = sv(d[0].device, tex, mem.null<u8>(), mem.addr(img.srv));
+        if r3 < 0 { release(tex); return GfxError.Failed("CreateShaderResourceView failed ({hr(r3)})"); }
+    }
     if target {
         let DevCreateView rv = com(d[0].device, D11_CREATE_RTV);
         let r4 = rv(d[0].device, tex, mem.null<u8>(), mem.addr(img.rtv));
@@ -533,7 +782,7 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, Slice<u8> data
 
 fn d3dImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
-    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, data)?;
+    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data)?;
     let x = mem.cast<D3D11Img>(calloc(1, sizeof(D3D11Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -544,6 +793,12 @@ fn d3dUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     let x = mem.cast<D3D11Img>(o[0].be);
     let CtxUpdate up = com(d[0].ctx, C11_UPDATE);
     up(d[0].ctx, x[0].tex, 0, mem.null<u8>(), data.data(), u32.wrap(o[0].width * formatSize(o[0].format)), 0);
+}
+
+fn d3dGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
+    let d = d3d11State(s);
+    let CtxSetPtr gm = com(d[0].ctx, C11_GENERATE_MIPS);
+    gm(d[0].ctx, mem.cast<D3D11Img>(o[0].be)[0].srv);
 }
 
 fn d3dDropImage(*DevState s, *ImageObj o) unsafe {
@@ -568,8 +823,9 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let r = ct(d[0].device, mem.addr(desc), mem.null<D3D11Init>(), mem.addr(st));
     if r < 0 { return GfxError.Failed("CreateTexture2D (staging) failed ({hr(r)})"); }
     defer release(st);
-    let CtxCopy cp = com(d[0].ctx, C11_COPY_RESOURCE);
-    cp(d[0].ctx, st, x[0].tex);
+    // level 0 (CopyResource needs the same mip count)
+    let CtxCopyRegion cp = com(d[0].ctx, C11_COPY_REGION);
+    cp(d[0].ctx, st, 0, 0, 0, 0, x[0].tex, 0, mem.null<u8>());
     var m = D3D11Mapped { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
     let CtxMap map = com(d[0].ctx, C11_MAP);
     let r2 = map(d[0].ctx, st, 0, 1, 0, mem.addr(m));       // READ
@@ -588,9 +844,12 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 fn d3dSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let d = d3d11State(s);
     let wrap = u32(match o.desc.wrap { Clamp => 3, Repeat => 1, Mirror => 2 });
+    // MIN_MAG_MIP_POINT 0, MIN_MAG_POINT_MIP_LINEAR 1, MIN_MAG_LINEAR_MIP_POINT 20, MIN_MAG_MIP_LINEAR 21
+    let mipLinear = o.desc.mipFilter == MipFilter.Linear;
+    let u32 filter = o.desc.filter == Filter.Linear ? (mipLinear ? 21 : 20) : (mipLinear ? 1 : 0);
     var desc = D3D11SamplerDesc {
-        filter: o.desc.filter == Filter.Linear ? 21 : 0, u: wrap, v: wrap, w: wrap, lodBias: 0.0, anisotropy: 1, compare: 8,
-        border: [0.0, 0.0, 0.0, 0.0], minLod: 0.0, maxLod: 0.0,
+        filter: filter, u: wrap, v: wrap, w: wrap, lodBias: 0.0, anisotropy: 1, compare: 8,
+        border: [0.0, 0.0, 0.0, 0.0], minLod: 0.0, maxLod: o.desc.mipFilter == MipFilter.None ? 0.0 : 3.402823e38,
     };
     var smp = mem.null<u8>();
     let DevCreateState cs = com(d[0].device, D11_CREATE_SAMPLER);
@@ -641,6 +900,13 @@ fn d3dPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let p = mem.cast<D3D11Pipe>(calloc(1, sizeof(D3D11Pipe)));
     defer if mem.isNull(o.be) { d3dFreePipe(p); }
     let vs = mem.cast<D3DCode>(s[0].shaders.get(o.vs.id)[0].be);
+    if o.compute {
+        let DevCreateShader ccs = com(dev, D11_CREATE_CS);
+        let r0 = ccs(dev, vs[0].code, vs[0].size, mem.null<u8>(), mem.addr(p[0].cs));
+        if r0 < 0 { return GfxError.Failed("CreateComputeShader ({desc.vertex.name}) failed ({hr(r0)})"); }
+        o.be = mem.cast<u8>(p);
+        return;
+    }
     let fs = mem.cast<D3DCode>(s[0].shaders.get(o.fs.id)[0].be);
     let DevCreateShader cvs = com(dev, D11_CREATE_VS);
     let r1 = cvs(dev, vs[0].code, vs[0].size, mem.null<u8>(), mem.addr(p[0].vs));
@@ -663,7 +929,7 @@ fn d3dPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     if r4 < 0 { return GfxError.Failed("CreateBlendState failed ({hr(r4)})"); }
     var rd = D3D11RasterDesc {
         fill: 3, cull: match desc.cull { None => 1, Front => 2, Back => 3 }, frontCcw: desc.frontFace == Winding.Ccw ? 1 : 0,
-        depthBias: 0, depthBiasClamp: 0.0, slopeBias: 0.0, depthClip: 1, scissor: 1, multisample: 0, aaLines: 0,
+        depthBias: 0, depthBiasClamp: 0.0, slopeBias: 0.0, depthClip: 1, scissor: 1, multisample: desc.samples > 1 ? 1 : 0, aaLines: 0,
     };
     let DevCreateState cr = com(dev, D11_CREATE_RASTER);
     let r5 = cr(dev, mem.cast<u8>(mem.addr(rd)), mem.addr(p[0].raster));
@@ -682,6 +948,7 @@ fn d3dPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
 fn d3dFreePipe(*D3D11Pipe p) unsafe {
     release(p[0].vs);
     release(p[0].ps);
+    release(p[0].cs);
     release(p[0].layout);
     release(p[0].blend);
     release(p[0].raster);
@@ -698,7 +965,7 @@ fn d3dDropBindings(*DevState s, *BindingsObj o) {}
 
 fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d3d11State(s);
-    if rec.desc.color.id != 0 { return true; }
+    if rec.compute || rec.desc.color.id != 0 { return true; }
     if s[0].resized {
         s[0].resized = false;
         d3dDropTarget(d);
@@ -713,36 +980,56 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
     let d = d3d11State(s);
     let ctx = d[0].ctx;
     let desc = rec[0].desc;
-    var rtv = d[0].rtv;
-    var dsv = d[0].dsv;
-    if desc.color.id != 0 {
-        rtv = mem.cast<D3D11Img>(s[0].images.get(desc.color.id)[0].be)[0].rtv;
-        dsv = mem.null<u8>();
-    }
-    if desc.depth.id != 0 { dsv = mem.cast<D3D11Img>(s[0].images.get(desc.depth.id)[0].be)[0].dsv; }
-    // unbind textures first: a target may have been sampled
+    // unbind textures first: a target may have been sampled, or a storage
+    // buffer read by an earlier stage may be written now
     var [16]*u8 nulls;
     let CtxSetViews psr = com(ctx, C11_PS_SRV);
     psr(ctx, 0, 16, mem.cast<*u8>(mem.addr(nulls)));
     let CtxSetViews vsr = com(ctx, C11_VS_SRV);
     vsr(ctx, 0, 16, mem.cast<*u8>(mem.addr(nulls)));
-    var target = rtv;
+    let CtxSetViews csr = com(ctx, C11_CS_SRV);
+    csr(ctx, 0, 16, mem.cast<*u8>(mem.addr(nulls)));
     let CtxSetTargets st = com(ctx, C11_OM_TARGETS);
-    st(ctx, 1, mem.addr(target), dsv);
-    if desc.action == LoadAction.Clear {
-        var c = desc.clear;
-        let CtxClearRtv cl = com(ctx, C11_CLEAR_RTV);
-        cl(ctx, rtv, mem.addr(c));
-        if !mem.isNull(dsv) {
-            let CtxClearDsv cz = com(ctx, C11_CLEAR_DSV);
-            cz(ctx, dsv, 1, desc.clearDepth, 0);
+    var rtv = d[0].rtv;
+    var dsv = d[0].dsv;
+    var resolveFrom = mem.null<u8>();
+    var resolveTo = mem.null<u8>();
+    var u32 resolveFormat = 0;
+    if rec[0].compute {
+        st(ctx, 0, mem.null<*u8>(), mem.null<u8>());
+    } else {
+        if desc.color.id != 0 {
+            let co = s[0].images.get(desc.color.id);
+            rtv = mem.cast<D3D11Img>(co[0].be)[0].rtv;
+            dsv = mem.null<u8>();
+            if desc.resolve.id != 0 {
+                resolveFrom = mem.cast<D3D11Img>(co[0].be)[0].tex;
+                resolveTo = mem.cast<D3D11Img>(s[0].images.get(desc.resolve.id)[0].be)[0].tex;
+                resolveFormat = dxgiFormat(co[0].format);
+            }
+        } else if s[0].samples > 1 {
+            rtv = d[0].msaaRtv;
+            resolveFrom = d[0].msaaTex;
+            resolveTo = d[0].backTex;
+            resolveFormat = 87;
+        }
+        if desc.depth.id != 0 { dsv = mem.cast<D3D11Img>(s[0].images.get(desc.depth.id)[0].be)[0].dsv; }
+        var target = rtv;
+        st(ctx, 1, mem.addr(target), dsv);
+        if desc.action == LoadAction.Clear {
+            var c = desc.clear;
+            let CtxClearRtv cl = com(ctx, C11_CLEAR_RTV);
+            cl(ctx, rtv, mem.addr(c));
+            if !mem.isNull(dsv) {
+                let CtxClearDsv cz = com(ctx, C11_CLEAR_DSV);
+                cz(ctx, dsv, 1, desc.clearDepth, 0);
+            }
         }
     }
 
     // the pass's uniforms, copied in one write-discard map before the
     // draws that read them
-    var need = 0;
-    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount { need += passEncoder(s, i)[0].uniformBytes; }
+    let need = passUniformBytes(s, rec);
     if need > 0 {
         if need > d[0].cbSize { d3dGrowUniforms(d, need).expect("gfx: D3D11 uniform buffer"); }
         var m = D3D11Mapped { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
@@ -750,33 +1037,47 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
         let r = map(ctx, d[0].cb, 0, 4, 0, mem.addr(m));
         if r < 0 { panic("gfx: Map of the D3D11 uniform buffer failed ({hr(r)})"); }
         var at = 0;
-        for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount { at = copyUniforms(passEncoder(s, i), m.data, at, 256); }
+        for k in 0..passStreams(rec) { at = copyUniforms(passStream(s, rec, k), m.data, at, 256); }
         let CtxUnmap unmap = com(ctx, C11_UNMAP);
         unmap(ctx, d[0].cb, 0);
     }
     var used = 0;
-    for i in rec[0].firstEnc..rec[0].firstEnc + rec[0].encCount {
-        d3dReplay(s, d, rec, passEncoder(s, i), ref used);
+    for k in 0..passStreams(rec) {
+        d3dReplay(s, d, rec, passStream(s, rec, k), ref used);
+    }
+    if rec[0].compute {
+        // what the dispatches wrote may be bound as vertex buffers or read next
+        let CtxSetUavs su = com(ctx, C11_CS_UAV);
+        su(ctx, 0, 8, mem.cast<*u8>(mem.addr(nulls)), mem.null<u32>());
+    }
+    if !mem.isNull(resolveFrom) {
+        let CtxResolve rs = com(ctx, C11_RESOLVE);
+        rs(ctx, resolveTo, 0, resolveFrom, 0, resolveFormat);
     }
 }
 
-// d3dReplay replays an encoder's commands on the immediate context; its
+// d3dReplay replays a stream's commands on the immediate context; its
 // uniforms are in the uniform buffer from offset used on.
 fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) unsafe {
     let ctx = d[0].ctx;
+    let compute = rec[0].compute;
     let w = rec[0].width;
     let h = rec[0].height;
-    var vp = D3DViewport { x: 0.0, y: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
     let CtxSetViewports sv = com(ctx, C11_RS_VIEWPORTS);
-    sv(ctx, 1, mem.addr(vp));
-    var sc = D3DRect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
     let CtxSetScissors ss = com(ctx, C11_RS_SCISSORS);
-    ss(ctx, 1, mem.addr(sc));
+    if !compute {
+        var vp = D3DViewport { x: 0.0, y: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
+        sv(ctx, 1, mem.addr(vp));
+        var sc = D3DRect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
+        ss(ctx, 1, mem.addr(sc));
+    }
 
     let CtxSetCbs1 vcb = com(d[0].ctx1, C11_VS_CBS1);
     let CtxSetCbs1 pcb = com(d[0].ctx1, C11_PS_CBS1);
+    let CtxSetCbs1 ccb = com(d[0].ctx1, C11_CS_CBS1);
     let CtxDrawInst draw = com(ctx, C11_DRAW_INSTANCED);
     let CtxDrawIdxInst drawIdx = com(ctx, C11_DRAW_INDEXED_INSTANCED);
+    let CtxDispatch dispatch = com(ctx, C11_DISPATCH);
     var po = mem.null<PipelineObj>();
     var p = mem.null<D3D11Pipe>();
     var u32 pipeId = 0;
@@ -793,14 +1094,17 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
-        if op == OP_DRAW || op == OP_DRAW_INDEXED {
-            if mem.isNull(po) { panic("gfx: draw with no pipeline set"); }
+        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH {
+            if op == OP_DISPATCH && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
+            if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
+            if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
                 for k in 0..po[0].nuniforms {
                     let u = po[0].uniforms[k];
                     var first = unif[u.slot];
                     var count = unifSize[u.slot];
-                    if u.stage == 0 { vcb(ctx, u32.wrap(u.hlsl), 1, mem.addr(cb), mem.addr(first), mem.addr(count)); }
+                    if compute { ccb(ctx, u32.wrap(u.hlsl), 1, mem.addr(cb), mem.addr(first), mem.addr(count)); }
+                    else if u.stage == 0 { vcb(ctx, u32.wrap(u.hlsl), 1, mem.addr(cb), mem.addr(first), mem.addr(count)); }
                     else { pcb(ctx, u32.wrap(u.hlsl), 1, mem.addr(cb), mem.addr(first), mem.addr(count)); }
                 }
                 unifDirty = false;
@@ -811,6 +1115,9 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             }
             if op == OP_DRAW {
                 draw(ctx, words[i + 2], words[i + 3], words[i + 1], 0);
+                i += 4;
+            } else if op == OP_DISPATCH {
+                dispatch(ctx, words[i + 1], words[i + 2], words[i + 3]);
                 i += 4;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
@@ -840,29 +1147,40 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             if id != pipeId {
                 po = s[0].pipelines.get(id);
                 if mem.isNull(po) { panic("gfx: setPipeline with a destroyed pipeline"); }
-                if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
-                    panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
+                if po[0].compute != compute {
+                    panic(compute ? "gfx: a render pipeline in a compute pass" : "gfx: a compute pipeline in a render pass");
                 }
                 p = mem.cast<D3D11Pipe>(po[0].be);
                 pipeId = id;
-                let CtxSetShader svs = com(ctx, C11_VS_SHADER);
-                svs(ctx, p[0].vs, mem.null<*u8>(), 0);
-                let CtxSetShader sps = com(ctx, C11_PS_SHADER);
-                sps(ctx, p[0].ps, mem.null<*u8>(), 0);
-                let CtxSetPtr sl = com(ctx, C11_IA_LAYOUT);
-                sl(ctx, p[0].layout);
-                let CtxSetU32 tp = com(ctx, C11_IA_TOPOLOGY);
-                tp(ctx, p[0].topology);
-                let CtxSetBlend sb = com(ctx, C11_OM_BLEND);
-                sb(ctx, p[0].blend, mem.null<f32>(), 4294967295);
-                let CtxSetDepth sd = com(ctx, C11_OM_DEPTH);
-                sd(ctx, p[0].depth, 0);
-                let CtxSetPtr sr = com(ctx, C11_RS_STATE);
-                sr(ctx, p[0].raster);
+                if compute {
+                    let CtxSetShader scs = com(ctx, C11_CS_SHADER);
+                    scs(ctx, p[0].cs, mem.null<*u8>(), 0);
+                } else {
+                    if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
+                        panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
+                    }
+                    if po[0].desc.samples != rec[0].samples {
+                        panic("gfx: the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}");
+                    }
+                    let CtxSetShader svs = com(ctx, C11_VS_SHADER);
+                    svs(ctx, p[0].vs, mem.null<*u8>(), 0);
+                    let CtxSetShader sps = com(ctx, C11_PS_SHADER);
+                    sps(ctx, p[0].ps, mem.null<*u8>(), 0);
+                    let CtxSetPtr sl = com(ctx, C11_IA_LAYOUT);
+                    sl(ctx, p[0].layout);
+                    let CtxSetU32 tp = com(ctx, C11_IA_TOPOLOGY);
+                    tp(ctx, p[0].topology);
+                    let CtxSetBlend sb = com(ctx, C11_OM_BLEND);
+                    sb(ctx, p[0].blend, mem.null<f32>(), 4294967295);
+                    let CtxSetDepth sd = com(ctx, C11_OM_DEPTH);
+                    sd(ctx, p[0].depth, 0);
+                    let CtxSetPtr sr = com(ctx, C11_RS_STATE);
+                    sr(ctx, p[0].raster);
+                    if !mem.isNull(bo) { d3dBindVertexBuffers(s, d, p, bo); }
+                }
                 unifDirty = true;
                 texDirty = true;
                 ibDirty = true;
-                if !mem.isNull(bo) { d3dBindVertexBuffers(s, d, p, bo); }
             }
             i += 2;
         } else if op == OP_BINDINGS {
@@ -871,21 +1189,27 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                 bo = s[0].bindings.get(id);
                 if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
                 bindId = id;
-                if !mem.isNull(p) { d3dBindVertexBuffers(s, d, p, bo); }
+                if !mem.isNull(p) && !compute { d3dBindVertexBuffers(s, d, p, bo); }
                 texDirty = true;
                 ibDirty = true;
             }
             i += 2;
         } else if op == OP_SCISSOR {
-            let r = clampRect(wordRect(words, i), w, h);
-            var x = D3DRect { left: i32.wrap(r.x), top: i32.wrap(r.y), right: i32.wrap(r.x + r.w), bottom: i32.wrap(r.y + r.h) };
-            ss(ctx, 1, mem.addr(x));
+            if !compute {
+                let r = clampRect(wordRect(words, i), w, h);
+                var x = D3DRect { left: i32.wrap(r.x), top: i32.wrap(r.y), right: i32.wrap(r.x + r.w), bottom: i32.wrap(r.y + r.h) };
+                ss(ctx, 1, mem.addr(x));
+            }
             i += 5;
         } else if op == OP_VIEWPORT {
-            let r = wordRect(words, i);
-            var x = D3DViewport { x: f32(r.x), y: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
-            sv(ctx, 1, mem.addr(x));
+            if !compute {
+                let r = wordRect(words, i);
+                var x = D3DViewport { x: f32(r.x), y: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
+                sv(ctx, 1, mem.addr(x));
+            }
             i += 5;
+        } else if op == OP_SORT_KEY {
+            i += 2;
         } else {
             panic("gfx: corrupt command stream (op {op})");
         }
@@ -911,12 +1235,22 @@ fn d3dBindVertexBuffers(*DevState s, *D3D11 d, *D3D11Pipe p, *BindingsObj bo) un
     sv(d[0].ctx, 0, u32.wrap(n), mem.cast<*u8>(mem.addr(bufs)), mem.cast<u32>(mem.addr(strides)), mem.cast<u32>(mem.addr(offs)));
 }
 
-// d3dBindTextures binds the images and samplers each stage reads, at
-// their registers.
+// d3dBindTextures binds the images, samplers and storage buffers each
+// stage reads (and a compute stage writes), at their registers.
 fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsafe {
     let ctx = d[0].ctx;
-    for stage in 0..2 {
-        let code = stage == 0 ? po[0].desc.vertex : po[0].desc.fragment;
+    if po[0].compute {
+        // a buffer an earlier dispatch wrote may be read now: D3D11 nulls
+        // a shader resource view whose buffer is still bound for writing
+        var [8]*u8 nulls;
+        let CtxSetUavs su = com(ctx, C11_CS_UAV);
+        su(ctx, 0, 8, mem.cast<*u8>(mem.addr(nulls)), mem.null<u32>());
+    }
+    for stage in 0..po[0].stageCount() {
+        let code = po[0].stageCode(stage);
+        let srvSlot = po[0].compute ? C11_CS_SRV : stage == 0 ? C11_VS_SRV : C11_PS_SRV;
+        let smpSlot = po[0].compute ? C11_CS_SAMPLERS : stage == 0 ? C11_VS_SAMPLERS : C11_PS_SAMPLERS;
+        var nstore = 0;
         for i in 0..int(code.bindingCount) {
             let b = code.bindings[i];
             let k = int(b.slot);
@@ -925,15 +1259,29 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
                 let io = s[0].images.get(bo[0].images[k].id);
                 if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
                 var srv = mem.cast<D3D11Img>(io[0].be)[0].srv;
-                let CtxSetViews set = com(ctx, stage == 0 ? C11_VS_SRV : C11_PS_SRV);
+                let CtxSetViews set = com(ctx, srvSlot);
                 set(ctx, u32.wrap(b.hlsl), 1, mem.addr(srv));
             } else if b.kind == ShaderBindingKind.Sampler {
                 if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
                 let so = s[0].samplers.get(bo[0].samplers[k].id);
                 if mem.isNull(so) { panic("gfx: bindings use a destroyed sampler"); }
                 var smp = so[0].be;
-                let CtxSetViews set = com(ctx, stage == 0 ? C11_VS_SAMPLERS : C11_PS_SAMPLERS);
+                let CtxSetViews set = com(ctx, smpSlot);
                 set(ctx, u32.wrap(b.hlsl), 1, mem.addr(smp));
+            } else if b.kind == ShaderBindingKind.Storage || b.kind == ShaderBindingKind.StorageReadOnly {
+                let write = b.kind == ShaderBindingKind.Storage;
+                let bo2 = storageBuffer(s, bo, nstore, write, code.name);
+                let x = d3dStorage(s, d, bo2, int(b.size), code.name);
+                if write {
+                    var uav = x[0].uav;
+                    let CtxSetUavs su = com(ctx, C11_CS_UAV);
+                    su(ctx, u32.wrap(b.hlsl), 1, mem.addr(uav), mem.null<u32>());
+                } else {
+                    var srv = x[0].srv;
+                    let CtxSetViews set = com(ctx, srvSlot);
+                    set(ctx, u32.wrap(b.hlsl), 1, mem.addr(srv));
+                }
+                nstore += 1;
             }
         }
     }
@@ -956,6 +1304,11 @@ fn d3dCommit(*DevState s) unsafe {
     let d = d3d11State(s);
     let f = d[0].slot;
     let CtxSetPtr end = com(d[0].ctx, C11_END);
+    if !mem.isNull(d[0].disjoint[0]) {
+        end(d[0].ctx, d[0].stamps[f * 2 + 1]);
+        end(d[0].ctx, d[0].disjoint[f]);
+        d[0].timed[f] = true;
+    }
     end(d[0].ctx, d[0].frameQueries[f]);
     d[0].queried[f] = true;
     d[0].slot = 1 - f;
@@ -964,6 +1317,8 @@ fn d3dCommit(*DevState s) unsafe {
         p(d[0].swap, s[0].vsync ? 1 : 0, 0);
     }
     d3dThrottle(d);
+    d3dReadTiming(s, d, d[0].slot);
+    d3dStartTiming(d);
 }
 
 fn d3dClose(*DevState s) unsafe {
@@ -977,6 +1332,11 @@ fn d3dClose(*DevState s) unsafe {
     release(d[0].cb);
     release(d[0].frameQueries[0]);
     release(d[0].frameQueries[1]);
+    for k in 0..2 { release(d[0].disjoint[k]); }
+    for k in 0..4 { release(d[0].stamps[k]); }
+    release(d[0].msaaRtv);
+    release(d[0].msaaTex);
+    release(d[0].backTex);
     release(d[0].rtv);
     release(d[0].dsv);
     release(d[0].depthTex);
