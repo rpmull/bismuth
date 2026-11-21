@@ -8,6 +8,7 @@
 // a *CSym is an id into CState's s* lists. Go's maps are util.StrMaps,
 // with the values that may be negative kept in side lists.
 
+import minstall.osys;
 import checker;
 import types;
 import ccall;
@@ -17,10 +18,6 @@ import std.os;
 import std.os.process;
 import std.io.fs;
 
-@cname("rmdir") extern c fn c_rmdir(*u8 path) : i32;
-@cname("access") extern c fn c_access(*u8 path, i32 mode) : i32;
-@cname("opendir") extern c fn c_opendir(*u8 path) : *u8;
-@cname("closedir") extern c fn c_closedir(*u8 d) : i32;
 
 // CModule is a C header imported with `import c "h.h" as name`.
 struct CModule {
@@ -503,15 +500,7 @@ fn lookPath(view str file) : bool {
     false
 }
 
-fn isExecutable(view str path) : bool unsafe {
-    if c_access(path.cstr(), 1) != 0 { return false; }
-    let d = c_opendir(path.cstr());
-    if !mem.isNull(d) {
-        c_closedir(d);
-        return false;
-    }
-    true
-}
+fn isExecutable(view str path) : bool { osys.isExecutable(path) }
 
 // makeTempDir makes a new directory in the temporary directory and
 // returns its path, or "".
@@ -541,7 +530,7 @@ fn removeAll(view str dir) {
     rmdir(dir);
 }
 
-fn rmdir(view str dir) unsafe { c_rmdir(dir.cstr()); }
+fn rmdir(view str dir) { osys.remove(dir); }
 
 fn writeFile(view str path, view str text) {
     match fs.write(path, text) {

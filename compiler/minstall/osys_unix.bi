@@ -531,3 +531,10 @@ fn runToStdout(view List<str> argv) : str {
         Err(e) => procErrText(e, argv[0]),
     }
 }
+
+// isSymlink reports whether p is a symbolic link (os.Lstat's ModeSymlink).
+fn isSymlink(view str p) : bool {
+    var fi = newInfo();
+    if lstat(p, ref fi) != "" { return false; }
+    (fi.mode & 61440) == 40960
+}

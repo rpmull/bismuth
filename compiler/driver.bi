@@ -318,8 +318,7 @@ fn main() {
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
-            tmpDir = "{os.env("TMPDIR") ?? "/tmp"}/bic-run{unsafe { getpid() }}";
-            match fs.makeDir(tmpDir) { Ok(_) => {}, Err(_) => {} }
+            osys.mkdirTemp("", "bic-run", ref tmpDir);
             exe = "{tmpDir}/{exeName(file, target)}";
         }
         let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
@@ -414,7 +413,6 @@ fn absDir(view str d) : str {
     a
 }
 
-extern c fn getpid() : i32;
 
 fn phase(view str name, int t0) : int {
     let t = core.nowNanos();

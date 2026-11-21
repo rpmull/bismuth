@@ -3,6 +3,7 @@
 // The packaging flags are plain values in AppFlags; functions return what
 // backend.Options needs, and errors as strings ("" for none).
 
+import minstall.osys;
 import compat;
 import std.io.fs;
 import std.os.process;
@@ -10,7 +11,6 @@ import micon.icon;
 import mpe.rsrc;
 import mmacho.bundle;
 
-@cname("rmdir") extern c fn c_rmdir(*u8 path) : i32;
 
 // AppFlags are the packaging flags: --app, --icon, --app-name, --app-id,
 // --app-version, --company, --copyright, --manifest, --sign-identity.
@@ -230,7 +230,7 @@ fn removeAll(view str p) : bool {
     fs.remove(p).isOk()
 }
 
-fn rmdir(view str p) : bool unsafe { c_rmdir(p.cstr()) == 0 }
+fn rmdir(view str p) : bool { osys.remove(p) == "" }
 
 fn mkdirAll(view str p) : bool {
     if p == "" || isDir(p) { return true; }

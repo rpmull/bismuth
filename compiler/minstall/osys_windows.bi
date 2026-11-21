@@ -606,3 +606,18 @@ fn runToStdout(view List<str> argv) : str {
         Err(e) => procErrText(e, argv[0]),
     }
 }
+
+// isSymlink reports whether p is a symbolic link (os.Lstat's ModeSymlink).
+fn isSymlink(view str p) : bool {
+    var fi = newInfo();
+    if lstat(p, ref fi) != "" { return false; }
+    (fi.mode & 61440) == 40960
+}
+
+// isExecutable reports whether p is a file, not a directory (exec.LookPath
+// on Windows decides by the name's extension, which callers give).
+fn isExecutable(view str p) : bool {
+    var fi = newInfo();
+    if stat(p, ref fi) != "" { return false; }
+    !isDir(fi)
+}

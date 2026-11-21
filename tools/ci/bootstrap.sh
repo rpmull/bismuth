@@ -27,6 +27,8 @@ trap 'rm -rf "$work"' EXIT
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 boot=${BISMUTH_BOOT:-}
+# absolute: build.sh runs in compiler/
+if [ -n "$boot" ]; then boot=$(cd "$(dirname "$boot")" && pwd)/$(basename "$boot"); fi
 if [ -z "$boot" ]; then
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) plat=linux-x86_64 ext=tar.gz ;;

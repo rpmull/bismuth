@@ -5,11 +5,9 @@
 // order, objects from Go maps have their keys sorted, as encoding/json
 // writes them.
 
+import mlsp.stdio;
 import std.encoding.json;
 
-@cname("read") extern c fn c_read(i32 fd, *u8 buf, int n) : int;
-@cname("write") extern c fn c_write(i32 fd, *u8 buf, int n) : int;
-@cname("poll") extern c fn c_poll(*u8 fds, u64 n, i32 timeout) : i32;
 
 // error codes
 const CODE_PARSE_ERROR = -32700;
@@ -42,7 +40,7 @@ impl Reader {
             self.pos = 0;
         }
         var [65536]u8 tmp;
-        let n = c_read(i32.wrap(self.fd), mem.cast<u8>(mem.addr(tmp)), 65536);
+        let n = stdio.readFd(self.fd, mem.cast<u8>(mem.addr(tmp)), 65536);
         if n <= 0 {
             self.eof = true;
             return false;
@@ -59,15 +57,7 @@ impl Reader {
     // reports whether there is some.
     fn waitReadable(ref self, int ms) : bool unsafe {
         if self.buffered() || self.eof { return true; }
-        var [8]u8 pfd;
-        let p = mem.cast<u8>(mem.addr(pfd));
-        mem.cast<i32>(p)[0] = i32.wrap(self.fd);
-        mem.cast<i16>(mem.offset(p, 4))[0] = i16.wrap(1);
-        mem.cast<i16>(mem.offset(p, 6))[0] = i16.wrap(0);
-        var t = ms;
-        if t > 2000000000 { t = 2000000000; }
-        let r = c_poll(p, u64.wrap(1), i32.wrap(t));
-        r > 0
+        stdio.waitReadable(self.fd, ms)
     }
 
     // line reads one header line without its line ending; ok is false at
@@ -209,7 +199,7 @@ fn writeMessage(view str body) unsafe {
 fn writeAll(view str s) unsafe {
     var off = 0;
     while off < s.len() {
-        let n = c_write(i32.wrap(1), mem.offset(s.cstr(), off), s.len() - off);
+        let n = stdio.writeFd(1, mem.offset(s.cstr(), off), s.len() - off);
         if n <= 0 { return; }
         off += n;
     }

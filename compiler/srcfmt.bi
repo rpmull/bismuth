@@ -17,12 +17,12 @@
 // fields and match arms stay aligned. The inside of multi-line strings and
 // block comments is never touched.
 
+import minstall.osys;
 import fixarrows;
 import std.os;
 import std.io.fs;
 import std.io.stdin;
 
-@cname("readlink") extern c fn c_readlink(*u8 path, *u8 buf, int n) : int;
 
 // FmtOptions controls indentation.
 struct FmtOptions {
@@ -811,10 +811,7 @@ fn pathKind(view str p) : int {
     }
 }
 
-fn isSymlink(view str p) : bool unsafe {
-    var [8]u8 buf;
-    c_readlink(p.cstr(), mem.cast<u8>(mem.addr(buf)), 8) >= 0
-}
+fn isSymlink(view str p) : bool { osys.isSymlink(p) }
 
 // joinPath is filepath.Join(dir, name).
 fn joinPath(view str dir, view str name) : str { cleanPath("{dir}/{name}") }
