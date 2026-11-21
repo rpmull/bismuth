@@ -40,6 +40,10 @@ const S_BUILTIN = 6;
 // ones come from a generic that uses itself with an ever deeper type
 // argument (f<List<T>> in f<T>), which would instantiate forever
 const MAX_TYPE_NESTING = 64;
+// how many types a type argument may be made of, its parts counted each
+// time they appear: one that doubles each step (p((x, x)) in p<T>) grows
+// its names and layout exponentially long before it nests 64 levels deep
+const MAX_TYPE_SIZE = 4096;
 
 // syTypeVal of a type declaration while its definition is being resolved
 const TYPEDECL_RESOLVING = -2;
@@ -268,6 +272,8 @@ struct Checker {
     util.IntMap quietFis;
     // typeDepth's results by type
     util.IntMap tyDepth;
+    // typeSize's results by type
+    util.IntMap tySize;
     // copy warnings on by-value parameters, held until checkAll knows which
     // functions are used as values (whose type fixes the parameter mode)
     List<int> cwNode;
@@ -371,7 +377,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
@@ -1978,8 +1984,16 @@ impl Checker {
         let limit = self.nestingLimit(d);
         var deep = false;
         for a in args { if ref self.typeDepth(a) > limit { deep = true; } }
-        if !deep { return false; }
         let n = self.tr.s[d];
+        if !deep {
+            let sizeLimit = if limit > MAX_TYPE_NESTING { 4 * MAX_TYPE_SIZE } else { MAX_TYPE_SIZE };
+            var big = false;
+            for a in args { if ref self.typeSize(a) > sizeLimit { big = true; } }
+            if !big { return false; }
+            ref self.errf(d, "generic {kind} {n} is instantiated with a type argument made of over {sizeLimit} types: does it use itself with a type argument that grows each step (like {n}<(T, T)> in {n}<T>)?");
+            if self.checkingFi >= 0 { ref self.quietFis.put(self.checkingFi, 1); }
+            return true;
+        }
         ref self.errf(d, "generic {kind} {n} is instantiated with type arguments nested over {limit} levels deep: does it use itself with an ever deeper type argument (like {n}<List<T>> in {n}<T>)?");
         if self.checkingFi >= 0 { ref self.quietFis.put(self.checkingFi, 1); }
         true
@@ -2014,6 +2028,31 @@ impl Checker {
         }
         ref self.tyDepth.put(t, d);
         d
+    }
+
+    // typeSize is how many types t is made of, counting shared parts each
+    // time they appear (so (T, T) is 1 + 2 * typeSize(T)), saturating past
+    // what tooDeep allows. Remembered by type.
+    fn typeSize(ref self, int t) : int {
+        if t < 0 { return 0; }
+        let have = self.tySize.get(t);
+        if have >= 0 { return have; }
+        let cap = 16 * MAX_TYPE_SIZE;
+        let k = self.ty.kind[t];
+        var n = 1;
+        if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_BUILTIN {
+            if self.ty.elem[t] >= 0 { n += ref self.typeSize(self.ty.elem[t]); }
+        } else if k == types.T_TUPLE || k == types.T_STRUCT || k == types.T_ENUM || k == types.T_FUNC {
+            var i = 0;
+            while i < self.ty.ll[t] && n <= cap {
+                if k != types.T_FUNC || i % 2 == 1 { n += ref self.typeSize(self.ty.listAt(t, i)); }
+                i += 1;
+            }
+            if k == types.T_FUNC && self.ty.elem[t] >= 0 { n += ref self.typeSize(self.ty.elem[t]); }
+        }
+        if n > cap { n = cap + 1; }
+        ref self.tySize.put(t, n);
+        n
     }
 
     fn nestingLimit(view self, int d) : int {
@@ -2528,6 +2567,18 @@ impl Checker {
             for n in self.envNames[e] {
                 if ref self.typeDepth(self.envGet(e, n)) > limit { deep = true; }
             }
+            if !deep {
+                let sizeLimit = if limit > MAX_TYPE_NESTING { 4 * MAX_TYPE_SIZE } else { MAX_TYPE_SIZE };
+                var big = false;
+                for n in self.envNames[e] {
+                    if ref self.typeSize(self.envGet(e, n)) > sizeLimit { big = true; }
+                }
+                if big {
+                    ref self.errf(pos, "generic fn {self.tr.s[fd]} is instantiated with a type argument made of over {sizeLimit} types: does it call itself with a type argument that grows each step (like {self.tr.s[fd]}<(T, T)> in {self.tr.s[fd]}<T>)?");
+                    if self.checkingFi >= 0 { ref self.quietFis.put(self.checkingFi, 1); }
+                    return fi;
+                }
+            }
             if deep {
                 // its body is not checked, so it instantiates nothing further
                 ref self.errf(pos, "generic fn {self.tr.s[fd]} is instantiated with type arguments nested over {limit} levels deep: does it call itself with an ever deeper type argument (like {self.tr.s[fd]}<List<T>> in {self.tr.s[fd]}<T>)?");
@@ -2851,7 +2902,8 @@ impl Checker {
             ref self.lintName(p, self.tr.s[p], "var");
             if self.tr.b[p] == ast.M_VALUE && fl & ast.FN_EXTERNC == 0 {
                 let sz = ref self.sizeOf(pt);
-                if sz > 64 && !(self.mod >= 0 && self.mIsStd[self.mod]) {
+                // once per parameter: a generic's instances share it
+                if sz > 64 && !(self.mod >= 0 && self.mIsStd[self.mod]) && !self.cwNode.contains(p) {
                     ref self.cwNode.push(p);
                     ref self.cwFn.push(fd);
                     ref self.cwMsg.push("parameter {self.tr.s[p]} copies {sz} bytes; consider `view {self.typeStr(pt)} {self.tr.s[p]}`");
