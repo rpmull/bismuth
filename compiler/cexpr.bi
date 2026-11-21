@@ -1524,10 +1524,22 @@ fn needsEqGlue(view checker.Checker c, int t) : bool {
     true
 }
 
+fn isListT(view checker.Checker c, int t) : bool {
+    c.ty.kind[t] == types.T_STRUCT && c.listDecl >= 0 && c.ty.sDecl[c.ty.info[t]] == c.listDecl && c.ty.ll[t] == 1
+}
+
+fn isMapT(view checker.Checker c, int t) : bool {
+    c.ty.kind[t] == types.T_STRUCT && c.mapDecl >= 0 && c.ty.sDecl[c.ty.info[t]] == c.mapDecl && c.ty.ll[t] == 2
+}
+
 fn hasEq(ref checker.Checker c, int t) : bool {
     let k = c.ty.kind[t];
     if k == types.T_PRIM { return t != types.K_VOID; }
     if k == types.T_STRUCT {
+        // a List compares its elements
+        if isListT(c, t) { return hasEq(ref c, c.ty.listAt(t, 0)); }
+        // a Map compares its entries (keys already need ==)
+        if isMapT(c, t) { return hasEq(ref c, c.ty.listAt(t, 1)); }
         ref c.resolveStruct(t);
         let fs = c.ty.sFields[c.ty.info[t]];
         for f in fs {

@@ -2087,7 +2087,12 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
     ref L.store(res, z);
     let done = ref L.newBlock();
     let k = L.c.ty.kind[t];
-    if k == types.T_STRUCT {
+    if cexpr.isListT(L.c, t) || cexpr.isMapT(L.c, t) {
+        // element by element: List.sameElems, Map.sameEntries
+        let fi = ccall.findMethodQuiet(ref L.c, t, if cexpr.isListT(L.c, t) { "sameElems" } else { "sameEntries" });
+        let r = callFiVals(ref L, fi, two(a, b)).v;
+        eqCheck(ref L, r, done);
+    } else if k == types.T_STRUCT {
         let fList8 = L.c.ty.sFields[L.c.ty.info[t]];
         for f in fList8 {
             let off = ref L.fieldOffset(t, f);
@@ -2173,7 +2178,12 @@ fn genHash(ref lower.Lower L, int t, int p) : int {
     let seed = ref L.i64(-3750763034362895579);
     ref L.store(h, seed);
     let k = L.c.ty.kind[t];
-    if k == types.T_STRUCT {
+    if cexpr.isListT(L.c, t) || cexpr.isMapT(L.c, t) {
+        let fi = ccall.findMethodQuiet(ref L.c, t, if cexpr.isListT(L.c, t) { "hashElems" } else { "hashEntries" });
+        var args = List<int>();
+        ref args.push(p);
+        return callFiVals(ref L, fi, args).v;
+    } else if k == types.T_STRUCT {
         let fList10 = L.c.ty.sFields[L.c.ty.info[t]];
         for f in fList10 {
             let off = ref L.fieldOffset(t, f);
