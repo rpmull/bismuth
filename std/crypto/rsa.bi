@@ -49,20 +49,28 @@ struct RsaPublicKey {
         var u64 x = 1;
         for i in 0..5 { x = (x * (2 - n0 * x)) & 0xffffffff; }
         let n0inv = (0 - x) & 0xffffffff;
-        // R^2 mod n by doubling 1 a total of 64 k times
+        // R mod n (the Montgomery form of 1): 2^(bits - 1) is below n, and
+        // at most 32 doublings take it to R = 2^(32 k)
         var r = List<u64>.withCapacity(k);
         for i in 0..k { ref r.push(0); }
-        r[0] = 1;
+        r[(bits - 1) / 32] = u64(1) << u64((bits - 1) % 32);
         let rp = r.asSlice().data();
         let np = n.asSlice().data();
-        for i in 0..64 * k {
-            var u64 c = 0;
-            for j in 0..k {
-                let v = (rp[j] << 1) | c;
-                rp[j] = v & 0xffffffff;
-                c = v >> 32;
-            }
-            if c != 0 || natCmp(rp, np, k) >= 0 { natSub(rp, np, k); }
+        for i in 0..32 * k - bits + 1 { natDoubleMod(rp, np, k); }
+        // R^2 mod n is the Montgomery form of 2^(32 k): square and
+        // multiply over the bits of 32 k, a multiplication by 2 being a
+        // doubling, in a dozen Montgomery products instead of 64 k
+        // doublings
+        let rbits = 32 * k;
+        var top = 0;
+        while (rbits >> (top + 1)) != 0 { top += 1; }
+        let t = mem.alloc<u64>(k + 2);
+        defer mem.free(mem.cast<u8>(t));
+        var i = top;
+        while i >= 0 {
+            natMontMul(rp, rp, np, n0inv, k, t, rp);
+            if ((rbits >> i) & 1) == 1 { natDoubleMod(rp, np, k); }
+            i -= 1;
         }
         RsaPublicKey { n: n, e: e, bits: bits, n0inv: n0inv, r2: r }
     }
@@ -300,6 +308,17 @@ fn natSub(*u64 a, *u64 b, int k) unsafe {
         a[j] = d & 0xffffffff;
         borrow = d >> 63;
     }
+}
+
+// natDoubleMod is x = 2 x mod n over k limbs, for x below n.
+fn natDoubleMod(*u64 x, *u64 n, int k) unsafe {
+    var u64 c = 0;
+    for j in 0..k {
+        let v = (x[j] << 1) | c;
+        x[j] = v & 0xffffffff;
+        c = v >> 32;
+    }
+    if c != 0 || natCmp(x, n, k) >= 0 { natSub(x, n, k); }
 }
 
 // natMontMul writes a b / R mod n to out (which may be a or b), for a and
