@@ -289,7 +289,7 @@ fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
         // more than 2*24+2 bits, so the result is the correctly rounded f32
         let x = ffrom(t, a[0]);
         let y = ffrom(t, a[1]);
-        var z = 0.0;
+        var f64 z = 0.0;
         if op == ir.OP_FADD {
             z = x + y;
         } else if op == ir.OP_FSUB {

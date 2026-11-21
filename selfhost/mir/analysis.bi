@@ -624,3 +624,11 @@ fn splitPreds(ref ir.Func f, int b, view List<int> preds) : int {
     ref f.bSuccs[n].push(b);
     n
 }
+
+// emptyDom is a placeholder tree with no blocks (dominates nothing).
+fn emptyDom() : DomTree {
+    DomTree {
+        post: false, idom: List<int>(), children: List<List<int>>(), pre: List<int>(), end: List<int>(),
+        order: List<int>(), reach: List<bool>(),
+    }
+}
