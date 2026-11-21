@@ -9,10 +9,16 @@ import checker;
 import sbuild;
 import lower;
 import bindgen;
+import srcfmt;
+import minstall.bicinstall;
+import mbe.arm64_emit;
+import mbe.arm64_isel;
 import dlls;
+import app;
 import stdpack;
 import version;
 import mir.ir;
+import mir.interp;
 import mshader.sir;
 import mir.verify;
 import mir.print as irp;
@@ -121,13 +127,14 @@ struct Flags {
     bool gui;
     bool app;
     str entry;
+    app.AppFlags af;
     List<str> args;
 }
 
 fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", args: List<str>(),
+        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", af: app.noAppFlags(), args: List<str>(),
     }
 }
 
@@ -187,7 +194,10 @@ fn parseFlags(view str cmd, view List<str> argv) : Flags {
             else if name == "interp" { fl.interp = b; }
             else if name == "no-lint" { fl.noLint = b; }
             else if name == "gui" { fl.gui = b; }
-            else if name == "app" { fl.app = b; }
+            else if name == "app" {
+                fl.app = b;
+                fl.af.app = b;
+            }
             i += 1;
             continue;
         }
@@ -213,6 +223,14 @@ fn parseFlags(view str cmd, view List<str> argv) : Flags {
             else if name == "target" { fl.target = val; }
             else if name == "arch" { fl.arch = val; }
             else if name == "entry" { fl.entry = val; }
+            else if name == "icon" { fl.af.icon = val; }
+            else if name == "app-name" { fl.af.name = val; }
+            else if name == "app-id" { fl.af.id = val; }
+            else if name == "app-version" { fl.af.version = val; }
+            else if name == "company" { fl.af.company = val; }
+            else if name == "copyright" { fl.af.copyright = val; }
+            else if name == "manifest" { fl.af.manifest = val; }
+            else if name == "sign-identity" { fl.af.signIdentity = val; }
             i += 1;
             continue;
         }
@@ -333,12 +351,15 @@ fn main() {
         i += 1;
     }
     if cmd == "bindgen" { os.exit(bindgen.bindgenMain(rest)); }
-    if cmd == "fmt" || cmd == "lsp" || cmd == "install" || cmd == "uninstall" || cmd == "upgrade" {
-        ew("bic {cmd}: not ported yet\n");
+    if cmd == "fmt" { os.exit(srcfmt.fmtMain(rest)); }
+    if cmd == "install" || cmd == "uninstall" || cmd == "upgrade" { os.exit(bicinstall.installMain(cmd, rest)); }
+    if cmd == "lsp" {
+        ew("bic lsp: not ported yet\n");
         os.exit(2);
     }
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         print("bic {version.VERSION}");
+        bicinstall.printInstalled(version.VERSION);
         print("profiles: default {profileStr(profileNamed("default"))}, --debug {profileStr(profileNamed("debug"))}, --release {profileStr(profileNamed("release"))}");
         return;
     }
@@ -358,6 +379,8 @@ fn main() {
     if err != "" { die(err); }
     let arch = parseArch(fl.arch, target, ref err);
     if err != "" { die(err); }
+    let aerr = app.check(fl.af, cmd, target, hostOS());
+    if aerr != "" { die(aerr); }
     var gui = fl.gui;
     if fl.app && target == "windows" { gui = true; }
     let file = fl.args[0];
@@ -437,10 +460,7 @@ fn main() {
         return;
     }
     if cmd == "run" {
-        if interpret {
-            ew("bic: the IR interpreter is not ported yet\n");
-            os.exit(2);
-        }
+        if interpret { os.exit(interp.runInterp(m)); }
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
@@ -448,7 +468,16 @@ fn main() {
             match fs.makeDir(tmpDir) { Ok(_) => {}, Err(_) => {} }
             exe = "{tmpDir}/{exeName(file, target)}";
         }
-        writeExe(ref m, exe, prof, target, arch, gui);
+        let werr = writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        if werr != "" {
+            if arm64_isel.isUnsupported(werr) {
+                // the arm64 backend doesn't cover this program yet
+                if tty { ew("bic: {werr}; interpreting {file}\n"); }
+                os.exit(interp.runInterp(m));
+            }
+            ew("codegen: {werr}\n");
+            os.exit(1);
+        }
         if target == "windows" && hostOS() == "windows" {
             var extra = List<str>();
             ref extra.push(dirName(file));
@@ -488,8 +517,17 @@ fn main() {
     }
     if cmd == "build" {
         var exe = fl.out;
-        if exe == "" { exe = exeName(file, target); }
-        writeExe(ref m, exe, prof, target, arch, gui);
+        if fl.app && target == "darwin" {
+            exe = app.bundlePath(fl.af, exe, file);
+        } else if exe == "" {
+            exe = exeName(file, target);
+        }
+        let werr = writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        if werr != "" {
+            ew("codegen: {werr}\n");
+            if arm64_isel.isUnsupported(werr) { ew("bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it\n"); }
+            os.exit(1);
+        }
         if timing { phase("backend", t0); }
         // built, but Windows would stop it at start with a dialog: said here instead
         if target == "windows" && hostOS() == "windows" {
@@ -517,8 +555,9 @@ fn absDir(view str d) : str {
     "{wd}/{d}"
 }
 
-// writeExe compiles the IR module to a native executable (Go's writeExe).
-fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, view str arch, bool gui) {
+// writeExe compiles the IR module to a native executable for the target
+// OS and architecture (Go's writeExe); it returns an error or "".
+fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, view str arch, bool gui, view app.AppFlags af) : str {
     var opts = backend.defaultOptions();
     opts.optLevel = p.level;
     opts.size = p.size;
@@ -529,12 +568,69 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
     opts.name = baseName(path);
     opts.gui = gui;
     opts.compDir = os.env("PWD") ?? "";
-    let img = backend.compile(ref m, opts);
-    if fs.writeBytes(path, img).isErr() {
-        ew("codegen: open {path}: cannot write\n");
-        os.exit(1);
+    var err = "";
+    var hasBundle = false;
+    var bnd = app.appBundle(app.noAppFlags(), "", ref err);
+    err = "";
+    if target == "windows" {
+        opts.resources = app.winResources(af, path, gui, ref err);
+        if err != "" { return err; }
+    } else if target == "darwin" && af.app {
+        bnd = app.appBundle(af, path, ref err);
+        if err != "" { return err; }
+        hasBundle = true;
+        opts.name = bnd.executable;
     }
-    match fs.setExecutable(path) { Ok(_) => {}, Err(_) => {} }
+    // with debug information, a Windows executable's PDB goes beside it
+    var pdbPath = path;
+    let dot = lastDotOf(path);
+    if dot >= 0 { pdbPath = path.sub(0, dot); }
+    pdbPath = "{pdbPath}.pdb";
+    opts.pdbName = absPath(pdbPath);
+    var img = List<u8>();
+    var pdb = List<u8>();
+    if arch == "arm64" {
+        img = arm64_emit.compileARM64(ref m, opts, ref err);
+        if err != "" { return err; }
+    } else {
+        let r = backend.compileDebug(ref m, opts);
+        img = r.img;
+        pdb = r.pdb;
+    }
+    if pdb.len() > 0 {
+        if fs.writeBytes(pdbPath, pdb).isErr() { return "open {pdbPath}: cannot write"; }
+    }
+    if hasBundle {
+        let e = app.writeBundle(img, path, bnd);
+        if e != "" { return e; }
+    } else {
+        if fs.writeBytes(path, img).isErr() { return "open {path}: cannot write"; }
+        match fs.setExecutable(path) { Ok(_) => {}, Err(_) => {} }
+    }
+    if af.signIdentity != "" {
+        let e = app.codesign(path, af.signIdentity);
+        if e != "" { return e; }
+    }
+    ""
+}
+
+// lastDotOf is the index of the extension's dot in a path's last element
+// (-1 for none).
+fn lastDotOf(view str p) : int {
+    var i = p.len() - 1;
+    while i >= 0 {
+        let c = p.byteAt(i);
+        if c == u8(46) { return i; }
+        if c == u8(47) { return -1; }
+        i -= 1;
+    }
+    -1
+}
+
+fn absPath(view str p) : str {
+    if p.startsWith("/") { return "{p}"; }
+    let wd = os.env("PWD") ?? ".";
+    checker.cleanPath("{wd}/{p}")
 }
 
 extern c fn getpid() : i32;
