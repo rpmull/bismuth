@@ -18,7 +18,7 @@ Start at **[Home](Home.md)**.
 | | [Gamepads](Gamepads.md) | |
 | | [Databases with SQLite](Databases.md) | |
 | | [Game maths](Game-Math.md) | |
-| | [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | |
+| | [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md) | |
 | | [JSON](JSON.md) | |
 | | [Audio](Audio.md) | |
 | | [Data formats](Data-Formats.md) | |

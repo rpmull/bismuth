@@ -1,5 +1,9 @@
-// crypto: hashes (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/256), HMAC, HKDF,
-// PBKDF2, a constant-time compare and secure random bytes from the OS.
+// crypto: hashes (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/256),
+// HMAC, HKDF, PBKDF2, a constant-time compare and secure random bytes from
+// the OS. The rest of the namespace: BLAKE2b (blake2b.bi), ChaCha20,
+// Poly1305 and their AEADs (chacha.bi, poly1305.bi, aead.bi), AES and
+// AES-GCM (aes.bi, gcm.bi), X25519 and Ed25519 (x25519.bi, ed25519.bi),
+// P-256 (p256.bi), RSA verification (rsa.bi) and key encodings (keys.bi).
 //
 //   let digest = crypto.sha256("abc".bytes());          // List<u8>, 32 bytes
 //   print("{digest:hex}");
@@ -10,8 +14,8 @@
 //   let tag = crypto.hmac(crypto.Hash.Sha256, key, message);
 //   let key = crypto.randomBytes(32)?;
 //
-// No ciphers. SHA-1 is here for protocols that need it (the WebSocket
-// handshake, HMAC-SHA1 in TOTP); it is broken for collision resistance.
+// SHA-1 is here for protocols that need it (the WebSocket handshake,
+// HMAC-SHA1 in TOTP); it is broken for collision resistance.
 
 // CryptoError is what the fallible calls return.
 enum CryptoError {

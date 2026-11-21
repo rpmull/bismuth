@@ -1,11 +1,16 @@
-# Hashing, random numbers and UUIDs
+# Hashing, encryption, signatures, random numbers and UUIDs
 
-`std.crypto` hashes, authenticates and derives keys, and reads secure
-random bytes from the operating system. `std.encoding.hex` and
-`std.encoding.base64` turn bytes into text and back, and `std.uuid`
-makes unique ids. All of it is written in Bismuth, works the same on Linux,
-Windows and macOS, and is tested against the published test vectors
-(FIPS 180-4, RFC 4231, RFC 5869, RFC 6070). There are no ciphers yet.
+`std.crypto` hashes, authenticates and derives keys, encrypts (AES-GCM,
+ChaCha20-Poly1305), agrees on keys (X25519, P-256), signs (Ed25519,
+ECDSA P-256; RSA signatures it verifies), reads and writes keys in their
+standard encodings, and reads secure random bytes from the operating
+system. `std.encoding.hex` and `std.encoding.base64` turn bytes into text
+and back, `std.encoding.der` and `std.encoding.pem` read and write ASN.1
+DER and PEM, and `std.uuid` makes unique ids. All of it is written in
+Bismuth, works the same on Linux, Windows and macOS without OpenSSL, and
+is tested against the published test vectors (FIPS 180-4, FIPS 197,
+RFC 4231, RFC 5869, RFC 6070, RFC 7693, RFC 7748, RFC 8032, RFC 8439,
+RFC 6979, the GCM specification).
 
 ```bismuth
 import std.crypto;
@@ -84,10 +89,11 @@ every CI run; the random parts print only their lengths.)
 
 | | |
 |---|---|
-| `crypto.sha256(bytes) : List<u8>` | also `sha1`, `sha224`, `sha384`, `sha512` |
+| `crypto.sha256(bytes) : List<u8>` | also `sha1`, `sha224`, `sha384`, `sha512`, `sha512t256` (SHA-512/256) |
 | `crypto.hash(crypto.Hash.Sha512, bytes)` | the same, with the function as a value |
 | `crypto.Hasher.new(algo)` | hash data that arrives in pieces: `update(bytes)`, `updateStr(s)`, `updateSlice(slice)`, then `finish()` |
 | `algo.size()`, `algo.blockSize()`, `algo.name()` | 32, 64 and `"SHA-256"` for `Hash.Sha256` |
+| `crypto.blake2b(bytes, size = 64)`, `crypto.Blake2b.new(size)` | BLAKE2b (RFC 7693) with digests of 1 to 64 bytes; `blake2bKeyed(key, bytes)` and `Blake2b.newKeyed(key)` make it a MAC |
 
 `finish` works on a copy, so a `Hasher` can report the digest so far and
 keep going; `reset()` starts it over.
@@ -173,10 +179,94 @@ key and sorts. Within one process each `v7()` is greater than the one
 before, even when two land in the same millisecond or the clock steps
 back.
 
+## Encryption and signatures
+
+```bismuth
+import std.crypto;
+import std.encoding.hex;
+
+const SIGNING_KEY = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n";
+
+fn main() : void ! crypto.CryptoError {
+    // two parties agree on a key: each sends its public key to the other
+    let alice = crypto.X25519Key.generate()?;
+    let bob = crypto.X25519Key.generate()?;
+    let shared = alice.sharedSecret(bob.publicKey())?;
+    print("same secret on both sides: {crypto.constantTimeEqual(shared, bob.sharedSecret(alice.publicKey())?)}");
+    let key = crypto.hkdf(crypto.Hash.Sha256, shared, List<u8>(), "chat v1".bytes(), 32)?;
+
+    // seal a message; the nonce must never repeat under one key
+    let aead = crypto.ChaCha20Poly1305.new(key)?;
+    var nonce = List<u8>();
+    for i in 0..12 { ref nonce.push(0); }
+    let sealed = aead.seal(nonce, "meet at noon".bytes(), "header".bytes())?;
+    print("sealed: {sealed.len()} bytes (12 of text, 16 of tag)");
+    let opened = aead.open(nonce, sealed, "header".bytes())?;
+    print("opened: {crypto.constantTimeEqual(opened, "meet at noon".bytes())}");
+    var tampered = sealed;
+    tampered[0] = tampered[0] ^ 1;
+    match aead.open(nonce, tampered, "header".bytes()) {
+        Ok(p) => print("tampered message accepted?!"),
+        Err(e) => print("tampered: {e}"),
+    }
+
+    // sign with a key loaded from PEM, verify with the public key alone
+    let signer = crypto.PrivateKey.parsePem(SIGNING_KEY)?;
+    match signer {
+        Ed25519(k) => {
+            let release = "bismuth-0.2.tar.gz".bytes();
+            let sig = k.sign(release);
+            print("signature: {hex.encode(sig).sub(0, 32)}...");
+            print("verified: {crypto.ed25519Verify(k.publicKey(), release, sig)}");
+            print("other file: {crypto.ed25519Verify(k.publicKey(), "other".bytes(), sig)}");
+            print(signer.publicKey().encodePem().trimEnd());
+        },
+        _ => print("not an Ed25519 key"),
+    }
+}
+```
+
+```
+same secret on both sides: true
+sealed: 28 bytes (12 of text, 16 of tag)
+opened: true
+tampered: CryptoError.Auth
+signature: 304c61d67d84e830040bbcf442c5c067...
+verified: true
+other file: false
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=
+-----END PUBLIC KEY-----
+```
+
+(Checked by `tests/run/wiki_crypto_seal.bi`.)
+
+| | |
+|---|---|
+| `crypto.ChaCha20Poly1305.new(key32)`, `crypto.AesGcm.new(key)`, `crypto.XChaCha20Poly1305.new(key32)` | authenticated encryption: `seal(nonce, plaintext, aad)` returns the ciphertext and a 16-byte tag, `open` checks the tag before it returns anything and fails with `CryptoError.Auth` |
+| `crypto.X25519Key.generate()` | key agreement: `publicKey()` to send, `sharedSecret(theirs)` to derive keys from with HKDF |
+| `crypto.Ed25519Key.generate()`, `fromSeed(seed32)` | signatures: `sign(message)`; anyone checks them with `crypto.ed25519Verify(publicKey, message, sig)` |
+| `crypto.P256Key.generate()` | ECDSA and ECDH on NIST P-256, for TLS, JWS (ES256) and certificates: `sign`, `signDer`, `sharedSecret`; `P256PublicKey.decode(bytes)` and `verify` |
+| `crypto.RsaPublicKey` | checks RSA signatures (PKCS#1 v1.5 and PSS) from certificates, JWS (RS256, PS256) and SSH |
+| `crypto.PrivateKey.parsePem(text)`, `crypto.PublicKey.parsePem(text)` | keys as OpenSSL and other tools write them: PKCS#8, SEC1, SubjectPublicKeyInfo, PKCS#1; `encodePem()` writes them back |
+
+A nonce ("number used once") must differ for every message sealed under
+one key: a counter is the usual choice. If nonces have to be random, use
+`XChaCha20Poly1305`, whose 24-byte nonces are long enough that two random
+ones never collide in practice. Hash a shared secret through `hkdf`
+before using it as a key, and don't use one key for two purposes.
+
+Everything that touches a secret runs in constant time, including AES,
+which is bitsliced instead of using lookup tables that would leak through
+the cache. Without the CPU's AES instructions that costs speed: AES-GCM
+runs at about 70 MB/s against ChaCha20-Poly1305's 300 MB/s, so prefer
+ChaCha20-Poly1305 when you choose. The [standard library
+reference](../docs/stdlib.md#crypto) lists every call.
+
 ## Not here yet
 
-Ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
-(Ed25519, X25519), password hashes built to resist GPUs (Argon2, scrypt,
-bcrypt), and SHA-3 and BLAKE2 are left for later; until then
-[`std.net.tls`](Networking.md) covers encrypted connections through
-OpenSSL. SHA-256 doesn't use the CPU's SHA instructions yet.
+RSA signing and RSA keys of your own, P-384 and P-521, password hashes
+built to resist GPUs (Argon2, scrypt, bcrypt), SHA-3, encrypted PEM keys,
+and use of the CPU's AES and SHA instructions are left for later.
+[`std.net.tls`](Networking.md) still covers encrypted connections through
+OpenSSL.
