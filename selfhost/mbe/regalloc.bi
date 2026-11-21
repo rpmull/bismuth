@@ -31,14 +31,34 @@ struct LoopState {
     List<int> post;
 }
 
+// ldfs is Go's recursive dfs closure, the postorder of the blocks
+// reachable from i, with an explicit stack: native stacks don't grow as
+// Go's do, and a function of thousands of blocks went that deep.
 fn ldfs(view mir.MFunc mf, ref LoopState st, int i) {
+    var stack = List<int>();
+    var next = List<int>();
     st.visited[i] = true;
-    let h = mf.blocks[i];
-    for s in mf.bl[h].term.succs {
-        let si = st.idx[s];
-        if !st.visited[si] { ldfs(mf, ref st, si); }
+    ref stack.push(i);
+    ref next.push(0);
+    while stack.len() > 0 {
+        let top = stack.len() - 1;
+        let b = stack[top];
+        let h = mf.blocks[b];
+        let k = next[top];
+        if k < mf.bl[h].term.succs.len() {
+            next[top] = k + 1;
+            let si = st.idx[mf.bl[h].term.succs[k]];
+            if !st.visited[si] {
+                st.visited[si] = true;
+                ref stack.push(si);
+                ref next.push(0);
+            }
+        } else {
+            ref st.post.push(b);
+            ref stack.truncate(top);
+            ref next.truncate(top);
+        }
     }
-    ref st.post.push(i);
 }
 
 fn intersect(view List<int> rpoNum, view List<int> idom, int a0, int b0) : int {
