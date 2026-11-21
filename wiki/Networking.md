@@ -139,7 +139,7 @@ are dropped across hosts), and can go through an HTTP proxy (with CONNECT
 for https). A `Client` retries once on a fresh connection when a kept-alive
 one turns out to be closed. Errors are `http.HttpError`: `BadUrl`,
 `Connect`, `Timeout`, `Cancelled`, `TooManyRedirects`, `BadResponse`,
-`Tls`, `Unsupported` (https without OpenSSL) and `Io`.
+`Tls`, `Unsupported` and `Io`.
 
 Bodies stream both ways. A download goes to a file without being held in
 memory, and an upload is written as it is produced:

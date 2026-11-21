@@ -1011,7 +1011,7 @@ music.setVolume(0.5);
 **Backends.** On Linux, PulseAudio's simple API (`libpulse-simple.so.0`,
 which PipeWire's pulse server also serves), then ALSA (`libasound.so.2`,
 the `default` device, or `Options.device`, or `BISMUTH_ALSA_DEVICE`);
-both are loaded at run time, as OpenSSL is for TLS, so a program starts
+both are loaded at run time, so a program starts
 on any machine and `open` returns `AudioError.NoDevice` where there is no
 sound server or card. On Windows, WASAPI in shared mode, event-driven,
 through COM vtable calls (`std.interop.com`); the stream asks for 32-bit
