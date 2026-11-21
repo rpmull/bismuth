@@ -57,7 +57,7 @@ jobs:
       - name: bic, bootstrapped
         run: bash tools/ci/bootstrap.sh ./bic "0.0.0-ci.${{ github.run_number }}"
       - name: compiler unit tests
-        run: cd "$(test -f compiler/driver.bi && echo compiler || echo selfhost)" && ../bic run --no-lint unittest.bi
+        run: cd compiler && ../bic run --no-lint unittest.bi
       - name: compiler tests
         run: ./bic run tests/runner.bi -- --bic ./bic
       - name: programs, native
@@ -167,7 +167,7 @@ jobs:
       # arm64 and run natively, and every program cross-checked as arm64
       - name: compiler tests, native
         run: |
-          (cd "$(test -f compiler/driver.bi && echo compiler || echo selfhost)" && ../bic run --no-lint unittest.bi)
+          (cd compiler && ../bic run --no-lint unittest.bi)
           ./bic run tests/runner.bi -- --bic ./bic
   macos:
     needs: linux

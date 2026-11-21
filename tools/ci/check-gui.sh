@@ -45,7 +45,7 @@ done
   && ok "examples/window builds with --gui" || bad "examples/window --gui"
 
 # packaging (#19): Windows resources and a macOS .app bundle
-app=(--no-lint --app --icon install/assets/bismuth-app.png --app-name "Bismuth Window" --app-version 1.2.3 --company Bismuth --copyright "Bismuth authors")
+app=(--no-lint --app --icon compiler/assets/bismuth-app.png --app-name "Bismuth Window" --app-version 1.2.3 --company Bismuth --copyright "Bismuth authors")
 "$bic" build "${app[@]}" --target windows -o "$out/window-app.exe" examples/window/main.bi \
   && ok "examples/window builds with --app for Windows" || bad "examples/window --app for Windows"
 "$bic" build "${app[@]}" --app-id dev.bismuth.window --target macos -o "$out/Window.app" examples/window/main.bi \

@@ -97,9 +97,9 @@ fn main() {
         os.exit(2);
     }
     c.bic = bic;
-    if fs.exists("{wd}/tests/run") && fs.exists("{wd}/selfhost") {
+    if fs.exists("{wd}/tests/run") && fs.exists("{wd}/compiler") {
         c.root = wd;
-    } else if fs.exists("{wd}/run") && fs.exists("{wd}/../selfhost") {
+    } else if fs.exists("{wd}/run") && fs.exists("{wd}/../compiler") {
         c.root = rt.dirOf(wd);
     } else {
         eprint("runner: run me from the repository root or from tests/");

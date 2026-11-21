@@ -98,7 +98,7 @@ jobs:
         run: bash tools/ci/bootstrap.sh ./bic "${{ steps.version.outputs.version }}"
       - name: compiler unit tests
         if: env.SKIP_TESTS != 'true'
-        run: cd "$(test -f compiler/driver.bi && echo compiler || echo selfhost)" && ../bic run --no-lint unittest.bi
+        run: cd compiler && ../bic run --no-lint unittest.bi
       - name: compiler tests
         if: env.SKIP_TESTS != 'true'
         run: ./bic run tests/runner.bi -- --bic ./bic

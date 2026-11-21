@@ -1,11 +1,11 @@
-// rt_selfhost: the self-hosted compiler (selfhost/driver.bi, bic written
+// rt_selfhost: the self-hosted compiler (compiler/driver.bi, bic written
 // in Bismuth) reproduces itself. The bic under test builds it (stage 1)
-// from a copy of selfhost/ with the generated stdpack.bi and version.bi
-// (the steps of selfhost/build.sh, which writes them into the tree), stage
+// from a copy of compiler/ with the generated stdpack.bi and version.bi
+// (the steps of compiler/build.sh, which writes them into the tree), stage
 // 1 builds stage 2 and stage 2 builds stage 3: stages 2 and 3 must be
 // byte-identical. Unoptimized (-O0) builds by stages 1 and 2 agree too,
 // and the -O0 compiler builds stage 3 again. Then each program in
-// selfhost/testdata is compiled by stages 1 and 2, which must produce
+// compiler/testdata is compiled by stages 1 and 2, which must produce
 // identical executables whose output matches the .out file; and the bic
 // under test must agree with the .out files (TestSelfHostExpectations).
 
@@ -80,7 +80,7 @@ fn stageBuild(ref rt.T t, str src, str compiler, view List<str> flags, str out) 
 
 fn makeStages(ref rt.Ctx c, ref rt.T t) : Stages? {
     let dir = rt.tempDir(ref c);
-    let src = "{dir}/selfhost";
+    let src = "{dir}/compiler";
     match fs.makeDir(src) {
         Ok(_) => {},
         Err(e) => {
@@ -88,7 +88,7 @@ fn makeStages(ref rt.Ctx c, ref rt.T t) : Stages? {
             return null;
         },
     }
-    if !copyTree(ref t, "{c.root}/selfhost", src) { return null; }
+    if !copyTree(ref t, "{c.root}/compiler", src) { return null; }
     // build.sh's generated sources: the embedded std and the version
     let genstd = "{dir}/{exeName(c, "genstd")}";
     var g = rt.cmd([c.bic, "build", "--no-lint", "-o", genstd, "genstd.bi"]);
@@ -122,9 +122,9 @@ fn sameFiles(str a, str b) : bool {
     true
 }
 
-// testdataPrograms lists selfhost/testdata/*.bi and modules/main.bi.
+// testdataPrograms lists compiler/testdata/*.bi and modules/main.bi.
 fn testdataPrograms(view rt.Ctx c) : List<str> {
-    let td = "{c.root}/selfhost/testdata";
+    let td = "{c.root}/compiler/testdata";
     var ps = rt.glob(td, ".bi");
     if fs.exists("{td}/modules/main.bi") { ref ps.push("{td}/modules/main.bi"); }
     ps
@@ -149,7 +149,7 @@ fn testSelfHost(ref rt.Ctx c, ref rt.T t) {
         rt.endSub(ref c, ref t, ref s);
     }
 
-    let td = "{c.root}/selfhost/testdata/";
+    let td = "{c.root}/compiler/testdata/";
     for p in testdataPrograms(c) {
         let name = p.startsWith(td) ? p.sub(td.len(), p.len()) : rt.base(p);
         for opt in ["", "-O0"] {
@@ -225,12 +225,12 @@ fn testdataProgram(ref rt.Ctx c, ref rt.T t, view Stages st, str p, str opt) {
     if r.out != want { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
 }
 
-// testSelfHostExpectations checks selfhost/testdata's .out files against
+// testSelfHostExpectations checks compiler/testdata's .out files against
 // the bic under test itself, so the expected output is the language's own.
 fn testSelfHostExpectations(ref rt.Ctx c, ref rt.T t) {
     let ps = testdataPrograms(c);
     if ps.len() == 0 {
-        ref t.skip("no selfhost/testdata programs");
+        ref t.skip("no compiler/testdata programs");
         return;
     }
     for p in ps {

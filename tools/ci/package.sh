@@ -18,8 +18,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 version=$1
 out=$(realpath -m "${2:-out}")
 src=$root/compiler
-# (until the Go compiler is gone, the Bismuth one is in selfhost/)
-[ -f "$src/driver.bi" ] || src=$root/selfhost
 rm -rf "$out"
 mkdir -p "$out/dist"
 bic=${BIC:-}

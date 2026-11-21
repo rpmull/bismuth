@@ -26,7 +26,7 @@ async function start(context) {
   } catch (err) {
     vscode.window.showErrorMessage(
       `Bismuth: could not start the language server (${err.message}). ` +
-        "Install it with `go install ./cmd/bils` in the bismuth repository, or set bismuth.server.path."
+        "bils comes with bic: install bic (bic install puts bils beside it on your PATH), or set bismuth.server.path."
     );
   }
 }

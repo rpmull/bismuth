@@ -19,8 +19,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 out=$(realpath -m "$1")
 version=${2:-0.1.0-dev}
 src=$root/compiler
-# (until the Go compiler is gone, the Bismuth one is in selfhost/)
-[ -f "$src/driver.bi" ] || src=$root/selfhost
 api=${BISMUTH_RELEASES_API:-https://git.philab.io/api/v1/repos/ryan/bismuth/releases}
 dl=${BISMUTH_DOWNLOAD:-https://git.philab.io/ryan/bismuth/releases/download}
 work=$(mktemp -d)
