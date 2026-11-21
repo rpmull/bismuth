@@ -1424,6 +1424,12 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             if !refs[ii] {
                 ref c.errf(a, "parameter {si.names[ii]} takes a reference: pass `ref {cexpr.exprName(c, a)}`");
             }
+            // the callee may store any value of the parameter's type, so a
+            // ranged place must not widen to its base type through ref
+            let at = c.tyOf(a);
+            if at >= 0 && pt >= 0 && at != pt && c.ty.kind[at] == types.T_RANGED {
+                ref c.errf(a, "type mismatch: expected {c.typeStr(pt)}, got {c.typeStr(at)} (a ref {c.typeStr(pt)} parameter can store values outside {cexpr.rangeDesc(c, at)})");
+            }
             if !cstmt.isPlaceExpr(c, a) {
                 ref c.errf(a, "only variables, fields and elements can be passed by ref");
             } else {
@@ -1630,6 +1636,9 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
         if xt == types.K_UINT || xt == types.K_UFLOAT {
             if c.ty.isFloat(t) || xt == types.K_UFLOAT {
                 cexpr.setLitType(ref c, x, types.K_F64);
+            } else if cstmt.bigDecimalLit(c, x, 0) >= 0 {
+                // above int's maximum: the value it says, as u64
+                cexpr.setLitType(ref c, x, types.K_U64);
             } else {
                 cexpr.setLitType(ref c, x, types.K_I64);
             }

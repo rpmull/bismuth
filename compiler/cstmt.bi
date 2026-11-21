@@ -390,7 +390,15 @@ fn checkLet(ref checker.Checker c, int v) {
 // defaultType turns literal types into concrete defaults (e may be -1).
 fn defaultType(ref checker.Checker c, int e, int t) : int {
     if t == types.K_UINT {
-        if e >= 0 { cexpr.setLitType(ref c, e, types.K_I64); }
+        if e >= 0 {
+            // a decimal literal above int's maximum would wrap (hex, octal
+            // and binary ones are bit patterns, and may)
+            let big = bigDecimalLit(c, e, 0);
+            if big >= 0 {
+                ref c.errf(big, "{c.tr.s2[big]} does not fit in int; give it a type, such as u64({c.tr.s2[big]})");
+            }
+            cexpr.setLitType(ref c, e, types.K_I64);
+        }
         return types.K_I64;
     }
     if t == types.K_UFLOAT {
@@ -398,6 +406,37 @@ fn defaultType(ref checker.Checker c, int e, int t) : int {
         return types.K_F32;
     }
     t
+}
+
+// bigDecimalLit finds a decimal integer literal above int's maximum in
+// untyped constant expression e (through parentheses, operators and
+// untyped constants), or returns -1. -9223372036854775808 fits.
+fn bigDecimalLit(view checker.Checker c, int e, int depth) : int {
+    if e < 0 || depth > 16 { return -1; }
+    let k = c.tr.kind[e];
+    if k == ast.N_INT {
+        let t = c.tr.s2[e];
+        if c.tr.a[e] >= 0 || t.startsWith("0x") || t.startsWith("0X") || t.startsWith("0b") || t.startsWith("0o") { return -1; }
+        return e;
+    }
+    if k == ast.N_PAREN { return bigDecimalLit(c, c.tr.a[e], depth + 1); }
+    if k == ast.N_UNARY {
+        let x = c.tr.b[e];
+        if c.tr.a[e] == lexer.P_MINUS && x >= 0 && c.tr.kind[x] == ast.N_INT && c.tr.a[x] == -9223372036854775807 - 1 { return -1; }
+        return bigDecimalLit(c, x, depth + 1);
+    }
+    if k == ast.N_BINARY || k == ast.N_TERNARY {
+        let l = bigDecimalLit(c, c.tr.b[e], depth + 1);
+        if l >= 0 { return l; }
+        return bigDecimalLit(c, c.tr.c[e], depth + 1);
+    }
+    if k == ast.N_NAME {
+        let s = c.nSym[e];
+        if s >= 0 && c.syKind[s] == checker.S_CONST && c.syUntyped[s] && c.syConstDecl[s] >= 0 {
+            return bigDecimalLit(c, c.tr.b[c.syConstDecl[s]], depth + 1);
+        }
+    }
+    -1
 }
 
 // assignBaseOp is the operator of a compound assignment (+ for +=).
