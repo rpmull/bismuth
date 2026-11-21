@@ -6,6 +6,7 @@ import tests.t;
 import tests.tool_app;
 import tests.tool_dlls;
 import tests.tool_embed;
+import tests.tool_fixarrows;
 import tests.tool_format;
 import tests.tool_install;
 import tests.tool_lsp_server;
@@ -16,6 +17,7 @@ fn register(ref t.Suite s) {
     tool_app.register(ref s);
     tool_dlls.register(ref s);
     tool_embed.register(ref s);
+    tool_fixarrows.register(ref s);
     tool_format.register(ref s);
     tool_install.register(ref s);
     tool_lsp_server.register(ref s);
@@ -28,6 +30,7 @@ fn run(str name, ref t.T tt) : bool {
     if tool_app.run(name, ref tt) { return true; }
     if tool_dlls.run(name, ref tt) { return true; }
     if tool_embed.run(name, ref tt) { return true; }
+    if tool_fixarrows.run(name, ref tt) { return true; }
     if tool_format.run(name, ref tt) { return true; }
     if tool_install.run(name, ref tt) { return true; }
     if tool_lsp_server.run(name, ref tt) { return true; }
