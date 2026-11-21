@@ -225,11 +225,14 @@ Done (#20), structs by value in both directions:
   runs under Wine. `tests/run/cabi_windows.bi` runs in Windows CI and
   checks each struct size class against the convention's scalar form.
 
+Done (#78), static C libraries: see [Static C libraries](#static-c-libraries)
+below.
+
 Next:
 
-- **Search paths and static linking in the build configuration** (with
-  #8): `-L`-style directories, a library's file per target when it isn't
-  `lib<name>.so`, and static archives once bic has a static linker.
+- **Search paths in the build configuration** (with #8): `-L`-style
+  directories, and a library's file per target when it isn't
+  `lib<name>.so`.
 - **A per-module library default**, so a file of bindings can say
   `@link("gfx")` once instead of on every function.
 - **More of C:** extern variables, unions with named members, typed
@@ -239,3 +242,148 @@ Next:
 - **Decide later whether `import c` stays.** Once bindings cover what
   real headers need, `import c` could be reduced to `bic bindgen` run at
   build time, or deprecated.
+
+## Static C libraries
+
+Issue #78 asked for programs that need no SQLite or OpenH264 shared
+library on the machine they run on, as Rust's `rusqlite` with its
+`bundled` feature and `openh264-sys2` give. bic links static C code into
+Linux executables itself: it has no other linker to call, and its ELF
+writer (`compiler/melf`) was already a small static linker for Bismuth's
+own code.
+
+### In source and on the command line
+
+```bismuth
+// a file of bindings beside libgfx.a (or gfx.o)
+@link(static: "libgfx.a") extern c fn InitWindow(i32 width, i32 height, str title);
+
+// a C library bic builds itself (third_party/sqlite)
+@link(static: "sqlite3") unsafe extern c fn sqlite3_libversion() : *u8;
+```
+
+```bash
+bic build --link-static vendor/libgfx.a --link-static extra.o game.bi
+```
+
+- **`@link(static: "path")`** names an archive (`.a`) or object (`.o`)
+  file, relative to the file that declares the function. A path without
+  an extension is the target's archive in that directory: `lib<name>.a`
+  (`<name>.lib` on Windows, once COFF is supported). The functions are
+  linked into the executable, and no `DT_NEEDED` entry is written for
+  them.
+- **`@link(static: "name")`**, a bare name, is a C library bic bundles and
+  builds: `sqlite3` and `openh264` (the recipes in `compiler/cbuild.bi`).
+- **`--link-static file`** (repeatable) adds an archive or object to the
+  link without changing the source, for functions declared without
+  `@link`, as C library functions are. This follows the model above:
+  where a library comes from on one machine is build configuration.
+
+A static library is linked only when the program uses one of its
+functions, as an imported shared library function is: the IR holds the
+functions that are called (or whose address is taken with `core.fnAddr`),
+so a module can declare static bindings that cost nothing until used.
+That is how `std.db.sqlite` offers its bundled SQLite: `sqlite.useBundled()`
+takes the addresses of the static functions, so calling it is what links
+SQLite in, and programs that don't keep loading the system's library at
+run time.
+
+### The linker (`compiler/melf/objlink.bi`)
+
+objlink reads ELF64 relocatable objects and `ar` archives (GNU and BSD
+member names) for x86-64 and AArch64, and merges them into the
+`elf.Program` that bic made of the Bismuth code, before `elf.link` lays out
+the image:
+
+- **Sections.** Code goes to `.text`, read-only data to `.rodata` (or to
+  the RELRO data when it holds absolute pointers, which need dynamic
+  relocations in a PIE), `.data.rel.ro*` to RELRO, writable data to `.data`
+  and `NOBITS` to `.bss`, each at its alignment. Notes, `.eh_frame` and the
+  sections of a COMDAT group already taken (C++ inline functions) are left
+  out. Debug sections are not kept.
+- **Symbols.** Bismuth's functions and globals, the objects' definitions
+  (strong over weak, common symbols merged into `.bss`) and the archive
+  members resolve against each other. A member is linked when it defines
+  a symbol something linked needs, repeating until nothing changes (ld's
+  `--start-group`), so archive order does not matter and unused members
+  stay out. What nothing defines is imported from the shared libraries the
+  program already links (libc, libm), weakly for a weak reference (null
+  when missing). C can call `export c fn`s by name.
+- **Relocations.** x86-64: `PC32`, `PLT32`, `GOTPCREL`, `GOTPCRELX`,
+  `REX_GOTPCRELX` in code; `64` (absolute pointers, as `RELATIVE` or
+  symbol dynamic relocations), `PC32` and `PC64` (switch tables) in data.
+  AArch64: `ADR_PREL_PG_HI21(_NC)`, `ADR_PREL_LO21`, `ADD_ABS_LO12_NC`,
+  `LDST8/16/32/64/128_ABS_LO12_NC`, `CALL26`, `JUMP26`, `CONDBR19`,
+  `TSTBR14`, `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC` in code; `ABS64`, `PREL32`
+  and `PREL64` in data. GOT references share Bismuth's GOT. A call to an
+  imported function gets a PLT stub (`jmp *GOT(f)(%rip)`; `adrp`/`ldr`/`br
+  x17` on AArch64).
+
+The code must be position independent, as every executable bic writes is
+a PIE: build it with `cc -fPIC`. An absolute address in code (`R_X86_64_32`,
+`MOVW_UABS`), or a PC-relative reference to a variable a shared library
+defines (`-fPIE` or `-fno-pic` code reading `stderr`, which needs a copy
+relocation), is an error that says so. So are thread-local variables
+(`.tdata`, `.tbss`), static constructors (`.init_array`), `STT_GNU_IFUNC`
+definitions, `REL` relocations and LTO (bitcode) objects. None of SQLite,
+OpenH264's encoder or plain C libraries built with `-fPIC` need them.
+
+### Bundled libraries (`compiler/cbuild.bi`)
+
+A recipe names a directory under `third_party/`, its sources and its
+flags. bic compiles each source with the build machine's C compiler (`$CC`,
+else `cc`; `$CXX` or `c++` for C++), with `-fPIC`, up to one compiler per
+CPU at a time, and keeps the objects in a cache keyed by the SHA-256 of the
+recipe, the compilers (and their `--version`), the flags and every file of
+the source tree: `$BIC_CACHE`, else `$XDG_CACHE_HOME/bic` or `~/.cache/bic`
+(`~/Library/Caches/bic`, `%LOCALAPPDATA%\bic\cache`). A first build says
+what it compiles; later ones reuse the objects. Building for another
+architecture takes `<triple>-gcc` or `clang --target=<triple>`. The objects
+are linked like an archive's members, so only what the program needs goes
+in.
+
+The sources are looked for in `$BIC_THIRD_PARTY`, then `third_party/`
+beside the bic executable or one directory up (a package, or bic built in
+a checkout), beside `$BIC_STD`, and in the program's directory and its
+parents (a project that vendors them).
+
+| Recipe | Sources | Flags |
+|---|---|---|
+| `sqlite3` | `third_party/sqlite/sqlite3.c`, the amalgamation (3.54.1, public domain) | `-O2 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DHAVE_USLEEP=1`, FTS5, R*Tree, math functions, column metadata |
+| `openh264` | `third_party/openh264`: OpenH264 2.7.0's encoder (BSD), C++ without its assembly, and `bic_cxxrt.c` | `-O2 -fno-exceptions -fno-rtti -fno-strict-aliasing`; `bic_cxxrt.c` provides `operator new`/`delete` and the static-initialization guards, so no libstdc++ is linked |
+
+Compiling the bundled C needs a C compiler on the build machine (not on
+the machine that runs the program). SQLite's amalgamation takes about 25
+seconds once. Where that is a problem, the alternative is to check in
+prebuilt objects per target (`third_party/prebuilt/linux-x86_64/sqlite3.o`
+and so on, made by CI) and have the recipe use them when no compiler is
+found; that trades a reproducible source build for binaries in the
+repository, and is not done.
+
+### Status
+
+Done:
+
+- ELF objects and archives linked into Linux x86-64 and arm64
+  executables: `@link(static: ...)`, `--link-static`, the recipes, and the
+  cache. Tests (`tests/rt_cinterop.bi`, `tests/rt_misc.bi`): an archive
+  built with `cc` (calls both ways, function pointers both ways, switch
+  tables, absolute pointers in data, a common symbol, a weak reference, an
+  unused member left out), the same with `--link-static` objects, the
+  `-fPIC` error, the SQLite programs of `tests/run` with the bundled
+  SQLite, and OpenH264 encoding frames.
+
+Next:
+
+- **Windows**: COFF objects and `.lib` archives in the PE writer
+  (`compiler/mpe`), with MSVC's or clang's objects (`IMAGE_REL_AMD64_REL32`,
+  `ADDR64`, `ADDR32NB`, COMDAT selection, `.pdata`/`.xdata` for unwinding).
+  Until then, `sqlite.useBundled()` keeps `winsqlite3.dll`, which every
+  Windows 10 and 11 has, and `std.media.h264` is unavailable on Windows.
+- **macOS**: Mach-O objects (`ARM64_RELOC_*`, `X86_64_RELOC_*`) in
+  `compiler/mmacho`. `sqlite.useBundled()` keeps the system's
+  `libsqlite3.dylib`.
+- **Thread-local variables and static constructors**, for C++ libraries
+  that need them (`.init_array` as `DT_INIT_ARRAY`, `PT_TLS`).
+- **`bic install`** copying `third_party/` (a package carries it; an
+  installed bic needs `BIC_THIRD_PARTY` for now).

@@ -543,7 +543,17 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
             ref f.becomeCopy(v, f.vArgs[x][0]);
             return true;
         }
-    } else if op == ir.OP_LOAD {
+    } else if op == ir.OP_VEXTRACT {
+        // a lane of a vector built from scalars is that scalar
+        if f.vOp[x] == ir.OP_VBUILD {
+            ref f.becomeCopy(v, f.vArgs[x][f.vAuxInt[v]]);
+            return true;
+        }
+        if f.vOp[x] == ir.OP_VSPLAT {
+            ref f.becomeCopy(v, f.vArgs[x][0]);
+            return true;
+        }
+    } else if op == ir.OP_LOAD && !ir.isVec(t) {
         let r = loadConstGlobal(c, ref f, v);
         if r >= 0 {
             ref f.becomeCopy(v, r);

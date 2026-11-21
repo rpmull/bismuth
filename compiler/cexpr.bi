@@ -658,10 +658,13 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
     if ctx < 0 || !holdsType(ref c, into, c.nT[x], 0) { return; }
     let dr = scopeDepth(c, root);
     if dr < 0 { return; }
+    // a ref parameter (ref self included) is the caller's: what is stored
+    // through it outlives every local and parameter of this function
+    let outward = c.syIsParam[root] && c.syMode[root] == ast.M_REF;
     for s in c.cxCaptures[ctx] {
         if c.syCtx[s] != c.cur { continue; }
         let ds = scopeDepth(c, s);
-        if ds >= 0 && ds < dr {
+        if outward || ds >= 0 && ds < dr {
             let n = c.syName[s];
             ref c.errf(at, "this lambda captures {n} by reference and is stored in {c.syName[root]}, which outlives {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
             return;

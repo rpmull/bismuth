@@ -67,6 +67,31 @@ const UCOMISD = 26158;
 const CVTSS2SD = 62298;
 const CVTSD2SS = 62042;
 const PXOR = 26351;
+// packed (SIMD) operations; SHUFPS, SHUFPD, PSHUFD, CMPPS and CMPPD take
+// an imm8 (sseImm)
+const ADDPS = 88;
+const ADDPD = 26200;
+const SUBPS = 92;
+const SUBPD = 26204;
+const MULPS = 89;
+const MULPD = 26201;
+const DIVPS = 94;
+const DIVPD = 26206;
+const MINPS = 93;
+const MINPD = 26205;
+const MAXPS = 95;
+const MAXPD = 26207;
+const SQRTPS = 81;
+const SQRTPD = 26193;
+const UNPCKLPS = 20;
+const UNPCKLPD = 26132;
+const MOVLHPS = 22;
+const MOVHLPS = 18;
+const SHUFPS = 198;
+const SHUFPD = 26310;
+const PSHUFD = 26224;
+const CMPPS = 194;
+const CMPPD = 26306;
 
 fn sseName(int op) : str {
     match op {
@@ -101,6 +126,29 @@ fn sseName(int op) : str {
         26158 => "ucomisd",
         62298 => "cvtss2sd",
         62042 => "cvtsd2ss",
+        88 => "addps",
+        26200 => "addpd",
+        92 => "subps",
+        26204 => "subpd",
+        89 => "mulps",
+        26201 => "mulpd",
+        94 => "divps",
+        26206 => "divpd",
+        93 => "minps",
+        26205 => "minpd",
+        95 => "maxps",
+        26207 => "maxpd",
+        81 => "sqrtps",
+        26193 => "sqrtpd",
+        20 => "unpcklps",
+        26132 => "unpcklpd",
+        22 => "movlhps",
+        18 => "movhlps",
+        198 => "shufps",
+        26310 => "shufpd",
+        26224 => "pshufd",
+        194 => "cmpps",
+        26306 => "cmppd",
         _ => "pxor",
     }
 }
@@ -551,6 +599,15 @@ impl asm.Asm {
         var np = 0;
         if p != 0 { np = 1; }
         ref self.encode(p, np, false, 15 | ((op & 255) << 8), 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // sseImm emits op dst, src, imm8 (shufps, shufpd, pshufd, cmpps,
+    // cmppd).
+    fn sseImm(ref self, int op, int dst, view x86.Operand src, int imm) {
+        let p = op >> 8;
+        var np = 0;
+        if p != 0 { np = 1; }
+        ref self.encode(p, np, false, 15 | ((op & 255) << 8), 2, x86.num(dst), true, src, false, 1, imm & 255);
     }
 
     // movss and movsd move between an XMM register and memory/XMM.

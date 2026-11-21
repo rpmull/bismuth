@@ -1,0 +1,17 @@
+add3 6
+name_of 0 zero sw 11
+name_of 1 one sw 22
+name_of 2 two sw 37
+name_of 3 three sw 41
+name_of 4 four sw 53
+name_of 5 five sw 67
+name_of 6 six sw 71
+name_of 7 many sw 89
+sw 99 -1
+apply square 7 156
+twice 21 42 thrice 5 15
+apply thrice 7 128
+format_into 17 <42:hello from C>
+bump_twice 1002 2004
+length_of 7
+has_hook -1

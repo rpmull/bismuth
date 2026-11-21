@@ -16,6 +16,7 @@ import mir.verify;
 import mx86.x86;
 import mx86.asm;
 import melf.elf;
+import melf.objlink;
 import mpe.pe;
 import mpe.rsrc;
 import mmacho.macho;
@@ -26,6 +27,7 @@ import mbe.emit;
 import mbe.debug;
 import mbe.debugvars;
 import mbe.arm64_emit;
+import std.io.fs;
 
 // Options controls code generation (see Go's backend.Options).
 struct Options {
@@ -53,12 +55,18 @@ struct Options {
     // dumpMIR collects each function's machine IR after allocation in
     // ModState.mirDump (Go's DumpMIR callback)
     bool dumpMIR;
+    // staticFiles are C objects and archives to link in (objlink), Linux
+    // only; a lazy one is linked only when it defines a needed symbol, as
+    // an archive member is
+    List<str> staticFiles;
+    List<bool> staticLazy;
 }
 
 fn defaultOptions() : Options {
     Options {
         optLevel: 2, size: false, debug: false, framePointer: false, interp: "", runPath: List<str>(), os: "", gui: false, arch: "",
         name: "", debugInfo: false, compDir: "", pdbName: "", resources: rsrc.newResources(), dumpMIR: false,
+        staticFiles: List<str>(), staticLazy: List<bool>(),
     }
 }
 
@@ -123,15 +131,18 @@ struct ModState {
 // errors panic with Go's message.
 fn compile(ref ir.Module m, view Options opts) : List<u8> {
     let r = compileDebug(ref m, opts);
+    if r.err != "" { panic(r.err); }
     r.img
 }
 
 // Output is an executable image and the PDB of a Windows executable built
 // with debugInfo (empty otherwise), which belongs beside the executable as
-// pdbName.
+// pdbName; err, when not "", is why there is no image (linking static C
+// code failed).
 struct Output {
     List<u8> img;
     List<u8> pdb;
+    str err;
 }
 
 // compileDebug is compile that also returns the PDB (Go's CompileDebug).
@@ -143,8 +154,8 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         if opts.arch == "arm64" {
             var err = "";
             let img = arm64_emit.compileARM64(ref m, opts, ref err);
-            if err != "" { panic(err); }
-            return Output { img: img, pdb: List<u8>() };
+            if err != "" { return Output { img: List<u8>(), pdb: List<u8>(), err: err }; }
+            return Output { img: img, pdb: List<u8>(), err: "" };
         }
         panic("backend: unknown target architecture \"{opts.arch}\"");
     }
@@ -402,6 +413,8 @@ fn place(ref SecBuf s, view ir.Global g, int size, int align) : int {
 
 fn addLib(ref elf.Program p, ref util.StrMap seen, bool linux, str l0) {
     var l = l0;
+    // a static library's code is linked in (objlink)
+    if isStatic(l) { return; }
     if linux && l != "" && ir.libFile("linux", l) != l {
         // a library named without its file ("gfx"): libgfx.so, found
         // beside the executable as on Windows, else on the system path
@@ -412,6 +425,41 @@ fn addLib(ref elf.Program p, ref util.StrMap seen, bool linux, str l0) {
         ref seen.put(l, 1);
         ref p.needed.push(l);
     }
+}
+
+// isStatic reports whether an import's library is a static one
+// (@link(static: ...)): its functions are linked in.
+fn isStatic(view str lib) : bool { lib.startsWith("static:") }
+
+// linkStatic merges the static C objects and archives into p; it returns
+// "" or the error.
+fn linkStatic(ref elf.Program p, view Options opts, view ir.Module m) : str {
+    var ins = List<objlink.Input>();
+    var i = 0;
+    while i < opts.staticFiles.len() {
+        let f = opts.staticFiles[i];
+        match fs.read(f) {
+            Ok(b) => { ref ins.push(objlink.Input { name: f, data: b, lazy: i < opts.staticLazy.len() && opts.staticLazy[i] }); },
+            Err(e) => { return "cannot read {f}: {e}"; },
+        }
+        i += 1;
+    }
+    var have = false;
+    for f in m.funcs {
+        if f.linkage == ir.LINK_IMPORT && isStatic(f.lib) { have = true; }
+    }
+    if ins.len() == 0 {
+        if have { return "static libraries were named but not built (bic links them for its own builds only)"; }
+        return "";
+    }
+    let os = opts.os;
+    if os != "" && os != "linux" {
+        let t = if os == "windows" { "Windows" } else { "macOS" };
+        return "static C libraries ({ins[0].name}) are linked into Linux executables only so far, not {t} ones";
+    }
+    let e = objlink.link(ref p, ins);
+    if e != "" { return "link: {e}"; }
+    ""
 }
 
 // link lays out the module's data and constant pool around the generated
@@ -503,7 +551,9 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     for g in m.globals {
         if g.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, g.lib); }
     }
-    if linux { return Output { img: elf.link(ref p), pdb: List<u8>() }; }
+    let se = linkStatic(ref p, opts, m);
+    if se != "" { return Output { img: List<u8>(), pdb: List<u8>(), err: se }; }
+    if linux { return Output { img: elf.link(ref p), pdb: List<u8>(), err: "" }; }
     if opts.os == "windows" {
         var libIdx = util.StrMap.new();
         var libs = List<str>();
@@ -524,7 +574,7 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         cfg.resources = opts.resources;
         cfg.pdbName = name;
         let l = pe.linkDebug(ref p, libIdx, libs, cfg);
-        return Output { img: l.img, pdb: l.pdb };
+        return Output { img: l.img, pdb: l.pdb, err: "" };
     }
     if opts.os == "darwin" {
         var libIdx = util.StrMap.new();
@@ -536,8 +586,8 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
             }
         }
         let needed = p.needed;
-        return Output { img: macho.link(ref p, libIdx, libs, needed, opts.name), pdb: List<u8>() };
+        return Output { img: macho.link(ref p, libIdx, libs, needed, opts.name), pdb: List<u8>(), err: "" };
     }
     panic("backend: unknown target OS \"{opts.os}\"");
-    Output { img: List<u8>(), pdb: List<u8>() }
+    Output { img: List<u8>(), pdb: List<u8>(), err: "" }
 }

@@ -1,0 +1,18 @@
+available true
+Encoder(160x120) 160x120
+frame 0: key true skipped false start code true nal types [7, 8, 5]
+frame 1: key false skipped false start code true nal types [1]
+frame 2: key false skipped false start code true nal types [1]
+frame 3: key false skipped false start code true nal types [1]
+frame 4: key false skipped false start code true nal types [1]
+frame 5: key true skipped false start code true nal types [7, 8, 5]
+frame 6: key false skipped false start code true nal types [1]
+frame 7: key false skipped false start code true nal types [1]
+frame 8: key true skipped false start code true nal types [7, 8, 5]
+frame 9: key false skipped false start code true nal types [1]
+frame 10: key false skipped false start code true nal types [1]
+frame 11: key false skipped false start code true nal types [1]
+some bytes true
+copy Encoder(160x120)
+Err(h264: width and height must be even and positive, not 0x48 (h264 code -2))
+Err(h264: a 160x120 I420 frame is 28800 bytes, not 0 (h264 code -2))

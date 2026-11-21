@@ -15,14 +15,14 @@ import mopt.ssaupdate;
 fn promotePass(view opt.Ctx c, ref ir.Func f) : bool {
     var lc = loops.newLoopCtx(ref f);
     if lc.lf.count() == 0 { return false; }
-    var ai = alias.newInfo(c, f);
+    var ai = alias.newInfoDom(c, f, lc.dom);
     var changed = false;
     var round = 0;
     while round < 16 {
         if round > 0 {
             if !changed { break; }
             lc = loops.newLoopCtx(ref f);
-            ai = alias.newInfo(c, f);
+            ai = alias.newInfoDom(c, f, lc.dom);
         }
         if !promoteOne(c, ref f, lc, ai) { break; }
         changed = true;
@@ -74,7 +74,6 @@ fn promoteOne(view opt.Ctx c, ref ir.Func f, view loops.LoopCtx lc, view alias.I
                 if op != ir.OP_STORE || loops.definedIn(f, lc.lf, l, f.vArgs[v][0]) { continue; }
                 let vt = f.vType[f.vArgs[v][1]];
                 let lo = alias.typedLoc(f, f.vArgs[v][0], vt);
-                if !lo.known { continue; }
                 var found = false;
                 for g in groups {
                     if g.t == vt && alias.mustEqual(f, g.loc, lo) { found = true; }

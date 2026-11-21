@@ -192,6 +192,6 @@ codes are in the module.
 
 Not yet: user-defined SQL functions, the backup and blob I/O APIs,
 interrupting a running statement (`sqlite3_interrupt`), and sharing one
-connection between threads. A bundled SQLite, so that a program needs no
-library on the host, is planned in
-[#78](https://git.philab.io/ryan/bismuth/issues/78).
+connection between threads. On Linux, `sqlite.useBundled()` builds SQLite
+into the program, so it needs no library on the host (a C compiler is
+needed once, at build time; see [docs/stdlib.md](../docs/stdlib.md#sqlite)).

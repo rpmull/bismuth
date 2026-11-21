@@ -791,7 +791,7 @@ fn parallelCopy(ref isel.FB fb, view ir.Func f, view List<int> dsts, view List<i
         if !progress {
             // cycle: save the destination of the first move
             let md = mDst[0];
-            let t = ref fb.mf.newVreg(fb.mf.classOf(md));
+            let t = ref fb.mf.newLike(md);
             isel.copy(ref fb, t, md);
             var j = 0;
             while j < mSrc.len() {

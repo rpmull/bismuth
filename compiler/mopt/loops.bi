@@ -203,7 +203,7 @@ fn loopWrites(view alias.Info ai, view opt.Ctx c, view ir.Func f, view List<int>
 fn licm(view opt.Ctx c, ref ir.Func f) : bool {
     let lc = newLoopCtx(ref f);
     if lc.lf.count() == 0 { return false; }
-    let ai = alias.newInfo(c, f);
+    let ai = alias.newInfoDom(c, f, lc.dom);
     var changed = false;
     var l = 0;
     while l < lc.lf.count() {
@@ -256,7 +256,9 @@ fn licm(view opt.Ctx c, ref ir.Func f) : bool {
                             if c.aNoRead[a] || !callReadsLoopWritten(ai, c, f, writers, v) { ok = guaranteedToExecute(f, lc, l, b); }
                         }
                     } else {
-                        ok = safeToSpeculate(f, v);
+                        // constants go too: values computed from them
+                        // (a field's offset) are then invariant
+                        ok = op == ir.OP_CONST || safeToSpeculate(f, v);
                     }
                     if !ok {
                         i += 1;

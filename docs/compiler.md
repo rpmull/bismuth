@@ -101,12 +101,19 @@ no-return `panicIndex` block) so the optimizer can prove them away.
 
 ## IR (`compiler/mir`)
 
-SSA over `i1 i8 i16 i32 i64 f32 f64 ptr`, with explicit memory (`Alloca`,
-`Load`, `Store`, `PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for
-struct-by-value arguments and returns, and atomics. The module has a text
-printer and parser, a verifier, dominator and loop analyses, and an
-interpreter (`bic run --interp`) that serves as the oracle for optimizer
-tests.
+SSA over `i1 i8 i16 i32 i64 f32 f64 ptr` and the SIMD vector types
+`f32x2 f32x4 f64x2`, with explicit memory (`Alloca`, `Load`, `Store`,
+`PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for struct-by-value
+arguments and returns, and atomics. Vectors are made only by the
+vectorizer: the float arithmetic ops (`FAdd` .. `FMax`, `FNeg`, `FSqrt`,
+`FAbs`) work lane by lane on them, `Load`/`Store` move them (unaligned),
+`VBuild` packs scalars, `VSplat` copies one to every lane and
+`VExtract [lane]` reads one; they are never constants, call arguments or
+results. The module has a text printer and parser, a verifier, dominator
+and loop analyses, and an interpreter (`bic run --interp`, vectors
+included) that serves as the oracle for optimizer tests.
+`mir/scalarize.bi` turns vectors back into scalars for a backend without
+SIMD lowering.
 
 ## Optimizer (`compiler/mopt`)
 
@@ -118,8 +125,8 @@ short loops, dead-loop deletion, strength reduction, bounds-check
 elimination, if-conversion, switch formation and tail-recursion
 elimination, iterated to a fixed point. `-O3` raises inlining and unrolling
 budgets. `-Os` (`opt.Ctx.Size`) runs the `-O2` pipeline with small inlining
-and unrolling budgets, no recursive self-inlining and no closure
-specialization. Every pass is checked by the IR verifier and a differential fuzzer
+and unrolling budgets, no recursive self-inlining, no closure
+specialization and no vectorization. Every pass is checked by the IR verifier and a differential fuzzer
 that runs random programs through the interpreter before and after
 optimization.
 
@@ -155,7 +162,14 @@ Passes that matter most for library-heavy code:
 - **Bounds-check elimination** (`bce.bi`) proves comparisons from
   dominating branches, value ranges and induction over phis, including
   that sums and products of bounded non-negative values stay
-  non-negative (`j = i * i; j += i`).
+  non-negative (`j = i * i; j += i`). Checks it cannot prove in a small
+  innermost counted loop, whose index changes by a constant on every
+  iteration (`c[i * n + j]` in a loop over `j`) and whose length is
+  loop-invariant, are proved in the preheader instead by testing the
+  first and the last index: the loop is versioned into a copy without
+  them, entered when the test passes, and the original, which panics at
+  the same iteration as before (matmul: 339 → 264 ms; at `-O2` and
+  `-O3`, in the last per-function stage, not at `-Os`).
 - **Private arguments.** The frontend marks the result slot and the owned
   copies of aggregate arguments `NoAlias`: nothing else the function
   receives points into them, so a function that doesn't let their
@@ -164,6 +178,43 @@ Passes that matter most for library-heavy code:
 - **Short cycles of small functions** (up to four) are inlined into each other (never a
   function into itself; `RecursiveInline` does that), so the four glue
   functions that drop a tree of `Shared` nodes become one recursive drop.
+- **SLP vectorization** (`slp.bi`), last in the `-O2`/`-O3` pipeline on
+  x86-64 (`opt.Ctx.vectorize`; the driver turns it off for arm64). Seeds
+  are float stores to consecutive offsets from one pointer (four `f32`s
+  become an `f32x4`, two an `f32x2`, two `f64`s an `f64x2`; a `vec3`'s
+  x and y pack and z stays scalar), loop phis that start from such loads
+  (a struct's fields promote keeps in registers across a loop: they
+  become one vector phi, built before the loop, and lanes used only
+  after the loop are extracted at its exit) and the two alike operands
+  of one scalar op (the `x*x` and `y*y` of a dot product). From a seed the tree
+  grows through ops that are the same in every lane; its leaves are
+  consecutive loads (one vector load), one scalar in every lane (a splat),
+  lanes of a vector made earlier, or a build. Nothing is reassociated, so
+  results are bit-identical to the scalar code: a reduction is computed
+  as vector lanes that are extracted and added in the original order.
+  Vector loads and stores move only past memory operations alias analysis
+  proves independent; a lane used before its vector exists stays scalar,
+  and lanes used outside the tree are extracted (lane 0 is free). A cost
+  model counts the instructions saved against the splats, builds and
+  extracts added. `vec2`/`vec4` arithmetic, `mat4 * vec4` and n-body's
+  velocity updates become `mulps`/`addps`/`subps` on whole vectors.
+- **Loop vectorization** (`loopvec.bi`), just before SLP. An innermost
+  one-block counted loop (as rotation leaves it; with bounds checks, the
+  copy bce versioned) whose memory accesses are loads and stores of one
+  float type at `base + es * i` (plus invariant terms) and whose floats
+  are combined by lane-wise ops from those loads and loop-invariant
+  scalars (`c[i * n + j] += aik * b[k * n + j]`, scaling, saxpy) gets a
+  vector loop doing two `f64` or four `f32` per iteration, entered when
+  at least that many iterations remain, with the original loop as the
+  remainder and the fallback. Reductions and other loop-carried values,
+  calls, other strides and values used after the loop leave it scalar.
+  Two accesses whose byte distance `D` (constant, both advancing by `es`)
+  is in `(0, es * VF)` would see each other's iterations reordered:
+  with one base and a constant distance that rejects the loop
+  (`a[i + 1] = a[i]`; `a[i] = a[i + 1]` and in-place updates are fine),
+  otherwise the preheader tests it at run time and takes the scalar loop
+  when lists overlap that way. Lanes compute what the scalar code did,
+  so results are bit-identical (matmul: 270 → 154 ms).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo)):
@@ -181,8 +232,16 @@ instruction. Programs exporting C-callable functions set the flag at start.
 Instruction selection fuses compares into branches and `cmov`s, folds
 loads, immediates and address arithmetic into x86 operands, uses `lea` and
 magic-number division, emits jump tables for dense switches and inlines
-small memory copies. Registers are assigned by iterated register coalescing
-(George & Appel) with loop-depth-weighted spill costs. The ELF writer emits a
+small memory copies. Vector values live in XMM registers (the float
+class): `f32x2` loads and stores are `movsd`, 16-byte ones `movups`;
+arithmetic is the packed SSE2 forms (`addps` .. `sqrtpd`, `xorps`/`andps`
+with lane masks for negation and absolute value, `cmpps` for
+`fmin`/`fmax`'s NaN rule), never with a memory operand; splats and builds
+are `shufps`, `unpcklps` and `movlhps`, lane extraction `pshufd` (lane 0
+is the register itself). A spilled vector gets a 16-byte slot. Baseline
+SSE2 only, so the code runs on every x86-64. Registers are assigned by
+iterated register coalescing (George & Appel) with loop-depth-weighted
+spill costs. The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
 RELRO) and a symbol table for profilers. Calls between Bismuth functions
 follow the SysV x86-64 ABI on every OS, including struct-by-value C calls
@@ -192,7 +251,9 @@ An AArch64 backend (`--arch arm64`, Linux ELF for now) shares the MIR,
 phi elimination and the register allocator; its encoder is
 `compiler/marm64` and its selector and emitter `arm64_isel.bi`,
 `arm64_call.bi` (AAPCS64 calls, C structs by value in both directions
-included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. [arm64.md](arm64.md) has
+included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. It has no
+NEON lowering: vector values, which the vectorizer doesn't make for arm64,
+are scalarized first. [arm64.md](arm64.md) has
 the design; Mach-O and Windows output are what it doesn't do yet.
 
 ### Targets
@@ -238,6 +299,17 @@ with `link "gfx"`. A name without an extension becomes the target's file
 (`ir.libFile`): `libgfx.so` on Linux, with DT_RUNPATH `$ORIGIN` so the
 executable finds it beside itself, `gfx.dll` on Windows (the DLL each
 function is imported from), and `libgfx.dylib` on macOS.
+
+`@link(static: "libgfx.a")` (a file, relative to the declaring source) and
+`@link(static: "sqlite3")` (a C library bic builds, `cbuild.bi`) link C
+code in instead, as does `--link-static file`: the driver collects the
+static libraries of the imports left in the module (`drvlib.staticInputs`),
+builds the bundled ones (cached), and `objlink.bi` merges the ELF objects
+and archive members into the `elf.Program` before `elf.link`: sections,
+symbol resolution between Bismuth, the objects and the shared libraries,
+the objects' relocations as the Program's code, data and PC-relative data
+relocations, and PLT stubs for calls to imported functions. See
+[c-interop.md](c-interop.md#static-c-libraries).
 
 ## Shaders (`compiler/mshader`, `compiler/sbuild.bi`)
 
@@ -292,10 +364,22 @@ conversion checks on in bic and Rust:
 | binary trees, 40 × depth 16, `Shared<Node>?` children (C: malloc/free; Rust: `Box`) | 62 ms | 78 ms | 75 ms |
 | 20M virtual calls over 1000 components of 4 kinds (C: function-pointer tables; Rust: `Box<dyn Trait>`) | 21 ms | 107 ms | 94 ms |
 | SHA-256 of 64 MB, then 100000 chained hashes of 32 bytes (`std.crypto`; C and Rust: portable round loops, no SHA instructions)* | 191 ms | 188 ms | 224 ms |
+| matmul, 50 × 200×200 f64, i-k-j order, `List<f64>` with checked access† | 363 ms | 125 ms | 137 ms |
+| particles, 4096 × 8000 steps, `List` of `vec3` position/velocity, gravity, damping, floor bounce† | 232 ms | 173 ms | 157 ms |
+| spectral norm, n = 1500, f64† | 158 ms | 133 ms | 193 ms |
+| ray tracer 384×384, 4 samples, 11 spheres and a plane, shadows, 4 bounces, `vec3`† | 109 ms | 204 ms | 60 ms |
 
 \* From a later run on the same runner, with the x86-64 backend's `ror`
 selection. Without it each rotate was a copy, two shifts and an or, and in
 a local measurement the program took about 1.3 times as long as gcc's.
+
+† Float-heavy benchmarks added later, measured in a local
+`QUICK=1 RUNS=5` run on a different, noisier x86-64 Linux machine (4
+cores), not on the runner, so they compare with each other but not with
+the rows above. In that run n-body took 402 / 302 / 263 ms and
+mandelbrot 351 / 331 / 333 ms. Their outputs match bit for bit across
+bic, C and Rust, because each twin does its float operations in the same
+order.
 
 Timings on the runner vary by about 10% between runs. bic is ahead of
 or level with gcc on eight of the nine (the hash map is 16% behind) and
@@ -558,9 +642,11 @@ Not implemented yet:
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
   HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).
-- Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
-  builds link shared libraries only (`@link("foo")`, `link "foo"`), because
-  bic does not ship a static linker. Library search paths come with build
+- Static C libraries on Windows and macOS: ELF objects and archives are
+  linked into Linux executables (x86-64 and arm64) only so far; COFF and
+  Mach-O objects are next ([c-interop.md](c-interop.md#static-c-libraries)).
+  `import c "h.h" link "x.o"` still refuses object files and archives: use
+  `@link(static: ...)` in bindings. Library search paths come with build
   profiles (#8).
 - In C bindings: extern variables, bit-fields, unions with named members
   and typed function pointers (see [c-interop.md](c-interop.md#status)).

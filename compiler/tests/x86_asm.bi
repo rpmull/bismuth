@@ -310,6 +310,27 @@ fn cases() : Cases {
     a = na(); ref a.cvtts2si(false, 8, x86.RCX, mm(x86.RSP, 0)); ref cs.add("cvttss2si rcx, DWORD PTR [rsp]", ref a);
     a = na(); ref a.cmps(true, insts.CMP_UNORD, x86.X0, x86.R(x86.X1)); ref cs.add("cmpsd xmm0, xmm1, 3", ref a);
     a = na(); ref a.cmps(false, insts.CMP_LT, x86.X10, x86.R(x86.X1)); ref cs.add("cmpss xmm10, xmm1, 1", ref a);
+    // packed SSE (SIMD vectors)
+    let List<int> packed = [insts.ADDPS, insts.ADDPD, insts.SUBPS, insts.SUBPD, insts.MULPS, insts.MULPD, insts.DIVPS, insts.DIVPD,
+        insts.MINPS, insts.MINPD, insts.MAXPS, insts.MAXPD, insts.SQRTPS, insts.SQRTPD, insts.UNPCKLPS, insts.UNPCKLPD];
+    for op in packed {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sse(op, x86.X0, x86.R(x86.X1)); ref cs.add("{sn} xmm0, xmm1", ref a);
+        a = na(); ref a.sse(op, x86.X9, x86.R(x86.X15)); ref cs.add("{sn} xmm9, xmm15", ref a);
+        a = na(); ref a.sse(op, x86.X3, mms(x86.RAX, x86.R9, 8, 16)); ref cs.add("{sn} xmm3, [rax+r9*8+16]", ref a);
+    }
+    for op in [insts.MOVLHPS, insts.MOVHLPS] {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sse(op, x86.X2, x86.R(x86.X7)); ref cs.add("{sn} xmm2, xmm7", ref a);
+        a = na(); ref a.sse(op, x86.X12, x86.R(x86.X4)); ref cs.add("{sn} xmm12, xmm4", ref a);
+    }
+    for op in [insts.SHUFPS, insts.SHUFPD, insts.PSHUFD, insts.CMPPS, insts.CMPPD] {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sseImm(op, x86.X0, x86.R(x86.X1), 0); ref cs.add("{sn} xmm0, xmm1, 0", ref a);
+        a = na(); ref a.sseImm(op, x86.X5, x86.R(x86.X5), 85); ref cs.add("{sn} xmm5, xmm5, 0x55", ref a);
+        a = na(); ref a.sseImm(op, x86.X10, x86.R(x86.X3), 238); ref cs.add("{sn} xmm10, xmm3, 0xee", ref a);
+        a = na(); ref a.sseImm(op, x86.X1, mm(x86.R13, 32), 3); ref cs.add("{sn} xmm1, [r13+32], 3", ref a);
+    }
     cs
 }
 
@@ -358,6 +379,25 @@ fn TestEncodingsAgainstGNUAs(ref t.T tt) {
         i += 1;
     }
     if off != all.len() { ref tt.errorf("length mismatch: {off} vs {all.len()}"); }
+}
+
+// TestSIMDEncodings checks packed SSE encodings without GNU as.
+fn TestSIMDEncodings(ref t.T tt) {
+    var got = List<str>();
+    var a = na(); ref a.sse(insts.ADDPS, x86.X0, x86.R(x86.X1)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.MULPD, x86.X9, x86.R(x86.X15)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseImm(insts.SHUFPS, x86.X5, x86.R(x86.X5), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseImm(insts.PSHUFD, x86.X10, x86.R(x86.X3), 238); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.MOVLHPS, x86.X2, x86.R(x86.X7)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.UNPCKLPS, x86.X0, x86.R(x86.X1)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseImm(insts.CMPPS, x86.X1, x86.R(x86.X2), 3); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.SQRTPD, x86.X3, x86.R(x86.X4)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    let List<str> want = ["0f 58 c1", "66 45 0f 59 cf", "0f c6 ed 00", "66 44 0f 70 d3 ee", "0f 16 d7", "0f 14 c1", "0f c2 ca 03", "66 0f 51 dc"];
+    var i = 0;
+    while i < want.len() {
+        if got[i] != want[i] { ref tt.errorf("case {i}: got {got[i]}, want {want[i]}"); }
+        i += 1;
+    }
 }
 
 fn TestJumpRelaxation(ref t.T tt) {

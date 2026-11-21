@@ -208,6 +208,39 @@ fn attrArg(view lower.Lower L, int fd, view str name) : str {
     ""
 }
 
-// cNameOf is an extern function's @cname("..."), libOf its @link("...").
+// cNameOf is an extern function's @cname("...").
 fn cNameOf(ref lower.Lower L, int fd) : str { attrArg(L, fd, "cname") }
-fn libOf(ref lower.Lower L, int fd) : str { attrArg(L, fd, "link") }
+
+// libOf is an extern function's library: @link("name"), or for
+// @link(static: "...") "static:" and either a bundled library's name
+// (@link(static: "sqlite3"), built by cbuild) or the archive or object
+// file, relative to the directory of the file declaring it.
+fn libOf(ref lower.Lower L, int fd) : str {
+    var i = 0;
+    while i < L.c.tr.count2(fd) {
+        let a = L.c.tr.kid2(fd, i);
+        if L.c.tr.s[a] == "link" && L.c.tr.count(a) > 0 {
+            let x = L.c.tr.kid(a, L.c.tr.count(a) - 1);
+            if L.c.tr.kind[x] == ast.N_STR { return L.c.tr.s[x]; }
+            if L.c.tr.kind[x] == ast.N_FIELDINIT {
+                let v = L.c.tr.a[x];
+                if L.c.tr.s[x] != "static" || v < 0 || L.c.tr.kind[v] != ast.N_STR || L.c.tr.s[v] == "" {
+                    ref L.c.errf(a, "@link takes a library name, @link(\"gfx\"), or a static library, @link(static: \"libgfx.a\")");
+                    return "";
+                }
+                let s = L.c.tr.s[v];
+                if !s.contains("/") && !s.contains("\\") && !s.contains(".") { return "static:{s}"; }
+                if s.startsWith("/") || (s.len() > 2 && s.byteAt(1) == u8(58)) { return "static:{s}"; }
+                // relative to the declaring file
+                let f = L.c.fileOf(fd);
+                var dir = ".";
+                var k = f.len() - 1;
+                while k >= 0 && f.byteAt(k) != u8(47) && f.byteAt(k) != u8(92) { k -= 1; }
+                if k > 0 { dir = f.sub(0, k); } else if k == 0 { dir = "/"; }
+                return "static:{dir}/{s}";
+            }
+        }
+        i += 1;
+    }
+    ""
+}

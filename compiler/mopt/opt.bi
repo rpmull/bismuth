@@ -15,6 +15,10 @@
 //	s: (c.size) as 2 with small inlining and unrolling budgets.
 //	3: as 2 with larger budgets and more rounds.
 //
+// At levels 2 and 3 (not -Os) the last stage ends with loop vectorization
+// (mopt/loopvec.bi) and SLP vectorization (mopt/slp.bi) when Ctx.vectorize
+// is set: the driver clears it for targets without SIMD lowering (arm64).
+//
 // Functions. Per-function passes take (ref Ctx c, ref ir.Func f): the
 // driver takes f out of c.m.funcs (takeFunc) and leaves a stub with its
 // name and signature there, so lookups by name still work; module passes
@@ -45,6 +49,8 @@ import mopt.bce;
 import mopt.deadloop;
 import mopt.specialize;
 import mopt.tailrec;
+import mopt.slp;
+import mopt.loopvec;
 
 // Ctx carries module-level information shared by passes.
 struct Ctx {
@@ -60,6 +66,8 @@ struct Ctx {
     bool traceIR;
     // type-based alias analysis (see Go's Ctx.TypeBasedAlias)
     bool typeBasedAlias;
+    // vectorize runs the SLP vectorizer (levels 2 and 3, not -Os)
+    bool vectorize;
     util.StrMap punning;
 
     // name -> index in m.funcs
@@ -78,6 +86,9 @@ struct Ctx {
     List<List<bool>> nocap;
     // the number of functions in each call-graph cycle, by cycle index
     util.IntMap sccSize;
+    // bounds-check elimination versions loops (bce.versionLoops): in the
+    // last per-function stage
+    bool versionLoops;
 
     // the function taken out of m.funcs (-1 for none)
     int cur;
@@ -88,10 +99,10 @@ struct Ctx {
 
 fn newCtx(view ir.Module m, int level, bool size) : Ctx {
     var c = Ctx {
-        m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, punning: util.StrMap.new(),
+        m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),
         aNoWrite: List<bool>(), aNoRead: List<bool>(), aNoIO: List<bool>(), aNoReturn: List<bool>(), aTerm: List<bool>(),
-        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(),
+        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(), versionLoops: false,
         cur: -1, curPass: "", curFunc: "",
     };
     ref c.refresh();
@@ -229,7 +240,9 @@ const P_LAYOUT = 23;
 const P_DEADLOOPS = 24;
 const P_INDVARS = 25;
 const P_RECINLINE = 26;
-const P_COUNT = 27;
+const P_SLP = 27;
+const P_LOOPVEC = 28;
+const P_COUNT = 29;
 
 fn passName(int p) : str {
     match p {
@@ -259,7 +272,9 @@ fn passName(int p) : str {
         23 => "layout",
         24 => "deadloops",
         25 => "indvars",
-        _ => "recinline",
+        26 => "recinline",
+        27 => "slp",
+        _ => "loopvec",
     }
 }
 
@@ -301,7 +316,9 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         23 => layout.layoutPass(c, ref f),
         24 => deadloop.deleteDeadLoops(c, ref f),
         25 => indvars.indVarExits(c, ref f),
-        _ => inline.recursiveInline(c, ref f),
+        26 => inline.recursiveInline(c, ref f),
+        27 => slp.slpPass(c, ref f),
+        _ => loopvec.loopVectorize(c, ref f),
     }
 }
 
@@ -382,6 +399,7 @@ fn optimizeWith(ref Ctx c, int level) : str {
         ref c.refresh();
     }
     inline.computeAttrs(ref c);
+    c.versionLoops = true;
     eachFunc(ref c, ST_FINAL);
     inline.globalDCE(ref c);
     verify.verifyModule(c.m)
@@ -393,8 +411,14 @@ const ST_CLEANUP = 1;
 const ST_MAIN = 2;
 const ST_FINAL = 3;
 
-// stage runs per-function stage st on f.
+// stage runs per-function stage st on f, then drops the values it
+// deleted from the function's tables.
 fn stage(view Ctx c, ref ir.Func f, int st) {
+    stageOnly(c, ref f, st);
+    renumber(ref f);
+}
+
+fn stageOnly(view Ctx c, ref ir.Func f, int st) {
     if st == ST_LEVEL1 {
         cleanup(c, ref f, false);
         cleanup(c, ref f, false);
@@ -407,7 +431,25 @@ fn stage(view Ctx c, ref ir.Func f, int st) {
         run(c, ref f, P_TAILREC);
         if !c.size { run(c, ref f, P_RECINLINE); }
         mainPipeline(c, ref f);
+        vectorizeStage(c, ref f);
         finish(c, ref f);
+    }
+}
+
+// vectorizeStage runs the loop vectorizer, then the SLP vectorizer and,
+// when they made vectors, folds the vector loops' guards, hoists
+// loop-invariant splats and cleans up.
+fn vectorizeStage(view Ctx c, ref ir.Func f) {
+    if !c.vectorize || c.size || c.level < 2 { return; }
+    let lv = run(c, ref f, P_LOOPVEC);
+    if lv {
+        run(c, ref f, P_SCCP);
+        run(c, ref f, P_SIMPLIFYCFG);
+    }
+    if run(c, ref f, P_SLP) || lv {
+        run(c, ref f, P_LICM);
+        run(c, ref f, P_GVN);
+        run(c, ref f, P_DCE);
     }
 }
 
@@ -471,6 +513,7 @@ fn eachFunc(ref Ctx c, int st) {
                 traceModule(c, "inline-devirt");
                 if st == ST_FINAL {
                     mainPipeline(c, ref f);
+                    vectorizeStage(c, ref f);
                     finish(c, ref f);
                 } else {
                     mainPipeline(c, ref f);
@@ -764,6 +807,126 @@ fn compact(ref ir.Func f) {
             if f.vBlock[v] == b { ref out.push(v); }
         }
         f.bValues[b] = out;
+    }
+}
+
+// renumber drops deleted values from f's per-value tables and gives the
+// rest consecutive ids in their old order: passes only ever add values,
+// and by the end of optimization over half the ids are dead. Values in
+// blocks are kept, with those the parameter and debug tables name and
+// their arguments. Relative order is kept, so passes that order by id do
+// the same, and the output is the same.
+fn renumber(ref ir.Func f) {
+    let n = f.numValues();
+    if n == 0 { return; }
+    var keep = util.bools(n, false);
+    var work = List<int>();
+    var live = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if !keep[v] {
+                keep[v] = true;
+                live += 1;
+                ref work.push(v);
+            }
+        }
+    }
+    // not worth rebuilding the tables for a quarter or less
+    if (n - live) * 4 <= n { return; }
+    for v in f.paramValues { markKept(ref keep, ref work, v); }
+    for v in f.dbgVal { markKept(ref keep, ref work, v); }
+    for v in f.dvSlot { markKept(ref keep, ref work, v); }
+    for b in f.blocks {
+        for v in f.bControls[b] { markKept(ref keep, ref work, v); }
+    }
+    while work.len() > 0 {
+        let v = work[work.len() - 1];
+        ref work.truncate(work.len() - 1);
+        for a in f.vArgs[v] { markKept(ref keep, ref work, a); }
+    }
+    var nm = util.ints(n, -1);
+    var m = 0;
+    var v = 0;
+    while v < n {
+        if keep[v] {
+            nm[v] = m;
+            m += 1;
+        }
+        v += 1;
+    }
+    var vOp = List<int>.withCapacity(m);
+    var vType = List<int>.withCapacity(m);
+    var vArgs = List<List<int>>.withCapacity(m);
+    var vBlock = List<int>.withCapacity(m);
+    var vAuxInt = List<int>.withCapacity(m);
+    var vAuxFloat = List<f64>.withCapacity(m);
+    var vAux2 = List<int>.withCapacity(m);
+    var vSym = List<str>.withCapacity(m);
+    var vSig = List<int>.withCapacity(m);
+    var vPos = List<int>.withCapacity(m);
+    var vUses = List<int>.withCapacity(m);
+    v = 0;
+    while v < n {
+        if keep[v] {
+            ref vOp.push(f.vOp[v]);
+            ref vType.push(f.vType[v]);
+            var as = mem.take(f.vArgs[v]);
+            remapIds(ref as, nm);
+            ref vArgs.push(mem.take(as));
+            ref vBlock.push(f.vBlock[v]);
+            ref vAuxInt.push(f.vAuxInt[v]);
+            ref vAuxFloat.push(f.vAuxFloat[v]);
+            ref vAux2.push(f.vAux2[v]);
+            ref vSym.push(mem.take(f.vSym[v]));
+            ref vSig.push(f.vSig[v]);
+            ref vPos.push(f.vPos[v]);
+            ref vUses.push(f.vUses[v]);
+        }
+        v += 1;
+    }
+    f.vOp = vOp;
+    f.vType = vType;
+    f.vArgs = vArgs;
+    f.vBlock = vBlock;
+    f.vAuxInt = vAuxInt;
+    f.vAuxFloat = vAuxFloat;
+    f.vAux2 = vAux2;
+    f.vSym = vSym;
+    f.vSig = vSig;
+    f.vPos = vPos;
+    f.vUses = vUses;
+    // blocks no longer in the function keep no values
+    var inF = util.bools(f.numBlocks(), false);
+    for b in f.blocks { inF[b] = true; }
+    var b = 0;
+    while b < f.numBlocks() {
+        if inF[b] {
+            remapIds(ref f.bValues[b], nm);
+            remapIds(ref f.bControls[b], nm);
+        } else {
+            f.bValues[b] = List<int>();
+            f.bControls[b] = List<int>();
+        }
+        b += 1;
+    }
+    remapIds(ref f.paramValues, nm);
+    remapIds(ref f.dbgVal, nm);
+    remapIds(ref f.dvSlot, nm);
+}
+
+fn markKept(ref List<bool> keep, ref List<int> work, int v) {
+    if v >= 0 && !keep[v] {
+        keep[v] = true;
+        ref work.push(v);
+    }
+}
+
+// remapIds rewrites the value ids in xs through nm (-1 stays -1).
+fn remapIds(ref List<int> xs, view List<int> nm) {
+    var i = 0;
+    while i < xs.len() {
+        if xs[i] >= 0 { xs[i] = nm[xs[i]]; }
+        i += 1;
     }
 }
 
