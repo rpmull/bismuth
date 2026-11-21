@@ -608,6 +608,7 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     }
     if sk == checker.S_FUNC {
         let fd = c.syFn[s];
+        cstmt.stateSet(ref c, "cexpr:fnval{fd}", 1);
         var inst = -1;
         if c.typeParamCount(fd) > 0 {
             if want < 0 || c.ty.kind[want] != types.T_FUNC {
@@ -865,6 +866,7 @@ fn moduleMember(ref checker.Checker c, int m, int mod, int want) : int {
     }
     if sk == checker.S_FUNC {
         let fd = c.syFn[s];
+        cstmt.stateSet(ref c, "cexpr:fnval{fd}", 1);
         if c.typeParamCount(fd) > 0 {
             ref c.errf(m, "generic function {c.mName[mod]}.{name} must be called");
             return types.K_VOID;

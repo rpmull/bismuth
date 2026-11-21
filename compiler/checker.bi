@@ -2491,6 +2491,13 @@ impl Checker {
         self.mod = -1;
         ref self.drain();
         ctask.checkTaskSharing(ref self);
+        // a function used as a value keeps its parameter modes: no advice
+        var i = 0;
+        while i < self.cwNode.len() {
+            if self.scPaths[self.universe].get("cexpr:fnval{self.cwFn[i]}") < 0 { ref self.diag(self.cwNode[i], self.cwMsg[i], true); }
+            i += 1;
+        }
+        ref self.cwNode.clear();
     }
 
     fn hasMethods(view self, int sd) : bool {
@@ -2660,8 +2667,10 @@ impl Checker {
             ref self.lintName(p, self.tr.s[p], "var");
             if self.tr.b[p] == ast.M_VALUE && fl & ast.FN_EXTERNC == 0 {
                 let sz = ref self.sizeOf(pt);
-                if sz > 64 {
-                    ref self.warnf(p, "parameter {self.tr.s[p]} copies {sz} bytes; consider `view {self.typeStr(pt)} {self.tr.s[p]}`");
+                if sz > 64 && !(self.mod >= 0 && self.mIsStd[self.mod]) {
+                    ref self.cwNode.push(p);
+                    ref self.cwFn.push(fd);
+                    ref self.cwMsg.push("parameter {self.tr.s[p]} copies {sz} bytes; consider `view {self.typeStr(pt)} {self.tr.s[p]}`");
                 }
             }
             if self.tr.c[p] >= 0 {
