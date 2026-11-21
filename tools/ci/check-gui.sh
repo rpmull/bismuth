@@ -99,7 +99,7 @@ gfxdraw() {
               s != "" && NF == 6 { split(cpu[s " " $1 " " $2], c, " ");
                 for (i = 3; i <= 6; i++) if ($i - c[i] > 1 || c[i] - $i > 1) { print "FAIL " s " pixel " $1 "," $2 ": " $0 " want " cpu[s " " $1 " " $2]; break } }' \
           "$out/draw.txt" "$out/gfxdraw.txt")
-  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 15 ]; then
+  if grep -q '^FAIL' <<<"$diff" || [ "$(grep -c '^ok' <<<"$diff")" -lt 16 ]; then
     bad "gfxdraw, $be ($adapter)"
     echo "$diff"
     cat "$out/gfxdraw.err"

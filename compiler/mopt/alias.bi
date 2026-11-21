@@ -118,7 +118,7 @@ fn allocaEscapes(view ir.Func f, int a, view analysis.UseInfo u) : bool {
 fn escWalk(view ir.Func f, int p, view analysis.UseInfo u, ref util.IntMap seen) : bool {
     if seen.get(p) >= 0 { return false; }
     ref seen.put(p, 1);
-    if u.controlUsers(p).len() > 0 { return true; }
+    if u.controlCount(p) > 0 { return true; }
     for w in u.valueUsers(p) {
         let op = f.vOp[w];
         if op == ir.OP_PTRADD || op == ir.OP_COPY {

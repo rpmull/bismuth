@@ -58,7 +58,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [System modules](System-Modules.md) | `std.os`, `std.os.process`, `std.io.fs`, `std.io.stdin`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
 | [Dates and times](Dates-and-Times.md) | `std.time`'s calendar: `Date`, `DateTime`, `Timestamp`, time zones, DST gaps and overlaps, RFC 3339, `strftime` |
 | [Command-line flags](Command-Line-Flags.md) | `std.cli`: declared flags, positional arguments, subcommands, generated `--help`, errors with suggestions |
-| [Hashing, random numbers and UUIDs](Hashing-and-Random.md) | `std.crypto` (SHA-2, HMAC, HKDF, PBKDF2, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.uuid` |
+| [Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md) | `std.crypto` (SHA-2, BLAKE2b, HMAC, HKDF, PBKDF2, AES-GCM, ChaCha20-Poly1305, X25519, Ed25519, P-256, RSA, PEM keys, secure random bytes), `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid` |
 | [Windows and graphics](Graphics-and-Windows.md) | `std.window`, `std.gfx` (Vulkan, Direct3D 11, Metal), `std.interop.objc` |
 | [User interfaces](User-Interfaces.md) | `std.ui`: an immediate-mode GUI with windows, widgets and TrueType text |
 | [Data formats](Data-Formats.md) | `std.encoding.csv` (a streaming CSV reader and writer) and `std.encoding.toml` (TOML 1.0, read and written) |
