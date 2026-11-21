@@ -1370,6 +1370,14 @@ fn checkUnary(ref checker.Checker c, int u, int want) : int {
         if c.ty.isNumeric(t) {
             if !c.ty.isSigned(t) && !c.ty.isFloat(t) {
                 ref c.errf(u, "cannot negate unsigned {c.typeStr(t)}");
+            } else if c.tr.kind[x] != ast.N_INT && isContextual(c, x) && c.ty.isInt(t) {
+                // -(-128) given i8 folds to 128, which does not fit (#193)
+                let k = c.ty.kindOf(c.ty.numBase(t));
+                let xv = cconst.constEval(ref c, x);
+                if k >= types.K_I8 && k <= types.K_U64 && types.intBits(k) < 64 && xv >= 0 && c.cvKind[xv] == checker.CV_INT {
+                    let v = ref c.constInt(-c.cvI[xv], false);
+                    if !cconst.fitsInt(c, v, t) { ref c.errf(u, "{c.cvI[v]} does not fit in {rangeDesc(c, t)}"); }
+                }
             }
             return c.ty.underRanged(t);
         }

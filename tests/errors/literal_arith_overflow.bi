@@ -13,3 +13,8 @@ fn main() {
     let i8 c = -100 - 28;
     print("{y} {z} {a} {b} {c} {L}");
 }
+fn negated() : i8 {
+    let i8 n = -(-128);
+    -(-127)
+}
+// error: 17:16: error: 128 does not fit in i8
