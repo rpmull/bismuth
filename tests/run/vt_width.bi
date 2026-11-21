@@ -1,0 +1,27 @@
+// std.term.vt: character widths (wcwidth rules over the Unicode East Asian
+// Width property and general categories).
+
+import std.term.vt;
+
+fn main() {
+    let List<int> cps = [
+        0x41, 0xE9, 0xAD, 0x300, 0x301, 0x36F, 0x483, 0x5BF, 0x600, 0x93C, 0xE01, 0xE31,
+        0x1100, 0x115F, 0x1160, 0x11FF, 0x200B, 0x200C, 0x200D, 0x2028, 0x2060, 0x231A, 0x2764,
+        0x2E80, 0x3000, 0x3042, 0x303F, 0x3400, 0x4E00, 0x9FFF, 0xA4D0, 0xAC00, 0xD7A3, 0xD7B0, 0xD7FF,
+        0xF900, 0xFE0F, 0xFE10, 0xFE30, 0xFEFF, 0xFF01, 0xFF61, 0xFFE0, 0xFFFD,
+        0x1F1E6, 0x1F300, 0x1F600, 0x1F64F, 0x1F680, 0x1F9FF, 0x20000, 0x2FFFD, 0x30000,
+        0xE0001, 0xE0100, 0xF0000, 0x10FFFF,
+    ];
+    var b = StrBuf.new();
+    var n = 0;
+    for cp in cps {
+        ref b.write("U+{cp:X}={vt.charWidth(char(u32(cp)))} ");
+        n += 1;
+        if n % 8 == 0 {
+            print(ref b.take());
+        }
+    }
+    if b.len() > 0 { print(ref b.take()); }
+    print("strWidth: {vt.strWidth("abc")} {vt.strWidth("日本語")} {vt.strWidth("e\u{301}")} {vt.strWidth("👍🏽")} {vt.strWidth("")}");
+    print("unicode {vt.UNICODE_VERSION}");
+}
