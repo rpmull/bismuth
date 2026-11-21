@@ -1595,6 +1595,9 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
         if xt == types.K_UINT || xt == types.K_UFLOAT {
             if c.ty.isFloat(t) || xt == types.K_UFLOAT {
                 cexpr.setLitType(ref c, x, types.K_F64);
+            } else if cstmt.bigDecimalLit(c, x, 0) >= 0 {
+                // above int's maximum: the value it says, as u64
+                cexpr.setLitType(ref c, x, types.K_U64);
             } else {
                 cexpr.setLitType(ref c, x, types.K_I64);
             }
