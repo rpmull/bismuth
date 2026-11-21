@@ -140,7 +140,7 @@ fn valueFlag(view str n) : bool {
 }
 
 fn flagError(view str cmd, view str msg) : never {
-    eprint("{msg}\nUsage of {cmd}:\n");
+    ew("{msg}\nUsage of {cmd}:\n");
     os.exit(2);
 }
 
@@ -216,7 +216,7 @@ fn parseFlags(view str cmd, view List<str> argv) : Flags {
             continue;
         }
         if name == "h" || name == "help" {
-            eprint("Usage of {cmd}:\n");
+            ew("Usage of {cmd}:\n");
             os.exit(0);
         }
         flagError(cmd, "flag provided but not defined: -{name}");
@@ -321,7 +321,7 @@ fn stdDir() : str { os.env("BIC_STD") ?? "" }
 fn main() {
     let argv = os.args();
     if argv.len() < 2 {
-        eprint(USAGE);
+        ew(USAGE);
         os.exit(2);
     }
     let cmd = argv[1];
@@ -333,7 +333,7 @@ fn main() {
     }
     if cmd == "bindgen" { os.exit(bindgen.bindgenMain(rest)); }
     if cmd == "fmt" || cmd == "lsp" || cmd == "install" || cmd == "uninstall" || cmd == "upgrade" {
-        eprint("bic {cmd}: not ported yet\n");
+        ew("bic {cmd}: not ported yet\n");
         os.exit(2);
     }
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
@@ -342,12 +342,12 @@ fn main() {
         return;
     }
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
-        print(USAGE.sub(0, USAGE.len() - 1));
+        printRaw(USAGE);
         return;
     }
     let fl = parseFlags(cmd, rest);
     if fl.args.len() < 1 {
-        eprint(USAGE);
+        ew(USAGE);
         os.exit(2);
     }
     var err = "";
@@ -363,7 +363,7 @@ fn main() {
     let tty = isTTY();
     let interpret = cmd == "run" && (fl.interp || !canRun(target, arch));
     if interpret && !fl.interp && tty {
-        eprint("bic: {hostOS()}/amd64 can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
+        ew("bic: {hostOS()}/amd64 can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
     }
     var stdOS = target;
     if interpret { stdOS = "linux"; }
@@ -382,11 +382,12 @@ fn main() {
         ref c.useEmbeddedStd(paths, srcs);
     }
     c.noLint = fl.noLint;
+    c.soft = true;
     c.noChecks = prof.unchecked;
     c.debug = prof.g;
     let src = fs.readText(file);
     if src.isErr() {
-        eprint("{file}:0:0: error: open {file}: no such file or directory\n1 error(s)\n");
+        ew("{file}:0:0: error: open {file}: no such file or directory\n1 error(s)\n");
         os.exit(1);
     }
     let timing = (os.env("BIC_TIME") ?? "") != "";
@@ -413,9 +414,9 @@ fn main() {
         }
     }
     let msg = c.formatDiagsColor(tty);
-    if msg != "" { eprint(msg); }
+    if msg != "" { ew(msg); }
     if c.hasErrors() {
-        eprint("{c.errors} error(s)\n");
+        ew("{c.errors} error(s)\n");
         os.exit(1);
     }
     if cmd == "check" { return; }
@@ -424,19 +425,19 @@ fn main() {
         var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
         let e = opt.optimizeWith(ref oc, prof.level);
         if e != "" {
-            eprint("optimizer: {e}\n");
+            ew("optimizer: {e}\n");
             os.exit(1);
         }
         m = mem.take(oc.m);
         if timing { t0 = phase("optimize", t0); }
     }
     if cmd == "ir" {
-        print(irp.moduleString(m).trimEnd());
+        printRaw(irp.moduleString(m));
         return;
     }
     if cmd == "run" {
         if interpret {
-            eprint("bic: the IR interpreter is not ported yet\n");
+            ew("bic: the IR interpreter is not ported yet\n");
             os.exit(2);
         }
         var exe = fl.out;
@@ -462,11 +463,11 @@ fn main() {
         match process.start(argvRun, po) {
             Ok(ch) => {
                 match ch.wait() {
-                    Ok(es) => { code = es.code ?? 1; },
+                    Ok(es) => { code = es.code ?? 255; },
                     Err(_) => {},
                 }
             },
-            Err(_) => { eprint("fork/exec {exe}: no such file or directory\n"); },
+            Err(_) => { ew("fork/exec {exe}: no such file or directory\n"); },
         }
         if tmpDir != "" {
             match fs.remove(exe) { Ok(_) => {}, Err(_) => {} }
@@ -481,12 +482,12 @@ fn main() {
         if timing { phase("backend", t0); }
         return;
     }
-    eprint("unknown command \"{cmd}\"\n{USAGE}");
+    ew("unknown command \"{cmd}\"\n{USAGE}");
     os.exit(2);
 }
 
 fn die(view str msg) : never {
-    eprint("bic: {msg}\n");
+    ew("bic: {msg}\n");
     os.exit(2);
 }
 
@@ -511,7 +512,7 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
     opts.compDir = os.env("PWD") ?? "";
     let img = backend.compile(ref m, opts);
     if fs.writeBytes(path, img).isErr() {
-        eprint("codegen: open {path}: cannot write\n");
+        ew("codegen: open {path}: cannot write\n");
         os.exit(1);
     }
     match fs.setExecutable(path) { Ok(_) => {}, Err(_) => {} }
@@ -521,7 +522,7 @@ extern c fn getpid() : i32;
 
 fn phase(view str name, int t0) : int {
     let t = core.nowNanos();
-    eprint("{name}: {(t - t0) / 1000000} ms\n");
+    ew("{name}: {(t - t0) / 1000000} ms\n");
     t
 }
 
@@ -533,7 +534,7 @@ fn phase(view str name, int t0) : int {
 fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
     let dir = if dir0 == "" { "." } else { "{dir0}" };
     if !makeDirAll(dir) {
-        eprint("bic: mkdir {dir}: cannot create directory\n");
+        ew("bic: mkdir {dir}: cannot create directory\n");
         return 1;
     }
     var outs = List<int>();
@@ -554,9 +555,9 @@ fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
     }
     if outs.len() == 0 {
         if entry != "" {
-            eprint("bic: no shader stage named {entry} (mark it @vertex, @fragment or @compute)\n");
+            ew("bic: no shader stage named {entry} (mark it @vertex, @fragment or @compute)\n");
         } else {
-            eprint("bic: no shader stages (functions marked @vertex, @fragment or @compute)\n");
+            ew("bic: no shader stages (functions marked @vertex, @fragment or @compute)\n");
         }
         return 1;
     }
@@ -596,7 +597,7 @@ fn indexOfOut(view checker.Checker c, view str name) : int {
 
 fn writeOut(view str path, view List<u8> data) : bool {
     if fs.writeBytes(path, data).isErr() {
-        eprint("bic: open {path}: cannot write\n");
+        ew("bic: open {path}: cannot write\n");
         return false;
     }
     true
@@ -667,4 +668,12 @@ fn shaderPackage(view sir.Out o) : List<u8> {
         putI32(ref b, o.m.bHLSL[x]);
     }
     b
+}
+
+// ew writes s to stderr as is (core's eprint adds a newline).
+fn ew(view str s) {
+    unsafe {
+        core.flushStdout();
+        core.writeAll(2, core.strData(s), core.strLen(s));
+    }
 }
