@@ -22,7 +22,7 @@ machine code, executable bytes). `PORTING-CHECKER.md` and
 | Checker core | check.go, types.go | checker.bi, types.bi | ported |
 | Constants, families, serde, tasks | const.go, check_virtual.go, check_serde.go, tasksafety.go | cconst, cvirt, cserde, ctask | ported |
 | Expressions, calls, statements, narrowing | check_expr.go, check_call.go, check_stmt.go, narrow.go | cexpr, ccall, cstmt, cnarrow | ported: diagnostics match Go on all 106 tests/run programs and 43 of 45 tests/errors (the shader checks are missing) |
-| C imports | cimport.go, bindgen.go | cimport | stub |
+| C imports | cimport.go, bindgen.go, cmd/bic/bindgen.go; C calls, variables, macros and types in lower*.go | cimport.bi, bindgen.bi; lcall, lexpr | ported: diagnostics and -O0 IR match Go on import c programs (system and custom headers: structs, unions, enums, typedefs, function pointers, bit-fields, probed macros, @bi.safe, links) for linux, windows and macos; `bic bindgen` output matches Go on every /usr/include header and the golden widgets.h (bindgenMain is the command line, waiting for the driver) |
 | IR | compiler/ir | mir/ | data model ported (ir.bi); print, parse, analysis, verify, eval in progress |
 | Lowering | lower*.go | lower* | not started |
 | Optimizer | compiler/opt | mopt/ | not started |
