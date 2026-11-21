@@ -355,6 +355,7 @@ fn checkLet(ref checker.Checker c, int v) {
         t = types.K_VOID;
     }
     if kindOfT(c, t) == types.T_MODULE { ref c.errf(x, "a module is not a value"); }
+    if kindOfT(c, t) == types.T_RANGE { ref c.errf(x, "a range is not a value: it can only be used in for loops, match patterns and slicing"); }
     if kindOfT(c, t) == types.T_TYPEVAL { ref c.errf(x, "a type is not a value"); }
     let nn = c.tr.count(v);
     if c.tr.f[v] == 1 && nn > 0 {
@@ -381,6 +382,9 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
+    // remembered for cexpr.escapeCheck: returning this local returns the lambda
+    let lx = cnarrow.unparen(c, x);
+    if lx >= 0 && c.tr.kind[lx] == ast.N_LAMBDA { stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1); }
 }
 
 // defaultType turns literal types into concrete defaults (e may be -1).
@@ -417,12 +421,16 @@ fn checkAssign(ref checker.Checker c, int v) {
     if op == lexer.P_ASSIGN {
         cexpr.check(ref c, r, lt);
         cexpr.coerce(ref c, r, lt, false);
+        cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
         return;
     }
     let bop = assignBaseOp(op);
     let rt = cexpr.check(ref c, r, arithWant(ref c, lt, bop));
     let res = cexpr.binaryResult(ref c, bop, l, r, lt, rt, v, -1);
-    if res >= 0 && !cexpr.assignable(ref c, res, lt) && res != types.K_NEVER {
+    // into a ranged type, a result in its base type is checked on the way
+    // in, as any value entering it is (hp += dmg)
+    let rangedIn = kindOfT(c, lt) == types.T_RANGED && res == c.ty.underRanged(lt);
+    if res >= 0 && !rangedIn && !cexpr.assignable(ref c, res, lt) && res != types.K_NEVER {
         ref c.errf(v, "{c.typeStr(lt)} {checker.opStr(bop)} {c.typeStr(rt)} produces {c.typeStr(res)}, which cannot be stored in {c.typeStr(lt)}");
     }
 }
@@ -943,6 +951,16 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
         if isNullableT(c, r) && c.tr.c[c.fiDecl[nextF]] == ast.M_REF {
             setNextIter(ref c, v, nextF, -1, false);
             setIter(ref c, v, x, i, HOW_ITER, c.ty.elem[r]);
+            // for x in it over a var (or ref parameter) advances that
+            // iterator, so what it records while running is seen after the
+            // loop, and an iterator with a drop but no clone can be looped over
+            let ix = cnarrow.unparen(c, x);
+            if i == 0 && ix >= 0 && c.tr.kind[ix] == ast.N_NAME && c.nSym[ix] >= 0 {
+                let s = c.nSym[ix];
+                if c.syKind[s] == checker.S_VAR && c.syMutable[s] && c.syNarrowOf[s] < 0 && !c.syBinding[s] {
+                    ref c.setFlag(v, checker.NF_INPLACE);
+                }
+            }
             if parallel { ref c.errf(x, "parallel for needs a range or an indexable collection, not an iterator"); }
             if isRef { ref c.errf(x, "cannot iterate an iterator by ref"); }
             return;
@@ -961,7 +979,12 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
             }
         }
     }
-    ref c.errf(x, "cannot iterate over {c.typeStr(t)} (needs a range, an array, len()+slot(), or next())");
+    if kindOfT(c, t) == types.T_RANGE {
+        // ranges are not values: only a range written in the loop iterates
+        ref c.errf(x, "a range can only be iterated where it is written: for i in lo..hi");
+    } else {
+        ref c.errf(x, "cannot iterate over {c.typeStr(t)} (needs a range, an array, len()+slot(), or next())");
+    }
     setIter(ref c, v, x, i, HOW_RANGE, types.K_I64);
 }
 
@@ -1351,6 +1374,8 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             c.nSym2[p] = bindPattern(ref c, name, c.ty.elem[st], p);
             return patResult(ref c, false, 1, false, -1);
         }
+        // a named constant compares against its value, as a literal does
+        if !hasParens && nb == 0 && constPattern(ref c, p, qual, name) { return checkPattern(ref c, p, st); }
         if hasParens || qual != "" {
             ref c.errf(p, "{c.typeStr(st)} is not an enum");
             return patResult(ref c, false, -1, false, -1);
@@ -1359,6 +1384,33 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         return patResult(ref c, true, -1, false, -1);
     }
     patResult(ref c, false, -1, false, -1)
+}
+
+// constPattern turns the name pattern p into a literal pattern when it
+// names a constant (NAME, or mod.NAME for an imported module's), so it
+// compares instead of binding every value.
+fn constPattern(ref checker.Checker c, int p, view str qual, view str name) : bool {
+    let pos = c.tr.pos[p];
+    var x = -1;
+    if qual == "" {
+        let s = c.lookupIn(c.curScope(), name);
+        if s < 0 || c.syKind[s] != checker.S_CONST { return false; }
+        x = ref c.tr.node(ast.N_NAME, pos);
+        c.tr.s[x] = name;
+    } else {
+        if util.lastByte(qual, 46) >= 0 { return false; }
+        let m = c.lookupIn(c.curScope(), qual);
+        if m < 0 || c.syKind[m] != checker.S_MODULE { return false; }
+        let q = ref c.tr.node(ast.N_NAME, pos);
+        c.tr.s[q] = qual;
+        x = ref c.tr.node(ast.N_FIELD, pos);
+        c.tr.a[x] = q;
+        c.tr.s[x] = name;
+    }
+    c.tr.kind[p] = ast.N_PLIT;
+    c.tr.a[p] = x;
+    ref c.grow();
+    true
 }
 
 fn isLowerStart(view str s) : bool { s.len() > 0 && s.byteAt(0) >= 97 && s.byteAt(0) <= 122 }

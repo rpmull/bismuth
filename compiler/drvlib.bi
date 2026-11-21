@@ -24,6 +24,9 @@ struct Profile {
     bool size;
     bool g;
     bool unchecked;
+    // consume lets writeExe free the module's function bodies as it emits
+    // them (the driver builds a module once; tests build one twice)
+    bool consume = false;
 }
 
 fn profileNamed(view str n) : Profile {
@@ -60,6 +63,7 @@ struct Flags {
     bool gui;
     bool app;
     str entry;
+    str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
     List<str> linkStatic;   // --link-static FILE, repeatable: C objects and archives to link in
     List<str> args;
@@ -69,8 +73,9 @@ struct Flags {
 fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", af: app.noAppFlags(), linkStatic: List<str>(),
-        args: List<str>(), help: false,
+        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(),
+        args: List<str>(),
+        help: false,
     }
 }
 
@@ -79,7 +84,7 @@ fn boolFlag(view str n) : bool {
 }
 
 fn valueFlag(view str n) : bool {
-    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "icon" || n == "app-name" || n == "app-id" ||
+    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
         n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static"
 }
 
@@ -161,6 +166,13 @@ fn parseFlags(view List<str> argv, ref str err) : Flags {
             else if name == "target" { fl.target = val; }
             else if name == "arch" { fl.arch = val; }
             else if name == "entry" { fl.entry = val; }
+            else if name == "allocator" {
+                if val != "c" && val != "bismuth" {
+                    err = "invalid value \"{val}\" for flag -allocator: c (the C library's malloc) or bismuth (BismuthAllocator)";
+                    return fl;
+                }
+                fl.allocator = val == "c" ? "" : val;
+            }
             else if name == "icon" { fl.af.icon = val; }
             else if name == "app-name" { fl.af.name = val; }
             else if name == "app-id" { fl.af.id = val; }
@@ -296,6 +308,7 @@ fn writeExeWith(ref ir.Module m, view str path, view Profile p, view str target,
     opts.size = p.size;
     opts.framePointer = framePointers(p);
     opts.debugInfo = p.g;
+    opts.freeBodies = p.consume;
     opts.os = target;
     opts.arch = arch;
     opts.name = baseName(path);

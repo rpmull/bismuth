@@ -157,6 +157,12 @@ fn genSer(ref lower.Lower L, int rw, int t, int v, int w) {
         genSer(ref L, rw, L.c.ty.elem[t], v, w);
         return;
     }
+    let hk = L.c.serdeHooks.get(cserde.hookKey(false, rw, t));
+    if hk >= 0 {
+        // the type's own serialize<W>
+        lcall.callFiVals(ref L, hk, lcall.two(v, w));
+        return;
+    }
     if k == types.T_STRUCT && cserde.isMathStruct(L.c, t) {
         // vectors and matrices: an array of their components
         let comps = mathComponents(ref L, t);
@@ -180,11 +186,11 @@ fn genSer(ref lower.Lower L, int rw, int t, int v, int w) {
         return;
     }
     if k == types.T_ENUM {
+        let mode = cserde.enumMode(L.c, t);
         let tag = ref L.load(ir.I32, v);
         for vr in L.c.ty.enumVariants(t) {
             let j = lcall.variantIf(ref L, tag, vr);
-            let s = ref L.strLit(L.c.ty.vName[vr]);
-            rw1(ref L, rw, "writeStr", w, s);
+            serVariant(ref L, rw, t, vr, mode, v, w);
             lcall.ifEnd(ref L, j);
         }
         return;
@@ -238,48 +244,14 @@ fn genSer(ref lower.Lower L, int rw, int t, int v, int w) {
         }
         if d == L.c.mapDecl {
             ref L.sizeOf(t);
-            let kt = L.c.ty.listAt(t, 0);
-            let vt = L.c.ty.listAt(t, 1);
-            let ks = ref L.sizeOf(kt);
-            let vs = ref L.sizeOf(vt);
-            let kp = loadField(ref L, t, v, "ks", ir.PTR);
-            let vp = loadField(ref L, t, v, "vs", ir.PTR);
-            let used = loadField(ref L, t, v, "used", ir.PTR);
             let cnt = loadField(ref L, t, v, "count", ir.I64);
-            let capV = loadField(ref L, t, v, "cap", ir.I64);
             rw1(ref L, rw, "beginObject", w, cnt);
-            let iv = countStart(ref L, capV);
-            let head = L.out1;
-            let i = ref L.load(ir.I64, iv);
-            let up = ref L.emit2(ir.OP_PTRADD, ir.PTR, used, i);
-            let ub = ref L.load(ir.I8, up);
-            let one8 = ref L.iconst(ir.I8, 1);
-            let full = lstmt.icmp(ref L, ir.PRED_EQ, ub, one8);
-            let j = lcall.ifBegin(ref L, full);
-            let ksv = ref L.i64(ks);
-            let ko = ref L.emit2(ir.OP_MUL, ir.I64, i, ksv);
-            let kptr = ref L.emit2(ir.OP_PTRADD, ir.PTR, kp, ko);
-            rw1(ref L, rw, "key", w, kptr);
-            let vsv = ref L.i64(vs);
-            let vo = ref L.emit2(ir.OP_MUL, ir.I64, i, vsv);
-            let vptr = ref L.emit2(ir.OP_PTRADD, ir.PTR, vp, vo);
-            callSerde(ref L, false, rw, vt, vptr, w);
-            lcall.ifEnd(ref L, j);
-            countEnd(ref L, iv, i, head);
+            serMapEntries(ref L, rw, t, v, w);
             rw0(ref L, rw, "endObject", w);
             return;
         }
-        var n = 0;
-        for f in L.c.ty.sFields[si] { if !L.c.ty.fPriv[f] { n += 1; } }
-        rw1(ref L, rw, "beginObject", w, ref L.i64(n));
-        let fs = L.c.ty.sFields[si];
-        for f in fs {
-            if L.c.ty.fPriv[f] { continue; }
-            rw1(ref L, rw, "key", w, ref L.strLit(L.c.ty.fName[f]));
-            let off = ref L.fieldOffset(t, f);
-            let fp = ref L.ptrAdd(v, off);
-            callSerde(ref L, false, rw, L.c.ty.fType[f], fp, w);
-        }
+        rw1(ref L, rw, "beginObject", w, ref L.i64(fieldCount(L, t)));
+        serFields(ref L, rw, t, v, w);
         rw0(ref L, rw, "endObject", w);
     } else if k == types.T_NULLABLE {
         let has = lstmt.nullHas(ref L, v, t);
@@ -385,6 +357,12 @@ fn genDeser(ref lower.Lower L, int rw, int t, int out, int r) {
         genDeser(ref L, rw, L.c.ty.elem[t], out, r);
         return;
     }
+    let hk = L.c.serdeHooks.get(cserde.hookKey(true, rw, t));
+    if hk >= 0 {
+        // the type's own deserialize<R>
+        deOk(ref L, lcall.callFiVals(ref L, hk, lcall.two(r, out)).v);
+        return;
+    }
     if k == types.T_STRUCT && cserde.isMathStruct(L.c, t) {
         let comps = mathComponents(ref L, t);
         let n = comps.len() / 2;
@@ -399,24 +377,20 @@ fn genDeser(ref lower.Lower L, int rw, int t, int out, int r) {
         return;
     }
     if k == types.T_ENUM {
-        deOk(ref L, rw0(ref L, rw, "readTag", r));
-        let done = ref L.newBlock();
-        for vr in L.c.ty.enumVariants(t) {
-            let yes = ref L.newBlock();
-            let next = ref L.newBlock();
-            let s = ref L.strLit(L.c.ty.vName[vr]);
-            let c = rw1(ref L, rw, "keyIs", r, s);
-            ref L.branch(c, yes, next);
-            ref L.setBlock(yes);
-            let iv = ref L.iconst(ir.I32, L.c.ty.vIndex[vr]);
-            ref L.store(out, iv);
-            ref L.jump(done);
-            ref L.setBlock(next);
+        let mode = cserde.enumMode(L.c, t);
+        if mode == cserde.E_EXTERNAL {
+            deExternal(ref L, rw, t, out, r);
+        } else if mode == cserde.E_UNTAGGED {
+            deUntagged(ref L, rw, t, out, r);
+        } else if mode == cserde.E_PLAIN {
+            deOk(ref L, rw0(ref L, rw, "readTag", r));
+            deByTag(ref L, rw, t, out, r, mode, true);
+        } else {
+            // tagged: find the tag first, wherever it is in the object
+            let ea = cserde.enumAttrs(L.c, t);
+            deOk(ref L, rw1(ref L, rw, "findTag", r, ref L.strLit(ea.tag)));
+            deByTag(ref L, rw, t, out, r, mode, false);
         }
-        let en = ref L.strLit(L.c.typeStr(t));
-        rw1(ref L, rw, "badTag", r, en);
-        retFalse(ref L);
-        ref L.setBlock(done);
         return;
     }
     let st = ref L.scalarOf(t);
@@ -520,84 +494,10 @@ fn genDeser(ref lower.Lower L, int rw, int t, int out, int r) {
             deOk(ref L, rw0(ref L, rw, "ok", r));
             return;
         }
-        lvirt.setVtable(ref L, out, t);
-        var fields = List<int>();
-        let allf = L.c.ty.sFields[si];
-        for f in allf { if !L.c.ty.fPriv[f] { ref fields.push(f); } }
-        deOk(ref L, rw0(ref L, rw, "beginObject", r));
-        let seen = ref L.alloca(fields.len() + 1, 1);
-        ref L.memzero(seen, fields.len() + 1);
-        let head = loopStart(ref L);
-        let c = rw0(ref L, rw, "nextKey", r);
-        loopCond(ref L, head, c);
-        let next = ref L.newBlock();
-        var i = 0;
-        while i < fields.len() {
-            let f = fields[i];
-            let yes = ref L.newBlock();
-            let no = ref L.newBlock();
-            let fname = ref L.strLit(L.c.ty.fName[f]);
-            let is = rw1(ref L, rw, "keyIs", r, fname);
-            ref L.branch(is, yes, no);
-            ref L.setBlock(yes);
-            let flag = ref L.ptrAdd(seen, i);
-            let fb = ref L.load(ir.I8, flag);
-            let z = ref L.iconst(ir.I8, 0);
-            let dup = lstmt.icmp(ref L, ir.PRED_NE, fb, z);
-            let j = lcall.ifBegin(ref L, dup);
-            let dn = ref L.strLit(L.c.ty.fName[f]);
-            rw1(ref L, rw, "duplicate", r, dn);
-            retFalse(ref L);
-            lcall.ifEnd(ref L, j);
-            let one = ref L.iconst(ir.I8, 1);
-            ref L.store(flag, one);
-            let off = ref L.fieldOffset(t, f);
-            let fp = ref L.ptrAdd(out, off);
-            deSub(ref L, rw, L.c.ty.fType[f], fp, r);
-            ref L.jump(next);
-            ref L.setBlock(no);
-            i += 1;
-        }
-        // a member the struct has no field for
-        deOk(ref L, rw0(ref L, rw, "skipValue", r));
-        ref L.jump(next);
-        ref L.setBlock(next);
-        loopDone(ref L, head);
-        deOk(ref L, rw0(ref L, rw, "ok", r));
-        for f in allf {
-            let d2 = L.c.serdeDefaults.get(f);
-            if L.c.ty.fPriv[f] && d2 >= 0 {
-                let off = ref L.fieldOffset(t, f);
-                let fp = ref L.ptrAdd(out, off);
-                lexpr.storeMove(ref L, fp, d2);
-            }
-        }
-        i = 0;
-        while i < fields.len() {
-            let f = fields[i];
-            let isN = L.c.ty.kind[L.c.ty.fType[f]] == types.T_NULLABLE;
-            let d2 = L.c.serdeDefaults.get(f);
-            if d2 < 0 && isN {
-                i += 1;
-                continue;
-            }
-            let flag = ref L.ptrAdd(seen, i);
-            let fb = ref L.load(ir.I8, flag);
-            let z = ref L.iconst(ir.I8, 0);
-            let missing = lstmt.icmp(ref L, ir.PRED_EQ, fb, z);
-            let j = lcall.ifBegin(ref L, missing);
-            if d2 >= 0 {
-                let off = ref L.fieldOffset(t, f);
-                let fp = ref L.ptrAdd(out, off);
-                lexpr.storeMove(ref L, fp, d2);
-            } else {
-                let mn = ref L.strLit(L.c.ty.fName[f]);
-                rw1(ref L, rw, "missing", r, mn);
-                retFalse(ref L);
-            }
-            lcall.ifEnd(ref L, j);
-            i += 1;
-        }
+        var o = DeObj {};
+        collectStruct(ref L, t, 0, ref o, false);
+        o.deny = cserde.structAttrs(L.c, t).deny;
+        deObject(ref L, rw, ref o, out, r, "");
     } else if k == types.T_NULLABLE {
         let isNull = rw0(ref L, rw, "readNull", r);
         let yes = ref L.newBlock();
@@ -705,4 +605,662 @@ fn mathWalk(ref lower.Lower L, int t, int off, ref List<int> out) {
         ref out.push(off);
         ref out.push(t);
     }
+}
+
+// ---------------------------------------------------------------- attributes and enums with data
+//
+// What @serde(...) asks for (see cserde): renamed and skipped fields,
+// flattened structs and maps, defaults, and enums with data written
+// externally tagged ({"Name": data}), internally tagged ({"type": "Name",
+// ...}), adjacently tagged ({"t": "Name", "c": data}) or untagged.
+
+// serMapEntries writes a Map<str, V>'s entries as keys and values.
+fn serMapEntries(ref lower.Lower L, int rw, int t, int v, int w) {
+    ref L.sizeOf(t);
+    let kt = L.c.ty.listAt(t, 0);
+    let vt = L.c.ty.listAt(t, 1);
+    let ks = ref L.sizeOf(kt);
+    let vs = ref L.sizeOf(vt);
+    let kp = loadField(ref L, t, v, "ks", ir.PTR);
+    let vp = loadField(ref L, t, v, "vs", ir.PTR);
+    let used = loadField(ref L, t, v, "used", ir.PTR);
+    let capV = loadField(ref L, t, v, "cap", ir.I64);
+    let iv = countStart(ref L, capV);
+    let head = L.out1;
+    let i = ref L.load(ir.I64, iv);
+    let up = ref L.emit2(ir.OP_PTRADD, ir.PTR, used, i);
+    let ub = ref L.load(ir.I8, up);
+    let one8 = ref L.iconst(ir.I8, 1);
+    let full = lstmt.icmp(ref L, ir.PRED_EQ, ub, one8);
+    let j = lcall.ifBegin(ref L, full);
+    let ksv = ref L.i64(ks);
+    let ko = ref L.emit2(ir.OP_MUL, ir.I64, i, ksv);
+    let kptr = ref L.emit2(ir.OP_PTRADD, ir.PTR, kp, ko);
+    rw1(ref L, rw, "key", w, kptr);
+    let vsv = ref L.i64(vs);
+    let vo = ref L.emit2(ir.OP_MUL, ir.I64, i, vsv);
+    let vptr = ref L.emit2(ir.OP_PTRADD, ir.PTR, vp, vo);
+    callSerde(ref L, false, rw, vt, vptr, w);
+    lcall.ifEnd(ref L, j);
+    countEnd(ref L, iv, i, head);
+}
+
+// fieldCount is how many members struct t writes at most (a hint).
+fn fieldCount(view lower.Lower L, int t) : int {
+    var n = 0;
+    for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        if L.c.ty.fPriv[f] { continue; }
+        let fa = cserde.fieldAttrs(L.c, f);
+        if fa.skip { continue; }
+        let ft = L.c.ty.fType[f];
+        if fa.flatten && cserde.isPlainStruct(L.c, ft) {
+            n += fieldCount(L, ft);
+            continue;
+        }
+        n += 1;
+    }
+    n
+}
+
+// serFields writes struct t's members at v as keys and values, the
+// members of flattened fields inline.
+fn serFields(ref lower.Lower L, int rw, int t, int v, int w) {
+    let fs = L.c.ty.sFields[L.c.ty.info[t]];
+    for f in fs {
+        if L.c.ty.fPriv[f] { continue; }
+        let fa = cserde.fieldAttrs(L.c, f);
+        if fa.skip { continue; }
+        let ft = L.c.ty.fType[f];
+        let off = ref L.fieldOffset(t, f);
+        let fp = ref L.ptrAdd(v, off);
+        if fa.flatten {
+            if cserde.isStrMap(L.c, ft) { serMapEntries(ref L, rw, ft, fp, w); } else { serFields(ref L, rw, ft, fp, w); }
+            continue;
+        }
+        var j = -1;
+        if fa.skipIfNull || fa.skipIfEmpty { j = lcall.ifBegin(ref L, nonEmpty(ref L, ft, fp)); }
+        rw1(ref L, rw, "key", w, ref L.strLit(cserde.fieldKey(L.c, t, f)));
+        callSerde(ref L, false, rw, ft, fp, w);
+        if j >= 0 { lcall.ifEnd(ref L, j); }
+    }
+}
+
+// nonEmpty tests that the value at p is not null, nor an empty str, List or Map.
+fn nonEmpty(ref lower.Lower L, int t, int p) : int {
+    if L.c.ty.kind[t] == types.T_NULLABLE { return lstmt.nullHas(ref L, p, t); }
+    var n = -1;
+    if cserde.isStrMap(L.c, t) {
+        ref L.sizeOf(t);
+        n = loadField(ref L, t, p, "count", ir.I64);
+    } else {
+        // a str's length and a List's count are both at offset 8
+        let p8 = ref L.ptrAdd(p, 8);
+        n = ref L.load(ir.I64, p8);
+    }
+    let z = ref L.i64(0);
+    lstmt.icmp(ref L, ir.PRED_NE, n, z)
+}
+
+// serVariant writes variant vr of enum t, whose value is at v.
+fn serVariant(ref lower.Lower L, int rw, int t, int vr, int mode, int v, int w) {
+    let name = cserde.variantKey(L.c, t, vr);
+    let shape = cserde.variantShape(L.c, vr);
+    if mode == cserde.E_PLAIN || (mode == cserde.E_EXTERNAL && shape == cserde.V_UNIT) {
+        rw1(ref L, rw, "writeStr", w, ref L.strLit(name));
+        return;
+    }
+    if mode == cserde.E_EXTERNAL {
+        rw1(ref L, rw, "beginObject", w, ref L.i64(1));
+        rw1(ref L, rw, "key", w, ref L.strLit(name));
+        serContent(ref L, rw, vr, v, w);
+        rw0(ref L, rw, "endObject", w);
+        return;
+    }
+    if mode == cserde.E_UNTAGGED {
+        if shape == cserde.V_UNIT { rw0(ref L, rw, "writeNull", w); } else { serContent(ref L, rw, vr, v, w); }
+        return;
+    }
+    let ea = cserde.enumAttrs(L.c, t);
+    if mode == cserde.E_ADJACENT {
+        rw1(ref L, rw, "beginObject", w, ref L.i64(if shape == cserde.V_UNIT { 1 } else { 2 }));
+        rw1(ref L, rw, "key", w, ref L.strLit(ea.tag));
+        rw1(ref L, rw, "writeStr", w, ref L.strLit(name));
+        if shape != cserde.V_UNIT {
+            rw1(ref L, rw, "key", w, ref L.strLit(ea.content));
+            serContent(ref L, rw, vr, v, w);
+        }
+        rw0(ref L, rw, "endObject", w);
+        return;
+    }
+    // internally tagged: the tag, then the data's members
+    let fs = L.c.ty.vFields[vr];
+    var n = 1 + fs.len();
+    if shape == cserde.V_NEWTYPE && cserde.isPlainStruct(L.c, L.c.ty.fType[fs[0]]) { n = 1 + fieldCount(L, L.c.ty.fType[fs[0]]); }
+    rw1(ref L, rw, "beginObject", w, ref L.i64(n));
+    rw1(ref L, rw, "key", w, ref L.strLit(ea.tag));
+    rw1(ref L, rw, "writeStr", w, ref L.strLit(name));
+    if shape == cserde.V_NAMED {
+        var i = 0;
+        for f in fs {
+            rw1(ref L, rw, "key", w, ref L.strLit(L.c.ty.fName[f]));
+            let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, i));
+            callSerde(ref L, false, rw, L.c.ty.fType[f], fp, w);
+            i += 1;
+        }
+    } else if shape == cserde.V_NEWTYPE {
+        let ft = L.c.ty.fType[fs[0]];
+        let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, 0));
+        if cserde.isStrMap(L.c, ft) { serMapEntries(ref L, rw, ft, fp, w); } else { serFields(ref L, rw, ft, fp, w); }
+    }
+    rw0(ref L, rw, "endObject", w);
+}
+
+// serContent writes a variant's data: one unnamed value as itself, named
+// values as an object, several unnamed values as an array.
+fn serContent(ref lower.Lower L, int rw, int vr, int v, int w) {
+    let shape = cserde.variantShape(L.c, vr);
+    let fs = L.c.ty.vFields[vr];
+    if shape == cserde.V_NEWTYPE {
+        let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, 0));
+        callSerde(ref L, false, rw, L.c.ty.fType[fs[0]], fp, w);
+        return;
+    }
+    let named = shape == cserde.V_NAMED;
+    if named { rw1(ref L, rw, "beginObject", w, ref L.i64(fs.len())); } else { rw1(ref L, rw, "beginArray", w, ref L.i64(fs.len())); }
+    var i = 0;
+    for f in fs {
+        if named { rw1(ref L, rw, "key", w, ref L.strLit(L.c.ty.fName[f])); }
+        let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, i));
+        callSerde(ref L, false, rw, L.c.ty.fType[f], fp, w);
+        i += 1;
+    }
+    if named { rw0(ref L, rw, "endObject", w); } else { rw0(ref L, rw, "endArray", w); }
+}
+
+// DeEntry is one member an object being read may have: field f, read
+// into the base pointer plus off.
+struct DeEntry {
+    int f;
+    int off;
+    str name;
+    List<str> aliases;
+    bool dflt;          // missing: its default, or an empty value
+}
+
+// DeObj is what reading one object fills: its members (flattened structs'
+// members included), the structs filled (type and offset pairs, for
+// vtables and priv fields), the @serde(skip) fields (field and offset
+// pairs) and a flattened map that takes the members nothing else does.
+struct DeObj {
+    List<DeEntry> entries = List<DeEntry>();
+    List<int> structs = List<int>();
+    List<int> skipped = List<int>();
+    int mapT = -1;
+    int mapOff = 0;
+    bool deny = false;
+}
+
+// collectStruct adds struct t's members, at base, to o.
+fn collectStruct(ref lower.Lower L, int t, int base, ref DeObj o, bool dflt0) {
+    ref o.structs.push(t);
+    ref o.structs.push(base);
+    let sa = cserde.structAttrs(L.c, t);
+    let dflt = dflt0 || sa.dflt;
+    let fs = L.c.ty.sFields[L.c.ty.info[t]];
+    for f in fs {
+        if L.c.ty.fPriv[f] { continue; }
+        let fa = cserde.fieldAttrs(L.c, f);
+        let off = base + ref L.fieldOffset(t, f);
+        if fa.skip {
+            ref o.skipped.push(f);
+            ref o.skipped.push(off);
+            continue;
+        }
+        let ft = L.c.ty.fType[f];
+        if fa.flatten {
+            if cserde.isStrMap(L.c, ft) {
+                o.mapT = ft;
+                o.mapOff = off;
+            } else {
+                collectStruct(ref L, ft, off, ref o, false);
+            }
+            continue;
+        }
+        ref o.entries.push(DeEntry { f: f, off: off, name: cserde.fieldKey(L.c, t, f), aliases: fa.aliases, dflt: fa.dflt || dflt });
+    }
+}
+
+// variantObj describes variant vr's named values as an object's members.
+fn variantObj(ref lower.Lower L, int vr) : DeObj {
+    var o = DeObj {};
+    var i = 0;
+    for f in L.c.ty.vFields[vr] {
+        let off = ref L.variantFieldOffset(vr, i);
+        ref o.entries.push(DeEntry { f: f, off: off, name: L.c.ty.fName[f], aliases: List<str>(), dflt: false });
+        i += 1;
+    }
+    o
+}
+
+// zeroDefault fills the zeroed memory at p with t's empty value for
+// @serde(default): "" for str, a struct's field defaults, zero otherwise.
+fn zeroDefault(ref lower.Lower L, int p, int t) {
+    if t == types.K_STR {
+        let e = ref L.strLit("");
+        ref L.memcpy(p, e, 24);
+        return;
+    }
+    if !cserde.isPlainStruct(L.c, t) { return; }
+    lvirt.setVtable(ref L, p, t);
+    for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        let fp = ref L.ptrAdd(p, ref L.fieldOffset(t, f));
+        let d = L.c.serdeDefaults.get(f);
+        if d >= 0 { lexpr.storeMove(ref L, fp, d); } else { zeroDefault(ref L, fp, L.c.ty.fType[f]); }
+    }
+}
+
+// keyMatch branches to yes when the key read is name or one of aliases,
+// and leaves the current block where it isn't.
+fn keyMatch(ref lower.Lower L, int rw, int r, view str name, view List<str> aliases, int yes) {
+    let is = rw1(ref L, rw, "keyIs", r, ref L.strLit(name));
+    var no = ref L.newBlock();
+    ref L.branch(is, yes, no);
+    ref L.setBlock(no);
+    for a in aliases {
+        let is2 = rw1(ref L, rw, "keyIs", r, ref L.strLit(a));
+        no = ref L.newBlock();
+        ref L.branch(is2, yes, no);
+        ref L.setBlock(no);
+    }
+}
+
+// deMapEntry reads the current member's value into the map at mp, under its key.
+fn deMapEntry(ref lower.Lower L, int rw, int mt, int mp, int r) {
+    let vt = L.c.ty.listAt(mt, 1);
+    let kk = rw0(ref L, rw, "key", r);
+    let val = ref L.allocaT(vt);
+    let vs = ref L.sizeOf(vt);
+    ref L.memzero(val, vs);
+    let ok = callSerde(ref L, true, rw, vt, val, r);
+    let bad = ref L.newBlock();
+    let good = ref L.newBlock();
+    ref L.branch(ok, good, bad);
+    ref L.setBlock(bad);
+    lexpr.dropAt(ref L, val, vt);
+    lexpr.dropAt(ref L, kk, types.K_STR);
+    retFalse(ref L);
+    ref L.setBlock(good);
+    let set = ref L.method(mt, "set");
+    var args = List<int>();
+    ref args.push(mp);
+    ref args.push(kk);
+    ref args.push(ownedArg(ref L, vt, val));
+    lcall.callFiVals(ref L, set, args);
+}
+
+// deObject reads an object into the members o describes, at out. A member
+// named skipKey (an internal tag) is passed over.
+fn deObject(ref lower.Lower L, int rw, ref DeObj o, int out, int r, view str skipKey) {
+    var k = 0;
+    while k < o.structs.len() {
+        lvirt.setVtable(ref L, ref L.ptrAdd(out, o.structs[k + 1]), o.structs[k]);
+        k += 2;
+    }
+    var mp = -1;
+    if o.mapT >= 0 {
+        mp = ref L.ptrAdd(out, o.mapOff);
+        let m = newOf(ref L, o.mapT);
+        let ms = ref L.sizeOf(o.mapT);
+        ref L.memcpy(mp, m, ms);
+    }
+    let n = o.entries.len();
+    deOk(ref L, rw0(ref L, rw, "beginObject", r));
+    let seen = ref L.alloca(n + 1, 1);
+    ref L.memzero(seen, n + 1);
+    let head = loopStart(ref L);
+    let c = rw0(ref L, rw, "nextKey", r);
+    loopCond(ref L, head, c);
+    let next = ref L.newBlock();
+    if !skipKey.isEmpty() {
+        let yes = ref L.newBlock();
+        keyMatch(ref L, rw, r, skipKey, List<str>(), yes);
+        let cont = L.fs.b;
+        ref L.setBlock(yes);
+        deOk(ref L, rw0(ref L, rw, "skipValue", r));
+        ref L.jump(next);
+        ref L.setBlock(cont);
+    }
+    var i = 0;
+    while i < n {
+        let e = o.entries[i];
+        let yes = ref L.newBlock();
+        keyMatch(ref L, rw, r, e.name, e.aliases, yes);
+        let cont = L.fs.b;
+        ref L.setBlock(yes);
+        let flag = ref L.ptrAdd(seen, i);
+        let fb = ref L.load(ir.I8, flag);
+        let z = ref L.iconst(ir.I8, 0);
+        let dup = lstmt.icmp(ref L, ir.PRED_NE, fb, z);
+        let j = lcall.ifBegin(ref L, dup);
+        rw1(ref L, rw, "duplicate", r, ref L.strLit(e.name));
+        retFalse(ref L);
+        lcall.ifEnd(ref L, j);
+        let one = ref L.iconst(ir.I8, 1);
+        ref L.store(flag, one);
+        let fp = ref L.ptrAdd(out, e.off);
+        deSub(ref L, rw, L.c.ty.fType[e.f], fp, r);
+        ref L.jump(next);
+        ref L.setBlock(cont);
+        i += 1;
+    }
+    // a member no field takes
+    if mp >= 0 {
+        deMapEntry(ref L, rw, o.mapT, mp, r);
+    } else if o.deny {
+        rw0(ref L, rw, "unknownField", r);
+        retFalse(ref L);
+        ref L.setBlock(ref L.newBlock());
+    } else {
+        deOk(ref L, rw0(ref L, rw, "skipValue", r));
+    }
+    ref L.jump(next);
+    ref L.setBlock(next);
+    loopDone(ref L, head);
+    deOk(ref L, rw0(ref L, rw, "ok", r));
+    // priv fields take their defaults
+    k = 0;
+    while k < o.structs.len() {
+        let st = o.structs[k];
+        for f in L.c.ty.sFields[L.c.ty.info[st]] {
+            let d2 = L.c.serdeDefaults.get(f);
+            if L.c.ty.fPriv[f] && d2 >= 0 {
+                let fp = ref L.ptrAdd(out, o.structs[k + 1] + ref L.fieldOffset(st, f));
+                lexpr.storeMove(ref L, fp, d2);
+            }
+        }
+        k += 2;
+    }
+    // so do skipped ones, or an empty value
+    k = 0;
+    while k < o.skipped.len() {
+        let f = o.skipped[k];
+        let fp = ref L.ptrAdd(out, o.skipped[k + 1]);
+        let d2 = L.c.serdeDefaults.get(f);
+        if d2 >= 0 { lexpr.storeMove(ref L, fp, d2); } else { zeroDefault(ref L, fp, L.c.ty.fType[f]); }
+        k += 2;
+    }
+    // missing members
+    i = 0;
+    while i < n {
+        let e = o.entries[i];
+        let ft = L.c.ty.fType[e.f];
+        let isN = L.c.ty.kind[ft] == types.T_NULLABLE;
+        let d2 = L.c.serdeDefaults.get(e.f);
+        if d2 < 0 && (isN || (e.dflt && !needsFill(L, ft))) {
+            i += 1;
+            continue;
+        }
+        let flag = ref L.ptrAdd(seen, i);
+        let fb = ref L.load(ir.I8, flag);
+        let z = ref L.iconst(ir.I8, 0);
+        let missing = lstmt.icmp(ref L, ir.PRED_EQ, fb, z);
+        let j = lcall.ifBegin(ref L, missing);
+        let fp = ref L.ptrAdd(out, e.off);
+        if d2 >= 0 {
+            lexpr.storeMove(ref L, fp, d2);
+        } else if e.dflt {
+            zeroDefault(ref L, fp, ft);
+        } else {
+            rw1(ref L, rw, "missing", r, ref L.strLit(e.name));
+            retFalse(ref L);
+        }
+        lcall.ifEnd(ref L, j);
+        i += 1;
+    }
+}
+
+// needsFill: zeroDefault writes something for t (zero memory isn't its empty value).
+fn needsFill(view lower.Lower L, int t) : bool { t == types.K_STR || cserde.isPlainStruct(L.c, t) }
+
+// variantFunc returns the function that reads variant vr's data (as mode
+// has it) into an enum at out and sets its tag: de(out *T, r *R) bool.
+fn variantFunc(ref lower.Lower L, int rw, int vr, int mode) : int {
+    let key = "dv{mode}:{rw}:{vr}";
+    let have = L.glue.get(key);
+    if have >= 0 { return have; }
+    let t = L.c.ty.vEnum[vr];
+    let name = ref L.unique("de.{L.c.typeStr(t)}.{L.c.ty.vName[vr]}");
+    let f = ref L.newFunc(name, lcall.two(ir.PTR, ir.PTR), ir.I1);
+    ref L.glue.put(key, f);
+    // queued as serde glue whose kind names the mode
+    ref L.gqSerde.push(true);
+    ref L.gqKind.push("v{mode}");
+    ref L.gqT.push(vr);
+    ref L.gqRw.push(rw);
+    ref L.gqDec.push(true);
+    ref L.gqFn.push(f);
+    f
+}
+
+fn callVariant(ref lower.Lower L, int rw, int vr, int mode, int out, int r) : int {
+    let f = variantFunc(ref L, rw, vr, mode);
+    let v = ref L.emit2(ir.OP_CALL, ir.I1, out, r);
+    ref L.setSym(v, L.m.funcs[f].name);
+    ref L.setSig(v, ir.newSig(L.m.funcs[f].sig.params, ir.I1));
+    v
+}
+
+// genVariant writes the body of a variantFunc.
+fn genVariant(ref lower.Lower L, view str kind, int rw, int vr, int f) {
+    let mode = int(kind.byteAt(1)) - 48;
+    ref L.enterFn(lower.newLfn(f, L.m.funcs[f].entry(), L.m.funcs[f].paramValues.len()));
+    lstmt.pushFrame(ref L, lower.FR_FN);
+    let out = L.paramValue(0);
+    let r = L.paramValue(1);
+    let t = L.c.ty.vEnum[vr];
+    let tv = ref L.iconst(ir.I32, L.c.ty.vIndex[vr]);
+    ref L.store(out, tv);
+    let shape = cserde.variantShape(L.c, vr);
+    let ea = cserde.enumAttrs(L.c, t);
+    if mode == cserde.E_INTERNAL {
+        var o = DeObj {};
+        if shape == cserde.V_NAMED {
+            o = variantObj(ref L, vr);
+        } else if shape == cserde.V_NEWTYPE {
+            let ft = L.c.ty.fType[L.c.ty.vFields[vr][0]];
+            let off = ref L.variantFieldOffset(vr, 0);
+            if cserde.isStrMap(L.c, ft) {
+                o.mapT = ft;
+                o.mapOff = off;
+            } else {
+                collectStruct(ref L, ft, off, ref o, false);
+                o.deny = cserde.structAttrs(L.c, ft).deny;
+            }
+        }
+        deObject(ref L, rw, ref o, out, r, ea.tag);
+    } else if mode == cserde.E_ADJACENT {
+        // {"tag": "Name", "content": data}, in either order
+        deOk(ref L, rw0(ref L, rw, "beginObject", r));
+        let seen = ref L.alloca(1, 1);
+        ref L.memzero(seen, 1);
+        let head = loopStart(ref L);
+        let c = rw0(ref L, rw, "nextKey", r);
+        loopCond(ref L, head, c);
+        let next = ref L.newBlock();
+        let isContent = ref L.newBlock();
+        keyMatch(ref L, rw, r, ea.content, List<str>(), isContent);
+        deOk(ref L, rw0(ref L, rw, "skipValue", r));
+        ref L.jump(next);
+        ref L.setBlock(isContent);
+        let one = ref L.iconst(ir.I8, 1);
+        ref L.store(seen, one);
+        if shape == cserde.V_UNIT { deOk(ref L, rw0(ref L, rw, "skipValue", r)); } else { deContent(ref L, rw, vr, out, r, false); }
+        ref L.jump(next);
+        ref L.setBlock(next);
+        loopDone(ref L, head);
+        deOk(ref L, rw0(ref L, rw, "ok", r));
+        if shape != cserde.V_UNIT {
+            let fb = ref L.load(ir.I8, seen);
+            let z = ref L.iconst(ir.I8, 0);
+            let missing = lstmt.icmp(ref L, ir.PRED_EQ, fb, z);
+            let j = lcall.ifBegin(ref L, missing);
+            rw1(ref L, rw, "missing", r, ref L.strLit(ea.content));
+            retFalse(ref L);
+            lcall.ifEnd(ref L, j);
+        }
+    } else {
+        deContent(ref L, rw, vr, out, r, mode == cserde.E_UNTAGGED);
+    }
+    lstmt.ret(ref L, ref L.iconst(ir.I1, 1));
+    lstmt.popFrame(ref L);
+    ref L.finishFunc();
+    ref L.leaveFn();
+}
+
+// deContent reads a variant's data, as serContent writes it. Untagged, a
+// variant without data is null.
+fn deContent(ref lower.Lower L, int rw, int vr, int out, int r, bool untagged) {
+    let shape = cserde.variantShape(L.c, vr);
+    let fs = L.c.ty.vFields[vr];
+    if shape == cserde.V_UNIT {
+        if !untagged {
+            deOk(ref L, rw0(ref L, rw, "skipValue", r));
+            return;
+        }
+        let isNull = rw0(ref L, rw, "readNull", r);
+        let bad = ref L.newBlock();
+        let good = ref L.newBlock();
+        ref L.branch(isNull, good, bad);
+        ref L.setBlock(bad);
+        rw1(ref L, rw, "mismatched", r, ref L.strLit("expected null"));
+        retFalse(ref L);
+        ref L.setBlock(good);
+        return;
+    }
+    if shape == cserde.V_NEWTYPE {
+        let fp = ref L.ptrAdd(out, ref L.variantFieldOffset(vr, 0));
+        deSub(ref L, rw, L.c.ty.fType[fs[0]], fp, r);
+        return;
+    }
+    if shape == cserde.V_NAMED {
+        var o = variantObj(ref L, vr);
+        deObject(ref L, rw, ref o, out, r, "");
+        return;
+    }
+    deOk(ref L, rw0(ref L, rw, "beginArray", r));
+    var i = 0;
+    for f in fs {
+        let fp = ref L.ptrAdd(out, ref L.variantFieldOffset(vr, i));
+        deFixedElem(ref L, rw, L.c.ty.fType[f], fp, r, fs.len());
+        i += 1;
+    }
+    deFixedEnd(ref L, rw, r, fs.len());
+}
+
+// deByTag picks the variant the tag just read names (unitsOnly: only
+// variants without data, which then need nothing more) and reads it.
+fn deByTag(ref lower.Lower L, int rw, int t, int out, int r, int mode, bool unitsOnly) {
+    let done = ref L.newBlock();
+    var other = -1;
+    for vr in L.c.ty.enumVariants(t) {
+        let shape = cserde.variantShape(L.c, vr);
+        if cserde.variantAttrs(L.c, vr).other { other = vr; }
+        if unitsOnly && shape != cserde.V_UNIT { continue; }
+        let yes = ref L.newBlock();
+        keyMatch(ref L, rw, r, cserde.variantKey(L.c, t, vr), cserde.variantAttrs(L.c, vr).aliases, yes);
+        let cont = L.fs.b;
+        ref L.setBlock(yes);
+        if unitsOnly {
+            let iv = ref L.iconst(ir.I32, L.c.ty.vIndex[vr]);
+            ref L.store(out, iv);
+        } else {
+            deOk(ref L, callVariant(ref L, rw, vr, mode, out, r));
+        }
+        ref L.jump(done);
+        ref L.setBlock(cont);
+    }
+    if other >= 0 {
+        if unitsOnly {
+            let iv = ref L.iconst(ir.I32, L.c.ty.vIndex[other]);
+            ref L.store(out, iv);
+        } else {
+            deOk(ref L, callVariant(ref L, rw, other, mode, out, r));
+        }
+        ref L.jump(done);
+    } else {
+        rw1(ref L, rw, "badTag", r, ref L.strLit(L.c.typeStr(t)));
+        retFalse(ref L);
+    }
+    ref L.setBlock(done);
+}
+
+// deExternal reads "Name" (a variant without data) or {"Name": data}.
+fn deExternal(ref lower.Lower L, int rw, int t, int out, int r) {
+    var units = 0;
+    var datas = 0;
+    for vr in L.c.ty.enumVariants(t) {
+        if cserde.variantShape(L.c, vr) == cserde.V_UNIT { units += 1; } else { datas += 1; }
+    }
+    let objB = ref L.newBlock();
+    if units > 0 {
+        let strB = ref L.newBlock();
+        let kind = rw0(ref L, rw, "peekKind", r);
+        let isStr = lstmt.icmp(ref L, ir.PRED_EQ, kind, ref L.i64(4));
+        ref L.branch(isStr, strB, objB);
+        ref L.setBlock(strB);
+        deOk(ref L, rw0(ref L, rw, "readTag", r));
+        let done1 = ref L.newBlock();
+        deByTag(ref L, rw, t, out, r, cserde.E_EXTERNAL, true);
+        ref L.jump(done1);
+        ref L.setBlock(objB);
+        deExternalObj(ref L, rw, t, out, r);
+        ref L.jump(done1);
+        ref L.setBlock(done1);
+        return;
+    }
+    ref L.jump(objB);
+    ref L.setBlock(objB);
+    deExternalObj(ref L, rw, t, out, r);
+}
+
+fn deExternalObj(ref lower.Lower L, int rw, int t, int out, int r) {
+    deOk(ref L, rw0(ref L, rw, "beginObject", r));
+    let has = rw0(ref L, rw, "nextKey", r);
+    let bad = ref L.newBlock();
+    let good = ref L.newBlock();
+    ref L.branch(has, good, bad);
+    ref L.setBlock(bad);
+    rw1(ref L, rw, "mismatched", r, ref L.strLit("expected an object with one member, the variant of {L.c.typeStr(t)}"));
+    retFalse(ref L);
+    ref L.setBlock(good);
+    deByTag(ref L, rw, t, out, r, cserde.E_EXTERNAL, false);
+    let more = rw0(ref L, rw, "nextKey", r);
+    let bad2 = ref L.newBlock();
+    let good2 = ref L.newBlock();
+    ref L.branch(more, bad2, good2);
+    ref L.setBlock(bad2);
+    rw1(ref L, rw, "mismatched", r, ref L.strLit("expected one member, the variant of {L.c.typeStr(t)}"));
+    retFalse(ref L);
+    ref L.setBlock(good2);
+    deOk(ref L, rw0(ref L, rw, "ok", r));
+}
+
+// deUntagged tries each variant in order, going back to where the value
+// started after each that doesn't fit.
+fn deUntagged(ref lower.Lower L, int rw, int t, int out, int r) {
+    let m = rw0(ref L, rw, "mark", r);
+    let done = ref L.newBlock();
+    let s = ref L.sizeOf(t);
+    for vr in L.c.ty.enumVariants(t) {
+        let ok = callVariant(ref L, rw, vr, cserde.E_UNTAGGED, out, r);
+        let no = ref L.newBlock();
+        ref L.branch(ok, done, no);
+        ref L.setBlock(no);
+        lexpr.dropAt(ref L, out, t);
+        ref L.memzero(out, s);
+        rw1(ref L, rw, "reset", r, m);
+    }
+    rw1(ref L, rw, "mismatched", r, ref L.strLit("no variant of {L.c.typeStr(t)} fits"));
+    retFalse(ref L);
+    ref L.setBlock(done);
 }

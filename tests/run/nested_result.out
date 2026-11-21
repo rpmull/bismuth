@@ -1,0 +1,2 @@
+Ok(Err(PE.Bad(7))) Err(PE.Bad(7)) Ok("hi") Ok(5)
+bad 7

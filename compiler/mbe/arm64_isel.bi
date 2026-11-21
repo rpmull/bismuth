@@ -585,6 +585,11 @@ fn a64Value(ref isel.FB fb, view ir.Func f, int v) {
     } else if op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR {
         let d = isel.def(ref fb, f, v);
         a64AddrOfSym(ref fb, f, d, v);
+    } else if op == ir.OP_UMULH {
+        let a = isel.reg(ref fb, f, f.vArgs[v][0]);
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        let d = isel.def(ref fb, f, v);
+        ins3(ref fb, am.MA_MULH, 0, 8, r(d), r(a), r(b));
     } else if op == ir.OP_PHI || op == ir.OP_PARAM || op == ir.OP_CONST || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
         // handled elsewhere
     } else {

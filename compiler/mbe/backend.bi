@@ -9,6 +9,7 @@
 // (regalloc.bi); the emitter lays out the frame and blocks and encodes
 // machine code with mx86 (emit.bi). melf links the result.
 
+import memtrim;
 import util;
 import mir.ir;
 import mir.verify;
@@ -41,6 +42,9 @@ struct Options {
     str arch;
     str name;
     bool debugInfo;
+    // freeBodies frees each function's values and blocks once its code is
+    // emitted, for a caller done with the module (see releaseBody)
+    bool freeBodies = false;
     str compDir;
     str pdbName;
     // resources are a Windows executable's manifest, icon and version
@@ -179,7 +183,9 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     var dfs = List<debug.FnDebug>();
     // instruction selection and register allocation, on every core: the
     // functions are dealt to chunks, each with its own function builder and
-    // constant pool (selectChunk); emission is in order below
+    // constant pool (selectChunk); emission is in order below. Function k
+    // goes to chunk k % nchunks. They are selected and emitted a batch at a
+    // time, so only one batch's machine code is held at once.
     var nchunks = 32;
     if defined.len() < nchunks { nchunks = defined.len(); }
     var chunks = List<Chunk>();
@@ -191,49 +197,68 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         ref chunks.push(Chunk { fis: List<int>(), fb: fb, out: List<Selected>() });
         k += 1;
     }
-    k = 0;
-    while k < defined.len() {
-        ref chunks[k % nchunks].fis.push(defined[k]);
-        k += 1;
-    }
-    if nchunks > 1 && !opts.dumpMIR {
-        parallel for ch in ref chunks {
-            selectChunk(ref ch, m, opts, fp);
+    // a multiple of nchunks, so each batch starts at chunk 0
+    let batch = nchunks * 32;
+    var start = 0;
+    while start < defined.len() {
+        var stop = start + batch;
+        if stop > defined.len() { stop = defined.len(); }
+        var c = 0;
+        while c < nchunks {
+            chunks[c].fis = List<int>();
+            chunks[c].out = List<Selected>();
+            c += 1;
         }
-    } else {
-        k = 0;
-        while k < nchunks {
-            selectChunk(ref chunks[k], m, opts, fp);
+        k = start;
+        while k < stop {
+            ref chunks[k % nchunks].fis.push(defined[k]);
             k += 1;
         }
-    }
-    // each chunk's pool offsets, for moving its constants to the module's pool
-    var poolKeys = List<List<str>>();
-    for ch in chunks { ref poolKeys.push(poolKeysOf(ch.fb.pool)); }
-    k = 0;
-    while k < defined.len() {
-        let fi = defined[k];
-        let c = k % nchunks;
-        var sel = mem.take(chunks[c].out[k / nchunks]);
-        movePool(ref sel.mf, chunks[c].fb.pool, poolKeys[c], ref ms.fb.pool);
-        if opts.dumpMIR { eprint(sel.mf.toString()); }
-        var falign = 16;
-        if opts.size { falign = 1; }
-        var e = emit.newEmitter(sel.ffp, opts.os == "windows", falign);
-        let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
-        if opts.debugInfo {
-            e.dbg = debug.newFnDebug(fi, fl, sel.tracker);
-            e.dbg.typeSize = m.dbgTypes.size;
+        if nchunks > 1 && !opts.dumpMIR {
+            parallel for ch in ref chunks {
+                selectChunk(ref ch, m, opts, fp);
+            }
+        } else {
+            c = 0;
+            while c < nchunks {
+                selectChunk(ref chunks[c], m, opts, fp);
+                c += 1;
+            }
         }
-        emit.emitFunc(ref e, ref ms.asm, ref sel.mf, m.funcs[fi], fl, sel.used);
-        let end = ref ms.asm.newLabel();
-        ref ms.asm.bind(end);
-        ref ends.push(end);
-        if e.dbg.on {
-            e.dbg.end = end;
-            ref dfs.push(e.dbg);
+        // each chunk's pool offsets, for moving its constants to the module's pool
+        var poolKeys = List<List<str>>();
+        for ch in chunks { ref poolKeys.push(poolKeysOf(ch.fb.pool)); }
+        k = start;
+        while k < stop {
+            let fi = defined[k];
+            c = k % nchunks;
+            var sel = mem.take(chunks[c].out[(k - start) / nchunks]);
+            movePool(ref sel.mf, chunks[c].fb.pool, poolKeys[c], ref ms.fb.pool);
+            if opts.dumpMIR { eprint(sel.mf.toString()); }
+            var falign = 16;
+            if opts.size { falign = 1; }
+            var e = emit.newEmitter(sel.ffp, opts.os == "windows", falign);
+            let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
+            if opts.debugInfo {
+                e.dbg = debug.newFnDebug(fi, fl, sel.tracker);
+                e.dbg.typeSize = m.dbgTypes.size;
+            }
+            emit.emitFunc(ref e, ref ms.asm, ref sel.mf, m.funcs[fi], fl, sel.used);
+            // only debug information, or a second build of the module, reads
+            // a function's body after this
+            if opts.freeBodies && !opts.debugInfo { releaseBody(ref m.funcs[fi]); }
+            let end = ref ms.asm.newLabel();
+            ref ms.asm.bind(end);
+            ref ends.push(end);
+            if e.dbg.on {
+                e.dbg.end = end;
+                ref dfs.push(e.dbg);
+            }
+            k += 1;
         }
-        k += 1;
+        start = stop;
+        // the batch's machine code and the bodies emitted are free now
+        memtrim.release();
     }
     ref ms.asm.finish();
     if ms.asm.err != "" { panic(ms.asm.err); }
@@ -251,13 +276,36 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     }
     i = 0;
     while i < defined.len() {
-        let f = m.funcs[defined[i]];
-        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(f.name));
+        // read in place: a let would copy the whole function
+        let fi = defined[i];
+        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(m.funcs[fi].name));
         let end = ms.asm.labelOffset(ends[i]);
-        ref p.addSymbol(f.name, elf.TEXT, start, end - start, true, f.linkage == ir.LINK_EXPORT);
+        ref p.addSymbol(m.funcs[fi].name, elf.TEXT, start, end - start, true, m.funcs[fi].linkage == ir.LINK_EXPORT);
         i += 1;
     }
     link(ref ms, m, ref p)
+}
+
+// releaseBody frees the values and blocks of a function whose code has
+// been emitted, keeping its name, signature and linkage, which linking
+// reads, and which instruction selection reads of callees.
+fn releaseBody(ref ir.Func f) {
+    f.vOp = List<int>();
+    f.vType = List<int>();
+    f.vArgs = List<List<int>>();
+    f.vBlock = List<int>();
+    f.vAuxInt = List<int>();
+    f.vAuxFloat = List<f64>();
+    f.vAux2 = List<int>();
+    f.vSym = List<str>();
+    f.vSig = List<int>();
+    f.vPos = List<int>();
+    f.vUses = List<int>();
+    f.bValues = List<List<int>>();
+    f.bControls = List<List<int>>();
+    f.bSuccs = List<List<int>>();
+    f.bPreds = List<List<int>>();
+    f.bSwitchVals = List<List<int>>();
 }
 
 // Chunk is a share of the functions for instruction selection and

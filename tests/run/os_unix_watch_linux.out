@@ -1,0 +1,39 @@
+145 bytes
+wd 1 mask 100 cookie 0 name "a.txt" dir false
+wd 1 mask 40 cookie 77 name "exactly16bytes!!" dir false
+wd 2 mask 400 cookie 0 name "" dir false
+wd -1 mask 4000 cookie 0 name "" dir false
+wd 3 mask 40000100 cookie 0 name "sub" dir true
+first watch 1
+nothing yet: 0
+wd 1 create true close_write false name one
+wd 1 create false close_write true name one
+after rm_watch: ignored true
+same id again: true, paths 1
+idle: 0 changes
+write a new file:
+  Created two
+  Modified two
+append:
+  Modified two
+chmod:
+  Attrib two
+rename:
+  Renamed two
+  Created three
+mkdir:
+  Created sub (dir)
+rewrite a watched file:
+  dir Modified three
+  dir Modified three
+  file Modified .
+  file Modified .
+remove:
+  dir Removed one
+  dir Removed sub (dir)
+  dir Removed three
+  file Attrib .
+  file Removed .
+watching 1 path(s) once the file's watch is gone
+inotify_add_watch /no/such/dir: No such file or directory (errno 2)
+done

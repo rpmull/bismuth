@@ -54,6 +54,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestConversions");
     ref s.add("TestFloatOps");
     ref s.add("TestSelectForms");
+    ref s.add("TestUMulHFold");
+    ref s.add("TestMulHi");
     ref s.add("TestShiftOperands");
     ref s.add("TestRotates");
     ref s.add("TestDivByConst");
@@ -134,6 +136,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestConversions" => be_ops.TestConversions(ref tt),
         "TestFloatOps" => be_ops.TestFloatOps(ref tt),
         "TestSelectForms" => be_ops.TestSelectForms(ref tt),
+        "TestUMulHFold" => be_ops.TestUMulHFold(ref tt),
+        "TestMulHi" => be_ops.TestMulHi(ref tt),
         "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),

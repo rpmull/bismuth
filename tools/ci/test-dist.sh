@@ -4,7 +4,7 @@
 # program with it: natively built executables on Linux x64 and arm64 (bic's
 # default there is arm64 code), Windows and macOS (x86-64 code, through
 # Rosetta 2 on Apple Silicon). Programs run in the default profile, then
-# with --debug and -Os.
+# with --debug, -Os and --allocator=bismuth.
 #
 #   tools/ci/test-dist.sh dist [platform]
 #
@@ -33,3 +33,4 @@ chmod +x "$bic" 2>/dev/null || true
 bash tools/ci/check-programs.sh "$bic"
 bash tools/ci/check-programs.sh "$bic" --debug
 bash tools/ci/check-programs.sh "$bic" -Os
+bash tools/ci/check-programs.sh "$bic" --allocator=bismuth

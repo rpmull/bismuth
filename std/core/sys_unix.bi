@@ -90,12 +90,16 @@ fn sysYield() unsafe { sched_yield(); }
 
 // ---------------------------------------------------------------- threads
 
-// threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
-// detached thread.
+// threadStart runs poolWorker (which 0), a scheduler worker (2), the
+// scheduler's monitor (3) or a startThread function (4) on a new detached
+// thread.
 fn threadStart(int which, *u8 arg) unsafe {
     markThreaded();
     var u64 tid = 0;
-    let start = which == 0 ? core.fnAddr(poolWorker) : core.fnAddr(taskMain);
+    var start = core.fnAddr(poolWorker);
+    if which == 2 { start = core.fnAddr(workerMain); }
+    if which == 3 { start = core.fnAddr(monitorMain); }
+    if which == 4 { start = core.fnAddr(threadFnMain); }
     pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);
     pthread_detach(tid);
 }
@@ -112,3 +116,37 @@ fn tlsInit() unsafe {
 fn tlsReady() : bool unsafe { tlsCell()[1] != 0 }
 fn tlsGet() : *u8 unsafe { pthread_getspecific(u64.wrap(tlsCell()[0])) }
 fn tlsSet(*u8 v) unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); }
+
+// ---------------------------------------------------------------- BismuthAllocator
+
+@cname("mmap") extern c fn heapMmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;
+@cname("munmap") extern c fn heapMunmap(*u8 addr, int len) : i32;
+
+// heapOsMap maps n bytes of zeroed memory aligned to align (a power of
+// two), or returns null. It maps n + align bytes and unmaps what lies
+// outside the aligned part.
+fn heapOsMap(int n, int align) : *u8 unsafe {
+    let extra = align > 4096 ? align : 0;
+    let p = heapMmap(mem.null<u8>(), n + extra, 3, MAP_PRIVATE_ANON, -1, 0);
+    let a = core.bitcast<int>(p);
+    if a == -1 || a == 0 { return mem.null<u8>(); }
+    if extra == 0 { return p; }
+    let b = (a + align - 1) & (0 - align);
+    if b > a { heapMunmap(p, b - a); }
+    let tail = a + n + extra - (b + n);
+    if tail > 0 { heapMunmap(core.bitcast<*u8>(b + n), tail); }
+    core.bitcast<*u8>(b)
+}
+
+fn heapOsUnmap(*u8 p, int n) unsafe { heapMunmap(p, n); }
+
+// The heap's thread-local slot: a pthread key whose destructor gets the
+// heap when its thread ends.
+fn heapTlsNew(*u8 dtor) : int unsafe {
+    var k = 0;
+    pthread_key_create(mem.cast<u8>(mem.addr(k)), dtor);
+    k
+}
+
+fn heapTlsGet(int key) : *u8 unsafe { pthread_getspecific(u64.wrap(key)) }
+fn heapTlsSet(int key, *u8 v) unsafe { pthread_setspecific(u64.wrap(key), v); }

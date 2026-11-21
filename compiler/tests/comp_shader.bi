@@ -230,7 +230,8 @@ fn prog_builtins() : str {
     "import std.gfx;
 fn main() \{
     let all = [core.shader(gfx.colorVs), core.shader(gfx.colorFs), core.shader(gfx.spriteVs),
-               core.shader(gfx.spriteFs), core.shader(gfx.uiVs), core.shader(gfx.uiFs)];
+               core.shader(gfx.spriteFs), core.shader(gfx.uiVs), core.shader(gfx.uiFs), core.shader(gfx.mipVs),
+               core.shader(gfx.mipFs)];
 \}"
 }
 

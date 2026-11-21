@@ -1,8 +1,9 @@
-# Data formats: CSV and TOML
+# Data formats: CSV, TOML and YAML
 
-Two text formats come with the standard library: `std.encoding.csv` for
-tables of comma-separated values, and `std.encoding.toml` for TOML 1.0
-configuration files. Both are written in Bismuth, read from a `str` (CSV
+Three text formats come with the standard library besides JSON:
+`std.encoding.csv` for tables of comma-separated values,
+`std.encoding.toml` for TOML 1.0 configuration files, and
+`std.encoding.yaml` for YAML 1.2 (see the last section). Both are written in Bismuth, read from a `str` (CSV
 also from a file), report errors as `line:col: why`, and write as well as
 read. The reference is in [docs/stdlib.md](../docs/stdlib.md#csv).
 
@@ -221,6 +222,37 @@ name = "tank"
 skill = 5
 error: 3:1: expected , or ] in an array
 ```
+
+## YAML
+
+`std.encoding.yaml` reads every YAML 1.2 document (it passes the whole
+yaml-test-suite) into a `yaml.Value`, or straight into structs as JSON
+does, with the same `@serde` attributes:
+
+```bismuth
+import std.encoding.yaml;
+
+struct Service {
+    str? image = null;
+    @serde(default) List<str> ports;
+}
+
+struct Compose {
+    Map<str, Service> services;
+}
+
+fn main() : void ! yaml.YamlError {
+    let c = yaml.decode<Compose>("services:\n  web:\n    image: nginx\n    ports: [\"80:80\"]\n")?;
+    print(c.services.get("web")?.image ?? "-");   // nginx
+    print(yaml.encode(c));
+}
+```
+
+Anchors, aliases and merge keys (`<<: *defaults`) work, aliases can't
+blow up into billions of nodes, and errors say `line:col: why`. A
+`yaml.Parser` gives the events one by one, as libyaml does, and
+`yaml.Emitter` writes them back. Details are in
+[docs/stdlib.md](../docs/stdlib.md#yaml).
 
 ## Not yet
 

@@ -1,0 +1,144 @@
+// Scheduler pieces shared by Linux and macOS: switching between fibers
+// and the readiness check. A fiber is entered the first time with
+// makecontext and setcontext, on a stack of its own (reserved with mmap,
+// with a guard page below it), and from then on switched to and from with
+// _setjmp and _longjmp, which save only the callee-saved registers and
+// make no system call. The poller (epoll, kqueue) is in sched_linux.bi
+// and sched_darwin.bi.
+
+extern c fn _setjmp(*u8 jb) : i32;
+extern c fn _longjmp(*u8 jb, i32 v);
+extern c fn getcontext(*u8 uc) : i32;
+extern c fn makecontext(*u8 uc, *u8 f, i32 argc, ...);
+extern c fn setcontext(*u8 uc) : i32;
+extern c fn mmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;
+extern c fn madvise(*u8 addr, int len, i32 advice) : i32;
+extern c fn mprotect(*u8 addr, int len, i32 prot) : i32;
+@cname("poll") extern c fn rtPoll(*u8 fds, u64 n, i32 timeout) : i32;
+@cname("close") extern c fn rtClose(i32 fd) : i32;
+
+const RT_JMPBUF = 512;   // bigger than any jmp_buf (glibc arm64: 312)
+const RT_UCONTEXT = 8192; // bigger than any ucontext_t (glibc arm64: 4560)
+const RT_GUARD = 16384;  // one guard page, of the largest page size used
+
+// PollOs is what the Unix pollers keep per descriptor: nothing.
+struct PollOs {
+    int unused;
+}
+
+fn ctxWorkerInit(*Worker w) unsafe {
+    w[0].ctx = calloc(1, RT_JMPBUF);
+    w[0].uc = calloc(1, RT_UCONTEXT);
+}
+
+fn ctxThreadInit(*Worker w) {}
+
+fn ctxFiberInit(*Fiber f) unsafe { f[0].ctx = calloc(1, RT_JMPBUF); }
+
+// ctxFiberCool gives an idle fiber's stack pages back to the OS, keeping
+// the address range; the fiber starts afresh when next used.
+fn ctxFiberCool(*Fiber f) unsafe {
+    if !mem.isNull(f[0].stack) { madvise(f[0].stack, RT_STACK, 4); } // MADV_DONTNEED
+    f[0].started = 0;
+}
+
+// ctxSwap saves the caller's registers in save and resumes to. It is kept
+// out of line and holds nothing across _setjmp, so resuming through
+// _longjmp finds nothing it needs changed.
+@noinline
+fn ctxSwap(*u8 save, *u8 to) unsafe {
+    if _setjmp(save) == 0 { _longjmp(to, 1); }
+}
+
+// ctxStart saves the worker's registers in save and enters a new fiber at
+// fiberMain on its own stack.
+@noinline
+fn ctxStart(*u8 save, *u8 uc, *u8 stack) unsafe {
+    if _setjmp(save) == 0 {
+        getcontext(uc);
+        mem.write(mem.cast<*u8>(mem.offset(uc, UC_LINK)), 0, mem.null<u8>());
+        mem.write(mem.cast<*u8>(mem.offset(uc, UC_STACK_SP)), 0, stack);
+        mem.write(mem.cast<int>(mem.offset(uc, UC_STACK_SIZE)), 0, RT_STACK);
+        makecontext(uc, core.fnAddr(fiberMain), 0);
+        setcontext(uc);
+        panic("scheduler: setcontext failed");
+    }
+}
+
+// Stacks are cut from slabs of RT_SLAB, mapped together (so starting
+// many tasks at once does not queue every worker on the kernel's lock for
+// the address space) and never unmapped: idle ones are reused, and their
+// pages given back (ctxFiberCool). Guard pages cost two memory mappings
+// per stack, and Linux allows about 65,000 mappings a process, so the
+// first RT_GUARDED stacks get one and later ones go without: those are
+// checked for overflow by a canary word at their bottom each time their
+// task switches out.
+const RT_SLAB = 64;
+const RT_GUARDED = 16384;
+const RT_CANARY = 7378415497263752805;
+
+struct StackSlabs {
+    int lock;
+    *u8 next;
+    int left;
+    int guarded;
+}
+
+fn stackSlabs() : *StackSlabs unsafe { core.static<StackSlabs>("rt.stacks") }
+
+fn stackAlloc(*Fiber f) unsafe {
+    let st = stackSlabs();
+    spinLock(mem.addr(st[0].lock));
+    if st[0].left == 0 {
+        // PROT_READ | PROT_WRITE
+        let p = mmap(mem.null<u8>(), RT_STACK * RT_SLAB, 3, MAP_STACK_FLAGS, -1, 0);
+        if p == bitsPtr(-1) {
+            spinUnlock(mem.addr(st[0].lock));
+            panic("scheduler: out of memory for a task's stack");
+        }
+        st[0].next = p;
+        st[0].left = RT_SLAB;
+    }
+    let p = st[0].next;
+    st[0].next = mem.offset(p, RT_STACK);
+    st[0].left -= 1;
+    var guard = st[0].guarded < RT_GUARDED;
+    if guard { st[0].guarded += 1; }
+    spinUnlock(mem.addr(st[0].lock));
+    f[0].guarded = 0;
+    if guard && mprotect(p, RT_GUARD, 0) == 0 { f[0].guarded = 1; }
+    f[0].stack = p;
+}
+
+fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
+    if f[0].started != 0 {
+        ctxSwap(w[0].ctx, f[0].ctx);
+        return;
+    }
+    if mem.isNull(f[0].stack) { stackAlloc(f); }
+    if f[0].guarded == 0 { mem.cast<int>(f[0].stack)[0] = RT_CANARY; }
+    f[0].started = 1;
+    ctxStart(w[0].ctx, w[0].uc, f[0].stack);
+}
+
+// ctxCheck panics if f overflowed an unguarded stack.
+fn ctxCheck(*Fiber f) unsafe {
+    if f[0].guarded == 0 && !mem.isNull(f[0].stack) && mem.cast<int>(f[0].stack)[0] != RT_CANARY {
+        panic("task stack overflow (a task's stack is {RT_STACK / 1024} KiB)");
+    }
+}
+
+fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { ctxSwap(f[0].ctx, w[0].ctx); }
+
+// pollNow reports whether fd is readable (write false) or writable now.
+fn pollNow(int fd, bool write) : bool unsafe {
+    // struct pollfd: i32 fd, i16 events, i16 revents; POLLIN 1, POLLOUT 4
+    var int pfd = 0;
+    let p = mem.cast<u8>(mem.addr(pfd));
+    mem.cast<i32>(p)[0] = i32.wrap(fd);
+    mem.cast<i16>(mem.offset(p, 4))[0] = write ? i16(4) : i16(1);
+    rtPoll(p, 1, 0) > 0
+}
+
+// pollArm is for Windows, where each wait asks the poller once.
+fn pollArm(*PollDesc pd, bool write) {}

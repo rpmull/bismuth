@@ -557,7 +557,20 @@ fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int 
             ref c.resolveStruct(recv);
             let f = c.ty.field(recv, name);
             if f >= 0 {
-                let ft = c.ty.fType[f];
+                var ft = c.ty.fType[f];
+                // a nullable function field a null check narrowed
+                if c.ty.kind[ft] == types.T_NULLABLE && c.tr.kind[m] == ast.N_FIELD {
+                    c.nKind[m] = checker.MK_FIELD;
+                    c.nRef[m] = f;
+                    ref c.setTy(m, ft);
+                    ft = cnarrow.narrowedPath(ref c, m, ft);
+                    let ek = if c.ty.kind[ft] == types.T_NULLABLE { c.ty.kind[c.ty.elem[ft]] } else { -1 };
+                    if ek == types.T_FUNC || ek == types.T_CFN {
+                        ref c.errf(m, "{name} is {c.typeStr(ft)}, which may be null: check {name} != null before calling it");
+                        checkArgsLoose(ref c, call);
+                        return types.K_VOID;
+                    }
+                }
                 if c.ty.kind[ft] == types.T_CFN {
                     c.nKind[m] = checker.MK_FIELD;
                     c.nRef[m] = f;
@@ -933,6 +946,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
             if c.hasFlag(call, checker.NF_SAFE) {
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
+
         } else if refMarked(c, call) && via.len() == 0 {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
@@ -943,6 +957,17 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         ref c.setConv(c.tr.a[m], cands.owner[pick]);
     }
     let t = callDecl(ref c, call, fd, cands.env[pick], selfT, want);
+    if m >= 0 && c.tr.c[fd] == ast.M_REF {
+        // a lambda handed to a mutating method may be kept in the receiver
+        // (push, set, a field): checked once the arguments are
+        let root = cstmt.rootSym(c, c.tr.a[m]);
+        let rt = c.tyOf(c.tr.a[m]);
+        var ai = 0;
+        while root >= 0 && rt >= 0 && ai < c.tr.count(call) {
+            cexpr.storeCheck(ref c, callArg(c, call, ai), root, call, rt);
+            ai += 1;
+        }
+    }
     if m >= 0 {
         c.nKind[call] = checker.CK_METHOD;
         if recv >= 0 && c.ty.kind[recv] == types.T_STRUCT && !c.hasFlag(call, checker.NF_SUPER) {
@@ -1671,6 +1696,10 @@ fn isCoreIntrinsic(view str name) : bool {
         "atomicCas" => true,
         "fsqrt" => true,
         "fabs" => true,
+        "mulHi" => true,
+        "mulWide" => true,
+        "addCarry" => true,
+        "subBorrow" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -2038,6 +2067,26 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             }
             return t;
         }
+        if name == "mulHi" || name == "mulWide" || name == "addCarry" || name == "subBorrow" {
+            // 64-bit limb arithmetic: mulHi(a, b) is the high half of the
+            // 128-bit product, mulWide(a, b) is (hi, lo), addCarry(a, b, c)
+            // is (sum, carry) and subBorrow(a, b, c) is (diff, borrow)
+            let n = if name == "addCarry" || name == "subBorrow" { 3 } else { 2 };
+            if intrArgs(ref c, call, mod, name, n) {
+                var k = 0;
+                while k < n {
+                    let x = callArg(c, call, k);
+                    cexpr.check(ref c, x, types.K_U64);
+                    cexpr.coerce(ref c, x, types.K_U64, false);
+                    k += 1;
+                }
+            }
+            if name == "mulHi" { return types.K_U64; }
+            var ts = List<int>();
+            ref ts.push(types.K_U64);
+            ref ts.push(types.K_U64);
+            return ref c.ty.mkTuple(ts);
+        }
         if name == "bitcast" {
             var t = typeArg(ref c, call, 0);
             if t < 0 {
@@ -2179,5 +2228,86 @@ fn isShaderStage(view checker.Checker c, int fd) : bool {
         if n == "vertex" || n == "fragment" || n == "compute" { return true; }
         i += 1;
     }
+    false
+}
+
+// ---------------------------------------------------------------- @allocator
+
+// checkAllocator picks the struct every allocation goes through: the
+// program's @allocator struct, or std's BismuthAllocator for
+// --allocator=bismuth. Its static functions alloc, allocZeroed, realloc
+// and free must have the C library's shapes. c.allocT is the struct, or
+// -1 for the C library's heap.
+fn checkAllocator(ref checker.Checker c) {
+    c.allocT = -1;
+    var found = -1;
+    for m in c.userMods() {
+        for f in c.mFiles[m] {
+            var di = 0;
+            while di < c.tr.count(f) {
+                let d = c.tr.kid(f, di);
+                di += 1;
+                if c.tr.kind[d] != ast.N_STRUCT || !hasAttrNamed(c, d, "allocator") { continue; }
+                if found >= 0 {
+                    ref c.errf(d, "a program has one @allocator: {c.tr.s[found]} is one already");
+                    continue;
+                }
+                found = d;
+            }
+        }
+    }
+    var t = -1;
+    if c.allocOpt == "bismuth" {
+        if found >= 0 {
+            ref c.errf(found, "@allocator {c.tr.s[found]} and --allocator=bismuth both pick the allocator; drop one");
+            return;
+        }
+        t = preludeType(ref c, "BismuthAllocator", -1);
+    } else if found >= 0 {
+        if c.typeParamCount(found) > 0 {
+            ref c.errf(found, "an @allocator struct cannot be generic");
+            return;
+        }
+        t = ref c.instStruct(found, List<int>());
+    } else {
+        return;
+    }
+    let u8p = ref c.ty.mkPtr(types.K_U8);
+    let List<int> size = [types.K_I64];
+    let List<int> ptr = [u8p];
+    let List<int> both = [u8p, types.K_I64];
+    var ok = allocatorFn(ref c, t, found, "alloc", size, u8p, "fn alloc(int size) : *u8");
+    ok = allocatorFn(ref c, t, found, "allocZeroed", size, u8p, "fn allocZeroed(int size) : *u8") && ok;
+    ok = allocatorFn(ref c, t, found, "realloc", both, u8p, "fn realloc(*u8 p, int size) : *u8") && ok;
+    ok = allocatorFn(ref c, t, found, "free", ptr, types.K_VOID, "fn free(*u8 p)") && ok;
+    ref c.drain();
+    if ok { c.allocT = t; }
+}
+
+fn hasAttrNamed(view checker.Checker c, int d, view str name) : bool {
+    var i = 0;
+    while i < c.tr.count2(d) {
+        if c.tr.s[c.tr.kid2(d, i)] == name { return true; }
+        i += 1;
+    }
+    false
+}
+
+// allocatorFn checks that t has the static function name with these
+// parameter types and result.
+fn allocatorFn(ref checker.Checker c, int t, int at, str name, view List<int> params, int ret, str want) : bool {
+    let cs = staticCands(ref c, t, name);
+    if cs.fd.len() == 1 && c.typeParamCount(cs.fd[0]) == 0 {
+        let fi = ref c.instFn(cs.fd[0], cs.env[0], selfFor(cs, 0, t), cs.fd[0]);
+        let ps = c.fiPTypes[fi];
+        var same = ps.len() == 2 * params.len() && c.fiRet[fi] == ret;
+        var i = 0;
+        while same && i < params.len() {
+            same = ps[2 * i] == ast.M_VALUE && ps[2 * i + 1] == params[i];
+            i += 1;
+        }
+        if same { return true; }
+    }
+    ref c.errf(at, "@allocator {c.typeStr(t)} needs the static function `{want}`");
     false
 }

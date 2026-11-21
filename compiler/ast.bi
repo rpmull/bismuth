@@ -103,10 +103,10 @@ const N_PLACE = 86;
 //   N_PARAM    s name, a type, b mode, c default, list2 attributes
 //   N_STRUCT   s name, list members, a base type, e type params, s2 endianness, list2 attributes
 //   N_FIELDDECL s name, a type, b default, c @align, d @pad, list2 attributes
-//   N_ENUM     s name, list variants, e type params
-//   N_VARIANT  s name, list fields (N_PARAM), a from-type
+//   N_ENUM     s name, list variants, e type params, list2 attributes
+//   N_VARIANT  s name, list fields (N_PARAM), a from-type, list2 attributes
 //   N_IMPL     s target's name, a target type, e type params, list fns
-//   N_TYPEDECL s name, a type, b low, c high, d inclusive, f 1 distinct
+//   N_TYPEDECL s name, a type, b low, c high, d inclusive, f 1 distinct, list2 attributes
 //   N_IMPORT   s path, s2 alias, f 1 for import c (a header N_STR, list links)
 //   N_TYPEPARAM s name, list bounds (N_NAME)
 // Types: N_TNAME s dotted name, list2 type arguments; N_TLIST a element;

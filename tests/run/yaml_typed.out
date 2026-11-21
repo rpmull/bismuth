@@ -1,0 +1,102 @@
+version 3.8 services 3 volumes 1
+web: image nginx:1.25 build - ports ["80:80", "443:443"] env TZ=UTC LEVEL=info depends ["api"] restart unless-stopped other 1
+api: image - build ./api ports [] env TZ=Europe/Paris depends [] restart unless-stopped other 0
+  command "gunicorn app:app --workers 4\n"
+  healthcheck ["CMD", "curl", "-f", "http://localhost/health"] every 30s retries 5
+db: image postgres:16 build - ports [] env  depends [] restart - other 0
+  command [postgres, '-c', max_connections=200]
+image: null
+build:
+  context: ./api
+  dockerfile: ''
+ports: []
+environment:
+  TZ: Europe/Paris
+depends_on: []
+restart: unless-stopped
+command: |
+  gunicorn app:app --workers 4
+healthcheck:
+  test:
+    - CMD
+    - curl
+    - '-f'
+    - http://localhost/health
+  interval: 30s
+  retries: 5
+
+CI: on {push: {branches: [main]}, pull_request: null} env 1.22
+runs-on ${{ matrix.os }} timeout 30 matrix {os: [ubuntu-latest, windows-latest]}
+  step name - uses actions/checkout@v4 run '' with 0
+  step name Build uses - run "make build\nmake test\n" with 0
+  step name - uses actions/setup-go@v5 run '' with 1
+name: CI
+'on':
+  push:
+    branches:
+      - main
+  pull_request: null
+env:
+  GO: '1.22'
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          make build
+          make test
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO }}
+    timeout-minutes: 30
+
+same after a round trip: true
+a:
+  - 1
+  - 2.5
+  - -.inf
+  - 31
+  - 15
+  - null
+  - true
+  - 'true'
+  - 'x	y'
+b:
+  c: d
+? - complex
+  - key
+: value
+t: !custom
+  k: v
+
+a.3 31 a.4 15 a.7 str b.c d tag !custom v
+name: |
+  multi
+  line
+  text
+'yes': 'yes'
+num: '12'
+empty: []
+quote: 'it''s: here'
+
+round trip equal: true
+3 documents: 1 | --- | - 2 | --- | a: 3 | 
+ok 3 true 1.0 High [1, 2]
+ok 3 true 0.5 Low []
+error 1:4: expected an integer, got "three"
+error 4:8: "Medium" is not a Level
+error 5:9: expected an integer, got "x"
+error 1:1: missing field "ratio"
+error 2:5: mapping values are not allowed here
+error 2:1: while parsing a flow sequence: expected ',' or ']', but found <stream end>
+billion laughs: 1:17: aliases expand to more than 1000000 nodes
+a small cap: 1:11: aliases expand to more than 5 nodes
+within the cap: {a: [1, 2], b: [[1, 2], [1, 2]]}
+undefined alias: 1:4: found undefined alias *nope

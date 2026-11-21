@@ -19,6 +19,7 @@ import parser;
 import util;
 import lower;
 import sbuild;
+import ccall;
 import std.io.fs;
 
 // Loc is a position in a source file: 1-based line, 1-based byte column.
@@ -601,6 +602,7 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
         a.checked = true;
         ref a.c.checkAll();
         if !a.c.hasErrors() { sbuildCheckShaders(ref a.c); }
+        if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
     }
     ref a.index();
     if a.checked && !o.force && !a.c.hasErrors() {

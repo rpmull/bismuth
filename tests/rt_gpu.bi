@@ -331,7 +331,29 @@ fn testGfxDrawGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 15 { ref t.errorf("{checks} checks passed, want 15:\n{gpu}"); }
+    if checks < 16 { ref t.errorf("{checks} checks passed, want 16:\n{gpu}"); }
+}
+
+// testGfxMoreGPU runs tests/gpu/gfxmore.bi on a headless device: compute
+// passes and storage buffers (read back and checked against the CPU),
+// vertex stages reading storage buffers, mipmaps, MSAA resolves, sampling
+// depth images, sorted passes, passes translated in parallel and GPU
+// timestamps, each printing ok or FAIL. It skips where no backend opens.
+fn testGfxMoreGPU(ref rt.Ctx c, ref rt.T t) {
+    let r = gfxRun(c, ref t, "gfxmore.bi", []);
+    if r == null { return; }
+    let out = r.out;
+    if out.startsWith("skip:") {
+        ref t.skip(out.trim());
+        return;
+    }
+    ref t.log(r.err.trim());
+    var checks = 0;
+    for line in out.split("\n") {
+        if line.startsWith("FAIL ") { ref t.errorf(line); }
+        if line.startsWith("ok ") { checks += 1; }
+    }
+    if checks < 23 { ref t.errorf("{checks} checks passed, want 23:\n{out}"); }
 }
 
 fn hexVal(u8 ch) : int {

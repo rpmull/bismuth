@@ -8,6 +8,7 @@ one that fits:
 | Typed messages | `net.listen` / `net.connect` | game state, RPC between your own programs: send structs, receive structs |
 | HTTP and WebSocket | `std.net.http`, `std.net.ws` | web APIs, dashboards, browsers, other services |
 | TLS | `std.net.tls` (also `net.tls` after `import std.net;`) | encrypting any stream |
+| SSH and SFTP | `std.net.ssh`, `std.net.ssh.sftp` | commands and terminals on other machines, tunnels, file transfer; SSH servers |
 | Byte streams and datagrams | `net.tcpConnect`, `net.tcpListen`, `net.udpBind` | your own protocols |
 | Compression | `std.io.compression.lz4` | message bodies, save files |
 | | `std.io.compression.gzip`, `.zlib`, `.deflate` | files and HTTP bodies; see [Compression and images](Compression-and-Images.md) |
@@ -126,6 +127,9 @@ fn main() : void ! http.HttpError {
 | `http.get(url)`, `head`, `delete` | one request |
 | `http.post(url, body, contentType)`, `put`, `patch` | with a body |
 | `http.send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })` | full control |
+| `http.open(req)` | returns after the response's head; read the body as it comes with `resp.reader()` |
+| `http.postJson(url, value)`, `http.getJson<T>(url)`, `resp.readJson<T>()` | JSON through `std.encoding.json` |
+| `http.upgrade(req)` | a 101 or a CONNECT: the response and the raw connection |
 | `http.Client.new()` | the same methods on a client that keeps connections alive |
 
 The client speaks HTTP/1.1 over `http://` and `https://`, reads
@@ -137,11 +141,24 @@ one turns out to be closed. Errors are `http.HttpError`: `BadUrl`,
 `Connect`, `Timeout`, `Cancelled`, `TooManyRedirects`, `BadResponse`,
 `Tls`, `Unsupported` (https without OpenSSL) and `Io`.
 
-A `Response` has `status`, `reason`, `body`, `fields` (the parsed
-`Headers`), `header(name)`, `ok()` (a 2xx status) and `url`, the final URL
-after redirects. Helpers: `http.parseUrl` (a `Url` with `resolve`,
-`hostPort`, `target` and `queryParam`), `urlEncode`, `urlDecode`,
-`parseQuery`, `formEncode` and `basicAuth`.
+Bodies stream both ways. A download goes to a file without being held in
+memory, and an upload is written as it is produced:
+
+```bismuth
+let resp = await http.open({ url: "http://host/big.iso" })?;
+let n = await resp.reader().saveTo("big.iso")?;            // or: for await c in resp.reader().chunks() { ... }
+
+let up = await http.send({ method: "PUT", url: "http://host/upload",
+    upload: http.producer(w => { for part in parts { await w.writeText(part)?; } }) })?;
+```
+
+`connectTimeout`, `timeout` (each wait) and `totalTimeout` bound a
+request; `allowRedirect: (from, to) => ...` decides each redirect;
+`maxResponseBytes` caps a body read whole. `http.SseReader.of(resp.reader())`
+reads Server-Sent Events.
+
+Helpers: `http.parseUrl`, `urlEncode`, `urlDecode`, `parseQuery`,
+`formEncode`, `basicAuth`, and `Response.ok()`.
 
 ### Server
 
@@ -186,12 +203,26 @@ For a long-running server, `await app.listen(":8080")?;` instead.
   `redirect(location, status = 302)`, `.withHeader(name, value)`.
 - **Serving**: `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`,
   or `http.serve(addr, handler)` for a single handler.
-- The server answers 400, 404, 405 (with `Allow`), 408 and 413 itself,
-  supports keep-alive and `Expect: 100-continue`, serves each connection on
-  its own task up to `maxConnections` (256), and limits bodies to
-  `maxBodyBytes` (16 MiB). Those are fields of `Server`, beside
-  `idleTimeout` and `readTimeout` (30 s each).
-  Braces in a string are written `{{` and `}}`, as in the JSON above.
+- The server answers 400, 404, 405 (with `Allow`), 408, 413, 414, 417,
+  431 and 505 itself, supports keep-alive, pipelining and
+  `Expect: 100-continue`, serves each connection on its own task up to
+  `maxConnections`, and limits requests with `maxHeaderBytes`,
+  `maxHeaders` and `maxBodyBytes`. Braces in a string are written `{{` and
+  `}}`, as in the JSON above.
+- **Middleware and nesting**: `use((req, next) => ...)` runs around every
+  request and may answer itself (auth) or wrap `next.run(req)` (logging);
+  `nest("/api", api)` mounts another server's routes;
+  `routeWith(method, pattern, { middleware, streamBody }, handler)`;
+  `fallback(handler)` replaces the 404.
+- **Typed input**: `req.queryAs<T>()`, `req.formAs<T>()` and
+  `req.readJson<T>()` fill a struct; `Response.jsonOf(status, value)`.
+- **Streaming**: `stream(method, pattern, handler)` routes read the body
+  with `req.reader()` as it arrives; `req.stream(head, w => ...)` writes a
+  response as it is produced and `req.sse(sse => ...)` sends Server-Sent
+  Events; `req.upgrade(head, s => ...)` and `req.tunnel(s => ...)` take the
+  raw connection after a 101 or a CONNECT, and `http.pipe(a, b)` joins two.
+- **Files**: `static("/assets", "./public")` serves a directory, with
+  Range requests.
 
 The client sends `Accept-Encoding: gzip` and decodes gzip bodies, so
 `resp.body` is plain text; set `Accept-Encoding` yourself to get the body
@@ -202,9 +233,10 @@ only when the client accepts gzip and the body is at least 1 KiB:
 ref app.get("/report", req => http.Response.text(200, bigReport()).gzipFor(req));
 ```
 
-Not supported yet: HTTP/2, cookies, streaming bodies (a body is read
-whole into memory), and recovering from a panic in a handler. See the
-[Roadmap](Roadmap.md).
+A handler that panics gets a 500 and the server goes on (`Server.onPanic`
+hears of it). Not supported yet: HTTP/2 and cookies. See the
+[Roadmap](Roadmap.md) and the full reference in
+[docs/stdlib.md](../docs/stdlib.md#networking).
 
 ## WebSocket
 
@@ -248,24 +280,21 @@ fn main() : void ! AppError {
 echo: hello
 ```
 
-`Socket`: `send(text)`, `sendBinary(bytes)`, `recv() : Message` (`Text` or
-`Binary`), `ping`, `close(code = 1000, reason = "")`, `isClosed`, and
-`protocol`, the subprotocol the server chose. Errors are `ws.WsError`:
-`Handshake`, `Protocol`, `Closed(code, reason)` when the peer closes,
-`TooLarge`, or a `net.NetError` or `http.HttpError`. `ws.Options` sets
-subprotocols, extra headers, a timeout, TLS options, a proxy and a maximum
-message size. The handshake's SHA-1 and base64 are in `std.crypto` and
+`Socket`: `send(text)`, `sendBinary(bytes)`, `sendFragmented`,
+`recv() : Message` (`Text` or `Binary`), `ping`, `pong`, `lastPong`,
+`close(code, reason)`, `isClosed`. `ws.Options` sets subprotocols, extra
+headers, a timeout, TLS options, a proxy, the largest message and frame,
+a fragment size for sending and `compress` (permessage-deflate);
+`websocketWith(pattern, ws.ServerOptions { ... }, handler)` does the same
+for a server. The protocol's rules are enforced (masking, UTF-8, control
+frames, close codes), each violation closing with the right code. The handshake's SHA-1 and base64 are in `std.crypto` and
 `std.encoding.base64` ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)).
 
 ## TLS
 
-TLS uses **OpenSSL, loaded at run time** the first time you use it:
-`libssl.so.3` (or `.1.1`) on Linux, Homebrew's or MacPorts'
-`libssl.3.dylib` on macOS, `libssl-3-x64.dll` (or `-1_1-`) on Windows.
-`BISMUTH_LIBSSL` and `BISMUTH_LIBCRYPTO` point at other files. Without
-OpenSSL, TLS calls return `NetError.Unsupported` and everything else keeps
-working, so a program that only *sometimes* needs TLS still starts
-everywhere.
+TLS 1.3 and 1.2 are **written in Bismuth**, client and server, on
+`std.crypto` and `std.crypto.x509`: no OpenSSL is loaded, so the same
+program works on every machine, with no library to install.
 
 ```bismuth
 let s = await net.tls.connect("example.com:443")?;      // a net.Stream, encrypted
@@ -273,18 +302,71 @@ await s.writeText("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\
 print(await s.readLine()?);
 ```
 
-- `tls.connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout })`
+- `tls.connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, timeout })`
 - `tls.client(stream, host, opts)` upgrades a connected stream (STARTTLS-style).
-- `tls.serverConfig(certFile, keyFile)` then `cfg.accept(stream, timeout = 10.s)`
-  for servers, or `app.serveTls(listener, cfg)` for HTTPS.
-- `tls.available()` and `tls.version()` report what was loaded.
+- `tls.serverConfig(certFile, keyFile)` (or `serverConfigPem`, or
+  `ServerConfig.new({ certs, resolve, alpn, clientAuth, clientRoots })`)
+  then `cfg.accept(stream)` for servers, or `app.serveTls(listener, cfg)`
+  for HTTPS. `cfg.setCertificate(...)` swaps in a renewed certificate
+  without a restart; several `certs` are picked by the client's SNI name.
+- `tls.info(stream)` tells the version, cipher suite, ALPN protocol and
+  the peer's certificates.
 
-Clients verify the certificate chain against the system CA store (honouring
-`SSL_CERT_FILE` and `SSL_CERT_DIR`) and the host name, with TLS 1.2 at
-least. **On Windows**, OpenSSL has no CA store of its own: pass `caFile` or
-set `SSL_CERT_FILE` (a Windows CA store integration is on the
-[Roadmap](Roadmap.md)). An x86-64 program on Apple Silicon needs an x86-64
-OpenSSL (Intel Homebrew in `/usr/local`).
+Clients verify the certificate chain against the operating system's trust
+store (the Linux CA bundle, the macOS keychain's anchors, the Windows ROOT
+store; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it) and the host name or
+IP address. `tls.Verifier.pinned([spkiSha256])` trusts a known key instead,
+for machines with self-signed certificates:
+
+```bismuth
+let peer = await tls.connect("mesh-7:8443", { verifier: tls.Verifier.pinned([pin]) })?;
+```
+
+Certificates for tests and private CAs can be made in code with
+`std.crypto.x509` (`selfSigned`, `issue`, `csr`); see the
+[reference](../docs/stdlib.md#tls) for everything TLS supports.
+
+## SSH and SFTP
+
+`std.net.ssh` is an SSH client and server written in Bismuth (no OpenSSL
+or libssh), and `std.net.ssh.sftp` moves files over it. They work with
+OpenSSH both ways.
+
+```bismuth
+import std.net.ssh;
+import std.net.ssh.sftp;
+
+fn main() : void ! sftp.SftpError {
+    let c = await ssh.connect("build.lan")?;                  // checked against ~/.ssh/known_hosts
+    let key = ssh.PrivateKey.load("/home/ryan/.ssh/id_ed25519")?;
+    let auth = await c.authPublicKey("ryan", key)?;
+    if !auth.success { return; }
+    let out = await c.exec("uptime")?;
+    print("{out.stdout.trim()} (exit {out.status})");
+    let files = await sftp.open(c)?;
+    for e in await files.readDir("/var/log")? { print("{e.name} {e.attrs.size}"); }
+}
+```
+
+A server takes callbacks: who may log in, and what each session does.
+
+```bismuth
+var cfg = ssh.ServerConfig.new([ssh.PrivateKey.load("host_ed25519")?]);
+let allowed = ssh.parseAuthorizedKeys(fs.readText("authorized_keys")?);
+ref cfg.onPublicKey((str user, ssh.PublicKey k) => ssh.isAuthorized(allowed, k));
+ref cfg.onSession((view ssh.Session s) => {
+    if s.mode == "subsystem" && s.command == "sftp" {
+        let ignored = await sftp.serve(s.channel, "/srv/files");
+        return;
+    }
+    let ignored = await s.channel.writeText("you ran {s.command}\n");
+});
+await ssh.serve(net.tcpListen(":2222")?, cfg)?;
+```
+
+Terminals (`requestPty`, `shell`, `resize`), port forwarding both ways,
+ssh-agent, passphrase-protected keys and the algorithms are in
+[the reference](../docs/stdlib.md#ssh).
 
 ## Byte streams, datagrams and DNS
 
@@ -321,7 +403,7 @@ fn main() : void ! net.NetError {
 
 | Type | Methods |
 |---|---|
-| `Stream` (from `tcpConnect`, `accept`, `tls.connect`) | `read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setTimeout` `setReadTimeout` `setWriteTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `isClosed` `close` |
+| `Stream` (from `tcpConnect`, `accept`, `tls.connect`) | `read` `readExact` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setTimeout` `setReadTimeout` `setWriteTimeout` `setNoDelay` `setKeepAlive` `setKeepAliveParams` `setLinger` `setRecvBufferSize` `setSendBufferSize` `setTtl` (and getters) `shutdown` `localAddr` `peerAddr` `isTls` `close` |
 | `Listener` (from `tcpListen`) | `accept(timeout)` `port` `localAddr` `close` |
 | `UdpSocket` (from `udpBind`) | `sendTo(bytes, Addr)` `recvFrom(timeout) : Datagram` (`data`, `from`) `setBroadcast` `port` `localAddr` `close` |
 | Names | `lookup(host) : List<str>` (IPv4 and IPv6), `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`) |
@@ -329,6 +411,17 @@ fn main() : void ! net.NetError {
 Errors are `net.NetError`: `BadAddress`, `Refused`, `Timeout`, `Closed`,
 `Cancelled`, `TooLarge`, `Decode`, `Io`, `Unsupported`, `NotFound` (from
 `lookup`, for a name with no address) and `Tls`.
+
+Options are set before a socket binds or connects with `SockOptions`:
+
+```bismuth
+let l = net.tcpListen(":8080", 1024, { reusePort: true, recvBuffer: 1 << 20 })?;
+let s = await net.tcpConnect("db:5432", 5.s, { keepAlive: true, keepAliveParams: { idle: 30.s, interval: 5.s, count: 4 } })?;
+```
+
+(`reuseAddr`, `reusePort`, `recvBuffer`, `sendBuffer`, `v6Only`, `noDelay`,
+`keepAlive`, `linger`, `device`, `bindAddr`, `ttl`), and
+`setRawOption(level, name, value)` reaches any other.
 
 Sockets are non-blocking underneath; every wait polls in slices of at most
 50 ms so cancellation and timeouts take effect promptly (`0.s` means no

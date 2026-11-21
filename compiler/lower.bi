@@ -85,12 +85,15 @@ struct Lfn {
     bool isMain;
     int pos;
     List<bool> orphan;
+    // tail: the if, match or block being lowered as the function's result,
+    // whose value may move a local out (nothing reads the local after)
+    int tail;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
     Lfn {
         fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
-        allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(),
+        allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
     }
 }
 
@@ -984,7 +987,9 @@ impl Lower {
             while self.gqHead < self.gqKind.len() {
                 let g = self.gqHead;
                 self.gqHead += 1;
-                if self.gqSerde[g] {
+                if self.gqSerde[g] && self.gqKind[g] != "" {
+                    lserde.genVariant(ref self, self.gqKind[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
+                } else if self.gqSerde[g] {
                     lserde.genSerde(ref self, self.gqDec[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
                 } else {
                     lcall.genGlue(ref self, self.gqKind[g], self.gqT[g], self.gqFn[g]);
