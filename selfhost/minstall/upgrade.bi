@@ -123,7 +123,7 @@ fn upgradeIn(ref UpgradeOptions u, view layout.Layout l, view str tmp, view str 
         re = osys.runCombined(argv, ref out);
         layout.say(ref u.opts, out);
     } else {
-        re = osys.runInherit(argv);
+        re = osys.runToStdout(argv);
     }
     if re != "" { return "bic {ver} install: {re}"; }
     ""

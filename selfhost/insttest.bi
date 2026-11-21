@@ -3,6 +3,7 @@
 //   insttest install|uninstall|upgrade ARGS...   bicinstall.installMain
 //   insttest version                             "bic VERSION" and printInstalled
 //   insttest fetch URL                           upgrade.fetchBytes
+//   insttest winscn LOCAL HOME SRC VARIANT       Windows install/uninstall on the in-memory registry
 //   insttest unpack ARCHIVE DIR                  upgrade.untar (.tar.gz) or unzip (.zip)
 //   insttest test [RELEASE_URL MARKER]           install/install_test.go's scenarios
 //
@@ -465,6 +466,63 @@ fn testUpgradeFromFileMirror(view str mirror, view str marker) : int {
     check(exists(marker), "the mirrored bic did not run")
 }
 
+// winScenario is install, reinstall and uninstall with Windows
+// conventions on the in-memory registry, printing the report and the
+// registry after each step (compared with a Go driver of the install
+// package doing the same).
+fn winScenario(view str local, view str home, view str src, view str variant) {
+    var o = layout.newOptions();
+    o.goos = "windows";
+    o.home = "{home}";
+    o.fakeEnv = true;
+    layout.setEnv(ref o, "LOCALAPPDATA", local);
+    layout.setEnv(ref o, "USERPROFILE", "C:\\Users\\u");
+    layout.setEnv(ref o, "SystemRoot", "C:\\Windows");
+    layout.setEnv(ref o, "ProgramFiles", "{local}/pf");
+    o.useMemReg = true;
+    o.source = "{src}";
+    o.version = "0.1.1";
+    o.capture = true;
+    if variant == "other" {
+        winreg.memSetString(ref o.memReg, "Software\\Classes\\.bi", "", "Other.bi", false);
+        winreg.memSetString(ref o.memReg, "Software\\Classes\\.bi\\OpenWithProgids", "Editor.bi", "", false);
+    } else if variant == "root" {
+        o.registryRoot = "\\Software\\T\\";
+    } else if variant == "system" {
+        o.system = true;
+    } else if variant == "prefix" {
+        o.prefix = "{local}/pfx";
+    }
+    winreg.memSetString(ref o.memReg, "Environment", "Path", "C:\\Windows;%USERPROFILE%\\go\\bin;;", true);
+    var k = 0;
+    while k < 2 {
+        let e = install.install(ref o);
+        if e != "" { print("error: {e}"); }
+        winDump(ref o);
+        k += 1;
+    }
+    let e = install.uninstall(ref o);
+    if e != "" { print("error: {e}"); }
+    winDump(ref o);
+}
+
+fn winDump(ref layout.Options o) {
+    printRaw(o.out);
+    o.out = "";
+    var ks = List<str>();
+    var ns = List<str>();
+    let pairs = "Environment|Path;Software\\T\\Environment|Path;SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment|Path;Software\\Classes\\.bi|;Software\\Classes\\.bi|Content Type;Software\\Classes\\.bi|PerceivedType;Software\\Classes\\.bi\\OpenWithProgids|Bismuth.Source;Software\\Classes\\.bi\\OpenWithProgids|Editor.bi;Software\\Classes\\Bismuth.Source|;Software\\Classes\\Bismuth.Source\\DefaultIcon|;Software\\Classes\\Bismuth.Source\\shell|;Software\\Classes\\Bismuth.Source\\shell\\open\\command|;Software\\Classes\\Bismuth.Source\\shell\\edit\\command|;Software\\Classes\\Bismuth.Source\\shell\\run|MUIVerb;Software\\Classes\\Bismuth.Source\\shell\\run\\command|;Software\\T\\Classes\\.bi|";
+    for pr in pairs.split(";") {
+        let kv = pr.split("|");
+        var v = "";
+        var x = false;
+        if winreg.memGetString(o.memReg, kv[0], kv[1], ref v, ref x) == "" {
+            print("  {kv[0]}\\{kv[1]} = {upgrade.quote(v)} {x}");
+        }
+    }
+    print("  keys [{winreg.memKeys(o.memReg, "Software").join(" ")}] [{winreg.memKeys(o.memReg, "Environment").join(" ")}]");
+}
+
 fn run(view str name, int bad) : int {
     if bad == 0 {
         print("ok   {name}");
@@ -500,6 +558,10 @@ fn main() {
             os.exit(1);
         }
         print("{b.len()} bytes: {b.sub(0, 200)}");
+        os.exit(0);
+    }
+    if cmd == "winscn" {
+        winScenario(rest[0], rest[1], rest[2], rest[3]);
         os.exit(0);
     }
     if cmd == "unpack" {

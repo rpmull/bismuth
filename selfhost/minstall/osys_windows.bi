@@ -588,12 +588,20 @@ fn runCombined(view List<str> argv, ref str out) : str {
     }
 }
 
-// runInherit runs argv with this process's streams and waits for it.
-fn runInherit(view List<str> argv) : str {
-    match process.start(argv) {
-        Ok(c) => match c.wait() {
-            Ok(st) => st.success() ? "" : exitText(st),
-            Err(e) => procErrText(e, argv[0]),
+// runToStdout runs argv with this process's stdin and stdout, its
+// stderr also going to stdout (Go's c.Stdout, c.Stderr = os.Stdout,
+// os.Stdout; the child's stderr is copied once it closes), and waits.
+fn runToStdout(view List<str> argv) : str {
+    var opts = process.Options {};
+    opts.stderr = .pipe;
+    match process.start(argv, opts) {
+        Ok(c) => {
+            let errText = c.readStderrText().or("");
+            printRaw(errText);
+            match c.wait() {
+                Ok(st) => st.success() ? "" : exitText(st),
+                Err(e) => procErrText(e, argv[0]),
+            }
         },
         Err(e) => procErrText(e, argv[0]),
     }
