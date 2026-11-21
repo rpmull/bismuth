@@ -11,7 +11,7 @@ HEAD through GET: 200 length 4 body []
 DELETE: 204
 fallback: 404 nothing at /nowhere
 query []: 200 Page { page: 1, size: 20, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 }
-query [page=3&q=hello+world&exact=yes&sort=Desc&ids=4,5,6&ratio=0.25]: 200 Page { page: 3, size: 20, q: hello world, exact: true, sort: Desc, ids: [4, 5, 6], ratio: 0.25 }
+query [page=3&q=hello+world&exact=yes&sort=Desc&ids=4,5,6&ratio=0.25]: 200 Page { page: 3, size: 20, q: "hello world", exact: true, sort: Desc, ids: [4, 5, 6], ratio: 0.25 }
 query [size=-5&q=]: 200 Page { page: 1, size: -5, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 }
 query [page=x]: 400 field "page": "x" is not an integer
 query [sort=sideways]: 400 field "sort": "sideways" is not a Sort

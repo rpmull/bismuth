@@ -861,6 +861,23 @@ fn fmtInto(ref lower.Lower L, int sb, int t, int p, int spec, bool quoted) {
         let sl = ref L.strLit("<{L.c.ty.name[v]}>");
         call2(ref L, w, sb, sl);
         return;
+    } else if k == types.T_NULLABLE && quoted {
+        // a str? or char? in a struct, enum, tuple or collection is quoted
+        // as a str or char there is (the fmt glue is the unquoted form)
+        let has = lstmt.nullHas(ref L, p, v);
+        let yes = ref L.newBlock();
+        let no = ref L.newBlock();
+        let join = ref L.newBlock();
+        ref L.branch(has, yes, no);
+        ref L.setBlock(yes);
+        fmtInto(ref L, sb, L.c.ty.elem[v], p, spec, true);
+        ref L.jump(join);
+        ref L.setBlock(no);
+        let sl = ref L.strLit("null");
+        call2(ref L, ref L.method(strbufType(ref L), "write"), sb, sl);
+        ref L.jump(join);
+        ref L.setBlock(join);
+        return;
     }
     lcall.callGlue3(ref L, "fmt", t, sb, p, spec);
 }
