@@ -295,7 +295,7 @@ fn main() {
     let msg = c.formatDiagsColor(tty);
     if msg != "" { ew(msg); }
     if c.hasErrors() {
-        ew("{c.errors} error(s)\n");
+        ew("{c.errorCount()} error(s)\n");
         os.exit(1);
     }
     if cmd == "check" { return; }
