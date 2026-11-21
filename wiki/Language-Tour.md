@@ -21,6 +21,8 @@ the [language spec](../docs/spec.md).
 - [Printing and formatting](#printing-and-formatting)
 - [Operators and protocols](#operators-and-protocols)
 - [Modules](#modules)
+- [Calling C](#calling-c)
+- [Shader stages](#shader-stages)
 - [`unsafe`](#unsafe)
 - [Naming conventions](#naming-conventions)
 
@@ -238,8 +240,8 @@ preview ryan (60 hp), still ryan (50 hp)
 after heal ryan (60 hp)
 ```
 
-Forgetting the `ref` is a compile error (`parameter p takes a reference:
-pass `ref p``), so you can always see from the calling line which of your
+Forgetting the `ref` is a compile error (`heal(player, 10)` gives
+`parameter p takes a reference: pass `ref player``), so you can always see from the calling line which of your
 variables might change. The compiler also warns when a copy parameter is
 larger than 64 bytes and suggests `view`.
 
@@ -872,6 +874,62 @@ one of your files, with dots as folders. The prelude (`List`, `Map`,
 `print`, vectors, `Shared`, tasks...) is `std.core` and always visible without
 an import. See the
 [Standard library overview](Standard-Library.md#how-imports-work).
+
+## Calling C
+
+C functions are declared with `extern c fn` and called like any other.
+`bic bindgen` writes those declarations from a header, and you check the
+result in and import it like a module, so building needs no C compiler:
+
+```bismuth
+// gfx.bi, from `bic bindgen gfx.h -o gfx.bi`
+struct Color { u8 r; u8 g; u8 b; u8 a; }
+const RED = Color { r: 230, g: 41, b: 55, a: 255 };
+@link("gfx") extern c fn InitWindow(i32 width, i32 height, str title);
+```
+
+```bismuth
+import gfx as rl;
+
+rl.InitWindow(1280, 720, "bismuth");
+
+export c fn bismuth_tick(f32 dt) { /* callable from C */ }
+```
+
+`@link("gfx")` links `libgfx.so`, `gfx.dll` or `libgfx.dylib` for the
+target. A `str` argument goes to C as a `const char*`, structs pass by
+value with the target's C convention, and functions that take or return
+raw pointers are `unsafe extern c fn`, called inside `unsafe`. See
+[C interop](C-Interop.md).
+
+## Shader stages
+
+A function marked `@vertex`, `@fragment` or `@compute(x, y, z)` is a GPU
+shader stage. It is written in a subset of the language (no strings, heap,
+closures, nullables, results, pointers, `f64`, recursion or `match` yet),
+and bic compiles it to SPIR-V, MSL and HLSL. Its parameter and result
+types are its interface, so vertex layouts and bindings come from ordinary
+structs, and it stays an ordinary function CPU code can call:
+
+```bismuth
+struct Vertex { vec2 pos; vec4 color; }                 // a vertex buffer: one attribute per field
+struct Varyings { @position vec4 pos; vec4 color; }     // the vertex stage's result
+struct Transform { mat4 mvp; }
+
+@vertex
+fn colorVs(Vertex v, @uniform Transform t) : Varyings {
+    Varyings { pos: t.mvp * vec4(v.pos, 0.0, 1.0), color: v.color }
+}
+
+@fragment
+fn colorFs(Varyings i) : vec4 { i.color }
+
+let vs = core.shader(colorVs);   // a ShaderCode, built at compile time
+```
+
+`std.gfx` builds pipelines from these `ShaderCode`s; see
+[Windows and graphics](Graphics-and-Windows.md#shaders) and
+[`docs/shaders.md`](../docs/shaders.md).
 
 ## `unsafe`
 

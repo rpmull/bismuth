@@ -529,8 +529,144 @@ fn mismatchHint(view checker.Checker c, int from, int to) : str {
     ""
 }
 
+// escapeCheck rejects a returned value that holds a lambda capturing a
+// local of the function returning it: lambdas capture by reference, so
+// the lambda would read the local after its frame is gone.
+fn escapeCheck(ref checker.Checker c, int e, int at) {
+    if e < 0 || c.cur < 0 { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 { return; }
+    let k = c.tr.kind[x];
+    if k == ast.N_LAMBDA {
+        let ctx = c.nRef3[x];
+        if ctx < 0 { return; }
+        for s in c.cxCaptures[ctx] {
+            if c.syCtx[s] == c.cur {
+                let n = c.syName[s];
+                ref c.errf(at, "this lambda captures {n} by reference and is returned, so it would outlive {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+                return;
+            }
+        }
+        return;
+    }
+    if k == ast.N_NAME {
+        let s = c.nSym[x];
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
+            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
+            if l > 0 { escapeCheck(ref c, l - 1, at); }
+        }
+        return;
+    }
+    if k == ast.N_BLOCK {
+        escapeCheck(ref c, c.tr.a[x], at);
+        return;
+    }
+    if k == ast.N_IF {
+        escapeCheck(ref c, c.tr.b[x], at);
+        escapeCheck(ref c, c.tr.c[x], at);
+        return;
+    }
+    if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
+        var i = 0;
+        while i < c.tr.count(x) {
+            let kid = c.tr.kid(x, i);
+            i += 1;
+            if k == ast.N_MATCH {
+                escapeCheck(ref c, c.tr.a[kid], at);
+            } else if k == ast.N_STRUCTLIT {
+                escapeCheck(ref c, c.tr.a[kid], at);
+            } else {
+                escapeCheck(ref c, kid, at);
+            }
+        }
+    }
+}
+
+// scopeDepth is how many scopes out from the current one local s was
+// declared (-1 when it is not visible from here).
+fn scopeDepth(view checker.Checker c, int s) : int {
+    var sc = c.scope;
+    var d = 0;
+    while sc >= 0 {
+        if c.scSyms[sc].get(c.syName[s]) == s { return d; }
+        if sc == c.scParent[sc] { break; }
+        sc = c.scParent[sc];
+        d += 1;
+    }
+    -1
+}
+
+// holdsType reports whether a value of type t can hold a value of type
+// want: t itself, or through fields, elements, payloads and pointers (a
+// List<T> holds T through its data pointer).
+fn holdsType(ref checker.Checker c, int t, int want, int depth) : bool {
+    if t < 0 || depth > 8 { return false; }
+    if t == want { return true; }
+    let k = c.ty.kind[t];
+    // function types are not all interned: compare them by what they are
+    if k == types.T_FUNC { return c.ty.kind[want] == types.T_FUNC && c.typeStr(t) == c.typeStr(want); }
+    if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT {
+        return holdsType(ref c, c.ty.elem[t], want, depth + 1);
+    }
+    if k == types.T_STRUCT {
+        // an instance's fields are filled in when it is first resolved
+        ref c.resolveStruct(t);
+        let fs = c.ty.sFields[c.ty.info[t]];
+        for f in fs {
+            if holdsType(ref c, c.ty.fType[f], want, depth + 1) { return true; }
+        }
+        return false;
+    }
+    if k == types.T_ENUM {
+        let vs = c.ty.eVariants[c.ty.info[t]];
+        for v in vs {
+            let fs = c.ty.vFields[v];
+            for f in fs {
+                if holdsType(ref c, c.ty.fType[f], want, depth + 1) { return true; }
+            }
+        }
+    }
+    false
+}
+
+// storeCheck rejects storing a lambda e (or a local holding one) into the
+// variable root, of type into (by assignment or a mutating method call),
+// when the lambda captures a local declared in a scope inside root's and
+// into can hold it: lambdas capture by reference, so the stored lambda
+// would read the local after its scope ended (a loop body's local, shared
+// by every lambda stored from it).
+fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
+    if e < 0 || root < 0 || c.cur < 0 || c.syKind[root] != checker.S_VAR { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 { return; }
+    let k = c.tr.kind[x];
+    if k == ast.N_NAME {
+        let s = c.nSym[x];
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
+            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
+            if l > 0 { storeCheck(ref c, l - 1, root, at, into); }
+        }
+        return;
+    }
+    if k != ast.N_LAMBDA { return; }
+    let ctx = c.nRef3[x];
+    if ctx < 0 || !holdsType(ref c, into, c.nT[x], 0) { return; }
+    let dr = scopeDepth(c, root);
+    if dr < 0 { return; }
+    for s in c.cxCaptures[ctx] {
+        if c.syCtx[s] != c.cur { continue; }
+        let ds = scopeDepth(c, s);
+        if ds >= 0 && ds < dr {
+            let n = c.syName[s];
+            ref c.errf(at, "this lambda captures {n} by reference and is stored in {c.syName[root]}, which outlives {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+            return;
+        }
+    }
+}
+
 // coerceReturn coerces a returned value to the function's return type.
 fn coerceReturn(ref checker.Checker c, int e, int ret) {
+    escapeCheck(ref c, e, e);
     let et = c.nT[e];
     if ret == types.K_VOID {
         if et >= 0 && et != types.K_VOID && et != types.K_NEVER {
@@ -608,6 +744,7 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     }
     if sk == checker.S_FUNC {
         let fd = c.syFn[s];
+        cstmt.stateSet(ref c, "cexpr:fnval{fd}", 1);
         var inst = -1;
         if c.typeParamCount(fd) > 0 {
             if want < 0 || c.ty.kind[want] != types.T_FUNC {
@@ -865,6 +1002,7 @@ fn moduleMember(ref checker.Checker c, int m, int mod, int want) : int {
     }
     if sk == checker.S_FUNC {
         let fd = c.syFn[s];
+        cstmt.stateSet(ref c, "cexpr:fnval{fd}", 1);
         if c.typeParamCount(fd) > 0 {
             ref c.errf(m, "generic function {c.mName[mod]}.{name} must be called");
             return types.K_VOID;
@@ -1102,7 +1240,12 @@ fn pickSlot(ref checker.Checker c, int xt, int ix) : int {
 }
 
 fn checkIntArg(ref checker.Checker c, int e) {
-    let t = check(ref c, e, types.K_I64);
+    var t = check(ref c, e, types.K_I64);
+    if t == types.K_UINT {
+        // an untyped constant expression (N - 1 for a const N) is an int
+        setLitType(ref c, e, types.K_I64);
+        t = types.K_I64;
+    }
     if !c.ty.isInt(t) {
         ref c.errf(e, "index must be an integer, got {c.typeStr(t)}");
         return;
@@ -1267,8 +1410,11 @@ fn operandWant(ref checker.Checker c, int other, int op, bool otherIsRight) : in
 fn binaryResult(ref checker.Checker c, int op, int le, int re, int lt0, int rt0, int p, int b) : int {
     var lt = lt0;
     var rt = rt0;
-    // null comparisons
+    // null comparisons (a null literal typed by the other side counts:
+    // it is what makes `f == null` work for a nullable function value)
     if op == lexer.P_EQ || op == lexer.P_NE {
+        if le >= 0 && c.tr.kind[le] == ast.N_NULL && c.ty.kind[rt] == types.T_NULLABLE { lt = types.K_NULL; }
+        if re >= 0 && c.tr.kind[re] == ast.N_NULL && c.ty.kind[lt] == types.T_NULLABLE { rt = types.K_NULL; }
         if lt == types.K_NULL || rt == types.K_NULL {
             var other = lt;
             var oe = le;
@@ -1465,10 +1611,22 @@ fn needsEqGlue(view checker.Checker c, int t) : bool {
     true
 }
 
+fn isListT(view checker.Checker c, int t) : bool {
+    c.ty.kind[t] == types.T_STRUCT && c.listDecl >= 0 && c.ty.sDecl[c.ty.info[t]] == c.listDecl && c.ty.ll[t] == 1
+}
+
+fn isMapT(view checker.Checker c, int t) : bool {
+    c.ty.kind[t] == types.T_STRUCT && c.mapDecl >= 0 && c.ty.sDecl[c.ty.info[t]] == c.mapDecl && c.ty.ll[t] == 2
+}
+
 fn hasEq(ref checker.Checker c, int t) : bool {
     let k = c.ty.kind[t];
     if k == types.T_PRIM { return t != types.K_VOID; }
     if k == types.T_STRUCT {
+        // a List compares its elements
+        if isListT(c, t) { return hasEq(ref c, c.ty.listAt(t, 0)); }
+        // a Map compares its entries (keys already need ==)
+        if isMapT(c, t) { return hasEq(ref c, c.ty.listAt(t, 1)); }
         ref c.resolveStruct(t);
         let fs = c.ty.sFields[c.ty.info[t]];
         for f in fs {

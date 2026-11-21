@@ -195,9 +195,10 @@ Weapon { name: "great axe", damage: 60, range: 1.5, twoHanded: true }
   uninitialized memory. There's no default constructor either: the closest
   thing is giving every field a default and writing `Weapon {}`.
 - A static function named `new` is only a convention (the standard library
-  uses it: `StrBuf.new()`, `http.Server.new()`), and you can have several
-  with different names (`Weapon.fromConfig(...)`, `Player.guest()`) since
-  there's no overloading.
+  uses it: `StrBuf.new()`, `http.Server.new()`). You can have several,
+  with different names (`Weapon.fromConfig(...)`, `Player.guest()`) or
+  overloaded by their parameters, as `vec3.new(f32)` and
+  `vec3.new(f32, f32, f32)` are.
 - Printing a struct (`"{dagger}"`), comparing two with `==` and hashing
   them work automatically, with no code to write.
 
@@ -314,7 +315,9 @@ ryan has 500
 - Everything in the same file can see private members. That's like every
   function in the file being a `friend`, so keep a type and the code that
   maintains its invariants together.
-- There's no `protected`, since there's no inheritance.
+- There's no `protected`. A struct that extends another gets no extra
+  access: in another file, the base's `priv` fields are as hidden from it
+  as from any other code.
 - `priv fn` hides a function from other files, at the top level of a file
   and on a **method** or static function inside an `impl` block:
   `a.audit()` from another file is an error (`Account.audit is private to
@@ -678,7 +681,8 @@ popped second, 1 left
   clear error at the call site instead of deep inside the body. The
   available constraints are a fixed set: `Int`, `Float`, `Num`, `Ord`
   (numbers, `char`, `str`), `Eq`, `Hash`, `Vec` and `Copy` (no `drop`
-  needed). Note that `Ord` doesn't accept your own structs even when they
+  needed), or a struct name, which accepts that struct and the structs
+  extending it. Note that `Ord` doesn't accept your own structs even when they
   define `opCmp`; leave the parameter unconstrained to compare them.
 - There are no user-defined concepts or interfaces, no specialization,
   no variadic templates and no non-type template parameters yet.
@@ -738,10 +742,12 @@ the type's size or layout.
   makes you check it.
 - **No exceptions.** Fallible functions return `T ! E`, and `?` passes the
   error up. See [Errors and nulls](Language-Tour.md#errors-and-nulls).
-- **No function overloading.** Two functions with the same name are an
-  error (`f is already declared`). Use default and named arguments
-  (`fn spawn(vec3 at, int count = 1)`, `spawn(p, count: 3)`) or different
-  names.
+- **No overloading of free functions.** Two top-level functions with the
+  same name are an error (`f is already declared`). Use default and named
+  arguments (`fn spawn(vec3 at, int count = 1)`, `spawn(p, count: 3)`) or
+  different names. Methods and static functions of a type can be
+  overloaded by their parameters (`vec3.new(f32)`, `vec3.new(f32, f32,
+  f32)`), except virtual methods.
 - **No header files, no forward declarations.** Functions and types can be
   used before they're defined, in any order. A module is one file.
 - **References can't be stored.** `ref` and `view` exist only as

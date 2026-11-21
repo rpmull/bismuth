@@ -96,6 +96,13 @@ fn addrString(view Addr a) : str {
 }
 
 fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError unsafe {
+    if core.inTask() {
+        let r = core.waitIo(int(fd), false, timeoutMs >= 0 ? core.nowNanos() + timeoutMs * 1000000 : 0);
+        if r == core.WAKE_OK { return true; }
+        if r == core.WAKE_TIMEOUT { return false; }
+        if r == core.WAKE_CANCEL { return NetError.Cancelled; }
+        if r == core.WAKE_CLOSED { return NetError.Closed; }
+    }
     var [2]int pfd;
     pollSet(mem.cast<u8>(mem.addr(pfd)), 0, fd);
     var waited = 0;
@@ -877,12 +884,20 @@ async fn lookup(str host) : List<str> ! NetError unsafe {
 }
 
 // waitFd waits until fd is readable (write false) or writable, for at most
-// timeoutNs nanoseconds (0: no limit), polling in slices of at most 50 ms
-// so that a cancelled task stops waiting.
+// timeoutNs nanoseconds (0: no limit). A task waits in the scheduler's
+// poller, so the thread runs other tasks meanwhile; other threads poll in
+// slices of at most 50 ms.
 fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
+    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
+    if core.inTask() {
+        let r = core.waitIo(int(fd), write, deadline);
+        if r == core.WAKE_OK { return; }
+        if r == core.WAKE_TIMEOUT { return NetError.Timeout; }
+        if r == core.WAKE_CANCEL { return NetError.Cancelled; }
+        if r == core.WAKE_CLOSED { return NetError.Closed; }
+    }
     var [2]int pfd; // a pollfd, or a WSAPOLLFD (16 bytes)
     let fds = mem.cast<u8>(mem.addr(pfd));
-    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
     loop {
         if core.taskCancelled() { return NetError.Cancelled; }
         var slice = 50;

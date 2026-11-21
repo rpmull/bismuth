@@ -1,0 +1,66 @@
+== formatted
+empty
+  contents: \e[?25h\e[m\e[H\e[J
+  state:    \e[?25l\e[m\e[H\e[J\e[?25h
+  replayed: contents true, state true
+text, colors and a cursor
+  contents: \e[?25h\e[m\e[H\e[Jab \e[1;31mred\e[2H\e[22;39;44m  \e[m x\e[4mu\e[4D
+  state:    \e[?25l\e[m\e[H\e[Jab \e[1;31mred\e[2H\e[22;39;44m  \e[m x\e[4mu\e[4D\e[?25h
+  replayed: contents true, state true
+background-only cells
+  contents: \e[?25h\e[m\e[H\e[J\e[42m\e[2X\e[2C\e[41m\e[3X\e[3C\e[42m\e[K\e[3D\e[m
+  state:    \e[?25l\e[m\e[H\e[J\e[42m\e[2X\e[2C\e[41m\e[3X\e[3C\e[42m\e[K\e[3D\e[m\e[?25h
+  replayed: contents true, state true
+wrapped rows draw through the margin
+  contents: \e[?25h\e[m\e[H\e[Jabcdefgh
+  state:    \e[?25l\e[m\e[H\e[Jabcdefgh\e[?25h
+  replayed: contents true, state true
+a wide character that did not fit
+  contents: \e[?25h\e[m\e[H\e[Jabcd 日本
+  state:    \e[?25l\e[m\e[H\e[Jabcd 日本\e[?25h
+  replayed: contents true, state true
+wrap pending at the end
+  contents: \e[?25h\e[m\e[H\e[Jabcde
+  state:    \e[?25l\e[m\e[H\e[Jabcde\e[?25h
+  replayed: contents true, state true
+wrap pending after a wide character
+  contents: \e[?25h\e[m\e[H\e[Jab日
+  state:    \e[?25l\e[m\e[H\e[Jab日\e[?25h
+  replayed: contents true, state true
+combining marks and 256/truecolor
+  contents: \e[?25h\e[m\e[H\e[Jé\e[38;5;100mx\e[48;2;1;2;3my\e[m
+  state:    \e[?25l\e[m\e[H\e[Jé\e[38;5;100mx\e[48;2;1;2;3my\e[m\e[?25h
+  replayed: contents true, state true
+hidden cursor, pen left set
+  contents: \e[?25l\e[m\e[H\e[J\e[3;35m
+  state:    \e[?25l\e[m\e[H\e[J\e[3;35m
+  replayed: contents true, state true
+region, origin mode, tabs, saved cursor, modes, title
+  contents: \e[?25h\e[m\e[H\e[J\e[3;2Hx
+  state:    \e[?25l\e[m\e[H\e[J\e[3;2Hx\e[2;4r\e[1;5H\eH\e[4C\e[g\e[8C\e[g\e[2;3H\e[1m\e7\e[?6h\e[2;3H\e[4h\e[?7l\e[4 q\e[m\e(0\e=\e[?1h\e[?2004h\e[?1002h\e[?1006h\e]1;I^G\e]2;T^G\e[?25h
+  replayed: contents true, state true
+alternate screen over the primary one
+  contents: \e[?25h\e[m\e[H\e[J\e[3Halt
+  state:    \e[?25l\e[m\e[H\e[Jmain\e[2;3H\e[?1049h\e[3Halt\e[?25h
+  replayed: contents true, state true
+== diffs
+unchanged: '' ''
+one cell: \e[1;2Ha
+the copy did not change: 'hello' now 'hallo'
+erase, color: \e[2H\e[31mX\e[m\e[K\e[3;8H\e[43m\e[2X\e[m
+scrolled: \e[1H\e[K\e[2H\e[K\e[3;8H\e[K^M
+modes, title, bell, region: \e[2;3r\e[1H\e[?2004h\e]2;new^G^G\e[?25l
+to the alternate screen: \e[?25l\e[m\e[r\e[?6l\e[4l\e[20l\e[?7h\e[?5l\e(B\e)B^O\e[m\e[H\e[J\e[?1049hfull\e[2;3r\e[1;5H
+resized: \e[?25l\e[m\e[H\e[Jfull
+six stateDiffs in a row keep the client in step: true
+
+total 0
+ok 日本語 truecolor
+abcdefghijklmnopqrst
+uvwxyz───end
+== pieces
+input modes: \e=\e[?1h\e[?2004h\e[?1004h\e[?1003h\e[?1015h
+title: \e]0;same^G
+input mode diff: \e>\e[?1l\e[?1003l\e[?1000h\e[?1015l
+title diff: \e]1;icon^G
+bells diff: ^G\eg

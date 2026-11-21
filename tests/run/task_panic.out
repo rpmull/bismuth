@@ -1,0 +1,4 @@
+ok: 20, bad panicked: index 7 out of range for length 3
+ok panicked: no
+awaiting it: awaited task panicked: index 7 out of range for length 3
+panics: 25 of 100
