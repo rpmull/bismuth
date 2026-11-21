@@ -7,6 +7,7 @@
 // The options are those Go's bic gives the backend for the level (see
 // cmd/bic/codegen.go): frame pointers at -O0 and -O1. -mir prints each
 // function's machine IR after register allocation.
+import minstall.osys;
 import checker;
 import sbuild;
 import lower;
@@ -86,7 +87,8 @@ fn main() {
     opts.framePointer = g || level <= 1;
     opts.debugInfo = g;
     opts.os = target;
-    opts.compDir = os.env("PWD") ?? "";
+    var wderr = "";
+    opts.compDir = osys.getwd(ref wderr);
     opts.name = basename(files[1]);
     opts.dumpMIR = dump;
     var out = files[1];

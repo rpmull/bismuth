@@ -3,6 +3,7 @@
 // backend. Until it replaces bic.bi (the subset compiler that keeps the
 // bootstrap fixed point) it is built as its own program.
 
+import minstall.fpath;
 import util;
 import ast;
 import checker;
@@ -407,10 +408,10 @@ fn die(view str msg) : never {
 }
 
 fn absDir(view str d) : str {
-    if d.startsWith("/") { return "{d}"; }
-    let wd = os.env("PWD") ?? ".";
-    if d == "." { return wd; }
-    "{wd}/{d}"
+    var err = "";
+    let a = fpath.abs(d, ref err);
+    if err != "" { return "{d}"; }
+    a
 }
 
 extern c fn getpid() : i32;

@@ -11,6 +11,7 @@
 // which lowering reads. A generic function's body is cloned per instance,
 // as in Go, so annotations are per node.
 
+import minstall.fpath;
 import std.io.fs;
 import std.os;
 import util;
@@ -3064,15 +3065,12 @@ impl Checker {
 }
 
 // absDir is Go's filepath.Abs of a directory: joined to the working
-// directory ($PWD, as os.Getwd prefers) and cleaned.
+// directory (os.Getwd: $PWD when it names it) and cleaned.
 fn absDir(view str dir) : str {
-    var full = "{dir}";
-    if !dir.startsWith("/") {
-        let wd = os.env("PWD") ?? "";
-        if wd == "" { return dir; }
-        full = "{wd}/{dir}";
-    }
-    cleanPath(full)
+    var err = "";
+    let a = fpath.abs(dir, ref err);
+    if err != "" { return "{dir}"; }
+    a
 }
 
 // cleanPath is Go's filepath.Clean of an absolute path.

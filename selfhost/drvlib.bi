@@ -3,6 +3,8 @@
 // and of writeExe), as a module so the unit tests (tests/tool_*.bi) can
 // reach them; driver.bi is the command line around them.
 
+import minstall.fpath;
+import minstall.osys;
 import util;
 import checker;
 import compat;
@@ -219,7 +221,8 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
     opts.arch = arch;
     opts.name = baseName(path);
     opts.gui = gui;
-    opts.compDir = os.env("PWD") ?? "";
+    var wderr = "";
+    opts.compDir = osys.getwd(ref wderr);
     var err = "";
     var hasBundle = false;
     var bnd = app.appBundle(app.noAppFlags(), "", ref err);
@@ -280,7 +283,8 @@ fn lastDotOf(view str p) : int {
 }
 
 fn absPath(view str p) : str {
-    if p.startsWith("/") { return "{p}"; }
-    let wd = os.env("PWD") ?? ".";
-    checker.cleanPath("{wd}/{p}")
+    var err = "";
+    let a = fpath.abs(p, ref err);
+    if err != "" { return "{p}"; }
+    a
 }

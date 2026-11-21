@@ -8,6 +8,7 @@
 // target. The output is meant to be checked in: building with it needs no
 // C compiler, and it is the same on every build machine.
 
+import minstall.osys;
 import cimport;
 import checker;
 import util;
@@ -80,7 +81,8 @@ fn bindgen(view BindgenOptions o, ref List<str> notes, ref str err) : str {
 // absPath is filepath.Abs.
 fn absPath(view str p) : str {
     if cimport.isAbs(p) { return cimport.pathClean(p); }
-    let wd = os.env("PWD") ?? "";
+    var err = "";
+    let wd = osys.getwd(ref err);
     cimport.pathJoin(wd, p)
 }
 
