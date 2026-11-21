@@ -225,6 +225,8 @@ let byHp  = players.sortBy((a, b) => a.hp < b.hp);
 let log   = (str msg) => { print("[game] {msg}"); };
 ```
 
+A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, or inside a struct, list or tuple literal) is an error. Pass such values to the lambda as parameters, or keep them in a `Shared`.
+
 ### Methods
 
 Methods are written in the struct's body, after or among its fields, or in an `impl` block of the type (which is how methods are added to enums, to types from other modules, and to every instance of a generic type at once). The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A function without a receiver is a static function, called on the type (`Counter.make(5)`). A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
@@ -316,6 +318,10 @@ enum Shape {
 }
 ```
 
+### Loops over iterators
+
+`for x in it` works on any value with `next(ref self) : T?` (or an `iter()` that returns one) and runs until `next` returns null. When `it` is a `var` (or a `ref` parameter) the loop advances that variable itself, so whatever the iterator records while running is there after the loop and a `break` leaves it where it stopped; over any other expression it iterates a copy.
+
 ### Match
 
 `match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.
@@ -334,6 +340,8 @@ let label = match hp {
     _       => "ok",
 };
 ```
+
+A plain name in a pattern binds the value, unless it names a constant (`MAX`, or `mod.MAX`): then the arm compares against the constant's value, as a literal does.
 
 Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
 
@@ -500,6 +508,8 @@ let task = spawn fetchScores("torus:7777");      // runs in the background
 let (a, b) = await all(fetchScores("a"), fetchScores("b"))?;
 let first  = await race(timeout(2.s), task);
 ```
+
+An async method that changes its receiver is awaited with the receiver marked: `await ref conn.read()`.
 
 `spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
 

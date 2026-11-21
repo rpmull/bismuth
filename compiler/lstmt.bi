@@ -368,7 +368,9 @@ fn returnExpr(ref lower.Lower L, int e) {
             return;
         }
         let mk = stmtBegin(ref L);
+        L.fs.tail = unparenTail(L, e);
         lexpr.storeMoveLocal(ref L, L.fs.sret, e);
+        L.fs.tail = -1;
         stmtEnd(ref L, mk, false);
         exitTo(ref L, 0);
         ret(ref L, -1);
@@ -571,6 +573,8 @@ fn exprStmt(ref lower.Lower L, int e) {
 
 // blockInto lowers a block; if dst >= 0 its tail value is moved there.
 fn blockInto(ref lower.Lower L, int b, int dst) {
+    let isTail = L.fs.tail == b;
+    L.fs.tail = -1;
     pushFrame(ref L, lower.FR_SCOPE);
     var i = 0;
     while i < L.c.tr.count(b) {
@@ -581,7 +585,9 @@ fn blockInto(ref lower.Lower L, int b, int dst) {
     if tail >= 0 {
         if dst >= 0 && L.c.tyOf(tail) != types.K_NEVER && L.c.finalType(tail) != types.K_VOID {
             let mk = stmtBegin(ref L);
-            lexpr.storeMoveLocal(ref L, dst, tail);
+            if isTail { L.fs.tail = unparenTail(L, tail); }
+            lexpr.storeMoveLocalIf(ref L, dst, tail, isTail);
+            L.fs.tail = -1;
             stmtEnd(ref L, mk, false);
         } else {
             exprStmt(ref L, tail);
@@ -601,7 +607,16 @@ fn branchInto(ref lower.Lower L, int b, int dst) {
     blockInto(ref L, b, dst);
 }
 
+// unparenTail is e without the parentheses around it.
+fn unparenTail(view lower.Lower L, int e) : int {
+    var x = e;
+    while L.c.tr.kind[x] == ast.N_PAREN && L.c.conv(x) < 0 { x = L.c.tr.a[x]; }
+    x
+}
+
 fn ifInto(ref lower.Lower L, int v, int dst) {
+    let isTail = L.fs.tail == v;
+    L.fs.tail = -1;
     let mk = stmtBegin(ref L);
     let c = lexpr.scalar(ref L, L.c.tr.a[v]);
     stmtEnd(ref L, mk, false);
@@ -610,12 +625,16 @@ fn ifInto(ref lower.Lower L, int v, int dst) {
     let join = ref L.newBlock();
     ref L.branch(c, thenB, elseB);
     ref L.setBlock(thenB);
+    if isTail { L.fs.tail = L.c.tr.b[v]; }
     branchInto(ref L, L.c.tr.b[v], dst);
+    L.fs.tail = -1;
     ref L.jump(join);
     ref L.setBlock(elseB);
     let el = L.c.tr.c[v];
     if el >= 0 {
+        if isTail { L.fs.tail = el; }
         if L.c.tr.kind[el] == ast.N_BLOCK { branchInto(ref L, el, dst); } else if L.c.tr.kind[el] == ast.N_IF { ifInto(ref L, el, dst); }
+        L.fs.tail = -1;
     }
     ref L.jump(join);
     ref L.setBlock(join);
@@ -700,7 +719,9 @@ fn forColl(ref lower.Lower L, int x) : int {
     } else {
         coll = lexpr.placeOfLval(ref L, lv, L.c.finalType(x));
     }
-    stmtEnd(ref L, mk, false);
+    // the collection may point into temporaries of its expression (a Slice
+    // of a list f() returned), so they live until the loop ends
+    stmtEnd(ref L, mk, true);
     coll
 }
 
@@ -842,7 +863,8 @@ fn forStmt(ref lower.Lower L, int v) {
         let iterFn = if nl.len() > 1 { nl[1] } else { -1 };
         var itT = L.c.tyOf(x);
         if iterFn >= 0 { itT = L.c.fiRet[iterFn]; }
-        let itSlot = ref L.allocaT(itT);
+        let inPlace = iterFn < 0 && L.c.hasFlag(v, checker.NF_INPLACE);
+        let itSlot = if inPlace { lexpr.addrOf(ref L, x) } else { ref L.allocaT(itT) };
         // the iterator may point into temporaries of its expression, so they
         // are dropped when the loop ends, after the iterator
         let mk = stmtBegin(ref L);
@@ -851,11 +873,11 @@ fn forStmt(ref lower.Lower L, int v) {
             ref args.push(lexpr.argVal(ref L, x, L.c.tr.c[L.c.fiDecl[iterFn]], L.c.fiSelf[iterFn]));
             let r = lcall.callFiVals(ref L, iterFn, args);
             lexpr.moveInto(ref L, itSlot, r, itT);
-        } else {
+        } else if !inPlace {
             lexpr.storeMove(ref L, itSlot, x);
         }
         stmtEnd(ref L, mk, true);
-        addDrop(ref L, itSlot, itT);
+        if !inPlace { addDrop(ref L, itSlot, itT); }
         let head = ref L.newBlock();
         ref L.jump(head);
         ref L.setBlock(head);
