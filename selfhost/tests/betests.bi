@@ -11,6 +11,13 @@ import tests.be_misc;
 import tests.be_ops;
 import tests.be_fold;
 import tests.be_div;
+import tests.be_fuzz;
+import tests.be_bench;
+import tests.be_optcross;
+import tests.be_scale;
+import tests.be_abi;
+import tests.be_aapcs;
+import tests.be_arm64;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -39,6 +46,16 @@ fn register(ref t.Suite s) {
     ref s.add("TestShiftOperands");
     ref s.add("TestRotates");
     ref s.add("TestDivByConst");
+    ref s.add("TestRandomPrograms");
+    ref s.add("TestBenchSieve");
+    ref s.add("TestBenchNbody");
+    ref s.add("TestOptCross");
+    ref s.add("TestOptCrossRandom");
+    ref s.add("TestLargeFunctionCompileTime");
+    ref s.add("TestCStructABI");
+    ref s.add("TestCStructABIAAPCS");
+    ref s.add("TestARM64");
+    ref s.add("TestARM64Unsupported");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -70,6 +87,16 @@ fn run(str name, ref t.T tt) : bool {
         "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),
+        "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
+        "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
+        "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
+        "TestOptCross" => be_optcross.TestOptCross(ref tt),
+        "TestOptCrossRandom" => be_optcross.TestOptCrossRandom(ref tt),
+        "TestLargeFunctionCompileTime" => be_scale.TestLargeFunctionCompileTime(ref tt),
+        "TestCStructABI" => be_abi.TestCStructABI(ref tt),
+        "TestCStructABIAAPCS" => be_aapcs.TestCStructABIAAPCS(ref tt),
+        "TestARM64" => be_arm64.TestARM64(ref tt),
+        "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
         _ => { return false; },
     }
     true
