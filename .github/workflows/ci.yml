@@ -60,8 +60,6 @@ jobs:
         run: cd compiler && ../bic run --no-lint unittest.bi
       - name: compiler tests
         run: ./bic run tests/runner.bi -- --bic ./bic
-      - name: static C tests, verbose (temporary)
-        run: ./bic run tests/runner.bi -- --bic ./bic -v -run 'TestStatic|TestSqliteBundled|TestOpenH264'
       - name: programs, native
         run: for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
       # builds examples/window everywhere; runs it under Xvfb (X11) and a
@@ -170,7 +168,6 @@ jobs:
       - name: compiler tests, native
         run: |
           (cd compiler && ../bic run --no-lint unittest.bi)
-          ./bic run tests/runner.bi -- --bic ./bic -v -run 'TestStatic|TestSqliteBundled|TestOpenH264'
           ./bic run tests/runner.bi -- --bic ./bic
   macos:
     needs: linux
