@@ -171,6 +171,7 @@ struct Types {
     List<int> rDecl;
     List<str> rCKind;
     List<List<int>> rFields;
+    List<str> rQual;        // a C named type's display name (alias.Name)
 
     // virtual slots and implementations
     List<str> slName;
@@ -198,7 +199,7 @@ fn newTypes() : Types {
         eIsResult: List<bool>(),
         vName: List<str>(), vIndex: List<int>(), vFields: List<List<int>>(), vFrom: List<int>(), vEnum: List<int>(),
         rLo: List<int>(), rHi: List<int>(), rFLo: List<f64>(), rFHi: List<f64>(), rIsF: List<bool>(), rMod: List<int>(), rDecl: List<int>(),
-        rCKind: List<str>(), rFields: List<List<int>>(),
+        rCKind: List<str>(), rFields: List<List<int>>(), rQual: List<str>(),
         slName: List<str>(), slIndex: List<int>(), slDecl: List<int>(), slOwner: List<int>(), viFn: List<int>(), viOwner: List<int>(),
         tparamCount: 0,
     };
@@ -435,6 +436,7 @@ impl Types {
         ref self.rDecl.push(decl);
         ref self.rCKind.push("");
         ref self.rFields.push(List<int>());
+        ref self.rQual.push("");
         id
     }
 
@@ -589,6 +591,7 @@ impl Types {
         let k = self.kind[t];
         if k == T_PRIM { return primName(t); }
         if k == T_STRUCT || k == T_RANGED || k == T_DISTINCT { return self.name[t]; }
+        if k == T_CNAMED && self.rQual[self.info[t]] != "" { return self.rQual[self.info[t]]; }
         if k == T_ENUM {
             if self.eIsResult[self.info[t]] && self.ll[t] == 2 { return "{self.show(self.listAt(t, 0))} ! {self.show(self.listAt(t, 1))}"; }
             return self.name[t];

@@ -1325,6 +1325,7 @@ fn mapTypedef(ref checker.Checker c, int cm, str name, int depth) : int {
 fn newCNamed(ref checker.Checker c, int cm, str name, str kind, int under) : int {
     let nt = ref c.ty.newRanged(types.T_CNAMED, name, under, cm, -1);
     c.ty.rCKind[c.ty.info[nt]] = kind;
+    c.ty.rQual[c.ty.info[nt]] = "{c.cst.mods[cm].alias}.{name}";
     nt
 }
 
