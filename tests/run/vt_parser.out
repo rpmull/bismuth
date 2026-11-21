@@ -1,0 +1,39 @@
+== text and controls
+"hello" X13 X10 X9 "A" X7 
+"ab" 
+== CSI
+CSI( m) CSI(1;31 m) CSI(0;5 H) CSI(38;2;10;20;30 m) 
+CSI(38:2:0:10:20:30 m) CSI(4:3 m) CSI(58:5:9 m) 
+CSI(?1049 h) CSI(> c) CSI(=1 c) CSI(?25;1000 l) 
+CSI( ! p) CSI(2   q) CSI(1 $ p) 
+CSI(65535 m) CSI(1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21;22;23;24;25;26;27;28;29;30;31;32 m) 
+== malformed CSI is ignored to its final byte
+"XY" (state 4)
+== controls inside a sequence run, the sequence goes on
+X10 CSI(12 H) 
+== ESC
+ESC(7) ESC(8) ESC((0) ESC()B) ESC(#8) ESC(c) ESC(%G) 
+== OSC, ended by BEL or ST; ST's ESC \ also dispatches ESC \
+OSC(0;title one) OSC(2;two) ESC(\) "x" 
+OSC(2;tabhere) 
+OSC(2;日本) 
+== DCS passthrough, SOS/PM/APC ignored
+DCS(1 $ q) PUT(m) UNHOOK ESC(\) DCS( q) PUT(#0;2;0;0;0) UNHOOK ESC(\) 
+ESC(\) ESC(\) ESC(\) "ok" 
+== CAN and SUB cancel; ESC restarts
+X24 "x" X26 "y" DCS( q) PUT() UNHOOK "z" CSI(2 J) "w" 
+== cut off at the end
+(state 4)
+== UTF-8
+41 E9 65E5 1F600 
+overlong       FFFD FFFD FFFD FFFD FFFD FFFD FFFD FFFD FFFD 
+surrogate      FFFD FFFD FFFD FFFD FFFD FFFD 
+too large      FFFD FFFD FFFD FFFD FFFD FFFD 
+lone cont      FFFD FFFD 41 
+truncated      FFFD 41 FFFD 42 
+cut by ESC     FFFD csim 43 
+cut by control FFFD ctl10 
+limits         80 7FF 800 FFFF 10000 10FFFF 
+invalid bytes  FFFD FFFD FFFD FFFD 
+unfinished     (mid-character)
+print 65E5 csi 31m

@@ -1,0 +1,53 @@
+pid: ok
+getpgid: ok
+getsid: ok
+setpgid: ok
+setsid refused for a group leader: ok
+killpg 0: ok
+kill 0: ok
+processExists: ok
+kill ESRCH: ok
+kill: No such process (errno 3)
+signal numbers: ok
+userById: ok
+userByName: ok
+userName: ok
+no such user: ok
+ids: ok
+uname: ok
+uname nodename: ok
+getrlimit: ok
+raiseNofileLimit: ok
+setrlimit: ok
+getrlimit core: ok
+statvfs: ok
+statvfs missing: ok
+statvfs /no/such/dir: No such file or directory (errno 2)
+sysinfo: ok
+loadavg: ok
+uptime: ok
+TUNSETIFF 400454ca
+TUNGETIFF 800454d2
+io 5401 iowr c0685600 ioc bfff0102
+iocDir/iocSize: ok
+ioctl FIONREAD: ok
+ioctlWith refuses an unsized request: ok
+ioctlWith refuses a size mismatch: ok
+ioctlWith passes the call on: ok
+waitReadable ready: ok
+waitReadable timeout: ok
+lo flags: ok
+lo mtu: ok
+missing interface: ok
+ioctl(SIOCGIFMTU) nosuchif0: No such device (errno 19)
+bad interface name: ok
+a070001 ffffffff 0
+reject "1.2.3": ok
+reject "1.2.3.4.5": ok
+reject "256.1.1.1": ok
+reject "01.2.3.4": ok
+reject "1..2.3": ok
+reject "a.b.c.d": ok
+reject "": ok
+reject "1.2.3.4 ": ok
+ffffff00 0 ffffffff ffff8000

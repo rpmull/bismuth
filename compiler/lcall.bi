@@ -90,6 +90,12 @@ fn callFi(ref lower.Lower L, int fi, int sret0, view List<int> vals) : int {
 
 // callExtern calls an extern c fn with the C ABI.
 fn callExtern(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
+    if isHeapExtern(ref L, fi) {
+        let h = heapFn(ref L, L.c.tr.s[L.c.fiDecl[fi]]);
+        let v = heapCall(ref L, h, vals);
+        if v < 0 { return none(); }
+        return scal(v);
+    }
     let ret = L.c.fiRet[fi];
     let fd = L.c.fiDecl[fi];
     let sig = ref L.cSig(externParams(ref L, fi), ret, L.c.tr.f[fd] & ast.FN_VARIADIC != 0);
@@ -892,24 +898,20 @@ fn spawnExpr(ref lower.Lower L, int call, int taskT) : lower.Lval {
     }
     let r = callFiVals(ref L, fi, vals);
     if el != types.K_VOID && L.fs.b >= 0 { lexpr.moveInto(ref L, res, r, el); }
-    var fp = List<int>();
-    ref fp.push(ir.PTR);
-    let free = ref L.libc("free", fp, ir.VOID);
+    let free = heapFn(ref L, "free");
     var fargs = List<int>();
     ref fargs.push(env);
-    ref L.callC(free, fargs);
+    heapCall(ref L, free, fargs);
     lstmt.ret(ref L, -1);
     ref L.finishFunc();
     // drop thunk for the result
     var dropName = "";
     if el != types.K_VOID { dropName = dropThunk(ref L, el); }
     ref L.leaveFn();
-    var mp = List<int>();
-    ref mp.push(ir.I64);
-    let malloc = ref L.libc("malloc", mp, ir.PTR);
+    let malloc = heapFn(ref L, "malloc");
     var margs = List<int>();
     ref margs.push(ref L.i64(size));
-    let block = ref L.callC(malloc, margs);
+    let block = heapCall(ref L, malloc, margs);
     i = 0;
     while i < argExprs.len() {
         let p = ref L.ptrAdd(block, offs[i]);
@@ -1160,10 +1162,16 @@ fn convCheck(ref lower.Lower L, int v, int from, int to, int display) {
     var cond = -1;
     let vt = L.vtype(v);
     if ir.isFloat(vt) {
-        let lf = ref L.fconst(vt, f64(lo));
-        let hf = ref L.fconst(vt, lexpr.uintToF64(hi));
-        let c1 = lstmt.fcmp(ref L, ir.PRED_FGE, v, lf);
-        let c2 = lstmt.fcmp(ref L, ir.PRED_FLE, v, hf);
+        // the value truncates toward zero, so it fits while lo - 1 < v <
+        // hi + 1. hi + 1 is a power of two (exact); lo - 1 is exact for
+        // the small types, and for i64 (or i32 in f32) no float lies
+        // between lo - 1 and lo, so v >= lo is the same test
+        let lo1 = f64(lo) - 1.0;
+        let exact = lo1 != f64(lo) && (vt != ir.F32 || f64(f32(lo1)) == lo1);
+        let lf = ref L.fconst(vt, if exact { lo1 } else { f64(lo) });
+        let hf = ref L.fconst(vt, lexpr.uintToF64(hi) + 1.0);
+        let c1 = lstmt.fcmp(ref L, if exact { ir.PRED_FGT } else { ir.PRED_FGE }, v, lf);
+        let c2 = lstmt.fcmp(ref L, ir.PRED_FLT, v, hf);
         let inr = ref L.emit2(ir.OP_AND, ir.I1, c1, c2);
         cond = ref L.emit1(ir.OP_NOT, ir.I1, inr);
     } else {
@@ -1300,6 +1308,8 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
         ilo = types.intLo(k);
         let h = types.intHi(k);
         ihi = if h == -1 { 9223372036854775807 } else { h };
+        // from a float, u64's top is 2^64 - 1 (all bits set)
+        if h == -1 && ir.isFloat(L.vtype(v)) { ihi = -1; }
     } else {
         lo = core.bitcast<f64>(-4503599627370497);
         hi = core.bitcast<f64>(9218868437227405311);
@@ -1313,22 +1323,39 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
     if isF || ir.isFloat(vt) {
         var fv = v;
         if !ir.isFloat(vt) { fv = lexpr.numCast(ref L, v, from, types.K_F64); } else if vt == ir.F32 { fv = ref L.emit1(ir.OP_FPEXT, ir.F64, v); }
-        if !isF {
-            lo = f64(ilo);
-            hi = f64(ihi);
+        // below is !(fv >= lo), so NaN counts as below: check refuses it
+        // and clamp gives the low bound
+        let lc = ref L.fconst(ir.F64, if isF { lo } else { f64(ilo) });
+        let ge = lstmt.fcmp(ref L, ir.PRED_FGE, fv, lc);
+        below = ref L.emit1(ir.OP_NOT, ir.I1, ge);
+        if isF {
+            let hc = ref L.fconst(ir.F64, hi);
+            above = lstmt.fcmp(ref L, ir.PRED_FGT, fv, hc);
+            if b == "clamp" {
+                let lc2 = ref L.fconst(ir.F64, lo);
+                let c1 = ref L.emit3(ir.OP_SELECT, ir.F64, below, lc2, fv);
+                let hc2 = ref L.fconst(ir.F64, hi);
+                let c2 = ref L.emit3(ir.OP_SELECT, ir.F64, above, hc2, c1);
+                return scal(lexpr.numCast(ref L, c2, types.K_F64, nb));
+            }
+            inner = lexpr.numCast(ref L, fv, types.K_F64, nb);
+        } else {
+            // to an integer: values truncate, so fv fits while it is below
+            // hi + 1 (2^63 for int and 2^64 for u64, both exact, where
+            // f64(hi) itself rounds up past the top)
+            let hc = ref L.fconst(ir.F64, lexpr.uintToF64(ihi) + 1.0);
+            above = lstmt.fcmp(ref L, ir.PRED_FGE, fv, hc);
+            // converted only in range: out-of-range values convert as lo
+            let out = ref L.emit2(ir.OP_OR, ir.I1, below, above);
+            let lc2 = ref L.fconst(ir.F64, f64(ilo));
+            let safe = ref L.emit3(ir.OP_SELECT, ir.F64, out, lc2, fv);
+            let conv = lexpr.numCast(ref L, safe, types.K_F64, nb);
+            if b == "clamp" {
+                let hv = ref L.iconst(tst, ihi);
+                return scal(ref L.emit3(ir.OP_SELECT, tst, above, hv, conv));
+            }
+            inner = conv;
         }
-        let lc = ref L.fconst(ir.F64, lo);
-        below = lstmt.fcmp(ref L, ir.PRED_FLT, fv, lc);
-        let hc = ref L.fconst(ir.F64, hi);
-        above = lstmt.fcmp(ref L, ir.PRED_FGT, fv, hc);
-        if b == "clamp" {
-            let lc2 = ref L.fconst(ir.F64, lo);
-            let c1 = ref L.emit3(ir.OP_SELECT, ir.F64, below, lc2, fv);
-            let hc2 = ref L.fconst(ir.F64, hi);
-            let c2 = ref L.emit3(ir.OP_SELECT, ir.F64, above, hc2, c1);
-            return scal(lexpr.numCast(ref L, c2, types.K_F64, nb));
-        }
-        inner = lexpr.numCast(ref L, fv, types.K_F64, nb);
     } else {
         let w = lstmt.toI64(ref L, v, from);
         if L.c.ty.isSigned(from) || !L.c.ty.isInt(from) {
@@ -1423,10 +1450,66 @@ fn idxAddr(ref lower.Lower L, int call, int pi, int ii) : int {
     ref L.emit2(ir.OP_PTRADD, ir.PTR, p, off)
 }
 
-fn mallocFn(ref lower.Lower L) : int {
-    var ps = List<int>();
-    ref ps.push(ir.I64);
-    ref L.libc("malloc", ps, ir.PTR)
+// HeapFn is what an allocation calls: the C library's malloc, calloc,
+// realloc or free (f, an import), or the matching static function of the
+// program's allocator (fi; checker.allocT), with calloc's two arguments
+// multiplied for allocZeroed.
+struct HeapFn {
+    int f;
+    int fi;
+    bool calloc;
+}
+
+fn heapFn(ref lower.Lower L, str name) : HeapFn {
+    let t = L.c.allocT;
+    if t < 0 {
+        var ps = List<int>();
+        var ret = ir.PTR;
+        if name == "malloc" {
+            ref ps.push(ir.I64);
+        } else if name == "calloc" {
+            ref ps.push(ir.I64);
+            ref ps.push(ir.I64);
+        } else if name == "realloc" {
+            ref ps.push(ir.PTR);
+            ref ps.push(ir.I64);
+        } else {
+            ref ps.push(ir.PTR);
+            ret = ir.VOID;
+        }
+        return HeapFn { f: ref L.libc(name, ps, ret), fi: -1, calloc: false };
+    }
+    let m = match name {
+        "malloc" => "alloc",
+        "calloc" => "allocZeroed",
+        "realloc" => "realloc",
+        _ => "free",
+    };
+    let cs = ccall.staticCands(ref L.c, t, m);
+    let fi = ref L.c.instFn(cs.fd[0], cs.env[0], ccall.selfFor(cs, 0, t), cs.fd[0]);
+    ref L.c.drain();
+    HeapFn { f: -1, fi: fi, calloc: name == "calloc" }
+}
+
+fn heapCall(ref lower.Lower L, view HeapFn h, view List<int> args) : int {
+    if h.fi < 0 { return ref L.callC(h.f, args); }
+    if h.calloc {
+        let n = ref L.emit2(ir.OP_MUL, ir.I64, args[0], args[1]);
+        return callFiVals(ref L, h.fi, one1(n)).v;
+    }
+    callFiVals(ref L, h.fi, args).v
+}
+
+// isHeapExtern reports whether fi is std.core's malloc, calloc, realloc
+// or free, which go to the program's allocator (core.cMalloc and friends
+// are the C library's whatever the allocator).
+fn isHeapExtern(ref lower.Lower L, int fi) : bool {
+    if L.c.allocT < 0 { return false; }
+    let fd = L.c.fiDecl[fi];
+    let n = L.c.tr.s[fd];
+    if n != "malloc" && n != "calloc" && n != "realloc" && n != "free" { return false; }
+    let m = L.c.modOf(fd);
+    m >= 0 && L.c.mName[m] == "std.core" && ldebug.cNameOf(ref L, fd) == ""
 }
 
 fn one1(int a) : List<int> {
@@ -1444,38 +1527,78 @@ fn two(int a, int b) : List<int> {
 
 fn i1const(ref lower.Lower L, bool b) : int { ref L.iconst(ir.I1, if b { 1 } else { 0 }) }
 
+// limbOp lowers core.mulWide to (UMulH, Mul) and core.addCarry and
+// core.subBorrow to an add or subtract and unsigned compares, with no
+// branches: the carry (borrow) in is 0 or 1, and at most one of the two
+// steps can carry.
+fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    let x = fa(ref L, call, 0);
+    let y = fa(ref L, call, 1);
+    var r0 = -1;
+    var r1 = -1;
+    if b == "core.mulWide" {
+        r1 = ref L.emit2(ir.OP_MUL, ir.I64, x, y);
+        r0 = ref L.emit2(ir.OP_UMULH, ir.I64, x, y);
+    } else {
+        let cin = fa(ref L, call, 2);
+        var c1 = -1;
+        var c2 = -1;
+        if b == "core.addCarry" {
+            let s1 = ref L.emit2(ir.OP_ADD, ir.I64, x, y);
+            c1 = lstmt.icmp(ref L, ir.PRED_ULT, s1, x);
+            r0 = ref L.emit2(ir.OP_ADD, ir.I64, s1, cin);
+            c2 = lstmt.icmp(ref L, ir.PRED_ULT, r0, s1);
+        } else {
+            let d1 = ref L.emit2(ir.OP_SUB, ir.I64, x, y);
+            c1 = lstmt.icmp(ref L, ir.PRED_ULT, x, y);
+            r0 = ref L.emit2(ir.OP_SUB, ir.I64, d1, cin);
+            c2 = lstmt.icmp(ref L, ir.PRED_ULT, d1, cin);
+        }
+        let z1 = ref L.emit1(ir.OP_ZEXT, ir.I64, c1);
+        let z2 = ref L.emit1(ir.OP_ZEXT, ir.I64, c2);
+        r1 = ref L.emit2(ir.OP_OR, ir.I64, z1, z2);
+    }
+    let t = L.c.tyOf(call);
+    let tmp = ref L.allocaT(t);
+    let p0 = ref L.ptrAdd(tmp, ref L.tupleOffset(t, 0));
+    ref L.store(p0, r0);
+    let p1 = ref L.ptrAdd(tmp, ref L.tupleOffset(t, 1));
+    ref L.store(p1, r1);
+    lower.lv(tmp, true, true)
+}
+
 fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     let b = L.c.nStr[call];
     let finals = L.c.l1(call);
     let convTo = L.c.nRef[call];
     if b == "mem.alloc" {
         let s = ref L.sizeOf(convTo);
-        let m = mallocFn(ref L);
+        let m = heapFn(ref L, "malloc");
         let n = fa(ref L, call, 0);
         let sv = ref L.i64(s);
         let bytes = ref L.emit2(ir.OP_MUL, ir.I64, n, sv);
-        return scal(ref L.callC(m, one1(bytes)));
+        return scal(heapCall(ref L, m, one1(bytes)));
     }
     if b == "mem.allocZeroed" {
         let s = ref L.sizeOf(convTo);
-        let cf = ref L.libc("calloc", two(ir.I64, ir.I64), ir.PTR);
+        let cf = heapFn(ref L, "calloc");
         let n = fa(ref L, call, 0);
         let sv = ref L.i64(s);
-        return scal(ref L.callC(cf, two(n, sv)));
+        return scal(heapCall(ref L, cf, two(n, sv)));
     }
     if b == "mem.realloc" {
         let s = ref L.sizeOf(convTo);
-        let rf = ref L.libc("realloc", two(ir.PTR, ir.I64), ir.PTR);
+        let rf = heapFn(ref L, "realloc");
         let p = fa(ref L, call, 0);
         let n = fa(ref L, call, 1);
         let sv = ref L.i64(s);
         let bytes = ref L.emit2(ir.OP_MUL, ir.I64, n, sv);
-        return scal(ref L.callC(rf, two(p, bytes)));
+        return scal(heapCall(ref L, rf, two(p, bytes)));
     }
     if b == "mem.free" {
-        let ff = ref L.libc("free", one1(ir.PTR), ir.VOID);
+        let ff = heapFn(ref L, "free");
         let p = fa(ref L, call, 0);
-        ref L.callC(ff, one1(p));
+        heapCall(ref L, ff, one1(p));
         return none();
     }
     if b == "mem.write" {
@@ -1637,6 +1760,12 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         let x = fa(ref L, call, 0);
         return scal(ref L.emit1(if b == "core.fsqrt" { ir.OP_FSQRT } else { ir.OP_FABS }, L.vtype(x), x));
     }
+    if b == "core.mulHi" {
+        let x = fa(ref L, call, 0);
+        let y = fa(ref L, call, 1);
+        return scal(ref L.emit2(ir.OP_UMULH, ir.I64, x, y));
+    }
+    if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
     if b == "core.bitcast" {
         let x = fa(ref L, call, 0);
         let st = ref L.scalarOf(convTo);
@@ -1921,8 +2050,8 @@ fn genDrop(ref lower.Lower L, int t, int p) {
         let one = ref L.i64(1);
         let c2 = lstmt.icmp(ref L, ir.PRED_EQ, old, one);
         let j2 = ifBegin(ref L, c2);
-        let ff = ref L.libc("free", one1(ir.PTR), ir.VOID);
-        ref L.callC(ff, one1(buf));
+        let ff = heapFn(ref L, "free");
+        heapCall(ref L, ff, one1(buf));
         ifEnd(ref L, j2);
         ifEnd(ref L, j1);
     } else if k == types.T_STRUCT {

@@ -160,6 +160,12 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
             rw2(ref f, v, ir.OP_ADD, 0, d, f.vArgs[x][1]);
             return true;
         }
+    } else if op == ir.OP_UMULH {
+        // the high half of x*0 and x*1 is 0
+        if isC(f, y, 0) || isC(f, y, 1) {
+            ref f.becomeConst(v, 0);
+            return true;
+        }
     } else if op == ir.OP_MUL {
         if isConst(f, y) {
             let cy = eval.constBits(f, y);

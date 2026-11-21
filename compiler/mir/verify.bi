@@ -108,6 +108,14 @@ fn checkTypes(view ir.Func f, int v) : str {
         if e != "" { return e; }
         return argT(f, v, 1, t);
     }
+    if op == ir.OP_UMULH {
+        var e = nArgs(f, v, 2);
+        if e != "" { return e; }
+        if t != ir.I64 { return "UMulH on {ir.typeName(t)}, want i64"; }
+        e = argT(f, v, 0, t);
+        if e != "" { return e; }
+        return argT(f, v, 1, t);
+    }
     if op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_ASHR {
         let e = nArgs(f, v, 2);
         if e != "" { return e; }

@@ -1,0 +1,37 @@
+{"container_id":"abc","Names":["/web"],"image":"nginx","restart_count":0,"command":"","ports":[80,443],"createdBy":"ryan","schemaVersion":1}
+{"container_id":"abc","Names":["/web"],"image":"nginx","status":"running","labels":["a=b"],"note":"n","restart_count":0,"command":"","ports":[80,443],"createdBy":"ryan","schemaVersion":1,"x_custom":7}
+d alpine cached 42 status - restarts 0 cmd [] ports [] meta me 3 extra 2 [1,{"k":null}]
+{"container_id":"d","Names":[],"image":"alpine","restart_count":0,"command":"","ports":[],"createdBy":"me","schemaVersion":3,"other":[1,{"k":null}],"zz":"q"}
+missing meta: error 1:49: missing field "createdBy"
+duplicate: error 1:56: duplicate field "image"
+strict ok: {"a":1,"b":2}
+strict unknown: error 1:10: unknown field "c"
+loose empty: {"name":"","count":0,"on":false,"inner":{"label":"","level":3}}
+loose some: {"name":"n","count":0,"on":false,"inner":{"label":"l","level":3}}
+[{"Circle":{"r":1.5}},{"Rect":{"w":2.0,"h":3.0}},"Point",{"Tagged":"t"},{"Pair":[1,2]}]
+[{"Circle":{"r":1.5}},{"Rect":{"w":2.0,"h":3.0}},"Point",{"Tagged":"t"},{"Pair":[1,2]}]
+shape bad: error 1:1: "Circle" is not a Shape
+shape unknown: error 1:2: "Hexagon" is not a Shape
+shape two keys: error 1:26: expected one member, the variant of Shape
+shape missing: error 1:18: missing field "h"
+[{"type":"started","id":"c1","pid":99},{"type":"stopped","id":"c1","code":137},{"type":"oom"},{"type":"labels","app":"web"},{"type":"unknown"}]
+[{"type":"started","id":"c1","pid":99},{"type":"stopped","id":"c1","code":137},{"type":"oom"},{"type":"labels","app":"web"},{"type":"unknown"}]
+tag later: {"type":"started","id":"x","pid":5}
+alias: {"type":"oom"}
+other: {"type":"unknown"}
+no tag: error 1:1: missing field "type"
+not object: error 1:1: expected an object, got an array
+stopped default: {"type":"stopped","id":"q","code":0}
+[{"t":"Ping"},{"t":"Text","c":"hi"},{"t":"Move","c":{"x":1,"y":-2}}]
+[{"t":"Ping"},{"t":"Text","c":"hi"},{"t":"Move","c":{"x":1,"y":-2}}]
+content first: {"t":"Text","c":"yo"}
+no content: error 1:14: missing field "c"
+ports: [8080,{"from":1,"to":9},"80/tcp",null]
+port none: error 1:1: no variant of Port fits
+[1,{"from":2,"to":3},"s",null]
+{"max-retries":3,"use-http-proxy":true,"level":"INFO_LEVEL"}
+{"max-retries":3,"use-http-proxy":true,"level":"INFO_LEVEL"}
+config {"a":[1,2.5,"x",true,null],"b":{}} raw [{ "keep" : [1,  2] }] list 2
+{"name":"w","config":{"a":[1,2.5,"x",true,null],"b":{}},"raw":{ "keep" : [1,  2] },"list":[1,"two"]}
+raw value {"keep":[1,2]}
+value: [1,-2,3.25,"s",{"k":[null]}]

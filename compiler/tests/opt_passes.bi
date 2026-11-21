@@ -100,6 +100,21 @@ fn TestInstCombineRules(ref t.T t) {
     h.sameBehaviour(ref t, before, m, "f", [12345, 77]);
 }
 
+// TestUMulHFolds: UMulH of constants folds, by 0 and 1 is 0, and the
+// rest keeps its behaviour (checked in the interpreter).
+fn TestUMulHFolds(ref t.T t) {
+    let before = parse.parseModule(UMULH_FOLDS);
+    let m = h.runPasses(ref t, UMULH_FOLDS, ["instcombine"]);
+    if t.failed() { return; }
+    if opt.countOps(m.funcs[0], [ir.OP_UMULH]) != 1 {
+        ref t.errorf("want one UMulH left:\n{h.funcText(m, m.funcs[0])}");
+        return;
+    }
+    for x in [0, 1, 3, -1, MIN_INT, 81985529216486895] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x, -7]) { return; }
+    }
+}
+
 fn TestInstCombineICmpCanonical(ref t.T t) {
     let before = parse.parseModule(ICMP_CANONICAL);
     let m = h.runPasses(ref t, ICMP_CANONICAL, ["instcombine"]);
@@ -654,7 +669,7 @@ fn TestPromote(ref t.T t) {
 
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
-    "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical",
+    "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
     "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
     "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
     "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
@@ -675,6 +690,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestSCCPLoopInvariantPhi" => TestSCCPLoopInvariantPhi(ref tt),
         "TestInstCombineRules" => TestInstCombineRules(ref tt),
         "TestInstCombineICmpCanonical" => TestInstCombineICmpCanonical(ref tt),
+        "TestUMulHFolds" => TestUMulHFolds(ref tt),
         "TestArithExhaustiveI8" => TestArithExhaustiveI8(ref tt),
         "TestSignedDivByPow2" => TestSignedDivByPow2(ref tt),
         "TestGVNCSEAndLoadForwarding" => TestGVNCSEAndLoadForwarding(ref tt),
@@ -837,6 +853,24 @@ b2: <- b1
   Plain -> b1
 b3: <- b1
   Ret v3
+\}";
+
+// f(x, y) = umulh(-1, -1) + umulh(x, 0) + umulh(1, x) + umulh(x, y)
+const UMULH_FOLDS = "func @f(i64, i64) i64 \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  v2:i64 = Const [-1]
+  v3:i64 = Const [0]
+  v4:i64 = Const [1]
+  v5:i64 = UMulH v2 v2
+  v6:i64 = UMulH v0 v3
+  v7:i64 = UMulH v4 v0
+  v8:i64 = UMulH v0 v1
+  v9:i64 = Add v5 v6
+  v10:i64 = Add v9 v7
+  v11:i64 = Add v10 v8
+  Ret v11
 \}";
 
 const INSTCOMBINE_RULES = "func @f(i64, i64) i64 \{

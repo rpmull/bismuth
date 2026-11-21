@@ -151,13 +151,16 @@ const OP_ATOMICCAS = 56;
 const OP_FENCE = 57;
 const OP_PHI = 58;
 const OP_COPY = 59;
+// UMulH is the high 64 bits of the unsigned 128-bit product of two i64s
+// (core.mulHi): MUL on x86-64, UMULH on arm64
+const OP_UMULH = 60;
 // vector construction and lane access: VBuild packs its scalar arguments
 // (one per lane, in lane order), VSplat copies its scalar to every lane,
 // VExtract reads lane AuxInt of its vector argument
-const OP_VBUILD = 60;
-const OP_VSPLAT = 61;
-const OP_VEXTRACT = 62;
-const OP_COUNT = 63;
+const OP_VBUILD = 61;
+const OP_VSPLAT = 62;
+const OP_VEXTRACT = 63;
+const OP_COUNT = 64;
 
 fn opName(int o) : str {
     match o {
@@ -221,9 +224,10 @@ fn opName(int o) : str {
         57 => "Fence",
         58 => "Phi",
         59 => "Copy",
-        60 => "VBuild",
-        61 => "VSplat",
-        62 => "VExtract",
+        60 => "UMulH",
+        61 => "VBuild",
+        62 => "VSplat",
+        63 => "VExtract",
         _ => "Op({o})",
     }
 }
@@ -253,7 +257,8 @@ fn readsMemory(int o) : bool {
 
 // isCommutative reports whether arguments 0 and 1 may be swapped.
 fn isCommutative(int o) : bool {
-    o == OP_ADD || o == OP_MUL || o == OP_AND || o == OP_OR || o == OP_XOR || o == OP_FADD || o == OP_FMUL || o == OP_FMIN || o == OP_FMAX
+    o == OP_ADD || o == OP_MUL || o == OP_AND || o == OP_OR || o == OP_XOR || o == OP_FADD || o == OP_FMUL || o == OP_FMIN || o == OP_FMAX ||
+        o == OP_UMULH
 }
 
 // comparison predicates (AuxInt of ICmp and FCmp)

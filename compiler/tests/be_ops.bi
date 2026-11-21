@@ -466,3 +466,95 @@ fn selectForms(ref t.T tt, str arch) {
     }
     ref o.runArch(ref tt, arch);
 }
+
+// TestUMulHFold checks eval's UMulH, the reference the backends are
+// tested against, on products worked out by hand.
+fn TestUMulHFold(ref t.T tt) {
+    let minInt = -9223372036854775807 - 1;
+    let List<List<int>> cases = [[-1, -1, -2], [1311768467463790320, -81985529216486896, 1305938385386173474],
+        [4294967296, 4294967296, 1], [minInt, 2, 1], [minInt, minInt, 4611686018427387904],
+        [-2401053089206453570, 81985529216486895, 71314182153347101], [3, 5, 0], [0, -1, 0]];
+    for c in cases {
+        let got = h.fold1(ir.OP_UMULH, ir.I64, ir.I64, 0, [c[0], c[1]]);
+        if got != c[2] { ref tt.errorf("UMulH {c[0]} {c[1]} = {got}, want {c[2]}"); }
+        let swapped = h.fold1(ir.OP_UMULH, ir.I64, ir.I64, 0, [c[1], c[0]]);
+        if swapped != c[2] { ref tt.errorf("UMulH {c[1]} {c[0]} = {swapped}, want {c[2]}"); }
+    }
+}
+
+// TestMulHi compiles UMulH with register, loaded and constant operands,
+// next to values that stay live across it (x86-64's MUL writes RAX and
+// RDX, and RDX holds the third argument under SysV), and checks the
+// results against eval.fold on edge values and random ones.
+fn TestMulHi(ref t.T tt) { mulHi(ref tt, h.testArch()); }
+
+fn mulHi(ref t.T tt, str arch) {
+    var o = h.newOpTester();
+    let ty = ir.I64;
+    let op = ir.OP_UMULH;
+    var vec = h.intVectors(ty);
+    var rng = h.newRng(94);
+    for i in 0..24 { ref vec.push(ref rng.u64()); }
+    let sig = h.sig([ty, ty], ty);
+    if ref o.begin("umulh", [ty, ty], ty) {
+        let b = o.m.entry();
+        ref o.m.ret(b, ref o.m.op2(b, op, ty, o.m.param(0), o.m.param(1)));
+    }
+    if ref o.begin("umulh_sq", [ty], ty) {
+        let b = o.m.entry();
+        ref o.m.ret(b, ref o.m.op2(b, op, ty, o.m.param(0), o.m.param(0)));
+    }
+    if ref o.begin("umulh_mem", [ty, ty], ty) {
+        let b = o.m.entry();
+        let s = ref o.m.alloca(b, 16, 8);
+        ref o.m.store(b, s, o.m.param(0));
+        let s8 = ref o.m.ptradd(b, s, ref o.m.ci(b, ir.I64, 8));
+        ref o.m.store(b, s8, o.m.param(1));
+        let x = ref o.m.load(b, ty, s);
+        let y = ref o.m.load(b, ty, s8);
+        ref o.m.ret(b, ref o.m.op2(b, op, ty, x, y));
+    }
+    // umulh(a, b) + (c ^ a) + c*lo(a, b): c, a and the low product stay live
+    let sig3 = h.sig([ty, ty, ty], ty);
+    if ref o.begin("umulh_live", [ty, ty, ty], ty) {
+        let b = o.m.entry();
+        let a0 = o.m.param(0);
+        let a1 = o.m.param(1);
+        let a2 = o.m.param(2);
+        let lo = ref o.m.op2(b, ir.OP_MUL, ty, a0, a1);
+        let hi = ref o.m.op2(b, op, ty, a0, a1);
+        let x = ref o.m.op2(b, ir.OP_XOR, ty, a2, a0);
+        let y = ref o.m.op2(b, ir.OP_MUL, ty, a2, lo);
+        ref o.m.ret(b, ref o.m.op2(b, ir.OP_ADD, ty, ref o.m.op2(b, ir.OP_ADD, ty, hi, x), y));
+    }
+    let sig1 = h.sig([ty], ty);
+    let List<int> cs = [3, -1, 4294967295, 1 << 40, -6148914691236517206];
+    var ci = 0;
+    while ci < cs.len() {
+        let name = "umulh_c{ci}";
+        if ref o.begin(name, [ty], ty) {
+            let b = o.m.entry();
+            ref o.m.ret(b, ref o.m.op2(b, op, ty, o.m.param(0), ref o.m.ci(b, ty, cs[ci])));
+        }
+        ci += 1;
+    }
+    for x in vec {
+        for y in vec {
+            let want = h.fold1(op, ty, ty, 0, [x, y]);
+            ref o.add("umulh", sig, [x, y], want, "");
+            if eval.urem(x ^ y, 3) == 0 { ref o.add("umulh_mem", sig, [x, y], want, ""); }
+            if eval.urem(x + y, 5) == 0 {
+                let c = x ^ 85;
+                let lo = x * y;
+                ref o.add("umulh_live", sig3, [x, y, c], want + (c ^ x) + c * lo, "");
+            }
+        }
+        ref o.add("umulh_sq", sig1, [x], h.fold1(op, ty, ty, 0, [x, x]), "");
+        ci = 0;
+        while ci < cs.len() {
+            ref o.add("umulh_c{ci}", sig1, [x], h.fold1(op, ty, ty, 0, [x, cs[ci]]), "");
+            ci += 1;
+        }
+    }
+    ref o.runArch(ref tt, arch);
+}

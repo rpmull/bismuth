@@ -288,7 +288,8 @@ The standard library has per-OS files picked by suffix (`wantsFile` in
 `checker.bi`):
 `name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
 for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
-locks and condition variables, clocks, sleeping, task-local storage, file
+locks and condition variables, clocks, sleeping, thread-local storage, the
+scheduler's stack switching and socket poller (`sched_*.bi`), file
 flags and directory listing, and socket numbers and layouts. User
 modules can do the same: when `m.bi` is missing, `import m` loads
 `m_<os>.bi`, else `m_unix.bi` on Linux and macOS.
@@ -605,7 +606,7 @@ struct inheritance with virtual methods, `super`, `is` and `as`,
 arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, networking (framed TCP/UDP messages with reliable UDP and
-lz4, byte streams, DNS, TLS through OpenSSL loaded at run time, an
+lz4, byte streams, DNS, TLS 1.3 and 1.2 written in Bismuth, an
 HTTP/1.1 client and server, WebSocket), C interop (`extern c fn`,
 `bic bindgen`, `import c`), naming lints, and GPU shader stages
 (`@vertex`, `@fragment`, `@compute`) compiled to SPIR-V, MSL and HLSL
@@ -629,10 +630,7 @@ Not implemented yet:
   [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
-  HTTP/2 and cookies, streaming HTTP bodies, and a
-  Windows CA store for TLS (OpenSSL there needs `caFile` or
-  `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
-  ([stdlib.md](stdlib.md#networking)).
+  HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).
 - Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
   builds link shared libraries only (`@link("foo")`, `link "foo"`), because
   bic does not ship a static linker. Library search paths come with build
@@ -641,9 +639,14 @@ Not implemented yet:
   and typed function pointers (see [c-interop.md](c-interop.md#status)).
 - Gamepads on macOS: `std.gamepad` returns `GamepadError.Unsupported`
   there until it has an IOKit HID backend ([stdlib.md](stdlib.md#gamepad)).
-- Tasks run on their own OS threads. `parallel for` runs on the shared
-  pool. Cancellation is cooperative: blocking std operations (sleep,
-  channels, sockets) check it.
+- Tasks run M:N on fibers (`std/core/sched.bi`): stackful, with a 1 MiB
+  reserved stack each, switched with `_setjmp`/`_longjmp` on Linux and
+  macOS and with the OS's fibers on Windows; worker threads per core with
+  work stealing, one socket poller per process, and a monitor thread that
+  hands off work queued behind a task blocking its thread. `parallel for`
+  runs on the shared pool. Cancellation is cooperative: blocking std
+  operations (sleep, channels, locks, sockets) check it and wake for it.
+  The IR interpreter (`--interp`) does not run tasks.
 
 Design decisions taken where the spec was open:
 

@@ -186,7 +186,7 @@ call.
 
 `import std.interop.dl;` loads shared libraries while the program runs. That's how
 `std gfx` finds Vulkan or Direct3D without requiring them at startup, and
-how `tls` finds OpenSSL.
+how `x509` reads the macOS trust store from Security.framework.
 
 ```bismuth
 import std.interop.dl;

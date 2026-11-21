@@ -316,8 +316,13 @@ fn litTarget(ref checker.Checker c, int w) : int { w }
 
 fn checkIntLit(ref checker.Checker c, int v, int want) : int {
     let suffix = c.tr.s[v];
-    let text = c.tr.s2[v];
     let val = c.tr.a[v];
+    // a negated literal is checked as the negative value: -128 fits in i8,
+    // and -9223372036854775808 in int (its digits wrap to the minimum)
+    let neg = c.negLit == v;
+    let text = if neg { "-{c.tr.s2[v]}" } else { c.tr.s2[v] };
+    let fv = if neg && val > 0 { -val } else { val };
+    let fu = if neg { val < 0 && val != -9223372036854775807 - 1 } else { val < 0 };
     if suffix != "" {
         let s = c.lookupIn(c.universe, suffix);
         if s < 0 || c.syTypeVal[s] < 0 || !c.ty.isInt(c.syTypeVal[s]) {
@@ -325,7 +330,7 @@ fn checkIntLit(ref checker.Checker c, int v, int want) : int {
             return types.K_I64;
         }
         let st = c.syTypeVal[s];
-        let cv = ref c.constInt(val, val < 0);
+        let cv = ref c.constInt(fv, fu);
         if !cconst.fitsInt(c, cv, st) {
             ref c.errf(v, "{text} does not fit in {c.typeStr(st)}");
         }
@@ -334,7 +339,7 @@ fn checkIntLit(ref checker.Checker c, int v, int want) : int {
     let w = unwrapWant(c, want);
     if w >= 0 && c.ty.isNumeric(w) {
         if c.ty.isInt(w) {
-            let cv = ref c.constInt(val, val < 0);
+            let cv = ref c.constInt(fv, fu);
             if !cconst.fitsInt(c, cv, w) {
                 ref c.errf(v, "{text} does not fit in {rangeDesc(c, w)}");
             }
@@ -1279,7 +1284,9 @@ fn checkUnary(ref checker.Checker c, int u, int want) : int {
     let op = c.tr.a[u];
     let x = c.tr.b[u];
     if op == lexer.P_MINUS {
+        if c.tr.kind[x] == ast.N_INT { c.negLit = x; }
         let t = check(ref c, x, want);
+        c.negLit = -1;
         if t == types.K_UINT || t == types.K_UFLOAT { return t; }
         if c.ty.isNumeric(t) {
             if !c.ty.isSigned(t) && !c.ty.isFloat(t) {

@@ -540,7 +540,8 @@ impl Reader {
             exp10 += eneg ? -e : e;
         }
         self.i = i;
-        if !isFloat && !truncated {
+        // (digits past the 19th that were zeros leave exp10 above 0: not an int)
+        if !isFloat && !truncated && exp10 == 0 {
             if !neg && m <= 9223372036854775807 { return Value.Int(int(m)); }
             if neg && m <= 9223372036854775808 {
                 if m == 0 { return Value.Int(0); }
@@ -811,6 +812,46 @@ impl Reader {
     // skipValue reads a value and drops it (a member the type has no field for).
     fn skipValue(ref self) : bool {
         if self.failed { return false; }
+        ref self.skipAny()
+    }
+
+    // skipAny checks the value at the current byte and passes over it,
+    // building nothing.
+    priv fn skipAny(ref self) : bool unsafe {
+        ref self.skipWs();
+        if self.i >= self.n {
+            ref self.fail("unexpected end of input");
+            return false;
+        }
+        let c = self.p[self.i];
+        if c == 34 { return ref self.scanStr(); }
+        if c == 123 || c == 91 {
+            let close = c == 123 ? u8(125) : u8(93);
+            if !ref self.enter() { return false; }
+            ref self.skipWs();
+            if self.i < self.n && self.p[self.i] == close {
+                self.i += 1;
+                self.depth -= 1;
+                return true;
+            }
+            loop {
+                if c == 123 && !ref self.memberKey() { return false; }
+                if !ref self.skipAny() { return false; }
+                ref self.skipWs();
+                if self.i < self.n && self.p[self.i] == 44 {
+                    self.i += 1;
+                    continue;
+                }
+                if self.i < self.n && self.p[self.i] == close {
+                    self.i += 1;
+                    break;
+                }
+                if c == 123 { ref self.fail("expected ',' or '}'"); } else { ref self.fail("expected ',' or ']'"); }
+                return false;
+            }
+            self.depth -= 1;
+            return true;
+        }
         ref self.parseValue();
         !self.failed
     }
@@ -831,6 +872,112 @@ impl Reader {
         ref self.skipWs();
         if self.i >= self.n || self.p[self.i] != 34 { return ref self.expected("a string"); }
         ref self.scanStr()
+    }
+
+    // ------------------------------------------------ for Value, RawValue and enums with data
+
+    // peekKind says what comes next without reading it: KIND_NULL,
+    // KIND_BOOL, KIND_INT, KIND_FLOAT, KIND_STR, KIND_ARRAY or KIND_OBJECT
+    // (-1 for anything else).
+    fn peekKind(ref self) : int unsafe {
+        if self.failed { return -1; }
+        ref self.skipWs();
+        if self.i >= self.n { return -1; }
+        let c = self.p[self.i];
+        if c == 110 { return KIND_NULL; }
+        if c == 116 || c == 102 { return KIND_BOOL; }
+        if c == 34 { return KIND_STR; }
+        if c == 91 { return KIND_ARRAY; }
+        if c == 123 { return KIND_OBJECT; }
+        if c == 45 || isDigit(c) {
+            let at = self.i;
+            let v = ref self.parseNumber();
+            self.i = at;
+            if self.failed {
+                self.failed = false;
+                return KIND_FLOAT;
+            }
+            return v.isInt() ? KIND_INT : KIND_FLOAT;
+        }
+        -1
+    }
+
+    // mark is the place before the next value, for reset.
+    fn mark(ref self) : int {
+        ref self.skipWs();
+        (self.i << 10) | self.depth
+    }
+
+    // reset goes back to a mark and forgets the error since (an untagged
+    // enum trying its next variant).
+    fn reset(ref self, int m) {
+        self.i = m >> 10;
+        self.depth = m & 1023;
+        self.failed = false;
+        self.mismatch = false;
+        self.fresh = false;
+        self.errMsg = "";
+    }
+
+    // findTag looks through the object that comes next for the member
+    // named tag, whose value must be a string, and leaves that string for
+    // keyIs, without consuming anything: an internally tagged enum learns
+    // its variant before it reads the object.
+    fn findTag(ref self, view str tag) : bool unsafe {
+        if self.failed { return false; }
+        ref self.skipWs();
+        if self.i >= self.n || self.p[self.i] != 123 { return ref self.expected("an object"); }
+        let start = self.i;
+        let depth0 = self.depth;
+        if !ref self.enter() { return false; }
+        ref self.skipWs();
+        if self.i < self.n && self.p[self.i] == 125 {
+            self.i = start;
+            self.depth = depth0;
+            return ref self.missing(tag);
+        }
+        loop {
+            if !ref self.memberKey() { return false; }
+            if self.keyIs(tag) {
+                ref self.skipWs();
+                if self.i >= self.n || self.p[self.i] != 34 { return ref self.expected("a string"); }
+                if !ref self.scanStr() { return false; }
+                self.i = start;
+                self.depth = depth0;
+                return true;
+            }
+            if !ref self.skipAny() { return false; }
+            ref self.skipWs();
+            if self.i < self.n && self.p[self.i] == 44 {
+                self.i += 1;
+                continue;
+            }
+            if self.i < self.n && self.p[self.i] == 125 { break; }
+            ref self.fail("expected ',' or '}'");
+            return false;
+        }
+        self.i = start;
+        self.depth = depth0;
+        ref self.missing(tag)
+    }
+
+    // unknownField reports the member just read as one the type doesn't
+    // have (@serde(denyUnknownFields)).
+    fn unknownField(ref self) : bool {
+        let k = self.key();
+        self.i = self.strAt;
+        ref self.mismatched("unknown field \"{k}\"");
+        false
+    }
+
+    // readRaw reads the next value as its JSON text, unchanged.
+    fn readRaw(ref self, ref str out) : bool unsafe {
+        if self.failed { return false; }
+        ref self.skipWs();
+        let start = self.i;
+        if !ref self.skipAny() { return false; }
+        out = strFromBytes(mem.offset(self.p, start), self.i - start);
+        true
     }
 
     fn badTag(ref self, view str enumName) : bool {

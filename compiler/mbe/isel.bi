@@ -1163,6 +1163,8 @@ fn value(ref FB fb, view ir.Func f, int v) {
     } else if op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR {
         let d = def(ref fb, f, v);
         addrOfSym(ref fb, f, d, v);
+    } else if op == ir.OP_UMULH {
+        genMulHi(ref fb, f, v);
     } else if op == ir.OP_PHI || op == ir.OP_PARAM || op == ir.OP_CONST || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
         // handled elsewhere
     } else {
@@ -1514,6 +1516,19 @@ fn genDiv(ref FB fb, view ir.Func f, int v) {
     ins.sub = dop;
     emit(ref fb, ins);
     if rem { copy(ref fb, d, mir.R_RDX); } else { copy(ref fb, d, mir.R_RAX); }
+}
+
+// genMulHi lowers UMulH to MUL, which leaves the 128-bit product of RAX
+// and its operand in RDX:RAX.
+fn genMulHi(ref FB fb, view ir.Func f, int v) {
+    let d = def(ref fb, f, v);
+    let ra = reg(ref fb, f, f.vArgs[v][0]);
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    copy(ref fb, mir.R_RAX, ra);
+    var ins = callIns(mir.M_UNARY, 8, mir.regOp(rb), l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
+    ins.sub = insts.MUL;
+    emit(ref fb, ins);
+    copy(ref fb, d, mir.R_RDX);
 }
 
 // divConst lowers division by a constant without a div instruction where

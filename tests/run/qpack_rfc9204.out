@@ -1,0 +1,41 @@
+== B.1 literal field line with name reference
+encoded: 0000510b2f696e6465782e68746d6c (ok)
+decoded: [:path=/index.html] decoder stream -
+== B.2 dynamic table
+encoder stream: inserts 2, table size 106, decoder stream 02
+stream 4: [:authority=www.example.com, :path=/sample/path] decoder stream 84
+== B.3 speculative insert
+encoder stream: inserts 3, table size 160, decoder stream 01
+== B.4 duplicate instruction, stream cancellation
+encoder stream: inserts 4, table size 217, decoder stream 01
+stream 8: [:authority=www.example.com, :path=/, custom-key=custom-value] decoder stream 88
+stream 8 cancelled: decoder stream 48
+== B.5 dynamic table insert, eviction
+encoder stream: inserts 5, table size 215, decoder stream 01
+oldest entry now: 1 evicted, first :path=/sample/path
+== an instruction split across reads
+first half: inserts 0, table size 0, decoder stream -
+second half: inserts 1, table size 57, decoder stream 01
+== Huffman (RFC 7541 C.4, C.6)
+www.example.com: f1e3c2e5f23a6ba0ab90f4ff, decodes back true
+no-cache: a8eb10649cbf, decodes back true
+custom-key: 25a849e95ba97d7f, decodes back true
+custom-value: 25a849e95bb8e8b4bf, decodes back true
+302: 6402, decodes back true
+private: aec3771a4b, decodes back true
+Mon, 21 Oct 2013 20:13:21 GMT: d07abe941054d444a8200595040b8166e082a62d1bff, decodes back true
+https://www.example.com: 9d29ad171863c78f0b97c8e9ae82ae43d3, decodes back true
+EOS in the data: qpack: bad Huffman coding
+padding with a zero bit: qpack: bad Huffman coding
+== integers (RFC 7541 C.1)
+10 with a 5-bit prefix: 0a, reads back 10
+1337 with a 5-bit prefix: 1f9a0a, reads back 1337
+42 with a 8-bit prefix: 2a, reads back 42
+== round trip, static table and Huffman
+52 bytes: [:method=GET, :scheme=https, :authority=example.com, :path=/a/b?c=d, user-agent=bismuth, x-custom=value with spaces, accept=*/*]
+== refused
+dynamic reference with no table: qpack: Required Insert Count 3
+static index 99: qpack: static index 99
+truncated string: qpack: a truncated string
+capacity above the advertised 0: qpack: table capacity 220 over 0
+entries not received (blocked): qpack: a field section waits for dynamic table entries (blocked)

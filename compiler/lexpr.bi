@@ -626,6 +626,9 @@ fn convert(ref lower.Lower L, lower.Lval r, int from, int to) : lower.Lval {
         return lower.lv(tmp, true, true);
     }
     if L.c.ty.isResult(to) {
+        // already the result (the Ok value of an outer result or a
+        // nullable's inner value): taken as it is, not wrapped again
+        if from == to { return r; }
         let tmp = ref L.allocaT(to);
         let okV = L.c.ty.variant(to, "Ok");
         let errV = L.c.ty.variant(to, "Err");

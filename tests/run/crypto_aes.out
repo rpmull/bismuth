@@ -1,0 +1,35 @@
+aes-128 69c4e0d86a7b0430d8cdb78070b4c55a
+aes-192 dda97ca4864cdfe06eaf70a0ec0d7191
+aes-256 8ea2b7ca516745bfeafc49904b496089
+case 1: c 
+         t 58e2fccefa7e3061367f1d57a4e7455a
+         open true tampered true
+case 2: c 0388dace60b6a392f328c2b971b2fe78
+         t ab6e47d42cec13bdf53a67b21257bddf
+         open true tampered true
+case 3: c 42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985
+         t 4d5c2af327cd64a62cf35abd2ba6fab4
+         open true tampered true
+case 4: c 42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091
+         t 5bc94fbc3221a5db94fae95ae7121a47
+         open true tampered true
+case 5: c 61353b4c2806934a777ff51fa22a4755699b2a714fcdc6f83766e5f97b6c742373806900e49f24b22b097544d4896b424989b5e1ebac0f07c23f4598
+         t 3612d2e79e3b0785561be14aaca2fccb
+         open true tampered true
+case 6: c 8ce24998625615b603a033aca13fb894be9112a5c3a211a8ba262a3cca7e2ca701e4a9a4fba43c90ccdcb281d48c7c6fd62875d2aca417034c34aee5
+         t 619cc5aefffe0bfa462af43c1699d050
+         open true tampered true
+case 13: c 
+         t 530f8afbc74536b9a963b4f1c4cb738b
+         open true tampered true
+case 14: c cea7403d4d606b6e074ec5d3baf39d18
+         t d0d1c8a799996bf0265b98b5d48ab919
+         open true tampered true
+case 15: c 522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad
+         t b094dac5d93471bdec1a502270e3cc6c
+         open true tampered true
+case 16: c 522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662
+         t 76fc6ece0f4e1768cddf8853bb2d551b
+         open true tampered true
+roundtrip failures 0
+bad key true short true

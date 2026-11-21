@@ -143,18 +143,21 @@ fn writeAll(i32 fd, *u8 p, int n) unsafe {
 
 // panic stops the program with a message. It never returns.
 fn panic(str msg) : never {
+    taskPanicExit(msg);
     flushStdout();
     eprint("panic: {msg}");
     abort();
 }
 
 fn panicAt(str pos, str msg) : never {
+    taskPanicExit("{pos}: {msg}");
     flushStdout();
     eprint("panic at {pos}: {msg}");
     abort();
 }
 
 fn panicIndex(int i, int n) : never {
+    taskPanicExit("index {i} out of range for length {n}");
     flushStdout();
     eprint("panic: index {i} out of range for length {n}");
     abort();
@@ -231,3 +234,14 @@ fn hashBytes(*u8 p, int n) : u64 unsafe {
     }
     h
 }
+
+// ---------------------------------------------------------------- the C library's heap
+
+// malloc, calloc, realloc and free (above) are the program's heap: the C
+// library's, or the allocator it was built with (--allocator, @allocator).
+// cMalloc, cCalloc, cRealloc and cFree are always the C library's, for
+// memory that C code allocates or frees and for allocators built on it.
+@cname("malloc") extern c fn cMalloc(int n) : *u8;
+@cname("calloc") extern c fn cCalloc(int n, int size) : *u8;
+@cname("realloc") extern c fn cRealloc(*u8 p, int n) : *u8;
+@cname("free") extern c fn cFree(*u8 p);

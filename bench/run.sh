@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds each benchmark with bic in each build profile and level (-O0,
 # --debug, the default -O2, which --release also is, -O3, --unchecked and
-# -Os), its C twin with gcc -O0 and -O2 and its Rust twin with rustc
-# -C opt-level=3 (when rustc is on PATH), checks that the outputs match and
-# prints the compile time and the best of $RUNS (default 3) run times.
+# -Os, and the default with --allocator=bismuth), its C twin with gcc -O0
+# and -O2 and its Rust twin with rustc -C opt-level=3 (when rustc is on
+# PATH), checks that the outputs match and prints the compile time and the
+# best of $RUNS (default 3) run times.
 # Usage: bench/run.sh [path/to/bic] [benchmark...]
-#   QUICK=1 bench/run.sh   only the default build, gcc -O2 and rustc
+#   QUICK=1 bench/run.sh   only the default build (with each allocator), gcc -O2 and rustc
 #   BASE=old/bic bench/run.sh   also another bic's default build ("base")
 set -e
 BIC=${1:-bic}
@@ -16,9 +17,9 @@ case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") 
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
-BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256 matmul particles spectral raytrace}
-PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|gcc -O0|gcc -O2|rustc'
-[ -n "$QUICK" ] && PROFILES='default|gcc -O2|rustc'
+BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256 alloc matmul particles spectral raytrace}
+PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|--allocator=bismuth|gcc -O0|gcc -O2|rustc'
+[ -n "$QUICK" ] && PROFILES='default|--allocator=bismuth|gcc -O2|rustc'
 # BASE=path/to/another/bic adds its default build, to compare compilers
 [ -n "$BASE" ] && PROFILES="base|$PROFILES"
 command -v rustc >/dev/null 2>&1 || PROFILES=$(echo "$PROFILES" | sed 's/|rustc//')

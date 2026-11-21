@@ -193,7 +193,7 @@ fn constOfBits(ref ir.Func f, int t, int x) : int {
 
 // isPure reports whether op computes its result only from its operands.
 fn isPure(int o) : bool {
-    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || (o >= ir.OP_VBUILD && o <= ir.OP_VEXTRACT)
+    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VEXTRACT)
 }
 
 // canTrap reports whether a pure op can be undefined for some operands.
@@ -202,6 +202,20 @@ fn canTrap(int o) : bool {
 }
 
 fn b2u(bool b) : int { if b { 1 } else { 0 } }
+
+// umulh is the high 64 bits of the unsigned 128-bit product x*y, from
+// 32-bit halves (the compiler is built by bics without core.mulHi).
+fn umulh(int x, int y) : int {
+    let x0 = x & 4294967295;
+    let x1 = lshr(x, 32);
+    let y0 = y & 4294967295;
+    let y1 = lshr(y, 32);
+    let p00 = x0 * y0;
+    let p01 = x0 * y1;
+    let p10 = x1 * y0;
+    let mid = lshr(p00, 32) + (p01 & 4294967295) + (p10 & 4294967295);
+    x1 * y1 + lshr(p01, 32) + lshr(p10, 32) + lshr(mid, 32)
+}
 
 fn minSigned(int t) : int {
     if t == ir.I1 { return 0; }
@@ -257,6 +271,7 @@ fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
     if op == ir.OP_ADD { r = mask(t, a[0] + a[1]); return true; }
     if op == ir.OP_SUB { r = mask(t, a[0] - a[1]); return true; }
     if op == ir.OP_MUL { r = mask(t, a[0] * a[1]); return true; }
+    if op == ir.OP_UMULH { r = umulh(a[0], a[1]); return true; }
     if op == ir.OP_AND { r = a[0] & a[1]; return true; }
     if op == ir.OP_OR { r = a[0] | a[1]; return true; }
     if op == ir.OP_XOR { r = a[0] ^ a[1]; return true; }

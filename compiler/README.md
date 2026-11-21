@@ -1,7 +1,7 @@
 # bic, the Bismuth compiler
 
 `compiler/` is bic: the Bismuth compiler, its tools (`bic fmt`, `bic lsp`,
-`bic bindgen`, `bic install`, `bic shader`) and bils, the language server,
+`bic bindgen`, `bic install`, `bic shader`, `bic ts`) and bils, the language server,
 all written in Bismuth. bic builds itself.
 
 ## Building
@@ -52,7 +52,7 @@ lacks (gdb, lldb, wine, qemu, a C compiler, a Vulkan driver) skip.
 | Backends | `mbe/` (instruction selection, register allocation, x86-64 and arm64), `mx86/`, `marm64/` (encoders) |
 | Executables | `melf/`, `mpe/`, `mmacho/` (ELF, PE, Mach-O), `mdbg/` (DWARF, PDB), `micon/`, `app.bi` (icons, Windows resources, macOS bundles), `dlls.bi` |
 | Shaders | `mshader/` (SPIR-V, MSL, HLSL), `sbuild.bi`, `shaderbin.bi` with `shaderc_<os>.bi` (DXBC and Metal libraries) |
-| Tools | `srcfmt.bi`, `fixarrows.bi` (`bic fmt`), `eanalysis.bi`, `outline.bi`, `complete.bi`, `mlsp/` (the language server), `minstall/` (`bic install`, `uninstall`, `upgrade`) |
+| Tools | `srcfmt.bi`, `fixarrows.bi` (`bic fmt`), `eanalysis.bi`, `outline.bi`, `complete.bi`, `mlsp/` (the language server), `minstall/` (`bic install`, `uninstall`, `upgrade`), `tsgen.bi` (`bic ts`) |
 
 A module whose name ends in `_linux`, `_darwin`, `_windows` or `_unix` is
 picked for the target being built, as in the standard library.

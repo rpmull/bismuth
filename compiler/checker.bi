@@ -115,6 +115,8 @@ struct Checker {
     List<str> embSrcs;
     str userDir;
     str cc;                 // the C compiler import c runs ("": $CC, else cc)
+    str allocOpt;           // --allocator: "" (or "c") for the C library's heap, "bismuth"
+    int allocT;             // the struct behind every allocation (ccall.checkAllocator), -1 for the C library
     List<str> includes;     // extra include directories for import c
     // editor tooling (Go's Config.ReadFile and the analysis): open editor
     // text by path (an index in overlayText), and soft, which records
@@ -235,6 +237,9 @@ struct Checker {
     int env;
     int selfType;
     int unsafeN;
+    // the integer literal being checked as the operand of a unary minus
+    // (-128 fits in i8 although 128 does not); -1 for none
+    int negLit;
     int symID;
     int lastAlign;
     int lastRet;
@@ -261,6 +266,9 @@ struct Checker {
     List<int> structList;
     List<int> enumList;
     util.IntMap serdeDefaults;
+    // serdeHooks: a type's own serialize<W> / deserialize<R> methods,
+    // instantiated for a writer or reader (key "ser:rw:t" or "de:rw:t")
+    util.StrMap serdeHooks;
 
     // constants
     List<int> cvKind;
@@ -318,7 +326,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
     var c = Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
-        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", includes: List<str>(),
+        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", allocOpt: "", allocT: -1, includes: List<str>(),
         overlay: util.StrMap.new(), overlayText: List<str>(), soft: false,
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
         mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
@@ -338,10 +346,10 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
-        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
-        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(),
+        structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),
@@ -454,6 +462,26 @@ impl Checker {
             ref sb.write("\n");
         }
         sb.str()
+    }
+
+    // errorCount is the number of errors formatDiags shows: an error
+    // reported twice at the same place (a constant checked at each use)
+    // counts once.
+    fn errorCount(view self) : int {
+        var seen = util.StrMap.new();
+        var n = 0;
+        var k = 0;
+        while k < self.dMsg.len() {
+            if !self.dWarn[k] {
+                let line = "{self.dFile[k]}:{self.dLine[k]}:{self.dCol[k]}: {self.dMsg[k]}";
+                if !seen.has(line) {
+                    ref seen.put(line, 1);
+                    n += 1;
+                }
+            }
+            k += 1;
+        }
+        n
     }
 
     fn diagLess(view self, int a, int b) : bool {

@@ -431,7 +431,12 @@ impl str {
         var base = 10;
         if i + 1 < n && t.byteAt(i) == 48 && (t.byteAt(i + 1) == 120 || t.byteAt(i + 1) == 88) { base = 16; i += 2; }
         else if i + 1 < n && t.byteAt(i) == 48 && (t.byteAt(i + 1) == 98 || t.byteAt(i + 1) == 66) { base = 2; i += 2; }
-        var v = 0;
+        // the magnitude, which must fit: up to int's maximum (its minimum
+        // when negative) in decimal, and 64 bits in hex and binary, which
+        // write bit patterns ("0xFFFFFFFFFFFFFFFF" is -1)
+        var u64 v = 0;
+        let u64 limit = if base != 10 { 18446744073709551615 } else if neg { 9223372036854775808 } else { 9223372036854775807 };
+        let u64 ub = u64(base);
         var any = false;
         while i < n {
             let c = int(t.byteAt(i));
@@ -441,12 +446,15 @@ impl str {
             else if c >= 65 && c <= 70 { d = c - 55; }
             else if c == 95 { i += 1; continue; }
             if d < 0 || d >= base { return ParseError.Invalid(self); }
-            v = v * base + d;
+            let u64 ud = u64(d);
+            if v > (limit - ud) / ub { return ParseError.Invalid(self); }
+            v = v * ub + ud;
             any = true;
             i += 1;
         }
         if !any { return ParseError.Invalid(self); }
-        neg ? -v : v
+        let r = core.bitcast<int>(v);
+        neg ? 0 - r : r
     }
 
     fn parseFloat(view self) : f64 ! ParseError unsafe {

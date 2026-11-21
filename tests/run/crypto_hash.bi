@@ -14,7 +14,7 @@ fn repeat(str s, int n) : List<u8> {
 fn same(view List<u8> a, view List<u8> b) : bool { crypto.constantTimeEqual(a, b) }
 
 fn main() {
-    let algos = [crypto.Hash.Sha1, crypto.Hash.Sha224, crypto.Hash.Sha256, crypto.Hash.Sha384, crypto.Hash.Sha512];
+    let algos = [crypto.Hash.Sha1, crypto.Hash.Sha224, crypto.Hash.Sha256, crypto.Hash.Sha384, crypto.Hash.Sha512, crypto.Hash.Sha512t256];
     let abc = "abc".bytes();
     let empty = List<u8>();
     let two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes();
@@ -29,7 +29,7 @@ fn main() {
         print("  million {crypto.hash(a, million):hex}");
     }
     print("sha256 {crypto.sha256(abc):hex}");
-    print("sha1 {crypto.sha1(abc):hex} sha224 {crypto.sha224(abc).len} sha384 {crypto.sha384(abc).len} sha512 {crypto.sha512(abc).len}");
+    print("sha1 {crypto.sha1(abc):hex} sha224 {crypto.sha224(abc).len} sha384 {crypto.sha384(abc).len} sha512 {crypto.sha512(abc).len} sha512/256 {crypto.sha512t256(abc).len}");
 
     // 0..999 as bytes, fed in pieces of 1, 2, 3, ... bytes; every length
     // from 0 to 1000 crosses the block and padding boundaries

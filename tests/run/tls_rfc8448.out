@@ -1,0 +1,44 @@
+== section 3: simple 1-RTT handshake
+client key share: ok
+server ecdhe: ok
+client ecdhe: ok
+early secret: ok
+handshake secret: ok
+master secret: ok
+c hs traffic: ok
+s hs traffic: ok
+server handshake key: ok
+server handshake iv: ok
+server handshake record: ok
+opened: type 22, 657 bytes, ok
+a flipped bit: offset -1
+server certificate: CN=rsa 1.2.840.113549.1.1.11, RSA 1024 bits
+CertificateVerify (rsa_pss_rsae_sha256): true
+  against another transcript: false
+server finished: ok
+c ap traffic: ok
+s ap traffic: ok
+client finished: ok
+client Finished record: ok
+client application data record: ok
+server application data (after the ticket): 50 bytes, ok
+then close_notify: 0 true
+client close_notify record: ok
+server application data record: ok
+server key: ok iv: ok
+== section 5: HelloRetryRequest
+HelloRetryRequest: hrr true, group 0x17, cookie 114 bytes
+P-256 ecdhe: ok
+c hs traffic over message_hash: ok
+client Finished record: ok
+client close_notify record: ok
+== section 6: client authentication
+server: CN=ecdsa256, 1.2.840.10045.4.3.2 (its ecdsa_secp256r1_sha256 CertificateVerify checked)
+this client's empty Certificate: ok
+this client's Finished: ok
+the trace's CertificateVerify: true
+the trace's Finished: ok
+the trace's flight sealed: ok
+== section 7: middlebox compatibility mode
+client change_cipher_spec and Finished records: ok
+client close_notify record: ok

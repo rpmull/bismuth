@@ -21,7 +21,7 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
 | [#70](https://git.philab.io/ryan/bismuth/issues/70) | **Self-hosting** | **Done.** `bic` is written in Bismuth (`compiler/`) and builds itself: `tools/ci/bootstrap.sh` starts from a released `bic`, and the second and third stages it builds are byte for byte the same. It is a file-for-file port of the Go compiler it replaced, checked against it at every stage (the same diagnostics, the same IR after each optimizer pass, byte-identical executables on every target) ([compiler/README.md](../compiler/README.md)). Building Bismuth no longer needs Go. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; theming with rounded corners, outlines and soft or hard shadows, and custom widgets drawn with anti-aliased shapes, with overlays for tooltips and dropdowns; frames come out as vertices, indices and draw commands, drawn on the GPU through `gfx` (`ui.gpu`, `examples/ui`) and by a CPU renderer for the tests, which check the two give the same pixels ([User interfaces](User-Interfaces.md)). Left: text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
-| [#78](https://git.philab.io/ryan/bismuth/issues/78) | **Libraries to replace Rust in phosphorus** | In progress. What a long-running server with thousands of connections needs from `std`, shipped as one binary with no shared libraries on the host: an M:N task scheduler on epoll, kqueue and IOCP (tasks get an OS thread each today), mpsc and oneshot channels, a pool for blocking calls (`spawn_blocking`), signals, Unix sockets, streaming HTTP bodies, a `Url` type, QUIC and HTTP/3; TLS without OpenSSL (TLS 1.3, SNI, ALPN) and X.509; ECDSA, Ed25519, X25519, ChaCha20-Poly1305 and BLAKE2; SSH and SFTP; a dynamic JSON `Value` and serde-like attributes; YAML; a bundled SQLite; a VT100 terminal emulator; Win32 bindings, Windows services and D-Bus. |
+| [#78](https://git.philab.io/ryan/bismuth/issues/78) | **Libraries to replace Rust in phosphorus** | In progress. Done: the M:N task scheduler (epoll, kqueue, AFD on Windows), `std.sync`, `std.stream`, signals, Unix sockets, `std.io.poll`, streaming HTTP bodies and a router with middleware, RFC 6455 WebSocket, socket options, a WHATWG `Url`, TLS 1.3 and 1.2 without OpenSSL with X.509 and the OS trust stores, ECDSA, Ed25519, X25519, ChaCha20-Poly1305, AES-GCM, BLAKE2 and RSA, SSH and SFTP, QUIC, HTTP/3 and WebTransport, serde-like attributes and a streaming JSON parser, YAML, a VT100 terminal emulator, `std.os.unix`, Win32 bindings, Windows services, D-Bus, X11 capture and input, `bic ts` (TypeScript declarations) and a fast multithreaded allocator (`--allocator=bismuth`). Still to come: a bundled SQLite and OpenH264 (static C linking). |
 | [#79](https://git.philab.io/ryan/bismuth/issues/79) | **SIMD vector types** | In progress. The IR has only scalars, so `vec2`–`vec4` arithmetic runs one lane at a time. Vector types in the IR, packed SSE in the x86-64 backend, and an SLP vectorizer that packs matching scalar operations on adjacent memory. |
 | [#80](https://git.philab.io/ryan/bismuth/issues/80) | **Alias analysis by stride and offset** | In progress. Two elements of one list are addresses at the same base plus multiples of the element size, so a store to one field can't overlap a load of another; knowing that lets invariant loads leave loops (nbody's inner loop). |
 | [#81](https://git.philab.io/ryan/bismuth/issues/81) | **False dependencies of scalar float instructions** | In progress. `sqrtss`, `cvtsi2sd` and friends write only the low lane, so the CPU waits for the register's old value; break the dependency as gcc and LLVM do. |
@@ -89,9 +89,7 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
 |---|---|
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
 | `net` `codec: .json` and `tickRate` | accepted and reserved; `std.encoding.json` exists, but messages would need every type the binary codec sends (enums with data) to have a JSON form first |
-| HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported). Streaming bodies and HTTP/3 are part of #78 |
-| A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows. TLS without OpenSSL, with the OS's trust store, is part of #78 |
-| Recovering from a panic in an HTTP handler | a handler panic is fatal (part of #78) |
+| HTTP/2, cookies | not yet; HTTP/1.1 with streamed bodies both ways, SSE and protocol switches is done |
 | A glTF loader for meshes and scenes | planned in `std.gfx.model`, beside FBX, OBJ and STL, on the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
 | Audio on macOS (`std.audio`) | `audio.open` returns `Unsupported` (the mixer and the offline backend work); an AudioQueue backend is planned. Linux (PulseAudio, ALSA) and Windows (WASAPI) are done |
@@ -111,9 +109,6 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
   members, typed function pointers; a per-module default `@link`; and
   `bic bindgen --check` for CI to catch stale bindings. Later, a decision on
   whether `import c` stays or becomes `bindgen` run at build time.
-- **Tasks on a shared scheduler**: tasks currently each get an OS thread;
-  `parallel for` already uses the shared pool. An M:N scheduler on epoll,
-  kqueue and IOCP is part of #78.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
 - **Performance**: float code: SIMD vector types and an SLP vectorizer
@@ -138,14 +133,14 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
 - **Command-line flags** (`std.cli`): flags inherited by subcommands,
   values from environment variables, choices restricted to a set, a
   `--no-name` form for bools, and shell completion scripts.
-- **Cryptography beyond hashing**: `std.crypto` has SHA-1 and SHA-2, HMAC,
-  HKDF, PBKDF2, a constant-time compare and the OS's random bytes, and
-  `std.uuid` makes v4 and v7 UUIDs
-  ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)). Not yet:
-  ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
-  (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
-  and BLAKE2, and SHA-256 on the CPU's SHA instructions. ECDSA, Ed25519,
-  X25519, ChaCha20-Poly1305 and BLAKE2 are part of #78.
+- **Cryptography**: `std.crypto` has SHA-1, SHA-2 and BLAKE2b, HMAC,
+  HKDF, PBKDF2, AES-GCM, ChaCha20-Poly1305 and XChaCha20-Poly1305, X25519,
+  Ed25519, ECDSA and ECDH on P-256, RSA signatures, PKCS#8 and
+  SubjectPublicKeyInfo keys with PEM, a constant-time compare and the OS's
+  random bytes, and `std.uuid` makes v4 and v7 UUIDs
+  ([Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md)).
+  Not yet: RSA key generation, P-384, memory-hard password hashes (Argon2,
+  scrypt), SHA-3, and the CPU's AES and SHA instructions.
 
 - **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
   CSV rows and TOML tables into structs by field name, which needs the
