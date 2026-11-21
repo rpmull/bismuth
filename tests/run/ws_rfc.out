@@ -1,0 +1,54 @@
+masked "Hello" (81 85 37fa213d 7f9f4d5158) echoed as 8105 48656c6c6f
+fragments "Hel" + "lo" echoed as 8105 48656c6c6f
+ping "Hello" answered with 8a05 48656c6c6f
+256-byte binary echoed as 827e 0100 256 bytes
+65536-byte binary echoed as 827f 0000000000010000 65536 bytes
+"é" split inside its UTF-8 bytes echoed as 8102 c3a9
+close 1000 "bye" answered with 8802 03e8, then closed
+  server saw WsError.Closed(1000, "bye")
+unmasked client frame: 8802 03ea, then closed; WsError.Protocol("unmasked frame from a client")
+reserved bit: 8802 03ea, then closed
+unknown opcode 3: 8802 03ea, then closed
+ping of 126 bytes: 8802 03ea, then closed
+fragmented ping: 8802 03ea, then closed
+continuation first: 8802 03ea, then closed
+new message inside a fragmented one: 8802 03ea, then closed
+invalid UTF-8: 8802 03ef, then closed; WsError.Protocol("text is not UTF-8")
+bad UTF-8 in a first fragment: 8802 03ef, then closed
+close code 1005 on the wire: 8802 03ea, then closed
+one-byte close: 8802 03ea, then closed
+close reason not UTF-8: 8802 03ef, then closed
+close 4001 (an application code): 8802 0fa1, then closed; WsError.Closed(4001, "")
+frame over maxFrame: 8802 03f1, then closed; WsError.TooLarge
+message over maxMessage: 8802 03f1, then closed
+server fragments by 5: 0105 48656c6c6f / 0005 20576f726c / 8002 6421
+deflate, sync-flushed: 8105 48656c6c6f
+deflate, stored block: 8105 48656c6c6f
+deflate, BFINAL block: 8105 48656c6c6f
+a long message comes back compressed: true (24 bytes for 1200)
+RSV1 without the extension: 8802 03ea
+client fragments, server joins: Message.Text("abcdefghij")
+Message.Text("after ping"), pong seen true
+client close: closed true, server saw WsError.Closed(1000, "bye")
+deflate negotiated: true [permessage-deflate; server_no_context_takeover; client_no_context_takeover]
+  long text round trip: true (90000 bytes)
+  binary round trip: 200000 bytes, same true
+  short message: Message.Text("short")
+server without deflate: compressed false
+subprotocol: client sees [v2], Message.Text("chose [v2]")
+  then WsError.Closed(1000, "")
+no common subprotocol: [] Message.Text("chose []")
+not a socket: WsError.Handshake("the server answered 200 OK")
+plain GET to a socket route: HTTP/1.1 426 Upgrade Required
+bad key: HTTP/1.1 400 Bad Request
+client joins fragments around a ping: Message.Text("fragment")
+  the server saw 8a(masked) 70, 88(masked) 03e9676f696e67
+masked frame from a server: WsError.Protocol("masked frame from a server")
+  the server saw 88(masked) 03ea
+bad UTF-8 from a server: WsError.Protocol("text is not UTF-8")
+  the server saw 88(masked) 03ef
+wrong accept key: WsError.Handshake("bad Sec-WebSocket-Accept")
+extension not offered: WsError.Handshake("the server answered with extensions that were not offered: x-unknown")
+subprotocol not offered: WsError.Handshake("the server chose subprotocol chat, which was not offered")
+utf8: true false false false
+accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=

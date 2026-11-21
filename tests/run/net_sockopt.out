@@ -1,0 +1,14 @@
+listener reuseAddr true reusePort false rcvbuf>=64k true sndbuf>=32k true
+reusePort: both on one port true flag true
+taken port without it fails: true
+client local port as asked true noDelay false ttl 17
+accepted: noDelay true keepAlive true params KeepAlive { idle: 30.0s, interval: 5.0s, count: 4 } linger 2.0s
+peer is the client's port true
+client now: noDelay true keepAlive true params KeepAlive { idle: 60.0s, interval: 10.0s, count: 3 } linger 0ns rcvbuf>=128k true ttl 64
+linger off null; raw TCP_NODELAY (6/1) true
+half-close: got ping
+v6Only listener true
+udp rcvbuf>=64k true ttl 9 broadcast true
+udp datagram [1, 2, 3] from u2 true (3 bytes)
+unknown device fails: true
+bound to lo or not permitted: true
