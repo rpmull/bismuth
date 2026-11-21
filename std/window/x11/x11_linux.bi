@@ -387,6 +387,8 @@ fn sysKeycodeOf(*XState s, u32 keysym) : int? unsafe {
     null
 }
 
+fn sysRefreshKeymap(*XState s) unsafe { ref s[0].keysyms.clear(); }
+
 fn sysPointer(*XState s) : (int, int, int) ! X11Error unsafe {
     let conn = live(s)?;
     var err = mem.null<u8>();

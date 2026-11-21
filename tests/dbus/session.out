@@ -10,6 +10,7 @@ a got Echo from b true serial true: 'ping', 42
 b got 'pong'
 tick 1 from true at /org/bismuth/Test
 tick 2 from true at /org/bismuth/Test
+tocks [3, 4, 5]
 echo: 'x', true
 Volume uint32 3
 changed: 7

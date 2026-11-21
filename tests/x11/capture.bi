@@ -117,6 +117,7 @@ fn screen24(str display) : void ! x11.X11Error {
     let ret = d.keycodeOf(u32(x11.XK_RETURN));
     let a = d.keycodeOf(x11.keysymOf('a'));
     let shiftA = d.keycodeOf(x11.keysymOf('A'));
+    d.refreshKeymap();
     print("keycodes: Return {ret ?? -1} a {a ?? -1} A on the same key {a == shiftA} none {d.keycodeOf(0x0fffffff) == null}");
     let k = ret ?? 36;
     d.key(k, true)?;

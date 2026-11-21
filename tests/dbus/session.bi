@@ -145,6 +145,16 @@ async fn run(str pathAddr, str abstractAddr) : void ! dbus.DbusError {
         print("tick {t.body[0].asU64() ?? 0} from {t.sender == a.uniqueName()} at {t.path}");
     }
 
+    // a receive loop over a subscription
+    let ticks = await b.subscribe({ iface: IFACE, member: "Tock" })?;
+    for i in 3..6 { await a.emit(PATH, IFACE, "Tock", [dbus.Value.Int32(i32(i))])?; }
+    var seen = List<int>();
+    for m in ticks {
+        ref seen.push(m.body[0].asInt() ?? -1);
+        if seen.len == 3 { break; }
+    }
+    print("tocks {seen}");
+
     // the service on a task of its own from here on
     let server = spawn serve(a);
     let echo = await b.callMethod(NAME, PATH, IFACE, "Echo", [dbus.Value.Str("x"), dbus.Value.Bool(true)])?;

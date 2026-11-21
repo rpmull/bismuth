@@ -24,6 +24,8 @@ fn sysFake(*XState s, int kind, int detail, int x, int y) : void ! X11Error { X1
 
 fn sysKeycodeOf(*XState s, u32 keysym) : int? { null }
 
+fn sysRefreshKeymap(*XState s) {}
+
 fn sysPointer(*XState s) : (int, int, int) ! X11Error { X11Error.Unsupported("X11 on this OS") }
 
 fn sysKeyDown(*XState s, int keycode) : bool ! X11Error { X11Error.Unsupported("X11 on this OS") }

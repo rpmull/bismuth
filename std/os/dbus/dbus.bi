@@ -181,20 +181,21 @@ fn writeAll(*ConnBox b, *u8 p, int n, view List<i32> fds, int deadline) : void !
 }
 
 // fill reads more from the socket into rbuf, making room for at least
-// want unread bytes.
+// want unread bytes (and 4 KiB to read into).
 fn fill(*ConnBox b, int want, int deadline) : void ! DbusError unsafe {
     if b[0].fd < 0 { return DbusError.Closed; }
     if b[0].rpos == b[0].rlen {
         b[0].rpos = 0;
         b[0].rlen = 0;
     }
-    var need = want < 65536 ? 65536 : want;
-    if b[0].rcap - b[0].rpos < need {
+    if b[0].rcap - b[0].rlen < 4096 || b[0].rcap - b[0].rpos < want {
         if b[0].rpos > 0 {
             core.memmove(b[0].rbuf, mem.offset(b[0].rbuf, b[0].rpos), b[0].rlen - b[0].rpos);
             b[0].rlen -= b[0].rpos;
             b[0].rpos = 0;
         }
+        var need = want > b[0].rlen + 4096 ? want : b[0].rlen + 4096;
+        if need < 65536 { need = 65536; }
         if b[0].rcap < need {
             b[0].rbuf = core.realloc(b[0].rbuf, need);
             b[0].rcap = need;
@@ -384,6 +385,22 @@ impl Conn {
         }
     }
 
+    // subscribe adds rule on the bus and returns the messages it matches
+    // as they arrive, for a receive loop:
+    //
+    //   for m in await bus.subscribe({ iface: "org.example.Feed", member: "Changed" })? { ... }
+    //
+    // Other messages are kept for receive. The loop ends when the
+    // connection closes or fails; the iterator's err() says why.
+    async fn subscribe(view self, Match rule) : Signals ! DbusError {
+        await self.addMatch(rule)?;
+        self.signals(rule)
+    }
+
+    // signals is subscribe without adding the rule on the bus (for
+    // messages addressed here, or a rule added before).
+    fn signals(view self, Match rule) : Signals { Signals { conn: self, rule: rule, failed: null } }
+
     // addMatch asks the bus to route the messages rule matches here.
     async fn addMatch(view self, view Match rule) : void ! DbusError {
         await self.callMethod(BUS_NAME, BUS_PATH, BUS_IFACE, "AddMatch", [Value.Str(rule.rule())])?;
@@ -490,6 +507,28 @@ impl Conn {
     fn format(view self, ref StrBuf b, str spec) unsafe {
         ref b.write("dbus.Conn({self.b[0].unique})");
     }
+}
+
+// Signals yields the messages a match rule matches; see Conn.subscribe.
+struct Signals {
+    Conn conn;
+    Match rule;
+    DbusError? failed;
+
+    fn next(ref self) : Message? {
+        if self.failed != null { return null; }
+        match await self.conn.waitSignal(self.rule) {
+            Ok(m) => m,
+            Err(e) => {
+                self.failed = e;
+                null
+            },
+        }
+    }
+
+    // err is why the loop ended (DbusError.Closed when the connection
+    // closed), or null while it runs.
+    fn err(view self) : DbusError? { self.failed }
 }
 
 fn replyResult(Message m) : Message ! DbusError {

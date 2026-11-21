@@ -202,8 +202,11 @@ impl Display {
     }
 
     // keycodeOf is the keycode the server's keyboard map gives keysym, or
-    // null when no key has it.
+    // null when no key has it. The map is read once; refreshKeymap reads
+    // it again (after a layout change).
     fn keycodeOf(view self, u32 keysym) : int? unsafe { sysKeycodeOf(self.s, keysym) }
+
+    fn refreshKeymap(view self) unsafe { sysRefreshKeymap(self.s); }
 
     // keysym presses or releases the key that has keysym.
     fn keysym(view self, u32 keysym, bool down) : void ! X11Error {

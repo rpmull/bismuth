@@ -2,7 +2,7 @@
 // read them. A Value knows its own signature (sig), so a message body is
 // just a list of them:
 //
-//   let body = [dbus.Value.Str("org.freedesktop.Notifications"), dbus.Value.Uint32(0)];
+//   let List<dbus.Value> body = [dbus.Value.Str("org.freedesktop.Notifications"), dbus.Value.Uint32(0)];
 //   var opts = dbus.VarDict.new();
 //   ref opts.set("handle_token", dbus.Value.Str("t1"));
 //   let arg = opts.value();                     // a{sv}
