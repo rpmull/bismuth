@@ -136,7 +136,7 @@ fn computeLoopDepth(ref mir.MFunc mf) {
                     ref hdr.put(h, k);
                     var body = util.bools(n, false);
                     body[h] = true;
-                    ref bodies.push(body);
+                    ref bodies.push(mem.take(body));
                 }
                 var stack = List<int>();
                 ref stack.push(bi);
@@ -282,8 +282,8 @@ fn liveness(ref mir.MFunc mf) : LiveInfo {
         var ds = List<int>();
         termRegs(mf.bl[h].term, ref us, ref ds);
         see(ref g, ref k, us, ds);
-        ref gen.push(g);
-        ref kill.push(k);
+        ref gen.push(mem.take(g));
+        ref kill.push(mem.take(k));
         ref li.liveIn.push(newBitset(n));
         ref li.liveOut.push(newBitset(n));
         i += 1;
@@ -823,12 +823,10 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
         step(ref a, ref live, ref crossed, tu, td, false, mf.bl[h].term.kind == mir.T_SWITCH, false, w);
         var k = mf.bl[h].insts.len() - 1;
         while k >= 0 {
-            let ins = mf.bl[h].insts[k];
             var u = List<int>();
             var df = List<int>();
-            instRegs(mf, ins, ref u, ref df);
-            let isMove = ins.op == mir.M_COPY && ins.a.kind == mir.O_REG && ins.b.kind == mir.O_REG && ins.a.reg != ins.b.reg;
-            step(ref a, ref live, ref crossed, u, df, isMove, ins.early, ins.op == mir.M_CALL, w);
+            instRegs(mf, mf.bl[h].insts[k], ref u, ref df);
+            step(ref a, ref live, ref crossed, u, df, isRegMove(mf.bl[h].insts[k]), mf.bl[h].insts[k].early, mf.bl[h].insts[k].op == mir.M_CALL, w);
             k -= 1;
         }
         bi += 1;
@@ -932,9 +930,11 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
     let hs = mf.blocks;
     for h in hs {
         var out = List<mir.Inst>();
-        let ins0 = mf.bl[h].insts;
-        for orig in ins0 {
-            var ins = orig;
+        var ins0 = mem.take(mf.bl[h].insts);
+        var ii = 0;
+        while ii < ins0.len() {
+            var ins = mem.take(ins0[ii]);
+            ii += 1;
             // direct memory forms for copies
             if ins.op == mir.M_COPY {
                 let sd = slotOf.get(ins.a.reg) >= 0;
@@ -976,12 +976,12 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
                 if role & mir.ROLE_DEF != 0 && !hasStore(post, t) { ref post.push(spillMov(spillSize(mf, r), mir.slotOp(slot, 0), mir.regOp(t), ins.pos, ref mf)); }
             }
             for x in pre { ref out.push(x); }
-            ref out.push(ins);
+            ref out.push(mem.take(ins));
             for x in post { ref out.push(x); }
         }
         var pre = List<mir.Inst>();
         var temps = util.IntMap.new();
-        var term = mf.bl[h].term;
+        var term = mem.take(mf.bl[h].term);
         let refs = mir.termRefs(term);
         var k = 0;
         while k < refs.len() {
@@ -1001,10 +1001,15 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
             }
             mir.setTermReg(ref term, sl, t);
         }
-        mf.bl[h].term = term;
+        mf.bl[h].term = mem.take(term);
         for x in pre { ref out.push(x); }
-        mf.bl[h].insts = out;
+        mf.bl[h].insts = mem.take(out);
     }
+}
+
+// isRegMove reports whether ins copies one register to another.
+fn isRegMove(view mir.Inst ins) : bool {
+    ins.op == mir.M_COPY && ins.a.kind == mir.O_REG && ins.b.kind == mir.O_REG && ins.a.reg != ins.b.reg
 }
 
 // spillMovKeep is the (new) mov a spilled copy becomes, with the copy's
@@ -1052,14 +1057,15 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
         rewriteSpills(ref mf, spilled);
         round += 1;
     }
-    colorsOut = a.color;
     // Rewrite to physical registers.
     let hs = mf.blocks;
     for h in hs {
         var out = List<mir.Inst>();
-        let ins0 = mf.bl[h].insts;
-        for orig in ins0 {
-            var ins = orig;
+        var ins0 = mem.take(mf.bl[h].insts);
+        var ii = 0;
+        while ii < ins0.len() {
+            var ins = mem.take(ins0[ii]);
+            ii += 1;
             let refs = mir.regRefs(ins);
             var k = 0;
             while k < refs.len() {
@@ -1076,10 +1082,10 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
                 used[c] = true;
             }
             if ins.op == mir.M_COPY && ins.a.reg == ins.b.reg { continue; }
-            ref out.push(ins);
+            ref out.push(mem.take(ins));
         }
-        mf.bl[h].insts = out;
-        var term = mf.bl[h].term;
+        mf.bl[h].insts = mem.take(out);
+        var term = mem.take(mf.bl[h].term);
         let refs = mir.termRefs(term);
         var k = 0;
         while k < refs.len() {
@@ -1092,7 +1098,8 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
             mir.setTermReg(ref term, sl, c);
             used[c] = true;
         }
-        mf.bl[h].term = term;
+        mf.bl[h].term = mem.take(term);
     }
+    colorsOut = mem.take(a.color);
     used
 }

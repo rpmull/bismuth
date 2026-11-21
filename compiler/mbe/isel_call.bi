@@ -135,7 +135,7 @@ fn classify(view List<int> types, view ir.Sig info, bool cabi) : Classified {
             stackSize += (isize + 7) & -8;
         }
     }
-    Classified { locs: locs, stackSize: (stackSize + 15) & -16, nxmm: nf }
+    Classified { locs: mem.take(locs), stackSize: (stackSize + 15) & -16, nxmm: nf }
 }
 
 // eightbyteSize returns the number of bytes of eightbyte j of a struct.
@@ -652,8 +652,8 @@ fn lowerReturn(ref isel.FB fb, view ir.Func f, int b) {
         ref uses.push(mir.R_RAX);
     }
     var t = mir.newTerm(mir.T_RET);
-    t.uses = uses;
-    fb.mf.bl[fb.cur].term = t;
+    t.uses = mem.take(uses);
+    fb.mf.bl[fb.cur].term = mem.take(t);
 }
 
 // ---------------------------------------------------------------------------
@@ -742,7 +742,7 @@ fn phiCopies(ref isel.FB fb, view ir.Func f) {
         fb.mf.bl[nb[i]].id = i;
         i += 1;
     }
-    fb.mf.blocks = nb;
+    fb.mf.blocks = mem.take(nb);
 }
 
 // parallelCopy emits dsts[i] = srcs[i] for all i simultaneously.

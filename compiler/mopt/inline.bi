@@ -113,7 +113,7 @@ fn computeAttrs(ref opt.Ctx c) {
         ref lr.push(nr);
         ref lio.push(nio);
         ref lterm.push(term);
-        ref callees.push(cs);
+        ref callees.push(mem.take(cs));
         k += 1;
     }
     var changed = true;
@@ -261,7 +261,7 @@ fn globalDCE(ref opt.Ctx c) : bool {
         }
         i += 1;
     }
-    c.m.funcs = out;
+    c.m.funcs = mem.take(out);
     if changed { ref c.refresh(); }
     changed
 }
@@ -546,7 +546,7 @@ fn inlineCall(ref ir.Func f, int cv, view ir.Func callee) : List<int> {
         j += 1;
     }
     for v in rest { f.vBlock[v] = cont; }
-    f.bValues[cont] = rest;
+    f.bValues[cont] = mem.take(rest);
     f.bKind[cont] = f.bKind[b];
     f.bControls[cont] = f.bControls[b];
     f.bSwitchVals[cont] = f.bSwitchVals[b];
@@ -622,7 +622,7 @@ fn inlineCall(ref ir.Func f, int cv, view ir.Func callee) : List<int> {
         if ir.posKnown(callee.bPos[cb]) { f.bPos[nb] = ir.remapInl(callee.bPos[cb], site, nInl); }
         var svs = List<int>();
         for x in callee.bSwitchVals[cb] { ref svs.push(x); }
-        f.bSwitchVals[nb] = svs;
+        f.bSwitchVals[nb] = mem.take(svs);
         for s in callee.bSuccs[cb] { ref f.bSuccs[nb].push(bm[s]); }
         for p in callee.bPreds[cb] { ref f.bPreds[nb].push(bm[p]); }
         if callee.bKind[cb] == ir.BLOCK_RET {
@@ -739,7 +739,7 @@ fn strong(view ir.Module m, view util.StrMap byName, ref Tarjan t, int f) {
             ref scc.push(g);
             if g == f { break; }
         }
-        ref t.out.push(scc);
+        ref t.out.push(mem.take(scc));
     }
 }
 
@@ -818,7 +818,7 @@ fn recursiveInline(view opt.Ctx c, ref ir.Func f) : bool {
             }
             changed = true;
         }
-        calls = next;
+        calls = mem.take(next);
         d += 1;
     }
     if changed { opt.copyElim(ref f); }

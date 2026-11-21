@@ -392,7 +392,7 @@ fn newSig(view List<int> params, int ret) : Sig {
     var ps = List<int>.withCapacity(params.len());
     for p in params { ref ps.push(p); }
     Sig {
-        params: ps, ret: ret, cabi: false, variadic: false,
+        params: mem.take(ps), ret: ret, cabi: false, variadic: false,
         aiClass: List<int>(), aiSize: List<int>(), aiC0: List<int>(), aiC1: List<int>(), aiAlign: List<int>(),
         aiHfaN: List<int>(), aiHfaElem: List<int>(), aiHfaOff: List<int>(),
         retStruct: false, retSize: 0, retC0: 0, retC1: 0, retHfaN: 0, retHfaElem: VOID, retHfaOff: List<int>(), retMem: false,
@@ -550,7 +550,7 @@ fn emptyFunc(str name, view List<int> params, int ret) : Func {
     var ps = List<int>.withCapacity(params.len());
     for p in params { ref ps.push(p); }
     Func {
-        name: name, params: ps, ret: ret, sig: newSig(params, ret), blocks: List<int>(), linkage: LINK_INTERNAL, abi: ABI_BISMUTH,
+        name: name, params: mem.take(ps), ret: ret, sig: newSig(params, ret), blocks: List<int>(), linkage: LINK_INTERNAL, abi: ABI_BISMUTH,
         noReturn: false, inlineHint: false, noInline: false, lib: "", noAlias: List<bool>(), pos: 0, inlCallee: List<str>(), inlCall: List<int>(),
         paramValues: List<int>(), sigs: List<Sig>(),
         vOp: List<int>(), vType: List<int>(), vArgs: List<List<int>>(), vBlock: List<int>(), vAuxInt: List<int>(), vAuxFloat: List<f64>(),
@@ -594,7 +594,7 @@ impl Func {
             ref as.push(a);
             self.vUses[a] += 1;
         }
-        ref self.vArgs.push(as);
+        ref self.vArgs.push(mem.take(as));
         ref self.vBlock.push(-1);
         ref self.vAuxInt.push(0);
         ref self.vAuxFloat.push(0.0);
@@ -1229,7 +1229,7 @@ impl Module {
             i += 1;
         }
         let id = self.funcs.len();
-        ref self.funcs.push(f);
+        ref self.funcs.push(mem.take(f));
         ref self.funcIdx.put(name, id);
         id
     }
@@ -1244,7 +1244,7 @@ impl Module {
         f.abi = ABI_C;
         f.lib = lib;
         let id = self.funcs.len();
-        ref self.funcs.push(f);
+        ref self.funcs.push(mem.take(f));
         ref self.funcIdx.put(name, id);
         id
     }
