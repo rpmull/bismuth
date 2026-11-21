@@ -4,6 +4,7 @@
 
 import util;
 import mir.eval;
+import mir.ir;
 import mdbg.dbg;
 
 const DW_TAG_ARRAY_TYPE = 1;
@@ -583,10 +584,10 @@ struct TypeTable {
     int indexT;
 }
 
-fn typeRef(ref TypeTable tt, ref dbg.Types ts, ref Buf d, int t0) {
+fn typeRef(ref TypeTable tt, ref ir.DbgTypes ts, ref Buf d, int t0) {
     var t = t0;
     if t < 0 {
-        if tt.unknown < 0 { tt.unknown = ref ts.add(dbg.DBG_STRUCT, "?", 0, -1, 0); }
+        if tt.unknown < 0 { tt.unknown = ref ts.add(ir.DBG_STRUCT, "?", 0, -1, 0); }
         t = tt.unknown;
     }
     if tt.index.get(t) < 0 {
@@ -598,7 +599,7 @@ fn typeRef(ref TypeTable tt, ref dbg.Types ts, ref Buf d, int t0) {
     ref d.u32(0);
 }
 
-fn typeEmit(ref TypeTable tt, ref dbg.Types ts, ref Buf d) {
+fn typeEmit(ref TypeTable tt, ref ir.DbgTypes ts, ref Buf d) {
     var off = util.IntMap.new();
     var i = 0;
     while i < tt.order.len() {
@@ -607,7 +608,7 @@ fn typeEmit(ref TypeTable tt, ref dbg.Types ts, ref Buf d) {
         i += 1;
         ref off.put(t, d.b.len());
         let k = ts.kind[t];
-        if k == dbg.DBG_POINTER {
+        if k == ir.DBG_POINTER {
             if ts.elem[t] < 0 {
                 ref d.uleb(AB_PTR_VOID);
                 ref d.uleb(8);
@@ -616,7 +617,7 @@ fn typeEmit(ref TypeTable tt, ref dbg.Types ts, ref Buf d) {
             ref d.uleb(AB_PTR);
             ref d.uleb(8);
             typeRef(ref tt, ref ts, ref d, ts.elem[t]);
-        } else if k == dbg.DBG_STRUCT {
+        } else if k == ir.DBG_STRUCT {
             if ts.fName[t].len() == 0 {
                 ref d.uleb(AB_STRUCT_OPAQUE);
                 ref d.str(ts.name[t]);
@@ -635,11 +636,11 @@ fn typeEmit(ref TypeTable tt, ref dbg.Types ts, ref Buf d) {
                 j += 1;
             }
             ref d.u8(0);
-        } else if k == dbg.DBG_ARRAY {
+        } else if k == ir.DBG_ARRAY {
             ref d.uleb(AB_ARRAY);
             typeRef(ref tt, ref ts, ref d, ts.elem[t]);
             ref d.uleb(AB_SUBRANGE);
-            if tt.indexT < 0 { tt.indexT = ref ts.add(dbg.DBG_UNSIGNED, "__index", 8, -1, 0); }
+            if tt.indexT < 0 { tt.indexT = ref ts.add(ir.DBG_UNSIGNED, "__index", 8, -1, 0); }
             typeRef(ref tt, ref ts, ref d, tt.indexT);
             ref d.uleb(ts.len[t]);
             ref d.u8(0);
@@ -647,11 +648,11 @@ fn typeEmit(ref TypeTable tt, ref dbg.Types ts, ref Buf d) {
             ref d.uleb(AB_BASE);
             ref d.str(ts.name[t]);
             var enc = 0;
-            if k == dbg.DBG_SIGNED { enc = DW_ATE_SIGNED; }
-            else if k == dbg.DBG_UNSIGNED { enc = DW_ATE_UNSIGNED; }
-            else if k == dbg.DBG_BOOL { enc = DW_ATE_BOOLEAN; }
-            else if k == dbg.DBG_FLOAT { enc = DW_ATE_FLOAT; }
-            else if k == dbg.DBG_CHAR { enc = DW_ATE_UTF; }
+            if k == ir.DBG_SIGNED { enc = DW_ATE_SIGNED; }
+            else if k == ir.DBG_UNSIGNED { enc = DW_ATE_UNSIGNED; }
+            else if k == ir.DBG_BOOL { enc = DW_ATE_BOOLEAN; }
+            else if k == ir.DBG_FLOAT { enc = DW_ATE_FLOAT; }
+            else if k == ir.DBG_CHAR { enc = DW_ATE_UTF; }
             ref d.u8(enc);
             ref d.uleb(ts.size[t]);
         }

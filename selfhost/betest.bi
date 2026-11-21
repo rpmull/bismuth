@@ -52,7 +52,9 @@ fn main() {
     if fromIR {
         m = parse.parseModule(fs.readText(path).or(""));
     } else {
-        var c = checker.newChecker(ast.newAst(), "/home/user/bismuth/std", "linux");
+        var tos = "linux";
+        if target != "" { tos = target; }
+        var c = checker.newChecker(ast.newAst(), "/home/user/bismuth/std", tos);
         ref c.loadMain(path, fs.readText(path).or(""));
         if !c.hasErrors() { ref c.checkAll(); }
         if !c.hasErrors() { sbuild.checkShaders(ref c); }
@@ -74,9 +76,35 @@ fn main() {
     opts.compDir = os.env("PWD") ?? "";
     opts.name = basename(files[1]);
     opts.dumpMIR = dump;
+    let out = files[1];
+    if target == "windows" {
+        // as bic's writeExe: the PDB beside the executable, named absolute
+        var pdbPath = out;
+        let dot = lastDot(out);
+        if dot >= 0 { pdbPath = out.sub(0, dot); }
+        pdbPath = "{pdbPath}.pdb";
+        if pdbPath.byteAt(0) != 47 { pdbPath = "{opts.compDir}/{pdbPath}"; }
+        opts.pdbName = pdbPath;
+        let r = backend.compileDebug(ref m, opts);
+        fs.writeBytes(out, r.img).expect("cannot write {out}");
+        if r.pdb.len() > 0 { fs.writeBytes(pdbPath, r.pdb).expect("cannot write {pdbPath}"); }
+        return;
+    }
     let img = backend.compile(ref m, opts);
     fs.writeBytes(files[1], img).expect("cannot write {files[1]}");
     fs.setExecutable(files[1]).expect("cannot make {files[1]} executable");
+}
+
+// lastDot is the index of the extension's dot in a path's last element (-1
+// for none).
+fn lastDot(view str p) : int {
+    var i = p.len() - 1;
+    while i >= 0 {
+        if p.byteAt(i) == 47 { return -1; }
+        if p.byteAt(i) == 46 { return i; }
+        i -= 1;
+    }
+    -1
 }
 
 fn basename(view str p) : str {

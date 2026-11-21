@@ -1044,6 +1044,70 @@ fn newGlobal(str name, int sz, int align) : Global {
     }
 }
 
+// debugger type kinds (Go's DbgKind)
+const DBG_SIGNED = 0;
+const DBG_UNSIGNED = 1;
+const DBG_BOOL = 2;
+const DBG_FLOAT = 3;
+const DBG_CHAR = 4;
+const DBG_POINTER = 5;
+const DBG_STRUCT = 6;
+const DBG_ARRAY = 7;
+
+// DbgTypes are the debugger types a module's variables have (Go's
+// *DbgType, which is compared by identity): kind, name, size, element (-1
+// for nil), array length and struct fields, by id. A Func's dvType holds
+// an id, -1 for nil.
+struct DbgTypes {
+    List<int> kind;
+    List<str> name;
+    List<int> size;
+    List<int> elem;
+    List<int> len;
+    List<List<str>> fName;
+    List<List<int>> fOff;
+    List<List<int>> fType;
+}
+
+fn newDbgTypes() : DbgTypes {
+    DbgTypes {
+        kind: List<int>(), name: List<str>(), size: List<int>(), elem: List<int>(), len: List<int>(),
+        fName: List<List<str>>(), fOff: List<List<int>>(), fType: List<List<int>>(),
+    }
+}
+
+impl DbgTypes {
+    fn add(ref self, int kind, str name, int size, int elem, int len) : int {
+        ref self.kind.push(kind);
+        ref self.name.push(name);
+        ref self.size.push(size);
+        ref self.elem.push(elem);
+        ref self.len.push(len);
+        ref self.fName.push(List<str>());
+        ref self.fOff.push(List<int>());
+        ref self.fType.push(List<int>());
+        self.kind.len() - 1
+    }
+
+    fn addField(ref self, int t, str name, int off, int ft) {
+        ref self.fName[t].push(name);
+        ref self.fOff[t].push(off);
+        ref self.fType[t].push(ft);
+    }
+
+    // assign makes t a copy of type u (Go's *d = *u).
+    fn assign(ref self, int t, int u) {
+        self.kind[t] = self.kind[u];
+        self.name[t] = self.name[u];
+        self.size[t] = self.size[u];
+        self.elem[t] = self.elem[u];
+        self.len[t] = self.len[u];
+        self.fName[t] = self.fName[u];
+        self.fOff[t] = self.fOff[u];
+        self.fType[t] = self.fType[u];
+    }
+}
+
 // Module is a compiled program: functions, globals, the shared libraries
 // it needs and the symbol of the Bismuth main function.
 struct Module {
@@ -1057,12 +1121,14 @@ struct Module {
     // index 0 is the unknown file
     List<str> files;
     util.StrMap fileIdx;
+    // debugger types of the functions' variables
+    DbgTypes dbgTypes;
 }
 
 fn newModule() : Module {
     var files = List<str>();
     ref files.push("");
-    Module { funcs: List<Func>(), globals: List<Global>(), libs: List<str>(), entry: "", funcIdx: util.StrMap.new(), globalIdx: util.StrMap.new(), files: files, fileIdx: util.StrMap.new() }
+    Module { funcs: List<Func>(), globals: List<Global>(), libs: List<str>(), entry: "", funcIdx: util.StrMap.new(), globalIdx: util.StrMap.new(), files: files, fileIdx: util.StrMap.new(), dbgTypes: newDbgTypes() }
 }
 
 impl Module {

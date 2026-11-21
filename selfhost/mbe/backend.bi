@@ -15,6 +15,8 @@ import mir.verify;
 import mx86.x86;
 import mx86.asm;
 import melf.elf;
+import mpe.pe;
+import mpe.rsrc;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
@@ -37,6 +39,11 @@ struct Options {
     bool debugInfo;
     str compDir;
     str pdbName;
+    // resources are a Windows executable's manifest, icon and version
+    // information (an empty manifest gets the default); pdbName is the PDB
+    // a Windows executable with debugInfo names (by default name with .pdb
+    // in place of .exe)
+    rsrc.Resources resources;
     // dumpMIR collects each function's machine IR after allocation in
     // ModState.mirDump (Go's DumpMIR callback)
     bool dumpMIR;
@@ -45,7 +52,7 @@ struct Options {
 fn defaultOptions() : Options {
     Options {
         optLevel: 2, size: false, debug: false, framePointer: false, interp: "", runPath: List<str>(), os: "", gui: false, arch: "",
-        name: "", debugInfo: false, compDir: "", pdbName: "", dumpMIR: false,
+        name: "", debugInfo: false, compDir: "", pdbName: "", resources: rsrc.newResources(), dumpMIR: false,
     }
 }
 
@@ -109,6 +116,20 @@ struct ModState {
 // compile translates the module to an executable image (Go's Compile);
 // errors panic with Go's message.
 fn compile(ref ir.Module m, view Options opts) : List<u8> {
+    let r = compileDebug(ref m, opts);
+    r.img
+}
+
+// Output is an executable image and the PDB of a Windows executable built
+// with debugInfo (empty otherwise), which belongs beside the executable as
+// pdbName.
+struct Output {
+    List<u8> img;
+    List<u8> pdb;
+}
+
+// compileDebug is compile that also returns the PDB (Go's CompileDebug).
+fn compileDebug(ref ir.Module m, view Options opts) : Output {
     let verr = verify.verifyModule(m);
     if verr != "" { panic("backend: invalid IR: {verr}"); }
     var ms = ModState { opts: opts, asm: asm.newAsm(), funcs: util.StrMap.new(), fb: isel.newFB(opts.os), mirDump: List<str>() };
@@ -155,7 +176,10 @@ fn compile(ref ir.Module m, view Options opts) : List<u8> {
         if opts.size { falign = 1; }
         var e = emit.newEmitter(ffp, opts.os == "windows", falign);
         let fl = ms.fb.funcLabel.get(m.funcs[fi].name);
-        if opts.debugInfo { e.dbg = debug.newFnDebug(fi, fl, tracker); }
+        if opts.debugInfo {
+            e.dbg = debug.newFnDebug(fi, fl, tracker);
+            e.dbg.typeSize = m.dbgTypes.size;
+        }
         emit.emitFunc(ref e, ref ms.asm, ref ms.fb.mf, m.funcs[fi], fl, used);
         let end = ref ms.asm.newLabel();
         ref ms.asm.bind(end);
@@ -177,6 +201,7 @@ fn compile(ref ir.Module m, view Options opts) : List<u8> {
     if opts.debugInfo {
         p.hasDebug = true;
         p.debug = debug.debugInfo(dfs, ms.asm, m, opts.compDir, opts.name, ms.asm.buf.len());
+        p.debug.types = m.dbgTypes;
     }
     i = 0;
     while i < defined.len() {
@@ -223,7 +248,7 @@ fn addLib(ref elf.Program p, ref util.StrMap seen, bool linux, str l0) {
 
 // link lays out the module's data and constant pool around the generated
 // code and writes the executable for the target OS.
-fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : List<u8> {
+fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     let opts = ms.opts;
     var ro = SecBuf { data: List<u8>(), align: 0 };
     var relro = SecBuf { data: List<u8>(), align: 0 };
@@ -310,9 +335,30 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : List<u8> {
     for g in m.globals {
         if g.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, g.lib); }
     }
-    if linux { return elf.link(ref p); }
-    if opts.os == "windows" { panic("not ported: PE executables (Windows)"); }
+    if linux { return Output { img: elf.link(ref p), pdb: List<u8>() }; }
+    if opts.os == "windows" {
+        var libIdx = util.StrMap.new();
+        var libs = List<str>();
+        for f in m.funcs {
+            if f.linkage == ir.LINK_IMPORT {
+                ref libIdx.put(f.name, libs.len());
+                ref libs.push(f.lib);
+            }
+        }
+        var name = opts.pdbName;
+        if name == "" {
+            var n = opts.name;
+            if n.len() >= 4 && n.sub(n.len() - 4, n.len()) == ".exe" { n = n.sub(0, n.len() - 4); }
+            name = "{n}.pdb";
+        }
+        var cfg = pe.newConfig();
+        cfg.gui = opts.gui;
+        cfg.resources = opts.resources;
+        cfg.pdbName = name;
+        let l = pe.linkDebug(ref p, libIdx, libs, cfg);
+        return Output { img: l.img, pdb: l.pdb };
+    }
     if opts.os == "darwin" { panic("not ported: Mach-O executables (macOS)"); }
     panic("backend: unknown target OS \"{opts.os}\"");
-    List<u8>()
+    Output { img: List<u8>(), pdb: List<u8>() }
 }
