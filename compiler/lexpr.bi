@@ -136,6 +136,21 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
     storeMove(ref L, dst, e);
 }
 
+// deferPending reports whether a defer statement is waiting to run in
+// the function being built.
+fn deferPending(view lower.Lower L) : bool {
+    var i = 0;
+    while i < L.fs.frames.len() {
+        var j = 0;
+        while j < L.fs.frames[i].aDefer.len() {
+            if L.fs.frames[i].aDefer[j] >= 0 { return true; }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn moveInto(ref lower.Lower L, int dst, lower.Lval r, int t) {
     if !r.agg {
         if r.v >= 0 { ref L.store(dst, r.v); }
