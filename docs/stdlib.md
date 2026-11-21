@@ -678,6 +678,7 @@ this is several times slower than OpenSSL: about 130 MB/s for AES-CTR and
 | X25519 (RFC 7748) | `X25519Key.generate()`, `fromBytes(32)`, `bytes()`, `publicKey()` (32 bytes), `sharedSecret(peer)`; `x25519(scalar, point)`, `x25519Base(scalar)`. An all-zero result (a small-order peer point) is `CryptoError.Invalid` |
 | Ed25519 (RFC 8032) | `Ed25519Key.generate()`, `fromSeed(32)`, `seed()`, `publicKey()`, `sign(message)` (64 bytes), `signWithContext(message, context)` (Ed25519ctx), `signPrehashed(message, context)` (Ed25519ph); `ed25519Verify(pub, message, sig)`, `ed25519VerifyWithContext`, `ed25519VerifyPrehashed`, `ed25519PublicKey(seed)` |
 | P-256 (FIPS 186-5) | `P256Key.generate()`, `fromBytes(32)` (big-endian scalar in 1..n-1), `bytes()`, `publicKey()`, `sign(message)` and `signDigest(digest)` (ECDSA with SHA-256, nonces from RFC 6979, `r ‖ s` as 64 bytes), `signDer`, `sharedSecret(peer)` (ECDH, the 32-byte x-coordinate), `encodeSec1()`, `parseSec1(der)`; `P256PublicKey.decode(sec1)` (65-byte uncompressed or 33-byte compressed, checked to be on the curve), `encode()`, `encodeCompressed()`, `verify(message, sig)`, `verifyDigest`, `verifyDer`; `ecdsaSignatureToDer(raw)`, `ecdsaSignatureFromDer(der)` |
+| P-384 (verification) | `P384PublicKey.decode(sec1)` (97 or 49 bytes), `encode()`, `verify(Hash, message, sig)` (`r ‖ s`, 96 bytes), `verifyDigest`, `verifyDer(Hash, message, der)`: for the CA certificates that sign with P-384 keys. Public data only, so not constant-time; about 3 ms per signature |
 | RSA (RFC 8017) | `RsaPublicKey.new(modulus, exponent)`, `parsePkcs1(der)`, `encodePkcs1()`, `encodePem()`, `bits()`, `size()`, `modulus()`, `exponent()`; `verifyPkcs1v15(Hash, message, sig)`, `verifyPkcs1v15Digest`, `verifyPss(Hash, message, sig, saltLen = PSS_SALT_HASH)` (or a length, or `PSS_SALT_ANY`), `verifyPssDigest`; 1024 to 16384-bit keys. `RsaPrivateKey.parsePkcs1(der)`, `fromParts(parts)`, `encodePkcs1()`, `encodePem()`, `publicKey()`, `signPkcs1v15(Hash, message)`, `signPkcs1v15Digest`, `signPss(Hash, message)` (a random salt as long as the digest), `signPssDigest`. No key generation |
 
 Ed25519 verification is strict: `S` must be below the group order, both
@@ -706,7 +707,7 @@ recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
 | Item | What |
 |---|---|
 | `PrivateKey` | `Ed25519(Ed25519Key)`, `X25519(X25519Key)`, `P256(P256Key)`, `Rsa(RsaPrivateKey)`; `parsePkcs8(der)` (PKCS#8 and RFC 5958's v2), `parsePem(text)` ("PRIVATE KEY", "EC PRIVATE KEY" or "RSA PRIVATE KEY"), `encodePkcs8()`, `encodePem()`, `publicKey()` |
-| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
+| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `P384(P384PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
 
 Encodings follow RFC 5208, 5915, 5280, 8017 and 8410, and match what
 OpenSSL writes byte for byte. Encrypted PEM keys are not supported.

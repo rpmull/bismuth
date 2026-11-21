@@ -43,6 +43,7 @@ fn kind(view crypto.PublicKey k) : str {
         Ed25519(b) => "Ed25519 {b:hex}",
         X25519(b) => "X25519 {b:hex}",
         P256(p) => "P-256 {p.encodeCompressed():hex}",
+        P384(p) => "P-384 {p.encode():hex}",
         Rsa(r) => "RSA {r.bits()} bits, e = {r.exponent()}",
     }
 }
