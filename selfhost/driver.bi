@@ -11,6 +11,7 @@ import lower;
 import bindgen;
 import srcfmt;
 import minstall.bicinstall;
+import minstall.osys;
 import mbe.arm64_emit;
 import mbe.arm64_isel;
 import dlls;
@@ -138,7 +139,10 @@ fn targetName(view str t) : str {
 
 fn parseArch(view str s, view str target, ref str err) : str {
     let a = s.toLower();
-    if a == "" { return "amd64"; }
+    if a == "" {
+        if hostOS() == "linux" && osys.hostArch() == "arm64" && target == "linux" { return "arm64"; }
+        return "amd64";
+    }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
     if a == "arm64" || a == "aarch64" {
         if target != "linux" {
@@ -153,7 +157,11 @@ fn parseArch(view str s, view str target, ref str err) : str {
 
 fn archName(view str a) : str { if a == "arm64" { "arm64" } else { "x86-64" } }
 
-fn canRun(view str target, view str arch) : bool { hostOS() == target && arch == "amd64" }
+fn canRun(view str target, view str arch) : bool {
+    if hostOS() != target { return false; }
+    let h = osys.hostArch();
+    h == arch || (target == "darwin" && arch == "amd64" && h == "arm64")
+}
 
 fn baseName(view str p) : str {
     let i = util.lastByte(p, 47);
@@ -230,7 +238,7 @@ fn main() {
     let tty = isTTY();
     let interpret = cmd == "run" && (fl.interp || !canRun(target, arch));
     if interpret && !fl.interp && tty {
-        ew("bic: {hostOS()}/amd64 can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
+        ew("bic: {hostOS()}/{osys.hostArch()} can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
     }
     var stdOS = target;
     if interpret { stdOS = "linux"; }
@@ -350,7 +358,12 @@ fn main() {
                     Err(_) => {},
                 }
             },
-            Err(_) => { ew("fork/exec {exe}: no such file or directory\n"); },
+            Err(_) => {
+                ew("fork/exec {exe}: no such file or directory\n");
+                if target == "darwin" && osys.hostArch() == "arm64" {
+                    ew("bic: Apple Silicon runs x86-64 programs through Rosetta 2: softwareupdate --install-rosetta\n");
+                }
+            },
         }
         if tmpDir != "" {
             match fs.remove(exe) { Ok(_) => {}, Err(_) => {} }
