@@ -25,6 +25,7 @@ struct ClientHelloMsg {
     List<u8> cookie = List<u8>();
     bool hasPointFormats = false;
     bool uncompressedPoints = false;
+    bool earlyData = false;
 }
 
 fn parseClientHello(ref Conn c, view List<u8> msg) : ClientHelloMsg ! net.NetError unsafe {
@@ -100,6 +101,8 @@ fn parseClientHello(ref Conn c, view List<u8> msg) : ClientHelloMsg ! net.NetErr
             } else if typ == EXT_EC_POINT_FORMATS {
                 ch.hasPointFormats = true;
                 ch.uncompressedPoints = (ref d.vec8()).contains(0);
+            } else if typ == EXT_EARLY_DATA {
+                ch.earlyData = true;
             } else if typ == EXT_PRE_SHARED_KEY {
                 // not resumed (no tickets are issued); it must come last
                 if !ex.isEmpty() { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "pre_shared_key is not the last extension"); }
@@ -309,6 +312,9 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     let sHs = deriveSecret(h, sched.handshakeSecret, "s hs traffic", th);
     ref c.setWriteKey(cipher13(s, sHs));
     ref c.setReadKey(cipher13(s, cHs))?;
+    // early data is never accepted (no tickets are issued): skip what a
+    // client sends with a ticket from another server for this name
+    if ch.earlyData { c.skipEarly = 131072; }
 
     var ee = Buf.new();
     let ex = ref ee.open16();

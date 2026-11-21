@@ -1198,7 +1198,8 @@ for TLS 1.2 and certificates, RSA PKCS#1 v1.5; made: Ed25519, ECDSA P-256
 and RSA-PSS (and PKCS#1 v1.5 for TLS 1.2 peers that ask for it).
 Renegotiation is refused with a no_renegotiation warning. Not supported:
 session tickets and resumption (a client ignores NewSessionTicket, a
-server issues none), 0-RTT, TLS 1.1 and older, RSA key exchange, DHE and
+server issues none and skips the 0-RTT data a client sends with another
+server's ticket, as RFC 8446 4.2.10 says), 0-RTT, TLS 1.1 and older, RSA key exchange, DHE and
 CBC suites, post-handshake client authentication. Failures are
 `NetError.Tls(message)`; a failed check sends the alert RFC 8446 asks for
 and names it ("certificate verify failed: certificate expired: CN=...",

@@ -47,6 +47,7 @@ struct Conn {
     str serverName = "";
     List<x509.Certificate> peerCerts = List<x509.Certificate>();
     bool ems = false;             // TLS 1.2: extended master secret in use
+    int skipEarly = 0;            // bytes of rejected 0-RTT records still to skip
 }
 
 fn connNew(i32 fd, bool server) : Conn {
@@ -183,7 +184,16 @@ impl Conn {
     // readRecord reads and decrypts the next record. It returns its
     // content type and where its plaintext lies in inBuf (valid until the
     // next call), or type -1 at the end of the stream.
-    fn readRecord(ref self) : (int, int, int) ! net.NetError unsafe {
+    fn readRecord(ref self) : (int, int, int) ! net.NetError {
+        loop {
+            let (ct, at, n) = ref self.readRecordOnce()?;
+            if ct != -3 { return (ct, at, n); }
+        }
+    }
+
+    // readRecordOnce is readRecord, with type -3 for a record skipped as
+    // rejected early data.
+    fn readRecordOnce(ref self) : (int, int, int) ! net.NetError unsafe {
         if self.inUsed > 0 {
             ref self.inBuf.consume(self.inUsed);
             self.inUsed = 0;
@@ -230,7 +240,16 @@ impl Conn {
         }
         let (off, n, ct) = ref self.rd.open(p, mem.offset(p, 5), len);
         if off == -2 { return ref self.fail(ALERT_UNEXPECTED_MESSAGE, "a record of only padding"); }
-        if off < 0 { return ref self.fail(ALERT_BAD_RECORD_MAC, "a record failed authentication (bad_record_mac)"); }
+        if off < 0 {
+            // 0-RTT data sent with a ticket this server cannot use: skip
+            // it, as RFC 8446 4.2.10 says, up to a budget
+            if self.skipEarly >= len {
+                self.skipEarly -= len;
+                return (-3, 0, 0);
+            }
+            return ref self.fail(ALERT_BAD_RECORD_MAC, "a record failed authentication (bad_record_mac)");
+        }
+        self.skipEarly = 0;
         if n > MAX_PLAIN { return ref self.fail(ALERT_RECORD_OVERFLOW, "a record of {n} bytes of plaintext"); }
         (ct, 5 + off, n)
     }
