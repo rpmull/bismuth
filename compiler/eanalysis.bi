@@ -240,23 +240,7 @@ fn interpTokens(view str path, view str src, int s, int e, int baseLine, int bas
             continue;
         }
         let j = i + 1;
-        var k = j;
-        var d = 0;
-        var inStr = false;
-        while k < e {
-            let ch = int(src.byteAt(k));
-            if inStr {
-                if ch == 92 { k += 1; } else if ch == 34 { inStr = false; }
-            } else if ch == 34 {
-                inStr = true;
-            } else if ch == 123 {
-                d += 1;
-            } else if ch == 125 {
-                if d == 0 { break; }
-                d -= 1;
-            }
-            k += 1;
-        }
+        let k = lexer.interpClose(src, j, e, false);
         let inner = src.sub(j, k);
         let cut = parser.splitSpec(inner);
         var exprText = inner;

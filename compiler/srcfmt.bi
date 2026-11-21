@@ -419,6 +419,13 @@ fn skipString(ref Scanner sc, int i0, ref str err) : int {
                     if err != "" { return i; }
                     continue;
                 }
+                // a char literal or block comment: its quotes and braces
+                // are not the interpolation's
+                let k = skipCharOrComment(src, i);
+                if k != i {
+                    i = k;
+                    continue;
+                }
                 if ch == 123 {
                     depth += 1;
                 } else if ch == 125 {
@@ -435,6 +442,41 @@ fn skipString(ref Scanner sc, int i0, ref str err) : int {
         } else {
             i += 1;
         }
+    }
+    i
+}
+
+// skipCharOrComment is the index after the char literal or one-line block
+// comment at src[i] inside an interpolation, or i when there is none there
+// (the lexer's skipNested, within the interpolation's line).
+fn skipCharOrComment(view str src, int i) : int {
+    let n = src.len();
+    let c = int(src.byteAt(i));
+    if c == 39 {
+        var j = i + 1;
+        if j < n && src.byteAt(j) == 92 { j += 2; }
+        while j < n && src.byteAt(j) != 39 && src.byteAt(j) != 10 { j += 1; }
+        if j < n && src.byteAt(j) == 39 { return j + 1; }
+        return i;
+    }
+    if c == 47 && i + 1 < n && src.byteAt(i + 1) == 42 {
+        var depth = 0;
+        var j = i;
+        while j < n && src.byteAt(j) != 10 {
+            let d = int(src.byteAt(j));
+            let d1 = if j + 1 < n { int(src.byteAt(j + 1)) } else { 0 };
+            if d == 47 && d1 == 42 {
+                depth += 1;
+                j += 2;
+            } else if d == 42 && d1 == 47 {
+                depth -= 1;
+                j += 2;
+                if depth == 0 { return j; }
+            } else {
+                j += 1;
+            }
+        }
+        return i;
     }
     i
 }

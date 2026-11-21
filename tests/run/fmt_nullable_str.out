@@ -1,0 +1,6 @@
+P { a: "a", b: "b", c: ["x", null], d: ("top", 1), e: 'q' }
+P { a: "a", b: null, c: [], d: (null, 2), e: null }
+E.V("e") E.V(null) E.W(3, "t")
+{"k": "v"}
+plain null z
+("plain", null)

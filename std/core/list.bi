@@ -114,7 +114,9 @@ impl<T> List<T> {
         self.count = 0;
     }
 
+    // truncate drops the elements from index n on (none when n >= len).
     fn truncate(ref self, int n) unsafe {
+        if n < 0 { panic("List.truncate: negative length {n}"); }
         while self.count > n {
             self.count -= 1;
             mem.drop(self.data, self.count);

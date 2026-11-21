@@ -134,6 +134,8 @@ let ids = List<EntityId>();
 
 A call can give the leading type arguments and leave the rest to be inferred from its arguments: given `fn query<T, A>(str sql, A a) : List<T>`, `query<Score>("... where points > ?", 1000)` takes `A` to be `int`.
 
+Each set of type arguments gets its own instance, made at compile time. A generic that uses itself with an ever deeper type argument (`f<List<T>>` inside `f<T>`, or a field `List<A<List<T>>>` in `struct A<T>`) would need endless instances, so type arguments may nest at most 64 levels deep.
+
 ## Variables and passing
 
 `let` bindings cannot be reassigned. `var` bindings can. A type is optional and comes before the name, as in parameters.
@@ -150,6 +152,8 @@ name = "other";              // error: name is a let binding
 Every argument is passed by copy unless you write `ref`. A copy belongs to the function, which may change it freely; the caller never sees the change. A `ref` parameter is a mutable reference to the caller's value.
 
 The call site must also write `ref`, so a call that mutates your data is visible where it happens.
+
+The places one call takes by `ref` (the receiver of a `ref` method among them) must not overlap: passing a variable and a field or element of it (`g(ref xs[0], ref xs)`, `h(ref s, ref s.f)`), or one place twice, is an error, since through one the callee could free or move the storage the other points into. Different variables, different fields (`swap(ref p.x, ref p.y)`) and elements at different integer literal indexes are fine; other indexes count as possibly the same element.
 
 ```bismuth
 fn heal(ref Player p, int amount) {
@@ -210,6 +214,8 @@ With no return type, the function returns `void`:
 fn reset(ref Player p) { p.hp = 100; }
 ```
 
+Such a function's `return` takes no value: `return 5;` in it is an error. `return f();` is allowed when `f` itself returns `void`.
+
 ### Default and named arguments
 
 ```bismuth
@@ -229,7 +235,7 @@ let byHp  = players.sortBy((a, b) => a.hp < b.hp);
 let log   = (str msg) => { print("[game] {msg}"); };
 ```
 
-A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, or inside a struct, list or tuple literal) is an error. So is storing a capturing lambda, by assignment or as an argument of a `ref` method call (`ref fs.push(() => i)`), into a variable declared outside the block that declares a variable it captures, when that variable's type can hold the lambda: a lambda pushed into a list from a loop body would otherwise read the loop's variable after its iteration. Pass such values to the lambda as parameters, or keep them in a `Shared`.
+A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, inside a struct, list or tuple literal, as an argument of a call whose result type can hold it, such as an enum variant or a helper that builds a struct, or as an argument of a spawned call, whose task may run after the function returns) is an error. So is storing a capturing lambda, by assignment or as an argument of a `ref` method call (`ref fs.push(() => i)`), into a variable declared outside the block that declares a variable it captures, when that variable's type can hold the lambda: a lambda pushed into a list from a loop body would otherwise read the loop's variable after its iteration. Pass such values to the lambda as parameters, or keep them in a `Shared`.
 
 ### Methods
 
@@ -325,6 +331,8 @@ enum Shape {
 ### Loops over iterators
 
 `for x in it` works on any value with `next(ref self) : T?` (or an `iter()` that returns one) and runs until `next` returns null. When `it` is a `var` (or a `ref` parameter) the loop advances that variable itself, so whatever the iterator records while running is there after the loop and a `break` leaves it where it stopped; over any other expression it iterates a copy.
+
+A loop over a collection that is a variable or field (`for x in xs`, `for k, v in m`, `for x in s.items`) holds the addresses of its elements, so the body may not change the collection: calling a `ref` method on it (`ref xs.push(...)`, `ref m.remove(k)`), passing it by `ref`, or assigning it or anything that holds it (`s = ...` in a loop over `s.items`) is an error, since growing, shrinking or replacing it frees the storage the loop is reading. Writing its elements (`xs[i] = ...`, `for x in ref xs`) is fine. Collect the changes and apply them after the loop, or loop over a copy (`for x in xs.clone()`). Indexes other than two different integer literals count as the same element, so `for x in ll[i]` may not change `ll[j]` either. What a `ref` method of a struct that holds the collection does to it is not checked.
 
 ### Match
 
@@ -430,7 +438,7 @@ enum GameError { from LoadError, from NetError, Quit }
 ### Nullables
 
 `T?` must be checked before use. Inside an `if x != null` block, the compiler treats `x` as a plain `T`.
-The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it.
+The same holds in a `while x != null` body, in the other branch of `if x == null`, and after an `if x == null { return; }` (or `break`, `continue`) for the rest of the block. Assigning `x` a value that may be null ends this for the rest of the block; such an assignment inside a loop or lambda nested in the check is an error, as the next iteration would use the null. A variable that a lambda assigns is not narrowed, since calling the lambda could null it. Assigning `x` a value that may be null is also an error after a lambda or a `defer` in the checked region reads `x` as non-null, since the lambda could be called, and the `defer` runs, after the assignment; copy what they need into a local first.
 `x?.f` is a value, null when `x` is, so it can't be assigned to (`x?.f = v` is an error, as is calling a mutating method through `?.`): check `x` against null and assign `x.f`.
 A field path such as `t.target` or `t.a.b` is narrowed the same way when `t` is a local variable or a copy parameter and the narrowed code cannot change `t` (no assignment to `t` or its fields, no `ref t` argument or `ref t.method()` call, no lambda assigning `t`). Fields reached through a `Shared` handle, a `ref` or `view` parameter (including `ref self`) or a pointer are not narrowed, because other code could change them between the check and the use.
 

@@ -382,15 +382,30 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
-    // remembered for cexpr.escapeCheck: returning this local returns the lambda
+    // remembered for cexpr.escapeCheck: returning this local returns the
+    // lambda, or what holds one (a task spawned with it, a value a call or
+    // literal built around it)
     let lx = cnarrow.unparen(c, x);
-    if lx >= 0 && c.tr.kind[lx] == ast.N_LAMBDA { stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1); }
+    if lx >= 0 {
+        let lk = c.tr.kind[lx];
+        if lk == ast.N_LAMBDA || lk == ast.N_SPAWN || lk == ast.N_CALL || lk == ast.N_STRUCTLIT || lk == ast.N_LISTLIT || lk == ast.N_TUPLE {
+            stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1);
+        }
+    }
 }
 
 // defaultType turns literal types into concrete defaults (e may be -1).
 fn defaultType(ref checker.Checker c, int e, int t) : int {
     if t == types.K_UINT {
-        if e >= 0 { cexpr.setLitType(ref c, e, types.K_I64); }
+        if e >= 0 {
+            // a decimal literal above int's maximum would wrap (hex, octal
+            // and binary ones are bit patterns, and may)
+            let big = bigDecimalLit(c, e, 0);
+            if big >= 0 {
+                ref c.errf(big, "{c.tr.s2[big]} does not fit in int; give it a type, such as u64({c.tr.s2[big]})");
+            }
+            cexpr.setLitType(ref c, e, types.K_I64);
+        }
         return types.K_I64;
     }
     if t == types.K_UFLOAT {
@@ -398,6 +413,37 @@ fn defaultType(ref checker.Checker c, int e, int t) : int {
         return types.K_F32;
     }
     t
+}
+
+// bigDecimalLit finds a decimal integer literal above int's maximum in
+// untyped constant expression e (through parentheses, operators and
+// untyped constants), or returns -1. -9223372036854775808 fits.
+fn bigDecimalLit(view checker.Checker c, int e, int depth) : int {
+    if e < 0 || depth > 16 { return -1; }
+    let k = c.tr.kind[e];
+    if k == ast.N_INT {
+        let t = c.tr.s2[e];
+        if c.tr.a[e] >= 0 || t.startsWith("0x") || t.startsWith("0X") || t.startsWith("0b") || t.startsWith("0o") { return -1; }
+        return e;
+    }
+    if k == ast.N_PAREN { return bigDecimalLit(c, c.tr.a[e], depth + 1); }
+    if k == ast.N_UNARY {
+        let x = c.tr.b[e];
+        if c.tr.a[e] == lexer.P_MINUS && x >= 0 && c.tr.kind[x] == ast.N_INT && c.tr.a[x] == -9223372036854775807 - 1 { return -1; }
+        return bigDecimalLit(c, x, depth + 1);
+    }
+    if k == ast.N_BINARY || k == ast.N_TERNARY {
+        let l = bigDecimalLit(c, c.tr.b[e], depth + 1);
+        if l >= 0 { return l; }
+        return bigDecimalLit(c, c.tr.c[e], depth + 1);
+    }
+    if k == ast.N_NAME {
+        let s = c.nSym[e];
+        if s >= 0 && c.syKind[s] == checker.S_CONST && c.syUntyped[s] && c.syConstDecl[s] >= 0 {
+            return bigDecimalLit(c, c.tr.b[c.syConstDecl[s]], depth + 1);
+        }
+    }
+    -1
 }
 
 // assignBaseOp is the operator of a compound assignment (+ for +=).
@@ -418,6 +464,7 @@ fn checkAssign(ref checker.Checker c, int v) {
         return;
     }
     requireMutable(ref c, l, v);
+    checkIterChange(ref c, l, v, true);
     if op == lexer.P_ASSIGN {
         cexpr.check(ref c, r, lt);
         cexpr.coerce(ref c, r, lt, false);
@@ -448,6 +495,135 @@ fn rootSym(view checker.Checker c, int e) : int {
     if k == ast.N_NAME || k == ast.N_SELF { return c.nSym[e]; }
     if k == ast.N_FIELD || k == ast.N_INDEX || k == ast.N_PAREN { return rootSym(c, c.tr.a[e]); }
     -1
+}
+
+// ---------------------------------------------------------------- place paths
+//
+// A place path is a variable followed by field and index steps (s.f,
+// xs[i].f). Two paths overlap when one is a prefix of the other: changing
+// the shorter one can free or move the storage the longer one is in.
+
+// pathRoot is the variable a place path starts at (narrowed variables
+// mapped to the variable they narrow), or -1 when e is not a place path.
+fn pathRoot(view checker.Checker c, int e) : int {
+    if e < 0 { return -1; }
+    let k = c.tr.kind[e];
+    var s = -1;
+    if k == ast.N_NAME || k == ast.N_SELF {
+        s = c.nSym[e];
+    } else if k == ast.N_FIELD || k == ast.N_PAREN {
+        s = pathRoot(c, c.tr.a[e]);
+    } else if k == ast.N_INDEX && c.nStr[e] != "ptr" {
+        s = pathRoot(c, c.tr.a[e]);
+    }
+    while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+    s
+}
+
+// pathSteps lists the field and index nodes of a place path, root first.
+fn pathSteps(view checker.Checker c, int e0) : List<int> {
+    var r = List<int>();
+    var e = e0;
+    while e >= 0 {
+        let k = c.tr.kind[e];
+        if k == ast.N_FIELD || k == ast.N_INDEX {
+            ref r.push(e);
+        } else if k != ast.N_PAREN {
+            break;
+        }
+        e = c.tr.a[e];
+    }
+    ref r.reverse();
+    r
+}
+
+// stepsMayMatch: the same field, or indexes that may be equal (only two
+// different integer literals are known to differ).
+fn stepsMayMatch(view checker.Checker c, int a, int b) : bool {
+    let k = c.tr.kind[a];
+    if k != c.tr.kind[b] { return false; }
+    if k == ast.N_FIELD { return c.tr.s[a] == c.tr.s[b]; }
+    if indexCount(c, a) == 1 && indexCount(c, b) == 1 {
+        let ia = cnarrow.unparen(c, indexAt(c, a, 0));
+        let ib = cnarrow.unparen(c, indexAt(c, b, 0));
+        if c.tr.kind[ia] == ast.N_INT && c.tr.kind[ib] == ast.N_INT && c.tr.a[ia] != c.tr.a[ib] { return false; }
+    }
+    true
+}
+
+// pathCovers reports whether place outer is inner or holds it (outer's
+// path is a prefix of inner's).
+fn pathCovers(view checker.Checker c, int outer, int inner) : bool {
+    let r = pathRoot(c, outer);
+    if r < 0 || r != pathRoot(c, inner) { return false; }
+    let so = pathSteps(c, outer);
+    let si = pathSteps(c, inner);
+    if so.len() > si.len() { return false; }
+    var i = 0;
+    while i < so.len() {
+        if !stepsMayMatch(c, so[i], si[i]) { return false; }
+        i += 1;
+    }
+    true
+}
+
+// pathName spells a place path for diagnostics (xs[...].f).
+fn pathName(view checker.Checker c, int e) : str {
+    let k = c.tr.kind[e];
+    if k == ast.N_NAME { return c.tr.s[e]; }
+    if k == ast.N_SELF { return "self"; }
+    if k == ast.N_PAREN { return pathName(c, c.tr.a[e]); }
+    if k == ast.N_FIELD { return "{pathName(c, c.tr.a[e])}.{c.tr.s[e]}"; }
+    if k == ast.N_INDEX { return "{pathName(c, c.tr.a[e])}[...]"; }
+    "value"
+}
+
+// checkIterChange reports changing place e inside a for loop over e or
+// over something e holds: the loop keeps the address of the collection's
+// elements, which growing, shrinking or replacing it frees. Assigning e
+// is checked whenever e holds the iterable (xs, s when looping over
+// s.items); calling a ref method on e or passing it by ref (whole, true)
+// only when e is the iterable or a collection it is an element of (xs
+// when looping over xs[i]), since what a method of a struct that holds
+// the iterable changes is not seen here.
+fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
+    var i = c.iterating.len() - 1;
+    while i >= 0 {
+        let x = c.iterating[i];
+        i -= 1;
+        if !pathCovers(c, e, x) { continue; }
+        if !whole {
+            let ne = pathSteps(c, e).len();
+            let sx = pathSteps(c, x);
+            if ne < sx.len() && c.tr.kind[sx[ne]] != ast.N_INDEX { continue; }
+        }
+        let en = pathName(c, e);
+        let xn = pathName(c, x);
+        let over = if en == xn { "it" } else { xn };
+        ref c.errf(p, "cannot change {en} inside a for loop over {over}: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+        return;
+    }
+}
+
+// checkRefAliases reports places passed by ref to one call (the receiver
+// of a ref method among them) that overlap, one being the other or
+// holding it (xs and xs[0], s and s.f): through one the callee could free
+// or move the storage the other points into.
+fn checkRefAliases(ref checker.Checker c, view List<int> places, int p) {
+    var i = 0;
+    while i < places.len() {
+        var j = i + 1;
+        while j < places.len() {
+            let a = places[i];
+            let b = places[j];
+            if pathCovers(c, a, b) || pathCovers(c, b, a) {
+                ref c.errf(p, "{pathName(c, a)} and {pathName(c, b)} overlap: one call cannot take both by ref (one could free or move the other)");
+                return;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
 }
 
 // safeMember finds a ?. member access on the way to a place (x?.f, x?.f.g)
@@ -653,6 +829,18 @@ fn checkReturn(ref checker.Checker c, int v) {
         return;
     }
     cexpr.check(ref c, x, ret);
+    if ret == types.K_VOID {
+        // A function without a return type returns nothing: `return v;`
+        // there is an error, unless v is itself void (`return f();` for
+        // a void f) or never returns. (A body's tail expression is
+        // different: its value is discarded, as for a statement.)
+        let et = c.nT[x];
+        if et >= 0 && et != types.K_VOID && et != types.K_NEVER {
+            let what = if c.cxKind[c.cur] == checker.CX_LAMBDA { "lambda" } else { "function" };
+            ref c.errf(x, "cannot return a value of type {c.typeStr(et)} from a {what} with no return type");
+            return;
+        }
+    }
     cexpr.coerceReturn(ref c, x, ret);
 }
 
@@ -829,9 +1017,12 @@ fn checkFor(ref checker.Checker c, int v) {
     }
     pushLoop(ref c, parallel);
     c.cxLoops[c.cur] += 1;
+    let nIterating = c.iterating.len();
+    if holdsElems(c, v) { ref c.iterating.push(c.tr.a[v]); }
     let body = forBody(c, v);
     checkBlock(ref c, body, types.K_VOID, false);
     discardTail(ref c, body);
+    ref c.iterating.truncate(nIterating);
     c.cxLoops[c.cur] -= 1;
     popLoop(ref c);
     c.cur = outerCur;
@@ -846,6 +1037,21 @@ fn checkFor(ref checker.Checker c, int v) {
         c.syCtx[rs] = c.cur;
         ref c.scopePut(c.scope, c.tr.s[r], rs);
     }
+}
+
+// holdsElems reports whether for loop v keeps pointers into a collection
+// that is a place (xs, s.items): it indexes it with slot() or walks it
+// with an iterator from iter(). Ranges, fixed arrays (their storage never
+// moves) and iterators advanced in place or copied hold nothing of it.
+fn holdsElems(view checker.Checker c, int v) : bool {
+    if c.tr.kind[v] != ast.N_FORIN || pathRoot(c, c.tr.a[v]) < 0 { return false; }
+    let how = c.nKind[v];
+    if how == HOW_INDEX { return true; }
+    if how == HOW_ITER || how == HOW_ITER2 {
+        let fns = c.l3(v);
+        return fns.len() > 1 && fns[1] >= 0;
+    }
+    false
 }
 
 fn scanTileW(view str s) : int {

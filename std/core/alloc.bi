@@ -500,6 +500,9 @@ priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg) unsafe {
     let i = pg[0].head;
     let np = pg[0].pages;
     pg[0].blockSize = 0;
+    // while the pages are still taken: once the mask lets them go, the
+    // owning thread may reuse them
+    heapOsDiscard(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT);
     let m = ((1 << np) - 1) << i;
     let um = mem.addr(seg[0].used);
     loop {

@@ -121,6 +121,7 @@ fn tlsSet(*u8 v) unsafe { pthread_setspecific(u64.wrap(tlsCell()[0]), v); }
 
 @cname("mmap") extern c fn heapMmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;
 @cname("munmap") extern c fn heapMunmap(*u8 addr, int len) : i32;
+@cname("madvise") extern c fn heapMadvise(*u8 addr, int len, i32 advice) : i32;
 
 // heapOsMap maps n bytes of zeroed memory aligned to align (a power of
 // two), or returns null. It maps n + align bytes and unmaps what lies
@@ -139,6 +140,11 @@ fn heapOsMap(int n, int align) : *u8 unsafe {
 }
 
 fn heapOsUnmap(*u8 p, int n) unsafe { heapMunmap(p, n); }
+
+// heapOsDiscard gives the pages of n bytes at p back to the system but
+// keeps them mapped: they read as zero (Linux) or as before (macOS, which
+// reclaims them under pressure) when next touched.
+fn heapOsDiscard(*u8 p, int n) unsafe { heapMadvise(p, n, 4); } // MADV_DONTNEED
 
 // The heap's thread-local slot: a pthread key whose destructor gets the
 // heap when its thread ends.

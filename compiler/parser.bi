@@ -1237,7 +1237,18 @@ impl Parser {
         let n = ref tr.node(ast.N_LET, self.pos());
         tr.c[n] = if self.kind() == lexer.K_VAR { 1 } else { 0 };
         ref self.adv();
+        // `let (A, B) name = ...` is a typed binding with a tuple (or
+        // parenthesised) type; `let (a, b) = ...` unpacks a tuple
+        var tupleType = false;
         if self.kind() == lexer.P_LPAREN {
+            let save = self.p;
+            let saveN = self.errCount();
+            let t = ref self.typ(ref tr);
+            tupleType = self.errCount() == saveN && self.kind() == lexer.T_IDENT && (self.kindAt(1) == lexer.P_ASSIGN || self.kindAt(1) == lexer.P_SEMI);
+            self.p = save;
+            ref self.restoreErrors(saveN);
+        }
+        if self.kind() == lexer.P_LPAREN && !tupleType {
             // tuple destructuring
             ref self.adv();
             var names = List<int>();
@@ -2034,25 +2045,7 @@ impl Parser {
                     ref parts.push(lit);
                 }
                 let j = i + 1;
-                var k = j;
-                var depth = 0;
-                var inStr = false;
-                while k < e0 {
-                    let ch = int(self.src.byteAt(k));
-                    if inStr {
-                        if ch == 92 { k += 1; } else if ch == 34 { inStr = false; }
-                    } else if ch == 34 {
-                        inStr = true;
-                    } else if ch == 123 {
-                        depth += 1;
-                    } else if ch == 125 {
-                        if depth == 0 { break; }
-                        depth -= 1;
-                    } else if ch == 10 {
-                        break;
-                    }
-                    k += 1;
-                }
+                let k = lexer.interpClose(self.src, j, e0, true);
                 let inner = self.src.sub(j, k);
                 let cut = splitSpec(inner);
                 let exprText = if cut >= 0 { inner.sub(0, cut) } else { inner };
@@ -2282,20 +2275,20 @@ fn decodeChar(view str s) : int {
 }
 
 // splitSpec finds the colon that starts a format spec in "expr:spec" (the
-// last one outside brackets and strings, when what follows looks like a
-// spec), or -1.
+// last one outside brackets, strings, char literals and comments, when
+// what follows looks like a spec), or -1.
 fn splitSpec(view str s) : int {
     var depth = 0;
-    var inStr = false;
     var last = -1;
     var i = 0;
     while i < s.len() {
+        let k = lexer.skipNested(s, i, s.len());
+        if k != i {
+            i = k;
+            continue;
+        }
         let c = int(s.byteAt(i));
-        if inStr {
-            if c == 92 { i += 1; } else if c == 34 { inStr = false; }
-        } else if c == 34 {
-            inStr = true;
-        } else if c == 40 || c == 91 || c == 123 {
+        if c == 40 || c == 91 || c == 123 {
             depth += 1;
         } else if c == 41 || c == 93 || c == 125 {
             depth -= 1;

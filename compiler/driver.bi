@@ -298,6 +298,10 @@ fn main() {
         if timing { t0 = phase("lower", t0); }
         c = mem.take(L.c);
         m = mem.take(L.m);
+        // a program to build or run starts at main (the backend needs it)
+        if !c.hasErrors() && m.entry == "" && (cmd == "build" || cmd == "run") {
+            ref c.errFile(file, "no fn main: there is nothing to run (add fn main() \{ ... \})");
+        }
         if !c.hasErrors() {
             let verr = verify.verifyModule(m);
             if verr != "" {

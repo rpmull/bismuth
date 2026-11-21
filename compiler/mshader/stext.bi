@@ -54,9 +54,10 @@ fn fail(ref TextGen g, str msg) {
 
 fn lang(view TextGen g) : str { if g.hlsl { "HLSL" } else { "MSL" } }
 
-fn putStr(ref TextGen g, ref util.IntMap mp, int k, str v) {
-    ref mp.put(k, g.strs.len());
-    ref g.strs.push(v);
+// putStr records v for k in mp (one of g's maps), keeping v in strs (g.strs).
+fn putStr(ref List<str> strs, ref util.IntMap mp, int k, str v) {
+    ref mp.put(k, strs.len());
+    ref strs.push(v);
 }
 
 fn getStr(view TextGen g, view util.IntMap mp, int k) : str {
@@ -97,7 +98,7 @@ fn useType(ref TextGen g, int t) {
         useType(ref g, g.h.tElem[t]);
     } else if k == sir.TK_STRUCT {
         if g.snames.get(t) >= 0 { return; }
-        putStr(ref g, ref g.snames, t, "");
+        putStr(ref g.strs, ref g.snames, t, "");
         let fs = g.h.tFields[t];
         for f in fs { useType(ref g, g.h.fdType[f]); }
         let n = unique(ref g, "S_{sir.sanitize(g.h.tName[t])}");
@@ -190,7 +191,7 @@ fn varName(ref TextGen g, int v) : str {
     if g.global.get(v) >= 0 { return getStr(g, g.global, v); }
     if g.names.get(v) >= 0 { return getStr(g, g.names, v); }
     let n = "{ident(g.h.vName[v])}_{g.h.vID[v]}";
-    putStr(ref g, ref g.names, v, n);
+    putStr(ref g.strs, ref g.names, v, n);
     n
 }
 
@@ -220,8 +221,8 @@ fn generate(ref TextGen g) {
         let body = g.h.fnBody[f];
         walkTypes(ref g, body);
     }
-    for f in g.m.funcs { putStr(ref g, ref g.fnames, f, unique(ref g, "f_{sir.sanitize(g.h.fnName[f])}")); }
-    putStr(ref g, ref g.fnames, g.m.main, unique(ref g, "{sir.sanitize(g.m.name)}_body"));
+    for f in g.m.funcs { putStr(ref g.strs, ref g.fnames, f, unique(ref g, "f_{sir.sanitize(g.h.fnName[f])}")); }
+    putStr(ref g.strs, ref g.fnames, g.m.main, unique(ref g, "{sir.sanitize(g.m.name)}_body"));
 
     let st = sir.stageName(g.m.stage);
     if g.hlsl {
@@ -453,13 +454,13 @@ fn hlslResources(ref TextGen g) {
                 ref g.out.write("    {t} : packoffset({packoffset(g.h.fdOffset[f])});\n");
             }
             ref g.out.write("};\n");
-            putStr(ref g, ref g.cbuf, v, name);
+            putStr(ref g.strs, ref g.cbuf, v, name);
         } else if k == sir.P_TEXTURE {
             ref g.out.write("Texture2D<float4> {name} : register(t{g.m.bHLSL[pi]});\n");
-            putStr(ref g, ref g.global, v, name);
+            putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_SAMPLER {
             ref g.out.write("SamplerState {name} : register(s{g.m.bHLSL[pi]});\n");
-            putStr(ref g, ref g.global, v, name);
+            putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_STORAGE {
             let el = storageElem(ref g, vt);
             if g.h.tRO[vt] {
@@ -467,7 +468,7 @@ fn hlslResources(ref TextGen g) {
             } else {
                 ref g.out.write("RWStructuredBuffer<{el}> {name} : register(u{g.m.bHLSL[pi]});\n");
             }
-            putStr(ref g, ref g.global, v, name);
+            putStr(ref g.strs, ref g.global, v, name);
         }
         pi += 1;
     }

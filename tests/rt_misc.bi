@@ -81,6 +81,38 @@ fn testArenaSliceStale(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// ---------------------------------------------------------------- no main
+
+// A file with no fn main is reported, not a backend panic, by build and
+// run (natively and interpreted).
+fn testNoMain(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    let srcs = ["", r"fn helper() {}", r"struct main { int x; }"];
+    for i in 0..3 {
+        let f = "{dir}/nomain{i}.bi";
+        if !rt.writeText(ref t, f, srcs[i]) { return; }
+        for mode in 0..3 {
+            var a = List<str>();
+            ref a.push(c.bic);
+            if mode == 0 {
+                for x in ["build", "-o", "{dir}/nomain{i}"] { ref a.push(x); }
+            } else {
+                ref a.push("run");
+                if mode == 2 { ref a.push("--interp"); }
+            }
+            ref a.push(f);
+            let r = rt.combined(rt.cmd(a));
+            if !r.started {
+                ref t.fatal(r.err);
+                return;
+            }
+            if r.code != 1 || !r.out.contains("nomain{i}.bi:1:1: error: no fn main") || r.out.contains("panic") {
+                ref t.errorf("{a[1]} {rt.quote(srcs[i])}: {r.status()}, output:\n{r.out}");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- allocators
 
 const ALLOC_PROG = r"fn main() {

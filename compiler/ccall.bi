@@ -788,12 +788,18 @@ struct SigInfo {
     int defMod;
     int defEnv;
     int defSelf;
+    // for a nullable expected type and a non-nullable result: the type
+    // parameters the expected type's non-null form suggests (the expected
+    // types of non-contextual arguments), and those the expected type
+    // gives (of contextual ones, and for any left unbound); -1 for none
+    int softEnv;
+    int wantEnv;
 }
 
 fn newSig() : SigInfo {
     SigInfo {
         names: List<str>(), defaults: List<int>(), ptypes: List<int>(), ret: -1, tparams: List<str>(),
-        variadic: false, defMod: -1, defEnv: -1, defSelf: -1,
+        variadic: false, defMod: -1, defEnv: -1, defSelf: -1, softEnv: -1, wantEnv: -1,
     }
 }
 
@@ -846,7 +852,15 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
         }
     }
     // the expected type can fix the return type's params: let List<int> xs = make()
-    if want >= 0 && c.ty.hasTypeParams(si.ret) {
+    if want >= 0 && c.ty.hasTypeParams(si.ret) && c.ty.kind[want] == types.T_NULLABLE && c.ty.kind[si.ret] != types.T_NULLABLE {
+        // a result widens to a nullable expected type, so that only
+        // suggests the params: the arguments decide them (let int? b =
+        // id(v) is id<int> when v is an int)
+        let tmp = ref c.newEnv();
+        if ref c.unify(si.ret, want, tmp) { si.wantEnv = tmp; }
+        let soft = ref c.newEnv();
+        if ref c.unify(si.ret, c.ty.elem[want], soft) { si.softEnv = soft; }
+    } else if want >= 0 && c.ty.hasTypeParams(si.ret) {
         let tmp = ref c.newEnv();
         if ref c.unify(si.ret, want, tmp) {
             var i = 0;
@@ -938,6 +952,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                         ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} on a temporary value");
                     } else {
                         cstmt.checkMutablePlace(ref c, mx, call, "mutate");
+                        cstmt.checkIterChange(ref c, mx, call, false);
                     }
                 }
             } else {
@@ -947,7 +962,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
 
-        } else if refMarked(c, call) && via.len() == 0 {
+        } else if refMarked(c, call) {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
     }
@@ -957,6 +972,16 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         ref c.setConv(c.tr.a[m], cands.owner[pick]);
     }
     let t = callDecl(ref c, call, fd, cands.env[pick], selfT, want);
+    if m >= 0 && c.tr.c[fd] == ast.M_REF && c.l3(call).len() == 0 && cstmt.isPlaceExpr(c, c.tr.a[m]) {
+        // the receiver of a ref method is passed by ref too
+        let rx = c.tr.a[m];
+        for a in refPlaces(c, call) {
+            if cstmt.pathCovers(c, rx, a) || cstmt.pathCovers(c, a, rx) {
+                ref c.errf(call, "{cstmt.pathName(c, rx)} and {cstmt.pathName(c, a)} overlap: one call cannot take both by ref (one could free or move the other)");
+                break;
+            }
+        }
+    }
     if m >= 0 && c.tr.c[fd] == ast.M_REF {
         // a lambda handed to a mutating method may be kept in the receiver
         // (push, set, a field): checked once the arguments are
@@ -1272,6 +1297,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         i += 1;
         if a < 0 || isDefault[i - 1] || cexpr.isContextual(c, a) { continue; }
         var w = ref c.subst(pt0, inf);
+        if si.softEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.softEnv); }
         if c.ty.hasTypeParams(w) || taskElemTmpl(c, w) >= 0 {
             w = -1;
         }
@@ -1310,6 +1336,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         if a < 0 || isDefault[i - 1] || !cexpr.isContextual(c, a) { continue; }
         if c.tr.kind[a] == ast.N_LAMBDA { continue; }
         var w = ref c.subst(pt0, inf);
+        if si.wantEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.wantEnv); }
         if c.ty.hasTypeParams(w) {
             w = -1;
         }
@@ -1326,7 +1353,8 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let pt0 = si.ptypes[2 * i + 1];
         i += 1;
         if a < 0 || c.tr.kind[a] != ast.N_LAMBDA || isDefault[i - 1] { continue; }
-        let w = ref c.subst(pt0, inf);
+        var w = ref c.subst(pt0, inf);
+        if si.wantEnv >= 0 && c.ty.hasTypeParams(w) { w = ref c.subst(w, si.wantEnv); }
         var wf = -1;
         if w >= 0 && c.ty.kind[w] == types.T_FUNC { wf = w; }
         if wf < 0 {
@@ -1337,6 +1365,15 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let t = cexpr.checkLambda(ref c, a, wf);
         if c.ty.hasTypeParams(pt0) {
             ref c.unify(pt0, t, inf);
+        }
+    }
+    if si.wantEnv >= 0 {
+        // what the arguments left open comes from the expected type
+        var k = 0;
+        while k < c.envNames[si.wantEnv].len() {
+            let nm = c.envNames[si.wantEnv][k];
+            if c.envGet(inf, nm) < 0 { ref c.envSet(inf, nm, c.envTypes[si.wantEnv][k]); }
+            k += 1;
         }
     }
     for tp in si.tparams {
@@ -1359,6 +1396,14 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let mode = si.ptypes[2 * ii];
         modes[ii] = mode;
         if isDefault[ii] {
+            let src = si.defaults[ii];
+            if c.defaulting.contains(src) {
+                // checking this default led back to a call that needs it
+                // again (fn f(int a = f())): it would expand forever
+                ref c.errf(a, "default value of parameter {si.names[ii]} depends on itself (it calls a function that needs this default again)");
+                continue;
+            }
+            ref c.defaulting.push(src);
             let saveMod = c.mod;
             let saveScope = c.scope;
             let saveEnv = c.env;
@@ -1369,6 +1414,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             c.selfType = si.defSelf;
             cexpr.check(ref c, a, pt);
             cexpr.coerce(ref c, a, pt, false);
+            ref c.defaulting.pop();
             c.mod = saveMod;
             c.scope = saveScope;
             c.env = saveEnv;
@@ -1389,6 +1435,12 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             if !refs[ii] {
                 ref c.errf(a, "parameter {si.names[ii]} takes a reference: pass `ref {cexpr.exprName(c, a)}`");
             }
+            // the callee may store any value of the parameter's type, so a
+            // ranged place must not widen to its base type through ref
+            let at = c.tyOf(a);
+            if at >= 0 && pt >= 0 && at != pt && c.ty.kind[at] == types.T_RANGED {
+                ref c.errf(a, "type mismatch: expected {c.typeStr(pt)}, got {c.typeStr(at)} (a ref {c.typeStr(pt)} parameter can store values outside {cexpr.rangeDesc(c, at)})");
+            }
             if !cstmt.isPlaceExpr(c, a) {
                 ref c.errf(a, "only variables, fields and elements can be passed by ref");
             } else {
@@ -1396,6 +1448,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
                 if !c.ty.isNullable(pt) || !cnarrow.narrowedWhole(ref c, a, a, "pass by ref") {
                     cstmt.checkMutablePlace(ref c, a, a, "pass by ref");
                 }
+                cstmt.checkIterChange(ref c, a, a, false);
             }
         } else {
             if refs[ii] {
@@ -1404,7 +1457,23 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
     }
     ref c.setL2(call, modes);
+    cstmt.checkRefAliases(ref c, refPlaces(c, call), call);
     okAll
+}
+
+// refPlaces lists the places a call passes by ref, its receiver first
+// when it calls a ref method on one (set once its arguments are checked).
+fn refPlaces(view checker.Checker c, int call) : List<int> {
+    var r = List<int>();
+    let slots = c.l1(call);
+    let modes = c.l2(call);
+    var i = 0;
+    while i < slots.len() && i < modes.len() {
+        let a = slots[i];
+        if a >= 0 && modes[i] == ast.M_REF && cstmt.isPlaceExpr(c, a) { ref r.push(a); }
+        i += 1;
+    }
+    r
 }
 
 // ---------------- builtin methods & statics ----------------
@@ -1595,6 +1664,9 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
         if xt == types.K_UINT || xt == types.K_UFLOAT {
             if c.ty.isFloat(t) || xt == types.K_UFLOAT {
                 cexpr.setLitType(ref c, x, types.K_F64);
+            } else if cstmt.bigDecimalLit(c, x, 0) >= 0 {
+                // above int's maximum: the value it says, as u64
+                cexpr.setLitType(ref c, x, types.K_U64);
             } else {
                 cexpr.setLitType(ref c, x, types.K_I64);
             }

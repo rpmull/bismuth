@@ -315,33 +315,16 @@ impl Lexer {
     }
 
     // skipInterp moves past one {expr} of a string literal, including
-    // strings nested in the expression.
+    // strings, char literals and block comments nested in the expression.
     fn skipInterp(ref self, int open) {
-        self.i += 1;
-        var depth = 0;
-        var inStr = false;
         let n = self.src.len();
-        while true {
-            if self.i >= n {
-                ref self.fail(open, "unterminated interpolation");
-                return;
-            }
-            let ch = self.at(0);
-            if inStr {
-                if ch == 92 { self.i += 1; } else if ch == 34 { inStr = false; }
-            } else if ch == 34 {
-                inStr = true;
-            } else if ch == 123 {
-                depth += 1;
-            } else if ch == 125 {
-                if depth == 0 {
-                    self.i += 1;
-                    return;
-                }
-                depth -= 1;
-            }
-            self.i += 1;
+        let k = interpClose(self.src, self.i + 1, n, false);
+        if k >= n {
+            ref self.fail(open, "unterminated interpolation");
+            self.i = n;
+            return;
         }
+        self.i = k + 1;
     }
 
     fn punct(ref self) {
@@ -524,28 +507,8 @@ impl Lexer {
                 }
                 self.i += 1;
                 let ep = self.i;
-                var depth = 0;
                 let start = self.i;
-                var inStr = false;
-                while self.i < n {
-                    let ch = self.at(0);
-                    if inStr {
-                        if ch == 92 { self.i += 1; } else if ch == 34 { inStr = false; }
-                        self.i += 1;
-                        continue;
-                    }
-                    if ch == 34 {
-                        inStr = true;
-                    } else if ch == 123 {
-                        depth += 1;
-                    } else if ch == 125 {
-                        if depth == 0 { break; }
-                        depth -= 1;
-                    } else if ch == 10 {
-                        break;
-                    }
-                    self.i += 1;
-                }
+                self.i = interpClose(self.src, start, n, true);
                 if self.i > n { self.i = n; }
                 let inner = self.src.sub(start, self.i);
                 if self.at(0) != 125 {
@@ -790,21 +753,102 @@ fn quoteRune(int r) : str {
     "'{b.str()}'"
 }
 
+// skipNested is the index just past the string literal, char literal or
+// block comment that starts at s[i] inside an interpolation (looking no
+// further than end), so that the quotes and braces in it do not end the
+// interpolation; i when s[i] starts none of them. A char literal or block
+// comment not closed on its line is left to the expression's own lexing
+// to report.
+fn skipNested(view str s, int i, int end) : int {
+    let c = int(s.byteAt(i));
+    if c == 34 {
+        var j = i + 1;
+        while j < end {
+            let d = int(s.byteAt(j));
+            if d == 92 {
+                j += 2;
+            } else if d == 34 {
+                return j + 1;
+            } else if d == 123 && j + 1 < end && s.byteAt(j + 1) == 123 {
+                j += 2;
+            } else if d == 123 {
+                j = interpClose(s, j + 1, end, false);
+                if j < end { j += 1; }
+            } else {
+                j += 1;
+            }
+        }
+        return end;
+    }
+    if c == 39 {
+        var j = i + 1;
+        if j < end && s.byteAt(j) == 92 { j += 2; }
+        while j < end && s.byteAt(j) != 39 && s.byteAt(j) != 10 { j += 1; }
+        if j < end && s.byteAt(j) == 39 { return j + 1; }
+        return i;
+    }
+    if c == 47 && i + 1 < end && s.byteAt(i + 1) == 42 {
+        var depth = 0;
+        var j = i;
+        while j < end && s.byteAt(j) != 10 {
+            let d = int(s.byteAt(j));
+            let d1 = if j + 1 < end { int(s.byteAt(j + 1)) } else { 0 };
+            if d == 47 && d1 == 42 {
+                depth += 1;
+                j += 2;
+            } else if d == 42 && d1 == 47 {
+                depth -= 1;
+                j += 2;
+                if depth == 0 { return j; }
+            } else {
+                j += 1;
+            }
+        }
+        return i;
+    }
+    i
+}
+
+// interpClose is the index of the } that closes the interpolation whose
+// text starts at s[i] (just after its {), skipping nested braces, strings,
+// char literals and block comments: end when there is none, or with
+// stopNl the index of the first newline outside them.
+fn interpClose(view str s, int i, int end, bool stopNl) : int {
+    var depth = 0;
+    var j = i;
+    while j < end {
+        let k = skipNested(s, j, end);
+        if k != j {
+            j = k;
+            continue;
+        }
+        let c = int(s.byteAt(j));
+        if c == 123 {
+            depth += 1;
+        } else if c == 125 {
+            if depth == 0 { return j; }
+            depth -= 1;
+        } else if c == 10 && stopNl {
+            return j;
+        }
+        j += 1;
+    }
+    end
+}
+
 // specExpr is the expression part of an interpolation (Go's splitSpec).
 fn specExpr(view str s) : str {
     var depth = 0;
-    var inStr = false;
     var last = -1;
     var i = 0;
     while i < s.len() {
-        let c = int(s.byteAt(i));
-        if inStr {
-            if c == 92 { i += 1; } else if c == 34 { inStr = false; }
-            i += 1;
+        let k = skipNested(s, i, s.len());
+        if k != i {
+            i = k;
             continue;
         }
-        if c == 34 { inStr = true; }
-        else if c == 40 || c == 91 || c == 123 { depth += 1; }
+        let c = int(s.byteAt(i));
+        if c == 40 || c == 91 || c == 123 { depth += 1; }
         else if c == 41 || c == 93 || c == 125 { depth -= 1; }
         else if c == 58 && depth == 0 { last = i; }
         i += 1;
