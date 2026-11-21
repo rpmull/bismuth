@@ -719,7 +719,9 @@ fn forColl(ref lower.Lower L, int x) : int {
     } else {
         coll = lexpr.placeOfLval(ref L, lv, L.c.finalType(x));
     }
-    stmtEnd(ref L, mk, false);
+    // the collection may point into temporaries of its expression (a Slice
+    // of a list f() returned), so they live until the loop ends
+    stmtEnd(ref L, mk, true);
     coll
 }
 
