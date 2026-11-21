@@ -12,6 +12,7 @@ import tests.be_misc;
 import tests.be_ops;
 import tests.be_fold;
 import tests.be_div;
+import tests.be_falsedep;
 import tests.be_fuzz;
 import tests.be_bench;
 import tests.be_optcross;
@@ -32,6 +33,7 @@ import tests.comp_stdfamily;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
+    ref s.add("TestPartialWritesBreakDependency");
     ref s.add("TestHello");
     ref s.add("TestFib");
     ref s.add("TestLoopPhis");
@@ -137,6 +139,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),
+        "TestPartialWritesBreakDependency" => be_falsedep.TestPartialWritesBreakDependency(ref tt),
         "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
         "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
         "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
