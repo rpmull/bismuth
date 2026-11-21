@@ -1,15 +1,19 @@
 // runner: the Bismuth integration tests, driving a bic executable (a port
-// of the Go harness that was tests/*_test.go):
+// of the Go harness that was tests/*_test.go). Run it with any bic:
 //
 //   bic run tests/runner.bi -- --bic path/to/bic [-v] [-run REGEXP]
+//   cd tests && BIC=path/to/bic bic run runner.bi -- -run TestRun/basics
 //
 // from the repository root or from tests/; BIC=path/to/bic works in place
-// of --bic. -v prints every test and subtest as `go test -v` does (RUN,
-// PASS, SKIP lines with their reasons); -run selects tests as go test's
-// -run does, level by level on "/" (-run 'TestRun/basics|TestErrors').
-// BIC_INTERP=1 runs tests/run's programs in the IR interpreter (the ones
-// that need no threads, files or sockets). The exit status is 1 when a
-// test failed.
+// of --bic (the bic that runs the runner need not be the one under test).
+// -v prints every test and subtest as `go test -v` does (=== RUN, then
+// --- PASS / SKIP / FAIL lines with their reasons); without it only
+// failures and the summary are printed. -run selects tests as go test's
+// -run does, a regular expression per "/"-separated level
+// (-run 'TestRun/basics|TestErrors'). BIC_INTERP=1 runs tests/run's
+// programs in the IR interpreter (the ones that need no threads, files or
+// sockets). The exit status is 1 when a test failed, 2 for bad arguments.
+// Temporary files go to $TMPDIR/bitests-PID-N, removed at the end.
 //
 // The tests, by area:
 //
@@ -22,11 +26,14 @@
 //                   running against a C library
 //   rt_debug.bi     DWARF (ELF x86-64 and arm64, Mach-O), PDB, gdb, lldb
 //   rt_gpu.bi       shaders on the CPU, in the interpreter and on Vulkan
+//                   (VK_ICD_FILENAMES can name a lavapipe ICD)
 //   rt_targets.bi   Windows, macOS and arm64 Linux images of every program
 //   rt_selfhost.bi  the self-hosted compiler reproducing itself
 //
-// What a machine lacks (gdb, lldb, wine, qemu-aarch64, a C compiler, the
-// SQLite or OpenSSL library, a Vulkan device) is skipped with a message.
+// with the framework in rt.bi, the executable-format readers in rt_bin.bi
+// and rt_dwarf.bi, and per-OS bits in rt_sys_*.bi and rt_host_*.bi. What
+// a machine lacks (gdb, lldb, wine, qemu-aarch64, a C compiler, the SQLite
+// or OpenSSL library, a Vulkan device) is skipped with a message.
 
 import std.os;
 import std.io.fs;

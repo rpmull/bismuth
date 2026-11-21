@@ -67,7 +67,10 @@ fn selected(view Ctx c, view str full) : bool {
 // null when the -run filter leaves it out.
 fn begin(ref Ctx c, str full) : T? {
     if !selected(c, full) { return null; }
-    if c.verbose { print("=== RUN   {full}"); }
+    if c.verbose {
+        print("=== RUN   {full}");
+        core.flushStdout();
+    }
     T { name: full, started: core.nowNanos() }
 }
 
@@ -103,6 +106,7 @@ fn end(ref Ctx c, ref T t) {
             for l in t.logs { print(indent(l)); }
         }
     }
+    core.flushStdout();
 }
 
 fn endSub(ref Ctx c, ref T parent, ref T s) {
@@ -152,7 +156,11 @@ fn cmd(view List<str> argv) : Cmd { Cmd { argv: argv.clone() } }
 
 fn options(view Cmd c) : process.Options {
     var o = process.Options {};
-    if c.dir != "" { o.cwd = c.dir; }
+    if c.dir != "" {
+        o.cwd = c.dir;
+        // as Go's os/exec does: PWD names the new working directory
+        if rt_sys.isAbs(c.dir) { ref o.setEnv("PWD", c.dir); }
+    }
     for u in c.unset { ref o.removeEnv(u); }
     for e in c.env {
         let i = e.find("=") ?? e.len();
