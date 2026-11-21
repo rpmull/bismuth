@@ -252,11 +252,16 @@ fn mark(ref util.StrMap used, ref List<str> work, view str s) {
 // ---------------------------------------------------------------- inlining
 
 // funcSize estimates code size; cold blocks count one unit each.
-fn funcSize(view opt.Ctx c, view ir.Func f) : int {
+fn funcSize(view opt.Ctx c, view ir.Func f) : int { sizeOf(c, f, false) }
+
+// sizeOf is funcSize, with cold blocks counted at their size when
+// withCold is set: a function that never returns is all cold, and is
+// that big wherever it is inlined.
+fn sizeOf(view opt.Ctx c, view ir.Func f, bool withCold) : int {
     let cold = layout.coldBlocks(c, f);
     var n = 0;
     for b in f.blocks {
-        if cold[b] {
+        if cold[b] && !withCold {
             n += 1;
             continue;
         }
@@ -421,7 +426,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
                 let ao = f.vOp[a];
                 if ao == ir.OP_CONST || ao == ir.OP_FUNCADDR || ao == ir.OP_ALLOCA { limit += 6; }
             }
-            if c.isNoReturn(cname) && cs > bud.tiny { continue; }
+            if c.isNoReturn(cname) && (cs > bud.tiny || sizeOf(c, c.m.funcs[ci], true) > bud.tiny) { continue; }
             if cs > bud.tiny && (cs > limit || size + cs > bud.maxCaller) { continue; }
             if c.isPunning(cname) { ref c.markPunning(f.name); }
             let recursive = selfRecursive(c.m.funcs[ci]);
