@@ -2,6 +2,7 @@
 // the ports of compiler/opt/*_test.go, one module per Go test file.
 
 import tests.t;
+import tests.opt_alias;
 import tests.opt_dbg;
 import tests.opt_deadloop;
 import tests.opt_frontend;
@@ -13,6 +14,7 @@ import tests.opt_sroa_fuzz;
 import tests.opt_stress;
 
 fn register(ref t.Suite s) {
+    opt_alias.register(ref s);
     opt_dbg.register(ref s);
     opt_deadloop.register(ref s);
     opt_frontend.register(ref s);
@@ -26,6 +28,7 @@ fn register(ref t.Suite s) {
 
 // run runs test name if it is this area's, and reports whether it was.
 fn run(str name, ref t.T tt) : bool {
+    if opt_alias.run(name, ref tt) { return true; }
     if opt_dbg.run(name, ref tt) { return true; }
     if opt_deadloop.run(name, ref tt) { return true; }
     if opt_frontend.run(name, ref tt) { return true; }

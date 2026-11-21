@@ -145,7 +145,7 @@ struct Fwd {
 }
 
 fn loadForward(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom) : bool {
-    var lf = Fwd { ai: alias.newInfo(c, f), budget: 0 };
+    var lf = Fwd { ai: alias.newInfoDom(c, f, dom), budget: 0 };
     var changed = false;
     for b in dom.order {
         var i = 0;

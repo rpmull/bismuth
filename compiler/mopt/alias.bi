@@ -64,6 +64,7 @@ struct Loc {
     int size;   // -1 unknown
     bool known; // offset known
     int cls;    // type class of a typed load/store (0: untyped / unknown)
+    int ptr;    // the address value (-1: none); see stride disambiguation
 }
 
 const CLS_NONE = 0;
@@ -78,16 +79,21 @@ fn typeClass(int t) : int {
     CLS_NONE
 }
 
-fn noLoc() : Loc { Loc { base: -1, off: 0, size: 0, known: false, cls: 0 } }
+fn noLoc() : Loc { Loc { base: -1, off: 0, size: 0, known: false, cls: 0, ptr: -1 } }
 
 struct Info {
     util.IntMap escaped;    // alloca -> 1 escapes, 0 not
     util.IntMap local;      // escaping slot only reaching nocapture params
     bool tbaa;
+    analysis.DomTree dom;   // for induction variables (empty: not used)
 }
 
-fn newInfo(view opt.Ctx c, view ir.Func f) : Info {
-    var ai = Info { escaped: util.IntMap.new(), local: util.IntMap.new(), tbaa: false };
+fn newInfo(view opt.Ctx c, view ir.Func f) : Info { newInfoDom(c, f, analysis.emptyDom()) }
+
+// newInfoDom is newInfo for a pass that has f's dominator tree at hand:
+// addresses indexed by induction variables are then told apart too.
+fn newInfoDom(view opt.Ctx c, view ir.Func f, view analysis.DomTree dom) : Info {
+    var ai = Info { escaped: util.IntMap.new(), local: util.IntMap.new(), tbaa: false, dom: dom };
     ai.tbaa = c.typeBasedAlias && !c.isPunning(f.name) && !f.punned;
     let u = analysis.users(f);
     for v in f.bValues[f.entry()] {
@@ -141,7 +147,7 @@ fn loc(view ir.Func f, int p, int size) : Loc {
     var off = 0;
     var known = true;
     let b = memBase(f, p, ref off, ref known);
-    Loc { base: b, off: off, size: size, known: known, cls: CLS_NONE }
+    Loc { base: b, off: off, size: size, known: known, cls: CLS_NONE, ptr: p }
 }
 
 // typedLoc is the location of a plain (non-atomic) load/store of type t.
@@ -171,8 +177,9 @@ fn privateAlloca(view Info ai, view ir.Func f, int v) : bool { nonEscapingAlloca
 
 fn mayAlias(view Info ai, view ir.Func f, view Loc a, view Loc b) : bool {
     if sameBase(f, a.base, b.base) {
-        if a.known && b.known && a.size >= 0 && b.size >= 0 { return a.off < b.off + b.size && b.off < a.off + a.size; }
-        return true;
+        if a.size < 0 || b.size < 0 { return true; }
+        if a.known && b.known { return a.off < b.off + b.size && b.off < a.off + a.size; }
+        return !strideDisjoint(f, ai.dom, a, b);
     }
     if identified(f, a.base) && identified(f, b.base) { return false; }
     if privateAlloca(ai, f, a.base) || privateAlloca(ai, f, b.base) { return false; }
@@ -187,7 +194,13 @@ fn mustCover(view ir.Func f, view Loc outer, view Loc inner) : bool {
 }
 
 fn mustEqual(view ir.Func f, view Loc a, view Loc b) : bool {
-    sameBase(f, a.base, b.base) && a.known && b.known && a.off == b.off && a.size == b.size
+    if !sameBase(f, a.base, b.base) || a.size != b.size { return false; }
+    if a.known && b.known { return a.off == b.off; }
+    if a.ptr < 0 || b.ptr < 0 { return false; }
+    if opt.resolveCopy(f, a.ptr) == opt.resolveCopy(f, b.ptr) { return true; }
+    // the same sum of the same values (phis taken as they are)
+    let d = linDiff(f, analysis.emptyDom(), false, a.ptr, b.ptr);
+    d.ok && d.atoms.len() == 0 && d.c == 0
 }
 
 fn roGlobal(view opt.Ctx c, view ir.Func f, int base) : bool {
@@ -274,4 +287,277 @@ fn reads(view Info ai, view opt.Ctx c, view ir.Func f, int w, view Loc l) : bool
     }
     if op == ir.OP_FENCE { return !privateAlloca(ai, f, l.base); }
     false
+}
+
+// ---------------------------------------------------------------- strides
+
+// Addresses with the same base but non-constant offsets are compared as
+// linear sums: base + c + Σ k_i * x_i, where each x_i is an opaque SSA
+// value or the iteration count of a loop header (an induction phi P =
+// S + step * iterations, iterations >= 0). The forms describe the values
+// as they are at one moment, as the rest of the analysis does (a value
+// has one value until its definition runs again). Offset arithmetic is
+// assumed not to wrap: the addresses are of accesses inside one object.
+
+// An iteration-count atom of header block h is ITER_BASE - h.
+const ITER_BASE = -2;
+const LIN_MAX_ATOMS = 12;
+const LIN_MAX_DEPTH = 8;
+const LIN_LIMIT = 2147483648; // 2^31: products of two stay in range
+
+struct Lin {
+    List<int> atoms;
+    List<int> coefs;
+    int c;
+    bool ok;
+}
+
+fn newLin() : Lin { Lin { atoms: List<int>(), coefs: List<int>(), c: 0, ok: true } }
+
+fn small(int x) : bool { x <= LIN_LIMIT && x >= 0 - LIN_LIMIT }
+
+fn linAddConst(ref Lin l, int k, int x) {
+    if !small(k) || !small(x) {
+        l.ok = false;
+        return;
+    }
+    let p = k * x;
+    if !small(p) || !small(l.c + p) {
+        l.ok = false;
+        return;
+    }
+    l.c += p;
+}
+
+fn linAddAtom(ref Lin l, int atom, int k) {
+    if !small(k) {
+        l.ok = false;
+        return;
+    }
+    var i = 0;
+    while i < l.atoms.len() {
+        if l.atoms[i] == atom {
+            let n = l.coefs[i] + k;
+            if !small(n) {
+                l.ok = false;
+                return;
+            }
+            if n == 0 {
+                ir.removeAt(ref l.atoms, i);
+                ir.removeAt(ref l.coefs, i);
+            } else {
+                l.coefs[i] = n;
+            }
+            return;
+        }
+        i += 1;
+    }
+    if l.atoms.len() >= LIN_MAX_ATOMS {
+        l.ok = false;
+        return;
+    }
+    ref l.atoms.push(atom);
+    ref l.coefs.push(k);
+}
+
+// stepOf returns c when x is P + c or P - c for a constant c (ok false
+// otherwise).
+fn stepOf(view ir.Func f, int x0, int p, ref bool ok) : int {
+    let x = opt.resolveCopy(f, x0);
+    ok = false;
+    let op = f.vOp[x];
+    if op != ir.OP_ADD && op != ir.OP_SUB { return 0; }
+    let a = opt.resolveCopy(f, f.vArgs[x][0]);
+    let b = f.vArgs[x][1];
+    if a == p && f.vOp[b] == ir.OP_CONST {
+        let k = f.constInt(b);
+        if !small(k) { return 0; }
+        ok = true;
+        if op == ir.OP_SUB { return 0 - k; }
+        return k;
+    }
+    if op == ir.OP_ADD && opt.resolveCopy(f, b) == p && f.vOp[f.vArgs[x][0]] == ir.OP_CONST {
+        let k = f.constInt(f.vArgs[x][0]);
+        if !small(k) { return 0; }
+        ok = true;
+        return k;
+    }
+    0
+}
+
+// inductionOf recognises a phi P in header h whose argument on every edge
+// from a block h dominates (a back edge) is P + step, one step for all,
+// and on every other edge one start value S defined before h (or a
+// constant). Every edge into h from outside its loop then sets P to S,
+// which cannot have changed since (its definition strictly dominates h),
+// and every back edge adds step: P = S + step * n, n the back edges taken
+// since the loop was entered, the same n for every such phi of h. Returns
+// S (-1 when P is no such phi) and sets step.
+fn inductionOf(view ir.Func f, view analysis.DomTree d, int p, ref int step) : int {
+    let h = f.vBlock[p];
+    if h < 0 || !d.reachable(h) { return -1; }
+    let preds = f.bPreds[h];
+    if f.vArgs[p].len() != preds.len() { return -1; }
+    var start = -1;
+    var st = 0;
+    var back = false;
+    var i = 0;
+    while i < preds.len() {
+        let q = preds[i];
+        if !d.reachable(q) { return -1; }
+        let a = f.vArgs[p][i];
+        if d.dominates(h, q) {
+            var ok = false;
+            let k = stepOf(f, a, p, ref ok);
+            if !ok || (back && k != st) { return -1; }
+            st = k;
+            back = true;
+        } else {
+            let s = opt.resolveCopy(f, a);
+            if start >= 0 && s != start { return -1; }
+            start = s;
+        }
+        i += 1;
+    }
+    if !back || start < 0 || start == p { return -1; }
+    if f.vOp[start] != ir.OP_CONST {
+        let sb = f.vBlock[start];
+        if sb < 0 || !d.reachable(sb) || !d.strictlyDominates(sb, h) { return -1; }
+    }
+    step = st;
+    start
+}
+
+// linAdd adds k times the integer value v to l.
+fn linAdd(view ir.Func f, view analysis.DomTree d, bool iv, int v0, int k, int depth, ref Lin l) {
+    if !l.ok { return; }
+    let v = opt.resolveCopy(f, v0);
+    let op = f.vOp[v];
+    if op == ir.OP_CONST {
+        linAddConst(ref l, k, f.constInt(v));
+        return;
+    }
+    if f.vType[v] != ir.I64 || depth >= LIN_MAX_DEPTH {
+        linAddAtom(ref l, v, k);
+        return;
+    }
+    if op == ir.OP_ADD {
+        linAdd(f, d, iv, f.vArgs[v][0], k, depth + 1, ref l);
+        linAdd(f, d, iv, f.vArgs[v][1], k, depth + 1, ref l);
+        return;
+    }
+    if op == ir.OP_SUB {
+        linAdd(f, d, iv, f.vArgs[v][0], k, depth + 1, ref l);
+        if !small(k) {
+            l.ok = false;
+            return;
+        }
+        linAdd(f, d, iv, f.vArgs[v][1], 0 - k, depth + 1, ref l);
+        return;
+    }
+    if op == ir.OP_MUL {
+        let a = f.vArgs[v][0];
+        let b = f.vArgs[v][1];
+        var x = -1;
+        var m = 0;
+        if f.vOp[b] == ir.OP_CONST {
+            x = a;
+            m = f.constInt(b);
+        } else if f.vOp[a] == ir.OP_CONST {
+            x = b;
+            m = f.constInt(a);
+        }
+        if x >= 0 && small(m) && small(k) && small(k * m) {
+            linAdd(f, d, iv, x, k * m, depth + 1, ref l);
+            return;
+        }
+    }
+    if op == ir.OP_SHL && f.vOp[f.vArgs[v][1]] == ir.OP_CONST {
+        let s = f.constInt(f.vArgs[v][1]);
+        if s >= 0 && s < 31 && small(k) && small(k * (1 << s)) {
+            linAdd(f, d, iv, f.vArgs[v][0], k * (1 << s), depth + 1, ref l);
+            return;
+        }
+    }
+    if op == ir.OP_PHI && iv {
+        var step = 0;
+        let s = inductionOf(f, d, v, ref step);
+        if s >= 0 {
+            linAdd(f, d, iv, s, k, depth + 1, ref l);
+            if !small(k) || !small(k * step) {
+                l.ok = false;
+                return;
+            }
+            linAddAtom(ref l, ITER_BASE - f.vBlock[v], k * step);
+            return;
+        }
+    }
+    linAddAtom(ref l, v, k);
+}
+
+// ptrLin adds k times the offset of address p from its memBase to l.
+fn ptrLin(view ir.Func f, view analysis.DomTree d, bool iv, int p0, int k, ref Lin l) {
+    var p = p0;
+    while l.ok {
+        let op = f.vOp[p];
+        if op == ir.OP_PTRADD {
+            linAdd(f, d, iv, f.vArgs[p][1], k, 0, ref l);
+            p = f.vArgs[p][0];
+            continue;
+        }
+        if op == ir.OP_COPY {
+            p = f.vArgs[p][0];
+            continue;
+        }
+        return;
+    }
+}
+
+// linDiff is the offset of address a minus that of address b (two
+// addresses with the same base).
+fn linDiff(view ir.Func f, view analysis.DomTree d, bool iv, int a, int b) : Lin {
+    var l = newLin();
+    ptrLin(f, d, iv, a, 1, ref l);
+    ptrLin(f, d, iv, b, -1, ref l);
+    l
+}
+
+fn gcd(int a0, int b0) : int {
+    var a = if a0 < 0 { 0 - a0 } else { a0 };
+    var b = if b0 < 0 { 0 - b0 } else { b0 };
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+// strideDisjoint reports whether accesses a and b (same base, sizes known)
+// can never overlap: a's start minus b's start is c + Σ k_i * x_i. When
+// every x_i is an iteration count (>= 0) and every k_i has one sign, the
+// difference is at least (or at most) c; otherwise it is c modulo the gcd
+// G of the k_i, and the accesses never overlap when their byte ranges,
+// taken modulo G, do not (elements of stride G, different fields).
+fn strideDisjoint(view ir.Func f, view analysis.DomTree d, view Loc a, view Loc b) : bool {
+    if a.ptr < 0 || b.ptr < 0 { return false; }
+    let l = linDiff(f, d, d.reach.len() > 0, a.ptr, b.ptr);
+    if !l.ok { return false; }
+    let c = l.c;
+    if l.atoms.len() == 0 { return c >= b.size || c + a.size <= 0; }
+    var pos = true;
+    var neg = true;
+    var g = 0;
+    var i = 0;
+    while i < l.atoms.len() {
+        if l.atoms[i] > ITER_BASE || l.coefs[i] < 0 { pos = false; }
+        if l.atoms[i] > ITER_BASE || l.coefs[i] > 0 { neg = false; }
+        g = gcd(g, l.coefs[i]);
+        i += 1;
+    }
+    if pos && c >= b.size { return true; }
+    if neg && c + a.size <= 0 { return true; }
+    if g <= 1 { return false; }
+    let r = ((c % g) + g) % g;
+    r >= b.size && r + a.size <= g
 }

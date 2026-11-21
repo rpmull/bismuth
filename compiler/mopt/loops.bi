@@ -187,7 +187,7 @@ fn loopWrites(view alias.Info ai, view opt.Ctx c, view ir.Func f, view List<int>
 fn licm(view opt.Ctx c, ref ir.Func f) : bool {
     let lc = newLoopCtx(ref f);
     if lc.lf.count() == 0 { return false; }
-    let ai = alias.newInfo(c, f);
+    let ai = alias.newInfoDom(c, f, lc.dom);
     var changed = false;
     var l = 0;
     while l < lc.lf.count() {
