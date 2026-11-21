@@ -3,7 +3,8 @@
 // development driver). interptest FILE [-O0|-O1|-O2|-O3|-Os]
 //
 // interptest --ir FILE FN ARG... parses IR text and runs FN with integer
-// arguments (Go's Module.Interp), printing the result, stdout and error.
+// arguments (Go's Module.Interp), printing the result, stdout and error;
+// interptest --irrun FILE runs its main as `bic run --interp` does.
 import checker;
 import sbuild;
 import lower;
@@ -27,6 +28,10 @@ fn main() {
         let res = interp.interp(m, args[3], xs);
         printRaw("r={res.r}\nout={res.out}\nerr={res.err}\n");
         return;
+    }
+    if args[1] == "--irrun" {
+        let m = irparse.parseModule(fs.readText(args[2]).or(""));
+        os.exit(interp.runInterp(m));
     }
     let path = args[1];
     var level = 0;
