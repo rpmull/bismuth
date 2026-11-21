@@ -10,15 +10,30 @@ released.
 
 ## Status
 
-| Part | State |
-|---|---|
-| Lexer, parser (whole grammar, a port of parser.go) | done: all 394 .bi files in the repository parse (old_arrow.bi fails as intended) |
-| Checker (types.go, check*.go, narrow.go, const.go) | not started |
-| Lowering with real layouts (lower*.go) | not started; gen.bi lowers the self-hosting subset with boxed values |
-| Backend: floats, sized memory, memcpy, C ABI, dynamic ELF | not started |
-| std compiled from source | not started (rt.bi is a stand-in runtime) |
-| tests/run, samples, bench, errors | 8 subset test programs (selfhost/testdata) |
-| Windows, macOS, arm64, tooling | not started |
+The port is faithful: each Go file becomes a Bismuth module with the same
+functions and algorithms, so each stage can be tested by comparing its
+output with Go's (diagnostics, printed IR before and after optimization,
+machine code, executable bytes). `PORTING-CHECKER.md` and
+`PORTING-BACKEND.md` fix the conventions.
+
+| Part | Go | Bismuth | State |
+|---|---|---|---|
+| Lexer, parser | lexer.go, parser.go | lexer.bi, parser.bi | done: all 394 .bi files in the repository parse |
+| Checker core | check.go, types.go | checker.bi, types.bi | ported |
+| Constants, families, serde, tasks | const.go, check_virtual.go, check_serde.go, tasksafety.go | cconst, cvirt, cserde, ctask | ported |
+| Expressions, calls, statements, narrowing | check_expr.go, check_call.go, check_stmt.go, narrow.go | cexpr, ccall, cstmt, cnarrow | ported: diagnostics match Go on all 106 tests/run programs and 43 of 45 tests/errors (the shader checks are missing) |
+| C imports | cimport.go, bindgen.go | cimport | stub |
+| IR | compiler/ir | mir/ | data model ported (ir.bi); print, parse, analysis, verify, eval in progress |
+| Lowering | lower*.go | lower* | not started |
+| Optimizer | compiler/opt | mopt/ | not started |
+| Backends | compiler/backend, x86, arm64 | mbe/, mx86/, marm64/ | not started |
+| Object files, debug info | compiler/elf, pe, macho, dbg | melf/, mpe/, mmacho/, mdbg/ | not started |
+| Shaders | compiler/shader, shader_*.go | mshader/ | not started |
+| Driver and tools | cmd/bic, lsp, format, install | | not started |
+
+gen.bi, ir.bi, opt.bi, cg.bi and rt.bi are the first self-hosted compiler
+(the subset, boxed values); they keep the bootstrap fixed point until the
+port compiles itself.
 
 ## Design decisions
 

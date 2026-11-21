@@ -78,7 +78,7 @@ port of `parser.go`, so each Go node has one counterpart:
 | StrLit with parts | N_INTERP list of parts: N_STR literal text, or an expression, or N_FMT (a expression, s spec) |
 | CharLit / BoolLit / NullLit | N_CHAR a / N_BOOL a / N_NULL |
 | Member{X, Name, Safe} | N_FIELD a X, s name, f 1 for `?.` |
-| Index{X, Idx} | N_INDEX a X, b first index, list further indices |
+| Index{X, Idx} | N_INDEX a X, list all indices (b is the first one, the same node) |
 | Call{Fn, TypeArgs, Args, RefMarked} | N_CALL a callee, list args, list2 type args, f 1 ref-marked; an Arg with a Name is N_NAMEDARG (s name, a X); a `ref x` argument is N_REF a x |
 | TypeTest{X, Type, As} | N_TYPETEST a, b type, c 1 for `as` |
 | Unary{Op, X} | N_UNARY a op token, b X |

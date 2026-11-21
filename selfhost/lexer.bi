@@ -102,6 +102,7 @@ struct Tokens {
     List<int> start;
     List<int> end;
     List<int> ival;
+    List<int> at;
 }
 
 fn keywords() : util.StrMap {
@@ -176,6 +177,7 @@ impl Lexer {
         ref self.toks.start.push(s);
         ref self.toks.end.push(e);
         ref self.toks.ival.push(v);
+        ref self.toks.at.push(s);
     }
 
     fn skipSpace(ref self) {
@@ -283,6 +285,8 @@ impl Lexer {
             }
         }
         ref self.add(kind, s, self.i, 0);
+        // the token's position is its opening quote (or the r of r"...")
+        self.toks.at[self.toks.at.len() - 1] = if kind == T_RAW { open - 1 } else { open };
         self.i += 1;
     }
 
@@ -414,7 +418,7 @@ fn lex(str name, str src, bool allowTicks) : Tokens {
         src: src,
         name: name,
         i: 0,
-        toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>() },
+        toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() },
         kw: keywords(),
     };
     ref lx.run(allowTicks);

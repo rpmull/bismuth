@@ -19,6 +19,8 @@ struct Parser {
     str errMsg;
     bool specOk;
     bool patIsChar;
+    int arrows;
+    int arrowOff;
 }
 
 // precedence levels, as in the reference compiler
@@ -45,7 +47,7 @@ impl Parser {
         let j = self.p + k;
         if j < self.t.kind.len() { self.t.kind[j] } else { lexer.T_EOF }
     }
-    fn pos(view self) : int { self.file * 4294967296 + self.base + self.t.start[self.p] }
+    fn pos(view self) : int { self.file * 4294967296 + self.base + self.t.at[self.p] }
     fn text(view self) : str { self.src.sub(self.t.start[self.p], self.t.end[self.p]) }
     fn textAt(view self, int k) : str {
         let j = self.p + k;
@@ -59,7 +61,7 @@ impl Parser {
     fn fail(ref self, str msg) {
         if !self.bad {
             self.bad = true;
-            self.errOff = self.base + self.t.start[self.p];
+            self.errOff = self.base + self.t.at[self.p];
             self.errMsg = msg;
         }
     }
@@ -362,7 +364,9 @@ impl Parser {
             tr.a[u] = ref self.parseBlock(ref tr);
             tr.b[n] = u;
         } else if self.kind() == lexer.P_THINARROW {
-            ref self.fail("functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } (bic fmt --fix -w rewrites them)");
+            // one error per file, at the first arrow: the fix is the same for all
+            if self.arrows == 0 { self.arrowOff = self.base + self.t.at[self.p]; }
+            self.arrows += 1;
             ref self.adv();
             tr.b[n] = ref self.expr(ref tr);
         } else {
@@ -1845,7 +1849,7 @@ impl Parser {
                 let cut = splitSpec(inner);
                 let exprText = if cut >= 0 { inner.sub(0, cut) } else { inner };
                 let toks = lexer.lex(tr.fileNames[self.file], exprText, false);
-                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: self.base + j, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false };
+                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: self.base + j, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0 };
                 if toks.kind.len() == 1 { ref self.fail("empty interpolation \{}; write \{\{}} for literal braces"); }
                 var e = ref sub.expr(ref tr);
                 if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
@@ -2035,8 +2039,11 @@ fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks
     ref tr.fileNames.push(fileName);
     ref tr.fileSrcs.push(src);
     let toks = lexer.lex(fileName, src, allowTicks);
-    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false };
+    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0 };
     let m = ref p.parseModule(ref tr, modName);
     if p.bad { util.die("{fileName}:{ast.lineColOf(src, p.errOff)}: error: {p.errMsg}"); }
+    if p.arrows > 0 {
+        util.die("{fileName}:{ast.lineColOf(src, p.arrowOff)}: error: functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } ({p.arrows} function(s) in this file; bic fmt --fix -w rewrites them)");
+    }
     m
 }

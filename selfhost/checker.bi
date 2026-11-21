@@ -2558,7 +2558,7 @@ impl Checker {
             cstmt.checkBlock(ref self, body, ret, true);
             let tail = self.tr.a[body];
             if tail >= 0 {
-                cstmt.coerceReturn(ref self, tail, ret);
+                cexpr.coerceReturn(ref self, tail, ret);
             } else if ret != types.K_VOID && !self.hasFlag(body, NF_DIVERGES) {
                 if self.ty.isResult(ret) && self.ty.resultOk(ret) == types.K_VOID { return; }
                 ref self.errf(pos, "missing return: function returns {self.typeStr(ret)} but control reaches the end of its body");
@@ -2566,7 +2566,7 @@ impl Checker {
             return;
         }
         cexpr.check(ref self, body, ret);
-        cstmt.coerceReturn(ref self, body, ret);
+        cexpr.coerceReturn(ref self, body, ret);
     }
 
     // ---------------------------------------------------------------- AST cloning
@@ -2583,20 +2583,22 @@ impl Checker {
     fn cloneNode(ref self, int n) : int {
         let k = self.tr.kind[n];
         let id = ref self.tr.node(k, self.tr.pos[n]);
-        let vs = valueSlots(k);
-        self.tr.a[id] = ref self.cloneSlot(self.tr.a[n], vs & 1 != 0);
-        self.tr.b[id] = ref self.cloneSlot(self.tr.b[n], vs & 2 != 0);
-        self.tr.c[id] = ref self.cloneSlot(self.tr.c[n], vs & 4 != 0);
-        self.tr.d[id] = ref self.cloneSlot(self.tr.d[n], vs & 8 != 0);
-        self.tr.e[id] = ref self.cloneSlot(self.tr.e[n], vs & 16 != 0);
         self.tr.f[id] = self.tr.f[n];
         self.tr.s[id] = self.tr.s[n];
         self.tr.s2[id] = self.tr.s2[n];
+        // children first: a slot may name one of them (N_INDEX's b is its
+        // first index), and must then name the same clone
+        var orig = List<int>();
+        var copies = List<int>();
         if self.tr.lcount[n] > 0 {
             var kids = List<int>();
             var i = 0;
             while i < self.tr.lcount[n] {
-                ref kids.push(ref self.cloneNode(self.tr.kid(n, i)));
+                let x = self.tr.kid(n, i);
+                let cx = ref self.cloneNode(x);
+                ref kids.push(cx);
+                ref orig.push(x);
+                ref copies.push(cx);
                 i += 1;
             }
             ref self.tr.setList(id, kids);
@@ -2605,13 +2607,38 @@ impl Checker {
             var kids = List<int>();
             var i = 0;
             while i < self.tr.lcount2[n] {
-                ref kids.push(ref self.cloneNode(self.tr.kid2(n, i)));
+                let x = self.tr.kid2(n, i);
+                let cx = ref self.cloneNode(x);
+                ref kids.push(cx);
+                ref orig.push(x);
+                ref copies.push(cx);
                 i += 1;
             }
             ref self.tr.setList2(id, kids);
         }
+        let vs = valueSlots(k);
+        let a = ref self.cloneSlotIn(self.tr.a[n], vs & 1 != 0, orig, copies);
+        self.tr.a[id] = a;
+        let b = ref self.cloneSlotIn(self.tr.b[n], vs & 2 != 0, orig, copies);
+        self.tr.b[id] = b;
+        let c = ref self.cloneSlotIn(self.tr.c[n], vs & 4 != 0, orig, copies);
+        self.tr.c[id] = c;
+        let d = ref self.cloneSlotIn(self.tr.d[n], vs & 8 != 0, orig, copies);
+        self.tr.d[id] = d;
+        let e = ref self.cloneSlotIn(self.tr.e[n], vs & 16 != 0, orig, copies);
+        self.tr.e[id] = e;
         if k == ast.N_FN || k == ast.N_LAMBDA { self.tr.d[id] = self.tr.kind.len(); }
         id
+    }
+
+    fn cloneSlotIn(ref self, int v, bool isValue, view List<int> orig, view List<int> copies) : int {
+        if isValue || v < 0 { return v; }
+        var i = 0;
+        while i < orig.len() {
+            if orig[i] == v { return copies[i]; }
+            i += 1;
+        }
+        ref self.cloneNode(v)
     }
 
     fn cloneSlot(ref self, int v, bool isValue) : int {

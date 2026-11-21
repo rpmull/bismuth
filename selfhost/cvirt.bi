@@ -172,19 +172,19 @@ fn checkTypeTest(ref checker.Checker c, int v) : int {
         ref c.setFlag(v, checker.NF_HANDLE);
         src = handleElem(c, src);
     } else if isNull {
-        ref c.errf(v, "{op} on a nullable value needs a Shared<T>? handle; {cexpr.exprName(ref c, x)} is {c.typeStr(xt)}");
+        ref c.errf(v, "{op} on a nullable value needs a Shared<T>? handle; {cexpr.exprName(c, x)} is {c.typeStr(xt)}");
         return types.K_BOOL;
     } else if isAs {
-        ref c.errf(v, "as needs a Shared handle (Shared<T> or Shared<T>?); {cexpr.exprName(ref c, x)} is {c.typeStr(xt)}. Test a struct with `is`");
+        ref c.errf(v, "as needs a Shared handle (Shared<T> or Shared<T>?); {cexpr.exprName(c, x)} is {c.typeStr(xt)}. Test a struct with `is`");
         return types.K_BOOL;
     }
     if c.ty.kind[src] != types.T_STRUCT || !c.ty.sPoly[c.ty.info[src]] {
-        ref c.errf(v, "{op} needs a struct with virtual methods (or a Shared handle to one); {cexpr.exprName(ref c, x)} is {c.typeStr(xt)}");
+        ref c.errf(v, "{op} needs a struct with virtual methods (or a Shared handle to one); {cexpr.exprName(c, x)} is {c.typeStr(xt)}");
         return types.K_BOOL;
     }
     if !c.ty.extends(target, src) && !c.ty.extends(src, target) {
         let tn = c.typeStr(target);
-        ref c.errf(v, "{cexpr.exprName(ref c, x)} never holds a {tn}: {tn} doesn't extend {c.typeStr(src)}");
+        ref c.errf(v, "{cexpr.exprName(c, x)} never holds a {tn}: {tn} doesn't extend {c.typeStr(src)}");
     }
     if isAs { return ref c.ty.mkNullable(cexpr.rcOf(ref c, target, v)); }
     types.K_BOOL

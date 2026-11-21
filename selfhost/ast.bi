@@ -111,8 +111,8 @@ const N_ERROR = 85;
 //   N_TPARAM (a type, b mode), a result, f FT_*; N_TARRAY a length, b element.
 // Expressions: N_INT a value (wrapped), s suffix, s2 text; N_FLOAT s text; N_CHAR a
 //   code point; N_CALL a callee, list args, list2 type arguments, f 1 ref-marked;
-//   N_NAMEDARG s name, a value; N_FMT a value, s spec; N_INDEX a, b index (list:
-//   more indices); N_LAMBDA list params, a body; N_TYPETEST a value, b type,
+//   N_NAMEDARG s name, a value; N_FMT a value, s spec; N_INDEX a, b first index (list:
+//   all indices, b included); N_LAMBDA list params, a body; N_TYPETEST a value, b type,
 //   c 1 for as; N_TYPEEXPR a type; N_RANGE a lo, b hi, c inclusive.
 // Statements: N_FORRANGE and N_FORIN take s2 an index name, f FOR_*, list more
 //   iterators (N_FORITER s, a), list2 reduce clauses (N_REDUCE a op, s, b init)
