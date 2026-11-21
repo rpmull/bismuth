@@ -45,6 +45,24 @@ fn main() : void ! model.ModelError {
 }
 ```
 
+## Loading, saving and errors
+
+`model.load(path, opts)` reads a file; `model.loadBytes(bytes, opts)`
+reads one already in memory. The format comes from `Options.format`
+(`Auto`, `Fbx`, `Obj`, `Stl`), or is worked out from the file's
+extension and bytes;
+`model.canLoad(path)` and `model.formats()` say what is read.
+`model.save(scene, path, format = ExportFormat.Auto)` writes by extension
+(`.obj` with a `.mtl` beside it, or binary `.stl`) or as `Obj`, `Stl` or
+`StlAscii`; `encodeObj(scene, mtlName)`, `encodeStl(scene)` and
+`encodeStlAscii(scene)` give the text or bytes instead. Every mesh
+instance is written with its node's global transform.
+
+A file that can't be read is a `ModelError`: `UnknownFormat`,
+`Syntax(format, line, msg)`, `BadData(format, msg)`,
+`Unsupported(format, what)`, `Invalid(msg)` (from
+`validateDataStructure`) or an `fs.IoError`; `e.message()` is one line.
+
 ## The scene
 
 A `Scene` is Assimp's `aiScene` as plain Bismuth data. `nodes[0]` is the
@@ -55,6 +73,8 @@ flat lists; cameras, lights, bones and animation channels name their
 node. `scene.meta` keeps what the file said about itself
 (`SourceAsset_Format`, and for FBX `UpAxis`, `UnitScaleFactor`,
 `FrameRate`, ...), and `scene.warnings` lists what was skipped or fixed.
+`findNode(name)`, `findMaterial`, `findAnimation`, `depthFirst()`,
+`globalTransform(node)` and `bounds()` answer the usual questions.
 
 A `Mesh` holds `positions` and, each empty or one per vertex, `normals`,
 `tangents`, `bitangents`, up to eight `colors` sets and eight `uvs` sets.
@@ -124,5 +144,5 @@ facet normals.
 - Other Assimp formats (Collada, 3DS, PLY, Blender, ...) are not read.
 - FBX files from before FBX 2011 (version 7.1) are refused, as Assimp
   refuses them; re-export them from a current tool.
-- Embedded textures decode with `Texture.decode()` when they are PNG; other
-  image formats come as their file's bytes.
+- Embedded textures decode with `Texture.decode()` when they are raw
+  texels or PNG; other image formats come as their file's bytes.

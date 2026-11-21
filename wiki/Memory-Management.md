@@ -223,7 +223,7 @@ Why the call site has to say `ref` too: when you read `heal(ref player,
 Leave the `ref` off and the compiler stops you:
 
 ```
-error: parameter p takes a reference: pass `ref p`
+error: parameter p takes a reference: pass `ref player`
 ```
 
 Methods follow the same rule. A method that changes its struct is
@@ -641,8 +641,8 @@ frame 2: 100 particles, 1600 of 65536 bytes used
 
 `alloc<T>(n)` returns an `ArenaSlice<T>`: `n` values of type `T`, side by
 side, starting at zero. It indexes, loops and has `len()` like a `Slice<T>`,
-and the other `Slice` methods (`filter`, `map`, `sortInPlace`, ...) work on
-it too. `reset()` makes all the arena's memory available again instantly,
+and the other `Slice` methods (`filter`, `map`, `sortInPlace`, ...) are
+reached through `asSlice()`. `reset()` makes all the arena's memory available again instantly,
 and `free()` gives the whole block back.
 
 Arenas trade some flexibility for speed, so they come with rules:

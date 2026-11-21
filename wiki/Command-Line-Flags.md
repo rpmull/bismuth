@@ -120,7 +120,13 @@ one-line `message` (also what `print("{e}")` shows), the `suggestion` for a
 misspelled flag or command (`--verbose` for `--verbos`, typos within about
 one edit in three letters, swapped neighbours counting as one), the
 `usage` line of the command it happened in, and that `command`'s full
-name.
+name. `e.isHelp()` tells `--help` from a real error.
+
+`c.parseOrExit(args)` is what `parseOs()` does with a list you give it:
+on `--help` it prints the help and exits with 0, and on an error it prints
+the error, the usage and a `--help` hint to stderr and exits with 2.
+`c.help()` and `c.usage()` return the help text and the usage line, for
+printing them yourself.
 
 See also [Dates and times](Dates-and-Times.md) for parsing dates given as
 flag values, and `samples/calendar.bi`, a small `cal` that uses both.

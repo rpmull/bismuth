@@ -15,7 +15,7 @@ with a literal, copied and printed like any other.
 This page walks through it with one program. The rules are in the
 [language spec](../docs/spec.md#inheritance-and-virtual-methods); how
 calls compile is in the
-[compiler internals](../docs/compiler.md#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo).
+[compiler internals](../docs/compiler.md#inheritance-and-virtual-methods-cvirtbi-lvirtbi).
 
 - [A base and its hooks](#a-base-and-its-hooks)
 - [Extending it](#extending-it)
