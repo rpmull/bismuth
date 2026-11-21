@@ -529,8 +529,62 @@ fn mismatchHint(view checker.Checker c, int from, int to) : str {
     ""
 }
 
+// escapeCheck rejects a returned value that holds a lambda capturing a
+// local of the function returning it: lambdas capture by reference, so
+// the lambda would read the local after its frame is gone.
+fn escapeCheck(ref checker.Checker c, int e, int at) {
+    if e < 0 || c.cur < 0 { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 { return; }
+    let k = c.tr.kind[x];
+    if k == ast.N_LAMBDA {
+        let ctx = c.nRef3[x];
+        if ctx < 0 { return; }
+        for s in c.cxCaptures[ctx] {
+            if c.syCtx[s] == c.cur {
+                let n = c.syName[s];
+                ref c.errf(at, "this lambda captures {n} by reference and is returned, so it would outlive {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+                return;
+            }
+        }
+        return;
+    }
+    if k == ast.N_NAME {
+        let s = c.nSym[x];
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
+            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
+            if l > 0 { escapeCheck(ref c, l - 1, at); }
+        }
+        return;
+    }
+    if k == ast.N_BLOCK {
+        escapeCheck(ref c, c.tr.a[x], at);
+        return;
+    }
+    if k == ast.N_IF {
+        escapeCheck(ref c, c.tr.b[x], at);
+        escapeCheck(ref c, c.tr.c[x], at);
+        return;
+    }
+    if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
+        var i = 0;
+        while i < c.tr.count(x) {
+            let kid = c.tr.kid(x, i);
+            i += 1;
+            if k == ast.N_MATCH {
+                escapeCheck(ref c, c.tr.a[kid], at);
+            } else if k == ast.N_STRUCTLIT {
+                escapeCheck(ref c, c.tr.a[kid], at);
+            } else {
+                escapeCheck(ref c, kid, at);
+            }
+        }
+    }
+}
+
 // coerceReturn coerces a returned value to the function's return type.
 fn coerceReturn(ref checker.Checker c, int e, int ret) {
+    escapeCheck(ref c, e, e);
     let et = c.nT[e];
     if ret == types.K_VOID {
         if et >= 0 && et != types.K_VOID && et != types.K_NEVER {

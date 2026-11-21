@@ -381,6 +381,9 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
+    // remembered for cexpr.escapeCheck: returning this local returns the lambda
+    let lx = cnarrow.unparen(c, x);
+    if lx >= 0 && c.tr.kind[lx] == ast.N_LAMBDA { stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1); }
 }
 
 // defaultType turns literal types into concrete defaults (e may be -1).
