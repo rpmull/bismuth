@@ -70,7 +70,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
-| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`; `Writer` and `Reader` for streaming; see [below](#json) |
+| `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
@@ -688,8 +688,87 @@ without one is `null`), `priv` fields take their defaults, members the
 struct has no field for are skipped, and a missing field without a
 default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
-Enums with data, `Shared<T>`, pointers and maps with non-`str` keys have
-no JSON form yet and are compile errors.
+`Shared<T>`, pointers and maps with non-`str` keys have no JSON form
+and are compile errors.
+
+**Attributes.** `@serde(...)` on a struct, field, enum or variant shapes
+the JSON as serde's attributes do in Rust:
+
+```bismuth
+@serde(renameAll: "snake_case")
+struct Container {
+    str containerId;                          // "container_id"
+    @serde(rename: "Names") List<str> names;
+    @serde(alias: "img") str image;           // also read from "img"
+    @serde(skipIfNull) str? status = null;    // left out when null
+    @serde(skipIfEmpty) List<str> labels;     // left out when empty
+    @serde(default) int restarts;             // missing: 0 ("" for a str)
+    @serde(skip) int cache = 0;               // never written, read as its default
+    @serde(flatten) Meta meta;                // Meta's members inline
+    @serde(flatten) Map<str, json.Value> rest;   // every other member
+}
+
+@serde(tag: "type", renameAll: "snake_case")
+enum Event {
+    Started(str id, int pid),                 // {"type": "started", "id": ..., "pid": ...}
+    Stopped(StopInfo),                        // StopInfo's members beside "type"
+    @serde(other) Unknown,                    // any other "type"
+}
+```
+
+| On | Options |
+|---|---|
+| struct | `renameAll: "..."` (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`), `denyUnknownFields` (an unknown member is an error), `default` (every missing field takes its default or empty value) |
+| field | `rename: "..."`, `alias: "..."` (read under another name too; repeatable), `skip`, `skipIfNull` (a `T?`), `skipIfEmpty` (a `str`, `List`, `Map` or `T?`), `default` (missing: the field's default, else `0`, `false`, `""`, empty, `null`, or a struct of those), `flatten` (a struct's members, or a `Map<str, V>` that takes the members no field does) |
+| enum | `renameAll: "..."` (variant names), `tag: "type"` (internally tagged), `tag:` with `content: "data"` (adjacently tagged: `{"type": "Name", "data": ...}`), `untagged` (the data alone; reading tries the variants in order) |
+| variant | `rename: "..."`, `alias: "..."`, `other` (a variant without data taken for a tag no variant has) |
+
+An enum with data and no attribute is externally tagged: `{"Name":
+data}`, and `"Name"` for its variants without data. A variant's data is
+the value itself when it is one unnamed value (`Text(str)`), an object of
+its names when they are named (`Move(int x, int y)`), and an array when
+there are several unnamed values. An internally tagged variant must hold
+named values, one struct or one `Map<str, V>`, whose members go beside
+the tag; the tag may come anywhere in the object. Misused attributes are
+compile errors that name the options the place takes.
+
+**Dynamic values in typed data.** A `json.Value` field (or `List<Value>`,
+`Map<str, Value>`) takes any JSON. A `json.RawValue` field keeps its
+member's text as it was (`raw.text`, `raw.value()` parses it) and is
+written back verbatim. Any type can do the same by declaring
+`fn serialize<W>(view self, ref W w)` and a static
+`fn deserialize<R>(ref R r, ref T out) : bool`, which `encode` and
+`decode` then call instead of generated code (with any writer or reader,
+so the same methods serve `std.encoding.yaml`). `toValue(x)` and
+`fromValue<T>(v)` convert between typed values and `Value`.
+
+**Value.** Besides lookups and building, `v.equals(w)` compares as JSON
+means it (numbers by value, `1 == 1.0`; objects whatever their order),
+`v.get(key) : Value?` copies a member, and `v.pointer("/nodes/0/name")`
+follows an RFC 6901 JSON Pointer.
+
+**Streaming.** `json.Pull` reads a document as it arrives, in pieces of
+any size, and hands out tokens without building the tree:
+
+```bismuth
+var p = json.Pull.new();                 // Pull.new(many: true) for JSON Lines
+ref p.feed(chunk);                       // each piece as it comes (feedStr for text)
+loop {
+    match ref p.next()? {
+        NeedMore => break,               // feed more, or finish() at the end of input
+        End => break,
+        Key(k) => ..., Str(s) => ..., Int(i) => ..., Float(f) => ..., Bool(b) => ...,
+        Null => ..., BeginObject => ..., EndObject => ..., BeginArray => ..., EndArray => ...,
+    }
+}
+```
+
+Tokens come only once complete (a number split between pieces waits for
+the next), the grammar is checked as they come, and errors carry the
+line and column. `depth()` is the nesting at the current token. Writing,
+`Writer.drain()` hands over the text written so far and keeps the
+writer's place, so a large document goes out in pieces; `writeRaw`
+writes text that is already JSON.
 
 ## audio
 
