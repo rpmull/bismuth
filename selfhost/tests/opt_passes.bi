@@ -118,7 +118,7 @@ fn TestInstCombineICmpCanonical(ref t.T t) {
 // count with tests/rng.bi's generator (the check holds for any tree), and
 // interprets the original once per input for all three levels.
 fn TestArithExhaustiveI8(ref t.T t) {
-    let n = 4;
+    let n = 20;
     var seed = 0;
     while seed < n {
         var g = gen.newGen(seed, false);

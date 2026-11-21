@@ -114,7 +114,7 @@ fn TestParseErrors(ref t.T t) {
     var i = 0;
     while i < 4 {
         var argv = List<str>();
-        ref argv.push("/proc/self/exe");
+        ref argv.push(os.args()[0]);
         ref argv.push("-run");
         ref argv.push("TestParseErrors");
         var opts = process.Options {};
