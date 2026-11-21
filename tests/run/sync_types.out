@@ -1,0 +1,9 @@
+oneshot: forty-two, again: none, send twice: false
+notify: true false
+semaphore: peak 3, available 3, try 4: false
+rwlock: 2 2 2
+watch: ["one", "stop"]
+broadcast: 5050 5050
+lagging: first 6, missed 6
+waitgroup: true; stopped by token; stopped by token; child after cancel: true
+barrier: 3 leaders in 3 rounds

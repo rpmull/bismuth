@@ -7,6 +7,7 @@
 //   ./gfxbench --backend vulkan                   # every benchmark
 //   ./gfxbench --backend d3d12 drawstress submit  # some of them
 //   ./gfxbench --quick                            # 1 s per case, one run
+//   ./gfxbench --no-gpu-time                      # no timestamp queries (they cost lavapipe ~11 µs a frame)
 //
 // Benchmarks (each case runs --runs times: --warmup seconds, then --secs
 // seconds of frames; a run's result is the median over its frames, and the
@@ -19,9 +20,12 @@
 //               frame slot); the frame time is the whole interval
 //   submit      100k (--draws) one-triangle draws with no state change between
 //               them, then a pipeline or a bindings change every 1, 10
-//               or 100 draws: ns per draw to record, and to commit
+//               or 100 draws, recorded in order and in a sorted pass
+//               (PassDesc.sort, which bgfx always does): ns per draw to
+//               record, and to commit
 //   threads     drawstress's 64k draws recorded from 1, 2, 4 and 8
-//               threads: record time and speedup over one thread
+//               threads: record and commit time (commit translates the
+//               threads' encoders in parallel where the backend can)
 //   frame       a clear-only frame, and a typical frame of 1k sprites
 //               over 50 pipelines: CPU frame time (recording and commit,
 //               once the pass is open) and the frame interval, median and p99
@@ -30,6 +34,9 @@
 //               (bgfx makes and destroys them in frame()); 64 MB of
 //               dynamic buffer updates a frame: GB/s of the update calls,
 //               and the frame time with the commit
+//
+// Every case but churn also reports gpu_ms, the GPU's time for a frame
+// from timestamp queries (Options.timing), where the backend has them.
 //
 // Output: one tab-separated line per result:
 //   bismuth <backend> <bench> <case> <metric> <value> <unit>
@@ -47,6 +54,7 @@ struct Opts {
     int runs = 5;
     int dim = 40;
     int draws = 100000;
+    bool gpuTime = true;
     List<str> benches = List<str>();
 }
 
@@ -69,6 +77,7 @@ fn parseOpts() : Opts {
         else if a == "--dim" { o.dim = next.parseInt().or(40); i += 1; }
         else if a == "--draws" { o.draws = next.parseInt().or(100000); i += 1; }
         else if a == "--quick" { o.secs = 1.0; o.warmup = 0.5; o.runs = 1; }
+        else if a == "--no-gpu-time" { o.gpuTime = false; }
         else { ref o.benches.push(a); }
         i += 1;
     }
@@ -171,16 +180,24 @@ impl Bench {
                     }
                 }
             }
+            if meds.len() == 0 { continue; }     // gpu_ms without timestamps
             print("bismuth\t{self.backend}\t{bench}\t{label}\t{res.metric}\t{median(meds):.4}\t{res.unit}");
             if res.p99 { print("bismuth\t{self.backend}\t{bench}\t{label}\t{res.metric}_p99\t{median(p99s):.4}\t{res.unit}"); }
         }
     }
 
-    fn pass(view self, bool depth) : bool {
+    fn pass(view self, bool depth, bool sort = false) : bool {
         if depth {
-            return self.dev.beginPass({ color: self.color, depth: self.depth, clear: gfx.rgb(0.1, 0.1, 0.12) });
+            return self.dev.beginPass({ color: self.color, depth: self.depth, clear: gfx.rgb(0.1, 0.1, 0.12), sort: sort });
         }
-        self.dev.beginPass({ color: self.color, clear: gfx.rgb(0.1, 0.1, 0.12) })
+        self.dev.beginPass({ color: self.color, clear: gfx.rgb(0.1, 0.1, 0.12), sort: sort })
+    }
+
+    // gpu adds the GPU time of the latest frame the GPU finished, where
+    // the device has timestamps.
+    fn gpu(view self, ref Samples s) {
+        let ms = self.dev.stats().gpuMs;
+        if ms >= 0.0 { ref s.add("gpu_ms", ms); }
     }
 }
 
@@ -244,7 +261,7 @@ fn drawstress(view Bench b) {
     let draws = dim * dim * dim;
     var last = now();
     var t = 0.0;
-    let List<Result> results = [res("record_ms_per_10k", "ms"), res("commit_ms_per_10k", "ms"), res("cpu_ms_per_10k", "ms"), res("frame_ms", "ms")];
+    let List<Result> results = [res("record_ms_per_10k", "ms"), res("commit_ms_per_10k", "ms"), res("cpu_ms_per_10k", "ms"), res("frame_ms", "ms"), res("gpu_ms", "ms")];
     b.run("drawstress", "{draws} draws", results, (ref Samples s) => {
         b.pass(true);
         let t0 = now();
@@ -259,6 +276,7 @@ fn drawstress(view Bench b) {
         ref s.add("commit_ms_per_10k", f64(t2 - t1) * per);
         ref s.add("cpu_ms_per_10k", f64(t2 - t0) * per);
         ref s.add("frame_ms", f64(t2 - last) / 1e6);
+        b.gpu(ref s);
         last = t2;
         t += 0.016;
     });
@@ -280,13 +298,14 @@ fn submit(view Bench b) {
     let pip2 = b.dev.pipeline({ vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs), colorFormat: .Rgba8, depthFormat: .Depth32F, blend: .Alpha }).expect("pipeline");
     let n = b.opts.draws;
     let xf = gfx.Transform { mvp: mat4.identity() };
-    let List<Result> results = [res("record_ns_per_draw", "ns"), res("commit_ns_per_draw", "ns")];
+    let List<Result> results = [res("record_ns_per_draw", "ns"), res("commit_ns_per_draw", "ns"), res("gpu_ms", "ms")];
     for kind in ["none", "pipeline", "bindings"] {
         for every in [1, 10, 100] {
-            if kind == "none" && every != 1 { continue; }
-            let label = kind == "none" ? "no state change" : "{kind} change every {every}";
+          for sorted in [false, true] {
+            if kind == "none" && (every != 1 || sorted) { continue; }
+            let label = kind == "none" ? "no state change" : "{kind} change every {every}{sorted ? ", sorted" : ""}";
             b.run("submit", label, results, (ref Samples s) => {
-                b.pass(true);
+                b.pass(true, sorted);
                 let t0 = now();
                 var enc = b.dev.encoder();
                 ref enc.setPipeline(pip1);
@@ -311,7 +330,9 @@ fn submit(view Bench b) {
                 let t2 = now();
                 ref s.add("record_ns_per_draw", f64(t1 - t0) / f64(n));
                 ref s.add("commit_ns_per_draw", f64(t2 - t1) / f64(n));
+                b.gpu(ref s);
             });
+          }
         }
     }
     b.dev.destroyBindings(bind1);
@@ -330,7 +351,7 @@ fn threads(view Bench b) {
     var base = 0.0;
     for nt in [1, 2, 4, 8] {
         var records = List<f64>();
-        let List<Result> results = [res("record_ms", "ms"), res("cpu_ms", "ms")];
+        let List<Result> results = [res("record_ms", "ms"), res("commit_ms", "ms"), res("cpu_ms", "ms"), res("gpu_ms", "ms")];
         b.run("threads", "{nt} threads, {dim * dim * dim} draws", results, (ref Samples s) => {
             b.pass(true);
             let t0 = now();
@@ -347,7 +368,9 @@ fn threads(view Bench b) {
             b.dev.commit();
             let t2 = now();
             ref s.add("record_ms", f64(t1 - t0) / 1e6);
+            ref s.add("commit_ms", f64(t2 - t1) / 1e6);
             ref s.add("cpu_ms", f64(t2 - t0) / 1e6);
+            b.gpu(ref s);
         });
     }
     b.dev.destroyBindings(bind);
@@ -355,7 +378,7 @@ fn threads(view Bench b) {
 }
 
 fn frame(view Bench b) {
-    let List<Result> p99 = [Result { metric: "cpu_ms", unit: "ms", p99: true }, Result { metric: "frame_ms", unit: "ms", p99: true }];
+    let List<Result> p99 = [Result { metric: "cpu_ms", unit: "ms", p99: true }, Result { metric: "frame_ms", unit: "ms", p99: true }, res("gpu_ms", "ms")];
     var last = now();
     b.run("frame", "clear only", p99, (ref Samples s) => {
         b.pass(true);
@@ -365,6 +388,7 @@ fn frame(view Bench b) {
         let t1 = now();
         ref s.add("cpu_ms", f64(t1 - t0) / 1e6);
         ref s.add("frame_ms", f64(t1 - last) / 1e6);
+        b.gpu(ref s);
         last = t1;
     });
 
@@ -416,6 +440,7 @@ fn frame(view Bench b) {
         let t1 = now();
         ref s.add("cpu_ms", f64(t1 - t0) / 1e6);
         ref s.add("frame_ms", f64(t1 - last) / 1e6);
+        b.gpu(ref s);
         last = t1;
         t += 1.0;
     });
@@ -473,7 +498,7 @@ fn churn(view Bench b) {
 
 fn main() {
     let opts = parseOpts();
-    let dev = match gfx.headless({ backend: opts.backend, vsync: false }) {
+    let dev = match gfx.headless({ backend: opts.backend, vsync: false, timing: opts.gpuTime }) {
         Ok(d) => d,
         Err(e) => {
             eprint("gfx: {e}");

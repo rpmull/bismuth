@@ -8,27 +8,29 @@ struct StrMap {
     List<str> keys;
     List<int> vals;
     List<bool> used;
+    // hashStr of each used slot's key, compared before the key itself
+    List<int> hs;
     int count;
     int mask;
 }
 
 impl StrMap {
     fn new() : StrMap {
-        var m = StrMap { keys: List<str>(), vals: List<int>(), used: List<bool>(), count: 0, mask: 15 };
-        var i = 0;
-        while i < 16 {
-            ref m.keys.push("");
-            ref m.vals.push(0);
-            ref m.used.push(false);
-            i += 1;
-        }
-        m
+        StrMap { keys: strs(16), vals: ints(16, 0), used: bools(16, false), hs: ints(16, 0), count: 0, mask: 15 }
+    }
+
+    // withSize makes a map that holds n keys without growing.
+    fn withSize(int n) : StrMap {
+        var size = 16;
+        while size < n * 2 + 3 { size *= 2; }
+        StrMap { keys: strs(size), vals: ints(size, 0), used: bools(size, false), hs: ints(size, 0), count: 0, mask: size - 1 }
     }
 
     fn get(view self, view str k) : int {
-        var i = hashStr(k) & self.mask;
+        let h = hashStr(k);
+        var i = h & self.mask;
         while self.used[i] {
-            if self.keys[i] == k { return self.vals[i]; }
+            if self.hs[i] == h && self.keys[i] == k { return self.vals[i]; }
             i = (i + 1) & self.mask;
         }
         -1
@@ -38,15 +40,17 @@ impl StrMap {
 
     fn put(ref self, str k, int v) {
         if (self.count + 1) * 2 > self.mask { ref self.grow(); }
-        var i = hashStr(k) & self.mask;
+        let h = hashStr(k);
+        var i = h & self.mask;
         while self.used[i] {
-            if self.keys[i] == k {
+            if self.hs[i] == h && self.keys[i] == k {
                 self.vals[i] = v;
                 return;
             }
             i = (i + 1) & self.mask;
         }
         self.used[i] = true;
+        self.hs[i] = h;
         self.keys[i] = k;
         self.vals[i] = v;
         self.count += 1;
@@ -54,31 +58,27 @@ impl StrMap {
 
     fn grow(ref self) {
         let n = (self.mask + 1) * 2;
-        var nk = List<str>();
-        var nv = List<int>();
-        var nu = List<bool>();
-        var i = 0;
-        while i < n {
-            ref nk.push("");
-            ref nv.push(0);
-            ref nu.push(false);
-            i += 1;
-        }
+        var nk = strs(n);
+        var nv = ints(n, 0);
+        var nu = bools(n, false);
+        var nh = ints(n, 0);
         let nm = n - 1;
         var j = 0;
         while j <= self.mask {
             if self.used[j] {
-                var h = hashStr(self.keys[j]) & nm;
-                while nu[h] { h = (h + 1) & nm; }
-                nu[h] = true;
-                nk[h] = self.keys[j];
-                nv[h] = self.vals[j];
+                var i = self.hs[j] & nm;
+                while nu[i] { i = (i + 1) & nm; }
+                nu[i] = true;
+                nh[i] = self.hs[j];
+                nk[i] = mem.take(self.keys[j]);
+                nv[i] = self.vals[j];
             }
             j += 1;
         }
         self.keys = nk;
         self.vals = nv;
         self.used = nu;
+        self.hs = nh;
         self.mask = nm;
     }
 }
@@ -103,16 +103,7 @@ struct IntMap {
 }
 
 impl IntMap {
-    fn new() : IntMap {
-        var m = IntMap { keys: List<int>(), vals: List<int>(), count: 0, mask: 15 };
-        var i = 0;
-        while i < 16 {
-            ref m.keys.push(-1);
-            ref m.vals.push(0);
-            i += 1;
-        }
-        m
-    }
+    fn new() : IntMap { IntMap { keys: ints(16, -1), vals: ints(16, 0), count: 0, mask: 15 } }
 
     // withSize makes a map that holds n keys without growing.
     fn withSize(int n) : IntMap {
@@ -147,14 +138,8 @@ impl IntMap {
 
     fn grow(ref self) {
         let n = (self.mask + 1) * 2;
-        var nk = List<int>();
-        var nv = List<int>();
-        var i = 0;
-        while i < n {
-            ref nk.push(-1);
-            ref nv.push(0);
-            i += 1;
-        }
+        var nk = ints(n, -1);
+        var nv = ints(n, 0);
         let nm = n - 1;
         var j = 0;
         while j <= self.mask {
@@ -208,6 +193,16 @@ fn ints(int n, int v) : List<int> {
     var i = 0;
     while i < n {
         ref out.push(v);
+        i += 1;
+    }
+    out
+}
+
+fn strs(int n) : List<str> {
+    var out = List<str>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        ref out.push("");
         i += 1;
     }
     out

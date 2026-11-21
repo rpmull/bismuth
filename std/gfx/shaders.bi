@@ -95,3 +95,26 @@ fn uiVs(UiVertex v, @uniform UiUniforms u) : UiVaryings {
 fn uiFs(UiVaryings i, Texture2D atlas, core.Sampler smp) : vec4 {
     atlas.sample(smp, i.uv) * i.color
 }
+
+// MipVaryings, mipVs and mipFs draw a mip level from the one above it,
+// where the API has no blit that filters (Direct3D 12): a triangle
+// covering the target, sampling the level above with a linear sampler at
+// each pixel's center, which averages its 2x2 texels.
+struct MipVaryings {
+    @position vec4 pos;
+    vec2 uv;
+}
+
+@vertex
+fn mipVs(@vertexIndex i32 vi) : MipVaryings {
+    let xs = [-1.0, 3.0, -1.0];
+    let ys = [-1.0, -1.0, 3.0];
+    let x = xs[int(vi)];
+    let y = ys[int(vi)];
+    MipVaryings { pos: vec4(x, y, 0.0, 1.0), uv: vec2(x * 0.5 + 0.5, 0.5 - y * 0.5) }
+}
+
+@fragment
+fn mipFs(MipVaryings i, Texture2D src, core.Sampler smp) : vec4 {
+    src.sampleLevel(smp, i.uv, 0.0)
+}

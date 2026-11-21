@@ -33,7 +33,7 @@ library type.
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
 | Vectors | `vec2` `vec3` `vec4` `ivec2` `ivec3`: constructors (`vec3(1, 2, 3)`, `vec3(0)`, `vec4(v.zyx, 1.0)`), `+ - * /` with vectors and scalars, unary `-`, `dot` `cross` `length` `lengthSq` `normalized` `distance` `lerp` `abs` `min` `max`, all 2- and 3-component swizzles (`v.xz`, `v.zyx`) |
 | Matrices | `mat4`: `identity` `translate` `scale` `rotateX/Y/Z` `perspective`, `m * m`, `m * vec4`, `transposed`; `quat`: `identity` `axisAngle`, `q * q`, `q * vec3`, `conjugate` |
-| Concurrency | `Task<T>` (`spawn`, `await`, `done`, `cancel`), `all` `join` `race` `timeout`, `sleep(d)`, `Atomic<T>` (`load` `store` `add` `sub` `swap` `compareSwap`), `Mutex<T>` (`lock(fn(ref T))` `get` `set`), `Chan<T>` (`send` `recv` `tryRecv` `close`, `for x in ch`) |
+| Concurrency | `Task<T>` (`spawn`, `await`, `done`, `cancel`), `all` `join` `race` `select` `timeout`, `sleep(d)`, `yieldNow()`, `blocking(f)`, `Atomic<T>` (`load` `store` `add` `sub` `swap` `compareSwap`), `Mutex<T>` (`lock(fn(ref T))` `tryLock` `get` `set`; parks a waiting task, may be held across `await`), `Chan<T>` (`new(cap)` `unbounded()` `send` `sendTimeout` `trySend` `recv` `recvTimeout` `tryRecv` `close` `isClosed` `sender()`, `for x in ch`), `Sender<T>` (closes its channel when the last one goes), `catchPanics()` (a panic then ends only the calling task: `Task.wait()`, `Task.panicked() : str?`; awaiting a panicked task with a result panics the awaiter), `Task.detach()`. Tasks run M:N on a few threads; see [Concurrency](../wiki/Concurrency.md) |
 
 ## Namespaces (`import std.<name>;`)
 
@@ -50,6 +50,10 @@ part of the name is what the code uses, or `as` picks another
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
 | `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
+| `std.os.signal` | signals as values: `listen(sigs) : Chan<int>` (each signal as it arrives; listening replaces the default action until `reset(sig)`), `ctrlC()` and `shutdown()` (async: the next Ctrl-C; the next TERM, INT or HUP), `name(sig)`; `INT` `TERM` `HUP` `QUIT` `USR1` `USR2` `WINCH` `CHLD` `ALRM`. On Windows: Ctrl-C (`INT`), Ctrl-Break (`QUIT`), console close (`HUP`), logoff and shutdown (`TERM`) |
+| `std.sync` | coordination between tasks (Tokio's sync): `Oneshot<T>` (`send` once, `recv` `recvTimeout` `tryRecv` `close`), `Notify` (`notifyOne` `notifyAll` `wait` `waitTimeout`), `Semaphore` (`acquire(n)` `acquireTimeout` `tryAcquire` `release(n)` `with(f)` `available` `close`), `RwLock<T>` (`read(f)` `write(f)` `get` `set`, writers first), `Watch<T>` (`send` `update` `get` `watch() : Watcher<T>` with `changed` `changedTimeout` `get` `hasChanged`), `Broadcast<T>` (`send` `subscribe() : Subscriber<T>` with `recv` `recvTimeout` `tryRecv` `lagged`, `for v in sub`), `CancelToken` (`cancel` `isCancelled` `cancelled()` `cancelledTimeout` `child()`), `WaitGroup` (`add` `done` `wait`), `Barrier` (`wait`) |
+| `std.stream` | streams of values and bytes (tokio-util, futures-util): any iterator is a stream (`for`, `linq.fromIter`); `merge(sources) : Chan<T>`, `forward(it, sender)`, `buffered(it, n, f)` and `bufferUnordered(it, n, f)` (up to n calls of f at once, in tasks); codecs over a `net.Stream`: `lengthDelimited() : LengthCodec { prefixBytes, bigEndian, maxFrame }` with `read` `write` `frames(s)`, `lines(s, maxLen)`, `chunks(s, size)`; `chunkReader(it)` reads a stream of byte lists as bytes (`read` `readExact` `readLine` `readAll`) |
+| `std.io.poll` | readiness of any descriptor (mio): `readable(fd, timeout)` and `writable(fd, timeout)` (async; in a task through the scheduler's poller), `forget(fd)` before closing one, `setNonBlocking(fd)`, `wouldBlock()`, `waitHandle(h, timeout)` (Windows: events, processes and other waitable handles); `PollError` (`Timeout` `Cancelled` `Closed` `Failed`) |
 | `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `setExecutable`, `makeDir`, `listDir`, `open(path, mode) : File` with `read` `readAll` `write` `close` |
 | `std.io.stdin` | standard input: `readLine() : str?` (no line ending; null at the end of input), `prompt(question) : str?`, `lines()` (`for line in stdin.lines()`), `readAll() : str`; one shared buffer, so they mix without losing input |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
@@ -57,12 +61,14 @@ part of the name is what the code uses, or `as` picks another
 | `std.rand` | `Rng.new(seed)` / `Rng.fromTime()` with `next` `next32` `below(n)` `range(lo, hi)` `index(n)` (unbiased, Lemire's method) `float` `float32` `uniform` `chance` `bernoulli` `normal` `exponential` `poisson` `shuffle` `choose` `inCircle` `onCircle` `inSphere` `onSphere` `inDisc`; `Weighted.new(weights) : Weighted ! WeightError` with `sample(ref rng)` (alias method); global `rand.range(lo, hi)`, `rand.float()`, `rand.seed(s)`; see [below](#rand) |
 | `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
-| `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
+| `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), Unix domain sockets `unixConnect(path) : Stream` and `unixListen(path)`/`unixListenFresh(path) : Listener` (`@name`: Linux's abstract namespace), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `writeRaw` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Socket options: `SockOptions { reuseAddr, reusePort, recvBuffer, sendBuffer, v6Only, noDelay, keepAlive, keepAliveParams, linger, device, bindAddr, ttl }` for `tcpListen(addr, backlog, opts)`, `tcpConnect(addr, timeout, opts)`, `udpBind(addr, opts)`; `KeepAlive { idle, interval, count }`; on open sockets `noDelay` `keepAlive` `setKeepAliveParams` `keepAliveParams` `setLinger` `linger` `setRecvBufferSize` `recvBufferSize` `setSendBufferSize` `sendBufferSize` `setTtl` `ttl` `reuseAddr` `reusePort` `v6Only` `bindDevice` `setRawOption` `rawOption` (see [Networking](#networking)). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
-| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
-| `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
+| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
+| `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel }) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
-| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
+| `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
@@ -76,9 +82,10 @@ part of the name is what the code uses, or `as` picks another
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
-| `std.gfx` | `open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` `image` `sampler` `shader` `pipeline` `pipelineWith` `bindings`, with `update` `updateImage` `readImage` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth })` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed`; `bytes(list)`, `rgb` `rgba`, `stats`; built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
+| `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
+| `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
@@ -96,8 +103,9 @@ every element is dropped exactly once (when it is removed, replaced, or
 the collection is dropped or cleared), copying a collection copies its
 elements with their own copy glue, and reads (`get`, `front`, `first`,
 iteration) return copies. Changing a collection while iterating it is not
-allowed. `==` on two collections compares their storage, as it does for
-List and Map; use `equals` to compare elements. They live outside the
+allowed. `==` on two of these collections compares their storage; use
+`equals` to compare elements. (`==` on List and Map compares elements:
+a List's in order, a Map's entries in any order.) They live outside the
 prelude to keep programs that don't use them compiling fast. A file named
 `collections.bi` beside your program shadows this module, as it would any
 std module.
@@ -590,8 +598,13 @@ Assimp's exporters do.
 
 ## crypto
 
-`import std.crypto;` gives hashes, MACs, key derivation and secure random
-numbers, written in Bismuth like the rest of std. There are no ciphers.
+`import std.crypto;` gives hashes, MACs, key derivation, authenticated
+encryption, key agreement, signatures, key encodings and secure random
+numbers, all written in Bismuth like the rest of std: no OpenSSL or
+other library is loaded. Code that handles secrets (ciphers, MACs,
+private keys, nonces, shared secrets) runs in constant time: no branch
+or memory index depends on a secret, AES included (it is bitsliced, with
+no tables).
 
 ```bismuth
 import std.crypto;
@@ -607,32 +620,125 @@ let ok = crypto.constantTimeEqual(tag, received);
 let okm = crypto.hkdf(crypto.Hash.Sha256, secret, salt, info, 32)?;
 let stored = crypto.pbkdf2(crypto.Hash.Sha256, password, salt, 600000, 32)?;
 let salt = crypto.randomBytes(16)?;
+
+let aead = crypto.ChaCha20Poly1305.new(key)?;          // or AesGcm.new(key)
+let sealed = aead.seal(nonce, plaintext, aad)?;        // ciphertext and 16-byte tag
+let plain = aead.open(nonce, sealed, aad)?;            // CryptoError.Auth if tampered
+
+let me = crypto.X25519Key.generate()?;
+let shared = me.sharedSecret(peerPublicKey)?;          // 32 bytes; feed it to HKDF
+
+let signer = crypto.Ed25519Key.generate()?;
+let sig = signer.sign(message);                        // 64 bytes
+let valid = crypto.ed25519Verify(signer.publicKey(), message, sig);
+
+let key = crypto.PrivateKey.parsePem(pemText)?;        // PKCS#8 or SEC1
+let pub = crypto.PublicKey.parsePem(pubText)?;         // SubjectPublicKeyInfo or PKCS#1
 ```
 
 | Item | What |
 |---|---|
-| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512`; `size()` (digest bytes), `blockSize()`, `name()` |
+| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512` `Sha512t256` (SHA-512/256); `size()` (digest bytes), `blockSize()`, `name()` |
 | `Hasher` | `new(Hash)`, `update(List<u8>)`, `updateStr(str)`, `updateSlice(Slice<u8>)`, `finish() : List<u8>` (works on a copy, so hashing can go on), `reset()`, `algo()`; `updateRaw(p, n)` and `finishInto(p)` for pointers, in `unsafe` |
-| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` |
+| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256` |
+| BLAKE2b (RFC 7693) | `Blake2b.new(size = 64)`, `Blake2b.newKeyed(key, size = 64)` (a MAC; keys up to 64 bytes) with `update` `updateStr` `updateSlice` `updateRaw` `finish` `finishInto` `reset` `size`; `blake2b(data, size = 64)` (digests of 1 to 64 bytes; another size panics), `blake2bKeyed(key, data, size = 64)` |
 | `Hmac` | `new(Hash, key)`, `update`, `updateStr`, `finish`, `algo`; `hmac(Hash, key, data)` (RFC 2104; keys longer than a block are hashed first) |
 | HKDF (RFC 5869) | `hkdf(Hash, secret, salt, info, length)`, `hkdfExtract(Hash, secret, salt)`, `hkdfExpand(Hash, prk, info, length)`; `length` up to 255 hash lengths |
 | PBKDF2 (RFC 8018) | `pbkdf2(Hash, password, salt, iterations, length)` |
 | Compare | `constantTimeEqual(a, b)`: whether two byte lists are equal, in time that depends only on their length |
 | Random | `randomBytes(n)`, `randomFill(ref buf)`, `randomU64()`, `randomRange(lo, hi)` (unbiased): the OS's generator, `getrandom` on Linux, `getentropy` on macOS, `ProcessPrng` (bcryptprimitives.dll) on Windows |
 
+### Authenticated encryption
+
+`ChaCha20Poly1305` (RFC 8439), `XChaCha20Poly1305` (24-byte nonces,
+draft-irtf-cfrg-xchacha) and `AesGcm` (NIST SP 800-38D; 16, 24 or
+32-byte keys) share one shape: `new(key)`, then `seal(nonce, plaintext,
+aad) : List<u8> ! CryptoError` returns the ciphertext followed by a
+16-byte tag, and `open(nonce, sealed, aad)` checks the tag in constant
+time before decrypting, returning `CryptoError.Auth` on any mismatch.
+`sealRaw` and `openRaw` do the same on pointers, in place if `dst` is
+`src` (`openRaw` returns `bool`; `AesGcm`'s take the nonce's length
+too). `nonceSize()` and `tagSize()` say 12 (24) and 16.
+
+A nonce must never repeat under one key. 12-byte nonces suit a counter
+(TLS 1.3 and QUIC derive them from the record number); for random nonces
+use `XChaCha20Poly1305`. `AesGcm` takes nonces of any length, as the
+standard allows, but 12 bytes is the normal and faster case.
+
+| Item | What |
+|---|---|
+| `ChaCha20` | the stream cipher: `new(key, nonce, counter = 0)` (12-byte nonce, or 24 for XChaCha20), `xor(data) : List<u8>`, `xorInPlace(ref data)`, `xorRaw(src, dst, n)`; each call continues the keystream; running the 32-bit block counter out panics instead of repeating it |
+| One-shot | `chacha20(key, nonce, counter, data)` (encrypts and decrypts), `hchacha20(key, nonce16)` |
+| `Poly1305` | the one-time MAC: `new(key32)`, `update`, `updateRaw`, `finish`; `poly1305(key, data)` |
+| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it |
+
+AES is bitsliced four blocks at a time (BearSSL's `aes_ct64` design, the
+S-box as Boyar and Peralta's circuit) and GHASH multiplies through
+integer multiplications of bit-sparse words (`ghash_ctmul64`), so neither
+has tables to leak through the cache. Without the CPU's AES instructions
+this is several times slower than OpenSSL: about 130 MB/s for AES-CTR and
+70 MB/s for AES-GCM on a recent x86-64; ChaCha20-Poly1305 runs at about
+300 MB/s and is the better choice where both peers allow it.
+
+### Key agreement and signatures
+
+| Item | What |
+|---|---|
+| X25519 (RFC 7748) | `X25519Key.generate()`, `fromBytes(32)`, `bytes()`, `publicKey()` (32 bytes), `sharedSecret(peer)`; `x25519(scalar, point)`, `x25519Base(scalar)`. An all-zero result (a small-order peer point) is `CryptoError.Invalid` |
+| Ed25519 (RFC 8032) | `Ed25519Key.generate()`, `fromSeed(32)`, `seed()`, `publicKey()`, `sign(message)` (64 bytes), `signWithContext(message, context)` (Ed25519ctx), `signPrehashed(message, context)` (Ed25519ph); `ed25519Verify(pub, message, sig)`, `ed25519VerifyWithContext`, `ed25519VerifyPrehashed`, `ed25519PublicKey(seed)` |
+| P-256 (FIPS 186-5) | `P256Key.generate()`, `fromBytes(32)` (big-endian scalar in 1..n-1), `bytes()`, `publicKey()`, `sign(message)` and `signDigest(digest)` (ECDSA with SHA-256, nonces from RFC 6979, `r ‖ s` as 64 bytes), `signDer`, `sharedSecret(peer)` (ECDH, the 32-byte x-coordinate), `encodeSec1()`, `parseSec1(der)`; `P256PublicKey.decode(sec1)` (65-byte uncompressed or 33-byte compressed, checked to be on the curve), `encode()`, `encodeCompressed()`, `verify(message, sig)`, `verifyDigest`, `verifyDer`; `ecdsaSignatureToDer(raw)`, `ecdsaSignatureFromDer(der)` |
+| RSA (RFC 8017) | `RsaPublicKey.new(modulus, exponent)`, `parsePkcs1(der)`, `encodePkcs1()`, `encodePem()`, `bits()`, `size()`, `modulus()`, `exponent()`; `verifyPkcs1v15(Hash, message, sig)`, `verifyPkcs1v15Digest`, `verifyPss(Hash, message, sig, saltLen = PSS_SALT_HASH)` (or a length, or `PSS_SALT_ANY`), `verifyPssDigest`; 1024 to 16384-bit keys. `RsaPrivateKey.parsePkcs1(der)`, `fromParts(parts)`, `encodePkcs1()`, `encodePem()`, `publicKey()`, `signPkcs1v15(Hash, message)`, `signPkcs1v15Digest`, `signPss(Hash, message)` (a random salt as long as the digest), `signPssDigest`. No key generation |
+
+Ed25519 verification is strict: `S` must be below the group order, both
+points must be canonical encodings, public keys of small order are
+refused, and the equation is checked without the cofactor, as in Go and
+libsodium. RSA signing uses the Chinese remainder theorem with
+constant-time Montgomery multiplication and fixed 4-bit windows, and
+checks each signature with the public key before returning it. It is the
+slowest operation here (about 7 ms for a 2048-bit key; verifying takes
+0.2 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
+minisign signs the BLAKE2b-512 digest of a file with plain
+Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
+
+P-256 uses Renes, Costello and Batina's complete formulas, so no input
+(the identity, doubling, a point and its negation) needs a branch, and
+fixed 4-bit windows with constant-time table lookups. The field and the
+group order are 256-bit Montgomery arithmetic in 32-bit limbs; 25519's
+field is ten 25.5-bit limbs (ref10's radix). There is no 128-bit
+multiply in Bismuth, so every product is 32 by 32 bits. The base-point
+tables of Ed25519 and P-256 are computed on first use. Rough costs on a
+recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
+300 µs, P-256 ECDH 550 µs, ECDSA signing 190 µs and verification 650 µs.
+
+### Key encodings
+
+| Item | What |
+|---|---|
+| `PrivateKey` | `Ed25519(Ed25519Key)`, `X25519(X25519Key)`, `P256(P256Key)`, `Rsa(RsaPrivateKey)`; `parsePkcs8(der)` (PKCS#8 and RFC 5958's v2), `parsePem(text)` ("PRIVATE KEY", "EC PRIVATE KEY" or "RSA PRIVATE KEY"), `encodePkcs8()`, `encodePem()`, `publicKey()` |
+| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
+
+Encodings follow RFC 5208, 5915, 5280, 8017 and 8410, and match what
+OpenSSL writes byte for byte. Encrypted PEM keys are not supported.
+
 Fallible calls return `CryptoError`: `Invalid(why)` for an argument out
-of range (an HKDF length over 255 hash lengths, fewer than one PBKDF2
-iteration), `Random(why)` if the OS gives no random bytes. `==` on two
-`List<u8>` compares their storage, not their bytes; compare digests and
-MACs with `constantTimeEqual`.
+of range (a key or nonce of the wrong size, an HKDF length over 255 hash
+lengths, fewer than one PBKDF2 iteration), `Random(why)` if the OS gives
+no random bytes, `Auth` when a sealed message does not authenticate, and
+`Encoding(why)` for a key, point or DER/PEM structure that does not
+decode. Signature checks return `bool`. `==` on two `List<u8>` compares
+their storage, not their bytes; compare digests and MACs with
+`constantTimeEqual`.
 
 SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
 registers and the round constants as immediates (`std/crypto/sha2.bi`,
 generated by `tools/gensha2.py`); `bench/sha256` compares them with C and
-Rust. SHA-1 is there for protocols that still need it (the WebSocket
-handshake, TOTP); it is broken for collision resistance, so don't use it
-for new signatures or integrity checks. For games and simulations,
-`std.rand` is faster and can be seeded.
+Rust. BLAKE2b's rounds (`tools/genblake2b.py`), the 25519 field products
+(`tools/gen25519.py`) and the 256-bit Montgomery multiplications
+(`tools/genmont.py`) are generated the same way. SHA-1 is there for
+protocols that still need it (the WebSocket handshake, TOTP); it is
+broken for collision resistance, so don't use it for new signatures or
+integrity checks. For games and simulations, `std.rand` is faster and
+can be seeded.
 
 `std.uuid` makes RFC 9562 UUIDs: `uuid.v4()` (122 random bits) and
 `uuid.v7()` (Unix milliseconds, then a 12-bit counter, then 62 random
@@ -641,6 +747,48 @@ clock steps back, so they sort by creation and keep database indexes
 compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
 `{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
 has no random bytes, which no supported OS does.
+
+### DER and PEM
+
+`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys now and
+certificates and TLS next. Reading is strict: definite and minimal
+lengths, minimal integers, tag numbers below 31. A `Reader` keeps one
+copy of the bytes, shared by the readers of nested elements, so it may
+outlive the list it was made from.
+
+```bismuth
+import std.encoding.der;
+
+var r = der.Reader.new(bytes);
+var spki = ref r.readSequence()?;
+var alg = ref spki.readSequence()?;
+let oid = ref alg.readOid()?;                  // "1.2.840.10045.2.1"
+let key = ref spki.readBitString()?;
+spki.finish()?;                                // nothing left over
+
+var w = der.Writer.new();
+ref w.begin(der.SEQUENCE);
+ref w.writeInt(0);
+ref w.writeOid("1.3.101.112");
+ref w.end();                                   // fills in the length
+let out = ref w.take();
+```
+
+| Item | What |
+|---|---|
+| `Reader` | `new(bytes)`; `read() : Element`, `expect(tag)`, `readSequence`, `readSet`, `readConstructed(tag)`, `readOptional(tag) : Element?`, `readExplicit(n) : Reader?`; `readInt` (fits in an `int`), `readUnsigned` (big-endian magnitude), `readBool`, `readNull`, `readOctetString`, `readBitString` (whole bytes), `readBits` (bytes and unused bits), `readOid` (dotted text), `readString` (UTF8, Printable, IA5, T61 or BMP); `peekTag`, `skip`, `isEmpty`, `remaining`, `offset`, `finish` |
+| `Element` | `tag`, `offset`, `len()`, `bytes()` (the contents), `raw()` (the whole encoding, as a signature covers it), `reader()` |
+| `Writer` | `new()`; `begin(tag)` / `end()` for SEQUENCE, SET and `explicit(n)`; `writeInt`, `writeUnsigned`, `writeBool`, `writeNull`, `writeOctetString`, `writeBitString`, `writeOid`, `writeUtf8`, `writePrintable`, `writeRaw(tag, body)`, `writeElement(encoded)`; `len`, `bytes`, `take` |
+| Tags | `BOOLEAN` `INTEGER` `BIT_STRING` `OCTET_STRING` `NULL` `OID` `ENUMERATED` `UTF8_STRING` `PRINTABLE_STRING` `T61_STRING` `IA5_STRING` `UTC_TIME` `GENERALIZED_TIME` `BMP_STRING` `SEQUENCE` `SET`; `explicit(n)`, `implicit(n)`, `tagName(tag)`; `oidText`, `oidBytes` |
+
+Errors are `DerError.Malformed(offset, why)`, with `message()`.
+
+`std.encoding.pem` armors bytes as RFC 7468 text: `pem.encode(label,
+bytes) : str` (64-character lines), `pem.decode(text) : Block !
+ParseError` (the first block; text around it is skipped) and
+`pem.decodeAll(text) : List<Block>` (a certificate chain); `Block` has
+`label` and `bytes`. Blocks with RFC 1421 headers (OpenSSL's encrypted
+keys) are refused.
 
 ## json
 
@@ -885,6 +1033,101 @@ and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
 
+## vt
+
+`import std.term.vt;` emulates a terminal without showing it: feed it what
+a program writes to its terminal (a pty's output) and it keeps the screen
+as xterm would, for a server that shares terminals, records them or answers
+"what is on the screen". It covers what the Rust `vt100` crate does, with
+DSR replies, DEC line drawing and a scrollback ring added.
+
+```bismuth
+var term = vt.Parser.new(24, 80, 1000);      // rows, columns, rows of scrollback
+ref term.process(bytes);                     // List<u8>, any chunking; or processStr
+print(term.screen.contents());               // the visible text
+let cell = term.screen.cell(0, 0);           // Cell?: text, style, wide
+let reply = ref term.takeReplies();          // answers to DSR, DA and size queries, for the program
+
+let shown = term.screen;                     // a copy: rows are shared until written
+ref term.process(more);
+send(term.screen.stateDiff(shown));          // what turns `shown` into the screen now
+```
+
+| Item | What |
+|---|---|
+| `Parser` | `new(rows, cols, scrollback = 0)`; `process(view List<u8>)`, `processStr(str)`, `processRaw(*u8, n)` (unsafe); `resize(rows, cols)`; `takeReplies() : str` (the bytes to write back to the program, then forgotten), `hasReplies()`; the public field `screen` |
+| `Screen`: state | `size()` `rows()` `cols()`; `cursorPosition() : (row, col)` (0-based), `wrapPending()`; `hideCursor` `alternateScreen` `applicationCursor` `applicationKeypad` `bracketedPaste` `focusReporting` `insertMode` `originMode` `autowrap` `newlineMode` `reverseVideo` `cursorStyle`; `mouseMode() : MouseMode` (`None` `Press` `PressRelease` `ButtonMotion` `AnyMotion`), `mouseEncoding() : MouseEncoding` (`Default` `Utf8` `Sgr` `Urxvt`); `scrollRegion() : (top, bottom)`; `title()` `iconName()`; `audibleBells()` `visualBells()` (counts); `pen() : Style` (what new text is written with); `tabStops()` |
+| `Screen`: text | `contents()` (rows without trailing spaces, joined by newlines except where a row wrapped into the next, trailing empty rows dropped), `rowText(row)`, `rowWrapped(row)`, `contentsBetween(r0, c0, r1, c1)` (c1 exclusive), `cell(row, col) : Cell?` |
+| `Screen`: scrollback | `scrollbackLen()` (row 0 the oldest), `scrollbackLimit()`, `setScrollbackLimit(n)`, `clearScrollback()`, `scrollbackText(i)`, `scrollbackCell(i, col)`, `scrollbackWrapped(i)`, `contentsWithScrollback()` |
+| `Screen`: output | `contentsFormatted()` (cursor visibility, cells, cursor and pen, for a fresh terminal: vt100's `contents_formatted`), `contentsDiff(prev)` (the cells that changed, the cursor and pen: `contents_diff`), `stateFormatted()` and `stateDiff(prev)` (everything: also the alternate screen with the primary one under it, scroll region, tab stops, saved cursor, modes, character sets, input modes and title), `inputModeFormatted()` `inputModeDiff(prev)`, `titleFormatted()` `titleDiff(prev)`, `bellsDiff(prev)`, `attributesFormatted()`; each returns a `str` of escape sequences |
+| `Screen`: changes | `resize(rows, cols)`, and every operation the sequences reach (`print`, `eraseDisplay`, `scrollUp`, `setPrivateMode`, ...) |
+| `Cell` | `text` (the character and its combining marks, `""` when empty), `style`, `wide`, `wideContinuation` (the right half of a wide character), `hasContents()` |
+| `Style` | `fg`, `bg` (`Color.Default`, `Color.Idx(u8)` for the 256 palette, `Color.Rgb(r, g, b)`), `bold` `dim` `italic` `underline` `blink` `inverse` `invisible` `strikethrough` |
+| `Machine` | the parser alone: `new()`, `step(u8) : Action` (`None` `Print` `Execute` `Esc` `Csi` `Osc` `DcsHook` `DcsPut` `DcsUnhook`), `again()` (step the same byte once more), `ch()` `final()` `prefix()` `paramCount()` `param(i, default)` `rawParam(i)` `isSub(i)` `intermediateCount()` `intermediate(i)` `oscData()` `state()` `inGround()` `reset()` |
+| widths | `charWidth(char) : int` (0, 1 or 2), `strWidth(str)`; `UNICODE_VERSION` |
+
+The parser is Paul Williams' DEC ANSI state machine (ground, escape, CSI
+entry/param/intermediate/ignore, OSC string, DCS entry/param/intermediate/
+passthrough/ignore, SOS/PM/APC) with xterm's additions: BEL ends an OSC
+string, `:` subparameters are kept apart from `;` parameters (`38:2::r:g:b`),
+and text is UTF-8, decoded as the WHATWG decoder does (each bad byte or
+cut-short sequence is one U+FFFD; a sequence cut by ESC or a control
+still lets that byte act). CAN and SUB cancel a sequence. Up to 32
+parameters of up to 65535 and 8 KiB of an OSC string are kept. Raw 8-bit
+C1 bytes are UTF-8 continuation bytes, as in xterm's UTF-8 mode; decoded
+U+0080-U+009F are not shown. State carries over between calls, so input
+may be split anywhere.
+
+The screen follows xterm (and xterm.js where xterm leaves room):
+
+- **Text.** Autowrap with a pending wrap: a character in the last column
+  leaves the cursor there, and the next one wraps (marking the row as
+  wrapped). Wide characters (East Asian Wide and Fullwidth, most emoji)
+  take two cells; one that would start in the last column wraps whole,
+  or without autowrap is dropped. Combining marks, ZWJ and variation
+  selectors (width 0) join the character before the cursor. Widths are
+  wcwidth's rules over Unicode 15.1 (`tools/genwidth.py` regenerates
+  `width.bi`). Overwriting half of a wide character clears the other half.
+  `ESC ( 0` / `ESC ) 0` with SI/SO select DEC line drawing.
+- **Sequences.** CUU CUD CUF CUB CNL CPL CHA HPA HPR CUP HVP VPA VPR CHT CBT,
+  ED (0-3, 3 clears the scrollback) EL ECH ICH DCH IL DL SU SD REP, SGR
+  (bold, dim, italic, underline including `4:x`, blink, inverse, invisible,
+  strikethrough, 16/256/truecolor in `;` and `:` forms), DECSTBM, SM/RM (4
+  insert, 20 newline), DECSET/DECRST 1 5 6 7 9 25 47 66 1000 1002 1003 1004
+  1005 1006 1015 1047 1048 1049 2004, DECSC/DECRC (per buffer, as xterm)
+  and `CSI s`/`CSI u`, DECSTR, RIS, DECALN, IND NEL RI HTS TBC, DECKPAM/
+  DECKPNM, DECSCUSR, OSC 0/1/2 titles, BEL and `ESC g` counted. Replies
+  are queued for `takeReplies`: DSR 5 and 6 (`?6` too), DA1, DA2 and
+  `CSI 18 t`. Other sequences are parsed and ignored.
+- **Edges.** At a pending wrap EL 0, ECH, ICH and DCH change nothing (as
+  in xterm.js, tmux and vt100). IL and DL do nothing outside the scroll
+  region; inside it they move the cursor to column 0. Rows scrolled off the top of
+  a whole-screen region of the primary buffer go to the scrollback; the
+  alternate screen keeps none.
+- **Resize** keeps the contents without reflowing them: rows are cut or
+  padded on the right and rows dropped or added at the bottom, except
+  that when the cursor's row would be cut off, rows leave from the top
+  (into the scrollback) so the cursor keeps its text. A whole-screen scroll
+  region stays whole; another is clamped.
+
+The `*Formatted` outputs are for a fresh terminal of the same size. A wrapped row is drawn through
+the margin so the terminal wraps it too and knows the rows are one line,
+and a pending wrap is recreated by writing the last column again; both
+may turn an empty cell into a space. Background colors are erased with
+ECH and EL (background color erase, as xterm and most terminals do).
+The `*Diff` outputs expect a terminal in `prev`'s state and change only
+what differs: unchanged rows are skipped by identity (a copy shares its
+rows) before any cell is compared, and an unchanged screen gives `""`.
+`stateDiff` redraws everything after a resize or a switch of buffers.
+
+Performance: rows are contiguous arrays of 16-byte cells in one block
+each, printable ASCII is copied a run at a time, scrolling moves row
+handles, and rows leaving a full scrollback are reused for the new ones,
+so feeding output allocates nothing per byte. 10 MB of text with a
+256-color SGR every few words takes about 100 ms, plain text about 40 ms
+(x86-64). Copying a `Screen` counts its rows and shares its scrollback,
+whose chunks of 64 rows are copied only when written.
+
 ## Compiler intrinsics
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
@@ -939,8 +1182,7 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, cookies, streaming bodies (a body is read
-into memory whole), and a handler cannot recover from a panic.
+HTTP/2, cookies, and recovering from a panic in a handler (below).
 
 **gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
 `deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
@@ -948,6 +1190,156 @@ into memory whole), and a handler cannot recover from a panic.
 `HttpError.BadResponse`. A request that sets `Accept-Encoding` itself gets
 the body as sent. On the server, `resp.gzipFor(req)` gzips a body of 1 KiB
 or more when the request accepts gzip, and adds `Vary: Accept-Encoding`.
+
+**Socket options**: `tcpListen`, `tcpConnect` and `udpBind` take a
+`SockOptions`, applied after the socket is made and before it binds,
+listens or connects: `reuseAddr` (`SO_REUSEADDR`; by default on for TCP
+listeners only, and on Windows `SO_EXCLUSIVEADDRUSE`), `reusePort`
+(`SO_REUSEPORT`, Linux and macOS; `NetError.Unsupported` on Windows),
+`recvBuffer` and `sendBuffer` (`SO_RCVBUF`, `SO_SNDBUF`), `v6Only`
+(`IPV6_V6ONLY`; by default an empty host is dual-stack), `noDelay`
+(`TCP_NODELAY`, on by default), `keepAlive` with `keepAliveParams`
+(`TCP_KEEPIDLE`, `TCP_KEEPINTVL`, `TCP_KEEPCNT`, in whole seconds),
+`linger` (`SO_LINGER`: `0.s` makes close reset the connection), `device`
+(only this interface: `SO_BINDTODEVICE` on Linux, which may need
+`CAP_NET_RAW`, `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `Unsupported` on
+Windows), `bindAddr` (connect from this local address) and `ttl`. A
+listener gives the streams it accepts its `noDelay`, `keepAlive` and
+`linger`. The same options are read and changed on open sockets
+(`s.setLinger(0.s)`, `l.recvBufferSize()`, ...); Linux reports buffer sizes
+doubled. `setRawOption(level, name, value)` and `rawOption(level, name)`
+reach any other int option by its system numbers. `shutdown(.Write)` is a
+half-close: the peer reads the end of the stream and can still answer.
+
+**HTTP server**: requests are read within limits: the request line and
+header fields together within `maxHeaderBytes` (64 KiB; 414 for a line
+past it, 431 for fields), at most `maxHeaders` fields (100; 431), a body
+within `maxBodyBytes` (16 MiB; 413, before reading it when its
+`Content-Length` says so). Framing is strict, as RFC 9112 asks against
+request smuggling: `Transfer-Encoding` and `Content-Length` together, a
+bad or conflicting `Content-Length`, a transfer coding that does not end
+in chunked, folded or malformed field lines, a missing `Host` on
+HTTP/1.1 and a target that is not `/...`, a URL, `*` (OPTIONS) or
+`host:port` (CONNECT) get 400; an `Expect` other than `100-continue`
+gets 417, a version other than 1.0 or 1.1 505. Chunk extensions and
+trailer fields are read and dropped. Pipelined requests are answered in
+order, and a client that half-closes after its request still gets its
+answer. Header fields keep their order, case and repeats
+(`req.headers.list`, `headers.values(name)`); values sent are kept on one
+line (CR and LF become spaces) and fields with bad names are dropped.
+Every response gets a `Date` field (`sendDate`).
+
+A route's body is read whole before its handler runs, unless the route
+streams it (`stream(method, pattern, handler)`, or `routeWith` with
+`{ streamBody: true }`): then `req.reader()` reads it as it arrives
+(`read`, `chunk`, `for await c in body.chunks()`, `readAll`, `readText`,
+`readLine`, `saveTo(path)`), still within `maxBodyBytes`
+(`body.error()` is `HttpError.TooLarge` past it), and `100 Continue` goes
+out when the handler first reads, not before. A body the handler leaves
+unread is drained after the response if it is short (256 KiB), else the
+connection closes (as it does when the client still waits for its 100).
+
+A handler sends a response as it is produced with `req.stream(head,
+w => ...)`: `head`'s status and fields, then what the function writes to
+the `BodyWriter` (`write`, `writeText`, `flush`), chunked, or with
+`Content-Length` when `head` has one, or to the end of the connection for
+an HTTP/1.0 client; writes are buffered up to 16 KiB and `flush` sends at
+once. `req.sse(sse => ...)` answers with `text/event-stream` and an
+`SseWriter` (`send(Event { data, event, id, retry })`, `data`, `event`,
+`comment`), flushing each event. `req.upgrade(head, s => ...)` sends
+`head` (a 101 with `Upgrade` and `Connection`) and gives the function the
+raw `net.Stream`, both ways; `req.tunnel(s => ...)` does the same after a
+`200 Connection Established` for a CONNECT (`Server.connect(handler)`,
+the target in `req.path`), and `http.pipe(a, b)` copies two streams into
+each other until both ends close, passing on half-closes: a CONNECT proxy
+or a WebSocket proxy is a few lines. The connection closes when the
+function returns. Because lambdas capture by reference, these run their
+function before they return, inside the handler. Called outside a server
+(`app.handle(req)`), `stream` collects the body into the response.
+
+Routing: `use(mw)` adds middleware, `fn(Request, Next) : Response`, run in
+the order added around every request (404s and 405s too) once it is
+routed; it calls `next.run(req)` to go on, or answers itself (auth, rate
+limits), and may change the request or the response (logging, headers).
+`routeWith(method, pattern, { middleware: [...] }, handler)` adds
+middleware for one route. `nest("/api", api)` mounts another server's
+routes under a prefix, with its middleware inside this server's
+(`nest` copies them). A path that matches routes of other methods gets
+405 with `Allow` (HEAD listed with GET), OPTIONS gets 204 with `Allow`,
+HEAD uses GET routes, a GET without `Upgrade` to a WebSocket route gets
+426, and `fallback(handler)` replaces the 404. Queries and forms decode
+into structs: `req.queryAs<T>()`, `req.formAs<T>()`,
+`http.decodeForm<T>(text)`, fields by name with their defaults when
+missing, values parsed as the field's type (decimal numbers, bools as
+`true`/`false`/`1`/`0`/`on`/`off`/`yes`/`no`, enums by variant name, a
+`List<T>` as comma-separated values, an empty value as null for `T?`),
+and `FormError.Missing`, `Duplicate` or `Invalid` otherwise.
+`req.readJson<T>()` and `Response.jsonOf(status, value)` use
+std.encoding.json. `static("/assets", dir)` serves files (also
+`serveDir(req, root)` and `serveFile(req, path)` in a handler): a
+`Content-Type` by extension, `Accept-Ranges: bytes`, one byte range per
+request (206 with `Content-Range`, 416 past the end; several ranges get
+the whole file), `index.html` for a directory, and 404 for paths with
+`..`; the file goes out in 64 KiB pieces.
+
+**Panics in handlers**: a panic still ends the whole program, as
+everywhere in Bismuth: `panic` prints its message and calls `abort`, and
+a task is an OS thread with nothing to unwind to. Keeping a server up
+after a handler panics needs the runtime's help: a recovery point per
+task (the context the scheduler switches to when it starts the task),
+which `panic` would jump back to instead of aborting when the task asked
+for it, marking the task as panicked with its message, so `await` on it
+returns that (`Task<T>.panicked() : str?`). The server would then run
+each handler as such a task and answer 500. Until the runtime has that,
+handlers should return errors as responses rather than panic.
+
+**HTTP client**: `http.open(req)` (and `Client.open`) returns once the
+response's head has arrived; `resp.reader()` reads the body as it comes,
+gzip or deflate decoded on the fly, and a `Client`'s connection goes back
+to its pool when the body has been read to its end (`reader().close()`
+gives it up). `send` and the one-line calls read the body whole, up to
+`maxResponseBytes` (1 GiB; then `HttpError.TooLarge`). `Request.upload`
+(`http.producer(w => ..., length)`) sends a body as it is produced:
+chunked, or with `Content-Length` when the length is given; with
+`Expect: 100-continue` in the request's headers the body waits for the
+server's 100 (or a second) and is not sent if the server answers first.
+`connectTimeout` limits connecting, `timeout` each wait, and
+`totalTimeout` the whole exchange (each wait is cut to what is left).
+`allowRedirect: (from, to) => ...` is asked before each redirect is
+followed (a refused one is returned as it is); a streamed upload is not
+sent again for a 307 or 308. `postJson(url, value)`,
+`getJson<T>(url)` and `resp.readJson<T>()` use std.encoding.json.
+`http.upgrade(req)` (`Client.upgrade`) sends a request that switches
+protocols, the `Upgrade` and `Connection` fields in its headers, or a
+CONNECT with `target: "host:port"`, and returns the response and, after a
+101 (or a 2xx to CONNECT), the raw stream. `SseReader.of(resp.reader())`
+parses an event stream (`for await e in events`, `lastEventId`).
+
+**WebSocket**: frames follow RFC 6455: a client masks every frame (with
+keys from the OS's secure generator) and a server takes only masked ones,
+a client only unmasked ones; text is checked to be UTF-8, fragment by
+fragment as it arrives; control frames are at most 125 bytes and never
+fragmented; reserved bits without an extension, unknown opcodes and
+continuation frames out of place are errors. Each error sends the close
+code for it (1002 protocol, 1007 bad data, 1009 too big) and ends the
+connection; `recv` returns `WsError.Protocol` or `WsError.TooLarge`.
+`maxFrame` (16 MiB) and `maxMessage` (64 MiB) limit what is accepted.
+Pings are answered with pongs, also between the fragments of a message
+being sent (a message's frames stay together; control frames may go
+between them); `lastPong` tells when the last pong came, `pong` sends an
+unsolicited one. Close frames are checked (codes 1000-1003, 1007-1014,
+3000-4999; a UTF-8 reason), answered with the same code, and reported as
+`WsError.Closed(code, reason)`; `close(code, reason)` starts the closing
+handshake and waits up to 2 s for the answer unless another task is in
+`recv`. `fragmentSize` (or `sendFragmented`) sends long messages as
+several frames. Subprotocols: the client offers `protocols` and rejects
+an answer it did not offer; a server picks the first of its own
+`protocols` the client offered. With `compress: true` on both sides,
+permessage-deflate (RFC 7692) is negotiated without context takeover
+either way, so each message is compressed on its own: messages of 64
+bytes or more go compressed, and senders that end a message with a final
+deflate block or a stored block are read too. A client refuses an
+answer with extensions it did not offer.
 
 **Reliable UDP** (`{ proto: .udp, reliable: true }`, both sides): each
 message is numbered and acknowledged; the sender resends it every 25 ms

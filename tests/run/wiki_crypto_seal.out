@@ -1,0 +1,10 @@
+same secret on both sides: true
+sealed: 28 bytes (12 of text, 16 of tag)
+opened: true
+tampered: CryptoError.Auth
+signature: 304c61d67d84e830040bbcf442c5c067...
+verified: true
+other file: false
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=
+-----END PUBLIC KEY-----
