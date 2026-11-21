@@ -3,9 +3,14 @@
 //     bic run unittest.bi [-v] [-run SUBSTRING]
 //
 // Each test module registers its tests by name; run dispatches to them.
-// Exit status 1 if any test failed. (Add new modules to both lists below.)
+// Exit status 1 if any test failed. Each area (tests/irtests.bi, ...) lists
+// its own tests.
 
 import tests.t;
+import tests.irtests;
+import tests.opttests;
+import tests.betests;
+import tests.tooltests;
 import std.os;
 
 fn main() {
@@ -48,8 +53,17 @@ fn main() {
 
 // register adds every module's tests.
 fn register(ref t.Suite s) {
+    irtests.register(ref s);
+    opttests.register(ref s);
+    betests.register(ref s);
+    tooltests.register(ref s);
 }
 
 // run dispatches a test by name to its module.
 fn run(str name, ref t.T tt) {
+    if irtests.run(name, ref tt) { return; }
+    if opttests.run(name, ref tt) { return; }
+    if betests.run(name, ref tt) { return; }
+    if tooltests.run(name, ref tt) { return; }
+    ref tt.errorf("no such test");
 }
