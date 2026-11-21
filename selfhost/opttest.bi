@@ -38,6 +38,12 @@ fn main() {
                 eprint("optimizer: {e}\n");
                 os.exit(1);
             }
+        } else if a == "inline" {
+            oc = opt.newCtx(mem.take(oc.m), 2, false);
+            inline.inlineModule(ref oc);
+        } else if a == "globaldce" {
+            oc = opt.newCtx(mem.take(oc.m), 2, false);
+            inline.globalDCE(ref oc);
         } else {
             let p = opt.passByName(a);
             if p < 0 {
