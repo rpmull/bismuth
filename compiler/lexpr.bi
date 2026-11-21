@@ -72,13 +72,40 @@ fn copyInto(ref lower.Lower L, int dst, int src, int t) {
     if !ref L.c.needsDrop(t) {
         ref L.memcpy(dst, src, s);
     } else {
-        if L.c.ty.kind[t] == types.T_STRUCT && L.c.ty.sCloneHook[L.c.ty.info[t]] < 0 && hasDropHook(L, t) {
-            ref L.c.errf(L.curPos, "cannot copy a value of type {L.c.typeStr(t)}: it defines drop but not clone (pass it by ref/view instead)");
+        // reported where the copy is made: inside a tuple, array or
+        // nullable, the struct's copy is in glue lowered later, at no
+        // position of the program's (curPos is lower.GLUE_POS there, and
+        // the copy that needs the glue has been reported)
+        let bad = if L.curPos == lower.GLUE_POS { -1 } else { noCopyType(L, t, 0) };
+        if bad >= 0 {
+            ref L.c.errf(L.curPos, "cannot copy a value of type {L.c.typeStr(bad)}: it defines drop but not clone (pass it by ref/view instead)");
         }
         lcall.callGlue2(ref L, "copy", t, dst, src);
     }
     // a copy is a value of exactly t, even made from a struct extending t
     lvirt.setVtable(ref L, dst, t);
+}
+
+// noCopyType returns the struct that defines drop but not clone that
+// copying a t would copy (t itself, or one in a tuple, array or nullable
+// t), or -1.
+fn noCopyType(view lower.Lower L, int t, int depth) : int {
+    if t < 0 || depth > 16 { return -1; }
+    let k = L.c.ty.kind[t];
+    if k == types.T_STRUCT {
+        if L.c.ty.sCloneHook[L.c.ty.info[t]] < 0 && hasDropHook(L, t) { return t; }
+        return -1;
+    }
+    if k == types.T_ARRAY || k == types.T_NULLABLE { return noCopyType(L, L.c.ty.elem[t], depth + 1); }
+    if k == types.T_TUPLE {
+        var i = 0;
+        while i < L.c.ty.ll[t] {
+            let b = noCopyType(L, L.c.ty.listAt(t, i), depth + 1);
+            if b >= 0 { return b; }
+            i += 1;
+        }
+    }
+    -1
 }
 
 // hasDropHook reports whether st or a struct it extends defines drop.

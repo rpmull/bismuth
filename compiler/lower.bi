@@ -992,7 +992,10 @@ impl Lower {
                 } else if self.gqSerde[g] {
                     lserde.genSerde(ref self, self.gqDec[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
                 } else {
+                    let savePos = self.curPos;
+                    self.curPos = GLUE_POS;
                     lcall.genGlue(ref self, self.gqKind[g], self.gqT[g], self.gqFn[g]);
+                    self.curPos = savePos;
                 }
             }
         }
@@ -1199,6 +1202,10 @@ impl Lower {
 // THREADED_NAME is the process-wide flag std's threadStart sets before it
 // starts a second thread (core.static<int>("rt.threaded")).
 const THREADED_NAME = "static.rt.threaded";
+
+// GLUE_POS is curPos while glue (copy, drop, eq...) is lowered: no
+// position in the program.
+const GLUE_POS = -2;
 
 // voidParam gives a void parameter (a generic T = void) a dummy i64 word.
 fn voidParam(int t) : int { if t == ir.VOID { ir.I64 } else { t } }
