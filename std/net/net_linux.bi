@@ -1,5 +1,7 @@
 // net numbers for Linux.
 
+const SO_SNDBUF = 7;
+const SO_RCVBUF = 8;
 const SOL_SOCKET = 1;
 const SO_REUSEADDR = 2;
 const MSG_NOSIGNAL = 16384;

@@ -1,5 +1,7 @@
 // net numbers for macOS.
 
+const SO_SNDBUF = 4097;
+const SO_RCVBUF = 4098;
 const SOL_SOCKET = 65535;
 const SO_REUSEADDR = 4;
 const SO_NOSIGPIPE = 4130;
