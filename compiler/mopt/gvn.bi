@@ -146,7 +146,7 @@ struct Fwd {
 }
 
 fn loadForward(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom) : bool {
-    var lf = Fwd { ai: alias.newInfo(c, f), budget: 0 };
+    var lf = Fwd { ai: alias.newInfoDom(c, f, dom), budget: 0 };
     var changed = false;
     for b in dom.order {
         var i = 0;
@@ -175,7 +175,7 @@ fn convertForLoad(ref ir.Func f, int x, int ld, bool fromLoad) : int {
     let t = f.vType[ld];
     let xt = f.vType[x];
     if xt == t { return x; }
-    if ir.size(xt) != ir.size(t) { return -1; }
+    if ir.size(xt) != ir.size(t) || ir.isVec(xt) || ir.isVec(t) { return -1; }
     if xt == ir.I1 && t == ir.I8 {
         if fromLoad { return -1; }
         return opt.insertBefore1(ref f, ld, ir.OP_ZEXT, t, x);
@@ -185,6 +185,8 @@ fn convertForLoad(ref ir.Func f, int x, int ld, bool fromLoad) : int {
 }
 
 fn available(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom, ref Fwd lf, int ld) : int {
+    // vectors are not forwarded (nor made from memsets or constants)
+    if ir.isVec(f.vType[ld]) { return -1; }
     let l = alias.typedLoc(f, f.vArgs[ld][0], f.vType[ld]);
     var b = f.vBlock[ld];
     var idx = f.index(ld);

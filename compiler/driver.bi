@@ -318,6 +318,8 @@ fn main() {
     if true { let done = mem.take(c); }
     if prof.level > 0 {
         var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
+        // SIMD vectors are lowered for x86-64 only (arm64 would scalarize them)
+        oc.vectorize = arch != "arm64";
         let e = opt.optimizeWith(ref oc, prof.level);
         if e != "" {
             ew("optimizer: {e}\n");

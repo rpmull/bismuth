@@ -220,7 +220,16 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
         if sz < 4 { sz = 4; }
         ref a.cmov(ins.cc, sz, preg(mf, ins.a.reg), op(e, mf, ins.b));
     } else if o == mir.M_SSE || o == mir.M_SSEDEF {
-        ref a.sse(ins.sse, preg(mf, ins.a.reg), op(e, mf, ins.b));
+        let dst = preg(mf, ins.a.reg);
+        if o == mir.M_SSEDEF && partialWrite(ins.sse) && !(ins.b.kind == mir.O_REG && preg(mf, ins.b.reg) == dst) {
+            // sqrt and the float conversions write only the low lane: clear
+            // the destination first (a zeroing idiom, free at rename) so the
+            // instruction doesn't wait for the register's old value
+            ref a.sse(insts.XORPS, dst, x86.R(dst));
+        }
+        ref a.sse(ins.sse, dst, op(e, mf, ins.b));
+    } else if o == mir.M_SSEI || o == mir.M_SSEIDEF {
+        ref a.sseImm(ins.sse, preg(mf, ins.a.reg), op(e, mf, ins.b), ins.imm);
     } else if o == mir.M_CMPS {
         ref a.cmps(sz == 8, ins.imm, preg(mf, ins.a.reg), op(e, mf, ins.b));
     } else if o == mir.M_CVTSI2S {
@@ -560,4 +569,10 @@ fn switchTerm(ref Emitter e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) 
         return;
     }
     bsearch(ref a, sz, x, t1, cv, cl, 0, n, def);
+}
+
+// partialWrite reports whether an SSE instruction writes only the low lane
+// of its destination, keeping the rest (a false dependency on its old value).
+fn partialWrite(int sse) : bool {
+    sse == insts.SQRTSS || sse == insts.SQRTSD || sse == insts.CVTSS2SD || sse == insts.CVTSD2SS
 }

@@ -112,13 +112,14 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
   whether `import c` stays or becomes `bindgen` run at build time.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
-- **Performance**: float code is the focus now: SIMD vector types and an
-  SLP vectorizer (#79), a loop vectorizer (#84), alias analysis by stride
-  and offset (#80), no false dependencies in scalar float instructions
-  (#81), bounds checks hoisted out of affine loops (#83), and benchmarks to
-  measure them (#82). Also: on arm64, `tbz`, `ldp`/`stp` pairing of
-  adjacent accesses and LSE atomics; type-based alias analysis turned on
-  once the frontend guarantees it.
+- **Performance**: float code: SIMD vector types and an SLP vectorizer
+  (#79), a loop vectorizer (#84), alias analysis by stride and offset
+  (#80), no false dependencies in scalar float instructions (#81), bounds
+  checks hoisted out of affine loops (#83) and benchmarks to measure them
+  (#82) are done; next are unrolling the vector loops, vectorized
+  reductions where reassociation is allowed, and NEON. Also: on arm64,
+  `tbz`, `ldp`/`stp` pairing of adjacent accesses and LSE atomics;
+  type-based alias analysis turned on once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 

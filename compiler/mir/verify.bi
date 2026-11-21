@@ -96,6 +96,10 @@ fn first(view str a, view str b) : str { if a != "" { a } else { b } }
 fn checkTypes(view ir.Func f, int v) : str {
     let op = f.vOp[v];
     let t = f.vType[v];
+    if ir.isVec(t) || anyVecArg(f, v) || op >= ir.OP_VBUILD {
+        let e = checkVec(f, v);
+        if e != "" || op >= ir.OP_VBUILD { return e; }
+    }
     if op >= ir.OP_ADD && op <= ir.OP_XOR && op != ir.OP_SHL && op != ir.OP_LSHR && op != ir.OP_ASHR {
         var e = nArgs(f, v, 2);
         if e != "" { return e; }
@@ -125,7 +129,7 @@ fn checkTypes(view ir.Func f, int v) : str {
     if op == ir.OP_FADD || op == ir.OP_FSUB || op == ir.OP_FMUL || op == ir.OP_FDIV || op == ir.OP_FMIN || op == ir.OP_FMAX {
         var e = nArgs(f, v, 2);
         if e != "" { return e; }
-        if !ir.isFloat(t) { return "{ir.opName(op)} on {ir.typeName(t)}"; }
+        if !ir.isFP(t) { return "{ir.opName(op)} on {ir.typeName(t)}"; }
         e = argT(f, v, 0, t);
         if e != "" { return e; }
         return argT(f, v, 1, t);
@@ -222,6 +226,50 @@ fn checkTypes(view ir.Func f, int v) : str {
         if ir.size(at) < ir.size(t) { return "trunc from {ir.typeName(at)} to {ir.typeName(t)}"; }
     }
     ""
+}
+
+fn anyVecArg(view ir.Func f, int v) : bool {
+    for a in f.vArgs[v] {
+        if ir.isVec(f.vType[a]) { return true; }
+    }
+    false
+}
+
+// checkVec checks a value that has a vector type or a vector argument:
+// vectors are arithmetic (FAdd..FMax, FNeg, FSqrt, FAbs), loads and
+// stores, phis, copies, selects and undefs, built by VBuild and VSplat
+// and read by VExtract; they are never constants, parameters, call
+// arguments or results, compared, converted or used atomically.
+fn checkVec(view ir.Func f, int v) : str {
+    let op = f.vOp[v];
+    let t = f.vType[v];
+    let name = ir.opName(op);
+    if op == ir.OP_VBUILD || op == ir.OP_VSPLAT {
+        if !ir.isVec(t) { return "{name} of {ir.typeName(t)}"; }
+        let n = if op == ir.OP_VBUILD { ir.lanes(t) } else { 1 };
+        let e = nArgs(f, v, n);
+        if e != "" { return e; }
+        var i = 0;
+        while i < n {
+            let e2 = argT(f, v, i, ir.elemType(t));
+            if e2 != "" { return e2; }
+            i += 1;
+        }
+        return "";
+    }
+    if op == ir.OP_VEXTRACT {
+        let e = nArgs(f, v, 1);
+        if e != "" { return e; }
+        let at = f.vType[f.vArgs[v][0]];
+        if !ir.isVec(at) || t != ir.elemType(at) { return "VExtract of {ir.typeName(t)} from {ir.typeName(at)}"; }
+        if f.vAuxInt[v] < 0 || f.vAuxInt[v] >= ir.lanes(at) { return "VExtract lane {f.vAuxInt[v]} of {ir.typeName(at)}"; }
+        return "";
+    }
+    if (op >= ir.OP_FADD && op <= ir.OP_FMAX) || op == ir.OP_LOAD || op == ir.OP_PHI || op == ir.OP_COPY || op == ir.OP_UNDEF || op == ir.OP_SELECT {
+        return "";
+    }
+    if op == ir.OP_STORE && f.vType[f.vArgs[v][0]] == ir.PTR { return ""; }
+    "{name} on a vector"
 }
 
 fn verifyModule(view ir.Module m) : str {

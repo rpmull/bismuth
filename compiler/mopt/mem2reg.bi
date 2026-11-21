@@ -22,6 +22,7 @@ fn promotable(view ir.Func f, int a, view analysis.UseInfo u) : int {
         } else {
             return -1;
         }
+        if ir.isVec(wt) { return -1; }
         if t == ir.VOID {
             t = wt;
         } else if t != wt {

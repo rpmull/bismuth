@@ -585,7 +585,7 @@ fn tbaaLoopLoads(view ir.Module m) : int {
     var n = 0;
     for b in h.loopBlocks(f) {
         for v in f.bValues[b] {
-            if f.vOp[v] == ir.OP_LOAD && f.vType[v] != ir.F64 { n += 1; }
+            if f.vOp[v] == ir.OP_LOAD && !ir.isFP(f.vType[v]) { n += 1; }
         }
     }
     n
