@@ -207,8 +207,10 @@ fn testTLSCrossBuilds(ref rt.Ctx c, ref rt.T t) {
 // ---------------------------------------------------------------- D-Bus
 
 // dbus/session.bi starts a private dbus-daemon (with its configuration in
-// $BI_DBUS_DIR) and runs two clients through it; it prints "skip: no
-// dbus-daemon" on a machine without one, and the test skips.
+// $BI_DBUS_DIR) and runs two clients through it; dbus/portal.bi plays
+// xdg-desktop-portal on another and runs examples/screencast against it
+// with this bic. Each prints "skip: no dbus-daemon" on a machine without
+// one, and the test skips.
 fn testDbus(ref rt.Ctx c, ref rt.T t) {
     if c.interp {
         ref t.skip("needs native code (sockets and threads)");
@@ -218,18 +220,23 @@ fn testDbus(ref rt.Ctx c, ref rt.T t) {
         ref t.skip("D-Bus connections are Linux only");
         return;
     }
-    let dir = rt.tempDir(ref c);
-    let r = rt.bicRun(c, "{c.tests}/dbus", [], "session.bi", [], ["BI_DBUS_DIR={dir}"]);
-    if !r.ok() {
-        ref t.fatal("session.bi: {r.status()}\n{r.out}");
-        return;
+    for name in ["session", "portal"] {
+        let maybe = rt.sub(ref c, t, name);
+        if maybe == null { continue; }
+        var s = maybe;
+        let dir = rt.tempDir(ref c);
+        let List<str> env = ["BI_DBUS_DIR={dir}", "BI_BIC={c.bic}", "BI_EXAMPLE={c.root}/examples/screencast/main.bi"];
+        let r = rt.bicRun(c, "{c.tests}/dbus", [], "{name}.bi", [], env);
+        if !r.ok() {
+            ref s.fatal("{name}.bi: {r.status()}\n{r.out}");
+        } else if r.out.startsWith("skip: ") {
+            ref s.skip(r.out.trim());
+        } else {
+            let want = rt.readText("{c.tests}/dbus/{name}.out") ?? "";
+            if r.out != want { ref s.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
+        }
+        rt.endSub(ref c, ref t, ref s);
     }
-    if r.out.startsWith("skip: ") {
-        ref t.skip(r.out.trim());
-        return;
-    }
-    let want = rt.readText("{c.tests}/dbus/session.out") ?? "";
-    if r.out != want { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
 }
 
 // ---------------------------------------------------------------- X11
@@ -262,7 +269,7 @@ fn testX11(ref rt.Ctx c, ref rt.T t) {
 // The D-Bus and X11 programs, and the ScreenCast example, build for every
 // target, as the ones in run/ do.
 fn testDbusX11CrossBuilds(ref rt.Ctx c, ref rt.T t) {
-    for f in ["{c.tests}/dbus/session.bi", "{c.tests}/x11/capture.bi", "{c.root}/examples/screencast/main.bi"] {
+    for f in ["{c.tests}/dbus/session.bi", "{c.tests}/dbus/portal.bi", "{c.tests}/x11/capture.bi", "{c.root}/examples/screencast/main.bi"] {
         for target in ["windows", "darwin"] {
             if rt.crossBuild(ref c, ref t, f, target) == null { return; }
         }
