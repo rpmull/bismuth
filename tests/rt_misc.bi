@@ -3,6 +3,7 @@
 
 import std.os;
 import rt;
+import rt_bin;
 
 // ---------------------------------------------------------------- arenas
 
@@ -104,6 +105,67 @@ fn testSqliteCrossBuilds(ref rt.Ctx c, ref rt.T t) {
         if rt.crossBuild(ref c, ref t, f, target) == null { return; }
     }
     rt.crossBuild(ref c, ref t, f, "linux", "arm64");
+}
+
+// The SQLite bic builds from third_party/sqlite (with the machine's C
+// compiler) and links into programs that call sqlite.useBundled: the
+// programs in run/ pass with it in place of the system's library, which
+// BISMUTH_LIBSQLITE hides, and the executables import no libsqlite3.
+fn testSqliteBundled(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code");
+        return;
+    }
+    if c.goos != "linux" {
+        ref t.skip("bundled C libraries are linked into Linux executables only so far");
+        return;
+    }
+    let cc = os.env("CC") ?? "";
+    if rt.lookPath(cc != "" ? cc : "cc") == null {
+        ref t.skip("no C compiler");
+        return;
+    }
+    var env = List<str>();
+    ref env.push("BISMUTH_LIBSQLITE=/nonexistent/libsqlite3.so");
+    let dir = rt.tempDir(ref c);
+    let exe = "{dir}/bundled";
+    if !rt.build(c, ref t, [], "{c.tests}/sqlite/bundled.bi", exe) { return; }
+    checkBundled(ref t, exe, dir, env, "{c.tests}/sqlite/bundled.out");
+    for name in ["sqlite_basics", "sqlite_tx", "wiki_sqlite"] {
+        let src = rt.readText("{c.tests}/run/{name}.bi") ?? "";
+        // sqlite.useBundled() first thing in main
+        let at = src.find("fn main()") ?? -1;
+        let brace = at < 0 ? -1 : (src.sub(at, src.len()).find("\{\n") ?? -1);
+        if brace < 0 {
+            ref t.errorf("run/{name}.bi: no main");
+            continue;
+        }
+        let cut = at + brace + 2;
+        let prog = "{src.sub(0, cut)}    sqlite.useBundled();\n{src.sub(cut, src.len())}";
+        let file = "{dir}/{name}.bi";
+        if !rt.writeText(ref t, file, prog) { return; }
+        let out = "{dir}/{name}";
+        if !rt.build(c, ref t, [], file, out) { return; }
+        checkBundled(ref t, out, dir, env, "{c.tests}/run/{name}.out");
+    }
+}
+
+fn checkBundled(ref rt.T t, str exe, str dir, view List<str> env, str want) {
+    var cm = rt.cmd([exe]);
+    cm.dir = dir;
+    cm.env = env.clone();
+    let r = rt.combined(cm);
+    let w = rt.readText(want) ?? "";
+    if !r.ok() || r.out != w { ref t.errorf("{exe}: {r.status()}\n--- got\n{r.out}--- want\n{w}"); }
+    let img = rt.readBytes(exe) ?? List<u8>();
+    let ef = rt_bin.parseElf(img);
+    if ef.err != "" {
+        ref t.errorf("{exe}: {ef.err}");
+        return;
+    }
+    for l in rt_bin.elfDyn(img, ef, rt_bin.DT_NEEDED) {
+        if l.contains("sqlite") { ref t.errorf("{exe} needs {l}"); }
+    }
 }
 
 // ---------------------------------------------------------------- TLS

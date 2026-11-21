@@ -58,7 +58,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
-| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
+| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time, or built into the program with `useBundled()`: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
@@ -1159,7 +1159,29 @@ the system's SQLite when a program first opens a database:
 on macOS, `winsqlite3.dll` (System32, Windows 10 and 11) or a `sqlite3.dll`
 on the search path on Windows; `BISMUTH_LIBSQLITE` names another file.
 Without one, `open` returns `SqlError` with code `UNAVAILABLE` (-1) and
-`available()` is false. There is no bundled C and nothing to build.
+`available()` is false.
+
+**Bundled.** A program that calls `sqlite.useBundled()` (before its first
+`open`) has SQLite built in and needs no `libsqlite3` where it runs: bic
+compiles the amalgamation in `third_party/sqlite` (3.54.1) with the build
+machine's C compiler, once (the object is cached, see
+[c-interop.md](c-interop.md#static-c-libraries)), and links it statically.
+The call is what links it in: programs that don't make it keep loading the
+system's library and need no C compiler to build. The bundled SQLite is
+built with `SQLITE_THREADSAFE=1`, FTS5, R*Tree, the math functions and
+column metadata, without loadable extensions, and `BISMUTH_LIBSQLITE` is
+ignored. This is on Linux (x86-64 and arm64); on Windows and macOS
+`useBundled()` keeps the system's SQLite (`winsqlite3.dll`,
+`libsqlite3.dylib`), which every installation has, until bic links COFF
+and Mach-O objects.
+
+```bismuth
+fn main() : void ! sqlite.SqlError {
+    sqlite.useBundled();
+    let db = sqlite.open("app.db")?;
+    print(sqlite.version());   // 3.54.1
+}
+```
 
 ```bismuth
 import std.db.sqlite;

@@ -19,7 +19,8 @@
 //
 //   rt_run.bi       TestRun (tests/run/*.bi against .out), TestErrors
 //                   (tests/errors/*.bi and their "// error:" lines)
-//   rt_misc.bi      arenas, SQLite and TLS (certificates by openssl)
+//   rt_misc.bi      arenas, SQLite (system and bundled) and TLS
+//                   (certificates by openssl)
 //   rt_cabi.bi      C structs by value both ways, C++ vtables, Win64 under
 //                   Wine; C function pointers (x86-64, arm64 under qemu)
 //   rt_cinterop.bi  examples/particles: libraries per target, bindings,
@@ -166,7 +167,7 @@ fn tests() : List<str> {
             "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
             "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestUIFrameGPU", "TestUIDrawGPU",
             "TestSelfHost", "TestSelfHostExpectations",
-            "TestSqliteNoLib", "TestSqliteCrossBuilds",
+            "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
             "TestTLS", "TestTLSCrossBuilds"] {
         ref l.push(n);
@@ -180,6 +181,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestArenaSliceStale" { rt_misc.testArenaSliceStale(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
+    else if name == "TestSqliteBundled" { rt_misc.testSqliteBundled(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
     else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
     else if name == "TestCStructCallbacks" { rt_cabi.testCStructCallbacks(ref c, ref t); }

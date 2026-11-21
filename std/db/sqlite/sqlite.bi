@@ -4,6 +4,12 @@
 // need it only when they open a database. BISMUTH_LIBSQLITE names another
 // file. Without a library, open returns SqlError with code UNAVAILABLE.
 //
+// A program that calls useBundled() instead has SQLite built in: bic
+// compiles the amalgamation in third_party/sqlite with the build machine's
+// C compiler (once; the object is cached) and links it statically, so the
+// executable needs no libsqlite3 (Linux; Windows and macOS keep the
+// SQLite every installation ships).
+//
 //   let db = sqlite.open("game.db")?;
 //   db.exec("create table if not exists scores (name text, points int)")?;
 //   db.exec("insert into scores values (?, ?)", "ryan", 1200)?;
@@ -268,6 +274,32 @@ fn api() : *Api ! SqlError unsafe {
                 core.atomicStore(mem.addr(cell[0]), 2);
             }
             continue;
+        }
+        core.sleepRaw(100000);
+    }
+}
+
+// useBundled makes the program use the SQLite linked into it rather than
+// load the system's library, and links that SQLite in: calling it anywhere
+// in a program is what makes bic build and link third_party/sqlite (on
+// Linux; on Windows and macOS it keeps the system's SQLite, which every
+// installation has). Call it before the first open; once a library is in
+// use it changes nothing.
+fn useBundled() unsafe {
+    let cell = apiCell();
+    loop {
+        let st = core.atomicLoad(mem.addr(cell[0]));
+        if st == 2 { return; }
+        if (st == 0 || st == 3) && core.atomicCas(mem.addr(cell[0]), st, 1) {
+            let a = bundledApi();
+            if mem.isNull(a) {
+                // not bundled on this OS: load the system's library
+                core.atomicStore(mem.addr(cell[0]), 0);
+                return;
+            }
+            cell[1] = core.bitcast<int>(a);
+            core.atomicStore(mem.addr(cell[0]), 2);
+            return;
         }
         core.sleepRaw(100000);
     }
