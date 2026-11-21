@@ -1,0 +1,16 @@
+run outside the SCM: ok
+query missing: ok
+exists: ok
+query EventLog: ok
+sendControl range: ok
+bad name: ok
+install: ok
+installed stopped: ok
+start: ok
+running: ok
+custom control: ok
+stop: ok
+stopped: ok
+exit code: ok
+seen: ok
+uninstall: ok
