@@ -46,7 +46,7 @@ fn computeAttrs(ref opt.Ctx c) {
     var cyclic = List<bool>();
     var ais = List<alias.Info>();
     for fi in fs { ref cyclic.push(hasCycle(c.m.funcs[fi])); }
-    for fi in fs { ref ais.push(alias.newInfo(c, c.m.funcs[fi])); }
+    ais = aliasInfos(c, fs);
     var changed = true;
     while changed {
         changed = false;
@@ -215,14 +215,12 @@ fn globalDCE(ref opt.Ctx c) : bool {
         i += 1;
     }
     while work.len() > 0 {
-        let s = work[work.len() - 1];
-        ref work.pop();
+        let s = (ref work.pop()) ?? "";
         let fi = byName.get(s);
         if fi < 0 { continue; }
         for b in c.m.funcs[fi].blocks {
             for v in c.m.funcs[fi].bValues[b] {
-                let sym = c.m.funcs[fi].vSym[v];
-                if sym != "" { mark(ref used, ref work, sym); }
+                if c.m.funcs[fi].vSym[v].len() > 0 { mark(ref used, ref work, c.m.funcs[fi].vSym[v]); }
             }
         }
     }
@@ -245,7 +243,7 @@ fn globalDCE(ref opt.Ctx c) : bool {
 fn mark(ref util.StrMap used, ref List<str> work, view str s) {
     if used.get(s) < 0 {
         ref used.put(s, 1);
-        ref work.push("{s}");
+        ref work.push(s);
     }
 }
 
@@ -357,6 +355,38 @@ fn graph(ref opt.Ctx c) : Graph {
 
 // inlineModule inlines calls bottom-up over the call graph according to a
 // cost model (Go's Inline).
+// InfoJob is one function's alias analysis, made by aliasInfos.
+struct InfoJob {
+    int fi;
+    List<alias.Info> out;
+}
+
+// aliasInfos analyzes functions fs (indexes into c.m.funcs), on every core
+// unless the passes are traced or verified; the result is the same either
+// way, in the order of fs.
+fn aliasInfos(view opt.Ctx c, view List<int> fs) : List<alias.Info> {
+    var jobs = List<InfoJob>.withCapacity(fs.len());
+    for fi in fs { ref jobs.push(InfoJob { fi: fi, out: List<alias.Info>() }); }
+    if c.trace || c.verify || jobs.len() < 2 {
+        var k = 0;
+        while k < jobs.len() {
+            ref jobs[k].out.push(alias.newInfo(c, c.m.funcs[jobs[k].fi]));
+            k += 1;
+        }
+    } else {
+        parallel for j in ref jobs {
+            ref j.out.push(alias.newInfo(c, c.m.funcs[j.fi]));
+        }
+    }
+    var ais = List<alias.Info>.withCapacity(fs.len());
+    var k = 0;
+    while k < jobs.len() {
+        ref ais.push(mem.take(jobs[k].out[0]));
+        k += 1;
+    }
+    ais
+}
+
 fn inlineModule(ref opt.Ctx c) : bool {
     ref c.refresh();
     if !c.hasAttrs { computeAttrs(ref c); }
