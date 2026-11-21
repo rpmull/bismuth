@@ -1160,10 +1160,16 @@ fn convCheck(ref lower.Lower L, int v, int from, int to, int display) {
     var cond = -1;
     let vt = L.vtype(v);
     if ir.isFloat(vt) {
-        let lf = ref L.fconst(vt, f64(lo));
-        let hf = ref L.fconst(vt, lexpr.uintToF64(hi));
-        let c1 = lstmt.fcmp(ref L, ir.PRED_FGE, v, lf);
-        let c2 = lstmt.fcmp(ref L, ir.PRED_FLE, v, hf);
+        // the value truncates toward zero, so it fits while lo - 1 < v <
+        // hi + 1. hi + 1 is a power of two (exact); lo - 1 is exact for
+        // the small types, and for i64 (or i32 in f32) no float lies
+        // between lo - 1 and lo, so v >= lo is the same test
+        let lo1 = f64(lo) - 1.0;
+        let exact = lo1 != f64(lo) && (vt != ir.F32 || f64(f32(lo1)) == lo1);
+        let lf = ref L.fconst(vt, if exact { lo1 } else { f64(lo) });
+        let hf = ref L.fconst(vt, lexpr.uintToF64(hi) + 1.0);
+        let c1 = lstmt.fcmp(ref L, if exact { ir.PRED_FGT } else { ir.PRED_FGE }, v, lf);
+        let c2 = lstmt.fcmp(ref L, ir.PRED_FLT, v, hf);
         let inr = ref L.emit2(ir.OP_AND, ir.I1, c1, c2);
         cond = ref L.emit1(ir.OP_NOT, ir.I1, inr);
     } else {
@@ -1300,6 +1306,8 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
         ilo = types.intLo(k);
         let h = types.intHi(k);
         ihi = if h == -1 { 9223372036854775807 } else { h };
+        // from a float, u64's top is 2^64 - 1 (all bits set)
+        if h == -1 && ir.isFloat(L.vtype(v)) { ihi = -1; }
     } else {
         lo = core.bitcast<f64>(-4503599627370497);
         hi = core.bitcast<f64>(9218868437227405311);
@@ -1313,22 +1321,39 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
     if isF || ir.isFloat(vt) {
         var fv = v;
         if !ir.isFloat(vt) { fv = lexpr.numCast(ref L, v, from, types.K_F64); } else if vt == ir.F32 { fv = ref L.emit1(ir.OP_FPEXT, ir.F64, v); }
-        if !isF {
-            lo = f64(ilo);
-            hi = f64(ihi);
+        // below is !(fv >= lo), so NaN counts as below: check refuses it
+        // and clamp gives the low bound
+        let lc = ref L.fconst(ir.F64, if isF { lo } else { f64(ilo) });
+        let ge = lstmt.fcmp(ref L, ir.PRED_FGE, fv, lc);
+        below = ref L.emit1(ir.OP_NOT, ir.I1, ge);
+        if isF {
+            let hc = ref L.fconst(ir.F64, hi);
+            above = lstmt.fcmp(ref L, ir.PRED_FGT, fv, hc);
+            if b == "clamp" {
+                let lc2 = ref L.fconst(ir.F64, lo);
+                let c1 = ref L.emit3(ir.OP_SELECT, ir.F64, below, lc2, fv);
+                let hc2 = ref L.fconst(ir.F64, hi);
+                let c2 = ref L.emit3(ir.OP_SELECT, ir.F64, above, hc2, c1);
+                return scal(lexpr.numCast(ref L, c2, types.K_F64, nb));
+            }
+            inner = lexpr.numCast(ref L, fv, types.K_F64, nb);
+        } else {
+            // to an integer: values truncate, so fv fits while it is below
+            // hi + 1 (2^63 for int and 2^64 for u64, both exact, where
+            // f64(hi) itself rounds up past the top)
+            let hc = ref L.fconst(ir.F64, lexpr.uintToF64(ihi) + 1.0);
+            above = lstmt.fcmp(ref L, ir.PRED_FGE, fv, hc);
+            // converted only in range: out-of-range values convert as lo
+            let out = ref L.emit2(ir.OP_OR, ir.I1, below, above);
+            let lc2 = ref L.fconst(ir.F64, f64(ilo));
+            let safe = ref L.emit3(ir.OP_SELECT, ir.F64, out, lc2, fv);
+            let conv = lexpr.numCast(ref L, safe, types.K_F64, nb);
+            if b == "clamp" {
+                let hv = ref L.iconst(tst, ihi);
+                return scal(ref L.emit3(ir.OP_SELECT, tst, above, hv, conv));
+            }
+            inner = conv;
         }
-        let lc = ref L.fconst(ir.F64, lo);
-        below = lstmt.fcmp(ref L, ir.PRED_FLT, fv, lc);
-        let hc = ref L.fconst(ir.F64, hi);
-        above = lstmt.fcmp(ref L, ir.PRED_FGT, fv, hc);
-        if b == "clamp" {
-            let lc2 = ref L.fconst(ir.F64, lo);
-            let c1 = ref L.emit3(ir.OP_SELECT, ir.F64, below, lc2, fv);
-            let hc2 = ref L.fconst(ir.F64, hi);
-            let c2 = ref L.emit3(ir.OP_SELECT, ir.F64, above, hc2, c1);
-            return scal(lexpr.numCast(ref L, c2, types.K_F64, nb));
-        }
-        inner = lexpr.numCast(ref L, fv, types.K_F64, nb);
     } else {
         let w = lstmt.toI64(ref L, v, from);
         if L.c.ty.isSigned(from) || !L.c.ty.isInt(from) {
