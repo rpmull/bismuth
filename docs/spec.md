@@ -307,7 +307,7 @@ struct GpuLight {
 }
 ```
 
-A packed struct can be read straight from bytes with `PlayerState.fromBytes(buf)?` and written with `state.bytes()`. Neither call allocates.
+A packed struct can be read straight from bytes with `PlayerState.fromBytes(buf)?` and written with `state.bytes()`. Neither call allocates. `fromBytes` returns `DecodeError.TooShort` for too few bytes and `DecodeError.BadData` when a field's bytes are not a value of its type: a `bool` other than 0 or 1, an enum tag no variant has, or a ranged value outside its range.
 
 ### Enums
 
