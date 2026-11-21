@@ -1,0 +1,52 @@
+curve25519-sha256 ssh-ed25519: 21 of 21 cipher suites
+curve25519-sha256 ecdsa-sha2-nistp256: 21 of 21 cipher suites
+curve25519-sha256 rsa-sha2-512: 21 of 21 cipher suites
+curve25519-sha256 rsa-sha2-256: 21 of 21 cipher suites
+curve25519-sha256 ssh-rsa: 21 of 21 cipher suites
+curve25519-sha256@libssh.org ssh-ed25519: 21 of 21 cipher suites
+curve25519-sha256@libssh.org ecdsa-sha2-nistp256: 21 of 21 cipher suites
+curve25519-sha256@libssh.org rsa-sha2-512: 21 of 21 cipher suites
+curve25519-sha256@libssh.org rsa-sha2-256: 21 of 21 cipher suites
+curve25519-sha256@libssh.org ssh-rsa: 21 of 21 cipher suites
+ecdh-sha2-nistp256 ssh-ed25519: 21 of 21 cipher suites
+ecdh-sha2-nistp256 ecdsa-sha2-nistp256: 21 of 21 cipher suites
+ecdh-sha2-nistp256 rsa-sha2-512: 21 of 21 cipher suites
+ecdh-sha2-nistp256 rsa-sha2-256: 21 of 21 cipher suites
+ecdh-sha2-nistp256 ssh-rsa: 21 of 21 cipher suites
+trusted host key true server SSH-2.0-Bismuth_1.0
+untrusted host key: ssh: host key: ecdsa-sha2-nistp256 key SHA256:vytC3x/iZRTOOd/Tc7xCzcKCHn0xkBBSpeEUkzLe/0Y of 127.0.0.1 was not accepted
+none: false methods password,publickey,keyboard-interactive banner welcome
+wrong password: false
+keyboard-interactive: true, as ryan
+publickey ssh-ed25519: true (server-sig-algs 5)
+publickey ecdsa-sha2-nistp256: true (server-sig-algs 5)
+publickey ssh-rsa: true (server-sig-algs 5)
+unknown key: false
+before authentication: ssh: authentication: not authenticated
+cat: hello over ssh status 0
+err: out to stdout err to stderr status 7 success false
+kill: status -1 signal TERM
+big: 10000000 bytes, intact true
+cat 6000000: 6000000 bytes back, intact true
+terminal:
+  pty true xterm-256color 120x40 lang=C.UTF-8
+  size 100x30
+  echo one
+  signal INT
+  echo bye
+  exit 3
+subsystem: SUBSYSTEM DATA
+second exec: ssh: refused: exec echo twice
+forbidden direct-tcpip: ssh: channel open refused (1): refused
+after rekey: still here
+rekeyed every 100 kB: 3000000 bytes intact true
+local forward: echo ping 0
+local forward: echo ping 1
+local forward: echo ping 2
+direct-tcpip: echo direct
+remote forward port chosen true
+remote forward: echo remote 0
+remote forward: echo remote 1
+cancelled forward: closed
+sleep: ssh: timed out
+after close: ssh: closed
