@@ -1,6 +1,4 @@
 listener reuseAddr true reusePort false rcvbuf>=64k true sndbuf>=32k true
-reusePort: both on one port true flag true
-taken port without it fails: true
 client local port as asked true noDelay false ttl 17
 accepted: noDelay true keepAlive true params KeepAlive { idle: 30.0s, interval: 5.0s, count: 4 } linger 2.0s
 peer is the client's port true
