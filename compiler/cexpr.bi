@@ -582,6 +582,88 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
     }
 }
 
+// scopeDepth is how many scopes out from the current one local s was
+// declared (-1 when it is not visible from here).
+fn scopeDepth(view checker.Checker c, int s) : int {
+    var sc = c.scope;
+    var d = 0;
+    while sc >= 0 {
+        if c.scSyms[sc].get(c.syName[s]) == s { return d; }
+        if sc == c.scParent[sc] { break; }
+        sc = c.scParent[sc];
+        d += 1;
+    }
+    -1
+}
+
+// holdsType reports whether a value of type t can hold a value of type
+// want: t itself, or through fields, elements, payloads and pointers (a
+// List<T> holds T through its data pointer).
+fn holdsType(ref checker.Checker c, int t, int want, int depth) : bool {
+    if t < 0 || depth > 8 { return false; }
+    if t == want { return true; }
+    let k = c.ty.kind[t];
+    // function types are not all interned: compare them by what they are
+    if k == types.T_FUNC { return c.ty.kind[want] == types.T_FUNC && c.typeStr(t) == c.typeStr(want); }
+    if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT {
+        return holdsType(ref c, c.ty.elem[t], want, depth + 1);
+    }
+    if k == types.T_STRUCT {
+        // an instance's fields are filled in when it is first resolved
+        ref c.resolveStruct(t);
+        let fs = c.ty.sFields[c.ty.info[t]];
+        for f in fs {
+            if holdsType(ref c, c.ty.fType[f], want, depth + 1) { return true; }
+        }
+        return false;
+    }
+    if k == types.T_ENUM {
+        let vs = c.ty.eVariants[c.ty.info[t]];
+        for v in vs {
+            let fs = c.ty.vFields[v];
+            for f in fs {
+                if holdsType(ref c, c.ty.fType[f], want, depth + 1) { return true; }
+            }
+        }
+    }
+    false
+}
+
+// storeCheck rejects storing a lambda e (or a local holding one) into the
+// variable root, of type into (by assignment or a mutating method call),
+// when the lambda captures a local declared in a scope inside root's and
+// into can hold it: lambdas capture by reference, so the stored lambda
+// would read the local after its scope ended (a loop body's local, shared
+// by every lambda stored from it).
+fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
+    if e < 0 || root < 0 || c.cur < 0 || c.syKind[root] != checker.S_VAR { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 { return; }
+    let k = c.tr.kind[x];
+    if k == ast.N_NAME {
+        let s = c.nSym[x];
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
+            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
+            if l > 0 { storeCheck(ref c, l - 1, root, at, into); }
+        }
+        return;
+    }
+    if k != ast.N_LAMBDA { return; }
+    let ctx = c.nRef3[x];
+    if ctx < 0 || !holdsType(ref c, into, c.nT[x], 0) { return; }
+    let dr = scopeDepth(c, root);
+    if dr < 0 { return; }
+    for s in c.cxCaptures[ctx] {
+        if c.syCtx[s] != c.cur { continue; }
+        let ds = scopeDepth(c, s);
+        if ds >= 0 && ds < dr {
+            let n = c.syName[s];
+            ref c.errf(at, "this lambda captures {n} by reference and is stored in {c.syName[root]}, which outlives {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+            return;
+        }
+    }
+}
+
 // coerceReturn coerces a returned value to the function's return type.
 fn coerceReturn(ref checker.Checker c, int e, int ret) {
     escapeCheck(ref c, e, e);
@@ -1158,7 +1240,12 @@ fn pickSlot(ref checker.Checker c, int xt, int ix) : int {
 }
 
 fn checkIntArg(ref checker.Checker c, int e) {
-    let t = check(ref c, e, types.K_I64);
+    var t = check(ref c, e, types.K_I64);
+    if t == types.K_UINT {
+        // an untyped constant expression (N - 1 for a const N) is an int
+        setLitType(ref c, e, types.K_I64);
+        t = types.K_I64;
+    }
     if !c.ty.isInt(t) {
         ref c.errf(e, "index must be an integer, got {c.typeStr(t)}");
         return;
