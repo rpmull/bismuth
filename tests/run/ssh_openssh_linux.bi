@@ -140,7 +140,7 @@ fn interop(ref Run r, str dir, str sshd, str sshBin, str sftpBin, str keygen) : 
     let ignored3 = fs.write("{dir}/authorized_keys", auth);
     let user = sh(["id", "-un"]);
     let port = freePort();
-    let config = "Port {port}\nListenAddress 127.0.0.1\nHostKey {dir}/host_ed25519\nHostKey {dir}/host_ecdsa\nHostKey {dir}/host_rsa\nPidFile {dir}/sshd.pid\nAuthorizedKeysFile {dir}/authorized_keys\nStrictModes no\nUsePAM no\nPermitRootLogin yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSubsystem sftp internal-sftp\nAllowTcpForwarding yes\nAcceptEnv LC_TEST\nLogLevel ERROR\n";
+    let config = "Port {port}\nListenAddress 127.0.0.1\nHostKey {dir}/host_ed25519\nHostKey {dir}/host_ecdsa\nHostKey {dir}/host_rsa\nPidFile {dir}/sshd.pid\nAuthorizedKeysFile {dir}/authorized_keys\nStrictModes no\nUsePAM no\nPermitRootLogin yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSubsystem sftp internal-sftp\nAllowTcpForwarding yes\nAcceptEnv LC_TEST\nRekeyLimit 1M\nClientAliveInterval 1\nLogLevel ERROR\n";
     let ignored4 = fs.write("{dir}/sshd_config", config);
     let ignored5 = process.run(["mkdir", "-p", "/run/sshd"]);
     let child = match process.start([sshd, "-D", "-e", "-f", "{dir}/sshd_config"], process.Options { stdout: .discard, stderr: .discard }) {
@@ -317,8 +317,9 @@ fn againstSshd(ref Run r, str dir, int port, str user) : void ! TestError {
     await c.cancelRemoteForward("127.0.0.1", rport)?;
     check(ref r, true, "sshd: cancel-tcpip-forward");
 
-    // keepalives keep a quiet connection, and rekeying
-    let quiet = sleep(500.ms);
+    // keepalives both ways keep a quiet connection (sshd asks every
+    // second), and rekeying (sshd also rekeys after every 1 MB)
+    let quiet = sleep(2500.ms);
     await c.rekey()?;
     check(ref r, (await c.exec("echo alive")?).stdout == "alive\n", "sshd: alive after quiet keepalives and a rekey");
     let small = await ssh.connect(addr, ssh.Config { checkHostKey: trust, rekeyBytes: 200000 })?;
@@ -448,12 +449,14 @@ fn againstOpenssh(ref Run r, str dir, str sshBin, str sftpBin, str user) : void 
     var List<str> catArgv = [sshBin];
     ref catArgv.append(base);
     ref catArgv.append(key);
+    // OpenSSH rekeys every 64 kB here: key exchanges this server did not start
+    ref catArgv.append(["-o", "RekeyLimit=64K"]);
     ref catArgv.append(["{user}@127.0.0.1", "cat"]);
-    let input = "line\n".repeat(20000);
+    let input = "line\n".repeat(200000);
     match process.start(catArgv, process.Options { stdin: .pipe, stdout: .pipe, stderr: .pipe }) {
         Ok(child) => {
             let out = child.output(input);
-            check(ref r, out.isOk() && out.unwrap().stdout == input, "ssh -> server: 100 kB through cat");
+            check(ref r, out.isOk() && out.unwrap().stdout == input, "ssh -> server: 1 MB through cat, rekeyed by ssh");
         },
         Err(e) => check(ref r, false, "ssh -> server: cat"),
     }

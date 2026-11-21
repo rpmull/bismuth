@@ -18,6 +18,7 @@ const LOCAL_WINDOW = 4194304;
 const LOCAL_MAX_PACKET = 32768;
 const WINDOW_ADJUST_AT = 1048576;
 const MAX_DATA = 32768;          // the largest data packet this side sends
+const MAX_CHANNELS = 1024;       // open at once on one connection
 
 // ChanState is one channel's state, under the connection's sync.
 struct ChanState {
@@ -711,8 +712,11 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
             },
         };
         let (p, n) = sp;
+        if n > ch[0].lwin {
+            core.syncUnlock(c[0].sync);
+            return SshError.Protocol("channel {id}: {n} bytes of data with {ch[0].lwin} left in its window");
+        }
         ch[0].lwin -= n;
-        if ch[0].lwin < 0 { ch[0].lwin = 0; }
         if !ch[0].closeOut {
             if t == MSG_CHANNEL_DATA {
                 ref ch[0].out.push(p, n);
@@ -859,7 +863,7 @@ fn onChannelOpen(*Core c, ref Reader r) : void ! SshError unsafe {
     let sender = ref r.uint32()?;
     let win = ref r.uint32()?;
     let maxp = ref r.uint32()?;
-    let refused = c[0].server ? serverChannelOpen(c, kind, sender, win, maxp, ref r)? : clientChannelOpen(c, kind, sender, win, maxp, ref r)?;
+    let refused = channelsFull(c) ? OPEN_RESOURCE_SHORTAGE : c[0].server ? serverChannelOpen(c, kind, sender, win, maxp, ref r)? : clientChannelOpen(c, kind, sender, win, maxp, ref r)?;
     if refused != 0 {
         var w = Writer.msg(MSG_CHANNEL_OPEN_FAILURE);
         ref w.uint32(sender);
@@ -868,6 +872,16 @@ fn onChannelOpen(*Core c, ref Reader r) : void ! SshError unsafe {
         ref w.text("");
         sendFromReader(c, w)?;
     }
+}
+
+// channelsFull reports whether the peer has as many channels open as it
+// may (sync not held).
+fn channelsFull(*Core c) : bool unsafe {
+    core.syncLock(c[0].sync);
+    var n = 0;
+    for i in 0..c[0].chans.len() { if c[0].chans[i].state != CH_FREE { n += 1; } }
+    core.syncUnlock(c[0].sync);
+    n >= MAX_CHANNELS
 }
 
 // acceptChannel makes a channel the peer opened (sync not held) and
