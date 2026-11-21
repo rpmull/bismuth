@@ -167,7 +167,7 @@ fn tests() : List<str> {
             "TestSelfHost", "TestSelfHostExpectations",
             "TestSqliteNoLib", "TestSqliteCrossBuilds",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
-            "TestTLS", "TestTLSCrossBuilds",
+            "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
             "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
         ref l.push(n);
     }
@@ -182,6 +182,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
     else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
+    else if name == "TestQUICInterop" { rt_misc.testQUICInterop(ref c, ref t); }
     else if name == "TestDbus" { rt_misc.testDbus(ref c, ref t); }
     else if name == "TestX11" { rt_misc.testX11(ref c, ref t); }
     else if name == "TestDbusX11CrossBuilds" { rt_misc.testDbusX11CrossBuilds(ref c, ref t); }

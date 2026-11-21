@@ -1,0 +1,23 @@
+== a streaming server
+GET /hello: 200 text/plain; charset=utf-8 "hello GET ryan over HTTP/3"
+HEAD /hello: 200 content-length 24 body 0 bytes
+GET /nowhere: 404 "nothing at /nowhere"
+GET /headers: x-one=1 host=localhost:port connection=-
+== streaming bodies
+PUT /echo, 1 MB in 20 pieces: 200, echoed intact true
+GET /big: 200, 2097152 bytes in several reads
+== 40 requests at once
+answered correctly: 40 of 40
+== WebTransport
+bidirectional stream echoed intact: true
+unidirectional answer: "uni got: one way"
+datagram room: true
+datagrams echoed: 3 of 3
+server-opened stream: "from the server, room lobby"
+server: client answered "thanks"
+/elsewhere: no WebTransport endpoint there
+== an http.Server's routes over HTTP/3
+GET /users/42: 200 application/json {"id": "42"}
+POST /upload: 201 stored 10 bytes
+DELETE /users/42: 405 allow GET, HEAD
+WebTransport, a server without it: not supported: WebTransport (the server does not offer it)

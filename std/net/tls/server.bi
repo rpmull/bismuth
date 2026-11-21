@@ -26,6 +26,8 @@ struct ClientHelloMsg {
     bool hasPointFormats = false;
     bool uncompressedPoints = false;
     bool earlyData = false;
+    List<u8> quicParams = List<u8>();
+    bool hasQuicParams = false;
 }
 
 fn parseClientHello(ref Conn c, view List<u8> msg) : ClientHelloMsg ! net.NetError unsafe {
@@ -103,6 +105,9 @@ fn parseClientHello(ref Conn c, view List<u8> msg) : ClientHelloMsg ! net.NetErr
                 ch.uncompressedPoints = (ref d.vec8()).contains(0);
             } else if typ == EXT_EARLY_DATA {
                 ch.earlyData = true;
+            } else if typ == EXT_QUIC_TRANSPORT_PARAMETERS {
+                ch.quicParams = ref d.bytes(d.left());
+                ch.hasQuicParams = true;
             } else if typ == EXT_PRE_SHARED_KEY {
                 // not resumed (no tickets are issued); it must come last
                 if !ex.isEmpty() { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "pre_shared_key is not the last extension"); }
@@ -188,6 +193,13 @@ fn serverHandshake(ref Conn c, view ServerOptions o) : void ! net.NetError unsaf
     let maxV = versionNumber(o.maxVersion);
     let minV = versionNumber(o.minVersion);
     c.serverName = ch.serverName;
+    if c.quicMode {
+        // QUIC is TLS 1.3 only, without the compatibility mode (RFC 9001 4.2, 8.4)
+        if !ch.versions.contains(VERSION_13) || maxV < VERSION_13 { return ref c.fail(ALERT_PROTOCOL_VERSION, "the client does not offer TLS 1.3"); }
+        if ch.sid.len() != 0 { return ref c.fail(ALERT_ILLEGAL_PARAMETER, "a legacy_session_id in a QUIC ClientHello"); }
+        if !ch.hasQuicParams { return ref c.fail(ALERT_MISSING_EXTENSION, "the client sent no QUIC transport parameters"); }
+        c.quicPeerParams = ch.quicParams;
+    }
     if ch.versions.contains(VERSION_13) && maxV >= VERSION_13 {
         return ref server13(ref c, o, ch, msg);
     }
@@ -261,7 +273,7 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     let scheme = pickScheme(ck.key, ch.schemes, true, true);
     if scheme < 0 { return ref c.fail(ALERT_HANDSHAKE_FAILURE, "the client accepts no signature this server's key makes"); }
     let alpn = chooseAlpn(o, ch);
-    if alpn == null { return ref c.fail(ALERT_NO_APPLICATION_PROTOCOL, "the client offers no ALPN protocol this server speaks"); }
+    if alpn == null || (c.quicMode && alpn == "") { return ref c.fail(ALERT_NO_APPLICATION_PROTOCOL, "the client offers no ALPN protocol this server speaks"); }
     c.alpn = alpn;
 
     var tr = Buf.new();
@@ -310,8 +322,8 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     let th = hashBuf(h, tr);
     let cHs = deriveSecret(h, sched.handshakeSecret, "c hs traffic", th);
     let sHs = deriveSecret(h, sched.handshakeSecret, "s hs traffic", th);
-    ref c.setWriteKey(cipher13(s, sHs));
-    ref c.setReadKey(cipher13(s, cHs))?;
+    ref c.useWriteSecret(s, sHs);
+    ref c.useReadSecret(s, cHs)?;
     // early data is never accepted (no tickets are issued): skip what a
     // client sends with a ticket from another server for this name
     if ch.earlyData { c.skipEarly = 131072; }
@@ -326,10 +338,14 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
         ref ee.close16(l);
         ref ee.close16(a);
     }
-    if ch.recordLimit > 0 {
+    if ch.recordLimit > 0 && !c.quicMode {
         ref ee.put16(EXT_RECORD_SIZE_LIMIT);
         ref ee.put16(2);
         ref ee.put16(MAX_PLAIN + 1);
+    }
+    if c.quicMode {
+        ref ee.put16(EXT_QUIC_TRANSPORT_PARAMETERS);
+        ref ee.vec16(c.quicLocalParams);
     }
     ref ee.close16(ex);
     let eeMsg = message(HS_ENCRYPTED_EXTENSIONS, ee);
@@ -370,7 +386,7 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     let th2 = hashBuf(h, tr);
     let cAp = deriveSecret(h, sched.masterSecret, "c ap traffic", th2);
     let sAp = deriveSecret(h, sched.masterSecret, "s ap traffic", th2);
-    ref c.setWriteKey(cipher13(s, sAp));
+    ref c.useWriteSecret(s, sAp);
 
     // the client's flight
     if askCert {
@@ -394,7 +410,7 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     let want = finishedData(h, cHs, hashBuf(h, tr));
     var fr = bodyOf(cf);
     if !crypto.constantTimeEqual(want, ref fr.bytes(cf.len() - 4)) { return ref c.fail(ALERT_DECRYPT_ERROR, "the client's Finished does not verify"); }
-    ref c.setReadKey(cipher13(s, cAp))?;
+    ref c.useReadSecret(s, cAp)?;
     c.readSecret = cAp;
     c.writeSecret = sAp;
 }

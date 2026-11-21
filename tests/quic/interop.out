@@ -1,0 +1,18 @@
+== this client, aioquic server
+this client: TLS_CHACHA20_POLY1305_SHA256: stream echoed intact true, datagram "ping from bismuth"
+this client: TLS_AES_128_GCM_SHA256: stream echoed intact true, datagram "ping from bismuth"
+this client: TLS_AES_256_GCM_SHA384: stream echoed intact true, datagram "ping from bismuth"
+== aioquic client, this server
+aioquic client: stream echoed intact True, datagram b'ping from aioquic'
+this server: TLS_CHACHA20_POLY1305_SHA256 alpn echo, echoed 300000 bytes and a datagram of 17; then closed by the peer's application: code 0
+with Retry: aioquic client: stream echoed intact True, datagram b'ping from aioquic'
+this server: TLS_CHACHA20_POLY1305_SHA256 alpn echo, echoed 300000 bytes and a datagram of 17; then closed by the peer's application: code 0
+== this HTTP/3 client, aioquic's HTTP/3 server
+GET /index.html: 200 text/plain "aioquic h3: GET /index.html, 0 bytes"
+POST /upload: 200 "aioquic h3: POST /upload, 50000 bytes"
+WebTransport: stream echoed "bidi from bismuth", datagram "datagram from bismuth"
+== aioquic's HTTP/3 client, this HTTP/3 server
+aioquic h3 client: GET /hello: 200 b'this server: GET /hello name=aioquic'
+aioquic h3 client: POST /echo of 100000 bytes: 200, 100000 bytes back
+aioquic h3 client: WebTransport CONNECT: 200
+aioquic h3 client: WebTransport stream echoed b'bidi from aioquic', datagram b'datagram from aioquic'

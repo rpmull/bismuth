@@ -19,6 +19,8 @@
 @link("ws2_32") @cname("getaddrinfo") extern c fn wsGetaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32;
 @link("ws2_32") @cname("freeaddrinfo") extern c fn c_freeaddrinfo(*u8 res);
 
+const SO_SNDBUF = 4097;
+const SO_RCVBUF = 4098;
 const SOL_SOCKET = 65535;
 // SO_EXCLUSIVEADDRUSE: Windows already rebinds ports in TIME_WAIT, which is
 // what SO_REUSEADDR asks for elsewhere; its own SO_REUSEADDR would let a
@@ -142,8 +144,6 @@ fn saSetFamily(*u8 sa, i32 family, int len) unsafe { mem.cast<u16>(sa)[0] = u16.
 
 // socket options (sockopt.bi)
 const SO_REUSEPORT = -1;     // none on Windows
-const SO_SNDBUF = 4097;
-const SO_RCVBUF = 4098;
 const SO_LINGER = 128;
 const TCP_KEEPIDLE = 3;      // TCP_KEEPALIVE (Windows 10 1709 and later)
 const TCP_KEEPINTVL = 17;
