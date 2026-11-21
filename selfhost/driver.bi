@@ -14,6 +14,8 @@ import minstall.bicinstall;
 import mbe.arm64_emit;
 import mbe.arm64_isel;
 import dlls;
+import mlsp.server as lspserver;
+import compat;
 import app;
 import stdpack;
 import version;
@@ -353,10 +355,7 @@ fn main() {
     if cmd == "bindgen" { os.exit(bindgen.bindgenMain(rest)); }
     if cmd == "fmt" { os.exit(srcfmt.fmtMain(rest)); }
     if cmd == "install" || cmd == "uninstall" || cmd == "upgrade" { os.exit(bicinstall.installMain(cmd, rest)); }
-    if cmd == "lsp" {
-        ew("bic lsp: not ported yet\n");
-        os.exit(2);
-    }
+    if cmd == "lsp" { os.exit(lspserver.lspMain(rest, "")); }
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         print("bic {version.VERSION}");
         bicinstall.printInstalled(version.VERSION);
@@ -605,7 +604,7 @@ fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, vie
         if e != "" { return e; }
     } else {
         if fs.writeBytes(path, img).isErr() { return "open {path}: cannot write"; }
-        match fs.setExecutable(path) { Ok(_) => {}, Err(_) => {} }
+        compat.setExecutable(path);
     }
     if af.signIdentity != "" {
         let e = app.codesign(path, af.signIdentity);
@@ -792,3 +791,4 @@ fn ew(view str s) {
         core.writeAll(2, core.strData(s), core.strLen(s));
     }
 }
+

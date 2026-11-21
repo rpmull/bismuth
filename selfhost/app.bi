@@ -3,6 +3,7 @@
 // The packaging flags are plain values in AppFlags; functions return what
 // backend.Options needs, and errors as strings ("" for none).
 
+import compat;
 import std.io.fs;
 import std.os.process;
 import micon.icon;
@@ -256,7 +257,7 @@ fn writeBundle(view List<u8> img, view str path, view bundle.Bundle b) : str {
         if !mkdirAll(full.sub(0, d)) { return "mkdir {full.sub(0, d)}: cannot create"; }
         if fs.writeBytes(full, files.data[i]).isErr() { return "open {full}: cannot write"; }
         if p.len() > 15 && p.sub(0, 15) == "Contents/MacOS/" {
-            if fs.setExecutable(full).isErr() { return "chmod {full}: failed"; }
+            if !compat.setExecutable(full) { return "chmod {full}: failed"; }
         }
         i += 1;
     }

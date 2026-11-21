@@ -101,6 +101,7 @@ fn escape(ref StrBuf b, view str s) {
         if c == 92 { ref b.write("\\\\"); }
         else if c == 34 { ref b.write("\\\""); }
         else if c == 123 { ref b.write("\\\{"); }
+        else if c == 125 { ref b.write("\\}"); }
         else if c == 10 { ref b.write("\\n"); }
         else if c == 9 { ref b.write("\\t"); }
         else if c == 13 { ref b.write("\\r"); }
