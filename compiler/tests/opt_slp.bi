@@ -134,6 +134,156 @@ b0:
 \}
 ";
 
+// kl: acc.xy kept in phis across a loop (as promote leaves a struct's
+// fields): acc -= q[i].xy * s, stored back after the loop. The phis become
+// one F32X2 phi, the exit stores one F32X2 store.
+// km: the same, with acc.y also stored in the loop (a lane used outside
+// the tree: extracted from the vector phi).
+const SLP_LOOPS = "func @kl(ptr, ptr, i64, f32) void noinline \{
+b0:
+  v0:ptr = Param [0]
+  v1:ptr = Param [1]
+  v2:i64 = Param [2]
+  v3:f32 = Param [3]
+  v4:i64 = Const [4]
+  v5:ptr = PtrAdd v0 v4
+  v6:f32 = Load v0
+  v7:f32 = Load v5
+  v8:i64 = Const [0]
+  v9:i1 = ICmp [slt] v8 v2
+  If v9 -> b1 b3
+b1: <- b0 b1
+  v10:i64 = Phi v8 v24
+  v11:f32 = Phi v6 v21
+  v12:f32 = Phi v7 v22
+  v13:i64 = Const [3]
+  v14:i64 = Shl v10 v13
+  v15:ptr = PtrAdd v1 v14
+  v16:ptr = PtrAdd v15 v4
+  v17:f32 = Load v15
+  v18:f32 = Load v16
+  v19:f32 = FMul v17 v3
+  v20:f32 = FMul v18 v3
+  v21:f32 = FSub v11 v19
+  v22:f32 = FSub v12 v20
+  v23:i64 = Const [1]
+  v24:i64 = Add v10 v23
+  v25:i1 = ICmp [slt] v24 v2
+  If v25 -> b1 b2
+b2: <- b1
+  v26:void = Store v0 v21
+  v27:void = Store v5 v22
+  Plain -> b3
+b3: <- b0 b2
+  Ret
+\}
+func @km(ptr, ptr, i64, f32) void noinline \{
+b0:
+  v0:ptr = Param [0]
+  v1:ptr = Param [1]
+  v2:i64 = Param [2]
+  v3:f32 = Param [3]
+  v4:i64 = Const [4]
+  v5:ptr = PtrAdd v0 v4
+  v6:f32 = Load v0
+  v7:f32 = Load v5
+  v8:i64 = Const [0]
+  v9:i1 = ICmp [slt] v8 v2
+  If v9 -> b1 b3
+b1: <- b0 b1
+  v10:i64 = Phi v8 v24
+  v11:f32 = Phi v6 v21
+  v12:f32 = Phi v7 v22
+  v13:i64 = Const [3]
+  v14:i64 = Shl v10 v13
+  v15:ptr = PtrAdd v1 v14
+  v16:ptr = PtrAdd v15 v4
+  v17:f32 = Load v15
+  v18:f32 = Load v16
+  v19:f32 = FMul v17 v3
+  v20:f32 = FMul v18 v3
+  v21:f32 = FSub v11 v19
+  v22:f32 = FSub v12 v20
+  v28:void = Store v16 v12
+  v23:i64 = Const [1]
+  v24:i64 = Add v10 v23
+  v25:i1 = ICmp [slt] v24 v2
+  If v25 -> b1 b2
+b2: <- b1
+  v26:void = Store v0 v21
+  v27:void = Store v5 v22
+  Plain -> b3
+b3: <- b0 b2
+  Ret
+\}
+";
+
+// loopMain fills p (2 floats) and q (8 pairs) from its argument, runs kl
+// and km for n = its argument (0..8) and returns a checksum of memory.
+fn loopMain() : str {
+    var sb = StrBuf.new();
+    ref sb.write("func @main(i64) i64 \{\nb0:\n  v0:i64 = Param [0]\n  v1:ptr = Alloca [16, 16]\n  v2:ptr = Alloca [64, 16]\n  v3:f32 = SIToFP v0\n");
+    var n = 4;
+    var k = 0;
+    while k < 18 {
+        let buf = if k < 2 { 1 } else { 2 };
+        let off = if k < 2 { 4 * k } else { 4 * (k - 2) };
+        ref sb.write("  v{n}:i64 = Const [{off}]\n  v{n + 1}:f32 = Const [{k * 3 - 11}.375]\n  v{n + 2}:f32 = FMul v3 v{n + 1}\n");
+        ref sb.write("  v{n + 3}:ptr = PtrAdd v{buf} v{n}\n  v{n + 4}:void = Store v{n + 3} v{n + 2}\n");
+        n += 5;
+        k += 1;
+    }
+    ref sb.write("  v{n}:f32 = Const [0.625]\n");
+    ref sb.write("  v{n + 1}:void = Call @kl (ptr, ptr, i64, f32) void v1 v2 v0 v{n}\n");
+    ref sb.write("  v{n + 2}:void = Call @km (ptr, ptr, i64, f32) void v1 v2 v0 v{n}\n");
+    var acc = 0;
+    n += 3;
+    for buf in [1, 2] {
+        let words = if buf == 1 { 2 } else { 8 };
+        k = 0;
+        while k < words {
+            ref sb.write("  v{n}:i64 = Const [{8 * k}]\n  v{n + 1}:ptr = PtrAdd v{buf} v{n}\n  v{n + 2}:i64 = Load v{n + 1}\n");
+            ref sb.write("  v{n + 3}:i64 = Const [3]\n  v{n + 4}:i64 = Mul v{acc} v{n + 3}\n  v{n + 5}:i64 = Xor v{n + 4} v{n + 2}\n");
+            acc = n + 5;
+            n += 6;
+            k += 1;
+        }
+    }
+    ref sb.write("  Ret v{acc}\n\}\n");
+    sb.str()
+}
+
+fn phisOf(view ir.Func f, int t) : int {
+    var n = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_PHI && f.vType[v] == t { n += 1; }
+        }
+    }
+    n
+}
+
+// TestSLPLoopPhis: phis of a promoted struct become one vector phi, the
+// stores after the loop one vector store, and a lane used elsewhere in the
+// loop is extracted; memory after running matches the scalar code.
+fn TestSLPLoopPhis(ref t.T t) {
+    let src = "entry @main\n{SLP_LOOPS}{loopMain()}";
+    let before = parse.parseModule(src);
+    let m = h.runPasses(ref t, src, ["slp", "dce"]);
+    if t.failed() { return; }
+    for name in ["kl", "km"] {
+        let k = h.fnOf(m, name);
+        if phisOf(k, ir.F32X2) != 1 || phisOf(k, ir.F32) != 0 || storesOf(k, ir.F32X2) != 1 {
+            ref t.errorf("{name}: want one F32X2 phi and one F32X2 store after the loop:\n{h.funcText(m, k)}");
+        }
+    }
+    let kl = h.fnOf(m, "kl");
+    if opt.countOps(kl, [ir.OP_VEXTRACT]) != 0 { ref t.errorf("kl: nothing to extract:\n{h.funcText(m, kl)}"); }
+    for x in [0, 1, 2, 3, 5, 8] {
+        if !h.sameBehaviour(ref t, before, m, "main", [x]) { return; }
+    }
+}
+
 // slpMain is a driver: it fills buffers from its argument, runs the
 // kernels and returns a checksum of the memory and results.
 fn slpMain() : str {
@@ -315,12 +465,14 @@ b0:
 fn register(ref t.Suite s) {
     ref s.add("TestSLPKernels");
     ref s.add("TestSLPPipeline");
+    ref s.add("TestSLPLoopPhis");
     ref s.add("TestVectorIRRoundTrip");
 }
 
 fn run(str name, ref t.T tt) : bool {
     if name == "TestSLPKernels" { TestSLPKernels(ref tt); return true; }
     if name == "TestSLPPipeline" { TestSLPPipeline(ref tt); return true; }
+    if name == "TestSLPLoopPhis" { TestSLPLoopPhis(ref tt); return true; }
     if name == "TestVectorIRRoundTrip" { TestVectorIRRoundTrip(ref tt); return true; }
     false
 }

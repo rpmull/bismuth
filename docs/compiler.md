@@ -182,8 +182,11 @@ Passes that matter most for library-heavy code:
   x86-64 (`opt.Ctx.vectorize`; the driver turns it off for arm64). Seeds
   are float stores to consecutive offsets from one pointer (four `f32`s
   become an `f32x4`, two an `f32x2`, two `f64`s an `f64x2`; a `vec3`'s
-  x and y pack and z stays scalar) and the two alike operands of one
-  scalar op (the `x*x` and `y*y` of a dot product). From a seed the tree
+  x and y pack and z stays scalar), loop phis that start from such loads
+  (a struct's fields promote keeps in registers across a loop: they
+  become one vector phi, built before the loop, and lanes used only
+  after the loop are extracted at its exit) and the two alike operands
+  of one scalar op (the `x*x` and `y*y` of a dot product). From a seed the tree
   grows through ops that are the same in every lane; its leaves are
   consecutive loads (one vector load), one scalar in every lane (a splat),
   lanes of a vector made earlier, or a build. Nothing is reassociated, so

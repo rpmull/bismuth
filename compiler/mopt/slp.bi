@@ -3,13 +3,16 @@
 //
 // Seeds are groups of stores of one float type to consecutive offsets
 // from one base (four F32s become an F32X4, two F32s an F32X2, two F64s
-// an F64X2; the z of a vec3 stays scalar), and pairs of isomorphic
+// an F64X2; the z of a vec3 stays scalar), groups of loop phis that start
+// from such loads (struct fields kept in registers across a loop by
+// promote: the phis become one vector phi, made before the loop and
+// updated by the tree of their back-edge values), and pairs of isomorphic
 // operands of one scalar op (the x*x and y*y of a dot product: the two
 // lanes are computed as a vector, extracted and combined as before). From
 // a seed's lanes the tree grows through ops that are the same in every
 // lane; its leaves are consecutive loads (one vector load), one scalar in
 // every lane (VSplat), lanes of a vector made earlier (that vector), or
-// anything else (VBuild).
+// anything else (VBuild), or the seed's phis (the vector phi).
 //
 // Every lane computes exactly what the scalar code did, in the same
 // order: nothing is reassociated, so results are bit-identical. A vector
@@ -36,6 +39,7 @@ const K_LOAD = 1;
 const K_SPLAT = 2;
 const K_BUILD = 3;
 const K_VEC = 4;
+const K_PHI = 5;
 
 const MAX_DEPTH = 12;
 const MAX_NODES = 64;
@@ -59,13 +63,17 @@ struct Tree {
     // scalar -> OP/LOAD node computing it, and its lane
     util.IntMap laneNode;
     util.IntMap laneIdx;
+    // a phi seed's phis, and the index of the back edge among their block's
+    // predecessors
+    List<int> phis;
+    int back;
     bool ok;
 }
 
 fn newTree() : Tree {
     Tree {
         kind: List<int>(), vt: List<int>(), op: List<int>(), lanes: List<List<int>>(), kids: List<List<int>>(),
-        anchor: List<int>(), vec: List<int>(), blk: List<int>(), memo: util.StrMap.new(), laneNode: util.IntMap.new(), laneIdx: util.IntMap.new(), ok: true,
+        anchor: List<int>(), vec: List<int>(), blk: List<int>(), memo: util.StrMap.new(), laneNode: util.IntMap.new(), laneIdx: util.IntMap.new(), phis: List<int>(), back: -1, ok: true,
     }
 }
 
@@ -102,14 +110,23 @@ fn slpPass(view opt.Ctx c, ref ir.Func f) : bool {
     var bk = newBlk(f);
     var changed = false;
     let bs = f.blocks;
-    for b in bs {
-        var tries = 0;
-        while tries < MAX_TRIES {
-            if !slpOnce(c, ref f, ai, bk, b, ref tries) { break; }
-            changed = true;
-            opt.dce(ref f);
-            bk = newBlk(f);
+    // a second round when the first changed something: a loop's vectors
+    // make seeds of the stores after it (lanes extracted at its exit)
+    var round = 0;
+    while round < 2 {
+        var again = false;
+        for b in bs {
+            var tries = 0;
+            while tries < MAX_TRIES {
+                if !slpOnce(c, ref f, ai, bk, b, ref tries) { break; }
+                again = true;
+                opt.dce(ref f);
+                bk = newBlk(f);
+            }
         }
+        if !again { break; }
+        changed = true;
+        round += 1;
     }
     changed
 }
@@ -177,9 +194,59 @@ fn slpOnce(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
             if tries > MAX_TRIES { return false; }
             var lanes = List<int>();
             for s in group { ref lanes.push(storedFloat(c, f, s)); }
-            if attempt(c, ref f, ai, bk, b, lanes, group) { return true; }
+            if attempt(c, ref f, ai, bk, b, lanes, group, List<int>()) { return true; }
         }
         k += 1;
+    }
+    // phi seeds: phis of a loop header b jumps back to, started from float
+    // loads at consecutive offsets; the lanes are their values from b
+    for h in f.bSuccs[b] {
+        if f.bPreds[h].len() != 2 || f.bPreds[h][0] == f.bPreds[h][1] { continue; }
+        let bi = f.predIndex(h, b);
+        let ei = 1 - bi;
+        var ps = List<int>();
+        var pBase = List<int>();
+        var pOff = List<int>();
+        for v in f.bValues[h] {
+            if f.vOp[v] != ir.OP_PHI { break; }
+            let x = f.vArgs[v][ei];
+            if !ir.isFloat(f.vType[v]) || f.vOp[x] != ir.OP_LOAD { continue; }
+            var off = 0;
+            ref pBase.push(baseOff(f, f.vArgs[x][0], ref off));
+            ref pOff.push(off);
+            ref ps.push(v);
+        }
+        var pk = 0;
+        while pk < ps.len() {
+            let t = f.vType[ps[pk]];
+            let es = ir.size(t);
+            var widths = List<int>();
+            if t == ir.F32 { ref widths.push(4); }
+            ref widths.push(2);
+            for w in widths {
+                var phis = List<int>();
+                ref phis.push(ps[pk]);
+                var j = 1;
+                while j < w {
+                    var q = -1;
+                    var i = 0;
+                    while i < ps.len() {
+                        if pBase[i] == pBase[pk] && pOff[i] == pOff[pk] + j * es && f.vType[ps[i]] == t { q = ps[i]; }
+                        i += 1;
+                    }
+                    if q < 0 { break; }
+                    ref phis.push(q);
+                    j += 1;
+                }
+                if phis.len() != w { continue; }
+                tries += 1;
+                if tries > MAX_TRIES { return false; }
+                var lanes = List<int>();
+                for p in phis { ref lanes.push(f.vArgs[p][bi]); }
+                if attempt(c, ref f, ai, bk, b, lanes, List<int>(), phis) { return true; }
+            }
+            pk += 1;
+        }
     }
     // operand-pair seeds: op(a, b) with a and b alike
     for v in f.bValues[b] {
@@ -191,7 +258,7 @@ fn slpOnce(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
         if a0 == a1 || f.vOp[a0] != f.vOp[a1] || !vectorizable(f.vOp[a0]) || f.vBlock[a0] != b || f.vBlock[a1] != b || f.vType[a0] != f.vType[a1] { continue; }
         tries += 1;
         if tries > MAX_TRIES { return false; }
-        if attempt(c, ref f, ai, bk, b, opt.list2(a0, a1), List<int>()) { return true; }
+        if attempt(c, ref f, ai, bk, b, opt.list2(a0, a1), List<int>(), List<int>()) { return true; }
     }
     false
 }
@@ -265,6 +332,16 @@ fn build(ref Tree tr, ref ir.Func f, view Blk bk, view List<int> lanes, int dept
             tr.vec[k] = src;
             return k;
         }
+    }
+    // the seed's phis: the vector phi
+    if tr.phis.len() == n {
+        var all = true;
+        var i = 0;
+        while i < n {
+            if lanes[i] != tr.phis[i] { all = false; }
+            i += 1;
+        }
+        if all { return addNode(ref tr, K_PHI, vt, 0, lanes, f.vBlock[lanes[0]]); }
     }
     // distinct values of one block, none already in the tree
     var inBlock = true;
@@ -393,7 +470,7 @@ fn orderOf(view Tree tr, view Blk bk, int k) : int { bk.rpo[tr.blk[k]] * 1073741
 fn internalUse(view Tree tr, view ir.Func f, view Blk bk, view List<bool> kept, view List<int> group, int u) : bool {
     let k = tr.laneNode.get(u);
     if k >= 0 && tr.kind[k] == K_OP && !kept[u] { return true; }
-    if inList(group, u) { return true; }
+    if inList(group, u) || inList(tr.phis, u) { return true; }
     // a bitcast only the seed stores use
     if f.vOp[u] == ir.OP_BITCAST && bk.u.controlUsers(u).len() == 0 {
         for w in bk.u.valueUsers(u) {
@@ -406,8 +483,10 @@ fn internalUse(view Tree tr, view ir.Func f, view Blk bk, view List<bool> kept, 
 
 // attempt vectorizes the tree of lanes (stored by group, when it is a
 // store seed) if it is legal and pays.
-fn attempt(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b, view List<int> lanes, view List<int> group) : bool {
+fn attempt(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b, view List<int> lanes, view List<int> group, view List<int> phis) : bool {
     var tr = newTree();
+    for p in phis { ref tr.phis.push(p); }
+    if phis.len() > 0 { tr.back = f.predIndex(f.vBlock[phis[0]], b); }
     let root = build(ref tr, ref f, bk, lanes, 0, b);
     if !tr.ok { return false; }
     if group.len() == 0 && tr.kind[root] != K_OP { return false; }
@@ -496,7 +575,7 @@ fn attempt(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
                 let x = tr.lanes[k][i];
                 if kept[x] {
                     gain -= 1;
-                } else if i > 0 && usedOutside(tr, f, bk, kept, group, x) {
+                } else if i > 0 && usedOutside(tr, f, bk, kept, group, x) && exitBlock(tr, f, bk, kept, group, x, tr.blk[k]) < 0 {
                     gain -= 1;
                 }
                 i += 1;
@@ -508,6 +587,14 @@ fn attempt(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
         } else if kind == K_BUILD {
             // constants come from one pool load
             gain -= if allConst(f, tr.lanes[k]) { 1 } else { n - 1 };
+        } else if kind == K_PHI {
+            // the start vector is built before the loop; lanes used outside
+            // the tree are extracted in it
+            var i = 1;
+            while i < n {
+                if usedOutside(tr, f, bk, kept, group, tr.lanes[k][i]) { gain -= 1; }
+                i += 1;
+            }
         } else {
             // the extracts this replaces may die
             var i = 1;
@@ -551,6 +638,22 @@ fn usedOutside(view Tree tr, view ir.Func f, view Blk bk, view List<bool> kept, 
     false
 }
 
+// exitBlock is the block other than b holding every use of x outside the
+// tree when b is its only predecessor (a loop's exit: a lane used only
+// after the loop is extracted there, once), else -1.
+fn exitBlock(view Tree tr, view ir.Func f, view Blk bk, view List<bool> kept, view List<int> group, int x, int b) : int {
+    if bk.u.controlUsers(x).len() > 0 { return -1; }
+    var ub = -1;
+    for u in bk.u.valueUsers(x) {
+        if internalUse(tr, f, bk, kept, group, u) { continue; }
+        let w = f.vBlock[u];
+        if w == b || f.vOp[u] == ir.OP_PHI || (ub >= 0 && w != ub) { return -1; }
+        ub = w;
+    }
+    if ub < 0 || f.bPreds[ub].len() != 1 || f.bPreds[ub][0] != b { return -1; }
+    ub
+}
+
 // transform makes the tree's vectors, extracts lanes used outside it and
 // replaces the seed stores by one vector store.
 fn transform(ref ir.Func f, ref Tree tr, view Blk bk, int b, view List<bool> kept, view List<int> group, int last) {
@@ -569,6 +672,40 @@ fn transform(ref ir.Func f, ref Tree tr, view Blk bk, int b, view List<bool> kep
             order[j] = k;
         }
         k += 1;
+    }
+    // a phi seed's vector phi, started from a build of the phis' values
+    // from outside the loop (at the end of that predecessor); its back-edge
+    // value is the root's vector, set once made
+    var vphi = -1;
+    if tr.phis.len() > 0 {
+        k = 0;
+        while k < tr.kind.len() && tr.kind[k] != K_PHI { k += 1; }
+        let h = tr.blk[k];
+        let ei = 1 - tr.back;
+        let e = f.bPreds[h][ei];
+        var init = List<int>();
+        for p in tr.phis { ref init.push(f.vArgs[p][ei]); }
+        let iv = ref f.newValue(ir.OP_VBUILD, tr.vt[k], init);
+        f.vPos[iv] = f.vPos[tr.phis[0]];
+        ref f.insertAt(e, f.bValues[e].len(), iv);
+        var pargs = List<int>();
+        for _ in f.bPreds[h] { ref pargs.push(iv); }
+        vphi = ref f.newValue(ir.OP_PHI, tr.vt[k], pargs);
+        f.vPos[vphi] = f.vPos[tr.phis[0]];
+        ref f.insertAt(h, f.numPhis(h), vphi);
+        tr.vec[k] = vphi;
+        var i = tr.phis.len() - 1;
+        while i >= 0 {
+            let x = tr.phis[i];
+            if usedOutside(tr, f, bk, kept, group, x) {
+                let ex = ref f.newValue1(ir.OP_VEXTRACT, ir.elemType(tr.vt[k]), vphi);
+                f.vAuxInt[ex] = i;
+                f.vPos[ex] = f.vPos[x];
+                ref f.insertAt(h, f.numPhis(h), ex);
+                replaceOutside(ref f, tr, bk, kept, group, x, ex);
+            }
+            i -= 1;
+        }
     }
     for n in order {
         let anchor = tr.anchor[n];
@@ -592,12 +729,18 @@ fn transform(ref ir.Func f, ref Tree tr, view Blk bk, int b, view List<bool> kep
                 let e = ref f.newValue1(ir.OP_VEXTRACT, ir.elemType(tr.vt[n]), v);
                 f.vAuxInt[e] = i;
                 f.vPos[e] = f.vPos[x];
-                ref f.insertAt(tr.blk[n], f.index(v) + 1, e);
+                let ub = exitBlock(tr, f, bk, kept, group, x, tr.blk[n]);
+                if ub >= 0 {
+                    ref f.insertAt(ub, f.numPhis(ub), e);
+                } else {
+                    ref f.insertAt(tr.blk[n], f.index(v) + 1, e);
+                }
                 replaceOutside(ref f, tr, bk, kept, group, x, e);
             }
             i -= 1;
         }
     }
+    if vphi >= 0 { ref f.setArg(vphi, tr.back, tr.vec[0]); }
     if group.len() > 0 {
         // the root is node 0; a leaf root (a splat, a build, an earlier
         // vector) is made after the last store

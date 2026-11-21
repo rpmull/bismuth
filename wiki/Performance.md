@@ -139,9 +139,9 @@ The reasoning, from measurements:
 
 ## What's not there yet
 
-- **Loop vectorization**: the SLP vectorizer packs the fields of one
-  value (`vec4` arithmetic becomes `addps`), but loops over arrays of
-  scalars still run one element per iteration, and arm64 has no NEON
+- **Wider loop vectorization**: counted loops over float lists get a
+  vector body, but reductions stay scalar (bit-identical results), the
+  vector body is not unrolled or interleaved, and arm64 has no NEON
   lowering yet.
 - **arm64 peephole work**: magic-number division, `madd`/shifted-operand
   folding, `ldp`/`stp` pairing, `cbz`/`tbz`.
