@@ -85,7 +85,14 @@ fn buildPath(ref List<Certificate> path, view List<Certificate> pool, view Roots
     for r in roots.certs {
         if !bytesEqual(r.subject.raw, cert.issuer.raw) { continue; }
         if !keyIdsAgree(cert, r) { continue; }
-        match checkSignature(cert, r) {
+        let key = match anchorKey(r) {
+            Ok(k) => k,
+            Err(e) => {
+                last = e;
+                continue;
+            },
+        };
+        match checkSignatureWith(cert, key) {
             Ok(v) => {},
             Err(e) => {
                 last = e;
@@ -166,11 +173,43 @@ fn allowsPurpose(view Certificate c, Purpose purpose) : bool {
 }
 
 // checkSignature checks that issuer's key signed c.
-fn checkSignature(view Certificate c, view Certificate issuer) : void ! X509Error {
-    let key = issuer.publicKey()?;
+fn checkSignature(view Certificate c, view Certificate issuer) : void ! X509Error { checkSignatureWith(c, issuer.publicKey()?) }
+
+fn checkSignatureWith(view Certificate c, view crypto.PublicKey key) : void ! X509Error {
     if !verifySignature(key, c.sigAlg, c.sigParams, c.tbs, c.signature, true)? {
         return X509Error.BadSignature(c.subject.str());
     }
+}
+
+// anchorKey is a trust anchor's public key, decoded once per process: an
+// RSA key's Montgomery constants take a fraction of a millisecond, which
+// every handshake would pay again. Up to 1024 keys are kept.
+fn anchorKey(view Certificate c) : crypto.PublicKey ! X509Error unsafe {
+    let cell = mem.cast<int>(core.static<[4]int>("x509.anchorkeys"));
+    loop {
+        let st = core.atomicLoad(mem.addr(cell[0]));
+        if st == 2 { break; }
+        if st == 0 && core.atomicCas(mem.addr(cell[0]), 0, 1) {
+            let p = mem.alloc<Mutex<Map<str, crypto.PublicKey>>>(1);
+            mem.write(p, 0, Mutex<Map<str, crypto.PublicKey>>.new(Map<str, crypto.PublicKey>.new()));
+            cell[1] = core.bitcast<int>(p);
+            core.atomicStore(mem.addr(cell[0]), 2);
+            break;
+        }
+        core.sleepRaw(1000);
+    }
+    let cache = mem.cast<Mutex<Map<str, crypto.PublicKey>>>(core.bitcast<*u8>(cell[1]));
+    let id = core.strFromBytes(c.spki.asSlice().data(), c.spki.len());
+    var crypto.PublicKey? found = null;
+    cache[0].lock((ref Map<str, crypto.PublicKey> m) => { found = m.get(id); });
+    let have = found;
+    if have != null { return have; }
+    let key = c.publicKey()?;
+    cache[0].lock((ref Map<str, crypto.PublicKey> m) => {
+        if m.len() >= 1024 { ref m.clear(); }
+        ref m.set(id, key);
+    });
+    key
 }
 
 // verifySignature checks a signature made with one of the X.509
