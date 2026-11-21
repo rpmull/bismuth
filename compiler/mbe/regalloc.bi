@@ -864,8 +864,12 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
     a.spilled
 }
 
-fn spillMov(int t, view mir.Opnd a, view mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
-    var ins = mir.mk(mir.M_MOV, 8, a, b);
+// spillSize is the size of r's spill slot and of the moves to and from
+// it: 16 for a vector (movups), else 8.
+fn spillSize(view mir.MFunc mf, int r) : int { if r < mf.wide.len() && mf.wide[r] { 16 } else { 8 } }
+
+fn spillMov(int sz, view mir.Opnd a, view mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
+    var ins = mir.mk(mir.M_MOV, sz, a, b);
     ins.pos = pos;
     ins.id = ref mf.newInstId();
     ins
@@ -876,7 +880,12 @@ fn canFoldSpill(view mir.Inst ins) : bool {
     let op = ins.op;
     if op == mir.M_ALU || op == mir.M_IMUL2 || op == mir.M_CMOV { return ins.a.kind == mir.O_REG; }
     if op == mir.M_MOV { return ins.a.kind == mir.O_REG && ins.sz <= 8; }
-    if op == mir.M_MOVZX || op == mir.M_MOVSX || op == mir.M_CVTSI2S || op == mir.M_CVTTS2SI || op == mir.M_SSEDEF { return true; }
+    if op == mir.M_MOVZX || op == mir.M_MOVSX || op == mir.M_CVTSI2S || op == mir.M_CVTTS2SI { return true; }
+    if op == mir.M_SSEDEF {
+        // scalar forms only: packed ones read 16 aligned bytes
+        let s = ins.sse;
+        return s == insts.SQRTSS || s == insts.SQRTSD || s == insts.CVTSS2SD || s == insts.CVTSD2SS;
+    }
     if op == mir.M_SSE {
         let s = ins.sse;
         return s == insts.ADDSS || s == insts.ADDSD || s == insts.SUBSS || s == insts.SUBSD || s == insts.MULSS || s == insts.MULSD ||
@@ -915,7 +924,8 @@ fn hasStore(view List<mir.Inst> l, int t) : bool {
 fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
     var slotOf = util.IntMap.new();
     for s in spilled {
-        let sl = ref mf.newSlot(8, 8);
+        let w = if mf.wide[s] { 16 } else { 8 };
+        let sl = ref mf.newSlot(w, w);
         ref slotOf.put(s, sl);
         if mf.trackSpills { ref mf.spill.put(s, sl); }
     }
@@ -930,11 +940,11 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
                 let sd = slotOf.get(ins.a.reg) >= 0;
                 let ss = slotOf.get(ins.b.reg) >= 0;
                 if sd && !ss {
-                    ref out.push(spillMovKeep(ins, mir.slotOp(slotOf.get(ins.a.reg), 0), ins.b, ref mf));
+                    ref out.push(spillMovKeep(ins, mir.slotOp(slotOf.get(ins.a.reg), 0), ins.b, spillSize(mf, ins.a.reg), ref mf));
                     continue;
                 }
                 if ss && !sd {
-                    ref out.push(spillMovKeep(ins, ins.a, mir.slotOp(slotOf.get(ins.b.reg), 0), ref mf));
+                    ref out.push(spillMovKeep(ins, ins.a, mir.slotOp(slotOf.get(ins.b.reg), 0), spillSize(mf, ins.b.reg), ref mf));
                     continue;
                 }
             }
@@ -957,13 +967,13 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
                 if slot < 0 { continue; }
                 var t = temps.get(r);
                 if t < 0 {
-                    t = ref mf.newVreg(mf.classOf(r));
+                    t = ref mf.newLike(r);
                     mf.noSpill[t] = true;
                     ref temps.put(r, t);
                 }
                 mir.setReg(ref ins, sl, t);
-                if role & mir.ROLE_USE != 0 && !hasLoad(pre, t) { ref pre.push(spillMov(t, mir.regOp(t), mir.slotOp(slot, 0), ins.pos, ref mf)); }
-                if role & mir.ROLE_DEF != 0 && !hasStore(post, t) { ref post.push(spillMov(t, mir.slotOp(slot, 0), mir.regOp(t), ins.pos, ref mf)); }
+                if role & mir.ROLE_USE != 0 && !hasLoad(pre, t) { ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), ins.pos, ref mf)); }
+                if role & mir.ROLE_DEF != 0 && !hasStore(post, t) { ref post.push(spillMov(spillSize(mf, r), mir.slotOp(slot, 0), mir.regOp(t), ins.pos, ref mf)); }
             }
             for x in pre { ref out.push(x); }
             ref out.push(ins);
@@ -984,10 +994,10 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
             if role & mir.ROLE_DEF != 0 { panic("backend: spilled terminator def {mir.vregString(r)}"); }
             var t = temps.get(r);
             if t < 0 {
-                t = ref mf.newVreg(mf.classOf(r));
+                t = ref mf.newLike(r);
                 mf.noSpill[t] = true;
                 ref temps.put(r, t);
-                ref pre.push(spillMov(t, mir.regOp(t), mir.slotOp(slot, 0), 0, ref mf));
+                ref pre.push(spillMov(spillSize(mf, r), mir.regOp(t), mir.slotOp(slot, 0), 0, ref mf));
             }
             mir.setTermReg(ref term, sl, t);
         }
@@ -999,8 +1009,8 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
 
 // spillMovKeep is the (new) mov a spilled copy becomes, with the copy's
 // position.
-fn spillMovKeep(view mir.Inst ins, view mir.Opnd a, view mir.Opnd b, ref mir.MFunc mf) : mir.Inst {
-    var m = mir.mk(mir.M_MOV, 8, a, b);
+fn spillMovKeep(view mir.Inst ins, view mir.Opnd a, view mir.Opnd b, int sz, ref mir.MFunc mf) : mir.Inst {
+    var m = mir.mk(mir.M_MOV, sz, a, b);
     m.pos = ins.pos;
     m.id = ref mf.newInstId();
     m

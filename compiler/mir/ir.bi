@@ -1,7 +1,10 @@
 // ir: Bismuth's mid-level intermediate representation (a port of
 // compiler/ir/ir.go and util.go): a typed SSA form over machine scalars
 // with explicit memory, as in Go. Aggregates live in memory and are
-// accessed with Load, Store, PtrAdd, Memcpy and Memset. Phi values come
+// accessed with Load, Store, PtrAdd, Memcpy and Memset. The SIMD vector
+// types (F32X2, F32X4, F64X2) are made only by the SLP vectorizer
+// (mopt/slp.bi): the float ops work on them lane by lane, Load and Store
+// move them, VBuild, VSplat and VExtract pack and unpack them. Phi values come
 // first in a block; Phi argument i flows in from predecessor i. Every
 // block ends with one control kind.
 //
@@ -13,7 +16,8 @@
 
 import util;
 
-// machine scalar types
+// machine types: scalars, then the SIMD vector types (lanes of F32 or
+// F64 packed in one value: F32X2 is 8 bytes, F32X4 and F64X2 16)
 const VOID = 0;
 const I1 = 1;
 const I8 = 2;
@@ -23,6 +27,10 @@ const I64 = 5;
 const F32 = 6;
 const F64 = 7;
 const PTR = 8;
+const F32X2 = 9;
+const F32X4 = 10;
+const F64X2 = 11;
+const TYPE_COUNT = 12;
 
 fn typeName(int t) : str {
     match t {
@@ -34,7 +42,11 @@ fn typeName(int t) : str {
         5 => "i64",
         6 => "f32",
         7 => "f64",
-        _ => "ptr",
+        8 => "ptr",
+        9 => "f32x2",
+        10 => "f32x4",
+        11 => "f64x2",
+        _ => "type({t})",
     }
 }
 
@@ -43,13 +55,40 @@ fn size(int t) : int {
     if t == I1 || t == I8 { return 1; }
     if t == I16 { return 2; }
     if t == I32 || t == F32 { return 4; }
-    if t == I64 || t == F64 || t == PTR { return 8; }
+    if t == I64 || t == F64 || t == PTR || t == F32X2 { return 8; }
+    if t == F32X4 || t == F64X2 { return 16; }
     0
 }
 
 fn isInt(int t) : bool { (t >= I1 && t <= I64) || t == PTR }
+// isFloat is true of the scalar float types only; isVec of the vector
+// types, and isFP of both (values that live in floating-point registers).
 fn isFloat(int t) : bool { t == F32 || t == F64 }
+fn isVec(int t) : bool { t >= F32X2 && t <= F64X2 }
+fn isFP(int t) : bool { isFloat(t) || isVec(t) }
 fn bits(int t) : int { size(t) * 8 }
+
+// lanes is the number of lanes of a vector type (1 for a scalar).
+fn lanes(int t) : int {
+    if t == F32X2 || t == F64X2 { return 2; }
+    if t == F32X4 { return 4; }
+    1
+}
+
+// elemType is the lane type of a vector type (t itself for a scalar).
+fn elemType(int t) : int {
+    if t == F32X2 || t == F32X4 { return F32; }
+    if t == F64X2 { return F64; }
+    t
+}
+
+// vecType is the vector type of n lanes of elem (VOID if there is none).
+fn vecType(int elem, int n) : int {
+    if elem == F32 && n == 2 { return F32X2; }
+    if elem == F32 && n == 4 { return F32X4; }
+    if elem == F64 && n == 2 { return F64X2; }
+    VOID
+}
 
 // ops
 const OP_INVALID = 0;
@@ -115,7 +154,13 @@ const OP_COPY = 59;
 // UMulH is the high 64 bits of the unsigned 128-bit product of two i64s
 // (core.mulHi): MUL on x86-64, UMULH on arm64
 const OP_UMULH = 60;
-const OP_COUNT = 61;
+// vector construction and lane access: VBuild packs its scalar arguments
+// (one per lane, in lane order), VSplat copies its scalar to every lane,
+// VExtract reads lane AuxInt of its vector argument
+const OP_VBUILD = 61;
+const OP_VSPLAT = 62;
+const OP_VEXTRACT = 63;
+const OP_COUNT = 64;
 
 fn opName(int o) : str {
     match o {
@@ -180,6 +225,9 @@ fn opName(int o) : str {
         58 => "Phi",
         59 => "Copy",
         60 => "UMulH",
+        61 => "VBuild",
+        62 => "VSplat",
+        63 => "VExtract",
         _ => "Op({o})",
     }
 }

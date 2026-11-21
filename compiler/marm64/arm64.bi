@@ -118,9 +118,16 @@ const REL_GOT_PAGE = 3;
 const REL_GOT_LO12 = 4;
 // REL_CALL26: BL/B's 26-bit word offset to S+A.
 const REL_CALL26 = 5;
+// REL_CONDBR19: B.cond/CBZ/CBNZ's 19-bit word offset to S+A (from C
+// objects).
+const REL_CONDBR19 = 6;
+// REL_TSTBR14: TBZ/TBNZ's 14-bit word offset to S+A.
+const REL_TSTBR14 = 7;
+// REL_ADR_LO21: ADR's 21-bit byte offset to S+A.
+const REL_ADR_LO21 = 8;
 
 fn relocName(int k) : str {
-    let names = ["adr_page", "add_lo12", "ldst_lo12", "got_page", "got_lo12", "call26"];
+    let names = ["adr_page", "add_lo12", "ldst_lo12", "got_page", "got_lo12", "call26", "condbr19", "tstbr14", "adr_lo21"];
     names[k]
 }
 
@@ -161,6 +168,18 @@ fn apply(ref List<u8> code, view Reloc r, int P, int S) : str {
         let d = x - P;
         if (d & 3) != 0 || d < -134217728 || d >= 134217728 { return "arm64: branch to {r.sym} out of range"; }
         w = (w & ~67108863) | ((d >> 2) & 67108863);
+    } else if k == REL_CONDBR19 {
+        let d = x - P;
+        if (d & 3) != 0 || d < -1048576 || d >= 1048576 { return "arm64: conditional branch to {r.sym} out of range"; }
+        w = (w & ~(524287 << 5)) | (((d >> 2) & 524287) << 5);
+    } else if k == REL_TSTBR14 {
+        let d = x - P;
+        if (d & 3) != 0 || d < -32768 || d >= 32768 { return "arm64: test-and-branch to {r.sym} out of range"; }
+        w = (w & ~(16383 << 5)) | (((d >> 2) & 16383) << 5);
+    } else if k == REL_ADR_LO21 {
+        let d = x - P;
+        if d < -1048576 || d >= 1048576 { return "arm64: ADR to {r.sym} out of range"; }
+        w = (w & ~((3 << 29) | (524287 << 5))) | ((d & 3) << 29) | (((d >> 2) & 524287) << 5);
     } else {
         return "arm64: unknown relocation kind {k}";
     }

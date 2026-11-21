@@ -325,7 +325,7 @@ fn unquoteStr(view Parser p, view str q) : str {
 
 fn parseType(view Parser p, view str s) : int {
     var t = 0;
-    while t <= ir.PTR {
+    while t < ir.TYPE_COUNT {
         if ir.typeName(t) == s { return t; }
         t += 1;
     }
@@ -798,12 +798,12 @@ fn parseValueRest(view Parser p, ref ir.Module m, ref ir.Func f, ref Lex l, ref 
         v.pos = parsePos(ref m, l.s.sub(l.i + k + 3, l.s.len()));
         l.s = l.s.sub(0, l.i + k);
     }
-    if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_ICMP || op == ir.OP_FCMP || op == ir.OP_ALLOCA {
+    if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_ICMP || op == ir.OP_FCMP || op == ir.OP_ALLOCA || op == ir.OP_VEXTRACT {
         ref l.expect(p, 91);
         let w = ref l.word();
         if op == ir.OP_CONST {
             if ir.isFloat(v.t) { v.auxFloat = parseFloatText(w); } else { v.auxInt = mustInt(p, w); }
-        } else if op == ir.OP_PARAM {
+        } else if op == ir.OP_PARAM || op == ir.OP_VEXTRACT {
             v.auxInt = mustInt(p, w);
         } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
             let pr = ir.predByName(w);

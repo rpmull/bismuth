@@ -61,6 +61,10 @@ BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
   replacement of aggregates, including mixed-width slots), result-copy
   elision and scalar promotion remove the temporaries in `a + b * dt`, so
   `vec3` code compiles to what hand-written C would.
+- **SIMD for vector math.** The SLP vectorizer packs isomorphic float
+  operations on adjacent fields (`vec2`, `vec4`, the x and y of `vec3`,
+  `mat4 * vec4`, pairs of `f64`) into SSE vectors, with results
+  bit-identical to the scalar code.
 - **Alias facts from `nocapture`.** Stack slots only passed to functions
   that don't keep the pointer stay in registers, which also lets
   bounds-check elimination remove checks in loops (n-body: 231 → 200 ms).
@@ -142,8 +146,10 @@ The reasoning, from measurements:
 
 ## What's not there yet
 
-- **Auto-vectorization**: the optimizer doesn't generate SIMD loops
-  (`vec3`/`vec4` storage is SIMD-friendly, but the loops are scalar).
+- **Wider loop vectorization**: counted loops over float lists get a
+  vector body, but reductions stay scalar (bit-identical results), the
+  vector body is not unrolled or interleaved, and arm64 has no NEON
+  lowering yet.
 - **More arm64 code-generation work**: `ldp`/`stp` for adjacent accesses,
   tail duplication and LSE atomics (magic-number division, `madd` and
   shifted-operand folding and `cbz`/`cbnz` are done).

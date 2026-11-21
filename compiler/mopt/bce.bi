@@ -27,6 +27,8 @@ import mir.analysis;
 import mopt.opt;
 import mopt.cfg;
 import mopt.sccp;
+import mopt.loops;
+import mopt.ssaupdate;
 
 struct Fact {
     int p;
@@ -612,6 +614,7 @@ fn bcePass(view opt.Ctx c, ref ir.Func f) : bool {
         sccp.foldAll(ref f);
         opt.dce(ref f);
     }
+    if versionLoops(c, ref f) { changed = true; }
     changed
 }
 
@@ -651,4 +654,646 @@ fn condKnown(view Prover pr, view ir.Func f, int b, int c, ref bool val) : bool 
         x = pr.dom.idomOf(x);
     }
     false
+}
+
+// ---------------------------------------------------------------- loop versioning
+//
+// versionLoops removes the bounds checks the prover cannot decide from
+// small innermost counted loops by versioning them. In a loop whose
+// induction variable iv starts at `start` and steps by a constant s while
+// it stays below (above) a loop-invariant bound, a check "x <u n" (x >=u
+// n -> panic) whose index changes by a constant on every iteration (x is
+// built from basic induction variables, constants and loop-invariant
+// values with +, -, and * and << by constants) and whose n is
+// loop-invariant holds on every iteration if it holds for the first and
+// the last index. The preheader tests that, and enters a copy of the loop
+// with those checks folded away when it passes, or the unchanged loop
+// (which panics at the same iteration, after the same side effects) when
+// it does not:
+//
+//	ph:   ... ; If (every check holds) -> fast, slow
+//	fast: Plain -> copy of the loop without the checks
+//	slow: Plain -> the original loop
+//
+// The iterations. With s > 0 and the loop staying while X <= hi (X is iv
+// or iv+s, hi = bound-1 for <, bound for <=), iv starts at `start` and
+// every later iteration's iv is at most hi (X = iv+s) or hi+s (X = iv: the
+// test passed on the previous iteration's iv); a check that the test on
+// iv dominates in its own iteration sees at most hi. So a check runs with
+// iv in [start, max(start, hi')], on iterations t = 0..span/s, also for
+// loops that run once or not at all. Decreasing loops are the mirror
+// image. Guards keep the span below 2^40 and iv within [-2^62, 2^62], so
+// iv+s does not wrap (an unsigned exit test also needs 0 <= bound).
+//
+// The index. A basic induction variable p (a header phi adding a constant
+// sp on the back edge) is p0 + sp*t on iteration t, modulo 2^64, so x is
+// x0 + m*t for a constant slope m (|m| <= 2^20): x0 and x(last) come from
+// x's expression with every such p replaced by p0 and by p0 + sp*last.
+// For m >= 0, 0 <= m*t <= m*last < 2^60, so if x0 <=u x(last) (the
+// unsigned sum does not wrap) every index lies in [x0, x(last)] unsigned
+// and x(last) <u n proves the check on every iteration.
+//
+// Checks of versioned loops are marked (VERSIONED in the compare's Aux2)
+// so the slow loop is not versioned again; loops whose checks the prover
+// removes are never versioned. Versioning runs in the last per-function
+// stage (Ctx.versionLoops), not at -Os.
+
+const VERSIONED = 1;
+const VER_MAX_LOOP = 64;
+const VER_MAX_LOOP_O3 = 128;
+const VER_BUDGET = 256;
+const VER_BUDGET_O3 = 768;
+const VER_MAX_CHECKS = 8;
+const VER_MAX_SLOPE = 1048576;
+const VER_LIM = 4611686018427387904;
+const VER_MAX_SPAN = 1099511627776;
+
+// VIv is a loop's counted induction variable: iv starts at start and
+// steps by step; the loop stays while X pred bound (X is iv, or iv+step
+// when onNext), tested in block exitB, whose in-loop successor is stay.
+struct VIv {
+    int iv;
+    int step;
+    int start;
+    int bound;
+    int pred;
+    bool onNext;
+    int exitB;
+    int stay;
+}
+
+// VCheck is a bounds check of a loop to version: the compare cmp is
+// okTruth when x <u n (x <=u n when le) holds; x changes by slope on
+// every iteration.
+struct VCheck {
+    int cmp;
+    int x;
+    int n;
+    bool le;
+    bool okTruth;
+    int slope;
+    bool inIter;
+}
+
+// VRange holds the number of the last iteration a check can run on and
+// its guard, as preheader values: [0] for checks that may run before
+// their iteration's exit test on iv, [1] for checks after it.
+struct VRange {
+    List<bool> done;
+    List<int> trips;
+    List<int> guard;
+}
+
+fn versionLoops(view opt.Ctx c, ref ir.Func f) : bool {
+    if !c.versionLoops || c.size || c.level < 2 { return false; }
+    var maxLoop = VER_MAX_LOOP;
+    var budget = VER_BUDGET;
+    if c.level >= 3 {
+        maxLoop = VER_MAX_LOOP_O3;
+        budget = VER_BUDGET_O3;
+    }
+    if !hasUnmarkedChecks(f) { return false; }
+    var changed = false;
+    var iter = 0;
+    while iter < 16 {
+        let lc = loops.newLoopCtx(ref f);
+        var did = false;
+        var l = 0;
+        while l < lc.lf.count() {
+            if lc.lf.children[l].len() == 0 && versionLoop(ref f, lc, l, maxLoop, ref budget) {
+                did = true;
+                break;
+            }
+            l += 1;
+        }
+        if !did { break; }
+        changed = true;
+        iter += 1;
+    }
+    if changed {
+        cfg.simplifyPhis(ref f);
+        sccp.foldAll(ref f);
+        opt.dce(ref f);
+    }
+    changed
+}
+
+// hasUnmarkedChecks reports whether f has a bounds check (an If on a
+// compare with a successor that panics) of no versioned loop.
+fn hasUnmarkedChecks(view ir.Func f) : bool {
+    for b in f.blocks {
+        if f.bKind[b] != ir.BLOCK_IF { continue; }
+        let c = f.bControls[b][0];
+        if f.vOp[c] != ir.OP_ICMP || f.vAux2[c] == VERSIONED { continue; }
+        for s in f.bSuccs[b] {
+            if panics(f, s) { return true; }
+        }
+    }
+    false
+}
+
+// isInv reports whether v is invariant in loop l (a constant, or defined
+// outside it).
+fn isInv(view ir.Func f, view analysis.LoopForest lf, int l, int v) : bool {
+    f.vOp[v] == ir.OP_CONST || !loops.definedIn(f, lf, l, v)
+}
+
+// checkBad returns the successor index of b's panic edge if b ends a
+// bounds check of loop l (an If on a compare with a successor outside l
+// that panics), or -1.
+fn checkBad(view ir.Func f, view analysis.LoopForest lf, int l, int b) : int {
+    if f.bKind[b] != ir.BLOCK_IF || f.bSuccs[b][0] == f.bSuccs[b][1] { return -1; }
+    if f.vOp[f.bControls[b][0]] != ir.OP_ICMP { return -1; }
+    var k = 0;
+    while k < 2 {
+        let s = f.bSuccs[b][k];
+        if !lf.contains(l, s) && panics(f, s) { return k; }
+        k += 1;
+    }
+    -1
+}
+
+// panics reports whether block b ends in Unreachable, or leads there
+// through a few Plain blocks (such as a loop's dedicated exit block).
+fn panics(view ir.Func f, int b) : bool {
+    var x = b;
+    var n = 0;
+    while n < 4 {
+        if f.bKind[x] == ir.BLOCK_UNREACHABLE { return true; }
+        if f.bKind[x] != ir.BLOCK_PLAIN { return false; }
+        x = f.bSuccs[x][0];
+        n += 1;
+    }
+    false
+}
+
+// VLoop names loop l, its header and the header's predecessor indexes.
+struct VLoop {
+    int l;
+    int h;
+    int phIdx;
+    int latIdx;
+}
+
+// ivStep reports whether p is a basic induction variable of the loop (a
+// header phi that adds a constant on the back edge) and stores the
+// constant in sp.
+fn ivStep(view ir.Func f, view VLoop lp, int p, ref int sp) : bool {
+    sp = 0;
+    if f.vOp[p] != ir.OP_PHI || f.vBlock[p] != lp.h || f.vArgs[p].len() != 2 { return false; }
+    let next = f.vArgs[p][lp.latIdx];
+    if f.vOp[next] != ir.OP_ADD { return false; }
+    var k = -1;
+    if f.vArgs[next][0] == p {
+        k = f.vArgs[next][1];
+    } else if f.vArgs[next][1] == p {
+        k = f.vArgs[next][0];
+    }
+    if k < 0 || f.vOp[k] != ir.OP_CONST { return false; }
+    sp = f.constInt(k);
+    sp <= VER_MAX_SLOPE && sp >= -VER_MAX_SLOPE
+}
+
+// affSlope reports whether x changes by a constant on every iteration of
+// the loop (it is built with Add, Sub, Neg, and Mul and Shl by constants
+// from basic induction variables, constants and values defined outside
+// the loop) and stores that slope in sc.
+fn affSlope(view ir.Func f, view analysis.LoopForest lf, view VLoop lp, int x, int depth, ref int sc) : bool {
+    sc = 0;
+    if isInv(f, lf, lp.l, x) { return f.vType[x] == ir.I64; }
+    if f.vType[x] != ir.I64 || depth > 8 { return false; }
+    let op = f.vOp[x];
+    if op == ir.OP_PHI { return ivStep(f, lp, x, ref sc); }
+    var a = 0;
+    var b = 0;
+    if op == ir.OP_NEG {
+        if !affSlope(f, lf, lp, f.vArgs[x][0], depth + 1, ref a) { return false; }
+        sc = 0 - a;
+        return true;
+    }
+    if op != ir.OP_ADD && op != ir.OP_SUB && op != ir.OP_MUL && op != ir.OP_SHL { return false; }
+    let x0 = f.vArgs[x][0];
+    let x1 = f.vArgs[x][1];
+    if op == ir.OP_SHL {
+        if f.vOp[x1] != ir.OP_CONST { return false; }
+        let k = eval.constBits(f, x1);
+        if k < 0 || k > 16 || !affSlope(f, lf, lp, x0, depth + 1, ref a) { return false; }
+        sc = a * (1 << k);
+    } else if op == ir.OP_MUL {
+        if !affSlope(f, lf, lp, x0, depth + 1, ref a) || !affSlope(f, lf, lp, x1, depth + 1, ref b) { return false; }
+        if a == 0 && b == 0 { return true; }
+        var k = 0;
+        if a == 0 && f.vOp[x0] == ir.OP_CONST {
+            k = f.constInt(x0);
+            a = b;
+        } else if b == 0 && f.vOp[x1] == ir.OP_CONST {
+            k = f.constInt(x1);
+        } else {
+            return false;
+        }
+        if k > VER_MAX_SLOPE || k < -VER_MAX_SLOPE { return false; }
+        sc = a * k;
+    } else {
+        if !affSlope(f, lf, lp, x0, depth + 1, ref a) || !affSlope(f, lf, lp, x1, depth + 1, ref b) { return false; }
+        if op == ir.OP_ADD { sc = a + b; } else { sc = a - b; }
+    }
+    sc <= VER_MAX_SLOPE && sc >= -VER_MAX_SLOPE
+}
+
+// findIV finds the loop's counted induction variable from the exit test
+// of its latch or header.
+fn findIV(view ir.Func f, view analysis.LoopForest lf, view VLoop lp, int lat, ref VIv out) : bool {
+    var ci = 0;
+    while ci < 2 {
+        let e = if ci == 0 { lat } else { lp.h };
+        ci += 1;
+        if ci == 2 && e == lat { break; }
+        if f.bKind[e] != ir.BLOCK_IF || f.bSuccs[e][0] == f.bSuccs[e][1] { continue; }
+        var stayIdx = -1;
+        let in0 = lf.contains(lp.l, f.bSuccs[e][0]);
+        let in1 = lf.contains(lp.l, f.bSuccs[e][1]);
+        if in0 && !in1 { stayIdx = 0; }
+        if in1 && !in0 { stayIdx = 1; }
+        if stayIdx < 0 || panics(f, f.bSuccs[e][1 - stayIdx]) { continue; }
+        let c = f.bControls[e][0];
+        if f.vOp[c] != ir.OP_ICMP { continue; }
+        var p = f.vAuxInt[c];
+        if stayIdx == 1 { p = ir.inverted(p); }
+        var side = 0;
+        while side < 2 {
+            let x = f.vArgs[c][side];
+            let b = f.vArgs[c][1 - side];
+            let q = if side == 0 { p } else { ir.swapped(p) };
+            if ivFrom(f, lf, lp, x, b, q, ref out) {
+                out.exitB = e;
+                out.stay = f.bSuccs[e][stayIdx];
+                return true;
+            }
+            side += 1;
+        }
+    }
+    false
+}
+
+// ivFrom recognizes "x q b" as the stay condition of a counted loop: x
+// is a basic induction variable or its next value, b is invariant.
+fn ivFrom(view ir.Func f, view analysis.LoopForest lf, view VLoop lp, int x, int b, int q, ref VIv out) : bool {
+    if f.vType[x] != ir.I64 || !isInv(f, lf, lp.l, b) { return false; }
+    var iv = -1;
+    var onNext = false;
+    if f.vOp[x] == ir.OP_PHI {
+        iv = x;
+    } else if f.vOp[x] == ir.OP_ADD {
+        for a in f.vArgs[x] {
+            if f.vOp[a] == ir.OP_PHI && f.vBlock[a] == lp.h && f.vArgs[a].len() == 2 && f.vArgs[a][lp.latIdx] == x { iv = a; }
+        }
+        onNext = true;
+    }
+    var s = 0;
+    if iv < 0 || !ivStep(f, lp, iv, ref s) || s == 0 { return false; }
+    if s > 0 {
+        if q != ir.PRED_SLT && q != ir.PRED_SLE && q != ir.PRED_ULT && q != ir.PRED_ULE { return false; }
+    } else if q != ir.PRED_SGT && q != ir.PRED_SGE {
+        return false;
+    }
+    out = VIv { iv: iv, step: s, start: f.vArgs[iv][lp.phIdx], bound: b, pred: q, onNext: onNext, exitB: -1, stay: -1 };
+    true
+}
+
+// ---------------------------------------------------------------- preheader code
+
+fn kOf(view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_CONST }
+
+// emit2 appends "op x y" to block b, folding constants and identities.
+fn emit2(ref ir.Func f, int b, int op, int t, int aux, int x, int y) : int {
+    let kx = kOf(f, x);
+    let ky = kOf(f, y);
+    if kx && ky {
+        var as = List<int>();
+        ref as.push(eval.constBits(f, x));
+        ref as.push(eval.constBits(f, y));
+        var r = 0;
+        if eval.fold(op, t, f.vType[x], aux, as, ref r) { return ref eval.constOfBits(ref f, t, r); }
+    }
+    if op == ir.OP_ADD || op == ir.OP_SUB {
+        if ky && eval.constBits(f, y) == 0 { return x; }
+        if op == ir.OP_ADD && kx && eval.constBits(f, x) == 0 { return y; }
+    } else if op == ir.OP_MUL {
+        if ky && eval.constBits(f, y) == 1 { return x; }
+        if kx && eval.constBits(f, x) == 1 { return y; }
+    } else if op == ir.OP_AND && t == ir.I1 {
+        if ky { return if eval.constBits(f, y) == 1 { x } else { y }; }
+        if kx { return if eval.constBits(f, x) == 1 { y } else { x }; }
+    } else if op == ir.OP_ICMP {
+        let p = aux;
+        if x == y {
+            let k = p == ir.PRED_EQ || p == ir.PRED_SLE || p == ir.PRED_SGE || p == ir.PRED_ULE || p == ir.PRED_UGE;
+            return ref eval.constOfBits(ref f, ir.I1, eval.b2u(k));
+        }
+        // 0 <=u y, x >=u 0
+        if (p == ir.PRED_ULE && kx && eval.constBits(f, x) == 0) || (p == ir.PRED_UGE && ky && eval.constBits(f, y) == 0) {
+            return ref eval.constOfBits(ref f, ir.I1, 1);
+        }
+    }
+    let v = ref f.append2(b, op, t, x, y);
+    f.vAuxInt[v] = aux;
+    v
+}
+
+fn kInt(ref ir.Func f, int x) : int { ref eval.constOfBits(ref f, ir.I64, x) }
+
+// mat makes an invariant operand usable in the preheader (constants
+// defined in the loop are copied to the entry block).
+fn mat(ref ir.Func f, int v) : int {
+    if kOf(f, v) { return ref eval.constOfBits(ref f, f.vType[v], eval.constBits(f, v)); }
+    v
+}
+
+// smaxMin emits max(x, y) (min when isMin) of signed values.
+fn smaxMin(ref ir.Func f, int b, int x, int y, bool isMin) : int {
+    if x == y { return x; }
+    let p = if isMin { ir.PRED_SLT } else { ir.PRED_SGT };
+    let c = emit2(ref f, b, ir.OP_ICMP, ir.I1, p, x, y);
+    if kOf(f, c) { return if eval.constBits(f, c) == 1 { x } else { y }; }
+    ref f.append3(b, ir.OP_SELECT, ir.I64, c, x, y)
+}
+
+// inRange emits (v + 2^62) <u 2^63, that is -2^62 <= v < 2^62.
+fn and2(ref ir.Func f, int b, int x, int y) : int { emit2(ref f, b, ir.OP_AND, ir.I1, 0, x, y) }
+
+fn cmp2(ref ir.Func f, int b, int p, int x, int y) : int { emit2(ref f, b, ir.OP_ICMP, ir.I1, p, x, y) }
+
+// safeK reports whether v is a constant within [-2^62+2^40, 2^62-2^40].
+fn safeK(view ir.Func f, int v) : bool {
+    if !kOf(f, v) { return false; }
+    let x = f.constInt(v);
+    x <= VER_LIM - VER_MAX_SPAN && x >= VER_MAX_SPAN - VER_LIM
+}
+
+// ivRange emits iv's bounds for checks of variant k (see VRange) into b.
+// The bound adjusted by c (bound-1 for <, plus step for a test on iv
+// that a check can run before) is checked not to wrap unless c is 0 or
+// -1 (+1 going down), whose only wrap gives a span the guard rejects.
+// The guard also keeps iv's bounds within [-2^62, 2^62] (implied by the
+// span when the other end is a safe constant), so iv+step never wraps.
+fn ivRange(ref ir.Func f, int b, view VIv v, int k, ref VRange r) {
+    if r.done[k] { return; }
+    r.done[k] = true;
+    let start = mat(ref f, v.start);
+    let bound = mat(ref f, v.bound);
+    var g = kOf1(ref f);
+    if v.pred == ir.PRED_ULT || v.pred == ir.PRED_ULE { g = cmp2(ref f, b, ir.PRED_SGE, bound, kInt(ref f, 0)); }
+    var lo = start;
+    var hi = start;
+    var c = 0;
+    if v.pred == ir.PRED_SLT || v.pred == ir.PRED_ULT { c = -1; }
+    if v.pred == ir.PRED_SGT { c = 1; }
+    if !v.onNext && k == 0 { c += v.step; }
+    let adj = emit2(ref f, b, ir.OP_ADD, ir.I64, 0, bound, kInt(ref f, c));
+    if v.step > 0 {
+        if c > 0 { g = and2(ref f, b, g, cmp2(ref f, b, ir.PRED_SGE, adj, bound)); }
+        hi = smaxMin(ref f, b, start, adj, false);
+        if !safeK(f, lo) { g = and2(ref f, b, g, cmp2(ref f, b, ir.PRED_SLT, hi, kInt(ref f, VER_LIM))); }
+    } else {
+        if c < 0 { g = and2(ref f, b, g, cmp2(ref f, b, ir.PRED_SLE, adj, bound)); }
+        lo = smaxMin(ref f, b, start, adj, true);
+        if !safeK(f, hi) { g = and2(ref f, b, g, cmp2(ref f, b, ir.PRED_SGE, lo, kInt(ref f, 0 - VER_LIM))); }
+    }
+    let span = emit2(ref f, b, ir.OP_SUB, ir.I64, 0, hi, lo);
+    g = and2(ref f, b, g, cmp2(ref f, b, ir.PRED_ULT, span, kInt(ref f, VER_MAX_SPAN)));
+    // the last iteration's number: iv = start + step*t stays in [lo, hi]
+    var as = v.step;
+    if as < 0 { as = 0 - as; }
+    var trips = span;
+    if as > 1 {
+        let sh = eval.isPow2(as);
+        if sh >= 0 {
+            trips = emit2(ref f, b, ir.OP_LSHR, ir.I64, 0, span, kInt(ref f, sh));
+        } else {
+            trips = emit2(ref f, b, ir.OP_UDIV, ir.I64, 0, span, kInt(ref f, as));
+        }
+    }
+    r.trips[k] = trips;
+    r.guard[k] = g;
+}
+
+fn kOf1(ref ir.Func f) : int { ref eval.constOfBits(ref f, ir.I1, 1) }
+
+// subst emits x's value on iteration t into block b: on the first one
+// when t is -1 (every basic induction variable p is its start value p0),
+// else p is p0 + step*t (x is affine, see affSlope).
+fn subst(ref ir.Func f, view analysis.LoopForest lf, view VLoop lp, int b, int t, int x) : int {
+    if isInv(f, lf, lp.l, x) { return mat(ref f, x); }
+    let op = f.vOp[x];
+    if op == ir.OP_PHI {
+        let p0 = mat(ref f, f.vArgs[x][lp.phIdx]);
+        if t < 0 { return p0; }
+        var sp = 0;
+        ivStep(f, lp, x, ref sp);
+        return emit2(ref f, b, ir.OP_ADD, ir.I64, 0, p0, emit2(ref f, b, ir.OP_MUL, ir.I64, 0, t, kInt(ref f, sp)));
+    }
+    let a = subst(ref f, lf, lp, b, t, f.vArgs[x][0]);
+    if op == ir.OP_NEG { return emit2(ref f, b, ir.OP_SUB, ir.I64, 0, kInt(ref f, 0), a); }
+    let c = subst(ref f, lf, lp, b, t, f.vArgs[x][1]);
+    emit2(ref f, b, op, ir.I64, 0, a, c)
+}
+
+// ---------------------------------------------------------------- versioning one loop
+
+fn versionLoop(ref ir.Func f, view loops.LoopCtx lc, int l, int maxLoop, ref int budget) : bool {
+    let h = lc.lf.header[l];
+    let ph = lc.lf.preheader(f, l);
+    let lats = lc.lf.latches(f, l);
+    if ph == -1 || lats.len() != 1 || h == f.entry() || f.bKind[ph] != ir.BLOCK_PLAIN { return false; }
+    let size = loops.loopSize(f, lc.lf, l);
+    if size > maxLoop || size > budget { return false; }
+    let lblocks = lc.lf.blocks[l];
+    // the loop's checks; loops with checks of an earlier versioning are done
+    var nchecks = 0;
+    for b in lblocks {
+        if b != h {
+            for p in f.bPreds[b] {
+                if !lc.lf.contains(l, p) { return false; }
+            }
+        }
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_ALLOCA { return false; }
+        }
+        if checkBad(f, lc.lf, l, b) >= 0 {
+            if f.vAux2[f.bControls[b][0]] == VERSIONED { return false; }
+            nchecks += 1;
+        }
+    }
+    if nchecks == 0 { return false; }
+    let lp = VLoop { l: l, h: h, phIdx: f.predIndex(h, ph), latIdx: f.predIndex(h, lats[0]) };
+    var v = VIv { iv: -1, step: 0, start: -1, bound: -1, pred: 0, onNext: false, exitB: -1, stay: -1 };
+    if !findIV(f, lc.lf, lp, lats[0], ref v) { return false; }
+    // the checks a preheader test can prove
+    var cks = List<VCheck>();
+    for b in lblocks {
+        let bad = checkBad(f, lc.lf, l, b);
+        if bad < 0 { continue; }
+        let c = f.bControls[b][0];
+        let d = f.vBlock[c];
+        if d < 0 || !lc.lf.contains(l, d) { continue; }
+        let okTruth = bad == 1;
+        var q = f.vAuxInt[c];
+        if !okTruth { q = ir.inverted(q); }
+        var x = f.vArgs[c][0];
+        var n = f.vArgs[c][1];
+        if q == ir.PRED_UGT || q == ir.PRED_UGE {
+            x = f.vArgs[c][1];
+            n = f.vArgs[c][0];
+            q = ir.swapped(q);
+        }
+        if q != ir.PRED_ULT && q != ir.PRED_ULE { continue; }
+        if f.vType[x] != ir.I64 || !isInv(f, lc.lf, l, n) { continue; }
+        var sc = 0;
+        if !affSlope(f, lc.lf, lp, x, 0, ref sc) { continue; }
+        let inIter = v.exitB == h && v.stay != h && lc.dom.dominates(v.stay, d);
+        var dup = false;
+        for ck in cks {
+            if ck.cmp == c { dup = true; }
+        }
+        if !dup { ref cks.push(VCheck { cmp: c, x: x, n: n, le: q == ir.PRED_ULE, okTruth: okTruth, slope: sc, inIter: inIter }); }
+    }
+    if cks.len() == 0 || cks.len() > VER_MAX_CHECKS { return false; }
+    // mark every check of the loop (the copy inherits the marks)
+    for b in lblocks {
+        if checkBad(f, lc.lf, l, b) >= 0 { f.vAux2[f.bControls[b][0]] = VERSIONED; }
+    }
+    // the preheader test
+    var r = VRange { done: util.bools(2, false), trips: util.ints(2, -1), guard: util.ints(2, -1) };
+    var test = ref eval.constOfBits(ref f, ir.I1, 1);
+    for ck in cks {
+        let k = if ck.inIter { 1 } else { 0 };
+        ivRange(ref f, ph, v, k, ref r);
+        test = emit2(ref f, ph, ir.OP_AND, ir.I1, 0, test, r.guard[k]);
+        // the first and the last index (in this order when it grows)
+        var xlo = subst(ref f, lc.lf, lp, ph, -1, ck.x);
+        var xhi = xlo;
+        if ck.slope != 0 {
+            xhi = subst(ref f, lc.lf, lp, ph, r.trips[k], ck.x);
+            if ck.slope < 0 {
+                let tmp = xlo;
+                xlo = xhi;
+                xhi = tmp;
+            }
+        }
+        let noWrap = emit2(ref f, ph, ir.OP_ICMP, ir.I1, ir.PRED_ULE, xlo, xhi);
+        let p = if ck.le { ir.PRED_ULE } else { ir.PRED_ULT };
+        let inb = emit2(ref f, ph, ir.OP_ICMP, ir.I1, p, xhi, mat(ref f, ck.n));
+        test = emit2(ref f, ph, ir.OP_AND, ir.I1, 0, test, emit2(ref f, ph, ir.OP_AND, ir.I1, 0, noWrap, inb));
+    }
+    if kOf(f, test) {
+        // decided at compile time: the checks always hold (fold them) or
+        // one can fail (the loop stays as it is, marked)
+        if eval.constBits(f, test) == 1 {
+            for ck in cks { ref f.becomeConst(ck.cmp, b2i(ck.okTruth)); }
+        }
+        return true;
+    }
+    budget -= size;
+    // ph: If test -> fast, slow
+    let fast = ref f.newBlock(ir.BLOCK_PLAIN);
+    let slow = ref f.newBlock(ir.BLOCK_PLAIN);
+    let hIdx = f.predIndex(h, ph);
+    f.bPreds[h][hIdx] = slow;
+    ref f.bSuccs[slow].push(h);
+    ref f.bPreds[slow].push(ph);
+    ref f.bPreds[fast].push(ph);
+    ref f.bSuccs[ph].clear();
+    f.bKind[ph] = ir.BLOCK_IF;
+    ref f.setControl(ph, test);
+    ref f.bSuccs[ph].push(fast);
+    ref f.bSuccs[ph].push(slow);
+    f.bLikely[ph] = 1;
+    f.bPos[fast] = f.bPos[ph];
+    f.bPos[slow] = f.bPos[ph];
+    let vm = cloneLoop(ref f, lc.lf, l, fast, slow);
+    for ck in cks { ref f.becomeConst(vm[ck.cmp], b2i(ck.okTruth)); }
+    true
+}
+
+// cloneLoop copies loop l, entered from fast where the original is
+// entered from slow, with exits to the same blocks; it repairs SSA form
+// for loop values used after the loop and returns the value map.
+fn cloneLoop(ref ir.Func f, view analysis.LoopForest lf, int l, int fast, int slow) : List<int> {
+    let h = lf.header[l];
+    let lblocks = lf.blocks[l];
+    var bm = util.ints(f.numBlocks(), -1);
+    var vm = util.ints(f.numValues(), -1);
+    for b in lblocks { bm[b] = ref f.newBlock(f.bKind[b]); }
+    for b in lblocks {
+        let nb = bm[b];
+        f.bLikely[nb] = f.bLikely[b];
+        f.bPos[nb] = f.bPos[b];
+        var sv = List<int>();
+        for x in f.bSwitchVals[b] { ref sv.push(x); }
+        f.bSwitchVals[nb] = sv;
+        let vs = f.bValues[b];
+        for v in vs {
+            let nv = ref f.newValue0(f.vOp[v], f.vType[v]);
+            ref f.copyValueFields(nv, v);
+            f.vBlock[nv] = nb;
+            ref f.bValues[nb].push(nv);
+            vm[v] = nv;
+        }
+    }
+    for b in lblocks {
+        let vs = f.bValues[b];
+        for v in vs {
+            let nv = vm[v];
+            let as = f.vArgs[v];
+            for a in as { ref f.addArg(nv, loops.mapv(vm, a)); }
+        }
+        let cs = f.bControls[b];
+        for ctl in cs { ref f.setControl(bm[b], loops.mapv(vm, ctl)); }
+    }
+    // edges: successors in order; exits gain the copy as a predecessor
+    for b in lblocks {
+        let nb = bm[b];
+        var i = 0;
+        while i < f.bSuccs[b].len() {
+            let s = f.bSuccs[b][i];
+            if lf.contains(l, s) {
+                ref f.bSuccs[nb].push(bm[s]);
+            } else {
+                let j = f.edgePredIndex(b, i);
+                ref f.bSuccs[nb].push(s);
+                ref f.bPreds[s].push(nb);
+                for p in loops.phisOf(f, s) { ref f.addArg(p, loops.mapv(vm, f.vArgs[p][j])); }
+            }
+            i += 1;
+        }
+    }
+    // predecessors in the same order (header phi arguments follow them)
+    for b in lblocks {
+        let ps = f.bPreds[b];
+        for p in ps {
+            if b == h && p == slow {
+                ref f.bPreds[bm[b]].push(fast);
+            } else {
+                ref f.bPreds[bm[b]].push(bm[p]);
+            }
+        }
+    }
+    ref f.bSuccs[fast].push(bm[h]);
+    // SSA repair for loop values used outside both copies
+    var inLoop = util.bools(f.numBlocks(), false);
+    for b in lblocks {
+        inLoop[b] = true;
+        inLoop[bm[b]] = true;
+    }
+    for b in lblocks {
+        let vs = f.bValues[b];
+        for v in vs {
+            if f.vType[v] == ir.VOID || !loops.usedOutside(f, v, inLoop) { continue; }
+            var u = ssaupdate.newUpdater(f.vType[v]);
+            ssaupdate.setDef(ref u, b, v);
+            ssaupdate.setDef(ref u, bm[b], vm[v]);
+            ssaupdate.rewriteUses(ref f, ref u, v, inLoop, true);
+        }
+    }
+    vm
 }

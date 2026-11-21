@@ -17,6 +17,7 @@
 import util;
 import mir.ir;
 import mir.eval;
+import mir.scalarize;
 import mx86.asm as xasm;
 import marm64.arm64;
 import marm64.insts;
@@ -814,6 +815,8 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         err = "arm64 backend: arm64 code for {opts.os} is not supported yet";
         return List<u8>();
     }
+    // no SIMD lowering here: vector values become scalars
+    scalarize.scalarizeModule(ref m);
     var ms = backend.ModState { opts: opts, asm: xasm.newAsm(), funcs: util.StrMap.new(), fb: isel.newFB(opts.os), mirDump: List<str>() };
     ms.fb.arm64 = true;
     var a = asm.newAsm();
@@ -911,5 +914,7 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         ref p.addSymbol(f.name, elf.TEXT, extStart[i], extEnd[i] - extStart[i], true, f.linkage == ir.LINK_EXPORT);
         i += 1;
     }
-    backend.link(ref ms, m, ref p).img
+    let out = backend.link(ref ms, m, ref p);
+    if out.err != "" { err = out.err; }
+    out.img
 }

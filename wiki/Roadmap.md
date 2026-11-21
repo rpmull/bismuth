@@ -21,7 +21,7 @@ own status section is in [`docs/compiler.md`](../docs/compiler.md#status).
 | [#18](https://git.philab.io/ryan/bismuth/issues/18) | **Native Wayland** | Done: `std window` on `xdg-shell` by default when `WAYLAND_DISPLAY` is set (`BISMUTH_WINDOW=x11` keeps X11), with server-side or libdecor decorations, xkbcommon text and `zwp_text_input_v3` input methods (`Text` events after `w.textInput(true)`), and a Wayland Vulkan surface in `gfx`; the compiler gained variadic C function pointer types for it. Tested under weston. Left: HiDPI (buffer and fractional scale), preedit text and compose sequences, and a run on GNOME with libdecor's GTK plugin. |
 | [#70](https://git.philab.io/ryan/bismuth/issues/70) | **Self-hosting** | **Done.** `bic` is written in Bismuth (`compiler/`) and builds itself: `tools/ci/bootstrap.sh` starts from a released `bic`, and the second and third stages it builds are byte for byte the same. It is a file-for-file port of the Go compiler it replaced, checked against it at every stage (the same diagnostics, the same IR after each optimizer pass, byte-identical executables on every target) ([compiler/README.md](../compiler/README.md)). Building Bismuth no longer needs Go. |
 | [#21](https://git.philab.io/ryan/bismuth/issues/21) | **`std ui`** | First slice in: an immediate-mode GUI (`if gui.button("Save") { ... }`) with windows, layout (lines, columns, tables, scrolling regions), labels, buttons, checkboxes, sliders, text fields, headers and tree nodes; a TrueType parser and rasterizer, a glyph atlas, UTF-8 and DPI scaling, all in Bismuth; theming with rounded corners, outlines and soft or hard shadows, and custom widgets drawn with anti-aliased shapes, with overlays for tooltips and dropdowns; frames come out as vertices, indices and draw commands, drawn on the GPU through `gfx` (`ui.gpu`, `examples/ui`) and by a CPU renderer for the tests, which check the two give the same pixels ([User interfaces](User-Interfaces.md)). Left: text input events on X11, Windows and macOS, IME composition, the clipboard, kerning, and an accessibility tree. |
-| [#78](https://git.philab.io/ryan/bismuth/issues/78) | **Libraries to replace Rust in phosphorus** | In progress. Done: the M:N task scheduler (epoll, kqueue, AFD on Windows), `std.sync`, `std.stream`, signals, Unix sockets, `std.io.poll`, streaming HTTP bodies and a router with middleware, RFC 6455 WebSocket, socket options, a WHATWG `Url`, TLS 1.3 and 1.2 without OpenSSL with X.509 and the OS trust stores, ECDSA, Ed25519, X25519, ChaCha20-Poly1305, AES-GCM, BLAKE2 and RSA, SSH and SFTP, QUIC, HTTP/3 and WebTransport, serde-like attributes and a streaming JSON parser, YAML, a VT100 terminal emulator, `std.os.unix`, Win32 bindings, Windows services, D-Bus, X11 capture and input, `bic ts` (TypeScript declarations) and a fast multithreaded allocator (`--allocator=bismuth`). Still to come: a bundled SQLite and OpenH264 (static C linking). |
+| [#78](https://git.philab.io/ryan/bismuth/issues/78) | **Libraries to replace Rust in phosphorus** | In progress. Done: the M:N task scheduler (epoll, kqueue, AFD on Windows), `std.sync`, `std.stream`, signals, Unix sockets, `std.io.poll`, streaming HTTP bodies and a router with middleware, RFC 6455 WebSocket, socket options, a WHATWG `Url`, TLS 1.3 and 1.2 without OpenSSL with X.509 and the OS trust stores, ECDSA, Ed25519, X25519, ChaCha20-Poly1305, AES-GCM, BLAKE2 and RSA, SSH and SFTP, QUIC, HTTP/3 and WebTransport, serde-like attributes and a streaming JSON parser, YAML, a VT100 terminal emulator, `std.os.unix`, Win32 bindings, Windows services, D-Bus, X11 capture and input, `bic ts` (TypeScript declarations) and a fast multithreaded allocator (`--allocator=bismuth`). a bundled SQLite and OpenH264 linked into Linux executables (static C libraries). Still to come: static C libraries on Windows and macOS. |
 | [#79](https://git.philab.io/ryan/bismuth/issues/79) | **SIMD vector types** | In progress. The IR has only scalars, so `vec2`–`vec4` arithmetic runs one lane at a time. Vector types in the IR, packed SSE in the x86-64 backend, and an SLP vectorizer that packs matching scalar operations on adjacent memory. |
 | [#80](https://git.philab.io/ryan/bismuth/issues/80) | **Alias analysis by stride and offset** | In progress. Two elements of one list are addresses at the same base plus multiples of the element size, so a store to one field can't overlap a load of another; knowing that lets invariant loads leave loops (nbody's inner loop). |
 | [#81](https://git.philab.io/ryan/bismuth/issues/81) | **False dependencies of scalar float instructions** | In progress. `sqrtss`, `cvtsi2sd` and friends write only the low lane, so the CPU waits for the register's old value; break the dependency as gcc and LLVM do. |
@@ -56,8 +56,9 @@ library loaded at run time, `?` parameters, a prepared-statement cache,
 rows into structs by column name, untyped rows, and transactions that roll
 back unless committed ([Databases with SQLite](Databases.md)). Not yet:
 user-defined SQL functions, the backup and incremental blob APIs,
-`sqlite3_interrupt`, and sharing one connection between threads; a
-bundled SQLite is part of #78.
+`sqlite3_interrupt`, and sharing one connection between threads.
+`sqlite.useBundled()` links SQLite into a Linux program instead of loading
+the system's library.
 
 Also new: regular expressions, `std.text.regex`: a Thompson NFA run
 by a lazy DFA, a Pike VM and a bounded backtracker, so every search is
@@ -111,13 +112,14 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
   whether `import c` stays or becomes `bindgen` run at build time.
 - **Lifetime checks for queries**: a linq query's lambdas capture locals by
   reference and the source must outlive the query; neither is checked yet.
-- **Performance**: float code is the focus now: SIMD vector types and an
-  SLP vectorizer (#79), a loop vectorizer (#84), alias analysis by stride
-  and offset (#80), no false dependencies in scalar float instructions
-  (#81), bounds checks hoisted out of affine loops (#83), and benchmarks to
-  measure them (#82). Also: on arm64, `tbz`, `ldp`/`stp` pairing of
-  adjacent accesses and LSE atomics; type-based alias analysis turned on
-  once the frontend guarantees it.
+- **Performance**: float code: SIMD vector types and an SLP vectorizer
+  (#79), a loop vectorizer (#84), alias analysis by stride and offset
+  (#80), no false dependencies in scalar float instructions (#81), bounds
+  checks hoisted out of affine loops (#83) and benchmarks to measure them
+  (#82) are done; next are unrolling the vector loops, vectorized
+  reductions where reassociation is allowed, and NEON. Also: on arm64,
+  `tbz`, `ldp`/`stp` pairing of adjacent accesses and LSE atomics;
+  type-based alias analysis turned on once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),
   hover and navigation inside std files, renaming named arguments.
 

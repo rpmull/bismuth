@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds bic and bils for every platform they run on, with one bic on one
-# Linux machine (bic cross-compiles), and packages each pair with the docs
-# and samples:
+# Linux machine (bic cross-compiles), and packages each pair with the docs,
+# the samples and third_party/ (the C sources bic builds for bundled
+# libraries, found beside bic):
 #
 #   tools/ci/package.sh VERSION [OUT]
 #
@@ -47,6 +48,7 @@ for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-
   cp "$root/README.md" "$stage/"
   cp "$root"/docs/*.md "$stage/docs/"
   cp "$root"/samples/*.bi "$root"/samples/*.out "$root"/samples/README.md "$stage/samples/"
+  cp -r "$root/third_party" "$stage/"
   if [ "$target" = windows ]; then
     (cd "$out/stage" && python3 -m zipfile -c "../$pkg.zip" "$pkg")
   else

@@ -19,12 +19,13 @@
 //
 //   rt_run.bi       TestRun (tests/run/*.bi against .out), TestErrors
 //                   (tests/errors/*.bi and their "// error:" lines)
-//   rt_misc.bi      arenas, allocators, SQLite and TLS (certificates by openssl), D-Bus
+//   rt_misc.bi      arenas, allocators, SQLite (system and bundled) and TLS (certificates by openssl), D-Bus
 //                   (a private dbus-daemon), X11 capture and input (Xvfb)
 //   rt_cabi.bi      C structs by value both ways, C++ vtables, Win64 under
 //                   Wine; C function pointers (x86-64, arm64 under qemu)
 //   rt_cinterop.bi  examples/particles: libraries per target, bindings,
-//                   running against a C library
+//                   running against a C library; static C archives and
+//                   objects, and OpenH264 built and linked in
 //   rt_debug.bi     DWARF (ELF x86-64 and arm64, Mach-O), PDB, gdb, lldb
 //   rt_gpu.bi       shaders on the CPU, in the interpreter and on Vulkan
 //                   (VK_ICD_FILENAMES can name a lavapipe ICD)
@@ -163,11 +164,12 @@ fn tests() : List<str> {
             "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
             "TestCFnPtrStructs",
             "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
+            "TestStaticArchive", "TestStaticLinkFlag", "TestStaticNotPIC", "TestOpenH264",
             "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
             "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
             "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestGfxMoreGPU", "TestUIFrameGPU", "TestUIDrawGPU",
             "TestSelfHost", "TestSelfHostExpectations",
-            "TestSqliteNoLib", "TestSqliteCrossBuilds",
+            "TestSqliteNoLib", "TestSqliteCrossBuilds", "TestSqliteBundled",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
             "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop",
             "TestDbus", "TestX11", "TestDbusX11CrossBuilds"] {
@@ -185,6 +187,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestAllocatorOption" { rt_misc.testAllocatorOption(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
+    else if name == "TestSqliteBundled" { rt_misc.testSqliteBundled(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
     else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
     else if name == "TestQUICInterop" { rt_misc.testQUICInterop(ref c, ref t); }
@@ -198,6 +201,10 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestParticlesLibraryPerTarget" { rt_cinterop.testParticlesLibraryPerTarget(ref c, ref t); }
     else if name == "TestParticlesBindingsUpToDate" { rt_cinterop.testParticlesBindingsUpToDate(ref c, ref t); }
     else if name == "TestParticlesRuns" { rt_cinterop.testParticlesRuns(ref c, ref t); }
+    else if name == "TestStaticArchive" { rt_cinterop.testStaticArchive(ref c, ref t); }
+    else if name == "TestStaticLinkFlag" { rt_cinterop.testStaticLinkFlag(ref c, ref t); }
+    else if name == "TestStaticNotPIC" { rt_cinterop.testStaticNotPIC(ref c, ref t); }
+    else if name == "TestOpenH264" { rt_cinterop.testOpenH264(ref c, ref t); }
     else if name == "TestDebugInfoELF" { rt_debug.testDebugInfoELF(ref c, ref t); }
     else if name == "TestNoDebugInfoByDefault" { rt_debug.testNoDebugInfoByDefault(ref c, ref t); }
     else if name == "TestDebugInfoARM64" { rt_debug.testDebugInfoARM64(ref c, ref t); }

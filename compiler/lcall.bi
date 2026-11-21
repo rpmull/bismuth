@@ -1277,9 +1277,98 @@ fn fromBytes(ref lower.Lower L, int call) : lower.Lval {
     let oo = okOff(ref L, rt);
     let op = ref L.ptrAdd(out, oo);
     callGlue2(ref L, "frombytes", st, op, ptr);
+    // a bool, enum or ranged field whose bytes are not a value of its
+    // type makes it Err(BadData)
+    let f0 = ref L.iconst(ir.I1, 0);
+    let bad = bytesInvalid(ref L, st, op, 0, f0);
+    if bad != f0 {
+        let badB = ref L.newBlock();
+        let goodB = ref L.newBlock();
+        ref L.branch(bad, badB, goodB);
+        ref L.setBlock(badB);
+        let one2 = ref L.iconst(ir.I32, 1);
+        ref L.store(out, one2);
+        let ep2 = ref L.ptrAdd(out, eo);
+        let bd = ref L.iconst(ir.I32, 1);    // DecodeError.BadData
+        ref L.store(ep2, bd);
+        ref L.jump(join);
+        ref L.setBlock(goodB);
+    }
     ref L.jump(join);
     ref L.setBlock(join);
     owned(out)
+}
+
+// bytesInvalid ORs into bad a test that the decoded value of type t at
+// p + off is not a value of t: a bool other than 0 or 1, an enum tag no
+// variant has, or a ranged value out of its range (NaN for floats). It
+// returns bad unchanged when t can hold any bytes.
+fn bytesInvalid(ref lower.Lower L, int t, int p, int off, int bad) : int {
+    let k = L.c.ty.kind[t];
+    if k == types.T_STRUCT {
+        var r = bad;
+        for f in L.c.ty.sFields[L.c.ty.info[t]] {
+            let fo = ref L.fieldOffset(t, f);
+            r = bytesInvalid(ref L, L.c.ty.fType[f], p, off + fo, r);
+        }
+        return r;
+    }
+    if k == types.T_ARRAY {
+        let el = L.c.ty.elem[t];
+        let es = ref L.sizeOf(el);
+        var r = bad;
+        var i = 0;
+        while i < L.c.ty.n[t] {
+            r = bytesInvalid(ref L, el, p, off + i * es, r);
+            i += 1;
+        }
+        return r;
+    }
+    if k == types.T_DISTINCT { return bytesInvalid(ref L, L.c.ty.elem[t], p, off, bad); }
+    var c = -1;
+    if t == types.K_BOOL {
+        let q = ref L.ptrAdd(p, off);
+        let x = ref L.load(ir.I8, q);
+        let one = ref L.iconst(ir.I8, 1);
+        c = lstmt.icmp(ref L, ir.PRED_UGT, x, one);
+    } else if k == types.T_ENUM && !L.c.ty.hasPayload(t) {
+        let sc = ref L.scalarOf(t);
+        if sc < 0 { return bad; }
+        let q = ref L.ptrAdd(p, off);
+        let x = ref L.load(sc, q);
+        var ok = ref L.iconst(ir.I1, 0);
+        for vr in L.c.ty.enumVariants(t) {
+            let iv = ref L.iconst(sc, L.c.ty.vIndex[vr]);
+            let e = lstmt.icmp(ref L, ir.PRED_EQ, x, iv);
+            ok = ref L.emit2(ir.OP_OR, ir.I1, ok, e);
+        }
+        c = ref L.emit1(ir.OP_NOT, ir.I1, ok);
+    } else if k == types.T_RANGED {
+        let ri = L.c.ty.info[t];
+        let base = L.c.ty.elem[t];
+        let sc = ref L.scalarOf(base);
+        if sc < 0 { return bad; }
+        let q = ref L.ptrAdd(p, off);
+        let x = ref L.load(sc, q);
+        if L.c.ty.rIsF[ri] {
+            let lo = ref L.fconst(sc, L.c.ty.rFLo[ri]);
+            let hi = ref L.fconst(sc, L.c.ty.rFHi[ri]);
+            let ge = lstmt.fcmp(ref L, ir.PRED_FGE, x, lo);
+            let le = lstmt.fcmp(ref L, ir.PRED_FLE, x, hi);
+            let inr = ref L.emit2(ir.OP_AND, ir.I1, ge, le);
+            c = ref L.emit1(ir.OP_NOT, ir.I1, inr);
+        } else {
+            let w = lstmt.toI64(ref L, x, base);
+            let lo = ref L.i64(L.c.ty.rLo[ri]);
+            let hi = ref L.i64(L.c.ty.rHi[ri]);
+            let signed = L.c.ty.isSigned(base);
+            let c1 = lstmt.icmp(ref L, if signed { ir.PRED_SLT } else { ir.PRED_ULT }, w, lo);
+            let c2 = lstmt.icmp(ref L, if signed { ir.PRED_SGT } else { ir.PRED_UGT }, w, hi);
+            c = ref L.emit2(ir.OP_OR, ir.I1, c1, c2);
+        }
+    }
+    if c < 0 { return bad; }
+    ref L.emit2(ir.OP_OR, ir.I1, bad, c)
 }
 
 fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
@@ -2368,6 +2457,13 @@ fn puts(ref lower.Lower L, int write, int sb, str s) {
     callFiVals(ref L, write, two(sb, sl));
 }
 
+// putsSpec writes s padded and cut as spec says (a whole value's text,
+// such as a plain enum's name or null).
+fn putsSpec(ref lower.Lower L, int sb, str s, int spec) {
+    let sl = ref L.strLit(s);
+    lexpr.call3(ref L, ref L.std("fmtName"), sb, sl, spec);
+}
+
 fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
     let write = ref L.method(lexpr.strbufType(ref L), "write");
     let k = L.c.ty.kind[t];
@@ -2410,7 +2506,7 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
             let tag = ref L.load(ir.I32, p);
             for vr in L.c.ty.enumVariants(t) {
                 let j = variantIf(ref L, tag, vr);
-                puts(ref L, write, sb, L.c.ty.vName[vr]);
+                putsSpec(ref L, sb, L.c.ty.vName[vr], spec);
                 ifEnd(ref L, j);
             }
             return;
@@ -2454,7 +2550,7 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
         lexpr.fmtInto(ref L, sb, L.c.ty.elem[t], p, spec, false);
         ref L.jump(join);
         ref L.setBlock(no);
-        puts(ref L, write, sb, "null");
+        putsSpec(ref L, sb, "null", spec);
         ref L.jump(join);
         ref L.setBlock(join);
     } else if k == types.T_TUPLE {

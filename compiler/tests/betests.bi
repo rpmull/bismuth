@@ -12,6 +12,7 @@ import tests.be_misc;
 import tests.be_ops;
 import tests.be_fold;
 import tests.be_div;
+import tests.be_falsedep;
 import tests.be_fuzz;
 import tests.be_bench;
 import tests.be_optcross;
@@ -20,6 +21,7 @@ import tests.be_abi;
 import tests.be_aapcs;
 import tests.be_arm64;
 import tests.x86_asm;
+import tests.be_simd;
 import tests.arm64_asm;
 import tests.obj_elf;
 import tests.obj_pe;
@@ -32,6 +34,7 @@ import tests.comp_stdfamily;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
+    ref s.add("TestPartialWritesBreakDependency");
     ref s.add("TestHello");
     ref s.add("TestFib");
     ref s.add("TestLoopPhis");
@@ -71,6 +74,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestARM64Unsupported");
     ref s.add("TestEncodingsAgainstGNUAs");
     ref s.add("TestJumpRelaxation");
+    ref s.add("TestSIMDEncodings");
+    ref s.add("TestSIMDOps");
+    ref s.add("TestSIMDOpsARM64");
+    ref s.add("TestScalarize");
     ref s.add("TestRIPAndRelocs");
     ref s.add("TestEncodings");
     ref s.add("TestBitmaskRoundTrip");
@@ -141,6 +148,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),
+        "TestPartialWritesBreakDependency" => be_falsedep.TestPartialWritesBreakDependency(ref tt),
         "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
         "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
         "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
@@ -153,6 +161,10 @@ fn run(str name, ref t.T tt) : bool {
         "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
         "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
         "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
+        "TestSIMDEncodings" => x86_asm.TestSIMDEncodings(ref tt),
+        "TestSIMDOps" => be_simd.TestSIMDOps(ref tt),
+        "TestSIMDOpsARM64" => be_simd.TestSIMDOpsARM64(ref tt),
+        "TestScalarize" => be_simd.TestScalarize(ref tt),
         "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
         "TestEncodings" => arm64_asm.TestEncodings(ref tt),
         "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),

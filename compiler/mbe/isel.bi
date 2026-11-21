@@ -505,6 +505,9 @@ fn isFoldedLoad(view FB fb, view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_LO
 // as a memory operand.
 fn loadFoldable(view FB fb, view ir.Func f, int u, int i, int ld) : bool {
     let t = f.vType[ld];
+    // packed instructions read 16 aligned bytes from memory: vectors are
+    // always loaded with movsd/movups
+    if ir.isVec(t) || ir.isVec(f.vType[u]) { return false; }
     let small = t == ir.I1 || t == ir.I8 || t == ir.I16;
     let op = f.vOp[u];
     let a0 = f.vArgs[u][0];
@@ -559,9 +562,12 @@ fn emit(ref FB fb, view mir.Inst ins0) {
 
 fn emit2(ref FB fb, int op, int sz, view mir.Opnd a, view mir.Opnd b) { emit(ref fb, mir.mk(op, sz, a, b)); }
 
-fn classOf(int t) : int { if ir.isFloat(t) { mir.CLS_XMM } else { mir.CLS_GPR } }
+fn classOf(int t) : int { if ir.isFP(t) { mir.CLS_XMM } else { mir.CLS_GPR } }
 
-fn newReg(ref FB fb, int t) : int { ref fb.mf.newVreg(classOf(t)) }
+fn newReg(ref FB fb, int t) : int {
+    if ir.isVec(t) { return ref fb.mf.newWide(); }
+    ref fb.mf.newVreg(classOf(t))
+}
 
 // def returns the vreg holding v's result.
 fn def(ref FB fb, view ir.Func f, int v) : int {
@@ -607,7 +613,7 @@ fn constInto(ref FB fb, view ir.Func f, int r, int v) {
     }
     let t = f.vType[v];
     if f.vOp[v] == ir.OP_UNDEF {
-        if ir.isFloat(t) { emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(r))); } else { movImm(ref fb, r, t, 0); }
+        if ir.isFP(t) { emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(r))); } else { movImm(ref fb, r, t, 0); }
         return;
     }
     if ir.isFloat(t) {
@@ -825,7 +831,7 @@ fn storeVal(ref FB fb, view ir.Func f, view mir.Opnd m, int v) {
     let t = f.vType[v];
     let sz = ir.size(t);
     let op = f.vOp[v];
-    if op == ir.OP_CONST || op == ir.OP_UNDEF {
+    if (op == ir.OP_CONST || op == ir.OP_UNDEF) && !ir.isVec(t) {
         var x = 0;
         if op == ir.OP_CONST {
             if ir.isFloat(t) {
@@ -1092,7 +1098,9 @@ fn value(ref FB fb, view ir.Func f, int v) {
     } else if op >= ir.OP_SDIV && op <= ir.OP_UREM {
         genDiv(ref fb, f, v);
     } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
-        genFloat(ref fb, f, v);
+        if ir.isVec(f.vType[v]) { genVecArith(ref fb, f, v); } else { genFloat(ref fb, f, v); }
+    } else if op >= ir.OP_VBUILD && op <= ir.OP_VEXTRACT {
+        genVec(ref fb, f, v);
     } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
         let d = def(ref fb, f, v);
         let c = emitCmp(ref fb, f, v);
@@ -1917,6 +1925,160 @@ fn genFloat(ref FB fb, view ir.Func f, int v) {
     emit(ref fb, sseIns(sseArith(op, t), mir.regOp(d), ob));
 }
 
+fn sseImmIns(int mop, int op, view mir.Opnd a, view mir.Opnd b, int imm) : mir.Inst {
+    var ins = mir.mk(mop, 0, a, b);
+    ins.sse = op;
+    ins.imm = imm;
+    ins
+}
+
+// packedOp is the packed instruction of a lane-wise op on vector type t.
+fn packedOp(int op, int t) : int {
+    let d = ir.elemType(t) == ir.F64;
+    if op == ir.OP_FADD { return if d { insts.ADDPD } else { insts.ADDPS }; }
+    if op == ir.OP_FSUB { return if d { insts.SUBPD } else { insts.SUBPS }; }
+    if op == ir.OP_FMUL { return if d { insts.MULPD } else { insts.MULPS }; }
+    if op == ir.OP_FDIV { return if d { insts.DIVPD } else { insts.DIVPS }; }
+    if op == ir.OP_FMIN { return if d { insts.MINPD } else { insts.MINPS }; }
+    if op == ir.OP_FMAX { return if d { insts.MAXPD } else { insts.MAXPS }; }
+    if op == ir.OP_FSQRT { return if d { insts.SQRTPD } else { insts.SQRTPS }; }
+    panic("packedOp");
+    0
+}
+
+// laneMask128 is a 16-byte pool constant with x in every lane of a
+// vector of element type et (x: 32 or 64 bits).
+fn laneMask128(ref FB fb, int et, int x) : mir.Opnd {
+    var w = x;
+    if et == ir.F32 { w = (x & 4294967295) | (x << 32); }
+    mir.symOp(backend.POOL_SYM, ref fb.pool.add128(w, w))
+}
+
+// genVecArith emits a lane-wise op on vectors. The operands are always
+// registers: packed instructions would read 16 aligned bytes. An F32X2
+// lives in the low 8 bytes of its register; the lanes above it hold
+// whatever the instructions computed there and are never read.
+fn genVecArith(ref FB fb, view ir.Func f, int v) {
+    let t = f.vType[v];
+    let et = ir.elemType(t);
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_FNEG || op == ir.OP_FABS {
+        valueInto(ref fb, f, d, f.vArgs[v][0]);
+        if op == ir.OP_FNEG {
+            let x = if et == ir.F32 { 2147483648 } else { eval.MIN_INT };
+            emit(ref fb, sseIns(insts.XORPS, mir.regOp(d), laneMask128(ref fb, et, x)));
+        } else {
+            let x = if et == ir.F32 { 2147483647 } else { 9223372036854775807 };
+            emit(ref fb, sseIns(insts.ANDPS, mir.regOp(d), laneMask128(ref fb, et, x)));
+        }
+        return;
+    }
+    if op == ir.OP_FSQRT {
+        let s = reg(ref fb, f, f.vArgs[v][0]);
+        emit(ref fb, sseDefIns(packedOp(op, t), mir.regOp(d), mir.regOp(s)));
+        return;
+    }
+    let ra = reg(ref fb, f, f.vArgs[v][0]);
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    if op == ir.OP_FMIN || op == ir.OP_FMAX {
+        // lane-wise as the scalar form: if b is NaN a, else minps/maxps(a, b)
+        let tmp = ref fb.mf.newWide();
+        copy(ref fb, tmp, ra);
+        emit(ref fb, sseIns(packedOp(op, t), mir.regOp(tmp), mir.regOp(rb)));
+        let m = ref fb.mf.newWide();
+        copy(ref fb, m, rb);
+        let cmp = if et == ir.F64 { insts.CMPPD } else { insts.CMPPS };
+        emit(ref fb, sseImmIns(mir.M_SSEI, cmp, mir.regOp(m), mir.regOp(rb), insts.CMP_UNORD));
+        let x = ref fb.mf.newWide();
+        copy(ref fb, x, ra);
+        emit(ref fb, sseIns(insts.ANDPS, mir.regOp(x), mir.regOp(m)));
+        emit(ref fb, sseIns(insts.ANDNPS, mir.regOp(m), mir.regOp(tmp)));
+        emit(ref fb, sseIns(insts.ORPS, mir.regOp(m), mir.regOp(x)));
+        copy(ref fb, d, m);
+        return;
+    }
+    copy(ref fb, d, ra);
+    emit(ref fb, sseIns(packedOp(op, t), mir.regOp(d), mir.regOp(rb)));
+}
+
+// genVec emits VBuild, VSplat and VExtract.
+fn genVec(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_VEXTRACT {
+        let x = f.vArgs[v][0];
+        let k = f.vAuxInt[v];
+        let rs = reg(ref fb, f, x);
+        if k == 0 {
+            copy(ref fb, d, rs);
+            return;
+        }
+        // pshufd: lane k (or the high double) to the bottom
+        let imm = if ir.elemType(f.vType[x]) == ir.F64 { 238 } else { 85 * k };
+        emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(d), mir.regOp(rs), imm));
+        return;
+    }
+    let t = f.vType[v];
+    let et = ir.elemType(t);
+    let a = f.vArgs[v][0];
+    if op == ir.OP_VSPLAT || (ir.lanes(t) == 2 && f.vArgs[v][1] == a) {
+        if f.vOp[a] == ir.OP_CONST {
+            let bitsv = eval.constBits(f, a);
+            if bitsv == 0 {
+                emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d)));
+            } else {
+                emit2(ref fb, mir.M_MOV, 16, mir.regOp(d), laneMask128(ref fb, et, bitsv));
+            }
+            return;
+        }
+        valueInto(ref fb, f, d, a);
+        if et == ir.F64 {
+            emit(ref fb, sseIns(insts.MOVLHPS, mir.regOp(d), mir.regOp(d)));
+        } else {
+            emit(ref fb, sseImmIns(mir.M_SSEI, insts.SHUFPS, mir.regOp(d), mir.regOp(d), 0));
+        }
+        return;
+    }
+    // VBuild of constants: one pool load
+    var consts = true;
+    for x in f.vArgs[v] {
+        if f.vOp[x] != ir.OP_CONST { consts = false; }
+    }
+    if consts {
+        var lo = 0;
+        var hi = 0;
+        var k = 0;
+        while k < ir.lanes(t) {
+            eval.setLane(t, ref lo, ref hi, k, eval.constBits(f, f.vArgs[v][k]));
+            k += 1;
+        }
+        if lo == 0 && hi == 0 {
+            emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d)));
+        } else {
+            emit2(ref fb, mir.M_MOV, 16, mir.regOp(d), mir.symOp(backend.POOL_SYM, ref fb.pool.add128(lo, hi)));
+        }
+        return;
+    }
+    // VBuild: interleave pairs of lanes, then join the halves
+    if et == ir.F64 {
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        valueInto(ref fb, f, d, a);
+        emit(ref fb, sseIns(insts.MOVLHPS, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    valueInto(ref fb, f, d, a);
+    emit(ref fb, sseIns(insts.UNPCKLPS, mir.regOp(d), mir.regOp(rb)));
+    if ir.lanes(t) == 4 {
+        let hi = ref fb.mf.newWide();
+        let re = reg(ref fb, f, f.vArgs[v][3]);
+        valueInto(ref fb, f, hi, f.vArgs[v][2]);
+        emit(ref fb, sseIns(insts.UNPCKLPS, mir.regOp(hi), mir.regOp(re)));
+        emit(ref fb, sseIns(insts.MOVLHPS, mir.regOp(d), mir.regOp(hi)));
+    }
+}
+
 fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_CMOV, sz, a, b);
     ins.cc = cc;
@@ -1928,11 +2090,12 @@ fn genSelect(ref FB fb, view ir.Func f, int v) {
     let a = f.vArgs[v][1];
     let b = f.vArgs[v][2];
     let d = def(ref fb, f, v);
-    if ir.isFloat(f.vType[v]) {
+    if ir.isFP(f.vType[v]) {
         // mask = cond ? ~0 : 0; d = (a & mask) | (b & ~mask)
+        let vec = ir.isVec(f.vType[v]);
         let ra = reg(ref fb, f, a);
         let rb = reg(ref fb, f, b);
-        let m = ref fb.mf.newVreg(mir.CLS_XMM);
+        let m = newReg(ref fb, f.vType[v]);
         if f.vOp[c] == ir.OP_FCMP && fb.absorb[c] && f.vType[f.vArgs[c][0]] == f.vType[v] {
             var x = f.vArgs[c][0];
             var y = f.vArgs[c][1];
@@ -1972,8 +2135,10 @@ fn genSelect(ref FB fb, view ir.Func f, int v) {
             emit(ref fb, movzx(1, mir.regOp(g), mir.regOp(g)));
             emit(ref fb, unaryIns(insts.NEG, 8, mir.regOp(g), mir.noOp()));
             emit2(ref fb, mir.M_MOV, 8, mir.regOp(m), mir.regOp(g));
+            // a vector's mask covers every lane
+            if vec { emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(m), mir.regOp(m), 68)); }
         }
-        let x2 = ref fb.mf.newVreg(mir.CLS_XMM);
+        let x2 = newReg(ref fb, f.vType[v]);
         copy(ref fb, x2, ra);
         emit(ref fb, sseIns(insts.ANDPS, mir.regOp(x2), mir.regOp(m)));
         emit(ref fb, sseIns(insts.ANDNPS, mir.regOp(m), mir.regOp(rb)));
