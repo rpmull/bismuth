@@ -1,0 +1,3 @@
+402 cases: 308 parse to the expected events (115 of them spec examples), 94 errors found
+308 read back the same after emitting; 256 values equal their JSON
+0 failed

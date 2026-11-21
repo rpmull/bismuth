@@ -40,6 +40,11 @@ impl Writer {
 
     fn len(view self) : int { self.out.len() }
 
+    // drain hands over the text written so far and keeps the writer's
+    // place in the document, so a large document can be sent out in
+    // pieces as it is written (a socket, a file) without being held whole.
+    fn drain(ref self) : str { ref self.out.take() }
+
     priv fn newline(ref self) {
         ref self.out.writeByte(10);
         ref self.out.writeRepeat(32, self.depth * self.indent);

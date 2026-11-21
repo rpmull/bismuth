@@ -1,0 +1,108 @@
+HTTP://Example.COM:80/a/./b/../c?x=1#top -> http://example.com/a/c?x=1#top
+https://EXAMPLE.com:443 -> https://example.com/
+http://example.com:8080/%7Efoo/a%2fb/../c -> http://example.com:8080/%7Efoo/c
+http://user:p@ss@host/ -> http://user:p%40ss@host/
+http://[2001:DB8:0:0:0:0:0:1]:81/ -> http://[2001:db8::1]:81/
+http://[::ffff:192.168.0.1]/ -> http://[::ffff:c0a8:1]/
+http://0x7f.1/ -> http://127.0.0.1/
+http://3232235521/ -> http://192.168.0.1/
+https://bücher.example/ -> https://xn--bcher-kva.example/
+https://xn--bcher-kva.example/ -> https://xn--bcher-kva.example/
+http://ex ample.com/ -> error: invalid host "ex ample.com": forbidden code point in domain
+http://example.com:99999/ -> error: invalid port "99999"
+http://example.com:8o/ -> error: invalid port "8o"
+http:/// -> error: missing host
+/relative -> error: relative URL without a base
+file:///C:/Users/../Windows/./x.txt -> file:///C:/Windows/x.txt
+mailto:Someone@Example.com -> mailto:Someone@Example.com
+data:text/plain,hello world -> data:text/plain,hello world
+href https://ryan:secret@api.example.com:8443/v1/items?page=2&sort=name#list
+protocol https: scheme https user ryan pass secret
+host api.example.com:8443 hostname api.example.com port 8443 default 8443 kind Domain
+pathname /v1/items segments ["v1", "items"] search ?page=2&sort=name hash #list
+query page=2&sort=name fragment list origin https://api.example.com:8443
+no fragment https://ryan:secret@api.example.com:8443/v1/items?page=2&sort=name
+plain port 80 -1
+join "g:h" -> g:h
+join "g" -> http://a/b/c/g
+join "./g" -> http://a/b/c/g
+join "g/" -> http://a/b/c/g/
+join "/g" -> http://a/g
+join "//g" -> http://g/
+join "?y" -> http://a/b/c/d;p?y
+join "g?y" -> http://a/b/c/g?y
+join "#s" -> http://a/b/c/d;p?q#s
+join "g#s" -> http://a/b/c/g#s
+join "g?y#s" -> http://a/b/c/g?y#s
+join ";x" -> http://a/b/c/;x
+join "g;x" -> http://a/b/c/g;x
+join "" -> http://a/b/c/d;p?q
+join "." -> http://a/b/c/
+join "./" -> http://a/b/c/
+join ".." -> http://a/b/
+join "../" -> http://a/b/
+join "../g" -> http://a/b/g
+join "../.." -> http://a/
+join "../../" -> http://a/
+join "../../g" -> http://a/g
+join "../../../g" -> http://a/g
+join "/./g" -> http://a/g
+join "/../g" -> http://a/g
+join "g." -> http://a/b/c/g.
+join ".g" -> http://a/b/c/.g
+join "g.." -> http://a/b/c/g..
+join "..g" -> http://a/b/c/..g
+join "./../g" -> http://a/b/g
+join "./g/." -> http://a/b/c/g/
+join "g/./h" -> http://a/b/c/g/h
+join "g/../h" -> http://a/b/c/h
+join "g;x=1/./y" -> http://a/b/c/g;x=1/y
+join "g;x=1/../y" -> http://a/b/c/y
+resolve https://h/c
+canParse true false true
+normalize https://h/b
+equals true
+set https://me%40home:p%3Aw@other.example:8080/new%20path/x?a=1#f
+set https://me%40home:p%3Aw@other.example/new%20path/x?q=a%20b#frag%20ment
+set https://me%40home:p%3Aw@other.example/new%20path/x (a special scheme stays special)
+set https://me%40home:p%3Aw@other.example/new%20path/x?raw=%41
+setHref error: relative URL without a base
+params [Param { name: "q", value: "café au lait" }, Param { name: "tag", value: "a" }, Param { name: "tag", value: "b" }, Param { name: "empty", value: "" }, Param { name: "flag", value: "" }]
+q café au lait tag a all ["a", "b"] empty [] flag [] missing - has true
+setParam https://h/search?q=caf%C3%A9+au+lait&tag=c%26d%3De&empty=&flag=
+appendParam https://h/search?q=caf%C3%A9+au+lait&tag=c%26d%3De&empty=&flag=&z=1+2&a=%F0%9F%98%80
+sorted https://h/search?a=%F0%9F%98%80&empty=&flag=&tag=c%26d%3De&z=1+2
+emptied https://h/search
+formEncode name=Ryan+O%27Neil&x+y=1%2B1%3D2
+formDecode [Param { name: "name", value: "Ryan O'Neil" }, Param { name: "x y", value: "1+1=2" }]
+formDecode [Param { name: "a", value: "1" }, Param { name: "b", value: "%zz" }, Param { name: "", value: "c" }, Param { name: "d", value: "" }]
+C0Control:  "#$%&'()*+,/:;<=>?@[\]^`{|}~%C3%A9
+Fragment: %20%22#$%&'()*+,/:;%3C=%3E?@[\]^%60{|}~%C3%A9
+Query: %20%22%23$%&'()*+,/:;%3C=%3E?@[\]^`{|}~%C3%A9
+SpecialQuery: %20%22%23$%&%27()*+,/:;%3C=%3E?@[\]^`{|}~%C3%A9
+Path: %20%22%23$%&'()*+,/:;%3C=%3E%3F@[\]%5E%60%7B|%7D~%C3%A9
+Userinfo: %20%22%23$%&'()*+,%2F%3A%3B%3C%3D%3E%3F%40%5B%5C%5D%5E%60%7B%7C%7D~%C3%A9
+Component: %20%22%23%24%25%26'()*%2B%2C%2F%3A%3B%3C%3D%3E%3F%40%5B%5C%5D%5E%60%7B%7C%7D~%C3%A9
+Form: +%22%23%24%25%26%27%28%29*%2B%2C%2F%3A%3B%3C%3D%3E%3F%40%5B%5C%5D%5E%60%7B%7C%7D%7E%C3%A9
+decode a b/c%zz%4 a b+ bytes [255, 0, 120]
+host EXAMPLE.com -> example.com
+host 192.168.0.1 -> 192.168.0.1
+host 0300.0250.0.1 -> 192.168.0.1
+host 1.2.3 -> 1.2.0.3
+host [::] -> [::]
+host [1:0:0:2:0:0:0:3] -> [1:0:0:2::3]
+host [::1:2:0:0:0] -> [::1:2:0:0:0]
+host [fe80::1%25eth0] -> invalid host "[fe80::1%25eth0]": invalid IPv6 address
+host a..b -> a..b
+host 1.2.3.4.5 -> invalid host "1.2.3.4.5": invalid IPv4 address
+host 256.0.0.1 -> invalid host "256.0.0.1": invalid IPv4 address
+host ＡＢ.com -> ab.com
+host exämple.org -> xn--exmple-cua.org
+host 한국.kr -> xn--3e0b707e.kr
+host xn--a.ß -> invalid host "xn--a.ß": invalid domain
+toUnicode bücher.한국.example
+punycode true egbpdaj6bu4bxfgehfvwxn back true
+punycode true ihqwcrb4cv8a8dqg056pqjye back true
+punycode true Proprostnemluvesky-uyb24dma41a back true
+punycode true n8jag7a6b3e0an7rg5d back true
+bad punycode true true

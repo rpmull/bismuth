@@ -10,6 +10,23 @@
 // null when its key is missing, and other missing fields are errors, as
 // are duplicate keys, numbers out of the field's range and arrays of the
 // wrong length for a tuple. Members the struct has no field for are skipped.
+//
+// @serde(...) attributes change this as serde's do in Rust: on a struct
+// renameAll: "snake_case" (or camelCase, kebab-case, ...),
+// denyUnknownFields and default; on a field rename: "id", alias: "ID",
+// skip, skipIfNull, skipIfEmpty, default and flatten (a struct's or a
+// Map<str, V>'s members inline); on an enum with data tag: "type"
+// (internally tagged), tag: and content: (adjacently tagged), untagged,
+// and renameAll; on a variant rename:, alias: and other. An enum with
+// data is externally tagged by default: {"Variant": data}, and "Variant"
+// for a variant without any. Variant data is the value itself for one
+// unnamed value, an object for named values, an array for several unnamed.
+//
+// A type with its own `fn serialize<W>(view self, ref W w)` and static
+// `fn deserialize<R>(ref R r, ref T out) : bool` is written and read by
+// them instead (Value and RawValue are). Enums with data need these
+// Reader methods besides the basic ones: peekKind, findTag, mark, reset
+// and mismatched; denyUnknownFields needs unknownField.
 
 // encode writes value as compact JSON.
 fn encode<T>(view T value) : str {
