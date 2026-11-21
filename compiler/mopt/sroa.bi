@@ -173,7 +173,7 @@ struct Walk {
 
 fn walk(view ir.Func f, view analysis.UseInfo u, ref Analysis st, ref Walk w, int p, int off) {
     if !w.ok { return; }
-    if u.controlUsers(p).len() > 0 {
+    if u.controlCount(p) > 0 {
         w.ok = false;
         return;
     }

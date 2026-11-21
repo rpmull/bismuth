@@ -9,7 +9,7 @@ redirected to /hello/moved?x=1: hi moved, x=1
 303 after POST: 200 hi after-post, x=-
 not followed: 302 /hello/moved?x=1
 loop: true
-404 not found; 405 allow GET
+404 not found; 405 allow GET, HEAD
 file [a/b.txt] file []
 big: 201 POST 500000 text/plain
 too big: 413

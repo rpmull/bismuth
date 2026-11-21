@@ -90,12 +90,16 @@ fn sysYield() unsafe { sched_yield(); }
 
 // ---------------------------------------------------------------- threads
 
-// threadStart runs poolWorker (which 0) or taskMain (which 1) on a new
-// detached thread.
+// threadStart runs poolWorker (which 0), a scheduler worker (2), the
+// scheduler's monitor (3) or a startThread function (4) on a new detached
+// thread.
 fn threadStart(int which, *u8 arg) unsafe {
     markThreaded();
     var u64 tid = 0;
-    let start = which == 0 ? core.fnAddr(poolWorker) : core.fnAddr(taskMain);
+    var start = core.fnAddr(poolWorker);
+    if which == 2 { start = core.fnAddr(workerMain); }
+    if which == 3 { start = core.fnAddr(monitorMain); }
+    if which == 4 { start = core.fnAddr(threadFnMain); }
     pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);
     pthread_detach(tid);
 }

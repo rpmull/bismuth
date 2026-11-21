@@ -48,8 +48,8 @@ on its own, `[1, 2]` is a fixed array).
 
 | Kind | Methods |
 |---|---|
-| Change (call with `ref`) | `push` `pop` `insert` `remove` `swapRemove` `set` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` |
-| Read | `len` `get` `first` `last` `xs[i]` (bounds-checked), `asSlice` |
+| Change (call with `ref`) | `push` `pop` `insert` `remove` `swapRemove` `set` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `reserve(extra)` |
+| Read | `len` `isEmpty` `capacity` `get` `first` `last` `xs[i]` (bounds-checked), `asSlice`, `clone` |
 | Everything `Slice` has | below |
 
 ### `Slice<T>`
@@ -78,7 +78,7 @@ which every struct, enum, string and number has automatically.
 
 | Methods | |
 |---|---|
-| `set(k, v)` (with `ref`), `get(k) : V?`, `has(k)`, `remove(k)` (with `ref`), `len`, `clear` | |
+| `set(k, v)` (with `ref`), `get(k) : V?`, `has(k)`, `remove(k) : V?` (with `ref`), `len`, `isEmpty`, `clear`, `clone` | |
 | `keys()`, `values()` (Lists), `for k, v in map` | iteration in table order |
 | `slotOf(k)` | for update-in-place patterns |
 
@@ -172,7 +172,8 @@ and `?.1` the value. Every type has `len`, `isEmpty`, `toList`, `iter`,
 pairs) and every `collections` type, and lets you start queries from
 `linq.range(start, count)`, `linq.rangeStep(start, end, step)`,
 `linq.repeat(x, n)`, `linq.empty<T>()`, `linq.from(slice)` and
-`linq.fromIter(it)` (any struct with `next(ref self) : T?`).
+`linq.fromIter<T, I>(it)` (any struct with `next(ref self) : T?`; give
+both types, as in `linq.fromIter<char, StrChars>(s.chars())`).
 
 ```bismuth
 import std.linq;
@@ -229,7 +230,7 @@ even squares [4, 16, 36, 64, 100]
 | Lazy, streaming | `where` `select` `indexed` `selectMany` `flatten` `take` `skip` `takeWhile` `skipWhile` `distinct` `distinctBy` `concat` `zip` `scan` `chunk(n)` |
 | Lazy, buffered on first pull | `orderBy` `orderByDescending` `thenBy` `thenByDescending` (stable) `order` `orderWith(less)` `reverse` `groupBy` `join(inner, outerKey, innerKey, result)` |
 | Single elements | `first` `last` `single` `elementAt` (panic if missing), and `...OrNull` forms returning `T?`; `first`/`last`/`single` also take a predicate |
-| Aggregates | `count` `any` `all` `contains` `sequenceEqual` `sum` `sum(f)` `min` `max` `minBy` `maxBy` `average` `aggregate` `joinStr(sep)` `each(f)` |
+| Aggregates | `count` `count(pred)` `any` `any(pred)` `all` `contains` `sequenceEqual` `sum` `sum(f)` `min` `max` `minBy` `maxBy` (`T?`, null when empty) `average` `average(f)` (`f64?`) `aggregate(seed, f)` `aggregate(f)` `joinStr(sep)` `each(f)` |
 | Collecting | `toList` `toSet` `toSortedSet` `toMap(key)` `toMap(key, value)` `toLookup(key)` (a `MultiMap`) |
 
 ### How it's fast

@@ -225,6 +225,8 @@ let byHp  = players.sortBy((a, b) => a.hp < b.hp);
 let log   = (str msg) => { print("[game] {msg}"); };
 ```
 
+A lambda captures the variables it uses by reference, so it must not outlive them: returning a lambda that captures a local or parameter of the function returning it (directly, through a local holding it, or inside a struct, list or tuple literal) is an error. So is storing a capturing lambda, by assignment or as an argument of a `ref` method call (`ref fs.push(() => i)`), into a variable declared outside the block that declares a variable it captures, when that variable's type can hold the lambda: a lambda pushed into a list from a loop body would otherwise read the loop's variable after its iteration. Pass such values to the lambda as parameters, or keep them in a `Shared`.
+
 ### Methods
 
 Methods are written in the struct's body, after or among its fields, or in an `impl` block of the type (which is how methods are added to enums, to types from other modules, and to every instance of a generic type at once). The receiver is written explicitly as `self`, `ref self` or `view self`, using the same copy and reference rules as any parameter. A function without a receiver is a static function, called on the type (`Counter.make(5)`). A `priv fn` method or static function can only be called from the module that declares it, like a `priv` field.
@@ -316,6 +318,10 @@ enum Shape {
 }
 ```
 
+### Loops over iterators
+
+`for x in it` works on any value with `next(ref self) : T?` (or an `iter()` that returns one) and runs until `next` returns null. When `it` is a `var` (or a `ref` parameter) the loop advances that variable itself, so whatever the iterator records while running is there after the loop and a `break` leaves it where it stopped; over any other expression it iterates a copy.
+
 ### Match
 
 `match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.
@@ -334,6 +340,8 @@ let label = match hp {
     _       => "ok",
 };
 ```
+
+A plain name in a pattern binds the value, unless it names a constant (`MAX`, or `mod.MAX`): then the arm compares against the constant's value, as a literal does.
 
 Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
 
@@ -501,6 +509,8 @@ let (a, b) = await all(fetchScores("a"), fetchScores("b"))?;
 let first  = await race(timeout(2.s), task);
 ```
 
+An async method that changes its receiver is awaited with the receiver marked: `await ref conn.read()`.
+
 `spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
 
 ### parallel for
@@ -559,7 +569,7 @@ fn main() {
 ```
 
 - **Names.** The last part of the namespace is the name the code uses (`http` for `std.net.http`); `as` picks another. Two imports that would give one file the same name are an error until one is renamed with `as`.
-- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.io.fs`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.crypto`, `std.encoding.hex`, `std.encoding.base64`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.interop.com`, `std.encoding.csv`, `std.encoding.toml`, `std.encoding.yaml`, `std.text.regex`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
+- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.io.fs`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.crypto`, `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.interop.com`, `std.encoding.csv`, `std.encoding.toml`, `std.tencodinxt.reg.yamlex`, `std.texrm.vt.regex`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
 - **Your modules.** Any other name is a module of your program, found relative to the importing program's directory: `game.world` is `game/world.bi`. Names under `std` are reserved for the standard library, so your files never shadow it.
 - **Per-OS files.** When there's no `world.bi`, `import game.world` takes the target's `world_linux.bi`, `world_windows.bi` or `world_darwin.bi`, or `world_unix.bi` on Linux and macOS. A std namespace is the `.bi` files of its directory, and its per-OS files are chosen the same way.
 - **Explicit.** A module is visible only through an import: `fs.read(...)` without `import std.io.fs;` is an error that names the import to add.

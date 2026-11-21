@@ -69,6 +69,26 @@ let here = time.localZone();                      // TZ, /etc/localtime, or Wind
 print("{time.Timestamp.now().inZone(here)}");
 ```
 
+`Zone.load(name, dir = "")` looks in `dir`, else the directory in
+`ZONEINFO`, else `/usr/share/zoneinfo` and the other usual places.
+Windows has no zone files, so there it needs `dir` or `ZONEINFO`;
+`"UTC"` loads anywhere. `localZone()` never fails: what it can't read
+gives UTC. `Zone.utc()`, `Zone.fixed(secs)`, `Zone.posix(rule)` and
+`Zone.fromTzif(name, bytes)` make zones without files.
+
+## Converting
+
+| Call | Gives |
+|---|---|
+| `Timestamp.fromUnix(secs, nanos)`, `fromUnixMillis(ms)`, `ts.unixMillis()`, `ts.secs` | to and from Unix time |
+| `ts.utc()`, `ts.inZone(zone)`, `ts.local()` | the `DateTime` in UTC, or a `ZonedDateTime` |
+| `dt.asUtc()`, `dt.withOffset(secs)`, `zone.at(dt)` | a `DateTime` back to an instant |
+| `zoned.timestamp`, `zoned.local`, `zoned.offset`, `zoned.withZone(z)` | a `ZonedDateTime`'s parts, or the same instant elsewhere |
+| `date.at(time)`, `date.atMidnight()`, `dt.date`, `dt.time` | dates and times of day together and apart |
+
+Errors are `time.TimeError`: `OutOfRange(what)`, `BadFormat(text, why)`,
+`UnknownZone(name)` and `BadZoneData(name)`.
+
 ## Calendar arithmetic
 
 | Call | Gives |

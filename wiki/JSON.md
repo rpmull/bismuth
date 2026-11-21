@@ -27,7 +27,11 @@ fails half-way: the last call returns null and `??` picks the fallback.
 Indexing returns a place inside the document, not a copy, so walking a big
 file costs nothing. `for x in v` goes through an array's elements;
 `v.members()` gives an object's members (`m.key`, `m.value`) in the order
-they were written.
+they were written, and `v.items()` an array's elements, both as slices.
+`len()`, `has(key)`, `keys()`, `kind()` and `isNull()`, `isInt()`,
+`isNumber()`, `isStr()`, `isArray()`, `isObject()` and so on ask about a
+value without converting it. `json.parseBytes(bytes)` parses a
+`List<u8>`, such as a file from `fs.read`.
 
 Numbers without a fraction or exponent that fit in an `int` are `Int`, the
 rest `Float`; `float()` accepts both, and `int()` accepts a `Float` that is
@@ -68,7 +72,8 @@ struct Settings {
 }
 ```
 
-`json.encodePretty(value)` indents. A field of the wrong type, a number
+`json.encodePretty(value, indent = 2)` indents, and
+`json.decodeBytes<T>(bytes)` reads from a `List<u8>`. A field of the wrong type, a number
 that doesn't fit (`u8`, a ranged type like `int in 0..=100`), a missing
 field without a default, or a repeated key is an error with its line and
 column. `priv` fields are not written, and read back as their defaults.
@@ -152,13 +157,19 @@ print(json.stringify(o));        // {"name":"ryan","tags":[1]}
 print(json.pretty(o, indent: 4));
 ```
 
+`set` replaces a member with the same key or adds one, `push` appends to
+an array, and `remove(key)` takes a member out.
+
 Floats are written in the shortest form that reads back as the same
 number, so parsing and writing again gives the same values. NaN and the
 infinities have no JSON form and are written as `null`.
 
-For output too large to build first, `json.Writer` streams: `beginObject`,
-`key`, `writeInt`, `writeStr`, `endObject` and the rest place commas and
-indentation themselves, and `take()` returns the text.
+For output too large to build first, `json.Writer.new()` (or
+`Writer.pretty(indent)`) streams: `beginObject(n)` and `beginArray(n)`
+(`n`, the count, is only a hint), `key`, `writeInt`, `writeStr`,
+`writeFloat`, `writeBool`, `writeNull`, `value(v)` for a whole `Value`,
+`endObject` and `endArray` place commas and indentation themselves, and
+`take()` returns the text.
 
 ## How typed encoding works
 

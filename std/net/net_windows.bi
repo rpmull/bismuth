@@ -67,7 +67,11 @@ fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsaf
     int(wsRecvfrom(sockH(fd), buf, ioLen(n), flags, addr, mem.cast<i32>(len)))
 }
 
-fn c_close(i32 fd) : i32 unsafe { wsClose(sockH(fd)) }
+// c_close closes a socket, first waking any task waiting on it.
+fn c_close(i32 fd) : i32 unsafe {
+    core.pollClose(int(fd));
+    wsClose(sockH(fd))
+}
 
 fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32 unsafe {
     wsSetsockopt(sockH(fd), level, name, val, i32.wrap(int(len)))
@@ -135,3 +139,34 @@ fn errInProgress(int e) : bool { e == WSAEWOULDBLOCK || e == WSAEINPROGRESS }
 // SOCKADDR's family is a u16, as on Linux.
 fn saFamily(*u8 sa) : i32 unsafe { i32(mem.cast<u16>(sa)[0]) }
 fn saSetFamily(*u8 sa, i32 family, int len) unsafe { mem.cast<u16>(sa)[0] = u16.wrap(family); }
+
+// socket options (sockopt.bi)
+const SO_REUSEPORT = -1;     // none on Windows
+const SO_SNDBUF = 4097;
+const SO_RCVBUF = 4098;
+const SO_LINGER = 128;
+const TCP_KEEPIDLE = 3;      // TCP_KEEPALIVE (Windows 10 1709 and later)
+const TCP_KEEPINTVL = 17;
+const TCP_KEEPCNT = 16;
+const IP_TTL = 4;
+const IPV6_UNICAST_HOPS = 4;
+
+// lingerFill writes a LINGER (u16 l_onoff, u16 l_linger) and returns its
+// size.
+fn lingerFill(*u8 p, bool on, int secs) : u32 unsafe {
+    let q = mem.cast<u16>(p);
+    q[0] = on ? 1 : 0;
+    q[1] = u16.wrap(secs > 65535 ? 65535 : secs);
+    4
+}
+
+// lingerRead is the linger time in seconds, -1 when lingering is off.
+fn lingerRead(*u8 p) : int unsafe {
+    let q = mem.cast<u16>(p);
+    q[0] == 0 ? -1 : int(q[1])
+}
+
+// bindDevice: Windows has no per-socket device binding by name.
+fn bindDevice(i32 fd, i32 family, str name) : void ! NetError {
+    NetError.Unsupported("binding a socket to a device on Windows")
+}

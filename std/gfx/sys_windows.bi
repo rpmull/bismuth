@@ -1,6 +1,7 @@
-// gfx on Windows: Vulkan through VK_KHR_win32_surface, else Direct3D 11
-// (d3d11_windows.bi), which every Windows 10/11 machine has, falling back
-// to the WARP software rasterizer without a GPU.
+// gfx on Windows: Vulkan through VK_KHR_win32_surface, else Direct3D 12
+// (d3d12_windows.bi), else Direct3D 11 (d3d11_windows.bi), which every
+// Windows 10/11 machine has, falling back to the WARP software rasterizer
+// without a GPU.
 
 const VK_LIB = "vulkan-1.dll";
 const VK_SURFACE_EXT = "VK_KHR_win32_surface";
@@ -83,6 +84,12 @@ fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
 }
 fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     match s[0].backend { Vulkan => vkReadImage(s, o), D3D12 => d12ReadImage(s, o), _ => d3dReadImage(s, o) }
+}
+fn sysReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
+    match s[0].backend { Vulkan => vkReadBuffer(s, o), D3D12 => d12ReadBuffer(s, o), _ => d3dReadBuffer(s, o) }
+}
+fn sysGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
+    match s[0].backend { Vulkan => vkGenerateMipmaps(s, o), D3D12 => d12GenerateMipmaps(s, o), _ => d3dGenerateMipmaps(s, o) }
 }
 fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
     match s[0].backend { Vulkan => vkDropBuffer(s, o), D3D12 => d12DropBuffer(s, o), _ => d3dDropBuffer(s, o) }

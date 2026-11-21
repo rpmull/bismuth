@@ -1,0 +1,37 @@
+no token: 401 no token served-by bismuth
+with token: 200 {"name":"item 7","count":3,"tags":["a","b"]} application/json
+  decoded: Item { name: "item 7", count: 3, tags: ["a", "b"] }
+json in and out: 201 {"name":"BOLT","count":42,"tags":[]}
+bad json: 400 bad json: 1:10: expected a string, got a number
+nested root: api root
+route middleware: 403 admins only
+405: 405 allow GET, POST, HEAD
+OPTIONS: 204 allow GET, POST, HEAD, OPTIONS
+HEAD through GET: 200 length 4 body []
+DELETE: 204
+fallback: 404 nothing at /nowhere
+query []: 200 Page { page: 1, size: 20, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 }
+query [page=3&q=hello+world&exact=yes&sort=Desc&ids=4,5,6&ratio=0.25]: 200 Page { page: 3, size: 20, q: hello world, exact: true, sort: Desc, ids: [4, 5, 6], ratio: 0.25 }
+query [size=-5&q=]: 200 Page { page: 1, size: -5, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 }
+query [page=x]: 400 field "page": "x" is not an integer
+query [sort=sideways]: 400 field "sort": "sideways" is not a Sort
+query [page=1&page=2]: 400 field "page" given twice
+query [ids=1,x]: 400 field "ids": "x" is not an integer
+query [extra=ignored&size=7]: 200 Page { page: 1, size: 7, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 }
+form: user ryan (9 chars)
+form missing a field: 400 missing field "password"
+decodeForm directly: Ok(Page { page: 2, size: 20, q: null, exact: false, sort: Asc, ids: [], ratio: 1.0 })
+postJson without the token: 401
+static: 200 application/octet-stream length ok true same true ranges bytes
+range 3-12: 206 true [The HTTP r]
+last 6: 206 [");|}|]
+past the end: 416 true
+several ranges: whole file 200
+not there: 404
+escaping the root: 404
+a directory without index.html: 404
+HEAD of a file: 200 length ok true body []
+handle() with a streamed response: 200 part 0;part 1;part 2;
+handle() through middleware: 401 bismuth
+log: 33 entries, first GET /api/items/7 -> 401, has the HEAD true and handle()'s true
+pattern helper: true [Header { name: "b", value: "x" }, Header { name: "*", value: "y/z" }]
