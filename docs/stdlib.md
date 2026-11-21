@@ -1190,6 +1190,10 @@ aes128/256-gcm@openssh.com: what `ssh-keygen` writes), and PEM keys as
 `std.crypto` reads them. A key that needs a passphrase and gets none is
 `SshError.KeyEncrypted`; a wrong passphrase is `SshError.BadPassphrase`.
 RSA keys come from files only (std.crypto has no RSA key generation).
+`checkHostKey` runs on the connection's reader task during the first key
+exchange; to show the user a key it refused (to trust it or not),
+record it there, for example in a `Mutex<str>` with `key.fingerprint()`,
+and save an accepted one with `learnKnownHost`.
 known_hosts lines are matched as `ssh` does: `host` for port 22 and
 `[host]:port` otherwise, patterns with `*`, `?` and `!`, hashed names
 (`|1|salt|hash`, HMAC-SHA1), `@revoked`; `Changed` means another key of

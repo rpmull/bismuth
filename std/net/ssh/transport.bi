@@ -643,12 +643,12 @@ fn onKexInit(*Core c, *u8 p, int n) : void ! SshError unsafe {
     let payload = copyBytes(p, n);
     let peer = parseKexInit(payload)?;
     if c[0].kexCount == 0 {
-        let ourStrict = c[0].server ? KEX_STRICT_S : KEX_STRICT_C;
+        // we always offer strict key exchange, so it is on when the peer
+        // offers it too
         let theirStrict = c[0].server ? KEX_STRICT_C : KEX_STRICT_S;
         c[0].strict = hasName(peer.kex, theirStrict);
         if c[0].strict && c[0].rxTotal != 1 { return SshError.Protocol("strict key exchange: KEXINIT was not the first message"); }
         if c[0].server && hasName(peer.kex, EXT_INFO_C) { c[0].extInfoWanted = true; }
-        let ignored = ourStrict;
     }
     c[0].peerKexInit = payload;
     core.syncLock(c[0].wsync);

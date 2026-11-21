@@ -19,9 +19,11 @@
 //
 // The files: wire.bi (the encoding), cipher.bi (packet protection),
 // kex.bi (negotiation and exchange), keys.bi (keys and signatures),
+// bcrypt.bi and blowfish_pi.bi (bcrypt_pbkdf, for encrypted keys),
 // knownhosts.bi (known_hosts and authorized_keys), transport.bi (the
 // connection's state, packets and key exchanges), channel.bi (channels),
-// client.bi, server.bi, agent.bi (ssh-agent). SFTP is std.net.ssh.sftp.
+// client.bi, server.bi, agent.bi (ssh-agent, per OS in agent_*.bi). SFTP
+// is std.net.ssh.sftp.
 
 import std.crypto;
 import std.encoding.base64;
