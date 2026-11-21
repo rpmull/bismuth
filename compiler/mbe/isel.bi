@@ -1053,7 +1053,7 @@ fn terminator(ref FB fb, view ir.Func f, int b) {
         t.cond = ce;
         ref t.succs.push(fb.mblk[f.bSuccs[b][0]]);
         ref t.succs.push(fb.mblk[f.bSuccs[b][1]]);
-        fb.mf.bl[mb].term = t;
+        fb.mf.bl[mb].term = mem.take(t);
     } else if kind == ir.BLOCK_RET {
         if fb.arm64 { arm64_call.a64LowerReturn(ref fb, f, b); } else { isel_call.lowerReturn(ref fb, f, b); }
     } else if kind == ir.BLOCK_UNREACHABLE {
@@ -1073,7 +1073,7 @@ fn terminator(ref FB fb, view ir.Func f, int b) {
         t.sz = sz;
         t.t1 = t1;
         t.t2 = t2;
-        fb.mf.bl[mb].term = t;
+        fb.mf.bl[mb].term = mem.take(t);
     } else {
         panic("{f.name}: b{b}: unknown block kind {kind}");
     }

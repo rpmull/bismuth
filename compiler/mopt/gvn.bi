@@ -31,7 +31,22 @@ fn cseable(view ir.Func f, int v) : bool {
     eval.isPure(op) && f.vArgs[v].len() <= 3
 }
 
-fn keyOf(view ir.Func f, int v) : str {
+// Key is what makes two pure values the same: op, type, aux fields, the
+// argument count and up to three arguments (a commutative op's and a
+// compare's sorted).
+struct Key {
+    int op;
+    int t;
+    int aux;
+    int aux2;
+    int n;
+    int a0;
+    int a1;
+    int a2;
+    str sym;
+}
+
+fn keyOf(view ir.Func f, int v) : Key {
     let op = f.vOp[v];
     let t = f.vType[v];
     var aux = f.vAuxInt[v];
@@ -58,17 +73,61 @@ fn keyOf(view ir.Func f, int v) : str {
         a1 = x;
         aux = ir.swapped(aux);
     }
-    "{op},{t},{aux},{f.vAux2[v]},{n},{a0},{a1},{a2},{f.vSym[v]}"
+    Key { op: op, t: t, aux: aux, aux2: f.vAux2[v], n: n, a0: a0, a1: a1, a2: a2, sym: f.vSym[v] }
 }
 
+fn mix(int h, int x) : int { (h ^ x) * 1099511628211 }
+
+fn hashKey(view Key k) : int {
+    var h = mix(-3750763034362895579, k.op);
+    h = mix(h, k.t);
+    h = mix(h, k.aux);
+    h = mix(h, k.aux2);
+    h = mix(h, k.n);
+    h = mix(h, k.a0);
+    h = mix(h, k.a1);
+    h = mix(h, k.a2);
+    h = mix(h, util.hashStr(k.sym));
+    h ^ (h >> 29)
+}
+
+fn sameKey(view Key a, view Key b) : bool {
+    a.op == b.op && a.t == b.t && a.aux == b.aux && a.aux2 == b.aux2 && a.n == b.n && a.a0 == b.a0 && a.a1 == b.a1 && a.a2 == b.a2 && a.sym == b.sym
+}
+
+// Cse is the table of available values by key, open addressing. A slot
+// holds its key's hash and the first value with that key (whose key is
+// computed again to compare: values aren't changed once the walk has
+// passed them); a key leaving scope keeps its slot with value -1.
 struct Cse {
-    util.StrMap table;
+    List<int> hs;
+    List<int> rep;
+    List<int> vals;
+    int mask;
     bool changed;
 }
 
-fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
+fn newCse(int n) : Cse {
     // one key per value at most
-    var s = Cse { table: util.StrMap.withSize(f.numValues()), changed: false };
+    var size = 16;
+    while size < n * 2 + 3 { size *= 2; }
+    Cse { hs: util.ints(size, 0), rep: util.ints(size, -1), vals: util.ints(size, -1), mask: size - 1, changed: false }
+}
+
+impl Cse {
+    // slot is k's slot, or the free slot where it goes.
+    fn slot(view self, view ir.Func f, view Key k, int h) : int {
+        var i = h & self.mask;
+        while self.rep[i] >= 0 {
+            if self.hs[i] == h && sameKey(keyOf(f, self.rep[i]), k) { return i; }
+            i = (i + 1) & self.mask;
+        }
+        i
+    }
+}
+
+fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
+    var s = newCse(f.numValues());
     cseWalk(ref f, dom, ref s, f.entry());
     if s.changed {
         let bs = f.blocks;
@@ -78,7 +137,8 @@ fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
 }
 
 fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int b) {
-    var added = List<str>();
+    // the slots this block filled
+    var added = List<int>();
     // identical phis in the same block
     let phis = cfg.phisOf(f, b);
     var i = 0;
@@ -124,18 +184,23 @@ fn cseWalk(ref ir.Func f, view analysis.DomTree dom, ref Cse s, int b) {
         }
         if !cseable(f, v) { continue; }
         let k = keyOf(f, v);
-        let w = s.table.get(k);
-        if w >= 0 {
-            ref f.becomeCopy(v, w);
+        let h = hashKey(k);
+        let si = s.slot(f, k, h);
+        if s.vals[si] >= 0 {
+            ref f.becomeCopy(v, s.vals[si]);
             s.changed = true;
             continue;
         }
-        ref s.table.put(k, v);
-        ref added.push(k);
+        if s.rep[si] < 0 {
+            s.rep[si] = v;
+            s.hs[si] = h;
+        }
+        s.vals[si] = v;
+        ref added.push(si);
     }
     let cs = dom.childrenOf(b);
     for ch in cs { cseWalk(ref f, dom, ref s, ch); }
-    for k in added { ref s.table.put(k, -1); }
+    for si in added { s.vals[si] = -1; }
 }
 
 // ---------------------------------------------------------------- load forwarding
@@ -274,15 +339,17 @@ fn match_(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int w, int ld, view alias.L
 // regionWrites reports whether any block on a path from d to b (excluding
 // d) may write l.
 fn regionWrites(view opt.Ctx c, view ir.Func f, ref Fwd lf, int d, int b, view alias.Loc l) : bool {
-    var seen = util.bools(f.numBlocks(), false);
-    seen[d] = true;
+    // the blocks seen: d and at most 64 more, so a list is enough (a
+    // table by block id costs more to make than the walk)
+    var seen = List<int>.withCapacity(8);
+    ref seen.push(d);
     var stack = f.bPreds[b];
     var n = 0;
     while stack.len() > 0 {
         let x = stack[stack.len() - 1];
         ref stack.pop();
-        if seen[x] { continue; }
-        seen[x] = true;
+        if seenIn(seen, x) { continue; }
+        ref seen.push(x);
         n += 1;
         if n > 64 { return true; }
         for w in f.bValues[x] {
@@ -291,6 +358,13 @@ fn regionWrites(view opt.Ctx c, view ir.Func f, ref Fwd lf, int d, int b, view a
         }
         if lf.budget <= 0 { return true; }
         for p in f.bPreds[x] { ref stack.push(p); }
+    }
+    false
+}
+
+fn seenIn(view List<int> seen, int x) : bool {
+    for y in seen {
+        if y == x { return true; }
     }
     false
 }

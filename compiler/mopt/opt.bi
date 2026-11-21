@@ -676,7 +676,7 @@ fn copyElim(ref ir.Func f) : bool {
             }
             ref out.push(v);
         }
-        f.bValues[b] = out;
+        f.bValues[b] = mem.take(out);
     }
     changed
 }
@@ -806,7 +806,7 @@ fn compact(ref ir.Func f) {
         for v in vs {
             if f.vBlock[v] == b { ref out.push(v); }
         }
-        f.bValues[b] = out;
+        f.bValues[b] = mem.take(out);
     }
 }
 

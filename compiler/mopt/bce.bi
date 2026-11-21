@@ -200,7 +200,7 @@ fn ensureFacts(ref Prover pr, view ir.Func f, int b) {
         }
         x = pr.dom.idomOf(x);
     }
-    pr.facts[b] = fs;
+    pr.facts[b] = mem.take(fs);
     pr.factsDone[b] = true;
 }
 

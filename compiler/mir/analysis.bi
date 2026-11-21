@@ -107,10 +107,9 @@ struct DomTree {
 
 // dominators computes the dominator tree (Cooper-Harvey-Kennedy).
 fn dominators(view ir.Func f) : DomTree {
-    let order = rpo(f);
     var roots = List<int>();
     ref roots.push(f.entry());
-    buildDom(f, order, false, roots)
+    buildDom(f, rpo(f), false, roots)
 }
 
 // postDominators computes the post-dominator tree; exits are roots.
@@ -126,7 +125,7 @@ fn postDominators(view ir.Func f) : DomTree {
         if !seen[e] { visitPreds(f, e, ref seen, ref po); }
     }
     reverse(ref po);
-    buildDom(f, po, true, exits)
+    buildDom(f, mem.take(po), true, exits)
 }
 
 fn visitPreds(view ir.Func f, int b, ref List<bool> seen, ref List<int> po) {
@@ -158,7 +157,7 @@ fn buildDom(view ir.Func f, List<int> order, bool post, view List<int> roots) : 
     let n = f.numBlocks();
     var d = DomTree {
         post: post, idom: util.ints(n, -1), cStart: util.ints(n + 1, 0), cList: List<int>(),
-        pre: util.ints(n, 0), end: util.ints(n, 0), order: order, reach: util.bools(n, false),
+        pre: util.ints(n, 0), end: util.ints(n, 0), order: mem.take(order), reach: util.bools(n, false),
     };
     var num = util.ints(n, -1);
     var i = 0;
@@ -360,13 +359,24 @@ struct LoopForest {
     // exitBlocks returns the distinct out-of-loop successors of loop blocks.
     fn exitBlocks(view self, view ir.Func f, int l) : List<int> {
         var out = List<int>();
-        var seen = util.bools(f.numBlocks(), false);
+        // a loop has few exits: they are deduplicated by searching out
+        // until there are many, then with a table by block id
+        var seen = List<bool>();
         for b in self.blocks[l] {
             for s in f.bSuccs[b] {
-                if !self.contains(l, s) && !seen[s] {
+                if self.contains(l, s) { continue; }
+                if seen.len() > 0 {
+                    if seen[s] { continue; }
                     seen[s] = true;
-                    ref out.push(s);
+                } else {
+                    if containsInt(out, s) { continue; }
+                    if out.len() == 16 {
+                        seen = util.bools(f.numBlocks(), false);
+                        for x in out { seen[x] = true; }
+                        seen[s] = true;
+                    }
                 }
+                ref out.push(s);
             }
         }
         out
@@ -405,10 +415,10 @@ fn loops(view ir.Func f, view DomTree d) : LoopForest {
                     ref hdr.push(h);
                     var one = List<int>();
                     ref one.push(h);
-                    ref blks.push(one);
+                    ref blks.push(mem.take(one));
                     var inl = util.bools(nb, false);
                     inl[h] = true;
-                    ref ins.push(inl);
+                    ref ins.push(mem.take(inl));
                 }
                 var stack = List<int>();
                 ref stack.push(p);
@@ -550,7 +560,7 @@ fn users(view ir.Func f) : UseInfo {
             cPos[c] += 1;
         }
     }
-    UseInfo { vStart: vStart, vList: vList, cStart: cStart, cList: cList }
+    UseInfo { vStart: mem.take(vStart), vList: mem.take(vList), cStart: mem.take(cStart), cList: mem.take(cList) }
 }
 
 // replaceUses rewrites every use of old (args and controls) to nw and

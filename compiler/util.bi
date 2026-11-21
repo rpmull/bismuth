@@ -75,10 +75,10 @@ impl StrMap {
             }
             j += 1;
         }
-        self.keys = nk;
-        self.vals = nv;
-        self.used = nu;
-        self.hs = nh;
+        self.keys = mem.take(nk);
+        self.vals = mem.take(nv);
+        self.used = mem.take(nu);
+        self.hs = mem.take(nh);
         self.mask = nm;
     }
 }
@@ -152,8 +152,8 @@ impl IntMap {
             }
             j += 1;
         }
-        self.keys = nk;
-        self.vals = nv;
+        self.keys = mem.take(nk);
+        self.vals = mem.take(nv);
         self.mask = nm;
     }
 }

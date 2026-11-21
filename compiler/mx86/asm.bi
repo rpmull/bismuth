@@ -355,7 +355,7 @@ impl Asm {
             if p >= 0 { self.labels[i] = p + delta[self.search(p)]; }
             i += 1;
         }
-        self.buf = out;
+        self.buf = mem.take(out);
         self.itKind = List<int>();
         self.itPos = List<int>();
         self.itCond = List<int>();

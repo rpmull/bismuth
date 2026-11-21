@@ -254,7 +254,7 @@ fn layoutPass(view opt.Ctx c, ref ir.Func f) : bool {
         if i >= f.blocks.len() || order[i] != f.blocks[i] { changed = true; }
         i += 1;
     }
-    f.blocks = order;
+    f.blocks = mem.take(order);
     changed
 }
 
