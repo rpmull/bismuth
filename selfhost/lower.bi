@@ -19,7 +19,7 @@
 //
 // State. Go's L.fs (the function being built) is `L.fs`, an Lfn; building
 // another function meanwhile pushes it on L.saved. The function itself is
-// `L.m.funcs[L.fs.fn]`; the helpers below wrap the IR calls lowering makes.
+// `L.m.funcs[L.fs.fi]`; the helpers below wrap the IR calls lowering makes.
 
 import util;
 import ast;
@@ -71,7 +71,7 @@ fn newFrame(int kind) : Lframe {
 // context, the result type, the sret and env parameters, the frames, the
 // storage of each local (by symbol id) and of each binding's place.
 struct Lfn {
-    int fn;
+    int fi;
     int b;
     int ctx;
     int ret;
@@ -87,9 +87,9 @@ struct Lfn {
     List<bool> orphan;
 }
 
-fn newLfn(int fn, int b, int allocaAt) : Lfn {
+fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
     Lfn {
-        fn: fn, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
+        fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(),
     }
 }
@@ -159,6 +159,14 @@ struct Lower {
     int out1;
     int out2;
     bool outOk;
+
+    // hfaOf's and eightClasses' results and walk state
+    int hfaN;
+    int hfaElem;
+    List<int> hfaOff;
+    bool hfaOk;
+    bool ecFloat0;
+    bool ecFloat1;
 }
 
 fn newLower(checker.Checker c) : Lower {
@@ -168,7 +176,7 @@ fn newLower(checker.Checker c) : Lower {
         gqSerde: List<bool>(), gqKind: List<str>(), gqT: List<int>(), gqRw: List<int>(), gqDec: List<bool>(), gqFn: List<int>(), gqHead: 0,
         strLits: util.StrMap.new(), lamFn: util.IntMap.new(), thunks: util.IntMap.new(), fs: newLfn(-1, -1, 0), saved: List<Lfn>(),
         pendingVariadic: List<int>(), checks: true, labelN: 0, debug: false, posFile: "", posIdx: 0, dbgTypes: util.IntMap.new(),
-        out1: 0, out2: 0, outOk: false,
+        out1: 0, out2: 0, outOk: false, hfaN: 0, hfaElem: 0, hfaOff: List<int>(), hfaOk: true, ecFloat0: true, ecFloat1: true,
     };
     ref L.used.put("main", 1);
     ref L.used.put("_start", 1);
@@ -412,8 +420,8 @@ impl Lower {
     // block (removed later).
     fn blk(ref self) : int {
         if self.fs.b < 0 {
-            let b = ref self.m.funcs[self.fs.fn].newBlock(ir.BLOCK_PLAIN);
-            self.m.funcs[self.fs.fn].bKind[b] = ir.BLOCK_UNREACHABLE;
+            let b = ref self.m.funcs[self.fs.fi].newBlock(ir.BLOCK_PLAIN);
+            self.m.funcs[self.fs.fi].bKind[b] = ir.BLOCK_UNREACHABLE;
             while self.fs.orphan.len() <= b { ref self.fs.orphan.push(false); }
             self.fs.orphan[b] = true;
             self.fs.b = b;
@@ -425,8 +433,8 @@ impl Lower {
 
     fn emit(ref self, int op, int t, view List<int> args) : int {
         let b = ref self.blk();
-        let v = ref self.m.funcs[self.fs.fn].append(b, op, t, args);
-        self.m.funcs[self.fs.fn].vPos[v] = self.fs.pos;
+        let v = ref self.m.funcs[self.fs.fi].append(b, op, t, args);
+        self.m.funcs[self.fs.fi].vPos[v] = self.fs.pos;
         v
     }
 
@@ -454,23 +462,23 @@ impl Lower {
     }
 
     // value fields of the current function
-    fn setAux(ref self, int v, int x) { self.m.funcs[self.fs.fn].vAuxInt[v] = x; }
-    fn setAux2(ref self, int v, int x) { self.m.funcs[self.fs.fn].vAux2[v] = x; }
-    fn setSym(ref self, int v, str s) { self.m.funcs[self.fs.fn].vSym[v] = s; }
-    fn setSig(ref self, int v, ir.Sig s) { self.m.funcs[self.fs.fn].vSig[v] = ref self.m.funcs[self.fs.fn].addSig(s); }
-    fn vtype(view self, int v) : int { self.m.funcs[self.fs.fn].vType[v] }
-    fn vop(view self, int v) : int { self.m.funcs[self.fs.fn].vOp[v] }
-    fn paramValue(view self, int i) : int { self.m.funcs[self.fs.fn].paramValues[i] }
+    fn setAux(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAuxInt[v] = x; }
+    fn setAux2(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAux2[v] = x; }
+    fn setSym(ref self, int v, str s) { self.m.funcs[self.fs.fi].vSym[v] = s; }
+    fn setSig(ref self, int v, ir.Sig s) { self.m.funcs[self.fs.fi].vSig[v] = ref self.m.funcs[self.fs.fi].addSig(s); }
+    fn vtype(view self, int v) : int { self.m.funcs[self.fs.fi].vType[v] }
+    fn vop(view self, int v) : int { self.m.funcs[self.fs.fi].vOp[v] }
+    fn paramValue(view self, int i) : int { self.m.funcs[self.fs.fi].paramValues[i] }
 
     fn iconst(ref self, int t, int x) : int {
         let v = ref self.emit0(ir.OP_CONST, t);
-        self.m.funcs[self.fs.fn].vAuxInt[v] = ir.normInt(t, x);
+        self.m.funcs[self.fs.fi].vAuxInt[v] = ir.normInt(t, x);
         v
     }
 
     fn fconst(ref self, int t, f64 x) : int {
         let v = ref self.emit0(ir.OP_CONST, t);
-        self.m.funcs[self.fs.fn].vAuxFloat[v] = if t == ir.F32 { ir.roundF32(x) } else { x };
+        self.m.funcs[self.fs.fi].vAuxFloat[v] = if t == ir.F32 { ir.roundF32(x) } else { x };
         v
     }
 
@@ -498,26 +506,26 @@ impl Lower {
         ref self.emit3(ir.OP_MEMSET, ir.VOID, dst, z, nv);
     }
 
-    fn newBlock(ref self) : int { ref self.m.funcs[self.fs.fn].newBlock(ir.BLOCK_PLAIN) }
+    fn newBlock(ref self) : int { ref self.m.funcs[self.fs.fi].newBlock(ir.BLOCK_PLAIN) }
 
     // jump ends the current block with a goto.
     fn jump(ref self, int to) {
         if self.fs.b < 0 { return; }
         let b = self.fs.b;
-        self.m.funcs[self.fs.fn].bKind[b] = ir.BLOCK_PLAIN;
-        self.m.funcs[self.fs.fn].bPos[b] = self.fs.pos;
-        ref self.m.funcs[self.fs.fn].addEdge(b, to);
+        self.m.funcs[self.fs.fi].bKind[b] = ir.BLOCK_PLAIN;
+        self.m.funcs[self.fs.fi].bPos[b] = self.fs.pos;
+        ref self.m.funcs[self.fs.fi].addEdge(b, to);
         self.fs.b = -1;
     }
 
     fn branch(ref self, int cond, int t, int f) {
         if self.fs.b < 0 { return; }
         let b = self.fs.b;
-        self.m.funcs[self.fs.fn].bKind[b] = ir.BLOCK_IF;
-        self.m.funcs[self.fs.fn].bPos[b] = self.fs.pos;
-        ref self.m.funcs[self.fs.fn].setControl(b, cond);
-        ref self.m.funcs[self.fs.fn].addEdge(b, t);
-        ref self.m.funcs[self.fs.fn].addEdge(b, f);
+        self.m.funcs[self.fs.fi].bKind[b] = ir.BLOCK_IF;
+        self.m.funcs[self.fs.fi].bPos[b] = self.fs.pos;
+        ref self.m.funcs[self.fs.fi].setControl(b, cond);
+        ref self.m.funcs[self.fs.fi].addEdge(b, t);
+        ref self.m.funcs[self.fs.fi].addEdge(b, f);
         self.fs.b = -1;
     }
 
@@ -525,15 +533,15 @@ impl Lower {
 
     fn unreachable(ref self) {
         if self.fs.b < 0 { return; }
-        self.m.funcs[self.fs.fn].bKind[self.fs.b] = ir.BLOCK_UNREACHABLE;
+        self.m.funcs[self.fs.fi].bKind[self.fs.b] = ir.BLOCK_UNREACHABLE;
         self.fs.b = -1;
     }
 
     // endRet ends the current block returning v (-1 for none).
     fn endRet(ref self, int v) {
         let b = self.fs.b;
-        self.m.funcs[self.fs.fn].bKind[b] = ir.BLOCK_RET;
-        ref self.m.funcs[self.fs.fn].setControl(b, v);
+        self.m.funcs[self.fs.fi].bKind[b] = ir.BLOCK_RET;
+        ref self.m.funcs[self.fs.fi].setControl(b, v);
         self.fs.b = -1;
     }
 
@@ -541,12 +549,12 @@ impl Lower {
     fn alloca(ref self, int size, int align) : int {
         let s = if size <= 0 { 1 } else { size };
         let a = if align <= 0 { 1 } else { align };
-        let v = ref self.m.funcs[self.fs.fn].newValue0(ir.OP_ALLOCA, ir.PTR);
-        self.m.funcs[self.fs.fn].vAuxInt[v] = s;
-        self.m.funcs[self.fs.fn].vAux2[v] = a;
-        self.m.funcs[self.fs.fn].vPos[v] = self.fs.pos;
-        let e = self.m.funcs[self.fs.fn].entry();
-        ref self.m.funcs[self.fs.fn].insertAt(e, self.fs.allocaAt, v);
+        let v = ref self.m.funcs[self.fs.fi].newValue0(ir.OP_ALLOCA, ir.PTR);
+        self.m.funcs[self.fs.fi].vAuxInt[v] = s;
+        self.m.funcs[self.fs.fi].vAux2[v] = a;
+        self.m.funcs[self.fs.fi].vPos[v] = self.fs.pos;
+        let e = self.m.funcs[self.fs.fi].entry();
+        ref self.m.funcs[self.fs.fi].insertAt(e, self.fs.allocaAt, v);
         self.fs.allocaAt += 1;
         v
     }
@@ -975,22 +983,22 @@ impl Lower {
         }
     }
 
-    fn queueGlue(ref self, str kind, int t, int fn) {
+    fn queueGlue(ref self, str kind, int t, int gf) {
         ref self.gqSerde.push(false);
         ref self.gqKind.push(kind);
         ref self.gqT.push(t);
         ref self.gqRw.push(-1);
         ref self.gqDec.push(false);
-        ref self.gqFn.push(fn);
+        ref self.gqFn.push(gf);
     }
 
-    fn queueSerde(ref self, bool dec, int rw, int t, int fn) {
+    fn queueSerde(ref self, bool dec, int rw, int t, int gf) {
         ref self.gqSerde.push(true);
         ref self.gqKind.push("");
         ref self.gqT.push(t);
         ref self.gqRw.push(rw);
         ref self.gqDec.push(dec);
-        ref self.gqFn.push(fn);
+        ref self.gqFn.push(gf);
     }
 
     // std looks up a prelude function by name and instantiates it.
@@ -1124,36 +1132,36 @@ impl Lower {
     // finishFunc removes blocks unreachable from the entry and ends blocks
     // that never got a terminator.
     fn finishFunc(ref self) {
-        let fn = self.fs.fn;
-        let nb = self.m.funcs[fn].numBlocks();
+        let fx = self.fs.fi;
+        let nb = self.m.funcs[fx].numBlocks();
         var reach = util.bools(nb, false);
         var stack = List<int>();
-        ref stack.push(self.m.funcs[fn].entry());
+        ref stack.push(self.m.funcs[fx].entry());
         while stack.len() > 0 {
             let b = stack[stack.len() - 1];
             ref stack.truncate(stack.len() - 1);
             if reach[b] { continue; }
             reach[b] = true;
-            var i = self.m.funcs[fn].bSuccs[b].len() - 1;
+            var i = self.m.funcs[fx].bSuccs[b].len() - 1;
             while i >= 0 {
-                ref stack.push(self.m.funcs[fn].bSuccs[b][i]);
+                ref stack.push(self.m.funcs[fx].bSuccs[b][i]);
                 i -= 1;
             }
         }
         var keep = List<int>();
-        let blocks = self.m.funcs[fn].blocks;
+        let blocks = self.m.funcs[fx].blocks;
         for b in blocks {
             if reach[b] {
                 ref keep.push(b);
                 continue;
             }
-            for s in self.m.funcs[fn].bSuccs[b] {
+            for s in self.m.funcs[fx].bSuccs[b] {
                 var i = 0;
-                while i < self.m.funcs[fn].bPreds[s].len() {
-                    if self.m.funcs[fn].bPreds[s][i] == b {
-                        ir.removeAt(ref self.m.funcs[fn].bPreds[s], i);
-                        for v in self.m.funcs[fn].bValues[s] {
-                            if self.m.funcs[fn].vOp[v] == ir.OP_PHI && i < self.m.funcs[fn].vArgs[v].len() { ir.removeAt(ref self.m.funcs[fn].vArgs[v], i); }
+                while i < self.m.funcs[fx].bPreds[s].len() {
+                    if self.m.funcs[fx].bPreds[s][i] == b {
+                        ir.removeAt(ref self.m.funcs[fx].bPreds[s], i);
+                        for v in self.m.funcs[fx].bValues[s] {
+                            if self.m.funcs[fx].vOp[v] == ir.OP_PHI && i < self.m.funcs[fx].vArgs[v].len() { ir.removeAt(ref self.m.funcs[fx].vArgs[v], i); }
                         }
                         break;
                     }
@@ -1161,14 +1169,14 @@ impl Lower {
                 }
             }
         }
-        self.m.funcs[fn].blocks = keep;
-        for b in self.m.funcs[fn].blocks {
-            if self.m.funcs[fn].bKind[b] == ir.BLOCK_PLAIN && self.m.funcs[fn].bSuccs[b].len() == 0 {
-                self.m.funcs[fn].bKind[b] = if self.m.funcs[fn].ret == ir.VOID { ir.BLOCK_RET } else { ir.BLOCK_UNREACHABLE };
+        self.m.funcs[fx].blocks = keep;
+        for b in self.m.funcs[fx].blocks {
+            if self.m.funcs[fx].bKind[b] == ir.BLOCK_PLAIN && self.m.funcs[fx].bSuccs[b].len() == 0 {
+                self.m.funcs[fx].bKind[b] = if self.m.funcs[fx].ret == ir.VOID { ir.BLOCK_RET } else { ir.BLOCK_UNREACHABLE };
             }
         }
-        ref self.m.funcs[fn].computeUses();
-        let err = verify.verifyFunc(self.m.funcs[fn]);
+        ref self.m.funcs[fx].computeUses();
+        let err = verify.verifyFunc(self.m.funcs[fx]);
         if err != "" { ref self.errorf("internal compiler error (IR): {err}"); }
     }
 }
