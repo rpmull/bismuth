@@ -255,7 +255,7 @@ echo: hello
 `TooLarge`, or a `net.NetError` or `http.HttpError`. `ws.Options` sets
 subprotocols, extra headers, a timeout, TLS options, a proxy and a maximum
 message size. The handshake's SHA-1 and base64 are in `std.crypto` and
-`std.encoding.base64` ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)).
+`std.encoding.base64` ([Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md)).
 
 ## TLS
 

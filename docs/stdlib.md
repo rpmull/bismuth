@@ -59,7 +59,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
-| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
+| `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
@@ -588,8 +590,13 @@ Assimp's exporters do.
 
 ## crypto
 
-`import std.crypto;` gives hashes, MACs, key derivation and secure random
-numbers, written in Bismuth like the rest of std. There are no ciphers.
+`import std.crypto;` gives hashes, MACs, key derivation, authenticated
+encryption, key agreement, signatures, key encodings and secure random
+numbers, all written in Bismuth like the rest of std: no OpenSSL or
+other library is loaded. Code that handles secrets (ciphers, MACs,
+private keys, nonces, shared secrets) runs in constant time: no branch
+or memory index depends on a secret, AES included (it is bitsliced, with
+no tables).
 
 ```bismuth
 import std.crypto;
@@ -605,32 +612,125 @@ let ok = crypto.constantTimeEqual(tag, received);
 let okm = crypto.hkdf(crypto.Hash.Sha256, secret, salt, info, 32)?;
 let stored = crypto.pbkdf2(crypto.Hash.Sha256, password, salt, 600000, 32)?;
 let salt = crypto.randomBytes(16)?;
+
+let aead = crypto.ChaCha20Poly1305.new(key)?;          // or AesGcm.new(key)
+let sealed = aead.seal(nonce, plaintext, aad)?;        // ciphertext and 16-byte tag
+let plain = aead.open(nonce, sealed, aad)?;            // CryptoError.Auth if tampered
+
+let me = crypto.X25519Key.generate()?;
+let shared = me.sharedSecret(peerPublicKey)?;          // 32 bytes; feed it to HKDF
+
+let signer = crypto.Ed25519Key.generate()?;
+let sig = signer.sign(message);                        // 64 bytes
+let valid = crypto.ed25519Verify(signer.publicKey(), message, sig);
+
+let key = crypto.PrivateKey.parsePem(pemText)?;        // PKCS#8 or SEC1
+let pub = crypto.PublicKey.parsePem(pubText)?;         // SubjectPublicKeyInfo or PKCS#1
 ```
 
 | Item | What |
 |---|---|
-| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512`; `size()` (digest bytes), `blockSize()`, `name()` |
+| `Hash` | `Sha1` `Sha224` `Sha256` `Sha384` `Sha512` `Sha512t256` (SHA-512/256); `size()` (digest bytes), `blockSize()`, `name()` |
 | `Hasher` | `new(Hash)`, `update(List<u8>)`, `updateStr(str)`, `updateSlice(Slice<u8>)`, `finish() : List<u8>` (works on a copy, so hashing can go on), `reset()`, `algo()`; `updateRaw(p, n)` and `finishInto(p)` for pointers, in `unsafe` |
-| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` |
+| One-shot | `hash(Hash, bytes)`, `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256` |
+| BLAKE2b (RFC 7693) | `Blake2b.new(size = 64)`, `Blake2b.newKeyed(key, size = 64)` (a MAC; keys up to 64 bytes) with `update` `updateStr` `updateSlice` `updateRaw` `finish` `finishInto` `reset` `size`; `blake2b(data, size = 64)` (digests of 1 to 64 bytes; another size panics), `blake2bKeyed(key, data, size = 64)` |
 | `Hmac` | `new(Hash, key)`, `update`, `updateStr`, `finish`, `algo`; `hmac(Hash, key, data)` (RFC 2104; keys longer than a block are hashed first) |
 | HKDF (RFC 5869) | `hkdf(Hash, secret, salt, info, length)`, `hkdfExtract(Hash, secret, salt)`, `hkdfExpand(Hash, prk, info, length)`; `length` up to 255 hash lengths |
 | PBKDF2 (RFC 8018) | `pbkdf2(Hash, password, salt, iterations, length)` |
 | Compare | `constantTimeEqual(a, b)`: whether two byte lists are equal, in time that depends only on their length |
 | Random | `randomBytes(n)`, `randomFill(ref buf)`, `randomU64()`, `randomRange(lo, hi)` (unbiased): the OS's generator, `getrandom` on Linux, `getentropy` on macOS, `ProcessPrng` (bcryptprimitives.dll) on Windows |
 
+### Authenticated encryption
+
+`ChaCha20Poly1305` (RFC 8439), `XChaCha20Poly1305` (24-byte nonces,
+draft-irtf-cfrg-xchacha) and `AesGcm` (NIST SP 800-38D; 16, 24 or
+32-byte keys) share one shape: `new(key)`, then `seal(nonce, plaintext,
+aad) : List<u8> ! CryptoError` returns the ciphertext followed by a
+16-byte tag, and `open(nonce, sealed, aad)` checks the tag in constant
+time before decrypting, returning `CryptoError.Auth` on any mismatch.
+`sealRaw` and `openRaw` do the same on pointers, in place if `dst` is
+`src` (`openRaw` returns `bool`; `AesGcm`'s take the nonce's length
+too). `nonceSize()` and `tagSize()` say 12 (24) and 16.
+
+A nonce must never repeat under one key. 12-byte nonces suit a counter
+(TLS 1.3 and QUIC derive them from the record number); for random nonces
+use `XChaCha20Poly1305`. `AesGcm` takes nonces of any length, as the
+standard allows, but 12 bytes is the normal and faster case.
+
+| Item | What |
+|---|---|
+| `ChaCha20` | the stream cipher: `new(key, nonce, counter = 0)` (12-byte nonce, or 24 for XChaCha20), `xor(data) : List<u8>`, `xorInPlace(ref data)`, `xorRaw(src, dst, n)`; each call continues the keystream; running the 32-bit block counter out panics instead of repeating it |
+| One-shot | `chacha20(key, nonce, counter, data)` (encrypts and decrypts), `hchacha20(key, nonce16)` |
+| `Poly1305` | the one-time MAC: `new(key32)`, `update`, `updateRaw`, `finish`; `poly1305(key, data)` |
+| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it |
+
+AES is bitsliced four blocks at a time (BearSSL's `aes_ct64` design, the
+S-box as Boyar and Peralta's circuit) and GHASH multiplies through
+integer multiplications of bit-sparse words (`ghash_ctmul64`), so neither
+has tables to leak through the cache. Without the CPU's AES instructions
+this is several times slower than OpenSSL: about 130 MB/s for AES-CTR and
+70 MB/s for AES-GCM on a recent x86-64; ChaCha20-Poly1305 runs at about
+300 MB/s and is the better choice where both peers allow it.
+
+### Key agreement and signatures
+
+| Item | What |
+|---|---|
+| X25519 (RFC 7748) | `X25519Key.generate()`, `fromBytes(32)`, `bytes()`, `publicKey()` (32 bytes), `sharedSecret(peer)`; `x25519(scalar, point)`, `x25519Base(scalar)`. An all-zero result (a small-order peer point) is `CryptoError.Invalid` |
+| Ed25519 (RFC 8032) | `Ed25519Key.generate()`, `fromSeed(32)`, `seed()`, `publicKey()`, `sign(message)` (64 bytes), `signWithContext(message, context)` (Ed25519ctx), `signPrehashed(message, context)` (Ed25519ph); `ed25519Verify(pub, message, sig)`, `ed25519VerifyWithContext`, `ed25519VerifyPrehashed`, `ed25519PublicKey(seed)` |
+| P-256 (FIPS 186-5) | `P256Key.generate()`, `fromBytes(32)` (big-endian scalar in 1..n-1), `bytes()`, `publicKey()`, `sign(message)` and `signDigest(digest)` (ECDSA with SHA-256, nonces from RFC 6979, `r ‖ s` as 64 bytes), `signDer`, `sharedSecret(peer)` (ECDH, the 32-byte x-coordinate), `encodeSec1()`, `parseSec1(der)`; `P256PublicKey.decode(sec1)` (65-byte uncompressed or 33-byte compressed, checked to be on the curve), `encode()`, `encodeCompressed()`, `verify(message, sig)`, `verifyDigest`, `verifyDer`; `ecdsaSignatureToDer(raw)`, `ecdsaSignatureFromDer(der)` |
+| RSA (RFC 8017) | `RsaPublicKey.new(modulus, exponent)`, `parsePkcs1(der)`, `encodePkcs1()`, `encodePem()`, `bits()`, `size()`, `modulus()`, `exponent()`; `verifyPkcs1v15(Hash, message, sig)`, `verifyPkcs1v15Digest`, `verifyPss(Hash, message, sig, saltLen = PSS_SALT_HASH)` (or a length, or `PSS_SALT_ANY`), `verifyPssDigest`; 1024 to 16384-bit keys. `RsaPrivateKey.parsePkcs1(der)`, `fromParts(parts)`, `encodePkcs1()`, `encodePem()`, `publicKey()`, `signPkcs1v15(Hash, message)`, `signPkcs1v15Digest`, `signPss(Hash, message)` (a random salt as long as the digest), `signPssDigest`. No key generation |
+
+Ed25519 verification is strict: `S` must be below the group order, both
+points must be canonical encodings, public keys of small order are
+refused, and the equation is checked without the cofactor, as in Go and
+libsodium. RSA signing uses the Chinese remainder theorem with
+constant-time Montgomery multiplication and fixed 4-bit windows, and
+checks each signature with the public key before returning it. It is the
+slowest operation here (about 7 ms for a 2048-bit key; verifying takes
+0.2 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
+minisign signs the BLAKE2b-512 digest of a file with plain
+Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
+
+P-256 uses Renes, Costello and Batina's complete formulas, so no input
+(the identity, doubling, a point and its negation) needs a branch, and
+fixed 4-bit windows with constant-time table lookups. The field and the
+group order are 256-bit Montgomery arithmetic in 32-bit limbs; 25519's
+field is ten 25.5-bit limbs (ref10's radix). There is no 128-bit
+multiply in Bismuth, so every product is 32 by 32 bits. The base-point
+tables of Ed25519 and P-256 are computed on first use. Rough costs on a
+recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
+300 µs, P-256 ECDH 550 µs, ECDSA signing 190 µs and verification 650 µs.
+
+### Key encodings
+
+| Item | What |
+|---|---|
+| `PrivateKey` | `Ed25519(Ed25519Key)`, `X25519(X25519Key)`, `P256(P256Key)`, `Rsa(RsaPrivateKey)`; `parsePkcs8(der)` (PKCS#8 and RFC 5958's v2), `parsePem(text)` ("PRIVATE KEY", "EC PRIVATE KEY" or "RSA PRIVATE KEY"), `encodePkcs8()`, `encodePem()`, `publicKey()` |
+| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
+
+Encodings follow RFC 5208, 5915, 5280, 8017 and 8410, and match what
+OpenSSL writes byte for byte. Encrypted PEM keys are not supported.
+
 Fallible calls return `CryptoError`: `Invalid(why)` for an argument out
-of range (an HKDF length over 255 hash lengths, fewer than one PBKDF2
-iteration), `Random(why)` if the OS gives no random bytes. `==` on two
-`List<u8>` compares their storage, not their bytes; compare digests and
-MACs with `constantTimeEqual`.
+of range (a key or nonce of the wrong size, an HKDF length over 255 hash
+lengths, fewer than one PBKDF2 iteration), `Random(why)` if the OS gives
+no random bytes, `Auth` when a sealed message does not authenticate, and
+`Encoding(why)` for a key, point or DER/PEM structure that does not
+decode. Signature checks return `bool`. `==` on two `List<u8>` compares
+their storage, not their bytes; compare digests and MACs with
+`constantTimeEqual`.
 
 SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
 registers and the round constants as immediates (`std/crypto/sha2.bi`,
 generated by `tools/gensha2.py`); `bench/sha256` compares them with C and
-Rust. SHA-1 is there for protocols that still need it (the WebSocket
-handshake, TOTP); it is broken for collision resistance, so don't use it
-for new signatures or integrity checks. For games and simulations,
-`std.rand` is faster and can be seeded.
+Rust. BLAKE2b's rounds (`tools/genblake2b.py`), the 25519 field products
+(`tools/gen25519.py`) and the 256-bit Montgomery multiplications
+(`tools/genmont.py`) are generated the same way. SHA-1 is there for
+protocols that still need it (the WebSocket handshake, TOTP); it is
+broken for collision resistance, so don't use it for new signatures or
+integrity checks. For games and simulations, `std.rand` is faster and
+can be seeded.
 
 `std.uuid` makes RFC 9562 UUIDs: `uuid.v4()` (122 random bits) and
 `uuid.v7()` (Unix milliseconds, then a 12-bit counter, then 62 random
@@ -639,6 +739,48 @@ clock steps back, so they sort by creation and keep database indexes
 compact). `uuid.parse` reads the 36-character form, 32 bare hex digits,
 `{braces}` or `urn:uuid:`, in either case. Both generators panic if the OS
 has no random bytes, which no supported OS does.
+
+### DER and PEM
+
+`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys now and
+certificates and TLS next. Reading is strict: definite and minimal
+lengths, minimal integers, tag numbers below 31. A `Reader` keeps one
+copy of the bytes, shared by the readers of nested elements, so it may
+outlive the list it was made from.
+
+```bismuth
+import std.encoding.der;
+
+var r = der.Reader.new(bytes);
+var spki = ref r.readSequence()?;
+var alg = ref spki.readSequence()?;
+let oid = ref alg.readOid()?;                  // "1.2.840.10045.2.1"
+let key = ref spki.readBitString()?;
+spki.finish()?;                                // nothing left over
+
+var w = der.Writer.new();
+ref w.begin(der.SEQUENCE);
+ref w.writeInt(0);
+ref w.writeOid("1.3.101.112");
+ref w.end();                                   // fills in the length
+let out = ref w.take();
+```
+
+| Item | What |
+|---|---|
+| `Reader` | `new(bytes)`; `read() : Element`, `expect(tag)`, `readSequence`, `readSet`, `readConstructed(tag)`, `readOptional(tag) : Element?`, `readExplicit(n) : Reader?`; `readInt` (fits in an `int`), `readUnsigned` (big-endian magnitude), `readBool`, `readNull`, `readOctetString`, `readBitString` (whole bytes), `readBits` (bytes and unused bits), `readOid` (dotted text), `readString` (UTF8, Printable, IA5, T61 or BMP); `peekTag`, `skip`, `isEmpty`, `remaining`, `offset`, `finish` |
+| `Element` | `tag`, `offset`, `len()`, `bytes()` (the contents), `raw()` (the whole encoding, as a signature covers it), `reader()` |
+| `Writer` | `new()`; `begin(tag)` / `end()` for SEQUENCE, SET and `explicit(n)`; `writeInt`, `writeUnsigned`, `writeBool`, `writeNull`, `writeOctetString`, `writeBitString`, `writeOid`, `writeUtf8`, `writePrintable`, `writeRaw(tag, body)`, `writeElement(encoded)`; `len`, `bytes`, `take` |
+| Tags | `BOOLEAN` `INTEGER` `BIT_STRING` `OCTET_STRING` `NULL` `OID` `ENUMERATED` `UTF8_STRING` `PRINTABLE_STRING` `T61_STRING` `IA5_STRING` `UTC_TIME` `GENERALIZED_TIME` `BMP_STRING` `SEQUENCE` `SET`; `explicit(n)`, `implicit(n)`, `tagName(tag)`; `oidText`, `oidBytes` |
+
+Errors are `DerError.Malformed(offset, why)`, with `message()`.
+
+`std.encoding.pem` armors bytes as RFC 7468 text: `pem.encode(label,
+bytes) : str` (64-character lines), `pem.decode(text) : Block !
+ParseError` (the first block; text around it is skipped) and
+`pem.decodeAll(text) : List<Block>` (a certificate chain); `Block` has
+`label` and `bytes`. Blocks with RFC 1421 headers (OpenSSL's encrypted
+keys) are refused.
 
 ## json
 

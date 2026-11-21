@@ -137,14 +137,14 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
 - **Command-line flags** (`std.cli`): flags inherited by subcommands,
   values from environment variables, choices restricted to a set, a
   `--no-name` form for bools, and shell completion scripts.
-- **Cryptography beyond hashing**: `std.crypto` has SHA-1 and SHA-2, HMAC,
-  HKDF, PBKDF2, a constant-time compare and the OS's random bytes, and
-  `std.uuid` makes v4 and v7 UUIDs
-  ([Hashing, random numbers and UUIDs](Hashing-and-Random.md)). Not yet:
-  ciphers (AES-GCM, ChaCha20-Poly1305), signatures and key exchange
-  (Ed25519, X25519), memory-hard password hashes (Argon2, scrypt), SHA-3
-  and BLAKE2, and SHA-256 on the CPU's SHA instructions. ECDSA, Ed25519,
-  X25519, ChaCha20-Poly1305 and BLAKE2 are part of #78.
+- **Cryptography**: `std.crypto` has SHA-1, SHA-2 and BLAKE2b, HMAC,
+  HKDF, PBKDF2, AES-GCM, ChaCha20-Poly1305 and XChaCha20-Poly1305, X25519,
+  Ed25519, ECDSA and ECDH on P-256, RSA signatures, PKCS#8 and
+  SubjectPublicKeyInfo keys with PEM, a constant-time compare and the OS's
+  random bytes, and `std.uuid` makes v4 and v7 UUIDs
+  ([Hashing, encryption, signatures, random numbers and UUIDs](Hashing-and-Random.md)).
+  Not yet: RSA key generation, P-384, memory-hard password hashes (Argon2,
+  scrypt), SHA-3, and the CPU's AES and SHA instructions.
 
 - **Data formats** (`std.encoding.csv`, `std.encoding.toml`): reading
   CSV rows and TOML tables into structs by field name, which needs the
