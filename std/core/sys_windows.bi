@@ -205,6 +205,7 @@ fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }
 const HEAP_MEM_COMMIT = 12288;      // MEM_COMMIT | MEM_RESERVE
 const HEAP_MEM_RESERVE = 8192;      // MEM_RESERVE
 const HEAP_MEM_RELEASE = 32768;     // MEM_RELEASE
+const HEAP_MEM_RESET = 524288;      // MEM_RESET
 
 // heapOsMap maps n bytes of zeroed memory aligned to align (a power of
 // two), or returns null. VirtualAlloc aligns to 64 KiB; for more, it
@@ -226,6 +227,11 @@ fn heapOsMap(int n, int align) : *u8 unsafe {
 }
 
 fn heapOsUnmap(*u8 p, int n) unsafe { heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE)); }
+
+// heapOsDiscard tells the system the pages of n bytes at p hold nothing
+// to keep (MEM_RESET): they stay committed and usable, but are not paged
+// out or counted in the working set until written again.
+fn heapOsDiscard(*u8 p, int n) unsafe { heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_RESET), 4); }
 
 // The heap's thread-local slot: fiber-local storage, whose callback gets
 // the heap when its thread ends.
