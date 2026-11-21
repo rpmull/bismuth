@@ -1,0 +1,202 @@
+// runner: the Bismuth integration tests, driving a bic executable (a port
+// of the Go harness that was tests/*_test.go):
+//
+//   bic run tests/runner.bi -- --bic path/to/bic [-v] [-run REGEXP]
+//
+// from the repository root or from tests/; BIC=path/to/bic works in place
+// of --bic. -v prints every test and subtest as `go test -v` does (RUN,
+// PASS, SKIP lines with their reasons); -run selects tests as go test's
+// -run does, level by level on "/" (-run 'TestRun/basics|TestErrors').
+// BIC_INTERP=1 runs tests/run's programs in the IR interpreter (the ones
+// that need no threads, files or sockets). The exit status is 1 when a
+// test failed.
+//
+// The tests, by area:
+//
+//   rt_run.bi       TestRun (tests/run/*.bi against .out), TestErrors
+//                   (tests/errors/*.bi and their "// error:" lines)
+//   rt_misc.bi      arenas, SQLite and TLS (certificates by openssl)
+//   rt_cabi.bi      C structs by value both ways, C++ vtables, Win64 under
+//                   Wine; C function pointers (x86-64, arm64 under qemu)
+//   rt_cinterop.bi  examples/particles: libraries per target, bindings,
+//                   running against a C library
+//   rt_debug.bi     DWARF (ELF x86-64 and arm64, Mach-O), PDB, gdb, lldb
+//   rt_gpu.bi       shaders on the CPU, in the interpreter and on Vulkan
+//   rt_targets.bi   Windows, macOS and arm64 Linux images of every program
+//   rt_selfhost.bi  the self-hosted compiler reproducing itself
+//
+// What a machine lacks (gdb, lldb, wine, qemu-aarch64, a C compiler, the
+// SQLite or OpenSSL library, a Vulkan device) is skipped with a message.
+
+import std.os;
+import std.io.fs;
+import std.text.regex;
+import rt;
+import rt_sys;
+import rt_host;
+import rt_run;
+import rt_misc;
+import rt_cabi;
+import rt_cinterop;
+import rt_debug;
+import rt_gpu;
+import rt_targets;
+import rt_selfhost;
+
+const USAGE = "usage: bic run tests/runner.bi -- --bic path/to/bic [-v] [-run REGEXP]";
+
+fn main() {
+    var c = rt.Ctx {};
+    let args = os.args();
+    var bic = os.env("BIC") ?? "";
+    var filter = "";
+    var i = 1;
+    while i < args.len() {
+        let a = args[i];
+        if a == "--" {
+        } else if a == "-v" || a == "--v" || a == "-test.v" {
+            c.verbose = true;
+        } else if (a == "-run" || a == "--run") && i + 1 < args.len() {
+            i += 1;
+            filter = args[i];
+        } else if a.startsWith("-run=") {
+            filter = a.sub(5, a.len());
+        } else if (a == "--bic" || a == "-bic") && i + 1 < args.len() {
+            i += 1;
+            bic = args[i];
+        } else if a.startsWith("--bic=") {
+            bic = a.sub(6, a.len());
+        } else if a == "-h" || a == "--help" {
+            print(USAGE);
+            return;
+        } else {
+            eprint("runner: unknown argument {a}\n{USAGE}");
+            os.exit(2);
+        }
+        i += 1;
+    }
+    if bic == "" {
+        eprint("runner: no bic: pass --bic path/to/bic or set BIC\n{USAGE}");
+        os.exit(2);
+    }
+    let wd = rt_sys.cwd();
+    if !rt_sys.isAbs(bic) && (bic.contains("/") || bic.contains("\\")) { bic = "{wd}/{bic}"; }
+    if !bic.contains("/") && !bic.contains("\\") {
+        // a bare name: a file here, else a program in PATH
+        if fs.exists(bic) { bic = "{wd}/{bic}"; } else { bic = rt.lookPath(bic) ?? bic; }
+    }
+    if !fs.exists(bic) {
+        eprint("runner: no bic at {bic}");
+        os.exit(2);
+    }
+    c.bic = bic;
+    if fs.exists("{wd}/tests/run") && fs.exists("{wd}/selfhost") {
+        c.root = wd;
+    } else if fs.exists("{wd}/run") && fs.exists("{wd}/../selfhost") {
+        c.root = rt.dirOf(wd);
+    } else {
+        eprint("runner: run me from the repository root or from tests/");
+        os.exit(2);
+    }
+    c.tests = "{c.root}/tests";
+    c.interp = (os.env("BIC_INTERP") ?? "") != "";
+    if filter != "" {
+        for part in filter.split("/") {
+            match regex.compile(part) {
+                Ok(re) => { ref c.filter.push(re); },
+                Err(e) => {
+                    eprint("runner: bad -run pattern {part}: {e.message()}");
+                    os.exit(2);
+                },
+            }
+        }
+    }
+    c.goos = rt_host.hostOS();
+    c.goarch = hostArch(c.goos);
+    rt.makeTmpRoot(ref c);
+    let started = core.nowNanos();
+    for name in tests() {
+        let maybe = rt.begin(ref c, name);
+        if maybe == null { continue; }
+        var t = maybe;
+        dispatch(name, ref c, ref t);
+        rt.end(ref c, ref t);
+    }
+    rt.removeAll(c.tmpRoot);
+    let dur = rt.secs(started);
+    print("{c.pass} passed, {c.fail} failed, {c.skipped} skipped (tests and subtests) in {dur}");
+    if c.fail > 0 {
+        print("FAIL");
+        for f in c.failures { print("    {f}"); }
+        os.exit(1);
+    }
+    print("ok");
+}
+
+// hostArch is amd64 or arm64, as Go's GOARCH.
+fn hostArch(str goos) : str {
+    if goos == "windows" {
+        let a = (os.env("PROCESSOR_ARCHITECTURE") ?? "").toLower();
+        return a == "arm64" ? "arm64" : "amd64";
+    }
+    let r = rt.output(rt.cmd(["uname", "-m"]));
+    let m = r.out.trim();
+    if m == "aarch64" || m == "arm64" { return "arm64"; }
+    "amd64"
+}
+
+// tests lists every test in the order go test ran them (file by file).
+fn tests() : List<str> {
+    var l = List<str>();
+    for n in ["TestArenaSliceStale",
+            "TestRun", "TestErrors",
+            "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
+            "TestCFnPtrStructs",
+            "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
+            "TestDebugInfoELF", "TestNoDebugInfoByDefault", "TestDebugInfoARM64", "TestDebugInfoMachO",
+            "TestDebugInfoPDB", "TestDebugLLDB", "TestDebugGDB",
+            "TestComputeShaderGPU", "TestDrawShadersGPU", "TestGfxDrawGPU", "TestUIFrameGPU", "TestUIDrawGPU",
+            "TestSelfHost", "TestSelfHostExpectations",
+            "TestSqliteNoLib", "TestSqliteCrossBuilds",
+            "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
+            "TestTLS", "TestTLSCrossBuilds"] {
+        ref l.push(n);
+    }
+    l
+}
+
+fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
+    if name == "TestRun" { rt_run.testRun(ref c, ref t); }
+    else if name == "TestErrors" { rt_run.testErrors(ref c, ref t); }
+    else if name == "TestArenaSliceStale" { rt_misc.testArenaSliceStale(ref c, ref t); }
+    else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
+    else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
+    else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
+    else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
+    else if name == "TestCStructCallbacks" { rt_cabi.testCStructCallbacks(ref c, ref t); }
+    else if name == "TestWin64StructABI" { rt_cabi.testWin64StructABI(ref c, ref t); }
+    else if name == "TestWindowsRunPrograms" { rt_cabi.testWindowsRunPrograms(ref c, ref t); }
+    else if name == "TestCFnPtrStructs" { rt_cabi.testCFnPtrStructs(ref c, ref t); }
+    else if name == "TestParticlesLibraryPerTarget" { rt_cinterop.testParticlesLibraryPerTarget(ref c, ref t); }
+    else if name == "TestParticlesBindingsUpToDate" { rt_cinterop.testParticlesBindingsUpToDate(ref c, ref t); }
+    else if name == "TestParticlesRuns" { rt_cinterop.testParticlesRuns(ref c, ref t); }
+    else if name == "TestDebugInfoELF" { rt_debug.testDebugInfoELF(ref c, ref t); }
+    else if name == "TestNoDebugInfoByDefault" { rt_debug.testNoDebugInfoByDefault(ref c, ref t); }
+    else if name == "TestDebugInfoARM64" { rt_debug.testDebugInfoARM64(ref c, ref t); }
+    else if name == "TestDebugInfoMachO" { rt_debug.testDebugInfoMachO(ref c, ref t); }
+    else if name == "TestDebugInfoPDB" { rt_debug.testDebugInfoPDB(ref c, ref t); }
+    else if name == "TestDebugLLDB" { rt_debug.testDebugLLDB(ref c, ref t); }
+    else if name == "TestDebugGDB" { rt_debug.testDebugGDB(ref c, ref t); }
+    else if name == "TestComputeShaderGPU" { rt_gpu.testComputeShaderGPU(ref c, ref t); }
+    else if name == "TestDrawShadersGPU" { rt_gpu.testDrawShadersGPU(ref c, ref t); }
+    else if name == "TestGfxDrawGPU" { rt_gpu.testGfxDrawGPU(ref c, ref t); }
+    else if name == "TestUIFrameGPU" { rt_gpu.testUIFrameGPU(ref c, ref t); }
+    else if name == "TestUIDrawGPU" { rt_gpu.testUIDrawGPU(ref c, ref t); }
+    else if name == "TestWindowsImages" { rt_targets.testWindowsImages(ref c, ref t); }
+    else if name == "TestMacImages" { rt_targets.testMacImages(ref c, ref t); }
+    else if name == "TestWindowPrograms" { rt_targets.testWindowPrograms(ref c, ref t); }
+    else if name == "TestARM64LinuxImages" { rt_targets.testARM64LinuxImages(ref c, ref t); }
+    else if name == "TestSelfHost" { rt_selfhost.testSelfHost(ref c, ref t); }
+    else if name == "TestSelfHostExpectations" { rt_selfhost.testSelfHostExpectations(ref c, ref t); }
+    else { ref t.fatal("no such test"); }
+}
