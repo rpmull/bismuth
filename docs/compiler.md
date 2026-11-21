@@ -195,6 +195,23 @@ Passes that matter most for library-heavy code:
   model counts the instructions saved against the splats, builds and
   extracts added. `vec2`/`vec4` arithmetic, `mat4 * vec4` and n-body's
   velocity updates become `mulps`/`addps`/`subps` on whole vectors.
+- **Loop vectorization** (`loopvec.bi`), just before SLP. An innermost
+  one-block counted loop (as rotation leaves it; with bounds checks, the
+  copy bce versioned) whose memory accesses are loads and stores of one
+  float type at `base + es * i` (plus invariant terms) and whose floats
+  are combined by lane-wise ops from those loads and loop-invariant
+  scalars (`c[i * n + j] += aik * b[k * n + j]`, scaling, saxpy) gets a
+  vector loop doing two `f64` or four `f32` per iteration, entered when
+  at least that many iterations remain, with the original loop as the
+  remainder and the fallback. Reductions and other loop-carried values,
+  calls, other strides and values used after the loop leave it scalar.
+  Two accesses whose byte distance `D` (constant, both advancing by `es`)
+  is in `(0, es * VF)` would see each other's iterations reordered:
+  with one base and a constant distance that rejects the loop
+  (`a[i + 1] = a[i]`; `a[i] = a[i + 1]` and in-place updates are fine),
+  otherwise the preheader tests it at run time and takes the scalar loop
+  when lists overlap that way. Lanes compute what the scalar code did,
+  so results are bit-identical (matmul: 270 → 154 ms).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
   [Inheritance](#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo)):

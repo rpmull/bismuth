@@ -15,9 +15,9 @@
 //	s: (c.size) as 2 with small inlining and unrolling budgets.
 //	3: as 2 with larger budgets and more rounds.
 //
-// At levels 2 and 3 (not -Os) the last stage ends with SLP vectorization
-// (mopt/slp.bi) when Ctx.vectorize is set: the driver clears it for
-// targets without SIMD lowering (arm64).
+// At levels 2 and 3 (not -Os) the last stage ends with loop vectorization
+// (mopt/loopvec.bi) and SLP vectorization (mopt/slp.bi) when Ctx.vectorize
+// is set: the driver clears it for targets without SIMD lowering (arm64).
 //
 // Functions. Per-function passes take (ref Ctx c, ref ir.Func f): the
 // driver takes f out of c.m.funcs (takeFunc) and leaves a stub with its
@@ -49,6 +49,7 @@ import mopt.deadloop;
 import mopt.specialize;
 import mopt.tailrec;
 import mopt.slp;
+import mopt.loopvec;
 
 // Ctx carries module-level information shared by passes.
 struct Ctx {
@@ -239,7 +240,8 @@ const P_DEADLOOPS = 24;
 const P_INDVARS = 25;
 const P_RECINLINE = 26;
 const P_SLP = 27;
-const P_COUNT = 28;
+const P_LOOPVEC = 28;
+const P_COUNT = 29;
 
 fn passName(int p) : str {
     match p {
@@ -270,7 +272,8 @@ fn passName(int p) : str {
         24 => "deadloops",
         25 => "indvars",
         26 => "recinline",
-        _ => "slp",
+        27 => "slp",
+        _ => "loopvec",
     }
 }
 
@@ -313,7 +316,8 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         24 => deadloop.deleteDeadLoops(c, ref f),
         25 => indvars.indVarExits(c, ref f),
         26 => inline.recursiveInline(c, ref f),
-        _ => slp.slpPass(c, ref f),
+        27 => slp.slpPass(c, ref f),
+        _ => loopvec.loopVectorize(c, ref f),
     }
 }
 
@@ -425,11 +429,17 @@ fn stage(view Ctx c, ref ir.Func f, int st) {
     }
 }
 
-// vectorizeStage runs the SLP vectorizer and, when it made vectors,
-// hoists their loop-invariant splats and cleans up.
+// vectorizeStage runs the loop vectorizer, then the SLP vectorizer and,
+// when they made vectors, folds the vector loops' guards, hoists
+// loop-invariant splats and cleans up.
 fn vectorizeStage(view Ctx c, ref ir.Func f) {
     if !c.vectorize || c.size || c.level < 2 { return; }
-    if run(c, ref f, P_SLP) {
+    let lv = run(c, ref f, P_LOOPVEC);
+    if lv {
+        run(c, ref f, P_SCCP);
+        run(c, ref f, P_SIMPLIFYCFG);
+    }
+    if run(c, ref f, P_SLP) || lv {
         run(c, ref f, P_LICM);
         run(c, ref f, P_GVN);
         run(c, ref f, P_DCE);

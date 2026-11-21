@@ -48,7 +48,7 @@ lacks (gdb, lldb, wine, qemu, a C compiler, a Vulkan driver) skip.
 | Front end | `lexer.bi`, `parser.bi`, `ast.bi`; the checker: `checker.bi`, `types.bi`, `cexpr`, `ccall`, `cstmt`, `cnarrow`, `cconst`, `cvirt`, `cserde`, `ctask`; C imports: `cimport.bi`, `bindgen.bi` |
 | Lowering | `lower.bi`, `lexpr`, `lstmt`, `lcall`, `lvirt`, `lserde`, `ldebug` |
 | IR | `mir/`: the IR (scalars and SIMD vectors), its printer and parser, analyses, the verifier, the interpreter (`bic run --interp`) and `scalarize.bi` |
-| Optimizer | `mopt/`: SSA construction, SROA, combining, SCCP, GVN, inlining, loops, bounds-check elimination, dead-store and tail-call passes, SLP vectorization (`slp.bi`) |
+| Optimizer | `mopt/`: SSA construction, SROA, combining, SCCP, GVN, inlining, loops, bounds-check elimination, dead-store and tail-call passes, loop and SLP vectorization (`loopvec.bi`, `slp.bi`) |
 | Backends | `mbe/` (instruction selection, register allocation, x86-64 and arm64), `mx86/`, `marm64/` (encoders) |
 | Executables | `melf/`, `mpe/`, `mmacho/` (ELF, PE, Mach-O), `mdbg/` (DWARF, PDB), `micon/`, `app.bi` (icons, Windows resources, macOS bundles), `dlls.bi` |
 | Shaders | `mshader/` (SPIR-V, MSL, HLSL), `sbuild.bi`, `shaderbin.bi` with `shaderc_<os>.bi` (DXBC and Metal libraries) |
