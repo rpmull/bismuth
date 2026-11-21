@@ -21,7 +21,7 @@ library type.
 | Errors | `RangeError` (from `T.check`), `DecodeError` (from `fromBytes`/`core.decode`), `ParseError` |
 | Output | `print(str)`, `eprint(str)`, `printRaw(str)`; stdout is buffered (line-flushed on a terminal) |
 | Panics | `panic(msg) : never`, `assert(cond, msg)`, `unreachable()`, `todo()` |
-| Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` `parseFloat` `cstr` |
+| Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` (decimal, `0x` or `0b`; `Invalid` for values outside `int`, while hex and binary take any 64-bit pattern) `parseFloat` `cstr` |
 | | `StrBuf`: `new` `withCapacity` `write` `writeByte` `writeChar` `writeBytes` `take` `str` `len` `clear` |
 | | `char`: `isDigit` `isAlpha` `isAlnum` `isSpace` `isUpper` `isLower` `toUpper` `toLower` `code` |
 | Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `asSlice`, plus every `Slice` method |
