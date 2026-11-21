@@ -12,6 +12,7 @@ import bindgen;
 import stdpack;
 import version;
 import mir.ir;
+import mshader.sir;
 import mir.verify;
 import mir.print as irp;
 import mopt.opt;
@@ -418,10 +419,7 @@ fn main() {
         os.exit(1);
     }
     if cmd == "check" { return; }
-    if cmd == "shader" {
-        eprint("bic shader: not ported yet\n");
-        os.exit(2);
-    }
+    if cmd == "shader" { os.exit(shaderMain(c, fl.out, fl.entry)); }
     if prof.level > 0 {
         var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
         let e = opt.optimizeWith(ref oc, prof.level);
@@ -525,4 +523,148 @@ fn phase(view str name, int t0) : int {
     let t = core.nowNanos();
     eprint("{name}: {(t - t0) / 1000000} ms\n");
     t
+}
+
+// ---------------------------------------------------------------- bic shader
+
+// shaderMain writes every shader stage of a checked program (or just
+// entry) to dir as a shader package, <fn>.bishader, and as <fn>.spv,
+// <fn>.metal and <fn>.hlsl (a port of cmd/bic/shader.go).
+fn shaderMain(view checker.Checker c, view str dir0, view str entry) : int {
+    let dir = if dir0 == "" { "." } else { "{dir0}" };
+    if !makeDirAll(dir) {
+        eprint("bic: mkdir {dir}: cannot create directory\n");
+        return 1;
+    }
+    var outs = List<int>();
+    for o in c.shOuts {
+        if entry == "" || o.m.name == entry { ref outs.push(indexOfOut(c, o.m.name)); }
+    }
+    // by name
+    var i = 1;
+    while i < outs.len() {
+        let x = outs[i];
+        var j = i - 1;
+        while j >= 0 && checker.strLess(c.shOuts[x].m.name, c.shOuts[outs[j]].m.name) {
+            outs[j + 1] = outs[j];
+            j -= 1;
+        }
+        outs[j + 1] = x;
+        i += 1;
+    }
+    if outs.len() == 0 {
+        if entry != "" {
+            eprint("bic: no shader stage named {entry} (mark it @vertex, @fragment or @compute)\n");
+        } else {
+            eprint("bic: no shader stages (functions marked @vertex, @fragment or @compute)\n");
+        }
+        return 1;
+    }
+    for oi in outs {
+        let o = c.shOuts[oi];
+        let base = if dir == "." { o.m.name } else { "{dir}/{o.m.name}" };
+        var exts = List<str>();
+        if !writeOut("{base}.bishader", shaderPackage(o)) { return 1; }
+        ref exts.push("bishader");
+        if !writeOut("{base}.spv", o.spirv) { return 1; }
+        ref exts.push("spv");
+        if !writeOut("{base}.metal", o.msl.bytes()) { return 1; }
+        ref exts.push("metal");
+        if !writeOut("{base}.hlsl", o.hlsl.bytes()) { return 1; }
+        ref exts.push("hlsl");
+        if o.dxbc.len() > 0 {
+            if !writeOut("{base}.dxbc", o.dxbc) { return 1; }
+            ref exts.push("dxbc");
+        }
+        if o.metallib.len() > 0 {
+            if !writeOut("{base}.metallib", o.metallib) { return 1; }
+            ref exts.push("metallib");
+        }
+        print("{o.m.name}: {sir.stageName(o.m.stage)} stage, entry {o.m.entryName()} -> {base}.\{{checker.joinStrs(exts, ",")}}");
+    }
+    0
+}
+
+fn indexOfOut(view checker.Checker c, view str name) : int {
+    var i = 0;
+    while i < c.shOuts.len() {
+        if c.shOuts[i].m.name == name { return i; }
+        i += 1;
+    }
+    -1
+}
+
+fn writeOut(view str path, view List<u8> data) : bool {
+    if fs.writeBytes(path, data).isErr() {
+        eprint("bic: open {path}: cannot write\n");
+        return false;
+    }
+    true
+}
+
+fn makeDirAll(view str dir) : bool {
+    if fs.listDir(dir).isOk() { return true; }
+    let parent = dirName(dir);
+    if parent != dir && parent != "." && parent != "/" && !makeDirAll(parent) { return false; }
+    match fs.makeDir(dir) { Ok(_) => {}, Err(_) => {} }
+    fs.listDir(dir).isOk()
+}
+
+fn putI32(ref List<u8> b, int v) {
+    ref b.push(u8(v & 255));
+    ref b.push(u8((v >> 8) & 255));
+    ref b.push(u8((v >> 16) & 255));
+    ref b.push(u8((v >> 24) & 255));
+}
+
+fn putBytes(ref List<u8> b, view List<u8> s) {
+    putI32(ref b, s.len());
+    for x in s { ref b.push(x); }
+}
+
+// shaderPackage is a stage as gfx.loadShader reads it (see
+// cmd/bic/shader.go and std/gfx/shaderpack.bi).
+fn shaderPackage(view sir.Out o) : List<u8> {
+    var b = List<u8>();
+    for x in "BISHADER".bytes() { ref b.push(x); }
+    putI32(ref b, 1);
+    putI32(ref b, o.m.stage);
+    putBytes(ref b, o.m.name.bytes());
+    putBytes(ref b, o.m.entryName().bytes());
+    putBytes(ref b, o.spirv);
+    putBytes(ref b, o.msl.bytes());
+    putBytes(ref b, o.hlsl.bytes());
+    putBytes(ref b, o.dxbc);
+    putBytes(ref b, o.metallib);
+    putI32(ref b, o.m.wg0);
+    putI32(ref b, o.m.wg1);
+    putI32(ref b, o.m.wg2);
+    putI32(ref b, o.bufStride.len());
+    var i = 0;
+    while i < o.bufStride.len() {
+        putI32(ref b, o.bufStride[i]);
+        putI32(ref b, if o.bufInstance[i] { 1 } else { 0 });
+        i += 1;
+    }
+    putI32(ref b, o.attrLocation.len());
+    i = 0;
+    while i < o.attrLocation.len() {
+        putI32(ref b, o.attrLocation[i]);
+        putI32(ref b, o.attrBuffer[i]);
+        putI32(ref b, o.attrOffset[i]);
+        putI32(ref b, o.attrFormat[i]);
+        i += 1;
+    }
+    let binds = o.bindings();
+    putI32(ref b, binds.len());
+    for x in binds {
+        putI32(ref b, o.m.bKind[x]);
+        putI32(ref b, o.m.bSlot[x]);
+        putI32(ref b, o.m.bSize[x]);
+        putI32(ref b, o.m.bSet[x]);
+        putI32(ref b, o.m.bBinding[x]);
+        putI32(ref b, o.m.bMetal[x]);
+        putI32(ref b, o.m.bHLSL[x]);
+    }
+    b
 }
