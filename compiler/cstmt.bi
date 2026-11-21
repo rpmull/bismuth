@@ -1351,6 +1351,8 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             c.nSym2[p] = bindPattern(ref c, name, c.ty.elem[st], p);
             return patResult(ref c, false, 1, false, -1);
         }
+        // a named constant compares against its value, as a literal does
+        if !hasParens && nb == 0 && constPattern(ref c, p, qual, name) { return checkPattern(ref c, p, st); }
         if hasParens || qual != "" {
             ref c.errf(p, "{c.typeStr(st)} is not an enum");
             return patResult(ref c, false, -1, false, -1);
@@ -1359,6 +1361,33 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         return patResult(ref c, true, -1, false, -1);
     }
     patResult(ref c, false, -1, false, -1)
+}
+
+// constPattern turns the name pattern p into a literal pattern when it
+// names a constant (NAME, or mod.NAME for an imported module's), so it
+// compares instead of binding every value.
+fn constPattern(ref checker.Checker c, int p, view str qual, view str name) : bool {
+    let pos = c.tr.pos[p];
+    var x = -1;
+    if qual == "" {
+        let s = c.lookupIn(c.curScope(), name);
+        if s < 0 || c.syKind[s] != checker.S_CONST { return false; }
+        x = ref c.tr.node(ast.N_NAME, pos);
+        c.tr.s[x] = name;
+    } else {
+        if util.lastByte(qual, 46) >= 0 { return false; }
+        let m = c.lookupIn(c.curScope(), qual);
+        if m < 0 || c.syKind[m] != checker.S_MODULE { return false; }
+        let q = ref c.tr.node(ast.N_NAME, pos);
+        c.tr.s[q] = qual;
+        x = ref c.tr.node(ast.N_FIELD, pos);
+        c.tr.a[x] = q;
+        c.tr.s[x] = name;
+    }
+    c.tr.kind[p] = ast.N_PLIT;
+    c.tr.a[p] = x;
+    ref c.grow();
+    true
 }
 
 fn isLowerStart(view str s) : bool { s.len() > 0 && s.byteAt(0) >= 97 && s.byteAt(0) <= 122 }
