@@ -1,16 +1,17 @@
 // std.crypto's key encodings and RSA verification: RFC 8410's Ed25519
-// PEM examples; P-256 and X25519 keys (RFC 6979's and RFC 7748's) as
-// OpenSSL 3 writes them in PKCS#8, SEC1 and SubjectPublicKeyInfo, which
-// must parse and re-encode byte for byte; and RSA keys of 2048 and 1025
-// bits (an EMSA-PSS encoding one byte shorter than the modulus) with
-// PKCS#1 v1.5 and PSS signatures made by OpenSSL 3 over SHA-256, -384 and
-// -512.
+// PEM examples (10.1 and both of 10.3); P-256 and X25519 keys (RFC 6979's
+// and RFC 7748's) as OpenSSL 3 writes them in PKCS#8, SEC1 and
+// SubjectPublicKeyInfo, which must parse and re-encode byte for byte; and
+// RSA keys of 2048 and 1025 bits (an EMSA-PSS encoding one byte shorter
+// than the modulus) with PKCS#1 v1.5 and PSS signatures made by OpenSSL 3
+// over SHA-256, -384 and -512.
 import std.crypto;
 import std.encoding.hex;
 
 fn h(str s) : List<u8> { hex.decode(s).expect("hex") }
 
 const ED_PRIVATE = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n-----END PRIVATE KEY-----\n";
+const ED_PRIVATE_V2 = "-----BEGIN PRIVATE KEY-----\nMHICAQEwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\noB8wHQYKKoZIhvcNAQkJFDEPDA1DdXJkbGUgQ2hhaXJzgSEAGb9ECWmEzf6FQbrB\nZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PRIVATE KEY-----\n";
 const ED_PUBLIC = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n";
 const P256_PKCS8 = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgya+p2EW6dRZrXCFX\nZ7HWk05Qw9s26JsSe4piKxIPZyGhRANCAARg/tS6JVqdMclh63TGNW1owEm4kjth\n+mzmaWIuYPKftnkD/hAIuLyZpBrp6VYovGTy8bIMLX6fUXejwpTURiKZ\n-----END PRIVATE KEY-----\n";
 const P256_SEC1 = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIMmvqdhFunUWa1whV2ex1pNOUMPbNuibEnuKYisSD2choAoGCCqGSM49\nAwEHoUQDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8\nmaQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==\n-----END EC PRIVATE KEY-----\n";
@@ -70,6 +71,8 @@ fn main() : void ! crypto.CryptoError {
     print("ed25519 {kind(ed.publicKey())}");
     print("        public matches {crypto.constantTimeEqual(ed.publicKey().encodeSpki(), edPub.encodeSpki())}");
     print("        re-encodes {ed.encodePem() == ED_PRIVATE} {edPub.encodePem() == ED_PUBLIC}");
+    let edV2 = crypto.PrivateKey.parsePem(ED_PRIVATE_V2)?;
+    print("        v2 with attributes and public key {crypto.constantTimeEqual(edV2.encodePkcs8(), ed.encodePkcs8())}");
     match ed {
         Ed25519(k) => {
             let sig = k.sign("hello".bytes());

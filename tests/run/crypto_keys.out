@@ -1,6 +1,7 @@
 ed25519 Ed25519 19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1
         public matches true
         re-encodes true true
+        v2 with attributes and public key true
         signature verifies true
 p-256 P-256 0360fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6
       pkcs8 re-encodes true spki true true

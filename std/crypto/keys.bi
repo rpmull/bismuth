@@ -119,7 +119,11 @@ fn pkcs8Read(view List<u8> data) : PrivateKey ! der.DerError {
     var (oid, params) = ref readAlgorithm(ref r)?;
     let keyAt = r.offset();
     let body = ref r.readOctetString()?;
-    // attributes [0] and the public key [1] may follow; they are ignored
+    // attributes [0] and (version 1) the public key [1] may follow; they
+    // are not used
+    let attrs = ref r.readOptional(der.CONTEXT | der.CONSTRUCTED)?;
+    if version == 1 { let pub = ref r.readOptional(der.implicit(1))?; }
+    r.finish()?;
     if oid == OID_ED25519 || oid == OID_X25519 {
         if !params.isEmpty() { return der.DerError.Malformed(keyAt, "parameters on {oid}"); }
         var inner = der.Reader.new(body);
@@ -163,6 +167,7 @@ fn sec1Read(view List<u8> data, bool inPkcs8) : P256Key ! der.DerError {
         return der.DerError.Malformed(dAt, "ECPrivateKey without its curve");
     }
     var pubPart = ref r.readExplicit(1)?;
+    r.finish()?;
     // a scalar shorter than 32 bytes is left-padded (some encoders drop
     // leading zeros)
     if d.len() > 32 || d.len() == 0 { return der.DerError.Malformed(dAt, "a {d.len()}-byte P-256 key"); }
