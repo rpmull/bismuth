@@ -1389,6 +1389,12 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             if !refs[ii] {
                 ref c.errf(a, "parameter {si.names[ii]} takes a reference: pass `ref {cexpr.exprName(c, a)}`");
             }
+            // the callee may store any value of the parameter's type, so a
+            // ranged place must not widen to its base type through ref
+            let at = c.tyOf(a);
+            if at >= 0 && pt >= 0 && at != pt && c.ty.kind[at] == types.T_RANGED {
+                ref c.errf(a, "type mismatch: expected {c.typeStr(pt)}, got {c.typeStr(at)} (a ref {c.typeStr(pt)} parameter can store values outside {cexpr.rangeDesc(c, at)})");
+            }
             if !cstmt.isPlaceExpr(c, a) {
                 ref c.errf(a, "only variables, fields and elements can be passed by ref");
             } else {
