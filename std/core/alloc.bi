@@ -256,12 +256,19 @@ priv fn heapLock(*HeapGlobals g) unsafe {
 priv fn heapUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].lock), 0); }
 
 // bicHeapThreadExit runs when a thread with a heap ends: the heap goes to
-// the pool for the next thread.
+// the pool for the next thread. While a process exits, Windows runs it
+// for the last thread after killing the others, perhaps one holding the
+// lock: then the heap is left as it is rather than waited for.
 export c fn bicHeapThreadExit(*u8 p) unsafe {
     if mem.isNull(p) { return; }
     let h = mem.cast<Heap>(p);
     let g = heapGlobals();
-    heapLock(g);
+    var tries = 0;
+    while !core.atomicCas(mem.addr(g[0].lock), 0, 1) {
+        tries += 1;
+        if tries > 10000 { return; }
+        sysYield();
+    }
     h[0].nextFree = g[0].pool;
     g[0].pool = h;
     heapUnlock(g);
