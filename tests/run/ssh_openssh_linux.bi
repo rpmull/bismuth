@@ -30,6 +30,13 @@ impl TestError {
     }
 }
 
+// note prints progress to stderr only when BISMUTH_TEST_VERBOSE is set: the
+// test runner compares stderr too, and what is skipped or passes differs
+// between machines. Failures always print.
+fn note(str line) {
+    if os.env("BISMUTH_TEST_VERBOSE") != null { eprint(line); }
+}
+
 struct Run {
     int checks = 0;
     int failures = 0;
@@ -38,7 +45,7 @@ struct Run {
 fn check(ref Run r, bool ok, str what) {
     r.checks += 1;
     if ok {
-        eprint("ok    {what}");
+        note("ok    {what}");
     } else {
         r.failures += 1;
         eprint("FAIL  {what}");
@@ -106,13 +113,13 @@ fn main() {
     let sftpBin = which("sftp");
     let keygen = which("ssh-keygen");
     if sshd.isEmpty() || sshBin.isEmpty() || sftpBin.isEmpty() || keygen.isEmpty() {
-        eprint("skipped: OpenSSH (sshd, ssh, sftp, ssh-keygen) is not installed");
+        note("skipped: OpenSSH (sshd, ssh, sftp, ssh-keygen) is not installed");
         print("openssh interop: done");
         return;
     }
     let dir = sh(["mktemp", "-d"]);
     if dir.isEmpty() {
-        eprint("skipped: no temporary directory");
+        note("skipped: no temporary directory");
         print("openssh interop: done");
         return;
     }
@@ -126,7 +133,7 @@ fn main() {
         eprint("{r.failures} of {r.checks} checks failed");
         os.exit(1);
     }
-    eprint("{r.checks} checks passed");
+    note("{r.checks} checks passed");
     print("openssh interop: done");
 }
 
@@ -146,7 +153,7 @@ fn interop(ref Run r, str dir, str sshd, str sshBin, str sftpBin, str keygen) : 
     let child = match process.start([sshd, "-D", "-e", "-f", "{dir}/sshd_config"], process.Options { stdout: .discard, stderr: .discard }) {
         Ok(c) => c,
         Err(e) => {
-            eprint("skipped: sshd does not start ({e})");
+            note("skipped: sshd does not start ({e})");
             return;
         },
     };
@@ -162,7 +169,7 @@ fn interop(ref Run r, str dir, str sshd, str sshBin, str sftpBin, str keygen) : 
         }
     }
     if !up {
-        eprint("skipped: sshd is not listening");
+        note("skipped: sshd is not listening");
         let ignored7 = child.kill();
         return;
     }
