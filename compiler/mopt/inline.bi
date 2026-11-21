@@ -252,6 +252,13 @@ fn mark(ref util.StrMap used, ref List<str> work, view str s) {
 // funcSize estimates code size; cold blocks count one unit each.
 fn funcSize(view opt.Ctx c, view ir.Func f) : int { sizeOf(c, f, false) }
 
+// calleeSize is funcSize of function i, measured once per change.
+fn calleeSize(view opt.Ctx c, ref Graph g, int i) : int {
+    if i >= g.sizes.len() { return funcSize(c, c.m.funcs[i]); }
+    if g.sizes[i] < 0 { g.sizes[i] = funcSize(c, c.m.funcs[i]); }
+    g.sizes[i]
+}
+
 // sizeOf is funcSize, with cold blocks counted at their size when
 // withCold is set: a function that never returns is all cold, and is
 // that big wherever it is inlined.
@@ -314,6 +321,10 @@ struct Graph {
     util.StrMap sccOf;
     util.StrMap sites;
     util.StrMap addrTaken;
+    // funcSize of each function by index, -1 until asked for (callees are
+    // measured at every call site, in every round); a function's entry is
+    // reset when it changes
+    List<int> sizes;
 }
 
 fn count(view util.StrMap m, view str k) : int {
@@ -327,7 +338,7 @@ fn bump(ref util.StrMap m, view str k, int d) { ref m.put(k, count(m, k) + d); }
 // graph computes the call graph's components and call-site counts.
 fn graph(ref opt.Ctx c) : Graph {
     let sccs = callGraphSCCs(c.m);
-    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new() };
+    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new(), sizes: util.ints(c.m.funcs.len(), -1) };
     c.sccSize = util.IntMap.new();
     var i = 0;
     while i < sccs.len() {
@@ -402,6 +413,7 @@ fn inlineModule(ref opt.Ctx c) : bool {
                 changed = true;
                 opt.cleanup(c, ref f, false);
             }
+            g.sizes[fi] = -1;
             opt.putFunc(ref c, fi, ref f);
         }
     }
@@ -440,7 +452,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             let ci = c.funcIdx(f.vSym[cv]);
             if ci < 0 || c.m.funcs[ci].name == f.name || !inlinable(c.m.funcs[ci], f, cv) { continue; }
             if depthOf(depth, cv) > 3 { continue; }
-            let cs = funcSize(c, c.m.funcs[ci]);
+            let cs = calleeSize(c, ref g, ci);
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
