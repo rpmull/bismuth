@@ -26,8 +26,8 @@ machine code, executable bytes). `PORTING-CHECKER.md` and
 | IR | compiler/ir | mir/ | data model ported (ir.bi); print, parse, analysis, verify, eval in progress |
 | Lowering | lower*.go | lower* | not started |
 | Optimizer | compiler/opt | mopt/ | not started |
-| Backends | compiler/backend, x86, arm64 | mbe/, mx86/, marm64/ | not started |
-| Object files, debug info | compiler/elf, pe, macho, dbg | melf/, mpe/, mmacho/, mdbg/ | not started |
+| Backends | compiler/backend, x86, arm64 | mbe/, mx86/, marm64/ | x86-64 ported (isel, calls, Win64 ABI, regalloc, emit, debug lines and variable tracking); arm64 not started. betest: executables byte-identical to Go on all 105 tests/run programs at -O0 (from the Bismuth frontend) and -O2 (from `bic ir` text; rand_dist.bi only matches Go's backend on the same parsed IR: the text loses a NaN constant's sign), and on the 49 samples/examples/bench programs; -g identical at -O0 (from source, without variables, which the frontend does not record yet) and on `bic ir -g` text at -O0/-O2; Windows machine IR identical on all programs |
+| Object files, debug info | compiler/elf, pe, macho, dbg | melf/, mpe/, mmacho/, mdbg/ | ELF (x86-64) and DWARF ported (see Backends); PE, Mach-O, the AArch64 ELF parts and pdb.go not started |
 | Shaders | compiler/shader, shader_*.go | mshader/ | not started |
 | Driver and tools | cmd/bic, lsp, format, install | | not started |
 
