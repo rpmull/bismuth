@@ -29,6 +29,7 @@
 //                   (VK_ICD_FILENAMES can name a lavapipe ICD)
 //   rt_targets.bi   Windows, macOS and arm64 Linux images of every program
 //   rt_selfhost.bi  the self-hosted compiler reproducing itself
+//   rt_ts.bi        bic ts: tests/ts/*.bi against .d.ts, and through tsc
 //
 // with the framework in rt.bi, the executable-format readers in rt_bin.bi
 // and rt_dwarf.bi, and per-OS bits in rt_sys_*.bi and rt_host_*.bi. What
@@ -49,6 +50,7 @@ import rt_debug;
 import rt_gpu;
 import rt_targets;
 import rt_selfhost;
+import rt_ts;
 
 const USAGE = "usage: bic run tests/runner.bi -- --bic path/to/bic [-v] [-run REGEXP]";
 
@@ -156,7 +158,7 @@ fn hostArch(str goos) : str {
 fn tests() : List<str> {
     var l = List<str>();
     for n in ["TestArenaSliceStale",
-            "TestRun", "TestErrors",
+            "TestRun", "TestErrors", "TestTs", "TestTsTypeCheck",
             "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
             "TestCFnPtrStructs",
             "TestParticlesLibraryPerTarget", "TestParticlesBindingsUpToDate", "TestParticlesRuns",
@@ -175,6 +177,8 @@ fn tests() : List<str> {
 fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     if name == "TestRun" { rt_run.testRun(ref c, ref t); }
     else if name == "TestErrors" { rt_run.testErrors(ref c, ref t); }
+    else if name == "TestTs" { rt_ts.testTs(ref c, ref t); }
+    else if name == "TestTsTypeCheck" { rt_ts.testTsTypeCheck(ref c, ref t); }
     else if name == "TestArenaSliceStale" { rt_misc.testArenaSliceStale(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
