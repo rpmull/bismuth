@@ -6,6 +6,7 @@
 // Go's server runs diagnostics on timers in goroutines; this one is a
 // single loop that runs due diagnostics whenever it is waiting for input.
 
+import version as bicversion;
 import mlsp.rpc;
 import mlsp.pos;
 import mlsp.items;
@@ -21,8 +22,6 @@ import std.crypto;
 import std.io.fs;
 import std.os;
 
-// VERSION is reported in serverInfo.
-const VERSION = "0.1.0";
 
 // Options configure a Server.
 struct Options {
@@ -144,7 +143,7 @@ fn lspMain(view List<str> args, str stdSrc) : int {
         if a == "-version" || a == "--version" { version = true; }
     }
     if version {
-        print("bils {VERSION}");
+        print("bils {bicversion.VERSION}");
         return 0;
     }
     var s = newServer(Options { delayMs: delay, logPath: logPath, stdDir: "", stdSrc: stdSrc, embPaths: List<str>(), embSrcs: List<str>() });
@@ -372,7 +371,7 @@ impl Server {
         for t in semTypes() { ref semT.push(rpc.jstr(t)); }
         var semM = List<str>();
         for t in semMods() { ref semM.push(rpc.jstr(t)); }
-        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{VERSION}\"}\}")
+        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
     }
 
     // applySettings reads {"lint": bool} from the bismuth settings section
