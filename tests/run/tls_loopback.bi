@@ -186,6 +186,13 @@ fn main() : void ! net.NetError {
         o.serverName = name;
         await trial("SNI {name}", sniCfg, o, "127.0.0.1")?;
     }
+    let dual = tls.ServerConfig.new({ certs: [p256Leaf, rsaLeaf] })?;
+    var rsaOnly12 = trust;
+    rsaOnly12.cipherSuites = [tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256];
+    await trial("ECDSA and RSA certificates, a client of RSA suites", dual, rsaOnly12)?;
+    var ecOnly12 = trust;
+    ecOnly12.cipherSuites = [tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256];
+    await trial("ECDSA and RSA certificates, a client of ECDSA suites", dual, ecOnly12)?;
     let rotating = tls.ServerConfig.new({ certs: [p256Leaf] })?;
     await trial("before rotation", rotating, trust)?;
     rotating.setCertificate(leaf(ca, "rotated.test", p256("rotated"), ["localhost"]));

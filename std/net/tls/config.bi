@@ -124,8 +124,8 @@ struct Hello {
 fn noResolve(view Hello h) : CertifiedKey? { null }
 
 // ServerOptions configure a server. certs holds the certificates to
-// serve: the first whose leaf is valid for the client's SNI name, else
-// the first. resolve, when given, chooses instead (returning null falls
+// serve: among those valid for the client's SNI name (all of them when
+// none is), the first whose key signs in a way the client accepts. resolve, when given, chooses instead (returning null falls
 // back to certs); like a custom verifier, it must not capture locals that
 // die while the server runs.
 struct ServerOptions {

@@ -92,6 +92,12 @@ SNI c.test
 SNI d.test
   client failed: certificate verify failed: certificate is not valid for d.test
   server failed: the peer sent the alert bad_certificate
+ECDSA and RSA certificates, a client of RSA suites
+  client TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] server [rsa.test]: ping back
+  server TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
+ECDSA and RSA certificates, a client of ECDSA suites
+  client TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] server [p256.test]: ping back
+  server TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 alpn [] sni [localhost] client [-]
 before rotation
   client TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] server [p256.test]: ping back
   server TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn [] sni [localhost] client [-]

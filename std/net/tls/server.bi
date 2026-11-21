@@ -122,18 +122,50 @@ fn serverSuites(view ServerOptions o) : List<int> { o.cipherSuites.len() > 0 ? o
 
 fn serverGroups(view ServerOptions o) : List<int> { o.groups.len() > 0 ? o.groups : groups() }
 
-// chooseCert picks the certificate to serve for a ClientHello.
-fn chooseCert(view ServerOptions o, view ClientHelloMsg ch) : CertifiedKey? {
+// chooseCert picks the certificate to serve for a ClientHello: the
+// resolver's, else among those valid for the SNI name (all of them when
+// none is) the first whose key signs in a way the client accepts (an
+// ECDSA and an RSA certificate for one name serve every client), else the
+// first.
+fn chooseCert(view ServerOptions o, view ClientHelloMsg ch, bool tls13) : CertifiedKey? {
     let resolve = o.resolve;
     let picked = resolve(Hello { serverName: ch.serverName, sigSchemes: ch.schemes, alpn: ch.alpn });
     if picked != null { return picked; }
     if o.certs.len() == 0 { return null; }
+    var named = List<int>();
     if ch.serverName != "" {
-        for ck in o.certs {
-            if x509.verifyName(ck.chain[0], ch.serverName).isOk() { return ck; }
+        for i in 0..o.certs.len() {
+            if x509.verifyName(o.certs[i].chain[0], ch.serverName).isOk() { ref named.push(i); }
         }
     }
-    o.certs[0]
+    if named.len() == 0 {
+        for i in 0..o.certs.len() { ref named.push(i); }
+    }
+    for i in named {
+        let key = o.certs[i].key;
+        if pickScheme(key, ch.schemes, tls13, ch.hasSchemes) < 0 { continue; }
+        if !tls13 && !offersSuiteFor(o, ch, keyKx(key)) { continue; }
+        return o.certs[i];
+    }
+    o.certs[named[0]]
+}
+
+// keyKx is the TLS 1.2 key exchange a key's certificate takes.
+fn keyKx(view crypto.PrivateKey key) : int {
+    match key {
+        Rsa(k) => KX_ECDHE_RSA,
+        _ => KX_ECDHE_ECDSA,
+    }
+}
+
+// offersSuiteFor: the client and the server share a TLS 1.2 suite for
+// the key exchange kx.
+fn offersSuiteFor(view ServerOptions o, view ClientHelloMsg ch, int kx) : bool {
+    for id in serverSuites(o) {
+        let s = suiteOf(id);
+        if s != null && !s.tls13 && s.kx == kx && ch.suites.contains(id) { return true; }
+    }
+    false
 }
 
 // chooseAlpn picks the server's first protocol the client offers; ""
@@ -221,7 +253,7 @@ fn server13(ref Conn c, view ServerOptions o, ClientHelloMsg ch0, view List<u8> 
     c.hash = h;
     if !ch.hasSchemes { return ref c.fail(ALERT_MISSING_EXTENSION, "the client sent no signature_algorithms"); }
     if !ch.hasKeyShare || !ch.hasGroups { return ref c.fail(ALERT_MISSING_EXTENSION, "the client sent no key_share or supported_groups"); }
-    let ck = chooseCert(o, ch);
+    let ck = chooseCert(o, ch, true);
     if ck == null { return ref c.fail(ALERT_UNRECOGNIZED_NAME, "no certificate for {ch.serverName}"); }
     let scheme = pickScheme(ck.key, ch.schemes, true, true);
     if scheme < 0 { return ref c.fail(ALERT_HANDSHAKE_FAILURE, "the client accepts no signature this server's key makes"); }
@@ -372,12 +404,9 @@ fn verifyClient(ref Conn c, view ServerOptions o, view List<x509.Certificate> ch
 
 fn server12(ref Conn c, view ServerOptions o, view ClientHelloMsg ch, view List<u8> chMsg, bool can13) : void ! net.NetError unsafe {
     c.version = VERSION_12;
-    let ck = chooseCert(o, ch);
+    let ck = chooseCert(o, ch, false);
     if ck == null { return ref c.fail(ALERT_UNRECOGNIZED_NAME, "no certificate for {ch.serverName}"); }
-    let kx = match ck.key {
-        Rsa(k) => KX_ECDHE_RSA,
-        _ => KX_ECDHE_ECDSA,
-    };
+    let kx = keyKx(ck.key);
     var suiteId = -1;
     for sid in serverSuites(o) {
         let cand = suiteOf(sid) ?? panic("tls: suite");
