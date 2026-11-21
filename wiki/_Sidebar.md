@@ -8,6 +8,7 @@
 - [Inheritance and components](Inheritance-and-Components.md)
 - [For C++ programmers](Coming-From-CPP.md)
 - [Concurrency](Concurrency.md)
+- [Design patterns](Design-Patterns.md)
 
 **Libraries**
 - [Standard library](Standard-Library.md)
