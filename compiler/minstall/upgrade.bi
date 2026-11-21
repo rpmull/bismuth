@@ -476,7 +476,9 @@ fn httpErrText(view http.HttpError e) : str {
         Cancelled => "context canceled",
         TooManyRedirects(u) => "stopped after 10 redirects",
         Tls(m) => "tls: {m}",
-        TooLarge => "response body too large",
+        // TooLarge, and variants a newer std adds (stage 1 is built with
+        // the released bic's std, which may not have them)
+        _ => "response too large",
     }
 }
 
