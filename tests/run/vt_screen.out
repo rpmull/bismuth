@@ -1,0 +1,319 @@
+== autowrap and pending wrap
+-- a full row leaves the cursor on the last column: cursor 0,4 (wrap pending)
+  |abcde|
+  |     |
+  |     |
+-- the next character wraps: cursor 1,1
+  |abcde| +
+  |f    |
+  |     |
+-- CR clears a pending wrap: cursor 1,1
+  |abcde|
+  |x    |
+  |     |
+-- so does cursor movement: cursor 0,4
+  |abcxe|
+  |     |
+  |     |
+-- BS from a pending wrap: cursor 0,4
+  |abcxe|
+  |     |
+  |     |
+-- EL 0 at a pending wrap erases nothing, the wrap stays: cursor 1,1
+  |abcde| +
+  |x    |
+  |     |
+-- no autowrap: the last column is overwritten: cursor 0,4
+  |abcdh|
+  |     |
+  |     |
+-- wrapping at the bottom scrolls: cursor 1,4
+  |fghij| +
+  |klmn |
+== wide characters
+-- three wide characters fill a row: cursor 1,1
+  |日本語| +
+  |x     |
+  |      |
+cells: '日' wide fg Color.Default bg Color.Default / '' cont fg Color.Default bg Color.Default
+-- one that does not fit wraps whole, leaving the last column empty: cursor 1,4
+  |ab日 | +
+  |本語 |
+  |     |
+-- without autowrap it is dropped: cursor 0,4
+  |abcd |
+  |     |
+  |     |
+-- overwriting the right half clears the left: cursor 0,2
+  | x本語|
+  |      |
+-- overwriting the left half clears the right: cursor 0,3
+  |日x 語|
+  |      |
+-- a wide character over another's left half: cursor 0,3
+  |a本 c |
+  |      |
+-- halfwidth, fullwidth and emoji: cursor 1,3
+  |ﾊﾝｶｸ全角| +
+  |😀x     |
+== combining marks
+-- marks join the character before them: cursor 0,3
+  |éǟx   |
+  |      |
+cells: 'é' fg Color.Default bg Color.Default / 'ǟ' fg Color.Default bg Color.Default / 'x' fg Color.Default bg Color.Default
+at a pending wrap: 'ć' fg Color.Default bg Color.Default
+at column 0: 'x'
+on a wide character: '日́' wide fg Color.Default bg Color.Default
+with nothing before: 'a'
+== cursor movement
+-- CUP CUU CUD CUF CUB, clamped: cursor 4,1
+  |    +     |
+  |          |
+  |   *      |
+  |          |
+  |<    -   >|
+-- CNL CPL CHA VPA, CUP default: cursor 0,1
+  |@         |
+  |b     c   |
+  |    x     |
+  |a      d  |
+  |          |
+-- 0 counts as 1, HVP, HPA, HPR, VPR: cursor 4,7
+  |  *       |
+  |          |
+  |          |
+  |          |
+  | h   g!  #|
+== erasing
+-- ED 0: cursor 1,2
+  |abcdef|
+  |gh    |
+  |      |
+-- ED 1: cursor 1,2
+  |      |
+  |   jkl|
+  |mnopqr|
+-- ED 2 leaves the cursor: cursor 1,2
+  |      |
+  |      |
+  |      |
+-- EL 0, 1, 2: cursor 0,2
+  |      |
+  |gh    |
+  |   pqr|
+-- ECH, clamped at the margin: cursor 1,6
+  |ab   fgh|
+  |        |
+erased with the background: '' fg Color.Default bg Color.Idx(4)
+-- erasing from a wide character's right half takes all of it: cursor 0,3
+  |ab      |
+== inserting and deleting
+-- ICH: cursor 0,2
+  |ab  cdef|
+-- DCH: cursor 0,2
+  |abefgh  |
+-- DCH past the end: cursor 0,2
+  |ab      |
+-- a wide character pushed past the margin is dropped: cursor 0,1
+  |a bcdef |
+-- IL: the cursor goes to column 0: cursor 1,0
+  |aaaa|
+  |    |
+  |bbbb|
+  |cccc|
+-- DL: cursor 1,0
+  |aaaa|
+  |dddd|
+  |    |
+  |    |
+-- insert mode: cursor 0,3
+  |xyzbc   |
+  |        |
+  |        |
+== scrolling and regions
+-- SU: cursor 3,3 (wrap pending)
+  |cccc|
+  |dddd|
+  |    |
+  |    |
+-- SD: cursor 3,3 (wrap pending)
+  |    |
+  |aaaa|
+  |bbbb|
+  |cccc|
+-- LF at the bottom margin scrolls the region: cursor 3,0
+  |1   |
+  |4   |
+  |    |
+  |    |
+  |5   |
+-- RI at the top margin: cursor 1,0
+  |1   |
+  |    |
+  |    |
+  |2   |
+  |5   |
+-- below the region LF stops at the last row: cursor 4,1
+  |1   |
+  |2   |
+  |3   |
+  |4   |
+  |x   |
+-- IL outside the region does nothing; SU scrolls the region: cursor 0,0
+  |1   |
+  |    |
+  |    |
+  |    |
+  |5   |
+-- origin mode: rows count from the top margin, clamped to it: cursor 2,2
+  |      |
+  |a     |
+  | c    |
+  |     b|
+  |      |
+DSR in origin mode: [27, 91, 50, 59, 51, 82, 27, 91, 63, 50, 59, 51, 82]
+region after DECSTBM 3;9 (clamped), 3;4 and 2;2 (ignored): (2, 3)
+-- IND and NEL: cursor 3,1
+  |    |
+  |    |
+  |    |
+  |+   |
+== tabs
+-- every 8 columns: cursor 0,19 (wrap pending)
+  |a       b       c  d|
+tab stops: [3, 10]
+-- HTS, TBC 3, CBT, CHT: cursor 0,11
+  |   a      z        c|
+  |   y      x         |
+-- TBC 0 clears one stop: cursor 0,17
+  |                x   |
+== saved cursor
+-- DECSC/DECRC and SCOSC/SCORC: cursor 1,4
+  |        |
+  |  xv    |
+  |       z|
+restored pen: 'x' fg Color.Idx(1) bg Color.Default bold
+-- DECRC with nothing saved goes home: cursor 0,1
+  |x   |
+  |    |
+== alternate screen
+-- 1049 saves the cursor, switches and clears: cursor 2,1
+  |      |
+  |    al| +
+  |t     |
+alternate: true
+-- and back, cursor restored: cursor 1,5
+  |main  |
+  |text! |
+  |      |
+-- 47 keeps the alternate screen's text: cursor 0,5
+  |   xx |
+  |      |
+  |      |
+-- 1047 clears it on the way out: cursor 0,5
+  |      |
+  |      |
+  |      |
+-- 1048 saves and restores the cursor: cursor 1,3
+  |      |
+  |  x   |
+  |      |
+== line drawing
+-- G0 as DEC special graphics: cursor 2,7
+  |┌──┐    |
+  |│  │    |
+  |└──┘ ok |
+-- G1 through SO and SI: cursor 0,5
+  |a──qq   |
+== REP, DECALN, RIS
+-- REP repeats the character just printed: cursor 0,5 (wrap pending)
+  |abbbbb|
+  |      |
+-- but not after anything else: cursor 0,0
+  |a     |
+  |      |
+-- DECALN: cursor 0,0
+  |EEEE|
+  |EEEE|
+  |EEEE|
+region (0, 2)
+-- RIS: cursor 0,0
+  |    |
+  |    |
+  |    |
+alt false hidden false title '' pen fg Color.Default bg Color.Default
+== SGR
+'a' fg Color.Default bg Color.Default bold dim italic underline blink inverse invisible strike
+'b' fg Color.Default bg Color.Default
+'c' fg Color.Idx(1) bg Color.Idx(2)
+'d' fg Color.Idx(9) bg Color.Idx(11)
+'e' fg Color.Idx(200) bg Color.Idx(17)
+'f' fg Color.Rgb(1, 2, 3) bg Color.Rgb(250, 251, 252)
+'g' fg Color.Default bg Color.Default
+'h' fg Color.Rgb(10, 20, 30) bg Color.Default underline
+'i' fg Color.Rgb(40, 50, 60) bg Color.Default
+'j' fg Color.Rgb(40, 50, 60) bg Color.Idx(99) underline
+'k' fg Color.Default bg Color.Default bold inverse
+'m' fg Color.Default bg Color.Default
+'n' fg Color.Default bg Color.Default
+'o' fg Color.Default bg Color.Default
+'p' fg Color.Idx(255) bg Color.Default bold
+'q' fg Color.Idx(255) bg Color.Default bold italic
+pen: fg Color.Idx(4) bg Color.Default bold
+== title, modes, bells, replies
+title 'both' icon 'both'
+title 'window 😀' icon 'tab'
+title 'bad �� bytes'
+app cursor true keypad true paste true focus true mouse PressRelease Sgr
+hidden true insert true newline true reverse true cursor style 5
+mouse ButtonMotion Utf8 (1000l leaves 1002 on), keypad false
+mouse Press
+-- LNM: LF also returns: cursor 1,2
+  |ab        |
+  |cd        |
+  |          |
+bells 2 visual 1
+replies [27, 91, 53, 59, 55, 82, 27, 91, 48, 110, 27, 91, 63, 49, 59, 50, 99, 27, 91, 62, 49, 59, 49, 48, 59, 48, 99, 27, 91, 56, 59, 50, 52, 59, 56, 48, 116, 27, 91, 63, 53, 59, 55, 82]
+then none: false ''
+== scrollback
+kept 3 of limit 3: '2' '3' '4'
+with scrollback: [50, 10, 51, 10, 52, 10, 53, 10, 54]
+the alternate screen keeps none: 3
+limit 1: '4', len 1
+a region that isn't the whole screen keeps none: 0 ([10, 10, 99])
+the whole screen does: 1
+ED 3 clears it: 0
+a wrapped row in the scrollback: true 'abcdefgh
+ij'
+scrollback cell: 'b', past the row: true
+== resize
+-- fewer rows: the top goes to the scrollback, the cursor's row stays: cursor 1,4
+  |three |
+  |four  |
+scrollback: 2
+-- narrower: rows are cut: cursor 1,2
+  |thr|
+  |fou|
+  |   |
+-- wider: not reflowed: cursor 1,2
+  |thr     |
+  |fou     |
+  |        |
+-- a region is kept, the cursor clamped, a cut wide character cleared: cursor 2,4
+  |     |
+  |   ab| +
+  |本語 |
+  |     |
+region (1, 2)
+tab stops after widening: [8, 16]
+-- the alternate screen resized: cursor 1,3
+  |    |
+  |xyz |
+-- and the primary one under it: cursor 0,3
+  |abc |
+  |    |
+at least 1x1: (1, 1)
+== contents
+[97, 98, 10, 10, 97, 98, 99, 100, 101, 102, 103, 104]
+rows: '' ' x', out of range: true true ''
+between: [[98, 230, 151, 165, 230, 156, 172, 99, 100, 101, 102, 10, 120, 121]] [日] [cdef]

@@ -67,7 +67,8 @@ struct Cse {
 }
 
 fn cse(ref ir.Func f, view analysis.DomTree dom) : bool {
-    var s = Cse { table: util.StrMap.new(), changed: false };
+    // one key per value at most
+    var s = Cse { table: util.StrMap.withSize(f.numValues()), changed: false };
     cseWalk(ref f, dom, ref s, f.entry());
     if s.changed {
         let bs = f.blocks;

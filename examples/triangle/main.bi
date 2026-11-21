@@ -6,6 +6,7 @@
 //   bic run main.bi                       # until the window is closed or Esc
 //   bic run main.bi --frames 120          # stop after 120 frames (CI)
 //   bic run main.bi --backend d3d12       # vulkan, d3d12, d3d11 or metal
+//   bic run main.bi --samples 4           # 4x MSAA, resolved into the window
 
 import std.window;
 import std.gfx;
@@ -16,6 +17,7 @@ struct Args {
     int frames = 0;
     gfx.Backend backend = gfx.Backend.Auto;
     bool vsync = true;
+    int samples = 1;
 }
 
 fn parseArgs() : Args {
@@ -36,6 +38,9 @@ fn parseArgs() : Args {
                 _ => gfx.Backend.Auto,
             };
             i += 1;
+        } else if s == "--samples" && i + 1 < argv.len() {
+            a.samples = argv[i + 1].parseInt().or(1);
+            i += 1;
         } else if s == "--no-vsync" {
             a.vsync = false;
         }
@@ -53,7 +58,7 @@ fn main() {
             os.exit(1);
         },
     };
-    let dev = match gfx.open(w, { backend: args.backend, vsync: args.vsync }) {
+    let dev = match gfx.open(w, { backend: args.backend, vsync: args.vsync, samples: args.samples }) {
         Ok(d) => d,
         Err(e) => {
             eprint("gfx: {e}");
@@ -64,7 +69,8 @@ fn main() {
     print("backend: {dev.backend()}");
     print("adapter: {dev.adapter()}");
 
-    // the pipeline takes its vertex layout and bindings from the shaders' types
+    // the pipeline takes its vertex layout and bindings from the shaders'
+    // types, and its sample count from the window's
     let pip = dev.pipeline({ vertex: core.shader(gfx.colorVs), fragment: core.shader(gfx.colorFs) }).expect("pipeline");
     var vertices = List<gfx.ColorVertex>();
     ref vertices.push(gfx.ColorVertex { pos: vec3(0.0, 0.6, 0.0), color: vec4(1.0, 0.3, 0.2, 1.0) });

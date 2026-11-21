@@ -953,6 +953,8 @@ fn dropThunk(ref lower.Lower L, int t) : str {
 // ---------------------------------------------------------------- match
 
 fn matchInto(ref lower.Lower L, int m, int dst) {
+    let isTail = L.fs.tail == m;
+    L.fs.tail = -1;
     let x = L.c.tr.a[m];
     let st = L.c.finalType(x);
     let mk = lstmt.stmtBegin(ref L);
@@ -993,7 +995,9 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
         }
         let ab = L.c.tr.a[arm];
         if L.c.tr.kind[ab] == ast.N_BLOCK {
+            if isTail { L.fs.tail = ab; }
             lstmt.branchInto(ref L, ab, dst);
+            L.fs.tail = -1;
         } else if dst >= 0 && L.c.tyOf(ab) != types.K_NEVER && L.c.finalType(ab) != types.K_VOID {
             let bm = lstmt.stmtBegin(ref L);
             lexpr.storeMove(ref L, dst, ab);
@@ -2087,7 +2091,12 @@ fn genEq(ref lower.Lower L, int t, int a, int b) : int {
     ref L.store(res, z);
     let done = ref L.newBlock();
     let k = L.c.ty.kind[t];
-    if k == types.T_STRUCT {
+    if cexpr.isListT(L.c, t) || cexpr.isMapT(L.c, t) {
+        // element by element: List.sameElems, Map.sameEntries
+        let fi = ccall.findMethodQuiet(ref L.c, t, if cexpr.isListT(L.c, t) { "sameElems" } else { "sameEntries" });
+        let r = callFiVals(ref L, fi, two(a, b)).v;
+        eqCheck(ref L, r, done);
+    } else if k == types.T_STRUCT {
         let fList8 = L.c.ty.sFields[L.c.ty.info[t]];
         for f in fList8 {
             let off = ref L.fieldOffset(t, f);
@@ -2173,7 +2182,12 @@ fn genHash(ref lower.Lower L, int t, int p) : int {
     let seed = ref L.i64(-3750763034362895579);
     ref L.store(h, seed);
     let k = L.c.ty.kind[t];
-    if k == types.T_STRUCT {
+    if cexpr.isListT(L.c, t) || cexpr.isMapT(L.c, t) {
+        let fi = ccall.findMethodQuiet(ref L.c, t, if cexpr.isListT(L.c, t) { "hashElems" } else { "hashEntries" });
+        var args = List<int>();
+        ref args.push(p);
+        return callFiVals(ref L, fi, args).v;
+    } else if k == types.T_STRUCT {
         let fList10 = L.c.ty.sFields[L.c.ty.info[t]];
         for f in fList10 {
             let off = ref L.fieldOffset(t, f);
@@ -2253,6 +2267,16 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
         }
         puts(ref L, write, sb, " }");
     } else if k == types.T_ENUM {
+        // the enum's own format(view self, ref StrBuf b, str spec), as for a struct
+        let hook = ccall.findMethodQuiet(ref L.c, t, "format");
+        if hook >= 0 && L.c.fiPTypes[hook].len() == 4 {
+            var args = List<int>();
+            ref args.push(p);
+            ref args.push(sb);
+            ref args.push(spec);
+            callFiVals(ref L, hook, args);
+            return;
+        }
         if !L.c.ty.hasPayload(t) {
             let tag = ref L.load(ir.I32, p);
             for vr in L.c.ty.enumVariants(t) {

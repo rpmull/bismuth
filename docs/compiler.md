@@ -227,7 +227,8 @@ The standard library has per-OS files picked by suffix (`wantsFile` in
 `checker.bi`):
 `name_linux.bi`, `name_darwin.bi`, `name_windows.bi`, and `name_unix.bi`
 for both Linux and macOS. They hold what differs: raw I/O, errno, threads,
-locks and condition variables, clocks, sleeping, task-local storage, file
+locks and condition variables, clocks, sleeping, thread-local storage, the
+scheduler's stack switching and socket poller (`sched_*.bi`), file
 flags and directory listing, and socket numbers and layouts. User
 modules can do the same: when `m.bi` is missing, `import m` loads
 `m_<os>.bi`, else `m_unix.bi` on Linux and macOS.
@@ -568,9 +569,14 @@ Not implemented yet:
   and typed function pointers (see [c-interop.md](c-interop.md#status)).
 - Gamepads on macOS: `std.gamepad` returns `GamepadError.Unsupported`
   there until it has an IOKit HID backend ([stdlib.md](stdlib.md#gamepad)).
-- Tasks run on their own OS threads. `parallel for` runs on the shared
-  pool. Cancellation is cooperative: blocking std operations (sleep,
-  channels, sockets) check it.
+- Tasks run M:N on fibers (`std/core/sched.bi`): stackful, with a 1 MiB
+  reserved stack each, switched with `_setjmp`/`_longjmp` on Linux and
+  macOS and with the OS's fibers on Windows; worker threads per core with
+  work stealing, one socket poller per process, and a monitor thread that
+  hands off work queued behind a task blocking its thread. `parallel for`
+  runs on the shared pool. Cancellation is cooperative: blocking std
+  operations (sleep, channels, locks, sockets) check it and wake for it.
+  The IR interpreter (`--interp`) does not run tasks.
 
 Design decisions taken where the spec was open:
 

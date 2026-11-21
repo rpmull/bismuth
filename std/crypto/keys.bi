@@ -15,6 +15,7 @@ const OID_ED25519 = "1.3.101.112";
 const OID_X25519 = "1.3.101.110";
 const OID_EC_PUBLIC_KEY = "1.2.840.10045.2.1";
 const OID_P256 = "1.2.840.10045.3.1.7";
+const OID_P384 = "1.3.132.0.34";
 const OID_RSA = "1.2.840.113549.1.1.1";
 const OID_RSA_PSS = "1.2.840.113549.1.1.10";
 
@@ -288,12 +289,13 @@ enum PublicKey {
     Ed25519(List<u8> key),     // 32 bytes
     X25519(List<u8> key),      // 32 bytes
     P256(P256PublicKey key),
+    P384(P384PublicKey key),   // verification only
     Rsa(RsaPublicKey key),
 }
 
 impl PublicKey {
-    // parseSpki reads a SubjectPublicKeyInfo: Ed25519, X25519, P-256 or
-    // RSA (rsaEncryption, or RSASSA-PSS with any parameters).
+    // parseSpki reads a SubjectPublicKeyInfo: Ed25519, X25519, P-256,
+    // P-384 or RSA (rsaEncryption, or RSASSA-PSS with any parameters).
     fn parseSpki(view List<u8> data) : PublicKey ! CryptoError {
         match spkiRead(data) {
             Ok(k) => k,
@@ -332,6 +334,12 @@ impl PublicKey {
                 ref w.end();
                 ref w.writeBitString(k.encode());
             },
+            P384(k) => {
+                ref w.writeOid(OID_EC_PUBLIC_KEY);
+                ref w.writeOid(OID_P384);
+                ref w.end();
+                ref w.writeBitString(k.encode());
+            },
             Rsa(k) => {
                 ref w.writeOid(OID_RSA);
                 ref w.writeNull();
@@ -361,7 +369,12 @@ fn spkiRead(view List<u8> data) : PublicKey ! der.DerError {
     }
     if oid == OID_EC_PUBLIC_KEY {
         let curve = ref params.readOid()?;
-        if curve != OID_P256 { return der.DerError.Malformed(keyAt, "EC curve {curve} (only P-256 is supported)"); }
+        if curve == OID_P384 {
+            let k = P384PublicKey.decode(bits);
+            if k.isErr() { return der.DerError.Malformed(keyAt, "not a P-384 point"); }
+            return PublicKey.P384(k.unwrap());
+        }
+        if curve != OID_P256 { return der.DerError.Malformed(keyAt, "EC curve {curve} (only P-256 and P-384 are supported)"); }
         let k = P256PublicKey.decode(bits);
         if k.isErr() { return der.DerError.Malformed(keyAt, "not a P-256 point"); }
         return PublicKey.P256(k.unwrap());

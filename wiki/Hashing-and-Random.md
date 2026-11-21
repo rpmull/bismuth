@@ -91,7 +91,7 @@ every CI run; the random parts print only their lengths.)
 |---|---|
 | `crypto.sha256(bytes) : List<u8>` | also `sha1`, `sha224`, `sha384`, `sha512`, `sha512t256` (SHA-512/256) |
 | `crypto.hash(crypto.Hash.Sha512, bytes)` | the same, with the function as a value |
-| `crypto.Hasher.new(algo)` | hash data that arrives in pieces: `update(bytes)`, `updateStr(s)`, `updateSlice(slice)`, then `finish()` |
+| `crypto.Hasher.new(algo)` | hash data that arrives in pieces: `update(bytes)`, `updateStr(s)`, `updateSlice(slice)`, then `finish()`; `algo()` |
 | `algo.size()`, `algo.blockSize()`, `algo.name()` | 32, 64 and `"SHA-256"` for `Hash.Sha256` |
 | `crypto.blake2b(bytes, size = 64)`, `crypto.Blake2b.new(size)` | BLAKE2b (RFC 7693) with digests of 1 to 64 bytes; `blake2bKeyed(key, bytes)` and `Blake2b.newKeyed(key)` make it a MAC |
 
@@ -136,15 +136,16 @@ their guess were right. `constantTimeEqual` always looks at every byte.
 
 Calls that check their arguments return `T ! crypto.CryptoError`:
 `Invalid(why)` for an HKDF length over 255 hash lengths or fewer than one
-PBKDF2 iteration.
+PBKDF2 iteration. The random calls below return the same type, with
+`Random(why)` if the OS gives no random bytes.
 
 ## Secure random numbers
 
 | | |
 |---|---|
 | `crypto.randomBytes(n) : List<u8> ! CryptoError` | n bytes for keys, salts, nonces and tokens |
-| `crypto.randomFill(ref buf)` | overwrite a list you have |
-| `crypto.randomU64()`, `crypto.randomRange(lo, hi)` | numbers; `randomRange` has no modulo bias |
+| `crypto.randomFill(ref buf) : void ! CryptoError` | overwrite a list you have |
+| `crypto.randomU64() : u64 ! CryptoError`, `crypto.randomRange(lo, hi) : int ! CryptoError` | numbers; `randomRange` has no modulo bias |
 
 They read the OS's generator: the `getrandom` system call on Linux,
 `getentropy` on macOS and `ProcessPrng` on Windows (what
@@ -163,6 +164,7 @@ there, which is also much faster.
 | `base64.encodeUrl(bytes)`, `base64.encodeUrlRaw(bytes)` | URL-safe alphabet (`-` `_`), with or without padding; JWTs use the raw form |
 | `base64.encodeRaw(bytes)` | standard alphabet without padding |
 | `base64.decode(text) : List<u8> ! ParseError` | any of the four forms; whitespace and line breaks are skipped |
+| `base64.encodedLen(n, pad = true)` | the length of the text for n bytes |
 
 ## UUIDs
 
@@ -172,7 +174,7 @@ there, which is also much faster.
 | `uuid.v7()` | the Unix time in milliseconds, then a counter, then random bits: ids that sort in the order they were made, which keeps database indexes compact |
 | `uuid.parse(text) : Uuid ! ParseError` | `f81d4fae-7dec-11d0-a765-00a0c91e6bf6`, the same in uppercase, without hyphens, in `{braces}` or after `urn:uuid:` |
 | `id.str()`, `"{id}"`, `"{id:X}"` | the 36-character form, lowercase or uppercase |
-| `id.version()`, `id.unixMillis()`, `id.bytes()`, `Uuid.fromBytes(bytes)`, `uuid.nil()`, `uuid.max()` | |
+| `id.version()`, `id.unixMillis()` (`int?`, null unless v7), `id.bytes()`, `Uuid.fromBytes(bytes)`, `uuid.nil()`, `uuid.max()`, `id.isNil()` | |
 
 A `Uuid` is 16 bytes compared with `==` and `<`, so it works as a `Map`
 key and sorts. Within one process each `v7()` is greater than the one

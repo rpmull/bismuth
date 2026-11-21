@@ -96,6 +96,13 @@ fn addrString(view Addr a) : str {
 }
 
 fn waitReadable(i32 fd, int timeoutMs) : bool ! NetError unsafe {
+    if core.inTask() {
+        let r = core.waitIo(int(fd), false, timeoutMs >= 0 ? core.nowNanos() + timeoutMs * 1000000 : 0);
+        if r == core.WAKE_OK { return true; }
+        if r == core.WAKE_TIMEOUT { return false; }
+        if r == core.WAKE_CANCEL { return NetError.Cancelled; }
+        if r == core.WAKE_CLOSED { return NetError.Closed; }
+    }
     var [2]int pfd;
     pollSet(mem.cast<u8>(mem.addr(pfd)), 0, fd);
     var waited = 0;
@@ -877,12 +884,20 @@ async fn lookup(str host) : List<str> ! NetError unsafe {
 }
 
 // waitFd waits until fd is readable (write false) or writable, for at most
-// timeoutNs nanoseconds (0: no limit), polling in slices of at most 50 ms
-// so that a cancelled task stops waiting.
+// timeoutNs nanoseconds (0: no limit). A task waits in the scheduler's
+// poller, so the thread runs other tasks meanwhile; other threads poll in
+// slices of at most 50 ms.
 fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
+    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
+    if core.inTask() {
+        let r = core.waitIo(int(fd), write, deadline);
+        if r == core.WAKE_OK { return; }
+        if r == core.WAKE_TIMEOUT { return NetError.Timeout; }
+        if r == core.WAKE_CANCEL { return NetError.Cancelled; }
+        if r == core.WAKE_CLOSED { return NetError.Closed; }
+    }
     var [2]int pfd; // a pollfd, or a WSAPOLLFD (16 bytes)
     let fds = mem.cast<u8>(mem.addr(pfd));
-    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
     loop {
         if core.taskCancelled() { return NetError.Cancelled; }
         var slice = 50;
@@ -917,14 +932,15 @@ struct SockBox {
     *u8 rbuf;       // RBUF_SIZE bytes of read-ahead, allocated on first use
     int rpos;
     int rlen;
-    *u8 ssl;        // the OpenSSL SSL* once TLS is on (net.tls), else null
+    *u8 ssl;        // net.tls's connection once TLS is on, else null
+    *SockOptions opts; // a listener's options for the streams it accepts, else null
 }
 
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
     let b = mem.alloc<SockBox>(1);
     mem.write(b, 0, SockBox {
         rc: 1, fd: int(fd), family: family, udp: udp, rto: 0, wto: 0,
-        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(),
+        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(),
     });
     b
 }
@@ -947,6 +963,10 @@ fn boxRelease(*SockBox b) unsafe {
     if core.atomicAdd(mem.addr(b[0].rc), -1) == 1 {
         boxClose(b);
         if !mem.isNull(b[0].rbuf) { core.free(b[0].rbuf); }
+        if !mem.isNull(b[0].opts) {
+            mem.drop(b[0].opts, 0);
+            mem.free(b[0].opts);
+        }
         mem.free(b);
     }
 }
@@ -1016,13 +1036,14 @@ fn fill(*SockBox b) : bool ! NetError unsafe {
     n > 0
 }
 
+// appendBytes appends n bytes at p to out with one copy.
 fn appendBytes(ref List<u8> out, *u8 p, int n) unsafe {
+    if n <= 0 { return; }
     ref out.reserve(n);
-    var i = 0;
-    while i < n {
-        ref out.push(p[i]);
-        i += 1;
-    }
+    let d = out.asSlice().data();
+    core.memcpy(mem.offset(d, out.len), p, n);
+    // the list now holds n more bytes: rebuild it over the same buffer
+    mem.write(mem.addr(out), 0, List<u8>.fromRaw(d, out.len + n, out.capacity()));
 }
 
 // takeInto moves up to n buffered bytes to out and returns how many.
@@ -1153,6 +1174,9 @@ impl Stream {
     // writeText sends the bytes of s.
     async fn writeText(view self, str s) : void ! NetError unsafe { rawWriteAll(self.b, s.cstr(), s.len) }
 
+    // writeRaw sends n bytes at p.
+    async unsafe fn writeRaw(view self, *u8 p, int n) : void ! NetError { rawWriteAll(self.b, p, n) }
+
     // waitReadable waits until data can be read without blocking (or the
     // stream ended) and reports whether it can; false after timeout.
     async fn waitReadable(view self, Duration timeout) : bool ! NetError unsafe {
@@ -1211,9 +1235,13 @@ impl Stream {
 
     fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
-    // attachSsl makes the stream speak TLS through an established OpenSSL
-    // session (net.tls does this after the handshake); the stream frees it.
+    // attachSsl makes the stream speak TLS through an established
+    // connection (net.tls does this after the handshake); the stream frees
+    // it.
     unsafe fn attachSsl(view self, *u8 ssl) { self.b[0].ssl = ssl; }
+
+    // sslHandle is net.tls's connection, or null without TLS.
+    unsafe fn sslHandle(view self) : *u8 { self.b[0].ssl }
 
     fn clone(view self) : Stream unsafe {
         boxRetain(self.b);
@@ -1240,7 +1268,8 @@ fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family,
 
 // tcpConnect opens a TCP stream to "host:port", trying each address the
 // host has until one answers within timeout (0.s: the system's limit).
-async fn tcpConnect(str addr, Duration timeout = 10.s) : Stream ! NetError unsafe {
+// opts are applied to the socket before it connects (see SockOptions).
+async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : Stream ! NetError unsafe {
     let addrs = resolveAll(addr, false, false)?;
     let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
     var NetError last = NetError.Refused(addr);
@@ -1251,6 +1280,23 @@ async fn tcpConnect(str addr, Duration timeout = 10.s) : Stream ! NetError unsaf
             continue;
         }
         sockInit(fd);
+        match applyOptions(fd, a.family, false, false, opts) {
+            Ok(v) => {},
+            Err(e) => {
+                c_close(fd);
+                return e;
+            },
+        }
+        if !opts.bindAddr.isEmpty() {
+            match bindLocal(fd, a.family, opts.bindAddr) {
+                Ok(v) => {},
+                Err(e) => {
+                    c_close(fd);
+                    last = e;
+                    continue;
+                },
+            }
+        }
         setNonBlocking(fd);
         if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
             if !errInProgress(sockErr()) {
@@ -1280,16 +1326,28 @@ async fn tcpConnect(str addr, Duration timeout = 10.s) : Stream ! NetError unsaf
                 continue;
             }
         }
-        let ignored = setOpt(fd, IPPROTO_TCP, TCP_NODELAY, true);
+        if opts.noDelay { let ignored = setOpt(fd, IPPROTO_TCP, TCP_NODELAY, true); }
         return streamOf(fd, a.family);
     }
     last
 }
 
+// bindLocal binds a socket about to connect to a local "host:port" of its
+// family (port 0: any).
+fn bindLocal(i32 fd, i32 family, str local) : void ! NetError unsafe {
+    for a in resolveAll(local, false, true)? {
+        let b = forFamily(a, family);
+        if b.family != family { continue; }
+        if c_bind(fd, mem.cast<u8>(mem.addr(b.bytes)), b.len) == 0 { return; }
+        return NetError.Io("cannot bind {local} (error {sockErr()})");
+    }
+    NetError.BadAddress(local)
+}
+
 // bindSocket makes a bound (and for TCP, listening) non-blocking socket.
 // An empty host binds every interface: IPv6 and IPv4 on one socket where
 // the system allows it, else IPv4 only.
-fn bindSocket(str addr, bool udp, int backlog) : *SockBox ! NetError unsafe {
+fn bindSocket(str addr, bool udp, int backlog, view SockOptions opts) : *SockBox ! NetError unsafe {
     let (host, port) = splitHostPort(addr)?;
     var cands = List<Addr>();
     if host.isEmpty() {
@@ -1301,12 +1359,20 @@ fn bindSocket(str addr, bool udp, int backlog) : *SockBox ! NetError unsafe {
     } else {
         cands = resolveAll(addr, udp, true)?;
     }
+    var NetError last = NetError.Io("cannot bind {addr}");
     for a in cands {
         let fd = c_socket(a.family, a.kind, a.proto);
         if fd < 0 { continue; }
         sockInit(fd);
-        if !udp { let ignored = setOpt(fd, SOL_SOCKET, SO_REUSEADDR, true); }
-        if a.family == AF_INET6 && host.isEmpty() { let ignored2 = setOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, false); }
+        if a.family == AF_INET6 && host.isEmpty() && opts.v6Only == null { let ignored2 = setOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, false); }
+        match applyOptions(fd, a.family, udp, true, opts) {
+            Ok(v) => {},
+            Err(e) => {
+                c_close(fd);
+                last = e;
+                continue;
+            },
+        }
         if c_bind(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 || (!udp && c_listen(fd, i32.wrap(backlog)) != 0) {
             c_close(fd);
             continue;
@@ -1314,7 +1380,7 @@ fn bindSocket(str addr, bool udp, int backlog) : *SockBox ! NetError unsafe {
         setNonBlocking(fd);
         return boxNew(fd, a.family, udp);
     }
-    NetError.Io("cannot bind {addr}")
+    last
 }
 
 // Listener accepts TCP streams. Copies share the socket.
@@ -1323,9 +1389,16 @@ struct Listener {
 }
 
 // tcpListen listens for TCP streams on "host:port"; ":8080" is every
-// interface and port 0 picks a free port (see Listener.port).
-fn tcpListen(str addr, int backlog = 128) : Listener ! NetError {
-    Listener { b: bindSocket(addr, false, backlog)? }
+// interface and port 0 picks a free port (see Listener.port). opts are
+// applied before the socket binds; accepted streams take noDelay,
+// keepAlive, linger and the buffer sizes from them too.
+fn tcpListen(str addr, int backlog = 128, SockOptions opts = {}) : Listener ! NetError {
+    let b = bindSocket(addr, false, backlog, opts)?;
+    unsafe {
+        b[0].opts = mem.alloc<SockOptions>(1);
+        mem.write(b[0].opts, 0, opts);
+    }
+    Listener { b: b }
 }
 
 impl Listener {
@@ -1340,7 +1413,9 @@ impl Listener {
             if c >= 0 {
                 sockInit(c);
                 setNonBlocking(c);
-                let ignored = setOpt(c, IPPROTO_TCP, TCP_NODELAY, true);
+                let o = self.b[0].opts;
+                if mem.isNull(o) || o[0].noDelay { let ignored = setOpt(c, IPPROTO_TCP, TCP_NODELAY, true); }
+                if !mem.isNull(o) { let ignored2 = applyAccepted(c, o[0]); }
                 return streamOf(c, self.b[0].family);
             }
             let e = sockErr();
@@ -1380,9 +1455,10 @@ struct UdpSocket {
     priv *SockBox b;
 }
 
-// udpBind opens a UDP socket on "host:port" (":0" for any free port).
-fn udpBind(str addr) : UdpSocket ! NetError {
-    UdpSocket { b: bindSocket(addr, true, 0)? }
+// udpBind opens a UDP socket on "host:port" (":0" for any free port),
+// with opts applied before it binds.
+fn udpBind(str addr, SockOptions opts = {}) : UdpSocket ! NetError {
+    UdpSocket { b: bindSocket(addr, true, 0, opts)? }
 }
 
 impl UdpSocket {

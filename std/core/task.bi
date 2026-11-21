@@ -1,8 +1,10 @@
 // Concurrency runtime: the job pool behind `parallel for`, tasks behind
-// `spawn`/`await`, and the shared-state types Atomic, Mutex and Chan.
-// Everything here is ordinary Bismuth over the OS's threads: the per-OS
-// pieces (Sync's lock and condition variable, clocks, sleeping, starting
-// threads and the task-local slot) are in sys_unix.bi and sys_windows.bi.
+// `spawn`/`await` (run by the scheduler in sched.bi), and the shared-state
+// types Atomic, Mutex and Chan, whose waits park a task instead of its
+// thread. Everything here is ordinary Bismuth over the OS's threads: the
+// per-OS pieces (Sync's lock and condition variable, clocks, sleeping,
+// starting threads and the thread-local slot) are in sys_unix.bi and
+// sys_windows.bi.
 
 // ---------------------------------------------------------------- sync
 
@@ -13,8 +15,16 @@ struct Sync {
 }
 
 // sleep pauses the current task. Returns false if the task was cancelled.
-fn sleep(Duration d) : bool {
+fn sleep(Duration d) : bool unsafe {
     let end = nowNanos() + d.nanos;
+    if inTask() {
+        if d.nanos <= 0 { return !taskCancelled(); }
+        var Parker p;
+        parkerInit(mem.addr(p));
+        let r = parkerWait(mem.addr(p), mem.null<int>(), end, true);
+        parkerDone(mem.addr(p));
+        return r != WAKE_CANCEL;
+    }
     loop {
         if taskCancelled() { return false; }
         let left = end - nowNanos();
@@ -179,10 +189,15 @@ fn parallelFor2(int w, int h, int tw, int th, fn(int, int, int, int, int) job) {
 
 struct TaskBlock {
     int handles;     // Task<T> values referring to this block
-    int refs;        // handles + the running thread
-    int state;       // 0 running, 1 finished
-    int cancelled;
-    Sync sync;
+    int refs;        // handles + the running fiber
+    int state;       // 0 running, 1 finished (atomic; set under lock)
+    int cancelled;   // atomic
+    int detached;    // atomic: runs on when its handles are gone
+    int recover;     // catchPanics: a panic ends the task, not the program
+    str panicMsg;    // set when it ended in a panic
+    int lock;        // spin lock: state and waiters
+    WaitQ waiters;   // tasks and threads awaiting it
+    *Fiber fiber;    // the fiber running it while state is 0
     fn(*u8) run;
     fn(*u8) dropResult;
     *u8 result;
@@ -190,8 +205,9 @@ struct TaskBlock {
 }
 
 fn currentTask() : *TaskBlock unsafe {
-    if !tlsReady() { return mem.null<TaskBlock>(); }
-    mem.cast<TaskBlock>(tlsGet())
+    let f = curFiber();
+    if mem.isNull(f) { return mem.null<TaskBlock>(); }
+    f[0].task
 }
 
 // taskCancelled reports whether the current task has been asked to stop.
@@ -201,48 +217,162 @@ fn taskCancelled() : bool unsafe {
 }
 
 fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
-    if !tlsReady() { tlsInit(); }
+    schedStart();
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
-        handles: 1, refs: 2, state: 0, cancelled: 0, sync: syncNew(),
-        run: run, dropResult: dropResult,
+        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, recover: 0, panicMsg: "", lock: 0,
+        waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+        fiber: mem.null<Fiber>(), run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
     });
-    threadStart(1, mem.cast<u8>(t));
+    let f = fiberGet();
+    f[0].task = t;
+    t[0].fiber = f;
+    ready(f, false);
     mem.cast<u8>(t)
 }
 
-fn taskMain(*u8 arg) : *u8 unsafe {
-    let t = mem.cast<TaskBlock>(arg);
-    tlsSet(arg);
+// taskRun runs t on the current fiber, then wakes whoever awaits it.
+fn taskRun(*TaskBlock t) unsafe {
     t[0].run(t[0].result);
-    syncLock(t[0].sync);
-    t[0].state = 1;
-    syncNotify(t[0].sync);
-    syncUnlock(t[0].sync);
+    taskFinish(t);
+}
+
+fn taskFinish(*TaskBlock t) unsafe {
+    spinLock(mem.addr(t[0].lock));
+    core.atomicStore(mem.addr(t[0].state), 1);
+    t[0].fiber = mem.null<Fiber>();
+    waitqWakeAll(mem.addr(t[0].waiters), WAKE_OK);
+    spinUnlock(mem.addr(t[0].lock));
     taskUnref(t);
-    mem.null<u8>()
+}
+
+// catchPanics makes a panic in the current task end only the task,
+// without printing it: the task finishes at once (its pending defers and drops do not run, and
+// locks it holds stay held), Task.panicked reports the message, and
+// awaiting it panics the awaiting task in turn. A server runs each request
+// this way so one bad request cannot take the process down.
+fn catchPanics() unsafe {
+    let t = currentTask();
+    if !mem.isNull(t) { t[0].recover = 1; }
+}
+
+// taskPanicExit ends the current task for a panic if it catches panics;
+// otherwise it returns (and the program aborts).
+fn taskPanicExit(str msg) unsafe {
+    let w = curWorker();
+    if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
+    let f = w[0].cur;
+    let t = f[0].task;
+    if mem.isNull(t) || t[0].recover == 0 { return; }
+    t[0].panicMsg = msg;
+    t[0].resultSize = -1; // no result to drop
+    taskFinish(t);
+    // the stack holds the abandoned frames: start this fiber afresh later
+    let w2 = curWorker();
+    w2[0].after = AFTER_PANIC;
+    ctxSwitchOut(w2, f);
 }
 
 fn taskUnref(*TaskBlock t) unsafe {
     if core.atomicAdd(mem.addr(t[0].refs), -1) == 1 {
         if t[0].state == 1 && t[0].resultSize > 0 { t[0].dropResult(t[0].result); }
+        mem.drop(mem.addr(t[0].panicMsg), 0);
         free(t[0].result);
-        syncFree(t[0].sync);
         free(mem.cast<u8>(t));
     }
 }
 
 fn taskJoin(*u8 h) unsafe {
     let t = mem.cast<TaskBlock>(h);
-    syncLock(t[0].sync);
-    while t[0].state == 0 { syncWait(t[0].sync); }
-    syncUnlock(t[0].sync);
+    loop {
+        if core.atomicLoad(mem.addr(t[0].state)) == 1 { return; }
+        spinLock(mem.addr(t[0].lock));
+        if t[0].state == 1 {
+            spinUnlock(mem.addr(t[0].lock));
+            return;
+        }
+        var Parker p;
+        var Waiter w;
+        w.p = mem.addr(p);
+        parkerInit(mem.addr(p));
+        waitqPush(mem.addr(t[0].waiters), mem.addr(w));
+        // awaiting is not interrupted by cancelling the awaiting task
+        parkerWait(mem.addr(p), mem.addr(t[0].lock), 0, false);
+        if w.linked != 0 {
+            spinLock(mem.addr(t[0].lock));
+            waitqRemove(mem.addr(t[0].waiters), mem.addr(w));
+            spinUnlock(mem.addr(t[0].lock));
+        }
+        parkerDone(mem.addr(p));
+    }
 }
 
-fn taskResult(*u8 h) : *u8 unsafe { mem.cast<TaskBlock>(h)[0].result }
+// taskWaitAny waits until one of the n tasks in hs has finished and
+// returns its index.
+fn taskWaitAny(*int hs, int n) : int unsafe {
+    var ws = mem.cast<Waiter>(calloc(n > 0 ? n : 1, mem.size<Waiter>()));
+    var Parker p;
+    var found = -1;
+    loop {
+        var i = 0;
+        while i < n {
+            if core.atomicLoad(mem.addr(mem.cast<TaskBlock>(bitsPtr(hs[i]))[0].state)) == 1 {
+                found = i;
+                break;
+            }
+            i += 1;
+        }
+        if found >= 0 { break; }
+        parkerInit(mem.addr(p));
+        i = 0;
+        while i < n && found < 0 {
+            let t = mem.cast<TaskBlock>(bitsPtr(hs[i]));
+            spinLock(mem.addr(t[0].lock));
+            if t[0].state == 1 {
+                found = i;
+            } else {
+                ws[i].p = mem.addr(p);
+                waitqPush(mem.addr(t[0].waiters), mem.offset(ws, i));
+            }
+            spinUnlock(mem.addr(t[0].lock));
+            i += 1;
+        }
+        if found < 0 { parkerWait(mem.addr(p), mem.null<int>(), 0, false); }
+        var j = 0;
+        while j < n {
+            if ws[j].linked != 0 {
+                let t = mem.cast<TaskBlock>(bitsPtr(hs[j]));
+                spinLock(mem.addr(t[0].lock));
+                waitqRemove(mem.addr(t[0].waiters), mem.offset(ws, j));
+                spinUnlock(mem.addr(t[0].lock));
+            }
+            j += 1;
+        }
+        if found >= 0 {
+            parkerAbandon(mem.addr(p));
+            break;
+        }
+        parkerDone(mem.addr(p));
+    }
+    free(mem.cast<u8>(ws));
+    found
+}
+
+fn taskResult(*u8 h) : *u8 unsafe {
+    let t = mem.cast<TaskBlock>(h);
+    if t[0].resultSize < 0 { panic("awaited task panicked: {t[0].panicMsg}"); }
+    t[0].result
+}
 
 fn taskDone(*u8 h) : bool unsafe { core.atomicLoad(mem.addr(mem.cast<TaskBlock>(h)[0].state)) == 1 }
+
+fn taskCancel(*TaskBlock t) unsafe {
+    core.atomicStore(mem.addr(t[0].cancelled), 1);
+    spinLock(mem.addr(t[0].lock));
+    if t[0].state == 0 && !mem.isNull(t[0].fiber) { fiberInterrupt(t[0].fiber); }
+    spinUnlock(mem.addr(t[0].lock));
+}
 
 // Task<T> is a running (or finished) background computation started with
 // `spawn`. `await task` waits for it and yields its result. When the last
@@ -255,9 +385,25 @@ struct Task<T> {
 impl<T> Task<T> {
     fn done(view self) : bool { taskDone(self.h) }
 
-    fn cancel(view self) unsafe {
-        core.atomicStore(mem.addr(mem.cast<TaskBlock>(self.h)[0].cancelled), 1);
+    // wait waits for the task to finish, without taking its result (so a
+    // panicked task can be told apart before awaiting it).
+    fn wait(view self) { taskJoin(self.h); }
+
+    // panicked is the message of the panic that ended the task (one that
+    // called catchPanics), or null.
+    fn panicked(view self) : str? unsafe {
+        let t = mem.cast<TaskBlock>(self.h);
+        if core.atomicLoad(mem.addr(t[0].state)) == 1 && t[0].resultSize < 0 { return t[0].panicMsg; }
+        null
     }
+
+    // cancel asks the task to stop: its waits (sleep, sockets, channels)
+    // return at once, reporting cancellation.
+    fn cancel(view self) unsafe { taskCancel(mem.cast<TaskBlock>(self.h)); }
+
+    // detach lets the task run to its end with nobody awaiting it: it is
+    // not cancelled when its last handle goes away.
+    fn detach(view self) unsafe { core.atomicStore(mem.addr(mem.cast<TaskBlock>(self.h)[0].detached), 1); }
 
     fn clone(view self) : Task<T> unsafe {
         let t = mem.cast<TaskBlock>(self.h);
@@ -269,8 +415,8 @@ impl<T> Task<T> {
     fn drop(ref self) unsafe {
         let t = mem.cast<TaskBlock>(self.h);
         if core.atomicAdd(mem.addr(t[0].handles), -1) == 1 {
-            if core.atomicLoad(mem.addr(t[0].state)) == 0 {
-                core.atomicStore(mem.addr(t[0].cancelled), 1);
+            if core.atomicLoad(mem.addr(t[0].state)) == 0 && core.atomicLoad(mem.addr(t[0].detached)) == 0 {
+                taskCancel(t);
                 taskJoin(self.h);
             }
         }
@@ -293,16 +439,54 @@ async fn join<A, B>(Task<A> a, Task<B> b) : (A, B) {
 }
 
 // race waits until either task finishes and returns its index (0 or 1).
-async fn race<A, B>(Task<A> a, Task<B> b) : int {
-    loop {
-        if a.done() { return 0; }
-        if b.done() { return 1; }
-        sleepRaw(200000);
+async fn race<A, B>(Task<A> a, Task<B> b) : int unsafe {
+    var [2]int hs;
+    hs[0] = ptrBits(a.h);
+    hs[1] = ptrBits(b.h);
+    taskWaitAny(mem.cast<int>(mem.addr(hs)), 2)
+}
+
+// select waits until one of the tasks finishes and returns its index
+// (-1 for an empty list). The others keep running.
+async fn select<T>(view List<Task<T>> tasks) : int unsafe {
+    let n = tasks.len();
+    if n == 0 { return -1; }
+    let hs = mem.cast<int>(calloc(n, 8));
+    var i = 0;
+    while i < n {
+        hs[i] = ptrBits(tasks[i].h);
+        i += 1;
     }
+    let r = taskWaitAny(hs, n);
+    free(mem.cast<u8>(hs));
+    r
 }
 
 // timeout is a task that finishes after d.
 fn timeout(Duration d) : Task<bool> { spawn sleep(d) }
+
+// yieldNow lets other tasks run before the current one continues.
+fn yieldNow() unsafe { yield(); }
+
+struct ThreadFn {
+    fn() f;
+}
+
+// startThread runs f on a new OS thread of its own, outside the scheduler
+// (for a loop that blocks for good, such as a signal or device reader).
+fn startThread(fn() f) unsafe {
+    let b = mem.alloc<ThreadFn>(1);
+    mem.write(b, 0, ThreadFn { f: f });
+    threadStart(4, mem.cast<u8>(b));
+}
+
+fn threadFnMain(*u8 arg) : *u8 unsafe {
+    let b = mem.cast<ThreadFn>(arg);
+    b[0].f();
+    mem.drop(b, 0);
+    mem.free(b);
+    mem.null<u8>()
+}
 
 // ---------------------------------------------------------------- Atomic
 
@@ -340,13 +524,61 @@ impl<T: Int> Atomic<T> {
 
 // ---------------------------------------------------------------- Mutex
 
+// TaskLock is a lock that parks a waiting task instead of its thread, so
+// a task may wait (await, sleep, sockets) while holding it.
+struct TaskLock {
+    int lock;     // spin lock: locked and waiters
+    int locked;
+    WaitQ waiters;
+}
+
+fn taskLockAcquire(*TaskLock l) unsafe {
+    loop {
+        spinLock(mem.addr(l[0].lock));
+        if l[0].locked == 0 {
+            l[0].locked = 1;
+            spinUnlock(mem.addr(l[0].lock));
+            return;
+        }
+        var Parker p;
+        var Waiter w;
+        w.p = mem.addr(p);
+        parkerInit(mem.addr(p));
+        waitqPush(mem.addr(l[0].waiters), mem.addr(w));
+        parkerWait(mem.addr(p), mem.addr(l[0].lock), 0, false);
+        if w.linked != 0 {
+            spinLock(mem.addr(l[0].lock));
+            waitqRemove(mem.addr(l[0].waiters), mem.addr(w));
+            spinUnlock(mem.addr(l[0].lock));
+        }
+        parkerDone(mem.addr(p));
+    }
+}
+
+fn taskLockTry(*TaskLock l) : bool unsafe {
+    spinLock(mem.addr(l[0].lock));
+    let ok = l[0].locked == 0;
+    if ok { l[0].locked = 1; }
+    spinUnlock(mem.addr(l[0].lock));
+    ok
+}
+
+fn taskLockRelease(*TaskLock l) unsafe {
+    spinLock(mem.addr(l[0].lock));
+    l[0].locked = 0;
+    waitqWakeOne(mem.addr(l[0].waiters), WAKE_OK);
+    spinUnlock(mem.addr(l[0].lock));
+}
+
 struct MutexBox<T> {
     int rc;
-    Sync sync;
+    TaskLock tl;
     T value;
 }
 
-// Mutex<T>: a value guarded by a lock. Copies share the value.
+// Mutex<T>: a value guarded by a lock. Copies share the value. A task
+// waiting for the lock is parked, not its thread, and the lock may be
+// held across an await.
 struct Mutex<T> {
     priv *MutexBox<T> p;
 }
@@ -354,29 +586,42 @@ struct Mutex<T> {
 impl<T> Mutex<T> {
     fn new(T v) : Mutex<T> unsafe {
         let p = mem.alloc<MutexBox<T>>(1);
-        mem.write(p, 0, MutexBox<T> { rc: 1, sync: syncNew(), value: mem.take(v) });
+        mem.write(p, 0, MutexBox<T> {
+            rc: 1,
+            tl: TaskLock { lock: 0, locked: 0, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() } },
+            value: mem.take(v),
+        });
         Mutex<T> { p: p }
     }
 
     // lock runs f with exclusive access to the value.
     fn lock(view self, fn(ref T) f) unsafe {
-        syncLock(self.p[0].sync);
+        taskLockAcquire(mem.addr(self.p[0].tl));
         f(ref self.p[0].value);
-        syncUnlock(self.p[0].sync);
+        taskLockRelease(mem.addr(self.p[0].tl));
+    }
+
+    // tryLock runs f with exclusive access if the lock is free now, and
+    // reports whether it did.
+    fn tryLock(view self, fn(ref T) f) : bool unsafe {
+        if !taskLockTry(mem.addr(self.p[0].tl)) { return false; }
+        f(ref self.p[0].value);
+        taskLockRelease(mem.addr(self.p[0].tl));
+        true
     }
 
     fn get(view self) : T unsafe {
-        syncLock(self.p[0].sync);
+        taskLockAcquire(mem.addr(self.p[0].tl));
         let v = self.p[0].value;
-        syncUnlock(self.p[0].sync);
+        taskLockRelease(mem.addr(self.p[0].tl));
         v
     }
 
     fn set(view self, T v) unsafe {
-        syncLock(self.p[0].sync);
+        taskLockAcquire(mem.addr(self.p[0].tl));
         mem.drop(mem.addr(self.p[0].value), 0);
         mem.write(mem.addr(self.p[0].value), 0, mem.take(v));
-        syncUnlock(self.p[0].sync);
+        taskLockRelease(mem.addr(self.p[0].tl));
     }
 
     fn clone(view self) : Mutex<T> unsafe {
@@ -387,127 +632,293 @@ impl<T> Mutex<T> {
     fn drop(ref self) unsafe {
         if core.atomicAdd(mem.addr(self.p[0].rc), -1) == 1 {
             mem.drop(mem.addr(self.p[0].value), 0);
-            syncFree(self.p[0].sync);
             mem.free(self.p);
         }
     }
 }
 
+// TaskSync is Sync's lock and condition for code that runs in tasks:
+// waiting for the lock or the condition parks the task (a thread outside
+// a task blocks), and the lock may be held across a wait. Copies share it.
+struct TaskSyncBox {
+    TaskLock tl;
+    WaitQ cv;
+}
+
+struct TaskSync {
+    *TaskSyncBox p;
+}
+
+fn taskSyncNew() : TaskSync unsafe {
+    let p = mem.alloc<TaskSyncBox>(1);
+    mem.write(p, 0, TaskSyncBox {
+        tl: TaskLock { lock: 0, locked: 0, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() } },
+        cv: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+    });
+    TaskSync { p: p }
+}
+
+fn taskSyncLock(view TaskSync s) unsafe { taskLockAcquire(mem.addr(s.p[0].tl)); }
+fn taskSyncUnlock(view TaskSync s) unsafe { taskLockRelease(mem.addr(s.p[0].tl)); }
+
+// taskSyncWaitFor releases the lock, waits for a notify, at most ns
+// nanoseconds (0: no limit), then takes the lock again.
+fn taskSyncWaitFor(view TaskSync s, int ns) unsafe {
+    let tl = mem.addr(s.p[0].tl);
+    let spin = mem.addr(tl[0].lock);
+    spinLock(spin);
+    tl[0].locked = 0;
+    waitqWakeOne(mem.addr(tl[0].waiters), WAKE_OK);
+    var Parker p;
+    var Waiter w;
+    w.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    waitqPush(mem.addr(s.p[0].cv), mem.addr(w));
+    parkerWait(mem.addr(p), spin, ns > 0 ? nowNanos() + ns : 0, false);
+    if w.linked != 0 {
+        spinLock(spin);
+        waitqRemove(mem.addr(s.p[0].cv), mem.addr(w));
+        spinUnlock(spin);
+    }
+    parkerDone(mem.addr(p));
+    taskLockAcquire(tl);
+}
+
+fn taskSyncWait(view TaskSync s) unsafe { taskSyncWaitFor(s, 0); }
+
+// taskSyncNotify wakes every waiter (call it holding the lock or not).
+fn taskSyncNotify(view TaskSync s) unsafe {
+    let spin = mem.addr(s.p[0].tl.lock);
+    spinLock(spin);
+    waitqWakeAll(mem.addr(s.p[0].cv), WAKE_OK);
+    spinUnlock(spin);
+}
+
+fn taskSyncFree(view TaskSync s) unsafe { mem.free(s.p); }
+
 // ---------------------------------------------------------------- Chan
 
 struct ChanBox<T> {
     int rc;
-    Sync sync;
+    int lock;        // spin lock: everything below
     *T buf;
-    int cap;
+    int cap;         // ring size
+    int limit;       // most values held (0: unbounded, the ring grows)
     int head;
     int count;
     bool closed;
+    int senders;     // Sender handles (mpsc); closing when the last goes
+    WaitQ recvq;
+    WaitQ sendq;
 }
 
-// Chan<T>: a bounded multi-producer multi-consumer queue. Copies share it.
-// `for x in ch` receives until the channel is closed and empty.
+fn chanNew<T>(int limit) : *ChanBox<T> unsafe {
+    let cap = limit > 0 ? limit : 16;
+    let p = mem.alloc<ChanBox<T>>(1);
+    mem.write(p, 0, ChanBox<T> {
+        rc: 1, lock: 0, buf: mem.alloc<T>(cap), cap: cap, limit: limit, head: 0, count: 0,
+        closed: false, senders: 0,
+        recvq: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+        sendq: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+    });
+    p
+}
+
+// chanGrow doubles an unbounded channel's ring (lock held).
+fn chanGrow<T>(*ChanBox<T> c) unsafe {
+    let nc = c[0].cap * 2;
+    let nb = mem.alloc<T>(nc);
+    var i = 0;
+    while i < c[0].count {
+        mem.write(nb, i, mem.read(c[0].buf, (c[0].head + i) % c[0].cap));
+        i += 1;
+    }
+    mem.free(c[0].buf);
+    c[0].buf = nb;
+    c[0].cap = nc;
+    c[0].head = 0;
+}
+
+// chanWait parks the caller on q (lock held; released, and not held on
+// return) until woken, deadline or cancellation; returns the WAKE_ reason.
+fn chanWait(*int lock, *WaitQ q, int deadline) : int unsafe {
+    var Parker p;
+    var Waiter w;
+    w.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    waitqPush(q, mem.addr(w));
+    let r = parkerWait(mem.addr(p), lock, deadline, true);
+    if w.linked != 0 {
+        spinLock(lock);
+        waitqRemove(q, mem.addr(w));
+        spinUnlock(lock);
+    }
+    parkerDone(mem.addr(p));
+    r
+}
+
+// chanSend puts v in c, waiting for room until deadline (0: no limit);
+// 0 sent, 1 closed, 2 timed out or cancelled (v is dropped then).
+fn chanSend<T>(*ChanBox<T> c, T v, int deadline, bool wait) : int unsafe {
+    let lock = mem.addr(c[0].lock);
+    spinLock(lock);
+    loop {
+        if c[0].closed {
+            spinUnlock(lock);
+            return 1;
+        }
+        if c[0].limit == 0 && c[0].count == c[0].cap { chanGrow(c); }
+        if c[0].count < c[0].cap && (c[0].limit == 0 || c[0].count < c[0].limit) {
+            mem.write(c[0].buf, (c[0].head + c[0].count) % c[0].cap, mem.take(v));
+            c[0].count += 1;
+            waitqWakeOne(mem.addr(c[0].recvq), WAKE_OK);
+            spinUnlock(lock);
+            return 0;
+        }
+        if !wait || taskCancelled() {
+            spinUnlock(lock);
+            return 2;
+        }
+        let r = chanWait(lock, mem.addr(c[0].sendq), deadline);
+        if r == WAKE_TIMEOUT || r == WAKE_CANCEL { return 2; }
+        spinLock(lock);
+    }
+}
+
+// chanRecv takes the next value, waiting until deadline (0: no limit);
+// null when closed and empty, timed out or cancelled.
+fn chanRecv<T>(*ChanBox<T> c, int deadline, bool wait) : T? unsafe {
+    let lock = mem.addr(c[0].lock);
+    spinLock(lock);
+    loop {
+        if c[0].count > 0 {
+            let v = mem.read(c[0].buf, c[0].head);
+            c[0].head = (c[0].head + 1) % c[0].cap;
+            c[0].count -= 1;
+            waitqWakeOne(mem.addr(c[0].sendq), WAKE_OK);
+            // another receiver may take the next value
+            if c[0].count > 0 { waitqWakeOne(mem.addr(c[0].recvq), WAKE_OK); }
+            spinUnlock(lock);
+            return v;
+        }
+        if c[0].closed || !wait || taskCancelled() {
+            spinUnlock(lock);
+            return null;
+        }
+        let r = chanWait(lock, mem.addr(c[0].recvq), deadline);
+        if r == WAKE_TIMEOUT || r == WAKE_CANCEL { return null; }
+        spinLock(lock);
+    }
+}
+
+fn chanClose<T>(*ChanBox<T> c) unsafe {
+    spinLock(mem.addr(c[0].lock));
+    c[0].closed = true;
+    waitqWakeAll(mem.addr(c[0].recvq), WAKE_OK);
+    waitqWakeAll(mem.addr(c[0].sendq), WAKE_OK);
+    spinUnlock(mem.addr(c[0].lock));
+}
+
+fn chanRelease<T>(*ChanBox<T> c) unsafe {
+    if core.atomicAdd(mem.addr(c[0].rc), -1) == 1 {
+        while c[0].count > 0 {
+            mem.drop(c[0].buf, c[0].head);
+            c[0].head = (c[0].head + 1) % c[0].cap;
+            c[0].count -= 1;
+        }
+        mem.free(c[0].buf);
+        mem.free(c);
+    }
+}
+
+// Chan<T>: a multi-producer multi-consumer queue, bounded by default.
+// Copies share it. A full send or an empty receive parks the task (or
+// blocks the thread outside a task). `for x in ch` receives until the
+// channel is closed and empty.
 struct Chan<T> {
     priv *ChanBox<T> p;
 }
 
 impl<T> Chan<T> {
-    fn new(int capacity = 64) : Chan<T> unsafe {
-        let cap = capacity < 1 ? 1 : capacity;
-        let p = mem.alloc<ChanBox<T>>(1);
-        mem.write(p, 0, ChanBox<T> { rc: 1, sync: syncNew(), buf: mem.alloc<T>(cap), cap: cap, head: 0, count: 0, closed: false });
-        Chan<T> { p: p }
-    }
+    // new makes a channel holding at most capacity values.
+    fn new(int capacity = 64) : Chan<T> unsafe { Chan<T> { p: chanNew<T>(capacity < 1 ? 1 : capacity) } }
 
-    // send blocks while the channel is full; false if it is closed.
-    fn send(view self, T v) : bool unsafe {
-        let c = self.p;
-        syncLock(c[0].sync);
-        while c[0].count == c[0].cap && !c[0].closed {
-            if taskCancelled() {
-                syncUnlock(c[0].sync);
-                return false;
-            }
-            syncWaitFor(c[0].sync, 20000000);
-        }
-        if c[0].closed {
-            syncUnlock(c[0].sync);
-            return false;
-        }
-        let at = (c[0].head + c[0].count) % c[0].cap;
-        mem.write(c[0].buf, at, mem.take(v));
-        c[0].count += 1;
-        syncNotify(c[0].sync);
-        syncUnlock(c[0].sync);
-        true
-    }
+    // unbounded makes a channel whose sends never wait.
+    fn unbounded() : Chan<T> unsafe { Chan<T> { p: chanNew<T>(0) } }
 
-    // recv blocks until a value arrives; null once closed and drained.
-    fn recv(view self) : T? unsafe {
-        let c = self.p;
-        syncLock(c[0].sync);
-        while c[0].count == 0 && !c[0].closed {
-            if taskCancelled() {
-                syncUnlock(c[0].sync);
-                return null;
-            }
-            syncWaitFor(c[0].sync, 20000000);
-        }
-        if c[0].count == 0 {
-            syncUnlock(c[0].sync);
-            return null;
-        }
-        let v = mem.read(c[0].buf, c[0].head);
-        c[0].head = (c[0].head + 1) % c[0].cap;
-        c[0].count -= 1;
-        syncNotify(c[0].sync);
-        syncUnlock(c[0].sync);
-        v
-    }
+    // send waits while the channel is full; false if it is closed (or the
+    // task was cancelled while waiting).
+    fn send(view self, T v) : bool unsafe { chanSend(self.p, v, 0, true) == 0 }
 
-    fn tryRecv(view self) : T? unsafe {
-        let c = self.p;
-        syncLock(c[0].sync);
-        if c[0].count == 0 {
-            syncUnlock(c[0].sync);
-            return null;
-        }
-        let v = mem.read(c[0].buf, c[0].head);
-        c[0].head = (c[0].head + 1) % c[0].cap;
-        c[0].count -= 1;
-        syncNotify(c[0].sync);
-        syncUnlock(c[0].sync);
-        v
-    }
+    // sendTimeout is send giving up after d; false then.
+    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, v, nowNanos() + d.nanos, true) == 0 }
 
-    fn close(view self) unsafe {
-        syncLock(self.p[0].sync);
-        self.p[0].closed = true;
-        syncNotify(self.p[0].sync);
-        syncUnlock(self.p[0].sync);
+    // trySend sends only if there is room now.
+    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, v, 0, false) == 0 }
+
+    // recv waits until a value arrives; null once closed and drained.
+    fn recv(view self) : T? unsafe { chanRecv(self.p, 0, true) }
+
+    // recvTimeout is recv giving up after d.
+    fn recvTimeout(view self, Duration d) : T? unsafe { chanRecv(self.p, nowNanos() + d.nanos, true) }
+
+    fn tryRecv(view self) : T? unsafe { chanRecv(self.p, 0, false) }
+
+    fn close(view self) unsafe { chanClose(self.p); }
+
+    fn isClosed(view self) : bool unsafe {
+        spinLock(mem.addr(self.p[0].lock));
+        let c = self.p[0].closed;
+        spinUnlock(mem.addr(self.p[0].lock));
+        c
     }
 
     fn len(view self) : int unsafe { self.p[0].count }
 
     fn next(ref self) : T? { self.recv() }
 
+    // sender is a sending handle; the channel closes when every sender
+    // made this way is gone (mpsc), so receivers see the end.
+    fn sender(view self) : Sender<T> unsafe {
+        core.atomicAdd(mem.addr(self.p[0].rc), 1);
+        core.atomicAdd(mem.addr(self.p[0].senders), 1);
+        Sender<T> { p: self.p }
+    }
+
     fn clone(view self) : Chan<T> unsafe {
         core.atomicAdd(mem.addr(self.p[0].rc), 1);
         Chan<T> { p: self.p }
     }
 
+    fn drop(ref self) unsafe { chanRelease(self.p); }
+}
+
+// Sender<T> sends on a Chan<T>; when the last Sender of a channel is
+// dropped, the channel is closed.
+struct Sender<T> {
+    priv *ChanBox<T> p;
+}
+
+impl<T> Sender<T> {
+    fn send(view self, T v) : bool unsafe { chanSend(self.p, v, 0, true) == 0 }
+    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, v, nowNanos() + d.nanos, true) == 0 }
+    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, v, 0, false) == 0 }
+    fn isClosed(view self) : bool unsafe {
+        spinLock(mem.addr(self.p[0].lock));
+        let c = self.p[0].closed;
+        spinUnlock(mem.addr(self.p[0].lock));
+        c
+    }
+
+    fn clone(view self) : Sender<T> unsafe {
+        core.atomicAdd(mem.addr(self.p[0].rc), 1);
+        core.atomicAdd(mem.addr(self.p[0].senders), 1);
+        Sender<T> { p: self.p }
+    }
+
     fn drop(ref self) unsafe {
-        let c = self.p;
-        if core.atomicAdd(mem.addr(c[0].rc), -1) == 1 {
-            while c[0].count > 0 {
-                mem.drop(c[0].buf, c[0].head);
-                c[0].head = (c[0].head + 1) % c[0].cap;
-                c[0].count -= 1;
-            }
-            mem.free(c[0].buf);
-            syncFree(c[0].sync);
-            mem.free(c);
-        }
+        if core.atomicAdd(mem.addr(self.p[0].senders), -1) == 1 { chanClose(self.p); }
+        chanRelease(self.p);
     }
 }
 
