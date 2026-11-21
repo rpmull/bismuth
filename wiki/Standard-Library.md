@@ -118,6 +118,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.tls` | TLS 1.3 and 1.2 client and server, written in Bismuth (no OpenSSL) | [Networking](Networking.md#tls) |
 | `std.net.http` | HTTP/1.1 client (keep-alive, redirects, proxies) and server (routing, WebSocket) | [Networking](Networking.md#http) |
 | `std.net.ws` | WebSocket client and server (RFC 6455) | [Networking](Networking.md#websocket) |
+| `std.net.ssh`, `std.net.ssh.sftp` | SSH-2 client and server (exec, terminals, port forwarding, ssh-agent, known_hosts) and SFTP | [Networking](Networking.md#ssh-and-sftp) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
 | `std.encoding.json` | JSON values (parse, walk, build, write) and `encode`/`decode<T>` of structs | [JSON](JSON.md) |

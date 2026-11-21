@@ -8,6 +8,7 @@ one that fits:
 | Typed messages | `net.listen` / `net.connect` | game state, RPC between your own programs: send structs, receive structs |
 | HTTP and WebSocket | `std.net.http`, `std.net.ws` | web APIs, dashboards, browsers, other services |
 | TLS | `std.net.tls` (also `net.tls` after `import std.net;`) | encrypting any stream |
+| SSH and SFTP | `std.net.ssh`, `std.net.ssh.sftp` | commands and terminals on other machines, tunnels, file transfer; SSH servers |
 | Byte streams and datagrams | `net.tcpConnect`, `net.tcpListen`, `net.udpBind` | your own protocols |
 | Compression | `std.io.compression.lz4` | message bodies, save files |
 | | `std.io.compression.gzip`, `.zlib`, `.deflate` | files and HTTP bodies; see [Compression and images](Compression-and-Images.md) |
@@ -323,6 +324,48 @@ let peer = await tls.connect("mesh-7:8443", { verifier: tls.Verifier.pinned([pin
 Certificates for tests and private CAs can be made in code with
 `std.crypto.x509` (`selfSigned`, `issue`, `csr`); see the
 [reference](../docs/stdlib.md#tls) for everything TLS supports.
+
+## SSH and SFTP
+
+`std.net.ssh` is an SSH client and server written in Bismuth (no OpenSSL
+or libssh), and `std.net.ssh.sftp` moves files over it. They work with
+OpenSSH both ways.
+
+```bismuth
+import std.net.ssh;
+import std.net.ssh.sftp;
+
+fn main() : void ! sftp.SftpError {
+    let c = await ssh.connect("build.lan")?;                  // checked against ~/.ssh/known_hosts
+    let key = ssh.PrivateKey.load("/home/ryan/.ssh/id_ed25519")?;
+    let auth = await c.authPublicKey("ryan", key)?;
+    if !auth.success { return; }
+    let out = await c.exec("uptime")?;
+    print("{out.stdout.trim()} (exit {out.status})");
+    let files = await sftp.open(c)?;
+    for e in await files.readDir("/var/log")? { print("{e.name} {e.attrs.size}"); }
+}
+```
+
+A server takes callbacks: who may log in, and what each session does.
+
+```bismuth
+var cfg = ssh.ServerConfig.new([ssh.PrivateKey.load("host_ed25519")?]);
+let allowed = ssh.parseAuthorizedKeys(fs.readText("authorized_keys")?);
+ref cfg.onPublicKey((str user, ssh.PublicKey k) => ssh.isAuthorized(allowed, k));
+ref cfg.onSession((view ssh.Session s) => {
+    if s.mode == "subsystem" && s.command == "sftp" {
+        let ignored = await sftp.serve(s.channel, "/srv/files");
+        return;
+    }
+    let ignored = await s.channel.writeText("you ran {s.command}\n");
+});
+await ssh.serve(net.tcpListen(":2222")?, cfg)?;
+```
+
+Terminals (`requestPty`, `shell`, `resize`), port forwarding both ways,
+ssh-agent, passphrase-protected keys and the algorithms are in
+[the reference](../docs/stdlib.md#ssh).
 
 ## Byte streams, datagrams and DNS
 

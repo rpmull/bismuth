@@ -66,6 +66,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
 | `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel }) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own |
+| `std.net.ssh` | SSH-2 client and server: `connect(addr, Config) : Client` (async) with `authPublicKey` `authPassword` `authKeyboardInteractive` `authAgent` `authNone`, `exec(cmd) : ExecOutput`, `openSession() : Channel` (`requestPty` `exec` `shell` `subsystem` `setEnv` `resize` `signal` `read` `readStderr` `readAny` `write` `eof` `wait` `close`), `openDirectTcpip`, `forwardLocal`, `requestRemoteForward` `acceptForwarded` `serveRemoteForward`; `ServerConfig` with `onPassword` `onPublicKey` `onKeyboardInteractive` `onSession` `onDirectTcpip` `onTcpipForward`, `serve(listener, cfg)`, `serveConn(stream, cfg)`; `PublicKey`, `PrivateKey` (OpenSSH and PEM files, passphrases), known_hosts and authorized_keys, `Agent`; see [below](#ssh) |
+| `std.net.ssh.sftp` | SFTP version 3: `open(client) : Sftp` with `read` `write` `openFile` `stat` `lstat` `setstat` `readDir` `mkdir` `rmdir` `remove` `rename` `posixRename` `realpath` `readlink` `symlink`, `File` (`read` `readAt` `write` `writeAt` `readAll` `stat` `close`), `Attrs`; `serve(channel, root, ServeOptions)` for servers; see [below](#sftp) |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
@@ -1474,6 +1476,162 @@ CertificateVerify and Finished byte for byte, and the client run against
 the traces' server records), against `openssl s_client` and
 `openssl s_server`, and over loopback in every combination above.
 
+## ssh
+
+`import std.net.ssh;` is SSH-2 (RFC 4251 to 4254), client and server,
+written in Bismuth on `std.crypto` and `std.net`: no OpenSSL or libssh
+is loaded. It interoperates with OpenSSH both ways (the tests run it
+against OpenSSH 9.6's `sshd`, `ssh` and `sftp`).
+
+```bismuth
+import std.net;
+import std.net.ssh;
+
+let c = await ssh.connect("build.lan", ssh.Config {})?;      // port 22; the key must be in ~/.ssh/known_hosts
+let key = ssh.PrivateKey.load("/home/ryan/.ssh/id_ed25519")?;  // or load(path, passphrase)
+let auth = await c.authPublicKey("ryan", key)?;
+if !auth.success { return; }                                 // auth.methods: what the server takes
+let out = await c.exec("uname -a", 30.s)?;                   // stdout, stderr, status, signal
+
+var ch = await c.openSession()?;                             // a terminal
+await ch.requestPty("xterm-256color", 120, 40)?;
+await ch.shell()?;
+await ch.writeText("ls\n")?;
+var screen = List<u8>();
+var errs = List<u8>();
+while await ch.readAny(ref screen, ref errs)? { /* ... */ }
+await ch.resize(100, 30)?;
+
+let fwd = spawn c.forwardLocal(net.tcpListen("127.0.0.1:8080")?, "127.0.0.1", 80);   // ssh -L
+let port = await c.requestRemoteForward("127.0.0.1", 0)?;                              // ssh -R
+let rfwd = spawn c.serveRemoteForward("127.0.0.1:3000");
+```
+
+| Item | What |
+|---|---|
+| `connect(addr, Config)` | `"host"`, `"host:port"` or `"[v6]:port"`: TCP, version exchange, the first key exchange and the host key check; then authenticate. `connectStream(stream, host, port, cfg)` runs over a stream already connected |
+| `Config` | `checkHostKey` (`fn(host, port, PublicKey) : bool`, default `checkKnownHosts`), `algorithms`, `timeout` (15 s, to connect and exchange keys), `keepalive` (send keepalive@openssh.com after this long quiet; 0 s: never) and `keepaliveMax` (unanswered ones before giving up), `version`, `rekeyBytes` (1 GiB), `rekeyTime` (an hour) |
+| `Client` | `authNone(user)`, `authPassword(user, password)`, `authPublicKey(user, PrivateKey)`, `authAgent(user, Agent)`, `authKeyboardInteractive(user, fn(name, instruction, List<Prompt>) : List<str>)`, each an `AuthResult { success, methods, partial }`; `openSession()`, `exec(command, timeout) : ExecOutput { stdout, stderr, status, signal }`, `openDirectTcpip(host, port, originHost, originPort)`, `forwardLocal(listener, host, port)`, `requestRemoteForward(addr, port) : int`, `cancelRemoteForward`, `acceptForwarded(timeout) : Forwarded { channel, addr, port, originAddr, originPort }`, `serveRemoteForward(target)`; `hostKey` `serverVersion` `algorithms` (`Negotiated`) `sessionId` `banner` `serverSigAlgorithms` `isAuthenticated` `isClosed` `error` `rekey` `close` |
+| `Channel` | requests: `requestPty(term, cols, rows, pxWidth, pxHeight, modes)` `exec` `shell` `subsystem` `setEnv` (want a reply; a refusal is `SshError.Refused`), `resize` `signal` (no reply); input: `read(ref buf, max)` (stdout; 0 at the end) `readStderr` `readAny(ref out, ref err, max) : bool` `readAll` `setReadTimeout`; output: `write` `writeText` `writeStderr` `writeStderrText` `eof` `close`; `wait(timeout) : ExitStatus { status, signal, message }` `exitStatus()` `isEof` `isClosed` `kind` `number`; for servers `exit(status)` `exitSignal(name, coreDumped, message)` `ptySize()` `resizes()` `takeSignal()`. A handle: copies share the channel, which closes with the last |
+| `PublicKey` | `Ed25519(bytes)`, `EcdsaP256(P256PublicKey)`, `Rsa(RsaPublicKey)`, `Other(algorithm, blob)` (DSA, certificates and security keys, kept so lists of keys read whole; they verify nothing); `decode(blob)`, `parse(text)` (`"type base64 comment"`), `fromCrypto`, `algorithm` `encode` `text(comment)` `fingerprint` (`SHA256:...`, as `ssh-keygen -l`) `equals` `bits` `verify(data, sigBlob)` |
+| `PrivateKey` | `Ed25519`, `EcdsaP256`, `Rsa`; `parse(text, passphrase = "")` and `load(path, passphrase = "")` (OpenSSH's own format, also encrypted, and PEM: PKCS#8, SEC1, PKCS#1), `generateEd25519`, `generateP256`, `fromCrypto`; `publicKey` `algorithms` `sign(alg, data) : List<u8>` (a signature blob) `encodeOpenssh(comment)` (unencrypted, as `ssh-keygen -N ""` writes) |
+| known_hosts | `parseKnownHosts(text)`, `loadKnownHosts(path)` (a missing file is empty): `KnownHosts.check(host, port, key) : HostStatus` (`Known`, `Unknown`, `Changed(line)`, `Revoked(line)`), `keysFor(host, port)`; `knownHostsLine(host, port, key, hashed)`, `learnKnownHost(path, host, port, key, hashed)`, `defaultKnownHostsPath()`; `checkKnownHosts` (the default check) and `acceptAnyHostKey` (for tests) |
+| authorized_keys | `parseAuthorizedKeys(text) : List<AuthorizedKey { options, key, comment }>`, `isAuthorized(keys, key)` |
+| `Agent` | `connectAgent(path = "")` (`$SSH_AUTH_SOCK`; on Windows OpenSSH's pipe `\\.\pipe\openssh-ssh-agent`), `identities() : List<AgentIdentity { key, blob, comment }>`, `sign(blob, data, flags)`, `close` |
+| `Algorithms` | `kex`, `hostKeys`, `ciphers`, `macs`: preference lists, best first; empty for `defaultKex()`, `defaultHostKeyAlgorithms()`, `defaultCiphers()`, `defaultMacs()` |
+| `ServerConfig` | `new(hostKeys)`, then `onNone(fn(user))`, `onPassword(fn(user, password))`, `onPublicKey(fn(user, key))`, `onKeyboardInteractive(name, instruction, prompts, fn(user, answers))` (each method is offered once its callback is set), `onSession(fn(view Session))`, `onDirectTcpip(fn(host, port))`, `onTcpipForward(fn(addr, port))`; fields `algorithms`, `version`, `banner`, `maxAuthTries` (6), `authTimeout` (120 s), `keepalive`, `keepaliveMax` |
+| Serving | `serve(listener, cfg)` (a task per connection, until cancelled), `serveConn(stream, cfg)` (one connection, until it ends); `Session { channel, user, mode, command, pty, term, cols, rows, modes, envNames, envValues }` with `env(name)` |
+
+**Algorithms.** Key exchange: curve25519-sha256 (RFC 8731, and its
+older name curve25519-sha256@libssh.org) and ecdh-sha2-nistp256 (RFC
+5656), with OpenSSH's strict key exchange (kex-strict-c/s-v00, the fix
+for the Terrapin attack: sequence numbers restart at every NEWKEYS and
+nothing but key exchange may come before the first). Host keys:
+ssh-ed25519 (RFC 8709), ecdsa-sha2-nistp256, rsa-sha2-512 and
+rsa-sha2-256 (RFC 8332), and SHA-1 ssh-rsa for old servers. Ciphers:
+chacha20-poly1305@openssh.com, aes128-gcm@openssh.com and
+aes256-gcm@openssh.com (RFC 5647 as OpenSSH frames it), aes128-ctr,
+aes192-ctr and aes256-ctr (RFC 4344) with hmac-sha2-256 or
+hmac-sha2-512 (RFC 6668) or hmac-sha1, each also in OpenSSH's
+encrypt-then-MAC form (-etm@openssh.com). Each side may start a new key
+exchange at any time, and this one does after 1 GiB or 2^28 packets
+either way or an hour. Clients send ext-info-c and read RFC 8308's
+server-sig-algs: RSA keys then sign user authentication with
+rsa-sha2-512 or -256, or with ssh-rsa when the server names neither.
+Not supported: Diffie-Hellman groups, the post-quantum hybrids
+(sntrup761x25519, mlkem768x25519), compression, AES-CBC and 3DES, DSA
+keys, certificates, security keys (sk-*), GSSAPI and host-based
+authentication, X11 and agent forwarding.
+
+**Tasks and waits.** A client has one reader task that reads every
+packet: it answers key exchanges, keepalives and channel requests and
+files data for the channels; `serveConn` is the server's reader itself,
+and runs each session's handler on a task of its own. Every other call
+blocks its task: the waits re-check every 50 ms, so a cancelled task
+stops with `SshError.Cancelled`, and channel reads take a timeout
+(`setReadTimeout`). Packets go out whole, one at a time; between a
+KEXINIT and its NEWKEYS other writers wait. Each channel offers a 4 MiB
+window, topped up once the application has read 1 MiB, and sends at
+most 32 KiB per packet, so a reader that stops reading stops its
+sender. Callbacks are ordinary lambdas, which capture variables by
+reference: keep what they use alive while the client or server runs
+(build a server's config in the function that runs it).
+
+**Keys.** `PrivateKey.parse` reads OpenSSH's `openssh-key-v1` format,
+encrypted ones too (bcrypt_pbkdf, then aes128/192/256-ctr or
+aes128/256-gcm@openssh.com: what `ssh-keygen` writes), and PEM keys as
+`std.crypto` reads them. A key that needs a passphrase and gets none is
+`SshError.KeyEncrypted`; a wrong passphrase is `SshError.BadPassphrase`.
+RSA keys come from files only (std.crypto has no RSA key generation).
+`checkHostKey` runs on the connection's reader task during the first key
+exchange; to show the user a key it refused (to trust it or not),
+record it there, for example in a `Mutex<str>` with `key.fingerprint()`,
+and save an accepted one with `learnKnownHost`.
+known_hosts lines are matched as `ssh` does: `host` for port 22 and
+`[host]:port` otherwise, patterns with `*`, `?` and `!`, hashed names
+(`|1|salt|hash`, HMAC-SHA1), `@revoked`; `Changed` means another key of
+the same type is listed for the host.
+
+**Errors.** `SshError`: `NetError(e)`, `Protocol(why)`,
+`Disconnected(reason, message)` (the peer's SSH_MSG_DISCONNECT),
+`Kex(why)` (no common algorithm, or a failed exchange), `HostKey(why)`
+(refused, or a signature that does not verify), `Auth(why)`, `Key(why)`,
+`KeyEncrypted`, `BadPassphrase`, `OpenFailed(reason, message)`,
+`Refused(what)` (a request the peer turned down), `Closed`, `Timeout`,
+`Cancelled`; `message()` describes each.
+
+On a recent x86-64, against OpenSSH on the same machine,
+chacha20-poly1305 moves 150 to 170 MiB/s sending and 85 to 100 MiB/s
+receiving; AES-GCM and AES-CTR, held back by std.crypto's table-free
+AES, 45 to 70 MiB/s.
+
+### sftp
+
+`import std.net.ssh.sftp;` is the SSH File Transfer Protocol, version
+3 (draft-ietf-secsh-filexfer-02, what OpenSSH speaks), over a session's
+"sftp" subsystem.
+
+```bismuth
+import std.net.ssh.sftp;
+
+let fs = await sftp.open(client)?;                  // an authenticated ssh.Client
+let data = await fs.read("/var/log/syslog")?;        // whole files, 64 requests in flight
+await fs.write("notes.txt", "hello".bytes())?;
+for e in await fs.readDir(".")? { print("{e.name} {e.attrs.size} {e.attrs.isDir()}"); }
+var f = await fs.openFile("big.iso", sftp.READ)?;
+var buf = List<u8>();
+let n = await f.readAt(1048576, ref buf, 65536)?;    // or read, write, writeAt, readAll
+await f.close()?;
+
+// a server's session handler
+if s.mode == "subsystem" && s.command == "sftp" { await sftp.serve(s.channel, "/srv/files")?; }
+```
+
+| Item | What |
+|---|---|
+| `open(client)`, `openChannel(channel)` | start SFTP: a new session with the subsystem, or a channel whose subsystem already runs |
+| `Sftp` | `read(path)` `readText` `write(path, data, mode)` `writeText`, `openFile(path, flags, attrs) : File`, `create(path, mode)`, `stat` `lstat` `exists` `setstat(path, Attrs)`, `readDir(path) : List<DirEntry { name, longname, attrs }>`, `mkdir` `rmdir` `remove` `rename` `posixRename` (OpenSSH's posix-rename@openssh.com, else rename), `realpath` `readlink` `symlink(target, link)`, `version` `hasExtension` `close`. A handle: copies share the session, and tasks may use one at once |
+| `File` | `read(ref buf, max)` and `write(data)` at the position (shared by copies), `position` `seek`, `readAt(offset, ref buf, max)` `writeAt(offset, data)`, `readAll` (pipelined), `stat` `setstat` `sync` (fsync@openssh.com) `close` |
+| `Attrs` | `flags` (`ATTR_SIZE` `ATTR_UIDGID` `ATTR_PERMISSIONS` `ATTR_ACMODTIME`), `size` `uid` `gid` `permissions` (with the file type bits) `atime` `mtime`; `isDir` `isFile` `isSymlink`; `withSize` `withPermissions` `withTimes` for `setstat`; `modeString(mode)` is `ls -l`'s `drwxr-xr-x` |
+| Flags | `READ` `WRITE` `APPEND` `CREATE` `TRUNCATE` `EXCLUSIVE`; status codes `OK` `EOF` `NO_SUCH_FILE` `PERMISSION_DENIED` `FAILURE` `BAD_MESSAGE` `OP_UNSUPPORTED` |
+| `serve(channel, root, ServeOptions { readOnly, symlinks })` | serves the tree under `root` until the client finishes |
+
+Requests carry ids and answers may come in any order, so whole-file
+transfers keep 64 requests of 32 KiB in flight, and short reads are
+completed before what follows. There is no reader task: whichever
+caller is waiting reads the channel and files other callers' answers.
+`symlink` sends its arguments in OpenSSH's order (target, then link),
+which is the reverse of the draft's and what servers expect. Errors are
+`SftpError`: `SshError(e)`, `Status(code, message)` (`code()`,
+`notFound()`) or `Protocol(why)`.
+
+The server confines paths to `root` (`"/"` is root, `..` stops there)
+and announces posix-rename@openssh.com and fsync@openssh.com. Symbolic
+links already in the tree are followed by the OS, so serve trees whose
+links stay inside; clients may make links only with `symlinks: true`.
+Its file calls are per OS: `statx` on Linux, the 64-bit-inode `stat` on
+macOS, the C runtime on Windows (no owners or links there).
+
 ## Processes
 
 `std.os.process` runs other programs. Arguments are a `List<str>` and
@@ -1687,6 +1845,7 @@ XWayland only for X clients' windows; capturing a Wayland desktop goes
 through the ScreenCast portal ([D-Bus](#d-bus)). Windows and macOS have
 no X server: `open` is `X11Error.Unsupported` there.
 `tests/x11/capture.bi` runs all of it on Xvfb.
+
 ## unix
 
 `std.os.unix` holds the Linux and macOS system calls that `std.os` leaves
