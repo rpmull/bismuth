@@ -233,8 +233,9 @@ only when the client accepts gzip and the body is at least 1 KiB:
 ref app.get("/report", req => http.Response.text(200, bigReport()).gzipFor(req));
 ```
 
-Not supported yet: HTTP/2, cookies, and recovering from a panic in a
-handler. See the [Roadmap](Roadmap.md) and the full reference in
+A handler that panics gets a 500 and the server goes on (`Server.onPanic`
+hears of it). Not supported yet: HTTP/2 and cookies. See the
+[Roadmap](Roadmap.md) and the full reference in
 [docs/stdlib.md](../docs/stdlib.md#networking).
 
 ## WebSocket

@@ -238,7 +238,12 @@ struct Server {
     int maxHeaderBytes = 65536;     // request line and header fields; past it 414 (line) or 431
     int maxHeaders = 100;           // more header fields get 431
     bool sendDate = true;           // a Date field on every response
+    bool catchPanics = true;        // a handler's panic gives a 500, not the end of the program
+    fn(Request, str) onPanic = logPanic; // told of each such panic (default: a line on stderr)
 }
+
+// logPanic is Server.onPanic's default.
+fn logPanic(Request req, str msg) { eprint("http: {req.method} {req.path}: handler panicked: {msg}"); }
 
 impl Server {
     fn new() : Server { Server { routes: List<Route>() } }
@@ -624,9 +629,12 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
             written: false, broken: false, streamed: streamed, body: body, date: sp[0].sendDate,
         });
         req.conn = conn;
-        let resp = sp[0].dispatch(req, m);
+        var panicked = false;
+        let resp = sp[0].catchPanics ? dispatchCaught(sp, req, m, ref panicked) : sp[0].dispatch(req, m);
         let st = conn.st;
         if st[0].broken { return; }
+        // what a panicking handler left of a response cannot be trusted
+        if panicked { closeAfter = true; }
         // a handler may end the connection with Connection: close
         closeAfter = st[0].closeAfter || hasToken(resp.fields.get("connection"), "close");
         // a body the handler left unread: drained below if it is short,
@@ -653,6 +661,26 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
             return;
         }
     }
+}
+
+// dispatchCaught runs the middleware and handler on a task of their own
+// that catches panics (core.catchPanics): one that panics is reported to
+// onPanic and answered with 500, and the server goes on.
+fn dispatchCaught(*Server sp, Request req, view RouteMatch m, ref bool panicked) : Response unsafe {
+    let t = spawn dispatchTask(sp, req, m);
+    t.wait();
+    let msg = t.panicked();
+    if msg != null {
+        panicked = true;
+        sp[0].onPanic(req, msg);
+        return Response.text(500, "internal server error\n");
+    }
+    await t
+}
+
+async fn dispatchTask(*Server sp, Request req, RouteMatch m) : Response unsafe {
+    core.catchPanics();
+    sp[0].dispatch(req, m)
 }
 
 // refuse answers a request the server will not serve, and ends the
