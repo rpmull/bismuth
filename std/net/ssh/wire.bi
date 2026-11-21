@@ -226,3 +226,90 @@ fn hasName(view List<str> names, view str name) : bool {
 fn sameBytes(view List<u8> a, view List<u8> b) : bool unsafe {
     a.len() == b.len() && (a.len() == 0 || core.memcmp(dataOf(a), dataOf(b), a.len()) == 0)
 }
+
+// ByteQueue is a byte buffer that fills at the end and drains from the
+// front, with memcpy: the channels' and SFTP's input.
+struct ByteQueue {
+    priv *u8 p;
+    priv int start;
+    priv int end;
+    priv int cap;
+
+    fn new() : ByteQueue unsafe { ByteQueue { p: mem.null<u8>(), start: 0, end: 0, cap: 0 } }
+
+    fn len(view self) : int { self.end - self.start }
+
+    // data is where the queued bytes start, valid until the next push.
+    unsafe fn data(view self) : *u8 { mem.offset(self.p, self.start) }
+
+    unsafe fn push(ref self, *u8 src, int n) {
+        if n <= 0 { return; }
+        if self.end + n > self.cap {
+            let have = self.end - self.start;
+            if self.start > 0 && have > 0 { core.memmove(self.p, mem.offset(self.p, self.start), have); }
+            self.start = 0;
+            self.end = have;
+            if have + n > self.cap {
+                var c = self.cap * 2;
+                if c < have + n { c = have + n; }
+                if c < 4096 { c = 4096; }
+                self.p = mem.realloc(self.p, c);
+                self.cap = c;
+            }
+        }
+        core.memcpy(mem.offset(self.p, self.end), src, n);
+        self.end += n;
+    }
+
+    fn pushList(ref self, view List<u8> b) unsafe { ref self.push(dataOf(b), b.len()); }
+
+    // consume drops n bytes from the front.
+    fn consume(ref self, int n) {
+        self.start += n;
+        if self.start >= self.end {
+            self.start = 0;
+            self.end = 0;
+        }
+    }
+
+    // takeInto moves up to max bytes from the front to dst and returns how
+    // many.
+    fn takeInto(ref self, ref List<u8> dst, int max) : int unsafe {
+        let k = min(self.end - self.start, max);
+        if k <= 0 { return 0; }
+        appendRaw(ref dst, mem.offset(self.p, self.start), k);
+        ref self.consume(k);
+        k
+    }
+
+    fn clear(ref self) {
+        self.start = 0;
+        self.end = 0;
+    }
+
+    fn drop(ref self) unsafe {
+        if !mem.isNull(self.p) { mem.free(self.p); }
+    }
+
+    fn clone(view self) : ByteQueue unsafe {
+        var q = ByteQueue.new();
+        ref q.push(mem.offset(self.p, self.start), self.end - self.start);
+        q
+    }
+}
+
+// appendRaw appends the n bytes at p to dst: one copy into a new list
+// when dst is empty, else byte by byte.
+fn appendRaw(ref List<u8> dst, *u8 p, int n) unsafe {
+    if n <= 0 { return; }
+    if dst.len() == 0 {
+        dst = copyBytes(p, n);
+        return;
+    }
+    ref dst.reserve(n);
+    var i = 0;
+    while i < n {
+        ref dst.push(p[i]);
+        i += 1;
+    }
+}

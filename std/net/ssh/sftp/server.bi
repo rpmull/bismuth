@@ -33,8 +33,7 @@ struct Srv {
     str root;
     ServeOptions opts;
     List<Slot> slots;
-    List<u8> inb;
-    int ipos;
+    ssh.ByteQueue inb;
 }
 
 // serve answers SFTP requests on ch from the files under root until the
@@ -42,7 +41,7 @@ struct Srv {
 async fn serve(ssh.Channel ch, str root, ServeOptions opts = {}) : void ! SftpError unsafe {
     var r = root;
     while r.len() > 1 && (r.endsWith("/") || r.endsWith("\\")) { r = r.sub(0, r.len() - 1); }
-    var s = Srv { ch: ch, root: r, opts: opts, slots: List<Slot>(), inb: List<u8>(), ipos: 0 };
+    var s = Srv { ch: ch, root: r, opts: opts, slots: List<Slot>(), inb: ssh.ByteQueue.new() };
     let first = srvNext(ref s)?;
     if first == null { return; }
     if first.len() < 5 || int(first[0]) != FXP_INIT { return SftpError.Protocol("expected SSH_FXP_INIT"); }
@@ -81,32 +80,25 @@ async fn serve(ssh.Channel ch, str root, ServeOptions opts = {}) : void ! SftpEr
 // srvNext reads the next packet; null when the client has finished.
 fn srvNext(ref Srv s) : List<u8>? ! SftpError unsafe {
     if !srvNeed(ref s, 4)? { return null; }
-    let n = ssh.be32At(mem.offset(ssh.dataOf(s.inb), s.ipos));
+    let n = ssh.be32At(s.inb.data());
     if n < 1 || n > MAX_PACKET + 1024 { return SftpError.Protocol("packet of {n} bytes"); }
     if !srvNeed(ref s, 4 + n)? { return SftpError.Protocol("truncated packet"); }
-    let out = ssh.copyBytes(mem.offset(ssh.dataOf(s.inb), s.ipos + 4), n);
-    s.ipos += 4 + n;
+    let out = ssh.copyBytes(mem.offset(s.inb.data(), 4), n);
+    ref s.inb.consume(4 + n);
     out
 }
 
 fn srvNeed(ref Srv s, int n) : bool ! SftpError unsafe {
-    loop {
-        let have = s.inb.len() - s.ipos;
-        if have >= n { return true; }
-        if s.ipos > 0 {
-            if have == 0 {
-                ref s.inb.clear();
-            } else {
-                s.inb = s.inb.asSlice().sub(s.ipos, s.inb.len()).toList();
-            }
-            s.ipos = 0;
-        }
-        let got = match await s.ch.read(ref s.inb, 1048576) {
+    while s.inb.len() < n {
+        var tmp = List<u8>();
+        let got = match await s.ch.read(ref tmp, 1048576) {
             Ok(k) => k,
             Err(e) => { return SftpError.SshError(e); },
         };
         if got == 0 { return false; }
+        ref s.inb.pushList(tmp);
     }
+    true
 }
 
 fn srvSend(ref Srv s, view ssh.Writer w) : void ! SftpError {

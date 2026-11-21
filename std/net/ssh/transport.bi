@@ -57,8 +57,7 @@ struct Core {
     int rxBytes;
     int rxPackets;
     int rxTotal;
-    List<u8> inb;
-    int ipos;
+    ByteQueue inb;
     PacketCipher rxNext;
     bool rxNextReady;
 
@@ -139,7 +138,7 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
         keepaliveNs: 0, keepaliveMax: 3, rekeyBytes: REKEY_BYTES, rekeyNs: REKEY_NANOS,
         tx: noCipher(), txSeq: 0, txBytes: 0, txPackets: 0, kexSending: false, kexActive: false,
         ourKexInit: List<u8>(), deferred: List<List<u8>>(), padRng: rng,
-        rx: noCipher(), rxSeq: 0, rxBytes: 0, rxPackets: 0, rxTotal: 0, inb: List<u8>(), ipos: 0,
+        rx: noCipher(), rxSeq: 0, rxBytes: 0, rxPackets: 0, rxTotal: 0, inb: ByteQueue.new(),
         rxNext: noCipher(), rxNextReady: false,
         peerKexInit: List<u8>(), alg: Negotiated {}, eph: Ephemeral {}, ignoreNext: false, strict: false,
         firstKexDone: false, kexCount: 0, lastKex: core.nowNanos(), sessionId: List<u8>(),
@@ -417,25 +416,16 @@ fn hostKeyFor(*Core c, view str alg) : PrivateKey? unsafe {
 
 // ---------------------------------------------------------------- receiving
 
-// need reads until n bytes from ipos on are buffered.
+// need reads until n bytes are buffered.
 fn need(*Core c, int n) : void ! SshError unsafe {
-    loop {
-        let have = c[0].inb.len() - c[0].ipos;
-        if have >= n { return; }
-        if c[0].ipos > 0 {
-            if have == 0 {
-                ref c[0].inb.clear();
-            } else {
-                c[0].inb = c[0].inb.asSlice().sub(c[0].ipos, c[0].inb.len()).toList();
-            }
-            c[0].ipos = 0;
-        }
-        let want = n - have > 65536 ? n - have : 65536;
-        let got = match await c[0].stream.read(ref c[0].inb, want) {
+    while c[0].inb.len() < n {
+        var tmp = List<u8>();
+        let got = match await c[0].stream.read(ref tmp, max(n - c[0].inb.len(), 262144)) {
             Ok(k) => k,
             Err(e) => { return netError(e); },
         };
         if got == 0 { return SshError.Closed; }
+        ref c[0].inb.pushList(tmp);
     }
 }
 
@@ -444,7 +434,7 @@ fn need(*Core c, int n) : void ! SshError unsafe {
 fn readPacket(*Core c) : (*u8, int) ! SshError unsafe {
     let first = c[0].rx.firstLen();
     need(c, first)?;
-    var p = mem.offset(dataOf(c[0].inb), c[0].ipos);
+    var p = c[0].inb.data();
     let len = ref c[0].rx.packetLength(c[0].rxSeq, p);
     let aad = c[0].rx.lenClear ? 4 : 0;
     if len < 5 || len > MAX_PACKET || (len + 4 - aad) % c[0].rx.block != 0 {
@@ -452,12 +442,12 @@ fn readPacket(*Core c) : (*u8, int) ! SshError unsafe {
     }
     let total = 4 + len + c[0].rx.tagLen;
     need(c, total)?;
-    p = mem.offset(dataOf(c[0].inb), c[0].ipos);
+    p = c[0].inb.data();
     if !ref c[0].rx.open(c[0].rxSeq, p, total) { return SshError.Protocol("message authentication failed"); }
     let pad = int(p[4]);
     let n = len - pad - 1;
     if pad < 4 || n < 1 { return SshError.Protocol("bad padding"); }
-    c[0].ipos += total;
+    ref c[0].inb.consume(total);
     c[0].rxSeq = (c[0].rxSeq + 1) & 0xffffffff;
     c[0].rxBytes += total;
     c[0].rxPackets += 1;
@@ -502,7 +492,7 @@ fn readerMain(*Core c) unsafe { readLoop(c); }
 // readLoop reads and handles packets until the connection ends.
 fn readLoop(*Core c) unsafe {
     loop {
-        if c[0].keepaliveNs > 0 && c[0].inb.len() == c[0].ipos {
+        if c[0].keepaliveNs > 0 && c[0].inb.len() == 0 {
             let ready = match await c[0].stream.waitReadable(Duration { nanos: c[0].keepaliveNs }) {
                 Ok(r) => r,
                 Err(e) => {

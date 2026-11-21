@@ -17,8 +17,7 @@ struct SftpCore {
     int nextId;
     Map<int, List<u8>> done;   // answers not taken yet, by request id
     bool reading;         // a caller is reading the channel
-    List<u8> inb;
-    int ipos;
+    ssh.ByteQueue inb;
     bool dead;
     SftpError failure;
 }
@@ -38,7 +37,7 @@ async fn openChannel(ssh.Channel ch) : Sftp ! SftpError unsafe {
     mem.write(s, 0, SftpCore {
         refs: 1, sync: core.syncNew(), wsync: core.syncNew(), ch: ch, version: 0,
         extNames: List<str>(), extValues: List<str>(), nextId: 1, done: Map<int, List<u8>>(),
-        reading: false, inb: List<u8>(), ipos: 0, dead: false, failure: SftpError.Protocol("closed"),
+        reading: false, inb: ssh.ByteQueue.new(), dead: false, failure: SftpError.Protocol("closed"),
     });
     let fs = Sftp { s: s };
     var w = ssh.Writer.msg(FXP_INIT);
@@ -73,31 +72,23 @@ fn sendPacket(*SftpCore s, view ssh.Writer w) : void ! SftpError unsafe {
 // readPacket reads the next packet from the channel.
 fn readPacket(*SftpCore s) : List<u8> ! SftpError unsafe {
     need(s, 4)?;
-    let n = ssh.be32At(mem.offset(ssh.dataOf(s[0].inb), s[0].ipos));
+    let n = ssh.be32At(s[0].inb.data());
     if n < 1 || n > MAX_PACKET + 1024 { return SftpError.Protocol("packet of {n} bytes"); }
     need(s, 4 + n)?;
-    let out = ssh.copyBytes(mem.offset(ssh.dataOf(s[0].inb), s[0].ipos + 4), n);
-    s[0].ipos += 4 + n;
+    let out = ssh.copyBytes(mem.offset(s[0].inb.data(), 4), n);
+    ref s[0].inb.consume(4 + n);
     out
 }
 
 fn need(*SftpCore s, int n) : void ! SftpError unsafe {
-    loop {
-        let have = s[0].inb.len() - s[0].ipos;
-        if have >= n { return; }
-        if s[0].ipos > 0 {
-            if have == 0 {
-                ref s[0].inb.clear();
-            } else {
-                s[0].inb = s[0].inb.asSlice().sub(s[0].ipos, s[0].inb.len()).toList();
-            }
-            s[0].ipos = 0;
-        }
-        let got = match await s[0].ch.read(ref s[0].inb, 1048576) {
+    while s[0].inb.len() < n {
+        var tmp = List<u8>();
+        let got = match await s[0].ch.read(ref tmp, 1048576) {
             Ok(k) => k,
             Err(e) => { return SftpError.SshError(e); },
         };
         if got == 0 { return SftpError.SshError(ssh.SshError.Closed); }
+        ref s[0].inb.pushList(tmp);
     }
 }
 
@@ -147,6 +138,11 @@ fn answer(*SftpCore s, int id) : List<u8> ! SftpError unsafe {
                 Ok(m) => {
                     if m.len() >= 5 {
                         let rid = ssh.be32At(mem.offset(ssh.dataOf(m), 1));
+                        if rid == id {
+                            core.syncNotify(s[0].sync);
+                            core.syncUnlock(s[0].sync);
+                            return m;
+                        }
                         ref s[0].done.set(rid, m);
                     }
                 },
@@ -474,7 +470,7 @@ struct File {
     // readAll reads from the position to the end, with PIPELINE
     // requests in flight.
     async fn readAll(view self) : List<u8> ! SftpError unsafe {
-        var out = List<u8>();
+        var out = ssh.ByteQueue.new();
         let s = self.fs.s;
         var next = self.position();
         var ids = List<int>();
@@ -506,8 +502,7 @@ struct File {
                 let ignored = answer(s, id);
                 continue;
             }
-            let before = out.len();
-            match readAnswer(s, id, ref out) {
+            match readAnswerInto(s, id, ref out) {
                 Ok(n) => {
                     if n == 0 {
                         eof = true;
@@ -517,7 +512,7 @@ struct File {
                         var at = off + n;
                         while at < off + CHUNK {
                             let id2 = readRequest(s, self.handle, at, off + CHUNK - at)?;
-                            let k = readAnswer(s, id2, ref out)?;
+                            let k = readAnswerInto(s, id2, ref out)?;
                             if k == 0 {
                                 eof = true;
                                 break;
@@ -531,11 +526,10 @@ struct File {
                     bad = true;
                 },
             }
-            let ignored2 = before;
         }
         if bad { return err; }
         self.pos.store(self.position() + out.len());
-        out
+        ssh.copyBytes(out.data(), out.len())
     }
 
     // write writes all of data at the position.
@@ -631,6 +625,13 @@ fn readRequest(*SftpCore s, view List<u8> handle, int offset, int len) : int ! S
 // readAnswer takes a READ's answer: data appended to buf, or 0 at the
 // end of the file.
 fn readAnswer(*SftpCore s, int id, ref List<u8> buf) : int ! SftpError unsafe {
+    var q = ssh.ByteQueue.new();
+    let n = readAnswerInto(s, id, ref q)?;
+    ssh.appendRaw(ref buf, q.data(), n);
+    n
+}
+
+fn readAnswerInto(*SftpCore s, int id, ref ssh.ByteQueue q) : int ! SftpError unsafe {
     let m = answer(s, id)?;
     if m.len() >= 1 && int(m[0]) == FXP_STATUS {
         match statusOf(m) {
@@ -643,6 +644,6 @@ fn readAnswer(*SftpCore s, int id, ref List<u8> buf) : int ! SftpError unsafe {
     }
     var r = payloadOf(m, FXP_DATA)?;
     let (p, n) = ref r.stringPtr()?;
-    ssh.appendRaw(ref buf, p, n);
+    ref q.push(p, n);
     n
 }

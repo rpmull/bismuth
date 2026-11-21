@@ -31,10 +31,8 @@ struct ChanState {
     int rmax = 0;            // the peer's largest packet
     int lwin = 0;            // bytes the peer may still send
     int consumed = 0;        // read since the last window adjust
-    List<u8> out = [];
-    int outPos = 0;
-    List<u8> err = [];
-    int errPos = 0;
+    ByteQueue out = ByteQueue.new();
+    ByteQueue err = ByteQueue.new();
     bool eofIn = false;
     bool closeIn = false;
     bool eofOut = false;
@@ -275,7 +273,7 @@ impl Channel {
         let deadline = c[0].chans[self.id].readTimeoutNs > 0 ? core.nowNanos() + c[0].chans[self.id].readTimeoutNs : 0;
         loop {
             let ch = c[0].chans.slot(self.id);
-            if ch[0].out.len() > ch[0].outPos || ch[0].err.len() > ch[0].errPos { break; }
+            if ch[0].out.len() > 0 || ch[0].err.len() > 0 { break; }
             if ch[0].eofIn || ch[0].closeIn {
                 core.syncUnlock(c[0].sync);
                 return false;
@@ -467,7 +465,7 @@ impl Channel {
         let deadline = c[0].chans[self.id].readTimeoutNs > 0 ? core.nowNanos() + c[0].chans[self.id].readTimeoutNs : 0;
         loop {
             let ch = c[0].chans.slot(self.id);
-            if stderr ? ch[0].err.len() > ch[0].errPos : ch[0].out.len() > ch[0].outPos { break; }
+            if stderr ? ch[0].err.len() > 0 : ch[0].out.len() > 0 { break; }
             if ch[0].eofIn || ch[0].closeIn {
                 core.syncUnlock(c[0].sync);
                 return 0;
@@ -556,38 +554,8 @@ fn exitOf(ref ChanState ch) : ExitStatus { ExitStatus { status: ch.exitStatus, s
 // held) and returns how many.
 fn takeBuffered(*Core c, int id, bool stderr, ref List<u8> dst, int max) : int unsafe {
     let ch = c[0].chans.slot(id);
-    let have = stderr ? ch[0].err.len() - ch[0].errPos : ch[0].out.len() - ch[0].outPos;
-    let k = have < max ? have : max;
-    if k <= 0 { return 0; }
-    let src = stderr ? mem.offset(dataOf(ch[0].err), ch[0].errPos) : mem.offset(dataOf(ch[0].out), ch[0].outPos);
-    appendRaw(ref dst, src, k);
-    if stderr {
-        ch[0].errPos += k;
-        if ch[0].errPos == ch[0].err.len() {
-            ref ch[0].err.clear();
-            ch[0].errPos = 0;
-        }
-    } else {
-        ch[0].outPos += k;
-        if ch[0].outPos == ch[0].out.len() {
-            ref ch[0].out.clear();
-            ch[0].outPos = 0;
-        } else if ch[0].outPos > 1048576 {
-            ch[0].out = ch[0].out.asSlice().sub(ch[0].outPos, ch[0].out.len()).toList();
-            ch[0].outPos = 0;
-        }
-    }
-    k
-}
-
-// appendRaw appends n bytes at p to a list.
-fn appendRaw(ref List<u8> dst, *u8 p, int n) unsafe {
-    ref dst.reserve(n);
-    var i = 0;
-    while i < n {
-        ref dst.push(p[i]);
-        i += 1;
-    }
+    if stderr { return ref ch[0].err.takeInto(ref dst, max); }
+    ref ch[0].out.takeInto(ref dst, max)
 }
 
 // windowAdjust is the WINDOW_ADJUST message due after reading k more bytes
@@ -747,9 +715,9 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         if ch[0].lwin < 0 { ch[0].lwin = 0; }
         if !ch[0].closeOut {
             if t == MSG_CHANNEL_DATA {
-                appendRaw(ref ch[0].out, p, n);
+                ref ch[0].out.push(p, n);
             } else if code == 1 {
-                appendRaw(ref ch[0].err, p, n);
+                ref ch[0].err.push(p, n);
             } else {
                 ch[0].consumed += n;
             }
