@@ -1,0 +1,20 @@
+screen 320x240 depth 24, shm true xtest true xfixes true
+full 320x240 307200 bytes: root ff604020 window ff0080ff corner ff0080ff outside ff604020
+window pixels 1200, root pixels 75600
+same size reuses the buffer true
+part 40x30: all window true
+bgra: ff204060 ffff8000
+without shm: shm false
+GetImage gives the same bytes true
+3x5: same true
+bad rect: X11Error.BadRect("40x50 at (300, 200) is not inside the 320x240 screen")
+moved to (50, 60) buttons 0
+moved by (5, -10) to (55, 50)
+button 1 down true, up true
+keycodes: Return 36 a 38 A on the same key true none true
+Return down true, then up true
+keycode 3: X11Error.Request("no keycode 3")
+cursor at (55, 50), has an image true, hot spot inside true
+closed: X11Error.NoDisplay("the display is closed")
+screen 64x48 depth 16
+16-bit: root ff0000ff window ffffff00
