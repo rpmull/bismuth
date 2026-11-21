@@ -618,10 +618,28 @@ fn formatFloatG(int b) : str {
     }
     if exp == 0 { exp += 1; } else { mant = mant | 4503599627370496; }
     exp += -1023;
+    formatShortestG(neg, mant, exp, 52, -1023)
+}
+
+// formatFloat32G is strconv.FormatFloat(f, 'g', -1, 32) of float32 bits.
+fn formatFloat32G(int b) : str {
+    let neg = (b & 2147483648) != 0;
+    var exp = (b >> 23) & 255;
+    var mant = b & 8388607;
+    if exp == 255 {
+        if mant != 0 { return "NaN"; }
+        return if neg { "-Inf" } else { "+Inf" };
+    }
+    if exp == 0 { exp += 1; } else { mant = mant | 8388608; }
+    exp += -127;
+    formatShortestG(neg, mant, exp, 23, -127)
+}
+
+fn formatShortestG(bool neg, int mant, int exp, int mantbits, int bias) : str {
     var d = newDecimal();
     ref d.assign(mant);
-    ref d.shift(exp - 52);
-    roundShortest(ref d, mant, exp, 52, -1023);
+    ref d.shift(exp - mantbits);
+    roundShortest(ref d, mant, exp, mantbits, bias);
     var sb = StrBuf.new();
     if neg { ref sb.write("-"); }
     let nd = d.d.len();
@@ -773,4 +791,58 @@ fn isPrintRune(int r) : bool {
     if r == 65534 || r == 65535 { return false; }
     if r >= 917504 { return false; }
     true
+}
+
+// f64ToF32Bits is math.Float32bits(float32(x)) (round to nearest even).
+fn f64ToF32Bits(f64 x) : int { f64BitsToF32Bits(core.bitcast<int>(x)) }
+
+// f32BitsToF64 is float64(math.Float32frombits(b)).
+fn f32BitsToF64(int b) : f64 { core.bitcast<f64>(f32BitsToF64Bits(b)) }
+
+fn f64BitsToF32Bits(int b) : int {
+    let sign = (b >> 63) & 1;
+    let e = (b >> 52) & 2047;
+    let m = b & 4503599627370495;
+    if e == 2047 {
+        return (sign << 31) | 2139095040 | (if m != 0 { 4194304 | (m >> 29) } else { 0 });
+    }
+    if e == 0 && m == 0 { return sign << 31; }
+    var exp = e - 1023 + 127;
+    let mant = if e == 0 { m << 1 } else { m | 4503599627370496 };
+    var shift = 29;
+    if exp <= 0 {
+        shift = 29 + 1 - exp;
+        exp = 0;
+    }
+    if shift > 60 { return sign << 31; }
+    let keep = mant >> shift;
+    let rest = mant & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    var r = keep;
+    if rest > half || (rest == half && (keep & 1) == 1) { r += 1; }
+    if exp == 0 { return (sign << 31) | r; }
+    if r >= 16777216 {
+        r = r >> 1;
+        exp += 1;
+    }
+    if exp >= 255 { return (sign << 31) | 2139095040; }
+    (sign << 31) | (exp << 23) | (r & 8388607)
+}
+fn f32BitsToF64Bits(int b) : int {
+    let sign = (b >> 31) & 1;
+    let e = (b >> 23) & 255;
+    var m = b & 8388607;
+    if e == 255 { return (sign << 63) | (2047 << 52) | (m << 29); }
+    if e == 0 {
+        if m == 0 { return sign << 63; }
+        // subnormal: normalize
+        var exp = -126;
+        while m & 8388608 == 0 {
+            m = m << 1;
+            exp -= 1;
+        }
+        m = m & 8388607;
+        return (sign << 63) | ((exp + 1023) << 52) | (m << 29);
+    }
+    (sign << 63) | ((e - 127 + 1023) << 52) | (m << 29)
 }

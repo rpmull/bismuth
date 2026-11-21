@@ -1,0 +1,629 @@
+// insts: the instruction encoders (a port of compiler/x86/insts.go), as
+// methods of asm.Asm.
+
+import mx86.x86;
+import mx86.asm;
+
+// ALU operations of the classic 8-op group
+const ADD = 0;
+const OR = 1;
+const ADC = 2;
+const SBB = 3;
+const AND = 4;
+const SUB = 5;
+const XOR = 6;
+const CMP = 7;
+
+fn aluName(int o) : str {
+    let names = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
+    names[o & 7]
+}
+
+// group 3 (F6/F7) unary operations
+const NOT = 2;
+const NEG = 3;
+const MUL = 4;
+const IMUL = 5;
+const DIV = 6;
+const IDIV = 7;
+
+// shifts and rotates
+const ROL = 0;
+const ROR = 1;
+const SHL = 4;
+const SHR = 5;
+const SAR = 7;
+
+// SSE operations: (mandatory prefix << 8) | opcode byte following 0F
+const MOVSS_LOAD = 62224;
+const MOVSD_LOAD = 61968;
+const MOVAPS = 40;
+const MOVAPD = 26152;
+const MOVUPS = 16;
+const ADDSS = 62296;
+const ADDSD = 62040;
+const MULSS = 62297;
+const MULSD = 62041;
+const SUBSS = 62300;
+const SUBSD = 62044;
+const MINSS = 62301;
+const MINSD = 62045;
+const DIVSS = 62302;
+const DIVSD = 62046;
+const MAXSS = 62303;
+const MAXSD = 62047;
+const SQRTSS = 62289;
+const SQRTSD = 62033;
+const ANDPS = 84;
+const ANDPD = 26196;
+const ANDNPS = 85;
+const ANDNPD = 26197;
+const ORPS = 86;
+const ORPD = 26198;
+const XORPS = 87;
+const XORPD = 26199;
+const UCOMISS = 46;
+const UCOMISD = 26158;
+const CVTSS2SD = 62298;
+const CVTSD2SS = 62042;
+const PXOR = 26351;
+
+fn sseName(int op) : str {
+    match op {
+        62224 => "movss",
+        61968 => "movsd",
+        40 => "movaps",
+        26152 => "movapd",
+        16 => "movups",
+        62296 => "addss",
+        62040 => "addsd",
+        62297 => "mulss",
+        62041 => "mulsd",
+        62300 => "subss",
+        62044 => "subsd",
+        62301 => "minss",
+        62045 => "minsd",
+        62302 => "divss",
+        62046 => "divsd",
+        62303 => "maxss",
+        62047 => "maxsd",
+        62289 => "sqrtss",
+        62033 => "sqrtsd",
+        84 => "andps",
+        26196 => "andpd",
+        85 => "andnps",
+        26197 => "andnpd",
+        86 => "orps",
+        26198 => "orpd",
+        87 => "xorps",
+        26199 => "xorpd",
+        46 => "ucomiss",
+        26158 => "ucomisd",
+        62298 => "cvtss2sd",
+        62042 => "cvtsd2ss",
+        _ => "pxor",
+    }
+}
+
+// cmpss/cmpsd predicates
+const CMP_EQ = 0;
+const CMP_LT = 1;
+const CMP_LE = 2;
+const CMP_UNORD = 3;
+const CMP_NEQ = 4;
+const CMP_NLT = 5;
+const CMP_NLE = 6;
+const CMP_ORD = 7;
+
+// sizePfx is the operand-size prefix for a size (0x66 for 2 bytes, else
+// none); prefixes are passed as (bytes, count) with the first byte lowest.
+fn sizePfx(int size) : int { if size == 2 { 102 } else { 0 } }
+fn sizePfxN(int size) : int { if size == 2 { 1 } else { 0 } }
+
+impl asm.Asm {
+    // encode emits one instruction of the general form
+    //
+    //	[prefixes] [REX] opcode ModRM [SIB] [disp] [imm]
+    //
+    // reg is the ModRM.reg field (a register number or an opcode
+    // extension), regIsReg says whether it names a register (for the
+    // byte-register REX rule), rm is the register or memory operand.
+    // byteOp marks 8-bit operand size. opc holds nopc opcode bytes, the
+    // first lowest.
+    fn encode(ref self, int pfx, int npfx, bool w, int opc, int nopc, int reg0, bool regIsReg, view x86.Operand rm, bool byteOp, int immSize, int imm) {
+        var k = 0;
+        while k < npfx {
+            ref self.byte1(pfx >> (8 * k));
+            k += 1;
+        }
+        var reg = reg0;
+        var rex = 0;
+        if w { rex |= 8; }
+        if reg & 8 != 0 { rex |= 4; }
+        var needRex = false;
+        if byteOp && regIsReg && reg >= 4 && reg <= 7 { needRex = true; }
+        if rm.kind == x86.K_REG {
+            let r = x86.num(rm.reg);
+            if r & 8 != 0 { rex |= 1; }
+            if byteOp && r >= 4 && r <= 7 && x86.isGPR(rm.reg) { needRex = true; }
+        } else if rm.kind == x86.K_MEM {
+            let m = rm.mem;
+            if !x86.isRIP(m) {
+                if m.base != x86.NOREG && x86.hi(m.base) != 0 { rex |= 1; }
+                if m.index != x86.NOREG && x86.hi(m.index) != 0 { rex |= 2; }
+            }
+        } else {
+            ref self.setErr("x86: bad r/m operand {x86.operandString(rm)}");
+            return;
+        }
+        if rex != 0 || needRex { ref self.byte1(64 | rex); }
+        k = 0;
+        while k < nopc {
+            ref self.byte1(opc >> (8 * k));
+            k += 1;
+        }
+        reg = reg & 7;
+        if rm.kind == x86.K_REG {
+            ref self.byte1(192 | (reg << 3) | x86.low(rm.reg));
+            ref self.imm(immSize, imm);
+            return;
+        }
+        let m = rm.mem;
+        if x86.isRIP(m) {
+            ref self.byte1((reg << 3) | 5);
+            let pos = self.buf.len();
+            ref self.imm(4, 0);
+            ref self.imm(immSize, imm);
+            let end = self.buf.len();
+            if m.sym != "" {
+                var kind = x86.REL_PC32;
+                if m.got { kind = x86.REL_GOTPC32; }
+                ref self.relocs.push(x86.Reloc { off: pos, kind: kind, sym: m.sym, addend: m.disp - (end - pos) });
+            } else {
+                ref self.addFixup(pos, end, m.label, m.disp);
+            }
+            return;
+        }
+        var scale = m.scale;
+        if scale == 0 { scale = 1; }
+        var ss = 0;
+        if scale == 1 { ss = 0; } else if scale == 2 { ss = 1; } else if scale == 4 { ss = 2; } else if scale == 8 { ss = 3; } else { ref self.setErr("x86: bad scale {scale}"); }
+        if m.index == x86.RSP { ref self.setErr("x86: rsp cannot be an index register"); }
+        let disp = m.disp;
+        if m.base == x86.NOREG {
+            // [index*scale + disp32] or [disp32]
+            var idx = 4;
+            if m.index != x86.NOREG { idx = x86.low(m.index); }
+            ref self.byte1((reg << 3) | 4);
+            ref self.byte1((ss << 6) | (idx << 3) | 5);
+            ref self.imm(4, disp);
+            ref self.imm(immSize, imm);
+            return;
+        }
+        var mod = 0;
+        if disp == 0 && x86.low(m.base) != 5 { mod = 0; } else if x86.fitsInt8(disp) { mod = 1; } else { mod = 2; }
+        if m.index == x86.NOREG && x86.low(m.base) != 4 {
+            ref self.byte1((mod << 6) | (reg << 3) | x86.low(m.base));
+        } else {
+            var idx = 4;
+            if m.index != x86.NOREG { idx = x86.low(m.index); }
+            ref self.byte1((mod << 6) | (reg << 3) | 4);
+            ref self.byte1((ss << 6) | (idx << 3) | x86.low(m.base));
+        }
+        if mod == 1 { ref self.imm(1, disp); } else if mod == 2 { ref self.imm(4, disp); }
+        ref self.imm(immSize, imm);
+    }
+
+    // enc is encode with the operand-size prefix of size.
+    fn enc(ref self, int size, bool w, int opc, int nopc, int reg, bool regIsReg, view x86.Operand rm, bool byteOp, int immSize, int imm) {
+        ref self.encode(sizePfx(size), sizePfxN(size), w, opc, nopc, reg, regIsReg, rm, byteOp, immSize, imm);
+    }
+
+    fn checkSize(ref self, int size) {
+        if size != 1 && size != 2 && size != 4 && size != 8 { ref self.setErr("x86: bad operand size {size}"); }
+    }
+
+    // alu emits op dst, src. dst is a register or memory; src is a
+    // register, immediate or (if dst is a register) memory.
+    fn alu(ref self, int op, int size, view x86.Operand dst, view x86.Operand src) {
+        ref self.checkSize(size);
+        let w = size == 8;
+        let b = size == 1;
+        let base = op << 3;
+        if src.kind == x86.K_REG {
+            if dst.kind != x86.K_REG && dst.kind != x86.K_MEM {
+                ref self.setErr("x86: {aluName(op)}: bad dst");
+                return;
+            }
+            var opc = base | 1;
+            if b { opc = base; }
+            ref self.enc(size, w, opc, 1, x86.num(src.reg), true, dst, b, 0, 0);
+        } else if src.kind == x86.K_MEM {
+            if dst.kind != x86.K_REG {
+                ref self.setErr("x86: {aluName(op)}: mem,mem");
+                return;
+            }
+            var opc = base | 3;
+            if b { opc = base | 2; }
+            ref self.enc(size, w, opc, 1, x86.num(dst.reg), true, src, b, 0, 0);
+        } else if src.kind == x86.K_IMM {
+            let x = src.imm;
+            if b {
+                if dst.kind == x86.K_REG && dst.reg == x86.RAX {
+                    ref self.byte1(base | 4);
+                    ref self.byte1(x);
+                    return;
+                }
+                ref self.encode(0, 0, false, 128, 1, op, false, dst, true, 1, x);
+            } else if x86.fitsInt8(x) {
+                ref self.enc(size, w, 131, 1, op, false, dst, false, 1, x);
+            } else {
+                var isz = 4;
+                if size == 2 {
+                    isz = 2;
+                } else if !x86.fitsInt32(x) {
+                    ref self.setErr("x86: {aluName(op)}: immediate {x} out of range");
+                }
+                if dst.kind == x86.K_REG && dst.reg == x86.RAX {
+                    if size == 2 { ref self.byte1(102); }
+                    if w { ref self.byte1(72); }
+                    ref self.byte1(base | 5);
+                    ref self.imm(isz, x);
+                    return;
+                }
+                ref self.enc(size, w, 129, 1, op, false, dst, false, isz, x);
+            }
+        } else {
+            ref self.setErr("x86: {aluName(op)}: bad src");
+        }
+    }
+
+    // mov emits mov dst, src for any combination except mem,mem. A 64-bit
+    // immediate move to a register picks the shortest encoding.
+    fn mov(ref self, int size, view x86.Operand dst, view x86.Operand src) {
+        ref self.checkSize(size);
+        let w = size == 8;
+        let b = size == 1;
+        if src.kind == x86.K_REG {
+            var opc = 137;
+            if b { opc = 136; }
+            ref self.enc(size, w, opc, 1, x86.num(src.reg), true, dst, b, 0, 0);
+        } else if src.kind == x86.K_MEM {
+            if dst.kind != x86.K_REG {
+                ref self.setErr("x86: mov mem,mem");
+                return;
+            }
+            var opc = 139;
+            if b { opc = 138; }
+            ref self.enc(size, w, opc, 1, x86.num(dst.reg), true, src, b, 0, 0);
+        } else if src.kind == x86.K_IMM {
+            let x = src.imm;
+            if dst.kind == x86.K_REG {
+                let r = dst.reg;
+                if size == 8 {
+                    if x >= 0 && x <= 4294967295 {
+                        ref self.movRegImm(4, r, x);
+                    } else if x86.fitsInt32(x) {
+                        ref self.encode(0, 0, true, 199, 1, 0, false, dst, false, 4, x);
+                    } else {
+                        ref self.movRegImm(8, r, x);
+                    }
+                } else {
+                    ref self.movRegImm(size, r, x);
+                }
+                return;
+            }
+            if size == 1 {
+                ref self.encode(0, 0, false, 198, 1, 0, false, dst, true, 1, x);
+            } else if size == 2 {
+                ref self.encode(102, 1, false, 199, 1, 0, false, dst, false, 2, x);
+            } else {
+                if size == 8 && !x86.fitsInt32(x) { ref self.setErr("x86: mov mem64, imm {x} out of range"); }
+                ref self.encode(0, 0, w, 199, 1, 0, false, dst, false, 4, x);
+            }
+        } else {
+            ref self.setErr("x86: mov: bad src");
+        }
+    }
+
+    // movRegImm emits the B0+r / B8+r forms.
+    fn movRegImm(ref self, int size, int r, int x) {
+        if size == 2 { ref self.byte1(102); }
+        var rex = 0;
+        if size == 8 { rex |= 8; }
+        if x86.hi(r) != 0 { rex |= 1; }
+        if rex != 0 || (size == 1 && r >= 4 && r <= 7) { ref self.byte1(64 | rex); }
+        if size == 1 { ref self.byte1(176 | x86.low(r)); } else { ref self.byte1(184 | x86.low(r)); }
+        ref self.imm(size, x);
+    }
+
+    // movAbs emits movabs r64, imm64 (always the 10-byte form).
+    fn movAbs(ref self, int r, int x) { ref self.movRegImm(8, r, x); }
+
+    // movzx emits a zero-extending move from srcSize (1 or 2) to dstSize;
+    // with srcSize 4 it emits mov r32, r/m32.
+    fn movzx(ref self, int dstSize, int dst, int srcSize, view x86.Operand src) {
+        if srcSize == 1 {
+            ref self.enc(dstSize, dstSize == 8, 46607, 2, x86.num(dst), true, src, true, 0, 0);
+        } else if srcSize == 2 {
+            ref self.enc(dstSize, dstSize == 8, 46863, 2, x86.num(dst), true, src, false, 0, 0);
+        } else if srcSize == 4 {
+            ref self.mov(4, x86.R(dst), src);
+        } else {
+            ref self.setErr("x86: movzx from size {srcSize}");
+        }
+    }
+
+    // movsx emits a sign-extending move from srcSize (1, 2 or 4) to dstSize.
+    fn movsx(ref self, int dstSize, int dst, int srcSize, view x86.Operand src) {
+        if srcSize == 1 {
+            ref self.enc(dstSize, dstSize == 8, 48655, 2, x86.num(dst), true, src, true, 0, 0);
+        } else if srcSize == 2 {
+            ref self.enc(dstSize, dstSize == 8, 48911, 2, x86.num(dst), true, src, false, 0, 0);
+        } else if srcSize == 4 {
+            if dstSize != 8 {
+                ref self.mov(4, x86.R(dst), src);
+                return;
+            }
+            ref self.encode(0, 0, true, 99, 1, x86.num(dst), true, src, false, 0, 0);
+        } else {
+            ref self.setErr("x86: movsx from size {srcSize}");
+        }
+    }
+
+    // movsxd emits movsxd r64, r/m32.
+    fn movsxd(ref self, int dst, view x86.Operand src) { ref self.movsx(8, dst, 4, src); }
+
+    // lea emits lea dst, [m] (size 4 or 8).
+    fn lea(ref self, int size, int dst, view x86.Mem m) {
+        ref self.enc(size, size == 8, 141, 1, x86.num(dst), true, x86.M(m), false, 0, 0);
+    }
+
+    // test emits test dst, src (src register or immediate).
+    fn test(ref self, int size, view x86.Operand dst, view x86.Operand src) {
+        ref self.checkSize(size);
+        let b = size == 1;
+        let w = size == 8;
+        if src.kind == x86.K_REG {
+            var opc = 133;
+            if b { opc = 132; }
+            ref self.enc(size, w, opc, 1, x86.num(src.reg), true, dst, b, 0, 0);
+        } else if src.kind == x86.K_IMM {
+            var isz = size;
+            if size == 8 { isz = 4; }
+            if dst.kind == x86.K_REG && dst.reg == x86.RAX {
+                if size == 2 { ref self.byte1(102); }
+                if w { ref self.byte1(72); }
+                if b { ref self.byte1(168); } else { ref self.byte1(169); }
+                ref self.imm(isz, src.imm);
+                return;
+            }
+            var opc = 247;
+            if b { opc = 246; }
+            ref self.enc(size, w, opc, 1, 0, false, dst, b, isz, src.imm);
+        } else {
+            ref self.setErr("x86: test: bad src");
+        }
+    }
+
+    // imul2 emits imul dst, src (dst = dst*src), size 2, 4 or 8.
+    fn imul2(ref self, int size, int dst, view x86.Operand src) {
+        ref self.enc(size, size == 8, 44815, 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // imul3 emits imul dst, src, imm (dst = src*imm).
+    fn imul3(ref self, int size, int dst, view x86.Operand src, int x) {
+        if x86.fitsInt8(x) {
+            ref self.enc(size, size == 8, 107, 1, x86.num(dst), true, src, false, 1, x);
+            return;
+        }
+        var isz = 4;
+        if size == 2 { isz = 2; }
+        ref self.enc(size, size == 8, 105, 1, x86.num(dst), true, src, false, isz, x);
+    }
+
+    // unary emits not/neg/mul/imul/div/idiv on a register or memory operand.
+    fn unary(ref self, int op, int size, view x86.Operand dst) {
+        ref self.checkSize(size);
+        var opc = 247;
+        if size == 1 { opc = 246; }
+        ref self.enc(size, size == 8, opc, 1, op, false, dst, size == 1, 0, 0);
+    }
+
+    // cqo sign-extends rax into rdx:rax; cdq eax into edx:eax.
+    fn cqo(ref self) {
+        ref self.byte1(72);
+        ref self.byte1(153);
+    }
+
+    fn cdq(ref self) { ref self.byte1(153); }
+
+    // shiftImm emits op dst, imm.
+    fn shiftImm(ref self, int op, int size, view x86.Operand dst, int n) {
+        let b = size == 1;
+        if n == 1 {
+            var opc = 209;
+            if b { opc = 208; }
+            ref self.enc(size, size == 8, opc, 1, op, false, dst, b, 0, 0);
+            return;
+        }
+        var opc = 193;
+        if b { opc = 192; }
+        ref self.enc(size, size == 8, opc, 1, op, false, dst, b, 1, n & 255);
+    }
+
+    // shiftCL emits op dst, cl.
+    fn shiftCL(ref self, int op, int size, view x86.Operand dst) {
+        let b = size == 1;
+        var opc = 211;
+        if b { opc = 210; }
+        ref self.enc(size, size == 8, opc, 1, op, false, dst, b, 0, 0);
+    }
+
+    // setcc emits setcc r/m8.
+    fn setcc(ref self, int c, view x86.Operand dst) {
+        ref self.encode(0, 0, false, 15 | ((144 | c) << 8), 2, 0, false, dst, true, 0, 0);
+    }
+
+    // cmov emits cmovcc dst, src (size 2, 4 or 8).
+    fn cmov(ref self, int c, int size, int dst, view x86.Operand src) {
+        ref self.enc(size, size == 8, 15 | ((64 | c) << 8), 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // jmpInd emits jmp r/m64.
+    fn jmpInd(ref self, view x86.Operand target) {
+        ref self.encode(0, 0, false, 255, 1, 4, false, target, false, 0, 0);
+    }
+
+    // callInd emits call r/m64.
+    fn callInd(ref self, view x86.Operand target) {
+        ref self.encode(0, 0, false, 255, 1, 2, false, target, false, 0, 0);
+    }
+
+    fn ret(ref self) { ref self.byte1(195); }
+
+    fn push(ref self, int r) {
+        if x86.hi(r) != 0 { ref self.byte1(65); }
+        ref self.byte1(80 | x86.low(r));
+    }
+
+    fn pop(ref self, int r) {
+        if x86.hi(r) != 0 { ref self.byte1(65); }
+        ref self.byte1(88 | x86.low(r));
+    }
+
+    fn ud2(ref self) {
+        ref self.byte1(15);
+        ref self.byte1(11);
+    }
+
+    fn hlt(ref self) { ref self.byte1(244); }
+
+    fn int3(ref self) { ref self.byte1(204); }
+
+    fn mfence(ref self) {
+        ref self.byte1(15);
+        ref self.byte1(174);
+        ref self.byte1(240);
+    }
+
+    fn pause(ref self) {
+        ref self.byte1(243);
+        ref self.byte1(144);
+    }
+
+    // repMovsb copies rcx bytes from [rsi] to [rdi]; repStosb stores al.
+    fn repMovsb(ref self) {
+        ref self.byte1(243);
+        ref self.byte1(164);
+    }
+
+    fn repStosb(ref self) {
+        ref self.byte1(243);
+        ref self.byte1(170);
+    }
+
+    // xadd emits [lock] xadd dst, src.
+    fn xadd(ref self, bool lock, int size, view x86.Operand dst, int src) {
+        var opc = 193;
+        if size == 1 { opc = 192; }
+        ref self.encode(lockPfx(lock, size), lockPfxN(lock, size), size == 8, 15 | (opc << 8), 2, x86.num(src), true, dst, size == 1, 0, 0);
+    }
+
+    // xchg emits xchg dst, src (implicitly locked when dst is memory).
+    fn xchg(ref self, int size, view x86.Operand dst, int src) {
+        var opc = 135;
+        if size == 1 { opc = 134; }
+        ref self.enc(size, size == 8, opc, 1, x86.num(src), true, dst, size == 1, 0, 0);
+    }
+
+    // cmpxchg emits [lock] cmpxchg dst, src (compares with rax).
+    fn cmpxchg(ref self, bool lock, int size, view x86.Operand dst, int src) {
+        var opc = 177;
+        if size == 1 { opc = 176; }
+        ref self.encode(lockPfx(lock, size), lockPfxN(lock, size), size == 8, 15 | (opc << 8), 2, x86.num(src), true, dst, size == 1, 0, 0);
+    }
+
+    // sse emits op dst, src where dst is an XMM register and src is an XMM
+    // register or memory.
+    fn sse(ref self, int op, int dst, view x86.Operand src) {
+        let p = op >> 8;
+        var np = 0;
+        if p != 0 { np = 1; }
+        ref self.encode(p, np, false, 15 | ((op & 255) << 8), 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // movss and movsd move between an XMM register and memory/XMM.
+    fn movss(ref self, view x86.Operand dst, view x86.Operand src) { ref self.movScalar(243, dst, src); }
+
+    fn movsd(ref self, view x86.Operand dst, view x86.Operand src) { ref self.movScalar(242, dst, src); }
+
+    fn movScalar(ref self, int p, view x86.Operand dst, view x86.Operand src) {
+        if dst.kind == x86.K_REG {
+            ref self.encode(p, 1, false, 4111, 2, x86.num(dst.reg), true, src, false, 0, 0);
+            return;
+        }
+        ref self.encode(p, 1, false, 4367, 2, x86.num(src.reg), true, dst, false, 0, 0);
+    }
+
+    // movups emits movups (unaligned 16-byte move) in either direction.
+    fn movups(ref self, view x86.Operand dst, view x86.Operand src) {
+        if dst.kind == x86.K_REG {
+            ref self.encode(0, 0, false, 4111, 2, x86.num(dst.reg), true, src, false, 0, 0);
+            return;
+        }
+        ref self.encode(0, 0, false, 4367, 2, x86.num(src.reg), true, dst, false, 0, 0);
+    }
+
+    // movaps emits movaps xmm, xmm/m128 (register copy).
+    fn movaps(ref self, int dst, view x86.Operand src) { ref self.sse(MOVAPS, dst, src); }
+
+    // movdToXMM emits movd (size 4) / movq (size 8) xmm, r/m.
+    fn movdToXMM(ref self, int size, int dst, view x86.Operand src) {
+        ref self.encode(102, 1, size == 8, 28175, 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // movdFromXMM emits movd (size 4) / movq (size 8) r/m, xmm.
+    fn movdFromXMM(ref self, int size, view x86.Operand dst, int src) {
+        ref self.encode(102, 1, size == 8, 32271, 2, x86.num(src), true, dst, false, 0, 0);
+    }
+
+    // cvtsi2s emits cvtsi2ss (dbl false) / cvtsi2sd xmm, r/m.
+    fn cvtsi2s(ref self, bool dbl, int srcSize, int dst, view x86.Operand src) {
+        var p = 243;
+        if dbl { p = 242; }
+        ref self.encode(p, 1, srcSize == 8, 10767, 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // cvtts2si emits cvttss2si (dbl false) / cvttsd2si r, xmm/m.
+    fn cvtts2si(ref self, bool dbl, int dstSize, int dst, view x86.Operand src) {
+        var p = 243;
+        if dbl { p = 242; }
+        ref self.encode(p, 1, dstSize == 8, 11279, 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // cmps emits cmpss (dbl false) / cmpsd dst, src, pred.
+    fn cmps(ref self, bool dbl, int pred, int dst, view x86.Operand src) {
+        var p = 243;
+        if dbl { p = 242; }
+        ref self.encode(p, 1, false, 49679, 2, x86.num(dst), true, src, false, 1, pred);
+    }
+}
+
+fn lockPfx(bool lock, int size) : int {
+    var p = 0;
+    var n = 0;
+    if size == 2 {
+        p = 102;
+        n = 1;
+    }
+    if lock { p |= 240 << (8 * n); }
+    p
+}
+
+fn lockPfxN(bool lock, int size) : int {
+    var n = 0;
+    if size == 2 { n += 1; }
+    if lock { n += 1; }
+    n
+}
