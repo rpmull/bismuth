@@ -1205,18 +1205,39 @@ fn patLitExpr(ref checker.Checker c, int p) : int {
         x = ref c.tr.node(ast.N_CHAR, c.tr.pos[p]);
         c.tr.a[x] = c.tr.a[p];
     } else {
-        x = ref c.tr.node(ast.N_INT, c.tr.pos[p]);
-        c.tr.a[x] = c.tr.a[p];
+        x = intNode(ref c, c.tr.pos[p], c.tr.a[p]);
     }
     ref c.grow();
     x
 }
 
+// intNode makes an integer literal node for value v at pos; a negative
+// value is a negated literal, as Go parses it.
+fn intNode(ref checker.Checker c, int pos, int v) : int {
+    let n = ref c.tr.node(ast.N_INT, pos);
+    if v < 0 && v != -9223372036854775807 - 1 {
+        c.tr.a[n] = -v;
+        c.tr.s2[n] = "{-v}";
+        let u = ref c.tr.node(ast.N_UNARY, pos);
+        c.tr.a[u] = lexer.P_MINUS;
+        c.tr.b[u] = n;
+        return u;
+    }
+    c.tr.a[n] = v;
+    c.tr.s2[n] = "{v}";
+    n
+}
+
 // patBoundExpr is a new N_INT or N_CHAR node for a range pattern bound
 // (Go's PRange.Lo / Hi).
 fn patBoundExpr(ref checker.Checker c, int p, int v) : int {
-    let x = ref c.tr.node(if c.tr.f[p] == 1 { ast.N_CHAR } else { ast.N_INT }, c.tr.pos[p]);
-    c.tr.a[x] = v;
+    var x = -1;
+    if c.tr.f[p] == 1 {
+        x = ref c.tr.node(ast.N_CHAR, c.tr.pos[p]);
+        c.tr.a[x] = v;
+    } else {
+        x = intNode(ref c, c.tr.pos[p], v);
+    }
     ref c.grow();
     x
 }
@@ -1248,6 +1269,7 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         var lt = underRangedT(c, st);
         if kindOfT(c, st) == types.T_DISTINCT { lt = st; }
         let x = patLitExpr(ref c, p);
+        c.nRef[p] = x;
         cexpr.check(ref c, x, lt);
         cexpr.coerce(ref c, x, lt, false);
         if cconst.constEval(ref c, x) < 0 { ref c.errf(p, "match patterns must be constants"); }
@@ -1264,6 +1286,8 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         }
         let lo = patBoundExpr(ref c, p, c.tr.a[p]);
         let hi = patBoundExpr(ref c, p, c.tr.b[p]);
+        c.nRef[p] = lo;
+        c.nRef2[p] = hi;
         cexpr.check(ref c, lo, lt);
         cexpr.coerce(ref c, lo, lt, false);
         cexpr.check(ref c, hi, lt);

@@ -848,7 +848,7 @@ fn memberExpr(ref lower.Lower L, int m) : lower.Lval {
         if safe { return safeMember(ref L, m); }
         var via = List<int>();
         if L.c.nInst2[m] >= 0 { ref via.push(L.c.nInst2[m]); }
-        return lvirt.methodCallV(ref L, L.c.nInst[m], L.c.tr.a[m], List<int>(), via, L.c.nRef3[m], L.c.nRef2[m]);
+        return lvirt.methodCallV(ref L, L.c.nInst[m], L.c.tr.a[m], -1, via, L.c.nRef3[m], L.c.nRef2[m]);
     }
     if safe { return safeMember(ref L, m); }
     let p = addrOf(ref L, m);
@@ -894,7 +894,7 @@ fn safeMember(ref lower.Lower L, int m) : lower.Lval {
     if mk == checker.MK_PROP {
         var via = List<int>();
         if L.c.nInst2[m] >= 0 { ref via.push(L.c.nInst2[m]); }
-        val = lvirt.methodCallV(ref L, L.c.nInst[m], inner, List<int>(), via, L.c.nRef3[m], L.c.nRef2[m]);
+        val = lvirt.methodCallV(ref L, L.c.nInst[m], inner, -1, via, L.c.nRef3[m], L.c.nRef2[m]);
         vt = L.c.fiRet[L.c.nInst[m]];
     } else if mk == checker.MK_BUILTIN {
         val = lower.lv(ref L.i64(L.c.ty.n[elem]), false, false);
