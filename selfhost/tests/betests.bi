@@ -22,6 +22,7 @@ import tests.x86_asm;
 import tests.arm64_asm;
 import tests.obj_elf;
 import tests.obj_pe;
+import tests.obj_macho;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -73,6 +74,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestDefaultManifest");
     ref s.add("TestIconAndVersionResources");
     ref s.add("TestParseICO");
+    ref s.add("TestInfoPlist");
+    ref s.add("TestBundleSignature");
+    ref s.add("TestSignBundleRejects");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -127,6 +131,9 @@ fn run(str name, ref t.T tt) : bool {
         "TestDefaultManifest" => obj_pe.TestDefaultManifest(ref tt),
         "TestIconAndVersionResources" => obj_pe.TestIconAndVersionResources(ref tt),
         "TestParseICO" => obj_pe.TestParseICO(ref tt),
+        "TestInfoPlist" => obj_macho.TestInfoPlist(ref tt),
+        "TestBundleSignature" => obj_macho.TestBundleSignature(ref tt),
+        "TestSignBundleRejects" => obj_macho.TestSignBundleRejects(ref tt),
         _ => { return false; },
     }
     true

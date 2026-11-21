@@ -220,7 +220,20 @@ fn rd64(view List<u8> b, int o) : int { rd32(b, o) | (rd32(b, o + 4) << 32) }
 // signBundle replaces the code signature of img, an executable as
 // macho.link wrote it, with an ad-hoc bundle signature. Errors panic.
 fn signBundle(view List<u8> img, view str id, view List<u8> info, view List<u8> cr) : List<u8> {
-    if img.len() < 32 || rd32(img, 0) != macho.MH_MAGIC64 { panic("macho: not a 64-bit Mach-O image"); }
+    var err = "";
+    let out = signBundleErr(img, id, info, cr, ref err);
+    if err != "" { panic(err); }
+    out
+}
+
+// signBundleErr is signBundle returning Go's error in err (with an empty
+// image) instead of panicking.
+fn signBundleErr(view List<u8> img, view str id, view List<u8> info, view List<u8> cr, ref str err) : List<u8> {
+    err = "";
+    if img.len() < 32 || rd32(img, 0) != macho.MH_MAGIC64 {
+        err = "macho: not a 64-bit Mach-O image";
+        return List<u8>();
+    }
     let ncmds = rd32(img, 16);
     var off = 32;
     var sigCmd = -1;
@@ -228,7 +241,10 @@ fn signBundle(view List<u8> img, view str id, view List<u8> info, view List<u8> 
     var textSize = 0;
     var i = 0;
     while i < ncmds {
-        if off + 8 > img.len() { panic("macho: truncated load commands"); }
+        if off + 8 > img.len() {
+            err = "macho: truncated load commands";
+            return List<u8>();
+        }
         let cmd = rd32(img, off);
         let size = rd32(img, off + 4);
         if cmd == macho.LC_CODE_SIG {
@@ -246,9 +262,15 @@ fn signBundle(view List<u8> img, view str id, view List<u8> info, view List<u8> 
         off += size;
         i += 1;
     }
-    if sigCmd < 0 || linkCmd < 0 { panic("macho: no code signature or __LINKEDIT to replace"); }
+    if sigCmd < 0 || linkCmd < 0 {
+        err = "macho: no code signature or __LINKEDIT to replace";
+        return List<u8>();
+    }
     let codeLimit = rd32(img, sigCmd + 8);
-    if codeLimit + rd32(img, sigCmd + 12) != img.len() { panic("macho: the code signature is not at the end of the file"); }
+    if codeLimit + rd32(img, sigCmd + 12) != img.len() {
+        err = "macho: the code signature is not at the end of the file";
+        return List<u8>();
+    }
     let req = emptyRequirements();
     var special = List<List<u8>>();
     ref special.push(info);
