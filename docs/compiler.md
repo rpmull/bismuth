@@ -238,6 +238,17 @@ with `link "gfx"`. A name without an extension becomes the target's file
 executable finds it beside itself, `gfx.dll` on Windows (the DLL each
 function is imported from), and `libgfx.dylib` on macOS.
 
+`@link(static: "libgfx.a")` (a file, relative to the declaring source) and
+`@link(static: "sqlite3")` (a C library bic builds, `cbuild.bi`) link C
+code in instead, as does `--link-static file`: the driver collects the
+static libraries of the imports left in the module (`drvlib.staticInputs`),
+builds the bundled ones (cached), and `objlink.bi` merges the ELF objects
+and archive members into the `elf.Program` before `elf.link`: sections,
+symbol resolution between Bismuth, the objects and the shared libraries,
+the objects' relocations as the Program's code, data and PC-relative data
+relocations, and PLT stubs for calls to imported functions. See
+[c-interop.md](c-interop.md#static-c-libraries).
+
 ## Shaders (`compiler/mshader`, `compiler/sbuild.bi`)
 
 Functions marked `@vertex`, `@fragment` or `@compute` are also compiled
@@ -560,9 +571,11 @@ Not implemented yet:
   Windows CA store for TLS (OpenSSL there needs `caFile` or
   `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
   ([stdlib.md](stdlib.md#networking)).
-- Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
-  builds link shared libraries only (`@link("foo")`, `link "foo"`), because
-  bic does not ship a static linker. Library search paths come with build
+- Static C libraries on Windows and macOS: ELF objects and archives are
+  linked into Linux executables (x86-64 and arm64) only so far; COFF and
+  Mach-O objects are next ([c-interop.md](c-interop.md#static-c-libraries)).
+  `import c "h.h" link "x.o"` still refuses object files and archives: use
+  `@link(static: ...)` in bindings. Library search paths come with build
   profiles (#8).
 - In C bindings: extern variables, bit-fields, unions with named members
   and typed function pointers (see [c-interop.md](c-interop.md#status)).

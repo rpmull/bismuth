@@ -68,6 +68,8 @@ flags:
   --interp     run with the IR interpreter instead of native code
   --no-lint    silence naming-convention warnings
   --gui        Windows: a GUI program, started without a console window
+  --link-static file   link a C object (.o) or archive (.a) into the program,
+               for its extern c fns (Linux; repeatable; docs/c-interop.md)
 
 packaging (Windows and macOS; docs/tooling.md):
   --app             macOS: write Name.app (Info.plist, icon, signature);
@@ -321,7 +323,7 @@ fn main() {
             osys.mkdirTemp("", "bic-run", ref tmpDir);
             exe = "{tmpDir}/{exeName(file, target)}";
         }
-        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        let werr = drvlib.writeExeWith(ref m, exe, prof, target, arch, gui, fl.af, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) });
         if werr != "" {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
@@ -380,7 +382,7 @@ fn main() {
         } else if exe == "" {
             exe = exeName(file, target);
         }
-        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        let werr = drvlib.writeExeWith(ref m, exe, prof, target, arch, gui, fl.af, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) });
         if werr != "" {
             ew("codegen: {werr}\n");
             if arm64_isel.isUnsupported(werr) { ew("bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it\n"); }

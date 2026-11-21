@@ -1,7 +1,9 @@
 // rt_cinterop: C interop (tests/cinterop_test.go): examples/particles
 // uses checked-in bindings (gfx.bi, from bic bindgen) with @link("gfx"),
 // so it builds for every target without a C compiler, and each image
-// imports the target's file for the library.
+// imports the target's file for the library. Static C code: an archive
+// and objects built here with cc and linked into the program
+// (tests/static).
 
 import std.os;
 import std.io.fs;
@@ -112,4 +114,137 @@ fn testParticlesRuns(ref rt.Ctx c, ref rt.T t) {
     for want in ["[gfx] window 1280x720 \"bismuth\"", "texture 16x16, red = 230", "[gfx] closed after 4 frames"] {
         if !out.out.contains(want) { ref t.errorf("output lacks {rt.quote(want)}:\n{out.out}"); }
     }
+}
+
+// ---------------------------------------------------------------- static C
+
+// staticCC is the C compiler for the static linking tests, or null after
+// skipping t: they build C for this machine and link it into Linux
+// executables of its architecture.
+fn staticCC(view rt.Ctx c, ref rt.T t) : str? {
+    if c.interp {
+        ref t.skip("needs native code");
+        return null;
+    }
+    if c.goos != "linux" {
+        ref t.skip("static C libraries are linked into Linux executables only so far");
+        return null;
+    }
+    let cc = rt.lookPath(defaultCC());
+    if cc == null {
+        ref t.skip("no C compiler");
+        return null;
+    }
+    cc
+}
+
+// compileC compiles tests/static/name.c to dir/name.o with flags.
+fn compileC(view rt.Ctx c, ref rt.T t, str cc, str dir, str name, view List<str> flags) : bool {
+    var argv = List<str>();
+    ref argv.push(cc);
+    ref argv.push("-c");
+    ref argv.append(flags);
+    ref argv.push("-o");
+    ref argv.push("{dir}/{name}.o");
+    ref argv.push("{c.tests}/static/{name}.c");
+    let r = rt.combined(rt.cmd(argv));
+    if !r.ok() {
+        ref t.fatal("{argv.join(" ")}: {r.status()}\n{r.out}");
+        return false;
+    }
+    true
+}
+
+// runExpect runs exe in dir and compares its output with want's file.
+fn runExpect(ref rt.T t, str exe, str dir, str want) {
+    var cm = rt.cmd([exe]);
+    cm.dir = dir;
+    let r = rt.combined(cm);
+    if !r.ok() {
+        ref t.errorf("{exe}: {r.status()}\n{r.out}");
+        return;
+    }
+    let w = rt.readText(want) ?? "";
+    if r.out != w { ref t.errorf("{exe}: output mismatch\n--- got\n{r.out}--- want\n{w}"); }
+}
+
+// onlySystemLibs checks that an executable imports only libc and libm.
+fn onlySystemLibs(ref rt.T t, str exe) {
+    let img = rt.readBytes(exe);
+    if img == null {
+        ref t.errorf("cannot read {exe}");
+        return;
+    }
+    let b = img;
+    let ef = rt_bin.parseElf(b);
+    if ef.err != "" {
+        ref t.errorf("{exe}: {ef.err}");
+        return;
+    }
+    for l in rt_bin.elfDyn(b, ef, rt_bin.DT_NEEDED) {
+        if l != "libc.so.6" && l != "libm.so.6" { ref t.errorf("{exe} needs {l}"); }
+    }
+}
+
+// An archive built here (cc -fPIC, ar), named by @link(static: "libstat.a")
+// beside the program: calls both ways, data and code relocations, a common
+// symbol, a weak reference, and the member nothing needs left out (it
+// could not be loaded). At -O2 and -O0.
+fn testStaticArchive(ref rt.Ctx c, ref rt.T t) {
+    let cc0 = staticCC(c, ref t);
+    if cc0 == null { return; }
+    let cc = cc0;
+    let ar = rt.lookPath("ar");
+    if ar == null {
+        ref t.skip("no ar");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    if !compileC(c, ref t, cc, dir, "stat1", ["-O2", "-fPIC"]) { return; }
+    if !compileC(c, ref t, cc, dir, "stat2", ["-O2", "-fPIC", "-fcommon"]) { return; }
+    if !compileC(c, ref t, cc, dir, "unused", ["-O2", "-fPIC"]) { return; }
+    let r = rt.combined(rt.cmd([ar, "rcs", "{dir}/libstat.a", "{dir}/stat1.o", "{dir}/stat2.o", "{dir}/unused.o"]));
+    if !r.ok() {
+        ref t.fatal("ar: {r.status()}\n{r.out}");
+        return;
+    }
+    let src = rt.readText("{c.tests}/static/prog.bi");
+    if src == null || !rt.writeText(ref t, "{dir}/prog.bi", src) { return; }
+    for opt in ["-O2", "-O0"] {
+        let exe = "{dir}/prog{opt}";
+        if !rt.build(c, ref t, [opt], "{dir}/prog.bi", exe) { return; }
+        runExpect(ref t, exe, dir, "{c.tests}/static/prog.out");
+        onlySystemLibs(ref t, exe);
+    }
+}
+
+// bic build --link-static with objects: the program declares the functions
+// without @link.
+fn testStaticLinkFlag(ref rt.Ctx c, ref rt.T t) {
+    let cc0 = staticCC(c, ref t);
+    if cc0 == null { return; }
+    let cc = cc0;
+    let dir = rt.tempDir(ref c);
+    if !compileC(c, ref t, cc, dir, "stat1", ["-O2", "-fPIC"]) { return; }
+    if !compileC(c, ref t, cc, dir, "stat2", ["-O2", "-fPIC"]) { return; }
+    let exe = "{dir}/flag";
+    if !rt.build(c, ref t, ["--link-static", "{dir}/stat1.o", "--link-static", "{dir}/stat2.o"], "{c.tests}/static/flag.bi", exe) { return; }
+    runExpect(ref t, exe, dir, "{c.tests}/static/flag.out");
+}
+
+// An object that is not position independent and reads a variable of
+// libc's would need a copy relocation: the link fails and says to use
+// -fPIC.
+fn testStaticNotPIC(ref rt.Ctx c, ref rt.T t) {
+    let cc0 = staticCC(c, ref t);
+    if cc0 == null { return; }
+    let cc = cc0;
+    let dir = rt.tempDir(ref c);
+    if !compileC(c, ref t, cc, dir, "pie", ["-O2", "-fno-pic"]) { return; }
+    let r = rt.combined(rt.cmd([c.bic, "build", "--no-lint", "--link-static", "{dir}/pie.o", "-o", "{dir}/flag", "{c.tests}/static/flag.bi"]));
+    if r.ok() {
+        ref t.errorf("bic build linked a non-PIC object reading stderr");
+        return;
+    }
+    if !r.out.contains("stderr") || !r.out.contains("-fPIC") { ref t.errorf("the error does not name stderr and -fPIC:\n{r.out}"); }
 }

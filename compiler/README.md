@@ -44,13 +44,13 @@ lacks (gdb, lldb, wine, qemu, a C compiler, a Vulkan driver) skip.
 
 | Part | Modules |
 |---|---|
-| Driver | `driver.bi` (the `bic` command), `drvlib.bi` (flags, profiles, writing executables), `bils.bi` |
+| Driver | `driver.bi` (the `bic` command), `drvlib.bi` (flags, profiles, writing executables), `cbuild.bi` (building the bundled C libraries in `third_party/`), `bils.bi` |
 | Front end | `lexer.bi`, `parser.bi`, `ast.bi`; the checker: `checker.bi`, `types.bi`, `cexpr`, `ccall`, `cstmt`, `cnarrow`, `cconst`, `cvirt`, `cserde`, `ctask`; C imports: `cimport.bi`, `bindgen.bi` |
 | Lowering | `lower.bi`, `lexpr`, `lstmt`, `lcall`, `lvirt`, `lserde`, `ldebug` |
 | IR | `mir/`: the IR, its printer and parser, analyses, the verifier and the interpreter (`bic run --interp`) |
 | Optimizer | `mopt/`: SSA construction, SROA, combining, SCCP, GVN, inlining, loops, bounds-check elimination, dead-store and tail-call passes |
 | Backends | `mbe/` (instruction selection, register allocation, x86-64 and arm64), `mx86/`, `marm64/` (encoders) |
-| Executables | `melf/`, `mpe/`, `mmacho/` (ELF, PE, Mach-O), `mdbg/` (DWARF, PDB), `micon/`, `app.bi` (icons, Windows resources, macOS bundles), `dlls.bi` |
+| Executables | `melf/`, `mpe/`, `mmacho/` (ELF, PE, Mach-O; `melf/objlink.bi` links static C objects and archives), `mdbg/` (DWARF, PDB), `micon/`, `app.bi` (icons, Windows resources, macOS bundles), `dlls.bi` |
 | Shaders | `mshader/` (SPIR-V, MSL, HLSL), `sbuild.bi`, `shaderbin.bi` with `shaderc_<os>.bi` (DXBC and Metal libraries) |
 | Tools | `srcfmt.bi`, `fixarrows.bi` (`bic fmt`), `eanalysis.bi`, `outline.bi`, `complete.bi`, `mlsp/` (the language server), `minstall/` (`bic install`, `uninstall`, `upgrade`) |
 

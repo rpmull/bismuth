@@ -911,5 +911,7 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         ref p.addSymbol(f.name, elf.TEXT, extStart[i], extEnd[i] - extStart[i], true, f.linkage == ir.LINK_EXPORT);
         i += 1;
     }
-    backend.link(ref ms, m, ref p).img
+    let out = backend.link(ref ms, m, ref p);
+    if out.err != "" { err = out.err; }
+    out.img
 }
