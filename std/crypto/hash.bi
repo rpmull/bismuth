@@ -1,4 +1,4 @@
-// crypto: hashes (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512), HMAC, HKDF,
+// crypto: hashes (SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/256), HMAC, HKDF,
 // PBKDF2, a constant-time compare and secure random bytes from the OS.
 //
 //   let digest = crypto.sha256("abc".bytes());          // List<u8>, 32 bytes
@@ -22,7 +22,7 @@ enum CryptoError {
 }
 
 // Hash names a hash function.
-enum Hash { Sha1, Sha224, Sha256, Sha384, Sha512 }
+enum Hash { Sha1, Sha224, Sha256, Sha384, Sha512, Sha512t256 }
 
 impl Hash {
     // size is the length of a digest in bytes.
@@ -33,6 +33,7 @@ impl Hash {
             Sha256 => 32,
             Sha384 => 48,
             Sha512 => 64,
+            Sha512t256 => 32,
         }
     }
 
@@ -42,6 +43,7 @@ impl Hash {
         match self {
             Sha384 => 128,
             Sha512 => 128,
+            Sha512t256 => 128,
             _ => 64,
         }
     }
@@ -53,6 +55,7 @@ impl Hash {
             Sha256 => "SHA-256",
             Sha384 => "SHA-384",
             Sha512 => "SHA-512",
+            Sha512t256 => "SHA-512/256",
         }
     }
 }
@@ -129,6 +132,16 @@ struct Hasher {
                 self.st[6] = 0x1f83d9abfb41bd6b;
                 self.st[7] = 0x5be0cd19137e2179;
             },
+            Sha512t256 => {
+                self.st[0] = 0x22312194fc2bf72c;
+                self.st[1] = 0x9f555fa3c84c64c2;
+                self.st[2] = 0x2393b86b6f53b151;
+                self.st[3] = 0x963877195940eabd;
+                self.st[4] = 0x96283ee2a88effe3;
+                self.st[5] = 0xbe5e1e2553863992;
+                self.st[6] = 0x2b0199fc2c85b8aa;
+                self.st[7] = 0x0eb72ddc81c52ca2;
+            },
         }
     }
 
@@ -175,6 +188,7 @@ struct Hasher {
             Sha256 => sha256Blocks(mem.cast<u32>(mem.addr(self.st)), p, count),
             Sha384 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),
             Sha512 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),
+            Sha512t256 => sha512Blocks(mem.cast<u64>(mem.addr(self.st)), p, count),
         }
     }
 
@@ -235,6 +249,7 @@ fn sha224(view List<u8> data) : List<u8> { hash(Hash.Sha224, data) }
 fn sha256(view List<u8> data) : List<u8> { hash(Hash.Sha256, data) }
 fn sha384(view List<u8> data) : List<u8> { hash(Hash.Sha384, data) }
 fn sha512(view List<u8> data) : List<u8> { hash(Hash.Sha512, data) }
+fn sha512t256(view List<u8> data) : List<u8> { hash(Hash.Sha512t256, data) }
 
 fn be32(*u8 p, int i) : u32 unsafe {
     (u32(p[i]) << 24) | (u32(p[i + 1]) << 16) | (u32(p[i + 2]) << 8) | u32(p[i + 3])
