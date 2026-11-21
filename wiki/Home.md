@@ -51,7 +51,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 |---|---|
 | [Standard library overview](Standard-Library.md) | How `import` and the `std.*` namespaces work, the prelude, every module at a glance |
 | [Collections and queries](Collections-and-Queries.md) | `List`, `Map`, `Slice`, `std.collections` (Set, Deque, SortedMap, ...), `std.linq` |
-| [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.io.compression.lz4` |
+| [Networking](Networking.md) | `std.net` (messages, streams, UDP, DNS), `std.net.tls`, `std.net.http` client and server, `std.net.ws`, `std.net.ssh` and SFTP, `std.io.compression.lz4` |
 | [Compression and images](Compression-and-Images.md) | `std.io.compression.deflate`, `.zlib`, `.gzip` (streams, CRC-32, Adler-32), PNG in `std.gfx.image` |
 | [3D models](3D-Models.md) | `std.gfx.model`: FBX, OBJ and STL scenes, Assimp's post-processing steps, OBJ and STL out |
 | [System modules](System-Modules.md) | `std.os`, `std.os.process`, `std.io.fs`, `std.io.stdin`, `std.time`, `std.rand`, `std.gfx.image`, `std.interop.dl` |
