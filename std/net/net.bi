@@ -1159,6 +1159,9 @@ impl Stream {
     // writeText sends the bytes of s.
     async fn writeText(view self, str s) : void ! NetError unsafe { rawWriteAll(self.b, s.cstr(), s.len) }
 
+    // writeRaw sends n bytes at p.
+    async unsafe fn writeRaw(view self, *u8 p, int n) : void ! NetError { rawWriteAll(self.b, p, n) }
+
     // waitReadable waits until data can be read without blocking (or the
     // stream ended) and reports whether it can; false after timeout.
     async fn waitReadable(view self, Duration timeout) : bool ! NetError unsafe {
