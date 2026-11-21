@@ -17,6 +17,7 @@ import dlls;
 import mlsp.server as lspserver;
 import compat;
 import app;
+import drvlib;
 import stdpack;
 import version;
 import mir.ir;
@@ -85,184 +86,27 @@ compiles most but not all programs: run uses the interpreter for the rest,
 and wherever this machine can't run the target's code.
 ";
 
-// ---------------------------------------------------------------- profiles
-
-struct Profile {
-    str name;
-    int level;
-    bool size;
-    bool g;
-    bool unchecked;
-}
-
-fn profileNamed(view str n) : Profile {
-    if n == "debug" { return Profile { name: "debug", level: 1, size: false, g: true, unchecked: false }; }
-    if n == "release" { return Profile { name: "release", level: 2, size: false, g: false, unchecked: false }; }
-    Profile { name: "default", level: 2, size: false, g: false, unchecked: false }
-}
-
-fn framePointers(view Profile p) : bool { p.g || p.level <= 1 }
-
-fn profileStr(view Profile p) : str {
-    var s = "-O{p.level}";
-    if p.size { s = "-Os"; }
-    if p.g { s = "{s} -g"; }
-    if p.unchecked { s = "{s} --unchecked"; }
-    s
-}
-
 // ---------------------------------------------------------------- flags
 
-struct Flags {
-    str out;
-    bool oSet;
-    int oLevel;
-    bool oSize;
-    bool debug;
-    bool release;
-    bool g;
-    str target;
-    str arch;
-    bool unchecked;
-    bool interp;
-    bool noLint;
-    bool gui;
-    bool app;
-    str entry;
-    app.AppFlags af;
-    List<str> args;
-}
-
-fn newFlags() : Flags {
-    Flags {
-        out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
-        unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", af: app.noAppFlags(), args: List<str>(),
-    }
-}
-
-fn boolFlag(view str n) : bool {
-    n == "debug" || n == "release" || n == "g" || n == "unchecked" || n == "interp" || n == "no-lint" || n == "gui" || n == "app"
-}
-
-fn valueFlag(view str n) : bool {
-    n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "icon" || n == "app-name" || n == "app-id" ||
-        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity"
-}
+// The profiles, the flags and writeExe are in drvlib.bi.
 
 fn flagError(view str cmd, view str msg) : never {
     ew("{msg}\nUsage of {cmd}:\n");
     os.exit(2);
 }
 
-// parseFlags reads flags the way Go's flag package does (after gccArgs):
-// -x and --x, values as -x v or -x=v, stopping at the first non-flag or
-// "--"; -O2 is -O=2.
-fn parseFlags(view str cmd, view List<str> argv) : Flags {
-    var fl = newFlags();
-    var i = 0;
-    while i < argv.len() {
-        let a = argv[i];
-        if a == "--" {
-            i += 1;
-            break;
-        }
-        if !a.startsWith("-") || a == "-" { break; }
-        var name = if a.startsWith("--") { a.sub(2, a.len()) } else { a.sub(1, a.len()) };
-        var val = "";
-        var hasVal = false;
-        // gcc's attached -O2, -Os
-        if a.len() == 3 && a.sub(0, 2) == "-O" && "0123sgz".contains(a.sub(2, 3)) {
-            name = "O";
-            val = a.sub(2, 3);
-            hasVal = true;
-        }
-        let eq = name.find("=") ?? -1;
-        if !hasVal && eq >= 0 {
-            val = name.sub(eq + 1, name.len());
-            name = name.sub(0, eq);
-            hasVal = true;
-        }
-        if boolFlag(name) {
-            var b = true;
-            if hasVal {
-                if val == "true" || val == "1" { b = true; } else if val == "false" || val == "0" { b = false; } else {
-                    flagError(cmd, "invalid boolean value \"{val}\" for -{name}: parse error");
-                }
-            }
-            if name == "debug" { fl.debug = b; }
-            else if name == "release" { fl.release = b; }
-            else if name == "g" { fl.g = b; }
-            else if name == "unchecked" { fl.unchecked = b; }
-            else if name == "interp" { fl.interp = b; }
-            else if name == "no-lint" { fl.noLint = b; }
-            else if name == "gui" { fl.gui = b; }
-            else if name == "app" {
-                fl.app = b;
-                fl.af.app = b;
-            }
-            i += 1;
-            continue;
-        }
-        if valueFlag(name) {
-            if !hasVal {
-                if i + 1 >= argv.len() { flagError(cmd, "flag needs an argument: -{name}"); }
-                i += 1;
-                val = argv[i];
-            }
-            if name == "o" { fl.out = val; }
-            else if name == "O" {
-                fl.oSet = true;
-                fl.oSize = false;
-                if val == "0" || val == "1" || val == "2" || val == "3" { fl.oLevel = int(val.byteAt(0)) - 48; }
-                else if val == "g" { fl.oLevel = 1; }
-                else if val == "s" || val == "z" {
-                    fl.oLevel = 2;
-                    fl.oSize = true;
-                } else {
-                    flagError(cmd, "invalid value \"{val}\" for flag -O: unknown optimization level \"{val}\" (0, 1, 2, 3, s or g)");
-                }
-            }
-            else if name == "target" { fl.target = val; }
-            else if name == "arch" { fl.arch = val; }
-            else if name == "entry" { fl.entry = val; }
-            else if name == "icon" { fl.af.icon = val; }
-            else if name == "app-name" { fl.af.name = val; }
-            else if name == "app-id" { fl.af.id = val; }
-            else if name == "app-version" { fl.af.version = val; }
-            else if name == "company" { fl.af.company = val; }
-            else if name == "copyright" { fl.af.copyright = val; }
-            else if name == "manifest" { fl.af.manifest = val; }
-            else if name == "sign-identity" { fl.af.signIdentity = val; }
-            i += 1;
-            continue;
-        }
-        if name == "h" || name == "help" {
-            ew("Usage of {cmd}:\n");
-            os.exit(0);
-        }
-        flagError(cmd, "flag provided but not defined: -{name}");
-    }
-    while i < argv.len() {
-        ref fl.args.push(argv[i]);
-        i += 1;
+// parseFlags is drvlib.parseFlags with the flag package's way out: a bad
+// flag prints the error and the usage and exits with 2; -h prints the
+// usage and exits.
+fn parseFlags(view str cmd, view List<str> argv) : drvlib.Flags {
+    var err = "";
+    let fl = drvlib.parseFlags(argv, ref err);
+    if err != "" { flagError(cmd, err); }
+    if fl.help {
+        ew("Usage of {cmd}:\n");
+        os.exit(0);
     }
     fl
-}
-
-fn pickProfile(view Flags fl, ref str err) : Profile {
-    var p = profileNamed("default");
-    if fl.debug && fl.release {
-        err = "--debug and --release are different profiles; pick one";
-        return p;
-    }
-    if fl.debug { p = profileNamed("debug"); } else if fl.release { p = profileNamed("release"); }
-    if fl.oSet {
-        p.level = fl.oLevel;
-        p.size = fl.oSize;
-    }
-    p.g = p.g || fl.g;
-    p.unchecked = fl.unchecked;
-    p
 }
 
 // hostOS is runtime.GOOS: this program is built per OS.
@@ -359,7 +203,7 @@ fn main() {
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         print("bic {version.VERSION}");
         bicinstall.printInstalled(version.VERSION);
-        print("profiles: default {profileStr(profileNamed("default"))}, --debug {profileStr(profileNamed("debug"))}, --release {profileStr(profileNamed("release"))}");
+        print("profiles: default {drvlib.profileStr(drvlib.profileNamed("default"))}, --debug {drvlib.profileStr(drvlib.profileNamed("debug"))}, --release {drvlib.profileStr(drvlib.profileNamed("release"))}");
         return;
     }
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
@@ -372,7 +216,7 @@ fn main() {
         os.exit(2);
     }
     var err = "";
-    let prof = pickProfile(fl, ref err);
+    let prof = drvlib.pickProfile(fl, ref err);
     if err != "" { die(err); }
     let target = parseTarget(fl.target, ref err);
     if err != "" { die(err); }
@@ -467,7 +311,7 @@ fn main() {
             match fs.makeDir(tmpDir) { Ok(_) => {}, Err(_) => {} }
             exe = "{tmpDir}/{exeName(file, target)}";
         }
-        let werr = writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
         if werr != "" {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
@@ -521,7 +365,7 @@ fn main() {
         } else if exe == "" {
             exe = exeName(file, target);
         }
-        let werr = writeExe(ref m, exe, prof, target, arch, gui, fl.af);
+        let werr = drvlib.writeExe(ref m, exe, prof, target, arch, gui, fl.af);
         if werr != "" {
             ew("codegen: {werr}\n");
             if arm64_isel.isUnsupported(werr) { ew("bic: build with --arch amd64 for an x86-64 executable, or use bic run, which interprets it\n"); }
@@ -552,84 +396,6 @@ fn absDir(view str d) : str {
     let wd = os.env("PWD") ?? ".";
     if d == "." { return wd; }
     "{wd}/{d}"
-}
-
-// writeExe compiles the IR module to a native executable for the target
-// OS and architecture (Go's writeExe); it returns an error or "".
-fn writeExe(ref ir.Module m, view str path, view Profile p, view str target, view str arch, bool gui, view app.AppFlags af) : str {
-    var opts = backend.defaultOptions();
-    opts.optLevel = p.level;
-    opts.size = p.size;
-    opts.framePointer = framePointers(p);
-    opts.debugInfo = p.g;
-    opts.os = target;
-    opts.arch = arch;
-    opts.name = baseName(path);
-    opts.gui = gui;
-    opts.compDir = os.env("PWD") ?? "";
-    var err = "";
-    var hasBundle = false;
-    var bnd = app.appBundle(app.noAppFlags(), "", ref err);
-    err = "";
-    if target == "windows" {
-        opts.resources = app.winResources(af, path, gui, ref err);
-        if err != "" { return err; }
-    } else if target == "darwin" && af.app {
-        bnd = app.appBundle(af, path, ref err);
-        if err != "" { return err; }
-        hasBundle = true;
-        opts.name = bnd.executable;
-    }
-    // with debug information, a Windows executable's PDB goes beside it
-    var pdbPath = path;
-    let dot = lastDotOf(path);
-    if dot >= 0 { pdbPath = path.sub(0, dot); }
-    pdbPath = "{pdbPath}.pdb";
-    opts.pdbName = absPath(pdbPath);
-    var img = List<u8>();
-    var pdb = List<u8>();
-    if arch == "arm64" {
-        img = arm64_emit.compileARM64(ref m, opts, ref err);
-        if err != "" { return err; }
-    } else {
-        let r = backend.compileDebug(ref m, opts);
-        img = r.img;
-        pdb = r.pdb;
-    }
-    if pdb.len() > 0 {
-        if fs.writeBytes(pdbPath, pdb).isErr() { return "open {pdbPath}: cannot write"; }
-    }
-    if hasBundle {
-        let e = app.writeBundle(img, path, bnd);
-        if e != "" { return e; }
-    } else {
-        if fs.writeBytes(path, img).isErr() { return "open {path}: cannot write"; }
-        compat.setExecutable(path);
-    }
-    if af.signIdentity != "" {
-        let e = app.codesign(path, af.signIdentity);
-        if e != "" { return e; }
-    }
-    ""
-}
-
-// lastDotOf is the index of the extension's dot in a path's last element
-// (-1 for none).
-fn lastDotOf(view str p) : int {
-    var i = p.len() - 1;
-    while i >= 0 {
-        let c = p.byteAt(i);
-        if c == u8(46) { return i; }
-        if c == u8(47) { return -1; }
-        i -= 1;
-    }
-    -1
-}
-
-fn absPath(view str p) : str {
-    if p.startsWith("/") { return "{p}"; }
-    let wd = os.env("PWD") ?? ".";
-    checker.cleanPath("{wd}/{p}")
 }
 
 extern c fn getpid() : i32;
