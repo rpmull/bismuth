@@ -166,7 +166,7 @@ fn tests() : List<str> {
             "TestSelfHost", "TestSelfHostExpectations",
             "TestSqliteNoLib", "TestSqliteCrossBuilds",
             "TestWindowsImages", "TestMacImages", "TestWindowPrograms", "TestARM64LinuxImages",
-            "TestTLS", "TestTLSCrossBuilds"] {
+            "TestTLS", "TestTLSCrossBuilds", "TestQUICInterop"] {
         ref l.push(n);
     }
     l
@@ -180,6 +180,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }
     else if name == "TestTLS" { rt_misc.testTLS(ref c, ref t); }
     else if name == "TestTLSCrossBuilds" { rt_misc.testTLSCrossBuilds(ref c, ref t); }
+    else if name == "TestQUICInterop" { rt_misc.testQUICInterop(ref c, ref t); }
     else if name == "TestCStructCallbacks" { rt_cabi.testCStructCallbacks(ref c, ref t); }
     else if name == "TestWin64StructABI" { rt_cabi.testWin64StructABI(ref c, ref t); }
     else if name == "TestWindowsRunPrograms" { rt_cabi.testWindowsRunPrograms(ref c, ref t); }

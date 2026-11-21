@@ -1,5 +1,6 @@
 // rt_misc: arenas (tests/arena_test.go), SQLite without its library
-// (sqlite_test.go) and TLS over loopback (tls_test.go).
+// (sqlite_test.go), TLS over loopback (tls_test.go) and QUIC against
+// aioquic.
 
 import std.os;
 import rt;
@@ -213,4 +214,27 @@ fn testTLSCrossBuilds(ref rt.Ctx c, ref rt.T t) {
         }
         if rt.crossBuild(ref c, ref t, p, "linux", "arm64") == null { return; }
     }
+}
+
+// ---------------------------------------------------------------- QUIC
+
+// quic/interop.bi runs std.net.quic against aioquic, a Python QUIC
+// implementation, both ways, when BI_AIOQUIC_PYTHON (or python3) imports
+// it; it prints "skip: ..." without one.
+fn testQUICInterop(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code (threads and sockets)");
+        return;
+    }
+    let r = rt.bicRun(c, "{c.tests}/quic", [], "interop.bi", [], List<str>());
+    if !r.ok() {
+        ref t.fatal("interop.bi: {r.status()}\n{r.out}");
+        return;
+    }
+    if r.out.startsWith("skip:") {
+        ref t.skip(r.out.trim());
+        return;
+    }
+    let want = rt.readText("{c.tests}/quic/interop.out") ?? "";
+    if r.out != want { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
 }
