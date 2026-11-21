@@ -57,6 +57,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
+| `std.net.quic` | QUIC v1 (RFC 9000, 9001, 9002) with datagrams (RFC 9221), in Bismuth on `std.net.tls`: `connect(addr, ClientConfig { tls, transport }) : Connection`, `listen(addr, ServerConfig { tls, transport, retry, maxConnections }) : Endpoint`, `endpoint(addr)`; `Endpoint.connect` `accept(timeout)` `port` `localAddr` `connectionCount`; `Connection.openStream` `openUniStream` `acceptStream` `acceptUniStream` `sendDatagram` `recvDatagram` `maxDatagramSize` `close(code, reason)` `closed` `isClosed` `remoteAddr` `alpn` `info` `stats` `keyUpdate`; `Stream.read` `readAll` `readExact` `readText` `write` `writeAll` `writeText` `finish` `flush` `reset(code)` `stopSending(code)` `setReadTimeout` `setWriteTimeout`; `Options { idleTimeout, keepAlive, handshakeTimeout, maxStreamsBidi, maxStreamsUni, streamWindow, connectionWindow, sendBuffer, maxDatagramSize, datagramQueue, mtuDiscovery }`, `QuicError`; see [QUIC](#quic) |
+| `std.net.http3` | HTTP/3 (RFC 9114) with QPACK (RFC 9204) and WebTransport: client `connect(addr, ClientConfig { tls, transport, http })` → `Client` (`send` `get` `post` `open` → `Exchange` with `write` `writeText` `finish` `response` `read` `readAll` `cancel`; `webtransport(path)`), server `Server.new(fn(ref ServerRequest))` / `Server.routes(http.Server)` with `webtransport(pattern, fn(Session))`, `listen(addr, ServerConfig)`, `serve(endpoint)`; `ServerRequest` (`head`, `read` `readAll` `respond` `write` `finish` `send`); `Session` (`acceptStream` `acceptUniStream` `openStream` `openUniStream` `sendDatagram` `recvDatagram` `close`); `Options { qpackTableCapacity, maxFieldSectionSize, webtransport, maxBodyBytes }`, `H3Error`; QPACK's `encodeFields`, `Decoder`, `huffmanEncode`/`huffmanDecode`; see [HTTP/3](#http3-and-webtransport) |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
@@ -1196,7 +1198,12 @@ ECDHE-ECDSA and ECDHE-RSA and AES-GCM or ChaCha20-Poly1305 (RFC 5289 and
 Ed25519, ECDSA with P-256 and P-384, RSA-PSS (rsae, SHA-256/384/512) and,
 for TLS 1.2 and certificates, RSA PKCS#1 v1.5; made: Ed25519, ECDSA P-256
 and RSA-PSS (and PKCS#1 v1.5 for TLS 1.2 peers that ask for it).
-Renegotiation is refused with a no_renegotiation warning. Not supported:
+The same handshake runs over QUIC (RFC 9001) for `std.net.quic`:
+`quicClientHandshake` and `quicServerHandshake` on a `Conn` made by
+`quicConn` with `QuicHooks` move handshake messages through CRYPTO frames
+and hand each traffic secret to the connection, with
+quic_transport_parameters, required ALPN, and no middlebox compatibility
+mode. Renegotiation is refused with a no_renegotiation warning. Not supported:
 session tickets and resumption (a client ignores NewSessionTicket, a
 server issues none and skips the 0-RTT data a client sends with another
 server's ticket, as RFC 8446 4.2.10 says), 0-RTT, TLS 1.1 and older, RSA key exchange, DHE and
@@ -1218,6 +1225,133 @@ Tested against RFC 8448's traces (the key schedule, record protection,
 CertificateVerify and Finished byte for byte, and the client run against
 the traces' server records), against `openssl s_client` and
 `openssl s_server`, and over loopback in every combination above.
+
+### QUIC
+
+`std.net.quic` is QUIC version 1 (RFC 9000, RFC 9001, RFC 9002) with
+unreliable datagrams (RFC 9221), client and server, written in Bismuth
+over net's UDP sockets with `std.net.tls` doing the TLS 1.3 handshake
+in CRYPTO frames, as quinn does in Rust: no library is loaded. An
+`Endpoint` is a UDP socket and the task that receives its datagrams,
+routes them to connections by connection ID and runs their timers; a
+client endpoint can make many connections and a server one accepts them.
+Calls wait like a socket's: they are cancellable and take timeouts.
+
+```bismuth
+import std.net.quic;
+import std.net.tls;
+
+let c = await quic.connect("example.com:4433", { tls: { alpn: ["echo"] } })?;
+let s = await c.openStream()?;
+await s.writeAll("hello".bytes())?;
+await s.finish()?;
+let reply = await s.readAll()?;
+c.sendDatagram(state.bytes())?;                        // unreliable, never sent twice
+
+let ep = quic.listen(":4433", { tls: tls.ServerConfig.new({ certs: [ck], alpn: ["echo"] })?, retry: true })?;
+loop {
+    let conn = await ep.accept()?;
+    spawn serveConnection(conn);                        // acceptStream, acceptUniStream, recvDatagram ...
+}
+```
+
+| Item | What |
+|---|---|
+| Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols) |
+| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` `recvDatagram` `maxDatagramSize`, `close(code, reason)`, `closed()` (why it ended), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `mtu`, packets sent, received and lost, `keyUpdates`, `retried`), `keyUpdate()` |
+| `Stream` | `read(buf, max)` (0 at the end), `readAll` `readExact` `readText`, `write` `writeAll` `writeText` (waiting while the stream's send buffer is full), `finish` (FIN), `flush` (wait until the peer acknowledged everything), `reset(code)` (RESET_STREAM), `stopSending(code)` (STOP_SENDING), `setReadTimeout` `setWriteTimeout`, `id`, `isUni` |
+| `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue`, `mtuDiscovery` |
+| Errors | `QuicError`: `Timeout`, `Cancelled`, `Closed`, `IdleTimeout`, `Refused` (no common version), `ConnectionClosed(code, reason)` and `ApplicationClosed(code, reason)` (the peer's CONNECTION_CLOSE), `Transport(code, reason)` (a protocol error found here), `StreamReset(code)`, `StopSending(code)`, `StreamLimit`, `TooLarge`, `Unsupported`, `Tls(message)`, ...; `message()` names transport errors and TLS alerts |
+
+What is spoken: Initial, Handshake and 1-RTT packets with header
+protection, coalesced in datagrams and padded to 1200 bytes when they
+carry Initial packets; AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305
+(with AES or ChaCha20 header protection); version negotiation (a server
+answers versions it does not speak); Retry (`retry: true` makes clients
+prove their address with an HMAC-protected token first); transport
+parameters, checked both ways against the connection IDs seen; issued
+and retired connection IDs with stateless reset tokens (a server
+answers packets for connections it no longer has with a stateless
+reset); streams of both kinds with stream and connection flow control,
+credit given back as the application reads; ACKs (at once in the
+handshake, for out-of-order packets and probes, else every second
+packet or within a quarter of the RTT), RTT estimation, packet- and
+time-threshold loss detection, the probe timeout and NewReno
+congestion control with persistent congestion; key updates (by
+`keyUpdate()`, by the peer, and every 4 million packets); path MTU
+probing from 1200 to 1452 bytes; anti-amplification limits; idle timeout
+and keep-alives; CONNECTION_CLOSE with transport and application codes
+(and TLS alerts as CRYPTO_ERROR). A server follows a client whose
+address changes (NAT rebinding). Not supported: 0-RTT and session
+resumption, client-initiated migration, ECN, pacing, CUBIC.
+
+Each connection's state is a sans-I/O core (datagrams in, datagrams
+out, timers) behind a lock; its handshake runs on a task of its own,
+through TLS's QUIC hooks (`std.net.tls`'s `QuicHooks`). Waits sleep on
+the connection's lock and condition (`core.Sync`) in slices of 20 ms,
+checking for cancellation, as `Chan` does.
+Tested against RFC 9001 Appendix A byte for byte (both Initial packets,
+the Retry integrity tag, the ChaCha20-Poly1305 short header packet and
+its key update), RFC 9000's integer and packet number examples, over
+loopback (hundreds of streams through a limit of 100, 4 MB each way,
+datagrams, resets, key updates, idle timeout, keep-alive, Retry, version
+negotiation, failed handshakes, and a relay that drops every 11th
+datagram and reorders others), and against aioquic both ways when
+Python has it (tests/quic/interop.bi).
+
+### HTTP/3 and WebTransport
+
+`std.net.http3` is HTTP/3 (RFC 9114) on `std.net.quic`, with QPACK (RFC
+9204) and WebTransport over HTTP/3 as browsers speak it, as the h3 and
+wtransport crates are in Rust. Requests and responses are
+`std.net.http`'s `Request`, `Response` and `Headers`, and an
+`http.Server`'s routes can be served over HTTP/3 unchanged.
+
+```bismuth
+import std.net.http;
+import std.net.http3;
+
+let c = await http3.connect("example.com")?;                 // port 443; ALPN h3
+let r = await c.get("/index.html")?;
+var up = await c.open({ method: "PUT", url: "/files/a.bin" })?;   // stream a body
+await up.write(chunk)?;
+await up.finish()?;
+let resp = (ref up.response())?;
+
+var srv = http3.Server.new(handler);              // fn(ref http3.ServerRequest): read, respond, write, finish
+var srv2 = http3.Server.routes(app);              // an http.Server
+ref srv.webtransport("/live/:room", session => { ... });   // fn(http3.Session)
+spawn srv.listen(":443", { tls: cfg });           // cfg = tls.ServerConfig with alpn ["h3"]
+```
+
+| Item | What |
+|---|---|
+| Client | `connect(addr, ClientConfig { tls, transport, http })`; `Client.send(Request)` (whole bodies), `get`, `post`, `open(Request)` → `Exchange` (`write` `writeText` `finish` for the request body, `response()` for status and fields, `read` `readAll` for the body as it arrives, `cancel`), `webtransport(path, headers)` → `Session`, `connection()`, `close()`; `Request.url` is absolute (`https://...`) or a path on this server |
+| Server | `Server.new(fn(ref ServerRequest))` (streaming), `Server.routes(http.Server)` (bodies read whole, then `handle`), `webtransport(pattern, fn(Session))`, `maxRequests` per connection; `listen(addr, ServerConfig { tls, transport, http, retry, maxConnections })`, `serve(quic.Endpoint, Options)`; a cancelled server sends GOAWAY |
+| `ServerRequest` | `head` (an `http.Request`: method, `url` as sent, `path`, `query`, `headers` with `host` from `:authority`, `remote`, `version` "HTTP/3"), `read(buf, max)` `readAll`, `respond(status, headers)`, `write` `writeText` (respond 200 first if nothing was sent), `finish`, `send(Response)` (whole), `stream()` |
+| `Session` | `id` `request` (the CONNECT request with route parameters), `acceptStream` `acceptUniStream` `openStream` `openUniStream` (plain `quic.Stream`s), `sendDatagram` `recvDatagram` `maxDatagramSize`, `isClosed`, `close`; the session ends when its handler returns or its CONNECT stream does |
+| `Options` | `qpackTableCapacity` (0: the peer may not use QPACK's dynamic table), `maxFieldSectionSize`, `webtransport` (offer it: needed by a client that opens sessions; servers turn it on when they have WebTransport routes), `maxBodyBytes` |
+| QPACK | `encodeFields(fields, huffman)` (static table and Huffman only), `Decoder` (`decode(block, streamId)`, `encoderStream(bytes)`: the dynamic table, answering with the decoder stream's instructions), `huffmanEncode` `huffmanDecode`, `putInt` `getInt` |
+| Errors | `H3Error`: `QuicError(e)`, `Protocol(code, reason)` (the connection broke HTTP/3), `Message(reason)` (a malformed message; the stream is reset with H3_MESSAGE_ERROR), `Rejected(code)`, `GoAway`, `NotFound` (no WebTransport endpoint), `BadUrl`, `Unsupported` |
+
+HTTP/3: control streams with SETTINGS (unknown and reserved settings,
+frame and stream types ignored as RFC 9114 asks), GOAWAY both ways,
+QPACK encoder and decoder streams, field validation (lower-case names,
+pseudo-header fields first and once, no connection-specific fields),
+1xx responses skipped, trailers read and dropped, extended CONNECT (RFC
+9220). WebTransport: SETTINGS_ENABLE_WEBTRANSPORT and the later
+WEBTRANSPORT_MAX_SESSIONS, H3_DATAGRAM (RFC 9297 and the draft
+codepoint), `sec-webtransport-http3-draft` headers, bidirectional
+streams (0x41 and the session ID) and unidirectional ones (type 0x54)
+both ways, datagrams prefixed with the quarter stream ID; streams that
+arrive before their session's CONNECT wait for it briefly. Not
+supported: server push (no MAX_PUSH_ID is ever sent), the dynamic table
+when encoding, blocked streams, priorities (RFC 9218; the header passes
+through), CONNECT tunnels other than WebTransport (501).
+Tested against RFC 9204 Appendix B (B.1 encoded byte for byte; B.2 to
+B.5 decoded, with the decoder stream's answers), RFC 7541's Huffman and
+integer examples, over loopback, and against aioquic's HTTP/3 and
+WebTransport both ways.
 
 ## Processes
 
