@@ -110,7 +110,14 @@ fn storeMove(ref lower.Lower L, int dst, int e) {
 
 // storeMoveLocal is storeMove, but moves out of a plain local variable
 // whose scope is ending, leaving it zeroed so its drop is a no-op.
-fn storeMoveLocal(ref lower.Lower L, int dst, int e) {
+fn storeMoveLocal(ref lower.Lower L, int dst, int e) { storeMoveLocalIf(ref L, dst, e, true); }
+
+// storeMoveLocalIf moves a local declared outside the innermost scope only
+// when outer is true: a block's value that is not the function's result
+// copies such a local, which is still live after the block.
+fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
+    // a pending defer may still read an outer local, so it is copied
+    let outer = outer0 && !deferPending(L);
     var inner = e;
     while L.c.tr.kind[inner] == ast.N_PAREN && L.c.conv(inner) < 0 { inner = L.c.tr.a[inner]; }
     if L.c.tr.kind[inner] == ast.N_NAME && L.c.nSym[inner] >= 0 && L.c.syKind[L.c.nSym[inner]] == checker.S_VAR && L.c.conv(inner) < 0 && L.c.conv(e) < 0 {
@@ -118,7 +125,7 @@ fn storeMoveLocal(ref lower.Lower L, int dst, int e) {
         let t = L.c.tyOf(inner);
         if ref L.isAgg(t) && ref L.c.needsDrop(t) && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && (!L.c.syIsParam[s] || L.c.syMode[s] == ast.M_VALUE) {
             let p = L.fs.locals.get(s);
-            if p >= 0 {
+            if p >= 0 && (outer || L.fs.frames[L.fs.frames.len() - 1].aPtr.contains(p)) {
                 let sz = ref L.sizeOf(t);
                 ref L.memcpy(dst, p, sz);
                 ref L.memzero(p, sz);
@@ -451,6 +458,8 @@ fn raw(ref lower.Lower L, int e) : lower.Lval {
     }
     if k == ast.N_UNSAFE {
         let dst = valueBegin(ref L, t);
+        // the function's result: its block may move a local out
+        if L.fs.tail == e { L.fs.tail = L.c.tr.a[e]; }
         lstmt.blockInto(ref L, L.c.tr.a[e], dst);
         return valueEnd(ref L, t, dst);
     }

@@ -368,7 +368,9 @@ fn returnExpr(ref lower.Lower L, int e) {
             return;
         }
         let mk = stmtBegin(ref L);
+        L.fs.tail = unparenTail(L, e);
         lexpr.storeMoveLocal(ref L, L.fs.sret, e);
+        L.fs.tail = -1;
         stmtEnd(ref L, mk, false);
         exitTo(ref L, 0);
         ret(ref L, -1);
@@ -571,6 +573,8 @@ fn exprStmt(ref lower.Lower L, int e) {
 
 // blockInto lowers a block; if dst >= 0 its tail value is moved there.
 fn blockInto(ref lower.Lower L, int b, int dst) {
+    let isTail = L.fs.tail == b;
+    L.fs.tail = -1;
     pushFrame(ref L, lower.FR_SCOPE);
     var i = 0;
     while i < L.c.tr.count(b) {
@@ -581,7 +585,9 @@ fn blockInto(ref lower.Lower L, int b, int dst) {
     if tail >= 0 {
         if dst >= 0 && L.c.tyOf(tail) != types.K_NEVER && L.c.finalType(tail) != types.K_VOID {
             let mk = stmtBegin(ref L);
-            lexpr.storeMoveLocal(ref L, dst, tail);
+            if isTail { L.fs.tail = unparenTail(L, tail); }
+            lexpr.storeMoveLocalIf(ref L, dst, tail, isTail);
+            L.fs.tail = -1;
             stmtEnd(ref L, mk, false);
         } else {
             exprStmt(ref L, tail);
@@ -601,7 +607,16 @@ fn branchInto(ref lower.Lower L, int b, int dst) {
     blockInto(ref L, b, dst);
 }
 
+// unparenTail is e without the parentheses around it.
+fn unparenTail(view lower.Lower L, int e) : int {
+    var x = e;
+    while L.c.tr.kind[x] == ast.N_PAREN && L.c.conv(x) < 0 { x = L.c.tr.a[x]; }
+    x
+}
+
 fn ifInto(ref lower.Lower L, int v, int dst) {
+    let isTail = L.fs.tail == v;
+    L.fs.tail = -1;
     let mk = stmtBegin(ref L);
     let c = lexpr.scalar(ref L, L.c.tr.a[v]);
     stmtEnd(ref L, mk, false);
@@ -610,12 +625,16 @@ fn ifInto(ref lower.Lower L, int v, int dst) {
     let join = ref L.newBlock();
     ref L.branch(c, thenB, elseB);
     ref L.setBlock(thenB);
+    if isTail { L.fs.tail = L.c.tr.b[v]; }
     branchInto(ref L, L.c.tr.b[v], dst);
+    L.fs.tail = -1;
     ref L.jump(join);
     ref L.setBlock(elseB);
     let el = L.c.tr.c[v];
     if el >= 0 {
+        if isTail { L.fs.tail = el; }
         if L.c.tr.kind[el] == ast.N_BLOCK { branchInto(ref L, el, dst); } else if L.c.tr.kind[el] == ast.N_IF { ifInto(ref L, el, dst); }
+        L.fs.tail = -1;
     }
     ref L.jump(join);
     ref L.setBlock(join);

@@ -953,6 +953,8 @@ fn dropThunk(ref lower.Lower L, int t) : str {
 // ---------------------------------------------------------------- match
 
 fn matchInto(ref lower.Lower L, int m, int dst) {
+    let isTail = L.fs.tail == m;
+    L.fs.tail = -1;
     let x = L.c.tr.a[m];
     let st = L.c.finalType(x);
     let mk = lstmt.stmtBegin(ref L);
@@ -993,7 +995,9 @@ fn matchInto(ref lower.Lower L, int m, int dst) {
         }
         let ab = L.c.tr.a[arm];
         if L.c.tr.kind[ab] == ast.N_BLOCK {
+            if isTail { L.fs.tail = ab; }
             lstmt.branchInto(ref L, ab, dst);
+            L.fs.tail = -1;
         } else if dst >= 0 && L.c.tyOf(ab) != types.K_NEVER && L.c.finalType(ab) != types.K_VOID {
             let bm = lstmt.stmtBegin(ref L);
             lexpr.storeMove(ref L, dst, ab);
