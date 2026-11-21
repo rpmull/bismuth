@@ -459,6 +459,26 @@ impl Checker {
         sb.str()
     }
 
+    // errorCount is the number of errors formatDiags shows: an error
+    // reported twice at the same place (a constant checked at each use)
+    // counts once.
+    fn errorCount(view self) : int {
+        var seen = util.StrMap.new();
+        var n = 0;
+        var k = 0;
+        while k < self.dMsg.len() {
+            if !self.dWarn[k] {
+                let line = "{self.dFile[k]}:{self.dLine[k]}:{self.dCol[k]}: {self.dMsg[k]}";
+                if !seen.has(line) {
+                    ref seen.put(line, 1);
+                    n += 1;
+                }
+            }
+            k += 1;
+        }
+        n
+    }
+
     fn diagLess(view self, int a, int b) : bool {
         if self.dFile[a] != self.dFile[b] { return strLess(self.dFile[a], self.dFile[b]); }
         if self.dLine[a] != self.dLine[b] { return self.dLine[a] < self.dLine[b]; }

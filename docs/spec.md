@@ -111,6 +111,8 @@ let EntityId id = 7;          // ok, literal
 let u16 n = id;               // error: EntityId is not u16
 ```
 
+Arithmetic on a ranged value gives its base type (`hp - dmg` is an `int`). A compound assignment into a ranged variable (`hp -= dmg`) checks the result as it goes in and panics when it is out of range, as `Hp(x)` does; `List<Hp>.sum()` works the same way. A range such as `0..=4` is not a value: it is written where it is used, in a `for` loop, a match pattern or a slice.
+
 ### Nullable types
 
 `T?` is either a `T` or `null`. A plain `T` can never be null. See [Errors and nulls](#errors-and-nulls).

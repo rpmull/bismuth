@@ -2080,23 +2080,11 @@ impl Parser {
                     }
                 }
                 var sub = Parser { t: mem.take(toks), p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>(), errOffs: List<int>(), errMsgs: List<str>(), soft: self.soft, rel: self.nested, relLine: rl, relCol: rc };
-                // Go reports the interpolation's lexing errors at their
-                // positions in its text
+                // the interpolation's lexing errors, at their place in the
+                // source (sub positions its text as its tokens are)
                 var k2 = 0;
                 while k2 < lexOffs.len() {
-                    var rl = 0;
-                    var rc = 0;
-                    var q = 0;
-                    while q < lexOffs[k2] && q < exprText.len() {
-                        if exprText.byteAt(q) == 10 {
-                            rl += 1;
-                            rc = 0;
-                        } else {
-                            rc += 1;
-                        }
-                        q += 1;
-                    }
-                    ref self.failAt(ast.REL_POS + rl * 65536 + rc, lexMsgs[k2]);
+                    ref self.failAt(sub.offOf(lexOffs[k2]), lexMsgs[k2]);
                     k2 += 1;
                 }
                 if toks.kind.len() == 1 && !self.soft { ref self.fail("empty interpolation \{}; write \{\{}\} for literal braces"); }
