@@ -12,6 +12,7 @@
 // as in Go, so annotations are per node.
 
 import std.io.fs;
+import std.os;
 import util;
 import ast;
 import parser;
@@ -779,7 +780,7 @@ impl Checker {
     // the modules it uses.
     fn loadMain(ref self, str path, str src) : int {
         let slash = util.lastByte(path, 47);
-        self.userDir = if slash >= 0 { path.sub(0, slash) } else { "." };
+        self.userDir = absDir(if slash >= 0 { path.sub(0, slash) } else { "." });
         for pn in preludeModules() {
             let m = ref self.loadStd(pn);
             if m < 0 { continue; }
@@ -2951,4 +2952,36 @@ impl Checker {
         }
         false
     }
+}
+
+// absDir is Go's filepath.Abs of a directory: joined to the working
+// directory ($PWD, as os.Getwd prefers) and cleaned.
+fn absDir(view str dir) : str {
+    var full = "{dir}";
+    if !dir.startsWith("/") {
+        let wd = os.env("PWD") ?? "";
+        if wd == "" { return dir; }
+        full = "{wd}/{dir}";
+    }
+    cleanPath(full)
+}
+
+// cleanPath is Go's filepath.Clean of an absolute path.
+fn cleanPath(view str p) : str {
+    var parts = List<str>();
+    for seg in p.split("/") {
+        if seg == "" || seg == "." { continue; }
+        if seg == ".." {
+            if parts.len() > 0 { ref parts.pop(); }
+            continue;
+        }
+        ref parts.push(seg);
+    }
+    if parts.len() == 0 { return "/"; }
+    var sb = StrBuf.new();
+    for seg in parts {
+        ref sb.write("/");
+        ref sb.write(seg);
+    }
+    sb.str()
 }
