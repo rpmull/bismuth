@@ -411,11 +411,19 @@ const ST_CLEANUP = 1;
 const ST_MAIN = 2;
 const ST_FINAL = 3;
 
-// stage runs per-function stage st on f, then drops the values it
-// deleted from the function's tables.
+// stage runs per-function stage st on f, then drops the values, blocks
+// and call signatures it deleted from the function's tables.
 fn stage(view Ctx c, ref ir.Func f, int st) {
     stageOnly(c, ref f, st);
+    shrink(ref f);
+}
+
+// shrink drops what f's passes deleted from its tables (renumber,
+// renumberBlocks, dropSigs).
+fn shrink(ref ir.Func f) {
     renumber(ref f);
+    renumberBlocks(ref f);
+    dropSigs(ref f);
 }
 
 fn stageOnly(view Ctx c, ref ir.Func f, int st) {
@@ -520,6 +528,7 @@ fn eachFunc(ref Ctx c, int st) {
                 }
             }
             f.devirted = false;
+            shrink(ref f);
             if f.punned {
                 f.punned = false;
                 ref c.markPunning(f.name);
@@ -831,8 +840,9 @@ fn renumber(ref ir.Func f) {
             }
         }
     }
-    // not worth rebuilding the tables for a quarter or less
-    if (n - live) * 4 <= n { return; }
+    // even a few dead values are worth dropping: each keeps its argument
+    // list, and the tables are rebuilt in one linear pass
+    if live == n { return; }
     for v in f.paramValues { markKept(ref keep, ref work, v); }
     for v in f.dbgVal { markKept(ref keep, ref work, v); }
     for v in f.dvSlot { markKept(ref keep, ref work, v); }
@@ -912,6 +922,104 @@ fn renumber(ref ir.Func f) {
     remapIds(ref f.paramValues, nm);
     remapIds(ref f.dbgVal, nm);
     remapIds(ref f.dvSlot, nm);
+}
+
+// renumberBlocks drops removed blocks from f's per-block tables and
+// gives the rest consecutive ids in their old order, as renumber does for
+// values: blocks are only ever added, and simplifycfg, inlining and loop
+// passes leave most of them behind (about 650 thousand block ids for 245
+// thousand blocks after optimizing bic itself). Kept are the blocks in
+// f.blocks, those a value is placed in, and, transitively, their
+// predecessors and successors.
+fn renumberBlocks(ref ir.Func f) {
+    let n = f.numBlocks();
+    if n == 0 { return; }
+    var keep = util.bools(n, false);
+    var work = List<int>();
+    for b in f.blocks { markKept(ref keep, ref work, b); }
+    if work.len() == n { return; }
+    for b in f.vBlock { markKept(ref keep, ref work, b); }
+    while work.len() > 0 {
+        let b = work[work.len() - 1];
+        ref work.truncate(work.len() - 1);
+        for s in f.bSuccs[b] { markKept(ref keep, ref work, s); }
+        for p in f.bPreds[b] { markKept(ref keep, ref work, p); }
+    }
+    var nm = util.ints(n, -1);
+    var m = 0;
+    var b = 0;
+    while b < n {
+        if keep[b] {
+            nm[b] = m;
+            m += 1;
+        }
+        b += 1;
+    }
+    var bKind = List<int>.withCapacity(m);
+    var bValues = List<List<int>>.withCapacity(m);
+    var bControls = List<List<int>>.withCapacity(m);
+    var bSuccs = List<List<int>>.withCapacity(m);
+    var bPreds = List<List<int>>.withCapacity(m);
+    var bSwitchVals = List<List<int>>.withCapacity(m);
+    var bLikely = List<int>.withCapacity(m);
+    var bPos = List<int>.withCapacity(m);
+    b = 0;
+    while b < n {
+        if keep[b] {
+            ref bKind.push(f.bKind[b]);
+            ref bValues.push(mem.take(f.bValues[b]));
+            ref bControls.push(mem.take(f.bControls[b]));
+            var ss = mem.take(f.bSuccs[b]);
+            remapIds(ref ss, nm);
+            ref bSuccs.push(mem.take(ss));
+            var ps = mem.take(f.bPreds[b]);
+            remapIds(ref ps, nm);
+            ref bPreds.push(mem.take(ps));
+            ref bSwitchVals.push(mem.take(f.bSwitchVals[b]));
+            ref bLikely.push(f.bLikely[b]);
+            ref bPos.push(f.bPos[b]);
+        }
+        b += 1;
+    }
+    f.bKind = bKind;
+    f.bValues = bValues;
+    f.bControls = bControls;
+    f.bSuccs = bSuccs;
+    f.bPreds = bPreds;
+    f.bSwitchVals = bSwitchVals;
+    f.bLikely = bLikely;
+    f.bPos = bPos;
+    remapIds(ref f.vBlock, nm);
+    remapIds(ref f.blocks, nm);
+}
+
+// dropSigs drops the call signatures no value names (lowering makes one
+// per call, and inlining copies the callee's) and renumbers the rest in
+// order.
+fn dropSigs(ref ir.Func f) {
+    let n = f.sigs.len();
+    if n == 0 { return; }
+    var keep = util.bools(n, false);
+    var m = 0;
+    for s in f.vSig {
+        if s >= 0 && !keep[s] {
+            keep[s] = true;
+            m += 1;
+        }
+    }
+    if m == n { return; }
+    var nm = util.ints(n, -1);
+    var sigs = List<ir.Sig>.withCapacity(m);
+    var s = 0;
+    while s < n {
+        if keep[s] {
+            nm[s] = sigs.len();
+            ref sigs.push(mem.take(f.sigs[s]));
+        }
+        s += 1;
+    }
+    f.sigs = sigs;
+    remapIds(ref f.vSig, nm);
 }
 
 fn markKept(ref List<bool> keep, ref List<int> work, int v) {
