@@ -9,6 +9,7 @@ import checker;
 import sbuild;
 import lower;
 import bindgen;
+import dlls;
 import stdpack;
 import version;
 import mir.ir;
@@ -448,6 +449,16 @@ fn main() {
             exe = "{tmpDir}/{exeName(file, target)}";
         }
         writeExe(ref m, exe, prof, target, arch, gui);
+        if target == "windows" && hostOS() == "windows" {
+            var extra = List<str>();
+            ref extra.push(dirName(file));
+            let miss = dlls.missingDLLs(exe, extra);
+            if miss.len() > 0 {
+                ew("bic: {baseName(file)} needs {checker.joinStrs(miss, ", ")}, which isn't beside {baseName(file)} or on PATH\n");
+                ew(dlls.dllHelp(miss, file, file));
+                os.exit(1);
+            }
+        }
         var argvRun = List<str>();
         ref argvRun.push(exe);
         var k = 1;
@@ -480,6 +491,14 @@ fn main() {
         if exe == "" { exe = exeName(file, target); }
         writeExe(ref m, exe, prof, target, arch, gui);
         if timing { phase("backend", t0); }
+        // built, but Windows would stop it at start with a dialog: said here instead
+        if target == "windows" && hostOS() == "windows" {
+            let miss = dlls.missingDLLs(exe, List<str>());
+            if miss.len() > 0 {
+                ew("bic: note: {baseName(exe)} needs {checker.joinStrs(miss, ", ")} to start, and it isn't beside it or on PATH\n");
+                ew(dlls.dllHelp(miss, exe, file));
+            }
+        }
         return;
     }
     ew("unknown command \"{cmd}\"\n{USAGE}");
