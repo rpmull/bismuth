@@ -6,6 +6,7 @@
 // current, and the value and block helpers add to it. Values and blocks
 // are the ids of mir/ir.bi.
 
+import minstall.osys;
 import tests.t;
 import util;
 import mir.ir;
@@ -22,16 +23,23 @@ import std.os.process;
 
 // ---------------------------------------------------------------- host
 
-// testArch is the architecture run compiles for: BIC_ARCH, else "" (x86-64;
-// these tests are built for an x86-64 host).
-fn testArch() : str { os.env("BIC_ARCH") ?? "" }
+// testArch is the architecture run compiles for: BIC_ARCH=arm64 runs the
+// backend tests against the AArch64 backend (natively on arm64 Linux, or
+// under qemu-aarch64), and TestARM64 sets it for its subtests. On arm64
+// Linux it is arm64 unless BIC_ARCH says otherwise.
+fn testArch() : str {
+    let a = os.env("BIC_ARCH") ?? "";
+    if a != "" { return a; }
+    if hostOS() == "linux" && osys.hostArch() == "arm64" { return "arm64"; }
+    ""
+}
 
 // nativeHost reports whether this machine runs Linux executables of the
-// architecture directly (this program runs on x86-64 Linux).
+// architecture directly.
 fn nativeHost(view str arch0) : bool {
     var arch = arch0;
     if arch == "" { arch = "amd64"; }
-    hostOS() == "linux" && arch == "amd64"
+    hostOS() == "linux" && arch == osys.hostArch()
 }
 
 // hostOS is runtime.GOOS (as driver.bi's).

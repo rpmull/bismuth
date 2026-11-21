@@ -1,6 +1,7 @@
 // x86_asm: compiler/x86/x86_test.go. The encoders are checked against GNU
 // as (Intel syntax) where it assembles x86-64 code.
 
+import minstall.osys;
 import tests.t;
 import tests.be_help as h;
 import mx86.x86;
@@ -314,7 +315,7 @@ fn cases() : Cases {
 
 // haveGNUAs: GNU as for x86-64 (the host's as targets its own CPU, and
 // this program runs on x86-64).
-fn haveGNUAs() : bool { h.lookPath("as") != "" }
+fn haveGNUAs() : bool { h.lookPath("as") != "" && osys.hostArch() == "amd64" }
 
 fn TestEncodingsAgainstGNUAs(ref t.T tt) {
     if !haveGNUAs() {
