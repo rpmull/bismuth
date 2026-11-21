@@ -418,7 +418,7 @@ exhaustive: missing [Spectator]`). Arms can match literals, ranges
 body can be a block: `Err(e) => { log(e); 0 },`.
 
 Pattern matching stays deliberately small: patterns appear in `match`, and
-`let (a, b) = pair;` unpacks tuples. There's no nested destructuring in
+`let (a, b) = pair;` unpacks tuples, and `for (k, v) in pairs` unpacks each element. There's no nested destructuring in
 parameters.
 
 ## Control flow
