@@ -3,7 +3,7 @@
 // so it builds for every target without a C compiler, and each image
 // imports the target's file for the library. Static C code: an archive
 // and objects built here with cc and linked into the program
-// (tests/static).
+// (tests/static), and OpenH264 built by bic (tests/h264).
 
 import std.os;
 import std.io.fs;
@@ -247,4 +247,20 @@ fn testStaticNotPIC(ref rt.Ctx c, ref rt.T t) {
         return;
     }
     if !r.out.contains("stderr") || !r.out.contains("-fPIC") { ref t.errorf("the error does not name stderr and -fPIC:\n{r.out}"); }
+}
+
+// std.media.h264: bic builds OpenH264 (C++) from third_party/openh264 and
+// links it in, with no libstdc++ or libopenh264 at run time.
+fn testOpenH264(ref rt.Ctx c, ref rt.T t) {
+    if staticCC(c, ref t) == null { return; }
+    let cxx = os.env("CXX") ?? "";
+    if rt.lookPath(cxx != "" ? cxx : "c++") == null {
+        ref t.skip("no C++ compiler");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    let exe = "{dir}/encode";
+    if !rt.build(c, ref t, [], "{c.tests}/h264/encode.bi", exe) { return; }
+    runExpect(ref t, exe, dir, "{c.tests}/h264/encode.out");
+    onlySystemLibs(ref t, exe);
 }

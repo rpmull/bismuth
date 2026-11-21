@@ -59,6 +59,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time, or built into the program with `useBundled()`: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
+| `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
@@ -1232,4 +1233,35 @@ SQL with `?` parameters rather than interpolation so one text is reused
 
 Not supported yet: user-defined SQL functions, the backup and incremental
 blob APIs, and `sqlite3_interrupt`.
+
+## h264
+
+`import std.media.h264;` encodes video with OpenH264, Cisco's H.264
+encoder, built into the program: using `Encoder` is what makes bic compile
+`third_party/openh264` (2.7.0, C++ without its assembly) with the build
+machine's C++ compiler, once (cached), and link it statically. No
+`libopenh264` and no `libstdc++` are needed where the program runs. Linux
+only so far (x86-64 and arm64): elsewhere `Encoder.new` returns
+`H264Error` with code `UNAVAILABLE` and `available()` is false.
+
+```bismuth
+import std.media.h264;
+
+let enc = h264.Encoder.new({ width: 1280, height: 720, fps: 30.0, bitrate: 2_000_000, keyInterval: 60 })?;
+let f = enc.encode(i420, ms)?;     // Frame: data (Annex B), key, skipped
+if f.key { /* starts with SPS and PPS */ }
+enc.forceKey();                    // the next frame is an IDR frame
+```
+
+| Item | What |
+|---|---|
+| `Encoder.new(Options)` | `Options { width, height, fps = 30.0, bitrate = 1000000, screen = false, keyInterval = 0 }`: even width and height, bit-rate control, camera or screen content (`screen`), an IDR frame every `keyInterval` frames (0: the first only). Copies share the encoder, destroyed with the last |
+| `encode(i420, ms)` | a frame of I420 bytes (Y, then U and V at half size: `width*height*3/2`) with its time stamp; returns `Frame { data, key, skipped }`, `data` the NAL units with start codes, empty when the rate control skips the frame |
+| `forceKey()` | make the next frame an IDR frame |
+| `H264Error` | `code` (OpenH264's, or `UNAVAILABLE`, `INVALID`), `message` |
+
+The binding calls OpenH264's C API (`WelsCreateSVCEncoder`, then the
+`ISVCEncoder` methods through its vtable, as `std.interop.com` does) and
+quiets its log. Not yet: the decoder, `SEncParamExt` (spatial layers,
+slices, profiles), and Windows and macOS.
 
