@@ -476,6 +476,7 @@ fn httpErrText(view http.HttpError e) : str {
         Cancelled => "context canceled",
         TooManyRedirects(u) => "stopped after 10 redirects",
         Tls(m) => "tls: {m}",
+        TooLarge => "response body too large",
     }
 }
 
