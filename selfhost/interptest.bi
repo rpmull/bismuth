@@ -1,10 +1,14 @@
 // interptest: checks and lowers a program, optionally optimizes it, and
 // runs its main in the IR interpreter as `bic run --interp` does (a
 // development driver). interptest FILE [-O0|-O1|-O2|-O3|-Os]
+//
+// interptest --ir FILE FN ARG... parses IR text and runs FN with integer
+// arguments (Go's Module.Interp), printing the result, stdout and error.
 import checker;
 import sbuild;
 import lower;
 import mir.interp;
+import mir.parse as irparse;
 import mopt.opt;
 import ast;
 import std.io.fs;
@@ -12,6 +16,18 @@ import std.os;
 
 fn main() {
     let args = os.args();
+    if args[1] == "--ir" {
+        let m = irparse.parseModule(fs.readText(args[2]).or(""));
+        var xs = List<int>();
+        var k = 4;
+        while k < args.len() {
+            ref xs.push(args[k].parseInt().or(0));
+            k += 1;
+        }
+        let res = interp.interp(m, args[3], xs);
+        printRaw("r={res.r}\nout={res.out}\nerr={res.err}\n");
+        return;
+    }
     let path = args[1];
     var level = 0;
     var size = false;
