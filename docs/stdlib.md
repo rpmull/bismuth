@@ -76,6 +76,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` `image` `sampler` `shader` `pipeline` `pipelineWith` `bindings`, with `update` `updateImage` `readImage` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth })` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed`; `bytes(list)`, `rgb` `rgba`, `stats`; built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
+| `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
@@ -881,6 +882,101 @@ Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
 and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
+
+## vt
+
+`import std.term.vt;` emulates a terminal without showing it: feed it what
+a program writes to its terminal (a pty's output) and it keeps the screen
+as xterm would, for a server that shares terminals, records them or answers
+"what is on the screen". It covers what the Rust `vt100` crate does, with
+DSR replies, DEC line drawing and a scrollback ring added.
+
+```bismuth
+var term = vt.Parser.new(24, 80, 1000);      // rows, columns, rows of scrollback
+ref term.process(bytes);                     // List<u8>, any chunking; or processStr
+print(term.screen.contents());               // the visible text
+let cell = term.screen.cell(0, 0);           // Cell?: text, style, wide
+let reply = ref term.takeReplies();          // answers to DSR, DA and size queries, for the program
+
+let shown = term.screen;                     // a copy: rows are shared until written
+ref term.process(more);
+send(term.screen.stateDiff(shown));          // what turns `shown` into the screen now
+```
+
+| Item | What |
+|---|---|
+| `Parser` | `new(rows, cols, scrollback = 0)`; `process(view List<u8>)`, `processStr(str)`, `processRaw(*u8, n)` (unsafe); `resize(rows, cols)`; `takeReplies() : str` (the bytes to write back to the program, then forgotten), `hasReplies()`; the public field `screen` |
+| `Screen`: state | `size()` `rows()` `cols()`; `cursorPosition() : (row, col)` (0-based), `wrapPending()`; `hideCursor` `alternateScreen` `applicationCursor` `applicationKeypad` `bracketedPaste` `focusReporting` `insertMode` `originMode` `autowrap` `newlineMode` `reverseVideo` `cursorStyle`; `mouseMode() : MouseMode` (`None` `Press` `PressRelease` `ButtonMotion` `AnyMotion`), `mouseEncoding() : MouseEncoding` (`Default` `Utf8` `Sgr` `Urxvt`); `scrollRegion() : (top, bottom)`; `title()` `iconName()`; `audibleBells()` `visualBells()` (counts); `pen() : Style` (what new text is written with); `tabStops()` |
+| `Screen`: text | `contents()` (rows without trailing spaces, joined by newlines except where a row wrapped into the next, trailing empty rows dropped), `rowText(row)`, `rowWrapped(row)`, `contentsBetween(r0, c0, r1, c1)` (c1 exclusive), `cell(row, col) : Cell?` |
+| `Screen`: scrollback | `scrollbackLen()` (row 0 the oldest), `scrollbackLimit()`, `setScrollbackLimit(n)`, `clearScrollback()`, `scrollbackText(i)`, `scrollbackCell(i, col)`, `scrollbackWrapped(i)`, `contentsWithScrollback()` |
+| `Screen`: output | `contentsFormatted()` (cursor visibility, cells, cursor and pen, for a fresh terminal: vt100's `contents_formatted`), `contentsDiff(prev)` (the cells that changed, the cursor and pen: `contents_diff`), `stateFormatted()` and `stateDiff(prev)` (everything: also the alternate screen with the primary one under it, scroll region, tab stops, saved cursor, modes, character sets, input modes and title), `inputModeFormatted()` `inputModeDiff(prev)`, `titleFormatted()` `titleDiff(prev)`, `bellsDiff(prev)`, `attributesFormatted()`; each returns a `str` of escape sequences |
+| `Screen`: changes | `resize(rows, cols)`, and every operation the sequences reach (`print`, `eraseDisplay`, `scrollUp`, `setPrivateMode`, ...) |
+| `Cell` | `text` (the character and its combining marks, `""` when empty), `style`, `wide`, `wideContinuation` (the right half of a wide character), `hasContents()` |
+| `Style` | `fg`, `bg` (`Color.Default`, `Color.Idx(u8)` for the 256 palette, `Color.Rgb(r, g, b)`), `bold` `dim` `italic` `underline` `blink` `inverse` `invisible` `strikethrough` |
+| `Machine` | the parser alone: `new()`, `step(u8) : Action` (`None` `Print` `Execute` `Esc` `Csi` `Osc` `DcsHook` `DcsPut` `DcsUnhook`), `again()` (step the same byte once more), `ch()` `final()` `prefix()` `paramCount()` `param(i, default)` `rawParam(i)` `isSub(i)` `intermediateCount()` `intermediate(i)` `oscData()` `state()` `inGround()` `reset()` |
+| widths | `charWidth(char) : int` (0, 1 or 2), `strWidth(str)`; `UNICODE_VERSION` |
+
+The parser is Paul Williams' DEC ANSI state machine (ground, escape, CSI
+entry/param/intermediate/ignore, OSC string, DCS entry/param/intermediate/
+passthrough/ignore, SOS/PM/APC) with xterm's additions: BEL ends an OSC
+string, `:` subparameters are kept apart from `;` parameters (`38:2::r:g:b`),
+and text is UTF-8, decoded as the WHATWG decoder does (each bad byte or
+cut-short sequence is one U+FFFD; a sequence cut by ESC or a control
+still lets that byte act). CAN and SUB cancel a sequence. Up to 32
+parameters of up to 65535 and 8 KiB of an OSC string are kept. Raw 8-bit
+C1 bytes are UTF-8 continuation bytes, as in xterm's UTF-8 mode; decoded
+U+0080-U+009F are not shown. State carries over between calls, so input
+may be split anywhere.
+
+The screen follows xterm (and xterm.js where xterm leaves room):
+
+- **Text.** Autowrap with a pending wrap: a character in the last column
+  leaves the cursor there, and the next one wraps (marking the row as
+  wrapped). Wide characters (East Asian Wide and Fullwidth, most emoji)
+  take two cells; one that would start in the last column wraps whole,
+  or without autowrap is dropped. Combining marks, ZWJ and variation
+  selectors (width 0) join the character before the cursor. Widths are
+  wcwidth's rules over Unicode 15.1 (`tools/genwidth.py` regenerates
+  `width.bi`). Overwriting half of a wide character clears the other half.
+  `ESC ( 0` / `ESC ) 0` with SI/SO select DEC line drawing.
+- **Sequences.** CUU CUD CUF CUB CNL CPL CHA HPA HPR CUP HVP VPA VPR CHT CBT,
+  ED (0-3, 3 clears the scrollback) EL ECH ICH DCH IL DL SU SD REP, SGR
+  (bold, dim, italic, underline including `4:x`, blink, inverse, invisible,
+  strikethrough, 16/256/truecolor in `;` and `:` forms), DECSTBM, SM/RM (4
+  insert, 20 newline), DECSET/DECRST 1 5 6 7 9 25 47 66 1000 1002 1003 1004
+  1005 1006 1015 1047 1048 1049 2004, DECSC/DECRC (per buffer, as xterm)
+  and `CSI s`/`CSI u`, DECSTR, RIS, DECALN, IND NEL RI HTS TBC, DECKPAM/
+  DECKPNM, DECSCUSR, OSC 0/1/2 titles, BEL and `ESC g` counted. Replies
+  are queued for `takeReplies`: DSR 5 and 6 (`?6` too), DA1, DA2 and
+  `CSI 18 t`. Other sequences are parsed and ignored.
+- **Edges.** At a pending wrap EL 0, ECH, ICH and DCH change nothing (as
+  in xterm.js, tmux and vt100). IL and DL do nothing outside the scroll
+  region; inside it they move the cursor to column 0. Rows scrolled off the top of
+  a whole-screen region of the primary buffer go to the scrollback; the
+  alternate screen keeps none.
+- **Resize** keeps the contents without reflowing them: rows are cut or
+  padded on the right and rows dropped or added at the bottom, except
+  that when the cursor's row would be cut off, rows leave from the top
+  (into the scrollback) so the cursor keeps its text. A whole-screen scroll
+  region stays whole; another is clamped.
+
+The `*Formatted` outputs are for a fresh terminal of the same size. A wrapped row is drawn through
+the margin so the terminal wraps it too and knows the rows are one line,
+and a pending wrap is recreated by writing the last column again; both
+may turn an empty cell into a space. Background colors are erased with
+ECH and EL (background color erase, as xterm and most terminals do).
+The `*Diff` outputs expect a terminal in `prev`'s state and change only
+what differs: unchanged rows are skipped by identity (a copy shares its
+rows) before any cell is compared, and an unchanged screen gives `""`.
+`stateDiff` redraws everything after a resize or a switch of buffers.
+
+Performance: rows are contiguous arrays of 16-byte cells in one block
+each, printable ASCII is copied a run at a time, scrolling moves row
+handles, and rows leaving a full scrollback are reused for the new ones,
+so feeding output allocates nothing per byte. 10 MB of text with a
+256-color SGR every few words takes about 100 ms, plain text about 40 ms
+(x86-64). Copying a `Screen` counts its rows and shares its scrollback,
+whose chunks of 64 rows are copied only when written.
 
 ## Compiler intrinsics
 
