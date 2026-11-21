@@ -967,7 +967,7 @@ impl Lower {
         ref self.drainQueues();
         ref self.markThreadedIfExported();
         ref self.m.libs.push("libm.so.6");
-        for l in self.c.links { ref self.m.libs.push(self.c.tr.s[l]); }
+        for l in self.c.links { ref self.m.libs.push(l); }
     }
 
     fn drainQueues(ref self) {

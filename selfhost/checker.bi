@@ -109,6 +109,8 @@ struct Checker {
     bool debug;
     str stdDir;
     str userDir;
+    str cc;                 // the C compiler import c runs ("": $CC, else cc)
+    List<str> includes;     // extra include directories for import c
 
     // modules
     List<str> mName;
@@ -119,6 +121,7 @@ struct Checker {
     List<bool> mPrelude;
     List<List<int>> mImpls;
     List<List<int>> mCImports;
+    cimport.CState cst;     // the C modules (Go's CMods) and their symbols
     util.StrMap mods;
     int main;
 
@@ -235,7 +238,7 @@ struct Checker {
     List<int> spawns;
     List<int> lambdas;
     List<int> parFors;
-    List<int> links;
+    List<str> links;
     List<int> structList;
     List<int> enumList;
     util.IntMap serdeDefaults;
@@ -292,9 +295,9 @@ fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
     var c = Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
-        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, userDir: ".",
+        target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, userDir: ".", cc: "", includes: List<str>(),
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
-        mImpls: List<List<int>>(), mCImports: List<List<int>>(), mods: util.StrMap.new(), main: -1,
+        mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
         scParent: List<int>(), scSyms: List<util.StrMap>(), scPaths: List<util.StrMap>(), scHasPaths: List<bool>(), universe: 0, prelude: 0,
         syName: List<str>(), syKind: List<int>(), syType: List<int>(), syMutable: List<bool>(), syIsParam: List<bool>(), syMode: List<int>(),
         syCtx: List<int>(), syPos: List<int>(), syConst: List<int>(), syConstDecl: List<int>(), syUntyped: List<bool>(), syFn: List<int>(),
@@ -313,7 +316,7 @@ fn newChecker(ast.Ast tr, str stdDir, str target) : Checker {
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, symID: 0, lastAlign: 1, lastRet: 0,
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
-        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<int>(),
+        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
