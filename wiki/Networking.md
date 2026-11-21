@@ -246,13 +246,9 @@ message size. The handshake's SHA-1 and base64 are in `std.crypto` and
 
 ## TLS
 
-TLS uses **OpenSSL, loaded at run time** the first time you use it:
-`libssl.so.3` (or `.1.1`) on Linux, Homebrew's or MacPorts'
-`libssl.3.dylib` on macOS, `libssl-3-x64.dll` on Windows.
-`BISMUTH_LIBSSL` and `BISMUTH_LIBCRYPTO` point at other files. Without
-OpenSSL, TLS calls return `NetError.Unsupported` and everything else keeps
-working, so a program that only *sometimes* needs TLS still starts
-everywhere.
+TLS 1.3 and 1.2 are **written in Bismuth**, client and server, on
+`std.crypto` and `std.crypto.x509`: no OpenSSL is loaded, so the same
+program works on every machine, with no library to install.
 
 ```bismuth
 let s = await net.tls.connect("example.com:443")?;      // a net.Stream, encrypted
@@ -260,18 +256,29 @@ await s.writeText("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\
 print(await s.readLine()?);
 ```
 
-- `tls.connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout })`
+- `tls.connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, timeout })`
 - `tls.client(stream, host, opts)` upgrades a connected stream (STARTTLS-style).
-- `tls.serverConfig(certFile, keyFile)` then `cfg.accept(stream)` for
-  servers, or `app.serveTls(listener, cfg)` for HTTPS.
-- `tls.available()` and `tls.version()` report what was loaded.
+- `tls.serverConfig(certFile, keyFile)` (or `serverConfigPem`, or
+  `ServerConfig.new({ certs, resolve, alpn, clientAuth, clientRoots })`)
+  then `cfg.accept(stream)` for servers, or `app.serveTls(listener, cfg)`
+  for HTTPS. `cfg.setCertificate(...)` swaps in a renewed certificate
+  without a restart; several `certs` are picked by the client's SNI name.
+- `tls.info(stream)` tells the version, cipher suite, ALPN protocol and
+  the peer's certificates.
 
-Clients verify the certificate chain against the system CA store (honouring
-`SSL_CERT_FILE` and `SSL_CERT_DIR`) and the host name, with TLS 1.2 at
-least. **On Windows**, OpenSSL has no CA store of its own: pass `caFile` or
-set `SSL_CERT_FILE` (a Windows CA store integration is on the
-[Roadmap](Roadmap.md)). An x86-64 program on Apple Silicon needs an x86-64
-OpenSSL (Intel Homebrew in `/usr/local`).
+Clients verify the certificate chain against the operating system's trust
+store (the Linux CA bundle, the macOS keychain's anchors, the Windows ROOT
+store; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it) and the host name or
+IP address. `tls.Verifier.pinned([spkiSha256])` trusts a known key instead,
+for machines with self-signed certificates:
+
+```bismuth
+let peer = await tls.connect("mesh-7:8443", { verifier: tls.Verifier.pinned([pin]) })?;
+```
+
+Certificates for tests and private CAs can be made in code with
+`std.crypto.x509` (`selfSigned`, `issue`, `csr`); see the
+[reference](../docs/stdlib.md#tls) for everything TLS supports.
 
 ## Byte streams, datagrams and DNS
 

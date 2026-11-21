@@ -130,11 +130,11 @@ Put `libfoo.so` / `foo.dll` / `libfoo.dylib` beside the executable (or
 beside the `.bi` file for `bic run`). Linux executables search their own
 directory first (RUNPATH `$ORIGIN`).
 
-**TLS calls return `Unsupported`.**
-OpenSSL isn't installed where the program runs. Install OpenSSL 3 (or 1.1),
-or point `BISMUTH_LIBSSL` and `BISMUTH_LIBCRYPTO` at the libraries. On
-Windows, also give `caFile` or set `SSL_CERT_FILE`, since OpenSSL there has
-no CA store.
+**TLS fails with "certificate verify failed: unknown issuer".**
+The server's certificate does not chain to a CA the system trusts (a
+private CA, or a self-signed certificate). Give the CA with `caFile` or
+`roots`, or pin the server's key with `tls.Verifier.pinned`. TLS itself
+needs no library: it is written in Bismuth.
 
 **`gfx.open` fails with `Unavailable`.**
 The GPU driver or API isn't present (no Vulkan loader on Linux, for

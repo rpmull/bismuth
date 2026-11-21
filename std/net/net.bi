@@ -917,7 +917,7 @@ struct SockBox {
     *u8 rbuf;       // RBUF_SIZE bytes of read-ahead, allocated on first use
     int rpos;
     int rlen;
-    *u8 ssl;        // the OpenSSL SSL* once TLS is on (net.tls), else null
+    *u8 ssl;        // net.tls's connection once TLS is on, else null
 }
 
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
@@ -1211,9 +1211,13 @@ impl Stream {
 
     fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
-    // attachSsl makes the stream speak TLS through an established OpenSSL
-    // session (net.tls does this after the handshake); the stream frees it.
+    // attachSsl makes the stream speak TLS through an established
+    // connection (net.tls does this after the handshake); the stream frees
+    // it.
     unsafe fn attachSsl(view self, *u8 ssl) { self.b[0].ssl = ssl; }
+
+    // sslHandle is net.tls's connection, or null without TLS.
+    unsafe fn sslHandle(view self) : *u8 { self.b[0].ssl }
 
     fn clone(view self) : Stream unsafe {
         boxRetain(self.b);

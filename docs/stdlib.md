@@ -55,7 +55,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
-| `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
+| `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `send(Request { method, url, headers, body, timeout, maxRedirects, tlsOptions, proxy })`; `Client.new()` (keep-alive) with the same methods; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `any` `websocket`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `form`), `Response` (`status` `reason` `body` `fields` `header`; `Response.text/html/json/new/redirect`, `withHeader`), `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth` |
 | `std.net.ws` | WebSocket (RFC 6455): `connect(url, Options) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `recv() : Message` `ping` `close(code, reason)`; servers through `http.Server.websocket` |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
@@ -1113,20 +1113,6 @@ or when the last copy goes away. Listening on an empty host (`":8080"`)
 takes IPv6 and IPv4 on one socket where the system allows it; addresses of
 IPv4 peers on such a socket read as plain IPv4.
 
-**TLS** loads OpenSSL when it is first used: `libssl.so.3` (or `.1.1`) on
-Linux, Homebrew's or MacPorts' `libssl.3.dylib` on macOS, and
-`libssl-3-x64.dll` (or `-1_1-`) on Windows; `BISMUTH_LIBSSL` and
-`BISMUTH_LIBCRYPTO` name other files. Without one, TLS calls return
-`NetError.Unsupported` (`HttpError.Unsupported` for https) and everything
-else keeps working. Clients verify the server's chain against the system's
-CA store (`SSL_CTX_set_default_verify_paths`, which honours
-`SSL_CERT_FILE` and `SSL_CERT_DIR`) and its name (SNI and hostname checks,
-or an IP address check), with TLS 1.2 at least. Windows builds of OpenSSL
-have no CA store of their own: give `caFile` or set `SSL_CERT_FILE`. An
-x86-64 program on Apple Silicon (Rosetta 2) needs an x86-64 OpenSSL
-(Intel Homebrew in `/usr/local`). On Linux, loading OpenSSL makes the
-process ignore SIGPIPE, as OpenSSL writes to sockets with `write`.
-
 **HTTP**: the client sends HTTP/1.1 with `Host`, `User-Agent` and
 `Content-Length`, reads `Content-Length`, chunked and close-delimited
 bodies, skips `1xx` responses, follows `301 302 303 307 308` up to
@@ -1162,6 +1148,75 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+### TLS
+
+`std.net.tls` is TLS 1.3 (RFC 8446) and TLS 1.2 (RFC 5246), client and
+server, written in Bismuth on `std.crypto` and `std.crypto.x509`, as
+rustls is in Rust: no OpenSSL or other library is loaded, so a program is
+one self-contained binary on Linux, macOS and Windows. A TLS stream is an
+ordinary `net.Stream`; its reads and writes wait through net's waits like
+any socket's, so they are cancellable and take timeouts.
+
+```bismuth
+import std.net;
+import std.net.tls;
+
+let s = await net.tls.connect("example.com:443")?;                   // system CAs, SNI, host name check
+let s2 = await tls.connect("mesh-7:8443", { verifier: tls.Verifier.pinned([peerSpkiSha256]) })?;
+let s3 = await tls.connect("10.0.0.5:443", { caFile: "ca.pem", alpn: ["h2", "http/1.1"] })?;
+print("{tls.info(s3).version} {tls.info(s3).alpn}");
+
+let cfg = tls.ServerConfig.new({
+    certs: [tls.CertifiedKey.load("a.pem", "a.key")?, tls.CertifiedKey.load("b.pem", "b.key")?],
+    alpn: ["http/1.1"],
+})?;
+let secure = await cfg.accept(await listener.accept()?)?;
+cfg.setCertificate(tls.CertifiedKey.fromPem(renewedChain, renewedKey)?);   // later handshakes use it
+```
+
+| Item | What |
+|---|---|
+| Client | `connect(addr, opts)`, `client(stream, host, opts)`; `Options`: `verify` (false: accept anything, for tests), trust anchors from `caFile`, `caDir` and `roots` (an `x509.Roots`; any of them replaces the system's unless `systemRoots: true`), `verifier`, `serverName` (SNI and the name checked; default the host), `alpn`, a client certificate (`certFile` and `keyFile`, or `clientCert`), `minVersion` and `maxVersion` (`.Tls12`, `.Tls13`), `cipherSuites` and `groups` (to restrict them), `timeout` |
+| `Verifier` | `standard()` (the default: the chain against the anchors with `x509.verify`, purpose server auth, and the name), `pinned(spkiSha256s)` (the leaf's `Certificate.spkiSha256()` must be one of them; for mesh peers with self-signed certificates), `custom(fn(view PeerInfo) : void ! str)` (an error text rejects the peer), `none()` |
+| Server | `serverConfig(certFile, keyFile)`, `serverConfigPem(certPem, keyPem)`, `ServerConfig.new(ServerOptions)`; `ServerOptions`: `certs` (the first whose leaf is valid for the client's SNI name, else the first), `resolve` (`fn(view Hello) : CertifiedKey?`, asked first: `Hello` has `serverName`, `sigSchemes`, `alpn`), `alpn` (the server's preference wins; a client offering none of them gets `no_application_protocol`), `clientAuth` (`.None`, `.Optional`, `.Required`) with `clientRoots`, versions, suites and groups; `accept(stream, timeout)`, `update(opts)` and `setCertificate(ck)` swap the settings for later handshakes (copies of the config share them), `options()` |
+| `CertifiedKey` | a chain (leaf first) and the leaf's `crypto.PrivateKey` (Ed25519, P-256 or RSA): `new(chain, key)` (checks they match), `fromPem(chain, key)`, `load(certFile, keyFile)` |
+| After the handshake | `info(stream) : Info { version, cipherSuite, alpn, serverName, peerCertificates }`; `stream.tlsVersion()`; `keyUpdate(stream, requestPeer)` (TLS 1.3) |
+| Misc | `available()` (always true), `version()`; the protocol's numbers (`TLS_AES_128_GCM_SHA256`, `GROUP_X25519`, `SIG_ED25519`, ...) for `cipherSuites` and `groups` |
+
+What is spoken: TLS 1.3 with X25519 and P-256 key shares (a
+HelloRetryRequest either way when the peer prefers the other), the suites
+TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256 and
+TLS_AES_256_GCM_SHA384, the middlebox compatibility mode, KeyUpdate
+(also sent by itself before AES-GCM's limits), close_notify and
+record_size_limit (RFC 8449, honoured when a client asks); TLS 1.2 with
+ECDHE-ECDSA and ECDHE-RSA and AES-GCM or ChaCha20-Poly1305 (RFC 5289 and
+7905), the extended master secret (RFC 7627), renegotiation_info (RFC
+5746) and the downgrade protection of RFC 8446 4.1.3. Signatures checked:
+Ed25519, ECDSA with P-256 and P-384, RSA-PSS (rsae, SHA-256/384/512) and,
+for TLS 1.2 and certificates, RSA PKCS#1 v1.5; made: Ed25519, ECDSA P-256
+and RSA-PSS (and PKCS#1 v1.5 for TLS 1.2 peers that ask for it).
+Renegotiation is refused with a no_renegotiation warning. Not supported:
+session tickets and resumption (a client ignores NewSessionTicket, a
+server issues none), 0-RTT, TLS 1.1 and older, RSA key exchange, DHE and
+CBC suites, post-handshake client authentication. Failures are
+`NetError.Tls(message)`; a failed check sends the alert RFC 8446 asks for
+and names it ("certificate verify failed: certificate expired: CN=...",
+"the peer sent the alert unknown_ca").
+
+Records are encrypted and decrypted in place in the connection's
+buffers, and each flight's handshake messages share records. Secrets (keys, traffic
+secrets, ECDHE shares) only go through std.crypto's constant-time code.
+ChaCha20-Poly1305 is offered and chosen first because without AES
+instructions it is the fastest here. On a recent x86-64, a TLS 1.3
+handshake over loopback costs both sides together about 1.9 ms with an
+Ed25519 certificate, 2.4 ms with P-256 and 6.8 ms with RSA-2048 (RSA
+signing dominates), the same over TLS 1.2; bulk data moves at about
+240 MB/s through both ends in one process (encrypting and decrypting).
+Tested against RFC 8448's traces (the key schedule, record protection,
+CertificateVerify and Finished byte for byte, and the client run against
+the traces' server records), against `openssl s_client` and
+`openssl s_server`, and over loopback in every combination above.
 
 ## Processes
 

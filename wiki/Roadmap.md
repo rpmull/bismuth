@@ -67,7 +67,6 @@ renderer slice 2, #16, are done.)
 | **Hot reload** (`@hot`, `@hot(onReload: f)`): edit a function while the program runs, keeping state, with a migration hook when a struct's layout changes | `@hot` is accepted with a warning and compiles as a normal function |
 | `net` `codec: .json` and `tickRate` | accepted and reserved; `std.encoding.json` exists, but messages would need every type the binary codec sends (enums with data) to have a JSON form first |
 | HTTP/2, cookies, streaming request/response bodies | not yet; bodies are read whole into memory (gzip bodies are supported) |
-| A Windows CA store for TLS | pass `caFile` or set `SSL_CERT_FILE` on Windows |
 | Recovering from a panic in an HTTP handler | a handler panic is fatal |
 | A glTF loader for meshes and scenes | planned in `std.gfx.model`, beside FBX, OBJ and STL, on the JSON module |
 | Ray and swept-shape queries on `collision.AabbTree`, GJK/EPA for convex 3D shapes | not yet: query the tree with a ray's bounds, then cast against each candidate |
