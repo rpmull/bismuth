@@ -60,9 +60,35 @@ Cancellation is cooperative: blocking standard-library operations (`sleep`,
 channel receives, every socket wait) check for it and return promptly, with
 `NetError.Cancelled` for network calls.
 
-Today each task runs on its own OS thread, so spawning thousands of tasks
-at once is expensive. A server handling many connections should use the
-`http` server or one task per connection, which is what the std server does.
+Tasks are cheap: the scheduler runs them on a few threads (one per core),
+each task on a small stack of its own, so a server can keep a task per
+connection for tens of thousands of connections. A task that waits (a
+socket, `sleep`, a channel, a lock, another task) gives its thread to other
+tasks until it can go on. A task that blocks its thread instead, in a long
+computation or a blocking C call, is noticed after 10 ms and the waiting
+work moves to another thread; wrap calls known to block in
+`blocking(() => ...)` to hand the thread over at once. `yieldNow()` lets
+other tasks run in the middle of a long loop.
+
+### Channels, locks and waiting for several tasks
+
+```bismuth
+let jobs = Chan<str>.new(16);              // bounded: send waits when full
+let results = Chan<int>.unbounded();       // send never waits
+for w in 0..4 { spawn worker(jobs.clone(), results.sender()); }
+// ... send the jobs, then:
+jobs.close();
+for r in results { print(r); }             // ends when every Sender is gone
+```
+
+- `Chan<T>`: `send`, `recv` (null once closed and empty), `trySend`,
+  `tryRecv`, `sendTimeout`, `recvTimeout`, `close`, `isClosed`, `len`.
+  `ch.sender()` gives a `Sender<T>`; the channel closes when the last
+  `Sender` is dropped, as Tokio's mpsc does.
+- `Mutex<T>`: `lock(f)`, `tryLock(f)`, `get`, `set`. A task waiting for it
+  parks, and a task may hold it across `await` or `sleep`.
+- `select(tasks)` waits for the first of a list of tasks and returns its
+  index; `race(a, b)` is the same for two.
 
 ### Async streams
 
@@ -211,9 +237,11 @@ Use a `Mutex<T>` for state that changes. See
 
 ## How it runs
 
-- `parallel for` jobs run on a shared pool with one worker per core.
-  Spawned tasks run on their own OS threads for now; the spec's single
-  scheduler for both models isn't built yet.
+- Tasks run M:N, as goroutines do: worker threads (one per core) take tasks
+  from their own run queues, stealing from each other when idle. Sockets
+  wait in one poller per process (epoll on Linux, kqueue on macOS, the AFD
+  driver and an I/O completion port on Windows). `parallel for` jobs run
+  on a pool with one worker per core.
 - Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for
   thread safety.
