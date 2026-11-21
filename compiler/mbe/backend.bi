@@ -40,6 +40,9 @@ struct Options {
     str arch;
     str name;
     bool debugInfo;
+    // freeBodies frees each function's values and blocks once its code is
+    // emitted, for a caller done with the module (see releaseBody)
+    bool freeBodies = false;
     str compDir;
     str pdbName;
     // resources are a Windows executable's manifest, icon and version
@@ -230,8 +233,9 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
                 e.dbg.typeSize = m.dbgTypes.size;
             }
             emit.emitFunc(ref e, ref ms.asm, ref sel.mf, m.funcs[fi], fl, sel.used);
-            // only debug information reads a function's body after this
-            if !opts.debugInfo { releaseBody(ref m.funcs[fi]); }
+            // only debug information, or a second build of the module, reads
+            // a function's body after this
+            if opts.freeBodies && !opts.debugInfo { releaseBody(ref m.funcs[fi]); }
             let end = ref ms.asm.newLabel();
             ref ms.asm.bind(end);
             ref ends.push(end);
