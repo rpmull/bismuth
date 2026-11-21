@@ -83,17 +83,15 @@ struct Interpreter {
     bool driverExterns;
 
     // memory objects
-    List<List<u8>> oData;
-    List<List<bool>> oDef;
-    List<int> oKind;
-    List<str> oName;
-    // oFn: a function object's function; the function of an alloca or a
-    // by-value copy (named from it); oVal: the alloca's value, -2 for a
-    // by-value copy, -1 for a named object
-    List<int> oFn;
-    List<int> oVal;
-    List<bool> oRO;
-    List<bool> oDead;
+    // oMem: an object's bytes, then one definedness byte per byte (1:
+    // defined); oFlags: its kind | 8 (read-only) | 16 (dead); oTag: its
+    // name, an index in oNames when >= 0, else -1 - (fn << 32 | v + 2) for
+    // alloca v (by-value copy when v is -2) of function fn. Function
+    // objects come first: function fi is object fi + 1.
+    List<List<u8>> oMem;
+    List<u8> oFlags;
+    List<int> oTag;
+    List<str> oNames;
 
     util.StrMap symObj;
     util.StrMap funcs;
@@ -112,6 +110,7 @@ struct Interpreter {
     // span's result
     int spId;
     int spOff;
+    int spSize;
     // a returning frame's result; the call a frame makes (see runFrame)
     int rVal;
     int cFi;
@@ -160,22 +159,24 @@ fn newInterpreter(view ir.Module m) : Interpreter {
     var it = Interpreter {
         maxSteps: 0, maxDepth: 0, steps: 0, ops: 0, profileOn: false, profile: util.ints(m.funcs.len(), 0),
         stdout: StrBuf.new(), stderr: StrBuf.new(), driverExterns: false,
-        oData: List<List<u8>>(), oDef: List<List<bool>>(), oKind: List<int>(), oName: List<str>(), oFn: List<int>(), oVal: List<int>(),
-        oRO: List<bool>(), oDead: List<bool>(),
+        oMem: List<List<u8>>(), oFlags: List<u8>(), oTag: List<int>(), oNames: List<str>(),
         symObj: util.StrMap.new(), funcs: util.StrMap.new(), funcNames: List<str>(), externOf: util.ints(m.funcs.len(), -2), depth: 0,
-        failed: false, msg: "", exited: false, exitCode: 0, rUnd: 0, lUnd: 0, spId: 0, spOff: 0,
+        failed: false, msg: "", exited: false, exitCode: 0, rUnd: 0, lUnd: 0, spId: 0, spOff: 0, spSize: 0,
         rVal: 0, cFi: 0, cArgs: List<int>(), cAund: List<int>(), cTemps: List<int>(),
     };
+    ref it.oNames.push("malloc");
+    ref it.oNames.push("realloc");
+    ref it.oNames.push("alloc");
+    ref it.oNames.push("");
     ref it.newObj(0, OBJ_NULL, "");
-    it.oDead[0] = true;
+    it.oFlags[0] = it.oFlags[0] | u8(16);
     var fi = 0;
     while fi < m.funcs.len() {
         let name = m.funcs[fi].name;
         ref it.funcNames.push(name);
         ref it.funcs.put(name, fi);
         let id = ref it.newObj(1, OBJ_FUNC, name);
-        it.oFn[id] = fi;
-        it.oRO[id] = true;
+        it.oFlags[id] = it.oFlags[id] | u8(8);
         ref it.symObj.put(name, id);
         fi += 1;
     }
@@ -186,26 +187,26 @@ fn newInterpreter(view ir.Module m) : Interpreter {
         let id = ref it.newObj(size, OBJ_GLOBAL, g.name);
         var i = 0;
         while i < g.data.len() && i < size {
-            it.oData[id][i] = g.data[i];
+            it.oMem[id][i] = g.data[i];
             i += 1;
         }
         i = 0;
         while i < size {
-            it.oDef[id][i] = true;
+            it.oMem[id][size + i] = 1;
             i += 1;
         }
-        it.oRO[id] = g.readOnly;
+        if g.readOnly { it.oFlags[id] = it.oFlags[id] | u8(8); }
         ref it.symObj.put(g.name, id);
     }
     for g in m.globals {
         let id = it.symObj.get(g.name);
-        let n = it.oData[id].len();
+        let n = it.objSize(id);
         var k = 0;
         while k < g.relOff.len() {
             let s = it.symObj.get(g.relSym[k]);
             let off = g.relOff[k];
             if s >= 0 && off >= 0 && off + 8 <= n {
-                putLE(ref it.oData[id], off, 8, (s << 32) + g.relAddend[k]);
+                putLE(ref it.oMem[id], off, 8, (s << 32) + g.relAddend[k]);
             }
             k += 1;
         }
@@ -242,42 +243,54 @@ impl Interpreter {
     fn newObj(ref self, int size0, int kind, str name) : int {
         var size = size0;
         if size < 0 { size = 0; }
-        var d = List<u8>.withCapacity(size);
-        var df = List<bool>.withCapacity(size);
+        var d = List<u8>.withCapacity(2 * size);
         var i = 0;
-        while i < size {
+        while i < 2 * size {
             ref d.push(0);
-            ref df.push(false);
             i += 1;
         }
-        ref self.oData.push(d);
-        ref self.oDef.push(df);
-        ref self.oKind.push(kind);
-        ref self.oName.push(name);
-        ref self.oFn.push(-1);
-        ref self.oVal.push(-1);
-        ref self.oRO.push(false);
-        ref self.oDead.push(false);
-        self.oKind.len() - 1
+        ref self.oMem.push(d);
+        ref self.oFlags.push(u8(kind));
+        var t = 3;
+        if name == "malloc" {
+            t = 0;
+        } else if name == "realloc" {
+            t = 1;
+        } else if name == "alloc" {
+            t = 2;
+        } else if name != "" {
+            t = self.oNames.len();
+            ref self.oNames.push(name);
+        }
+        ref self.oTag.push(t);
+        self.oFlags.len() - 1
     }
+
+    // setOwner names an object after alloca v (-2: a by-value copy) of
+    // function fi.
+    fn setOwner(ref self, int id, int fi, int v) { self.oTag[id] = -1 - ((fi << 32) | (v + 2)); }
+
+    fn kindOf(view self, int id) : int { int(self.oFlags[id] & u8(7)) }
 
     // kill marks an object dead (its storage is released: every later
     // access is an error before it would be read).
     fn kill(ref self, int id) {
-        self.oDead[id] = true;
-        self.oData[id] = List<u8>();
-        self.oDef[id] = List<bool>();
+        self.oFlags[id] = self.oFlags[id] | u8(16);
+        self.oMem[id] = List<u8>();
     }
 
     fn objName(view self, int id) : str {
-        let v = self.oVal[id];
-        if v == -2 { return "{self.funcNames[self.oFn[id]]}.byval"; }
-        if v >= 0 { return "{self.funcNames[self.oFn[id]]}.v{v}"; }
-        self.oName[id]
+        let t = self.oTag[id];
+        if t >= 0 { return self.oNames[t]; }
+        let x = -1 - t;
+        let fn0 = x >> 32;
+        let v = (x & 4294967295) - 2;
+        if v == -2 { return "{self.funcNames[fn0]}.byval"; }
+        "{self.funcNames[fn0]}.v{v}"
     }
 
     // objSize is the size of a live object (Go's len(o.data)).
-    fn objSize(view self, int id) : int { self.oData[id].len() }
+    fn objSize(view self, int id) : int { self.oMem[id].len() / 2 }
 
     // fail records an error (Go's returned error) and returns 0.
     fn fail(ref self, str msg) : int {
@@ -306,9 +319,10 @@ impl Interpreter {
     // alloc allocates a zeroed heap block and returns its address.
     fn alloc(ref self, int size) : int {
         let id = ref self.newObj(size, OBJ_HEAP, "alloc");
+        let n = self.objSize(id);
         var i = 0;
-        while i < self.oDef[id].len() {
-            self.oDef[id][i] = true;
+        while i < n {
+            self.oMem[id][n + i] = 1;
             i += 1;
         }
         id << 32
@@ -318,29 +332,31 @@ impl Interpreter {
     fn span(ref self, int addr, int n, bool write) : bool {
         let id = eval.lshr(addr, 32);
         let off = addr & 4294967295;
-        if id == 0 || id >= self.oKind.len() {
+        if id == 0 || id >= self.oFlags.len() {
             ref self.ub("invalid address {gofmt.hexU(addr)}");
             return false;
         }
-        if self.oDead[id] {
+        let fl = self.oFlags[id];
+        if (fl & u8(16)) != u8(0) {
             ref self.ub("access to freed/dead object {self.objName(id)} at {gofmt.hexU(addr)}");
             return false;
         }
-        if self.oKind[id] == OBJ_FUNC {
+        if int(fl & u8(7)) == OBJ_FUNC {
             ref self.ub("data access to function {self.objName(id)}");
             return false;
         }
-        let size = self.oData[id].len();
+        let size = self.oMem[id].len() / 2;
         if n < 0 || off + n > size {
             ref self.ub("out-of-bounds access [{off},{off + n}) of {self.objName(id)} (size {size})");
             return false;
         }
-        if write && self.oRO[id] {
+        if write && (fl & u8(8)) != u8(0) {
             ref self.ub("write to read-only {self.objName(id)}");
             return false;
         }
         self.spId = id;
         self.spOff = off;
+        self.spSize = size;
         true
     }
 
@@ -351,8 +367,8 @@ impl Interpreter {
         let off = self.spOff;
         var i = 0;
         while i < b.len() {
-            self.oData[id][off + i] = b[i];
-            self.oDef[id][off + i] = true;
+            self.oMem[id][off + i] = b[i];
+            self.oMem[id][self.spSize + off + i] = 1;
             i += 1;
         }
         true
@@ -377,7 +393,7 @@ impl Interpreter {
         ref out.clear();
         var i = 0;
         while i < n {
-            ref out.push(self.oData[id][off + i]);
+            ref out.push(self.oMem[id][off + i]);
             i += 1;
         }
         true
@@ -397,7 +413,7 @@ impl Interpreter {
     // readInt loads an n-byte little-endian integer.
     fn readInt(ref self, int addr, int n) : int {
         if !ref self.span(addr, n, false) { return 0; }
-        getLE(self.oData[self.spId], self.spOff, n)
+        getLE(self.oMem[self.spId], self.spOff, n)
     }
 
     // load reads a value of type t; its undef mask is in lUnd.
@@ -410,10 +426,10 @@ impl Interpreter {
         var und = 0;
         var i = 0;
         while i < n {
-            if !self.oDef[id][off + i] { und = und | (1 << i); }
+            if self.oMem[id][self.spSize + off + i] == u8(0) { und = und | (1 << i); }
             i += 1;
         }
-        var x = getLE(self.oData[id], off, n);
+        var x = getLE(self.oMem[id], off, n);
         if t == ir.I1 && x > 1 {
             und = 1;
             x = x & 1;
@@ -427,10 +443,11 @@ impl Interpreter {
         if !ref self.span(addr, n, true) { return false; }
         let id = self.spId;
         let off = self.spOff;
-        putLE(ref self.oData[id], off, n, x);
+        putLE(ref self.oMem[id], off, n, x);
+        let d = self.spSize + off;
         var i = 0;
         while i < n {
-            self.oDef[id][off + i] = (und & (1 << i)) == 0;
+            self.oMem[id][d + i] = if (und & (1 << i)) == 0 { u8(1) } else { u8(0) };
             i += 1;
         }
         true
@@ -441,25 +458,27 @@ impl Interpreter {
         if !ref self.span(src, n, false) { return false; }
         let so = self.spId;
         let soff = self.spOff;
+        let ssize = self.spSize;
         if !ref self.span(dst, n, true) { return false; }
         let dobj = self.spId;
         let doff = self.spOff;
+        let dsize = self.spSize;
         if !move && so == dobj && soff < doff + n && doff < soff + n && soff != doff {
             ref self.ub("overlapping memcpy");
             return false;
         }
         var data = List<u8>.withCapacity(n);
-        var def = List<bool>.withCapacity(n);
+        var def = List<u8>.withCapacity(n);
         var i = 0;
         while i < n {
-            ref data.push(self.oData[so][soff + i]);
-            ref def.push(self.oDef[so][soff + i]);
+            ref data.push(self.oMem[so][soff + i]);
+            ref def.push(self.oMem[so][ssize + soff + i]);
             i += 1;
         }
         i = 0;
         while i < n {
-            self.oData[dobj][doff + i] = data[i];
-            self.oDef[dobj][doff + i] = def[i];
+            self.oMem[dobj][doff + i] = data[i];
+            self.oMem[dobj][dsize + doff + i] = def[i];
             i += 1;
         }
         true
@@ -472,8 +491,8 @@ impl Interpreter {
         let off = self.spOff;
         var i = 0;
         while i < n {
-            self.oData[id][off + i] = u8(c & 255);
-            self.oDef[id][off + i] = !cund;
+            self.oMem[id][off + i] = u8(c & 255);
+            self.oMem[id][self.spSize + off + i] = if cund { u8(0) } else { u8(1) };
             i += 1;
         }
         true
@@ -487,11 +506,11 @@ impl Interpreter {
             if !ref self.span(addr, 1, false) { return false; }
             let id = self.spId;
             let off = self.spOff;
-            if !self.oDef[id][off] {
+            if self.oMem[id][self.spSize + off] == u8(0) {
                 ref self.ub("reading undefined byte in string");
                 return false;
             }
-            let c = self.oData[id][off];
+            let c = self.oMem[id][off];
             if c == u8(0) { return true; }
             ref out.writeByte(c);
             addr += 1;
@@ -529,10 +548,10 @@ impl Interpreter {
     // run callbacks.
     fn callPtr(ref self, view ir.Module m, int fp, view List<int> args0) : int {
         let id = eval.lshr(fp, 32);
-        if (fp & 4294967295) != 0 || id == 0 || id >= self.oKind.len() || self.oKind[id] != OBJ_FUNC {
+        if (fp & 4294967295) != 0 || id == 0 || id >= self.oFlags.len() || self.kindOf(id) != OBJ_FUNC {
             return ref self.ub("call to non-function {gofmt.hexU(fp)}");
         }
-        let fi = self.oFn[id];
+        let fi = id - 1;
         var types = List<int>();
         for p in m.funcs[fi].params { ref types.push(p); }
         while types.len() < args0.len() { ref types.push(ir.I64); }
@@ -582,8 +601,7 @@ impl Interpreter {
             if i < args.len() && (cl == ir.ARG_STRUCTMEM || cl == ir.ARG_STRUCTREGS) {
                 let sz = m.funcs[fi].sig.aiSize[i];
                 let id = ref self.newObj(sz, OBJ_STACK, "");
-                self.oFn[id] = fi;
-                self.oVal[id] = -2;
+                ref self.setOwner(id, fi, -2);
                 ref temps.push(id);
                 if !ref self.copyMem(id << 32, args[i], sz, true) {
                     self.depth -= 1;
@@ -737,8 +755,7 @@ impl Interpreter {
                     break;
                 } else if op == ir.OP_ALLOCA {
                     let id = ref self.newObj(f.vAuxInt[v], OBJ_STACK, "");
-                    self.oFn[id] = fr.fi;
-                    self.oVal[id] = v;
+                    ref self.setOwner(id, fr.fi, v);
                     ref fr.allocas.push(id);
                     r = id << 32;
                 } else if op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG {
@@ -816,11 +833,11 @@ impl Interpreter {
                         }
                         let ad = fr.vals[fp];
                         let id = eval.lshr(ad, 32);
-                        if (ad & 4294967295) != 0 || id >= self.oKind.len() || self.oKind[id] != OBJ_FUNC {
+                        if (ad & 4294967295) != 0 || id >= self.oFlags.len() || self.kindOf(id) != OBJ_FUNC {
                             ref self.ub("indirect call to non-function {gofmt.hexU(ad)}");
                             break;
                         }
-                        callee = self.oFn[id];
+                        callee = id - 1;
                         first = 1;
                     }
                     let na = f.vArgs[v].len() - first;
@@ -995,16 +1012,18 @@ impl Interpreter {
             let id = ref self.newObj(a[1], OBJ_HEAP, "realloc");
             if a[0] != 0 {
                 let okp = ref self.span(a[0], 0, false);
-                if !okp || self.spOff != 0 || self.oKind[self.spId] != OBJ_HEAP {
+                if !okp || self.spOff != 0 || self.kindOf(self.spId) != OBJ_HEAP {
                     self.failed = false;
                     return ref self.ub("realloc of invalid pointer");
                 }
                 let o = self.spId;
                 var k = 0;
-                let nn = if self.oData[id].len() < self.oData[o].len() { self.oData[id].len() } else { self.oData[o].len() };
+                let ni = self.objSize(id);
+                let no = self.objSize(o);
+                let nn = if ni < no { ni } else { no };
                 while k < nn {
-                    self.oData[id][k] = self.oData[o][k];
-                    self.oDef[id][k] = self.oDef[o][k];
+                    self.oMem[id][k] = self.oMem[o][k];
+                    self.oMem[id][ni + k] = self.oMem[o][no + k];
                     k += 1;
                 }
                 ref self.kill(o);
@@ -1014,7 +1033,7 @@ impl Interpreter {
         if x == X_FREE {
             if a[0] == 0 { return 0; }
             let okp = ref self.span(a[0], 0, false);
-            if !okp || self.spOff != 0 || self.oKind[self.spId] != OBJ_HEAP {
+            if !okp || self.spOff != 0 || self.kindOf(self.spId) != OBJ_HEAP {
                 self.failed = false;
                 return ref self.ub("free of invalid pointer {gofmt.hexU(a[0])}");
             }
