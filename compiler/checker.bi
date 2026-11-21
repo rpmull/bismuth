@@ -388,6 +388,16 @@ impl Checker {
 
     fn errf(ref self, int node, str msg) { ref self.diag(node, msg, false); }
 
+    // errFile reports an error about a whole file, at its first line.
+    fn errFile(ref self, str file, str msg) {
+        ref self.dFile.push(file);
+        ref self.dLine.push(1);
+        ref self.dCol.push(1);
+        ref self.dMsg.push(msg);
+        ref self.dWarn.push(false);
+        self.errors += 1;
+    }
+
     fn warnf(ref self, int node, str msg) {
         if self.mod >= 0 && self.mIsStd[self.mod] { return; }
         ref self.diag(node, msg, true);
