@@ -637,6 +637,65 @@ impl<T> Mutex<T> {
     }
 }
 
+// TaskSync is Sync's lock and condition for code that runs in tasks:
+// waiting for the lock or the condition parks the task (a thread outside
+// a task blocks), and the lock may be held across a wait. Copies share it.
+struct TaskSyncBox {
+    TaskLock tl;
+    WaitQ cv;
+}
+
+struct TaskSync {
+    *TaskSyncBox p;
+}
+
+fn taskSyncNew() : TaskSync unsafe {
+    let p = mem.alloc<TaskSyncBox>(1);
+    mem.write(p, 0, TaskSyncBox {
+        tl: TaskLock { lock: 0, locked: 0, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() } },
+        cv: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
+    });
+    TaskSync { p: p }
+}
+
+fn taskSyncLock(view TaskSync s) unsafe { taskLockAcquire(mem.addr(s.p[0].tl)); }
+fn taskSyncUnlock(view TaskSync s) unsafe { taskLockRelease(mem.addr(s.p[0].tl)); }
+
+// taskSyncWaitFor releases the lock, waits for a notify, at most ns
+// nanoseconds (0: no limit), then takes the lock again.
+fn taskSyncWaitFor(view TaskSync s, int ns) unsafe {
+    let tl = mem.addr(s.p[0].tl);
+    let spin = mem.addr(tl[0].lock);
+    spinLock(spin);
+    tl[0].locked = 0;
+    waitqWakeOne(mem.addr(tl[0].waiters), WAKE_OK);
+    var Parker p;
+    var Waiter w;
+    w.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    waitqPush(mem.addr(s.p[0].cv), mem.addr(w));
+    parkerWait(mem.addr(p), spin, ns > 0 ? nowNanos() + ns : 0, false);
+    if w.linked != 0 {
+        spinLock(spin);
+        waitqRemove(mem.addr(s.p[0].cv), mem.addr(w));
+        spinUnlock(spin);
+    }
+    parkerDone(mem.addr(p));
+    taskLockAcquire(tl);
+}
+
+fn taskSyncWait(view TaskSync s) unsafe { taskSyncWaitFor(s, 0); }
+
+// taskSyncNotify wakes every waiter (call it holding the lock or not).
+fn taskSyncNotify(view TaskSync s) unsafe {
+    let spin = mem.addr(s.p[0].tl.lock);
+    spinLock(spin);
+    waitqWakeAll(mem.addr(s.p[0].cv), WAKE_OK);
+    spinUnlock(spin);
+}
+
+fn taskSyncFree(view TaskSync s) unsafe { mem.free(s.p); }
+
 // ---------------------------------------------------------------- Chan
 
 struct ChanBox<T> {
