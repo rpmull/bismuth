@@ -160,6 +160,12 @@ struct Lexer {
     int i;
     Tokens toks;
     util.StrMap kw;
+    // soft: errors are recorded (the first in errOff, errMsg) instead of
+    // ending the program
+    bool soft;
+    bool bad;
+    int errOff;
+    str errMsg;
 }
 
 impl Lexer {
@@ -168,8 +174,13 @@ impl Lexer {
         if j < self.src.len() { int(self.src.byteAt(j)) } else { 0 }
     }
 
-    fn fail(view self, int off, str msg) {
-        util.die("{self.name}:{util.lineCol(self.src, off)}: error: {msg}");
+    fn fail(ref self, int off, str msg) {
+        if !self.soft { util.die("{self.name}:{util.lineCol(self.src, off)}: error: {msg}"); }
+        if !self.bad {
+            self.bad = true;
+            self.errOff = off;
+            self.errMsg = msg;
+        }
     }
 
     fn add(ref self, int kind, int s, int e, int v) {
@@ -192,7 +203,10 @@ impl Lexer {
                 let open = self.i;
                 var depth = 0;
                 while true {
-                    if self.i >= n { self.fail(open, "unterminated block comment"); }
+                    if self.i >= n {
+                        ref self.fail(open, "unterminated block comment");
+                        return;
+                    }
                     if self.at(0) == 47 && self.at(1) == 42 {
                         depth += 1;
                         self.i += 2;
@@ -271,7 +285,10 @@ impl Lexer {
         let s = self.i;
         let n = self.src.len();
         while true {
-            if self.i >= n { self.fail(open, "unterminated literal"); }
+            if self.i >= n {
+                ref self.fail(open, "unterminated literal");
+                return;
+            }
             let c = self.at(0);
             if c == quote { break; }
             if c == 92 && kind != T_RAW && kind != T_TICK {
@@ -298,7 +315,10 @@ impl Lexer {
         var inStr = false;
         let n = self.src.len();
         while true {
-            if self.i >= n { self.fail(open, "unterminated interpolation"); }
+            if self.i >= n {
+                ref self.fail(open, "unterminated interpolation");
+                return;
+            }
             let ch = self.at(0);
             if inStr {
                 if ch == 92 { self.i += 1; } else if ch == 34 { inStr = false; }
@@ -378,7 +398,11 @@ impl Lexer {
                 _ => -1,
             };
         }
-        if k < 0 { self.fail(s, "unexpected character"); }
+        if k < 0 {
+            ref self.fail(s, "unexpected character");
+            self.i += 1;
+            return;
+        }
         self.i += w;
         ref self.add(k, s, self.i, 0);
     }
@@ -414,13 +438,28 @@ impl Lexer {
 }
 
 fn lex(str name, str src, bool allowTicks) : Tokens {
-    var lx = Lexer {
+    var lx = newLexer(name, src, false);
+    ref lx.run(allowTicks);
+    lx.toks
+}
+
+fn newLexer(str name, str src, bool soft) : Lexer {
+    Lexer {
         src: src,
         name: name,
         i: 0,
         toks: Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() },
         kw: keywords(),
-    };
+        soft: soft, bad: false, errOff: 0, errMsg: "",
+    }
+}
+
+// lexSoft lexes like lex but records the first error in err and errOff
+// instead of ending the program (err is "" without one).
+fn lexSoft(str name, str src, bool allowTicks, ref str err, ref int errOff) : Tokens {
+    var lx = newLexer(name, src, true);
     ref lx.run(allowTicks);
+    err = lx.errMsg;
+    errOff = lx.errOff;
     lx.toks
 }

@@ -22,7 +22,20 @@ struct Parser {
     int arrows;
     int arrowOff;
     bool nested;
+    // function bodies written the old way, `-> ...` (Go's ArrowBody), for
+    // bic fmt --fix: the arrow's offset, ARROW_*, the ';' after the body
+    // (-1 for none), an expression body's last token and whether it spans
+    // lines
+    List<int> arrowAt;
+    List<int> arrowKind;
+    List<int> arrowSemi;
+    List<int> arrowEnd;
+    List<bool> arrowMulti;
 }
+
+const ARROW_BLOCK = 0;   // -> { ... }
+const ARROW_UNSAFE = 1;  // -> unsafe { ... }
+const ARROW_EXPR = 2;    // -> expr;
 
 // precedence levels, as in the reference compiler
 const PREC_COALESCE = 1;
@@ -368,14 +381,57 @@ impl Parser {
             // one error per file, at the first arrow: the fix is the same for all
             if self.arrows == 0 { self.arrowOff = self.base + self.t.at[self.p]; }
             self.arrows += 1;
-            ref self.adv();
-            tr.b[n] = ref self.expr(ref tr);
+            tr.b[n] = ref self.arrowBody(ref tr);
         } else {
             ref self.errExpected("a function body \{ ... }");
         }
         tr.f[n] = flags;
         tr.d[n] = tr.kind.len();
         n
+    }
+
+    // arrowBody reads a function body written the way Bismuth used to,
+    // after `->`: a block, an unsafe block, or an expression ending in `;`
+    // (or in a brace, with the `;` left out), and records it.
+    fn arrowBody(ref self, ref ast.Ast tr) : int {
+        let arrow = self.base + self.t.at[self.p];
+        var kind = ARROW_EXPR;
+        var semi = -1;
+        var end = -1;
+        var multi = false;
+        var body = -1;
+        ref self.adv();
+        if self.kind() == lexer.P_LBRACE {
+            kind = ARROW_BLOCK;
+            body = ref self.parseBlock(ref tr);
+        } else if self.kind() == lexer.K_UNSAFE && self.kindAt(1) == lexer.P_LBRACE {
+            kind = ARROW_UNSAFE;
+            body = ref tr.node(ast.N_UNSAFE, self.pos());
+            ref self.adv();
+            tr.a[body] = ref self.parseBlock(ref tr);
+            if self.kind() == lexer.P_SEMI {
+                semi = self.base + self.t.at[self.p];
+                ref self.adv();
+            }
+        } else {
+            let start = self.base + self.t.at[self.p];
+            body = ref self.expr(ref tr);
+            end = self.base + self.t.at[self.p - 1];
+            multi = hasNewline(self.src, start - self.base, end - self.base);
+            // a brace-ended body (match x { }) may omit the ';'
+            let bk = tr.kind[body];
+            let blockLike = bk == ast.N_IF || bk == ast.N_MATCH || bk == ast.N_BLOCK || bk == ast.N_UNSAFE;
+            if !blockLike || self.kind() == lexer.P_SEMI {
+                semi = self.base + self.t.at[self.p];
+                ref self.expect(lexer.P_SEMI, "';'");
+            }
+        }
+        ref self.arrowAt.push(arrow);
+        ref self.arrowKind.push(kind);
+        ref self.arrowSemi.push(semi);
+        ref self.arrowEnd.push(end);
+        ref self.arrowMulti.push(multi);
+        body
     }
 
     // methodAhead reports whether a struct body continues with a method
@@ -1863,7 +1919,7 @@ impl Parser {
                 // an interpolation relative to the enclosing interpolation's text
                 // (from line 1, column 1): kept for identical positions
                 let subBase = if self.nested { ast.VIRTUAL_POS + j } else { self.base + j };
-                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true };
+                var sub = Parser { t: toks, p: 0, src: exprText, file: self.file, base: subBase, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: true, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(), arrowMulti: List<bool>() };
                 if toks.kind.len() == 1 { ref self.fail("empty interpolation \{}; write \{\{}} for literal braces"); }
                 var e = ref sub.expr(ref tr);
                 if sub.kind() != lexer.T_EOF { ref sub.fail("unexpected {sub.describe()} in interpolation"); }
@@ -2049,17 +2105,86 @@ fn splitSpec(view str s) : int {
 // parseFile parses one source file into an N_MODULE node, or reports the
 // first error and exits.
 fn parseFile(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks) : int {
+    var pe = newParseErrors();
+    let m = parseFileE(ref tr, modName, fileName, src, allowTicks, false, ref pe);
+    if pe.bad { util.die("{fileName}:{ast.lineColOf(src, pe.errOff)}: error: {pe.errMsg}"); }
+    if pe.arrows > 0 { util.die("{fileName}:{ast.lineColOf(src, pe.arrowOff)}: error: {arrowMessage(pe.arrows)}"); }
+    m
+}
+
+// arrowMessage is the error for a file with n old function bodies.
+fn arrowMessage(int n) : str {
+    "functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } ({n} function(s) in this file; bic fmt --fix -w rewrites them)"
+}
+
+// ParseErrors is what a parse found wrong: the first lexing or syntax
+// error, and the old function bodies (see Parser.arrowBody).
+struct ParseErrors {
+    bool bad;
+    int errOff;
+    str errMsg;
+    int arrows;
+    int arrowOff;
+    List<int> arrowAt;
+    List<int> arrowKind;
+    List<int> arrowSemi;
+    List<int> arrowEnd;
+    List<bool> arrowMulti;
+}
+
+fn newParseErrors() : ParseErrors {
+    ParseErrors {
+        bad: false, errOff: 0, errMsg: "", arrows: 0, arrowOff: 0, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(),
+        arrowEnd: List<int>(), arrowMulti: List<bool>(),
+    }
+}
+
+// parseFileE parses one source file into an N_MODULE node and leaves what
+// went wrong in pe; with soft, lexing errors are recorded there too
+// instead of ending the program.
+fn parseFileE(ref ast.Ast tr, str modName, str fileName, str src, bool allowTicks, bool soft, ref ParseErrors pe) : int {
     let file = tr.fileNames.len();
     ref tr.fileNames.push(fileName);
     ref tr.fileSrcs.push(src);
-    let toks = lexer.lex(fileName, src, allowTicks);
-    var p = Parser { t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false, arrows: 0, arrowOff: 0, nested: false };
-    let m = ref p.parseModule(ref tr, modName);
-    if p.bad { util.die("{fileName}:{ast.lineColOf(src, p.errOff)}: error: {p.errMsg}"); }
-    if p.arrows > 0 {
-        util.die("{fileName}:{ast.lineColOf(src, p.arrowOff)}: error: functions no longer use ->: write the body in braces, fn name(...) : T \{ ... }, or fn name(...) : T unsafe \{ ... } ({p.arrows} function(s) in this file; bic fmt --fix -w rewrites them)");
+    var lexErr = "";
+    var lexOff = 0;
+    var toks = lexer.Tokens { kind: List<int>(), start: List<int>(), end: List<int>(), ival: List<int>(), at: List<int>() };
+    if soft {
+        toks = lexer.lexSoft(fileName, src, allowTicks, ref lexErr, ref lexOff);
+    } else {
+        toks = lexer.lex(fileName, src, allowTicks);
     }
+    var p = Parser {
+        t: toks, p: 0, src: src, file: file, base: 0, noStruct: 0, bad: false, errOff: 0, errMsg: "", specOk: false, patIsChar: false,
+        arrows: 0, arrowOff: 0, nested: false, arrowAt: List<int>(), arrowKind: List<int>(), arrowSemi: List<int>(), arrowEnd: List<int>(),
+        arrowMulti: List<bool>(),
+    };
+    let m = ref p.parseModule(ref tr, modName);
+    pe.bad = p.bad;
+    pe.errOff = p.errOff;
+    pe.errMsg = p.errMsg;
+    if lexErr != "" && (!p.bad || lexOff <= p.errOff) {
+        pe.bad = true;
+        pe.errOff = lexOff;
+        pe.errMsg = lexErr;
+    }
+    pe.arrows = p.arrows;
+    pe.arrowOff = p.arrowOff;
+    pe.arrowAt = p.arrowAt;
+    pe.arrowKind = p.arrowKind;
+    pe.arrowSemi = p.arrowSemi;
+    pe.arrowEnd = p.arrowEnd;
+    pe.arrowMulti = p.arrowMulti;
     m
+}
+
+fn hasNewline(view str src, int a, int b) : bool {
+    var i = a;
+    while i < b && i < src.len() {
+        if src.byteAt(i) == 10 { return true; }
+        i += 1;
+    }
+    false
 }
 
 // patNodeValue is the value of a pattern literal: an integer, a negated
