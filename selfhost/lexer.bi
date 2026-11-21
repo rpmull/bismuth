@@ -248,8 +248,9 @@ impl Lexer {
                     continue;
                 }
                 let d = hexVal(c);
-                // in hex, a suffix starts with i or u; f is a digit
-                if d < 0 || d >= base { break; }
+                // in hex, a suffix starts with i or u; f is a digit (Go's
+                // lexer takes every hex digit whatever the base: soft)
+                if d < 0 || (d >= base && !self.soft) { break; }
                 v = v * base + d;
                 self.i += 1;
             }
@@ -608,9 +609,50 @@ impl Lexer {
         } else if c == 114 && self.at(1) == 34 {
             self.i += 1;
             ref self.str(34, T_RAW);
+        } else if self.soft && c >= 128 {
+            // Go: identifiers are Unicode letters and digits
+            var w = 0;
+            let r = runeAt(self.src, self.i, ref w);
+            if !isLetterRune(r) {
+                ref self.punct();
+                return;
+            }
+            let s = self.i;
+            loop {
+                if self.i >= self.src.len() { break; }
+                let d = self.at(0);
+                if d < 128 {
+                    if !isIdentChar(d) { break; }
+                    self.i += 1;
+                    continue;
+                }
+                var w2 = 0;
+                let r2 = runeAt(self.src, self.i, ref w2);
+                if !isLetterRune(r2) && !isDigitRune(r2) { break; }
+                self.i += w2;
+            }
+            let k = self.kw.get(self.src.sub(s, self.i));
+            if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
         } else if isIdentStart(c) {
             let s = self.i;
-            while isIdentChar(self.at(0)) { self.i += 1; }
+            if self.soft {
+                // ASCII start; non-ASCII letters may follow
+                loop {
+                    if self.i >= self.src.len() { break; }
+                    let d = self.at(0);
+                    if d < 128 {
+                        if !isIdentChar(d) { break; }
+                        self.i += 1;
+                        continue;
+                    }
+                    var w2 = 0;
+                    let r2 = runeAt(self.src, self.i, ref w2);
+                    if !isLetterRune(r2) && !isDigitRune(r2) { break; }
+                    self.i += w2;
+                }
+            } else {
+                while isIdentChar(self.at(0)) { self.i += 1; }
+            }
             let k = self.kw.get(self.src.sub(s, self.i));
             if k >= 0 { ref self.add(k, s, self.i, 0); } else { ref self.add(T_IDENT, s, self.i, 0); }
         } else if isDigit(c) {
@@ -699,6 +741,35 @@ fn runeAt(view str s, int i, ref int w) : int {
     if r < min || (r >= 55296 && r <= 57343) { return 65533; }
     w = n;
     r
+}
+
+// isLetterRune approximates unicode.IsLetter for non-ASCII runes (by
+// blocks: letters, except the punctuation, symbol, mark and emoji blocks).
+fn isLetterRune(int r) : bool {
+    if r < 128 { return (r >= 97 && r <= 122) || (r >= 65 && r <= 90); }
+    if r < 192 { return r == 170 || r == 181 || r == 186; }
+    if r < 592 { return r != 215 && r != 247; }
+    if r < 768 { return r <= 705; }
+    if r < 880 { return false; }
+    if r < 8192 { return true; }
+    if r < 11264 { return false; }
+    if r < 11776 { return true; }
+    if r < 12352 { return r == 12293 || r == 12294; }
+    if r < 55296 { return true; }
+    if r < 63744 { return false; }
+    if r < 65024 { return true; }
+    if r < 65136 { return false; }
+    if r < 65280 { return true; }
+    if r < 65520 { return (r >= 65313 && r <= 65338) || (r >= 65345 && r <= 65370) || (r >= 65382 && r <= 65500); }
+    if r < 65536 { return false; }
+    if r < 114688 { return true; }
+    if r >= 131072 && r < 262144 { return true; }
+    false
+}
+
+// isDigitRune approximates unicode.IsDigit for non-ASCII runes.
+fn isDigitRune(int r) : bool {
+    (r >= 1632 && r <= 1641) || (r >= 1776 && r <= 1785) || (r >= 2406 && r <= 2415) || (r >= 65296 && r <= 65305)
 }
 
 // quoteRune is strconv.QuoteRune (Go's %q of a rune).

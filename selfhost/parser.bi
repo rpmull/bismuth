@@ -1786,6 +1786,7 @@ impl Parser {
         let ps = self.pos();
         let k = self.kind();
         if k == lexer.T_INT {
+            if !intLitValid(self.text()) { ref self.fail("invalid integer literal {self.text()}"); }
             let n = ref tr.node(ast.N_INT, ps);
             tr.a[n] = self.t.ival[self.p];
             tr.s[n] = intSuffix(self.text());
@@ -1794,6 +1795,8 @@ impl Parser {
             return n;
         }
         if k == lexer.T_FLOAT {
+            let fs = floatSuffix(self.text());
+            if fs != "" && fs != "f32" && fs != "f64" { ref self.fail("invalid float suffix {fs}"); }
             let n = ref tr.node(ast.N_FLOAT, ps);
             tr.s[n] = self.text();
             ref self.adv();
@@ -2086,8 +2089,19 @@ impl Parser {
                 k += 1;
             }
             if k >= end || self.src.byteAt(k) != 125 {
-                if !self.soft { ref self.fail("bad \\u escape, use \\u\{XXXX}"); }
-                return k;
+                if self.soft {
+                    // Go takes everything up to the next '}' (its leading hex
+                    // digits are the value), or goes on after the u
+                    var q = k;
+                    while q < end && self.src.byteAt(q) != 125 { q += 1; }
+                    if q < end {
+                        writeUtf8(ref sb, v);
+                        return q + 1;
+                    }
+                    return i + 2;
+                }
+                ref self.fail("bad \\u escape, use \\u\{XXXX}");
+                return i + 2;
             }
             writeUtf8(ref sb, v);
             return k + 1;
@@ -2096,6 +2110,50 @@ impl Parser {
         }
         i + 2
     }
+}
+
+const MIN_INT = -9223372036854775807 - 1;
+
+// intLitValid reports whether an integer literal's digits fit 64 bits in
+// its base (Go's parseIntLit).
+fn intLitValid(view str s) : bool {
+    var body = "{s}";
+    let low = s.toLower();
+    var start = 0;
+    var base = 10;
+    if low.startsWith("0x") || low.startsWith("0b") || low.startsWith("0o") {
+        start = 2;
+        base = if low.startsWith("0x") { 16 } else if low.startsWith("0b") { 2 } else { 8 };
+    }
+    var k = start;
+    while k < s.len() && s.byteAt(k) != 105 && s.byteAt(k) != 117 { k += 1; }
+    body = s.sub(start, k);
+    var n = 0;
+    var digits = 0;
+    let cutoff = int.wrap(u64(18446744073709551615) / u64(base)) + 1;
+    var i = 0;
+    while i < body.len() {
+        let c = int(body.byteAt(i)) | 32;
+        i += 1;
+        if c == 127 { continue; } // '_' | 32
+        var d = 99;
+        if c >= 48 && c <= 57 { d = c - 48; } else if c >= 97 && c <= 122 { d = c - 87; }
+        if d >= base { return false; }
+        if !((n ^ MIN_INT) < (cutoff ^ MIN_INT)) { return false; }
+        n = n * base;
+        let n1 = n + d;
+        if (n1 ^ MIN_INT) < (n ^ MIN_INT) { return false; }
+        n = n1;
+        digits += 1;
+    }
+    digits > 0
+}
+
+// floatSuffix is a float literal's suffix from its first 'f'.
+fn floatSuffix(view str s) : str {
+    var k = 0;
+    while k < s.len() && s.byteAt(k) != 102 { k += 1; }
+    s.sub(k, s.len())
 }
 
 // intSuffix gives an integer literal's type suffix (u8, i32), or "".
