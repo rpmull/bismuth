@@ -36,10 +36,10 @@ fn embeddedPaths() : List<str> {
 
 fn TestModules(ref t.T tt) {
     let mods = complete.stdModulesEmb(embeddedPaths());
-    for want in ["std.core", "std.io.fs", "std.io.stdin", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.gfx.model", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite", "std.rand", "std.noise", "std.collision", "std.io.compression.deflate", "std.io.compression.zlib", "std.io.compression.gzip", "std.crypto", "std.encoding.hex", "std.encoding.base64", "std.uuid", "std.encoding.json", "std.audio", "std.interop.com", "std.encoding.csv", "std.encoding.toml", "std.text.regex"] {
+    for want in ["std.core", "std.io.fs", "std.io.stdin", "std.net", "std.net.http", "std.net.tls", "std.os", "std.os.process", "std.time", "std.cli", "std.gfx", "std.gfx.image", "std.gfx.model", "std.io.compression.lz4", "std.ui", "std.gamepad", "std.db.sqlite", "std.rand", "std.noise", "std.collision", "std.io.compression.deflate", "std.io.compression.zlib", "std.io.compression.gzip", "std.crypto", "std.encoding.hex", "std.encoding.base64", "std.uuid", "std.encoding.json", "std.audio", "std.interop.com", "std.encoding.csv", "std.encoding.toml", "std.text.regex", "std.term.vt"] {
         if !mods.contains(want) { ref tt.errorf("missing module {want}"); }
     }
-    for not in ["std.io", "std.db", "std.interop", "std.io.compression", "std.io.fs.fs_windows", "net", "fs", "std.encoding", "std.text"] {
+    for not in ["std.io", "std.db", "std.interop", "std.io.compression", "std.io.fs.fs_windows", "net", "fs", "std.encoding", "std.text", "std.term"] {
         if mods.contains(not) { ref tt.errorf("{not} listed as a module"); }
     }
 }
