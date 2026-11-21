@@ -1,5 +1,7 @@
-# Tests every push to a branch other than main: the compiler's own tests and
-# the programs on Linux, then on Windows with the Windows build of bic
+# Tests every push to a branch other than main: bic built from its Bismuth
+# sources with the latest released bic and checked to reproduce itself
+# (tools/ci/bootstrap.sh), the compiler's own tests and the programs on
+# Linux, then on Windows with the Windows build of bic
 # compiling them to native .exe files there, and on arm64 Linux (the
 # Raspberry Pi 5 runner, mulab-pi5) with the linux-arm64 build compiling them
 # to native arm64 executables. On Linux and Windows, the release packages
@@ -37,7 +39,7 @@ jobs:
   linux:
     # x86-64 Linux: a bare ubuntu-24.04 is also taken by the arm64 Raspberry Pi runner
     runs-on: [ubuntu-24.04, x64]
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # stop when a newer push to this branch is being tested
@@ -50,14 +52,16 @@ jobs:
             echo "::error::superseded by ${head:0:7}, a newer push to this branch"
             exit 1
           fi
-      - name: Go
-        run: bash tools/ci/setup-go.sh
+      # a released bic builds stage 1, which builds stage 2, which builds
+      # stage 3: stages 2 and 3 are the same bytes
+      - name: bic, bootstrapped
+        run: bash tools/ci/bootstrap.sh ./bic "0.0.0-ci.${{ github.run_number }}"
+      - name: compiler unit tests
+        run: cd "$(test -f compiler/driver.bi && echo compiler || echo selfhost)" && ../bic run --no-lint unittest.bi
       - name: compiler tests
-        run: go vet ./cmd/... ./std/... ./install/... && go test -timeout 25m ./...
+        run: ./bic run tests/runner.bi -- --bic ./bic
       - name: programs, native
-        run: |
-          go build -o bic ./cmd/bic
-          for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
+        run: for p in "" -O0 --debug -O3 -Os --unchecked; do bash tools/ci/check-programs.sh ./bic $p; done
       # builds examples/window everywhere; runs it under Xvfb (X11) and a
       # headless weston (Wayland) on Vulkan, and the Wayland event test in
       # weston nested in Xvfb, as far as the host has xvfb-run, weston,
@@ -65,7 +69,7 @@ jobs:
       - name: windowed programs
         run: bash tools/ci/check-gui.sh ./bic
       - name: builds for every platform
-        run: bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
+        run: BIC=./bic bash tools/ci/package.sh "0.0.0-ci.${{ github.run_number }}"
       - name: install, reinstall, upgrade, uninstall
         run: bash tools/ci/test-install.sh out
       # the mesh's git's own upload-artifact (actions/upload-artifact v4+
@@ -155,12 +159,16 @@ jobs:
           path: dist
       - name: programs, native arm64 executables
         run: bash tools/ci/test-dist.sh dist linux-arm64
-      - name: Go
-        run: bash tools/ci/setup-go.sh
-      # the encoder, the AArch64 ELF writer, the backend suite compiled for
+      # the arm64 bic (compiled by bic's own arm64 backend) builds itself
+      # natively, to the same bytes again
+      - name: bic, bootstrapped on arm64
+        run: BISMUTH_BOOT=dist/linux-arm64/bic bash tools/ci/bootstrap.sh ./bic
+      # the compiler's own tests, the backend suite among them, compiled for
       # arm64 and run natively, and every program cross-checked as arm64
-      - name: arm64 backend tests, native
-        run: go test -timeout 50m ./compiler/arm64 ./compiler/elf ./compiler/backend ./tests
+      - name: compiler tests, native
+        run: |
+          (cd "$(test -f compiler/driver.bi && echo compiler || echo selfhost)" && ../bic run --no-lint unittest.bi)
+          ./bic run tests/runner.bi -- --bic ./bic
   macos:
     needs: linux
     if: github.event_name == 'workflow_dispatch' && (inputs.macos == true || inputs.macos == 'true')
