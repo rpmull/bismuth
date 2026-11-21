@@ -411,8 +411,14 @@ const ST_CLEANUP = 1;
 const ST_MAIN = 2;
 const ST_FINAL = 3;
 
-// stage runs per-function stage st on f.
+// stage runs per-function stage st on f, then drops the values it
+// deleted from the function's tables.
 fn stage(view Ctx c, ref ir.Func f, int st) {
+    stageOnly(c, ref f, st);
+    renumber(ref f);
+}
+
+fn stageOnly(view Ctx c, ref ir.Func f, int st) {
     if st == ST_LEVEL1 {
         cleanup(c, ref f, false);
         cleanup(c, ref f, false);
@@ -801,6 +807,126 @@ fn compact(ref ir.Func f) {
             if f.vBlock[v] == b { ref out.push(v); }
         }
         f.bValues[b] = out;
+    }
+}
+
+// renumber drops deleted values from f's per-value tables and gives the
+// rest consecutive ids in their old order: passes only ever add values,
+// and by the end of optimization over half the ids are dead. Values in
+// blocks are kept, with those the parameter and debug tables name and
+// their arguments. Relative order is kept, so passes that order by id do
+// the same, and the output is the same.
+fn renumber(ref ir.Func f) {
+    let n = f.numValues();
+    if n == 0 { return; }
+    var keep = util.bools(n, false);
+    var work = List<int>();
+    var live = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if !keep[v] {
+                keep[v] = true;
+                live += 1;
+                ref work.push(v);
+            }
+        }
+    }
+    // not worth rebuilding the tables for a quarter or less
+    if (n - live) * 4 <= n { return; }
+    for v in f.paramValues { markKept(ref keep, ref work, v); }
+    for v in f.dbgVal { markKept(ref keep, ref work, v); }
+    for v in f.dvSlot { markKept(ref keep, ref work, v); }
+    for b in f.blocks {
+        for v in f.bControls[b] { markKept(ref keep, ref work, v); }
+    }
+    while work.len() > 0 {
+        let v = work[work.len() - 1];
+        ref work.truncate(work.len() - 1);
+        for a in f.vArgs[v] { markKept(ref keep, ref work, a); }
+    }
+    var nm = util.ints(n, -1);
+    var m = 0;
+    var v = 0;
+    while v < n {
+        if keep[v] {
+            nm[v] = m;
+            m += 1;
+        }
+        v += 1;
+    }
+    var vOp = List<int>.withCapacity(m);
+    var vType = List<int>.withCapacity(m);
+    var vArgs = List<List<int>>.withCapacity(m);
+    var vBlock = List<int>.withCapacity(m);
+    var vAuxInt = List<int>.withCapacity(m);
+    var vAuxFloat = List<f64>.withCapacity(m);
+    var vAux2 = List<int>.withCapacity(m);
+    var vSym = List<str>.withCapacity(m);
+    var vSig = List<int>.withCapacity(m);
+    var vPos = List<int>.withCapacity(m);
+    var vUses = List<int>.withCapacity(m);
+    v = 0;
+    while v < n {
+        if keep[v] {
+            ref vOp.push(f.vOp[v]);
+            ref vType.push(f.vType[v]);
+            var as = mem.take(f.vArgs[v]);
+            remapIds(ref as, nm);
+            ref vArgs.push(mem.take(as));
+            ref vBlock.push(f.vBlock[v]);
+            ref vAuxInt.push(f.vAuxInt[v]);
+            ref vAuxFloat.push(f.vAuxFloat[v]);
+            ref vAux2.push(f.vAux2[v]);
+            ref vSym.push(mem.take(f.vSym[v]));
+            ref vSig.push(f.vSig[v]);
+            ref vPos.push(f.vPos[v]);
+            ref vUses.push(f.vUses[v]);
+        }
+        v += 1;
+    }
+    f.vOp = vOp;
+    f.vType = vType;
+    f.vArgs = vArgs;
+    f.vBlock = vBlock;
+    f.vAuxInt = vAuxInt;
+    f.vAuxFloat = vAuxFloat;
+    f.vAux2 = vAux2;
+    f.vSym = vSym;
+    f.vSig = vSig;
+    f.vPos = vPos;
+    f.vUses = vUses;
+    // blocks no longer in the function keep no values
+    var inF = util.bools(f.numBlocks(), false);
+    for b in f.blocks { inF[b] = true; }
+    var b = 0;
+    while b < f.numBlocks() {
+        if inF[b] {
+            remapIds(ref f.bValues[b], nm);
+            remapIds(ref f.bControls[b], nm);
+        } else {
+            f.bValues[b] = List<int>();
+            f.bControls[b] = List<int>();
+        }
+        b += 1;
+    }
+    remapIds(ref f.paramValues, nm);
+    remapIds(ref f.dbgVal, nm);
+    remapIds(ref f.dvSlot, nm);
+}
+
+fn markKept(ref List<bool> keep, ref List<int> work, int v) {
+    if v >= 0 && !keep[v] {
+        keep[v] = true;
+        ref work.push(v);
+    }
+}
+
+// remapIds rewrites the value ids in xs through nm (-1 stays -1).
+fn remapIds(ref List<int> xs, view List<int> nm) {
+    var i = 0;
+    while i < xs.len() {
+        if xs[i] >= 0 { xs[i] = nm[xs[i]]; }
+        i += 1;
     }
 }
 
