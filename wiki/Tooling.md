@@ -23,6 +23,7 @@ bic check file.bi               # type-check only
 bic ir file.bi                  # print the optimized IR
 bic fmt -w .                    # format every .bi file under .
 bic bindgen gfx.h -o gfx.bi     # Bismuth bindings for a C header
+bic ts -o api.d.ts api.bi       # TypeScript declarations for the types marked @ts (docs/tooling.md)
 bic lsp                         # language server on stdio (same as bils)
 bic version                     # this bic, the installed one, and what each profile means
 ```
