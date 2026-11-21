@@ -533,7 +533,7 @@ struct inheritance with virtual methods, `super`, `is` and `as`,
 arenas, `spawn`/`await`/`all`/`race`/`timeout`, `parallel for` with chunk/tile
 options and reductions, `Atomic`/`Mutex`/`Chan`, interpolated printing with
 format specs, networking (framed TCP/UDP messages with reliable UDP and
-lz4, byte streams, DNS, TLS through OpenSSL loaded at run time, an
+lz4, byte streams, DNS, TLS 1.3 and 1.2 written in Bismuth, an
 HTTP/1.1 client and server, WebSocket), C interop (`extern c fn`,
 `bic bindgen`, `import c`), naming lints, and GPU shader stages
 (`@vertex`, `@fragment`, `@compute`) compiled to SPIR-V, MSL and HLSL
@@ -557,10 +557,7 @@ Not implemented yet:
   [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
-  HTTP/2 and cookies, streaming HTTP bodies, and a
-  Windows CA store for TLS (OpenSSL there needs `caFile` or
-  `SSL_CERT_FILE`). TLS needs OpenSSL installed where the program runs
-  ([stdlib.md](stdlib.md#networking)).
+  HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).
 - Static archives and object files (`link "x.o"`, `"libfoo.a"`): native
   builds link shared libraries only (`@link("foo")`, `link "foo"`), because
   bic does not ship a static linker. Library search paths come with build
