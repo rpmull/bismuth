@@ -171,6 +171,10 @@ fn assignNarrowed(ref checker.Checker c, int v, int id) {
                 ref c.errf(v, "cannot assign a nullable value to {name} here: it was checked against null outside this loop or lambda (assign before the null check, or check again after the assignment)");
                 return;
             }
+            if cstmt.stateGet(c, "cnarrow:late{ns}") > 0 {
+                ref c.errf(v, "cannot assign a nullable value to {name} here: a lambda or defer above reads {name} as non-null and could run after this assignment (assign before the null check, or copy {name} into a local for the lambda or defer)");
+                return;
+            }
             ref scopes.push(sc);
         }
         sc = c.scParent[sc];
