@@ -1,6 +1,6 @@
 // std.net.ssh's keys, signatures and packet protection checked against
 // outside answers: keys, fingerprints, a hashed known_hosts and
-// signatures from OpenSSH 9.6's ssh-keygen (ssh-keygen -Y sign signs its
+// signatures from OpenSSH 9.6's ssh-keygen, encrypted keys (ssh-keygen -Y sign signs its
 // SSHSIG blob with the ordinary SSH signature formats); key derivation
 // (RFC 4253 section 7.2) and packets sealed with every cipher
 // (PROTOCOL.chacha20poly1305, RFC 5647 as OpenSSH does it, RFC 4344 with
@@ -16,6 +16,7 @@ const RSA = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbm
 const RSA_PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAmX4emXBhWwNa/+i7mYjj4V8mwnt2kJ/wpwGI6uL/5m501lPo\nnSj+jRwloUACkqit2cmi855JygXjksF5QFXo45ghcN+weVbCTlPE6MMgFc584UDP\nKvx2iQVCwKNwkW3JrREAftcoAYJ1HiYupRQbBWhlZQGASDeLcBrGV/MdyuLeiZ5H\nJU7OKwztA8XwnMawvR9nu1518rGefi8TglNpqrAXKUkKSz0mBO3ZTd1sH1Gk8loQ\nWykXM2kKxNwUgEARLBfLA5HkI+tiOlRb1cLtVHkLk3mHCAw+ha9y9CVDdE0vF68k\npGyqFjO59tMj2xMEXx1kw+jOZH05wD1zFrCbDwIDAQABAoIBADLwYYxPeOfA+dLC\n9HtULDhPoSfa3HLLuYxbHIrDMeTR1HGKoECD6dJ/vFdCzHfKhgOogK0z404p3SgH\nkEtTF3pssvBoNANY0Rw4fbk3hG7oO5ZvsTEVXutDNS+ELif9VPhcE5uEoPC7UE3k\nowdC4GLPjhLSyDVvRZW7NQbcFo+Nbie2CwBLDrLZjxTOk0QSjM5BzO221h0etlqV\nyTxEt75821m34GVBdlpTvV1VSn2fBUb3zyWa7Iuj7jV7BOWxPZiKnBn2sCC4Deiy\nx6EAicFHfk13mCFVVdD0QWsC34ELEWEu/VEagClJOyQ41/uxeF0n5NOS0uN3ZiN1\n4ZgWlbkCgYEA1C/BHFeKBT1BxS+xJa2Y7jsqfY5i/fYp5zBO6Ly7LpDK6Xx2Papl\nlq/56xbKOoQWwby+BvnShmIAEJrnVHZmdmTWyh9qEtLhvNS70TPoFdmcXriznyx/\no2ruXPME66idvVxNp9y6A3gH/Vx7s890d6qdvu7sc9XR+uHESrKlb7kCgYEAuS/J\n0fB2Eg2xtXUKFjFBBIAmENFVv+RqJ68xCaG2kyQm5PZwSqh7kTGtCQV2Ahumk3QS\n7Y5Y5nztrCOY7Mf2spYlPEchGf/xhu0eLDl8INdMPWa5YwGRaAwL2lrWOAE73anW\nreQSkIoD7JvlOip/3pQRdCHEohgjRFgLIKhzdQcCgYB0HmIm+X0N2vUYTT47qWHs\n1bIuHfLsmn9aBqTYVxh0pkZ1OmiW3J5VtZ4mWkV3envdsEWqGaNtaUoxzCPWpCj0\nl8C3wjNRc9iXdzAFj8tt0bXyXE/oRvje3JDviwrhUFhqnY3d1Dxz04dDzw3fXCOX\nrWZAbA44YgZUrqK2YkeI+QKBgQCO6ht1wn5MRnc705w6Lj7AC2nVFsh3c/6cq65L\ngZqWCZNepfVZGJdsIQsp6CX/UHmIWE73OCDRl94QN9Sf/14aypbn4vjfyM8L0tiz\nRpXN/nme9TTi/GXMB2fqVqn1xLX/xj+gKWBOXcTTiCgqcHwIOPsTRbArbDdjWhMU\nXAvmZwKBgDvbZjA5t5IyCqyiMoTd/p6CFArq2HGI2i/9lieN72EAVU3cQJfa3ETL\nzUTBN95Mo3y87XydCyZBkfv8Ow7ctNuYK5y8Vh5ehHDLUI4vvyoXdNw7fpUziHTr\ncCrDeSKlEzeav2dYPbpihBNm0O+a9DE/F/G/jtMbKubNoK+j0VnY\n-----END RSA PRIVATE KEY-----\n";
 const ECDSA_PKCS8 = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgS54NNoiDGHdHJcu4\no/wsgk24qdD/+9YZQhfdfe22rlihRANCAAQA7ezAca4OpacCnjtSgdJWlJLl4LsV\nIK8GoaE4kgJx7W8fSCmseBwLNTgCGRdFDLJzO2X//Qv9GHv6RjXYQeIY\n-----END PRIVATE KEY-----\n";
 const LOCKED = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABBPmM+WXj\nXmxaekmR/sXeOgAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIOCw5zHvNDu9d86v\niJWVEhwJ0S0wuAl0Js2OBajvovdFAAAAkLn1cPO7HFwxEp6AW7uvwg2XiYhitmZk2zZBiM\n6/1J9RSIZ26GXurRrz6bCi5sw0bkDr8JuRaWP4vB1swDJXZtICRh+aoi1TmMs913ExrsQy\nHh4vOOHYyfmk7bs5rMNA9WG+BPPhH9QjrKH46pnJJ+lq3tDDkqRXpEoLV5SBDNLYZqCMxb\nRh7IWDip4m/lCwRA==\n-----END OPENSSH PRIVATE KEY-----\n";
+const LOCKED_GCM = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAFmFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA\nAAGAAAABAORqEf2RQa2KcjwW10TiSHAAAABAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlz\ndHAyNTYAAAAIbmlzdHAyNTYAAABBBKTWrNOAfJEq0GCLNbcJh1xvojNkUvcYgunaCGMSkM\nVfdlsdHQuJLtrEw/LYr3snUFJ2/gpDRsiw+Kjwe4qyhN8AAACg975Ih7lY/sjOPogPacxz\n0/YymZWym1fnDrJ9srMXbmOJV/X6xClpb79vFXjJYzpzjjxdL8IK7g3wFj9KuKHoaGkbBl\nUMgr8aAzkj2rwrLu0N4RHlSrMpkWOfytCaml8EA93GJarxrlaO704U+BuEg4BKO2YwSnfs\nMXf2XhVMQY6PpSbz3vOhXxMJ8V/JXmwiFNNr6l9Hkgo5yHG7ZQJ6PRCYGiFP28At0IgJPJ\nmmUUg=\n-----END OPENSSH PRIVATE KEY-----\n";
 const ED25519_PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONDwSHASvvAVkUqofS3mfg1R/g8AgojBqdHos+p5H/W ed25519 test\n";
 const ECDSA_PUB = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBADt7MBxrg6lpwKeO1KB0laUkuXguxUgrwahoTiSAnHtbx9IKax4HAs1OAIZF0UMsnM7Zf/9C/0Ye/pGNdhB4hg= ecdsa test\n";
 const RSA_PUB = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCZfh6ZcGFbA1r/6LuZiOPhXybCe3aQn/CnAYjq4v/mbnTWU+idKP6NHCWhQAKSqK3ZyaLznknKBeOSwXlAVejjmCFw37B5VsJOU8TowyAVznzhQM8q/HaJBULAo3CRbcmtEQB+1ygBgnUeJi6lFBsFaGVlAYBIN4twGsZX8x3K4t6JnkclTs4rDO0DxfCcxrC9H2e7XnXysZ5+LxOCU2mqsBcpSQpLPSYE7dlN3WwfUaTyWhBbKRczaQrE3BSAQBEsF8sDkeQj62I6VFvVwu1UeQuTeYcIDD6Fr3L0JUN0TS8XrySkbKoWM7n20yPbEwRfHWTD6M5kfTnAPXMWsJsP rsa test\n";
@@ -53,7 +54,7 @@ fn eq(view List<u8> a, view List<u8> b) : bool {
 
 // seal runs a cipher over the packet in hex at sequence number seq and
 // compares with the expected hex; then opens it again.
-fn checkCipher(str name, ssh.PacketCipher enc, ssh.PacketCipher dec, int seq, str packet, str want) unsafe {
+fn checkCipher(str name, view ssh.PacketCipher enc, view ssh.PacketCipher dec, int seq, str packet, str want) unsafe {
     var e = enc;
     var d = dec;
     let pkt = h(packet);
@@ -93,6 +94,20 @@ fn main() : void ! ssh.SshError {
     match ssh.PrivateKey.parse(LOCKED) {
         Ok(k) => print("an encrypted key parsed"),
         Err(e) => print("encrypted: {e.message()}"),
+    }
+    // ssh-keygen -N secret (bcrypt_pbkdf, 16 rounds, aes256-ctr) and -N
+    // "pass phrase" -a 4 -Z aes256-gcm@openssh.com
+    let ctrKey = ssh.PrivateKey.parse(LOCKED, "secret")?;
+    print("decrypted aes256-ctr: {ctrKey.publicKey().algorithm()} {ctrKey.publicKey().fingerprint()}");
+    let gcmKey = ssh.PrivateKey.parse(LOCKED_GCM, "pass phrase")?;
+    print("decrypted aes256-gcm: {gcmKey.publicKey().algorithm()} {gcmKey.publicKey().fingerprint()}");
+    match ssh.PrivateKey.parse(LOCKED, "wrong") {
+        Ok(k) => print("a wrong passphrase was taken"),
+        Err(e) => print("wrong passphrase: {e.message()}"),
+    }
+    match ssh.PrivateKey.parse(LOCKED_GCM, "wrong") {
+        Ok(k) => print("a wrong passphrase was taken"),
+        Err(e) => print("wrong passphrase (gcm): {e.message()}"),
     }
     match ssh.PublicKey.parse("ssh-ed25519 {ssh.splitFields(RSA_PUB)[1]} x") {
         Ok(k) => print("a mismatched key type parsed"),

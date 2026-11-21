@@ -88,7 +88,8 @@ enum SshError {
     HostKey(str why),                   // the server's host key was refused or did not sign the exchange
     Auth(str why),                      // authentication is needed, or a server gave up on it
     Key(str why),                       // a key that does not parse or cannot do what was asked
-    KeyEncrypted,                       // the private key is protected by a passphrase
+    KeyEncrypted,                       // the private key is protected by a passphrase, and none was given
+    BadPassphrase,                      // the passphrase does not decrypt the key
     OpenFailed(int reason, str message), // the peer refused to open a channel
     Refused(str what),                  // the peer refused a request (exec, pty-req, tcpip-forward, ...)
     Closed,                             // the connection or channel is closed
@@ -107,6 +108,7 @@ impl SshError {
             Auth(w) => "ssh: authentication: {w}",
             Key(w) => "ssh: key: {w}",
             KeyEncrypted => "ssh: the key is encrypted with a passphrase",
+            BadPassphrase => "ssh: wrong passphrase for the key",
             OpenFailed(r, m) => "ssh: channel open refused ({r}): {m}",
             Refused(w) => "ssh: refused: {w}",
             Closed => "ssh: closed",

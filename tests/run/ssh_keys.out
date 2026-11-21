@@ -6,6 +6,10 @@ parsed .pub equals the key true decode(encode) true
 rsa PEM (PKCS#1) is the same key true
 ecdsa PKCS#8 is the same key true
 encrypted: ssh: the key is encrypted with a passphrase
+decrypted aes256-ctr: ssh-ed25519 SHA256:L/6ErHEL+m2BZ/n7ovDp9isEbTd8pDa/gj2Sd/ixyO4
+decrypted aes256-gcm: ecdsa-sha2-nistp256 SHA256:Vvfp7I2mkBZsEUfdi0hdDUg/E4Jx/Bgn+eCGoKXIB94
+wrong passphrase: ssh: wrong passphrase for the key
+wrong passphrase (gcm): ssh: wrong passphrase for the key
 mismatch: ssh: key: key type ssh-ed25519 does not match its blob (ssh-rsa)
 unknown kinds are kept: ssh-dss
 ssh-ed25519 written and read back true

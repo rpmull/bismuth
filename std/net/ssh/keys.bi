@@ -241,15 +241,17 @@ enum PrivateKey {
 }
 
 impl PrivateKey {
-    // parse reads a private key: OpenSSH's format ("OPENSSH PRIVATE KEY")
-    // or PEM ("PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY").
-    // Encrypted keys give SshError.KeyEncrypted.
-    fn parse(view str text) : PrivateKey ! SshError {
+    // parse reads a private key: OpenSSH's format ("OPENSSH PRIVATE KEY",
+    // also encrypted with a passphrase) or PEM ("PRIVATE KEY", "EC
+    // PRIVATE KEY", "RSA PRIVATE KEY"). An encrypted key without a
+    // passphrase gives SshError.KeyEncrypted, a wrong passphrase
+    // SshError.BadPassphrase.
+    fn parse(view str text, view str passphrase = "") : PrivateKey ! SshError {
         let block = match pem.decode(text) {
             Ok(b) => b,
             Err(e) => { return SshError.Key("no PEM block in the key"); },
         };
-        if block.label == "OPENSSH PRIVATE KEY" { return parseOpenssh(block.bytes); }
+        if block.label == "OPENSSH PRIVATE KEY" { return parseOpenssh(block.bytes, passphrase); }
         if block.label == "ENCRYPTED PRIVATE KEY" { return SshError.KeyEncrypted; }
         match crypto.PrivateKey.parsePem(text) {
             Ok(k) => PrivateKey.fromCrypto(k),
@@ -258,12 +260,12 @@ impl PrivateKey {
     }
 
     // load reads a private key file.
-    fn load(view str path) : PrivateKey ! SshError {
+    fn load(view str path, view str passphrase = "") : PrivateKey ! SshError {
         let text = match fs.readText(path) {
             Ok(t) => t,
             Err(e) => { return SshError.Key("cannot read {path}"); },
         };
-        PrivateKey.parse(text)
+        PrivateKey.parse(text, passphrase)
     }
 
     // fromCrypto takes a std.crypto key (not X25519, which does not sign).
@@ -429,8 +431,10 @@ fn rsaParts(view crypto.RsaPrivateKey k) : List<List<u8>> {
     out
 }
 
-// parseOpenssh reads the body of an "OPENSSH PRIVATE KEY" block.
-fn parseOpenssh(view List<u8> data) : PrivateKey ! SshError unsafe {
+// parseOpenssh reads the body of an "OPENSSH PRIVATE KEY" block,
+// decrypting it with the passphrase when it is encrypted (bcrypt_pbkdf,
+// then aes128/192/256-ctr or aes128/256-gcm@openssh.com).
+fn parseOpenssh(view List<u8> data, view str passphrase) : PrivateKey ! SshError unsafe {
     let ml = OPENSSH_MAGIC.len();
     if data.len() < ml + 1 || core.memcmp(dataOf(data), OPENSSH_MAGIC.cstr(), ml) != 0 || data[ml] != 0 {
         return SshError.Key("not an openssh-key-v1 key");
@@ -443,10 +447,81 @@ fn parseOpenssh(view List<u8> data) : PrivateKey ! SshError unsafe {
     if count != 1 { return SshError.Key("{count} keys in one file"); }
     let pubBlob = ref r.string()?;
     let sealed = ref r.string()?;
-    if cipher != "none" || kdf != "none" { return SshError.KeyEncrypted; }
-    let key = opensshPrivate(sealed)?;
+    let tag = ref r.rest();
+    var plain = sealed;
+    if cipher != "none" || kdf != "none" {
+        if passphrase.isEmpty() { return SshError.KeyEncrypted; }
+        plain = decryptPrivate(cipher, kdf, kdfOpts, passphrase, sealed, tag)?;
+    }
+    let key = match opensshPrivate(plain) {
+        Ok(k) => k,
+        Err(e) => {
+            if cipher != "none" { return SshError.BadPassphrase; }
+            return e;
+        },
+    };
     if !sameBytes(key.publicKey().encode(), pubBlob) { return SshError.Key("the private key does not match its public key"); }
     key
+}
+
+// decryptPrivate decrypts an openssh-key-v1 private section.
+fn decryptPrivate(view str cipher, view str kdf, view List<u8> kdfOpts, view str passphrase, view List<u8> sealed, view List<u8> tag) : List<u8> ! SshError unsafe {
+    if kdf != "bcrypt" { return SshError.Key("unsupported key derivation {kdf}"); }
+    var o = Reader.over(kdfOpts);
+    let salt = ref o.string()?;
+    let rounds = ref o.uint32()?;
+    var keyLen = 0;
+    var ivLen = 16;
+    var gcm = false;
+    if cipher == "aes128-ctr" { keyLen = 16; }
+    if cipher == "aes192-ctr" { keyLen = 24; }
+    if cipher == "aes256-ctr" { keyLen = 32; }
+    if cipher == "aes128-gcm@openssh.com" || cipher == "aes256-gcm@openssh.com" {
+        keyLen = cipher == "aes128-gcm@openssh.com" ? 16 : 32;
+        ivLen = 12;
+        gcm = true;
+    }
+    if keyLen == 0 { return SshError.Key("unsupported key cipher {cipher}"); }
+    if rounds < 1 || rounds > 100000 { return SshError.Key("bcrypt_pbkdf with {rounds} rounds"); }
+    let km = bcryptPbkdf(passphrase, salt, keyLen + ivLen, rounds)?;
+    let key = km.asSlice().sub(0, keyLen).toList();
+    let iv = km.asSlice().sub(keyLen, keyLen + ivLen).toList();
+    if gcm {
+        if tag.len() != 16 { return SshError.Key("an aes-gcm key without its tag"); }
+        var both = sealed.clone();
+        ref both.append(tag);
+        let g = crypto.AesGcm.new(key).expect("aes-gcm key");
+        return match g.open(iv, both, List<u8>()) {
+            Ok(p) => p,
+            Err(e) => SshError.BadPassphrase,
+        };
+    }
+    if sealed.len() % 16 != 0 { return SshError.Key("encrypted key length {sealed.len()} is not whole blocks"); }
+    // AES-CTR: the keystream from the counter block iv
+    let aes = crypto.Aes.newRaw(dataOf(key), keyLen);
+    var out = sealed.clone();
+    let p = dataOf(out);
+    var ctr = iv.clone();
+    let cp = dataOf(ctr);
+    var [64]u8 ks;
+    let kp = mem.cast<u8>(mem.addr(ks));
+    var at = 0;
+    while at < out.len() {
+        for b in 0..4 {
+            core.memcpy(mem.offset(kp, b * 16), cp, 16);
+            var i = 15;
+            while i >= 0 {
+                cp[i] = cp[i] + 1;
+                if cp[i] != 0 { break; }
+                i -= 1;
+            }
+        }
+        aes.encrypt4(kp, kp);
+        let n = min(64, out.len() - at);
+        for i in 0..n { p[at + i] = p[at + i] ^ ks[i]; }
+        at += n;
+    }
+    out
 }
 
 // opensshPrivate reads the (decrypted) private section of an
