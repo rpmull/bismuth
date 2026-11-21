@@ -47,65 +47,91 @@ fn computeAttrs(ref opt.Ctx c) {
     var ais = List<alias.Info>();
     for fi in fs { ref cyclic.push(hasCycle(c.m.funcs[fi])); }
     ais = aliasInfos(c, fs);
+    // Each function's own instructions are summarized once (what it does
+    // apart from calls to defined functions, and which of those it calls);
+    // the fixpoint then only follows the call edges.
+    var lw = List<bool>();
+    var lr = List<bool>();
+    var lio = List<bool>();
+    var lterm = List<bool>();
+    var callees = List<List<int>>();
+    var k = 0;
+    while k < fs.len() {
+        let fi = fs[k];
+        var nw = true;
+        var nr = true;
+        var nio = true;
+        var term = !cyclic[k];
+        var cs = List<int>();
+        for b in c.m.funcs[fi].blocks {
+            for v in c.m.funcs[fi].bValues[b] {
+                let op = c.m.funcs[fi].vOp[v];
+                if op == ir.OP_CALL {
+                    let sym = c.m.funcs[fi].vSym[v];
+                    let ca = c.attrIdx.get(sym);
+                    if ca >= 0 {
+                        ref cs.push(ca);
+                    } else {
+                        var iw = false;
+                        var ir_ = false;
+                        var iio = false;
+                        var it = false;
+                        let gi = c.funcIdx(sym);
+                        if gi >= 0 && c.m.funcs[gi].linkage == ir.LINK_IMPORT {
+                            iw = alias.libcNoWrite(sym);
+                            ir_ = alias.libcNoRead(sym);
+                            iio = alias.libcNoIO(sym);
+                            it = iio && !c.m.funcs[gi].noReturn;
+                        }
+                        nw = nw && iw;
+                        nr = nr && ir_;
+                        nio = nio && iio;
+                        term = term && it;
+                    }
+                } else if op == ir.OP_CALLIND || op == ir.OP_FENCE {
+                    nw = false;
+                    nr = false;
+                    nio = false;
+                    term = false;
+                } else if op == ir.OP_ATOMICLOAD || op == ir.OP_ATOMICSTORE || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG || op == ir.OP_ATOMICCAS {
+                    nio = false;
+                } else {
+                    let wl = alias.writeLoc(c.m.funcs[fi], v);
+                    if wl.base >= 0 && !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], wl.base) { nw = false; }
+                    if op == ir.OP_LOAD || op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
+                        var p = c.m.funcs[fi].vArgs[v][0];
+                        if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE { p = c.m.funcs[fi].vArgs[v][1]; }
+                        var off = 0;
+                        var known = true;
+                        let base = alias.memBase(c.m.funcs[fi], p, ref off, ref known);
+                        if !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], base) && !alias.roGlobal(c, c.m.funcs[fi], base) { nr = false; }
+                    }
+                }
+            }
+        }
+        ref lw.push(nw);
+        ref lr.push(nr);
+        ref lio.push(nio);
+        ref lterm.push(term);
+        ref callees.push(cs);
+        k += 1;
+    }
     var changed = true;
     while changed {
         changed = false;
-        var k = 0;
+        k = 0;
         while k < fs.len() {
-            let fi = fs[k];
-            let a = c.attrIdx.get(c.m.funcs[fi].name);
-            var nw = true;
-            var nr = true;
-            var nio = true;
-            var term = !cyclic[k];
-            for b in c.m.funcs[fi].blocks {
-                for v in c.m.funcs[fi].bValues[b] {
-                    let op = c.m.funcs[fi].vOp[v];
-                    if op == ir.OP_CALL {
-                        let sym = c.m.funcs[fi].vSym[v];
-                        let ca = c.attrIdx.get(sym);
-                        if ca >= 0 {
-                            nw = nw && c.aNoWrite[ca];
-                            nr = nr && c.aNoRead[ca];
-                            nio = nio && c.aNoIO[ca];
-                            term = term && c.aTerm[ca];
-                        } else {
-                            var iw = false;
-                            var ir_ = false;
-                            var iio = false;
-                            var it = false;
-                            let gi = c.funcIdx(sym);
-                            if gi >= 0 && c.m.funcs[gi].linkage == ir.LINK_IMPORT {
-                                iw = alias.libcNoWrite(sym);
-                                ir_ = alias.libcNoRead(sym);
-                                iio = alias.libcNoIO(sym);
-                                it = iio && !c.m.funcs[gi].noReturn;
-                            }
-                            nw = nw && iw;
-                            nr = nr && ir_;
-                            nio = nio && iio;
-                            term = term && it;
-                        }
-                    } else if op == ir.OP_CALLIND || op == ir.OP_FENCE {
-                        nw = false;
-                        nr = false;
-                        nio = false;
-                        term = false;
-                    } else if op == ir.OP_ATOMICLOAD || op == ir.OP_ATOMICSTORE || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICXCHG || op == ir.OP_ATOMICCAS {
-                        nio = false;
-                    } else {
-                        let wl = alias.writeLoc(c.m.funcs[fi], v);
-                        if wl.base >= 0 && !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], wl.base) { nw = false; }
-                        if op == ir.OP_LOAD || op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
-                            var p = c.m.funcs[fi].vArgs[v][0];
-                            if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE { p = c.m.funcs[fi].vArgs[v][1]; }
-                            var off = 0;
-                            var known = true;
-                            let base = alias.memBase(c.m.funcs[fi], p, ref off, ref known);
-                            if !alias.nonEscapingAlloca(ais[k], c.m.funcs[fi], base) && !alias.roGlobal(c, c.m.funcs[fi], base) { nr = false; }
-                        }
-                    }
-                }
+            // attribute slots are numbered in fs order
+            let a = k;
+            var nw = lw[k];
+            var nr = lr[k];
+            var nio = lio[k];
+            var term = lterm[k];
+            for ca in callees[k] {
+                nw = nw && c.aNoWrite[ca];
+                nr = nr && c.aNoRead[ca];
+                nio = nio && c.aNoIO[ca];
+                term = term && c.aTerm[ca];
             }
             // NoWrite/NoRead/NoIO only decrease; Terminate only increases
             nw = nw && c.aNoWrite[a];
@@ -252,13 +278,6 @@ fn mark(ref util.StrMap used, ref List<str> work, view str s) {
 // funcSize estimates code size; cold blocks count one unit each.
 fn funcSize(view opt.Ctx c, view ir.Func f) : int { sizeOf(c, f, false) }
 
-// calleeSize is funcSize of function i, measured once per change.
-fn calleeSize(view opt.Ctx c, ref Graph g, int i) : int {
-    if i >= g.sizes.len() { return funcSize(c, c.m.funcs[i]); }
-    if g.sizes[i] < 0 { g.sizes[i] = funcSize(c, c.m.funcs[i]); }
-    g.sizes[i]
-}
-
 // sizeOf is funcSize, with cold blocks counted at their size when
 // withCold is set: a function that never returns is all cold, and is
 // that big wherever it is inlined.
@@ -321,10 +340,26 @@ struct Graph {
     util.StrMap sccOf;
     util.StrMap sites;
     util.StrMap addrTaken;
-    // funcSize of each function by index, -1 until asked for (callees are
-    // measured at every call site, in every round); a function's entry is
-    // reset when it changes
-    List<int> sizes;
+    // callee sizes by function index, plus one (0: not known); a function's
+    // entries are dropped when calls are inlined into it
+    util.IntMap sizes;
+    util.IntMap coldSizes;
+}
+
+// calleeSize is funcSize (withCold false) or sizeOf (true) of function
+// ci, remembered in g: layout.coldBlocks makes it costly, and inlineInto
+// asks for each call site.
+fn calleeSize(view opt.Ctx c, ref Graph g, int ci, bool withCold) : int {
+    let have = if withCold { g.coldSizes.get(ci) } else { g.sizes.get(ci) };
+    if have > 0 { return have - 1; }
+    let n = sizeOf(c, c.m.funcs[ci], withCold);
+    if withCold { ref g.coldSizes.put(ci, n + 1); } else { ref g.sizes.put(ci, n + 1); }
+    n
+}
+
+fn forgetSize(ref Graph g, int fi) {
+    if g.sizes.get(fi) > 0 { ref g.sizes.put(fi, 0); }
+    if g.coldSizes.get(fi) > 0 { ref g.coldSizes.put(fi, 0); }
 }
 
 fn count(view util.StrMap m, view str k) : int {
@@ -338,7 +373,7 @@ fn bump(ref util.StrMap m, view str k, int d) { ref m.put(k, count(m, k) + d); }
 // graph computes the call graph's components and call-site counts.
 fn graph(ref opt.Ctx c) : Graph {
     let sccs = callGraphSCCs(c.m);
-    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new(), sizes: util.ints(c.m.funcs.len(), -1) };
+    var g = Graph { sccOf: util.StrMap.new(), sites: util.StrMap.new(), addrTaken: util.StrMap.new(), sizes: util.IntMap.new(), coldSizes: util.IntMap.new() };
     c.sccSize = util.IntMap.new();
     var i = 0;
     while i < sccs.len() {
@@ -412,8 +447,8 @@ fn inlineModule(ref opt.Ctx c) : bool {
             if inlineInto(ref c, ref f, ref g, bud) {
                 changed = true;
                 opt.cleanup(c, ref f, false);
+                forgetSize(ref g, fi);
             }
-            g.sizes[fi] = -1;
             opt.putFunc(ref c, fi, ref f);
         }
     }
@@ -452,7 +487,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             let ci = c.funcIdx(f.vSym[cv]);
             if ci < 0 || c.m.funcs[ci].name == f.name || !inlinable(c.m.funcs[ci], f, cv) { continue; }
             if depthOf(depth, cv) > 3 { continue; }
-            let cs = calleeSize(c, ref g, ci);
+            let cs = calleeSize(c, ref g, ci, false);
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
@@ -468,7 +503,7 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
                 let ao = f.vOp[a];
                 if ao == ir.OP_CONST || ao == ir.OP_FUNCADDR || ao == ir.OP_ALLOCA { limit += 6; }
             }
-            if c.isNoReturn(cname) && (cs > bud.tiny || sizeOf(c, c.m.funcs[ci], true) > bud.tiny) { continue; }
+            if c.isNoReturn(cname) && (cs > bud.tiny || calleeSize(c, ref g, ci, true) > bud.tiny) { continue; }
             if cs > bud.tiny && (cs > limit || size + cs > bud.maxCaller) { continue; }
             if c.isPunning(cname) { ref c.markPunning(f.name); }
             let recursive = selfRecursive(c.m.funcs[ci]);
@@ -738,7 +773,7 @@ fn globalOpt(ref opt.Ctx c) : bool {
 // globalWritten reports whether p (or a pointer derived from it) may be
 // written through or escapes.
 fn globalWritten(view ir.Func f, int p, view analysis.UseInfo u) : bool {
-    if u.controlUsers(p).len() > 0 { return true; }
+    if u.controlCount(p) > 0 { return true; }
     for w in u.valueUsers(p) {
         let op = f.vOp[w];
         if op == ir.OP_PTRADD || op == ir.OP_COPY {

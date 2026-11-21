@@ -617,9 +617,14 @@ fn copyElim(ref ir.Func f) : bool {
         }
     }
     for b in bs {
-        let vs = f.bValues[b];
-        var out = List<int>.withCapacity(vs.len());
-        for v in vs {
+        // rebuild only the blocks that hold a dead copy
+        var dead = false;
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_COPY && f.vUses[v] == 0 { dead = true; }
+        }
+        if !dead { continue; }
+        var out = List<int>.withCapacity(f.bValues[b].len());
+        for v in f.bValues[b] {
             if f.vOp[v] == ir.OP_COPY && f.vUses[v] == 0 {
                 ref f.resetArgs(v);
                 f.vBlock[v] = -1;

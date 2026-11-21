@@ -557,7 +557,20 @@ fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int 
             ref c.resolveStruct(recv);
             let f = c.ty.field(recv, name);
             if f >= 0 {
-                let ft = c.ty.fType[f];
+                var ft = c.ty.fType[f];
+                // a nullable function field a null check narrowed
+                if c.ty.kind[ft] == types.T_NULLABLE && c.tr.kind[m] == ast.N_FIELD {
+                    c.nKind[m] = checker.MK_FIELD;
+                    c.nRef[m] = f;
+                    ref c.setTy(m, ft);
+                    ft = cnarrow.narrowedPath(ref c, m, ft);
+                    let ek = if c.ty.kind[ft] == types.T_NULLABLE { c.ty.kind[c.ty.elem[ft]] } else { -1 };
+                    if ek == types.T_FUNC || ek == types.T_CFN {
+                        ref c.errf(m, "{name} is {c.typeStr(ft)}, which may be null: check {name} != null before calling it");
+                        checkArgsLoose(ref c, call);
+                        return types.K_VOID;
+                    }
+                }
                 if c.ty.kind[ft] == types.T_CFN {
                     c.nKind[m] = checker.MK_FIELD;
                     c.nRef[m] = f;

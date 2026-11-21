@@ -10,7 +10,7 @@ import mopt.cfg;
 // promotable reports whether alloca a is only loaded and stored as a
 // whole scalar of one type, and returns that type (-1 if not).
 fn promotable(view ir.Func f, int a, view analysis.UseInfo u) : int {
-    if u.controlUsers(a).len() > 0 { return -1; }
+    if u.controlCount(a) > 0 { return -1; }
     var t = ir.VOID;
     for w in u.valueUsers(a) {
         var wt = ir.VOID;

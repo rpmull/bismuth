@@ -300,6 +300,9 @@ fn main() {
     }
     if cmd == "check" { return; }
     if cmd == "shader" { os.exit(shaderMain(c, fl.out, fl.entry)); }
+    // nothing below reads the checker (the AST, types and diagnostics):
+    // free it before the optimizer and backend, which use the most memory
+    if true { let done = mem.take(c); }
     if prof.level > 0 {
         var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
         let e = opt.optimizeWith(ref oc, prof.level);

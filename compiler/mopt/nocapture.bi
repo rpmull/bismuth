@@ -88,7 +88,7 @@ fn capturesFree(view opt.Ctx c, view ir.Func f, int p, view analysis.UseInfo u) 
 fn capWalk(view opt.Ctx c, view ir.Func f, int p, view analysis.UseInfo u, ref util.IntMap seen) : bool {
     if seen.get(p) >= 0 { return true; }
     ref seen.put(p, 1);
-    if u.controlUsers(p).len() > 0 { return false; }
+    if u.controlCount(p) > 0 { return false; }
     for w in u.valueUsers(p) {
         if f.vBlock[w] < 0 { continue; }
         let op = f.vOp[w];

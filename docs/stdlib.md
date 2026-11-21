@@ -93,8 +93,9 @@ every element is dropped exactly once (when it is removed, replaced, or
 the collection is dropped or cleared), copying a collection copies its
 elements with their own copy glue, and reads (`get`, `front`, `first`,
 iteration) return copies. Changing a collection while iterating it is not
-allowed. `==` on two collections compares their storage, as it does for
-List and Map; use `equals` to compare elements. They live outside the
+allowed. `==` on two of these collections compares their storage; use
+`equals` to compare elements. (`==` on List and Map compares elements:
+a List's in order, a Map's entries in any order.) They live outside the
 prelude to keep programs that don't use them compiling fast. A file named
 `collections.bi` beside your program shadows this module, as it would any
 std module.

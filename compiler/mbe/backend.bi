@@ -261,6 +261,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     }
     i = 0;
     while i < defined.len() {
+        // read in place: a let would copy the whole function
         let fi = defined[i];
         let start = ms.asm.labelOffset(ms.fb.funcLabel.get(m.funcs[fi].name));
         let end = ms.asm.labelOffset(ends[i]);

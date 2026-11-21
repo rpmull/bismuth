@@ -500,6 +500,11 @@ struct UseInfo {
         self.vList.asSlice().sub(self.vStart[v], self.vStart[v + 1])
     }
 
+    // valueCount and controlCount are valueUsers(v).len() and
+    // controlUsers(v).len()
+    fn valueCount(view self, int v) : int { if v + 1 >= self.vStart.len() { 0 } else { self.vStart[v + 1] - self.vStart[v] } }
+    fn controlCount(view self, int v) : int { if v + 1 >= self.cStart.len() { 0 } else { self.cStart[v + 1] - self.cStart[v] } }
+
     fn controlUsers(view self, int v) : Slice<int> {
         if v + 1 >= self.cStart.len() { return self.cList.asSlice().sub(0, 0); }
         self.cList.asSlice().sub(self.cStart[v], self.cStart[v + 1])
