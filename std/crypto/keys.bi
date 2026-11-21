@@ -1,6 +1,6 @@
 // Key encodings: PKCS#8 private keys (RFC 5208, RFC 8410 for Ed25519 and
 // X25519), SEC1 EC private keys (RFC 5915), SubjectPublicKeyInfo (RFC
-// 5280, RFC 8410), PKCS#1 RSA public keys (RFC 8017), their PEM forms,
+// 5280, RFC 8410), PKCS#1 RSA public and private keys (RFC 8017), their PEM forms,
 // and ECDSA signatures as DER.
 //
 //   let key = crypto.PrivateKey.parsePem(fs.readText("key.pem")?)?;     // PRIVATE KEY, EC or RSA PRIVATE KEY

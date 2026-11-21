@@ -167,20 +167,151 @@ fn chachaBlock(*u32 s, *u32 w) unsafe {
 }
 
 // chachaXorBlocks xors count whole 64-byte blocks of keystream from the
-// state at s into src, writing dst (which may be src).
+// state at s into src, writing dst (which may be src), and advances s's
+// counter. The rounds run in locals, the input words reread from s.
 @noinline
 fn chachaXorBlocks(*u32 s, *u8 src, *u8 dst, int count) unsafe {
-    var [16]u32 w;
-    let wp = mem.cast<u32>(mem.addr(w));
+    var ctr = s[12];
     var at = 0;
     var left = count;
     while left > 0 {
-        chachaBlock(s, wp);
-        for j in 0..16 { putLe32(dst, at + j * 4, le32(src, at + j * 4) ^ wp[j]); }
+        var x0 = s[0];
+        var x1 = s[1];
+        var x2 = s[2];
+        var x3 = s[3];
+        var x4 = s[4];
+        var x5 = s[5];
+        var x6 = s[6];
+        var x7 = s[7];
+        var x8 = s[8];
+        var x9 = s[9];
+        var x10 = s[10];
+        var x11 = s[11];
+        var x12 = ctr;
+        var x13 = s[13];
+        var x14 = s[14];
+        var x15 = s[15];
+        var i = 0;
+        while i < 10 {
+            x0 += x4;
+            x12 = x12 ^ x0;
+            x12 = (x12 << 16) | (x12 >> 16);
+            x8 += x12;
+            x4 = x4 ^ x8;
+            x4 = (x4 << 12) | (x4 >> 20);
+            x0 += x4;
+            x12 = x12 ^ x0;
+            x12 = (x12 << 8) | (x12 >> 24);
+            x8 += x12;
+            x4 = x4 ^ x8;
+            x4 = (x4 << 7) | (x4 >> 25);
+            x1 += x5;
+            x13 = x13 ^ x1;
+            x13 = (x13 << 16) | (x13 >> 16);
+            x9 += x13;
+            x5 = x5 ^ x9;
+            x5 = (x5 << 12) | (x5 >> 20);
+            x1 += x5;
+            x13 = x13 ^ x1;
+            x13 = (x13 << 8) | (x13 >> 24);
+            x9 += x13;
+            x5 = x5 ^ x9;
+            x5 = (x5 << 7) | (x5 >> 25);
+            x2 += x6;
+            x14 = x14 ^ x2;
+            x14 = (x14 << 16) | (x14 >> 16);
+            x10 += x14;
+            x6 = x6 ^ x10;
+            x6 = (x6 << 12) | (x6 >> 20);
+            x2 += x6;
+            x14 = x14 ^ x2;
+            x14 = (x14 << 8) | (x14 >> 24);
+            x10 += x14;
+            x6 = x6 ^ x10;
+            x6 = (x6 << 7) | (x6 >> 25);
+            x3 += x7;
+            x15 = x15 ^ x3;
+            x15 = (x15 << 16) | (x15 >> 16);
+            x11 += x15;
+            x7 = x7 ^ x11;
+            x7 = (x7 << 12) | (x7 >> 20);
+            x3 += x7;
+            x15 = x15 ^ x3;
+            x15 = (x15 << 8) | (x15 >> 24);
+            x11 += x15;
+            x7 = x7 ^ x11;
+            x7 = (x7 << 7) | (x7 >> 25);
+            x0 += x5;
+            x15 = x15 ^ x0;
+            x15 = (x15 << 16) | (x15 >> 16);
+            x10 += x15;
+            x5 = x5 ^ x10;
+            x5 = (x5 << 12) | (x5 >> 20);
+            x0 += x5;
+            x15 = x15 ^ x0;
+            x15 = (x15 << 8) | (x15 >> 24);
+            x10 += x15;
+            x5 = x5 ^ x10;
+            x5 = (x5 << 7) | (x5 >> 25);
+            x1 += x6;
+            x12 = x12 ^ x1;
+            x12 = (x12 << 16) | (x12 >> 16);
+            x11 += x12;
+            x6 = x6 ^ x11;
+            x6 = (x6 << 12) | (x6 >> 20);
+            x1 += x6;
+            x12 = x12 ^ x1;
+            x12 = (x12 << 8) | (x12 >> 24);
+            x11 += x12;
+            x6 = x6 ^ x11;
+            x6 = (x6 << 7) | (x6 >> 25);
+            x2 += x7;
+            x13 = x13 ^ x2;
+            x13 = (x13 << 16) | (x13 >> 16);
+            x8 += x13;
+            x7 = x7 ^ x8;
+            x7 = (x7 << 12) | (x7 >> 20);
+            x2 += x7;
+            x13 = x13 ^ x2;
+            x13 = (x13 << 8) | (x13 >> 24);
+            x8 += x13;
+            x7 = x7 ^ x8;
+            x7 = (x7 << 7) | (x7 >> 25);
+            x3 += x4;
+            x14 = x14 ^ x3;
+            x14 = (x14 << 16) | (x14 >> 16);
+            x9 += x14;
+            x4 = x4 ^ x9;
+            x4 = (x4 << 12) | (x4 >> 20);
+            x3 += x4;
+            x14 = x14 ^ x3;
+            x14 = (x14 << 8) | (x14 >> 24);
+            x9 += x14;
+            x4 = x4 ^ x9;
+            x4 = (x4 << 7) | (x4 >> 25);
+            i += 1;
+        }
+        putLe32(dst, at + 0, le32(src, at + 0) ^ (x0 + s[0]));
+        putLe32(dst, at + 4, le32(src, at + 4) ^ (x1 + s[1]));
+        putLe32(dst, at + 8, le32(src, at + 8) ^ (x2 + s[2]));
+        putLe32(dst, at + 12, le32(src, at + 12) ^ (x3 + s[3]));
+        putLe32(dst, at + 16, le32(src, at + 16) ^ (x4 + s[4]));
+        putLe32(dst, at + 20, le32(src, at + 20) ^ (x5 + s[5]));
+        putLe32(dst, at + 24, le32(src, at + 24) ^ (x6 + s[6]));
+        putLe32(dst, at + 28, le32(src, at + 28) ^ (x7 + s[7]));
+        putLe32(dst, at + 32, le32(src, at + 32) ^ (x8 + s[8]));
+        putLe32(dst, at + 36, le32(src, at + 36) ^ (x9 + s[9]));
+        putLe32(dst, at + 40, le32(src, at + 40) ^ (x10 + s[10]));
+        putLe32(dst, at + 44, le32(src, at + 44) ^ (x11 + s[11]));
+        putLe32(dst, at + 48, le32(src, at + 48) ^ (x12 + ctr));
+        putLe32(dst, at + 52, le32(src, at + 52) ^ (x13 + s[13]));
+        putLe32(dst, at + 56, le32(src, at + 56) ^ (x14 + s[14]));
+        putLe32(dst, at + 60, le32(src, at + 60) ^ (x15 + s[15]));
+        ctr += 1;
         at += 64;
         left -= 1;
     }
-    core.memset(mem.cast<u8>(wp), 0, 64);
+    s[12] = ctr;
 }
 
 // hchachaRaw is HChaCha20: a 32-byte subkey at out from the key at key
