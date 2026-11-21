@@ -19,6 +19,7 @@ import mx86.asm;
 import mx86.insts;
 import mdbg.dbg;
 import mdbg.dwarf;
+import melf.elf_arm64;
 
 const AMD64 = 0;
 const ARM64 = 1;
@@ -380,19 +381,36 @@ fn writeSym(ref List<u8> symtab, ref Strtab strt, view Program p, view Layout l,
 // link produces the executable image (Go's Link); errors panic.
 fn link(ref Program p0) : List<u8> {
     if p0.entry == "" { panic("elf: no entry function"); }
-    if p0.arch != AMD64 { panic("not ported: arm64 ELF"); }
+    if p0.arch != AMD64 && p0.arch != ARM64 { panic("elf: unknown architecture {p0.arch}"); }
+    // an AArch64 program's code relocations are x86.Reloc values holding
+    // arm64 relocation kinds (see elf_arm64.bi)
+    let a64 = p0.arch == ARM64;
     var interp = p0.interp;
-    if interp == "" { interp = DEFAULT_INTERP; }
-    let pageSize = PAGE_SIZE;
-    let machine = EHDR_MACHINE_X64;
-    let relDynAbs = R_X86_64_64;
-    let relDynGlob = R_X86_64_GLOB_DAT;
-    let relDynRel = R_X86_64_RELATIVE;
-    let sa = startStub(p0.entry);
-    if sa.err != "" { panic(sa.err); }
-    let stub = sa.buf;
+    var pageSize = PAGE_SIZE;
+    var machine = EHDR_MACHINE_X64;
+    var relDynAbs = R_X86_64_64;
+    var relDynGlob = R_X86_64_GLOB_DAT;
+    var relDynRel = R_X86_64_RELATIVE;
+    var stub = List<u8>();
     var relocs = List<x86.Reloc>();
-    for r in sa.relocs { ref relocs.push(r); }
+    if a64 {
+        if interp == "" { interp = elf_arm64.ARM64_INTERP; }
+        pageSize = elf_arm64.ARM64_PAGE_SIZE;
+        machine = elf_arm64.EHDR_MACHINE_A64;
+        relDynAbs = elf_arm64.R_AARCH64_ABS64;
+        relDynGlob = elf_arm64.R_AARCH64_GLOB_DAT;
+        relDynRel = elf_arm64.R_AARCH64_RELATIVE;
+        let sa = elf_arm64.startStubARM64(p0.entry);
+        if sa.err != "" { panic(sa.err); }
+        stub = sa.buf;
+        for r in sa.relocs { ref relocs.push(elf_arm64.toX86(r)); }
+    } else {
+        if interp == "" { interp = DEFAULT_INTERP; }
+        let sa = startStub(p0.entry);
+        if sa.err != "" { panic(sa.err); }
+        stub = sa.buf;
+        for r in sa.relocs { ref relocs.push(r); }
+    }
     for r0 in p0.textRelocs {
         var r = r0;
         r.off += stub.len();
@@ -426,7 +444,7 @@ fn link(ref Program p0) : List<u8> {
     var gotSyms = List<str>();
     var gotIndex = util.StrMap.new();
     for r in relocs {
-        if r.kind == x86.REL_GOTPC32 {
+        if elf_arm64.isGOT(a64, r) {
             if gotIndex.get(r.sym) < 0 {
                 ref gotIndex.put(r.sym, gotSyms.len());
                 ref gotSyms.push(r.sym);
@@ -592,11 +610,16 @@ fn link(ref Program p0) : List<u8> {
     for r in relocs {
         let P = L.textOff + r.off;
         var S = 0;
-        if r.kind == x86.REL_GOTPC32 {
+        if elf_arm64.isGOT(a64, r) {
             S = L.gotOff + gotIndex.get(r.sym) * 8;
         } else {
             let d = defs.get(r.sym);
             if d >= 0 { S = secBase(L, p.symSection[d]) + p.symOff[d]; }
+        }
+        if a64 {
+            let e = elf_arm64.apply(ref text, r, P, S);
+            if e != "" { panic(e); }
+            continue;
         }
         let v = S + r.addend - P;
         if v < -2147483648 || v >= 2147483648 { panic("elf: relocation to {r.sym} out of range"); }

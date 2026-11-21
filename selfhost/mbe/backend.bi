@@ -24,6 +24,7 @@ import mbe.regalloc;
 import mbe.emit;
 import mbe.debug;
 import mbe.debugvars;
+import mbe.arm64_emit;
 
 // Options controls code generation (see Go's backend.Options).
 struct Options {
@@ -135,7 +136,12 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     if verr != "" { panic("backend: invalid IR: {verr}"); }
     var ms = ModState { opts: opts, asm: asm.newAsm(), funcs: util.StrMap.new(), fb: isel.newFB(opts.os), mirDump: List<str>() };
     if opts.arch != "" && opts.arch != "amd64" {
-        if opts.arch == "arm64" { panic("not ported: arm64 backend"); }
+        if opts.arch == "arm64" {
+            var err = "";
+            let img = arm64_emit.compileARM64(ref m, opts, ref err);
+            if err != "" { panic(err); }
+            return Output { img: img, pdb: List<u8>() };
+        }
         panic("backend: unknown target architecture \"{opts.arch}\"");
     }
     for g in m.globals {

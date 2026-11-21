@@ -8,6 +8,7 @@ import mx86.insts;
 import mbe.mir;
 import mbe.isel;
 import mbe.win64;
+import mbe.arm64_call;
 
 // argument location kinds
 const A_REG = 0;
@@ -536,6 +537,10 @@ fn paramVals(view ir.Func f) : util.IntMap {
 // lowerParams moves incoming arguments into virtual registers (in the
 // prologue block).
 fn lowerParams(ref isel.FB fb, view ir.Func f) {
+    if fb.arm64 {
+        arm64_call.a64LowerParams(ref fb, f);
+        return;
+    }
     let sig = f.sig;
     if win64.isWin64(fb) && (sig.cabi || f.abi == ir.ABI_C) {
         win64.lowerParamsWin64(ref fb, f);

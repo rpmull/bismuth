@@ -18,6 +18,7 @@ import util;
 import mir.ir;
 import mx86.x86;
 import mx86.insts;
+import mbe.arm64_mir;
 
 const NOREG = -1;
 const FIRST_VIRT = 72;
@@ -251,6 +252,9 @@ struct Inst {
     Opnd a;
     Opnd b;
     int imm;
+    // c, d: further source operands of AArch64 instructions (always uses)
+    Opnd c;
+    Opnd d;
     str callSym;
     bool callGOT;
     int callLabel;
@@ -265,7 +269,7 @@ struct Inst {
 // other fields zero; the id is set when it is placed).
 fn mk(int op, int sz, Opnd a, Opnd b) : Inst {
     Inst {
-        id: -1, op: op, sz: sz, sz2: 0, sub: 0, cc: 0, sse: 0, a: a, b: b, imm: 0, callSym: "", callGOT: false, callLabel: 0,
+        id: -1, op: op, sz: sz, sz2: 0, sub: 0, cc: 0, sse: 0, a: a, b: b, imm: 0, c: noOp(), d: noOp(), callSym: "", callGOT: false, callLabel: 0,
         callDirect: false, uses: List<int>(), defs: List<int>(), early: false, pos: 0,
     }
 }
@@ -274,6 +278,7 @@ fn mk0(int op, int sz) : Inst { mk(op, sz, noOp(), noOp()) }
 fn mk1(int op, int sz, Opnd a) : Inst { mk(op, sz, a, noOp()) }
 
 fn instString(view Inst ins) : str {
+    if ins.op >= arm64_mir.MA_FIRST { return arm64_mir.a64String(ins); }
     var s = mopName(ins.op);
     if ins.op == M_ALU { s = insts.aluName(ins.sub); } else if ins.op == M_SSE || ins.op == M_SSEDEF { s = insts.sseName(ins.sse); } else if ins.op == M_SETCC || ins.op == M_CMOV { s = "{s}{x86.condString(ins.cc)}"; }
     s = "{s}.{ins.sz}";
@@ -297,6 +302,7 @@ const ROLE_USEDEF = 3;
 // operands always only use their address registers.
 fn roles(view Inst ins) : int {
     let op = ins.op;
+    if op >= arm64_mir.MA_FIRST { return arm64_mir.a64Roles(ins); }
     if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_CVTSI2S || op == M_CVTTS2SI {
         return ROLE_DEF * 4 + ROLE_USE;
     }
@@ -322,7 +328,8 @@ fn roles(view Inst ins) : int {
 
 // Register references of an instruction, in Go's visitRegs order, are
 // named by slot codes: 0..2 are a's reg, base and index, 3..5 b's, and
-// 8 + 2i / 9 + 2i uses[i] / defs[i]. regRefs returns the (slot, role)
+// 8 + 2i / 9 + 2i uses[i] / defs[i]; -10..-12 and -13..-15 are c's and
+// d's (AArch64 operands, always uses). regRefs returns the (slot, role)
 // pairs flattened.
 fn opndRefs(view Opnd o, int role, int base, ref List<int> out) {
     if o.kind == O_REG {
@@ -347,6 +354,8 @@ fn regRefs(view Inst ins) : List<int> {
     let r = roles(ins);
     opndRefs(ins.a, r / 4, 0, ref out);
     opndRefs(ins.b, r % 4, 3, ref out);
+    opndRefs(ins.c, ROLE_USE, -10, ref out);
+    opndRefs(ins.d, ROLE_USE, -13, ref out);
     var i = 0;
     while i < ins.uses.len() {
         ref out.push(8 + 2 * i);
@@ -369,6 +378,12 @@ fn getReg(view Inst ins, int slot) : int {
     if slot == 3 { return ins.b.reg; }
     if slot == 4 { return ins.b.base; }
     if slot == 5 { return ins.b.index; }
+    if slot == -10 { return ins.c.reg; }
+    if slot == -9 { return ins.c.base; }
+    if slot == -8 { return ins.c.index; }
+    if slot == -13 { return ins.d.reg; }
+    if slot == -12 { return ins.d.base; }
+    if slot == -11 { return ins.d.index; }
     if slot % 2 == 0 { return ins.uses[(slot - 8) / 2]; }
     ins.defs[(slot - 9) / 2]
 }
@@ -380,6 +395,12 @@ fn setReg(ref Inst ins, int slot, int r) {
     else if slot == 3 { ins.b.reg = r; }
     else if slot == 4 { ins.b.base = r; }
     else if slot == 5 { ins.b.index = r; }
+    else if slot == -10 { ins.c.reg = r; }
+    else if slot == -9 { ins.c.base = r; }
+    else if slot == -8 { ins.c.index = r; }
+    else if slot == -13 { ins.d.reg = r; }
+    else if slot == -12 { ins.d.base = r; }
+    else if slot == -11 { ins.d.index = r; }
     else if slot % 2 == 0 { ins.uses[(slot - 8) / 2] = r; }
     else { ins.defs[(slot - 9) / 2] = r; }
 }
@@ -505,11 +526,11 @@ fn newMfunc(str name, bool arm64) : MFunc {
         slotSize: List<int>(), slotAlign: List<int>(), slotOff: List<int>(), outArg: 0, hasCall: false, raRounds: 0,
         winCallee: false, arm64: arm64, sp: R_RSP, nextInst: 0, trackSpills: false, spill: util.IntMap.new(),
     };
-    if arm64 { panic("not ported: arm64 backend"); }
+    if arm64 { mf.sp = arm64_mir.A64_SP; }
     var i = 0;
     while i < FIRST_VIRT {
         var c = CLS_GPR;
-        if i >= 16 && i < 32 { c = CLS_XMM; }
+        if (arm64 && i >= arm64_mir.A64_V0 && i < arm64_mir.A64_ZR) || (!arm64 && i >= 16 && i < 32) { c = CLS_XMM; }
         ref mf.cls.push(c);
         ref mf.noSpill.push(true);
         i += 1;
@@ -556,7 +577,7 @@ impl MFunc {
     }
 
     // fixedReg reports whether r is a register the allocator leaves alone.
-    fn fixedReg(view self, int r) : bool { r == self.sp }
+    fn fixedReg(view self, int r) : bool { r == self.sp || (self.arm64 && r == arm64_mir.A64_ZR) }
 
     fn succs(view self, int h) : List<int> { self.bl[h].term.succs }
 

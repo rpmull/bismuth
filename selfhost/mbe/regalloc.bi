@@ -12,6 +12,7 @@ import mir.eval;
 import mx86.x86;
 import mx86.insts;
 import mbe.mir;
+import mbe.arm64_mir;
 
 // ---------------------------------------------------------------------------
 // CFG helpers
@@ -991,20 +992,25 @@ fn spillMovKeep(view mir.Inst ins, mir.Opnd a, mir.Opnd b, ref mir.MFunc mf) : m
 fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List<bool> {
     computeLoopDepth(ref mf);
     var a = newIrc();
-    if mf.arm64 { panic("not ported: arm64 register allocation"); }
-    var c0 = List<int>();
-    for r in [x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11, x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15] { ref c0.push(r); }
-    if !framePointer { ref c0.push(x86.RBP); }
-    var c1 = List<int>();
-    var i = 0;
-    while i < 16 {
-        ref c1.push(x86.X0 + i);
-        i += 1;
+    var fallback0 = x86.R11;
+    var fallback1 = x86.X15;
+    if mf.arm64 {
+        a.colors = arm64_mir.a64Colors();
+        fallback0 = arm64_mir.A64_FALLBACK_GPR;
+        fallback1 = arm64_mir.A64_FALLBACK_FPR;
+    } else {
+        var c0 = List<int>();
+        for r in [x86.RAX, x86.RCX, x86.RDX, x86.RSI, x86.RDI, x86.R8, x86.R9, x86.R10, x86.R11, x86.RBX, x86.R12, x86.R13, x86.R14, x86.R15] { ref c0.push(r); }
+        if !framePointer { ref c0.push(x86.RBP); }
+        var c1 = List<int>();
+        var i = 0;
+        while i < 16 {
+            ref c1.push(x86.X0 + i);
+            i += 1;
+        }
+        ref a.colors.push(c0);
+        ref a.colors.push(c1);
     }
-    ref a.colors.push(c0);
-    ref a.colors.push(c1);
-    let fallback0 = x86.R11;
-    let fallback1 = x86.X15;
     var used = util.bools(mir.FIRST_VIRT, false);
     var round = 0;
     while true {

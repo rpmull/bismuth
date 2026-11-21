@@ -20,6 +20,8 @@ import mbe.mir;
 import mbe.backend;
 import mbe.isel_call;
 import mbe.win64;
+import mbe.arm64_isel;
+import mbe.arm64_call;
 
 struct FB {
     // module state
@@ -50,6 +52,9 @@ struct FB {
     int retBufSlot;
     int retMemArg;
     int curPos;
+    // err: the AArch64 backend declined the function (an unsupported
+    // error, see arm64_isel.unsupported)
+    str err;
 }
 
 fn newFB(str os) : FB {
@@ -57,7 +62,7 @@ fn newFB(str os) : FB {
         os: os, arm64: false, funcLabel: util.StrMap.new(), globalLink: util.StrMap.new(), pool: backend.newConstPool(),
         mf: mir.newMfunc("", false), cur: 0, order: List<int>(), reach: List<bool>(), mblk: List<int>(), vregOf: List<int>(),
         nuses: List<int>(), usersV: List<List<int>>(), usersX: List<List<int>>(), pos: List<int>(), epoch: List<int>(),
-        endEp: List<int>(), absorb: List<bool>(), foldLd: List<bool>(), allocas: List<int>(), retBufSlot: -1, retMemArg: mir.NOREG, curPos: 0,
+        endEp: List<int>(), absorb: List<bool>(), foldLd: List<bool>(), allocas: List<int>(), retBufSlot: -1, retMemArg: mir.NOREG, curPos: 0, err: "",
     }
 }
 
@@ -191,6 +196,10 @@ fn analyze(ref FB fb, view ir.Func f) {
                 fb.absorb[v] = canDeferCmp(fb, f, v);
             }
         }
+    }
+    if fb.arm64 {
+        arm64_isel.a64Analyze(ref fb, f);
+        return;
     }
     analyzeAddrs(ref fb, f);
     for b in fb.order {
@@ -592,6 +601,10 @@ fn constReg(ref FB fb, view ir.Func f, int v) : int {
 }
 
 fn constInto(ref FB fb, view ir.Func f, int r, int v) {
+    if fb.arm64 {
+        arm64_isel.a64ConstInto(ref fb, f, r, v);
+        return;
+    }
     let t = f.vType[v];
     if f.vOp[v] == ir.OP_UNDEF {
         if ir.isFloat(t) { emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(r))); } else { movImm(ref fb, r, t, 0); }
@@ -618,6 +631,7 @@ fn floatBitsMem(ref FB fb, int t, int bitsv) : mir.Opnd {
 
 // reg returns a register holding v, materializing absorbed values.
 fn reg(ref FB fb, view ir.Func f, int v) : int {
+    if fb.arm64 { return arm64_isel.a64Reg(ref fb, f, v); }
     let op = f.vOp[v];
     if op == ir.OP_CONST || op == ir.OP_UNDEF { return constReg(ref fb, f, v); }
     if op == ir.OP_GLOBALADDR || op == ir.OP_FUNCADDR {
@@ -879,6 +893,7 @@ fn ucomis(int t) : int { if t == ir.F32 { insts.UCOMISS } else { insts.UCOMISD }
 // the condition under which it is true. Nothing that clobbers flags may be
 // emitted between this and the consumer.
 fn cond(ref FB fb, view ir.Func f, int c) : mir.Cond {
+    if fb.arm64 { return arm64_isel.a64CondOf(ref fb, f, c); }
     if fb.absorb[c] && (f.vOp[c] == ir.OP_ICMP || f.vOp[c] == ir.OP_FCMP) { return emitCmp(ref fb, f, c); }
     let r = reg(ref fb, f, c);
     emit2(ref fb, mir.M_TEST, 1, mir.regOp(r), mir.regOp(r));
@@ -1034,7 +1049,7 @@ fn terminator(ref FB fb, view ir.Func f, int b) {
         ref t.succs.push(fb.mblk[f.bSuccs[b][1]]);
         fb.mf.bl[mb].term = t;
     } else if kind == ir.BLOCK_RET {
-        isel_call.lowerReturn(ref fb, f, b);
+        if fb.arm64 { arm64_call.a64LowerReturn(ref fb, f, b); } else { isel_call.lowerReturn(ref fb, f, b); }
     } else if kind == ir.BLOCK_UNREACHABLE {
         fb.mf.bl[mb].term = mir.newTerm(mir.T_UNREACHABLE);
     } else if kind == ir.BLOCK_SWITCH {
@@ -1062,6 +1077,10 @@ fn terminator(ref FB fb, view ir.Func f, int b) {
 // Values
 
 fn value(ref FB fb, view ir.Func f, int v) {
+    if fb.arm64 {
+        arm64_isel.a64Value(ref fb, f, v);
+        return;
+    }
     let op = f.vOp[v];
     if op == ir.OP_COPY {
         let d = def(ref fb, f, v);
