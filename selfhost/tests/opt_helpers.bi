@@ -10,6 +10,7 @@ import mir.interp;
 import mir.analysis;
 import mopt.opt;
 import mopt.inline;
+import std.os;
 
 // runPass runs the named function pass over every defined function of m
 // (Go's opt.RunPass); it returns "" or an error.
@@ -172,6 +173,11 @@ fn loopBlocks(view ir.Func f) : List<int> {
 fn funcText(view ir.Module m, view ir.Func f) : str { irp.funcString(m, f) }
 
 fn modText(view ir.Module m) : str { irp.moduleString(m) }
+
+// short reports whether the long tests run their -short counts (Go's
+// testing.Short): they do unless BI_TESTLONG is set, which selects Go's
+// full counts.
+fn short() : bool { (os.env("BI_TESTLONG") ?? "") == "" }
 
 // icall calls fname on an interpreter whose memory the test prepared (Go's
 // it.Call): every call starts without the previous call's error.

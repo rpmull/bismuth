@@ -148,10 +148,11 @@ fn check(ref t.T t, int seed, view str what, view ir.Module m, view ir.Module m2
 // TestSROAMixedFuzz: random mixed-width, unaligned and overlapping
 // accesses and copies on small allocas (the shape of packed / byte-swapped
 // structs), checked with the interpreter before and after SROA and the
-// full pipeline. Go runs 3000 seeds of math/rand (500 with -short); this
-// runs Go's -short count (BI_FUZZN overrides it) with tests/rng.bi.
+// full pipeline. Go runs 3000 seeds of math/rand (500 with -short, here
+// unless BI_TESTLONG is set; BI_FUZZN overrides both) and this draws from
+// tests/rng.bi.
 fn TestSROAMixedFuzz(ref t.T t) {
-    var n = 500;
+    var n = if h.short() { 500 } else { 3000 };
     let en = os.env("BI_FUZZN") ?? "";
     if en != "" {
         var x = 0;

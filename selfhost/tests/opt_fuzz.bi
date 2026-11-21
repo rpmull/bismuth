@@ -6,7 +6,8 @@
 // Go's -fuzzn, -fuzzseed and -fuzzstart flags become the BI_FUZZN and
 // BI_FUZZSTART environment variables; the -fuzzseed bisection (interpret
 // after every pass through Ctx.Trace) is not ported: the port's Ctx has no
-// trace callback. By default the tests run Go's -short counts (n/6).
+// trace callback. The tests run Go's -short counts (n/6) unless BI_TESTLONG
+// is set.
 
 import tests.t;
 import tests.opt_helpers as h;
@@ -124,7 +125,8 @@ fn TestFuzzDifferential(ref t.T t) { fuzzDifferential(ref t, false, 1500); }
 fn TestFuzzTBAA(ref t.T t) { fuzzDifferential(ref t, true, 800); }
 
 fn fuzzDifferential(ref t.T t, bool tbaa, int n0) {
-    var n = n0 / 6;
+    var n = n0;
+    if h.short() { n /= 6; }
     let en = envInt("BI_FUZZN");
     if en > 0 { n = en; }
     var start = envInt("BI_FUZZSTART");

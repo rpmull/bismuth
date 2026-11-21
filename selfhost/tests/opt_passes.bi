@@ -114,11 +114,11 @@ fn TestInstCombineICmpCanonical(ref t.T t) {
 
 // Exhaustive exactness check of the arithmetic folds on i8: random
 // expression trees of two i8 parameters, all 65536 inputs, all levels.
-// Go runs 20 seeds (4 with -short) of math/rand; this runs Go's -short
-// count with tests/rng.bi's generator (the check holds for any tree), and
-// interprets the original once per input for all three levels.
+// Go runs 20 seeds (4 with -short, here unless BI_TESTLONG is set) of
+// math/rand; this draws from tests/rng.bi (the check holds for any tree),
+// and interprets the original once per input for all three levels.
 fn TestArithExhaustiveI8(ref t.T t) {
-    let n = 20;
+    let n = if h.short() { 4 } else { 20 };
     var seed = 0;
     while seed < n {
         var g = gen.newGen(seed, false);
