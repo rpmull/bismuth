@@ -24,6 +24,8 @@ import tests.obj_elf;
 import tests.obj_pe;
 import tests.obj_macho;
 import tests.icon_icon;
+import tests.comp_analysis;
+import tests.comp_fixarrows;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -83,6 +85,13 @@ fn register(ref t.Suite s) {
     ref s.add("TestICOFromPNG");
     ref s.add("TestICOSource");
     ref s.add("TestICNS");
+    ref s.add("TestAnalyzeTestPrograms");
+    ref s.add("TestAnalyzeErrorPrograms");
+    ref s.add("TestMemberCompletions");
+    ref s.add("TestOldArrowIsOneErrorPerFile");
+    ref s.add("TestNewBodies");
+    ref s.add("TestFixArrows");
+    ref s.add("TestFixRenames");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -145,6 +154,13 @@ fn run(str name, ref t.T tt) : bool {
         "TestICOFromPNG" => icon_icon.TestICOFromPNG(ref tt),
         "TestICOSource" => icon_icon.TestICOSource(ref tt),
         "TestICNS" => icon_icon.TestICNS(ref tt),
+        "TestAnalyzeTestPrograms" => comp_analysis.TestAnalyzeTestPrograms(ref tt),
+        "TestAnalyzeErrorPrograms" => comp_analysis.TestAnalyzeErrorPrograms(ref tt),
+        "TestMemberCompletions" => comp_analysis.TestMemberCompletions(ref tt),
+        "TestOldArrowIsOneErrorPerFile" => comp_fixarrows.TestOldArrowIsOneErrorPerFile(ref tt),
+        "TestNewBodies" => comp_fixarrows.TestNewBodies(ref tt),
+        "TestFixArrows" => comp_fixarrows.TestFixArrows(ref tt),
+        "TestFixRenames" => comp_fixarrows.TestFixRenames(ref tt),
         _ => { return false; },
     }
     true
