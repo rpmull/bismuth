@@ -240,10 +240,11 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     }
     i = 0;
     while i < defined.len() {
-        let f = m.funcs[defined[i]];
-        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(f.name));
+        // read in place: a let would copy the whole function
+        let fi = defined[i];
+        let start = ms.asm.labelOffset(ms.fb.funcLabel.get(m.funcs[fi].name));
         let end = ms.asm.labelOffset(ends[i]);
-        ref p.addSymbol(f.name, elf.TEXT, start, end - start, true, f.linkage == ir.LINK_EXPORT);
+        ref p.addSymbol(m.funcs[fi].name, elf.TEXT, start, end - start, true, m.funcs[fi].linkage == ir.LINK_EXPORT);
         i += 1;
     }
     link(ref ms, m, ref p)
