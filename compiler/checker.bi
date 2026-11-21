@@ -82,6 +82,7 @@ const NF_NULLABLE = 256;
 const NF_DIVERGES = 512;
 const NF_ONTASK = 1024;
 const NF_ASERR = 2048;
+const NF_INPLACE = 4096;   // a for loop advances its iterator variable itself
 
 // const value kinds
 const CV_INT = 0;

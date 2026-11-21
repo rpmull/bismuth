@@ -863,7 +863,8 @@ fn forStmt(ref lower.Lower L, int v) {
         let iterFn = if nl.len() > 1 { nl[1] } else { -1 };
         var itT = L.c.tyOf(x);
         if iterFn >= 0 { itT = L.c.fiRet[iterFn]; }
-        let itSlot = ref L.allocaT(itT);
+        let inPlace = iterFn < 0 && L.c.hasFlag(v, checker.NF_INPLACE);
+        let itSlot = if inPlace { lexpr.addrOf(ref L, x) } else { ref L.allocaT(itT) };
         // the iterator may point into temporaries of its expression, so they
         // are dropped when the loop ends, after the iterator
         let mk = stmtBegin(ref L);
@@ -872,11 +873,11 @@ fn forStmt(ref lower.Lower L, int v) {
             ref args.push(lexpr.argVal(ref L, x, L.c.tr.c[L.c.fiDecl[iterFn]], L.c.fiSelf[iterFn]));
             let r = lcall.callFiVals(ref L, iterFn, args);
             lexpr.moveInto(ref L, itSlot, r, itT);
-        } else {
+        } else if !inPlace {
             lexpr.storeMove(ref L, itSlot, x);
         }
         stmtEnd(ref L, mk, true);
-        addDrop(ref L, itSlot, itT);
+        if !inPlace { addDrop(ref L, itSlot, itT); }
         let head = ref L.newBlock();
         ref L.jump(head);
         ref L.setBlock(head);

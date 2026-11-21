@@ -946,6 +946,16 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
         if isNullableT(c, r) && c.tr.c[c.fiDecl[nextF]] == ast.M_REF {
             setNextIter(ref c, v, nextF, -1, false);
             setIter(ref c, v, x, i, HOW_ITER, c.ty.elem[r]);
+            // for x in it over a var (or ref parameter) advances that
+            // iterator, so what it records while running is seen after the
+            // loop, and an iterator with a drop but no clone can be looped over
+            let ix = cnarrow.unparen(c, x);
+            if i == 0 && ix >= 0 && c.tr.kind[ix] == ast.N_NAME && c.nSym[ix] >= 0 {
+                let s = c.nSym[ix];
+                if c.syKind[s] == checker.S_VAR && c.syMutable[s] && c.syNarrowOf[s] < 0 && !c.syBinding[s] {
+                    ref c.setFlag(v, checker.NF_INPLACE);
+                }
+            }
             if parallel { ref c.errf(x, "parallel for needs a range or an indexable collection, not an iterator"); }
             if isRef { ref c.errf(x, "cannot iterate an iterator by ref"); }
             return;
