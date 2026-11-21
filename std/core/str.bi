@@ -147,7 +147,9 @@ impl StrBuf {
 
     fn byteAt(view self, int i) : u8 unsafe { self.data[core.checkIndex(i, self.len)] }
 
+    // truncate keeps the first n bytes (all of them when n >= len).
     fn truncate(ref self, int n) {
+        if n < 0 { panic("StrBuf.truncate: negative length {n}"); }
         if n < self.len { self.len = n; }
     }
 
