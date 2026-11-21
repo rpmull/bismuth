@@ -613,6 +613,14 @@ fn holdsType(ref checker.Checker c, int t, int want, int depth) : bool {
     if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT {
         return holdsType(ref c, c.ty.elem[t], want, depth + 1);
     }
+    if k == types.T_TUPLE {
+        var i = 0;
+        while i < c.ty.ll[t] {
+            if holdsType(ref c, c.ty.listAt(t, i), want, depth + 1) { return true; }
+            i += 1;
+        }
+        return false;
+    }
     if k == types.T_STRUCT {
         // an instance's fields are filled in when it is first resolved
         ref c.resolveStruct(t);
@@ -650,6 +658,45 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
         if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
             let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
             if l > 0 { storeCheck(ref c, l - 1, root, at, into); }
+        }
+        return;
+    }
+    // a lambda stored inside what is stored: a struct, tuple or list
+    // literal, a branch's value, or what a call builds around it (#194)
+    if k == ast.N_BLOCK {
+        storeCheck(ref c, c.tr.a[x], root, at, into);
+        return;
+    }
+    if k == ast.N_IF {
+        storeCheck(ref c, c.tr.b[x], root, at, into);
+        storeCheck(ref c, c.tr.c[x], root, at, into);
+        return;
+    }
+    if k == ast.N_TERNARY {
+        storeCheck(ref c, c.tr.b[x], root, at, into);
+        storeCheck(ref c, c.tr.c[x], root, at, into);
+        return;
+    }
+    if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
+        var i = 0;
+        while i < c.tr.count(x) {
+            let kid = c.tr.kid(x, i);
+            i += 1;
+            if k == ast.N_MATCH || k == ast.N_STRUCTLIT {
+                storeCheck(ref c, c.tr.a[kid], root, at, into);
+            } else {
+                storeCheck(ref c, kid, root, at, into);
+            }
+        }
+        return;
+    }
+    if k == ast.N_CALL {
+        let rt = c.tyOf(x);
+        var i = 0;
+        while rt >= 0 && i < c.tr.count(x) {
+            let a = ccall.callArg(c, x, i);
+            i += 1;
+            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { storeCheck(ref c, a, root, at, into); }
         }
         return;
     }
