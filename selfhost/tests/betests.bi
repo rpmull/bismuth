@@ -23,6 +23,7 @@ import tests.arm64_asm;
 import tests.obj_elf;
 import tests.obj_pe;
 import tests.obj_macho;
+import tests.icon_icon;
 
 fn register(ref t.Suite s) {
     ref s.add("TestReturnCode");
@@ -77,6 +78,11 @@ fn register(ref t.Suite s) {
     ref s.add("TestInfoPlist");
     ref s.add("TestBundleSignature");
     ref s.add("TestSignBundleRejects");
+    ref s.add("TestBoxResize");
+    ref s.add("TestNotSquare");
+    ref s.add("TestICOFromPNG");
+    ref s.add("TestICOSource");
+    ref s.add("TestICNS");
 }
 
 // run runs test name if it is this area's, and reports whether it was.
@@ -134,6 +140,11 @@ fn run(str name, ref t.T tt) : bool {
         "TestInfoPlist" => obj_macho.TestInfoPlist(ref tt),
         "TestBundleSignature" => obj_macho.TestBundleSignature(ref tt),
         "TestSignBundleRejects" => obj_macho.TestSignBundleRejects(ref tt),
+        "TestBoxResize" => icon_icon.TestBoxResize(ref tt),
+        "TestNotSquare" => icon_icon.TestNotSquare(ref tt),
+        "TestICOFromPNG" => icon_icon.TestICOFromPNG(ref tt),
+        "TestICOSource" => icon_icon.TestICOSource(ref tt),
+        "TestICNS" => icon_icon.TestICNS(ref tt),
         _ => { return false; },
     }
     true
