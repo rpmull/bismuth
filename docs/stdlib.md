@@ -1236,7 +1236,7 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, cookies, and recovering from a panic in a handler (below).
+HTTP/2 and cookies. A handler that panics gets a 500 (below).
 
 **gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
 `deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
@@ -1336,16 +1336,15 @@ request (206 with `Content-Range`, 416 past the end; several ranges get
 the whole file), `index.html` for a directory, and 404 for paths with
 `..`; the file goes out in 64 KiB pieces.
 
-**Panics in handlers**: a panic still ends the whole program, as
-everywhere in Bismuth: `panic` prints its message and calls `abort`, and
-a task is an OS thread with nothing to unwind to. Keeping a server up
-after a handler panics needs the runtime's help: a recovery point per
-task (the context the scheduler switches to when it starts the task),
-which `panic` would jump back to instead of aborting when the task asked
-for it, marking the task as panicked with its message, so `await` on it
-returns that (`Task<T>.panicked() : str?`). The server would then run
-each handler as such a task and answer 500. Until the runtime has that,
-handlers should return errors as responses rather than panic.
+**Panics in handlers**: each request's middleware and handler run on a
+task of their own that catches panics (`core.catchPanics`): a handler
+that panics is answered with 500 and its connection closed, the panic is
+reported to `Server.onPanic` (`fn(Request, str)`, by default a line on
+stderr), and the server goes on serving. Defers and drops pending in the
+panicking handler do not run, and a `Mutex` it held stays locked, so
+handlers should still return errors as responses where they can.
+`catchPanics: false` runs handlers on the connection's task, where a
+panic ends the program.
 
 **HTTP client**: `http.open(req)` (and `Client.open`) returns once the
 response's head has arrived; `resp.reader()` reads the body as it comes,
