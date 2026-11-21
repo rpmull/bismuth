@@ -449,6 +449,7 @@ fn crossBuild(ref Ctx c, ref T t, str file, str target, str arch = "") : List<u8
     if !build(c, ref t, flags, file, out) { return null; }
     let img = readBytes(out);
     if img == null { ref t.fatal("{file} for {target}: no image at {out}"); }
+    removeAll(dir);
     img
 }
 
