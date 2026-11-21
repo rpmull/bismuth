@@ -1,0 +1,26 @@
+version 3 posix-rename true fsync true
+big.bin round trip true
+hello.txt: hello, sftp
+empty: 0 bytes
+stat: size 5000000 file true dir false mode -rw
+data is a directory true
+readAt: 4 SFTP
+sequential reads: hello, SFTP at 12
+fstat size 12
+appended: hello, SFTP|more|
+truncated to 1000, mtime 1234567890
+list: big.bin:1000 empty:0 hello.txt:17 sub/
+rename over a file: true
+after renames: big.bin:1000 empty:17 sub/
+exists: true false
+realpath: /b/c / /
+escape: false
+concurrent: true true
+missing: sftp: no such file notFound true
+rmdir full: failed
+open missing: true
+read-only read: 700000 bytes
+read-only write: sftp: permission denied
+read-only remove: true
+left: []
+root removed true

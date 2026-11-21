@@ -63,7 +63,7 @@ arena's `reset()`/`free()` on the way in). Every `List` has these too.
 | Transform (new List) | `filter` `map` `sorted` `sortBy` `reversed` `toList` `sub` |
 | Search | `find` (`T?`) `findIndex` `indexOf` `contains` `any` `all` |
 | Aggregate | `count` `countWhere` `sum` `min` `max` `fold` `join` |
-| Iterate | `each`, `for x in xs`, `for i, x in xs`, `for x in ref xs` (mutable) |
+| Iterate | `each`, `for x in xs`, `for i, x in xs`, `for (k, v) in pairs`, `for x in ref xs` (mutable) |
 | In place | `reverseInPlace` `sortInPlace` |
 
 `sort` is an introsort and `sortBy` takes a "less than" lambda:

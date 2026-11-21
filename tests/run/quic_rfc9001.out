@@ -1,0 +1,35 @@
+== RFC 9000 A.1: variable-length integers
+c2197c5eff14e88c = 151288809941952652, shortest c2197c5eff14e88c
+9d7f3e7d = 494878333, shortest 9d7f3e7d
+7bbd = 15293, shortest 7bbd
+25 = 37, shortest 25
+4025 = 37, shortest 25
+== RFC 9000 A.2, A.3: packet numbers
+0xac5c02 after 0xabe8b3: 2 bytes
+0xace8fe after 0xabe8b3: 3 bytes
+0x9b32 after 0xa82f30ea: 0xa82f9b32
+== A.1: keys
+client_initial_secret: ok
+server_initial_secret: ok
+client hp mask: 437b9aec36
+server hp mask: 2ec0d8356a
+== A.2: client Initial
+sealed (1200 bytes): ok
+opened: packet 2, header ok, payload ok
+== A.3: server Initial
+sealed: ok
+opened: packet 1, header ok, payload ok
+one bit flipped: opened false
+== A.4: Retry
+integrity tag: ok
+for another original ID: differs
+== A.5: ChaCha20-Poly1305 short header
+key update secret: ok
+sealed: ok
+opened: packet 654360564, header 4200bff4, payload 01
+== transport parameters
+round trip: idle 30000 data 1048576 bidi 100 cids 4 datagrams 65535 migration off true odcid 8394c8f03e515708
+from a client: a client sent the server-only transport parameter 0x0
+truncated: a malformed transport parameter 0x3
+max_udp_payload_size 0: max_udp_payload_size 0
+twice: transport parameter 0xe twice

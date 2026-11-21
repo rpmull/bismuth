@@ -1,5 +1,7 @@
 // net numbers for Linux.
 
+const SO_SNDBUF = 7;
+const SO_RCVBUF = 8;
 const SOL_SOCKET = 1;
 const SO_REUSEADDR = 2;
 const MSG_NOSIGNAL = 16384;
@@ -21,8 +23,6 @@ const SA_FAMILY_BYTE = false;
 
 // socket options (sockopt.bi)
 const SO_REUSEPORT = 15;
-const SO_SNDBUF = 7;
-const SO_RCVBUF = 8;
 const SO_LINGER = 13;
 const SO_BINDTODEVICE = 25;
 const TCP_KEEPIDLE = 4;

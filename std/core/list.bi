@@ -251,7 +251,7 @@ impl<T> Slice<T> {
 
     fn sum(view self) : T {
         var acc = T(0);
-        for x in self { acc = acc + x; }
+        for x in self { acc += x; }
         acc
     }
 

@@ -1,6 +1,6 @@
-available false version []
-connect: Err(NetError.Unsupported("TLS needs OpenSSL, which was not found (tried /nonexistent/libssl.so)"))
-server: Err(NetError.Unsupported("TLS needs OpenSSL, which was not found (tried /nonexistent/libssl.so)"))
-https: Err(HttpError.Unsupported("TLS needs OpenSSL, which was not found (tried /nonexistent/libssl.so)"))
-wss: Err(HttpError.Unsupported("TLS needs OpenSSL, which was not found (tried /nonexistent/libssl.so)"))
-plain listener true
+available true
+connect: Err(NetError.Refused("127.0.0.1:1"))
+server: Err(NetError.Tls("cannot load certificate missing-cert.pem"))
+https: Err(HttpError.Connect("127.0.0.1:1"))
+wss: Err(HttpError.Connect("127.0.0.1:1"))
+pinned self-signed server: hello over TLSv1.3, server Ok("TLSv1.3")

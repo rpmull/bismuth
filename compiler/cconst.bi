@@ -165,7 +165,11 @@ fn constEval(ref checker.Checker c, int e) : int {
         let l = constEval(ref c, c.tr.b[e]);
         let r = constEval(ref c, c.tr.c[e]);
         if l < 0 || r < 0 || c.cvKind[l] == checker.CV_AGG || c.cvKind[r] == checker.CV_AGG { return -1; }
-        return constBinary(ref c, checker.opStr(c.tr.a[e]), l, r);
+        // u64 operands too large for int are held as negative ints (cvU):
+        // they divide, compare and shift right as unsigned, as at run time
+        let lU64 = isU64(c, c.nT[c.tr.b[e]]);
+        let uns = c.cvU[l] || c.cvU[r] || lU64 || isU64(c, c.nT[c.tr.c[e]]);
+        return constBinary(ref c, checker.opStr(c.tr.a[e]), l, r, uns, lU64);
     }
     if k == ast.N_TERNARY {
         let cv = constEval(ref c, c.tr.a[e]);
@@ -198,7 +202,14 @@ fn lexprGoInt(f64 f) : int {
     int(f)
 }
 
-fn constBinary(ref checker.Checker c, view str op, int l, int r) : int {
+// isU64 reports whether t (-1: unknown) is u64, or a type based on it.
+fn isU64(view checker.Checker c, int t) : bool {
+    t >= 0 && c.ty.isInt(t) && c.ty.kindOf(c.ty.numBase(t)) == types.K_U64
+}
+
+fn ultConst(int a, int b) : bool { (a ^ (-9223372036854775807 - 1)) < (b ^ (-9223372036854775807 - 1)) }
+
+fn constBinary(ref checker.Checker c, view str op, int l, int r, bool uns, bool lU64) : int {
     let lk = c.cvKind[l];
     let rk = c.cvKind[r];
     if lk == checker.CV_STR && rk == checker.CV_STR {
@@ -232,6 +243,29 @@ fn constBinary(ref checker.Checker c, view str op, int l, int r) : int {
     }
     let a = c.cvI[l];
     let b = c.cvI[r];
+    if uns {
+        if op == "+" { return ref c.constInt(a + b, a + b < 0); }
+        if op == "-" { return ref c.constInt(a - b, a - b < 0); }
+        if op == "*" { return ref c.constInt(a * b, a * b < 0); }
+        if op == "/" || op == "%" {
+            if b == 0 { return -1; }
+            let q = if op == "/" { core.bitcast<u64>(a) / core.bitcast<u64>(b) } else { core.bitcast<u64>(a) % core.bitcast<u64>(b) };
+            let v = core.bitcast<int>(q);
+            return ref c.constInt(v, v < 0);
+        }
+        if op == ">>" && (c.cvU[l] || lU64) {
+            let v = core.bitcast<int>(core.bitcast<u64>(a) >> core.bitcast<u64>(b & 63));
+            return ref c.constInt(v, v < 0);
+        }
+        if op == "<" { return ref c.constBool(ultConst(a, b)); }
+        if op == "<=" { return ref c.constBool(!ultConst(b, a)); }
+        if op == ">" { return ref c.constBool(ultConst(b, a)); }
+        if op == ">=" { return ref c.constBool(!ultConst(a, b)); }
+        if op == "&" || op == "|" || op == "^" || op == "<<" {
+            let v = if op == "&" { a & b } else if op == "|" { a | b } else if op == "^" { a ^ b } else { shiftLeft(a, b) };
+            return ref c.constInt(v, v < 0);
+        }
+    }
     if op == "+" { return ref c.constInt(a + b, false); }
     if op == "-" { return ref c.constInt(a - b, false); }
     if op == "*" { return ref c.constInt(a * b, false); }
@@ -257,18 +291,12 @@ fn constBinary(ref checker.Checker c, view str op, int l, int r) : int {
     -1
 }
 
-// shiftLeft and shiftRight shift as Go does with an unsigned count:
-// counts of 64 or more (or negative, read as huge) give 0, or -1 for a
-// negative value shifted right.
-fn shiftLeft(int a, int b) : int {
-    if b < 0 || b >= 64 { return 0; }
-    a << b
-}
+// shiftLeft and shiftRight shift as the generated code does: the count
+// is taken modulo 64, so a constant shift gives what the same shift of
+// values gives at run time.
+fn shiftLeft(int a, int b) : int { a << (b & 63) }
 
-fn shiftRight(int a, int b) : int {
-    if b < 0 || b >= 64 { return if a < 0 { -1 } else { 0 }; }
-    a >> b
-}
+fn shiftRight(int a, int b) : int { a >> (b & 63) }
 
 // fitsInt reports whether constant v fits in integer type t (prim, ranged
 // or distinct).

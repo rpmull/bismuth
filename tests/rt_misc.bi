@@ -1,5 +1,7 @@
 // rt_misc: arenas (tests/arena_test.go), SQLite without its library
-// (sqlite_test.go) and TLS over loopback (tls_test.go).
+// (sqlite_test.go), TLS over loopback (tls_test.go), QUIC against
+// aioquic, D-Bus through a private dbus-daemon and X11 capture and input
+// on Xvfb.
 
 import std.os;
 import rt;
@@ -109,12 +111,14 @@ fn testSqliteCrossBuilds(ref rt.Ctx c, ref rt.T t) {
 // ---------------------------------------------------------------- TLS
 
 // TLS over loopback. The certificates are made at test time with the
-// openssl command (Go's harness used its own crypto): a CA and a server
-// certificate for localhost and 127.0.0.1 signed by it. tls/loopback.bi
-// then runs a TLS echo server, https and wss with them; it prints "skip:
-// no OpenSSL" on a machine without libssl, and the test skips.
-// tls/nolib.bi runs with BISMUTH_LIBSSL naming a missing library, so TLS
-// must fail cleanly.
+// openssl command (std.net.tls itself loads no library, so this also
+// checks that certificates OpenSSL makes parse and verify): a CA and a
+// server certificate for localhost and 127.0.0.1 signed by it.
+// tls/loopback.bi then runs a TLS echo server, https and wss with them.
+// tls/nolib.bi runs with BISMUTH_LIBSSL naming a missing library, which
+// TLS must not need. tls/interop.bi talks to `openssl s_server` and
+// `openssl s_client` when the command exists (it prints "skip: ..."
+// without it).
 fn testTLS(ref rt.Ctx c, ref rt.T t) {
     if c.interp {
         ref t.skip("needs native code (threads and sockets)");
@@ -124,6 +128,20 @@ fn testTLS(ref rt.Ctx c, ref rt.T t) {
     if maybe != null {
         var s = maybe;
         loopback(ref c, ref s);
+        rt.endSub(ref c, ref t, ref s);
+    }
+    let maybe3 = rt.sub(ref c, t, "interop");
+    if maybe3 != null {
+        var s = maybe3;
+        let got = runTLSProgram(c, ref s, "interop.bi", List<str>());
+        if got != null {
+            if got.startsWith("skip:") {
+                ref s.skip(got.trim());
+            } else {
+                let want = rt.readText("{c.tests}/tls/interop.out") ?? "";
+                if got != want { ref s.errorf("output mismatch\n--- got\n{got}--- want\n{want}"); }
+            }
+        }
         rt.endSub(ref c, ref t, ref s);
     }
     let maybe2 = rt.sub(ref c, t, "nolib");
@@ -143,10 +161,6 @@ fn loopback(ref rt.Ctx c, ref rt.T t) {
     if !makeCerts(ref t, dir) { return; }
     let got = runTLSProgram(c, ref t, "loopback.bi", ["BI_TLS_DIR={dir}"]);
     if got == null { return; }
-    if got == "skip: no OpenSSL\n" {
-        ref t.skip("no OpenSSL on this machine");
-        return;
-    }
     let want = rt.readText("{c.tests}/tls/loopback.out") ?? "";
     if got != want { ref t.errorf("output mismatch\n--- got\n{got}--- want\n{want}"); }
 }
@@ -194,11 +208,107 @@ fn makeCerts(ref rt.T t, str dir) : bool {
 
 // The TLS programs build for every target, as the ones in run/ do.
 fn testTLSCrossBuilds(ref rt.Ctx c, ref rt.T t) {
-    for f in ["loopback.bi", "nolib.bi"] {
+    for f in ["loopback.bi", "nolib.bi", "interop.bi"] {
         let p = "{c.tests}/tls/{f}";
         for target in ["windows", "darwin"] {
             if rt.crossBuild(ref c, ref t, p, target) == null { return; }
         }
         if rt.crossBuild(ref c, ref t, p, "linux", "arm64") == null { return; }
+    }
+}
+
+// ---------------------------------------------------------------- QUIC
+
+// quic/interop.bi runs std.net.quic against aioquic, a Python QUIC
+// implementation, both ways, when BI_AIOQUIC_PYTHON (or python3) imports
+// it; it prints "skip: ..." without one.
+fn testQUICInterop(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code (threads and sockets)");
+        return;
+    }
+    let r = rt.bicRun(c, "{c.tests}/quic", [], "interop.bi", [], List<str>());
+    if !r.ok() {
+        ref t.fatal("interop.bi: {r.status()}\n{r.out}");
+        return;
+    }
+    if r.out.startsWith("skip:") {
+        ref t.skip(r.out.trim());
+        return;
+    }
+    let want = rt.readText("{c.tests}/quic/interop.out") ?? "";
+    if r.out != want { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
+}
+
+// ---------------------------------------------------------------- D-Bus
+
+// dbus/session.bi starts a private dbus-daemon (with its configuration in
+// $BI_DBUS_DIR) and runs two clients through it; dbus/portal.bi plays
+// xdg-desktop-portal on another and runs examples/screencast against it
+// with this bic. Each prints "skip: no dbus-daemon" on a machine without
+// one, and the test skips.
+fn testDbus(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code (sockets and threads)");
+        return;
+    }
+    if c.goos != "linux" {
+        ref t.skip("D-Bus connections are Linux only");
+        return;
+    }
+    for name in ["session", "portal"] {
+        let maybe = rt.sub(ref c, t, name);
+        if maybe == null { continue; }
+        var s = maybe;
+        let dir = rt.tempDir(ref c);
+        let List<str> env = ["BI_DBUS_DIR={dir}", "BI_BIC={c.bic}", "BI_EXAMPLE={c.root}/examples/screencast/main.bi"];
+        let r = rt.bicRun(c, "{c.tests}/dbus", [], "{name}.bi", [], env);
+        if !r.ok() {
+            ref s.fatal("{name}.bi: {r.status()}\n{r.out}");
+        } else if r.out.startsWith("skip: ") {
+            ref s.skip(r.out.trim());
+        } else {
+            let want = rt.readText("{c.tests}/dbus/{name}.out") ?? "";
+            if r.out != want { ref s.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
+        }
+        rt.endSub(ref c, ref t, ref s);
+    }
+}
+
+// ---------------------------------------------------------------- X11
+
+// x11/capture.bi starts Xvfb (-displayfd picks a free display) and
+// captures, injects input and reads the cursor there; it prints "skip: no
+// Xvfb" on a machine without one, and the test skips.
+fn testX11(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code (dlopen)");
+        return;
+    }
+    if c.goos != "linux" {
+        ref t.skip("X11 is Linux only");
+        return;
+    }
+    let r = rt.bicRun(c, "{c.tests}/x11", [], "capture.bi", [], []);
+    if !r.ok() {
+        ref t.fatal("capture.bi: {r.status()}\n{r.out}");
+        return;
+    }
+    if r.out.startsWith("skip: ") {
+        ref t.skip(r.out.trim());
+        return;
+    }
+    let want = rt.readText("{c.tests}/x11/capture.out") ?? "";
+    if r.out != want { ref t.errorf("output mismatch\n--- got\n{r.out}--- want\n{want}"); }
+}
+
+// The D-Bus and X11 programs, and the ScreenCast example, build for every
+// target, as the ones in run/ do.
+fn testDbusX11CrossBuilds(ref rt.Ctx c, ref rt.T t) {
+    for f in ["{c.tests}/dbus/session.bi", "{c.tests}/dbus/portal.bi", "{c.tests}/x11/capture.bi", "{c.root}/examples/screencast/main.bi"] {
+        for target in ["windows", "darwin"] {
+            if rt.crossBuild(ref c, ref t, f, target) == null { return; }
+        }
+        if rt.crossBuild(ref c, ref t, f, "linux", "arm64") == null { return; }
     }
 }

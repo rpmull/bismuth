@@ -21,7 +21,7 @@ library type.
 | Errors | `RangeError` (from `T.check`), `DecodeError` (from `fromBytes`/`core.decode`), `ParseError` |
 | Output | `print(str)`, `eprint(str)`, `printRaw(str)`; stdout is buffered (line-flushed on a terminal) |
 | Panics | `panic(msg) : never`, `assert(cond, msg)`, `unreachable()`, `todo()` |
-| Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` `parseFloat` `cstr` |
+| Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` (decimal, `0x` or `0b`; `Invalid` for values outside `int`, while hex and binary take any 64-bit pattern) `parseFloat` `cstr` |
 | | `StrBuf`: `new` `withCapacity` `write` `writeByte` `writeChar` `writeBytes` `take` `str` `len` `clear` |
 | | `char`: `isDigit` `isAlpha` `isAlnum` `isSpace` `isUpper` `isLower` `toUpper` `toLower` `code` |
 | Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `asSlice`, plus every `Slice` method |
@@ -47,6 +47,7 @@ part of the name is what the code uses, or `as` picks another
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
 | `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
@@ -62,12 +63,17 @@ part of the name is what the code uses, or `as` picks another
 | `std.noise` | `Noise.new(seed)` with `perlin` `simplex` (OpenSimplex2) `simplexXY` `value` `cellular(.., Metric, jitter) : Cell` (`f1` `f2` `id` `value()`) `fbm` `ridged` `turbulence` (`Fractal { basis, octaves, lacunarity, gain }`), in 2D and 3D; see [below](#noise) |
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), Unix domain sockets `unixConnect(path) : Stream` and `unixListen(path)`/`unixListenFresh(path) : Listener` (`@name`: Linux's abstract namespace), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `writeRaw` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Socket options: `SockOptions { reuseAddr, reusePort, recvBuffer, sendBuffer, v6Only, noDelay, keepAlive, keepAliveParams, linger, device, bindAddr, ttl }` for `tcpListen(addr, backlog, opts)`, `tcpConnect(addr, timeout, opts)`, `udpBind(addr, opts)`; `KeepAlive { idle, interval, count }`; on open sockets `noDelay` `keepAlive` `setKeepAliveParams` `keepAliveParams` `setLinger` `linger` `setRecvBufferSize` `recvBufferSize` `setSendBufferSize` `sendBufferSize` `setTtl` `ttl` `reuseAddr` `reusePort` `v6Only` `bindDevice` `setRawOption` `rawOption` (see [Networking](#networking)). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
-| `std.net.tls` (also `net.tls` after `import std.net;`) | `connect(addr, Options { verify, caFile, caDir, serverName, certFile, keyFile, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream), `serverConfig(certFile, keyFile) : ServerConfig` with `accept(stream)`, `available()`, `version()`: OpenSSL 3 or 1.1, loaded at run time |
+| `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
 | `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
 | `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel }) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own |
+| `std.net.ssh` | SSH-2 client and server: `connect(addr, Config) : Client` (async) with `authPublicKey` `authPassword` `authKeyboardInteractive` `authAgent` `authNone`, `exec(cmd) : ExecOutput`, `openSession() : Channel` (`requestPty` `exec` `shell` `subsystem` `setEnv` `resize` `signal` `read` `readStderr` `readAny` `write` `eof` `wait` `close`), `openDirectTcpip`, `forwardLocal`, `requestRemoteForward` `acceptForwarded` `serveRemoteForward`; `ServerConfig` with `onPassword` `onPublicKey` `onKeyboardInteractive` `onSession` `onDirectTcpip` `onTcpipForward`, `serve(listener, cfg)`, `serveConn(stream, cfg)`; `PublicKey`, `PrivateKey` (OpenSSH and PEM files, passphrases), known_hosts and authorized_keys, `Agent`; see [below](#ssh) |
+| `std.net.ssh.sftp` | SFTP version 3: `open(client) : Sftp` with `read` `write` `openFile` `stat` `lstat` `setstat` `readDir` `mkdir` `rmdir` `remove` `rename` `posixRename` `realpath` `readlink` `symlink`, `File` (`read` `readAt` `write` `writeAt` `readAll` `stat` `close`), `Attrs`; `serve(channel, root, ServeOptions)` for servers; see [below](#sftp) |
+| `std.net.quic` | QUIC v1 (RFC 9000, 9001, 9002) with datagrams (RFC 9221), in Bismuth on `std.net.tls`: `connect(addr, ClientConfig { tls, transport }) : Connection`, `listen(addr, ServerConfig { tls, transport, retry, maxConnections }) : Endpoint`, `endpoint(addr)`; `Endpoint.connect` `accept(timeout)` `port` `localAddr` `connectionCount`; `Connection.openStream` `openUniStream` `acceptStream` `acceptUniStream` `sendDatagram` `recvDatagram` `maxDatagramSize` `close(code, reason)` `closed` `isClosed` `remoteAddr` `alpn` `info` `stats` `keyUpdate`; `Stream.read` `readAll` `readExact` `readText` `write` `writeAll` `writeText` `finish` `flush` `reset(code)` `stopSending(code)` `setReadTimeout` `setWriteTimeout`; `Options { idleTimeout, keepAlive, handshakeTimeout, maxStreamsBidi, maxStreamsUni, streamWindow, connectionWindow, sendBuffer, maxDatagramSize, datagramQueue, mtuDiscovery }`, `QuicError`; see [QUIC](#quic) |
+| `std.net.http3` | HTTP/3 (RFC 9114) with QPACK (RFC 9204) and WebTransport: client `connect(addr, ClientConfig { tls, transport, http })` → `Client` (`send` `get` `post` `open` → `Exchange` with `write` `writeText` `finish` `response` `read` `readAll` `cancel`; `webtransport(path)`), server `Server.new(fn(ref ServerRequest))` / `Server.routes(http.Server)` with `webtransport(pattern, fn(Session))`, `listen(addr, ServerConfig)`, `serve(endpoint)`; `ServerRequest` (`head`, `read` `readAll` `respond` `write` `finish` `send`); `Session` (`acceptStream` `acceptUniStream` `openStream` `openUniStream` `sendDatagram` `recvDatagram` `close`); `Options { qpackTableCapacity, maxFieldSectionSize, webtransport, maxBodyBytes }`, `H3Error`; QPACK's `encodeFields`, `Decoder`, `huffmanEncode`/`huffmanDecode`; see [HTTP/3](#http3-and-webtransport) |
 | `std.net.url` | WHATWG URLs: `parse(text) : Url ! UrlError`, `parseWith(text, base)`, `resolve(base, text)`, `canParse`, `normalize`; `Url` getters `href` `protocol` `scheme` `username` `password` `host` `hostname` `port` `portOrDefault` `pathname` `segments` `search` `query` `hash` `fragment` `origin` `hostKind`, setters `setHref` `setProtocol` `setUsername` `setPassword` `setHost` `setHostname` `setPort` `setPathname` `setSearch` `setHash` `setQuery` `setFragment`, `join(ref)`, `equals`; query pairs `params` `param` `paramAll` `hasParam` `setParam` `appendParam` `deleteParam` `setParams` `sortParams`; `percentEncode(s, EncodeSet)`, `percentDecode`, `percentDecodeBytes`, `formEncode`, `formDecode`, `parseHost`, `domainToAscii`, `domainToUnicode`, `punycodeEncode`, `punycodeDecode`; see [below](#url) |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
+| `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
 | `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -81,6 +87,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
 | `std.window` | `open(Options { title, width, height, resizable }) : Window ! WindowError`; `for e in w` gives `Event`s (`Close`, `Resize`, `KeyDown(Key, repeat)`, `KeyUp`, `MouseMove`, `MouseDown`/`MouseUp(MouseButton)`, `Scroll`, `Focus`, `Text(str)` after `textInput(true)`); `width` `height` `setTitle` `textInput` `native` `close`. Wayland (xdg-shell, with libdecor or server-side decorations) or X11 (xcb) on Linux, picked at run time (`BISMUTH_WINDOW=x11\|wayland` overrides), Win32, Cocoa; `Text` comes on Wayland so far; see [graphics.md](graphics.md) |
+| `std.window.x11` | the X server's screen and input, for screen sharing and remote control: `open(Options { display, shm }) : Display ! X11Error`; `Display.capture(x, y, w, h, ref frame, PixelFormat)` (MIT-SHM, else GetImage; RGBA or BGRA) `captureFrame`, `moveTo` `moveBy` `button` `click` `scroll` `key` `keysym` `typeKeysym` (XTEST), `keycodeOf` `keysymOf`, `pointer` `isKeyDown`, `cursor() : Cursor` (XFIXES), `width` `height` `refreshSize` `sync` `close`; libxcb loaded at run time; see [below](#x11-capture-and-input) |
 | `std.gamepad` | `open(Options { deadzones, devices, mappings }) : Gamepads ! GamepadError`; `for e in pads` gives `Event`s (`Connected(pad)`, `Disconnected`, `ButtonDown(pad, Button)`, `ButtonUp`, `AxisMove(pad, Axis, value)`); `down` `axis` `leftStick` `rightStick` `state` `rawState` `count` `list` `name` `guid` `rumble` `canRumble` `setDeadzones` `addMappings` `addVirtual` `setVirtual` `removeVirtual` `update` `close`; `radial`, `linear`, `parseMapping`. evdev on Linux, XInput on Windows, not yet on macOS; see [below](#gamepad) |
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
@@ -689,6 +696,7 @@ this is several times slower than OpenSSL: about 130 MB/s for AES-CTR and
 | X25519 (RFC 7748) | `X25519Key.generate()`, `fromBytes(32)`, `bytes()`, `publicKey()` (32 bytes), `sharedSecret(peer)`; `x25519(scalar, point)`, `x25519Base(scalar)`. An all-zero result (a small-order peer point) is `CryptoError.Invalid` |
 | Ed25519 (RFC 8032) | `Ed25519Key.generate()`, `fromSeed(32)`, `seed()`, `publicKey()`, `sign(message)` (64 bytes), `signWithContext(message, context)` (Ed25519ctx), `signPrehashed(message, context)` (Ed25519ph); `ed25519Verify(pub, message, sig)`, `ed25519VerifyWithContext`, `ed25519VerifyPrehashed`, `ed25519PublicKey(seed)` |
 | P-256 (FIPS 186-5) | `P256Key.generate()`, `fromBytes(32)` (big-endian scalar in 1..n-1), `bytes()`, `publicKey()`, `sign(message)` and `signDigest(digest)` (ECDSA with SHA-256, nonces from RFC 6979, `r ‖ s` as 64 bytes), `signDer`, `sharedSecret(peer)` (ECDH, the 32-byte x-coordinate), `encodeSec1()`, `parseSec1(der)`; `P256PublicKey.decode(sec1)` (65-byte uncompressed or 33-byte compressed, checked to be on the curve), `encode()`, `encodeCompressed()`, `verify(message, sig)`, `verifyDigest`, `verifyDer`; `ecdsaSignatureToDer(raw)`, `ecdsaSignatureFromDer(der)` |
+| P-384 (verification) | `P384PublicKey.decode(sec1)` (97 or 49 bytes), `encode()`, `verify(Hash, message, sig)` (`r ‖ s`, 96 bytes), `verifyDigest`, `verifyDer(Hash, message, der)`: for the CA certificates that sign with P-384 keys. Public data only, so not constant-time; about 3 ms per signature |
 | RSA (RFC 8017) | `RsaPublicKey.new(modulus, exponent)`, `parsePkcs1(der)`, `encodePkcs1()`, `encodePem()`, `bits()`, `size()`, `modulus()`, `exponent()`; `verifyPkcs1v15(Hash, message, sig)`, `verifyPkcs1v15Digest`, `verifyPss(Hash, message, sig, saltLen = PSS_SALT_HASH)` (or a length, or `PSS_SALT_ANY`), `verifyPssDigest`; 1024 to 16384-bit keys. `RsaPrivateKey.parsePkcs1(der)`, `fromParts(parts)`, `encodePkcs1()`, `encodePem()`, `publicKey()`, `signPkcs1v15(Hash, message)`, `signPkcs1v15Digest`, `signPss(Hash, message)` (a random salt as long as the digest), `signPssDigest`. No key generation |
 
 Ed25519 verification is strict: `S` must be below the group order, both
@@ -717,7 +725,7 @@ recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
 | Item | What |
 |---|---|
 | `PrivateKey` | `Ed25519(Ed25519Key)`, `X25519(X25519Key)`, `P256(P256Key)`, `Rsa(RsaPrivateKey)`; `parsePkcs8(der)` (PKCS#8 and RFC 5958's v2), `parsePem(text)` ("PRIVATE KEY", "EC PRIVATE KEY" or "RSA PRIVATE KEY"), `encodePkcs8()`, `encodePem()`, `publicKey()` |
-| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
+| `PublicKey` | `Ed25519(bytes)`, `X25519(bytes)`, `P256(P256PublicKey)`, `P384(P384PublicKey)`, `Rsa(RsaPublicKey)`; `parseSpki(der)` (SubjectPublicKeyInfo; RSA as rsaEncryption or RSASSA-PSS), `parsePem(text)` ("PUBLIC KEY" or "RSA PUBLIC KEY"), `encodeSpki()`, `encodePem()` |
 
 Encodings follow RFC 5208, 5915, 5280, 8017 and 8410, and match what
 OpenSSL writes byte for byte. Encrypted PEM keys are not supported.
@@ -752,8 +760,8 @@ has no random bytes, which no supported OS does.
 
 ### DER and PEM
 
-`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys now and
-certificates and TLS next. Reading is strict: definite and minimal
+`std.encoding.der` reads and writes ASN.1 DER (X.690), for keys,
+certificates and TLS. Reading is strict: definite and minimal
 lengths, minimal integers, tag numbers below 31. A `Reader` keeps one
 copy of the bytes, shared by the readers of nested elements, so it may
 outlive the list it was made from.
@@ -791,6 +799,66 @@ ParseError` (the first block; text around it is skipped) and
 `pem.decodeAll(text) : List<Block>` (a certificate chain); `Block` has
 `label` and `bytes`. Blocks with RFC 1421 headers (OpenSSL's encrypted
 keys) are refused.
+
+### X.509 certificates
+
+`std.crypto.x509` parses certificates (RFC 5280), verifies chains the way
+webpki does, finds the operating system's trust anchors, and builds and
+signs certificates and certificate requests (what rcgen does), so tests
+and ACME clients need no `openssl` command.
+
+```bismuth
+import std.crypto;
+import std.crypto.x509;
+
+let chain = x509.parsePemAll(fs.readText("chain.pem")?)?;      // leaf first
+let roots = x509.systemRoots()?;                                // or x509.Roots.fromPem(caText)?
+let path = x509.verify(chain[0], chain, roots, { name: "example.com" })?;
+
+let caKey = crypto.PrivateKey.P256(crypto.P256Key.generate()?);
+let ca = x509.selfSigned({ subject: x509.Name.cn("Test CA"), isCa: true }, caKey)?;
+let key = crypto.PrivateKey.Ed25519(crypto.Ed25519Key.generate()?);
+let leaf = x509.issue({ subject: x509.Name.cn("localhost"), dnsNames: ["localhost"],
+                        ipAddresses: ["127.0.0.1"] }, key.publicKey(), ca, caKey)?;
+let request = x509.csr(x509.Name.cn("example.com"), ["example.com"], key)?;   // PKCS#10 DER
+```
+
+| Item | What |
+|---|---|
+| `Certificate` | `raw` (DER), `tbs`, `version`, `serial`, `sigAlg` (OID), `signature`, `issuer` and `subject` (`Name`), `notBefore` and `notAfter` (Unix seconds), `spki`, `dnsNames`, `ipAddresses` (4 or 16 bytes), `emails`, `uris`, `isCa`, `pathLen`, `keyUsage` (`KU_*` bits, -1 when absent), `extKeyUsage` (`EKU_*` OIDs), `subjectKeyId`, `authorityKeyId`, name constraints (`permitted`, `excluded`: `Subtree`s), `unhandledCritical`; `publicKey()` (decoded on demand), `spkiSha256()` (the usual pin), `fingerprint()`, `isSelfIssued()`, `validAt(t)`, `encodePem()` |
+| `Name` | `raw`, `attrs` (`Attribute { oid, value }`); `cn(text)`, `of(attrs)`, `get(oid)`, `commonName()`, `str()` ("CN=..., O=..., C=...") |
+| `verify` | `verify(leaf, intermediates, roots, VerifyOptions { name, time, purpose, maxIntermediates })` returns the path, leaf first and anchor last; `Purpose` `.ServerAuth` (default), `.ClientAuth`, `.Any` |
+| Names | `verifyName(cert, name)`: DNS names against dNSName entries (lowercased, one trailing dot dropped, `*` only as a whole leftmost label matching one label), IPv4 and IPv6 addresses (also `[...]`) against iPAddress entries; the common name is not used |
+| `Roots` | `new()`, `fromPem(text)`, `add(cert)`, `addPem(text)`, `addAll(roots)`, `len()`; `systemRoots()` |
+| Building | `Template { subject, serial, notBefore, notAfter, dnsNames, ipAddresses, emails, uris, isCa, pathLen, keyUsage, extKeyUsage, permitted, excluded }`; `selfSigned(t, key)`, `issue(t, subjectKey, issuerCert, issuerKey)`: Ed25519, ECDSA P-256 with SHA-256, or RSA PKCS#1 v1.5 with SHA-256 signatures, with basicConstraints, keyUsage, subjectAltName, key identifiers and name constraints; `csr(subject, dnsNames, key)` and `parseCsr(der)` (checks the request's signature) |
+| Signatures | `verifySignature(key, algOid, params, message, sig, strict)`: RSA PKCS#1 v1.5 and RSASSA-PSS (SHA-256/384/512), ECDSA with P-256 or P-384, Ed25519 |
+
+Verification builds a path depth first from the leaf through the given
+intermediates (in any order, the leaf among them or not) to a trust
+anchor, trying each candidate issuer whose subject matches (and whose key
+identifier agrees) until one path passes every check: signatures (SHA-1
+and RSA keys under 2048 bits are refused), validity at `time` for every
+certificate but the anchor, `basicConstraints` CA and `keyCertSign` for
+issuers, `pathLenConstraint`, extended key usage on the leaf and on
+issuers that carry one, DNS and IP name constraints from issuers and
+anchors, and no critical extension that is not understood. A leaf that is
+itself one of the roots is trusted as it is (a pinned self-signed
+certificate). Errors are `X509Error` (`Expired`, `NotYetValid`,
+`UnknownIssuer`, `BadSignature`, `NameMismatch`, `NotCa`, `PathTooLong`,
+`UsageMismatch`, `UnhandledCritical`, `NameConstraints`,
+`UnsupportedSignature`, `Malformed`, `Io`) with `message()`.
+
+`systemRoots()` loads the trust store once per process: the files and
+directories named by `SSL_CERT_FILE` and `SSL_CERT_DIR` when set (on every
+OS), else the first CA bundle found among the usual Linux paths
+(`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+...) or the certificate directories; on macOS the system anchors from
+Security.framework (loaded at run time) plus certificates an
+administrator or the user trusts as roots without conditions; on Windows
+the ROOT certificate store (which Windows fills on demand, so a root never
+used on the machine can be missing). Public keys are decoded when a
+signature is checked, so loading a store of a hundred RSA roots takes
+about 10 ms.
 
 ## json
 
@@ -1299,20 +1367,6 @@ or when the last copy goes away. Listening on an empty host (`":8080"`)
 takes IPv6 and IPv4 on one socket where the system allows it; addresses of
 IPv4 peers on such a socket read as plain IPv4.
 
-**TLS** loads OpenSSL when it is first used: `libssl.so.3` (or `.1.1`) on
-Linux, Homebrew's or MacPorts' `libssl.3.dylib` on macOS, and
-`libssl-3-x64.dll` (or `-1_1-`) on Windows; `BISMUTH_LIBSSL` and
-`BISMUTH_LIBCRYPTO` name other files. Without one, TLS calls return
-`NetError.Unsupported` (`HttpError.Unsupported` for https) and everything
-else keeps working. Clients verify the server's chain against the system's
-CA store (`SSL_CTX_set_default_verify_paths`, which honours
-`SSL_CERT_FILE` and `SSL_CERT_DIR`) and its name (SNI and hostname checks,
-or an IP address check), with TLS 1.2 at least. Windows builds of OpenSSL
-have no CA store of their own: give `caFile` or set `SSL_CERT_FILE`. An
-x86-64 program on Apple Silicon (Rosetta 2) needs an x86-64 OpenSSL
-(Intel Homebrew in `/usr/local`). On Linux, loading OpenSSL makes the
-process ignore SIGPIPE, as OpenSSL writes to sockets with `write`.
-
 **HTTP**: the client sends HTTP/1.1 with `Host`, `User-Agent` and
 `Content-Length`, reads `Content-Length`, chunked and close-delimited
 bodies, skips `1xx` responses, follows `301 302 303 307 308` up to
@@ -1326,7 +1380,7 @@ keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
 `keep-alive`), serves each connection on its own task (up to
 `maxConnections`), and stops when its task is cancelled. Route patterns are
 literal segments, `:name` segments and a trailing `*`. Not supported:
-HTTP/2, cookies, and recovering from a panic in a handler (below).
+HTTP/2 and cookies. A handler that panics gets a 500 (below).
 
 **gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
 `deflate`, which is zlib-wrapped) body, dropping `Content-Encoding` and
@@ -1426,16 +1480,15 @@ request (206 with `Content-Range`, 416 past the end; several ranges get
 the whole file), `index.html` for a directory, and 404 for paths with
 `..`; the file goes out in 64 KiB pieces.
 
-**Panics in handlers**: a panic still ends the whole program, as
-everywhere in Bismuth: `panic` prints its message and calls `abort`, and
-a task is an OS thread with nothing to unwind to. Keeping a server up
-after a handler panics needs the runtime's help: a recovery point per
-task (the context the scheduler switches to when it starts the task),
-which `panic` would jump back to instead of aborting when the task asked
-for it, marking the task as panicked with its message, so `await` on it
-returns that (`Task<T>.panicked() : str?`). The server would then run
-each handler as such a task and answer 500. Until the runtime has that,
-handlers should return errors as responses rather than panic.
+**Panics in handlers**: each request's middleware and handler run on a
+task of their own that catches panics (`core.catchPanics`): a handler
+that panics is answered with 500 and its connection closed, the panic is
+reported to `Server.onPanic` (`fn(Request, str)`, by default a line on
+stderr), and the server goes on serving. Defers and drops pending in the
+panicking handler do not run, and a `Mutex` it held stays locked, so
+handlers should still return errors as responses where they can.
+`catchPanics: false` runs handlers on the connection's task, where a
+panic ends the program.
 
 **HTTP client**: `http.open(req)` (and `Client.open`) returns once the
 response's head has arrived; `resp.reader()` reads the body as it comes,
@@ -1497,6 +1550,364 @@ may still send. One message is in flight per peer at a time.
 
 **lz4** (`{ compress: .lz4 }`, both sides): message bodies travel as their
 length (u32) and an LZ4 block, over TCP and UDP.
+
+### TLS
+
+`std.net.tls` is TLS 1.3 (RFC 8446) and TLS 1.2 (RFC 5246), client and
+server, written in Bismuth on `std.crypto` and `std.crypto.x509`, as
+rustls is in Rust: no OpenSSL or other library is loaded, so a program is
+one self-contained binary on Linux, macOS and Windows. A TLS stream is an
+ordinary `net.Stream`; its reads and writes wait through net's waits like
+any socket's, so they are cancellable and take timeouts.
+
+```bismuth
+import std.net;
+import std.net.tls;
+
+let s = await net.tls.connect("example.com:443")?;                   // system CAs, SNI, host name check
+let s2 = await tls.connect("mesh-7:8443", { verifier: tls.Verifier.pinned([peerSpkiSha256]) })?;
+let s3 = await tls.connect("10.0.0.5:443", { caFile: "ca.pem", alpn: ["h2", "http/1.1"] })?;
+print("{tls.info(s3).version} {tls.info(s3).alpn}");
+
+let cfg = tls.ServerConfig.new({
+    certs: [tls.CertifiedKey.load("a.pem", "a.key")?, tls.CertifiedKey.load("b.pem", "b.key")?],
+    alpn: ["http/1.1"],
+})?;
+let secure = await cfg.accept(await listener.accept()?)?;
+cfg.setCertificate(tls.CertifiedKey.fromPem(renewedChain, renewedKey)?);   // later handshakes use it
+```
+
+| Item | What |
+|---|---|
+| Client | `connect(addr, opts)`, `client(stream, host, opts)`; `Options`: `verify` (false: accept anything, for tests), trust anchors from `caFile`, `caDir` and `roots` (an `x509.Roots`; any of them replaces the system's unless `systemRoots: true`), `verifier`, `serverName` (SNI and the name checked; default the host), `alpn`, a client certificate (`certFile` and `keyFile`, or `clientCert`), `minVersion` and `maxVersion` (`.Tls12`, `.Tls13`), `cipherSuites` and `groups` (to restrict them), `timeout` |
+| `Verifier` | `standard()` (the default: the chain against the anchors with `x509.verify`, purpose server auth, and the name), `pinned(spkiSha256s)` (the leaf's `Certificate.spkiSha256()` must be one of them; for mesh peers with self-signed certificates), `custom(fn(view PeerInfo) : void ! str)` (an error text rejects the peer), `none()` |
+| Server | `serverConfig(certFile, keyFile)`, `serverConfigPem(certPem, keyPem)`, `ServerConfig.new(ServerOptions)`; `ServerOptions`: `certs` (among those whose leaf is valid for the client's SNI name, or all when none is, the first whose key signs in a way the client accepts, so an ECDSA and an RSA certificate for one name serve every client), `resolve` (`fn(view Hello) : CertifiedKey?`, asked first: `Hello` has `serverName`, `sigSchemes`, `alpn`), `alpn` (the server's preference wins; a client offering none of them gets `no_application_protocol`), `clientAuth` (`.None`, `.Optional`, `.Required`) with `clientRoots`, versions, suites and groups; `accept(stream, timeout)`, `update(opts)` and `setCertificate(ck)` swap the settings for later handshakes (copies of the config share them), `options()` |
+| `CertifiedKey` | a chain (leaf first) and the leaf's `crypto.PrivateKey` (Ed25519, P-256 or RSA): `new(chain, key)` (checks they match), `fromPem(chain, key)`, `load(certFile, keyFile)` |
+| After the handshake | `info(stream) : Info { version, cipherSuite, alpn, serverName, peerCertificates }`; `stream.tlsVersion()`; `keyUpdate(stream, requestPeer)` (TLS 1.3) |
+| Misc | `available()` (always true), `version()`; the protocol's numbers (`TLS_AES_128_GCM_SHA256`, `GROUP_X25519`, `SIG_ED25519`, ...) for `cipherSuites` and `groups` |
+
+What is spoken: TLS 1.3 with X25519 and P-256 key shares (a
+HelloRetryRequest either way when the peer prefers the other), the suites
+TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256 and
+TLS_AES_256_GCM_SHA384, the middlebox compatibility mode, KeyUpdate
+(also sent by itself before AES-GCM's limits), close_notify and
+record_size_limit (RFC 8449, honoured when a client asks); TLS 1.2 with
+ECDHE-ECDSA and ECDHE-RSA and AES-GCM or ChaCha20-Poly1305 (RFC 5289 and
+7905), the extended master secret (RFC 7627), renegotiation_info (RFC
+5746) and the downgrade protection of RFC 8446 4.1.3. Signatures checked:
+Ed25519, ECDSA with P-256 and P-384, RSA-PSS (rsae, SHA-256/384/512) and,
+for TLS 1.2 and certificates, RSA PKCS#1 v1.5; made: Ed25519, ECDSA P-256
+and RSA-PSS (and PKCS#1 v1.5 for TLS 1.2 peers that ask for it).
+The same handshake runs over QUIC (RFC 9001) for `std.net.quic`:
+`quicClientHandshake` and `quicServerHandshake` on a `Conn` made by
+`quicConn` with `QuicHooks` move handshake messages through CRYPTO frames
+and hand each traffic secret to the connection, with
+quic_transport_parameters, required ALPN, and no middlebox compatibility
+mode. Renegotiation is refused with a no_renegotiation warning. Not supported:
+session tickets and resumption (a client ignores NewSessionTicket, a
+server issues none and skips the 0-RTT data a client sends with another
+server's ticket, as RFC 8446 4.2.10 says), 0-RTT, TLS 1.1 and older, RSA key exchange, DHE and
+CBC suites, post-handshake client authentication. Failures are
+`NetError.Tls(message)`; a failed check sends the alert RFC 8446 asks for
+and names it ("certificate verify failed: certificate expired: CN=...",
+"the peer sent the alert unknown_ca").
+
+Records are encrypted and decrypted in place in the connection's
+buffers, and each flight's handshake messages share records. Secrets (keys, traffic
+secrets, ECDHE shares) only go through std.crypto's constant-time code.
+ChaCha20-Poly1305 is offered and chosen first because without AES
+instructions it is the fastest here. On a recent x86-64, a TLS 1.3
+handshake over loopback costs both sides together about 1.9 ms with an
+Ed25519 certificate, 2.4 ms with P-256 and 6.8 ms with RSA-2048 (RSA
+signing dominates), the same over TLS 1.2; bulk data moves at about
+240 MB/s through both ends in one process (encrypting and decrypting).
+Tested against RFC 8448's traces (the key schedule, record protection,
+CertificateVerify and Finished byte for byte, and the client run against
+the traces' server records), against `openssl s_client` and
+`openssl s_server`, and over loopback in every combination above.
+
+### QUIC
+
+`std.net.quic` is QUIC version 1 (RFC 9000, RFC 9001, RFC 9002) with
+unreliable datagrams (RFC 9221), client and server, written in Bismuth
+over net's UDP sockets with `std.net.tls` doing the TLS 1.3 handshake
+in CRYPTO frames, as quinn does in Rust: no library is loaded. An
+`Endpoint` is a UDP socket and the task that receives its datagrams,
+routes them to connections by connection ID and runs their timers; a
+client endpoint can make many connections and a server one accepts them.
+Calls wait like a socket's: they are cancellable and take timeouts.
+
+```bismuth
+import std.net.quic;
+import std.net.tls;
+
+let c = await quic.connect("example.com:4433", { tls: { alpn: ["echo"] } })?;
+let s = await c.openStream()?;
+await s.writeAll("hello".bytes())?;
+await s.finish()?;
+let reply = await s.readAll()?;
+c.sendDatagram(state.bytes())?;                        // unreliable, never sent twice
+
+let ep = quic.listen(":4433", { tls: tls.ServerConfig.new({ certs: [ck], alpn: ["echo"] })?, retry: true })?;
+loop {
+    let conn = await ep.accept()?;
+    spawn serveConnection(conn);                        // acceptStream, acceptUniStream, recvDatagram ...
+}
+```
+
+| Item | What |
+|---|---|
+| Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols) |
+| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` `recvDatagram` `maxDatagramSize`, `close(code, reason)`, `closed()` (why it ended), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `mtu`, packets sent, received and lost, `keyUpdates`, `retried`), `keyUpdate()` |
+| `Stream` | `read(buf, max)` (0 at the end), `readAll` `readExact` `readText`, `write` `writeAll` `writeText` (waiting while the stream's send buffer is full), `finish` (FIN), `flush` (wait until the peer acknowledged everything), `reset(code)` (RESET_STREAM), `stopSending(code)` (STOP_SENDING), `setReadTimeout` `setWriteTimeout`, `id`, `isUni` |
+| `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue`, `mtuDiscovery` |
+| Errors | `QuicError`: `Timeout`, `Cancelled`, `Closed`, `IdleTimeout`, `Refused` (no common version), `ConnectionClosed(code, reason)` and `ApplicationClosed(code, reason)` (the peer's CONNECTION_CLOSE), `Transport(code, reason)` (a protocol error found here), `StreamReset(code)`, `StopSending(code)`, `StreamLimit`, `TooLarge`, `Unsupported`, `Tls(message)`, ...; `message()` names transport errors and TLS alerts |
+
+What is spoken: Initial, Handshake and 1-RTT packets with header
+protection, coalesced in datagrams and padded to 1200 bytes when they
+carry Initial packets; AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305
+(with AES or ChaCha20 header protection); version negotiation (a server
+answers versions it does not speak); Retry (`retry: true` makes clients
+prove their address with an HMAC-protected token first); transport
+parameters, checked both ways against the connection IDs seen; issued
+and retired connection IDs with stateless reset tokens (a server
+answers packets for connections it no longer has with a stateless
+reset); streams of both kinds with stream and connection flow control,
+credit given back as the application reads; ACKs (at once in the
+handshake, for out-of-order packets and probes, else every second
+packet or within a quarter of the RTT), RTT estimation, packet- and
+time-threshold loss detection, the probe timeout and NewReno
+congestion control with persistent congestion, and pacing; key updates (by
+`keyUpdate()`, by the peer, and every 4 million packets); path MTU
+probing from 1200 to 1452 bytes; anti-amplification limits; idle timeout
+and keep-alives; CONNECTION_CLOSE with transport and application codes
+(and TLS alerts as CRYPTO_ERROR). A server follows a client whose
+address changes (NAT rebinding). Not supported: 0-RTT and session
+resumption, client-initiated migration, ECN, CUBIC.
+
+Each connection's state is a sans-I/O core (datagrams in, datagrams
+out, timers) behind a lock; its handshake runs on a task of its own,
+through TLS's QUIC hooks (`std.net.tls`'s `QuicHooks`). Waits sleep on
+the connection's lock and condition (`core.Sync`) in slices of 20 ms,
+checking for cancellation, as `Chan` does.
+Tested against RFC 9001 Appendix A byte for byte (both Initial packets,
+the Retry integrity tag, the ChaCha20-Poly1305 short header packet and
+its key update), RFC 9000's integer and packet number examples, over
+loopback (hundreds of streams through a limit of 100, 4 MB each way,
+datagrams, resets, key updates, idle timeout, keep-alive, Retry, version
+negotiation, failed handshakes, and a relay that drops every 11th
+datagram and reorders others), and against aioquic both ways when
+Python has it (tests/quic/interop.bi).
+
+### HTTP/3 and WebTransport
+
+`std.net.http3` is HTTP/3 (RFC 9114) on `std.net.quic`, with QPACK (RFC
+9204) and WebTransport over HTTP/3 as browsers speak it, as the h3 and
+wtransport crates are in Rust. Requests and responses are
+`std.net.http`'s `Request`, `Response` and `Headers`, and an
+`http.Server`'s routes can be served over HTTP/3 unchanged.
+
+```bismuth
+import std.net.http;
+import std.net.http3;
+
+let c = await http3.connect("example.com")?;                 // port 443; ALPN h3
+let r = await c.get("/index.html")?;
+var up = await c.open({ method: "PUT", url: "/files/a.bin" })?;   // stream a body
+await up.write(chunk)?;
+await up.finish()?;
+let resp = (ref up.response())?;
+
+var srv = http3.Server.new(handler);              // fn(ref http3.ServerRequest): read, respond, write, finish
+var srv2 = http3.Server.routes(app);              // an http.Server
+ref srv.webtransport("/live/:room", session => { ... });   // fn(http3.Session)
+spawn srv.listen(":443", { tls: cfg });           // cfg = tls.ServerConfig with alpn ["h3"]
+```
+
+| Item | What |
+|---|---|
+| Client | `connect(addr, ClientConfig { tls, transport, http })`; `Client.send(Request)` (whole bodies), `get`, `post`, `open(Request)` → `Exchange` (`write` `writeText` `finish` for the request body, `response()` for status and fields, `read` `readAll` for the body as it arrives, `cancel`), `webtransport(path, headers)` → `Session`, `connection()`, `close()`; `Request.url` is absolute (`https://...`) or a path on this server |
+| Server | `Server.new(fn(ref ServerRequest))` (streaming), `Server.routes(http.Server)` (bodies read whole, then `handle`), `webtransport(pattern, fn(Session))`, `maxRequests` per connection; `listen(addr, ServerConfig { tls, transport, http, retry, maxConnections })`, `serve(quic.Endpoint, Options)`; a cancelled server sends GOAWAY |
+| `ServerRequest` | `head` (an `http.Request`: method, `url` as sent, `path`, `query`, `headers` with `host` from `:authority`, `remote`, `version` "HTTP/3"), `read(buf, max)` `readAll`, `respond(status, headers)`, `write` `writeText` (respond 200 first if nothing was sent), `finish`, `send(Response)` (whole), `stream()` |
+| `Session` | `id` `request` (the CONNECT request with route parameters), `acceptStream` `acceptUniStream` `openStream` `openUniStream` (plain `quic.Stream`s), `sendDatagram` `recvDatagram` `maxDatagramSize`, `isClosed`, `close`; the session ends when its handler returns or its CONNECT stream does |
+| `Options` | `qpackTableCapacity` (0: the peer may not use QPACK's dynamic table), `maxFieldSectionSize`, `webtransport` (offer it: needed by a client that opens sessions; servers turn it on when they have WebTransport routes), `maxBodyBytes` |
+| QPACK | `encodeFields(fields, huffman)` (static table and Huffman only), `Decoder` (`decode(block, streamId)`, `encoderStream(bytes)`: the dynamic table, answering with the decoder stream's instructions), `huffmanEncode` `huffmanDecode`, `putInt` `getInt` |
+| Errors | `H3Error`: `QuicError(e)`, `Protocol(code, reason)` (the connection broke HTTP/3), `Message(reason)` (a malformed message; the stream is reset with H3_MESSAGE_ERROR), `Rejected(code)`, `GoAway`, `NotFound` (no WebTransport endpoint), `BadUrl`, `Unsupported` |
+
+HTTP/3: control streams with SETTINGS (unknown and reserved settings,
+frame and stream types ignored as RFC 9114 asks), GOAWAY both ways,
+QPACK encoder and decoder streams, field validation (lower-case names,
+pseudo-header fields first and once, no connection-specific fields),
+1xx responses skipped, trailers read and dropped, extended CONNECT (RFC
+9220). WebTransport: SETTINGS_ENABLE_WEBTRANSPORT and the later
+WEBTRANSPORT_MAX_SESSIONS, H3_DATAGRAM (RFC 9297 and the draft
+codepoint), `sec-webtransport-http3-draft` headers, bidirectional
+streams (0x41 and the session ID) and unidirectional ones (type 0x54)
+both ways, datagrams prefixed with the quarter stream ID; streams that
+arrive before their session's CONNECT wait for it briefly. Not
+supported: server push (no MAX_PUSH_ID is ever sent), the dynamic table
+when encoding, blocked streams, priorities (RFC 9218; the header passes
+through), CONNECT tunnels other than WebTransport (501).
+Tested against RFC 9204 Appendix B (B.1 encoded byte for byte; B.2 to
+B.5 decoded, with the decoder stream's answers), RFC 7541's Huffman and
+integer examples, over loopback, and against aioquic's HTTP/3 and
+WebTransport both ways.
+
+## ssh
+
+`import std.net.ssh;` is SSH-2 (RFC 4251 to 4254), client and server,
+written in Bismuth on `std.crypto` and `std.net`: no OpenSSL or libssh
+is loaded. It interoperates with OpenSSH both ways (the tests run it
+against OpenSSH 9.6's `sshd`, `ssh` and `sftp`).
+
+```bismuth
+import std.net;
+import std.net.ssh;
+
+let c = await ssh.connect("build.lan", ssh.Config {})?;      // port 22; the key must be in ~/.ssh/known_hosts
+let key = ssh.PrivateKey.load("/home/ryan/.ssh/id_ed25519")?;  // or load(path, passphrase)
+let auth = await c.authPublicKey("ryan", key)?;
+if !auth.success { return; }                                 // auth.methods: what the server takes
+let out = await c.exec("uname -a", 30.s)?;                   // stdout, stderr, status, signal
+
+var ch = await c.openSession()?;                             // a terminal
+await ch.requestPty("xterm-256color", 120, 40)?;
+await ch.shell()?;
+await ch.writeText("ls\n")?;
+var screen = List<u8>();
+var errs = List<u8>();
+while await ch.readAny(ref screen, ref errs)? { /* ... */ }
+await ch.resize(100, 30)?;
+
+let fwd = spawn c.forwardLocal(net.tcpListen("127.0.0.1:8080")?, "127.0.0.1", 80);   // ssh -L
+let port = await c.requestRemoteForward("127.0.0.1", 0)?;                              // ssh -R
+let rfwd = spawn c.serveRemoteForward("127.0.0.1:3000");
+```
+
+| Item | What |
+|---|---|
+| `connect(addr, Config)` | `"host"`, `"host:port"` or `"[v6]:port"`: TCP, version exchange, the first key exchange and the host key check; then authenticate. `connectStream(stream, host, port, cfg)` runs over a stream already connected |
+| `Config` | `checkHostKey` (`fn(host, port, PublicKey) : bool`, default `checkKnownHosts`), `algorithms`, `timeout` (15 s, to connect and exchange keys), `keepalive` (send keepalive@openssh.com after this long quiet; 0 s: never) and `keepaliveMax` (unanswered ones before giving up), `version`, `rekeyBytes` (1 GiB), `rekeyTime` (an hour) |
+| `Client` | `authNone(user)`, `authPassword(user, password)`, `authPublicKey(user, PrivateKey)`, `authAgent(user, Agent)`, `authKeyboardInteractive(user, fn(name, instruction, List<Prompt>) : List<str>)`, each an `AuthResult { success, methods, partial }`; `openSession()`, `exec(command, timeout) : ExecOutput { stdout, stderr, status, signal }`, `openDirectTcpip(host, port, originHost, originPort)`, `forwardLocal(listener, host, port)`, `requestRemoteForward(addr, port) : int`, `cancelRemoteForward`, `acceptForwarded(timeout) : Forwarded { channel, addr, port, originAddr, originPort }`, `serveRemoteForward(target)`; `hostKey` `serverVersion` `algorithms` (`Negotiated`) `sessionId` `banner` `serverSigAlgorithms` `isAuthenticated` `isClosed` `error` `rekey` `close` |
+| `Channel` | requests: `requestPty(term, cols, rows, pxWidth, pxHeight, modes)` `exec` `shell` `subsystem` `setEnv` (want a reply; a refusal is `SshError.Refused`), `resize` `signal` (no reply); input: `read(ref buf, max)` (stdout; 0 at the end) `readStderr` `readAny(ref out, ref err, max) : bool` `readAll` `setReadTimeout`; output: `write` `writeText` `writeStderr` `writeStderrText` `eof` `close`; `wait(timeout) : ExitStatus { status, signal, message }` `exitStatus()` `isEof` `isClosed` `kind` `number`; for servers `exit(status)` `exitSignal(name, coreDumped, message)` `ptySize()` `resizes()` `takeSignal()`. A handle: copies share the channel, which closes with the last |
+| `PublicKey` | `Ed25519(bytes)`, `EcdsaP256(P256PublicKey)`, `Rsa(RsaPublicKey)`, `Other(algorithm, blob)` (DSA, certificates and security keys, kept so lists of keys read whole; they verify nothing); `decode(blob)`, `parse(text)` (`"type base64 comment"`), `fromCrypto`, `algorithm` `encode` `text(comment)` `fingerprint` (`SHA256:...`, as `ssh-keygen -l`) `equals` `bits` `verify(data, sigBlob)` |
+| `PrivateKey` | `Ed25519`, `EcdsaP256`, `Rsa`; `parse(text, passphrase = "")` and `load(path, passphrase = "")` (OpenSSH's own format, also encrypted, and PEM: PKCS#8, SEC1, PKCS#1), `generateEd25519`, `generateP256`, `fromCrypto`; `publicKey` `algorithms` `sign(alg, data) : List<u8>` (a signature blob) `encodeOpenssh(comment)` (unencrypted, as `ssh-keygen -N ""` writes) |
+| known_hosts | `parseKnownHosts(text)`, `loadKnownHosts(path)` (a missing file is empty): `KnownHosts.check(host, port, key) : HostStatus` (`Known`, `Unknown`, `Changed(line)`, `Revoked(line)`), `keysFor(host, port)`; `knownHostsLine(host, port, key, hashed)`, `learnKnownHost(path, host, port, key, hashed)`, `defaultKnownHostsPath()`; `checkKnownHosts` (the default check) and `acceptAnyHostKey` (for tests) |
+| authorized_keys | `parseAuthorizedKeys(text) : List<AuthorizedKey { options, key, comment }>`, `isAuthorized(keys, key)` |
+| `Agent` | `connectAgent(path = "")` (`$SSH_AUTH_SOCK`; on Windows OpenSSH's pipe `\\.\pipe\openssh-ssh-agent`), `identities() : List<AgentIdentity { key, blob, comment }>`, `sign(blob, data, flags)`, `close` |
+| `Algorithms` | `kex`, `hostKeys`, `ciphers`, `macs`: preference lists, best first; empty for `defaultKex()`, `defaultHostKeyAlgorithms()`, `defaultCiphers()`, `defaultMacs()` |
+| `ServerConfig` | `new(hostKeys)`, then `onNone(fn(user))`, `onPassword(fn(user, password))`, `onPublicKey(fn(user, key))`, `onKeyboardInteractive(name, instruction, prompts, fn(user, answers))` (each method is offered once its callback is set), `onSession(fn(view Session))`, `onDirectTcpip(fn(host, port))`, `onTcpipForward(fn(addr, port))`; fields `algorithms`, `version`, `banner`, `maxAuthTries` (6), `authTimeout` (120 s), `keepalive`, `keepaliveMax` |
+| Serving | `serve(listener, cfg)` (a task per connection, until cancelled), `serveConn(stream, cfg)` (one connection, until it ends); `Session { channel, user, mode, command, pty, term, cols, rows, modes, envNames, envValues }` with `env(name)` |
+
+**Algorithms.** Key exchange: curve25519-sha256 (RFC 8731, and its
+older name curve25519-sha256@libssh.org) and ecdh-sha2-nistp256 (RFC
+5656), with OpenSSH's strict key exchange (kex-strict-c/s-v00, the fix
+for the Terrapin attack: sequence numbers restart at every NEWKEYS and
+nothing but key exchange may come before the first). Host keys:
+ssh-ed25519 (RFC 8709), ecdsa-sha2-nistp256, rsa-sha2-512 and
+rsa-sha2-256 (RFC 8332), and SHA-1 ssh-rsa for old servers. Ciphers:
+chacha20-poly1305@openssh.com, aes128-gcm@openssh.com and
+aes256-gcm@openssh.com (RFC 5647 as OpenSSH frames it), aes128-ctr,
+aes192-ctr and aes256-ctr (RFC 4344) with hmac-sha2-256 or
+hmac-sha2-512 (RFC 6668) or hmac-sha1, each also in OpenSSH's
+encrypt-then-MAC form (-etm@openssh.com). Each side may start a new key
+exchange at any time, and this one does after 1 GiB or 2^28 packets
+either way or an hour. Clients send ext-info-c and read RFC 8308's
+server-sig-algs: RSA keys then sign user authentication with
+rsa-sha2-512 or -256, or with ssh-rsa when the server names neither.
+Not supported: Diffie-Hellman groups, the post-quantum hybrids
+(sntrup761x25519, mlkem768x25519), compression, AES-CBC and 3DES, DSA
+keys, certificates, security keys (sk-*), GSSAPI and host-based
+authentication, X11 and agent forwarding.
+
+**Tasks and waits.** A client has one reader task that reads every
+packet: it answers key exchanges, keepalives and channel requests and
+files data for the channels; `serveConn` is the server's reader itself,
+and runs each session's handler on a task of its own. Every other call
+blocks its task: the waits re-check every 50 ms, so a cancelled task
+stops with `SshError.Cancelled`, and channel reads take a timeout
+(`setReadTimeout`). Packets go out whole, one at a time; between a
+KEXINIT and its NEWKEYS other writers wait. Each channel offers a 4 MiB
+window, topped up once the application has read 1 MiB, and sends at
+most 32 KiB per packet, so a reader that stops reading stops its
+sender. Callbacks are ordinary lambdas, which capture variables by
+reference: keep what they use alive while the client or server runs
+(build a server's config in the function that runs it).
+
+**Keys.** `PrivateKey.parse` reads OpenSSH's `openssh-key-v1` format,
+encrypted ones too (bcrypt_pbkdf, then aes128/192/256-ctr or
+aes128/256-gcm@openssh.com: what `ssh-keygen` writes), and PEM keys as
+`std.crypto` reads them. A key that needs a passphrase and gets none is
+`SshError.KeyEncrypted`; a wrong passphrase is `SshError.BadPassphrase`.
+RSA keys come from files only (std.crypto has no RSA key generation).
+`checkHostKey` runs on the connection's reader task during the first key
+exchange; to show the user a key it refused (to trust it or not),
+record it there, for example in a `Mutex<str>` with `key.fingerprint()`,
+and save an accepted one with `learnKnownHost`.
+known_hosts lines are matched as `ssh` does: `host` for port 22 and
+`[host]:port` otherwise, patterns with `*`, `?` and `!`, hashed names
+(`|1|salt|hash`, HMAC-SHA1), `@revoked`; `Changed` means another key of
+the same type is listed for the host.
+
+**Errors.** `SshError`: `NetError(e)`, `Protocol(why)`,
+`Disconnected(reason, message)` (the peer's SSH_MSG_DISCONNECT),
+`Kex(why)` (no common algorithm, or a failed exchange), `HostKey(why)`
+(refused, or a signature that does not verify), `Auth(why)`, `Key(why)`,
+`KeyEncrypted`, `BadPassphrase`, `OpenFailed(reason, message)`,
+`Refused(what)` (a request the peer turned down), `Closed`, `Timeout`,
+`Cancelled`; `message()` describes each.
+
+On a recent x86-64, against OpenSSH on the same machine,
+chacha20-poly1305 moves 150 to 170 MiB/s sending and 85 to 100 MiB/s
+receiving; AES-GCM and AES-CTR, held back by std.crypto's table-free
+AES, 45 to 70 MiB/s.
+
+### sftp
+
+`import std.net.ssh.sftp;` is the SSH File Transfer Protocol, version
+3 (draft-ietf-secsh-filexfer-02, what OpenSSH speaks), over a session's
+"sftp" subsystem.
+
+```bismuth
+import std.net.ssh.sftp;
+
+let fs = await sftp.open(client)?;                  // an authenticated ssh.Client
+let data = await fs.read("/var/log/syslog")?;        // whole files, 64 requests in flight
+await fs.write("notes.txt", "hello".bytes())?;
+for e in await fs.readDir(".")? { print("{e.name} {e.attrs.size} {e.attrs.isDir()}"); }
+var f = await fs.openFile("big.iso", sftp.READ)?;
+var buf = List<u8>();
+let n = await f.readAt(1048576, ref buf, 65536)?;    // or read, write, writeAt, readAll
+await f.close()?;
+
+// a server's session handler
+if s.mode == "subsystem" && s.command == "sftp" { await sftp.serve(s.channel, "/srv/files")?; }
+```
+
+| Item | What |
+|---|---|
+| `open(client)`, `openChannel(channel)` | start SFTP: a new session with the subsystem, or a channel whose subsystem already runs |
+| `Sftp` | `read(path)` `readText` `write(path, data, mode)` `writeText`, `openFile(path, flags, attrs) : File`, `create(path, mode)`, `stat` `lstat` `exists` `setstat(path, Attrs)`, `readDir(path) : List<DirEntry { name, longname, attrs }>`, `mkdir` `rmdir` `remove` `rename` `posixRename` (OpenSSH's posix-rename@openssh.com, else rename), `realpath` `readlink` `symlink(target, link)`, `version` `hasExtension` `close`. A handle: copies share the session, and tasks may use one at once |
+| `File` | `read(ref buf, max)` and `write(data)` at the position (shared by copies), `position` `seek`, `readAt(offset, ref buf, max)` `writeAt(offset, data)`, `readAll` (pipelined), `stat` `setstat` `sync` (fsync@openssh.com) `close` |
+| `Attrs` | `flags` (`ATTR_SIZE` `ATTR_UIDGID` `ATTR_PERMISSIONS` `ATTR_ACMODTIME`), `size` `uid` `gid` `permissions` (with the file type bits) `atime` `mtime`; `isDir` `isFile` `isSymlink`; `withSize` `withPermissions` `withTimes` for `setstat`; `modeString(mode)` is `ls -l`'s `drwxr-xr-x` |
+| Flags | `READ` `WRITE` `APPEND` `CREATE` `TRUNCATE` `EXCLUSIVE`; status codes `OK` `EOF` `NO_SUCH_FILE` `PERMISSION_DENIED` `FAILURE` `BAD_MESSAGE` `OP_UNSUPPORTED` |
+| `serve(channel, root, ServeOptions { readOnly, symlinks })` | serves the tree under `root` until the client finishes |
+
+Requests carry ids and answers may come in any order, so whole-file
+transfers keep 64 requests of 32 KiB in flight, and short reads are
+completed before what follows. There is no reader task: whichever
+caller is waiting reads the channel and files other callers' answers.
+`symlink` sends its arguments in OpenSSH's order (target, then link),
+which is the reverse of the draft's and what servers expect. Errors are
+`SftpError`: `SshError(e)`, `Status(code, message)` (`code()`,
+`notFound()`) or `Protocol(why)`.
+
+The server confines paths to `root` (`"/"` is root, `..` stops there)
+and announces posix-rename@openssh.com and fsync@openssh.com. Symbolic
+links already in the tree are followed by the OS, so serve trees whose
+links stay inside; clients may make links only with `symlinks: true`.
+Its file calls are per OS: `statx` on Linux, the 64-bit-inode `stat` on
+macOS, the C runtime on Windows (no owners or links there).
 
 ## url
 
@@ -1615,6 +2026,163 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## D-Bus
+
+`std.os.dbus` talks to the session and system buses (and to peers) in
+Bismuth from the socket up, with no libdbus: what Rust programs get from
+rustbus or zbus.
+
+```bismuth
+import std.os.dbus;
+
+let bus = await dbus.session()?;
+let v = await bus.getProperty("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice",
+    "org.freedesktop.UPower.Device", "Percentage")?;
+print("battery {v.asF64() ?? 0.0:.0}%");
+
+for m in await bus.subscribe({ iface: "org.freedesktop.login1.Manager", member: "PrepareForSleep" })? {
+    print("sleeping: {m.body[0].asBool() ?? false}");
+}
+```
+
+**Connecting.** `session()` reads `DBUS_SESSION_BUS_ADDRESS`, else uses
+`$XDG_RUNTIME_DIR/bus` or `/run/user/UID/bus`; `system()` reads
+`DBUS_SYSTEM_BUS_ADDRESS`, else `/var/run/dbus/system_bus_socket`;
+`connect(address)` takes any address list (`unix:path=...`,
+`unix:abstract=...`, several separated by `;`, values `%`-escaped).
+The connection authenticates with SASL EXTERNAL as the process's uid,
+negotiates Unix descriptor passing (`canPassFds()`), and says `Hello`
+(`uniqueName()`); `{ hello: false }` is for peer-to-peer connections.
+Other transports (`tcp:`, `launchd:`, `autolaunch:`) are
+`DbusError.Unsupported`, and so is connecting on Windows and macOS; the
+message and wire code works everywhere.
+
+**Values.** A `Value` is one value of any type: `Byte` `Bool` `Int16`
+`Uint16` `Int32` `Uint32` `Int64` `Uint64` `Double` `Str` `ObjectPath`
+`Signature` `Fd`, `Bytes` (an `ay`, kept as bytes), `Array(elem, items)`
+(the element signature, so empty arrays have a type), `Dict(key, val,
+entries)`, `Struct(fields)` and `Variant`. `sig()` is its signature, so a
+body is just a `List<Value>`. `variant(v)`, `strs(list)`, `paths`,
+`array`, `dict` and `VarDict` (the `a{sv}` options most APIs take) build
+them; `asStr` `asBool` `asU32` `asInt` `asF64` `asFd` `asStrs` `asBytes`
+`items` `entries` `get(key)` read them and look through variants, so a
+property or an `a{sv}` entry needs no unwrapping. `str()` prints a value
+as gdbus does (`{'a': <uint16 5>}`); interpolating a `Value` directly
+prints the enum's generated form.
+
+**Calls and messages.** `call(msg, timeout = 25.s)` sends a method call
+and waits for its reply; an error reply is `DbusError.Remote(name,
+message)`. `callMethod(dest, path, iface, member, args)` returns the
+reply's body. `send` sends without waiting and returns the serial for
+`waitReply`. Messages are built with `methodCall`, `signal`,
+`methodReturn` and `errorReply`, or as a `Message { ... }` literal (flags
+`NO_REPLY_EXPECTED`, `NO_AUTO_START`, `ALLOW_INTERACTIVE_AUTHORIZATION`);
+names, paths and the body's types are checked before anything is sent.
+A `Conn` is for one task at a time: while it waits for a reply it keeps
+the other messages it reads (signals, calls to this side) for `receive`,
+`waitSignal` and `subscribe`, in order.
+
+**Signals.** `addMatch(Match { kind, sender, iface, member, path,
+pathNamespace, destination, args })` asks the bus for the messages a rule
+matches (`Match.rule()` is its text, `type='signal',interface=...`);
+`waitSignal(rule)` returns the next match, and `subscribe(rule)` adds it
+and gives a `for` loop over the matches, which ends when the connection
+closes (`err()` says why). `Match.matches(msg)` applies a rule here (a
+well-known sender name is not compared: messages carry unique names).
+
+**Descriptors.** `Fd` values travel as `SCM_RIGHTS` control messages
+beside the message (`h` on the wire is an index into them). A received
+message's descriptors are in `fds`, and its `Fd` values name them; they
+are the receiver's to close (`closeFds()`). This is what the
+xdg-desktop-portal ScreenCast API needs: `OpenPipeWireRemote` returns the
+PipeWire socket as an `h`. [`examples/screencast`](../examples/screencast/main.bi)
+runs the whole flow (CreateSession, SelectSources, Start,
+OpenPipeWireRemote), listening for each request's `Response` signal on
+the request path built from the unique name and a `handle_token`.
+
+**Properties.** `getProperty(dest, path, iface, name)` (the value
+without its variant), `setProperty(..., value)` and
+`getAllProperties(dest, path, iface) : Map<str, Value>`. Bus helpers:
+`requestName(name, flags)` (`NAME_ALLOW_REPLACEMENT`,
+`NAME_REPLACE_EXISTING`, `NAME_DO_NOT_QUEUE`; answers `NAME_PRIMARY_OWNER`
+...), `releaseName`, `nameOwner`, `listNames`.
+
+**The wire.** Messages are written little-endian and read in either byte
+order, with the specification's checks: alignment and zero padding,
+UTF-8 strings without NUL, object paths, signatures (at most 255 bytes,
+32 nested arrays and 32 structs, dict entries only in arrays with basic
+keys), booleans 0 or 1, array lengths that end on an element (at most 64
+MiB), variants nested at most 64 deep, messages at most 128 MiB, the
+header fields each message type needs. `marshal(values)` and
+`unmarshal(bytes, sig, big)` do bodies alone; `Message.encode(serial)`
+and `decodeMessage(bytes, fds)` whole messages. `tests/run/dbus_wire.bi`
+checks them against messages captured from libdbus and GDBus.
+
+Errors are `DbusError`: `Io`, `Address`, `Auth`, `Protocol` (malformed
+input), `Marshal` (values that don't fit their signature, bad names),
+`Remote(name, message)`, `Timeout`, `Closed`, `Cancelled` and
+`Unsupported`. Waits are `net.waitFd`'s: in slices, so a cancelled task
+stops waiting, and `0.s` is no time limit.
+
+## X11 capture and input
+
+`std.window.x11` reads the screen of an X server and drives its pointer
+and keyboard, as a screen-sharing host does (what Rust programs get from
+x11rb's shm, xtest and xfixes):
+
+```bismuth
+import std.window.x11;
+
+let d = x11.open()?;                  // $DISPLAY; x11.open({ display: ":1" })
+var frame = x11.Frame {};
+loop {
+    d.capture(0, 0, d.width(), d.height(), ref frame)?;   // RGBA, rows top to bottom
+    encodeAndSend(frame.pixels);
+    // ... input from the viewer:
+    d.moveTo(x, y)?;
+    d.button(x11.BUTTON_LEFT, true)?;
+    d.typeKeysym(x11.keysymOf('a'))?;
+}
+```
+
+**Capture.** With MIT-SHM the server copies the rectangle into a System
+V shared memory segment (made once at the screen's size, `shmget` and
+`shmat`, removed with the last process that has it), one round trip and
+no pixels through the socket; without it (a remote display, no
+libxcb-shm, or `{ shm: false }`) `GetImage` sends them through the
+socket. The pixels are converted to RGBA, or BGRA (`.Bgra`, a plain copy
+on the usual layout), with alpha 255; 16-bit (5-6-5) and other TrueColor
+layouts are converted through their channel masks. Capturing into the
+same `Frame` at the same size reuses its memory. A rectangle outside the
+screen is `X11Error.BadRect`; `refreshSize()` reads the size again after
+a mode change.
+
+**Input.** `moveTo(x, y)` and `moveBy(dx, dy)` move the pointer,
+`button(n, down)`, `click(n)` and `scroll(dx, dy)` (buttons 4 to 7) press
+buttons, `key(keycode, down)` presses keys by keycode (evdev code + 8 on
+Linux servers), and `keysym(sym, down)` and `typeKeysym(sym)` by keysym,
+looked up in the server's keyboard map (`keycodeOf`; `refreshKeymap()`
+after a layout change). `keysymOf(char)` is a character's keysym, and
+`XK_RETURN`, `XK_LEFT`, `XK_SHIFT_L` and the like name the rest. A keysym
+no key has is an error: nothing remaps a spare keycode. `pointer()` and
+`isKeyDown(keycode)` ask the server what it sees. This is XTEST's
+FakeInput, so it needs the extension (`hasXtest()`).
+
+**Cursor.** `cursor()` is the pointer's image from XFIXES (`hasXfixes()`):
+its position, hot spot, size, a serial that changes with the image, and
+straight-alpha RGBA pixels, for drawing the cursor over frames that leave
+it out.
+
+libxcb.so.1, libxcb-shm.so.0, libxcb-xtest.so.0 and libxcb-xfixes.so.0
+are loaded at run time; without libxcb `open` is
+`X11Error.NoDisplay`, and a missing extension is
+`X11Error.NoExtension(name)` when it is used. `connection()` is the
+`xcb_connection_t*` for calls of your own. On Wayland this works through
+XWayland only for X clients' windows; capturing a Wayland desktop goes
+through the ScreenCast portal ([D-Bus](#d-bus)). Windows and macOS have
+no X server: `open` is `X11Error.Unsupported` there.
+`tests/x11/capture.bi` runs all of it on Xvfb.
 
 ## unix
 

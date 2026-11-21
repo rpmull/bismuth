@@ -94,6 +94,8 @@ let d = u8(300);        // error at compile time: 300 does not fit in u8
 let e = u8.wrap(300);   // ok, explicit wrapping
 ```
 
+A float converts to an integer type by truncating toward zero, and panics when the truncated value does not fit (or is NaN): `u8(255.9)` is 255, `u8(256.0)` panics. `T.clamp(x)` and `T.check(x)` treat a float the same way, and NaN as below the range. Shift counts are taken modulo the operand's width, in constants as at run time, and constants of type `u64` above `int`'s range divide, compare and shift right as unsigned.
+
 ### Ranged and distinct types
 
 A ranged type is checked wherever a value enters it. A distinct type has the same layout as its base but cannot be mixed with it.
@@ -108,6 +110,8 @@ let hp3 = Hp.check(raw)?;     // returns an error if out of range
 let EntityId id = 7;          // ok, literal
 let u16 n = id;               // error: EntityId is not u16
 ```
+
+Arithmetic on a ranged value gives its base type (`hp - dmg` is an `int`). A compound assignment into a ranged variable (`hp -= dmg`) checks the result as it goes in and panics when it is out of range, as `Hp(x)` does; `List<Hp>.sum()` works the same way. A range such as `0..=4` is not a value: it is written where it is used, in a `for` loop, a match pattern or a slice.
 
 ### Nullable types
 
@@ -343,7 +347,7 @@ let label = match hp {
 
 A plain name in a pattern binds the value, unless it names a constant (`MAX`, or `mod.MAX`): then the arm compares against the constant's value, as a literal does.
 
-Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples. There is no nested destructuring in parameters.
+Pattern matching stays minimal: matching works in `match`, and `let (a, b) = pair;` unpacks tuples, as `for (k, v) in pairs` and `for i, (k, v) in pairs` do for each element (not with `in ref`). There is no nested destructuring in parameters.
 
 ## Inheritance and virtual methods
 
@@ -569,7 +573,7 @@ fn main() {
 ```
 
 - **Names.** The last part of the namespace is the name the code uses (`http` for `std.net.http`); `as` picks another. Two imports that would give one file the same name are an error until one is renamed with `as`.
-- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.io.fs`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.crypto`, `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.interop.com`, `std.encoding.csv`, `std.encoding.toml`, `std.encoding.yaml`, `std.text.regex`, `std.term.vt`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
+- **`std` is the standard library.** Every std module lives under `std`: `std.net`, `std.net.tls`, `std.net.http`, `std.net.ws`, `std.net.url`, `std.net.ssh`, `std.net.ssh.sftp`, `std.net.quic`, `std.net.http3`, `std.io.fs`, `std.io.compression.lz4`, `std.db.sqlite`, `std.os`, `std.os.process`, `std.time`, `std.cli`, `std.rand`, `std.interop.dl`, `std.interop.objc`, `std.collections`, `std.linq`, `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.gamepad`, `std.noise`, `std.collision`, `std.io.compression.deflate`, `std.io.compression.zlib`, `std.io.compression.gzip`, `std.crypto`, `std.crypto.x509`, `std.encoding.hex`, `std.encoding.base64`, `std.encoding.der`, `std.encoding.pem`, `std.uuid`, `std.encoding.json`, `std.audio`, `std.interop.com`, `std.encoding.csv`, `std.encoding.toml`, `std.encoding.yaml`, `std.text.regex`, `std.term.vt`. A namespace can both be a module and hold others (`std.net` and `std.net.http`); one that only groups others (`std.io`) can't be imported itself. `std.core` is the prelude and is always visible.
 - **Your modules.** Any other name is a module of your program, found relative to the importing program's directory: `game.world` is `game/world.bi`. Names under `std` are reserved for the standard library, so your files never shadow it.
 - **Per-OS files.** When there's no `world.bi`, `import game.world` takes the target's `world_linux.bi`, `world_windows.bi` or `world_darwin.bi`, or `world_unix.bi` on Linux and macOS. A std namespace is the `.bi` files of its directory, and its per-OS files are chosen the same way.
 - **Explicit.** A module is visible only through an import: `fs.read(...)` without `import std.io.fs;` is an error that names the import to add.

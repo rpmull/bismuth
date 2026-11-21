@@ -932,7 +932,7 @@ struct SockBox {
     *u8 rbuf;       // RBUF_SIZE bytes of read-ahead, allocated on first use
     int rpos;
     int rlen;
-    *u8 ssl;        // the OpenSSL SSL* once TLS is on (net.tls), else null
+    *u8 ssl;        // net.tls's connection once TLS is on, else null
     *SockOptions opts; // a listener's options for the streams it accepts, else null
 }
 
@@ -1235,9 +1235,13 @@ impl Stream {
 
     fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
-    // attachSsl makes the stream speak TLS through an established OpenSSL
-    // session (net.tls does this after the handshake); the stream frees it.
+    // attachSsl makes the stream speak TLS through an established
+    // connection (net.tls does this after the handshake); the stream frees
+    // it.
     unsafe fn attachSsl(view self, *u8 ssl) { self.b[0].ssl = ssl; }
+
+    // sslHandle is net.tls's connection, or null without TLS.
+    unsafe fn sslHandle(view self) : *u8 { self.b[0].ssl }
 
     fn clone(view self) : Stream unsafe {
         boxRetain(self.b);
@@ -1498,6 +1502,26 @@ impl UdpSocket {
 
     // setBroadcast allows sending to broadcast addresses.
     fn setBroadcast(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), SOL_SOCKET, SO_BROADCAST, on) }
+
+    // setBufferSizes asks the system for receive and send buffers of the
+    // given sizes in bytes (0 keeps one), for protocols that keep many
+    // datagrams in flight (std.net.quic). The system may grant less.
+    fn setBufferSizes(view self, int recv, int send) unsafe {
+        let fd = boxFd(self.b);
+        if fd < 0 { return; }
+        if recv > 0 {
+            var i32 v = i32.wrap(recv);
+            c_setsockopt(fd, SOL_SOCKET, SO_RCVBUF, mem.cast<u8>(mem.addr(v)), 4);
+        }
+        if send > 0 {
+            var i32 v = i32.wrap(send);
+            c_setsockopt(fd, SOL_SOCKET, SO_SNDBUF, mem.cast<u8>(mem.addr(v)), 4);
+        }
+    }
+
+    // rawFd is the socket's descriptor (-1 once closed), for code that
+    // drives it with net's own calls (std.net.quic reads into one buffer).
+    fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
     fn port(view self) : int unsafe {
         match sockName(boxFd(self.b), false, true) {

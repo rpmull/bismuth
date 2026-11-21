@@ -1,5 +1,7 @@
 // net numbers for macOS.
 
+const SO_SNDBUF = 4097;
+const SO_RCVBUF = 4098;
 const SOL_SOCKET = 65535;
 const SO_REUSEADDR = 4;
 const SO_NOSIGPIPE = 4130;
@@ -31,8 +33,6 @@ const SA_FAMILY_BYTE = true;
 @cname("if_nametoindex") extern c fn c_if_nametoindex(*u8 name) : u32;
 
 const SO_REUSEPORT = 512;
-const SO_SNDBUF = 4097;
-const SO_RCVBUF = 4098;
 // SO_LINGER_SEC: SO_LINGER counts in clock ticks on macOS
 const SO_LINGER = 4224;
 const TCP_KEEPIDLE = 16;     // TCP_KEEPALIVE

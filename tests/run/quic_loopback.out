@@ -1,0 +1,39 @@
+== handshake and echo
+client: TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn echo server quic.test
+echo: hello, quic
+== 300 streams, at most 100 open at once
+streams echoed intact: 300 of 300
+== 4 MB each way
+4 MB echoed intact: true
+== datagrams
+max datagram size: true
+datagrams echoed: 45 or more of 50
+70000-byte datagram: datagram too large
+client: closed: closed
+== a second connection on the same server endpoint
+echo on connection 2: true
+server: done
+== unidirectional streams
+client: uni stream 3 said "got 7 bytes on stream 2"
+server: uni stream 2 said "one way"; then closed by the peer's application: code 3 (uni done)
+== reset and STOP_SENDING
+client: writing on: the peer stopped reading the stream: code 9
+server: first stream: stream reset by the peer: code 7; second stream: read 10 bytes, then STOP_SENDING
+== key update
+client: updates accepted true true, echoes intact true, key updates 2
+server: 3 streams echoed, key updates 2
+== idle timeout
+client: idle timeout
+server: idle timeout after about 300 ms
+== keep-alive outlives the idle timeout
+after 800 ms: client closed false, server closed false
+== Retry
+client: retried true, echo intact true
+== version negotiation
+Version Negotiation: version field 0, lists version 1 true
+== failed handshakes
+client, no common ALPN: closed by the peer: CRYPTO_ERROR (no_application_protocol)
+client, unknown CA: tls: certificate verify failed: unknown issuer: no path from CN=quic.test to a trusted root
+server: timed out
+== through a relay that drops every 11th datagram and reorders
+1 MB echoed intact true, 20 small echoes intact 20, packets lost and resent true
