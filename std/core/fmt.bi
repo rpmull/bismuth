@@ -256,10 +256,28 @@ fn fmtStr(ref StrBuf b, view str s, view str spec, bool quoted) {
     }
     let sp = parseSpec(spec);
     if sp.prec >= 0 && sp.prec < s.len {
-        writePadded(ref b, sp, s.sub(0, sp.prec), false);
+        // precision counts characters: cut after the prec-th, never inside one
+        var i = 0;
+        var chars = 0;
+        while i < s.len && chars < sp.prec {
+            i += 1;
+            while i < s.len && (s.byteAt(i) & 192) == 128 { i += 1; }
+            chars += 1;
+        }
+        writePadded(ref b, sp, s.sub(0, i), false);
         return;
     }
     writePadded(ref b, sp, s, false);
+}
+
+// fmtName writes a plain enum's name or null, padded as spec says (the
+// debug spec ? leaves it unquoted).
+fn fmtName(ref StrBuf b, view str s, view str spec) {
+    if spec.len == 0 || spec == "?" {
+        ref b.write(s);
+        return;
+    }
+    fmtStr(ref b, s, spec, false);
 }
 
 fn fmtPtr(ref StrBuf b, *u8 p) {
@@ -311,8 +329,12 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
         kind = 102;
     }
     var t = StrBuf.new();
-    if sp.plus && val >= 0.0 { ref t.writeByte(43); }
-    if kind == 0 && prec < 0 {
+    // the sign bit, not >= 0.0: -0.0 prints its own minus, and NaN no sign
+    if sp.plus && val == val && core.bitcast<int>(val) >= 0 { ref t.writeByte(43); }
+    if val != val {
+        // C prints a NaN with its sign bit (-nan); NaN has no sign
+        ref t.write("nan");
+    } else if kind == 0 && prec < 0 {
         writeShortestFloat(ref t, val, is32);
     } else {
         if kind == 0 { kind = 102; }

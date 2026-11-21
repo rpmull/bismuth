@@ -2368,6 +2368,13 @@ fn puts(ref lower.Lower L, int write, int sb, str s) {
     callFiVals(ref L, write, two(sb, sl));
 }
 
+// putsSpec writes s padded and cut as spec says (a whole value's text,
+// such as a plain enum's name or null).
+fn putsSpec(ref lower.Lower L, int sb, str s, int spec) {
+    let sl = ref L.strLit(s);
+    lexpr.call3(ref L, ref L.std("fmtName"), sb, sl, spec);
+}
+
 fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
     let write = ref L.method(lexpr.strbufType(ref L), "write");
     let k = L.c.ty.kind[t];
@@ -2410,7 +2417,7 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
             let tag = ref L.load(ir.I32, p);
             for vr in L.c.ty.enumVariants(t) {
                 let j = variantIf(ref L, tag, vr);
-                puts(ref L, write, sb, L.c.ty.vName[vr]);
+                putsSpec(ref L, sb, L.c.ty.vName[vr], spec);
                 ifEnd(ref L, j);
             }
             return;
@@ -2454,7 +2461,7 @@ fn genFmt(ref lower.Lower L, int t, int sb, int p, int spec) {
         lexpr.fmtInto(ref L, sb, L.c.ty.elem[t], p, spec, false);
         ref L.jump(join);
         ref L.setBlock(no);
-        puts(ref L, write, sb, "null");
+        putsSpec(ref L, sb, "null", spec);
         ref L.jump(join);
         ref L.setBlock(join);
     } else if k == types.T_TUPLE {
