@@ -1,10 +1,14 @@
-chacha20 f31ab8d700a6262f1eb861ea4fe939b0354094af30042a3c256119afc2ad948c
-poly1305 2b5675411fae041076640f6c75ae4b8cc153e02596bbd291ce6fbe6837437028
-chacha20-poly1305 3b3893d4227f2553cf28c12587b68d61f660ebe10adc5faa5ddbbe05317d37db
-xchacha20-poly1305 7a04ad857a4c6490a36591510c8a5661cdb94d99f9cb1ca2c2a88fc4c081dba7
+chacha20 ff80fc15860aeae3cfef2e7b7727f173b58254ab59e6b7a9de714d319f7b6cee
+poly1305 2ce3a877fba9b1a8a59a278f614123c42c5a24c7fe38ef223ec7d318a208d269
+chacha20-poly1305 2baa7fdcf47ffd038b92b85e3a8c004f6f22af57518c3122fa9b750f19440659
+xchacha20-poly1305 f4b158fd8af3833163c7eacb11abcd7ade48af2ef101664d0cf8f1d88db0cd11
 open and in place match true
 tampered true unchanged true
+tampered at 1399 of 1400 true true unchanged true
+tampered at 2100 of 3000 true true unchanged true
+tampered at 5 of 3000 true true unchanged true
 short true 15
 unaligned match true
 stream pieces match true
 counter wrap matches true
+the AVX2 code agrees true

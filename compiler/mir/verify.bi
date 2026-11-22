@@ -96,9 +96,17 @@ fn first(view str a, view str b) : str { if a != "" { a } else { b } }
 fn checkTypes(view ir.Func f, int v) : str {
     let op = f.vOp[v];
     let t = f.vType[v];
-    if ir.isVec(t) || anyVecArg(f, v) || op >= ir.OP_VBUILD {
+    let vop = op >= ir.OP_VBUILD && op <= ir.OP_VSHUFFLE;
+    if ir.isVec(t) || anyVecArg(f, v) || vop {
         let e = checkVec(f, v);
-        if e != "" || op >= ir.OP_VBUILD || ir.isIntVec(t) { return e; }
+        if e != "" || vop || ir.isIntVec(t) { return e; }
+    }
+    if op == ir.OP_CPUID {
+        let e = nArgs(f, v, 2);
+        if e != "" { return e; }
+        if t != ir.I32 { return "CPUID of {ir.typeName(t)}, want i32"; }
+        if f.vAuxInt[v] < 0 || f.vAuxInt[v] > 4 { return "CPUID register {f.vAuxInt[v]}"; }
+        return first(argT(f, v, 0, ir.I32), argT(f, v, 1, ir.I32));
     }
     if op >= ir.OP_ADD && op <= ir.OP_XOR && op != ir.OP_SHL && op != ir.OP_LSHR && op != ir.OP_ASHR {
         var e = nArgs(f, v, 2);
@@ -271,7 +279,7 @@ fn checkVec(view ir.Func f, int v) : str {
         var e = nArgs(f, v, 2);
         if e != "" { return e; }
         if !ir.isIntVec(t) { return "VShuffle of {ir.typeName(t)}"; }
-        if !ir.shuffleMask(f.vAuxInt[v]) { return "VShuffle mask {f.vAuxInt[v]}"; }
+        if !ir.shuffleMaskOf(t, f.vAuxInt[v]) { return "VShuffle mask {f.vAuxInt[v]} of {ir.typeName(t)}"; }
         e = argT(f, v, 0, t);
         if e != "" { return e; }
         return argT(f, v, 1, t);

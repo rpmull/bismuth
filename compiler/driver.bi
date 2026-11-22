@@ -27,6 +27,7 @@ import stdpack;
 import version;
 import mir.ir;
 import mir.interp;
+import mir.scalarize;
 import mshader.sir;
 import shaderbin;
 import mir.verify;
@@ -36,7 +37,6 @@ import mbe.backend;
 import std.io.fs;
 import std.os;
 import std.os.process;
-
 
 const USAGE = "bic — the Bismuth compiler
 
@@ -343,7 +343,11 @@ fn main() {
         return;
     }
     if cmd == "run" {
-        if interpret { os.exit(interp.runInterp(m)); }
+        if interpret {
+            // the interpreter keeps 16-byte vectors; I32X8 run as scalars
+            scalarize.scalarizeWide(ref m);
+            os.exit(interp.runInterp(m));
+        }
         var exe = fl.out;
         var tmpDir = "";
         if exe == "" {
@@ -357,6 +361,7 @@ fn main() {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
                 if tty { ew("bic: {werr}; interpreting {file}\n"); }
+                scalarize.scalarizeWide(ref m);
                 os.exit(interp.runInterp(m));
             }
             ew("codegen: {werr}\n");
@@ -445,7 +450,6 @@ fn absDir(view str d) : str {
     if err != "" { return "{d}"; }
     a
 }
-
 
 fn phase(view str name, int t0) : int {
     let t = core.nowNanos();
@@ -632,4 +636,3 @@ fn ew(view str s) {
         core.writeAll(2, core.strData(s), core.strLen(s));
     }
 }
-

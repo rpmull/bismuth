@@ -863,8 +863,12 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
 }
 
 // spillSize is the size of r's spill slot and of the moves to and from
-// it: 16 for a vector (movups), else 8.
-fn spillSize(view mir.MFunc mf, int r) : int { if r < mf.wide.len() && mf.wide[r] { 16 } else { 8 } }
+// it: 32 for a ymm vector (vmovdqu), 16 for another vector (movups), else
+// 8.
+fn spillSize(view mir.MFunc mf, int r) : int {
+    if r < mf.ymm.len() && mf.ymm[r] { return 32; }
+    if r < mf.wide.len() && mf.wide[r] { 16 } else { 8 }
+}
 
 fn spillMov(int sz, view mir.Opnd a, view mir.Opnd b, int pos, ref mir.MFunc mf) : mir.Inst {
     var ins = mir.mk(mir.M_MOV, sz, a, b);
@@ -922,8 +926,9 @@ fn hasStore(view List<mir.Inst> l, int t) : bool {
 fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
     var slotOf = util.IntMap.new();
     for s in spilled {
-        let w = if mf.wide[s] { 16 } else { 8 };
-        let sl = ref mf.newSlot(w, w);
+        let w = spillSize(mf, s);
+        // a ymm slot is only 16-byte aligned: the frame is (vmovdqu)
+        let sl = ref mf.newSlot(w, if w > 16 { 16 } else { w });
         ref slotOf.put(s, sl);
         if mf.trackSpills { ref mf.spill.put(s, sl); }
     }
@@ -949,6 +954,12 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
                 }
             }
             // use a spilled source directly as a memory operand where possible
+            // (not of the shifts by an imm8, VEX has only their register
+            // form, nor of the extracts, whose c is ModRM.reg)
+            if ins.op == mir.M_VEX && ins.sse & (insts.VEX_EXT | insts.VEX_STORE) == 0 && ins.c.kind == mir.O_REG {
+                let slot = slotOf.get(ins.c.reg);
+                if slot >= 0 && !regIn(ins.a, ins.c.reg) && !regIn(ins.b, ins.c.reg) { ins.c = mir.slotOp(slot, 0); }
+            }
             if ins.b.kind == mir.O_REG {
                 let slot = slotOf.get(ins.b.reg);
                 if slot >= 0 && canFoldSpill(ins) && !regIn(ins.a, ins.b.reg) && !inList(ins.uses, ins.b.reg) { ins.b = mir.slotOp(slot, 0); }
@@ -1082,6 +1093,8 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
                 used[c] = true;
             }
             if ins.op == mir.M_COPY && ins.a.reg == ins.b.reg { continue; }
+            // cpuid writes rbx, which the function must then save
+            if ins.op == mir.M_CPUID { used[x86.RBX] = true; }
             ref out.push(mem.take(ins));
         }
         mf.bl[h].insts = mem.take(out);

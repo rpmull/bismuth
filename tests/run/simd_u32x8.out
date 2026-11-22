@@ -1,0 +1,9 @@
+(1234567, 89abcdef, deadbeef, ffffffff, 1, 2, 3, 80000000) (9e3779b9, 9e3779b9, 9e3779b9, 9e3779b9, 9e3779b9, 9e3779b9, 9e3779b9, 9e3779b9)
+(9f5abf20, 27e347a8, 7ce538a8, 9e3779b8, 9e3779ba, 9e3779bb, 9e3779bc, 1e3779b9) (62ebcbae, eb745436, 40764536, 61c88646, 61c88648, 61c88649, 61c8864a, e1c88647) (9f143cde, 179cb456, 409ac756, 61c88646, 9e3779b8, 9e3779bb, 9e3779ba, 1e3779b9) (234121, 882349a9, 9e2538a9, 9e3779b9, 1, 0, 1, 80000000) (9f377dff, 9fbffdff, debfffff, ffffffff, 9e3779b9, 9e3779bb, 9e3779bb, 9e3779b9)
+(12345670, 9abcdef0, eadbeef0, fffffff0, 10, 20, 30, 0) (123456, 89abcde, deadbee, fffffff, 0, 0, 0, 8000000) (23456701, abcdef89, adbeefde, ffffffff, 100, 200, 300, 80) (45670123, cdef89ab, beefdead, ffffffff, 10000, 20000, 30000, 8000) (67012345, ef89abcd, efdeadbe, ffffffff, 1000000, 2000000, 3000000, 800000) (1234567, 89abcdef, deadbeef, ffffffff, 1, 2, 3, 80000000) (2468ace, 13579bde, bd5b7dde, fffffffe, 2, 4, 6, 0)
+(1234567, a, 89abcdef, b, 1, e, 2, f) (deadbeef, c, ffffffff, d, 3, 10, 80000000, 11) (1234567, 89abcdef, a, b, 1, 2, e, f) (deadbeef, ffffffff, c, d, 3, 80000000, 10, 11) (1234567, 89abcdef, deadbeef, ffffffff, a, b, c, d) (1, 2, 3, 80000000, e, f, 10, 11)
+(68ace024, 79bdf135, b7ddfbd5, ffffffff, 2000, 4000, 6000, 1000) (2468ac, 113579bd, 1bd5b7dd, 1fffffff, 0, 0, 0, 10000000)
+(12261d7d, 6c5ba93c, ad0ce7c6, 823080a7, a3b5fa80, 9ba2e2c3, ba7eb543, 825120a7)
+(dfba9570, 734e2904, 7e2bd98, 9b76512c, 2f0ae5c0, c39e7954, 57320de8, ebc6a17c)
+565074422040634284
+u32x8 matches its halves true

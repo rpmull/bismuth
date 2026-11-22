@@ -110,15 +110,19 @@ no-return `panicIndex` block) so the optimizer can prove them away.
 ## IR (`compiler/mir`)
 
 SSA over `i1 i8 i16 i32 i64 f32 f64 ptr` and the SIMD vector types
-`f32x2 f32x4 f64x2 i32x4`, with explicit memory (`Alloca`, `Load`, `Store`,
+`f32x2 f32x4 f64x2 i32x4 i32x8`, with explicit memory (`Alloca`, `Load`, `Store`,
 `PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for struct-by-value
 arguments and returns, and atomics. The float vectors are made by the
 vectorizers: the float arithmetic ops (`FAdd` .. `FMax`, `FNeg`, `FSqrt`,
-`FAbs`) work lane by lane on them. `i32x4` comes from the `core.simd*`
-intrinsics behind std.core's `u32x4` (ChaCha20 uses it): `Add`, `Sub`,
-`And`, `Or`, `Xor` work lane by lane, the shifts move every lane by a
-scalar amount (mod 32), and `VShuffle [mask]` picks lanes of two vectors
-(the 4x4 transpose's four interleaves). `Load`/`Store` move vectors
+`FAbs`) work lane by lane on them. `i32x4` and `i32x8` come from the
+`core.simd*` intrinsics behind std.core's `u32x4` and `u32x8` (ChaCha20
+uses them): `Add`, `Sub`, `And`, `Or`, `Xor` work lane by lane, the
+shifts move every lane by a scalar amount (mod 32), and `VShuffle [mask]`
+picks lanes of two vectors (the 4x4 transpose's four interleaves, which
+an `i32x8` applies to each 128-bit half, and for `i32x8` the joins of
+halves). `CPUID [reg]` is a register of x86-64's `cpuid` (or `xgetbv`'s,
+reg 4): `core.cpuid` and `core.xgetbv`, which tell whether the CPU has
+AVX2 (the interpreter answers as one that does). `Load`/`Store` move vectors
 (unaligned), `VBuild` packs scalars, `VSplat` copies one to every lane and
 `VExtract [lane]` reads one; they are never constants, call arguments or
 results. An intrinsic reads its struct operands field by field into a
@@ -130,7 +134,7 @@ registers. The module has a text printer and parser, a verifier, dominator
 and loop analyses, and an interpreter (`bic run --interp`, vectors
 included) that serves as the oracle for optimizer tests.
 `mir/scalarize.bi` turns vectors back into scalars for a backend without
-SIMD lowering.
+SIMD lowering, and `i32x8`s for the interpreter.
 
 ## Optimizer (`compiler/mopt`)
 
@@ -256,7 +260,15 @@ with lane masks for negation and absolute value, `cmpps` for
 `fmin`/`fmax`'s NaN rule), never with a memory operand; splats and builds
 are `shufps`, `unpcklps` and `movlhps`, lane extraction `pshufd` (lane 0
 is the register itself). A spilled vector gets a 16-byte slot. Baseline
-SSE2 only, so the code runs on every x86-64. Registers are assigned by
+SSE2 only, so the code runs on every x86-64, but for `i32x8`, which std
+only reaches after CPUID says the CPU has AVX2: it lives in ymm
+registers, with VEX-encoded three-operand AVX2 instructions (`vpaddd`
+.. `vpxor`, the shifts, `vpshufb` for rotates by whole bytes,
+`vpunpck*` and `vperm2i128` for the shuffles, `vpbroadcastd` for
+splats; a 32-byte spill slot, `vmovdqu`). A function with `i32x8`
+values copies and zeroes its vector registers with VEX forms (whole ymm
+registers) and runs `vzeroupper` before its calls and returns, so SSE
+code after it pays no transition. Registers are assigned by
 iterated register coalescing (George & Appel) with loop-depth-weighted
 spill costs. The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,

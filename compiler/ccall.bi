@@ -1882,6 +1882,10 @@ fn isCoreIntrinsic(view str name) : bool {
         "simdZipHi" => true,
         "simdLo64" => true,
         "simdHi64" => true,
+        "simdLo128" => true,
+        "simdHi128" => true,
+        "cpuid" => true,
+        "xgetbv" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -1935,35 +1939,45 @@ fn intrPtrArg(ref checker.Checker c, int call, int i, int elem) : int {
     c.ty.elem[t]
 }
 
-// isSimdStruct reports whether t is a struct the core.simd* intrinsics
-// take: four u32 (or i32) fields and nothing else, 16 bytes that live in
-// one SIMD register (std.core's u32x4).
-fn isSimdStruct(ref checker.Checker c, int t) : bool {
-    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return false; }
+// simdLanes is the number of lanes of t if it is a struct the core.simd*
+// intrinsics take, else 0: four or eight u32 (or i32) fields and nothing
+// else, 16 or 32 bytes that live in one SIMD register (std.core's u32x4
+// and u32x8).
+fn simdLanes(ref checker.Checker c, int t) : int {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return 0; }
     ref c.resolveStruct(t);
     let si = c.ty.info[t];
-    if c.ty.sPoly[si] || c.ty.sLive[si] >= 0 || c.ty.sPacked[si] { return false; }
+    if c.ty.sPoly[si] || c.ty.sLive[si] >= 0 || c.ty.sPacked[si] { return 0; }
     let fs = c.ty.structFields(t);
-    if fs.len() != 4 { return false; }
+    if fs.len() != 4 && fs.len() != 8 { return 0; }
     for f in fs {
         let ft = c.ty.fType[f];
-        if ft != types.K_U32 && ft != types.K_I32 { return false; }
+        if ft != types.K_U32 && ft != types.K_I32 { return 0; }
     }
-    true
+    fs.len()
 }
 
-// simdIntrinsic checks core.simd*: lane-wise operations on 4 x 32-bit
-// SIMD structs (isSimdStruct), which the backend keeps in one vector
-// register (x86-64: SSE2) or splits into scalars (arm64).
+// simdIntrinsic checks core.simd*: lane-wise operations on 4 or 8 x
+// 32-bit SIMD structs (simdLanes), which the backend keeps in one vector
+// register (x86-64: SSE2 for four lanes, AVX2 for eight) or splits into
+// scalars (arm64), and core.cpuid and core.xgetbv, which tell whether the
+// CPU running the program has AVX2 (eight-lane code must only run after
+// they said so).
 //
 //   core.simdNative() : bool                  the target has the SIMD unit
-//   core.simdLoad<T>(*u8 p) : T               16 bytes at p (any alignment)
+//   core.simdLoad<T>(*u8 p) : T               16 or 32 bytes at p (any alignment)
 //   core.simdStore(*u8 p, T v)
 //   core.simdAdd/Sub/And/Or/Xor(T a, T b) : T
 //   core.simdShl/Shr/Rotl(T a, int n) : T     every lane by n (mod 32)
 //   core.simdZipLo/ZipHi/Lo64/Hi64(T a, T b) : T   (a0 b0 a1 b1),
 //                                             (a2 b2 a3 b3), (a0 a1 b0 b1),
-//                                             (a2 a3 b2 b3)
+//                                             (a2 a3 b2 b3); of eight lanes,
+//                                             in each 128-bit half
+//   core.simdLo128/Hi128(T a, T b) : T        eight lanes: (a0..a3 b0..b3),
+//                                             (a4..a7 b4..b7)
+//   core.cpuid(u32 leaf, u32 sub, int r) : u32   register r (0..3: eax, ebx,
+//                                             ecx, edx) of cpuid; 0 off x86-64
+//   core.xgetbv(u32 n) : u32                  the low half of XCR n; 0 off x86-64
 fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
     if name == "simdNative" {
         intrArgs(ref c, call, mod, name, 0);
@@ -1972,8 +1986,8 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
     if name == "simdLoad" {
         intrNeedUnsafe(ref c, call, mod, name);
         var t = typeArg(ref c, call, 0);
-        if !isSimdStruct(ref c, t) {
-            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four u32 fields for T");
+        if simdLanes(ref c, t) == 0 {
+            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four or eight u32 fields for T");
             t = types.K_VOID;
         }
         c.nRef[call] = t;
@@ -1986,17 +2000,21 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
             intrPtrArg(ref c, call, 0, -1);
             let x = callArg(c, call, 1);
             let t = cexpr.check(ref c, x, -1);
-            if !isSimdStruct(ref c, t) { ref c.errf(x, "core.simdStore needs a struct of four u32 fields, got {c.typeStr(t)}"); }
+            if simdLanes(ref c, t) == 0 { ref c.errf(x, "core.simdStore needs a struct of four or eight u32 fields, got {c.typeStr(t)}"); }
         }
         return types.K_VOID;
     }
     if intrArgs(ref c, call, mod, name, 2) {
         let x = callArg(c, call, 0);
         let t = cexpr.check(ref c, x, -1);
-        if !isSimdStruct(ref c, t) {
-            ref c.errf(x, "core.{name} needs a struct of four u32 fields, got {c.typeStr(t)}");
+        let n = simdLanes(ref c, t);
+        if n == 0 {
+            ref c.errf(x, "core.{name} needs a struct of four or eight u32 fields, got {c.typeStr(t)}");
             cexpr.check(ref c, callArg(c, call, 1), -1);
             return types.K_VOID;
+        }
+        if n != 8 && (name == "simdLo128" || name == "simdHi128") {
+            ref c.errf(x, "core.{name} needs a struct of eight u32 fields, got {c.typeStr(t)}");
         }
         if name == "simdShl" || name == "simdShr" || name == "simdRotl" {
             intrIntArg(ref c, call, 1);
@@ -2008,6 +2026,26 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         return t;
     }
     types.K_VOID
+}
+
+// cpuIntrinsic checks core.cpuid(leaf, sub, r) and core.xgetbv(n)
+// (simdIntrinsic); r must be a constant 0..3.
+fn cpuIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    let n = if name == "cpuid" { 3 } else { 1 };
+    if !intrArgs(ref c, call, mod, name, n) { return types.K_U32; }
+    var k = 0;
+    while k < n {
+        let x = callArg(c, call, k);
+        if k == 2 {
+            intrIntArg(ref c, call, 2);
+            if c.tr.kind[x] != ast.N_INT || c.tr.a[x] < 0 || c.tr.a[x] > 3 { ref c.errf(x, "core.cpuid's register must be a literal 0..3 (eax, ebx, ecx, edx)"); }
+        } else {
+            cexpr.check(ref c, x, types.K_U32);
+            cexpr.coerce(ref c, x, types.K_U32, false);
+        }
+        k += 1;
+    }
+    types.K_U32
 }
 
 fn intrIntArg(ref checker.Checker c, int call, int i) {
@@ -2346,6 +2384,7 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             return ref c.ty.mkTuple(ts);
         }
         if name.startsWith("simd") { return simdIntrinsic(ref c, call, mod, name); }
+        if name == "cpuid" || name == "xgetbv" { return cpuIntrinsic(ref c, call, mod, name); }
         if name == "bitcast" {
             var t = typeArg(ref c, call, 0);
             if t < 0 {

@@ -1667,21 +1667,27 @@ fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
-// simdVal is the I32X4 value of SIMD struct argument i of call: the
-// struct's four fields, loaded one by one (so SROA still splits the
-// struct) and built into a vector. Combine folds a VBuild of the lanes of
-// one vector back into that vector, so chains of core.simd* operations
-// keep their values in vector registers.
+// simdType is the vector type of SIMD struct type t (u32x4: I32X4, u32x8:
+// I32X8).
+fn simdType(ref lower.Lower L, int t) : int { if L.c.ty.structFields(t).len() == 8 { ir.I32X8 } else { ir.I32X4 } }
+
+// simdVal is the vector value of SIMD struct argument i of call: the
+// struct's fields, loaded one by one (so SROA still splits the struct) and
+// built into a vector. Combine folds a VBuild of the lanes of one vector
+// back into that vector, so chains of core.simd* operations keep their
+// values in vector registers.
 fn simdVal(ref lower.Lower L, int call, int i) : int {
-    let r = lexpr.expr(ref L, L.c.l1(call)[i]);
+    let x = L.c.l1(call)[i];
+    let vt = simdType(ref L, L.c.finalType(x));
+    let r = lexpr.expr(ref L, x);
     var ls = List<int>();
     var k = 0;
-    while k < 4 {
+    while k < ir.lanes(vt) {
         let p = ref L.ptrAdd(r.v, 4 * k);
         ref ls.push(ref L.load(ir.I32, p));
         k += 1;
     }
-    ref L.emit(ir.OP_VBUILD, ir.I32X4, ls)
+    ref L.emit(ir.OP_VBUILD, vt, ls)
 }
 
 // simdOut stores vector x into a new SIMD struct, lane by lane.
@@ -1689,7 +1695,7 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     let t = L.c.tyOf(call);
     let tmp = ref L.allocaT(t);
     var k = 0;
-    while k < 4 {
+    while k < ir.lanes(simdType(ref L, t)) {
         let e = ref L.emit1(ir.OP_VEXTRACT, ir.I32, x);
         ref L.setAux(e, k);
         let p = ref L.ptrAdd(tmp, 4 * k);
@@ -1699,12 +1705,30 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
+// cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; without
+// x86-64's SIMD (arm64) they are 0.
+fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    let x = fa(ref L, call, 0);
+    if !L.simd { return scal(ref L.iconst(ir.I32, 0)); }
+    if b == "core.xgetbv" {
+        let z = ref L.iconst(ir.I32, 0);
+        let v = ref L.emit2(ir.OP_CPUID, ir.I32, x, z);
+        ref L.setAux(v, 4);
+        return scal(v);
+    }
+    let y = fa(ref L, call, 1);
+    let r = fa(ref L, call, 2);
+    let v = ref L.emit2(ir.OP_CPUID, ir.I32, x, y);
+    ref L.setAux(v, L.m.funcs[L.fs.fi].constInt(r));
+    scal(v)
+}
+
 // simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic).
 fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     if b == "core.simdNative" { return scal(i1const(ref L, L.simd)); }
     if b == "core.simdLoad" {
         let p = fa(ref L, call, 0);
-        return simdOut(ref L, call, ref L.load(ir.I32X4, p));
+        return simdOut(ref L, call, ref L.load(simdType(ref L, L.c.tyOf(call)), p));
     }
     if b == "core.simdStore" {
         let p = fa(ref L, call, 0);
@@ -1713,16 +1737,17 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         return none();
     }
     let x = simdVal(ref L, call, 0);
+    let vt = L.m.funcs[L.fs.fi].vType[x];
     if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" {
         let n = fa(ref L, call, 1);
-        if b == "core.simdShl" { return simdOut(ref L, call, ref L.emit2(ir.OP_SHL, ir.I32X4, x, n)); }
-        if b == "core.simdShr" { return simdOut(ref L, call, ref L.emit2(ir.OP_LSHR, ir.I32X4, x, n)); }
+        if b == "core.simdShl" { return simdOut(ref L, call, ref L.emit2(ir.OP_SHL, vt, x, n)); }
+        if b == "core.simdShr" { return simdOut(ref L, call, ref L.emit2(ir.OP_LSHR, vt, x, n)); }
         // rotl: (x << n) | (x >> (32 - n)), the amounts taken mod 32
-        let hi = ref L.emit2(ir.OP_SHL, ir.I32X4, x, n);
+        let hi = ref L.emit2(ir.OP_SHL, vt, x, n);
         let k32 = ref L.i64(32);
         let m = ref L.emit2(ir.OP_SUB, ir.I64, k32, n);
-        let lo = ref L.emit2(ir.OP_LSHR, ir.I32X4, x, m);
-        return simdOut(ref L, call, ref L.emit2(ir.OP_OR, ir.I32X4, hi, lo));
+        let lo = ref L.emit2(ir.OP_LSHR, vt, x, m);
+        return simdOut(ref L, call, ref L.emit2(ir.OP_OR, vt, hi, lo));
     }
     let y = simdVal(ref L, call, 1);
     var op = ir.OP_VSHUFFLE;
@@ -1743,10 +1768,14 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         mask = ir.SHUF_ZIPHI;
     } else if b == "core.simdLo64" {
         mask = ir.SHUF_LO64;
-    } else {
+    } else if b == "core.simdHi64" {
         mask = ir.SHUF_HI64;
+    } else if b == "core.simdLo128" {
+        mask = ir.SHUF_LO128;
+    } else {
+        mask = ir.SHUF_HI128;
     }
-    let r = ref L.emit2(op, ir.I32X4, x, y);
+    let r = ref L.emit2(op, vt, x, y);
     if op == ir.OP_VSHUFFLE { ref L.setAux(r, mask); }
     simdOut(ref L, call, r)
 }
@@ -1951,6 +1980,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     }
     if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
     if b.startsWith("core.simd") { return simdOp(ref L, call, b); }
+    if b == "core.cpuid" || b == "core.xgetbv" { return cpuOp(ref L, call, b); }
     if b == "core.bitcast" {
         let x = fa(ref L, call, 0);
         let st = ref L.scalarOf(convTo);
