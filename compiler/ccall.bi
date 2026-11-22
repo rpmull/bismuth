@@ -418,11 +418,13 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
 }
 
 fn checkArgsLoose(ref checker.Checker c, int call) {
+    c.looseArgs += 1;
     var i = 0;
     while i < c.tr.count(call) {
         cexpr.check(ref c, callArg(c, call, i), -1);
         i += 1;
     }
+    c.looseArgs -= 1;
 }
 
 // cfnCall calls through a C function pointer, which needs unsafe: nothing
@@ -484,7 +486,7 @@ fn memberCall(ref checker.Checker c, int call, int m, int want) : int {
     let errsBefore = c.errors;
     let xt = cexpr.check(ref c, x0, -1);
     // a receiver that failed to check is void: its error is the one to see
-    if xt == types.K_VOID && c.errors > errsBefore {
+    if xt == types.K_VOID && (c.errors > errsBefore || c.pz) {
         checkArgsLoose(ref c, call);
         return types.K_VOID;
     }

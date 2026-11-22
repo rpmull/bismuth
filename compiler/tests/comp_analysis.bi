@@ -178,3 +178,20 @@ fn TestCopyHintSpawned(ref t.T tt) {
     }
     if hints.len() != 1 || !hints[0].startsWith("parameter c copies") { ref tt.errorf("copy hints {hints}, want only plain's parameter c"); }
 }
+
+// One failure gives one error: a call or name that failed to check leaves
+// its value void, and neither the expressions built on it nor the lambdas
+// passed to it report errors of their own.
+fn TestNoFollowOnErrors(ref t.T tt) {
+    let src = "fn main() \{\n    let List<int> xs = [1, 2];\n    let y = xs.nosuch(x => x + 1);\n    print(\"\{y\}\");\n    let z = undefinedName;\n    let w = z + 1;\n    print(\"\{w\} \{z.len()\}\");\n    let arr = [1, 2, 3];\n    let q = arr.asSlice().toList();\n    print(\"\{q.filter(x => x % 2 == 0).map(x => x * x)\}\");\n\}\n";
+    let a = eanalysis.analyze("/tmp/followon.bi", src, options(true, true));
+    var errs = List<str>();
+    var i = 0;
+    while i < a.dMsg.len() {
+        if !a.dWarn[i] { ref errs.push("{a.dLine[i]}: {a.dMsg[i]}"); }
+        i += 1;
+    }
+    if errs.len() != 3 || !errs[0].startsWith("3: ") || !errs[1].startsWith("5: ") || !errs[2].startsWith("9: ") {
+        ref tt.errorf("errors {errs}, want one each on lines 3, 5 and 9");
+    }
+}
