@@ -397,16 +397,33 @@ fn main() {
     var seen = collections.Set<str>();
     ref seen.add("x");
     print("{seen.has("x")} {xs.asSlice().sub(1, 3).toList()}");
+
+    // a Slice only reads; writing the elements takes a MutSlice
+    xs.asMutSlice().sortInPlace((a, b) => a > b);
+    zero(xs.asMutSlice().sub(0, 1));
+    print("{xs} {sumOf(xs.asMutSlice())}");       // a MutSlice passes as a Slice
 }
+
+fn zero(MutSlice<int> s) { for x in ref s { x = 0; } }
+fn sumOf(Slice<int> s) : int { s.sum() }
 ```
 
 - `List<T>`: `push` `pop` `get` (`T?`) `set` `insert` `remove` `swapRemove`
   `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `first`
-  `last` `clone` `asSlice`, plus every `Slice` method: `filter` `map`
-  `each` `fold(init, f)` `find` `findIndex` `any` `all` `contains`
-  `indexOf` `count` `countWhere` `sum` `min` `max` `sortBy` `sorted`
-  `reversed` `join(sep)` `sub(a, b)` (a `Slice` view) `toList`. `xs[i]`
-  is bounds-checked (panics when out of range).
+  `last` `clone` `asSlice` `asMutSlice`, plus every `Slice` method:
+  `filter` `map` `each` `fold(init, f)` `find` `findIndex` `any` `all`
+  `contains` `indexOf` `count` `countWhere` `sum` `min` `max` `sortBy`
+  `sorted` `reversed` `join(sep)` `sub(a, b)` (a `Slice` view) `toList`.
+  `xs[i]` is bounds-checked (panics when out of range).
+- `Slice<T>` (`xs.asSlice()`, `xs.sub(a, b)`) is a read-only view:
+  `s[i] = v` and `for x in ref s` through it are errors, wherever it came
+  from. `MutSlice<T>` (`xs.asMutSlice()`) is the writable one: element
+  writes, `for x in ref s`, `reverseInPlace`, `sortInPlace`, a `sub` that
+  stays a `MutSlice`, and every `Slice` method. `asMutSlice()` needs a list
+  that may change (`var`, `ref` or by-value parameter), not a view
+  parameter or let binding. A `MutSlice<T>` passes as a `Slice<T>`
+  implicitly, never the reverse: take `Slice<T>` to read, `MutSlice<T>` to
+  write. In shaders they are read-only and read-write storage buffers.
 - `Map<K, V>`: `set` `get` (`V?`) `has` `remove` `keys` `values` `len`
   `clear`; `for k, v in m`.
 - `std.collections`: `Set` `Deque` `Queue` `Stack` `PriorityQueue`

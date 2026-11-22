@@ -334,7 +334,23 @@ enum Shape {
 
 A loop over a collection that is a variable or field (`for x in xs`, `for k, v in m`, `for x in s.items`) holds the addresses of its elements, so the body may not change the collection: calling a `ref` method on it (`ref xs.push(...)`, `ref m.remove(k)`), passing it by `ref`, or assigning it or anything that holds it (`s = ...` in a loop over `s.items`) is an error, since growing, shrinking or replacing it frees the storage the loop is reading. Writing its elements (`xs[i] = ...`, `for x in ref xs`) is fine. Collect the changes and apply them after the loop, or loop over a copy (`for x in xs.clone()`). Indexes other than two different integer literals count as the same element, so `for x in ll[i]` may not change `ll[j]` either. What a `ref` method of a struct that holds the collection does to it is not checked. Passing by `ref` a struct that holds the collection through a field (`g(ref c)` or `ref c.m()` in a loop over `c.ty.items[i]`) is an error when `g` or `m` may change the collection, as worked out for overlapping arguments above. Calling a function value read from a local, a field or an element (`h.cb()`, `fs[i]()`) whose lambdas change the collection is an error too.
 
-A `Slice<T>` is a view into elements owned elsewhere, so the same goes for a local slice of a list (`let s = xs.asSlice();`, `xs.sub(a, b)`, `xs[a..b]`): using it after the list was changed (`ref xs.push(...)`, passing `xs` by `ref`, assigning `xs`), or changing the list inside a loop that uses a slice taken before the loop, is an error; take the slice again after the change, or copy it with `toList()`. Returning a slice of a local list, or of a list parameter taken by value, is an error too, since the list is freed when the function returns. A slice changes its list's elements no more than the list itself may: writing an element (`s[i] = v`, `for x in ref s`) or calling a method that changes them (`reverseInPlace`, `sortInPlace`, the `Slice` methods that take `self` by value) through a slice of a view parameter, a let binding, a loop or match binding, or a field reached through `view self` is an error. Slices stored in structs or passed to other functions are not tracked yet.
+### Slices
+
+A `Slice<T>` is a read-only view into elements owned elsewhere: it indexes, iterates and has `len`, `sub` and the other reading methods, but writing an element through it (`s[i] = v`, `s[i] += 1`, `for x in ref s`, passing `ref s[i]`) is an error, wherever the slice came from (a parameter, a function's result, a struct field). A `MutSlice<T>` is the same view with write access: element writes, `for x in ref s`, `reverseInPlace` and `sortInPlace`, and every `Slice` method besides. `xs.asSlice()` always gives a `Slice`; `xs.asMutSlice()` gives a `MutSlice` and needs a list that may itself be changed (a `var`, a `ref` parameter or one taken by value): on a view parameter, a let binding, a loop or match binding, an element of a `Slice` or a field reached through `view self` it is an error. `sub` keeps the kind it is called on. A `MutSlice<T>` converts to a `Slice<T>` implicitly (as an argument, including to a generic `Slice<T>` parameter, a result, an assigned value or a struct field), never the other way, so a function that only reads takes a `Slice<T>` and one that writes takes a `MutSlice<T>`.
+
+```bismuth
+fn clear(MutSlice<int> s) { for x in ref s { x = 0; } }
+fn total(Slice<int> s) : int { s.sum() }
+
+var List<int> xs = [3, 1, 2];
+xs.asMutSlice().sortInPlace((a, b) => a < b);
+clear(xs.asMutSlice().sub(0, 1));
+print("{total(xs.asMutSlice())}");   // 5: a MutSlice is a Slice too
+```
+
+Until November 2026 a `Slice<T>` could write the elements it viewed, even of a view parameter or a let binding; code that writes through a `Slice` now takes a `MutSlice` (`asMutSlice()`, and `MutSlice<T>` for the parameters, fields and results it writes through).
+
+A slice is a view into elements owned elsewhere, so the same goes for a local slice of a list (`let s = xs.asSlice();`, `xs.asMutSlice()`, `xs.sub(a, b)`, `xs[a..b]`): using it after the list was changed (`ref xs.push(...)`, passing `xs` by `ref`, assigning `xs`), or changing the list inside a loop that uses a slice taken before the loop, is an error; take the slice again after the change, or copy it with `toList()`. Returning a slice of a local list, or of a list parameter taken by value, is an error too, since the list is freed when the function returns. Slices stored in structs or passed to other functions are not tracked for this yet.
 
 ### Match
 
@@ -493,7 +509,7 @@ var particles = frame.alloc<Particle>(MAX_PARTICLES);   // ArenaSlice<Particle>
 frame.reset();      // reuse the memory next frame, O(1)
 ```
 
-`alloc` returns an `ArenaSlice<T>`, which indexes and iterates like a `Slice<T>` (its other methods are reached through `asSlice()`). It records the arena's generation, which `reset()` and `free()` advance; using the slice afterwards panics with `arena slice used after reset/free` instead of reading reused or freed memory. The arena's bookkeeping lives outside the freed block, so the check is safe after `free()`. `--unchecked` drops the check, as it drops bounds checks.
+`alloc` returns an `ArenaSlice<T>`, which indexes and iterates like a `Slice<T>` (its other methods are reached through `asSlice()`, and `asMutSlice()` gives a `MutSlice<T>`). It records the arena's generation, which `reset()` and `free()` advance; using the slice afterwards panics with `arena slice used after reset/free` instead of reading reused or freed memory. The arena's bookkeeping lives outside the freed block, so the check is safe after `free()`. `--unchecked` drops the check, as it drops bounds checks.
 
 ### defer
 
@@ -753,7 +769,7 @@ fn colorFs(Varyings i) : vec4 { i.color }
 let vs = core.shader(colorVs);   // vs.spirv, vs.msl, vs.hlsl, vs.attrs, vs.bindings
 ```
 
-- **Parameters.** A struct is a vertex buffer (vertex stage) or the varyings (fragment stage); `@uniform T` is a uniform block; `Texture2D` and `Sampler` are texture and sampler bindings; `Slice<T>` is a storage buffer (`view Slice<T>`: read-only); `@vertexIndex`, `@instanceIndex`, `@frontFacing`, `@globalId`, `@localId`, `@groupId` and `@localIndex` are system values. `@instance` marks a per-instance vertex struct.
+- **Parameters.** A struct is a vertex buffer (vertex stage) or the varyings (fragment stage); `@uniform T` is a uniform block; `Texture2D` and `Sampler` are texture and sampler bindings; `MutSlice<T>` is a read-write storage buffer and `Slice<T>` (or `view Slice<T>`) a read-only one; `@vertexIndex`, `@instanceIndex`, `@frontFacing`, `@globalId`, `@localId`, `@groupId` and `@localIndex` are system values. `@instance` marks a per-instance vertex struct.
 - **Fields** of interface structs take `@position` (clip-space position, and the fragment's window position on input), `@depth` (fragment depth output) and `@flat`.
 - **The subset**: `bool`, `i32`, `u32`, `f32`, vectors, `mat4`, structs, fixed arrays, plain enums, `if`, loops, helper functions and methods. Not strings, the heap, closures, nullables, results, pointers, `f64`, recursion or `match` (yet). `int` is computed in 32 bits on the GPU. Each violation is a compile error at the expression.
 

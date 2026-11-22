@@ -1,6 +1,6 @@
-// Arena slices: indexing, loops and Slice methods (through asSlice) work
-// while the arena holds them; reset() and free() end them (see
-// tests/run/arena_stale.bi for the panic).
+// Arena slices: indexing, loops and Slice methods (through asSlice, and
+// asMutSlice to sort) work while the arena holds them; reset() and free()
+// end them (see tests/run/arena_stale.bi for the panic).
 struct Particle {
     vec3 pos;
     f32 life;
@@ -27,7 +27,7 @@ fn main() {
     }
     var ns = frame.alloc<int>(5);
     for i in 0..ns.len() { ns[i] = 5 - i; }
-    ns.asSlice().sortInPlace((a, b) => a < b);
+    ns.asMutSlice().sortInPlace((a, b) => a < b);
     print("{ns}");
     parallel for n in ref ns { n *= 10; }
     print("{ns} {ns.sum()}");

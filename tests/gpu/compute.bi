@@ -38,7 +38,7 @@ fn rotate(vec2 p, f32 a) : vec2 {
 }
 
 @compute(8)
-fn crunch(@globalId ivec3 id, @uniform Params p, view Slice<Item> items, Slice<vec4> out, Slice<i32> counts) {
+fn crunch(@globalId ivec3 id, @uniform Params p, Slice<Item> items, MutSlice<vec4> out, MutSlice<i32> counts) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     let it = items[i];
@@ -76,7 +76,7 @@ fn main() {
     }
     let p = Params { scale: 1.5, count: 37, bias: -0.25, mask: 0x5A };
     for i in 0..n {
-        crunch(ivec3(i32(i), 0, 0), p, items.asSlice(), out.asSlice(), counts.asSlice());
+        crunch(ivec3(i32(i), 0, 0), p, items.asSlice(), out.asMutSlice(), counts.asMutSlice());
     }
     print("binding 2:");
     for v in out {

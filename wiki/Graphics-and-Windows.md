@@ -210,8 +210,8 @@ How it compares with bgfx on the same scenes is in
 
 ### Compute, mipmaps, MSAA and sorting
 
-A compute stage writes storage buffers (`Slice<T>` parameters) and reads
-them with `view Slice<T>`, as any stage can. A compute pass runs it; each
+A compute stage writes storage buffers (`MutSlice<T>` parameters) and
+reads them with `Slice<T>`, as any stage can. A compute pass runs it; each
 dispatch sees what the ones before it wrote, and later passes see it all:
 
 ```bismuth
@@ -219,7 +219,7 @@ struct Params { u32 count; f32 dt; u32 pad0; u32 pad1; }
 struct Particle { vec4 pos; vec4 vel; }
 
 @compute(64)
-fn step(@globalId ivec3 id, @uniform Params p, Slice<Particle> ps) {
+fn step(@globalId ivec3 id, @uniform Params p, MutSlice<Particle> ps) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     var q = ps[i];
@@ -238,7 +238,7 @@ ref enc.setBindings(bind);
 ref enc.setUniforms(0, Params { count: u32(n), dt: 0.016, pad0: 0, pad1: 0 });
 ref enc.dispatch((n + 63) / 64);
 dev.endPass();
-// a render pass's vertex stage can read `view Slice<Particle>` from the same buffer
+// a render pass's vertex stage can read `Slice<Particle>` from the same buffer
 ```
 
 - **Mipmaps**: `mipLevels: 0` gives an image a full chain, made from
@@ -299,8 +299,8 @@ fn main() {
 
 - **Stages and parameters.** A struct parameter is a vertex buffer (vertex
   stage) or the varyings (fragment stage), `@uniform` marks a uniform block,
-  `Texture2D` and `Sampler` are bindings, `Slice<T>` is a storage buffer
-  for compute, and `@vertexIndex`, `@globalId` and friends are system
+  `Texture2D` and `Sampler` are bindings, `MutSlice<T>` and `Slice<T>` are
+  read-write and read-only storage buffers, and `@vertexIndex`, `@globalId` and friends are system
   values.
 - **`core.shader(fn)`** returns a `ShaderCode`: the three compiled forms,
   the precompiled binaries where bic could make them (below), the vertex
