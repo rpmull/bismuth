@@ -329,13 +329,28 @@ struct Budget {
     int normal;
     int loop_;
     int maxCaller;
+    // a caller whose estimated size is over big inlines with the level-2
+    // budget (budget2) from then on
+    int big;
 }
 
+// The -O3 budgets apply to small callers only: once a caller's estimated
+// size passes O3_BIG_CALLER it inlines with the -O2 budget, and maxCaller
+// is the same at both levels. With -O3's budgets everywhere, inlining
+// doubled programs with deep call trees (the http and TLS stack) into
+// functions of 30000 instructions, and the per-function passes, which are
+// superlinear in a function's size, took five times as long as at -O2
+// (#183). The benchmarks' hot functions are far below the bound.
+const O3_BIG_CALLER = 1000;
+const NO_BIG = 1000000000;
+
 fn budget(view opt.Ctx c) : Budget {
-    if c.size { return Budget { tiny: 6, hint: 12, single: 300, normal: 6, loop_: 8, maxCaller: 6000 }; }
-    if c.level >= 3 { return Budget { tiny: 30, hint: 250, single: 2000, normal: 80, loop_: 150, maxCaller: 30000 }; }
-    Budget { tiny: 12, hint: 80, single: 300, normal: 25, loop_: 45, maxCaller: 6000 }
+    if c.size { return Budget { tiny: 6, hint: 12, single: 300, normal: 6, loop_: 8, maxCaller: 6000, big: NO_BIG }; }
+    if c.level >= 3 { return Budget { tiny: 30, hint: 250, single: 2000, normal: 80, loop_: 150, maxCaller: 6000, big: O3_BIG_CALLER }; }
+    budget2()
 }
+
+fn budget2() : Budget { Budget { tiny: 12, hint: 80, single: 300, normal: 25, loop_: 45, maxCaller: 6000, big: NO_BIG } }
 
 struct Graph {
     util.StrMap sccOf;
@@ -579,24 +594,25 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
             let ci = c.funcIdx(f.vSym[cv]);
             if ci < 0 || c.m.funcs[ci].name == f.name || !inlinable(c.m.funcs[ci], f, cv) { continue; }
             if depthOf(depth, cv) > 3 { continue; }
+            let b = if size > bud.big { budget2() } else { bud };
             let cs = calleeSize(c, ref g, ci, false);
             let cname = c.m.funcs[ci].name;
             let k = g.sccOf.get(cname);
             if k == g.sccOf.get(f.name) {
-                if c.sccSize.get(k) > MAX_INLINE_CYCLE || cs > bud.normal || depthOf(depth, cv) >= 3 || selfRecursive(c.m.funcs[ci]) { continue; }
+                if c.sccSize.get(k) > MAX_INLINE_CYCLE || cs > b.normal || depthOf(depth, cv) >= 3 || selfRecursive(c.m.funcs[ci]) { continue; }
             }
-            var limit = bud.normal;
-            if c.m.funcs[ci].inlineHint { limit = bud.hint; }
-            if lf.depthOf(f.vBlock[cv]) > 0 && limit < bud.loop_ { limit = bud.loop_; }
+            var limit = b.normal;
+            if c.m.funcs[ci].inlineHint { limit = b.hint; }
+            if lf.depthOf(f.vBlock[cv]) > 0 && limit < b.loop_ { limit = b.loop_; }
             if count(g.sites, cname) == 1 && g.addrTaken.get(cname) < 0 && c.m.funcs[ci].linkage == ir.LINK_INTERNAL && cname != c.m.entry && !selfRecursive(c.m.funcs[ci]) {
-                if limit < bud.single { limit = bud.single; }
+                if limit < b.single { limit = b.single; }
             }
             for a in f.vArgs[cv] {
                 let ao = f.vOp[a];
                 if ao == ir.OP_CONST || ao == ir.OP_FUNCADDR || ao == ir.OP_ALLOCA { limit += 6; }
             }
-            if c.isNoReturn(cname) && (cs > bud.tiny || calleeSize(c, ref g, ci, true) > bud.tiny) { continue; }
-            if cs > bud.tiny && (cs > limit || size + cs > bud.maxCaller) { continue; }
+            if c.isNoReturn(cname) && (cs > b.tiny || calleeSize(c, ref g, ci, true) > b.tiny) { continue; }
+            if cs > b.tiny && (cs > limit || size + cs > b.maxCaller) { continue; }
             if c.isPunning(cname) { ref c.markPunning(f.name); }
             let recursive = selfRecursive(c.m.funcs[ci]);
             let dcv = depthOf(depth, cv);

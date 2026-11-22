@@ -553,10 +553,16 @@ fn cleanup(view Ctx c, ref ir.Func f, bool full) {
     run(c, ref f, P_DCE);
 }
 
+// O3_BIG_FUNC is the size (countInstrs) past which a function gets the
+// level-2 number of mainPipeline rounds at -O3.
+const O3_BIG_FUNC = 2000;
+
 // mainPipeline is the full per-function pipeline (levels 2-3).
 fn mainPipeline(view Ctx c, ref ir.Func f) {
     var iters = 2;
-    if c.level >= 3 { iters = 3; }
+    // a third round at -O3, for functions of the size it pays off for:
+    // in large ones (inlined call trees) it is slow and finds little
+    if c.level >= 3 && countInstrs(f) <= O3_BIG_FUNC { iters = 3; }
     var i = 0;
     while i < iters {
         var changed = false;
