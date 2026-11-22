@@ -45,6 +45,7 @@ fn pushLoop(ref checker.Checker c, bool par) : int {
     stateSet(ref c, "cstmt:loop{d}:brk", 0);
     stateSet(ref c, "cstmt:loop{d}:par", if par { 1 } else { 0 });
     stateSet(ref c, "cstmt:loops", d + 1);
+    stateSet(ref c, "cstmt:loop{d}:start", nextSerial(ref c));
     d
 }
 
@@ -382,6 +383,10 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
+    if ccall.sliceElem(c, t) >= 0 {
+        let sl = slicedList(c, x, 0);
+        if sl >= 0 { trackSlice(ref c, c.nSym[v], sl); }
+    }
     // remembered for cexpr.escapeCheck: returning this local returns the
     // lambda, or what holds one (a task spawned with it, a value a call or
     // literal built around it)
@@ -457,6 +462,13 @@ fn checkAssign(ref checker.Checker c, int v) {
     let op = c.tr.a[v];
     let l = c.tr.b[v];
     let r = c.tr.c[v];
+    // s = ... gives a tracked slice a new view: not a use of the old one
+    var ls = -1;
+    let lx = cnarrow.unparen(c, l);
+    if op == lexer.P_ASSIGN && lx >= 0 && c.tr.kind[lx] == ast.N_NAME && c.slices.len() > 0 {
+        ls = c.lookupIn(c.curScope(), c.tr.s[lx]);
+        if ls >= 0 && c.sySlice[ls] >= 0 { stateSet(ref c, "cstmt:sliceStale{ls}", 0); } else { ls = -1; }
+    }
     let lt = cexpr.check(ref c, l, -1);
     let id = cnarrow.unparen(c, l);
     if id >= 0 && c.tr.kind[id] == ast.N_NAME && op == lexer.P_ASSIGN && c.nSym[id] >= 0 && c.syNarrowOf[c.nSym[id]] >= 0 {
@@ -469,6 +481,7 @@ fn checkAssign(ref checker.Checker c, int v) {
         cexpr.check(ref c, r, lt);
         cexpr.coerce(ref c, r, lt, false);
         cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
+        if ls >= 0 { c.sySlice[ls] = slicedList(c, r, 0); }
         return;
     }
     let bop = assignBaseOp(op);
@@ -587,6 +600,7 @@ fn pathName(view checker.Checker c, int e) : str {
 // when looping over xs[i]), since what a method of a struct that holds
 // the iterable changes is not seen here.
 fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
+    if c.slices.len() > 0 { sliceChange(ref c, e, p, whole); }
     var i = c.iterating.len() - 1;
     while i >= 0 {
         let x = c.iterating[i];
@@ -603,6 +617,112 @@ fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
         ref c.errf(p, "cannot change {en} inside a for loop over {over}: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
         return;
     }
+}
+
+// ---------------------------------------------------------------- slices of lists
+//
+// A Slice is a pointer and a count into elements owned elsewhere. A local
+// bound to a view of a List place (let s = xs.asSlice(), xs.sub(a, b),
+// xs[a..b], or another such slice) points into the list's buffer, which
+// growing, shrinking or replacing the list frees. Using the slice after
+// such a change, changing the list in a loop that uses the slice, and
+// returning a slice of a local list are errors.
+
+// slicedList finds the List place that slice expression e views, or -1.
+fn slicedList(view checker.Checker c, int e0, int depth) : int {
+    let e = cnarrow.unparen(c, e0);
+    if e < 0 || depth > 8 { return -1; }
+    let k = c.tr.kind[e];
+    if k == ast.N_NAME {
+        let s = c.nSym[e];
+        if s >= 0 && s < c.sySlice.len() && c.syKind[s] == checker.S_VAR { return c.sySlice[s]; }
+        return -1;
+    }
+    var recv = -1;
+    if k == ast.N_CALL {
+        let f = c.tr.a[e];
+        if f >= 0 && c.tr.kind[f] == ast.N_FIELD { recv = c.tr.a[f]; }
+    } else if k == ast.N_INDEX {
+        recv = c.tr.a[e];
+    }
+    if recv < 0 || ccall.sliceElem(c, c.tyOf(e)) < 0 { return -1; }
+    let rt = c.tyOf(recv);
+    if cexpr.isListT(c, rt) {
+        if pathRoot(c, recv) >= 0 { return cnarrow.unparen(c, recv); }
+        return -1;
+    }
+    if ccall.sliceElem(c, rt) >= 0 { return slicedList(c, recv, depth + 1); }
+    -1
+}
+
+// trackSlice remembers that local s views the elements of List place x.
+fn trackSlice(ref checker.Checker c, int s, int x) {
+    if s < 0 { return; }
+    c.sySlice[s] = x;
+    stateSet(ref c, "cstmt:sliceStale{s}", 0);
+    stateSet(ref c, "cstmt:sliceDepth{s}", loopDepth(c));
+    stateSet(ref c, "cstmt:sliceUse{s}", 0);
+    if x >= 0 { ref c.slices.push(s); }
+}
+
+// nextSerial counts uses of tracked slices and loop starts, in order.
+fn nextSerial(ref checker.Checker c) : int {
+    let n = stateGet(c, "cstmt:serial") + 1;
+    stateSet(ref c, "cstmt:serial", n);
+    n
+}
+
+// sliceUsed checks a use (at node v) of s, a local viewing a list.
+fn sliceUsed(ref checker.Checker c, int s, int v) {
+    let st = stateGet(c, "cstmt:sliceStale{s}");
+    if st > 0 {
+        let ln = pathName(c, c.sySlice[s]);
+        ref c.errf(v, "{c.syName[s]} is a slice of {ln}, which was changed after it was taken and may have freed the elements it views; take the slice again after the change, or copy it with toList()");
+        stateSet(ref c, "cstmt:sliceStale{s}", 0);
+    }
+    stateSet(ref c, "cstmt:sliceUse{s}", nextSerial(ref c));
+}
+
+// sliceChange notes that place e is changed (at node p): the slices of
+// lists e is or holds may now point into freed memory. whole is as for
+// checkIterChange.
+fn sliceChange(ref checker.Checker c, int e, int p, bool whole) {
+    var i = 0;
+    while i < c.slices.len() {
+        let s = c.slices[i];
+        i += 1;
+        let x = c.sySlice[s];
+        if x < 0 || !pathCovers(c, e, x) { continue; }
+        if !whole {
+            let ne = pathSteps(c, e).len();
+            let sx = pathSteps(c, x);
+            if ne < sx.len() && c.tr.kind[sx[ne]] != ast.N_INDEX { continue; }
+        }
+        stateSet(ref c, "cstmt:sliceStale{s}", p + 1);
+        let d = stateGet(c, "cstmt:sliceDepth{s}");
+        if loopDepth(c) > d && stateGet(c, "cstmt:sliceUse{s}") > stateGet(c, "cstmt:loop{d}:start") {
+            let en = pathName(c, e);
+            ref c.errf(p, "cannot change {en} in a loop that uses {c.syName[s]}, a slice of {pathName(c, x)}: the change may free the elements {c.syName[s]} views (take the slice inside the loop, or copy it with toList())");
+            stateSet(ref c, "cstmt:sliceStale{s}", 0);
+        }
+    }
+}
+
+// sliceEscapes reports returning slice e (at node at) when it views a
+// list owned by the function: a local or a parameter taken by value,
+// freed when the function returns.
+fn sliceEscapes(ref checker.Checker c, int e, int at) : bool {
+    if ccall.sliceElem(c, c.tyOf(e)) < 0 { return false; }
+    let x = slicedList(c, e, 0);
+    if x < 0 { return false; }
+    let r = pathRoot(c, x);
+    if r < 0 || c.syKind[r] != checker.S_VAR || c.syCtx[r] != c.cur { return false; }
+    if c.syBinding[r] || c.syParElem[r] || c.syReduce[r] { return false; }
+    if c.syIsParam[r] && c.syMode[r] != ast.M_VALUE { return false; }
+    let k = c.tr.kind[x];
+    if k != ast.N_NAME && k != ast.N_FIELD && k != ast.N_INDEX { return false; }
+    ref c.errf(at, "cannot return a slice of {pathName(c, x)}, which is freed when the function returns; return the list itself, or a copy with toList()");
+    true
 }
 
 // checkRefAliases reports places passed by ref to one call (the receiver

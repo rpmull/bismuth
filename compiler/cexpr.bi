@@ -541,6 +541,7 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
     if e < 0 || c.cur < 0 { return; }
     let x = cnarrow.unparen(c, e);
     if x < 0 { return; }
+    if cstmt.sliceEscapes(ref c, x, at) { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
         let ctx = c.nRef3[x];
@@ -754,6 +755,7 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     let sk = c.syKind[s];
     if sk == checker.S_VAR {
         noteUse(ref c, s);
+        if c.sySlice[s] >= 0 { cstmt.sliceUsed(ref c, s, v); }
         if reduceInnerOuter(c, s) {
             // the outer reduce var is not visible inside the body
         }
