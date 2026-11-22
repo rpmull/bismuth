@@ -2525,9 +2525,22 @@ fn checkArrayLit(ref checker.Checker c, int a, int want) : int {
         return types.K_VOID;
     }
     if isList {
+        // a literal with elements allocates exactly their room up front
+        // (List.withCapacity(n)), not List.new()'s growth from 4 slots
+        if n > 0 {
+            let wc = ccall.candsFlat(ccall.staticCands(ref c, w, "withCapacity"));
+            var j = 0;
+            while j < wc.len() {
+                let fd = wc[j];
+                if c.tr.count(fd) == 1 {
+                    c.nInst[a] = ref c.instFn(fd, wc[j + 1], w, a);
+                }
+                j += 3;
+            }
+        }
         let cands = ccall.candsFlat(ccall.staticCands(ref c, w, "new"));
         var j = 0;
-        while j < cands.len() {
+        while j < cands.len() && c.nInst[a] < 0 {
             let fd = cands[j];
             if c.tr.count(fd) == 0 {
                 c.nInst[a] = ref c.instFn(fd, cands[j + 1], w, a);

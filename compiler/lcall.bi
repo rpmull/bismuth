@@ -687,7 +687,12 @@ fn hasPadding(view lower.Lower L, int s) : bool {
 fn arrayLitExpr(ref lower.Lower L, int a) : lower.Lval {
     let listNew = L.c.nInst[a];
     if listNew >= 0 {
-        let lst = callFiVals(ref L, listNew, List<int>()).v;
+        var newArgs = List<int>();
+        if L.c.fiPTypes[listNew].len() > 0 {
+            // List.withCapacity(n): room for exactly the literal's elements
+            ref newArgs.push(ref L.iconst(ir.I64, L.c.tr.count(a)));
+        }
+        let lst = callFiVals(ref L, listNew, newArgs).v;
         let push = L.c.nInst2[a];
         var i = 0;
         while i < L.c.tr.count(a) {
