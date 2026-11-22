@@ -623,7 +623,7 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         }
         return;
     }
-    if k == ast.N_IF {
+    if k == ast.N_IF || k == ast.N_TERNARY {
         escapeCheck(ref c, c.tr.b[x], at);
         escapeCheck(ref c, c.tr.c[x], at);
         return;
