@@ -96,6 +96,8 @@ struct Sched {
     int pollBlocked;  // atomic: 1 while that worker is blocked there (idleWait), not just looking
     int ioWaiters;    // atomic: tasks parked until a descriptor is ready
     int lastPoll;     // atomic: when a worker last left the poller, ns
+    Sync mon;         // the monitor's long sleep, cut short by pollerLeft
+    int monLong;      // atomic: 1 while the monitor sleeps its long tick on mon
     int pollUntil;    // atomic: its deadline (0: none)
     Sync idle;
     int wakes;        // guarded by idle: wake-ups for parked workers
@@ -175,6 +177,7 @@ fn schedStart() unsafe {
     }
     if !tlsReady() { tlsInit(); }
     s[0].idle = syncNew();
+    s[0].mon = syncNew();
     s[0].workers = mem.cast<int>(calloc(RT_MAXW, 8));
     s[0].target = cpuCount();
     if s[0].target > RT_MAXW / 2 { s[0].target = RT_MAXW / 2; }
@@ -552,6 +555,13 @@ fn idleWait(*Worker w, bool poll) unsafe {
         core.atomicStore(mem.addr(s[0].pollBlocked), 0);
         core.atomicAdd(mem.addr(s[0].nidle), -1);
         pollerLeft();
+        // tasks still wait and nobody polls now: a monitor in its long sleep
+        // would not look for up to 10 ms
+        if core.atomicLoad(mem.addr(s[0].monLong)) != 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0 {
+            syncLock(s[0].mon);
+            syncNotify(s[0].mon);
+            syncUnlock(s[0].mon);
+        }
         if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
         return;
     }
@@ -1006,8 +1016,19 @@ fn runTimers() unsafe {
 fn monitorMain(*u8 arg) : *u8 unsafe {
     let s = sched();
     var delay = 1000000;
+    var fastUntil = 0;
     loop {
-        sleepRaw(delay);
+        if delay > RT_POLL_STALE_NS {
+            // a long sleep that a worker leaving the poller cuts short (see
+            // idleWait); a vacancy that began since the last look ends it now
+            syncLock(s[0].mon);
+            core.atomicStore(mem.addr(s[0].monLong), 1);
+            if core.atomicLoad(mem.addr(s[0].polling)) != 0 || core.atomicLoad(mem.addr(s[0].ioWaiters)) == 0 { syncWaitFor(s[0].mon, delay); }
+            core.atomicStore(mem.addr(s[0].monLong), 0);
+            syncUnlock(s[0].mon);
+        } else {
+            sleepRaw(delay);
+        }
         let now = nowNanos();
         var busy = false;
         if core.atomicLoad(mem.addr(s[0].polling)) == 0 { runTimers(); }
@@ -1042,7 +1063,10 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
-        delay = vacant ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
+        // after a vacancy, keep looking often for a while: vacancies come in
+        // runs under load, and each long sleep cut short costs a wake
+        if vacant { fastUntil = now + RT_HANDOFF_NS; }
+        delay = now < fastUntil ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
     }
 }
 
