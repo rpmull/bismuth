@@ -265,17 +265,53 @@ handle goes). Cleanup that belongs to a **scope** goes in `defer`, which
 runs on every way out: the end of the block, `return`, `break` and `?`.
 
 ```bismuth
-let db = sqlite.open("save.db")?;
-defer db.close();
-let tx = db.begin()?;            // rolls back when dropped, unless committed
-db.exec("update players set hp = ? where id = ?", hp, id)?;
-tx.commit()?;
+import std.db.sqlite;
+
+struct Player { int id; int hp; }
+
+fn setHp(sqlite.Db db, int id, int hp) : void ! sqlite.SqlError {
+    let tx = db.begin()?;            // rolls back when dropped, unless committed
+    db.exec("update players set hp = ? where id = ?", hp, id)?;
+    if hp < 0 {                      // returning here drops tx: the update is undone
+        return sqlite.SqlError { code: sqlite.CONSTRAINT, message: "hp can't be {hp}" };
+    }
+    tx.commit()?;
+}
+
+fn show(sqlite.Db db) : void ! sqlite.SqlError {
+    for p in db.query<Player>("select id, hp from players")? {
+        print("player {p.id}: {p.hp} hp");
+    }
+}
+
+fn main() : void ! sqlite.SqlError {
+    let db = sqlite.open(":memory:")?;
+    defer db.close();
+    db.exec("create table players (id int primary key, hp int not null)")?;
+    db.exec("insert into players values (?, ?)", 1, 100)?;
+
+    setHp(db, 1, 70)?;
+    show(db)?;
+    match setHp(db, 1, -5) {
+        Ok(_) => print("set"),
+        Err(e) => print("refused: {e.message}"),
+    }
+    show(db)?;
+}
 ```
 
-The transaction above is a guard: its `drop` rolls back, so an error
-anywhere between `begin` and `commit` leaves the database as it was. Use
-the same shape for locks, timers, GPU objects and anything else that must
-be undone.
+```
+player 1: 70 hp
+refused: hp can't be -5
+player 1: 70 hp
+```
+
+The transaction is a guard: its `drop` rolls back, so an error anywhere
+between `begin` and `commit` leaves the database as it was. The second
+`setHp` writes -5, then returns its error before `commit`; dropping `tx`
+undoes the write, and the player still has 70 hp. `defer db.close()`
+closes the database however `main` ends. Use the same shape for locks,
+timers, GPU objects and anything else that must be undone.
 
 ### 8. Memory by lifetime: arenas
 
