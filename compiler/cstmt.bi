@@ -2343,6 +2343,8 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             return patResult(ref c, false, vidx, false, -1);
         }
         if sk == types.T_NULLABLE {
+            // a named constant compares, here as for a plain scrutinee
+            if !hasParens && nb == 0 && constPattern(ref c, p, qual, name) { return checkPattern(ref c, p, st); }
             if hasParens || qual != "" { ref c.errf(p, "use a plain name to bind the non-null value of {c.typeStr(st)}"); }
             c.nSym2[p] = bindPattern(ref c, name, c.ty.elem[st], p);
             return patResult(ref c, false, 1, false, -1);
