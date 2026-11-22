@@ -16,7 +16,7 @@ fn interpOnly(view str name) : bool {
         "collections_set.bi", "collections_seq.bi", "collections_sorted.bi",
         "collections_drops.bi", "linq_ops.bi", "linq_sources.bi", "temps.bi",
         "fmtfill.bi", "refcall_try.bi", "result_nullable.bi", "core_fields.bi", "partial_typeargs.bi", "structlit_heads.bi", "narrowing.bi", "narrowpaths.bi",
-        "nullable_result.bi", "safe_method_prop.bi", "drop_zero_values.bi", "simd_u32x4.bi", "simd_u32x8.bi"] {
+        "nullable_result.bi", "safe_method_prop.bi", "drop_zero_values.bi", "simd_u32x4.bi", "simd_u32x8.bi", "f32_math.bi"] {
         if n == name { return true; }
     }
     false

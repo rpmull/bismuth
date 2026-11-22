@@ -68,6 +68,8 @@ const X_CSTRTOD = 303;
 const X_POWF = 304;
 // one-argument f32 math (computed in f64): X_F32 + gomath.M_*
 const X_F32 = 400;
+// two-argument f32 math (computed in f64): X_F32_2 + gomath.M_*
+const X_F32_2 = 450;
 
 struct Interpreter {
     int maxSteps;
@@ -1118,6 +1120,10 @@ impl Interpreter {
     // ---------------------------------------------------------------- libc subset
 
     fn extern(ref self, view ir.Module m, int x, ref List<int> a, view List<int> t) : int {
+        if x >= X_F32_2 {
+            let y = gomath.math2(x - X_F32_2, eval.f32From(a[0]), eval.f32From(a[1]));
+            return eval.f32Bits(y);
+        }
         if x >= X_F32 {
             let y = gomath.math1(x - X_F32, eval.f32From(a[0]));
             return eval.f32Bits(y);
@@ -1585,12 +1591,6 @@ fn externId(view str name, bool driver) : int {
         if name == "snprintf" { return X_CSNPRINTF; }
         if name == "strtod" { return X_CSTRTOD; }
         if name == "powf" { return X_POWF; }
-        if name == "sinf" { return X_F32 + gomath.M_SIN; }
-        if name == "cosf" { return X_F32 + gomath.M_COS; }
-        if name == "tanf" { return X_F32 + gomath.M_TAN; }
-        if name == "floorf" { return X_F32 + gomath.M_FLOOR; }
-        if name == "ceilf" { return X_F32 + gomath.M_CEIL; }
-        if name == "roundf" { return X_F32 + gomath.M_ROUND; }
     }
     if name == "malloc" { return X_MALLOC; }
     if name == "calloc" { return X_CALLOC; }
@@ -1617,6 +1617,15 @@ fn externId(view str name, bool driver) : int {
     if m1 >= 0 { return X_MATH1 + m1; }
     let m2 = gomath.math2Id(name);
     if m2 >= 0 { return X_MATH2 + m2; }
+    // the f32 forms (sinf, fmodf, ...), which programs reach through std's
+    // f32 methods and f32 %
+    if name.len() > 1 && name.endsWith("f") {
+        let base = name.sub(0, name.len() - 1);
+        let f1 = gomath.math1Id(base);
+        if f1 >= 0 { return X_F32 + f1; }
+        let f2 = gomath.math2Id(base);
+        if f2 >= 0 { return X_F32_2 + f2; }
+    }
     X_NONE
 }
 
