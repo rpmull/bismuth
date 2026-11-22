@@ -1308,7 +1308,7 @@ fn bytesInvalid(ref lower.Lower L, int t, int p, int off, int bad) : int {
     let k = L.c.ty.kind[t];
     if k == types.T_STRUCT {
         var r = bad;
-        for f in L.c.ty.sFields[L.c.ty.info[t]] {
+        for f in L.c.ty.sFields[L.c.ty.info[t]].clone() {
             let fo = ref L.fieldOffset(t, f);
             r = bytesInvalid(ref L, L.c.ty.fType[f], p, off + fo, r);
         }

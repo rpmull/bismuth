@@ -481,7 +481,7 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
                     }
                 }
             }
-            for f in c.ty.vFields[vr] {
+            for f in c.ty.vFields[vr].clone() {
                 let ft = c.ty.fType[f];
                 if c.ty.kind[ft] == types.T_PTR {
                     ref c.errf(p, "{c.typeStr(t)} cannot be serialized: variant {c.ty.vName[vr]} holds a raw pointer");

@@ -249,7 +249,7 @@ fn slpOnce(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
         }
     }
     // operand-pair seeds: op(a, b) with a and b alike
-    for v in f.bValues[b] {
+    for v in f.bValues[b].clone() {
         let op = f.vOp[v];
         if f.vArgs[v].len() != 2 || !ir.isFloat(f.vType[v]) || f.vUses[v] == 0 { continue; }
         if !(op >= ir.OP_FADD && op <= ir.OP_FDIV) && op != ir.OP_FMIN && op != ir.OP_FMAX { continue; }

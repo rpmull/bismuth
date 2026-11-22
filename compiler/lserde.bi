@@ -834,7 +834,7 @@ fn collectStruct(ref lower.Lower L, int t, int base, ref DeObj o, bool dflt0) {
 fn variantObj(ref lower.Lower L, int vr) : DeObj {
     var o = DeObj {};
     var i = 0;
-    for f in L.c.ty.vFields[vr] {
+    for f in L.c.ty.vFields[vr].clone() {
         let off = ref L.variantFieldOffset(vr, i);
         ref o.entries.push(DeEntry { f: f, off: off, name: L.c.ty.fName[f], aliases: List<str>(), dflt: false });
         i += 1;
@@ -853,7 +853,7 @@ fn zeroDefault(ref lower.Lower L, int p, int t) {
     if !cserde.isPlainStruct(L.c, t) { return; }
     lvirt.setVtable(ref L, p, t);
     lvirt.markLive(ref L, p, t);
-    for f in L.c.ty.sFields[L.c.ty.info[t]] {
+    for f in L.c.ty.sFields[L.c.ty.info[t]].clone() {
         let fp = ref L.ptrAdd(p, ref L.fieldOffset(t, f));
         let d = L.c.serdeDefaults.get(f);
         if d >= 0 { lexpr.storeMove(ref L, fp, d); } else { zeroDefault(ref L, fp, L.c.ty.fType[f]); }
@@ -974,7 +974,7 @@ fn deObject(ref lower.Lower L, int rw, ref DeObj o, int out, int r, view str ski
     k = 0;
     while k < o.structs.len() {
         let st = o.structs[k];
-        for f in L.c.ty.sFields[L.c.ty.info[st]] {
+        for f in L.c.ty.sFields[L.c.ty.info[st]].clone() {
             let d2 = L.c.serdeDefaults.get(f);
             if L.c.ty.fPriv[f] && d2 >= 0 {
                 let fp = ref L.ptrAdd(out, o.structs[k + 1] + ref L.fieldOffset(st, f));

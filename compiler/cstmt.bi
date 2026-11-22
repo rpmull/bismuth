@@ -665,6 +665,238 @@ fn iterChangeHit(view checker.Checker c, int e, bool whole) : int {
     -1
 }
 
+// checkIterChangeByRef is checkIterChange for place e passed by ref to
+// call (slot -1: e is the receiver of a ref method). When e holds the
+// iterable of an enclosing loop through a field (c when looping over
+// c.ty.sFields[i]), the call is checked once what the callee may change
+// through that parameter is known (#224).
+fn checkIterChangeByRef(ref checker.Checker c, int e, int call, int slot, int p) {
+    checkIterChange(ref c, e, p, false);
+    var i = c.iterating.len() - 1;
+    while i >= 0 {
+        let x = c.iterating[i];
+        i -= 1;
+        if !pathCovers(c, e, x) { continue; }
+        let ne = pathSteps(c, e).len();
+        let sx = pathSteps(c, x);
+        if ne < sx.len() && c.tr.kind[sx[ne]] != ast.N_INDEX {
+            let en = pathName(c, e);
+            let xn = pathName(c, x);
+            notePending(ref c, call, slot, relPath(c, x, ne), en, "cannot pass {en} by ref inside a for loop over {xn}@W@: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- ref parameter changes
+//
+// While checking a function outside std, each change of a place reached
+// through one of its ref parameters (or ref self) is noted, as a path of
+// fields and [] relative to the parameter: changed in place (assigned,
+// moved out of, iterated by ref, passed to a callee not followed) or
+// passed by ref to a call. After every body is checked, checkRefChanges
+// works out what each function may change through each ref parameter and
+// resolves the calls checkViewRefAliases and checkIterChangeByRef noted.
+// Calls to std, extern and virtual methods and through function values
+// are taken to change all of what they are given.
+
+const RW_DEPTH = 6;
+
+// relPath spells place e's path after its first skip steps: field names
+// and [] for an index, joined by '.', at most RW_DEPTH steps (a longer
+// path is cut to its prefix, which covers it).
+fn relPath(view checker.Checker c, int e, int skip) : str {
+    let steps = pathSteps(c, e);
+    var sb = StrBuf.new();
+    var i = skip;
+    var n = 0;
+    while i < steps.len() && n < RW_DEPTH {
+        if n > 0 { ref sb.write("."); }
+        let st = steps[i];
+        if c.tr.kind[st] == ast.N_FIELD { ref sb.write(c.tr.s[st]); } else { ref sb.write("[]"); }
+        i += 1;
+        n += 1;
+    }
+    sb.str()
+}
+
+// joinPath is path b relative to path a's place, cut to RW_DEPTH steps.
+fn joinPath(view str a, view str b) : str {
+    if b.len() == 0 { return a; }
+    if a.len() == 0 { return b; }
+    let j = "{a}.{b}";
+    var n = 0;
+    var i = 0;
+    while i < j.len() {
+        if j.byteAt(i) == 46 {
+            n += 1;
+            if n == RW_DEPTH { return j.sub(0, i); }
+        }
+        i += 1;
+    }
+    j
+}
+
+// pathPrefix: changing place w frees or moves place v (both relative to
+// one parameter): w is v or holds it.
+fn pathPrefix(view str w, view str v) : bool {
+    if w.len() == 0 || w == v { return true; }
+    v.len() > w.len() && v.startsWith(w) && v.byteAt(w.len()) == 46
+}
+
+// refParamIndex is the index of ref parameter r of instance fi, -1 for
+// ref self, or -2 when r is not one.
+fn refParamIndex(view checker.Checker c, int fi, int r) : int {
+    if r < 0 || fi < 0 || !c.syIsParam[r] || c.syMode[r] != ast.M_REF { return -2; }
+    if c.fiSelfSym[fi] == r { return -1; }
+    var i = 0;
+    for s in c.fiParams[fi] {
+        if s == r { return i; }
+        i += 1;
+    }
+    -2
+}
+
+fn slotOf(view checker.Checker c, int call, int a) : int {
+    var i = 0;
+    for x in c.l1(call) {
+        if x == a { return i; }
+        i += 1;
+    }
+    -1
+}
+
+fn noting(view checker.Checker c) : bool { c.mod >= 0 && !c.mIsStd[c.mod] }
+
+// noteChange notes that the function being checked changes place e, in
+// place (call -1) or by passing it by ref to call in slot (-1: as the
+// receiver), when e is reached through one of its ref parameters.
+fn noteChange(ref checker.Checker c, int e, int call, int slot) {
+    if c.checkingFi < 0 || !noting(c) { return; }
+    let k = refParamIndex(c, c.checkingFi, pathRoot(c, e));
+    if k == -2 { return; }
+    ref c.rwFi.push(c.checkingFi);
+    ref c.rwParam.push(k);
+    ref c.rwPath.push(relPath(c, e, 0));
+    ref c.rwCall.push(call);
+    ref c.rwSlot.push(slot);
+}
+
+fn notePending(ref checker.Checker c, int call, int slot, str path, str base, str msg) {
+    if !noting(c) { return; }
+    ref c.pvBase.push(base);
+    ref c.pvCall.push(call);
+    ref c.pvSlot.push(slot);
+    ref c.pvPath.push(path);
+    ref c.pvMsg.push(msg);
+}
+
+// refCallee is the function instance a call runs whose changes are
+// followed, or -1.
+fn refCallee(view checker.Checker c, int call) : int {
+    if call < 0 { return -1; }
+    let k = c.nKind[call];
+    if k != checker.CK_FUNC && k != checker.CK_METHOD { return -1; }
+    if k == checker.CK_METHOD && c.nRef3[call] >= 0 { return -1; } // virtual
+    let gi = c.nInst[call];
+    if gi < 0 || !c.fiChecked[gi] { return -1; }
+    let fd = c.fiDecl[gi];
+    let m = c.modOf(fd);
+    if m < 0 || c.mIsStd[m] || c.tr.b[fd] < 0 || c.tr.f[fd] & ast.FN_EXTERNC != 0 { return -1; }
+    gi
+}
+
+fn addChange(ref util.StrMap idx, ref List<List<str>> sums, ref util.StrMap seen, str key, str path) : bool {
+    let sk = "{key}|{path}";
+    if seen.has(sk) { return false; }
+    ref seen.put(sk, 1);
+    var i = idx.get(key);
+    if i < 0 {
+        i = sums.len();
+        ref sums.push(List<str>());
+        ref idx.put(key, i);
+    }
+    ref sums[i].push(path);
+    true
+}
+
+// checkRefChanges resolves the noted calls (see above), then drops the
+// notes.
+fn checkRefChanges(ref checker.Checker c) {
+    if c.pvCall.len() > 0 {
+        var idx = util.StrMap.new();
+        var sums = List<List<str>>();
+        var seen = util.StrMap.new();
+        var edges = List<int>();
+        var targets = List<str>();
+        var i = 0;
+        while i < c.rwFi.len() {
+            let key = "{c.rwFi[i]}:{c.rwParam[i]}";
+            let gi = refCallee(c, c.rwCall[i]);
+            if gi < 0 {
+                addChange(ref idx, ref sums, ref seen, key, c.rwPath[i]);
+            } else {
+                ref edges.push(i);
+                ref targets.push("{gi}:{c.rwSlot[i]}");
+            }
+            i += 1;
+        }
+        var changed = true;
+        var rounds = 0;
+        while changed && rounds < 64 {
+            changed = false;
+            rounds += 1;
+            var j = 0;
+            while j < edges.len() {
+                let e = edges[j];
+                let ti = idx.get(targets[j]);
+                j += 1;
+                if ti < 0 { continue; }
+                let key = "{c.rwFi[e]}:{c.rwParam[e]}";
+                let ws = sums[ti].clone();
+                for w in ws {
+                    if addChange(ref idx, ref sums, ref seen, key, joinPath(c.rwPath[e], w)) { changed = true; }
+                }
+            }
+        }
+        i = 0;
+        while i < c.pvCall.len() {
+            let call = c.pvCall[i];
+            let gi = refCallee(c, call);
+            if gi < 0 {
+                ref c.errf(call, c.pvMsg[i].replace("@W@", ""));
+            } else {
+                let si = idx.get("{gi}:{c.pvSlot[i]}");
+                var w = "";
+                var hit = false;
+                if si >= 0 {
+                    for x in sums[si] {
+                        if !hit && pathPrefix(x, c.pvPath[i]) {
+                            hit = true;
+                            w = x;
+                        }
+                    }
+                }
+                if hit {
+                    let what = if w.len() == 0 { c.pvBase[i] } else { "{c.pvBase[i]}.{w}" };
+                    ref c.errf(call, c.pvMsg[i].replace("@W@", ", and {c.tr.s[c.fiDecl[gi]]} can change {what.replace(".[]", "[...]")}"));
+                }
+            }
+            i += 1;
+        }
+    }
+    c.rwFi = List<int>();
+    c.rwParam = List<int>();
+    c.rwPath = List<str>();
+    c.rwCall = List<int>();
+    c.rwSlot = List<int>();
+    c.pvCall = List<int>();
+    c.pvSlot = List<int>();
+    c.pvPath = List<str>();
+    c.pvMsg = List<str>();
+    c.pvBase = List<str>();
+}
+
 // checkLambdaCallChanges handles calling, or passing to a call, a local
 // function value e that holds a lambda declared elsewhere: what the
 // lambda changes was checked where its body is, not here, so the places
@@ -895,6 +1127,24 @@ fn checkRefAliases(ref checker.Checker c, view List<int> places, int p) {
     }
 }
 
+// checkViewRefAliases notes each place passed to a view parameter that
+// lies inside a place the same call takes by ref (f(xs[0], ref xs),
+// ref s.wipe(s.l[0])): if the callee can change what holds the view's
+// place through the ref, it could free or move the storage the view
+// reads (#218). recv: refs is the receiver of a ref method.
+fn checkViewRefAliases(ref checker.Checker c, int call, view List<int> views, view List<int> refs, bool recv) {
+    if views.len() == 0 || refs.len() == 0 { return; }
+    for v in views {
+        for r in refs {
+            if !pathCovers(c, r, v) { continue; }
+            let slot = if recv { -1 } else { slotOf(c, call, r) };
+            let vn = pathName(c, v);
+            let rn = pathName(c, r);
+            notePending(ref c, call, slot, relPath(c, v, pathSteps(c, r).len()), rn, "{vn} is passed by view and {rn} by ref to one call@W@: through the ref the callee could free or move what the view reads (pass a copy of {vn})");
+        }
+    }
+}
+
 // checkLambdaArgAliases rejects a call that passes by ref a place inside a
 // variable (xs[0], h.n.data) together with a lambda that captures that
 // variable and changes it: the callee can run the lambda, which may free
@@ -990,6 +1240,7 @@ fn requireMutable(ref checker.Checker c, int e, int p) {
         return;
     }
     checkMutablePlace(ref c, e, p, "assign to");
+    noteChange(ref c, e, -1, -1);
 }
 
 fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
@@ -1453,7 +1704,10 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
             c.nInst[v] = lenF;
             c.nInst2[v] = slotF;
             setIter(ref c, v, x, i, HOW_INDEX, c.ty.elem[r]);
-            if isRef { checkMutablePlace(ref c, x, x, "iterate by ref over"); }
+            if isRef {
+                checkMutablePlace(ref c, x, x, "iterate by ref over");
+                noteChange(ref c, x, -1, -1);
+            }
             return;
         }
     }
