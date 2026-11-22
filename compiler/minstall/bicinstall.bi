@@ -24,6 +24,8 @@ fn installUsage() : str {
     ref b.write("  --prefix dir       install into dir/bin instead\n");
     ref b.write("  --no-modify-path   leave PATH and shell profiles alone\n");
     ref b.write("  --no-register      leave .bi file types alone\n");
+    ref b.write("  --no-claude-skill  leave out the Claude Code skill for Bismuth (also BISMUTH_NO_CLAUDE_SKILL=1);\n");
+    ref b.write("                     by default install puts it in ~/.claude/skills/bismuth\n");
     ref b.write("  --registry-root k  Windows: use HKCU\\k\\Environment and HKCU\\k\\Classes instead of the\n");
     ref b.write("                     real keys, and broadcast nothing (for tests)\n");
     ref b.write("\n");
@@ -56,7 +58,7 @@ fn flagFail(view str msg) : int {
 }
 
 fn isBoolFlag(view str cmd, view str name) : bool {
-    name == "system" || name == "no-modify-path" || name == "no-register" || (cmd == "upgrade" && name == "force")
+    name == "system" || name == "no-modify-path" || name == "no-register" || name == "no-claude-skill" || (cmd == "upgrade" && name == "force")
 }
 
 fn isStrFlag(view str cmd, view str name) : bool {
@@ -113,6 +115,8 @@ fn installMain(str cmd, List<str> args) : int {
                 o.noModifyPath = v;
             } else if name == "no-register" {
                 o.noRegister = v;
+            } else if name == "no-claude-skill" {
+                o.noClaudeSkill = v;
             } else {
                 force = v;
             }

@@ -10,6 +10,7 @@ import minstall.sys;
 import minstall.osys;
 import minstall.fpath;
 import minstall.assets;
+import minstall.claudeskill;
 
 // install installs (or updates in place) the toolchain the options name,
 // puts its directory on PATH and registers .bi files, printing what
@@ -64,11 +65,16 @@ fn install(ref layout.Options o) : str {
             layout.say(ref o, "{t} {o.version} is up to date in {layout.tilde(l, l.bin)}\n");
         }
     }
-    let m = files.Manifest { version: o.version, bin: l.bin, tools: installed, toolsNull: installed.len() == 0, installed: files.nowRFC3339() };
+    var errs = List<str>();
+    var se = "";
+    let skill = claudeskill.install(ref o, l, src, if hasOld { old.claudeSkill } else { "" }, ref se);
+    if se != "" { ref errs.push("installing the Claude Code skill: {se}"); }
+    let m = files.Manifest {
+        version: o.version, bin: l.bin, tools: installed, toolsNull: installed.len() == 0, installed: files.nowRFC3339(), claudeSkill: skill,
+    };
     err = files.writeManifest(l, m);
     if err != "" { return err; }
 
-    var errs = List<str>();
     if !o.noRegister {
         let re = registerFileType(ref o, l);
         if re != "" { ref errs.push("registering .bi files: {re}"); }
@@ -81,14 +87,21 @@ fn install(ref layout.Options o) : str {
 }
 
 // uninstall removes what install put in place: the binaries, the PATH
-// entry and profile lines, the file type, and the install record. It
-// leaves shared directories such as ~/.local/bin.
+// entry and profile lines, the file type, the Claude Code skill and the
+// install record. It leaves shared directories such as ~/.local/bin.
 fn uninstall(ref layout.Options o) : str {
     var err = layout.defaults(ref o);
     if err != "" { return err; }
     let l = layout.resolve(ref o, ref err);
     if err != "" { return err; }
     var errs = List<str>();
+    var hasOld = false;
+    let old = files.readManifest(l, ref hasOld);
+    if hasOld && old.claudeSkill != "" {
+        var se = "";
+        claudeskill.remove(ref o, l, old.claudeSkill, ref se);
+        if se != "" { ref errs.push(se); }
+    }
     for t in layout.tools() {
         let p = fpath.join(l.bin, layout.exe(l, t));
         var re = "";

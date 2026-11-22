@@ -355,8 +355,8 @@ gcc and its Rust twin with rustc, and checks that the outputs match
 `rustc -C opt-level=3`; `BASE=other/bic` adds another bic's default
 build). The `bench` workflow runs it on the mesh's runner by hand, with
 the `main` branch's bic as the base, and can print a benchmark's
-optimized IR, machine code, compile time by optimizer pass
-(`BIC_PASSTIME=1`) and gcc's assembly for its C twin. Default-profile
+optimized IR, machine code, compile time by phase
+(`BIC_TIME=1`) and gcc's assembly for its C twin. Default-profile
 numbers, x86-64 Linux, best of 5, all from one run, with bounds and
 conversion checks on in bic and Rust:
 
@@ -390,8 +390,8 @@ bic, C and Rust, because each twin does its float operations in the same
 order.
 
 Timings on the runner vary by about 10% between runs. bic is ahead of
-or level with gcc on eight of the nine (the hash map is 16% behind) and
-ahead of Rust on five, level on two more. Rust's lead on n-body comes
+or level with gcc on nine of the ten rows measured there (the hash map is
+16% behind) and ahead of Rust on six, level on two more. Rust's lead on n-body comes
 from LLVM propagating the list length (5) from the pushes and vectorizing
 the unrolled loops with `sqrtps`; on sorting from ipnsort's sorting
 networks. Vector math written with library structs and operator methods

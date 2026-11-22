@@ -191,6 +191,7 @@ struct Manifest {
     List<str> tools;
     bool toolsNull;     // Go's nil slice: "tools": null
     str installed;      // RFC 3339, UTC
+    str claudeSkill = "";   // the Claude Code skill folder install put in place, "" for none
 }
 
 fn emptyManifest() : Manifest {
@@ -223,7 +224,13 @@ fn unmarshalManifest(view str text, ref Manifest m) : bool {
             for mb in v.members() {
                 let k = mb.key.toLower();
                 let x = mb.value;
-                if k == "version" || k == "bin" {
+                if k == "claudeskill" {
+                    if x.isStr() {
+                        m.claudeSkill = x.str() ?? "";
+                    } else if !x.isNull() {
+                        good = false;
+                    }
+                } else if k == "version" || k == "bin" {
                     var s = "";
                     if x.isStr() {
                         s = x.str() ?? "";
@@ -311,6 +318,7 @@ fn writeManifest(view layout.Layout l, view Manifest m) : str {
         }
         ref b.write("  ],\n");
     }
+    if m.claudeSkill != "" { ref b.write("  \"claudeSkill\": {jsonQuote(m.claudeSkill)},\n"); }
     ref b.write("  \"installed\": {jsonQuote(m.installed)}\n");
     ref b.write("}\n");
     var err = "";

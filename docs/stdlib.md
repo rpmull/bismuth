@@ -118,9 +118,9 @@ iteration) return copies. Changing a collection while iterating it is not
 allowed. `==` on two of these collections compares their storage; use
 `equals` to compare elements. (`==` on List and Map compares elements:
 a List's in order, a Map's entries in any order.) They live outside the
-prelude to keep programs that don't use them compiling fast. A file named
-`collections.bi` beside your program shadows this module, as it would any
-std module.
+prelude to keep programs that don't use them compiling fast. Names under
+`std` are reserved, so a `collections.bi` beside your program is a module
+of its own (`import collections;`) and never shadows this one.
 
 | Type | What | Methods |
 |---|---|---|
@@ -574,8 +574,15 @@ and `Scene.skin(mesh, node, pose)` give the matrices to draw a skinned,
 animated mesh.
 
 **Post-processing** runs the steps set in `Steps`, in Assimp's order, from
-`load` or later with `process(ref scene, steps)`; each is also a function
-of its own (`model.triangulate(ref scene)`):
+`load` or later with `process(ref scene, steps)`. Most are also a function
+of their own (`model.triangulate(ref scene)`) that takes the step's
+settings as arguments (`model.optimizeGraph(ref scene, keepNodes)`,
+`model.removeRedundantMaterials(ref scene, keepMaterials)`,
+`model.genSmoothNormals(ref scene, smoothAngle)`); `splitLargeMeshes` is
+two, `splitLargeMeshesByFaces(ref scene, limit)` and
+`splitLargeMeshesByVertices(ref scene, limit)`, `forceGenNormals` is
+`genNormals(ref scene, true)`, and `dropNormals` and `genBoundingBoxes`
+are steps only:
 
 | Step | Does |
 |---|---|
@@ -710,20 +717,23 @@ refused, and the equation is checked without the cofactor, as in Go and
 libsodium. RSA signing uses the Chinese remainder theorem with
 constant-time Montgomery multiplication and fixed 4-bit windows, and
 checks each signature with the public key before returning it. It is the
-slowest operation here (about 7 ms for a 2048-bit key; verifying takes
-0.2 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
+slowest operation here (about 2 ms for a 2048-bit key; verifying takes
+0.06 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
 minisign signs the BLAKE2b-512 digest of a file with plain
 Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
 
 P-256 uses Renes, Costello and Batina's complete formulas, so no input
 (the identity, doubling, a point and its negation) needs a branch, and
 fixed 4-bit windows with constant-time table lookups. The field and the
-group order are 256-bit Montgomery arithmetic in 32-bit limbs; 25519's
-field is ten 25.5-bit limbs (ref10's radix). There is no 128-bit
-multiply in Bismuth, so every product is 32 by 32 bits. The base-point
-tables of Ed25519 and P-256 are computed on first use. Rough costs on a
-recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
-300 µs, P-256 ECDH 550 µs, ECDSA signing 190 µs and verification 650 µs.
+group order are 256-bit Montgomery arithmetic in five 52-bit limbs
+(R = 2^260), 25519's field is five 51-bit limbs, and RSA and P-384 use
+64-bit limbs. Products are 64 by 64 bits with `core.mulHi` and
+`core.mulWide` (one `MUL` on x86-64, `UMULH` on arm64); the 51- and
+52-bit limbs leave room to add a column of products up without carries.
+The base-point tables of Ed25519 and P-256 are computed on first use.
+Rough costs on a recent x86-64: X25519 65 µs, Ed25519 signing 32 µs and
+verification 120 µs, P-256 ECDH 290 µs, ECDSA signing 100 µs and
+verification 370 µs.
 
 ### Key encodings
 

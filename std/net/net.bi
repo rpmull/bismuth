@@ -27,10 +27,10 @@ enum Codec { binary, json }
 struct ListenOptions {
     Proto    proto      = .tcp;
     bool     reliable   = false;   // UDP: acked, retransmitted, in order (see "reliable UDP")
-    int      tickRate   = 0;
+    int      tickRate   = 0;       // reserved: accepted, not used yet
     int      maxClients = 64;
     Compress compress   = .none;   // .lz4: message bodies as LZ4 blocks (both sides must agree)
-    Codec    codec      = .binary;
+    Codec    codec      = .binary; // reserved: messages always use the binary encoding so far
     int      timeoutMs  = 5000;
 }
 

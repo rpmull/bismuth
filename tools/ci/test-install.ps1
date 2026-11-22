@@ -4,7 +4,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
 #
 # It leaves the host as it found it: %LOCALAPPDATA% points into a
-# temporary directory, so bic installs under it, and every bic call gets
+# temporary directory, so bic installs under it, as does %CLAUDE_CONFIG_DIR%
+# (where the Claude Code skill goes), and every bic call gets
 # --registry-root, so the Path and the .bi association go to a throwaway
 # key under HKCU\Software instead of HKCU\Environment and
 # HKCU\Software\Classes (and nothing is broadcast). The script checks that
@@ -14,7 +15,8 @@
 # from the unpacked package and from the installed bic, `bic upgrade`
 # (up to date; forced, replacing the running bic.exe; a bad checksum), and
 # `bic uninstall`, which takes the running bic.exe away too. After each,
-# the Path holds the bin directory once and .bi has one association.
+# the Path holds the bin directory once, .bi has one association and the
+# Claude Code skill is in place; BISMUTH_NO_CLAUDE_SKILL=1 takes it off.
 param([string]$Out = 'out')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -38,6 +40,7 @@ function Get-RealState {
 }
 $before = Get-RealState
 $realLocal = $env:LOCALAPPDATA
+$realClaude = $env:CLAUDE_CONFIG_DIR
 
 $script:fail = $false
 function Bad([string]$m) { Write-Host "FAIL: $m"; $script:fail = $true }
@@ -56,6 +59,9 @@ New-Item -ItemType Directory -Force -Path "$work\mirror\download\v$ver", "$work\
 $env:LOCALAPPDATA = "$work\local"
 $bismuth = "$env:LOCALAPPDATA\Programs\Bismuth"
 $bin = "$bismuth\bin"
+$env:CLAUDE_CONFIG_DIR = "$work\claude"
+$env:BISMUTH_NO_CLAUDE_SKILL = $null
+$skill = "$work\claude\skills\bismuth"
 
 Copy-Item -LiteralPath $zip.FullName, "$out\SHA256SUMS" -Destination "$work\mirror\download\v$ver"
 Set-Content -LiteralPath "$work\mirror\releases.json" -Encoding ASCII -Value ('[{"tag_name":"v' + $ver + '","draft":false,"prerelease":false}]')
@@ -85,6 +91,8 @@ function Check-Installed {
   if (-not $run -or -not $run.Contains("$bin\bic.exe")) { Bad "Run with bic: $run" }
   $icon = Get-Value "$hk\Classes\Bismuth.Source\DefaultIcon" ''
   if (-not $icon -or -not (Test-Path -LiteralPath $icon)) { Bad "DefaultIcon: $icon" }
+  if (-not (Test-Path -LiteralPath "$skill\SKILL.md") -or -not (Select-String -LiteralPath "$skill\SKILL.md" -Pattern '^name: bismuth$' -Quiet)) { Bad "no Claude Code skill in $skill" }
+  if (-not (Test-Path -LiteralPath "$skill\docs\spec.md")) { Bad "the Claude Code skill has no docs\spec.md" }
 }
 
 try {
@@ -137,8 +145,17 @@ try {
   $env:BISMUTH_DOWNLOAD = $good
   Check-Installed
 
+  Step 'BISMUTH_NO_CLAUDE_SKILL=1 takes the Claude Code skill off'
+  $env:BISMUTH_NO_CLAUDE_SKILL = '1'
+  Bic "$bin\bic.exe" install
+  $env:BISMUTH_NO_CLAUDE_SKILL = $null
+  if (Test-Path -LiteralPath $skill) { Bad "BISMUTH_NO_CLAUDE_SKILL=1 left $skill" }
+  Bic "$work\pkg\$pkg\bic.exe" install
+  Check-Installed
+
   Step 'uninstall with the installed bic.exe'
   Bic "$bin\bic.exe" uninstall
+  if (Test-Path -LiteralPath $skill) { Bad "$skill is still there" }
   if (Test-Path -LiteralPath $bismuth) { Bad "$bismuth is still there: $(Get-ChildItem -Recurse -Force $bismuth)" }
   $p = Get-Value "$hk\Environment" 'Path'
   if ($p -and ($p -split ';' | Where-Object { $_.TrimEnd('\') -eq $bin })) { Bad "Path still holds $bin" }
@@ -151,6 +168,7 @@ try {
   Bad "$_"
 } finally {
   $env:LOCALAPPDATA = $realLocal
+  $env:CLAUDE_CONFIG_DIR = $realClaude
   Remove-Item -LiteralPath $hk -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

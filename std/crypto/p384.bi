@@ -2,7 +2,7 @@
 // the curve: many CA roots and intermediates (ISRG Root X2, Let's
 // Encrypt's E5 to E9, GTS Root R4) sign with P-384 keys. Only public data
 // is involved, so the arithmetic is plain (not constant-time) Montgomery
-// multiplication over twelve 32-bit limbs, on rsa.bi's natMontMul, with
+// multiplication over six 64-bit limbs, on rsa.bi's natMontMul, with
 // Jacobian coordinates and Shamir's trick for u1 G + u2 Q.
 //
 //   let key = crypto.P384PublicKey.decode(sec1Point)?;
@@ -10,15 +10,15 @@
 
 import std.encoding.der;
 
-const P384_LIMBS = 12;
+const P384_LIMBS = 6;
 
-// N384 is a number below 2^384 in twelve 32-bit limbs, least significant
+// N384 is a number below 2^384 in six 64-bit limbs, least significant
 // first.
 struct N384 {
-    [12]u64 v;
+    [6]u64 v;
 }
 
-// Mod384 is a modulus with -1/m mod 2^32 and R^2 mod m (R = 2^384).
+// Mod384 is a modulus with -1/m mod 2^64 and R^2 mod m (R = 2^384).
 struct Mod384 {
     N384 m;
     u64 m0inv;
@@ -26,7 +26,7 @@ struct Mod384 {
 }
 
 fn n384Zero() : N384 {
-    var [12]u64 v;
+    var [6]u64 v;
     N384 { v: v }
 }
 
@@ -42,7 +42,7 @@ fn n384Hex(str h) : N384 {
     for i in 0..96 {
         let c = h.byteAt(95 - i);
         let d = c <= 57 ? u64(c) - 48 : u64(c) - 87;
-        r.v[i / 8] = r.v[i / 8] | (d << u64((i % 8) * 4));
+        r.v[i / 16] = r.v[i / 16] | (d << u64((i % 16) * 4));
     }
     r
 }
@@ -73,24 +73,13 @@ fn n384IsZero(view N384 a) : bool {
 
 fn mod384(str hexM) : Mod384 unsafe {
     let m = n384Hex(hexM);
-    var u64 x = 1;
-    for i in 0..5 { x = (x * (2 - m.v[0] * x)) & 0xffffffff; }
-    let m0inv = (0 - x) & 0xffffffff;
     // R^2 mod m by doubling 1 768 times
     var r = n384Small(1);
     var mm = m;
     let rp = mem.cast<u64>(mem.addr(r.v));
     let mp = mem.cast<u64>(mem.addr(mm.v));
-    for i in 0..768 {
-        var u64 c = 0;
-        for j in 0..P384_LIMBS {
-            let v = (rp[j] << 1) | c;
-            rp[j] = v & 0xffffffff;
-            c = v >> 32;
-        }
-        if c != 0 || natCmp(rp, mp, P384_LIMBS) >= 0 { natSub(rp, mp, P384_LIMBS); }
-    }
-    Mod384 { m: m, m0inv: m0inv, r2: r }
+    for i in 0..768 { natDoubleMod(rp, mp, P384_LIMBS); }
+    Mod384 { m: m, m0inv: natInv64(m.v[0]), r2: r }
 }
 
 fn p384Field() : Mod384 { mod384("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff") }
@@ -104,7 +93,7 @@ fn m384Mul(view Mod384 md, view N384 a, view N384 b) : N384 unsafe {
     var y = b;
     var m = md.m;
     var r = n384Zero();
-    var [14]u64 t;
+    var [7]u64 t;
     natMontMul(mem.cast<u64>(mem.addr(x.v)), mem.cast<u64>(mem.addr(y.v)), mem.cast<u64>(mem.addr(m.v)), md.m0inv, P384_LIMBS, mem.cast<u64>(mem.addr(t)), mem.cast<u64>(mem.addr(r.v)));
     r
 }
@@ -113,9 +102,9 @@ fn m384Add(view Mod384 md, view N384 a, view N384 b) : N384 unsafe {
     var r = n384Zero();
     var u64 c = 0;
     for j in 0..P384_LIMBS {
-        let v = a.v[j] + b.v[j] + c;
-        r.v[j] = v & 0xffffffff;
-        c = v >> 32;
+        let (v, cv) = core.addCarry(a.v[j], b.v[j], c);
+        r.v[j] = v;
+        c = cv;
     }
     var m = md.m;
     if c != 0 || n384Cmp(r, m) >= 0 { natSub(mem.cast<u64>(mem.addr(r.v)), mem.cast<u64>(mem.addr(m.v)), P384_LIMBS); }
@@ -126,16 +115,16 @@ fn m384Sub(view Mod384 md, view N384 a, view N384 b) : N384 {
     var r = n384Zero();
     var u64 borrow = 0;
     for j in 0..P384_LIMBS {
-        let d = a.v[j] - b.v[j] - borrow;
-        r.v[j] = d & 0xffffffff;
-        borrow = d >> 63;
+        let (d, w) = core.subBorrow(a.v[j], b.v[j], borrow);
+        r.v[j] = d;
+        borrow = w;
     }
     if borrow != 0 {
         var u64 c = 0;
         for j in 0..P384_LIMBS {
-            let v = r.v[j] + md.m.v[j] + c;
-            r.v[j] = v & 0xffffffff;
-            c = v >> 32;
+            let (v, cv) = core.addCarry(r.v[j], md.m.v[j], c);
+            r.v[j] = v;
+            c = cv;
         }
     }
     r
@@ -150,7 +139,7 @@ fn m384Pow(view Mod384 md, view N384 a, view N384 e) : N384 {
     var i = 383;
     while i >= 0 {
         r = m384Mul(md, r, r);
-        if ((e.v[i / 32] >> u64(i % 32)) & 1) == 1 { r = m384Mul(md, r, a); }
+        if ((e.v[i / 64] >> u64(i % 64)) & 1) == 1 { r = m384Mul(md, r, a); }
         i -= 1;
     }
     r
@@ -257,7 +246,7 @@ struct P384PublicKey {
             let q = f.m;
             for j in 0..P384_LIMBS {
                 let next = j + 1 < P384_LIMBS ? q.v[j + 1] : 0;
-                e.v[j] = ((q.v[j] >> 2) | (next << 30)) & 0xffffffff;
+                e.v[j] = (q.v[j] >> 2) | (next << 62);
             }
             e = m384Add(f, e, n384Small(1));
             let ym = m384Pow(f, rhs, e);
@@ -314,8 +303,8 @@ struct P384PublicKey {
         var i = 383;
         while i >= 0 {
             acc = p384Dbl(f, acc);
-            let b1 = (u1.v[i / 32] >> u64(i % 32)) & 1;
-            let b2 = (u2.v[i / 32] >> u64(i % 32)) & 1;
+            let b1 = (u1.v[i / 64] >> u64(i % 64)) & 1;
+            let b2 = (u2.v[i / 64] >> u64(i % 64)) & 1;
             if b1 == 1 && b2 == 1 {
                 acc = p384AddJ(f, acc, gq);
             } else if b1 == 1 {

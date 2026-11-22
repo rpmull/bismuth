@@ -1,0 +1,38 @@
+feMul 2a88b261c508e1a365c554c812790810d58019c68cf2591f22ee1100c8ce3178
+feAdd 885669a3418d7283b5cb8ab5636ec0d311b6f5a7d2fa72926b304a196f802e5d
+feSub 823b98106b248981f0613fa94ebb9834306a510e737d9a10c698a77bc93458cc
+chain ca646d6858fdb6cf796372f48d0f11ca1e85878d5c859e8819ac9681e4f96890
+feSq 31426a12fab516f1483aa982b5317bb1120d4028e889be8a5c26a91f52c474f8
+feSq2 cbb57370229b9b45fe77fbbd44b2d5ccf34f95d993733d05baceb4a5e711fc42
+feNeg 50ddd6a5bec6d7f21ed3b3f2485cc7c610fb8e93abccd8acc12fc20ff0f66e6d
+feMulSmall 534f8532789b62085775afa21be609a967456d3a7459d885c090792ce3430128
+fpMul bd4682f51765c73546553377ad862b4f5e88240f3ef8e235a4c8545e6b0ea975
+fpAdd ddb2c9f0182d8b9ad4b01c3f99dabf6c886905c53e9389cc31735e8d2e9509e0
+fpSub 5c76b895473343fcb34b0efcc1aac5e5784c093332aa9566b1b8311f513d46dd
+montMul n c4ffaa70963463d5b002da0cffe1f3a19f1a55f3ccf26be659fb37d65a890f7e
+modAdd n 2b3e8d6f55cf97de3bde28d57e79043c9b4e646a3b5bb2059de639413a684abb
+modSub n 9a55e6ef6a18f349bb624ac71b511b4e6759767a83f2a507ee9e643bfb0ccb84
+fpSq 12b07d706fa68567c687ff34668ae4a07beec2491ea16fc363abf05eb9b4d82a
+montSq n 5b83428e9495f8e1a2e504259f0c31963266ce26e07ec62949aa520078c9bc77
+fpInv 5f41fdee48a5591ded5db0f07abe7970599ac8da16cd400fd43ea25df4915389
+x25519 true
+x25519 true
+x25519 true
+x25519 true
+x25519 true
+x25519 true
+ed25519 0 bytes: public true signature true verifies true
+ed25519 1 bytes: public true signature true verifies true
+ed25519 64 bytes: public true signature true verifies true
+ed25519 1000 bytes: public true signature true verifies true
+p256 0: public true shared true rfc6979 true verifies true true
+p256 1: public true shared true rfc6979 true verifies true true
+p256 2: public true shared true rfc6979 true verifies true true
+p256 3: public true shared true rfc6979 true verifies true true
+p256 4: public true shared true rfc6979 true verifies true true
+p256 5: public true shared true rfc6979 true verifies true true
+p256 6: public true shared true rfc6979 true verifies true true
+p256 7: public true shared true rfc6979 true verifies true true
+p384 0: verifies true other message false
+p384 1: verifies true other message false
+p384 2: verifies true other message false
