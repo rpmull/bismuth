@@ -136,6 +136,10 @@ struct Checker {
     util.StrMap overlay;
     List<str> overlayText;
     bool soft;
+    // std modules checkAll checks as it does the user's, every declaration
+    // and body, for the language server showing a std file (eanalysis's
+    // stdModule)
+    List<int> alsoChecked;
 
     // modules
     List<str> mName;
@@ -375,7 +379,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         tr: tr, ty: types.newTypes(),
         dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(), errors: 0,
         target: target, noLint: false, noChecks: false, debug: false, stdDir: stdDir, embPaths: List<str>(), embSrcs: List<str>(), userDir: ".", cc: "", allocOpt: "", allocT: -1, includes: List<str>(),
-        overlay: util.StrMap.new(), overlayText: List<str>(), soft: false,
+        overlay: util.StrMap.new(), overlayText: List<str>(), soft: false, alsoChecked: List<int>(),
         mName: List<str>(), mDir: List<str>(), mFiles: List<List<int>>(), mScope: List<int>(), mIsStd: List<bool>(), mPrelude: List<bool>(),
         mImpls: List<List<int>>(), mCImports: List<List<int>>(), cst: cimport.newCState(), mods: util.StrMap.new(), main: -1,
         scParent: List<int>(), scSyms: List<util.StrMap>(), scPaths: List<util.StrMap>(), scHasPaths: List<bool>(), universe: 0, prelude: 0,
@@ -2697,7 +2701,7 @@ impl Checker {
     // checkAll checks the user modules and drains the instantiation queue.
     fn checkAll(ref self) {
         cvirt.resolveFamilies(ref self);
-        for m in self.userMods() {
+        for m in self.checkedMods() {
             self.mod = m;
             let fList4 = self.mFiles[m];
             for f in fList4 {
@@ -2772,7 +2776,7 @@ impl Checker {
             self.mod = -1;
         }
         ref self.drain();
-        for m in self.userMods() {
+        for m in self.checkedMods() {
             self.mod = m;
             let fList5 = self.mFiles[m];
             for f in fList5 {
@@ -2838,6 +2842,16 @@ impl Checker {
             i += 1;
         }
         if self.queueHead < self.queue.len() { ref self.drain(); }
+    }
+
+    // checkedMods are the modules checkAll checks whole: the user's, then
+    // alsoChecked.
+    fn checkedMods(view self) : List<int> {
+        var out = self.userMods();
+        for m in self.alsoChecked {
+            if !out.contains(m) { ref out.push(m); }
+        }
+        out
     }
 
     fn userMods(view self) : List<int> {
