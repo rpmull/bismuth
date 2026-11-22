@@ -69,8 +69,11 @@ impl StrBuf {
         let need = self.len + extra;
         if need <= self.cap { return; }
         var c = self.cap * 2;
-        if c < 32 { c = 32; }
+        if c < 23 { c = 23; }
         if c < need { c = need; }
+        // 16 header bytes, the text and its NUL fill a malloc chunk (sizes
+        // 16k + 8 usable): 23 bytes take a 48-byte chunk where 32 took 64
+        c = (c + 8) / 16 * 16 + 7;
         if mem.isNull(self.data) {
             let block = allocStrBlock(c);
             self.data = mem.offset(block, 16);
