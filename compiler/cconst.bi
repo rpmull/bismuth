@@ -164,6 +164,13 @@ fn constEval(ref checker.Checker c, int e) : int {
             if cv >= 0 { return cv; }
         }
         if mk == checker.MK_PROP { return unitConst(ref c, e); }
+        if mk == checker.MK_VARIANT && e < c.nT.len() && c.nT[e] >= 0 && c.ty.kind[c.nT[e]] == types.T_ENUM {
+            // const DEFAULT = Team.Red: a variant without fields, lowered
+            // where the constant is used
+            let v = ref c.newConst(checker.CV_AGG);
+            c.cvX[v] = e;
+            return v;
+        }
         return -1;
     }
     if k == ast.N_UNARY {
