@@ -89,6 +89,14 @@ dispatch:
   which runs each level's `drop` hook from the most derived and drops
   every field. `Shared<Derived>` converts to `Shared<Base>` with no change
   of bits, and the box's value is dropped through it this way.
+- **Live values.** Moving a value out zeroes its source, so a struct with
+  a `drop` or `clone` hook carries a hidden trailing live byte that making
+  the value (a struct literal, decoding, serde) sets to 1; the hooks run
+  only when it is set, whatever the value's other bytes. A struct with a
+  vtable uses the vtable pointer instead, and one marked `@zeroIsEmpty`
+  (`List`, `Map`, `StrBuf`, `Shared` and the other `std/core` handles, whose
+  all-zero value is empty or never live) or packed has no live byte and
+  skips the hooks for an all-zero value.
 - **Assignment** into a struct with virtual methods drops and replaces
   only the static type's part and keeps the vtable pointer, so writing a
   `Component` through a `ref Component` that holds a `Spinner` leaves a

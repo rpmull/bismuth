@@ -267,6 +267,41 @@ fn setVtable(ref lower.Lower L, int p, int t) {
     }
 }
 
+// markLive sets the live byte (see types.sLive) of the struct of type t
+// just made at p.
+fn markLive(ref lower.Lower L, int p, int t) {
+    if L.c.ty.kind[t] != types.T_STRUCT { return; }
+    ref L.sizeOf(t);
+    let lo = L.c.ty.sLive[L.c.ty.info[t]];
+    if lo < 0 { return; }
+    let q = ref L.ptrAdd(p, lo);
+    let one = ref L.iconst(ir.I8, 1);
+    ref L.store(q, one);
+}
+
+// isLive tests whether the struct of type t at p holds a value rather than
+// having been moved out (moves zero their source): by its live byte, its
+// vtable pointer, or else (for a struct marked @zeroIsEmpty or packed) by
+// any byte being set.
+fn isLive(ref lower.Lower L, int t, int p) : int {
+    let s = ref L.sizeOf(t);
+    let si = L.c.ty.info[t];
+    let lo = L.c.ty.sLive[si];
+    if lo >= 0 {
+        let q = ref L.ptrAdd(p, lo);
+        let b = ref L.load(ir.I8, q);
+        let z = ref L.iconst(ir.I8, 0);
+        return lstmt.icmp(ref L, ir.PRED_NE, b, z);
+    }
+    if L.c.ty.sPoly[si] {
+        let vt = ref L.load(ir.PTR, p);
+        let z = ref L.iconst(ir.PTR, 0);
+        return lstmt.icmp(ref L, ir.PRED_NE, vt, z);
+    }
+    let z = lcall.isZeroMem(ref L, p, s);
+    ref L.emit1(ir.OP_NOT, ir.I1, z)
+}
+
 // genDropVirtual drops the struct at p, whose exact type is st or a struct
 // extending it, through its vtable.
 fn genDropVirtual(ref lower.Lower L, int st, int p) {
@@ -289,10 +324,8 @@ fn genDropExact(ref lower.Lower L, int v, int p) {
         let xi = L.c.ty.info[x];
         let hook = L.c.ty.sDropHook[xi];
         if hook >= 0 {
-            let s = ref L.sizeOf(v);
-            let z = lcall.isZeroMem(ref L, p, s);
-            let nz = ref L.emit1(ir.OP_NOT, ir.I1, z);
-            let j = lcall.ifBegin(ref L, nz);
+            let live = isLive(ref L, v, p);
+            let j = lcall.ifBegin(ref L, live);
             lcall.callFiVals(ref L, hook, lcall.one1(p));
             lcall.ifEnd(ref L, j);
         }

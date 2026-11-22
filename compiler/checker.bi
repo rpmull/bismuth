@@ -2228,8 +2228,43 @@ impl Checker {
             if al > maxA { maxA = al; }
         }
         off += self.ty.sTailPad[si];
+        off = ref self.placeLive(s, off);
         self.ty.sSize[si] = types.alignUp(off, maxA);
         self.ty.sAlign[si] = maxA;
+        true
+    }
+
+    // placeLive gives s its live byte (see types.sLive) at off, or the one
+    // in its base, and returns the offset after it.
+    fn placeLive(ref self, int s, int off) : int {
+        let si = self.ty.info[s];
+        let base = self.ty.sBase[si];
+        if base >= 0 && self.ty.sLive[self.ty.info[base]] >= 0 {
+            self.ty.sLive[si] = self.ty.sLive[self.ty.info[base]];
+            return off;
+        }
+        if !self.wantsLive(s) { return off; }
+        self.ty.sLive[si] = off;
+        off + 1
+    }
+
+    // wantsLive reports whether s needs its own live byte: it declares a
+    // drop or clone method, has no vtable (whose pointer marks a live value
+    // already) and isn't packed (its bytes are a fixed format). A struct
+    // marked @zeroIsEmpty, whose all-zero value is empty and needs no
+    // drop or clone (List, Shared), keeps using zero as moved-out instead.
+    fn wantsLive(view self, int s) : bool {
+        let si = self.ty.info[s];
+        if self.ty.sPacked[si] || self.ty.sPoly[si] { return false; }
+        if self.ownMethods(s, "drop") < 0 && self.ownMethods(s, "clone") < 0 { return false; }
+        let d = self.ty.sDecl[si];
+        if d >= 0 {
+            var i = 0;
+            while i < self.tr.count2(d) {
+                if self.tr.s[self.tr.kid2(d, i)] == "zeroIsEmpty" { return false; }
+                i += 1;
+            }
+        }
         true
     }
 

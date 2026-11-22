@@ -327,6 +327,7 @@ impl Lower {
             if al > maxA { maxA = al; }
         }
         off += self.c.ty.sTailPad[si];
+        off = ref self.c.placeLive(st, off);
         self.c.ty.sSize[si] = types.alignUp(off, maxA);
         self.c.ty.sAlign[si] = maxA;
     }

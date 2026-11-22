@@ -46,6 +46,7 @@ fn strHash(view str s) : u64 unsafe { hashBytes(core.strData(s), core.strLen(s))
 // ---------------------------------------------------------------- StrBuf
 
 // StrBuf builds strings without intermediate allocations.
+@zeroIsEmpty
 struct StrBuf {
     priv *u8 data;  // points 16 bytes into a str block
     priv int len;

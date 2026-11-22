@@ -662,6 +662,7 @@ fn structLitExpr(ref lower.Lower L, int sl) : lower.Lval {
         return none();
     }
     lvirt.setVtable(ref L, tmp, st);
+    lvirt.markLive(ref L, tmp, st);
     if L.c.tr.f[sl] == 1 && L.c.nInst[sl] >= 0 {
         var args = List<int>();
         ref args.push(tmp);
@@ -1961,6 +1962,7 @@ fn fieldsDesc(ref lower.Lower L, int t) : str {
     var flags = "";
     if L.c.ty.sPoly[si] { flags = "{flags}v"; }
     if L.c.ty.sPacked[si] { flags = "{flags}p"; }
+    if L.c.ty.sLive[si] >= 0 { flags = "{flags}l{L.c.ty.sLive[si]}"; }
     if flags == "" { flags = "-"; }
     var b = StrBuf.new();
     ref b.write("{size} {flags}");
@@ -2214,11 +2216,11 @@ fn genCopy(ref lower.Lower L, int t, int dst, int src) {
         let si = L.c.ty.info[t];
         let hook = L.c.ty.sCloneHook[si];
         if hook >= 0 {
-            let z = isZeroMem(ref L, src, s);
+            let live = lvirt.isLive(ref L, t, src);
             let zb = ref L.newBlock();
             let nb = ref L.newBlock();
             let join = ref L.newBlock();
-            ref L.branch(z, zb, nb);
+            ref L.branch(live, nb, zb);
             ref L.setBlock(zb);
             ref L.memcpy(dst, src, s);
             ref L.jump(join);
@@ -2868,6 +2870,7 @@ fn genDec(ref lower.Lower L, int t, int out, int data, int n, int pos) {
             return;
         }
         lvirt.setVtable(ref L, out, t);
+        lvirt.markLive(ref L, out, t);
         if L.c.ty.sDecl[si] == L.c.listDecl {
             let el = L.c.ty.listAt(t, 0);
             let es = ref L.sizeOf(el);

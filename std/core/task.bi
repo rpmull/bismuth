@@ -378,6 +378,7 @@ fn taskCancel(*TaskBlock t) unsafe {
 // `spawn`. `await task` waits for it and yields its result. When the last
 // Task value for an un-awaited task goes out of scope, the task is
 // cancelled and waited for, so no task outlives its scope.
+@zeroIsEmpty
 struct Task<T> {
     priv *u8 h;
 }
@@ -496,6 +497,7 @@ struct AtomicCell {
 }
 
 // Atomic<T>: an integer shared between threads. Copies share the cell.
+@zeroIsEmpty
 struct Atomic<T> {
     priv *AtomicCell p;
 }
@@ -579,6 +581,7 @@ struct MutexBox<T> {
 // Mutex<T>: a value guarded by a lock. Copies share the value. A task
 // waiting for the lock is parked, not its thread, and the lock may be
 // held across an await.
+@zeroIsEmpty
 struct Mutex<T> {
     priv *MutexBox<T> p;
 }
@@ -835,6 +838,7 @@ fn chanRelease<T>(*ChanBox<T> c) unsafe {
 // Copies share it. A full send or an empty receive parks the task (or
 // blocks the thread outside a task). `for x in ch` receives until the
 // channel is closed and empty.
+@zeroIsEmpty
 struct Chan<T> {
     priv *ChanBox<T> p;
 }
@@ -895,6 +899,7 @@ impl<T> Chan<T> {
 
 // Sender<T> sends on a Chan<T>; when the last Sender of a channel is
 // dropped, the channel is closed.
+@zeroIsEmpty
 struct Sender<T> {
     priv *ChanBox<T> p;
 }

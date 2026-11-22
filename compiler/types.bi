@@ -117,6 +117,11 @@ struct Types {
     List<bool> sPacked;
     List<str> sEndian;
     List<int> sTailPad;
+    // sLive is the offset of the hidden live byte (-1: none). A struct with
+    // a drop or clone hook (and no vtable, which serves instead) has one:
+    // making the value sets it to 1, and moving it out zeroes it with the
+    // rest, so the hooks run on every live value, whatever its bytes.
+    List<int> sLive;
     List<int> sSize;
     List<int> sAlign;
     List<int> sDropHook;
@@ -189,7 +194,7 @@ fn newTypes() : Types {
         kind: List<int>(), elem: List<int>(), n: List<int>(), name: List<str>(), flags: List<int>(), ls: List<int>(), ll: List<int>(),
         info: List<int>(), pool: List<int>(), intern: util.StrMap.new(),
         sType: List<int>(), sDecl: List<int>(), sMod: List<int>(), sCName: List<str>(), sFields: List<List<int>>(), sState: List<int>(),
-        sPacked: List<bool>(), sEndian: List<str>(), sTailPad: List<int>(), sSize: List<int>(), sAlign: List<int>(),
+        sPacked: List<bool>(), sEndian: List<str>(), sTailPad: List<int>(), sLive: List<int>(), sSize: List<int>(), sAlign: List<int>(),
         sDropHook: List<int>(), sCloneHook: List<int>(), sFormatHook: List<int>(), sHooksDone: List<bool>(), sBase: List<int>(),
         sSubs: List<List<int>>(), sPoly: List<bool>(), sSlots: List<List<int>>(), sImpls: List<List<int>>(), sAbstract: List<bool>(),
         sVirtDone: List<bool>(), sResolving: List<bool>(),
@@ -393,6 +398,7 @@ impl Types {
         ref self.sPacked.push(false);
         ref self.sEndian.push("");
         ref self.sTailPad.push(0);
+        ref self.sLive.push(-1);
         ref self.sSize.push(0);
         ref self.sAlign.push(1);
         ref self.sDropHook.push(-1);

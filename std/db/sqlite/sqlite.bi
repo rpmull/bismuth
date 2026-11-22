@@ -549,10 +549,10 @@ impl Db {
                 s[0].planDesc = desc;
                 s[0].planSize = planSize(desc);
             }
-            readAll<T>(a, db, h.st, s[0].plan, s[0].planSize, ref out)?;
+            readAll<T>(a, db, h.st, s[0].plan, s[0].planSize, planLive(desc), ref out)?;
         } else {
             let plan = buildPlan(a, h.st, desc, core.typeName<T>())?;
-            readAll<T>(a, db, h.st, plan, planSize(desc), ref out)?;
+            readAll<T>(a, db, h.st, plan, planSize(desc), planLive(desc), ref out)?;
         }
         out
     }
@@ -1138,6 +1138,23 @@ fn planSize(view str desc) : int {
     head.sub(0, sp).parseInt().or(0)
 }
 
+// planLive is the offset of the struct's live byte (flag l<off> in
+// core.fields' first line), which a row built from raw bytes must set, or -1.
+fn planLive(view str desc) : int {
+    let nl = desc.find("\n") ?? desc.len;
+    let head = desc.sub(0, nl);
+    let sp = head.find(" ") ?? head.len;
+    let flags = head.sub(sp, head.len);
+    let l = flags.find("l") ?? -1;
+    if l < 0 { return -1; }
+    flags.sub(l + 1, flags.len).parseInt().or(-1)
+}
+
+// setLive marks the row built at p a live value (see planLive).
+fn setLive(*u8 p, int live) unsafe {
+    if live >= 0 { mem.write(p, live, u8(1)); }
+}
+
 fn columnsOf(*Api a, *u8 st) : Shared<Columns> unsafe {
     let n = int(a[0].columnCount(st));
     var names = List<str>.withCapacity(n);
@@ -1303,7 +1320,7 @@ fn fillField(*Api a, *u8 st, *u8 base, view FieldPlan f) : void ! SqlError unsaf
 
 // readAll steps st to the end, building each row as a T in a zeroed
 // scratch value (fields with no column stay null) and moving it out.
-fn readAll<T>(*Api a, *u8 db, *u8 st, view List<FieldPlan> plan, int size, ref List<T> out) : void ! SqlError unsafe {
+fn readAll<T>(*Api a, *u8 db, *u8 st, view List<FieldPlan> plan, int size, int live, ref List<T> out) : void ! SqlError unsafe {
     let n = size > 0 ? size : 1;
     let scratch = mem.allocZeroed<u8>(n);
     defer mem.free(scratch);
@@ -1322,6 +1339,7 @@ fn readAll<T>(*Api a, *u8 db, *u8 st, view List<FieldPlan> plan, int size, ref L
             }
             i += 1;
         }
+        setLive(scratch, live);
         ref out.push(mem.read(mem.cast<T>(scratch), 0));
         mem.zero(scratch, n);
     }
@@ -1594,6 +1612,7 @@ impl Stmt {
             }
             i += 1;
         }
+        setLive(scratch, planLive(self.b[0].planDesc));
         mem.read(mem.cast<T>(scratch), 0)
     }
 
@@ -1612,7 +1631,7 @@ impl Stmt {
         let (a, db) = self.b[0].db.live()?;
         self.planFor<T>(a)?;
         var out = List<T>();
-        let r = readAll<T>(a, db, self.b[0].st, self.b[0].plan, self.b[0].planSize, ref out);
+        let r = readAll<T>(a, db, self.b[0].st, self.b[0].plan, self.b[0].planSize, planLive(self.b[0].planDesc), ref out);
         a[0].reset(self.b[0].st);
         r?;
         out
