@@ -626,6 +626,43 @@ fn checkRefAliases(ref checker.Checker c, view List<int> places, int p) {
     }
 }
 
+// checkLambdaArgAliases rejects a call that passes by ref a place inside a
+// variable (xs[0], h.n.data) together with a lambda that captures that
+// variable and changes it: the callee can run the lambda, which may free
+// or move the storage the ref points into, then write through the ref
+// (#195). slots are the call's argument slots, places its ref places.
+fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<int> places, int p) {
+    if places.len() == 0 { return; }
+    for a in slots {
+        if a < 0 { continue; }
+        var x = cnarrow.unparen(c, a);
+        if x >= 0 && c.tr.kind[x] == ast.N_NAME {
+            let s = c.nSym[x];
+            let l = if s >= 0 && c.syKind[s] == checker.S_VAR { stateGet(c, "cexpr:lamvar{s}") } else { 0 };
+            x = if l > 0 { cnarrow.unparen(c, l - 1) } else { -1 };
+        }
+        if x < 0 || c.tr.kind[x] != ast.N_LAMBDA { continue; }
+        let ctx = c.nRef3[x];
+        if ctx < 0 { continue; }
+        var set = util.StrMap.new();
+        cnarrow.mutatedNames(c, c.tr.a[x], ref set);
+        for pl in places {
+            if pathSteps(c, pl).len() == 0 { continue; }
+            let root = pathRoot(c, pl);
+            if root < 0 || !set.has(c.syName[root]) { continue; }
+            for cs in c.cxCaptures[ctx] {
+                var r = cs;
+                while r >= 0 && c.syNarrowOf[r] >= 0 { r = c.syNarrowOf[r]; }
+                if r == root {
+                    let n = c.syName[root];
+                    ref c.errf(p, "{pathName(c, pl)} is passed by ref to a call that is also given a lambda that changes {n}: the lambda could free or move what the ref points into (pass a copy, or change {n} after the call)");
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // safeMember finds a ?. member access on the way to a place (x?.f, x?.f.g)
 fn safeMember(view checker.Checker c, int e0) : int {
     var e = e0;
