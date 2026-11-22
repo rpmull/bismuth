@@ -496,24 +496,40 @@ struct AtomicCell {
     int v;
 }
 
-// Atomic<T>: an integer shared between threads. Copies share the cell.
+// Atomic<T>: a value shared between threads: an integer, a bool, or any
+// other plain value (no drop glue) of up to 8 bytes. Copies share the
+// cell. The cell holds the value's bytes in its low sizeof(T) bytes and
+// zeros above them, so compareSwap compares exactly the value's bytes.
 @zeroIsEmpty
 struct Atomic<T> {
     priv *AtomicCell p;
 }
 
-impl<T: Int> Atomic<T> {
+// atomicBits is v's bytes as a cell word: the low sizeof(T) bytes, zeros
+// above (both targets are little-endian).
+fn atomicBits<T>(T v) : int unsafe {
+    var int w = 0;
+    mem.cast<T>(mem.addr(w))[0] = v;
+    w
+}
+
+// atomicValue is the T whose bytes are a cell word's low sizeof(T) bytes.
+fn atomicValue<T>(int w) : T unsafe {
+    var x = w;
+    mem.cast<T>(mem.addr(x))[0]
+}
+
+impl<T: Copy> Atomic<T> {
     fn new(T v) : Atomic<T> unsafe {
+        comptime assert sizeof(T) <= 8, "Atomic<T> holds values of up to 8 bytes";
         let p = mem.alloc<AtomicCell>(1);
-        mem.write(p, 0, AtomicCell { rc: 1, v: int(v) });
+        mem.write(p, 0, AtomicCell { rc: 1, v: atomicBits(v) });
         Atomic<T> { p: p }
     }
-    fn load(view self) : T unsafe { T.wrap(core.atomicLoad(mem.addr(self.p[0].v))) }
-    fn store(view self, T v) unsafe { core.atomicStore(mem.addr(self.p[0].v), int(v)); }
-    fn add(view self, T d) : T unsafe { T.wrap(core.atomicAdd(mem.addr(self.p[0].v), int(d))) }
-    fn sub(view self, T d) : T unsafe { T.wrap(core.atomicAdd(mem.addr(self.p[0].v), 0 - int(d))) }
-    fn swap(view self, T v) : T unsafe { T.wrap(core.atomicXchg(mem.addr(self.p[0].v), int(v))) }
-    fn compareSwap(view self, T expect, T v) : bool unsafe { core.atomicCas(mem.addr(self.p[0].v), int(expect), int(v)) }
+    fn load(view self) : T unsafe { atomicValue<T>(core.atomicLoad(mem.addr(self.p[0].v))) }
+    fn store(view self, T v) unsafe { core.atomicStore(mem.addr(self.p[0].v), atomicBits(v)); }
+    fn swap(view self, T v) : T unsafe { atomicValue<T>(core.atomicXchg(mem.addr(self.p[0].v), atomicBits(v))) }
+    fn compareSwap(view self, T expect, T v) : bool unsafe { core.atomicCas(mem.addr(self.p[0].v), atomicBits(expect), atomicBits(v)) }
     fn clone(view self) : Atomic<T> unsafe {
         core.atomicAdd(mem.addr(self.p[0].rc), 1);
         Atomic<T> { p: self.p }
@@ -522,6 +538,31 @@ impl<T: Int> Atomic<T> {
         if core.atomicAdd(mem.addr(self.p[0].rc), -1) == 1 { mem.free(self.p); }
     }
     fn format(view self, ref StrBuf b, str spec) { core.fmt(ref b, self.load(), spec) }
+}
+
+impl<T: Int> Atomic<T> {
+    // add adds d (wrapping in T) and returns the value before it.
+    fn add(view self, T d) : T unsafe {
+        let cell = mem.addr(self.p[0].v);
+        if sizeof(T) == 8 { return atomicValue<T>(core.atomicAdd(cell, atomicBits(d))); }
+        // narrower: a carry out of T's bytes would leave the cell no longer
+        // the value's bytes, so swap in the wrapped sum instead
+        loop {
+            let w = core.atomicLoad(cell);
+            let old = atomicValue<T>(w);
+            if core.atomicCas(cell, w, atomicBits(old + d)) { return old; }
+        }
+    }
+    // sub subtracts d (wrapping in T) and returns the value before it.
+    fn sub(view self, T d) : T unsafe {
+        let cell = mem.addr(self.p[0].v);
+        if sizeof(T) == 8 { return atomicValue<T>(core.atomicAdd(cell, 0 - atomicBits(d))); }
+        loop {
+            let w = core.atomicLoad(cell);
+            let old = atomicValue<T>(w);
+            if core.atomicCas(cell, w, atomicBits(old - d)) { return old; }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Mutex

@@ -1758,7 +1758,8 @@ impl Parser {
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
                 x = n;
-            } else if k == lexer.P_BANG && !self.canStartExprAt(1) {
+            } else if k == lexer.P_BANG && (!self.canStartExprAt(1) || self.kindAt(1) == lexer.P_LBRACK || self.kindAt(1) == lexer.P_MINUS) {
+                // x!, x![i], x! - 1: no expression follows a binary !
                 ref self.adv();
                 let n = ref tr.node(ast.N_UNWRAP, ps);
                 tr.a[n] = x;
