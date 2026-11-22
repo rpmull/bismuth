@@ -547,6 +547,8 @@ An async method that changes its receiver is awaited with the receiver marked: `
 
 `spawn` returns a `Task<T>`. A task that is never awaited is cancelled when its owning scope exits, so no task can outlive the scope that created it.
 
+Cancelling a task does not unwind it: its waits return early instead. `sleep(d)` returns `false` at once in a cancelled task (`true` when the time passed), so a loop that waits only by sleeping must check it, or `core.taskCancelled()`, to end: `loop { if !sleep(1.s) { break; } poll(); }`. bic warns when a `loop` or `while true` drops `sleep`'s result.
+
 ### parallel for
 
 Each iteration runs as a job. The compiler checks that iterations are independent: each one may write only to its own element, and reads of shared data must go through `view`.
