@@ -1148,7 +1148,7 @@ fn checkViewRefAliases(ref checker.Checker c, int call, view List<int> views, vi
 // variable and changes it: the callee can run the lambda, which may free
 // or move the storage the ref points into, then write through the ref
 // (#195). slots are the call's argument slots, places its ref places.
-fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<int> places, int p) {
+fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<int> places, int p, str mode) {
     if places.len() == 0 { return; }
     for a in slots {
         if a < 0 { continue; }
@@ -1172,9 +1172,36 @@ fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<
                 while r >= 0 && c.syNarrowOf[r] >= 0 { r = c.syNarrowOf[r]; }
                 if r == root {
                     let n = c.syName[root];
-                    ref c.errf(p, "{pathName(c, pl)} is passed by ref to a call that is also given a lambda that changes {n}: the lambda could free or move what the ref points into (pass a copy, or change {n} after the call)");
+                    ref c.errf(p, "{pathName(c, pl)} is passed by {mode} to a call that is also given a lambda that changes {n}: the lambda could free or move what the {mode} points into (pass a copy, or change {n} after the call)");
                     return;
                 }
+            }
+        }
+    }
+}
+
+// checkClosureArgAliases rejects calling a function value held by a local
+// (g(...), h.cb(...), fs[i](...)) with places by ref or view (mode) inside
+// a variable that a lambda it may hold changes: the lambda could free or
+// move the storage they point into before using them (#232).
+fn checkClosureArgAliases(ref checker.Checker c, int call, view List<int> places, str mode) {
+    if places.len() == 0 || c.nKind[call] != checker.CK_CLOSURE { return; }
+    let x = cnarrow.unparen(c, c.nRef3[call]);
+    if x < 0 { return; }
+    let xk = c.tr.kind[x];
+    let s = if xk == ast.N_NAME { c.nSym[x] } else if xk == ast.N_FIELD || xk == ast.N_INDEX { pathRoot(c, x) } else { -1 };
+    if s < 0 || c.syKind[s] != checker.S_VAR { return; }
+    var changed = List<int>();
+    var wholes = List<bool>();
+    lambdaChanges(ref c, s, ref changed, ref wholes, 0);
+    for a in places {
+        let na = pathSteps(c, a).len();
+        if na == 0 { continue; }
+        for pl in changed {
+            if pathCovers(c, pl, a) && pathSteps(c, pl).len() < na {
+                let fname = if xk == ast.N_NAME { c.syName[s] } else { pathName(c, x) };
+                ref c.errf(call, "{pathName(c, a)} is passed by {mode} to {fname}, which holds a lambda that changes {pathName(c, pl)}: the lambda could free or move what the {mode} points into (pass a copy, or change {pathName(c, pl)} after the call)");
+                return;
             }
         }
     }
