@@ -305,6 +305,11 @@ struct Checker {
 
     int resultDecl;
     int strbufDecl;
+    // collect's nesting, and the modules whose impls wait for the
+    // outermost collect to end (so a module in an import cycle sees the
+    // types of the modules that import it)
+    int collectDepth = 0;
+    List<int> implMods = List<int>();
     int listDecl;
     int mapDecl;
 
@@ -1078,6 +1083,7 @@ impl Checker {
 
     // collect declares a module's top-level names and registers its impls.
     fn collect(ref self, int m) {
+        self.collectDepth += 1;
         self.mScope[m] = ref self.newScope(self.prelude);
         let save = self.mod;
         self.mod = m;
@@ -1169,8 +1175,24 @@ impl Checker {
                 if n == "Map" { self.mapDecl = d; }
             }
         }
-        for id in self.mImpls[m] { ref self.registerImpl(id); }
         self.mod = save;
+        ref self.implMods.push(m);
+        self.collectDepth -= 1;
+        if self.collectDepth > 0 { return; }
+        // a module registering its impls may load another: that one's
+        // impls join this loop
+        self.collectDepth = 1;
+        var i = 0;
+        while i < self.implMods.len() {
+            let im = self.implMods[i];
+            i += 1;
+            let saveM = self.mod;
+            self.mod = im;
+            for id in self.mImpls[im] { ref self.registerImpl(id); }
+            self.mod = saveM;
+        }
+        ref self.implMods.clear();
+        self.collectDepth = 0;
     }
 
     fn collectImport(ref self, int m, int imp) {

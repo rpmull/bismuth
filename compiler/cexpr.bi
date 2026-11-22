@@ -1077,6 +1077,21 @@ fn checkMember(ref checker.Checker c, int m, int want) : int {
     valueMember(ref c, m, xt)
 }
 
+// derefHas reports whether t is a smart pointer (a zero-argument deref
+// returning a pointer) to a struct with a field or method named name.
+fn derefHas(ref checker.Checker c, int t, str name, bool fieldOnly) : bool {
+    let d = ccall.findMethodQuiet(ref c, t, "deref");
+    if d < 0 || c.fiPTypes[d].len() != 0 { return false; }
+    let dr = c.fiRet[d];
+    if c.ty.kind[dr] != types.T_PTR { return false; }
+    let et = c.ty.elem[dr];
+    if c.ty.kind[et] != types.T_STRUCT { return false; }
+    ref c.resolveStruct(et);
+    let f = c.ty.field(et, name);
+    if f >= 0 && !(c.ty.fPriv[f] && fieldMod(c, f, et) != c.mod) { return true; }
+    !fieldOnly && ccall.findMethodQuiet(ref c, et, name) >= 0
+}
+
 fn exprName(view checker.Checker c, int e) : str {
     let k = c.tr.kind[e];
     if k == ast.N_NAME { return c.tr.s[e]; }
@@ -1115,7 +1130,9 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
                 return c.ty.fType[f];
             }
             let fi = ccall.findMethodQuiet(ref c, t, name);
-            if fi < 0 || c.fiPTypes[fi].len() != 0 {
+            // a handle's private field (Shared's p) doesn't hide the
+            // field of that name in the object it dereferences to
+            if (fi < 0 || c.fiPTypes[fi].len() != 0) && !derefHas(ref c, t, name, false) {
                 ref c.errf(m, "field {name} of {c.typeStr(t)} is private");
                 c.nKind[m] = checker.MK_FIELD;
                 c.nRef[m] = f;
@@ -1173,7 +1190,9 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
         }
     }
     // zero-argument method used as a property: x.len, v.normalized, 90.deg
-    let fi = ccall.findMethodQuiet(ref c, t, name);
+    // (a field of the object a handle points to wins over the handle's
+    // own methods: a.refCount reads At's refCount through Shared<At>)
+    let fi = if tk == types.T_STRUCT && derefHas(ref c, t, name, true) { -1 } else { ccall.findMethodQuiet(ref c, t, name) };
     if fi >= 0 && c.fiPTypes[fi].len() == 0 && c.typeParamCount(c.fiDecl[fi]) == 0 {
         let fd = c.fiDecl[fi];
         ccall.checkPrivMethod(ref c, fd, t, m);
