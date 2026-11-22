@@ -149,6 +149,14 @@ fn main() : void ! http3.H3Error unsafe {
         pieces += 1;
     }
     print("GET /big: {bh.status}, {total} bytes in {pieces > 1 ? "several reads" : "one read"}");
+    // the server answers without reading the body and stops it (H3_NO_ERROR):
+    // the rest of the body is dropped, the answer kept
+    var early = await c.open({ method: "POST", url: "/hello" })?;
+    let eh = (ref early.response())?;
+    sleep(100.ms);
+    await early.write(pattern(1000, 1))?;
+    await early.finish()?;
+    print("POST /hello, the body after the answer: {eh.status} \"{text((ref early.readAll())?)}\"");
 
     print("== 40 requests at once");
     var tasks = List<Task<bool ! http3.H3Error>>();
