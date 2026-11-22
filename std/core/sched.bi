@@ -545,7 +545,8 @@ fn idleWait(*Worker w, bool poll) unsafe {
         // sockets made ready put their fibers on this worker's queue
         pollWait(timeout);
         core.atomicAdd(mem.addr(s[0].nidle), -1);
-        if !pollerLeave() && (rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0) { wakeWorker(); }
+        let found = core.atomicLoad(mem.addr(w[0].runnext)) != 0 || rqLen(w) > 0;
+        if !pollerLeave(found) && (rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0) { wakeWorker(); }
         return;
     }
     // another worker holds the poller: it wakes this one when it leaves
@@ -1013,7 +1014,7 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         // ready sockets here, so their tasks reach the global queue
         if core.atomicLoad(mem.addr(s[0].polling)) == 0 && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
             pollWait(0);
-            pollerLeave();
+            pollerLeave(core.atomicLoad(mem.addr(s[0].gLen)) > 0);
         }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         var i = 0;
@@ -1330,19 +1331,21 @@ fn pollReadyNow(*Worker w) : *Fiber unsafe {
     if core.atomicLoad(mem.addr(sched()[0].started)) != 2 { return mem.null<Fiber>(); }
     if !core.atomicCas(mem.addr(s[0].polling), 0, 1) { return mem.null<Fiber>(); }
     pollWait(0);
-    pollerLeave();
+    pollerLeave(core.atomicLoad(mem.addr(w[0].runnext)) != 0 || rqLen(w) > 0);
     rqGet(w)
 }
 
-// pollerLeave ends a visit to the poller. A worker that went to sleep
-// because this one held it is woken to take it over: with every other
-// worker asleep, nobody would see the next readiness until a sleep timed
-// out (50 ms). True when it woke one.
-fn pollerLeave() : bool unsafe {
+// pollerLeave ends a visit to the poller. When the visit found work (the
+// caller goes off to run it), a worker that went to sleep because this
+// one held the poller is woken to take it over: with every other worker
+// asleep, nobody would see the next readiness until a sleep timed out
+// (50 ms). A visit that found nothing hands nothing over: its worker goes
+// on looking and polls again itself. True when it woke one.
+fn pollerLeave(bool found) : bool unsafe {
     let s = sched();
     core.atomicStore(mem.addr(s[0].lastPoll), nowNanos());
     core.atomicStore(mem.addr(s[0].polling), 0);
-    if core.atomicLoad(mem.addr(s[0].pollWant)) == 0 || core.atomicXchg(mem.addr(s[0].pollWant), 0) == 0 { return false; }
+    if !found || core.atomicLoad(mem.addr(s[0].pollWant)) == 0 || core.atomicXchg(mem.addr(s[0].pollWant), 0) == 0 { return false; }
     wakeWorker();
     true
 }
