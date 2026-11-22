@@ -63,7 +63,7 @@ old=$(jq -r --argjson keep "$keep" --arg protect "$protect" '
   [.[] | select(.draft != true and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))]
   | sort_by([.created_at, .id]) | reverse
   | (map(.tag_name) | index($protect)) as $p
-  | (if $protect != "" and $p != null and $p >= $keep then $keep - 1 else $keep end) as $k
+  | (if $protect != "" and $p != null then $keep - 1 else $keep end) as $k
   | [.[] | select(.tag_name != $protect)] | .[$k:]
   | .[] | "\(.id) \(.tag_name) \(.created_at)"' "$all")
 total=$(jq '[.[] | select(.draft != true and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))] | length' "$all")
