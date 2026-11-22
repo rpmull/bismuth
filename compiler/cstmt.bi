@@ -236,6 +236,8 @@ fn narrow(ref checker.Checker c, int sym) {
     c.syMode[ns] = c.syMode[root];
     c.syNarrowCtx[ns] = c.cur;
     if c.cur >= 0 { c.syNarrowLoops[ns] = c.cxLoops[c.cur]; }
+    // narrowed inside a defer: only a deeper defer runs after its body
+    if inDefer(c) > 0 { stateSet(ref c, "cnarrow:defer{ns}", inDefer(c)); }
     ref c.scopePut(c.scope, c.syName[sym], ns);
 }
 
