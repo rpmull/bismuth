@@ -673,9 +673,13 @@ fn iterChangeHit(view checker.Checker c, int e, bool whole) : int {
 fn checkLambdaCallChanges(ref checker.Checker c, int e, int p) {
     if (c.iterating.len() == 0 && c.slices.len() == 0) || e < 0 { return; }
     let x = cnarrow.unparen(c, e);
-    if x < 0 || c.tr.kind[x] != ast.N_NAME { return; }
-    let s = c.nSym[x];
+    if x < 0 { return; }
+    let xk = c.tr.kind[x];
+    // a function value read from a field or element of a local (h.cb(),
+    // fs[i]()) may be any lambda stored anywhere in that local (#223)
+    let s = if xk == ast.N_NAME { c.nSym[x] } else if xk == ast.N_FIELD || xk == ast.N_INDEX { pathRoot(c, x) } else { -1 };
     if s < 0 || c.syKind[s] != checker.S_VAR { return; }
+    let fname = if xk == ast.N_NAME { c.syName[s] } else { pathName(c, x) };
     var places = List<int>();
     var wholes = List<bool>();
     lambdaChanges(ref c, s, ref places, ref wholes, 0);
@@ -687,7 +691,7 @@ fn checkLambdaCallChanges(ref checker.Checker c, int e, int p) {
         if c.slices.len() > 0 { sliceChange(ref c, pl, p, whole); }
         let it = iterChangeHit(c, pl, whole);
         if it >= 0 {
-            ref c.errf(p, "cannot call {c.syName[s]} inside a for loop over {pathName(c, it)}: it holds a lambda that changes {pathName(c, pl)}, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+            ref c.errf(p, "cannot call {fname} inside a for loop over {pathName(c, it)}: it holds a lambda that changes {pathName(c, pl)}, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
             return;
         }
     }
@@ -702,14 +706,31 @@ fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<b
     if s < 0 || depth > 8 || stateGet(c, "cexpr:lamseen{s}") != 0 { return; }
     stateSet(ref c, "cexpr:lamseen{s}", 1);
     for l in lamLinks(c, s) {
-        let lx = cnarrow.unparen(c, l);
-        if lx < 0 { continue; }
-        if c.tr.kind[lx] == ast.N_NAME {
-            let t = c.nSym[lx];
+        let lx0 = cnarrow.unparen(c, l);
+        if lx0 < 0 { continue; }
+        if c.tr.kind[lx0] == ast.N_NAME {
+            let t = c.nSym[lx0];
             if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
             continue;
         }
-        if c.tr.kind[lx] != ast.N_LAMBDA { continue; }
+        // a literal, call, block or branch that holds lambdas (H { cb: () =>
+        // ... }, a lambda pushed into a list): every lambda in it, and every
+        // local it names that holds one (#223)
+        var lams = List<int>();
+        if c.tr.kind[lx0] == ast.N_LAMBDA {
+            ref lams.push(lx0);
+        } else {
+            for v in cnarrow.inspectAST(c, lx0) {
+                let vk = c.tr.kind[v];
+                if vk == ast.N_LAMBDA {
+                    ref lams.push(v);
+                } else if vk == ast.N_NAME {
+                    let t = c.nSym[v];
+                    if t >= 0 && t != s && c.syKind[t] == checker.S_VAR && lamLinks(c, t).len() > 0 { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                }
+            }
+        }
+        for lx in lams {
         for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
             let k = c.tr.kind[v];
             if k == ast.N_ASSIGN {
@@ -741,6 +762,7 @@ fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<b
                     if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
                 }
             }
+        }
         }
     }
     stateSet(ref c, "cexpr:lamseen{s}", 0);
