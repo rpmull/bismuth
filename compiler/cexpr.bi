@@ -97,13 +97,15 @@ fn check1(ref checker.Checker c, int e, int want) : int {
             // literal text parts (Go's parts without X) sit at the string's position
             if c.tr.kind[x] == ast.N_STR && c.tr.pos[x] == c.tr.pos[e] { continue; }
             if c.tr.kind[x] == ast.N_FMT { x = c.tr.a[x]; }
+            let errsBefore = c.errors;
             let t0 = check(ref c, x, -1);
             let t = cstmt.defaultType(ref c, x, t0);
             let tk = c.ty.kind[t];
             if tk == types.T_MODULE || tk == types.T_TYPEVAL || tk == types.T_CMOD || tk == types.T_INTRMOD {
                 ref c.errf(x, "cannot interpolate {c.typeStr(t)}");
             }
-            if t == types.K_VOID { ref c.errf(x, "cannot interpolate a void expression"); }
+            // an expression that failed to check is void too: one error
+            if t == types.K_VOID && c.errors == errsBefore { ref c.errf(x, "cannot interpolate a void expression"); }
             if c.ty.isResult(t) {
                 // printing results is allowed (generated formatting)
             }
