@@ -20,6 +20,7 @@ extern c fn pthread_cond_broadcast(*u8 c) : i32;
 extern c fn pthread_key_create(*u8 key, *u8 dtor) : i32;
 extern c fn pthread_setspecific(u64 key, *u8 v) : i32;
 extern c fn pthread_getspecific(u64 key) : *u8;
+extern c fn pthread_cond_signal(*u8 cv) : i32;
 extern c fn sysconf(i32 name) : int;
 extern c fn clock_gettime(i32 clk, *u8 ts) : i32;
 extern c fn nanosleep(*u8 req, *u8 rem) : i32;
@@ -43,6 +44,7 @@ fn syncLock(view Sync s) unsafe { pthread_mutex_lock(s.mu); }
 fn syncUnlock(view Sync s) unsafe { pthread_mutex_unlock(s.mu); }
 fn syncWait(view Sync s) unsafe { pthread_cond_wait(s.cv, s.mu); }
 fn syncNotify(view Sync s) unsafe { pthread_cond_broadcast(s.cv); }
+fn syncNotifyOne(view Sync s) unsafe { pthread_cond_signal(s.cv); }
 
 // waits at most ns nanoseconds (wall clock deadline)
 fn syncWaitFor(view Sync s, int ns) unsafe {

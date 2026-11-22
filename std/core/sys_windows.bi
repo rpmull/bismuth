@@ -22,6 +22,7 @@
 @link("kernel32") extern c fn ReleaseSRWLockExclusive(*u8 lock);
 @link("kernel32") extern c fn SleepConditionVariableSRW(*u8 cv, *u8 lock, u32 ms, u32 flags) : i32;
 @link("kernel32") extern c fn WakeAllConditionVariable(*u8 cv);
+@link("kernel32") extern c fn WakeConditionVariable(*u8 cv);
 @link("kernel32") extern c fn QueryPerformanceCounter(*int count) : i32;
 @link("kernel32") extern c fn QueryPerformanceFrequency(*int freq) : i32;
 @link("kernel32") extern c fn GetSystemTimePreciseAsFileTime(*int ft);
@@ -88,6 +89,7 @@ fn syncLock(view Sync s) unsafe { AcquireSRWLockExclusive(s.mu); }
 fn syncUnlock(view Sync s) unsafe { ReleaseSRWLockExclusive(s.mu); }
 fn syncWait(view Sync s) unsafe { SleepConditionVariableSRW(s.cv, s.mu, u32.wrap(INFINITE), 0); }
 fn syncNotify(view Sync s) unsafe { WakeAllConditionVariable(s.cv); }
+fn syncNotifyOne(view Sync s) unsafe { WakeConditionVariable(s.cv); }
 
 // waits at most ns nanoseconds
 fn syncWaitFor(view Sync s, int ns) unsafe {

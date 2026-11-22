@@ -388,7 +388,9 @@ fn wakeWorker() unsafe {
     syncLock(s[0].idle);
     if s[0].sleepers > s[0].wakes {
         s[0].wakes += 1;
-        syncNotify(s[0].idle);
+        // one wake for one worker: a broadcast woke every idle worker to
+        // contend for the lock and go back to sleep
+        syncNotifyOne(s[0].idle);
         syncUnlock(s[0].idle);
         return;
     }
@@ -570,9 +572,11 @@ fn idleWait(*Worker w, bool poll) unsafe {
     syncLock(s[0].idle);
     s[0].sleepers += 1;
     var waited = 0;
-    while s[0].wakes == 0 && waited < 4 {
+    // wakeWorker wakes it for work; the timeout is a look around now and then,
+    // which an idle program pays for each idle worker
+    while s[0].wakes == 0 && waited < 1 {
         if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
-        syncWaitFor(s[0].idle, 50000000);
+        syncWaitFor(s[0].idle, 1000000000);
         waited += 1;
     }
     s[0].sleepers -= 1;
@@ -1048,9 +1052,11 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         // one that has since left it): look for ready ones here, so their
         // tasks reach the global queue, and look again soon
         let vacant = core.atomicLoad(mem.addr(s[0].polling)) == 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0;
+        var polled = false;
         if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
             pollWait(0);
             pollerLeft();
+            polled = true;
         }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         // work queued anywhere, a handed-off worker's queue included: a
@@ -1080,10 +1086,12 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
-        // after a vacancy, keep looking often for a while: vacancies come in
-        // runs under load, and each long sleep cut short costs a wake
-        if vacant { fastUntil = now + RT_HANDOFF_NS; }
-        delay = now < fastUntil ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
+        // after a vacancy that outlasted RT_POLL_STALE_NS, keep looking often
+        // for a while: vacancies come in runs under load, and each long sleep
+        // cut short costs a wake. A fresh one (a worker just left the poller,
+        // as for every timer) gets one more look, and mostly ends before it.
+        if polled { fastUntil = now + RT_HANDOFF_NS; }
+        delay = now < fastUntil || vacant ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
     }
 }
 
