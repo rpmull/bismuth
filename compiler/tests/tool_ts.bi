@@ -11,6 +11,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestTsShapes");
     ref s.add("TestTsAliasesAndOrder");
     ref s.add("TestTsDocs");
+    ref s.add("TestTsDocsInlineAttrs");
     ref s.add("TestTsErrors");
     ref s.add("TestTsText");
 }
@@ -19,6 +20,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestTsShapes" { TestTsShapes(ref tt); return true; }
     if name == "TestTsAliasesAndOrder" { TestTsAliasesAndOrder(ref tt); return true; }
     if name == "TestTsDocs" { TestTsDocs(ref tt); return true; }
+    if name == "TestTsDocsInlineAttrs" { TestTsDocsInlineAttrs(ref tt); return true; }
     if name == "TestTsErrors" { TestTsErrors(ref tt); return true; }
     if name == "TestTsText" { TestTsText(ref tt); return true; }
     false
@@ -190,6 +192,30 @@ export type V =
     | \"C\";
 
 export type W = \"P\" | \"Q\";
+");
+}
+
+// A comment documents only the field right after it, when the fields
+// carry their attributes on their own lines (#255).
+fn TestTsDocsInlineAttrs(ref t.T tt) {
+    expect(ref tt, "
+@ts
+struct S \{
+    // only a's doc
+    @serde(skipIfNull) str? a = null;
+    @serde(skipIfNull) str? b = null;
+    // c's doc
+    @serde(rename: \"(c)\")
+    @serde(skipIfNull) str? c = null;
+\}
+", "
+export interface S \{
+    /** only a's doc */
+    a?: string;
+    b?: string;
+    /** c's doc */
+    \"(c)\"?: string;
+\}
 ");
 }
 

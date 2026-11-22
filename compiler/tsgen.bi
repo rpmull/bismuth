@@ -778,7 +778,7 @@ fn docOf(view checker.Checker c, int node) : str {
         if ch == 123 || ch == 44 || ch == 59 || ch == 125 { return ""; }
         j += 1;
     }
-    while line > 1 && checker.trimSpace(lineText(c, f, line - 1)).startsWith("@") { line -= 1; }
+    while line > 1 && attrsOnly(lineText(c, f, line - 1)) { line -= 1; }
     var out = List<str>();
     var n = line - 1;
     while n >= 1 {
@@ -789,6 +789,46 @@ fn docOf(view checker.Checker c, int node) : str {
     }
     checker.trimSpace(checker.joinStrs(out, "\n"))
 }
+
+// attrsOnly reports whether a line holds nothing but attributes (and maybe
+// a trailing comment): `@serde(skipIfNull)` on a line of its own belongs to
+// the declaration below it, `@serde(skipIfNull) str? a;` is a declaration.
+fn attrsOnly(view str t) : bool {
+    let n = t.len();
+    var i = 0;
+    var any = false;
+    loop {
+        while i < n && (t.byteAt(i) == 32 || t.byteAt(i) == 9) { i += 1; }
+        if i >= n { return any; }
+        if t.byteAt(i) == 47 && i + 1 < n && t.byteAt(i + 1) == 47 { return any; }
+        if t.byteAt(i) != 64 { return false; }
+        i += 1;
+        while i < n && (isWordByte(t.byteAt(i)) || t.byteAt(i) == 46) { i += 1; }
+        while i < n && (t.byteAt(i) == 32 || t.byteAt(i) == 9) { i += 1; }
+        if i < n && t.byteAt(i) == 40 {
+            var depth = 0;
+            var inStr = false;
+            while i < n {
+                let ch = t.byteAt(i);
+                i += 1;
+                if inStr {
+                    if ch == 92 { i += 1; } else if ch == 34 { inStr = false; }
+                } else if ch == 34 {
+                    inStr = true;
+                } else if ch == 40 {
+                    depth += 1;
+                } else if ch == 41 {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                }
+            }
+            if depth != 0 { return false; }
+        }
+        any = true;
+    }
+}
+
+fn isWordByte(u8 ch) : bool { ch == 95 || (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) }
 
 fn lineText(view checker.Checker c, int f, int line) : str {
     let starts = c.tr.lineStarts[f];
