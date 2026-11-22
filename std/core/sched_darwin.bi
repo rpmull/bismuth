@@ -104,3 +104,6 @@ fn pollWake() unsafe {
     kevPut(e, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0);
     kevent(ps[0].kq, e, 1, mem.null<u8>(), 0, mem.null<u8>());
 }
+
+// pollNowRaw: one poll of the pollfd at p with no wait
+fn pollNowRaw(*u8 p) : bool unsafe { rtPoll(p, 1, 0) > 0 }

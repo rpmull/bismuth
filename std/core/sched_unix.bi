@@ -137,7 +137,7 @@ fn pollNow(int fd, bool write) : bool unsafe {
     let p = mem.cast<u8>(mem.addr(pfd));
     mem.cast<i32>(p)[0] = i32.wrap(fd);
     mem.cast<i16>(mem.offset(p, 4))[0] = write ? i16(4) : i16(1);
-    rtPoll(p, 1, 0) > 0
+    pollNowRaw(p)
 }
 
 // pollArm is for Windows, where each wait asks the poller once.
