@@ -2672,7 +2672,12 @@ impl Checker {
         if bound == "Int" { return self.ty.isInt(t); }
         if bound == "Float" { return self.ty.isFloat(t); }
         if bound == "Num" { return self.ty.isNumeric(t); }
-        if bound == "Ord" { return self.ty.isNumeric(t) || t == types.K_STR || t == types.K_CHAR; }
+        if bound == "Ord" {
+            if self.ty.isNumeric(t) || t == types.K_STR || self.ty.kindOf(t) == types.K_CHAR { return true; }
+            // a type that defines opCmp is ordered, as < and > on it are
+            let fi = ccall.findMethodQuiet(ref self, t, "opCmp");
+            return fi >= 0 && self.fiPTypes[fi].len() == 2;
+        }
         if bound == "Eq" || bound == "Hash" { return cexpr.hasEq(ref self, t); }
         if bound == "Vec" { return self.ty.isVec(t); }
         if bound == "Copy" { return !ref self.needsDrop(t); }
