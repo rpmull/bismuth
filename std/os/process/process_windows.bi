@@ -22,6 +22,9 @@
 @link("kernel32") extern c fn InitializeProcThreadAttributeList(*u8 list, u32 count, u32 flags, *u64 size) : i32;
 @link("kernel32") extern c fn UpdateProcThreadAttribute(*u8 list, u32 flags, u64 attr, *u8 value, u64 size, *u8 prev, *u64 retSize) : i32;
 @link("kernel32") extern c fn DeleteProcThreadAttributeList(*u8 list);
+@link("kernel32") extern c fn PeekNamedPipe(int h, *u8 buf, u32 size, *u32 read, *u32 avail, *u32 left) : i32;
+@link("kernel32") @cname("Sleep") extern c fn sleepMs(u32 ms);
+@link("kernel32") extern c fn GetTickCount64() : u64;
 
 const CP_UTF8 = 65001;
 const WAIT_OBJECT_0 = 0;
@@ -290,7 +293,8 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, ref [3]int hs) 
             count += 1;
         }
     }
-    var u32 flags = CREATE_UNICODE_ENVIRONMENT;
+    var u32 flags = CREATE_UNICODE_ENVIRONMENT | u32.wrap(opts.creationFlags);
+    if opts.newSession || opts.newProcessGroup { flags = flags | u32.wrap(CREATE_NEW_PROCESS_GROUP); }
     var attrs = mem.null<u8>();
     if count > 0 {
         var u64 size = 0;
@@ -363,6 +367,34 @@ fn sysKill(*Proc c) : void ! ProcessError unsafe {
     }
 }
 
+// Windows has no request to end that every program can take (a console
+// program in its own group may get Ctrl+Break, a windowed one WM_CLOSE):
+// terminate ends the child as kill does.
+fn sysTerminate(*Proc c) : void ! ProcessError unsafe { sysKill(c) }
+
+// sysPoll waits at most ms milliseconds (negative: no limit) for the pipe
+// h to have bytes to read or be at its end: 1 when it does, 0 when the
+// time ran out, -1 on an error. Anonymous pipes can't be waited on, so it
+// peeks, sleeping between looks.
+fn sysPoll(int h, int ms) : int unsafe {
+    let start = GetTickCount64();
+    var pause = 1;
+    loop {
+        var u32 avail = 0;
+        if PeekNamedPipe(h, mem.null<u8>(), 0, mem.null<u32>(), mem.addr(avail), mem.null<u32>()) == 0 {
+            // the writer closed its end: a read returns 0 at once
+            return GetLastError() == ERROR_BROKEN_PIPE ? 1 : -1;
+        }
+        if avail > 0 { return 1; }
+        let spent = int(GetTickCount64() - start);
+        if ms >= 0 && spent >= ms { return 0; }
+        var nap = pause;
+        if ms >= 0 && ms - spent < nap { nap = ms - spent; }
+        sleepMs(u32.wrap(nap));
+        if pause < 16 { pause = pause * 2; }
+    }
+}
+
 fn sysRelease(*Proc c) unsafe {
     sysClose(c[0].handle);
     c[0].handle = 0;
@@ -372,15 +404,20 @@ fn sysRelease(*Proc c) unsafe {
 // reads stdout: anonymous pipes have no poll, and blocking reads on
 // threads are what Rust's std does here too.
 
-fn feedPipe(int h, str data) : bool unsafe {
-    if none(h) { return true; }
+// feedPipe writes data to the child's stdin, a write in flight that
+// sysCollect began, and then closes stdin (see closeIn); with feed false
+// it does nothing.
+fn feedPipe(*Proc c, str data, bool feed) : bool unsafe {
+    if !feed { return true; }
+    let h = c[0].inH;
     var off = 0;
     while off < data.len {
         let w = sysWrite(h, mem.offset(data.cstr(), off), data.len - off);
         if w <= 0 { break; } // the child stopped reading: the rest is dropped
         off += w;
     }
-    closeHandle(h);
+    endWrite(c);
+    closeIn(c);
     true
 }
 
@@ -406,20 +443,25 @@ fn drainPipe(int h) : (str, bool) unsafe {
 }
 
 fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
-    let inH = c[0].inH;
     let outH = c[0].outH;
     let errH = c[0].errH;
-    c[0].inH = -1;
     c[0].outH = -1;
     c[0].errH = -1;
-    let feed = !none(inH) && input.len > 0;
-    if !none(inH) && !feed { closeHandle(inH); }
+    // stdin is fed as a write in flight (closed after it, see closeIn)
+    var feed = false;
+    if beginWrite(c) {
+        feed = !none(c[0].inH) && input.len > 0;
+        if !feed {
+            endWrite(c);
+            closeIn(c);
+        }
+    }
     var out = "";
     var err = "";
     var failed = "";
     if feed || !none(errH) {
         // stdin and stderr on threads of their own, stdout here
-        let ft = spawn feedPipe(feed ? inH : -1, input);
+        let ft = spawn feedPipe(c, input, feed);
         let et = spawn drainPipe(errH);
         let (o, of) = drainPipe(outH);
         let (e, ef) = await et;
