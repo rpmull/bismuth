@@ -1,4 +1,4 @@
-// be_simd: SIMD vector values (F32X2, F32X4, F64X2) in the backends.
+// be_simd: SIMD vector values (F32X2, F32X4, F64X2, I32X4) in the backends.
 // Every vector op is compiled and run, with values in registers, spilled
 // across calls and carried by phis; the printed lane bits must match the
 // interpreter. x86-64 lowers vectors to packed SSE; arm64 scalarizes
@@ -11,6 +11,9 @@ import mir.interp;
 import mir.print;
 import mir.verify;
 import mir.scalarize;
+import mir.parse;
+import mopt.opt;
+import mopt.combine;
 
 // show prints the lanes of vector x through a stack slot, as hex bits.
 fn show(ref h.Mod m, int b, int slot, int x) {
@@ -201,4 +204,233 @@ fn TestScalarize(ref t.T tt) {
     }
     let got = interp.interp(s, "main", [0, 0]);
     if got.err != "" || got.out != want.out { ref tt.errorf("got {h.quote(got.out)} {got.err}, want {h.quote(want.out)}"); }
+}
+
+// intModule builds main: the I32X4 ops (core.simd*'s) on loaded vectors:
+// the lane-wise integer ops, shifts by constants (0, 7, 16, 31, 33: taken
+// mod 32) and by a loaded amount, the rotate by 16 (its own lowering on
+// x86-64), the four shuffles, splats and builds of variables and
+// constants, extracts used as scalars, a select, and a vector carried by
+// a loop with a call (it spills).
+fn intModule() : ir.Module {
+    var m = h.newMod();
+    let b = ref m.cmain();
+    let buf = ref m.alloca(b, 64, 16);
+    let slot = ref m.alloca(b, 16, 16);
+    let List<int> words = [0x01234567, 0x89abcdef, 0xdeadbeef, 0xffffffff, 0x9e3779b9, 0x00000001, 0x80000000, 0x7fffffff, 5, 33];
+    var k = 0;
+    while k < words.len() {
+        let p = ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 4 * k));
+        ref m.store(b, p, ref m.ci(b, ir.I32, words[k]));
+        k += 1;
+    }
+    let t = ir.I32X4;
+    // y is unaligned: words 1..4
+    let x = ref m.load(b, t, buf);
+    let y = ref m.load(b, t, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 4)));
+    for op in [ir.OP_ADD, ir.OP_SUB, ir.OP_AND, ir.OP_OR, ir.OP_XOR] {
+        show(ref m, b, slot, ref m.op2(b, op, t, x, y));
+        show(ref m, b, slot, ref m.op2(b, op, t, y, x));
+    }
+    let amt = ref m.load(b, ir.I64, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 32)));
+    for op in [ir.OP_SHL, ir.OP_LSHR, ir.OP_ASHR] {
+        for n in [0, 7, 16, 31, 33] { show(ref m, b, slot, ref m.op2(b, op, t, y, ref m.ci(b, ir.I64, n))); }
+        show(ref m, b, slot, ref m.op2(b, op, t, y, amt));
+    }
+    // rotates: by 16 (pshuflw and pshufhw on x86-64) and by 7
+    for n in [16, 7] {
+        let hi = ref m.op2(b, ir.OP_SHL, t, x, ref m.ci(b, ir.I64, n));
+        let lo = ref m.op2(b, ir.OP_LSHR, t, x, ref m.ci(b, ir.I64, 32 - n));
+        show(ref m, b, slot, ref m.op2(b, ir.OP_OR, t, hi, lo));
+    }
+    for mask in [ir.SHUF_ZIPLO, ir.SHUF_ZIPHI, ir.SHUF_LO64, ir.SHUF_HI64] {
+        let s = ref m.op2(b, ir.OP_VSHUFFLE, t, x, y);
+        m.m.funcs[m.cur].vAuxInt[s] = mask;
+        show(ref m, b, slot, s);
+    }
+    let w = ref m.load(b, ir.I32, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 16)));
+    show(ref m, b, slot, ref m.op1(b, ir.OP_VSPLAT, t, w));
+    show(ref m, b, slot, ref m.op1(b, ir.OP_VSPLAT, t, ref m.ci(b, ir.I32, 0x5a5a5a5a)));
+    show(ref m, b, slot, ref m.op1(b, ir.OP_VSPLAT, t, ref m.ci(b, ir.I32, 0)));
+    var lanes = List<int>();
+    k = 0;
+    while k < 4 {
+        ref lanes.push(ref m.op1(b, ir.OP_VEXTRACT, ir.I32, y));
+        m.m.funcs[m.cur].vAuxInt[lanes[k]] = 3 - k;
+        k += 1;
+    }
+    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, lanes));
+    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, [w, ref m.ci(b, ir.I32, 1), w, lanes[0]]));
+    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, [ref m.ci(b, ir.I32, 1), ref m.ci(b, ir.I32, -1), ref m.ci(b, ir.I32, 3), ref m.ci(b, ir.I32, 4)]));
+    k = 0;
+    while k < 4 {
+        let e = ref m.op1(b, ir.OP_VEXTRACT, ir.I32, x);
+        m.m.funcs[m.cur].vAuxInt[e] = k;
+        ref m.callPrintf(b, "lane %lx\n", [ref m.op1(b, ir.OP_ZEXT, ir.I64, ref m.op2(b, ir.OP_ADD, ir.I32, e, w))]);
+        k += 1;
+    }
+    let c = ref m.icmp(b, ir.PRED_SLT, w, ref m.ci(b, ir.I32, 0));
+    show(ref m, b, slot, ref m.op3(b, ir.OP_SELECT, t, c, x, y));
+    // a loop carrying a vector across a call: x = (x + y) ^ (x >> 3)
+    let hd = ref m.newBlock(ir.BLOCK_PLAIN);
+    let body = ref m.newBlock(ir.BLOCK_PLAIN);
+    let done = ref m.newBlock(ir.BLOCK_RET);
+    ref m.jump(b, hd);
+    let i = ref m.phi(hd, ir.I64, [ref m.ci(b, ir.I64, 0)]);
+    let acc = ref m.phi(hd, t, [x]);
+    let more = ref m.icmp(hd, ir.PRED_SLT, i, ref m.ci(hd, ir.I64, 5));
+    ref m.br(hd, more, body, done);
+    let sum = ref m.op2(body, ir.OP_ADD, t, acc, y);
+    let acc2 = ref m.op2(body, ir.OP_XOR, t, sum, ref m.op2(body, ir.OP_LSHR, t, acc, ref m.ci(body, ir.I64, 3)));
+    ref m.callPrintf(body, "iteration %ld\n", [i]);
+    let i2 = ref m.op2(body, ir.OP_ADD, ir.I64, i, ref m.ci(body, ir.I64, 1));
+    ref m.jump(body, hd);
+    ref m.addArg(i, i2);
+    ref m.addArg(acc, acc2);
+    let slot2 = ref m.alloca(b, 16, 16);
+    show(ref m, done, slot2, acc);
+    ref m.ret(done, ref m.ci(done, ir.I32, 0));
+    m.m
+}
+
+const INT_WANT_HEAD = "i32x4 8acf1356 68598cde deadbeee 9e3779b8
+";
+
+fn TestSIMDIntOps(ref t.T tt) { intOps(ref tt, h.testArch()); }
+
+fn TestSIMDIntOpsARM64(ref t.T tt) { intOps(ref tt, "arm64"); }
+
+fn intOps(ref t.T tt, str arch) {
+    var m = intModule();
+    let e = verify.verifyModule(m);
+    if e != "" {
+        ref tt.errorf("invalid IR: {e}\n{print.moduleString(m)}");
+        return;
+    }
+    let want = interp.interp(m, "main", [0, 0]);
+    if want.err != "" {
+        ref tt.errorf("interp: {want.err}");
+        return;
+    }
+    if !want.out.startsWith(INT_WANT_HEAD) {
+        ref tt.errorf("interp: got {h.quote(want.out)}");
+        return;
+    }
+    var o = h.opts();
+    o.arch = arch;
+    let got = h.run(ref tt, ref m, o);
+    if !got.ok { return; }
+    if got.out != want.out {
+        let gl = h.splitLines(got.out);
+        let wl = h.splitLines(want.out);
+        var i = 0;
+        while i < gl.len() && i < wl.len() {
+            if gl[i] != wl[i] { ref tt.errorf("line {i + 1}: got {h.quote(gl[i])}, want {h.quote(wl[i])}"); }
+            i += 1;
+        }
+        if gl.len() != wl.len() { ref tt.errorf("got {gl.len()} lines, want {wl.len()}"); }
+    }
+}
+
+// TestScalarizeInt: the integer vector module scalarized computes the same
+// (in the interpreter).
+fn TestScalarizeInt(ref t.T tt) {
+    let m = intModule();
+    let want = interp.interp(m, "main", [0, 0]);
+    var s = intModule();
+    scalarize.scalarizeModule(ref s);
+    let e = verify.verifyModule(s);
+    if e != "" {
+        ref tt.errorf("invalid IR after scalarize: {e}\n{print.moduleString(s)}");
+        return;
+    }
+    for f in s.funcs {
+        for b in f.blocks {
+            for v in f.bValues[b] {
+                if ir.isVec(f.vType[v]) || f.vOp[v] == ir.OP_VEXTRACT {
+                    ref tt.errorf("{f.name}: v{v} left: {ir.opName(f.vOp[v])} {ir.typeName(f.vType[v])}");
+                    return;
+                }
+            }
+        }
+    }
+    let got = interp.interp(s, "main", [0, 0]);
+    if got.err != "" || got.out != want.out { ref tt.errorf("got {h.quote(got.out)} {got.err}, want {h.quote(want.out)}"); }
+}
+
+// LANE_LOOP is core.simd* code after SROA: a vector built from four scalar
+// phis in a loop, its lanes extracted for the phis' back edges, and
+// VBuilds of one vector's lanes and of one scalar.
+const LANE_LOOP = "func @f(ptr, i32) void \{
+b0:
+  v0:ptr = Param [0]
+  v27:i32 = Param [1]
+  v1:i32x4 = Load v0
+  v2:i32 = VExtract [0] v1
+  v3:i32 = VExtract [1] v1
+  v4:i32 = VExtract [2] v1
+  v5:i32 = VExtract [3] v1
+  v6:i64 = Const [0]
+  v7:i64 = Const [1]
+  v8:i64 = Const [10]
+  v9:i64 = Const [7]
+  Plain -> b1
+b1: <- b0 b2
+  v10:i32 = Phi v2 v20
+  v11:i32 = Phi v3 v21
+  v12:i32 = Phi v4 v22
+  v13:i32 = Phi v5 v23
+  v14:i64 = Phi v6 v25
+  v15:i1 = ICmp [slt] v14 v8
+  If v15 -> b2 b3
+b2: <- b1
+  v16:i32x4 = VBuild v10 v11 v12 v13
+  v17:i32x4 = VBuild v27 v27 v27 v27
+  v18:i32x4 = Shl v17 v9
+  v19:i32x4 = Add v16 v18
+  v20:i32 = VExtract [0] v19
+  v21:i32 = VExtract [1] v19
+  v22:i32 = VExtract [2] v19
+  v23:i32 = VExtract [3] v19
+  v24:i32x4 = VBuild v20 v21 v22 v23
+  v28:void = Store v0 v24
+  v25:i64 = Add v14 v7
+  Plain -> b1
+b3: <- b1
+  v26:i32x4 = VBuild v10 v11 v12 v13
+  v29:void = Store v0 v26
+  Ret
+\}
+";
+
+// TestSIMDCombineLanes: combine folds the VBuilds of lanes into their
+// vector, the lane phis into one vector phi and the VBuild of one scalar
+// into a VSplat, leaving no scalar lanes.
+fn TestSIMDCombineLanes(ref t.T tt) {
+    let m = parse.parseModule(LANE_LOOP);
+    let e0 = verify.verifyModule(m);
+    if e0 != "" {
+        ref tt.errorf("invalid IR: {e0}");
+        return;
+    }
+    var c = opt.newCtx(m, 2, false);
+    var f = opt.takeFunc(ref c, 0);
+    combine.instCombine(c, ref f);
+    var vphis = 0;
+    var splats = 0;
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            let op = f.vOp[v];
+            if op == ir.OP_VBUILD || op == ir.OP_VEXTRACT || (op == ir.OP_PHI && f.vType[v] == ir.I32) {
+                ref tt.errorf("v{v} left: {ir.opName(op)} {ir.typeName(f.vType[v])}\n{print.funcString(c.m, f)}");
+                return;
+            }
+            if op == ir.OP_PHI && f.vType[v] == ir.I32X4 { vphis += 1; }
+            if op == ir.OP_VSPLAT { splats += 1; }
+        }
+    }
+    if vphis != 1 || splats != 1 { ref tt.errorf("{vphis} vector phis and {splats} splats, want 1 and 1\n{print.funcString(c.m, f)}"); }
+    opt.putFunc(ref c, 0, ref f);
+    let e = verify.verifyModule(c.m);
+    if e != "" { ref tt.errorf("invalid IR after combine: {e}"); }
 }

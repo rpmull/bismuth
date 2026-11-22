@@ -17,7 +17,7 @@ case "$BASE" in */*) BASE=$(cd "$(dirname "$BASE")" && pwd)/$(basename "$BASE") 
 cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 now() { date +%s%N; }
-BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256 alloc matmul particles spectral raytrace}
+BENCHES=${*:-fib sieve nbody mandel sort maps strs trees dispatch sha256 alloc matmul particles spectral raytrace aead udp}
 PROFILES='-O0|--debug|default|-O3|--unchecked|-Os|--allocator=bismuth|gcc -O0|gcc -O2|rustc'
 [ -n "$QUICK" ] && PROFILES='default|--allocator=bismuth|gcc -O2|rustc'
 # BASE=path/to/another/bic adds its default build, to compare compilers
@@ -32,7 +32,7 @@ for b in $BENCHES; do
         exe="$OUT/$b.$(echo "$p" | tr -dc 'a-zA-Z0-9')"
         start=$(now)
         case "$p" in
-        "gcc "*) gcc ${p#gcc } -o "$exe" $b.c -lm ;;
+        "gcc "*) gcc ${p#gcc } -o "$exe" $b.c -lm -pthread ;;
         rustc) rustc -C opt-level=3 -o "$exe" $b.rs ;;
         default) $BIC build -o "$exe" $b.bi ;;
         base)

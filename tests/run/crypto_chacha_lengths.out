@@ -1,0 +1,10 @@
+chacha20 f31ab8d700a6262f1eb861ea4fe939b0354094af30042a3c256119afc2ad948c
+poly1305 2b5675411fae041076640f6c75ae4b8cc153e02596bbd291ce6fbe6837437028
+chacha20-poly1305 3b3893d4227f2553cf28c12587b68d61f660ebe10adc5faa5ddbbe05317d37db
+xchacha20-poly1305 7a04ad857a4c6490a36591510c8a5661cdb94d99f9cb1ca2c2a88fc4c081dba7
+open and in place match true
+tampered true unchanged true
+short true 15
+unaligned match true
+stream pieces match true
+counter wrap matches true

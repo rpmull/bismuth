@@ -92,6 +92,9 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     }
     let x = if na > 0 { f.vArgs[v][0] } else { -1 };
     let y = if na > 1 { f.vArgs[v][1] } else { -1 };
+    // integer vector ops (core.simd*) have no scalar rules
+    if ir.isIntVec(t) && op != ir.OP_VBUILD { return false; }
+    if op == ir.OP_VBUILD && ir.isIntVec(t) { return combineBuild(ref f, v); }
     if op == ir.OP_ADD {
         if isC(f, y, 0) {
             ref f.becomeCopy(v, x);
@@ -849,4 +852,146 @@ fn lowOnly(view ir.Func f, int v, int k) : bool {
         return k >= 64 || eval.lshr(m, k) == 0;
     }
     false
+}
+
+// combineBuild simplifies a VBuild of integer lanes, as the core.simd*
+// intrinsics make them: each takes its vectors' lanes from the struct
+// fields SROA splits into scalars, and puts its result's lanes back. A
+// VBuild of one scalar in every lane is a VSplat, of the lanes of one
+// vector, in order, that vector; a VBuild of the phis of one block (a vector carried around a loop lane by lane)
+// becomes one vector phi, whose lanes replace the scalar phis.
+fn combineBuild(ref ir.Func f, int v) : bool {
+    let t = f.vType[v];
+    let n = ir.lanes(t);
+    let as = f.vArgs[v].clone();
+    if as.len() != n { return false; }
+    let x0 = as[0];
+    if as[1] == x0 && as[2] == x0 && as[3] == x0 && f.vOp[x0] != ir.OP_PHI {
+        rw1(ref f, v, ir.OP_VSPLAT, 0, x0);
+        return true;
+    }
+    if f.vOp[x0] == ir.OP_VEXTRACT && f.vType[f.vArgs[x0][0]] == t {
+        let src = f.vArgs[x0][0];
+        var same = true;
+        var k = 0;
+        while k < n {
+            let a = as[k];
+            if f.vOp[a] != ir.OP_VEXTRACT || f.vArgs[a][0] != src || f.vAuxInt[a] != k { same = false; }
+            k += 1;
+        }
+        if same {
+            ref f.becomeCopy(v, src);
+            return true;
+        }
+    }
+    if f.vOp[x0] != ir.OP_PHI { return false; }
+    let b = f.vBlock[x0];
+    for a in as {
+        if f.vOp[a] != ir.OP_PHI || f.vBlock[a] != b { return false; }
+    }
+    // each edge brings this same tuple of phis (a loop that leaves the
+    // vector as it is), the lanes of one vector, or scalars that are not
+    // phis of b (built into a vector at the end of that predecessor)
+    let np = f.bPreds[b].len();
+    var ins = List<int>();
+    var j = 0;
+    while j < np {
+        var same = true;
+        var lanesOf = -1;
+        var phis = false;
+        var k = 0;
+        while k < n {
+            let a = f.vArgs[as[k]][j];
+            if a != as[k] { same = false; }
+            if f.vOp[a] == ir.OP_PHI && f.vBlock[a] == b { phis = true; }
+            if f.vOp[a] == ir.OP_VEXTRACT && f.vAuxInt[a] == k && f.vType[f.vArgs[a][0]] == t && (k == 0 || f.vArgs[a][0] == lanesOf) {
+                lanesOf = f.vArgs[a][0];
+            } else {
+                lanesOf = -2;
+            }
+            k += 1;
+        }
+        if same {
+            ref ins.push(-1);
+        } else if lanesOf >= 0 {
+            ref ins.push(lanesOf);
+        } else if !phis {
+            ref ins.push(-2);
+        } else {
+            return false;
+        }
+        j += 1;
+    }
+    let p = ref f.newValue0(ir.OP_PHI, t);
+    f.vPos[p] = f.vPos[x0];
+    ref f.insertAt(b, f.numPhis(b), p);
+    j = 0;
+    while j < np {
+        var a = ins[j];
+        if a == -1 {
+            a = p;
+        } else if a == -2 {
+            var ls = List<int>();
+            var k = 0;
+            while k < n {
+                ref ls.push(f.vArgs[as[k]][j]);
+                k += 1;
+            }
+            a = ref f.append(f.bPreds[b][j], ir.OP_VBUILD, t, ls);
+            f.vPos[a] = f.vPos[v];
+        }
+        ref f.addArg(p, a);
+        j += 1;
+    }
+    // the scalar phis' uses take the new phi's lanes
+    var lanes = List<int>();
+    var at = f.numPhis(b);
+    var k = 0;
+    while k < n {
+        let e = ref f.newValue1(ir.OP_VEXTRACT, ir.elemType(t), p);
+        f.vAuxInt[e] = k;
+        f.vPos[e] = f.vPos[x0];
+        ref f.insertAt(b, at, e);
+        ref lanes.push(e);
+        at += 1;
+        k += 1;
+    }
+    var old = List<int>();
+    for a in as { ref old.push(a); }
+    var bi = 0;
+    while bi < f.blocks.len() {
+        let bb = f.blocks[bi];
+        var vi = 0;
+        while vi < f.bValues[bb].len() {
+            let u = f.bValues[bb][vi];
+            var i = 0;
+            while u != p && i < f.vArgs[u].len() {
+                let m = indexIn(old, f.vArgs[u][i]);
+                if m >= 0 && u != lanes[m] { ref f.setArg(u, i, lanes[m]); }
+                i += 1;
+            }
+            vi += 1;
+        }
+        var ci = 0;
+        while ci < f.bControls[bb].len() {
+            let m = indexIn(old, f.bControls[bb][ci]);
+            if m >= 0 {
+                f.vUses[old[m]] -= 1;
+                f.bControls[bb][ci] = lanes[m];
+                f.vUses[lanes[m]] += 1;
+            }
+            ci += 1;
+        }
+        bi += 1;
+    }
+    true
+}
+
+fn indexIn(view List<int> xs, int x) : int {
+    var i = 0;
+    while i < xs.len() {
+        if xs[i] == x { return i; }
+        i += 1;
+    }
+    -1
 }
