@@ -905,6 +905,13 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
     if !bindArgs(ref c, call, si, inf) {
         return types.K_VOID;
     }
+    if c.hasErrors() && voidArg(c, call) && voidTypeArg(ref c, si, inf) {
+        // an argument that failed to check (an undefined name is void)
+        // bound a type parameter: checking that instance would only
+        // report errors inside the callee, often in std (#322)
+        ref c.fnSigParams(fd, inf, selfT);
+        return c.lastRet;
+    }
     if c.tr.f[fd] & ast.FN_UNSAFE != 0 && c.unsafeN == 0 {
         ref c.errf(call, "{c.tr.s[fd]} is unsafe; call it inside unsafe \{ }");
     }
@@ -920,6 +927,26 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
         }
     }
     c.fiRet[fi]
+}
+
+// voidArg says whether an argument of call checked as void, as one that
+// failed to check (an undefined name) does.
+fn voidArg(view checker.Checker c, int call) : bool {
+    var i = 0;
+    while i < c.tr.count(call) {
+        let x = callArg(c, call, i);
+        i += 1;
+        if x < c.nT.len() && c.nT[x] == types.K_VOID { return true; }
+    }
+    false
+}
+
+// voidTypeArg says whether a type parameter of si was bound to void.
+fn voidTypeArg(ref checker.Checker c, view SigInfo si, int inf) : bool {
+    for tp in si.tparams {
+        if c.envGet(inf, tp) == types.K_VOID { return true; }
+    }
+    false
 }
 
 // callCands picks among overloads and calls the method (m is -1 for a
