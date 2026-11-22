@@ -337,6 +337,7 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
         }
         c.nSym[fnx] = s;
         let sk = c.syKind[s];
+        if sk == checker.S_VAR { cexpr.countUse(ref c, s, -1); }
         if sk == checker.S_FUNC {
             return callDecl(ref c, call, c.syFn[s], -1, -1, want);
         }

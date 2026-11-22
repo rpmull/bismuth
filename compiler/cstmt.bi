@@ -120,7 +120,10 @@ fn checkBlock(ref checker.Checker c, int b, int want, bool fnBody) : int {
             diverged = false; // warn once
             ref c.setFlag(b, checker.NF_DIVERGES);
         }
-        if checkStmt(ref c, s) {
+        ref c.moveStmts.push(s);
+        let stops = checkStmt(ref c, s);
+        ref c.moveStmts.pop();
+        if stops {
             diverged = true;
             ref c.setFlag(b, checker.NF_DIVERGES);
         }
@@ -149,7 +152,9 @@ fn checkBlock(ref checker.Checker c, int b, int want, bool fnBody) : int {
     }
     let tail = c.tr.a[b];
     if tail >= 0 {
+        ref c.moveStmts.push(tail);
         let t = cexpr.check(ref c, tail, want);
+        ref c.moveStmts.pop();
         if t == types.K_NEVER { ref c.setFlag(b, checker.NF_DIVERGES); }
         if c.tr.kind[tail] == ast.N_IF && c.tr.c[tail] < 0 {
             ref c.setTy(b, types.K_VOID);
@@ -245,6 +250,12 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
     let k = c.tr.kind[s];
     if k == ast.N_LET {
         checkLet(ref c, s);
+        // for last-use moves: the block level and loops of a let local
+        let sym = c.nSym[s];
+        if sym >= 0 && c.moveStmts.len() > 0 && c.moveStmts[c.moveStmts.len() - 1] == s {
+            ref c.declLevel.put(sym, c.moveStmts.len() - 1);
+            ref c.declLoops.put(sym, c.moveLoops);
+        }
         return false;
     }
     if k == ast.N_ASSIGN {
@@ -279,6 +290,8 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
         return false;
     }
     if k == ast.N_WHILE {
+        c.moveLoops += 1;
+        defer c.moveLoops -= 1;
         let cond = c.tr.a[s];
         let body = c.tr.b[s];
         cexpr.check(ref c, cond, types.K_BOOL);
@@ -302,7 +315,9 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
         return false;
     }
     if k == ast.N_FORRANGE || k == ast.N_FORIN {
+        c.moveLoops += 1;
         checkFor(ref c, s);
+        c.moveLoops -= 1;
         return false;
     }
     if k == ast.N_ASSERT {
@@ -391,7 +406,10 @@ fn checkLet(ref checker.Checker c, int v) {
     checkTempView(ref c, x, t, name, v);
     if ccall.sliceElem(c, t) >= 0 {
         let sl = slicedList(c, x, 0);
-        if sl >= 0 { trackSlice(ref c, c.nSym[v], sl); }
+        if sl >= 0 {
+            trackSlice(ref c, c.nSym[v], sl);
+            noMoveRoot(ref c, sl);
+        }
     }
     // remembered for cexpr.escapeCheck: returning this local returns the
     // lambda, or what holds one (a task spawned with it, a value a call or
@@ -524,7 +542,10 @@ fn checkAssign(ref checker.Checker c, int v) {
         cexpr.coerce(ref c, r, lt, false);
         cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
         addLamLink(ref c, pathRoot(c, l), r);
-        if ls >= 0 { c.sySlice[ls] = slicedList(c, r, 0); }
+        if ls >= 0 {
+            c.sySlice[ls] = slicedList(c, r, 0);
+            noMoveRoot(ref c, c.sySlice[ls]);
+        }
         return;
     }
     let bop = assignBaseOp(op);
@@ -1192,6 +1213,16 @@ fn readOnlySlice(ref checker.Checker c, int se, int p, str what) {
     let e = cnarrow.unparen(c, se);
     let nm = if isPlaceExpr(c, e) { pathName(c, e) } else { "a Slice" };
     ref c.errf(p, "cannot {what} {nm}: Slice<{c.typeStr(ccall.readSliceElem(c, c.tyOf(se)))}> is read-only; write through a MutSlice<T> (asMutSlice() on a list that may change)");
+}
+
+// noMoveRoot keeps the local at the root of place x (one a slice views)
+// from being moved out at its last use: the slice still points into it.
+fn noMoveRoot(ref checker.Checker c, int x) {
+    if x < 0 { return; }
+    var r = pathRoot(c, x);
+    if r < 0 { return; }
+    while c.syNarrowOf[r] >= 0 { r = c.syNarrowOf[r]; }
+    ref c.useNoMove.put(r, 1);
 }
 
 // trackSlice remembers that local s views the elements of List place x.
