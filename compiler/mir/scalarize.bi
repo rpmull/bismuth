@@ -1,5 +1,6 @@
-// scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4) into one scalar
-// per lane: the legalization of a backend without SIMD lowering (arm64).
+// scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4, I32X8) into
+// one scalar per lane: the legalization of a backend without SIMD lowering
+// (arm64), and of I32X8 for the interpreter.
 // A vector load or store becomes one per lane at consecutive offsets, a
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
 // VSplat are their scalars and VExtract a copy of its lane. The result
@@ -18,10 +19,24 @@ fn scalarizeModule(ref ir.Module m) {
     }
 }
 
-fn hasVectors(view ir.Func f) : bool {
+fn hasVectors(view ir.Func f) : bool { hasVecOf(f, false) }
+
+// scalarizeWide scalarizes every function that has I32X8 values (the
+// interpreter keeps the 16-byte vectors).
+fn scalarizeWide(ref ir.Module m) {
+    var i = 0;
+    while i < m.funcs.len() {
+        if m.funcs[i].linkage != ir.LINK_IMPORT && hasVecOf(m.funcs[i], true) { scalarize(ref m.funcs[i]); }
+        i += 1;
+    }
+}
+
+// hasVecOf reports whether f has vector values (only I32X8 ones if wide).
+fn hasVecOf(view ir.Func f, bool wide) : bool {
     for b in f.blocks {
         for v in f.bValues[b] {
-            if ir.isVec(f.vType[v]) { return true; }
+            let t = f.vType[v];
+            if ir.isVec(t) && (!wide || t == ir.I32X8) { return true; }
         }
     }
     false
@@ -136,8 +151,8 @@ fn scalarize(ref ir.Func f) {
                     // every lane shifts by the scalar amount
                     l = ref f.newValue2(op, et, laneOf(ref f, ref ls, f.vArgs[v][0], k), f.vArgs[v][1]);
                 } else if op == ir.OP_VSHUFFLE {
-                    let s = ir.shuffleLane(f.vAuxInt[v], k);
-                    l = laneOf(ref f, ref ls, f.vArgs[v][s >> 2], s & 3);
+                    let s = ir.shuffleSrc(t, f.vAuxInt[v], k);
+                    l = laneOf(ref f, ref ls, f.vArgs[v][if s < n { 0 } else { 1 }], s % n);
                 } else {
                     panic("scalarize: {f.name}: v{v} {ir.opName(op)} of {ir.typeName(t)}");
                 }

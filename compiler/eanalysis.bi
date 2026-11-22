@@ -474,6 +474,10 @@ struct AnalyzeOptions {
     // uses it; diagnostics then include errors that follow from the bad
     // syntax.
     bool force;
+    // stdModule names a std module (std.net.http, say) that is checked
+    // and indexed whole as if it were the user's, so positions in its
+    // files have occurrences: the language server showing a std file
+    str stdModule = "";
 }
 
 // Analysis is the result of analyzing one file and everything it imports.
@@ -546,6 +550,8 @@ struct Analysis {
     List<str> embPaths;
     List<str> embSrcs;
     str target;
+    // the module of AnalyzeOptions.stdModule, -1 for none
+    int stdMod = -1;
 }
 
 fn locKey(view Loc l) : str { "{l.file}:{l.line}:{l.col}" }
@@ -581,6 +587,10 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
         stdDir: o.stdDir, embPaths: o.embPaths, embSrcs: o.embSrcs, target: o.target,
     };
     a.main = ref a.c.loadMain(path, src);
+    if o.stdModule != "" {
+        a.stdMod = ref a.c.loadStd(o.stdModule);
+        if a.stdMod >= 0 { ref a.c.alsoChecked.push(a.stdMod); }
+    }
     a.parsed = !a.c.hasErrors();
     if a.parsed || o.force {
         a.checked = true;
@@ -589,7 +599,7 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
         if !a.c.hasErrors() { ccall.checkAllocator(ref a.c); }
     }
     ref a.index();
-    if a.checked && !o.force && !a.c.hasErrors() {
+    if a.checked && !o.force && !a.c.hasErrors() && a.stdMod < 0 {
         // lowering reports a few errors of its own (copying drop-only types)
         var L = lower.newLower(ref a.c);
         ref L.lowerModule();
@@ -788,12 +798,17 @@ impl Analysis {
             ref self.instLists[li].push(fi);
             fi += 1;
         }
-        let mods = userMods(self.c);
+        var mods = userMods(self.c);
+        if self.stdMod >= 0 { ref mods.push(self.stdMod); }
         for m in mods {
             for f in self.c.mFiles[m] {
                 let fp = self.astPath(f);
                 let sf = ref self.file(fp);
-                if sf >= 0 { self.fileAst[sf] = f; }
+                if sf >= 0 {
+                    self.fileAst[sf] = f;
+                    // the std module shown: its occurrences recorded as a user file's
+                    if m == self.stdMod { self.fileList[sf].user = true; }
+                }
             }
         }
         // which import of the main file brought each user module in

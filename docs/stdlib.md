@@ -34,7 +34,7 @@ library type.
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
 | Vectors | `vec2` `vec3` `vec4` `ivec2` `ivec3`: constructors (`vec3(1, 2, 3)`, `vec3(0)`, `vec4(v.zyx, 1.0)`), `+ - * /` with vectors and scalars, unary `-`, `dot` `cross` `length` `lengthSq` `normalized` `distance` `lerp` `abs` `min` `max`, all 2- and 3-component swizzles (`v.xz`, `v.zyx`) |
-| Integer SIMD | `u32x4`: four u32 lanes in one SIMD register (SSE2 on x86-64; four scalars on arm64, where `core.simdNative()` is false): `new(x, y, z, w)` `splat(s)` `load(p)` `store(p)` (16 bytes, any alignment), `+ -` `and` `or` `xor`, `shl(n)` `shr(n)` `rotl(n)` (every lane, `n` mod 32), `zipLo` `zipHi` `lo64` `hi64` (the 4x4 transpose's interleaves) |
+| Integer SIMD | `u32x4`: four u32 lanes in one SIMD register (SSE2 on x86-64; four scalars on arm64, where `core.simdNative()` is false): `new(x, y, z, w)` `splat(s)` `load(p)` `store(p)` (16 bytes, any alignment), `+ -` `and` `or` `xor`, `shl(n)` `shr(n)` `rotl(n)` (every lane, `n` mod 32), `zipLo` `zipHi` `lo64` `hi64` (the 4x4 transpose's interleaves); `u32x8`: eight lanes in one AVX2 ymm register, which baseline x86-64 need not have, so its code must only run when `u32x8.native()` (CPUID: the CPU has AVX2 and the OS saves ymm state) says so (arm64 runs the lanes as scalars): `u32x4`'s operations on 32 bytes, its shuffles within each 128-bit half, and `lo128` `hi128` joining halves |
 | Matrices | `mat4`: `identity` `translate` `scale` `rotateX/Y/Z` `perspective`, `m * m`, `m * vec4`, `transposed`; `quat`: `identity` `axisAngle`, `q * q`, `q * vec3`, `conjugate` |
 | Concurrency | `Task<T>` (`spawn`, `await`, `done`, `cancel`), `all` `join` `race` `select` `timeout`, `sleep(d)`, `yieldNow()`, `blocking(f)`, `Atomic<T>` (`load` `store` `add` `sub` `swap` `compareSwap`), `Mutex<T>` (`lock(fn(ref T))` `tryLock` `get` `set`; parks a waiting task, may be held across `await`), `Chan<T>` (`new(cap)` `unbounded()` `send` `sendTimeout` `trySend` `recv` `recvTimeout` `tryRecv` `close` `isClosed` `sender()`, `for x in ch`), `Sender<T>` (closes its channel when the last one goes), `catchPanics()` (a panic then ends only the calling task: `Task.wait()`, `Task.panicked() : str?`; awaiting a panicked task with a result panics the awaiter), `Task.detach()`. Tasks run M:N on a few threads; see [Concurrency](../wiki/Concurrency.md) |
 
@@ -685,9 +685,13 @@ too). `ChaCha20Poly1305` and `XChaCha20Poly1305` also have
 is and appends the tag, and `openInPlace(nonce, ref buf, aad)`, which
 checks and decrypts it and drops the tag (a wrong tag leaves `buf` as it
 was): nothing is allocated once `buf` has room for the tag. On x86-64
-ChaCha20 runs four blocks at a time in SSE2 registers (std.core's `u32x4`)
-and the AEAD interleaves each 256-byte chunk's ChaCha20 with its
-Poly1305; Poly1305 works in 64-bit limbs on every target.
+ChaCha20 runs eight blocks at a time in AVX2 registers (std.core's
+`u32x8`) where the CPU has them (CPUID, asked once), else four in SSE2
+registers (`u32x4`), and the AEAD runs Poly1305 in the gaps of
+ChaCha20's rounds; Poly1305 works in 64-bit limbs on every target.
+`useAvx2(false)` keeps ChaCha20 to the SSE2 code (for tests and
+benchmarks; `useAvx2(true)` turns the AVX2 code back on where the CPU
+has it, and either returns whether it is on).
 `nonceSize()` and `tagSize()` say 12 (24) and 16.
 
 A nonce must never repeat under one key. 12-byte nonces suit a counter
@@ -708,7 +712,8 @@ integer multiplications of bit-sparse words (`ghash_ctmul64`), so neither
 has tables to leak through the cache. Without the CPU's AES instructions
 this is several times slower than OpenSSL: about 130 MB/s for AES-CTR and
 70 MB/s for AES-GCM on a recent x86-64; ChaCha20-Poly1305 runs at about
-300 MB/s and is the better choice where both peers allow it.
+1.3 GB/s for 1400-byte packets with AVX2 (0.75 GB/s with SSE2) and is the
+better choice where both peers allow it.
 
 ### Key agreement and signatures
 

@@ -1,8 +1,9 @@
-// be_simd: SIMD vector values (F32X2, F32X4, F64X2, I32X4) in the backends.
-// Every vector op is compiled and run, with values in registers, spilled
-// across calls and carried by phis; the printed lane bits must match the
-// interpreter. x86-64 lowers vectors to packed SSE; arm64 scalarizes
-// them (mir/scalarize.bi).
+// be_simd: SIMD vector values (F32X2, F32X4, F64X2, I32X4, I32X8) in the
+// backends. Every vector op is compiled and run, with values in registers,
+// spilled across calls and carried by phis; the printed lane bits must
+// match the interpreter. x86-64 lowers vectors to packed SSE (I32X8 to
+// AVX2, run where the host has it); arm64 scalarizes them
+// (mir/scalarize.bi), as the interpreter does I32X8s.
 
 import tests.t;
 import tests.be_help as h;
@@ -14,6 +15,7 @@ import mir.scalarize;
 import mir.parse;
 import mopt.opt;
 import mopt.combine;
+import std.io.fs;
 
 // show prints the lanes of vector x through a stack slot, as hex bits.
 fn show(ref h.Mod m, int b, int slot, int x) {
@@ -212,38 +214,50 @@ fn TestScalarize(ref t.T tt) {
 // x86-64), the four shuffles, splats and builds of variables and
 // constants, extracts used as scalars, a select, and a vector carried by
 // a loop with a call (it spills).
-fn intModule() : ir.Module {
+fn intModule() : ir.Module { intModuleOf(ir.I32X4) }
+
+// intModuleOf is intModule for I32X4 or I32X8 vectors t; I32X8 adds the
+// rotates by 8 and 24 (vpshufb, as the one by 16) and the shuffles that
+// join 128-bit halves.
+fn intModuleOf(int t) : ir.Module {
+    let n = ir.lanes(t);
     var m = h.newMod();
     let b = ref m.cmain();
-    let buf = ref m.alloca(b, 64, 16);
-    let slot = ref m.alloca(b, 16, 16);
-    let List<int> words = [0x01234567, 0x89abcdef, 0xdeadbeef, 0xffffffff, 0x9e3779b9, 0x00000001, 0x80000000, 0x7fffffff, 5, 33];
+    let buf = ref m.alloca(b, 96, 16);
+    let slot = ref m.alloca(b, 32, 16);
+    let List<int> words = [0x01234567, 0x89abcdef, 0xdeadbeef, 0xffffffff, 0x9e3779b9, 0x00000001, 0x80000000, 0x7fffffff, 0x13579bdf, 0x2468ace0, 0xfedcba98, 0x0f0f0f0f, 0x00ff00ff, 0xc3a5965a, 0x11111111, 0x76543210, 0x55555555, 0xaaaaaaaa, 5, 33];
     var k = 0;
     while k < words.len() {
         let p = ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 4 * k));
         ref m.store(b, p, ref m.ci(b, ir.I32, words[k]));
         k += 1;
     }
-    let t = ir.I32X4;
-    // y is unaligned: words 1..4
+    // y is unaligned: words 1..n
     let x = ref m.load(b, t, buf);
     let y = ref m.load(b, t, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 4)));
     for op in [ir.OP_ADD, ir.OP_SUB, ir.OP_AND, ir.OP_OR, ir.OP_XOR] {
         show(ref m, b, slot, ref m.op2(b, op, t, x, y));
         show(ref m, b, slot, ref m.op2(b, op, t, y, x));
     }
-    let amt = ref m.load(b, ir.I64, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 32)));
+    let amt = ref m.load(b, ir.I64, ref m.ptradd(b, buf, ref m.ci(b, ir.I64, 72)));
     for op in [ir.OP_SHL, ir.OP_LSHR, ir.OP_ASHR] {
         for n in [0, 7, 16, 31, 33] { show(ref m, b, slot, ref m.op2(b, op, t, y, ref m.ci(b, ir.I64, n))); }
         show(ref m, b, slot, ref m.op2(b, op, t, y, amt));
     }
-    // rotates: by 16 (pshuflw and pshufhw on x86-64) and by 7
-    for n in [16, 7] {
-        let hi = ref m.op2(b, ir.OP_SHL, t, x, ref m.ci(b, ir.I64, n));
-        let lo = ref m.op2(b, ir.OP_LSHR, t, x, ref m.ci(b, ir.I64, 32 - n));
+    // rotates: by 16 (pshuflw and pshufhw on x86-64) and by 7; of I32X8,
+    // by 8 and 24 too (vpshufb)
+    let List<int> rots = if n == 8 { [16, 7, 8, 24] } else { [16, 7] };
+    for r in rots {
+        let hi = ref m.op2(b, ir.OP_SHL, t, x, ref m.ci(b, ir.I64, r));
+        let lo = ref m.op2(b, ir.OP_LSHR, t, x, ref m.ci(b, ir.I64, 32 - r));
         show(ref m, b, slot, ref m.op2(b, ir.OP_OR, t, hi, lo));
     }
-    for mask in [ir.SHUF_ZIPLO, ir.SHUF_ZIPHI, ir.SHUF_LO64, ir.SHUF_HI64] {
+    var List<int> masks = [ir.SHUF_ZIPLO, ir.SHUF_ZIPHI, ir.SHUF_LO64, ir.SHUF_HI64];
+    if n == 8 {
+        ref masks.push(ir.SHUF_LO128);
+        ref masks.push(ir.SHUF_HI128);
+    }
+    for mask in masks {
         let s = ref m.op2(b, ir.OP_VSHUFFLE, t, x, y);
         m.m.funcs[m.cur].vAuxInt[s] = mask;
         show(ref m, b, slot, s);
@@ -254,16 +268,26 @@ fn intModule() : ir.Module {
     show(ref m, b, slot, ref m.op1(b, ir.OP_VSPLAT, t, ref m.ci(b, ir.I32, 0)));
     var lanes = List<int>();
     k = 0;
-    while k < 4 {
+    while k < n {
         ref lanes.push(ref m.op1(b, ir.OP_VEXTRACT, ir.I32, y));
-        m.m.funcs[m.cur].vAuxInt[lanes[k]] = 3 - k;
+        m.m.funcs[m.cur].vAuxInt[lanes[k]] = n - 1 - k;
         k += 1;
     }
     show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, lanes));
-    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, [w, ref m.ci(b, ir.I32, 1), w, lanes[0]]));
-    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, [ref m.ci(b, ir.I32, 1), ref m.ci(b, ir.I32, -1), ref m.ci(b, ir.I32, 3), ref m.ci(b, ir.I32, 4)]));
+    var mixed = List<int>();
+    var consts = List<int>();
     k = 0;
-    while k < 4 {
+    while k < n {
+        let List<int> mk = [w, ref m.ci(b, ir.I32, 1), w, lanes[0]];
+        ref mixed.push(mk[k % 4]);
+        let List<int> ck = [1, -1, 3, 4, 0x7fffffff, 0, -2, 9];
+        ref consts.push(ref m.ci(b, ir.I32, ck[k]));
+        k += 1;
+    }
+    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, mixed));
+    show(ref m, b, slot, ref m.op(b, ir.OP_VBUILD, t, consts));
+    k = 0;
+    while k < n {
         let e = ref m.op1(b, ir.OP_VEXTRACT, ir.I32, x);
         m.m.funcs[m.cur].vAuxInt[e] = k;
         ref m.callPrintf(b, "lane %lx\n", [ref m.op1(b, ir.OP_ZEXT, ir.I64, ref m.op2(b, ir.OP_ADD, ir.I32, e, w))]);
@@ -287,7 +311,7 @@ fn intModule() : ir.Module {
     ref m.jump(body, hd);
     ref m.addArg(i, i2);
     ref m.addArg(acc, acc2);
-    let slot2 = ref m.alloca(b, 16, 16);
+    let slot2 = ref m.alloca(b, 32, 16);
     show(ref m, done, slot2, acc);
     ref m.ret(done, ref m.ci(done, ir.I32, 0));
     m.m
@@ -314,6 +338,63 @@ fn intOps(ref t.T tt, str arch) {
     }
     if !want.out.startsWith(INT_WANT_HEAD) {
         ref tt.errorf("interp: got {h.quote(want.out)}");
+        return;
+    }
+    var o = h.opts();
+    o.arch = arch;
+    let got = h.run(ref tt, ref m, o);
+    if !got.ok { return; }
+    if got.out != want.out {
+        let gl = h.splitLines(got.out);
+        let wl = h.splitLines(want.out);
+        var i = 0;
+        while i < gl.len() && i < wl.len() {
+            if gl[i] != wl[i] { ref tt.errorf("line {i + 1}: got {h.quote(gl[i])}, want {h.quote(wl[i])}"); }
+            i += 1;
+        }
+        if gl.len() != wl.len() { ref tt.errorf("got {gl.len()} lines, want {wl.len()}"); }
+    }
+}
+
+const INT8_WANT_HEAD = "i32x8 8acf1356 68598cde deadbeee 9e3779b8 9e3779ba 80000001 ffffffff 93579bde
+";
+
+// hostAvx2 reports whether this (Linux) host's CPU has AVX2, to run I32X8
+// code on it.
+fn hostAvx2() : bool {
+    let info = fs.readText("/proc/cpuinfo").or("");
+    for l in info.lines() {
+        if l.startsWith("flags") { return l.contains(" avx2"); }
+    }
+    false
+}
+
+// TestSIMDInt8Ops: I32X8 code (AVX2 on x86-64, scalars on arm64) prints
+// what the interpreter prints for it scalarized.
+fn TestSIMDInt8Ops(ref t.T tt) { int8Ops(ref tt, h.testArch()); }
+
+fn TestSIMDInt8OpsARM64(ref t.T tt) { int8Ops(ref tt, "arm64"); }
+
+fn int8Ops(ref t.T tt, str arch) {
+    var m = intModuleOf(ir.I32X8);
+    let e = verify.verifyModule(m);
+    if e != "" {
+        ref tt.errorf("invalid IR: {e}\n{print.moduleString(m)}");
+        return;
+    }
+    var s = intModuleOf(ir.I32X8);
+    scalarize.scalarizeWide(ref s);
+    let want = interp.interp(s, "main", [0, 0]);
+    if want.err != "" {
+        ref tt.errorf("interp: {want.err}");
+        return;
+    }
+    if !want.out.startsWith(INT8_WANT_HEAD) {
+        ref tt.errorf("interp: got {h.quote(want.out)}");
+        return;
+    }
+    if arch != "arm64" && !hostAvx2() {
+        ref tt.skip("the CPU has no AVX2 to run I32X8 code");
         return;
     }
     var o = h.opts();

@@ -344,14 +344,14 @@ fn writeAll(int h, *u8 p, int n) : void ! ProcessError unsafe {
 fn readSome(int h, str name, ref List<u8> buf, int max) : int ! ProcessError unsafe {
     if h < 0 { return ProcessError.NotPiped(name); }
     if max <= 0 { return 0; }
-    var [65536]u8 tmp;
-    let n = sysRead(h, mem.cast<u8>(mem.addr(tmp)), max < 65536 ? max : 65536);
+    // read straight into the list's room: a [65536]u8 local would be
+    // zeroed on every call (#301)
+    let want = max < 65536 ? max : 65536;
+    ref buf.reserve(want);
+    let d = buf.asSlice().data();
+    let n = sysRead(h, mem.offset(d, buf.len()), want);
     if n < 0 { return ProcessError.Io("{name}: read failed"); }
     if n == 0 { return 0; }
-    // one copy into the list's storage, not a push per byte
-    ref buf.reserve(n);
-    let d = buf.asSlice().data();
-    core.memcpy(mem.offset(d, buf.len()), mem.cast<u8>(mem.addr(tmp)), n);
     mem.write(mem.addr(buf), 0, List<u8>.fromRaw(d, buf.len() + n, buf.capacity()));
     n
 }

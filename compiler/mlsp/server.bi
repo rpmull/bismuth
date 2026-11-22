@@ -52,6 +52,12 @@ struct Result {
     str msg;
 }
 
+fn noDoc() : Doc { Doc { uri: "", path: "", text: "", version: 0 } }
+
+// STD_MAIN is the empty program a std document is analysed with (as the
+// main file beside its module); no file is read from this path.
+const STD_MAIN = "bils-std-document.bi";
+
 fn ok(str j) : Result { Result { json: j, isErr: false, code: 0, msg: "" } }
 fn fail(int code, str msg) : Result { Result { json: "", isErr: true, code: code, msg: msg } }
 fn none() : Result { ok("null") }
@@ -558,7 +564,8 @@ impl Server {
             }
             i += 1;
         }
-        let a = ref self.analyzeText(d.path, d.text, self.noLint, force);
+        // a std document (path std/<rel>) is analysed as the std module it belongs to
+        let a = if d.path.startsWith("std/") { ref self.analyzeStd(d.path, force) } else { ref self.analyzeText(d.path, d.text, self.noLint, force) };
         ref self.cUri.push(d.uri);
         ref self.cForced.push(force);
         ref self.cVersion.push(d.version);
@@ -580,6 +587,23 @@ impl Server {
         }
         let a = eanalysis.analyze("{path}", "{text}", o);
         self.logf("analyzed {path} for {self.targetOS()} (force={force})");
+        a
+    }
+
+    // analyzeStd analyzes the std file at path (std/<rel>) as part of its
+    // module: the whole module checked and indexed, for a target the file
+    // is built for (fs_windows.bi is checked for windows), with an empty
+    // program as the main file.
+    fn analyzeStd(ref self, view str path, bool force) : eanalysis.Analysis {
+        let rel = path.sub(4, path.len());
+        let slash = util.lastByte(rel, 47);
+        let modName = if slash > 0 { "std.{rel.sub(0, slash).replace("/", ".")}" } else { "" };
+        var o = eanalysis.AnalyzeOptions {
+            stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: stdTarget(rel, self.targetOS()), noLint: true,
+            overlayPaths: List<str>(), overlayTexts: List<str>(), force: force, stdModule: modName,
+        };
+        let a = eanalysis.analyze(STD_MAIN, "", o);
+        self.logf("analyzed {path} as {modName} for {o.target} (force={force})");
         a
     }
 
@@ -690,6 +714,17 @@ impl Server {
     }
 
     // ---------------------------------------------------------------- positions
+
+    // atDoc decodes a position request into its document, open or std
+    // (docFor), and a location; false for an unknown document.
+    fn atDoc(ref self, view json.Value p, ref eanalysis.Loc l, ref Doc d) : bool {
+        if !ref self.docFor(p["textDocument"]["uri"].str() ?? "", ref d) { return false; }
+        let ls = pos.lineStarts(d.text);
+        let line = p["position"]["line"].int() ?? 0;
+        let lt = pos.lineAt(d.text, ls, line);
+        l = eanalysis.mkLoc(d.path, line + 1, pos.unitsToByte(lt, p["position"]["character"].int() ?? 0, self.utf8) + 1);
+        true
+    }
 
     // at decodes a position request into the document and a location.
     fn at(view self, view json.Value p, ref eanalysis.Loc l) : int {
@@ -808,19 +843,49 @@ impl Server {
     // only their project's files and show it read only. null for any file
     // outside the std folder.
     fn stdFileSource(ref self, view json.Value p) : Result {
-        let path = pos.uriToPath(p["textDocument"]["uri"].str() ?? "");
-        if path == "" { return none(); }
-        let dir = ref self.stdRoot();
-        if dir == "" { return none(); }
-        let file = slashPath(path);
-        let root = slashPath(dir);
-        if !file.startsWith("{root}/") { return none(); }
-        let rel = file.sub(root.len() + 1, file.len());
-        if rel == "" || rel.contains("..") { return none(); }
+        let rel = ref self.stdRel(p["textDocument"]["uri"].str() ?? "");
+        if rel == "" { return none(); }
         var okr = false;
         let src = self.stdSource(rel, ref okr);
         if !okr { return none(); }
         ok("\{\"source\":{rpc.jstr(src)},\"path\":{rpc.jstr("std/{rel}")}}")
+    }
+
+    // stdRel is the path relative to std/ of the std file a uri names in
+    // the folder stdRoot writes; "" for any other uri (`..` included).
+    fn stdRel(ref self, view str uri) : str {
+        let path = pos.uriToPath(uri);
+        if path == "" { return ""; }
+        let file = slashPath(path);
+        // only a path that can be in the std folder writes it out
+        if !file.contains("/bismuth/std-") && !(self.opt.stdDir != "" && file.startsWith("{slashPath(self.opt.stdDir)}/")) { return ""; }
+        let dir = ref self.stdRoot();
+        if dir == "" { return ""; }
+        let root = slashPath(dir);
+        if !file.startsWith("{root}/") { return ""; }
+        let rel = file.sub(root.len() + 1, file.len());
+        if rel == "" || rel.contains("..") { return ""; }
+        rel
+    }
+
+    // docFor is the document a uri names: a std file in the std folder,
+    // which an editor may show without opening it (by bismuth/source), as
+    // the std file it is (path std/<rel>, the std source as its text);
+    // else a document the client opened. False for neither.
+    fn docFor(ref self, view str uri, ref Doc d) : bool {
+        let rel = ref self.stdRel(uri);
+        if rel != "" {
+            var okr = false;
+            let src = self.stdSource(rel, ref okr);
+            if okr {
+                d = Doc { uri: "{uri}", path: "std/{rel}", text: src, version: 0 };
+                return true;
+            }
+        }
+        let i = self.docIndex(uri);
+        if i < 0 { return false; }
+        d = self.docs[i];
+        true
     }
 
     // stdSource is a std file's text by its path relative to std/.
@@ -847,13 +912,11 @@ impl Server {
     // ---------------------------------------------------------------- hover
 
     // occAt finds the occurrence at a position request: the analysis index
-    // and the occurrence (-1 for none); the document in di.
-    fn occAt(ref self, view json.Value p, ref int di, ref int occ) : int {
+    // and the occurrence (-1 for none); the document in d.
+    fn occAt(ref self, view json.Value p, ref Doc d, ref int occ) : int {
         var l = eanalysis.noLoc();
-        di = self.at(p, ref l);
         occ = -1;
-        if di < 0 { return -1; }
-        let d = self.docs[di];
+        if !ref self.atDoc(p, ref l, ref d) { return -1; }
         var ai = ref self.analysis(d, false);
         occ = ref self.cA[ai].occAt(l);
         if occ < 0 && !self.cA[ai].checked {
@@ -864,11 +927,10 @@ impl Server {
     }
 
     fn hover(ref self, view json.Value p) : Result {
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
-        let d = self.docs[di];
         let ls = pos.lineStarts(d.text);
         let ol = self.cA[ai].oLoc[o];
         let rng = self.rangeOf(d.text, ls, ol, eanalysis.mkLoc(ol.file, ol.line, ol.col + self.cA[ai].oLen[o]));
@@ -878,9 +940,9 @@ impl Server {
     // ---------------------------------------------------------------- navigation
 
     fn definition(ref self, view json.Value p) : Result {
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
         let e = self.cA[ai].oEnt[o];
         var n = self.cA[ai].eName[e].len();
@@ -892,9 +954,9 @@ impl Server {
     }
 
     fn typeDefinition(ref self, view json.Value p) : Result {
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
         var t = self.cA[ai].oType[o];
         let e0 = self.cA[ai].oEnt[o];
@@ -921,9 +983,9 @@ impl Server {
 
     fn references(ref self, view json.Value p) : Result {
         let incl = p["context"]["includeDeclaration"].bool() ?? false;
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
         var out = List<str>();
         let e = self.cA[ai].oEnt[o];
@@ -942,11 +1004,10 @@ impl Server {
     }
 
     fn documentHighlight(ref self, view json.Value p) : Result {
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
-        let d = self.docs[di];
         let ls = pos.lineStarts(d.text);
         var out = List<str>();
         for r in self.cA[ai].references(self.cA[ai].oEnt[o]) {
@@ -962,9 +1023,8 @@ impl Server {
     // ---------------------------------------------------------------- symbols
 
     fn documentSymbol(ref self, view json.Value p) : Result {
-        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
-        if i < 0 { return none(); }
-        let d = self.docs[i];
+        var d = noDoc();
+        if !ref self.docFor(p["textDocument"]["uri"].str() ?? "", ref d) { return none(); }
         let o = outline.parseOutline(d.path, d.text);
         let ls = pos.lineStarts(d.text);
         if !self.hierSyms {
@@ -1072,15 +1132,14 @@ impl Server {
     // ---------------------------------------------------------------- rename
 
     fn prepareRename(ref self, view json.Value p) : Result {
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
         let e = self.cA[ai].oEnt[o];
         if !renamable(self.cA[ai], e) {
             return fail(rpc.CODE_REQUEST_FAILED, "{self.cA[ai].eName[e]} cannot be renamed here (it is not declared in this workspace)");
         }
-        let d = self.docs[di];
         let ls = pos.lineStarts(d.text);
         let ol = self.cA[ai].oLoc[o];
         let rng = self.rangeOf(d.text, ls, ol, eanalysis.mkLoc(ol.file, ol.line, ol.col + self.cA[ai].oLen[o]));
@@ -1089,9 +1148,9 @@ impl Server {
 
     fn rename(ref self, view json.Value p) : Result {
         let nn = p["newName"].str() ?? "";
-        var di = -1;
+        var d = noDoc();
         var o = -1;
-        let ai = ref self.occAt(p, ref di, ref o);
+        let ai = ref self.occAt(p, ref d, ref o);
         if o < 0 { return none(); }
         let e = self.cA[ai].oEnt[o];
         if !renamable(self.cA[ai], e) { return fail(rpc.CODE_REQUEST_FAILED, "{self.cA[ai].eName[e]} cannot be renamed"); }
@@ -1164,9 +1223,8 @@ impl Server {
     }
 
     fn semanticTokens(ref self, view json.Value p) : Result {
-        let i = self.docIndex(p["textDocument"]["uri"].str() ?? "");
-        if i < 0 { return none(); }
-        let d = self.docs[i];
+        var d = noDoc();
+        if !ref self.docFor(p["textDocument"]["uri"].str() ?? "", ref d) { return none(); }
         let ai = ref self.analysis(d, false);
         let ls = pos.lineStarts(d.text);
         var data = List<int>();
@@ -1394,6 +1452,18 @@ fn semType(view eanalysis.Analysis a, int e) : int {
         return 6;
     }
     -1
+}
+
+// stdTarget is the OS a std file (rel to std/) is checked for: the one its
+// name is for (name_windows.bi), else the server's target.
+fn stdTarget(view str rel, view str target) : str {
+    if !rel.endsWith(".bi") { return "{target}"; }
+    let base = rel.sub(0, rel.len() - 3);
+    if base.endsWith("_windows") { return "windows"; }
+    if base.endsWith("_linux") { return "linux"; }
+    if base.endsWith("_darwin") { return "darwin"; }
+    if base.endsWith("_unix") && target == "windows" { return "linux"; }
+    "{target}"
 }
 
 // stdFiles lists the std files Go embeds, as "std/<path>", in the order

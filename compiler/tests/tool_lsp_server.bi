@@ -11,12 +11,14 @@ import mlsp.pos;
 import mlsp.rpc;
 import stdpack;
 import std.encoding.json;
+import std.os;
 
 fn register(ref t.Suite s) {
     ref s.add("TestDiagnosticsAndEdits");
     ref s.add("TestHoverDefinitionReferences");
     ref s.add("TestCompletionAndSignatures");
     ref s.add("TestSymbolsFormattingRename");
+    ref s.add("TestStdDocuments");
     ref s.add("TestPositionsUTF16");
 }
 
@@ -25,6 +27,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestHoverDefinitionReferences" { TestHoverDefinitionReferences(ref tt); return true; }
     if name == "TestCompletionAndSignatures" { TestCompletionAndSignatures(ref tt); return true; }
     if name == "TestSymbolsFormattingRename" { TestSymbolsFormattingRename(ref tt); return true; }
+    if name == "TestStdDocuments" { TestStdDocuments(ref tt); return true; }
     if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
     false
 }
@@ -344,6 +347,71 @@ fn TestSymbolsFormattingRename(ref t.T tt) {
     let toks = ref c.call(ref tt, "textDocument/semanticTokens/full", td);
     let nd = toks["data"].len();
     if nd == 0 || nd % 5 != 0 { ref tt.errorf("semantic tokens: {toks["data"].toJson()}"); }
+    c.cleanup();
+}
+
+// stdText is the std file a uri names, as bismuth/source serves it.
+fn stdText(ref t.T tt, ref Client c, view str uri) : str {
+    let src = ref c.call(ref tt, "bismuth/source", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\}\}");
+    let text = src["source"].str() ?? "";
+    if text == "" { ref tt.errorf("bismuth/source of {uri}: {src.toJson()}"); }
+    text
+}
+
+// An editor that shows a std file read only (by bismuth/source) without
+// opening it asks about it by its uri in the std folder: tokens, hover,
+// symbols and definitions answer as for the std module the file is in.
+fn TestStdDocuments(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let uri = ref c.open(ref tt, "{c.dir}/main.bi", SAMPLE);
+    let locs = ref c.call(ref tt, "textDocument/definition", at(uri, posOf(SAMPLE, "print(", 0, 1)));
+    let core = locs[0]["uri"].str() ?? "";
+    if !core.endsWith("/core/core.bi") {
+        ref tt.errorf("definition in std: {locs.toJson()}");
+        c.cleanup();
+        return;
+    }
+    let coreText = ref stdText(ref tt, ref c, core);
+    let td = "\{\"textDocument\":\{\"uri\":{rpc.jstr(core)}\}\}";
+
+    let toks = ref c.call(ref tt, "textDocument/semanticTokens/full", td);
+    let nd = toks["data"].len();
+    if nd < 50 || nd % 5 != 0 { ref tt.errorf("semantic tokens of core.bi: {nd} numbers"); }
+
+    let h = ref c.call(ref tt, "textDocument/hover", at(core, posOf(coreText, "fn print(", 0, 3)));
+    let hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("fn print(str s)") { ref tt.errorf("hover in core.bi: {rpc.goQuote(hv)}"); }
+
+    let syms = ref c.call(ref tt, "textDocument/documentSymbol", td);
+    var names = List<str>();
+    for sy in syms { ref names.push(sy["name"].str() ?? ""); }
+    if !names.contains("print") || !names.contains("eprint") { ref tt.errorf("document symbols of core.bi: {names.join(" ")}"); }
+
+    // into another file of the same module
+    var d = ref c.call(ref tt, "textDocument/definition", at(core, posOf(coreText, "stdoutWrite(s)", 0, 2)));
+    if d.len() != 1 || (d[0]["uri"].str() ?? "") != "{core.sub(0, core.len() - 7)}str.bi" { ref tt.errorf("definition of stdoutWrite from core.bi: {d.toJson()}"); } else {
+        let strText = ref stdText(ref tt, ref c, d[0]["uri"].str() ?? "");
+        if posStr(startOf(d[0]["range"])) != posStr(posOf(strText, "fn stdoutWrite", 0, 3)) { ref tt.errorf("stdoutWrite at {d[0]["range"].toJson()}"); }
+    }
+
+    // a module outside the prelude, into a file for this OS only
+    let root = core.sub(0, core.len() - 12);
+    let fsUri = "{root}io/fs/fs.bi";
+    let fsText = ref stdText(ref tt, ref c, fsUri);
+    d = ref c.call(ref tt, "textDocument/definition", at(fsUri, posOf(fsText, "sysOpen(path, flags", 0, 1)));
+    let want = if (os.env("OS") ?? "") == "Windows_NT" { "fs_windows.bi" } else { "fs_unix.bi" };
+    if d.len() != 1 || !(d[0]["uri"].str() ?? "").endsWith("/io/fs/{want}") { ref tt.errorf("definition of sysOpen from fs.bi: {d.toJson()}"); }
+    // a file for another OS is checked for that OS
+    let winToks = ref c.call(ref tt, "textDocument/semanticTokens/full", "\{\"textDocument\":\{\"uri\":{rpc.jstr("{root}io/fs/fs_windows.bi")}\}\}");
+    if winToks["data"].len() < 50 { ref tt.errorf("semantic tokens of fs_windows.bi: {winToks["data"].len()} numbers"); }
+
+    // the project's own documents are still theirs, and nothing past the std folder is read
+    let mainToks = ref c.call(ref tt, "textDocument/semanticTokens/full", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\}\}");
+    if mainToks["data"].len() == 0 { ref tt.errorf("semantic tokens of main.bi went missing"); }
+    let escape = "{root}../../main.bi";
+    let esc = ref c.call(ref tt, "textDocument/semanticTokens/full", "\{\"textDocument\":\{\"uri\":{rpc.jstr(escape)}\}\}");
+    if !esc.isNull() { ref tt.errorf("semantic tokens past the std folder: {esc.toJson()}"); }
     c.cleanup();
 }
 

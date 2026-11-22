@@ -169,23 +169,67 @@ fn chachaBlock(*u32 s, *u32 w) unsafe {
 // chachaXorBlocks xors count whole 64-byte blocks of keystream from the
 // state at s into src, writing dst (which may be src), and advances s's
 // counter. Where the target has SIMD registers (core.simdNative), whole
-// groups of four blocks go through chachaXor4, and two or three left over
-// through chachaXor4 into a buffer; the rest run one block at a time.
+// groups of eight blocks go through chachaXor8 when the CPU has AVX2
+// (chachaWide), of four through chachaXor4, and two to seven left over
+// through one of them into a buffer; the rest run one block at a time.
 fn chachaXorBlocks(*u32 s, *u8 src, *u8 dst, int count) unsafe {
     var done = 0;
     if core.simdNative() && count >= 2 {
-        let groups = count >> 2;
+        let wide = chachaWide();
+        let shift = if wide { 3 } else { 2 };
+        let groups = count >> shift;
         if groups > 0 {
-            chachaXor4(s, s[12], src, dst, groups);
-            s[12] += u32.wrap(groups * 4);
-            done = groups * 4;
+            if wide { chachaXor8(s, s[12], src, dst, groups); } else { chachaXor4(s, s[12], src, dst, groups); }
+            done = groups << shift;
+            s[12] += u32.wrap(done);
         }
         if count - done >= 2 {
-            chachaXorTail4(s, mem.offset(src, done * 64), mem.offset(dst, done * 64), (count - done) * 64);
+            chachaXorTail(s, mem.offset(src, done * 64), mem.offset(dst, done * 64), (count - done) * 64);
             done = count;
         }
     }
     if done < count { chachaXorBlocks1(s, mem.offset(src, done * 64), mem.offset(dst, done * 64), count - done); }
+}
+
+// chachaXorTail xors n bytes (at most 512, or 256 without chachaWide)
+// through chachaXorTail8 or chachaXorTail4: the narrowest that covers
+// them.
+fn chachaXorTail(*u32 s, *u8 src, *u8 dst, int n) unsafe {
+    if n > 256 { chachaXorTail8(s, src, dst, n); } else { chachaXorTail4(s, src, dst, n); }
+}
+
+// chachaXorTail8 is chachaXorTail4 with chachaXor8: at most 512 bytes.
+fn chachaXorTail8(*u32 s, *u8 src, *u8 dst, int n) unsafe {
+    var [64]u64 ks;
+    let kp = mem.cast<u8>(mem.addr(ks));
+    core.memset(kp, 0, 512);
+    chachaXor8(s, s[12], kp, kp, 1);
+    xorBytes(src, kp, dst, n);
+    s[12] += u32.wrap((n + 63) >> 6);
+    wipe(kp, 512);
+}
+
+// chachaWide reports whether ChaCha20 runs eight blocks at a time, in
+// AVX2's ymm registers: the CPU has them (u32x8.native, asked once) and
+// useAvx2 has not turned them off.
+fn chachaWide() : bool unsafe {
+    let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.wide"));
+    var w = core.atomicLoad(cell);
+    if w == 0 {
+        core.atomicCas(cell, 0, if u32x8.native() { 2 } else { 1 });
+        w = core.atomicLoad(cell);
+    }
+    w == 2
+}
+
+// useAvx2 turns ChaCha20's eight-block AVX2 code (and so
+// ChaCha20-Poly1305's) on, where the CPU has AVX2, or off, leaving the
+// four-block SSE2 code: for tests and benchmarks of both. It returns
+// whether the AVX2 code is on.
+fn useAvx2(bool on) : bool unsafe {
+    let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.wide"));
+    core.atomicStore(cell, if on && u32x8.native() { 2 } else { 1 });
+    core.atomicLoad(cell) == 2
 }
 
 // chachaXorTail4 xors n bytes (at most 256) of keystream from the state at
@@ -408,6 +452,242 @@ fn chachaOut4(u32x4 a, u32x4 b, u32x4 c, u32x4 d, *u8 src, *u8 dst) unsafe {
     u32x4.load(mem.offset(src, 64)).xor(ab0.hi64(cd0)).store(mem.offset(dst, 64));
     u32x4.load(mem.offset(src, 128)).xor(ab2.lo64(cd2)).store(mem.offset(dst, 128));
     u32x4.load(mem.offset(src, 192)).xor(ab2.hi64(cd2)).store(mem.offset(dst, 192));
+}
+
+// chachaXor8 is chachaXor4 eight blocks at a time, in u32x8s: groups *
+// 512 bytes. Only for a CPU with AVX2 (chachaWide).
+fn chachaXor8(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups) unsafe {
+    chachaPoly8(s, ctr, src, dst, groups, mem.null<u64>(), mem.null<u8>(), 0, 0, 0);
+}
+
+// chachaPoly8 is chachaPoly4 eight blocks (512 bytes) a group, with the
+// MAC's blocks given apart from the cipher's: while the rounds run it
+// absorbs 16-byte blocks from mp on into the Poly1305 at poly (h0, h1, h2,
+// r0, r1; null for none), and returns how many: at most cap a group (a
+// tenth of them, rounded up, a double round), and in group g only those
+// before block min(mn, lead + 32g). The caller sees that each block holds
+// its final bytes by then: with lead the blocks written before the call
+// and mp at dst's first byte less 16 * lead, group g's limit is the bytes
+// the groups before it wrote (sealing); with lead = mn, a group may read
+// any of src's blocks the groups before it have not overwritten (group g
+// writes dst's bytes 512g..512g+511 after its rounds, which read src's).
+// It runs the core.simd* intrinsics rather than u32x8's methods: inlining
+// a function's worth of those would pass the inliner's bound on a
+// caller's size.
+@noinline
+fn chachaPoly8(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, *u8 mp, int mn, int lead, int cap) : int unsafe {
+    let k0 = u32x8.splat(s[0]);
+    let k1 = u32x8.splat(s[1]);
+    let k2 = u32x8.splat(s[2]);
+    let k3 = u32x8.splat(s[3]);
+    let k4 = u32x8.splat(s[4]);
+    let k5 = u32x8.splat(s[5]);
+    let k6 = u32x8.splat(s[6]);
+    let k7 = u32x8.splat(s[7]);
+    let k8 = u32x8.splat(s[8]);
+    let k9 = u32x8.splat(s[9]);
+    let k10 = u32x8.splat(s[10]);
+    let k11 = u32x8.splat(s[11]);
+    let k13 = u32x8.splat(s[13]);
+    let k14 = u32x8.splat(s[14]);
+    let k15 = u32x8.splat(s[15]);
+    var cv = core.simdAdd(u32x8.splat(ctr), u32x8.new(0, 1, 2, 3, 4, 5, 6, 7));
+    let eight = u32x8.splat(8);
+    let mac = !mem.isNull(poly);
+    var u64 h0 = 0;
+    var u64 h1 = 0;
+    var u64 h2 = 0;
+    var u64 r0 = 0;
+    var u64 r1 = 0;
+    if mac {
+        h0 = poly[0];
+        h1 = poly[1];
+        h2 = poly[2];
+        r0 = poly[3];
+        r1 = poly[4];
+    }
+    let s1 = r1 + (r1 >> 2);
+    let pr = (cap + 9) / 10;
+    var mi = 0;
+    var at = 0;
+    var left = groups;
+    while left > 0 {
+        let pn = if mac { min(min(mn, lead + 32 * (groups - left)), mi + cap) } else { 0 };
+        var x0 = k0;
+        var x1 = k1;
+        var x2 = k2;
+        var x3 = k3;
+        var x4 = k4;
+        var x5 = k5;
+        var x6 = k6;
+        var x7 = k7;
+        var x8 = k8;
+        var x9 = k9;
+        var x10 = k10;
+        var x11 = k11;
+        var x12 = cv;
+        var x13 = k13;
+        var x14 = k14;
+        var x15 = k15;
+        var i = 0;
+        while i < 10 {
+            x0 = core.simdAdd(x0, x4);
+            x12 = core.simdRotl(core.simdXor(x12, x0), 16);
+            x8 = core.simdAdd(x8, x12);
+            x4 = core.simdRotl(core.simdXor(x4, x8), 12);
+            x0 = core.simdAdd(x0, x4);
+            x12 = core.simdRotl(core.simdXor(x12, x0), 8);
+            x8 = core.simdAdd(x8, x12);
+            x4 = core.simdRotl(core.simdXor(x4, x8), 7);
+            x1 = core.simdAdd(x1, x5);
+            x13 = core.simdRotl(core.simdXor(x13, x1), 16);
+            x9 = core.simdAdd(x9, x13);
+            x5 = core.simdRotl(core.simdXor(x5, x9), 12);
+            x1 = core.simdAdd(x1, x5);
+            x13 = core.simdRotl(core.simdXor(x13, x1), 8);
+            x9 = core.simdAdd(x9, x13);
+            x5 = core.simdRotl(core.simdXor(x5, x9), 7);
+            x2 = core.simdAdd(x2, x6);
+            x14 = core.simdRotl(core.simdXor(x14, x2), 16);
+            x10 = core.simdAdd(x10, x14);
+            x6 = core.simdRotl(core.simdXor(x6, x10), 12);
+            x2 = core.simdAdd(x2, x6);
+            x14 = core.simdRotl(core.simdXor(x14, x2), 8);
+            x10 = core.simdAdd(x10, x14);
+            x6 = core.simdRotl(core.simdXor(x6, x10), 7);
+            x3 = core.simdAdd(x3, x7);
+            x15 = core.simdRotl(core.simdXor(x15, x3), 16);
+            x11 = core.simdAdd(x11, x15);
+            x7 = core.simdRotl(core.simdXor(x7, x11), 12);
+            x3 = core.simdAdd(x3, x7);
+            x15 = core.simdRotl(core.simdXor(x15, x3), 8);
+            x11 = core.simdAdd(x11, x15);
+            x7 = core.simdRotl(core.simdXor(x7, x11), 7);
+            x0 = core.simdAdd(x0, x5);
+            x15 = core.simdRotl(core.simdXor(x15, x0), 16);
+            x10 = core.simdAdd(x10, x15);
+            x5 = core.simdRotl(core.simdXor(x5, x10), 12);
+            x0 = core.simdAdd(x0, x5);
+            x15 = core.simdRotl(core.simdXor(x15, x0), 8);
+            x10 = core.simdAdd(x10, x15);
+            x5 = core.simdRotl(core.simdXor(x5, x10), 7);
+            x1 = core.simdAdd(x1, x6);
+            x12 = core.simdRotl(core.simdXor(x12, x1), 16);
+            x11 = core.simdAdd(x11, x12);
+            x6 = core.simdRotl(core.simdXor(x6, x11), 12);
+            x1 = core.simdAdd(x1, x6);
+            x12 = core.simdRotl(core.simdXor(x12, x1), 8);
+            x11 = core.simdAdd(x11, x12);
+            x6 = core.simdRotl(core.simdXor(x6, x11), 7);
+            x2 = core.simdAdd(x2, x7);
+            x13 = core.simdRotl(core.simdXor(x13, x2), 16);
+            x8 = core.simdAdd(x8, x13);
+            x7 = core.simdRotl(core.simdXor(x7, x8), 12);
+            x2 = core.simdAdd(x2, x7);
+            x13 = core.simdRotl(core.simdXor(x13, x2), 8);
+            x8 = core.simdAdd(x8, x13);
+            x7 = core.simdRotl(core.simdXor(x7, x8), 7);
+            x3 = core.simdAdd(x3, x4);
+            x14 = core.simdRotl(core.simdXor(x14, x3), 16);
+            x9 = core.simdAdd(x9, x14);
+            x4 = core.simdRotl(core.simdXor(x4, x9), 12);
+            x3 = core.simdAdd(x3, x4);
+            x14 = core.simdRotl(core.simdXor(x14, x3), 8);
+            x9 = core.simdAdd(x9, x14);
+            x4 = core.simdRotl(core.simdXor(x4, x9), 7);
+            let pe = min(pn, mi + pr);
+            while mi < pe {
+                polyBlock(ref h0, ref h1, ref h2, r0, r1, s1, mem.offset(mp, mi * 16), 1);
+                mi += 1;
+            }
+            i += 1;
+        }
+        x0 = core.simdAdd(x0, k0);
+        x1 = core.simdAdd(x1, k1);
+        x2 = core.simdAdd(x2, k2);
+        x3 = core.simdAdd(x3, k3);
+        x4 = core.simdAdd(x4, k4);
+        x5 = core.simdAdd(x5, k5);
+        x6 = core.simdAdd(x6, k6);
+        x7 = core.simdAdd(x7, k7);
+        x8 = core.simdAdd(x8, k8);
+        x9 = core.simdAdd(x9, k9);
+        x10 = core.simdAdd(x10, k10);
+        x11 = core.simdAdd(x11, k11);
+        x12 = core.simdAdd(x12, cv);
+        x13 = core.simdAdd(x13, k13);
+        x14 = core.simdAdd(x14, k14);
+        x15 = core.simdAdd(x15, k15);
+        {
+            // words 0..7: a 4x4 transpose in each 128-bit half
+            // (blocks i and i + 4), then the halves joined
+            let ab0 = core.simdZipLo(x0, x1);
+            let cd0 = core.simdZipLo(x2, x3);
+            let ab2 = core.simdZipHi(x0, x1);
+            let cd2 = core.simdZipHi(x2, x3);
+            let ef0 = core.simdZipLo(x4, x5);
+            let gh0 = core.simdZipLo(x6, x7);
+            let ef2 = core.simdZipHi(x4, x5);
+            let gh2 = core.simdZipHi(x6, x7);
+            let w0 = core.simdLo64(ab0, cd0);
+            let w1 = core.simdHi64(ab0, cd0);
+            let w2 = core.simdLo64(ab2, cd2);
+            let w3 = core.simdHi64(ab2, cd2);
+            let v0 = core.simdLo64(ef0, gh0);
+            let v1 = core.simdHi64(ef0, gh0);
+            let v2 = core.simdLo64(ef2, gh2);
+            let v3 = core.simdHi64(ef2, gh2);
+            let sp = mem.offset(src, at);
+            let dp = mem.offset(dst, at);
+            core.simdStore(dp, core.simdXor(core.simdLoad<u32x8>(sp), core.simdLo128(w0, v0)));
+            core.simdStore(mem.offset(dp, 64), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 64)), core.simdLo128(w1, v1)));
+            core.simdStore(mem.offset(dp, 128), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 128)), core.simdLo128(w2, v2)));
+            core.simdStore(mem.offset(dp, 192), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 192)), core.simdLo128(w3, v3)));
+            core.simdStore(mem.offset(dp, 256), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 256)), core.simdHi128(w0, v0)));
+            core.simdStore(mem.offset(dp, 320), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 320)), core.simdHi128(w1, v1)));
+            core.simdStore(mem.offset(dp, 384), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 384)), core.simdHi128(w2, v2)));
+            core.simdStore(mem.offset(dp, 448), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 448)), core.simdHi128(w3, v3)));
+        }
+        {
+            // words 8..15: a 4x4 transpose in each 128-bit half
+            // (blocks i and i + 4), then the halves joined
+            let ab0 = core.simdZipLo(x8, x9);
+            let cd0 = core.simdZipLo(x10, x11);
+            let ab2 = core.simdZipHi(x8, x9);
+            let cd2 = core.simdZipHi(x10, x11);
+            let ef0 = core.simdZipLo(x12, x13);
+            let gh0 = core.simdZipLo(x14, x15);
+            let ef2 = core.simdZipHi(x12, x13);
+            let gh2 = core.simdZipHi(x14, x15);
+            let w0 = core.simdLo64(ab0, cd0);
+            let w1 = core.simdHi64(ab0, cd0);
+            let w2 = core.simdLo64(ab2, cd2);
+            let w3 = core.simdHi64(ab2, cd2);
+            let v0 = core.simdLo64(ef0, gh0);
+            let v1 = core.simdHi64(ef0, gh0);
+            let v2 = core.simdLo64(ef2, gh2);
+            let v3 = core.simdHi64(ef2, gh2);
+            let sp = mem.offset(src, at + 32);
+            let dp = mem.offset(dst, at + 32);
+            core.simdStore(dp, core.simdXor(core.simdLoad<u32x8>(sp), core.simdLo128(w0, v0)));
+            core.simdStore(mem.offset(dp, 64), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 64)), core.simdLo128(w1, v1)));
+            core.simdStore(mem.offset(dp, 128), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 128)), core.simdLo128(w2, v2)));
+            core.simdStore(mem.offset(dp, 192), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 192)), core.simdLo128(w3, v3)));
+            core.simdStore(mem.offset(dp, 256), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 256)), core.simdHi128(w0, v0)));
+            core.simdStore(mem.offset(dp, 320), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 320)), core.simdHi128(w1, v1)));
+            core.simdStore(mem.offset(dp, 384), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 384)), core.simdHi128(w2, v2)));
+            core.simdStore(mem.offset(dp, 448), core.simdXor(core.simdLoad<u32x8>(mem.offset(sp, 448)), core.simdHi128(w3, v3)));
+        }
+        cv = core.simdAdd(cv, eight);
+        at += 512;
+        left -= 1;
+    }
+    if mac {
+        poly[0] = h0;
+        poly[1] = h1;
+        poly[2] = h2;
+    }
+    mi
 }
 
 // chachaXorBlocks1 is chachaXorBlocks one block at a time: the rounds run
@@ -691,13 +971,14 @@ fn chachaXorRaw(*u8 key, *u8 nonce, u32 counter, *u8 src, *u8 dst, int n) unsafe
 fn chachaXorState(*u32 s, *u8 src, *u8 dst, int n) unsafe {
     var at = 0;
     if core.simdNative() {
-        let groups = n >> 8;
+        let shift = if chachaWide() { 9 } else { 8 };
+        let groups = n >> shift;
         if groups > 0 {
-            chachaXorBlocks(s, src, dst, groups * 4);
-            at = groups * 256;
+            chachaXorBlocks(s, src, dst, groups << (shift - 6));
+            at = groups << shift;
         }
         if n - at > 64 {
-            chachaXorTail4(s, mem.offset(src, at), mem.offset(dst, at), n - at);
+            chachaXorTail(s, mem.offset(src, at), mem.offset(dst, at), n - at);
             return;
         }
     }

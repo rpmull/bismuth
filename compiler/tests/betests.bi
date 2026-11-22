@@ -80,12 +80,15 @@ fn register(ref t.Suite s) {
     ref s.add("TestEncodingsAgainstGNUAs");
     ref s.add("TestJumpRelaxation");
     ref s.add("TestSIMDEncodings");
+    ref s.add("TestVEXEncodings");
     ref s.add("TestSIMDOps");
     ref s.add("TestSIMDOpsARM64");
     ref s.add("TestScalarize");
     ref s.add("TestSIMDIntOps");
     ref s.add("TestSIMDIntOpsARM64");
     ref s.add("TestScalarizeInt");
+    ref s.add("TestSIMDInt8Ops");
+    ref s.add("TestSIMDInt8OpsARM64");
     ref s.add("TestSIMDCombineLanes");
     ref s.add("TestRIPAndRelocs");
     ref s.add("TestEncodings");
@@ -176,12 +179,15 @@ fn run(str name, ref t.T tt) : bool {
         "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
         "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
         "TestSIMDEncodings" => x86_asm.TestSIMDEncodings(ref tt),
+        "TestVEXEncodings" => x86_asm.TestVEXEncodings(ref tt),
         "TestSIMDOps" => be_simd.TestSIMDOps(ref tt),
         "TestSIMDOpsARM64" => be_simd.TestSIMDOpsARM64(ref tt),
         "TestScalarize" => be_simd.TestScalarize(ref tt),
         "TestSIMDIntOps" => be_simd.TestSIMDIntOps(ref tt),
         "TestSIMDIntOpsARM64" => be_simd.TestSIMDIntOpsARM64(ref tt),
         "TestScalarizeInt" => be_simd.TestScalarizeInt(ref tt),
+        "TestSIMDInt8Ops" => be_simd.TestSIMDInt8Ops(ref tt),
+        "TestSIMDInt8OpsARM64" => be_simd.TestSIMDInt8OpsARM64(ref tt),
         "TestSIMDCombineLanes" => be_simd.TestSIMDCombineLanes(ref tt),
         "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
         "TestEncodings" => arm64_asm.TestEncodings(ref tt),

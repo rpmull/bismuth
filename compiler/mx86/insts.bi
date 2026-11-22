@@ -117,6 +117,104 @@ const PSRAD_I = 288370;
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
 fn isSseShift(int op) : bool { op >> 16 != 0 }
 
+// VEX-encoded (AVX and AVX2) instructions, for vex: the opcode byte, the
+// opcode map (VEX_0F, VEX_0F38, VEX_0F3A) at bit 8, the implied prefix
+// (VEX_66, VEX_F3, VEX_F2) at bit 10, and the form: VEX_NDS ops take two
+// sources (vvvv and r/m), VEX_UNARY ones one (r/m), and VEX_EXT ones (the
+// shifts by an imm8) shift r/m into vvvv with an opcode extension (bits
+// 12..14) in ModRM.reg; VEX_IMM8 marks a trailing imm8; VEX_STORE ones
+// (with VEX_UNARY) write their r/m operand from the register in ModRM.reg
+// (insts.vex's dst).
+const VEX_0F = 256;
+const VEX_0F38 = 512;
+const VEX_0F3A = 768;
+const VEX_66 = 1024;
+const VEX_F3 = 2048;
+const VEX_F2 = 3072;
+const VEX_NDS = 0;
+const VEX_UNARY = 65536;
+const VEX_EXT = 131072;
+const VEX_IMM8 = 262144;
+const VEX_STORE = 524288;
+const VPADDD = 1534;
+const VPSUBD = 1530;
+const VPAND = 1499;
+const VPOR = 1515;
+const VPXOR = 1519;
+const VPANDN = 1503;
+const VPUNPCKLDQ = 1378;
+const VPUNPCKHDQ = 1386;
+const VPUNPCKLQDQ = 1388;
+const VPUNPCKHQDQ = 1389;
+// shifts of every lane by the count in the low 64 bits of an XMM register
+const VPSLLD = 1522;
+const VPSRLD = 1490;
+const VPSRAD = 1506;
+// shifts by an imm8: 66 0F 72 /6, /2, /4
+const VPSLLD_I = 419186;
+const VPSRLD_I = 402802;
+const VPSRAD_I = 410994;
+// vpshufb (66 0F38 00), vperm2i128 (66 0F3A 46 ib), vpbroadcastd (66
+// 0F38 58, from an XMM register or 4 bytes), vpshufd (66 0F 70 ib), movd
+// xmm, r32 (66 0F 6E), movdqu load and store (F3 0F 6F, 7F; the store's
+// r/m is its destination), movaps (0F 28) and pxor of a register with
+// itself to zero it
+const VPSHUFB = 1536;
+const VPERM2I128 = 264006;
+const VPBROADCASTD = 67160;
+const VPSHUFD = 329072;
+const VMOVD = 66926;
+const VMOVDQU = 67951;
+const VMOVDQU_ST = 67967;
+const VMOVAPS = 65832;
+// vmovups xmm, m128 and m128, xmm (0F 10, 11; the store's r/m is its
+// destination)
+const VMOVUPS = 65808;
+const VMOVUPS_ST = 65809;
+// vpextrd r/m32, xmm, imm8 and vextracti128 xmm/m128, ymm, imm8 (66 0F3A
+// 16 and 39: VEX_STORE), vpinsrd xmm, xmm, r/m32, imm8 and vinserti128
+// ymm, ymm, xmm/m128, imm8 (66 0F3A 22 and 38)
+const VPEXTRD = 853782;
+const VEXTRACTI128 = 853817;
+const VPINSRD = 263970;
+const VINSERTI128 = 263992;
+
+fn vexName(int op) : str {
+    match op {
+        1534 => "vpaddd",
+        1530 => "vpsubd",
+        1499 => "vpand",
+        1515 => "vpor",
+        1519 => "vpxor",
+        1503 => "vpandn",
+        1378 => "vpunpckldq",
+        1386 => "vpunpckhdq",
+        1388 => "vpunpcklqdq",
+        1389 => "vpunpckhqdq",
+        1522 => "vpslld",
+        1490 => "vpsrld",
+        1506 => "vpsrad",
+        419186 => "vpslld",
+        402802 => "vpsrld",
+        410994 => "vpsrad",
+        1536 => "vpshufb",
+        264006 => "vperm2i128",
+        67160 => "vpbroadcastd",
+        329072 => "vpshufd",
+        66926 => "vmovd",
+        67951 => "vmovdqu",
+        67967 => "vmovdqu",
+        65832 => "vmovaps",
+        65808 => "vmovups",
+        65809 => "vmovups",
+        853782 => "vpextrd",
+        853817 => "vextracti128",
+        263970 => "vpinsrd",
+        263992 => "vinserti128",
+        _ => "vex({op})",
+    }
+}
+
 fn sseName(int op) : str {
     match op {
         62224 => "movss",
@@ -250,7 +348,12 @@ impl asm.Asm {
             ref self.byte1(opc >> (8 * k));
             k += 1;
         }
-        reg = reg & 7;
+        ref self.modrm(reg & 7, rm, immSize, imm);
+    }
+
+    // modrm emits the ModRM byte with field reg (its low 3 bits), the SIB
+    // byte and displacement rm needs, and the immediate.
+    fn modrm(ref self, int reg, view x86.Operand rm, int immSize, int imm) {
         if rm.kind == x86.K_REG {
             ref self.byte1(192 | (reg << 3) | x86.low(rm.reg));
             ref self.imm(immSize, imm);
@@ -655,6 +758,72 @@ impl asm.Asm {
     fn sseShift(ref self, int op, int dst, int imm) {
         let p = (op >> 8) & 255;
         ref self.encode(p, 1, false, 15 | ((op & 255) << 8), 2, op >> 16, false, x86.R(dst), false, 1, imm & 255);
+    }
+
+    // vex emits VEX-encoded op (VPADDD...) of length l (16: xmm, 32: ymm)
+    // with destination dst: for a VEX_NDS op, dst = src1 op src2 (src2 a
+    // register or memory); for a VEX_UNARY op, dst = op src2 (src1 is
+    // unused); for a VEX_EXT op, dst = src2 shifted (by imm). The store
+    // VMOVDQU_ST writes register dst to src2.
+    fn vex(ref self, int op, int l, int dst, int src1, view x86.Operand src2, int imm) {
+        let unary = op & VEX_UNARY != 0;
+        let ext = op & VEX_EXT != 0;
+        let reg = if ext { (op >> 12) & 7 } else { x86.num(dst) };
+        var vvvv = 0;
+        if ext { vvvv = x86.num(dst); } else if !unary { vvvv = x86.num(src1); }
+        // inverted R, X, B: the high bits of ModRM.reg, SIB.index and the
+        // r/m register or base
+        var r = 1;
+        var xb = 1;
+        var bb = 1;
+        if !ext && x86.num(dst) & 8 != 0 { r = 0; }
+        if src2.kind == x86.K_REG {
+            if x86.num(src2.reg) & 8 != 0 { bb = 0; }
+        } else if src2.kind == x86.K_MEM {
+            let m = src2.mem;
+            if !x86.isRIP(m) {
+                if m.base != x86.NOREG && x86.hi(m.base) != 0 { bb = 0; }
+                if m.index != x86.NOREG && x86.hi(m.index) != 0 { xb = 0; }
+            }
+        } else {
+            ref self.setErr("x86: bad r/m operand {x86.operandString(src2)}");
+            return;
+        }
+        let mapv = (op >> 8) & 3;
+        let pp = (op >> 10) & 3;
+        let lb = if l == 32 { 4 } else { 0 };
+        let tail = ((~vvvv & 15) << 3) | lb | pp;
+        if xb == 1 && bb == 1 && mapv == 1 {
+            ref self.byte1(197);
+            ref self.byte1((r << 7) | tail);
+        } else {
+            ref self.byte1(196);
+            ref self.byte1((r << 7) | (xb << 6) | (bb << 5) | mapv);
+            ref self.byte1(tail);
+        }
+        ref self.byte1(op & 255);
+        ref self.modrm(reg & 7, src2, if op & VEX_IMM8 != 0 { 1 } else { 0 }, imm & 255);
+    }
+
+    // vzeroupper clears the upper halves of the ymm registers, so SSE code
+    // after AVX code pays no transition.
+    fn vzeroupper(ref self) {
+        ref self.byte1(197);
+        ref self.byte1(248);
+        ref self.byte1(119);
+    }
+
+    // cpuid: eax, ebx, ecx, edx from leaf eax, subleaf ecx.
+    fn cpuid(ref self) {
+        ref self.byte1(15);
+        ref self.byte1(162);
+    }
+
+    // xgetbv: edx:eax from extended control register ecx.
+    fn xgetbv(ref self) {
+        ref self.byte1(15);
+        ref self.byte1(1);
+        ref self.byte1(208);
     }
 
     // movss and movsd move between an XMM register and memory/XMM.

@@ -3,8 +3,9 @@
 // with explicit memory, as in Go. Aggregates live in memory and are
 // accessed with Load, Store, PtrAdd, Memcpy and Memset. The SIMD vector
 // types F32X2, F32X4 and F64X2 are made by the vectorizers (mopt/slp.bi,
-// mopt/loopvec.bi), I32X4 by the core.simd* intrinsics: the float ops (the
-// integer ops Add, Sub, And, Or, Xor and the shifts, for I32X4) work on them
+// mopt/loopvec.bi), I32X4 and I32X8 by the core.simd* intrinsics: the
+// float ops (the integer ops Add, Sub, And, Or, Xor and the shifts, for
+// I32X4 and I32X8) work on them
 // lane by lane, Load and Store move them, VBuild, VSplat and VExtract pack
 // and unpack them and VShuffle picks lanes of two. Phi values come
 // first in a block; Phi argument i flows in from predecessor i. Every
@@ -19,7 +20,9 @@
 import util;
 
 // machine types: scalars, then the SIMD vector types (lanes of F32, F64
-// or I32 packed in one value: F32X2 is 8 bytes, F32X4, F64X2 and I32X4 16)
+// or I32 packed in one value: F32X2 is 8 bytes, F32X4, F64X2 and I32X4 16,
+// I32X8 32: x86-64's AVX2 ymm registers, which code must only reach after
+// a run-time check, core.cpuid's)
 const VOID = 0;
 const I1 = 1;
 const I8 = 2;
@@ -33,7 +36,8 @@ const F32X2 = 9;
 const F32X4 = 10;
 const F64X2 = 11;
 const I32X4 = 12;
-const TYPE_COUNT = 13;
+const I32X8 = 13;
+const TYPE_COUNT = 14;
 
 fn typeName(int t) : str {
     match t {
@@ -50,6 +54,7 @@ fn typeName(int t) : str {
         10 => "f32x4",
         11 => "f64x2",
         12 => "i32x4",
+        13 => "i32x8",
         _ => "type({t})",
     }
 }
@@ -61,6 +66,7 @@ fn size(int t) : int {
     if t == I32 || t == F32 { return 4; }
     if t == I64 || t == F64 || t == PTR || t == F32X2 { return 8; }
     if t == F32X4 || t == F64X2 || t == I32X4 { return 16; }
+    if t == I32X8 { return 32; }
     0
 }
 
@@ -69,8 +75,8 @@ fn isInt(int t) : bool { (t >= I1 && t <= I64) || t == PTR }
 // types, and isFP of both (values that live in floating-point registers);
 // isIntVec of the vectors of integer lanes.
 fn isFloat(int t) : bool { t == F32 || t == F64 }
-fn isVec(int t) : bool { t >= F32X2 && t <= I32X4 }
-fn isIntVec(int t) : bool { t == I32X4 }
+fn isVec(int t) : bool { t >= F32X2 && t <= I32X8 }
+fn isIntVec(int t) : bool { t == I32X4 || t == I32X8 }
 fn isFP(int t) : bool { isFloat(t) || isVec(t) }
 fn bits(int t) : int { size(t) * 8 }
 
@@ -78,6 +84,7 @@ fn bits(int t) : int { size(t) * 8 }
 fn lanes(int t) : int {
     if t == F32X2 || t == F64X2 { return 2; }
     if t == F32X4 || t == I32X4 { return 4; }
+    if t == I32X8 { return 8; }
     1
 }
 
@@ -85,7 +92,7 @@ fn lanes(int t) : int {
 fn elemType(int t) : int {
     if t == F32X2 || t == F32X4 { return F32; }
     if t == F64X2 { return F64; }
-    if t == I32X4 { return I32; }
+    if t == I32X4 || t == I32X8 { return I32; }
     t
 }
 
@@ -95,6 +102,7 @@ fn vecType(int elem, int n) : int {
     if elem == F32 && n == 4 { return F32X4; }
     if elem == F64 && n == 2 { return F64X2; }
     if elem == I32 && n == 4 { return I32X4; }
+    if elem == I32 && n == 8 { return I32X8; }
     VOID
 }
 
@@ -169,24 +177,51 @@ const OP_VBUILD = 61;
 const OP_VSPLAT = 62;
 const OP_VEXTRACT = 63;
 // VShuffle picks each lane of its result from its two vector arguments:
-// lane i is lane (AuxInt >> 4i) & 7 of the eight lanes a0..a3 b0..b3
-// (I32X4 only; the backends support the masks shuffleMask names)
+// of an I32X4, lane i is lane (AuxInt >> 4i) & 7 of the eight lanes a0..a3
+// b0..b3; an I32X8 applies those masks to each 128-bit half (as AVX2's
+// unpacks do), or joins two halves (SHUF_LO128, SHUF_HI128). Integer
+// vectors only; the backends support the masks shuffleMask names.
 const OP_VSHUFFLE = 64;
-const OP_COUNT = 65;
+// CPUID is a register of the x86-64 cpuid instruction for leaf a0 and
+// subleaf a1 (AuxInt 0..3: eax, ebx, ecx, edx), or with AuxInt 4 the low
+// half of xgetbv's extended control register a0: an I32 (core.cpuid,
+// core.xgetbv; arm64 never makes it, they are 0 there, and the
+// interpreter answers as a CPU with AVX2, interp.cpuid)
+const OP_CPUID = 65;
+const OP_COUNT = 66;
 
 // the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
-// and (a2 a3 b2 b3), the 4x4 transpose's interleaves
+// and (a2 a3 b2 b3), the 4x4 transpose's interleaves; of an I32X8, the low
+// halves of a and b (a0..a3 b0..b3) and their high halves (a4..a7 b4..b7)
 const SHUF_ZIPLO = 0x5140;
 const SHUF_ZIPHI = 0x7362;
 const SHUF_LO64 = 0x5410;
 const SHUF_HI64 = 0x7632;
+const SHUF_LO128 = 0x10020;
+const SHUF_HI128 = 0x10031;
 
-// shuffleLane is the lane of a VShuffle's eight sources that its lane i
-// takes.
+// shuffleLane is the lane of an I32X4 VShuffle's eight sources that its
+// lane i takes.
 fn shuffleLane(int mask, int i) : int { (mask >> (4 * i)) & 7 }
+
+// shuffleSrc is the lane of a VShuffle's sources (a's lanes, then b's)
+// that lane i of its result of type t takes.
+fn shuffleSrc(int t, int mask, int i) : int {
+    if lanes(t) == 4 { return shuffleLane(mask, i); }
+    if mask == SHUF_LO128 { return if i < 4 { i } else { i + 4 }; }
+    if mask == SHUF_HI128 { return if i < 4 { i + 4 } else { i + 8 }; }
+    // per 128-bit half h: a's lanes 4h..4h+3 and b's 8+4h..8+4h+3
+    let h = i >> 2;
+    let s = shuffleLane(mask, i & 3);
+    if s < 4 { 4 * h + s } else { 8 + 4 * h + s - 4 }
+}
 
 // shuffleMask reports whether a VShuffle mask is one the backends lower.
 fn shuffleMask(int m) : bool { m == SHUF_ZIPLO || m == SHUF_ZIPHI || m == SHUF_LO64 || m == SHUF_HI64 }
+
+// shuffleMaskOf reports whether m is a VShuffle mask of type t the
+// backends lower.
+fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == SHUF_LO128 || m == SHUF_HI128)) }
 
 fn opName(int o) : str {
     match o {
@@ -255,6 +290,7 @@ fn opName(int o) : str {
         62 => "VSplat",
         63 => "VExtract",
         64 => "VShuffle",
+        65 => "CPUID",
         _ => "Op({o})",
     }
 }
@@ -273,7 +309,7 @@ fn opByName(view str s) : int {
 // across other side-effecting values even if unused.
 fn hasSideEffects(int o) : bool {
     o == OP_STORE || o == OP_MEMCPY || o == OP_MEMMOVE || o == OP_MEMSET || o == OP_CALL || o == OP_CALLIND ||
-        (o >= OP_ATOMICLOAD && o <= OP_FENCE)
+        (o >= OP_ATOMICLOAD && o <= OP_FENCE) || o == OP_CPUID
 }
 
 // readsMemory reports whether the op's result depends on memory contents.

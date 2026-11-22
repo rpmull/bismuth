@@ -41,16 +41,14 @@ struct File {
 
 impl File {
     fn read(ref self, ref List<u8> buf, int max) : int ! IoError unsafe {
+        if max <= 0 { return 0; }
+        // read straight into the list's room, not through a zeroed local
+        // and a push per byte (#301)
         ref buf.reserve(max);
-        var [4096]u8 tmp;
-        let want = max < 4096 ? max : 4096;
-        let n = core.read(self.fd, mem.cast<u8>(mem.addr(tmp)), want);
+        let d = buf.asSlice().data();
+        let n = core.read(self.fd, mem.offset(d, buf.len()), max);
         if n < 0 { return ioError(self.path); }
-        var i = 0;
-        while i < n {
-            ref buf.push(tmp[i]);
-            i += 1;
-        }
+        mem.write(mem.addr(buf), 0, List<u8>.fromRaw(d, buf.len() + n, buf.capacity()));
         n
     }
 
@@ -66,12 +64,14 @@ impl File {
 
     fn readAll(ref self) : str ! IoError unsafe {
         var b = StrBuf.new();
-        var [65536]u8 tmp;
+        // a heap buffer, not a [65536]u8 local zeroed on every call (#301)
+        let tmp = List<u8>.withCapacity(65536);
+        let tp = tmp.asSlice().data();
         loop {
-            let n = core.read(self.fd, mem.cast<u8>(mem.addr(tmp)), 65536);
+            let n = core.read(self.fd, tp, 65536);
             if n < 0 { return ioError(self.path); }
             if n == 0 { break; }
-            ref b.writeBytes(mem.cast<u8>(mem.addr(tmp)), n);
+            ref b.writeBytes(tp, n);
         }
         ref b.take()
     }
