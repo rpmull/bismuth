@@ -391,10 +391,7 @@ fn checkLet(ref checker.Checker c, int v) {
     checkTempView(ref c, x, t, name, v);
     if ccall.sliceElem(c, t) >= 0 {
         let sl = slicedList(c, x, 0);
-        if sl >= 0 {
-            trackSlice(ref c, c.nSym[v], sl);
-            noMoveRoot(ref c, sl);
-        }
+        if sl >= 0 { trackSlice(ref c, c.nSym[v], sl); }
     }
     // remembered for cexpr.escapeCheck: returning this local returns the
     // lambda, or what holds one (a task spawned with it, a value a call or
@@ -527,10 +524,7 @@ fn checkAssign(ref checker.Checker c, int v) {
         cexpr.coerce(ref c, r, lt, false);
         cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
         addLamLink(ref c, pathRoot(c, l), r);
-        if ls >= 0 {
-            c.sySlice[ls] = slicedList(c, r, 0);
-            noMoveRoot(ref c, c.sySlice[ls]);
-        }
+        if ls >= 0 { c.sySlice[ls] = slicedList(c, r, 0); }
         return;
     }
     let bop = assignBaseOp(op);
@@ -1198,16 +1192,6 @@ fn readOnlySlice(ref checker.Checker c, int se, int p, str what) {
     let e = cnarrow.unparen(c, se);
     let nm = if isPlaceExpr(c, e) { pathName(c, e) } else { "a Slice" };
     ref c.errf(p, "cannot {what} {nm}: Slice<{c.typeStr(ccall.readSliceElem(c, c.tyOf(se)))}> is read-only; write through a MutSlice<T> (asMutSlice() on a list that may change)");
-}
-
-// noMoveRoot keeps the local at the root of place x (one a slice views)
-// from being moved out at its last use: the slice still points into it.
-fn noMoveRoot(ref checker.Checker c, int x) {
-    if x < 0 { return; }
-    var r = pathRoot(c, x);
-    if r < 0 { return; }
-    while c.syNarrowOf[r] >= 0 { r = c.syNarrowOf[r]; }
-    ref c.useNoMove.put(r, 1);
 }
 
 // trackSlice remembers that local s views the elements of List place x.

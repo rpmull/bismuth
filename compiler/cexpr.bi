@@ -908,24 +908,6 @@ fn fromVariant(ref checker.Checker c, int t, int e) : int {
     -1
 }
 
-// countUse counts a use (at name v, or -1) of local s for last-use moves:
-// lowering moves a local out at the name whose count is the last one.
-// Uses inside a lambda or defer, which may run later, rule moves out.
-fn countUse(ref checker.Checker c, int s0, int v) {
-    var s = s0;
-    while c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
-    let t = c.syType[s];
-    if t < 0 { return; }
-    if t != types.K_STR {
-        let k = c.ty.kind[t];
-        if k != types.T_STRUCT && k != types.T_TUPLE && k != types.T_ARRAY && k != types.T_NULLABLE && k != types.T_ENUM { return; }
-    }
-    if c.syCtx[s] != c.cur || cstmt.inDefer(c) > 0 { ref c.useNoMove.put(s, 1); }
-    let n = max(c.useCount.get(s), 0) + 1;
-    ref c.useCount.put(s, n);
-    if v >= 0 { ref c.nameUse.put(v, n); }
-}
-
 fn noteUse(ref checker.Checker c, int s) {
     c.syUsed[s] = true;
     if c.cur < 0 || c.syKind[s] != checker.S_VAR { return; }
@@ -971,7 +953,6 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     let sk = c.syKind[s];
     if sk == checker.S_VAR {
         noteUse(ref c, s);
-        countUse(ref c, s, v);
         if c.sySlice[s] >= 0 { cstmt.sliceUsed(ref c, s, v); }
         if reduceInnerOuter(c, s) {
             // the outer reduce var is not visible inside the body
