@@ -128,6 +128,31 @@ fn count(List<str> xs) : int {
 }
 ";
 
+// The job pool's workers allocate, the main thread frees what they made
+// and allocates more, round after round: the main thread's new segments
+// give back the idle workers' emptied pages, and the blocks still out
+// keep their contents.
+const ALLOC_XFREE = r"fn main() {
+    var kept = List<str>();
+    var total = 0;
+    for round in 0..6 {
+        var work = List<List<str>>();
+        for i in 0..32 { ref work.push(List<str>()); }
+        parallel for l in ref work {
+            for k in 0..4000 { ref l.push(`worker {k} of a list made on a pool thread`); }
+        }
+        // one block of each list stays out
+        ref kept.push(work[round % 32][round]);
+        work = List<List<str>>();
+        var mine = List<str>();
+        for k in 0..60000 { ref mine.push(`main {k} of a list made on the main thread`); }
+        for s in mine { total += s.len; }
+    }
+    for s in kept { total += s.len; }
+    print(`{kept.len()} {total} {kept[5]}`);
+}
+";
+
 const ALLOC_OWN = r"@allocator
 struct Counting {
     fn alloc(int size) : *u8 unsafe {
@@ -205,6 +230,12 @@ fn testAllocatorOption(ref rt.Ctx c, ref rt.T t) {
         if c.interp && !fl.contains("--interp") { continue; }
         let r = rt.bicRun(c, dir, fl.split(" "), f, [], []);
         if !r.ok() || r.out != "7890\n" { ref t.errorf("[{fl}]: {r.status()}\n{r.out}"); }
+    }
+    let xf = "{dir}/xfree.bi";
+    if !rt.writeText(ref t, xf, src(ALLOC_XFREE)) { return; }
+    if !c.interp {
+        let r = rt.bicRun(c, dir, ["--allocator=bismuth"], xf, [], []);
+        if !r.ok() || r.out != "6 15773580 worker 5 of a list made on a pool thread\n" { ref t.errorf("cross-thread frees with --allocator=bismuth: {r.status()}\n{r.out}"); }
     }
     let own = "{dir}/own.bi";
     if !rt.writeText(ref t, own, src(ALLOC_OWN)) { return; }
