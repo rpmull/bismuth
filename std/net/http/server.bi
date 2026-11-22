@@ -649,12 +649,9 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
             written: false, broken: false, streamed: streamed, body: body, date: sp[0].sendDate,
         });
         req.conn = conn;
-        var panicked = false;
-        let resp = sp[0].catchPanics ? dispatchCaught(sp, req, m, ref panicked) : sp[0].dispatch(req, m);
+        let resp = sp[0].catchPanics ? dispatchCaught(sp, mem.addr(s), mem.addr(req), m) : sp[0].dispatch(req, m);
         let st = conn.st;
         if st[0].broken { return; }
-        // what a panicking handler left of a response cannot be trusted
-        if panicked { closeAfter = true; }
         // a handler may end the connection with Connection: close
         closeAfter = st[0].closeAfter || hasToken(resp.fields.get("connection"), "close");
         // a body the handler left unread: drained below if it is short,
@@ -683,24 +680,44 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
     }
 }
 
-// dispatchCaught runs the middleware and handler on a task of their own
-// that catches panics (core.catchPanics): one that panics is reported to
-// onPanic and answered with 500, and the server goes on.
-fn dispatchCaught(*Server sp, Request req, view RouteMatch m, ref bool panicked) : Response unsafe {
-    let t = spawn dispatchTask(sp, req, m);
-    t.wait();
-    let msg = t.panicked();
-    if msg != null {
-        panicked = true;
-        sp[0].onPanic(req, msg);
-        return sp[0].panicResponse(req);
-    }
-    await t
+// dispatchCaught runs the middleware and handler on the connection's own
+// task, catching a panic there (core.panicHookSet): connPanicked reports it
+// to onPanic, answers with panicResponse and ends the connection, and the
+// server goes on. A task of their own for each request cost about a fifth
+// of a small request's time (#402).
+fn dispatchCaught(*Server sp, *net.Stream s, *Request req, view RouteMatch m) : Response unsafe {
+    var ctx = PanicCtx { sp: sp, s: s, req: req };
+    let was = core.panicHookSet(connPanicked, mem.cast<u8>(mem.addr(ctx)));
+    let resp = sp[0].dispatch(req[0], m);
+    core.panicHookClear(was);
+    resp
 }
 
-async fn dispatchTask(*Server sp, Request req, RouteMatch m) : Response unsafe {
-    core.catchPanics();
-    sp[0].dispatch(req, m)
+// PanicCtx is what connPanicked needs of the request being dispatched:
+// serveConn's locals, alive while the hook runs above the panicked frames.
+struct PanicCtx {
+    *Server sp;
+    *net.Stream s;
+    *Request req;
+}
+
+// connPanicked answers a request whose handler panicked, unless the
+// handler had begun its own response, and ends the connection: what the
+// handler left (a body half read, a stream half written) cannot be trusted.
+// The task then ends, without the defers and drops of its frames, so the
+// connection is closed here.
+fn connPanicked(*u8 arg, str msg) unsafe {
+    let c = mem.cast<PanicCtx>(arg);
+    let sp = c[0].sp;
+    let req = c[0].req[0];
+    let s = c[0].s[0];
+    sp[0].onPanic(req, msg);
+    let conn = req.conn;
+    let answer = conn == null || (!conn.st[0].written && !conn.st[0].broken);
+    if answer && (await writeResponse(s, sp[0].panicResponse(req), req.method == "HEAD", true, sp[0].sendDate)).isOk() {
+        await lingerClose(s);
+    }
+    s.close();
 }
 
 // refuse answers a request the server will not serve, and ends the

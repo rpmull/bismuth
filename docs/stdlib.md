@@ -1621,16 +1621,16 @@ request (206 with `Content-Range`, 416 past the end; several ranges get
 the whole file), `index.html` for a directory, and 404 for paths with
 `..`; the file goes out in 64 KiB pieces.
 
-**Panics in handlers**: each request's middleware and handler run on a
-task of their own that catches panics (`core.catchPanics`): a handler
-that panics is answered with 500 and its connection closed, the panic is
+**Panics in handlers**: a request's middleware and handler run on the
+connection's task, which catches a panic of theirs (`core.panicHookSet`,
+the panic hook form of `core.catchPanics`, with no task per request): a
+handler that panics is answered with 500 and its connection closed, the panic is
 reported to `Server.onPanic` (`fn(Request, str)`, by default a line on
 stderr), the answer is `Server.panicResponse(req)` (by default 500
 `internal server error`), and the server goes on serving. Defers and drops pending in the
 panicking handler do not run, and a `Mutex` it held stays locked, so
 handlers should still return errors as responses where they can.
-`catchPanics: false` runs handlers on the connection's task, where a
-panic ends the program.
+With `catchPanics: false` a panic in a handler ends the program.
 
 **HTTP client**: `http.open(req)` (and `Client.open`) returns once the
 response's head has arrived; `resp.reader()` reads the body as it comes,
