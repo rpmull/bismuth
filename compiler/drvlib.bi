@@ -92,7 +92,14 @@ fn valueFlag(view str n) : bool {
 // -x and --x, values as -x v or -x=v, stopping at the first non-flag or
 // "--"; -O2 is -O=2. A bad flag stops it with the error in err (Go's
 // fs.Parse error); -h and --help set help.
-fn parseFlags(view List<str> argv, ref str err) : Flags {
+fn parseFlags(view List<str> argv, ref str err) : Flags { parseFlagsIn(argv, false, ref err) }
+
+// parseFlagsAnywhere is parseFlags reading flags before and after the
+// arguments (bic check file.bi --target windows), up to "--"; for the
+// commands whose arguments after the file are not the program's.
+fn parseFlagsAnywhere(view List<str> argv, ref str err) : Flags { parseFlagsIn(argv, true, ref err) }
+
+fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
     err = "";
     var fl = newFlags();
     var i = 0;
@@ -102,7 +109,12 @@ fn parseFlags(view List<str> argv, ref str err) : Flags {
             i += 1;
             break;
         }
-        if !a.startsWith("-") || a == "-" { break; }
+        if !a.startsWith("-") || a == "-" {
+            if !anywhere { break; }
+            ref fl.args.push(a);
+            i += 1;
+            continue;
+        }
         var name = if a.startsWith("--") { a.sub(2, a.len()) } else { a.sub(1, a.len()) };
         var val = "";
         var hasVal = false;

@@ -112,6 +112,9 @@ bic fmt -w .                # format every .bi file under .
 bic lsp                     # language server on stdio (same as bils)
 ```
 
+Flags go before or after the file (`bic check game.bi --target windows`),
+except with `bic run`, where what follows the file is the program's.
+
 `bic` compiles straight to a native executable for the machine it runs
 on, or for another with `--target`: ELF on Linux, PE (`.exe`) on Windows,
 Mach-O on macOS (x86-64, which Apple Silicon Macs run through Rosetta 2).
@@ -134,11 +137,13 @@ for a debugger (`-Og -g`). `--release` is the same as the default, because
 `-O3` measured no faster. The measurements and the reasoning are in
 [docs/compiler.md](docs/compiler.md#optimization-levels-and-build-profiles).
 
-On the nine benchmarks in [`bench/`](bench/) (recursion, a sieve, n-body
-vector math, mandelbrot, sorting, hash maps, string building, allocation,
-virtual calls), the default build, checks included, runs level with or ahead of `gcc -O2` on eight and
-ahead of `rustc -C opt-level=3` on five; `bench/run.sh` reproduces the
-table in [docs/compiler.md](docs/compiler.md#performance). Lambdas passed
+On the ten benchmarks in [`bench/`](bench/) measured on the mesh's runner
+(recursion, a sieve, n-body vector math, mandelbrot, sorting, hash maps,
+string building, allocation, virtual calls, SHA-256), the default build,
+checks included, runs level with or ahead of `gcc -O2` on nine and ahead
+of `rustc -C opt-level=3` on six, level on two more; `bench/run.sh`
+reproduces the table in [docs/compiler.md](docs/compiler.md#performance),
+which also has the float-heavy benchmarks added since. Lambdas passed
 to library code are specialized and inlined as Rust's closures are, and
 reference counts stay non-atomic until a program starts a second thread.
 Tasks run M:N on a few threads, as goroutines do, so a server can keep a

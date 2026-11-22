@@ -109,7 +109,7 @@ bic shader game.bi                      # every stage, into the current director
 bic shader -o shaders --entry waterVs game.bi   # one stage, into shaders/
 ```
 
-Flags go before the file. `bic shader` writes each stage as `<fn>.bishader`, a package that
+Flags go before or after the file. `bic shader` writes each stage as `<fn>.bishader`, a package that
 `gfx.loadShader(path)` reads at run time (for mods, tools and shaders the
 program wasn't built with), and as `<fn>.spv`, `<fn>.metal` and
 `<fn>.hlsl` for tools such as `spirv-val`, RenderDoc or Xcode, with

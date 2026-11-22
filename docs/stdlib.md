@@ -117,9 +117,9 @@ iteration) return copies. Changing a collection while iterating it is not
 allowed. `==` on two of these collections compares their storage; use
 `equals` to compare elements. (`==` on List and Map compares elements:
 a List's in order, a Map's entries in any order.) They live outside the
-prelude to keep programs that don't use them compiling fast. A file named
-`collections.bi` beside your program shadows this module, as it would any
-std module.
+prelude to keep programs that don't use them compiling fast. Names under
+`std` are reserved, so a `collections.bi` beside your program is a module
+of its own (`import collections;`) and never shadows this one.
 
 | Type | What | Methods |
 |---|---|---|
@@ -571,8 +571,15 @@ and `Scene.skin(mesh, node, pose)` give the matrices to draw a skinned,
 animated mesh.
 
 **Post-processing** runs the steps set in `Steps`, in Assimp's order, from
-`load` or later with `process(ref scene, steps)`; each is also a function
-of its own (`model.triangulate(ref scene)`):
+`load` or later with `process(ref scene, steps)`. Most are also a function
+of their own (`model.triangulate(ref scene)`) that takes the step's
+settings as arguments (`model.optimizeGraph(ref scene, keepNodes)`,
+`model.removeRedundantMaterials(ref scene, keepMaterials)`,
+`model.genSmoothNormals(ref scene, smoothAngle)`); `splitLargeMeshes` is
+two, `splitLargeMeshesByFaces(ref scene, limit)` and
+`splitLargeMeshesByVertices(ref scene, limit)`, `forceGenNormals` is
+`genNormals(ref scene, true)`, and `dropNormals` and `genBoundingBoxes`
+are steps only:
 
 | Step | Does |
 |---|---|
