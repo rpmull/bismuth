@@ -82,7 +82,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`write(chunk) : List<u8> ! DecodeError`, `finish`, `done`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
@@ -459,7 +459,9 @@ let crc = deflate.crc32(data);
 - **Streams**: `Inflater.new(format)` takes input a chunk at a time
   (`write(chunk)` returns the bytes decoded so far), keeping the 32 KiB
   window and any partial input; `finish()` is `TooShort` unless the stream
-  ended. `Deflater.new(format, level)` returns compressed bytes from
+  ended. Bytes after the end are `BadData` (except another gzip member);
+  `Inflater.new(format, true)` stops at the end instead and keeps them for
+  `rest()`, as RFC 7692's trailer after a final block needs. `Deflater.new(format, level)` returns compressed bytes from
   `write` as blocks fill and the rest, with the trailer, from `finish()`.
   Its output is the one-shot output for the same input whatever the chunks.
 - **Speed**: decoding uses table lookups (10 bits for literals and

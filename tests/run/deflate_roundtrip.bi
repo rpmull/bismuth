@@ -99,4 +99,23 @@ fn main() {
     let part = zlib.compress(text);
     let first = (ref cut.write(part.asSlice().sub(0, part.len / 2).toList())).expect("half");
     print("half a stream: output so far {first.len > 0}, finish {ref cut.finish()}");
+
+    // bytes after a final block: an error by default, kept with keepRest
+    // (RFC 7692's 00 00 ff ff after a BFINAL block)
+    var tail = deflate.compress(hello);
+    for b in [0, 0, 255, 255] { ref tail.push(u8(b)); }
+    var strict = deflate.Inflater.new(deflate.Format.Raw);
+    print("trailer, strict: {(ref strict.write(tail)).isErr()}");
+    var keep = deflate.Inflater.new(deflate.Format.Raw, true);
+    let kout = (ref keep.write(tail)).expect("keepRest");
+    print("trailer, kept: {same(kout, hello)} done {keep.done()} finish {ref keep.finish()} rest {ref keep.rest()}");
+    // the same a byte at a time, and more input after the end
+    var slow = deflate.Inflater.new(deflate.Format.Raw, true);
+    var sout = List<u8>();
+    for b in tail { ref sout.append((ref slow.write([b])).expect("byte")); }
+    (ref slow.write([7])).expect("after end");
+    print("trailer, byte by byte: {same(sout, hello)} rest {ref slow.rest()} then {ref slow.rest()}");
+    var zk = deflate.Inflater.new(deflate.Format.Zlib, true);
+    let zout = (ref zk.write(two)).expect("two zlib, keepRest");
+    print("two zlib streams, keepRest: first {same(zout, hello)} rest {(ref zk.rest()).len * 2 == two.len}");
 }

@@ -178,6 +178,12 @@ fn checkTrailer(Format format, *u8 src, int n, *u8 data, int len, u32 check, int
 //
 // It keeps the last 32 KiB of output (the window) and any input it could
 // not use yet.
+//
+// Bytes after the end of the stream are an error, except further gzip
+// members. With keepRest the Inflater instead stops at the end of the
+// first stream (or gzip member) and keeps what follows for the caller,
+// which rest() hands back; RFC 7692 messages, which may end in a final
+// block followed by the 00 00 ff ff the receiver appends, need that.
 struct Inflater {
     priv Format format;
     priv Inflate core;
@@ -186,11 +192,12 @@ struct Inflater {
     priv Buf win;              // recent output, the window for matches
     priv u32 check = 0;
     priv int size = 0;
+    priv bool keepRest = false;
 }
 
 impl Inflater {
-    fn new(Format format = Format.Raw) : Inflater {
-        Inflater { format: format, core: Inflate.new(), pending: Buf.new(), win: Buf.new() }
+    fn new(Format format = Format.Raw, bool keepRest = false) : Inflater {
+        Inflater { format: format, core: Inflate.new(), pending: Buf.new(), win: Buf.new(), keepRest: keepRest }
     }
 
     // done reports whether the stream has ended.
@@ -238,8 +245,8 @@ impl Inflater {
                 pos += t;
                 self.stage = 3;
             }
-            // ended: only another gzip member may follow
-            if pos == n { break; }
+            // ended: only another gzip member may follow, unless the rest is kept
+            if pos == n || self.keepRest { break; }
             if self.format != Format.Gzip || src[pos] != 0x1f { return DecodeError.BadData; }
             if n - pos < 2 { break; }
             if src[pos + 1] != 0x8b { return DecodeError.BadData; }
@@ -252,10 +259,18 @@ impl Inflater {
         out
     }
 
-    // finish checks that the stream ended with the input given so far.
+    // finish checks that the stream ended with the input given so far
+    // (and, without keepRest, that nothing followed it).
     fn finish(ref self) : void ! DecodeError {
         if self.stage != 3 { return DecodeError.TooShort; }
-        if self.pending.len() > 0 { return DecodeError.BadData; }
+        if self.pending.len() > 0 && !self.keepRest { return DecodeError.BadData; }
+    }
+
+    // rest takes the input given after the end of the stream, with
+    // keepRest; it is empty until the stream has ended.
+    fn rest(ref self) : List<u8> unsafe {
+        if self.stage != 3 { return List<u8>(); }
+        ref self.pending.take()
     }
 }
 
