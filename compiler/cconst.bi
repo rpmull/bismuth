@@ -145,12 +145,21 @@ fn constEval(ref checker.Checker c, int e) : int {
             let cv = cexpr.builtinTypeConst(ref c, e);
             if cv >= 0 { return cv; }
         }
+        if mk == checker.MK_PROP { return unitConst(ref c, e); }
         return -1;
     }
     if k == ast.N_UNARY {
         let x = constEval(ref c, c.tr.b[e]);
         if x < 0 { return -1; }
         let op = c.tr.a[e];
+        if c.cvKind[x] == checker.CV_AGG {
+            if op == lexer.P_MINUS && e < c.nT.len() && isCoreUnitType(c, c.nT[e]) {
+                let v = ref c.newConst(checker.CV_AGG);
+                c.cvX[v] = e;
+                return v;
+            }
+            return -1;
+        }
         if op == lexer.P_MINUS {
             if c.cvKind[x] == checker.CV_INT {
                 let v = ref c.constInt(-c.cvI[x], false);
@@ -170,7 +179,17 @@ fn constEval(ref checker.Checker c, int e) : int {
     if k == ast.N_BINARY {
         let l = constEval(ref c, c.tr.b[e]);
         let r = constEval(ref c, c.tr.c[e]);
-        if l < 0 || r < 0 || c.cvKind[l] == checker.CV_AGG || c.cvKind[r] == checker.CV_AGG { return -1; }
+        if l < 0 || r < 0 { return -1; }
+        if c.cvKind[l] == checker.CV_AGG || c.cvKind[r] == checker.CV_AGG {
+            // 250.ms * 4, 1.s + 500.ms: core's unit types are folded by
+            // lowering the whole expression where the constant is used
+            if e < c.nT.len() && isCoreUnitType(c, c.nT[e]) {
+                let v = ref c.newConst(checker.CV_AGG);
+                c.cvX[v] = e;
+                return v;
+            }
+            return -1;
+        }
         // u64 operands too large for int are held as negative ints (cvU):
         // they divide, compare and shift right as unsigned, as at run time
         let lU64 = isU64(c, c.nT[c.tr.b[e]]);
@@ -204,6 +223,47 @@ fn constEval(ref checker.Checker c, int e) : int {
         }
     }
     -1
+}
+
+// unitConst folds a unit property of a constant number, std.core's
+// 4.kb, 4.mb, 1.gb (ints) and 10.s, 250.ms, 90.deg (Duration, Angle:
+// lowered as the expression itself where the constant is used). -1 for
+// any other property.
+fn unitConst(ref checker.Checker c, int e) : int {
+    let fi = c.nInst[e];
+    if fi < 0 { return -1; }
+    let fd = c.fiDecl[fi];
+    let m = c.modOf(fd);
+    if m < 0 || c.mName[m] != "std.core" { return -1; }
+    let x = constEval(ref c, c.tr.a[e]);
+    if x < 0 { return -1; }
+    let xk = c.cvKind[x];
+    if xk != checker.CV_INT && xk != checker.CV_FLOAT { return -1; }
+    let name = c.tr.s[e];
+    if xk == checker.CV_INT && !c.cvU[x] {
+        var mul = 0;
+        if name == "kb" { mul = 1024; }
+        if name == "mb" { mul = 1024 * 1024; }
+        if name == "gb" { mul = 1024 * 1024 * 1024; }
+        if mul > 0 { return ref c.constInt(c.cvI[x] * mul, false); }
+    }
+    if isCoreUnitType(c, c.fiRet[fi]) {
+        let v = ref c.newConst(checker.CV_AGG);
+        c.cvX[v] = e;
+        return v;
+    }
+    -1
+}
+
+// isCoreUnitType reports whether t is std.core's Duration or Angle, whose
+// unit properties and operators are pure and so fold into constants.
+fn isCoreUnitType(view checker.Checker c, int t) : bool {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return false; }
+    let si = c.ty.info[t];
+    let m = c.ty.sMod[si];
+    if m < 0 || c.mName[m] != "std.core" { return false; }
+    let n = c.typeStr(t);
+    n == "Duration" || n == "Angle"
 }
 
 // wrapTo wraps the integer constant v, the value of the arithmetic node
