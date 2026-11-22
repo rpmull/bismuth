@@ -384,11 +384,13 @@ fn checkLet(ref checker.Checker c, int v) {
     ref c.lintName(v, name, "var");
     // remembered for cexpr.escapeCheck: returning this local returns the
     // lambda, or what holds one (a task spawned with it, a value a call or
-    // literal built around it)
+    // literal built around it, another local holding one, or a block, if,
+    // ternary or match that gives one)
     let lx = cnarrow.unparen(c, x);
     if lx >= 0 {
         let lk = c.tr.kind[lx];
-        if lk == ast.N_LAMBDA || lk == ast.N_SPAWN || lk == ast.N_CALL || lk == ast.N_STRUCTLIT || lk == ast.N_LISTLIT || lk == ast.N_TUPLE {
+        if lk == ast.N_LAMBDA || lk == ast.N_SPAWN || lk == ast.N_CALL || lk == ast.N_STRUCTLIT || lk == ast.N_LISTLIT || lk == ast.N_TUPLE ||
+            lk == ast.N_NAME || lk == ast.N_BLOCK || lk == ast.N_IF || lk == ast.N_TERNARY || lk == ast.N_MATCH {
             stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1);
         }
     }
