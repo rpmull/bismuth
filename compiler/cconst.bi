@@ -111,7 +111,7 @@ fn constEval(ref checker.Checker c, int e) : int {
     if k == ast.N_STRUCTLIT {
         let st = c.nRef[e];
         if st < 0 || c.ty.kind[st] != types.T_STRUCT || c.tr.f[e] == 1 { return -1; }
-        if c.nL1n[e] == 0 && c.ty.sFields[c.ty.info[st]].len() > 0 { return -1; }
+        if c.lCount(e, 0) == 0 && c.ty.sFields[c.ty.info[st]].len() > 0 { return -1; }
         for f in c.l1(e) {
             if f < 0 { return -1; }
             if constEval(ref c, f) < 0 { return -1; }

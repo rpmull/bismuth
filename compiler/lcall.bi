@@ -373,14 +373,7 @@ fn cloneNode(ref lower.Lower L, int n) : int {
     L.c.nMode[c] = L.c.nMode[n];
     L.c.nStr[c] = L.c.nStr[n];
     L.c.nFlags[c] = L.c.nFlags[n];
-    L.c.nL1[c] = L.c.nL1[n];
-    L.c.nL1n[c] = L.c.nL1n[n];
-    L.c.nL2[c] = L.c.nL2[n];
-    L.c.nL2n[c] = L.c.nL2n[n];
-    L.c.nL3[c] = L.c.nL3[n];
-    L.c.nL3n[c] = L.c.nL3n[n];
-    L.c.nL4[c] = L.c.nL4[n];
-    L.c.nL4n[c] = L.c.nL4n[n];
+    ref L.c.copyLists(c, n);
     c
 }
 
