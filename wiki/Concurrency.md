@@ -240,7 +240,10 @@ Use a `Mutex<T>` for state that changes. See
 - Tasks run M:N, as goroutines do: worker threads (one per core) take tasks
   from their own run queues, stealing from each other when idle. Sockets
   wait in one poller per process (epoll on Linux, kqueue on macOS, the AFD
-  driver and an I/O completion port on Windows). `parallel for` jobs run
+  driver and an I/O completion port on Windows), watched by an idle worker
+  when there is one and otherwise looked at by the monitor thread every
+  100 us, so a ready socket's task wakes within a fraction of a
+  millisecond even when every worker is busy. `parallel for` jobs run
   on a pool with one worker per core.
 - Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for

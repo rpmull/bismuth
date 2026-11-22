@@ -1,4 +1,4 @@
-// Raw UDP datagrams (net.udpBind, sendTo, recvFrom), address formatting
+// Raw UDP datagrams (net.udpBind, sendTo, recvFrom, recvInto), address formatting
 // (IPv4 and RFC 5952 IPv6) and name lookups that need no network.
 import std.net;
 
@@ -35,6 +35,20 @@ fn main() : void ! net.NetError {
     await a.sendTo(big, net.resolveAddr("127.0.0.1:{a.port()}")?)?;
     let mine = await a.recvFrom(5.s)?;
     print("to itself: {mine.data.len} bytes");
+    // recvInto reuses one list: its storage stays put across datagrams
+    var buf = List<u8>();
+    ref buf.push(99);
+    let toA = net.resolveAddr("127.0.0.1:{a.port()}")?;
+    await a.sendTo(big, toA)?;
+    let from1 = await a.recvInto(ref buf, 5.s)?;
+    let fromA = from1.port() == a.port();
+    let p1 = buf.asSlice().data();
+    let first = buf.len;
+    let List<u8> small = [7, 8, 9];
+    await a.sendTo(small, toA)?;
+    let from2 = await a.recvInto(ref buf, 5.s)?;
+    let same = p1 == buf.asSlice().data();
+    print("into: {first} bytes then {buf} from a {fromA && from2.port() == a.port()}, one buffer {same}");
     let la = a.localAddr()?;
     print("local {la.ip()} v6 {la.isV6()}");
     a.close();

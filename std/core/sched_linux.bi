@@ -4,7 +4,7 @@
 
 extern c fn epoll_create1(i32 flags) : i32;
 extern c fn epoll_ctl(i32 epfd, i32 op, i32 fd, *u8 ev) : i32;
-extern c fn epoll_wait(i32 epfd, *u8 evs, i32 n, i32 timeout) : i32;
+@cname("syscall") extern c fn rtSyscall(int nr, int a, int b, int c, int d, int e, int f) : int;
 extern c fn eventfd(u32 initval, i32 flags) : i32;
 @cname("read") extern c fn rtRead(i32 fd, *u8 buf, int n) : int;
 @cname("write") extern c fn rtWrite(i32 fd, *u8 buf, int n) : int;
@@ -31,6 +31,12 @@ struct PollState {
     int evSize;     // sizeof(struct epoll_event): 12 on x86-64 (packed), 16 on arm64
     *u8 evs;
     int woken;      // atomic: a wake is pending in wakeFd
+    // SYS_epoll_pwait and SYS_ppoll for the machine: the poller's waits
+    // and pollNow's looks go through syscall(), not libc's epoll_wait and
+    // poll, which are thread-cancellation points (two atomic operations
+    // around each call; Bismuth never cancels threads)
+    int nrEpollPwait;
+    int nrPpoll;
 }
 
 fn pollState() : *PollState unsafe { core.static<PollState>("rt.pollstate") }
@@ -44,7 +50,10 @@ fn pollInit() unsafe {
     let u = calloc(1, 512);
     rtUname(u);
     let m = mem.offset(u, 260);
-    ps[0].evSize = m[0] == u8(120) && m[1] == u8(56) && m[2] == u8(54) ? 12 : 16; // "x86"
+    let x86 = m[0] == u8(120) && m[1] == u8(56) && m[2] == u8(54); // "x86"
+    ps[0].evSize = x86 ? 12 : 16;
+    ps[0].nrEpollPwait = x86 ? 281 : 22;
+    ps[0].nrPpoll = x86 ? 271 : 73;
     free(u);
     ps[0].evs = calloc(RT_EVENTS, 16);
     var [2]int ev;
@@ -81,7 +90,8 @@ fn pollWait(int timeoutNs) unsafe {
     var ms = -1;
     if timeoutNs >= 0 { ms = (timeoutNs + 999999) / 1000000; }
     if ms > 2147483647 { ms = 2147483647; }
-    let n = epoll_wait(ps[0].ep, ps[0].evs, i32(RT_EVENTS), i32.wrap(ms));
+    // epoll_pwait with no signal mask is epoll_wait (arm64 has only the former)
+    let n = i32.wrap(rtSyscall(ps[0].nrEpollPwait, int(ps[0].ep), ptrBits(ps[0].evs), RT_EVENTS, ms, 0, 8));
     var i = 0;
     while i < int(n) {
         let e = mem.offset(ps[0].evs, i * ps[0].evSize);
@@ -105,4 +115,13 @@ fn pollWake() unsafe {
     if !core.atomicCas(mem.addr(ps[0].woken), 0, 1) { return; }
     var int one = 1;
     rtWrite(ps[0].wakeFd, mem.cast<u8>(mem.addr(one)), 8);
+}
+
+// pollNowRaw: one poll of the pollfd at p with no wait, as ppoll with a
+// zero timeout (arm64 has no poll)
+fn pollNowRaw(*u8 p) : bool unsafe {
+    var [2]int ts;
+    ts[0] = 0;
+    ts[1] = 0;
+    rtSyscall(pollState()[0].nrPpoll, ptrBits(p), 1, ptrBits(mem.cast<u8>(mem.addr(ts))), 0, 8, 0) > 0
 }

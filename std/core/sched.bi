@@ -25,6 +25,8 @@ const RT_RQ = 256;              // a worker's run queue, in fibers
 const RT_STACK = 1048576;       // a fiber's reserved stack
 const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
+const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
+const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -76,6 +78,7 @@ struct Worker {
     int rng;
     *Fiber cache;     // idle fibers kept by this worker (no lock)
     int ncache;
+    *u8 scratch;      // scratch64k's buffer, allocated on first use
 }
 
 struct Sched {
@@ -91,6 +94,11 @@ struct Sched {
     int nblocked;     // atomic
     int nspinning;    // atomic
     int polling;      // atomic: a worker waits in the poller
+    int pollBlocked;  // atomic: 1 while that worker is blocked there (idleWait), not just looking
+    int ioWaiters;    // atomic: tasks parked until a descriptor is ready
+    int lastPoll;     // atomic: when a worker last left the poller, ns
+    Sync mon;         // the monitor's long sleep, cut short by pollerLeft
+    int monLong;      // atomic: 1 while the monitor sleeps its long tick on mon
     int pollUntil;    // atomic: its deadline (0: none)
     Sync idle;
     int wakes;        // guarded by idle: wake-ups for parked workers
@@ -170,6 +178,7 @@ fn schedStart() unsafe {
     }
     if !tlsReady() { tlsInit(); }
     s[0].idle = syncNew();
+    s[0].mon = syncNew();
     s[0].workers = mem.cast<int>(calloc(RT_MAXW, 8));
     s[0].target = cpuCount();
     if s[0].target > RT_MAXW / 2 { s[0].target = RT_MAXW / 2; }
@@ -264,18 +273,27 @@ fn rqLen(*Worker w) : int unsafe {
 }
 
 // rqSteal takes half of v's queue into w's (w's is empty) and returns one
-// of them to run.
-fn rqSteal(*Worker w, *Worker v) : *Fiber unsafe {
+// of them to run; with next, also a fiber waiting in v's runnext.
+fn rqSteal(*Worker w, *Worker v, bool next) : *Fiber unsafe {
     loop {
         let h = core.atomicLoad(mem.addr(v[0].rqHead));
         let t = core.atomicLoad(mem.addr(v[0].rqTail));
         let n = t - h;
         if n <= 0 {
-            // a woken fiber waiting in runnext, when v is busy with another
+            // a woken fiber waiting in runnext while v runs another: taken
+            // when v was handed off, or when v is still on the same fiber
+            // after RT_RUNNEXT_NS (it would otherwise wait for v's fiber to
+            // park, or for the monitor's handoff 10 ms later)
             let nx = core.atomicLoad(mem.addr(v[0].runnext));
-            if nx != 0 && core.atomicLoad(mem.addr(v[0].handoff)) != 0 && core.atomicCas(mem.addr(v[0].runnext), nx, 0) {
-                return bitsFiber(nx);
+            if nx == 0 { return mem.null<Fiber>(); }
+            if core.atomicLoad(mem.addr(v[0].handoff)) == 0 {
+                if !next { return mem.null<Fiber>(); }
+                let tick = core.atomicLoad(mem.addr(v[0].tick));
+                let until = nowNanos() + RT_RUNNEXT_NS;
+                while nowNanos() < until {}
+                if core.atomicLoad(mem.addr(v[0].tick)) != tick { return mem.null<Fiber>(); }
             }
+            if core.atomicCas(mem.addr(v[0].runnext), nx, 0) { return bitsFiber(nx); }
             return mem.null<Fiber>();
         }
         let take = n - n / 2;
@@ -494,7 +512,9 @@ fn stealWork(*Worker w) : *Fiber unsafe {
         while i < n {
             let v = workerAt((start + i) % n);
             if !mem.isNull(v) && v != w {
-                let f = rqSteal(w, v);
+                // runnext only in the last round, as Go does: v is likely to
+                // run it soon, and the look costs RT_RUNNEXT_NS
+                let f = rqSteal(w, v, round == 3);
                 if !mem.isNull(f) { return f; }
             }
             i += 1;
@@ -531,9 +551,18 @@ fn idleWait(*Worker w, bool poll) unsafe {
         }
         core.atomicStore(mem.addr(s[0].pollUntil), next);
         // sockets made ready put their fibers on this worker's queue
+        if timeout != 0 { core.atomicStore(mem.addr(s[0].pollBlocked), 1); }
         pollWait(timeout);
-        core.atomicStore(mem.addr(s[0].polling), 0);
+        core.atomicStore(mem.addr(s[0].pollBlocked), 0);
         core.atomicAdd(mem.addr(s[0].nidle), -1);
+        pollerLeft();
+        // tasks still wait and nobody polls now: a monitor in its long sleep
+        // would not look for up to 10 ms
+        if core.atomicLoad(mem.addr(s[0].monLong)) != 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0 {
+            syncLock(s[0].mon);
+            syncNotify(s[0].mon);
+            syncUnlock(s[0].mon);
+        }
         if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
         return;
     }
@@ -988,11 +1017,31 @@ fn runTimers() unsafe {
 fn monitorMain(*u8 arg) : *u8 unsafe {
     let s = sched();
     var delay = 1000000;
+    var fastUntil = 0;
     loop {
-        sleepRaw(delay);
+        if delay > RT_POLL_STALE_NS {
+            // a long sleep that a worker leaving the poller cuts short (see
+            // idleWait); a vacancy that began since the last look ends it now
+            syncLock(s[0].mon);
+            core.atomicStore(mem.addr(s[0].monLong), 1);
+            if core.atomicLoad(mem.addr(s[0].polling)) != 0 || core.atomicLoad(mem.addr(s[0].ioWaiters)) == 0 { syncWaitFor(s[0].mon, delay); }
+            core.atomicStore(mem.addr(s[0].monLong), 0);
+            syncUnlock(s[0].mon);
+        } else {
+            sleepRaw(delay);
+        }
         let now = nowNanos();
         var busy = false;
         if core.atomicLoad(mem.addr(s[0].polling)) == 0 { runTimers(); }
+        // tasks wait for descriptors and no worker is in the poller (each
+        // is running a task, or asleep after finding the poller taken by
+        // one that has since left it): look for ready ones here, so their
+        // tasks reach the global queue, and look again soon
+        let vacant = core.atomicLoad(mem.addr(s[0].polling)) == 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0;
+        if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+            pollWait(0);
+            pollerLeft();
+        }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         var i = 0;
         while i < n {
@@ -1015,7 +1064,10 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
-        delay = busy ? 1000000 : 10000000;
+        // after a vacancy, keep looking often for a while: vacancies come in
+        // runs under load, and each long sleep cut short costs a wake
+        if vacant { fastUntil = now + RT_HANDOFF_NS; }
+        delay = now < fastUntil ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
     }
 }
 
@@ -1224,7 +1276,10 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
     waitqPush(q, mem.addr(wt));
     pollArm(pd, write);
+    let iw = mem.addr(sched()[0].ioWaiters);
+    core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
+    core.atomicAdd(iw, -1);
     if wt.linked != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));
@@ -1276,9 +1331,11 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     }
     if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
     // the poller may hold an event it has not reported yet (no worker is
-    // in it): one look at the descriptor saves parking for it
+    // in it): one look at the descriptor saves parking for it. A worker
+    // blocked in the poller reports every event as it comes, so then the
+    // look (a system call) is skipped.
     spinUnlock(mem.addr(pd[0].lock));
-    if pollNow(pd[0].fd, write) { return WAKE_OK; }
+    if core.atomicLoad(mem.addr(sched()[0].pollBlocked)) == 0 && pollNow(pd[0].fd, write) { return WAKE_OK; }
     spinLock(mem.addr(pd[0].lock));
     if (write ? pd[0].wseq : pd[0].rseq) != seq || pd[0].registered == 0 {
         spinUnlock(mem.addr(pd[0].lock));
@@ -1291,7 +1348,10 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
     waitqPush(q, mem.addr(wt));
     pollArm(pd, write);
+    let iw = mem.addr(sched()[0].ioWaiters);
+    core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
+    core.atomicAdd(iw, -1);
     if wt.linked != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));
@@ -1308,6 +1368,25 @@ fn pollReadyNow(*Worker w) : *Fiber unsafe {
     if core.atomicLoad(mem.addr(sched()[0].started)) != 2 { return mem.null<Fiber>(); }
     if !core.atomicCas(mem.addr(s[0].polling), 0, 1) { return mem.null<Fiber>(); }
     pollWait(0);
-    core.atomicStore(mem.addr(s[0].polling), 0);
+    pollerLeft();
     rqGet(w)
+}
+
+// scratch64k is a 64 KiB buffer that belongs to the calling worker thread,
+// for a call that fills and empties it without yielding (std.net receives
+// a datagram into it, then copies it out); null outside a worker. It needs
+// no atomic operation, where a buffer per socket would.
+fn scratch64k() : *u8 unsafe {
+    let w = curWorker();
+    if mem.isNull(w) { return mem.null<u8>(); }
+    if mem.isNull(w[0].scratch) { w[0].scratch = malloc(65536); }
+    w[0].scratch
+}
+
+// pollerLeft ends a visit to the poller (the monitor polls once nobody
+// has for RT_POLL_STALE_NS while tasks wait).
+fn pollerLeft() unsafe {
+    let s = sched();
+    core.atomicStore(mem.addr(s[0].lastPoll), nowNanos());
+    core.atomicStore(mem.addr(s[0].polling), 0);
 }

@@ -319,8 +319,8 @@ fn relSendAll(*RelState st, i32 fd, view List<Addr> tos, view StrBuf body, int t
     }
     let deadline = core.nowNanos() + (timeoutMs > 0 ? timeoutMs : 5000) * 1000000;
     var rto = 25000000;
-    var [65536]u8 buf;
-    let bp = mem.cast<u8>(mem.addr(buf));
+    let bp = core.malloc(DGRAM_MAX);
+    defer core.free(bp);
     loop {
         var left = 0;
         for p in pend {
@@ -394,8 +394,9 @@ impl Conn {
 
     async fn recv<T>(view self) : T ! NetError unsafe {
         if !self.udp { return recvFrame<T>(self.fd, self.lz4); }
-        var [65536]u8 buf;
-        let bp = mem.cast<u8>(mem.addr(buf));
+        // not a zeroed 64 KiB array per call (#294)
+        let bp = core.malloc(DGRAM_MAX);
+        defer core.free(bp);
         loop {
             if !mem.isNull(self.rel) && self.rel[0].inbox.len > 0 {
                 let m = ref self.rel[0].inbox.remove(0);
@@ -523,8 +524,8 @@ impl Server {
                     }
                 }
                 if !waitReadable(self.fd, -1)? { continue; }
-                var [65536]u8 buf;
-                let bp = mem.cast<u8>(mem.addr(buf));
+                let bp = core.malloc(DGRAM_MAX);
+                defer core.free(bp);
                 var raw = emptyAddr();
                 raw.len = 128;
                 let n = c_recvfrom(self.fd, bp, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
@@ -1058,6 +1059,9 @@ fn boxFinish(*SockBox b) unsafe {
     }
     c_close(i32.wrap(fd));
 }
+
+// The largest datagram a receive takes whole.
+const DGRAM_MAX = 65536;
 
 fn boxRetain(*SockBox b) unsafe { core.atomicAdd(mem.addr(b[0].rc), 1); }
 
@@ -1627,10 +1631,6 @@ impl UdpSocket {
 
     // recvFrom waits for the next datagram, at most timeout (0.s: forever).
     async fn recvFrom(view self, Duration timeout = 0.s) : Datagram ! NetError unsafe {
-        // received straight into the list's own room: a [65536]u8 local is
-        // zeroed on every call, which cost more than the system call
-        var data = List<u8>.withCapacity(65536);
-        let p = data.asSlice().data();
         let fd = boxEnter(self.b);
         if fd < 0 { return NetError.Closed; }
         defer boxLeave(self.b);
@@ -1638,17 +1638,60 @@ impl UdpSocket {
             var raw = emptyAddr();
             raw.len = 128;
             let seq = boxSeq(self.b, fd, false);
-            let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            // the worker's scratch buffer (nothing between the receive and
+            // the copy yields, and no atomic operation takes it), taken
+            // after any wait since the task may have moved threads; outside
+            // a worker, one of its own. Not a zeroed 64 KiB array (#294).
+            var p = core.scratch64k();
+            let own = mem.isNull(p);
+            if own { p = core.malloc(DGRAM_MAX); }
+            let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            let err = sockErr();
             if n >= 0 {
-                // the list now holds n bytes; give back the rest of its room
-                mem.write(mem.addr(data), 0, List<u8>.fromRaw(p, n, 65536));
-                ref data.shrinkToFit();
-                return Datagram { data: mem.take(data), from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
+                var data = List<u8>();
+                appendBytes(ref data, p, n);
+                if own { core.free(p); }
+                return Datagram { data: data, from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
             }
-            if !errWouldBlock(sockErr()) {
+            if own { core.free(p); }
+            if !errWouldBlock(err) {
                 // Windows reports an ICMP port unreachable for an earlier
                 // sendTo as WSAECONNRESET here; that datagram is gone, wait on
-                if sockErr() == 10054 { continue; }
+                if err == 10054 { continue; }
+                if boxFd(self.b) < 0 { return NetError.Closed; }
+                return NetError.Io("recvfrom failed");
+            }
+            boxWaitSeq(self.b, fd, false, seq, timeoutNs(timeout))?;
+        }
+    }
+
+    // recvInto waits for the next datagram, at most timeout (0.s: forever),
+    // puts it in buf in place of what buf held and returns its sender. buf's
+    // storage is reused (it grows once to 64 KiB, the largest datagram), so
+    // a loop that keeps one buf allocates nothing per datagram, where
+    // recvFrom returns a new list each time.
+    async fn recvInto(view self, ref List<u8> buf, Duration timeout = 0.s) : Addr ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        if buf.capacity() < DGRAM_MAX { ref buf.reserve(DGRAM_MAX - buf.len); }
+        let p = buf.asSlice().data();
+        let cap = buf.capacity();
+        loop {
+            var raw = emptyAddr();
+            raw.len = 128;
+            let seq = boxSeq(self.b, fd, false);
+            let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            let err = sockErr();
+            if n >= 0 {
+                // the list now holds the n bytes received over its own storage
+                mem.write(mem.addr(buf), 0, List<u8>.fromRaw(p, n, cap));
+                return addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true);
+            }
+            if !errWouldBlock(err) {
+                // Windows reports an ICMP port unreachable for an earlier
+                // sendTo as WSAECONNRESET here; that datagram is gone, wait on
+                if err == 10054 { continue; }
                 if boxFd(self.b) < 0 { return NetError.Closed; }
                 return NetError.Io("recvfrom failed");
             }

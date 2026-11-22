@@ -686,7 +686,9 @@ Not implemented yet:
   reserved stack each, switched with `_setjmp`/`_longjmp` on Linux and
   macOS and with the OS's fibers on Windows; worker threads per core with
   work stealing, one socket poller per process, and a monitor thread that
-  hands off work queued behind a task blocking its thread. `parallel for`
+  hands off work queued behind a task blocking its thread and, while tasks
+  wait for sockets and no worker is in the poller, polls them itself every
+  100 us. `parallel for`
   runs on the shared pool. Cancellation is cooperative: blocking std
   operations (sleep, channels, locks, sockets) check it and wake for it.
   The IR interpreter (`--interp`) does not run tasks.
