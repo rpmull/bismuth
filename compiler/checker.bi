@@ -227,6 +227,7 @@ struct Checker {
     List<bool> fiUsed;
     List<str> fiKey;
     List<int> fiPos;
+    List<int> fiParent; // the instance whose body asked for it, or -1
     util.StrMap insts;
     List<int> queue;
     int queueHead;
@@ -420,7 +421,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         fiDecl: List<int>(), fiEnv: List<int>(), fiTypeArgs: List<List<int>>(), fiSelf: List<int>(), fiParams: List<List<int>>(),
         fiPTypes: List<List<int>>(), fiRet: List<int>(), fiBody: List<int>(), fiCName: List<str>(), fiChecked: List<bool>(), fiQueued: List<bool>(),
         fiCtx: List<int>(), fiMod: List<int>(), fiSelfSym: List<int>(), fiGeneric: List<bool>(), fiUsed: List<bool>(), fiKey: List<str>(),
-        fiPos: List<int>(), insts: util.StrMap.new(), queue: List<int>(), queueHead: 0,
+        fiPos: List<int>(), fiParent: List<int>(), insts: util.StrMap.new(), queue: List<int>(), queueHead: 0,
         envNames: List<List<str>>(), envTypes: List<List<int>>(),
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
@@ -461,9 +462,34 @@ impl Checker {
         ref self.dFile.push(file);
         ref self.dLine.push(line);
         ref self.dCol.push(col);
-        ref self.dMsg.push(msg);
+        ref self.dMsg.push(warn ? msg : "{msg}{self.instNote()}");
         ref self.dWarn.push(warn);
         if !warn { self.errors += 1; }
+    }
+
+    // instNote names, for an error in the body of a std generic instance,
+    // where the program's own code asked for that instance: an error
+    // inside List.sort says which sort call in the program caused it.
+    fn instNote(view self) : str {
+        var fi = self.checkingFi;
+        if fi < 0 || !self.fiGeneric[fi] || self.fiMod[fi] < 0 || !self.mIsStd[self.fiMod[fi]] { return ""; }
+        let name = self.tr.s[self.fiDecl[fi]];
+        var depth = 0;
+        while fi >= 0 && depth < 16 {
+            let pos = self.fiPos[fi];
+            let parent = self.fiParent[fi];
+            let inStd = parent >= 0 && self.fiMod[parent] >= 0 && self.mIsStd[self.fiMod[parent]];
+            if !inStd {
+                if pos < 0 || pos >= self.tr.pos.len() { return ""; }
+                let p = self.tr.pos[pos];
+                let f = p / 4294967296;
+                let off = p % 4294967296;
+                return " (in {name}, used at {self.tr.fileNames[f]}:{self.tr.lineAt(f, off)}:{self.tr.colAt(f, off)})";
+            }
+            fi = parent;
+            depth += 1;
+        }
+        ""
     }
 
     fn errf(ref self, int node, str msg) { ref self.diag(node, msg, false); }
@@ -2652,6 +2678,7 @@ impl Checker {
         ref self.fiUsed.push(false);
         ref self.fiKey.push(key);
         ref self.fiPos.push(pos);
+        ref self.fiParent.push(self.checkingFi);
         id
     }
 
