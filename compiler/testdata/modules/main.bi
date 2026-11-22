@@ -2,6 +2,8 @@
 
 import util;
 import geo.shapes;
+import geo.cyca;
+import geo.cycb;
 
 fn main() {
     let r = shapes.Rect { w: 3, h: 4 };
@@ -12,4 +14,6 @@ fn main() {
     ref counter.hit();
     ref counter.hit();
     print("hits {counter.n} {util.Counter.zero().n}");
+    let a = cyca.A { v: 21 };
+    print("cycle {a.twice()}");
 }
