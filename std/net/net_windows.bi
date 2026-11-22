@@ -49,6 +49,22 @@ fn ioLen(int n) : i32 { i32.wrap(n < 1073741824 ? n : 1073741824) }
 
 fn sockInit(i32 fd) {}
 
+@link("ws2_32") extern c fn WSAIoctl(u64 s, u32 code, *u8 inBuf, u32 inLen, *u8 outBuf, u32 outLen, *u32 got, *u8 ov, *u8 done) : i32;
+
+// refuseFast makes a connect that is refused fail at once: Windows answers
+// a refused SYN by sending it again, twice, so the failure takes 2 s.
+// SIO_TCP_INITIAL_RTO (Windows 8 and later) with
+// TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS; best effort.
+fn refuseFast(i32 fd) unsafe {
+    var [4]u8 p;           // TCP_INITIAL_RTO_PARAMETERS: u16 Rtt, u8 MaxSynRetransmissions
+    p[0] = 255;            // Rtt: TCP_INITIAL_RTO_UNSPECIFIED_RTT
+    p[1] = 255;
+    p[2] = 254;            // TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+    p[3] = 0;
+    var u32 got = 0;
+    WSAIoctl(sockH(fd), u32(0x98000011), mem.cast<u8>(mem.addr(p)), 4, mem.null<u8>(), 0, mem.addr(got), mem.null<u8>(), mem.null<u8>());
+}
+
 fn c_socket(i32 domain, i32 kind, i32 proto) : i32 unsafe {
     wsReady();
     sockFd(wsSocket(domain, kind, proto))

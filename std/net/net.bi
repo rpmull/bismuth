@@ -689,6 +689,17 @@ impl Addr {
     }
 
     // ip is the address without its port: "127.0.0.1", "::1", "fe80::1%2".
+    // isLoopback reports whether this is 127.0.0.0/8 or ::1.
+    fn isLoopback(view self) : bool unsafe {
+        let b = mem.cast<u8>(mem.addr(self.bytes));
+        if self.family == AF_INET { return b[4] == 127; }
+        if self.family != AF_INET6 { return false; }
+        for i in 8..23 {
+            if b[i] != 0 { return false; }
+        }
+        b[23] == 1
+    }
+
     fn ip(view self) : str unsafe {
         let b = mem.cast<u8>(mem.addr(self.bytes));
         if self.family == AF_INET { return "{b[4]}.{b[5]}.{b[6]}.{b[7]}"; }
@@ -1376,7 +1387,9 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
     let addrs = resolveAll(addr, false, false)?;
     let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
     var NetError last = NetError.Refused(addr);
+    var tried = 0;
     for a in addrs {
+        tried += 1;
         let fd = c_socket(a.family, a.kind, a.proto);
         if fd < 0 {
             last = NetError.Io("socket failed");
@@ -1401,6 +1414,9 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
             }
         }
         setNonBlocking(fd);
+        // with another address to try ("localhost": ::1, then 127.0.0.1),
+        // a loopback port nobody listens on is refused at once
+        if tried < addrs.len() && a.isLoopback() { refuseFast(fd); }
         if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
             if !errInProgress(sockErr()) {
                 c_close(fd);

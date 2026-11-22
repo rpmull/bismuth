@@ -21,5 +21,6 @@ closed under accept: Err(NetError.Closed)
 held: rawFd -1 still open true
 released: open false
 after close: NetError.Closed
+localhost to an IPv4 server at once: true
 refused: true
 bad address: NetError.BadAddress("no-port")

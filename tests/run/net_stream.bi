@@ -186,6 +186,14 @@ fn main() : void ! net.NetError {
         }
     }
 
+    // "localhost" is ::1 and then 127.0.0.1: a server on 127.0.0.1 alone is
+    // reached without waiting out ::1's refusal (2 s on Windows)
+    let v4 = net.tcpListen("127.0.0.1:0")?;
+    let c0 = core.nowNanos();
+    let viaName = await net.tcpConnect("localhost:{v4.port()}")?;
+    print("localhost to an IPv4 server at once: {core.nowNanos() - c0 < 1000000000}");
+    viaName.close();
+
     // nobody listening
     let gone = net.tcpListen("127.0.0.1:0")?;
     let port = gone.port();
