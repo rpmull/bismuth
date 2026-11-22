@@ -9,6 +9,7 @@ import ast;
 import types;
 import checker;
 import cexpr;
+import cconst;
 import cnarrow;
 import mir.ir;
 import lower;
@@ -671,9 +672,62 @@ fn numConst(ref lower.Lower L, f64 f, int i, int t0, bool isF) : lower.Lval {
     lower.lv(ref L.iconst(st, iv), false, false)
 }
 
+// constArrayData puts a constant fixed array of numbers (const ZIG =
+// [0, 1, 5, ...]) in read-only data once and gives its symbol, so a use
+// reads it in place instead of building it on the stack each time; "" for
+// any other constant.
+fn constArrayData(ref lower.Lower L, int x) : str {
+    if x < 0 || L.c.tr.kind[x] != ast.N_LISTLIT || L.c.nInst[x] >= 0 { return ""; }
+    let at = L.c.tyOf(x);
+    if at < 0 || L.c.ty.kind[at] != types.T_ARRAY { return ""; }
+    let name = ".carr.{x}";
+    if L.m.globalIndex(name) >= 0 { return name; }
+    let n = L.c.tr.count(x);
+    if n == 0 { return ""; }
+    let et = L.c.ty.elem[at];
+    let st = ref L.scalarOf(et);
+    if st != ir.I8 && st != ir.I16 && st != ir.I32 && st != ir.I64 && st != ir.F32 && st != ir.F64 { return ""; }
+    if L.c.ty.kind[L.c.ty.underRanged(et)] == types.T_ENUM { return ""; }
+    let es = ref L.sizeOf(et);
+    let al = ref L.alignOf(et);
+    var data = List<u8>.withCapacity(n * es);
+    var i = 0;
+    while i < n {
+        let cv = cconst.constEval(ref L.c, L.c.tr.kid(x, i));
+        if cv < 0 { return ""; }
+        let ck = L.c.cvKind[cv];
+        var bits = 0;
+        if st == ir.F32 || st == ir.F64 {
+            if ck != checker.CV_INT && ck != checker.CV_FLOAT { return ""; }
+            let f = L.c.asFloat(cv);
+            bits = if st == ir.F32 { int(core.bitcast<u32>(f32(f))) } else { core.bitcast<int>(f) };
+        } else {
+            if ck != checker.CV_INT && ck != checker.CV_CHAR { return ""; }
+            bits = L.c.cvI[cv];
+        }
+        var b = 0;
+        while b < es {
+            ref data.push(u8.wrap(bits >> (b * 8)));
+            b += 1;
+        }
+        i += 1;
+    }
+    var g = ir.newGlobal(name, n * es, max(al, 1));
+    g.hasData = true;
+    g.data = data;
+    g.readOnly = true;
+    ref L.m.addGlobal(g);
+    name
+}
+
 fn constVal(ref lower.Lower L, int cv, int t) : lower.Lval {
     let k = L.c.cvKind[cv];
-    if k == checker.CV_AGG { return expr(ref L, L.c.cvX[cv]); }
+    if k == checker.CV_AGG {
+        let x = L.c.cvX[cv];
+        let g = constArrayData(ref L, x);
+        if g != "" { return lower.lv(ref L.globalAddr(g), true, false); }
+        return expr(ref L, x);
+    }
     if k == checker.CV_INT || k == checker.CV_CHAR {
         if L.c.ty.isFloat(t) { return numConst(ref L, L.c.asFloat(cv), 0, t, true); }
         return numConst(ref L, 0.0, L.c.cvI[cv], t, false);
