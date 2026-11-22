@@ -21,6 +21,9 @@ import cimport;
 // are direct call arguments), Go's global maps, as node flags in c.nFlags
 const NF_AWAITDIRECT = 4096;
 const NF_ARGPOS = 8192;
+// NF_REFCHAIN: the call is the receiver of a ref-marked method call
+// (`ref f.readAll().expect(..)`), so ref marked the outer call, not this one
+const NF_REFCHAIN = 16384;
 
 // ---------------- method lookup ----------------
 
@@ -280,6 +283,9 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
     }
     let fnx = c.tr.a[call];
     let fk = c.tr.kind[fnx];
+    if refMarked(c, call) && fk == ast.N_FIELD && c.tr.kind[c.tr.a[fnx]] == ast.N_CALL {
+        ref c.setFlag(c.tr.a[fnx], NF_REFCHAIN);
+    }
     if fk == ast.N_NAME {
         let name = c.tr.s[fnx];
         let tp = c.envGet(c.env, name);
@@ -975,7 +981,12 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         if c.tr.c[fd] == ast.M_REF {
             if !refMarked(c, call) {
                 let xn = cexpr.exprName(c, mx);
-                ref c.errf(call, "{c.tr.s[fd]} mutates {xn}: mark the call with ref (`ref {xn}.{c.tr.s[fd]}(...)`)");
+                if c.hasFlag(call, NF_REFCHAIN) {
+                    // `ref x.m().n()` marks n, the last call of the chain
+                    ref c.errf(call, "{c.tr.s[fd]} mutates {xn}, but the ref before this chain marks the call after it: put it in parentheses: `(ref {xn}.{c.tr.s[fd]}(...))` and the rest of the chain after");
+                } else {
+                    ref c.errf(call, "{c.tr.s[fd]} mutates {xn}: mark the call with ref (`ref {xn}.{c.tr.s[fd]}(...)`)");
+                }
             }
             if via.len() == 0 || c.tr.s[c.fiDecl[via[via.len() - 1]]] == "deref" {
                 if via.len() == 0 {
@@ -994,7 +1005,8 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                 ref c.errf(call, "cannot call a mutating method through ?.");
             }
 
-        } else if refMarked(c, call) {
+        } else if refMarked(c, call) && !(c.tr.kind[mx] == ast.N_CALL && c.hasFlag(mx, NF_REFCHAIN) && c.nMode[mx] == ast.M_REF) {
+            // (a ref meant for a mutating receiver call was reported there)
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
         // std's asMutSlice hands out write access to the elements: it
