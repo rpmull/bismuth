@@ -180,6 +180,9 @@ struct Checker {
     List<int> syNarrowCtx;
     List<int> syNarrowLoops;
     List<bool> syBinding;
+    // sySlice: for a local Slice viewing a List place (let s = xs.asSlice()),
+    // that place's node; -1 otherwise (cstmt.trackSlice)
+    List<int> sySlice;
     List<bool> syParElem;
     List<bool> syReduce;
     List<bool> syUsed;
@@ -293,6 +296,8 @@ struct Checker {
     // iterating: the iterables (places) of the for loops being checked,
     // innermost last; changing one in its loop's body is an error
     List<int> iterating;
+    // slices: the locals tracked in sySlice in the function being checked
+    List<int> slices;
     List<str> links;
     List<int> structList;
     List<int> enumList;
@@ -365,7 +370,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         syName: List<str>(), syKind: List<int>(), syType: List<int>(), syMutable: List<bool>(), syIsParam: List<bool>(), syMode: List<int>(),
         syCtx: List<int>(), syPos: List<int>(), syConst: List<int>(), syConstDecl: List<int>(), syUntyped: List<bool>(), syFn: List<int>(),
         syTypeVal: List<int>(), syTypeDecl: List<int>(), syMod: List<int>(), syCMod: List<int>(), syBuiltin: List<str>(), syNarrowOf: List<int>(),
-        syNarrowCtx: List<int>(), syNarrowLoops: List<int>(), syBinding: List<bool>(), syParElem: List<bool>(), syReduce: List<bool>(),
+        syNarrowCtx: List<int>(), syNarrowLoops: List<int>(), syBinding: List<bool>(), sySlice: List<int>(), syParElem: List<bool>(), syReduce: List<bool>(),
         syUsed: List<bool>(), syPriv: List<bool>(), syIsSelf: List<bool>(), syAssigned: List<bool>(),
         cxParent: List<int>(), cxKind: List<int>(), cxRet: List<int>(), cxAsync: List<bool>(), cxUnsafe: List<bool>(), cxInst: List<int>(),
         cxLambda: List<int>(), cxPar: List<int>(), cxCaptures: List<List<int>>(), cxLoops: List<int>(), cxLamMut: List<util.StrMap>(),
@@ -379,7 +384,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
-        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), links: List<str>(),
+        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
@@ -581,6 +586,7 @@ impl Checker {
         ref self.syNarrowCtx.push(-1);
         ref self.syNarrowLoops.push(0);
         ref self.syBinding.push(false);
+        ref self.sySlice.push(-1);
         ref self.syParElem.push(false);
         ref self.syReduce.push(false);
         ref self.syUsed.push(false);
@@ -2863,6 +2869,7 @@ impl Checker {
         let saveSelf = self.selfType;
         let saveUnsafe = self.unsafeN;
         let saveFi = self.checkingFi;
+        let saveSlices = self.slices.len();
         self.checkingFi = fi;
         let fl = self.tr.f[fd];
         let m = self.modOf(fd);
@@ -2953,6 +2960,7 @@ impl Checker {
         self.selfType = saveSelf;
         self.unsafeN = saveUnsafe;
         self.checkingFi = saveFi;
+        ref self.slices.truncate(saveSlices);
     }
 
     // checkBody checks a function or lambda body against its return type.

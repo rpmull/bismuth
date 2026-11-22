@@ -334,6 +334,8 @@ enum Shape {
 
 A loop over a collection that is a variable or field (`for x in xs`, `for k, v in m`, `for x in s.items`) holds the addresses of its elements, so the body may not change the collection: calling a `ref` method on it (`ref xs.push(...)`, `ref m.remove(k)`), passing it by `ref`, or assigning it or anything that holds it (`s = ...` in a loop over `s.items`) is an error, since growing, shrinking or replacing it frees the storage the loop is reading. Writing its elements (`xs[i] = ...`, `for x in ref xs`) is fine. Collect the changes and apply them after the loop, or loop over a copy (`for x in xs.clone()`). Indexes other than two different integer literals count as the same element, so `for x in ll[i]` may not change `ll[j]` either. What a `ref` method of a struct that holds the collection does to it is not checked.
 
+A `Slice<T>` is a view into elements owned elsewhere, so the same goes for a local slice of a list (`let s = xs.asSlice();`, `xs.sub(a, b)`, `xs[a..b]`): using it after the list was changed (`ref xs.push(...)`, passing `xs` by `ref`, assigning `xs`), or changing the list inside a loop that uses a slice taken before the loop, is an error; take the slice again after the change, or copy it with `toList()`. Returning a slice of a local list, or of a list parameter taken by value, is an error too, since the list is freed when the function returns. Slices stored in structs or passed to other functions are not tracked yet.
+
 ### Match
 
 `match` is an expression. Matching on an enum must cover every variant or use `_`. Arms are separated by `,`.
