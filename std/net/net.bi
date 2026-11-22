@@ -1627,8 +1627,10 @@ impl UdpSocket {
 
     // recvFrom waits for the next datagram, at most timeout (0.s: forever).
     async fn recvFrom(view self, Duration timeout = 0.s) : Datagram ! NetError unsafe {
-        var [65536]u8 buf;
-        let p = mem.cast<u8>(mem.addr(buf));
+        // received straight into the list's own room: a [65536]u8 local is
+        // zeroed on every call, which cost more than the system call
+        var data = List<u8>.withCapacity(65536);
+        let p = data.asSlice().data();
         let fd = boxEnter(self.b);
         if fd < 0 { return NetError.Closed; }
         defer boxLeave(self.b);
@@ -1638,9 +1640,10 @@ impl UdpSocket {
             let seq = boxSeq(self.b, fd, false);
             let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
             if n >= 0 {
-                var data = List<u8>();
-                appendBytes(ref data, p, n);
-                return Datagram { data: data, from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
+                // the list now holds n bytes; give back the rest of its room
+                mem.write(mem.addr(data), 0, List<u8>.fromRaw(p, n, 65536));
+                ref data.shrinkToFit();
+                return Datagram { data: mem.take(data), from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
             }
             if !errWouldBlock(sockErr()) {
                 // Windows reports an ICMP port unreachable for an earlier
