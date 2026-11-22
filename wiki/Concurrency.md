@@ -78,7 +78,7 @@ let results = Chan<int>.unbounded();       // send never waits
 for w in 0..4 { spawn worker(jobs.clone(), results.sender()); }
 // ... send the jobs, then:
 jobs.close();
-for r in results { print(r); }             // ends when every Sender is gone
+for r in results { print("{r}"); }        // ends when every Sender is gone
 ```
 
 - `Chan<T>`: `send`, `recv` (null once closed and empty), `trySend`,

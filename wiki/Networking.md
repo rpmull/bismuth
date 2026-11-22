@@ -139,7 +139,8 @@ are dropped across hosts), and can go through an HTTP proxy (with CONNECT
 for https). A `Client` retries once on a fresh connection when a kept-alive
 one turns out to be closed. Errors are `http.HttpError`: `BadUrl`,
 `Connect`, `Timeout`, `Cancelled`, `TooManyRedirects`, `BadResponse`,
-`Tls`, `Unsupported` and `Io`.
+`Tls`, `Unsupported`, `Io` and `TooLarge` (a body over
+`maxResponseBytes`).
 
 Bodies stream both ways. A download goes to a file without being held in
 memory, and an upload is written as it is produced:
@@ -171,7 +172,7 @@ enum AppError { from net.NetError, from http.HttpError }
 fn main() : void ! AppError {
     var app = http.Server.new();
     ref app.get("/hello/:name", req => http.Response.text(200, "hi {req.param("name") ?? "?"}"));
-    ref app.post("/echo", req => http.Response.json(200, "{{\"len\": {req.body.len}}}"));
+    ref app.post("/echo", req => http.Response.json(200, "\{\"len\": {req.body.len}\}"));
 
     let l = net.tcpListen("127.0.0.1:0")?;           // port 0: any free port
     let base = "http://127.0.0.1:{l.port()}";
@@ -209,8 +210,8 @@ For a long-running server, `await app.listen(":8080")?;` instead.
   `maxConnections`, and limits requests with `maxHeaderBytes`,
   `maxHeaders` and `maxBodyBytes` (0 turns `maxConnections`,
   `maxBodyBytes`, `idleTimeout` and `readTimeout` off). `req.path` is
-  decoded; `req.rawPath` is as sent. Braces in a string are written `{{` and
-  `}}`, as in the JSON above.
+  decoded; `req.rawPath` is as sent. Literal braces in a string are written
+  `\{` and `\}`, as in the JSON above.
 - **Middleware and nesting**: `use((req, next) => ...)` runs around every
   request and may answer itself (auth) or wrap `next.run(req)` (logging);
   `nest("/api", api)` mounts another server's routes;

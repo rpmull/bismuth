@@ -4,7 +4,8 @@ Three modules cover the maths most games need beyond the prelude's
 vectors: `std.noise` for terrain, textures and motion, `std.rand` for
 seeded randomness and distributions, and `std.collision` for overlap
 tests, ray casts and broadphases. They are written in Bismuth, compiled
-with your program and allocate nothing per call, and none of them uses the
+with your program, their per-frame calls (sampling, tests, casts, queries
+into your own list) allocate nothing, and none of them uses the
 C library's maths: a seed gives the same terrain, the same loot rolls and
 the same physics answers on Linux, Windows and macOS, at every
 optimization level, which is what replays and lockstep multiplayer need.
@@ -123,7 +124,8 @@ let item = names[table.sample(ref rng)];
 positions there are `inCircle(r)` and `onCircle(r)` (`vec2`),
 `inSphere(r)` and `onSphere(r)` (`vec3`), and `inDisc(center, normal, r)`
 for a flat disc facing any way, such as a particle emitter's mouth. All
-are uniform, by area or by volume.
+are uniform: over the disc or ball, or along the circle or the sphere's
+surface.
 
 ## Noise
 

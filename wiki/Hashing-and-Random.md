@@ -112,8 +112,9 @@ print("{h.finish():hex}");
 ```
 
 A digest is a `List<u8>`: print it with `{d:hex}` or `hex.encode(d)`.
-Don't compare two of them with `==`, which compares the lists' storage
-like it does for any `List`; use `crypto.constantTimeEqual(a, b)`.
+Don't compare two of them with `==`: it compares element by element and
+stops at the first difference, so its timing tells an attacker how much
+of a guess was right. Use `crypto.constantTimeEqual(a, b)`.
 
 SHA-256 and SHA-512 have every round written out, with the state in
 registers, and `bench/sha256` keeps them level with a portable C
@@ -267,8 +268,9 @@ reference](../docs/stdlib.md#crypto) lists every call.
 
 ## Not here yet
 
-RSA key generation, P-384 and P-521, password hashes
+RSA key generation, P-384 signing and key agreement (only verification
+is there), P-521, password hashes
 built to resist GPUs (Argon2, scrypt, bcrypt), SHA-3, encrypted PEM keys,
 and use of the CPU's AES and SHA instructions are left for later.
-[`std.net.tls`](Networking.md) still covers encrypted connections through
-OpenSSL.
+[`std.net.tls`](Networking.md#tls) covers encrypted connections, built on
+these primitives with no OpenSSL.

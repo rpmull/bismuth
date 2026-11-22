@@ -7,8 +7,8 @@ Source data and methodology: [`docs/compiler.md`](../docs/compiler.md#performanc
 
 ## Benchmarks
 
-[`bench/`](../bench) has ten programs, each with a C twin and a Rust
-twin that produce identical output. Default `bic` build (`-O2`, bounds and
+[`bench/`](../bench) has programs that each have a C twin and a Rust
+twin producing identical output; the ten below are from the CI runner. Default `bic` build (`-O2`, bounds and
 conversion checks **on**) against `gcc -O2` and `rustc -C opt-level=3`
 (also with bounds checks); x86-64 Linux, best of 5, all from one run:
 
@@ -82,9 +82,11 @@ BASE=old/bic QUICK=1 bench/run.sh   # also another bic, to compare compilers
   object's vtable with theirs and calls each method directly, inlined if
   small: 20M calls over a mixed list of components take a fifth of the
   time of C's function-pointer tables or Rust's `dyn` (see the table).
-- **Loops with known trip counts.** Filling a list made with room for n
-  elements with n pushes becomes a `memset`, and the list's length is
-  known afterwards, so the loops that read it need no bounds checks.
+- **Loops with known trip counts.** A loop storing one byte to
+  consecutive addresses (filling the sieve's `List<bool>`) becomes a
+  `memset`. After n pushes into a list made with room for n, the capacity
+  checks are gone and the list's length is known, so the loops that read
+  it need no bounds checks.
 - **Owned arguments stay private.** A function knows nothing else points
   into the copy of a struct it was given, so moving out of it leaves
   nothing to drop (`new T { }` builds the object straight into its box).
@@ -119,7 +121,7 @@ The reasoning, from measurements:
   decision.
 - **`-Os`** makes executables about 11% smaller than `-O2` and runs as fast,
   except where it skips recursive inlining. A hello-world executable is
-  about 24 KB.
+  about 14 KB on Linux and under 6 KB on Windows.
 
 ## Writing fast Bismuth
 

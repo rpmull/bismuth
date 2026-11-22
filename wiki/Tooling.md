@@ -4,7 +4,7 @@ Everything ships as two binaries built from this repository:
 
 | Binary | What |
 |---|---|
-| `bic` | the compiler (`build`, `run`, `check`, `ir`), shader packager (`shader`), C binding generator (`bindgen`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
+| `bic` | the compiler (`build`, `run`, `check`, `ir`), shader packager (`shader`), C binding generator (`bindgen`), TypeScript declarations (`ts`), formatter (`fmt`), language server (`lsp`), and installer (`install`, `upgrade`, `uninstall`, `version`) |
 | `bils` | the language server on its own, for editors that expect a dedicated binary |
 
 `bic` is written in Bismuth and builds itself; it is a single executable
@@ -215,7 +215,7 @@ the diagnostics delay.
 |---|---|
 | **VS Code**, VSCodium, Open VSX hosts | `cd editors/vscode && npm install && npx @vscode/vsce package && code --install-extension bismuth-0.1.0.vsix`. Settings: `bismuth.server.path`, `bismuth.server.args`, `bismuth.lint`, `bismuth.target`, `bismuth.trace.server`. Command: **Bismuth: Restart Language Server**. |
 | **Neovim** 0.10+ | copy `editors/nvim/bismuth.lua` to `~/.config/nvim/plugin/`. It registers the filetype, indentation and starts `bils` with `vim.lsp.start`. |
-| **Helix** | merge `editors/helix/languages.toml` into `~/.config/helix/languages.toml` (format-on-save included). There's no tree-sitter grammar yet, so highlighting comes from semantic tokens. |
+| **Helix** | merge `editors/helix/languages.toml` into `~/.config/helix/languages.toml` (format-on-save included). There's no tree-sitter grammar yet, so highlighting is limited; diagnostics, hover, navigation, completion and formatting come from `bils`. |
 | **Sulfur** | Extensions → Optional language extensions → `bismuth` |
 | **Sublime Text, Zed, Shiki, GitHub Linguist** | the TextMate grammar `editors/vscode/syntaxes/bismuth.tmLanguage.json` (scope `source.bismuth`) |
 | Anything with LSP | run `bils` on stdio for `*.bi` files |

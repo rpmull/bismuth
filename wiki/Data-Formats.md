@@ -3,7 +3,7 @@
 Three text formats come with the standard library besides JSON:
 `std.encoding.csv` for tables of comma-separated values,
 `std.encoding.toml` for TOML 1.0 configuration files, and
-`std.encoding.yaml` for YAML 1.2 (see the last section). Both are written in Bismuth, read from a `str` (CSV
+`std.encoding.yaml` for YAML 1.2 (see the last section). All three are written in Bismuth, read from a `str` (CSV
 also from a file), report errors as `line:col: why`, and write as well as
 read. The reference is in [docs/stdlib.md](../docs/stdlib.md#csv).
 
