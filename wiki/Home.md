@@ -45,6 +45,7 @@ ryan has 70 hp at (0.0, 0.0, 0.0), alive: 1
 | [Memory management](Memory-Management.md) | A from-scratch tutorial: ownership, copies, `view`/`ref`, `Shared` and `Weak`, `drop` and `defer`, arenas, threads |
 | [Concurrency](Concurrency.md) | `async`/`await`, `spawn`, `parallel for`, reductions, `Atomic`, `Mutex`, `Chan` |
 | [Design patterns](Design-Patterns.md) | The patterns that fit Bismuth (state machines, handles, errors per layer, actors, undo by snapshot), applied to a game engine, a server and its clients, and a GUI application |
+| [Tutorials](Tutorials.md) | Four small projects built file by file (a UDP tunnel, an HTTP server, a 3D model inspector, a chat server and client), with how to think about, lay out and extend each one when you come from object-oriented languages |
 
 ## Libraries
 
