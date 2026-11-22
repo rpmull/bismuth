@@ -594,7 +594,10 @@ impl Parser {
                 tr.s[v] = ref self.ident();
                 if ref self.accept(lexer.P_LPAREN) {
                     while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                        // a value's own attributes: @serde(skipIfNull) str? note
+                        let pattrs = ref self.attrs(ref tr);
                         let pn = ref tr.node(ast.N_PARAM, self.pos());
+                        ref tr.setList2(pn, pattrs);
                         tr.a[pn] = ref self.typ(ref tr);
                         if self.kind() == lexer.T_IDENT { tr.s[pn] = ref self.ident(); }
                         ref fields.push(pn);

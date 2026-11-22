@@ -880,8 +880,10 @@ characters.
 A number without a fraction or an exponent that fits in an `int` is an
 `Int`; every other number is a `Float` (a number too large for an f64 is an
 error). Floats are written in the shortest form that reads back as the
-same f64 (`0.1`, `1.0`, `1e+30`), so writing what was parsed gives the same
-values back; NaN and the infinities, which JSON can't hold, are written as
+same f64, as serde_json writes them: positionally from `0.00001` up to 16
+integer digits (`0.1`, `1.0`, `1000000000000000.0`), else with an
+exponent without padding (`1e-7`, `-2.5e-8`, `1e+16`, `1.5e+16`), so writing
+what was parsed gives the same values back; NaN and the infinities, which JSON can't hold, are written as
 `null`. Objects keep their members in order; a repeated key keeps both
 members, and lookups find the last, as JavaScript does.
 
@@ -946,6 +948,7 @@ enum Event {
 | field | `rename: "..."`, `alias: "..."` (read under another name too; repeatable), `skip`, `skipIfNull` (a `T?`), `skipIfEmpty` (a `str`, `List`, `Map` or `T?`), `default` (missing: the field's default, else `0`, `false`, `""`, empty, `null`, or a struct of those), `flatten` (a struct's members, or a `Map<str, V>` that takes the members no field does) |
 | enum | `renameAll: "..."` (variant names), `tag: "type"` (internally tagged), `tag:` with `content: "data"` (adjacently tagged: `{"type": "Name", "data": ...}`), `untagged` (the data alone; reading tries the variants in order) |
 | variant | `rename: "..."`, `alias: "..."`, `other` (a variant without data taken for a tag no variant has) |
+| a variant's named value | a field's options but `flatten`: `Text(@serde(rename: "body") str text, @serde(skipIfNull) str? author)` |
 
 An enum with data and no attribute is externally tagged: `{"Name":
 data}`, and `"Name"` for its variants without data. A variant's data is

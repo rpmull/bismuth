@@ -23,7 +23,15 @@ struct BadName { int a; }
 @serde(tag: "kind")
 enum Tagged {
     Pair(int, int), // error: variant Pair of an enum with @serde(tag: ...) can't hold several unnamed values
-    @ts(optional) Plain, // error: @ts(optional) is not an option for a variant (it takes no options)
+    @ts(optional) Plain, // error: @ts(optional) is not an option for a variant (it takes skip)
+    Valued(@ts(skip) int a), // error: @ts(skip) is not an option for a variant's value (it takes optional, as: "...")
+    Flat(@serde(flatten) Opt o), // error: @serde(flatten) is not an option for a variant's value
+    Count(@serde(skipIfEmpty) int n), // error: @serde(skipIfEmpty) needs a str, List, Map or nullable field, not i64
+}
+
+@ts
+enum Loose {
+    Two(@serde(rename: "a") int, int), // error: @serde(rename:) is not an option for an unnamed value (it takes no options)
 }
 
 @ts

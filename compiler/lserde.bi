@@ -740,13 +740,7 @@ fn serVariant(ref lower.Lower L, int rw, int t, int vr, int mode, int v, int w) 
     rw1(ref L, rw, "key", w, ref L.strLit(ea.tag));
     rw1(ref L, rw, "writeStr", w, ref L.strLit(name));
     if shape == cserde.V_NAMED {
-        var i = 0;
-        for f in fs {
-            rw1(ref L, rw, "key", w, ref L.strLit(L.c.ty.fName[f]));
-            let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, i));
-            callSerde(ref L, false, rw, L.c.ty.fType[f], fp, w);
-            i += 1;
-        }
+        serVariantFields(ref L, rw, vr, v, w);
     } else if shape == cserde.V_NEWTYPE {
         let ft = L.c.ty.fType[fs[0]];
         let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, 0));
@@ -765,16 +759,39 @@ fn serContent(ref lower.Lower L, int rw, int vr, int v, int w) {
         callSerde(ref L, false, rw, L.c.ty.fType[fs[0]], fp, w);
         return;
     }
-    let named = shape == cserde.V_NAMED;
-    if named { rw1(ref L, rw, "beginObject", w, ref L.i64(fs.len())); } else { rw1(ref L, rw, "beginArray", w, ref L.i64(fs.len())); }
+    if shape == cserde.V_NAMED {
+        rw1(ref L, rw, "beginObject", w, ref L.i64(fs.len()));
+        serVariantFields(ref L, rw, vr, v, w);
+        rw0(ref L, rw, "endObject", w);
+        return;
+    }
+    rw1(ref L, rw, "beginArray", w, ref L.i64(fs.len()));
     var i = 0;
     for f in fs {
-        if named { rw1(ref L, rw, "key", w, ref L.strLit(L.c.ty.fName[f])); }
         let fp = ref L.ptrAdd(v, ref L.variantFieldOffset(vr, i));
         callSerde(ref L, false, rw, L.c.ty.fType[f], fp, w);
         i += 1;
     }
-    if named { rw0(ref L, rw, "endObject", w); } else { rw0(ref L, rw, "endArray", w); }
+    rw0(ref L, rw, "endArray", w);
+}
+
+// serVariantFields writes variant vr's named values at v as keys and
+// values, as their @serde attributes say (see serFields).
+fn serVariantFields(ref lower.Lower L, int rw, int vr, int v, int w) {
+    var i = 0;
+    for f in L.c.ty.vFields[vr].clone() {
+        let off = ref L.variantFieldOffset(vr, i);
+        i += 1;
+        let fa = cserde.fieldAttrs(L.c, f);
+        if fa.skip { continue; }
+        let ft = L.c.ty.fType[f];
+        let fp = ref L.ptrAdd(v, off);
+        var j = -1;
+        if fa.skipIfNull || fa.skipIfEmpty { j = lcall.ifBegin(ref L, nonEmpty(ref L, ft, fp)); }
+        rw1(ref L, rw, "key", w, ref L.strLit(cserde.variantFieldKey(L.c, f)));
+        callSerde(ref L, false, rw, ft, fp, w);
+        if j >= 0 { lcall.ifEnd(ref L, j); }
+    }
 }
 
 // DeEntry is one member an object being read may have: field f, read
@@ -830,14 +847,21 @@ fn collectStruct(ref lower.Lower L, int t, int base, ref DeObj o, bool dflt0) {
     }
 }
 
-// variantObj describes variant vr's named values as an object's members.
+// variantObj describes variant vr's named values as an object's members,
+// as their @serde attributes say.
 fn variantObj(ref lower.Lower L, int vr) : DeObj {
     var o = DeObj {};
     var i = 0;
     for f in L.c.ty.vFields[vr].clone() {
         let off = ref L.variantFieldOffset(vr, i);
-        ref o.entries.push(DeEntry { f: f, off: off, name: L.c.ty.fName[f], aliases: List<str>(), dflt: false });
         i += 1;
+        let fa = cserde.fieldAttrs(L.c, f);
+        if fa.skip {
+            ref o.skipped.push(f);
+            ref o.skipped.push(off);
+            continue;
+        }
+        ref o.entries.push(DeEntry { f: f, off: off, name: cserde.variantFieldKey(L.c, f), aliases: fa.aliases, dflt: fa.dflt });
     }
     o
 }

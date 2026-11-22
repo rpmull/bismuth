@@ -447,8 +447,9 @@ TypeScript name are an error, as is a program with no `@ts` type.
 |---|---|---|
 | `@ts` | struct, enum, `type` | declare it |
 | `@ts(name: "Name")` | struct, enum, `type` | under another name |
-| `@ts(as: "string")` | struct, enum, `type`, field | this TypeScript type instead (for a type written by its own `serialize<W>`) |
-| `@ts(optional)` | field | `name?: T` (a `T?` the client may leave out when it sends one; decoding takes it as `null`) |
+| `@ts(as: "string")` | struct, enum, `type`, field, a variant's value | this TypeScript type instead (for a type written by its own `serialize<W>`) |
+| `@ts(optional)` | field, a variant's named value | `name?: T` (a `T?` the client may leave out when it sends one; decoding takes it as `null`) |
+| `@ts(skip)` | variant | left out of the enum's declaration (the program still writes it) |
 
 `tests/ts/` has programs with their expected declarations; the test
 runner checks the declarations, and with `tsc` in PATH type-checks them
