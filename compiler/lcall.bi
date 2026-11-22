@@ -1023,6 +1023,32 @@ fn patTest(ref lower.Lower L, int p, int st, int sp, int yes, int no) {
         ref L.branch(has, no, yes);
         return;
     }
+    if (k == ast.N_PINT || k == ast.N_PSTR || k == ast.N_PLIT) && L.c.ty.kind[st] == types.T_NULLABLE {
+        // a value pattern on a nullable (match n { null => .., 0 => .. }):
+        // null doesn't match it; a value is compared as the inner type,
+        // with the pattern's constant made in that type
+        let cv = cconst.constEval(ref L.c, L.c.nRef[p]);
+        if cv < 0 {
+            ref L.jump(no);
+            return;
+        }
+        let has = lstmt.nullHas(ref L, sp, st);
+        let some = ref L.newBlock();
+        ref L.branch(has, some, no);
+        ref L.setBlock(some);
+        let inner = L.c.ty.elem[st];
+        if L.c.ty.underRanged(inner) == types.K_STR {
+            let lit = lexpr.placeOfLval(ref L, lexpr.constVal(ref L, cv, inner), inner);
+            let r = lexpr.call2(ref L, ref L.std("strEq"), sp, lit).v;
+            ref L.branch(r, yes, no);
+            return;
+        }
+        let x = ref L.load(ref L.scalarOf(inner), sp);
+        let l = lexpr.constVal(ref L, cv, inner).v;
+        let c = lexpr.cmpScalars(ref L, 38, inner, x, l);
+        ref L.branch(c, yes, no);
+        return;
+    }
     if k == ast.N_PINT || k == ast.N_PSTR || k == ast.N_PLIT {
         let lx = L.c.nRef[p];
         if L.c.ty.underRanged(st) == types.K_STR {
