@@ -1220,7 +1220,7 @@ struct PollDesc {
 // PollTable maps descriptors to PollDescs (open addressing on fd).
 struct PollTable {
     int lock;
-    *int keys;   // fd + 1, 0 empty, -1 deleted
+    *int keys;   // fd + 1, 0 empty
     *int vals;
     int cap;
     int len;
@@ -1263,10 +1263,38 @@ fn pdInsert(*PollTable t, int fd, *PollDesc pd) unsafe {
         }
     }
     var i = pdHash(fd, t[0].cap);
-    while t[0].keys[i] > 0 { i = (i + 1) & (t[0].cap - 1); }
+    while t[0].keys[i] != 0 { i = (i + 1) & (t[0].cap - 1); }
     t[0].keys[i] = fd + 1;
     t[0].vals[i] = ptrBits(mem.cast<u8>(pd));
     t[0].len += 1;
+}
+
+// pdRemoveAt empties slot i and moves the later entries of its probe run
+// back over the gap, so no run is broken and no slot stays marked as
+// deleted. pdFind stops only at an empty slot: with deleted markers, a
+// table that had seen enough distinct descriptors (Windows hands out new
+// SOCKET values where Unix reuses the lowest fd) had no empty slot left,
+// and looking up a new descriptor spun forever under the table's lock
+// (#408).
+fn pdRemoveAt(*PollTable t, int i) unsafe {
+    let mask = t[0].cap - 1;
+    var hole = i;
+    var j = i;
+    loop {
+        j = (j + 1) & mask;
+        let k = t[0].keys[j];
+        if k == 0 { break; }
+        // the entry at j may fill the hole when the hole lies on its
+        // probe path, between its home slot and j
+        if ((j - pdHash(k - 1, t[0].cap)) & mask) >= ((j - hole) & mask) {
+            t[0].keys[hole] = k;
+            t[0].vals[hole] = t[0].vals[j];
+            hole = j;
+        }
+    }
+    t[0].keys[hole] = 0;
+    t[0].vals[hole] = 0;
+    t[0].len -= 1;
 }
 
 // pdGet returns fd's PollDesc, registering fd with the poller the first
@@ -1314,8 +1342,7 @@ fn pollClose(int fd) unsafe {
         return;
     }
     let pd = mem.cast<PollDesc>(bitsPtr(t[0].vals[i]));
-    t[0].keys[i] = -1;
-    t[0].len -= 1;
+    pdRemoveAt(t, i);
     spinLock(mem.addr(pd[0].lock));
     pollDeregister(pd);
     pd[0].registered = 0;
