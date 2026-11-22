@@ -1762,13 +1762,21 @@ fn cpuid(int x, int k) : int {
     0
 }
 
-fn runInterp(view ir.Module m) : int {
+fn runInterp(view ir.Module m, view List<str> args) : int {
     var it = newInterpreter(m);
     it.maxSteps = 2000000000;
     it.driverExterns = true;
+    // main's argc and argv, as a native run gets them: args[0] is the
+    // program, then its arguments; argv[argc] is null
+    let argv = ref it.alloc(8 * (args.len() + 1));
+    for i, a in args {
+        let p = ref it.alloc(a.len() + 1);
+        ref it.writeStr(p, a, true);
+        ref it.writeInt(argv + 8 * i, 8, p);
+    }
     var margs = List<int>();
-    ref margs.push(0);
-    ref margs.push(0);
+    ref margs.push(args.len());
+    ref margs.push(argv);
     let r = ref it.call(m, "main", margs);
     let out = it.stdout.str();
     let errOut = it.stderr.str();

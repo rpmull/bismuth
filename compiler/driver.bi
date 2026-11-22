@@ -223,6 +223,14 @@ fn exeName(view str file, view str target) : str {
 
 fn isTTY() : bool { unsafe { core.isatty(2) != 0 } }
 
+// runArgv is an interpreted program's argv: the source file in place of
+// an executable's path, then the program's arguments.
+fn runArgv(str file, view List<str> progArgs) : List<str> {
+    var List<str> a = [file];
+    ref a.append(progArgs);
+    a
+}
+
 // stdDir is $BIC_STD, a std directory to read instead of the embedded
 // sources (for working on std); "" for the embedded ones.
 fn stdDir() : str { os.env("BIC_STD") ?? "" }
@@ -369,10 +377,13 @@ fn main() {
         return;
     }
     if cmd == "run" {
+        // the program's argv after its path: what follows the file
+        var progArgs = List<str>();
+        for k in 1..fl.args.len() { ref progArgs.push(fl.args[k]); }
         if interpret {
             // the interpreter keeps 16-byte vectors; I32X8 run as scalars
             scalarize.scalarizeWide(ref m);
-            os.exit(interp.runInterp(m));
+            os.exit(interp.runInterp(m, runArgv(file, progArgs)));
         }
         var exe = fl.out;
         var tmpDir = "";
@@ -389,7 +400,7 @@ fn main() {
                 if tty { ew("bic: {werr}; interpreting {file}\n"); }
                 removeRunDir(tmpDir);
                 scalarize.scalarizeWide(ref m);
-                os.exit(interp.runInterp(m));
+                os.exit(interp.runInterp(m, runArgv(file, progArgs)));
             }
             ew("codegen: {werr}\n");
             removeRunDir(tmpDir);
@@ -408,11 +419,7 @@ fn main() {
         }
         var argvRun = List<str>();
         ref argvRun.push(exe);
-        var k = 1;
-        while k < fl.args.len() {
-            ref argvRun.push(fl.args[k]);
-            k += 1;
-        }
+        ref argvRun.append(progArgs);
         var po = process.Options {};
         let dir = absDir(dirName(file));
         let old = os.env("LD_LIBRARY_PATH") ?? "";
