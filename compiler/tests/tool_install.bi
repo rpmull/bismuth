@@ -24,6 +24,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestUnixInstallReinstallUninstall");
     ref s.add("TestUnixAlreadyOnPath");
     ref s.add("TestUnixFishAndPrefix");
+    ref s.add("TestClaudeSkill");
     ref s.add("TestPlaceFileMovesRunningAside");
     ref s.add("TestWindowsInstallReinstallUninstall");
     ref s.add("TestWindowsKeepsOtherDefault");
@@ -40,6 +41,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestUnixInstallReinstallUninstall" { TestUnixInstallReinstallUninstall(ref tt); return true; }
     if name == "TestUnixAlreadyOnPath" { TestUnixAlreadyOnPath(ref tt); return true; }
     if name == "TestUnixFishAndPrefix" { TestUnixFishAndPrefix(ref tt); return true; }
+    if name == "TestClaudeSkill" { TestClaudeSkill(ref tt); return true; }
     if name == "TestPlaceFileMovesRunningAside" { TestPlaceFileMovesRunningAside(ref tt); return true; }
     if name == "TestWindowsInstallReinstallUninstall" { TestWindowsInstallReinstallUninstall(ref tt); return true; }
     if name == "TestWindowsKeepsOtherDefault" { TestWindowsKeepsOtherDefault(ref tt); return true; }
@@ -202,6 +204,81 @@ fn TestUnixInstallReinstallUninstall(ref t.T tt) {
         if exists(fpath.join(home, f)) { ref tt.errorf("~/{f} is still there"); }
     }
     if !exists(bin) { ref tt.errorf("~/.local/bin is shared and must stay"); }
+    tmp.done();
+}
+
+// A package's skills/bismuth folder goes to ~/.claude/skills/bismuth
+// (#237); a newer package's drops files the old one had, a bic without one
+// beside it keeps the installed skill, BISMUTH_NO_CLAUDE_SKILL=1 takes it
+// off, and uninstall removes it.
+fn TestClaudeSkill(ref t.T tt) {
+    if skipWindows(ref tt) { return; }
+    var tmp = newTemp();
+    let home = ref tmp.dir();
+    let src = fakeTools(ref tmp, "linux", "1", true);
+    let pkg = fpath.join3(fpath.dir(src), "skills", "bismuth");
+    osys.mkdirAll(fpath.join(pkg, "docs"), 493);
+    toolutil.write(fpath.join(pkg, "SKILL.md"), "---\nname: bismuth\n---\nv1\n");
+    toolutil.write(fpath.join(pkg, "docs/old.md"), "old");
+    var o = unixOpts(home, src, "0.1.1");
+    o.noModifyPath = true;
+    o.noRegister = true;
+    let skill = fpath.join(home, ".claude/skills/bismuth");
+    var e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if read(ref tt, fpath.join(skill, "SKILL.md")) != "---\nname: bismuth\n---\nv1\n" || !exists(fpath.join(skill, "docs/old.md")) {
+        ref tt.errorf("skill not installed:\n{o.out}");
+    }
+    if !o.out.contains("installed the Claude Code skill for Bismuth in ~/.claude/skills/bismuth") { ref tt.errorf("install report:\n{o.out}"); }
+    var err = "";
+    let l = layout.resolveOptions(o, ref err);
+    var ok = false;
+    if files.readManifest(l, ref ok).claudeSkill != skill { ref tt.errorf("install.json does not record the skill"); }
+
+    // a newer package: changed and new files in, files it lacks out
+    toolutil.write(fpath.join(pkg, "SKILL.md"), "v2\n");
+    osys.remove(fpath.join(pkg, "docs/old.md"));
+    toolutil.write(fpath.join(pkg, "docs/spec.md"), "spec");
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if read(ref tt, fpath.join(skill, "SKILL.md")) != "v2\n" || !exists(fpath.join(skill, "docs/spec.md")) || exists(fpath.join(skill, "docs/old.md")) {
+        ref tt.errorf("skill not updated:\n{o.out}");
+    }
+    if !o.out.contains("updated the Claude Code skill") { ref tt.errorf("update report:\n{o.out}"); }
+
+    // a bic with no skill beside it (built from source) keeps the one installed
+    o.source = fakeTools(ref tmp, "linux", "2", true);
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if !exists(fpath.join(skill, "SKILL.md")) || files.readManifest(l, ref ok).claudeSkill != skill { ref tt.errorf("reinstall without a skill dropped it"); }
+
+    // opting out takes it off
+    o.source = src;
+    layout.setEnv(ref o, "BISMUTH_NO_CLAUDE_SKILL", "1");
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if exists(skill) || exists(fpath.join(home, ".claude/skills")) { ref tt.errorf("BISMUTH_NO_CLAUDE_SKILL=1 left the skill:\n{o.out}"); }
+    if files.readManifest(l, ref ok).claudeSkill != "" { ref tt.errorf("install.json still records the skill"); }
+
+    // $CLAUDE_CONFIG_DIR moves it; uninstall removes it and leaves other skills
+    layout.setEnv(ref o, "BISMUTH_NO_CLAUDE_SKILL", "");
+    let cfg = fpath.join(home, "claude-config");
+    layout.setEnv(ref o, "CLAUDE_CONFIG_DIR", cfg);
+    let other = fpath.join(cfg, "skills/other/SKILL.md");
+    osys.mkdirAll(fpath.dir(other), 493);
+    toolutil.write(other, "other");
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    let moved = fpath.join(cfg, "skills/bismuth");
+    if !exists(fpath.join(moved, "SKILL.md")) { ref tt.errorf("no skill in $CLAUDE_CONFIG_DIR"); }
+    o.out = "";
+    e = install.uninstall(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if exists(moved) { ref tt.errorf("uninstall left the skill:\n{o.out}"); }
+    if !exists(other) { ref tt.errorf("uninstall removed another skill"); }
     tmp.done();
 }
 

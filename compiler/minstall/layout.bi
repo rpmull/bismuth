@@ -33,6 +33,9 @@ struct Options {
     bool noModifyPath;
     // noRegister leaves file types alone (.bi stays unknown to the OS).
     bool noRegister;
+    // noClaudeSkill leaves out the Claude Code skill (claudeskill.bi), and
+    // takes off one installed before; so does BISMUTH_NO_CLAUDE_SKILL=1.
+    bool noClaudeSkill = false;
     // registryRoot, on Windows, is a key under HKCU (or HKLM with system)
     // that stands in for both Environment and Software\Classes: Path goes
     // to registryRoot\Environment, file types to registryRoot\Classes, and

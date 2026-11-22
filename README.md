@@ -52,7 +52,11 @@ for your machine, check it against the release's `SHA256SUMS` and run
 `bic install`, which puts `bic` and `bils` (the language server) in
 `~/.local/bin` (`%LOCALAPPDATA%\Programs\Bismuth\bin` on Windows), adds
 that to your PATH once, and registers `.bi` files with the OS. No root or
-administrator rights are needed.
+administrator rights are needed. It also puts a
+[Claude Code](https://claude.com/claude-code) skill for Bismuth in
+`~/.claude/skills/bismuth`, so Claude knows the language when it works on
+`.bi` files (`BISMUTH_NO_CLAUDE_SKILL=1` leaves it out; see
+[docs/tooling.md](docs/tooling.md#the-claude-code-skill)).
 
 ```bash
 bic version      # this bic, and the installed one

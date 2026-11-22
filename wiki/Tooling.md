@@ -135,6 +135,12 @@ bic uninstall        # remove everything install added
 | `--prefix DIR` | install into `DIR/bin` |
 | `--no-modify-path` | leave PATH and shell profiles alone |
 | `--no-register` | leave `.bi` file types alone |
+| `--no-claude-skill` | leave out the Claude Code skill (also `BISMUTH_NO_CLAUDE_SKILL=1`) |
+
+From a release package, `bic install` also puts a Claude Code skill for
+Bismuth (`tools/claude-skill/bismuth/SKILL.md` and the docs) in
+`~/.claude/skills/bismuth`, so Claude Code knows the language whenever it
+reads or writes `.bi` files; `bic uninstall` removes it.
 
 `bic install` is safe to run again: an identical binary is left alone, a
 different one is replaced atomically, so the installed `bic` is always a
