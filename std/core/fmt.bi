@@ -73,6 +73,14 @@ fn writePadded(ref StrBuf b, view Spec sp, view str piece, bool numeric) {
             ref b.writeByte(piece.byteAt(0));
             start = 1;
         }
+        // and after a # prefix (0x, 0b, 0o)
+        if sp.alt && piece.len >= start + 2 && piece.byteAt(start) == 48 {
+            let p = piece.byteAt(start + 1);
+            if p == 120 || p == 88 || p == 98 || p == 111 {
+                ref b.write(piece.sub(start, start + 2));
+                start += 2;
+            }
+        }
         ref b.writeRepeat(48, padN);
         ref b.write(piece.sub(start, piece.len));
         return;
@@ -334,7 +342,7 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
     if val != val {
         // C prints a NaN with its sign bit (-nan); NaN has no sign
         ref t.write("nan");
-    } else if kind == 0 && prec < 0 {
+    } else if (kind == 0 || kind == 63) && prec < 0 {
         writeShortestFloat(ref t, val, is32);
     } else {
         if kind == 0 { kind = 102; }
@@ -342,8 +350,18 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
         var fmt = "%.*f";
         if kind == 101 { fmt = "%.*e"; }
         if kind == 103 { fmt = "%.*g"; }
-        let n = fmtFloatC(bp, 64, core.strData(fmt), i32(prec), val);
-        ref t.writeBytes(bp, int(n));
+        let n = int(fmtFloatC(bp, 64, core.strData(fmt), i32(prec), val));
+        if n < 0 {
+            ref t.write("?");
+        } else if n < 64 {
+            ref t.writeBytes(bp, n);
+        } else {
+            // snprintf returned the length it needed: 1e100 or a long precision
+            let big = mem.alloc<u8>(n + 1);
+            fmtFloatC(big, n + 1, core.strData(fmt), i32(prec), val);
+            ref t.writeBytes(big, n);
+            mem.free(big);
+        }
     }
     if pct { ref t.writeByte(37); }
     let piece = ref t.take();
