@@ -24,15 +24,27 @@ struct Writes {
     int unknown;
     str unknownFn;
     List<int> callees;
+    // calls of the scanned function's own function-typed parameters (the
+    // parameter's index), which run what its callers pass
+    List<int> paramCalls;
+    List<int> paramCallPos;
+    // every read of a function-typed parameter (the parameter's index)
+    List<int> paramUses;
+    // function values passed to functions: the callee, the parameter's
+    // index and the argument
+    List<int> fwdFi;
+    List<int> fwdIdx;
+    List<int> fwdArg;
 }
 
 fn newWrites() : Writes {
-    Writes { wt: List<int>(), wpos: List<int>(), wfn: List<str>(), unknown: -1, unknownFn: "", callees: List<int>() }
+    Writes { wt: List<int>(), wpos: List<int>(), wfn: List<str>(), unknown: -1, unknownFn: "", callees: List<int>(),
+        paramCalls: List<int>(), paramCallPos: List<int>(), paramUses: List<int>(), fwdFi: List<int>(), fwdIdx: List<int>(), fwdArg: List<int>() }
 }
 
 // directWrites scans one body for writes through smart pointers, calls of
 // function values and the functions it calls.
-fn directWrites(ref checker.Checker c, int body, str fname) : Writes {
+fn directWrites(ref checker.Checker c, int body, str fname, int fi) : Writes {
     var w = newWrites();
     var seenFi = util.IntMap.new();
     var stack = List<int>();
@@ -41,7 +53,10 @@ fn directWrites(ref checker.Checker c, int body, str fname) : Writes {
         let n = stack[stack.len() - 1];
         ref stack.truncate(stack.len() - 1);
         if n < 0 { continue; }
-        scanNode(ref c, n, fname, ref w, ref seenFi);
+        scanNode(ref c, n, fname, fi, ref w, ref seenFi);
+        // a function core.fnAddr hands to C runs on threads of its own (the
+        // runtime's workers), not as code the task calls
+        if isFnAddr(c, n) { continue; }
         let vs = checker.valueSlots(c.tr.kind[n]);
         if vs & 16 == 0 { ref stack.push(c.tr.e[n]); }
         if vs & 8 == 0 { ref stack.push(c.tr.d[n]); }
@@ -80,9 +95,35 @@ fn addCallee(ref Writes w, ref util.IntMap seen, int fi) {
     }
 }
 
-fn scanNode(ref checker.Checker c, int n, str fname, ref Writes w, ref util.IntMap seenFi) {
+// paramIndex is the index of the parameter of fi that name node x reads,
+// or -1.
+fn paramIndex(view checker.Checker c, int fi, int x) : int {
+    if fi < 0 || x < 0 || c.tr.kind[x] != ast.N_NAME || x >= c.nSym.len() { return -1; }
+    let s = c.nSym[x];
+    if s < 0 { return -1; }
+    var i = 0;
+    while i < c.fiParams[fi].len() {
+        if c.fiParams[fi][i] == s { return i; }
+        i += 1;
+    }
+    -1
+}
+
+fn isFnAddr(view checker.Checker c, int n) : bool {
+    if c.tr.kind[n] != ast.N_CALL { return false; }
+    let f = c.tr.a[n];
+    if f < 0 || c.tr.kind[f] != ast.N_FIELD || c.tr.s[f] != "fnAddr" { return false; }
+    let x = c.tr.a[f];
+    x >= 0 && c.tr.kind[x] == ast.N_NAME && c.tr.s[x] == "core"
+}
+
+fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref util.IntMap seenFi) {
     if n >= c.nT.len() { return; }
     let k = c.tr.kind[n];
+    if k == ast.N_NAME {
+        let pi = paramIndex(c, fi, n);
+        if pi >= 0 { ref w.paramUses.push(pi); }
+    }
     if k == ast.N_ASSIGN {
         place(ref c, ref w, c.tr.b[n], n, fname);
     } else if k == ast.N_CALL {
@@ -114,8 +155,30 @@ fn scanNode(ref checker.Checker c, int n, str fname, ref Writes w, ref util.IntM
             }
             if !done && c.nRecv[n] >= 0 { place(ref c, ref w, c.nRecv[n], n, fname); }
         }
-        if c.nKind[n] == checker.CK_CLOSURE && w.unknown < 0 {
-            w.unknown = n;
+        if c.nKind[n] == checker.CK_CLOSURE {
+            // a parameter's function runs what the callers pass: lambdas
+            // they wrote are scanned with them (#338)
+            let pi = paramIndex(c, fi, c.nRef3[n]);
+            if pi >= 0 {
+                ref w.paramCalls.push(pi);
+                ref w.paramCallPos.push(n);
+            } else if w.unknown < 0 {
+                w.unknown = n;
+            }
+        }
+        let callee = c.nInst[n];
+        if callee >= 0 && c.nKind[n] != checker.CK_CLOSURE {
+            let finals = c.l1(n);
+            var ai = 0;
+            while ai < finals.len() && ai < c.fiParams[callee].len() {
+                let a = finals[ai];
+                if a >= 0 && c.finalType(a) >= 0 && c.ty.kind[c.finalType(a)] == types.T_FUNC {
+                    ref w.fwdFi.push(callee);
+                    ref w.fwdIdx.push(ai);
+                    ref w.fwdArg.push(a);
+                }
+                ai += 1;
+            }
         }
         let f = c.tr.a[n];
         if f >= 0 && c.tr.kind[f] == ast.N_FIELD {
@@ -180,9 +243,15 @@ fn taskWrites(ref checker.Checker c, view List<int> bodies, view List<str> names
     var queue = List<int>();
     for r in roots { ref queue.push(r); }
     var i = 0;
+    var all = List<Writes>();
+    var allFi = List<int>();
+    var allName = List<str>();
     while i < bodies.len() {
-        let w = directWrites(ref c, bodies[i], names[i]);
+        let w = directWrites(ref c, bodies[i], names[i], -1);
         take(ref out, w, names[i], ref queue);
+        ref all.push(w);
+        ref allFi.push(-1);
+        ref allName.push(names[i]);
         i += 1;
     }
     var qi = 0;
@@ -192,10 +261,90 @@ fn taskWrites(ref checker.Checker c, view List<int> bodies, view List<str> names
         if seen.get(fi) >= 0 || c.fiBody[fi] < 0 { continue; }
         ref seen.put(fi, 1);
         let name = c.tr.s[c.fiDecl[fi]];
-        let w = directWrites(ref c, c.fiBody[fi], name);
+        let w = directWrites(ref c, c.fiBody[fi], name, fi);
         take(ref out, w, name, ref queue);
+        ref all.push(w);
+        ref allFi.push(fi);
+        ref allName.push(name);
+    }
+    // a roots' own parameter that it calls was given to the task
+    var memo = util.StrMap.new();
+    var k = 0;
+    while k < all.len() && out.unknown < 0 {
+        let w = all[k];
+        var j = 0;
+        while j < w.paramCalls.len() && out.unknown < 0 {
+            if isRoot(roots, allFi[k]) {
+                out.unknown = w.paramCallPos[j];
+                out.unknownFn = allName[k];
+            }
+            j += 1;
+        }
+        // a function value other than a lambda written here, or this
+        // function's own parameter, passed where the callee calls it
+        j = 0;
+        while j < w.fwdFi.len() && out.unknown < 0 {
+            let a = w.fwdArg[j];
+            let known = c.tr.kind[a] == ast.N_LAMBDA || paramIndex(c, allFi[k], a) >= 0;
+            if !known && callsParam(ref c, w.fwdFi[j], w.fwdIdx[j], ref memo, 0) {
+                out.unknown = a;
+                out.unknownFn = allName[k];
+            }
+            j += 1;
+        }
+        k += 1;
     }
     out
+}
+
+fn isRoot(view List<int> roots, int fi) : bool {
+    for r in roots {
+        if r == fi { return true; }
+    }
+    false
+}
+
+// callsParam reports whether fi calls its parameter pi, itself or by
+// passing it on to a function that does.
+fn callsParam(ref checker.Checker c, int fi, int pi, ref util.StrMap memo, int depth) : bool {
+    if fi < 0 || c.fiBody[fi] < 0 { return true; }
+    let key = "{fi}:{pi}";
+    let got = memo.get(key);
+    if got >= 0 { return got == 1; }
+    // assume no while the answer is being worked out (recursion)
+    ref memo.put(key, 0);
+    if depth > 64 {
+        ref memo.put(key, 1);
+        return true;
+    }
+    let w = directWrites(ref c, c.fiBody[fi], c.tr.s[c.fiDecl[fi]], fi);
+    var r = false;
+    for p in w.paramCalls {
+        if p == pi { r = true; }
+    }
+    // a parameter read other than to call it or pass it on (stored, say,
+    // as startThread stores its function) may be called by anything
+    var uses = 0;
+    for p in w.paramUses {
+        if p == pi { uses += 1; }
+    }
+    var accounted = 0;
+    for p in w.paramCalls {
+        if p == pi { accounted += 1; }
+    }
+    var j = 0;
+    while j < w.fwdFi.len() {
+        if paramIndex(c, fi, w.fwdArg[j]) == pi { accounted += 1; }
+        j += 1;
+    }
+    if uses > accounted { r = true; }
+    j = 0;
+    while !r && j < w.fwdFi.len() {
+        if paramIndex(c, fi, w.fwdArg[j]) == pi && callsParam(ref c, w.fwdFi[j], w.fwdIdx[j], ref memo, depth + 1) { r = true; }
+        j += 1;
+    }
+    ref memo.put(key, r ? 1 : 0);
+    r
 }
 
 fn take(ref Writes out, view Writes w, str name, ref List<int> queue) {
