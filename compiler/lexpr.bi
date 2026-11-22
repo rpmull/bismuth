@@ -44,8 +44,100 @@ fn scalar(ref lower.Lower L, int e) : int {
 
 // ownedPtr returns a pointer to an owned copy of aggregate e.
 fn ownedPtr(ref lower.Lower L, int e) : int {
-    let r = expr(ref L, e);
+    let r = consumed(ref L, e);
     ownLval(ref L, r, L.c.finalType(e))
+}
+
+// consumed lowers e where its value is taken over (stored, assigned,
+// passed by value): at the last use of a local it moves the local out
+// instead of copying it, so x.f = parts or ref out.push(name) don't copy
+// a list or string the function never reads again.
+fn consumed(ref lower.Lower L, int e) : lower.Lval {
+    let p = movable(ref L, e);
+    if p < 0 { return expr(ref L, e); }
+    let t = L.c.tyOf(e);
+    let sz = ref L.sizeOf(t);
+    let tmp = ref L.allocaT(t);
+    ref L.memcpy(tmp, p, sz);
+    ref L.memzero(p, sz);
+    lower.lv(tmp, true, true)
+}
+
+// plainCopy reports whether copying a t only copies memory, so a move
+// in its place can't be observed: strings, std's lists, maps, StrBuf and
+// collections of such, and structs, enums, tuples, arrays and nullables
+// of them. A type with clone or drop hooks of its own (whose calls, or
+// whose missing clone, a program sees), a Shared handle (its refCount)
+// or a struct with virtual methods is copied as written.
+fn plainCopy(ref lower.Lower L, int t, int depth) : bool {
+    if t < 0 || depth > 12 { return false; }
+    let k = L.c.ty.kind[t];
+    if k == types.T_PRIM { return true; }
+    if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return plainCopy(ref L, L.c.ty.elem[t], depth + 1); }
+    if k == types.T_TUPLE {
+        for e in L.c.ty.listOf(t) {
+            if !plainCopy(ref L, e, depth + 1) { return false; }
+        }
+        return true;
+    }
+    if k == types.T_ENUM {
+        for v in L.c.ty.enumVariants(t) {
+            let fs = L.c.ty.vFields[v];
+            for f in fs {
+                if !plainCopy(ref L, L.c.ty.fType[f], depth + 1) { return false; }
+            }
+        }
+        return true;
+    }
+    if k != types.T_STRUCT { return false; }
+    ref L.c.resolveStruct(t);
+    ref L.c.structHooks(t);
+    let si = L.c.ty.info[t];
+    if L.c.ty.sPoly[si] || L.c.ty.sBase[si] >= 0 { return false; }
+    if L.c.ty.sDropHook[si] >= 0 || L.c.ty.sCloneHook[si] >= 0 {
+        let m = L.c.ty.sMod[si];
+        if m < 0 || !L.c.mIsStd[m] { return false; }
+        var name = L.c.typeStr(t);
+        let lt = name.find("<");
+        if lt != null { name = name.sub(0, lt); }
+        let dot = util.lastByte(name, 46);
+        if dot >= 0 { name = name.sub(dot + 1, name.len()); }
+        if name != "List" && name != "Map" && name != "StrBuf" && name != "Set" && name != "Deque" && name != "SortedMap" && name != "SortedSet" && name != "BitSet" && name != "Counter" && name != "MultiMap" {
+            return false;
+        }
+        var i = 0;
+        while i < L.c.ty.ll[t] {
+            if !plainCopy(ref L, L.c.ty.listAt(t, i), depth + 1) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+    let fs = L.c.ty.sFields[si];
+    for f in fs {
+        if !plainCopy(ref L, L.c.ty.fType[f], depth + 1) { return false; }
+    }
+    true
+}
+
+// movable is the slot of the local that name e reads when e is that
+// local's last use (cexpr.countUse) and moving it out is unobservable:
+// a local of the innermost scope (so no loop runs between its
+// declaration and e), with a drop, not narrowed, bound, captured, sliced
+// or read by a defer. -1 otherwise.
+fn movable(ref lower.Lower L, int e) : int {
+    if L.c.tr.kind[e] != ast.N_NAME || L.c.conv(e) >= 0 { return -1; }
+    let s = L.c.nSym[e];
+    if s < 0 || L.c.syKind[s] != checker.S_VAR || L.c.syNarrowOf[s] >= 0 { return -1; }
+    if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] || L.c.syIsParam[s] { return -1; }
+    if !cexpr.lastUseMoves(L.c, s, e) { return -1; }
+    let t = L.c.tyOf(e);
+    if t != L.c.syType[s] || !ref L.isAgg(t) || !ref L.c.needsDrop(t) || !plainCopy(ref L, t, 0) { return -1; }
+    if L.fs.bind.get(s) >= 0 || deferPending(L) { return -1; }
+    let p = L.fs.locals.get(s);
+    if p < 0 { return -1; }
+    let f = lstmt.scopeFrame(L);
+    if f < 0 || !L.fs.frames[f].aPtr.contains(p) { return -1; }
+    p
 }
 
 fn ownLval(ref lower.Lower L, lower.Lval r, int t) : int {
@@ -131,7 +223,7 @@ fn storeMove(ref lower.Lower L, int dst, int e) {
         discard(ref L, e);
         return;
     }
-    let r = expr(ref L, e);
+    let r = consumed(ref L, e);
     moveInto(ref L, dst, r, t);
 }
 

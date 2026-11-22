@@ -921,6 +921,46 @@ fn fromVariant(ref checker.Checker c, int t, int e) : int {
     -1
 }
 
+// countUse counts a use (at name v, or -1) of local s for last-use moves:
+// lowering moves a local out at the name whose count is the last one.
+// Uses inside a lambda or defer, which may run later, rule moves out.
+fn countUse(ref checker.Checker c, int s0, int v) {
+    var s = s0;
+    while c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+    let t = c.syType[s];
+    if t < 0 { return; }
+    if t != types.K_STR {
+        let k = c.ty.kind[t];
+        if k != types.T_STRUCT && k != types.T_TUPLE && k != types.T_ARRAY && k != types.T_NULLABLE && k != types.T_ENUM { return; }
+    }
+    if c.syCtx[s] != c.cur || cstmt.inDefer(c) > 0 { ref c.useNoMove.put(s, 1); }
+    let n = max(c.useCount.get(s), 0) + 1;
+    ref c.useCount.put(s, n);
+    // the statement of s's own block level that holds this use: evaluation
+    // order inside one statement is not source order (a struct literal's
+    // fields go in declaration order), so a use only moves when it is the
+    // one use of s in that statement (#344, #348)
+    let lvl = c.declLevel.get(s);
+    var top = -1;
+    if lvl >= 0 && lvl < c.moveStmts.len() { top = c.moveStmts[lvl]; }
+    if top >= 0 && c.stmtUse.get(s) == top {
+        ref c.stmtCount.put(s, c.stmtCount.get(s) + 1);
+    } else {
+        ref c.stmtUse.put(s, top);
+        ref c.stmtCount.put(s, 1);
+    }
+    // only a let local, used in the same loops as its declaration (a use in
+    // a loop that doesn't hold the declaration runs again)
+    if v >= 0 && top >= 0 && c.declLoops.get(s) == c.moveLoops { ref c.nameUse.put(v, n); }
+}
+
+// lastUseMoves reports whether name v is the last use of local s and the
+// only one in its statement (countUse), so lowering may move s out there.
+fn lastUseMoves(view checker.Checker c, int s, int v) : bool {
+    let n = c.nameUse.get(v);
+    n >= 0 && n == c.useCount.get(s) && c.useNoMove.get(s) < 0 && c.stmtCount.get(s) == 1
+}
+
 fn noteUse(ref checker.Checker c, int s) {
     c.syUsed[s] = true;
     if c.cur < 0 || c.syKind[s] != checker.S_VAR { return; }
@@ -966,6 +1006,7 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     let sk = c.syKind[s];
     if sk == checker.S_VAR {
         noteUse(ref c, s);
+        countUse(ref c, s, v);
         if c.sySlice[s] >= 0 { cstmt.sliceUsed(ref c, s, v); }
         if reduceInnerOuter(c, s) {
             // the outer reduce var is not visible inside the body

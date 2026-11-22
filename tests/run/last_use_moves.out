@@ -1,0 +1,19 @@
+["line 0", "line 1", "line 2", "line 3", "line 4"] ["item 0", "item 1", "item 2"] holder 3 Holder { items: ["p0", "p1"], name: "L2" }
+[[1]] [1, 2]
+[7] [[7]]
+1 [[9]]
+["deferred"]
+picked
+clone 1
+pushed 1
+drop 1
+drop 1
+hello 2 7
+[1, 2] 2 2
+1 1
+1 1
+2
+["loop", "loop", "loop", "while", "while"]
+[[8]]
+3 40
+deferred
