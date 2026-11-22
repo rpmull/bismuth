@@ -14,7 +14,7 @@ struct Params {
 
 // scaleAdd writes src[i] * scale + i to dst[i].
 @compute(64)
-fn scaleAdd(@globalId ivec3 id, @uniform Params p, view Slice<f32> src, MutSlice<f32> dst) {
+fn scaleAdd(@globalId ivec3 id, @uniform Params p, Slice<f32> src, MutSlice<f32> dst) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     dst[i] = src[i] * p.scale + f32(i);
@@ -43,7 +43,7 @@ fn quadPositions(@globalId ivec3 id, MutSlice<vec4> out) {
 // pullVs reads its positions from a storage buffer rather than vertex
 // buffers.
 @vertex
-fn pullVs(@vertexIndex i32 vi, view Slice<vec4> pos) : gfx.ColorVaryings {
+fn pullVs(@vertexIndex i32 vi, Slice<vec4> pos) : gfx.ColorVaryings {
     gfx.ColorVaryings { pos: pos[int(vi)], color: vec4(1.0, 0.0, 1.0, 1.0) }
 }
 

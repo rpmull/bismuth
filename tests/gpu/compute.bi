@@ -38,7 +38,7 @@ fn rotate(vec2 p, f32 a) : vec2 {
 }
 
 @compute(8)
-fn crunch(@globalId ivec3 id, @uniform Params p, view Slice<Item> items, MutSlice<vec4> out, MutSlice<i32> counts) {
+fn crunch(@globalId ivec3 id, @uniform Params p, Slice<Item> items, MutSlice<vec4> out, MutSlice<i32> counts) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     let it = items[i];
