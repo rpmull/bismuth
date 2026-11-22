@@ -193,7 +193,7 @@ fn constOfBits(ref ir.Func f, int t, int x) : int {
 
 // isPure reports whether op computes its result only from its operands.
 fn isPure(int o) : bool {
-    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VEXTRACT)
+    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VSHUFFLE)
 }
 
 // canTrap reports whether a pure op can be undefined for some operands.
@@ -410,22 +410,38 @@ fn laneBytes(int t, int i) : int {
     ((1 << n) - 1) << (n * i)
 }
 
-// foldLanes evaluates a lane-wise op (FAdd..FMax, FNeg, FSqrt, FAbs) on
-// vectors a = (alo, ahi) and b = (blo, bhi) of type t, lane by lane with
-// the scalar semantics; the result is in (lo, hi).
+// foldLanes evaluates a lane-wise op (FAdd..FMax, FNeg, FSqrt, FAbs; Add,
+// Sub, And, Or and Xor on integer lanes) on vectors a = (alo, ahi) and b =
+// (blo, bhi) of type t, lane by lane with the scalar semantics; the result
+// is in (lo, hi). A shift (Shl, LShr, AShr) shifts every lane by the scalar
+// blo.
 fn foldLanes(int op, int t, int alo, int ahi, int blo, int bhi, ref int lo, ref int hi) {
     lo = 0;
     hi = 0;
     let et = ir.elemType(t);
+    let shift = op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_ASHR;
     var args = List<int>();
     var i = 0;
     while i < ir.lanes(t) {
         ref args.clear();
         ref args.push(laneBits(t, alo, ahi, i));
-        ref args.push(laneBits(t, blo, bhi, i));
+        ref args.push(if shift { blo } else { laneBits(t, blo, bhi, i) });
         var r = 0;
         fold(op, et, et, 0, args, ref r);
         setLane(t, ref lo, ref hi, i, r);
+        i += 1;
+    }
+}
+
+// shuffleLanes evaluates VShuffle with mask m on vectors a and b of type t.
+fn shuffleLanes(int t, int m, int alo, int ahi, int blo, int bhi, ref int lo, ref int hi) {
+    lo = 0;
+    hi = 0;
+    var i = 0;
+    while i < ir.lanes(t) {
+        let k = ir.shuffleLane(m, i);
+        let x = if k < 4 { laneBits(t, alo, ahi, k) } else { laneBits(t, blo, bhi, k - 4) };
+        setLane(t, ref lo, ref hi, i, x);
         i += 1;
     }
 }

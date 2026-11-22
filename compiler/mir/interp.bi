@@ -1079,6 +1079,30 @@ impl Interpreter {
                 if ((fr.und[x] | fr.und[y]) & lm) != 0 { u = u | lm; }
                 k += 1;
             }
+        } else if op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) {
+            // integer lanes; a shift's amount is a scalar
+            let x = f.vArgs[v][0];
+            let y = f.vArgs[v][1];
+            let shift = op >= ir.OP_SHL;
+            eval.foldLanes(op, t, fr.vals[x], hiOf(fr, x), fr.vals[y], if shift { 0 } else { hiOf(fr, y) }, ref lo, ref hi);
+            var k = 0;
+            while k < ir.lanes(t) {
+                let lm = eval.laneBytes(t, k);
+                if (fr.und[x] & lm) != 0 || (shift && fr.und[y] != 0) || (!shift && (fr.und[y] & lm) != 0) { u = u | lm; }
+                k += 1;
+            }
+        } else if op == ir.OP_VSHUFFLE {
+            let x = f.vArgs[v][0];
+            let y = f.vArgs[v][1];
+            let sm = f.vAuxInt[v];
+            eval.shuffleLanes(t, sm, fr.vals[x], hiOf(fr, x), fr.vals[y], hiOf(fr, y), ref lo, ref hi);
+            var k = 0;
+            while k < ir.lanes(t) {
+                let s = ir.shuffleLane(sm, k);
+                let from = if s < 4 { fr.und[x] & eval.laneBytes(t, s) } else { fr.und[y] & eval.laneBytes(t, s - 4) };
+                if from != 0 { u = u | eval.laneBytes(t, k); }
+                k += 1;
+            }
         } else {
             ref self.ub("cannot evaluate {irp.valueString(m, f, v)}");
             return false;

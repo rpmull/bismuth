@@ -150,6 +150,9 @@ struct Lower {
     List<int> pendingVariadic;
 
     bool checks;
+    // simd: the target lowers integer vectors to SIMD instructions
+    // (core.simdNative(); false for arm64, which scalarizes them)
+    bool simd;
     int labelN;
     int curPos;
 
@@ -181,7 +184,7 @@ fn newLower(ref checker.Checker c) : Lower {
         fnIR: util.IntMap.new(), queue: List<int>(), queueHead: 0, used: util.StrMap.new(), glue: util.StrMap.new(),
         gqSerde: List<bool>(), gqKind: List<str>(), gqT: List<int>(), gqRw: List<int>(), gqDec: List<bool>(), gqFn: List<int>(), gqHead: 0,
         strLits: util.StrMap.new(), lamFn: util.IntMap.new(), thunks: util.IntMap.new(), fs: newLfn(-1, -1, 0), saved: List<Lfn>(),
-        pendingVariadic: List<int>(), checks: true, labelN: 0, curPos: -1, debug: false, posFile: "", posIdx: 0, dbgTypes: util.IntMap.new(),
+        pendingVariadic: List<int>(), checks: true, simd: true, labelN: 0, curPos: -1, debug: false, posFile: "", posIdx: 0, dbgTypes: util.IntMap.new(),
         out1: 0, out2: 0, outOk: false, hfaN: 0, hfaElem: 0, hfaOff: List<int>(), hfaOk: true, ecFloat0: true, ecFloat1: true,
     };
     ref L.used.put("main", 1);

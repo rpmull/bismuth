@@ -168,9 +168,252 @@ fn chachaBlock(*u32 s, *u32 w) unsafe {
 
 // chachaXorBlocks xors count whole 64-byte blocks of keystream from the
 // state at s into src, writing dst (which may be src), and advances s's
-// counter. The rounds run in locals, the input words reread from s.
-@noinline
+// counter. Where the target has SIMD registers (core.simdNative), whole
+// groups of four blocks go through chachaXor4, and two or three left over
+// through chachaXor4 into a buffer; the rest run one block at a time.
 fn chachaXorBlocks(*u32 s, *u8 src, *u8 dst, int count) unsafe {
+    var done = 0;
+    if core.simdNative() && count >= 2 {
+        let groups = count >> 2;
+        if groups > 0 {
+            chachaXor4(s, s[12], src, dst, groups);
+            s[12] += u32.wrap(groups * 4);
+            done = groups * 4;
+        }
+        if count - done >= 2 {
+            chachaXorTail4(s, mem.offset(src, done * 64), mem.offset(dst, done * 64), (count - done) * 64);
+            done = count;
+        }
+    }
+    if done < count { chachaXorBlocks1(s, mem.offset(src, done * 64), mem.offset(dst, done * 64), count - done); }
+}
+
+// chachaXorTail4 xors n bytes (at most 256) of keystream from the state at
+// s into src, writing dst (which may be src), with one chachaXor4 into a
+// buffer, and advances s's counter past the blocks it used.
+fn chachaXorTail4(*u32 s, *u8 src, *u8 dst, int n) unsafe {
+    var [32]u64 ks;
+    let kp = mem.cast<u8>(mem.addr(ks));
+    core.memset(kp, 0, 256);
+    chachaXor4(s, s[12], kp, kp, 1);
+    xorBytes(src, kp, dst, n);
+    s[12] += u32.wrap((n + 63) >> 6);
+    wipe(kp, 256);
+}
+
+// xorBytes writes the n bytes of a xor b to dst (which may be a).
+fn xorBytes(*u8 a, *u8 b, *u8 dst, int n) unsafe {
+    var i = 0;
+    while i + 8 <= n {
+        mem.cast<u64>(mem.offset(dst, i))[0] = le64(a, i) ^ le64(b, i);
+        i += 8;
+    }
+    while i < n {
+        dst[i] = a[i] ^ b[i];
+        i += 1;
+    }
+}
+
+// chachaXor4 xors groups * 256 bytes of keystream into src, writing dst
+// (which may be src): blocks ctr, ctr + 1, ... of the key and nonce in
+// the state at s (its counter word is not read). Four blocks run at once,
+// each u32x4 holding one state word of the four (SSE2 on x86-64; arm64
+// would split them into scalars, so chachaXorBlocks keeps to one block at
+// a time there); chachaOut4 transposes the words back into blocks.
+fn chachaXor4(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups) unsafe {
+    chachaPoly4(s, ctr, src, dst, groups, mem.null<u64>(), 0);
+}
+
+// chachaPoly4 is chachaXor4 with Poly1305 stitched in, for the AEAD: the
+// MAC's scalar multiplies run in the gaps of the vector rounds. poly
+// holds the accumulator (h0, h1, h2) and r (r0, r1), as Poly1305 does
+// (null for none). While group g's rounds run it absorbs the 16 blocks
+// of 256-byte chunk g - lag: of src with lag 0 (opening: the ciphertext,
+// read before the group's xor writes dst), of dst with lag 1 (sealing:
+// the ciphertext the group before wrote). It leaves the chunks it does
+// not reach (the last one with lag 1) to the caller.
+@noinline
+fn chachaPoly4(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag) unsafe {
+    let k0 = u32x4.splat(s[0]);
+    let k1 = u32x4.splat(s[1]);
+    let k2 = u32x4.splat(s[2]);
+    let k3 = u32x4.splat(s[3]);
+    let k4 = u32x4.splat(s[4]);
+    let k5 = u32x4.splat(s[5]);
+    let k6 = u32x4.splat(s[6]);
+    let k7 = u32x4.splat(s[7]);
+    let k8 = u32x4.splat(s[8]);
+    let k9 = u32x4.splat(s[9]);
+    let k10 = u32x4.splat(s[10]);
+    let k11 = u32x4.splat(s[11]);
+    let k13 = u32x4.splat(s[13]);
+    let k14 = u32x4.splat(s[14]);
+    let k15 = u32x4.splat(s[15]);
+    var cv = u32x4.splat(ctr) + u32x4.new(0, 1, 2, 3);
+    let four = u32x4.splat(4);
+    let mac = !mem.isNull(poly);
+    var u64 h0 = 0;
+    var u64 h1 = 0;
+    var u64 h2 = 0;
+    var u64 r0 = 0;
+    var u64 r1 = 0;
+    if mac {
+        h0 = poly[0];
+        h1 = poly[1];
+        h2 = poly[2];
+        r0 = poly[3];
+        r1 = poly[4];
+    }
+    let s1 = r1 + (r1 >> 2);
+    let macBase = if lag == 0 { src } else { dst };
+    var at = 0;
+    var left = groups;
+    while left > 0 {
+        var pn = 0;
+        var mp = macBase;
+        if mac && at >= lag * 256 {
+            pn = 16;
+            mp = mem.offset(macBase, at - lag * 256);
+        }
+        var pi = 0;
+        var x0 = k0;
+        var x1 = k1;
+        var x2 = k2;
+        var x3 = k3;
+        var x4 = k4;
+        var x5 = k5;
+        var x6 = k6;
+        var x7 = k7;
+        var x8 = k8;
+        var x9 = k9;
+        var x10 = k10;
+        var x11 = k11;
+        var x12 = cv;
+        var x13 = k13;
+        var x14 = k14;
+        var x15 = k15;
+        var i = 0;
+        while i < 10 {
+            x0 = x0 + x4;
+            x12 = x12.xor(x0).rotl(16);
+            x8 = x8 + x12;
+            x4 = x4.xor(x8).rotl(12);
+            x0 = x0 + x4;
+            x12 = x12.xor(x0).rotl(8);
+            x8 = x8 + x12;
+            x4 = x4.xor(x8).rotl(7);
+            x1 = x1 + x5;
+            x13 = x13.xor(x1).rotl(16);
+            x9 = x9 + x13;
+            x5 = x5.xor(x9).rotl(12);
+            x1 = x1 + x5;
+            x13 = x13.xor(x1).rotl(8);
+            x9 = x9 + x13;
+            x5 = x5.xor(x9).rotl(7);
+            x2 = x2 + x6;
+            x14 = x14.xor(x2).rotl(16);
+            x10 = x10 + x14;
+            x6 = x6.xor(x10).rotl(12);
+            x2 = x2 + x6;
+            x14 = x14.xor(x2).rotl(8);
+            x10 = x10 + x14;
+            x6 = x6.xor(x10).rotl(7);
+            x3 = x3 + x7;
+            x15 = x15.xor(x3).rotl(16);
+            x11 = x11 + x15;
+            x7 = x7.xor(x11).rotl(12);
+            x3 = x3 + x7;
+            x15 = x15.xor(x3).rotl(8);
+            x11 = x11 + x15;
+            x7 = x7.xor(x11).rotl(7);
+            x0 = x0 + x5;
+            x15 = x15.xor(x0).rotl(16);
+            x10 = x10 + x15;
+            x5 = x5.xor(x10).rotl(12);
+            x0 = x0 + x5;
+            x15 = x15.xor(x0).rotl(8);
+            x10 = x10 + x15;
+            x5 = x5.xor(x10).rotl(7);
+            x1 = x1 + x6;
+            x12 = x12.xor(x1).rotl(16);
+            x11 = x11 + x12;
+            x6 = x6.xor(x11).rotl(12);
+            x1 = x1 + x6;
+            x12 = x12.xor(x1).rotl(8);
+            x11 = x11 + x12;
+            x6 = x6.xor(x11).rotl(7);
+            x2 = x2 + x7;
+            x13 = x13.xor(x2).rotl(16);
+            x8 = x8 + x13;
+            x7 = x7.xor(x8).rotl(12);
+            x2 = x2 + x7;
+            x13 = x13.xor(x2).rotl(8);
+            x8 = x8 + x13;
+            x7 = x7.xor(x8).rotl(7);
+            x3 = x3 + x4;
+            x14 = x14.xor(x3).rotl(16);
+            x9 = x9 + x14;
+            x4 = x4.xor(x9).rotl(12);
+            x3 = x3 + x4;
+            x14 = x14.xor(x3).rotl(8);
+            x9 = x9 + x14;
+            x4 = x4.xor(x9).rotl(7);
+            if pi < pn {
+                polyBlock(ref h0, ref h1, ref h2, r0, r1, s1, mem.offset(mp, pi * 16), 1);
+                polyBlock(ref h0, ref h1, ref h2, r0, r1, s1, mem.offset(mp, pi * 16 + 16), 1);
+                pi += 2;
+            }
+            i += 1;
+        }
+        x0 = x0 + k0;
+        x1 = x1 + k1;
+        x2 = x2 + k2;
+        x3 = x3 + k3;
+        x4 = x4 + k4;
+        x5 = x5 + k5;
+        x6 = x6 + k6;
+        x7 = x7 + k7;
+        x8 = x8 + k8;
+        x9 = x9 + k9;
+        x10 = x10 + k10;
+        x11 = x11 + k11;
+        x12 = x12 + cv;
+        x13 = x13 + k13;
+        x14 = x14 + k14;
+        x15 = x15 + k15;
+        chachaOut4(x0, x1, x2, x3, mem.offset(src, at), mem.offset(dst, at));
+        chachaOut4(x4, x5, x6, x7, mem.offset(src, at + 16), mem.offset(dst, at + 16));
+        chachaOut4(x8, x9, x10, x11, mem.offset(src, at + 32), mem.offset(dst, at + 32));
+        chachaOut4(x12, x13, x14, x15, mem.offset(src, at + 48), mem.offset(dst, at + 48));
+        cv = cv + four;
+        at += 256;
+        left -= 1;
+    }
+    if mac {
+        poly[0] = h0;
+        poly[1] = h1;
+        poly[2] = h2;
+    }
+}
+
+// chachaOut4 takes four state words (a, b, c, d: lane i of each is block
+// i's) and xors each block's 16 bytes of them into src at 64 * i, writing
+// dst.
+fn chachaOut4(u32x4 a, u32x4 b, u32x4 c, u32x4 d, *u8 src, *u8 dst) unsafe {
+    let ab0 = a.zipLo(b);
+    let cd0 = c.zipLo(d);
+    let ab2 = a.zipHi(b);
+    let cd2 = c.zipHi(d);
+    u32x4.load(src).xor(ab0.lo64(cd0)).store(dst);
+    u32x4.load(mem.offset(src, 64)).xor(ab0.hi64(cd0)).store(mem.offset(dst, 64));
+    u32x4.load(mem.offset(src, 128)).xor(ab2.lo64(cd2)).store(mem.offset(dst, 128));
+    u32x4.load(mem.offset(src, 192)).xor(ab2.hi64(cd2)).store(mem.offset(dst, 192));
+}
+
+// chachaXorBlocks1 is chachaXorBlocks one block at a time: the rounds run
+// in scalar locals, the input words reread from s.
+@noinline
+fn chachaXorBlocks1(*u32 s, *u8 src, *u8 dst, int count) unsafe {
     var ctr = s[12];
     var at = 0;
     var left = count;
@@ -438,19 +681,40 @@ fn chachaXorRaw(*u8 key, *u8 nonce, u32 counter, *u8 src, *u8 dst, int n) unsafe
     var [16]u32 s;
     let sp = mem.cast<u32>(mem.addr(s));
     chachaInit(sp, key, counter, nonce);
-    let whole = n >> 6;
-    if whole > 0 { chachaXorBlocks(sp, src, dst, whole); }
-    let at = whole * 64;
+    chachaXorState(sp, src, dst, n);
+    wipe(mem.cast<u8>(sp), 64);
+}
+
+// chachaXorState xors n bytes of keystream from the state at s, from its
+// block counter on, into src, writing dst (which may be src), and
+// advances the counter past the blocks it used.
+fn chachaXorState(*u32 s, *u8 src, *u8 dst, int n) unsafe {
+    var at = 0;
+    if core.simdNative() {
+        let groups = n >> 8;
+        if groups > 0 {
+            chachaXorBlocks(s, src, dst, groups * 4);
+            at = groups * 256;
+        }
+        if n - at > 64 {
+            chachaXorTail4(s, mem.offset(src, at), mem.offset(dst, at), n - at);
+            return;
+        }
+    }
+    let whole = (n - at) >> 6;
+    if whole > 0 {
+        chachaXorBlocks(s, mem.offset(src, at), mem.offset(dst, at), whole);
+        at += whole * 64;
+    }
     if at < n {
         var [16]u32 w;
         let wp = mem.cast<u32>(mem.addr(w));
-        chachaBlock(sp, wp);
+        chachaBlock(s, wp);
         var [64]u8 ks;
         let kp = mem.cast<u8>(mem.addr(ks));
         for j in 0..16 { putLe32(kp, j * 4, wp[j]); }
-        for i in 0..n - at { dst[at + i] = src[at + i] ^ ks[i]; }
+        xorBytes(mem.offset(src, at), kp, mem.offset(dst, at), n - at);
         wipe(kp, 64);
         wipe(mem.cast<u8>(wp), 64);
     }
-    wipe(mem.cast<u8>(sp), 64);
 }

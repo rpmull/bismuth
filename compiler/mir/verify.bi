@@ -98,7 +98,7 @@ fn checkTypes(view ir.Func f, int v) : str {
     let t = f.vType[v];
     if ir.isVec(t) || anyVecArg(f, v) || op >= ir.OP_VBUILD {
         let e = checkVec(f, v);
-        if e != "" || op >= ir.OP_VBUILD { return e; }
+        if e != "" || op >= ir.OP_VBUILD || ir.isIntVec(t) { return e; }
     }
     if op >= ir.OP_ADD && op <= ir.OP_XOR && op != ir.OP_SHL && op != ir.OP_LSHR && op != ir.OP_ASHR {
         var e = nArgs(f, v, 2);
@@ -236,10 +236,12 @@ fn anyVecArg(view ir.Func f, int v) : bool {
 }
 
 // checkVec checks a value that has a vector type or a vector argument:
-// vectors are arithmetic (FAdd..FMax, FNeg, FSqrt, FAbs), loads and
-// stores, phis, copies, selects and undefs, built by VBuild and VSplat
-// and read by VExtract; they are never constants, parameters, call
-// arguments or results, compared, converted or used atomically.
+// vectors are arithmetic (FAdd..FMax, FNeg, FSqrt, FAbs on float lanes;
+// Add, Sub, And, Or, Xor and shifts by a scalar on integer lanes), loads
+// and stores, phis, copies, selects and undefs, built by VBuild and
+// VSplat, read by VExtract and shuffled by VShuffle; they are never
+// constants, parameters, call arguments or results, compared, converted or
+// used atomically.
 fn checkVec(view ir.Func f, int v) : str {
     let op = f.vOp[v];
     let t = f.vType[v];
@@ -265,6 +267,33 @@ fn checkVec(view ir.Func f, int v) : str {
         if f.vAuxInt[v] < 0 || f.vAuxInt[v] >= ir.lanes(at) { return "VExtract lane {f.vAuxInt[v]} of {ir.typeName(at)}"; }
         return "";
     }
+    if op == ir.OP_VSHUFFLE {
+        var e = nArgs(f, v, 2);
+        if e != "" { return e; }
+        if !ir.isIntVec(t) { return "VShuffle of {ir.typeName(t)}"; }
+        if !ir.shuffleMask(f.vAuxInt[v]) { return "VShuffle mask {f.vAuxInt[v]}"; }
+        e = argT(f, v, 0, t);
+        if e != "" { return e; }
+        return argT(f, v, 1, t);
+    }
+    if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR {
+        var e = nArgs(f, v, 2);
+        if e != "" { return e; }
+        if !ir.isIntVec(t) { return "{name} on {ir.typeName(t)}"; }
+        e = argT(f, v, 0, t);
+        if e != "" { return e; }
+        return argT(f, v, 1, t);
+    }
+    if op == ir.OP_SHL || op == ir.OP_LSHR || op == ir.OP_ASHR {
+        var e = nArgs(f, v, 2);
+        if e != "" { return e; }
+        if !ir.isIntVec(t) { return "{name} on {ir.typeName(t)}"; }
+        e = argT(f, v, 0, t);
+        if e != "" { return e; }
+        if !ir.isInt(f.vType[f.vArgs[v][1]]) { return "{name} of {ir.typeName(t)} by {ir.typeName(f.vType[f.vArgs[v][1]])}"; }
+        return "";
+    }
+    if ir.isIntVec(t) && op >= ir.OP_FADD && op <= ir.OP_FMAX { return "{name} on {ir.typeName(t)}"; }
     if (op >= ir.OP_FADD && op <= ir.OP_FMAX) || op == ir.OP_LOAD || op == ir.OP_PHI || op == ir.OP_COPY || op == ir.OP_UNDEF || op == ir.OP_SELECT {
         return "";
     }
