@@ -27,6 +27,7 @@ const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
+const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -777,8 +778,17 @@ fn parkerInit(*Parker p) unsafe {
 fn parkerWait(*Parker p, *int lock, int deadline, bool cancellable) : int unsafe {
     let f = p[0].f;
     if mem.isNull(f) {
-        syncLock(p[0].sync);
+        // a thread spins a little before it sleeps: a wake that comes
+        // soon (a task finishing, a channel's other side) then costs
+        // neither side a futex call
         if !mem.isNull(lock) { spinUnlock(lock); }
+        let spinUntil = nowNanos() + RT_THREAD_SPIN_NS;
+        var n = 0;
+        while core.atomicLoad(mem.addr(p[0].signaled)) == 0 {
+            n += 1;
+            if n & 63 == 0 && nowNanos() >= spinUntil { break; }
+        }
+        syncLock(p[0].sync);
         while p[0].signaled == 0 {
             if deadline != 0 {
                 let left = deadline - nowNanos();
