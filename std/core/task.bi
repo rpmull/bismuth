@@ -69,6 +69,8 @@ fn poolWorker(*u8 arg) : *u8 unsafe {
     let p = mem.cast<Pool>(arg);
     var seen = 0;
     loop {
+        // while it waits, other threads may give back its heap's free pages
+        heapIdle();
         syncLock(p[0].sync);
         while p[0].gen == seen {
             syncWait(p[0].sync);
@@ -76,6 +78,7 @@ fn poolWorker(*u8 arg) : *u8 unsafe {
         seen = p[0].gen;
         core.atomicAdd(mem.addr(p[0].active), 1);
         syncUnlock(p[0].sync);
+        heapBusy();
         poolRun(p);
         core.atomicAdd(mem.addr(p[0].active), -1);
     }

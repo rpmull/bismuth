@@ -22,6 +22,15 @@
 // another thread gives its run back at once (a segment's page mask is
 // changed with CAS); a huge block is unmapped by whoever frees it.
 //
+// A page whose blocks other threads freed is only seen by its own heap,
+// which may not allocate again for a long time: a `parallel for` worker
+// sleeps between jobs while the main thread frees what it made. So a
+// thread that is about to wait marks its heap idle (heapIdle; the job
+// pool's workers do), and a thread that needs a new segment first gives
+// back the pages of the idle heaps' full lists whose blocks have all
+// come back (heapReclaimIdle), holding each such heap meanwhile; the
+// owner takes its heap back (heapBusy) before it allocates again.
+//
 // Blocks are 16-byte aligned. A thread's heap is found through a
 // thread-local slot (pthread keys, Windows fiber-local storage); when the
 // thread ends, its heap with all its pages goes to a pool, and the next
@@ -71,6 +80,8 @@ struct HeapSeg {
 struct Heap {
     *HeapSeg segs;
     *Heap nextFree;    // the pool of heaps whose threads ended
+    *Heap nextAll;     // every heap made, from HeapGlobals.all
+    int state;         // HEAP_ACTIVE, HEAP_IDLE or HEAP_HELD
     [45]*HeapPage cur;
     [45]*HeapPage full;
 }
@@ -80,7 +91,15 @@ struct HeapGlobals {
     int ready;         // the thread-local slot exists
     int key;           // the slot
     *Heap pool;
+    *Heap all;         // every heap made (linked by nextAll; never shrinks)
 }
+
+// Heap.state: the owning thread runs (and may allocate) while ACTIVE; an
+// IDLE heap's thread waits (or ended), and another thread may hold it
+// (HELD) to give back its free pages.
+const HEAP_ACTIVE = 0;
+const HEAP_IDLE = 1;
+const HEAP_HELD = 2;
 
 // BismuthAllocator is the allocator interface (@allocator) over the
 // calling thread's heap.
@@ -244,9 +263,41 @@ priv fn heapGet() : *Heap unsafe {
     if mem.isNull(n) {
         n = mem.cast<Heap>(heapOsMap(HEAP_PAGE_SIZE, HEAP_PAGE_SIZE));
         if mem.isNull(n) { return n; }
+        heapLock(g);
+        n[0].nextAll = g[0].all;
+        g[0].all = n;
+        heapUnlock(g);
+    } else {
+        heapTake(n);
     }
     heapTlsSet(g[0].key, mem.cast<u8>(n));
     n
+}
+
+// heapTake makes h ACTIVE, waiting while another thread holds it.
+priv fn heapTake(*Heap h) unsafe {
+    let st = mem.addr(h[0].state);
+    loop {
+        if core.atomicLoad(st) == HEAP_ACTIVE { return; }
+        if core.atomicCas(st, HEAP_IDLE, HEAP_ACTIVE) { return; }
+        sysYield();
+    }
+}
+
+// heapIdle tells the allocator that the calling thread will wait and not
+// allocate or free until heapBusy: meanwhile other threads may give back
+// the pages its heap holds whose blocks have all been freed.
+fn heapIdle() unsafe {
+    let h = heapPeek();
+    if mem.isNull(h) { return; }
+    core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
+}
+
+// heapBusy ends heapIdle (waiting while another thread holds the heap).
+fn heapBusy() unsafe {
+    let h = heapPeek();
+    if mem.isNull(h) { return; }
+    heapTake(h);
 }
 
 priv fn heapLock(*HeapGlobals g) unsafe {
@@ -271,7 +322,71 @@ export c fn bicHeapThreadExit(*u8 p) unsafe {
     }
     h[0].nextFree = g[0].pool;
     g[0].pool = h;
+    core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
     heapUnlock(g);
+}
+
+// heapReclaimIdle gives back the free pages of every idle heap but mine.
+priv fn heapReclaimIdle(*Heap mine) unsafe {
+    let g = heapGlobals();
+    heapLock(g);
+    var h = g[0].all;
+    heapUnlock(g);
+    while !mem.isNull(h) {
+        if h != mine && core.atomicCas(mem.addr(h[0].state), HEAP_IDLE, HEAP_HELD) {
+            heapReclaim(h);
+            core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
+        }
+        h = h[0].nextAll;
+    }
+}
+
+// heapReclaim gives back the pages on h's full lists whose blocks have all
+// been freed by other threads; the calling thread holds h. (A page its
+// own thread emptied went back at once.)
+priv fn heapReclaim(*Heap h) unsafe {
+    var bin = 1;
+    while bin < HEAP_BINS {
+        let first = h[0].full[bin];
+        if !mem.isNull(first) {
+            var k = 1;
+            var q = first[0].next;
+            while q != first {
+                k += 1;
+                q = q[0].next;
+            }
+            var pg = first;
+            while k > 0 {
+                let nx = pg[0].next;
+                let tf = mem.addr(pg[0].threadFree);
+                if core.atomicLoad(tf) != 0 {
+                    let list = core.bitcast<*u8>(core.atomicXchg(tf, 0));
+                    var n = 1;
+                    var last = list;
+                    loop {
+                        let b = mem.cast<*u8>(last)[0];
+                        if mem.isNull(b) { break; }
+                        last = b;
+                        n += 1;
+                    }
+                    if n == pg[0].used {
+                        pg[0].used = 0;
+                        heapPageRetire(h, pg);
+                    } else {
+                        // some blocks are still out: the list goes back
+                        loop {
+                            let old = core.atomicLoad(tf);
+                            mem.cast<int>(last)[0] = old;
+                            if core.atomicCas(tf, old, core.bitcast<int>(list)) { break; }
+                        }
+                    }
+                }
+                pg = nx;
+                k -= 1;
+            }
+        }
+        bin += 1;
+    }
 }
 
 // ---------------------------------------------------------------- pages
@@ -512,6 +627,7 @@ priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg) unsafe {
 }
 
 priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
+    heapReclaimIdle(h);
     let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return seg; }
     seg[0].size = HEAP_SEG_SIZE;
