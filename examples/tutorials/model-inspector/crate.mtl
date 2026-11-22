@@ -1,0 +1,12 @@
+# crate.mtl: wood names a texture that isn't here; paint is never used.
+newmtl wood
+Kd 0.6 0.4 0.2
+map_Kd textures/crate_diffuse.png
+
+newmtl metal
+Kd 0.7 0.7 0.75
+Ks 0.9 0.9 0.9
+Ns 64
+
+newmtl paint
+Kd 0.8 0.1 0.1

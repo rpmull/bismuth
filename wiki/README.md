@@ -12,7 +12,7 @@ Start at **[Home](Home.md)**.
 | [For C++ programmers](Coming-From-CPP.md) | [User interfaces](User-Interfaces.md) | |
 | [Inheritance and components](Inheritance-and-Components.md) | [3D models](3D-Models.md) | |
 | [Design patterns](Design-Patterns.md) | [C interop](C-Interop.md) | |
-| | [Dates and times](Dates-and-Times.md) | |
+| [Tutorials](Tutorials.md) | [Dates and times](Dates-and-Times.md) | |
 | | [Command-line flags](Command-Line-Flags.md) | |
 | | [Compression and images](Compression-and-Images.md) | |
 | | [Gamepads](Gamepads.md) | |

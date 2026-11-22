@@ -9,6 +9,11 @@
 - [For C++ programmers](Coming-From-CPP.md)
 - [Concurrency](Concurrency.md)
 - [Design patterns](Design-Patterns.md)
+- [Tutorials](Tutorials.md)
+  - [UDP tunnel](Tutorial-UDP-Tunnel.md)
+  - [HTTP server](Tutorial-HTTP-Server.md)
+  - [Model inspector](Tutorial-Model-Inspector.md)
+  - [Chat](Tutorial-Chat.md)
 
 **Libraries**
 - [Standard library](Standard-Library.md)
