@@ -1007,7 +1007,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         let via = c.l3(call);
         if c.tr.c[fd] == ast.M_REF {
             if !refMarked(c, call) {
-                let xn = cexpr.exprName(c, mx);
+                let xn = if c.hasFlag(call, checker.NF_SUPER) { "super" } else { cexpr.exprName(c, mx) };
                 if c.hasFlag(call, NF_REFCHAIN) {
                     // `ref x.m().n()` marks n, the last call of the chain
                     ref c.errf(call, "{c.tr.s[fd]} mutates {xn}, but the ref before this chain marks the call after it: put it in parentheses: `(ref {xn}.{c.tr.s[fd]}(...))` and the rest of the chain after");
