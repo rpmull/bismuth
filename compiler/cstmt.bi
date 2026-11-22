@@ -386,6 +386,7 @@ fn checkLet(ref checker.Checker c, int v) {
     }
     c.nSym[v] = declareLocal(ref c, name, t, isVar, v);
     ref c.lintName(v, name, "var");
+    checkTempView(ref c, x, t, name, v);
     if ccall.sliceElem(c, t) >= 0 {
         let sl = slicedList(c, x, 0);
         if sl >= 0 { trackSlice(ref c, c.nSym[v], sl); }
@@ -1036,6 +1037,109 @@ fn slicedList(view checker.Checker c, int e0, int depth) : int {
     }
     if ccall.sliceElem(c, rt) >= 0 { return slicedList(c, recv, depth + 1); }
     -1
+}
+
+// viewedTemp finds a temporary that the value of e (a slice, or a struct
+// a call built around a view of an argument) points into: the result of
+// a call, freed at the end of the statement, given as the receiver of a
+// method or to a view parameter. -1 when there is none.
+// let xs = json.parse(text)!.get("a")!.items(); views the value get
+// returned, which is gone before xs is first read (#325).
+fn viewedTemp(view checker.Checker c, int e0, int depth) : int {
+    let e = cnarrow.unparen(c, e0);
+    if e < 0 || depth > 8 { return -1; }
+    let k = c.tr.kind[e];
+    if k == ast.N_INDEX {
+        let recv = c.tr.a[e];
+        if ccall.sliceElem(c, c.tyOf(e)) < 0 { return -1; }
+        return viewedArg(c, recv, depth);
+    }
+    if k != ast.N_CALL { return -1; }
+    // a method's receiver counts for a slice result only (a struct
+    // result, like expect's or get's, is a copy out of it)
+    var recv = -1;
+    if e < c.nRecv.len() && c.nRecv[e] >= 0 {
+        recv = c.nRecv[e];
+    } else {
+        let f = c.tr.a[e];
+        if f >= 0 && c.tr.kind[f] == ast.N_FIELD && c.nKind[e] == checker.CK_METHOD { recv = c.tr.a[f]; }
+    }
+    if recv >= 0 && ccall.sliceElem(c, c.tyOf(e)) >= 0 && !c.typeStr(c.tyOf(recv)).startsWith("Result<") {
+        let r = viewedArg(c, recv, depth);
+        if r >= 0 { return r; }
+    }
+    let slots = c.l1(e);
+    let modes = c.l2(e);
+    var i = 0;
+    while i < slots.len() && i < modes.len() {
+        let a = slots[i];
+        if a >= 0 && modes[i] == ast.M_VIEW {
+            let r = viewedArg(c, a, depth);
+            if r >= 0 { return r; }
+        }
+        i += 1;
+    }
+    -1
+}
+
+// viewedArg is viewedTemp's step into a receiver or view argument a: a
+// slice is followed to what it views, a call result is the temporary.
+fn viewedArg(view checker.Checker c, int a0, int depth) : int {
+    var a = cnarrow.unparen(c, a0);
+    while a >= 0 && (c.tr.kind[a] == ast.N_UNWRAP || c.tr.kind[a] == ast.N_TRY) { a = cnarrow.unparen(c, c.tr.a[a]); }
+    if a < 0 { return -1; }
+    let t = c.tyOf(a);
+    if t < 0 { return -1; }
+    if ccall.sliceElem(c, t) >= 0 { return viewedTemp(c, a, depth + 1); }
+    if c.tr.kind[a] != ast.N_CALL || !ownsMemory(c, t) { return -1; }
+    a
+}
+
+// ownsMemory reports whether a value of type t owns heap memory a view of
+// it could point into: a list, map, string, or a struct or enum (not a
+// Shared handle, whose object may outlive this copy, nor a pointer).
+fn ownsMemory(view checker.Checker c, int t0) : bool {
+    var t = t0;
+    if t >= 0 && c.ty.isNullable(t) { t = c.ty.elem[t]; }
+    if t < 0 { return false; }
+    if t == types.K_STR { return true; }
+    if cexpr.isListT(c, t) { return true; }
+    let k = c.ty.kind[t];
+    if k == types.T_ENUM { return true; }
+    if k != types.T_STRUCT { return false; }
+    let n = c.typeStr(t);
+    !(n.startsWith("Shared<") || n.startsWith("Weak<"))
+}
+
+// holdsView reports whether a value of type t can point into another
+// value: a slice, or a struct with a slice or raw pointer field
+// (ssh.Reader.over(view List<u8>)).
+fn holdsView(ref checker.Checker c, int t) : bool {
+    if t < 0 { return false; }
+    if ccall.sliceElem(c, t) >= 0 { return true; }
+    if c.ty.kind[t] != types.T_STRUCT || ownsMemory(c, t) && ccall.findMethodQuiet(ref c, t, "drop") >= 0 { return false; }
+    ref c.resolveStruct(t);
+    for f in c.ty.sFields[c.ty.info[t]] {
+        let ft = c.ty.fType[f];
+        if ft >= 0 && (c.ty.kind[ft] == types.T_PTR || ccall.sliceElem(c, ft) >= 0) { return true; }
+    }
+    false
+}
+
+// checkTempView reports binding name (at v) to x when x views a temporary.
+fn checkTempView(ref checker.Checker c, int x, int t, str name, int v) {
+    if !holdsView(ref c, t) { return; }
+    let tmp = viewedTemp(c, x, 0);
+    if tmp < 0 { return; }
+    ref c.errf(v, "{name} would point into the value of {callName(c, tmp)}, a temporary freed at the end of this statement; keep that value in a variable first (let v = ...;) and take {name} from it");
+}
+
+// callName names call e for a message: f(...), x.m(...).
+fn callName(view checker.Checker c, int e) : str {
+    let f = c.tr.a[e];
+    if f >= 0 && c.tr.kind[f] == ast.N_NAME { return "{c.tr.s[f]}(...)"; }
+    if f >= 0 && c.tr.kind[f] == ast.N_FIELD { return "{c.tr.s[f]}(...)"; }
+    "a call"
 }
 
 // fixedPlace reports why place e may not be changed, as a clause ("xs is
