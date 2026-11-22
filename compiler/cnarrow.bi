@@ -268,14 +268,15 @@ fn nullCheckedPaths(view checker.Checker c, int cond, bool truth) : List<int> {
         let op = c.tr.a[cond];
         let l = c.tr.b[cond];
         let r = c.tr.c[cond];
-        if op == lexer.P_ANDAND && truth {
-            for x in nullCheckedPaths(c, l, true) { ref out.push(x); }
-            for x in nullCheckedPaths(c, r, true) { ref out.push(x); }
-            return out;
-        }
-        if op == lexer.P_OROR && !truth {
-            for x in nullCheckedPaths(c, l, false) { ref out.push(x); }
-            for x in nullCheckedPaths(c, r, false) { ref out.push(x); }
+        if (op == lexer.P_ANDAND && truth) || (op == lexer.P_OROR && !truth) {
+            // a check on the left holds only while the right side, which
+            // runs after it, leaves the path's root alone (#216)
+            var mut = util.StrMap.new();
+            mutatedNames(c, r, ref mut);
+            for x in nullCheckedPaths(c, l, truth) {
+                if !mut.has(placeRootName(c, x)) { ref out.push(x); }
+            }
+            for x in nullCheckedPaths(c, r, truth) { ref out.push(x); }
             return out;
         }
         if (op == lexer.P_NE || op == lexer.P_EQ) && (op == lexer.P_NE) == truth {
