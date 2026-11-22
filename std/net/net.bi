@@ -958,13 +958,15 @@ struct SockBox {
     int rlen;
     *u8 ssl;        // net.tls's connection once TLS is on, else null
     *SockOptions opts; // a listener's options for the streams it accepts, else null
+    int pd;         // the poller's handle on fd (core.ioDesc), 0 until a task needs it
+    int gsoOff;     // 1 once the kernel refused a UDP GSO send (Linux)
 }
 
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
     let b = mem.alloc<SockBox>(1);
     mem.write(b, 0, SockBox {
         rc: 1, fd: int(fd), use: 0, family: family, udp: udp, rto: 0, wto: 0,
-        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(),
+        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(), pd: 0, gsoOff: 0,
     });
     b
 }
@@ -997,6 +999,31 @@ fn boxLeave(*SockBox b) unsafe {
 // NetError.Closed once close() is called.
 fn boxWait(*SockBox b, i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
     waitFdUnless(fd, write, timeoutNs, mem.addr(b[0].use))
+}
+
+// boxSeq is core.ioSeq for fd (held with boxEnter) before a call that may
+// block, so that boxWaitSeq after it waits without asking the descriptor
+// again; -1 outside a task or for a descriptor the poller does not take.
+fn boxSeq(*SockBox b, i32 fd, bool write) : int unsafe {
+    if !core.inTask() { return -1; }
+    var d = core.atomicLoad(mem.addr(b[0].pd));
+    if d == 0 {
+        d = core.ioDesc(int(fd));
+        if d == 0 { return -1; }
+        core.atomicStore(mem.addr(b[0].pd), d);
+    }
+    core.ioSeq(d, write)
+}
+
+// boxWaitSeq waits as boxWait does, for a call that would have blocked
+// after boxSeq gave seq.
+fn boxWaitSeq(*SockBox b, i32 fd, bool write, int seq, int timeoutNs) : void ! NetError unsafe {
+    if seq < 0 { return boxWait(b, fd, write, timeoutNs); }
+    let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
+    let r = core.waitIoSeq(core.atomicLoad(mem.addr(b[0].pd)), write, seq, deadline, mem.addr(b[0].use));
+    if r == core.WAKE_TIMEOUT { return NetError.Timeout; }
+    if r == core.WAKE_CANCEL { return NetError.Cancelled; }
+    if r == core.WAKE_CLOSED { return NetError.Closed; }
 }
 
 // boxClose marks the socket closed: new calls fail with NetError.Closed.
@@ -1590,10 +1617,11 @@ impl UdpSocket {
         if fd < 0 { return NetError.Closed; }
         defer boxLeave(self.b);
         loop {
+            let seq = boxSeq(self.b, fd, true);
             let w = c_sendto(fd, mem.cast<u8>(data.asSlice().data()), data.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(a.bytes)), a.len);
             if w >= 0 { return w; }
             if !errWouldBlock(sockErr()) { return NetError.Io("sendto {to} failed"); }
-            boxWait(self.b, fd, true, self.b[0].wto)?;
+            boxWaitSeq(self.b, fd, true, seq, self.b[0].wto)?;
         }
     }
 
@@ -1607,6 +1635,7 @@ impl UdpSocket {
         loop {
             var raw = emptyAddr();
             raw.len = 128;
+            let seq = boxSeq(self.b, fd, false);
             let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
             if n >= 0 {
                 var data = List<u8>();
@@ -1620,8 +1649,55 @@ impl UdpSocket {
                 if boxFd(self.b) < 0 { return NetError.Closed; }
                 return NetError.Io("recvfrom failed");
             }
-            boxWait(self.b, fd, false, timeoutNs(timeout))?;
+            boxWaitSeq(self.b, fd, false, seq, timeoutNs(timeout))?;
         }
+    }
+
+    // recvBatch waits, at most timeout (0.s: forever), for datagrams and
+    // fills b with as many as are waiting, up to its capacity, in place of
+    // what it held; it returns how many (at least one). See Datagrams.
+    async fn recvBatch(view self, ref Datagrams b, Duration timeout = 0.s) : int ! NetError unsafe {
+        b.n = 0;
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        loop {
+            let seq = boxSeq(self.b, fd, false);
+            let n = dgRecv(fd, ref b);
+            if n > 0 {
+                b.n = n;
+                return n;
+            }
+            if !errWouldBlock(sockErr()) {
+                if boxFd(self.b) < 0 { return NetError.Closed; }
+                return NetError.Io("recvmmsg failed (error {sockErr()})");
+            }
+            boxWaitSeq(self.b, fd, false, seq, timeoutNs(timeout))?;
+        }
+    }
+
+    // sendBatch sends every datagram b holds, each to its address,
+    // waiting while the socket's buffer is full, and returns how many it
+    // sent (b.len()).
+    async fn sendBatch(view self, view Datagrams b) : int ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        var at = 0;
+        while at < b.n {
+            let seq = boxSeq(self.b, fd, true);
+            let k = dgSend(fd, b, at, self.b);
+            if k > 0 {
+                at += k;
+                continue;
+            }
+            if !errWouldBlock(sockErr()) {
+                if boxFd(self.b) < 0 { return NetError.Closed; }
+                return NetError.Io("sendmmsg failed (error {sockErr()})");
+            }
+            boxWaitSeq(self.b, fd, true, seq, self.b[0].wto)?;
+        }
+        at
     }
 
     // setBroadcast allows sending to broadcast addresses.
@@ -1677,4 +1753,177 @@ impl UdpSocket {
     }
 
     fn drop(ref self) unsafe { boxRelease(self.b); }
+}
+
+// ================================================================ datagram batches
+//
+// Datagrams holds a batch of datagrams in buffers it allocates once:
+// UdpSocket.recvBatch fills it with as many as are waiting and
+// sendBatch sends all it holds, one system call for the lot where the
+// system has one (recvmmsg and sendmmsg on Linux; one call a datagram
+// elsewhere). Reused for every batch, it allocates nothing more, so a
+// packet path (a tunnel, a game server) can receive, rewrite in place and
+// send without a List per datagram.
+//
+//   var batch = net.Datagrams.new(64);           // 64 datagrams of up to 2048 bytes
+//   let n = await sock.recvBatch(ref batch)?;     // waits for at least one
+//   for i in 0..n { handle(batch.bytes(i), batch.from(i)); }
+//
+//   ref out.clear();
+//   ref out.push(reply, to);                      // or slot / commit to fill in place
+//   await sock.sendBatch(out)?;
+
+// a slot's peer address: sockaddr bytes (as Addr.bytes holds them)
+const DG_NAME = 128;
+// struct mmsghdr (a struct msghdr and the received length) and struct
+// iovec, the same on x86-64 and arm64 Linux
+const DG_HDR = 64;
+const DG_IOV = 16;
+// a control message (UDP GSO's segment size) and a word of bookkeeping
+const DG_CTL = 32;
+
+struct Datagrams {
+    priv *u8 base;      // one allocation: data, names, lengths, headers
+    priv int cap;       // slots
+    priv int slotSize;  // bytes a slot holds
+    priv int n;         // datagrams held
+
+    // new makes room for count datagrams of up to size bytes each (2048
+    // by default: an Ethernet-sized packet and then some; a larger
+    // received datagram is cut to size).
+    fn new(int count, int size = 2048) : Datagrams unsafe {
+        if count < 1 { panic("Datagrams.new: count {count} is less than 1"); }
+        if size < 1 { panic("Datagrams.new: size {size} is less than 1"); }
+        let sz = (size + 15) & -16;
+        let total = count * (sz + DG_NAME + 8 + 8 + DG_HDR + DG_IOV + DG_CTL);
+        Datagrams { base: mem.allocZeroed<u8>(total), cap: count, slotSize: size, n: 0 }
+    }
+
+    // len is the number of datagrams held; capacity the most it holds;
+    // size the bytes one holds.
+    fn len(view self) : int { self.n }
+    fn capacity(view self) : int { self.cap }
+    fn size(view self) : int { self.slotSize }
+
+    // clear empties the batch (for filling with push).
+    fn clear(ref self) { self.n = 0; }
+
+    // bytes is datagram i's contents, valid until the batch changes.
+    fn bytes(view self, int i) : Slice<u8> unsafe { Slice<u8>.fromRaw(dgData(self, core.checkIndex(i, self.n)), dgLens(self)[i]) }
+
+    // from is the address datagram i came from (or goes to).
+    fn from(view self, int i) : Addr unsafe {
+        let k = core.checkIndex(i, self.n);
+        addrFromRaw(dgName(self, k), dgNameLens(self)[k], true, true)
+    }
+
+    // push adds a copy of data, to be sent to `to`; false when the batch
+    // is full. Data longer than size panics.
+    fn push(ref self, view List<u8> data, view Addr to) : bool unsafe {
+        if self.n == self.cap { return false; }
+        if data.len > self.slotSize { panic("Datagrams.push: {data.len} bytes, more than the batch's {self.slotSize}"); }
+        let p = ref self.slot();
+        if data.len > 0 { core.memcpy(p, data.asSlice().data(), data.len); }
+        ref self.commit(data.len, to);
+        true
+    }
+
+    // slot is the buffer of the next datagram (size bytes), to fill in
+    // place before commit adds it; null when the batch is full.
+    unsafe fn slot(ref self) : *u8 {
+        if self.n == self.cap { return mem.null<u8>(); }
+        dgData(self, self.n)
+    }
+
+    // commit adds the n bytes written to slot() as the next datagram, to
+    // be sent to `to`.
+    unsafe fn commit(ref self, int n, view Addr to) {
+        if self.n == self.cap { panic("Datagrams.commit: the batch is full"); }
+        if n < 0 || n > self.slotSize { panic("Datagrams.commit: {n} bytes do not fit a slot of {self.slotSize}"); }
+        let k = self.n;
+        dgLens(self)[k] = n;
+        let a = mem.cast<u8>(mem.addr(to.bytes));
+        let l = int(to.len) > DG_NAME ? DG_NAME : int(to.len);
+        core.memcpy(dgName(self, k), a, l);
+        dgNameLens(self)[k] = l;
+        self.n = k + 1;
+    }
+
+    // setLen changes datagram i's length (after rewriting it in place,
+    // up to size bytes), keeping its address: a received batch sent back.
+    unsafe fn setLen(ref self, int i, int n) {
+        let k = core.checkIndex(i, self.n);
+        if n < 0 || n > self.slotSize { panic("Datagrams.setLen: {n} bytes do not fit a slot of {self.slotSize}"); }
+        dgLens(self)[k] = n;
+    }
+
+    // ptr is datagram i's buffer (size bytes), to read or rewrite in place.
+    unsafe fn ptr(view self, int i) : *u8 { dgData(self, core.checkIndex(i, self.n)) }
+
+    fn clone(view self) : Datagrams unsafe {
+        var c = Datagrams.new(self.cap, self.slotSize);
+        let sz = (self.slotSize + 15) & -16;
+        core.memcpy(c.base, self.base, self.cap * (sz + DG_NAME + 16));
+        c.n = self.n;
+        c
+    }
+
+    fn drop(ref self) unsafe {
+        if !mem.isNull(self.base) { mem.free(self.base); }
+        self.base = mem.null<u8>();
+    }
+}
+
+// the regions of a Datagrams' allocation: cap slots of data, then the
+// names, the data lengths, the name lengths, the headers, the iovecs and
+// the control buffers
+fn dgSlot(view Datagrams b) : int { (b.slotSize + 15) & -16 }
+fn dgData(view Datagrams b, int i) : *u8 unsafe { mem.offset(b.base, i * dgSlot(b)) }
+fn dgName(view Datagrams b, int i) : *u8 unsafe { mem.offset(b.base, b.cap * dgSlot(b) + i * DG_NAME) }
+fn dgLens(view Datagrams b) : *int unsafe { mem.cast<int>(mem.offset(b.base, b.cap * (dgSlot(b) + DG_NAME))) }
+fn dgNameLens(view Datagrams b) : *int unsafe { mem.cast<int>(mem.offset(b.base, b.cap * (dgSlot(b) + DG_NAME + 8))) }
+fn dgHdr(view Datagrams b, int i) : *u8 unsafe { mem.offset(b.base, b.cap * (dgSlot(b) + DG_NAME + 16) + i * DG_HDR) }
+fn dgIov(view Datagrams b, int i) : *u8 unsafe { mem.offset(b.base, b.cap * (dgSlot(b) + DG_NAME + 16 + DG_HDR) + i * DG_IOV) }
+fn dgCtl(view Datagrams b, int i) : *u8 unsafe { mem.offset(b.base, b.cap * (dgSlot(b) + DG_NAME + 16 + DG_HDR + DG_IOV) + i * DG_CTL) }
+
+// dgRecvLoop receives into slots 0.. of b with one recvfrom a datagram,
+// until the batch is full or none is waiting: the batch receive of the
+// systems without recvmmsg. It returns the count, or -1 (with the
+// error in sockErr) when not even one came.
+fn dgRecvLoop(i32 fd, ref Datagrams b) : int unsafe {
+    var k = 0;
+    while k < b.cap {
+        var u32 nl = u32(DG_NAME);
+        var n = c_recvfrom(fd, dgData(b, k), b.slotSize, 0, dgName(b, k), mem.addr(nl));
+        if n < 0 {
+            let e = sockErr();
+            // Windows reports an ICMP port unreachable for an earlier
+            // send as WSAECONNRESET; that datagram is gone, read on
+            if e == 10054 { continue; }
+            // and a datagram cut to the buffer as WSAEMSGSIZE
+            if e == 10040 {
+                n = b.slotSize;
+            } else {
+                return k > 0 ? k : -1;
+            }
+        }
+        dgLens(b)[k] = n > b.slotSize ? b.slotSize : n;
+        dgNameLens(b)[k] = int(nl);
+        k += 1;
+    }
+    k
+}
+
+// dgSendLoop sends datagrams from..b.len of b with one sendto each, as
+// far as the socket takes them, and returns how many went (-1 with the
+// error in sockErr when none did).
+fn dgSendLoop(i32 fd, view Datagrams b, int from, i32 fam) : int unsafe {
+    var k = from;
+    while k < b.n {
+        let to = forFamily(addrFromRaw(dgName(b, k), dgNameLens(b)[k], true, false), fam);
+        let w = c_sendto(fd, dgData(b, k), dgLens(b)[k], MSG_NOSIGNAL, mem.cast<u8>(mem.addr(to.bytes)), to.len);
+        if w < 0 { return k > from ? k - from : -1; }
+        k += 1;
+    }
+    k - from
 }

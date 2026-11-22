@@ -1051,6 +1051,8 @@ struct PollDesc {
     int registered;
     int rready;
     int wready;
+    int rseq;       // readiness reports so far (ioSeq), reading and writing
+    int wseq;
     WaitQ rq;
     WaitQ wq;
     *PollDesc link;
@@ -1171,6 +1173,8 @@ fn pollClose(int fd) unsafe {
 // waiters (onto the polling worker's queue).
 fn pollNotify(*PollDesc pd, bool r, bool w) unsafe {
     spinLock(mem.addr(pd[0].lock));
+    if r { core.atomicAdd(mem.addr(pd[0].rseq), 1); }
+    if w { core.atomicAdd(mem.addr(pd[0].wseq), 1); }
     if r && !waitqWakeOne(mem.addr(pd[0].rq), WAKE_OK) { pd[0].rready = 1; }
     if w && !waitqWakeOne(mem.addr(pd[0].wq), WAKE_OK) { pd[0].wready = 1; }
     // more readers: let them all retry (accept loops on one listener)
@@ -1212,6 +1216,73 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     if pd[0].registered == 0 || (!mem.isNull(closing) && (core.atomicLoad(closing) & 1) != 0) {
         spinUnlock(mem.addr(pd[0].lock));
         return WAKE_CLOSED;
+    }
+    var Parker p;
+    var Waiter wt;
+    wt.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
+    waitqPush(q, mem.addr(wt));
+    pollArm(pd, write);
+    let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
+    if wt.linked != 0 {
+        spinLock(mem.addr(pd[0].lock));
+        waitqRemove(q, mem.addr(wt));
+        spinUnlock(mem.addr(pd[0].lock));
+    }
+    parkerDone(mem.addr(p));
+    r
+}
+
+// ioDesc returns a handle on fd's poller record for ioSeq and waitIoSeq,
+// registering fd the first time; 0 when fd cannot be polled or the
+// caller is not a task (it waits with waitIo or by itself then). The
+// handle is good until fd is closed.
+fn ioDesc(int fd) : int unsafe {
+    if !inTask() { return 0; }
+    ptrBits(mem.cast<u8>(pdGet(fd)))
+}
+
+// ioSeq reads the count of readiness reports for reading (write false)
+// or writing on the descriptor of handle d. A caller reads it before it
+// tries a non-blocking call; when the call would block, waitIoSeq with
+// that count returns at once if a report came since (the edge-triggered
+// pollers report every arrival; Windows' answers each wait from the
+// descriptor's state), without the poller table's lock either way.
+fn ioSeq(int d, bool write) : int unsafe {
+    let pd = mem.cast<PollDesc>(bitsPtr(d));
+    core.atomicLoad(write ? mem.addr(pd[0].wseq) : mem.addr(pd[0].rseq))
+}
+
+// waitIoSeq is waitIoUnless for a descriptor whose ioSeq was seq before
+// its last call would have blocked: it returns WAKE_OK at once when a
+// report came since, and otherwise waits as waitIoUnless does (a report
+// that came after the look at the descriptor wakes it: pollNotify takes
+// the record's lock).
+fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsafe {
+    let pd = mem.cast<PollDesc>(bitsPtr(d));
+    spinLock(mem.addr(pd[0].lock));
+    // closing first: after pollClose the handle's record may serve
+    // another descriptor
+    if pd[0].registered == 0 || (!mem.isNull(closing) && (core.atomicLoad(closing) & 1) != 0) {
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_CLOSED;
+    }
+    let now = write ? pd[0].wseq : pd[0].rseq;
+    if now != seq {
+        if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
+    }
+    if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
+    // the poller may hold an event it has not reported yet (no worker is
+    // in it): one look at the descriptor saves parking for it
+    spinUnlock(mem.addr(pd[0].lock));
+    if pollNow(pd[0].fd, write) { return WAKE_OK; }
+    spinLock(mem.addr(pd[0].lock));
+    if (write ? pd[0].wseq : pd[0].rseq) != seq || pd[0].registered == 0 {
+        spinUnlock(mem.addr(pd[0].lock));
+        return WAKE_OK;
     }
     var Parker p;
     var Waiter wt;

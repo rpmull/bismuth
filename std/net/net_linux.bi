@@ -53,3 +53,155 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
         return NetError.Io("cannot bind to device {name} (error {sockErr()})");
     }
 }
+
+// Datagram batches (UdpSocket.recvBatch and sendBatch) go through
+// recvmmsg and sendmmsg: one system call for many datagrams.
+@cname("recvmmsg") extern c fn c_recvmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags, *u8 timeout) : i32;
+@cname("sendmmsg") extern c fn c_sendmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags) : i32;
+
+// dgHeader fills slot k's struct mmsghdr: its name buffer (nameLen bytes
+// used, or the room for one), one iovec of n bytes over its data.
+fn dgHeader(view Datagrams b, int k, int nameLen, int n) unsafe {
+    let iov = dgIov(b, k);
+    mem.cast<*u8>(iov)[0] = dgData(b, k);
+    mem.cast<int>(mem.offset(iov, 8))[0] = n;
+    let h = dgHdr(b, k);
+    mem.cast<*u8>(h)[0] = dgName(b, k);
+    mem.cast<u32>(mem.offset(h, 8))[0] = u32.wrap(nameLen);
+    mem.cast<*u8>(mem.offset(h, 16))[0] = iov;
+    mem.cast<int>(mem.offset(h, 24))[0] = 1;
+    mem.cast<int>(mem.offset(h, 32))[0] = 0;
+    mem.cast<int>(mem.offset(h, 40))[0] = 0;
+    mem.cast<i32>(mem.offset(h, 48))[0] = 0;
+    mem.cast<u32>(mem.offset(h, 56))[0] = 0;
+}
+
+// dgRecv receives as many datagrams as are waiting into b's slots (from
+// 0): their count, or -1 with the error in sockErr.
+fn dgRecv(i32 fd, ref Datagrams b) : int unsafe {
+    var k = 0;
+    while k < b.cap {
+        dgHeader(b, k, DG_NAME, b.slotSize);
+        k += 1;
+    }
+    let r = int(c_recvmmsg(fd, dgHdr(b, 0), u32.wrap(b.cap), 0, mem.null<u8>()));
+    if r <= 0 { return -1; }
+    k = 0;
+    while k < r {
+        let h = dgHdr(b, k);
+        dgLens(b)[k] = int(mem.cast<u32>(mem.offset(h, 56))[0]);
+        dgNameLens(b)[k] = int(mem.cast<u32>(mem.offset(h, 8))[0]);
+        k += 1;
+    }
+    r
+}
+
+// dgSend sends b's datagrams from `from` on, as far as the socket takes
+// them, each to its address (made IPv4-mapped for an IPv6 socket): how
+// many went, or -1 with the error in sockErr. Runs of datagrams to one
+// address, of one size (the last may be shorter), go as one UDP GSO
+// message (UDP_SEGMENT: the kernel cuts it up after one trip through the
+// stack) unless the socket's kernel or route refused that once (sb.gsoOff).
+fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe {
+    let fam = sb[0].family;
+    var k = from;
+    while k < b.n {
+        var nl = dgNameLens(b)[k];
+        if fam == AF_INET6 && saFamily(dgName(b, k)) == AF_INET {
+            let to = forFamily(addrFromRaw(dgName(b, k), nl, true, false), fam);
+            core.memcpy(dgName(b, k), mem.cast<u8>(mem.addr(to.bytes)), int(to.len));
+            nl = int(to.len);
+            dgNameLens(b)[k] = nl;
+        }
+        dgHeader(b, k, nl, dgLens(b)[k]);
+        k += 1;
+    }
+    if core.atomicLoad(mem.addr(sb[0].gsoOff)) == 0 && b.n - from > 1 {
+        let r = dgSendGso(fd, b, from);
+        if r != -2 { return r; }
+        core.atomicStore(mem.addr(sb[0].gsoOff), 1);
+        // the headers dgSendGso changed, back to one per datagram
+        k = from;
+        while k < b.n {
+            dgHeader(b, k, dgNameLens(b)[k], dgLens(b)[k]);
+            k += 1;
+        }
+    }
+    let r = int(c_sendmmsg(fd, dgHdr(b, from), u32.wrap(b.n - from), MSG_NOSIGNAL));
+    if r <= 0 { return -1; }
+    r
+}
+
+const SOL_UDP = 17;
+const UDP_SEGMENT = 103;
+// a GSO message: at most 64 segments of one 64 KiB datagram
+const GSO_MAX_SEGS = 64;
+const GSO_MAX_BYTES = 65000;
+
+// dgSendGso is dgSend with the runs grouped: a message per run, from the
+// header of the run's first datagram, its iovecs the run's (already set
+// by dgHeader) and a UDP_SEGMENT control message. It returns how many
+// datagrams went, -1 with the error in sockErr, or -2 when the kernel
+// refuses GSO (too old, or the segments do not fit the route's MTU).
+fn dgSendGso(i32 fd, view Datagrams b, int from) : int unsafe {
+    // ends[m]: the datagram after message m's run (in the control slot of
+    // message m's first datagram, past the control message)
+    var m = 0;
+    var k = from;
+    while k < b.n {
+        let start = k;
+        let size = dgLens(b)[k];
+        var total = size;
+        k += 1;
+        while k < b.n && k - start < GSO_MAX_SEGS && dgLens(b)[k - 1] == size && dgLens(b)[k] <= size && dgLens(b)[k] > 0 &&
+            total + dgLens(b)[k] <= GSO_MAX_BYTES && sameName(b, start, k) {
+            total += dgLens(b)[k];
+            k += 1;
+        }
+        let h = dgHdr(b, start);
+        let cnt = k - start;
+        mem.cast<int>(mem.offset(h, 24))[0] = cnt;
+        let ctl = dgCtl(b, start);
+        if cnt > 1 {
+            // struct cmsghdr: size_t len, int level, int type; then the u16
+            mem.cast<int>(ctl)[0] = 18;
+            mem.cast<i32>(mem.offset(ctl, 8))[0] = i32(SOL_UDP);
+            mem.cast<i32>(mem.offset(ctl, 12))[0] = i32(UDP_SEGMENT);
+            mem.cast<u16>(mem.offset(ctl, 16))[0] = u16.wrap(size);
+            mem.cast<*u8>(mem.offset(h, 32))[0] = ctl;
+            mem.cast<int>(mem.offset(h, 40))[0] = 24;
+        }
+        mem.cast<int>(mem.offset(ctl, 24))[0] = k;
+        // messages go out from consecutive headers: move this one down
+        if start != from + m { core.memcpy(dgHdr(b, from + m), h, DG_HDR); }
+        m += 1;
+    }
+    let r = int(c_sendmmsg(fd, dgHdr(b, from), u32.wrap(m), MSG_NOSIGNAL));
+    if r <= 0 {
+        let e = sockErr();
+        if e == 22 || e == 5 || e == 92 || e == 95 { return -2; }
+        return -1;
+    }
+    // the datagram after the last message sent: walk the runs again
+    var at = from;
+    var i = 0;
+    while i < r {
+        at = mem.cast<int>(mem.offset(dgCtl(b, at), 24))[0];
+        i += 1;
+    }
+    at - from
+}
+
+// sameName reports whether datagrams i and j go to the same address.
+fn sameName(view Datagrams b, int i, int j) : bool unsafe {
+    let n = dgNameLens(b)[i];
+    if dgNameLens(b)[j] != n { return false; }
+    let p = dgName(b, i);
+    let q = dgName(b, j);
+    var x = 0;
+    while x < n {
+        if p[x] != q[x] { return false; }
+        x += 1;
+    }
+    true
+}

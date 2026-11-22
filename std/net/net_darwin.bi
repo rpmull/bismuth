@@ -70,3 +70,8 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
         : c_setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, mem.cast<u8>(mem.addr(v)), 4);
     if r != 0 { return NetError.Io("cannot bind to device {name} (error {sockErr()})"); }
 }
+
+// Datagram batches (UdpSocket.recvBatch and sendBatch): one call per
+// datagram, as many as the socket takes without waiting.
+fn dgRecv(i32 fd, ref Datagrams b) : int unsafe { dgRecvLoop(fd, ref b) }
+fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe { dgSendLoop(fd, b, from, sb[0].family) }

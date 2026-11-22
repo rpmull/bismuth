@@ -527,18 +527,33 @@ impl<T: Int> Atomic<T> {
 // ---------------------------------------------------------------- Mutex
 
 // TaskLock is a lock that parks a waiting task instead of its thread, so
-// a task may wait (await, sleep, sockets) while holding it.
+// a task may wait (await, sleep, sockets) while holding it. locked is 0
+// (free), 1 (held) or 2 (held, and tasks may be waiting): taking a free
+// lock and releasing one nobody waits for are one atomic operation each,
+// and a task that finds it held spins a little (critical sections are
+// mostly short: a packet path's per-peer state) before it parks.
 struct TaskLock {
-    int lock;     // spin lock: locked and waiters
+    int lock;     // spin lock over waiters
     int locked;
     WaitQ waiters;
 }
 
+// TASK_LOCK_SPIN is how many times a task looks at a held lock before it
+// parks.
+const TASK_LOCK_SPIN = 128;
+
 fn taskLockAcquire(*TaskLock l) unsafe {
+    let st = mem.addr(l[0].locked);
+    if core.atomicCas(st, 0, 1) { return; }
+    var n = 0;
+    while n < TASK_LOCK_SPIN {
+        if core.atomicLoad(st) == 0 && core.atomicCas(st, 0, 1) { return; }
+        n += 1;
+    }
     loop {
         spinLock(mem.addr(l[0].lock));
-        if l[0].locked == 0 {
-            l[0].locked = 1;
+        // 2: whoever releases it next wakes a waiter
+        if core.atomicXchg(st, 2) == 0 {
             spinUnlock(mem.addr(l[0].lock));
             return;
         }
@@ -557,17 +572,11 @@ fn taskLockAcquire(*TaskLock l) unsafe {
     }
 }
 
-fn taskLockTry(*TaskLock l) : bool unsafe {
-    spinLock(mem.addr(l[0].lock));
-    let ok = l[0].locked == 0;
-    if ok { l[0].locked = 1; }
-    spinUnlock(mem.addr(l[0].lock));
-    ok
-}
+fn taskLockTry(*TaskLock l) : bool unsafe { core.atomicCas(mem.addr(l[0].locked), 0, 1) }
 
 fn taskLockRelease(*TaskLock l) unsafe {
+    if core.atomicXchg(mem.addr(l[0].locked), 0) != 2 { return; }
     spinLock(mem.addr(l[0].lock));
-    l[0].locked = 0;
     waitqWakeOne(mem.addr(l[0].waiters), WAKE_OK);
     spinUnlock(mem.addr(l[0].lock));
 }
@@ -670,8 +679,7 @@ fn taskSyncWaitFor(view TaskSync s, int ns) unsafe {
     let tl = mem.addr(s.p[0].tl);
     let spin = mem.addr(tl[0].lock);
     spinLock(spin);
-    tl[0].locked = 0;
-    waitqWakeOne(mem.addr(tl[0].waiters), WAKE_OK);
+    if core.atomicXchg(mem.addr(tl[0].locked), 0) == 2 { waitqWakeOne(mem.addr(tl[0].waiters), WAKE_OK); }
     var Parker p;
     var Waiter w;
     w.p = mem.addr(p);

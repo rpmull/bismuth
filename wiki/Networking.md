@@ -409,8 +409,31 @@ fn main() : void ! net.NetError {
 |---|---|
 | `Stream` (from `tcpConnect`, `accept`, `tls.connect`) | `read` `readExact` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `waitReadable` `setTimeout` `setReadTimeout` `setWriteTimeout` `setNoDelay` `setKeepAlive` `setKeepAliveParams` `setLinger` `setRecvBufferSize` `setSendBufferSize` `setTtl` (and getters) `shutdown` `localAddr` `peerAddr` `isTls` `close` |
 | `Listener` (from `tcpListen`) | `accept(timeout)` `port` `localAddr` `close` |
-| `UdpSocket` (from `udpBind`) | `sendTo(bytes, Addr)` `recvFrom(timeout) : Datagram` (`data`, `from`) `setBroadcast` `port` `localAddr` `close` |
+| `UdpSocket` (from `udpBind`) | `sendTo(bytes, Addr)` `recvFrom(timeout) : Datagram` (`data`, `from`) `recvBatch(ref Datagrams, timeout) : int` `sendBatch(Datagrams) : int` `setBroadcast` `port` `localAddr` `close` |
+| `Datagrams` (a reusable batch) | `new(count, size = 2048)` `len` `capacity` `size` `clear` `bytes(i)` `from(i)` `push(bytes, Addr)` `slot()` + `commit(n, Addr)` `ptr(i)` `setLen(i, n)` |
 | Names | `lookup(host) : List<str>` (IPv4 and IPv6), `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`) |
+
+For many datagrams a second (a tunnel, a game server), move them in
+batches: a `Datagrams` is allocated once and reused, `recvBatch` takes
+every datagram waiting (up to its capacity) in one system call on Linux
+(`recvmmsg`), and `sendBatch` sends all it holds (`sendmmsg`, with runs of
+equal-sized datagrams to one address sent as one UDP GSO message), so
+nothing is allocated per datagram. Elsewhere they make one call per
+datagram, as `recvFrom` and `sendTo` do.
+
+```bismuth
+var inBatch = net.Datagrams.new(64);
+var outBatch = net.Datagrams.new(64);
+loop {
+    let n = await sock.recvBatch(ref inBatch)?;
+    ref outBatch.clear();
+    for i in 0..n {
+        // inBatch.bytes(i) is the datagram, inBatch.from(i) its sender
+        ref outBatch.push(reply(inBatch.bytes(i)), inBatch.from(i));
+    }
+    await sock.sendBatch(outBatch)?;
+}
+```
 
 Errors are `net.NetError`: `BadAddress`, `Refused`, `Timeout`, `Closed`,
 `Cancelled`, `TooLarge`, `Decode`, `Io`, `Unsupported`, `NotFound` (from

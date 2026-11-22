@@ -1,0 +1,12 @@
+empty 0 of 48, slots of 2048
+held 46
+sent 46
+b: 41 datagrams, 0 bad, batches true
+c: 5 datagrams, 0 bad, batches true
+received 3 from a true
+echoed 3: 10 bytes, first 200
+cut to 100, same start true
+full true true false
+nothing: NetError.Timeout
+closed while waiting: NetError.Closed
+closed send: NetError.Closed

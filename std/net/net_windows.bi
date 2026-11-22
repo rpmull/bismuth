@@ -186,3 +186,8 @@ fn lingerRead(*u8 p) : int unsafe {
 fn bindDevice(i32 fd, i32 family, str name) : void ! NetError {
     NetError.Unsupported("binding a socket to a device on Windows")
 }
+
+// Datagram batches (UdpSocket.recvBatch and sendBatch): one call per
+// datagram, as many as the socket takes without waiting.
+fn dgRecv(i32 fd, ref Datagrams b) : int unsafe { dgRecvLoop(fd, ref b) }
+fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe { dgSendLoop(fd, b, from, sb[0].family) }
