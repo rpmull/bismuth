@@ -947,7 +947,10 @@ fn link(ref Program p0) : List<u8> {
     ph(ref img, 1, PT_INTERP, PF_R, L.interpOff, L.interpOff, interp.len() + 1, interp.len() + 1, 1);
     ph(ref img, 2, PT_LOAD, PF_R, 0, 0, L.rEnd, L.rEnd, pageSize);
     ph(ref img, 3, PT_LOAD, PF_R | PF_X, fileOff(L, L.textOff), L.textOff, L.rxEnd - L.textOff, L.rxEnd - L.textOff, pageSize);
-    ph(ref img, 4, PT_LOAD, PF_R | PF_W, fileOff(L, L.dynamicOff), L.dynamicOff, L.relroEnd - L.dynamicOff, L.relroEnd - L.dynamicOff, pageSize);
+    // in memory the RELRO part runs to the page end PT_GNU_RELRO protects
+    // to, so a kernel with smaller pages than pageSize (16 KiB on arm64)
+    // has it mapped
+    ph(ref img, 4, PT_LOAD, PF_R | PF_W, fileOff(L, L.dynamicOff), L.dynamicOff, L.relroEnd - L.dynamicOff, alignUp(L.relroEnd, pageSize) - L.dynamicOff, pageSize);
     if L.rwMemEnd > L.dataOff {
         ph(ref img, 5, PT_LOAD, PF_R | PF_W, fileOff(L, L.dataOff), L.dataOff, p0.data.len(), L.rwMemEnd - L.dataOff, pageSize);
     } else {
