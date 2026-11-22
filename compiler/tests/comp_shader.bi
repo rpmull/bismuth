@@ -265,7 +265,7 @@ fn rowSum(mat4 m, int row) : f32 \{
 \}
 fn modeOf(i32 i) : Mode \{ i > 2 ? Mode.Wavy : Mode.Plain \}
 @compute(64)
-fn simulate(@globalId ivec3 id, @localIndex i32 li, @uniform view Params p, Slice<Particle> ps, view Slice<f32> weights, Slice<f32> out) \{
+fn simulate(@globalId ivec3 id, @localIndex i32 li, @uniform view Params p, MutSlice<Particle> ps, view Slice<f32> weights, MutSlice<f32> out) \{
     let i = int(id.x);
     if i >= int(p.count) \{ return; \}
     var q = ps[i];

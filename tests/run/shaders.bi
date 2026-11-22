@@ -41,7 +41,7 @@ struct ScaleParams {
 }
 
 @compute(64, 1, 1)
-fn scale(@globalId ivec3 id, @uniform ScaleParams p, Slice<f32> data) {
+fn scale(@globalId ivec3 id, @uniform ScaleParams p, MutSlice<f32> data) {
     let i = int(id.x);
     if i < int(p.count) { data[i] = data[i] * p.factor; }
 }
@@ -83,7 +83,7 @@ fn main() {
     print("fs: {meshFs(o, light):.3}");
     var data = List<f32>();
     for k in 0..5 { ref data.push(f32(k)); }
-    for k in 0..64 { scale(ivec3(i32(k), 0, 0), ScaleParams { factor: 0.25, count: 5 }, data.asSlice()); }
+    for k in 0..64 { scale(ivec3(i32(k), 0, 0), ScaleParams { factor: 0.25, count: 5 }, data.asMutSlice()); }
     print("cs: {data}");
 
     var px = List<vec4>();

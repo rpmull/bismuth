@@ -3297,6 +3297,16 @@ impl Checker {
         t
     }
 
+    // unifyArg is unify for an argument of type t passed to a parameter of
+    // type p: a MutSlice<U> argument also fits a Slice<T> parameter, as it
+    // converts to Slice<U>.
+    fn unifyArg(ref self, int p, int t, int env) : bool {
+        if p >= 0 && t >= 0 && ccall.stdSliceKind(self, p) == "Slice" && ccall.stdSliceKind(self, t) == "MutSlice" {
+            return ref self.unify(self.ty.listAt(p, 0), self.ty.listAt(t, 0), env);
+        }
+        ref self.unify(p, t, env)
+    }
+
     // unify matches pattern p against t, binding p's type parameters in env.
     fn unify(ref self, int p, int t, int env) : bool {
         if p == t { return true; }

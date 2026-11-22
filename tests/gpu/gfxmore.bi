@@ -14,7 +14,7 @@ struct Params {
 
 // scaleAdd writes src[i] * scale + i to dst[i].
 @compute(64)
-fn scaleAdd(@globalId ivec3 id, @uniform Params p, view Slice<f32> src, Slice<f32> dst) {
+fn scaleAdd(@globalId ivec3 id, @uniform Params p, view Slice<f32> src, MutSlice<f32> dst) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     dst[i] = src[i] * p.scale + f32(i);
@@ -23,7 +23,7 @@ fn scaleAdd(@globalId ivec3 id, @uniform Params p, view Slice<f32> src, Slice<f3
 // double doubles buf[i] in place: run after scaleAdd in the same pass, it
 // sees what scaleAdd wrote.
 @compute(64)
-fn double(@globalId ivec3 id, @uniform Params p, Slice<f32> buf) {
+fn double(@globalId ivec3 id, @uniform Params p, MutSlice<f32> buf) {
     let i = int(id.x);
     if i >= int(p.count) { return; }
     buf[i] = buf[i] * 2.0;
@@ -32,7 +32,7 @@ fn double(@globalId ivec3 id, @uniform Params p, Slice<f32> buf) {
 // quadPositions writes a quad's six corners (two counter-clockwise
 // triangles) covering clip x 0..1, y -1..1: the right half.
 @compute(8)
-fn quadPositions(@globalId ivec3 id, Slice<vec4> out) {
+fn quadPositions(@globalId ivec3 id, MutSlice<vec4> out) {
     let i = int(id.x);
     if i >= 6 { return; }
     let xs = [0.0, 1.0, 1.0, 0.0, 1.0, 0.0];

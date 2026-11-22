@@ -997,10 +997,11 @@ impl Arena {
 
 // ArenaSlice<T>: the elements an Arena allocated. Indexing, len and for
 // loops work as on a Slice<T>, and Slice's other methods (filter, map,
-// sortInPlace, ...) are reached through asSlice. Every access first checks
-// that the arena has not been reset or freed since the allocation (the
-// check is left out with --unchecked). A Slice taken with asSlice() is a
-// plain view and is not checked again.
+// ...) are reached through asSlice; asMutSlice gives a MutSlice<T>
+// (sortInPlace, ...). Every access first checks that the arena has not
+// been reset or freed since the allocation (the check is left out with
+// --unchecked). A slice taken with asSlice() or asMutSlice() is a plain
+// view and is not checked again.
 struct ArenaSlice<T> {
     priv *T ptr;
     priv int count;
@@ -1023,6 +1024,13 @@ impl<T> ArenaSlice<T> {
     fn asSlice(view self) : Slice<T> unsafe {
         if core.checks() && self.st[0].gen != self.gen { arenaStale(); }
         Slice<T>.fromRaw(self.ptr, self.count)
+    }
+
+    // asMutSlice is asSlice with write access to the elements; bic
+    // refuses it where the ArenaSlice itself may not be changed.
+    fn asMutSlice(view self) : MutSlice<T> unsafe {
+        if core.checks() && self.st[0].gen != self.gen { arenaStale(); }
+        MutSlice<T>.fromRaw(self.ptr, self.count)
     }
 
     fn format(view self, ref StrBuf b, str spec) { self.asSlice().formatInto(ref b, spec) }

@@ -48,7 +48,7 @@ declaration and no reflection step:
 | `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
 | `Texture2D` | a texture binding |
 | `Sampler` | a sampler binding |
-| `Slice<T>` / `view Slice<T>` | a read-write / read-only storage buffer of T |
+| `MutSlice<T>` / `Slice<T>` (or `view Slice<T>`) | a read-write / read-only storage buffer of T |
 | `@vertexIndex i32`, `@instanceIndex i32` | vertex stage system values |
 | `@frontFacing bool` | fragment stage |
 | `@globalId ivec3`, `@localId ivec3`, `@groupId ivec3`, `@localIndex i32` | compute stage |
