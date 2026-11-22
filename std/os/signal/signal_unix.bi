@@ -6,7 +6,7 @@
 @cname("pipe") extern c fn cPipe(*i32 fds) : i32;
 @cname("read") extern c fn cRead(i32 fd, *u8 buf, int n) : int;
 @cname("write") extern c fn cWrite(i32 fd, *u8 buf, int n) : int;
-@cname("fcntl") extern c fn cFcntl(i32 fd, i32 cmd, i32 arg) : i32;
+@cname("fcntl") extern c fn cFcntl(i32 fd, i32 cmd, ...) : i32;
 
 const HUP = 1;
 const INT = 2;

@@ -602,6 +602,7 @@ impl Server {
             stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: stdTarget(rel, self.targetOS()), noLint: true,
             overlayPaths: List<str>(), overlayTexts: List<str>(), force: force, stdModule: modName,
         };
+        o.arch = stdArch(rel);
         let a = eanalysis.analyze(STD_MAIN, "", o);
         self.logf("analyzed {path} as {modName} for {o.target} (force={force})");
         a
@@ -1458,12 +1459,21 @@ fn semType(view eanalysis.Analysis a, int e) : int {
 // name is for (name_windows.bi), else the server's target.
 fn stdTarget(view str rel, view str target) : str {
     if !rel.endsWith(".bi") { return "{target}"; }
-    let base = rel.sub(0, rel.len() - 3);
+    var base = rel.sub(0, rel.len() - 3);
+    if base.endsWith("_amd64") || base.endsWith("_arm64") { base = base.sub(0, base.len() - 6); }
     if base.endsWith("_windows") { return "windows"; }
     if base.endsWith("_linux") { return "linux"; }
     if base.endsWith("_darwin") { return "darwin"; }
     if base.endsWith("_unix") && target == "windows" { return "linux"; }
     "{target}"
+}
+
+// stdArch is the CPU a std file is for (name_arm64.bi, name_darwin_arm64.bi),
+// "" for any.
+fn stdArch(view str rel) : str {
+    if rel.endsWith("_arm64.bi") { return "arm64"; }
+    if rel.endsWith("_amd64.bi") { return "amd64"; }
+    ""
 }
 
 // stdFiles lists the std files Go embeds, as "std/<path>", in the order

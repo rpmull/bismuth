@@ -187,8 +187,8 @@ jobs:
         with:
           name: bic-dist
           path: dist
-      # the macOS build of bic for this Mac's CPU; the programs it writes are
-      # x86-64, which Apple Silicon runs through Rosetta 2
+      # the macOS build of bic for this Mac's CPU, which writes native code
+      # for it: arm64 on Apple Silicon
       - name: programs, native macOS executables
         run: bash tools/ci/test-dist.sh dist macos
       # examples/window on Metal (needs the runner in a desktop session)

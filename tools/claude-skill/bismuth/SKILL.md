@@ -46,7 +46,7 @@ specific and usually say what to write instead.
 bic run main.bi [args...]      # compile and run; arguments after the file go to the program
 bic build main.bi              # write ./main (main.exe for --target windows); -o path
 bic build --debug main.bi      # -Og -g; --release (= default -O2); -O0..-O3, -Os; --unchecked drops checks
-bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux)
+bic build --target windows main.bi   # cross: linux, windows or macos; --arch arm64 (Linux, macOS)
 bic check main.bi              # type-check only, fastest feedback; use it constantly
 bic ir main.bi                 # print the optimized IR
 bic fmt -w .                   # format every .bi file under . (-l lists, --check fails CI)
@@ -588,7 +588,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   field options), `@allocator` (a program's own heap).
 - In the spec but not implemented yet: hot reload (`@hot` compiles as a
   plain function, with a warning), `net`'s `codec: .json` and `tickRate`,
-  HTTP/2, native arm64 code for macOS and Windows, static C libraries
+  HTTP/2, native arm64 code for Windows, static C libraries
   outside Linux. `docs/compiler.md` lists what is missing.
 
 ## Pitfalls checklist

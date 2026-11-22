@@ -192,7 +192,7 @@ jobs:
           {
             echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS. bic is written in Bismuth and builds itself."
             echo
-            echo "bic builds native x86-64 executables: ELF on Linux, PE (.exe) on Windows, Mach-O on macOS (Apple Silicon runs them through Rosetta 2), and builds for the others with --target. Each package has bic and bils, the language server; samples/ has programs to start with (bic run samples/hello.bi)."
+            echo "bic builds native executables: ELF on Linux (x86-64 and arm64), PE (.exe) on Windows (x86-64), Mach-O on macOS (arm64 on Apple Silicon, x86-64 on Intel), and builds for the others with --target and --arch. Each package has bic and bils, the language server; samples/ has programs to start with (bic run samples/hello.bi)."
             echo
             echo "Install (or update) on Linux and macOS:"
             echo
@@ -209,7 +209,7 @@ jobs:
             echo "| bic-$VERSION-linux-x86_64.tar.gz | Linux x64 |"
             echo "| bic-$VERSION-linux-arm64.tar.gz | Linux arm64: native arm64 executables (the few programs the arm64 backend doesn't cover yet are interpreted by bic run) |"
             echo "| bic-$VERSION-windows-x86_64.zip | Windows 10 and 11, x64 |"
-            echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon (an x86-64 bic, through Rosetta 2) |"
+            echo "| bic-$VERSION-macos-arm64.tar.gz | macOS on Apple Silicon: native arm64 executables |"
             echo "| bic-$VERSION-macos-x86_64.tar.gz | macOS on Intel |"
             echo
             echo "On macOS, a bic downloaded by a browser is quarantined (install.sh clears it): xattr -d com.apple.quarantine bic"

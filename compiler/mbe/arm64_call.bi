@@ -19,6 +19,14 @@
 // Results: an HFA comes back in V0..V3, other structs of up to 16 bytes in
 // X0 and X1, and larger ones are written to the address the caller passes
 // in X8.
+//
+// Apple arm64 (macOS) differs for C calls, and only those (Bismuth's own
+// functions call each other as on Linux):
+//
+//   - variadic arguments all go on the stack, in 8-byte slots, whatever
+//     their type; only the fixed ones use registers;
+//   - scalars on the stack take their natural size and alignment (an i8
+//     one byte), not an 8-byte slot each.
 
 import util;
 import mir.ir;
@@ -71,10 +79,11 @@ struct ArgLoc {
     int n;
     int off;
     bool byRef;  // a struct over 16 bytes (not an HFA), passed as the address of a copy
+    int stSize;  // the bytes an ON_STACK scalar takes at off
     AInfo info;
 }
 
-fn newLoc(AInfo info) : ArgLoc { ArgLoc { kind: IN_REG, reg: 0, n: 0, off: 0, byRef: false, info: info } }
+fn newLoc(AInfo info) : ArgLoc { ArgLoc { kind: IN_REG, reg: 0, n: 0, off: 0, byRef: false, stSize: 8, info: info } }
 
 struct Classified {
     List<ArgLoc> locs;
@@ -85,6 +94,7 @@ struct Counters {
     int ngrn;
     int nsrn;
     int nsaa;
+    bool apple;  // Apple's C calling convention (packed stack arguments)
 }
 
 fn onStack(ref Counters k, int size, int align0) : int {
@@ -96,9 +106,24 @@ fn onStack(ref Counters k, int size, int align0) : int {
     off
 }
 
-fn scalarLoc(ref Counters k, bool fp, view ArgLoc l0) : ArgLoc {
+// onStackPacked places size bytes at their natural alignment (Apple).
+fn onStackPacked(ref Counters k, int size) : int {
+    k.nsaa = (k.nsaa + size - 1) & -size;
+    let off = k.nsaa;
+    k.nsaa += size;
+    off
+}
+
+// scalarLoc places a scalar of size bytes: in the next register of its
+// class, else on the stack. A variadic one (Apple) always goes on the
+// stack, in an 8-byte slot.
+fn scalarLoc(ref Counters k, bool fp, int size, bool variadic, view ArgLoc l0) : ArgLoc {
     var l = l0;
-    if fp && k.nsrn < 8 {
+    if variadic {
+        l.kind = ON_STACK;
+        l.off = onStack(ref k, 8, 8);
+        l.stSize = 8;
+    } else if fp && k.nsrn < 8 {
         l.kind = IN_REG;
         l.reg = am.a64V(k.nsrn);
         k.nsrn += 1;
@@ -106,17 +131,24 @@ fn scalarLoc(ref Counters k, bool fp, view ArgLoc l0) : ArgLoc {
         l.kind = IN_REG;
         l.reg = am.a64X(k.ngrn);
         k.ngrn += 1;
+    } else if k.apple {
+        l.kind = ON_STACK;
+        l.off = onStackPacked(ref k, size);
+        l.stSize = size;
     } else {
         l.kind = ON_STACK;
         l.off = onStack(ref k, 8, 8);
+        l.stSize = if fp { size } else { 8 };
     }
     l
 }
 
 // a64Classify assigns argument locations. infos (empty for all scalars)
-// describes C struct arguments when cabi is set.
-fn a64Classify(view List<int> types, view List<AInfo> infos, bool cabi) : Classified {
-    var k = Counters { ngrn: 0, nsrn: 0, nsaa: 0 };
+// describes C struct arguments when cabi is set. apple selects Apple's
+// rules for a C call or function, where the arguments from nfixed on (-1
+// for none) are variadic.
+fn a64Classify(view List<int> types, view List<AInfo> infos, bool cabi, bool apple, int nfixed) : Classified {
+    var k = Counters { ngrn: 0, nsrn: 0, nsaa: 0, apple: cabi && apple };
     var locs = List<ArgLoc>();
     var i = 0;
     while i < types.len() {
@@ -124,7 +156,8 @@ fn a64Classify(view List<int> types, view List<AInfo> infos, bool cabi) : Classi
         var info = scalarInfo();
         if cabi && i < infos.len() { info = infos[i]; }
         if info.class == ir.ARG_SCALAR {
-            ref locs.push(scalarLoc(ref k, ir.isFloat(t), newLoc(scalarInfo())));
+            let variadic = k.apple && nfixed >= 0 && i >= nfixed;
+            ref locs.push(scalarLoc(ref k, ir.isFloat(t), ir.size(t), variadic, newLoc(scalarInfo())));
             i += 1;
             continue;
         }
@@ -142,7 +175,7 @@ fn a64Classify(view List<int> types, view List<AInfo> infos, bool cabi) : Classi
             }
         } else if info.size > 16 {
             l.byRef = true;
-            l = scalarLoc(ref k, false, l);
+            l = scalarLoc(ref k, false, 8, false, l);
         } else {
             let n = (info.size + 7) / 8;
             if info.align >= 16 { k.ngrn = (k.ngrn + 1) & -2; }
@@ -242,10 +275,7 @@ fn a64SlotAlign(view AInfo info) : int { if info.align > 8 { info.align } else {
 // a64LowerCall lowers a call under AAPCS64.
 fn a64LowerCall(ref isel.FB fb, view ir.Func f, int v) {
     let sig = f.sigs[f.vSig[v]];
-    if sig.variadic && fb.os == "darwin" {
-        ai.unsupported(ref fb, "C variadic call on Apple arm64 (variadic arguments go on the stack there)");
-        return;
-    }
+    let apple = fb.os == "darwin";
     var args = List<int>();
     for a in f.vArgs[v] { ref args.push(a); }
     var callee = -1;
@@ -271,7 +301,21 @@ fn a64LowerCall(ref isel.FB fb, view ir.Func f, int v) {
     let infos = infosOf(sig, infoFrom);
     var types = List<int>();
     for a in args { ref types.push(f.vType[a]); }
-    let cl = a64Classify(types, infos, cabi);
+    var nfixed = -1;
+    if sig.variadic {
+        nfixed = sig.params.len() - infoFrom;
+        if apple && cabi {
+            var k = nfixed;
+            while k < infos.len() {
+                if infos[k].class != ir.ARG_SCALAR {
+                    ai.unsupported(ref fb, "a C struct passed as a variadic argument on Apple arm64");
+                    return;
+                }
+                k += 1;
+            }
+        }
+    }
+    let cl = a64Classify(types, infos, cabi, apple, nfixed);
     let locs = cl.locs;
 
     // 1. Scalar arguments.
@@ -357,9 +401,7 @@ fn a64LowerCall(ref isel.FB fb, view ir.Func f, int v) {
         }
         var x = vals[i];
         if x == mir.NOREG { x = isel.reg(ref fb, f, args[i]); }
-        var sz = 8;
-        if !l.byRef && ir.isFloat(f.vType[args[i]]) { sz = ir.size(f.vType[args[i]]); }
-        ai.ins2(ref fb, am.MA_STORE, 0, sz, mir.frameOp(mir.F_OUTARG, l.off), mir.regOp(x));
+        ai.ins2(ref fb, am.MA_STORE, 0, l.stSize, mir.frameOp(mir.F_OUTARG, l.off), mir.regOp(x));
         i += 1;
     }
 
@@ -486,7 +528,7 @@ fn a64LowerParams(ref isel.FB fb, view ir.Func f) {
         bufIdx = types.len() - 1;
         ref types.truncate(bufIdx);
     }
-    let cl = a64Classify(types, infos, cabi);
+    let cl = a64Classify(types, infos, cabi, fb.os == "darwin", -1);
     var i = 0;
     while i < types.len() {
         let v = pv.get(i + first);
@@ -499,9 +541,7 @@ fn a64LowerParams(ref isel.FB fb, view ir.Func f) {
         if l.kind == IN_REG {
             isel.copy(ref fb, d, l.reg);
         } else if l.kind == ON_STACK {
-            var sz = 8;
-            if !l.byRef && ir.isFloat(f.vType[v]) { sz = ir.size(f.vType[v]); }
-            ai.ins2(ref fb, am.MA_LOAD, 0, sz, mir.regOp(d), mir.frameOp(mir.F_INARG, l.off));
+            ai.ins2(ref fb, am.MA_LOAD, 0, l.stSize, mir.regOp(d), mir.frameOp(mir.F_INARG, l.off));
         } else if l.kind == COPIED {
             ai.ins2(ref fb, am.MA_ADDR, 0, 8, mir.regOp(d), mir.frameOp(mir.F_INARG, l.off));
         } else if l.kind == IN_GPRS {

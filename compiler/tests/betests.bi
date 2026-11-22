@@ -20,6 +20,7 @@ import tests.be_optcross;
 import tests.be_scale;
 import tests.be_abi;
 import tests.be_aapcs;
+import tests.be_apple;
 import tests.be_arm64;
 import tests.x86_asm;
 import tests.be_simd;
@@ -77,6 +78,8 @@ fn register(ref t.Suite s) {
     ref s.add("TestCStructABIAAPCS");
     ref s.add("TestARM64");
     ref s.add("TestARM64Unsupported");
+    ref s.add("TestARM64MachO");
+    ref s.add("TestAppleArgLayout");
     ref s.add("TestEncodingsAgainstGNUAs");
     ref s.add("TestJumpRelaxation");
     ref s.add("TestSIMDEncodings");
@@ -176,6 +179,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestCStructABIAAPCS" => be_aapcs.TestCStructABIAAPCS(ref tt),
         "TestARM64" => be_arm64.TestARM64(ref tt),
         "TestARM64Unsupported" => be_arm64.TestARM64Unsupported(ref tt),
+        "TestARM64MachO" => be_apple.TestARM64MachO(ref tt),
+        "TestAppleArgLayout" => be_apple.TestAppleArgLayout(ref tt),
         "TestEncodingsAgainstGNUAs" => x86_asm.TestEncodingsAgainstGNUAs(ref tt),
         "TestJumpRelaxation" => x86_asm.TestJumpRelaxation(ref tt),
         "TestSIMDEncodings" => x86_asm.TestSIMDEncodings(ref tt),
