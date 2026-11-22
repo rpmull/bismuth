@@ -777,7 +777,7 @@ impl Lower {
 
     fn fiSig(ref self, int fi) : SigShape {
         let fd = self.c.fiDecl[fi];
-        ref self.bisSig(self.c.fiSelf[fi], self.c.tr.c[fd], self.c.hasSelf(fd), self.c.fiPTypes[fi], self.c.fiRet[fi], false)
+        ref self.bisSig(self.c.fiSelf[fi], self.c.tr.c[fd], self.c.hasSelf(fd), self.c.fiPTypes[fi].clone(), self.c.fiRet[fi], false)
     }
 
     // cSig computes the SysV C signature for an extern function.
@@ -989,7 +989,9 @@ impl Lower {
                 let g = self.gqHead;
                 self.gqHead += 1;
                 if self.gqSerde[g] && self.gqKind[g] != "" {
-                    lserde.genVariant(ref self, self.gqKind[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
+                    // a copy: genVariant can queue more, moving gqKind's strings
+                    let kind = self.gqKind[g];
+                    lserde.genVariant(ref self, kind, self.gqRw[g], self.gqT[g], self.gqFn[g]);
                 } else if self.gqSerde[g] {
                     lserde.genSerde(ref self, self.gqDec[g], self.gqRw[g], self.gqT[g], self.gqFn[g]);
                 } else {

@@ -142,7 +142,7 @@ fn walkFamily(ref lower.Lower L, int s, int d, ref List<int> all, ref List<int> 
         ref all.push(s);
         ref depth.push(d);
     }
-    for sub in L.c.ty.sSubs[si] { walkFamily(ref L, sub, d + 1, ref all, ref depth); }
+    for sub in L.c.ty.sSubs[si].clone() { walkFamily(ref L, sub, d + 1, ref all, ref depth); }
 }
 
 // guardedCall calls the method of the struct behind the receiver directly,

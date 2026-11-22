@@ -282,6 +282,22 @@ struct Checker {
     List<int> cwNode;
     List<int> cwFn;
     List<str> cwMsg;
+    // what each function may change through its ref parameters (#218,
+    // #224): rwFi, rwParam (-1 for self) and rwNode (the place changed,
+    // reached through the parameter) per change, rwCall and
+    // rwSlot the call it is passed to by ref (-1: changed in place)
+    List<int> rwFi;
+    List<int> rwParam;
+    List<int> rwNode;
+    List<int> rwCall;
+    List<int> rwSlot;
+    // calls to check once those are known: the callee must not change
+    // pvPath relative to its argument in slot pvSlot (-1: the receiver)
+    List<int> pvCall;
+    List<int> pvSlot;
+    List<str> pvPath;
+    List<str> pvMsg;
+    List<str> pvBase;
 
     int resultDecl;
     int strbufDecl;
@@ -383,6 +399,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         methodIdx: util.StrMap.new(), methodImpls: List<List<int>>(), methodFns: List<List<int>>(), headIdx: util.StrMap.new(), headNames: List<List<str>>(),
         declMod: util.IntMap.new(), fnImpl: util.IntMap.new(), implExtra: util.IntMap.new(), implExtraNames: List<List<str>>(),
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
+        rwFi: List<int>(), rwParam: List<int>(), rwNode: List<int>(), rwCall: List<int>(), rwSlot: List<int>(), pvCall: List<int>(), pvSlot: List<int>(), pvPath: List<str>(), pvMsg: List<str>(), pvBase: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
         tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
@@ -2765,6 +2782,7 @@ impl Checker {
         self.mod = -1;
         ref self.drain();
         ctask.checkTaskSharing(ref self);
+        cstmt.checkRefChanges(ref self);
         // a function used as a value keeps its parameter modes: no advice
         var i = 0;
         while i < self.cwNode.len() {

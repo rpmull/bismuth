@@ -306,7 +306,7 @@ fn structText(ref checker.Checker c, ref Gen g, ref StrBuf b, int t, view str na
     var extra = List<str>();
     var flatMap = "";
     var flatDoc = "";
-    for f in c.ty.sFields[si] {
+    for f in c.ty.sFields[si].clone() {
         if c.ty.fPriv[f] { continue; }
         let fd = c.ty.fAttrs[f];
         let at = if fd >= 0 { fd } else { d };

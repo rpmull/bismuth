@@ -130,7 +130,7 @@ fn scalarize(ref ir.Func f) {
                     l = ref f.newValue3(ir.OP_SELECT, et, f.vArgs[v][0], laneOf(ref f, ref ls, f.vArgs[v][1], k), laneOf(ref f, ref ls, f.vArgs[v][2], k));
                 } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
                     var args = List<int>();
-                    for a in f.vArgs[v] { ref args.push(laneOf(ref f, ref ls, a, k)); }
+                    for a in f.vArgs[v].clone() { ref args.push(laneOf(ref f, ref ls, a, k)); }
                     l = ref f.newValue(op, et, args);
                 } else {
                     panic("scalarize: {f.name}: v{v} {ir.opName(op)} of {ir.typeName(t)}");
@@ -150,7 +150,7 @@ fn scalarize(ref ir.Func f) {
         var k = 0;
         while k < ir.lanes(f.vType[p]) {
             let lp = ls.vals[ls.start[p] + k];
-            for a in f.vArgs[p] { ref f.addArg(lp, laneOf(ref f, ref ls, a, k)); }
+            for a in f.vArgs[p].clone() { ref f.addArg(lp, laneOf(ref f, ref ls, a, k)); }
             k += 1;
         }
         ref dead.push(p);

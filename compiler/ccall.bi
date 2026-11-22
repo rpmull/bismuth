@@ -952,7 +952,8 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                         ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} on a temporary value");
                     } else {
                         cstmt.checkMutablePlace(ref c, mx, call, "mutate");
-                        cstmt.checkIterChange(ref c, mx, call, false);
+                        cstmt.noteChange(ref c, mx, call, -1);
+                        cstmt.checkIterChangeByRef(ref c, mx, call, -1, call);
                     }
                 }
             } else {
@@ -981,6 +982,9 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                 break;
             }
         }
+        var rxs = List<int>();
+        ref rxs.push(rx);
+        cstmt.checkViewRefAliases(ref c, call, viewPlaces(c, call), rxs, true);
     }
     if m >= 0 && c.tr.c[fd] == ast.M_REF {
         // a lambda handed to a mutating method may be kept in the receiver
@@ -1449,7 +1453,8 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
                 if !c.ty.isNullable(pt) || !cnarrow.narrowedWhole(ref c, a, a, "pass by ref") {
                     cstmt.checkMutablePlace(ref c, a, a, "pass by ref");
                 }
-                cstmt.checkIterChange(ref c, a, a, false);
+                cstmt.noteChange(ref c, a, call, ii);
+                cstmt.checkIterChangeByRef(ref c, a, call, ii, a);
             }
         } else {
             if refs[ii] {
@@ -1466,8 +1471,25 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
     }
     cstmt.checkRefAliases(ref c, places, call);
+    cstmt.checkViewRefAliases(ref c, call, viewPlaces(c, call), places, false);
     cstmt.checkLambdaArgAliases(ref c, c.l1(call), places, call);
     okAll
+}
+
+// viewPlaces lists the places a call passes to view parameters: the
+// callee reads them through their address, so a ref argument of the same
+// call that holds one can free or move what it reads (#218).
+fn viewPlaces(view checker.Checker c, int call) : List<int> {
+    var r = List<int>();
+    let slots = c.l1(call);
+    let modes = c.l2(call);
+    var i = 0;
+    while i < slots.len() && i < modes.len() {
+        let a = slots[i];
+        if a >= 0 && modes[i] == ast.M_VIEW && cstmt.isPlaceExpr(c, a) { ref r.push(a); }
+        i += 1;
+    }
+    r
 }
 
 // refPlaces lists the places a call passes by ref, its receiver first
@@ -1999,6 +2021,7 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             } else {
                 if !cnarrow.narrowedWhole(ref c, x0, call, "move out of") {
                     cstmt.checkMutablePlace(ref c, x0, call, "move out of");
+                    cstmt.noteChange(ref c, x0, -1, -1);
                 }
             }
             return t;
