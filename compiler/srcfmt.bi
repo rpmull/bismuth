@@ -114,17 +114,17 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             }
             ref out.push("{repeatStr(unit, level)}{trimmed}");
         }
-        // brackets opened after this line closes one from an earlier line
-        // open at that bracket's level: in `for o in ["A",\n"C"] {` the
-        // loop body sits one level in from the `for`, not from `"C"]`.
-        var base = level;
+        // a bracket opened after this line closed one from an earlier line
+        // belongs to that line: `"C"] {` ending a list that began on the
+        // for line opens the for's body at the for's level (#247)
+        var openLevel = level;
         var k = 0;
         while k < sc.lines[i].evOpen.len() {
             let ch = sc.lines[i].evCh[k];
             if sc.lines[i].evOpen[k] {
                 ref stCh.push(ch);
                 ref stLine.push(i);
-                ref stLevel.push(base);
+                ref stLevel.push(openLevel);
                 k += 1;
                 continue;
             }
@@ -133,7 +133,7 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             if closer(stCh[top]) != ch {
                 return fmtErr(i + 1, "'{byteStr(ch)}' closes '{byteStr(stCh[top])}' opened on line {stLine[top] + 1}");
             }
-            if stLine[top] < i && stLevel[top] < base { base = stLevel[top]; }
+            if stLine[top] < i && stLevel[top] < openLevel { openLevel = stLevel[top]; }
             ref stCh.pop();
             ref stLine.pop();
             ref stLevel.pop();

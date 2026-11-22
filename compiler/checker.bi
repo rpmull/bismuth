@@ -2526,6 +2526,7 @@ impl Checker {
                     if n == "" { n = "_{j}"; }
                     let f = ref self.ty.newField(n, ft, -1);
                     self.ty.fIndex[f] = self.ty.vFields[v].len();
+                    self.ty.fAttrs[f] = p;
                     ref self.ty.vFields[v].push(f);
                 }
                 j += 1;

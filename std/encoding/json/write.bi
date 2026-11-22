@@ -90,13 +90,14 @@ impl Writer {
     }
 
     // writeFloat writes the shortest text that reads back as v (as an f32
-    // when is32). NaN and the infinities have no JSON form: they are null.
+    // when is32), as serde_json writes it: see floatInto. NaN and the
+    // infinities have no JSON form: they are null.
     fn writeFloat(ref self, f64 v, bool is32 = false) unsafe {
         ref self.before();
         if v != v || v > 1.7976931348623157e308 || v < -1.7976931348623157e308 {
             ref self.out.write("null");
         } else {
-            writeShortestFloat(ref self.out, v, is32);
+            floatInto(ref self.out, v, is32);
         }
         self.needComma = true;
     }
@@ -222,4 +223,74 @@ fn escapeByte(ref StrBuf b, u8 c) unsafe {
     ref b.write("u00");
     ref b.writeByte(hex[int(c >> 4)]);
     ref b.writeByte(hex[int(c & 15)]);
+}
+
+// floatInto writes finite v with the fewest significant digits that read
+// back as v (as an f32 when is32), the way serde_json does: positionally
+// with a ".0" or fraction from 1e-5 up to 16 integer digits (0.00001,
+// 1.5, 1000000000000000.0), else as an exponent without padding (1e-7,
+// -2.5e-8, 1e+16, 1.5e+16).
+fn floatInto(ref StrBuf b, f64 v, bool is32) unsafe {
+    if v == 0.0 {
+        ref b.write(core.bitcast<int>(v) < 0 ? "-0.0" : "0.0");
+        return;
+    }
+    // the digits from the shortest %e form that reads back as v
+    var [40]u8 buf;
+    let bp = mem.cast<u8>(mem.addr(buf));
+    var p = 1;
+    var n = 0;
+    while p <= 17 {
+        n = int(fmtFloatC(bp, 40, core.strData("%.*e"), i32(p - 1), v));
+        let back = strtod(bp, mem.null<u8>());
+        if is32 {
+            if f32(back) == f32(v) { break; }
+        } else if back == v {
+            break;
+        }
+        p += 1;
+    }
+    var [20]u8 dbuf;
+    let d = mem.cast<u8>(mem.addr(dbuf));
+    var len = 0;
+    var i = 0;
+    while i < n && bp[i] != 101 {
+        let c = bp[i];
+        if c >= 48 && c <= 57 { d[len] = c; len += 1; }
+        i += 1;
+    }
+    while len > 1 && d[len - 1] == 48 { len -= 1; }
+    // the exponent after e and its sign
+    var e = 0;
+    let neg = i + 1 < n && bp[i + 1] == 45;
+    i += 2;
+    while i < n {
+        e = e * 10 + int(bp[i] - 48);
+        i += 1;
+    }
+    if neg { e = -e; }
+    if v < 0.0 { ref b.writeByte(45); }
+    // kk: where the decimal point goes after the first kk digits
+    let kk = e + 1;
+    if len <= kk && kk <= 16 {
+        ref b.writeBytes(d, len);
+        for z in len..kk { ref b.writeByte(48); }
+        ref b.write(".0");
+    } else if 0 < kk && kk <= 16 {
+        ref b.writeBytes(d, kk);
+        ref b.writeByte(46);
+        ref b.writeBytes(mem.offset(d, kk), len - kk);
+    } else if -5 < kk && kk <= 0 {
+        ref b.write("0.");
+        for z in kk..0 { ref b.writeByte(48); }
+        ref b.writeBytes(d, len);
+    } else {
+        ref b.writeByte(d[0]);
+        if len > 1 {
+            ref b.writeByte(46);
+            ref b.writeBytes(mem.offset(d, 1), len - 1);
+        }
+        ref b.write(e < 0 ? "e-" : "e+");
+        ref b.write("{e < 0 ? -e : e}");
+    }
 }

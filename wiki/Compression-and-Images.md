@@ -108,7 +108,15 @@ ref inf.finish()?;          // TooShort if the stream hasn't ended
 
 `inf.done()` says whether the stream has ended, so you know when to stop
 feeding it; bytes after the end, other than another gzip member, are
-`BadData`.
+`BadData`. When the stream is followed by data of your own (or a trailer,
+like the 00 00 ff ff of WebSocket compression), pass `keepRest` and take
+what follows the end with `rest()`:
+
+```bismuth
+var inf = deflate.Inflater.new(deflate.Format.Raw, true);
+let out = (ref inf.write(bytes))?;
+let after = ref inf.rest();    // the input after the end of the stream
+```
 
 `Deflater` is the other direction. `write` returns whatever compressed
 output is ready, often nothing for small pieces, and `finish` the rest:

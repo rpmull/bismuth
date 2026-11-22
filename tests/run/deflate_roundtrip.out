@@ -12,3 +12,7 @@ two zlib streams: Err(BadData)
 two gzip members: 24
 not deflate: Err(BadData), not gzip: Err(BadData)
 half a stream: output so far true, finish Err(TooShort)
+trailer, strict: true
+trailer, kept: true done true finish Ok rest [0, 0, 255, 255]
+trailer, byte by byte: true rest [0, 0, 255, 255, 7] then []
+two zlib streams, keepRest: first true rest true
