@@ -1136,10 +1136,15 @@ fn ownsMemory(view checker.Checker c, int t0) : bool {
 
 // holdsView reports whether a value of type t can point into another
 // value: a slice, or a struct with a slice or raw pointer field
-// (ssh.Reader.over(view List<u8>)).
+// (ssh.Reader.over(view List<u8>)). A Shared or Weak handle points at
+// its own counted object, never into another value (#353).
 fn holdsView(ref checker.Checker c, int t) : bool {
     if t < 0 { return false; }
     if ccall.sliceElem(c, t) >= 0 { return true; }
+    if c.ty.kind[t] == types.T_STRUCT {
+        let n = c.typeStr(t);
+        if n.startsWith("Shared<") || n.startsWith("Weak<") { return false; }
+    }
     if c.ty.kind[t] != types.T_STRUCT || ownsMemory(c, t) && ccall.findMethodQuiet(ref c, t, "drop") >= 0 { return false; }
     ref c.resolveStruct(t);
     for f in c.ty.sFields[c.ty.info[t]] {
