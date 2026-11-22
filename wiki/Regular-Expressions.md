@@ -32,7 +32,7 @@ too, and a pattern that compiles to more than 50,000 instructions is
 Write patterns as raw strings, `r"..."`. In a normal string, `{` starts
 interpolation and `\` is a string escape, so `"\d{2}"` is not what it
 looks like. A raw string can't hold `"`; for a pattern with one, use a
-normal string, escape `"` and `\` and double `{` (`"\"{{2}"` is `"{2}`).
+normal string, escape `"`, `\` and the braces (`"\"\{2\}"` is `"{2}`).
 
 Compile a pattern once and keep the `Regex`: compiling builds the
 automaton, and the `Regex` keeps what its searches learn (see

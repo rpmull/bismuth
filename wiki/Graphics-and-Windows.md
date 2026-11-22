@@ -254,8 +254,8 @@ dev.endPass();
 - **Sorted passes**: `beginPass({ ..., sort: true })` draws in order of
   `enc.setSortKey(key)`, then pipeline, then bindings, as bgfx does; each
   draw keeps the uniforms, scissor and viewport it was recorded with.
-- **Threads**: a pass recorded on several encoders is also translated on
-  several threads (Vulkan, Direct3D 12, Metal); `Options.parallel: false`
+- **Threads**: a pass recorded on several encoders, with at least 1,024
+  draws, is also translated on several threads (Vulkan, Direct3D 12, Metal); `Options.parallel: false`
   or `BISMUTH_GFX_THREADS=1` keeps it on one.
 
 The details, per backend, are in
@@ -354,7 +354,7 @@ let pip = dev.pipeline({ vertex: vs, fragment: fs })?;
 |---|---|
 | `BIC_SHADER_BINARIES=0` | bic makes no DXBC or Metal libraries |
 | `BISMUTH_SHADER_BINARIES=0` | the program ignores them and compiles from source, to test that path |
-| `BISMUTH_SHADER_CACHE` | the Direct3D shader cache's folder, or `off`; default `%LOCALAPPDATA%\bismuth\shader-cache` |
+| `BISMUTH_SHADER_CACHE` | the shader cache's folder (Direct3D's compiled HLSL, Metal's pipeline archive), or `off`; default `%LOCALAPPDATA%\bismuth\shader-cache` on Windows, `~/Library/Caches/bismuth/shader-cache` on macOS |
 
 Details are in [`docs/shaders.md` §3.1–3.2](../docs/shaders.md#31-precompiled-binaries).
 

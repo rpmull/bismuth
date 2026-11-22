@@ -403,7 +403,8 @@ Operators are methods with reserved names:
 | `operator<=>` / `operator<` | `opCmp`, returning negative, zero or positive |
 | `operator==`, `std::hash` | generated; nothing to write |
 | `operator<<(std::ostream&, const T&)` | `fn format(view self, ref StrBuf b, str spec)` |
-| `operator++`, `operator[]`, `operator()`, conversion operators | not available |
+| `operator[]` | `fn slot(view self, int i) : *T` with an `unsafe` body: `x[i]` (or `x[i, j]` with two indices) reads and writes through the pointer it returns |
+| `operator++`, `operator()`, conversion operators | not available |
 
 ```bismuth
 struct Money { int cents; }
@@ -680,10 +681,9 @@ popped second, 1 left
 - A constraint after `:` (`T: Ord`) checks the type up front, giving a
   clear error at the call site instead of deep inside the body. The
   available constraints are a fixed set: `Int`, `Float`, `Num`, `Ord`
-  (numbers, `char`, `str`), `Eq`, `Hash`, `Vec` and `Copy` (no `drop`
-  needed), or a struct name, which accepts that struct and the structs
-  extending it. Note that `Ord` doesn't accept your own structs even when they
-  define `opCmp`; leave the parameter unconstrained to compare them.
+  (numbers, `char`, `str`, and any type that defines `opCmp`), `Eq`,
+  `Hash`, `Vec` and `Copy` (no `drop` needed), or a struct name, which
+  accepts that struct and the structs extending it.
 - There are no user-defined concepts or interfaces, no specialization,
   no variadic templates and no non-type template parameters yet.
 

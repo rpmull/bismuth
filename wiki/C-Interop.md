@@ -19,12 +19,12 @@ The design and how it compares with Zig, Rust, Go, Odin and others is in
 import std.interop.dl;
 
 extern c fn abs(i32 x) : i32;                      // no @link: from the C library
-@cname("getpid") extern c fn processId() : i32;    // a Bismuth name for a C symbol
+@cname("toupper") extern c fn upperC(i32 c) : i32; // a Bismuth name for a C symbol
 
 type Strlen = extern c fn(*u8) : u64;              // a C function pointer type
 
 fn main() {
-    print("abs {abs(-42)}, pid > 0: {processId() > 0}");
+    print("abs {abs(-42)}, toupper 98 -> {upperC(98)}");
     let strlen = unsafe { core.bitcast<Strlen>(dl.c().sym("strlen")) };
     let n = unsafe { strlen("bismuth".cstr()) };
     print("strlen says {n}");
@@ -32,7 +32,7 @@ fn main() {
 ```
 
 ```
-abs 42, pid > 0: true
+abs 42, toupper 98 -> 66
 strlen says 7
 ```
 
@@ -151,9 +151,15 @@ Switch to checked-in `bic bindgen` output before sharing the code.
 
 ## Linking and finding libraries
 
-- Programs link C libraries **dynamically**: shared libraries only
-  (`.so`, `.dll`, `.dylib`). Static archives (`.a`, `.lib`) and object files
-  aren't supported yet, because `bic` has no static linker.
+- Shared libraries (`.so`, `.dll`, `.dylib`) are linked **dynamically**.
+  On Linux (x86-64 and arm64) `bic` also links static archives (`.a`) and
+  object files (`.o`) into the executable itself:
+  `@link(static: "libgfx.a")` in bindings, `@link(static: "sqlite3")` or
+  `"openh264"` for the C libraries `bic` builds itself, or
+  `bic build --link-static file.a`; build the C code with `cc -fPIC`.
+  Windows `.lib` and macOS objects aren't supported yet, and
+  `import c ... link` still takes only shared libraries. See
+  [`docs/c-interop.md`](../docs/c-interop.md#static-c-libraries).
 - A Linux executable looks for libraries beside itself first (RUNPATH
   `$ORIGIN`), as Windows executables do, and `bic run` adds the program's
   directory to the search path. So put `libgfx.so` / `gfx.dll` beside your

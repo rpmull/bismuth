@@ -658,8 +658,8 @@ the zero pointer, so a `Shared` handle tree costs what C pointers would.
 normal exit, early `return`, `break`, and `?`.
 
 ```bismuth
-let file = fs.open(path)?;
-defer file.close();
+var file = fs.open(path)?;
+defer ref file.close();
 ```
 
 ## Layout control

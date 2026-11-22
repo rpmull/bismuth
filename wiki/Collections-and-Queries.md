@@ -114,9 +114,10 @@ For ordered keys use `collections.SortedMap`.
 
 Collections own their elements. Adding moves a value in; reads (`get`,
 `first`, iteration) return copies; every element is dropped exactly once.
-Changing a collection while you iterate over it isn't allowed. `==` on two
-collections compares storage identity; use `equals` (on the `collections`
-types) to compare contents.
+Changing a collection while you iterate over it isn't allowed. `==` on a
+`List` or `Map` compares elements (a `Map`'s entries in any order); on the
+`collections` types it compares storage identity, so use their `equals`
+to compare contents.
 
 ## The `collections` module
 
@@ -188,8 +189,9 @@ bits [3, 64], count 2
 | `MultiMap<K, V>` | one key, many values | `add` `get` (a List) `countOf` `removeValue` `keyCount` |
 
 `SortedMap` entries come back as `(K, V)?`, so `m.floor(k)?.0` is the key
-and `?.1` the value. Every type has `len`, `isEmpty`, `toList`, `iter`,
-`clear`, `clone` and `contains`/`has`. The full method lists are in
+and `?.1` the value. Every type has `len`, `isEmpty`, `iter`, `clear`,
+`clone` and `contains`/`has`, and all but `SortedMap`, `Counter` and
+`MultiMap` have `toList` (use `keys()` or `iter()` there). The full method lists are in
 [`docs/stdlib.md`](../docs/stdlib.md#collections).
 
 ## Queries with `linq`
