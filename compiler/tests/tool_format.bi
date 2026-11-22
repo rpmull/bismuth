@@ -9,6 +9,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestReindent");
     ref s.add("TestMatchAndOneLine");
     ref s.add("TestTabsAndCRLF");
+    ref s.add("TestBodyAfterWrappedList");
     ref s.add("TestErrors");
     ref s.add("TestRepoSourcesKeepTokens");
 }
@@ -17,6 +18,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestReindent" { TestReindent(ref tt); return true; }
     if name == "TestMatchAndOneLine" { TestMatchAndOneLine(ref tt); return true; }
     if name == "TestTabsAndCRLF" { TestTabsAndCRLF(ref tt); return true; }
+    if name == "TestBodyAfterWrappedList" { TestBodyAfterWrappedList(ref tt); return true; }
     if name == "TestErrors" { TestErrors(ref tt); return true; }
     if name == "TestRepoSourcesKeepTokens" { TestRepoSourcesKeepTokens(ref tt); return true; }
     false
@@ -103,6 +105,20 @@ fn TestTabsAndCRLF(ref t.T tt) {
         return;
     }
     if got.out != "fn f() \{\r\n\tx();\r\n\}\r\n" { ref tt.errorf("got {got.out.replace("\r", "\\r").replace("\t", "\\t")}"); }
+}
+
+// A block opened on the line that closes a wrapped list sits one level in
+// from the statement, as when the list fits on one line (#247).
+fn TestBodyAfterWrappedList(ref t.T tt) {
+    let input = "fn f(str u) : bool \{\nfor o in [\"A\", \"B\",\n\"C\"] \{\nif u == o \{ return true; \}\n\}\nfalse\n\}\n";
+    let want = "fn f(str u) : bool \{\n    for o in [\"A\", \"B\",\n        \"C\"] \{\n        if u == o \{ return true; \}\n    \}\n    false\n\}\n";
+    let got = srcfmt.source(input);
+    if !got.ok {
+        ref tt.errorf(srcfmt.errorText(got));
+        return;
+    }
+    if got.out != want { ref tt.errorf("got:\n{got.out}\nwant:\n{want}"); }
+    if srcfmt.source(got.out).out != got.out { ref tt.errorf("not idempotent"); }
 }
 
 fn TestErrors(ref t.T tt) {
