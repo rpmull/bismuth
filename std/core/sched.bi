@@ -28,6 +28,8 @@ const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
+const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
+const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -80,6 +82,8 @@ struct Worker {
     *Fiber cache;     // idle fibers kept by this worker (no lock)
     int ncache;
     *u8 scratch;      // scratch64k's buffer, allocated on first use
+    int idleSince;    // when it went idle without running a fiber since (0: it has run one)
+    int retired;      // atomic: 1 while its thread has ended and newWorker may reuse it
 }
 
 struct Sched {
@@ -89,7 +93,8 @@ struct Sched {
     *Fiber gTail;
     int gLen;         // atomic
     *int workers;     // RT_MAXW Worker pointers, as ints
-    int nworkers;     // atomic
+    int nworkers;     // atomic: Worker slots, retired ones included
+    int nretired;     // atomic: workers whose thread ended (or is ending)
     int target;
     int nidle;        // atomic: parked on idle or in the poller
     int nblocked;     // atomic
@@ -202,6 +207,23 @@ fn schedStart() unsafe {
 // one starts out looking for work, counted in nspinning by the caller.
 fn newWorker(bool spinning) : bool unsafe {
     let s = sched();
+    // a retired worker's slot first: its Worker is never freed (the monitor
+    // and stealers may still look at it), so it gets a new thread
+    if core.atomicLoad(mem.addr(s[0].nretired)) > 0 {
+        let n = core.atomicLoad(mem.addr(s[0].nworkers));
+        var i = 0;
+        while i < n {
+            let w = workerAt(i);
+            if !mem.isNull(w) && core.atomicLoad(mem.addr(w[0].retired)) == 1 && core.atomicCas(mem.addr(w[0].retired), 1, 0) {
+                core.atomicAdd(mem.addr(s[0].nretired), -1);
+                w[0].spinning = spinning ? 1 : 0;
+                w[0].idleSince = 0;
+                threadStart(2, mem.cast<u8>(w));
+                return true;
+            }
+            i += 1;
+        }
+    }
     let id = core.atomicAdd(mem.addr(s[0].nworkers), 1);
     if id >= RT_MAXW {
         core.atomicAdd(mem.addr(s[0].nworkers), -1);
@@ -363,7 +385,11 @@ fn gGet(*Worker w) : *Fiber unsafe {
 fn ready(*Fiber f, bool next) unsafe {
     let w = curWorker();
     if !mem.isNull(w) && core.atomicLoad(mem.addr(w[0].handoff)) == 0 {
-        if next {
+        // a worker between fibers with nothing queued (firing timers in
+        // findWork) runs f itself right after: waking another worker for
+        // it, as for every timer of an idle program, only has that one
+        // look around and go back to sleep
+        if next || (mem.isNull(w[0].cur) && rqLen(w) == 0) {
             // runs as soon as the current fiber waits: no other worker is
             // needed for it (the monitor hands it off if that takes long)
             let old = core.atomicXchg(mem.addr(w[0].runnext), fiberBits(f));
@@ -388,7 +414,9 @@ fn wakeWorker() unsafe {
     syncLock(s[0].idle);
     if s[0].sleepers > s[0].wakes {
         s[0].wakes += 1;
-        syncNotify(s[0].idle);
+        // one wake for one worker: a broadcast woke every idle worker to
+        // contend for the lock and go back to sleep
+        syncNotifyOne(s[0].idle);
         syncUnlock(s[0].idle);
         return;
     }
@@ -404,7 +432,7 @@ fn wakeWorker() unsafe {
 
 fn activeWorkers() : int unsafe {
     let s = sched();
-    core.atomicLoad(mem.addr(s[0].nworkers)) - core.atomicLoad(mem.addr(s[0].nidle)) - core.atomicLoad(mem.addr(s[0].nblocked))
+    core.atomicLoad(mem.addr(s[0].nworkers)) - core.atomicLoad(mem.addr(s[0].nretired)) - core.atomicLoad(mem.addr(s[0].nidle)) - core.atomicLoad(mem.addr(s[0].nblocked))
 }
 
 // ---------------------------------------------------------------- workers
@@ -415,8 +443,32 @@ fn workerMain(*u8 arg) : *u8 unsafe {
     ctxThreadInit(w);
     loop {
         let f = findWork(w);
+        if mem.isNull(f) { break; }
         runFiber(w, f);
     }
+    workerRetire(w);
+    mem.null<u8>()
+}
+
+// workerRetire ends a surplus worker's thread (findWork found it idle for
+// RT_RETIRE_NS with more workers than cores, not counting blocked ones):
+// its idle fibers go to the shared pool, and its slot to newWorker.
+fn workerRetire(*Worker w) unsafe {
+    let s = sched();
+    if !mem.isNull(w[0].cache) {
+        var last = w[0].cache;
+        while !mem.isNull(last[0].link) { last = last[0].link; }
+        spinLock(mem.addr(s[0].poolLock));
+        last[0].link = s[0].pool;
+        s[0].pool = w[0].cache;
+        s[0].npool += w[0].ncache;
+        spinUnlock(mem.addr(s[0].poolLock));
+        w[0].cache = mem.null<Fiber>();
+        w[0].ncache = 0;
+    }
+    ctxThreadExit(w);
+    // last: from here newWorker may give the Worker another thread
+    core.atomicStore(mem.addr(w[0].retired), 1);
 }
 
 fn runFiber(*Worker w, *Fiber f) unsafe {
@@ -426,6 +478,7 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
         if core.atomicAdd(mem.addr(sched()[0].nspinning), -1) == 1 { wakeWorker(); }
     }
     w[0].cur = f;
+    if w[0].idleSince != 0 { w[0].idleSince = 0; }
     core.atomicAdd(mem.addr(w[0].tick), 1);
     ctxSwitchIn(w, f);
     // back on the worker's own stack
@@ -455,14 +508,16 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
     }
 }
 
-// findWork returns the next fiber for w, waiting for one if there is none.
+// findWork returns the next fiber for w, waiting for one if there is none;
+// null when w is to retire.
 fn findWork(*Worker w) : *Fiber unsafe {
     let s = sched();
     loop {
         // more workers running than cores (one came back from blocking):
-        // this one goes idle
-        if w[0].spinning == 0 && activeWorkers() > s[0].target {
-            idleWait(w, false);
+        // this one goes idle, once its own queue is empty (nothing else
+        // would run what waits there before a stealer came by)
+        if w[0].spinning == 0 && activeWorkers() > s[0].target && rqLen(w) == 0 && core.atomicLoad(mem.addr(w[0].runnext)) == 0 {
+            if idleWait(w, false) { return mem.null<Fiber>(); }
             continue;
         }
         runTimers();
@@ -495,7 +550,7 @@ fn findWork(*Worker w) : *Fiber unsafe {
                 continue;
             }
         }
-        idleWait(w, true);
+        if idleWait(w, true) { return mem.null<Fiber>(); }
     }
 }
 
@@ -540,7 +595,8 @@ fn anyQueued() : bool unsafe {
 
 // idleWait parks the worker until there may be work: in the poller, when
 // no other worker is there and poll is true, or on the idle condition.
-fn idleWait(*Worker w, bool poll) unsafe {
+// True when the worker is to retire instead (see mayRetire).
+fn idleWait(*Worker w, bool poll) : bool unsafe {
     let s = sched();
     core.atomicAdd(mem.addr(s[0].nidle), 1);
     if poll && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
@@ -558,31 +614,61 @@ fn idleWait(*Worker w, bool poll) unsafe {
         core.atomicAdd(mem.addr(s[0].nidle), -1);
         pollerLeft();
         // tasks still wait and nobody polls now: a monitor in its long sleep
-        // would not look for up to 10 ms
+        // would not look for up to 10 ms. Not when the poll only timed out
+        // for a timer (as an idle server's do, many times a second): the
+        // worker runs it and is back in the poller in microseconds.
         if core.atomicLoad(mem.addr(s[0].monLong)) != 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0 {
-            syncLock(s[0].mon);
-            syncNotify(s[0].mon);
-            syncUnlock(s[0].mon);
+            let found = rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0;
+            if found || next == 0 || nowNanos() < next {
+                syncLock(s[0].mon);
+                syncNotify(s[0].mon);
+                syncUnlock(s[0].mon);
+            }
         }
         if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
-        return;
+        return false;
     }
+    if w[0].idleSince == 0 { w[0].idleSince = nowNanos(); }
     syncLock(s[0].idle);
     s[0].sleepers += 1;
     var waited = 0;
-    while s[0].wakes == 0 && waited < 4 {
+    // wakeWorker wakes it for work; the timeout is a look around now and then,
+    // which an idle program pays for each idle worker
+    while s[0].wakes == 0 && waited < 1 {
         if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
-        syncWaitFor(s[0].idle, 50000000);
+        syncWaitFor(s[0].idle, RT_IDLE_LOOK_NS);
         waited += 1;
     }
     s[0].sleepers -= 1;
+    var retire = false;
     if s[0].wakes > 0 {
         s[0].wakes -= 1;
         // woken by wakeWorker, which counted this worker as spinning
         w[0].spinning = 1;
+    } else if waited > 0 && mayRetire(w) {
+        // counted under the idle lock, so two idle workers cannot both
+        // take the last surplus slot; before nidle drops, so activeWorkers
+        // never counts it as running meanwhile
+        core.atomicAdd(mem.addr(s[0].nretired), 1);
+        retire = true;
     }
     syncUnlock(s[0].idle);
     core.atomicAdd(mem.addr(s[0].nidle), -1);
+    retire
+}
+
+// mayRetire reports whether idle w may end its thread: it has run nothing
+// for RT_RETIRE_NS, holds no work and no blocking() count, and enough
+// workers stay for every core without it. Workers past the core count come
+// from blocking() calls and monitor hand-offs, and each idle one costs a
+// thread and its look around; newWorker starts one again when needed.
+fn mayRetire(*Worker w) : bool unsafe {
+    let s = sched();
+    if w[0].spinning != 0 || core.atomicLoad(mem.addr(w[0].handoff)) != 0 { return false; }
+    if rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 { return false; }
+    if nowNanos() - w[0].idleSince < RT_RETIRE_NS { return false; }
+    let live = core.atomicLoad(mem.addr(s[0].nworkers)) - core.atomicLoad(mem.addr(s[0].nretired)) - core.atomicLoad(mem.addr(s[0].nblocked));
+    live > s[0].target
 }
 
 // ---------------------------------------------------------------- fibers
@@ -1048,9 +1134,11 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         // one that has since left it): look for ready ones here, so their
         // tasks reach the global queue, and look again soon
         let vacant = core.atomicLoad(mem.addr(s[0].polling)) == 0 && core.atomicLoad(mem.addr(s[0].ioWaiters)) > 0;
+        var polled = false;
         if vacant && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
             pollWait(0);
             pollerLeft();
+            polled = true;
         }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         // work queued anywhere, a handed-off worker's queue included: a
@@ -1080,10 +1168,12 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
-        // after a vacancy, keep looking often for a while: vacancies come in
-        // runs under load, and each long sleep cut short costs a wake
-        if vacant { fastUntil = now + RT_HANDOFF_NS; }
-        delay = now < fastUntil ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
+        // after a vacancy that outlasted RT_POLL_STALE_NS, keep looking often
+        // for a while: vacancies come in runs under load, and each long sleep
+        // cut short costs a wake. A fresh one (a worker just left the poller,
+        // as for every timer) gets one more look, and mostly ends before it.
+        if polled { fastUntil = now + RT_HANDOFF_NS; }
+        delay = now < fastUntil || vacant ? RT_POLL_STALE_NS : (busy ? 1000000 : 10000000);
     }
 }
 

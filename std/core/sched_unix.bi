@@ -33,6 +33,9 @@ fn ctxWorkerInit(*Worker w) unsafe {
 
 fn ctxThreadInit(*Worker w) {}
 
+// ctxThreadExit undoes ctxThreadInit before a retired worker's thread ends.
+fn ctxThreadExit(*Worker w) {}
+
 fn ctxFiberInit(*Fiber f) unsafe { f[0].ctx = calloc(1, RT_JMPBUF); }
 
 // ctxFiberCool gives an idle fiber's stack pages back to the OS, keeping

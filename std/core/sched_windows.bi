@@ -6,6 +6,7 @@
 // waiting worker reads with GetQueuedCompletionStatusEx.
 
 @link("kernel32") extern c fn ConvertThreadToFiberEx(*u8 param, u32 flags) : *u8;
+@link("kernel32") extern c fn ConvertFiberToThread() : i32;
 @link("kernel32") extern c fn CreateFiberEx(u64 commit, u64 reserve, u32 flags, *u8 start, *u8 param) : *u8;
 @link("kernel32") extern c fn SwitchToFiber(*u8 fiber);
 @link("kernel32") extern c fn DeleteFiber(*u8 fiber);
@@ -69,6 +70,13 @@ fn ctxWorkerInit(*Worker w) {}
 fn ctxThreadInit(*Worker w) unsafe {
     w[0].ctx = ConvertThreadToFiberEx(mem.null<u8>(), 1); // FIBER_FLAG_FLOAT_SWITCH
     if mem.isNull(w[0].ctx) { panic("scheduler: ConvertThreadToFiberEx failed"); }
+}
+
+// ctxThreadExit undoes ctxThreadInit before a retired worker's thread ends
+// (it runs on the thread's own fiber, which ConvertFiberToThread frees).
+fn ctxThreadExit(*Worker w) unsafe {
+    ConvertFiberToThread();
+    w[0].ctx = mem.null<u8>();
 }
 
 fn ctxFiberInit(*Fiber f) {}

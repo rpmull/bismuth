@@ -223,6 +223,8 @@ struct TaskBlock {
     int cancelled;   // atomic
     int detached;    // atomic: runs on when its handles are gone
     int recover;     // catchPanics: a panic ends the task, not the program
+    fn(*u8, str) panicHook; // panicHookSet: runs on the task's stack before a panic ends it
+    *u8 panicArg;    // panicHook's argument; null: none
     str panicMsg;    // set when it ended in a panic
     int lock;        // spin lock: state and waiters
     WaitQ waiters;   // tasks and threads awaiting it
@@ -249,7 +251,7 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
     schedStart();
     let t = mem.alloc<TaskBlock>(1);
     mem.write(t, 0, TaskBlock {
-        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, recover: 0, panicMsg: "", lock: 0,
+        handles: 1, refs: 2, state: 0, cancelled: 0, detached: 0, recover: 0, panicHook: noPanicHook, panicArg: mem.null<u8>(), panicMsg: "", lock: 0,
         waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() },
         fiber: mem.null<Fiber>(), run: run, dropResult: dropResult,
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
@@ -279,21 +281,57 @@ fn taskFinish(*TaskBlock t) unsafe {
 // catchPanics makes a panic in the current task end only the task,
 // without printing it: the task finishes at once (its pending defers and drops do not run, and
 // locks it holds stay held), Task.panicked reports the message, and
-// awaiting it panics the awaiting task in turn. A server runs each request
-// this way so one bad request cannot take the process down.
+// awaiting it panics the awaiting task in turn. panicHookSet is its form
+// for a task that answers the panic itself, as std's http server does.
 fn catchPanics() unsafe {
     let t = currentTask();
     if !mem.isNull(t) { t[0].recover = 1; }
 }
 
-// taskPanicExit ends the current task for a panic if it catches panics;
-// otherwise it returns (and the program aborts).
+fn noPanicHook(*u8 arg, str msg) {}
+
+// panicHookSet makes a panic in the current task call hook(arg, msg) on
+// the task's own stack, above the panicking frames (which stay as they
+// are while it runs, so arg may point into them), and then end only the
+// task, as catchPanics does. It returns the task's earlier catchPanics
+// state for panicHookClear; outside a task it does nothing. A server
+// answers a request whose handler panicked this way, on the connection's
+// task, without a task of its own for each request.
+fn panicHookSet(fn(*u8, str) hook, *u8 arg) : bool unsafe {
+    let t = currentTask();
+    if mem.isNull(t) { return false; }
+    let was = t[0].recover != 0;
+    t[0].panicHook = hook;
+    t[0].panicArg = arg;
+    t[0].recover = 1;
+    was
+}
+
+// panicHookClear undoes panicHookSet, given what it returned.
+fn panicHookClear(bool recover) unsafe {
+    let t = currentTask();
+    if mem.isNull(t) { return; }
+    t[0].panicArg = mem.null<u8>();
+    t[0].recover = recover ? 1 : 0;
+}
+
+// taskPanicExit ends the current task for a panic if it catches panics,
+// after its panic hook if it has one; otherwise it returns (and the
+// program aborts).
 fn taskPanicExit(str msg) unsafe {
     let w = curWorker();
     if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
-    let f = w[0].cur;
-    let t = f[0].task;
-    if mem.isNull(t) || t[0].recover == 0 { return; }
+    let t = w[0].cur[0].task;
+    if mem.isNull(t) { return; }
+    let arg = t[0].panicArg;
+    if !mem.isNull(arg) {
+        // once: a panic in the hook itself ends the task without it
+        t[0].panicArg = mem.null<u8>();
+        t[0].panicHook(arg, msg);
+    }
+    if t[0].recover == 0 { return; }
+    // the hook may have parked and resumed on another worker
+    let f = curWorker()[0].cur;
     t[0].panicMsg = msg;
     t[0].resultSize = -1; // no result to drop
     taskFinish(t);
