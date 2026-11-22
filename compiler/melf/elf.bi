@@ -137,6 +137,7 @@ impl Program {
 }
 
 const PAGE_SIZE = 4096;
+const PT_NULL = 0;
 const PT_LOAD = 1;
 const PT_DYNAMIC = 2;
 const PT_INTERP = 3;
@@ -194,7 +195,7 @@ const LIBC_START_MAIN = "__libc_start_main";
 const START_SYMBOL = "_start";
 const TEXT_ALIGNMENT = 16;
 const DEFAULT_SONAME = "libc.so.6";
-const NUM_PROG_HEADERS = 8;
+const NUM_PROG_HEADERS = 9;
 const SECTION_COUNT = 16;
 const EHDR_MACHINE_X64 = 62;
 const EHDR_TYPE_DYN = 3;
@@ -310,7 +311,10 @@ fn appendZeros(ref List<u8> img, int n) {
 
 fn maxi(int a, int b) : int { if a > b { a } else { b } }
 
-// Layout holds the file offsets of the image's parts.
+// Layout holds the addresses of the image's parts. Each PT_LOAD segment
+// sits in the file at its address less its delta (0 for the first), so the
+// file holds no page padding between segments: an offset only has to match
+// its address modulo the page size.
 struct Layout {
     int interpOff;
     int dynsymOff;
@@ -329,6 +333,17 @@ struct Layout {
     int relroEnd;
     int rwFileEnd;
     int rwMemEnd;
+    int dRX;
+    int dRW;
+    int dData;
+}
+
+// fileOff is where address a of the image is in the file.
+fn fileOff(view Layout l, int a) : int {
+    if a < l.textOff { return a; }
+    if a < l.dynamicOff { return a - l.dRX; }
+    if a < l.dataOff { return a - l.dRW; }
+    a - l.dData
 }
 
 fn secBase(view Layout l, int s) : int {
@@ -594,7 +609,7 @@ fn link(ref Program p0) : List<u8> {
     // Layout.
     var L = Layout {
         interpOff: 0, dynsymOff: 0, dynstrOff: 0, hashOff: 0, relaOff: 0, rodataOff: 0, textOff: 0, dynamicOff: 0, gotOff: 0,
-        relroOff: 0, dataOff: 0, bssOff: 0, rEnd: 0, rxEnd: 0, relroEnd: 0, rwFileEnd: 0, rwMemEnd: 0,
+        relroOff: 0, dataOff: 0, bssOff: 0, rEnd: 0, rxEnd: 0, relroEnd: 0, rwFileEnd: 0, rwMemEnd: 0, dRX: 0, dRW: 0, dData: 0,
     };
     var off = EHDR_SIZE + NUM_PROG_HEADERS * PHDR_SIZE;
     L.interpOff = off;
@@ -617,12 +632,18 @@ fn link(ref Program p0) : List<u8> {
     off += p0.rodata.len();
     L.rEnd = off;
 
-    off = alignUp(off, pageSize);
+    // each later segment starts on a page of its own in memory, at the
+    // file offset it follows on from
+    var fo = alignUp(off, TEXT_ALIGNMENT);
+    off = alignUp(off, pageSize) + fo % pageSize;
+    L.dRX = off - fo;
     L.textOff = off;
     off += text.len();
     L.rxEnd = off;
 
-    off = alignUp(off, pageSize);
+    fo = alignUp(off - L.dRX, 8);
+    off = alignUp(off, pageSize) + fo % pageSize;
+    L.dRW = off - fo;
     L.dynamicOff = off;
     off += dynTag.len() * DYN_SIZE;
     off = alignUp(off, 8);
@@ -632,10 +653,12 @@ fn link(ref Program p0) : List<u8> {
     L.relroOff = off;
     off += p0.relro.len();
     L.relroEnd = off;
-    off = alignUp(off, pageSize);
-    L.dataOff = alignUp(off, maxi(p0.dataAlign, 1));
+    // .data and .bss: a page past the RELRO part, which is made read-only
+    fo = alignUp(off - L.dRW, maxi(p0.dataAlign, 1));
+    L.dataOff = alignUp(off, pageSize) + fo % pageSize;
+    L.dData = L.dataOff - fo;
     off = L.dataOff + p0.data.len();
-    L.rwFileEnd = off;
+    L.rwFileEnd = off - L.dData;
     L.bssOff = alignUp(off, maxi(p0.bssAlign, 1));
     L.rwMemEnd = L.bssOff + p0.bssSize;
 
@@ -788,17 +811,17 @@ fn link(ref Program p0) : List<u8> {
         i += 1;
     }
     copyAt(ref img, L.rodataOff, p0.rodata);
-    copyAt(ref img, L.textOff, text);
+    copyAt(ref img, fileOff(L, L.textOff), text);
     i = 0;
     while i < dynTag.len() {
-        let o = L.dynamicOff + i * DYN_SIZE;
+        let o = fileOff(L, L.dynamicOff) + i * DYN_SIZE;
         put64(ref img, o, dynTag[i]);
         put64(ref img, o + 8, dynVal[i]);
         i += 1;
     }
-    copyAt(ref img, L.relroOff, relro);
-    copyAt(ref img, L.dataOff, data);
-    // PC-relative data relocations: file offsets are addresses
+    copyAt(ref img, fileOff(L, L.relroOff), relro);
+    copyAt(ref img, fileOff(L, L.dataOff), data);
+    // PC-relative data relocations
     i = 0;
     while i < p0.xrSym.len() {
         let sec = p0.xrSection[i];
@@ -811,9 +834,9 @@ fn link(ref Program p0) : List<u8> {
         let v = secBase(L, p.symSection[d]) + p.symOff[d] + p0.xrAddend[i] - P;
         if n == 4 {
             if v < -2147483648 || v >= 2147483648 { panic("elf: PC-relative data relocation to {p0.xrSym[i]} out of range"); }
-            put32(ref img, P, v);
+            put32(ref img, fileOff(L, P), v);
         } else {
-            put64(ref img, P, v);
+            put64(ref img, fileOff(L, P), v);
         }
         i += 1;
     }
@@ -852,12 +875,12 @@ fn link(ref Program p0) : List<u8> {
     ref sh.add(".hash", SHT_HASH, SHF_ALLOC, L.hashOff, L.hashOff, hash.len() * 4, SH_DYNSYM, 0, 8, 4);
     ref sh.add(".rela.dyn", SHT_RELA, SHF_ALLOC, L.relaOff, L.relaOff, nRela * RELA_SIZE, SH_DYNSYM, 0, 8, RELA_SIZE);
     ref sh.add(".rodata", SHT_PROGBITS, SHF_ALLOC, L.rodataOff, L.rodataOff, p0.rodata.len(), 0, 0, rodataAlign, 0);
-    ref sh.add(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textOff, L.textOff, text.len(), 0, 0, TEXT_ALIGNMENT, 0);
-    ref sh.add(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, L.dynamicOff, L.dynamicOff, dynTag.len() * DYN_SIZE, SH_DYNSTR, 0, 8, DYN_SIZE);
-    ref sh.add(".got", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.gotOff, L.gotOff, gotSyms.len() * 8, 0, 0, 8, 8);
-    ref sh.add(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroOff, L.relroOff, p0.relro.len(), 0, 0, maxi(p0.relroAlign, 1), 0);
-    ref sh.add(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataOff, L.dataOff, p0.data.len(), 0, 0, maxi(p0.dataAlign, 1), 0);
-    ref sh.add(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssOff, L.bssOff, p0.bssSize, 0, 0, maxi(p0.bssAlign, 1), 0);
+    ref sh.add(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textOff, fileOff(L, L.textOff), text.len(), 0, 0, TEXT_ALIGNMENT, 0);
+    ref sh.add(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, L.dynamicOff, fileOff(L, L.dynamicOff), dynTag.len() * DYN_SIZE, SH_DYNSTR, 0, 8, DYN_SIZE);
+    ref sh.add(".got", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.gotOff, fileOff(L, L.gotOff), gotSyms.len() * 8, 0, 0, 8, 8);
+    ref sh.add(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroOff, fileOff(L, L.relroOff), p0.relro.len(), 0, 0, maxi(p0.relroAlign, 1), 0);
+    ref sh.add(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataOff, fileOff(L, L.dataOff), p0.data.len(), 0, 0, maxi(p0.dataAlign, 1), 0);
+    ref sh.add(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssOff, fileOff(L, L.bssOff), p0.bssSize, 0, 0, maxi(p0.bssAlign, 1), 0);
     ref sh.add(".symtab", SHT_SYMTAB, 0, 0, symtabOff, symtab.len(), SH_STRTAB, nLocal, 8, SYM_SIZE);
     ref sh.add(".strtab", SHT_STRTAB, 0, 0, strtabOff, strt.buf.len(), 0, 0, 1, 0);
     ref sh.add(".shstrtab", SHT_STRTAB, 0, 0, 0, 0, 0, 0, 1, 0);
@@ -920,30 +943,36 @@ fn link(ref Program p0) : List<u8> {
 
     // Program headers.
     let phSize = NUM_PROG_HEADERS * PHDR_SIZE;
-    ph(ref img, 0, PT_PHDR, PF_R, EHDR_SIZE, phSize, phSize, 8);
-    ph(ref img, 1, PT_INTERP, PF_R, L.interpOff, interp.len() + 1, interp.len() + 1, 1);
-    ph(ref img, 2, PT_LOAD, PF_R, 0, L.rEnd, L.rEnd, pageSize);
-    ph(ref img, 3, PT_LOAD, PF_R | PF_X, L.textOff, L.rxEnd - L.textOff, L.rxEnd - L.textOff, pageSize);
-    ph(ref img, 4, PT_LOAD, PF_R | PF_W, L.dynamicOff, L.rwFileEnd - L.dynamicOff, L.rwMemEnd - L.dynamicOff, pageSize);
-    ph(ref img, 5, PT_DYNAMIC, PF_R | PF_W, L.dynamicOff, dynTag.len() * DYN_SIZE, dynTag.len() * DYN_SIZE, 8);
-    ph(ref img, 6, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
+    ph(ref img, 0, PT_PHDR, PF_R, EHDR_SIZE, EHDR_SIZE, phSize, phSize, 8);
+    ph(ref img, 1, PT_INTERP, PF_R, L.interpOff, L.interpOff, interp.len() + 1, interp.len() + 1, 1);
+    ph(ref img, 2, PT_LOAD, PF_R, 0, 0, L.rEnd, L.rEnd, pageSize);
+    ph(ref img, 3, PT_LOAD, PF_R | PF_X, fileOff(L, L.textOff), L.textOff, L.rxEnd - L.textOff, L.rxEnd - L.textOff, pageSize);
+    ph(ref img, 4, PT_LOAD, PF_R | PF_W, fileOff(L, L.dynamicOff), L.dynamicOff, L.relroEnd - L.dynamicOff, L.relroEnd - L.dynamicOff, pageSize);
+    if L.rwMemEnd > L.dataOff {
+        ph(ref img, 5, PT_LOAD, PF_R | PF_W, fileOff(L, L.dataOff), L.dataOff, p0.data.len(), L.rwMemEnd - L.dataOff, pageSize);
+    } else {
+        // no .data or .bss: an unused entry
+        ph(ref img, 5, PT_NULL, 0, 0, 0, 0, 0, 0);
+    }
+    ph(ref img, 6, PT_DYNAMIC, PF_R | PF_W, fileOff(L, L.dynamicOff), L.dynamicOff, dynTag.len() * DYN_SIZE, dynTag.len() * DYN_SIZE, 8);
+    ph(ref img, 7, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
     let relroSize = alignUp(L.relroEnd, pageSize) - L.dynamicOff;
-    ph(ref img, 7, PT_GNU_RELRO, PF_R, L.dynamicOff, relroSize, relroSize, 1);
+    ph(ref img, 8, PT_GNU_RELRO, PF_R, fileOff(L, L.dynamicOff), L.dynamicOff, relroSize, relroSize, 1);
     // PT_GNU_STACK has no address
-    let o = EHDR_SIZE + 6 * PHDR_SIZE;
+    let o = EHDR_SIZE + 7 * PHDR_SIZE;
     put64(ref img, o + 8, 0);
     put64(ref img, o + 16, 0);
     put64(ref img, o + 24, 0);
     img
 }
 
-fn ph(ref List<u8> img, int i, int typ, int flags, int off, int filesz, int memsz, int align) {
+fn ph(ref List<u8> img, int i, int typ, int flags, int off, int addr, int filesz, int memsz, int align) {
     let o = EHDR_SIZE + i * PHDR_SIZE;
     put32(ref img, o, typ);
     put32(ref img, o + 4, flags);
     put64(ref img, o + 8, off);
-    put64(ref img, o + 16, off);
-    put64(ref img, o + 24, off);
+    put64(ref img, o + 16, addr);
+    put64(ref img, o + 24, addr);
     put64(ref img, o + 32, filesz);
     put64(ref img, o + 40, memsz);
     put64(ref img, o + 48, align);
