@@ -977,6 +977,11 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         } else if refMarked(c, call) {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
+        // a Slice method taking self by value (reverseInPlace,
+        // sortInPlace) changes the elements the slice views
+        if c.tr.c[fd] == ast.M_VALUE && via.len() == 0 && sliceElem(c, c.tyOf(mx)) >= 0 {
+            cstmt.checkSliceWrite(ref c, mx, call, "call {c.tr.s[fd]} on");
+        }
     }
     let selfT = selfFor(cands, pick, recv);
     if cands.owner[pick] >= 0 && m >= 0 && c.l3(call).len() == 0 && c.tyOf(c.tr.a[m]) == recv {
