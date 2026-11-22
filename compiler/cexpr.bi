@@ -608,9 +608,10 @@ fn mismatchHint(view checker.Checker c, int from, int to) : str {
     ""
 }
 
-// threadEscapeCheck rejects a lambda given to core.startThread that
-// captures anything: lambdas capture by reference, and the thread runs on
-// after the frames holding the captured variables are gone (#260).
+// threadEscapeCheck rejects a lambda given to core.startThread (or
+// startThreadStack) that captures anything: lambdas capture by reference,
+// and the thread runs on after the frames holding the captured variables
+// are gone (#260).
 fn threadEscapeCheck(ref checker.Checker c, int e, int at) {
     if e < 0 || c.cur < 0 { return; }
     let x = cnarrow.unparen(c, e);

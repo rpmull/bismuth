@@ -574,13 +574,18 @@ impl<K, V> Map<K, V> {
         }
     }
 
-    // out of line: the loops that insert keep their registers
+    // grow makes room for one more entry: a table of twice the slots, or,
+    // when deleted slots rather than entries fill it (at most half the
+    // slots hold entries), a fresh one of the same size, so a map whose
+    // keys come and go keeps its size instead of doubling at every
+    // rehash. Out of line: the loops that insert keep their registers.
     @noinline priv fn grow(ref self) unsafe {
         let oldK = self.ks;
         let oldV = self.vs;
         let oldU = self.used;
         let oldCap = self.cap;
-        var nc = self.cap * 2;
+        var nc = self.cap;
+        if (self.count + 1) * 2 > self.cap { nc = self.cap * 2; }
         if nc < 8 { nc = 8; }
         self.ks = mem.alloc<K>(nc);
         self.vs = mem.alloc<V>(nc);

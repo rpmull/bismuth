@@ -542,10 +542,16 @@ struct ThreadFn {
 
 // startThread runs f on a new OS thread of its own, outside the scheduler
 // (for a loop that blocks for good, such as a signal or device reader).
-fn startThread(fn() f) unsafe {
+fn startThread(fn() f) unsafe { startThreadStack(f, 0); }
+
+// startThreadStack is startThread with a stack of at least stackBytes
+// (0: the system's default, 8 MB on most systems), for deep recursion
+// that a task's fixed stack can't hold.
+fn startThreadStack(fn() f, int stackBytes) unsafe {
+    assert(stackBytes >= 0, "startThreadStack: negative stack size");
     let b = mem.alloc<ThreadFn>(1);
     mem.write(b, 0, ThreadFn { f: f });
-    threadStart(4, mem.cast<u8>(b));
+    threadStartStack(4, mem.cast<u8>(b), stackBytes);
 }
 
 fn threadFnMain(*u8 arg) : *u8 unsafe {

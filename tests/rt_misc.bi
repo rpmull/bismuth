@@ -85,6 +85,30 @@ fn testArenaSliceStale(ref rt.Ctx c, ref rt.T t) {
 
 // A file with no fn main is reported, not a backend panic, by build and
 // run (natively and interpreted).
+// testRunArgs: bic run passes what follows the file to the program, both
+// natively and in the interpreter (which once gave main no argv at all).
+fn testRunArgs(ref rt.Ctx c, ref rt.T t) {
+    let dir = rt.tempDir(ref c);
+    let f = "{dir}/args.bi";
+    let src = "import std.os;\nfn main() \{ let a = os.args(); print(\"\{a.len()\} \{a[1]\} \{a[2]\}\"); \}\n";
+    if !rt.writeText(ref t, f, src) { return; }
+    for interp in [false, true] {
+        var a = List<str>();
+        ref a.push(c.bic);
+        ref a.push("run");
+        if interp { ref a.push("--interp"); }
+        for x in [f, "one", "two words"] { ref a.push(x); }
+        let r = rt.combined(rt.cmd(a));
+        if !r.started {
+            ref t.fatal(r.err);
+            return;
+        }
+        if r.code != 0 || r.out != "3 one two words\n" {
+            ref t.errorf("interp {interp}: {r.status()}, output:\n{r.out}");
+        }
+    }
+}
+
 fn testNoMain(ref rt.Ctx c, ref rt.T t) {
     let dir = rt.tempDir(ref c);
     let srcs = ["", r"fn helper() {}", r"struct main { int x; }"];
