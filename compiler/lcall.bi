@@ -1413,9 +1413,18 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
         var fv = v;
         if !ir.isFloat(vt) { fv = lexpr.numCast(ref L, v, from, types.K_F64); } else if vt == ir.F32 { fv = ref L.emit1(ir.OP_FPEXT, ir.F64, v); }
         // below is !(fv >= lo), so NaN counts as below: check refuses it
-        // and clamp gives the low bound
-        let lc = ref L.fconst(ir.F64, if isF { lo } else { f64(ilo) });
-        let ge = lstmt.fcmp(ref L, ir.PRED_FGE, fv, lc);
+        // and clamp gives the low bound. To an integer, values truncate
+        // toward zero, so with lo <= 0 fv fits down to just above lo - 1
+        // (as convCheck tests; lo - 1 is exact unless lo is int's minimum,
+        // where no f64 lies between lo - 1 and lo)
+        var lof = if isF { lo } else { f64(ilo) };
+        var lpred = ir.PRED_FGE;
+        if !isF && ilo <= 0 && f64(ilo) - 1.0 != f64(ilo) {
+            lof = f64(ilo) - 1.0;
+            lpred = ir.PRED_FGT;
+        }
+        let lc = ref L.fconst(ir.F64, lof);
+        let ge = lstmt.fcmp(ref L, lpred, fv, lc);
         below = ref L.emit1(ir.OP_NOT, ir.I1, ge);
         if isF {
             let hc = ref L.fconst(ir.F64, hi);
@@ -1432,8 +1441,15 @@ fn wrapClampCheck(ref lower.Lower L, int call) : lower.Lval {
             // to an integer: values truncate, so fv fits while it is below
             // hi + 1 (2^63 for int and 2^64 for u64, both exact, where
             // f64(hi) itself rounds up past the top)
-            let hc = ref L.fconst(ir.F64, lexpr.uintToF64(ihi) + 1.0);
-            above = lstmt.fcmp(ref L, ir.PRED_FGE, fv, hc);
+            // (a ranged type whose top is below zero fits up to hi itself:
+            // values above it truncate up toward zero)
+            if L.c.ty.kind[to] == types.T_RANGED && ihi < 0 {
+                let hc = ref L.fconst(ir.F64, f64(ihi));
+                above = lstmt.fcmp(ref L, ir.PRED_FGT, fv, hc);
+            } else {
+                let hc = ref L.fconst(ir.F64, lexpr.uintToF64(ihi) + 1.0);
+                above = lstmt.fcmp(ref L, ir.PRED_FGE, fv, hc);
+            }
             // converted only in range: out-of-range values convert as lo
             let out = ref L.emit2(ir.OP_OR, ir.I1, below, above);
             let lc2 = ref L.fconst(ir.F64, f64(ilo));

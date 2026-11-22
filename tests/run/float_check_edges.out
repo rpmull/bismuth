@@ -1,0 +1,7 @@
+0 0 Ok(0)
+-128 Ok(-128) Ok(127)
+Err(OutOfRange) Err(OutOfRange) Err(OutOfRange)
+Ok(0) Ok(0) Ok(0)
+Err(OutOfRange) Ok(1) Err(OutOfRange) Err(OutOfRange)
+Err(OutOfRange) Err(OutOfRange) Ok(-10) Err(OutOfRange)
+-2 1
