@@ -38,6 +38,10 @@ struct Asm {
 
     bool finished;
     str err;
+    // vexSse: emit the SSE instructions as their VEX.128 forms (a function
+    // that also uses ymm registers, where a legacy SSE instruction after an
+    // AVX one pays a state transition or a merge with the upper half)
+    bool vexSse;
 }
 
 // newAsm returns an empty assembler (Go's New).
@@ -47,7 +51,7 @@ fn newAsm() : Asm {
         itKind: List<int>(), itPos: List<int>(), itCond: List<int>(), itLabel: List<int>(), itShort: List<bool>(), itAlign: List<int>(), itNewPos: List<int>(),
         fxPos: List<int>(), fxEnd: List<int>(), fxLabel: List<int>(), fxAddend: List<int>(),
         dfPos: List<int>(), dfTarget: List<int>(), dfBase: List<int>(),
-        relocs: List<x86.Reloc>(), finished: false, err: "",
+        relocs: List<x86.Reloc>(), finished: false, err: "", vexSse: false,
     }
 }
 

@@ -612,7 +612,11 @@ fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool
                 if ao == ir.OP_CONST || ao == ir.OP_FUNCADDR || ao == ir.OP_ALLOCA { limit += 6; }
             }
             if c.isNoReturn(cname) && (cs > b.tiny || calleeSize(c, ref g, ci, true) > b.tiny) { continue; }
-            if cs > b.tiny && (cs > limit || size + cs > b.maxCaller) { continue; }
+            // an @inline callee within the hint budget is inlined whatever
+            // the caller's size: the SIMD helpers are written to be, and as
+            // calls their vector arguments and results go through memory
+            let hinted = c.m.funcs[ci].inlineHint && cs <= b.hint;
+            if cs > b.tiny && (cs > limit || (size + cs > b.maxCaller && !hinted)) { continue; }
             if c.isPunning(cname) { ref c.markPunning(f.name); }
             let recursive = selfRecursive(c.m.funcs[ci]);
             let dcv = depthOf(depth, cv);

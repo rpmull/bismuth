@@ -65,6 +65,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     let t = f.vType[v];
     let op = f.vOp[v];
     let na = f.vArgs[v].len();
+    if op == ir.OP_PHI && !ir.isVec(t) && phiOfLanes(ref f, v) { return true; }
     // full constant folding
     if eval.isPure(op) && na > 0 && op != ir.OP_COPY && op != ir.OP_PHI {
         var args = List<int>();
@@ -987,6 +988,110 @@ fn combineBuild(ref ir.Func f, int v) : bool {
             ci += 1;
         }
         bi += 1;
+    }
+    true
+}
+
+// phiOfLanes turns a scalar phi whose incoming values are lane k of
+// vectors (or constants, splatted in their predecessor) into lane k of a
+// vector phi, so the lanes are extracted once after the join instead of
+// on every edge: a vector accumulated in a loop and read as scalars after
+// it no longer pays its lane extractions on every iteration. It applies
+// only when every extract it replaces has no other use, and reuses a
+// vector phi of b with the same incoming values.
+fn phiOfLanes(ref ir.Func f, int v) : bool {
+    let b = f.vBlock[v];
+    let np = f.bPreds[b].len();
+    if np < 2 || f.vArgs[v].len() != np { return false; }
+    var k = -1;
+    var vt = -1;
+    var extracts = 0;
+    for a in f.vArgs[v] {
+        if f.vOp[a] == ir.OP_VEXTRACT {
+            let src = f.vArgs[a][0];
+            if k >= 0 && (f.vAuxInt[a] != k || f.vType[src] != vt) { return false; }
+            k = f.vAuxInt[a];
+            vt = f.vType[src];
+            if f.vUses[a] != 1 { return false; }
+            extracts += 1;
+        } else if f.vOp[a] != ir.OP_CONST {
+            return false;
+        }
+    }
+    if extracts == 0 || ir.elemType(vt) != f.vType[v] { return false; }
+    // the vector each edge brings
+    var ins = List<int>();
+    var j = 0;
+    while j < np {
+        let a = f.vArgs[v][j];
+        if f.vOp[a] == ir.OP_VEXTRACT {
+            ref ins.push(f.vArgs[a][0]);
+        } else {
+            let pb = f.bPreds[b][j];
+            var sp = -1;
+            for w in f.bValues[pb] {
+                // a vector of the predecessor whose lane k is a
+                if f.vType[w] == vt && ((f.vOp[w] == ir.OP_VSPLAT && f.vArgs[w][0] == a) || (f.vOp[w] == ir.OP_VBUILD && f.vArgs[w][k] == a)) { sp = w; }
+            }
+            if sp < 0 {
+                sp = ref f.append1(pb, ir.OP_VSPLAT, vt, a);
+                f.vPos[sp] = f.vPos[v];
+            }
+            ref ins.push(sp);
+        }
+        j += 1;
+    }
+    var p = -1;
+    let nph = f.numPhis(b);
+    var i = 0;
+    while i < nph && p < 0 {
+        let w = f.bValues[b][i];
+        if f.vType[w] == vt && f.vArgs[w].len() == np {
+            var same = true;
+            j = 0;
+            while j < np {
+                if f.vArgs[w][j] != ins[j] { same = false; }
+                j += 1;
+            }
+            if same { p = w; }
+        }
+        i += 1;
+    }
+    if p < 0 {
+        p = ref f.newValue0(ir.OP_PHI, vt);
+        f.vPos[p] = f.vPos[v];
+        ref f.insertAt(b, nph, p);
+        for x in ins { ref f.addArg(p, x); }
+    }
+    let e = ref f.newValue1(ir.OP_VEXTRACT, f.vType[v], p);
+    f.vAuxInt[e] = k;
+    f.vPos[e] = f.vPos[v];
+    ref f.insertAt(b, f.numPhis(b), e);
+    // v's uses take the lane; v itself is left for DCE
+    var bi = 0;
+    while bi < f.blocks.len() {
+        let bb = f.blocks[bi];
+        bi += 1;
+        var vi = 0;
+        while vi < f.bValues[bb].len() {
+            let u = f.bValues[bb][vi];
+            vi += 1;
+            if u == e { continue; }
+            var ai = 0;
+            while ai < f.vArgs[u].len() {
+                if f.vArgs[u][ai] == v { ref f.setArg(u, ai, e); }
+                ai += 1;
+            }
+        }
+        var ci = 0;
+        while ci < f.bControls[bb].len() {
+            if f.bControls[bb][ci] == v {
+                f.vUses[v] -= 1;
+                f.bControls[bb][ci] = e;
+                f.vUses[e] += 1;
+            }
+            ci += 1;
+        }
     }
     true
 }

@@ -45,6 +45,7 @@ fn pushLoop(ref checker.Checker c, bool par) : int {
     let d = loopDepth(c);
     stateSet(ref c, "cstmt:loop{d}:brk", 0);
     stateSet(ref c, "cstmt:loop{d}:par", if par { 1 } else { 0 });
+    stateSet(ref c, "cstmt:loop{d}:forever", 0);
     stateSet(ref c, "cstmt:loops", d + 1);
     stateSet(ref c, "cstmt:loop{d}:start", nextSerial(ref c));
     d
@@ -298,6 +299,7 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
         cexpr.check(ref c, cond, types.K_BOOL);
         cexpr.coerce(ref c, cond, types.K_BOOL, false);
         let li = pushLoop(ref c, false);
+        if c.tr.kind[cond] == ast.N_BOOL && c.tr.a[cond] == 1 { stateSet(ref c, "cstmt:loop{li}:forever", 1); }
         c.cxLoops[c.cur] += 1;
         let saveScope = c.scope;
         pushScope(ref c);
@@ -332,11 +334,28 @@ fn checkStmt(ref checker.Checker c, int s) : bool {
     if isResultT(c, t) && c.tr.kind[x] != ast.N_SPAWN {
         ref c.errf(x, "unhandled result of type {c.typeStr(t)}: use ?, .or(...), .expect(...) or match");
     }
+    if loopDepth(c) > 0 && stateGet(c, "cstmt:loop{loopDepth(c) - 1}:forever") != 0 && ignoredSleep(c, x) && stateGet(c, "cstmt:sleepWarned:{x}") == 0 {
+        // a loop body may be checked more than once: warn once per call
+        stateSet(ref c, "cstmt:sleepWarned:{x}", 1);
+        ref c.warnf(x, "sleep returns false once the task is cancelled, and this loop ignores it, so a cancelled task spins here; write `if !sleep(...) \{ break; \}` (or return)");
+    }
     if c.tr.kind[x] == ast.N_SPAWN {
         // unbound task: owned by the enclosing scope
         return false;
     }
     t == types.K_NEVER
+}
+
+// ignoredSleep reports whether expression statement x is a call of the
+// prelude's sleep, whose result (false once the task is cancelled) it
+// drops. Inside a loop with no condition (loop, while true) the task would
+// spin once cancelled: sleep returns at once and nothing ends the loop.
+fn ignoredSleep(view checker.Checker c, int x) : bool {
+    if c.tr.kind[x] != ast.N_CALL { return false; }
+    let fi = c.nInst[x];
+    if fi < 0 { return false; }
+    let md = c.fiMod[fi];
+    md >= 0 && c.mIsStd[md] && c.tr.s[c.fiDecl[fi]] == "sleep"
 }
 
 // discardTail treats a block's tail expression as a statement (its value is unused).
