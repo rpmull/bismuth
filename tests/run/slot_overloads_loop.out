@@ -1,0 +1,4 @@
+Val.Num(1)
+Val.Null
+Val.Num(3)
+Val.Num(3) Val.Null 3

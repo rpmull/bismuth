@@ -236,6 +236,25 @@ fn findMethodQuiet(ref checker.Checker c, int t, str name) : int {
     -1
 }
 
+// findIndexSlot finds the slot method a for loop's index protocol calls:
+// the one taking a single integer index. A type may also declare a slot
+// for other keys (v["key"] on a JSON value), in any order.
+fn findIndexSlot(ref checker.Checker c, int t) : int {
+    let cs = methodCandidates(ref c, t, "slot");
+    var first = -1;
+    var i = 0;
+    while i < cs.fd.len() {
+        let fd = cs.fd[i];
+        if c.typeParamCount(fd) == 0 && c.hasSelf(fd) {
+            let fi = ref c.instFn(fd, cs.env[i], selfFor(cs, i, t), fd);
+            if first < 0 { first = fi; }
+            if c.fiPTypes[fi].len() == 2 && c.ty.isInt(c.fiPTypes[fi][1]) { return fi; }
+        }
+        i += 1;
+    }
+    first
+}
+
 fn findMethod(ref checker.Checker c, int t, str name, int node) : int {
     findMethodQuiet(ref c, t, name)
 }
