@@ -1,2 +1,4 @@
 reusePort: both on one port true flag true
 taken port without it fails: true
+unknown device fails: true
+bound to lo or not permitted: true

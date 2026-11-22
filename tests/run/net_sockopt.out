@@ -8,5 +8,3 @@ half-close: got ping
 v6Only listener true
 udp rcvbuf>=64k true ttl 9 broadcast true
 udp datagram [1, 2, 3] from u2 true (3 bytes)
-unknown device fails: true
-bound to lo or not permitted: true
