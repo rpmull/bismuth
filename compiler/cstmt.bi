@@ -695,8 +695,9 @@ fn checkIterChangeByRef(ref checker.Checker c, int e, int call, int slot, int p)
 // fields and [] relative to the parameter: changed in place (assigned,
 // moved out of, iterated by ref, passed to a callee not followed) or
 // passed by ref to a call. After every body is checked, checkRefChanges
-// works out what each function may change through each ref parameter and
-// resolves the calls checkViewRefAliases and checkIterChangeByRef noted.
+// resolves the calls checkViewRefAliases and checkIterChangeByRef noted,
+// following each through what its callee (and what that passes the
+// parameter on to) changes.
 // Calls to std, extern and virtual methods and through function values
 // are taken to change all of what they are given.
 
@@ -718,23 +719,6 @@ fn relPath(view checker.Checker c, int e, int skip) : str {
         n += 1;
     }
     sb.str()
-}
-
-// joinPath is path b relative to path a's place, cut to RW_DEPTH steps.
-fn joinPath(view str a, view str b) : str {
-    if b.len() == 0 { return a; }
-    if a.len() == 0 { return b; }
-    let j = "{a}.{b}";
-    var n = 0;
-    var i = 0;
-    while i < j.len() {
-        if j.byteAt(i) == 46 {
-            n += 1;
-            if n == RW_DEPTH { return j.sub(0, i); }
-        }
-        i += 1;
-    }
-    j
 }
 
 // pathPrefix: changing place w frees or moves place v (both relative to
@@ -777,7 +761,7 @@ fn noteChange(ref checker.Checker c, int e, int call, int slot) {
     if k == -2 { return; }
     ref c.rwFi.push(c.checkingFi);
     ref c.rwParam.push(k);
-    ref c.rwPath.push(relPath(c, e, 0));
+    ref c.rwNode.push(e);
     ref c.rwCall.push(call);
     ref c.rwSlot.push(slot);
 }
@@ -806,58 +790,77 @@ fn refCallee(view checker.Checker c, int call) : int {
     gi
 }
 
-fn addChange(ref util.StrMap idx, ref List<List<str>> sums, ref util.StrMap seen, str key, str path) : bool {
-    let sk = "{key}|{path}";
-    if seen.has(sk) { return false; }
-    ref seen.put(sk, 1);
-    var i = idx.get(key);
-    if i < 0 {
-        i = sums.len();
-        ref sums.push(List<str>());
-        ref idx.put(key, i);
+// RefIndex answers, for the noted calls, whether a function may change a
+// place through one of its ref parameters: the notes grouped by function
+// and parameter (key fi * 4096 + parameter + 1), their paths spelled when
+// first needed, and the questions already answered no.
+struct RefIndex {
+    util.IntMap bySrc;
+    List<List<int>> notes;
+    List<str> path;
+    List<bool> spelled;
+    util.StrMap no;
+}
+
+fn rwKey(int fi, int k) : int { fi * 4096 + k + 1 }
+
+fn notePath(view checker.Checker c, ref RefIndex ix, int i) : str {
+    if !ix.spelled[i] {
+        ix.path[i] = relPath(c, c.rwNode[i], 0);
+        ix.spelled[i] = true;
     }
-    ref sums[i].push(path);
-    true
+    ix.path[i]
+}
+
+// mayChange reports whether the function and parameter of key may change
+// place p (relative to the parameter) or what holds it, and sets wit to
+// the place it changes, relative to p's frame. visited holds the
+// questions on the way (a cycle answers no there; another path may say
+// yes).
+fn mayChange(view checker.Checker c, ref RefIndex ix, int key, str p, ref util.StrMap visited, ref List<str> asked, ref str wit) : bool {
+    let q = "{key}|{p}";
+    if visited.has(q) || ix.no.has(q) { return false; }
+    ref visited.put(q, 1);
+    ref asked.push(q);
+    let li = ix.bySrc.get(key);
+    if li < 0 { return false; }
+    let ns = ix.notes[li].clone();
+    for i in ns {
+        let e = notePath(c, ref ix, i);
+        if !pathPrefix(e, p) { continue; }
+        let gi = refCallee(c, c.rwCall[i]);
+        if gi < 0 {
+            wit = e;
+            return true;
+        }
+        let rest = if e.len() == 0 { p } else if e.len() == p.len() { "" } else { p.sub(e.len() + 1, p.len()) };
+        var w = "";
+        if mayChange(c, ref ix, rwKey(gi, c.rwSlot[i]), rest, ref visited, ref asked, ref w) {
+            wit = if e.len() == 0 { w } else if w.len() == 0 { e } else { "{e}.{w}" };
+            return true;
+        }
+    }
+    false
 }
 
 // checkRefChanges resolves the noted calls (see above), then drops the
 // notes.
 fn checkRefChanges(ref checker.Checker c) {
     if c.pvCall.len() > 0 {
-        var idx = util.StrMap.new();
-        var sums = List<List<str>>();
-        var seen = util.StrMap.new();
-        var edges = List<int>();
-        var targets = List<str>();
+        var ix = RefIndex { bySrc: util.IntMap.new(), notes: List<List<int>>(), path: List<str>(), spelled: List<bool>(), no: util.StrMap.new() };
         var i = 0;
         while i < c.rwFi.len() {
-            let key = "{c.rwFi[i]}:{c.rwParam[i]}";
-            let gi = refCallee(c, c.rwCall[i]);
-            if gi < 0 {
-                addChange(ref idx, ref sums, ref seen, key, c.rwPath[i]);
-            } else {
-                ref edges.push(i);
-                ref targets.push("{gi}:{c.rwSlot[i]}");
+            let key = rwKey(c.rwFi[i], c.rwParam[i]);
+            var li = ix.bySrc.get(key);
+            if li < 0 {
+                li = ix.notes.len();
+                ref ix.notes.push(List<int>());
+                ref ix.bySrc.put(key, li);
             }
+            ref ix.notes[li].push(i);
+            ref ix.path.push("");
+            ref ix.spelled.push(false);
             i += 1;
-        }
-        var changed = true;
-        var rounds = 0;
-        while changed && rounds < 64 {
-            changed = false;
-            rounds += 1;
-            var j = 0;
-            while j < edges.len() {
-                let e = edges[j];
-                let ti = idx.get(targets[j]);
-                j += 1;
-                if ti < 0 { continue; }
-                let key = "{c.rwFi[e]}:{c.rwParam[e]}";
-                let ws = sums[ti].clone();
-                for w in ws {
-                    if addChange(ref idx, ref sums, ref seen, key, joinPath(c.rwPath[e], w)) { changed = true; }
-                }
-            }
         }
         i = 0;
         while i < c.pvCall.len() {
@@ -866,20 +869,15 @@ fn checkRefChanges(ref checker.Checker c) {
             if gi < 0 {
                 ref c.errf(call, c.pvMsg[i].replace("@W@", ""));
             } else {
-                let si = idx.get("{gi}:{c.pvSlot[i]}");
+                var visited = util.StrMap.new();
+                var asked = List<str>();
                 var w = "";
-                var hit = false;
-                if si >= 0 {
-                    for x in sums[si] {
-                        if !hit && pathPrefix(x, c.pvPath[i]) {
-                            hit = true;
-                            w = x;
-                        }
-                    }
-                }
-                if hit {
+                if mayChange(c, ref ix, rwKey(gi, c.pvSlot[i]), c.pvPath[i], ref visited, ref asked, ref w) {
                     let what = if w.len() == 0 { c.pvBase[i] } else { "{c.pvBase[i]}.{w}" };
                     ref c.errf(call, c.pvMsg[i].replace("@W@", ", and {c.tr.s[c.fiDecl[gi]]} can change {what.replace(".[]", "[...]")}"));
+                } else {
+                    // every question asked on the way was answered no
+                    for q in asked { ref ix.no.put(q, 1); }
                 }
             }
             i += 1;
@@ -887,7 +885,7 @@ fn checkRefChanges(ref checker.Checker c) {
     }
     c.rwFi = List<int>();
     c.rwParam = List<int>();
-    c.rwPath = List<str>();
+    c.rwNode = List<int>();
     c.rwCall = List<int>();
     c.rwSlot = List<int>();
     c.pvCall = List<int>();
