@@ -1,0 +1,22 @@
+system gamepads: GamepadError.Unsupported("gamepads are not supported on macOS yet (IOKit HID is planned)")
+backend none count 0
+virtual 0 and 1: "Replay" guid virtual rumble false false
+  Event.Connected(0)
+  Event.Connected(1)
+frame 1: A, dpad left, the left stick inside its deadzone
+  Event.ButtonDown(0, A)
+  Event.ButtonDown(0, DpadLeft)
+frame 2: A up, left stick half way right, right trigger in
+  Event.ButtonUp(0, A)
+  AxisMove(0, LeftX, 500)
+  AxisMove(0, RightTrigger, 1000)
+state: A false left true stick (500, 0) raw x 610 trigger 1000
+frame 3: the same again
+deadzones off: left 0
+  AxisMove(0, LeftX, 610)
+removed 1: count 1 list [0]
+  Event.Disconnected(1)
+the lowest free number is reused: true
+filled up after 6 more: Err(GamepadError.Failed("all 8 pad numbers are in use"))
+update drops the events: 0
+unsupported on macOS: GamepadError.Unsupported("why")

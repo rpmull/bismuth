@@ -1,6 +1,7 @@
 // std.gamepad: opening the system's pads with none plugged in (CI has
-// none) on Linux (evdev) and Windows (XInput), and virtual pads driving
-// the events, deadzones and queries.
+// none) on Linux (evdev) and Windows (XInput), where macOS reports them
+// unsupported (gamepad_pads.darwin.out), and virtual pads driving the
+// events, deadzones and queries.
 import std.gamepad;
 
 fn q(f32 x) : int { int((x * 1000.0).round()) }
@@ -14,9 +15,9 @@ fn drain(gamepad.Gamepads pads) {
     }
 }
 
-fn main() {
-    // the real devices: none here, and nothing goes wrong looking
-    let sys = gamepad.open().expect("gamepads open on Linux and Windows");
+// systemPads looks at the real devices: none here, and nothing goes wrong
+// looking.
+fn systemPads(gamepad.Gamepads sys) {
     print("system backend known: {sys.backend() == "evdev" || sys.backend() == "xinput"}");
     print("system pads: {sys.count()} {sys.list()}");
     var events = 0;
@@ -35,6 +36,13 @@ fn main() {
     let db = "# a comment\n\n03000000aaaa0000bbbb000001000000,Any,a:b0\r\n030000004c050000cc09000011810000,PS4,a:b0,platform:Linux,\n030000004c050000cc09000000000000,PS4,a:b0,platform:Windows,\n";
     print("added {sys.addMappings(db).expect("parses")}");
     sys.close();
+}
+
+fn main() {
+    match gamepad.open() {
+        Ok(sys) => systemPads(sys),
+        Err(e) => print("system gamepads: {e}"),
+    }
 
     // virtual pads: no devices, the program supplies the frames
     let pads = gamepad.open({ devices: false }).expect("virtual pads open everywhere");
