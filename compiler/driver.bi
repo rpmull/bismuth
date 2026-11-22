@@ -178,16 +178,29 @@ fn canRun(view str target, view str arch) : bool {
     h == arch || (target == "darwin" && arch == "amd64" && h == "arm64")
 }
 
+// lastSep is where p's last path separator is: "/", and on Windows "\"
+// too (a path as Windows writes it, "C:\dir\main.bi"); -1 for none.
+fn lastSep(view str p) : int {
+    var i = util.lastByte(p, 47);
+    if hostOS() == "windows" {
+        let j = util.lastByte(p, 92);
+        if j > i { i = j; }
+    }
+    i
+}
+
 fn baseName(view str p) : str {
-    let i = util.lastByte(p, 47);
+    let i = lastSep(p);
     if i >= 0 { return p.sub(i + 1, p.len()); }
     "{p}"
 }
 
 fn dirName(view str p) : str {
-    let i = util.lastByte(p, 47);
+    let i = lastSep(p);
+    // a drive's root keeps its separator: "C:\main.bi" is in "C:\", not "C:"
+    if i == 2 && p.byteAt(1) == 58 { return p.sub(0, 3); }
     if i > 0 { return p.sub(0, i); }
-    if i == 0 { return "/"; }
+    if i == 0 { return p.sub(0, 1); }
     "."
 }
 

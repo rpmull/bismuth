@@ -81,10 +81,13 @@ fn loadIcon(view AppFlags a, ref str err) : icon.Icon {
     ic
 }
 
+// baseName is p's last element; "\" separates too, as in an output path
+// written the Windows way ("C:\out\app.exe").
 fn baseName(view str p) : str {
     var i = p.len() - 1;
     while i >= 0 {
-        if p.byteAt(i) == 47 { return p.sub(i + 1, p.len()); }
+        let c = p.byteAt(i);
+        if c == 47 || c == 92 { return p.sub(i + 1, p.len()); }
         i -= 1;
     }
     p
@@ -95,7 +98,7 @@ fn trimExt(view str base) : str {
     var i = base.len() - 1;
     while i >= 0 {
         if base.byteAt(i) == 46 { return base.sub(0, i); }
-        if base.byteAt(i) == 47 { break; }
+        if base.byteAt(i) == 47 || base.byteAt(i) == 92 { break; }
         i -= 1;
     }
     base
