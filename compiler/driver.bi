@@ -204,6 +204,14 @@ fn dirName(view str p) : str {
     "."
 }
 
+// removeRunDir deletes bic run's temporary directory and what the build
+// wrote into it (the executable, and on Windows any files beside it).
+// fs.remove only unlinks files, so it left the directory behind (#316).
+fn removeRunDir(view str dir) {
+    if dir == "" { return; }
+    match fs.removeAll(dir) { Ok(_) => {}, Err(_) => {} }
+}
+
 fn exeName(view str file, view str target) : str {
     var n = baseName(file);
     if n.endsWith(".bi") { n = n.sub(0, n.len() - 3); }
@@ -374,10 +382,12 @@ fn main() {
             if arm64_isel.isUnsupported(werr) {
                 // the arm64 backend doesn't cover this program yet
                 if tty { ew("bic: {werr}; interpreting {file}\n"); }
+                removeRunDir(tmpDir);
                 scalarize.scalarizeWide(ref m);
                 os.exit(interp.runInterp(m));
             }
             ew("codegen: {werr}\n");
+            removeRunDir(tmpDir);
             os.exit(1);
         }
         if target == "windows" && hostOS() == "windows" {
@@ -387,6 +397,7 @@ fn main() {
             if miss.len() > 0 {
                 ew("bic: {baseName(file)} needs {checker.joinStrs(miss, ", ")}, which isn't beside {baseName(file)} or on PATH\n");
                 ew(dlls.dllHelp(miss, file, file));
+                removeRunDir(tmpDir);
                 os.exit(1);
             }
         }
@@ -416,10 +427,17 @@ fn main() {
                 }
             },
         }
-        if tmpDir != "" {
-            match fs.remove(exe) { Ok(_) => {}, Err(_) => {} }
-            match fs.remove(tmpDir) { Ok(_) => {}, Err(_) => {} }
+        if code != 0 && target == "windows" && hostOS() == "windows" {
+            // a name the DLL lacks fails the program in the loader, before
+            // main, with no message (#318)
+            var extra = List<str>();
+            ref extra.push(dirName(file));
+            let syms = dlls.missingSymbols(exe, extra);
+            if syms.len() > 0 {
+                ew("bic: {baseName(file)} could not start: Windows found no {checker.joinStrs(syms, ", no ")}\n");
+            }
         }
+        removeRunDir(tmpDir);
         os.exit(code);
     }
     if cmd == "build" {
