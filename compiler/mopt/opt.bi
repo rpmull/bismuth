@@ -3,10 +3,10 @@
 //
 // optimizeWith(c, level) runs the pipeline selected by level:
 //
-//	0: nothing
+//	0: global DCE only (functions nothing reaches)
 //	1: per function, twice: simplifycfg, SROA, mem2reg, instcombine, SCCP,
 //	   GVN, instcombine, DSE, simplifycfg, DCE; then likely-hints, const
-//	   placement, block layout.
+//	   placement, block layout; global DCE.
 //	2: globalopt; the level-1 cleanup on every function; bottom-up
 //	   inlining with cleanup of each caller; the main per-function
 //	   pipeline (loop passes included); global DCE; closure
@@ -351,7 +351,12 @@ fn traceModule(view Ctx c, view str name) {
 
 // optimizeWith optimizes c.m in place; it returns "" or an error.
 fn optimizeWith(ref Ctx c, int level) : str {
-    if level <= 0 { return ""; }
+    if level <= 0 {
+        // even unoptimized, leave out the functions nothing reaches: they
+        // would still name their @link libraries and cost build time
+        inline.globalDCE(ref c);
+        return "";
+    }
     c.level = level;
     ref c.refresh();
     var i = 0;
@@ -362,6 +367,7 @@ fn optimizeWith(ref Ctx c, int level) : str {
     if level == 1 {
         inline.computeAttrs(ref c);
         eachFunc(ref c, ST_LEVEL1);
+        inline.globalDCE(ref c);
         return verify.verifyModule(c.m);
     }
 

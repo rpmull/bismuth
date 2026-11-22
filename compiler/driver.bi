@@ -353,19 +353,17 @@ fn main() {
     // nothing below reads the checker (the AST, types and diagnostics):
     // free it before the optimizer and backend, which use the most memory
     if true { let done = mem.take(c); }
-    if prof.level > 0 {
-        var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
-        // SIMD vectors are lowered for x86-64 only (arm64 would scalarize them)
-        oc.vectorize = arch != "arm64";
-        let e = opt.optimizeWith(ref oc, prof.level);
-        if e != "" {
-            ew("optimizer: {e}\n");
-            os.exit(1);
-        }
-        m = mem.take(oc.m);
-        memtrim.release();
-        if timing { t0 = phase("optimize", t0); }
+    var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
+    // SIMD vectors are lowered for x86-64 only (arm64 would scalarize them)
+    oc.vectorize = arch != "arm64";
+    let e = opt.optimizeWith(ref oc, prof.level);
+    if e != "" {
+        ew("optimizer: {e}\n");
+        os.exit(1);
     }
+    m = mem.take(oc.m);
+    memtrim.release();
+    if timing { t0 = phase("optimize", t0); }
     if cmd == "ir" {
         printRaw(irp.moduleString(m));
         return;
