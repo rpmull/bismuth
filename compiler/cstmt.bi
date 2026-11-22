@@ -1886,7 +1886,7 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
     }
     // index protocol: len + slot
     let lenF = ccall.findMethodQuiet(ref c, t, "len");
-    let slotF = ccall.findMethodQuiet(ref c, t, "slot");
+    let slotF = ccall.findIndexSlot(ref c, t);
     if lenF >= 0 && slotF >= 0 {
         let r = c.fiRet[slotF];
         if kindOfT(c, r) == types.T_PTR {

@@ -210,6 +210,19 @@ fn check1(ref checker.Checker c, int e, int want) : int {
     if k == ast.N_STRUCTLIT { return checkStructLit(ref c, e, want); }
     if k == ast.N_ENUMSHORT {
         let name = c.tr.s[e];
+        // a bare .Ok is the success of a void ! E (as .Ok(v) is for T ! E, #289)
+        if name == "Ok" && want >= 0 {
+            var rw = want;
+            if c.ty.kind[rw] == types.T_NULLABLE { rw = c.ty.elem[rw]; }
+            if c.ty.isResult(rw) && c.ty.resultOk(rw) == types.K_VOID {
+                ref c.resolveEnum(rw);
+                let vr = c.ty.variant(rw, name);
+                if vr >= 0 && c.ty.vFields[vr].len() == 0 {
+                    c.nRef[e] = vr;
+                    return rw;
+                }
+            }
+        }
         let w = unwrapWant(c, want);
         if w >= 0 && c.ty.kind[w] == types.T_ENUM {
             ref c.resolveEnum(w);
