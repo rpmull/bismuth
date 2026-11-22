@@ -427,6 +427,16 @@ fn main() {
                 }
             },
         }
+        if code != 0 && target == "windows" && hostOS() == "windows" {
+            // a name the DLL lacks fails the program in the loader, before
+            // main, with no message (#318)
+            var extra = List<str>();
+            ref extra.push(dirName(file));
+            let syms = dlls.missingSymbols(exe, extra);
+            if syms.len() > 0 {
+                ew("bic: {baseName(file)} could not start: Windows found no {checker.joinStrs(syms, ", no ")}\n");
+            }
+        }
         removeRunDir(tmpDir);
         os.exit(code);
     }
