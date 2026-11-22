@@ -146,6 +146,14 @@ impl<T> List<T> {
 
     fn append(ref self, view List<T> other) {
         ref self.reserve(other.count);
+        if !mem.needsDrop<T>() {
+            // plain data: one copy, not a push per element
+            unsafe {
+                core.memcpy(mem.cast<u8>(mem.offset(self.data, self.count)), mem.cast<u8>(other.data), other.count * mem.size<T>());
+                self.count += other.count;
+            }
+            return;
+        }
         for x in other { ref self.push(x); }
     }
 
@@ -175,6 +183,14 @@ impl<T> List<T> {
 
     fn clone(view self) : List<T> {
         var r = List<T>.withCapacity(self.count);
+        if !mem.needsDrop<T>() {
+            // plain data: one copy, not a push per element
+            unsafe {
+                core.memcpy(mem.cast<u8>(r.data), mem.cast<u8>(self.data), self.count * mem.size<T>());
+                r.count = self.count;
+            }
+            return r;
+        }
         for x in self { ref r.push(x); }
         r
     }
@@ -208,6 +224,14 @@ impl<T> Slice<T> {
 
     fn toList(view self) : List<T> {
         var r = List<T>.withCapacity(self.count);
+        if !mem.needsDrop<T>() {
+            // plain data: one copy, not a push per element
+            unsafe {
+                core.memcpy(mem.cast<u8>(r.data), mem.cast<u8>(self.ptr), self.count * mem.size<T>());
+                r.count = self.count;
+            }
+            return r;
+        }
         for x in self { ref r.push(x); }
         r
     }

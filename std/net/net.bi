@@ -319,8 +319,8 @@ fn relSendAll(*RelState st, i32 fd, view List<Addr> tos, view StrBuf body, int t
     }
     let deadline = core.nowNanos() + (timeoutMs > 0 ? timeoutMs : 5000) * 1000000;
     var rto = 25000000;
-    var [65536]u8 buf;
-    let bp = mem.cast<u8>(mem.addr(buf));
+    let bp = core.malloc(DGRAM_MAX);
+    defer core.free(bp);
     loop {
         var left = 0;
         for p in pend {
@@ -394,8 +394,9 @@ impl Conn {
 
     async fn recv<T>(view self) : T ! NetError unsafe {
         if !self.udp { return recvFrame<T>(self.fd, self.lz4); }
-        var [65536]u8 buf;
-        let bp = mem.cast<u8>(mem.addr(buf));
+        // not a zeroed 64 KiB array per call (#294)
+        let bp = core.malloc(DGRAM_MAX);
+        defer core.free(bp);
         loop {
             if !mem.isNull(self.rel) && self.rel[0].inbox.len > 0 {
                 let m = ref self.rel[0].inbox.remove(0);
@@ -523,8 +524,8 @@ impl Server {
                     }
                 }
                 if !waitReadable(self.fd, -1)? { continue; }
-                var [65536]u8 buf;
-                let bp = mem.cast<u8>(mem.addr(buf));
+                let bp = core.malloc(DGRAM_MAX);
+                defer core.free(bp);
                 var raw = emptyAddr();
                 raw.len = 128;
                 let n = c_recvfrom(self.fd, bp, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
@@ -960,13 +961,14 @@ struct SockBox {
     *SockOptions opts; // a listener's options for the streams it accepts, else null
     int pd;         // the poller's handle on fd (core.ioDesc), 0 until a task needs it
     int gsoOff;     // 1 once the kernel refused a UDP GSO send (Linux)
+    *u8 dgbuf;      // a DGRAM_MAX buffer recvFrom reuses (taken with an atomic swap), or null
 }
 
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
     let b = mem.alloc<SockBox>(1);
     mem.write(b, 0, SockBox {
         rc: 1, fd: int(fd), use: 0, family: family, udp: udp, rto: 0, wto: 0,
-        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(), pd: 0, gsoOff: 0,
+        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(), pd: 0, gsoOff: 0, dgbuf: mem.null<u8>(),
     });
     b
 }
@@ -1059,12 +1061,29 @@ fn boxFinish(*SockBox b) unsafe {
     c_close(i32.wrap(fd));
 }
 
+// The largest datagram a receive takes whole.
+const DGRAM_MAX = 65536;
+
+// dgTake takes b's datagram buffer, or a new one when another call holds
+// it. Not zeroed: zeroing a 64 KiB array on every receive cost more than
+// the system call (#294).
+fn dgTake(*SockBox b) : *u8 unsafe {
+    let p = mem.cast<u8>(mem.offset(mem.null<u8>(), core.atomicXchg(mem.cast<int>(mem.addr(b[0].dgbuf)), 0)));
+    mem.isNull(p) ? core.malloc(DGRAM_MAX) : p
+}
+
+// dgGive returns a buffer from dgTake for the next receive to reuse.
+fn dgGive(*SockBox b, *u8 p) unsafe {
+    if !core.atomicCas(mem.cast<int>(mem.addr(b[0].dgbuf)), 0, core.bitcast<int>(p)) { core.free(p); }
+}
+
 fn boxRetain(*SockBox b) unsafe { core.atomicAdd(mem.addr(b[0].rc), 1); }
 
 fn boxRelease(*SockBox b) unsafe {
     if core.atomicAdd(mem.addr(b[0].rc), -1) == 1 {
         boxClose(b);
         if !mem.isNull(b[0].rbuf) { core.free(b[0].rbuf); }
+        if !mem.isNull(b[0].dgbuf) { core.free(b[0].dgbuf); }
         if !mem.isNull(b[0].opts) {
             mem.drop(b[0].opts, 0);
             mem.free(b[0].opts);
@@ -1627,16 +1646,16 @@ impl UdpSocket {
 
     // recvFrom waits for the next datagram, at most timeout (0.s: forever).
     async fn recvFrom(view self, Duration timeout = 0.s) : Datagram ! NetError unsafe {
-        var [65536]u8 buf;
-        let p = mem.cast<u8>(mem.addr(buf));
         let fd = boxEnter(self.b);
         if fd < 0 { return NetError.Closed; }
         defer boxLeave(self.b);
+        let p = dgTake(self.b);
+        defer dgGive(self.b, p);
         loop {
             var raw = emptyAddr();
             raw.len = 128;
             let seq = boxSeq(self.b, fd, false);
-            let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
             if n >= 0 {
                 var data = List<u8>();
                 appendBytes(ref data, p, n);
