@@ -6,6 +6,7 @@ GET /headers: x-one=1 host=localhost:port connection=-
 == streaming bodies
 PUT /echo, 1 MB in 20 pieces: 200, echoed intact true
 GET /big: 200, 2097152 bytes in several reads
+POST /hello, the body after the answer: 200 "hello POST - over HTTP/3"
 == 40 requests at once
 answered correctly: 40 of 40
 == WebTransport

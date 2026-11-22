@@ -207,7 +207,9 @@ For a long-running server, `await app.listen(":8080")?;` instead.
   431 and 505 itself, supports keep-alive, pipelining and
   `Expect: 100-continue`, serves each connection on its own task up to
   `maxConnections`, and limits requests with `maxHeaderBytes`,
-  `maxHeaders` and `maxBodyBytes`. Braces in a string are written `{{` and
+  `maxHeaders` and `maxBodyBytes` (0 turns `maxConnections`,
+  `maxBodyBytes`, `idleTimeout` and `readTimeout` off). `req.path` is
+  decoded; `req.rawPath` is as sent. Braces in a string are written `{{` and
   `}}`, as in the JSON above.
 - **Middleware and nesting**: `use((req, next) => ...)` runs around every
   request and may answer itself (auth) or wrap `next.run(req)` (logging);
@@ -233,8 +235,8 @@ only when the client accepts gzip and the body is at least 1 KiB:
 ref app.get("/report", req => http.Response.text(200, bigReport()).gzipFor(req));
 ```
 
-A handler that panics gets a 500 and the server goes on (`Server.onPanic`
-hears of it). Not supported yet: HTTP/2 and cookies. See the
+A handler that panics gets a 500 (or `Server.panicResponse`'s answer) and
+the server goes on (`Server.onPanic` hears of it). Not supported yet: HTTP/2 and cookies. See the
 [Roadmap](Roadmap.md) and the full reference in
 [docs/stdlib.md](../docs/stdlib.md#networking).
 
@@ -283,8 +285,10 @@ echo: hello
 `Socket`: `send(text)`, `sendBinary(bytes)`, `sendFragmented`,
 `recv() : Message` (`Text` or `Binary`), `ping`, `pong`, `lastPong`,
 `close(code, reason)`, `isClosed`. `ws.Options` sets subprotocols, extra
-headers, a timeout, TLS options, a proxy, the largest message and frame,
-a fragment size for sending and `compress` (permessage-deflate);
+headers (`Host` among them), a timeout, TLS options, a proxy, the largest
+message and frame, a fragment size for sending, `compress`
+(permessage-deflate) and `onPong`; `ws.connectOn(stream, url, opts)`
+shakes hands over a stream connected by the caller;
 `websocketWith(pattern, ws.ServerOptions { ... }, handler)` does the same
 for a server. The protocol's rules are enforced (masking, UTF-8, control
 frames, close codes), each violation closing with the right code. The handshake's SHA-1 and base64 are in `std.crypto` and

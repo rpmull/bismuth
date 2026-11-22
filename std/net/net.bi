@@ -689,6 +689,17 @@ impl Addr {
     }
 
     // ip is the address without its port: "127.0.0.1", "::1", "fe80::1%2".
+    // isLoopback reports whether this is 127.0.0.0/8 or ::1.
+    fn isLoopback(view self) : bool unsafe {
+        let b = mem.cast<u8>(mem.addr(self.bytes));
+        if self.family == AF_INET { return b[4] == 127; }
+        if self.family != AF_INET6 { return false; }
+        for i in 8..23 {
+            if b[i] != 0 { return false; }
+        }
+        b[23] == 1
+    }
+
     fn ip(view self) : str unsafe {
         let b = mem.cast<u8>(mem.addr(self.bytes));
         if self.family == AF_INET { return "{b[4]}.{b[5]}.{b[6]}.{b[7]}"; }
@@ -887,10 +898,14 @@ async fn lookup(str host) : List<str> ! NetError unsafe {
 // timeoutNs nanoseconds (0: no limit). A task waits in the scheduler's
 // poller, so the thread runs other tasks meanwhile; other threads poll in
 // slices of at most 50 ms.
-fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
+fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe { waitFdUnless(fd, write, timeoutNs, mem.null<int>()) }
+
+// waitFdUnless is waitFd that ends with NetError.Closed once bit 0 of
+// *closing is set (a SockBox's use word: see boxClose); closing may be null.
+fn waitFdUnless(i32 fd, bool write, int timeoutNs, *int closing) : void ! NetError unsafe {
     let deadline = timeoutNs > 0 ? core.nowNanos() + timeoutNs : 0;
     if core.inTask() {
-        let r = core.waitIo(int(fd), write, deadline);
+        let r = core.waitIoUnless(int(fd), write, deadline, closing);
         if r == core.WAKE_OK { return; }
         if r == core.WAKE_TIMEOUT { return NetError.Timeout; }
         if r == core.WAKE_CANCEL { return NetError.Cancelled; }
@@ -900,6 +915,7 @@ fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
     let fds = mem.cast<u8>(mem.addr(pfd));
     loop {
         if core.taskCancelled() { return NetError.Cancelled; }
+        if !mem.isNull(closing) && (core.atomicLoad(closing) & 1) != 0 { return NetError.Closed; }
         var slice = 50;
         var last = false;
         if deadline != 0 {
@@ -922,9 +938,17 @@ fn waitFd(i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
 
 // SockBox is the shared state behind a Stream, Listener or UdpSocket:
 // copies of the handle share it, and the last one closes the socket.
+//
+// Every call that uses the descriptor holds it for its length (boxEnter,
+// boxLeave): close() marks the box closed at once, but the descriptor is
+// closed only when the last call in progress ends, so its number cannot be
+// reused for another socket under a call still running on another task or
+// thread. Calls in progress are woken first (shutdown, then the poller),
+// as Go's poll.FD does.
 struct SockBox {
     int rc;
-    int fd;         // -1 once closed
+    int fd;         // the descriptor; -1 once it is closed
+    int use;        // 2 per call in progress, plus 1 once close() was called
     i32 family;
     bool udp;
     int rto;        // read timeout in ns, 0 for none
@@ -939,15 +963,66 @@ struct SockBox {
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
     let b = mem.alloc<SockBox>(1);
     mem.write(b, 0, SockBox {
-        rc: 1, fd: int(fd), family: family, udp: udp, rto: 0, wto: 0,
+        rc: 1, fd: int(fd), use: 0, family: family, udp: udp, rto: 0, wto: 0,
         rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(),
     });
     b
 }
 
-fn boxFd(*SockBox b) : i32 unsafe { i32.wrap(core.atomicLoad(mem.addr(b[0].fd))) }
+// boxFd is the descriptor, or -1 once close() was called. Only for a look
+// (isClosed, a description): a call that uses it holds it with boxEnter.
+fn boxFd(*SockBox b) : i32 unsafe {
+    if (core.atomicLoad(mem.addr(b[0].use)) & 1) != 0 { return -1; }
+    i32.wrap(core.atomicLoad(mem.addr(b[0].fd)))
+}
 
+// boxEnter starts a call on the socket and returns its descriptor, which
+// stays open until the matching boxLeave; -1 once close() was called (no
+// boxLeave then).
+fn boxEnter(*SockBox b) : i32 unsafe {
+    let at = mem.addr(b[0].use);
+    loop {
+        let u = core.atomicLoad(at);
+        if (u & 1) != 0 { return -1; }
+        if core.atomicCas(at, u, u + 2) { return i32.wrap(core.atomicLoad(mem.addr(b[0].fd))); }
+    }
+}
+
+// boxLeave ends a call; the last one to end after close() closes the socket.
+fn boxLeave(*SockBox b) unsafe {
+    if core.atomicAdd(mem.addr(b[0].use), -2) == 3 { boxFinish(b); }
+}
+
+// boxWait waits for fd (held with boxEnter) like waitFd, and ends with
+// NetError.Closed once close() is called.
+fn boxWait(*SockBox b, i32 fd, bool write, int timeoutNs) : void ! NetError unsafe {
+    waitFdUnless(fd, write, timeoutNs, mem.addr(b[0].use))
+}
+
+// boxClose marks the socket closed: new calls fail with NetError.Closed.
+// Without calls in progress it closes the socket now; otherwise it wakes
+// them (shutdown ends blocking reads and writes, the poller wakes waiting
+// tasks) and the last one closes it.
 fn boxClose(*SockBox b) unsafe {
+    let at = mem.addr(b[0].use);
+    var u = 0;
+    loop {
+        u = core.atomicLoad(at);
+        if (u & 1) != 0 { return; }
+        if core.atomicCas(at, u, u + 1) { break; }
+    }
+    if u == 0 {
+        boxFinish(b);
+        return;
+    }
+    let fd = i32.wrap(core.atomicLoad(mem.addr(b[0].fd)));
+    if !mem.isNull(b[0].ssl) { tls.closeNotifyNow(b[0].ssl); }
+    c_shutdown(fd, 2);
+    core.pollClose(int(fd));
+}
+
+// boxFinish closes the descriptor (once nothing uses it).
+fn boxFinish(*SockBox b) unsafe {
     let fd = core.atomicXchg(mem.addr(b[0].fd), -1);
     if fd < 0 { return; }
     if !mem.isNull(b[0].ssl) {
@@ -976,6 +1051,20 @@ fn setOpt(i32 fd, i32 level, i32 name, bool on) : void ! NetError unsafe {
     if c_setsockopt(fd, level, name, mem.cast<u8>(mem.addr(v)), 4) != 0 { return NetError.Io("setsockopt failed"); }
 }
 
+fn boxSetOpt(*SockBox b, i32 level, i32 name, bool on) : void ! NetError unsafe {
+    let fd = boxEnter(b);
+    if fd < 0 { return NetError.Closed; }
+    defer boxLeave(b);
+    setOpt(fd, level, name, on)
+}
+
+fn boxName(*SockBox b, bool peer) : Addr ! NetError unsafe {
+    let fd = boxEnter(b);
+    if fd < 0 { return NetError.Closed; }
+    defer boxLeave(b);
+    sockName(fd, peer, b[0].udp)
+}
+
 fn sockName(i32 fd, bool peer, bool udp) : Addr ! NetError unsafe {
     if fd < 0 { return NetError.Closed; }
     var raw = emptyAddr();
@@ -989,28 +1078,39 @@ fn sockName(i32 fd, bool peer, bool udp) : Addr ! NetError unsafe {
 // rawRead reads at most n bytes into p, waiting for data; 0 at the end of
 // the stream.
 fn rawRead(*SockBox b, *u8 p, int n) : int ! NetError unsafe {
-    let fd = boxFd(b);
+    let fd = boxEnter(b);
     if fd < 0 { return NetError.Closed; }
-    if !mem.isNull(b[0].ssl) { return tls.sslRead(b[0].ssl, fd, p, n, b[0].rto); }
+    defer boxLeave(b);
+    // close() shuts the socket down to wake this: that is not the peer's end
+    if !mem.isNull(b[0].ssl) {
+        let k = tls.sslRead(b[0].ssl, fd, p, n, b[0].rto)?;
+        if k == 0 && boxFd(b) < 0 { return NetError.Closed; }
+        return k;
+    }
     loop {
         let r = c_recv(fd, p, n, 0);
-        if r >= 0 { return r; }
+        if r > 0 { return r; }
+        if r == 0 {
+            if boxFd(b) < 0 { return NetError.Closed; }
+            return 0;
+        }
         if !errWouldBlock(sockErr()) { return NetError.Closed; }
-        waitFd(fd, false, b[0].rto)?;
+        boxWait(b, fd, false, b[0].rto)?;
     }
 }
 
 // rawWrite writes between 1 and n bytes of p, waiting until it can.
 fn rawWrite(*SockBox b, *u8 p, int n) : int ! NetError unsafe {
-    let fd = boxFd(b);
+    let fd = boxEnter(b);
     if fd < 0 { return NetError.Closed; }
+    defer boxLeave(b);
     if n <= 0 { return 0; }
     if !mem.isNull(b[0].ssl) { return tls.sslWrite(b[0].ssl, fd, p, n, b[0].wto); }
     loop {
         let w = c_send(fd, p, n, MSG_NOSIGNAL);
         if w > 0 { return w; }
         if w < 0 && !errWouldBlock(sockErr()) { return NetError.Closed; }
-        waitFd(fd, true, b[0].wto)?;
+        boxWait(b, fd, true, b[0].wto)?;
     }
 }
 
@@ -1182,10 +1282,11 @@ impl Stream {
     async fn waitReadable(view self, Duration timeout) : bool ! NetError unsafe {
         let b = self.b;
         if b[0].rpos < b[0].rlen { return true; }
-        let fd = boxFd(b);
+        let fd = boxEnter(b);
         if fd < 0 { return NetError.Closed; }
+        defer boxLeave(b);
         if !mem.isNull(b[0].ssl) && tls.sslPending(b[0].ssl) > 0 { return true; }
-        match waitFd(fd, false, timeout.nanos > 0 ? timeout.nanos : 1) {
+        match boxWait(b, fd, false, timeout.nanos > 0 ? timeout.nanos : 1) {
             Ok(v) => true,
             Err(e) => match e {
                 Timeout => false,
@@ -1207,22 +1308,23 @@ impl Stream {
 
     // setNoDelay turns Nagle's algorithm off (true, the default for
     // tcpConnect and accept) or on.
-    fn setNoDelay(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), IPPROTO_TCP, TCP_NODELAY, on) }
+    fn setNoDelay(view self, bool on) : void ! NetError unsafe { boxSetOpt(self.b, IPPROTO_TCP, TCP_NODELAY, on) }
 
-    fn setKeepAlive(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), SOL_SOCKET, SO_KEEPALIVE, on) }
+    fn setKeepAlive(view self, bool on) : void ! NetError unsafe { boxSetOpt(self.b, SOL_SOCKET, SO_KEEPALIVE, on) }
 
     // shutdown ends one direction: .Write sends end-of-stream to the peer
     // (after TLS's close_notify) while reading can go on.
     fn shutdown(view self, Shutdown how = .Write) : void ! NetError unsafe {
-        let fd = boxFd(self.b);
+        let fd = boxEnter(self.b);
         if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
         let h = match how { Read => 0, Write => 1, Both => 2 };
         if h != 0 && !mem.isNull(self.b[0].ssl) { tls.shutdownSsl(self.b[0].ssl); }
         if c_shutdown(fd, i32(h)) != 0 { return NetError.Closed; }
     }
 
-    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, false) }
-    fn peerAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), true, false) }
+    fn localAddr(view self) : Addr ! NetError unsafe { boxName(self.b, false) }
+    fn peerAddr(view self) : Addr ! NetError unsafe { boxName(self.b, true) }
 
     fn isTls(view self) : bool unsafe { !mem.isNull(self.b[0].ssl) }
 
@@ -1233,7 +1335,20 @@ impl Stream {
 
     fn close(view self) unsafe { boxClose(self.b); }
 
+    // rawFd is the socket's descriptor (-1 once closed). Code that calls the
+    // system with it while other tasks may close the stream holds it with
+    // acquireFd instead.
     fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
+
+    // acquireFd returns the descriptor and keeps it open (close() then
+    // leaves closing it to releaseFd); -1, with nothing to release, once
+    // the stream is closed. net.tls holds it through its handshake.
+    unsafe fn acquireFd(view self) : i32 { boxEnter(self.b) }
+    unsafe fn releaseFd(view self) { boxLeave(self.b); }
+
+    // closingFlag is the word whose bit 0 is set once close() is called,
+    // for net.waitFdUnless while the descriptor is held.
+    unsafe fn closingFlag(view self) : *int { mem.addr(self.b[0].use) }
 
     // attachSsl makes the stream speak TLS through an established
     // connection (net.tls does this after the handshake); the stream frees
@@ -1251,12 +1366,11 @@ impl Stream {
     fn drop(ref self) unsafe { boxRelease(self.b); }
 
     fn format(view self, ref StrBuf b, str spec) unsafe {
-        let fd = boxFd(self.b);
-        if fd < 0 {
+        if boxFd(self.b) < 0 {
             ref b.write("Stream(closed)");
             return;
         }
-        let peer = sockName(fd, true, false);
+        let peer = boxName(self.b, true);
         match peer {
             Ok(a) => ref b.write("Stream({a})"),
             Err(e) => ref b.write("Stream(?)"),
@@ -1273,7 +1387,9 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
     let addrs = resolveAll(addr, false, false)?;
     let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
     var NetError last = NetError.Refused(addr);
+    var tried = 0;
     for a in addrs {
+        tried += 1;
         let fd = c_socket(a.family, a.kind, a.proto);
         if fd < 0 {
             last = NetError.Io("socket failed");
@@ -1298,6 +1414,9 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
             }
         }
         setNonBlocking(fd);
+        // with another address to try ("localhost": ::1, then 127.0.0.1),
+        // a loopback port nobody listens on is refused at once
+        if tried < addrs.len() && a.isLoopback() { refuseFast(fd); }
         if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
             if !errInProgress(sockErr()) {
                 c_close(fd);
@@ -1404,9 +1523,10 @@ fn tcpListen(str addr, int backlog = 128, SockOptions opts = {}) : Listener ! Ne
 impl Listener {
     // accept waits for the next client, at most timeout (0.s: forever).
     async fn accept(view self, Duration timeout = 0.s) : Stream ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
         loop {
-            let fd = boxFd(self.b);
-            if fd < 0 { return NetError.Closed; }
             var raw = emptyAddr();
             raw.len = 128;
             let c = c_accept(fd, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
@@ -1419,20 +1539,21 @@ impl Listener {
                 return streamOf(c, self.b[0].family);
             }
             let e = sockErr();
+            if boxFd(self.b) < 0 { return NetError.Closed; }
             if !errWouldBlock(e) { return NetError.Io("accept failed (error {e})"); }
-            waitFd(fd, false, timeoutNs(timeout))?;
+            boxWait(self.b, fd, false, timeoutNs(timeout))?;
         }
     }
 
     // port is the bound port (useful after listening on port 0).
     fn port(view self) : int unsafe {
-        match sockName(boxFd(self.b), false, false) {
+        match boxName(self.b, false) {
             Ok(a) => a.port(),
             Err(e) => 0,
         }
     }
 
-    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, false) }
+    fn localAddr(view self) : Addr ! NetError unsafe { boxName(self.b, false) }
 
     fn close(view self) unsafe { boxClose(self.b); }
 
@@ -1465,13 +1586,14 @@ impl UdpSocket {
     // sendTo sends data as one datagram to `to` (see net.resolveAddr).
     async fn sendTo(view self, view List<u8> data, view Addr to) : int ! NetError unsafe {
         let a = forFamily(to, self.b[0].family);
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
         loop {
-            let fd = boxFd(self.b);
-            if fd < 0 { return NetError.Closed; }
             let w = c_sendto(fd, mem.cast<u8>(data.asSlice().data()), data.len, MSG_NOSIGNAL, mem.cast<u8>(mem.addr(a.bytes)), a.len);
             if w >= 0 { return w; }
             if !errWouldBlock(sockErr()) { return NetError.Io("sendto {to} failed"); }
-            waitFd(fd, true, self.b[0].wto)?;
+            boxWait(self.b, fd, true, self.b[0].wto)?;
         }
     }
 
@@ -1479,9 +1601,10 @@ impl UdpSocket {
     async fn recvFrom(view self, Duration timeout = 0.s) : Datagram ! NetError unsafe {
         var [65536]u8 buf;
         let p = mem.cast<u8>(mem.addr(buf));
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
         loop {
-            let fd = boxFd(self.b);
-            if fd < 0 { return NetError.Closed; }
             var raw = emptyAddr();
             raw.len = 128;
             let n = c_recvfrom(fd, p, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
@@ -1494,21 +1617,23 @@ impl UdpSocket {
                 // Windows reports an ICMP port unreachable for an earlier
                 // sendTo as WSAECONNRESET here; that datagram is gone, wait on
                 if sockErr() == 10054 { continue; }
+                if boxFd(self.b) < 0 { return NetError.Closed; }
                 return NetError.Io("recvfrom failed");
             }
-            waitFd(fd, false, timeoutNs(timeout))?;
+            boxWait(self.b, fd, false, timeoutNs(timeout))?;
         }
     }
 
     // setBroadcast allows sending to broadcast addresses.
-    fn setBroadcast(view self, bool on) : void ! NetError unsafe { setOpt(boxFd(self.b), SOL_SOCKET, SO_BROADCAST, on) }
+    fn setBroadcast(view self, bool on) : void ! NetError unsafe { boxSetOpt(self.b, SOL_SOCKET, SO_BROADCAST, on) }
 
     // setBufferSizes asks the system for receive and send buffers of the
     // given sizes in bytes (0 keeps one), for protocols that keep many
     // datagrams in flight (std.net.quic). The system may grant less.
     fn setBufferSizes(view self, int recv, int send) unsafe {
-        let fd = boxFd(self.b);
+        let fd = boxEnter(self.b);
         if fd < 0 { return; }
+        defer boxLeave(self.b);
         if recv > 0 {
             var i32 v = i32.wrap(recv);
             c_setsockopt(fd, SOL_SOCKET, SO_RCVBUF, mem.cast<u8>(mem.addr(v)), 4);
@@ -1521,16 +1646,28 @@ impl UdpSocket {
 
     // rawFd is the socket's descriptor (-1 once closed), for code that
     // drives it with net's own calls (std.net.quic reads into one buffer).
+    // Such code holds it with acquireFd while other tasks may close it.
     fn rawFd(view self) : i32 unsafe { boxFd(self.b) }
 
+    // acquireFd returns the descriptor and keeps it open (close() then
+    // leaves closing it to releaseFd); -1, with nothing to release, once
+    // the socket is closed.
+    unsafe fn acquireFd(view self) : i32 { boxEnter(self.b) }
+    unsafe fn releaseFd(view self) { boxLeave(self.b); }
+
+    // waitFd waits until fd, held with acquireFd, is readable (write
+    // false) or writable, at most timeoutNs (0: no limit); NetError.Closed
+    // once close() is called.
+    unsafe fn waitFd(view self, i32 fd, bool write, int timeoutNs) : void ! NetError { boxWait(self.b, fd, write, timeoutNs) }
+
     fn port(view self) : int unsafe {
-        match sockName(boxFd(self.b), false, true) {
+        match boxName(self.b, false) {
             Ok(a) => a.port(),
             Err(e) => 0,
         }
     }
 
-    fn localAddr(view self) : Addr ! NetError unsafe { sockName(boxFd(self.b), false, true) }
+    fn localAddr(view self) : Addr ! NetError unsafe { boxName(self.b, false) }
 
     fn close(view self) unsafe { boxClose(self.b); }
 

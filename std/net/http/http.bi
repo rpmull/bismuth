@@ -434,7 +434,8 @@ struct Request {
     int maxResponseBytes = 1073741824; // a larger response body fails with TooLarge (not for http.open)
     str target = "";                // the request target as sent, if not the URL's ("host:443" for CONNECT)
     // filled in by the server
-    str path = "";                  // the decoded path, "/users/7"
+    str path = "";                  // the decoded path, "/users/7" (routes match it)
+    str rawPath = "";               // the path as sent, still percent-encoded
     str query = "";                 // the raw query, after "?"
     str remote = "";                // the client's address
     str version = "";               // "HTTP/1.1"
