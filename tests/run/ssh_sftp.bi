@@ -27,7 +27,9 @@ fn handle(view ssh.Session s) {
     let opts = s.command == "sftp-ro" ? sftp.ServeOptions { readOnly: true } : sftp.ServeOptions {};
     match await sftp.serve(s.channel, ROOT, opts) {
         Ok(v) => {},
-        Err(e) => print("server: {e.message()}"),
+        // main cancels the server once the client is done: a session that
+        // has not yet seen its channel close (on a slow machine) ends so
+        Err(e) => if e.message() != "ssh: cancelled" { print("server: {e.message()}"); },
     }
 }
 
