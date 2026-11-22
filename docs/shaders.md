@@ -237,7 +237,7 @@ checks it on every backend CI runs).
 
 ### 3.2 Shader packages: `bic shader`
 
-`bic shader file.bi [-o dir] [--entry fn]` writes each stage as
+`bic shader [-o dir] [--entry fn] file.bi` writes each stage as
 `<fn>.bishader`, a package with everything `ShaderCode` holds, and as
 `<fn>.spv`, `<fn>.metal` and `<fn>.hlsl` (with `<fn>.dxbc` and
 `<fn>.metallib` where it made them), for tools like spirv-val, RenderDoc
@@ -360,7 +360,7 @@ into an offscreen image, pixel for pixel (`tests/rt_gpu.bi`, with small
 dlopen-based harnesses in `tests/gpu`). On Windows the HLSL is compiled by
 D3DCompile when bic builds (§3.1) and drawn through D3D11 and D3D12 by the
 same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
-`metal` on the opt-in macOS run.
+`metal` on the opt-in macOS run, which has not run yet (#26).
 
 ## 5. Later
 
