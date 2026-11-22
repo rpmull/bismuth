@@ -130,7 +130,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.build.outputs.targets) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # four program profiles and the install test; the Windows runner is the
+    # slowest of them, and a runner shared with other jobs is slower still
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
