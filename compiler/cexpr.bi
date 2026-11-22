@@ -1843,40 +1843,53 @@ fn isMapT(view checker.Checker c, int t) : bool {
 }
 
 fn hasEq(ref checker.Checker c, int t) : bool {
+    var seen = List<int>();
+    hasEqIn(ref c, t, ref seen)
+}
+
+// hasEqIn is hasEq for t inside the structs and enums in seen, whose ==
+// is being decided: a type that holds itself (enum E { A, L(List<E>) })
+// has == when its other parts do, so a type met again counts as having it
+// instead of recursing until the stack runs out (#248).
+fn hasEqIn(ref checker.Checker c, int t, ref List<int> seen) : bool {
     let k = c.ty.kind[t];
     if k == types.T_PRIM { return t != types.K_VOID; }
     if k == types.T_STRUCT {
         // a List compares its elements
-        if isListT(c, t) { return hasEq(ref c, c.ty.listAt(t, 0)); }
+        if isListT(c, t) { return hasEqIn(ref c, c.ty.listAt(t, 0), ref seen); }
         // a Map compares its entries (keys already need ==)
-        if isMapT(c, t) { return hasEq(ref c, c.ty.listAt(t, 1)); }
+        if isMapT(c, t) { return hasEqIn(ref c, c.ty.listAt(t, 1), ref seen); }
+        if seen.contains(t) { return true; }
+        ref seen.push(t);
         ref c.resolveStruct(t);
         let fs = c.ty.sFields[c.ty.info[t]];
         for f in fs {
-            if !hasEq(ref c, c.ty.fType[f]) { return false; }
+            if !hasEqIn(ref c, c.ty.fType[f], ref seen) { return false; }
         }
         return true;
     }
     if k == types.T_ENUM {
+        if seen.contains(t) { return true; }
+        ref seen.push(t);
         ref c.resolveEnum(t);
         let vs = c.ty.enumVariants(t);
         for v in vs {
             let fs = c.ty.vFields[v];
             for f in fs {
-                if !hasEq(ref c, c.ty.fType[f]) { return false; }
+                if !hasEqIn(ref c, c.ty.fType[f], ref seen) { return false; }
             }
         }
         return true;
     }
-    if k == types.T_NULLABLE { return hasEq(ref c, c.ty.elem[t]); }
+    if k == types.T_NULLABLE { return hasEqIn(ref c, c.ty.elem[t], ref seen); }
     if k == types.T_TUPLE {
         let es = c.ty.listOf(t);
         for e in es {
-            if !hasEq(ref c, e) { return false; }
+            if !hasEqIn(ref c, e, ref seen) { return false; }
         }
         return true;
     }
-    if k == types.T_ARRAY { return hasEq(ref c, c.ty.elem[t]); }
+    if k == types.T_ARRAY { return hasEqIn(ref c, c.ty.elem[t], ref seen); }
     if k == types.T_RANGED || k == types.T_DISTINCT || k == types.T_PTR || k == types.T_CFN { return true; }
     if k == types.T_FUNC { return false; }
     if k == types.T_CNAMED { return c.ty.rCKind[c.ty.info[t]] == "enum" || c.ty.elem[t] >= 0; }
