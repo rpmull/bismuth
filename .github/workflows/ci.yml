@@ -1,31 +1,26 @@
-# Tests every push to a branch other than main: bic built from its Bismuth
-# sources with the latest released bic and checked to reproduce itself
-# (tools/ci/bootstrap.sh), the compiler's own tests and the programs on
-# Linux, then on Windows with the Windows build of bic
+# Runs only by hand (Actions › ci › Run workflow, on any branch): a push
+# starts nothing. Fixes are checked with small, scoped tests on the hosts
+# they concern; this is the full sweep for when one is wanted: bic built
+# from its Bismuth sources with the latest released bic and checked to
+# reproduce itself (tools/ci/bootstrap.sh), the compiler's own tests and the
+# programs on Linux, then on Windows with the Windows build of bic
 # compiling them to native .exe files there, and on arm64 Linux (the
 # Raspberry Pi 5 runner, mulab-pi5) with the linux-arm64 build compiling them
 # to native arm64 executables. On Linux and Windows, the release packages
 # are installed, reinstalled, upgraded and uninstalled as a user would
 # (tools/ci/test-install.sh, test-install.ps1), against a temporary home
-# and, on Windows, a throwaway registry key. macOS joins when run by hand
-# with its box ticked (the mesh's macOS runner is not always up, and a job
-# no runner takes stays queued).
+# and, on Windows, a throwaway registry key. macOS joins with its box
+# ticked (the mesh's macOS runner is not always up, and a job no runner
+# takes stays queued).
 #
 # It runs on the mesh's own git (git.philab.io): its runners are the hosts
 # enabled under git settings › runners, which run each step on the host
 # itself with its own tools.
 #
-# A push that only touches documentation (Markdown, docs/, wiki/) runs
-# nothing, and a push's run stops at the start of each job once its branch
-# has moved on to a newer commit (whose own run tests what matters): the
-# mesh has one Windows runner and a few Linux ones. The `concurrency`
-# setting says the same for forges that cancel superseded runs; the mesh's
-# git does not yet, so the jobs check for themselves.
+# A second run started on the same branch replaces the first (the
+# `concurrency` setting, for forges that cancel runs).
 name: ci
 on:
-  push:
-    branches-ignore: [main]
-    paths-ignore: ['**.md', 'docs/**', 'wiki/**']
   workflow_dispatch:
     inputs:
       macos:

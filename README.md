@@ -188,10 +188,12 @@ BIC_INTERP=1 ./bic run tests/runner.bi -- --bic ./bic   # tests/run's programs t
 tools/ci/check-programs.sh ./bic [flags]             # every sample and test program against its .out, natively
 ```
 
-CI (`.github/workflows/ci.yml`) runs these on Linux and, with the Windows
-build of `bic` compiling them there, on Windows for every pushed branch,
-and on both installs, reinstalls, upgrades and uninstalls the release
-packages (`tools/ci/test-install.sh`, `test-install.ps1`).
+Fixes are checked with small, scoped tests on the hosts they concern.
+CI (`.github/workflows/ci.yml`) is the full sweep, run by hand (a push
+starts nothing): these on Linux, with the Windows and arm64 builds of
+`bic` compiling them on Windows and arm64 Linux, and on Linux and Windows
+it installs, reinstalls, upgrades and uninstalls the release packages
+(`tools/ci/test-install.sh`, `test-install.ps1`).
 Releases come from `.github/workflows/release.yml`, run by hand on `main`:
 it builds `bic` for every platform, checks the programs on each OS picked,
 and publishes `v0.1.<commit count>` with the packages. For a change you're
