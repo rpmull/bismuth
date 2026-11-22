@@ -464,17 +464,25 @@ fn loops(view ir.Func f, view DomTree d) : LoopForest {
         ref lf.depth.push(0);
     }
     let nl = lf.header.len();
+    // a loop's parent is the first (smallest) later loop holding its
+    // header: found walking each loop's blocks once, not every pair of loops
+    var loopOfHeader = util.ints(nb, -1);
     i = 0;
     while i < nl {
-        var j = i + 1;
-        while j < nl {
-            if lf.inLoop[j][lf.header[i]] {
-                lf.parent[i] = j;
-                ref lf.children[j].push(i);
-                break;
-            }
-            j += 1;
+        loopOfHeader[lf.header[i]] = i;
+        i += 1;
+    }
+    var j = 0;
+    while j < nl {
+        for b in lf.blocks[j] {
+            let x = loopOfHeader[b];
+            if x >= 0 && x < j && lf.parent[x] == -1 { lf.parent[x] = j; }
         }
+        j += 1;
+    }
+    i = 0;
+    while i < nl {
+        if lf.parent[i] >= 0 { ref lf.children[lf.parent[i]].push(i); }
         for b in lf.blocks[i] {
             if lf.innermost[b] == -1 { lf.innermost[b] = i; }
         }

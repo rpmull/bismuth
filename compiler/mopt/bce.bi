@@ -1285,10 +1285,13 @@ fn cloneLoop(ref ir.Func f, view analysis.LoopForest lf, int l, int fast, int sl
         inLoop[b] = true;
         inLoop[bm[b]] = true;
     }
+    // rewriting one value's uses adds phis of that value only, so which
+    // values are used outside is the same before each rewrite
+    let outside = loops.usedOutsideAll(f, inLoop);
     for b in lblocks {
         let vs = f.bValues[b];
         for v in vs {
-            if f.vType[v] == ir.VOID || !loops.usedOutside(f, v, inLoop) { continue; }
+            if f.vType[v] == ir.VOID || (v < outside.len() ? !outside[v] : !loops.usedOutside(f, v, inLoop)) { continue; }
             var u = ssaupdate.newUpdater(f.vType[v]);
             ssaupdate.setDef(ref u, b, v);
             ssaupdate.setDef(ref u, bm[b], vm[v]);

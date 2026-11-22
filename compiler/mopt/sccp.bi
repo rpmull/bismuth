@@ -17,7 +17,7 @@ struct S {
     List<int> valK;
     List<int> valC;
     List<bool> execB;
-    util.IntMap execE;      // block * 1048576 + succ index
+    util.IntMap execE;      // edgeKey(block, succ index)
     analysis.UseInfo users;
     List<int> ssaWork;
     List<int> flowWork;     // target blocks
@@ -101,7 +101,11 @@ fn markBlock(view ir.Func f, ref S s, int b) {
     evalCtl(f, ref s, b);
 }
 
-fn edgeKey(int b, int i) : int { b * 1048576 + i }
+// edgeKey puts the block in the low bits, which util.hashInt mixes: with
+// the block in bits 20 and up, every block below 256 hashed to the same
+// slot and marking edges probed long runs in functions with thousands of
+// blocks.
+fn edgeKey(int b, int i) : int { i * 4294967296 + b }
 
 fn markEdge(view ir.Func f, ref S s, int b, int i) {
     let key = edgeKey(b, i);
