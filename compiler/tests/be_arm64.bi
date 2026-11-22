@@ -11,6 +11,7 @@ import tests.be_div;
 import tests.be_fuzz;
 import tests.be_abi;
 import tests.be_aapcs;
+import tests.be_carry;
 import mir.ir;
 import mir.verify;
 import mbe.backend;
@@ -36,7 +37,7 @@ fn TestARM64(ref t.T tt) {
     let List<str> names = ["ReturnCode", "Hello", "Fib", "LoopPhis", "PhiSwapCycles", "CriticalEdges", "LoadStoreOrdering",
         "CrossBlockValues", "MiscOps", "Switch", "MemoryOps", "GlobalsAndFuncPtrs", "ManyArgs", "Atomics", "RegisterPressure",
         "DlsymExport", "AlignedAllocaAndDebug", "CStructABI", "CStructABIAAPCS", "DivByConst", "ShiftOperands", "IntBinOps",
-        "IntCompares", "Conversions", "FloatOps", "SelectForms", "MulHi", "RandomPrograms"];
+        "IntCompares", "Conversions", "FloatOps", "SelectForms", "MulHi", "CarryChains", "RandomPrograms"];
     for n in names {
         var st = t.newT("{tt.name}/{n}");
         runARM64(n, ref st);
@@ -74,6 +75,7 @@ fn runARM64(view str n, ref t.T st) {
         "FloatOps" => be_ops.floatOps(ref st, a),
         "SelectForms" => be_ops.selectForms(ref st, a),
         "MulHi" => be_ops.mulHi(ref st, a),
+        "CarryChains" => be_carry.chainsMatch(ref st, a),
         _ => be_fuzz.randomPrograms(ref st, a),
     }
 }

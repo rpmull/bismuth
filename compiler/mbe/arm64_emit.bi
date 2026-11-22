@@ -572,6 +572,10 @@ fn alu(ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
             ref a.emit(insts.lsrImm(sz, d, n, x));
         } else if s == am.A64_ASR {
             ref a.emit(insts.asrImm(sz, d, n, x));
+        } else if s == am.A64_ADDS {
+            ref a.emit(insts.addImm(insts.ADDS, sz, d, n, x));
+        } else if s == am.A64_SUBS {
+            ref a.emit(insts.addImm(insts.SUBS, sz, d, n, x));
         } else {
             panic("backend: AArch64 ALU immediate");
         }
@@ -582,6 +586,14 @@ fn alu(ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
     let amt = am.shiftAmt(ins);
     if s == am.A64_ADD {
         ref a.emit(insts.addReg(insts.ADD, sz, d, n, m, sh, amt));
+    } else if s == am.A64_ADDS {
+        ref a.emit(insts.addReg(insts.ADDS, sz, d, n, m, sh, amt));
+    } else if s == am.A64_SUBS {
+        ref a.emit(insts.addReg(insts.SUBS, sz, d, n, m, sh, amt));
+    } else if s == am.A64_ADCS {
+        ref a.emit(insts.adcReg(insts.ADCS, sz, d, n, m));
+    } else if s == am.A64_SBCS {
+        ref a.emit(insts.adcReg(insts.SBCS, sz, d, n, m));
     } else if s == am.A64_SUB {
         ref a.emit(insts.addReg(insts.SUB, sz, d, n, m, sh, amt));
     } else if s == am.A64_AND {

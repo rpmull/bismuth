@@ -1,4 +1,7 @@
 # llvm-mc -triple=aarch64 -mattr=+lse encodings of arm64_asm.bi's cases (BIC_UPDATE_GOLDEN=1 bic run unittest.bi -run Encodings)
+9a030041 adc x1, x2, x3
+3a0403e3 adcs w3, wzr, w4
+ba1f00a4 adcs x4, x5, xzr
 910043ff add sp, sp, #16
 1101ede0 add w0, w15, #123
 114015e0 add w0, w15, #5, lsl #12
@@ -1691,6 +1694,8 @@ d65f03c0 ret
 9acf2c3d ror x29, x1, x15
 9ad02cfe ror x30, x7, x16
 9add2e67 ror x7, x19, x29
+5a020106 sbc w6, w8, w2
+fa100020 sbcs x0, x1, x16
 130009e0 sbfx w0, w15, #0, #3
 13010e01 sbfx w1, w16, #1, #3
 1303178f sbfx w15, w28, #3, #3

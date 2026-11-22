@@ -124,6 +124,11 @@ fn encodingCases() : EncCases {
     ref cs.add("uxth w1, w2", insts.uxt(4, arm64.X1, arm64.X2, 2));
     ref cs.add("smulh x1, x2, x3", insts.smulh(arm64.X1, arm64.X2, arm64.X3));
     ref cs.add("umulh x4, x5, x6", insts.umulh(arm64.X4, arm64.X5, arm64.X6));
+    ref cs.add("adc x1, x2, x3", insts.adcReg(insts.ADC, 8, arm64.X1, arm64.X2, arm64.X3));
+    ref cs.add("adcs x4, x5, xzr", insts.adcReg(insts.ADCS, 8, arm64.X4, arm64.X5, arm64.ZR));
+    ref cs.add("sbc w6, w8, w2", insts.adcReg(insts.SBC, 4, arm64.X6, arm64.X8, arm64.X2));
+    ref cs.add("sbcs x0, x1, x16", insts.adcReg(insts.SBCS, 8, arm64.X0, arm64.X1, arm64.X16));
+    ref cs.add("adcs w3, wzr, w4", insts.adcReg(insts.ADCS, 4, arm64.X3, arm64.ZR, arm64.X4));
     ref cs.add("mov x29, sp", insts.movSP(arm64.FP, arm64.SP));
     ref cs.add("mov sp, x29", insts.movSP(arm64.SP, arm64.FP));
 

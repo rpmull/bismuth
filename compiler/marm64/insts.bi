@@ -208,6 +208,16 @@ fn smulh(int rd, int rn, int rm) : int { 0x9b407c00 | (noSP(rm) << 16) | (noSP(r
 
 fn umulh(int rd, int rn, int rm) : int { 0x9bc07c00 | (noSP(rm) << 16) | (noSP(rn) << 5) | noSP(rd) }
 
+// add and subtract with carry: ADC, ADCS (sets the flags), SBC, SBCS
+const ADC = 0;
+const ADCS = 1;
+const SBC = 2;
+const SBCS = 3;
+
+// adcReg encodes ADC/ADCS/SBC/SBCS rd, rn, rm: rn + rm + C, or
+// rn - rm - (1 - C).
+fn adcReg(int op, int sz, int rd, int rn, int rm) : int { sf(sz) | (op << 29) | 0x1a000000 | (noSP(rm) << 16) | (noSP(rn) << 5) | noSP(rd) }
+
 const SBFM = 0;
 const BFM = 1;
 const UBFM = 2;

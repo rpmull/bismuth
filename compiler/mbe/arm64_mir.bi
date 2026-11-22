@@ -135,9 +135,15 @@ const A64_ASR = 7;
 const A64_MUL = 8;
 const A64_SDIV = 9;
 const A64_UDIV = 10;
+// the flag-setting adds and subtracts of carry chains (isel_carry.bi);
+// ADDS and SUBS take an immediate c, ADCS and SBCS only registers
+const A64_ADDS = 11;
+const A64_ADCS = 12;
+const A64_SUBS = 13;
+const A64_SBCS = 14;
 
 fn aluName(int s) : str {
-    let names = ["add", "sub", "and", "orr", "eor", "lsl", "lsr", "asr", "mul", "sdiv", "udiv"];
+    let names = ["add", "sub", "and", "orr", "eor", "lsl", "lsr", "asr", "mul", "sdiv", "udiv", "adds", "adcs", "subs", "sbcs"];
     names[s]
 }
 
