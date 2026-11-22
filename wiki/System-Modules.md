@@ -49,6 +49,8 @@ took under a second: true
 |---|---|
 | `os.args() : List<str>` | the command line; `args[0]` is the program |
 | `os.env(name) : str?` | an environment variable, or null |
+| `os.setEnv(name, value) : bool`, `os.unsetEnv(name) : bool` | change this process's environment (and its children's); false for a name that is empty or has `=` |
+| `os.envVars() : List<(str, str)>` | the whole environment, as (name, value) pairs |
 | `os.exit(code) : never` | exit now, after flushing stdout; pending `defer`s don't run |
 | `os.pid()`, `os.hostname()`, `os.cpuCount()` | process and machine facts |
 
@@ -160,11 +162,35 @@ can fail returns `T ! fs.IoError`, which is `NotFound(path)`,
 | `fs.read(path) : List<u8>` | a whole file as bytes |
 | `fs.write(path, text)`, `fs.append(path, text)` | create/truncate, or append |
 | `fs.writeBytes(path, bytes)` | write a `List<u8>` |
-| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.setExecutable(path)`, `fs.makeDir(path)` | `setExecutable` sets mode 0755; it does nothing on Windows |
-| `fs.listDir(path) : List<str>` | entry names |
-| `fs.open(path, mode) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append` or `.readWrite` |
+| `fs.exists(path) : bool`, `fs.remove(path)`, `fs.setExecutable(path)` | `remove` deletes a file or a link; `setExecutable` sets mode 0755 and does nothing on Windows |
+| `fs.makeDir(path, perm = 0o755)`, `fs.makeDirAll(path, perm)` | one directory, or it and the parents it lacks (existing ones are fine) |
+| `fs.removeDir(path)`, `fs.removeAll(path)` | an empty directory, or a whole tree (links are removed, not followed) |
+| `fs.listDir(path) : List<str>` | entry names, sorted |
+| `fs.stat(path) : FileInfo`, `fs.lstat(path)` | `kind` (`.file` `.dir` `.symlink` `.other`), `size`, `mode`, `mtimeNanos`, `atimeNanos`, `inode`, `device`, `nlink`, `uid`, `gid`; `lstat` describes a link itself |
+| `fs.rename(from, to)` | move, replacing a file at `to` (atomic on one file system) |
+| `fs.realPath(path) : str` | absolute, with links, `.` and `..` resolved |
+| `fs.symlink(target, link)`, `fs.readLink(path) : str` | make and read symbolic links (Windows needs Developer Mode) |
+| `fs.setTimes(path, atimeNanos, mtimeNanos)` | access and modification times, nanoseconds since 1970 |
+| `fs.chmod(path, mode)`, `fs.chown(path, uid, gid)` | permission bits (on Windows only the owner's write bit: read-only or not); owner and group, -1 to keep one (not on Windows) |
+| `fs.syncDir(path)` | make the entries of a directory durable, after a create or rename in it |
+| `fs.open(path, mode, perm = 0o644) : File` | streaming access; `mode` is `.read` (default), `.write`, `.append`, `.readWrite` or `.createNew` (must not exist yet: `Exists` otherwise) |
 
-A `File` has `read(ref buf, max)`, `readAll()`, `write(text)` and
+On Windows paths go to the wide (UTF-16) calls, so names outside the code
+page work.
+
+A durable, atomic replacement writes a temporary file, syncs it, renames
+it over the old one and syncs the directory:
+
+```bismuth
+var f = fs.open("state.json.tmp", .createNew)?;
+ref f.write(json)?;
+ref f.sync()?;
+ref f.close();
+fs.rename("state.json.tmp", "state.json")?;
+fs.syncDir(".")?;
+```
+
+A `File` has `read(ref buf, max)`, `readAll()`, `write(text)`, `sync()` and
 `close()`. They change the file handle, so they're called with `ref`;
 `?` applies to the whole `ref` call:
 

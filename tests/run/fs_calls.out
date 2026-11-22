@@ -1,0 +1,19 @@
+makeDirAll twice: dir
+makeDirAll through a file: refused
+makeDir again: Exists
+stat: file size 5 links 1 inode set true recent true
+lstat of a file: file; isFile true isDir false
+stat missing: NotFound
+createNew on a file: Exists
+rename over a file: one, source gone true
+rename missing: NotFound
+setTimes: mtime true atime true
+chmod: read-only true, writable again true
+realPath: same as the direct path true, absolute true, ends in c true
+realPath missing: NotFound
+unicode name: wide, listed true, size 4
+removeDir non-empty: refused
+removeDir empty: gone true
+listing: ["a", "target", "ünïcödé €.txt"]
+removeAll: gone true
+removeAll missing: NotFound

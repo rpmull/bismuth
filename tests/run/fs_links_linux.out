@@ -1,0 +1,9 @@
+readLink: ../keep and data
+lstat: symlink, stat: dir
+through the link: kept; same file true
+realPath through links ends in keep/data: true
+readLink of a file: refused
+removeAll left the target: kept
+chown -1 -1 keeps the ids: true
+remove a link: target still there true
+done: true
