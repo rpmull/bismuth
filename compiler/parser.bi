@@ -1325,7 +1325,7 @@ impl Parser {
                 ref pats.push(ref self.parsePattern(ref tr));
                 if !ref self.accept(lexer.P_PIPE) { break; }
             }
-            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.expr(ref tr); }
+            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.guardExpr(ref tr); }
             ref self.expect(lexer.P_ARROW, "'=>'");
             ref tr.setList(arm, pats);
             var isBlock = false;
@@ -1465,6 +1465,15 @@ impl Parser {
     fn expr(ref self, ref ast.Ast tr) : int {
         let l = ref self.tryLambda(ref tr);
         if l >= 0 { return l; }
+        ref self.ternaryExpr(ref tr)
+    }
+
+    // guardExpr is a match arm's guard: an expression that is never a
+    // lambda, so `"a" if ok => 1` and `if (ok) =>` end the guard at the
+    // arm's => instead of reading `ok => 1` as a lambda (#259).
+    fn guardExpr(ref self, ref ast.Ast tr) : int { ref self.ternaryExpr(ref tr) }
+
+    fn ternaryExpr(ref self, ref ast.Ast tr) : int {
         let c = ref self.binary(ref tr, PREC_COALESCE);
         if self.kind() == lexer.P_QUESTION {
             let n = ref tr.node(ast.N_TERNARY, self.pos());
