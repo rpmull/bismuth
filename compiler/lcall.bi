@@ -101,9 +101,19 @@ fn callExtern(ref lower.Lower L, int fi, view List<int> vals) : lower.Lval {
     let sig = ref L.cSig(externParams(ref L, fi), ret, L.c.tr.f[fd] & ast.FN_VARIADIC != 0);
     let name = ref L.fnName(fi);
     let f = ref L.m.importFunc(name, sig, ldebug.libOf(ref L, fd));
+    externLibm(ref L, fd);
     if ret == types.K_NEVER { L.m.funcs[f].noReturn = true; }
     let pv = L.pendingVariadic;
     emitCCall(ref L, name, sig, ret, vals, pv, ret == types.K_NEVER)
+}
+
+// externLibm links libm for a program's own extern c fn named without
+// @link: it may be one of libm's (cos, pow), as it always could. std's
+// math functions say @link("libm.so.6"), so programs that use no math
+// don't load libm.
+fn externLibm(ref lower.Lower L, int fd) {
+    let m = L.c.modOf(fd);
+    if m >= 0 && !L.c.mIsStd[m] && ldebug.libOf(ref L, fd) == "" { lexpr.needLib(ref L, "libm.so.6"); }
 }
 
 // externParams are the C parameter types of an extern c fn: a str is a
@@ -453,6 +463,8 @@ fn cCallExpr(ref lower.Lower L, int call) : lower.Lval {
     let name = L.c.cst.sName[s];
     let sig = ref L.cSig(ps, ret, L.c.cst.sVariadic[s]);
     ref L.m.importFunc(name, sig, L.c.cst.sLib[s]);
+    // a header's functions may be libm's (math.h)
+    if L.c.cst.sLib[s] == "" { lexpr.needLib(ref L, "libm.so.6"); }
     var vals = List<int>();
     let finals = L.c.l1(call);
     i = 0;

@@ -176,12 +176,12 @@ fn discard() : never { panic("fragment discarded") }
 
 // ---------------------------------------------------------------- math
 
-@cname("expf") extern c fn cexpf(f32 x) : f32;
-@cname("exp2f") extern c fn cexp2f(f32 x) : f32;
-@cname("logf") extern c fn clogf(f32 x) : f32;
-@cname("log2f") extern c fn clog2f(f32 x) : f32;
-@cname("truncf") extern c fn ctruncf(f32 x) : f32;
-@cname("atanf") extern c fn catanf(f32 x) : f32;
+@cname("expf") @link("libm.so.6") extern c fn cexpf(f32 x) : f32;
+@cname("exp2f") @link("libm.so.6") extern c fn cexp2f(f32 x) : f32;
+@cname("logf") @link("libm.so.6") extern c fn clogf(f32 x) : f32;
+@cname("log2f") @link("libm.so.6") extern c fn clog2f(f32 x) : f32;
+@cname("truncf") @link("libm.so.6") extern c fn ctruncf(f32 x) : f32;
+@cname("atanf") @link("libm.so.6") extern c fn catanf(f32 x) : f32;
 
 fn fract(f32 x) : f32 { x - x.floor() }
 fn mix(f32 a, f32 b, f32 t) : f32 { a + (b - a) * t }

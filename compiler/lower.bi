@@ -975,7 +975,6 @@ impl Lower {
         if mainFi >= 0 { ref self.genEntry(mainFi); }
         ref self.drainQueues();
         ref self.markThreadedIfExported();
-        ref self.m.libs.push("libm.so.6");
         for l in self.c.links { ref self.m.libs.push(l); }
     }
 

@@ -560,7 +560,7 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     var seen = util.StrMap.new();
     let linux = opts.os == "" || opts.os == "linux";
     addLib(ref p, ref seen, linux, "libc.so.6");
-    addLib(ref p, ref seen, linux, "libm.so.6");
+    // libm only when something imports from it (m.libs or a function's lib)
     for l in m.libs { addLib(ref p, ref seen, linux, l); }
     for f in m.funcs {
         if f.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, f.lib); }

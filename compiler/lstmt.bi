@@ -172,6 +172,7 @@ fn genFunc(ref lower.Lower L, int fi) {
     if fl & ast.FN_EXTERNC != 0 {
         let sig = ref L.cSig(lcall.externParams(ref L, fi), fret, false);
         let f = ref L.m.importFunc(name, sig, ldebug.libOf(ref L, fd));
+        lcall.externLibm(ref L, fd);
         if fret == types.K_NEVER { L.m.funcs[f].noReturn = true; }
         ref L.fnIR.put(fi, f);
         return;
