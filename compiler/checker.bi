@@ -346,14 +346,10 @@ struct Checker {
     List<int> nMode;
     List<str> nStr;
     List<int> nFlags;
-    List<int> nL1;
-    List<int> nL1n;
-    List<int> nL2;
-    List<int> nL2n;
-    List<int> nL3;
-    List<int> nL3n;
-    List<int> nL4;
-    List<int> nL4n;
+    // the node's four pool lists (l1..l4): -1, or where its eight
+    // (start, count) words begin in nLHdr; most nodes have none
+    List<int> nLx;
+    List<int> nLHdr;
     List<int> pool;
 
     // compiled shader stages (CheckShaders): the shader table, the outputs,
@@ -406,7 +402,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),
-        nL1: List<int>(), nL1n: List<int>(), nL2: List<int>(), nL2n: List<int>(), nL3: List<int>(), nL3n: List<int>(), nL4: List<int>(), nL4n: List<int>(), pool: List<int>(),
+        nLx: List<int>(), nLHdr: List<int>(), pool: List<int>(),
         sh: sir.newSh(), shOuts: List<sir.Out>(), shaders: util.IntMap.new(), shBinModes: 0, shBinIDs: List<str>(),
         out1: 0, out2: 0, outOk: false, outStr: "",
     };
@@ -751,45 +747,51 @@ impl Checker {
             ref self.nMode.push(0);
             ref self.nStr.push("");
             ref self.nFlags.push(0);
-            ref self.nL1.push(0);
-            ref self.nL1n.push(0);
-            ref self.nL2.push(0);
-            ref self.nL2n.push(0);
-            ref self.nL3.push(0);
-            ref self.nL3n.push(0);
-            ref self.nL4.push(0);
-            ref self.nL4n.push(0);
+            ref self.nLx.push(-1);
         }
     }
 
-    fn setL1(ref self, int n, view List<int> items) {
-        self.nL1[n] = self.pool.len();
-        self.nL1n[n] = items.len();
+    fn setL1(ref self, int n, view List<int> items) { ref self.setL(n, 0, items); }
+    fn setL2(ref self, int n, view List<int> items) { ref self.setL(n, 1, items); }
+    fn setL3(ref self, int n, view List<int> items) { ref self.setL(n, 2, items); }
+    fn setL4(ref self, int n, view List<int> items) { ref self.setL(n, 3, items); }
+
+    fn setL(ref self, int n, int k, view List<int> items) {
+        if self.nLx[n] < 0 {
+            self.nLx[n] = self.nLHdr.len();
+            var i = 0;
+            while i < 8 { ref self.nLHdr.push(0); i += 1; }
+        }
+        let h = self.nLx[n] + 2 * k;
+        self.nLHdr[h] = self.pool.len();
+        self.nLHdr[h + 1] = items.len();
         for x in items { ref self.pool.push(x); }
     }
 
-    fn setL2(ref self, int n, view List<int> items) {
-        self.nL2[n] = self.pool.len();
-        self.nL2n[n] = items.len();
-        for x in items { ref self.pool.push(x); }
+    // lStart and lCount are where node n's list k (0 to 3) starts in pool and its length
+    fn lStart(view self, int n, int k) : int {
+        let h = self.nLx[n];
+        if h < 0 { 0 } else { self.nLHdr[h + 2 * k] }
+    }
+    fn lCount(view self, int n, int k) : int {
+        let h = self.nLx[n];
+        if h < 0 { 0 } else { self.nLHdr[h + 2 * k + 1] }
     }
 
-    fn setL3(ref self, int n, view List<int> items) {
-        self.nL3[n] = self.pool.len();
-        self.nL3n[n] = items.len();
-        for x in items { ref self.pool.push(x); }
+    // copyLists gives node c node n's lists (c's own header: setL may change it later)
+    fn copyLists(ref self, int c, int n) {
+        let h = self.nLx[n];
+        if h < 0 { self.nLx[c] = -1; return; }
+        let nh = self.nLHdr.len();
+        var i = 0;
+        while i < 8 { ref self.nLHdr.push(self.nLHdr[h + i]); i += 1; }
+        self.nLx[c] = nh;
     }
 
-    fn setL4(ref self, int n, view List<int> items) {
-        self.nL4[n] = self.pool.len();
-        self.nL4n[n] = items.len();
-        for x in items { ref self.pool.push(x); }
-    }
-
-    fn l1(view self, int n) : List<int> { self.slice(self.nL1[n], self.nL1n[n]) }
-    fn l4(view self, int n) : List<int> { self.slice(self.nL4[n], self.nL4n[n]) }
-    fn l2(view self, int n) : List<int> { self.slice(self.nL2[n], self.nL2n[n]) }
-    fn l3(view self, int n) : List<int> { self.slice(self.nL3[n], self.nL3n[n]) }
+    fn l1(view self, int n) : List<int> { self.slice(self.lStart(n, 0), self.lCount(n, 0)) }
+    fn l4(view self, int n) : List<int> { self.slice(self.lStart(n, 3), self.lCount(n, 3)) }
+    fn l2(view self, int n) : List<int> { self.slice(self.lStart(n, 1), self.lCount(n, 1)) }
+    fn l3(view self, int n) : List<int> { self.slice(self.lStart(n, 2), self.lCount(n, 2)) }
 
     fn slice(view self, int start, int count) : List<int> {
         var out = List<int>.withCapacity(count);

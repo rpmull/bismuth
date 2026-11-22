@@ -1666,12 +1666,12 @@ fn setIter(ref checker.Checker c, int v, int x, int i, int how, int elem) {
 }
 
 // setNextIter records ForStmt.Next and, when setIterFn, ForStmt.IterFn
-// (nL3 holds [Next, IterFn]).
+// (l3 holds [Next, IterFn]).
 fn setNextIter(ref checker.Checker c, int v, int next, int iterFn, bool setIterFn) {
     var fns = List<int>();
     ref fns.push(next);
     var old = -1;
-    if c.nL3n[v] == 2 { old = c.pool[c.nL3[v] + 1]; }
+    if c.lCount(v, 2) == 2 { old = c.pool[c.lStart(v, 2) + 1]; }
     ref fns.push(if setIterFn { iterFn } else { old });
     ref c.setL3(v, fns);
 }
