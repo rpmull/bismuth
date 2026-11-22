@@ -1851,6 +1851,21 @@ fn isCoreIntrinsic(view str name) : bool {
         "mulWide" => true,
         "addCarry" => true,
         "subBorrow" => true,
+        "simdNative" => true,
+        "simdLoad" => true,
+        "simdStore" => true,
+        "simdAdd" => true,
+        "simdSub" => true,
+        "simdAnd" => true,
+        "simdOr" => true,
+        "simdXor" => true,
+        "simdShl" => true,
+        "simdShr" => true,
+        "simdRotl" => true,
+        "simdZipLo" => true,
+        "simdZipHi" => true,
+        "simdLo64" => true,
+        "simdHi64" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -1902,6 +1917,81 @@ fn intrPtrArg(ref checker.Checker c, int call, int i, int elem) : int {
         return types.K_VOID;
     }
     c.ty.elem[t]
+}
+
+// isSimdStruct reports whether t is a struct the core.simd* intrinsics
+// take: four u32 (or i32) fields and nothing else, 16 bytes that live in
+// one SIMD register (std.core's u32x4).
+fn isSimdStruct(ref checker.Checker c, int t) : bool {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return false; }
+    ref c.resolveStruct(t);
+    let si = c.ty.info[t];
+    if c.ty.sPoly[si] || c.ty.sLive[si] >= 0 || c.ty.sPacked[si] { return false; }
+    let fs = c.ty.structFields(t);
+    if fs.len() != 4 { return false; }
+    for f in fs {
+        let ft = c.ty.fType[f];
+        if ft != types.K_U32 && ft != types.K_I32 { return false; }
+    }
+    true
+}
+
+// simdIntrinsic checks core.simd*: lane-wise operations on 4 x 32-bit
+// SIMD structs (isSimdStruct), which the backend keeps in one vector
+// register (x86-64: SSE2) or splits into scalars (arm64).
+//
+//   core.simdNative() : bool                  the target has the SIMD unit
+//   core.simdLoad<T>(*u8 p) : T               16 bytes at p (any alignment)
+//   core.simdStore(*u8 p, T v)
+//   core.simdAdd/Sub/And/Or/Xor(T a, T b) : T
+//   core.simdShl/Shr/Rotl(T a, int n) : T     every lane by n (mod 32)
+//   core.simdZipLo/ZipHi/Lo64/Hi64(T a, T b) : T   (a0 b0 a1 b1),
+//                                             (a2 b2 a3 b3), (a0 a1 b0 b1),
+//                                             (a2 a3 b2 b3)
+fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    if name == "simdNative" {
+        intrArgs(ref c, call, mod, name, 0);
+        return types.K_BOOL;
+    }
+    if name == "simdLoad" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        var t = typeArg(ref c, call, 0);
+        if !isSimdStruct(ref c, t) {
+            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four u32 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 1) { intrPtrArg(ref c, call, 0, -1); }
+        return t;
+    }
+    if name == "simdStore" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        if intrArgs(ref c, call, mod, name, 2) {
+            intrPtrArg(ref c, call, 0, -1);
+            let x = callArg(c, call, 1);
+            let t = cexpr.check(ref c, x, -1);
+            if !isSimdStruct(ref c, t) { ref c.errf(x, "core.simdStore needs a struct of four u32 fields, got {c.typeStr(t)}"); }
+        }
+        return types.K_VOID;
+    }
+    if intrArgs(ref c, call, mod, name, 2) {
+        let x = callArg(c, call, 0);
+        let t = cexpr.check(ref c, x, -1);
+        if !isSimdStruct(ref c, t) {
+            ref c.errf(x, "core.{name} needs a struct of four u32 fields, got {c.typeStr(t)}");
+            cexpr.check(ref c, callArg(c, call, 1), -1);
+            return types.K_VOID;
+        }
+        if name == "simdShl" || name == "simdShr" || name == "simdRotl" {
+            intrIntArg(ref c, call, 1);
+        } else {
+            let y = callArg(c, call, 1);
+            cexpr.check(ref c, y, t);
+            cexpr.coerce(ref c, y, t, false);
+        }
+        return t;
+    }
+    types.K_VOID
 }
 
 fn intrIntArg(ref checker.Checker c, int call, int i) {
@@ -2239,6 +2329,7 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             ref ts.push(types.K_U64);
             return ref c.ty.mkTuple(ts);
         }
+        if name.startsWith("simd") { return simdIntrinsic(ref c, call, mod, name); }
         if name == "bitcast" {
             var t = typeArg(ref c, call, 0);
             if t < 0 {

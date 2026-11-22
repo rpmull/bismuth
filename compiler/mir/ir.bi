@@ -2,9 +2,11 @@
 // compiler/ir/ir.go and util.go): a typed SSA form over machine scalars
 // with explicit memory, as in Go. Aggregates live in memory and are
 // accessed with Load, Store, PtrAdd, Memcpy and Memset. The SIMD vector
-// types (F32X2, F32X4, F64X2) are made only by the SLP vectorizer
-// (mopt/slp.bi): the float ops work on them lane by lane, Load and Store
-// move them, VBuild, VSplat and VExtract pack and unpack them. Phi values come
+// types F32X2, F32X4 and F64X2 are made by the vectorizers (mopt/slp.bi,
+// mopt/loopvec.bi), I32X4 by the core.simd* intrinsics: the float ops (the
+// integer ops Add, Sub, And, Or, Xor and the shifts, for I32X4) work on them
+// lane by lane, Load and Store move them, VBuild, VSplat and VExtract pack
+// and unpack them and VShuffle picks lanes of two. Phi values come
 // first in a block; Phi argument i flows in from predecessor i. Every
 // block ends with one control kind.
 //
@@ -16,8 +18,8 @@
 
 import util;
 
-// machine types: scalars, then the SIMD vector types (lanes of F32 or
-// F64 packed in one value: F32X2 is 8 bytes, F32X4 and F64X2 16)
+// machine types: scalars, then the SIMD vector types (lanes of F32, F64
+// or I32 packed in one value: F32X2 is 8 bytes, F32X4, F64X2 and I32X4 16)
 const VOID = 0;
 const I1 = 1;
 const I8 = 2;
@@ -30,7 +32,8 @@ const PTR = 8;
 const F32X2 = 9;
 const F32X4 = 10;
 const F64X2 = 11;
-const TYPE_COUNT = 12;
+const I32X4 = 12;
+const TYPE_COUNT = 13;
 
 fn typeName(int t) : str {
     match t {
@@ -46,6 +49,7 @@ fn typeName(int t) : str {
         9 => "f32x2",
         10 => "f32x4",
         11 => "f64x2",
+        12 => "i32x4",
         _ => "type({t})",
     }
 }
@@ -56,22 +60,24 @@ fn size(int t) : int {
     if t == I16 { return 2; }
     if t == I32 || t == F32 { return 4; }
     if t == I64 || t == F64 || t == PTR || t == F32X2 { return 8; }
-    if t == F32X4 || t == F64X2 { return 16; }
+    if t == F32X4 || t == F64X2 || t == I32X4 { return 16; }
     0
 }
 
 fn isInt(int t) : bool { (t >= I1 && t <= I64) || t == PTR }
 // isFloat is true of the scalar float types only; isVec of the vector
-// types, and isFP of both (values that live in floating-point registers).
+// types, and isFP of both (values that live in floating-point registers);
+// isIntVec of the vectors of integer lanes.
 fn isFloat(int t) : bool { t == F32 || t == F64 }
-fn isVec(int t) : bool { t >= F32X2 && t <= F64X2 }
+fn isVec(int t) : bool { t >= F32X2 && t <= I32X4 }
+fn isIntVec(int t) : bool { t == I32X4 }
 fn isFP(int t) : bool { isFloat(t) || isVec(t) }
 fn bits(int t) : int { size(t) * 8 }
 
 // lanes is the number of lanes of a vector type (1 for a scalar).
 fn lanes(int t) : int {
     if t == F32X2 || t == F64X2 { return 2; }
-    if t == F32X4 { return 4; }
+    if t == F32X4 || t == I32X4 { return 4; }
     1
 }
 
@@ -79,6 +85,7 @@ fn lanes(int t) : int {
 fn elemType(int t) : int {
     if t == F32X2 || t == F32X4 { return F32; }
     if t == F64X2 { return F64; }
+    if t == I32X4 { return I32; }
     t
 }
 
@@ -87,6 +94,7 @@ fn vecType(int elem, int n) : int {
     if elem == F32 && n == 2 { return F32X2; }
     if elem == F32 && n == 4 { return F32X4; }
     if elem == F64 && n == 2 { return F64X2; }
+    if elem == I32 && n == 4 { return I32X4; }
     VOID
 }
 
@@ -160,7 +168,25 @@ const OP_UMULH = 60;
 const OP_VBUILD = 61;
 const OP_VSPLAT = 62;
 const OP_VEXTRACT = 63;
-const OP_COUNT = 64;
+// VShuffle picks each lane of its result from its two vector arguments:
+// lane i is lane (AuxInt >> 4i) & 7 of the eight lanes a0..a3 b0..b3
+// (I32X4 only; the backends support the masks shuffleMask names)
+const OP_VSHUFFLE = 64;
+const OP_COUNT = 65;
+
+// the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
+// and (a2 a3 b2 b3), the 4x4 transpose's interleaves
+const SHUF_ZIPLO = 0x5140;
+const SHUF_ZIPHI = 0x7362;
+const SHUF_LO64 = 0x5410;
+const SHUF_HI64 = 0x7632;
+
+// shuffleLane is the lane of a VShuffle's eight sources that its lane i
+// takes.
+fn shuffleLane(int mask, int i) : int { (mask >> (4 * i)) & 7 }
+
+// shuffleMask reports whether a VShuffle mask is one the backends lower.
+fn shuffleMask(int m) : bool { m == SHUF_ZIPLO || m == SHUF_ZIPHI || m == SHUF_LO64 || m == SHUF_HI64 }
 
 fn opName(int o) : str {
     match o {
@@ -228,6 +254,7 @@ fn opName(int o) : str {
         61 => "VBuild",
         62 => "VSplat",
         63 => "VExtract",
+        64 => "VShuffle",
         _ => "Op({o})",
     }
 }

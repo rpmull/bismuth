@@ -296,6 +296,8 @@ fn main() {
     if !c.hasErrors() {
         var L = lower.newLower(ref c);
         if prof.unchecked { L.checks = false; }
+        // arm64 scalarizes vectors: core.simdNative() lets std keep scalar code there
+        if arch == "arm64" { L.simd = false; }
         if prof.g { L.debug = true; }
         ref L.lowerModule();
         if timing { t0 = phase("lower", t0); }

@@ -331,6 +331,25 @@ fn cases() : Cases {
         a = na(); ref a.sseImm(op, x86.X10, x86.R(x86.X3), 238); ref cs.add("{sn} xmm10, xmm3, 0xee", ref a);
         a = na(); ref a.sseImm(op, x86.X1, mm(x86.R13, 32), 3); ref cs.add("{sn} xmm1, [r13+32], 3", ref a);
     }
+    // packed 32-bit integers (I32X4)
+    let List<int> ints = [insts.PADDD, insts.PSUBD, insts.PAND, insts.POR, insts.PXOR, insts.PUNPCKLDQ, insts.PUNPCKHDQ, insts.PUNPCKLQDQ,
+        insts.PUNPCKHQDQ, insts.PSLLD, insts.PSRLD, insts.PSRAD];
+    for op in ints {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sse(op, x86.X0, x86.R(x86.X1)); ref cs.add("{sn} xmm0, xmm1", ref a);
+        a = na(); ref a.sse(op, x86.X9, x86.R(x86.X15)); ref cs.add("{sn} xmm9, xmm15", ref a);
+        a = na(); ref a.sse(op, x86.X3, mms(x86.RAX, x86.R9, 8, 16)); ref cs.add("{sn} xmm3, [rax+r9*8+16]", ref a);
+    }
+    for op in [insts.PSHUFLW, insts.PSHUFHW] {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sseImm(op, x86.X0, x86.R(x86.X1), 177); ref cs.add("{sn} xmm0, xmm1, 0xb1", ref a);
+        a = na(); ref a.sseImm(op, x86.X11, x86.R(x86.X11), 177); ref cs.add("{sn} xmm11, xmm11, 0xb1", ref a);
+    }
+    for op in [insts.PSLLD_I, insts.PSRLD_I, insts.PSRAD_I] {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sseShift(op, x86.X0, 7); ref cs.add("{sn} xmm0, 7", ref a);
+        a = na(); ref a.sseShift(op, x86.X12, 31); ref cs.add("{sn} xmm12, 31", ref a);
+    }
     cs
 }
 
@@ -392,7 +411,16 @@ fn TestSIMDEncodings(ref t.T tt) {
     a = na(); ref a.sse(insts.UNPCKLPS, x86.X0, x86.R(x86.X1)); ref a.finish(); ref got.push(hexBytes(a.buf));
     a = na(); ref a.sseImm(insts.CMPPS, x86.X1, x86.R(x86.X2), 3); ref a.finish(); ref got.push(hexBytes(a.buf));
     a = na(); ref a.sse(insts.SQRTPD, x86.X3, x86.R(x86.X4)); ref a.finish(); ref got.push(hexBytes(a.buf));
-    let List<str> want = ["0f 58 c1", "66 45 0f 59 cf", "0f c6 ed 00", "66 44 0f 70 d3 ee", "0f 16 d7", "0f 14 c1", "0f c2 ca 03", "66 0f 51 dc"];
+    a = na(); ref a.sse(insts.PADDD, x86.X0, x86.R(x86.X1)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.PXOR, x86.X9, x86.R(x86.X15)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseShift(insts.PSLLD_I, x86.X12, 7); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseShift(insts.PSRLD_I, x86.X3, 25); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.PUNPCKLQDQ, x86.X2, x86.R(x86.X7)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseImm(insts.PSHUFLW, x86.X1, x86.R(x86.X2), 177); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sseImm(insts.PSHUFHW, x86.X1, x86.R(x86.X1), 177); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.sse(insts.PSRAD, x86.X5, x86.R(x86.X6)); ref a.finish(); ref got.push(hexBytes(a.buf));
+    let List<str> want = ["0f 58 c1", "66 45 0f 59 cf", "0f c6 ed 00", "66 44 0f 70 d3 ee", "0f 16 d7", "0f 14 c1", "0f c2 ca 03", "66 0f 51 dc",
+        "66 0f fe c1", "66 45 0f ef cf", "66 41 0f 72 f4 07", "66 0f 72 d3 19", "66 0f 6c d7", "f2 0f 70 ca b1", "f3 0f 70 c9 b1", "66 0f e2 ee"];
     var i = 0;
     while i < want.len() {
         if got[i] != want[i] { ref tt.errorf("case {i}: got {got[i]}, want {want[i]}"); }

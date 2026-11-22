@@ -78,6 +78,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestSIMDOps");
     ref s.add("TestSIMDOpsARM64");
     ref s.add("TestScalarize");
+    ref s.add("TestSIMDIntOps");
+    ref s.add("TestSIMDIntOpsARM64");
+    ref s.add("TestScalarizeInt");
+    ref s.add("TestSIMDCombineLanes");
     ref s.add("TestRIPAndRelocs");
     ref s.add("TestEncodings");
     ref s.add("TestBitmaskRoundTrip");
@@ -165,6 +169,10 @@ fn run(str name, ref t.T tt) : bool {
         "TestSIMDOps" => be_simd.TestSIMDOps(ref tt),
         "TestSIMDOpsARM64" => be_simd.TestSIMDOpsARM64(ref tt),
         "TestScalarize" => be_simd.TestScalarize(ref tt),
+        "TestSIMDIntOps" => be_simd.TestSIMDIntOps(ref tt),
+        "TestSIMDIntOpsARM64" => be_simd.TestSIMDIntOpsARM64(ref tt),
+        "TestScalarizeInt" => be_simd.TestScalarizeInt(ref tt),
+        "TestSIMDCombineLanes" => be_simd.TestSIMDCombineLanes(ref tt),
         "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
         "TestEncodings" => arm64_asm.TestEncodings(ref tt),
         "TestBitmaskRoundTrip" => arm64_asm.TestBitmaskRoundTrip(ref tt),
