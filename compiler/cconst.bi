@@ -37,7 +37,11 @@ fn constOf(ref checker.Checker c, int s) : int {
     }
     let v = constEval(ref c, x);
     if v < 0 {
-        ref c.errf(x, "const {name} must be a compile-time constant");
+        var hint = "";
+        if c.tr.kind[x] == ast.N_LISTLIT && t >= 0 && c.ty.kind[t] != types.T_ARRAY {
+            hint = " (a List is built at run time; a fixed array of constants is one: const [{c.tr.count(x)}]T {name} = [...])";
+        }
+        ref c.errf(x, "const {name} must be a compile-time constant{hint}");
         c.syType[s] = types.K_VOID;
         c.mod = saveMod;
         c.scope = saveScope;
@@ -115,6 +119,20 @@ fn constEval(ref checker.Checker c, int e) : int {
         for f in c.l1(e) {
             if f < 0 { return -1; }
             if constEval(ref c, f) < 0 { return -1; }
+        }
+        let v = ref c.newConst(checker.CV_AGG);
+        c.cvX[v] = e;
+        return v;
+    }
+    if k == ast.N_LISTLIT {
+        // a fixed array of constants: const NAMES = ["x", "y"]; lowered
+        // where it is used, like a struct literal (a List literal builds
+        // a heap list, so it is not a constant)
+        if e >= c.nT.len() || c.nT[e] < 0 || c.ty.kind[c.nT[e]] != types.T_ARRAY { return -1; }
+        var i = 0;
+        while i < c.tr.count(e) {
+            if constEval(ref c, c.tr.kid(e, i)) < 0 { return -1; }
+            i += 1;
         }
         let v = ref c.newConst(checker.CV_AGG);
         c.cvX[v] = e;
