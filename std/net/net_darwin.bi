@@ -30,6 +30,12 @@ const O_NONBLOCK = 4;
 const SA_FAMILY_BYTE = true;
 
 // socket options (sockopt.bi)
+// the socket calls that move data (Linux makes them with syscall: net_linux.bi)
+@cname("send") extern c fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int;
+@cname("recv") extern c fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int;
+@cname("sendto") extern c fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int;
+@cname("recvfrom") extern c fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int;
+
 @cname("if_nametoindex") extern c fn c_if_nametoindex(*u8 name) : u32;
 
 const SO_REUSEPORT = 512;

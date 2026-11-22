@@ -5,10 +5,6 @@
 @cname("listen") extern c fn c_listen(i32 fd, i32 backlog) : i32;
 @cname("accept") extern c fn c_accept(i32 fd, *u8 addr, *u32 len) : i32;
 @cname("connect") extern c fn c_connect(i32 fd, *u8 addr, u32 len) : i32;
-@cname("send") extern c fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int;
-@cname("recv") extern c fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int;
-@cname("sendto") extern c fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int;
-@cname("recvfrom") extern c fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int;
 @cname("close") extern c fn closeRaw(i32 fd) : i32;
 @cname("setsockopt") extern c fn c_setsockopt(i32 fd, i32 level, i32 name, *u8 val, u32 len) : i32;
 @cname("getaddrinfo") extern c fn c_getaddrinfo(*u8 host, *u8 port, *u8 hints, *u8 res) : i32;

@@ -55,9 +55,67 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
 }
 
 // Datagram batches (UdpSocket.recvBatch and sendBatch) go through
+// The calls that move data go through syscall(), not libc's wrappers:
+// those are thread-cancellation points, and their bookkeeping (two atomic
+// operations on the thread's cancel state around every call) took about
+// 5% of a datagram's time in a send/receive loop. Bismuth never cancels
+// threads. The numbers differ by machine, so they are looked up once.
+@cname("syscall") extern c fn rawSyscall(int nr, int a, int b, int c, int d, int e, int f) : int;
+@cname("uname") extern c fn netUname(*u8 buf) : i32;
+
+// sysNos: [0] 1 once filled, then SYS_sendto, SYS_recvfrom, SYS_sendmmsg,
+// SYS_recvmmsg for x86-64 or arm64
+fn sysNos() : *int unsafe {
+    let st = mem.cast<int>(core.static<[5]int>("net.sysnos"));
+    if core.atomicLoad(st) != 0 { return st; }
+    // struct utsname: six 65-byte fields, machine the fifth
+    var [64]int u;
+    let p = mem.cast<u8>(mem.addr(u));
+    netUname(p);
+    let m = mem.offset(p, 260);
+    if m[0] == u8(120) && m[1] == u8(56) && m[2] == u8(54) {
+        // "x86_64"
+        st[1] = 44;
+        st[2] = 45;
+        st[3] = 307;
+        st[4] = 299;
+    } else {
+        // arm64 (the generic table)
+        st[1] = 206;
+        st[2] = 207;
+        st[3] = 269;
+        st[4] = 243;
+    }
+    core.atomicStore(st, 1);
+    st
+}
+
+fn c_sendto(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, u32 len) : int unsafe {
+    rawSyscall(sysNos()[1], int(fd), core.bitcast<int>(buf), n, int(flags), core.bitcast<int>(addr), int(len))
+}
+
+fn c_recvfrom(i32 fd, *u8 buf, int n, i32 flags, *u8 addr, *u32 len) : int unsafe {
+    rawSyscall(sysNos()[2], int(fd), core.bitcast<int>(buf), n, int(flags), core.bitcast<int>(addr), core.bitcast<int>(len))
+}
+
+// send and recv are sendto and recvfrom without an address (neither
+// machine has a system call of their own)
+fn c_send(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
+    rawSyscall(sysNos()[1], int(fd), core.bitcast<int>(buf), n, int(flags), 0, 0)
+}
+
+fn c_recv(i32 fd, *u8 buf, int n, i32 flags) : int unsafe {
+    rawSyscall(sysNos()[2], int(fd), core.bitcast<int>(buf), n, int(flags), 0, 0)
+}
+
 // recvmmsg and sendmmsg: one system call for many datagrams.
-@cname("recvmmsg") extern c fn c_recvmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags, *u8 timeout) : i32;
-@cname("sendmmsg") extern c fn c_sendmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags) : i32;
+fn c_recvmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags, *u8 timeout) : i32 unsafe {
+    i32.wrap(rawSyscall(sysNos()[4], int(fd), core.bitcast<int>(msgs), int(vlen), int(flags), core.bitcast<int>(timeout), 0))
+}
+
+fn c_sendmmsg(i32 fd, *u8 msgs, u32 vlen, i32 flags) : i32 unsafe {
+    i32.wrap(rawSyscall(sysNos()[3], int(fd), core.bitcast<int>(msgs), int(vlen), int(flags), 0, 0))
+}
 
 // dgHeader fills slot k's struct mmsghdr: its name buffer (nameLen bytes
 // used, or the room for one), one iovec of n bytes over its data.
