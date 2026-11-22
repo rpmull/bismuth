@@ -866,7 +866,11 @@ fn combineBuild(ref ir.Func f, int v) : bool {
     let as = f.vArgs[v].clone();
     if as.len() != n { return false; }
     let x0 = as[0];
-    if as[1] == x0 && as[2] == x0 && as[3] == x0 && f.vOp[x0] != ir.OP_PHI {
+    var splat = f.vOp[x0] != ir.OP_PHI;
+    for a in as {
+        if a != x0 { splat = false; }
+    }
+    if splat {
         rw1(ref f, v, ir.OP_VSPLAT, 0, x0);
         return true;
     }

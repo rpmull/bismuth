@@ -197,12 +197,19 @@ fn aeadMacWith(*u8 otk, *u8 aad, int aadLen, *u8 ct, int n, *u8 tag) unsafe {
 }
 
 // aeadStart makes the first keystream for the key and nonce: the state
-// goes to s and the keystream to the 256 bytes at ks, block 0 (the
+// goes to s and the keystream to the 512 bytes at ks, block 0 (the
 // Poly1305 key) first. With SIMD registers it is blocks 0 to 3, from one
-// chachaXor4, and the data's first 192 bytes of keystream follow the key's
-// block (the number returned; 0 without); s's counter is past them.
+// chachaXor4 (0 to 7, from one chachaXor8, with chachaWide), and the
+// data's first 192 (448) bytes of keystream follow the key's block (the
+// number returned; 0 without); s's counter is past them.
 fn aeadStart(*u8 key, *u8 nonce, *u32 s, *u8 ks) : int unsafe {
     chachaInit(s, key, 0, nonce);
+    if core.simdNative() && chachaWide() {
+        core.memset(ks, 0, 512);
+        chachaXor8(s, 0, ks, ks, 1);
+        s[12] = 8;
+        return 448;
+    }
     core.memset(ks, 0, 256);
     if core.simdNative() {
         chachaXor4(s, 0, ks, ks, 1);
@@ -269,13 +276,122 @@ fn aeadStitch(*u32 s, ref Poly1305 m, *u8 src, *u8 dst, int n, int lag) : int un
     end
 }
 
+// polyState and polySet move a Poly1305's accumulator and r to and from
+// the five words chachaPoly8 takes.
+fn polyState(view Poly1305 m, *u64 p) unsafe {
+    p[0] = m.h0;
+    p[1] = m.h1;
+    p[2] = m.h2;
+    p[3] = m.r0;
+    p[4] = m.r1;
+}
+
+fn polySet(ref Poly1305 m, *u64 p) unsafe {
+    m.h0 = p[0];
+    m.h1 = p[1];
+    m.h2 = p[2];
+}
+
+// aeadSeal8 seals with chachaWide's eight-block ChaCha20, after
+// aeadStart's keystream for the first 448 bytes: then whole 512-byte
+// groups, then what is left through a buffer. The MAC runs in the
+// groups' rounds, behind the ciphertext (in group g, on the bytes before
+// the group's own, which the groups before it wrote), and in the
+// buffer's group on what it has not reached; only the last bytes' runs on
+// its own.
+fn aeadSeal8(*u32 sp, *u8 kp, ref Poly1305 m, *u8 src, int n, *u8 dst) unsafe {
+    let first = min(n, 448);
+    xorBytes(src, mem.offset(kp, 64), dst, first);
+    var [5]u64 st;
+    let stp = mem.cast<u64>(mem.addr(st));
+    polyState(m, stp);
+    var at = first;
+    var macAt = 0;
+    let groups = (n - at) >> 9;
+    if groups > 0 {
+        let ready = first >> 4;
+        macAt = 16 * chachaPoly8(sp, sp[12], mem.offset(src, at), mem.offset(dst, at), groups, stp, dst, ready + 32 * groups, ready, 60);
+        sp[12] += u32.wrap(groups * 8);
+        at += groups * 512;
+    }
+    if n - at > 64 {
+        var [64]u64 tb;
+        let tp = mem.cast<u8>(mem.addr(tb));
+        core.memset(tp, 0, 512);
+        let mn = (at - macAt) >> 4;
+        macAt += 16 * chachaPoly8(sp, sp[12], tp, tp, 1, stp, mem.offset(dst, macAt), mn, mn, mn);
+        xorBytes(mem.offset(src, at), tp, mem.offset(dst, at), n - at);
+        wipe(tp, 512);
+    } else if n > at {
+        chachaXorState(sp, mem.offset(src, at), mem.offset(dst, at), n - at);
+    }
+    polySet(ref m, stp);
+    ref m.updateRaw(mem.offset(dst, macAt), n - macAt);
+}
+
+// aeadOpen8 is aeadSeal8's opening, which writes the tag it computes to
+// tag and dst's plaintext only when the tag at src + n matches. The MAC
+// reads the ciphertext, ahead of the groups that overwrite it: 60 blocks
+// (960 bytes) a group, from byte 0, stays past the bytes each group's
+// predecessors overwrote (from byte 448 on); the buffer's group takes the
+// rest. The tag is checked before the first 448 bytes and the last are
+// decrypted; a wrong one re-encrypts the groups (dst holds the ciphertext
+// again, never unchecked plaintext).
+fn aeadOpen8(*u32 sp, *u8 kp, ref Poly1305 m, *u8 src, int n, *u8 dst, int aadLen, *u8 tag) : bool unsafe {
+    let first = min(n, 448);
+    var [5]u64 st;
+    let stp = mem.cast<u64>(mem.addr(st));
+    polyState(m, stp);
+    let all = n >> 4;
+    var at = first;
+    var macAt = 0;
+    let groups = (n - at) >> 9;
+    if groups > 0 {
+        macAt = 16 * chachaPoly8(sp, sp[12], mem.offset(src, at), mem.offset(dst, at), groups, stp, src, all, all, 60);
+        sp[12] += u32.wrap(groups * 8);
+        at += groups * 512;
+    }
+    var [64]u64 tb;
+    let tp = mem.cast<u8>(mem.addr(tb));
+    let buffered = n - at > 64;
+    if buffered {
+        core.memset(tp, 0, 512);
+        let mn = all - macAt / 16;
+        macAt += 16 * chachaPoly8(sp, sp[12], tp, tp, 1, stp, mem.offset(src, macAt), mn, mn, mn);
+    }
+    polySet(ref m, stp);
+    ref m.updateRaw(mem.offset(src, macAt), n - macAt);
+    aeadMacFinish(ref m, aadLen, n, tag);
+    let ok = ctEqualRaw(tag, mem.offset(src, n), AEAD_TAG);
+    if ok {
+        if buffered {
+            xorBytes(mem.offset(src, at), tp, mem.offset(dst, at), n - at);
+        } else if n > at {
+            chachaXorState(sp, mem.offset(src, at), mem.offset(dst, at), n - at);
+        }
+        xorBytes(src, mem.offset(kp, 64), dst, first);
+    } else if groups > 0 {
+        sp[12] = 8;
+        chachaXorState(sp, mem.offset(dst, 448), mem.offset(dst, 448), at - 448);
+    }
+    if buffered { wipe(tp, 512); }
+    ok
+}
+
 fn aeadSeal(*u8 key, *u8 nonce, *u8 src, int n, *u8 aad, int aadLen, *u8 dst) unsafe {
     var [16]u32 st;
-    var [32]u64 ksb;
+    var [64]u64 ksb;
     let sp = mem.cast<u32>(mem.addr(st));
     let kp = mem.cast<u8>(mem.addr(ksb));
     let pre = aeadStart(key, nonce, sp, kp);
     var m = aeadMacStart(kp, aad, aadLen);
+    if pre == 448 {
+        aeadSeal8(sp, kp, ref m, src, n, dst);
+        aeadMacFinish(ref m, aadLen, n, mem.offset(dst, n));
+        wipe(kp, 512);
+        wipe(mem.cast<u8>(sp), 64);
+        return;
+    }
     var at = 0;
     if pre > 0 && n >= 192 + 256 {
         // SIMD: the first 192 bytes from aeadStart's keystream, then the
@@ -297,7 +413,7 @@ fn aeadOpen(*u8 key, *u8 nonce, *u8 src, int n, *u8 aad, int aadLen, *u8 dst) : 
     if n < AEAD_TAG { return false; }
     let m = n - AEAD_TAG;
     var [16]u32 st;
-    var [32]u64 ksb;
+    var [64]u64 ksb;
     let sp = mem.cast<u32>(mem.addr(st));
     let kp = mem.cast<u8>(mem.addr(ksb));
     let pre = aeadStart(key, nonce, sp, kp);
@@ -305,6 +421,12 @@ fn aeadOpen(*u8 key, *u8 nonce, *u8 src, int n, *u8 aad, int aadLen, *u8 dst) : 
     var [16]u8 tag;
     let tp = mem.cast<u8>(mem.addr(tag));
     var ok = false;
+    if pre == 448 {
+        ok = aeadOpen8(sp, kp, ref mac, src, m, dst, aadLen, tp);
+        wipe(kp, 512);
+        wipe(mem.cast<u8>(sp), 64);
+        return ok;
+    }
     if pre > 0 && m >= 192 + 256 {
         // SIMD: the stitched chunks decrypt as their MAC runs; the tag is
         // checked before the rest decrypts, and a wrong one re-encrypts

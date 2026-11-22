@@ -109,6 +109,13 @@ impl ConstPool {
         pushLE(ref b, hi, 8);
         ref self.add(b, 16, "16:{lo}:{hi}")
     }
+
+    // add256 adds 32 bytes, the little-endian words a, b, c, d.
+    fn add256(ref self, int a, int b, int c, int d) : int {
+        var bs = List<u8>();
+        for x in [a, b, c, d] { pushLE(ref bs, x, 8); }
+        ref self.add(bs, 32, "32:{a}:{b}:{c}:{d}")
+    }
 }
 
 fn pushLE(ref List<u8> b, int x, int n) {
@@ -383,9 +390,10 @@ fn movePoolOp(ref mir.Opnd o, view ConstPool from, view List<str> keys, ref Cons
     if o.sym != POOL_SYM { return; }
     let key = if o.disp >= 0 && o.disp < keys.len() { keys[o.disp] } else { "" };
     if key == "" { panic("backend: pool offset {o.disp} has no constant"); }
-    // the key is size:lo:hi (ConstPool.add32/add64/add128)
+    // the key is size:lo:hi (ConstPool.add32/add64/add128; add256's has
+    // four words)
     var size = 16;
-    if key.startsWith("4:") { size = 4; } else if key.startsWith("8:") { size = 8; }
+    if key.startsWith("4:") { size = 4; } else if key.startsWith("8:") { size = 8; } else if key.startsWith("32:") { size = 32; }
     var bytes = List<u8>();
     var j = 0;
     while j < size {
@@ -527,10 +535,17 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         }
     }
     if ms.fb.pool.data.len() > 0 {
-        while ro.data.len() % 16 != 0 { ref ro.data.push(u8(0)); }
+        // 16-byte aligned, or 32 for a ymm constant (ConstPool.add256)
+        var pa = 16;
+        var i = 0;
+        while i < ms.fb.pool.idx.keys.len() {
+            if ms.fb.pool.idx.used[i] && ms.fb.pool.idx.keys[i].startsWith("32:") { pa = 32; }
+            i += 1;
+        }
+        while ro.data.len() % pa != 0 { ref ro.data.push(u8(0)); }
         ref p.addSymbol(POOL_SYM, elf.RODATA, ro.data.len(), ms.fb.pool.data.len(), false, false);
         for b in ms.fb.pool.data { ref ro.data.push(b); }
-        if ro.align < 16 { ro.align = 16; }
+        if ro.align < pa { ro.align = pa; }
     }
     p.rodata = ro.data;
     p.rodataAlign = ro.align;

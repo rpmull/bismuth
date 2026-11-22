@@ -263,10 +263,11 @@ fn analyze(ref FB fb, view ir.Func f) {
 // in 1..n-1 and n the width of v's 32- or 64-bit type, where the Or is the
 // only user of both shifts. It returns x (-1 for no match); rotateCount
 // gives the right-rotate count n-k. Of I32X4 lanes it matches the rotate
-// by 16 only (two word shuffles; SSE2 has no other rotate).
+// by 16 only (two word shuffles; SSE2 has no other rotate), of I32X8 lanes
+// the rotates by whole bytes (vpshufb).
 fn rotateOf(view FB fb, view ir.Func f, int v) : int {
     let t = f.vType[v];
-    if f.vOp[v] != ir.OP_OR || (t != ir.I32 && t != ir.I64 && t != ir.I32X4) { return -1; }
+    if f.vOp[v] != ir.OP_OR || (t != ir.I32 && t != ir.I64 && t != ir.I32X4 && t != ir.I32X8) { return -1; }
     var l = f.vArgs[v][0];
     var r = f.vArgs[v][1];
     if f.vOp[l] == ir.OP_LSHR {
@@ -280,7 +281,8 @@ fn rotateOf(view FB fb, view ir.Func f, int v) : int {
     let kr = f.vArgs[r][1];
     if f.vOp[kl] != ir.OP_CONST || f.vOp[kr] != ir.OP_CONST { return -1; }
     if t == ir.I32X4 && (f.constInt(kl) != 16 || f.constInt(kr) != 16) { return -1; }
-    let n = if t == ir.I32X4 { 32 } else { ir.bits(t) };
+    if t == ir.I32X8 && f.constInt(kl) % 8 != 0 { return -1; }
+    let n = if ir.isIntVec(t) { 32 } else { ir.bits(t) };
     if f.vAuxInt[kl] <= 0 || f.vAuxInt[kr] <= 0 || f.vAuxInt[kl] + f.vAuxInt[kr] != n { return -1; }
     f.vArgs[l][0]
 }
@@ -605,6 +607,7 @@ fn emit2(ref FB fb, int op, int sz, view mir.Opnd a, view mir.Opnd b) { emit(ref
 fn classOf(int t) : int { if ir.isFP(t) { mir.CLS_XMM } else { mir.CLS_GPR } }
 
 fn newReg(ref FB fb, int t) : int {
+    if t == ir.I32X8 { return ref fb.mf.newYmm(); }
     if ir.isVec(t) { return ref fb.mf.newWide(); }
     ref fb.mf.newVreg(classOf(t))
 }
@@ -1043,6 +1046,11 @@ fn setcc(ref FB fb, int r, view mir.Cond ce) {
 
 fn build(ref FB fb, view ir.Func f) {
     analyze(ref fb, f);
+    for b in fb.order {
+        for v in f.bValues[b] {
+            if f.vType[v] == ir.I32X8 { fb.mf.avx = true; }
+        }
+    }
     // Allocas get frame slots.
     for v in f.bValues[f.entry()] {
         if f.vOp[v] == ir.OP_ALLOCA {
@@ -1141,6 +1149,8 @@ fn value(ref FB fb, view ir.Func f, int v) {
         let d = def(ref fb, f, v);
         let s = reg(ref fb, f, f.vArgs[v][0]);
         copy(ref fb, d, s);
+    } else if f.vType[v] == ir.I32X8 && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
+        genVecInt8(ref fb, f, v);
     } else if ir.isIntVec(f.vType[v]) && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
         genVecInt(ref fb, f, v);
     } else if fb.mulPair[v] >= 0 {
@@ -1153,8 +1163,12 @@ fn value(ref FB fb, view ir.Func f, int v) {
         genDiv(ref fb, f, v);
     } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
         if ir.isVec(f.vType[v]) { genVecArith(ref fb, f, v); } else { genFloat(ref fb, f, v); }
+    } else if op >= ir.OP_VBUILD && op <= ir.OP_VEXTRACT && (f.vType[v] == ir.I32X8 || (op == ir.OP_VEXTRACT && f.vType[f.vArgs[v][0]] == ir.I32X8)) {
+        genVec8(ref fb, f, v);
     } else if op >= ir.OP_VBUILD && op <= ir.OP_VEXTRACT {
         genVec(ref fb, f, v);
+    } else if op == ir.OP_CPUID {
+        genCpuid(ref fb, f, v);
     } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
         let d = def(ref fb, f, v);
         let c = emitCmp(ref fb, f, v);
@@ -2250,6 +2264,201 @@ fn genVec(ref FB fb, view ir.Func f, int v) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// AVX2: I32X8 vectors in ymm registers
+
+// vex emits VEX op (insts.VPADDD...) of length sz: d = s1 op c, or d = op
+// c for a VEX_UNARY op (s1 NOREG).
+fn vex(ref FB fb, int op, int sz, int d, int s1, view mir.Opnd c, int imm) {
+    var ins = mir.mk(mir.M_VEX, sz, mir.regOp(d), if s1 == mir.NOREG { mir.noOp() } else { mir.regOp(s1) });
+    ins.sse = op;
+    ins.c = c;
+    ins.imm = imm;
+    emit(ref fb, ins);
+}
+
+// pool256 is a 32-byte pool constant: the I32X8 lanes ls.
+fn pool256(ref FB fb, view List<int> ls) : mir.Opnd {
+    var w = List<int>();
+    var k = 0;
+    while k < 4 {
+        ref w.push((ls[2 * k] & 4294967295) | ((ls[2 * k + 1] & 4294967295) << 32));
+        k += 1;
+    }
+    mir.symOp(backend.POOL_SYM, ref fb.pool.add256(w[0], w[1], w[2], w[3]))
+}
+
+// genVecInt8 emits a lane-wise op on an I32X8 (vpaddd, vpsubd, vpand, vpor,
+// vpxor; vpslld, vpsrld and vpsrad by an imm8 or by a count register), a
+// rotate by whole bytes (vpshufb) or a VShuffle (vpunpck*, vperm2i128).
+fn genVecInt8(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_OR {
+        let x = rotateOf(fb, f, v);
+        if x >= 0 {
+            // rotate left by 8m bits: byte i of each lane takes byte i - m
+            let m = (32 - rotateCount(f, v)) / 8;
+            var ls = List<int>();
+            var k = 0;
+            while k < 8 {
+                let base = 4 * (k & 3);
+                var w = 0;
+                var i = 0;
+                while i < 4 {
+                    w = w | ((base + ((i - m + 4) & 3)) << (8 * i));
+                    i += 1;
+                }
+                ref ls.push(w);
+                k += 1;
+            }
+            let rx = reg(ref fb, f, x);
+            vex(ref fb, insts.VPSHUFB, 32, d, rx, pool256(ref fb, ls), 0);
+            return;
+        }
+    }
+    let ra = reg(ref fb, f, f.vArgs[v][0]);
+    if op >= ir.OP_SHL && op <= ir.OP_ASHR {
+        let amt = f.vArgs[v][1];
+        if f.vOp[amt] == ir.OP_CONST {
+            let n = f.constInt(amt) & 31;
+            if n == 0 {
+                copy(ref fb, d, ra);
+                return;
+            }
+            let sop = if op == ir.OP_SHL { insts.VPSLLD_I } else if op == ir.OP_LSHR { insts.VPSRLD_I } else { insts.VPSRAD_I };
+            vex(ref fb, sop, 32, d, mir.NOREG, mir.regOp(ra), n);
+            return;
+        }
+        let g = ref fb.mf.newVreg(mir.CLS_GPR);
+        valueInto(ref fb, f, g, amt);
+        alu(ref fb, insts.AND, 4, g, mir.immOp(31));
+        let cnt = ref fb.mf.newWide();
+        vex(ref fb, insts.VMOVD, 16, cnt, mir.NOREG, mir.regOp(g), 0);
+        let sop = if op == ir.OP_SHL { insts.VPSLLD } else if op == ir.OP_LSHR { insts.VPSRLD } else { insts.VPSRAD };
+        vex(ref fb, sop, 32, d, ra, mir.regOp(cnt), 0);
+        return;
+    }
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    var sop = 0;
+    var imm = 0;
+    if op == ir.OP_ADD {
+        sop = insts.VPADDD;
+    } else if op == ir.OP_SUB {
+        sop = insts.VPSUBD;
+    } else if op == ir.OP_AND {
+        sop = insts.VPAND;
+    } else if op == ir.OP_OR {
+        sop = insts.VPOR;
+    } else if op == ir.OP_XOR {
+        sop = insts.VPXOR;
+    } else {
+        let m = f.vAuxInt[v];
+        if m == ir.SHUF_ZIPLO {
+            sop = insts.VPUNPCKLDQ;
+        } else if m == ir.SHUF_ZIPHI {
+            sop = insts.VPUNPCKHDQ;
+        } else if m == ir.SHUF_LO64 {
+            sop = insts.VPUNPCKLQDQ;
+        } else if m == ir.SHUF_HI64 {
+            sop = insts.VPUNPCKHQDQ;
+        } else if m == ir.SHUF_LO128 {
+            sop = insts.VPERM2I128;
+            imm = 32;
+        } else if m == ir.SHUF_HI128 {
+            sop = insts.VPERM2I128;
+            imm = 49;
+        } else {
+            panic("{f.name}: v{v}: VShuffle mask {m}");
+        }
+    }
+    vex(ref fb, sop, 32, d, ra, mir.regOp(rb), imm);
+}
+
+// genVec8 emits VBuild, VSplat and VExtract of I32X8s: vpextrd (after
+// vextracti128 for the high half), vpbroadcastd for a splat, the pool for
+// constants, and vmovd, vpinsrd and vinserti128 for a build.
+fn genVec8(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_VEXTRACT {
+        var rs = reg(ref fb, f, f.vArgs[v][0]);
+        let k = f.vAuxInt[v];
+        if k >= 4 {
+            let hi = ref fb.mf.newWide();
+            vex(ref fb, insts.VEXTRACTI128, 32, hi, mir.NOREG, mir.regOp(rs), 1);
+            rs = hi;
+        }
+        vex(ref fb, insts.VPEXTRD, 16, d, mir.NOREG, mir.regOp(rs), k & 3);
+        return;
+    }
+    var consts = true;
+    for x in f.vArgs[v] {
+        if f.vOp[x] != ir.OP_CONST { consts = false; }
+    }
+    if consts {
+        var ls = List<int>();
+        var nz = false;
+        var k = 0;
+        while k < 8 {
+            let x = f.constInt(f.vArgs[v][if op == ir.OP_VSPLAT { 0 } else { k }]);
+            if x & 4294967295 != 0 { nz = true; }
+            ref ls.push(x);
+            k += 1;
+        }
+        if nz { emit2(ref fb, mir.M_MOV, 32, mir.regOp(d), pool256(ref fb, ls)); } else { emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(d))); }
+        return;
+    }
+    if op == ir.OP_VSPLAT {
+        let g = reg(ref fb, f, f.vArgs[v][0]);
+        let x = ref fb.mf.newWide();
+        vex(ref fb, insts.VMOVD, 16, x, mir.NOREG, mir.regOp(g), 0);
+        vex(ref fb, insts.VPBROADCASTD, 32, d, mir.NOREG, mir.regOp(x), 0);
+        return;
+    }
+    // each half: lane 0 by vmovd, the others inserted; then the halves joined
+    var halves = List<int>();
+    var hk = 0;
+    while hk < 2 {
+        let x = ref fb.mf.newWide();
+        var k = 0;
+        while k < 4 {
+            let g = reg(ref fb, f, f.vArgs[v][4 * hk + k]);
+            if k == 0 { vex(ref fb, insts.VMOVD, 16, x, mir.NOREG, mir.regOp(g), 0); } else { vex(ref fb, insts.VPINSRD, 16, x, x, mir.regOp(g), k); }
+            k += 1;
+        }
+        ref halves.push(x);
+        hk += 1;
+    }
+    vex(ref fb, insts.VINSERTI128, 32, d, halves[0], mir.regOp(halves[1]), 1);
+}
+
+// genCpuid emits cpuid (leaf in eax, subleaf in ecx) or xgetbv (register
+// in ecx) and takes the register v names.
+fn genCpuid(ref FB fb, view ir.Func f, int v) {
+    let d = def(ref fb, f, v);
+    let k = f.vAuxInt[v];
+    if k == 4 {
+        valueInto(ref fb, f, mir.R_RCX, f.vArgs[v][0]);
+        var ins = mir.mk0(mir.M_XGETBV, 0);
+        ref ins.uses.push(mir.R_RCX);
+        ref ins.defs.push(mir.R_RAX);
+        ref ins.defs.push(mir.R_RDX);
+        emit(ref fb, ins);
+        copy(ref fb, d, mir.R_RAX);
+        return;
+    }
+    valueInto(ref fb, f, mir.R_RAX, f.vArgs[v][0]);
+    valueInto(ref fb, f, mir.R_RCX, f.vArgs[v][1]);
+    var ins = mir.mk0(mir.M_CPUID, 0);
+    ref ins.uses.push(mir.R_RAX);
+    ref ins.uses.push(mir.R_RCX);
+    for r in [mir.R_RAX, x86.RBX, mir.R_RCX, mir.R_RDX] { ref ins.defs.push(r); }
+    emit(ref fb, ins);
+    let regs = [mir.R_RAX, x86.RBX, mir.R_RCX, mir.R_RDX];
+    copy(ref fb, d, regs[k]);
+}
+
 fn cmovIns(int cc, int sz, view mir.Opnd a, view mir.Opnd b) : mir.Inst {
     var ins = mir.mk(mir.M_CMOV, sz, a, b);
     ins.cc = cc;
@@ -2261,6 +2470,26 @@ fn genSelect(ref FB fb, view ir.Func f, int v) {
     let a = f.vArgs[v][1];
     let b = f.vArgs[v][2];
     let d = def(ref fb, f, v);
+    if f.vType[v] == ir.I32X8 {
+        // mask = cond ? ~0 : 0 in every lane; d = (a & mask) | (b & ~mask)
+        let ra = reg(ref fb, f, a);
+        let rb = reg(ref fb, f, b);
+        let g = ref fb.mf.newVreg(mir.CLS_GPR);
+        let ce = cond(ref fb, f, c);
+        setcc(ref fb, g, ce);
+        emit(ref fb, movzx(1, mir.regOp(g), mir.regOp(g)));
+        emit(ref fb, unaryIns(insts.NEG, 4, mir.regOp(g), mir.noOp()));
+        let x = ref fb.mf.newWide();
+        vex(ref fb, insts.VMOVD, 16, x, mir.NOREG, mir.regOp(g), 0);
+        let m = ref fb.mf.newYmm();
+        vex(ref fb, insts.VPBROADCASTD, 32, m, mir.NOREG, mir.regOp(x), 0);
+        let t1 = ref fb.mf.newYmm();
+        vex(ref fb, insts.VPAND, 32, t1, ra, mir.regOp(m), 0);
+        let t2 = ref fb.mf.newYmm();
+        vex(ref fb, insts.VPANDN, 32, t2, m, mir.regOp(rb), 0);
+        vex(ref fb, insts.VPOR, 32, d, t1, mir.regOp(t2), 0);
+        return;
+    }
     if ir.isFP(f.vType[v]) {
         // mask = cond ? ~0 : 0; d = (a & mask) | (b & ~mask)
         let vec = ir.isVec(f.vType[v]);

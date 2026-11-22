@@ -235,11 +235,20 @@ const M_UD2 = 27;
 // source (shufps, cmpps), M_SSEIDEF's is only written (pshufd)
 const M_SSEI = 28;
 const M_SSEIDEF = 29;
+// a VEX-encoded (AVX, AVX2) operation, insts.vex's op in sse, of length sz
+// (16 or 32 bytes): a = b op c, or a = op c (VEX_UNARY, b unused), with
+// imm for the ops that take an imm8; a is only written, c may be memory
+// (but for the VEX_EXT shifts)
+const M_VEX = 30;
+// cpuid (uses rax, rcx; defines rax, rbx, rcx, rdx) and xgetbv (uses rcx;
+// defines rax, rdx)
+const M_CPUID = 31;
+const M_XGETBV = 32;
 
 fn mopName(int op) : str {
     let names = ["copy", "mov", "zero", "movzx", "movsx", "lea", "alu", "test", "imul2", "imul3",
         "shift", "unary", "cqo", "setcc", "cmov", "sse", "ssedef", "cmps", "cvtsi2s", "cvtts2si", "call",
-        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef"];
+        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef", "vex", "cpuid", "xgetbv"];
     names[op]
 }
 
@@ -284,11 +293,12 @@ fn mk1(int op, int sz, view Opnd a) : Inst { mk(op, sz, a, noOp()) }
 fn instString(view Inst ins) : str {
     if ins.op >= arm64_mir.MA_FIRST { return arm64_mir.a64String(ins); }
     var s = mopName(ins.op);
-    if ins.op == M_ALU { s = insts.aluName(ins.sub); } else if ins.op == M_SSE || ins.op == M_SSEDEF || ins.op == M_SSEI || ins.op == M_SSEIDEF { s = insts.sseName(ins.sse); } else if ins.op == M_SETCC || ins.op == M_CMOV { s = "{s}{x86.condString(ins.cc)}"; }
+    if ins.op == M_ALU { s = insts.aluName(ins.sub); } else if ins.op == M_VEX { s = insts.vexName(ins.sse); } else if ins.op == M_SSE || ins.op == M_SSEDEF || ins.op == M_SSEI || ins.op == M_SSEIDEF { s = insts.sseName(ins.sse); } else if ins.op == M_SETCC || ins.op == M_CMOV { s = "{s}{x86.condString(ins.cc)}"; }
     s = "{s}.{ins.sz}";
     if ins.a.kind != O_NONE { s = "{s} {opndString(ins.a)}"; }
     if ins.b.kind != O_NONE { s = "{s}, {opndString(ins.b)}"; }
-    if ins.op == M_IMUL3 || ins.op == M_CMPS || ins.op == M_SSEI || ins.op == M_SSEIDEF { s = "{s}, {ins.imm}"; }
+    if ins.op == M_VEX && ins.c.kind != O_NONE { s = "{s}, {opndString(ins.c)}"; }
+    if ins.op == M_IMUL3 || ins.op == M_CMPS || ins.op == M_SSEI || ins.op == M_SSEIDEF || (ins.op == M_VEX && ins.sse & insts.VEX_IMM8 != 0) { s = "{s}, {ins.imm}"; }
     if ins.op == M_CALL {
         if ins.callDirect { s = "{s} L{ins.callLabel}"; } else if ins.callSym != "" { s = "{s} {ins.callSym}"; }
     }
@@ -307,7 +317,7 @@ const ROLE_USEDEF = 3;
 fn roles(view Inst ins) : int {
     let op = ins.op;
     if op >= arm64_mir.MA_FIRST { return arm64_mir.a64Roles(ins); }
-    if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_SSEIDEF || op == M_CVTSI2S || op == M_CVTTS2SI {
+    if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_SSEIDEF || op == M_CVTSI2S || op == M_CVTTS2SI || op == M_VEX {
         return ROLE_DEF * 4 + ROLE_USE;
     }
     if op == M_ALU {
@@ -508,8 +518,14 @@ struct MFunc {
     List<MBlock> bl;
     List<int> cls;
     List<bool> noSpill;
-    // wide: the register holds a vector (spilled to a 16-byte slot)
+    // wide: the register holds a vector (spilled to a 16-byte slot; ymm: a
+    // 32-byte one, an AVX2 I32X8)
     List<bool> wide;
+    List<bool> ymm;
+    // avx: the function has ymm values, so its vector copies and zeroings
+    // are VEX-encoded (they keep or clear the whole ymm register) and it
+    // runs vzeroupper before calls and returns
+    bool avx;
     List<int> slotSize;
     List<int> slotAlign;
     List<int> slotOff;
@@ -528,7 +544,7 @@ struct MFunc {
 
 fn newMfunc(str name, bool arm64) : MFunc {
     var mf = MFunc {
-        name: name, blocks: List<int>(), bl: List<MBlock>(), cls: List<int>(), noSpill: List<bool>(), wide: List<bool>(),
+        name: name, blocks: List<int>(), bl: List<MBlock>(), cls: List<int>(), noSpill: List<bool>(), wide: List<bool>(), ymm: List<bool>(), avx: false,
         slotSize: List<int>(), slotAlign: List<int>(), slotOff: List<int>(), outArg: 0, hasCall: false, raRounds: 0,
         winCallee: false, arm64: arm64, sp: R_RSP, nextInst: 0, trackSpills: false, spill: util.IntMap.new(),
     };
@@ -540,6 +556,7 @@ fn newMfunc(str name, bool arm64) : MFunc {
         ref mf.cls.push(c);
         ref mf.noSpill.push(true);
         ref mf.wide.push(false);
+        ref mf.ymm.push(false);
         i += 1;
     }
     mf
@@ -551,6 +568,7 @@ impl MFunc {
         ref self.cls.push(c);
         ref self.noSpill.push(false);
         ref self.wide.push(false);
+        ref self.ymm.push(false);
         r
     }
 
@@ -561,10 +579,19 @@ impl MFunc {
         r
     }
 
+    // newYmm makes an XMM register that holds a 32-byte vector (a ymm
+    // register).
+    fn newYmm(ref self) : int {
+        let r = ref self.newWide();
+        self.ymm[r] = true;
+        r
+    }
+
     // newLike makes a register of r's class and width.
     fn newLike(ref self, int r) : int {
         let n = ref self.newVreg(self.cls[r]);
         self.wide[n] = self.wide[r];
+        self.ymm[n] = self.ymm[r];
         n
     }
 

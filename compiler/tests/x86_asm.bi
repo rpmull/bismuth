@@ -428,6 +428,47 @@ fn TestSIMDEncodings(ref t.T tt) {
     }
 }
 
+// TestVEXEncodings: the AVX2 instructions of I32X8 code (insts.vex), as GNU
+// as encodes them (vmovaps from a high register in the load form, where as
+// picks the store form), vzeroupper, cpuid and xgetbv.
+fn TestVEXEncodings(ref t.T tt) {
+    var got = List<str>();
+    let rsp64 = x86.M(x86.baseDisp(x86.RSP, 64));
+    let idx = x86.M(x86.Mem { base: x86.RAX, index: x86.R12, scale: 4, disp: 8, sym: "", got: false, label: x86.NOLABEL });
+    var a = na(); ref a.vex(insts.VPADDD, 32, x86.X0, x86.X1, x86.R(x86.X2), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPXOR, 32, x86.X9, x86.X10, x86.R(x86.X15), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPSLLD_I, 32, x86.X12, 0, x86.R(x86.X3), 7); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPSRLD_I, 32, x86.X1, 0, x86.R(x86.X11), 25); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPSHUFB, 32, x86.X2, x86.X3, rsp64, 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPERM2I128, 32, x86.X4, x86.X5, x86.R(x86.X6), 49); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPBROADCASTD, 32, x86.X7, 0, x86.R(x86.X8), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VMOVD, 16, x86.X9, 0, x86.R(x86.RAX), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VMOVDQU, 32, x86.X10, 0, idx, 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VMOVDQU_ST, 32, x86.X14, 0, x86.M(x86.baseDisp(x86.RSP, 32)), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VMOVAPS, 32, x86.X1, 0, x86.R(x86.X13), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPXOR, 16, x86.X3, x86.X3, x86.R(x86.X3), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPUNPCKLQDQ, 32, x86.X0, x86.X8, x86.R(x86.X9), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPSLLD, 32, x86.X2, x86.X3, x86.R(x86.X4), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPANDN, 32, x86.X1, x86.X2, x86.R(x86.X3), 0); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPSRAD_I, 32, x86.X5, 0, x86.R(x86.X5), 31); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vzeroupper(); ref a.cpuid(); ref a.xgetbv(); ref a.finish(); ref got.push(hexBytes(a.buf));
+    // VEX_STORE: the register first, the r/m destination second
+    a = na(); ref a.vex(insts.VPEXTRD, 16, x86.X3, 0, x86.R(x86.R9), 2); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPEXTRD, 16, x86.X12, 0, x86.R(x86.RAX), 1); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VEXTRACTI128, 32, x86.X14, 0, x86.R(x86.X1), 1); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VPINSRD, 16, x86.X2, x86.X2, x86.R(x86.R10), 3); ref a.finish(); ref got.push(hexBytes(a.buf));
+    a = na(); ref a.vex(insts.VINSERTI128, 32, x86.X5, x86.X6, x86.R(x86.X9), 1); ref a.finish(); ref got.push(hexBytes(a.buf));
+    let List<str> want = ["c5 f5 fe c2", "c4 41 2d ef cf", "c5 9d 72 f3 07", "c4 c1 75 72 d3 19", "c4 e2 65 00 54 24 40", "c4 e3 55 46 e6 31",
+        "c4 c2 7d 58 f8", "c5 79 6e c8", "c4 21 7e 6f 54 a0 08", "c5 7e 7f 74 24 20", "c4 c1 7c 28 cd", "c5 e1 ef db", "c4 c1 3d 6c c1",
+        "c5 e5 f2 d4", "c5 ed df cb", "c5 d5 72 e5 1f", "c5 f8 77 0f a2 0f 01 d0", "c4 c3 79 16 d9 02", "c4 63 79 16 e0 01",
+        "c4 63 7d 39 f1 01", "c4 c3 69 22 d2 03", "c4 c3 4d 38 e9 01"];
+    var i = 0;
+    while i < want.len() {
+        if got[i] != want[i] { ref tt.errorf("case {i}: got {got[i]}, want {want[i]}"); }
+        i += 1;
+    }
+}
+
 fn TestJumpRelaxation(ref t.T tt) {
     if !haveGNUAs() {
         ref tt.skip("GNU as for x86-64 not available (the host's as targets its own CPU)");

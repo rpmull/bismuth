@@ -173,11 +173,36 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
     var sz = ins.sz;
     let o = ins.op;
     if o == mir.M_COPY {
-        if isXMM(ins.a) { ref a.movaps(preg(mf, ins.a.reg), op(e, mf, ins.b)); } else { ref a.mov(8, op(e, mf, ins.a), op(e, mf, ins.b)); }
+        if isXMM(ins.a) && mf.avx {
+            // the whole ymm register, whatever it holds
+            ref a.vex(insts.VMOVAPS, 32, preg(mf, ins.a.reg), 0, op(e, mf, ins.b), 0);
+        } else if isXMM(ins.a) {
+            ref a.movaps(preg(mf, ins.a.reg), op(e, mf, ins.b));
+        } else {
+            ref a.mov(8, op(e, mf, ins.a), op(e, mf, ins.b));
+        }
     } else if o == mir.M_MOV {
         emitMov(e, ref a, mf, ins);
     } else if o == mir.M_ZERO {
-        if isXMM(ins.a) { ref a.sse(insts.XORPS, preg(mf, ins.a.reg), op(e, mf, ins.a)); } else { ref a.alu(insts.XOR, 4, op(e, mf, ins.a), op(e, mf, ins.a)); }
+        if isXMM(ins.a) && mf.avx {
+            // vpxor clears the upper half too
+            let d = preg(mf, ins.a.reg);
+            ref a.vex(insts.VPXOR, 16, d, d, x86.R(d), 0);
+        } else if isXMM(ins.a) {
+            ref a.sse(insts.XORPS, preg(mf, ins.a.reg), op(e, mf, ins.a));
+        } else {
+            ref a.alu(insts.XOR, 4, op(e, mf, ins.a), op(e, mf, ins.a));
+        }
+    } else if o == mir.M_VEX && ins.sse & insts.VEX_STORE != 0 {
+        // ModRM.reg is the source (c), r/m the destination (a)
+        ref a.vex(ins.sse, sz, preg(mf, ins.c.reg), 0, x86.R(preg(mf, ins.a.reg)), ins.imm);
+    } else if o == mir.M_VEX {
+        let s1 = if ins.b.kind == mir.O_REG { preg(mf, ins.b.reg) } else { 0 };
+        ref a.vex(ins.sse, sz, preg(mf, ins.a.reg), s1, op(e, mf, ins.c), ins.imm);
+    } else if o == mir.M_CPUID {
+        ref a.cpuid();
+    } else if o == mir.M_XGETBV {
+        ref a.xgetbv();
     } else if o == mir.M_MOVZX {
         var dsz = sz;
         if dsz < 4 { dsz = 4; }
@@ -241,6 +266,7 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
     } else if o == mir.M_CVTTS2SI {
         ref a.cvtts2si(ins.sz2 == 8, sz, preg(mf, ins.a.reg), op(e, mf, ins.b));
     } else if o == mir.M_CALL {
+        if mf.avx { ref a.vzeroupper(); }
         if ins.callDirect {
             ref a.callLabel(ins.callLabel);
         } else if ins.callSym != "" {
@@ -271,6 +297,28 @@ fn emitMov(view Emitter e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) 
     var sz = ins.sz;
     let da = ins.a;
     let sb = ins.b;
+    if sz == 32 {
+        // a ymm vector (AVX2): vmovdqu to or from memory, vmovaps between
+        // registers
+        if da.kind == mir.O_MEM {
+            ref a.vex(insts.VMOVDQU_ST, 32, preg(mf, sb.reg), 0, op(e, mf, da), 0);
+        } else if sb.kind == mir.O_MEM {
+            ref a.vex(insts.VMOVDQU, 32, preg(mf, da.reg), 0, op(e, mf, sb), 0);
+        } else {
+            ref a.vex(insts.VMOVAPS, 32, preg(mf, da.reg), 0, op(e, mf, sb), 0);
+        }
+        return;
+    }
+    if sz == 16 && mf.avx && (isXMM(da) || isXMM(sb)) && (da.kind == mir.O_MEM || sb.kind == mir.O_MEM) {
+        // 16 bytes (an inline copy, a spill) in a function with ymm values:
+        // VEX, which an SSE instruction after AVX ones there would cost
+        if da.kind == mir.O_MEM {
+            ref a.vex(insts.VMOVUPS_ST, 16, preg(mf, sb.reg), 0, op(e, mf, da), 0);
+        } else {
+            ref a.vex(insts.VMOVUPS, 16, preg(mf, da.reg), 0, op(e, mf, sb), 0);
+        }
+        return;
+    }
     if da.kind == mir.O_REG && isXMM(da) {
         let x = preg(mf, da.reg);
         if sb.kind == mir.O_MEM {
@@ -379,6 +427,7 @@ fn dupOK(view mir.MBlock h) : bool {
 }
 
 fn epilogue(ref Emitter e, ref asm.Asm a, view mir.MFunc mf) {
+    if mf.avx { ref a.vzeroupper(); }
     var i = 0;
     while i < e.xmmReg.len() {
         ref a.movups(x86.R(e.xmmReg[i]), x86.M(mem(e, mf, mir.slotOp(e.xmmSlot[i], 0))));
