@@ -340,6 +340,7 @@ impl Server {
         else if mt == "textDocument/rename" { res = ref self.rename(p); }
         else if mt == "textDocument/inlayHint" { res = ref self.inlayHint(p); }
         else if mt == "textDocument/semanticTokens/full" { res = ref self.semanticTokens(p); }
+        else if mt == "bismuth/source" { res = ref self.stdFileSource(p); }
         else { known = false; }
         res
     }
@@ -371,7 +372,7 @@ impl Server {
         for t in semTypes() { ref semT.push(rpc.jstr(t)); }
         var semM = List<str>();
         for t in semMods() { ref semM.push(rpc.jstr(t)); }
-        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
+        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true,\"experimental\":\{\"bismuthSource\":true\}\},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
     }
 
     // applySettings reads {"lint": bool} from the bismuth settings section
@@ -800,6 +801,26 @@ impl Server {
         }
         self.stdDir = dir;
         "{dir}"
+    }
+
+    // stdFileSource answers bismuth/source: the text of a std file a
+    // location points into (one stdRoot wrote out), for editors that open
+    // only their project's files and show it read only. null for any file
+    // outside the std folder.
+    fn stdFileSource(ref self, view json.Value p) : Result {
+        let path = pos.uriToPath(p["textDocument"]["uri"].str() ?? "");
+        if path == "" { return none(); }
+        let dir = ref self.stdRoot();
+        if dir == "" { return none(); }
+        let file = slashPath(path);
+        let root = slashPath(dir);
+        if !file.startsWith("{root}/") { return none(); }
+        let rel = file.sub(root.len() + 1, file.len());
+        if rel == "" || rel.contains("..") { return none(); }
+        var okr = false;
+        let src = self.stdSource(rel, ref okr);
+        if !okr { return none(); }
+        ok("\{\"source\":{rpc.jstr(src)},\"path\":{rpc.jstr("std/{rel}")}}")
     }
 
     // stdSource is a std file's text by its path relative to std/.
@@ -1406,6 +1427,15 @@ fn walkStdFiles(view str root, view str rel, ref List<str> out) {
         },
         Err(e) => {},
     }
+}
+
+// slashPath is a path with forward slashes and no slash before a drive
+// letter ("/C:/x" is "C:/x"), so a path read back from a file URI compares
+// with the one the URI was made from.
+fn slashPath(view str p) : str {
+    var s = p.replace("\\", "/");
+    if s.len() >= 3 && s.byteAt(0) == 47 && s.byteAt(2) == 58 { s = s.sub(1, s.len()); }
+    s
 }
 
 fn mkdirAll(view str dir) {

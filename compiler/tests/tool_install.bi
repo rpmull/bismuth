@@ -24,6 +24,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestUnixInstallReinstallUninstall");
     ref s.add("TestUnixAlreadyOnPath");
     ref s.add("TestUnixFishAndPrefix");
+    ref s.add("TestUnixThirdParty");
     ref s.add("TestClaudeSkill");
     ref s.add("TestPlaceFileMovesRunningAside");
     ref s.add("TestWindowsInstallReinstallUninstall");
@@ -41,6 +42,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestUnixInstallReinstallUninstall" { TestUnixInstallReinstallUninstall(ref tt); return true; }
     if name == "TestUnixAlreadyOnPath" { TestUnixAlreadyOnPath(ref tt); return true; }
     if name == "TestUnixFishAndPrefix" { TestUnixFishAndPrefix(ref tt); return true; }
+    if name == "TestUnixThirdParty" { TestUnixThirdParty(ref tt); return true; }
     if name == "TestClaudeSkill" { TestClaudeSkill(ref tt); return true; }
     if name == "TestPlaceFileMovesRunningAside" { TestPlaceFileMovesRunningAside(ref tt); return true; }
     if name == "TestWindowsInstallReinstallUninstall" { TestWindowsInstallReinstallUninstall(ref tt); return true; }
@@ -336,6 +338,88 @@ fn TestUnixFishAndPrefix(ref t.T tt) {
         return;
     }
     if exists(fpath.join(home, ".config/fish/conf.d/bismuth.fish")) { ref tt.errorf("fish file left behind"); }
+    tmp.done();
+}
+
+// thirdPartyTools are fake tools with a third_party/ and a Claude Code
+// skill beside them, as a package has; extra is one more file in
+// third_party.
+fn thirdPartyTools(ref Temp tmp, view str content, view str extra) : str {
+    let bic = fakeTools(ref tmp, "linux", content, true);
+    let tp = fpath.join(fpath.dir(bic), "third_party");
+    osys.mkdirAll(fpath.join(tp, "sqlite"), 493);
+    osys.mkdirAll(fpath.join3(tp, "openh264", "codec"), 493);
+    toolutil.write(fpath.join3(tp, "sqlite", "sqlite3.c"), "sqlite {content}");
+    toolutil.write(fpath.join4(tp, "openh264", "codec", "a.cpp"), "a");
+    if extra != "" { toolutil.write(fpath.join(tp, extra), extra); }
+    let sk = fpath.join3(fpath.dir(bic), "skills", "bismuth");
+    osys.mkdirAll(sk, 493);
+    toolutil.write(fpath.join(sk, "SKILL.md"), "---\nname: bismuth\n---\n{content}\n");
+    bic
+}
+
+fn TestUnixThirdParty(ref t.T tt) {
+    if skipWindows(ref tt) { return; }
+    var tmp = newTemp();
+    let home = ref tmp.dir();
+    var o = unixOpts(home, thirdPartyTools(ref tmp, "1", "old.txt"), "0.1.1");
+    o.noModifyPath = true;
+    o.noRegister = true;
+    let tp = fpath.join(home, ".local/share/bismuth/third_party");
+    var e = install.install(ref o);
+    if e != "" {
+        ref tt.errorf(e);
+        tmp.done();
+        return;
+    }
+    if !o.out.contains("installed third_party") { ref tt.errorf("install report:\n{o.out}"); }
+    if read(ref tt, fpath.join(tp, "sqlite/sqlite3.c")) != "sqlite 1" { ref tt.errorf("no sqlite3.c in {tp}"); }
+    if !exists(fpath.join(tp, "openh264/codec/a.cpp")) { ref tt.errorf("no openh264/codec/a.cpp in {tp}"); }
+    // installed beside the Claude Code skill, both recorded
+    let skill = fpath.join(home, ".claude/skills/bismuth");
+    if !exists(fpath.join(skill, "SKILL.md")) { ref tt.errorf("no skill beside third_party:\n{o.out}"); }
+    var le = "";
+    let l = layout.resolveOptions(o, ref le);
+    var ok = false;
+    let m = files.readManifest(l, ref ok);
+    if !ok || m.thirdParty != tp || m.claudeSkill != skill {
+        ref tt.errorf("install.json records third_party {upgrade.quote(m.thirdParty)} and the skill {upgrade.quote(m.claudeSkill)}");
+    }
+
+    // the same tree again: left alone
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if o.out.contains("third_party") { ref tt.errorf("reinstall touched third_party:\n{o.out}"); }
+
+    // a newer package's: replaced whole, a file it lacks gone
+    o.source = thirdPartyTools(ref tmp, "2", "new.txt");
+    o.version = "0.1.2";
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if !o.out.contains("updated third_party") { ref tt.errorf("update report:\n{o.out}"); }
+    if read(ref tt, fpath.join(tp, "sqlite/sqlite3.c")) != "sqlite 2" { ref tt.errorf("sqlite3.c not updated"); }
+    if exists(fpath.join(tp, "old.txt")) || !exists(fpath.join(tp, "new.txt")) { ref tt.errorf("third_party not replaced whole"); }
+    var ents = List<str>();
+    osys.readDir(fpath.dir(tp), ref ents);
+    for n in ents {
+        if n != "third_party" && n != "install.json" { ref tt.errorf("left beside third_party: {n}"); }
+    }
+
+    // the installed bic installing itself has no third_party beside it
+    o.source = fpath.join(home, ".local/bin/bic");
+    o.out = "";
+    e = install.install(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if !exists(fpath.join(tp, "sqlite/sqlite3.c")) { ref tt.errorf("a self-install removed third_party"); }
+    let m2 = files.readManifest(l, ref ok);
+    if m2.thirdParty != tp || m2.claudeSkill != skill { ref tt.errorf("a self-install dropped a record from install.json"); }
+
+    e = install.uninstall(ref o);
+    if e != "" { ref tt.errorf(e); }
+    if exists(fpath.join(home, ".local/share/bismuth")) { ref tt.errorf("~/.local/share/bismuth is still there"); }
+    if exists(skill) { ref tt.errorf("uninstall left the skill"); }
     tmp.done();
 }
 

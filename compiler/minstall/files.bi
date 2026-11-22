@@ -192,6 +192,7 @@ struct Manifest {
     bool toolsNull;     // Go's nil slice: "tools": null
     str installed;      // RFC 3339, UTC
     str claudeSkill = "";   // the Claude Code skill folder install put in place, "" for none
+    str thirdParty = "";    // the third_party folder install put in place, "" for none
 }
 
 fn emptyManifest() : Manifest {
@@ -227,6 +228,12 @@ fn unmarshalManifest(view str text, ref Manifest m) : bool {
                 if k == "claudeskill" {
                     if x.isStr() {
                         m.claudeSkill = x.str() ?? "";
+                    } else if !x.isNull() {
+                        good = false;
+                    }
+                } else if k == "thirdparty" {
+                    if x.isStr() {
+                        m.thirdParty = x.str() ?? "";
                     } else if !x.isNull() {
                         good = false;
                     }
@@ -319,6 +326,7 @@ fn writeManifest(view layout.Layout l, view Manifest m) : str {
         ref b.write("  ],\n");
     }
     if m.claudeSkill != "" { ref b.write("  \"claudeSkill\": {jsonQuote(m.claudeSkill)},\n"); }
+    if m.thirdParty != "" { ref b.write("  \"thirdParty\": {jsonQuote(m.thirdParty)},\n"); }
     ref b.write("  \"installed\": {jsonQuote(m.installed)}\n");
     ref b.write("}\n");
     var err = "";
@@ -388,4 +396,133 @@ fn pad(int v, int w) : str {
     var s = "{v}";
     while s.len() < w { s = "0{s}"; }
     s
+}
+
+// sameTree reports whether the directories a and b hold the same names,
+// the same subdirectories and files with the same bytes.
+fn sameTree(view str a, view str b) : bool {
+    var an = List<str>();
+    var bn = List<str>();
+    if osys.readDir(a, ref an) != "" || osys.readDir(b, ref bn) != "" { return false; }
+    if an.len() != bn.len() { return false; }
+    for n in an {
+        var found = false;
+        for m in bn {
+            if m == n {
+                found = true;
+                break;
+            }
+        }
+        if !found { return false; }
+        let pa = fpath.join(a, n);
+        let pb = fpath.join(b, n);
+        var ia = osys.newInfo();
+        var ib = osys.newInfo();
+        if osys.stat(pa, ref ia) != "" || osys.stat(pb, ref ib) != "" { return false; }
+        if osys.isDir(ia) != osys.isDir(ib) { return false; }
+        if osys.isDir(ia) {
+            if !sameTree(pa, pb) { return false; }
+        } else if ia.size != ib.size || !sameContent(pa, pb) {
+            return false;
+        }
+    }
+    true
+}
+
+// copyTree copies the files and subdirectories of src into the existing
+// directory dst.
+fn copyTree(view str src, view str dst) : str {
+    var names = List<str>();
+    let re = osys.readDir(src, ref names);
+    if re != "" { return re; }
+    for n in names {
+        let s = fpath.join(src, n);
+        let d = fpath.join(dst, n);
+        var fi = osys.newInfo();
+        let se = osys.stat(s, ref fi);
+        if se != "" { return se; }
+        if osys.isDir(fi) {
+            let me = osys.mkdirAll(d, 493);
+            if me != "" { return me; }
+            let ce = copyTree(s, d);
+            if ce != "" { return ce; }
+        } else {
+            var err = "";
+            let data = osys.readFile(s, ref err);
+            if err != "" { return err; }
+            let we = osys.writeFileTrunc(d, data, 420);
+            if we != "" { return we; }
+        }
+    }
+    ""
+}
+
+// placeTree puts a copy of the directory src at dst, as placeFile does a
+// file: left alone when it already holds the same files, else copied
+// beside dst and renamed into place, the old tree moved aside first and
+// then removed, so dst is always a whole tree.
+fn placeTree(view str src, view str dst, ref str err) : int {
+    var si = osys.newInfo();
+    let se = osys.stat(src, ref si);
+    if se != "" {
+        err = se;
+        return 0;
+    }
+    var di = osys.newInfo();
+    let existed = osys.stat(dst, ref di) == "";
+    if existed && osys.sameFile(si, di) { return PLACED_SELF; }
+    if existed && sameTree(src, dst) { return PLACED_UNCHANGED; }
+    let parent = fpath.dir(dst);
+    let me = osys.mkdirAll(parent, 493);
+    if me != "" {
+        err = me;
+        return 0;
+    }
+    cleanTreeAside(dst);
+    var tmp = "";
+    let te = osys.mkdirTemp(parent, ".{fpath.base(dst)}.new-", ref tmp);
+    if te != "" {
+        err = te;
+        return 0;
+    }
+    osys.chmod(tmp, 493);
+    let ce = copyTree(src, tmp);
+    if ce != "" {
+        osys.removeAll(tmp);
+        err = ce;
+        return 0;
+    }
+    var aside = "";
+    if existed {
+        aside = "{dst}.old";
+        osys.removeAll(aside);
+        let re = osys.rename(dst, aside);
+        if re != "" {
+            osys.removeAll(tmp);
+            err = re;
+            return 0;
+        }
+    }
+    let re = osys.rename(tmp, dst);
+    if re != "" {
+        if aside != "" { osys.rename(aside, dst); }
+        osys.removeAll(tmp);
+        err = re;
+        return 0;
+    }
+    if aside != "" { osys.removeAll(aside); }
+    if existed { return PLACED_UPDATED; }
+    PLACED_NEW
+}
+
+// cleanTreeAside removes what an interrupted placeTree(.., dst) left
+// beside dst.
+fn cleanTreeAside(view str dst) {
+    let parent = fpath.dir(dst);
+    let base = fpath.base(dst);
+    var ents = List<str>();
+    if osys.readDir(parent, ref ents) != "" { return; }
+    for n in ents {
+        if n == "{base}.old" || n.startsWith(".{base}.new-") { osys.removeAll(fpath.join(parent, n)); }
+    }
 }

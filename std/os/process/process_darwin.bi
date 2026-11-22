@@ -10,6 +10,7 @@ const EAGAIN = 35;
 // POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets only the fds the file
 // actions name, so std's files and sockets never leak into it
 const SPAWN_FLAGS = 16384;
+const POSIX_SPAWN_SETSID = 1024;    // macOS 10.15 and later
 
 // No pipe2 on macOS. CLOEXEC_DEFAULT keeps other children from inheriting
 // these ends; close-on-exec covers plain exec too.

@@ -54,6 +54,13 @@ directory (every release package has both), into the bin directory:
 | macOS | `~/.local/bin` | `/usr/local/bin` |
 | Windows | `%LOCALAPPDATA%\Programs\Bismuth\bin` | `%ProgramFiles%\Bismuth\bin` |
 
+The package's `third_party/` (the C sources of the libraries bic builds
+itself, such as SQLite for `sqlite.useBundled()`) goes into
+`~/.local/share/bismuth/third_party` (`/usr/local/share/bismuth/third_party`
+with `--system`, `DIR/share/bismuth/third_party` with `--prefix`;
+`third_party` beside `bin` on Windows), where the installed bic finds it;
+`bic uninstall` removes it.
+
 `--prefix DIR` installs into `DIR/bin` instead. The per-user install needs
 no root or administrator rights. `~/.local/bin` is the XDG location that
 systemd's file hierarchy, pipx and many distributions already put on PATH;
@@ -529,7 +536,7 @@ editor diagnostics are exactly what `bic check` reports.
 |---|---|
 | Diagnostics | errors and naming-lint warnings as you type (250 ms after the last edit). Errors in an imported module are also shown on the `import` line of the file that imports it. |
 | Hover | the declaration as source (`fn takeHit(ref self, int dmg)`, whole short structs and enums), its `//` doc comment, the inferred type of `let`/`var` bindings and narrowed types (`Player?` → `Player` inside `if me != null`). |
-| Go to definition | locals, parameters, fields, methods, variants, types, constants, functions in other modules, and the standard library: std sources are written to the user cache directory (`~/.cache/bismuth/std-<hash>/`) so they open as files. |
+| Go to definition | locals, parameters, fields, methods, variants, types, constants, functions in other modules, and the standard library: std sources are written to the user cache directory (`~/.cache/bismuth/std-<hash>/`) so they open as files. An editor that opens only its project's files can ask for one with `bismuth/source` (`{ textDocument: { uri } }` → `{ source, path }`, null outside the std folder; advertised as `experimental.bismuthSource`). |
 | Go to type definition | the struct or enum of a value's type. |
 | References, highlights | every use of the declaration in the analyzed program. |
 | Rename | locals, parameters, fields, functions, methods, types, variants and constants declared in the workspace; std and C symbols are refused. |
