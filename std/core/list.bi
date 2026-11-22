@@ -44,6 +44,19 @@ impl<T> List<T> {
         self.cap = c;
     }
 
+    // shrinkToFit gives back the room reserve grew beyond len(): the list
+    // keeps its elements and its capacity becomes its length.
+    fn shrinkToFit(ref self) unsafe {
+        if self.cap == self.count { return; }
+        if self.count == 0 {
+            mem.free(self.data);
+            self.data = mem.null<T>();
+        } else {
+            self.data = mem.realloc(self.data, self.count);
+        }
+        self.cap = self.count;
+    }
+
     fn push(ref self, T item) unsafe {
         if self.count == self.cap { ref self.reserve(1); }
         mem.write(self.data, self.count, mem.take(item));
