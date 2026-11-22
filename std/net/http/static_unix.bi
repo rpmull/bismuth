@@ -1,6 +1,6 @@
 // static files on Linux and macOS: POSIX open, lseek and opendir.
 
-@cname("open") extern c fn sfOpen(*u8 path, i32 flags, i32 mode) : i32;
+@cname("open") extern c fn sfOpen(*u8 path, i32 flags, ...) : i32;
 @cname("close") extern c fn sfClose(i32 fd) : i32;
 @cname("lseek") extern c fn sfLseek(i32 fd, int off, i32 whence) : int;
 @cname("opendir") extern c fn sfOpendir(*u8 path) : *u8;

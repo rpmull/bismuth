@@ -87,11 +87,11 @@ C library. Editor setups for `bils` are in [`editors/`](editors).
 | Linux x64 | yes | native ELF |
 | Linux arm64 | yes | native arm64 ELF ([docs/arm64.md](docs/arm64.md)), or x86-64 with `--arch amd64` |
 | Windows 10 and 11, x64 | yes | native PE (`.exe`), linking the Universal C Runtime |
-| macOS, Apple Silicon | yes (an x86-64 bic, through Rosetta 2) | x86-64 Mach-O, run through Rosetta 2; native arm64 is [#9](https://git.philab.io/ryan/bismuth/issues/9) |
+| macOS, Apple Silicon | yes | native arm64 Mach-O ([docs/arm64.md](docs/arm64.md)), or x86-64 with `--arch amd64` (through Rosetta 2) |
 | macOS, Intel | yes | native Mach-O |
 
 Any of them builds for the others with `--target linux|windows|macos`
-(and `--arch amd64|arm64` for Linux).
+(and `--arch amd64|arm64` for Linux and macOS).
 Every release is tested on Linux and Windows by building and running each
 sample and test program there. macOS executables are checked
 structurally, and have not yet run on a Mac in CI.
@@ -121,9 +121,9 @@ except with `bic run`, where what follows the file is the program's.
 
 `bic` compiles straight to a native executable for the machine it runs
 on, or for another with `--target`: ELF on Linux, PE (`.exe`) on Windows,
-Mach-O on macOS (x86-64, which Apple Silicon Macs run through Rosetta 2).
-On Linux it also writes arm64 executables (`--arch arm64`, the default on
-arm64 Linux; see [docs/arm64.md](docs/arm64.md)).
+Mach-O on macOS. On Linux and macOS it also writes arm64 executables
+(`--arch arm64`, the default on arm64 Linux and Apple Silicon; see
+[docs/arm64.md](docs/arm64.md)).
 It has its own optimizer, machine-code backend and linkers, with no C
 compiler, assembler or linker in the pipeline. Programs link dynamically
 against the system's C library: glibc and libm on Linux, the Universal C
@@ -216,7 +216,7 @@ what is not yet (hot reload, HTTP/2, a Windows CA store for TLS, gamepads on mac
 
 | Issue | What |
 |---|---|
-| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux is done, C structs by value included ([docs/arm64.md](docs/arm64.md)); Apple Silicon Mach-O and Windows on Arm wait for hardware to test on |
+| [#9](https://git.philab.io/ryan/bismuth/issues/9) | native arm64 code: Linux and Apple Silicon Mach-O are done, C structs by value included ([docs/arm64.md](docs/arm64.md)); Windows on Arm waits for hardware to test on |
 | [#26](https://git.philab.io/ryan/bismuth/issues/26) | run the macOS builds (executables, std, window and Metal, `.app` bundles, install) once the macOS runner is back |
 | [#12](https://git.philab.io/ryan/bismuth/issues/12) | debug information: done for ELF and Mach-O (DWARF lines, functions, variables) and Windows (PDB); left: inlined frames, scopes, CFI, and running it in lldb on a Mac and Visual Studio on Windows |
 | [#16](https://git.philab.io/ryan/bismuth/issues/16) | renderer slice 2: **done**: `std gfx` draws (buffers, images, samplers, pipelines from Bismuth shaders, bindings, per-thread encoders) on Vulkan, Direct3D 12, Direct3D 11 and Metal, with headless devices, `examples/triangle` and `examples/sprites`, and benchmarks against bgfx ([docs/graphics.md](docs/graphics.md), [bench/gfx/RESULTS.md](bench/gfx/RESULTS.md)) |

@@ -11,7 +11,7 @@ import std.os.process;
 import std.io.fs;
 import std.crypto;
 
-@cname("open") extern c fn c_open(*u8 path, i32 flags, i32 mode) : i32;
+@cname("open") extern c fn c_open(*u8 path, i32 flags, ...) : i32;
 @cname("close") extern c fn c_close(i32 fd) : i32;
 @cname("read") extern c fn c_read(i32 fd, *u8 buf, int n) : int;
 @cname("write") extern c fn c_write(i32 fd, *u8 buf, int n) : int;

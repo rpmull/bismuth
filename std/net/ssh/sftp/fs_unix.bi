@@ -2,7 +2,7 @@
 // stat's layout, the open flags and readdir in fs_linux.bi and
 // fs_darwin.bi.
 
-@cname("open") extern c fn sysOpen(*u8 path, i32 flags, i32 mode) : i32;
+@cname("open") extern c fn sysOpen(*u8 path, i32 flags, ...) : i32;
 @cname("close") extern c fn sysClose(i32 fd) : i32;
 @cname("pread") extern c fn sysPread(i32 fd, *u8 buf, int n, int off) : int;
 @cname("pwrite") extern c fn sysPwrite(i32 fd, *u8 buf, int n, int off) : int;

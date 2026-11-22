@@ -10,10 +10,25 @@ extern c fn eventfd(u32 initval, i32 flags) : i32;
 @cname("write") extern c fn rtWrite(i32 fd, *u8 buf, int n) : int;
 @cname("uname") extern c fn rtUname(*u8 buf) : i32;
 
+extern c fn getcontext(*u8 uc) : i32;
+extern c fn makecontext(*u8 uc, *u8 f, i32 argc, ...);
+extern c fn setcontext(*u8 uc) : i32;
+
 // ucontext_t's uc_link and uc_stack (x86-64 and arm64 alike)
 const UC_LINK = 8;
 const UC_STACK_SP = 16;
 const UC_STACK_SIZE = 32;
+
+// fiberStart runs fiberMain on the RT_STACK bytes at stack, with uc (a
+// ucontext buffer) as scratch; it does not return.
+fn fiberStart(*u8 uc, *u8 stack) unsafe {
+    getcontext(uc);
+    mem.write(mem.cast<*u8>(mem.offset(uc, UC_LINK)), 0, mem.null<u8>());
+    mem.write(mem.cast<*u8>(mem.offset(uc, UC_STACK_SP)), 0, stack);
+    mem.write(mem.cast<int>(mem.offset(uc, UC_STACK_SIZE)), 0, RT_STACK);
+    makecontext(uc, core.fnAddr(fiberMain), 0);
+    setcontext(uc);
+}
 // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK
 const MAP_STACK_FLAGS = 147490;
 

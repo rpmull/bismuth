@@ -1,10 +1,12 @@
-// macho: writes x86-64 macOS executables (Mach-O, PIE) from the same
-// elf.Program that melf links for Linux (a port of
-// compiler/macho/macho.go). dyld loads them directly: LC_MAIN names main,
+// macho: writes macOS executables (Mach-O, PIE) for x86-64 and Apple
+// Silicon (arm64, macho_arm64.bi) from the same elf.Program that melf
+// links for Linux (a port of compiler/macho/macho.go). dyld loads them
+// directly: LC_MAIN names main,
 // so there is no start stub. Imported functions and data are reached
 // through __DATA_CONST,__got slots that dyld binds (classic LC_DYLD_INFO
 // opcodes); absolute pointers in data are rebased by the ASLR slide. The
-// image carries an ad-hoc code signature (codesign.bi).
+// image carries an ad-hoc code signature (codesign.bi), which Apple
+// Silicon requires of every executable.
 //
 // Segments:
 //
@@ -16,13 +18,14 @@
 
 import util;
 import std.crypto;
-import mx86.x86;
 import melf.elf;
 import mdbg.dbg;
 import mdbg.dwarf;
 import mmacho.codesign;
+import mmacho.macho_arm64 as ma;
 
 const BASE = 4294967296;
+// x86-64 pages; arm64 ones are ma.ARM64_PAGE_SIZE
 const PAGE_SIZE = 4096;
 
 const MH_MAGIC64 = 4277009103;
@@ -274,6 +277,10 @@ fn symOffOf(view elf.Program p, view util.StrMap defs, view Layout l, view str n
 // signature's identifier (the output file's base name). Errors panic.
 fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view List<str> needed, str name0) : List<u8> {
     if p.entry == "" { panic("macho: no entry function"); }
+    if p.arch != elf.AMD64 && p.arch != elf.ARM64 { panic("macho: unknown architecture {p.arch}"); }
+    let a64 = p.arch == elf.ARM64;
+    let page = if a64 { ma.ARM64_PAGE_SIZE } else { PAGE_SIZE };
+    if a64 { ma.addBuiltins(ref p); }
     var defs = util.StrMap.new();
     var i = 0;
     while i < p.symName.len() {
@@ -291,7 +298,7 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     var imports = List<str>();
     var isImport = util.StrMap.new();
     for r in p.textRelocs {
-        if r.kind == x86.REL_GOTPC32 {
+        if ma.isGOT(a64, r) {
             if seenGot.get(r.sym) < 0 {
                 ref seenGot.put(r.sym, 1);
                 ref gotSyms0.push(r.sym);
@@ -377,38 +384,36 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     var L = Layout { textOff: 0, rodataOff: 0, relroOff: 0, dataOff: 0, bssOff: 0 };
     L.textOff = alignUp(headerSize, 16);
     L.rodataOff = alignUp(L.textOff + p.text.len(), maxi(p.rodataAlign, 1));
-    let textSegSize = alignUp(L.rodataOff + p.rodata.len(), PAGE_SIZE);
+    let textSegSize = alignUp(L.rodataOff + p.rodata.len(), page);
     // __DATA_CONST
     let dcOff = textSegSize;
     let gotOff = dcOff;
     L.relroOff = alignUp(gotOff + 8 * gotSyms.len(), maxi(p.relroAlign, 1));
-    let dcSize = maxi(alignUp(L.relroOff + p.relro.len() - dcOff, PAGE_SIZE), PAGE_SIZE);
+    let dcSize = maxi(alignUp(L.relroOff + p.relro.len() - dcOff, page), page);
     // __DATA
     let dOff = dcOff + dcSize;
     L.dataOff = alignUp(dOff, maxi(p.dataAlign, 1));
     let dataFileEnd = L.dataOff + p.data.len();
     L.bssOff = alignUp(dataFileEnd, maxi(p.bssAlign, 1));
-    let dFileSize = alignUp(dataFileEnd - dOff, PAGE_SIZE);
-    let dVMSize = maxi(alignUp(L.bssOff + p.bssSize - dOff, PAGE_SIZE), PAGE_SIZE);
+    let dFileSize = alignUp(dataFileEnd - dOff, page);
+    let dVMSize = maxi(alignUp(L.bssOff + p.bssSize - dOff, page), page);
     var linkOff = dOff + dFileSize;
     let dwarfOff = linkOff;
     var dwarfSize = 0;
     if p.hasDebug {
         dw = dwarf.DWARF(ref p.debug, BASE + L.textOff);
         for d in dw.data { dwarfSize += d.len(); }
-        dwarfSize = alignUp(dwarfSize, PAGE_SIZE);
+        dwarfSize = alignUp(dwarfSize, page);
         linkOff += dwarfSize;
     }
 
-    // Code relocations.
+    // Code relocations (addresses from BASE, which ADRP's pages need).
     var text = p.text;
     for r in p.textRelocs {
-        let P = L.textOff + r.off;
-        var S = 0;
-        if r.kind == x86.REL_PC32 { S = symOffOf(p, defs, L, r.sym); } else { S = gotOff + 8 * gotIndex.get(r.sym); }
-        let v = S + r.addend - P;
-        if v < -2147483648 || v >= 2147483648 { panic("macho: relocation to {r.sym} out of range"); }
-        put32(ref text, r.off, v);
+        let P = BASE + L.textOff + r.off;
+        var S = BASE;
+        if ma.isGOT(a64, r) { S += gotOff + 8 * gotIndex.get(r.sym); } else { S += symOffOf(p, defs, L, r.sym); }
+        ma.patch(a64, ref text, r, P, S);
     }
 
     // The file, up to __LINKEDIT.
@@ -494,7 +499,7 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     while i < bdSeg.len() {
         if flat { ref bind.u8(BIND_SET_DYLIB_SPEC | FLAT_LOOKUP); } else { ref bind.u8(BIND_SET_DYLIB_IMM | 1); }
         ref bind.u8(BIND_SET_SYMBOL);
-        ref bind.str("_{bdSym[i]}");
+        ref bind.str("_{ma.dyldName(a64, bdSym[i])}");
         ref bind.u8(0);
         ref bind.u8(BIND_SET_TYPE | BIND_TYPE_POINTER);
         if bdAdd[i] != 0 {
@@ -565,7 +570,7 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     for s in sortedImports {
         ref undefIdx.put(s, nStrx.len());
         ref nStrx.push(strtab.b.len());
-        ref strtab.str("_{s}");
+        ref strtab.str("_{ma.dyldName(a64, s)}");
         ref strtab.u8(0);
         var ord = 1;
         if flat { ord = FLAT_ORDINAL; }
@@ -632,12 +637,14 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
         dws.sects = dwarfSects;
         ref segs.push(dws);
     }
-    ref segs.push(segment("__LINKEDIT", BASE + dOff + dVMSize + dwarfSize, alignUp(linkSize, PAGE_SIZE), linkOff, linkSize, VM_READ, VM_READ, 0));
+    ref segs.push(segment("__LINKEDIT", BASE + dOff + dVMSize + dwarfSize, alignUp(linkSize, page), linkOff, linkSize, VM_READ, VM_READ, 0));
 
     // Header and load commands.
     var h = newBuf();
     let flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE;
-    for x in [MH_MAGIC64, CPU_X86_64, CPU_SUB_ALL, MH_EXECUTE, ncmds, sizeofcmds, flags, 0] { ref h.u32(x); }
+    let cpu = if a64 { ma.CPU_ARM64 } else { CPU_X86_64 };
+    let sub = if a64 { ma.CPU_SUB_ARM64_ALL } else { CPU_SUB_ALL };
+    for x in [MH_MAGIC64, cpu, sub, MH_EXECUTE, ncmds, sizeofcmds, flags, 0] { ref h.u32(x); }
     for s in segs {
         ref h.u32(LC_SEGMENT64);
         ref h.u32(72 + 80 * s.sects.len());
@@ -680,7 +687,8 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     ref h.u32(LC_UUID);
     ref h.u32(24);
     ref h.zeros(16);
-    for x in [LC_BUILD_VER, 24, 1, MIN_OS, SDK, 0] { ref h.u32(x); }
+    let minOS = if a64 { ma.ARM64_MIN_OS } else { MIN_OS };
+    for x in [LC_BUILD_VER, 24, 1, minOS, SDK, 0] { ref h.u32(x); }
     ref h.u32(LC_MAIN);
     ref h.u32(24);
     ref h.u64(symOffOf(p, defs, L, p.entry));

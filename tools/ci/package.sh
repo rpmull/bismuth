@@ -13,8 +13,8 @@
 # SHA256SUMS of all of them, and dist/<platform>/bic[.exe] and bils[.exe]
 # (the bare binaries, for the test jobs).
 #
-# Both macOS packages hold x86-64 executables, which Apple Silicon runs
-# through Rosetta 2, as it does the programs bic builds there.
+# The macOS packages hold native executables: arm64 for Apple Silicon,
+# x86-64 for Intel Macs. Each bic builds that CPU's code by default.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 version=$1
@@ -28,7 +28,7 @@ if [ -z "$bic" ]; then
   bash "$root/tools/ci/bootstrap.sh" "$bic" "$version"
 fi
 bic=$(realpath "$bic")
-for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-x86_64 macos:amd64:macos-x86_64 macos:amd64:macos-arm64; do
+for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-x86_64 macos:amd64:macos-x86_64 macos:arm64:macos-arm64; do
   target=${t%%:*}
   rest=${t#*:}
   arch=${rest%%:*}

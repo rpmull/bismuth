@@ -67,8 +67,9 @@ flags (before or after the file; for run, what follows the file is the program's
   -g           debug information (DWARF; a .pdb beside Windows executables)
                and frame pointers
   --target os  linux, windows or macos (default: this machine's)
-  --arch cpu   amd64 (x86-64) or arm64 (AArch64, Linux only so far); the
-               default is arm64 on arm64 Linux and amd64 elsewhere
+  --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux and macOS); the
+               default is arm64 on arm64 Linux and Apple Silicon building
+               for this machine, and amd64 elsewhere
   --unchecked  drop bounds/overflow/division checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --allocator a  c (the C library's malloc, the default) or bismuth
@@ -93,8 +94,8 @@ packaging (Windows and macOS; docs/tooling.md):
                     runtime (\"Developer ID Application: ...\") for notarization
 
 Executables are ELF on Linux, PE on Windows and Mach-O on macOS. Windows
-and macOS executables are x86-64 (Apple Silicon Macs run them through
-Rosetta 2). Linux ones are x86-64 or arm64; the arm64 backend is new and
+executables are x86-64. Linux and macOS ones are x86-64 or arm64 (the
+default on an arm64 Linux machine and on Apple Silicon); the arm64 backend
 compiles most but not all programs: run uses the interpreter for the rest,
 and wherever this machine can't run the target's code.
 ";
@@ -155,13 +156,14 @@ fn targetName(view str t) : str {
 fn parseArch(view str s, view str target, ref str err) : str {
     let a = s.toLower();
     if a == "" {
-        if hostOS() == "linux" && osys.hostArch() == "arm64" && target == "linux" { return "arm64"; }
+        // arm64 code for this machine; x86-64 for any other
+        if osys.hostArch() == "arm64" && hostOS() == target && (target == "linux" || target == "darwin") { return "arm64"; }
         return "amd64";
     }
     if a == "amd64" || a == "x86-64" || a == "x86_64" || a == "x64" { return "amd64"; }
     if a == "arm64" || a == "aarch64" {
-        if target != "linux" {
-            err = "--arch arm64 builds Linux executables only so far (not {targetName(target)})";
+        if target == "windows" {
+            err = "--arch arm64 builds Linux and macOS executables only so far (not Windows)";
             return "";
         }
         return "arm64";
@@ -277,10 +279,15 @@ fn main() {
         ew("bic: {hostOS()}/{osys.hostArch()} can't run {targetName(target)} {archName(arch)} code; interpreting {file}\n");
     }
     var stdOS = target;
-    if interpret { stdOS = "linux"; }
+    var stdArch = arch;
+    if interpret {
+        stdOS = "linux";
+        stdArch = "amd64";
+    }
 
     // compile (Go's compiler.CompileFile)
     var c = checker.newChecker(ast.newAst(), stdDir(), stdOS);
+    c.arch = stdArch;
     if c.stdDir == "" {
         var paths = List<str>();
         var srcs = List<str>();
@@ -422,7 +429,7 @@ fn main() {
             },
             Err(_) => {
                 ew("fork/exec {exe}: no such file or directory\n");
-                if target == "darwin" && osys.hostArch() == "arm64" {
+                if target == "darwin" && arch == "amd64" && osys.hostArch() == "arm64" {
                     ew("bic: Apple Silicon runs x86-64 programs through Rosetta 2: softwareupdate --install-rosetta\n");
                 }
             },

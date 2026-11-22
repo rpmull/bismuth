@@ -5,10 +5,6 @@
 extern c fn kqueue() : i32;
 extern c fn kevent(i32 kq, *u8 changes, i32 nchanges, *u8 events, i32 nevents, *u8 timeout) : i32;
 
-// ucontext_t's uc_stack and uc_link
-const UC_STACK_SP = 8;
-const UC_STACK_SIZE = 16;
-const UC_LINK = 32;
 // MAP_PRIVATE | MAP_ANON
 const MAP_STACK_FLAGS = 4098;
 

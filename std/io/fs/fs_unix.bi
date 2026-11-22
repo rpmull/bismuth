@@ -1,7 +1,7 @@
 // fs on Linux and macOS: POSIX file calls. Flags, stat, realpath and the
 // dirent layout are in fs_linux.bi and fs_darwin.bi.
 
-@cname("open") extern c fn c_open(*u8 path, i32 flags, i32 mode) : i32;
+@cname("open") extern c fn c_open(*u8 path, i32 flags, ...) : i32;
 @cname("close") extern c fn c_close(i32 fd) : i32;
 @cname("unlink") extern c fn c_unlink(*u8 path) : i32;
 @cname("mkdir") extern c fn c_mkdir(*u8 path, i32 mode) : i32;

@@ -59,7 +59,7 @@ page.
 |---|---|
 | Linux | ELF, x86-64 or arm64, linked against glibc and libm |
 | Windows | PE `.exe`, x86-64, linked against the Universal C Runtime and kernel32 |
-| macOS | Mach-O, x86-64 (Apple Silicon runs it through Rosetta 2), ad-hoc signed, linked against libSystem |
+| macOS | Mach-O, arm64 (Apple Silicon) or x86-64, ad-hoc signed, linked against libSystem |
 
 Programs link C libraries dynamically, as Go and Rust binaries do.
 `bic run` falls back to the IR interpreter where the machine can't run the

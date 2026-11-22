@@ -466,6 +466,7 @@ struct AnalyzeOptions {
     List<str> embPaths;         // the embedded std: paths relative to std/
     List<str> embSrcs;
     str target;                 // the OS whose std the program is checked against
+    str arch = "";              // and its CPU (amd64 for "")
     bool noLint;
     // the editor's text for files it has open (paths and texts)
     List<str> overlayPaths;
@@ -559,6 +560,7 @@ fn locKey(view Loc l) : str { "{l.file}:{l.line}:{l.col}" }
 // analyze parses, checks and indexes the file at path with contents src.
 fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     var c = checker.newChecker(ast.newAst(), o.stdDir, o.target);
+    c.arch = o.arch;
     if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
     c.noLint = o.noLint;
     c.soft = true;

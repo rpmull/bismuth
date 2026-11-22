@@ -2,14 +2,15 @@
 
 Design notes for issue #9: a native arm64 backend next to the x86-64 one,
 for Linux first (ELF), then macOS on Apple Silicon (Mach-O) and later
-Windows on Arm. Linux is done — the encoder, instruction selection
-(C structs by value included), register allocation and ELF output; the
-Mach-O and Windows parts wait for hardware to test on, and this document
-records the decisions for them.
+Windows on Arm. Linux and macOS are done — the encoder, instruction
+selection (C structs by value included), register allocation, ELF and
+Mach-O output; the Windows part waits for hardware to test on, and this
+document records the decisions for it.
 
 ```
 bic --arch arm64 build prog.bi     # an AArch64 Linux PIE
-bic run prog.bi                    # on arm64 Linux: native
+bic --target macos --arch arm64 build prog.bi   # an Apple Silicon Mach-O
+bic run prog.bi                    # on arm64 Linux and Apple Silicon: native
 ```
 
 ## Status
@@ -18,10 +19,11 @@ bic run prog.bi                    # on arm64 Linux: native
 |---|---|
 | Encoder (`compiler/marm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
 | Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
+| Mach-O (Apple Silicon) | done: the same program through `compiler/mmacho` (`macho_arm64.bi`), with Apple's C calling convention (`arm64_call.bi`); see Executable formats |
 | Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.bi`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
 | Register allocation | the shared iterated register coalescing allocator |
 | Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter, C struct calls both ways against a gcc-built library (`TestCStructABI`, `TestCStructABIAAPCS`, `TestCFnPtrStructs`; so far under qemu-aarch64 only); on mulab-pi (Raspberry Pi 4, Cortex-A72, ARMv8.0, Debian 13), on mulab-pi5 (Raspberry Pi 5, Cortex-A76, ARMv8.2) and under qemu-aarch64. CI's `arm64` job (run by hand) runs on mulab-pi5: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
-| Not yet | Mach-O (Apple Silicon) and Windows on Arm, which need hardware to test on; they return `backend.UnsupportedError` |
+| Not yet | Windows on Arm, which needs hardware to test on; it returns `backend.UnsupportedError` |
 | Performance | see below; magic-number division, shifted-operand and `madd` folding and `cbz`/`cbnz` are done; no tail duplication, `ldp`/`stp` for adjacent accesses or LSE atomics yet |
 
 `bench/` on mulab-pi (Raspberry Pi 4, Cortex-A72 at 1.8 GHz), best of
@@ -137,7 +139,7 @@ in veneers), X18 is never allocated (reserved on Apple and Windows), X29
 always holds a frame record when a function has a frame, so debuggers and
 `perf` unwind it.
 
-**Apple arm64** differs from AAPCS64 in ways the macOS port must follow:
+**Apple arm64** differs from AAPCS64 in ways the macOS port follows:
 
 - Variadic arguments always go on the stack, in 8-byte slots, whatever
   their type; only the fixed arguments use registers. `printf` and
@@ -149,9 +151,20 @@ always holds a frame record when a function has a frame, so debuggers and
 - X18 is reserved; X29 must always be a valid frame pointer.
 - `char` is signed; `long double` is `double`.
 
-`a64Classify` takes the target into account when Mach-O is added (a
-per-OS argument area layout and a variadic flag per argument, which the IR's
-`Sig.Variadic` plus the fixed parameter count already give).
+`a64Classify` takes them into account for C calls and C-callable
+functions on macOS (`Counters.apple`): arguments from the IR's fixed
+parameter count on (`Sig.params`, when `Sig.variadic`) go to 8-byte stack
+slots, and other stack arguments take their natural size and alignment
+(`ArgLoc.stSize`). Calls between Bismuth functions keep the Linux layout,
+as both sides are bic's. A C struct passed as a variadic argument is
+unsupported.
+
+So a C function that is variadic in C must be declared variadic in
+Bismuth too (`@cname("open") extern c fn c_open(*u8 path, i32 flags,
+...)`): declared with a fixed third parameter, `open`'s mode or
+`fcntl`'s argument would go in a register on Apple Silicon while the
+callee reads it from the stack. It works either way on Linux and x86-64,
+so nothing else catches it.
 
 **C structs by value** (done, `arm64_call.bi`). The frontend describes
 each struct argument and result target-neutrally in `ir.ArgInfo` and
@@ -212,10 +225,23 @@ dynamic relocations `R_AARCH64_GLOB_DAT`, `R_AARCH64_RELATIVE` and
 with 4, 16 (Apple M-series under Asahi, Raspberry Pi 5) or 64 KB pages, and
 an executable aligned for 4 KB fails to load on the others.
 
-**Mach-O (next).** `compiler/mmacho` gets the same `Arch` switch:
-`CPU_TYPE_ARM64` (0x0100000c), 16 KB pages and segment alignment, the
-AArch64 code and relocations patched as for ELF, and imports bound
-through `__DATA_CONST,__got`.
+**Mach-O (done).** `compiler/mmacho` has the same `Arch` switch
+(`macho_arm64.bi`): `CPU_TYPE_ARM64` (0x0100000c), 16 KB pages and segment
+alignment, the AArch64 code and relocations patched as for ELF (from the
+image's addresses, which ADRP's pages need), and imports bound through
+`__DATA_CONST,__got`.
+
+- *Symbol names.* std names the 64-bit-inode calls as the SDK does on
+  x86-64 (`stat$INODE64`, `readdir$INODE64`); arm64 libSystem has only the
+  plain names, so the arm64 writer binds those (`dyldName`).
+- *Starting fibers.* The scheduler enters a new fiber's stack with
+  `makecontext` and `setcontext` elsewhere; Apple does not support them on
+  Apple Silicon, so `std/core/sched_darwin_arm64.bi` calls
+  `bic_fiber_enter(fn, sp)` instead, five instructions (`mov sp, x1`;
+  clear x29 and x30; `blr x0`; `brk`) the writer appends to the code of a
+  program that imports it. std files for one CPU end in `_arm64` or
+  `_amd64`, after any OS (`name_darwin_arm64.bi`), and the checker picks
+  them by the target's CPU.
 
 - *Code signature.* Mandatory on Apple Silicon: the kernel kills an
   unsigned arm64 process. macho already writes an ad-hoc SHA-256 signature
@@ -234,9 +260,11 @@ through `__DATA_CONST,__got`.
 - `LC_BUILD_VERSION` with platform macOS and a minimum of 11.0;
   `LC_MAIN` as today (dyld calls `main`, so no start stub).
 
-Testing needs the macOS runner (`macos-15`, host macbook), which is often
-down; the CI job would build with `--target macos --arch arm64` and run
-the programs natively there.
+The release packages `bic-*-macos-arm64` as an arm64 bic built with
+`--target macos --arch arm64`, which builds arm64 programs by default.
+Testing needs the macOS runner (`macos-15`, host macbook): `ci`'s and
+`release`'s macOS jobs, ticked when started, run every program natively
+there with that bic.
 
 ## Atomics
 
@@ -296,8 +324,8 @@ the upper half saved by the caller.
 
 ## Next
 
-1. Mach-O arm64 and a macOS arm64 CI job (when the runner is up).
-2. Windows on Arm (PE/COFF ARM64), also waiting for hardware.
+1. Windows on Arm (PE/COFF ARM64), waiting for hardware.
+2. LSE atomics on macOS, where every CPU has them (see Atomics).
 3. Performance on `bench/`: `tbz`/`tbnz` for single-bit tests (with a
    fallback when the 32 KB range doesn't reach), `ldp`/`stp` for adjacent
    accesses and memcpy, tail duplication of loop tests as on x86, and LSE

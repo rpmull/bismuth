@@ -118,6 +118,9 @@ struct Checker {
 
     // configuration
     str target;
+    // arch is the target CPU, amd64 (also for "") or arm64: it picks the
+    // std files written for one (sched_darwin_arm64.bi)
+    str arch = "";
     bool noLint;
     bool noChecks;
     bool debug;
@@ -927,6 +930,8 @@ impl Checker {
 
     fn targetOS(view self) : str { if self.target == "" { "linux" } else { self.target } }
 
+    fn targetArch(view self) : str { if self.arch == "" { "amd64" } else { self.arch } }
+
     // parse parses a file into the tree and returns its N_MODULE node.
     fn parse(ref self, str modName, str path, str src) : int {
         if !self.soft {
@@ -1052,9 +1057,17 @@ impl Checker {
 
     // wantsFile reports whether a std file is built for the target:
     // name_linux.bi, name_windows.bi, name_darwin.bi and name_unix.bi are
-    // for their OS only.
+    // for their OS only, and name_amd64.bi and name_arm64.bi (also after
+    // an OS, name_darwin_arm64.bi) for their CPU only.
     fn wantsFile(view self, view str n) : bool {
-        let base = n.sub(0, n.len() - 3);
+        var base = n.sub(0, n.len() - 3);
+        for a in ["amd64", "arm64"] {
+            let suf = "_{a}";
+            if base.len() > suf.len() && base.sub(base.len() - suf.len(), base.len()) == suf {
+                if a != self.targetArch() { return false; }
+                base = base.sub(0, base.len() - suf.len());
+            }
+        }
         let t = self.targetOS();
         for o in ["linux", "windows", "darwin", "unix"] {
             let suf = "_{o}";

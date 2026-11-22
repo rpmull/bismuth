@@ -155,8 +155,9 @@ They use separate buffers. Let one side do the printing, or flush C's
 `stdout` where order matters.
 
 **On Apple Silicon, does it run natively?**
-Not yet: `bic` builds x86-64 Mach-O that runs through Rosetta 2. Native
-arm64 Mach-O is [#9](https://git.philab.io/ryan/bismuth/issues/9).
+Yes: on Apple Silicon `bic` is an arm64 executable and builds arm64
+Mach-O by default (`--arch amd64` still builds x86-64, which runs through
+Rosetta 2). See [#9](https://git.philab.io/ryan/bismuth/issues/9).
 
 ## Language questions
 
