@@ -767,6 +767,17 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
     let sb = ref L.allocaT(sbT);
     let s = ref L.sizeOf(sbT);
     ref L.memzero(sb, s);
+    // one allocation for the common case: the literal text and about 8
+    // bytes per value (StrBuf rounds it up to fill its malloc chunk)
+    var est = 0;
+    i = 0;
+    while i < L.c.tr.count(v) {
+        let p = L.c.tr.kid(v, i);
+        est += if isLitPart(L, v, p) { L.c.tr.s[p].len() } else { 8 };
+        i += 1;
+    }
+    let reserve = ref L.method(sbT, "reserve");
+    call2(ref L, reserve, sb, ref L.iconst(ir.I64, est));
     let write = ref L.method(sbT, "write");
     i = 0;
     while i < L.c.tr.count(v) {
