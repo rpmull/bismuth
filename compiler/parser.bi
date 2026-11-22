@@ -1620,6 +1620,21 @@ impl Parser {
         t == lexer.P_LPAREN || t == lexer.P_MINUS || t == lexer.P_BANG || t == lexer.P_TILDE || t == lexer.P_LBRACK
     }
 
+    // shortEnumAfter reports whether the '?' at p starts a ternary whose
+    // branch is a shorthand enum value (`c ? .A : .B`): a '.' and a name
+    // after a gap on the same line. `x?.f` lexes as '?.', and `x?` with
+    // `.f()` on the next line stays a try followed by a method chain.
+    fn shortEnumAfter(view self) : bool {
+        if self.kindAt(1) != lexer.P_DOT || self.kindAt(2) != lexer.T_IDENT { return false; }
+        let a = self.t.end[self.p];
+        let b = self.t.start[self.p + 1];
+        if b <= a { return false; }
+        for i in a..b {
+            if self.src.byteAt(i) == 10 { return false; }
+        }
+        true
+    }
+
     // dotted renders a name chain (a.b.C) as a string, or "" if e is not one.
     fn dotted(view self, view ast.Ast tr, int e) : str {
         if tr.kind[e] == ast.N_NAME { return tr.s[e]; }
@@ -1726,7 +1741,7 @@ impl Parser {
                 ref tr.setList(n, idx);
                 x = n;
             } else if k == lexer.P_QUESTION {
-                if stopAtTry || self.canStartExprAt(1) { return x; }
+                if stopAtTry || self.canStartExprAt(1) || self.shortEnumAfter() { return x; }
                 ref self.adv();
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
