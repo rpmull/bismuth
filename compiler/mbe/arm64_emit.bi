@@ -816,14 +816,14 @@ fn switchTerm(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Term t) {
 // ---------------------------------------------------------------------------
 // The module driver
 
-// compileARM64 compiles the (verified) module to an AArch64 Linux ELF
-// executable (the arm64 path of Go's backend.compile). An error, returned
-// in err with an empty image, is either an unsupported error (see
-// arm64_isel.isUnsupported) or the error Go returns; internal errors
-// panic, as on x86-64.
+// compileARM64 compiles the (verified) module to an AArch64 executable:
+// a Linux ELF or an Apple Silicon Mach-O (the arm64 path of Go's
+// backend.compile). An error, returned in err with an empty image, is
+// either an unsupported error (see arm64_isel.isUnsupported) or the error
+// Go returns; internal errors panic, as on x86-64.
 fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<u8> {
     err = "";
-    if opts.os != "" && opts.os != "linux" {
+    if opts.os != "" && opts.os != "linux" && opts.os != "darwin" {
         err = "arm64 backend: arm64 code for {opts.os} is not supported yet";
         return List<u8>();
     }

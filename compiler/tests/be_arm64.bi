@@ -87,7 +87,7 @@ fn TestARM64Unsupported(ref t.T tt) {
     var m = newHello();
     var o = h.opts();
     o.arch = "arm64";
-    o.os = "darwin";
+    o.os = "windows";
     let verr = verify.verifyModule(m);
     if verr != "" {
         ref tt.errorf("invalid IR: {verr}");
@@ -95,7 +95,7 @@ fn TestARM64Unsupported(ref t.T tt) {
     }
     var err = "";
     arm64_emit.compileARM64(ref m, o, ref err);
-    if !arm64_isel.isUnsupported(err) { ref tt.errorf("arm64 Mach-O output: got {h.quote(err)}, want an unsupported error"); }
+    if !arm64_isel.isUnsupported(err) { ref tt.errorf("arm64 PE output: got {h.quote(err)}, want an unsupported error"); }
 }
 
 fn newHello() : ir.Module {

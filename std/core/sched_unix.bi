@@ -1,16 +1,16 @@
 // Scheduler pieces shared by Linux and macOS: switching between fibers
-// and the readiness check. A fiber is entered the first time with
-// makecontext and setcontext, on a stack of its own (reserved with mmap,
-// with a guard page below it), and from then on switched to and from with
+// and the readiness check. A fiber is entered the first time on a stack
+// of its own (reserved with mmap, with a guard page below it) by
+// fiberStart: makecontext and setcontext on Linux and Intel Macs
+// (sched_linux.bi, sched_darwin_amd64.bi), and on Apple Silicon, where
+// Apple does not support them, a stack switch the linker provides
+// (sched_darwin_arm64.bi). From then on it is switched to and from with
 // _setjmp and _longjmp, which save only the callee-saved registers and
 // make no system call. The poller (epoll, kqueue) is in sched_linux.bi
 // and sched_darwin.bi.
 
 extern c fn _setjmp(*u8 jb) : i32;
 extern c fn _longjmp(*u8 jb, i32 v);
-extern c fn getcontext(*u8 uc) : i32;
-extern c fn makecontext(*u8 uc, *u8 f, i32 argc, ...);
-extern c fn setcontext(*u8 uc) : i32;
 extern c fn mmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;
 extern c fn madvise(*u8 addr, int len, i32 advice) : i32;
 extern c fn mprotect(*u8 addr, int len, i32 prot) : i32;
@@ -51,17 +51,12 @@ fn ctxSwap(*u8 save, *u8 to) unsafe {
 }
 
 // ctxStart saves the worker's registers in save and enters a new fiber at
-// fiberMain on its own stack.
+// fiberMain on its own stack (uc is the worker's ucontext buffer).
 @noinline
 fn ctxStart(*u8 save, *u8 uc, *u8 stack) unsafe {
     if _setjmp(save) == 0 {
-        getcontext(uc);
-        mem.write(mem.cast<*u8>(mem.offset(uc, UC_LINK)), 0, mem.null<u8>());
-        mem.write(mem.cast<*u8>(mem.offset(uc, UC_STACK_SP)), 0, stack);
-        mem.write(mem.cast<int>(mem.offset(uc, UC_STACK_SIZE)), 0, RT_STACK);
-        makecontext(uc, core.fnAddr(fiberMain), 0);
-        setcontext(uc);
-        panic("scheduler: setcontext failed");
+        fiberStart(uc, stack);
+        panic("scheduler: a fiber could not start");
     }
 }
 

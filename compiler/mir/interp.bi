@@ -1297,9 +1297,16 @@ impl Interpreter {
                 ref rest.push(a[k]);
                 k += 1;
             }
-            var out = cfmt(f, rest);
-            if out.len() >= a[1] { out = out.sub(0, a[1] - 1); }
-            if !ref self.writeStr(a[0], out, true) { return 0; }
+            // C's snprintf writes at most n - 1 bytes and a NUL, and
+            // returns the length the whole text needs (fmt.bi retries
+            // with a bigger buffer when it is n or more)
+            let out = cfmt(f, rest);
+            let n = a[1];
+            if n > 0 {
+                var w = out;
+                if w.len() >= n { w = out.sub(0, n - 1); }
+                if !ref self.writeStr(a[0], w, true) { return 0; }
+            }
             return out.len();
         }
         if x == X_CSTRTOD {

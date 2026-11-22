@@ -3,7 +3,9 @@
 # stdout byte for byte: samples/*.bi and tests/run/*.bi, each beside its
 # .out file. tests/errors/*.bi must fail to type-check with their
 # "// error:" messages. A program named name_windows.bi, name_linux.bi or
-# name_darwin.bi runs only on that OS. Run from the repository root:
+# name_darwin.bi runs only on that OS, and one whose output differs on an
+# OS has it in name.<os>.out (windows, linux, darwin) beside name.out.
+# Run from the repository root:
 #
 #   tools/ci/check-programs.sh path/to/bic [bic flags, e.g. --interp]
 #
@@ -22,6 +24,7 @@ pass=0
 for f in samples/*.bi tests/run/*.bi; do
   want="${f%.bi}.out"
   [ -f "$want" ] || continue
+  [ -f "${f%.bi}.$hostos.out" ] && want="${f%.bi}.$hostos.out"
   case "$f" in
     *_windows.bi | *_linux.bi | *_darwin.bi) [ "${f%_"$hostos".bi}" != "$f" ] || continue ;;
   esac

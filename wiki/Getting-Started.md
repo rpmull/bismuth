@@ -170,7 +170,8 @@ against the target OS's C library.
 
 ```bash
 bic build --target windows game.bi          # game.exe
-bic build --target macos game.bi            # x86-64 Mach-O (runs on Apple Silicon via Rosetta 2)
+bic build --target macos game.bi            # x86-64 Mach-O (Intel Macs; Apple Silicon via Rosetta 2)
+bic build --target macos --arch arm64 game.bi   # arm64 Mach-O (Apple Silicon)
 bic build --target linux game.bi            # x86-64 ELF
 bic build --target linux --arch arm64 game.bi   # AArch64 ELF (Raspberry Pi and friends)
 bic build --gui --target windows game.bi    # a Windows GUI program, no console window
@@ -181,7 +182,7 @@ bic build --gui --target windows game.bi    # a Windows GUI program, no console 
 | Linux x64 | yes | native ELF |
 | Linux arm64 | yes | native arm64 ELF (`bic run` interprets the few programs the arm64 backend doesn't cover yet) |
 | Windows 10/11 x64 | yes | native PE (`.exe`) |
-| macOS, Apple Silicon | yes | x86-64 Mach-O through Rosetta 2 (native arm64 is planned) |
+| macOS, Apple Silicon | yes | native arm64 Mach-O |
 | macOS, Intel | yes | native Mach-O |
 
 ## 6. Set up your editor

@@ -284,7 +284,8 @@ included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. It has no
 NEON lowering: vector values, which the vectorizer doesn't make for arm64,
 are scalarized first (`core.simdNative()` is false there, so std's
 ChaCha20 keeps its one-block scalar code). [arm64.md](arm64.md) has
-the design; Mach-O and Windows output are what it doesn't do yet.
+the design; it writes ELF (Linux) and Mach-O (Apple Silicon), and
+Windows on Arm is what it doesn't do yet.
 
 ### Targets
 
@@ -296,7 +297,7 @@ which takes the same `elf.Program` (code, data, relocations, symbols):
 |---|---|---|---|
 | `linux` | `compiler/melf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
 | `windows` | `compiler/mpe` | Microsoft x64 (`win64.bi`) | PE32+ console or GUI image, ASLR with base relocations, a `.rsrc` section (manifest, optional icon and version information: `rsrc.bi`), imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
-| `darwin` | `compiler/mmacho` | SysV | x86-64 Mach-O PIE, `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.bi`); Apple Silicon runs it through Rosetta 2 |
+| `darwin` | `compiler/mmacho` | SysV; Apple's AAPCS64 on arm64 (`arm64_call.bi`) | x86-64 or arm64 Mach-O PIE (arm64: 16 KB pages, `macho_arm64.bi`), `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.bi`), which Apple Silicon requires |
 
 On Windows only the boundary with C changes: calls to C pass arguments in
 RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
@@ -665,10 +666,9 @@ Windows ([Debug information](#debug-information) has what is left).
 
 Not implemented yet:
 
-- **Native arm64 code for macOS and Windows** (Apple Silicon runs the
-  x86-64 Mach-O through Rosetta 2), waiting for hardware to test on.
-  arm64 Linux is native and complete, C structs by value included: see
-  [arm64.md](arm64.md).
+- **Native arm64 code for Windows** (Windows on Arm runs x64 emulated),
+  waiting for hardware to test on. arm64 Linux and macOS are native, C
+  structs by value included: see [arm64.md](arm64.md).
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
   HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).

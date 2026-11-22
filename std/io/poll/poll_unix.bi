@@ -1,7 +1,7 @@
 // Readiness on Linux and macOS: poll(2) and fcntl(2).
 
 @cname("poll") extern c fn cPoll(*u8 fds, u64 n, i32 timeout) : i32;
-@cname("fcntl") extern c fn cFcntl(i32 fd, i32 cmd, i32 arg) : i32;
+@cname("fcntl") extern c fn cFcntl(i32 fd, i32 cmd, ...) : i32;
 
 // pollOnce polls fd for up to ns nanoseconds.
 fn pollOnce(int fd, bool write, int ns) : bool unsafe {

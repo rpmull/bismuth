@@ -2,10 +2,11 @@
 // stat's layout, the open flags and readdir in fs_linux.bi and
 // fs_darwin.bi.
 
-@cname("open") extern c fn sysOpen(*u8 path, i32 flags, i32 mode) : i32;
+@cname("open") extern c fn sysOpen(*u8 path, i32 flags, ...) : i32;
 @cname("close") extern c fn sysClose(i32 fd) : i32;
 @cname("pread") extern c fn sysPread(i32 fd, *u8 buf, int n, int off) : int;
 @cname("pwrite") extern c fn sysPwrite(i32 fd, *u8 buf, int n, int off) : int;
+@cname("write") extern c fn sysWrite(i32 fd, *u8 buf, int n) : int;
 @cname("unlink") extern c fn sysUnlink(*u8 path) : i32;
 @cname("mkdir") extern c fn sysMkdir(*u8 path, i32 mode) : i32;
 @cname("rmdir") extern c fn sysRmdir(*u8 path) : i32;
@@ -46,6 +47,17 @@ fn osClose(int fd) unsafe { sysClose(i32.wrap(fd)); }
 fn osPread(int fd, *u8 p, int n, int off) : int unsafe { sysPread(i32.wrap(fd), p, n, off) }
 
 fn osPwrite(int fd, *u8 p, int n, int off) : int unsafe { sysPwrite(i32.wrap(fd), p, n, off) }
+
+// osAppend writes n bytes at the end of a file opened with O_APPEND.
+fn osAppend(int fd, *u8 p, int n) : int unsafe {
+    var put = 0;
+    while put < n {
+        let r = sysWrite(i32.wrap(fd), mem.offset(p, put), n - put);
+        if r <= 0 { return -1; }
+        put += r;
+    }
+    put
+}
 
 fn osRemove(view str path) : bool unsafe { sysUnlink(path.cstr()) == 0 }
 fn osMkdir(view str path, int mode) : bool unsafe { sysMkdir(path.cstr(), i32.wrap(mode)) == 0 }
