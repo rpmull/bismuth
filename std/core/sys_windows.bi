@@ -201,6 +201,8 @@ fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }
 @link("kernel32") @cname("FlsAlloc") extern c fn heapFlsAlloc(*u8 callback) : u32;
 @link("kernel32") @cname("FlsGetValue") extern c fn heapFlsGetValue(u32 index) : *u8;
 @link("kernel32") @cname("FlsSetValue") extern c fn heapFlsSetValue(u32 index, *u8 value) : i32;
+@link("kernel32") @cname("GetLastError") extern c fn heapGetLastError() : u32;
+@link("kernel32") @cname("SetLastError") extern c fn heapSetLastError(u32 code);
 
 const HEAP_MEM_COMMIT = 12288;      // MEM_COMMIT | MEM_RESERVE
 const HEAP_MEM_RESERVE = 8192;      // MEM_RESERVE
@@ -234,7 +236,14 @@ fn heapOsUnmap(*u8 p, int n) unsafe { heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE
 fn heapOsDiscard(*u8 p, int n) unsafe { heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_RESET), 4); }
 
 // The heap's thread-local slot: fiber-local storage, whose callback gets
-// the heap when its thread ends.
+// the heap when its thread ends. FlsGetValue clears the thread's last
+// error when it succeeds, and every allocation and free asks it: the code
+// a failed call left must still be there for GetLastError after them.
 fn heapTlsNew(*u8 dtor) : int unsafe { int(heapFlsAlloc(dtor)) }
-fn heapTlsGet(int key) : *u8 unsafe { heapFlsGetValue(u32.wrap(key)) }
+fn heapTlsGet(int key) : *u8 unsafe {
+    let e = heapGetLastError();
+    let p = heapFlsGetValue(u32.wrap(key));
+    heapSetLastError(e);
+    p
+}
 fn heapTlsSet(int key, *u8 v) unsafe { heapFlsSetValue(u32.wrap(key), v); }

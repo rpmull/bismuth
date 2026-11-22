@@ -5,7 +5,9 @@
 // password and keyboard-interactive logins, exec, stdin, exit statuses
 // and signals, terminals, environment, port forwarding both ways,
 // keepalives, rekeying and SFTP. When sshd, ssh, sftp or ssh-keygen are
-// missing (or sshd will not start) the test says so on stderr and passes;
+// missing (or sshd will not start) the test says so on stderr and passes,
+// and when sshd refuses the account (a locked root) only OpenSSH's client
+// is tried;
 // what it checks goes to stderr too, and a failed check fails the run.
 import std.io.fs;
 import std.net;
@@ -173,11 +175,28 @@ fn interop(ref Run r, str dir, str sshd, str sshBin, str sftpBin, str keygen) : 
         let ignored7 = child.kill();
         return;
     }
+    // sshd refuses every login to a locked account (root with no
+    // password, as CI runners often run) when PAM is off: then only
+    // OpenSSH's client is tried against this server
+    if !(await sshdAccepts(dir, port, user)?) {
+        note("skipped against sshd: it refuses {user} (a locked account?)");
+        let ignored8 = child.kill();
+        let ignored9 = child.wait();
+        return againstOpenssh(ref r, dir, sshBin, sftpBin, user);
+    }
     let res = againstSshd(ref r, dir, port, user);
     let ignored8 = child.kill();
     let ignored9 = child.wait();
     res?;
     againstOpenssh(ref r, dir, sshBin, sftpBin, user)
+}
+
+// sshdAccepts reports whether sshd lets user in with an authorized key.
+async fn sshdAccepts(str dir, int port, str user) : bool ! TestError {
+    let anyHost = (str h, int p, ssh.PublicKey k) => true;
+    let c = await ssh.connect("127.0.0.1:{port}", ssh.Config { checkHostKey: anyHost })?;
+    let a = await c.authPublicKey(user, ssh.PrivateKey.load("{dir}/user_ed25519")?)?;
+    a.success
 }
 
 // againstSshd runs this client against OpenSSH's server.

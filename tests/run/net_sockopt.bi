@@ -1,7 +1,7 @@
 // Socket options over loopback: SockOptions applied before bind, listen
-// and connect (SO_REUSEADDR, SO_REUSEPORT, buffer sizes, IPV6_V6ONLY,
+// and connect (SO_REUSEADDR, buffer sizes, IPV6_V6ONLY,
 // TCP_NODELAY, keep-alive probes, SO_LINGER, a local bind address, the
-// TTL, binding to a device), the same options read back and changed on
+// TTL), the same options read back and changed on
 // open sockets, and half-close.
 import std.net;
 
@@ -11,11 +11,8 @@ fn main() : void ! net.NetError {
         keepAliveParams: { idle: 30.s, interval: 5.s, count: 4 }, linger: 2.s })?;
     print("listener reuseAddr {l.reuseAddr()?} reusePort {l.reusePort()?} rcvbuf>=64k {l.recvBufferSize()? >= 65536} sndbuf>=32k {l.sendBufferSize()? >= 32768}");
 
-    // two listeners on one port with SO_REUSEPORT; without it the second fails
-    let a = net.tcpListen("127.0.0.1:0", 16, { reusePort: true })?;
-    let b = net.tcpListen("127.0.0.1:{a.port()}", 16, { reusePort: true })?;
-    print("reusePort: both on one port {a.port() == b.port()} flag {b.reusePort()?}");
-    print("taken port without it fails: {net.tcpListen("127.0.0.1:{a.port()}").isErr()}");
+    // SO_REUSEPORT and binding to a device (not on Windows) are in
+    // net_sockopt_linux.bi
 
     // connect from a chosen local port
     let probe = net.tcpListen("127.0.0.1:0")?;
@@ -62,11 +59,4 @@ fn main() : void ! net.NetError {
     let sent = await u2.sendTo(msg, net.resolveAddr("127.0.0.1:{u.port()}")?)?;
     let dg = await u.recvFrom(5.s)?;
     print("udp datagram {dg.data} from u2 {dg.from.port() == u2.port()} ({sent} bytes)");
-
-    // binding to a device: an unknown name fails; "lo" works where allowed
-    print("unknown device fails: {net.udpBind("127.0.0.1:0", { device: "nosuchdev0" }).isErr()}");
-    match net.tcpListen("127.0.0.1:0", 16, { device: "lo" }) {
-        Ok(x) => print("bound to lo or not permitted: true"),
-        Err(e) => print("bound to lo or not permitted: {"{e}".contains("error 1)")}"),
-    }
 }

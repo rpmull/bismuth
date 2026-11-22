@@ -54,7 +54,7 @@ async fn serveOne(net.Listener l, tls.ServerConfig cfg) : str ! net.NetError {
     let s = match await cfg.accept(raw, 5.s) {
         Ok(x) => x,
         Err(e) => {
-            raw.close();
+            await endGracefully(raw);
             return "server failed: {brief(e)}";
         },
     };
@@ -293,6 +293,21 @@ fn main() : void ! net.NetError {
 
 async fn plainEcho(net.Listener l) : void ! net.NetError {
     let c = await l.accept(5.s)?;
+    // the client's hello first, so the close below has nothing unread
+    var hello = List<u8>();
+    c.setReadTimeout(5.s);
+    let n = await c.read(ref hello)?;
     await c.writeText("HTTP/1.1 400 Bad Request\r\n\r\n")?;
+    await endGracefully(c);
+}
+
+// endGracefully ends a connection whose peer may still be sending: a
+// close with unread data resets it, and on Windows the reset discards what
+// was sent before (the alert, the answer) before the peer reads it. So:
+// half-close, read until the peer closes (or a second passes), close.
+async fn endGracefully(net.Stream c) {
+    let ignored = c.shutdown();
+    c.setReadTimeout(1.s);
+    let rest = await c.readAll();
     c.close();
 }
