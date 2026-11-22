@@ -145,6 +145,22 @@ fn matchImpl(ref checker.Checker c, int id, int t) : int {
             if c.envGet(env, n) < 0 { ok = false; }
         }
     }
+    if ok {
+        // impl<T: Int> Atomic<T> applies only where T meets its bounds
+        let nodes = c.typeParamNodes(id);
+        var k = 0;
+        while ok && k < names.len() && k < nodes.len() {
+            let at = c.envGet(env, names[k]);
+            for b in boundsOf(c, nodes[k]) {
+                if !ref c.satisfies(at, b) {
+                    ok = false;
+                    c.implBoundMiss = "{c.typeStr(at)} does not satisfy {b} (required by type parameter {names[k]} of its impl)";
+                    break;
+                }
+            }
+            k += 1;
+        }
+    }
     c.mod = saveMod;
     c.env = saveEnv;
     c.scope = saveScope;
@@ -156,6 +172,7 @@ fn matchImpl(ref checker.Checker c, int id, int t) : int {
 
 fn methodCandidates(ref checker.Checker c, int t, str name) : Cands {
     var r = newCands();
+    c.implBoundMiss = "";
     let h = if t >= 0 { c.headOf(t) } else { "" };
     if h != "" {
         let mi = c.methodEntries(h, name);
@@ -632,6 +649,7 @@ fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int 
                 hint = " (it changes the elements: call it on a MutSlice<T>, from asMutSlice())";
             }
         }
+        if hint == "" && c.implBoundMiss != "" { hint = ": {c.implBoundMiss}"; }
         ref c.errf(m, "{c.typeStr(recv)} has no method {name}{hint}");
         checkArgsLoose(ref c, call);
         return types.K_VOID;
@@ -686,7 +704,9 @@ fn staticCall(ref checker.Checker c, int call, int m, int t, int want) : int {
     }
     let rt = builtinStatic(ref c, call, m, t, want);
     if c.outOk { return rt; }
-    ref c.errf(m, "{c.typeStr(t)} has no static function {name}");
+    let miss = c.implBoundMiss;
+    let why = miss != "" ? ": {miss}" : "";
+    ref c.errf(m, "{c.typeStr(t)} has no static function {name}{why}");
     checkArgsLoose(ref c, call);
     types.K_VOID
 }

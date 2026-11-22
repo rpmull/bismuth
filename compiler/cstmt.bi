@@ -2057,9 +2057,15 @@ fn joinTypes(ref checker.Checker c, view List<int> es, view List<int> ts, int wa
         ref c.errf(p, "cannot infer the type of null here");
         return types.K_VOID;
     }
-    // a null branch makes the result nullable
+    // a null branch, or a branch that is a nullable res, makes the result
+    // nullable: c ? "a" : maybe() is a str? whichever branch comes first
     for t in ts {
-        if t == types.K_NULL { res = ref c.ty.mkNullable(res); }
+        if c.ty.isNullable(res) { break; }
+        if t == types.K_NULL {
+            res = ref c.ty.mkNullable(res);
+        } else if t >= 0 && c.ty.isNullable(t) && c.ty.elem[t] == res {
+            res = t;
+        }
     }
     var i = 0;
     while i < ts.len() {

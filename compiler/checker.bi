@@ -383,6 +383,9 @@ struct Checker {
     int out2;
     bool outOk;
     str outStr;
+    // why matchImpl last turned an impl down for an unmet bound of its
+    // type parameters, for the "has no method" error
+    str implBoundMiss;
 }
 
 fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
@@ -419,7 +422,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         nRef: List<int>(), nRef2: List<int>(), nRef3: List<int>(), nRecv: List<int>(), nMode: List<int>(), nStr: List<str>(), nFlags: List<int>(),
         nLx: List<int>(), nLHdr: List<int>(), pool: List<int>(),
         sh: sir.newSh(), shOuts: List<sir.Out>(), shaders: util.IntMap.new(), shBinModes: 0, shBinIDs: List<str>(),
-        out1: 0, out2: 0, outOk: false, outStr: "",
+        out1: 0, out2: 0, outOk: false, outStr: "", implBoundMiss: "",
     };
     c.universe = ref c.newScope(-1);
     ref c.initUniverse();
