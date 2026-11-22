@@ -15,28 +15,44 @@ fn fpModulus() : Modulus {
     Modulus {
         m: u256Of(0xffffffff, 0xffffffff, 0xffffffff, 0, 0, 0, 1, 0xffffffff),
         m0inv: 1,
-        r2: u256Of(0x3, 0x0, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x4),
+        r2: u256Of(0x300, 0x0, 0xffffff00, 0xfffffbff, 0xfffffeff, 0xffffffff, 0xfffffdff, 0x4ff),
     }
 }
 
 fn fnModulus() : Modulus {
     Modulus {
         m: u256Of(0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0, 0xffffffff),
-        m0inv: 0xee00bc4f,
-        r2: u256Of(0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94),
+        m0inv: 0x1c8aaee00bc4f,
+        r2: u256Of(0xea6dc3ba, 0x845cc0d, 0x2a067d8a, 0x5571bb19, 0x6bec5961, 0x45b2392b, 0xd9561fc2, 0xe12d9559),
     }
 }
 
 // The curve's b, and 1, in Montgomery form.
-fn fpB() : U256 { u256Of(0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x4874834, 0xdc30061d) }
-fn fpOne() : U256 { u256Of(0x1, 0x0, 0x0, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x0) }
+fn fpB() : U256 { u256Of(0x9c4bddfd, 0x89cdf622, 0x8843090d, 0xcf005cca, 0x7212ed6a, 0x5a220abf, 0x48748341, 0xc30061dd) }
+fn fpOne() : U256 { u256Of(0x10, 0x0, 0x0, 0xfffffff0, 0xffffffff, 0xffffffff, 0xffffffef, 0xf) }
 
-fn fpSq(view U256 a) : U256 { fpMul(a, a) }
+// fpSqN is a squared n times.
+fn fpSqN(view U256 a, int n) : U256 {
+    var r = fpSq(a);
+    for i in 1..n { r = fpSq(r); }
+    r
+}
 
-// fpInv is 1/a (a^(p-2)), 0 for 0.
+// fpInv is 1/a (a^(p-2)), 0 for 0: 255 squarings and 12 multiplications
+// (an addition chain from github.com/mmcloughlin/addchain, as in Go's
+// crypto/internal/fips140/nistec).
 fn fpInv(view U256 a) : U256 {
-    let md = fpModulus();
-    montPow(a, modSub(md.m, u256Small(2), md), md)
+    let x11 = fpMul(fpSq(a), a);                    // a^0b11
+    let x111 = fpMul(fpSq(x11), a);
+    let x111111 = fpMul(fpSqN(x111, 3), x111);
+    let x12 = fpMul(fpSqN(x111111, 6), x111111);    // a^(2^12 - 1)
+    let x15 = fpMul(fpSqN(x12, 3), x111);
+    let x16 = fpMul(fpSq(x15), a);
+    let x32 = fpMul(fpSqN(x16, 16), x16);
+    let i53 = fpSqN(x32, 15);
+    let x47 = fpMul(i53, x15);
+    let i263 = fpSqN(fpMul(fpSqN(fpMul(fpSqN(i53, 17), a), 143), x47), 47);
+    fpMul(fpSqN(fpMul(x47, i263), 2), a)
 }
 
 // P256Point is a point in projective coordinates (X : Y : Z), x = X/Z and
@@ -51,8 +67,8 @@ fn p256Identity() : P256Point { P256Point { x: u256Zero(), y: fpOne(), z: u256Ze
 
 fn p256Generator() : P256Point {
     P256Point {
-        x: u256Of(0x18a9143c, 0x79e730d4, 0x5fedb601, 0x75ba95fc, 0x77622510, 0x79fb732b, 0xa53755c6, 0x18905f76),
-        y: u256Of(0xce95560a, 0xddf25357, 0xba19e45c, 0x8b4ab8e4, 0xdd21f325, 0xd2e88688, 0x25885d85, 0x8571ff18),
+        x: u256Of(0x8a9143c1, 0x9e730d41, 0xfedb6017, 0x5ba95fc4, 0x76225107, 0x9fb732b7, 0x53755c66, 0x8905f76b),
+        y: u256Of(0xe95560a8, 0xdf25357c, 0xa19e45cd, 0xb4ab8e43, 0xd21f3258, 0x2e88688d, 0x5885d855, 0x571ff18a),
         z: fpOne(),
     }
 }
@@ -187,7 +203,7 @@ fn p256ScalarBaseMult(view U256 k) : P256Point unsafe {
     let table = p256BaseTable();
     var acc = p256Identity();
     for i in 0..64 {
-        let d = (k.v[i >> 3] >> u64((i & 7) * 4)) & 15;
+        let d = (k.v[i / 13] >> u64((i % 13) * 4)) & 15;
         acc = p256Add(acc, p256Select(mem.offset(table, i * 15), d));
     }
     acc
@@ -204,7 +220,7 @@ fn p256ScalarMult(view U256 k, view P256Point p) : P256Point unsafe {
     var i = 63;
     while i >= 0 {
         acc = p256Double(p256Double(p256Double(p256Double(acc))));
-        let d = (k.v[i >> 3] >> u64((i & 7) * 4)) & 15;
+        let d = (k.v[i / 13] >> u64((i % 13) * 4)) & 15;
         acc = p256Add(acc, p256Select(table, d));
         i -= 1;
     }
@@ -317,7 +333,7 @@ struct P256PublicKey {
         let (x, y, ok) = p256Affine(pt);
         if ok == 0 { return false; }
         // x mod n, x below p < 2n
-        let xn = modReduceOnce(x, 0, nm.m);
+        let xn = modReduceOnce(x, nm.m);
         u256Eq(xn, r) == 1
     }
 }
@@ -330,7 +346,7 @@ fn digestScalar(view List<u8> digest) : U256 unsafe {
     let n = min(digest.len, 32);
     core.memset(bp, 0, 32);
     core.memcpy(mem.offset(bp, 32 - n), dataOf(digest), n);
-    modReduceOnce(u256FromBe(bp), 0, fnModulus().m)
+    modReduceOnce(u256FromBe(bp), fnModulus().m)
 }
 
 // P256Key is a private key: a scalar d in 1..n-1, with its public point.
@@ -385,7 +401,7 @@ struct P256Key {
         loop {
             let k = ref gen.next();
             let (rx, ry, ok) = p256Affine(p256ScalarBaseMult(k));
-            let r = modReduceOnce(rx, 0, nm.m);
+            let r = modReduceOnce(rx, nm.m);
             if u256IsZero(r) == 1 { continue; }
             // s = (e + r d) / k
             let km = toMont(k, nm);

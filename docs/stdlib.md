@@ -79,10 +79,10 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
 | `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
-| `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four) |
+| `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four); constant-time in the values of the bytes, for PEM private keys |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`write(chunk) : List<u8> ! DecodeError`, `finish`, `done`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
@@ -117,9 +117,9 @@ iteration) return copies. Changing a collection while iterating it is not
 allowed. `==` on two of these collections compares their storage; use
 `equals` to compare elements. (`==` on List and Map compares elements:
 a List's in order, a Map's entries in any order.) They live outside the
-prelude to keep programs that don't use them compiling fast. A file named
-`collections.bi` beside your program shadows this module, as it would any
-std module.
+prelude to keep programs that don't use them compiling fast. Names under
+`std` are reserved, so a `collections.bi` beside your program is a module
+of its own (`import collections;`) and never shadows this one.
 
 | Type | What | Methods |
 |---|---|---|
@@ -459,7 +459,9 @@ let crc = deflate.crc32(data);
 - **Streams**: `Inflater.new(format)` takes input a chunk at a time
   (`write(chunk)` returns the bytes decoded so far), keeping the 32 KiB
   window and any partial input; `finish()` is `TooShort` unless the stream
-  ended. `Deflater.new(format, level)` returns compressed bytes from
+  ended. Bytes after the end are `BadData` (except another gzip member);
+  `Inflater.new(format, true)` stops at the end instead and keeps them for
+  `rest()`, as RFC 7692's trailer after a final block needs. `Deflater.new(format, level)` returns compressed bytes from
   `write` as blocks fill and the rest, with the trailer, from `finish()`.
   Its output is the one-shot output for the same input whatever the chunks.
 - **Speed**: decoding uses table lookups (10 bits for literals and
@@ -571,8 +573,15 @@ and `Scene.skin(mesh, node, pose)` give the matrices to draw a skinned,
 animated mesh.
 
 **Post-processing** runs the steps set in `Steps`, in Assimp's order, from
-`load` or later with `process(ref scene, steps)`; each is also a function
-of its own (`model.triangulate(ref scene)`):
+`load` or later with `process(ref scene, steps)`. Most are also a function
+of their own (`model.triangulate(ref scene)`) that takes the step's
+settings as arguments (`model.optimizeGraph(ref scene, keepNodes)`,
+`model.removeRedundantMaterials(ref scene, keepMaterials)`,
+`model.genSmoothNormals(ref scene, smoothAngle)`); `splitLargeMeshes` is
+two, `splitLargeMeshesByFaces(ref scene, limit)` and
+`splitLargeMeshesByVertices(ref scene, limit)`, `forceGenNormals` is
+`genNormals(ref scene, true)`, and `dropNormals` and `genBoundingBoxes`
+are steps only:
 
 | Step | Does |
 |---|---|
@@ -707,20 +716,23 @@ refused, and the equation is checked without the cofactor, as in Go and
 libsodium. RSA signing uses the Chinese remainder theorem with
 constant-time Montgomery multiplication and fixed 4-bit windows, and
 checks each signature with the public key before returning it. It is the
-slowest operation here (about 7 ms for a 2048-bit key; verifying takes
-0.2 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
+slowest operation here (about 2 ms for a 2048-bit key; verifying takes
+0.06 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
 minisign signs the BLAKE2b-512 digest of a file with plain
 Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
 
 P-256 uses Renes, Costello and Batina's complete formulas, so no input
 (the identity, doubling, a point and its negation) needs a branch, and
 fixed 4-bit windows with constant-time table lookups. The field and the
-group order are 256-bit Montgomery arithmetic in 32-bit limbs; 25519's
-field is ten 25.5-bit limbs (ref10's radix). There is no 128-bit
-multiply in Bismuth, so every product is 32 by 32 bits. The base-point
-tables of Ed25519 and P-256 are computed on first use. Rough costs on a
-recent x86-64: X25519 150 µs, Ed25519 signing 70 µs and verification
-300 µs, P-256 ECDH 550 µs, ECDSA signing 190 µs and verification 650 µs.
+group order are 256-bit Montgomery arithmetic in five 52-bit limbs
+(R = 2^260), 25519's field is five 51-bit limbs, and RSA and P-384 use
+64-bit limbs. Products are 64 by 64 bits with `core.mulHi` and
+`core.mulWide` (one `MUL` on x86-64, `UMULH` on arm64); the 51- and
+52-bit limbs leave room to add a column of products up without carries.
+The base-point tables of Ed25519 and P-256 are computed on first use.
+Rough costs on a recent x86-64: X25519 65 µs, Ed25519 signing 32 µs and
+verification 120 µs, P-256 ECDH 290 µs, ECDSA signing 100 µs and
+verification 370 µs.
 
 ### Key encodings
 
@@ -878,8 +890,10 @@ characters.
 A number without a fraction or an exponent that fits in an `int` is an
 `Int`; every other number is a `Float` (a number too large for an f64 is an
 error). Floats are written in the shortest form that reads back as the
-same f64 (`0.1`, `1.0`, `1e+30`), so writing what was parsed gives the same
-values back; NaN and the infinities, which JSON can't hold, are written as
+same f64, as serde_json writes them: positionally from `0.00001` up to 16
+integer digits (`0.1`, `1.0`, `1000000000000000.0`), else with an
+exponent without padding (`1e-7`, `-2.5e-8`, `1e+16`, `1.5e+16`), so writing
+what was parsed gives the same values back; NaN and the infinities, which JSON can't hold, are written as
 `null`. Objects keep their members in order; a repeated key keeps both
 members, and lookups find the last, as JavaScript does.
 
@@ -944,6 +958,7 @@ enum Event {
 | field | `rename: "..."`, `alias: "..."` (read under another name too; repeatable), `skip`, `skipIfNull` (a `T?`), `skipIfEmpty` (a `str`, `List`, `Map` or `T?`), `default` (missing: the field's default, else `0`, `false`, `""`, empty, `null`, or a struct of those), `flatten` (a struct's members, or a `Map<str, V>` that takes the members no field does) |
 | enum | `renameAll: "..."` (variant names), `tag: "type"` (internally tagged), `tag:` with `content: "data"` (adjacently tagged: `{"type": "Name", "data": ...}`), `untagged` (the data alone; reading tries the variants in order) |
 | variant | `rename: "..."`, `alias: "..."`, `other` (a variant without data taken for a tag no variant has) |
+| a variant's named value | a field's options but `flatten`: `Text(@serde(rename: "body") str text, @serde(skipIfNull) str? author)` |
 
 An enum with data and no attribute is externally tagged: `{"Name":
 data}`, and `"Name"` for its variants without data. A variant's data is

@@ -8,6 +8,9 @@
 // error: @serde(other) goes on a variant without data
 // error: @serde(untagged) and @serde(tag: ...) don't go together
 // error: @serde(content: ...) needs tag: too
+// error: @serde(flatten) is not an option for a variant's value
+// error: @serde(skip) is not an option for an unnamed value (it takes no options)
+// error: @serde(skipIfNull) needs a nullable field, not str
 import std.encoding.json;
 
 struct Bad {
@@ -32,6 +35,11 @@ enum Both { A, B(int x) }
 @serde(content: "c")
 enum NoTag { A, B(int x) }
 
+enum Values {
+    Named(@serde(flatten) Cased c, @serde(skipIfNull) str s),
+    Unnamed(@serde(skip) int),
+}
+
 fn main() {
     var m = Map<int, str>();
     ref m.set(1, "one");
@@ -41,4 +49,5 @@ fn main() {
     print(json.encode(Tagged.One(1)));
     print(json.encode(Both.A));
     print(json.encode(NoTag.A));
+    print(json.encode(Values.Unnamed(1)));
 }

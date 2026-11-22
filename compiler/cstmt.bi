@@ -222,7 +222,7 @@ fn narrow(ref checker.Checker c, int sym) {
     let n = c.ty.elem[c.syType[sym]];
     var root = sym;
     while c.syNarrowOf[root] >= 0 { root = c.syNarrowOf[root]; }
-    if cnarrow.lambdaMutated(ref c, c.syName[root]) {
+    if cnarrow.lambdaMutatedSym(ref c, root) {
         return; // a lambda call could null it between the check and a use
     }
     // Go's narrowed symbol also shares the root's ID; Checker keeps no
@@ -963,38 +963,38 @@ fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<b
             }
         }
         for lx in lams {
-        for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
-            let k = c.tr.kind[v];
-            if k == ast.N_ASSIGN {
-                let t = c.tr.b[v];
-                if isPlaceExpr(c, t) {
-                    ref places.push(t);
-                    ref wholes.push(true);
-                }
-            } else if k == ast.N_CALL {
-                var i = 0;
-                while i < c.tr.count(v) {
-                    let a = c.tr.kid(v, i);
-                    i += 1;
-                    if cnarrow.callArgRef(c, a) {
-                        let ax = cnarrow.callArgX(c, a);
-                        if isPlaceExpr(c, ax) {
-                            ref places.push(ax);
-                            ref wholes.push(false);
+            for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
+                let k = c.tr.kind[v];
+                if k == ast.N_ASSIGN {
+                    let t = c.tr.b[v];
+                    if isPlaceExpr(c, t) {
+                        ref places.push(t);
+                        ref wholes.push(true);
+                    }
+                } else if k == ast.N_CALL {
+                    var i = 0;
+                    while i < c.tr.count(v) {
+                        let a = c.tr.kid(v, i);
+                        i += 1;
+                        if cnarrow.callArgRef(c, a) {
+                            let ax = cnarrow.callArgX(c, a);
+                            if isPlaceExpr(c, ax) {
+                                ref places.push(ax);
+                                ref wholes.push(false);
+                            }
                         }
                     }
-                }
-                let m = c.tr.a[v];
-                if m >= 0 && c.tr.kind[m] == ast.N_FIELD && c.tr.f[v] & 1 != 0 && isPlaceExpr(c, c.tr.a[m]) {
-                    ref places.push(c.tr.a[m]);
-                    ref wholes.push(false);
-                }
-                if m >= 0 && c.tr.kind[m] == ast.N_NAME {
-                    let t = c.nSym[m];
-                    if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                    let m = c.tr.a[v];
+                    if m >= 0 && c.tr.kind[m] == ast.N_FIELD && c.tr.f[v] & 1 != 0 && isPlaceExpr(c, c.tr.a[m]) {
+                        ref places.push(c.tr.a[m]);
+                        ref wholes.push(false);
+                    }
+                    if m >= 0 && c.tr.kind[m] == ast.N_NAME {
+                        let t = c.nSym[m];
+                        if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                    }
                 }
             }
-        }
         }
     }
     stateSet(ref c, "cexpr:lamseen{s}", 0);
@@ -1034,6 +1034,51 @@ fn slicedList(view checker.Checker c, int e0, int depth) : int {
     }
     if ccall.sliceElem(c, rt) >= 0 { return slicedList(c, recv, depth + 1); }
     -1
+}
+
+// fixedPlace reports why place e may not be changed, as a clause ("xs is
+// a view parameter"), or "" when it may (as checkMutablePlace decides,
+// without reporting). A place it cannot follow (a temporary, a pointer)
+// counts as changeable.
+fn fixedPlace(view checker.Checker c, int e0) : str {
+    let e = cnarrow.unparen(c, e0);
+    if e < 0 { return ""; }
+    let k = c.tr.kind[e];
+    if k == ast.N_INDEX {
+        if c.nStr[e] == "ptr" { return ""; }
+        return fixedPlace(c, c.tr.a[e]);
+    }
+    if k == ast.N_FIELD {
+        let mk = c.nKind[e];
+        if mk == checker.MK_RCFIELD || (mk == checker.MK_CFIELD && !isPlaceExpr(c, c.tr.a[e])) { return ""; }
+        return fixedPlace(c, c.tr.a[e]);
+    }
+    if k != ast.N_NAME && k != ast.N_SELF { return ""; }
+    var s = c.nSym[e];
+    if s < 0 || c.syKind[s] != checker.S_VAR { return ""; }
+    if c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+    if c.syMutable[s] { return ""; }
+    let n = c.syName[s];
+    if c.syBinding[s] { return "{n} is a read-only match or loop binding"; }
+    if c.syIsSelf[s] { return "the method takes `{types.modePrefix(c.syMode[s])}self`"; }
+    if c.syIsParam[s] && c.syMode[s] == ast.M_VIEW { return "{n} is a view parameter"; }
+    if c.syIsParam[s] { return "{n} is a parameter"; }
+    "{n} is a let binding"
+}
+
+// checkSliceWrite reports changing the elements that slice expression se
+// views (at node p; what is the change, as "assign to an element of"),
+// when se is a slice of a List place that may not be changed: through a
+// slice of a view parameter or a let binding, no more may be changed than
+// through the list itself.
+fn checkSliceWrite(ref checker.Checker c, int se, int p, str what) {
+    let x = slicedList(c, se, 0);
+    if x < 0 { return; }
+    let why = fixedPlace(c, x);
+    if why == "" { return; }
+    let e = cnarrow.unparen(c, se);
+    let nm = if c.tr.kind[e] == ast.N_NAME { c.tr.s[e] } else { "a slice of {pathName(c, x)}" };
+    ref c.errf(p, "cannot {what} {nm}: it views the elements of {pathName(c, x)}, and {why}; change a copy (toList()) instead");
 }
 
 // trackSlice remembers that local s views the elements of List place x.
@@ -1289,8 +1334,10 @@ fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
         let saved = stateGet(c, "cstmt:parApproved");
         if approved { stateSet(ref c, "cstmt:parApproved", 1); }
         // a Slice is a view handle: writing elements needs a mutable
-        // binding, as for any other indexed place
+        // binding, as for any other indexed place, and a list it views
+        // that may be changed
         checkMutablePlace(ref c, c.tr.a[e], p, what);
+        if ccall.sliceElem(c, c.tyOf(c.tr.a[e])) >= 0 { checkSliceWrite(ref c, c.tr.a[e], p, "{what} an element of"); }
         if approved { stateSet(ref c, "cstmt:parApproved", saved); }
         return;
     }
@@ -1733,6 +1780,7 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
             setIter(ref c, v, x, i, HOW_INDEX, c.ty.elem[r]);
             if isRef {
                 checkMutablePlace(ref c, x, x, "iterate by ref over");
+                if ccall.sliceElem(c, t) >= 0 { checkSliceWrite(ref c, x, x, "iterate by ref over"); }
                 noteChange(ref c, x, -1, -1);
             }
             return;

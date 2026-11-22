@@ -208,8 +208,10 @@ to the method's C type with the new function pointer types, for example
   `stapler`; see "GUI programs" in [tooling.md](tooling.md). Built and
   checked structurally; not yet run on a Mac (#26).
 
-Untested so far: the macOS half and Metal compile and link, but the macOS
-runner (macbook) was down while this was written. See §7.
+Untested so far: the macOS half and Metal compile and link, and bic
+precompiles Metal libraries with Xcode where it runs on a Mac (#68,
+[shaders.md §3.1](shaders.md#31-precompiled-binaries)), but none of it has
+run on a Mac yet: the macOS runner (macbook) has been down (#26). See §7.
 
 ## 2. Renderer
 

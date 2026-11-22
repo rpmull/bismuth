@@ -33,5 +33,23 @@ fn main() {
     for bad in ["Zm9v!", "Z", "Zm9vY", "Zg=", "Zg===", "Zg==Zg==", "=Zg", "Zm9v="] {
         print("bad [{bad}] {base64.decode(bad).isErr()}");
     }
+    // the branch-free character classes against the obvious ones, every byte
+    var same = true;
+    for i in 0..256 {
+        let c = u8.wrap(i);
+        var want = -1;
+        if c >= 65 && c <= 90 { want = i - 65; }
+        if c >= 97 && c <= 122 { want = i - 71; }
+        if c >= 48 && c <= 57 { want = i + 4; }
+        if c == 43 || c == 45 { want = 62; }
+        if c == 47 || c == 95 { want = 63; }
+        if base64.value(c) != want { same = false; print("value({i}) = {base64.value(c)}, want {want}"); }
+    }
+    print("character values {same}");
+    let stdAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let urlAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let whole = base64.decode(stdAlpha).expect("alphabet");
+    print("alphabet: std {base64.encode(whole) == stdAlpha} url {base64.encodeUrl(whole) == urlAlpha} url decodes {hex.encode(base64.decode(urlAlpha).expect("url")) == hex.encode(whole)}");
+    print("spaced {base64.decode(" Zm9v\tYmE =\n").expect("spaced")} {base64.decode("Zg= =").expect("split pad")} not ascii {base64.decode("Zm9vYé==").isErr()} nul {base64.decode("Zm9v\0").isErr()}");
     print("hex {hex.decode("00ff7F80").expect("hex")} {hex.decode("").expect("hex")} odd {hex.decode("abc").isErr()} bad {hex.decode("0g").isErr()} {hex.decode("0x12").err()}");
 }

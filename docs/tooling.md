@@ -26,7 +26,9 @@ Each script finds the newest release on
 <https://git.philab.io/ryan/bismuth/releases>, downloads the package for
 the machine (`bic-VERSION-<platform>.tar.gz`, or `.zip` for Windows),
 checks it against the release's `SHA256SUMS` and refuses it on a mismatch,
-clears macOS's quarantine attribute, and runs the `bic install` inside it.
+clears macOS's quarantine attribute, and runs the `bic install` inside it,
+which also puts the package's Claude Code skill for Bismuth in
+`~/.claude/skills/bismuth` (see [below](#the-claude-code-skill)).
 `install.sh` takes `bic install` flags after `sh -s --`; `install.ps1` takes
 them as arguments when run as a file. Both are also attached to every
 release (and listed in its `SHA256SUMS`).
@@ -36,9 +38,10 @@ release (and listed in its `SHA256SUMS`).
 | `BISMUTH_VERSION` | install that release (`0.1.30`) instead of the latest |
 | `BISMUTH_RELEASES_API` | the releases list (JSON), default `https://git.philab.io/api/v1/repos/ryan/bismuth/releases` |
 | `BISMUTH_DOWNLOAD` | the base of release files, at `<base>/<tag>/<file>`; default `https://git.philab.io/ryan/bismuth/releases/download` |
+| `BISMUTH_NO_CLAUDE_SKILL` | `1`: don't install the [Claude Code skill](#the-claude-code-skill) |
 
-The last two point at a mirror; `file://` URLs work. `bic upgrade` reads
-the same three.
+`BISMUTH_RELEASES_API` and `BISMUTH_DOWNLOAD` point at a mirror;
+`file://` URLs work. `bic upgrade` reads the same variables.
 
 ### bic install
 
@@ -88,6 +91,7 @@ What `bic install` prints is what it changed. Its flags (`uninstall` and
 | `--prefix DIR` | install into `DIR/bin` |
 | `--no-modify-path` | leave PATH and shell profiles alone |
 | `--no-register` | leave `.bi` file types alone |
+| `--no-claude-skill` | leave out the Claude Code skill (below); so does `BISMUTH_NO_CLAUDE_SKILL=1` |
 | `--registry-root KEY` | Windows: write `HKCU\KEY\Environment` and `HKCU\KEY\Classes` instead of the real keys, and broadcast nothing; for tests |
 
 #### PATH
@@ -164,6 +168,30 @@ undo, and an editor that declares a Bismuth UTI later (an editor bundle
 can) takes over cleanly. A dedicated `.app` is worth it only once there is
 a Bismuth GUI application to own the type.
 
+#### The Claude Code skill
+
+Every release package carries a [Claude Code](https://claude.com/claude-code)
+skill for Bismuth in `skills/bismuth`: a `SKILL.md` that teaches the
+language (syntax, types, `ref` and `view`, results and nullables, the
+std modules, bic's commands and the usual mistakes) and loads whenever
+Claude reads or writes `.bi` files, plus these docs for it to read for
+more. Its source is
+[`tools/claude-skill/bismuth/SKILL.md`](../tools/claude-skill/bismuth/SKILL.md),
+and every code example in it compiles.
+
+`bic install` copies that folder to `~/.claude/skills/bismuth`
+(`%USERPROFILE%\.claude\skills\bismuth` on Windows, or
+`$CLAUDE_CONFIG_DIR/skills/bismuth` when that is set), so Claude Code
+knows the language without being told, and records it in `install.json`;
+`bic upgrade` updates it with the rest, dropping files a newer release no
+longer has, and `bic uninstall` removes it. A `bic` with no skill beside
+it (one built from source) leaves an installed skill as it is.
+`--no-claude-skill` or `BISMUTH_NO_CLAUDE_SKILL=1` (which the install
+scripts pass on) leaves it out and takes off one installed before.
+`--system` installs skip it, since skills are per user. To install it by
+hand, copy `tools/claude-skill/bismuth` (and `docs/` into it) to
+`~/.claude/skills/`.
+
 ### bic upgrade
 
 `bic upgrade` installs the latest release when it is newer than the
@@ -177,7 +205,7 @@ Windows that replaces the running `bic.exe` as above.
 
 `bic uninstall` removes `bic` and `bils` from the bin directory, the PATH
 entry (the profile lines and env script, or the `Path` entry), the file
-type, the icon and `install.json`. Shared directories such as
+type, the icon, the Claude Code skill it installed and `install.json`. Shared directories such as
 `~/.local/bin` stay; on Windows the `Bismuth` directory goes once it is
 empty. A profile that held nothing but the Bismuth line is removed; any
 other keeps the rest of its contents. The running `bic.exe` on Windows is
@@ -454,8 +482,9 @@ TypeScript name are an error, as is a program with no `@ts` type.
 |---|---|---|
 | `@ts` | struct, enum, `type` | declare it |
 | `@ts(name: "Name")` | struct, enum, `type` | under another name |
-| `@ts(as: "string")` | struct, enum, `type`, field | this TypeScript type instead (for a type written by its own `serialize<W>`) |
-| `@ts(optional)` | field | `name?: T` (a `T?` the client may leave out when it sends one; decoding takes it as `null`) |
+| `@ts(as: "string")` | struct, enum, `type`, field, a variant's value | this TypeScript type instead (for a type written by its own `serialize<W>`) |
+| `@ts(optional)` | field, a variant's named value | `name?: T` (a `T?` the client may leave out when it sends one; decoding takes it as `null`) |
+| `@ts(skip)` | variant | left out of the enum's declaration (the program still writes it) |
 
 `tests/ts/` has programs with their expected declarations; the test
 runner checks the declarations, and with `tsc` in PATH type-checks them

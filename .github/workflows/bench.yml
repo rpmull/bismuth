@@ -70,11 +70,11 @@ jobs:
             ./bic build -o /tmp/bench-$b bench/$b.bi
             objdump -d --no-show-raw-insn -M intel /tmp/bench-$b | awk -v m="$b" '$0 ~ "^[0-9a-f]+ <(main>|" m "\\.|[A-Z])" {p=1} /^$/ {if (p) print; p=0} p'
             echo "::endgroup::"
-            echo "::group::$b: compile time by optimizer pass (this bic, then base)"
-            BIC_PASSTIME=1 ./bic build -o /tmp/bench-$b bench/$b.bi
+            echo "::group::$b: compile time by phase (this bic, then base)"
+            BIC_TIME=1 ./bic build -o /tmp/bench-$b bench/$b.bi
             echo "optimized IR: $(./bic ir bench/$b.bi | wc -l) lines, $(./bic ir bench/$b.bi | grep -c '^func') functions"
             if [ -x bic-base ]; then
-              BIC_PASSTIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true
+              BIC_TIME=1 ./bic-base build -o /tmp/bench-$b-base bench/$b.bi || true
               echo "base optimized IR: $(./bic-base ir bench/$b.bi | wc -l) lines, $(./bic-base ir bench/$b.bi | grep -c '^func') functions"
             fi
             echo "::endgroup::"

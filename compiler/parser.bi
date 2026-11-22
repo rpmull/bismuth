@@ -594,7 +594,10 @@ impl Parser {
                 tr.s[v] = ref self.ident();
                 if ref self.accept(lexer.P_LPAREN) {
                     while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                        // a value's own attributes: @serde(skipIfNull) str? note
+                        let pattrs = ref self.attrs(ref tr);
                         let pn = ref tr.node(ast.N_PARAM, self.pos());
+                        ref tr.setList2(pn, pattrs);
                         tr.a[pn] = ref self.typ(ref tr);
                         if self.kind() == lexer.T_IDENT { tr.s[pn] = ref self.ident(); }
                         ref fields.push(pn);
@@ -1322,7 +1325,7 @@ impl Parser {
                 ref pats.push(ref self.parsePattern(ref tr));
                 if !ref self.accept(lexer.P_PIPE) { break; }
             }
-            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.expr(ref tr); }
+            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.guardExpr(ref tr); }
             ref self.expect(lexer.P_ARROW, "'=>'");
             ref tr.setList(arm, pats);
             var isBlock = false;
@@ -1462,6 +1465,15 @@ impl Parser {
     fn expr(ref self, ref ast.Ast tr) : int {
         let l = ref self.tryLambda(ref tr);
         if l >= 0 { return l; }
+        ref self.ternaryExpr(ref tr)
+    }
+
+    // guardExpr is a match arm's guard: an expression that is never a
+    // lambda, so `"a" if ok => 1` and `if (ok) =>` end the guard at the
+    // arm's => instead of reading `ok => 1` as a lambda (#259).
+    fn guardExpr(ref self, ref ast.Ast tr) : int { ref self.ternaryExpr(ref tr) }
+
+    fn ternaryExpr(ref self, ref ast.Ast tr) : int {
         let c = ref self.binary(ref tr, PREC_COALESCE);
         if self.kind() == lexer.P_QUESTION {
             let n = ref tr.node(ast.N_TERNARY, self.pos());
@@ -1620,6 +1632,21 @@ impl Parser {
         t == lexer.P_LPAREN || t == lexer.P_MINUS || t == lexer.P_BANG || t == lexer.P_TILDE || t == lexer.P_LBRACK
     }
 
+    // shortEnumAfter reports whether the '?' at p starts a ternary whose
+    // branch is a shorthand enum value (`c ? .A : .B`): a '.' and a name
+    // after a gap on the same line. `x?.f` lexes as '?.', and `x?` with
+    // `.f()` on the next line stays a try followed by a method chain.
+    fn shortEnumAfter(view self) : bool {
+        if self.kindAt(1) != lexer.P_DOT || self.kindAt(2) != lexer.T_IDENT { return false; }
+        let a = self.t.end[self.p];
+        let b = self.t.start[self.p + 1];
+        if b <= a { return false; }
+        for i in a..b {
+            if self.src.byteAt(i) == 10 { return false; }
+        }
+        true
+    }
+
     // dotted renders a name chain (a.b.C) as a string, or "" if e is not one.
     fn dotted(view self, view ast.Ast tr, int e) : str {
         if tr.kind[e] == ast.N_NAME { return tr.s[e]; }
@@ -1726,7 +1753,7 @@ impl Parser {
                 ref tr.setList(n, idx);
                 x = n;
             } else if k == lexer.P_QUESTION {
-                if stopAtTry || self.canStartExprAt(1) { return x; }
+                if stopAtTry || self.canStartExprAt(1) || self.shortEnumAfter() { return x; }
                 ref self.adv();
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;

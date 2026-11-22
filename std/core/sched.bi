@@ -1032,13 +1032,13 @@ fn blocking<T>(fn() : T f) : T unsafe {
         core.atomicAdd(mem.addr(s[0].nblocked), 1);
         wakeWorker();
     }
-    let r = f();
-    if mine {
+    // a defer rather than a local holding f's result, so T may be void
+    defer {
         // the task may have moved threads while f ran; leave the count
         // on the worker that took it
-        if core.atomicCas(mem.addr(w[0].handoff), 1, 0) { core.atomicAdd(mem.addr(s[0].nblocked), -1); }
+        if mine && core.atomicCas(mem.addr(w[0].handoff), 1, 0) { core.atomicAdd(mem.addr(s[0].nblocked), -1); }
     }
-    r
+    f()
 }
 
 // ---------------------------------------------------------------- sockets

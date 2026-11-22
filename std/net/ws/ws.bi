@@ -603,34 +603,19 @@ impl Socket {
     // inflate decompresses a permessage-deflate message (RFC 7692 7.2.2):
     // the payload, then the 00 00 ff ff of the empty stored block the
     // sender left off. A sender may end with a final block instead (7.2.3.4),
-    // after which what is left of that empty block is ignored: the last
-    // bytes go in one at a time so the end is seen where it is.
+    // after which what is left of that empty block is ignored.
     priv fn inflate(view self, view str data) : str ! WsError unsafe {
-        var inf = deflate.Inflater.new(deflate.Format.Raw);
+        var inf = deflate.Inflater.new(deflate.Format.Raw, true);
+        var piece = List<u8>();
+        net.appendBytes(ref piece, data.cstr(), data.len);
+        for b in [0, 0, 255, 255] { ref piece.push(u8(b)); }
+        let got = match ref inf.write(piece) {
+            Ok(x) => x,
+            Err(e) => { return WsError.Protocol("bad compressed data"); },
+        };
+        if got.len > self.maxMessage { return WsError.TooLarge; }
         var out = StrBuf.new();
-        let n = data.len;
-        let head = n > 4 ? n - 4 : 0;
-        var at = 0;
-        while at < n + 4 && !inf.done() {
-            var piece = List<u8>();
-            if at < head {
-                net.appendBytes(ref piece, data.cstr(), head);
-                at = head;
-            } else if at < n {
-                ref piece.push(data.byteAt(at));
-                at += 1;
-            } else {
-                let List<u8> tail = [0, 0, 255, 255];
-                piece = tail;
-                at = n + 4;
-            }
-            let got = match ref inf.write(piece) {
-                Ok(x) => x,
-                Err(e) => { return WsError.Protocol("bad compressed data"); },
-            };
-            ref out.writeBytes(got.asSlice().data(), got.len);
-            if out.len() > self.maxMessage { return WsError.TooLarge; }
-        }
+        ref out.writeBytes(got.asSlice().data(), got.len);
         ref out.take()
     }
 

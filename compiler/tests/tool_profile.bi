@@ -7,11 +7,13 @@ import drvlib;
 fn register(ref t.Suite s) {
     ref s.add("TestGccArgs");
     ref s.add("TestProfiles");
+    ref s.add("TestFlagsAfterFile");
 }
 
 fn run(str name, ref t.T tt) : bool {
     if name == "TestGccArgs" { TestGccArgs(ref tt); return true; }
     if name == "TestProfiles" { TestProfiles(ref tt); return true; }
+    if name == "TestFlagsAfterFile" { TestFlagsAfterFile(ref tt); return true; }
     false
 }
 
@@ -108,4 +110,37 @@ fn TestProfiles(ref t.T tt) {
         parseProfile(a, ref err);
         if err == "" { ref tt.errorf("{q(ss(bad))}: no error"); }
     }
+}
+
+// bic check file.bi --target windows reads the flags after the file
+// (parseFlagsAnywhere, for every command but run); they used to be left
+// as arguments, so a cross-target check checked the host (#88).
+fn TestFlagsAfterFile(ref t.T tt) {
+    let cases = [
+        ["f.bi --target windows", "--target windows f.bi"],
+        ["f.bi -O3 --arch=arm64", "-O3 --arch=arm64 f.bi"],
+        ["-o out f.bi -g", "-o out -g f.bi"],
+        ["--debug f.bi", "--debug f.bi"],
+    ];
+    for c in cases {
+        var e1 = "";
+        var e2 = "";
+        let got = drvlib.parseFlagsAnywhere(ss(c[0]), ref e1);
+        let want = drvlib.parseFlags(ss(c[1]), ref e2);
+        if e1 != "" || e2 != "" {
+            ref tt.errorf("parseFlagsAnywhere({q(ss(c[0]))}): {e1}{e2}");
+            continue;
+        }
+        if flagsKey(got) != flagsKey(want) {
+            ref tt.errorf("parseFlagsAnywhere({q(ss(c[0]))}) = {flagsKey(got)}, want {flagsKey(want)}");
+        }
+    }
+    // after "--" everything is an argument
+    var e = "";
+    let f = drvlib.parseFlagsAnywhere(ss("-g f.bi -- -O3"), ref e);
+    if e != "" || q(f.args) != q(ss("f.bi -O3")) || f.oSet || !f.g {
+        ref tt.errorf("-g f.bi -- -O3: {e} args {q(f.args)}, -O set {f.oSet}, -g {f.g}");
+    }
+    drvlib.parseFlagsAnywhere(ss("f.bi --bogus"), ref e);
+    if e == "" { ref tt.errorf("f.bi --bogus: no error"); }
 }

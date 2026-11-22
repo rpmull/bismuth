@@ -31,6 +31,18 @@ export type Event =
     | { type: "Labels"; [key: string]: string | "Labels" }
     | { type: "Ping" };
 
+/**
+ * A variant's values take @serde and @ts attributes as fields do; a
+ * variant marked @ts(skip) is left out of the declaration.
+ */
+export type Note =
+    | { kind: "Text"; body: string; author?: string; color: `#${string}` }
+    | { kind: "Ext"; n?: number | null; tags?: string[] };
+
+export type Wrap =
+    | { Stamp: string }
+    | { Both: { label: string; o: number } };
+
 export type Reply =
     | { t: "text"; c: string }
     | { t: "moved"; c: { from: string; to: string } }

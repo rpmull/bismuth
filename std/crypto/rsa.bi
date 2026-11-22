@@ -5,7 +5,8 @@
 // the Chinese remainder theorem with constant-time Montgomery arithmetic
 // and fixed-window exponentiation, and checks every signature with the
 // public key before returning it, so a fault cannot leak a factor. All
-// arithmetic is over 32-bit limbs; there is no key generation.
+// arithmetic is over 64-bit limbs, with 128-bit products (core.mulWide)
+// and carries from core.addCarry; there is no key generation.
 //
 //   let key = crypto.RsaPublicKey.parsePkcs1(der)?;             // or PublicKey.parseSpki
 //   let ok = key.verifyPkcs1v15(crypto.Hash.Sha256, message, sig);
@@ -20,11 +21,11 @@ const PSS_SALT_ANY = -1;
 // RsaPublicKey is a modulus n and public exponent e, with the constants
 // that make verification fast.
 struct RsaPublicKey {
-    priv List<u64> n;     // 32-bit limbs, least significant first
+    priv List<u64> n;     // 64-bit limbs, least significant first
     priv u64 e;
     priv int bits;
-    priv u64 n0inv;       // -1/n mod 2^32
-    priv List<u64> r2;    // R^2 mod n, R = 2^(32 limbs)
+    priv u64 n0inv;       // -1/n mod 2^64
+    priv List<u64> r2;    // R^2 mod n, R = 2^(64 limbs)
 
     // new makes a key from the big-endian modulus and exponent. The
     // modulus must be odd and 1024 to 16384 bits; the exponent odd, at
@@ -39,32 +40,27 @@ struct RsaPublicKey {
         var u64 e = 0;
         for b in ex { e = (e << 8) | u64(b); }
         if e < 3 || (e & 1) == 0 { return CryptoError.Invalid("rsa: bad exponent {e}"); }
-        let k = (bits + 31) / 32;
+        let k = (bits + 63) / 64;
         var n = List<u64>.withCapacity(k);
         for i in 0..k { ref n.push(0); }
-        let ml = mag.len();
-        for i in 0..ml { n[i / 4] = n[i / 4] | (u64(mag[ml - 1 - i]) << u64((i % 4) * 8)); }
-        // -1/n mod 2^32 by Newton's iteration: x = x (2 - n x)
-        let n0 = n[0];
-        var u64 x = 1;
-        for i in 0..5 { x = (x * (2 - n0 * x)) & 0xffffffff; }
-        let n0inv = (0 - x) & 0xffffffff;
+        natFromBe(dataOf(mag), mag.len(), n.asSlice().data(), k);
+        let n0inv = natInv64(n[0]);
         // R mod n (the Montgomery form of 1): 2^(bits - 1) is below n, and
-        // at most 32 doublings take it to R = 2^(32 k)
+        // at most 64 doublings take it to R = 2^(64 k)
         var r = List<u64>.withCapacity(k);
         for i in 0..k { ref r.push(0); }
-        r[(bits - 1) / 32] = u64(1) << u64((bits - 1) % 32);
+        r[(bits - 1) / 64] = u64(1) << u64((bits - 1) % 64);
         let rp = r.asSlice().data();
         let np = n.asSlice().data();
-        for i in 0..32 * k - bits + 1 { natDoubleMod(rp, np, k); }
-        // R^2 mod n is the Montgomery form of 2^(32 k): square and
-        // multiply over the bits of 32 k, a multiplication by 2 being a
+        for i in 0..64 * k - bits + 1 { natDoubleMod(rp, np, k); }
+        // R^2 mod n is the Montgomery form of 2^(64 k): square and
+        // multiply over the bits of 64 k, a multiplication by 2 being a
         // doubling, in a dozen Montgomery products instead of 64 k
         // doublings
-        let rbits = 32 * k;
+        let rbits = 64 * k;
         var top = 0;
         while (rbits >> (top + 1)) != 0 { top += 1; }
-        let t = mem.alloc<u64>(k + 2);
+        let t = mem.alloc<u64>(k + 1);
         defer mem.free(mem.cast<u8>(t));
         var i = top;
         while i >= 0 {
@@ -109,12 +105,12 @@ struct RsaPublicKey {
         if sig.len() != size { return null; }
         let k = self.n.len();
         let np = self.n.asSlice().data();
-        let sp = mem.alloc<u64>(k * 5 + 2);
+        let sp = mem.alloc<u64>(k * 4 + 1);
         defer mem.free(mem.cast<u8>(sp));
         let s = sp;
         let x = mem.offset(sp, k);
         let y = mem.offset(sp, 2 * k);
-        let t = mem.offset(sp, 3 * k);    // k + 2 scratch limbs
+        let t = mem.offset(sp, 3 * k);    // k + 1 scratch limbs
         natFromBe(dataOf(sig), size, s, k);
         if natCmp(s, np, k) >= 0 { return null; }
         // to Montgomery form, then square and multiply over e's bits
@@ -277,17 +273,25 @@ fn bitLen(view List<u8> b) : int {
 fn natFromBe(*u8 p, int n, *u64 x, int k) unsafe {
     for j in 0..k { x[j] = 0; }
     for i in 0..n {
-        let limb = i / 4;
-        if limb < k { x[limb] = x[limb] | (u64(p[n - 1 - i]) << u64((i % 4) * 8)); }
+        let limb = i / 8;
+        if limb < k { x[limb] = x[limb] | (u64(p[n - 1 - i]) << u64((i % 8) * 8)); }
     }
 }
 
 // natToBe writes k limbs at x as n big-endian bytes at p.
 fn natToBe(*u64 x, int k, *u8 p, int n) unsafe {
     for i in 0..n {
-        let limb = i / 4;
-        p[n - 1 - i] = limb < k ? u8.wrap(x[limb] >> u64((i % 4) * 8)) : 0;
+        let limb = i / 8;
+        p[n - 1 - i] = limb < k ? u8.wrap(x[limb] >> u64((i % 8) * 8)) : 0;
     }
+}
+
+// natInv64 is -1/x mod 2^64 for an odd x, by Newton's iteration
+// y = y (2 - x y), each step doubling the correct low bits.
+fn natInv64(u64 x) : u64 {
+    var u64 y = 1;
+    for i in 0..6 { y = y * (2 - x * y); }
+    0 - y
 }
 
 // natCmp compares k-limb numbers: -1, 0 or 1.
@@ -304,9 +308,9 @@ fn natCmp(*u64 a, *u64 b, int k) : int unsafe {
 fn natSub(*u64 a, *u64 b, int k) unsafe {
     var u64 borrow = 0;
     for j in 0..k {
-        let d = a[j] - b[j] - borrow;
-        a[j] = d & 0xffffffff;
-        borrow = d >> 63;
+        let (d, w) = core.subBorrow(a[j], b[j], borrow);
+        a[j] = d;
+        borrow = w;
     }
 }
 
@@ -314,40 +318,52 @@ fn natSub(*u64 a, *u64 b, int k) unsafe {
 fn natDoubleMod(*u64 x, *u64 n, int k) unsafe {
     var u64 c = 0;
     for j in 0..k {
-        let v = (x[j] << 1) | c;
-        x[j] = v & 0xffffffff;
-        c = v >> 32;
+        let v = x[j];
+        x[j] = (v << 1) | c;
+        c = v >> 63;
     }
     if c != 0 || natCmp(x, n, k) >= 0 { natSub(x, n, k); }
 }
 
-// natMontMul writes a b / R mod n to out (which may be a or b), for a and
-// b below n, with k + 2 scratch limbs at t.
-fn natMontMul(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe {
-    for j in 0..k + 2 { t[j] = 0; }
+// natMontRaw leaves a b / R mod n, or that plus n, in the k + 1 limbs at
+// t, for a and b below n: CIOS with the multiplication by b[i] and the
+// reduction by q n in one pass over the limbs.
+fn natMontRaw(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t) unsafe {
+    for j in 0..k + 1 { t[j] = 0; }
+    let a0 = a[0];
+    let n0 = n[0];
     for i in 0..k {
         let bi = b[i];
-        var u64 c = 0;
-        for j in 0..k {
-            let x = t[j] + a[j] * bi + c;
-            t[j] = x & 0xffffffff;
-            c = x >> 32;
-        }
-        var x = t[k] + c;
-        t[k] = x & 0xffffffff;
-        t[k + 1] = x >> 32;
-        let q = (t[0] * n0inv) & 0xffffffff;
-        x = t[0] + q * n[0];
-        c = x >> 32;
+        // limb 0: t0 + a0 bi, then q makes it a multiple of 2^64
+        let (h0, l0) = core.mulWide(a0, bi);
+        let (s0, k0) = core.addCarry(l0, t[0], 0);
+        var c = h0 + k0;
+        let q = s0 * n0inv;
+        let (h1, l1) = core.mulWide(q, n0);
+        let (s1, k1) = core.addCarry(l1, s0, 0);
+        var d = h1 + k1;
         for j in 1..k {
-            x = t[j] + q * n[j] + c;
-            t[j - 1] = x & 0xffffffff;
-            c = x >> 32;
+            let (ha, la) = core.mulWide(a[j], bi);
+            let (x1, c1) = core.addCarry(la, t[j], 0);
+            let (x2, c2) = core.addCarry(x1, c, 0);
+            c = ha + c1 + c2;
+            let (hn, ln) = core.mulWide(q, n[j]);
+            let (y1, d1) = core.addCarry(ln, x2, 0);
+            let (y2, d2) = core.addCarry(y1, d, 0);
+            d = hn + d1 + d2;
+            t[j - 1] = y2;
         }
-        x = t[k] + c;
-        t[k - 1] = x & 0xffffffff;
-        t[k] = t[k + 1] + (x >> 32);
+        let (z1, e1) = core.addCarry(t[k], c, 0);
+        let (z2, e2) = core.addCarry(z1, d, 0);
+        t[k - 1] = z2;
+        t[k] = e1 + e2;
     }
+}
+
+// natMontMul writes a b / R mod n to out (which may be a or b), for a and
+// b below n, with k + 1 scratch limbs at t.
+fn natMontMul(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe {
+    natMontRaw(a, b, n, n0inv, k, t);
     if t[k] != 0 || natCmp(t, n, k) >= 0 { natSub(t, n, k); }
     core.memcpy(mem.cast<u8>(out), mem.cast<u8>(t), k * 8);
 }
@@ -357,7 +373,7 @@ fn natMontMul(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe
 // RsaPrime is one prime factor of a private key with what exponentiation
 // modulo it needs: the private exponent reduced mod (prime - 1).
 struct RsaPrime {
-    List<u64> m;          // the prime, 32-bit limbs
+    List<u64> m;          // the prime, 64-bit limbs
     u64 m0inv;
     List<u64> r2;         // R^2 mod m
     List<u8> exp;         // d mod (m - 1), big-endian, its length kept
@@ -368,29 +384,19 @@ struct RsaPrime {
 fn rsaPrime(view List<u8> prime, view List<u8> exp) : RsaPrime? unsafe {
     let mag = stripZeros(prime);
     if mag.len() < 32 || (mag[mag.len() - 1] & 1) == 0 { return null; }
-    let k = (mag.len() + 3) / 4;
+    let k = (mag.len() + 7) / 8;
     var m = List<u64>.withCapacity(k);
     for i in 0..k { ref m.push(0); }
     natFromBe(dataOf(mag), mag.len(), m.asSlice().data(), k);
     if natCmpLen(stripZeros(exp), mag) >= 0 { return null; }
-    let n0 = m[0];
-    var u64 x = 1;
-    for i in 0..5 { x = (x * (2 - n0 * x)) & 0xffffffff; }
+    // R^2 mod m: 1 doubled 128 k times
     var r = List<u64>.withCapacity(k);
     for i in 0..k { ref r.push(0); }
     r[0] = 1;
     let rp = r.asSlice().data();
     let mp = m.asSlice().data();
-    for i in 0..64 * k {
-        var u64 c = 0;
-        for j in 0..k {
-            let v = (rp[j] << 1) | c;
-            rp[j] = v & 0xffffffff;
-            c = v >> 32;
-        }
-        if c != 0 || natCmp(rp, mp, k) >= 0 { natSub(rp, mp, k); }
-    }
-    RsaPrime { m: m, m0inv: (0 - x) & 0xffffffff, r2: r, exp: exp }
+    for i in 0..128 * k { natDoubleMod(rp, mp, k); }
+    RsaPrime { m: m, m0inv: natInv64(m[0]), r2: r, exp: exp }
 }
 
 // natCmpLen compares two big-endian magnitudes without leading zeros.
@@ -405,36 +411,13 @@ fn natCmpLen(view List<u8> a, view List<u8> b) : int {
 // natMontMulCt is natMontMul with the final subtraction done by masking,
 // for secret operands.
 fn natMontMulCt(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsafe {
-    for j in 0..k + 2 { t[j] = 0; }
-    for i in 0..k {
-        let bi = b[i];
-        var u64 c = 0;
-        for j in 0..k {
-            let x = t[j] + a[j] * bi + c;
-            t[j] = x & 0xffffffff;
-            c = x >> 32;
-        }
-        var x = t[k] + c;
-        t[k] = x & 0xffffffff;
-        t[k + 1] = x >> 32;
-        let q = (t[0] * n0inv) & 0xffffffff;
-        x = t[0] + q * n[0];
-        c = x >> 32;
-        for j in 1..k {
-            x = t[j] + q * n[j] + c;
-            t[j - 1] = x & 0xffffffff;
-            c = x >> 32;
-        }
-        x = t[k] + c;
-        t[k - 1] = x & 0xffffffff;
-        t[k] = t[k + 1] + (x >> 32);
-    }
+    natMontRaw(a, b, n, n0inv, k, t);
     // out = t - n when t >= n, without branching on which
     var u64 borrow = 0;
     for j in 0..k {
-        let d = t[j] - n[j] - borrow;
-        out[j] = d & 0xffffffff;
-        borrow = d >> 63;
+        let (d, w) = core.subBorrow(t[j], n[j], borrow);
+        out[j] = d;
+        borrow = w;
     }
     let keepT = 0 - ((t[k] | (borrow ^ 1)) ^ 1);
     for j in 0..k { out[j] = out[j] ^ ((out[j] ^ t[j]) & keepT); }
@@ -445,15 +428,15 @@ fn natMontMulCt(*u64 a, *u64 b, *u64 n, u64 n0inv, int k, *u64 t, *u64 out) unsa
 fn natModAddCt(*u64 a, *u64 b, *u64 n, int k, *u64 t, *u64 out) unsafe {
     var u64 c = 0;
     for j in 0..k {
-        let x = a[j] + b[j] + c;
-        t[j] = x & 0xffffffff;
-        c = x >> 32;
+        let (x, cx) = core.addCarry(a[j], b[j], c);
+        t[j] = x;
+        c = cx;
     }
     var u64 borrow = 0;
     for j in 0..k {
-        let d = t[j] - n[j] - borrow;
-        out[j] = d & 0xffffffff;
-        borrow = d >> 63;
+        let (d, w) = core.subBorrow(t[j], n[j], borrow);
+        out[j] = d;
+        borrow = w;
     }
     let keepT = 0 - ((c | (borrow ^ 1)) ^ 1);
     for j in 0..k { out[j] = out[j] ^ ((out[j] ^ t[j]) & keepT); }
@@ -463,16 +446,16 @@ fn natModAddCt(*u64 a, *u64 b, *u64 n, int k, *u64 t, *u64 out) unsafe {
 fn natModSubCt(*u64 a, *u64 b, *u64 n, int k, *u64 out) unsafe {
     var u64 borrow = 0;
     for j in 0..k {
-        let d = a[j] - b[j] - borrow;
-        out[j] = d & 0xffffffff;
-        borrow = d >> 63;
+        let (d, w) = core.subBorrow(a[j], b[j], borrow);
+        out[j] = d;
+        borrow = w;
     }
     let mask = 0 - borrow;
     var u64 c = 0;
     for j in 0..k {
-        let x = out[j] + (n[j] & mask) + c;
-        out[j] = x & 0xffffffff;
-        c = x >> 32;
+        let (x, cx) = core.addCarry(out[j], n[j] & mask, c);
+        out[j] = x;
+        c = cx;
     }
 }
 
@@ -485,7 +468,7 @@ fn rsaReduceMont(view RsaPrime pr, *u64 x, int kx, *u64 scratch, *u64 out) unsaf
     let chunk = scratch;
     let a = mem.offset(scratch, k);
     let b = mem.offset(scratch, 2 * k);
-    let t = mem.offset(scratch, 3 * k);    // k + 2
+    let t = mem.offset(scratch, 3 * k);    // k + 1
     for j in 0..k { out[j] = 0; }
     var top = (kx + k - 1) / k - 1;
     while top >= 0 {
@@ -643,9 +626,9 @@ struct RsaPrivateKey {
         natMul(h, kp, qm, kq, prod);
         var u64 carry = 0;
         for j in 0..kp + kq {
-            let x = prod[j] + (j < kq ? m2[j] : 0) + carry;
-            prod[j] = x & 0xffffffff;
-            carry = x >> 32;
+            let (x, cx) = core.addCarry(prod[j], j < kq ? m2[j] : 0, carry);
+            prod[j] = x;
+            carry = cx;
         }
         let out = mem.alloc<u8>(size);
         natToBe(prod, kp + kq, out, size);
@@ -728,9 +711,11 @@ fn natMul(*u64 a, int ka, *u64 b, int kb, *u64 out) unsafe {
         var u64 c = 0;
         let ai = a[i];
         for j in 0..kb {
-            let x = out[i + j] + ai * b[j] + c;
-            out[i + j] = x & 0xffffffff;
-            c = x >> 32;
+            let (h, l) = core.mulWide(ai, b[j]);
+            let (x1, c1) = core.addCarry(l, out[i + j], 0);
+            let (x2, c2) = core.addCarry(x1, c, 0);
+            out[i + j] = x2;
+            c = h + c1 + c2;
         }
         out[i + kb] = c;
     }

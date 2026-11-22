@@ -159,6 +159,9 @@ struct D \{
     @serde(skipIfEmpty)
     str fieldName;
     int noDoc; // trailing comments are not docs
+    // only a's doc
+    @serde(skipIfNull) str? a = null;
+    @serde(skipIfNull) str? b = null;
 \}
 
 // Doc for V.
@@ -180,6 +183,9 @@ export interface D \{
     /** one line *\\/ */
     field_name?: string;
     no_doc: number;
+    /** only a's doc */
+    a?: string;
+    b?: string;
 \}
 
 /** Doc for V. */

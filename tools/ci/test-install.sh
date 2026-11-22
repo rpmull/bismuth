@@ -8,8 +8,9 @@
 # install.sh first, then `bic install` from the unpacked package and from
 # the installed bic itself, `bic upgrade` (forced, up to date, and with a
 # bad checksum), and `bic uninstall`. After each, PATH must be set up
-# exactly once, .bi registered exactly once and the package's third_party
-# installed. Linux and macOS.
+# exactly once, .bi registered exactly once, the package's third_party
+# installed and the Claude Code skill in ~/.claude/skills/bismuth. Linux
+# and macOS.
 set -euo pipefail
 out=$(cd "${1:-out}" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -36,10 +37,11 @@ sed -E "s/^[0-9a-f]{64}(  $pkg)\$/$(printf '0%.0s' {1..64})\\1/" "$out/SHA256SUM
 export HOME=$work/home
 mkdir -p "$HOME"
 printf '# my bashrc\n' >"$HOME/.bashrc"
-unset XDG_DATA_HOME XDG_CONFIG_HOME ZDOTDIR
+unset XDG_DATA_HOME XDG_CONFIG_HOME ZDOTDIR CLAUDE_CONFIG_DIR BISMUTH_NO_CLAUDE_SKILL
 export SHELL=/bin/bash
 export BISMUTH_RELEASES_API=file://$mirror/releases.json BISMUTH_DOWNLOAD=file://$mirror/download
 bin=$HOME/.local/bin
+skill=$HOME/.claude/skills/bismuth
 line='. "$HOME/.local/share/bismuth/env"'
 tp=$HOME/.local/share/bismuth/third_party
 mkdir "$work/pkg"
@@ -59,6 +61,9 @@ check_installed() {
   [ -x "$bin/bils" ] || bad "no $bin/bils"
   # the package's third_party, where the installed bic looks for it
   diff -r "$pkgtp" "$tp" >/dev/null || bad "$tp differs from the package's third_party"
+  # install.json records both third_party and the skill
+  grep -qF "\"thirdParty\": \"$tp\"" "$HOME/.local/share/bismuth/install.json" || bad "install.json does not record $tp"
+  grep -qF "\"claudeSkill\": \"$skill\"" "$HOME/.local/share/bismuth/install.json" || bad "install.json does not record $skill"
   "$bin/bic" version | grep -qx "installed: bic $ver in $bin" || bad "bic version: $("$bin/bic" version)"
   "$bin/bils" --version | grep -qx "bils $ver" || bad "bils --version: $("$bin/bils" --version)"
   for f in .profile .bashrc; do
@@ -72,6 +77,8 @@ check_installed() {
   [ "$(head -n1 <<<"$got")" = "$bin/bic" ] || bad "a login shell finds bic at $(head -n1 <<<"$got")"
   n=$(tail -n1 <<<"$got" | tr : '\n' | grep -cxF "$bin" || true)
   [ "$n" = 1 ] || bad "a login shell has $bin on PATH $n times"
+  cmp -s "$skill/SKILL.md" "$repo/tools/claude-skill/bismuth/SKILL.md" || bad "no Claude Code skill in $skill"
+  [ -f "$skill/docs/spec.md" ] || bad "the Claude Code skill has no docs/spec.md"
   if [ "$(uname -s)" = Linux ]; then
     [ -f "$HOME/.local/share/mime/packages/bismuth.xml" ] || bad "no mime package"
     if command -v update-mime-database >/dev/null; then
@@ -120,9 +127,15 @@ if BISMUTH_DOWNLOAD=file://$work/bad sh "$repo/scripts/install.sh"; then
   bad "install.sh installed a package that fails its checksum"
 fi
 
+step "BISMUTH_NO_CLAUDE_SKILL=1 takes the Claude Code skill off"
+BISMUTH_NO_CLAUDE_SKILL=1 sh "$repo/scripts/install.sh"
+[ ! -e "$skill" ] || bad "BISMUTH_NO_CLAUDE_SKILL=1 left $skill"
+"$work/pkg/bic-$ver-$name/bic" install
+check_installed
+
 step "uninstall"
 "$bin/bic" uninstall
-for f in "$bin/bic" "$bin/bils" "$HOME/.profile" "$HOME/.local/share/bismuth" "$HOME/.local/share/mime/packages/bismuth.xml"; do
+for f in "$bin/bic" "$bin/bils" "$HOME/.profile" "$HOME/.local/share/bismuth" "$HOME/.local/share/mime/packages/bismuth.xml" "$skill"; do
   [ ! -e "$f" ] || bad "$f is still there"
 done
 [ "$(cat "$HOME/.bashrc")" = '# my bashrc' ] || bad ".bashrc after uninstall: $(cat "$HOME/.bashrc")"

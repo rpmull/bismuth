@@ -94,6 +94,11 @@ fn TestMatchAndOneLine(ref t.T tt) {
         return;
     }
     if got.out != want { ref tt.errorf("got:\n{got.out}\nwant:\n{want}"); }
+    // a for whose list spans lines: the body one level in from the for (#247)
+    let in2 = "fn f(str u) : bool \{\nfor o in [\"A\", \"B\",\n\"C\"] \{\nif u == o \{ return true; \}\n\}\nfalse\n\}\n";
+    let want2 = "fn f(str u) : bool \{\n    for o in [\"A\", \"B\",\n        \"C\"] \{\n        if u == o \{ return true; \}\n    \}\n    false\n\}\n";
+    let got2 = srcfmt.source(in2);
+    if !got2.ok || got2.out != want2 { ref tt.errorf("list spanning lines, got:\n{got2.out}\nwant:\n{want2}"); }
 }
 
 fn TestTabsAndCRLF(ref t.T tt) {
