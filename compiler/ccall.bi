@@ -1425,7 +1425,17 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         if c.ty.hasTypeParams(w) {
             w = -1;
         }
-        let t = cexpr.check(ref c, a, w);
+        var t = cexpr.check(ref c, a, w);
+        // a list literal for a List<T> parameter: T from its elements, then
+        // the literal checked again as that List (first([1, 2]))
+        if w < 0 && c.tr.kind[a] == ast.N_LISTLIT && t >= 0 && c.ty.kind[t] == types.T_ARRAY && c.ty.kind[c.ty.elem[t]] != types.T_ARRAY && isListTmpl(c, pt0) {
+            ref c.unify(c.ty.listAt(pt0, 0), c.ty.elem[t], inf);
+            let lw = ref c.subst(pt0, inf);
+            if !c.ty.hasTypeParams(lw) {
+                c.nT[a] = -1;
+                t = cexpr.check(ref c, a, lw);
+            }
+        }
         if c.ty.hasTypeParams(pt0) {
             let dt = cstmt.defaultType(ref c, a, t);
             ref c.unifyArg(pt0, dt, inf);
@@ -1558,6 +1568,12 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
     cstmt.checkClosureArgAliases(ref c, call, places, "ref");
     cstmt.checkClosureArgAliases(ref c, call, views, "view");
     okAll
+}
+
+// isListTmpl reports whether t is List<...> of a type still holding type
+// parameters (a generic function's List<T> parameter).
+fn isListTmpl(view checker.Checker c, int t) : bool {
+    t >= 0 && c.ty.kind[t] == types.T_STRUCT && c.ty.sDecl[c.ty.info[t]] == c.listDecl && c.ty.ll[t] == 1 && c.ty.hasTypeParams(t)
 }
 
 // viewPlaces lists the places a call passes to view parameters: the
