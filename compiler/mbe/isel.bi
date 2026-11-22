@@ -1725,12 +1725,79 @@ fn div128(int hi0, int lo0, int d) : int {
     q
 }
 
+// fitMagic looks for m = ceil(2^(nb+s) / c) below 2^nb with
+// floor(x / c) = mulhi(x, m) >> s for every x < 2^(nb-pre) (Granlund and
+// Montgomery's round-up method: m*c - 2^(nb+s) <= 2^(s+pre)). It returns
+// m and sets s, or returns 0 when no s in 0..bitLen(c-1) works.
+fn fitMagic(int c, int nb, int pre, ref int s) : int {
+    let l = bitLen(c - 1);
+    var k = 0;
+    while k < l {
+        var q = 0;
+        if nb == 64 {
+            q = div128(eval.shl(1, k), 0, c);
+        } else {
+            q = eval.udiv(eval.shl(1, 32 + k), c);
+        }
+        // the remainder: the low 64 bits of 2^(nb+k) - q*c
+        var rr = 0;
+        if nb == 64 { rr = 0 - q * c; } else { rr = eval.shl(1, 32 + k) - q * c; }
+        let fits = q != -1 && (nb == 64 || eval.ult(q + 1, 4294967296));
+        if rr != 0 && fits && k + pre < 63 && !eval.ugt(c - rr, eval.shl(1, k + pre)) {
+            s = k;
+            return q + 1;
+        }
+        k += 1;
+    }
+    0
+}
+
 // udivMagic: unsigned division by a non-power-of-two constant (32/64-bit).
+// A multiplier that fits in nb bits needs no fix-up (q = mulhi(x, m) >>
+// s); for an even c, shifting x right by c's trailing zeros first often
+// makes one fit (x / 100 = mulhi(x >> 2, m) >> 2); else the nb+1-bit
+// multiplier takes the add-back sequence.
 fn udivMagic(ref FB fb, view ir.Func f, int v, int d, int c, bool rem) {
     let t = f.vType[v];
     let nb = ir.bits(t);
     let sz = aluSize(t);
     let x = reg(ref fb, f, f.vArgs[v][0]);
+    if c > 0 {
+        var s = 0;
+        var pre = 0;
+        var m = fitMagic(c, nb, 0, ref s);
+        if m == 0 && c & 1 == 0 {
+            while eval.lshr(c, pre) & 1 == 0 { pre += 1; }
+            m = fitMagic(eval.lshr(c, pre), nb, pre, ref s);
+        }
+        if m != 0 {
+            let xs = ref fb.mf.newVreg(mir.CLS_GPR);
+            if nb == 32 {
+                emit(ref fb, movzx(4, mir.regOp(xs), mir.regOp(x)));
+            } else {
+                copy(ref fb, xs, x);
+            }
+            if pre > 0 { shiftImm(ref fb, insts.SHR, 8, xs, pre); }
+            let mr = ref fb.mf.newVreg(mir.CLS_GPR);
+            movImm(ref fb, mr, ir.I64, m);
+            let q = ref fb.mf.newVreg(mir.CLS_GPR);
+            if nb == 32 {
+                // m < 2^32 and x < 2^32: the 64-bit product is exact
+                copy(ref fb, q, xs);
+                emit2(ref fb, mir.M_IMUL2, 8, mir.regOp(q), mir.regOp(mr));
+                shiftImm(ref fb, insts.SHR, 8, q, 32 + s);
+            } else {
+                copy(ref fb, mir.R_RAX, xs);
+                var ins = callIns(mir.M_UNARY, 8, mir.regOp(mr), l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
+                ins.sub = insts.MUL;
+                emit(ref fb, ins);
+                copy(ref fb, q, mir.R_RDX);
+                if s > 0 { shiftImm(ref fb, insts.SHR, 8, q, s); }
+            }
+            finishURem(ref fb, d, q, x, c, sz, rem);
+            return;
+        }
+    }
     // Granlund-Montgomery: l = ceil(log2 c), m = floor(2^nb*(2^l-c)/c) + 1,
     // t1 = mulhi(m, x), q = (t1 + ((x - t1) >> 1)) >> (l-1).
     let l = bitLen(c - 1);
