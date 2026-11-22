@@ -7,6 +7,7 @@
 // RFC 6668's MACs and their encrypt-then-MAC forms) computed by Python's
 // hashlib and cryptography (OpenSSL). The SSH RFCs carry no test vectors
 // of their own.
+import std.crypto;
 import std.encoding.hex;
 import std.net.ssh;
 
@@ -17,6 +18,8 @@ const RSA_PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAmX4emXBhWwNa/+
 const ECDSA_PKCS8 = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgS54NNoiDGHdHJcu4\no/wsgk24qdD/+9YZQhfdfe22rlihRANCAAQA7ezAca4OpacCnjtSgdJWlJLl4LsV\nIK8GoaE4kgJx7W8fSCmseBwLNTgCGRdFDLJzO2X//Qv9GHv6RjXYQeIY\n-----END PRIVATE KEY-----\n";
 const LOCKED = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABBPmM+WXj\nXmxaekmR/sXeOgAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIOCw5zHvNDu9d86v\niJWVEhwJ0S0wuAl0Js2OBajvovdFAAAAkLn1cPO7HFwxEp6AW7uvwg2XiYhitmZk2zZBiM\n6/1J9RSIZ26GXurRrz6bCi5sw0bkDr8JuRaWP4vB1swDJXZtICRh+aoi1TmMs913ExrsQy\nHh4vOOHYyfmk7bs5rMNA9WG+BPPhH9QjrKH46pnJJ+lq3tDDkqRXpEoLV5SBDNLYZqCMxb\nRh7IWDip4m/lCwRA==\n-----END OPENSSH PRIVATE KEY-----\n";
 const LOCKED_GCM = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAFmFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAAGYmNyeXB0AA\nAAGAAAABAORqEf2RQa2KcjwW10TiSHAAAABAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlz\ndHAyNTYAAAAIbmlzdHAyNTYAAABBBKTWrNOAfJEq0GCLNbcJh1xvojNkUvcYgunaCGMSkM\nVfdlsdHQuJLtrEw/LYr3snUFJ2/gpDRsiw+Kjwe4qyhN8AAACg975Ih7lY/sjOPogPacxz\n0/YymZWym1fnDrJ9srMXbmOJV/X6xClpb79vFXjJYzpzjjxdL8IK7g3wFj9KuKHoaGkbBl\nUMgr8aAzkj2rwrLu0N4RHlSrMpkWOfytCaml8EA93GJarxrlaO704U+BuEg4BKO2YwSnfs\nMXf2XhVMQY6PpSbz3vOhXxMJ8V/JXmwiFNNr6l9Hkgo5yHG7ZQJ6PRCYGiFP28At0IgJPJ\nmmUUg=\n-----END OPENSSH PRIVATE KEY-----\n";
+const P384_SPKI = "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEW7z/SnxGOw5y/AvgkXLzYQASFHn2g2YW\nWCA1kbs65D4HOfG7+Gr2BdfTHC4X0JqZZXmKxuHIyBtOuQhz6aBcd0s8n7EoQM3y\nyMscFC5poU0vDMxCLtQ0EgXNMtjRETZv\n-----END PUBLIC KEY-----\n";
+const X25519_SPKI = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VuAyEAhSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=\n-----END PUBLIC KEY-----\n";
 const ED25519_PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONDwSHASvvAVkUqofS3mfg1R/g8AgojBqdHos+p5H/W ed25519 test\n";
 const ECDSA_PUB = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBADt7MBxrg6lpwKeO1KB0laUkuXguxUgrwahoTiSAnHtbx9IKax4HAs1OAIZF0UMsnM7Zf/9C/0Ye/pGNdhB4hg= ecdsa test\n";
 const RSA_PUB = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCZfh6ZcGFbA1r/6LuZiOPhXybCe3aQn/CnAYjq4v/mbnTWU+idKP6NHCWhQAKSqK3ZyaLznknKBeOSwXlAVejjmCFw37B5VsJOU8TowyAVznzhQM8q/HaJBULAo3CRbcmtEQB+1ygBgnUeJi6lFBsFaGVlAYBIN4twGsZX8x3K4t6JnkclTs4rDO0DxfCcxrC9H2e7XnXysZ5+LxOCU2mqsBcpSQpLPSYE7dlN3WwfUaTyWhBbKRczaQrE3BSAQBEsF8sDkeQj62I6VFvVwu1UeQuTeYcIDD6Fr3L0JUN0TS8XrySkbKoWM7n20yPbEwRfHWTD6M5kfTnAPXMWsJsP rsa test\n";
@@ -91,6 +94,16 @@ fn main() : void ! ssh.SshError {
     print("parsed .pub equals the key {pub.equals(rsa.publicKey())} decode(encode) {decoded.equals(pub)}");
     print("rsa PEM (PKCS#1) is the same key {key(RSA_PEM).publicKey().equals(rsa.publicKey())}");
     print("ecdsa PKCS#8 is the same key {key(ECDSA_PKCS8).publicKey().equals(ec.publicKey())}");
+    // std.crypto's public keys as SSH keys: P-384 and X25519 have none
+    let cec = crypto.PrivateKey.parsePem(ECDSA_PKCS8).expect("PKCS#8").publicKey();
+    let fromEc = ssh.PublicKey.fromCrypto(cec)?;
+    print("fromCrypto P-256 is the same key {fromEc.equals(ec.publicKey())}");
+    for pem in [P384_SPKI, X25519_SPKI] {
+        match ssh.PublicKey.fromCrypto(crypto.PublicKey.parsePem(pem).expect("SPKI")) {
+            Ok(k) => print("fromCrypto took a {k.algorithm()} key"),
+            Err(e) => print("fromCrypto: {e.message()}"),
+        }
+    }
     match ssh.PrivateKey.parse(LOCKED) {
         Ok(k) => print("an encrypted key parsed"),
         Err(e) => print("encrypted: {e.message()}"),
