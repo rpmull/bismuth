@@ -53,9 +53,35 @@ struct Pool {
 
 fn pool() : *Pool unsafe { core.static<Pool>("rt.pool") }
 
+// workerCount is how many threads the task scheduler and the parallel-for
+// pool each start: the count given to os.setWorkers, else the
+// BISMUTH_WORKERS environment variable, else one per core. Each worker
+// keeps its own allocator heap, so a mostly idle server on a many-core
+// host saves memory by asking for fewer.
+fn workerCount() : int unsafe {
+    let set = core.atomicLoad(core.static<int>("rt.workerCap"));
+    if set > 0 { return set; }
+    let e = getenv("BISMUTH_WORKERS".cstr());
+    if !mem.isNull(e) {
+        let n = strtoll(e, mem.null<u8>(), 10);
+        if n > 0 { return n; }
+    }
+    cpuCount()
+}
+
+// setWorkers sets workerCount for the scheduler and the parallel-for
+// pool; false when n < 1 or either has already started (the first spawn,
+// await or parallel for starts them), when it changes nothing.
+fn setWorkers(int n) : bool unsafe {
+    if n < 1 { return false; }
+    if core.atomicLoad(mem.addr(sched()[0].started)) != 0 || pool()[0].started { return false; }
+    core.atomicStore(core.static<int>("rt.workerCap"), n);
+    true
+}
+
 fn poolStart(*Pool p) unsafe {
     p[0].sync = syncNew();
-    p[0].workers = cpuCount();
+    p[0].workers = workerCount();
     if p[0].workers > 64 { p[0].workers = 64; }
     var i = 1;
     while i < p[0].workers {
@@ -103,7 +129,7 @@ fn poolRun(*Pool p) unsafe {
 // chunkSize picks the default work split: about 4 jobs per core.
 fn chunkSize(int n, int chunk) : int {
     if chunk > 0 { return chunk; }
-    let w = unsafe { pool()[0].started ? pool()[0].workers : cpuCount() };
+    let w = unsafe { pool()[0].started ? pool()[0].workers : workerCount() };
     var c = (n + w * 4 - 1) / (w * 4);
     c < 1 ? 1 : c
 }
