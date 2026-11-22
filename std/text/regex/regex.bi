@@ -1791,8 +1791,8 @@ fn escape(view str s) : str {
         let c = s.byteAt(i);
         if c == 92 || c == 46 || c == 43 || c == 42 || c == 63 || c == 40 || c == 41 || c == 124 ||
             c == 91 || c == 93 || c == 123 || c == 125 || c == 94 || c == 36 || c == 35 || c == 45 {
-                ref b.writeByte(92);
-            }
+            ref b.writeByte(92);
+        }
         ref b.writeByte(c);
     }
     ref b.take()

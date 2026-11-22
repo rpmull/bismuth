@@ -99,6 +99,15 @@ fn TestMatchAndOneLine(ref t.T tt) {
     let want2 = "fn f(str u) : bool \{\n    for o in [\"A\", \"B\",\n        \"C\"] \{\n        if u == o \{ return true; \}\n    \}\n    false\n\}\n";
     let got2 = srcfmt.source(in2);
     if !got2.ok || got2.out != want2 { ref tt.errorf("list spanning lines, got:\n{got2.out}\nwant:\n{want2}"); }
+    // a wrapped if, else if or while condition: the block one level in
+    // from the statement, its brace level with it (#261); a lambda body or
+    // a struct literal opened on a continuation line keeps the extra level
+    let in3 = "fn f(bool a, bool b) : int \{\nif a ||\nb \{\nreturn 2;\n\} else if a &&\nb \{\nreturn 3;\n\}\nwhile a &&\nb \{\nbreak;\n\}\nlet n = xs.count() +\nys.countWhere(y => \{\ny > 0\n\});\nlet p = a ||\nP \{\nx: 1,\n\};\n1\n\}\n";
+    let want3 = "fn f(bool a, bool b) : int \{\n    if a ||\n        b \{\n        return 2;\n    \} else if a &&\n        b \{\n        return 3;\n    \}\n    while a &&\n        b \{\n        break;\n    \}\n    let n = xs.count() +\n        ys.countWhere(y => \{\n            y > 0\n        \});\n    let p = a ||\n        P \{\n            x: 1,\n        \};\n    1\n\}\n";
+    let got3 = srcfmt.source(in3);
+    if !got3.ok || got3.out != want3 { ref tt.errorf("wrapped conditions, got:\n{got3.out}\nwant:\n{want3}"); }
+    let again3 = srcfmt.source(want3);
+    if !again3.ok || again3.out != want3 { ref tt.errorf("wrapped conditions not idempotent:\n{again3.out}"); }
 }
 
 fn TestTabsAndCRLF(ref t.T tt) {

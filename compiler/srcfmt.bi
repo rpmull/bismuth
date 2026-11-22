@@ -83,11 +83,16 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
     var stLevel = List<int>();
     var out = List<str>();
     var prevCode = -1; // index of the previous line with code
+    // the line each line's statement starts on, through continuation lines
+    var chain = List<int>();
     var blankRun = 0;
     var i = 0;
     while i < sc.lines.len() {
+        ref chain.push(i);
         // the level this line's own brackets open at
         var level = 0;
+        // a wrapped statement header's block opens at the statement's level
+        var headerBlock = false;
         if sc.lines[i].verbatim {
             ref out.push(sc.lines[i].text);
             blankRun = 0;
@@ -111,13 +116,20 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             }
             if !sc.lines[i].commentOnly && lc == 0 && sc.lines[i].first != "\{" && prevCode >= 0 && continues(sc.lines[prevCode], sc.lines[i]) {
                 level += 1;
+                chain[i] = chain[prevCode];
+                headerBlock = sc.lines[i].last == "\{" && !trimSpace(trimmed.sub(0, trimmed.len() - 1)).endsWith("=>") && isHeader(sc.lines[chain[i]].text);
             }
             ref out.push("{repeatStr(unit, level)}{trimmed}");
         }
         // a bracket opened after this line closed one from an earlier line
         // belongs to that line: `"C"] {` ending a list that began on the
-        // for line opens the for's body at the for's level (#247)
-        var openLevel = level;
+        // for line opens the for's body at the for's level (#247); so does
+        // the block at the end of a wrapped if, while or for header (#261):
+        //     if a ||
+        //         b {
+        //         body
+        //     }
+        var openLevel = if headerBlock { level - 1 } else { level };
         var k = 0;
         while k < sc.lines[i].evOpen.len() {
             let ch = sc.lines[i].evCh[k];
@@ -174,6 +186,18 @@ fn contEnd(view str s) : bool {
     s == "&&" || s == "||" || s == "??" || s == "=>" || s == "->" || s == "==" || s == "!=" || s == "<=" || s == ">=" || s == "+=" ||
         s == "-=" || s == "*=" || s == "/=" || s == "%=" || s == "&=" || s == "|=" || s == "^=" || s == "<<=" || s == "=" || s == "+" ||
         s == "-" || s == "*" || s == "/" || s == "%" || s == "|" || s == "^" || s == "&" || s == ":" || s == "." || s == "?" || s == "<<"
+}
+
+// isHeader reports whether line text starts a statement whose block a
+// `{` at the end of its wrapped header opens (if, else if, while, for,
+// match), rather than an expression whose `{` opens a lambda body or a
+// struct literal.
+fn isHeader(view str text) : bool {
+    var s = trimSpace(text);
+    while s.startsWith("\}") { s = trimSpace(s.sub(1, s.len())); }
+    if s.startsWith("else ") { s = trimSpace(s.sub(5, s.len())); }
+    if s.startsWith("parallel ") { s = trimSpace(s.sub(9, s.len())); }
+    s.startsWith("if ") || s.startsWith("while ") || s.startsWith("for ") || s.startsWith("match ")
 }
 
 // continues reports whether ln continues the expression of prev.
