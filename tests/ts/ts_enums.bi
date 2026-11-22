@@ -49,6 +49,22 @@ enum Event {
     Ping,
 }
 
+// A variant's values take @serde and @ts attributes as fields do; a
+// variant marked @ts(skip) is left out of the declaration.
+@ts
+@serde(tag: "kind")
+enum Note {
+    Text(@serde(rename: "body") str text, @serde(skipIfNull) str? author, @ts(as: "`#$\{string\}`") str color, @serde(skip) int cache),
+    Ext(@ts(optional) int? n, @serde(skipIfEmpty) List<str> tags),
+    @ts(skip) Internal(int secret),
+}
+
+@ts
+enum Wrap {
+    Stamp(@ts(as: "string") Money),
+    Both(@serde(rename: "label") str name, @ts(as: "number") Opaque o),
+}
+
 @ts
 @serde(tag: "t", content: "c", renameAll: "snake_case")
 enum Reply {
@@ -121,6 +137,12 @@ fn main() {
     ref labels.set("zone", "eu");
     print("Event = {json.encode(Event.Labels(labels))}");
     print("Event = {json.encode(Event.Ping)}");
+    print("Note = {json.encode(Note.Text("t", null, "#fff", 3))}");
+    print("Note = {json.encode(Note.Text("t", "ann", "#000", 3))}");
+    print("Note = {json.encode(Note.Ext(null, List<str>()))}");
+    print("Note = {json.encode(Note.Ext(2, ["a"]))}");
+    print("Wrap = {json.encode(Wrap.Stamp(Money { cents: 3 }))}");
+    print("Wrap = {json.encode(Wrap.Both("w", Opaque { x: 1 }))}");
     print("Reply = {json.encode(Reply.Text("hi"))}");
     print("Reply = {json.encode(Reply.Moved("a", "b"))}");
     print("Reply = {json.encode(Reply.Pair(1, 2))}");

@@ -17,4 +17,7 @@ bad [Zg===] true
 bad [Zg==Zg==] true
 bad [=Zg] true
 bad [Zm9v=] true
+character values true
+alphabet: std true url true url decodes true
+spaced [102, 111, 111, 98, 97] [102] not ascii true nul true
 hex [0, 255, 127, 128] [] odd true bad true ParseError.Invalid("0x12")

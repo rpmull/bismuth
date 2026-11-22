@@ -35,3 +35,12 @@ config {"a":[1,2.5,"x",true,null],"b":{}} raw [{ "keep" : [1,  2] }] list 2
 {"name":"w","config":{"a":[1,2.5,"x",true,null],"b":{}},"raw":{ "keep" : [1,  2] },"list":[1,"two"]}
 raw value {"keep":[1,2]}
 value: [1,-2,3.25,"s",{"k":[null]}]
+[{"kind":"Text","body":"hi"},{"kind":"Text","body":"yo","author":"ann","tags":["a"]},{"kind":"Mark","at":4}]
+[{"kind":"Text","body":"hi"},{"kind":"Text","body":"yo","author":"ann","tags":["a"]},{"kind":"Mark","at":4}]
+note alias: {"kind":"Text","body":"t"}
+note default: {"kind":"Mark","at":0}
+note missing: error 1:32: missing field "body"
+[{"Item":{"label":"a"}},{"Item":{"n":7,"label":"b"}},{"Pair":[1,2]}]
+[{"Item":{"label":"a"}},{"Item":{"n":7,"label":"b"}},{"Pair":[1,2]}]
+[1e-7,-2.5e-8,1e+16,1.5e+16,1000000000000000.0,0.00001,1e-6,1.0,-0.0,0.1,1.7976931348623157e+308,5e-324]
+[1e-7,2.5e+16,0.0,1.23456789e-12]
