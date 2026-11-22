@@ -1601,8 +1601,19 @@ impl Parser {
             let n = ref tr.node(ast.N_AWAIT, ps);
             // await ref obj.method(): an async method that changes its receiver
             let isRef = ref self.accept(lexer.K_REF);
-            let p0 = ref self.primary(ref tr);
-            let x = ref self.postfix(ref tr, p0, true);
+            var x = -1;
+            if !isRef && self.kind() == lexer.K_SPAWN {
+                // await spawn f(): start a task and wait for it; a ? after
+                // the call applies to the awaited result
+                let sps = self.pos();
+                ref self.adv();
+                x = ref tr.node(ast.N_SPAWN, sps);
+                let p0 = ref self.primary(ref tr);
+                tr.a[x] = ref self.postfix(ref tr, p0, true);
+            } else {
+                let p0 = ref self.primary(ref tr);
+                x = ref self.postfix(ref tr, p0, true);
+            }
             if isRef {
                 if tr.kind[x] == ast.N_CALL {
                     tr.f[x] = 1;
