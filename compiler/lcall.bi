@@ -1629,7 +1629,8 @@ fn i1const(ref lower.Lower L, bool b) : int { ref L.iconst(ir.I1, if b { 1 } els
 // limbOp lowers core.mulWide to (UMulH, Mul) and core.addCarry and
 // core.subBorrow to an add or subtract and unsigned compares, with no
 // branches: the carry (borrow) in is 0 or 1, and at most one of the two
-// steps can carry.
+// steps can carry. The backends recognize these shapes and keep the
+// carries in the flags (mbe/isel_carry.bi).
 fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     let x = fa(ref L, call, 0);
     let y = fa(ref L, call, 1);

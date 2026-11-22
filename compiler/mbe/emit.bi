@@ -150,7 +150,9 @@ fn writesFlags(view mir.Inst ins) : bool {
     o == mir.M_CALL
 }
 
-fn readsFlags(view mir.Inst ins) : bool { ins.op == mir.M_CMOV || ins.op == mir.M_SETCC }
+fn readsFlags(view mir.Inst ins) : bool {
+    ins.op == mir.M_CMOV || ins.op == mir.M_SETCC || (ins.op == mir.M_ALU && (ins.sub == insts.ADC || ins.sub == insts.SBB))
+}
 
 // flagsLiveAfter reports whether flags are read after insts[i] before
 // being redefined (including by the block terminator).

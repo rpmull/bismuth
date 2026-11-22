@@ -13,6 +13,7 @@ import tests.be_ops;
 import tests.be_fold;
 import tests.be_div;
 import tests.be_falsedep;
+import tests.be_carry;
 import tests.be_fuzz;
 import tests.be_bench;
 import tests.be_optcross;
@@ -59,6 +60,10 @@ fn register(ref t.Suite s) {
     ref s.add("TestSelectForms");
     ref s.add("TestUMulHFold");
     ref s.add("TestMulHi");
+    ref s.add("TestCarryChainSelection");
+    ref s.add("TestCarryChainSelectionARM64");
+    ref s.add("TestCarryEncodings");
+    ref s.add("TestCarryChainsMatchInterpreter");
     ref s.add("TestShiftOperands");
     ref s.add("TestRotates");
     ref s.add("TestDivByConst");
@@ -145,6 +150,10 @@ fn run(str name, ref t.T tt) : bool {
         "TestSelectForms" => be_ops.TestSelectForms(ref tt),
         "TestUMulHFold" => be_ops.TestUMulHFold(ref tt),
         "TestMulHi" => be_ops.TestMulHi(ref tt),
+        "TestCarryChainSelection" => be_carry.TestCarryChainSelection(ref tt),
+        "TestCarryChainSelectionARM64" => be_carry.TestCarryChainSelectionARM64(ref tt),
+        "TestCarryEncodings" => be_carry.TestCarryEncodings(ref tt),
+        "TestCarryChainsMatchInterpreter" => be_carry.TestCarryChainsMatchInterpreter(ref tt),
         "TestShiftOperands" => be_fold.TestShiftOperands(ref tt),
         "TestRotates" => be_fold.TestRotates(ref tt),
         "TestDivByConst" => be_div.TestDivByConst(ref tt),

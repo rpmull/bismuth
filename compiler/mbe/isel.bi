@@ -22,6 +22,29 @@ import mbe.isel_call;
 import mbe.win64;
 import mbe.arm64_isel;
 import mbe.arm64_call;
+import mbe.isel_carry;
+
+// CarryStep is one flag-setting instruction of a carry chain (see
+// isel_carry.bi): dest = x + y (sub: x - y), plus the carry (borrow) in
+// the flags when cin is set; y < 0 is the constant 0. mat lists the values
+// that hold the carry out and are needed in registers: I1 compares and
+// their zero extensions, materialized from the flags right after it.
+struct CarryStep {
+    int sub;
+    int dest;
+    int x;
+    int y;
+    bool cin;
+    List<int> mat;
+}
+
+// CarryChain is a run of steps emitted together, where the members are
+// emitted, at the position of the last of them in the block.
+struct CarryChain {
+    List<int> members;
+    List<CarryStep> steps;
+    int at;
+}
 
 struct FB {
     // module state
@@ -55,6 +78,13 @@ struct FB {
     // err: the AArch64 backend declined the function (an unsupported
     // error, see arm64_isel.unsupported)
     str err;
+    // carry chains (isel_carry.bi): each value's chain (-1 for none)
+    List<int> chainOf;
+    List<CarryChain> chains;
+    // a Mul and a UMulH of the same operands, emitted as one x86-64 MUL
+    // (-1 for none); early marks the one emitted with its partner
+    List<int> mulPair;
+    List<bool> early;
 }
 
 fn newFB(str os) : FB {
@@ -63,6 +93,7 @@ fn newFB(str os) : FB {
         mf: mir.newMfunc("", false), cur: 0, order: List<int>(), reach: List<bool>(), mblk: List<int>(), vregOf: List<int>(),
         nuses: List<int>(), usersV: List<List<int>>(), usersX: List<List<int>>(), pos: List<int>(), epoch: List<int>(),
         endEp: List<int>(), absorb: List<bool>(), foldLd: List<bool>(), allocas: List<int>(), retBufSlot: -1, retMemArg: mir.NOREG, curPos: 0, err: "",
+        chainOf: List<int>(), chains: List<CarryChain>(), mulPair: List<int>(), early: List<bool>(),
     }
 }
 
@@ -89,6 +120,10 @@ fn reset(ref FB fb, view ir.Func f) {
     fb.absorb = util.bools(n, false);
     fb.foldLd = util.bools(n, false);
     fb.allocas = util.ints(n, -1);
+    fb.chainOf = util.ints(n, -1);
+    fb.chains = List<CarryChain>();
+    fb.mulPair = util.ints(n, -1);
+    fb.early = util.bools(n, false);
     let nb = f.numBlocks();
     fb.reach = util.bools(nb, false);
     fb.mblk = util.ints(nb, -1);
@@ -199,6 +234,7 @@ fn analyze(ref FB fb, view ir.Func f) {
     }
     if fb.arm64 {
         arm64_isel.a64Analyze(ref fb, f);
+        isel_carry.analyzeChains(ref fb, f);
         return;
     }
     analyzeAddrs(ref fb, f);
@@ -219,6 +255,8 @@ fn analyze(ref FB fb, view ir.Func f) {
             }
         }
     }
+    isel_carry.analyzeChains(ref fb, f);
+    isel_carry.pairMuls(ref fb, f);
 }
 
 // rotateOf matches v = x<<k | x>>(n-k), in either order, with k a constant
@@ -511,7 +549,7 @@ fn loadFoldable(view FB fb, view ir.Func f, int u, int i, int ld) : bool {
     let small = t == ir.I1 || t == ir.I8 || t == ir.I16;
     let op = f.vOp[u];
     let a0 = f.vArgs[u][0];
-    if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR || op == ir.OP_MUL {
+    if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR || op == ir.OP_MUL || op == ir.OP_UMULH {
         if small { return false; }
         if i == 1 { return a0 != ld; }
         let a1 = f.vArgs[u][1];
@@ -1029,7 +1067,16 @@ fn build(ref FB fb, view ir.Func f) {
     for b in fb.order {
         fb.cur = fb.mblk[b];
         for v in f.bValues[b] {
-            if fb.absorb[v] { continue; }
+            let ch = fb.chainOf[v];
+            if ch >= 0 {
+                // a carry chain is emitted at its last member
+                if fb.chains[ch].at == v {
+                    fb.curPos = f.vPos[v];
+                    isel_carry.emitChain(ref fb, f, ch);
+                }
+                continue;
+            }
+            if fb.absorb[v] || fb.early[v] { continue; }
             if fb.nuses[v] == 0 && !ir.hasSideEffects(f.vOp[v]) { continue; }
             fb.curPos = f.vPos[v];
             value(ref fb, f, v);
@@ -1092,6 +1139,8 @@ fn value(ref FB fb, view ir.Func f, int v) {
         let d = def(ref fb, f, v);
         let s = reg(ref fb, f, f.vArgs[v][0]);
         copy(ref fb, d, s);
+    } else if fb.mulPair[v] >= 0 {
+        isel_carry.genMulWide(ref fb, f, v);
     } else if (op >= ir.OP_ADD && op <= ir.OP_MUL) || (op >= ir.OP_AND && op <= ir.OP_NOT) {
         let d = def(ref fb, f, v);
         genArith(ref fb, f, v, d);
@@ -1519,16 +1568,30 @@ fn genDiv(ref FB fb, view ir.Func f, int v) {
 }
 
 // genMulHi lowers UMulH to MUL, which leaves the 128-bit product of RAX
-// and its operand in RDX:RAX.
+// and its operand in RDX:RAX; a folded load is MUL's memory operand.
 fn genMulHi(ref FB fb, view ir.Func f, int v) {
     let d = def(ref fb, f, v);
-    let ra = reg(ref fb, f, f.vArgs[v][0]);
-    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    mulRDXRAX(ref fb, f, f.vArgs[v][0], f.vArgs[v][1]);
+    copy(ref fb, d, mir.R_RDX);
+}
+
+// mulRDXRAX emits MUL for x * y, leaving the product in RDX:RAX. The
+// operand with fewer other uses goes into RAX, where it can live (its
+// register coalesces with RAX) without a copy; a folded load is the
+// memory operand.
+fn mulRDXRAX(ref FB fb, view ir.Func f, int x0, int y0) {
+    var x = x0;
+    var y = y0;
+    if isFoldedLoad(fb, f, x) || (!isFoldedLoad(fb, f, y) && fb.nuses[y] < fb.nuses[x]) {
+        x = y0;
+        y = x0;
+    }
+    let ra = reg(ref fb, f, x);
+    let ob = src(ref fb, f, y, 8, false, true);
     copy(ref fb, mir.R_RAX, ra);
-    var ins = callIns(mir.M_UNARY, 8, mir.regOp(rb), l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
+    var ins = callIns(mir.M_UNARY, 8, ob, l1(mir.R_RAX), l2(mir.R_RAX, mir.R_RDX));
     ins.sub = insts.MUL;
     emit(ref fb, ins);
-    copy(ref fb, d, mir.R_RDX);
 }
 
 // divConst lowers division by a constant without a div instruction where

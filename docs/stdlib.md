@@ -709,8 +709,9 @@ refused, and the equation is checked without the cofactor, as in Go and
 libsodium. RSA signing uses the Chinese remainder theorem with
 constant-time Montgomery multiplication and fixed 4-bit windows, and
 checks each signature with the public key before returning it. It is the
-slowest operation here (about 2 ms for a 2048-bit key; verifying takes
-0.06 ms), so prefer ECDSA or Ed25519 keys where there is a choice.
+slowest operation here (about 1.2 ms for a 2048-bit key; verifying
+takes 0.03 ms), so prefer ECDSA or Ed25519 keys where there is a
+choice.
 minisign signs the BLAKE2b-512 digest of a file with plain
 Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
 
@@ -721,7 +722,9 @@ group order are 256-bit Montgomery arithmetic in five 52-bit limbs
 (R = 2^260), 25519's field is five 51-bit limbs, and RSA and P-384 use
 64-bit limbs. Products are 64 by 64 bits with `core.mulHi` and
 `core.mulWide` (one `MUL` on x86-64, `UMULH` on arm64); the 51- and
-52-bit limbs leave room to add a column of products up without carries.
+52-bit limbs leave room to add a column of products up without carries,
+and RSA's 64-bit ones carry with `core.addCarry`, which compiles to
+`ADC` (`ADCS` on arm64).
 The base-point tables of Ed25519 and P-256 are computed on first use.
 Rough costs on a recent x86-64: X25519 65 µs, Ed25519 signing 32 µs and
 verification 120 µs, P-256 ECDH 290 µs, ECDSA signing 100 µs and
@@ -1440,7 +1443,7 @@ whose chunks of 64 rows are copied only when written.
 
 `mem.*` (unsafe memory: `alloc` `allocZeroed` `realloc` `free` `read` `write` `take` `drop` `copy` `move` `zero` `offset` `cast` `addr` `null` `isNull` `size` `align` `needsDrop` `forget`) and `core.*` (`fmt` `hash` `encode` `decode` `typeName` `fields` `checkIndex` atomics, `static`, `fnAddr`) are what the library is built from. `core.fields<T>()` describes a struct for code that fills one from outside data: a line `<size> <flags>` (`-`, or `v` with a vtable, `p` when packed, `l<off>` for a struct with a drop or clone hook, whose hidden live byte at `<off>` code that builds one from raw bytes sets to 1), then `<offset> <name> <type>` per field, inherited ones first; it is `""` for other types. User code rarely needs them.
 
-`core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input; carries are computed with unsigned compares rather than the flags register. The optimizer folds them on constants. Shader code cannot use them.
+`core.mulHi(u64 a, u64 b) : u64` is the high 64 bits of the 128-bit product `a * b` (one `MUL` on x86-64, `UMULH` on arm64); `core.mulWide(a, b) : (u64, u64)` is the whole product as `(hi, lo)`. `core.addCarry(u64 a, u64 b, u64 carry) : (u64, u64)` is `(a + b + carry, carry out)` and `core.subBorrow(u64 a, u64 b, u64 borrow) : (u64, u64)` is `(a - b - borrow, borrow out)`; the carry or borrow in must be 0 or 1, as the one out is. They are the steps of multi-precision arithmetic in 64-bit limbs, the shape of Go's `bits.Mul64`, `Add64` and `Sub64`. None of them branches, so they take the same time for every input. The backends keep carries in the flags: `mulWide` is one `MUL` on x86-64 (both halves come from RDX:RAX); `addCarry` or `subBorrow` calls whose carry feeds the next (or is added to a value, as in `hi + c`) become `ADD`/`ADC` or `SUB`/`SBB` chains (`ADDS`/`ADCS`, `SUBS`/`SBCS` on arm64), and a carry needed as a value is read out with `SETB` (`CSET`). In the IR they are adds and unsigned compares, which the interpreter runs and the optimizer folds on constants. Shader code cannot use them.
 
 ## Wire format (`core.encode` / `net`)
 
