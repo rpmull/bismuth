@@ -863,7 +863,7 @@ fn fromVariant(ref checker.Checker c, int t, int e) : int {
 fn noteUse(ref checker.Checker c, int s) {
     c.syUsed[s] = true;
     if c.cur < 0 || c.syKind[s] != checker.S_VAR { return; }
-    if c.syNarrowOf[s] >= 0 && (c.syNarrowCtx[s] != c.cur || cstmt.inDefer(c) > 0) {
+    if c.syNarrowOf[s] >= 0 && (c.syNarrowCtx[s] != c.cur || cstmt.inDefer(c) > cstmt.stateGet(c, "cnarrow:defer{s}")) {
         // a lambda or defer reading x as non-null can run after a later
         // x = maybeNull in the checked region (cnarrow.assignNarrowed)
         cstmt.stateSet(ref c, "cnarrow:late{s}", 1);
