@@ -818,6 +818,20 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
             return;
         }
     }
+    // a narrowing ends with its scope, after which the variable may be set
+    // to null while the stored lambda still reads it as non-null (#226)
+    let nn = cstmt.stateGet(c, "cexpr:lamnarrowN{ctx}");
+    var i = 0;
+    while i < nn {
+        let u = cstmt.stateGet(c, "cexpr:lamnarrow{ctx}#{i}") - 1;
+        i += 1;
+        let du = scopeDepth(c, u);
+        if outward || du >= 0 && du < dr {
+            let n = c.syName[u];
+            ref c.errf(at, "this lambda uses {n} as non-null and is stored in {c.syName[root]}, which outlives the null check of {n}; check {n} for null inside the lambda");
+            return;
+        }
+    }
 }
 
 // coerceReturn coerces a returned value to the function's return type.
@@ -853,6 +867,19 @@ fn noteUse(ref checker.Checker c, int s) {
         // a lambda or defer reading x as non-null can run after a later
         // x = maybeNull in the checked region (cnarrow.assignNarrowed)
         cstmt.stateSet(ref c, "cnarrow:late{s}", 1);
+        // and each lambda between here and the narrowing remembers it, for
+        // storeCheck: stored where it outlives the narrowing, it could run
+        // after the variable is set to null outside it (#226)
+        var k = c.cur;
+        while k >= 0 && k != c.syNarrowCtx[s] {
+            if c.cxKind[k] == checker.CX_LAMBDA && cstmt.stateGet(c, "cexpr:lamnarrow{k}:{s}") == 0 {
+                cstmt.stateSet(ref c, "cexpr:lamnarrow{k}:{s}", 1);
+                let n = cstmt.stateGet(c, "cexpr:lamnarrowN{k}");
+                cstmt.stateSet(ref c, "cexpr:lamnarrow{k}#{n}", s + 1);
+                cstmt.stateSet(ref c, "cexpr:lamnarrowN{k}", n + 1);
+            }
+            k = c.cxParent[k];
+        }
     }
     var root = s;
     while c.syNarrowOf[root] >= 0 { root = c.syNarrowOf[root]; }
