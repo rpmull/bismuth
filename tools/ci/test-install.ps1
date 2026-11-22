@@ -108,9 +108,19 @@ try {
   Step 'first install with install.ps1'
   & "$repo\scripts\install.ps1" '--registry-root' $root
   Check-Installed
-  # and bic runs at once in the terminal that ran install.ps1
-  $found = Get-Command bic -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $found -or $found.Source -ne "$bin\bic.exe") { Bad "bic in this terminal is $($found.Source), not $bin\bic.exe" }
+  # and bic runs at once in the terminal that ran install.ps1: its Path holds
+  # the bin directory once, and bic is found there. install.ps1 appends the
+  # directory, as the registry Path gets it, so on a host with Bismuth
+  # installed already (its bin directory earlier on the Path) that bic is
+  # found first; the one installed here must still be found after it.
+  $entries = @($env:Path -split ';' | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -eq $bin })
+  if ($entries.Count -ne 1) { Bad "this terminal's Path holds $bin $($entries.Count) times" }
+  $found = @(Get-Command bic -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  if ($found -notcontains "$bin\bic.exe") {
+    Bad "bic in this terminal is not $bin\bic.exe: found $($found -join ', ')"
+  } elseif ($found[0] -ne "$bin\bic.exe") {
+    Write-Host "note: this host's own bic comes first on the Path: $($found[0])"
+  }
   $hash = (Get-FileHash -LiteralPath "$bin\bic.exe").Hash
 
   Step 'reinstall from the unpacked package'
