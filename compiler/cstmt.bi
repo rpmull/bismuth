@@ -187,14 +187,15 @@ fn nullChecks(ref checker.Checker c, int cond, bool truth) : List<int> {
         let op = c.tr.a[cond];
         let l = c.tr.b[cond];
         let r = c.tr.c[cond];
-        if op == lexer.P_ANDAND && truth {
-            for x in nullChecks(ref c, l, true) { ref out.push(x); }
-            for x in nullChecks(ref c, r, true) { ref out.push(x); }
-            return out;
-        }
-        if op == lexer.P_OROR && !truth {
-            for x in nullChecks(ref c, l, false) { ref out.push(x); }
-            for x in nullChecks(ref c, r, false) { ref out.push(x); }
+        if (op == lexer.P_ANDAND && truth) || (op == lexer.P_OROR && !truth) {
+            // a check on the left holds only while the right side, which
+            // runs after it, leaves the variable alone (#216)
+            var mut = util.StrMap.new();
+            cnarrow.mutatedNames(c, r, ref mut);
+            for x in nullChecks(ref c, l, truth) {
+                if !mut.has(c.syName[x]) { ref out.push(x); }
+            }
+            for x in nullChecks(ref c, r, truth) { ref out.push(x); }
             return out;
         }
         if op == lexer.P_NE || op == lexer.P_EQ {
@@ -392,13 +393,46 @@ fn checkLet(ref checker.Checker c, int v) {
     // literal built around it, another local holding one, or a block, if,
     // ternary or match that gives one)
     let lx = cnarrow.unparen(c, x);
-    if lx >= 0 {
-        let lk = c.tr.kind[lx];
-        if lk == ast.N_LAMBDA || lk == ast.N_SPAWN || lk == ast.N_CALL || lk == ast.N_STRUCTLIT || lk == ast.N_LISTLIT || lk == ast.N_TUPLE ||
-            lk == ast.N_NAME || lk == ast.N_BLOCK || lk == ast.N_IF || lk == ast.N_TERNARY || lk == ast.N_MATCH {
-            stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1);
-        }
+    if lamLinkable(c, lx) { stateSet(ref c, "cexpr:lamvar{c.nSym[v]}", lx + 1); }
+}
+
+// lamLinkable: e is an expression whose value can carry a lambda into the
+// local it is stored in (the lambda itself, a task spawned with it, what a
+// call or literal builds around it, another local, or a block, if, ternary
+// or match that gives one).
+fn lamLinkable(view checker.Checker c, int e) : bool {
+    if e < 0 { return false; }
+    let k = c.tr.kind[e];
+    k == ast.N_LAMBDA || k == ast.N_SPAWN || k == ast.N_CALL || k == ast.N_STRUCTLIT || k == ast.N_LISTLIT || k == ast.N_TUPLE ||
+        k == ast.N_NAME || k == ast.N_BLOCK || k == ast.N_IF || k == ast.N_TERNARY || k == ast.N_MATCH
+}
+
+// addLamLink records that local s may also hold the value of e, stored
+// after its declaration (s = e, ref s.push(e)), for cexpr.escapeCheck and
+// storeCheck, which follow every value a local may hold (#215). Only
+// values whose type can hold a function are recorded.
+fn addLamLink(ref checker.Checker c, int s, int e0) {
+    if s < 0 || c.syKind[s] != checker.S_VAR || c.cur < 0 || c.syCtx[s] != c.cur { return; }
+    let e = cnarrow.unparen(c, e0);
+    if !lamLinkable(c, e) || (c.tr.kind[e] != ast.N_SPAWN && !cexpr.holdsFunc(ref c, c.tyOf(e), 0)) { return; }
+    let n = stateGet(c, "cexpr:lamvarN{s}");
+    stateSet(ref c, "cexpr:lamvar{s}:{n}", e + 1);
+    stateSet(ref c, "cexpr:lamvarN{s}", n + 1);
+}
+
+// lamLinks lists the expressions local s may hold a value of: its
+// initializer, then what was stored into it later.
+fn lamLinks(view checker.Checker c, int s) : List<int> {
+    var r = List<int>();
+    let l = stateGet(c, "cexpr:lamvar{s}");
+    if l > 0 { ref r.push(l - 1); }
+    let n = stateGet(c, "cexpr:lamvarN{s}");
+    var i = 0;
+    while i < n {
+        ref r.push(stateGet(c, "cexpr:lamvar{s}:{i}") - 1);
+        i += 1;
     }
+    r
 }
 
 // defaultType turns literal types into concrete defaults (e may be -1).
@@ -475,6 +509,7 @@ fn checkAssign(ref checker.Checker c, int v) {
     let id = cnarrow.unparen(c, l);
     if id >= 0 && c.tr.kind[id] == ast.N_NAME && op == lexer.P_ASSIGN && c.nSym[id] >= 0 && c.syNarrowOf[c.nSym[id]] >= 0 {
         cnarrow.assignNarrowed(ref c, v, id);
+        addLamLink(ref c, c.syNarrowOf[c.nSym[id]], r);
         return;
     }
     requireMutable(ref c, l, v);
@@ -483,6 +518,7 @@ fn checkAssign(ref checker.Checker c, int v) {
         cexpr.check(ref c, r, lt);
         cexpr.coerce(ref c, r, lt, false);
         cexpr.storeCheck(ref c, r, rootSym(c, l), v, lt);
+        addLamLink(ref c, pathRoot(c, l), r);
         if ls >= 0 { c.sySlice[ls] = slicedList(c, r, 0); }
         return;
     }
@@ -603,6 +639,17 @@ fn pathName(view checker.Checker c, int e) : str {
 // the iterable changes is not seen here.
 fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
     if c.slices.len() > 0 { sliceChange(ref c, e, p, whole); }
+    let x = iterChangeHit(c, e, whole);
+    if x < 0 { return; }
+    let en = pathName(c, e);
+    let xn = pathName(c, x);
+    let over = if en == xn { "it" } else { xn };
+    ref c.errf(p, "cannot change {en} inside a for loop over {over}: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+}
+
+// iterChangeHit is the iterable of an enclosing for loop that changing
+// place e may free (see checkIterChange), or -1.
+fn iterChangeHit(view checker.Checker c, int e, bool whole) : int {
     var i = c.iterating.len() - 1;
     while i >= 0 {
         let x = c.iterating[i];
@@ -613,12 +660,90 @@ fn checkIterChange(ref checker.Checker c, int e, int p, bool whole) {
             let sx = pathSteps(c, x);
             if ne < sx.len() && c.tr.kind[sx[ne]] != ast.N_INDEX { continue; }
         }
-        let en = pathName(c, e);
-        let xn = pathName(c, x);
-        let over = if en == xn { "it" } else { xn };
-        ref c.errf(p, "cannot change {en} inside a for loop over {over}: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
-        return;
+        return x;
     }
+    -1
+}
+
+// checkLambdaCallChanges handles calling, or passing to a call, a local
+// function value e that holds a lambda declared elsewhere: what the
+// lambda changes was checked where its body is, not here, so the places
+// it changes are checked as if changed at p: inside a for loop over one
+// of them (#217), or while a slice of one is in use.
+fn checkLambdaCallChanges(ref checker.Checker c, int e, int p) {
+    if (c.iterating.len() == 0 && c.slices.len() == 0) || e < 0 { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 || c.tr.kind[x] != ast.N_NAME { return; }
+    let s = c.nSym[x];
+    if s < 0 || c.syKind[s] != checker.S_VAR { return; }
+    var places = List<int>();
+    var wholes = List<bool>();
+    lambdaChanges(ref c, s, ref places, ref wholes, 0);
+    var i = 0;
+    while i < places.len() {
+        let pl = places[i];
+        let whole = wholes[i];
+        i += 1;
+        if c.slices.len() > 0 { sliceChange(ref c, pl, p, whole); }
+        let it = iterChangeHit(c, pl, whole);
+        if it >= 0 {
+            ref c.errf(p, "cannot call {c.syName[s]} inside a for loop over {pathName(c, it)}: it holds a lambda that changes {pathName(c, pl)}, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+            return;
+        }
+    }
+}
+
+// lambdaChanges adds the places the lambdas local s may hold can change:
+// assignment targets (whole), ref arguments and ref method receivers, and
+// what other local lambdas they call change.
+fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<bool> wholes, int depth) {
+    var s = s0;
+    while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+    if s < 0 || depth > 8 || stateGet(c, "cexpr:lamseen{s}") != 0 { return; }
+    stateSet(ref c, "cexpr:lamseen{s}", 1);
+    for l in lamLinks(c, s) {
+        let lx = cnarrow.unparen(c, l);
+        if lx < 0 { continue; }
+        if c.tr.kind[lx] == ast.N_NAME {
+            let t = c.nSym[lx];
+            if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+            continue;
+        }
+        if c.tr.kind[lx] != ast.N_LAMBDA { continue; }
+        for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
+            let k = c.tr.kind[v];
+            if k == ast.N_ASSIGN {
+                let t = c.tr.b[v];
+                if isPlaceExpr(c, t) {
+                    ref places.push(t);
+                    ref wholes.push(true);
+                }
+            } else if k == ast.N_CALL {
+                var i = 0;
+                while i < c.tr.count(v) {
+                    let a = c.tr.kid(v, i);
+                    i += 1;
+                    if cnarrow.callArgRef(c, a) {
+                        let ax = cnarrow.callArgX(c, a);
+                        if isPlaceExpr(c, ax) {
+                            ref places.push(ax);
+                            ref wholes.push(false);
+                        }
+                    }
+                }
+                let m = c.tr.a[v];
+                if m >= 0 && c.tr.kind[m] == ast.N_FIELD && c.tr.f[v] & 1 != 0 && isPlaceExpr(c, c.tr.a[m]) {
+                    ref places.push(c.tr.a[m]);
+                    ref wholes.push(false);
+                }
+                if m >= 0 && c.tr.kind[m] == ast.N_NAME {
+                    let t = c.nSym[m];
+                    if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                }
+            }
+        }
+    }
+    stateSet(ref c, "cexpr:lamseen{s}", 0);
 }
 
 // ---------------------------------------------------------------- slices of lists

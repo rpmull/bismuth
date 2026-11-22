@@ -990,6 +990,7 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         var ai = 0;
         while root >= 0 && rt >= 0 && ai < c.tr.count(call) {
             cexpr.storeCheck(ref c, callArg(c, call, ai), root, call, rt);
+            cstmt.addLamLink(ref c, cstmt.pathRoot(c, c.tr.a[m]), callArg(c, call, ai));
             ai += 1;
         }
     }
@@ -1458,6 +1459,12 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
     }
     ref c.setL2(call, modes);
     let places = refPlaces(c, call);
+    if c.iterating.len() > 0 || c.slices.len() > 0 {
+        if c.nKind[call] == checker.CK_CLOSURE { cstmt.checkLambdaCallChanges(ref c, c.nRef3[call], call); }
+        for a in c.l1(call) {
+            if a >= 0 && c.tyOf(a) >= 0 && c.ty.kind[c.tyOf(a)] == types.T_FUNC { cstmt.checkLambdaCallChanges(ref c, a, a); }
+        }
+    }
     cstmt.checkRefAliases(ref c, places, call);
     cstmt.checkLambdaArgAliases(ref c, c.l1(call), places, call);
     okAll

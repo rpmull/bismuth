@@ -588,10 +588,13 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         return;
     }
     if k == ast.N_NAME {
-        let s = c.nSym[x];
-        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
-            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
-            if l > 0 { escapeCheck(ref c, l - 1, at); }
+        var s = c.nSym[x];
+        while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur && cstmt.stateGet(c, "cexpr:lamseen{s}") == 0 {
+            // a local may be stored into itself (h = h): followed once
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 1);
+            for l in cstmt.lamLinks(c, s) { escapeCheck(ref c, l, at); }
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 0);
         }
         return;
     }
@@ -658,6 +661,46 @@ fn scopeDepth(view checker.Checker c, int s) : int {
     -1
 }
 
+// holdsFunc reports whether a value of type t can hold a function value
+// (t is a function type, or holds one through fields, elements, payloads
+// and pointers).
+fn holdsFunc(ref checker.Checker c, int t, int depth) : bool {
+    if t < 0 || depth > 8 { return false; }
+    let k = c.ty.kind[t];
+    if k == types.T_FUNC { return true; }
+    if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT {
+        return holdsFunc(ref c, c.ty.elem[t], depth + 1);
+    }
+    if k == types.T_TUPLE {
+        var i = 0;
+        while i < c.ty.ll[t] {
+            if holdsFunc(ref c, c.ty.listAt(t, i), depth + 1) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    // the field lists are copied: resolving a field's struct type adds
+    // to the tables they live in
+    if k == types.T_STRUCT {
+        ref c.resolveStruct(t);
+        let fs = c.ty.sFields[c.ty.info[t]];
+        for f in fs {
+            if holdsFunc(ref c, c.ty.fType[f], depth + 1) { return true; }
+        }
+        return false;
+    }
+    if k == types.T_ENUM {
+        let vs = c.ty.eVariants[c.ty.info[t]];
+        for v in vs {
+            let fs = c.ty.vFields[v];
+            for f in fs {
+                if holdsFunc(ref c, c.ty.fType[f], depth + 1) { return true; }
+            }
+        }
+    }
+    false
+}
+
 // holdsType reports whether a value of type t can hold a value of type
 // want: t itself, or through fields, elements, payloads and pointers (a
 // List<T> holds T through its data pointer).
@@ -712,9 +755,10 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
     let k = c.tr.kind[x];
     if k == ast.N_NAME {
         let s = c.nSym[x];
-        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
-            let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
-            if l > 0 { storeCheck(ref c, l - 1, root, at, into); }
+        if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur && cstmt.stateGet(c, "cexpr:lamseen{s}") == 0 {
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 1);
+            for l in cstmt.lamLinks(c, s) { storeCheck(ref c, l, root, at, into); }
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 0);
         }
         return;
     }
