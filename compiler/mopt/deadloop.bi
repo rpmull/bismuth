@@ -41,6 +41,7 @@ fn deleteDeadLoop(view opt.Ctx c, ref ir.Func f, view analysis.LoopForest lf, in
     let exits = lf.exitBlocks(f, l);
     if ph == -1 || lat.len() != 1 || exits.len() != 1 { return false; }
     let x = exits[0];
+    var outside = List<bool>();
     for b in lf.blocks[l] {
         for v in f.bValues[b] {
             let op = f.vOp[v];
@@ -51,7 +52,8 @@ fn deleteDeadLoop(view opt.Ctx c, ref ir.Func f, view analysis.LoopForest lf, in
             } else {
                 return false;
             }
-            if loops.usedOutside(f, v, lf.inLoop[l]) { return false; }
+            if outside.len() == 0 { outside = loops.usedOutsideAll(f, lf.inLoop[l]); }
+            if outside[v] { return false; }
         }
     }
     if !loopTerminates(f, lf, l) { return false; }
