@@ -105,7 +105,8 @@ fn check1(ref checker.Checker c, int e, int want) : int {
                 ref c.errf(x, "cannot interpolate {c.typeStr(t)}");
             }
             // an expression that failed to check is void too: one error
-            if t == types.K_VOID && c.errors == errsBefore { ref c.errf(x, "cannot interpolate a void expression"); }
+            // as is a local bound to one (binding a void value is an error itself)
+            if t == types.K_VOID && c.errors == errsBefore && c.tr.kind[x] != ast.N_NAME { ref c.errf(x, "cannot interpolate a void expression"); }
             if c.ty.isResult(t) {
                 // printing results is allowed (generated formatting)
             }
