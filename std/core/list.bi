@@ -2,6 +2,7 @@
 // Slice<T>: a view (pointer + length) into elements owned elsewhere
 // (a List, an Arena via ArenaSlice.asSlice, a fixed array). Copying copies the view.
 
+@zeroIsEmpty
 struct List<T> {
     priv *T data;
     priv int count;
@@ -470,6 +471,7 @@ unsafe fn siftDown<T>(*T p, int root, int n, fn(view T, view T) : bool less) {
 // ---------------------------------------------------------------- Map
 
 // Map<K, V>: a hash map with open addressing (linear probing).
+@zeroIsEmpty
 struct Map<K, V> {
     priv *K ks;
     priv *V vs;
@@ -729,6 +731,7 @@ const int RC_STRONG_MASK = 4294967295;
 
 // Shared<T>: a reference-counted shared object (what `new T { ... }` makes).
 // Fields and methods of T are reached through it directly.
+@zeroIsEmpty
 struct Shared<T> {
     priv *SharedBox<T> p;
 }
@@ -774,6 +777,7 @@ impl<T> Shared<T> {
 }
 
 // Weak<T> does not keep the value alive; it breaks reference cycles.
+@zeroIsEmpty
 struct Weak<T> {
     priv *SharedBox<T> p;
 }

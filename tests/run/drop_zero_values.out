@@ -1,0 +1,43 @@
+-- locals
+clone 0
+clone 1
+release slot 1
+release slot 1
+release slot 0
+release slot 0
+-- moves
+taken 0
+consume 0
+drop R 0
+release slot 0
+-- list
+popped 1
+drop R 1
+drop R 0
+-- list of clones
+clone 0
+lens 1 1
+release slot 0
+release slot 0
+-- enum payload
+matched 0
+drop R 0
+-- field
+clone 0
+release slot 0
+release slot 0
+-- inheritance
+drop Base 0
+drop Base 0
+-- virtual
+spinner component
+drop Component 0
+drop Spinner s 0
+drop Component 0
+-- encode
+release slot 0
+clone 0
+release slot 0
+decoded 0
+release slot 0
+-- end

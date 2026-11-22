@@ -852,6 +852,7 @@ fn zeroDefault(ref lower.Lower L, int p, int t) {
     }
     if !cserde.isPlainStruct(L.c, t) { return; }
     lvirt.setVtable(ref L, p, t);
+    lvirt.markLive(ref L, p, t);
     for f in L.c.ty.sFields[L.c.ty.info[t]] {
         let fp = ref L.ptrAdd(p, ref L.fieldOffset(t, f));
         let d = L.c.serdeDefaults.get(f);
@@ -903,7 +904,9 @@ fn deMapEntry(ref lower.Lower L, int rw, int mt, int mp, int r) {
 fn deObject(ref lower.Lower L, int rw, ref DeObj o, int out, int r, view str skipKey) {
     var k = 0;
     while k < o.structs.len() {
-        lvirt.setVtable(ref L, ref L.ptrAdd(out, o.structs[k + 1]), o.structs[k]);
+        let sp = ref L.ptrAdd(out, o.structs[k + 1]);
+        lvirt.setVtable(ref L, sp, o.structs[k]);
+        lvirt.markLive(ref L, sp, o.structs[k]);
         k += 2;
     }
     var mp = -1;
