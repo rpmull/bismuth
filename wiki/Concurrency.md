@@ -243,8 +243,10 @@ Use a `Mutex<T>` for state that changes. See
   driver and an I/O completion port on Windows), watched by an idle worker
   when there is one and otherwise looked at by the monitor thread every
   100 us, so a ready socket's task wakes within a fraction of a
-  millisecond even when every worker is busy. `parallel for` jobs run
-  on a pool with one worker per core.
+  millisecond even when every worker is busy. A worker started beyond
+  the core count (to take over from a `blocking` call or a task holding
+  its thread) ends once it has been idle for 10 s. `parallel for` jobs
+  run on a pool with one worker per core.
 - Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for
   thread safety.
