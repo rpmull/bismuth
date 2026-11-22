@@ -443,7 +443,13 @@ fn memberCall(ref checker.Checker c, int call, int m, int want) : int {
     if c.tr.kind[x0] == ast.N_NAME && c.tr.s[x0] == "super" && c.lookupIn(c.curScope(), "super") < 0 {
         return superCall(ref c, call, m, want);
     }
+    let errsBefore = c.errors;
     let xt = cexpr.check(ref c, x0, -1);
+    // a receiver that failed to check is void: its error is the one to see
+    if xt == types.K_VOID && c.errors > errsBefore {
+        checkArgsLoose(ref c, call);
+        return types.K_VOID;
+    }
     let xk = c.ty.kind[xt];
     if xk == types.T_MODULE {
         let md = c.ty.n[xt];

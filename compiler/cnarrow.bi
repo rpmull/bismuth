@@ -15,6 +15,12 @@ import cstmt;
 // children are its slots a..e that hold nodes (see checker.valueSlots)
 // and its two child lists.
 fn inspectAST(view checker.Checker c, int root) : List<int> {
+    inspectASTOpt(c, root, false)
+}
+
+// inspectASTOpt is inspectAST; with ownOnly it does not go into lambdas
+// below root (their nodes are left out, the lambda node itself is kept).
+fn inspectASTOpt(view checker.Checker c, int root, bool ownOnly) : List<int> {
     var out = List<int>();
     if root < 0 { return out; }
     var stack = List<int>();
@@ -23,6 +29,7 @@ fn inspectAST(view checker.Checker c, int root) : List<int> {
         let n = stack[stack.len() - 1];
         ref stack.pop();
         ref out.push(n);
+        if ownOnly && n != root && c.tr.kind[n] == ast.N_LAMBDA { continue; }
         // push in reverse so that children come out in slot order
         var kids = List<int>();
         let vs = checker.valueSlots(c.tr.kind[n]);
@@ -87,7 +94,11 @@ fn addMutated(view checker.Checker c, int e, ref util.StrMap set) {
 // can change: assignment targets, ref arguments, receivers of ref-marked
 // method calls, `for x in ref xs` and mem.take.
 fn mutatedNames(view checker.Checker c, int n, ref util.StrMap set) {
-    for v in inspectAST(c, n) {
+    mutatedNamesOpt(c, n, false, ref set);
+}
+
+fn mutatedNamesOpt(view checker.Checker c, int n, bool ownOnly, ref util.StrMap set) {
+    for v in inspectASTOpt(c, n, ownOnly) {
         let k = c.tr.kind[v];
         if k == ast.N_ASSIGN {
             addMutated(c, c.tr.b[v], ref set);
@@ -122,6 +133,46 @@ fn mutatedNames(view checker.Checker c, int n, ref util.StrMap set) {
     }
 }
 
+// lambdaMutations adds to set the names the lambdas under root may change
+// outside themselves. A lambda assigning one of its own parameters, or
+// one of an enclosing lambda's, changes only that lambda's copy, so those
+// names are left out (#259: m.lock(s => { s = 1; }) must not stop the
+// narrowing of a later local s).
+fn lambdaMutations(view checker.Checker c, int root, ref util.StrMap set) {
+    var none = util.StrMap.new();
+    for n in inspectASTOpt(c, root, true) {
+        if c.tr.kind[n] == ast.N_LAMBDA { lambdaMutatedNames(c, n, none, ref set); }
+    }
+}
+
+fn lambdaMutatedNames(view checker.Checker c, int lam, view util.StrMap outer, ref util.StrMap set) {
+    var params = util.StrMap.new();
+    var j = 0;
+    while j <= outer.mask {
+        if outer.used[j] { ref params.put(outer.keys[j], 1); }
+        j += 1;
+    }
+    var i = 0;
+    while i < c.tr.count(lam) {
+        let pn = c.tr.kid(lam, i);
+        if pn >= 0 && c.tr.s[pn] != "" { ref params.put(c.tr.s[pn], 1); }
+        i += 1;
+    }
+    let body = c.tr.a[lam];
+    if body < 0 { return; }
+    var own = util.StrMap.new();
+    mutatedNamesOpt(c, body, true, ref own);
+    j = 0;
+    while j <= own.mask {
+        if own.used[j] && !params.has(own.keys[j]) { ref set.put(own.keys[j], 1); }
+        j += 1;
+    }
+    for n in inspectASTOpt(c, body, true) {
+        if n != body && c.tr.kind[n] == ast.N_LAMBDA { lambdaMutatedNames(c, n, params, ref set); }
+    }
+    if c.tr.kind[body] == ast.N_LAMBDA { lambdaMutatedNames(c, body, params, ref set); }
+}
+
 // lambdaMutated reports whether a lambda anywhere in the current function
 // may change the variable called name. Lambdas capture by reference, so
 // calling one can null a variable between its check and its use.
@@ -134,9 +185,7 @@ fn lambdaMutated(ref checker.Checker c, str name) : bool {
         let fi = c.cxInst[top];
         var body = c.fiBody[fi];
         if body < 0 && c.fiDecl[fi] >= 0 { body = c.tr.b[c.fiDecl[fi]]; }
-        for n in inspectAST(c, body) {
-            if c.tr.kind[n] == ast.N_LAMBDA { mutatedNames(c, c.tr.a[n], ref set); }
-        }
+        lambdaMutations(c, body, ref set);
         c.cxLamMut[top] = set;
         c.cxLamMutDone[top] = true;
     }
@@ -175,9 +224,7 @@ fn lambdaMutatedSym(ref checker.Checker c, int root) : bool {
     var res = true;
     if blk >= 0 {
         var set = util.StrMap.new();
-        for n in inspectAST(c, blk) {
-            if c.tr.kind[n] == ast.N_LAMBDA { mutatedNames(c, c.tr.a[n], ref set); }
-        }
+        lambdaMutations(c, blk, ref set);
         res = set.has(name);
     }
     ref c.scPaths[u].put(key, if res { 1 } else { 0 });

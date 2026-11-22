@@ -346,6 +346,7 @@ fn checkLet(ref checker.Checker c, int v) {
         ref c.lintName(v, name, "var");
         return;
     }
+    let errsBefore = c.errors;
     var t = cexpr.check(ref c, x, want);
     if want >= 0 {
         cexpr.coerce(ref c, x, want, false);
@@ -353,7 +354,8 @@ fn checkLet(ref checker.Checker c, int v) {
     } else {
         t = defaultType(ref c, x, t);
     }
-    if t == types.K_VOID { ref c.errf(x, "cannot bind a value of type void"); }
+    // an initializer that failed to check is void too: one error
+    if t == types.K_VOID && c.errors == errsBefore { ref c.errf(x, "cannot bind a value of type void"); }
     if t == types.K_NULL {
         ref c.errf(x, "cannot infer the type of null; write the type: let T? {name} = null;");
         t = types.K_VOID;
