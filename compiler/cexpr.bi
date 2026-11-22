@@ -1352,6 +1352,14 @@ fn builtinTypeConst(ref checker.Checker c, int m) : int {
             c.outOk = true;
             return cv;
         }
+        if c.ty.isFloat(t) {
+            // the largest finite value, and min its negative (as Rust's
+            // and C#'s MIN): lowering had no value for these and crashed
+            let f64 hi = if c.ty.kindOf(c.ty.numBase(t)) == types.K_F32 { 3.4028234663852886e38 } else { 1.7976931348623157e308 };
+            let cv = ref c.constFloat(if b == "min" { -hi } else { hi });
+            c.outOk = true;
+            return cv;
+        }
     } else if b == "bits" {
         let cv = ref c.constInt(types.intBits(c.ty.kindOf(c.ty.numBase(t))), false);
         c.outOk = true;
