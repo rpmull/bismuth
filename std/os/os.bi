@@ -18,10 +18,35 @@ fn args() : List<str> unsafe {
 }
 
 // env returns an environment variable, or null when unset.
-fn env(str name) : str? unsafe {
-    let p = core.getenv(name.cstr());
-    if mem.isNull(p) { return null; }
-    core.strFromBytes(p, core.strlen(p))
+fn env(str name) : str? { sysEnv(name) }
+
+// setEnv sets an environment variable for this process and the programs
+// it starts, replacing its value; false when the name is empty or holds
+// "=" or a NUL. Like C's setenv, not safe while other threads read the
+// environment.
+fn setEnv(str name, str value) : bool {
+    if !envName(name) || value.contains("\0") { return false; }
+    sysSetEnv(name, value)
+}
+
+// unsetEnv removes an environment variable (an unset one is no error).
+fn unsetEnv(str name) : bool {
+    if !envName(name) { return false; }
+    sysUnsetEnv(name)
+}
+
+// envVars returns the whole environment as (name, value) pairs, in the
+// order the process keeps it.
+fn envVars() : List<(str, str)> { sysEnvVars() }
+
+fn envName(view str name) : bool { name.len > 0 && !name.contains("=") && !name.contains("\0") }
+
+// splitEnv splits one "NAME=value" entry; on Windows a name may start with
+// "=" (a drive's directory, "=C:=C:\\dir"), so the first "=" after the first
+// byte ends it.
+fn splitEnv(view str entry) : (str, str) {
+    let eq = entry.find("=", 1) ?? entry.len;
+    (entry.sub(0, eq), eq < entry.len ? entry.sub(eq + 1, entry.len) : "")
 }
 
 fn exit(int code) : never {

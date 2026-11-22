@@ -516,4 +516,56 @@ impl char {
     fn isLower(self) : bool { self >= 'a' && self <= 'z' }
     fn toUpper(self) : char { self.isLower() ? char(u32(self) - 32) : self }
     fn toLower(self) : char { self.isUpper() ? char(u32(self) + 32) : self }
+
+    // isLetter reports a Unicode letter (general category L: Lu Ll Lt Lm
+    // Lo), isNumber a Unicode number (N: Nd Nl No), isAlphanumeric either:
+    // isAlpha and isDigit are ASCII only.
+    fn isLetter(self) : bool {
+        let c = int(self);
+        if c < 128 { return self.isAlpha(); }
+        inRanges(LETTER_RANGES, c)
+    }
+    fn isNumber(self) : bool {
+        let c = int(self);
+        if c < 128 { return self.isDigit(); }
+        inRanges(NUMBER_RANGES, c)
+    }
+    fn isAlphanumeric(self) : bool { self.isLetter() || self.isNumber() }
+
+    // isWhitespace reports Unicode's White_Space property (isSpace is the
+    // four ASCII ones).
+    fn isWhitespace(self) : bool {
+        let c = int(self);
+        if c <= 32 { return c == 32 || (c >= 9 && c <= 13); }
+        c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+    }
+}
+
+// inRanges binary-searches a table of unicode.bi: records of 12 hex
+// digits, the first and last code point of each range, in order.
+fn inRanges(view str t, int c) : bool {
+    var lo = 0;
+    var hi = t.len / 12;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if c < hexField(t, mid * 12) {
+            hi = mid;
+        } else if c > hexField(t, mid * 12 + 6) {
+            lo = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+fn hexField(view str t, int at) : int {
+    var v = 0;
+    var i = 0;
+    while i < 6 {
+        let b = int(t.byteAt(at + i));
+        v = v * 16 + (b <= 57 ? b - 48 : b - 87);
+        i += 1;
+    }
+    v
 }

@@ -1,0 +1,25 @@
+set: true, read back välue ✓ = two
+listed: true
+replaced: true second
+empty value: true []
+unset: true (unset), listed false
+unset again: true
+bad names: false false
+U+0061 letter true number false alnum true space false | alpha true digit false
+U+005A letter true number false alnum true space false | alpha true digit false
+U+00E9 letter true number false alnum true space false | alpha false digit false
+U+00DF letter true number false alnum true space false | alpha false digit false
+U+0416 letter true number false alnum true space false | alpha false digit false
+U+4E2D letter true number false alnum true space false | alpha false digit false
+U+01C5 letter true number false alnum true space false | alpha false digit false
+U+02B0 letter true number false alnum true space false | alpha false digit false
+U+0035 letter false number true alnum true space false | alpha false digit true
+U+0663 letter false number true alnum true space false | alpha false digit false
+U+216B letter false number true alnum true space false | alpha false digit false
+U+00BD letter false number true alnum true space false | alpha false digit false
+U+20AC letter false number false alnum false space false | alpha false digit false
+U+005F letter false number false alnum false space false | alpha false digit false
+U+0020 letter false number false alnum false space true | alpha false digit false
+U+3000 letter false number false alnum false space true | alpha false digit false
+U+00A0 letter false number false alnum false space true | alpha false digit false
+U+200B letter false number false alnum false space false | alpha false digit false
