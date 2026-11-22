@@ -988,7 +988,7 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
     if c.nKind[call] == checker.CK_UNRESOLVED {
         c.nKind[call] = checker.CK_FUNC;
     }
-    if c.tr.s[fd] == "startThread" {
+    if c.tr.s[fd] == "startThread" || c.tr.s[fd] == "startThreadStack" {
         let m = c.modOf(fd);
         if m >= 0 && c.mName[m] == "std.core" && c.tr.count(call) > 0 {
             cexpr.threadEscapeCheck(ref c, callArg(c, call, 0), call);
