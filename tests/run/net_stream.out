@@ -15,5 +15,11 @@ silent server saw the end: Ok(true)
 cancelled accept: Err(NetError.Cancelled)
 accept timeout: NetError.Timeout
 clients ok 8, total Ok(36)
+closed under a reader: read: NetError.Closed
+closed under a writer: write: NetError.Closed
+closed under accept: Err(NetError.Closed)
+held: rawFd -1 still open true
+released: open false
+after close: NetError.Closed
 refused: true
 bad address: NetError.BadAddress("no-port")

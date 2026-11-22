@@ -1,6 +1,7 @@
 // TCP byte streams over loopback: net.tcpListen / tcpConnect, reading
 // lines, exact counts and to the end, half-close, addresses, timeouts,
-// cancellation and many clients at once.
+// cancellation, many clients at once, and closing while other tasks
+// read, write and accept.
 import std.net;
 
 async fn echoLines(net.Listener l) : str ! net.NetError {
@@ -53,6 +54,26 @@ async fn counter(net.Listener l, int clients) : int ! net.NetError {
         await c.writeText("ok\n")?;
     }
     total
+}
+
+async fn reader(net.Stream s) : str {
+    var buf = List<u8>();
+    match await s.read(ref buf) {
+        Ok(n) => "read {n}",
+        Err(e) => "read: {e}",
+    }
+}
+
+async fn writer(net.Stream s) : str {
+    var chunk = List<u8>();
+    for i in 0..65536 { ref chunk.push(u8(1)); }
+    // the peer never reads: this fills the socket and then waits
+    loop {
+        match await s.writeAll(chunk) {
+            Ok(v) => {},
+            Err(e) => { return "write: {e}"; },
+        }
+    }
 }
 
 async fn client(int port, int k) : str ! net.NetError {
@@ -135,6 +156,35 @@ fn main() : void ! net.NetError {
         if (await task.clone()).or("") == "ok" { oks += 1; }
     }
     print("clients ok {oks}, total {await t5}");
+
+    // closing while other tasks read, write and accept wakes them, and
+    // the descriptor stays open until the last call using it ends
+    let r = await net.tcpConnect("127.0.0.1:{l.port()}")?;
+    let peer = await l.accept(5.s)?;
+    let rt = spawn reader(r.clone());
+    let wt = spawn writer(r.clone());
+    sleep(100.ms);
+    r.close();
+    print("closed under a reader: {await rt}");
+    print("closed under a writer: {await wt}");
+    peer.close();
+    let l2 = net.tcpListen("127.0.0.1:0")?;
+    let t7 = spawn acceptForever(l2.clone());
+    sleep(50.ms);
+    l2.close();
+    print("closed under accept: {await t7}");
+    unsafe {
+        let u = net.udpBind("127.0.0.1:0")?;
+        let fd = u.acquireFd();
+        u.close();
+        print("held: rawFd {u.rawFd()} still open {net.sockName(fd, false, true).isOk()}");
+        u.releaseFd();
+        print("released: open {net.sockName(fd, false, true).isOk()}");
+        match await u.recvFrom(10.ms) {
+            Ok(d) => print("unexpected datagram"),
+            Err(e) => print("after close: {e}"),
+        }
+    }
 
     // nobody listening
     let gone = net.tcpListen("127.0.0.1:0")?;

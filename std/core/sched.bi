@@ -1181,7 +1181,13 @@ fn pollNotify(*PollDesc pd, bool r, bool w) unsafe {
 // waitIo waits, as a task, until fd is readable (write false) or writable,
 // until deadline (0: none). Returns WAKE_OK, WAKE_TIMEOUT, WAKE_CANCEL,
 // WAKE_CLOSED, or -1 when fd cannot be polled (the caller polls itself).
-fn waitIo(int fd, bool write, int deadline) : int unsafe {
+fn waitIo(int fd, bool write, int deadline) : int unsafe { waitIoUnless(fd, write, deadline, mem.null<int>()) }
+
+// waitIoUnless is waitIo that also returns WAKE_CLOSED once bit 0 of
+// *closing is set (unless closing is null). An owner that sets the bit
+// and then calls pollClose(fd) wakes every waiter, even one that had not
+// yet started to wait.
+fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     let pd = pdGet(fd);
     if mem.isNull(pd) { return -1; }
     // a readiness edge seen while nobody waited may be stale (the data
@@ -1203,7 +1209,7 @@ fn waitIo(int fd, bool write, int deadline) : int unsafe {
         spinUnlock(mem.addr(pd[0].lock));
         return WAKE_OK;
     }
-    if pd[0].registered == 0 {
+    if pd[0].registered == 0 || (!mem.isNull(closing) && (core.atomicLoad(closing) & 1) != 0) {
         spinUnlock(mem.addr(pd[0].lock));
         return WAKE_CLOSED;
     }

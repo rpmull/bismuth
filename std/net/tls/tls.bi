@@ -99,7 +99,11 @@ async fn client(net.Stream s, str host, Options opts = {}) : net.Stream ! net.Ne
     if s.isTls() { return tlsError("the stream already uses TLS"); }
     let p = clientParams(opts, host)?;
     if p.minVersion > p.maxVersion { return tlsError("no protocol version to offer (minVersion, maxVersion and cipherSuites)"); }
-    var c = connNew(s.rawFd(), false);
+    let fd = s.acquireFd();
+    if fd < 0 { return net.NetError.Closed; }
+    defer s.releaseFd();
+    var c = connNew(fd, false);
+    c.closing = s.closingFlag();
     c.deadline = deadlineOf(opts.timeout);
     c.serverName = p.name;
     ref clientHandshake(ref c, p)?;
@@ -121,7 +125,11 @@ impl ServerConfig {
     async fn accept(view self, net.Stream s, Duration timeout = 10.s) : net.Stream ! net.NetError unsafe {
         if s.isTls() { return tlsError("the stream already uses TLS"); }
         let o = self.options();
-        var c = connNew(s.rawFd(), true);
+        let fd = s.acquireFd();
+        if fd < 0 { return net.NetError.Closed; }
+        defer s.releaseFd();
+        var c = connNew(fd, true);
+        c.closing = s.closingFlag();
         c.deadline = deadlineOf(timeout);
         ref serverHandshake(ref c, o.deref()[0])?;
         attach(s, c);
@@ -189,6 +197,9 @@ fn sslVersion(*u8 ssl) : str unsafe {
 
 // shutdownSsl sends close_notify (once, without waiting for the peer's).
 fn shutdownSsl(*u8 ssl) unsafe { ref mem.cast<Conn>(ssl)[0].closeNotify(); }
+
+// closeNotifyNow sends close_notify unless a write is in progress.
+fn closeNotifyNow(*u8 ssl) unsafe { ref mem.cast<Conn>(ssl)[0].closeNotifyNow(); }
 
 // closeSsl sends close_notify if it can and frees the connection.
 fn closeSsl(*u8 ssl) unsafe {

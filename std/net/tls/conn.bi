@@ -13,6 +13,7 @@ const READ_CHUNK = 16384 + 2048 + 5;
 
 struct Conn {
     i32 fd;                       // the socket, or -1 for the memory transport
+    *int closing;                 // the stream's closing flag (net.waitFdUnless), or null
     bool server;
     int version = 0;              // VERSION_12 or VERSION_13 once known
     int deadline = 0;             // the handshake's deadline (core.nowNanos), 0 for none
@@ -58,7 +59,7 @@ struct Conn {
 
 fn connNew(i32 fd, bool server) : Conn {
     Conn {
-        fd: fd, server: server, inBuf: Buf.withCapacity(READ_CHUNK), rd: Cipher.plain(), plain: Buf.new(),
+        fd: fd, closing: mem.null<int>(), server: server, inBuf: Buf.withCapacity(READ_CHUNK), rd: Cipher.plain(), plain: Buf.new(),
         hs: Buf.new(), wr: Cipher.plain(), out: Buf.withCapacity(4096), hsOut: Buf.new(), memIn: Buf.new(), memOut: Buf.new(),
     }
 }
@@ -95,7 +96,7 @@ impl Conn {
             let r = net.c_recv(self.fd, p, n, 0);
             if r >= 0 { return r; }
             if !net.errWouldBlock(net.sockErr()) { return net.NetError.Closed; }
-            net.waitFd(self.fd, false, self.waitNs(false)?)?;
+            net.waitFdUnless(self.fd, false, self.waitNs(false)?, self.closing)?;
         }
     }
 
@@ -114,7 +115,7 @@ impl Conn {
             }
             if w < 0 && !net.errWouldBlock(net.sockErr()) { return net.NetError.Closed; }
             if self.noWait { return net.NetError.Closed; }
-            net.waitFd(self.fd, true, self.waitNs(true)?)?;
+            net.waitFdUnless(self.fd, true, self.waitNs(true)?, self.closing)?;
         }
     }
 
@@ -512,6 +513,16 @@ impl Conn {
     // that cannot take it now.
     fn closeNotify(ref self) unsafe {
         ref self.lockWrite();
+        self.noWait = true;
+        if self.done && !self.sentClose { ref self.alert(ALERT_CLOSE_NOTIFY, false); }
+        self.sentClose = true;
+        ref self.unlockWrite();
+    }
+
+    // closeNotifyNow sends close_notify unless another task is writing
+    // (it may be stuck on a full socket): for closing while calls run.
+    fn closeNotifyNow(ref self) unsafe {
+        if !core.atomicCas(mem.addr(self.lock), 0, 1) { return; }
         self.noWait = true;
         if self.done && !self.sentClose { ref self.alert(ALERT_CLOSE_NOTIFY, false); }
         self.sentClose = true;
