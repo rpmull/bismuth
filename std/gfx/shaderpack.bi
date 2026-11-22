@@ -129,9 +129,9 @@ impl PackReader {
     // str reads a u32 length and that many bytes.
     fn str(ref self) : str ! str {
         let n = ref self.int()?;
-        if n < 0 || self.at + n > self.data.len() { return "truncated"; }
+        if n < 0 || self.at + n > self.data.len() { return Result<str, str>.Err("truncated"); }
         let s = self.data.sub(self.at, self.at + n);
         self.at += n;
-        s
+        Result<str, str>.Ok(s)
     }
 }

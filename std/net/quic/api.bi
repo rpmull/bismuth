@@ -263,12 +263,12 @@ struct Connection {
             if c[0].core.state >= ST_CLOSING {
                 let e = c[0].core.endError();
                 unlock(c);
-                return e;
+                return Result<QuicError, QuicError>.Ok(e);
             }
             let w = waitSlice(c[0].sync, deadline);
             if w != 0 {
                 unlock(c);
-                return waitError(w);
+                return Result<QuicError, QuicError>.Err(waitError(w)); // a timeout is the call's error
             }
         }
     }
