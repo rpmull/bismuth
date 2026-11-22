@@ -6,10 +6,13 @@
 #
 # It downloads the package for this machine, checks it against the
 # release's SHA256SUMS, clears macOS's quarantine and runs `bic install`,
-# which puts bic in ~/.local/bin and that on PATH. Flags after `sh -s --`
-# go to bic install (curl ... | sh -s -- --system).
+# which puts bic in ~/.local/bin and that on PATH, and the package's Claude
+# Code skill for Bismuth in ~/.claude/skills/bismuth so Claude Code knows
+# the language. Flags after `sh -s --` go to bic install
+# (curl ... | sh -s -- --system).
 #
 #   BISMUTH_VERSION=0.1.30    install that release instead of the latest
+#   BISMUTH_NO_CLAUDE_SKILL=1 leave out the Claude Code skill
 #   BISMUTH_RELEASES_API, BISMUTH_DOWNLOAD
 #                             a mirror: the releases list (JSON) and the base
 #                             of the files, at $BISMUTH_DOWNLOAD/<tag>/<file>;

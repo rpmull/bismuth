@@ -1,6 +1,9 @@
 // List<T>: a growable array that owns its elements.
-// Slice<T>: a view (pointer + length) into elements owned elsewhere
-// (a List, an Arena via ArenaSlice.asSlice, a fixed array). Copying copies the view.
+// Slice<T>: a read-only view (pointer + length) into elements owned
+// elsewhere (a List, an Arena via ArenaSlice.asSlice). Copying copies the view.
+// MutSlice<T>: the same view with write access to the elements, taken with
+// asMutSlice() from a list that may itself be changed. It converts to a
+// Slice<T> implicitly, and reaches every Slice method through asSlice.
 
 @zeroIsEmpty
 struct List<T> {
@@ -26,6 +29,10 @@ impl<T> List<T> {
     fn slot(view self, int i) : *T unsafe { mem.offset(self.data, core.checkIndex(i, self.count)) }
 
     fn asSlice(view self) : Slice<T> { Slice<T> { ptr: self.data, count: self.count } }
+
+    // asMutSlice gives write access to the elements; bic refuses it on a
+    // list that may not be changed (a view parameter, a let binding, ...).
+    fn asMutSlice(view self) : MutSlice<T> { MutSlice<T> { ptr: self.data, count: self.count } }
 
     fn reserve(ref self, int extra) unsafe {
         let need = self.count + extra;
@@ -130,7 +137,7 @@ impl<T> List<T> {
     }
 
     fn reverse(ref self) {
-        self.asSlice().reverseInPlace();
+        self.asMutSlice().reverseInPlace();
     }
 
     // sort sorts in place (ascending).
@@ -141,7 +148,7 @@ impl<T> List<T> {
     // sortByInPlace sorts in place; less(a, b) reports whether a goes first.
     // (xs.sortBy(less) returns a sorted copy.)
     fn sortByInPlace(ref self, fn(view T, view T) : bool less) {
-        self.asSlice().sortInPlace(less);
+        self.asMutSlice().sortInPlace(less);
     }
 
     fn drop(ref self) unsafe {
@@ -296,7 +303,47 @@ impl<T> Slice<T> {
         ref b.take()
     }
 
-    // A Slice is a view: these mutate the viewed elements.
+    fn formatInto(view self, ref StrBuf b, str spec) unsafe {
+        if spec == "hex" && mem.size<T>() == 1 {
+            fmtBytes(ref b, mem.cast<u8>(self.ptr), self.count, spec);
+            return;
+        }
+        ref b.writeByte(91);
+        for i, x in self {
+            if i > 0 { ref b.write(", "); }
+            core.fmtQuoted(ref b, x, spec);
+        }
+        ref b.writeByte(93);
+    }
+
+    fn format(view self, ref StrBuf b, str spec) { self.formatInto(ref b, spec) }
+}
+
+// MutSlice is a Slice that may write the elements it views. The methods
+// that only read are reached through asSlice.
+struct MutSlice<T> {
+    priv *T ptr;
+    priv int count;
+}
+
+impl<T> MutSlice<T> {
+    unsafe fn fromRaw(*T p, int n) : MutSlice<T> { MutSlice<T> { ptr: p, count: n } }
+
+    fn len(view self) : int { self.count }
+    fn isEmpty(view self) : bool { self.count == 0 }
+    fn slot(view self, int i) : *T unsafe { mem.offset(self.ptr, core.checkIndex(i, self.count)) }
+    fn data(view self) : *T { self.ptr }
+
+    // asSlice is the read-only view of the same elements.
+    fn asSlice(view self) : Slice<T> { Slice<T> { ptr: self.ptr, count: self.count } }
+
+    // sub is the view of elements [a, b), still writable.
+    fn sub(view self, int a, int b) : MutSlice<T> unsafe {
+        if a < 0 || b > self.count || a > b { panic("slice [{a}, {b}) out of range for length {self.count}"); }
+        MutSlice<T> { ptr: mem.offset(self.ptr, a), count: b - a }
+    }
+
+    // These change the viewed elements.
     fn reverseInPlace(self) unsafe {
         var i = 0;
         var j = self.count - 1;
@@ -313,20 +360,7 @@ impl<T> Slice<T> {
         quickSort(self.ptr, 0, self.count - 1, less);
     }
 
-    fn formatInto(view self, ref StrBuf b, str spec) unsafe {
-        if spec == "hex" && mem.size<T>() == 1 {
-            fmtBytes(ref b, mem.cast<u8>(self.ptr), self.count, spec);
-            return;
-        }
-        ref b.writeByte(91);
-        for i, x in self {
-            if i > 0 { ref b.write(", "); }
-            core.fmtQuoted(ref b, x, spec);
-        }
-        ref b.writeByte(93);
-    }
-
-    fn format(view self, ref StrBuf b, str spec) { self.formatInto(ref b, spec) }
+    fn format(view self, ref StrBuf b, str spec) { self.asSlice().formatInto(ref b, spec) }
 }
 
 unsafe fn swapAt<T>(*T p, int i, int j) {

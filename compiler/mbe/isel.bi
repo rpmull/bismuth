@@ -262,10 +262,11 @@ fn analyze(ref FB fb, view ir.Func f) {
 // rotateOf matches v = x<<k | x>>(n-k), in either order, with k a constant
 // in 1..n-1 and n the width of v's 32- or 64-bit type, where the Or is the
 // only user of both shifts. It returns x (-1 for no match); rotateCount
-// gives the right-rotate count n-k.
+// gives the right-rotate count n-k. Of I32X4 lanes it matches the rotate
+// by 16 only (two word shuffles; SSE2 has no other rotate).
 fn rotateOf(view FB fb, view ir.Func f, int v) : int {
     let t = f.vType[v];
-    if f.vOp[v] != ir.OP_OR || (t != ir.I32 && t != ir.I64) { return -1; }
+    if f.vOp[v] != ir.OP_OR || (t != ir.I32 && t != ir.I64 && t != ir.I32X4) { return -1; }
     var l = f.vArgs[v][0];
     var r = f.vArgs[v][1];
     if f.vOp[l] == ir.OP_LSHR {
@@ -278,7 +279,8 @@ fn rotateOf(view FB fb, view ir.Func f, int v) : int {
     let kl = f.vArgs[l][1];
     let kr = f.vArgs[r][1];
     if f.vOp[kl] != ir.OP_CONST || f.vOp[kr] != ir.OP_CONST { return -1; }
-    let n = ir.bits(t);
+    if t == ir.I32X4 && (f.constInt(kl) != 16 || f.constInt(kr) != 16) { return -1; }
+    let n = if t == ir.I32X4 { 32 } else { ir.bits(t) };
     if f.vAuxInt[kl] <= 0 || f.vAuxInt[kr] <= 0 || f.vAuxInt[kl] + f.vAuxInt[kr] != n { return -1; }
     f.vArgs[l][0]
 }
@@ -1139,7 +1141,10 @@ fn value(ref FB fb, view ir.Func f, int v) {
         let d = def(ref fb, f, v);
         let s = reg(ref fb, f, f.vArgs[v][0]);
         copy(ref fb, d, s);
+    } else if ir.isIntVec(f.vType[v]) && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
+        genVecInt(ref fb, f, v);
     } else if fb.mulPair[v] >= 0 {
+        // a Mul and UMulH pair: one MUL makes both halves (isel_carry)
         isel_carry.genMulWide(ref fb, f, v);
     } else if (op >= ir.OP_ADD && op <= ir.OP_MUL) || (op >= ir.OP_AND && op <= ir.OP_NOT) {
         let d = def(ref fb, f, v);
@@ -2013,7 +2018,7 @@ fn packedOp(int op, int t) : int {
 // vector of element type et (x: 32 or 64 bits).
 fn laneMask128(ref FB fb, int et, int x) : mir.Opnd {
     var w = x;
-    if et == ir.F32 { w = (x & 4294967295) | (x << 32); }
+    if et == ir.F32 || et == ir.I32 { w = (x & 4294967295) | (x << 32); }
     mir.symOp(backend.POOL_SYM, ref fb.pool.add128(w, w))
 }
 
@@ -2065,10 +2070,90 @@ fn genVecArith(ref FB fb, view ir.Func f, int v) {
     emit(ref fb, sseIns(packedOp(op, t), mir.regOp(d), mir.regOp(rb)));
 }
 
+// genVecInt emits a lane-wise op on integer vectors (paddd, psubd, pand,
+// por, pxor; pslld, psrld and psrad by an imm8 or by a count register) or
+// a VShuffle (punpck*). A shift's amount is a scalar, taken mod 32 as the
+// scalar shifts take theirs.
+fn genVecInt(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let d = def(ref fb, f, v);
+    if op == ir.OP_OR {
+        let x = rotateOf(fb, f, v);
+        if x >= 0 {
+            // a rotate by 16 swaps each lane's 16-bit halves
+            let rx = reg(ref fb, f, x);
+            emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFLW, mir.regOp(d), mir.regOp(rx), 177));
+            emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFHW, mir.regOp(d), mir.regOp(d), 177));
+            return;
+        }
+    }
+    let ra = reg(ref fb, f, f.vArgs[v][0]);
+    if op >= ir.OP_SHL && op <= ir.OP_ASHR {
+        let amt = f.vArgs[v][1];
+        copy(ref fb, d, ra);
+        if f.vOp[amt] == ir.OP_CONST {
+            let n = f.constInt(amt) & 31;
+            if n == 0 { return; }
+            let sop = if op == ir.OP_SHL { insts.PSLLD_I } else if op == ir.OP_LSHR { insts.PSRLD_I } else { insts.PSRAD_I };
+            emit(ref fb, sseImmIns(mir.M_SSEI, sop, mir.regOp(d), mir.regOp(d), n));
+            return;
+        }
+        let g = ref fb.mf.newVreg(mir.CLS_GPR);
+        valueInto(ref fb, f, g, amt);
+        alu(ref fb, insts.AND, 4, g, mir.immOp(31));
+        let cnt = ref fb.mf.newWide();
+        emit2(ref fb, mir.M_MOV, 4, mir.regOp(cnt), mir.regOp(g));
+        let sop = if op == ir.OP_SHL { insts.PSLLD } else if op == ir.OP_LSHR { insts.PSRLD } else { insts.PSRAD };
+        emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(cnt)));
+        return;
+    }
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    var sop = 0;
+    if op == ir.OP_ADD {
+        sop = insts.PADDD;
+    } else if op == ir.OP_SUB {
+        sop = insts.PSUBD;
+    } else if op == ir.OP_AND {
+        sop = insts.PAND;
+    } else if op == ir.OP_OR {
+        sop = insts.POR;
+    } else if op == ir.OP_XOR {
+        sop = insts.PXOR;
+    } else {
+        let m = f.vAuxInt[v];
+        if m == ir.SHUF_ZIPLO {
+            sop = insts.PUNPCKLDQ;
+        } else if m == ir.SHUF_ZIPHI {
+            sop = insts.PUNPCKHDQ;
+        } else if m == ir.SHUF_LO64 {
+            sop = insts.PUNPCKLQDQ;
+        } else if m == ir.SHUF_HI64 {
+            sop = insts.PUNPCKHQDQ;
+        } else {
+            panic("{f.name}: v{v}: VShuffle mask {m}");
+        }
+    }
+    copy(ref fb, d, ra);
+    emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(rb)));
+}
+
 // genVec emits VBuild, VSplat and VExtract.
 fn genVec(ref FB fb, view ir.Func f, int v) {
     let op = f.vOp[v];
     let d = def(ref fb, f, v);
+    if op == ir.OP_VEXTRACT && ir.isIntVec(f.vType[f.vArgs[v][0]]) {
+        // pshufd lane k to the bottom, then movd to the integer register
+        let x = f.vArgs[v][0];
+        let k = f.vAuxInt[v];
+        var rs = reg(ref fb, f, x);
+        if k != 0 {
+            let tmp = ref fb.mf.newWide();
+            emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(tmp), mir.regOp(rs), 85 * k));
+            rs = tmp;
+        }
+        emit2(ref fb, mir.M_MOV, 4, mir.regOp(d), mir.regOp(rs));
+        return;
+    }
     if op == ir.OP_VEXTRACT {
         let x = f.vArgs[v][0];
         let k = f.vAuxInt[v];
@@ -2093,6 +2178,14 @@ fn genVec(ref FB fb, view ir.Func f, int v) {
             } else {
                 emit2(ref fb, mir.M_MOV, 16, mir.regOp(d), laneMask128(ref fb, et, bitsv));
             }
+            return;
+        }
+        if et == ir.I32 {
+            // movd, then pshufd lane 0 to every lane
+            let g = reg(ref fb, f, a);
+            let tmp = ref fb.mf.newWide();
+            emit2(ref fb, mir.M_MOV, 4, mir.regOp(tmp), mir.regOp(g));
+            emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(d), mir.regOp(tmp), 0));
             return;
         }
         valueInto(ref fb, f, d, a);
@@ -2124,6 +2217,21 @@ fn genVec(ref FB fb, view ir.Func f, int v) {
         return;
     }
     // VBuild: interleave pairs of lanes, then join the halves
+    if et == ir.I32 {
+        var xs = List<int>();
+        var k = 0;
+        while k < 4 {
+            let g = reg(ref fb, f, f.vArgs[v][k]);
+            let x = if k == 0 { d } else { ref fb.mf.newWide() };
+            emit2(ref fb, mir.M_MOV, 4, mir.regOp(x), mir.regOp(g));
+            ref xs.push(x);
+            k += 1;
+        }
+        emit(ref fb, sseIns(insts.PUNPCKLDQ, mir.regOp(d), mir.regOp(xs[1])));
+        emit(ref fb, sseIns(insts.PUNPCKLDQ, mir.regOp(xs[2]), mir.regOp(xs[3])));
+        emit(ref fb, sseIns(insts.PUNPCKLQDQ, mir.regOp(d), mir.regOp(xs[2])));
+        return;
+    }
     if et == ir.F64 {
         let rb = reg(ref fb, f, f.vArgs[v][1]);
         valueInto(ref fb, f, d, a);

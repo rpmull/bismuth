@@ -92,6 +92,30 @@ const SHUFPD = 26310;
 const PSHUFD = 26224;
 const CMPPS = 194;
 const CMPPD = 26306;
+// packed 32-bit integer operations (SSE2, integer vectors)
+const PADDD = 26366;
+const PSUBD = 26362;
+const PAND = 26331;
+const POR = 26347;
+const PUNPCKLDQ = 26210;
+const PUNPCKHDQ = 26218;
+const PUNPCKLQDQ = 26220;
+const PUNPCKHQDQ = 26221;
+// shuffles of the low and the high four 16-bit words (imm8, sseImm)
+const PSHUFLW = 62064;
+const PSHUFHW = 62320;
+// shifts of every lane by the count in the low 64 bits of an XMM register
+const PSLLD = 26354;
+const PSRLD = 26322;
+const PSRAD = 26338;
+// shifts by an imm8 (sseShift): 66 0F 72 with the ModRM.reg extension
+// (6, 2, 4) above the 16 bits of the opcode
+const PSLLD_I = 419442;
+const PSRLD_I = 157298;
+const PSRAD_I = 288370;
+
+// isSseShift reports whether op is a shift by an imm8 (sseShift).
+fn isSseShift(int op) : bool { op >> 16 != 0 }
 
 fn sseName(int op) : str {
     match op {
@@ -149,6 +173,22 @@ fn sseName(int op) : str {
         26224 => "pshufd",
         194 => "cmpps",
         26306 => "cmppd",
+        26366 => "paddd",
+        26362 => "psubd",
+        26331 => "pand",
+        26347 => "por",
+        26210 => "punpckldq",
+        26218 => "punpckhdq",
+        26220 => "punpcklqdq",
+        26221 => "punpckhqdq",
+        62064 => "pshuflw",
+        62320 => "pshufhw",
+        26354 => "pslld",
+        26322 => "psrld",
+        26338 => "psrad",
+        419442 => "pslld",
+        157298 => "psrld",
+        288370 => "psrad",
         _ => "pxor",
     }
 }
@@ -608,6 +648,13 @@ impl asm.Asm {
         var np = 0;
         if p != 0 { np = 1; }
         ref self.encode(p, np, false, 15 | ((op & 255) << 8), 2, x86.num(dst), true, src, false, 1, imm & 255);
+    }
+
+    // sseShift emits a shift of every lane of dst by imm8 (PSLLD_I,
+    // PSRLD_I, PSRAD_I).
+    fn sseShift(ref self, int op, int dst, int imm) {
+        let p = (op >> 8) & 255;
+        ref self.encode(p, 1, false, 15 | ((op & 255) << 8), 2, op >> 16, false, x86.R(dst), false, 1, imm & 255);
     }
 
     // movss and movsd move between an XMM register and memory/XMM.

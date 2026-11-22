@@ -119,8 +119,8 @@ enum PixelFormat {
     Depth32F,
 }
 
-// A Storage buffer is read and written by compute stages (Slice<T>
-// parameters) and read by any stage (view Slice<T>); a vertex or index
+// A Storage buffer is read and written by compute stages (MutSlice<T>
+// parameters) and read by any stage (Slice<T>); a vertex or index
 // buffer made with BufferDesc.storage is one as well.
 enum BufferUsage { Vertex, Index, Storage }
 
@@ -212,8 +212,8 @@ struct ComputeDesc {
 // stage's struct parameters in order), an index buffer for drawIndexed,
 // and images and samplers by slot. A stage's texture k and sampler k
 // (its k-th Texture2D and Sampler parameters) read images[k] and
-// samplers[k], in either stage; its k-th storage buffer (Slice<T> or
-// view Slice<T> parameter, of either kind, in parameter order) reads
+// samplers[k], in either stage; its k-th storage buffer (MutSlice<T> or
+// Slice<T> parameter, of either kind, in parameter order) reads
 // storage[k].
 struct BindingsDesc {
     List<Buffer>  vertex = List<Buffer>();
@@ -384,7 +384,7 @@ struct UniformUse {
 struct StorageUse {
     int  stage;
     int  index;
-    bool write;    // Slice<T> (read-write) rather than view Slice<T>
+    bool write;    // MutSlice<T> (read-write) rather than Slice<T>
     int  stride;
     int  set;
     int  binding;
@@ -1328,7 +1328,7 @@ fn bindingUses(ref PipelineObj o) : void ! GfxError {
                 Texture => { if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; } },
                 Sampler => { if int(b.slot) + 1 > o.nsamplers { o.nsamplers = int(b.slot) + 1; } },
                 Storage => {
-                    if !o.compute { return GfxError.Invalid("{code.name}: vertex and fragment stages read storage buffers (view Slice<T>); writing them takes a @compute stage"); }
+                    if !o.compute { return GfxError.Invalid("{code.name}: vertex and fragment stages read storage buffers (Slice<T>); writing them (MutSlice<T>) takes a @compute stage"); }
                     if o.nstorage == 16 { return GfxError.Invalid("pipeline: more than 16 storage buffers"); }
                     o.storage[o.nstorage] = StorageUse {
                         stage: stage, index: nstore, write: true, stride: int(b.size), set: int(b.set), binding: int(b.binding), metal: int(b.metal), hlsl: int(b.hlsl),

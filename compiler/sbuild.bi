@@ -444,7 +444,8 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
             let et = ccall.sliceElem(c, t);
             let el = typ(ref c, ref b, et, prm);
             let sz = ref c.sizeOf(et);
-            let bt = ref c.sh.newBuffer(el, sz, c.tr.b[prm] == ast.M_VIEW);
+            // a Slice<T> (or any view) is read-only; a MutSlice<T> read-write
+            let bt = ref c.sh.newBuffer(el, sz, c.tr.b[prm] == ast.M_VIEW || ccall.readSliceElem(c, t) >= 0);
             let ek = c.sh.tKind[el];
             if ek == sir.TK_STRUCT {
                 checkBlock(ref c, ref b, el, false, prm);
@@ -480,7 +481,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
                     kind = sir.P_VARYINGS;
                     checkVaryings(ref c, ref b, t, prm, false);
                 } else {
-                    errf(ref c, ref b, prm, "parameter {pname}: compute stages take builtins (@globalId, ...), @uniform blocks, textures, samplers and storage buffers (Slice<T>)");
+                    errf(ref c, ref b, prm, "parameter {pname}: compute stages take builtins (@globalId, ...), @uniform blocks, textures, samplers and storage buffers (Slice<T>, MutSlice<T>)");
                 }
             } else {
                 errf(ref c, ref b, prm, "parameter {pname} needs an attribute: @uniform for uniform blocks, or a builtin (@vertexIndex, @globalId, ...)");
@@ -527,7 +528,7 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
             errf(ref c, ref b, fd, "a @fragment function returns a vec4 color, or a struct of vec4 colors");
         }
     } else {
-        if rt != sir.TVOID { errf(ref c, ref b, fd, "a @compute function returns nothing; write results to a storage buffer (Slice<T>)"); }
+        if rt != sir.TVOID { errf(ref c, ref b, fd, "a @compute function returns nothing; write results to a storage buffer (MutSlice<T>)"); }
     }
     b.m.out = rt;
     c.sh.fnRet[main] = rt;
@@ -1008,6 +1009,7 @@ fn expr(ref checker.Checker c, ref B b, int e) : int {
     if from >= 0 && c.ty.kind[from] == types.T_DISTINCT { return x; }
     if from >= 0 && c.ty.kind[from] == types.T_RANGED && c.ty.elem[from] == to { return x; }
     if isNeverT(from) { return x; }
+    if ccall.sliceWidens(c, from, to) { return x; } // the same storage buffer
     errf(ref c, ref b, e, "converting {c.typeStr(from)} to {c.typeStr(to)} is not available in shader code");
     x
 }

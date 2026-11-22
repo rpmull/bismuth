@@ -110,14 +110,23 @@ no-return `panicIndex` block) so the optimizer can prove them away.
 ## IR (`compiler/mir`)
 
 SSA over `i1 i8 i16 i32 i64 f32 f64 ptr` and the SIMD vector types
-`f32x2 f32x4 f64x2`, with explicit memory (`Alloca`, `Load`, `Store`,
+`f32x2 f32x4 f64x2 i32x4`, with explicit memory (`Alloca`, `Load`, `Store`,
 `PtrAdd`, `Memcpy`), calls with SysV C-ABI annotations for struct-by-value
-arguments and returns, and atomics. Vectors are made only by the
-vectorizer: the float arithmetic ops (`FAdd` .. `FMax`, `FNeg`, `FSqrt`,
-`FAbs`) work lane by lane on them, `Load`/`Store` move them (unaligned),
-`VBuild` packs scalars, `VSplat` copies one to every lane and
+arguments and returns, and atomics. The float vectors are made by the
+vectorizers: the float arithmetic ops (`FAdd` .. `FMax`, `FNeg`, `FSqrt`,
+`FAbs`) work lane by lane on them. `i32x4` comes from the `core.simd*`
+intrinsics behind std.core's `u32x4` (ChaCha20 uses it): `Add`, `Sub`,
+`And`, `Or`, `Xor` work lane by lane, the shifts move every lane by a
+scalar amount (mod 32), and `VShuffle [mask]` picks lanes of two vectors
+(the 4x4 transpose's four interleaves). `Load`/`Store` move vectors
+(unaligned), `VBuild` packs scalars, `VSplat` copies one to every lane and
 `VExtract [lane]` reads one; they are never constants, call arguments or
-results. The module has a text printer and parser, a verifier, dominator
+results. An intrinsic reads its struct operands field by field into a
+`VBuild` and writes its result back with `VExtract`s, so SROA still
+splits the structs; instcombine then folds a `VBuild` of one vector's
+lanes back into the vector and the four lane phis of a loop-carried
+struct into one vector phi, which leaves chains of operations in vector
+registers. The module has a text printer and parser, a verifier, dominator
 and loop analyses, and an interpreter (`bic run --interp`, vectors
 included) that serves as the oracle for optimizer tests.
 `mir/scalarize.bi` turns vectors back into scalars for a backend without
@@ -261,7 +270,8 @@ phi elimination and the register allocator; its encoder is
 `arm64_call.bi` (AAPCS64 calls, C structs by value in both directions
 included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. It has no
 NEON lowering: vector values, which the vectorizer doesn't make for arm64,
-are scalarized first. [arm64.md](arm64.md) has
+are scalarized first (`core.simdNative()` is false there, so std's
+ChaCha20 keeps its one-block scalar code). [arm64.md](arm64.md) has
 the design; Mach-O and Windows output are what it doesn't do yet.
 
 ### Targets
@@ -355,8 +365,8 @@ gcc and its Rust twin with rustc, and checks that the outputs match
 `rustc -C opt-level=3`; `BASE=other/bic` adds another bic's default
 build). The `bench` workflow runs it on the mesh's runner by hand, with
 the `main` branch's bic as the base, and can print a benchmark's
-optimized IR, machine code, compile time by optimizer pass
-(`BIC_PASSTIME=1`) and gcc's assembly for its C twin. Default-profile
+optimized IR, machine code, compile time by phase
+(`BIC_TIME=1`) and gcc's assembly for its C twin. Default-profile
 numbers, x86-64 Linux, best of 5, all from one run, with bounds and
 conversion checks on in bic and Rust:
 
@@ -390,8 +400,8 @@ bic, C and Rust, because each twin does its float operations in the same
 order.
 
 Timings on the runner vary by about 10% between runs. bic is ahead of
-or level with gcc on eight of the nine (the hash map is 16% behind) and
-ahead of Rust on five, level on two more. Rust's lead on n-body comes
+or level with gcc on nine of the ten rows measured there (the hash map is
+16% behind) and ahead of Rust on six, level on two more. Rust's lead on n-body comes
 from LLVM propagating the list length (5) from the pushes and vectorizing
 the unrolled loops with `sqrtps`; on sorting from ipnsort's sorting
 networks. Vector math written with library structs and operator methods

@@ -4,7 +4,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\test-install.ps1 out
 #
 # It leaves the host as it found it: %LOCALAPPDATA% points into a
-# temporary directory, so bic installs under it, and every bic call gets
+# temporary directory, so bic installs under it, as does %CLAUDE_CONFIG_DIR%
+# (where the Claude Code skill goes), and every bic call gets
 # --registry-root, so the Path and the .bi association go to a throwaway
 # key under HKCU\Software instead of HKCU\Environment and
 # HKCU\Software\Classes (and nothing is broadcast). The script checks that
@@ -14,7 +15,8 @@
 # from the unpacked package and from the installed bic, `bic upgrade`
 # (up to date; forced, replacing the running bic.exe; a bad checksum), and
 # `bic uninstall`, which takes the running bic.exe away too. After each,
-# the Path holds the bin directory once and .bi has one association.
+# the Path holds the bin directory once, .bi has one association and the
+# Claude Code skill is in place; BISMUTH_NO_CLAUDE_SKILL=1 takes it off.
 param([string]$Out = 'out')
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -38,6 +40,7 @@ function Get-RealState {
 }
 $before = Get-RealState
 $realLocal = $env:LOCALAPPDATA
+$realClaude = $env:CLAUDE_CONFIG_DIR
 
 $script:fail = $false
 function Bad([string]$m) { Write-Host "FAIL: $m"; $script:fail = $true }
@@ -56,6 +59,9 @@ New-Item -ItemType Directory -Force -Path "$work\mirror\download\v$ver", "$work\
 $env:LOCALAPPDATA = "$work\local"
 $bismuth = "$env:LOCALAPPDATA\Programs\Bismuth"
 $bin = "$bismuth\bin"
+$env:CLAUDE_CONFIG_DIR = "$work\claude"
+$env:BISMUTH_NO_CLAUDE_SKILL = $null
+$skill = "$work\claude\skills\bismuth"
 
 Copy-Item -LiteralPath $zip.FullName, "$out\SHA256SUMS" -Destination "$work\mirror\download\v$ver"
 Set-Content -LiteralPath "$work\mirror\releases.json" -Encoding ASCII -Value ('[{"tag_name":"v' + $ver + '","draft":false,"prerelease":false}]')
@@ -85,19 +91,41 @@ function Check-Installed {
   if (-not $run -or -not $run.Contains("$bin\bic.exe")) { Bad "Run with bic: $run" }
   $icon = Get-Value "$hk\Classes\Bismuth.Source\DefaultIcon" ''
   if (-not $icon -or -not (Test-Path -LiteralPath $icon)) { Bad "DefaultIcon: $icon" }
+  # the package's third_party, beside bin, where the installed bic looks
+  $tp = "$bismuth\third_party"
+  $want = @(Get-ChildItem -LiteralPath $pkgtp -Recurse -File | ForEach-Object { $_.FullName.Substring($pkgtp.Length) + ' ' + $_.Length })
+  $got = @(Get-ChildItem -LiteralPath $tp -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($tp.Length) + ' ' + $_.Length })
+  if (Compare-Object $want $got) { Bad "$tp differs from the package's third_party" }
+  if (-not (Test-Path -LiteralPath "$skill\SKILL.md") -or -not (Select-String -LiteralPath "$skill\SKILL.md" -Pattern '^name: bismuth$' -Quiet)) { Bad "no Claude Code skill in $skill" }
+  if (-not (Test-Path -LiteralPath "$skill\docs\spec.md")) { Bad "the Claude Code skill has no docs\spec.md" }
 }
+
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$work\pkg"
+$pkgtp = "$work\pkg\$pkg\third_party"
+if (-not (Test-Path -LiteralPath "$pkgtp\sqlite\sqlite3.c")) { throw "$pkg has no third_party\sqlite\sqlite3.c" }
 
 try {
   Step 'first install with install.ps1'
   & "$repo\scripts\install.ps1" '--registry-root' $root
   Check-Installed
-  # and bic runs at once in the terminal that ran install.ps1
-  $found = Get-Command bic -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $found -or $found.Source -ne "$bin\bic.exe") { Bad "bic in this terminal is $($found.Source), not $bin\bic.exe" }
+  # and bic runs at once in the terminal that ran install.ps1: its Path holds
+  # the bin directory once, and bic is found there. install.ps1 appends the
+  # directory, as the registry Path gets it, so on a host with Bismuth
+  # installed already (its bin directory earlier on the Path) that bic is
+  # found first; the one installed here must still be found after it.
+  $entries = @($env:Path -split ';' | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -eq $bin })
+  if ($entries.Count -ne 1) { Bad "this terminal's Path holds $bin $($entries.Count) times" }
+  $found = @(Get-Command bic -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  if ($found -notcontains "$bin\bic.exe") {
+    Bad "bic in this terminal is not $bin\bic.exe: found $($found -join ', ')"
+  } elseif ($found[0] -ne "$bin\bic.exe") {
+    Write-Host "note: this host's own bic comes first on the Path: $($found[0])"
+  }
   $hash = (Get-FileHash -LiteralPath "$bin\bic.exe").Hash
 
   Step 'reinstall from the unpacked package'
-  Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$work\pkg"
+  # a file the package doesn't have goes with the update
+  Set-Content -LiteralPath "$bismuth\third_party\stale" -Value stale
   Bic "$work\pkg\$pkg\bic.exe" install
   Check-Installed
 
@@ -137,8 +165,17 @@ try {
   $env:BISMUTH_DOWNLOAD = $good
   Check-Installed
 
+  Step 'BISMUTH_NO_CLAUDE_SKILL=1 takes the Claude Code skill off'
+  $env:BISMUTH_NO_CLAUDE_SKILL = '1'
+  Bic "$bin\bic.exe" install
+  $env:BISMUTH_NO_CLAUDE_SKILL = $null
+  if (Test-Path -LiteralPath $skill) { Bad "BISMUTH_NO_CLAUDE_SKILL=1 left $skill" }
+  Bic "$work\pkg\$pkg\bic.exe" install
+  Check-Installed
+
   Step 'uninstall with the installed bic.exe'
   Bic "$bin\bic.exe" uninstall
+  if (Test-Path -LiteralPath $skill) { Bad "$skill is still there" }
   if (Test-Path -LiteralPath $bismuth) { Bad "$bismuth is still there: $(Get-ChildItem -Recurse -Force $bismuth)" }
   $p = Get-Value "$hk\Environment" 'Path'
   if ($p -and ($p -split ';' | Where-Object { $_.TrimEnd('\') -eq $bin })) { Bad "Path still holds $bin" }
@@ -151,6 +188,7 @@ try {
   Bad "$_"
 } finally {
   $env:LOCALAPPDATA = $realLocal
+  $env:CLAUDE_CONFIG_DIR = $realClaude
   Remove-Item -LiteralPath $hk -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

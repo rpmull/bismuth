@@ -10,6 +10,7 @@ import minstall.sys;
 import minstall.osys;
 import minstall.fpath;
 import minstall.assets;
+import minstall.claudeskill;
 
 // install installs (or updates in place) the toolchain the options name,
 // puts its directory on PATH and registers .bi files, printing what
@@ -64,11 +65,38 @@ fn install(ref layout.Options o) : str {
             layout.say(ref o, "{t} {o.version} is up to date in {layout.tilde(l, l.bin)}\n");
         }
     }
-    let m = files.Manifest { version: o.version, bin: l.bin, tools: installed, toolsNull: installed.len() == 0, installed: files.nowRFC3339() };
+    var errs = List<str>();
+    // the package's third_party/, beside its bic: what a bundled library
+    // (sqlite's useBundled(), std.media.h264) is compiled from. A bic with
+    // none beside it (an installed one, or one built from source) leaves
+    // the installed copy as it is.
+    var thirdParty = if hasOld { old.thirdParty } else { "" };
+    let tpFrom = fpath.join(fpath.dir(src), "third_party");
+    var tpi = osys.newInfo();
+    if osys.stat(tpFrom, ref tpi) == "" && osys.isDir(tpi) {
+        let tpTo = layout.thirdParty(l);
+        var te = "";
+        let what = files.placeTree(tpFrom, tpTo, ref te);
+        if te != "" { return "installing third_party: {te}"; }
+        if what == files.PLACED_NEW {
+            layout.say(ref o, "installed third_party (the bundled C libraries' sources) in {layout.tilde(l, tpTo)}\n");
+        } else if what == files.PLACED_UPDATED {
+            layout.say(ref o, "updated third_party in {layout.tilde(l, tpTo)}\n");
+        }
+        thirdParty = tpTo;
+    } else if thirdParty != "" && !osys.exists(thirdParty) {
+        thirdParty = "";
+    }
+    var se = "";
+    let skill = claudeskill.install(ref o, l, src, if hasOld { old.claudeSkill } else { "" }, ref se);
+    if se != "" { ref errs.push("installing the Claude Code skill: {se}"); }
+    let m = files.Manifest {
+        version: o.version, bin: l.bin, tools: installed, toolsNull: installed.len() == 0, installed: files.nowRFC3339(), claudeSkill: skill,
+        thirdParty: thirdParty,
+    };
     err = files.writeManifest(l, m);
     if err != "" { return err; }
 
-    var errs = List<str>();
     if !o.noRegister {
         let re = registerFileType(ref o, l);
         if re != "" { ref errs.push("registering .bi files: {re}"); }
@@ -81,14 +109,21 @@ fn install(ref layout.Options o) : str {
 }
 
 // uninstall removes what install put in place: the binaries, the PATH
-// entry and profile lines, the file type, and the install record. It
-// leaves shared directories such as ~/.local/bin.
+// entry and profile lines, the file type, the Claude Code skill,
+// third_party and the install record. It leaves shared directories such as ~/.local/bin.
 fn uninstall(ref layout.Options o) : str {
     var err = layout.defaults(ref o);
     if err != "" { return err; }
     let l = layout.resolve(ref o, ref err);
     if err != "" { return err; }
     var errs = List<str>();
+    var hasOld = false;
+    let old = files.readManifest(l, ref hasOld);
+    if hasOld && old.claudeSkill != "" {
+        var se = "";
+        claudeskill.remove(ref o, l, old.claudeSkill, ref se);
+        if se != "" { ref errs.push(se); }
+    }
     for t in layout.tools() {
         let p = fpath.join(l.bin, layout.exe(l, t));
         var re = "";
@@ -106,6 +141,24 @@ fn uninstall(ref layout.Options o) : str {
         }
     }
     files.cleanAside(l.bin);
+    // third_party where this layout puts it, and where install.json says
+    // it went (another XDG_DATA_HOME then): only a folder named so
+    var tps = List<str>();
+    ref tps.push(layout.thirdParty(l));
+    if hasOld && old.thirdParty != "" && old.thirdParty != tps[0] && fpath.base(old.thirdParty) == "third_party" {
+        ref tps.push(old.thirdParty);
+    }
+    for tp in tps {
+        files.cleanTreeAside(tp);
+        if osys.exists(tp) {
+            let te = osys.removeAll(tp);
+            if te != "" {
+                ref errs.push(te);
+            } else {
+                layout.say(ref o, "removed {layout.tilde(l, tp)}\n");
+            }
+        }
+    }
     if !o.noModifyPath {
         let re = removeFromPath(ref o, l);
         if re != "" { ref errs.push(re); }

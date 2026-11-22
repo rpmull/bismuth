@@ -16,6 +16,9 @@
 @cname("poll") extern c fn c_poll(*u8 fds, u64 n, i32 timeout) : i32;
 @cname("getsockname") extern c fn c_getsockname(i32 fd, *u8 addr, *u32 len) : i32;
 
+// refuseFast: Linux and macOS fail a refused connect at once already.
+fn refuseFast(i32 fd) {}
+
 // c_close closes a socket, first waking any task waiting on it.
 fn c_close(i32 fd) : i32 unsafe {
     core.pollClose(int(fd));

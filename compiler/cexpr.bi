@@ -453,6 +453,7 @@ fn assignable(ref checker.Checker c, int from, int to) : bool {
         return assignable(ref c, from, c.ty.elem[to]);
     }
     if c.ty.kind[to] == types.T_PTR && from == types.K_NULL { return true; }
+    if ccall.sliceWidens(c, from, to) { return true; }
     cvirt.handleUpcast(ref c, from, to)
 }
 
@@ -513,7 +514,7 @@ fn coerce(ref checker.Checker c, int e, int want, bool allowRes) : bool {
         ref c.setConv(e, want);
         return true;
     }
-    if cvirt.handleUpcast(ref c, t, want) {
+    if cvirt.handleUpcast(ref c, t, want) || ccall.sliceWidens(c, t, want) {
         ref c.setConv(e, want);
         return true;
     }
@@ -562,6 +563,9 @@ fn mismatchHint(view checker.Checker c, int from, int to) : str {
     }
     if c.ty.isResult(from) && c.ty.resultOk(from) == to {
         return " (handle the error with ?, .or(...) or .expect(...))";
+    }
+    if ccall.sliceWidens(c, to, from) {
+        return " (a Slice is read-only; take a MutSlice with asMutSlice() from a list that may change)";
     }
     ""
 }

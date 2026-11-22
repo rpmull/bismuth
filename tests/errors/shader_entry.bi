@@ -3,7 +3,7 @@
 // error: shader bareParam: parameter scale needs an attribute: @uniform for uniform blocks, or a builtin
 // error: shader wrongStage: @globalId is a compute stage input, not a vertex one
 // error: shader wrongType: @vertexIndex needs type i32, not u32
-// error: shader returns: a @compute function returns nothing; write results to a storage buffer (Slice<T>)
+// error: shader returns: a @compute function returns nothing; write results to a storage buffer (MutSlice<T>)
 // error: shader layout: uniform block Light: field dir (vec3) is at byte offset 4, but the GPU aligns it to 16 bytes; add @align(16) to the field or reorder the fields
 // error: shader packed: storage buffer data: the GPU strides vec3 elements to 16 bytes, the CPU to 12
 // error: shader colors: Light8.tint: Rgba8 is a vertex attribute format; use vec4 or u32 here
@@ -36,7 +36,7 @@ fn returns(@globalId ivec3 id) : i32 { 1 }
 fn layout(Good g, @uniform Light l) : vec4 { g.color * l.power }
 
 @compute(64)
-fn packed(@globalId ivec3 id, Slice<vec3> data) { data[int(id.x)] = vec3(1.0); }
+fn packed(@globalId ivec3 id, MutSlice<vec3> data) { data[int(id.x)] = vec3(1.0); }
 
 @fragment
 fn colors(Good g, @uniform Light8 l) : vec4 { l.color }

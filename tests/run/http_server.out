@@ -21,3 +21,8 @@ final: HTTP/1.1 201 Created
 1.0: HTTP/1.1 200 OK closes true body true
 garbage: HTTP/1.1 400 Bad Request
 server stopped: Ok
+raw path: /raw/a/b c | /raw/a%2Fb%20c | upgradable true
+called directly: /raw/x |  | upgradable false
+17 MB body without a limit: 200 17000000
+idle without a limit, request 1: HTTP/1.1 200 OK /raw/idle | /raw/idle | upgradable true
+idle without a limit, request 2: HTTP/1.1 200 OK /raw/idle | /raw/idle | upgradable true

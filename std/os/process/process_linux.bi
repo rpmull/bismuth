@@ -9,6 +9,7 @@ const O_CLOEXEC = 524288;
 const O_NONBLOCK = 2048;
 const EAGAIN = 11;
 const SPAWN_FLAGS = 0;
+const POSIX_SPAWN_SETSID = 128;     // glibc 2.26 and later
 
 // The pipe's ends close on exec, so other children never inherit them;
 // the child's own end becomes its fd 0, 1 or 2 through dup2.

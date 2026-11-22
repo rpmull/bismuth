@@ -208,8 +208,10 @@ to the method's C type with the new function pointer types, for example
   `stapler`; see "GUI programs" in [tooling.md](tooling.md). Built and
   checked structurally; not yet run on a Mac (#26).
 
-Untested so far: the macOS half and Metal compile and link, but the macOS
-runner (macbook) was down while this was written. See §7.
+Untested so far: the macOS half and Metal compile and link, and bic
+precompiles Metal libraries with Xcode where it runs on a Mac (#68,
+[shaders.md §3.1](shaders.md#31-precompiled-binaries)), but none of it has
+run on a Mac yet: the macOS runner (macbook) has been down (#26). See §7.
 
 ## 2. Renderer
 
@@ -345,7 +347,7 @@ Notes on the choices:
 | `dev.computePipeline(ComputeDesc { compute })` | a pipeline that runs a `@compute` stage; destroyed with `destroyPipeline` |
 | `dev.beginCompute()`, `enc.dispatch(x, y, z)`, `dev.endPass()` | a compute pass: encoders record dispatches of compute pipelines, x × y × z workgroups of the stage's `@compute` size |
 | `BufferDesc { usage: .Storage }`, `BufferDesc.storage` | a storage buffer, zeroed when made without data; `storage: true` makes a vertex or index buffer one too (not on Direct3D 11). A dynamic storage buffer (`update` each frame) is read-only to shaders |
-| `BindingsDesc.storage` | a stage's k-th storage parameter (`Slice<T>` or `view Slice<T>`, in parameter order) reads `storage[k]`. Compute stages write `Slice<T>`; any stage reads `view Slice<T>` (vertex pulling, say) |
+| `BindingsDesc.storage` | a stage's k-th storage parameter (`MutSlice<T>` or `Slice<T>`, in parameter order) reads `storage[k]`. Compute stages write `MutSlice<T>`; any stage reads `Slice<T>` (vertex pulling, say) |
 | `dev.readBuffer(buf)` | a buffer's bytes, once the GPU has finished what was committed |
 | `ImageDesc.mipLevels` (0: a full chain), `dev.generateMipmaps(img)`, `SamplerDesc.mipFilter` (`.None`, `.Nearest`, `.Linear`) | mipmapped images: levels below 0 are made from level 0 when the image is made with data and by `updateImage`, and by `generateMipmaps` for a render target a pass drew into. `sampleLevel` reads a level |
 | `ImageDesc.samples`, `PipelineDesc.samples`, `PassDesc.resolve`, `Options.samples` | MSAA: multisampled render targets (2, 4 or 8 samples), resolved into a single-sample image at the end of a pass; the window's passes with `Options.samples` draw into a multisampled target resolved into the window. Pipelines default to the window's sample count; a pass's must match. Multisampled images are neither sampled nor read back |

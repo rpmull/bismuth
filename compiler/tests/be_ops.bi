@@ -527,6 +527,17 @@ fn mulHi(ref t.T tt, str arch) {
         let y = ref o.m.op2(b, ir.OP_MUL, ty, a2, lo);
         ref o.m.ret(b, ref o.m.op2(b, ir.OP_ADD, ty, ref o.m.op2(b, ir.OP_ADD, ty, hi, x), y));
     }
+    // core.mulWide's pair, the Mul's operands swapped: one MUL makes both
+    // halves on x86-64; a third Mul of the same operands stays separate
+    if ref o.begin("umulh_pair", [ty, ty], ty) {
+        let b = o.m.entry();
+        let a0 = o.m.param(0);
+        let a1 = o.m.param(1);
+        let lo = ref o.m.op2(b, ir.OP_MUL, ty, a1, a0);
+        let hi = ref o.m.op2(b, op, ty, a0, a1);
+        let lo2 = ref o.m.op2(b, ir.OP_MUL, ty, a0, a1);
+        ref o.m.ret(b, ref o.m.op2(b, ir.OP_XOR, ty, ref o.m.op2(b, ir.OP_ADD, ty, hi, lo2), ref o.m.op2(b, ir.OP_SHL, ty, lo, ref o.m.ci(b, ty, 1))));
+    }
     let sig1 = h.sig([ty], ty);
     let List<int> cs = [3, -1, 4294967295, 1 << 40, -6148914691236517206];
     var ci = 0;
@@ -542,6 +553,7 @@ fn mulHi(ref t.T tt, str arch) {
         for y in vec {
             let want = h.fold1(op, ty, ty, 0, [x, y]);
             ref o.add("umulh", sig, [x, y], want, "");
+            if eval.urem(x + 2 * y, 3) == 0 { ref o.add("umulh_pair", sig, [x, y], (want + x * y) ^ (x * y * 2), ""); }
             if eval.urem(x ^ y, 3) == 0 { ref o.add("umulh_mem", sig, [x, y], want, ""); }
             if eval.urem(x + y, 5) == 0 {
                 let c = x ^ 85;

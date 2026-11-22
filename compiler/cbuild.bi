@@ -7,9 +7,11 @@
 //
 // The sources are found in the first of these that has the recipe's
 // directory: $BIC_THIRD_PARTY; third_party beside the bic executable or
-// one directory up (a package, or bic built in a checkout); beside $BIC_STD
-// (std/../third_party); and the directories from the program's own up to
-// the root (a project that vendors them). The cache is $BIC_CACHE, else
+// one directory up (a package, an install on Windows, or bic built in a
+// checkout); where bic install puts it (share/bismuth/third_party one
+// directory up from bic, and the current user's install's); beside
+// $BIC_STD (std/../third_party); and the directories from the program's
+// own up to the root (a project that vendors them). The cache is $BIC_CACHE, else
 // $XDG_CACHE_HOME/bic, ~/.cache/bic, ~/Library/Caches/bic on macOS or
 // %LOCALAPPDATA%\bic\cache on Windows.
 //
@@ -19,6 +21,7 @@
 
 import minstall.osys;
 import minstall.fpath;
+import minstall.layout;
 import std.os;
 import std.os.process;
 import std.io.fs;
@@ -85,6 +88,18 @@ fn thirdPartyDirs(view str srcDir) : List<str> {
         let d = fpath.dir(exe);
         ref ds.push(fpath.join(d, "third_party"));
         ref ds.push(fpath.join(fpath.dir(d), "third_party"));
+        ref ds.push(fpath.join4(fpath.dir(d), "share", "bismuth", "third_party"));
+    }
+    // an install's (bicinstall), for a bic run from elsewhere
+    var le = "";
+    let lay = layout.resolveOptions(layout.newOptions(), ref le);
+    if le == "" {
+        let p = layout.thirdParty(lay);
+        var seen = false;
+        for x in ds {
+            if x == p { seen = true; }
+        }
+        if !seen { ref ds.push(p); }
     }
     let std = os.env("BIC_STD") ?? "";
     if std != "" { ref ds.push(fpath.join(fpath.dir(fpath.clean(std)), "third_party")); }

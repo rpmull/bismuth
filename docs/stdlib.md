@@ -24,10 +24,11 @@ library type.
 | Strings | `str`: `len` `isEmpty` `byteAt` `sub` `find` `rfind` `contains` `startsWith` `endsWith` `split` `lines` `trim` `trimStart` `trimEnd` `toUpper` `toLower` `replace` `repeat` `concat` `chars` `charCount` `bytes` `parseInt` (decimal, `0x` or `0b`; `Invalid` for values outside `int`, while hex and binary take any 64-bit pattern) `parseFloat` `cstr` |
 | | `StrBuf`: `new` `withCapacity` `write` `writeByte` `writeChar` `writeBytes` `take` `str` `len` `clear` |
 | | `char`: `isDigit` `isAlpha` `isAlnum` `isSpace` `isUpper` `isLower` `toUpper` `toLower` `code` (ASCII), and Unicode's `isLetter` `isNumber` `isAlphanumeric` `isWhitespace` |
-| Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `asSlice`, plus every `Slice` method |
-| | `Slice<T>`: `len` `sub` `toList` `count` `countWhere` `filter` `map` `each` `fold` `find` `findIndex` `any` `all` `contains` `indexOf` `sum` `min` `max` `sortBy` (copy) `sorted` `reversed` `join` `reverseInPlace` `sortInPlace` |
+| Collections | `List<T>`: `new`/`List<T>()` `withCapacity` `len` `push` `pop` `get` `set` `first` `last` `insert` `remove` `swapRemove` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `asSlice` `asMutSlice` (needs a list that may change), plus every `Slice` method |
+| | `Slice<T>`: `len` `sub` `toList` `count` `countWhere` `filter` `map` `each` `fold` `find` `findIndex` `any` `all` `contains` `indexOf` `sum` `min` `max` `sortBy` (copy) `sorted` `reversed` `join`; read-only |
+| | `MutSlice<T>`: a `Slice<T>` that writes its elements (`s[i] = v`, `for x in ref s`): `len` `sub` (a `MutSlice`) `asSlice` `reverseInPlace` `sortInPlace`, plus every `Slice` method; converts to `Slice<T>` implicitly |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
-| Memory | `Shared<T>` (what `new T { }` makes; fields reached through it), `Weak<T>` (`s.weak()`, `w.get()`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
+| Memory | `Shared<T>` (what `new T { }` makes; fields reached through it), `Weak<T>` (`s.weak()`, `w.get()`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method, `asMutSlice`; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
 | Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`; `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
@@ -47,7 +48,7 @@ part of the name is what the code uses, or `as` picks another
 | Namespace | Contents |
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
-| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
@@ -65,8 +66,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), Unix domain sockets `unixConnect(path) : Stream` and `unixListen(path)`/`unixListenFresh(path) : Listener` (`@name`: Linux's abstract namespace), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `writeRaw` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `setBroadcast`, `port`). Socket options: `SockOptions { reuseAddr, reusePort, recvBuffer, sendBuffer, v6Only, noDelay, keepAlive, keepAliveParams, linger, device, bindAddr, ttl }` for `tcpListen(addr, backlog, opts)`, `tcpConnect(addr, timeout, opts)`, `udpBind(addr, opts)`; `KeepAlive { idle, interval, count }`; on open sockets `noDelay` `keepAlive` `setKeepAliveParams` `keepAliveParams` `setLinger` `linger` `setRecvBufferSize` `recvBufferSize` `setSendBufferSize` `sendBufferSize` `setTtl` `ttl` `reuseAddr` `reusePort` `v6Only` `bindDevice` `setRawOption` `rawOption` (see [Networking](#networking)). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
-| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout`; `serve(addr, handler)`. `Request` (`header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
-| `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel }) : Socket` (ws:// and wss://), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own |
+| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout` (0 for `maxBodyBytes`, `maxConnections` and the timeouts: no limit), `onPanic` `panicResponse`; `serve(addr, handler)`. `Request` (`path` (decoded) `rawPath` `header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)` `canUpgrade`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
+| `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel, onPong }) : Socket` (ws:// and wss://), `connectOn(stream, url, opts)` (the handshake over a stream already connected), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own (`req.canUpgrade()`) |
 | `std.net.ssh` | SSH-2 client and server: `connect(addr, Config) : Client` (async) with `authPublicKey` `authPassword` `authKeyboardInteractive` `authAgent` `authNone`, `exec(cmd) : ExecOutput`, `openSession() : Channel` (`requestPty` `exec` `shell` `subsystem` `setEnv` `resize` `signal` `read` `readStderr` `readAny` `write` `eof` `wait` `close`), `openDirectTcpip`, `forwardLocal`, `requestRemoteForward` `acceptForwarded` `serveRemoteForward`; `ServerConfig` with `onPassword` `onPublicKey` `onKeyboardInteractive` `onSession` `onDirectTcpip` `onTcpipForward`, `serve(listener, cfg)`, `serveConn(stream, cfg)`; `PublicKey`, `PrivateKey` (OpenSSH and PEM files, passphrases), known_hosts and authorized_keys, `Agent`; see [below](#ssh) |
 | `std.net.ssh.sftp` | SFTP version 3: `open(client) : Sftp` with `read` `write` `openFile` `stat` `lstat` `setstat` `readDir` `mkdir` `rmdir` `remove` `rename` `posixRename` `realpath` `readlink` `symlink`, `File` (`read` `readAt` `write` `writeAt` `readAll` `stat` `close`), `Attrs`; `serve(channel, root, ServeOptions)` for servers; see [below](#sftp) |
 | `std.net.quic` | QUIC v1 (RFC 9000, 9001, 9002) with datagrams (RFC 9221), in Bismuth on `std.net.tls`: `connect(addr, ClientConfig { tls, transport }) : Connection`, `listen(addr, ServerConfig { tls, transport, retry, maxConnections }) : Endpoint`, `endpoint(addr)`; `Endpoint.connect` `accept(timeout)` `port` `localAddr` `connectionCount`; `Connection.openStream` `openUniStream` `acceptStream` `acceptUniStream` `sendDatagram` `recvDatagram` `maxDatagramSize` `close(code, reason)` `closed` `isClosed` `remoteAddr` `alpn` `info` `stats` `keyUpdate`; `Stream.read` `readAll` `readExact` `readText` `write` `writeAll` `writeText` `finish` `flush` `reset(code)` `stopSending(code)` `setReadTimeout` `setWriteTimeout`; `Options { idleTimeout, keepAlive, handshakeTimeout, maxStreamsBidi, maxStreamsUni, streamWindow, connectionWindow, sendBuffer, maxDatagramSize, datagramQueue, mtuDiscovery }`, `QuicError`; see [QUIC](#quic) |
@@ -117,9 +118,9 @@ iteration) return copies. Changing a collection while iterating it is not
 allowed. `==` on two of these collections compares their storage; use
 `equals` to compare elements. (`==` on List and Map compares elements:
 a List's in order, a Map's entries in any order.) They live outside the
-prelude to keep programs that don't use them compiling fast. A file named
-`collections.bi` beside your program shadows this module, as it would any
-std module.
+prelude to keep programs that don't use them compiling fast. Names under
+`std` are reserved, so a `collections.bi` beside your program is a module
+of its own (`import collections;`) and never shadows this one.
 
 | Type | What | Methods |
 |---|---|---|
@@ -573,8 +574,15 @@ and `Scene.skin(mesh, node, pose)` give the matrices to draw a skinned,
 animated mesh.
 
 **Post-processing** runs the steps set in `Steps`, in Assimp's order, from
-`load` or later with `process(ref scene, steps)`; each is also a function
-of its own (`model.triangulate(ref scene)`):
+`load` or later with `process(ref scene, steps)`. Most are also a function
+of their own (`model.triangulate(ref scene)`) that takes the step's
+settings as arguments (`model.optimizeGraph(ref scene, keepNodes)`,
+`model.removeRedundantMaterials(ref scene, keepMaterials)`,
+`model.genSmoothNormals(ref scene, smoothAngle)`); `splitLargeMeshes` is
+two, `splitLargeMeshesByFaces(ref scene, limit)` and
+`splitLargeMeshesByVertices(ref scene, limit)`, `forceGenNormals` is
+`genNormals(ref scene, true)`, and `dropNormals` and `genBoundingBoxes`
+are steps only:
 
 | Step | Does |
 |---|---|
@@ -1478,9 +1486,12 @@ new one when a kept connection turns out closed. The server reads each
 request's body (`Content-Length` or chunked, `Expect: 100-continue`, up to
 `maxBodyBytes`), answers 400, 404, 405 (with `Allow`), 408 and 413 itself,
 keeps connections alive (HTTP/1.1 unless `Connection: close`; HTTP/1.0 with
-`keep-alive`), serves each connection on its own task (up to
-`maxConnections`), and stops when its task is cancelled. Route patterns are
-literal segments, `:name` segments and a trailing `*`. Not supported:
+`keep-alive`; an idle one for `idleTimeout`), serves each connection on its
+own task (up to `maxConnections`), and stops when its task is cancelled.
+`maxBodyBytes`, `maxConnections`, `idleTimeout` and `readTimeout` set to 0
+mean no limit. Route patterns are literal segments, `:name` segments and a
+trailing `*`, matched against `req.path`, which is percent-decoded;
+`req.rawPath` is the path as sent. Not supported:
 HTTP/2 and cookies. A handler that panics gets a 500 (below).
 
 **gzip**: the client sends `Accept-Encoding: gzip` and decodes a gzip (or
@@ -1585,7 +1596,8 @@ the whole file), `index.html` for a directory, and 404 for paths with
 task of their own that catches panics (`core.catchPanics`): a handler
 that panics is answered with 500 and its connection closed, the panic is
 reported to `Server.onPanic` (`fn(Request, str)`, by default a line on
-stderr), and the server goes on serving. Defers and drops pending in the
+stderr), the answer is `Server.panicResponse(req)` (by default 500
+`internal server error`), and the server goes on serving. Defers and drops pending in the
 panicking handler do not run, and a `Mutex` it held stays locked, so
 handlers should still return errors as responses where they can.
 `catchPanics: false` runs handlers on the connection's task, where a
@@ -1624,12 +1636,17 @@ connection; `recv` returns `WsError.Protocol` or `WsError.TooLarge`.
 `maxFrame` (16 MiB) and `maxMessage` (64 MiB) limit what is accepted.
 Pings are answered with pongs, also between the fragments of a message
 being sent (a message's frames stay together; control frames may go
-between them); `lastPong` tells when the last pong came, `pong` sends an
-unsolicited one. Close frames are checked (codes 1000-1003, 1007-1014,
+between them); `lastPong` tells when the last pong came and `onPong` (in
+`Options` and `ServerOptions`) is called by `recv` with each pong's
+payload; `pong` sends an unsolicited one. One `recv` runs at a time;
+writers wait for each other by parking, not spinning. Close frames are checked (codes 1000-1003, 1007-1014,
 3000-4999; a UTF-8 reason), answered with the same code, and reported as
 `WsError.Closed(code, reason)`; `close(code, reason)` starts the closing
-handshake and waits up to 2 s for the answer unless another task is in
-`recv`. `fragmentSize` (or `sendFragmented`) sends long messages as
+handshake and waits up to 2 s for the answer: a `recv` running on another
+task sees it, otherwise `close` reads it and keeps the messages that come
+before it for the next `recv`. `connect` sends `Host` unless
+`Options.headers` has one; `connectOn(stream, url, opts)` runs the
+client's handshake over a stream the caller connected. `fragmentSize` (or `sendFragmented`) sends long messages as
 several frames. Subprotocols: the client offers `protocols` and rejects
 an answer it did not offer; a server picks the first of its own
 `protocols` the client offered. With `compress: true` on both sides,
@@ -2093,17 +2110,32 @@ stdout and stderr together (poll on Linux and macOS, a thread per pipe on
 Windows), so a child that writes a lot to both never waits on a full pipe.
 `readStdout` and `readStderr` read what has arrived, for streaming;
 reading one pipe to its end while the child fills the other can wait
-forever, which is what `output` is for. `wait` closes stdin first.
-Starting a child that inherits stdout or stderr flushes this program's
-stdout, so their lines come out in order.
+forever, which is what `output` is for. `pollStdout(ms)` and
+`pollStderr(ms)` wait at most that many milliseconds (negative: no limit)
+for something to read and report whether there is, so one task can read
+with a timeout. `wait` closes stdin first; a write another task has in
+flight is not cut short (stdin is closed when it ends), and writes after
+that fail with `NotPiped`. Starting a child that inherits stdout or stderr
+flushes this program's stdout, so their lines come out in order.
 
 `Options.env` changes the child's environment in order: `setEnv(name,
 value)`, `removeEnv(name)`, and `clearEnv: true` to start from nothing.
 `cwd` sets its working directory. On Windows, names compare without case.
 
+`newSession: true` starts the child in a session of its own (setsid) with
+no controlling terminal, and `newProcessGroup: true` in a process group of
+its own (setpgid), so a terminal's Ctrl+C or hangup doesn't reach it; on
+Windows either is `CREATE_NEW_PROCESS_GROUP`. `creationFlags` adds Windows
+`CreateProcess` flags (`process.CREATE_NO_WINDOW`, so the child of a
+service or a tray program opens no console window, `DETACHED_PROCESS`,
+`CREATE_NEW_CONSOLE`, `CREATE_NEW_PROCESS_GROUP`) and is ignored
+elsewhere.
+
 `ExitStatus` has the exit `code`, or on Linux and macOS the `signal` that
 ended the process (`code` is then null); `kill()` sends SIGKILL there and
-calls `TerminateProcess` with exit code 1 on Windows. A `Child` is a
+calls `TerminateProcess` with exit code 1 on Windows. `terminate()` sends
+SIGTERM, which the child may catch to clean up; Windows has no such
+request every program takes, so there it ends the child as `kill` does. A `Child` is a
 handle: copies share the process, and when the last goes away its pipes
 are closed. The process is not killed then; one never waited for is
 reaped if it has already ended.

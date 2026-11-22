@@ -141,7 +141,7 @@ impl Request {
     // the client sent after the request are already waiting on it.
     fn upgrade(view self, Response head, fn(net.Stream) run) : Response unsafe {
         let c = self.conn;
-        if c == null { return Response.text(500, "no connection to upgrade\n"); }
+        if c == null || !self.canUpgrade() { return Response.text(500, "no connection to upgrade\n"); }
         let st = c.st;
         if st[0].written { return Response.text(500, "response already sent\n"); }
         st[0].written = true;
@@ -152,6 +152,15 @@ impl Request {
             run(st[0].s);
         }
         Response { status: head.status, fields: head.fields, written: true }
+    }
+
+    // canUpgrade reports whether upgrade (and tunnel) can take this
+    // request's connection: an HTTP/1.1 connection of a running server
+    // (not handle() called directly, nor HTTP/3) with no response sent yet.
+    fn canUpgrade(view self) : bool unsafe {
+        let c = self.conn;
+        if c == null || c.st[0].written { return false; }
+        self.version == "HTTP/1.1" || (self.method == "CONNECT" && self.version == "HTTP/1.0")
     }
 
     // tunnel answers a CONNECT with 200 and runs run with the raw
@@ -231,16 +240,20 @@ struct Server {
     priv List<Middleware> mws = [];
     priv bool hasFallback = false;
     priv fn(Request) : Response fallbackFn = noHandler;
-    int maxBodyBytes = 16777216;    // larger request bodies get 413
-    int maxConnections = 256;       // connections served at once
-    Duration idleTimeout = 30.s;    // a kept-alive connection waits this long for a request
-    Duration readTimeout = 30.s;    // for reading a request once it has started (and each write)
+    int maxBodyBytes = 16777216;    // larger request bodies get 413 (0: no limit)
+    int maxConnections = 256;       // connections served at once (0: no limit)
+    Duration idleTimeout = 30.s;    // a kept-alive connection waits this long for a request (0.s: no limit)
+    Duration readTimeout = 30.s;    // for reading a request once it has started, and each write (0.s: no limit)
     int maxHeaderBytes = 65536;     // request line and header fields; past it 414 (line) or 431
     int maxHeaders = 100;           // more header fields get 431
     bool sendDate = true;           // a Date field on every response
     bool catchPanics = true;        // a handler's panic gives a 500, not the end of the program
     fn(Request, str) onPanic = logPanic; // told of each such panic (default: a line on stderr)
+    fn(Request) : Response panicResponse = internalError; // the answer to a request whose handler panicked
 }
+
+// internalError is Server.panicResponse's default.
+fn internalError(Request req) : Response { Response.text(500, "internal server error\n") }
 
 // logPanic is Server.onPanic's default.
 fn logPanic(Request req, str msg) { eprint("http: {req.method} {req.path}: handler panicked: {msg}"); }
@@ -523,7 +536,7 @@ async fn serveLoop(Server srv, net.Listener l, tls.ServerConfig? cfg) : void ! H
         while i < conns.len {
             if conns[i].done() { ref conns.swapRemove(i); } else { i += 1; }
         }
-        if conns.len >= srv.maxConnections {
+        if srv.maxConnections > 0 && conns.len >= srv.maxConnections {
             if !sleep(2.ms) { return; }
             continue;
         }
@@ -565,11 +578,18 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         Ok(a) => a.str(),
         Err(e) => "",
     };
+    let idle = sp[0].idleTimeout;
+    let maxBody = sp[0].maxBodyBytes > 0 ? sp[0].maxBodyBytes : -1;
     loop {
         // wait for the next request (a kept-alive connection may idle)
-        match await s.waitReadable(sp[0].idleTimeout) {
-            Ok(ready) => { if !ready { return; } },
-            Err(e) => { return; },
+        loop {
+            match await s.waitReadable(idle.nanos > 0 ? idle : 3600.s) {
+                Ok(ready) => {
+                    if ready { break; }
+                    if idle.nanos > 0 { return; }
+                },
+                Err(e) => { return; },
+            }
         }
         s.setTimeout(sp[0].readTimeout);
         var req = match await readRequestHead(s, sp[0]) {
@@ -589,7 +609,7 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
                 return;
             },
         };
-        if mode == MODE_LENGTH && length > sp[0].maxBodyBytes {
+        if mode == MODE_LENGTH && maxBody >= 0 && length > maxBody {
             await refuse(s, 413, sp[0].sendDate);
             return;
         }
@@ -606,11 +626,11 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         req.params = m.params;
         let streamed = m.index >= 0 && sp[0].routes[m.index].streamBody;
         var bst = bodyState(s, mode, length);
-        bst.limit = sp[0].maxBodyBytes;
+        bst.limit = maxBody;
         bst.cont = cont;
         let body = bodyAlloc(bst);
         if !streamed && mode != MODE_DONE {
-            match await readLimited(body, sp[0].maxBodyBytes) {
+            match await readLimited(body, maxBody >= 0 ? maxBody : 0x7fffffffffffffff) {
                 Ok(text) => { req.body = text; },
                 Err(e) => {
                     let code = match e {
@@ -673,7 +693,7 @@ fn dispatchCaught(*Server sp, Request req, view RouteMatch m, ref bool panicked)
     if msg != null {
         panicked = true;
         sp[0].onPanic(req, msg);
-        return Response.text(500, "internal server error\n");
+        return sp[0].panicResponse(req);
     }
     await t
 }
@@ -773,11 +793,13 @@ async fn readRequestHead(net.Stream s, view Server srv) : Request ! HeadError {
     if req.method == "CONNECT" {
         // the authority form: "host:port"
         req.path = target;
+        req.rawPath = target;
         return req;
     }
     if target == "*" {
         if req.method != "OPTIONS" { return HeadError { status: 400 }; }
         req.path = "*";
+        req.rawPath = "*";
         return req;
     }
     if target.contains("://") {
@@ -790,7 +812,8 @@ async fn readRequestHead(net.Stream s, view Server srv) : Request ! HeadError {
         return HeadError { status: 400 };
     }
     let qm = target.find("?");
-    req.path = urlDecode(qm == null ? target : target.sub(0, qm));
+    req.rawPath = qm == null ? target : target.sub(0, qm);
+    req.path = urlDecode(req.rawPath);
     req.query = qm == null ? "" : target.sub(qm + 1, target.len);
     req
 }

@@ -111,6 +111,25 @@ fn target(str url, str authority) : Target ! H3Error {
     Target { scheme: "https", authority: u.authority(), path: path == "" ? "/" : path }
 }
 
+// bodyResult is the outcome of writing a request body: a server that
+// stopped reading it with H3_NO_ERROR needs no more of it.
+fn bodyResult(void ! H3Error r) : void ! H3Error {
+    match r {
+        Ok(v) => {},
+        Err(e) => match e {
+            QuicError(q) => { if !stoppedCleanly(q) { return e; } },
+            _ => { return e; },
+        },
+    }
+}
+
+fn stoppedCleanly(view quic.QuicError e) : bool {
+    match e {
+        StopSending(code) => code == H3_NO_ERROR,
+        _ => false,
+    }
+}
+
 // Exchange is one request in flight: write its body, then read the
 // response.
 struct Exchange {
@@ -120,13 +139,20 @@ struct Exchange {
     priv bool headDone = false;
     priv bool finished = false;
 
-    // write sends part of the request body.
-    async fn write(view self, view List<u8> data) : void ! H3Error { await writeData(self.r.s, data) }
+    // write sends part of the request body. Once the server has answered
+    // and stopped reading the body (STOP_SENDING with H3_NO_ERROR, RFC
+    // 9114 4.1.2), the rest is dropped and the response still read.
+    async fn write(view self, view List<u8> data) : void ! H3Error { bodyResult(await writeData(self.r.s, data)) }
 
-    async fn writeText(view self, str text) : void ! H3Error { await writeData(self.r.s, text.bytes()) }
+    async fn writeText(view self, str text) : void ! H3Error { bodyResult(await writeData(self.r.s, text.bytes())) }
 
     // finish ends the request body.
-    async fn finish(view self) : void ! H3Error { await self.r.s.finish()?; }
+    async fn finish(view self) : void ! H3Error {
+        match await self.r.s.finish() {
+            Ok(v) => {},
+            Err(e) => { if !stoppedCleanly(e) { return e; } },
+        }
+    }
 
     // response waits for the response's status and header fields (1xx
     // responses are skipped); its body is left to read.

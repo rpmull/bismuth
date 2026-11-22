@@ -81,13 +81,21 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
     var stCh = List<int>();
     var stLine = List<int>();
     var stLevel = List<int>();
+    var stChain = List<int>();
     var out = List<str>();
     var prevCode = -1; // index of the previous line with code
+    // the line each line's statement starts on, through continuation lines
+    // and brackets opened on earlier lines
+    var chain = List<int>();
     var blankRun = 0;
     var i = 0;
     while i < sc.lines.len() {
+        ref chain.push(i);
         // the level this line's own brackets open at
         var level = 0;
+        // a wrapped statement or declaration header's block opens at the
+        // statement's level
+        var headerBlock = false;
         if sc.lines[i].verbatim {
             ref out.push(sc.lines[i].text);
             blankRun = 0;
@@ -111,13 +119,21 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
             }
             if !sc.lines[i].commentOnly && lc == 0 && sc.lines[i].first != "\{" && prevCode >= 0 && continues(sc.lines[prevCode], sc.lines[i]) {
                 level += 1;
+                chain[i] = chain[prevCode];
+                headerBlock = sc.lines[i].last == "\{" && !trimSpace(trimmed.sub(0, trimmed.len() - 1)).endsWith("=>") && isHeader(sc.lines[chain[i]].text);
             }
             ref out.push("{repeatStr(unit, level)}{trimmed}");
         }
         // a bracket opened after this line closed one from an earlier line
         // belongs to that line: `"C"] {` ending a list that began on the
-        // for line opens the for's body at the for's level (#247)
-        var openLevel = level;
+        // for line opens the for's body at the for's level (#247); so does
+        // the block at the end of a wrapped if, while or for header, or of
+        // a fn, impl, struct or enum declaration (#261):
+        //     if a ||
+        //         b {
+        //         body
+        //     }
+        var openLevel = if headerBlock { level - 1 } else { level };
         var k = 0;
         while k < sc.lines[i].evOpen.len() {
             let ch = sc.lines[i].evCh[k];
@@ -125,6 +141,7 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
                 ref stCh.push(ch);
                 ref stLine.push(i);
                 ref stLevel.push(openLevel);
+                ref stChain.push(chain[i]);
                 k += 1;
                 continue;
             }
@@ -134,9 +151,13 @@ fn formatSrc(view str src0, view FmtOptions o) : FmtResult {
                 return fmtErr(i + 1, "'{byteStr(ch)}' closes '{byteStr(stCh[top])}' opened on line {stLine[top] + 1}");
             }
             if stLine[top] < i && stLevel[top] < openLevel { openLevel = stLevel[top]; }
+            // a line that closes a bracket from an earlier line goes on with
+            // that line's statement: `b) ||` in `if f(a,` / `b) ||` / `c {`
+            if stLine[top] < i { chain[i] = stChain[top]; }
             ref stCh.pop();
             ref stLine.pop();
             ref stLevel.pop();
+            ref stChain.pop();
             k += 1;
         }
         if !sc.lines[i].commentOnly && !sc.lines[i].blank { prevCode = i; }
@@ -174,6 +195,49 @@ fn contEnd(view str s) : bool {
     s == "&&" || s == "||" || s == "??" || s == "=>" || s == "->" || s == "==" || s == "!=" || s == "<=" || s == ">=" || s == "+=" ||
         s == "-=" || s == "*=" || s == "/=" || s == "%=" || s == "&=" || s == "|=" || s == "^=" || s == "<<=" || s == "=" || s == "+" ||
         s == "-" || s == "*" || s == "/" || s == "%" || s == "|" || s == "^" || s == "&" || s == ":" || s == "." || s == "?" || s == "<<"
+}
+
+// isHeader reports whether line text starts a statement or declaration
+// whose block a `{` at the end of its wrapped header opens (if, else if,
+// while, for, match; fn, impl, struct, enum, with any attributes and
+// modifiers), rather than an expression whose `{` opens a lambda body or
+// a struct literal.
+fn isHeader(view str text) : bool {
+    var s = trimSpace(text);
+    while s.startsWith("\}") { s = trimSpace(s.sub(1, s.len())); }
+    if s.startsWith("else ") { s = trimSpace(s.sub(5, s.len())); }
+    if s.startsWith("parallel ") { s = trimSpace(s.sub(9, s.len())); }
+    if s.startsWith("if ") || s.startsWith("while ") || s.startsWith("for ") || s.startsWith("match ") { return true; }
+    // attributes (@name, @name(...)) and modifiers before a declaration
+    loop {
+        if s.startsWith("@") {
+            var k = 1;
+            while k < s.len() && isIdentB(int(s.byteAt(k))) { k += 1; }
+            if k < s.len() && s.byteAt(k) == 40 {
+                var depth = 0;
+                while k < s.len() {
+                    let c = s.byteAt(k);
+                    k += 1;
+                    if c == 40 { depth += 1; }
+                    if c == 41 {
+                        depth -= 1;
+                        if depth == 0 { break; }
+                    }
+                }
+            }
+            s = trimSpace(s.sub(k, s.len()));
+            continue;
+        }
+        var stripped = false;
+        for m in ["pub ", "priv ", "async ", "unsafe ", "virtual ", "export ", "extern ", "c ", "static ", "comptime "] {
+            if s.startsWith(m) {
+                s = trimSpace(s.sub(m.len(), s.len()));
+                stripped = true;
+            }
+        }
+        if !stripped { break; }
+    }
+    s.startsWith("fn ") || s.startsWith("impl ") || s.startsWith("impl<") || s.startsWith("struct ") || s.startsWith("enum ")
 }
 
 // continues reports whether ln continues the expression of prev.

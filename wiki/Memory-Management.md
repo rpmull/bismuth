@@ -641,8 +641,8 @@ frame 2: 100 particles, 1600 of 65536 bytes used
 
 `alloc<T>(n)` returns an `ArenaSlice<T>`: `n` values of type `T`, side by
 side, starting at zero. It indexes, loops and has `len()` like a `Slice<T>`,
-and the other `Slice` methods (`filter`, `map`, `sortInPlace`, ...) are
-reached through `asSlice()`. `reset()` makes all the arena's memory available again instantly,
+and the other `Slice` methods (`filter`, `map`, ...) are reached through
+`asSlice()`; `asMutSlice()` gives a `MutSlice` for `sortInPlace` and friends. `reset()` makes all the arena's memory available again instantly,
 and `free()` gives the whole block back.
 
 Arenas trade some flexibility for speed, so they come with rules:
@@ -683,9 +683,9 @@ Arenas trade some flexibility for speed, so they come with rules:
   `slice.live()` tells you whether a slice is still valid. The check costs
   a load and a compare per access, only on arena slices (ordinary `Slice`
   and `List` access is unchanged), and `--unchecked` builds leave it out
-  like bounds checks. One way around it remains: `slice.asSlice()` gives a
-  plain `Slice` view that isn't checked again, so don't keep one past the
-  `reset()`.
+  like bounds checks. One way around it remains: `slice.asSlice()` (or
+  `asMutSlice()`) gives a plain view that isn't checked again, so don't
+  keep one past the `reset()`.
 
 ## 11. Memory and threads
 

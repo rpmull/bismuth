@@ -50,21 +50,47 @@ on its own, `[1, 2]` is a fixed array).
 |---|---|
 | Change (call with `ref`) | `push` `pop` `insert` `remove` `swapRemove` `set` `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `reserve(extra)` |
 | Read | `len` `isEmpty` `capacity` `get` `first` `last` `xs[i]` (bounds-checked), `asSlice`, `clone` |
+| Write the elements | `asMutSlice` (on a `var` list or a `ref` or by-value parameter) |
 | Everything `Slice` has | below |
 
 ### `Slice<T>`
 
-A view of contiguous elements: a `List`, part of one (`xs.sub(a, b)`), or
-memory from an `Arena` (an `ArenaSlice<T>` has them all, checked against the
-arena's `reset()`/`free()` on the way in). Every `List` has these too.
+A read-only view of contiguous elements: a `List`, part of one
+(`xs.sub(a, b)`), or memory from an `Arena` (an `ArenaSlice<T>` has them all,
+checked against the arena's `reset()`/`free()` on the way in). Every `List`
+has these too.
 
 | Kind | Methods |
 |---|---|
 | Transform (new List) | `filter` `map` `sorted` `sortBy` `reversed` `toList` `sub` |
 | Search | `find` (`T?`) `findIndex` `indexOf` `contains` `any` `all` |
 | Aggregate | `count` `countWhere` `sum` `min` `max` `fold` `join` |
-| Iterate | `each`, `for x in xs`, `for i, x in xs`, `for (k, v) in pairs`, `for x in ref xs` (mutable) |
+| Iterate | `each`, `for x in xs`, `for i, x in xs`, `for (k, v) in pairs` |
+
+### `MutSlice<T>`
+
+The same view with write access to the elements, from `xs.asMutSlice()`.
+Only a list that may itself change gives one (a `var`, a `ref` parameter or
+one taken by value), so a function taking a `view List<T>` or a `Slice<T>`
+can't change the caller's elements. A `MutSlice<T>` has every `Slice`
+method and passes as a `Slice<T>` wherever one is expected; `sub` gives a
+`MutSlice` again.
+
+| Kind | Methods |
+|---|---|
+| Write | `s[i] = v`, `s[i] += 1`, `for x in ref s` |
 | In place | `reverseInPlace` `sortInPlace` |
+
+```bismuth
+fn zero(MutSlice<f32> s) { for x in ref s { x = 0.0; } }
+
+var List<f32> samples = [0.5, -0.25, 0.75];
+zero(samples.asMutSlice().sub(0, 2));
+samples.asMutSlice().sortInPlace((a, b) => a < b);   // [0, 0, 0.75]
+```
+
+Before November 2026 a `Slice` could write its elements; such code now
+takes a `MutSlice` (`asMutSlice()`, and `MutSlice<T>` parameters).
 
 `sort` is an introsort and `sortBy` takes a "less than" lambda:
 `players.sortBy((a, b) => a.hp < b.hp)`. Both are specialized on the lambda

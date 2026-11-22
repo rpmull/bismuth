@@ -74,6 +74,7 @@ const CLS_FLOAT = 3;
 
 fn typeClass(int t) : int {
     if t == ir.PTR { return CLS_PTR; }
+    if ir.isIntVec(t) { return CLS_INT; }
     if ir.isFP(t) { return CLS_FLOAT; }
     if ir.isInt(t) { return CLS_INT; }
     CLS_NONE

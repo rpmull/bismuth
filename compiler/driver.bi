@@ -58,7 +58,7 @@ usage:
                                 (bic install --help)
   bic version                   this bic's version and the installed one's
 
-flags:
+flags (before or after the file; for run, what follows the file is the program's):
   -o path      output file (default: file name without .bi, plus .exe for Windows)
   --debug      debug profile: -Og -g (no inlining, frame pointers, all checks)
   --release    release profile, the same as the default: -O2 with all checks
@@ -111,10 +111,13 @@ fn flagError(view str cmd, view str msg) : never {
 // parseFlags is drvlib.parseFlags with the flag package's way out: a bad
 // flag prints the error and the usage and exits with 2; -h prints the
 // usage and exits.
+// Only run stops at the file: what follows it is the program's. The other
+// commands read flags after the file too, and take one file.
 fn parseFlags(view str cmd, view List<str> argv) : drvlib.Flags {
     var err = "";
-    let fl = drvlib.parseFlags(argv, ref err);
+    let fl = if cmd == "run" { drvlib.parseFlags(argv, ref err) } else { drvlib.parseFlagsAnywhere(argv, ref err) };
     if err != "" { flagError(cmd, err); }
+    if cmd != "run" && fl.args.len() > 1 && !fl.help { flagError(cmd, "bic {cmd} takes one file; unexpected argument {fl.args[1]}"); }
     if fl.help {
         ew("Usage of {cmd}:\n");
         os.exit(0);
@@ -293,6 +296,8 @@ fn main() {
     if !c.hasErrors() {
         var L = lower.newLower(ref c);
         if prof.unchecked { L.checks = false; }
+        // arm64 scalarizes vectors: core.simdNative() lets std keep scalar code there
+        if arch == "arm64" { L.simd = false; }
         if prof.g { L.debug = true; }
         ref L.lowerModule();
         if timing { t0 = phase("lower", t0); }

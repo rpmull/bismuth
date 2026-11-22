@@ -6,12 +6,16 @@
 # It downloads the Windows package, checks it against the release's
 # SHA256SUMS and runs `bic.exe install`, which puts bic in
 # %LOCALAPPDATA%\Programs\Bismuth\bin, adds that to your user Path (and to
-# this terminal's, so bic runs here at once) and registers .bi files. Run as a
-# file, its arguments go to bic install:
+# this terminal's, so bic runs here at once), registers .bi files and puts
+# the package's Claude Code skill for Bismuth in
+# %USERPROFILE%\.claude\skills\bismuth so Claude Code knows the language. Run
+# as a file, its arguments go to bic install:
 #
 #   .\install.ps1 --no-register
 #
 #   $env:BISMUTH_VERSION = '0.1.30'   install that release instead of the latest
+#   $env:BISMUTH_NO_CLAUDE_SKILL = '1'
+#                                     leave out the Claude Code skill
 #   $env:BISMUTH_RELEASES_API, $env:BISMUTH_DOWNLOAD
 #                                     a mirror: the releases list (JSON) and the
 #                                     base of the files, at <download>/<tag>/<file>;

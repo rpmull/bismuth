@@ -1,0 +1,5 @@
+default: own group false, own session false
+newProcessGroup: own group true, own session false
+newSession: own group true, own session true
+both: own group true, own session true
+terminated: signal 15

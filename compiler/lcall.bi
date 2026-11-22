@@ -1667,6 +1667,90 @@ fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
+// simdVal is the I32X4 value of SIMD struct argument i of call: the
+// struct's four fields, loaded one by one (so SROA still splits the
+// struct) and built into a vector. Combine folds a VBuild of the lanes of
+// one vector back into that vector, so chains of core.simd* operations
+// keep their values in vector registers.
+fn simdVal(ref lower.Lower L, int call, int i) : int {
+    let r = lexpr.expr(ref L, L.c.l1(call)[i]);
+    var ls = List<int>();
+    var k = 0;
+    while k < 4 {
+        let p = ref L.ptrAdd(r.v, 4 * k);
+        ref ls.push(ref L.load(ir.I32, p));
+        k += 1;
+    }
+    ref L.emit(ir.OP_VBUILD, ir.I32X4, ls)
+}
+
+// simdOut stores vector x into a new SIMD struct, lane by lane.
+fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
+    let t = L.c.tyOf(call);
+    let tmp = ref L.allocaT(t);
+    var k = 0;
+    while k < 4 {
+        let e = ref L.emit1(ir.OP_VEXTRACT, ir.I32, x);
+        ref L.setAux(e, k);
+        let p = ref L.ptrAdd(tmp, 4 * k);
+        ref L.store(p, e);
+        k += 1;
+    }
+    lower.lv(tmp, true, true)
+}
+
+// simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic).
+fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    if b == "core.simdNative" { return scal(i1const(ref L, L.simd)); }
+    if b == "core.simdLoad" {
+        let p = fa(ref L, call, 0);
+        return simdOut(ref L, call, ref L.load(ir.I32X4, p));
+    }
+    if b == "core.simdStore" {
+        let p = fa(ref L, call, 0);
+        let x = simdVal(ref L, call, 1);
+        ref L.store(p, x);
+        return none();
+    }
+    let x = simdVal(ref L, call, 0);
+    if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" {
+        let n = fa(ref L, call, 1);
+        if b == "core.simdShl" { return simdOut(ref L, call, ref L.emit2(ir.OP_SHL, ir.I32X4, x, n)); }
+        if b == "core.simdShr" { return simdOut(ref L, call, ref L.emit2(ir.OP_LSHR, ir.I32X4, x, n)); }
+        // rotl: (x << n) | (x >> (32 - n)), the amounts taken mod 32
+        let hi = ref L.emit2(ir.OP_SHL, ir.I32X4, x, n);
+        let k32 = ref L.i64(32);
+        let m = ref L.emit2(ir.OP_SUB, ir.I64, k32, n);
+        let lo = ref L.emit2(ir.OP_LSHR, ir.I32X4, x, m);
+        return simdOut(ref L, call, ref L.emit2(ir.OP_OR, ir.I32X4, hi, lo));
+    }
+    let y = simdVal(ref L, call, 1);
+    var op = ir.OP_VSHUFFLE;
+    var mask = 0;
+    if b == "core.simdAdd" {
+        op = ir.OP_ADD;
+    } else if b == "core.simdSub" {
+        op = ir.OP_SUB;
+    } else if b == "core.simdAnd" {
+        op = ir.OP_AND;
+    } else if b == "core.simdOr" {
+        op = ir.OP_OR;
+    } else if b == "core.simdXor" {
+        op = ir.OP_XOR;
+    } else if b == "core.simdZipLo" {
+        mask = ir.SHUF_ZIPLO;
+    } else if b == "core.simdZipHi" {
+        mask = ir.SHUF_ZIPHI;
+    } else if b == "core.simdLo64" {
+        mask = ir.SHUF_LO64;
+    } else {
+        mask = ir.SHUF_HI64;
+    }
+    let r = ref L.emit2(op, ir.I32X4, x, y);
+    if op == ir.OP_VSHUFFLE { ref L.setAux(r, mask); }
+    simdOut(ref L, call, r)
+}
+
 fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
     let b = L.c.nStr[call];
     let finals = L.c.l1(call);
@@ -1866,6 +1950,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         return scal(ref L.emit2(ir.OP_UMULH, ir.I64, x, y));
     }
     if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
+    if b.startsWith("core.simd") { return simdOp(ref L, call, b); }
     if b == "core.bitcast" {
         let x = fa(ref L, call, 0);
         let st = ref L.scalarOf(convTo);

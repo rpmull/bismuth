@@ -99,6 +99,24 @@ fn TestMatchAndOneLine(ref t.T tt) {
     let want2 = "fn f(str u) : bool \{\n    for o in [\"A\", \"B\",\n        \"C\"] \{\n        if u == o \{ return true; \}\n    \}\n    false\n\}\n";
     let got2 = srcfmt.source(in2);
     if !got2.ok || got2.out != want2 { ref tt.errorf("list spanning lines, got:\n{got2.out}\nwant:\n{want2}"); }
+    // a wrapped if, else if or while condition: the block one level in
+    // from the statement, its brace level with it (#261); a lambda body or
+    // a struct literal opened on a continuation line keeps the extra level
+    let in3 = "fn f(bool a, bool b) : int \{\nif a ||\nb \{\nreturn 2;\n\} else if a &&\nb \{\nreturn 3;\n\}\nwhile a &&\nb \{\nbreak;\n\}\nlet n = xs.count() +\nys.countWhere(y => \{\ny > 0\n\});\nlet p = a ||\nP \{\nx: 1,\n\};\n1\n\}\n";
+    let want3 = "fn f(bool a, bool b) : int \{\n    if a ||\n        b \{\n        return 2;\n    \} else if a &&\n        b \{\n        return 3;\n    \}\n    while a &&\n        b \{\n        break;\n    \}\n    let n = xs.count() +\n        ys.countWhere(y => \{\n            y > 0\n        \});\n    let p = a ||\n        P \{\n            x: 1,\n        \};\n    1\n\}\n";
+    let got3 = srcfmt.source(in3);
+    if !got3.ok || got3.out != want3 { ref tt.errorf("wrapped conditions, got:\n{got3.out}\nwant:\n{want3}"); }
+    let again3 = srcfmt.source(want3);
+    if !again3.ok || again3.out != want3 { ref tt.errorf("wrapped conditions not idempotent:\n{again3.out}"); }
+    // wrapped declarations: a fn or method whose parameters or result
+    // wrap, a struct whose base goes on the next line; and a condition
+    // whose call spans lines before the block's brace (#261)
+    let in4 = "fn walk(int a, int b,\nref List<str> out) \{\nfor x in out \{\nprint(x);\n\}\n\}\n@noinline priv fn long(int a) :\nint \{\na\n\}\nimpl Box \{\nfn get(view self, int i,\nint j) :\nint \{\nself.v\n\}\n\}\nstruct Pulse :\nBackend \{\nint rate;\n\}\nfn g(bool a) : bool \{\nif f(a,\na) ||\na \{\nreturn true;\n\}\nfalse\n\}\n";
+    let want4 = "fn walk(int a, int b,\n    ref List<str> out) \{\n    for x in out \{\n        print(x);\n    \}\n\}\n@noinline priv fn long(int a) :\n    int \{\n    a\n\}\nimpl Box \{\n    fn get(view self, int i,\n        int j) :\n        int \{\n        self.v\n    \}\n\}\nstruct Pulse :\n    Backend \{\n    int rate;\n\}\nfn g(bool a) : bool \{\n    if f(a,\n        a) ||\n        a \{\n        return true;\n    \}\n    false\n\}\n";
+    let got4 = srcfmt.source(in4);
+    if !got4.ok || got4.out != want4 { ref tt.errorf("wrapped declarations, got:\n{got4.out}\nwant:\n{want4}"); }
+    let again4 = srcfmt.source(want4);
+    if !again4.ok || again4.out != want4 { ref tt.errorf("wrapped declarations not idempotent:\n{again4.out}"); }
 }
 
 fn TestTabsAndCRLF(ref t.T tt) {

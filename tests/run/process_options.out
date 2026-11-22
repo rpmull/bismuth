@@ -1,0 +1,14 @@
+writer: ok
+child read 300000 bytes of 300000, exit code 0
+write after wait: ProcessError.NotPiped("stdin")
+terminated: success false
+terminate again: ok
+nothing within 50 ms: true
+something within 20 s: true
+read: late hello
+ready at the end: true
+late: exit code 0
+poll not piped: ProcessError.NotPiped("stdout")
+no window: hello from the child, exit code 0
+new process group: hello from the child, exit code 0
+new session: hello from the child, exit code 0

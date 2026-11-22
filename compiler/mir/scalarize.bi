@@ -1,4 +1,4 @@
-// scalarize: splits vector values (F32X2, F32X4, F64X2) into one scalar
+// scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4) into one scalar
 // per lane: the legalization of a backend without SIMD lowering (arm64).
 // A vector load or store becomes one per lane at consecutive offsets, a
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
@@ -128,10 +128,16 @@ fn scalarize(ref ir.Func f) {
                     l = ref f.newValue1(ir.OP_LOAD, et, p);
                 } else if op == ir.OP_SELECT {
                     l = ref f.newValue3(ir.OP_SELECT, et, f.vArgs[v][0], laneOf(ref f, ref ls, f.vArgs[v][1], k), laneOf(ref f, ref ls, f.vArgs[v][2], k));
-                } else if op >= ir.OP_FADD && op <= ir.OP_FMAX {
+                } else if (op >= ir.OP_FADD && op <= ir.OP_FMAX) || op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_XOR) {
                     var args = List<int>();
                     for a in f.vArgs[v].clone() { ref args.push(laneOf(ref f, ref ls, a, k)); }
                     l = ref f.newValue(op, et, args);
+                } else if op >= ir.OP_SHL && op <= ir.OP_ASHR {
+                    // every lane shifts by the scalar amount
+                    l = ref f.newValue2(op, et, laneOf(ref f, ref ls, f.vArgs[v][0], k), f.vArgs[v][1]);
+                } else if op == ir.OP_VSHUFFLE {
+                    let s = ir.shuffleLane(f.vAuxInt[v], k);
+                    l = laneOf(ref f, ref ls, f.vArgs[v][s >> 2], s & 3);
                 } else {
                     panic("scalarize: {f.name}: v{v} {ir.opName(op)} of {ir.typeName(t)}");
                 }

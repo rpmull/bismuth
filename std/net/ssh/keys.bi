@@ -72,11 +72,14 @@ impl PublicKey {
     }
 
     // fromCrypto converts a std.crypto public key (Ed25519, P-256 or RSA).
+    // P-384 (ecdsa-sha2-nistp384) is not an SSH key type std.net.ssh
+    // implements yet.
     fn fromCrypto(view crypto.PublicKey k) : PublicKey ! SshError {
         match k {
             Ed25519(b) => PublicKey.Ed25519(b),
             P256(p) => PublicKey.EcdsaP256(p),
             Rsa(r) => PublicKey.Rsa(r),
+            P384(p) => SshError.Key("P-384 keys (ecdsa-sha2-nistp384) are not supported"),
             X25519(b) => SshError.Key("X25519 keys do not sign"),
         }
     }

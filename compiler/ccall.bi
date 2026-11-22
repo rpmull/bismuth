@@ -605,7 +605,14 @@ fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int 
                 return methodCall(ref c, call, m, inner, want);
             }
         }
-        ref c.errf(m, "{c.typeStr(recv)} has no method {name}");
+        var hint = "";
+        if name == "sortInPlace" || name == "reverseInPlace" {
+            // they change the elements: a MutSlice method
+            if stdSliceKind(c, recv) == "Slice" || findMethodQuiet(ref c, recv, "asMutSlice") >= 0 {
+                hint = " (it changes the elements: call it on a MutSlice<T>, from asMutSlice())";
+            }
+        }
+        ref c.errf(m, "{c.typeStr(recv)} has no method {name}{hint}");
         checkArgsLoose(ref c, call);
         return types.K_VOID;
     }
@@ -977,10 +984,11 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         } else if refMarked(c, call) {
             ref c.warnf(call, "{c.tr.s[fd]} does not mutate its receiver; drop the ref");
         }
-        // a Slice method taking self by value (reverseInPlace,
-        // sortInPlace) changes the elements the slice views
-        if c.tr.c[fd] == ast.M_VALUE && via.len() == 0 && sliceElem(c, c.tyOf(mx)) >= 0 {
-            cstmt.checkSliceWrite(ref c, mx, call, "call {c.tr.s[fd]} on");
+        // std's asMutSlice hands out write access to the elements: it
+        // needs a receiver that may itself be changed
+        if c.tr.s[fd] == "asMutSlice" && via.len() == 0 {
+            let md = c.modOf(fd);
+            if md >= 0 && c.mIsStd[md] { cstmt.checkMutSliceSource(ref c, mx, call); }
         }
     }
     let selfT = selfFor(cands, pick, recv);
@@ -1134,7 +1142,7 @@ fn candFits(ref checker.Checker c, int call, view Cands cands, int ci, int recv,
         let t = pre.get(x);
         if t >= 0 {
             if c.ty.hasTypeParams(pt) {
-                if !ref c.unify(pt, t, inf) && !taskArgFits(ref c, pt, x, t, inf) {
+                if !ref c.unifyArg(pt, t, inf) && !taskArgFits(ref c, pt, x, t, inf) {
                     return false;
                 }
                 continue;
@@ -1341,7 +1349,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
         if c.ty.hasTypeParams(pt0) {
             let dt = cstmt.defaultType(ref c, a, t);
-            if !ref c.unify(pt0, dt, inf) {
+            if !ref c.unifyArg(pt0, dt, inf) {
                 let sp = ref c.subst(pt0, inf);
                 ref c.errf(a, "argument of type {c.typeStr(t)} does not match parameter type {c.typeStr(sp)}");
                 okAll = false;
@@ -1364,7 +1372,7 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         let t = cexpr.check(ref c, a, w);
         if c.ty.hasTypeParams(pt0) {
             let dt = cstmt.defaultType(ref c, a, t);
-            ref c.unify(pt0, dt, inf);
+            ref c.unifyArg(pt0, dt, inf);
         }
     }
     // pass 3: lambdas
@@ -1781,16 +1789,36 @@ fn builtinStatic(ref checker.Checker c, int call, int m, int t, int want) : int 
     -1
 }
 
+// sliceElem is the element type of std's Slice<T> or MutSlice<T>, or -1.
 fn sliceElem(view checker.Checker c, int t) : int {
+    if stdSliceKind(c, t) == "" { return -1; }
+    c.ty.listAt(t, 0)
+}
+
+// readSliceElem is sliceElem for the read-only Slice<T> only.
+fn readSliceElem(view checker.Checker c, int t) : int {
+    if stdSliceKind(c, t) != "Slice" { return -1; }
+    c.ty.listAt(t, 0)
+}
+
+// stdSliceKind is "Slice" or "MutSlice" for std's slice types, else "".
+fn stdSliceKind(view checker.Checker c, int t) : str {
     if t >= 0 && c.ty.kind[t] == types.T_STRUCT {
         let si = c.ty.info[t];
         let d = c.ty.sDecl[si];
         let md = c.ty.sMod[si];
-        if d >= 0 && c.tr.s[d] == "Slice" && md >= 0 && c.mIsStd[md] && c.ty.ll[t] == 1 {
-            return c.ty.listAt(t, 0);
+        if d >= 0 && md >= 0 && c.mIsStd[md] && c.ty.ll[t] == 1 {
+            let n = c.tr.s[d];
+            if n == "Slice" || n == "MutSlice" { return n; }
         }
     }
-    -1
+    ""
+}
+
+// sliceWidens reports whether a value of type from may be used as a to: a
+// MutSlice<T> as a Slice<T> (the same pointer and count, read-only).
+fn sliceWidens(view checker.Checker c, int from, int to) : bool {
+    stdSliceKind(c, from) == "MutSlice" && stdSliceKind(c, to) == "Slice" && c.ty.listAt(from, 0) == c.ty.listAt(to, 0)
 }
 
 // ---------------- intrinsics: mem.* and core.* ----------------
@@ -1823,6 +1851,21 @@ fn isCoreIntrinsic(view str name) : bool {
         "mulWide" => true,
         "addCarry" => true,
         "subBorrow" => true,
+        "simdNative" => true,
+        "simdLoad" => true,
+        "simdStore" => true,
+        "simdAdd" => true,
+        "simdSub" => true,
+        "simdAnd" => true,
+        "simdOr" => true,
+        "simdXor" => true,
+        "simdShl" => true,
+        "simdShr" => true,
+        "simdRotl" => true,
+        "simdZipLo" => true,
+        "simdZipHi" => true,
+        "simdLo64" => true,
+        "simdHi64" => true,
         "bitcast" => true,
         "callPtr" => true,
         "static" => true,
@@ -1874,6 +1917,81 @@ fn intrPtrArg(ref checker.Checker c, int call, int i, int elem) : int {
         return types.K_VOID;
     }
     c.ty.elem[t]
+}
+
+// isSimdStruct reports whether t is a struct the core.simd* intrinsics
+// take: four u32 (or i32) fields and nothing else, 16 bytes that live in
+// one SIMD register (std.core's u32x4).
+fn isSimdStruct(ref checker.Checker c, int t) : bool {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return false; }
+    ref c.resolveStruct(t);
+    let si = c.ty.info[t];
+    if c.ty.sPoly[si] || c.ty.sLive[si] >= 0 || c.ty.sPacked[si] { return false; }
+    let fs = c.ty.structFields(t);
+    if fs.len() != 4 { return false; }
+    for f in fs {
+        let ft = c.ty.fType[f];
+        if ft != types.K_U32 && ft != types.K_I32 { return false; }
+    }
+    true
+}
+
+// simdIntrinsic checks core.simd*: lane-wise operations on 4 x 32-bit
+// SIMD structs (isSimdStruct), which the backend keeps in one vector
+// register (x86-64: SSE2) or splits into scalars (arm64).
+//
+//   core.simdNative() : bool                  the target has the SIMD unit
+//   core.simdLoad<T>(*u8 p) : T               16 bytes at p (any alignment)
+//   core.simdStore(*u8 p, T v)
+//   core.simdAdd/Sub/And/Or/Xor(T a, T b) : T
+//   core.simdShl/Shr/Rotl(T a, int n) : T     every lane by n (mod 32)
+//   core.simdZipLo/ZipHi/Lo64/Hi64(T a, T b) : T   (a0 b0 a1 b1),
+//                                             (a2 b2 a3 b3), (a0 a1 b0 b1),
+//                                             (a2 a3 b2 b3)
+fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    if name == "simdNative" {
+        intrArgs(ref c, call, mod, name, 0);
+        return types.K_BOOL;
+    }
+    if name == "simdLoad" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        var t = typeArg(ref c, call, 0);
+        if !isSimdStruct(ref c, t) {
+            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four u32 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 1) { intrPtrArg(ref c, call, 0, -1); }
+        return t;
+    }
+    if name == "simdStore" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        if intrArgs(ref c, call, mod, name, 2) {
+            intrPtrArg(ref c, call, 0, -1);
+            let x = callArg(c, call, 1);
+            let t = cexpr.check(ref c, x, -1);
+            if !isSimdStruct(ref c, t) { ref c.errf(x, "core.simdStore needs a struct of four u32 fields, got {c.typeStr(t)}"); }
+        }
+        return types.K_VOID;
+    }
+    if intrArgs(ref c, call, mod, name, 2) {
+        let x = callArg(c, call, 0);
+        let t = cexpr.check(ref c, x, -1);
+        if !isSimdStruct(ref c, t) {
+            ref c.errf(x, "core.{name} needs a struct of four u32 fields, got {c.typeStr(t)}");
+            cexpr.check(ref c, callArg(c, call, 1), -1);
+            return types.K_VOID;
+        }
+        if name == "simdShl" || name == "simdShr" || name == "simdRotl" {
+            intrIntArg(ref c, call, 1);
+        } else {
+            let y = callArg(c, call, 1);
+            cexpr.check(ref c, y, t);
+            cexpr.coerce(ref c, y, t, false);
+        }
+        return t;
+    }
+    types.K_VOID
 }
 
 fn intrIntArg(ref checker.Checker c, int call, int i) {
@@ -2211,6 +2329,7 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             ref ts.push(types.K_U64);
             return ref c.ty.mkTuple(ts);
         }
+        if name.startsWith("simd") { return simdIntrinsic(ref c, call, mod, name); }
         if name == "bitcast" {
             var t = typeArg(ref c, call, 0);
             if t < 0 {

@@ -167,8 +167,11 @@ fn noteTimer(*EpBox ep, int t, bool wakeTask) unsafe {
     }
     if wakeTask && t < core.nowNanos() + SCAN_SLICE {
         var u8 one = 0;
-        let fd = ep[0].sock.rawFd();
-        if fd >= 0 { net.c_sendto(fd, mem.addr(one), 1, net.MSG_NOSIGNAL, mem.cast<u8>(mem.addr(ep[0].wakeAddr.bytes)), ep[0].wakeAddr.len); }
+        let fd = ep[0].sock.acquireFd();
+        if fd >= 0 {
+            net.c_sendto(fd, mem.addr(one), 1, net.MSG_NOSIGNAL, mem.cast<u8>(mem.addr(ep[0].wakeAddr.bytes)), ep[0].wakeAddr.len);
+            ep[0].sock.releaseFd();
+        }
     }
 }
 
@@ -190,14 +193,15 @@ fn syncCids(*ConnBox c) unsafe {
 // sendTo sends one datagram, waiting briefly when the socket is full and
 // dropping it after that (QUIC recovers a lost datagram).
 fn sendTo(*EpBox ep, *u8 p, int n, view net.Addr to) unsafe {
-    let fd = ep[0].sock.rawFd();
+    let fd = ep[0].sock.acquireFd();
     if fd < 0 { return; }
+    defer ep[0].sock.releaseFd();
     let a = net.forFamily(to, ep[0].family);
     for attempt in 0..3 {
         let w = net.c_sendto(fd, p, n, net.MSG_NOSIGNAL, mem.cast<u8>(mem.addr(a.bytes)), a.len);
         if w >= 0 { return; }
         if !net.errWouldBlock(net.sockErr()) { return; }
-        let r = net.waitFd(fd, true, 10000000);
+        let r = ep[0].sock.waitFd(fd, true, 10000000);
         if r.isErr() { return; }
     }
 }
@@ -296,11 +300,13 @@ fn hexOf(view List<u8> b) : str {
 async fn drive(*EpBox ep) unsafe {
     let buf = core.malloc(65536);
     defer core.free(buf);
+    // its own handle: the socket outlives the endpoint while this ends
+    let sock = ep[0].sock.clone();
     loop {
         if core.taskCancelled() || ep[0].closed { return; }
         let now = core.nowNanos();
         if now >= core.atomicLoad(mem.addr(ep[0].nextScan)) { scan(ep, now); }
-        let fd = ep[0].sock.rawFd();
+        let fd = sock.acquireFd();
         if fd < 0 { return; }
         var got = 0;
         while got < MAX_BATCH {
@@ -317,9 +323,14 @@ async fn drive(*EpBox ep) unsafe {
             let from = net.addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true);
             dispatch(ep, buf, n, from);
         }
-        if got > 0 { continue; }
+        if got > 0 {
+            sock.releaseFd();
+            continue;
+        }
         let wait = max(0, min(core.atomicLoad(mem.addr(ep[0].nextScan)) - core.nowNanos(), SCAN_SLICE));
-        match net.waitFd(fd, false, max(wait, 1000)) {
+        let r = sock.waitFd(fd, false, max(wait, 1000));
+        sock.releaseFd();
+        match r {
             Ok(v) => {},
             Err(e) => match e {
                 Timeout => {},

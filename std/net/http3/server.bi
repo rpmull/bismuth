@@ -164,7 +164,8 @@ fn serveRequest(Server srv, *Box b, ref Reader r, int firstType) : void ! H3Erro
         method: p.method, url: p.path, headers: h, version: "HTTP/3", remote: b[0].qc.remoteAddr().str(),
     };
     let q = p.path.find("?");
-    req.path = http.urlDecode(q == null ? p.path : p.path.sub(0, q));
+    req.rawPath = q == null ? p.path : p.path.sub(0, q);
+    req.path = http.urlDecode(req.rawPath);
     req.query = q == null ? "" : p.path.sub(q + 1, p.path.len);
     if p.authority != "" && !req.headers.has("host") { ref req.headers.add("host", p.authority); }
     var sr = ServerRequest { head: req, b: b, r: r, protocol: p.protocol };

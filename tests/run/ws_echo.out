@@ -16,5 +16,10 @@ Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 pong [138, 1, 112]
 reassembled: [129, 16] echo: fragmented
 close reply [136, 2, 3, 232]; server saw WsError.Closed(1000, "")
+Message.Text("hosts 1 echo.test")
+Message.Text("echo: x"), pong beat
+after close: Message.Text("echo: late")
+then: WsError.Closed(1000, ""); server saw WsError.Closed(1000, "done")
+receiving task: 3 messages, then WsError.Closed(1000, ""); server saw WsError.Closed(1000, "loop done")
 plain page: WsError.Handshake("the server answered 200 OK")
 wrong scheme: WsError.Handshake("not a ws:// or wss:// URL: http://127.0.0.1:1/echo")

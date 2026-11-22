@@ -1007,7 +1007,9 @@ fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<b
 // xs[a..b], or another such slice) points into the list's buffer, which
 // growing, shrinking or replacing the list frees. Using the slice after
 // such a change, changing the list in a loop that uses the slice, and
-// returning a slice of a local list are errors.
+// returning a slice of a local list are errors. The same holds for a
+// MutSlice (xs.asMutSlice()), the writable kind, which is only taken from
+// a list that may itself be changed; a Slice is read-only.
 
 // slicedList finds the List place that slice expression e views, or -1.
 fn slicedList(view checker.Checker c, int e0, int depth) : int {
@@ -1046,6 +1048,7 @@ fn fixedPlace(view checker.Checker c, int e0) : str {
     let k = c.tr.kind[e];
     if k == ast.N_INDEX {
         if c.nStr[e] == "ptr" { return ""; }
+        if ccall.readSliceElem(c, c.tyOf(c.tr.a[e])) >= 0 { return "{pathName(c, c.tr.a[e])} is a read-only Slice"; }
         return fixedPlace(c, c.tr.a[e]);
     }
     if k == ast.N_FIELD {
@@ -1066,19 +1069,23 @@ fn fixedPlace(view checker.Checker c, int e0) : str {
     "{n} is a let binding"
 }
 
-// checkSliceWrite reports changing the elements that slice expression se
-// views (at node p; what is the change, as "assign to an element of"),
-// when se is a slice of a List place that may not be changed: through a
-// slice of a view parameter or a let binding, no more may be changed than
-// through the list itself.
-fn checkSliceWrite(ref checker.Checker c, int se, int p, str what) {
-    let x = slicedList(c, se, 0);
-    if x < 0 { return; }
+// checkMutSliceSource reports xs.asMutSlice() (at call; x is xs) when xs
+// may not be changed: a MutSlice writes the elements, so it is taken only
+// from a list that could be written itself (a var, a ref or value
+// parameter), not from a view parameter, a let binding, a loop or match
+// binding or a field through view self.
+fn checkMutSliceSource(ref checker.Checker c, int x, int call) {
     let why = fixedPlace(c, x);
     if why == "" { return; }
+    ref c.errf(call, "cannot take a MutSlice of {pathName(c, cnarrow.unparen(c, x))}: {why}; read it through asSlice(), or change a copy (toList())");
+}
+
+// readOnlySlice reports writing (what: "assign to an element of", ...)
+// through slice expression se, a Slice<T>, which is read-only.
+fn readOnlySlice(ref checker.Checker c, int se, int p, str what) {
     let e = cnarrow.unparen(c, se);
-    let nm = if c.tr.kind[e] == ast.N_NAME { c.tr.s[e] } else { "a slice of {pathName(c, x)}" };
-    ref c.errf(p, "cannot {what} {nm}: it views the elements of {pathName(c, x)}, and {why}; change a copy (toList()) instead");
+    let nm = if isPlaceExpr(c, e) { pathName(c, e) } else { "a Slice" };
+    ref c.errf(p, "cannot {what} {nm}: Slice<{c.typeStr(ccall.readSliceElem(c, c.tyOf(se)))}> is read-only; write through a MutSlice<T> (asMutSlice() on a list that may change)");
 }
 
 // trackSlice remembers that local s views the elements of List place x.
@@ -1333,11 +1340,13 @@ fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
         let approved = checkParWrite(ref c, e, p);
         let saved = stateGet(c, "cstmt:parApproved");
         if approved { stateSet(ref c, "cstmt:parApproved", 1); }
-        // a Slice is a view handle: writing elements needs a mutable
-        // binding, as for any other indexed place, and a list it views
-        // that may be changed
-        checkMutablePlace(ref c, c.tr.a[e], p, what);
-        if ccall.sliceElem(c, c.tyOf(c.tr.a[e])) >= 0 { checkSliceWrite(ref c, c.tr.a[e], p, "{what} an element of"); }
+        // a Slice is read-only; a MutSlice is a view handle: writing
+        // elements needs a mutable binding, as for any other indexed place
+        if ccall.readSliceElem(c, c.tyOf(c.tr.a[e])) >= 0 {
+            readOnlySlice(ref c, c.tr.a[e], p, "{what} an element of");
+        } else {
+            checkMutablePlace(ref c, c.tr.a[e], p, what);
+        }
         if approved { stateSet(ref c, "cstmt:parApproved", saved); }
         return;
     }
@@ -1779,8 +1788,11 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
             c.nInst2[v] = slotF;
             setIter(ref c, v, x, i, HOW_INDEX, c.ty.elem[r]);
             if isRef {
-                checkMutablePlace(ref c, x, x, "iterate by ref over");
-                if ccall.sliceElem(c, t) >= 0 { checkSliceWrite(ref c, x, x, "iterate by ref over"); }
+                if ccall.readSliceElem(c, t) >= 0 {
+                    readOnlySlice(ref c, x, x, "iterate by ref over");
+                } else {
+                    checkMutablePlace(ref c, x, x, "iterate by ref over");
+                }
                 noteChange(ref c, x, -1, -1);
             }
             return;
