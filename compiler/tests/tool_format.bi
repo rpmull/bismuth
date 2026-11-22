@@ -117,6 +117,13 @@ fn TestMatchAndOneLine(ref t.T tt) {
     if !got4.ok || got4.out != want4 { ref tt.errorf("wrapped declarations, got:\n{got4.out}\nwant:\n{want4}"); }
     let again4 = srcfmt.source(want4);
     if !again4.ok || again4.out != want4 { ref tt.errorf("wrapped declarations not idempotent:\n{again4.out}"); }
+    // a statement that starts with an enum variant (`.other`, `.Ok(v)`)
+    // after a finished statement or a block's brace is not a method chain;
+    // a leading . after an unfinished expression still is
+    let in5 = "fn k(int m) : Kind \{\nif m == 1 \{ return .file; \}\n.other\n\}\nfn w(int n) : str ! str \{\n.Ok(\"x\")\n\}\nfn c() : int \{\nlet n = xs\n.len();\nn;\n.A\n\}\n";
+    let want5 = "fn k(int m) : Kind \{\n    if m == 1 \{ return .file; \}\n    .other\n\}\nfn w(int n) : str ! str \{\n    .Ok(\"x\")\n\}\nfn c() : int \{\n    let n = xs\n        .len();\n    n;\n    .A\n\}\n";
+    let got5 = srcfmt.source(in5);
+    if !got5.ok || got5.out != want5 { ref tt.errorf("leading enum variants, got:\n{got5.out}\nwant:\n{want5}"); }
 }
 
 fn TestTabsAndCRLF(ref t.T tt) {
