@@ -180,7 +180,7 @@ fn schedStart() unsafe {
     s[0].idle = syncNew();
     s[0].mon = syncNew();
     s[0].workers = mem.cast<int>(calloc(RT_MAXW, 8));
-    s[0].target = cpuCount();
+    s[0].target = workerCount();
     if s[0].target > RT_MAXW / 2 { s[0].target = RT_MAXW / 2; }
     s[0].tCap = 64;
     s[0].tWhen = mem.cast<int>(calloc(64, 8));

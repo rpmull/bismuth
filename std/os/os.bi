@@ -59,3 +59,12 @@ fn pid() : int { sysPid() }
 fn hostname() : str { sysHostname() }
 
 fn cpuCount() : int { core.cpuCount() }
+
+// setWorkers sets how many worker threads the task scheduler (spawn,
+// await) and the parallel-for pool each start, instead of one per core
+// (the BISMUTH_WORKERS environment variable does the same). Call it
+// before the first spawn, await or parallel for; false when n < 1 or they
+// have already started. Blocked tasks still get threads of their own
+// beyond this count. Each worker keeps its own allocator heap, so a mostly
+// idle server uses less memory with fewer.
+fn setWorkers(int n) : bool { unsafe { core.setWorkers(n) } }
