@@ -281,6 +281,15 @@ struct Checker {
     // errors would only be about the types left incomplete there
     int checkingFi;
     util.IntMap quietFis;
+    // error recovery: pz is set while the expression being checked has a
+    // part that already failed (an error reported there, or a local left
+    // void by one), and pzDepth counts the cexpr.check frames open; errors
+    // about such an expression are follow-on noise and are not reported
+    bool pz = false;
+    int pzDepth = 0;
+    // > 0 while checking the arguments of a call that already failed
+    // (ccall.checkArgsLoose): a lambda there has nothing to infer from
+    int looseArgs = 0;
     // typeDepth's results by type
     util.IntMap tyDepth;
     // typeSize's results by type
@@ -451,6 +460,7 @@ impl Checker {
 
     fn diag(ref self, int node, str msg, bool warn) {
         if self.checkingFi >= 0 && self.quietFis.get(self.checkingFi) >= 0 { return; }
+        if self.pz && self.pzDepth > 0 { return; }
         var file = "";
         var line = 0;
         var col = 0;

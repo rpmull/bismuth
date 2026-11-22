@@ -30,8 +30,18 @@ const NF_AWAITDIRECT = 4096;
 fn check(ref checker.Checker c, int e, int want) : int {
     if e >= c.nT.len() { ref c.grow(); }
     if c.nT[e] >= 0 { return c.nT[e]; }
+    // pz: whether a part of e failed (see Checker.pz); the parent's own
+    // errors about e are then not reported
+    let outer = c.pz;
+    let errs = c.errors;
+    c.pz = false;
+    c.pzDepth += 1;
     var t = check1(ref c, e, want);
+    c.pzDepth -= 1;
     if t < 0 { t = types.K_VOID; }
+    // void after an error, or a local only an earlier error left void
+    let failed = t == types.K_VOID && (c.errors > errs || (c.errors > 0 && c.tr.kind[e] == ast.N_NAME));
+    c.pz = outer || c.pz || failed;
     ref c.setTy(e, t);
     t
 }
@@ -2273,7 +2283,10 @@ fn checkLambda(ref checker.Checker c, int l, int want) : int {
                 mode = c.ty.listAt(want, 2 * i);
             }
         } else {
-            ref c.errf(p, "cannot infer the type of lambda parameter {pname}; write it: (T {pname}) => ...");
+            // in the arguments of a call that failed, the call's error is the one to see
+            if c.looseArgs == 0 {
+                ref c.errf(p, "cannot infer the type of lambda parameter {pname}; write it: (T {pname}) => ...");
+            }
             pt = types.K_VOID;
         }
         if want >= 0 && i < wn && c.ty.listAt(want, 2 * i) != mode && c.tr.a[p] >= 0 {

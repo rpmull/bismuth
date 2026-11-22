@@ -116,6 +116,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestAnalyzeErrorPrograms");
     ref s.add("TestMemberCompletions");
     ref s.add("TestCopyHintSpawned");
+    ref s.add("TestNoFollowOnErrors");
     ref s.add("TestCTypeSizesPerTarget");
     ref s.add("TestBindgenTypeSizesPerTarget");
     ref s.add("TestLibFilePerTarget");
@@ -217,6 +218,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestAnalyzeErrorPrograms" => comp_analysis.TestAnalyzeErrorPrograms(ref tt),
         "TestMemberCompletions" => comp_analysis.TestMemberCompletions(ref tt),
         "TestCopyHintSpawned" => comp_analysis.TestCopyHintSpawned(ref tt),
+        "TestNoFollowOnErrors" => comp_analysis.TestNoFollowOnErrors(ref tt),
         "TestCTypeSizesPerTarget" => comp_cinterop.TestCTypeSizesPerTarget(ref tt),
         "TestBindgenTypeSizesPerTarget" => comp_cinterop.TestBindgenTypeSizesPerTarget(ref tt),
         "TestLibFilePerTarget" => comp_cinterop.TestLibFilePerTarget(ref tt),

@@ -249,6 +249,17 @@ fn narrow(ref checker.Checker c, int sym) {
 }
 
 fn checkStmt(ref checker.Checker c, int s) : bool {
+    // a failed part of an earlier statement quiets nothing in this one
+    let outer = c.pz;
+    c.pz = false;
+    c.pzDepth += 1;
+    let stops = checkStmt1(ref c, s);
+    c.pzDepth -= 1;
+    c.pz = outer;
+    stops
+}
+
+fn checkStmt1(ref checker.Checker c, int s) : bool {
     let k = c.tr.kind[s];
     if k == ast.N_LET {
         checkLet(ref c, s);
