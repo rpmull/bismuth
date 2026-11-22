@@ -759,6 +759,10 @@ fn jsdoc(ref StrBuf b, view str doc, view str indent) {
 // docOf is the // comment directly above a declaration, field or variant
 // (above its attributes, when they have lines of their own). One that
 // shares its line with what comes before it ({ a, b }) has none.
+fn attrOnlyLine(view str t) : bool {
+    t.startsWith("@") && !t.endsWith(";") && !t.endsWith(",") && !t.endsWith("{") && !t.endsWith("}")
+}
+
 fn docOf(view checker.Checker c, int node) : str {
     if node < 0 { return ""; }
     let p = c.tr.pos[node];
@@ -778,7 +782,10 @@ fn docOf(view checker.Checker c, int node) : str {
         if ch == 123 || ch == 44 || ch == 59 || ch == 125 { return ""; }
         j += 1;
     }
-    while line > 1 && checker.trimSpace(lineText(c, f, line - 1)).startsWith("@") { line -= 1; }
+    // climb over lines holding only attributes; a line that starts with an
+    // attribute and ends a declaration (@serde(skipIfNull) str? a = null;)
+    // is the field before, whose comment is not this one's (#255)
+    while line > 1 && attrOnlyLine(checker.trimSpace(lineText(c, f, line - 1))) { line -= 1; }
     var out = List<str>();
     var n = line - 1;
     while n >= 1 {
