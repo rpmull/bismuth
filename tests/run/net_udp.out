@@ -5,6 +5,7 @@ reply [22, 21, 20] from b true 127.0.0.1
 pong Ok(3)
 nothing more: NetError.Timeout
 to itself: 8000 bytes
+into: 8000 bytes then [7, 8, 9] from a true, one buffer true
 local 127.0.0.1 v6 false
 closed send: true
 [::1]:80 -> [::1]:80 ip ::1 port 80 v6 true

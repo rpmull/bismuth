@@ -127,6 +127,10 @@ impl<T> List<T> {
     }
 
     fn clear(ref self) unsafe {
+        if !mem.needsDrop<T>() {
+            self.count = 0;
+            return;
+        }
         var i = 0;
         while i < self.count {
             mem.drop(self.data, i);

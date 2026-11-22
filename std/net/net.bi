@@ -1665,6 +1665,40 @@ impl UdpSocket {
         }
     }
 
+    // recvInto waits for the next datagram, at most timeout (0.s: forever),
+    // puts it in buf in place of what buf held and returns its sender. buf's
+    // storage is reused (it grows once to 64 KiB, the largest datagram), so
+    // a loop that keeps one buf allocates nothing per datagram, where
+    // recvFrom returns a new list each time.
+    async fn recvInto(view self, ref List<u8> buf, Duration timeout = 0.s) : Addr ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        if buf.capacity() < DGRAM_MAX { ref buf.reserve(DGRAM_MAX - buf.len); }
+        let p = buf.asSlice().data();
+        let cap = buf.capacity();
+        loop {
+            var raw = emptyAddr();
+            raw.len = 128;
+            let seq = boxSeq(self.b, fd, false);
+            let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
+            let err = sockErr();
+            if n >= 0 {
+                // the list now holds the n bytes received over its own storage
+                mem.write(mem.addr(buf), 0, List<u8>.fromRaw(p, n, cap));
+                return addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true);
+            }
+            if !errWouldBlock(err) {
+                // Windows reports an ICMP port unreachable for an earlier
+                // sendTo as WSAECONNRESET here; that datagram is gone, wait on
+                if err == 10054 { continue; }
+                if boxFd(self.b) < 0 { return NetError.Closed; }
+                return NetError.Io("recvfrom failed");
+            }
+            boxWaitSeq(self.b, fd, false, seq, timeoutNs(timeout))?;
+        }
+    }
+
     // recvBatch waits, at most timeout (0.s: forever), for datagrams and
     // fills b with as many as are waiting, up to its capacity, in place of
     // what it held; it returns how many (at least one). See Datagrams.
