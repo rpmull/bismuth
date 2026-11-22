@@ -85,7 +85,16 @@ function Check-Installed {
   if (-not $run -or -not $run.Contains("$bin\bic.exe")) { Bad "Run with bic: $run" }
   $icon = Get-Value "$hk\Classes\Bismuth.Source\DefaultIcon" ''
   if (-not $icon -or -not (Test-Path -LiteralPath $icon)) { Bad "DefaultIcon: $icon" }
+  # the package's third_party, beside bin, where the installed bic looks
+  $tp = "$bismuth\third_party"
+  $want = @(Get-ChildItem -LiteralPath $pkgtp -Recurse -File | ForEach-Object { $_.FullName.Substring($pkgtp.Length) + ' ' + $_.Length })
+  $got = @(Get-ChildItem -LiteralPath $tp -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($tp.Length) + ' ' + $_.Length })
+  if (Compare-Object $want $got) { Bad "$tp differs from the package's third_party" }
 }
+
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$work\pkg"
+$pkgtp = "$work\pkg\$pkg\third_party"
+if (-not (Test-Path -LiteralPath "$pkgtp\sqlite\sqlite3.c")) { throw "$pkg has no third_party\sqlite\sqlite3.c" }
 
 try {
   Step 'first install with install.ps1'
@@ -97,7 +106,8 @@ try {
   $hash = (Get-FileHash -LiteralPath "$bin\bic.exe").Hash
 
   Step 'reinstall from the unpacked package'
-  Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$work\pkg"
+  # a file the package doesn't have goes with the update
+  Set-Content -LiteralPath "$bismuth\third_party\stale" -Value stale
   Bic "$work\pkg\$pkg\bic.exe" install
   Check-Installed
 

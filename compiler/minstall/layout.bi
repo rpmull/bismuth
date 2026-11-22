@@ -195,6 +195,12 @@ fn exe(view Layout l, view str tool) : str {
     "{tool}"
 }
 
+// thirdParty is where install puts the package's third_party/ (the C
+// sources of the libraries bic builds itself, which cbuild.bi looks for):
+// ~/.local/share/bismuth/third_party, PREFIX/share/bismuth/third_party,
+// or third_party in the Bismuth directory on Windows (beside bin).
+fn thirdParty(view Layout l) : str { fpath.join(l.state, "third_party") }
+
 // tools are installed in this order; bic must be first (it's the one that
 // is always there).
 fn tools() : List<str> {

@@ -344,8 +344,11 @@ in.
 
 The sources are looked for in `$BIC_THIRD_PARTY`, then `third_party/`
 beside the bic executable or one directory up (a package, or bic built in
-a checkout), beside `$BIC_STD`, and in the program's directory and its
-parents (a project that vendors them).
+a checkout), where `bic install` puts the package's copy
+(`~/.local/share/bismuth/third_party`, `/usr/local/share/bismuth/third_party`
+with `--system`, `PREFIX/share/bismuth/third_party` with `--prefix`, and
+`third_party` beside `bin` on Windows), beside `$BIC_STD`, and in the
+program's directory and its parents (a project that vendors them).
 
 | Recipe | Sources | Flags |
 |---|---|---|
@@ -385,5 +388,3 @@ Next:
   `libsqlite3.dylib`.
 - **Thread-local variables and static constructors**, for C++ libraries
   that need them (`.init_array` as `DT_INIT_ARRAY`, `PT_TLS`).
-- **`bic install`** copying `third_party/` (a package carries it; an
-  installed bic needs `BIC_THIRD_PARTY` for now).

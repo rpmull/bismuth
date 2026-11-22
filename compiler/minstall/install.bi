@@ -64,6 +64,21 @@ fn install(ref layout.Options o) : str {
             layout.say(ref o, "{t} {o.version} is up to date in {layout.tilde(l, l.bin)}\n");
         }
     }
+    // the package's third_party/, beside its bic: what a bundled library
+    // (sqlite's useBundled(), std.media.h264) is compiled from
+    let tpFrom = fpath.join(fpath.dir(src), "third_party");
+    var tpi = osys.newInfo();
+    if osys.stat(tpFrom, ref tpi) == "" && osys.isDir(tpi) {
+        let tpTo = layout.thirdParty(l);
+        var te = "";
+        let what = files.placeTree(tpFrom, tpTo, ref te);
+        if te != "" { return "installing third_party: {te}"; }
+        if what == files.PLACED_NEW {
+            layout.say(ref o, "installed third_party (the bundled C libraries' sources) in {layout.tilde(l, tpTo)}\n");
+        } else if what == files.PLACED_UPDATED {
+            layout.say(ref o, "updated third_party in {layout.tilde(l, tpTo)}\n");
+        }
+    }
     let m = files.Manifest { version: o.version, bin: l.bin, tools: installed, toolsNull: installed.len() == 0, installed: files.nowRFC3339() };
     err = files.writeManifest(l, m);
     if err != "" { return err; }
@@ -106,6 +121,16 @@ fn uninstall(ref layout.Options o) : str {
         }
     }
     files.cleanAside(l.bin);
+    let tp = layout.thirdParty(l);
+    files.cleanTreeAside(tp);
+    if osys.exists(tp) {
+        let te = osys.removeAll(tp);
+        if te != "" {
+            ref errs.push(te);
+        } else {
+            layout.say(ref o, "removed {layout.tilde(l, tp)}\n");
+        }
+    }
     if !o.noModifyPath {
         let re = removeFromPath(ref o, l);
         if re != "" { ref errs.push(re); }

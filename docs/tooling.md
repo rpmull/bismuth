@@ -51,6 +51,13 @@ directory (every release package has both), into the bin directory:
 | macOS | `~/.local/bin` | `/usr/local/bin` |
 | Windows | `%LOCALAPPDATA%\Programs\Bismuth\bin` | `%ProgramFiles%\Bismuth\bin` |
 
+The package's `third_party/` (the C sources of the libraries bic builds
+itself, such as SQLite for `sqlite.useBundled()`) goes into
+`~/.local/share/bismuth/third_party` (`/usr/local/share/bismuth/third_party`
+with `--system`, `DIR/share/bismuth/third_party` with `--prefix`;
+`third_party` beside `bin` on Windows), where the installed bic finds it;
+`bic uninstall` removes it.
+
 `--prefix DIR` installs into `DIR/bin` instead. The per-user install needs
 no root or administrator rights. `~/.local/bin` is the XDG location that
 systemd's file hierarchy, pipx and many distributions already put on PATH;
