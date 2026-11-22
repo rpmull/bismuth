@@ -43,11 +43,11 @@ struct GeCached {
     Fe t2d;
 }
 
-fn edD() : Fe { Fe { v0: 56195235, v1: 13857412, v2: 51736253, v3: 6949390, v4: 114729, v5: 24766616, v6: 60832955, v7: 30306712, v8: 48412415, v9: 21499315 } }
+fn edD() : Fe { Fe { v0: 0x34dca135978a3, v1: 0x1a8283b156ebd, v2: 0x5e7a26001c029, v3: 0x739c663a03cbb, v4: 0x52036cee2b6ff } }
 
-fn edD2() : Fe { Fe { v0: 45281625, v1: 27714825, v2: 36363642, v3: 13898781, v4: 229458, v5: 15978800, v6: 54557047, v7: 27058993, v8: 29715967, v9: 9444199 } }
+fn edD2() : Fe { Fe { v0: 0x69b9426b2f159, v1: 0x35050762add7a, v2: 0x3cf44c0038052, v3: 0x6738cc7407977, v4: 0x2406d9dc56dff } }
 
-fn edSqrtM1() : Fe { Fe { v0: 34513072, v1: 25610706, v2: 9377949, v3: 3500415, v4: 12389472, v5: 33281959, v6: 41962654, v7: 31548777, v8: 326685, v9: 11406482 } }
+fn edSqrtM1() : Fe { Fe { v0: 0x61b274a0ea0b0, v1: 0xd5a5fc8f189d, v2: 0x7ef5e9cbd0c60, v3: 0x78595a6804c9e, v4: 0x2b8324804fc1d } }
 
 fn geIdentity() : GeP3 { GeP3 { x: feZero(), y: feOne(), z: feOne(), t: feZero() } }
 
@@ -266,12 +266,12 @@ fn geIsSmallOrder(view GeP3 p) : bool {
 fn scModulus() : Modulus {
     Modulus {
         m: u256Of(0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0, 0, 0, 0x10000000),
-        m0inv: 0x12547e1b,
-        r2: u256Of(0x449c0f01, 0xa40611e3, 0x68859347, 0xd00e1ba7, 0x17f5be65, 0xceec73d2, 0x7c309a3d, 0x399411b),
+        m0inv: 0x51da312547e1b,
+        r2: u256Of(0xe952d13b, 0x69f9d265, 0x3c715bea, 0x687604d6, 0xf5be65cb, 0xec73d217, 0x309a3dce, 0x9411b7c),
     }
 }
 
-fn scR3() : U256 { u256Of(0x7b83a2db, 0x2a9e4968, 0xaef7f3ec, 0x278324e6, 0x4ec5b65, 0x8065dc6c, 0x3599cec7, 0xe530b77) }
+fn scR3() : U256 { u256Of(0x5bbc47ff, 0xd5d6c1e6, 0x3074a06d, 0xd7af6287, 0xec5b6514, 0x65dc6c04, 0x99cec780, 0x30b7735) }
 
 // scReduce64 is the 64-byte little-endian value at p mod L.
 fn scReduce64(*u8 p) : U256 unsafe {
