@@ -77,6 +77,18 @@ fn osPwrite(int fd, *u8 p, int n, int off) : int unsafe {
     put
 }
 
+// osAppend writes n bytes at the end of a file opened with _O_APPEND
+// (the C runtime seeks there before each write).
+fn osAppend(int fd, *u8 p, int n) : int unsafe {
+    var put = 0;
+    while put < n {
+        let r = sysWrite(i32.wrap(fd), mem.offset(p, put), u32.wrap(n - put));
+        if r <= 0 { return -1; }
+        put += int(r);
+    }
+    put
+}
+
 fn osRemove(view str path) : bool unsafe { sysUnlink(path.cstr()) == 0 }
 fn osMkdir(view str path, int mode) : bool unsafe { sysMkdir(path.cstr()) == 0 }
 fn osRmdir(view str path) : bool unsafe { sysRmdir(path.cstr()) == 0 }

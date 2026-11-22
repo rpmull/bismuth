@@ -26,6 +26,7 @@ struct Slot {
     int fd = -1;
     *u8 dir;
     str path = "";           // the real path (a directory's, for its entries' stat)
+    bool append = false;     // opened with APPEND: writes go to the end, whatever their offset
 }
 
 struct Srv {
@@ -234,7 +235,7 @@ fn srvDispatch(ref Srv s, view List<u8> m, int id) : ssh.Writer ! ssh.SshError u
         let real = realOf(s, path);
         let fd = osOpen(real, flags, mode);
         if fd < 0 { return errnoReply(id); }
-        return handleReply(id, newHandle(ref s, Slot { kind: SLOT_FILE, fd: fd, dir: mem.null<u8>(), path: real }));
+        return handleReply(id, newHandle(ref s, Slot { kind: SLOT_FILE, fd: fd, dir: mem.null<u8>(), path: real, append: (flags & APPEND) != 0 }));
     }
     if t == FXP_CLOSE {
         let h = ref r.string()?;
@@ -269,7 +270,10 @@ fn srvDispatch(ref Srv s, view List<u8> m, int id) : ssh.Writer ! ssh.SshError u
         let i = handleOf(s, h, SLOT_FILE);
         if i < 0 { return status(id, FAILURE, "bad handle"); }
         if ro { return status(id, PERMISSION_DENIED, ""); }
-        if osPwrite(s.slots[i].fd, p, n, off) != n { return errnoReply(id); }
+        // an append handle's offset is ignored, as OpenSSH does: Linux's
+        // pwrite appends to an O_APPEND file anyway, macOS's writes at it
+        let put = s.slots[i].append ? osAppend(s.slots[i].fd, p, n) : osPwrite(s.slots[i].fd, p, n, off);
+        if put != n { return errnoReply(id); }
         return status(id, OK, "");
     }
     if t == FXP_STAT || t == FXP_LSTAT {

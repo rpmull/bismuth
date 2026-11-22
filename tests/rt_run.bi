@@ -1,7 +1,8 @@
 // rt_run: the language's own tests (a port of tests/bismuth_test.go):
 //
 //   tests/run/*.bi     programs whose output must match the .out file
-//                      (name_windows.bi and the like run on that OS only)
+//                      (name_windows.bi and the like run on that OS only;
+//                      name.<os>.out replaces name.out on that OS)
 //   tests/errors/*.bi  programs that must fail with the "// error:" text
 //
 // Programs run natively, or with BIC_INTERP=1 through the IR interpreter
@@ -33,7 +34,8 @@ fn testRun(ref rt.Ctx c, ref rt.T t) {
 }
 
 fn runProgram(ref rt.Ctx c, ref rt.T t, str f) {
-    let want = rt.readText("{rt.trimSuffix(f, ".bi")}.out");
+    // name.<os>.out, where the output differs on this OS
+    let want = rt.readText("{rt.trimSuffix(f, ".bi")}.{c.goos}.out") ?? rt.readText("{rt.trimSuffix(f, ".bi")}.out");
     if want == null {
         ref t.skip("no .out file");
         return;
