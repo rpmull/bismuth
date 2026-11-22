@@ -47,7 +47,7 @@ part of the name is what the code uses, or `as` picks another
 | Namespace | Contents |
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()` |
-| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
@@ -2082,17 +2082,32 @@ stdout and stderr together (poll on Linux and macOS, a thread per pipe on
 Windows), so a child that writes a lot to both never waits on a full pipe.
 `readStdout` and `readStderr` read what has arrived, for streaming;
 reading one pipe to its end while the child fills the other can wait
-forever, which is what `output` is for. `wait` closes stdin first.
-Starting a child that inherits stdout or stderr flushes this program's
-stdout, so their lines come out in order.
+forever, which is what `output` is for. `pollStdout(ms)` and
+`pollStderr(ms)` wait at most that many milliseconds (negative: no limit)
+for something to read and report whether there is, so one task can read
+with a timeout. `wait` closes stdin first; a write another task has in
+flight is not cut short (stdin is closed when it ends), and writes after
+that fail with `NotPiped`. Starting a child that inherits stdout or stderr
+flushes this program's stdout, so their lines come out in order.
 
 `Options.env` changes the child's environment in order: `setEnv(name,
 value)`, `removeEnv(name)`, and `clearEnv: true` to start from nothing.
 `cwd` sets its working directory. On Windows, names compare without case.
 
+`newSession: true` starts the child in a session of its own (setsid) with
+no controlling terminal, and `newProcessGroup: true` in a process group of
+its own (setpgid), so a terminal's Ctrl+C or hangup doesn't reach it; on
+Windows either is `CREATE_NEW_PROCESS_GROUP`. `creationFlags` adds Windows
+`CreateProcess` flags (`process.CREATE_NO_WINDOW`, so the child of a
+service or a tray program opens no console window, `DETACHED_PROCESS`,
+`CREATE_NEW_CONSOLE`, `CREATE_NEW_PROCESS_GROUP`) and is ignored
+elsewhere.
+
 `ExitStatus` has the exit `code`, or on Linux and macOS the `signal` that
 ended the process (`code` is then null); `kill()` sends SIGKILL there and
-calls `TerminateProcess` with exit code 1 on Windows. A `Child` is a
+calls `TerminateProcess` with exit code 1 on Windows. `terminate()` sends
+SIGTERM, which the child may catch to clean up; Windows has no such
+request every program takes, so there it ends the child as `kill` does. A `Child` is a
 handle: copies share the process, and when the last goes away its pipes
 are closed. The process is not killed then; one never waited for is
 reaped if it has already ended.

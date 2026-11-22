@@ -23,6 +23,7 @@
 @cname("access") extern c fn c_access(*u8 path, i32 mode) : i32;
 @cname("strerror") extern c fn c_strerror(i32 e) : *u8;
 
+const POSIX_SPAWN_SETPGROUP = 2;
 const POSIX_SPAWN_SETSIGDEF = 4;
 const POSIX_SPAWN_SETSIGMASK = 8;
 const O_RDWR = 2;
@@ -31,6 +32,7 @@ const EPIPE = 32;
 const ENOENT = 2;
 const EACCES = 13;
 const SIGKILL = 9;
+const SIGTERM = 15;
 const SIGPIPE = 13;
 const WNOHANG = 1;
 const POLLIN = 1;
@@ -113,7 +115,16 @@ fn sysSpawn(view List<str> argv, view Options opts) : Proc ! ProcessError unsafe
     c_attrSetSigmask(attr, set);
     c_sigaddset(set, SIGPIPE);
     c_attrSetSigdefault(attr, set);
-    c_attrSetFlags(attr, i16.wrap(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | SPAWN_FLAGS));
+    // a new session makes the child the leader of a new process group too
+    // (and setpgid would then fail); the attributes' process group is 0,
+    // the child's own pid
+    var group = 0;
+    if opts.newSession {
+        group = POSIX_SPAWN_SETSID;
+    } else if opts.newProcessGroup {
+        group = POSIX_SPAWN_SETPGROUP;
+    }
+    c_attrSetFlags(attr, i16.wrap(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | SPAWN_FLAGS | group));
 
     var List<int> childEnds = [];
     let r = spawnWith(argv, opts, ref c, fa, attr, ref childEnds);
@@ -218,10 +229,30 @@ fn sysWait(*Proc c, bool block) : ExitStatus? ! ProcessError unsafe {
     }
 }
 
-fn sysKill(*Proc c) : void ! ProcessError unsafe {
-    if c_kill(i32.wrap(c[0].id), SIGKILL) != 0 {
+fn sysKill(*Proc c) : void ! ProcessError unsafe { signalChild(c, SIGKILL) }
+
+fn sysTerminate(*Proc c) : void ! ProcessError unsafe { signalChild(c, SIGTERM) }
+
+fn signalChild(*Proc c, i32 sig) : void ! ProcessError unsafe {
+    if c_kill(i32.wrap(c[0].id), sig) != 0 {
         let e = errno();
         if e != 3 { return ProcessError.Io("kill: {errText(e)}"); } // ESRCH: gone already
+    }
+}
+
+// sysPoll waits at most ms milliseconds (negative: no limit) for h to be
+// readable or at its end: 1 when it is, 0 when the time ran out, -1 on an
+// error.
+fn sysPoll(int h, int ms) : int unsafe {
+    var [1]u64 pfd;
+    let fds = mem.cast<u8>(mem.addr(pfd));
+    let p = pollAt(fds, 0);
+    p[0] = i32.wrap(h);
+    p[1] = POLLIN;
+    loop {
+        let r = c_poll(fds, 1, i32.wrap(ms < 0 ? -1 : ms));
+        if r >= 0 { return r > 0 ? 1 : 0; }
+        if errno() != EINTR { return -1; }
     }
 }
 
@@ -244,12 +275,16 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
     var out = Sink { data: mem.null<u8>(), len: 0, cap: 0 };
     var err = Sink { data: mem.null<u8>(), len: 0, cap: 0 };
     var inOff = 0;
-    if c[0].inH >= 0 {
-        if input.len == 0 {
-            closeIn(c);
+    // stdin is fed as a write in flight (closed after it, see closeIn)
+    var inH = -1;
+    if beginWrite(c) {
+        if c[0].inH >= 0 && input.len > 0 {
+            inH = c[0].inH;
+            let fl = c_fcntl(i32.wrap(inH), 3);                // F_GETFL
+            c_fcntl(i32.wrap(inH), 4, fl | O_NONBLOCK);         // F_SETFL
         } else {
-            let fl = c_fcntl(i32.wrap(c[0].inH), 3);                // F_GETFL
-            c_fcntl(i32.wrap(c[0].inH), 4, fl | O_NONBLOCK);         // F_SETFL
+            endWrite(c);
+            closeIn(c);
         }
     }
     var [3]u64 pfd;
@@ -258,9 +293,9 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
         // slot order: stdin, stdout, stderr, those still open
         var [3]int which;
         var n = 0;
-        if c[0].inH >= 0 {
+        if inH >= 0 {
             let p = pollAt(fds, n);
-            p[0] = i32.wrap(c[0].inH);
+            p[0] = i32.wrap(inH);
             p[1] = POLLOUT;
             which[n] = 0;
             n += 1;
@@ -285,6 +320,7 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
             if e == EINTR { continue; }
             ref out.free();
             ref err.free();
+            if inH >= 0 { endFeed(c); }
             return ProcessError.Io("poll: {errText(e)}");
         }
         var k = 0;
@@ -292,15 +328,19 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
             if pollRevents(fds, k) != 0 {
                 let w = which[k];
                 if w == 0 {
-                    let r = core.write(i32.wrap(c[0].inH), mem.offset(input.cstr(), inOff), input.len - inOff);
+                    let r = core.write(i32.wrap(inH), mem.offset(input.cstr(), inOff), input.len - inOff);
                     if r > 0 { inOff += r; }
                     // done, or the child stopped reading (EPIPE): either way stdin is finished
-                    if inOff == input.len || (r < 0 && errno() != EAGAIN && errno() != EINTR) { closeIn(c); }
+                    if inOff == input.len || (r < 0 && errno() != EAGAIN && errno() != EINTR) {
+                        inH = -1;
+                        endFeed(c);
+                    }
                 } else {
                     let ok = w == 1 ? drainOnce(ref c[0].outH, ref out) : drainOnce(ref c[0].errH, ref err);
                     if !ok {
                         ref out.free();
                         ref err.free();
+                        if inH >= 0 { endFeed(c); }
                         return ProcessError.Io("{w == 1 ? "stdout" : "stderr"}: read failed");
                     }
                 }
@@ -309,6 +349,12 @@ fn sysCollect(*Proc c, view str input) : (str, str) ! ProcessError unsafe {
         }
     }
     (ref out.take(), ref err.take())
+}
+
+// endFeed ends sysCollect's write to stdin and closes it.
+fn endFeed(*Proc c) unsafe {
+    endWrite(c);
+    closeIn(c);
 }
 
 // drainOnce reads what is ready from h into s, closing h at the end;
