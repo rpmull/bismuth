@@ -93,6 +93,7 @@ struct Sched {
     int nblocked;     // atomic
     int nspinning;    // atomic
     int polling;      // atomic: a worker waits in the poller
+    int pollBlocked;  // atomic: 1 while that worker is blocked there (idleWait), not just looking
     int ioWaiters;    // atomic: tasks parked until a descriptor is ready
     int lastPoll;     // atomic: when a worker last left the poller, ns
     int pollUntil;    // atomic: its deadline (0: none)
@@ -546,7 +547,9 @@ fn idleWait(*Worker w, bool poll) unsafe {
         }
         core.atomicStore(mem.addr(s[0].pollUntil), next);
         // sockets made ready put their fibers on this worker's queue
+        if timeout != 0 { core.atomicStore(mem.addr(s[0].pollBlocked), 1); }
         pollWait(timeout);
+        core.atomicStore(mem.addr(s[0].pollBlocked), 0);
         core.atomicAdd(mem.addr(s[0].nidle), -1);
         pollerLeft();
         if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
@@ -557,8 +560,6 @@ fn idleWait(*Worker w, bool poll) unsafe {
     var waited = 0;
     while s[0].wakes == 0 && waited < 4 {
         if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
-        // the poller left before this worker slept: take it over
-        if poll && core.atomicLoad(mem.addr(s[0].polling)) == 0 { break; }
         syncWaitFor(s[0].idle, 50000000);
         waited += 1;
     }
@@ -1305,9 +1306,11 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     }
     if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
     // the poller may hold an event it has not reported yet (no worker is
-    // in it): one look at the descriptor saves parking for it
+    // in it): one look at the descriptor saves parking for it. A worker
+    // blocked in the poller reports every event as it comes, so then the
+    // look (a system call) is skipped.
     spinUnlock(mem.addr(pd[0].lock));
-    if pollNow(pd[0].fd, write) { return WAKE_OK; }
+    if core.atomicLoad(mem.addr(sched()[0].pollBlocked)) == 0 && pollNow(pd[0].fd, write) { return WAKE_OK; }
     spinLock(mem.addr(pd[0].lock));
     if (write ? pd[0].wseq : pd[0].rseq) != seq || pd[0].registered == 0 {
         spinUnlock(mem.addr(pd[0].lock));
