@@ -1,6 +1,7 @@
 // inline: function attributes, devirtualization, global DCE, global
 // read-only inference and the inliner (a port of compiler/opt/inline.go).
 
+import memtrim;
 import util;
 import mir.ir;
 import mir.analysis;
@@ -399,8 +400,6 @@ fn graph(ref opt.Ctx c) : Graph {
     g
 }
 
-// inlineModule inlines calls bottom-up over the call graph according to a
-// cost model (Go's Inline).
 // InfoJob is one function's alias analysis, made by aliasInfos.
 struct InfoJob {
     int fi;
@@ -433,27 +432,119 @@ fn aliasInfos(view opt.Ctx c, view List<int> fs) : List<alias.Info> {
     ais
 }
 
+// inlineModule inlines calls bottom-up over the call graph according to a
+// cost model (Go's Inline).
+//
+// Inlining goes level by level: a component's level is one more than the
+// highest level of the components it calls, so no function calls another
+// of its own level outside its component. Calls are inlined in each
+// level's functions one function at a time, in the call graph's order (the
+// site counts they share change as they go), and then the functions that
+// changed are cleaned up on every core: nothing in the level reads them as
+// a callee. A component of several functions, whose members inline one
+// another, cleans each member up as soon as calls were inlined into it.
 fn inlineModule(ref opt.Ctx c) : bool {
     ref c.refresh();
     if !c.hasAttrs { computeAttrs(ref c); }
     let sccs = callGraphSCCs(c.m);
+    let levels = sccLevels(c.m, sccs);
     var g = graph(ref c);
     let bud = budget(c);
     var changed = false;
-    for scc in sccs {
-        for fi in scc {
-            if !opt.defined(c.m.funcs[fi]) { continue; }
-            var f = opt.takeFunc(ref c, fi);
-            if inlineInto(ref c, ref f, ref g, bud) {
-                changed = true;
-                opt.cleanup(c, ref f, false);
-                opt.shrink(ref f);
-                forgetSize(ref g, fi);
+    for lv in levels {
+        var idx = List<int>();
+        for k in lv {
+            let several = sccs[k].len() > 1;
+            for fi in sccs[k] {
+                if !opt.defined(c.m.funcs[fi]) { continue; }
+                var f = opt.takeFunc(ref c, fi);
+                if inlineInto(ref c, ref f, ref g, bud) {
+                    changed = true;
+                    if several {
+                        opt.cleanup(c, ref f, false);
+                        opt.shrink(ref f);
+                        forgetSize(ref g, fi);
+                    } else {
+                        ref idx.push(fi);
+                    }
+                }
+                opt.putFunc(ref c, fi, ref f);
             }
-            opt.putFunc(ref c, fi, ref f);
         }
+        cleanupAll(ref c, idx);
+        for fi in idx { forgetSize(ref g, fi); }
     }
     changed
+}
+
+// cleanupAll runs the cleanup pipeline on functions fs (indexes into
+// c.m.funcs), on every core unless the passes are traced or verified; the
+// result is the same either way.
+fn cleanupAll(ref opt.Ctx c, view List<int> fs) {
+    if fs.len() == 0 { return; }
+    var work = List<ir.Func>.withCapacity(fs.len());
+    for fi in fs { ref work.push(opt.takeFunc(ref c, fi)); }
+    c.cur = -1;
+    if c.trace || c.verify || work.len() < 2 {
+        var k = 0;
+        while k < work.len() {
+            opt.cleanup(c, ref work[k], false);
+            opt.shrink(ref work[k]);
+            k += 1;
+        }
+    } else {
+        parallel for f in ref work {
+            opt.cleanup(c, ref f, false);
+            opt.shrink(ref f);
+        }
+        memtrim.release();
+    }
+    var k = 0;
+    while k < fs.len() {
+        opt.putFunc(ref c, fs[k], ref work[k]);
+        k += 1;
+    }
+}
+
+// sccLevels groups the components sccs (callGraphSCCs, bottom-up) by
+// level: 0 for a component that calls nothing outside itself, else one more
+// than the highest level it calls. Each level lists its components in the
+// order of sccs.
+fn sccLevels(view ir.Module m, view List<List<int>> sccs) : List<List<int>> {
+    var byName = util.StrMap.new();
+    var comp = util.ints(m.funcs.len(), -1);
+    var i = 0;
+    while i < m.funcs.len() {
+        ref byName.put(m.funcs[i].name, i);
+        i += 1;
+    }
+    var k = 0;
+    while k < sccs.len() {
+        for fi in sccs[k] { comp[fi] = k; }
+        k += 1;
+    }
+    var level = util.ints(sccs.len(), 0);
+    var out = List<List<int>>();
+    k = 0;
+    while k < sccs.len() {
+        var lv = 0;
+        for fi in sccs[k] {
+            for b in m.funcs[fi].blocks {
+                for v in m.funcs[fi].bValues[b] {
+                    let op = m.funcs[fi].vOp[v];
+                    if op != ir.OP_CALL && op != ir.OP_FUNCADDR { continue; }
+                    let gi = byName.get(m.funcs[fi].vSym[v]);
+                    if gi < 0 || comp[gi] == k || comp[gi] < 0 { continue; }
+                    if level[comp[gi]] + 1 > lv { lv = level[comp[gi]] + 1; }
+                }
+            }
+        }
+        level[k] = lv;
+        while out.len() <= lv { ref out.push(List<int>()); }
+        ref out[lv].push(k);
+        k += 1;
+    }
+    out
 }
 
 // inlineIntoCur inlines eligible calls into the function being optimized
