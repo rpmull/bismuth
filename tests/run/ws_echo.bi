@@ -1,6 +1,7 @@
-// WebSocket over loopback: http.Server.websocket routes, ws.connect, text
-// and binary messages, ping, fragmented and masked frames written by hand,
-// close codes both ways; and the SHA-1 and base64 the handshake uses.
+// WebSocket over loopback: http.Server.websocket routes, ws.connect and
+// connectOn, text and binary messages, ping and onPong, fragmented and
+// masked frames written by hand, close codes both ways, close with and
+// without a receiving task; and the SHA-1 and base64 the handshake uses.
 import std.crypto;
 import std.encoding.base64;
 import std.net;
@@ -24,6 +25,18 @@ fn frame(int first, view List<u8> payload) : str {
     for m in mask { ref b.writeByte(m); }
     for i, c in payload { ref b.writeByte(c ^ mask[i % 4]); }
     ref b.take()
+}
+
+// receiveAll receives until the socket (the list's one) ends.
+async fn receiveAll(List<ws.Socket> one) : str {
+    let s = one[0];
+    var n = 0;
+    loop {
+        match await s.recv() {
+            Ok(m) => { n += 1; },
+            Err(e) => { return "{n} messages, then {e}"; },
+        }
+    }
 }
 
 fn main() : void ! ws.WsError {
@@ -53,6 +66,21 @@ fn main() : void ! ws.WsError {
     ref app.websocket("/rooms/:room", (http.Request req, ws.Socket s) => {
         let ignored = await s.send("welcome to {req.param("room") ?? "?"}");
         let done = await s.close(4000, "done");
+    });
+    ref app.websocket("/hosts", (http.Request req, ws.Socket s) => {
+        let ignored = await s.send("hosts {req.headers.values("host").len} {req.header("host") ?? "-"}");
+        loop {
+            match await s.recv() {
+                Ok(m) => match m {
+                    Text(t) => { let ignored2 = await s.send("echo: {t}"); },
+                    Binary(b) => {},
+                },
+                Err(e) => {
+                    closes.send("server saw {e}");
+                    return;
+                },
+            }
+        }
     });
     ref app.get("/", req => http.Response.text(200, "plain page"));
     let l = net.tcpListen("127.0.0.1:0").expect("listen");
@@ -103,6 +131,36 @@ fn main() : void ! ws.WsError {
     (await raw.writeText(frame(136, code))).expect("w");
     let closeFrame = (await raw.readExact(4)).expect("close");
     print("close reply {closeFrame}; {closes.recv() ?? "-"}");
+
+    // a handshake over a stream connected here, with the caller's Host,
+    // and pongs seen through onPong
+    let pongs = Chan<str>(4);
+    let own = (await net.tcpConnect("127.0.0.1:{port}")).expect("own");
+    var o = ws.Options { onPong: (str p) => { pongs.send(p); } };
+    ref o.headers.set("Host", "echo.test");
+    let viaOwn = await ws.connectOn(own, "ws://127.0.0.1:{port}/hosts", o)?;
+    print("{await viaOwn.recv()?}");
+    await viaOwn.ping("beat")?;
+    await viaOwn.send("x")?;
+    print("{await viaOwn.recv()?}, pong {pongs.recv() ?? "-"}");
+    // close with no receiving task: what comes before the peer's answer
+    // is kept for recv
+    await viaOwn.send("late")?;
+    await viaOwn.close(1000, "done")?;
+    print("after close: {await viaOwn.recv()?}");
+    match await viaOwn.recv() {
+        Ok(m) => print("unexpected {m}"),
+        Err(e) => print("then: {e}; {closes.recv() ?? "-"}"),
+    }
+    // close while another task is in a receive loop: that task sees the
+    // peer's answer
+    let looped = await ws.connect("ws://127.0.0.1:{port}/hosts")?;
+    let receiver = spawn receiveAll([looped]);
+    await looped.send("one")?;
+    await looped.send("two")?;
+    sleep(200.ms);
+    await looped.close(1000, "loop done")?;
+    print("receiving task: {await receiver}; {closes.recv() ?? "-"}");
 
     // not a WebSocket endpoint
     match await ws.connect("ws://127.0.0.1:{port}/") {

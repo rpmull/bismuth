@@ -109,6 +109,45 @@ fn main() : void ! http.HttpError {
 
     server.cancel();
     print("server stopped: {await server}");
+
+    // limits switched off (0), the raw path, and whether a request can be
+    // upgraded
+    var open = http.Server.new();
+    open.maxBodyBytes = 0;
+    open.maxConnections = 0;
+    open.idleTimeout = 0.s;
+    ref open.get("/raw/*", req => http.Response.text(200, "{req.path} | {req.rawPath} | upgradable {req.canUpgrade()}"));
+    ref open.post("/size", req => http.Response.text(200, "{req.body.len}"));
+    let l2 = net.tcpListen("127.0.0.1:0").expect("listen");
+    let st2 = spawn open.serve(l2);
+    let base2 = "http://127.0.0.1:{l2.port()}";
+    let rp = await http.get("{base2}/raw/a%2Fb%20c")?;
+    print("raw path: {rp.body}");
+    print("called directly: {open.handle(http.Request { url: "/raw/x", path: "/raw/x" }).body}");
+    var huge = StrBuf.new();
+    for i in 0..17000 { ref huge.write("0123456789".repeat(100)); }
+    let sized = await http.post("{base2}/size", ref huge.take())?;
+    print("17 MB body without a limit: {sized.status} {sized.body}");
+    let idle = (await net.tcpConnect("127.0.0.1:{l2.port()}")).expect("raw");
+    for i in 0..2 {
+        if i > 0 { sleep(300.ms); }
+        (await idle.writeText("GET /raw/idle HTTP/1.1\r\nHost: x\r\n\r\n")).expect("w");
+        print("idle without a limit, request {i + 1}: {await rawAnswer(idle)}");
+    }
+    idle.close();
+    st2.cancel();
+}
+
+// rawAnswer reads one response with a Content-Length: its status line and body.
+async fn rawAnswer(net.Stream s) : str {
+    let status = (await s.readLine()).expect("status");
+    var n = 0;
+    loop {
+        let h = (await s.readLine()).expect("header");
+        if h.isEmpty() { break; }
+        if h.toLower().startsWith("content-length:") { n = h.sub(15, h.len).trim().parseInt().or(0); }
+    }
+    "{status} {(await s.readExactText(n)).expect("body")}"
 }
 
 impl http.HttpError {

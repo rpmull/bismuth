@@ -10,9 +10,11 @@
 //   await sock.close()?;
 //
 // Servers accept sockets through http.Server.websocket(pattern, handler)
-// (or websocketWith, with ServerOptions). Pings are answered with pongs,
-// fragmented messages joined, and a close frame from the peer is answered
-// and ends recv with WsError.Closed(code, reason). The protocol's rules are
+// (or websocketWith, with ServerOptions); connectOn runs a client's
+// handshake over a stream the caller connected. Pings are answered with
+// pongs (onPong sees the peer's pongs), fragmented messages joined, and a
+// close frame from the peer is answered and ends recv with
+// WsError.Closed(code, reason). The protocol's rules are
 // checked as RFC 6455 asks: a server takes only masked frames and a client
 // only unmasked ones, text must be UTF-8, control frames are short and
 // whole, unknown opcodes and reserved bits are errors, and frames and
@@ -28,6 +30,7 @@ import std.net;
 import std.net.http;
 import std.net.tls;
 import std.rand;
+import std.sync;
 
 enum WsError {
     from net.NetError,
@@ -56,7 +59,10 @@ struct Options {
     int fragmentSize = 0;               // send messages longer than this as several frames; 0: one frame
     bool compress = false;              // offer permessage-deflate
     int compressLevel = 6;              // 1 (fast) to 9 (small)
+    fn(str) onPong = ignorePong;        // called by recv with each pong's payload
 }
+
+fn ignorePong(str payload) {}
 
 // ServerOptions for accepting sockets (http.Server.websocketWith).
 struct ServerOptions {
@@ -66,6 +72,7 @@ struct ServerOptions {
     int fragmentSize = 0;
     bool compress = false;              // accept permessage-deflate offers
     int compressLevel = 6;
+    fn(str) onPong = ignorePong;        // called by recv with each pong's payload
 }
 
 const OP_CONT = 0;
@@ -94,13 +101,17 @@ const CLOSE_TOO_BIG = 1009;
 const CLOSE_EXTENSION = 1010;
 const CLOSE_INTERNAL = 1011;
 
-// SockState is what copies of a Socket share.
+// SockState is what copies of a Socket share. The locks park the waiting
+// task (a writer may wait long on a peer that does not read).
 struct SockState {
-    Atomic<int> msgLock;    // one data message at a time (its frames stay together)
-    Atomic<int> frameLock;  // one frame at a time (control frames go between fragments)
-    Atomic<int> closing;    // set once this side has sent its close frame
-    Atomic<int> reading;    // set while a recv is running
-    Atomic<int> lastPong;   // core.nowNanos when the last pong arrived, 0 before
+    sync.Semaphore msgLock;   // one data message at a time (its frames stay together)
+    sync.Semaphore frameLock; // one frame at a time (control frames go between fragments)
+    sync.Semaphore readLock;  // one reader at a time: recv, or close reading the peer's answer
+    Atomic<int> closing;      // set once this side has sent its close frame
+    Atomic<int> lastPong;     // core.nowNanos when the last pong arrived, 0 before
+    Atomic<int> peerCode;     // the code of the peer's close frame once it came, else 0
+    Mutex<str> peerReason;    // and its reason
+    Mutex<List<Message>> held; // messages close read while it waited, for recv
 }
 
 // Socket is an open WebSocket. Copies share it; one task may receive while
@@ -114,12 +125,17 @@ struct Socket {
     priv int fragmentSize;
     priv bool deflate;      // permessage-deflate is on
     priv int level;
+    priv fn(str) onPong = ignorePong;
     str protocol = "";      // the subprotocol chosen in the handshake, if any
     str extensions = "";    // the Sec-WebSocket-Extensions agreed on, if any
 }
 
 fn stateNew() : SockState {
-    SockState { msgLock: Atomic<int>(0), frameLock: Atomic<int>(0), closing: Atomic<int>(0), reading: Atomic<int>(0), lastPong: Atomic<int>(0) }
+    SockState {
+        msgLock: sync.Semaphore.new(1), frameLock: sync.Semaphore.new(1), readLock: sync.Semaphore.new(1),
+        closing: Atomic<int>(0), lastPong: Atomic<int>(0), peerCode: Atomic<int>(0),
+        peerReason: Mutex<str>.new(""), held: Mutex<List<Message>>.new(List<Message>()),
+    }
 }
 
 fn socketOf(net.Stream s, bool client, int maxMessage) : Socket {
@@ -149,6 +165,27 @@ async fn connect(str url, Options opts = {}) : Socket ! WsError {
     if u.scheme != "ws" && u.scheme != "wss" { return WsError.Handshake("not a ws:// or wss:// URL: {url}"); }
     var req = http.Request { url: url, timeout: opts.timeout, tlsOptions: opts.tlsOptions, proxy: opts.proxy };
     let s = await http.dialUrl(req, u)?;
+    await clientHandshake(s, u, opts)
+}
+
+// connectOn runs a client's handshake for url over a stream the caller
+// has connected (and set up TLS on, for wss) itself: a tunnel, a Unix
+// socket, a proxy of its own. url gives the target and, unless
+// opts.headers has one, the Host field. The stream is closed if the
+// handshake fails.
+async fn connectOn(net.Stream s, str url, Options opts = {}) : Socket ! WsError {
+    let u = match http.parseUrl(url) {
+        Ok(x) => x,
+        Err(e) => {
+            s.close();
+            return e;
+        },
+    };
+    await clientHandshake(s, u, opts)
+}
+
+// clientHandshake sends the upgrade request on s and checks the answer.
+async fn clientHandshake(net.Stream s, http.Url u, view Options opts) : Socket ! WsError {
     s.setTimeout(opts.timeout);
     var keyBytes = List<u8>();
     let r1 = nextRandom();
@@ -157,7 +194,10 @@ async fn connect(str url, Options opts = {}) : Socket ! WsError {
     for i in 0..8 { ref keyBytes.push(u8.wrap(r2 >> u64(i * 8))); }
     let key = base64.encode(keyBytes);
     var b = StrBuf.new();
-    ref b.write("GET {u.target()} HTTP/1.1\r\nHost: {u.authority()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
+    let target = u.target();
+    ref b.write("GET {target.isEmpty() ? "/" : target} HTTP/1.1\r\n");
+    if !opts.headers.has("Host") { ref b.write("Host: {u.authority()}\r\n"); }
+    ref b.write("Upgrade: websocket\r\nConnection: Upgrade\r\n");
     ref b.write("Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n");
     if opts.protocols.len > 0 { ref b.write("Sec-WebSocket-Protocol: {opts.protocols.join(", ")}\r\n"); }
     if opts.compress { ref b.write("Sec-WebSocket-Extensions: {DEFLATE_EXT}\r\n"); }
@@ -169,8 +209,20 @@ async fn connect(str url, Options opts = {}) : Socket ! WsError {
     }
     for h in opts.headers.list { ref b.write("{h.name}: {h.value}\r\n"); }
     ref b.write("\r\n");
-    await s.writeText(ref b.take())?;
-    let (resp, keep) = await http.readResponse(s, false)?;
+    match await s.writeText(ref b.take()) {
+        Ok(v) => {},
+        Err(e) => {
+            s.close();
+            return e;
+        },
+    }
+    let (resp, keep) = match await http.readResponse(s, false) {
+        Ok(x) => x,
+        Err(e) => {
+            s.close();
+            return e;
+        },
+    };
     if resp.status != 101 {
         s.close();
         return WsError.Handshake("the server answered {resp.status} {resp.reason}");
@@ -197,6 +249,7 @@ async fn connect(str url, Options opts = {}) : Socket ! WsError {
     sock.fragmentSize = opts.fragmentSize;
     sock.deflate = !ext.isEmpty();
     sock.level = opts.compressLevel;
+    sock.onPong = opts.onPong;
     sock.protocol = proto;
     sock.extensions = ext;
     sock
@@ -330,6 +383,7 @@ fn accept(net.Stream s, view Handshake h, view ServerOptions opts) : Socket {
     sock.fragmentSize = opts.fragmentSize;
     sock.deflate = h.deflate;
     sock.level = opts.compressLevel;
+    sock.onPong = opts.onPong;
     sock.protocol = h.protocol;
     sock.extensions = h.extensions;
     sock
@@ -439,8 +493,10 @@ fn validCloseCode(int code) : bool {
     code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006
 }
 
-fn lockSpin(view Atomic<int> a) {
-    while !a.compareSwap(0, 1) { core.sleepRaw(50000); }
+// lock takes a socket lock; NetError.Cancelled if the task is cancelled
+// while it waits.
+fn lock(view sync.Semaphore s) : void ! WsError {
+    if !s.acquire() { return WsError.NetError(net.NetError.Cancelled); }
 }
 
 // ---------------------------------------------------------------- frames
@@ -468,7 +524,7 @@ impl Socket {
     }
 
     // ping sends a ping; the peer answers with a pong, which recv skips
-    // (lastPong says when one came).
+    // (lastPong says when one came, and opts.onPong sees it).
     async fn ping(view self, str payload = "") : void ! WsError unsafe {
         await self.frame(OP_PING, payload.cstr(), payload.len < 125 ? payload.len : 125, true, false)
     }
@@ -489,11 +545,20 @@ impl Socket {
     // breaks the protocol closes the connection with 1002 (1007 for bad
     // UTF-8, 1009 for a frame or message too large) and returns
     // WsError.Protocol (WsError.TooLarge).
+    // One recv runs at a time (others wait for it), and close leaves the
+    // peer's answer to a running one.
     async fn recv(view self) : Message ! WsError {
-        self.st.reading.store(1);
-        let r = await self.recvInner();
-        self.st.reading.store(0);
-        r
+        lock(self.st.readLock)?;
+        defer self.st.readLock.release();
+        // what close read while it waited for the peer's answer
+        var List<Message> got = [];
+        self.st.held.lock((ref List<Message> l) => {
+            if l.len > 0 { ref got.push(ref l.remove(0)); }
+        });
+        if got.len > 0 { return got[0]; }
+        let code = self.st.peerCode.load();
+        if code != 0 { return WsError.Closed(code, self.st.peerReason.get()); }
+        await self.recvInner()
     }
 
     priv async fn recvInner(view self) : Message ! WsError unsafe {
@@ -543,6 +608,7 @@ impl Socket {
             }
             if op == OP_PONG {
                 self.st.lastPong.store(core.nowNanos());
+                self.onPong(core.strFromBytes(pp, n));
                 continue;
             }
             if op == OP_CLOSE {
@@ -555,6 +621,8 @@ impl Socket {
                     if !validUtf8(mem.offset(pp, 2), n - 2) { return await self.fail(CLOSE_BAD_DATA, "close reason is not UTF-8"); }
                     reason = core.strFromBytes(mem.offset(pp, 2), n - 2);
                 }
+                self.st.peerReason.set(reason);
+                self.st.peerCode.store(code);
                 // answer with the same code (unless this side started the
                 // closing handshake), then end the connection
                 if self.st.closing.swap(1) == 0 {
@@ -648,9 +716,11 @@ impl Socket {
         WsError.Protocol(why)
     }
 
-    // close starts the closing handshake: it sends a close frame and, unless
-    // another task is in recv (which then sees the peer's answer), waits up
-    // to 2 s for the peer's close frame; then it closes the connection.
+    // close starts the closing handshake: it sends a close frame and waits
+    // up to 2 s for the peer's close frame, then closes the connection.
+    // A recv running on another task sees the answer (and returns
+    // WsError.Closed); without one, close reads it itself, keeping the
+    // messages that come before it for the next recv.
     async fn close(view self, int code = 1000, str reason = "") : void ! WsError unsafe {
         // the reason is cut to fit a control frame, at a UTF-8 boundary
         var r = reason;
@@ -669,16 +739,21 @@ impl Socket {
             return;
         }
         let sent = await self.frame(OP_CLOSE, body.cstr(), body.len, true, false);
-        if sent.isOk() && self.st.reading.load() == 0 {
-            self.s.setReadTimeout(2.s);
-            loop {
-                match await self.recvInner() {
-                    Ok(m) => {},
-                    Err(e) => { break; },
+        let deadline = core.nowNanos() + 2000000000;
+        if sent.isOk() && self.st.readLock.acquireTimeout(1, 2.s) {
+            let left = deadline - core.nowNanos();
+            if self.st.peerCode.load() == 0 && !self.s.isClosed() && left > 0 {
+                self.s.setReadTimeout(Duration { nanos: left });
+                loop {
+                    match await self.recvInner() {
+                        Ok(m) => self.st.held.lock((ref List<Message> l) => { ref l.push(m); }),
+                        Err(e) => { break; },
+                    }
                 }
             }
+            self.st.readLock.release();
         }
-        if self.st.reading.load() == 0 { self.s.close(); }
+        self.s.close();
     }
 
     // stream is the underlying connection.
@@ -702,8 +777,8 @@ impl Socket {
             len = packed.len;
             rsv1 = true;
         }
-        lockSpin(self.st.msgLock);
-        defer self.st.msgLock.store(0);
+        lock(self.st.msgLock)?;
+        defer self.st.msgLock.release();
         if fragment <= 0 || len <= fragment {
             return await self.frame(op, src, len, true, rsv1);
         }
@@ -749,10 +824,10 @@ impl Socket {
             ref b.writeBytes(p, n);
         }
         let head = ref b.take();
-        lockSpin(self.st.frameLock);
+        lock(self.st.frameLock)?;
         var r = await self.s.writeText(head);
         if r.isOk() && direct { r = await self.s.writeRaw(p, n); }
-        self.st.frameLock.store(0);
+        self.st.frameLock.release();
         r?;
     }
 }

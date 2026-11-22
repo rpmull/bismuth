@@ -1,4 +1,5 @@
-// A handler that panics gets a 500; the server and its other requests go on.
+// A handler that panics gets a 500 (panicResponse's); the server and its
+// other requests go on.
 import std.net;
 import std.net.http;
 
@@ -7,6 +8,7 @@ fn main() : void ! http.HttpError {
     let logged = Mutex<List<str>>.new(List<str>());
     let log = logged.clone();
     app.onPanic = (http.Request req, str msg) => { log.lock((ref List<str> xs) => { ref xs.push("{req.path}: {msg}"); }); };
+    app.panicResponse = req => http.Response.text(500, "sorry about {req.path}\n");
     ref app.get("/ok", req => http.Response.text(200, "fine"));
     ref app.get("/boom/:n", req => {
         let xs = [1, 2, 3];
