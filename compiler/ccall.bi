@@ -1457,7 +1457,9 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
     }
     ref c.setL2(call, modes);
-    cstmt.checkRefAliases(ref c, refPlaces(c, call), call);
+    let places = refPlaces(c, call);
+    cstmt.checkRefAliases(ref c, places, call);
+    cstmt.checkLambdaArgAliases(ref c, c.l1(call), places, call);
     okAll
 }
 

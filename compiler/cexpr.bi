@@ -670,6 +670,14 @@ fn holdsType(ref checker.Checker c, int t, int want, int depth) : bool {
     if k == types.T_NULLABLE || k == types.T_PTR || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT {
         return holdsType(ref c, c.ty.elem[t], want, depth + 1);
     }
+    if k == types.T_TUPLE {
+        var i = 0;
+        while i < c.ty.ll[t] {
+            if holdsType(ref c, c.ty.listAt(t, i), want, depth + 1) { return true; }
+            i += 1;
+        }
+        return false;
+    }
     if k == types.T_STRUCT {
         // an instance's fields are filled in when it is first resolved
         ref c.resolveStruct(t);
@@ -707,6 +715,45 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
         if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur {
             let l = cstmt.stateGet(c, "cexpr:lamvar{s}");
             if l > 0 { storeCheck(ref c, l - 1, root, at, into); }
+        }
+        return;
+    }
+    // a lambda stored inside what is stored: a struct, tuple or list
+    // literal, a branch's value, or what a call builds around it (#194)
+    if k == ast.N_BLOCK {
+        storeCheck(ref c, c.tr.a[x], root, at, into);
+        return;
+    }
+    if k == ast.N_IF {
+        storeCheck(ref c, c.tr.b[x], root, at, into);
+        storeCheck(ref c, c.tr.c[x], root, at, into);
+        return;
+    }
+    if k == ast.N_TERNARY {
+        storeCheck(ref c, c.tr.b[x], root, at, into);
+        storeCheck(ref c, c.tr.c[x], root, at, into);
+        return;
+    }
+    if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
+        var i = 0;
+        while i < c.tr.count(x) {
+            let kid = c.tr.kid(x, i);
+            i += 1;
+            if k == ast.N_MATCH || k == ast.N_STRUCTLIT {
+                storeCheck(ref c, c.tr.a[kid], root, at, into);
+            } else {
+                storeCheck(ref c, kid, root, at, into);
+            }
+        }
+        return;
+    }
+    if k == ast.N_CALL {
+        let rt = c.tyOf(x);
+        var i = 0;
+        while rt >= 0 && i < c.tr.count(x) {
+            let a = ccall.callArg(c, x, i);
+            i += 1;
+            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { storeCheck(ref c, a, root, at, into); }
         }
         return;
     }
@@ -1357,6 +1404,14 @@ fn checkUnary(ref checker.Checker c, int u, int want) : int {
         if c.ty.isNumeric(t) {
             if !c.ty.isSigned(t) && !c.ty.isFloat(t) {
                 ref c.errf(u, "cannot negate unsigned {c.typeStr(t)}");
+            } else if c.tr.kind[x] != ast.N_INT && isContextual(c, x) && c.ty.isInt(t) {
+                // -(-128) given i8 folds to 128, which does not fit (#193)
+                let k = c.ty.kindOf(c.ty.numBase(t));
+                let xv = cconst.constEval(ref c, x);
+                if k >= types.K_I8 && k <= types.K_U64 && types.intBits(k) < 64 && xv >= 0 && c.cvKind[xv] == checker.CV_INT {
+                    let v = ref c.constInt(-c.cvI[xv], false);
+                    if !cconst.fitsInt(c, v, t) { ref c.errf(u, "{c.cvI[v]} does not fit in {rangeDesc(c, t)}"); }
+                }
             }
             return c.ty.underRanged(t);
         }
@@ -1457,8 +1512,32 @@ fn checkBinary(ref checker.Checker c, int b, int want) : int {
         }
         lt = check(ref c, l, lw);
         rt = check(ref c, r, operandWant(ref c, lt, op, false));
+        if lw >= 0 && c.ty.isInt(lw) {
+            let res = binaryResult(ref c, op, l, r, lt, rt, b, b);
+            checkLitArithFits(ref c, b, op, l, r, lw);
+            return res;
+        }
     }
     binaryResult(ref c, op, l, r, lt, rt, b, b)
+}
+
+// checkLitArithFits reports untyped literal arithmetic whose folded value
+// does not fit in the narrow integer type it is given: let i8 x = 100 + 100
+// is an error, as let i8 x = 200 is, not a silent wrap to -56 (#193).
+// Operands are checked on their own first, so only this node's step is
+// folded here; 64-bit types keep the wrapping arithmetic of constBinary.
+fn checkLitArithFits(ref checker.Checker c, int b, int op, int l, int r, int t) {
+    if isCmp(op) || op == lexer.P_SHL || op == parser.OP_SHR { return; }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    if k < types.K_I8 || k > types.K_U64 || types.intBits(k) >= 64 { return; }
+    let lv = cconst.constEval(ref c, l);
+    let rv = cconst.constEval(ref c, r);
+    if lv < 0 || rv < 0 || c.cvKind[lv] != checker.CV_INT || c.cvKind[rv] != checker.CV_INT { return; }
+    let v = cconst.constBinary(ref c, checker.opStr(op), lv, rv, false, false);
+    if v < 0 || c.cvKind[v] != checker.CV_INT { return; }
+    if !cconst.fitsInt(c, v, t) {
+        ref c.errf(b, "{c.cvI[v]} does not fit in {rangeDesc(c, t)}");
+    }
 }
 
 fn isCmp(int op) : bool {

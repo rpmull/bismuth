@@ -556,11 +556,14 @@ fn peelLoop(ref ir.Func f, view analysis.LoopForest lf, int l) : bool {
         if lf.contains(l, b) { inLoop[b] = true; }
     }
     for b in lblocks { inLoop[bm[b]] = true; }
+    // rewriting one value's uses adds phis of that value only, so which
+    // values are used outside is the same before each rewrite
+    let outside = usedOutsideAll(f, inLoop);
     for b in lblocks {
         let vs = f.bValues[b];
         for v in vs {
             if f.vType[v] == ir.VOID { continue; }
-            if !usedOutside(f, v, inLoop) { continue; }
+            if v < outside.len() && !outside[v] || v >= outside.len() && !usedOutside(f, v, inLoop) { continue; }
             var u = ssaupdate.newUpdater(f.vType[v]);
             ssaupdate.setDef(ref u, b, v);
             let mv = if v < vm.len() { vm[v] } else { -1 };
@@ -594,6 +597,25 @@ fn usedOutside(view ir.Func f, int v, view List<bool> inside) : bool {
         }
     }
     false
+}
+
+// usedOutsideAll is usedOutside for every value at once, by value id: one
+// scan of the function instead of one per value asked about.
+fn usedOutsideAll(view ir.Func f, view List<bool> inside) : List<bool> {
+    var out = util.bools(f.numValues(), false);
+    for b in f.blocks {
+        if ssaupdate.inSet(inside, b) { continue; }
+        for w in f.bValues[b] {
+            let phi = f.vOp[w] == ir.OP_PHI;
+            var j = 0;
+            for a in f.vArgs[w] {
+                if !(phi && ssaupdate.inSet(inside, f.bPreds[b][j])) { out[a] = true; }
+                j += 1;
+            }
+        }
+        for c in f.bControls[b] { out[c] = true; }
+    }
+    out
 }
 
 // TripEval is tripCount's simulation state: env holds the header phis'

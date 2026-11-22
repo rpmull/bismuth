@@ -188,14 +188,21 @@ fn lineCol(view str src, int off) : str {
 }
 
 // ints makes a list of n copies of v.
-fn ints(int n, int v) : List<int> {
-    var out = List<int>.withCapacity(n);
-    var i = 0;
-    while i < n {
-        ref out.push(v);
-        i += 1;
+// (filled in place: the compiler makes these tables per block and value
+// in every pass, and a push per element showed in profiles)
+fn ints(int n, int v) : List<int> unsafe {
+    if n <= 0 { return List<int>.new(); }
+    let d = mem.alloc<int>(n);
+    if v == 0 {
+        core.memset(mem.cast<u8>(d), 0, n * 8);
+    } else {
+        var i = 0;
+        while i < n {
+            d[i] = v;
+            i += 1;
+        }
     }
-    out
+    List<int>.fromRaw(d, n, n)
 }
 
 fn strs(int n) : List<str> {
@@ -208,14 +215,19 @@ fn strs(int n) : List<str> {
     out
 }
 
-fn bools(int n, bool v) : List<bool> {
-    var out = List<bool>.withCapacity(n);
-    var i = 0;
-    while i < n {
-        ref out.push(v);
-        i += 1;
+fn bools(int n, bool v) : List<bool> unsafe {
+    if n <= 0 { return List<bool>.new(); }
+    let d = mem.alloc<bool>(n);
+    if !v {
+        core.memset(mem.cast<u8>(d), 0, n);
+    } else {
+        var i = 0;
+        while i < n {
+            d[i] = v;
+            i += 1;
+        }
     }
-    out
+    List<bool>.fromRaw(d, n, n)
 }
 
 fn die(str msg) {
