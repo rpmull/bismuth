@@ -255,6 +255,17 @@ fn TestHoverDefinitionReferences(ref t.T tt) {
     if locs.len() != 1 || !(locs[0]["uri"].str() ?? "").contains("/.cache/") || !(locs[0]["uri"].str() ?? "").endsWith("core/core.bi") {
         ref tt.errorf("definition in std: {locs.toJson()}");
     }
+    // an editor that opens only project files reads the std file from the server
+    let stdUri = locs[0]["uri"].str() ?? "";
+    let src = ref c.call(ref tt, "bismuth/source", "\{\"textDocument\":\{\"uri\":{rpc.jstr(stdUri)}\}\}");
+    if (src["path"].str() ?? "") != "std/core/core.bi" || !(src["source"].str() ?? "").contains("fn print(") {
+        ref tt.errorf("bismuth/source of {stdUri}: {src["path"].toJson()}");
+    }
+    let mainSrc = ref c.call(ref tt, "bismuth/source", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\}\}");
+    if !mainSrc.isNull() { ref tt.errorf("bismuth/source of a project file: {mainSrc.toJson()}"); }
+    let escape = "{stdUri.sub(0, stdUri.len() - 12)}../../../main.bi";
+    let escSrc = ref c.call(ref tt, "bismuth/source", "\{\"textDocument\":\{\"uri\":{rpc.jstr(escape)}\}\}");
+    if !escSrc.isNull() { ref tt.errorf("bismuth/source outside the std folder: {escSrc.toJson()}"); }
 
     let refs = ref c.call(ref tt, "textDocument/references", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"position\":{jpos(posOf(SAMPLE, "hp = 100", 0, 0))},\"context\":\{\"includeDeclaration\":true\}\}");
     // declaration, self.hp twice, p.hp twice, p.hp in main
