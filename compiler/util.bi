@@ -15,8 +15,10 @@ struct StrMap {
 }
 
 impl StrMap {
+    // new makes an empty map, which allocates nothing until its first put
+    // (the checker makes two per scope, most of which stay empty).
     fn new() : StrMap {
-        StrMap { keys: strs(16), vals: ints(16, 0), used: bools(16, false), hs: ints(16, 0), count: 0, mask: 15 }
+        StrMap { keys: List<str>(), vals: List<int>(), used: List<bool>(), hs: List<int>(), count: 0, mask: -1 }
     }
 
     // withSize makes a map that holds n keys without growing.
@@ -27,6 +29,7 @@ impl StrMap {
     }
 
     fn get(view self, view str k) : int {
+        if self.count == 0 { return -1; }
         let h = hashStr(k);
         var i = h & self.mask;
         while self.used[i] {
@@ -57,7 +60,7 @@ impl StrMap {
     }
 
     fn grow(ref self) {
-        let n = (self.mask + 1) * 2;
+        let n = if self.mask < 0 { 16 } else { (self.mask + 1) * 2 };
         var nk = strs(n);
         var nv = ints(n, 0);
         var nu = bools(n, false);
@@ -137,7 +140,7 @@ impl IntMap {
     }
 
     fn grow(ref self) {
-        let n = (self.mask + 1) * 2;
+        let n = if self.mask < 0 { 16 } else { (self.mask + 1) * 2 };
         var nk = ints(n, -1);
         var nv = ints(n, 0);
         let nm = n - 1;
