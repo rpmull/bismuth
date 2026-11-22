@@ -27,9 +27,8 @@ fn frame(int first, view List<u8> payload) : str {
     ref b.take()
 }
 
-// receiveAll receives until the socket (the list's one) ends.
-async fn receiveAll(List<ws.Socket> one) : str {
-    let s = one[0];
+// receiveAll receives until the socket ends, on its own task.
+async fn receiveAll(ws.Socket s) : str {
     var n = 0;
     loop {
         match await s.recv() {
@@ -155,7 +154,7 @@ fn main() : void ! ws.WsError {
     // close while another task is in a receive loop: that task sees the
     // peer's answer
     let looped = await ws.connect("ws://127.0.0.1:{port}/hosts")?;
-    let receiver = spawn receiveAll([looped]);
+    let receiver = spawn receiveAll(looped);
     await looped.send("one")?;
     await looped.send("two")?;
     sleep(200.ms);

@@ -437,6 +437,8 @@ fn loadSprite(str path) : Texture ! LoadError {
 }
 ```
 
+When a returned value would fit either side, as in `str ! str` (or `str? ! str`, or an error type with a `from` variant taking the value's type), it is taken as the value, and bic warns: say which it is with `return .Err("truncated");` or `.Ok(s)`. `.Ok(v)` and `.Err(e)` work wherever a result is expected.
+
 Ways to handle a result:
 
 | Form | Effect |

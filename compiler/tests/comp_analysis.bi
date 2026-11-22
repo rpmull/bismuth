@@ -161,3 +161,20 @@ fn TestMemberCompletions(ref t.T tt) {
         if !found { ref tt.errorf("missing {w}"); }
     }
 }
+
+// The big-copy hint is not given for a function that is spawned (spawn
+// refuses view arguments), with spawn or as an async call passed where a
+// Task is expected (join), and still is for one called plainly (#279,
+// #289).
+fn TestCopyHintSpawned(ref t.T tt) {
+    let src = "struct Big \{ int a; int b; int c; int d; int e; int f; int g; int h; int i; \}\nasync fn spawned(Big b) : int \{ b.a \}\nasync fn lazy(Big d) : int \{ d.b \}\nfn plain(Big c) : int \{ c.c \}\nfn main() \{\n    let big = Big \{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 \};\n    let t = spawn spawned(big);\n    let (x, y) = await join(lazy(big), lazy(big));\n    print(\"\{await t\} \{x + y\} \{plain(big)\}\");\n\}\n";
+    let a = eanalysis.analyze("/tmp/copyhint.bi", src, options(true, true));
+    var hints = List<str>();
+    var i = 0;
+    while i < a.dMsg.len() {
+        if !a.dWarn[i] { ref tt.errorf("unexpected error {a.dLine[i]}:{a.dCol[i]}: {a.dMsg[i]}"); }
+        if a.dMsg[i].contains("bytes; consider `view") { ref hints.push(a.dMsg[i]); }
+        i += 1;
+    }
+    if hints.len() != 1 || !hints[0].startsWith("parameter c copies") { ref tt.errorf("copy hints {hints}, want only plain's parameter c"); }
+}

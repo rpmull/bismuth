@@ -1,0 +1,4 @@
+err empty | ok xx | err too long: 5
+null here
+Err(ParseErr.Empty) Err(ParseErr.Empty) Ok(8)
+true 1 true
