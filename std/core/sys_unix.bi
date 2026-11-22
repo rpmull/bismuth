@@ -10,6 +10,9 @@ extern c fn snprintf(*u8 buf, int n, *u8 fmt, ...) : i32;
 
 extern c fn pthread_create(*u8 tid, *u8 attr, *u8 start, *u8 arg) : i32;
 extern c fn pthread_detach(u64 tid) : i32;
+extern c fn pthread_attr_init(*u8 attr) : i32;
+extern c fn pthread_attr_setstacksize(*u8 attr, int size) : i32;
+extern c fn pthread_attr_destroy(*u8 attr) : i32;
 extern c fn pthread_mutex_init(*u8 m, *u8 attr) : i32;
 extern c fn pthread_mutex_lock(*u8 m) : i32;
 extern c fn pthread_mutex_unlock(*u8 m) : i32;
@@ -92,15 +95,31 @@ fn sysYield() unsafe { sched_yield(); }
 
 // threadStart runs poolWorker (which 0), a scheduler worker (2), the
 // scheduler's monitor (3) or a startThread function (4) on a new detached
-// thread.
-fn threadStart(int which, *u8 arg) unsafe {
+// thread with the system's default stack.
+fn threadStart(int which, *u8 arg) unsafe { threadStartStack(which, arg, 0); }
+
+// threadStartStack is threadStart with a stack of stack bytes (0: the
+// system's default).
+fn threadStartStack(int which, *u8 arg, int stack) unsafe {
     markThreaded();
     var u64 tid = 0;
     var start = core.fnAddr(poolWorker);
     if which == 2 { start = core.fnAddr(workerMain); }
     if which == 3 { start = core.fnAddr(monitorMain); }
     if which == 4 { start = core.fnAddr(threadFnMain); }
-    pthread_create(mem.cast<u8>(mem.addr(tid)), mem.null<u8>(), start, arg);
+    var attr = mem.null<u8>();
+    if stack > 0 {
+        // pthread_attr_t: 56 bytes on Linux, 64 on macOS
+        attr = calloc(1, 128);
+        pthread_attr_init(attr);
+        // rounded up to whole pages, as some libcs require
+        pthread_attr_setstacksize(attr, (stack + 65535) / 65536 * 65536);
+    }
+    pthread_create(mem.cast<u8>(mem.addr(tid)), attr, start, arg);
+    if !mem.isNull(attr) {
+        pthread_attr_destroy(attr);
+        free(attr);
+    }
     pthread_detach(tid);
 }
 
