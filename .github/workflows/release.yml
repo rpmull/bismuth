@@ -253,3 +253,9 @@ jobs:
           [ -n "$id" ] && [ "$id" != null ] || { echo "::error::could not create release v$VERSION"; exit 1; }
           for f in out/*.tar.gz out/*.zip out/install.sh out/install.ps1 out/SHA256SUMS; do attach "$id" "$f"; done
           echo "published v$VERSION: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v$VERSION"
+      # only the 10 newest releases stay on the mesh's git, the one just
+      # published always among them: older ones go, with their tags. A
+      # delete that fails is a warning; the release is out either way
+      - name: prune older releases
+        continue-on-error: true
+        run: bash tools/ci/prune-releases.sh --keep 10 --protect "v$VERSION"
