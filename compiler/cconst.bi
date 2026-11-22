@@ -190,9 +190,15 @@ fn constEval(ref checker.Checker c, int e) : int {
             let x = constEval(ref c, argExpr(c, c.tr.kid(e, 0)));
             if x < 0 { return -1; }
             let to = c.nRef[e];
-            if c.ty.isFloat(to) { return ref c.constFloat(c.asFloat(x)); }
+            if c.ty.isFloat(to) {
+                var f = c.asFloat(x);
+                // f32(x) rounds to f32, as at run time
+                if c.ty.kindOf(c.ty.numBase(to)) == types.K_F32 { f = f64(f32(f)); }
+                return ref c.constFloat(f);
+            }
             if c.ty.isInt(to) {
-                if c.cvKind[x] == checker.CV_FLOAT { return ref c.constInt(f64ToInt(c.cvF[x]), false); }
+                // a float that does not fit is reported by ccall.conversion
+                if c.cvKind[x] == checker.CV_FLOAT { return ref floatToInt(ref c, c.cvF[x], to); }
                 return ref c.constInt(c.cvI[x], c.cvU[x]);
             }
         }
@@ -221,6 +227,24 @@ fn wrapTo(ref checker.Checker c, int v, int e) : int {
 
 // f64ToInt truncates toward zero as Go's int64(f) does for values in range.
 fn f64ToInt(f64 f) : int { lexprGoInt(f) }
+
+// floatToInt converts the float constant f to integer type t as T(f)
+// does at run time, truncating toward zero: -1 when NaN or the result
+// does not fit in t (run time panics). u64 values of 2^63 and above are
+// held as negative ints with cvU set.
+fn floatToInt(ref checker.Checker c, f64 f, int t) : int {
+    if f != f { return -1; }
+    if isU64(c, t) && f >= 9223372036854775808.0 {
+        if f >= 18446744073709551616.0 { return -1; }
+        let v = ref c.constInt(core.bitcast<int>(u64(f)), true);
+        if !fitsInt(c, v, t) { return -1; }
+        return v;
+    }
+    if f < -9223372036854775808.0 || f >= 9223372036854775808.0 { return -1; }
+    let v = ref c.constInt(int(f), false);
+    if !fitsInt(c, v, t) { return -1; }
+    v
+}
 
 fn lexprGoInt(f64 f) : int {
     let f64 lim = 9223372036854775807.0;

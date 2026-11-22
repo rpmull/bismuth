@@ -715,6 +715,7 @@ fn conversion(ref checker.Checker c, int call, int to) : int {
         if cv >= 0 && c.ty.isInt(to) && c.cvKind[cv] == checker.CV_INT && !cconst.fitsInt(c, cv, to) {
             ref c.errf(call, "{c.cvI[cv]} does not fit in {cexpr.rangeDesc(c, to)}; use {baseName(c, to)}.wrap(x) for wrapping or {baseName(c, to)}.clamp(x)");
         }
+        floatFits(ref c, call, cv, to);
         if ft == types.K_UFLOAT && c.ty.isInt(to) {
             cexpr.setLitType(ref c, x, types.K_F64);
         } else if c.ty.isNumeric(to) {
@@ -750,6 +751,7 @@ fn conversion(ref checker.Checker c, int call, int to) : int {
     if cv >= 0 && c.ty.isInt(to) && c.cvKind[cv] == checker.CV_INT && !cconst.fitsInt(c, cv, to) {
         ref c.errf(call, "{c.cvI[cv]} does not fit in {cexpr.rangeDesc(c, to)}; use {baseName(c, to)}.wrap(x)");
     }
+    floatFits(ref c, call, cv, to);
     var fin = List<int>();
     ref fin.push(x);
     ref c.setL1(call, fin);
@@ -757,6 +759,15 @@ fn conversion(ref checker.Checker c, int call, int to) : int {
 }
 
 fn baseName(view checker.Checker c, int t) : str { c.typeStr(t) }
+
+// floatFits reports a constant float conversion T(x) to an integer type
+// that would panic at run time: NaN, or a value that does not fit.
+fn floatFits(ref checker.Checker c, int call, int cv, int to) {
+    if cv < 0 || !c.ty.isInt(to) || c.cvKind[cv] != checker.CV_FLOAT { return; }
+    if cconst.floatToInt(ref c, c.cvF[cv], to) < 0 {
+        ref c.errf(call, "{cexpr.goFloatV(c.cvF[cv])} does not fit in {cexpr.rangeDesc(c, to)}; use {baseName(c, to)}.clamp(x)");
+    }
+}
 
 fn variantCall(ref checker.Checker c, int call, int vr) : int {
     c.nKind[call] = checker.CK_VARIANT;
