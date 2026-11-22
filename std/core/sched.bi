@@ -1043,6 +1043,11 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             pollerLeft();
         }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
+        // work queued anywhere, a handed-off worker's queue included: a
+        // worker that took over from one steals only half its queue, so
+        // the rest would wait for that worker's task unless a busy worker
+        // is handed off again (#360)
+        var queued = -1;
         var i = 0;
         while i < n {
             let w = workerAt(i);
@@ -1053,7 +1058,8 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
                     w[0].tickAt = now;
                 } else if now - w[0].tickAt >= RT_HANDOFF_NS && core.atomicLoad(mem.addr(w[0].handoff)) == 0 {
                     busy = true;
-                    if rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 {
+                    if queued < 0 { queued = core.atomicLoad(mem.addr(s[0].gLen)) > 0 || anyQueued() ? 1 : 0; }
+                    if rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 || queued == 1 {
                         if core.atomicCas(mem.addr(w[0].handoff), 0, 2) {
                             core.atomicAdd(mem.addr(s[0].nblocked), 1);
                             wakeWorker();
