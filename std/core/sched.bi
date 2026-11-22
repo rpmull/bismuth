@@ -78,6 +78,7 @@ struct Worker {
     int rng;
     *Fiber cache;     // idle fibers kept by this worker (no lock)
     int ncache;
+    *u8 scratch;      // scratch64k's buffer, allocated on first use
 }
 
 struct Sched {
@@ -1369,6 +1370,17 @@ fn pollReadyNow(*Worker w) : *Fiber unsafe {
     pollWait(0);
     pollerLeft();
     rqGet(w)
+}
+
+// scratch64k is a 64 KiB buffer that belongs to the calling worker thread,
+// for a call that fills and empties it without yielding (std.net receives
+// a datagram into it, then copies it out); null outside a worker. It needs
+// no atomic operation, where a buffer per socket would.
+fn scratch64k() : *u8 unsafe {
+    let w = curWorker();
+    if mem.isNull(w) { return mem.null<u8>(); }
+    if mem.isNull(w[0].scratch) { w[0].scratch = malloc(65536); }
+    w[0].scratch
 }
 
 // pollerLeft ends a visit to the poller (the monitor polls once nobody
