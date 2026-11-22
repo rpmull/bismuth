@@ -469,6 +469,10 @@ fn linkStatic(ref elf.Program p, view Options opts, view ir.Module m) : str {
     }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
+    // C objects may call libm's functions (sqlite's log2), resolved at load
+    var hasM = false;
+    for l in p.needed { if l == "libm.so.6" { hasM = true; } }
+    if !hasM { ref p.needed.push("libm.so.6"); }
     ""
 }
 
