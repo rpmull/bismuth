@@ -1322,7 +1322,7 @@ impl Parser {
                 ref pats.push(ref self.parsePattern(ref tr));
                 if !ref self.accept(lexer.P_PIPE) { break; }
             }
-            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.expr(ref tr); }
+            if ref self.accept(lexer.K_IF) { tr.e[arm] = ref self.guardExpr(ref tr); }
             ref self.expect(lexer.P_ARROW, "'=>'");
             ref tr.setList(arm, pats);
             var isBlock = false;
@@ -1462,6 +1462,15 @@ impl Parser {
     fn expr(ref self, ref ast.Ast tr) : int {
         let l = ref self.tryLambda(ref tr);
         if l >= 0 { return l; }
+        ref self.ternaryExpr(ref tr)
+    }
+
+    // guardExpr is a match arm's guard: an expression that is never a
+    // lambda, so `"a" if ok => 1` and `if (ok) =>` end the guard at the
+    // arm's => instead of reading `ok => 1` as a lambda (#259).
+    fn guardExpr(ref self, ref ast.Ast tr) : int { ref self.ternaryExpr(ref tr) }
+
+    fn ternaryExpr(ref self, ref ast.Ast tr) : int {
         let c = ref self.binary(ref tr, PREC_COALESCE);
         if self.kind() == lexer.P_QUESTION {
             let n = ref tr.node(ast.N_TERNARY, self.pos());
@@ -1620,6 +1629,34 @@ impl Parser {
         t == lexer.P_LPAREN || t == lexer.P_MINUS || t == lexer.P_BANG || t == lexer.P_TILDE || t == lexer.P_LBRACK
     }
 
+    // ternaryVariantAhead reports whether the ? here starts a ternary whose
+    // first branch is an implied enum variant: c ? .A : .B. A ? then .name
+    // is otherwise error propagation followed by a field (f()? .x across
+    // lines), so the : that a ternary needs must follow at this depth (#250).
+    fn ternaryVariantAhead(view self) : bool {
+        if self.kindAt(1) != lexer.P_DOT || self.kindAt(2) != lexer.T_IDENT { return false; }
+        var depth = 0;
+        var open = 0;
+        var k = 3;
+        loop {
+            let t = self.kindAt(k);
+            if t == lexer.T_EOF { return false; }
+            if t == lexer.P_LPAREN || t == lexer.P_LBRACK || t == lexer.P_LBRACE { depth += 1; }
+            else if t == lexer.P_RPAREN || t == lexer.P_RBRACK || t == lexer.P_RBRACE {
+                if depth == 0 { return false; }
+                depth -= 1;
+            } else if depth == 0 {
+                if t == lexer.P_QUESTION { open += 1; }
+                else if t == lexer.P_COLON {
+                    if open == 0 { return true; }
+                    open -= 1;
+                } else if t == lexer.P_SEMI || t == lexer.P_COMMA || t == lexer.P_ARROW || t == lexer.P_ASSIGN { return false; }
+            }
+            k += 1;
+        }
+        false
+    }
+
     // dotted renders a name chain (a.b.C) as a string, or "" if e is not one.
     fn dotted(view self, view ast.Ast tr, int e) : str {
         if tr.kind[e] == ast.N_NAME { return tr.s[e]; }
@@ -1726,7 +1763,7 @@ impl Parser {
                 ref tr.setList(n, idx);
                 x = n;
             } else if k == lexer.P_QUESTION {
-                if stopAtTry || self.canStartExprAt(1) { return x; }
+                if stopAtTry || self.canStartExprAt(1) || self.ternaryVariantAhead() { return x; }
                 ref self.adv();
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
