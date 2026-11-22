@@ -60,13 +60,23 @@ fn check1(ref checker.Checker c, int e, int want) : int {
     if k == ast.N_INT { return checkIntLit(ref c, e, want); }
     if k == ast.N_FLOAT {
         let suf = floatSuffix(c.tr.s[e]);
-        if suf == "f32" { return types.K_F32; }
-        if suf == "f64" { return types.K_F64; }
+        if suf == "f32" {
+            checkFloatLitFits(ref c, e, types.K_F32);
+            return types.K_F32;
+        }
+        if suf == "f64" {
+            checkFloatLitFits(ref c, e, types.K_F64);
+            return types.K_F64;
+        }
         let uw = unwrapWant(c, want);
         if uw >= 0 {
             let w = c.ty.numBase(uw);
-            if c.ty.isFloat(w) { return litTarget(ref c, uw); }
+            if c.ty.isFloat(w) {
+                checkFloatLitFits(ref c, e, w);
+                return litTarget(ref c, uw);
+            }
         }
+        if !(cconst.floatLitVal(c, e) <= 1.7976931348623157e308) { ref c.errf(e, "{c.tr.s[e]} does not fit in f64"); }
         return types.K_UFLOAT;
     }
     if k == ast.N_BOOL { return types.K_BOOL; }
@@ -385,6 +395,24 @@ fn isContextual(view checker.Checker c, int e) : bool {
     false
 }
 
+// checkFloatLitFits reports float literal e when type t (f32 or f64)
+// cannot hold it: too large (it would be infinity) or so small that it
+// would be zero.
+fn checkFloatLitFits(ref checker.Checker c, int e, int t) {
+    let v = cconst.floatLitVal(c, e);
+    if t == types.K_F32 {
+        let txt = c.tr.s[e];
+        let hint = if floatSuffix(txt) == "" { "; give it a type, such as f64({txt})" } else { "" };
+        if v >= 3.4028235677973366e38 {
+            ref c.errf(e, "{txt} does not fit in f32 (it would be infinity){hint}");
+        } else if v > 0.0 && v <= 7.006492321624085e-46 {
+            ref c.errf(e, "{txt} is too small for f32 (it would be 0.0){hint}");
+        }
+    } else if t == types.K_F64 && !(v <= 1.7976931348623157e308) {
+        ref c.errf(e, "{c.tr.s[e]} does not fit in f64");
+    }
+}
+
 // setLitType fixes the type of an untyped literal expression tree.
 fn setLitType(ref checker.Checker c, int e, int t) {
     if e < 0 { return; }
@@ -392,6 +420,10 @@ fn setLitType(ref checker.Checker c, int e, int t) {
     if cur != types.K_UINT && cur != types.K_UFLOAT { return; }
     ref c.setTy(e, t);
     let k = c.tr.kind[e];
+    if k == ast.N_FLOAT && cur == types.K_UFLOAT {
+        let b = c.ty.numBase(t);
+        if b == types.K_F32 { checkFloatLitFits(ref c, e, b); }
+    }
     if k == ast.N_UNARY {
         setLitType(ref c, c.tr.b[e], t);
     } else if k == ast.N_PAREN {
@@ -541,6 +573,7 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
     if e < 0 || c.cur < 0 { return; }
     let x = cnarrow.unparen(c, e);
     if x < 0 { return; }
+    if cstmt.sliceEscapes(ref c, x, at) { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
         let ctx = c.nRef3[x];
@@ -801,6 +834,7 @@ fn checkIdent(ref checker.Checker c, int v, int want) : int {
     let sk = c.syKind[s];
     if sk == checker.S_VAR {
         noteUse(ref c, s);
+        if c.sySlice[s] >= 0 { cstmt.sliceUsed(ref c, s, v); }
         if reduceInnerOuter(c, s) {
             // the outer reduce var is not visible inside the body
         }
