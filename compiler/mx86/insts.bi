@@ -114,6 +114,13 @@ const PSLLD_I = 419442;
 const PSRLD_I = 157298;
 const PSRAD_I = 288370;
 
+// sseUnary reports whether the legacy SSE op reads only its source (its
+// VEX form leaves vvvv unused): the moves, the packed square roots, the
+// word and dword shuffles and the compares that set flags.
+fn sseUnary(int op) : bool {
+    op == MOVAPS || op == MOVAPD || op == MOVUPS || op == SQRTPS || op == SQRTPD || op == PSHUFD || op == PSHUFLW || op == PSHUFHW || op == UCOMISS || op == UCOMISD
+}
+
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
 fn isSseShift(int op) : bool { op >> 16 != 0 }
 
@@ -738,6 +745,10 @@ impl asm.Asm {
     // sse emits op dst, src where dst is an XMM register and src is an XMM
     // register or memory.
     fn sse(ref self, int op, int dst, view x86.Operand src) {
+        if self.vexSse {
+            ref self.vexLegacy(op >> 8, false, op & 255, dst, if sseUnary(op) { 0 } else { dst }, src, false, 0);
+            return;
+        }
         let p = op >> 8;
         var np = 0;
         if p != 0 { np = 1; }
@@ -747,6 +758,10 @@ impl asm.Asm {
     // sseImm emits op dst, src, imm8 (shufps, shufpd, pshufd, cmpps,
     // cmppd).
     fn sseImm(ref self, int op, int dst, view x86.Operand src, int imm) {
+        if self.vexSse {
+            ref self.vexLegacy(op >> 8, false, op & 255, dst, if sseUnary(op) { 0 } else { dst }, src, true, imm);
+            return;
+        }
         let p = op >> 8;
         var np = 0;
         if p != 0 { np = 1; }
@@ -757,6 +772,11 @@ impl asm.Asm {
     // PSRLD_I, PSRAD_I).
     fn sseShift(ref self, int op, int dst, int imm) {
         let p = (op >> 8) & 255;
+        if self.vexSse {
+            // VEX: vvvv is the destination, r/m the source
+            ref self.vexLegacy(p, false, op & 255, op >> 16, dst, x86.R(dst), true, imm);
+            return;
+        }
         ref self.encode(p, 1, false, 15 | ((op & 255) << 8), 2, op >> 16, false, x86.R(dst), false, 1, imm & 255);
     }
 
@@ -805,6 +825,41 @@ impl asm.Asm {
         ref self.modrm(reg & 7, src2, if op & VEX_IMM8 != 0 { 1 } else { 0 }, imm & 255);
     }
 
+    // vexLegacy emits the VEX.128 form of the legacy SSE instruction with
+    // mandatory prefix pfx (0, 0x66, 0xF3, 0xF2), opcode opb after 0F and
+    // REX.W w: ModRM.reg is reg, r/m is rm and vvvv the extra source (0,
+    // encoded as 1111, for the one-source forms). The two-operand SSE
+    // forms, dst op= src, are dst = vvvv op src with vvvv = dst.
+    fn vexLegacy(ref self, int pfx, bool w, int opb, int reg, int vvvv, view x86.Operand rm, bool hasImm, int imm) {
+        let pp = if pfx == 102 { 1 } else if pfx == 243 { 2 } else if pfx == 242 { 3 } else { 0 };
+        let r = if reg & 8 != 0 { 0 } else { 1 };
+        var xb = 1;
+        var bb = 1;
+        if rm.kind == x86.K_REG {
+            if x86.num(rm.reg) & 8 != 0 { bb = 0; }
+        } else if rm.kind == x86.K_MEM {
+            let m = rm.mem;
+            if !x86.isRIP(m) {
+                if m.base != x86.NOREG && x86.hi(m.base) != 0 { bb = 0; }
+                if m.index != x86.NOREG && x86.hi(m.index) != 0 { xb = 0; }
+            }
+        } else {
+            ref self.setErr("x86: bad r/m operand {x86.operandString(rm)}");
+            return;
+        }
+        let tail = ((~vvvv & 15) << 3) | pp;
+        if !w && xb == 1 && bb == 1 {
+            ref self.byte1(197);
+            ref self.byte1((r << 7) | tail);
+        } else {
+            ref self.byte1(196);
+            ref self.byte1((r << 7) | (xb << 6) | (bb << 5) | 1);
+            ref self.byte1((if w { 128 } else { 0 }) | tail);
+        }
+        ref self.byte1(opb);
+        ref self.modrm(reg & 7, rm, if hasImm { 1 } else { 0 }, imm & 255);
+    }
+
     // vzeroupper clears the upper halves of the ymm registers, so SSE code
     // after AVX code pays no transition.
     fn vzeroupper(ref self) {
@@ -832,6 +887,16 @@ impl asm.Asm {
     fn movsd(ref self, view x86.Operand dst, view x86.Operand src) { ref self.movScalar(242, dst, src); }
 
     fn movScalar(ref self, int p, view x86.Operand dst, view x86.Operand src) {
+        if self.vexSse {
+            if dst.kind == x86.K_REG {
+                // between registers movss/movsd merge into dst's other lanes
+                let v = if src.kind == x86.K_REG { x86.num(dst.reg) } else { 0 };
+                ref self.vexLegacy(p, false, 16, x86.num(dst.reg), v, src, false, 0);
+            } else {
+                ref self.vexLegacy(p, false, 17, x86.num(src.reg), 0, dst, false, 0);
+            }
+            return;
+        }
         if dst.kind == x86.K_REG {
             ref self.encode(p, 1, false, 4111, 2, x86.num(dst.reg), true, src, false, 0, 0);
             return;
@@ -841,6 +906,14 @@ impl asm.Asm {
 
     // movups emits movups (unaligned 16-byte move) in either direction.
     fn movups(ref self, view x86.Operand dst, view x86.Operand src) {
+        if self.vexSse {
+            if dst.kind == x86.K_REG {
+                ref self.vexLegacy(0, false, 16, x86.num(dst.reg), 0, src, false, 0);
+            } else {
+                ref self.vexLegacy(0, false, 17, x86.num(src.reg), 0, dst, false, 0);
+            }
+            return;
+        }
         if dst.kind == x86.K_REG {
             ref self.encode(0, 0, false, 4111, 2, x86.num(dst.reg), true, src, false, 0, 0);
             return;
@@ -853,11 +926,19 @@ impl asm.Asm {
 
     // movdToXMM emits movd (size 4) / movq (size 8) xmm, r/m.
     fn movdToXMM(ref self, int size, int dst, view x86.Operand src) {
+        if self.vexSse {
+            ref self.vexLegacy(102, size == 8, 110, dst, 0, src, false, 0);
+            return;
+        }
         ref self.encode(102, 1, size == 8, 28175, 2, x86.num(dst), true, src, false, 0, 0);
     }
 
     // movdFromXMM emits movd (size 4) / movq (size 8) r/m, xmm.
     fn movdFromXMM(ref self, int size, view x86.Operand dst, int src) {
+        if self.vexSse {
+            ref self.vexLegacy(102, size == 8, 126, src, 0, dst, false, 0);
+            return;
+        }
         ref self.encode(102, 1, size == 8, 32271, 2, x86.num(src), true, dst, false, 0, 0);
     }
 
@@ -865,6 +946,10 @@ impl asm.Asm {
     fn cvtsi2s(ref self, bool dbl, int srcSize, int dst, view x86.Operand src) {
         var p = 243;
         if dbl { p = 242; }
+        if self.vexSse {
+            ref self.vexLegacy(p, srcSize == 8, 42, dst, dst, src, false, 0);
+            return;
+        }
         ref self.encode(p, 1, srcSize == 8, 10767, 2, x86.num(dst), true, src, false, 0, 0);
     }
 
@@ -872,6 +957,10 @@ impl asm.Asm {
     fn cvtts2si(ref self, bool dbl, int dstSize, int dst, view x86.Operand src) {
         var p = 243;
         if dbl { p = 242; }
+        if self.vexSse {
+            ref self.vexLegacy(p, dstSize == 8, 44, dst, 0, src, false, 0);
+            return;
+        }
         ref self.encode(p, 1, dstSize == 8, 11279, 2, x86.num(dst), true, src, false, 0, 0);
     }
 
@@ -879,6 +968,10 @@ impl asm.Asm {
     fn cmps(ref self, bool dbl, int pred, int dst, view x86.Operand src) {
         var p = 243;
         if dbl { p = 242; }
+        if self.vexSse {
+            ref self.vexLegacy(p, false, 194, dst, dst, src, true, pred);
+            return;
+        }
         ref self.encode(p, 1, false, 49679, 2, x86.num(dst), true, src, false, 1, pred);
     }
 }

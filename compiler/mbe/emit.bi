@@ -364,6 +364,8 @@ fn lbl(view Emitter e, view mir.MFunc mf, int b) : int { e.labels[resolve(mf, b)
 
 fn emitFunc(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, view ir.Func f, int funcLabel, view List<bool> used) {
     layoutFrame(ref e, ref mf, used);
+    a.vexSse = mf.avx;
+    defer a.vexSse = false;
     e.labels = util.ints(mf.bl.len(), -1);
     var emitted = List<int>();
     for h in mf.blocks {
