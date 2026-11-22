@@ -25,6 +25,8 @@ const RT_RQ = 256;              // a worker's run queue, in fibers
 const RT_STACK = 1048576;       // a fiber's reserved stack
 const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
+const RT_POLL_STALE_NS = 1000000; // the monitor polls when no worker has for this long
+const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -91,6 +93,8 @@ struct Sched {
     int nblocked;     // atomic
     int nspinning;    // atomic
     int polling;      // atomic: a worker waits in the poller
+    int pollWant;     // atomic: a worker went to sleep because another held the poller
+    int lastPoll;     // atomic: when a worker last left the poller, ns
     int pollUntil;    // atomic: its deadline (0: none)
     Sync idle;
     int wakes;        // guarded by idle: wake-ups for parked workers
@@ -271,11 +275,19 @@ fn rqSteal(*Worker w, *Worker v) : *Fiber unsafe {
         let t = core.atomicLoad(mem.addr(v[0].rqTail));
         let n = t - h;
         if n <= 0 {
-            // a woken fiber waiting in runnext, when v is busy with another
+            // a woken fiber waiting in runnext while v runs another: taken
+            // when v was handed off, or when v is still on the same fiber
+            // after RT_RUNNEXT_NS (it would otherwise wait for v's fiber to
+            // park, or for the monitor's handoff 10 ms later)
             let nx = core.atomicLoad(mem.addr(v[0].runnext));
-            if nx != 0 && core.atomicLoad(mem.addr(v[0].handoff)) != 0 && core.atomicCas(mem.addr(v[0].runnext), nx, 0) {
-                return bitsFiber(nx);
+            if nx == 0 { return mem.null<Fiber>(); }
+            if core.atomicLoad(mem.addr(v[0].handoff)) == 0 {
+                let tick = core.atomicLoad(mem.addr(v[0].tick));
+                let until = nowNanos() + RT_RUNNEXT_NS;
+                while nowNanos() < until {}
+                if core.atomicLoad(mem.addr(v[0].tick)) != tick { return mem.null<Fiber>(); }
             }
+            if core.atomicCas(mem.addr(v[0].runnext), nx, 0) { return bitsFiber(nx); }
             return mem.null<Fiber>();
         }
         let take = n - n / 2;
@@ -532,16 +544,20 @@ fn idleWait(*Worker w, bool poll) unsafe {
         core.atomicStore(mem.addr(s[0].pollUntil), next);
         // sockets made ready put their fibers on this worker's queue
         pollWait(timeout);
-        core.atomicStore(mem.addr(s[0].polling), 0);
         core.atomicAdd(mem.addr(s[0].nidle), -1);
-        if rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0 { wakeWorker(); }
+        if !pollerLeave() && (rqLen(w) > 0 || core.atomicLoad(mem.addr(s[0].gLen)) > 0) { wakeWorker(); }
         return;
     }
+    // another worker holds the poller: it wakes this one when it leaves
+    // (pollerLeave), so that readiness never waits for this sleep to end
+    if poll { core.atomicStore(mem.addr(s[0].pollWant), 1); }
     syncLock(s[0].idle);
     s[0].sleepers += 1;
     var waited = 0;
     while s[0].wakes == 0 && waited < 4 {
         if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
+        // the poller left before this worker slept: take it over
+        if poll && core.atomicLoad(mem.addr(s[0].polling)) == 0 { break; }
         syncWaitFor(s[0].idle, 50000000);
         waited += 1;
     }
@@ -993,6 +1009,12 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
         let now = nowNanos();
         var busy = false;
         if core.atomicLoad(mem.addr(s[0].polling)) == 0 { runTimers(); }
+        // every worker busy and none in the poller for a while: look for
+        // ready sockets here, so their tasks reach the global queue
+        if core.atomicLoad(mem.addr(s[0].polling)) == 0 && now - core.atomicLoad(mem.addr(s[0].lastPoll)) >= RT_POLL_STALE_NS && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+            pollWait(0);
+            pollerLeave();
+        }
         let n = core.atomicLoad(mem.addr(s[0].nworkers));
         var i = 0;
         while i < n {
@@ -1308,6 +1330,19 @@ fn pollReadyNow(*Worker w) : *Fiber unsafe {
     if core.atomicLoad(mem.addr(sched()[0].started)) != 2 { return mem.null<Fiber>(); }
     if !core.atomicCas(mem.addr(s[0].polling), 0, 1) { return mem.null<Fiber>(); }
     pollWait(0);
-    core.atomicStore(mem.addr(s[0].polling), 0);
+    pollerLeave();
     rqGet(w)
+}
+
+// pollerLeave ends a visit to the poller. A worker that went to sleep
+// because this one held it is woken to take it over: with every other
+// worker asleep, nobody would see the next readiness until a sleep timed
+// out (50 ms). True when it woke one.
+fn pollerLeave() : bool unsafe {
+    let s = sched();
+    core.atomicStore(mem.addr(s[0].lastPoll), nowNanos());
+    core.atomicStore(mem.addr(s[0].polling), 0);
+    if core.atomicLoad(mem.addr(s[0].pollWant)) == 0 || core.atomicXchg(mem.addr(s[0].pollWant), 0) == 0 { return false; }
+    wakeWorker();
+    true
 }
