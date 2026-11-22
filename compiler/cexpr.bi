@@ -2030,6 +2030,10 @@ fn checkSpawn(ref checker.Checker c, int v) : int {
     if c.nKind[call] == checker.CK_CLOSURE {
         ref c.errf(v, "spawn needs a direct function call, not a closure");
     }
+    // a spawned function must take its parameters by value: no view advice for it
+    if (c.nKind[call] == checker.CK_FUNC || c.nKind[call] == checker.CK_METHOD) && c.nInst[call] >= 0 {
+        cstmt.stateSet(ref c, "cexpr:fnval{c.fiDecl[c.nInst[call]]}", 1);
+    }
     ref c.spawns.push(v);
     taskType(ref c, t, v)
 }

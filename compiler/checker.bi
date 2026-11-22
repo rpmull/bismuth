@@ -2786,7 +2786,7 @@ impl Checker {
         ref self.drain();
         ctask.checkTaskSharing(ref self);
         cstmt.checkRefChanges(ref self);
-        // a function used as a value keeps its parameter modes: no advice
+        // a function used as a value or spawned keeps its parameter modes: no advice
         var i = 0;
         while i < self.cwNode.len() {
             if self.scPaths[self.universe].get("cexpr:fnval{self.cwFn[i]}") < 0 { ref self.diag(self.cwNode[i], self.cwMsg[i], true); }
