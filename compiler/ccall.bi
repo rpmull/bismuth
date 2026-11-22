@@ -1115,8 +1115,13 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
         let rt = c.tyOf(c.tr.a[m]);
         var ai = 0;
         while root >= 0 && rt >= 0 && ai < c.tr.count(call) {
-            cexpr.storeCheck(ref c, callArg(c, call, ai), root, call, rt);
-            cstmt.addLamLink(ref c, cstmt.pathRoot(c, c.tr.a[m]), callArg(c, call, ai));
+            let arg = callArg(c, call, ai);
+            cexpr.storeCheck(ref c, arg, root, call, rt);
+            // only an argument the receiver's type can hold may be kept in
+            // it: a sort's comparison lambda is only called (#355)
+            if arg >= 0 && c.tyOf(arg) >= 0 && cexpr.holdsType(ref c, rt, c.tyOf(arg), 0) {
+                cstmt.addLamLink(ref c, cstmt.pathRoot(c, c.tr.a[m]), arg);
+            }
             ai += 1;
         }
     }

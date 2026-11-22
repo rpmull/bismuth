@@ -2951,9 +2951,14 @@ impl Checker {
 
     fn checkFieldDefaults(ref self, int s) {
         let saveScope = self.scope;
+        let saveMod = self.mod;
         self.scope = -1;
+        self.mod = self.ty.sMod[self.ty.info[s]];
         let fList6 = self.ty.sFields[self.ty.info[s]];
         for f in fList6 {
+            // an inherited field's default is checked with its own struct, in its module
+            let o = self.ty.fOwner[f];
+            if o >= 0 && o != s { continue; }
             let def = self.ty.fDefault[f];
             if def >= 0 {
                 let x = ref self.cloneExpr(def);
@@ -2961,6 +2966,7 @@ impl Checker {
                 cexpr.coerce(ref self, x, self.ty.fType[f], false);
             }
         }
+        self.mod = saveMod;
         self.scope = saveScope;
     }
 

@@ -871,7 +871,17 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
     // through it outlives every local and parameter of this function
     let outward = c.syIsParam[root] && c.syMode[root] == ast.M_REF;
     for s in c.cxCaptures[ctx] {
-        if c.syCtx[s] != c.cur { continue; }
+        if c.syCtx[s] != c.cur {
+            // through a lambda's ref parameter (Mutex.lock's callback) the
+            // store reaches what its caller passed, which can outlive the
+            // frames of every function enclosing the lambda (#355)
+            if outward && c.syCtx[root] == c.cur && encloses(c, c.syCtx[s], c.cur) {
+                let n = c.syName[s];
+                ref c.errf(at, "this lambda captures {n} by reference and is stored in {c.syName[root]}, which outlives {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+                return;
+            }
+            continue;
+        }
         let ds = scopeDepth(c, s);
         if outward || ds >= 0 && ds < dr {
             let n = c.syName[s];
@@ -893,6 +903,19 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
             return;
         }
     }
+}
+
+// encloses reports whether context outer is a strict ancestor of inner.
+fn encloses(view checker.Checker c, int outer, int inner) : bool {
+    if outer < 0 || inner < 0 { return false; }
+    var x = c.cxParent[inner];
+    var n = 0;
+    while x >= 0 && n < 64 {
+        if x == outer { return true; }
+        x = c.cxParent[x];
+        n += 1;
+    }
+    false
 }
 
 // coerceReturn coerces a returned value to the function's return type.
