@@ -676,8 +676,7 @@ Not implemented yet:
   work stealing, one socket poller per process, and a monitor thread that
   hands off work queued behind a task blocking its thread and, while tasks
   wait for sockets and no worker is in the poller, polls them itself every
-  100 us. A task about to wait on a socket whose last wait was short looks
-  at it again for up to 20 us before it parks. `parallel for`
+  100 us. `parallel for`
   runs on the shared pool. Cancellation is cooperative: blocking std
   operations (sleep, channels, locks, sockets) check it and wake for it.
   The IR interpreter (`--interp`) does not run tasks.

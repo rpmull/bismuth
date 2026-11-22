@@ -27,8 +27,6 @@ const RT_FREE_STACKS = 1024;    // idle fibers kept with their stacks
 const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed off
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
-const RT_IO_HOT_NS = 200000;     // a descriptor whose last wait was shorter is busy: ioSpin
-const RT_IO_SPIN_NS = 20000;     // how long ioSpin looks before the task parks
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -1081,8 +1079,6 @@ struct PollDesc {
     int wready;
     int rseq;       // readiness reports so far (ioSeq), reading and writing
     int wseq;
-    int rlast;      // atomic: how long the last wait for reading lasted, ns (0: none yet)
-    int wlast;      // and for writing
     WaitQ rq;
     WaitQ wq;
     *PollDesc link;
@@ -1161,8 +1157,6 @@ fn pdGet(int fd) : *PollDesc unsafe {
     pd[0].fd = fd;
     pd[0].rready = 0;
     pd[0].wready = 0;
-    pd[0].rlast = 0;
-    pd[0].wlast = 0;
     pd[0].link = mem.null<PollDesc>();
     if !pollRegister(pd) {
         pd[0].link = t[0].free;
@@ -1232,7 +1226,7 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     spinLock(mem.addr(pd[0].lock));
     if write { pd[0].wready = 0; } else { pd[0].rready = 0; }
     spinUnlock(mem.addr(pd[0].lock));
-    if pollNow(fd, write) || ioSpin(pd, write) { return WAKE_OK; }
+    if pollNow(fd, write) { return WAKE_OK; }
     // an edge from here on is new: it is taken below or wakes the waiter
     spinLock(mem.addr(pd[0].lock));
     if write && pd[0].wready != 0 {
@@ -1256,12 +1250,10 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
     waitqPush(q, mem.addr(wt));
     pollArm(pd, write);
-    let t0 = nowNanos();
     let iw = mem.addr(sched()[0].ioWaiters);
     core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
     core.atomicAdd(iw, -1);
-    core.atomicStore(write ? mem.addr(pd[0].wlast) : mem.addr(pd[0].rlast), max(nowNanos() - t0, 1));
     if wt.linked != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));
@@ -1269,26 +1261,6 @@ fn waitIoUnless(int fd, bool write, int deadline, *int closing) : int unsafe {
     }
     parkerDone(mem.addr(p));
     r
-}
-
-// ioSpin looks at pd's descriptor again for up to RT_IO_SPIN_NS before
-// its task parks, when the last wait on it was short (under RT_IO_HOT_NS):
-// a busy socket's next datagram is usually microseconds away, and parking
-// costs more than that, and moves the task to whichever worker polls next
-// (away from its warm cache). True when it became ready.
-fn ioSpin(*PollDesc pd, bool write) : bool unsafe {
-    if !POLL_NOW { return false; }
-    let at = write ? mem.addr(pd[0].wlast) : mem.addr(pd[0].rlast);
-    let last = core.atomicLoad(at);
-    if last == 0 || last > RT_IO_HOT_NS { return false; }
-    let until = nowNanos() + RT_IO_SPIN_NS;
-    loop {
-        if pollNow(pd[0].fd, write) {
-            core.atomicStore(at, 1);
-            return true;
-        }
-        if nowNanos() >= until { return false; }
-    }
 }
 
 // ioDesc returns a handle on fd's poller record for ioSeq and waitIoSeq,
@@ -1335,7 +1307,7 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     // the poller may hold an event it has not reported yet (no worker is
     // in it): one look at the descriptor saves parking for it
     spinUnlock(mem.addr(pd[0].lock));
-    if pollNow(pd[0].fd, write) || ioSpin(pd, write) { return WAKE_OK; }
+    if pollNow(pd[0].fd, write) { return WAKE_OK; }
     spinLock(mem.addr(pd[0].lock));
     if (write ? pd[0].wseq : pd[0].rseq) != seq || pd[0].registered == 0 {
         spinUnlock(mem.addr(pd[0].lock));
@@ -1348,12 +1320,10 @@ fn waitIoSeq(int d, bool write, int seq, int deadline, *int closing) : int unsaf
     let q = write ? mem.addr(pd[0].wq) : mem.addr(pd[0].rq);
     waitqPush(q, mem.addr(wt));
     pollArm(pd, write);
-    let t0 = nowNanos();
     let iw = mem.addr(sched()[0].ioWaiters);
     core.atomicAdd(iw, 1);
     let r = parkerWait(mem.addr(p), mem.addr(pd[0].lock), deadline, true);
     core.atomicAdd(iw, -1);
-    core.atomicStore(write ? mem.addr(pd[0].wlast) : mem.addr(pd[0].rlast), max(nowNanos() - t0, 1));
     if wt.linked != 0 {
         spinLock(mem.addr(pd[0].lock));
         waitqRemove(q, mem.addr(wt));

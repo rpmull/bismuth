@@ -211,9 +211,6 @@ fn pollArm(*PollDesc pd, bool write) unsafe {
     afdSubmit(pd, want);
 }
 
-// POLL_NOW: pollNow cannot answer here (each wait asks the AFD driver)
-const POLL_NOW = false;
-
 fn pollNow(int fd, bool write) : bool { false }
 
 fn pollWait(int timeoutNs) unsafe {
