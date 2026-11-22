@@ -7,6 +7,7 @@ import types;
 import ast;
 import util;
 import lexer;
+import parser;
 import cexpr;
 import ccall;
 import cconst;
@@ -514,6 +515,7 @@ fn bigDecimalLit(view checker.Checker c, int e, int depth) : int {
 fn assignBaseOp(int op) : int {
     if op >= lexer.P_PLUSEQ && op <= lexer.P_CARETEQ { return op - lexer.P_PLUSEQ + lexer.P_PLUS; }
     if op == lexer.P_SHLEQ { return lexer.P_SHL; }
+    if op == parser.OP_SHREQ { return parser.OP_SHR; }
     op
 }
 
