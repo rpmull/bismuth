@@ -84,10 +84,14 @@ fn sysSetEnv(view str name, view str value) : bool unsafe {
     crtWputenvS(n, v) == 0
 }
 
+// sysUnsetEnv removes it from the C runtime's copies and the process's
+// environment: a variable set empty is only in the latter, which
+// _wputenv_s leaves alone when its own copy has no such name.
 fn sysUnsetEnv(view str name) : bool unsafe {
     let n = wideZ(name);
     let v = wideZ("");
     let r = crtWputenvS(n, v);
+    SetEnvironmentVariableW(n, mem.null<u16>());
     mem.free(n);
     mem.free(v);
     r == 0
