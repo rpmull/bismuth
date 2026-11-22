@@ -15,7 +15,8 @@
 // (@serde(skipIfNull), skipIfEmpty) is optional (name?: T), as is one
 // marked @ts(optional). Flattened structs are intersected (& Meta), a
 // flattened map is an index signature. Enums with data are tagged as
-// @serde says.
+// @serde says; a variant's named values take a field's attributes, and
+// a variant marked @ts(skip) is left out.
 //
 // Structs and enums an exported type refers to are exported too, as they
 // need a name; plain, ranged and distinct type aliases are referred to by
@@ -48,6 +49,7 @@ struct TsAttrs {
     str asType = "";
     bool hasAs = false;
     bool optional = false;
+    bool skip = false;
     int nameNode = -1;
     List<int> optNodes = List<int>();
     List<str> optNames = List<str>();
@@ -166,6 +168,7 @@ fn tsAttrs(view checker.Checker c, int node) : TsAttrs {
                 ref a.optNodes.push(o);
                 ref a.optNames.push(c.tr.s[o]);
                 if c.tr.s[o] == "optional" { a.optional = true; }
+                if c.tr.s[o] == "skip" { a.skip = true; }
                 continue;
             }
             if k == ast.N_FIELDINIT && c.tr.a[o] >= 0 && c.tr.kind[c.tr.a[o]] == ast.N_STR {
@@ -400,7 +403,10 @@ fn enumText(ref checker.Checker c, ref Gen g, ref StrBuf b, int t, view str name
         let vd = cserde.variantDecl(c, vr);
         g.at = if vd >= 0 { vd } else { ed };
         cserde.checkAttrs(ref c, cserde.variantAttrs(c, vr), g.at, "a variant", strs("rename: alias: other"));
-        checkTs(ref c, tsAttrs(c, vd), "a variant", List<str>());
+        let va = tsAttrs(c, vd);
+        checkTs(ref c, va, "a variant", strs("skip"));
+        // left out of the declarations (the program still writes it)
+        if va.skip { continue; }
         ref texts.push(variantText(ref c, ref g, t, vr, mode, mod));
         let doc = docOf(c, vd);
         if !doc.isEmpty() { anyDoc = true; }
@@ -447,11 +453,7 @@ fn variantText(ref checker.Checker c, ref Gen g, int t, int vr, int mode, int mo
     if shape == cserde.V_NAMED {
         var parts = List<str>();
         ref parts.push(tag);
-        var i = 0;
-        for f in fs {
-            ref parts.push("{propName(c.ty.fName[f])}: {render(ref c, ref g, c.ty.fType[f], variantFieldTe(c, vr, i), mod).text}");
-            i += 1;
-        }
+        namedParts(ref c, ref g, vr, mod, ref parts);
         return "\{ {checker.joinStrs(parts, "; ")} }";
     }
     if shape == cserde.V_NEWTYPE {
@@ -471,16 +473,55 @@ fn variantText(ref checker.Checker c, ref Gen g, int t, int vr, int mode, int mo
 fn contentText(ref checker.Checker c, ref Gen g, int vr, int mod) : str {
     let shape = cserde.variantShape(c, vr);
     let fs = c.ty.vFields[vr];
-    if shape == cserde.V_NEWTYPE { return render(ref c, ref g, c.ty.fType[fs[0]], variantFieldTe(c, vr, 0), mod).text; }
     var parts = List<str>();
+    if shape == cserde.V_NAMED {
+        namedParts(ref c, ref g, vr, mod, ref parts);
+        return "\{ {checker.joinStrs(parts, "; ")} }";
+    }
     var i = 0;
     for f in fs {
-        let ty = render(ref c, ref g, c.ty.fType[f], variantFieldTe(c, vr, i), mod).text;
-        if shape == cserde.V_NAMED { ref parts.push("{propName(c.ty.fName[f])}: {ty}"); } else { ref parts.push(ty); }
+        let ta = valueTs(ref c, f, shape);
+        ref parts.push(if ta.hasAs { ta.asType } else { render(ref c, ref g, c.ty.fType[f], variantFieldTe(c, vr, i), mod).text });
         i += 1;
     }
-    if shape == cserde.V_NAMED { return "\{ {checker.joinStrs(parts, "; ")} }"; }
+    if shape == cserde.V_NEWTYPE { return parts[0]; }
     "[{checker.joinStrs(parts, ", ")}]"
+}
+
+// valueTs reads and checks the @ts attributes of a variant's value f
+// (and checks its @serde ones), in a variant of shape shape.
+fn valueTs(ref checker.Checker c, int f, int shape) : TsAttrs {
+    cserde.checkVariantField(ref c, f, shape);
+    let ta = tsAttrs(c, c.ty.fAttrs[f]);
+    checkTs(ref c, ta, "a variant's value", strs("optional as:"));
+    ta
+}
+
+// namedParts adds variant vr's named values as members, as the encoder
+// writes them (see lserde.serVariantFields and structText).
+fn namedParts(ref checker.Checker c, ref Gen g, int vr, int mod, ref List<str> parts) {
+    var i = 0;
+    for f in c.ty.vFields[vr].clone() {
+        let te = variantFieldTe(c, vr, i);
+        i += 1;
+        let ta = valueTs(ref c, f, cserde.V_NAMED);
+        let fa = cserde.fieldAttrs(c, f);
+        if fa.skip { continue; }
+        let ft = c.ty.fType[f];
+        let nullable = c.ty.kind[ft] == types.T_NULLABLE;
+        let skips = fa.skipIfNull || fa.skipIfEmpty;
+        var ty = "";
+        if ta.hasAs {
+            ty = ta.asType;
+        } else if skips && nullable {
+            // left out when null: never null when there
+            ty = render(ref c, ref g, c.ty.elem[ft], nullElemTe(c, te), mod).text;
+        } else {
+            ty = render(ref c, ref g, ft, te, mod).text;
+        }
+        let opt = if skips || ta.optional { "?" } else { "" };
+        ref parts.push("{propName(cserde.variantFieldKey(c, f))}{opt}: {ty}");
+    }
 }
 
 // variantFieldTe is the type expression of variant vr's field i (-1 if unknown).
@@ -759,6 +800,10 @@ fn jsdoc(ref StrBuf b, view str doc, view str indent) {
 // docOf is the // comment directly above a declaration, field or variant
 // (above its attributes, when they have lines of their own). One that
 // shares its line with what comes before it ({ a, b }) has none.
+fn attrOnlyLine(view str t) : bool {
+    t.startsWith("@") && !t.endsWith(";") && !t.endsWith(",") && !t.endsWith("{") && !t.endsWith("}")
+}
+
 fn docOf(view checker.Checker c, int node) : str {
     if node < 0 { return ""; }
     let p = c.tr.pos[node];
@@ -778,7 +823,10 @@ fn docOf(view checker.Checker c, int node) : str {
         if ch == 123 || ch == 44 || ch == 59 || ch == 125 { return ""; }
         j += 1;
     }
-    while line > 1 && checker.trimSpace(lineText(c, f, line - 1)).startsWith("@") { line -= 1; }
+    // climb over lines holding only attributes; a line that starts with an
+    // attribute and ends a declaration (@serde(skipIfNull) str? a = null;)
+    // is the field before, whose comment is not this one's (#255)
+    while line > 1 && attrOnlyLine(checker.trimSpace(lineText(c, f, line - 1))) { line -= 1; }
     var out = List<str>();
     var n = line - 1;
     while n >= 1 {

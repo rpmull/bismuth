@@ -1847,10 +1847,8 @@ fn hasEq(ref checker.Checker c, int t) : bool {
     hasEqIn(ref c, t, ref seen)
 }
 
-// hasEqIn is hasEq for t inside the structs and enums in seen, whose ==
-// is being decided: a type that holds itself (enum E { A, L(List<E>) })
-// has == when its other parts do, so a type met again counts as having it
-// instead of recursing until the stack runs out (#248).
+// hasEqIn is hasEq for t inside the structs and enums in seen: a type that
+// holds itself (enum E { A, L(List<E> xs) }) has == when the rest of it does
 fn hasEqIn(ref checker.Checker c, int t, ref List<int> seen) : bool {
     let k = c.ty.kind[t];
     if k == types.T_PRIM { return t != types.K_VOID; }

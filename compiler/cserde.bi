@@ -32,6 +32,7 @@ fn deserializeMethods() : List<str> {
 //            skipIfEmpty, flatten, default
 //   enum:    renameAll: "...", tag: "type", content: "data", untagged
 //   variant: rename: "name", alias: "other", other
+//   a variant's named value: a field's, but flatten
 //
 // renameAll takes lowercase, UPPERCASE, PascalCase, camelCase,
 // snake_case, SCREAMING_SNAKE_CASE, kebab-case or SCREAMING-KEBAB-CASE.
@@ -121,7 +122,8 @@ fn checkAttrs(ref checker.Checker c, view SerdeAttrs a, int pos, view str what, 
                 if list.len() > 0 { ref list.write(", "); }
                 if n.endsWith(":") { ref list.write("{n} \"...\""); } else { ref list.write(n); }
             }
-            ref c.errf(a.optNodes[i], "@serde({a.optNames[i]}) is not an option for {what} (it takes {list.str()})");
+            let takes = if list.len() == 0 { "no options" } else { list.str() };
+            ref c.errf(a.optNodes[i], "@serde({a.optNames[i]}) is not an option for {what} (it takes {takes})");
         }
         i += 1;
     }
@@ -231,6 +233,34 @@ fn fieldKey(view checker.Checker c, int t, int f) : str {
     let sa = structAttrs(c, t);
     if sa.renameAll != "" { return applyCase(c.ty.fName[f], sa.renameAll); }
     c.ty.fName[f]
+}
+
+// variantFieldKey is the name a variant's named value f is written under.
+fn variantFieldKey(view checker.Checker c, int f) : str {
+    let fa = fieldAttrs(c, f);
+    if fa.hasRename { return fa.rename; }
+    c.ty.fName[f]
+}
+
+// checkVariantField reports @serde options a variant's value f (of shape
+// shape) can't take: a named value takes a field's, but flatten; unnamed
+// ones take none.
+fn checkVariantField(ref checker.Checker c, int f, int shape) {
+    let fd = c.ty.fAttrs[f];
+    if fd < 0 { return; }
+    let fa = fieldAttrs(c, f);
+    if shape != V_NAMED {
+        checkAttrs(ref c, fa, fd, "an unnamed value", List<str>());
+        return;
+    }
+    checkAttrs(ref c, fa, fd, "a variant's value", strs("rename: alias: skip skipIfNull skipIfEmpty default"));
+    let ft = c.ty.fType[f];
+    if fa.skipIfNull && c.ty.kind[ft] != types.T_NULLABLE {
+        ref c.errf(fd, "@serde(skipIfNull) needs a nullable field, not {c.typeStr(ft)}");
+    }
+    if fa.skipIfEmpty && !(ft == types.K_STR || c.ty.kind[ft] == types.T_NULLABLE || isList(c, ft) || isStrMap(c, ft)) {
+        ref c.errf(fd, "@serde(skipIfEmpty) needs a str, List, Map or nullable field, not {c.typeStr(ft)}");
+    }
 }
 
 // variantKey is the name variant vr of enum t is written as.
@@ -482,6 +512,8 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
                 }
             }
             for f in c.ty.vFields[vr].clone() {
+                checkVariantField(ref c, f, shape);
+                if fieldAttrs(c, f).skip { continue; }
                 let ft = c.ty.fType[f];
                 if c.ty.kind[ft] == types.T_PTR {
                     ref c.errf(p, "{c.typeStr(t)} cannot be serialized: variant {c.ty.vName[vr]} holds a raw pointer");

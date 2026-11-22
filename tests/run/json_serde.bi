@@ -103,6 +103,18 @@ struct Kebab {
     Level level;
 }
 
+// @serde on a variant's own values, internally tagged and externally
+@serde(tag: "kind")
+enum Note {
+    Text(@serde(rename: "body", alias: "text") str text, @serde(skipIfNull) str? author, @serde(skipIfEmpty, default) List<str> tags),
+    Mark(@serde(default) int at, @serde(skip) int cache),
+}
+
+enum Ext {
+    Item(@serde(skipIfNull) int? n, @serde(rename: "label") str name),
+    Pair(int, int),
+}
+
 struct WithValue {
     str name;
     json.Value config;
@@ -191,4 +203,22 @@ fn main() {
     print(json.encode(wv));
     print("raw value {json.stringify(wv.raw.value().expect("raw"))}");
     show<json.Value>("value", " [1, -2, 3.25, \"s\", \{\"k\": [null]\}] ");
+
+    // a variant's values honour their @serde attributes
+    let List<Note> notes = [Note.Text("hi", null, []), Note.Text("yo", "ann", ["a"]), Note.Mark(4, 99)];
+    let nt = json.encode(notes);
+    print(nt);
+    print(json.encode(json.decode<List<Note>>(nt).expect("notes")));
+    show<Note>("note alias", "\{\"kind\": \"Text\", \"text\": \"t\"\}");
+    show<Note>("note default", "\{\"kind\": \"Mark\", \"cache\": 5\}");
+    show<Note>("note missing", "\{\"kind\": \"Text\", \"author\": \"x\"\}");
+    let List<Ext> exts = [Ext.Item(null, "a"), Ext.Item(7, "b"), Ext.Pair(1, 2)];
+    let xt = json.encode(exts);
+    print(xt);
+    print(json.encode(json.decode<List<Ext>>(xt).expect("exts")));
+
+    // floats in the shortest form, exponents as serde_json writes them
+    let List<f64> fs = [1e-7, -2.5e-8, 1e16, 1.5e16, 1e15, 0.00001, 0.000001, 1.0, -0.0, 0.1, 1.7976931348623157e308, 5e-324];
+    print(json.encode(fs));
+    print(json.stringify(json.parse("[1e-7, 2.5E+16, 1E-400, 123456789e-20]").expect("floats")));
 }

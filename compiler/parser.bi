@@ -594,7 +594,10 @@ impl Parser {
                 tr.s[v] = ref self.ident();
                 if ref self.accept(lexer.P_LPAREN) {
                     while self.kind() != lexer.P_RPAREN && self.kind() != lexer.T_EOF {
+                        // a value's own attributes: @serde(skipIfNull) str? note
+                        let pattrs = ref self.attrs(ref tr);
                         let pn = ref tr.node(ast.N_PARAM, self.pos());
+                        ref tr.setList2(pn, pattrs);
                         tr.a[pn] = ref self.typ(ref tr);
                         if self.kind() == lexer.T_IDENT { tr.s[pn] = ref self.ident(); }
                         ref fields.push(pn);
@@ -1629,32 +1632,19 @@ impl Parser {
         t == lexer.P_LPAREN || t == lexer.P_MINUS || t == lexer.P_BANG || t == lexer.P_TILDE || t == lexer.P_LBRACK
     }
 
-    // ternaryVariantAhead reports whether the ? here starts a ternary whose
-    // first branch is an implied enum variant: c ? .A : .B. A ? then .name
-    // is otherwise error propagation followed by a field (f()? .x across
-    // lines), so the : that a ternary needs must follow at this depth (#250).
-    fn ternaryVariantAhead(view self) : bool {
+    // shortEnumAfter reports whether the '?' at p starts a ternary whose
+    // branch is a shorthand enum value (`c ? .A : .B`): a '.' and a name
+    // after a gap on the same line. `x?.f` lexes as '?.', and `x?` with
+    // `.f()` on the next line stays a try followed by a method chain.
+    fn shortEnumAfter(view self) : bool {
         if self.kindAt(1) != lexer.P_DOT || self.kindAt(2) != lexer.T_IDENT { return false; }
-        var depth = 0;
-        var open = 0;
-        var k = 3;
-        loop {
-            let t = self.kindAt(k);
-            if t == lexer.T_EOF { return false; }
-            if t == lexer.P_LPAREN || t == lexer.P_LBRACK || t == lexer.P_LBRACE { depth += 1; }
-            else if t == lexer.P_RPAREN || t == lexer.P_RBRACK || t == lexer.P_RBRACE {
-                if depth == 0 { return false; }
-                depth -= 1;
-            } else if depth == 0 {
-                if t == lexer.P_QUESTION { open += 1; }
-                else if t == lexer.P_COLON {
-                    if open == 0 { return true; }
-                    open -= 1;
-                } else if t == lexer.P_SEMI || t == lexer.P_COMMA || t == lexer.P_ARROW || t == lexer.P_ASSIGN { return false; }
-            }
-            k += 1;
+        let a = self.t.end[self.p];
+        let b = self.t.start[self.p + 1];
+        if b <= a { return false; }
+        for i in a..b {
+            if self.src.byteAt(i) == 10 { return false; }
         }
-        false
+        true
     }
 
     // dotted renders a name chain (a.b.C) as a string, or "" if e is not one.
@@ -1763,7 +1753,7 @@ impl Parser {
                 ref tr.setList(n, idx);
                 x = n;
             } else if k == lexer.P_QUESTION {
-                if stopAtTry || self.canStartExprAt(1) || self.ternaryVariantAhead() { return x; }
+                if stopAtTry || self.canStartExprAt(1) || self.shortEnumAfter() { return x; }
                 ref self.adv();
                 let n = ref tr.node(ast.N_TRY, ps);
                 tr.a[n] = x;
