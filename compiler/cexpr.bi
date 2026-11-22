@@ -147,23 +147,17 @@ fn check1(ref checker.Checker c, int e, int want) : int {
         let eb = c.tr.c[e];
         check(ref c, cond, types.K_BOOL);
         coerce(ref c, cond, types.K_BOOL, false);
-        let saveScope = c.scope;
-        cstmt.pushScope(ref c);
-        let ns1 = cstmt.nullChecks(ref c, cond, true);
-        for s in ns1 { cstmt.narrow(ref c, s); }
-        var ra = List<int>();
-        ref ra.push(ea);
-        cnarrow.narrowPaths(ref c, cond, true, ra);
-        let ta = check(ref c, ea, want);
-        c.scope = saveScope;
-        cstmt.pushScope(ref c);
-        let ns2 = cstmt.nullChecks(ref c, cond, false);
-        for s in ns2 { cstmt.narrow(ref c, s); }
-        var rb = List<int>();
-        ref rb.push(eb);
-        cnarrow.narrowPaths(ref c, cond, false, rb);
-        let tb = check(ref c, eb, want);
-        c.scope = saveScope;
+        var ta = -1;
+        var tb = -1;
+        // ok ? [] : xs: an empty list literal takes the other arm's type
+        if want < 0 && isEmptyListLit(c, ea) && !isEmptyListLit(c, eb) {
+            tb = ternaryArm(ref c, cond, eb, false, want);
+            ta = ternaryArm(ref c, cond, ea, true, tb);
+        } else {
+            ta = ternaryArm(ref c, cond, ea, true, want);
+            let wb = if want < 0 && isEmptyListLit(c, eb) { ta } else { want };
+            tb = ternaryArm(ref c, cond, eb, false, wb);
+        }
         if (ta == types.K_UINT || ta == types.K_UFLOAT) && tb != ta && tb != types.K_UINT && tb != types.K_UFLOAT {
             coerce(ref c, ea, tb, false);
             return tb;
@@ -430,6 +424,28 @@ fn checkFloatLitFits(ref checker.Checker c, int e, int t) {
 }
 
 // setLitType fixes the type of an untyped literal expression tree.
+
+// ternaryArm checks one arm of cond ? a : b, with the variables cond
+// proves non-null (when it is truth) narrowed.
+fn ternaryArm(ref checker.Checker c, int cond, int arm, bool truth, int want) : int {
+    let saveScope = c.scope;
+    cstmt.pushScope(ref c);
+    let ns = cstmt.nullChecks(ref c, cond, truth);
+    for s in ns { cstmt.narrow(ref c, s); }
+    var rs = List<int>();
+    ref rs.push(arm);
+    cnarrow.narrowPaths(ref c, cond, truth, rs);
+    let t = check(ref c, arm, want);
+    c.scope = saveScope;
+    t
+}
+
+fn isEmptyListLit(view checker.Checker c, int e) : bool {
+    var x = e;
+    while x >= 0 && c.tr.kind[x] == ast.N_PAREN { x = c.tr.a[x]; }
+    x >= 0 && c.tr.kind[x] == ast.N_LISTLIT && c.tr.count(x) == 0
+}
+
 fn setLitType(ref checker.Checker c, int e, int t) {
     if e < 0 { return; }
     let cur = c.nT[e];

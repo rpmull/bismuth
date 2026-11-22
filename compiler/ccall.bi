@@ -16,6 +16,8 @@ import cvirt;
 import cserde;
 import cnarrow;
 import cimport;
+import lexer;
+import parser;
 
 // awaitDirect (calls directly under await or spawn) and argPos (calls that
 // are direct call arguments), Go's global maps, as node flags in c.nFlags
@@ -765,6 +767,22 @@ fn isRangedOrDistinct(view checker.Checker c, int t) : bool {
     k == types.T_RANGED || k == types.T_DISTINCT
 }
 
+// intOnlyOps reports whether untyped constant e uses an operator only
+// integers have: << >> & | ^ ~.
+fn intOnlyOps(view checker.Checker c, int e) : bool {
+    if e < 0 { return false; }
+    let k = c.tr.kind[e];
+    if k == ast.N_PAREN { return intOnlyOps(c, c.tr.a[e]); }
+    if k == ast.N_UNARY { return c.tr.a[e] == lexer.P_TILDE || intOnlyOps(c, c.tr.b[e]); }
+    if k == ast.N_BINARY {
+        let op = c.tr.a[e];
+        if op == lexer.P_SHL || op == parser.OP_SHR || op == lexer.P_AMP || op == lexer.P_PIPE || op == lexer.P_CARET { return true; }
+        return intOnlyOps(c, c.tr.b[e]) || intOnlyOps(c, c.tr.c[e]);
+    }
+    if k == ast.N_TERNARY { return intOnlyOps(c, c.tr.b[e]) || intOnlyOps(c, c.tr.c[e]); }
+    false
+}
+
 fn conversion(ref checker.Checker c, int call, int to) : int {
     c.nKind[call] = checker.CK_CONVERT;
     c.nRef[call] = to;
@@ -784,6 +802,10 @@ fn conversion(ref checker.Checker c, int call, int to) : int {
         floatFits(ref c, call, cv, to);
         if ft == types.K_UFLOAT && c.ty.isInt(to) {
             cexpr.setLitType(ref c, x, types.K_F64);
+        } else if ft == types.K_UINT && c.ty.isFloat(to) && intOnlyOps(c, x) {
+            // f64(1 << 3): shifts and bit operations are integer
+            // arithmetic, so fold as int and convert the result (#370)
+            cexpr.setLitType(ref c, x, types.K_I64);
         } else if c.ty.isNumeric(to) {
             cexpr.setLitType(ref c, x, c.ty.numBase(to));
         } else {

@@ -65,6 +65,8 @@ const PREC_MUL = 11;
 
 // binary operator codes stored in N_BINARY.a (lexer punct kinds, plus SHR)
 const OP_SHR = 200;
+// x >>= n: the lexer gives '>' then '>=' (so generics can close with >>)
+const OP_SHREQ = 201;
 
 impl Parser {
     // ---------------------------------------------------------------- tokens
@@ -1019,8 +1021,12 @@ impl Parser {
             return -u - 2;
         }
         let e = ref self.expr(ref tr);
-        let op = self.kind();
-        if op == lexer.P_ASSIGN || (op >= lexer.P_PLUSEQ && op <= lexer.P_CARETEQ) || op == lexer.P_SHLEQ {
+        var op = self.kind();
+        if self.shrEqAt() {
+            op = OP_SHREQ;
+            ref self.adv();
+        }
+        if op == lexer.P_ASSIGN || (op >= lexer.P_PLUSEQ && op <= lexer.P_CARETEQ) || op == lexer.P_SHLEQ || op == OP_SHREQ {
             let n = ref tr.node(ast.N_ASSIGN, ps);
             ref self.adv();
             tr.a[n] = op;
@@ -1487,6 +1493,11 @@ impl Parser {
         c
     }
 
+    // shrEqAt reports whether the next tokens are '>' '>=' with nothing between: >>=
+    fn shrEqAt(view self) : bool {
+        self.kind() == lexer.P_GT && self.kindAt(1) == lexer.P_GE && self.t.start[self.p + 1] == self.t.end[self.p]
+    }
+
     fn binPrec(view self) : int {
         let k = self.kind();
         if k == lexer.P_QQ { return PREC_COALESCE; }
@@ -1494,6 +1505,7 @@ impl Parser {
         if k == lexer.P_ANDAND { return PREC_AND; }
         if k == lexer.P_EQ || k == lexer.P_NE || k == lexer.P_LT || k == lexer.P_LE || k == lexer.P_GE { return PREC_CMP; }
         if k == lexer.P_GT {
+            if self.shrEqAt() { return -1; }
             if self.kindAt(1) == lexer.P_GT && self.t.start[self.p + 1] == self.t.end[self.p] { return PREC_SHIFT; }
             return PREC_CMP;
         }

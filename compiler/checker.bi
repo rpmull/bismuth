@@ -1068,6 +1068,13 @@ impl Checker {
             ref self.errf(node, "{self.syName[s]} is already declared at {self.posStr(self.syPos[old])}");
             return;
         }
+        // a declaration would hide a module this file imports under the
+        // same name, and every use of the module would then fail (#365)
+        if old >= 0 && self.syMod[old] >= 0 && self.sameFile(self.syPos[old], node) && self.tr.kind[self.syPos[old]] == ast.N_IMPORT {
+            let path = self.mName[self.syMod[old]];
+            ref self.errf(node, "{self.syName[s]} is already imported as {path} at {self.posStr(self.syPos[old])}; rename one of them or import it under another name (import {path} as ...)");
+            return;
+        }
         self.syPos[s] = node;
         ref self.scopePut(sc, self.syName[s], s);
     }
@@ -1244,6 +1251,10 @@ impl Checker {
             ref self.errf(imp, "{alias} is already imported as {self.mName[self.syMod[old]]} at {self.posStr(self.syPos[old])}; import one of them under another name (import {path} as ...)");
             return;
         }
+        if old >= 0 && self.syKind[old] != S_MODULE && self.syKind[old] != S_CMOD && self.sameFile(self.syPos[old], imp) {
+            ref self.errf(imp, "{alias} is already declared at {self.posStr(self.syPos[old])}; rename one of them or import it under another name (import {path} as ...)");
+            return;
+        }
         let s = ref self.addSym(alias, S_MODULE);
         self.syMod[s] = im;
         self.syPos[s] = imp;
@@ -1412,6 +1423,7 @@ fn opStr(int k) : str {
         53 => "<<=",
         56 => "??",
         200 => ">>",
+        201 => ">>=",
         _ => "?",
     }
 }
