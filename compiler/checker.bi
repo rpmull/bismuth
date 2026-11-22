@@ -309,6 +309,12 @@ struct Checker {
     // outermost collect to end (so a module in an import cycle sees the
     // types of the modules that import it)
     int collectDepth = 0;
+    // last-use moves (lexpr.movable): uses of each local of an aggregate
+    // type counted in check order (the root of a narrowing), the count at
+    // each name, and the locals a lambda, defer or slice keeps reading
+    util.IntMap useCount = util.IntMap.new();
+    util.IntMap nameUse = util.IntMap.new();
+    util.IntMap useNoMove = util.IntMap.new();
     List<int> implMods = List<int>();
     int listDecl;
     int mapDecl;
