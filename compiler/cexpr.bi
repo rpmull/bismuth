@@ -531,8 +531,7 @@ fn coerce(ref checker.Checker c, int e, int want, bool allowRes) : bool {
                 // value is taken as Ok, which reads the same as an error (#278)
                 let er = c.ty.resultErr(want);
                 if t == er || fromVariant(ref c, er, t) >= 0 {
-                    let rs = "Result<{c.typeStr(c.ty.resultOk(want))}, {c.typeStr(er)}>";
-                    ref c.diag(e, "{c.typeStr(t)} can be the value or the error of {c.typeStr(want)} and is taken as the value; write {rs}.Ok(...) or {rs}.Err(...) to say which", true);
+                    ref c.diag(e, "{c.typeStr(t)} can be the value or the error of {c.typeStr(want)} and is taken as the value; write .Ok(...) or .Err(...) to say which", true);
                 }
                 ref c.setConv(e, want);
                 return true;

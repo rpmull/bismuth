@@ -331,7 +331,9 @@ fn main() {
 - Results: `f()?`, `.or(fallback)`, `.orElse(e => ...)`, `.expect("msg")`
   (panics), `.isOk()`, `.isErr()`, `.ok()` (`T?`), `.err()`, `match`.
 - The error type can be any type: an enum (usual), or `str` for quick
-  code (`fn f() : int ! str { return "bad input"; }`).
+  code (`fn f() : int ! str { return "bad input"; }`). When the value and
+  the error are the same type (`str ! str`), a bare value is taken as the
+  value and bic warns: write `.Ok(v)` or `.Err(e)`.
 - `?` only converts between error types that declare it with `from`.
 - `x!` unwraps a nullable or crashes (the linter flags it). Narrowing works
   for locals and copy parameters in `if x != null`, `while x != null`, the
@@ -596,7 +598,8 @@ Before finishing Bismuth code, check:
 1. Types before names everywhere; `:` before return types.
 2. `ref` on mutating method calls and on `ref` arguments.
 3. Every `{` or `}` meant literally inside a string is `\{` / `\}`.
-4. No `Ok(...)` / `Err(...)` construction; no `+` on strings.
+4. No `Ok(...)` / `Err(...)` calls (a value or an error converts; `.Ok(v)` /
+   `.Err(e)` only where both sides have its type); no `+` on strings.
 5. Float literals are `f32` unless typed; no int/float mixing; explicit
    conversions between every numeric type.
 6. Results are handled; nullables are checked before use.

@@ -336,7 +336,14 @@ fn checkCall1(ref checker.Checker c, int call, int want) : int {
     }
     if fk == ast.N_FIELD { return memberCall(ref c, call, fnx, want); }
     if fk == ast.N_ENUMSHORT {
-        let w = cexpr.unwrapWant(c, want);
+        var w = cexpr.unwrapWant(c, want);
+        // .Ok(v) and .Err(e) build the expected result itself (#289)
+        let vname = c.tr.s[fnx];
+        if (vname == "Ok" || vname == "Err") && want >= 0 {
+            var rw = want;
+            if c.ty.kind[rw] == types.T_NULLABLE { rw = c.ty.elem[rw]; }
+            if c.ty.isResult(rw) { w = rw; }
+        }
         if w < 0 || c.ty.kind[w] != types.T_ENUM {
             ref c.errf(fnx, "cannot infer the enum for .{c.tr.s[fnx]}(...)");
             checkArgsLoose(ref c, call);
@@ -1342,6 +1349,9 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
             if el >= 0 {
                 ref c.unify(el, t, inf);
                 ref c.setFlag(a, checker.NF_LAZYTASK);
+                // a lazy task is spawned too: no view advice for its
+                // parameters, which it must take by value (#289)
+                cstmt.stateSet(ref c, "cexpr:fnval{c.fiDecl[c.nInst[a]]}", 1);
                 let tt = cexpr.taskType(ref c, t, a);
                 ref c.setTy(a, tt);
                 let sp = ref c.tr.node(ast.N_SPAWN, c.tr.pos[a]);
