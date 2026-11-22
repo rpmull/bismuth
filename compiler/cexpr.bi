@@ -577,6 +577,41 @@ fn mismatchHint(view checker.Checker c, int from, int to) : str {
     ""
 }
 
+// threadEscapeCheck rejects a lambda given to core.startThread that
+// captures anything: lambdas capture by reference, and the thread runs on
+// after the frames holding the captured variables are gone (#260).
+fn threadEscapeCheck(ref checker.Checker c, int e, int at) {
+    if e < 0 || c.cur < 0 { return; }
+    let x = cnarrow.unparen(c, e);
+    if x < 0 { return; }
+    let k = c.tr.kind[x];
+    if k == ast.N_LAMBDA {
+        let ctx = c.nRef3[x];
+        if ctx < 0 { return; }
+        for s in c.cxCaptures[ctx] {
+            let n = c.syName[s];
+            ref c.errf(at, "this lambda captures {n} by reference and runs on a thread of its own, which can outlive {n}; read what it needs through a global or a static, or start it with a function that captures nothing");
+            return;
+        }
+        return;
+    }
+    if k == ast.N_NAME {
+        var s = c.nSym[x];
+        while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
+        if s >= 0 && c.syKind[s] == checker.S_VAR && cstmt.stateGet(c, "cexpr:lamseen{s}") == 0 {
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 1);
+            for l in cstmt.lamLinks(c, s) { threadEscapeCheck(ref c, l, at); }
+            cstmt.stateSet(ref c, "cexpr:lamseen{s}", 0);
+        }
+        return;
+    }
+    if k == ast.N_BLOCK { threadEscapeCheck(ref c, c.tr.a[x], at); return; }
+    if k == ast.N_IF || k == ast.N_TERNARY {
+        threadEscapeCheck(ref c, c.tr.b[x], at);
+        threadEscapeCheck(ref c, c.tr.c[x], at);
+    }
+}
+
 // escapeCheck rejects a returned value that holds a lambda capturing a
 // local of the function returning it: lambdas capture by reference, so
 // the lambda would read the local after its frame is gone.
@@ -1332,6 +1367,9 @@ fn builtinTypeConst(ref checker.Checker c, int m) : int {
 fn checkIndex(ref checker.Checker c, int ix) : int {
     let x = c.tr.a[ix];
     let idx = indexArgs(c, ix);
+    if idx.len() == 1 && c.tr.kind[idx[0]] == ast.N_RANGE {
+        return checkRangeIndex(ref c, ix, idx[0]);
+    }
     let xt = check(ref c, x, -1);
     let xk = c.ty.kind[xt];
     if xk == types.T_PTR {
@@ -1391,6 +1429,39 @@ fn checkIndex(ref checker.Checker c, int ix) : int {
     }
     c.nInst[ix] = slot;
     c.ty.elem[ret]
+}
+
+// checkRangeIndex checks x[a..b] (a List, Slice, MutSlice or str): it
+// rewrites the node into the call x.sub(a, b), x.sub(a, b + 1) for a..=b,
+// so the slice is the one sub gives and tracked as sub's is (#260).
+fn checkRangeIndex(ref checker.Checker c, int ix, int r) : int {
+    let x = c.tr.a[ix];
+    let pos = c.tr.pos[ix];
+    var hi = c.tr.b[r];
+    if c.tr.c[r] == 1 {
+        let one = ref c.tr.node(ast.N_INT, c.tr.pos[hi]);
+        c.tr.a[one] = 1;
+        c.tr.s2[one] = "1";
+        let sum = ref c.tr.node(ast.N_BINARY, c.tr.pos[hi]);
+        c.tr.a[sum] = lexer.P_PLUS;
+        c.tr.b[sum] = hi;
+        c.tr.c[sum] = one;
+        hi = sum;
+    }
+    let callee = ref c.tr.node(ast.N_FIELD, pos);
+    c.tr.a[callee] = x;
+    c.tr.s[callee] = "sub";
+    var args = List<int>();
+    ref args.push(c.tr.a[r]);
+    ref args.push(hi);
+    c.tr.kind[ix] = ast.N_CALL;
+    c.tr.a[ix] = callee;
+    c.tr.b[ix] = -1;
+    c.tr.f[ix] = 0;
+    ref c.tr.setList(ix, args);
+    c.tr.lcount2[ix] = 0;
+    ref c.grow();
+    ccall.checkCall(ref c, ix, -1)
 }
 
 // pickSlot finds the slot method that x[i] calls. A type may declare
