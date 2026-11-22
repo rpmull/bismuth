@@ -566,8 +566,17 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     addLib(ref p, ref seen, linux, "libc.so.6");
     // libm only when something imports from it (m.libs or a function's lib)
     for l in m.libs { addLib(ref p, ref seen, linux, l); }
+    // an imported function's library only when the code calls it or takes
+    // its address: an uncalled @link function adds no DT_NEEDED (#369).
+    // Linked C objects may call any import, so with them all are kept.
+    let filter = linux && opts.staticFiles.len() == 0;
+    var refd = util.StrMap.new();
+    if filter {
+        for r in p.textRelocs { ref refd.put(r.sym, 1); }
+        for s in p.drSym { ref refd.put(s, 1); }
+    }
     for f in m.funcs {
-        if f.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, f.lib); }
+        if f.linkage == ir.LINK_IMPORT && (!filter || refd.get(f.name) >= 0) { addLib(ref p, ref seen, linux, f.lib); }
     }
     for g in m.globals {
         if g.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, g.lib); }
