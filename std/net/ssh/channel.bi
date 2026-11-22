@@ -634,6 +634,10 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
     core.syncLock(c[0].sync);
     if !validChan(c, id) {
         core.syncUnlock(c[0].sync);
+        // a window adjust the peer sent while our close was on its way
+        // (its reader adjusts after a read, outside its lock): the channel
+        // is gone, so it changes nothing. OpenSSH ignores these too.
+        if t == MSG_CHANNEL_WINDOW_ADJUST { return; }
         return SshError.Protocol("message {t} for unknown channel {id}");
     }
     let ch = c[0].chans.slot(id);
