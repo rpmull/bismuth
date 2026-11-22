@@ -738,15 +738,14 @@ fn tryExpr(ref lower.Lower L, int t) : lower.Lval {
         let et = L.c.ty.resultErr(xt);
         let wrap = L.c.nRef[t];
         if wrap >= 0 {
-            let agg = ref L.isAgg(et);
-            lexpr.wrapVariant(ref L, dst, wrap, lower.lv(src, agg, true), et);
-            if !agg {
+            // a scalar error (a payload-less enum) is passed as its value,
+            // not its address, which wrapVariant would store as the payload
+            var inner = lower.lv(src, true, true);
+            if !ref L.isAgg(et) {
                 let st = ref L.scalarOf(et);
-                let wo = ref L.variantFieldOffset(wrap, 0);
-                let wp = ref L.ptrAdd(dst, wo);
-                let ld = ref L.load(st, src);
-                ref L.store(wp, ld);
+                inner = lower.lv(ref L.load(st, src), false, false);
             }
+            lexpr.wrapVariant(ref L, dst, wrap, inner, et);
         } else {
             let s = ref L.sizeOf(et);
             ref L.memcpy(dst, src, s);
