@@ -225,9 +225,16 @@ fn fmtBool(ref StrBuf b, bool v, view str spec) {
 }
 
 fn fmtChar(ref StrBuf b, char c, view str spec, bool quoted) {
-    if quoted {
+    // the debug form (in a struct, list or with ?) is the char's literal
+    if quoted || spec == "?" {
         ref b.writeByte(39);
-        ref b.writeChar(c);
+        if c == '\'' { ref b.write("\\'"); }
+        else if c == '\\' { ref b.write("\\\\"); }
+        else if c == '\n' { ref b.write("\\n"); }
+        else if c == '\t' { ref b.write("\\t"); }
+        else if c == '\r' { ref b.write("\\r"); }
+        else if c == '\0' { ref b.write("\\0"); }
+        else { ref b.writeChar(c); }
         ref b.writeByte(39);
         return;
     }
