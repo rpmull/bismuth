@@ -143,6 +143,47 @@ fn lambdaMutated(ref checker.Checker c, str name) : bool {
     c.cxLamMut[top].has(name)
 }
 
+// lambdaMutatedSym is lambdaMutated for the variable root itself: a
+// lambda assigning another variable of the same name (a local of another
+// match arm or block) cannot change root, so only lambdas inside the
+// block that declares root count (#259). Parameters, and locals whose
+// block is not found, keep the function-wide answer.
+fn lambdaMutatedSym(ref checker.Checker c, int root) : bool {
+    let name = c.syName[root];
+    if !lambdaMutated(ref c, name) { return false; }
+    let d = c.syPos[root];
+    if c.syIsParam[root] || d < 0 || d >= c.tr.kind.len() || c.tr.kind[d] != ast.N_LET { return true; }
+    let key = "cnarrow:lammut{d}";
+    let u = c.universe;
+    let got = c.scPaths[u].get(key);
+    if got >= 0 { return got == 1; }
+    var top = c.cur;
+    while top >= 0 && c.cxParent[top] >= 0 { top = c.cxParent[top]; }
+    let fi = c.cxInst[top];
+    var body = c.fiBody[fi];
+    if body < 0 && c.fiDecl[fi] >= 0 { body = c.tr.b[c.fiDecl[fi]]; }
+    var blk = -1;
+    for n in inspectAST(c, body) {
+        if c.tr.kind[n] != ast.N_BLOCK { continue; }
+        var i = 0;
+        while i < c.tr.count(n) {
+            if c.tr.kid(n, i) == d { blk = n; }
+            i += 1;
+        }
+        if blk >= 0 { break; }
+    }
+    var res = true;
+    if blk >= 0 {
+        var set = util.StrMap.new();
+        for n in inspectAST(c, blk) {
+            if c.tr.kind[n] == ast.N_LAMBDA { mutatedNames(c, c.tr.a[n], ref set); }
+        }
+        res = set.has(name);
+    }
+    ref c.scPaths[u].put(key, if res { 1 } else { 0 });
+    res
+}
+
 // assignNarrowed handles `x = value` where x is narrowed to non-null: the
 // store goes to the nullable variable itself. A value that may be null ends
 // the narrowing for the rest of every enclosing region that narrowed x;
@@ -317,7 +358,7 @@ fn narrowPaths(ref checker.Checker c, int cond, bool truth, view List<int> regio
                 if r >= 0 { mutatedNames(c, r, ref mut); }
             }
         }
-        if mut.has(c.syName[root]) || lambdaMutated(ref c, c.syName[root]) { continue; }
+        if mut.has(c.syName[root]) || lambdaMutatedSym(ref c, root) { continue; }
         let sc = c.scope;
         c.scHasPaths[sc] = true;
         ref c.scPaths[sc].put(key, c.ty.elem[t]);

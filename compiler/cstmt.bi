@@ -222,7 +222,7 @@ fn narrow(ref checker.Checker c, int sym) {
     let n = c.ty.elem[c.syType[sym]];
     var root = sym;
     while c.syNarrowOf[root] >= 0 { root = c.syNarrowOf[root]; }
-    if cnarrow.lambdaMutated(ref c, c.syName[root]) {
+    if cnarrow.lambdaMutatedSym(ref c, root) {
         return; // a lambda call could null it between the check and a use
     }
     // Go's narrowed symbol also shares the root's ID; Checker keeps no
@@ -963,38 +963,38 @@ fn lambdaChanges(ref checker.Checker c, int s0, ref List<int> places, ref List<b
             }
         }
         for lx in lams {
-        for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
-            let k = c.tr.kind[v];
-            if k == ast.N_ASSIGN {
-                let t = c.tr.b[v];
-                if isPlaceExpr(c, t) {
-                    ref places.push(t);
-                    ref wholes.push(true);
-                }
-            } else if k == ast.N_CALL {
-                var i = 0;
-                while i < c.tr.count(v) {
-                    let a = c.tr.kid(v, i);
-                    i += 1;
-                    if cnarrow.callArgRef(c, a) {
-                        let ax = cnarrow.callArgX(c, a);
-                        if isPlaceExpr(c, ax) {
-                            ref places.push(ax);
-                            ref wholes.push(false);
+            for v in cnarrow.inspectAST(c, c.tr.a[lx]) {
+                let k = c.tr.kind[v];
+                if k == ast.N_ASSIGN {
+                    let t = c.tr.b[v];
+                    if isPlaceExpr(c, t) {
+                        ref places.push(t);
+                        ref wholes.push(true);
+                    }
+                } else if k == ast.N_CALL {
+                    var i = 0;
+                    while i < c.tr.count(v) {
+                        let a = c.tr.kid(v, i);
+                        i += 1;
+                        if cnarrow.callArgRef(c, a) {
+                            let ax = cnarrow.callArgX(c, a);
+                            if isPlaceExpr(c, ax) {
+                                ref places.push(ax);
+                                ref wholes.push(false);
+                            }
                         }
                     }
-                }
-                let m = c.tr.a[v];
-                if m >= 0 && c.tr.kind[m] == ast.N_FIELD && c.tr.f[v] & 1 != 0 && isPlaceExpr(c, c.tr.a[m]) {
-                    ref places.push(c.tr.a[m]);
-                    ref wholes.push(false);
-                }
-                if m >= 0 && c.tr.kind[m] == ast.N_NAME {
-                    let t = c.nSym[m];
-                    if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                    let m = c.tr.a[v];
+                    if m >= 0 && c.tr.kind[m] == ast.N_FIELD && c.tr.f[v] & 1 != 0 && isPlaceExpr(c, c.tr.a[m]) {
+                        ref places.push(c.tr.a[m]);
+                        ref wholes.push(false);
+                    }
+                    if m >= 0 && c.tr.kind[m] == ast.N_NAME {
+                        let t = c.nSym[m];
+                        if t >= 0 && c.syKind[t] == checker.S_VAR { lambdaChanges(ref c, t, ref places, ref wholes, depth + 1); }
+                    }
                 }
             }
-        }
         }
     }
     stateSet(ref c, "cexpr:lamseen{s}", 0);
