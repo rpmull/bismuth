@@ -241,9 +241,9 @@ Use a `Mutex<T>` for state that changes. See
   from their own run queues, stealing from each other when idle. Sockets
   wait in one poller per process (epoll on Linux, kqueue on macOS, the AFD
   driver and an I/O completion port on Windows), watched by an idle worker
-  whenever there is one (and by the monitor thread when every worker is
-  busy), so a ready socket's task wakes within microseconds, not at the
-  next idle timeout. `parallel for` jobs run
+  when there is one and otherwise looked at by the monitor thread every
+  100 us, so a ready socket's task wakes within a fraction of a
+  millisecond even when every worker is busy. `parallel for` jobs run
   on a pool with one worker per core.
 - Reference counts (`Shared`) are plain increments until the program starts its
   second thread, then atomic. Single-threaded programs pay nothing for

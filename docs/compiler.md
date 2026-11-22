@@ -673,10 +673,11 @@ Not implemented yet:
 - Tasks run M:N on fibers (`std/core/sched.bi`): stackful, with a 1 MiB
   reserved stack each, switched with `_setjmp`/`_longjmp` on Linux and
   macOS and with the OS's fibers on Windows; worker threads per core with
-  work stealing, one socket poller per process (a worker leaving it wakes
-  an idle one to take it over), and a monitor thread that hands off work
-  queued behind a task blocking its thread and polls sockets itself when
-  no worker has for 1 ms. `parallel for`
+  work stealing, one socket poller per process, and a monitor thread that
+  hands off work queued behind a task blocking its thread and, while tasks
+  wait for sockets and no worker is in the poller, polls them itself every
+  100 us. A task about to wait on a socket whose last wait was short looks
+  at it again for up to 20 us before it parks. `parallel for`
   runs on the shared pool. Cancellation is cooperative: blocking std
   operations (sleep, channels, locks, sockets) check it and wake for it.
   The IR interpreter (`--interp`) does not run tasks.

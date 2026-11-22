@@ -130,6 +130,9 @@ fn ctxCheck(*Fiber f) unsafe {
 
 fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { ctxSwap(f[0].ctx, w[0].ctx); }
 
+// POLL_NOW: pollNow can answer (the scheduler spins on it before parking)
+const POLL_NOW = true;
+
 // pollNow reports whether fd is readable (write false) or writable now.
 fn pollNow(int fd, bool write) : bool unsafe {
     // struct pollfd: i32 fd, i16 events, i16 revents; POLLIN 1, POLLOUT 4
