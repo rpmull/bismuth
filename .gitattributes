@@ -15,3 +15,4 @@ tests/run/yaml-test-suite/** -text
 tests/run/testdata/include_str.txt -text
 tests/errors/include_str.bin binary
 tests/run/testdata/models/** binary
+tests/run/testdata/minisign/** -text
