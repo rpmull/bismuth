@@ -287,6 +287,24 @@ fn match_(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int w, int ld, view alias.L
             stop = true;
             return -1;
         }
+        // one lane of a stored 16-byte vector (a SIMD struct copied to a
+        // stack temporary and read back field by field): the lane itself,
+        // in the load's type
+        let x = f.vArgs[w][1];
+        let xt = f.vType[x];
+        if ir.isVec(xt) && ir.size(xt) == 16 && alias.mustCover(f, sl, l) {
+            let et = ir.elemType(xt);
+            let lb = ir.size(et);
+            let delta = l.off - sl.off;
+            if l.size == lb && delta % lb == 0 {
+                let e = opt.insertBefore1(ref f, ld, ir.OP_VEXTRACT, et, x);
+                f.vAuxInt[e] = delta / lb;
+                let r = convertForLoad(ref f, e, ld, false);
+                if r >= 0 { return r; }
+            }
+            stop = true;
+            return -1;
+        }
         if alias.mayAlias(lf.ai, f, sl, l) { stop = true; }
         return -1;
     }

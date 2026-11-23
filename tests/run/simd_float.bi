@@ -33,6 +33,26 @@ fn mulPacked(view mat4 a, view mat4 b) : mat4 {
     r
 }
 
+fn setCol3(ref mat4 m, int c, f32x4 v, f32 w) {
+    m.m[c * 4] = v.x;
+    m.m[c * 4 + 1] = v.y;
+    m.m[c * 4 + 2] = v.z;
+    m.m[c * 4 + 3] = w;
+}
+
+// the affine product through a helper that takes each column by value (a
+// stack temporary whose lanes are read back one by one)
+@noinline
+fn mulAffineInto(view mat4 a, view mat4 b, ref mat4 out) {
+    let a0 = col(a, 0);
+    let a1 = col(a, 1);
+    let a2 = col(a, 2);
+    for c in 0..3 {
+        setCol3(ref out, c, a0 * f32x4.splat(b.m[c * 4]) + a1 * f32x4.splat(b.m[c * 4 + 1]) + a2 * f32x4.splat(b.m[c * 4 + 2]), 0.0);
+    }
+    setCol3(ref out, 3, a0 * f32x4.splat(b.m[12]) + a1 * f32x4.splat(b.m[13]) + a2 * f32x4.splat(b.m[14]) + col(a, 3), 1.0);
+}
+
 @noinline
 fn mulScalar(view mat4 a, view mat4 b) : mat4 {
     var r = mat4.new(0.0);
@@ -96,5 +116,13 @@ fn main() {
     var same = true;
     for k in 0..16 { if b32(pm.m[k]) != b32(sm.m[k]) { same = false; } }
     print("mat4 product: packed equals scalar {same}");
+    var ta = mat4.translate(vec3(1.5, -2.0, 0.25)) * mat4.rotateY(30.deg);
+    var tb = mat4.rotateX(-15.deg) * mat4.scale(vec3(2.0, 0.5, 1.25));
+    var aff = mat4.new(0.0);
+    mulAffineInto(ta, tb, ref aff);
+    let want = mulScalar(ta, tb);
+    var affSame = true;
+    for k in 0..16 { if aff.m[k] != want.m[k] { affSame = false; } }
+    print("affine product through a by-value helper: equal {affSame}");
     print("{f32x4.splat(2.5)} {f64x2.splat(-1.0).sum()} {f32x4.zero().sum()}");
 }
