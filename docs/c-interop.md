@@ -248,9 +248,10 @@ Next:
 Issue #78 asked for programs that need no SQLite or OpenH264 shared
 library on the machine they run on, as Rust's `rusqlite` with its
 `bundled` feature and `openh264-sys2` give. bic links static C code into
-Linux and Windows (x86-64) executables itself: it has no other linker to
-call, and its ELF and PE writers (`compiler/melf`, `compiler/mpe`) were
-already small static linkers for Bismuth's own code.
+Linux, Windows (x86-64) and macOS executables itself: it has no other
+linker to call, and its ELF, PE and Mach-O writers (`compiler/melf`,
+`compiler/mpe`, `compiler/mmacho`) were already small static linkers for
+Bismuth's own code.
 
 ### In source and on the command line
 
@@ -390,6 +391,57 @@ mingw's auto-import (pseudo-relocations) is not done. C++ objects must
 use the GNU (Itanium) C++ ABI of mingw-w64 targets; MSVC-ABI C++ needs its
 runtime, which bic does not provide.
 
+### The Mach-O linker (`compiler/mmacho/machobj.bi`)
+
+machobj does the same for macOS: it reads 64-bit Mach-O relocatable
+objects (`MH_OBJECT`) and `ar` archives of them for x86-64 and arm64, and
+merges them into the `elf.Program` before `macho.link` lays out the image.
+
+- **Archives.** BSD archives (`#1/<n>` long member names, the
+  `__.SYMDEF` and `__.SYMDEF SORTED` symbol tables and their `_64` forms,
+  as `ar`, `libtool` and `llvm-ar --format=darwin` write them) and GNU
+  ones. A member is taken when the archive's symbol table says it defines
+  a symbol still undefined (its own symbol table, for an archive without
+  one), repeating until nothing changes.
+- **Sections.** Code (`__TEXT,__text` and any section of instructions)
+  goes to `__TEXT,__text`; `__TEXT`'s `__const`, `__cstring` and
+  `__literal4/8/16` to `__TEXT,__const`, or to `__DATA_CONST,__const`
+  when they hold absolute pointers; `__DATA,__const` and `__DATA_CONST` to
+  `__DATA_CONST,__const` (read-only after dyld's fixups); other data to
+  `__DATA,__data`; zero-fill sections (`__bss`, `__common`) and common
+  symbols to `__DATA,__bss`. Debug sections and `__LLVM` are dropped, and
+  so is unwind information (`__LD,__compact_unwind`, `__TEXT,__eh_frame`):
+  the writer emits no `__unwind_info` for Bismuth's code either, so the C
+  frames have none. That costs nothing for C, but a C++ exception cannot
+  cross them (OpenH264 is built with `-fno-exceptions`), and debuggers and
+  crash reports unwind them by frame pointer only.
+- **Symbols.** C's names carry a leading underscore and Bismuth's do not:
+  `_sqlite3_open_v2` in an object is Bismuth's `sqlite3_open_v2`, and an
+  undefined `_malloc` is an import of `malloc`. Weak definitions
+  (`N_WEAK_DEF`: C++ inline functions and templates) yield to strong ones,
+  the largest common symbol wins, and what nothing defines is imported from
+  libSystem (libc, libm, pthreads and the compiler's arithmetic helpers are
+  all there), weakly for `N_WEAK_REF`. `export c fn`s are callable from C.
+- **Relocations.** arm64: `ARM64_RELOC_UNSIGNED`, `BRANCH26`, `PAGE21`,
+  `PAGEOFF12` (an `add` or a load or store, scaled by its size),
+  `GOT_LOAD_PAGE21`/`GOT_LOAD_PAGEOFF12`, `POINTER_TO_GOT`, `SUBTRACTOR`
+  and `ADDEND`. x86-64: `X86_64_RELOC_UNSIGNED`, `SIGNED`, `SIGNED_1`,
+  `SIGNED_2`, `SIGNED_4`, `BRANCH`, `GOT_LOAD` (rewritten from `movq` to
+  `leaq` for a symbol defined in the program), `GOT` and `SUBTRACTOR`.
+  GOT references go through `__DATA_CONST,__got`: rebased slots for
+  symbols defined in the program, bound ones for imports. A call to an
+  imported function gets a stub that jumps through its slot. Absolute
+  pointers in data are rebased or bound (with their addend); a difference
+  of two addresses (`SUBTRACTOR`) is a constant when both are in one output
+  section and a PC-relative value when the subtracted one is in the
+  section that holds it (switch tables).
+
+The ad-hoc code signature is computed over the finished image as before,
+so arm64 executables with C in them stay signed. Thread-local variables
+(`__thread_vars`), static constructors (`__mod_init_func`), arm64e
+pointer authentication, universal (fat) files and LTO (bitcode) objects
+are errors that say so.
+
 ### Bundled libraries (`compiler/cbuild.bi`)
 
 A recipe names a directory under `third_party/`, its sources and its
@@ -421,6 +473,19 @@ three were checked against SQLite and OpenH264: the executables link, and
 their relocations, imports and unwind tables were compared with the
 objects.
 
+For macOS (`--target macos`, either `--arch`), the objects are Mach-O and
+need a compiler that targets macOS with its headers: `$BIC_MACOS_CC`
+(`$BIC_MACOS_CXX` for C++) when set, a whole command such as
+`clang --target=arm64-apple-macos11 -isysroot /path/MacOSX.sdk`; else, on a
+Mac, `$CC` or `cc` (Xcode's command line tools) with `-arch arm64` or
+`-arch x86_64`; else, on Linux or Windows, `clang --target=<arch>-apple-macos`
+with the SDK `$SDKROOT` names, or `zig cc -target aarch64-macos` /
+`x86_64-macos` (zig ships macOS's libc headers, so it needs no SDK). A
+plain clang without an SDK is not used: it would compile against the
+host's glibc headers, whose `errno`, `stat` and the like do not match
+libSystem's. The release builds of bic for macOS run on macOS, where `cc`
+is there.
+
 The sources are looked for in `$BIC_THIRD_PARTY`, then `third_party/`
 beside the bic executable or one directory up (a package, or bic built in
 a checkout), where `bic install` puts the package's copy
@@ -451,20 +516,27 @@ Done:
   `tests/run/sqlite_bundled_windows.bi` and `h264_bundled_windows.bi` run
   on Windows (they need one of the compilers above there).
 - ELF objects and archives linked into Linux x86-64 and arm64
-  executables: `@link(static: ...)`, `--link-static`, the recipes, and the
+  executables, and Mach-O objects and archives into macOS arm64 and x86-64
+  ones: `@link(static: ...)`, `--link-static`, the recipes, and the
   cache. Tests (`tests/rt_cinterop.bi`, `tests/rt_misc.bi`): an archive
   built with `cc` (calls both ways, function pointers both ways, switch
   tables, absolute pointers in data, a common symbol, a weak reference, an
   unused member left out), the same with `--link-static` objects, the
   `-fPIC` error, the SQLite programs of `tests/run` with the bundled
-  SQLite, and OpenH264 encoding frames.
+  SQLite, and OpenH264 encoding frames. On macOS the same archive and
+  objects (built with `cc` and `ar`, so a BSD archive with `__.SYMDEF`),
+  `tests/run/sqlite_bundled_darwin.bi` and the OpenH264 test; the Mach-O
+  path was checked structurally from Linux (every relocation of SQLite,
+  OpenH264 and the test archive recomputed against the linked image, the
+  bind and rebase tables, and the signature's page hashes) but has not yet
+  run on a Mac.
 
 Next:
 
 - **Windows on Arm** (ARM64 COFF), with the native arm64 backend for
   Windows.
-- **macOS**: Mach-O objects (`ARM64_RELOC_*`, `X86_64_RELOC_*`) in
-  `compiler/mmacho`. `sqlite.useBundled()` keeps the system's
-  `libsqlite3.dylib`.
+- **macOS unwind information**: merging the objects' `__compact_unwind`
+  into an `__unwind_info` section (with Bismuth's own frames), so C++
+  exceptions can cross C frames and crash reports unwind them.
 - **Thread-local variables and static constructors**, for C++ libraries
   that need them (`.init_array` as `DT_INIT_ARRAY`, `PT_TLS`).

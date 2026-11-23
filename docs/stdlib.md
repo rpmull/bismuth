@@ -75,7 +75,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.http3` | HTTP/3 (RFC 9114) with QPACK (RFC 9204) and WebTransport: client `connect(addr, ClientConfig { tls, transport, http })` → `Client` (`send` `get` `post` `open` → `Exchange` with `write` `writeText` `finish` `response` `read` `readAll` `cancel`; `webtransport(path)`), server `Server.new(fn(ref ServerRequest))` / `Server.routes(http.Server)` with `webtransport(pattern, fn(Session))`, `listen(addr, ServerConfig)`, `serve(endpoint)`; `ServerRequest` (`head`, `read` `readAll` `respond` `write` `finish` `send`); `Session` (`acceptStream` `acceptUniStream` `openStream` `openUniStream` `sendDatagram` `recvDatagram` `close`); `Options { qpackTableCapacity, maxFieldSectionSize, webtransport, maxBodyBytes }`, `H3Error`; QPACK's `encodeFields`, `Decoder`, `huffmanEncode`/`huffmanDecode`; see [HTTP/3](#http3-and-webtransport) |
 | `std.net.url` | WHATWG URLs: `parse(text) : Url ! UrlError`, `parseWith(text, base)`, `resolve(base, text)`, `canParse`, `normalize`; `Url` getters `href` `protocol` `scheme` `username` `password` `host` `hostname` `port` `portOrDefault` `pathname` `segments` `search` `query` `hash` `fragment` `origin` `hostKind`, setters `setHref` `setProtocol` `setUsername` `setPassword` `setHost` `setHostname` `setPort` `setPathname` `setSearch` `setHash` `setQuery` `setFragment`, `join(ref)`, `equals`; query pairs `params` `param` `paramAll` `hasParam` `setParam` `appendParam` `deleteParam` `setParams` `sortParams`; `percentEncode(s, EncodeSet)`, `percentDecode`, `percentDecodeBytes`, `formEncode`, `formDecode`, `parseHost`, `domainToAscii`, `domainToUnicode`, `punycodeEncode`, `punycodeDecode`; see [below](#url) |
 | `std.db.sqlite` | SQLite databases through the system's library, loaded at run time, or built into the program with `useBundled()`: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize, noMutex }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
-| `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
+| `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux and macOS): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
@@ -3119,11 +3119,11 @@ The call is what links it in: programs that don't make it keep loading the
 system's library and need no C compiler to build. The bundled SQLite is
 built with `SQLITE_THREADSAFE=1`, FTS5, R*Tree, the math functions and
 column metadata, without loadable extensions, and `BISMUTH_LIBSQLITE` is
-ignored. This is on Linux (x86-64 and arm64) and Windows (x86-64, where
-the C compiler is one for `x86_64-windows-gnu`, such as `zig cc` or
-mingw-w64's gcc); on macOS `useBundled()` keeps the system's SQLite
-(`libsqlite3.dylib`), which every installation has, until bic links
-Mach-O objects.
+ignored. This is on Linux (x86-64 and arm64), macOS (arm64 and x86-64;
+building for macOS from another OS takes zig cc or clang with a macOS SDK)
+and Windows (x86-64, where the C compiler is one for `x86_64-windows-gnu`,
+such as `zig cc` or mingw-w64's gcc); see
+[c-interop.md](c-interop.md#bundled-libraries-compilercbuildbi).
 
 ```bismuth
 fn main() : void ! sqlite.SqlError {
@@ -3205,8 +3205,9 @@ encoder, built into the program: using `Encoder` is what makes bic compile
 `third_party/openh264` (2.7.0, C++ without its assembly) with the build
 machine's C++ compiler, once (cached), and link it statically. No
 `libopenh264` and no `libstdc++` are needed where the program runs. Linux
-only so far (x86-64 and arm64): elsewhere `Encoder.new` returns
-`H264Error` with code `UNAVAILABLE` and `available()` is false.
+(x86-64 and arm64) and macOS (arm64 and x86-64) only so far: on Windows
+`Encoder.new` returns `H264Error` with code `UNAVAILABLE` and `available()`
+is false.
 
 ```bismuth
 import std.media.h264;

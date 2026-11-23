@@ -15,6 +15,8 @@
 //	__DATA_CONST __got, __const (data read-only after fixups)
 //	__DATA       __data, __bss
 //	__LINKEDIT   rebase and bind opcodes, export trie, symbols, signature
+//
+// machobj.bi merges static C objects and archives into the Program first.
 
 import util;
 import std.crypto;
@@ -61,6 +63,7 @@ const S_ATTR_DEBUG = 33554432;
 const N_UNDF = 0;
 const N_EXT = 1;
 const N_SECT = 14;
+const N_WEAK_REF = 64;
 
 const INDIRECT_LOCAL = 2147483648;
 
@@ -75,6 +78,7 @@ const BIND_SET_TYPE = 80;
 const BIND_SET_ADDEND = 96;
 const BIND_SET_SEGOFF = 112;
 const BIND_DO_BIND = 144;
+const BIND_SYMBOL_FLAGS_WEAK_IMPORT = 1;
 const BIND_TYPE_POINTER = 1;
 const FLAT_LOOKUP = 14;
 const FLAT_ORDINAL = 254;
@@ -382,7 +386,9 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
 
     // __TEXT
     var L = Layout { textOff: 0, rodataOff: 0, relroOff: 0, dataOff: 0, bssOff: 0 };
-    L.textOff = alignUp(headerSize, 16);
+    // code from C objects may need more than 16-byte alignment
+    let textAlign = maxi(16, p.textAlign);
+    L.textOff = alignUp(headerSize, textAlign);
     L.rodataOff = alignUp(L.textOff + p.text.len(), maxi(p.rodataAlign, 1));
     let textSegSize = alignUp(L.rodataOff + p.rodata.len(), page);
     // __DATA_CONST
@@ -422,6 +428,24 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     copyIn(ref out, L.rodataOff, p.rodata);
     copyIn(ref out, L.relroOff, p.relro);
     copyIn(ref out, L.dataOff, p.data);
+    // PC-relative data relocations (from C objects): S + A - P
+    i = 0;
+    while i < p.xrSym.len() {
+        let sec = p.xrSection[i];
+        let size = if sec == elf.RODATA { p.rodata.len() } else if sec == elf.RELRO { p.relro.len() } else if sec == elf.DATA { p.data.len() } else { 0 };
+        let n = if p.xrKind[i] == elf.XR_PC64 { 8 } else { 4 };
+        if p.xrOff[i] < 0 || p.xrOff[i] + n > size { panic("macho: PC-relative data relocation at {p.xrOff[i]} in {elf.sectionName(sec)} out of bounds"); }
+        if defs.get(p.xrSym[i]) < 0 { panic("macho: PC-relative data relocation to undefined symbol {p.xrSym[i]}"); }
+        let where = secBase(L, sec) + p.xrOff[i];
+        let v = symOffOf(p, defs, L, p.xrSym[i]) + p.xrAddend[i] - where;
+        if n == 4 {
+            if v < -2147483648 || v >= 2147483648 { panic("macho: PC-relative data relocation to {p.xrSym[i]} out of range"); }
+            put32(ref out, where, v);
+        } else {
+            put64(ref out, where, v);
+        }
+        i += 1;
+    }
     var dwarfSects = List<Section>();
     var at = dwarfOff;
     i = 0;
@@ -498,7 +522,8 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     i = 0;
     while i < bdSeg.len() {
         if flat { ref bind.u8(BIND_SET_DYLIB_SPEC | FLAT_LOOKUP); } else { ref bind.u8(BIND_SET_DYLIB_IMM | 1); }
-        ref bind.u8(BIND_SET_SYMBOL);
+        // a weak import (C's weak reference) is null when missing
+        if p.weakImports.get(bdSym[i]) >= 0 { ref bind.u8(BIND_SET_SYMBOL | BIND_SYMBOL_FLAGS_WEAK_IMPORT); } else { ref bind.u8(BIND_SET_SYMBOL); }
         ref bind.str("_{ma.dyldName(a64, bdSym[i])}");
         ref bind.u8(0);
         ref bind.u8(BIND_SET_TYPE | BIND_TYPE_POINTER);
@@ -576,7 +601,7 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
         if flat { ord = FLAT_ORDINAL; }
         ref nTyp.push(N_UNDF | N_EXT);
         ref nSect.push(0);
-        ref nDesc.push(ord << 8);
+        ref nDesc.push((ord << 8) | (if p.weakImports.get(s) >= 0 { N_WEAK_REF } else { 0 }));
         ref nValue.push(0);
     }
     while strtab.b.len() % 8 != 0 { ref strtab.u8(0); }
@@ -621,7 +646,7 @@ fn link(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view
     var segs = List<Segment>();
     ref segs.push(segment("__PAGEZERO", 0, BASE, 0, 0, 0, 0, 0));
     var ts = segment("__TEXT", BASE, textSegSize, 0, textSegSize, VM_READ | VM_EXEC, VM_READ | VM_EXEC, 0);
-    ref ts.sects.push(sect("__text", "__TEXT", BASE + L.textOff, p.text.len(), L.textOff, 16, S_REGULAR | S_PURE_INSTR | S_SOME_INSTR));
+    ref ts.sects.push(sect("__text", "__TEXT", BASE + L.textOff, p.text.len(), L.textOff, textAlign, S_REGULAR | S_PURE_INSTR | S_SOME_INSTR));
     ref ts.sects.push(sect("__const", "__TEXT", BASE + L.rodataOff, p.rodata.len(), L.rodataOff, maxi(p.rodataAlign, 1), 0));
     ref segs.push(ts);
     var dc = segment("__DATA_CONST", BASE + dcOff, dcSize, dcOff, dcSize, VM_READ | VM_WRITE, VM_READ | VM_WRITE, SG_READONLY);

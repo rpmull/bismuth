@@ -285,8 +285,8 @@ fn staticInputs(view ir.Module m, view Statics st, view str target, view str arc
         ref files.push(f);
         ref lazy.push(false);
     }
-    if files.len() > 0 && target != "linux" && target != "windows" {
-        return "static C libraries ({files[0]}) are linked into Linux and Windows executables only so far, not macOS ones";
+    if files.len() > 0 && target != "linux" && target != "windows" && target != "darwin" {
+        return "static C libraries ({files[0]}) are linked into Linux, Windows and macOS executables only, not {target} ones";
     }
     if files.len() > 0 && target == "windows" && arch != "" && arch != "amd64" {
         return "static C libraries ({files[0]}) are linked into x86-64 Windows executables only, not {arch} ones";

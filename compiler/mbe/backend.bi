@@ -21,6 +21,7 @@ import mpe.pe;
 import mpe.coff;
 import mpe.rsrc;
 import mmacho.macho;
+import mmacho.machobj;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
@@ -57,8 +58,8 @@ struct Options {
     // ModState.mirDump (Go's DumpMIR callback)
     bool dumpMIR;
     // staticFiles are C objects and archives to link in (melf/objlink on
-    // Linux, mpe/coff on Windows); a lazy one is linked only when it
-    // defines a needed symbol, as an archive member is
+    // Linux, mpe/coff on Windows, mmacho/machobj on macOS); a lazy one is
+    // linked only when it defines a needed symbol, as an archive member is
     List<str> staticFiles;
     List<bool> staticLazy;
 }
@@ -470,7 +471,13 @@ fn linkStatic(ref elf.Program p, ref pe.Extra x, view Options opts, view ir.Modu
         if we != "" { return "link: {we}"; }
         return "";
     }
-    if os != "" && os != "linux" { return "static C libraries ({ins[0].name}) are linked into Linux and Windows executables only so far, not macOS ones"; }
+    if os == "darwin" {
+        // Mach-O objects (machobj); their libc calls bind to libSystem
+        let me = machobj.link(ref p, ins);
+        if me != "" { return "link: {me}"; }
+        return "";
+    }
+    if os != "" && os != "linux" { return "static C libraries ({ins[0].name}) are not linked into {os} executables"; }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
     // C objects may call libm's functions (sqlite's log2), resolved at load

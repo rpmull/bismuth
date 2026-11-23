@@ -308,8 +308,8 @@ fn testSqliteBundled(ref rt.Ctx c, ref rt.T t) {
         ref t.skip("needs native code");
         return;
     }
-    if c.goos != "linux" {
-        ref t.skip("bundled C libraries are linked into Linux executables only so far");
+    if c.goos != "linux" && c.goos != "darwin" {
+        ref t.skip("bundled C libraries are linked into Linux and macOS executables only so far");
         return;
     }
     let cc = os.env("CC") ?? "";
@@ -350,6 +350,21 @@ fn checkBundled(ref rt.T t, str exe, str dir, view List<str> env, str want) {
     let w = rt.readText(want) ?? "";
     if !r.ok() || r.out != w { ref t.errorf("{exe}: {r.status()}\n--- got\n{r.out}--- want\n{w}"); }
     let img = rt.readBytes(exe) ?? List<u8>();
+    if img.len() >= 4 && rt_bin.le32(img, 0) == 0xfeedfacf {
+        // macOS: libSystem only, and no sqlite3_ function left to bind
+        let mf = rt_bin.parseMacho(img);
+        if mf.err != "" {
+            ref t.errorf("{exe}: {mf.err}");
+            return;
+        }
+        for l in mf.libs {
+            if l.contains("sqlite") { ref t.errorf("{exe} needs {l}"); }
+        }
+        for u in mf.undef {
+            if u.startsWith("_sqlite3_") { ref t.errorf("{exe} imports {u}"); }
+        }
+        return;
+    }
     let ef = rt_bin.parseElf(img);
     if ef.err != "" {
         ref t.errorf("{exe}: {ef.err}");

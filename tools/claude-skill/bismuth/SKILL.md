@@ -594,8 +594,8 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
   field options), `@allocator` (a program's own heap).
 - In the spec but not implemented yet: hot reload (`@hot` compiles as a
   plain function, with a warning), `net`'s `codec: .json` and `tickRate`,
-  HTTP/2, native arm64 code for Windows, static C libraries
-  on macOS. `docs/compiler.md` lists what is missing.
+  HTTP/2, native arm64 code for Windows. `docs/compiler.md` lists what is
+  missing.
 
 ## Pitfalls checklist
 

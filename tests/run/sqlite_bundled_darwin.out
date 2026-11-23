@@ -1,0 +1,9 @@
+available true version 3.54.1
+{x: 1, y: 'one', s: 4.0}
+{x: 2, y: 'two', s: 4.0}
+{body: 'static linking of sqlite'}
+1 box
+25 p25
+50 p50
+75 p75
+100 p100

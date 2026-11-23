@@ -152,15 +152,15 @@ Switch to checked-in `bic bindgen` output before sharing the code.
 ## Linking and finding libraries
 
 - Shared libraries (`.so`, `.dll`, `.dylib`) are linked **dynamically**.
-  On Linux (x86-64 and arm64) and Windows (x86-64) `bic` also links static
-  archives (`.a`, `.lib`) and object files (`.o`, `.obj`) into the
+  On Linux (x86-64 and arm64), Windows (x86-64) and macOS `bic` also links
+  static archives (`.a`, `.lib`) and object files (`.o`, `.obj`) into the
   executable itself: `@link(static: "libgfx.a")` in bindings,
   `@link(static: "sqlite3")` or `"openh264"` for the C libraries `bic`
   builds itself, or `bic build --link-static file.a`; build the C code with
-  `cc -fPIC` for Linux, and for Windows with a compiler for
+  `cc -fPIC` for Linux, for Windows with a compiler for
   `x86_64-windows-gnu` (`zig cc -target x86_64-windows-gnu`, mingw-w64's
-  gcc). macOS objects aren't supported yet, and `import c ... link` still
-  takes only shared libraries. See
+  gcc), and for macOS with `cc` on a Mac or `zig cc -target
+  aarch64-macos`. `import c ... link` still takes only shared libraries. See
   [`docs/c-interop.md`](../docs/c-interop.md#static-c-libraries).
 - A Linux executable looks for libraries beside itself first (RUNPATH
   `$ORIGIN`), as Windows executables do, and `bic run` adds the program's
