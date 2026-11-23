@@ -12,6 +12,8 @@
 const WAIT_SLICE = 20000000;          // the longest a wait sleeps between checks (for cancellation)
 const SCAN_SLICE = 250000000;         // the longest the endpoint's task goes without running timers
 const MAX_BATCH = 64;                 // datagrams built or received per round
+const FIRST_BATCH = 4;                // a connection's first send batch, grown to MAX_BATCH by a busy one
+const SLOT = 2048;                    // bytes a batch's datagram holds: more than any this side builds or accepts (1472)
 
 // SocketOptions size an endpoint's UDP socket's kernel buffers, in
 // bytes: SO_RCVBUF and SO_SNDBUF, set before the endpoint starts (0
@@ -54,8 +56,7 @@ struct ConnBox {
     str host;                          // client: the name to verify
     ClientConfig? client;
     tls.Buf scratch;
-    tls.Buf batch;
-    List<int> lens;
+    net.Datagrams out;                 // a round's datagrams, sent with one sendmmsg (UDP GSO on Linux)
 }
 
 // EpBox is an endpoint's shared state.
@@ -122,7 +123,7 @@ fn newConnBox(*EpBox ep, Core cr) : *ConnBox unsafe {
     let c = mem.alloc<ConnBox>(1);
     mem.write(c, 0, ConnBox {
         rc: 1, users: 0, sync: core.taskSyncNew(), core: cr, ep: ep, registered: false, queuedAccept: false, hsFinished: false, host: "",
-        client: null, scratch: tls.Buf.withCapacity(2048), batch: tls.Buf.withCapacity(16384), lens: List<int>(),
+        client: null, scratch: tls.Buf.withCapacity(2048), out: net.Datagrams.new(FIRST_BATCH, SLOT),
     });
     c
 }
@@ -137,30 +138,36 @@ fn transmit(*ConnBox c) unsafe { transmitFrom(c, false); }
 
 // transmitFrom is transmit, from the endpoint's task (driver) or another.
 // Another task may have armed a timer earlier than the endpoint's task
-// will next look: that task is woken.
+// will next look: that task is woken. A round's datagrams go to the
+// socket together (sendBatch's sendmmsg, as UDP GSO messages on Linux);
+// a connection that fills its batch gets a bigger one, up to MAX_BATCH.
 fn transmitFrom(*ConnBox c, bool driver) unsafe {
     loop {
         lock(c);
         let now = core.nowNanos();
-        ref c[0].batch.clear();
-        ref c[0].lens.clear();
-        while c[0].lens.len() < MAX_BATCH {
+        ref c[0].out.clear();
+        let room = c[0].out.capacity();
+        while c[0].out.len() < room {
             if !ref c[0].core.pollDatagram(now, ref c[0].scratch) { break; }
-            ref c[0].batch.buf(c[0].scratch);
-            ref c[0].lens.push(c[0].scratch.len());
+            let n = c[0].scratch.len();
+            if n > SLOT {
+                // never: this side builds at most 1452 bytes
+                sendTo(c[0].ep, c[0].scratch.data(), n, c[0].core.peerAddr);
+                continue;
+            }
+            let p = ref c[0].out.slot();
+            core.memcpy(p, c[0].scratch.data(), n);
+            ref c[0].out.commit(n, c[0].core.peerAddr);
         }
         syncCids(c);
         // sent under the lock: the socket rarely makes a datagram wait
-        let count = c[0].lens.len();
-        var off = 0;
-        for i in 0..count {
-            let n = c[0].lens[i];
-            sendTo(c[0].ep, mem.offset(c[0].batch.data(), off), n, c[0].core.peerAddr);
-            off += n;
-        }
+        let count = c[0].out.len();
+        sendBatch(c[0].ep, c[0].out);
         let t = c[0].core.nextTimeout();
+        let full = count == room;
+        if full && room < MAX_BATCH { c[0].out = net.Datagrams.new(min(room * 4, MAX_BATCH), SLOT); }
         unlock(c);
-        if count < MAX_BATCH {
+        if !full {
             noteTimer(c[0].ep, t, !driver);
             return;
         }
@@ -216,6 +223,36 @@ fn sendTo(*EpBox ep, *u8 p, int n, view net.Addr to) unsafe {
         if !net.errWouldBlock(net.sockErr()) { return; }
         let r = ep[0].sock.waitFd(fd, true, 10000000);
         if r.isErr() { return; }
+    }
+}
+
+// sendBatch sends a batch's datagrams, waiting briefly when the socket
+// is full and dropping what is left after that, and a datagram the
+// system refuses (QUIC recovers a lost datagram).
+fn sendBatch(*EpBox ep, view net.Datagrams b) unsafe {
+    var at = 0;
+    var waits = 0;
+    while at < b.len() {
+        match ep[0].sock.trySendBatch(b, at) {
+            Ok(k) => {
+                if k > 0 {
+                    at += k;
+                    waits = 0;
+                    continue;
+                }
+                if waits == 3 { return; }
+                waits += 1;
+                let fd = ep[0].sock.acquireFd();
+                if fd < 0 { return; }
+                let r = ep[0].sock.waitFd(fd, true, 10000000);
+                ep[0].sock.releaseFd();
+                if r.isErr() { return; }
+            },
+            Err(e) => match e {
+                Closed => { return; },
+                _ => { at += 1; },
+            },
+        }
     }
 }
 
@@ -324,43 +361,38 @@ fn hexOf(view List<u8> b) : str {
 // drive is the endpoint's task: it receives datagrams and runs timers
 // until the endpoint shuts down.
 async fn drive(*EpBox ep) unsafe {
-    let buf = core.malloc(65536);
-    defer core.free(buf);
+    // a round's datagrams, received with one recvmmsg, and the
+    // connections they went to, which answer once for the lot
+    var batch = net.Datagrams.new(MAX_BATCH, SLOT);
+    var touched = List<*ConnBox>();
     // its own handle: the socket outlives the endpoint while this ends
     let sock = ep[0].sock.clone();
     loop {
         if core.taskCancelled() || ep[0].closed { return; }
         let now = core.nowNanos();
         if now >= core.atomicLoad(mem.addr(ep[0].nextScan)) { scan(ep, now); }
-        let fd = sock.acquireFd();
-        if fd < 0 { return; }
-        var got = 0;
-        while got < MAX_BATCH {
-            var raw = net.emptyAddr();
-            raw.len = 128;
-            let n = net.c_recvfrom(fd, buf, 65536, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
-            if n < 0 {
-                // Windows reports an ICMP port unreachable as WSAECONNRESET
-                if !net.errWouldBlock(net.sockErr()) && net.sockErr() == 10054 { continue; }
-                break;
-            }
-            got += 1;
-            if n == 0 { continue; }
-            let from = net.addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true);
-            dispatch(ep, buf, n, from);
-        }
-        if got > 0 {
-            sock.releaseFd();
-            continue;
-        }
         let wait = max(0, min(core.atomicLoad(mem.addr(ep[0].nextScan)) - core.nowNanos(), SCAN_SLICE));
-        let r = sock.waitFd(fd, false, max(wait, 1000));
-        sock.releaseFd();
-        match r {
-            Ok(v) => {},
+        match await sock.recvBatch(ref batch, Duration { nanos: max(wait, 1000) }) {
+            Ok(n) => {
+                // (noteTimer's 1-byte wake-ups among them, which dispatch drops)
+                for i in 0..n {
+                    let c = dispatch(ep, batch.ptr(i), batch.bytes(i).len(), batch.from(i));
+                    if mem.isNull(c) { continue; }
+                    var seen = false;
+                    for t in touched { if t == c { seen = true; } }
+                    if seen { connRelease(c); } else { ref touched.push(c); }
+                }
+                for c in touched { settle(ep, c); }
+                ref touched.clear();
+            },
             Err(e) => match e {
                 Timeout => {},
-                _ => { return; },
+                Closed => { return; },
+                Cancelled => { return; },
+                _ => {
+                    // an error of the socket's (an ICMP report): read on
+                    let slept = sleep(1.ms);
+                },
             },
         }
     }
@@ -427,17 +459,18 @@ fn unregister(*EpBox ep, *ConnBox c) unsafe {
     if found { connRelease(c); }
 }
 
-// dispatch hands a datagram to its connection, or answers it.
-fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) unsafe {
-    if n < 1 + CID_LEN { return; }
+// dispatch hands a datagram to its connection, or answers it: the
+// connection, with a reference settle drops, or null.
+fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) : *ConnBox unsafe {
+    if n < 1 + CID_LEN { return mem.null<ConnBox>(); }
     let long = (p[0] & 0x80) != 0;
     var dcid = List<u8>();
     var version = QUIC_V1;
     if long {
-        if n < 7 { return; }
+        if n < 7 { return mem.null<ConnBox>(); }
         version = (int(p[1]) << 24) | (int(p[2]) << 16) | (int(p[3]) << 8) | int(p[4]);
         let dl = int(p[5]);
-        if dl > 20 || 6 + dl >= n { return; }
+        if dl > 20 || 6 + dl >= n { return mem.null<ConnBox>(); }
         dcid = listOf(mem.offset(p, 6), dl);
     } else {
         dcid = listOf(mem.offset(p, 1), CID_LEN);
@@ -456,22 +489,31 @@ fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) unsafe {
     let isServer = ep[0].server != null;
     core.taskSyncUnlock(ep[0].sync);
     if mem.isNull(c) {
-        if !isServer { return; }
+        if !isServer { return c; }
         if long && version != QUIC_V1 {
             if version != 0 && n >= MIN_INITIAL_SIZE { sendVersionNegotiation(ep, p, n, from); }
-            return;
+            return c;
         }
         if long && ((p[0] >> 4) & 3) == PT_INITIAL {
-            if n < MIN_INITIAL_SIZE { return; }
+            if n < MIN_INITIAL_SIZE { return c; }
             c = acceptInitial(ep, p, n, from, dcid);
-            if mem.isNull(c) { return; }
+            if mem.isNull(c) { return c; }
         } else {
             if !long { sendStatelessReset(ep, n, dcid, from); }
-            return;
+            return c;
         }
     }
     lock(c);
     ref c[0].core.recvDatagram(p, n, from, core.nowNanos());
+    unlock(c);
+    c
+}
+
+// settle answers what a connection received in a round (one transmit
+// for all of it), wakes its waiting tasks, forgets it once closed and
+// drops dispatch's reference.
+fn settle(*EpBox ep, *ConnBox c) unsafe {
+    lock(c);
     let closed = c[0].core.state == ST_CLOSED;
     unlock(c);
     transmitFrom(c, true);
