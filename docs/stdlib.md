@@ -1332,7 +1332,8 @@ mappings of their own above. A freed mapping goes to a cache that all
 threads share, of up to 8 blocks and 64 MiB, still mapped and touched,
 and a later block over 1 MiB that it fits (at most twice over) reuses it
 without a system call or page faults, as mimalloc keeps them: allocating,
-touching and freeing 16 MiB takes about 0.2 ms a round instead of 5 ms.
+touching and freeing 16 MiB takes about 0.1 ms a round instead of 4 ms
+(x86-64 Linux).
 Blocks are 16-byte aligned. A heap is found
 through a pthread key (fiber-local storage on Windows); when its thread
 ends, the next new thread takes it over with everything in it. Blocks
@@ -2785,8 +2786,8 @@ statement, then fills each row in place with no per-row lookups.
 its statement cache takes no lock. SQLite still locks the connection's
 own mutex on every call unless it is opened with
 `Options { noMutex: true }` (`SQLITE_OPEN_NOMUTEX`, multi-thread mode, as
-rusqlite opens every connection), which saves that cost, about a tenth of
-the CPU of a page that runs a few small queries. The connection may then
+rusqlite opens every connection), which saves that cost (a profile of a
+server page running a few small queries put it at a tenth of its CPU). The connection may then
 still move between threads, but must never be used by two at once; leave
 `noMutex` off when C code or a callback may use it from another thread
 at the same time. A SQLite built single-threaded (`SQLITE_THREADSAFE=0`)
