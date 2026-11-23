@@ -14,6 +14,7 @@ extern c fn _longjmp(*u8 jb, i32 v);
 extern c fn mmap(*u8 addr, int len, i32 prot, i32 flags, i32 fd, int off) : *u8;
 extern c fn madvise(*u8 addr, int len, i32 advice) : i32;
 extern c fn mprotect(*u8 addr, int len, i32 prot) : i32;
+extern c fn mincore(*u8 addr, int len, *u8 vec) : i32;
 @cname("poll") extern c fn rtPoll(*u8 fds, u64 n, i32 timeout) : i32;
 @cname("close") extern c fn rtClose(i32 fd) : i32;
 
@@ -42,8 +43,58 @@ fn ctxFiberInit(*Fiber f) unsafe { f[0].ctx = calloc(1, RT_JMPBUF); }
 // the address range; the fiber starts afresh when next used.
 fn ctxFiberCool(*Fiber f) unsafe {
     if !mem.isNull(f[0].stack) { madvise(f[0].stack, RT_STACK, 4); } // MADV_DONTNEED
-    if f[0].started != 0 { core.atomicAdd(mem.addr(sched()[0].nwarm), -1); }
+    if f[0].started != 0 {
+        core.atomicAdd(mem.addr(sched()[0].nwarm), -1);
+        stackCooled(f);
+    }
     f[0].started = 0;
+    f[0].sp = mem.null<u8>();
+}
+
+// ctxFiberTrim gives back the pages of f's stack below where it switched
+// out, less RT_TRIM_MARGIN, and measures the stack: mincore says which of
+// its pages are resident, so the deepest one is how deep it has gone since
+// its last trim, and what stays is what it holds. Called with f's trimming
+// set while f is parked or pooled (fibersTrim, which says why it is safe).
+fn ctxFiberTrim(*Fiber f) unsafe {
+    if f[0].started == 0 || mem.isNull(f[0].stack) || mem.isNull(f[0].sp) { return; }
+    let pg = stackPage();
+    let base = f[0].stack;
+    let n = RT_STACK / pg;
+    // one byte a page: 256 for 4 KiB pages, 64 for 16 KiB
+    var [256]u8 vec;
+    if n > 256 || mincore(base, RT_STACK, mem.cast<u8>(mem.addr(vec))) != 0 { return; }
+    let lowest = core.bitcast<int>(base);
+    let cut = ((core.bitcast<int>(f[0].sp) - RT_TRIM_MARGIN) & (0 - pg)) - lowest;
+    // the guard page is never resident; an unguarded stack's bottom page
+    // is, once ctxCheck has read it (the shared zero page), so neither
+    // says how deep the stack went
+    let skip = f[0].guarded != 0 ? RT_GUARD / pg : 1;
+    var deepest = -1;
+    var resident = 0;
+    var below = 0;
+    var i = 0;
+    while i < n {
+        if (vec[i] & 1) != 0 {
+            if deepest < 0 && i >= skip { deepest = i; }
+            resident += 1;
+            if i * pg < cut { below += 1; }
+        }
+        i += 1;
+    }
+    // above the guard page (if any); the bottom of an unguarded stack reads
+    // as zero again, as its overflow check expects (ctxCheck)
+    let from = f[0].guarded != 0 ? RT_GUARD : 0;
+    if below > 0 && cut > from { madvise(mem.offset(base, from), cut - from, 4); } // MADV_DONTNEED
+    let depth = deepest < 0 ? 0 : RT_STACK - deepest * pg;
+    fiberMeasured(f, (resident - below) * pg, depth, below * pg);
+}
+
+// stackPage is the system's page size, which madvise and mincore work in.
+fn stackPage() : int unsafe {
+    let p = core.static<int>("rt.stackPage");
+    if p[0] == 0 { p[0] = heapOsPageSize(); }
+    p[0]
 }
 
 // ctxSwap saves the caller's registers in save and resumes to. It is kept
@@ -88,9 +139,9 @@ struct StackSlabs {
     int mapped;       // atomic: bytes of slabs mapped (ctxStacksReserved)
 }
 
-// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack holding
-// pages: a guess (a task parked on a socket in a server touches about
-// this much), since the system says only through a walk of the pages.
+// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack started
+// and not measured yet: a guess (a task parked on a socket in a server
+// touches about this much); fibersTrim measures it with mincore.
 const RT_STACK_WARM = 16384;
 
 // ctxStacksReserved is the address space of the stack slabs: mapped once
@@ -132,6 +183,7 @@ fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
     if mem.isNull(f[0].stack) { stackAlloc(f); }
     f[0].started = 1;
     core.atomicAdd(mem.addr(sched()[0].nwarm), 1);
+    stackWarmed(f, RT_STACK_WARM);
     ctxStart(w[0].ctx, w[0].uc, f[0].stack);
 }
 
@@ -151,7 +203,18 @@ fn ctxCheck(*Fiber f) unsafe {
     if any != 0 { panic("task stack overflow (a task's stack is {RT_STACK / 1024} KiB)"); }
 }
 
-fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { ctxSwap(f[0].ctx, w[0].ctx); }
+fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { ctxSwapOut(f, w[0].ctx); }
+
+// ctxSwapOut is ctxSwap for a fiber switching out to its worker, noting
+// in f.sp the address of its own frame first: the fiber resumes here, in
+// this frame, so nothing it will use lies more than this frame's size
+// below sp (fibersTrim keeps RT_TRIM_MARGIN).
+@noinline
+fn ctxSwapOut(*Fiber f, *u8 to) unsafe {
+    var int here = 0;
+    f[0].sp = mem.cast<u8>(mem.addr(here));
+    if _setjmp(f[0].ctx) == 0 { _longjmp(to, 1); }
+}
 
 // pollNow reports whether fd is readable (write false) or writable now.
 fn pollNow(int fd, bool write) : bool unsafe {

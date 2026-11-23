@@ -31,6 +31,10 @@ const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before i
 const RT_WORKER_SPIN_NS = 20000; // a spinning worker with nothing to run looks this long before it sleeps
 const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
 const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
+const RT_TRIM_NS = 500000000;    // the monitor looks for idle fibers' stacks to trim this often
+const RT_TRIM_AGE = 2;           // trims a fiber parked or pooled through this many of its looks
+const RT_TRIM_MARGIN = 16384;    // kept below where a fiber switched out (its frame, and more)
+const RT_DEPTHS = 7;             // stack depth buckets: up to 16 KiB, 32, 64, 128, 256, 512, 1024
 
 // a fiber's park state (word & 3)
 const FS_RUNNING = 0;
@@ -61,6 +65,15 @@ struct Fiber {
     *TaskBlock task;  // the task it runs, null while pooled
     int word;         // atomic: gen << 4 | reason << 2 | state
     *Fiber link;      // run queue and pool link
+    *Fiber all;       // the next of every fiber made (Sched.fibers)
+    *u8 sp;           // where it last switched out: below this less RT_TRIM_MARGIN, nothing is in use
+    int trimming;     // atomic: 1 while the monitor trims its stack; runFiber waits before switching to it
+    int trimmed;      // 1: trimmed since it last ran
+    int idleGen;      // Sched.trimGen when it last parked or went to the pool
+    int resident;     // bytes its stack holds, as last measured (its share of stackCommitted)
+    int high;         // the deepest its stack has been seen to go, bytes
+    int highRun;      // the code address of the spawn site whose task it ran when high was seen
+    int lastRun;      // the code address of the spawn site of its current or last task
 }
 
 struct Worker {
@@ -121,6 +134,14 @@ struct Sched {
     int ncold;        // guarded by poolLock: fibers on cold
     int nfibers;      // atomic: fibers made (never freed)
     int nwarm;        // atomic: fibers whose stack holds pages (started, not cooled since)
+    int fibers;       // atomic: the latest fiber made (as bits), the head of Fiber.all
+    // stack trimming (fibersTrim) and figures
+    int trimGen;      // atomic: the monitor's looks for stacks to trim
+    int trimAt;       // when it last looked (the monitor's)
+    int stackCommitted; // atomic: bytes stacks hold, as last measured (or estimated)
+    int stackTrimmed; // atomic: bytes of stack pages given back so far
+    int stackHigh;    // atomic: the deepest any stack has been seen to go
+    [7]int stackDepths; // atomic: fibers by the deepest their stack was seen to go (RT_DEPTHS buckets)
     // timers: a binary min-heap of (when, fiber, gen), guarded by tlock
     int tlock;
     *int tWhen;
@@ -495,6 +516,9 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
     w[0].spinUntil = 0;
     if w[0].idleSince != 0 { w[0].idleSince = 0; }
     core.atomicAdd(mem.addr(w[0].tick), 1);
+    // the monitor may be giving back the stack below where f switched out
+    // (fibersTrim): f runs only once it is done
+    while core.atomicLoad(mem.addr(f[0].trimming)) != 0 { sysYield(); }
     ctxSwitchIn(w, f);
     // back on the worker's own stack
     ctxCheck(f);
@@ -503,6 +527,11 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
     w[0].after = 0;
     if after == AFTER_PARK {
         if !mem.isNull(w[0].afterLock) { spinUnlock(w[0].afterLock); }
+        // parked from now (before PARKED is published): fibersTrim may
+        // give back its stack below where it switched out once it has
+        // stayed so
+        f[0].trimmed = 0;
+        f[0].idleGen = core.atomicLoad(mem.addr(sched()[0].trimGen));
         let word = core.atomicLoad(mem.addr(f[0].word));
         if word & 3 != FS_WAITING || !core.atomicCas(mem.addr(f[0].word), word, (word & -4) | FS_PARKED) {
             // woken before it was parked
@@ -799,6 +828,12 @@ fn fiberGet() : *Fiber unsafe {
     let n = mem.cast<Fiber>(calloc(1, mem.size<Fiber>()));
     ctxFiberInit(n);
     core.atomicAdd(mem.addr(s[0].nfibers), 1);
+    // onto the list of every fiber, which the monitor walks (fibersTrim)
+    loop {
+        let head = core.atomicLoad(mem.addr(s[0].fibers));
+        n[0].all = bitsFiber(head);
+        if core.atomicCas(mem.addr(s[0].fibers), head, fiberBits(n)) { break; }
+    }
     n
 }
 
@@ -807,7 +842,11 @@ fn fiberGet() : *Fiber unsafe {
 // RT_FREE_STACKS (poolTrim), off the workers' path.
 fn fiberRelease(*Fiber f) unsafe {
     let s = sched();
-    f[0].task = mem.null<TaskBlock>();
+    // pooled from now: fibersTrim may give back its stack once it has
+    // stayed so; task last, which the monitor reads to know it is pooled
+    f[0].trimmed = 0;
+    f[0].idleGen = core.atomicLoad(mem.addr(s[0].trimGen));
+    fiberTaskSet(f, mem.null<TaskBlock>());
     let w = curWorker();
     if w[0].ncache < RT_CACHE {
         f[0].link = w[0].cache;
@@ -909,11 +948,158 @@ fn rtStacksWarm() : int unsafe { core.atomicLoad(mem.addr(sched()[0].nwarm)) }
 // Windows reserves RT_STACK with each OS fiber).
 fn rtStackBytesReserved() : int unsafe { ctxStacksReserved() }
 
-// rtStackBytesCommitted estimates the memory fibers' stacks hold: the warm
-// ones at RT_STACK_WARM bytes each (what CreateFiberEx commits at first on
-// Windows; on Linux and macOS a guess at what a task parked in a server
-// touches, as the system does not say without a walk of the pages).
-fn rtStackBytesCommitted() : int unsafe { rtStacksWarm() * RT_STACK_WARM }
+// rtStackBytesCommitted is the memory fibers' stacks hold, as measured
+// when each was last trimmed (fiberMeasured: the pages resident on Linux
+// and macOS, the pages in the working set on Windows), and RT_STACK_WARM for a
+// stack started since and not measured yet.
+fn rtStackBytesCommitted() : int unsafe { core.atomicLoad(mem.addr(sched()[0].stackCommitted)) }
+
+// rtStackBytesTrimmed is how many bytes of stack pages fibersTrim has
+// given back so far.
+fn rtStackBytesTrimmed() : int unsafe { core.atomicLoad(mem.addr(sched()[0].stackTrimmed)) }
+
+// rtStackHighest is the deepest any fiber's stack has been seen to go, in
+// bytes, and rtStackDepths(k) how many fibers' deepest falls in bucket k:
+// up to 16 KiB for 0, then up to twice the bucket before (32, 64, 128,
+// 256 and 512 KiB), 1 MiB for 6. A stack is measured when it is trimmed,
+// so a fiber that never parks or pools for long is not counted.
+fn rtStackHighest() : int unsafe { core.atomicLoad(mem.addr(sched()[0].stackHigh)) }
+
+fn rtStackDepths(int k) : int unsafe { core.atomicLoad(mem.addr(sched()[0].stackDepths[k])) }
+
+// rtStackDeepest is the n fibers whose stacks have been seen to go
+// deepest: (bytes, the code address of the spawn site of the task that
+// went so deep, whether the fiber runs a task now), deepest first.
+fn rtStackDeepest(int n) : List<(int, int, bool)> unsafe {
+    var List<(int, int, bool)> all = List<(int, int, bool)>();
+    var f = bitsFiber(core.atomicLoad(mem.addr(sched()[0].fibers)));
+    while !mem.isNull(f) {
+        if f[0].high > 0 { ref all.push((f[0].high, f[0].highRun, !mem.isNull(fiberTask(f)))); }
+        f = f[0].all;
+    }
+    let sorted = all.sortBy((a, b) => a.0 > b.0);
+    var List<(int, int, bool)> out = List<(int, int, bool)>();
+    for x in sorted {
+        if out.len() >= n { break; }
+        ref out.push(x);
+    }
+    out
+}
+
+// fnCode is the code address of a function value (its first word; the
+// second is what a lambda captured). For a task, the spawn site's thunk.
+fn fnCode(fn(*u8) run) : int unsafe {
+    var r = run;
+    mem.cast<int>(mem.addr(r))[0]
+}
+
+// ---------------------------------------------------------------- trimming
+
+// A fiber's stack keeps every page its tasks ever touched: one that went
+// deep once (a handshake, a parse, a big frame) holds those pages for good,
+// parked or pooled. So the monitor, every RT_TRIM_NS, gives back the
+// stack pages of fibers that have stayed parked or pooled through
+// RT_TRIM_AGE of its looks and have not been trimmed since they last ran,
+// below where each switched out (less RT_TRIM_MARGIN): ctxFiberTrim,
+// madvise(MADV_DONTNEED) on Linux and macOS, DiscardVirtualMemory on
+// Windows (guard page and commit left as they are). A fiber that parks and
+// wakes often, or a pool in use, is not touched: they would fault the
+// pages back.
+//
+// Why it is safe. A stack grows down, and a fiber that switched out is
+// stopped inside ctxSwitchOut, which noted its frame's address (sp)
+// before switching: what it will use when it resumes is that frame and the
+// frames above it, its callers'. Nothing lives below: those are frames of
+// calls that returned, and signal handlers run on the stack of whatever
+// thread they interrupt, which is never a switched-out fiber's. The 16 KiB
+// margin covers the switch's own frames (the ctxSwap, _setjmp or
+// SwitchToFiber below sp) many times over. Pages given back read as zero
+// (Linux; macOS may keep them), as a fresh stack's do, so the unguarded
+// stacks' overflow check, which expects zeros at the bottom, still holds.
+// And the pages must not be given back while the fiber runs: the monitor
+// sets trimming before it looks whether the fiber is parked (its word
+// PARKED) or pooled (no task), and runFiber looks at trimming before it
+// switches to a fiber. A waker claims a parked fiber (PARKED to WOKEN) and
+// taskSpawn gives a pooled one its task before either is queued, so if
+// the monitor saw it parked or pooled after setting trimming, the worker
+// that later takes it waits for the trim (both sides are sequentially
+// consistent atomics); if it saw it otherwise, it leaves it alone.
+fn fibersTrim() unsafe {
+    let s = sched();
+    let gen = core.atomicAdd(mem.addr(s[0].trimGen), 1) + 1;
+    var f = bitsFiber(core.atomicLoad(mem.addr(s[0].fibers)));
+    while !mem.isNull(f) {
+        if f[0].trimmed == 0 && gen - f[0].idleGen >= RT_TRIM_AGE && fiberIdle(f) && core.atomicCas(mem.addr(f[0].trimming), 0, 1) {
+            if fiberIdle(f) && f[0].trimmed == 0 {
+                ctxFiberTrim(f);
+                f[0].trimmed = 1;
+            }
+            core.atomicStore(mem.addr(f[0].trimming), 0);
+        }
+        f = f[0].all;
+    }
+}
+
+// fiberIdle reports whether f is switched out for now: pooled (no task)
+// or parked. Only with f's trimming set is that sure to last.
+fn fiberIdle(*Fiber f) : bool unsafe {
+    mem.isNull(fiberTask(f)) || (core.atomicLoad(mem.addr(f[0].word)) & 3) == FS_PARKED
+}
+
+// fiberTask and fiberTaskSet read and write f's task atomically, as the
+// monitor reads it to know whether f is pooled (fibersTrim).
+fn fiberTask(*Fiber f) : *TaskBlock unsafe { mem.cast<TaskBlock>(bitsPtr(core.atomicLoad(mem.cast<int>(mem.addr(f[0].task))))) }
+
+fn fiberTaskSet(*Fiber f, *TaskBlock t) unsafe { core.atomicStore(mem.cast<int>(mem.addr(f[0].task)), ptrBits(mem.cast<u8>(t))); }
+
+// fiberMeasured records what ctxFiberTrim found of f's stack: resident
+// bytes it still holds, depth the deepest it has gone since it was last
+// measured, trimmed the bytes it gave back.
+fn fiberMeasured(*Fiber f, int resident, int depth, int trimmed) unsafe {
+    let s = sched();
+    core.atomicAdd(mem.addr(s[0].stackCommitted), resident - f[0].resident);
+    f[0].resident = resident;
+    if trimmed > 0 { core.atomicAdd(mem.addr(s[0].stackTrimmed), trimmed); }
+    if depth <= f[0].high { return; }
+    let b = stackBucket(depth);
+    if f[0].high == 0 {
+        core.atomicAdd(mem.addr(s[0].stackDepths[b]), 1);
+    } else {
+        let a = stackBucket(f[0].high);
+        if a != b {
+            core.atomicAdd(mem.addr(s[0].stackDepths[a]), -1);
+            core.atomicAdd(mem.addr(s[0].stackDepths[b]), 1);
+        }
+    }
+    f[0].high = depth;
+    f[0].highRun = f[0].lastRun;
+    loop {
+        let m = core.atomicLoad(mem.addr(s[0].stackHigh));
+        if depth <= m || core.atomicCas(mem.addr(s[0].stackHigh), m, depth) { break; }
+    }
+}
+
+// stackWarmed and stackCooled keep stackCommitted as stacks start (an
+// estimate until measured) and are given back whole.
+fn stackWarmed(*Fiber f, int bytes) unsafe {
+    core.atomicAdd(mem.addr(sched()[0].stackCommitted), bytes - f[0].resident);
+    f[0].resident = bytes;
+}
+
+fn stackCooled(*Fiber f) unsafe {
+    core.atomicAdd(mem.addr(sched()[0].stackCommitted), 0 - f[0].resident);
+    f[0].resident = 0;
+}
+
+fn stackBucket(int depth) : int {
+    var k = 0;
+    var lim = 16384;
+    while depth > lim && k < RT_DEPTHS - 1 {
+        lim = lim * 2;
+        k += 1;
+    }
+    k
+}
 
 // fiberMain is where every fiber starts: it runs tasks until the process
 // ends, going back to the pool between them.
@@ -921,6 +1107,7 @@ fn fiberMain() unsafe {
     loop {
         let f = curFiber();
         let t = f[0].task;
+        f[0].lastRun = fnCode(t[0].run);
         taskRun(t);
         let w = curWorker();
         w[0].after = AFTER_EXIT;
@@ -1378,6 +1565,10 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
+        if now - s[0].trimAt >= RT_TRIM_NS {
+            s[0].trimAt = now;
+            fibersTrim();
+        }
         heapMonitor(now);
         // after a vacancy that outlasted RT_POLL_STALE_NS, keep looking often
         // for a while: vacancies come in runs under load, and each long sleep

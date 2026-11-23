@@ -49,7 +49,7 @@ part of the name is what the code uses, or `as` picks another
 
 | Namespace | Contents |
 |---|---|
-| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
+| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory), `deepestStacks(n) : List<StackDepth>` (the fibers whose stacks went deepest, with the spawn site; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
@@ -1419,9 +1419,36 @@ all zero before the first `spawn` or `await`:
 | `fibers` | fibers made: each is a task's stack and registers, kept for the next task when its own ends, never freed |
 | `fibersInUse` | fibers running or parked tasks (`fibers - fibersPooled`) |
 | `fibersPooled` | fibers waiting for a task: the shared pool's, with their stacks or (past 1024) without, and those each worker keeps |
-| `stacksWarm` | fibers whose stack holds memory: used since its pages were last given back |
+| `stacksWarm` | fibers whose stack has been started and not given back whole since (a trimmed stack still counts: it keeps its top pages) |
 | `stackBytesReserved` | address space reserved for stacks: on Linux and macOS the slabs of 64 stacks of 1 MiB they are cut from (kept), on Windows 1 MiB per OS fiber |
-| `stackBytesCommitted` | an estimate of what the stacks hold: `stacksWarm` times 16 KiB on Linux and macOS (a guess at what a task parked in a server touches; the system says only through a walk of the pages) or 64 KiB on Windows (what `CreateFiberEx` commits at first) |
+| `stackBytesCommitted` | what the stacks hold in memory, as measured when each was last trimmed: their resident pages (`mincore` on Linux and macOS, `QueryWorkingSetEx` on Windows); 16 KiB (64 KiB on Windows) for a stack started since and not measured yet. On Windows a stack's commit charge (private bytes) is not lowered by a trim: a stack stays committed down to the deepest it has gone |
+| `stackBytesTrimmed` | stack pages given back so far, in bytes (below) |
+| `stackHighest` | the deepest any stack has been seen to go, in bytes |
+| `stackDepths` | how many fibers' stacks have been seen to go how deep, in 7 buckets: up to 16, 32, 64, 128, 256 and 512 KiB, and 1 MiB |
+
+A fiber's stack holds every page its tasks touch, so one that once ran
+deep (a TLS handshake, a big frame) would hold those pages for good. The
+scheduler's monitor looks every half second for fibers that have stayed
+pooled, or parked on the same wait, through two of its looks, and gives
+back their stack pages below where each stopped, less 16 KiB
+(`madvise(MADV_DONTNEED)` on Linux and macOS; on Windows
+`DiscardVirtualMemory`, which leaves the guard page and the commit as
+they are, so the working set drops there but private bytes do not).
+`stackBytesTrimmed` counts the pages that were resident when given back. Nothing below that point is in use while the fiber is
+stopped, and a fiber is never switched to while its stack is being
+trimmed. So a parked connection keeps only the frames it waits in, a
+pool that is in use is not touched, and an idle one is trimmed about a
+second after it went idle. The trim also measures the stack, which is
+where `stackHighest`, `stackDepths` and `deepestStacks` come from: a
+task that never waits that long is not measured.
+
+`std.os.deepestStacks(n)` lists the n fibers whose stacks went deepest,
+deepest first, as `StackDepth { bytes, spawnSite, inUse }`: `spawnSite`
+is the code address of the spawn that started the task running then (its
+thunk, named after the spawned function in the executable's symbols;
+less the load address, from `/proc/self/maps`, for a position-independent
+one), to find which tasks need deep stacks. It walks every fiber, so it
+is for diagnostics.
 
 A process's resident memory beyond `committedBytes()` plus the stacks is
 then the program's code and data, the threads' own stacks, the C
