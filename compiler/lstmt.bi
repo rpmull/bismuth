@@ -69,9 +69,75 @@ fn registerTemp(ref lower.Lower L, int ptr, int t) {
 fn runActions(ref lower.Lower L, view lower.Lframe f) {
     var j = f.aPtr.len() - 1;
     while j >= 0 {
-        if f.aDefer[j] >= 0 { stmt(ref L, f.aDefer[j]); } else { lexpr.dropAt(ref L, f.aPtr[j], f.aType[j]); }
+        if f.aDefer[j] >= 0 {
+            stmt(ref L, f.aDefer[j]);
+        } else if !movedBefore(ref L, f.aPtr[j]) {
+            lexpr.dropAt(ref L, f.aPtr[j], f.aType[j]);
+        }
         j -= 1;
     }
+}
+
+// noteMoved records that local slot p was just moved out (and zeroed) in
+// the current block.
+fn noteMoved(ref lower.Lower L, int p) {
+    if L.fs.b < 0 { return; }
+    ref L.fs.movedP.push(p);
+    ref L.fs.movedB.push(L.fs.b);
+}
+
+// forgetMoved drops the move records of slot p: it holds a value again.
+fn forgetMoved(ref lower.Lower L, int p) {
+    var i = 0;
+    while i < L.fs.movedP.len() {
+        if L.fs.movedP[i] == p { L.fs.movedP[i] = -1; }
+        i += 1;
+    }
+}
+
+// movedBefore reports whether every path to the current block passes a
+// move out of local slot p, so the slot holds the zeroes the move left
+// and its drop can be left out. Leaving it out lets the slot die at the
+// move: the drop read it at the end of its scope (#507). The walk goes
+// back over predecessors from the current block, stopping at the move's
+// block; reaching the entry, or a block not linked in yet (no
+// predecessors), means some path may skip the move. Large walks give up.
+fn movedBefore(ref lower.Lower L, int p) : bool {
+    if L.fs.b < 0 || p < 0 { return false; }
+    var i = 0;
+    while i < L.fs.movedP.len() {
+        if L.fs.movedP[i] == p && dominatesCur(L, L.fs.movedB[i]) { return true; }
+        i += 1;
+    }
+    false
+}
+
+fn dominatesCur(view lower.Lower L, int mb) : bool {
+    let cur = L.fs.b;
+    if cur == mb { return true; }
+    let entry = L.m.funcs[L.fs.fi].entry();
+    var seen = List<int>();
+    var work = List<int>();
+    ref work.push(cur);
+    ref seen.push(cur);
+    while work.len() > 0 {
+        let b = work[work.len() - 1];
+        ref work.truncate(work.len() - 1);
+        if b == entry { return false; }
+        let np = L.m.funcs[L.fs.fi].bPreds[b].len();
+        if np == 0 { return false; }
+        var k = 0;
+        while k < np {
+            let q = L.m.funcs[L.fs.fi].bPreds[b][k];
+            if q != mb && !seen.contains(q) {
+                if seen.len() >= 256 { return false; }
+                ref seen.push(q);
+                ref work.push(q);
+            }
+            k += 1;
+        }
+    }
+    true
 }
 
 // exitTo emits cleanup for frames [stop, top] (innermost first); the
@@ -537,6 +603,7 @@ fn replaceAt(ref lower.Lower L, int dst, int src, int t) {
     }
     lexpr.dropAt(ref L, dst, t);
     ref L.memcpy(dst, src, s);
+    forgetMoved(ref L, dst);
 }
 
 fn exprStmt(ref lower.Lower L, int e) {

@@ -464,7 +464,9 @@ mingw-w64's `x86_64-w64-mingw32-gcc` (`-g++`), `zig cc` (`zig c++`) with
 `-target x86_64-windows-gnu`, on Windows `gcc` (`g++`) as MSYS2's mingw64
 and ucrt64 environments have it, and `clang --target=x86_64-w64-windows-gnu`
 (`clang++`), which needs mingw-w64's headers (llvm-mingw has them, as does
-a Linux with the `mingw-w64` package). zig is the easiest anywhere: one
+a Linux with the `mingw-w64` package; off Windows a clang that can't find
+`stdio.h` for that target is passed over, and the build says there is no C
+compiler for Windows). zig is the easiest anywhere: one
 download, with its own headers. The sources are compiled with
 `-D__MSVCRT_VERSION__=0xE00 -D__USE_MINGW_ANSI_STDIO=0` (the UCRT, which
 the Bismuth runtime uses, and its printf rather than mingw's) and `-g0`,

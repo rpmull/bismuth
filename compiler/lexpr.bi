@@ -61,6 +61,7 @@ fn consumed(ref lower.Lower L, int e) : lower.Lval {
     let tmp = ref L.allocaT(t);
     ref L.memcpy(tmp, p, sz);
     ref L.memzero(p, sz);
+    lstmt.noteMoved(ref L, p);
     lower.lv(tmp, true, true)
 }
 
@@ -262,6 +263,7 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
                 let sz = ref L.sizeOf(t);
                 ref L.memcpy(dst, p, sz);
                 ref L.memzero(p, sz);
+                lstmt.noteMoved(ref L, p);
                 return;
             }
         }

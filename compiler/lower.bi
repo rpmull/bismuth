@@ -94,12 +94,18 @@ struct Lfn {
     // tail: the if, match or block being lowered as the function's result,
     // whose value may move a local out (nothing reads the local after)
     int tail;
+    // locals moved out (their slot, and the block the move ended in): a
+    // drop the move dominates is left out (lstmt.movedBefore), so the
+    // slot dies at the move instead of at the end of its scope (#507)
+    List<int> movedP;
+    List<int> movedB;
 }
 
 fn newLfn(int fnIdx, int b, int allocaAt) : Lfn {
     Lfn {
         fi: fnIdx, b: b, ctx: -1, ret: types.K_VOID, sret: -1, env: -1, frames: List<Lframe>(), locals: util.IntMap.new(), bind: util.IntMap.new(),
         allocaAt: allocaAt, inst: -1, isMain: false, pos: 0, orphan: List<bool>(), tail: -1,
+        movedP: List<int>(), movedB: List<int>(),
     }
 }
 
