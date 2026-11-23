@@ -427,7 +427,7 @@ How each part works:
 | Linux | Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering` (`libvulkan.so.1`, xcb surface; Wayland surface with the Wayland window) | slice 3: draws, compute, mipmaps, MSAA, secondary command buffers, timestamps; 2 frames in flight |
 | Windows | Vulkan (`vulkan-1.dll`, win32 surface) | slice 3 |
 | Windows | Direct3D 12 (`d3d12.dll`, `dxgi.dll`; the first hardware adapter, then WARP) | slice 3: root signatures from the shaders' bindings, root CBVs for uniforms and root SRVs/UAVs for storage buffers, command lists per stream |
-| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP) | slice 3, translated on one thread; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
+| Windows | Direct3D 11 (`d3d11.dll`, flip-model swapchain; hardware, then WARP; its layouts and slots are `std.os.windows.d3d11`'s) | slice 3, translated on one thread; the fallback that works on every Windows 10/11 machine, in CI and in VMs |
 | macOS | Metal (`CAMetalLayer` on the content view) | slice 3, untested (no macOS runner, #26) |
 | macOS | Vulkan through MoltenVK | possible through the same `vulkan.bi`, with `VK_EXT_metal_surface`; low priority |
 

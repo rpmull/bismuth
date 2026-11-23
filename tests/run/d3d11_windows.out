@@ -1,0 +1,36 @@
+d3d11 sizes 24 44 16 16 24 24
+state sizes 264 40 52 52 32
+view sizes 24 20 24 20
+video sizes 40 72
+dxgi sizes 312 96 72 48 36 48 24
+ID3D11Device {DB6F6DDB-AC77-4E88-8253-819DF9BBF140}
+ID3D11DeviceContext {C0BFA96C-E089-44FB-8EAF-26F8796190DA}
+ID3D11Texture2D {6F15AAF2-D208-4E89-9AB4-489535D34F9C}
+IDXGIFactory1 {770AAE78-F26F-4DBA-A829-253C83D1B387}
+IDXGIOutput1 {00CDDEA8-939B-4B83-A340-A685226666CC}
+IDXGIOutputDuplication {191CFAC3-A341-470D-B26E-A864F428319C}
+slots Map 14 Unmap 15 CopySubresourceRegion 46 CopyResource 47 CreateTexture2D 5 CreateRenderTargetView 9
+errors DXGI_ERROR_ACCESS_LOST DXGI_ERROR_WAIT_TIMEOUT 0x887a0022
+factory is current: ok
+adapters: ok
+adapter names: ok
+output names: ok
+past the last adapter: DXGI_ERROR_NOT_FOUND
+feature level: ok
+context type 0, immediate context true
+context1: ok
+device adapter: ok
+BGRA textures: ok
+multithread protected true
+texture round trip: ok
+texture 8x4 format 28 levels 1 type 3
+copySubresourceRegion box: ok
+view dimension 4 format 28
+view's resource: ok
+cleared pixel 255 0 255 255, last 255 0 255 255
+buffer 64 bytes, type 1
+buffer made with data: ok
+updateSubresource: ok
+event query S_OK 1 size 4
+removed reason S_OK
+desktop duplication: ok

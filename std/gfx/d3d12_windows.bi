@@ -260,7 +260,7 @@ struct D12RasterDesc {
 }
 
 struct D12InputLayout {
-    *D3DInputElement elems;
+    *d3d11.InputElementDesc elems;
     u32 count;
 }
 
@@ -275,7 +275,7 @@ struct D12PsoDesc {
     D12BlendDesc blend;
     u32 sampleMask;
     D12RasterDesc raster;
-    D3DDepthDesc depth;
+    d3d11.DepthStencilDesc depth;
     D12InputLayout input;
     u32 stripCut;
     u32 topologyType;
@@ -286,22 +286,6 @@ struct D12PsoDesc {
     u32 sampleQuality;
     u32 nodeMask;
     D12Bytecode cached;
-    u32 flags;
-}
-
-// DXGI_SWAP_CHAIN_DESC1
-struct DxgiSwapDesc1 {
-    u32 width;
-    u32 height;
-    u32 format;
-    i32 stereo;
-    u32 sampleCount;
-    u32 sampleQuality;
-    u32 usage;
-    u32 bufferCount;
-    u32 scaling;
-    u32 swapEffect;
-    u32 alphaMode;
     u32 flags;
 }
 
@@ -460,15 +444,11 @@ struct D12Bind {
 
 type D12CreateDevice = extern c fn(*u8, u32, *Guid, **u8) : i32;
 type D12GetDebug = extern c fn(*Guid, **u8) : i32;
-type DxgiCreateFactory2 = extern c fn(u32, *Guid, **u8) : i32;
 type ComCall = extern c fn(*u8);
 type ComCallHr = extern c fn(*u8) : i32;
 type ComGetU32 = extern c fn(*u8) : u32;
 type ComGetU64 = extern c fn(*u8) : u64;
 type ComHeapStart = extern com fn(*u8) : D12Handle;
-type FactEnumAdapters = extern c fn(*u8, u32, **u8) : i32;
-type FactEnumWarp = extern c fn(*u8, *Guid, **u8) : i32;
-type FactCreateSwap = extern c fn(*u8, *u8, *u8, *DxgiSwapDesc1, *u8, *u8, **u8) : i32;
 type DevCreateQueue = extern c fn(*u8, *D12QueueDesc, *Guid, **u8) : i32;
 type DevCreateAllocator = extern c fn(*u8, u32, *Guid, **u8) : i32;
 type DevCreatePso = extern c fn(*u8, *D12PsoDesc, *Guid, **u8) : i32;
@@ -477,7 +457,7 @@ type DevCreateHeap = extern c fn(*u8, *D12HeapDesc, *Guid, **u8) : i32;
 type DevIncrement = extern c fn(*u8, u32) : u32;
 type DevCreateRoot = extern c fn(*u8, u32, *u8, u64, *Guid, **u8) : i32;
 type DevCreateView12 = extern c fn(*u8, *u8, *u8, u64);
-type DevCreateSampler12 = extern c fn(*u8, *D3D11SamplerDesc, u64);
+type DevCreateSampler12 = extern c fn(*u8, *d3d11.SamplerDesc, u64);
 type DevCopySimple = extern c fn(*u8, u32, u64, u64, u32);
 type DevCreateCommitted = extern c fn(*u8, *D12HeapProps, u32, *D12ResourceDesc, u32, *D12ClearValue, *Guid, **u8) : i32;
 type DevCreateFence = extern c fn(*u8, u64, u32, *Guid, **u8) : i32;
@@ -491,8 +471,8 @@ type ListDrawIndexed = extern c fn(*u8, u32, u32, u32, i32, u32);
 type ListCopyBuffer = extern c fn(*u8, *u8, u64, *u8, u64, u64);
 type ListCopyTexture = extern c fn(*u8, *D12CopyLoc, u32, u32, u32, *D12CopyLoc, *u8);
 type ListSetU32 = extern c fn(*u8, u32);
-type ListViewports = extern c fn(*u8, u32, *D3DViewport);
-type ListScissors = extern c fn(*u8, u32, *D3DRect);
+type ListViewports = extern c fn(*u8, u32, *d3d11.Viewport);
+type ListScissors = extern c fn(*u8, u32, *d3d11.Rect);
 type ListSetPtr = extern c fn(*u8, *u8);
 type ListBarrier = extern c fn(*u8, u32, *D12Barrier);
 type ListSetHeaps = extern c fn(*u8, u32, **u8);
@@ -503,14 +483,13 @@ type ListSetVbs = extern c fn(*u8, u32, u32, *D12VertexView);
 type ListSetTargets = extern c fn(*u8, u32, *u64, i32, *u64);
 type ListClearDsv = extern c fn(*u8, u64, u32, f32, u8, u32, *u8);
 type ListClearRtv = extern c fn(*u8, u64, *Color, u32, *u8);
-type Swap3Index = extern c fn(*u8) : u32;
 type ListDispatch = extern c fn(*u8, u32, u32, u32);
 type ListDiscard = extern c fn(*u8, *u8, *D12DiscardRegion);
 
 // D3D12_DISCARD_REGION
 struct D12DiscardRegion {
     u32 nrects;
-    *D3DRect rects;
+    *d3d11.Rect rects;
     u32 first;
     u32 count;
 }
@@ -534,10 +513,7 @@ fn iidD12Heap() : Guid { guid(0x8efb471d, 0x616c, 0x4f49, 0x90, 0xf7, 0x12, 0x7b
 fn iidD12Root() : Guid { guid(0xc54a6b66, 0x72df, 0x4ee8, 0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14) }
 fn iidD12Pso() : Guid { guid(0x765a30f3, 0xf624, 0x4c6f, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45) }
 fn iidD12Debug() : Guid { guid(0x344488b7, 0x6846, 0x474b, 0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0) }
-fn iidDxgiFactory4() : Guid { guid(0x1bc6ea02, 0xef36, 0x464f, 0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a) }
-fn iidDxgiSwap3() : Guid { guid(0x94d99bdb, 0xf1f8, 0x4ab0, 0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1) }
 fn iidD12QueryHeap() : Guid { guid(0x0d9658ae, 0xed45, 0x469e, 0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4) }
-fn iidDxgiAdapter() : Guid { guid(0x2411e7e1, 0x12ac, 0x4ccf, 0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0) }
 
 fn d12State(*DevState s) : *D12 unsafe { mem.cast<D12>(s[0].be) }
 
@@ -573,11 +549,11 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
     let none = mem.null<u8>();
     let d3d = dl.open("d3d12.dll");
     if d3d == null { return GfxError.Unavailable("d3d12.dll is not there"); }
-    let dxgi = dl.open("dxgi.dll");
-    if dxgi == null { return GfxError.Unavailable("dxgi.dll is not there"); }
+    let dxgiLib = dl.open("dxgi.dll");
+    if dxgiLib == null { return GfxError.Unavailable("dxgi.dll is not there"); }
     let createp = d3d.sym("D3D12CreateDevice");
     let serp = d3d.sym("D3D12SerializeRootSignature");
-    let factp = dxgi.sym("CreateDXGIFactory2");
+    let factp = dxgiLib.sym("CreateDXGIFactory2");
     if mem.isNull(createp) || mem.isNull(serp) { return GfxError.Unavailable("d3d12.dll lacks D3D12CreateDevice or D3D12SerializeRootSignature"); }
     if mem.isNull(factp) { return GfxError.Unavailable("dxgi.dll has no CreateDXGIFactory2 (Windows 8.1 and later)"); }
     d[0].serializeRoot = core.bitcast<extern c fn(*D12RootDesc, u32, **u8, **u8) : i32>(serp);
@@ -593,24 +569,25 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
             eprint("gfx: no D3D12 debug layer (Graphics Tools); going on without it");
         }
     }
-    var fiid = iidDxgiFactory4();
-    let h0 = core.bitcast<DxgiCreateFactory2>(factp)(s[0].debug ? 1 : 0, mem.addr(fiid), mem.addr(d[0].factory));
+    var fiid = dxgi.IID_IDXGIFACTORY4;
+    let h0 = core.bitcast<dxgi.CreateFactory2Fn>(factp)(u32(s[0].debug ? dxgi.CREATE_FACTORY_DEBUG : 0), mem.addr(fiid), mem.addr(d[0].factory));
     if h0 < 0 { return GfxError.Unavailable("CreateDXGIFactory2 failed ({hr(h0)})"); }
 
     // the first hardware adapter that makes a device, else WARP
     let create = core.bitcast<D12CreateDevice>(createp);
     var diid = iidD12Device();
-    let desc = calloc(1, 512);
-    defer free(desc);
+    // zeroed past the struct, so a Description of all 128 WCHARs still ends
+    let desc = mem.cast<dxgi.AdapterDesc1>(calloc(1, 512));
+    defer free(mem.cast<u8>(desc));
     var i = 0;
     while i < 16 {
         var ad = none;
-        let FactEnumAdapters enumAd = com(d[0].factory, 12);
+        let dxgi.EnumFn enumAd = com(d[0].factory, dxgi.IDXGIFACTORY1_ENUMADAPTERS1);
         if enumAd(d[0].factory, u32.wrap(i), mem.addr(ad)) < 0 { break; }
-        let ComGetDesc gd = com(ad, 10);
+        let dxgi.AdapterGetDesc1Fn gd = com(ad, dxgi.IDXGIADAPTER1_GETDESC1);
         gd(ad, desc);
-        let flags = mem.cast<u32>(mem.offset(desc, 304))[0];
-        if (flags & 2) == 0 && create(ad, 45056, mem.addr(diid), mem.addr(d[0].device)) >= 0 {
+        let flags = desc[0].flags;
+        if (flags & u32(dxgi.ADAPTER_FLAG_SOFTWARE)) == 0 && create(ad, u32(d3d11.FEATURE_LEVEL_11_0), mem.addr(diid), mem.addr(d[0].device)) >= 0 {
             d[0].adapter = ad;
             s[0].adapter = wideStr(mem.cast<u16>(desc), "Direct3D 12 device");
             break;
@@ -619,11 +596,11 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
         i += 1;
     }
     if mem.isNull(d[0].device) {
-        var aiid = iidDxgiAdapter();
+        var aiid = dxgi.IID_IDXGIADAPTER;
         var ad = none;
-        let FactEnumWarp warp = com(d[0].factory, 27);
+        let dxgi.EnumWarpAdapterFn warp = com(d[0].factory, dxgi.IDXGIFACTORY4_ENUMWARPADAPTER);
         if warp(d[0].factory, mem.addr(aiid), mem.addr(ad)) < 0 { return GfxError.Unavailable("no Direct3D 12 adapter, and no WARP"); }
-        let h = create(ad, 45056, mem.addr(diid), mem.addr(d[0].device));
+        let h = create(ad, u32(d3d11.FEATURE_LEVEL_11_0), mem.addr(diid), mem.addr(d[0].device));
         if h < 0 {
             release(ad);
             return GfxError.Unavailable("D3D12CreateDevice failed on every adapter and WARP ({hr(h)})");
@@ -700,18 +677,19 @@ fn d12OpenIn(*DevState s, *D12 d, window.Native n) : void ! GfxError unsafe {
         return;
     }
     s[0].swapFormat = PixelFormat.Bgra8;
-    var sd = DxgiSwapDesc1 {
-        width: u32.wrap(s[0].width), height: u32.wrap(s[0].height), format: 87, stereo: 0, sampleCount: 1, sampleQuality: 0,
-        usage: 32, bufferCount: D12_BACKBUFFERS, scaling: 0, swapEffect: 4, alphaMode: 0, flags: 0,
+    var sd = dxgi.SwapChainDesc1 {
+        width: u32.wrap(s[0].width), height: u32.wrap(s[0].height), format: u32(dxgi.FORMAT_B8G8R8A8_UNORM), stereo: 0,
+        sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 }, bufferUsage: u32(dxgi.USAGE_RENDER_TARGET_OUTPUT), bufferCount: D12_BACKBUFFERS,
+        scaling: u32(dxgi.SCALING_STRETCH), swapEffect: u32(dxgi.SWAP_EFFECT_FLIP_DISCARD), alphaMode: u32(dxgi.ALPHA_MODE_UNSPECIFIED), flags: 0,
     };
     var sc1 = none;
-    let FactCreateSwap cs = com(d[0].factory, 15);
+    let dxgi.CreateSwapChainForHwndFn cs = com(d[0].factory, dxgi.IDXGIFACTORY2_CREATESWAPCHAINFORHWND);
     let h4 = cs(d[0].factory, d[0].queue, n.window, mem.addr(sd), none, none, mem.addr(sc1));
-    if h4 == -2005270494 {
+    if h4 == dxgi.ERROR_NOT_CURRENTLY_AVAILABLE {
         return GfxError.Unavailable("D3D12 cannot present here (HRESULT 0x887a0022): a service or ssh session has no desktop");
     }
     if h4 < 0 { return GfxError.Failed("CreateSwapChainForHwnd failed ({hr(h4)})"); }
-    d[0].swap = query(sc1, iidDxgiSwap3());
+    d[0].swap = query(sc1, dxgi.IID_IDXGISWAPCHAIN3);
     release(sc1);
     if mem.isNull(d[0].swap) { return GfxError.Unavailable("no IDXGISwapChain3"); }
     d12Targets(s, d)?;
@@ -776,7 +754,7 @@ fn d12Targets(*DevState s, *D12 d) : void ! GfxError unsafe {
     var riid = iidD12Resource();
     for b in 0..D12_BACKBUFFERS {
         var res = mem.null<u8>();
-        let SwapGetBuffer gb = com(d[0].swap, 9);
+        let dxgi.GetBufferFn gb = com(d[0].swap, dxgi.IDXGISWAPCHAIN_GETBUFFER);
         let h = gb(d[0].swap, u32.wrap(b), mem.addr(riid), mem.addr(res));
         if h < 0 { return GfxError.Failed("IDXGISwapChain::GetBuffer failed ({hr(h)})"); }
         d[0].backBuffers[b] = res;
@@ -1396,14 +1374,14 @@ fn d12GenerateMipmaps(*DevState s, *ImageObj o) unsafe {
         crv(d[0].device, x[0].res, mem.cast<u8>(mem.addr(rd)), d12SlotCpu(mem.addr(d[0].rtvs), rtv));
         d12SubBarrier(d, x[0].res, u32.wrap(l), ST_SHADER_READ, ST_RENDER_TARGET);
         // a placed render target is initialized before it is drawn into
-        var region = D12DiscardRegion { nrects: 0, rects: mem.null<D3DRect>(), first: u32.wrap(l), count: 1 };
+        var region = D12DiscardRegion { nrects: 0, rects: mem.null<d3d11.Rect>(), first: u32.wrap(l), count: 1 };
         let ListDiscard discard = com(list, 51);
         discard(list, x[0].res, mem.addr(region));
         var target = d12SlotCpu(mem.addr(d[0].rtvs), rtv);
         st(list, 1, mem.addr(target), 0, mem.null<u64>());
-        var vp = D3DViewport { x: 0.0, y: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
+        var vp = d3d11.Viewport { topLeftX: 0.0, topLeftY: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
         sv(list, 1, mem.addr(vp));
-        var sc = D3DRect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
+        var sc = d3d11.Rect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
         ss(list, 1, mem.addr(sc));
         setTable(list, 0, d[0].viewGpu + u64(views + l - 1) * u64(d[0].viewInc));
         draw(list, 3, 1, 0, 0);
@@ -1439,7 +1417,7 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f) : *u8 ! GfxError unsafe {
     }
     var [8]u32 rtvFormats;
     rtvFormats[0] = dxgiFormat(f);
-    let keep = D3DStencilOp { fail: 1, depthFail: 1, pass: 1, func: 8 };
+    let keep = d3dKeepStencil();
     var pd = D12PsoDesc {
         rootSig: d[0].mipRoot,
         vs: D12Bytecode { code: vs[0].code, size: vs[0].size },
@@ -1452,8 +1430,11 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f) : *u8 ! GfxError unsafe {
             fill: 3, cull: 1, frontCcw: 0, depthBias: 0, depthBiasClamp: 0.0, slopeBias: 0.0, depthClip: 1, multisample: 0, aaLines: 0,
             forcedSamples: 0, conservative: 0,
         },
-        depth: D3DDepthDesc { depthEnable: 0, writeMask: 0, func: 8, stencilEnable: 0, readMask: 255, stencilWriteMask: 255, front: keep, back: keep },
-        input: D12InputLayout { elems: mem.null<D3DInputElement>(), count: 0 },
+        depth: d3d11.DepthStencilDesc {
+            depthEnable: 0, depthWriteMask: u32(d3d11.DEPTH_WRITE_MASK_ZERO), depthFunc: u32(d3d11.COMPARISON_ALWAYS), stencilEnable: 0,
+            stencilReadMask: 255, stencilWriteMask: 255, frontFace: keep, backFace: keep,
+        },
+        input: D12InputLayout { elems: mem.null<d3d11.InputElementDesc>(), count: 0 },
         stripCut: 0, topologyType: 3, numTargets: 1, rtvFormats: rtvFormats, dsvFormat: 0,
         sampleCount: 1, sampleQuality: 0, nodeMask: 0, cached: noCode, flags: 0,
     };
@@ -1538,13 +1519,7 @@ fn d12ReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 
 fn d12Sampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let d = d12State(s);
-    let wrap = u32(match o.desc.wrap { Clamp => 3, Repeat => 1, Mirror => 2 });
-    let mipLinear = o.desc.mipFilter == MipFilter.Linear;
-    let u32 filter = o.desc.filter == Filter.Linear ? (mipLinear ? 21 : 20) : (mipLinear ? 1 : 0);
-    var desc = D3D11SamplerDesc {
-        filter: filter, u: wrap, v: wrap, w: wrap, lodBias: 0.0, anisotropy: 1, compare: 8,
-        border: [0.0, 0.0, 0.0, 0.0], minLod: 0.0, maxLod: o.desc.mipFilter == MipFilter.None ? 0.0 : 3.402823e38,
-    };
+    var desc = d3dSamplerDesc(o.desc);
     let slot = d12Slot(mem.addr(d[0].cpuSamplers));
     let DevCreateSampler12 cs = com(d[0].device, 22);
     cs(d[0].device, mem.addr(desc), d12SlotCpu(mem.addr(d[0].cpuSamplers), slot));
@@ -1649,16 +1624,16 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
 
     let vs = mem.cast<D3DCode>(s[0].shaders.get(o.vs.id)[0].be);
     let fs = mem.cast<D3DCode>(s[0].shaders.get(o.fs.id)[0].be);
-    var [16]D3DInputElement elems;
-    let ne = d3dInputLayout(desc.vertex, mem.cast<D3DInputElement>(mem.addr(elems)));
+    var [16]d3d11.InputElementDesc elems;
+    let ne = d3dInputLayout(desc.vertex, mem.cast<d3d11.InputElementDesc>(mem.addr(elems)));
     let rb = d3dBlendDesc(desc.blend);
     var [8]D12RtBlend rts;
     for i in 0..8 {
         rts[i] = D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 };
     }
     rts[0] = D12RtBlend {
-        enable: rb.enable, logicEnable: 0, src: rb.src, dst: rb.dst, op: rb.op, srcAlpha: rb.srcAlpha, dstAlpha: rb.dstAlpha,
-        opAlpha: rb.opAlpha, logicOp: 4, writeMask: 15,
+        enable: rb.blendEnable, logicEnable: 0, src: rb.srcBlend, dst: rb.destBlend, op: rb.blendOp, srcAlpha: rb.srcBlendAlpha,
+        dstAlpha: rb.destBlendAlpha, opAlpha: rb.blendOpAlpha, logicOp: 4, writeMask: 15,
     };
     var [8]u32 rtvFormats;
     rtvFormats[0] = dxgiFormat(desc.colorFormat);
@@ -1677,7 +1652,7 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
             forcedSamples: 0, conservative: 0,
         },
         depth: d3dDepthDesc(desc),
-        input: D12InputLayout { elems: mem.cast<D3DInputElement>(mem.addr(elems)), count: u32.wrap(ne) },
+        input: D12InputLayout { elems: mem.cast<d3d11.InputElementDesc>(mem.addr(elems)), count: u32.wrap(ne) },
         stripCut: 0,
         topologyType: match desc.primitive { Points => 1, Lines => 2, LineStrip => 2, Triangles => 3, TriangleStrip => 3 },
         numTargets: 1, rtvFormats: rtvFormats,
@@ -1750,11 +1725,11 @@ fn d12Begin(*DevState s, ref PassRec rec) : bool unsafe {
         s[0].resized = false;
         d12Idle(d);
         d12DropTargets(d);
-        let SwapResize rs = com(d[0].swap, 13);
+        let dxgi.ResizeBuffersFn rs = com(d[0].swap, dxgi.IDXGISWAPCHAIN_RESIZEBUFFERS);
         if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, 0) < 0 { return false; }
         match d12Targets(s, d) { Ok => {}, Err(e) => { return false; } }
     }
-    let Swap3Index idx = com(d[0].swap, 36);
+    let dxgi.GetCurrentBackBufferIndexFn idx = com(d[0].swap, dxgi.IDXGISWAPCHAIN3_GETCURRENTBACKBUFFERINDEX);
     d[0].backIndex = idx(d[0].swap);
     d[0].acquired = true;
     d[0].swapUsed = false;
@@ -1949,9 +1924,9 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
     let ListViewports sv = com(list, 21);
     let ListScissors ss = com(list, 22);
     if !compute {
-        var vp = D3DViewport { x: 0.0, y: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
+        var vp = d3d11.Viewport { topLeftX: 0.0, topLeftY: 0.0, width: f32(w), height: f32(h), minDepth: 0.0, maxDepth: 1.0 };
         sv(list, 1, mem.addr(vp));
-        var sc = D3DRect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
+        var sc = d3d11.Rect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
         ss(list, 1, mem.addr(sc));
     }
     // graphics or compute root setters
@@ -2068,14 +2043,14 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
         } else if op == OP_SCISSOR {
             if !compute {
                 let r = clampRect(wordRect(words, i), w, h);
-                var x = D3DRect { left: i32.wrap(r.x), top: i32.wrap(r.y), right: i32.wrap(r.x + r.w), bottom: i32.wrap(r.y + r.h) };
+                var x = d3d11.Rect { left: i32.wrap(r.x), top: i32.wrap(r.y), right: i32.wrap(r.x + r.w), bottom: i32.wrap(r.y + r.h) };
                 ss(list, 1, mem.addr(x));
             }
             i += 5;
         } else if op == OP_VIEWPORT {
             if !compute {
                 let r = wordRect(words, i);
-                var x = D3DViewport { x: f32(r.x), y: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
+                var x = d3d11.Viewport { topLeftX: f32(r.x), topLeftY: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
                 sv(list, 1, mem.addr(x));
             }
             i += 5;
@@ -2156,7 +2131,7 @@ fn d12Commit(*DevState s) unsafe {
     s[0].gpuMs = d[0].gpuMs;
     d12Submit(d);
     if acquired {
-        let SwapPresent present = com(d[0].swap, 8);
+        let dxgi.PresentFn present = com(d[0].swap, dxgi.IDXGISWAPCHAIN_PRESENT);
         present(d[0].swap, s[0].vsync ? 1 : 0, 0);
         d[0].acquired = false;
         d[0].swapUsed = false;
