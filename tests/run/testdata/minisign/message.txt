@@ -1,0 +1,2 @@
+Bismuth checks minisign signatures.
+A second line, and no trailing newline

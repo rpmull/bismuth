@@ -1,0 +1,26 @@
+key 26FE720CB8B3CC07: minisign public key 26FE720CB8B3CC07
+signature 26FE720CB8B3CC07 prehashed true: file:message.txt prehashed
+verify prehashed: ok
+signature 26FE720CB8B3CC07 prehashed false: file:message.txt legacy
+verify legacy: ok
+verify legacy, prehashed only: minisign: legacy signature not allowed
+tauri form: file:message.txt prehashed
+no untrusted comment: ok
+changed message: minisign: bad signature: the message does not match
+changed message, legacy: minisign: bad signature: the message does not match
+changed trusted comment: minisign: bad signature on the trusted comment
+other key's signature: minisign: signed by key A40D3D695B7BA8FB, not by key 26FE720CB8B3CC07
+other key's signature, relabeled: minisign: bad signature: the message does not match
+other key's signature, other key: ok
+junk key: minisign: malformed public key: not base64
+junk algorithm: minisign: unsupported algorithm Et
+short signature: minisign: malformed signature: needs 3 lines after the untrusted comment, has 1
+rsign: 1127ACE057A5C784 signature from rsign secret key
+verify digest: ok
+signed as minisign did: ok
+encrypted key: minisign: the secret key is encrypted, which this module does not read
+damaged key: minisign: the secret key does not match its checksum or public key
+round trip: ok made here
+round trip, legacy: ok
+fresh key, minisign's signature: true
+two-line comment: minisign: malformed trusted comment: a line break

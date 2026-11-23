@@ -19,3 +19,8 @@ fn decompress(view List<u8> data) : List<u8> ! DecodeError { deflate.decompress(
 
 // isGzip reports whether data starts like a gzip member.
 fn isGzip(view List<u8> data) : bool { data.len >= 3 && data[0] == 0x1f && data[1] == 0x8b && data[2] == 8 }
+
+// decompressMax decodes like decompress but gives null, without decoding
+// further, once the output would pass limit bytes (a bound for untrusted
+// .gz files).
+fn decompressMax(view List<u8> data, int limit) : List<u8>? ! DecodeError { deflate.decompressMax(data.asSlice(), limit, deflate.Format.Gzip) }

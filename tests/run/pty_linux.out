@@ -1,0 +1,24 @@
+pid set: true
+sh: stdin tty
+sh: stdout tty
+sh: 30 100
+sh: xterm-256color
+sh: exit code 0
+size: 120x40
+resize: hi
+resize: 40 120
+resize: got hi
+resize: exit code 0
+cat: abc
+cat: abc
+cat: exit code 0
+exit: exit code 7
+pwd: /
+missing: PtyError.NotFound("no-such-program-pty")
+missing dir: PtyError.NotFound("/no/such/dir")
+reader: 0
+killed: signal 9
+closed reader: 0
+write after close: PtyError.Closed
+closed: by a signal true
+tryWait after wait: true
