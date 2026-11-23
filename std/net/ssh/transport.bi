@@ -306,8 +306,10 @@ fn waitChan(*Core c, int id, int deadline) : void ! SshError unsafe {
     parkerDone(mem.addr(p));
 }
 
-// notifyChan wakes the waits on channel id (sync held).
-fn notifyChan(*Core c, int id) unsafe { waitqWakeAll(c[0].chanQ[id], WAKE_OK); }
+// notifyChan wakes the waits on channel id (sync held). The reader goes
+// on to the next packet, so the woken tasks go to any worker rather than
+// waiting behind it.
+fn notifyChan(*Core c, int id) unsafe { waitqWakeAllAway(c[0].chanQ[id], WAKE_OK); }
 
 // notifyAll wakes every wait, on the connection and on each channel
 // (sync held): the connection died.

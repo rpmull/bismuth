@@ -28,7 +28,7 @@ const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
-const RT_WORKER_SPIN_NS = 50000; // a spinning worker with nothing to run looks this long before it sleeps
+const RT_WORKER_SPIN_NS = 20000; // a spinning worker with nothing to run looks this long before it sleeps
 const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
 const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
 
@@ -101,6 +101,7 @@ struct Sched {
     int nidle;        // atomic: parked on idle or in the poller
     int nblocked;     // atomic
     int nspinning;    // atomic
+    int spinner;      // atomic: 1 while a worker waits in spinForWork
     int polling;      // atomic: a worker waits in the poller
     int pollBlocked;  // atomic: 1 while that worker is blocked there (idleWait), not just looking
     int ioWaiters;    // atomic: tasks parked until a descriptor is ready
@@ -571,10 +572,11 @@ fn findWork(*Worker w) : *Fiber unsafe {
 // spinForWork waits up to RT_WORKER_SPIN_NS, as a spinning worker, for
 // work to show up: queued for it, on the global queue, on another
 // worker's queue or a timer due. Readiers that see a spinner wake no
-// worker (wakeWorker), so a hand-off that comes in this window costs no
-// system call on either side; Go's and Tokio's workers spin the same way
-// before they park. Not with a single worker, which would only take the
-// core from the thread about to ready work.
+// worker (wakeWorker), so a hand-off that comes in this window (the other
+// side of a channel answering at once) costs no system call on either
+// side. One worker at a time spins so, so an idle program wastes one core
+// for that long at most, and none with a single worker, which would only
+// take the core from the thread about to ready work.
 fn spinForWork(*Worker w) : bool unsafe {
     let s = sched();
     if s[0].target < 2 { return false; }
@@ -582,25 +584,33 @@ fn spinForWork(*Worker w) : bool unsafe {
     // emptied by another stealer) does not make it spin again
     if w[0].spinUntil == 0 { w[0].spinUntil = nowNanos() + RT_WORKER_SPIN_NS; }
     let until = w[0].spinUntil;
-    if nowNanos() >= until {
+    if nowNanos() >= until || !core.atomicCas(mem.addr(s[0].spinner), 0, 1) {
         w[0].spinUntil = 0;
         return false;
     }
+    var found = false;
     var n = 0;
     loop {
-        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 || rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 { return true; }
+        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 || rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 {
+            found = true;
+            break;
+        }
         n += 1;
         if n & 63 == 0 {
-            if anyQueued() { return true; }
             let now = nowNanos();
             let next = core.atomicLoad(mem.addr(s[0].tNext));
-            if next != 0 && next <= now { return true; }
+            if anyQueued() || (next != 0 && next <= now) {
+                found = true;
+                break;
+            }
             if now >= until {
                 w[0].spinUntil = 0;
-                return false;
+                break;
             }
         }
     }
+    core.atomicStore(mem.addr(s[0].spinner), 0);
+    found
 }
 
 fn stealWork(*Worker w) : *Fiber unsafe {
@@ -889,6 +899,18 @@ fn waitqWakeAll(*WaitQ q, int reason) unsafe {
     }
 }
 
+// waitqWakeAllAway is waitqWakeAll for a waker that goes on running (a
+// connection's reader, which reads the next packet): the woken tasks are
+// queued for any worker, so another one takes them now, instead of
+// waiting in the waker's runnext until the waker parks.
+fn waitqWakeAllAway(*WaitQ q, int reason) unsafe {
+    while !mem.isNull(q[0].head) {
+        let w = q[0].head;
+        waitqRemove(q, w);
+        parkerWakeAs(w[0].p, reason, false);
+    }
+}
+
 // ParkSyncs keeps the Syncs of finished thread waits for the next ones:
 // a thread off the scheduler (main, say) waiting on a channel would
 // otherwise allocate and initialise a mutex and a condition per wait.
@@ -1019,7 +1041,11 @@ fn parkerAbandon(*Parker p) unsafe {
 
 // parkerWake wakes p for reason; false if it was woken already (or is
 // not waiting any more).
-fn parkerWake(*Parker p, int reason) : bool unsafe {
+fn parkerWake(*Parker p, int reason) : bool unsafe { parkerWakeAs(p, reason, reason == WAKE_OK) }
+
+// parkerWakeAs is parkerWake choosing whether a woken task runs next on
+// the waker's worker (next) or goes to its queue for any worker.
+fn parkerWakeAs(*Parker p, int reason, bool next) : bool unsafe {
     let f = p[0].f;
     if mem.isNull(f) {
         syncLock(p[0].sync);
@@ -1032,17 +1058,19 @@ fn parkerWake(*Parker p, int reason) : bool unsafe {
         syncUnlock(p[0].sync);
         return first;
     }
-    fiberWake(f, p[0].gen, reason)
+    fiberWakeAs(f, p[0].gen, reason, next)
 }
 
 // fiberWake wakes f if it still waits as generation gen.
-fn fiberWake(*Fiber f, int gen, int reason) : bool unsafe {
+fn fiberWake(*Fiber f, int gen, int reason) : bool unsafe { fiberWakeAs(f, gen, reason, reason == WAKE_OK) }
+
+fn fiberWakeAs(*Fiber f, int gen, int reason, bool next) : bool unsafe {
     loop {
         let word = core.atomicLoad(mem.addr(f[0].word));
         let st = word & 3;
         if word >> 4 != gen || (st != FS_WAITING && st != FS_PARKED) { return false; }
         if core.atomicCas(mem.addr(f[0].word), word, (gen << 4) | (reason << 2) | FS_WOKEN) {
-            if st == FS_PARKED { ready(f, reason == WAKE_OK); }
+            if st == FS_PARKED { ready(f, next); }
             return true;
         }
     }
