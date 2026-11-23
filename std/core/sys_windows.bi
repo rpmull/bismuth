@@ -247,6 +247,10 @@ fn heapOsDiscard(*u8 p, int n) unsafe { heapVirtualAlloc(p, u64.wrap(n), u32(HEA
 fn heapOsDecommit(*u8 p, int n) unsafe { heapVirtualFree(p, u64.wrap(n), u32(HEAP_MEM_DECOMMIT)); }
 fn heapOsCommit(*u8 p, int n) : bool unsafe { !mem.isNull(heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_COMMIT_ONLY), 4)) }
 
+// heapOsPageSize is the size of the system's pages, which MEM_DECOMMIT and
+// MEM_COMMIT work in: 4 KiB on x86-64 and arm64 Windows.
+fn heapOsPageSize() : int { 4096 }
+
 // The heap's thread-local slot: thread-local storage, so a thread has one
 // heap whichever fiber runs on it, as a pthread key gives Linux and macOS
 // (#435). Fiber-local storage gave every task's fiber a heap of its own,

@@ -63,6 +63,12 @@
 // thread ends, its heap is trimmed of everything it can give back before
 // it goes to the pool.
 //
+// A page that a few live blocks keep in use is shrunk by a trim that finds
+// it mostly free twice in a row (or once, when its thread has waited): the
+// system pages wholly in its free blocks go back, and the blocks in them
+// stay off the free lists until the page's list runs dry and they are
+// committed and linked again (see "shrinking" below).
+//
 // Blocks are 16-byte aligned. A thread's heap is found through a
 // thread-local slot (pthread keys, Windows thread-local storage): one per
 // thread, shared by the tasks whose fibers run on it, and a task that
@@ -89,6 +95,7 @@ const HEAP_IDLE_TRIM_NS = 1000000000; // the monitor trims an idle heap at most 
 const HEAP_COLLECT = 64;            // full pages per bin a trim looks at (in turn)
 const HEAP_DIRTY_MAX = 64;          // free pages a busy heap keeps committed (4 MiB: four of the largest runs)
 const HEAP_TRIM_RELEASES = 64;      // runs a thread frees between looks at the clock
+const HEAP_SPARSE = 4;              // a page with at most 1/this of its blocks out is mostly free
 
 // HeapPage describes a run of pages (on its first page; every page of the
 // run records where the run starts in head).
@@ -107,6 +114,10 @@ struct HeapPage {
     *HeapPage next;    // the bin's full list (circular)
     *HeapPage prev;
     *u8 start;         // the first block
+    [2]int holes;      // the run's OS pages given back while it is in use (bit k: the k-th from start)
+    int dropped;       // free blocks off the lists because they overlap holes (heapPageShrink)
+    int sparse;        // 1: mostly free at the last trim; 2: shrunk since, with used at shrunkUsed
+    int shrunkUsed;    // used when it was last shrunk
 }
 
 // HeapSeg is a segment's header, followed by its 64 page descriptors.
@@ -155,6 +166,7 @@ struct HeapGlobals {
     [8]int hugeAt;     // when each was cached, ns
     int gen;           // atomic: heapMonitor's count of HEAP_TRIM_NS periods
     int genAt;         // when heapMonitor last counted one (the monitor's)
+    int osPage;        // the system's page size (0: not asked yet; -1: too big to shrink pages with)
 }
 
 // Heap.state: the owning thread runs (and may allocate) while ACTIVE; an
@@ -542,7 +554,8 @@ priv fn heapTrimHeap(*Heap h, int now, bool drain, bool final) unsafe {
 // back: on each bin's full list, up to cap pages in turn (the next call
 // goes on from there), and the current page of a bin h has not allocated
 // from since the last call (any, when final). True when a current page
-// waits for that. On h's thread, or one holding h.
+// waits for that. The pages it looks at that stay in use but are mostly
+// free are shrunk (heapPageShrink). On h's thread, or one holding h.
 priv fn heapCollect(*Heap h, int cap, bool final) : bool unsafe {
     var pending = false;
     var bin = 1;
@@ -559,7 +572,7 @@ priv fn heapCollect(*Heap h, int cap, bool final) : bool unsafe {
             while n > 0 {
                 let nx = pg[0].next;
                 heapPageGather(pg);
-                if pg[0].used == 0 { heapPageRetire(h, pg, false); }
+                if pg[0].used == 0 { heapPageRetire(h, pg, false); } else { heapPageShrink(pg, final); }
                 pg = nx;
                 n -= 1;
             }
@@ -576,7 +589,13 @@ priv fn heapCollect(*Heap h, int cap, bool final) : bool unsafe {
                 h[0].mark[bin] = mem.null<u8>();
                 heapRunFree(h, heapSegOf(cp[0].start), cp, false);
             } else {
-                if cp[0].used == 0 { pending = true; }
+                if cp[0].used == 0 {
+                    pending = true;
+                } else if final || h[0].mark[bin] == cp[0].free {
+                    // a size class it has stopped allocating from: its
+                    // current page is as cold as a full one
+                    heapPageShrink(cp, final);
+                }
                 h[0].mark[bin] = cp[0].free;
             }
         }
@@ -602,6 +621,218 @@ priv fn heapPageGather(*HeapPage pg) unsafe {
     mem.cast<*u8>(last)[0] = pg[0].localFree;
     pg[0].localFree = list;
     pg[0].used -= n;
+}
+
+// ---------------------------------------------------------------- shrinking
+
+// A page (or medium run) that a few live blocks keep in use stays
+// committed in full, however much of it is free. So a trim shrinks a page
+// that has been mostly free (at most 1/HEAP_SPARSE of its blocks out) at
+// two trims in a row, or at one when its thread has waited (drain): it
+// gives back the system pages (heapOsPage: 4 KiB, 16 KiB on Apple
+// silicon) that lie wholly in free blocks and in the run's untouched
+// tail, and marks them in holes. A free block's first word links it into
+// a free list, so every free block that overlaps a hole is first taken off
+// the lists (dropped, and counted), and nothing reads or writes a given-back
+// page until it is committed again: madvise's zeroing (Linux) loses
+// nothing, and Windows' MEM_DECOMMIT faults on nothing. When the page's
+// free list runs dry (heapAllocSlow, heapSweep), heapPageRefill commits
+// its holes again (Windows; Linux and macOS have nothing to do) and links
+// the dropped blocks, before any is handed out; heapPageExtend links the
+// untouched tail after that. A page retired with holes marks its run
+// decommitted, so the next heapRunAlloc commits it. Only the heap's thread
+// (or one holding the heap) does any of it; blocks other threads free stay
+// on threadFree, live until gathered, and a live block's pages are never
+// given back. Small classes gain where their live blocks cluster; medium
+// runs (blocks of 10 KiB and up, 512 KiB a run) gain the most.
+
+// heapOsPage is the system's page size, or -1 when it is too big for
+// shrinking pages to give anything back.
+priv fn heapOsPage() : int unsafe {
+    let g = heapGlobals();
+    var p = core.atomicLoad(mem.addr(g[0].osPage));
+    if p != 0 { return p; }
+    p = heapOsPageSize();
+    if p < 4096 || p > HEAP_PAGE_SIZE / 4 || (p & (p - 1)) != 0 { p = -1; }
+    core.atomicStore(mem.addr(g[0].osPage), p);
+    p
+}
+
+priv fn heapPageShrunk(*HeapPage pg) : bool unsafe { pg[0].holes[0] != 0 || pg[0].holes[1] != 0 }
+
+priv fn heapHoleAt(*HeapPage pg, int k) : bool unsafe { ((pg[0].holes[k >> 6] >> (k & 63)) & 1) != 0 }
+
+// heapBlockInHole reports whether block j of pg overlaps a hole (system
+// pages of osp bytes).
+priv fn heapBlockInHole(*HeapPage pg, int j, int osp) : bool unsafe {
+    let bs = pg[0].blockSize;
+    var k = (j * bs) / osp;
+    let last = (j * bs + bs - 1) / osp;
+    while k <= last {
+        if heapHoleAt(pg, k) { return true; }
+        k += 1;
+    }
+    false
+}
+
+// heapPageShrink is a trim's look at a page in use with its thread-free
+// blocks gathered: it shrinks the page (heapPageHoles) when it has been
+// mostly free since the last trim, or now when drain, and again once
+// more of its blocks have come back since.
+priv fn heapPageShrink(*HeapPage pg, bool drain) unsafe {
+    if pg[0].used * HEAP_SPARSE > pg[0].capacity {
+        pg[0].sparse = 0;
+        return;
+    }
+    if pg[0].sparse == 2 && pg[0].used >= pg[0].shrunkUsed { return; }
+    if pg[0].sparse != 1 && !drain {
+        // first seen mostly free (or freer since it shrank): next trim
+        pg[0].sparse = 1;
+        return;
+    }
+    if heapOsPage() < 0 { return; }
+    heapPageHoles(pg);
+    pg[0].sparse = 2;
+    pg[0].shrunkUsed = pg[0].used;
+}
+
+// heapPageHoles gives back the system pages of pg that hold no live block
+// and no free-list link: those wholly in free blocks, the untouched tail
+// and the slack after the last block. The free blocks that overlap them
+// are taken off the lists (dropped); the rest go onto localFree in address
+// order, and free is left empty.
+priv fn heapPageHoles(*HeapPage pg) unsafe {
+    let osp = heapOsPage();
+    let bs = pg[0].blockSize;
+    let cap = pg[0].capacity;
+    let res = pg[0].reserved;
+    let start = pg[0].start;
+    let nos = (pg[0].pages << HEAP_PAGE_SHIFT) / osp;
+    // free blocks, one bit each (capacity is at most 4096, 16-byte blocks)
+    var [64]int fb;
+    var i = 0;
+    while i < 64 {
+        fb[i] = 0;
+        i += 1;
+    }
+    var b = pg[0].free;
+    while !mem.isNull(b) {
+        let j = (core.bitcast<int>(b) - core.bitcast<int>(start)) / bs;
+        fb[j >> 6] = fb[j >> 6] | (1 << (j & 63));
+        b = mem.cast<*u8>(b)[0];
+    }
+    b = pg[0].localFree;
+    while !mem.isNull(b) {
+        let j = (core.bitcast<int>(b) - core.bitcast<int>(start)) / bs;
+        fb[j >> 6] = fb[j >> 6] | (1 << (j & 63));
+        b = mem.cast<*u8>(b)[0];
+    }
+    if pg[0].dropped > 0 {
+        // dropped before: free, and on no list
+        var j = 0;
+        while j < res {
+            if heapBlockInHole(pg, j, osp) { fb[j >> 6] = fb[j >> 6] | (1 << (j & 63)); }
+            j += 1;
+        }
+    }
+    // the system pages every block of which is free, untouched or slack
+    var [2]int whole;
+    whole[0] = 0;
+    whole[1] = 0;
+    var k = 0;
+    while k < nos {
+        var j = (k * osp) / bs;
+        let last = (k * osp + osp - 1) / bs;
+        var free = true;
+        while j <= last && j < res {
+            if ((fb[j >> 6] >> (j & 63)) & 1) == 0 {
+                free = false;
+                break;
+            }
+            j += 1;
+        }
+        if free { whole[k >> 6] = whole[k >> 6] | (1 << (k & 63)); }
+        k += 1;
+    }
+    let new0 = whole[0] & ~pg[0].holes[0];
+    let new1 = whole[1] & ~pg[0].holes[1];
+    if new0 == 0 && new1 == 0 { return; }
+    pg[0].holes[0] = pg[0].holes[0] | new0;
+    pg[0].holes[1] = pg[0].holes[1] | new1;
+    // the lists again, without the blocks in holes (from the last block
+    // down, so the list runs in address order)
+    var list = mem.null<u8>();
+    var dropped = 0;
+    var j = res - 1;
+    while j >= 0 {
+        if ((fb[j >> 6] >> (j & 63)) & 1) != 0 {
+            if heapBlockInHole(pg, j, osp) {
+                dropped += 1;
+            } else {
+                let p = mem.offset(start, j * bs);
+                mem.cast<*u8>(p)[0] = list;
+                list = p;
+            }
+        }
+        j -= 1;
+    }
+    pg[0].free = mem.null<u8>();
+    pg[0].localFree = list;
+    pg[0].dropped = dropped;
+    // only now: no list reaches into them any more
+    heapHolesOs(pg, new0, new1, osp, false);
+}
+
+// heapHolesOs decommits (or, commit, commits again) the system pages of
+// pg in the masks, a run of them per call; false when a commit failed.
+priv fn heapHolesOs(*HeapPage pg, int m0, int m1, int osp, bool commit) : bool unsafe {
+    let nos = (pg[0].pages << HEAP_PAGE_SHIFT) / osp;
+    var k = 0;
+    while k < nos {
+        let m = k < 64 ? m0 : m1;
+        if ((m >> (k & 63)) & 1) == 0 {
+            k += 1;
+            continue;
+        }
+        var e = k + 1;
+        while e < nos && e != 64 && (((k < 64 ? m0 : m1) >> (e & 63)) & 1) != 0 { e += 1; }
+        let p = mem.offset(pg[0].start, k * osp);
+        if commit {
+            if !heapOsCommit(p, (e - k) * osp) { return false; }
+        } else {
+            heapOsDecommit(p, (e - k) * osp);
+        }
+        k = e;
+    }
+    true
+}
+
+// heapPageRefill makes a shrunk page whole again before its blocks are
+// handed out: its holes committed (Windows), and the blocks dropped for
+// them linked onto free, which is empty. If the system has no memory to
+// commit them, the page stays as it was.
+priv fn heapPageRefill(*HeapPage pg) unsafe {
+    let osp = heapOsPage();
+    if !heapHolesOs(pg, pg[0].holes[0], pg[0].holes[1], osp, true) { return; }
+    var list = pg[0].free;
+    if pg[0].dropped > 0 {
+        let bs = pg[0].blockSize;
+        var j = pg[0].reserved - 1;
+        while j >= 0 {
+            // a block in a hole is free (and was on no list) by heapPageHoles
+            if heapBlockInHole(pg, j, osp) {
+                let p = mem.offset(pg[0].start, j * bs);
+                mem.cast<*u8>(p)[0] = list;
+                list = p;
+            }
+            j -= 1;
+        }
+    }
+    pg[0].free = list;
+    pg[0].holes[0] = 0;
+    pg[0].holes[1] = 0;
+    pg[0].dropped = 0;
+    pg[0].sparse = 0;
 }
 
 // heapDecommit gives back to the system the dirty pages of h's segments
@@ -685,7 +916,12 @@ priv fn heapAllocSlow(*Heap h, int bin) : *u8 unsafe {
     var pg = h[0].cur[bin];
     if !mem.isNull(pg) {
         heapPageCollect(pg);
-        if mem.isNull(pg[0].free) { heapPageExtend(pg); }
+        // blocks left off the list where a trim gave back their memory:
+        // committed again and linked before any is handed out
+        if mem.isNull(pg[0].free) && heapPageShrunk(pg) { heapPageRefill(pg); }
+        // (still shrunk: the system had no memory to commit it; its untouched
+        // tail may be given back too, so it serves nothing more for now)
+        if mem.isNull(pg[0].free) && !heapPageShrunk(pg) { heapPageExtend(pg); }
         if !mem.isNull(pg[0].free) { return heapPageTake(pg); }
         // full: onto the full list
         pg[0].current = false;
@@ -764,10 +1000,13 @@ priv fn heapSweep(*Heap h, int bin) : *HeapPage unsafe {
         let pg = h[0].full[bin];
         if mem.isNull(pg) { return pg; }
         h[0].full[bin] = pg[0].next;
-        if !mem.isNull(pg[0].localFree) || core.atomicLoad(mem.addr(pg[0].threadFree)) != 0 {
+        if !mem.isNull(pg[0].localFree) || core.atomicLoad(mem.addr(pg[0].threadFree)) != 0 || pg[0].dropped > 0 {
             heapPageCollect(pg);
-            heapFullRemove(h, bin, pg);
-            return pg;
+            if mem.isNull(pg[0].free) && heapPageShrunk(pg) { heapPageRefill(pg); }
+            if !mem.isNull(pg[0].free) {
+                heapFullRemove(h, bin, pg);
+                return pg;
+            }
         }
         i += 1;
     }
@@ -1009,6 +1248,11 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
                     pg[0].next = mem.null<HeapPage>();
                     pg[0].prev = mem.null<HeapPage>();
                     pg[0].start = mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT);
+                    pg[0].holes[0] = 0;
+                    pg[0].holes[1] = 0;
+                    pg[0].dropped = 0;
+                    pg[0].sparse = 0;
+                    pg[0].shrunkUsed = 0;
                     return pg;
                 }
                 // another thread gave pages back meanwhile: look again
@@ -1029,6 +1273,9 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
 // that is never trimmed otherwise still gives back pages it stopped using.
 priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
     let np = pg[0].pages;
+    // parts given back while in use (heapPageShrink): Windows commits the
+    // run again when it is next taken (heapRunAlloc)
+    if heapPageShrunk(pg) { seg[0].decommitted = seg[0].decommitted | (((1 << np) - 1) << pg[0].head); }
     if core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
         core.atomicAdd(mem.addr(h[0].dirty), np);
         heapRunRelease(seg, pg, true);
