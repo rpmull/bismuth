@@ -294,11 +294,15 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
 }
 
 // wineLacks says why a Windows program can't run under Wine, or "": Wine
-// has no WinRT runtime classes (activation fails with REGDB_E_CLASSNOTREG)
-// and, without a display, no DXGI factory (DXGI_ERROR_UNSUPPORTED).
+// has no WinRT runtime classes (activation fails with REGDB_E_CLASSNOTREG),
+// without a display no DXGI factory (DXGI_ERROR_UNSUPPORTED), no disk
+// device interfaces for SetupAPI to list, and a process commit charge
+// (K32GetProcessMemoryInfo's PrivateUsage) that doesn't follow Windows'.
 fn wineLacks(view str src) : str {
     if src.contains("winrt.activate") { return "Wine has no WinRT classes"; }
     if src.contains("dxgi.createFactory") { return "Wine here has no DXGI factory"; }
+    if src.contains("windows.deviceInterfaces") { return "Wine has no disk device interfaces"; }
+    if src.contains("K32GetProcessMemoryInfo") { return "Wine's commit charge is not Windows'"; }
     ""
 }
 
