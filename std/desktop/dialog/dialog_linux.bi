@@ -10,10 +10,11 @@ const FILE_CHOOSER = "org.freedesktop.portal.FileChooser";
 const REQUEST = "org.freedesktop.portal.Request";
 
 fn sysPick(Mode mode, Options o) : List<str> ! DialogError {
+    let parent = handleOf(o.parent);
     // BISMUTH_DIALOG=zenity, kdialog or gtk skips what comes before it
     let only = os.env("BISMUTH_DIALOG") ?? "";
     if only == "" || only == "portal" {
-        let got = await portalPick(mode, o);
+        let got = await portalPick(mode, o, portalParent(parent.xid));
         match got {
             Ok(paths) => { return paths; },
             Err(e) => {},
@@ -21,18 +22,21 @@ fn sysPick(Mode mode, Options o) : List<str> ! DialogError {
     }
     if only == "" || only == "zenity" {
         let z = desktop.findProgram("zenity");
-        if z != null { return helperPick(zenityArgs(z, mode, o)); }
+        if z != null { return helperPick(zenityArgs(z, mode, o, parent.xid)); }
     }
     if only == "" || only == "kdialog" {
         let k = desktop.findProgram("kdialog");
-        if k != null { return helperPick(kdialogArgs(k, mode, o)); }
+        if k != null { return helperPick(kdialogArgs(k, mode, o, parent.xid)); }
     }
-    gtkPick(mode, o)
+    unsafe { gtkPick(mode, o, gtkParent(parent)) }
 }
+
+// gtkParent is the parent's GtkWindow, or null.
+fn gtkParent(view webview.NativeHandle h) : *u8 unsafe { h.kind == webview.NATIVE_GTK ? h.window : mem.null<u8>() }
 
 // portalPick asks xdg-desktop-portal; an error means it is not there (or
 // failed), and the next way is tried.
-async fn portalPick(Mode mode, Options o) : List<str> ! dbus.DbusError {
+async fn portalPick(Mode mode, Options o, str parent) : List<str> ! dbus.DbusError {
     let bus = await dbus.session()?;
     defer bus.close();
     // a portal without a FileChooser (no backend) answers this with an error
@@ -46,7 +50,7 @@ async fn portalPick(Mode mode, Options o) : List<str> ! dbus.DbusError {
     ref opts.set("handle_token", dbus.Value.Str(token));
     let member = mode == Mode.SaveFile ? "SaveFile" : "OpenFile";
     let title = o.title.isEmpty() ? (mode == Mode.SaveFile ? "Save" : mode == Mode.OpenFolder ? "Open Folder" : "Open") : o.title;
-    let List<dbus.Value> args = [dbus.Value.Str(""), dbus.Value.Str(title), opts.value()];
+    let List<dbus.Value> args = [dbus.Value.Str(parent), dbus.Value.Str(title), opts.value()];
     let reply = await bus.callMethod(PORTAL, PORTAL_PATH, FILE_CHOOSER, member, args)?;
     // portals before 0.9 answer on another path
     let got = reply.len() > 0 ? reply[0].asStr() ?? path : path;
@@ -133,7 +137,7 @@ fn pump(dl.Lib l) unsafe {
     }
 }
 
-fn gtkPick(Mode mode, Options o) : List<str> ! DialogError unsafe {
+fn gtkPick(Mode mode, Options o, *u8 parent) : List<str> ! DialogError unsafe {
     let l = gtk();
     if l == null { return DialogError.Unavailable("no file dialog: no xdg-desktop-portal FileChooser, zenity, kdialog or GTK 3 with a display"); }
     let action = match mode {
@@ -144,7 +148,7 @@ fn gtkPick(Mode mode, Options o) : List<str> ! DialogError unsafe {
     let title = o.title.isEmpty() ? (mode == Mode.SaveFile ? "Save" : "Open") : o.title;
     let accept = mode == Mode.SaveFile ? "_Save" : "_Open";
     let FnNativeNew nativeNew = fnOf<FnNativeNew>(l, "gtk_file_chooser_native_new");
-    let d = nativeNew(title.cstr(), mem.null<u8>(), i32(action), accept.cstr(), "_Cancel".cstr());
+    let d = nativeNew(title.cstr(), parent, i32(action), accept.cstr(), "_Cancel".cstr());
     if mem.isNull(d) { return DialogError.Failed("gtk_file_chooser_native_new failed"); }
     if o.multiple && mode != Mode.SaveFile { fnOf<FnPI>(l, "gtk_file_chooser_set_select_multiple")(d, 1); }
     if mode == Mode.SaveFile {
@@ -185,17 +189,17 @@ fn gtkPick(Mode mode, Options o) : List<str> ! DialogError unsafe {
 
 // sysMessage shows a message box; kind 0 is OK, 1 OK and Cancel, 2 Yes
 // and No. True for OK or Yes.
-fn sysMessage(str title, str text, Level level, int kind) : bool ! DialogError {
+fn sysMessage(str title, str text, Level level, int kind, webview.NativeHandle parent) : bool ! DialogError {
     let only = os.env("BISMUTH_DIALOG") ?? "";
     if only == "" || only == "zenity" {
         let z = desktop.findProgram("zenity");
-        if z != null { return helperAnswer(zenityMessage(z, title, text, level, kind)); }
+        if z != null { return helperAnswer(zenityMessage(z, title, text, level, kind, parent.xid)); }
     }
     if only == "" || only == "kdialog" {
         let k = desktop.findProgram("kdialog");
-        if k != null { return helperAnswer(kdialogMessage(k, title, text, level, kind)); }
+        if k != null { return helperAnswer(kdialogMessage(k, title, text, level, kind, parent.xid)); }
     }
-    let shown = unsafe { gtkMessage(title, text, level, kind) };
+    let shown = unsafe { gtkMessage(title, text, level, kind, gtkParent(parent)) };
     if shown != null { return shown; }
     let tag = match level {
         Info => "",
@@ -213,59 +217,9 @@ fn helperAnswer(List<str> argv) : bool ! DialogError {
     }
 }
 
-// zenityMessage is zenity's command line for a message box.
-fn zenityMessage(view str program, view str title, view str text, Level level, int kind) : List<str> {
-    var a = List<str>();
-    ref a.push(program);
-    if kind == 0 {
-        ref a.push(match level {
-            Info => "--info",
-            Warning => "--warning",
-            Error => "--error",
-        });
-    } else {
-        ref a.push("--question");
-        if kind == 1 {
-            ref a.push("--ok-label=OK");
-            ref a.push("--cancel-label=Cancel");
-        }
-    }
-    ref a.push("--no-markup");
-    if !title.isEmpty() { ref a.push("--title={title}"); }
-    ref a.push("--text={text}");
-    a
-}
-
-// kdialogMessage is kdialog's command line for a message box.
-fn kdialogMessage(view str program, view str title, view str text, Level level, int kind) : List<str> {
-    var a = List<str>();
-    ref a.push(program);
-    if !title.isEmpty() {
-        ref a.push("--title");
-        ref a.push(title);
-    }
-    if kind == 0 {
-        ref a.push(match level {
-            Info => "--msgbox",
-            Warning => "--sorry",
-            Error => "--error",
-        });
-        ref a.push(text);
-    } else {
-        ref a.push(level == Level.Info ? "--yesno" : "--warningyesno");
-        ref a.push(text);
-        if kind == 1 {
-            ref a.push("--yes-label");
-            ref a.push("OK");
-            ref a.push("--no-label");
-            ref a.push("Cancel");
-        }
-    }
-    a
-}
-
-// gtkMessage shows a GtkMessageDialog; null when GTK is not there.
-fn gtkMessage(view str title, view str text, Level level, int kind) : bool? unsafe {
+// gtkMessage shows a GtkMessageDialog, transient for parent when it is
+// not null; null when GTK is not there.
+fn gtkMessage(view str title, view str text, Level level, int kind, *u8 parent) : bool? unsafe {
     let l = gtk();
     if l == null { return null; }
     let kindCode = kind == 0 ? 1 : kind == 1 ? 5 : 4;  // GTK_BUTTONS_OK, OK_CANCEL, YES_NO
@@ -275,7 +229,7 @@ fn gtkMessage(view str title, view str text, Level level, int kind) : bool? unsa
         Error => 3,
     };
     let FnMsgNew msgNew = fnOf<FnMsgNew>(l, "gtk_message_dialog_new");
-    let d = msgNew(mem.null<u8>(), 1, i32(typeCode), i32(kindCode), mem.null<u8>());   // GTK_DIALOG_MODAL
+    let d = msgNew(parent, 1, i32(typeCode), i32(kindCode), mem.null<u8>());   // GTK_DIALOG_MODAL
     if mem.isNull(d) { return null; }
     if !title.isEmpty() { fnOf<FnPP>(l, "gtk_window_set_title")(d, title.cstr()); }
     let FnEscape escape = fnOf<FnEscape>(l, "g_markup_escape_text");

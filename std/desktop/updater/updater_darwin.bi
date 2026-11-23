@@ -2,7 +2,7 @@
 // bundle and swapped in.
 
 fn sysInstall(view Update u, view List<u8> bytes) : void ! UpdateError {
-    let app = bundleOf(desktop.exePath());
+    let app = bundleOf(os.exePath().or(""));
     if app.isEmpty() { return UpdateError.Unsupported("not running from an .app bundle"); }
     let parent = desktop.parentDir(app);
     let name = desktop.baseName(app);

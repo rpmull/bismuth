@@ -1,31 +1,38 @@
 // dialog: the system's file and folder pickers and message boxes, as
 // Tauri's dialog plugin gives them.
 //
-//     let files = dialog.openFile({ title: "Open", filters: [{ name: "Images", extensions: ["png", "jpg"] }], multiple: true })?;
+//     let files = dialog.openFile({ title: "Open", filters: [{ name: "Images", extensions: ["png", "jpg"] }], multiple: true, parent: w })?;
 //     if files.isEmpty() { return; }                  // cancelled
 //     let dir = dialog.openFolder({ directory: home })?;
 //     let to = dialog.saveFile({ fileName: "report.pdf" })?;   // str? (null: cancelled)
 //     dialog.message("Saved", "The report is saved.", .Info)?;
 //     if dialog.confirm("Delete", "Delete 3 files?", .Warning)? { ... }   // OK or Cancel
-//     if dialog.ask("Update", "Install the update now?")? { ... }        // Yes or No
+//     if dialog.ask("Update", "Install the update now?", .Info, w)? { ... }   // Yes or No, over w
 //
 // Every call blocks until the user answers. Call them on the UI thread
 // (in a webview.App's event handler, or main before run()): the dialog
-// is modal to the active window of that thread, and the windows keep
-// repainting while it is up on Windows and macOS. From a task, wrap the
-// call in blocking(() => ...) so a scheduler worker thread is not held.
+// is modal to its parent, a webview.Window (Options.parent, or the
+// message boxes' last argument), or with none to the active window of
+// that thread, and the windows keep repainting while it is up on Windows
+// and macOS. From a task, wrap the call in blocking(() => ...) so a
+// scheduler worker thread is not held.
 //
 // Per OS:
 // - Windows: IFileOpenDialog and IFileSaveDialog (FOS_PICKFOLDERS for
 //   folders) with the thread in a single-threaded COM apartment, and
-//   MessageBoxW; owned by the thread's active window.
-// - macOS: NSOpenPanel, NSSavePanel and NSAlert, run modally.
+//   MessageBoxW; owned by the parent's HWND, else the thread's active
+//   window.
+// - macOS: NSOpenPanel, NSSavePanel and NSAlert, run modally; with a
+//   parent, as a sheet on its NSWindow.
 // - Linux: the xdg-desktop-portal FileChooser (OpenFile, SaveFile) over
 //   the session bus, which works in Flatpak and Snap sandboxes and shows
 //   the desktop's own chooser; else zenity, else kdialog, else GTK 3's
 //   GtkFileChooserNative when libgtk-3 can be loaded. Message boxes use
 //   zenity, kdialog or a GtkMessageDialog, and are printed to stderr when
-//   none is there (confirm and ask then answer false).
+//   none is there (confirm and ask then answer false). A parent on X11
+//   is the portal's parent_window ("x11:<id>"), zenity's and kdialog's
+//   --attach, and the GTK dialog's transient parent; on Wayland only the
+//   GTK dialog has one (exporting a surface for the portal is not done).
 //
 // Filters are a name and extensions without the dot ("png"); "*" matches
 // every file.
@@ -34,6 +41,7 @@ import std.io.fs;
 import std.os;
 import std.os.dbus;
 import std.desktop;
+import std.webview;
 
 enum DialogError {
     Unavailable(str why),   // no way to show a dialog here (no portal, helper or GUI library; no display)
@@ -53,6 +61,7 @@ struct Options {
     str fileName = "";          // saveFile: the name it suggests
     List<Filter> filters = [];
     bool multiple = false;      // openFile: more than one file
+    webview.Window? parent = null;  // the window the dialog belongs to; null: the thread's active one
 }
 
 enum Mode { OpenFile, OpenFolder, SaveFile }
@@ -71,16 +80,27 @@ fn saveFile(Options o = {}) : str? ! DialogError {
     got.isEmpty() ? null : got[0]
 }
 
-// message shows text with an OK button.
-fn message(str title, str text, Level level = .Info) : void ! DialogError {
-    sysMessage(title, text, level, 0)?;
+// message shows text with an OK button, over parent when given.
+fn message(str title, str text, Level level = .Info, webview.Window? parent = null) : void ! DialogError {
+    sysMessage(title, text, level, 0, handleOf(parent))?;
 }
 
 // confirm shows text with OK and Cancel buttons: true for OK.
-fn confirm(str title, str text, Level level = .Info) : bool ! DialogError { sysMessage(title, text, level, 1) }
+fn confirm(str title, str text, Level level = .Info, webview.Window? parent = null) : bool ! DialogError {
+    sysMessage(title, text, level, 1, handleOf(parent))
+}
 
 // ask shows text with Yes and No buttons: true for Yes.
-fn ask(str title, str text, Level level = .Info) : bool ! DialogError { sysMessage(title, text, level, 2) }
+fn ask(str title, str text, Level level = .Info, webview.Window? parent = null) : bool ! DialogError {
+    sysMessage(title, text, level, 2, handleOf(parent))
+}
+
+// handleOf is a parent's native handle; kind 0 (no parent) for none or
+// a destroyed window.
+fn handleOf(webview.Window? parent) : webview.NativeHandle unsafe {
+    if parent == null { return webview.noHandle(); }
+    parent.nativeHandle()
+}
 
 // ---------------------------------------------------------------- shared helpers (pure; tested)
 
@@ -161,12 +181,18 @@ fn portalOptions(Mode mode, view Options o) : dbus.VarDict {
     d
 }
 
+// portalParent is the portal's parent_window for an X11 window id:
+// "x11:" and the id in hex; "" for none.
+fn portalParent(u64 xid) : str { xid == 0 ? "" : "x11:{xid:x}" }
+
 // zenityArgs is zenity's command line for a file dialog (the program
-// name first). It answers with one path a line.
-fn zenityArgs(view str program, Mode mode, view Options o) : List<str> {
+// name first), attached to the X11 window xid when it is not 0. It
+// answers with one path a line.
+fn zenityArgs(view str program, Mode mode, view Options o, u64 xid = 0) : List<str> {
     var a = List<str>();
     ref a.push(program);
     ref a.push("--file-selection");
+    if xid != 0 { ref a.push("--attach={xid}"); }
     ref a.push("--separator=\n");
     if !o.title.isEmpty() { ref a.push("--title={o.title}"); }
     if mode == Mode.OpenFolder { ref a.push("--directory"); }
@@ -180,10 +206,15 @@ fn zenityArgs(view str program, Mode mode, view Options o) : List<str> {
     a
 }
 
-// kdialogArgs is kdialog's command line for a file dialog.
-fn kdialogArgs(view str program, Mode mode, view Options o) : List<str> {
+// kdialogArgs is kdialog's command line for a file dialog, attached to
+// the X11 window xid when it is not 0.
+fn kdialogArgs(view str program, Mode mode, view Options o, u64 xid = 0) : List<str> {
     var a = List<str>();
     ref a.push(program);
+    if xid != 0 {
+        ref a.push("--attach");
+        ref a.push("{xid}");
+    }
     if !o.title.isEmpty() {
         ref a.push("--title");
         ref a.push(o.title);
@@ -203,6 +234,64 @@ fn kdialogArgs(view str program, Mode mode, view Options o) : List<str> {
     if o.multiple && mode == Mode.OpenFile {
         ref a.push("--multiple");
         ref a.push("--separate-output");
+    }
+    a
+}
+
+// zenityMessage is zenity's command line for a message box, attached to
+// the X11 window xid when it is not 0.
+fn zenityMessage(view str program, view str title, view str text, Level level, int kind, u64 xid = 0) : List<str> {
+    var a = List<str>();
+    ref a.push(program);
+    if kind == 0 {
+        ref a.push(match level {
+            Info => "--info",
+            Warning => "--warning",
+            Error => "--error",
+        });
+    } else {
+        ref a.push("--question");
+        if kind == 1 {
+            ref a.push("--ok-label=OK");
+            ref a.push("--cancel-label=Cancel");
+        }
+    }
+    ref a.push("--no-markup");
+    if xid != 0 { ref a.push("--attach={xid}"); }
+    if !title.isEmpty() { ref a.push("--title={title}"); }
+    ref a.push("--text={text}");
+    a
+}
+
+// kdialogMessage is kdialog's command line for a message box, attached
+// to the X11 window xid when it is not 0.
+fn kdialogMessage(view str program, view str title, view str text, Level level, int kind, u64 xid = 0) : List<str> {
+    var a = List<str>();
+    ref a.push(program);
+    if xid != 0 {
+        ref a.push("--attach");
+        ref a.push("{xid}");
+    }
+    if !title.isEmpty() {
+        ref a.push("--title");
+        ref a.push(title);
+    }
+    if kind == 0 {
+        ref a.push(match level {
+            Info => "--msgbox",
+            Warning => "--sorry",
+            Error => "--error",
+        });
+        ref a.push(text);
+    } else {
+        ref a.push(level == Level.Info ? "--yesno" : "--warningyesno");
+        ref a.push(text);
+        if kind == 1 {
+            ref a.push("--yes-label");
+            ref a.push("OK");
+            ref a.push("--no-label");
+            ref a.push("Cancel");
+        }
     }
     a
 }

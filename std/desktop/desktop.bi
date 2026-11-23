@@ -10,8 +10,9 @@
 //   std.desktop.updater      Tauri updater manifests: check, download, verify
 //                            (minisign), install, restart
 //
-// This file has what they share: the app's config folder, this program's
-// executable and working folder, and the platform names Tauri uses.
+// This file has what they share: the app's config folder, the platform
+// names Tauri uses, and path helpers (std.os has the program's
+// executable and working folder: os.exePath, os.currentDir).
 // The OS halves are desktop_linux.bi, desktop_darwin.bi, desktop_unix.bi
 // and desktop_windows.bi.
 
@@ -38,14 +39,6 @@ fn configBase() : str { sysConfigBase() }
 // configDir is appId's own settings folder under configBase (not
 // created), as Tauri's app_config_dir is.
 fn configDir(view str appId) : str { "{configBase()}{SEP}{appId}" }
-
-// exePath is this program's executable, as an absolute path ("" when the
-// OS does not say). Inside an AppImage it is the file inside the mounted
-// image; $APPIMAGE names the image itself.
-fn exePath() : str { sysExePath() }
-
-// currentDir is the working folder ("" when it cannot be read).
-fn currentDir() : str { sysCurrentDir() }
 
 // tauriOs is the OS as Tauri's updater names it: "linux", "windows" or
 // "darwin".

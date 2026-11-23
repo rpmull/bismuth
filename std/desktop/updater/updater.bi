@@ -445,7 +445,7 @@ fn compareVersions(view str a, view str b) : int ! UpdateError {
 // ($APPIMAGE inside an AppImage, so the new image runs) and exits.
 fn restart() : void ! UpdateError {
     let image = os.env("APPIMAGE") ?? "";
-    let exe = !image.isEmpty() && desktop.tauriOs() == "linux" ? image : desktop.exePath();
+    let exe = !image.isEmpty() && desktop.tauriOs() == "linux" ? image : os.exePath().or("");
     if exe.isEmpty() { return UpdateError.Install("cannot find this program's executable"); }
     let args = os.args();
     var argv = List<str>();

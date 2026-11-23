@@ -1,0 +1,4 @@
+exePath: absolute, names this program, exists
+currentDir: absolute, the folder the test runs in
+setCurrentDir: into testdata and back
+missing folder: NotFound(no-such-folder-495)
