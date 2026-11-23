@@ -7,8 +7,8 @@
 // A program that calls useBundled() instead has SQLite built in: bic
 // compiles the amalgamation in third_party/sqlite with the build machine's
 // C compiler (once; the object is cached) and links it statically, so the
-// executable needs no libsqlite3 (Linux; Windows and macOS keep the
-// SQLite every installation ships).
+// executable needs no libsqlite3 (Linux, macOS and Windows; without it the
+// system's SQLite is loaded).
 //
 //   let db = sqlite.open("game.db")?;
 //   db.exec("create table if not exists scores (name text, points int)")?;
@@ -290,9 +290,9 @@ fn api() : *Api ! SqlError unsafe {
 // useBundled makes the program use the SQLite linked into it rather than
 // load the system's library, and links that SQLite in: calling it anywhere
 // in a program is what makes bic build and link third_party/sqlite (on
-// Linux; on Windows and macOS it keeps the system's SQLite, which every
-// installation has). Call it before the first open; once a library is in
-// use it changes nothing.
+// Linux, macOS and Windows; without the call the system's SQLite is loaded,
+// which every installation has). Call it before the first open; once a
+// library is in use it changes nothing.
 fn useBundled() unsafe {
     let cell = apiCell();
     loop {

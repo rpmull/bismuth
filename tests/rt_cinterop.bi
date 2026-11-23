@@ -119,15 +119,15 @@ fn testParticlesRuns(ref rt.Ctx c, ref rt.T t) {
 // ---------------------------------------------------------------- static C
 
 // staticCC is the C compiler for the static linking tests, or null after
-// skipping t: they build C for this machine and link it into Linux
-// executables of its architecture.
+// skipping t: they build C for this machine and link it into Linux (ELF)
+// or macOS (Mach-O) executables of its architecture.
 fn staticCC(view rt.Ctx c, ref rt.T t) : str? {
     if c.interp {
         ref t.skip("needs native code");
         return null;
     }
-    if c.goos != "linux" {
-        ref t.skip("static C libraries are linked into Linux executables only so far");
+    if c.goos != "linux" && c.goos != "darwin" {
+        ref t.skip("static C libraries are linked into Linux and macOS executables only so far");
         return null;
     }
     let cc = rt.lookPath(defaultCC());
@@ -168,7 +168,8 @@ fn runExpect(ref rt.T t, str exe, str dir, str want) {
     if r.out != w { ref t.errorf("{exe}: output mismatch\n--- got\n{r.out}--- want\n{w}"); }
 }
 
-// onlySystemLibs checks that an executable imports only libc and libm.
+// onlySystemLibs checks that an executable imports only libc and libm
+// (libSystem on macOS).
 fn onlySystemLibs(ref rt.T t, str exe) {
     let img = rt.readBytes(exe);
     if img == null {
@@ -176,6 +177,17 @@ fn onlySystemLibs(ref rt.T t, str exe) {
         return;
     }
     let b = img;
+    if rt_bin.le32(b, 0) == 0xfeedfacf {
+        let mf = rt_bin.parseMacho(b);
+        if mf.err != "" {
+            ref t.errorf("{exe}: {mf.err}");
+            return;
+        }
+        for l in mf.libs {
+            if l != "/usr/lib/libSystem.B.dylib" { ref t.errorf("{exe} needs {l}"); }
+        }
+        return;
+    }
     let ef = rt_bin.parseElf(b);
     if ef.err != "" {
         ref t.errorf("{exe}: {ef.err}");
@@ -189,7 +201,8 @@ fn onlySystemLibs(ref rt.T t, str exe) {
 // An archive built here (cc -fPIC, ar), named by @link(static: "libstat.a")
 // beside the program: calls both ways, data and code relocations, a common
 // symbol, a weak reference, and the member nothing needs left out (it
-// could not be loaded). At -O2 and -O0.
+// could not be loaded). At -O2 and -O0. On macOS, ar writes a BSD archive
+// (#1/ names, __.SYMDEF SORTED) of Mach-O objects.
 fn testStaticArchive(ref rt.Ctx c, ref rt.T t) {
     let cc0 = staticCC(c, ref t);
     if cc0 == null { return; }
@@ -238,6 +251,10 @@ fn testStaticLinkFlag(ref rt.Ctx c, ref rt.T t) {
 fn testStaticNotPIC(ref rt.Ctx c, ref rt.T t) {
     let cc0 = staticCC(c, ref t);
     if cc0 == null { return; }
+    if c.goos == "darwin" {
+        ref t.skip("clang for macOS reaches stderr through the GOT even with -fno-pic");
+        return;
+    }
     let cc = cc0;
     let dir = rt.tempDir(ref c);
     if !compileC(c, ref t, cc, dir, "pie", ["-O2", "-fno-pic"]) { return; }

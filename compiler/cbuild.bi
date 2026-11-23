@@ -17,7 +17,12 @@
 //
 // The C compiler is $CC ($CXX for C++), else cc (c++); building for
 // another architecture than the machine's takes <triple>-gcc or clang
-// --target=<triple>.
+// --target=<triple>. For Windows (x86-64) it is a compiler for the
+// x86_64-windows-gnu (mingw-w64) target, on any machine: windowsCompiler.
+// For macOS (Mach-O objects) it is $BIC_MACOS_CC
+// ($BIC_MACOS_CXX) when set; else, on a Mac, $CC or cc with -arch; else,
+// on another OS, clang --target=<arch>-apple-macos with the macOS SDK that
+// $SDKROOT names, or zig cc, which carries macOS's headers (compilerForMacOS).
 
 import minstall.osys;
 import minstall.fpath;
@@ -145,8 +150,9 @@ fn splitWords(view str s) : List<str> {
 }
 
 // compilerFor is the command (with its leading flags) that compiles C, or
-// C++ with cxx, for Linux on arch; "" in err or why there is none.
-fn compilerFor(view str arch, bool cxx, ref str err) : List<str> {
+// C++ with cxx, for target on arch; "" in err or why there is none.
+fn compilerFor(view str target, view str arch, bool cxx, ref str err) : List<str> {
+    if target == "windows" { return windowsCompiler(cxx, ref err); }
     let env = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
     let native = osys.hostOS() == "linux" && osys.hostArch() == arch;
     if env != "" { return splitWords(env); }
@@ -168,6 +174,42 @@ fn compilerFor(view str arch, bool cxx, ref str err) : List<str> {
     osys.lookPath(clang, ref e);
     if e == "" && osys.hostOS() == "linux" { return [clang, "--target={t}"]; }
     err = "no C compiler for Linux {arch} ({gcc}, or clang with a {t} sysroot): set {if cxx { "CXX" } else { "CC" }} to one";
+    List<str>()
+}
+
+fn found(view str cmd) : bool {
+    var e = "";
+    osys.lookPath(cmd, ref e);
+    e == ""
+}
+
+// windowsCompiler is the command that compiles C (C++ with cxx) into COFF
+// objects for x86-64 Windows, against mingw-w64's headers (the GNU C++
+// ABI, which bic_cxxrt.c implements): $BIC_WINDOWS_CC ($BIC_WINDOWS_CXX);
+// on Windows, $CC ($CXX); else the first found of mingw-w64's
+// x86_64-w64-mingw32-gcc (-g++), zig cc (c++) -target x86_64-windows-gnu,
+// on Windows gcc (g++) as MSYS2's mingw64 and ucrt64 have it, and clang
+// (clang++) --target=x86_64-w64-windows-gnu, which needs mingw-w64's
+// headers (llvm-mingw has them, as does a Linux with mingw-w64 installed).
+fn windowsCompiler(bool cxx, ref str err) : List<str> {
+    let ev = if cxx { "BIC_WINDOWS_CXX" } else { "BIC_WINDOWS_CC" };
+    let set = os.env(ev) ?? "";
+    if set != "" { return splitWords(set); }
+    let host = osys.isWindows();
+    if host {
+        let cc = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
+        if cc != "" { return splitWords(cc); }
+    }
+    let gcc = if cxx { "x86_64-w64-mingw32-g++" } else { "x86_64-w64-mingw32-gcc" };
+    if found(gcc) { return [gcc]; }
+    if found("zig") { return ["zig", if cxx { "c++" } else { "cc" }, "-target", "x86_64-windows-gnu"]; }
+    if host {
+        let g = if cxx { "g++" } else { "gcc" };
+        if found(g) { return [g]; }
+    }
+    let clang = if cxx { "clang++" } else { "clang" };
+    if found(clang) { return [clang, "--target=x86_64-w64-windows-gnu"]; }
+    err = "no C compiler for Windows x86-64: install zig (zig cc) or mingw-w64 (x86_64-w64-mingw32-gcc), or set {ev} to one, such as \"zig {if cxx { "c++" } else { "cc" }} -target x86_64-windows-gnu\"";
     List<str>()
 }
 
@@ -201,8 +243,45 @@ fn commandText(view List<str> cc) : str {
     }
 }
 
-// build compiles recipe name for Linux on arch (unless the cache has it)
-// and returns its object files; on failure err says why.
+// macosTriple is the clang target of macOS on arch: arm64 from macOS 11,
+// x86-64 from 10.15, the oldest versions macho.link's executables name.
+fn macosTriple(view str arch) : str { if arch == "arm64" { "arm64-apple-macos11.0" } else { "x86_64-apple-macos10.15" } }
+
+// compilerForMacOS is the command (with its leading flags) that compiles
+// C, or C++ with cxx, to Mach-O objects for macOS on arch; "" in err or
+// why there is none.
+fn compilerForMacOS(view str arch, bool cxx, ref str err) : List<str> {
+    let own = os.env(if cxx { "BIC_MACOS_CXX" } else { "BIC_MACOS_CC" }) ?? "";
+    if own != "" { return splitWords(own); }
+    if osys.hostOS() == "darwin" {
+        // Xcode's (or Homebrew's) clang, for either CPU
+        let env = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
+        var cmd = List<str>();
+        if env != "" { cmd = splitWords(env); } else { ref cmd.push(if cxx { "c++" } else { "cc" }); }
+        ref cmd.push("-arch");
+        ref cmd.push(if arch == "arm64" { "arm64" } else { "x86_64" });
+        ref cmd.push(if arch == "arm64" { "-mmacosx-version-min=11.0" } else { "-mmacosx-version-min=10.15" });
+        return cmd;
+    }
+    // cross: clang needs a macOS SDK's headers (the system's own are
+    // Linux's, with glibc's errno and struct layouts); zig cc has them
+    let sdk = os.env("SDKROOT") ?? "";
+    let clang = if cxx { "clang++" } else { "clang" };
+    var e = "";
+    if sdk != "" {
+        osys.lookPath(clang, ref e);
+        if e == "" { return [clang, "--target={macosTriple(arch)}", "-isysroot", sdk]; }
+    }
+    e = "";
+    osys.lookPath("zig", ref e);
+    if e == "" { return ["zig", if cxx { "c++" } else { "cc" }, "-target", if arch == "arm64" { "aarch64-macos.11.0" } else { "x86_64-macos.10.15" }]; }
+    err = "no C compiler for macOS {arch}: install zig (zig cc has macOS's headers), or set SDKROOT to a macOS SDK for clang, or set {if cxx { "BIC_MACOS_CXX" } else { "BIC_MACOS_CC" }} to a compiler command that writes Mach-O objects";
+    List<str>()
+}
+
+// build compiles recipe name for target (linux, windows or darwin) on arch
+// (unless the cache has it) and returns its object files; on failure err
+// says why.
 fn build(view str name, view str target, view str arch, view str srcDir, ref str err) : List<str> {
     err = "";
     var out = List<str>();
@@ -211,10 +290,16 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
         err = "@link(static: \"{name}\"): bic has no bundled library named {name} (sqlite3, openh264); name an archive or object file instead, as \"./lib{name}.a\"";
         return out;
     }
-    if target != "linux" {
-        err = "static library {name}: bundled C libraries are linked into Linux executables only so far";
+    let win = target == "windows";
+    if target != "linux" && target != "darwin" && !win {
+        err = "static library {name}: bundled C libraries are linked into Linux, macOS and Windows executables only";
         return out;
     }
+    if win && arch != "amd64" {
+        err = "static library {name}: bundled C libraries are linked into x86-64 Windows executables only, not {arch} ones";
+        return out;
+    }
+    let mac = target == "darwin";
     var root = "";
     let tried = thirdPartyDirs(srcDir);
     for d in tried {
@@ -244,14 +329,14 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     for s in sources {
         if s.endsWith(".cpp") || s.endsWith(".cc") { needCxx = true; }
     }
-    let cc = compilerFor(arch, false, ref err);
+    let cc = if mac { compilerForMacOS(arch, false, ref err) } else { compilerFor(target, arch, false, ref err) };
     if err != "" {
         err = "static library {name}: {err}";
         return out;
     }
     var cxx = List<str>();
     if needCxx {
-        cxx = compilerFor(arch, true, ref err);
+        cxx = if mac { compilerForMacOS(arch, true, ref err) } else { compilerFor(target, arch, true, ref err) };
         if err != "" {
             err = "static library {name}: {err}";
             return out;
@@ -259,7 +344,9 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     }
     // the key: recipe, flags, compilers, and every file of the source tree
     var h = crypto.Hasher.new(crypto.Hash.Sha256);
-    ref h.updateStr("bic static {RECIPE_VERSION} {name} {arch}\n{cc.join(" ")}\n{commandText(cc)}\n{cxx.join(" ")}\n");
+    // (Linux's keys stay as they were before macOS was added)
+    let tkey = if mac { " {target}" } else { "" };
+    ref h.updateStr("bic static {RECIPE_VERSION} {name} {arch}{tkey}\n{cc.join(" ")}\n{commandText(cc)}\n{cxx.join(" ")}\n");
     if needCxx { ref h.updateStr(commandText(cxx)); }
     ref h.updateStr("{r.cflags.join(" ")}\n{r.cxxflags.join(" ")}\n{r.includes.join(" ")}\n{sources.join(" ")}\n");
     var files = List<str>();
@@ -272,7 +359,7 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
         }
     }
     let key = hexOf(h.finish()).sub(0, 16);
-    let dir = fpath.join(cacheDir(), "c/{name}-linux-{arch}-{key}");
+    let dir = fpath.join(cacheDir(), "c/{name}-{target}-{arch}-{key}");
     var todo = List<int>();
     var i = 0;
     while i < sources.len() {
@@ -301,10 +388,22 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
             let src = sources[si];
             let isCxx = src.endsWith(".cpp") || src.endsWith(".cc");
             var argv = if isCxx { cxx.clone() } else { cc.clone() };
-            for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            if win {
+                // COFF objects against the UCRT (ucrtbase.dll, as the
+                // Bismuth runtime), with its own printf rather than
+                // mingw's (libmingwex, which bic does not link), keeping
+                // the unwind tables (.pdata, .xdata) for the exception
+                // directory; no debug information (zig cc's default)
+                for f in ["-c", "-fno-lto", "-g0", "-D__MSVCRT_VERSION__=0xE00", "-D__USE_MINGW_ANSI_STDIO=0"] { ref argv.push(f); }
+            } else {
+                for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            }
             // gcc's AArch64 atomics call helpers in libgcc.a (outline
-            // atomics), which bic does not link: inline them
-            if arch == "arm64" { ref argv.push("-mno-outline-atomics"); }
+            // atomics), which bic does not link: inline them (Apple's
+            // targets inline them already)
+            if arch == "arm64" && !mac && !win { ref argv.push("-mno-outline-atomics"); }
+            // no debug information (zig cc writes it by default)
+            if mac { ref argv.push("-g0"); }
             for f in r.cflags { ref argv.push(f); }
             if isCxx {
                 for f in r.cxxflags { ref argv.push(f); }

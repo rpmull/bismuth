@@ -2,8 +2,8 @@
 // the program. Using the encoder is what links it in: bic compiles
 // third_party/openh264 with the build machine's C++ compiler (once; the
 // objects are cached) and links it statically, with no libstdc++ and no
-// libopenh264 needed at run time. Linux only so far: elsewhere new returns
-// H264Error with code UNAVAILABLE.
+// libopenh264 needed at run time, on Linux, macOS and Windows (x86-64);
+// where it is not linked new returns H264Error with code UNAVAILABLE.
 //
 //   let enc = h264.Encoder.new({ width: 640, height: 480, fps: 30.0, bitrate: 1_000_000 })?;
 //   let f = enc.encode(i420, ms)?;      // a frame's NAL units, Annex B
@@ -78,7 +78,7 @@ type EncodeFrameFn = extern c fn(*u8, *u8, *u8) : i32;      // 4
 type ForceIntraFrameFn = extern c fn(*u8, i32, i32) : i32;  // 6
 type SetOptionFn = extern c fn(*u8, i32, *u8) : i32;        // 7
 
-// available reports whether this program can encode (Linux).
+// available reports whether this program can encode (Linux, macOS, Windows).
 fn available() : bool { encoderAvailable() }
 
 fn put32(*u8 p, int off, int v) unsafe { mem.cast<i32>(mem.offset(p, off))[0] = i32(v); }
@@ -92,7 +92,7 @@ impl Encoder {
             return H264Error { code: INVALID, message: "h264: width and height must be even and positive, not {o.width}x{o.height}" };
         }
         if !encoderAvailable() {
-            return H264Error { code: UNAVAILABLE, message: "h264: OpenH264 is linked into Linux programs only so far" };
+            return H264Error { code: UNAVAILABLE, message: "h264: OpenH264 is not linked into programs for this platform" };
         }
         var enc = mem.null<u8>();
         let rc = createEncoder(mem.cast<u8>(mem.addr(enc)));

@@ -13,6 +13,10 @@ the object:
     -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS
     -DSQLITE_ENABLE_COLUMN_METADATA
 
+For Windows the compiler is one for `x86_64-windows-gnu` (zig cc, or
+mingw-w64's gcc), with `-D__MSVCRT_VERSION__=0xE00 -D__USE_MINGW_ANSI_STDIO=0`
+in place of `-fPIC`.
+
 | File | SHA-256 |
 |---|---|
 | `sqlite3.c` | `0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52` |

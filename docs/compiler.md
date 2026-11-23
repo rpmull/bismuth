@@ -318,7 +318,7 @@ which takes the same `elf.Program` (code, data, relocations, symbols):
 |---|---|---|---|
 | `linux` | `compiler/melf` | SysV | PIE, `_start` calls `__libc_start_main`, links `libc.so.6`/`libm.so.6` |
 | `windows` | `compiler/mpe` | Microsoft x64 (`win64.bi`) | PE32+ console or GUI image, ASLR with base relocations, a `.rsrc` section (manifest, optional icon and version information: `rsrc.bi`), imports from `ucrtbase.dll` (the Universal C Runtime) and the DLLs `@link` names; the IAT is the GOT; an entry stub calls `main` then ucrt's `exit`; stack probes for frames of 4 KB and more; 8 MB main stack |
-| `darwin` | `compiler/mmacho` | SysV; Apple's AAPCS64 on arm64 (`arm64_call.bi`) | x86-64 or arm64 Mach-O PIE (arm64: 16 KB pages, `macho_arm64.bi`), `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.bi`), which Apple Silicon requires |
+| `darwin` | `compiler/mmacho` | SysV; Apple's AAPCS64 on arm64 (`arm64_call.bi`) | x86-64 or arm64 Mach-O PIE (arm64: 16 KB pages, `macho_arm64.bi`), `LC_MAIN` (dyld calls `main`), imports bound from `libSystem` through `__DATA_CONST,__got` with `LC_DYLD_INFO` opcodes, ad-hoc SHA-256 code signature (re-signed for an `.app` bundle with `--app`: `bundle.bi`), which Apple Silicon requires; static C objects and archives merged first (`machobj.bi`) |
 
 On Windows only the boundary with C changes: calls to C pass arguments in
 RCX, RDX, R8, R9 / XMM0-3 by position above a 32-byte home area, structs of
@@ -360,7 +360,12 @@ builds the bundled ones (cached), and `objlink.bi` merges the ELF objects
 and archive members into the `elf.Program` before `elf.link`: sections,
 symbol resolution between Bismuth, the objects and the shared libraries,
 the objects' relocations as the Program's code, data and PC-relative data
-relocations, and PLT stubs for calls to imported functions. See
+relocations, and PLT stubs for calls to imported functions. For Windows
+`mpe/coff.bi` does the same with COFF objects and archives before
+`pe.linkDebug`, handing it what the Program cannot hold (`pe.Extra`: RVA,
+section-relative and absolute-in-code relocations, the `.pdata` for the
+exception directory, the TLS template and directory, static constructors
+the entry stub calls, and the DLL of each import). See
 [c-interop.md](c-interop.md#static-c-libraries).
 
 ## Shaders (`compiler/mshader`, `compiler/sbuild.bi`)
@@ -693,9 +698,10 @@ Not implemented yet:
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
   HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).
-- Static C libraries on Windows and macOS: ELF objects and archives are
-  linked into Linux executables (x86-64 and arm64) only so far; COFF and
-  Mach-O objects are next ([c-interop.md](c-interop.md#static-c-libraries)).
+- Static C libraries are linked into Linux (x86-64 and arm64, ELF),
+  Windows (x86-64, COFF) and macOS (arm64 and x86-64, Mach-O, without
+  their unwind information) executables; not yet Windows on Arm
+  ([c-interop.md](c-interop.md#static-c-libraries)).
   `import c "h.h" link "x.o"` still refuses object files and archives: use
   `@link(static: ...)` in bindings. Library search paths come with build
   profiles (#8).

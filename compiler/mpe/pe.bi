@@ -4,12 +4,18 @@
 // builds the import tables (the IAT is the GOT: imported functions are
 // called through it), base relocations for absolute pointers (ASLR), and
 // supplies the entry stub that calls main and then the C runtime's exit.
+// Static C code (mpe/coff.bi) is merged into the Program first, and what
+// it needs beyond the Program (Extra) is laid out here: its other
+// relocations, the exception directory of its .pdata, thread-local
+// storage and static constructors.
 //
 // Sections:
 //
 //	.text   entry stub, then code                       (RX)
 //	.rdata  read-only data, import directory and names  (R)
+//	.pdata  C code's unwind table (exception directory) (R)
 //	.data   IAT, local GOT, relro data, data, then bss  (RW)
+//	.tls    C code's thread-local template, if any      (RW)
 //	.rsrc   resources: manifest, icon, version (rsrc.bi) (R)
 //	.reloc  base relocations                            (R, discardable)
 
@@ -47,8 +53,10 @@ const SCN_WRITE = 2147483648;
 const REL_BASED_ABS = 0;
 const REL_BASED_DIR = 10;
 const DIR_IMPORT = 1;
+const DIR_EXCEPTION = 3;
 const DIR_BASE_RELOC = 5;
 const DIR_DEBUG = 6;
+const DIR_TLS = 9;
 const DIR_IAT = 12;
 
 // pdbAge is the age of every PDB written: each build writes a new one.
@@ -90,11 +98,12 @@ fn alignUp(int x, int a) : int {
 
 fn maxi(int a, int b) : int { if a > b { a } else { b } }
 
-// startStub assembles the process entry: main(0, NULL), then
-// exit(main's result).
-fn startStub(str entry) : asm.Asm {
+// startStub assembles the process entry: the linked C objects'
+// constructors (Extra.ctors), main(0, NULL), then exit(main's result).
+fn startStub(str entry, view List<str> ctors) : asm.Asm {
     var a = asm.newAsm();
     ref a.alu(insts.SUB, 8, x86.R(x86.RSP), x86.Imm(40));
+    for c in ctors { ref a.callSym(c); }
     ref a.alu(insts.XOR, 4, x86.R(x86.RCX), x86.R(x86.RCX));
     ref a.alu(insts.XOR, 4, x86.R(x86.RDX), x86.R(x86.RDX));
     ref a.callSym(entry);
@@ -132,14 +141,99 @@ fn sortStrs(ref List<str> xs) {
     }
 }
 
+// TLS is the section of a symbol in the thread-local storage template
+// (the .tls section, made of linked C objects' .tls$ sections), PDATA of
+// one in the unwind table (.pdata); elf's sections are 0 (TEXT) to 4
+// (BSS).
+const TLS = 5;
+const PDATA = 6;
+
+// isImageBase reports whether a symbol names the image's own base address
+// (MSVC's __ImageBase, mingw's __image_base__), at RVA 0.
+fn isImageBase(view str s) : bool { s == "__ImageBase" || s == "__image_base__" }
+
+// Extra relocation kinds (Extra.r*), for C objects' COFF relocations the
+// elf.Program has no form for.
+const XK_ADDR64 = 0;   // the address S + A, 64-bit (with a base relocation)
+const XK_ADDR32NB = 1; // the RVA S + A, 32-bit
+const XK_SECREL = 2;   // S + A less the start of S's section, 32-bit
+const XK_SECTION = 3;  // the 1-based index of S's section, 16-bit
+
+// Extra is what linked static C code (mpe/coff.bi) adds to an executable
+// beyond the elf.Program:
+//
+//   - r*: relocations by section (elf.TEXT and so on, or TLS) and offset
+//     there, kind (XK_*), symbol and addend
+//   - pdata: the objects' .pdata (RUNTIME_FUNCTION entries), the
+//     exception directory once sorted
+//   - tls: the thread-local storage template, with tlsIndex naming the
+//     _tls_index variable and tlsCallbacks the functions of .CRT$XL*;
+//     hasTls makes the .tls section and TLS directory
+//   - ctors: functions the entry stub calls before main (static
+//     constructors)
+//   - importDll: the DLL (an index into dlls) of a symbol the objects
+//     import that the Bismuth program does not
+struct Extra {
+    List<int> rSection;
+    List<int> rOff;
+    List<int> rKind;
+    List<str> rSym;
+    List<int> rAddend;
+    List<u8> pdata;
+    bool hasTls;
+    List<u8> tls;
+    int tlsAlign;
+    str tlsIndex;
+    List<str> tlsCallbacks;
+    List<str> ctors;
+    util.StrMap importDll;
+    List<str> dlls;
+}
+
+fn newExtra() : Extra {
+    Extra {
+        rSection: List<int>(), rOff: List<int>(), rKind: List<int>(), rSym: List<str>(), rAddend: List<int>(), pdata: List<u8>(),
+        hasTls: false, tls: List<u8>(), tlsAlign: 1, tlsIndex: "", tlsCallbacks: List<str>(), ctors: List<str>(), importDll: util.StrMap.new(),
+        dlls: List<str>(),
+    }
+}
+
+impl Extra {
+    fn addReloc(ref self, int section, int off, int kind, str sym, int addend) {
+        ref self.rSection.push(section);
+        ref self.rOff.push(off);
+        ref self.rKind.push(kind);
+        ref self.rSym.push(sym);
+        ref self.rAddend.push(addend);
+    }
+
+    // setImport records the DLL an imported symbol comes from (the first
+    // one recorded stays).
+    fn setImport(ref self, view str sym, view str dll) {
+        if self.importDll.get(sym) >= 0 { return; }
+        var d = -1;
+        var i = 0;
+        while i < self.dlls.len() {
+            if lower(self.dlls[i]) == lower(dll) { d = i; }
+            i += 1;
+        }
+        if d < 0 {
+            d = self.dlls.len();
+            ref self.dlls.push("{dll}");
+        }
+        ref self.importDll.put(sym, d);
+    }
+}
+
 // Config holds the image settings beyond the program itself.
 struct Config {
     bool gui;
     rsrc.Resources resources;
     str pdbName;
+    Extra extra;
 }
 
-fn newConfig() : Config { Config { gui: false, resources: rsrc.newResources(), pdbName: "" } }
+fn newConfig() : Config { Config { gui: false, resources: rsrc.newResources(), pdbName: "", extra: newExtra() } }
 
 fn put16(ref List<u8> b, int o, int v) {
     b[o] = u8(v & 255);
@@ -182,14 +276,34 @@ struct Linked {
     List<u8> pdb;
 }
 
+// Layout is where the program's sections went: section RVAs, and the
+// offsets of relro, data and bss within .data.
+struct Layout {
+    int textRVA;
+    int rdataRVA;
+    int pdataRVA;
+    int dataRVA;
+    int tlsRVA;
+    int dataIdx;      // 1-based section numbers
+    int tlsIdx;
+    int relroOff;
+    int dataOff;
+    int bssOff;
+    int stubLen;
+}
+
 // linkDebug produces the executable image and, when the program has debug
 // information, its PDB (Go's LinkDebug). libNames/libLibs give each
 // imported symbol's library as the frontend names it. Errors panic.
 fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs, view Config cfg) : Linked {
     if p.entry == "" { panic("pe: no entry function"); }
-    let sa = startStub(p.entry);
+    let sa = startStub(p.entry, cfg.extra.ctors);
     if sa.err != "" { panic(sa.err); }
-    let stub = sa.buf;
+    var stub = sa.buf;
+    // code a linked C object aligns beyond 16 bytes keeps its alignment
+    if p.textAlign > 16 {
+        while stub.len() % p.textAlign != 0 { ref stub.push(u8(204)); }
+    }
     let stubLen = stub.len();
     var text = List<u8>.withCapacity(stubLen + p.text.len());
     for b in stub { ref text.push(b); }
@@ -224,7 +338,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     var imported = util.StrMap.new();
     for r in relocs {
         if r.kind != x86.REL_GOTPC32 {
-            if defs.get(r.sym) < 0 { panic("pe: direct reference to undefined symbol {r.sym} (imports must go through the GOT)"); }
+            if defs.get(r.sym) < 0 && !isImageBase(r.sym) { panic("pe: direct reference to undefined symbol {r.sym} (imports must go through the GOT)"); }
             continue;
         }
         if defs.get(r.sym) >= 0 {
@@ -238,9 +352,14 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         if imported.get(r.sym) >= 0 { continue; }
         ref imported.put(r.sym, 1);
         let li = libIdx.get(r.sym);
-        var lib = "";
-        if li >= 0 { lib = libLibs[li]; }
-        let name = dllName(lib);
+        var name = "";
+        if li >= 0 {
+            name = dllName(libLibs[li]);
+        } else {
+            // an import of linked C code's own
+            let xi = cfg.extra.importDll.get(r.sym);
+            name = if xi >= 0 { cfg.extra.dlls[xi] } else { dllName("") };
+        }
         var d = dllIdx.get(name);
         if d < 0 {
             d = dllNames.len();
@@ -251,7 +370,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         ref dllFuncs[d].push(r.sym);
     }
     for s in p.drSym {
-        if defs.get(s) < 0 { panic("pe: data pointer to imported symbol {s} is not supported on Windows"); }
+        if defs.get(s) < 0 && !isImageBase(s) { panic("pe: data pointer to imported symbol {s} is not supported on Windows"); }
     }
     // the DLLs sorted by name, their functions sorted
     var order = List<int>();
@@ -330,7 +449,8 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         rsdsLen = rdata.len() - rsdsOff;
     }
 
-    // .data: IAT, local GOT, relro, data; bss after the file bytes.
+    // .data: IAT, local GOT, relro, data, the TLS directory; bss after the
+    // file bytes.
     var data = List<u8>();
     var iatOff = List<int>();
     var iatSlot = util.StrMap.new();
@@ -354,30 +474,61 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     pad(ref data, maxi(p.dataAlign, 1));
     let dataOff = data.len();
     for b in p.data { ref data.push(b); }
+    // the TLS directory (IMAGE_TLS_DIRECTORY64) and its null-terminated
+    // array of callbacks, both pointers relocated below
+    let hasTls = cfg.extra.hasTls;
+    var tlsDirOff = 0;
+    var tlsCbOff = 0;
+    if hasTls {
+        pad(ref data, 8);
+        tlsDirOff = data.len();
+        appendZeros(ref data, 40);
+        tlsCbOff = data.len();
+        appendZeros(ref data, 8 * (cfg.extra.tlsCallbacks.len() + 1));
+    }
     let bssOff = alignUp(data.len(), maxi(p.bssAlign, 1));
     let dataVirt = bssOff + p.bssSize;
+    var tls = cfg.extra.tls;
+    var pdata = cfg.extra.pdata;
+    let hasPdata = pdata.len() > 0;
 
     // Section RVAs.
     var res = cfg.resources;
     if res.manifest == "" { res.manifest = rsrc.manifest(cfg.gui); }
-    let nsec = 5;
+    var nsec = 5;
+    if hasTls { nsec += 1; }
+    if hasPdata { nsec += 1; }
     let headersSize = alignUp(DOS_HEADER_SIZE + 4 + COFF_SIZE + OPT_SIZE + nsec * SECT_HDR_SIZE, FILE_ALIGN);
     let textRVA = SECT_ALIGN;
     let rdataRVA = alignUp(textRVA + text.len(), SECT_ALIGN);
-    let dataRVA = alignUp(rdataRVA + maxi(rdata.len(), 1), SECT_ALIGN);
-    let rsrcRVA = alignUp(dataRVA + maxi(dataVirt, 1), SECT_ALIGN);
+    var pdataRVA = 0;
+    var dataRVA = alignUp(rdataRVA + maxi(rdata.len(), 1), SECT_ALIGN);
+    if hasPdata {
+        pdataRVA = dataRVA;
+        dataRVA = alignUp(pdataRVA + pdata.len(), SECT_ALIGN);
+    }
+    var tlsRVA = 0;
+    var rsrcRVA = alignUp(dataRVA + maxi(dataVirt, 1), SECT_ALIGN);
+    if hasTls {
+        tlsRVA = rsrcRVA;
+        rsrcRVA = alignUp(tlsRVA + maxi(tls.len(), 1), SECT_ALIGN);
+    }
     var rerr = "";
     let rs = rsrc.buildRsrc(res, rsrcRVA, ref rerr);
     if rerr != "" { panic(rerr); }
     let relocRVA = alignUp(rsrcRVA + rs.len(), SECT_ALIGN);
+    let dataIdx = if hasPdata { 4 } else { 3 };
+    let lay = Layout {
+        textRVA: textRVA, rdataRVA: rdataRVA, pdataRVA: pdataRVA, dataRVA: dataRVA, tlsRVA: tlsRVA, dataIdx: dataIdx, tlsIdx: dataIdx + 1,
+        relroOff: relroOff, dataOff: dataOff, bssOff: bssOff, stubLen: stubLen,
+    };
 
     // Code relocations.
     for r in relocs {
         let P = textRVA + r.off;
         var S = 0;
         if r.kind == x86.REL_PC32 {
-            let d = defs.get(r.sym);
-            S = secBase(p.symSection[d], textRVA, rdataRVA, dataRVA, relroOff, dataOff, bssOff) + symOff[d];
+            S = rvaOf(lay, p, defs, symOff, r.sym);
         } else {
             let li = localIdx.get(r.sym);
             if li >= 0 { S = dataRVA + localGOTOff + 8 * li; } else { S = dataRVA + iatSlot.get(r.sym); }
@@ -393,8 +544,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     i = 0;
     while i < localGOT.len() {
         let off = localGOTOff + 8 * i;
-        let d = defs.get(localGOT[i]);
-        put64(ref data, off, IMAGE_BASE + secBase(p.symSection[d], textRVA, rdataRVA, dataRVA, relroOff, dataOff, bssOff) + symOff[d]);
+        put64(ref data, off, IMAGE_BASE + rvaOf(lay, p, defs, symOff, localGOT[i]));
         ref fixups.push(dataRVA + off);
         i += 1;
     }
@@ -405,10 +555,79 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         if sec == elf.RELRO { off = relroOff + p.drOff[i]; }
         else if sec == elf.DATA { off = dataOff + p.drOff[i]; }
         else { panic("pe: data relocation in section {elf.sectionName(sec)}"); }
-        let d = defs.get(p.drSym[i]);
-        put64(ref data, off, IMAGE_BASE + secBase(p.symSection[d], textRVA, rdataRVA, dataRVA, relroOff, dataOff, bssOff) + symOff[d] + p.drAddend[i]);
+        put64(ref data, off, IMAGE_BASE + rvaOf(lay, p, defs, symOff, p.drSym[i]) + p.drAddend[i]);
         ref fixups.push(dataRVA + off);
         i += 1;
+    }
+    // PC-relative relocations in data (C switch tables)
+    i = 0;
+    while i < p.xrSym.len() {
+        let sv = rvaOf(lay, p, defs, symOff, p.xrSym[i]);
+        if sv < 0 { panic("pe: PC-relative data relocation to undefined symbol {p.xrSym[i]}"); }
+        let at = secBase(lay, p.xrSection[i]) + p.xrOff[i];
+        let v = sv + p.xrAddend[i] - at;
+        let n = if p.xrKind[i] == elf.XR_PC64 { 8 } else { 4 };
+        if n == 4 && (v < -2147483648 || v >= 2147483648) { panic("pe: PC-relative data relocation to {p.xrSym[i]} out of range"); }
+        writeAt(ref text, ref rdata, ref pdata, ref data, ref tls, lay, p.xrSection[i], p.xrOff[i], v, n);
+        i += 1;
+    }
+    // the C objects' other relocations
+    let x = cfg.extra;
+    i = 0;
+    while i < x.rSym.len() {
+        let sec = x.rSection[i];
+        let sv = rvaOf(lay, p, defs, symOff, x.rSym[i]);
+        if sv < 0 { panic("pe: relocation to undefined symbol {x.rSym[i]}"); }
+        let at = secBase(lay, sec) + (if sec == elf.TEXT { stubLen } else { 0 }) + x.rOff[i];
+        let k = x.rKind[i];
+        if k == XK_ADDR64 {
+            writeAt(ref text, ref rdata, ref pdata, ref data, ref tls, lay, sec, x.rOff[i], IMAGE_BASE + sv + x.rAddend[i], 8);
+            ref fixups.push(at);
+        } else if k == XK_ADDR32NB {
+            writeAt(ref text, ref rdata, ref pdata, ref data, ref tls, lay, sec, x.rOff[i], sv + x.rAddend[i], 4);
+        } else {
+            let d = defs.get(x.rSym[i]);
+            if d < 0 { panic("pe: section-relative relocation to {x.rSym[i]}"); }
+            let ss = p.symSection[d];
+            if k == XK_SECREL {
+                writeAt(ref text, ref rdata, ref pdata, ref data, ref tls, lay, sec, x.rOff[i], sv + x.rAddend[i] - sectionRVA(lay, ss), 4);
+            } else {
+                writeAt(ref text, ref rdata, ref pdata, ref data, ref tls, lay, sec, x.rOff[i], sectionIndex(lay, ss), 2);
+            }
+        }
+        i += 1;
+    }
+    // the exception directory's entries sorted by function
+    if hasPdata { sortPdata(ref pdata, 0, pdata.len() / 12); }
+    if hasTls {
+        let idx = rvaOf(lay, p, defs, symOff, x.tlsIndex);
+        if idx < 0 { panic("pe: no {x.tlsIndex} for the TLS directory"); }
+        put64(ref data, tlsDirOff, IMAGE_BASE + tlsRVA);
+        put64(ref data, tlsDirOff + 8, IMAGE_BASE + tlsRVA + tls.len());
+        put64(ref data, tlsDirOff + 16, IMAGE_BASE + idx);
+        put64(ref data, tlsDirOff + 24, IMAGE_BASE + dataRVA + tlsCbOff);
+        var ch = 0;
+        var al = 1;
+        var lg = 1;
+        while al < x.tlsAlign && lg < 14 {
+            al *= 2;
+            lg += 1;
+        }
+        if x.tlsAlign > 1 { ch = lg << 20; }
+        put32(ref data, tlsDirOff + 36, ch);
+        var k = 0;
+        while k < 4 {
+            ref fixups.push(dataRVA + tlsDirOff + 8 * k);
+            k += 1;
+        }
+        k = 0;
+        while k < x.tlsCallbacks.len() {
+            let cb = rvaOf(lay, p, defs, symOff, x.tlsCallbacks[k]);
+            if cb < 0 { panic("pe: TLS callback {x.tlsCallbacks[k]} is not defined"); }
+            put64(ref data, tlsCbOff + 8 * k, IMAGE_BASE + cb);
+            ref fixups.push(dataRVA + tlsCbOff + 8 * k);
+            k += 1;
+        }
     }
 
     // Import tables.
@@ -433,13 +652,13 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     // sort the fixups (Go's sort.Slice: they are distinct)
     i = 1;
     while i < fixups.len() {
-        let x = fixups[i];
+        let fx = fixups[i];
         var j = i;
-        while j > 0 && fixups[j - 1] > x {
+        while j > 0 && fixups[j - 1] > fx {
             fixups[j] = fixups[j - 1];
             j -= 1;
         }
-        fixups[j] = x;
+        fixups[j] = fx;
         i += 1;
     }
     i = 0;
@@ -469,24 +688,47 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     }
 
     // sections
-    var sName = [".text", ".rdata", ".data", ".rsrc", ".reloc"];
+    var sName = List<str>();
     var sRVA = List<int>();
     var sVirt = List<int>();
     var sBody = List<List<u8>>();
     var sFlags = List<int>();
-    for x in [textRVA, rdataRVA, dataRVA, rsrcRVA, relocRVA] { ref sRVA.push(x); }
-    for x in [text.len(), rdata.len(), dataVirt, rs.len(), reloc.len()] { ref sVirt.push(x); }
+    for s in [".text", ".rdata", ".data"] { ref sName.push(s); }
+    for v in [textRVA, rdataRVA, dataRVA] { ref sRVA.push(v); }
+    for v in [text.len(), rdata.len(), dataVirt] { ref sVirt.push(v); }
     ref sBody.push(text);
     ref sBody.push(rdata);
     ref sBody.push(data);
+    for v in [SCN_CODE | SCN_EXEC | SCN_READ, SCN_INIT_DATA | SCN_READ, SCN_INIT_DATA | SCN_READ | SCN_WRITE] { ref sFlags.push(v); }
+    if hasPdata {
+        ref sName.insert(2, ".pdata");
+        ref sRVA.insert(2, pdataRVA);
+        ref sVirt.insert(2, pdata.len());
+        ref sBody.insert(2, pdata);
+        ref sFlags.insert(2, SCN_INIT_DATA | SCN_READ);
+    }
+    if hasTls {
+        ref sName.push(".tls");
+        ref sRVA.push(tlsRVA);
+        ref sVirt.push(tls.len());
+        ref sBody.push(tls);
+        ref sFlags.push(SCN_INIT_DATA | SCN_READ | SCN_WRITE);
+    }
+    ref sName.push(".rsrc");
+    ref sRVA.push(rsrcRVA);
+    ref sVirt.push(rs.len());
     ref sBody.push(rs);
+    ref sFlags.push(SCN_INIT_DATA | SCN_READ);
+    ref sName.push(".reloc");
+    ref sRVA.push(relocRVA);
+    ref sVirt.push(reloc.len());
     ref sBody.push(reloc);
-    for x in [SCN_CODE | SCN_EXEC | SCN_READ, SCN_INIT_DATA | SCN_READ, SCN_INIT_DATA | SCN_READ | SCN_WRITE, SCN_INIT_DATA | SCN_READ, SCN_INIT_DATA | SCN_READ | SCN_DISCARD] { ref sFlags.push(x); }
+    ref sFlags.push(SCN_INIT_DATA | SCN_READ | SCN_DISCARD);
     var sFileOff = List<int>();
     var sRaw = List<int>();
     var off = headersSize;
     i = 0;
-    while i < 5 {
+    while i < nsec {
         var fo = off;
         let raw = alignUp(sBody[i].len(), FILE_ALIGN);
         if raw == 0 { fo = 0; }
@@ -496,7 +738,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         if sVirt[i] == 0 { sVirt[i] = 1; }
         i += 1;
     }
-    let sizeOfImage = alignUp(relocRVA + sVirt[4], SECT_ALIGN);
+    let sizeOfImage = alignUp(relocRVA + sVirt[nsec - 1], SECT_ALIGN);
 
     var out = List<u8>.withCapacity(off);
     appendZeros(ref out, off);
@@ -518,7 +760,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     put32(ref out, o + 4, sRaw[0]);
     var initData = 0;
     i = 1;
-    while i < 5 {
+    while i < nsec {
         initData += sRaw[i];
         i += 1;
     }
@@ -545,6 +787,8 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         dirEntry(ref out, o, DIR_IMPORT, rdataRVA + importDirOff, importDirSize);
         dirEntry(ref out, o, DIR_IAT, dataRVA, iatSize);
     }
+    if hasPdata { dirEntry(ref out, o, DIR_EXCEPTION, pdataRVA, pdata.len()); }
+    if hasTls { dirEntry(ref out, o, DIR_TLS, dataRVA + tlsDirOff, 40); }
     dirEntry(ref out, o, rsrc.DIR_RESOURCE, rsrcRVA, rs.len());
     dirEntry(ref out, o, DIR_BASE_RELOC, relocRVA, reloc.len());
     if debugDirOff >= 0 {
@@ -557,7 +801,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     }
     let sh = o + OPT_SIZE;
     i = 0;
-    while i < 5 {
+    while i < nsec {
         let e = sh + i * SECT_HDR_SIZE;
         var k = 0;
         while k < sName[i].len() {
@@ -580,7 +824,7 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     if p.hasDebug {
         var hdrs = List<u8>();
         i = 0;
-        while i < 5 * SECT_HDR_SIZE {
+        while i < nsec * SECT_HDR_SIZE {
             ref hdrs.push(out[sh + i]);
             i += 1;
         }
@@ -595,10 +839,98 @@ fn dirEntry(ref List<u8> out, int o, int i, int rva, int size) {
     put32(ref out, o + 116 + 8 * i, size);
 }
 
-fn secBase(int s, int textRVA, int rdataRVA, int dataRVA, int relroOff, int dataOff, int bssOff) : int {
-    if s == elf.TEXT { return textRVA; }
-    if s == elf.RODATA { return rdataRVA; }
-    if s == elf.RELRO { return dataRVA + relroOff; }
-    if s == elf.DATA { return dataRVA + dataOff; }
-    dataRVA + bssOff
+// secBase is the RVA of the start of a program section (text without the
+// entry stub's offset: text symbols' offsets include it).
+fn secBase(view Layout lay, int s) : int {
+    if s == elf.TEXT { return lay.textRVA; }
+    if s == elf.RODATA { return lay.rdataRVA; }
+    if s == elf.RELRO { return lay.dataRVA + lay.relroOff; }
+    if s == elf.DATA { return lay.dataRVA + lay.dataOff; }
+    if s == TLS { return lay.tlsRVA; }
+    if s == PDATA { return lay.pdataRVA; }
+    lay.dataRVA + lay.bssOff
+}
+
+// sectionRVA is the RVA of the image section that program section s is
+// in, and sectionIndex its 1-based number.
+fn sectionRVA(view Layout lay, int s) : int {
+    if s == elf.TEXT { return lay.textRVA; }
+    if s == elf.RODATA { return lay.rdataRVA; }
+    if s == TLS { return lay.tlsRVA; }
+    if s == PDATA { return lay.pdataRVA; }
+    lay.dataRVA
+}
+
+fn sectionIndex(view Layout lay, int s) : int {
+    if s == elf.TEXT { return 1; }
+    if s == elf.RODATA { return 2; }
+    if s == PDATA { return 3; }
+    if s == TLS { return lay.tlsIdx; }
+    lay.dataIdx
+}
+
+// rvaOf is a symbol's RVA, or -1 when nothing defines it.
+fn rvaOf(view Layout lay, view elf.Program p, view util.StrMap defs, view List<int> symOff, view str s) : int {
+    if isImageBase(s) { return 0; }
+    let d = defs.get(s);
+    if d < 0 { return -1; }
+    secBase(lay, p.symSection[d]) + symOff[d]
+}
+
+// writeAt writes the n-byte little-endian v at offset off of program
+// section sec, as it is laid out in the image's section buffers.
+fn writeAt(ref List<u8> text, ref List<u8> rdata, ref List<u8> pdata, ref List<u8> data, ref List<u8> tls, view Layout lay, int sec, int off, int v, int n) {
+    if sec == elf.TEXT { putN(ref text, lay.stubLen + off, v, n); }
+    else if sec == elf.RODATA { putN(ref rdata, off, v, n); }
+    else if sec == PDATA { putN(ref pdata, off, v, n); }
+    else if sec == elf.RELRO { putN(ref data, lay.relroOff + off, v, n); }
+    else if sec == elf.DATA { putN(ref data, lay.dataOff + off, v, n); }
+    else if sec == TLS { putN(ref tls, off, v, n); }
+    else { panic("pe: relocation in zero-filled data"); }
+}
+
+fn putN(ref List<u8> b, int o, int v, int n) {
+    if n == 8 { put64(ref b, o, v); } else if n == 4 { put32(ref b, o, v); } else { put16(ref b, o, v); }
+}
+
+// sortPdata sorts n RUNTIME_FUNCTION entries (12 bytes: begin, end and
+// unwind RVAs) at off by their begin RVA, as the exception directory must
+// be. They come mostly in order: an insertion sort of their indices.
+fn sortPdata(ref List<u8> b, int off, int n) {
+    var keys = List<int>.withCapacity(n);
+    var idx = List<int>.withCapacity(n);
+    var i = 0;
+    while i < n {
+        let e = off + 12 * i;
+        ref keys.push(int(b[e]) | (int(b[e + 1]) << 8) | (int(b[e + 2]) << 16) | (int(b[e + 3]) << 24));
+        ref idx.push(i);
+        i += 1;
+    }
+    i = 1;
+    var sorted = true;
+    while i < n {
+        let x = idx[i];
+        var j = i;
+        while j > 0 && keys[idx[j - 1]] > keys[x] {
+            idx[j] = idx[j - 1];
+            j -= 1;
+            sorted = false;
+        }
+        idx[j] = x;
+        i += 1;
+    }
+    if sorted { return; }
+    var tmp = List<u8>.withCapacity(12 * n);
+    for k in idx {
+        var j = 0;
+        while j < 12 {
+            ref tmp.push(b[off + 12 * k + j]);
+            j += 1;
+        }
+    }
+    i = 0;
+    while i < 12 * n {
+        b[off + i] = tmp[i];
+        i += 1;
+    }
 }

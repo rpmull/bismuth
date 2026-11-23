@@ -1,4 +1,6 @@
-// sqlite on macOS: the system's libsqlite3, or Homebrew's.
+// sqlite on macOS: the system's libsqlite3, or Homebrew's, or with
+// useBundled the SQLite bic builds from third_party/sqlite and links into
+// the program (sqlite_unix.bi).
 
 fn sqliteLibNames() : List<str> {
     [
@@ -8,8 +10,3 @@ fn sqliteLibNames() : List<str> {
         "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
     ]
 }
-
-// bundledApi: bic links bundled C libraries into Linux executables only so
-// far, so useBundled keeps the system's libsqlite3.dylib, which every
-// macOS has.
-fn bundledApi() : *Api unsafe { mem.null<Api>() }
