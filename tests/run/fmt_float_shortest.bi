@@ -1,8 +1,8 @@
 // "{x}" for floats: the fewest digits that read back as the same value,
 // in fixed form for exponents -5 to 16 and in exponent form outside, at
 // the edges: zeros, infinities, NaN, subnormals, the extremes, powers of
-// ten and of two and their neighbours, integers near 2^53 and 10^17, and
-// the same for f32.
+// ten and of two and their neighbours, integers near 2^53 and 10^17, the
+// same for f32, and f32s exactly halfway between two shortest forms.
 
 fn bump(f64 x, int d) : f64 { core.bitcast<f64>(u64.wrap(int(core.bitcast<u64>(x)) + d)) }
 
@@ -36,6 +36,10 @@ fn main() {
     printRaw(ref line.take());
     let List<f32> fs = [0.0, -0.0, 1e-45, 1.1754942e-38, 1.17549435e-38, 3.4028235e38, 0.1, 0.3, 16777216.0, 16777218.0, 33554436.0, 1e10, 1.0 / 3.0, 3.1415927];
     for f in fs { print("{f} {-f} {f:?}"); }
+    // exactly halfway between two shortest forms: the C library's printf
+    // rounds these to even with glibc and macOS, away from zero on Windows
+    let List<f32> ties = [6180.78125, 1341.90625, 42810.5625, 0.0001220703125];
+    for f in ties { print("{f} {-f}"); }
     var f = 1.0;
     for i in 0..13 { f = f / 1024.0; }
     for i in 0..26 {

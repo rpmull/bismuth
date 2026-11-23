@@ -388,7 +388,9 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
 // Ryu could take a shorter form there that is not the rounded one, so
 // those few values search with snprintf, from 15 digits (6 for f32): when
 // 15 rounded digits read back, the shortest form is them with trailing
-// zeros dropped.
+// zeros dropped. A value exactly halfway between two shortest forms takes
+// the one the C library's printf takes, as the search did: the even last
+// digit with glibc and macOS, the larger with Windows' ucrt.
 fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
     if v != v {
         ref b.write("nan");
@@ -575,7 +577,7 @@ fn ryuMulShift(u64 m, u64 lo, u64 hi, int j) : u64 {
 // floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1 for i below RYU_INV_COUNT,
 // then 5^i scaled to 125 bits for i below RYU_POW_COUNT. They are worked
 // out on first use, in 32-bit limbs (two threads racing here write the
-// same values).
+// same values), along with ryuTiesAway.
 fn ryuTables() : *u64 unsafe {
     let t = mem.cast<u64>(core.static<[1336]u64>("rt.fmt.ryu"));
     let ready = core.static<int>("rt.fmt.ryuReady");
@@ -638,6 +640,11 @@ fn ryuTables() : *u64 unsafe {
             k -= 1;
         }
     }
+    // how printf rounds an exact tie: 2.5 to "2e+00" (to even) or "3e+00"
+    var [16]u8 probe;
+    let pp = mem.cast<u8>(mem.addr(probe));
+    fmtFloatC(pp, 16, core.strData("%.*e"), i32(0), 2.5);
+    core.static<int>("rt.fmt.ryuTiesAway")[0] = pp[0] == 51 ? 1 : 0;
     core.atomicStore(ready, 1);
     t
 }
@@ -666,6 +673,7 @@ fn ryuWindow(*u64 big, int nl, int s, *u64 out) unsafe {
 // narrower below (a power of two above the smallest normal).
 fn ryuShortest(u64 m2, int e2, bool mmShift) : (u64, int) unsafe {
     let t = ryuTables();
+    let tiesAway = core.static<int>("rt.fmt.ryuTiesAway")[0] != 0;
     let acceptBounds = (m2 & 1) == 0;
     let mv = 4 * m2;
     let u64 mmS = mmShift ? 1 : 0;
@@ -743,8 +751,9 @@ fn ryuShortest(u64 m2, int e2, bool mmShift) : (u64, int) unsafe {
                 removed += 1;
             }
         }
-        // an exact tie (....50..0) rounds to even
-        if vrIsTrailingZeros && last == 5 && vr % 2 == 0 { last = 4; }
+        // an exact tie (....50..0) rounds to even, or up as printf does
+        // where it rounds ties away from zero
+        if vrIsTrailingZeros && last == 5 && vr % 2 == 0 && !tiesAway { last = 4; }
         let up = (vr == vm && (!acceptBounds || !vmIsTrailingZeros)) || last >= 5;
         output = vr + (up ? u64(1) : u64(0));
     } else {
