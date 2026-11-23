@@ -173,6 +173,10 @@ fn heapOsDiscard(*u8 p, int n) unsafe { heapMadvise(p, n, 4); } // MADV_DONTNEED
 fn heapOsDecommit(*u8 p, int n) unsafe { heapMadvise(p, n, 4); }
 fn heapOsCommit(*u8 p, int n) : bool { true }
 
+// heapOsPageSize is the size of the system's pages, what heapOsDecommit
+// gives back one of at least (4 KiB; 16 KiB on Apple silicon).
+fn heapOsPageSize() : int unsafe { sysconf(SC_PAGESIZE) }
+
 // The heap's thread-local slot: a pthread key whose destructor gets the
 // heap when its thread ends.
 fn heapTlsNew(*u8 dtor) : int unsafe {

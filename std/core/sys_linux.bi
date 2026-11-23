@@ -3,6 +3,7 @@
 const CLOCK_REALTIME = 0;
 const CLOCK_MONOTONIC = 1;
 const SC_NPROCESSORS_ONLN = 84;
+const SC_PAGESIZE = 30;
 
 @cname("__errno_location") extern c fn errnoPtr() : *i32;
 
