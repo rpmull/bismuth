@@ -204,6 +204,19 @@ fn msub(int sz, int rd, int rn, int rm, int ra) : int {
 
 fn mul(int sz, int rd, int rn, int rm) : int { madd(sz, rd, rn, rm, arm64.ZR) }
 
+// data processing on one register: CLZ (leading zeros), RBIT (bits
+// reversed) and REV (bytes reversed), of 32 or 64 bits
+const CLZ = 4;
+const RBIT = 0;
+const REV = 2;
+
+// dataProc1 encodes op (CLZ, RBIT, REV) rd, rn.
+fn dataProc1(int op, int sz, int rd, int rn) : int {
+    // REV's opcode is 2 for 32 bits and 3 for 64
+    let opc = if op == REV && sz == 8 { 3 } else { op };
+    sf(sz) | 0x5ac00000 | (opc << 10) | (noSP(rn) << 5) | noSP(rd)
+}
+
 fn smulh(int rd, int rn, int rm) : int { 0x9b407c00 | (noSP(rm) << 16) | (noSP(rn) << 5) | noSP(rd) }
 
 fn umulh(int rd, int rn, int rm) : int { 0x9bc07c00 | (noSP(rm) << 16) | (noSP(rn) << 5) | noSP(rd) }

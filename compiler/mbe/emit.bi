@@ -145,7 +145,7 @@ fn isXMM(view mir.Opnd o) : bool { o.kind == mir.O_REG && o.reg >= 16 && o.reg <
 
 fn writesFlags(view mir.Inst ins) : bool {
     let o = ins.op;
-    if o == mir.M_ALU || o == mir.M_TEST || o == mir.M_IMUL2 || o == mir.M_IMUL3 || o == mir.M_SHIFT || o == mir.M_UNARY || o == mir.M_ZERO || o == mir.M_XADD || o == mir.M_CMPXCHG { return true; }
+    if o == mir.M_ALU || o == mir.M_TEST || o == mir.M_IMUL2 || o == mir.M_IMUL3 || o == mir.M_SHIFT || o == mir.M_UNARY || o == mir.M_ZERO || o == mir.M_XADD || o == mir.M_CMPXCHG || o == mir.M_BITSCAN { return true; }
     if o == mir.M_SSE { return ins.sse == insts.UCOMISS || ins.sse == insts.UCOMISD; }
     o == mir.M_CALL
 }
@@ -199,6 +199,10 @@ fn emitInst(ref Emitter e, ref asm.Asm a, ref mir.MFunc mf, int h, int i) {
     } else if o == mir.M_VEX {
         let s1 = if ins.b.kind == mir.O_REG { preg(mf, ins.b.reg) } else { 0 };
         ref a.vex(ins.sse, sz, preg(mf, ins.a.reg), s1, op(e, mf, ins.c), ins.imm);
+    } else if o == mir.M_BITSCAN {
+        ref a.bitScan(ins.sub == 1, sz, preg(mf, ins.a.reg), op(e, mf, ins.b));
+    } else if o == mir.M_BSWAP {
+        ref a.bswap(sz, preg(mf, ins.a.reg));
     } else if o == mir.M_CPUID {
         ref a.cpuid();
     } else if o == mir.M_XGETBV {

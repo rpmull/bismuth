@@ -244,11 +244,15 @@ const M_VEX = 30;
 // defines rax, rdx)
 const M_CPUID = 31;
 const M_XGETBV = 32;
+// bsr (sub 1) or bsf (sub 0): a = the index of b's highest or lowest one
+// bit, ZF = (b == 0); bswap: a's bytes reversed
+const M_BITSCAN = 33;
+const M_BSWAP = 34;
 
 fn mopName(int op) : str {
     let names = ["copy", "mov", "zero", "movzx", "movsx", "lea", "alu", "test", "imul2", "imul3",
         "shift", "unary", "cqo", "setcc", "cmov", "sse", "ssedef", "cmps", "cvtsi2s", "cvtts2si", "call",
-        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef", "vex", "cpuid", "xgetbv"];
+        "xadd", "xchg", "cmpxchg", "mfence", "rep movsb", "rep stosb", "ud2", "ssei", "sseidef", "vex", "cpuid", "xgetbv", "bitscan", "bswap"];
     names[op]
 }
 
@@ -317,9 +321,10 @@ const ROLE_USEDEF = 3;
 fn roles(view Inst ins) : int {
     let op = ins.op;
     if op >= arm64_mir.MA_FIRST { return arm64_mir.a64Roles(ins); }
-    if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_SSEIDEF || op == M_CVTSI2S || op == M_CVTTS2SI || op == M_VEX {
+    if op == M_COPY || op == M_MOV || op == M_ZERO || op == M_MOVZX || op == M_MOVSX || op == M_LEA || op == M_IMUL3 || op == M_SETCC || op == M_SSEDEF || op == M_SSEIDEF || op == M_CVTSI2S || op == M_CVTTS2SI || op == M_VEX || op == M_BITSCAN {
         return ROLE_DEF * 4 + ROLE_USE;
     }
+    if op == M_BSWAP { return ROLE_USEDEF * 4; }
     if op == M_ALU {
         if ins.sub == insts.CMP { return ROLE_USE * 4 + ROLE_USE; }
         return ROLE_USEDEF * 4 + ROLE_USE;

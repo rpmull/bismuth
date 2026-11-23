@@ -193,7 +193,7 @@ fn constOfBits(ref ir.Func f, int t, int x) : int {
 
 // isPure reports whether op computes its result only from its operands.
 fn isPure(int o) : bool {
-    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VSHUFFLE)
+    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VSHUFFLE) || (o >= ir.OP_VOP && o <= ir.OP_BSWAP)
 }
 
 // canTrap reports whether a pure op can be undefined for some operands.
@@ -202,6 +202,27 @@ fn canTrap(int o) : bool {
 }
 
 fn b2u(bool b) : int { if b { 1 } else { 0 } }
+
+// bitOp is Clz, Ctz or Bswap of the canonical bits x of a w-bit integer
+// (w 32 or 64).
+fn bitOp(int op, int w, int x) : int {
+    if op == ir.OP_BSWAP {
+        var r = 0;
+        var k = 0;
+        while k < w / 8 {
+            r = r | (((x >> (8 * k)) & 255) << (w - 8 - 8 * k));
+            k += 1;
+        }
+        return r;
+    }
+    var n = 0;
+    while n < w {
+        let bit = if op == ir.OP_CLZ { w - 1 - n } else { n };
+        if (x >> bit) & 1 != 0 { break; }
+        n += 1;
+    }
+    n
+}
 
 // umulh is the high 64 bits of the unsigned 128-bit product x*y, from
 // 32-bit halves (the compiler is built by bics without core.mulHi).
@@ -266,6 +287,11 @@ fn fcmp(int p, f64 x, f64 y) : bool {
 // AuxInt. It stores the result in r and reports whether it is defined.
 fn fold(int op, int t, int at, int aux, view List<int> a, ref int r) : bool {
     r = 0;
+    if op == ir.OP_CLZ || op == ir.OP_CTZ || op == ir.OP_BSWAP {
+        if t != ir.I32 && t != ir.I64 { return false; }
+        r = bitOp(op, ir.bits(t), a[0]);
+        return true;
+    }
     // vector values have no canonical bits in one int (see foldVec)
     if ir.isVec(t) || ir.isVec(at) || op >= ir.OP_VBUILD { return false; }
     if op == ir.OP_ADD { r = mask(t, a[0] + a[1]); return true; }

@@ -159,7 +159,7 @@ fn valueString(view ir.Module m, view ir.Func f, int v) : str {
     ref b.write("v{v}:{ir.typeName(f.vType[v])} = {ir.opName(op)}");
     if op == ir.OP_CONST {
         if ir.isFloat(f.vType[v]) { ref b.write(" [{util.formatFloatG(ir.float64Bits(f.vAuxFloat[v]))}]"); } else { ref b.write(" [{f.vAuxInt[v]}]"); }
-    } else if op == ir.OP_PARAM || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID {
+    } else if op == ir.OP_PARAM || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID || op == ir.OP_VOP {
         ref b.write(" [{f.vAuxInt[v]}]");
     } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
         ref b.write(" [{ir.predName(f.vAuxInt[v])}]");

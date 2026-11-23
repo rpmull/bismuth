@@ -1149,6 +1149,10 @@ fn value(ref FB fb, view ir.Func f, int v) {
         let d = def(ref fb, f, v);
         let s = reg(ref fb, f, f.vArgs[v][0]);
         copy(ref fb, d, s);
+    } else if op == ir.OP_VOP {
+        genVop(ref fb, f, v);
+    } else if op == ir.OP_CLZ || op == ir.OP_CTZ || op == ir.OP_BSWAP {
+        genBits(ref fb, f, v);
     } else if f.vType[v] == ir.I32X8 && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
         genVecInt8(ref fb, f, v);
     } else if ir.isIntVec(f.vType[v]) && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
@@ -2498,6 +2502,225 @@ fn genVec8(ref FB fb, view ir.Func f, int v) {
         hk += 1;
     }
     vex(ref fb, insts.VINSERTI128, 32, d, halves[0], mir.regOp(halves[1]), 1);
+}
+
+// genBits emits Clz, Ctz and Bswap in baseline x86-64 (no LZCNT or TZCNT):
+// bswap; bsf, with a cmovz of the width for 0; bsr, with a cmovz of 2w-1
+// for 0, xor w-1 (the highest one bit's index to the zeros above it, 2w-1
+// to w).
+fn genBits(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let t = f.vType[v];
+    let sz = ir.size(t);
+    let w = ir.bits(t);
+    let d = def(ref fb, f, v);
+    let x = reg(ref fb, f, f.vArgs[v][0]);
+    if op == ir.OP_BSWAP {
+        copy(ref fb, d, x);
+        emit(ref fb, mir.mk1(mir.M_BSWAP, sz, mir.regOp(d)));
+        return;
+    }
+    // the zero case's value first: nothing may set the flags between the
+    // scan and the cmov
+    let k = ref fb.mf.newVreg(mir.CLS_GPR);
+    movImm(ref fb, k, t, if op == ir.OP_CLZ { 2 * w - 1 } else { w });
+    var ins = mir.mk(mir.M_BITSCAN, sz, mir.regOp(d), mir.regOp(x));
+    ins.sub = if op == ir.OP_CLZ { 1 } else { 0 };
+    emit(ref fb, ins);
+    emit(ref fb, cmovIns(x86.COND_E, sz, mir.regOp(d), mir.regOp(k)));
+    if op == ir.OP_CLZ { alu(ref fb, insts.XOR, sz, d, mir.immOp(w - 1)); }
+}
+
+// ---------------------------------------------------------------------------
+// VOps: integer SIMD on 8-, 16- and 32-bit lanes (core.simd*)
+
+// vopSse is the SSE2 instruction that is VOp kind k on an I32X4 (d = a op
+// b), or 0 if it takes more than one.
+fn vopSse(int k) : int {
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16];
+    let ops = [insts.PADDB, insts.PADDW, insts.PSUBB, insts.PSUBW, insts.PADDUSB, insts.PSUBUSB, insts.PADDSW, insts.PSUBSW, insts.PMULLW, insts.PMULHW, insts.PMADDWD, insts.PSADBW, insts.PMINUB, insts.PMAXUB, insts.PMINSW, insts.PMAXSW, insts.PCMPEQB, insts.PCMPEQW, insts.PCMPEQD, insts.PCMPGTW, insts.PCMPGTD, insts.PACKSSDW, insts.PACKUSWB, insts.PUNPCKLBW, insts.PUNPCKHBW, insts.PUNPCKLWD, insts.PUNPCKHWD];
+    for i, x in ks {
+        if x == k { return ops[i]; }
+    }
+    0
+}
+
+// vopVex is the AVX2 instruction that is VOp kind k on an I32X8 (d = a op
+// b), or 0 if it takes more than one.
+fn vopVex(int k) : int {
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MUL32, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16];
+    let ops = [insts.VPADDB, insts.VPADDW, insts.VPSUBB, insts.VPSUBW, insts.VPADDUSB, insts.VPSUBUSB, insts.VPADDSW, insts.VPSUBSW, insts.VPMULLW, insts.VPMULHW, insts.VPMULLD, insts.VPMADDWD, insts.VPSADBW, insts.VPMINUB, insts.VPMAXUB, insts.VPMINSW, insts.VPMAXSW, insts.VPMINSD, insts.VPMAXSD, insts.VPMINUD, insts.VPMAXUD, insts.VPCMPEQB, insts.VPCMPEQW, insts.VPCMPEQD, insts.VPCMPGTW, insts.VPCMPGTD, insts.VPACKSSDW, insts.VPACKUSWB, insts.VPUNPCKLBW, insts.VPUNPCKHBW, insts.VPUNPCKLWD, insts.VPUNPCKHWD];
+    for i, x in ks {
+        if x == k { return ops[i]; }
+    }
+    0
+}
+
+// genVop emits a VOp. An I32X4 one is SSE2 (baseline x86-64, no CPU
+// check): one instruction where SSE2 has it, else a sequence: the
+// unsigned compares bias both sides by the sign bit for the signed
+// pcmpgt; pmulld (SSE4.1) is two pmuludq of the even and the odd lanes
+// joined; pminsd, pmaxsd, pminud and pmaxud (SSE4.1) are a pcmpgtd mask
+// and a blend; pabsw (SSSE3) is pmaxsw(x, 0 - x) and pabsd (SSSE3) (x ^
+// m) - m for the sign mask m. I32X8 ones are AVX2 (genVop8).
+fn genVop(ref FB fb, view ir.Func f, int v) {
+    let k = f.vAuxInt[v];
+    let x = f.vArgs[v][0];
+    if f.vType[v] == ir.I32X8 || f.vType[x] == ir.I32X8 {
+        genVop8(ref fb, f, v);
+        return;
+    }
+    let d = def(ref fb, f, v);
+    let ra = reg(ref fb, f, x);
+    if ir.vopShift(k) {
+        let amt = f.vArgs[v][1];
+        copy(ref fb, d, ra);
+        if f.vOp[amt] == ir.OP_CONST {
+            let n = f.constInt(amt) & 15;
+            if n == 0 { return; }
+            let sop = if k == ir.VOP_SHL16 { insts.PSLLW_I } else if k == ir.VOP_SHR16 { insts.PSRLW_I } else { insts.PSRAW_I };
+            emit(ref fb, sseImmIns(mir.M_SSEI, sop, mir.regOp(d), mir.regOp(d), n));
+            return;
+        }
+        let g = ref fb.mf.newVreg(mir.CLS_GPR);
+        valueInto(ref fb, f, g, amt);
+        alu(ref fb, insts.AND, 4, g, mir.immOp(15));
+        let cnt = ref fb.mf.newWide();
+        emit2(ref fb, mir.M_MOV, 4, mir.regOp(cnt), mir.regOp(g));
+        let sop = if k == ir.VOP_SHL16 { insts.PSLLW } else if k == ir.VOP_SHR16 { insts.PSRLW } else { insts.PSRAW };
+        emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(cnt)));
+        return;
+    }
+    if k == ir.VOP_ABS16 {
+        let z = ref fb.mf.newWide();
+        emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(z)));
+        emit(ref fb, sseIns(insts.PSUBW, mir.regOp(z), mir.regOp(ra)));
+        copy(ref fb, d, ra);
+        emit(ref fb, sseIns(insts.PMAXSW, mir.regOp(d), mir.regOp(z)));
+        return;
+    }
+    if k == ir.VOP_ABS32 {
+        let m = ref fb.mf.newWide();
+        copy(ref fb, m, ra);
+        emit(ref fb, sseImmIns(mir.M_SSEI, insts.PSRAD_I, mir.regOp(m), mir.regOp(m), 31));
+        copy(ref fb, d, ra);
+        emit(ref fb, sseIns(insts.PXOR, mir.regOp(d), mir.regOp(m)));
+        emit(ref fb, sseIns(insts.PSUBD, mir.regOp(d), mir.regOp(m)));
+        return;
+    }
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    let sop = vopSse(k);
+    if sop != 0 {
+        copy(ref fb, d, ra);
+        emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    if k == ir.VOP_MUL32 {
+        // the even lanes' products, then the odd lanes' (moved to the even
+        // places), their low halves gathered and interleaved
+        let ev = ref fb.mf.newWide();
+        copy(ref fb, ev, ra);
+        emit(ref fb, sseIns(insts.PMULUDQ, mir.regOp(ev), mir.regOp(rb)));
+        let od = ref fb.mf.newWide();
+        emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(od), mir.regOp(ra), 245));
+        let ob = ref fb.mf.newWide();
+        emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(ob), mir.regOp(rb), 245));
+        emit(ref fb, sseIns(insts.PMULUDQ, mir.regOp(od), mir.regOp(ob)));
+        emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(d), mir.regOp(ev), 8));
+        let o2 = ref fb.mf.newWide();
+        emit(ref fb, sseImmIns(mir.M_SSEIDEF, insts.PSHUFD, mir.regOp(o2), mir.regOp(od), 8));
+        emit(ref fb, sseIns(insts.PUNPCKLDQ, mir.regOp(d), mir.regOp(o2)));
+        return;
+    }
+    let unsigned = k == ir.VOP_GTU8 || k == ir.VOP_GTU32 || k == ir.VOP_MINU32 || k == ir.VOP_MAXU32;
+    // m = a > b, signed, or unsigned with both sides biased by the sign bit
+    let m = ref fb.mf.newWide();
+    copy(ref fb, m, ra);
+    var cb = rb;
+    if unsigned {
+        let bias = laneMask128(ref fb, ir.I32, if k == ir.VOP_GTU8 { 2155905152 } else { 2147483648 });
+        cb = ref fb.mf.newWide();
+        copy(ref fb, cb, rb);
+        emit(ref fb, sseIns(insts.PXOR, mir.regOp(cb), bias));
+        emit(ref fb, sseIns(insts.PXOR, mir.regOp(m), bias));
+    }
+    emit(ref fb, sseIns(if k == ir.VOP_GTU8 { insts.PCMPGTB } else { insts.PCMPGTD }, mir.regOp(m), mir.regOp(cb)));
+    if k == ir.VOP_GTU8 || k == ir.VOP_GTU32 {
+        copy(ref fb, d, m);
+        return;
+    }
+    if k != ir.VOP_MINS32 && k != ir.VOP_MAXS32 && k != ir.VOP_MINU32 && k != ir.VOP_MAXU32 { panic("{f.name}: v{v}: VOp {ir.vopName(k)}"); }
+    // max: a where m, else b; min: b where m, else a
+    let isMax = k == ir.VOP_MAXS32 || k == ir.VOP_MAXU32;
+    let x1 = ref fb.mf.newWide();
+    copy(ref fb, x1, if isMax { ra } else { rb });
+    emit(ref fb, sseIns(insts.PAND, mir.regOp(x1), mir.regOp(m)));
+    emit(ref fb, sseIns(insts.PANDN, mir.regOp(m), mir.regOp(if isMax { rb } else { ra })));
+    emit(ref fb, sseIns(insts.POR, mir.regOp(m), mir.regOp(x1)));
+    copy(ref fb, d, m);
+}
+
+// genVop8 emits a VOp of I32X8s in AVX2: one instruction each but the
+// unsigned compares (biased as in genVop); the halves are vmovaps (the
+// low 16 bytes), vextracti128 and vinserti128 (also joining two).
+fn genVop8(ref FB fb, view ir.Func f, int v) {
+    let k = f.vAuxInt[v];
+    let d = def(ref fb, f, v);
+    let ra = reg(ref fb, f, f.vArgs[v][0]);
+    if k == ir.VOP_GETLO {
+        vex(ref fb, insts.VMOVAPS, 16, d, mir.NOREG, mir.regOp(ra), 0);
+        return;
+    }
+    if k == ir.VOP_GETHI {
+        vex(ref fb, insts.VEXTRACTI128, 32, d, mir.NOREG, mir.regOp(ra), 1);
+        return;
+    }
+    if ir.vopShift(k) {
+        let amt = f.vArgs[v][1];
+        if f.vOp[amt] == ir.OP_CONST {
+            let n = f.constInt(amt) & 15;
+            if n == 0 {
+                copy(ref fb, d, ra);
+                return;
+            }
+            let sop = if k == ir.VOP_SHL16 { insts.VPSLLW_I } else if k == ir.VOP_SHR16 { insts.VPSRLW_I } else { insts.VPSRAW_I };
+            vex(ref fb, sop, 32, d, mir.NOREG, mir.regOp(ra), n);
+            return;
+        }
+        let g = ref fb.mf.newVreg(mir.CLS_GPR);
+        valueInto(ref fb, f, g, amt);
+        alu(ref fb, insts.AND, 4, g, mir.immOp(15));
+        let cnt = ref fb.mf.newWide();
+        vex(ref fb, insts.VMOVD, 16, cnt, mir.NOREG, mir.regOp(g), 0);
+        let sop = if k == ir.VOP_SHL16 { insts.VPSLLW } else if k == ir.VOP_SHR16 { insts.VPSRLW } else { insts.VPSRAW };
+        vex(ref fb, sop, 32, d, ra, mir.regOp(cnt), 0);
+        return;
+    }
+    if k == ir.VOP_ABS16 || k == ir.VOP_ABS32 {
+        vex(ref fb, if k == ir.VOP_ABS16 { insts.VPABSW } else { insts.VPABSD }, 32, d, mir.NOREG, mir.regOp(ra), 0);
+        return;
+    }
+    let rb = reg(ref fb, f, f.vArgs[v][1]);
+    if k == ir.VOP_SETLO || k == ir.VOP_SETHI || k == ir.VOP_JOIN {
+        // a join inserts b above a's low 16 bytes (an I32X4's register)
+        vex(ref fb, insts.VINSERTI128, 32, d, ra, mir.regOp(rb), if k == ir.VOP_SETLO { 0 } else { 1 });
+        return;
+    }
+    let sop = vopVex(k);
+    if sop != 0 {
+        vex(ref fb, sop, 32, d, ra, mir.regOp(rb), 0);
+        return;
+    }
+    if k != ir.VOP_GTU8 && k != ir.VOP_GTU32 { panic("{f.name}: v{v}: VOp {ir.vopName(k)} of i32x8"); }
+    let w = if k == ir.VOP_GTU8 { 2155905152 } else { 2147483648 };
+    var ls = List<int>();
+    for i in 0..8 { ref ls.push(w); }
+    let bias = pool256(ref fb, ls);
+    let ta = ref fb.mf.newYmm();
+    vex(ref fb, insts.VPXOR, 32, ta, ra, bias, 0);
+    let tb = ref fb.mf.newYmm();
+    vex(ref fb, insts.VPXOR, 32, tb, rb, bias, 0);
+    vex(ref fb, if k == ir.VOP_GTU8 { insts.VPCMPGTB } else { insts.VPCMPGTD }, 32, d, ta, mir.regOp(tb), 0);
 }
 
 // genCpuid emits cpuid (leaf in eax, subleaf in ecx) or xgetbv (register

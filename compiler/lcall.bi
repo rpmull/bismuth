@@ -1709,6 +1709,36 @@ fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
+// bitOp lowers core.clz, core.ctz (an int) and core.bswap to Clz, Ctz and
+// Bswap, which take i32 and i64: an i8 or i16 is zero-extended to an i32
+// first, with a one bit just above it for Ctz (so 0 gives its width), the
+// surplus leading zeros taken off Clz's count and Bswap's result shifted
+// back down.
+fn bitOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    var x = fa(ref L, call, 0);
+    let t = L.vtype(x);
+    let w = ir.bits(t);
+    if b == "core.bswap" && t == ir.I8 { return scal(x); }
+    var it = t;
+    if w < 32 {
+        it = ir.I32;
+        x = ref L.emit1(ir.OP_ZEXT, ir.I32, x);
+        if b == "core.ctz" { x = ref L.emit2(ir.OP_OR, ir.I32, x, ref L.iconst(ir.I32, 1 << w)); }
+    }
+    let op = if b == "core.clz" { ir.OP_CLZ } else if b == "core.ctz" { ir.OP_CTZ } else { ir.OP_BSWAP };
+    var r = ref L.emit1(op, it, x);
+    if b == "core.bswap" {
+        if w < 32 {
+            r = ref L.emit2(ir.OP_LSHR, ir.I32, r, ref L.iconst(ir.I32, 32 - w));
+            r = ref L.emit1(ir.OP_TRUNC, t, r);
+        }
+        return scal(r);
+    }
+    if w < 32 && b == "core.clz" { r = ref L.emit2(ir.OP_SUB, ir.I32, r, ref L.iconst(ir.I32, 32 - w)); }
+    if it == ir.I32 { r = ref L.emit1(ir.OP_ZEXT, ir.I64, r); }
+    scal(r)
+}
+
 // simdType is the vector type of SIMD struct type t (u32x4: I32X4, u32x8:
 // I32X8).
 fn simdType(ref lower.Lower L, int t) : int { if L.c.ty.structFields(t).len() == 8 { ir.I32X8 } else { ir.I32X4 } }
@@ -1765,7 +1795,9 @@ fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     scal(v)
 }
 
-// simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic).
+// simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic): the
+// lane-wise ops and shuffles of 32-bit lanes to the IR's own ops, the
+// rest to a VOp (ccall.simdVop), a cast to nothing.
 fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     if b == "core.simdNative" { return scal(i1const(ref L, L.simd)); }
     if b == "core.simdLoad" {
@@ -1779,11 +1811,28 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         return none();
     }
     let x = simdVal(ref L, call, 0);
+    // a cast keeps the bits: the vector goes to a struct of the new type
+    if b == "core.simdCast" { return simdOut(ref L, call, x); }
     let vt = L.m.funcs[L.fs.fi].vType[x];
-    if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" {
+    let k = ccall.simdVop(b.sub(5, b.len()));
+    if k > 0 {
+        var as = List<int>();
+        ref as.push(x);
+        if ir.vopShift(k) {
+            ref as.push(fa(ref L, call, 1));
+        } else if ir.vopArgs(k) == 2 {
+            ref as.push(simdVal(ref L, call, 1));
+        }
+        let rt = if k == ir.VOP_GETLO || k == ir.VOP_GETHI { ir.I32X4 } else if k == ir.VOP_JOIN { ir.I32X8 } else { vt };
+        let r = ref L.emit(ir.OP_VOP, rt, as);
+        ref L.setAux(r, k);
+        return simdOut(ref L, call, r);
+    }
+    if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" || b == "core.simdSra" {
         let n = fa(ref L, call, 1);
         if b == "core.simdShl" { return simdOut(ref L, call, ref L.emit2(ir.OP_SHL, vt, x, n)); }
         if b == "core.simdShr" { return simdOut(ref L, call, ref L.emit2(ir.OP_LSHR, vt, x, n)); }
+        if b == "core.simdSra" { return simdOut(ref L, call, ref L.emit2(ir.OP_ASHR, vt, x, n)); }
         // rotl: (x << n) | (x >> (32 - n)), the amounts taken mod 32
         let hi = ref L.emit2(ir.OP_SHL, vt, x, n);
         let k32 = ref L.i64(32);
@@ -2021,6 +2070,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         return scal(ref L.emit2(ir.OP_UMULH, ir.I64, x, y));
     }
     if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
+    if b == "core.clz" || b == "core.ctz" || b == "core.bswap" { return bitOp(ref L, call, b); }
     if b.startsWith("core.simd") { return simdOp(ref L, call, b); }
     if b == "core.cpuid" || b == "core.xgetbv" { return cpuOp(ref L, call, b); }
     if b == "core.bitcast" {

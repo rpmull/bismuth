@@ -7,7 +7,8 @@
 // float ops (the integer ops Add, Sub, And, Or, Xor and the shifts, for
 // I32X4 and I32X8) work on them
 // lane by lane, Load and Store move them, VBuild, VSplat and VExtract pack
-// and unpack them and VShuffle picks lanes of two. Phi values come
+// and unpack them and VShuffle picks lanes of two; VOp is the rest of the
+// integer SIMD, on lanes of 8, 16 or 32 bits. Phi values come
 // first in a block; Phi argument i flows in from predecessor i. Every
 // block ends with one control kind.
 //
@@ -188,7 +189,22 @@ const OP_VSHUFFLE = 64;
 // core.xgetbv; arm64 never makes it, they are 0 there, and the
 // interpreter answers as a CPU with AVX2, interp.cpuid)
 const OP_CPUID = 65;
-const OP_COUNT = 66;
+// VOp is the integer vector operation AuxInt (VOP_*) of the core.simd*
+// intrinsics past add, sub, the bitwise ops, the 32-bit shifts and the
+// shuffles: an I32X4 or I32X8 holds 16 or 32 bytes whose lanes the op
+// reads as 8-, 16- or 32-bit integers (little-endian, lane 0 lowest), as
+// x86-64's SSE2 and AVX2 instructions do; ops that move lanes (packs and
+// zips) work within each 128-bit half of an I32X8. vopArgs gives its
+// operands and vopTypes their types.
+const OP_VOP = 66;
+// Clz and Ctz count the zero bits of their i32 or i64 argument above its
+// highest one bit or below its lowest (its width for 0), and Bswap
+// reverses its bytes (core.clz, core.ctz, core.bswap: the lowering widens
+// i8 and i16 to i32)
+const OP_CLZ = 67;
+const OP_CTZ = 68;
+const OP_BSWAP = 69;
+const OP_COUNT = 70;
 
 // the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
 // and (a2 a3 b2 b3), the 4x4 transpose's interleaves; of an I32X8, the low
@@ -222,6 +238,99 @@ fn shuffleMask(int m) : bool { m == SHUF_ZIPLO || m == SHUF_ZIPHI || m == SHUF_L
 // shuffleMaskOf reports whether m is a VShuffle mask of type t the
 // backends lower.
 fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == SHUF_LO128 || m == SHUF_HI128)) }
+
+// the VOp kinds (AuxInt), named by lane width and signedness (u: lanes
+// unsigned, s: signed). Lane-wise, of two vectors of the result's type:
+// wrapping add and sub of 8- and 16-bit lanes; saturating add and sub;
+// the low 16 bits of 16-bit products, the high 16 of signed ones, the low
+// 32 of 32-bit ones; min and max; compares, all ones in a lane where they
+// hold and else zero. MADD16 is a 32-bit lane of the sum of the signed
+// products of the two 16-bit lanes it covers (wrapping only for four
+// -32768s), SADU8 a 64-bit lane (two 32-bit ones, the high one zero) of
+// the sum of the absolute differences of the eight bytes it covers.
+// PACKS32 narrows a's then b's 32-bit lanes to 16 bits with signed
+// saturation, PACKU16 a's then b's signed 16-bit lanes to unsigned bytes
+// (0..255), ZIPLO8 and ZIPHI8 interleave the low or high eight bytes of a
+// and b (a0 b0 a1 b1 ...), ZIPLO16 and ZIPHI16 the 16-bit lanes; all four
+// within each 128-bit half. ABS16 and ABS32 take one vector (abs of the
+// lane's minimum is itself). SHL16, SHR16 and SRA16 shift every 16-bit
+// lane of a (left, logical right, arithmetic right) by the scalar b mod
+// 16. GETLO and GETHI are the low or high half (an I32X4) of an I32X8,
+// SETLO and SETHI an I32X8 a with that half replaced by the I32X4 b, and
+// JOIN the I32X8 of the halves a (low) and b (high).
+const VOP_ADD8 = 1;
+const VOP_ADD16 = 2;
+const VOP_SUB8 = 3;
+const VOP_SUB16 = 4;
+const VOP_ADDSATU8 = 5;
+const VOP_SUBSATU8 = 6;
+const VOP_ADDSATS16 = 7;
+const VOP_SUBSATS16 = 8;
+const VOP_MUL16 = 9;
+const VOP_MULHIS16 = 10;
+const VOP_MUL32 = 11;
+const VOP_MADD16 = 12;
+const VOP_SADU8 = 13;
+const VOP_MINU8 = 14;
+const VOP_MAXU8 = 15;
+const VOP_MINS16 = 16;
+const VOP_MAXS16 = 17;
+const VOP_MINS32 = 18;
+const VOP_MAXS32 = 19;
+const VOP_MINU32 = 20;
+const VOP_MAXU32 = 21;
+const VOP_EQ8 = 22;
+const VOP_EQ16 = 23;
+const VOP_EQ32 = 24;
+const VOP_GTU8 = 25;
+const VOP_GTS16 = 26;
+const VOP_GTS32 = 27;
+const VOP_GTU32 = 28;
+const VOP_PACKS32 = 29;
+const VOP_PACKU16 = 30;
+const VOP_ZIPLO8 = 31;
+const VOP_ZIPHI8 = 32;
+const VOP_ZIPLO16 = 33;
+const VOP_ZIPHI16 = 34;
+const VOP_ABS16 = 35;
+const VOP_ABS32 = 36;
+const VOP_SHL16 = 37;
+const VOP_SHR16 = 38;
+const VOP_SRA16 = 39;
+const VOP_GETLO = 40;
+const VOP_GETHI = 41;
+const VOP_SETLO = 42;
+const VOP_SETHI = 43;
+const VOP_JOIN = 44;
+const VOP_COUNT = 45;
+
+fn vopName(int k) : str {
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join"];
+    if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
+    names[k]
+}
+
+// vopArgs is the number of operands of VOp kind k: one for the abs and
+// half ops, else two (a shift's second is its scalar amount).
+fn vopArgs(int k) : int { if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI { 1 } else { 2 } }
+
+// vopShift reports whether VOp kind k shifts by a scalar amount.
+fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 }
+
+// vopTypes is the type a VOp of kind k and result type t wants for
+// operand i (an integer for a shift amount: I64), or VOID if there is no
+// such VOp.
+fn vopTypes(int k, int t, int i) : int {
+    if k <= 0 || k >= VOP_COUNT || !isIntVec(t) || i >= vopArgs(k) { return VOID; }
+    if k == VOP_GETLO || k == VOP_GETHI { return if t == I32X4 { I32X8 } else { VOID }; }
+    if k == VOP_SETLO || k == VOP_SETHI {
+        if t != I32X8 { return VOID; }
+        return if i == 0 { I32X8 } else { I32X4 };
+    }
+    if k == VOP_JOIN { return if t == I32X8 { I32X4 } else { VOID }; }
+    if vopShift(k) && i == 1 { return I64; }
+    t
+}
 
 fn opName(int o) : str {
     match o {
@@ -291,6 +400,10 @@ fn opName(int o) : str {
         63 => "VExtract",
         64 => "VShuffle",
         65 => "CPUID",
+        66 => "VOp",
+        67 => "Clz",
+        68 => "Ctz",
+        69 => "Bswap",
         _ => "Op({o})",
     }
 }
