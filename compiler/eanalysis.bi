@@ -506,6 +506,7 @@ struct Analysis {
     List<int> oLen;
     List<int> oEnt;
     List<str> oType;
+    List<int> oTypeId;          // the checker's type of oType, -1 for none
     List<bool> oDef;
 
     // entities
@@ -522,6 +523,9 @@ struct Analysis {
     List<bool> eMutable;
     List<bool> eStd;
     List<int> eFn;
+    // eModule is the module that declares a type, function or constant
+    // (std.window, game.world), "" for other entities
+    List<str> eModule;
 
     // hints: inferred types to show before bindings written without one
     List<Loc> hAt;
@@ -580,9 +584,9 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     var a = Analysis {
         path: path, src: src, dFile: List<str>(), dLine: List<int>(), dCol: List<int>(), dMsg: List<str>(), dWarn: List<bool>(),
         parsed: false, checked: false, files: util.StrMap.new(), fileList: List<SrcFile>(), fileMissing: List<bool>(), fileAst: List<int>(),
-        occs: util.StrMap.new(), oLoc: List<Loc>(), oLen: List<int>(), oEnt: List<int>(), oType: List<str>(), oDef: List<bool>(),
+        occs: util.StrMap.new(), oLoc: List<Loc>(), oLen: List<int>(), oEnt: List<int>(), oType: List<str>(), oTypeId: List<int>(), oDef: List<bool>(),
         ents: util.StrMap.new(), eKey: List<str>(), eKind: List<int>(), eName: List<str>(), eDef: List<Loc>(), eSig: List<str>(), eDoc: List<str>(),
-        eType: List<str>(), eParent: List<str>(), eTypeKind: List<str>(), eMutable: List<bool>(), eStd: List<bool>(), eFn: List<int>(),
+        eType: List<str>(), eParent: List<str>(), eTypeKind: List<str>(), eMutable: List<bool>(), eStd: List<bool>(), eFn: List<int>(), eModule: List<str>(),
         hAt: List<Loc>(), hLabel: List<str>(), scFile: List<str>(), scStart: List<Loc>(), scEnd: List<Loc>(), scLocals: List<List<int>>(),
         imports: util.StrMap.new(), importNodes: List<int>(), c: c, main: -1, members: util.StrMap.new(), memberTypes: List<int>(),
         insts: util.IntMap.new(), instLists: List<List<int>>(), symPos: util.IntMap.new(), lineStarts: List<List<int>>(),
@@ -1533,7 +1537,10 @@ impl Analysis {
         let key = locKey(l);
         let old = self.occs.get(key);
         if old >= 0 {
-            if self.oType[old] == "" { self.oType[old] = self.typeText(t); }
+            if self.oType[old] == "" {
+                self.oType[old] = self.typeText(t);
+                if self.oType[old] != "" { self.oTypeId[old] = t; }
+            }
             if def { self.oDef[old] = true; }
             return;
         }
@@ -1541,8 +1548,40 @@ impl Analysis {
         ref self.oLoc.push(mkLoc(l.file, l.line, l.col));
         ref self.oLen.push(name.len());
         ref self.oEnt.push(e);
-        ref self.oType.push(self.typeText(t));
+        let tt = self.typeText(t);
+        ref self.oType.push(tt);
+        ref self.oTypeId.push(if tt == "" { -1 } else { t });
         ref self.oDef.push(def);
+    }
+
+    // typeDecls adds to out the entities of the declared types (structs,
+    // enums, type declarations) type t is made of, outermost first:
+    // List<Event>? gives List, then Event.
+    fn typeDecls(ref self, int t, ref List<int> out, int depth) {
+        if t < 0 || t >= self.c.ty.kind.len() || depth > 8 { return; }
+        let k = self.c.ty.kind[t];
+        var d = -1;
+        if k == types.T_STRUCT {
+            d = self.c.ty.sDecl[self.c.ty.info[t]];
+        } else if k == types.T_ENUM {
+            d = self.c.ty.eDecl[self.c.ty.info[t]];
+        } else if k == types.T_RANGED || k == types.T_DISTINCT {
+            d = self.c.ty.rDecl[self.c.ty.info[t]];
+        }
+        if d >= 0 && d < self.c.tr.kind.len() {
+            let e = ref self.declEnt(d);
+            if e >= 0 && !out.contains(e) { ref out.push(e); }
+        }
+        if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_PTR {
+            ref self.typeDecls(self.c.ty.elem[t], ref out, depth + 1);
+        } else if k == types.T_STRUCT || k == types.T_ENUM || k == types.T_TUPLE {
+            // type arguments, tuple elements
+            var i = 0;
+            while i < self.c.ty.listLen(t) {
+                ref self.typeDecls(self.c.ty.listAt(t, i), ref out, depth + 1);
+                i += 1;
+            }
+        }
     }
 
     fn addHint(ref self, view Loc at, str label) {
@@ -1577,7 +1616,14 @@ impl Analysis {
         ref self.eMutable.push(false);
         ref self.eStd.push(def.file.startsWith("std/"));
         ref self.eFn.push(-1);
+        ref self.eModule.push("");
         e
+    }
+
+    // setModule records the module that declares d as entity e's.
+    fn setModule(ref self, int e, int d) {
+        let m = self.c.modOf(d);
+        if m >= 0 { self.eModule[e] = "{self.c.mName[m]}"; }
     }
 
     fn nameLoc(ref self, view Loc p, view str name) : Loc {
@@ -1731,6 +1777,7 @@ impl Analysis {
         if have >= 0 { return have; }
         let e = ref self.newEnt(key, k, name, def);
         self.eFn[e] = fd;
+        ref self.setModule(e, fd);
         let p = ref self.nodeLoc(fd);
         let f = ref self.file(p.file);
         if f < 0 {
@@ -1791,6 +1838,7 @@ impl Analysis {
         let have = self.ents.get(key);
         if have >= 0 { return have; }
         let e = ref self.newEnt(key, ECONST, name, def);
+        ref self.setModule(e, cd);
         let p = ref self.nodeLoc(cd);
         let f = ref self.file(p.file);
         if f >= 0 {
@@ -1830,6 +1878,7 @@ impl Analysis {
         if have >= 0 { return have; }
         let e = ref self.newEnt(key, ETYPE, name, def);
         self.eTypeKind[e] = kind;
+        ref self.setModule(e, d);
         let p = ref self.nodeLoc(d);
         let f = ref self.file(p.file);
         if f < 0 {
