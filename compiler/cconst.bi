@@ -112,6 +112,8 @@ fn constEval(ref checker.Checker c, int e) : int {
         return ref c.constStr(sb.str());
     }
     if k == ast.N_PAREN { return constEval(ref c, c.tr.a[e]); }
+    // core.includeStr("path"): the file's text, read when it was checked
+    if k == ast.N_CALL && e < c.nKind.len() && c.nKind[e] == checker.CK_BUILTIN && c.nStr[e] == "core.includeStr" { return c.includeStrs.get(e); }
     if k == ast.N_STRUCTLIT {
         let st = c.nRef[e];
         if st < 0 || c.ty.kind[st] != types.T_STRUCT || c.tr.f[e] == 1 { return -1; }

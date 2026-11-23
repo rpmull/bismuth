@@ -1,0 +1,12 @@
+[0, 1, 3, 3, 5, 7, 9]
+0: sorted and stable true, same true
+1: sorted and stable true, same true
+2: sorted and stable true, same true
+23: sorted and stable true, same true
+24: sorted and stable true, same true
+25: sorted and stable true, same true
+100: sorted and stable true, same true
+1000: sorted and stable true, same true
+5000: sorted and stable true, same true
+sub-slice descending: true, the rest untouched: true
+keys agree with sort: true

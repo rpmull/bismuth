@@ -388,7 +388,7 @@ fn sessionRequest(*Core c, int id, view str kind, ref Reader r) : bool ! SshErro
         ch[0].pxWidth = pw;
         ch[0].pxHeight = ph;
         ch[0].resizes += 1;
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
     }
@@ -396,7 +396,7 @@ fn sessionRequest(*Core c, int id, view str kind, ref Reader r) : bool ! SshErro
         let name = ref r.text()?;
         core.syncLock(c[0].sync);
         ref c[0].chans[id].signals.push(name);
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
     }

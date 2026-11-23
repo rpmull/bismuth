@@ -326,6 +326,13 @@ struct Checker {
     // type counted in check order (the root of a narrowing), the count at
     // each name, and the locals a lambda, defer or slice keeps reading
     util.IntMap useCount = util.IntMap.new();
+    // arguments passed to a view T parameter as a Shared<T> handle: the
+    // argument's node to the handle's deref function instance (argVal
+    // passes the address of the value the handle holds)
+    util.IntMap viewDeref = util.IntMap.new();
+    // core.includeStr calls: the call's node to the constant holding the
+    // file's text
+    util.IntMap includeStrs = util.IntMap.new();
     util.IntMap nameUse = util.IntMap.new();
     util.IntMap useNoMove = util.IntMap.new();
     // ... and evaluation order (#348): the statements being checked, one

@@ -1,0 +1,25 @@
+missing field `name`
+invalid type: integer `5`, expected a string
+invalid type: string "yes", expected a boolean
+invalid type: floating point `1.5`, expected i64
+invalid type: string "3", expected i64
+invalid value: integer `300`, expected u8
+invalid type: null, expected i32
+invalid type: map, expected a sequence
+invalid type: boolean `true`, expected i64
+invalid type: integer `1`, expected a string
+invalid type: string "high", expected f64
+invalid value: integer `-1`, expected u64
+invalid value: string "ab", expected a character
+invalid type: string "q\"uote\nline\u{1}", expected i64
+invalid type: sequence, expected i64
+duplicate field `name`
+invalid type: sequence, expected a map
+ok fits
+unknown field `z`
+unknown variant `Green`
+invalid type: integer `3`, expected string or map
+invalid length 1, expected a tuple of size 2
+invalid length 3, expected fewer elements in array
+as a value: JsonError.Mismatch(0, 0, "invalid type: integer `5`, expected a string") line 0 col 0
+decode: 1:10: expected a string, got a number

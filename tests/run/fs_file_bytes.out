@@ -1,0 +1,5 @@
+size 300011 (5 + 300000 + 3 + 3)
+head head: bytes same true
+tail [7, 38, 69, 0, 255, 0]
+appended, size 300012
+writeBytes on a file open for reading: failed

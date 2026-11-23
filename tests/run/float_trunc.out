@@ -1,0 +1,12 @@
+false true 2
+false true -2
+false true 2
+false true -2
+false true 0
+false true 0
+true true 3
+false true 1000000000000000
+true
+true false
+true true 9 -9
+true

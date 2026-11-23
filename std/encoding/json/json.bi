@@ -40,7 +40,8 @@ struct Member {
 }
 
 // JsonError says what went wrong and where: line and column are 1-based,
-// the column counted in characters.
+// the column counted in characters, and both 0 for an error with no text
+// to point into (fromValue's).
 enum JsonError {
     Syntax(int line, int col, str message),     // not JSON (or not UTF-8)
     Mismatch(int line, int col, str message),   // JSON that doesn't fit the type decoded
@@ -61,11 +62,12 @@ impl JsonError {
         }
     }
 
-    // message is "line:col: what", as compilers print it.
+    // message is "line:col: what", as compilers print it, or only what
+    // when there is no position (fromValue).
     fn message(view self) : str {
         match self {
-            Syntax(l, c, m) => "{l}:{c}: {m}",
-            Mismatch(l, c, m) => "{l}:{c}: {m}",
+            Syntax(l, c, m) => l > 0 ? "{l}:{c}: {m}" : m,
+            Mismatch(l, c, m) => l > 0 ? "{l}:{c}: {m}" : m,
         }
     }
 }
@@ -470,8 +472,17 @@ fn toValue<T>(view T value) : Value {
     parse(encode(value)).or(Value.Null)
 }
 
-// fromValue reads a T out of a Value, as decode reads it from text.
-fn fromValue<T>(view Value v) : T ! JsonError { decode<T>(stringify(v)) }
+// fromValue reads a T out of a Value, as decode reads it from text. A
+// Value that doesn't fit T is a Mismatch worded as Rust's
+// serde_json::from_value words it ("missing field `name`", "invalid type:
+// string \"x\", expected i64"), with line and column 0, as a Value has
+// no text to point into.
+fn fromValue<T>(view Value v) : T ! JsonError unsafe {
+    let text = stringify(v);
+    var r = Reader.raw(core.strData(text), core.strLen(text));
+    ref r.serdeWording();
+    readDocument<T>(ref r)
+}
 
 fn floatToInt(f64 f) : int? {
     // 2^63 is exact as an f64; anything at or past it doesn't fit

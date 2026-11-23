@@ -2,6 +2,14 @@
 
 // pid and hostname come from os_unix.bi / os_windows.bi.
 
+// OS and ARCH are the target the program was built for (bic's --target and
+// --arch), as constants, in the names Rust's std::env::consts and uname
+// use: OS is "linux", "windows" or "macos" (os_linux.bi, os_windows.bi,
+// os_darwin.bi), ARCH "x86_64" or "aarch64" (os_amd64.bi, os_arm64.bi).
+// IS_WINDOWS and IS_UNIX test OS.
+const IS_WINDOWS = OS == "windows";
+const IS_UNIX = OS != "windows";
+
 // args returns the command-line arguments, starting with the program path.
 fn args() : List<str> unsafe {
     let st = core.rtState();
