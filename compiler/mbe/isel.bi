@@ -23,6 +23,7 @@ import mbe.win64;
 import mbe.arm64_isel;
 import mbe.arm64_call;
 import mbe.isel_carry;
+import mbe.slots;
 
 // CarryStep is one flag-setting instruction of a carry chain (see
 // isel_carry.bi): dest = x + y (sub: x - y), plus the carry (borrow) in
@@ -85,6 +86,9 @@ struct FB {
     // (-1 for none); early marks the one emitted with its partner
     List<int> mulPair;
     List<bool> early;
+    // which allocas share a frame slot (slots.share; set after reset, empty
+    // for a slot each)
+    slots.Plan plan;
 }
 
 fn newFB(str os) : FB {
@@ -93,7 +97,7 @@ fn newFB(str os) : FB {
         mf: mir.newMfunc("", false), cur: 0, order: List<int>(), reach: List<bool>(), mblk: List<int>(), vregOf: List<int>(),
         nuses: List<int>(), usersV: List<List<int>>(), usersX: List<List<int>>(), pos: List<int>(), epoch: List<int>(),
         endEp: List<int>(), absorb: List<bool>(), foldLd: List<bool>(), allocas: List<int>(), retBufSlot: -1, retMemArg: mir.NOREG, curPos: 0, err: "",
-        chainOf: List<int>(), chains: List<CarryChain>(), mulPair: List<int>(), early: List<bool>(),
+        chainOf: List<int>(), chains: List<CarryChain>(), mulPair: List<int>(), early: List<bool>(), plan: slots.noPlan(),
     }
 }
 
@@ -124,6 +128,7 @@ fn reset(ref FB fb, view ir.Func f) {
     fb.chains = List<CarryChain>();
     fb.mulPair = util.ints(n, -1);
     fb.early = util.bools(n, false);
+    fb.plan = slots.noPlan();
     let nb = f.numBlocks();
     fb.reach = util.bools(nb, false);
     fb.mblk = util.ints(nb, -1);
@@ -1081,7 +1086,9 @@ fn build(ref FB fb, view ir.Func f) {
             if f.vType[v] == ir.I32X8 { fb.mf.avx = true; }
         }
     }
-    // Allocas get frame slots.
+    // Allocas get frame slots; those the plan puts in one group share one,
+    // made at the group's first alloca.
+    var groupSlot = util.ints(fb.plan.gSize.len(), -1);
     for v in f.bValues[f.entry()] {
         if f.vOp[v] == ir.OP_ALLOCA {
             var size = f.vAuxInt[v];
@@ -1089,7 +1096,13 @@ fn build(ref FB fb, view ir.Func f) {
             if size <= 0 { size = 1; }
             if align <= 0 { align = 1; }
             if align & (align - 1) != 0 { panic("{f.name}: alloca alignment {align} is not a power of two"); }
-            fb.allocas[v] = ref fb.mf.newSlot(size, align);
+            let g = if v < fb.plan.group.len() { fb.plan.group[v] } else { -1 };
+            if g < 0 {
+                fb.allocas[v] = ref fb.mf.newSlot(size, align);
+            } else {
+                if groupSlot[g] < 0 { groupSlot[g] = ref fb.mf.newSlot(fb.plan.gSize[g], fb.plan.gAlign[g]); }
+                fb.allocas[v] = groupSlot[g];
+            }
         }
     }
     // Prologue block (parameter moves) then one block per IR block.
