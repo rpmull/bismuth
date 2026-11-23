@@ -110,13 +110,16 @@ struct Proc {
     int outH   = -1;
     int errH   = -1;
     int inState = 0;            // writes to stdin in flight, and IN_CLOSING, IN_CLOSED
+    int outState = 0;           // reads of stdout in flight, and the same flags
+    int errState = 0;           // reads of stderr in flight, and the same flags
     ExitStatus? status = null;
 }
 
-// Closing stdin waits for the writes in flight: closeIn sets IN_CLOSING,
-// and whoever finds no write left in flight (closeIn, or the last writer)
-// closes it, once (IN_CLOSED), so a write never meets a closed handle or
-// one whose number the OS has given to another file.
+// Closing a pipe waits for the reads or writes in flight on it: closePipe
+// sets IN_CLOSING, and whoever finds none left in flight (closePipe, or
+// the last reader or writer) closes it, once (IN_CLOSED), so a read or
+// write never meets a closed handle or one whose number the OS has given
+// to another file.
 const IN_CLOSING = 1099511627776;   // 1 << 40
 const IN_CLOSED = 2199023255552;    // 1 << 41
 
@@ -179,41 +182,79 @@ impl Child {
     // at once, or when a write another task has in flight ends.
     fn closeStdin(view self) unsafe { closeIn(self.b); }
 
+    // closeStdout closes this side of the child's stdout pipe without
+    // ending the child: what it writes there from then on fails (EPIPE,
+    // or SIGPIPE unless it ignores that, on Linux and macOS;
+    // ERROR_NO_DATA on Windows), which ends most programs that only write
+    // output, as a pipe's reader going away does. A read another task has
+    // in flight finishes first, and the pipe closes when it returns.
+    // Reading stdout afterwards fails with NotPiped.
+    fn closeStdout(view self) unsafe {
+        closePipe(mem.addr(self.b[0].outState), mem.addr(self.b[0].outH));
+    }
+
+    // closeStderr is closeStdout for stderr.
+    fn closeStderr(view self) unsafe {
+        closePipe(mem.addr(self.b[0].errState), mem.addr(self.b[0].errH));
+    }
+
     // readStdout appends at most max bytes to buf, waiting until some
     // arrive, and returns how many: 0 at the end of the output.
     fn readStdout(view self, ref List<u8> buf, int max = 65536) : int ! ProcessError unsafe {
-        readSome(self.b[0].outH, "stdout", ref buf, max)
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].outState), mem.addr(b[0].outH)) { return ProcessError.NotPiped("stdout"); }
+        let r = readSome(b[0].outH, "stdout", ref buf, max);
+        endUse(mem.addr(b[0].outState), mem.addr(b[0].outH));
+        r
     }
 
     fn readStderr(view self, ref List<u8> buf, int max = 65536) : int ! ProcessError unsafe {
-        readSome(self.b[0].errH, "stderr", ref buf, max)
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].errState), mem.addr(b[0].errH)) { return ProcessError.NotPiped("stderr"); }
+        let r = readSome(b[0].errH, "stderr", ref buf, max);
+        endUse(mem.addr(b[0].errState), mem.addr(b[0].errH));
+        r
     }
 
     // pollStdout waits at most timeoutMs milliseconds (negative: as long as
     // it takes) for stdout to have something to read, and reports whether
     // it has: then readStdout returns at once, with bytes or 0 at the end.
     fn pollStdout(view self, int timeoutMs) : bool ! ProcessError unsafe {
-        pollPipe(self.b[0].outH, "stdout", timeoutMs)
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].outState), mem.addr(b[0].outH)) { return ProcessError.NotPiped("stdout"); }
+        let r = pollPipe(b[0].outH, "stdout", timeoutMs);
+        endUse(mem.addr(b[0].outState), mem.addr(b[0].outH));
+        r
     }
 
     fn pollStderr(view self, int timeoutMs) : bool ! ProcessError unsafe {
-        pollPipe(self.b[0].errH, "stderr", timeoutMs)
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].errState), mem.addr(b[0].errH)) { return ProcessError.NotPiped("stderr"); }
+        let r = pollPipe(b[0].errH, "stderr", timeoutMs);
+        endUse(mem.addr(b[0].errState), mem.addr(b[0].errH));
+        r
     }
 
     // readStdoutText reads stdout to its end. With stderr piped too, a
     // child that fills the stderr pipe waits for it to be read: use output
     // to read both.
     fn readStdoutText(view self) : str ! ProcessError unsafe {
-        let s = readToEnd(self.b[0].outH, "stdout")?;
-        sysClose(self.b[0].outH);
-        self.b[0].outH = -1;
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].outState), mem.addr(b[0].outH)) { return ProcessError.NotPiped("stdout"); }
+        let r = readToEnd(b[0].outH, "stdout");
+        endUse(mem.addr(b[0].outState), mem.addr(b[0].outH));
+        let s = r?;
+        self.closeStdout();
         s
     }
 
     fn readStderrText(view self) : str ! ProcessError unsafe {
-        let s = readToEnd(self.b[0].errH, "stderr")?;
-        sysClose(self.b[0].errH);
-        self.b[0].errH = -1;
+        let b = self.b;
+        if !beginUse(mem.addr(b[0].errState), mem.addr(b[0].errH)) { return ProcessError.NotPiped("stderr"); }
+        let r = readToEnd(b[0].errH, "stderr");
+        endUse(mem.addr(b[0].errState), mem.addr(b[0].errH));
+        let s = r?;
+        self.closeStderr();
         s
     }
 
@@ -284,36 +325,44 @@ impl Child {
 }
 
 // closeIn closes stdin now, or has the last write in flight close it.
-fn closeIn(*Proc p) unsafe {
+fn closeIn(*Proc p) unsafe { closePipe(mem.addr(p[0].inState), mem.addr(p[0].inH)); }
+
+fn beginWrite(*Proc p) : bool unsafe { beginUse(mem.addr(p[0].inState), mem.addr(p[0].inH)) }
+
+fn endWrite(*Proc p) unsafe { endUse(mem.addr(p[0].inState), mem.addr(p[0].inH)); }
+
+// closePipe closes the pipe handle at h now, or has the last read or
+// write in flight on it close it; state counts those and holds the flags.
+fn closePipe(*int state, *int h) unsafe {
     loop {
-        let s = core.atomicLoad(mem.addr(p[0].inState));
+        let s = core.atomicLoad(state);
         if (s & IN_CLOSING) != 0 { break; }
-        if core.atomicCas(mem.addr(p[0].inState), s, s | IN_CLOSING) { break; }
+        if core.atomicCas(state, s, s | IN_CLOSING) { break; }
     }
-    finishClose(p);
+    finishClose(state, h);
 }
 
-// finishClose closes stdin if closing was asked for and no write is in
-// flight, unless that was done already.
-fn finishClose(*Proc p) unsafe {
-    if core.atomicCas(mem.addr(p[0].inState), IN_CLOSING, IN_CLOSING | IN_CLOSED) {
-        sysClose(p[0].inH);
-        p[0].inH = -1;
+// finishClose closes the pipe if closing was asked for and nothing is in
+// flight on it, unless that was done already.
+fn finishClose(*int state, *int h) unsafe {
+    if core.atomicCas(state, IN_CLOSING, IN_CLOSING | IN_CLOSED) {
+        sysClose(h[0]);
+        h[0] = -1;
     }
 }
 
-// beginWrite counts a write to stdin in flight, or returns false once
-// stdin is being closed. Each true is matched by an endWrite.
-fn beginWrite(*Proc p) : bool unsafe {
-    let old = core.atomicAdd(mem.addr(p[0].inState), 1);
+// beginUse counts a read or write in flight on a pipe, or returns false
+// once the pipe is being closed. Each true is matched by an endUse.
+fn beginUse(*int state, *int h) : bool unsafe {
+    let old = core.atomicAdd(state, 1);
     if (old & IN_CLOSING) == 0 { return true; }
-    endWrite(p);
+    endUse(state, h);
     false
 }
 
-fn endWrite(*Proc p) unsafe {
-    let old = core.atomicAdd(mem.addr(p[0].inState), -1);
-    if old == IN_CLOSING + 1 { finishClose(p); }
+fn endUse(*int state, *int h) unsafe {
+    let old = core.atomicAdd(state, -1);
+    if old == IN_CLOSING + 1 { finishClose(state, h); }
 }
 
 fn writeIn(*Proc p, *u8 d, int n) : void ! ProcessError unsafe {
