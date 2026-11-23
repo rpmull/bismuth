@@ -295,7 +295,32 @@ values copies and zeroes its vector registers with VEX forms (whole ymm
 registers) and runs `vzeroupper` before its calls and returns, so SSE
 code after it pays no transition. Registers are assigned by
 iterated register coalescing (George & Appel) with loop-depth-weighted
-spill costs. The ELF writer emits a
+spill costs.
+
+Stack slots are shared (`mbe/slots.bi`, at `-O2`, `-O3` and `-Os`, for
+both architectures): lowering gives every local and temporary its own
+`Alloca`, and allocas whose contents are never needed at the same time
+get one frame slot, as LLVM's StackColoring does. The IR has no lifetime
+markers, so a slot holds a value where some path from the entry has
+written it and some path onward reads it before overwriting all of it (a
+`Memcpy`, `Memset` or run of stores that covers the slot before any read);
+a slot written where another holds a value, or an instruction that reads
+one and writes the other, makes the two interfere, and the slots are
+coloured greedily, largest first. Only slots whose address stays
+analysable take part: loaded from, stored to, compared, a memory
+operation's operand, or passed to a nocapture parameter of a defined
+function (recomputed over the final IR, optimistically through call-graph
+cycles), which counts as a read and a write at the call. A slot whose
+address is stored, passed to C, an indirect call or a capturing
+parameter, merged by a phi or returned keeps its own space; so does every
+slot of a function that calls `setjmp`, and with `-g` the slots of named
+variables. Tasks are stackful, so an `await` is an ordinary call. This
+took `quic.newCore`'s frame from 53.7 KB to 20.9 KB and `ssh.onKexEcdh`'s
+from 44.2 KB to 11.3 KB; what remains is mostly a temporary and the
+variable it is copied into, live together at the copy, and structs built
+field by field in a loop, whose padding no store covers.
+
+The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,
 RELRO) and a symbol table for profilers. Calls between Bismuth functions
 follow the SysV x86-64 ABI on every OS, including struct-by-value C calls
@@ -591,7 +616,9 @@ program out of 50 ms at `-O0`. Aligning loop headers to 16 bytes at
 never loaded at run time, so it costs only file size and compile time,
 and it doesn't change the code: without `-g` executables are byte for
 byte what they were, and with it only the debug sections (and frame
-pointers, which `-g` asks for anyway) are added.
+pointers, which `-g` asks for anyway) are added, and named variables
+left in memory keep stack slots of their own (see the backend's slot
+sharing).
 
 | target | format | where |
 |---|---|---|
@@ -622,7 +649,8 @@ glue (drop, copy, format) is marked artificial. Variables and parameters
 and locations:
 
 - a variable left in a stack slot is there for the whole function
-  (`DW_OP_breg7 RSP+n`, `S_REGREL32`);
+  (`DW_OP_breg7 RSP+n`, `S_REGREL32`); with `-g` that slot is not shared
+  with other allocas;
 - a variable mem2reg promoted to SSA values is followed through register
   allocation: mem2reg records the values it is assigned
   (`ir.Func.DbgVals`), the allocator says which register or spill slot

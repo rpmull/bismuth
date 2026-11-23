@@ -34,6 +34,7 @@ import mbe.emit;
 import mbe.backend;
 import mbe.debug;
 import mbe.debugvars;
+import mbe.slots;
 import mbe.arm64_mir as am;
 import mbe.arm64_isel as ai;
 import mbe.arm64_simd;
@@ -893,8 +894,11 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
     var extStart = List<int>();
     var extEnd = List<int>();
     var dfs = List<debug.FnDebug>();
+    let share = backend.shareSlots(opts);
+    let nc = if share { slots.noCapture(m) } else { slots.noNoCapture() };
     for fi in defined {
         isel.reset(ref ms.fb, m.funcs[fi]);
+        if share { ms.fb.plan = slots.share(m.funcs[fi], nc, opts.debugInfo); }
         ms.fb.err = "";
         isel.build(ref ms.fb, m.funcs[fi]);
         if ms.fb.err != "" {
