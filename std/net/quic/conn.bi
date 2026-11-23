@@ -83,7 +83,7 @@ struct Options {
     int datagramSendBuffer = 1048576;  // bytes of datagrams queued to send before the oldest are dropped
     bool mtuDiscovery = true;          // probe for 1452-byte datagrams once connected
     Duration initialRtt = 333.ms;      // the RTT assumed until the first sample (RFC 9002 6.2.2)
-    Shared<ControllerFactory>? congestion = null;   // makes each connection's congestion controller; null: NewReno
+    fn(time.Instant, int) : Shared<Controller> congestion = newReno;   // makes each connection's congestion controller (now, mtu)
 }
 
 // Core is the state of one connection.
@@ -224,8 +224,8 @@ struct Core {
 fn newCore(bool server, Options opts, view net.Addr peer, List<u8> scid, List<u8> dcid, List<u8> odcid, view List<u8> resetKey, int now) : Core {
     var spaces = List<Space>();
     for l in 0..3 { ref spaces.push(Space.new(l)); }
-    let f = opts.congestion;
-    let cc = f != null ? f.build(time.Instant { nanos: now }, 1200) : newReno(1200);
+    let build = opts.congestion;
+    let cc = build(time.Instant { nanos: now }, 1200);
     var c = Core {
         server: server, opts: opts, scid: scid, dcid: dcid, odcid: odcid, resetKey: resetKey, peerAddr: peer, spaces: spaces, cc: cc,
     };

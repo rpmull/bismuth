@@ -78,14 +78,11 @@ struct Fixed : quic.Controller {
     fn pacingRate(view self) : int { self.rate }
 }
 
-struct FixedFactory : quic.ControllerFactory {
-    int bytes;
-    int rate = 0;
-
-    fn build(view self, time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: self.bytes, rate: self.rate } }
-}
-
-fn fixed(int bytes, int rate) : quic.Options { quic.Options { congestion: new FixedFactory { bytes: bytes, rate: rate } } }
+// Options.congestion makes each connection's controller: a 40000-byte
+// window, or a 10 MB one paced at 1 MB or 1000 bytes a second.
+fn window40k(time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 40000 } }
+fn paced1mb(time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 10000000, rate: 1000000 } }
+fn paced1kb(time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 10000000, rate: 1000 } }
 
 // serveEcho accepts one connection and echoes its streams and datagrams.
 async fn serveEcho(quic.Endpoint ep) : void ! quic.QuicError {
@@ -183,9 +180,9 @@ fn main() : void ! quic.QuicError unsafe {
     let r1 = await s1;
 
     print("== a controller of its own");
-    let ep2 = quic.listen("127.0.0.1:0", { tls: scfg, transport: fixed(40000, 0) })?;
+    let ep2 = quic.listen("127.0.0.1:0", { tls: scfg, transport: { congestion: window40k } })?;
     let s2 = spawn serveEcho(ep2);
-    let c2 = await quic.connect("127.0.0.1:{ep2.port()}", { tls: ctls, transport: fixed(40000, 0) })?;
+    let c2 = await quic.connect("127.0.0.1:{ep2.port()}", { tls: ctls, transport: { congestion: window40k } })?;
     let back2 = await echo(c2, data)?;
     let st2 = c2.stats();
     print("1 MB echoed intact: {tls.sameBytes(back2, data)}, window {st2.cwnd}");
@@ -204,7 +201,7 @@ fn main() : void ! quic.QuicError unsafe {
     let r2 = await s2;
 
     print("== losses reach the controller");
-    let ep3 = quic.listen("127.0.0.1:0", { tls: scfg, transport: fixed(40000, 0) })?;
+    let ep3 = quic.listen("127.0.0.1:0", { tls: scfg, transport: { congestion: window40k } })?;
     let s3 = spawn serveEcho(ep3);
     let rsock = match net.udpBind("127.0.0.1:0") {
         Ok(s) => s,
@@ -212,7 +209,7 @@ fn main() : void ! quic.QuicError unsafe {
     };
     let rport = rsock.port();
     let rl = spawn relay(rsock, ep3.port());
-    let c3 = await quic.connect("127.0.0.1:{rport}", { tls: ctls, transport: fixed(40000, 0) })?;
+    let c3 = await quic.connect("127.0.0.1:{rport}", { tls: ctls, transport: { congestion: window40k } })?;
     let back3 = await echo(c3, data)?;
     print("1 MB echoed intact through the relay: {tls.sameBytes(back3, data)}");
     c3.withController(cc => {
@@ -226,9 +223,9 @@ fn main() : void ! quic.QuicError unsafe {
     rl.cancel();
 
     print("== the controller's pacing rate");
-    let ep4 = quic.listen("127.0.0.1:0", { tls: scfg, transport: fixed(10000000, 1000000) })?;
+    let ep4 = quic.listen("127.0.0.1:0", { tls: scfg, transport: { congestion: paced1mb } })?;
     let s4 = spawn serveEcho(ep4);
-    let c4 = await quic.connect("127.0.0.1:{ep4.port()}", { tls: ctls, transport: fixed(10000000, 1000000) })?;
+    let c4 = await quic.connect("127.0.0.1:{ep4.port()}", { tls: ctls, transport: { congestion: paced1mb } })?;
     let small = pattern(300000, 4);
     let t0 = core.nowNanos();
     let back4 = await echo(c4, small)?;
@@ -248,7 +245,7 @@ fn main() : void ! quic.QuicError unsafe {
     print("== the datagram send queue, in bytes");
     let ep5 = quic.listen("127.0.0.1:0", { tls: scfg })?;
     let s5 = spawn serveEcho(ep5);
-    var o5 = fixed(10000000, 1000);
+    var o5 = quic.Options { congestion: paced1kb };
     o5.datagramSendBuffer = 4000;
     let c5 = await quic.connect("127.0.0.1:{ep5.port()}", { tls: ctls, transport: o5 })?;
     // at 1000 bytes a second nothing goes for a second: the queue keeps the newest

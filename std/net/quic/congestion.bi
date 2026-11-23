@@ -1,24 +1,25 @@
 // Congestion control as a plug-in, the way quinn's Controller is: a
 // connection tells its Controller of every packet sent, acknowledged and
 // lost, and asks it how many bytes may be in flight (window) and how fast
-// to send them (pacingRate). NewReno (RFC 9002 7) is the default; a
-// ControllerFactory in Options.congestion makes one for each connection
-// instead.
+// to send them (pacingRate). NewReno (RFC 9002 7) is the default;
+// Options.congestion, a function, makes each connection's controller
+// instead:
 //
 //   struct Fixed : quic.Controller {
 //       int bytes;
 //       fn onCongestionEvent(ref self, time.Instant now, time.Instant sent, bool persistent, int lostBytes) { }
 //       fn window(view self) : int { self.bytes }
 //   }
-//   struct FixedFactory : quic.ControllerFactory {
-//       fn build(view self, time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 64 * mtu } }
-//   }
-//   let opts = quic.Options { congestion: new FixedFactory {} };
+//   fn newFixed(time.Instant now, int mtu) : Shared<quic.Controller> { new Fixed { bytes: 64 * mtu } }
+//   let opts = quic.Options { congestion: newFixed };
 //
-// A controller's methods run under its connection's lock, on whichever
-// task is sending or receiving at the time: they must not wait, and they
-// must not call the connection. Read one from outside with
-// Connection.withController.
+// Options holds a function rather than an object, so an Options (and the
+// configs and servers holding one) can go to other tasks; a controller
+// is tuned for its connection after it is made, with
+// Connection.withController, which reads or changes it under the
+// connection's lock. A controller's methods run under that lock, on
+// whichever task is sending or receiving at the time: they must not wait,
+// and they must not call the connection.
 
 // Rtt is a connection's round-trip time estimate (RFC 9002 5). Before
 // the first sample, smoothed is Options.initialRtt, variance half that,
@@ -77,14 +78,6 @@ struct Controller {
     virtual fn pacingRate(view self) : int { 0 }
 }
 
-// ControllerFactory makes each connection's Controller (Options.congestion).
-// One factory serves every connection of the endpoints it is given to,
-// from their tasks: build reads it, never changes it.
-struct ControllerFactory {
-    // build makes a connection's controller at now, for datagrams of mtu bytes.
-    virtual fn build(view self, time.Instant now, int mtu) : Shared<Controller>;
-}
-
 // NewReno is RFC 9002's congestion controller, the default: slow start
 // to the first loss, then a window grown by one datagram per window
 // acknowledged, halved once per round trip with losses and brought down
@@ -126,14 +119,10 @@ struct NewReno : Controller {
     fn window(view self) : int { self.cwnd }
 }
 
-// NewRenoFactory makes NewReno controllers.
-struct NewRenoFactory : ControllerFactory {
-    fn build(view self, time.Instant now, int mtu) : Shared<Controller> { newReno(mtu) }
-}
-
-// newReno is a NewReno controller for datagrams of mtu bytes, its window
-// starting at RFC 9002's ten datagrams (at most 14720 bytes, at least two).
-fn newReno(int mtu) : Shared<Controller> { new NewReno { mtu: mtu, cwnd: initialWindow(mtu) } }
+// newReno makes a NewReno controller (Options.congestion's default) for
+// datagrams of mtu bytes, its window starting at RFC 9002's ten datagrams
+// (at most 14720 bytes, at least two).
+fn newReno(time.Instant now, int mtu) : Shared<Controller> { new NewReno { mtu: mtu, cwnd: initialWindow(mtu) } }
 
 fn initialWindow(int mds) : int { min(10 * mds, max(14720, 2 * mds)) }
 
