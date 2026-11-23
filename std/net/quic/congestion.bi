@@ -54,7 +54,10 @@ struct Controller {
     // acknowledged by an ACK received at now. The packets one ACK frame
     // acknowledges come oldest first, in ascending packet number across
     // all its ranges (as quinn's). inFlight is the bytes in flight before
-    // it was taken off; appLimited: the sender last ran out of data while
+    // it was taken off, which can be above the window: a probe timeout's
+    // probes go whatever the window (RFC 9002 7.5), and a window that
+    // shrank leaves what was sent before in flight; appLimited: the
+    // sender last ran out of data while
     // the window and the pacer had room (as quinn's). rtt is the estimate
     // before this ACK's sample, which comes after the onAck calls of its
     // packets.

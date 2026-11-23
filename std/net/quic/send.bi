@@ -430,6 +430,10 @@ impl Core {
         self.packetsSent += 1;
         if level == LEVEL_APP { self.phasePackets += 1; }
         if ae {
+            // RFC 9002 7: only a probe timeout's probes (7.5) may take
+            // bytes in flight past the window; count any other packet
+            // that does, which would be a sending bug
+            if sp[0].probes == 0 && self.inFlight + size > self.cwnd { self.sentPastWindow += 1; }
             self.inFlight += size;
             if !probe { ref self.cc.onSent(time.Instant { nanos: now }, size, pn); }
             if level == LEVEL_APP { self.paceTokens -= size; }

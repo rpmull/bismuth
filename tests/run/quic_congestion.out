@@ -5,7 +5,7 @@ NewReno: true, window at least two datagrams: true
 1 MB echoed intact: true, window 40000
 sends reported: true, acknowledgements: true, ACK frames: true
 acknowledged at most what was sent, MTU probes aside: true, each after it was sent: true
-in flight never past the window: true
+nothing sent past the window but probe timeout probes: true
 MTU updates agree with the path: true
 each MTU update followed by its probe's onAck: true
 one frame's packets oldest first: 0 sent times going backward, frames of several packets: true
