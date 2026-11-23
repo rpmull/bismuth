@@ -9,16 +9,17 @@
 fn listen(str addr, ServerConfig cfg) : Endpoint ! QuicError unsafe {
     let o = cfg.tls.options();
     if o.alpn.len() == 0 { return QuicError.Tls("a QUIC server needs ALPN protocols (ServerOptions.alpn)"); }
-    Endpoint { b: newEndpoint(addr, cfg)? }
+    Endpoint { b: newEndpoint(addr, cfg, cfg.socket)? }
 }
 
 // endpoint opens a client endpoint (":0": any free port), which can make
 // many connections from one socket.
-fn endpoint(str addr = ":0") : Endpoint ! QuicError unsafe { Endpoint { b: newEndpoint(addr, null)? } }
+fn endpoint(str addr = ":0", SocketOptions socket = {}) : Endpoint ! QuicError unsafe { Endpoint { b: newEndpoint(addr, null, socket)? } }
 
-// connect opens a connection to "host:port" from an endpoint of its own.
+// connect opens a connection to "host:port" from an endpoint of its own
+// (its socket sized by cfg.socket).
 async fn connect(str addr, ClientConfig cfg = {}) : Connection ! QuicError unsafe {
-    let ep = newEndpoint(":0", null)?;
+    let ep = newEndpoint(":0", null, cfg.socket)?;
     let r = await connectOn(ep, addr, cfg);
     // the connection holds the endpoint now
     epRelease(ep);
@@ -65,6 +66,24 @@ struct Endpoint {
     fn localAddr(view self) : net.Addr ! QuicError unsafe {
         match self.b[0].sock.localAddr() {
             Ok(a) => a,
+            Err(e) => fromNet(e),
+        }
+    }
+
+    // recvBufferSize and sendBufferSize are the UDP socket's kernel
+    // buffers as the system granted them (SocketOptions asks; Linux caps
+    // the request at net.core.rmem_max and wmem_max and reports twice what
+    // it set aside, counting its bookkeeping).
+    fn recvBufferSize(view self) : int ! QuicError unsafe {
+        match self.b[0].sock.recvBufferSize() {
+            Ok(n) => n,
+            Err(e) => fromNet(e),
+        }
+    }
+
+    fn sendBufferSize(view self) : int ! QuicError unsafe {
+        match self.b[0].sock.sendBufferSize() {
+            Ok(n) => n,
             Err(e) => fromNet(e),
         }
     }
@@ -381,7 +400,9 @@ struct Connection {
     // (Options.congestion), under the connection's lock: what f reads or
     // changes is consistent, as long as f neither waits nor calls the
     // connection. `as` gives a controller of your own type back. The
-    // window and pacing rate it leaves take effect at once.
+    // window and pacing rate it leaves take effect at once: the
+    // connection takes them again, restarts the pacer's wait and sends
+    // what they allow. readController is the one for reading.
     fn withController(view self, fn(Shared<Controller>) f) unsafe {
         let c = self.c;
         lock(c);
@@ -390,6 +411,24 @@ struct Connection {
         c[0].core.paceAt = 0;
         unlock(c);
         transmit(c);
+    }
+
+    // readController calls f with a view of the connection's congestion
+    // controller when it is a T (quic.Controller: any), under the
+    // connection's lock, and is false when it is not; f must neither wait
+    // nor call the connection. It only reads, as quinn's
+    // congestion_state(): the window and pacing rate are not taken again,
+    // the pacer is left alone and nothing is sent.
+    //
+    //   let ok = c.readController((view Flow f) => print("window {f.bytes}"));
+    fn readController<T: Controller>(view self, fn(view T) f) : bool unsafe {
+        let c = self.c;
+        lock(c);
+        let cc = c[0].core.cc as T;
+        let found = cc != null;
+        if cc != null { f(cc); }
+        unlock(c);
+        found
     }
 
     // keyUpdate moves the connection to new packet protection keys (RFC
