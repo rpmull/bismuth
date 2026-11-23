@@ -1376,9 +1376,13 @@ holds (`bench/alloc_crossthread.bi` shows it). A page given back stays
 committed for 100 to 200 ms, so a page freed and soon taken again costs
 no system call or page faults; then it goes back to the system
 (`madvise(MADV_DONTNEED)`, Windows' `MEM_DECOMMIT`, committed again when
-next used). A heap keeps at most 8 MiB of such pages, past which a page
-goes back at once, and a cached huge block that no allocation takes for a
-second is unmapped.
+next used). That reserve is for threads at work: a heap keeps at most
+4 MiB of such pages, past which a page goes back at once, and a thread
+that has waited 100 ms (a worker with nothing to run, in the poller or
+not, a thread waiting on a task, a `parallel for` worker between jobs)
+gives them all back, as does a thread that ends.
+`BismuthAllocator.dirtyBytes()` says how much the heaps keep so. A cached
+huge block that no allocation takes for a second is unmapped.
 
 Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
 `bench/alloc.bi` (eight threads; strings and lists; every sixteenth
