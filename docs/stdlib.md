@@ -2893,11 +2893,13 @@ as RFC 5952 text), opaque hosts of non-special URLs, or the empty host of
 `file:///`; `hostKind()` says which. A domain with non-ASCII characters
 goes through UTS #46 (the IDNA mapping table of Unicode 17.0.0, in
 `idna_table.bi`: case folding, compatibility forms, ignored and
-disallowed code points) and Punycode into `xn--` labels;
+disallowed code points), NFC (with `std.text.unicode`, so `"cafe\u{301}"`
+and `"caf\u{e9}"` are both `xn--caf-dma`; a domain with nothing past
+U+02FF is not touched) and Punycode into `xn--` labels; an `xn--` label
+beside non-ASCII ones must decode to valid code points in NFC.
 `domainToAscii` and `domainToUnicode` do that on their own, and
-`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the NFC
-normalization of the mapped domain (input already in NFC, which is
-nearly all of it, is unaffected) and the bidi rule of RFC 5893.
+`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the bidi rule
+of RFC 5893.
 
 The setters (`setProtocol`, `setHost`, `setPort`, `setPathname`,
 `setSearch`, `setHash`, ...) run the parser from the state for their
@@ -2915,7 +2917,7 @@ and `percentEncode(s, set)` encodes with any of the standard's sets
 
 The tests run every case of the web-platform-tests `urltestdata.json`
 (904) and `setters_tests.json` (284), and the `toascii.json` cases that
-need neither NFC nor the bidi rule (77 of 87). `std.net.http` keeps its
+don't need the bidi rule (85 of 87). `std.net.http` keeps its
 own small `Url` for requests.
 
 ## Processes
