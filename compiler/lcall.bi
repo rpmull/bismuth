@@ -1740,8 +1740,17 @@ fn bitOp(ref lower.Lower L, int call, view str b) : lower.Lval {
 }
 
 // simdType is the vector type of SIMD struct type t (u32x4: I32X4, u32x8:
-// I32X8).
-fn simdType(ref lower.Lower L, int t) : int { if L.c.ty.structFields(t).len() == 8 { ir.I32X8 } else { ir.I32X4 } }
+// I32X8, f32x4: F32X4, f64x2: F64X2).
+fn simdType(ref lower.Lower L, int t) : int {
+    let fs = L.c.ty.structFields(t);
+    if fs.len() == 8 { return ir.I32X8; }
+    if fs.len() == 2 { return ir.F64X2; }
+    if L.c.ty.fType[fs[0]] == types.K_F32 { return ir.F32X4; }
+    ir.I32X4
+}
+
+// simdLaneBytes is the size of one lane of vector type vt.
+fn simdLaneBytes(int vt) : int { if ir.elemType(vt) == ir.F64 { 8 } else { 4 } }
 
 // simdVal is the vector value of SIMD struct argument i of call: the
 // struct's fields, loaded one by one (so SROA still splits the struct) and
@@ -1753,10 +1762,12 @@ fn simdVal(ref lower.Lower L, int call, int i) : int {
     let vt = simdType(ref L, L.c.finalType(x));
     let r = lexpr.expr(ref L, x);
     var ls = List<int>();
+    let et = ir.elemType(vt);
+    let lb = simdLaneBytes(vt);
     var k = 0;
     while k < ir.lanes(vt) {
-        let p = ref L.ptrAdd(r.v, 4 * k);
-        ref ls.push(ref L.load(ir.I32, p));
+        let p = ref L.ptrAdd(r.v, lb * k);
+        ref ls.push(ref L.load(et, p));
         k += 1;
     }
     ref L.emit(ir.OP_VBUILD, vt, ls)
@@ -1766,11 +1777,14 @@ fn simdVal(ref lower.Lower L, int call, int i) : int {
 fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     let t = L.c.tyOf(call);
     let tmp = ref L.allocaT(t);
+    let vt = simdType(ref L, t);
+    let et = ir.elemType(vt);
+    let lb = simdLaneBytes(vt);
     var k = 0;
-    while k < ir.lanes(simdType(ref L, t)) {
-        let e = ref L.emit1(ir.OP_VEXTRACT, ir.I32, x);
+    while k < ir.lanes(vt) {
+        let e = ref L.emit1(ir.OP_VEXTRACT, et, x);
         ref L.setAux(e, k);
-        let p = ref L.ptrAdd(tmp, 4 * k);
+        let p = ref L.ptrAdd(tmp, lb * k);
         ref L.store(p, e);
         k += 1;
     }
@@ -1826,7 +1840,25 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         ref L.store(p, w);
         return none();
     }
+    if b == "core.simdFSplat" {
+        let s = fa(ref L, call, 0);
+        let vt = simdType(ref L, L.c.tyOf(call));
+        return simdOut(ref L, call, ref L.emit1(ir.OP_VSPLAT, vt, s));
+    }
     let x = simdVal(ref L, call, 0);
+    if b.startsWith("core.simdF") {
+        // lane-wise IEEE float operations: the IR's own float ops on the
+        // F32X4/F64X2 vector, which every backend lowers lane for lane
+        let vt = L.m.funcs[L.fs.fi].vType[x];
+        if b == "core.simdFSqrt" { return simdOut(ref L, call, ref L.emit1(ir.OP_FSQRT, vt, x)); }
+        if b == "core.simdFAbs" { return simdOut(ref L, call, ref L.emit1(ir.OP_FABS, vt, x)); }
+        if b == "core.simdFNeg" { return simdOut(ref L, call, ref L.emit1(ir.OP_FNEG, vt, x)); }
+        let y = simdVal(ref L, call, 1);
+        let op = if b == "core.simdFAdd" { ir.OP_FADD } else if b == "core.simdFSub" { ir.OP_FSUB }
+            else if b == "core.simdFMul" { ir.OP_FMUL } else if b == "core.simdFDiv" { ir.OP_FDIV }
+            else if b == "core.simdFMin" { ir.OP_FMIN } else { ir.OP_FMAX };
+        return simdOut(ref L, call, ref L.emit2(op, vt, x, y));
+    }
     // a cast keeps the bits: the vector goes to a struct of the new type
     if b == "core.simdCast" { return simdOut(ref L, call, x); }
     let vt = L.m.funcs[L.fs.fi].vType[x];

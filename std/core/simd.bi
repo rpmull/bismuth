@@ -1127,3 +1127,102 @@ impl i32x8 {
         ref b.write(")");
     }
 }
+
+// ---------------------------------------------------------------- float lanes
+//
+// f32x4: four f32 lanes in one SIMD register (SSE on x86-64, NEON on
+// arm64), and f64x2 two f64 lanes. Every operation is the scalar IEEE
+// operation lane by lane, computed exactly as the scalar code would (no
+// fused multiply-add), so a loop rewritten with them gives the same bits:
+//
+//   // column c of a * b for 4x4 column-major matrices, as glm computes it
+//   let r = a0 * f32x4.splat(b.x) + a1 * f32x4.splat(b.y)
+//         + a2 * f32x4.splat(b.z) + a3 * f32x4.splat(b.w);
+//
+// The methods are the core.simdF* intrinsics; load and store take any
+// alignment.
+
+struct f32x4 {
+    f32 x;
+    f32 y;
+    f32 z;
+    f32 w;
+}
+
+impl f32x4 {
+    fn new(f32 x, f32 y, f32 z, f32 w) : f32x4 { f32x4 { x: x, y: y, z: z, w: w } }
+    @inline
+    fn splat(f32 s) : f32x4 { core.simdFSplat<f32x4>(s) }
+    fn zero() : f32x4 { core.simdFSplat<f32x4>(0.0) }
+
+    // load reads 16 bytes at p as four f32s; store writes them back.
+    unsafe fn load(*u8 p) : f32x4 { core.simdLoad<f32x4>(p) }
+    unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    @inline
+    fn opAdd(self, f32x4 o) : f32x4 { core.simdFAdd(self, o) }
+    @inline
+    fn opSub(self, f32x4 o) : f32x4 { core.simdFSub(self, o) }
+    @inline
+    fn opMul(self, f32x4 o) : f32x4 { core.simdFMul(self, o) }
+    @inline
+    fn opMul(self, f32 s) : f32x4 { core.simdFMul(self, core.simdFSplat<f32x4>(s)) }
+    @inline
+    fn opDiv(self, f32x4 o) : f32x4 { core.simdFDiv(self, o) }
+    @inline
+    fn opDiv(self, f32 s) : f32x4 { core.simdFDiv(self, core.simdFSplat<f32x4>(s)) }
+    @inline
+    fn opNeg(self) : f32x4 { core.simdFNeg(self) }
+
+    // min and max lane by lane, as the scalar min and max: where o's lane
+    // is NaN the result is self's.
+    fn min(self, f32x4 o) : f32x4 { core.simdFMin(self, o) }
+    fn max(self, f32x4 o) : f32x4 { core.simdFMax(self, o) }
+    fn sqrt(self) : f32x4 { core.simdFSqrt(self) }
+    fn abs(self) : f32x4 { core.simdFAbs(self) }
+
+    // sum is ((x + y) + z) + w; dot the sum of the lane products.
+    fn sum(self) : f32 { self.x + self.y + self.z + self.w }
+    fn dot(self, f32x4 o) : f32 { core.simdFMul(self, o).sum() }
+
+    fn fromVec4(vec4 v) : f32x4 { f32x4 { x: v.x, y: v.y, z: v.z, w: v.w } }
+    fn toVec4(self) : vec4 { vec4 { x: self.x, y: self.y, z: self.z, w: self.w } }
+}
+
+struct f64x2 {
+    f64 x;
+    f64 y;
+}
+
+impl f64x2 {
+    fn new(f64 x, f64 y) : f64x2 { f64x2 { x: x, y: y } }
+    @inline
+    fn splat(f64 s) : f64x2 { core.simdFSplat<f64x2>(s) }
+    fn zero() : f64x2 { core.simdFSplat<f64x2>(0.0) }
+
+    unsafe fn load(*u8 p) : f64x2 { core.simdLoad<f64x2>(p) }
+    unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    @inline
+    fn opAdd(self, f64x2 o) : f64x2 { core.simdFAdd(self, o) }
+    @inline
+    fn opSub(self, f64x2 o) : f64x2 { core.simdFSub(self, o) }
+    @inline
+    fn opMul(self, f64x2 o) : f64x2 { core.simdFMul(self, o) }
+    @inline
+    fn opMul(self, f64 s) : f64x2 { core.simdFMul(self, core.simdFSplat<f64x2>(s)) }
+    @inline
+    fn opDiv(self, f64x2 o) : f64x2 { core.simdFDiv(self, o) }
+    @inline
+    fn opDiv(self, f64 s) : f64x2 { core.simdFDiv(self, core.simdFSplat<f64x2>(s)) }
+    @inline
+    fn opNeg(self) : f64x2 { core.simdFNeg(self) }
+
+    fn min(self, f64x2 o) : f64x2 { core.simdFMin(self, o) }
+    fn max(self, f64x2 o) : f64x2 { core.simdFMax(self, o) }
+    fn sqrt(self) : f64x2 { core.simdFSqrt(self) }
+    fn abs(self) : f64x2 { core.simdFAbs(self) }
+
+    fn sum(self) : f64 { self.x + self.y }
+    fn dot(self, f64x2 o) : f64 { core.simdFMul(self, o).sum() }
+}

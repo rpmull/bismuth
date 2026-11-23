@@ -8,7 +8,8 @@ import mopt.opt;
 import mopt.cfg;
 
 // promotable reports whether alloca a is only loaded and stored as a
-// whole scalar of one type, and returns that type (-1 if not).
+// whole value of one type (a scalar, or a vector filling the slot), and
+// returns that type (-1 if not).
 fn promotable(view ir.Func f, int a, view analysis.UseInfo u) : int {
     if u.controlCount(a) > 0 { return -1; }
     var t = ir.VOID;
@@ -22,7 +23,6 @@ fn promotable(view ir.Func f, int a, view analysis.UseInfo u) : int {
         } else {
             return -1;
         }
-        if ir.isVec(wt) { return -1; }
         if t == ir.VOID {
             t = wt;
         } else if t != wt {
@@ -31,6 +31,9 @@ fn promotable(view ir.Func f, int a, view analysis.UseInfo u) : int {
     }
     if t == ir.VOID { t = ir.I64; }
     if ir.size(t) > f.vAuxInt[a] { return -1; }
+    // a vector slot is promoted only when every access is the whole slot
+    // as one vector type (a struct temporary of a SIMD type after SLP)
+    if ir.isVec(t) && ir.size(t) != f.vAuxInt[a] { return -1; }
     t
 }
 

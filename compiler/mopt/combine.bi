@@ -66,6 +66,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     let op = f.vOp[v];
     let na = f.vArgs[v].len();
     if op == ir.OP_PHI && !ir.isVec(t) && phiOfLanes(ref f, v) { return true; }
+    if op == ir.OP_STORE && combineStoreLanes(ref f, v) { return true; }
     // full constant folding
     if eval.isPure(op) && na > 0 && op != ir.OP_COPY && op != ir.OP_PHI {
         var args = List<int>();
@@ -95,7 +96,7 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     let y = if na > 1 { f.vArgs[v][1] } else { -1 };
     // integer vector ops (core.simd*) have no scalar rules
     if ir.isIntVec(t) && op != ir.OP_VBUILD { return false; }
-    if op == ir.OP_VBUILD && ir.isIntVec(t) { return combineBuild(ref f, v); }
+    if op == ir.OP_VBUILD && ir.isVec(t) && (combineBuild(ref f, v) || combineBuildLoads(ref f, v)) { return true; }
     if op == ir.OP_ADD {
         if isC(f, y, 0) {
             ref f.becomeCopy(v, x);
@@ -861,6 +862,112 @@ fn lowOnly(view ir.Func f, int v, int k) : bool {
 // VBuild of one scalar in every lane is a VSplat, of the lanes of one
 // vector, in order, that vector; a VBuild of the phis of one block (a vector carried around a loop lane by lane)
 // becomes one vector phi, whose lanes replace the scalar phis.
+// addrParts splits an address into a base and a constant byte offset.
+fn addrParts(view ir.Func f, int p) : (int, int) {
+    if f.vOp[p] == ir.OP_PTRADD && f.vOp[f.vArgs[p][1]] == ir.OP_CONST {
+        return (f.vArgs[p][0], eval.constBits(f, f.vArgs[p][1]));
+    }
+    (p, 0)
+}
+
+fn posInBlock(view ir.Func f, int b, int v) : int {
+    for i, w in f.bValues[b] {
+        if w == v { return i; }
+    }
+    -1
+}
+
+// combineBuildLoads turns a VBuild of a 16-byte vector whose lanes are
+// loads of consecutive elements (p, p+4, p+8, p+12 for four f32 lanes)
+// into one vector load from p. The loads and the VBuild sit in one block
+// with nothing between the first load and the VBuild that writes memory,
+// so loading at the VBuild reads the same values.
+fn combineBuildLoads(ref ir.Func f, int v) : bool {
+    let t = f.vType[v];
+    if ir.size(t) != 16 { return false; }
+    let n = ir.lanes(t);
+    let et = ir.elemType(t);
+    let lb = ir.size(et);
+    let as = f.vArgs[v].clone();
+    if as.len() != n { return false; }
+    let b = f.vBlock[v];
+    var base = -1;
+    var off0 = 0;
+    for k, a in as {
+        if f.vOp[a] != ir.OP_LOAD || f.vType[a] != et || f.vBlock[a] != b || f.vAuxInt[a] != 0 { return false; }
+        let (pb, po) = addrParts(f, f.vArgs[a][0]);
+        if k == 0 {
+            // stack slots are SROA's to split into registers
+            if f.vOp[pb] == ir.OP_ALLOCA { return false; }
+            base = pb;
+            off0 = po;
+        } else if pb != base || po != off0 + k * lb {
+            return false;
+        }
+    }
+    let vi = posInBlock(f, b, v);
+    var first = vi;
+    for a in as {
+        let i = posInBlock(f, b, a);
+        if i < 0 || i > vi { return false; }
+        if i < first { first = i; }
+    }
+    var i = first + 1;
+    while i < vi {
+        if ir.hasSideEffects(f.vOp[f.bValues[b][i]]) { return false; }
+        i += 1;
+    }
+    rw1(ref f, v, ir.OP_LOAD, 0, f.vArgs[as[0]][0]);
+    true
+}
+
+// combineStoreLanes: a run of stores of every lane of one 16-byte vector,
+// lane k to p + k * lane size, starting with the lane-0 store v, becomes
+// one vector store of the whole vector (the last store of the run is
+// rewritten; dse removes the lane stores it covers). Between the first and
+// the last store nothing else reads or writes memory.
+fn combineStoreLanes(ref ir.Func f, int v) : bool {
+    let x = f.vArgs[v][1];
+    if f.vOp[x] != ir.OP_VEXTRACT || f.vAuxInt[x] != 0 || f.vAuxInt[v] != 0 { return false; }
+    let src = f.vArgs[x][0];
+    let t = f.vType[src];
+    if ir.size(t) != 16 { return false; }
+    let n = ir.lanes(t);
+    let lb = ir.size(ir.elemType(t));
+    let p0 = f.vArgs[v][0];
+    let (base, off0) = addrParts(f, p0);
+    if f.vOp[base] == ir.OP_ALLOCA { return false; }
+    let b = f.vBlock[v];
+    let vi = posInBlock(f, b, v);
+    if vi < 0 { return false; }
+    var seen = List<bool>();
+    for k in 0..n { ref seen.push(k == 0); }
+    var found = 1;
+    var last = -1;
+    var i = vi + 1;
+    while i < f.bValues[b].len() && found < n {
+        let w = f.bValues[b][i];
+        let o = f.vOp[w];
+        if o == ir.OP_STORE {
+            let y = f.vArgs[w][1];
+            if f.vOp[y] != ir.OP_VEXTRACT || f.vArgs[y][0] != src || f.vAuxInt[w] != 0 { return false; }
+            let k = f.vAuxInt[y];
+            if k < 0 || k >= n || seen[k] { return false; }
+            let (pb, po) = addrParts(f, f.vArgs[w][0]);
+            if pb != base || po != off0 + k * lb { return false; }
+            seen[k] = true;
+            found += 1;
+            last = w;
+        } else if ir.hasSideEffects(o) || ir.readsMemory(o) {
+            return false;
+        }
+        i += 1;
+    }
+    if found != n { return false; }
+    rw2(ref f, last, ir.OP_STORE, 0, p0, src);
+    true
+}
+
 fn combineBuild(ref ir.Func f, int v) : bool {
     let t = f.vType[v];
     let n = ir.lanes(t);
