@@ -32,8 +32,8 @@ chunked request with a trailer: buffered 11: hello worl
 long header: HTTP/1.1 431 Request Header Fields Too Large
 long target: HTTP/1.1 414 URI Too Long
 too many fields: HTTP/1.1 431 Request Header Fields Too Large
-body over the limit: HTTP/1.1 413 Content Too Large
-chunked over the limit: HTTP/1.1 413 Content Too Large
+body over the limit: HTTP/1.1 413 Payload Too Large
+chunked over the limit: HTTP/1.1 413 Payload Too Large
 both framings: HTTP/1.1 400 Bad Request
 bad length: HTTP/1.1 400 Bad Request
 two lengths: HTTP/1.1 400 Bad Request

@@ -253,9 +253,36 @@ struct ServerRequest {
         await self.r.s.finish()?;
     }
 
-    // send sends a whole response and ends it (no body for HEAD).
+    // send sends a whole response and ends it (no body for HEAD). A
+    // response with a bodyReader has its body sent as it is read; a body
+    // that fails part way resets the stream (H3_INTERNAL_ERROR).
     fn send(ref self, view http.Response resp) : void ! H3Error {
         var h = resp.fields;
+        let src = resp.bodyReader;
+        if src != null {
+            defer src.close();
+            let n = src.sendLength();
+            if n >= 0 { ref h.set("content-length", "{n}"); }
+            (ref self.respond(resp.status, h))?;
+            let bodyless = resp.status < 200 || resp.status == 204 || resp.status == 304;
+            if self.head.method != "HEAD" && !bodyless {
+                var buf = List<u8>();
+                loop {
+                    ref buf.clear();
+                    let k = match await src.read(ref buf, 65536) {
+                        Ok(k) => k,
+                        Err(e) => {
+                            self.finished = true;
+                            self.r.s.reset(H3_INTERNAL_ERROR);
+                            return H3Error.Message("the response body failed: {e}");
+                        },
+                    };
+                    if k == 0 { break; }
+                    await writeData(self.r.s, buf)?;
+                }
+            }
+            return ref self.finish();
+        }
         if !h.has("content-length") { ref h.set("content-length", "{resp.body.len}"); }
         (ref self.respond(resp.status, h))?;
         if self.head.method != "HEAD" && resp.body.len > 0 { await writeData(self.r.s, resp.body.bytes())?; }

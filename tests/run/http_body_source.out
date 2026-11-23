@@ -1,0 +1,24 @@
+file: 200 length 43890 coding null same true
+file, HEAD: 200 length 43890 body 0
+missing file: 404 no file: IoError.NotFound("no-such-file.tmp")
+pipe: 200 coding chunked body line 0|line 1|line 2|
+pipe with a length: length 21 body line 0|line 1|line 2|
+pipe cut short: failed (HttpError.Io)
+pipe failing before anything: 502 body failed: HttpError.Io
+proxied: 200 length 43890 same true
+connection kept: 200 21
+upload from a file: 43890 bytes, length 43890, coding -
+upload from a pipe: 28 bytes, length -, coding chunked
+echo: 200 length 7 echo me
+echo of 43890 bytes: same true
+in process: 200 streamed true body 0 read STREAMED IN
+ofText: length 5 send 5
+  after 2 bytes: send -1 rest llo done true
+ofFile: length 43890 read 43890 done true
+ofStream: length 10 0123456789
+  to the end: tail
+pipe write after the reader closed: failed true
+pipe reader of a failed writer: failed true error HttpError.Io
+pipe aborted: got partial, then failed true; finish after abort failed true
+status texts: Payload Too Large | Unprocessable Entity | Insufficient Storage
+on the wire: HTTP/1.1 422 Unprocessable Entity | HTTP/1.1 507 Insufficient Storage | HTTP/1.1 413 Payload Too Large

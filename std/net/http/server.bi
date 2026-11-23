@@ -14,10 +14,11 @@
 // A handler runs on the connection's task. Bodies are read whole before it
 // runs (up to maxBodyBytes) unless its route streams them (stream,
 // routeWith); a handler sends its response itself, as it is produced,
-// with Request.stream or Request.sse, and takes the raw connection after
-// a 101 or a CONNECT with Request.upgrade or Request.tunnel. Lambdas
-// capture by reference, so the functions these take run before they
-// return, inside the handler.
+// with Request.stream or Request.sse, or returns one whose bodyReader the
+// server sends as it reads it (a file, a pipe a task writes, an upstream
+// response), and takes the raw connection after a 101 or a CONNECT with
+// Request.upgrade or Request.tunnel. Lambdas capture by reference, so the
+// functions these take run before they return, inside the handler.
 
 import std.net.ws;
 
@@ -68,9 +69,11 @@ fn connNew(ConnState v) : ServerConn unsafe {
 
 impl Request {
     // reader reads the request body as it arrives, on a route that streams
-    // it (Server.stream, routeWith); otherwise it reads the body already
-    // read.
+    // it (Server.stream, routeWith), or the bodyReader a hand-built request
+    // carries; otherwise it reads the body already read.
     fn reader(view self) : BodyReader unsafe {
+        let r = self.bodyReader;
+        if r != null { return r; }
         let c = self.conn;
         if c != null && c.st[0].streamed { return c.st[0].body; }
         memoryBody(self.body)
@@ -95,34 +98,13 @@ impl Request {
         let st = c.st;
         if st[0].written { return Response.text(500, "response already sent\n"); }
         let length = parseLength((head.fields.get("content-length") ?? "").trim());
-        var mode = W_CHUNKED;
-        var framing = FRAME_CHUNKED;
-        if length >= 0 {
-            mode = W_LENGTH;
-            framing = FRAME_LENGTH;
-        } else if st[0].http10 {
-            mode = W_RAW;
-            framing = FRAME_EOF;
-            st[0].closeAfter = true;
-        }
-        let bodyless = head.status < 200 || head.status == 204 || head.status == 304;
-        if bodyless {
-            framing = FRAME_NONE;
-            mode = W_DISCARD;
-        }
-        if st[0].head { mode = W_DISCARD; }
-        st[0].written = true;
-        let text = responseHead(head, st[0].closeAfter, framing, length, st[0].date);
-        if (await st[0].s.writeText(text)).isErr() {
-            st[0].broken = true;
-            return Response { status: head.status, fields: head.fields, written: true };
-        }
-        let w = writerNew(st[0].s, mode, length);
+        let w = await openBody(st, head, length);
+        if w == null { return Response { status: head.status, fields: head.fields, written: true }; }
         match produce(w) {
             Ok(v) => { if (await w.finish()).isErr() { st[0].broken = true; } },
             Err(e) => { st[0].broken = true; },
         }
-        if mode == W_RAW { st[0].broken = true; }
+        if w.st[0].mode == W_RAW { st[0].broken = true; }
         Response { status: head.status, fields: head.fields, written: true }
     }
 
@@ -170,6 +152,86 @@ impl Request {
         head.reason = "Connection Established";
         self.upgrade(head, run)
     }
+}
+
+// openBody sends head with the framing for a body of length bytes (-1:
+// chunked, or to the end of the connection for an HTTP/1.0 client) and
+// returns the writer for the body, which leaves it out for HEAD and for
+// statuses without one; null when the head could not be sent (the
+// connection is broken then).
+async fn openBody(*ConnState st, view Response head, int length) : BodyWriter? unsafe {
+    var mode = W_CHUNKED;
+    var framing = FRAME_CHUNKED;
+    if length >= 0 {
+        mode = W_LENGTH;
+        framing = FRAME_LENGTH;
+    } else if st[0].http10 {
+        mode = W_RAW;
+        framing = FRAME_EOF;
+        st[0].closeAfter = true;
+    }
+    let bodyless = head.status < 200 || head.status == 204 || head.status == 304;
+    if bodyless {
+        framing = FRAME_NONE;
+        mode = W_DISCARD;
+    }
+    if st[0].head { mode = W_DISCARD; }
+    st[0].written = true;
+    let text = responseHead(head, st[0].closeAfter, framing, length, st[0].date);
+    if (await st[0].s.writeText(text)).isErr() {
+        st[0].broken = true;
+        return null;
+    }
+    writerNew(st[0].s, mode, length)
+}
+
+// sendReader sends a handler's response whose body is its bodyReader:
+// with Content-Length when the reader knows it (or the response's own
+// field says it), else chunked. The first piece is read before the head
+// goes out, so a body that cannot be read at all is answered with 502
+// instead; one that fails later ends the connection, cutting it short.
+// HEAD and statuses without a body only close the reader.
+async fn sendReader(*ConnState st, view Response resp, BodyReader src) unsafe {
+    var length = src.sendLength();
+    if length < 0 { length = parseLength((resp.fields.get("content-length") ?? "").trim()); }
+    let bodyless = resp.status < 200 || resp.status == 204 || resp.status == 304;
+    var first = List<u8>();
+    if !bodyless && !st[0].head {
+        match await src.read(ref first, READ_CHUNK) {
+            Ok(n) => {},
+            Err(e) => {
+                src.close();
+                let r = Response.text(502, "body failed: {e}\n");
+                st[0].written = true;
+                if (await writeResponse(st[0].s, r, false, st[0].closeAfter, st[0].date)).isErr() { st[0].broken = true; }
+                return;
+            },
+        }
+    }
+    var head = resp;
+    head.body = "";
+    head.bodyReader = null;
+    let w0 = await openBody(st, head, length);
+    if w0 == null {
+        src.close();
+        return;
+    }
+    let w = w0;
+    if w.st[0].mode == W_DISCARD {
+        src.close();
+        if (await w.finish()).isErr() { st[0].broken = true; }
+        return;
+    }
+    if first.len > 0 && (await w.write(first)).isErr() {
+        src.close();
+        st[0].broken = true;
+        return;
+    }
+    match await copyBody(src, w) {
+        Ok(done) => { if !done { st[0].broken = true; } },
+        Err(e) => { st[0].broken = true; },
+    }
+    if w.st[0].mode == W_RAW { st[0].broken = true; }
 }
 
 // pipe copies bytes between two streams both ways until each side has
@@ -629,6 +691,7 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         bst.limit = maxBody;
         bst.cont = cont;
         let body = bodyAlloc(bst);
+        if streamed { req.bodyReader = body; }
         if !streamed && mode != MODE_DONE {
             match await readLimited(body, maxBody >= 0 ? maxBody : 0x7fffffffffffffff) {
                 Ok(text) => { req.body = text; },
@@ -651,6 +714,15 @@ async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
         req.conn = conn;
         let resp = sp[0].catchPanics ? dispatchCaught(sp, mem.addr(s), mem.addr(req), m) : sp[0].dispatch(req, m);
         let st = conn.st;
+        // a response whose body is a reader is sent as it is read
+        let src = resp.bodyReader;
+        if src != null {
+            if st[0].written || st[0].broken {
+                src.close();
+            } else {
+                await sendReader(st, resp, src);
+            }
+        }
         if st[0].broken { return; }
         // a handler may end the connection with Connection: close
         closeAfter = st[0].closeAfter || hasToken(resp.fields.get("connection"), "close");
