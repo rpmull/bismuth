@@ -1,0 +1,7 @@
+4000 tasks allocated and parked on 4 workers: true
+heaps in use about the worker count, not the task count: true
+private bytes grew less than 1 GiB: true
+4000 tasks woke with their memory intact
+heaps in use after they finished about the worker count: true
+32 short-lived threads gave their heaps back: true
+the next thread took each one over: true
