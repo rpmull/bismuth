@@ -1,0 +1,8 @@
+first launch: primary
+second launch exits 0
+the primary got ["demo", "hello world", "--flag=1"]
+its working folder: the same
+then ["again"]
+after release: primary again
+frames: ok
+bad id: SingleError.BadAppId("bad/id")

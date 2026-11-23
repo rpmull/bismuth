@@ -1,0 +1,10 @@
+state file: .window-state.json
+before saving: nothing
+round trip: main and tools load back
+labels: ["main", "tools"]
+main's fields: ["width", "height", "x", "y", "prev_x", "prev_y", "maximized", "visible", "decorated", "fullscreen"]
+labels after saving main again: ["main", "tools", "other"]
+Tauri's file: read with prev_x and prev_y, decorated kept
+broken file: replaced
+fit 10x0: 160x120
+bad app ids refused

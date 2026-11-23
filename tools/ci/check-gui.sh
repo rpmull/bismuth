@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Windowed programs: builds examples/window, examples/triangle,
-# examples/sprites, examples/ui and examples/webview for every target, then
-# runs what this host can show (examples/webview --test where WebView2 or
+# examples/sprites, examples/ui, examples/webview and examples/desktop for
+# every target, then runs what this host can show (examples/webview --test where WebView2 or
 # WebKitGTK 4.1 is installed: in the desktop session on Windows, under
 # Xvfb on Linux).
 # Everywhere a backend opens, tests/gpu/gfxdraw.bi draws on a headless
@@ -37,7 +37,7 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
 
 for t in linux windows macos; do
-  for ex in window triangle sprites ui webview; do
+  for ex in window triangle sprites ui webview desktop; do
     if "$bic" build --no-lint --target "$t" -o "$out/$ex-$t" "examples/$ex/main.bi"; then
       ok "examples/$ex builds for $t"
     else
