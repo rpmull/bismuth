@@ -89,9 +89,12 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four); constant-time in the values of the bytes, for PEM private keys |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
-| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
+| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `decompressMax(bytes, limit) : List<u8>? ! DecodeError`, `isGzip(bytes)` (RFC 1952) |
+| `std.io.archive.zip` | zip archives: `Reader.open(bytes) : Reader ! ZipError` (`entries`, `len`, `find(name)`, `read(i, maxBytes)`, `readName`), `Entry` (`name` `kind` `method` `size` `compressedSize` `crc` `mode` `mtime`), `Writer` (`add(name, bytes, method, mode)`, `addDir`, `addSymlink`, `finish`), `isZip`; stored and deflate, CRC-32 checked, zip64; see [below](#zip-and-tar-archives) |
+| `std.io.archive.tar` | tar archives: `Reader.open(bytes)`, `Reader.openGz(bytes, maxBytes)` (`entries`, `len`, `find`, `read(i)`, `readName`), `Entry` (`name` `kind` `size` `mode` `mtime` `linkName` ids), `Writer` (`add`, `addDir`, `addSymlink`, `addHardlink`, `finish`, `finishGz`); ustar, pax and GNU long names |
+| `std.io.archive` | `cleanPath(name) : str ! PathError`: an entry name as a relative path, absolute, drive and `..` paths refused; `decodeName(bytes, cp437)` |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
@@ -542,6 +545,12 @@ let crc = deflate.crc32(data);
   wrong checksum or size, bytes after the end). gzip files may hold
   several members, decoded in turn; other bytes after the end are an
   error. zlib streams with a preset dictionary are refused.
+- **Bounded output**: `decompressMax(slice, limit, format = Raw, sizeHint = -1)`
+  is `decompress` that gives null, without decoding further, as soon as the
+  output would pass `limit` bytes, so an input that expands enormously (a
+  "zip bomb") costs at most `limit`; `sizeHint` (a size a container lists)
+  sizes the output at once when the input could plausibly reach it.
+  `gzip.decompressMax(bytes, limit)` is the same for `.gz` data.
 - **Gzip output** has no name and time 0, and says OS "unknown", so the
   same input gives the same bytes on every OS.
 - **Streams**: `Inflater.new(format)` takes input a chunk at a time
@@ -557,6 +566,141 @@ let crc = deflate.crc32(data);
   loop that refills 64 bits at once and copies matches 8 bytes at a time;
   it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
   time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+
+## zip and tar archives
+
+`std.io.archive.zip` and `std.io.archive.tar` read and write the two
+archive formats on top of `std.io.compression.deflate`. Both read from
+bytes held in memory (`fs.read` the file first) and build archives in
+memory. `std.io.archive` has what they share: `cleanPath`, which callers
+unpacking an archive use to refuse path traversal.
+
+```bismuth
+import std.io.fs;
+import std.io.archive;
+import std.io.archive.zip;
+import std.io.archive.tar;
+
+enum UnpackError { from zip.ZipError, from tar.TarError, from archive.PathError, from fs.IoError, Link(str name), TooBig }
+
+// unpack unpacks a zip or a .tar.gz under dest: no links, 128 MiB a file,
+// 512 MiB in all
+fn unpack(List<u8> data, str dest) : void ! UnpackError {
+    if zip.isZip(data) {
+        let z = zip.Reader.open(data)?;
+        var total = 0;
+        for i, e in z.entries {
+            total += e.size;
+            if total > 512.mb { return UnpackError.TooBig; }
+            if e.isDir() { continue; }
+            if !e.isFile() { return UnpackError.Link(e.name); }
+            save(dest, archive.cleanPath(e.name)?, z.read(i, 128.mb)?)?;
+        }
+    } else {
+        let t = tar.Reader.openGz(data, 512.mb)?;
+        for i, e in t.entries {
+            if e.isDir() { continue; }
+            if !e.isFile() { return UnpackError.Link(e.name); }
+            save(dest, archive.cleanPath(e.name)?, t.read(i))?;
+        }
+    }
+}
+
+fn save(str dest, str rel, view List<u8> bytes) : void ! fs.IoError {
+    let path = "{dest}/{rel}";
+    fs.makeDirAll(path.sub(0, path.rfind("/") ?? 0))?;
+    fs.writeBytes(path, bytes)?;
+}
+
+var w = zip.Writer.new();
+ref w.add("readme.txt", text.bytes());          // deflated, or stored when that is smaller
+ref w.add("photo.jpg", jpg, zip.Method.Stored);
+ref w.addDir("empty");
+fs.writeBytes("out.zip", ref w.finish())?;
+```
+
+**zip** (`std.io.archive.zip`):
+
+- `Reader.open(bytes) : Reader ! ZipError` finds the end record (searching
+  back over a comment), follows the zip64 locator when there is one, and
+  reads the whole central directory into `entries` (a `List<Entry>`), so
+  listing costs nothing more. The `List` passed is taken over without a
+  copy when it is the caller's last use of it. Bytes before the archive (a
+  self-extractor's stub) are allowed: offsets are shifted by them, as
+  Info-ZIP does.
+- `Entry` has `name` (as stored: `/` between parts; a directory's ends in
+  `/`), `kind` (`Kind.File`, `Dir` or `Symlink`, from the name and the
+  attributes), `method` (`Method.Stored`, `Deflate` or `Other(code)`),
+  `size`, `compressedSize`, `crc`, `mode` (Unix permission bits from the
+  external attributes of an archive made on Unix, else 0), `mtime` (Unix
+  seconds: the extended timestamp or NTFS time when present, else the DOS
+  time read as UTC), `encrypted` and `comment`; `isDir()`, `isFile()`,
+  `isSymlink()`. Names flagged UTF-8 must be UTF-8; others are read as
+  UTF-8 when they are valid UTF-8 (as Info-ZIP and most tools write them)
+  and as code page 437 otherwise; an Info-ZIP Unicode path field wins
+  while it matches.
+- `read(i, maxBytes = int.max) : List<u8> ! ZipError` decodes one entry.
+  It is `TooLarge` when the listed size is over `maxBytes`, and it never
+  decodes past the listed size, so a zip bomb costs at most what `entries`
+  says (check the sizes, and their sum, before reading). Data that decodes
+  to another size is `BadData`, a CRC-32 that differs `BadCrc`. `find(name)
+  : int?` and `readName(name, maxBytes)` look an entry up by its exact
+  name.
+- `ZipError` is `NotZip`, `Truncated`, `Malformed(what)` (a record or field
+  that does not hold together), `Unsupported(what)` (several disks,
+  encryption, a method other than stored and deflate), `BadData(name)`,
+  `BadCrc(name)`, `TooLarge(name)` or `NotFound(name)`. Malformed input is
+  an error, never a panic.
+- `Writer.new(level = 6)`: `add(name, bytes, method = Method.Deflate, mode =
+  0o644)` (deflate falls back to stored when it would not shrink the data),
+  `addDir(name, mode = 0o755)` (adds the `/`), `addSymlink(name, target)`,
+  then `finish() : List<u8>`. The public fields `level` and `mtime` (Unix
+  seconds, default 1980-01-01) apply to the entries added next; times go in
+  the DOS fields and an extended timestamp. Entries are written Unix-style
+  (mode in the external attributes), names flagged UTF-8 when not ASCII,
+  with zip64 fields for sizes and offsets past 4 GiB and end records past
+  65534 entries. `dosToUnix` and `unixToDos` convert DOS times.
+
+**tar** (`std.io.archive.tar`):
+
+- `Reader.open(bytes) : Reader ! TarError` reads a plain tar;
+  `Reader.openGz(bytes, maxBytes = int.max)` a `.tar.gz` (or a plain tar
+  when the bytes are not gzip), `TooLarge` without decoding further when
+  the tar inside is over `maxBytes`. Every header is checked when it
+  opens (its checksum, signed or unsigned, and its numbers: octal or GNU
+  base-256), and `entries` lists them in order. The archive ends at a zero
+  block or at the end of the data on a block boundary.
+- POSIX ustar (with its name prefix), pax (`x` records for the next entry
+  and `g` for all that follow: `path`, `linkpath`, `size`, `mtime`, `uid`,
+  `gid`, `uname`, `gname`) and GNU long names and link targets (`L`, `K`)
+  are folded into the `Entry` they describe: `name`, `kind`, `size`,
+  `mode`, `mtime`, `linkName`, `uid`, `gid`, `uname`, `gname`; `isDir()`,
+  `isFile()`, `isLink()`.
+- `Kind` is `File` (`0`, NUL, `7`, or an old-style name ending in `/` is
+  `Dir`), `Dir`, `Symlink`, `Hardlink`, `CharDevice`, `BlockDevice`,
+  `Fifo` or `Other(flag)` (GNU sparse files, volume labels, ...). Links and
+  devices are only reported, never followed or created; refuse them when
+  unpacking untrusted archives. Their size is 0.
+- `read(i) : List<u8>` copies an entry's data; `find(name)` gives the last
+  entry of that name (the one tar leaves on disk), `readName(name)`.
+- `TarError` is `Truncated`, `BadHeader(what)`, `TooLarge`,
+  `Gzip(DecodeError)` or `NotFound(name)`.
+- `Writer.new()`: `add(name, bytes, mode = 0o644)`, `addDir(name, mode =
+  0o755)`, `addSymlink(name, target)`, `addHardlink(name, target)`, then
+  `finish()` or `finishGz(level = 6)`. The public fields `mtime`, `uid`,
+  `gid`, `uname` and `gname` apply to the entries added next. Headers are
+  ustar; a name over 100 bytes is split into the prefix field when it can
+  be, and otherwise, like a link target over 100 bytes or a size, time or
+  id past the octal fields, goes in a pax record.
+
+**Paths** (`std.io.archive`): `cleanPath(name) : str ! PathError` turns an
+entry name into a relative path: `\` counts as `/`, empty and `.` parts
+and a trailing `/` are dropped (`"./a//b/"` is `"a/b"`). It refuses `Empty`
+names (nothing left), `Absolute` ones (`/x`, `\x`, `//host/share`, `C:x`),
+`Parent` (a `..` part, or one of dots and spaces Windows could read as
+`..`) and `BadChar` (control characters, NUL, `:`). Joined to a folder,
+the result stays inside it. `decodeName(bytes, cp437 = false)` is the name
+decoding both readers use.
 
 ## PNG
 

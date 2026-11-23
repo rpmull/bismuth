@@ -74,6 +74,54 @@ fn decompress(view List<u8> data, Format format = Format.Raw) : List<u8> ! Decod
     ref out.take()
 }
 
+// decompressMax decodes a whole stream as decompress does, but never more
+// than limit bytes of output: it gives null as soon as the stream would
+// decode to more, without decoding the rest (or checking its trailer), so
+// a small input that expands enormously costs no more than limit bytes.
+// sizeHint, the size a container says the output has (a zip entry's),
+// sizes the output buffer at once when it is plausible for the input.
+fn decompressMax(Slice<u8> data, int limit, Format format = Format.Raw, int sizeHint = -1) : List<u8>? ! DecodeError unsafe {
+    let src = data.data();
+    let n = data.len();
+    var pos = 0;
+    // run stops once fewer than OUT_MARGIN bytes of room are left, so with
+    // room to most it stops (or ends) only past limit
+    let most = limit > int.max - 2 * OUT_MARGIN ? int.max - OUT_MARGIN : limit + 1 + OUT_MARGIN;
+    // a hint is trusted only as far as the input could plausibly expand
+    var first = sizeHint >= 0 && sizeHint <= n * 16 + 65536 ? sizeHint + OUT_MARGIN : n * 3 + 1024;
+    if first > most { first = most; }
+    var out = Buf.withCapacity(first);
+    var inf = Inflate.new();
+    loop {
+        let start = out.len();
+        if format != Format.Raw {
+            let h = readHeader(format, mem.offset(src, pos), n - pos)?;
+            if h == 0 { return DecodeError.TooShort; }
+            pos += h;
+        }
+        ref inf.reset();
+        loop {
+            var o = out.len();
+            var cap = out.len() + out.room();
+            if cap > most { cap = most; }
+            let st = ref inf.run(src, ref pos, n, true, out.data(), ref o, cap)?;
+            ref out.setLen(o);
+            if o > limit { return null; }
+            if st == ST_DONE { break; }
+            ref out.reserve(out.len() + OUT_MARGIN);
+        }
+        if format != Format.Raw {
+            let t = checkTrailer(format, mem.offset(src, pos), n - pos, mem.offset(out.data(), start), out.len() - start, 0, 0)?;
+            if t == 0 { return DecodeError.TooShort; }
+            pos += t;
+        }
+        if pos == n { break; }
+        if format == Format.Gzip && n - pos >= 2 && src[pos] == 0x1f && src[pos + 1] == 0x8b { continue; }
+        return DecodeError.BadData;
+    }
+    ref out.take()
+}
+
 // ---------------------------------------------------------------- framing
 
 fn writeHeader(ref Buf out, Format format, int level) {
