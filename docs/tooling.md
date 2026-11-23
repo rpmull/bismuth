@@ -515,16 +515,18 @@ export type Event =
 | enum without data | `"A" \| "B"` |
 | enum with data | a union tagged as the encoder tags it: `{ Name: data }` and `"Name"`; `{ type: "Name"; ...fields }`; `{ t: "Name"; c: data }`; or untagged, the data alone (`null` for a variant without) |
 | `int ! E`, `time.Weekday` and other std enums | written out in place |
+| `time.Date` and other std structs of public fields only | declared, after the program's own types |
 | a type with its own `serialize<W>` method (`json.Value`, `json.RawValue`) | `unknown`, or what `@ts(as: "...")` on it says |
-| pointers, `Shared<T>`, function values, maps with other keys | errors, as for `json.encode` |
+| pointers, `Shared<T>`, `time.Zone` and other std handles (std structs with private fields), function values, maps with other keys | errors, as for `json.encode` |
 
 **What is declared.** Every type marked `@ts` in the program's own
 modules, and every struct and enum they refer to, marked or not (each
 needs a name). Type aliases are different: a plain, ranged or `distinct`
 alias marked `@ts` is declared and named where it is used; one that is
 not is written out in place (`type Tags = List<str>;` is `string[]`).
-Declarations come in source order, modules by name, with the `//`
-comment above each type, field and variant as JSDoc. Two types with one
+Declarations come in source order, modules by name, then the std
+structs they reach, with the `//` comment above each type, field and
+variant as JSDoc. Two types with one
 TypeScript name are an error, as is a program with no `@ts` type.
 
 | Attribute | On | Does |
