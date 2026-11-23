@@ -375,9 +375,21 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
     writePadded(ref b, sp, piece, true);
 }
 
+// writeShortestFloat writes the fewest significant digits p (up to 17)
+// whose correctly rounded form, %.{p-1}e, reads back as v (as an f32 for
+// is32), in %f form for exponents -5 to 16 (an integer exactly, as %.1f
+// prints it) and in %e form otherwise.
+//
+// The digits come from Ryu (Ulf Adams, PLDI 2018): the shortest digits in
+// the interval that rounds to v, the closest to v among them. Where the
+// interval is symmetric (every float but a power of two) those are the
+// correctly rounded p digits, so the text is the one a search with
+// snprintf and strtod finds. A power of two's interval is narrower below:
+// Ryu could take a shorter form there that is not the rounded one, so
+// those few values search with snprintf, from 15 digits (6 for f32): when
+// 15 rounded digits read back, the shortest form is them with trailing
+// zeros dropped.
 fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
-    var [64]u8 buf;
-    let bp = mem.cast<u8>(mem.addr(buf));
     if v != v {
         ref b.write("nan");
         return;
@@ -390,11 +402,103 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
         ref b.write("-inf");
         return;
     }
-    // shortest significant digits that read back as the same value
-    var p = 1;
-    var n = i32(0);
+    let neg = core.bitcast<int>(v) < 0;
+    let a = neg ? 0.0 - v : v;
+    if neg { ref b.writeByte(45); }
+    // an integer below 2^53 (2^24 for f32): its own digits are the
+    // shortest, and %.1f prints it exactly
+    if a < (is32 ? 16777216.0 : 9007199254740992.0) && f64(int(a)) == a {
+        decimalInto(u64(int(a)), ref b);
+        ref b.write(".0");
+        return;
+    }
+    var u64 mant = 0;
+    var ex = 0;
+    var e2 = 0;
+    var u64 m2 = 0;
+    if is32 {
+        let fb = u64(core.bitcast<u32>(f32(a)));
+        mant = fb & 0x7fffff;
+        ex = int(fb >> 23);
+        e2 = (ex == 0 ? 1 : ex) - 127 - 23 - 2;
+        m2 = ex == 0 ? mant : mant | 0x800000;
+    } else {
+        let db = core.bitcast<u64>(a);
+        mant = db & 0xfffffffffffff;
+        ex = int(db >> 52);
+        e2 = (ex == 0 ? 1 : ex) - 1023 - 52 - 2;
+        m2 = ex == 0 ? mant : mant | 0x10000000000000;
+    }
+    var u64 digits = 0;
+    var exp10 = 0;
+    if mant == 0 && ex > 1 {
+        let r = shortestByC(a, is32);
+        digits = r.0;
+        exp10 = r.1;
+    } else {
+        let r = ryuShortest(m2, e2, ex <= 1 || mant != 0);
+        digits = r.0;
+        exp10 = r.1;
+    }
+    // the digits, then where the point goes
+    var [24]u8 dbuf;
+    let dp = mem.cast<u8>(mem.addr(dbuf));
+    var p = 0;
+    var x = digits;
+    while x > 0 {
+        p += 1;
+        x = x / 10;
+    }
+    x = digits;
+    var i = p;
+    while i > 0 {
+        i -= 1;
+        dp[i] = u8.wrap(48 + x % 10);
+        x = x / 10;
+    }
+    let e = exp10 + p - 1;
+    if e >= -5 && e < 17 {
+        if p - 1 - e < 1 {
+            // all the digits are left of the point: an integer, below 10^17
+            decimalInto(u64(int(a)), ref b);
+            ref b.write(".0");
+        } else if e >= 0 {
+            ref b.writeBytes(dp, e + 1);
+            ref b.writeByte(46);
+            ref b.writeBytes(mem.offset(dp, e + 1), p - e - 1);
+        } else {
+            ref b.write("0.");
+            var z = -e - 1;
+            while z > 0 {
+                ref b.writeByte(48);
+                z -= 1;
+            }
+            ref b.writeBytes(dp, p);
+        }
+        return;
+    }
+    ref b.writeByte(dp[0]);
+    if p > 1 {
+        ref b.writeByte(46);
+        ref b.writeBytes(mem.offset(dp, 1), p - 1);
+    }
+    ref b.write(e < 0 ? "e-" : "e+");
+    let ae = e < 0 ? -e : e;
+    if ae < 10 { ref b.writeByte(48); }
+    decimalInto(u64(ae), ref b);
+}
+
+// shortestByC finds v's (positive, normal) shortest digits with snprintf
+// and strtod, as (digits, exponent) for digits * 10^exponent: the first
+// of 15, 16 and 17 rounded digits (6 to 9 for f32) that reads back as v,
+// without trailing zeros.
+fn shortestByC(f64 v, bool is32) : (u64, int) unsafe {
+    var [64]u8 buf;
+    let bp = mem.cast<u8>(mem.addr(buf));
+    var p = is32 ? 6 : 15;
+    var n = 0;
     while p <= 17 {
-        n = fmtFloatC(bp, 64, core.strData("%.*e"), i32(p - 1), v);
+        n = int(fmtFloatC(bp, 64, core.strData("%.*e"), i32(p - 1), v));
         let back = strtod(bp, mem.null<u8>());
         if is32 {
             if f32(back) == f32(v) { break; }
@@ -403,34 +507,263 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
         }
         p += 1;
     }
-    // exponent from the %e form
-    var e = 0;
+    var u64 digits = 0;
+    var nd = 0;
     var k = 0;
-    while k < int(n) && bp[k] != 101 { k += 1; }
-    if k < int(n) {
-        var j = k + 1;
-        var neg = false;
-        if bp[j] == 45 { neg = true; }
-        j += 1;
-        while j < int(n) {
-            e = e * 10 + int(bp[j] - 48);
-            j += 1;
+    while k < n && bp[k] != 101 {
+        let c = bp[k];
+        if c >= 48 && c <= 57 {
+            digits = digits * 10 + u64(c - 48);
+            nd += 1;
         }
-        if neg { e = -e; }
+        k += 1;
     }
-    if e >= -5 && e < 17 {
-        var decimals = p - 1 - e;
-        if decimals < 1 { decimals = 1; }
-        n = fmtFloatC(bp, 64, core.strData("%.*f"), i32(decimals), v);
+    var e = 0;
+    var neg = false;
+    k += 1;
+    if k < n && bp[k] == 45 { neg = true; }
+    k += 1;
+    while k < n {
+        e = e * 10 + int(bp[k] - 48);
+        k += 1;
     }
-    // make sure it reads as a float
-    var hasDot = false;
-    var i = 0;
-    while i < int(n) {
-        let c = bp[i];
-        if c == 46 || c == 101 || c == 110 || c == 105 { hasDot = true; }
-        i += 1;
+    if neg { e = -e; }
+    var exp10 = e - (nd - 1);
+    while digits != 0 && digits % 10 == 0 {
+        digits = digits / 10;
+        exp10 += 1;
     }
-    ref b.writeBytes(bp, int(n));
-    if !hasDot { ref b.write(".0"); }
+    (digits, exp10)
+}
+
+// ---------------------------------------------------------------- Ryu
+
+const RYU_POW5_INV_BITS = 125;
+const RYU_POW5_BITS = 125;
+const RYU_INV_COUNT = 342;          // 2^k / 5^i for i below this
+const RYU_POW_COUNT = 326;          // 5^i for i below this
+
+fn ryuPow5Bits(int e) : int { ((e * 1217359) >> 19) + 1 }
+fn ryuLog10Pow2(int e) : int { (e * 78913) >> 18 }
+fn ryuLog10Pow5(int e) : int { (e * 732923) >> 20 }
+
+fn ryuMultipleOfPow5(u64 v, int p) : bool {
+    var x = v;
+    var c = 0;
+    while x != 0 && x % 5 == 0 {
+        x = x / 5;
+        c += 1;
+    }
+    c >= p
+}
+
+fn ryuMultipleOfPow2(u64 v, int p) : bool { (v & ((u64(1) << u64(p)) - 1)) == 0 }
+
+// ryuMulShift is (m * mul) >> j for the 128-bit mul (lo, hi), j >= 64.
+fn ryuMulShift(u64 m, u64 lo, u64 hi, int j) : u64 {
+    let (h0, l0) = core.mulWide(m, lo);
+    let (h2, l2) = core.mulWide(m, hi);
+    let sl = l2 + h0;
+    let sh = h2 + (sl < h0 ? u64(1) : u64(0));
+    let s = j - 64;
+    if s == 0 { return sl; }
+    if s < 64 { return (sl >> u64(s)) | (sh << u64(64 - s)); }
+    sh >> u64(s - 64)
+}
+
+// ryuTables is Ryu's two tables of 125-bit numbers as (lo, hi) pairs:
+// floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1 for i below RYU_INV_COUNT,
+// then 5^i scaled to 125 bits for i below RYU_POW_COUNT. They are worked
+// out on first use, in 32-bit limbs (two threads racing here write the
+// same values).
+fn ryuTables() : *u64 unsafe {
+    let t = mem.cast<u64>(core.static<[1336]u64>("rt.fmt.ryu"));
+    let ready = core.static<int>("rt.fmt.ryuReady");
+    if core.atomicLoad(ready) != 0 { return t; }
+    var [34]u64 limbs;
+    let big = mem.cast<u64>(mem.addr(limbs));
+    for k in 0..34 { big[k] = 0; }
+    // 5^i, by repeated multiplication
+    big[0] = 1;
+    var nl = 1;
+    let pw = mem.offset(t, 2 * RYU_INV_COUNT);
+    for i in 0..RYU_POW_COUNT {
+        var top = big[nl - 1];
+        var bl = (nl - 1) * 32;
+        while top != 0 {
+            bl += 1;
+            top = top >> 1;
+        }
+        if bl >= RYU_POW5_BITS {
+            ryuWindow(big, nl, bl - RYU_POW5_BITS, mem.offset(pw, 2 * i));
+        } else {
+            ryuWindow(big, nl, 0, mem.offset(pw, 2 * i));
+            let sh = RYU_POW5_BITS - bl;
+            let lo = pw[2 * i];
+            let hi = pw[2 * i + 1];
+            if sh >= 64 {
+                pw[2 * i + 1] = lo << u64(sh - 64);
+                pw[2 * i] = 0;
+            } else {
+                pw[2 * i + 1] = (hi << u64(sh)) | (lo >> u64(64 - sh));
+                pw[2 * i] = lo << u64(sh);
+            }
+        }
+        var u64 c = 0;
+        for k in 0..nl {
+            let y = big[k] * 5 + c;
+            big[k] = y & 0xffffffff;
+            c = y >> 32;
+        }
+        if c != 0 {
+            big[nl] = c;
+            nl += 1;
+        }
+    }
+    // floor(2^1024 / 5^i), by repeated division
+    for k in 0..34 { big[k] = 0; }
+    big[32] = 1;
+    for i in 0..RYU_INV_COUNT {
+        let j = ryuPow5Bits(i) - 1 + RYU_POW5_INV_BITS;
+        let out = mem.offset(t, 2 * i);
+        ryuWindow(big, 33, 1024 - j, out);
+        out[0] = out[0] + 1;
+        if out[0] == 0 { out[1] = out[1] + 1; }
+        var u64 r = 0;
+        var k = 32;
+        while k >= 0 {
+            let y = (r << 32) | big[k];
+            big[k] = y / 5;
+            r = y % 5;
+            k -= 1;
+        }
+    }
+    core.atomicStore(ready, 1);
+    t
+}
+
+// ryuWindow writes bits s to s + 127 of the number in nl 32-bit limbs to
+// out as (lo, hi).
+fn ryuWindow(*u64 big, int nl, int s, *u64 out) unsafe {
+    var [4]u64 w;
+    for j in 0..4 {
+        let pos = s + 32 * j;
+        let idx = pos >> 5;
+        let off = pos & 31;
+        var u64 x = 0;
+        if idx < nl { x = big[idx] >> u64(off); }
+        if off != 0 && idx + 1 < nl { x = x | (big[idx + 1] << u64(32 - off)); }
+        w[j] = x & 0xffffffff;
+    }
+    out[0] = w[0] | (w[1] << 32);
+    out[1] = w[2] | (w[3] << 32);
+}
+
+// ryuShortest is Ryu's d2d for the positive float m2 * 2^e2: the
+// shortest digits in its rounding interval, the closest to it among
+// them, as (digits, exponent) for digits * 10^exponent. m2 is even when
+// the interval's ends round to it; mmShift is false when the interval is
+// narrower below (a power of two above the smallest normal).
+fn ryuShortest(u64 m2, int e2, bool mmShift) : (u64, int) unsafe {
+    let t = ryuTables();
+    let acceptBounds = (m2 & 1) == 0;
+    let mv = 4 * m2;
+    let u64 mmS = mmShift ? 1 : 0;
+    var u64 vr = 0;
+    var u64 vp = 0;
+    var u64 vm = 0;
+    var e10 = 0;
+    var vmIsTrailingZeros = false;
+    var vrIsTrailingZeros = false;
+    if e2 >= 0 {
+        let q = ryuLog10Pow2(e2) - (e2 > 3 ? 1 : 0);
+        e10 = q;
+        let k = RYU_POW5_INV_BITS + ryuPow5Bits(q) - 1;
+        let i = -e2 + q + k;
+        let lo = t[2 * q];
+        let hi = t[2 * q + 1];
+        vr = ryuMulShift(mv, lo, hi, i);
+        vp = ryuMulShift(mv + 2, lo, hi, i);
+        vm = ryuMulShift(mv - 1 - mmS, lo, hi, i);
+        if q <= 21 {
+            // only one of mp, mv and mm can be a multiple of 5, if any
+            if mv % 5 == 0 {
+                vrIsTrailingZeros = ryuMultipleOfPow5(mv, q);
+            } else if acceptBounds {
+                vmIsTrailingZeros = ryuMultipleOfPow5(mv - 1 - mmS, q);
+            } else if ryuMultipleOfPow5(mv + 2, q) {
+                vp -= 1;
+            }
+        }
+    } else {
+        let q = ryuLog10Pow5(-e2) - (-e2 > 1 ? 1 : 0);
+        e10 = q + e2;
+        let i = -e2 - q;
+        let k = ryuPow5Bits(i) - RYU_POW5_BITS;
+        let j = q - k;
+        let pw = mem.offset(t, 2 * RYU_INV_COUNT);
+        let lo = pw[2 * i];
+        let hi = pw[2 * i + 1];
+        vr = ryuMulShift(mv, lo, hi, j);
+        vp = ryuMulShift(mv + 2, lo, hi, j);
+        vm = ryuMulShift(mv - 1 - mmS, lo, hi, j);
+        if q <= 1 {
+            // mv has at least q trailing zero bits: vr's digits are exact
+            vrIsTrailingZeros = true;
+            if acceptBounds {
+                vmIsTrailingZeros = mmShift;
+            } else {
+                vp -= 1;
+            }
+        } else if q < 63 {
+            vrIsTrailingZeros = ryuMultipleOfPow2(mv, q);
+        }
+    }
+    var removed = 0;
+    var u64 last = 0;
+    var u64 output = 0;
+    if vmIsTrailingZeros || vrIsTrailingZeros {
+        // the general case, rarely taken
+        while vp / 10 > vm / 10 {
+            vmIsTrailingZeros = vmIsTrailingZeros && vm % 10 == 0;
+            vrIsTrailingZeros = vrIsTrailingZeros && last == 0;
+            last = vr % 10;
+            vr = vr / 10;
+            vp = vp / 10;
+            vm = vm / 10;
+            removed += 1;
+        }
+        if vmIsTrailingZeros {
+            while vm % 10 == 0 {
+                vrIsTrailingZeros = vrIsTrailingZeros && last == 0;
+                last = vr % 10;
+                vr = vr / 10;
+                vp = vp / 10;
+                vm = vm / 10;
+                removed += 1;
+            }
+        }
+        // an exact tie (....50..0) rounds to even
+        if vrIsTrailingZeros && last == 5 && vr % 2 == 0 { last = 4; }
+        let up = (vr == vm && (!acceptBounds || !vmIsTrailingZeros)) || last >= 5;
+        output = vr + (up ? u64(1) : u64(0));
+    } else {
+        var roundUp = false;
+        if vp / 100 > vm / 100 {
+            roundUp = vr % 100 >= 50;
+            vr = vr / 100;
+            vp = vp / 100;
+            vm = vm / 100;
+            removed += 2;
+        }
+        while vp / 10 > vm / 10 {
+            roundUp = vr % 10 >= 5;
+            vr = vr / 10;
+            vp = vp / 10;
+            vm = vm / 10;
+            removed += 1;
+        }
+        output = vr + ((vr == vm || roundUp) ? u64(1) : u64(0));
+    }
+    (output, e10 + removed)
 }
