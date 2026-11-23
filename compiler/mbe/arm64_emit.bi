@@ -18,10 +18,12 @@ import util;
 import mir.ir;
 import mir.eval;
 import mir.scalarize;
+import mir.halve;
 import mx86.asm as xasm;
 import marm64.arm64;
 import marm64.insts;
 import marm64.asm;
+import marm64.neon;
 import melf.elf;
 import melf.elf_arm64;
 import mdbg.dbg;
@@ -34,6 +36,7 @@ import mbe.debug;
 import mbe.debugvars;
 import mbe.arm64_mir as am;
 import mbe.arm64_isel as ai;
+import mbe.arm64_simd;
 
 const IP0 = 16;
 const IP1 = 17;
@@ -270,7 +273,7 @@ fn ldst(view E64 e, ref asm.Asm a, view mir.MFunc mf, int op, int t, view mir.Op
 }
 
 fn loadOp(bool fp, int n) : int {
-    if fp { return if n == 4 { insts.LDRS } else { insts.LDRD }; }
+    if fp { return if n == 4 { insts.LDRS } else if n == 16 { insts.LDRQ } else { insts.LDRD }; }
     if n == 1 { return insts.LDRB; }
     if n == 2 { return insts.LDRH; }
     if n == 4 { return insts.LDRW; }
@@ -278,7 +281,7 @@ fn loadOp(bool fp, int n) : int {
 }
 
 fn storeOp(bool fp, int n) : int {
-    if fp { return if n == 4 { insts.STRS } else { insts.STRD }; }
+    if fp { return if n == 4 { insts.STRS } else if n == 16 { insts.STRQ } else { insts.STRD }; }
     if n == 1 { return insts.STRB; }
     if n == 2 { return insts.STRH; }
     if n == 4 { return insts.STRW; }
@@ -395,6 +398,11 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
     if op == mir.M_COPY {
         let d = ins.a.reg;
         let s = ins.b.reg;
+        if isFPR(d) && sz == 16 {
+            // a vector: all 128 bits
+            ref a.emit(neon.mov(fpr(mf, d), fpr(mf, s)));
+            return;
+        }
         if isFPR(d) {
             ref a.emit(insts.fp1(insts.FMOV, 8, fpr(mf, d), fpr(mf, s)));
             return;
@@ -405,11 +413,13 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
         }
         ref a.emit(insts.movReg(8, gpr(mf, d), gpr(mf, s)));
     } else if op == mir.M_MOV {
-        // spill code: 8-byte moves between registers and stack slots
+        // spill code: moves of 8 bytes (16 for a vector) between
+        // registers and stack slots
+        let n = if sz == 16 { 16 } else { 8 };
         if ins.a.kind == mir.O_REG {
-            ldst(e, ref a, mf, loadOp(isFPR(ins.a.reg), 8), num(mf, ins.a.reg), ins.b);
+            ldst(e, ref a, mf, loadOp(isFPR(ins.a.reg), n), num(mf, ins.a.reg), ins.b);
         } else {
-            ldst(e, ref a, mf, storeOp(isFPR(ins.b.reg), 8), num(mf, ins.b.reg), ins.a);
+            ldst(e, ref a, mf, storeOp(isFPR(ins.b.reg), n), num(mf, ins.b.reg), ins.a);
         }
     } else if op == am.MA_MOVIMM {
         movImm(ref a, sz, gpr(mf, ins.a.reg), ins.imm);
@@ -471,7 +481,8 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
         let m = gpr(mf, ins.c.reg);
         if ins.sub == am.A64_TST { ref a.emit(insts.tstReg(sz, n, m)); } else { ref a.emit(insts.cmpReg(sz, n, m)); }
     } else if op == am.MA_CSET {
-        ref a.emit(insts.cset(4, gpr(mf, ins.a.reg), ins.cc));
+        // sub 1: csetm, all ones (of size sz) where cc holds
+        if ins.sub == 1 { ref a.emit(insts.csetm(sz, gpr(mf, ins.a.reg), ins.cc)); } else { ref a.emit(insts.cset(4, gpr(mf, ins.a.reg), ins.cc)); }
     } else if op == am.MA_CSEL {
         if isFPR(ins.a.reg) {
             ref a.emit(insts.fcsel(sz, fpr(mf, ins.a.reg), fpr(mf, ins.b.reg), fpr(mf, ins.c.reg), ins.cc));
@@ -538,6 +549,13 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
         ref a.emit(insts.DMB_ISH);
     } else if op == am.MA_TRAP {
         ref a.emit(insts.brk(1));
+    } else if op == am.MA_VOP {
+        let o = ins.sub;
+        let d = if neon.gprDst(o) { gpr(mf, ins.a.reg) } else { fpr(mf, ins.a.reg) };
+        var n = 0;
+        if ins.b.kind == mir.O_REG { n = if neon.gprSrc(o) { gpr(mf, ins.b.reg) } else { fpr(mf, ins.b.reg) }; }
+        let m = if ins.c.kind == mir.O_REG { fpr(mf, ins.c.reg) } else { 0 };
+        ref a.emit(neon.enc(o, ins.sz2, d, n, m, ins.imm));
     } else if op == mir.M_CALL {
         if ins.callDirect {
             ref a.blLabel(ins.callLabel);
@@ -830,8 +848,15 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
         err = "arm64 backend: arm64 code for {opts.os} is not supported yet";
         return List<u8>();
     }
-    // no SIMD lowering here: vector values become scalars
-    scalarize.scalarizeModule(ref m);
+    // NEON: 32-byte vectors are pairs of 16-byte ones; a function with a
+    // vector value the selection doesn't cover (arm64_simd.lowerable) is
+    // scalarized
+    halve.halveModule(ref m);
+    var fi0 = 0;
+    while fi0 < m.funcs.len() {
+        if m.funcs[fi0].linkage != ir.LINK_IMPORT && scalarize.hasVectors(m.funcs[fi0]) && !arm64_simd.lowerable(m.funcs[fi0]) { scalarize.scalarize(ref m.funcs[fi0]); }
+        fi0 += 1;
+    }
     var ms = backend.ModState { opts: opts, asm: xasm.newAsm(), funcs: util.StrMap.new(), fb: isel.newFB(opts.os), mirDump: List<str>() };
     ms.fb.arm64 = true;
     var a = asm.newAsm();

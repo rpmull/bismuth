@@ -639,8 +639,12 @@ fn def(ref FB fb, view ir.Func f, int v) : int {
     nr
 }
 
+// copy copies register src to dst; on arm64 a copy of a vector's
+// register is of all 16 bytes (size 16), a scalar's of its low 8.
 fn copy(ref FB fb, int dst, int src) {
-    if dst != src { emit2(ref fb, mir.M_COPY, 8, mir.regOp(dst), mir.regOp(src)); }
+    if dst == src { return; }
+    let sz = if fb.arm64 && (fb.mf.wide[dst] || fb.mf.wide[src]) { 16 } else { 8 };
+    emit2(ref fb, mir.M_COPY, sz, mir.regOp(dst), mir.regOp(src));
 }
 
 // aluSize is the instruction size used for arithmetic on t.

@@ -2131,11 +2131,11 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 }
 
 // simdIntrinsic checks core.simd*: lane-wise operations on 4 or 8 x
-// 32-bit SIMD structs (simdLanes), which the backend keeps in one vector
-// register (x86-64: SSE2 for four lanes, AVX2 for eight) or splits into
-// scalars (arm64), and core.cpuid and core.xgetbv, which tell whether the
-// CPU running the program has AVX2 (eight-lane code must only run after
-// they said so).
+// 32-bit SIMD structs (simdLanes), which the backend keeps in vector
+// registers (x86-64: SSE2 for four lanes, AVX2 for eight; arm64: one or
+// two NEON registers), and core.cpuid and core.xgetbv, which tell whether
+// the CPU running the program has AVX2 (eight-lane code must only run
+// after they said so).
 //
 //   core.simdNative() : bool                  the target has the SIMD unit
 //   core.simdLoad<T>(*u8 p) : T               16 or 32 bytes at p (any alignment)

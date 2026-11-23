@@ -1,6 +1,7 @@
 // scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4, I32X8) into
-// one scalar per lane: the legalization of a backend without SIMD lowering
-// (arm64), and of I32X8 and VOp for the interpreter.
+// one scalar per lane: the legalization of a function a backend's SIMD
+// lowering doesn't cover (arm64_simd.lowerable), and of I32X8 and VOp for
+// the interpreter.
 // A vector load or store becomes one per lane at consecutive offsets, a
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
 // VSplat are their scalars and VExtract a copy of its lane. A VOp, whose

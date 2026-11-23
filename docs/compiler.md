@@ -157,7 +157,9 @@ and loop analyses, and an interpreter (`bic run --interp`, vectors
 included) that serves as the oracle for optimizer tests.
 `mir/scalarize.bi` turns vectors back into scalars for a backend without
 SIMD lowering, and `i32x8`s and `VOp`s for the interpreter (a `VOp`
-becomes i32 arithmetic on the words that hold its lanes).
+becomes i32 arithmetic on the words that hold its lanes);
+`mir/halve.bi` splits `i32x8`s into pairs of `i32x4`s for arm64's
+16-byte registers.
 
 ## Optimizer (`compiler/mopt`)
 
@@ -303,11 +305,12 @@ An AArch64 backend (`--arch arm64`, Linux ELF for now) shares the MIR,
 phi elimination and the register allocator; its encoder is
 `compiler/marm64` and its selector and emitter `arm64_isel.bi`,
 `arm64_call.bi` (AAPCS64 calls, C structs by value in both directions
-included), `arm64_div.bi` and `arm64_emit.bi` in `compiler/mbe`. It has no
-NEON lowering: vector values, which the vectorizer doesn't make for arm64,
-are scalarized first (`core.simdNative()` is false there, so std's
-ChaCha20 keeps its one-block scalar code), the integer `VOp`s of
-`u8x16`, `i16x8` and the rest too: correct, but scalar code. [arm64.md](arm64.md) has
+included), `arm64_div.bi`, `arm64_simd.bi` and `arm64_emit.bi` in
+`compiler/mbe`. Vectors are NEON (`arm64_simd.bi`, encoder
+`marm64/neon.bi`): the vectorizers run for arm64 too, `i32x8`s become
+pairs of `i32x4`s first (`mir/halve.bi`), and every `VOp` is one NEON
+instruction or a short sequence; a function with a vector value it
+doesn't cover would be scalarized. [arm64.md](arm64.md) has
 the design; it writes ELF (Linux) and Mach-O (Apple Silicon), and
 Windows on Arm is what it doesn't do yet.
 

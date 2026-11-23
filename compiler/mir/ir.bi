@@ -23,7 +23,7 @@ import util;
 // machine types: scalars, then the SIMD vector types (lanes of F32, F64
 // or I32 packed in one value: F32X2 is 8 bytes, F32X4, F64X2 and I32X4 16,
 // I32X8 32: x86-64's AVX2 ymm registers, which code must only reach after
-// a run-time check, core.cpuid's)
+// a run-time check, core.cpuid's; on arm64 two NEON q registers, halve.bi)
 const VOID = 0;
 const I1 = 1;
 const I8 = 2;

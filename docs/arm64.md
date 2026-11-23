@@ -17,10 +17,10 @@ bic run prog.bi                    # on arm64 Linux and Apple Silicon: native
 
 | | |
 |---|---|
-| Encoder (`compiler/marm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP; 2087 encodings checked against `llvm-mc` |
+| Encoder (`compiler/marm64`) | integer, load/store (all addressing forms), pairs, branches, ADR/ADRP, exclusives, acquire/release, LSE, scalar FP, the NEON the vector code uses (`neon.bi`); 2565 encodings checked against `llvm-mc` |
 | Linux ELF | done: `elf.Program.Arch = elf.ARM64` |
 | Mach-O (Apple Silicon) | done: the same program through `compiler/mmacho` (`macho_arm64.bi`), with Apple's C calling convention (`arm64_call.bi`); see Executable formats |
-| Instruction selection | the whole scalar IR: integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.bi`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
+| Instruction selection | the whole IR, vectors in NEON (`arm64_simd.bi`, see Floating point and vectors): integer and float arithmetic, compares fused into branches (`cbz`/`cbnz` against zero) and `csel`, conversions, loads/stores with folded offsets and scaled indexes, shifted-register operands and `madd`/`msub`, division by constants without `sdiv`/`udiv`, inline small `memcpy`/`memset`, calls (AAPCS64, variadic, stack arguments), C structs by value in both directions (`arm64_call.bi`), atomics, switches with jump tables, stack slots aligned above 16 bytes |
 | Register allocation | the shared iterated register coalescing allocator |
 | Tested | every program of `tools/ci/check-programs.sh` at -O0..-O3, the backend test suite (`BIC_ARCH=arm64`) including 3000 random programs against the interpreter, C struct calls both ways against a gcc-built library (`TestCStructABI`, `TestCStructABIAAPCS`, `TestCFnPtrStructs`; so far under qemu-aarch64 only); on mulab-pi (Raspberry Pi 4, Cortex-A72, ARMv8.0, Debian 13), on mulab-pi5 (Raspberry Pi 5, Cortex-A76, ARMv8.2) and under qemu-aarch64. CI's `arm64` job (run by hand) runs on mulab-pi5: the linux-arm64 build of bic compiles and runs every program natively, and the encoder, ELF and backend tests and `tests/` run there with the backend suite compiled for arm64 |
 | Not yet | Windows on Arm, which needs hardware to test on; it returns `backend.UnsupportedError` |
@@ -301,26 +301,51 @@ a quiet NaN, like C's `fmin`/`fmax`. Constants are `fmov` immediates when
 they fit (±n/16·2^e), `fmov dN, xzr` for zero, else loads from the
 constant pool.
 
-`vec2`/`vec3`/`vec4` are library structs today: the frontend and
-optimizer lower them to scalar f32 operations (SROA, scalar promotion), so
-they already compile to S-register code on arm64. When the IR grows vector
-values (for SIMD on both targets), they map to NEON:
+Vectors are NEON (`compiler/mbe/arm64_simd.bi`, #426). An F32X4, F64X2
+or I32X4 lives in a whole V register (q), an F32X2 in its low 64 bits
+(d); an I32X8 (std's `u32x8`, `u8x32`, `i16x16`, `i32x8`) is a pair of
+q registers: `mir/halve.bi` splits each I32X8 value into its two 128-bit
+halves before selection, which works because every I32X8 operation acts
+on each half alone (AVX2's lanes), and the half and join operations
+only pick halves. Loads and stores are `ldr`/`str q` (`d`), copies `mov
+v.16b`, spills 16-byte slots; the callee-saved V8–V15 keep only their
+low 64 bits across a call, so a vector live across one interferes with
+them too and is spilled (regalloc's `wideClobbers`). The vectorizers run
+for arm64 as for x86-64, and `core.simdNative()` is true there, so
+std's SIMD types and ChaCha20's vector paths are NEON code;
+`u32x8.native()` and `u8x16.ssse3()` are true (std/core/simd_arm64.bi).
 
-- `vec4` (4 × f32): one Q register, `.4s` arithmetic (`fadd v0.4s, v1.4s,
-  v2.4s`), loads/stores with `ldr q`/`str q` (in the encoder);
-- `vec3`: a Q register with a don't-care fourth lane; loads and stores
-  move 12 bytes (`ldr d` + `ld1 {v.s}[2]`, or a 16-byte access where the
-  layout pads to 16), and horizontal operations (`dot`, `length`) mask
-  lane 3;
-- `vec2`: a D register, `.2s`;
-- horizontal sums with `faddp`, dot products with `fmul` + `faddp`,
-  shuffles (`yzx`) with `ext`/`zip`/`tbl`.
+| IR | NEON |
+|---|---|
+| float `FAdd` .. `FDiv`, `FNeg`, `FAbs`, `FSqrt` | `fadd` .. `fdiv`, `fneg`, `fabs`, `fsqrt` (`.2s`, `.4s`, `.2d`) |
+| float `FMin`, `FMax` | `fminnm`, `fmaxnm`, as the scalar code |
+| `Add`, `Sub`, `And`, `Or`, `Xor` of `i32x4` | `add`, `sub .4s`; `and`, `orr`, `eor .16b` |
+| shifts of `i32x4` (and the 16-bit `VOp`s) | `shl`, `ushr`, `sshr #n`; by a register `ushl`/`sshl` by the count dup'ed (negated for a right shift) |
+| a rotate (`u32x4.rotl`) | `shl` + `sri`; by 16 `rev32 .8h` |
+| `VShuffle` | `zip1`, `zip2` of `.4s` or `.2d` |
+| `Select` | `csetm`, `dup .2d`, `bsl` |
+| `VBuild`, `VSplat` | `dup` and `ins`; constants `movi` or a constant pool `ldr q` |
+| `VExtract` | `umov` (i32), `dup` to a scalar register (floats) |
+| `add8/16`, `sub8/16`, `mul16/32` | `add`, `sub`, `mul` |
+| `addsatu8`, `subsatu8`, `addsats16`, `subsats16` | `uqadd`, `uqsub`, `sqadd`, `sqsub` |
+| `mulhis16` | `smull`, `smull2`, `uzp2` (the products' high halves) |
+| `madd16` | `smull`, `smull2`, `addp .4s` |
+| `sadu8` | `uabd`, then `uaddlp` to 16, 32 and 64 bits (psadbw's two sums) |
+| min, max | `umin`/`umax .16b`, `smin`/`smax .8h`, `.4s` both |
+| compares | `cmeq`, `cmhi` (unsigned), `cmgt` (signed) |
+| `packs32`, `packu16` | `sqxtn` + `sqxtn2`, `sqxtun` + `sqxtun2` |
+| zips | `zip1`, `zip2`; with zeros (`widenLo`/`widenHi` of `u8x16`) `uxtl`, `uxtl2`; `sra(zipLo16(a, a), 16)` (`i16x8.widenLo`) `sxtl` |
+| `abs16`, `abs32` | `abs` |
+| `signs16`, `signs32` | `cmlt #0`, `cmeq #0`, `eor`, `sub`, `bic` |
+| `hadd16`, `hadd32` | `addp` (phadd's order) |
+| `shuf8` | `tbl` of `idx & 0x8f`: pshufb uses `idx & 15` unless bit 7 is set, tbl gives 0 past 15 |
+| `shrbytes`, `shlbytes` | `ext` with a zero register |
+| `from64`, `to64` | `ldr d` (a load's) or `fmov d, x`; `str d` (a store's) or `fmov x, d` |
 
-The register allocator needs no change for this (V registers are one class;
-spills of vector values need 16-byte slots, which the spill rewriter would
-take from the value's type). Callee-saved V8–V15 preserve only their low 64
-bits, so vector values live across calls go to the stack or to V8–V15 with
-the upper half saved by the caller.
+A function with a vector value the selection doesn't cover
+(`arm64_simd.lowerable`) is scalarized instead (`mir/scalarize.bi`), as
+everything was before; nothing reaches that today. The vectorizers
+decide which `vec2`/`vec3`/`vec4` code becomes vectors, as on x86-64.
 
 ## Next
 

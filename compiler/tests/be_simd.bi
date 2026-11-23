@@ -2,8 +2,8 @@
 // backends. Every vector op is compiled and run, with values in registers,
 // spilled across calls and carried by phis; the printed lane bits must
 // match the interpreter. x86-64 lowers vectors to packed SSE (I32X8 to
-// AVX2, run where the host has it); arm64 scalarizes them
-// (mir/scalarize.bi), as the interpreter does I32X8s.
+// AVX2, run where the host has it), arm64 to NEON (I32X8 as two I32X4s,
+// mir/halve.bi); the interpreter scalarizes I32X8s (mir/scalarize.bi).
 
 import tests.t;
 import tests.be_help as h;
@@ -370,8 +370,8 @@ fn hostAvx2() : bool {
     false
 }
 
-// TestSIMDInt8Ops: I32X8 code (AVX2 on x86-64, scalars on arm64) prints
-// what the interpreter prints for it scalarized.
+// TestSIMDInt8Ops: I32X8 code (AVX2 on x86-64, pairs of NEON registers on
+// arm64) prints what the interpreter prints for it scalarized.
 fn TestSIMDInt8Ops(ref t.T tt) { int8Ops(ref tt, h.testArch()); }
 
 fn TestSIMDInt8OpsARM64(ref t.T tt) { int8Ops(ref tt, "arm64"); }
@@ -517,8 +517,8 @@ fn TestSIMDCombineLanes(ref t.T tt) {
     if e != "" { ref tt.errorf("invalid IR after combine: {e}"); }
 }
 
-// TestHalve: the I32X8 module halved (each value two I32X4s, for a
-// backend of 16-byte vector registers) is valid IR without I32X8s and computes the same (in the
+// TestHalve: the I32X8 module halved (each value two I32X4s, as arm64
+// compiles it) is valid IR without I32X8s and computes the same (in the
 // interpreter).
 fn TestHalve(ref t.T tt) {
     var w = intModuleOf(ir.I32X8);

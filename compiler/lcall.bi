@@ -1777,11 +1777,11 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
-// cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; without
-// x86-64's SIMD (arm64) they are 0.
+// cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; off x86-64
+// (arm64) they are 0.
 fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     let x = fa(ref L, call, 0);
-    if !L.simd { return scal(ref L.iconst(ir.I32, 0)); }
+    if !L.simd || L.c.targetArch() == "arm64" { return scal(ref L.iconst(ir.I32, 0)); }
     if b == "core.xgetbv" {
         let z = ref L.iconst(ir.I32, 0);
         let v = ref L.emit2(ir.OP_CPUID, ir.I32, x, z);
