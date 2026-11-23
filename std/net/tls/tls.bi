@@ -111,12 +111,14 @@ async fn client(net.Stream s, str host, Options opts = {}) : net.Stream ! net.Ne
     s
 }
 
-// attach hands a finished connection to the stream, which frees it.
+// attach hands a finished connection to the stream, which frees it. It
+// changes its own copy of c rather than copying it once more: a Conn is
+// near 3 KiB, and this lands in the frame of a server's connection loop
+// for the connection's life (#470).
 fn attach(view net.Stream s, Conn c) unsafe {
-    var conn = c;
-    conn.done = true;
+    c.done = true;
     let p = mem.alloc<Conn>(1);
-    mem.write(p, 0, conn);
+    mem.write(p, 0, c);
     s.attachSsl(mem.cast<u8>(p));
 }
 
