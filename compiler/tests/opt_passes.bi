@@ -667,6 +667,23 @@ fn TestPromote(ref t.T t) {
     }
 }
 
+fn TestCopyForward(ref t.T t) {
+    // a struct returned into a temporary, copied to a local and from the
+    // local to two places: both copies read the returned bytes and the
+    // local dies
+    let before = parse.parseModule(COPY_FORWARD);
+    let m = h.runPasses(ref t, COPY_FORWARD, ["callslot", "dse"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_ALLOCA]) != 2 || opt.countOps(f, [ir.OP_MEMCPY]) != 2 {
+        ref t.errorf("copies not forwarded:\n{h.funcText(m, f)}");
+        return;
+    }
+    for x in [5, -3] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+    }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
     "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
@@ -675,7 +692,8 @@ fn register(ref t.Suite s) {
     "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
     "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
     "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
-    "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote"] {
+    "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
+    "TestCopyForward"] {
         ref s.add(n);
     }
 }
@@ -717,6 +735,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestTypeBasedAlias" => TestTypeBasedAlias(ref tt),
         "TestCallSlot" => TestCallSlot(ref tt),
         "TestPromote" => TestPromote(ref tt),
+        "TestCopyForward" => TestCopyForward(ref tt),
         _ => { return false; },
     }
     true
@@ -1480,5 +1499,42 @@ b2: <- b1
 b3: <- b1
   v10:i64 = Load v1
   Ret v10
+\}";
+
+const COPY_FORWARD = "func @mk(ptr, i64) void \{
+b0:
+  v0:ptr = Param [0]
+  v1:i64 = Param [1]
+  v2:void = Store v0 v1
+  v3:i64 = Const [8]
+  v4:ptr = PtrAdd v0 v3
+  v5:i64 = Add v1 v1
+  v6:void = Store v4 v5
+  v7:i64 = Const [16]
+  v8:ptr = PtrAdd v0 v7
+  v9:void = Store v8 v1
+  v10:i64 = Const [24]
+  v11:ptr = PtrAdd v0 v10
+  v12:void = Store v11 v5
+  Ret
+\}
+func @f(i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [64, 8]
+  v2:ptr = Alloca [32, 8]
+  v3:ptr = Alloca [32, 8]
+  v4:void = Call @mk (ptr, i64) void v2 v0
+  v5:i64 = Const [32]
+  v6:void = Memcpy v3 v2 v5
+  v7:void = Memcpy v1 v3 v5
+  v8:ptr = PtrAdd v1 v5
+  v9:void = Memcpy v8 v3 v5
+  v10:i64 = Const [40]
+  v11:ptr = PtrAdd v1 v10
+  v12:i64 = Load v11
+  v13:i64 = Load v1
+  v14:i64 = Add v12 v13
+  Ret v14
 \}";
 
