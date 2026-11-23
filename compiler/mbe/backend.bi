@@ -28,6 +28,7 @@ import mbe.regalloc;
 import mbe.emit;
 import mbe.debug;
 import mbe.debugvars;
+import mbe.slots;
 import mbe.arm64_emit;
 import std.io.fs;
 
@@ -190,6 +191,7 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     if entry == "" { entry = "main"; }
     if ms.fb.funcLabel.get(entry) < 0 { panic("backend: entry function \"{entry}\" is not defined"); }
     let fp = opts.debug || opts.framePointer || opts.debugInfo;
+    let nc = if shareSlots(opts) { slots.noCapture(m) } else { slots.noNoCapture() };
     var ends = List<int>();
     var dfs = List<debug.FnDebug>();
     // instruction selection and register allocation, on every core: the
@@ -229,12 +231,12 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
         }
         if nchunks > 1 && !opts.dumpMIR {
             parallel for ch in ref chunks {
-                selectChunk(ref ch, m, opts, fp);
+                selectChunk(ref ch, m, opts, fp, nc);
             }
         } else {
             c = 0;
             while c < nchunks {
-                selectChunk(ref chunks[c], m, opts, fp);
+                selectChunk(ref chunks[c], m, opts, fp, nc);
                 c += 1;
             }
         }
@@ -342,9 +344,11 @@ struct Selected {
 
 // selectChunk selects instructions for and allocates registers in each
 // function of ch.
-fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp) {
+fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view slots.NoCapture nc) {
+    let share = shareSlots(opts);
     for fi in ch.fis {
         isel.reset(ref ch.fb, m.funcs[fi]);
+        if share { ch.fb.plan = slots.share(m.funcs[fi], nc, opts.debugInfo); }
         isel.build(ref ch.fb, m.funcs[fi]);
         var tracker = debugvars.noTracker();
         if opts.debugInfo {
@@ -358,6 +362,11 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp) {
         ref ch.out.push(Selected { mf: mem.take(ch.fb.mf), used: used, ffp: ffp, tracker: tracker });
     }
 }
+
+// shareSlots reports whether allocas whose contents are never needed at
+// the same time share frame slots (slots.bi): at -O2, -O3 and -Os; -O0 and
+// -O1 (-Og, --debug) keep a slot for each.
+fn shareSlots(view Options opts) : bool { opts.optLevel >= 2 && !opts.debug }
 
 // poolKeysOf lists each pool constant's key at its offset ("" elsewhere).
 fn poolKeysOf(view ConstPool p) : List<str> {

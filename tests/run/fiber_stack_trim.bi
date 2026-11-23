@@ -13,12 +13,16 @@ const TASKS = 32;
 const DEPTH = 256;          // frames of a little over 1 KiB each
 
 // deep recurses n frames, each with a KiB of its own that it writes (a
-// local array is zeroed on each call), so the stack's pages are touched.
+// local array is zeroed on each call) and reads after the recursive call,
+// so the stack's pages are touched.
 fn deep(int n) : int {
     var [1024]u8 pad;
     pad[n % 1024] = u8.wrap(n);
     if n == 0 { return int(pad[0]); }
-    deep(n - 1) + int(pad[n % 1024])
+    // the index read after the call depends on its result, so the array is
+    // live across the call and keeps its own KiB in every frame
+    let r = deep(n - 1);
+    r + int(pad[(r + n) % 1024])
 }
 
 fn goDeep() : int { deep(DEPTH) }
