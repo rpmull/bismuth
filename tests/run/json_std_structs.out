@@ -1,0 +1,8 @@
+{"x":40,"y":-30,"width":640,"height":480,"maximized":true}
+defaulted: false
+"Friday"
+{"BadAppId":{"id":"../x"}}
+error back: BadAppId ../x
+{"args":["app","--open","a b.txt"],"cwd":"/home/u"}
+{"label":"main","place":{"x":40,"y":-30,"width":640,"height":480,"maximized":true},"day":"Sunday","colors":[{"r":16,"g":32,"b":48,"a":255}],"others":{"tools":{"x":0,"y":0,"width":200,"height":100,"maximized":false}}}
+round trips: ok

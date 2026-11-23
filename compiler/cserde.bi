@@ -318,8 +318,24 @@ fn isPlainStruct(view checker.Checker c, int t) : bool {
     let si = c.ty.info[t];
     let d = c.ty.sDecl[si];
     if d == c.listDecl || d == c.mapDecl || isMathStruct(c, t) { return false; }
+    !isStdOpaque(c, t)
+}
+
+// isStdOpaque reports whether struct t is declared in std and has a
+// private field. std keeps a type's internals in private fields (the
+// pointer inside a Shared, a Chan, a StrBuf or a webview.Window, the
+// state of a Tracker), so such a type is a handle, not data: writing its
+// public fields and reading the rest back as defaults would lose it. A
+// std struct of public fields only (a webview.Geometry) is plain data and
+// serializes as a user struct does.
+fn isStdOpaque(view checker.Checker c, int t) : bool {
+    let si = c.ty.info[t];
     let m = c.ty.sMod[si];
-    !(m >= 0 && c.mIsStd[m])
+    if m < 0 || !c.mIsStd[m] { return false; }
+    for f in c.ty.sFields[si] {
+        if c.ty.fPriv[f] { return true; }
+    }
+    false
 }
 
 fn isStrMap(view checker.Checker c, int t) : bool {
@@ -430,12 +446,11 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
             return;
         }
         if isMathStruct(c, t) { return; }
-        let m = c.ty.sMod[si];
-        if m >= 0 && c.mIsStd[m] {
-            ref c.errf(p, "{c.typeStr(t)} cannot be serialized");
+        ref c.resolveStruct(t);
+        if isStdOpaque(c, t) {
+            ref c.errf(p, "{c.typeStr(t)} cannot be serialized: it is a std handle with private state, not plain data");
             return;
         }
-        ref c.resolveStruct(t);
         let sa = structAttrs(c, t);
         checkAttrs(ref c, sa, d, "a struct", strs("renameAll: denyUnknownFields default"));
         if sa.deny && dec { needMethod(ref c, rw, "unknownField", t, "@serde(denyUnknownFields)", p); }
@@ -459,6 +474,7 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
                 return;
             }
             if fa.flatten {
+                if c.ty.kind[ft] == types.T_STRUCT { ref c.resolveStruct(ft); }
                 if isStrMap(c, ft) {
                     flatMaps += 1;
                     if flatMaps > 1 { ref c.errf(at, "@serde(flatten): a struct can flatten one Map<str, V>"); }
@@ -506,6 +522,7 @@ fn checkSerdeType(ref checker.Checker c, int t, int rw, bool dec, int p, ref uti
                 }
                 if shape == V_NEWTYPE {
                     let ft = c.ty.fType[c.ty.vFields[vr][0]];
+                    if c.ty.kind[ft] == types.T_STRUCT { ref c.resolveStruct(ft); }
                     if !isPlainStruct(c, ft) && !isStrMap(c, ft) {
                         ref c.errf(at, "variant {c.ty.vName[vr]} of an enum with @serde(tag: ...) holds {c.typeStr(ft)}: it needs named values, one struct or one Map<str, V>");
                     }

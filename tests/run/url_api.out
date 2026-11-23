@@ -8,6 +8,8 @@ http://0x7f.1/ -> http://127.0.0.1/
 http://3232235521/ -> http://192.168.0.1/
 https://bücher.example/ -> https://xn--bcher-kva.example/
 https://xn--bcher-kva.example/ -> https://xn--bcher-kva.example/
+https://café.example/ -> https://xn--caf-dma.example/
+https://café.example/ -> https://xn--caf-dma.example/
 http://ex ample.com/ -> error: invalid host "ex ample.com": forbidden code point in domain
 http://example.com:99999/ -> error: invalid port "99999"
 http://example.com:8o/ -> error: invalid port "8o"
@@ -100,7 +102,12 @@ host ＡＢ.com -> ab.com
 host exämple.org -> xn--exmple-cua.org
 host 한국.kr -> xn--3e0b707e.kr
 host xn--a.ß -> invalid host "xn--a.ß": invalid domain
+host CAFÉ.example -> xn--caf-dma.example
+host ≠ -> xn--1ch
+host xn--e-xbb.ü -> invalid host "xn--e-xbb.ü": invalid domain
+host xn--9ca.ü -> xn--9ca.xn--tda
 toUnicode bücher.한국.example
+nfc xn--caf-dma.example xn--caf-dma.example true
 punycode true egbpdaj6bu4bxfgehfvwxn back true
 punycode true ihqwcrb4cv8a8dqg056pqjye back true
 punycode true Proprostnemluvesky-uyb24dma41a back true
