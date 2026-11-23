@@ -684,6 +684,25 @@ fn TestCopyForward(ref t.T t) {
     }
 }
 
+fn TestVectorLoadFromLanes(ref t.T t) {
+    // f32x4 lanes stored one by one to a temporary and loaded whole: the
+    // vector is built from them and the temporary dies
+    let m = h.runPasses(ref t, VEC_LANES, ["gvn", "dse"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_ALLOCA]) != 0 || opt.countOps(f, [ir.OP_VBUILD]) != 1 {
+        ref t.errorf("vector not built from its lanes:\n{h.funcText(m, f)}");
+        return;
+    }
+    var it = interp.newInterpreter(m);
+    let p = ref it.alloc(32);
+    ref it.writeInt(p, 4, 0x3fc00000);
+    let r = h.icall(ref it, m, "f", [p]);
+    var got = List<int>();
+    for k in 0..4 { ref got.push(ref it.readInt(p + 16 + 4 * k, 4) & 0xffffffff); }
+    if r.err != "" || got[0] != 0x80000000 || got[1] != 0x3fc00000 || got[2] != 0x3fc00000 || got[3] != 0 { ref t.errorf("got {got} {r.err}"); }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
     "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
@@ -693,7 +712,7 @@ fn register(ref t.Suite s) {
     "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
     "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
     "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
-    "TestCopyForward"] {
+    "TestCopyForward", "TestVectorLoadFromLanes"] {
         ref s.add(n);
     }
 }
@@ -736,6 +755,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestCallSlot" => TestCallSlot(ref tt),
         "TestPromote" => TestPromote(ref tt),
         "TestCopyForward" => TestCopyForward(ref tt),
+        "TestVectorLoadFromLanes" => TestVectorLoadFromLanes(ref tt),
         _ => { return false; },
     }
     true
@@ -1538,3 +1558,26 @@ b0:
   Ret v14
 \}";
 
+const VEC_LANES = "func @f(ptr) void \{
+b0:
+  v0:ptr = Param [0]
+  v1:f32 = Load v0
+  v2:ptr = Alloca [16, 4]
+  v3:i32 = Const [-2147483648]
+  v4:void = Store v2 v3
+  v5:i64 = Const [4]
+  v6:ptr = PtrAdd v2 v5
+  v7:void = Store v6 v1
+  v8:i64 = Const [8]
+  v9:ptr = PtrAdd v2 v8
+  v10:void = Store v9 v1
+  v11:i64 = Const [12]
+  v12:ptr = PtrAdd v2 v11
+  v13:i32 = Const [0]
+  v14:void = Store v12 v13
+  v15:f32x4 = Load v2
+  v16:i64 = Const [16]
+  v17:ptr = PtrAdd v0 v16
+  v18:void = Store v17 v15
+  Ret
+\}";

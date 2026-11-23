@@ -250,8 +250,7 @@ fn convertForLoad(ref ir.Func f, int x, int ld, bool fromLoad) : int {
 }
 
 fn available(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom, ref Fwd lf, int ld) : int {
-    // vectors are not forwarded (nor made from memsets or constants)
-    if ir.isVec(f.vType[ld]) { return -1; }
+    if ir.isVec(f.vType[ld]) { return availableVec(c, ref f, ref lf, ld); }
     let l = alias.typedLoc(f, f.vArgs[ld][0], f.vType[ld]);
     var b = f.vBlock[ld];
     var idx = f.index(ld);
@@ -273,6 +272,89 @@ fn available(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom, ref Fwd l
         idx = f.bValues[d].len();
     }
     -1
+}
+
+// availableVec is available for a vector load: the vector last stored
+// to the same place, or loaded from it, the lanes stored one by one (a float
+// vector built through a stack temporary: built from them instead), or,
+// past a copy of the bytes, a load of the copy's source. It looks back
+// through the load's block and the single-predecessor blocks before it.
+// Vectors are not made from memsets.
+fn availableVec(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int ld) : int {
+    let t = f.vType[ld];
+    let et = ir.elemType(t);
+    let esz = ir.size(et);
+    let n = ir.lanes(t);
+    let l = alias.typedLoc(f, f.vArgs[ld][0], t);
+    var lanes = util.ints(n, -1);
+    var got = 0;
+    var b = f.vBlock[ld];
+    var i = f.index(ld) - 1;
+    while true {
+        if i < 0 {
+            if f.bPreds[b].len() != 1 || f.bPreds[b][0] == f.vBlock[ld] { return -1; }
+            b = f.bPreds[b][0];
+            i = f.bValues[b].len() - 1;
+            continue;
+        }
+        lf.budget -= 1;
+        if lf.budget <= 0 { return -1; }
+        let w = f.bValues[b][i];
+        i -= 1;
+        if f.vBlock[w] != b { continue; }
+        let op = f.vOp[w];
+        if op == ir.OP_LOAD {
+            if got == 0 && f.vType[w] == t && alias.mustEqual(f, alias.typedLoc(f, f.vArgs[w][0], t), l) { return w; }
+            continue;
+        }
+        if op == ir.OP_STORE {
+            let x = f.vArgs[w][1];
+            let xt = f.vType[x];
+            let sl = alias.typedLoc(f, f.vArgs[w][0], xt);
+            if got == 0 && xt == t && alias.mustEqual(f, sl, l) { return x; }
+            if !ir.isIntVec(t) && l.known && sl.known && alias.mustCover(f, l, sl) && ir.size(xt) == esz && !ir.isVec(xt) && xt != ir.PTR && (sl.off - l.off) % esz == 0 {
+                // one lane; a lane stored again later is already set
+                let k = (sl.off - l.off) / esz;
+                if lanes[k] < 0 {
+                    lanes[k] = x;
+                    got += 1;
+                    if got == n { return buildLanes(ref f, ld, lanes); }
+                }
+                continue;
+            }
+            if alias.mayAlias(lf.ai, f, sl, l) { return -1; }
+            continue;
+        }
+        if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
+            let wl = alias.writeLoc(f, w);
+            if got == 0 && alias.mustCover(f, wl, l) {
+                // read the same bytes from the source, just before the copy
+                let delta = l.off - wl.off;
+                var src = f.vArgs[w][1];
+                if delta != 0 {
+                    let k = ref f.constIntValue(ir.I64, delta);
+                    src = opt.insertBefore2(ref f, w, ir.OP_PTRADD, ir.PTR, src, k);
+                }
+                return opt.insertBefore1(ref f, w, ir.OP_LOAD, t, src);
+            }
+            if alias.mayAlias(lf.ai, f, wl, l) { return -1; }
+            continue;
+        }
+        if alias.writes(lf.ai, c, f, w, l) { return -1; }
+    }
+    -1
+}
+
+// buildLanes builds a vector of ld's type from scalars of its lane size,
+// just before ld.
+fn buildLanes(ref ir.Func f, int ld, view List<int> lanes) : int {
+    let t = f.vType[ld];
+    let et = ir.elemType(t);
+    var args = List<int>();
+    for x in lanes { ref args.push(sroa.convertTo(ref f, x, et, ld)); }
+    let v = ref f.newValue(ir.OP_VBUILD, t, args);
+    ref f.insertAt(f.vBlock[ld], f.index(ld), v);
+    v
 }
 
 // match_ checks one earlier instruction w: a value for ld, or -1 with

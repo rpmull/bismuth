@@ -85,14 +85,20 @@ fn callSlot(view opt.Ctx c, ref ir.Func f) : bool {
 // for what wrote a copy's source.
 const COPY_FORWARD_SCAN = 256;
 
-// copyForward makes a copy of bytes another copy wrote read them where
-// they come from. After memcpy(a, s, n), a later copy reading bytes of a
-// that memcpy wrote reads them from s instead, when nothing between the
-// two may write a or s. It looks back through the copy's block and the
+// COPY_FORWARD_MAX is the largest copy copyForward turns into the stores
+// that wrote its source.
+const COPY_FORWARD_MAX = 256;
+
+// copyForward makes a copy of bytes another copy or a few stores wrote
+// read them where they come from. After memcpy(a, s, n), a later copy
+// reading bytes of a that memcpy wrote reads them from s instead, when
+// nothing between the two may write a or s; a copy of bytes that stores
+// wrote (no more than one per eight bytes) becomes the same stores to its
+// destination. It looks back through the copy's block and the
 // single-predecessor blocks before it. The copy into a is then often only
 // written, and DSE drops it, so a struct returned into a local and
-// assigned on, or a list element copied through a temporary, is copied
-// once.
+// assigned on, a list element copied through a temporary, or a vector
+// stored to a temporary and copied on, is copied or stored once.
 fn copyForward(view opt.Ctx c, ref ir.Func f) : bool {
     let ai = alias.newInfo(c, f);
     var changed = false;
@@ -105,13 +111,17 @@ fn copyForward(view opt.Ctx c, ref ir.Func f) : bool {
             mi += 1;
             if f.vBlock[m] != b || (f.vOp[m] != ir.OP_MEMCPY && f.vOp[m] != ir.OP_MEMMOVE) { continue; }
             let n = alias.constLen(f, f.vArgs[m][2]);
-            if n <= 0 { continue; }
+            if n <= 0 || n > COPY_FORWARD_MAX { continue; }
             let rl = alias.loc(f, f.vArgs[m][1], n);
             if !rl.known { continue; }
-            // the copy that last wrote rl before m, and the values passed
-            // on the way
+            // what last wrote rl before m: one copy covering it, or stores
+            // that between them cover it; and the values passed on the way
             var path = List<int>();
+            var stores = List<int>();
+            var covered = util.bools(n, false);
+            var left = n;
             var src = -1;
+            var ok = false;
             var cb = b;
             var i = f.index(m) - 1;
             var steps = 0;
@@ -131,10 +141,53 @@ fn copyForward(view opt.Ctx c, ref ir.Func f) : bool {
                     ref path.push(w);
                     continue;
                 }
-                if f.vOp[w] == ir.OP_MEMCPY && alias.mustCover(f, alias.writeLoc(f, w), rl) { src = w; }
-                break;
+                let wl = alias.writeLoc(f, w);
+                if f.vOp[w] == ir.OP_MEMCPY && stores.len() == 0 && alias.mustCover(f, wl, rl) {
+                    src = w;
+                    ok = true;
+                    break;
+                }
+                if f.vOp[w] != ir.OP_STORE || !alias.mustCover(f, rl, wl) { break; }
+                // a store inside rl: bytes a later store wrote are its
+                // own; one partly overwritten is not taken apart
+                var fresh = 0;
+                var j = wl.off - rl.off;
+                while j < wl.off - rl.off + wl.size {
+                    if !covered[j] { fresh += 1; }
+                    j += 1;
+                }
+                if fresh == 0 { continue; }
+                if fresh != wl.size { break; }
+                j = wl.off - rl.off;
+                while j < wl.off - rl.off + wl.size {
+                    covered[j] = true;
+                    j += 1;
+                }
+                ref stores.push(w);
+                left -= wl.size;
+                if left == 0 {
+                    ok = true;
+                    break;
+                }
             }
-            if src < 0 { continue; }
+            if !ok { continue; }
+            if src < 0 {
+                if stores.len() > max(n / 8, 1) { continue; }
+                for w in stores {
+                    let off = alias.writeLoc(f, w).off - rl.off;
+                    var d = f.vArgs[m][0];
+                    if off != 0 {
+                        let k = ref f.constIntValue(ir.I64, off);
+                        d = opt.insertBefore2(ref f, m, ir.OP_PTRADD, ir.PTR, d, k);
+                    }
+                    opt.insertBefore2(ref f, m, ir.OP_STORE, ir.VOID, d, f.vArgs[w][1]);
+                }
+                opt.killValue(ref f, m);
+                // typed stores where an untyped copy was
+                f.punned = true;
+                changed = true;
+                continue;
+            }
             let wl = alias.writeLoc(f, src);
             let sl = alias.loc(f, f.vArgs[src][1], wl.size);
             if alias.mayAlias(ai, f, sl, wl) { continue; }
