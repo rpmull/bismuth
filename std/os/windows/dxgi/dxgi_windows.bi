@@ -799,8 +799,9 @@ struct Adapter : Object {
         Output { ptr: com.Ptr.attach(out) }
     }
 
-    // outputs is every output of the adapter (none for WARP, or a GPU with
-    // no display).
+    // outputs is every output of the adapter (none for WARP, a GPU with no
+    // display, or a session with no desktop such as a service's, where
+    // EnumOutputs answers DXGI_ERROR_NOT_CURRENTLY_AVAILABLE).
     fn outputs(view self) : List<Output> ! com.HrError {
         var out = List<Output>();
         var i = 0;
@@ -808,7 +809,7 @@ struct Adapter : Object {
             match self.enumOutputs(i) {
                 Ok(o) => ref out.push(o),
                 Err(e) => {
-                    if int(e.hr) == ERROR_NOT_FOUND { break; }
+                    if int(e.hr) == ERROR_NOT_FOUND || int(e.hr) == ERROR_NOT_CURRENTLY_AVAILABLE { break; }
                     return e;
                 },
             }
