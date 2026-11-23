@@ -80,6 +80,7 @@ installed version, which `bic version` shows:
 $ bic version
 bic 0.1.31
 installed: bic 0.1.31 in /home/you/.local/bin
+profiles: default -O2, --debug -O1 -g, --release -O2
 ```
 
 What `bic install` prints is what it changed. Its flags (`uninstall` and
@@ -514,16 +515,18 @@ export type Event =
 | enum without data | `"A" \| "B"` |
 | enum with data | a union tagged as the encoder tags it: `{ Name: data }` and `"Name"`; `{ type: "Name"; ...fields }`; `{ t: "Name"; c: data }`; or untagged, the data alone (`null` for a variant without) |
 | `int ! E`, `time.Weekday` and other std enums | written out in place |
+| `time.Date` and other std structs of public fields only | declared, after the program's own types |
 | a type with its own `serialize<W>` method (`json.Value`, `json.RawValue`) | `unknown`, or what `@ts(as: "...")` on it says |
-| pointers, `Shared<T>`, function values, maps with other keys | errors, as for `json.encode` |
+| pointers, `Shared<T>`, `time.Zone` and other std handles (std structs with private fields), function values, maps with other keys | errors, as for `json.encode` |
 
 **What is declared.** Every type marked `@ts` in the program's own
 modules, and every struct and enum they refer to, marked or not (each
 needs a name). Type aliases are different: a plain, ranged or `distinct`
 alias marked `@ts` is declared and named where it is used; one that is
 not is written out in place (`type Tags = List<str>;` is `string[]`).
-Declarations come in source order, modules by name, with the `//`
-comment above each type, field and variant as JSDoc. Two types with one
+Declarations come in source order, modules by name, then the std
+structs they reach, with the `//` comment above each type, field and
+variant as JSDoc. Two types with one
 TypeScript name are an error, as is a program with no `@ts` type.
 
 | Attribute | On | Does |
@@ -545,11 +548,13 @@ bic fmt file.bi             # print the formatted file
 bic fmt -w src/             # rewrite every .bi file under src/
 bic fmt --check .           # list unformatted files, exit 1 if any (for CI)
 bic fmt < in.bi > out.bi    # stdin to stdout
-bic fmt --fix -w .          # also rewrite old syntax: function bodies after ->
+bic fmt --fix -w .          # also rewrite old syntax: bodies after ->, Rc<T>
 ```
 
 `--fix` first rewrites what the language no longer accepts, then formats.
-Today that is the old function form: `fn f() : T -> { ... }` becomes
+Today that is the old name `Rc<T>`, which is `Shared<T>` (a file that
+declares a type of its own named `Rc` is left alone), and the old
+function form: `fn f() : T -> { ... }` becomes
 `fn f() : T { ... }`, `-> unsafe { ... };` becomes `unsafe { ... }`, and an
 expression body `-> expr;` becomes `{ expr }` (with the braces on lines of
 their own when it spans lines). It works from the parser, so strings,

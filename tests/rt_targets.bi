@@ -41,7 +41,7 @@ fn testWindowsImages(ref rt.Ctx c, ref rt.T t) {
         let name = short(c, f);
         let img = rt.crossBuild(ref c, ref t, f, "windows");
         if img == null {
-            if rt.noCCompiler(ref t, name) { continue; }
+            if rt.noCCompiler(ref c, ref t, name) { continue; }
             return;
         }
         let pf = rt_bin.parsePe(img);
@@ -78,7 +78,7 @@ fn testMacImages(ref rt.Ctx c, ref rt.T t) {
         let name = short(c, f);
         let img = rt.crossBuild(ref c, ref t, f, "darwin");
         if img == null {
-            if rt.noCCompiler(ref t, name) { continue; }
+            if rt.noCCompiler(ref c, ref t, name) { continue; }
             return;
         }
         let mf = rt_bin.parseMacho(img);

@@ -2,12 +2,14 @@
 // with one TypeScript name are errors (no .d.ts: the runner expects
 // these errors from bic ts).
 import tsmods.geo;
+import std.time;
 
 @ts
 struct Raw {
     *u8 data; // error: *u8 cannot be serialized: it is a raw pointer, so it has no TypeScript type
     Map<int, str> byId; // error: Map<i64, str> cannot be serialized: map keys must be str
-    Shared<str> shared; // error: Shared<str> cannot be serialized, so it has no TypeScript type
+    Shared<str> shared; // error: Shared<str> cannot be serialized: it is a std handle with private state, not plain data, so it has no TypeScript type
+    time.Zone zone; // error: Zone cannot be serialized: it is a std handle with private state, not plain data, so it has no TypeScript type
     fn(int) : int callback; // error: fn(i64) : i64 cannot be serialized, so it has no TypeScript type
     @serde(skipIfNull) int count; // error: @serde(skipIfNull) needs a nullable field, not i64
     @ts(optional, bogus) int x; // error: @ts(bogus) is not an option for a field (it takes optional, as: "...")
