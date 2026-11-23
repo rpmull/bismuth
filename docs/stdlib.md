@@ -51,6 +51,7 @@ part of the name is what the code uses, or `as` picks another
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory), `deepestStacks(n) : List<StackDepth>` (the fibers whose stacks went deepest, with the spawn site; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.pty` | pseudo-terminals, for running shells: `start(argv, opts) : Pty ! PtyError`; `Options { size, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Size { cols, rows }`; `Pty.read(ref buf, max) : int` (0 once the terminal is closed; parks a task) `readAll` `write` `writeBytes` `resize(cols, rows)` `size` `pid` `kill` `wait` `tryWait` (`process.ExitStatus`) `close` `clone`; `PtyError` (`Unsupported` `NotFound` `PermissionDenied` `InvalidInput` `Closed` `Cancelled` `Io`). posix_openpt on Linux and macOS, ConPTY on Windows. See [Pseudo-terminals](#pseudo-terminals) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `openCurrentUser`, `getValue(Root, path, name, expand)`, `keyOf`, `rootKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getValue(sub, name, expand)` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, breakawayOk, silentBreakawayOk, ... })` `setKillOnClose` `activeProcesses` `processIds` `contains` `terminate` `close`), `inAnyJob`; `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `token` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `startProcess(commandLine, StartOptions { cwd, env, desktop, flags, parent, jobs, inherit, stdIn, stdOut, stdErr, show }) : Started`, `startAsUser(token, ...)`, `resumeThread`, `makeInheritable`, `CREATE_*`; tokens `processToken` `threadToken` `sessionUserToken` `tokenOf`, `Token` (`user` `isSystem` `sessionId` `setSessionId` `isElevated` `integrityLevel` `linked` `duplicate` `enablePrivilege` `impersonate` `environment` `profileDir` `info` `close`), `revertToSelf`, `enablePrivilege`, `SE_*_NAME`; `Sid` (`str` `bytes` `ptr` `authority` `subauthorities` `rid` `isWellKnown` `account`), `parseSid`; sessions `activeConsoleSession` `processSession` `sessions() : List<WtsSession>` `sessionUser`; desktops `openInputDesktop` `openDesktop` `threadDesktop` (`name` `setThread` `close`); `sendInput(List<Input>)`, `mouseMove` `mouseMoveTo` `mouseWheel` `keyEvent` `unicodeKey`; `windowPlacement` `setWindowPlacement`; `setProcessDpiAwareness` `setThreadDpiAwareness` `restoreThreadDpiAwareness` `dpiForWindow` `dpiForSystem`; CCD `queryDisplayConfig() : DisplayConfig { paths, modes }` `setDisplayConfig` `sourceName` `targetName`; `deviceInterfaces(classGuid)`; `knownFolder(KnownFolder)` `knownFolderById`, `recycleBin` `emptyRecycleBin` `recycle(paths)`; `thread(ctx, fn) : OsThread` (`join` `isRunning` `close`), `mmcss(task) : Mmcss` (`setPriority` `revert`), `setProcessPowerThrottling` `setThreadPowerThrottling`, `SrwLock` (`lock` `unlock` `lockShared` `unlockShared` `tryLock` `tryLockShared` `with`); `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
@@ -2449,6 +2450,92 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## Pseudo-terminals
+
+`std.os.pty` runs a program in a pseudo-terminal, as a terminal emulator
+does: the program sees a terminal on its stdin, stdout and stderr
+(`isatty` is true, `stty size` reports the size set, shells turn on line
+editing, colors and job control), and this side reads what it draws and
+writes what is typed.
+
+```bismuth
+var opts = pty.Options { size: { cols: 120, rows: 40 }, cwd: "/home/ann" };
+ref opts.setEnv("TERM", "xterm-256color");
+let p = pty.start(["/bin/bash", "-l"], opts)?;   // or ["cmd.exe", "/d", "/s", "/c", line]
+let reader = spawn pump(p.clone());              // a task reading the output
+p.write("ls\r")?;                                // typed input: "\r" is Enter
+p.resize(100, 30)?;                              // the program gets SIGWINCH
+let status = p.wait()?;                          // process.ExitStatus
+
+fn pump(pty.Pty p) {
+    var List<u8> buf = [];
+    loop {
+        ref buf.clear();
+        let n = p.read(ref buf).or(0);           // up to 64 KiB a call
+        if n == 0 { break; }                     // the terminal is closed
+        // ... feed buf to a std.term.vt screen, a WebSocket, ...
+    }
+}
+```
+
+`start(argv, opts)` takes the arguments as `process.start` does (no shell;
+a name without a path separator is looked up in `PATH`, the child's when
+`opts.env` sets it) and `Options` has `size` (`Size { cols, rows }`,
+80x24 by default), `cwd`, `clearEnv` and `env` (`setEnv`, `removeEnv`).
+Nothing sets `TERM`: set it to what the reader of the output understands.
+
+`read(ref buf, max)` appends what the terminal has written, waiting until
+something arrives, and returns the count: 0 once the terminal is closed,
+which is when the child and every program that inherited the terminal
+from it have ended (a background job keeps it open), or after `close()`.
+In a task the wait parks the task in the scheduler's poller on Linux and
+macOS, as socket reads do; on Windows it hands its thread over
+(`blocking`). The terminal processes what passes: output line ends come
+as `"\r\n"`, input is echoed unless the program turns echo off, `"\x03"`
+is Ctrl+C and `"\x04"` (at the start of a line) the end of input.
+`readAll()` reads to the end. `write(text)` and `writeBytes(bytes)` send
+input; `resize(cols, rows)` changes the size (`size()` reports it);
+`pid()` is the child's process id.
+
+A `Pty` is a handle: `clone()` shares it, so one task reads while others
+write, resize, kill or wait. `kill()` ends the child (SIGKILL;
+`TerminateProcess` on Windows) and works while another task's read waits:
+that read returns 0 once the terminal closes. `wait()` waits for the
+child (handing its thread over in a task) and `tryWait()` asks without
+waiting; both return a `process.ExitStatus`. `close()` closes the
+terminal: reads in progress return 0, writes fail with `Closed`, and the
+child's session is hung up (SIGHUP) on Linux and macOS, or the
+pseudoconsole closed on Windows, which ends the programs attached to it.
+When the last handle goes away the terminal is closed; the child is not
+waited for (one that has ended is reaped).
+
+Errors are `PtyError`: `Unsupported(reason)` (Windows before 10 1809),
+`NotFound(path)` (the program or the working directory),
+`PermissionDenied(path)`, `InvalidInput(reason)` (an empty argument list,
+a NUL byte, a bad variable name, a size outside 1..32767), `Closed`,
+`Cancelled` (the waiting task was cancelled) and `Io(message)`.
+
+Per OS: on Linux and macOS, `posix_openpt`, `grantpt`, `unlockpt` and
+the slave's name (`ptsname_r`; `TIOCPTYGNAME` on macOS), the size set with
+`TIOCSWINSZ`, and the child started with `fork` and `execve`: it calls
+`setsid`, makes the slave its controlling terminal (`TIOCSCTTY`) and its
+stdin, stdout and stderr, marks every other descriptor close-on-exec
+(`close_range` on Linux 5.11 and later), unblocks and un-ignores signals,
+changes directory and execs; a failed `chdir` or exec comes back as the
+error of `start`. The master is close-on-exec and non-blocking, and this
+side's copy of the slave is closed once the child has it, so the end
+arrives (Linux reports it as EIO, which reads as 0). On Windows, a ConPTY
+pseudoconsole (`CreatePseudoConsole`, looked up in kernel32 at run time,
+`ResizePseudoConsole`, `ClosePseudoConsole`) between two anonymous pipes,
+and the child started by `CreateProcessW` through `STARTUPINFOEX` with
+`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` (its std handles set invalid, so a
+redirected stdout of this program is not inherited). The pseudoconsole
+keeps its output pipe open after its programs end, so a thread pool wait
+on the child closes it when the child ends; the reader then gets the last
+of the output and the end. Its output is VT text: the pseudoconsole
+renders a screen and sends it as escape sequences (clearing, cursor moves,
+a title) rather than passing the program's bytes through.
 
 ## D-Bus
 

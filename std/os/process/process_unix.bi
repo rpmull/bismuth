@@ -162,10 +162,29 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, *u8 fa, *u8 att
     }
     cargv[i] = mem.null<u8>();
 
-    // the environment's own strings are used as they are; only changed
-    // variables are built (and kept alive in added)
     var List<*u8> envs = [];
     var List<str> added = [];
+    buildEnv(opts, ref envs, ref added);
+
+    var i32 pid = 0;
+    let err = c_posix_spawnp(mem.addr(pid), argv[0].cstr(), fa, attr, cargv, mem.cast<*u8>(envs.asSlice().data()));
+    if err != 0 {
+        let e = int(err);
+        if e == ENOENT {
+            if cwd != null && c_access(cwd.cstr(), 0) != 0 { return ProcessError.NotFound(cwd); }
+            return ProcessError.NotFound(argv[0]);
+        }
+        if e == EACCES { return ProcessError.PermissionDenied(argv[0]); }
+        return ProcessError.Io("{argv[0]}: {errText(e)}");
+    }
+    c.id = int(pid);
+}
+
+// buildEnv fills envs with the child's environment as C strings, ending
+// in null, for opts.clearEnv and opts.env. This process's own strings are
+// used as they are; only changed variables are built, and kept alive in
+// added. std.os.pty builds its children's environment with it too.
+fn buildEnv(view Options opts, ref List<*u8> envs, ref List<str> added) unsafe {
     if !opts.clearEnv {
         let ep = environ();
         var k = 0;
@@ -193,19 +212,6 @@ fn spawnWith(view List<str> argv, view Options opts, ref Proc c, *u8 fa, *u8 att
         }
     }
     ref envs.push(mem.null<u8>());
-
-    var i32 pid = 0;
-    let err = c_posix_spawnp(mem.addr(pid), argv[0].cstr(), fa, attr, cargv, mem.cast<*u8>(envs.asSlice().data()));
-    if err != 0 {
-        let e = int(err);
-        if e == ENOENT {
-            if cwd != null && c_access(cwd.cstr(), 0) != 0 { return ProcessError.NotFound(cwd); }
-            return ProcessError.NotFound(argv[0]);
-        }
-        if e == EACCES { return ProcessError.PermissionDenied(argv[0]); }
-        return ProcessError.Io("{argv[0]}: {errText(e)}");
-    }
-    c.id = int(pid);
 }
 
 fn decodeStatus(i32 s) : ExitStatus {
