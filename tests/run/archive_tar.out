@@ -1,0 +1,55 @@
+plain: true, ends in two zero blocks true
+11 entries
+  hello.txt: file 11 bytes, mode 644, mtime 1700000000, 0/0, crc32 17887c12
+  empty: file 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  dir/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  dir/ünï €.txt: file 11 bytes, mode 600, mtime 1700000000, 0/0, crc32 d7b27cd0
+  pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq: file 6 bytes, mode 644, mtime 1700000000, 0/0, crc32 58d6d3fb
+  long/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt: file 9 bytes, mode 644, mtime 1700000000, 0/0, crc32 b68154b0
+  big.txt: file 1000000 bytes, mode 755, mtime 1700000000, 0/0, crc32 911a4c0c
+  link -> hello.txt: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  longlink -> target/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  hard -> hello.txt: hardlink 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  old.txt: file 12 bytes, mode 644, mtime -86400, 3000000/70, crc32 fe9ecebc
+uname user, gname staff
+tar.gz: true, smaller true
+tar.gz reads the same: true
+tar.gz capped: TooLarge
+plain through openGz: 11
+hello.txt: hello, tar
+
+find dir/: 2, nope: NotFound: nope
+empty archive: 0 entries
+pax.tar.gz: 9 entries
+  tree/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  tree/hard: file 3600 bytes, mode 644, mtime 1700000000, 0/0, crc32 5e515c66
+  tree/link -> sub/big.txt: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  tree/long-file-name-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt: file 14 bytes, mode 644, mtime 1700000000, 0/0, crc32 957ea91e
+  tree/longlink -> target/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/big.txt -> tree/hard: hardlink 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/empty: file 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  tree/ünï.txt: file 6 bytes, mode 644, mtime 1700000000, 0/0, crc32 72d3c9bd
+gnu.tar: 9 entries
+  tree/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  tree/hard: file 3600 bytes, mode 644, mtime 1700000000, 0/0, crc32 5e515c66
+  tree/link -> sub/big.txt: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  tree/long-file-name-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt: file 14 bytes, mode 644, mtime 1700000000, 0/0, crc32 957ea91e
+  tree/longlink -> target/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy: symlink 0 bytes, mode 777, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/big.txt -> tree/hard: hardlink 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  tree/sub/empty: file 0 bytes, mode 644, mtime 1700000000, 0/0, crc32 00000000
+  tree/ünï.txt: file 6 bytes, mode 644, mtime 1700000000, 0/0, crc32 72d3c9bd
+ustar.tar: 3 entries
+  u/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  u/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/: dir 0 bytes, mode 755, mtime 1700000000, 0/0, crc32 00000000
+  u/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq: file 12 bytes, mode 644, mtime 1700000000, 0/0, crc32 dc9a6955
+a short header: Truncated
+cut inside data: Truncated
+changed name: BadHeader: checksum
+bad size digit: BadHeader: bad number
+size past the end: Truncated
+bad pax record: BadHeader: pax record
+broken gzip: Gzip
+prefixes: 0 true, 1000 true, 1100 false
+changed bytes: no panic

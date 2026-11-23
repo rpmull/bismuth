@@ -89,9 +89,12 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four); constant-time in the values of the bytes, for PEM private keys |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`; streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
-| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `isGzip(bytes)` (RFC 1952) |
+| `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `decompressMax(bytes, limit) : List<u8>? ! DecodeError`, `isGzip(bytes)` (RFC 1952) |
+| `std.io.archive.zip` | zip archives: `Reader.open(bytes) : Reader ! ZipError` (`entries`, `len`, `find(name)`, `read(i, maxBytes)`, `readName`), `Entry` (`name` `kind` `method` `size` `compressedSize` `crc` `mode` `mtime`), `Writer` (`add(name, bytes, method, mode)`, `addDir`, `addSymlink`, `finish`), `isZip`; stored and deflate, CRC-32 checked, zip64; see [below](#zip-and-tar-archives) |
+| `std.io.archive.tar` | tar archives: `Reader.open(bytes)`, `Reader.openGz(bytes, maxBytes)` (`entries`, `len`, `find`, `read(i)`, `readName`), `Entry` (`name` `kind` `size` `mode` `mtime` `linkName` ids), `Writer` (`add`, `addDir`, `addSymlink`, `addHardlink`, `finish`, `finishGz`); ustar, pax and GNU long names |
+| `std.io.archive` | `cleanPath(name) : str ! PathError`: an entry name as a relative path, absolute, drive and `..` paths refused; `decodeName(bytes, cp437)` |
 | `std.gfx.image` | `Image.new(w, h)`, `img[x, y]`, `normalAt`, `savePpm`, `Color.gray/rgbf/new`; PNG: `Image.decodePng(bytes)`, `Image.loadPng(path) : Image ! PngError`, `encodePng(color = PngColor.Auto, level = 6)`, `savePng(path)`; `rgba()`, `Image.fromRgba(w, h, bytes)`; see [below](#png) |
 | `std.gfx.model` | 3D models, as Assimp reads them: `load(path, Options { format, steps, obj, fbx, stl }) : Scene ! ModelError`, `loadBytes`, `process(ref scene, Steps)`; FBX 7.1-7.7 (binary and ASCII), OBJ with MTL, STL (ASCII and binary); `Scene` (`nodes` `meshes` `materials` `textures` `animations` `cameras` `lights` `meta`, `findNode` `globalTransform` `pose` `skin` `bounds`), `Mesh`, `Material`, `Bone`, `MorphTarget`, `Animation`; the 32 post-processing steps (`Steps { triangulate, genSmoothNormals, calcTangentSpace, joinIdenticalVertices, ... }`, `Steps.realtimeQuality()`); `save`, `encodeObj`, `encodeStl`, `encodeStlAscii`; see [below](#model) |
 | `std.encoding.json` | JSON (RFC 8259): `parse(text) : Value ! JsonError`, `parseBytes`, `stringify(v)`, `pretty(v, indent)`, `object()`, `array()`; `Value` (`Null` `Bool` `Int` `Float` `Str` `Array` `Object`) with `v["key"]`, `v[i]`, `for x in v`, `bool` `int` `float` `str` (each `T?`), `isNull` `isInt` `isNumber` ... `kind` `len` `has` `keys` `items` `members` `set` `push` `remove` `toJson`; `equals` `get` `pointer` (RFC 6901); `encode(value)`, `encodePretty`, `decode<T>(text) : T ! JsonError`, `decodeBytes<T>`, `toValue`, `fromValue<T>`, `@serde(...)` attributes (rename, renameAll, alias, skip, skipIfNull, skipIfEmpty, default, flatten, denyUnknownFields; enums with data externally, internally (`tag`), adjacently (`tag`, `content`) tagged or `untagged`), `RawValue`; `Pull` (a streaming pull parser fed in pieces), `Writer` (with `drain` for streamed output) and `Reader`; see [below](#json) |
@@ -101,6 +104,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
+| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`. WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.text.unicode` | Unicode normalization (UAX #15) for `str`: `normalize(s, Form)` (`Form.Nfc` `Nfd` `Nfkc` `Nfkd`), `nfc` `nfd` `nfkc` `nfkd`, `isNormalized(s, Form)`, `quickCheck(s, Form) : QuickCheck` (`Yes` `No` `Maybe`); `combiningClass(char) : int`, `isCombiningMark(char)` (Mn, Mc, Me), `decompose(char, compat)`; `UNICODE_VERSION`; see [below](#unicode-normalization) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
@@ -253,6 +257,84 @@ custom widgets make them: `samples/editor_chrome.bi`).
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License, `std/ui/fonts/`).
+
+## webview
+
+`import std.webview;` shows a web page in the system's own web view, in a
+native window: the shell of a desktop app whose interface is a page (one
+its own HTTP server serves on loopback, say), as Tauri and wry make one.
+Nothing is linked at build time: WebKitGTK 4.1 and GTK 3 are loaded on
+Linux (`libwebkit2gtk-4.1.so.0`; Debian and Ubuntu's
+`libwebkit2gtk-4.1-0`), WebView2 on Windows (the installed Evergreen
+runtime, found in the registry and started through its
+`EmbeddedBrowserWebView.dll` as Microsoft's loader does, so no
+`WebView2Loader.dll` ships; `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` names a
+fixed-version runtime; a `WebView2Loader.dll` beside the program is the
+last resort), and WKWebView through the Objective-C runtime on macOS.
+`app()` reports `NoRuntime` where there is none, or no display.
+
+```bismuth
+let app = webview.app()?;
+let proxy = app.proxy();
+let server = spawn serveThePage(proxy);              // tasks keep running during run()
+let w = app.open({
+    title: "Sulfur", width: 1320, height: 860, minWidth: 640, minHeight: 420,
+    decorations: false, visible: false, background: webview.Color { r: 30, g: 30, b: 30 },
+    url: "http://127.0.0.1:47615/", initScript: bridgeJs,
+    allowNavigation: url => url.startsWith("http://127.0.0.1:47615/"),
+})?;
+app.run(e => match e {
+    Message(w, text) => match text {
+        "ready" => w.show(),
+        "drag" => w.startDrag(),
+        "minimize" => w.minimize(),
+        _ => w.eval("window.reply({json.encode(text)})"),
+    },
+    CloseRequested(w) => w.eval("window.dispatchEvent(new Event('app-close'))"),   // or w.destroy()
+    User(data) => print("from a task: {data}"),
+    _ => {},
+});
+```
+
+| Area | API |
+|---|---|
+| App | `app() : App ! WebviewError` (once per process; later calls return it), `open(Options) : Window ! WebviewError`, `run(fn(Event) handler)` (on the main thread, until `quit()` or the last window is destroyed), `quit()`, `proxy() : Proxy`, `windows() : List<Window>` |
+| Options | `title`, `width` `height` (the content's), `minWidth` `minHeight`, `resizable`, `decorations` (false: no title bar or border), `visible` (false: hidden until `show()`), `center`, `background : Color?` (`Color { r, g, b, a }`), `dataDir` (cookies, storage, caches), `url`, `html`, `initScript` (each new document, top frame, before its own scripts), `devtools`, `allowNavigation : fn(str) : bool` (the navigation filter) |
+| Events | `Message(Window, str)`, `CloseRequested(Window)`, `Moved(Window, x, y)`, `Resized(Window, width, height)`, `Focused(Window, bool)`, `Loaded(Window, url)`, `Destroyed(Window)`, `User(str)` |
+| Page | `navigate(url)`, `loadHtml(html)`, `eval(script)` (its result is dropped), `url()` |
+| Window | `setTitle`, `show`, `hide`, `isVisible`, `focus`, `minimize`, `isMinimized`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `startDrag` (a frameless window's own title bar), `destroy`, `isDestroyed` |
+| Geometry | `position() : (int, int)` (the outer frame's top-left), `size() : (int, int)` (the content's), `setPosition`, `setSize`, `setMinSize`, `geometry() : Geometry { x, y, width, height, maximized }` (where the window is when not maximized, to save), `setGeometry(g)` |
+| Threads | `Proxy.post(data)` delivers `User(data)` on the UI thread, in order, from any thread or task; `Proxy.quit()` |
+
+The page's side is `window.ipc.postMessage(text)` on every OS, defined by
+an initialization script before the page's own (over
+`window.webkit.messageHandlers.ipc` in WebKit and
+`window.chrome.webview.postMessage` in WebView2); each call is a
+`Message` event, and the host answers with `eval`. A window never closes
+by itself: the close button (or Alt+F4, or Cmd+Q) is `CloseRequested`,
+and the host calls `destroy()` when it agrees. Events come one at a time
+on the UI thread; one that a handler causes waits until it returns.
+`run()` blocks the main thread in the OS's event loop (gtk_main, a Win32
+message loop, `[NSApp run]`) while tasks run on the scheduler's worker
+threads; proxies wake it with `g_idle_add`, a posted window message, or
+`dispatch_async_f` on the main queue. Positions and sizes are logical
+pixels (96 DPI on Windows, points on macOS, GTK's on Linux); Wayland
+tells no window its position, so it is 0, 0 there. New windows the page
+asks for (`window.open`, `target=_blank`) are refused: the page asks the
+host to open the link instead. On Linux the navigation filter also sees
+iframes' navigations; elsewhere only the top frame's.
+
+Per OS: on Windows the main thread joins a single-threaded COM apartment,
+and a window without decorations keeps invisible resize borders on its
+sides and bottom (its top edge does not resize); the data folder defaults
+to `%LOCALAPPDATA%\<program>\WebView2`. On macOS a data folder needs
+macOS 14 (a `WKWebsiteDataStore` per folder, by an identifier made from
+its path; WebKit chooses where it lives), and the app gets a main menu
+with Quit and the Edit commands. The macOS backend type-checks but has not
+yet run on a Mac. `examples/webview` is a complete shell: a page served by
+`std.net.http` from a task, messages both ways, a proxy, the window
+commands, and a `--test` mode that exits by itself (under `xvfb-run` on
+Linux).
 
 ## gamepad
 
@@ -463,6 +545,12 @@ let crc = deflate.crc32(data);
   wrong checksum or size, bytes after the end). gzip files may hold
   several members, decoded in turn; other bytes after the end are an
   error. zlib streams with a preset dictionary are refused.
+- **Bounded output**: `decompressMax(slice, limit, format = Raw, sizeHint = -1)`
+  is `decompress` that gives null, without decoding further, as soon as the
+  output would pass `limit` bytes, so an input that expands enormously (a
+  "zip bomb") costs at most `limit`; `sizeHint` (a size a container lists)
+  sizes the output at once when the input could plausibly reach it.
+  `gzip.decompressMax(bytes, limit)` is the same for `.gz` data.
 - **Gzip output** has no name and time 0, and says OS "unknown", so the
   same input gives the same bytes on every OS.
 - **Streams**: `Inflater.new(format)` takes input a chunk at a time
@@ -478,6 +566,141 @@ let crc = deflate.crc32(data);
   loop that refills 64 bits at once and copies matches 8 bytes at a time;
   it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
   time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+
+## zip and tar archives
+
+`std.io.archive.zip` and `std.io.archive.tar` read and write the two
+archive formats on top of `std.io.compression.deflate`. Both read from
+bytes held in memory (`fs.read` the file first) and build archives in
+memory. `std.io.archive` has what they share: `cleanPath`, which callers
+unpacking an archive use to refuse path traversal.
+
+```bismuth
+import std.io.fs;
+import std.io.archive;
+import std.io.archive.zip;
+import std.io.archive.tar;
+
+enum UnpackError { from zip.ZipError, from tar.TarError, from archive.PathError, from fs.IoError, Link(str name), TooBig }
+
+// unpack unpacks a zip or a .tar.gz under dest: no links, 128 MiB a file,
+// 512 MiB in all
+fn unpack(List<u8> data, str dest) : void ! UnpackError {
+    if zip.isZip(data) {
+        let z = zip.Reader.open(data)?;
+        var total = 0;
+        for i, e in z.entries {
+            total += e.size;
+            if total > 512.mb { return UnpackError.TooBig; }
+            if e.isDir() { continue; }
+            if !e.isFile() { return UnpackError.Link(e.name); }
+            save(dest, archive.cleanPath(e.name)?, z.read(i, 128.mb)?)?;
+        }
+    } else {
+        let t = tar.Reader.openGz(data, 512.mb)?;
+        for i, e in t.entries {
+            if e.isDir() { continue; }
+            if !e.isFile() { return UnpackError.Link(e.name); }
+            save(dest, archive.cleanPath(e.name)?, t.read(i))?;
+        }
+    }
+}
+
+fn save(str dest, str rel, view List<u8> bytes) : void ! fs.IoError {
+    let path = "{dest}/{rel}";
+    fs.makeDirAll(path.sub(0, path.rfind("/") ?? 0))?;
+    fs.writeBytes(path, bytes)?;
+}
+
+var w = zip.Writer.new();
+ref w.add("readme.txt", text.bytes());          // deflated, or stored when that is smaller
+ref w.add("photo.jpg", jpg, zip.Method.Stored);
+ref w.addDir("empty");
+fs.writeBytes("out.zip", ref w.finish())?;
+```
+
+**zip** (`std.io.archive.zip`):
+
+- `Reader.open(bytes) : Reader ! ZipError` finds the end record (searching
+  back over a comment), follows the zip64 locator when there is one, and
+  reads the whole central directory into `entries` (a `List<Entry>`), so
+  listing costs nothing more. The `List` passed is taken over without a
+  copy when it is the caller's last use of it. Bytes before the archive (a
+  self-extractor's stub) are allowed: offsets are shifted by them, as
+  Info-ZIP does.
+- `Entry` has `name` (as stored: `/` between parts; a directory's ends in
+  `/`), `kind` (`Kind.File`, `Dir` or `Symlink`, from the name and the
+  attributes), `method` (`Method.Stored`, `Deflate` or `Other(code)`),
+  `size`, `compressedSize`, `crc`, `mode` (Unix permission bits from the
+  external attributes of an archive made on Unix, else 0), `mtime` (Unix
+  seconds: the extended timestamp or NTFS time when present, else the DOS
+  time read as UTC), `encrypted` and `comment`; `isDir()`, `isFile()`,
+  `isSymlink()`. Names flagged UTF-8 must be UTF-8; others are read as
+  UTF-8 when they are valid UTF-8 (as Info-ZIP and most tools write them)
+  and as code page 437 otherwise; an Info-ZIP Unicode path field wins
+  while it matches.
+- `read(i, maxBytes = int.max) : List<u8> ! ZipError` decodes one entry.
+  It is `TooLarge` when the listed size is over `maxBytes`, and it never
+  decodes past the listed size, so a zip bomb costs at most what `entries`
+  says (check the sizes, and their sum, before reading). Data that decodes
+  to another size is `BadData`, a CRC-32 that differs `BadCrc`. `find(name)
+  : int?` and `readName(name, maxBytes)` look an entry up by its exact
+  name.
+- `ZipError` is `NotZip`, `Truncated`, `Malformed(what)` (a record or field
+  that does not hold together), `Unsupported(what)` (several disks,
+  encryption, a method other than stored and deflate), `BadData(name)`,
+  `BadCrc(name)`, `TooLarge(name)` or `NotFound(name)`. Malformed input is
+  an error, never a panic.
+- `Writer.new(level = 6)`: `add(name, bytes, method = Method.Deflate, mode =
+  0o644)` (deflate falls back to stored when it would not shrink the data),
+  `addDir(name, mode = 0o755)` (adds the `/`), `addSymlink(name, target)`,
+  then `finish() : List<u8>`. The public fields `level` and `mtime` (Unix
+  seconds, default 1980-01-01) apply to the entries added next; times go in
+  the DOS fields and an extended timestamp. Entries are written Unix-style
+  (mode in the external attributes), names flagged UTF-8 when not ASCII,
+  with zip64 fields for sizes and offsets past 4 GiB and end records past
+  65534 entries. `dosToUnix` and `unixToDos` convert DOS times.
+
+**tar** (`std.io.archive.tar`):
+
+- `Reader.open(bytes) : Reader ! TarError` reads a plain tar;
+  `Reader.openGz(bytes, maxBytes = int.max)` a `.tar.gz` (or a plain tar
+  when the bytes are not gzip), `TooLarge` without decoding further when
+  the tar inside is over `maxBytes`. Every header is checked when it
+  opens (its checksum, signed or unsigned, and its numbers: octal or GNU
+  base-256), and `entries` lists them in order. The archive ends at a zero
+  block or at the end of the data on a block boundary.
+- POSIX ustar (with its name prefix), pax (`x` records for the next entry
+  and `g` for all that follow: `path`, `linkpath`, `size`, `mtime`, `uid`,
+  `gid`, `uname`, `gname`) and GNU long names and link targets (`L`, `K`)
+  are folded into the `Entry` they describe: `name`, `kind`, `size`,
+  `mode`, `mtime`, `linkName`, `uid`, `gid`, `uname`, `gname`; `isDir()`,
+  `isFile()`, `isLink()`.
+- `Kind` is `File` (`0`, NUL, `7`, or an old-style name ending in `/` is
+  `Dir`), `Dir`, `Symlink`, `Hardlink`, `CharDevice`, `BlockDevice`,
+  `Fifo` or `Other(flag)` (GNU sparse files, volume labels, ...). Links and
+  devices are only reported, never followed or created; refuse them when
+  unpacking untrusted archives. Their size is 0.
+- `read(i) : List<u8>` copies an entry's data; `find(name)` gives the last
+  entry of that name (the one tar leaves on disk), `readName(name)`.
+- `TarError` is `Truncated`, `BadHeader(what)`, `TooLarge`,
+  `Gzip(DecodeError)` or `NotFound(name)`.
+- `Writer.new()`: `add(name, bytes, mode = 0o644)`, `addDir(name, mode =
+  0o755)`, `addSymlink(name, target)`, `addHardlink(name, target)`, then
+  `finish()` or `finishGz(level = 6)`. The public fields `mtime`, `uid`,
+  `gid`, `uname` and `gname` apply to the entries added next. Headers are
+  ustar; a name over 100 bytes is split into the prefix field when it can
+  be, and otherwise, like a link target over 100 bytes or a size, time or
+  id past the octal fields, goes in a pax record.
+
+**Paths** (`std.io.archive`): `cleanPath(name) : str ! PathError` turns an
+entry name into a relative path: `\` counts as `/`, empty and `.` parts
+and a trailing `/` are dropped (`"./a//b/"` is `"a/b"`). It refuses `Empty`
+names (nothing left), `Absolute` ones (`/x`, `\x`, `//host/share`, `C:x`),
+`Parent` (a `..` part, or one of dots and spaces Windows could read as
+`..`) and `BadChar` (control characters, NUL, `:`). Joined to a folder,
+the result stays inside it. `decodeName(bytes, cp437 = false)` is the name
+decoding both readers use.
 
 ## PNG
 
