@@ -517,13 +517,19 @@ fn eachFunc(ref Ctx c, int st) {
         }
         k += 1;
     }
+    // one call graph for every function devirtualization changed, kept up to date as they are
+    // inlined into (as inlineModule keeps its own)
+    var any = false;
+    for fi in idx { if c.m.funcs[fi].devirted { any = true; } }
+    if !any { return; }
+    var g = inline.graph(ref c);
     k = 0;
     while k < idx.len() {
         let fi = idx[k];
         if c.m.funcs[fi].devirted {
             var f = takeFunc(ref c, fi);
             f.devirted = false;
-            if inline.inlineIntoCur(ref c, ref f) {
+            if inline.inlineIntoCurWith(ref c, ref f, ref g) {
                 traceModule(c, "inline-devirt");
                 if st == ST_FINAL {
                     mainPipeline(c, ref f);
