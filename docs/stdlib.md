@@ -1328,7 +1328,12 @@ thread pushes onto the page's thread-free list with one CAS, and the owner
 takes those back when the page runs dry. A page whose blocks have all come
 back returns to its segment; a heap keeps one empty segment and unmaps the
 rest. Blocks over 64 KiB are runs of pages of their own up to 1 MiB and
-mappings of their own above. Blocks are 16-byte aligned. A heap is found
+mappings of their own above. A freed mapping goes to a cache that all
+threads share, of up to 8 blocks and 64 MiB, still mapped and touched,
+and a later block over 1 MiB that it fits (at most twice over) reuses it
+without a system call or page faults, as mimalloc keeps them: allocating,
+touching and freeing 16 MiB takes about 0.2 ms a round instead of 5 ms.
+Blocks are 16-byte aligned. A heap is found
 through a pthread key (fiber-local storage on Windows); when its thread
 ends, the next new thread takes it over with everything in it. Blocks
 other threads free into a page are reused once the owning thread
@@ -1361,7 +1366,8 @@ another 4-core x86-64 machine (best of 5 runs):
 On one thread (5 million allocate-and-free pairs, and 60 rounds of
 65536 small blocks allocated, then freed) the two heaps take the same
 time, about 120 ms. A segment whose pages have all come back is unmapped
-unless it is its heap's spare, as is a huge block when it is freed: a
+unless it is its heap's spare, as is a huge block the cache has no room
+for: a
 thread that allocates 1.5 million small blocks (143 MB resident) and
 frees them leaves the process at 22 MB. Pages that stay in use are not
 given back in part.
