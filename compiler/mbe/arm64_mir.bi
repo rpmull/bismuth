@@ -91,7 +91,7 @@ const MA_MOVIMM = 65;  // a(def) = imm (any 64-bit pattern; sz 4 or 8)
 const MA_ALU = 66;     // a(def) = b op c; sub = A64_ADD..; c may be a shifted register (sz2 = shift kind + 1, imm = amount)
 const MA_MADD = 67;    // a(def) = d ± b*c; sub 0 madd, 1 msub
 const MA_MULH = 68;    // a(def) = high 64 bits of b*c; sub 1 signed
-const MA_UNARY = 69;   // a(def) = op b; sub = A64_NEG / A64_MVN
+const MA_UNARY = 69;   // a(def) = op b; sub = A64_NEG / A64_MVN / A64_CLZ / A64_RBIT / A64_REV
 const MA_EXT = 70;     // a(def, sz) = extend low imm bits of b; sub 1 signed
 const MA_CMP = 71;     // flags = b ? c; sub = A64_CMP / A64_CMN / A64_TST
 const MA_CSET = 72;    // a(def) = cc
@@ -149,6 +149,9 @@ fn aluName(int s) : str {
 
 const A64_NEG = 0;
 const A64_MVN = 1;
+const A64_CLZ = 2;
+const A64_RBIT = 3;
+const A64_REV = 4;
 
 const A64_CMP = 0;
 const A64_CMN = 1;

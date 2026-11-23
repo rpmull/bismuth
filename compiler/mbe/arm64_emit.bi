@@ -432,6 +432,9 @@ fn inst(ref E64 e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) {
         let n = gpr(mf, ins.b.reg);
         if ins.sub == am.A64_NEG {
             ref a.emit(insts.addReg(insts.SUB, sz, d, arm64.ZR, n, arm64.LSL, 0));
+        } else if ins.sub == am.A64_CLZ || ins.sub == am.A64_RBIT || ins.sub == am.A64_REV {
+            let o = if ins.sub == am.A64_CLZ { insts.CLZ } else if ins.sub == am.A64_RBIT { insts.RBIT } else { insts.REV };
+            ref a.emit(insts.dataProc1(o, sz, d, n));
         } else {
             ref a.emit(insts.logicReg(insts.ORN, sz, d, arm64.ZR, n, arm64.LSL, 0));
         }

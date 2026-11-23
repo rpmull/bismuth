@@ -131,6 +131,11 @@ each 128-bit half), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`,
 selects one SSE2 or AVX2 instruction per `VOp`, or a short SSE2 sequence
 for what 16-byte vectors would need SSE4.1 or SSSE3 for (`pmulld`,
 `pminsd`, `pminud`, `pabsw`, `pabsd`) and for unsigned compares.
+`Clz`, `Ctz` and `Bswap` (of `i32` and `i64`) are `core.clz`, `core.ctz`
+and `core.bswap`, behind the integers' `leadingZeros`, `trailingZeros`
+and `swapBytes`: `bsr` or `bsf` with a `cmov` for 0, and `bswap`, on
+x86-64 (whose baseline has no `lzcnt` or `tzcnt`), `clz`, `rbit` and
+`clz`, and `rev` on arm64.
 `CPUID [reg]` is a register of x86-64's `cpuid` (or `xgetbv`'s,
 reg 4): `core.cpuid` and `core.xgetbv`, which tell whether the CPU has
 AVX2 (the interpreter answers as one that does). `Load`/`Store` move vectors

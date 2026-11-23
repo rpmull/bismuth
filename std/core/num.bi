@@ -49,6 +49,15 @@ impl<T: Int> T {
         }
         r
     }
+
+    // leadingZeros and trailingZeros count the zero bits above the highest
+    // one bit and below the lowest (the type's width for 0); swapBytes
+    // reverses the bytes (an endianness swap). Each is an instruction or
+    // two: bsr or bsf with a cmov and bswap on x86-64, clz, rbit and clz,
+    // and rev on arm64.
+    fn leadingZeros(self) : int { core.clz(self) }
+    fn trailingZeros(self) : int { core.ctz(self) }
+    fn swapBytes(self) : T { core.bswap(self) }
 }
 
 // units on integer literals: 4.mb, 90.deg, 2.s

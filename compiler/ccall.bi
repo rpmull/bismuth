@@ -2014,6 +2014,9 @@ fn isCoreIntrinsic(view str name) : bool {
         "fsqrt" => true,
         "fabs" => true,
         "mulHi" => true,
+        "clz" => true,
+        "ctz" => true,
+        "bswap" => true,
         "mulWide" => true,
         "addCarry" => true,
         "subBorrow" => true,
@@ -2608,6 +2611,16 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
                 ref c.errf(call, "core.{name} needs a float");
             }
             return t;
+        }
+        if name == "clz" || name == "ctz" || name == "bswap" {
+            // the zero bits above the highest one bit or below the lowest
+            // (the width for 0), and the bytes reversed, of an integer
+            if !intrArgs(ref c, call, mod, name, 1) { return types.K_I64; }
+            let x0 = callArg(c, call, 0);
+            var t = cexpr.check(ref c, x0, -1);
+            if t == types.K_UINT { t = cstmt.defaultType(ref c, x0, t); }
+            if !c.ty.isInt(t) { ref c.errf(call, "core.{name} needs an integer, got {c.typeStr(t)}"); }
+            return if name == "bswap" { t } else { types.K_I64 };
         }
         if name == "mulHi" || name == "mulWide" || name == "addCarry" || name == "subBorrow" {
             // 64-bit limb arithmetic: mulHi(a, b) is the high half of the

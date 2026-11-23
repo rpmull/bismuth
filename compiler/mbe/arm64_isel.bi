@@ -590,6 +590,17 @@ fn a64Value(ref isel.FB fb, view ir.Func f, int v) {
         let b = isel.reg(ref fb, f, f.vArgs[v][1]);
         let d = isel.def(ref fb, f, v);
         ins3(ref fb, am.MA_MULH, 0, 8, r(d), r(a), r(b));
+    } else if op == ir.OP_CLZ || op == ir.OP_BSWAP {
+        let a = isel.reg(ref fb, f, f.vArgs[v][0]);
+        let d = isel.def(ref fb, f, v);
+        ins2(ref fb, am.MA_UNARY, if op == ir.OP_CLZ { am.A64_CLZ } else { am.A64_REV }, ir.size(t), r(d), r(a));
+    } else if op == ir.OP_CTZ {
+        // the bits reversed, then their leading zeros
+        let a = isel.reg(ref fb, f, f.vArgs[v][0]);
+        let rv = newGPR(ref fb);
+        ins2(ref fb, am.MA_UNARY, am.A64_RBIT, ir.size(t), r(rv), r(a));
+        let d = isel.def(ref fb, f, v);
+        ins2(ref fb, am.MA_UNARY, am.A64_CLZ, ir.size(t), r(d), r(rv));
     } else if op == ir.OP_PHI || op == ir.OP_PARAM || op == ir.OP_CONST || op == ir.OP_UNDEF || op == ir.OP_ALLOCA {
         // handled elsewhere
     } else {

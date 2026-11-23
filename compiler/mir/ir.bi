@@ -197,7 +197,14 @@ const OP_CPUID = 65;
 // zips) work within each 128-bit half of an I32X8. vopArgs gives its
 // operands and vopTypes their types.
 const OP_VOP = 66;
-const OP_COUNT = 67;
+// Clz and Ctz count the zero bits of their i32 or i64 argument above its
+// highest one bit or below its lowest (its width for 0), and Bswap
+// reverses its bytes (core.clz, core.ctz, core.bswap: the lowering widens
+// i8 and i16 to i32)
+const OP_CLZ = 67;
+const OP_CTZ = 68;
+const OP_BSWAP = 69;
+const OP_COUNT = 70;
 
 // the VShuffle masks: lanes (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1)
 // and (a2 a3 b2 b3), the 4x4 transpose's interleaves; of an I32X8, the low
@@ -394,6 +401,9 @@ fn opName(int o) : str {
         64 => "VShuffle",
         65 => "CPUID",
         66 => "VOp",
+        67 => "Clz",
+        68 => "Ctz",
+        69 => "Bswap",
         _ => "Op({o})",
     }
 }

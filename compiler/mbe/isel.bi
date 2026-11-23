@@ -1151,6 +1151,8 @@ fn value(ref FB fb, view ir.Func f, int v) {
         copy(ref fb, d, s);
     } else if op == ir.OP_VOP {
         genVop(ref fb, f, v);
+    } else if op == ir.OP_CLZ || op == ir.OP_CTZ || op == ir.OP_BSWAP {
+        genBits(ref fb, f, v);
     } else if f.vType[v] == ir.I32X8 && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
         genVecInt8(ref fb, f, v);
     } else if ir.isIntVec(f.vType[v]) && (op == ir.OP_ADD || op == ir.OP_SUB || (op >= ir.OP_AND && op <= ir.OP_ASHR) || op == ir.OP_VSHUFFLE) {
@@ -2500,6 +2502,33 @@ fn genVec8(ref FB fb, view ir.Func f, int v) {
         hk += 1;
     }
     vex(ref fb, insts.VINSERTI128, 32, d, halves[0], mir.regOp(halves[1]), 1);
+}
+
+// genBits emits Clz, Ctz and Bswap in baseline x86-64 (no LZCNT or TZCNT):
+// bswap; bsf, with a cmovz of the width for 0; bsr, with a cmovz of 2w-1
+// for 0, xor w-1 (the highest one bit's index to the zeros above it, 2w-1
+// to w).
+fn genBits(ref FB fb, view ir.Func f, int v) {
+    let op = f.vOp[v];
+    let t = f.vType[v];
+    let sz = ir.size(t);
+    let w = ir.bits(t);
+    let d = def(ref fb, f, v);
+    let x = reg(ref fb, f, f.vArgs[v][0]);
+    if op == ir.OP_BSWAP {
+        copy(ref fb, d, x);
+        emit(ref fb, mir.mk1(mir.M_BSWAP, sz, mir.regOp(d)));
+        return;
+    }
+    // the zero case's value first: nothing may set the flags between the
+    // scan and the cmov
+    let k = ref fb.mf.newVreg(mir.CLS_GPR);
+    movImm(ref fb, k, t, if op == ir.OP_CLZ { 2 * w - 1 } else { w });
+    var ins = mir.mk(mir.M_BITSCAN, sz, mir.regOp(d), mir.regOp(x));
+    ins.sub = if op == ir.OP_CLZ { 1 } else { 0 };
+    emit(ref fb, ins);
+    emit(ref fb, cmovIns(x86.COND_E, sz, mir.regOp(d), mir.regOp(k)));
+    if op == ir.OP_CLZ { alu(ref fb, insts.XOR, sz, d, mir.immOp(w - 1)); }
 }
 
 // ---------------------------------------------------------------------------

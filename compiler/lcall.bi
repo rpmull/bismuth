@@ -1709,6 +1709,36 @@ fn limbOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
+// bitOp lowers core.clz, core.ctz (an int) and core.bswap to Clz, Ctz and
+// Bswap, which take i32 and i64: an i8 or i16 is zero-extended to an i32
+// first, with a one bit just above it for Ctz (so 0 gives its width), the
+// surplus leading zeros taken off Clz's count and Bswap's result shifted
+// back down.
+fn bitOp(ref lower.Lower L, int call, view str b) : lower.Lval {
+    var x = fa(ref L, call, 0);
+    let t = L.vtype(x);
+    let w = ir.bits(t);
+    if b == "core.bswap" && t == ir.I8 { return scal(x); }
+    var it = t;
+    if w < 32 {
+        it = ir.I32;
+        x = ref L.emit1(ir.OP_ZEXT, ir.I32, x);
+        if b == "core.ctz" { x = ref L.emit2(ir.OP_OR, ir.I32, x, ref L.iconst(ir.I32, 1 << w)); }
+    }
+    let op = if b == "core.clz" { ir.OP_CLZ } else if b == "core.ctz" { ir.OP_CTZ } else { ir.OP_BSWAP };
+    var r = ref L.emit1(op, it, x);
+    if b == "core.bswap" {
+        if w < 32 {
+            r = ref L.emit2(ir.OP_LSHR, ir.I32, r, ref L.iconst(ir.I32, 32 - w));
+            r = ref L.emit1(ir.OP_TRUNC, t, r);
+        }
+        return scal(r);
+    }
+    if w < 32 && b == "core.clz" { r = ref L.emit2(ir.OP_SUB, ir.I32, r, ref L.iconst(ir.I32, 32 - w)); }
+    if it == ir.I32 { r = ref L.emit1(ir.OP_ZEXT, ir.I64, r); }
+    scal(r)
+}
+
 // simdType is the vector type of SIMD struct type t (u32x4: I32X4, u32x8:
 // I32X8).
 fn simdType(ref lower.Lower L, int t) : int { if L.c.ty.structFields(t).len() == 8 { ir.I32X8 } else { ir.I32X4 } }
@@ -2040,6 +2070,7 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         return scal(ref L.emit2(ir.OP_UMULH, ir.I64, x, y));
     }
     if b == "core.mulWide" || b == "core.addCarry" || b == "core.subBorrow" { return limbOp(ref L, call, b); }
+    if b == "core.clz" || b == "core.ctz" || b == "core.bswap" { return bitOp(ref L, call, b); }
     if b.startsWith("core.simd") { return simdOp(ref L, call, b); }
     if b == "core.cpuid" || b == "core.xgetbv" { return cpuOp(ref L, call, b); }
     if b == "core.bitcast" {

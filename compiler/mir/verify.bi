@@ -116,6 +116,12 @@ fn checkTypes(view ir.Func f, int v) : str {
         if e != "" { return e; }
         return argT(f, v, 1, t);
     }
+    if op == ir.OP_CLZ || op == ir.OP_CTZ || op == ir.OP_BSWAP {
+        let e = nArgs(f, v, 1);
+        if e != "" { return e; }
+        if t != ir.I32 && t != ir.I64 { return "{ir.opName(op)} on {ir.typeName(t)}"; }
+        return argT(f, v, 0, t);
+    }
     if op == ir.OP_UMULH {
         var e = nArgs(f, v, 2);
         if e != "" { return e; }

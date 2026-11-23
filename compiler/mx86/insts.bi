@@ -770,6 +770,24 @@ impl asm.Asm {
         ref self.enc(size, size == 8, 44815, 2, x86.num(dst), true, src, false, 0, 0);
     }
 
+    // bitScan emits bsr dst, src (reverse: the index of the highest one
+    // bit) or bsf dst, src (the lowest); ZF is set, and dst left as it
+    // was, when src is 0.
+    fn bitScan(ref self, bool reverse, int size, int dst, view x86.Operand src) {
+        ref self.enc(size, size == 8, if reverse { 48399 } else { 48143 }, 2, x86.num(dst), true, src, false, 0, 0);
+    }
+
+    // bswap reverses the bytes of register r (0F C8+r).
+    fn bswap(ref self, int size, int r) {
+        let n = x86.num(r);
+        var rex = 0;
+        if size == 8 { rex = rex | 8; }
+        if n & 8 != 0 { rex = rex | 1; }
+        if rex != 0 { ref self.byte1(64 | rex); }
+        ref self.byte1(15);
+        ref self.byte1(200 + (n & 7));
+    }
+
     // imul3 emits imul dst, src, imm (dst = src*imm).
     fn imul3(ref self, int size, int dst, view x86.Operand src, int x) {
         if x86.fitsInt8(x) {
