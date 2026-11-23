@@ -7,6 +7,7 @@ import mx86.x86;
 import mx86.insts;
 import mbe.mir;
 import mbe.isel;
+import mbe.slots;
 import mbe.win64;
 import mbe.arm64_call;
 
@@ -272,6 +273,8 @@ const INLINE_MEM_LIMIT = 128;
 fn genMem(ref isel.FB fb, view ir.Func f, int v) {
     let size = f.vArgs[v][2];
     let op = f.vOp[v];
+    // a copy between allocas that share one slot, at one offset
+    if op != ir.OP_MEMSET && slots.sameSlot(f, fb.allocas, fb.plan, f.vArgs[v][0], f.vArgs[v][1]) { return; }
     if f.vOp[size] == ir.OP_CONST && f.vAuxInt[size] >= 0 && f.vAuxInt[size] <= INLINE_MEM_LIMIT {
         let n = f.vAuxInt[size];
         if n == 0 { return; }

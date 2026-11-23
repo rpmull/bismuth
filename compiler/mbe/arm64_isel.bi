@@ -19,6 +19,7 @@ import mir.ir;
 import mir.eval;
 import mbe.mir;
 import mbe.isel;
+import mbe.slots;
 import mbe.arm64_mir as am;
 import mbe.arm64_div;
 import mbe.arm64_call;
@@ -200,7 +201,7 @@ fn a64Reg(ref isel.FB fb, view ir.Func f, int v) : int {
     }
     if op == ir.OP_ALLOCA {
         let x = isel.newReg(ref fb, ir.PTR);
-        ins2(ref fb, am.MA_ADDR, 0, 8, r(x), mir.slotOp(fb.allocas[v], 0));
+        ins2(ref fb, am.MA_ADDR, 0, 8, r(x), mir.slotOp(fb.allocas[v], fb.plan.offset(v)));
         return x;
     }
     if fb.absorb[v] {
@@ -337,7 +338,7 @@ fn a64Addr(ref isel.FB fb, view ir.Func f, int p0) : mir.Opnd {
         disp += constOff(f, f.vArgs[p][1]);
         p = f.vArgs[p][0];
     }
-    if f.vOp[p] == ir.OP_ALLOCA { return mir.slotOp(fb.allocas[p], disp); }
+    if f.vOp[p] == ir.OP_ALLOCA { return mir.slotOp(fb.allocas[p], disp + fb.plan.offset(p)); }
     if isel.isInternalGlobal(fb, f, p) { return mir.symOp(f.vSym[p], disp); }
     mir.memBase(isel.reg(ref fb, f, p), disp)
 }
@@ -849,6 +850,8 @@ fn a64Mem(ref isel.FB fb, view ir.Func f, int v) {
     let src = f.vArgs[v][1];
     let n = f.vArgs[v][2];
     let op = f.vOp[v];
+    // a copy between allocas that share one slot, at one offset
+    if op != ir.OP_MEMSET && slots.sameSlot(f, fb.allocas, fb.plan, dst, src) { return; }
     if isConstOff(f, n) && constOff(f, n) >= 0 && constOff(f, n) <= 64 {
         let c = constOff(f, n);
         if c == 0 { return; }

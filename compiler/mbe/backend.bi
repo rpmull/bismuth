@@ -355,6 +355,7 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
             tracker = debugvars.trackVars(ch.fb, m.funcs[fi]);
             ch.fb.mf.trackSpills = tracker.on;
         }
+        ch.fb.mf.shareSpills = share;
         let ffp = fp || ch.fb.mf.maxAlign() > 16;
         var colors = List<int>();
         let used = regalloc.allocate(ref ch.fb.mf, ffp, ref colors);
@@ -364,8 +365,9 @@ fn selectChunk(ref Chunk ch, view ir.Module m, view Options opts, bool fp, view 
 }
 
 // shareSlots reports whether allocas whose contents are never needed at
-// the same time share frame slots (slots.bi): at -O2, -O3 and -Os; -O0 and
-// -O1 (-Og, --debug) keep a slot for each.
+// the same time share frame slots (slots.bi), and spill slots of
+// registers never live together likewise (regalloc.shareSpillSlots): at
+// -O2, -O3 and -Os; -O0 and -O1 (-Og, --debug) keep a slot for each.
 fn shareSlots(view Options opts) : bool { opts.optLevel >= 2 && !opts.debug }
 
 // poolKeysOf lists each pool constant's key at its offset ("" elsewhere).
