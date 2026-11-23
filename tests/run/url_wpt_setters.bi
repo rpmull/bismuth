@@ -5,9 +5,8 @@
 // setter, the URL, the new value and pairs of component and expected
 // value; a toascii case is "A", a name, the domain and the host that
 // https://<domain>/x gets, or "FAIL". Fields are separated by U+10FFFE.
-// Every setter case is here. Left out of toascii.json: 44 to 49, 71 and
-// 92 need NFC normalization of the mapped domain, and 27 and 76 the bidi
-// rule of RFC 5893, which domainToAscii doesn't do.
+// Every setter case is here. Left out of toascii.json: 27 and 76 need the
+// bidi rule of RFC 5893, which domainToAscii doesn't do.
 
 import std.net.url;
 
@@ -412,6 +411,12 @@ fn cases() : List<str> { [
     "A\u{10fffe}toascii41\u{10fffe}\u{2260}\u{10fffe}xn--1ch",
     "A\u{10fffe}toascii42\u{10fffe}\u{226e}\u{10fffe}xn--gdh",
     "A\u{10fffe}toascii43\u{10fffe}\u{226f}\u{10fffe}xn--hdh",
+    "A\u{10fffe}toascii44\u{10fffe}=\u{338}\u{10fffe}xn--1ch",
+    "A\u{10fffe}toascii45\u{10fffe}<\u{338}\u{10fffe}xn--gdh",
+    "A\u{10fffe}toascii46\u{10fffe}>\u{338}\u{10fffe}xn--hdh",
+    "A\u{10fffe}toascii47\u{10fffe}=\u{ad}\u{338}\u{10fffe}xn--1ch",
+    "A\u{10fffe}toascii48\u{10fffe}<\u{ad}\u{338}\u{10fffe}xn--gdh",
+    "A\u{10fffe}toascii49\u{10fffe}>\u{ad}\u{338}\u{10fffe}xn--hdh",
     "A\u{10fffe}toascii51\u{10fffe}fa\u{df}.de\u{10fffe}xn--fa-hia.de",
     "A\u{10fffe}toascii52\u{10fffe}\u{3b2}\u{3cc}\u{3bb}\u{3bf}\u{3c2}.com\u{10fffe}xn--nxasmm1c.com",
     "A\u{10fffe}toascii53\u{10fffe}\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}.com\u{10fffe}xn--10cl1a0b660p.com",
@@ -432,6 +437,7 @@ fn cases() : List<str> { [
     "A\u{10fffe}toascii68\u{10fffe}look\u{1fffe}out.net\u{10fffe}FAIL",
     "A\u{10fffe}toascii69\u{10fffe}look\u{fffa}out.net\u{10fffe}FAIL",
     "A\u{10fffe}toascii70\u{10fffe}look\u{2ff0}out.net\u{10fffe}FAIL",
+    "A\u{10fffe}toascii71\u{10fffe}look\u{341}out.net\u{10fffe}xn--looout-kp7b.net",
     "A\u{10fffe}toascii72\u{10fffe}look\u{202e}out.net\u{10fffe}FAIL",
     "A\u{10fffe}toascii73\u{10fffe}look\u{206b}out.net\u{10fffe}lookout.net",
     "A\u{10fffe}toascii74\u{10fffe}look\u{e0001}out.net\u{10fffe}FAIL",
@@ -451,4 +457,5 @@ fn cases() : List<str> { [
     "A\u{10fffe}toascii89\u{10fffe}foo-.bar.com\u{10fffe}foo-.bar.com",
     "A\u{10fffe}toascii90\u{10fffe}ab--cd.com\u{10fffe}ab--cd.com",
     "A\u{10fffe}toascii91\u{10fffe}xn--0.com\u{10fffe}xn--0.com",
+    "A\u{10fffe}toascii92\u{10fffe}foo\u{300}.bar.com\u{10fffe}xn--fo-3ja.bar.com",
 ] }
