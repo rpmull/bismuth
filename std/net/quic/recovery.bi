@@ -49,7 +49,13 @@ impl Core {
         self.smoothedRtt = (7 * self.smoothedRtt + adjusted) / 8;
     }
 
-    // recvAck processes an ACK frame for a space (RFC 9002 A.7).
+    // recvAck processes an ACK frame for a space (RFC 9002 A.7). The
+    // frame's ranges come largest first; all of them are read and checked
+    // before any packet is taken as acknowledged, and the packets newly
+    // acknowledged then go to onAcked oldest first, in ascending packet
+    // number across every range, as quinn's on_ack_received does. The RTT
+    // sample (from the largest, when newly acknowledged) and loss detection
+    // follow, after the controller's onEndAcks.
     fn recvAck(ref self, int level, ref tls.Rd r, bool ecn, int now) : void ! ConnError unsafe {
         let largest = getVarint(ref r);
         let delay = getVarint(ref r);
@@ -58,32 +64,14 @@ impl Core {
         if r.bad || first > largest { return connErr(FRAME_ENCODING_ERROR, FT_ACK, "a malformed ACK frame"); }
         let sp = self.spaces.slot(level);
         if largest >= sp[0].nextPn { return connErr(PROTOCOL_VIOLATION, FT_ACK, "an ACK of packet {largest}, never sent"); }
+        // the ranges as [lo, hi] pairs, largest first
+        ref self.ackRanges.clear();
         var hi = largest;
         var lo = largest - first;
-        var newLargest = false;
-        var anyAe = false;
-        var anyAcked = false;
-        var largestTime = 0;
-        let rtt = self.rtt();
         var i = 0;
         loop {
-            // [lo, hi] is acknowledged
-            let a = max(lo, sp[0].sentBase);
-            let b = min(hi, sp[0].sentBase + sp[0].sent.len() - 1);
-            var pn = b;
-            while pn >= a {
-                let pk = sp[0].packet(pn);
-                if pk[0].state == PKT_INFLIGHT {
-                    if pn == largest {
-                        newLargest = true;
-                        largestTime = pk[0].time;
-                    }
-                    if pk[0].ackEliciting { anyAe = true; }
-                    anyAcked = true;
-                    ref self.onAcked(level, pk, now, rtt);
-                }
-                pn -= 1;
-            }
+            ref self.ackRanges.push(lo);
+            ref self.ackRanges.push(hi);
             if i == count { break; }
             let gap = getVarint(ref r);
             let len = getVarint(ref r);
@@ -96,6 +84,32 @@ impl Core {
         if ecn {
             for k in 0..3 { let ignored = getVarint(ref r); }
             if r.bad { return connErr(FRAME_ENCODING_ERROR, FT_ACK_ECN, "a malformed ACK frame"); }
+        }
+        var newLargest = false;
+        var anyAe = false;
+        var anyAcked = false;
+        var largestTime = 0;
+        let rtt = self.rtt();
+        // oldest first: the lowest range first, each from its lowest packet up
+        var k = self.ackRanges.len() - 2;
+        while k >= 0 {
+            let a = max(self.ackRanges[k], sp[0].sentBase);
+            let b = min(self.ackRanges[k + 1], sp[0].sentBase + sp[0].sent.len() - 1);
+            var pn = a;
+            while pn <= b {
+                let pk = sp[0].packet(pn);
+                if pk[0].state == PKT_INFLIGHT {
+                    if pn == largest {
+                        newLargest = true;
+                        largestTime = pk[0].time;
+                    }
+                    if pk[0].ackEliciting { anyAe = true; }
+                    anyAcked = true;
+                    ref self.onAcked(level, pk, now, rtt);
+                }
+                pn += 1;
+            }
+            k -= 2;
         }
         if largest > sp[0].largestAcked { sp[0].largestAcked = largest; }
         if anyAcked {
@@ -120,6 +134,7 @@ impl Core {
         pk[0].state = PKT_ACKED;
         let sp = self.spaces.slot(level);
         if pk[0].ackEliciting { sp[0].aeInFlight -= 1; }
+        // a path MTU probe, as quinn's: onMtuUpdate, then its onAck
         if pk[0].mtuProbe {
             self.mds = pk[0].size;
             self.mtuProbePn = -1;
@@ -201,7 +216,10 @@ impl Core {
         if pk[0].ackEliciting { sp[0].aeInFlight -= 1; }
         if pk[0].inFlight {
             self.inFlight -= pk[0].size;
-            ref self.cc.onLost(time.Instant { nanos: now }, time.Instant { nanos: pk[0].time }, pk[0].size, pk[0].pn);
+            // a lost path MTU probe says nothing of congestion: as quinn,
+            // which leaves it out of on_congestion_event, the controller is
+            // not told of it
+            if !pk[0].mtuProbe { ref self.cc.onLost(time.Instant { nanos: now }, time.Instant { nanos: pk[0].time }, pk[0].size, pk[0].pn); }
         }
         if pk[0].mtuProbe {
             self.mtuProbePn = -1;

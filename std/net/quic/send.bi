@@ -418,20 +418,20 @@ impl Core {
         sp[0].tx.seal(mem.offset(out.data(), start), hdrLen, pnLen, pl[0].pn, plen);
         let size = out.len() - start;
         let ae = pl[0].ae;
-        // a path MTU probe's loss says nothing of congestion: it is not in flight
+        // a path MTU probe counts in flight, as quinn's does, but is not
+        // reported to onSent (quinn's on_sent skips it too); its
+        // acknowledgement goes to onAck, its loss to no one (recovery.bi)
         let probe = pl[0].mtuProbe;
         let pn = pl[0].pn;
         ref sp[0].sent.push(SentPacket {
-            pn: pn, time: now, size: size, ackEliciting: ae, inFlight: ae && !probe, mtuProbe: probe, frames: mem.take(pl[0].frames),
+            pn: pn, time: now, size: size, ackEliciting: ae, inFlight: ae, mtuProbe: probe, frames: mem.take(pl[0].frames),
         });
         sp[0].nextPn += 1;
         self.packetsSent += 1;
         if level == LEVEL_APP { self.phasePackets += 1; }
         if ae {
-            if !probe {
-                self.inFlight += size;
-                ref self.cc.onSent(time.Instant { nanos: now }, size, pn);
-            }
+            self.inFlight += size;
+            if !probe { ref self.cc.onSent(time.Instant { nanos: now }, size, pn); }
             if level == LEVEL_APP { self.paceTokens -= size; }
             sp[0].aeInFlight += 1;
             sp[0].lastAckEliciting = now;
@@ -491,7 +491,7 @@ impl Core {
     }
 
     // buildMtuProbe writes a datagram of MTU_PROBE_SIZE bytes: a PING,
-    // padded. Its loss says nothing about congestion.
+    // padded. It counts in flight; its loss says nothing about congestion.
     fn buildMtuProbe(ref self, int now, ref tls.Buf out) unsafe {
         let sp = self.spaces.slot(LEVEL_APP);
         let pnLen = pnLength(sp[0].nextPn, sp[0].largestAcked);
