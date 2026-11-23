@@ -10,6 +10,8 @@
 @link("kernel32") extern c fn CreateFiberEx(u64 commit, u64 reserve, u32 flags, *u8 start, *u8 param) : *u8;
 @link("kernel32") extern c fn SwitchToFiber(*u8 fiber);
 @link("kernel32") extern c fn DeleteFiber(*u8 fiber);
+@link("kernel32") @cname("VirtualQuery") extern c fn rtVirtualQuery(*u8 addr, *u8 info, u64 len) : u64;
+@link("kernel32") @cname("DiscardVirtualMemory") extern c fn rtDiscardVirtualMemory(*u8 addr, u64 size) : u32;
 @link("kernel32") extern c fn CreateIoCompletionPort(*u8 file, *u8 port, u64 key, u32 threads) : *u8;
 @link("kernel32") extern c fn GetQueuedCompletionStatusEx(*u8 port, *u8 entries, u32 count, *u32 removed, u32 ms, i32 alertable) : i32;
 @link("kernel32") extern c fn PostQueuedCompletionStatus(*u8 port, u32 bytes, u64 key, *u8 ov) : i32;
@@ -81,8 +83,9 @@ fn ctxThreadExit(*Worker w) unsafe {
 
 fn ctxFiberInit(*Fiber f) {}
 
-// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack holding
-// pages: what CreateFiberEx commits at first (more as the stack grows).
+// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack started
+// and not measured yet: what CreateFiberEx commits at first (more as the
+// stack grows); fibersTrim measures it with VirtualQuery.
 const RT_STACK_WARM = 65536;
 
 // ctxStacksReserved is the address space the OS fibers reserve for their
@@ -95,12 +98,55 @@ fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
         f[0].ctx = CreateFiberEx(65536, u64(RT_STACK), 1, core.fnAddr(bicFiberStart), mem.null<u8>());
         if mem.isNull(f[0].ctx) { panic("scheduler: out of memory for a task's stack"); }
         core.atomicAdd(mem.addr(sched()[0].nwarm), 1);
+        stackWarmed(f, RT_STACK_WARM);
     }
     f[0].started = 1;
     SwitchToFiber(f[0].ctx);
 }
 
-fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { SwitchToFiber(w[0].ctx); }
+fn ctxSwitchOut(*Worker w, *Fiber f) unsafe {
+    ctxNoteSp(f);
+    SwitchToFiber(w[0].ctx);
+}
+
+// ctxNoteSp notes in f.sp the address of a frame just below the caller's,
+// as deep as SwitchToFiber's, called right after it from the same frame:
+// the fiber resumes in SwitchToFiber and returns to that caller, so
+// nothing it will use lies more than those frames' size below sp
+// (fibersTrim keeps RT_TRIM_MARGIN).
+@noinline
+fn ctxNoteSp(*Fiber f) unsafe {
+    var int here = 0;
+    f[0].sp = mem.cast<u8>(mem.addr(here));
+}
+
+// ctxFiberTrim gives back the pages of f's stack below where it switched
+// out, less RT_TRIM_MARGIN, and measures the stack. A Windows stack is
+// committed from its top down as it grows, with a guard page below that
+// the system moves, and never shrinks: the committed span (VirtualQuery
+// of the region around sp) is how deep the stack has ever gone and what
+// it holds of the commit charge. The pages are discarded
+// (DiscardVirtualMemory: out of the working set, contents dropped) but
+// stay committed, so the guard page and the stack's limits stay as the
+// system keeps them. Called with f's trimming set while f is parked or
+// pooled (fibersTrim, which says why it is safe).
+fn ctxFiberTrim(*Fiber f) unsafe {
+    if mem.isNull(f[0].ctx) || mem.isNull(f[0].sp) { return; }
+    // MEMORY_BASIC_INFORMATION: BaseAddress, AllocationBase,
+    // AllocationProtect (and PartitionId), RegionSize, State, Protect, Type
+    var [6]int mbi;
+    if rtVirtualQuery(f[0].sp, mem.cast<u8>(mem.addr(mbi)), 48) == 0 { return; }
+    let state = mbi[4] & 0xFFFFFFFF;
+    let protect = (mbi[4] >> 32) & 0xFFFFFFFF;
+    // MEM_COMMIT, PAGE_READWRITE
+    if state != 4096 || protect != 4 { return; }
+    let base = mbi[0];
+    let top = base + mbi[3];
+    let cut = (core.bitcast<int>(f[0].sp) - RT_TRIM_MARGIN) & (0 - 4096);
+    var gone = 0;
+    if cut > base && rtDiscardVirtualMemory(core.bitcast<*u8>(base), u64.wrap(cut - base)) == 0 { gone = cut - base; }
+    fiberMeasured(f, top - base, top - base, gone);
+}
 
 // ctxFiberCool deletes an idle fiber (and so its stack); it is created
 // again when next used. A fiber holds no heap of its own: its tasks
@@ -110,8 +156,10 @@ fn ctxFiberCool(*Fiber f) unsafe {
         DeleteFiber(f[0].ctx);
         f[0].ctx = mem.null<u8>();
         core.atomicAdd(mem.addr(sched()[0].nwarm), -1);
+        stackCooled(f);
     }
     f[0].started = 0;
+    f[0].sp = mem.null<u8>();
 }
 
 fn ctxCheck(*Fiber f) {}

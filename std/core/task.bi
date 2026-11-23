@@ -258,7 +258,8 @@ fn taskSpawn(fn(*u8) run, int resultSize, fn(*u8) dropResult) : *u8 unsafe {
         result: malloc(resultSize > 0 ? resultSize : 1), resultSize: resultSize,
     });
     let f = fiberGet();
-    f[0].task = t;
+    // atomic: the monitor reads it to know the fiber is pooled (fibersTrim)
+    fiberTaskSet(f, t);
     t[0].fiber = f;
     ready(f, false);
     mem.cast<u8>(t)

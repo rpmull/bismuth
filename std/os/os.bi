@@ -85,9 +85,19 @@ struct SchedStats {
     int fibers;               // fibers made: a task's stack and registers, kept for the next task
     int fibersInUse;          // fibers running or parked tasks (fibers - fibersPooled)
     int fibersPooled;         // fibers waiting for a task
-    int stacksWarm;           // fibers whose stack holds memory (used since its pages were last given back)
+    int stacksWarm;           // fibers whose stack has been started (and not given back whole since)
     int stackBytesReserved;   // address space reserved for stacks (1 MiB a stack)
-    int stackBytesCommitted;  // an estimate of the memory stacks hold: stacksWarm times 16 KiB (64 KiB on Windows)
+    int stackBytesCommitted;  // memory stacks hold, as measured when each was last trimmed (16 KiB, 64 KiB on Windows, for one not measured yet)
+    int stackBytesTrimmed;    // stack pages given back so far, bytes: from fibers parked or pooled for a while, below where they stopped
+    int stackHighest;         // the deepest any stack has been seen to go, bytes
+    [7]int stackDepths;       // fibers by the deepest their stack was seen to go: up to 16, 32, 64, 128, 256, 512 KiB and 1 MiB
+}
+
+// StackDepth is one fiber's deepest stack (deepestStacks).
+struct StackDepth {
+    int bytes;                // the deepest its stack has been seen to go
+    int spawnSite;            // the code address of the spawn that started the task it was running then
+    bool inUse;               // it runs (or parks in) a task now
 }
 
 // schedStats reports the task scheduler's threads, fibers and their
@@ -105,6 +115,25 @@ fn schedStats() : SchedStats {
             stacksWarm: core.rtStacksWarm(),
             stackBytesReserved: core.rtStackBytesReserved(),
             stackBytesCommitted: core.rtStackBytesCommitted(),
+            stackBytesTrimmed: core.rtStackBytesTrimmed(),
+            stackHighest: core.rtStackHighest(),
+            stackDepths: [core.rtStackDepths(0), core.rtStackDepths(1), core.rtStackDepths(2), core.rtStackDepths(3), core.rtStackDepths(4), core.rtStackDepths(5), core.rtStackDepths(6)],
         }
     }
+}
+
+// deepestStacks lists the n fibers whose stacks have been seen to go
+// deepest, deepest first, to find which tasks need deep stacks: each
+// spawnSite is the code address of the spawn that started the task
+// (its thunk, named after the spawned function in the executable's
+// symbols; on a position-independent executable, less the load address
+// /proc/self/maps shows). A stack is measured when the scheduler trims it
+// (parked or pooled for about a second), so tasks that never wait long
+// are not listed. It walks every fiber: for diagnostics, not a hot loop.
+fn deepestStacks(int n) : List<StackDepth> {
+    var List<StackDepth> out = List<StackDepth>();
+    unsafe {
+        for d in core.rtStackDeepest(n) { ref out.push(StackDepth { bytes: d.0, spawnSite: d.1, inUse: d.2 }); }
+    }
+    out
 }
