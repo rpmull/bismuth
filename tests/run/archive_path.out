@@ -1,0 +1,31 @@
+[a/b.txt] -> [a/b.txt]
+[./a//b/./c] -> [a/b/c]
+[dir/] -> [dir]
+[a\b\c.txt] -> [a/b/c.txt]
+[ünï/€.txt] -> [ünï/€.txt]
+[.hidden/x] -> [.hidden/x]
+[a/./] -> [a]
+[a/...b] -> [a/...b]
+[a b/c d] -> [a b/c d]
+[] -> Empty
+[.] -> Empty
+[./] -> Empty
+[//] -> Absolute
+[/etc/passwd] -> Absolute
+[\server\share] -> Absolute
+[//host/share] -> Absolute
+[C:\Windows] -> Absolute
+[c:x] -> Absolute
+[x:y] -> Absolute
+[../x] -> Parent
+[a/../../x] -> Parent
+[a/..] -> Parent
+[a/..\b] -> Parent
+[...] -> Parent
+[a/... /b] -> Parent
+[a/.. /b] -> Parent
+[ab:c] -> BadChar
+[a\x00b] -> BadChar
+[tab\x09here] -> BadChar
+[line\x0abreak] -> BadChar
+[del\x7f] -> BadChar

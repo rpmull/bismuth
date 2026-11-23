@@ -121,6 +121,7 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.net.ssh`, `std.net.ssh.sftp` | SSH-2 client and server (exec, terminals, port forwarding, ssh-agent, known_hosts) and SFTP | [Networking](Networking.md#ssh-and-sftp) |
 | `std.io.compression.lz4` | LZ4 block compression | [Networking](Networking.md#lz4) |
 | `std.io.compression.deflate`, `.zlib`, `.gzip` | deflate, zlib and gzip, one-shot and streamed; CRC-32 and Adler-32 | [Compression and images](Compression-and-Images.md) |
+| `std.io.archive.zip`, `.tar`, `std.io.archive` | zip and tar (.tar.gz) archives read and written; `cleanPath` against path traversal | [docs/stdlib.md](../docs/stdlib.md#zip-and-tar-archives) |
 | `std.encoding.json` | JSON values (parse, walk, build, write) and `encode`/`decode<T>` of structs | [JSON](JSON.md) |
 | `std.os` | arguments, environment, exit, pid, hostname, CPU count | [System modules](System-Modules.md#os) |
 | `std.os.process` | run programs: arguments as a list, pipes, exit codes, environment, working directory | [System modules](System-Modules.md#process) |
