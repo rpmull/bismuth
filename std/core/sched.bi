@@ -28,6 +28,7 @@ const RT_HANDOFF_NS = 10000000; // a task holding its thread this long is handed
 const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for this long
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
+const RT_WORKER_SPIN_NS = 50000; // a spinning worker with nothing to run looks this long before it sleeps
 const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
 const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
 
@@ -84,6 +85,7 @@ struct Worker {
     *u8 scratch;      // scratch64k's buffer, allocated on first use
     int idleSince;    // when it went idle without running a fiber since (0: it has run one)
     int retired;      // atomic: 1 while its thread has ended and newWorker may reuse it
+    int spinUntil;    // when its spin for work ends (spinForWork; 0: not spinning)
 }
 
 struct Sched {
@@ -474,10 +476,18 @@ fn workerRetire(*Worker w) unsafe {
 fn runFiber(*Worker w, *Fiber f) unsafe {
     if w[0].spinning != 0 {
         w[0].spinning = 0;
-        // the last spinner found work: let another look for more
-        if core.atomicAdd(mem.addr(sched()[0].nspinning), -1) == 1 { wakeWorker(); }
+        // the last spinner found work: let another look for more, if
+        // there is more. A readier that saw this worker spinning skipped
+        // its own wake, and its work is visible here (both sides change
+        // a counter before they look at the other's); one that comes
+        // later sees no spinner and wakes a worker itself. Waking one
+        // regardless cost a futex call per hand-off in a ping-pong, and
+        // the woken worker found nothing and went back to sleep.
+        let s = sched();
+        if core.atomicAdd(mem.addr(s[0].nspinning), -1) == 1 && (core.atomicLoad(mem.addr(s[0].gLen)) > 0 || anyQueued()) { wakeWorker(); }
     }
     w[0].cur = f;
+    w[0].spinUntil = 0;
     if w[0].idleSince != 0 { w[0].idleSince = 0; }
     core.atomicAdd(mem.addr(w[0].tick), 1);
     ctxSwitchIn(w, f);
@@ -540,6 +550,10 @@ fn findWork(*Worker w) : *Fiber unsafe {
         if w[0].spinning != 0 {
             f = stealWork(w);
             if !mem.isNull(f) { return f; }
+            // stay awake a little longer: work readied soon (the other
+            // side of a channel answering) then finds a spinner, and
+            // neither side pays for a sleep and a wake
+            if spinForWork(w) { continue; }
             w[0].spinning = 0;
             core.atomicAdd(mem.addr(s[0].nspinning), -1);
             // re-check after dropping out of spinning, or work readied
@@ -551,6 +565,41 @@ fn findWork(*Worker w) : *Fiber unsafe {
             }
         }
         if idleWait(w, true) { return mem.null<Fiber>(); }
+    }
+}
+
+// spinForWork waits up to RT_WORKER_SPIN_NS, as a spinning worker, for
+// work to show up: queued for it, on the global queue, on another
+// worker's queue or a timer due. Readiers that see a spinner wake no
+// worker (wakeWorker), so a hand-off that comes in this window costs no
+// system call on either side; Go's and Tokio's workers spin the same way
+// before they park. Not with a single worker, which would only take the
+// core from the thread about to ready work.
+fn spinForWork(*Worker w) : bool unsafe {
+    let s = sched();
+    if s[0].target < 2 { return false; }
+    // one window per search: work that it then fails to take (a queue
+    // emptied by another stealer) does not make it spin again
+    if w[0].spinUntil == 0 { w[0].spinUntil = nowNanos() + RT_WORKER_SPIN_NS; }
+    let until = w[0].spinUntil;
+    if nowNanos() >= until {
+        w[0].spinUntil = 0;
+        return false;
+    }
+    var n = 0;
+    loop {
+        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 || rqLen(w) > 0 || core.atomicLoad(mem.addr(w[0].runnext)) != 0 { return true; }
+        n += 1;
+        if n & 63 == 0 {
+            if anyQueued() { return true; }
+            let now = nowNanos();
+            let next = core.atomicLoad(mem.addr(s[0].tNext));
+            if next != 0 && next <= now { return true; }
+            if now >= until {
+                w[0].spinUntil = 0;
+                return false;
+            }
+        }
     }
 }
 
@@ -840,6 +889,44 @@ fn waitqWakeAll(*WaitQ q, int reason) unsafe {
     }
 }
 
+// ParkSyncs keeps the Syncs of finished thread waits for the next ones:
+// a thread off the scheduler (main, say) waiting on a channel would
+// otherwise allocate and initialise a mutex and a condition per wait.
+struct ParkSyncs {
+    int lock;
+    int n;
+    [64]int mu;
+    [64]int cv;
+}
+
+fn parkSyncGet() : Sync unsafe {
+    let ps = core.static<ParkSyncs>("rt.parkSyncs");
+    spinLock(mem.addr(ps[0].lock));
+    if ps[0].n > 0 {
+        ps[0].n -= 1;
+        let s = Sync { mu: bitsPtr(ps[0].mu[ps[0].n]), cv: bitsPtr(ps[0].cv[ps[0].n]) };
+        spinUnlock(mem.addr(ps[0].lock));
+        return s;
+    }
+    spinUnlock(mem.addr(ps[0].lock));
+    syncNew()
+}
+
+// parkSyncPut takes back a Sync no one waits on or holds any more.
+fn parkSyncPut(Sync s) unsafe {
+    let ps = core.static<ParkSyncs>("rt.parkSyncs");
+    spinLock(mem.addr(ps[0].lock));
+    if ps[0].n < 64 {
+        ps[0].mu[ps[0].n] = ptrBits(s.mu);
+        ps[0].cv[ps[0].n] = ptrBits(s.cv);
+        ps[0].n += 1;
+        spinUnlock(mem.addr(ps[0].lock));
+        return;
+    }
+    spinUnlock(mem.addr(ps[0].lock));
+    syncFree(s);
+}
+
 // parkerInit readies p for one wait by the caller. Call it with the lock
 // of every queue p will join held, right before parkerWait.
 fn parkerInit(*Parker p) unsafe {
@@ -852,7 +939,7 @@ fn parkerInit(*Parker p) unsafe {
         p[0].gen = gen;
         core.atomicStore(mem.addr(f[0].word), (gen << 4) | FS_WAITING);
     } else {
-        p[0].sync = syncNew();
+        p[0].sync = parkSyncGet();
     }
 }
 
@@ -916,7 +1003,7 @@ fn parkerWait(*Parker p, *int lock, int deadline, bool cancellable) : int unsafe
 
 // parkerDone ends a wait once p is in no queue any more.
 fn parkerDone(*Parker p) unsafe {
-    if mem.isNull(p[0].f) { syncFree(p[0].sync); }
+    if mem.isNull(p[0].f) { parkSyncPut(p[0].sync); }
 }
 
 // parkerAbandon ends a wait that parkerInit began but that did not park
@@ -924,7 +1011,7 @@ fn parkerDone(*Parker p) unsafe {
 fn parkerAbandon(*Parker p) unsafe {
     let f = p[0].f;
     if mem.isNull(f) {
-        syncFree(p[0].sync);
+        parkSyncPut(p[0].sync);
         return;
     }
     core.atomicStore(mem.addr(f[0].word), p[0].gen << 4);
