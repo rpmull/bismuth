@@ -1,0 +1,8 @@
+rename over an open file: new, temp gone true
+the open reader still reads: old
+rename of an open file: moved new, old name gone true
+remove of an open file: gone true, reader reads new
+readWrite keeps: abcdef
+write empties: x
+append adds: xyz
+rename a directory: true true
