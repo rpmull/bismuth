@@ -622,12 +622,22 @@ struct HeadError {
     int status;
 }
 
+// tlsAccept runs the server side of a TLS handshake, out of line: the
+// handshake's state (a TLS Conn is near 3 KiB, copied as it is built and
+// handed to the stream) then lives in a frame of its own that ends with
+// it, not in serveConn's, which a connection's stack holds for its whole
+// life (#470).
+@noinline
+async fn tlsAccept(view tls.ServerConfig cfg, net.Stream raw, Duration timeout) : net.Stream ! net.NetError {
+    await cfg.accept(raw, timeout)
+}
+
 // serveConn serves the requests of one connection, one after another
 // (pipelined requests wait in its read buffer), for the server at sp.
 async fn serveConn(*Server sp, net.Stream raw, tls.ServerConfig? cfg) unsafe {
     var s = raw;
     if cfg != null {
-        s = match await cfg.accept(raw, sp[0].readTimeout) {
+        s = match await tlsAccept(cfg, raw, sp[0].readTimeout) {
             Ok(t) => t,
             Err(e) => {
                 raw.close();
@@ -834,77 +844,91 @@ fn isToken(view str s) : bool { validName(s) }
 // (or more than maxHeaders) 431. Folded lines and malformed fields are 400,
 // as RFC 9112 asks of a server.
 async fn readRequestHead(net.Stream s, view Server srv) : Request ! HeadError {
+    // the work is in readRequestHeadInto, which answers a status: each
+    // return of a Request ! HeadError takes a slot of its own in the
+    // frame (a kilobyte each, 25 KiB for this function's), and a
+    // keep-alive connection waits in this frame between requests, so its
+    // stack would hold them all the while (#470)
+    var req = Request {};
+    let status = await readRequestHeadInto(s, srv, ref req);
+    if status >= 0 { return HeadError { status: status }; }
+    req
+}
+
+// readRequestHeadInto is readRequestHead's work: it fills req and answers
+// -1, or the HeadError status.
+async fn readRequestHeadInto(net.Stream s, view Server srv, ref Request req) : int {
     var budget = srv.maxHeaderBytes;
     var line = "";
     var blank = 0;
     loop {
         line = match await s.readLine(budget) {
             Ok(l) => l,
-            Err(e) => { return headErr(e, 414); },
+            Err(e) => { return headErr(e, 414).status; },
         };
-        if line.len > budget { return HeadError { status: 414 }; }
+        if line.len > budget { return 414; }
         if !line.isEmpty() { break; }
         // a few empty lines before a request are allowed (RFC 9112 2.2)
         blank += 1;
-        if blank > 4 { return HeadError { status: 400 }; }
+        if blank > 4 { return 400; }
     }
     budget -= line.len + 2;
     let parts = line.split(" ");
-    if parts.len != 3 || !isToken(parts[0]) || parts[1].isEmpty() { return HeadError { status: 400 }; }
+    if parts.len != 3 || !isToken(parts[0]) || parts[1].isEmpty() { return 400; }
     let version = parts[2];
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        if version.startsWith("HTTP/") && version.len == 8 { return HeadError { status: 505 }; }
-        return HeadError { status: 400 };
+        if version.startsWith("HTTP/") && version.len == 8 { return 505; }
+        return 400;
     }
-    var req = Request { method: parts[0], url: parts[1], version: version };
+    req = Request { method: parts[0], url: parts[1], version: version };
     var count = 0;
     loop {
-        if budget <= 0 { return HeadError { status: 431 }; }
+        if budget <= 0 { return 431; }
         let h = match await s.readLine(budget) {
             Ok(l) => l,
-            Err(e) => { return headErr(e, 431); },
+            Err(e) => { return headErr(e, 431).status; },
         };
         budget -= h.len + 2;
         if h.isEmpty() { break; }
-        if h.startsWith(" ") || h.startsWith("\t") { return HeadError { status: 400 }; }
+        if h.startsWith(" ") || h.startsWith("\t") { return 400; }
         let colon = h.find(":");
-        if colon == null { return HeadError { status: 400 }; }
+        if colon == null { return 400; }
         let name = h.sub(0, colon);
-        if !validName(name) { return HeadError { status: 400 }; }
+        if !validName(name) { return 400; }
         count += 1;
-        if count > srv.maxHeaders { return HeadError { status: 431 }; }
+        if count > srv.maxHeaders { return 431; }
         ref req.headers.list.push(Header { name: name, value: h.sub(colon + 1, h.len).trim() });
     }
-    if budget < 0 { return HeadError { status: 431 }; }
+    if budget < 0 { return 431; }
     let hosts = req.headers.values("host");
-    if hosts.len > 1 || (version == "HTTP/1.1" && hosts.len == 0) { return HeadError { status: 400 }; }
+    if hosts.len > 1 || (version == "HTTP/1.1" && hosts.len == 0) { return 400; }
     var target = parts[1];
     if req.method == "CONNECT" {
         // the authority form: "host:port"
         req.path = target;
         req.rawPath = target;
-        return req;
+        return -1;
     }
     if target == "*" {
-        if req.method != "OPTIONS" { return HeadError { status: 400 }; }
+        if req.method != "OPTIONS" { return 400; }
         req.path = "*";
         req.rawPath = "*";
-        return req;
+        return -1;
     }
     if target.contains("://") {
         // the absolute form, as sent to proxies
         match parseUrl(target) {
             Ok(u) => { target = u.target(); },
-            Err(e) => { return HeadError { status: 400 }; },
+            Err(e) => { return 400; },
         }
     } else if !target.startsWith("/") {
-        return HeadError { status: 400 };
+        return 400;
     }
     let qm = target.find("?");
     req.rawPath = qm == null ? target : target.sub(0, qm);
     req.path = urlDecode(req.rawPath);
     req.query = qm == null ? "" : target.sub(qm + 1, target.len);
-    req
+    -1
 }
 
 fn headErr(net.NetError e, int tooLarge) : HeadError {

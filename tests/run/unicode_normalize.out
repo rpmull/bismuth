@@ -1,0 +1,18 @@
+part 0: 25 lines
+part 1: 17029 lines
+part 2: 1844 lines
+part 3: 176 lines
+failures: 0
+other code points unchanged: 1095035, changed: 0
+version 15.1.0
+classes: 230 202 10 0 7
+marks: true true true false false true
+without marks: Creme Brulee Angstrom
+nfd: 0065 0301 0064 0323 0307
+nfc: 00E9 1E0D 0307
+nfkc: fi5A1 1E69
+hangul: 1100 1161 11A8 -> AC01, AC01
+decompose: 0063 0327 0301 0066 0069 FB01
+quick checks: Yes No Maybe No Yes No
+isNormalized: false true true
+not UTF-8: c3 a1 ff c3 a9 c3; nfd back true
