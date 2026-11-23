@@ -546,6 +546,16 @@ reads `game/world.bi` beside the main file and is used as `world.f()`;
 `world_darwin.bi` (or `world_unix.bi`) is taken for the target. Names
 under `std` are always the standard library.
 
+The program root is the folder of the file you build or run: every import
+resolves from there, never from the importing file's own folder, and bic
+takes no import path or project file. So a project's programs (the app,
+its test runner, a build script, benches) all sit in that root folder,
+and the modules they share sit in folders under it. By convention the
+entry is `main.bi` (or the program's name), a module's tests are
+`name_test.bi` beside `name.bi` with the data they read in `testdata/`
+beside them, and one test program at the root imports and runs them,
+since there is no `bic test`.
+
 The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 `panic` `assert` `unreachable` `todo`, `List` `Slice` `Map` `str`
 `StrBuf`, `Shared` `Weak` `Arena`, `Result`, number methods (`abs` `min`
@@ -591,7 +601,9 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 - `core.includeStr("file.txt")` is a file's text, read at compile time
   (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML
-  field options), `@allocator` (a program's own heap).
+  field options), `@allocator` (a program's own heap). `@ts` gives a type
+  with its own `serialize<W>` as `unknown`: put `@ts(as: "...")` on the
+  type to give its shape (braces in it escaped, `\{ ... \}`).
 - In the spec but not implemented yet: hot reload (`@hot` compiles as a
   plain function, with a warning), `net`'s `codec: .json` and `tickRate`,
   HTTP/2, native arm64 code for Windows. `docs/compiler.md` lists what is
