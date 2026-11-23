@@ -1355,9 +1355,27 @@ touching and freeing 16 MiB takes about 0.1 ms a round instead of 4 ms
 (x86-64 Linux).
 Blocks are 16-byte aligned. A heap is found
 through a pthread key (fiber-local storage on Windows); when its thread
-ends, the next new thread takes it over with everything in it. Blocks
-other threads free into a page are reused once the owning thread
-allocates from that size class again.
+ends, it gives back what it can and the next new thread takes it over
+with everything left in it.
+
+Blocks other threads free into a page wait on the page's thread-free list
+until its heap takes them back: when it allocates from that size class
+again, or when it is trimmed. A trim takes back every page's thread-free
+blocks and gives back the pages whose blocks have all come back,
+including the current page of a size class the heap has stopped
+allocating from. The task scheduler's workers trim their heaps before
+they wait for work and every 100 ms while they are busy, its monitor
+trims the heaps of waiting threads (a `parallel for` worker between jobs,
+a thread that ended) every second, and a thread that needs a new segment
+first trims every waiting thread's heap. So a server whose tasks allocate
+on one worker and free on another keeps its resident memory near what it
+holds (`bench/alloc_crossthread.bi` shows it). A page given back stays
+committed for 100 to 200 ms, so a page freed and soon taken again costs
+no system call or page faults; then it goes back to the system
+(`madvise(MADV_DONTNEED)`, Windows' `MEM_DECOMMIT`, committed again when
+next used). A heap keeps at most 8 MiB of such pages, past which a page
+goes back at once, and a cached huge block that no allocation takes for a
+second is unmapped.
 
 Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
 `bench/alloc.bi` (eight threads; strings and lists; every sixteenth

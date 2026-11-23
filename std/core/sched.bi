@@ -86,6 +86,7 @@ struct Worker {
     int idleSince;    // when it went idle without running a fiber since (0: it has run one)
     int retired;      // atomic: 1 while its thread has ended and newWorker may reuse it
     int spinUntil;    // when its spin for work ends (spinForWork; 0: not spinning)
+    int heapGen;      // heapTrimGen when it last trimmed its heap while busy
 }
 
 struct Sched {
@@ -523,11 +524,20 @@ fn runFiber(*Worker w, *Fiber f) unsafe {
 // null when w is to retire.
 fn findWork(*Worker w) : *Fiber unsafe {
     let s = sched();
+    // a worker that never runs out of work trims its heap once a period
+    // (the monitor counts them), so blocks its tasks made that other
+    // workers freed, and pages it stopped using, go back (#436)
+    let gen = heapTrimGen();
+    if gen != w[0].heapGen {
+        w[0].heapGen = gen;
+        heapTrim();
+    }
     loop {
         // more workers running than cores (one came back from blocking):
         // this one goes idle, once its own queue is empty (nothing else
         // would run what waits there before a stealer came by)
         if w[0].spinning == 0 && activeWorkers() > s[0].target && rqLen(w) == 0 && core.atomicLoad(mem.addr(w[0].runnext)) == 0 {
+            if heapTrim() { continue; }
             if idleWait(w, false) { return mem.null<Fiber>(); }
             continue;
         }
@@ -565,6 +575,10 @@ fn findWork(*Worker w) : *Fiber unsafe {
                 continue;
             }
         }
+        // out of work: trim the heap before waiting (at most every
+        // HEAP_TRIM_NS / 2), then look again, as work readied meanwhile
+        // may have found no worker to wake
+        if heapTrim() { continue; }
         if idleWait(w, true) { return mem.null<Fiber>(); }
     }
 }
@@ -665,6 +679,9 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
             timeout = next - nowNanos();
             if timeout < 0 { timeout = 0; }
         }
+        // a heap with pages its next trim gives back: back by then, or
+        // they stay committed while the program waits
+        if (timeout < 0 || timeout > HEAP_TRIM_NS) && heapTrimPending() { timeout = HEAP_TRIM_NS; }
         core.atomicStore(mem.addr(s[0].pollUntil), next);
         // sockets made ready put their fibers on this worker's queue
         if timeout != 0 { core.atomicStore(mem.addr(s[0].pollBlocked), 1); }
@@ -688,6 +705,12 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
         return false;
     }
     if w[0].idleSince == 0 { w[0].idleSince = nowNanos(); }
+    // back within HEAP_TRIM_NS to trim again when the heap has pages that
+    // trim gives back
+    let look = heapTrimPending() ? HEAP_TRIM_NS : RT_IDLE_LOOK_NS;
+    // while it waits, the monitor or a thread that needs memory may trim
+    // its heap; nothing here allocates or frees until heapBusy
+    heapIdle();
     syncLock(s[0].idle);
     s[0].sleepers += 1;
     var waited = 0;
@@ -695,7 +718,7 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
     // which an idle program pays for each idle worker
     while s[0].wakes == 0 && waited < 1 {
         if core.atomicLoad(mem.addr(s[0].gLen)) > 0 { break; }
-        syncWaitFor(s[0].idle, RT_IDLE_LOOK_NS);
+        syncWaitFor(s[0].idle, look);
         waited += 1;
     }
     s[0].sleepers -= 1;
@@ -713,6 +736,7 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
     }
     syncUnlock(s[0].idle);
     core.atomicAdd(mem.addr(s[0].nidle), -1);
+    heapBusy();
     retire
 }
 
@@ -1283,6 +1307,7 @@ fn monitorMain(*u8 arg) : *u8 unsafe {
             i += 1;
         }
         poolTrim();
+        heapMonitor(now);
         // after a vacancy that outlasted RT_POLL_STALE_NS, keep looking often
         // for a while: vacancies come in runs under load, and each long sleep
         // cut short costs a wake. A fresh one (a worker just left the poller,

@@ -28,12 +28,32 @@
 //
 // A page whose blocks other threads freed is only seen by its own heap,
 // which may not allocate again for a long time: a `parallel for` worker
-// sleeps between jobs while the main thread frees what it made. So a
-// thread that is about to wait marks its heap idle (heapIdle; the job
-// pool's workers do), and a thread that needs a new segment first gives
-// back the pages of the idle heaps' full lists whose blocks have all
-// come back (heapReclaimIdle), holding each such heap meanwhile; the
-// owner takes its heap back (heapBusy) before it allocates again.
+// sleeps between jobs while the main thread frees what it made, and a
+// server's tasks allocate on one worker and free on another. So a heap
+// is trimmed now and then (heapTrimHeap): it takes back the blocks other
+// threads freed into its pages, and gives back the pages whose blocks
+// have all come back, from its full lists and the current page of a size
+// class it has stopped allocating from. The scheduler's workers trim
+// their own heaps before they wait for work and every HEAP_TRIM_NS while
+// they are busy (findWork, at the generation heapMonitor counts). A
+// thread that is about to wait marks its heap idle (heapIdle: the job
+// pool's workers and the scheduler's do), and another thread may then
+// hold it (HELD) to trim it: the scheduler's monitor does every
+// HEAP_IDLE_TRIM_NS, and a thread that needs a new segment first gives
+// back the free pages of every idle heap (heapReclaimIdle). The owner
+// takes its heap back (heapBusy) before it allocates or frees again.
+//
+// A page given back stays committed, dirty, so a page freed and soon
+// taken again costs no system call or page faults. Each trim (and, on a
+// thread that frees runs of its own, every HEAP_TRIM_RELEASES of them at
+// most every HEAP_TRIM_NS) gives back to the system the dirty pages that
+// were already free at the one before (heapDecommit: madvise, or
+// VirtualFree's MEM_DECOMMIT, committed again when taken), and unmaps
+// the heap's empty segments but one. A heap keeps at most HEAP_DIRTY_MAX
+// dirty pages: past that a run freed goes back to the system at once. A
+// cached huge block that no allocation took for HEAP_HUGE_KEEP_NS is
+// unmapped. When a thread ends, its heap is trimmed of everything it can
+// give back before it goes to the pool.
 //
 // Blocks are 16-byte aligned. A thread's heap is found through a
 // thread-local slot (pthread keys, Windows fiber-local storage); when the
@@ -51,6 +71,12 @@ const HEAP_LARGE_MAX = 1048576;     // a run per block up to here, a mapping abo
 const HEAP_SWEEP = 16;              // full pages tried before a fresh page
 const HEAP_HUGE_CACHE = 8;          // freed huge blocks kept for reuse
 const HEAP_HUGE_CACHE_BYTES = 67108864; // and at most this many bytes in them
+const HEAP_HUGE_KEEP_NS = 1000000000;   // a cached huge block unused this long is unmapped
+const HEAP_TRIM_NS = 100000000;     // a heap is trimmed about this often, and decommits at most this often
+const HEAP_IDLE_TRIM_NS = 1000000000; // the monitor trims an idle heap at most this often
+const HEAP_COLLECT = 64;            // full pages per bin a trim looks at (in turn)
+const HEAP_DIRTY_MAX = 128;         // free pages a heap keeps committed (8 MiB)
+const HEAP_TRIM_RELEASES = 64;      // runs a thread frees between looks at the clock
 
 // HeapPage describes a run of pages (on its first page; every page of the
 // run records where the run starts in head).
@@ -77,6 +103,9 @@ struct HeapSeg {
     int size;          // bytes mapped
     *Heap heap;        // the heap that allocates from it (null when huge)
     int used;          // pages in use, bit i for page i (bit 0 is this header)
+    int dirty;         // free pages still committed with what they held: any thread sets bits, the heap clears them
+    int aged;          // dirty pages that were free at the heap's last decommit (given back at its next)
+    int decommitted;   // free pages given back to the system: committed again when taken
     *HeapSeg next;
     *HeapSeg prev;
 }
@@ -90,6 +119,12 @@ struct Heap {
     int state;         // HEAP_ACTIVE, HEAP_IDLE or HEAP_HELD
     [45]*HeapPage cur;
     [45]*HeapPage full;
+    [45]*u8 mark;      // each bin's current page's free list at the last trim
+    int dirty;         // atomic: dirty pages in its segments (about: recounted by heapDecommit)
+    int releases;      // runs its thread freed since it last looked at the clock
+    int trimAt;        // when it was last trimmed, ns
+    int decommitAt;    // when its dirty pages were last decommitted, ns
+    int pending;       // 1: its last trim left pages for the next one
 }
 
 struct HeapGlobals {
@@ -101,6 +136,10 @@ struct HeapGlobals {
     int hugeLock;      // spin lock for the huge block cache
     int hugeBytes;     // bytes in the cached huge blocks (their usable sizes)
     [8]*HeapSeg huge;  // the cache (HEAP_HUGE_CACHE slots; null when empty)
+    [8]int hugeAt;     // when each was cached, ns
+    int gen;           // atomic: heapMonitor's count of HEAP_TRIM_NS periods
+    int genAt;         // when heapMonitor last counted one (the monitor's)
+    int idleAt;        // when heapMonitor last trimmed the idle heaps (the monitor's)
 }
 
 // Heap.state: the owning thread runs (and may allocate) while ACTIVE; an
@@ -169,20 +208,20 @@ struct BismuthAllocator {
             return;
         }
         let pg = heapPageOf(seg, p);
-        if seg[0].heap == heapPeek() {
+        let h = seg[0].heap;
+        if h == heapPeek() {
             if pg[0].bin == 0 {
-                heapRunRelease(seg, pg);
-                heapSegCheck(seg);
+                heapRunFree(h, seg, pg, true);
                 return;
             }
             mem.cast<*u8>(p)[0] = pg[0].localFree;
             pg[0].localFree = p;
             pg[0].used -= 1;
-            if pg[0].used == 0 && !pg[0].current { heapPageRetire(seg[0].heap, pg); }
+            if pg[0].used == 0 && !pg[0].current { heapPageRetire(h, pg, true); }
             return;
         }
         if pg[0].bin == 0 {
-            heapRunRelease(seg, pg);
+            heapRunDrop(seg, pg);
             return;
         }
         let tf = mem.addr(pg[0].threadFree);
@@ -318,15 +357,26 @@ priv fn heapLock(*HeapGlobals g) unsafe {
 
 priv fn heapUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].lock), 0); }
 
-// bicHeapThreadExit runs when a thread with a heap ends: the heap goes to
-// the pool for the next thread. While a process exits, Windows runs it
-// for the last thread after killing the others, perhaps one holding the
-// lock: then the heap is left as it is rather than waited for.
+// bicHeapThreadExit runs when a thread with a heap ends: the heap gives
+// back what it can (heapTrimHeap) and goes to the pool for the next
+// thread. While a process exits, Windows runs it for the last thread after
+// killing the others, perhaps one holding the lock or the heap: then the
+// heap is left as it is rather than waited for.
 export c fn bicHeapThreadExit(*u8 p) unsafe {
     if mem.isNull(p) { return; }
     let h = mem.cast<Heap>(p);
-    let g = heapGlobals();
+    // a thread that ended between heapIdle and heapBusy: its heap back
+    // from whoever holds it first
+    let st = mem.addr(h[0].state);
     var tries = 0;
+    while core.atomicLoad(st) != HEAP_ACTIVE && !core.atomicCas(st, HEAP_IDLE, HEAP_ACTIVE) {
+        tries += 1;
+        if tries > 10000 { return; }
+        sysYield();
+    }
+    heapTrimHeap(h, nowNanos(), true);
+    let g = heapGlobals();
+    tries = 0;
     while !core.atomicCas(mem.addr(g[0].lock), 0, 1) {
         tries += 1;
         if tries > 10000 { return; }
@@ -338,7 +388,8 @@ export c fn bicHeapThreadExit(*u8 p) unsafe {
     heapUnlock(g);
 }
 
-// heapReclaimIdle gives back the free pages of every idle heap but mine.
+// heapReclaimIdle gives back the free pages of every idle heap but mine:
+// all of them, since a thread needs memory.
 priv fn heapReclaimIdle(*Heap mine) unsafe {
     let g = heapGlobals();
     heapLock(g);
@@ -346,58 +397,223 @@ priv fn heapReclaimIdle(*Heap mine) unsafe {
     heapUnlock(g);
     while !mem.isNull(h) {
         if h != mine && core.atomicCas(mem.addr(h[0].state), HEAP_IDLE, HEAP_HELD) {
-            heapReclaim(h);
+            heapCollect(h, int.max, false);
+            heapDecommit(h, nowNanos(), true, 1);
             core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
         }
         h = h[0].nextAll;
     }
 }
 
-// heapReclaim gives back the pages on h's full lists whose blocks have all
-// been freed by other threads; the calling thread holds h. (A page its
-// own thread emptied went back at once.)
-priv fn heapReclaim(*Heap h) unsafe {
+// ---------------------------------------------------------------- trimming
+
+// heapTrim trims the calling thread's heap unless it was trimmed less than
+// HEAP_TRIM_NS / 2 ago, and the huge block cache; true when it did. The
+// scheduler's workers call it while they look for work (findWork).
+fn heapTrim() : bool unsafe {
+    let h = heapPeek();
+    if mem.isNull(h) { return false; }
+    let now = nowNanos();
+    if now - h[0].trimAt < HEAP_TRIM_NS / 2 { return false; }
+    heapTrimHeap(h, now, false);
+    heapHugeTrim(now);
+    true
+}
+
+// heapTrimPending reports whether the calling thread's heap has pages that
+// its next trim gives back: a thread about to wait long trims again within
+// HEAP_TRIM_NS, or they stay committed while it waits.
+fn heapTrimPending() : bool unsafe {
+    let h = heapPeek();
+    !mem.isNull(h) && h[0].pending != 0
+}
+
+// heapTrimGen counts HEAP_TRIM_NS periods while the scheduler's monitor
+// runs (heapMonitor): a busy worker trims its heap when it changes.
+fn heapTrimGen() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].gen)) }
+
+// heapMonitor runs on the scheduler's monitor thread each time it looks
+// around: every HEAP_TRIM_NS it counts a period (heapTrimGen) and trims
+// the huge block cache, and every HEAP_IDLE_TRIM_NS it trims the idle
+// heaps (of threads that wait, or ended) not trimmed for that long,
+// holding each meanwhile.
+fn heapMonitor(int now) unsafe {
+    let g = heapGlobals();
+    if now - g[0].genAt < HEAP_TRIM_NS { return; }
+    g[0].genAt = now;
+    core.atomicAdd(mem.addr(g[0].gen), 1);
+    heapHugeTrim(now);
+    if now - g[0].idleAt < HEAP_IDLE_TRIM_NS { return; }
+    g[0].idleAt = now;
+    heapLock(g);
+    var h = g[0].all;
+    heapUnlock(g);
+    while !mem.isNull(h) {
+        if core.atomicCas(mem.addr(h[0].state), HEAP_IDLE, HEAP_HELD) {
+            if now - h[0].trimAt >= HEAP_IDLE_TRIM_NS { heapTrimHeap(h, now, false); }
+            core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
+        }
+        h = h[0].nextAll;
+    }
+}
+
+// heapTrimHeap takes back the blocks other threads freed into h's pages,
+// gives back the pages whose blocks have all come back, and decommits the
+// dirty pages that were free at the last decommit (if that was at least
+// HEAP_TRIM_NS ago). Final (its thread ended): every page and segment it
+// can. On h's thread, or one holding h.
+priv fn heapTrimHeap(*Heap h, int now, bool final) unsafe {
+    h[0].trimAt = now;
+    var pending = heapCollect(h, final ? int.max : HEAP_COLLECT, final);
+    if final || now - h[0].decommitAt >= HEAP_TRIM_NS {
+        if heapDecommit(h, now, final, final ? 0 : 1) { pending = true; }
+    } else if core.atomicLoad(mem.addr(h[0].dirty)) > 0 {
+        pending = true;
+    }
+    h[0].pending = pending ? 1 : 0;
+}
+
+// heapCollect moves the blocks other threads freed into h's pages onto
+// their local lists and gives back the pages whose blocks have all come
+// back: on each bin's full list, up to cap pages in turn (the next call
+// goes on from there), and the current page of a bin h has not allocated
+// from since the last call (any, when final). True when a current page
+// waits for that. On h's thread, or one holding h.
+priv fn heapCollect(*Heap h, int cap, bool final) : bool unsafe {
+    var pending = false;
     var bin = 1;
     while bin < HEAP_BINS {
         let first = h[0].full[bin];
         if !mem.isNull(first) {
-            var k = 1;
-            var q = first[0].next;
-            while q != first {
-                k += 1;
-                q = q[0].next;
+            var n = 1;
+            var stop = first[0].next;
+            while stop != first && n < cap {
+                n += 1;
+                stop = stop[0].next;
             }
             var pg = first;
-            while k > 0 {
+            while n > 0 {
                 let nx = pg[0].next;
-                let tf = mem.addr(pg[0].threadFree);
-                if core.atomicLoad(tf) != 0 {
-                    let list = core.bitcast<*u8>(core.atomicXchg(tf, 0));
-                    var n = 1;
-                    var last = list;
-                    loop {
-                        let b = mem.cast<*u8>(last)[0];
-                        if mem.isNull(b) { break; }
-                        last = b;
-                        n += 1;
-                    }
-                    if n == pg[0].used {
-                        pg[0].used = 0;
-                        heapPageRetire(h, pg);
-                    } else {
-                        // some blocks are still out: the list goes back
-                        loop {
-                            let old = core.atomicLoad(tf);
-                            mem.cast<int>(last)[0] = old;
-                            if core.atomicCas(tf, old, core.bitcast<int>(list)) { break; }
-                        }
-                    }
-                }
+                heapPageGather(pg);
+                if pg[0].used == 0 { heapPageRetire(h, pg, false); }
                 pg = nx;
-                k -= 1;
+                n -= 1;
+            }
+            // stopped short: stop is still on the list, and next time first
+            if stop != first { h[0].full[bin] = stop; }
+        }
+        let cp = h[0].cur[bin];
+        if !mem.isNull(cp) {
+            heapPageGather(cp);
+            // the free list as the last call left it: nothing allocated since
+            if cp[0].used == 0 && (final || h[0].mark[bin] == cp[0].free) {
+                cp[0].current = false;
+                h[0].cur[bin] = mem.null<HeapPage>();
+                h[0].mark[bin] = mem.null<u8>();
+                heapRunFree(h, heapSegOf(cp[0].start), cp, false);
+            } else {
+                if cp[0].used == 0 { pending = true; }
+                h[0].mark[bin] = cp[0].free;
             }
         }
         bin += 1;
+    }
+    pending
+}
+
+// heapPageGather moves the blocks other threads freed into pg onto its
+// local list, where its heap's thread takes them as it would its own.
+priv fn heapPageGather(*HeapPage pg) unsafe {
+    let tf = mem.addr(pg[0].threadFree);
+    if core.atomicLoad(tf) == 0 { return; }
+    let list = core.bitcast<*u8>(core.atomicXchg(tf, 0));
+    var n = 1;
+    var last = list;
+    loop {
+        let nx = mem.cast<*u8>(last)[0];
+        if mem.isNull(nx) { break; }
+        last = nx;
+        n += 1;
+    }
+    mem.cast<*u8>(last)[0] = pg[0].localFree;
+    pg[0].localFree = list;
+    pg[0].used -= n;
+}
+
+// heapDecommit gives back to the system the dirty pages of h's segments
+// that were already free and dirty at its last call (every free one when
+// all), so a page freed and soon taken again stays committed, and unmaps
+// its empty segments but keep of them. True when dirty pages are left for
+// the next call. On h's thread, or one holding h.
+priv fn heapDecommit(*Heap h, int now, bool all, int keep) : bool unsafe {
+    h[0].decommitAt = now;
+    var left = 0;
+    var kept = 0;
+    var seg = h[0].segs;
+    while !mem.isNull(seg) {
+        let nx = seg[0].next;
+        // dirty before used: a page another thread frees meanwhile is dirty
+        // before it is free (heapRunRelease), so it is left for next time
+        let d = core.atomicLoad(mem.addr(seg[0].dirty));
+        let u = core.atomicLoad(mem.addr(seg[0].used));
+        if u == 1 && kept >= keep {
+            heapSegUnmap(h, seg);
+        } else {
+            if u == 1 { kept += 1; }
+            // only this thread takes pages, so free ones stay free meanwhile
+            let free = d & ~u;
+            let stale = all ? free : free & seg[0].aged;
+            if stale != 0 {
+                heapPagesDecommit(seg, stale);
+                heapMaskClear(mem.addr(seg[0].dirty), stale);
+            }
+            seg[0].aged = free & ~stale;
+            left += heapBitCount(seg[0].aged);
+        }
+        seg = nx;
+    }
+    core.atomicStore(mem.addr(h[0].dirty), left);
+    left > 0
+}
+
+// heapPagesDecommit gives the pages of seg in mask back to the system, a
+// run of them per call.
+priv fn heapPagesDecommit(*HeapSeg seg, int mask) unsafe {
+    var i = 1;
+    while i < 64 {
+        if ((mask >> i) & 1) == 0 {
+            i += 1;
+            continue;
+        }
+        var j = i + 1;
+        while j < 64 && ((mask >> j) & 1) != 0 { j += 1; }
+        heapOsDecommit(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), (j - i) << HEAP_PAGE_SHIFT);
+        i = j;
+    }
+    seg[0].decommitted = seg[0].decommitted | mask;
+}
+
+priv fn heapBitCount(int x) : int {
+    var n = 0;
+    var v = x;
+    while v != 0 {
+        v = v & (v - 1);
+        n += 1;
+    }
+    n
+}
+
+priv fn heapMaskSet(*int p, int m) unsafe {
+    loop {
+        let old = core.atomicLoad(p);
+        if core.atomicCas(p, old, old | m) { return; }
+    }
+}
+
+priv fn heapMaskClear(*int p, int m) unsafe {
+    loop {
+        let old = core.atomicLoad(p);
+        if core.atomicCas(p, old, old & ~m) { return; }
     }
 }
 
@@ -525,12 +741,10 @@ priv fn heapFullRemove(*Heap h, int bin, *HeapPage pg) unsafe {
 }
 
 // heapPageRetire gives back a page on the full list whose blocks have all
-// come back.
-priv fn heapPageRetire(*Heap h, *HeapPage pg) unsafe {
+// come back (tick: see heapRunFree).
+priv fn heapPageRetire(*Heap h, *HeapPage pg, bool tick) unsafe {
     heapFullRemove(h, pg[0].bin, pg);
-    let seg = heapSegOf(pg[0].start);
-    heapRunRelease(seg, pg);
-    heapSegCheck(seg);
+    heapRunFree(h, heapSegOf(pg[0].start), pg, tick);
 }
 
 priv fn heapPageNew(*Heap h, int bin) : *HeapPage unsafe {
@@ -619,6 +833,7 @@ priv fn heapHugeFree(*HeapSeg seg) unsafe {
         return;
     }
     let g = heapGlobals();
+    let now = nowNanos();
     heapHugeLock(g);
     var slot = -1;
     var smallest = -1;
@@ -635,12 +850,14 @@ priv fn heapHugeFree(*HeapSeg seg) unsafe {
     var out = seg;
     if slot >= 0 && g[0].hugeBytes + size <= HEAP_HUGE_CACHE_BYTES {
         g[0].huge[slot] = seg;
+        g[0].hugeAt[slot] = now;
         out = mem.null<HeapSeg>();
     } else if smallest >= 0 {
         // a newer, bigger block is likelier to be wanted again
         let old = g[0].huge[smallest];
         if old[0].size - HEAP_PAGE_SIZE < size && g[0].hugeBytes - (old[0].size - HEAP_PAGE_SIZE) + size <= HEAP_HUGE_CACHE_BYTES {
             g[0].huge[smallest] = seg;
+            g[0].hugeAt[smallest] = now;
             out = old;
         }
     }
@@ -650,6 +867,32 @@ priv fn heapHugeFree(*HeapSeg seg) unsafe {
     }
     heapHugeUnlock(g);
     if !mem.isNull(out) { heapOsUnmap(mem.cast<u8>(out), out[0].size); }
+}
+
+// heapHugeTrim unmaps the cached huge blocks that no allocation has taken
+// for HEAP_HUGE_KEEP_NS, so a program that stopped making them does not
+// keep up to HEAP_HUGE_CACHE_BYTES resident for good.
+priv fn heapHugeTrim(int now) unsafe {
+    let g = heapGlobals();
+    loop {
+        if core.atomicLoad(mem.addr(g[0].hugeBytes)) == 0 { return; }
+        heapHugeLock(g);
+        var seg = mem.null<HeapSeg>();
+        var i = 0;
+        while i < HEAP_HUGE_CACHE {
+            let s = g[0].huge[i];
+            if !mem.isNull(s) && now - g[0].hugeAt[i] >= HEAP_HUGE_KEEP_NS {
+                seg = s;
+                g[0].huge[i] = mem.null<HeapSeg>();
+                core.atomicStore(mem.addr(g[0].hugeBytes), g[0].hugeBytes - (s[0].size - HEAP_PAGE_SIZE));
+                break;
+            }
+            i += 1;
+        }
+        heapHugeUnlock(g);
+        if mem.isNull(seg) { return; }
+        heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+    }
 }
 
 // ---------------------------------------------------------------- segments
@@ -672,6 +915,19 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
             let m = want << i;
             if (old & m) == 0 {
                 if core.atomicCas(um, old, old | m) {
+                    seg[0].aged = seg[0].aged & ~m;
+                    let dm = core.atomicLoad(mem.addr(seg[0].dirty)) & m;
+                    if dm != 0 {
+                        heapMaskClear(mem.addr(seg[0].dirty), dm);
+                        core.atomicAdd(mem.addr(h[0].dirty), 0 - heapBitCount(dm));
+                    }
+                    if (seg[0].decommitted & m) != 0 {
+                        if !heapOsCommit(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT) {
+                            heapMaskClear(um, m);
+                            return mem.null<HeapPage>();
+                        }
+                        seg[0].decommitted = seg[0].decommitted & ~m;
+                    }
                     let ps = heapPages(seg);
                     let pg = mem.offset(ps, i);
                     var j = 0;
@@ -703,22 +959,63 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
     }
 }
 
-// heapRunRelease gives a run's pages back to its segment. Any thread may
-// do it (the segment's mask changes with CAS); only the owning thread
-// takes pages.
-priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg) unsafe {
+// heapRunFree gives back a run of h's, on h's thread or one holding h:
+// its pages stay committed, dirty, for the heap to take again until a
+// decommit finds them still free, unless h has HEAP_DIRTY_MAX dirty pages
+// already. With tick (a block freed, not a trim), every
+// HEAP_TRIM_RELEASES runs it looks whether a decommit is due, so a thread
+// that is never trimmed otherwise still gives back pages it stopped using.
+priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
+    let np = pg[0].pages;
+    if core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
+        core.atomicAdd(mem.addr(h[0].dirty), np);
+        heapRunRelease(seg, pg, true);
+    } else {
+        heapPagesDecommit(seg, ((1 << np) - 1) << pg[0].head);
+        heapRunRelease(seg, pg, false);
+    }
+    heapSegCheck(seg);
+    if !tick { return; }
+    h[0].releases += 1;
+    if h[0].releases < HEAP_TRIM_RELEASES { return; }
+    h[0].releases = 0;
+    let now = nowNanos();
+    if now - h[0].decommitAt >= HEAP_TRIM_NS {
+        if heapDecommit(h, now, false, 1) { h[0].pending = 1; }
+    }
+}
+
+// heapRunDrop gives back a large block's run from a thread other than its
+// heap's: dirty, as heapRunFree does, or, when the heap has
+// HEAP_DIRTY_MAX dirty pages already (its thread may not trim for a long
+// time), discarded at once.
+priv fn heapRunDrop(*HeapSeg seg, *HeapPage pg) unsafe {
+    let h = seg[0].heap;
+    let np = pg[0].pages;
+    if core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
+        core.atomicAdd(mem.addr(h[0].dirty), np);
+        heapRunRelease(seg, pg, true);
+        return;
+    }
+    // while the pages are still taken: once the mask lets them go, the
+    // owning thread may reuse them
+    heapOsDiscard(mem.offset(mem.cast<u8>(seg), pg[0].head << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT);
+    heapRunRelease(seg, pg, false);
+}
+
+// heapRunRelease gives a run's pages back to its segment, marking them
+// dirty if asked. Any thread may do it (the segment's masks change with
+// CAS); only the owning thread (or one holding its heap) takes pages,
+// decommits them or unmaps the segment.
+priv fn heapRunRelease(*HeapSeg seg, *HeapPage pg, bool dirty) unsafe {
     let i = pg[0].head;
     let np = pg[0].pages;
     pg[0].blockSize = 0;
-    // while the pages are still taken: once the mask lets them go, the
-    // owning thread may reuse them
-    heapOsDiscard(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT);
     let m = ((1 << np) - 1) << i;
-    let um = mem.addr(seg[0].used);
-    loop {
-        let old = core.atomicLoad(um);
-        if core.atomicCas(um, old, old & ~m) { return; }
-    }
+    // dirty first: once used lets the pages go, the owner may decommit
+    // them, or unmap the segment, and this thread must not touch it
+    if dirty { heapMaskSet(mem.addr(seg[0].dirty), m); }
+    heapMaskClear(mem.addr(seg[0].used), m);
 }
 
 priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
@@ -743,11 +1040,16 @@ priv fn heapSegCheck(*HeapSeg seg) unsafe {
     while !mem.isNull(s) {
         if s != seg && core.atomicLoad(mem.addr(s[0].used)) == 1 {
             // another empty one: unmap this
-            if !mem.isNull(seg[0].prev) { seg[0].prev[0].next = seg[0].next; } else { h[0].segs = seg[0].next; }
-            if !mem.isNull(seg[0].next) { seg[0].next[0].prev = seg[0].prev; }
-            heapOsUnmap(mem.cast<u8>(seg), HEAP_SEG_SIZE);
+            heapSegUnmap(h, seg);
             return;
         }
         s = s[0].next;
     }
+}
+
+// heapSegUnmap takes an empty segment off h's list and unmaps it.
+priv fn heapSegUnmap(*Heap h, *HeapSeg seg) unsafe {
+    if !mem.isNull(seg[0].prev) { seg[0].prev[0].next = seg[0].next; } else { h[0].segs = seg[0].next; }
+    if !mem.isNull(seg[0].next) { seg[0].next[0].prev = seg[0].prev; }
+    heapOsUnmap(mem.cast<u8>(seg), HEAP_SEG_SIZE);
 }
