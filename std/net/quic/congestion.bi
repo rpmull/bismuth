@@ -16,14 +16,16 @@
 // Options holds a function rather than an object, so an Options (and the
 // configs and servers holding one) can go to other tasks; a controller
 // is tuned for its connection after it is made, with
-// Connection.withController, which reads or changes it under the
-// connection's lock. A controller's methods run under that lock, on
+// Connection.withController, which changes it under the connection's
+// lock and applies its window and pacing rate at once.
+// Connection.readController only reads it (as quinn's
+// congestion_state()). A controller's methods run under that lock, on
 // whichever task is sending or receiving at the time: they must not wait,
 // and they must not call the connection.
 
 // Rtt is a connection's round-trip time estimate (RFC 9002 5). Before
-// the first sample, smoothed is Options.initialRtt, variance half that,
-// and latest and min are zero.
+// the first sample, smoothed, latest and min are Options.initialRtt and
+// variance is half that, as in quinn's RttEstimator.
 struct Rtt {
     Duration smoothed;
     Duration latest;                   // the last sample
@@ -35,18 +37,27 @@ struct Rtt {
 // Controller is a connection's congestion controller. Extend it and
 // override window and onCongestionEvent, and the other hooks as needed.
 // Packet sizes are whole UDP payloads; only packets that count in flight
-// (ack-eliciting ones, not path MTU probes) are reported.
+// (ack-eliciting ones) are reported.
+//
+// What a controller sees of a path MTU probe is what quinn's does: the
+// probe counts in flight but is not passed to onSent; when it is
+// acknowledged, onMtuUpdate(mtu) comes first and the probe's own onAck
+// (bytes the new mtu) right after it, among the frame's other packets in
+// packet number order; when it is lost, neither onLost nor
+// onCongestionEvent hears of it, and only the bytes in flight drop.
 struct Controller {
     // onSent: a packet of bytes bytes, number pn in its packet number
     // space, was sent at now.
     virtual fn onSent(ref self, time.Instant now, int bytes, int pn) { }
 
     // onAck: a packet sent at sent, of bytes bytes, was newly
-    // acknowledged by an ACK received at now. inFlight is the bytes in
-    // flight before it was taken off; appLimited: the sender last ran out
-    // of data while the window and the pacer had room (as quinn's). rtt is
-    // the estimate before this ACK's sample, which comes after the onAck
-    // calls of its packets.
+    // acknowledged by an ACK received at now. The packets one ACK frame
+    // acknowledges come oldest first, in ascending packet number across
+    // all its ranges (as quinn's). inFlight is the bytes in flight before
+    // it was taken off; appLimited: the sender last ran out of data while
+    // the window and the pacer had room (as quinn's). rtt is the estimate
+    // before this ACK's sample, which comes after the onAck calls of its
+    // packets.
     virtual fn onAck(ref self, time.Instant now, time.Instant sent, int bytes, int inFlight, bool appLimited, view Rtt rtt) { }
 
     // onEndAcks follows the onAck calls of one ACK frame (also when it
@@ -56,8 +67,10 @@ struct Controller {
     virtual fn onEndAcks(ref self, time.Instant now, int inFlight, bool appLimited, int largestAcked) { }
 
     // onLost: a packet sent at sent, of bytes bytes, number pn, was
-    // declared lost at now (RFC 9002 6.1). One onCongestionEvent follows
-    // the onLost calls of one round of loss detection.
+    // declared lost at now (RFC 9002 6.1), oldest first. One
+    // onCongestionEvent follows the onLost calls of one round of loss
+    // detection. (quinn has no per-packet loss hook; its
+    // on_congestion_event is this one's.)
     virtual fn onLost(ref self, time.Instant now, time.Instant sent, int bytes, int pn) { }
 
     // onCongestionEvent: packets were declared lost at now, lostBytes in

@@ -13,18 +13,31 @@ const WAIT_SLICE = 20000000;          // the longest a wait sleeps between check
 const SCAN_SLICE = 250000000;         // the longest the endpoint's task goes without running timers
 const MAX_BATCH = 64;                 // datagrams built or received per round
 
+// SocketOptions size an endpoint's UDP socket's kernel buffers, in
+// bytes: SO_RCVBUF and SO_SNDBUF, set before the endpoint starts (0
+// leaves the system's). A connection keeps many datagrams in flight, so
+// both default to 4 MiB. The system may grant less (Linux caps them at
+// net.core.rmem_max and wmem_max) and that is not an error:
+// Endpoint.recvBufferSize and sendBufferSize tell what it granted.
+struct SocketOptions {
+    int recvBuffer = 4194304;
+    int sendBuffer = 4194304;
+}
+
 // ServerConfig is what a server endpoint needs.
 struct ServerConfig {
     tls.ServerConfig tls;              // certificates; its ServerOptions.alpn must name the protocols
     Options transport = {};
     bool retry = false;                // make every client prove its address with a Retry first
     int maxConnections = 10000;
+    SocketOptions socket = {};         // the endpoint's UDP socket buffers
 }
 
 // ClientConfig is what a client connection needs.
 struct ClientConfig {
     tls.Options tls = {};              // verification and alpn (required), as for TLS over TCP
     Options transport = {};
+    SocketOptions socket = {};         // quic.connect's own endpoint's socket (not Endpoint.connect's)
 }
 
 // ConnBox is a connection shared between the endpoint's task, its
@@ -216,12 +229,13 @@ fn epRelease(*EpBox ep) unsafe {
     if core.atomicAdd(mem.addr(ep[0].rc), -1) == 1 { epShutdown(ep); }
 }
 
-fn newEndpoint(str addr, ServerConfig? server) : *EpBox ! QuicError unsafe {
+fn newEndpoint(str addr, ServerConfig? server, SocketOptions socket) : *EpBox ! QuicError unsafe {
     let sock = match net.udpBind(addr) {
         Ok(s) => s,
         Err(e) => { return fromNet(e); },
     };
-    sock.setBufferSizes(4194304, 4194304);
+    // best effort: the system may grant less, or (some) refuse
+    sock.setBufferSizes(socket.recvBuffer, socket.sendBuffer);
     let la = match sock.localAddr() {
         Ok(a) => a,
         Err(e) => { return fromNet(e); },

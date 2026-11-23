@@ -176,10 +176,10 @@ struct Core {
     int dgSendDropped = 0;             // queued ones dropped: the queue was full, or they no longer fit a packet
 
     // recovery (RFC 9002)
-    int latestRtt = 0;
+    int latestRtt = 333000000;         // before the first sample, all three are the initial RTT (as quinn's)
     int smoothedRtt = 333000000;
     int rttVar = 166500000;
-    int minRtt = 0;
+    int minRtt = 333000000;
     bool rttSampled = false;
     int ptoCount = 0;
     int lossTimer = 0;
@@ -192,6 +192,7 @@ struct Core {
     int inFlight = 0;
     int mtuProbePn = -1;
     int mtuProbes = 0;
+    List<int> ackRanges = List<int>(); // recvAck's scratch: an ACK frame's ranges
     int paceTokens = 0;                // bytes the pacer lets go now
     int paceLast = 0;
     int paceAt = 0;                    // when the pacer allows the next packet, 0: not waiting
@@ -245,6 +246,8 @@ fn newCore(bool server, Options opts, view net.Addr peer, List<u8> scid, List<u8
     if opts.initialRtt.nanos > 0 {
         c.smoothedRtt = opts.initialRtt.nanos;
         c.rttVar = opts.initialRtt.nanos / 2;
+        c.latestRtt = opts.initialRtt.nanos;
+        c.minRtt = opts.initialRtt.nanos;
     }
     c.idleNs = opts.idleTimeout.nanos;
     c.idleDeadline = now + (opts.handshakeTimeout.nanos > 0 ? opts.handshakeTimeout.nanos : 10000000000);

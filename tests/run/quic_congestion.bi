@@ -1,9 +1,12 @@
 // QUIC's pluggable congestion control over loopback: NewReno by default;
 // a controller of the program's own told of sends, acknowledgements,
 // losses (through a relay that drops every 11th datagram) and the path
-// MTU, owning the window and the pacing rate; the datagram send queue
-// measured in bytes, dropping its oldest or waiting for room; and the
-// initial RTT option, seen in how soon an unanswered client probes.
+// MTU, owning the window and the pacing rate; one ACK frame's packets
+// reaching it oldest first, path MTU probes acknowledged right after the
+// MTU update they cause; the datagram send queue measured in bytes,
+// dropping its oldest or waiting for room; the initial RTT option, seen
+// in how soon an unanswered client probes and in Rtt before the first
+// sample; the read-only accessor; and the endpoint's socket buffers.
 import std.net;
 import std.net.tls;
 import std.net.quic;
@@ -43,6 +46,16 @@ struct Fixed : quic.Controller {
     int mtu = 0;
     int maxInFlight = 0;
     bool ordered = true;
+    int frameAcks = 0;                 // onAck calls so far in this ACK frame
+    int lastSent = 0;                  // the sent time of the frame's last one
+    int backward = 0;                  // onAck calls sent before the frame's previous one
+    int multi = 0;                     // ACK frames acknowledging more than one packet
+    bool mtuJust = false;              // onMtuUpdate came last
+    int probeAcks = 0;                 // onAck calls right after an onMtuUpdate
+    int probeBytes = 0;
+    int unsampled = 0;                 // onAck calls before the first RTT sample
+    int minBefore = -1;                // the first one's rtt.min
+    bool startAgrees = true;           // and each one's min, latest and smoothed agree
 
     fn onSent(ref self, time.Instant now, int bytes, int pn) {
         self.sent += 1;
@@ -54,9 +67,26 @@ struct Fixed : quic.Controller {
         self.ackedBytes += bytes;
         self.maxInFlight = max(self.maxInFlight, inFlight);
         if sent.nanos > now.nanos { self.ordered = false; }
+        if self.frameAcks > 0 && sent.nanos < self.lastSent { self.backward += 1; }
+        self.lastSent = sent.nanos;
+        self.frameAcks += 1;
+        if self.mtuJust {
+            self.mtuJust = false;
+            self.probeAcks += 1;
+            self.probeBytes += bytes;
+        }
+        if !rtt.sampled {
+            self.unsampled += 1;
+            if self.minBefore < 0 { self.minBefore = rtt.min.nanos; }
+            if rtt.min.nanos != rtt.smoothed.nanos || rtt.latest.nanos != rtt.smoothed.nanos { self.startAgrees = false; }
+        }
     }
 
-    fn onEndAcks(ref self, time.Instant now, int inFlight, bool appLimited, int largestAcked) { self.endAcks += 1; }
+    fn onEndAcks(ref self, time.Instant now, int inFlight, bool appLimited, int largestAcked) {
+        self.endAcks += 1;
+        if self.frameAcks > 1 { self.multi += 1; }
+        self.frameAcks = 0;
+    }
 
     fn onLost(ref self, time.Instant now, time.Instant sent, int bytes, int pn) {
         self.lost += 1;
@@ -71,6 +101,7 @@ struct Fixed : quic.Controller {
     fn onMtuUpdate(ref self, int mtu) {
         self.mtuUpdates += 1;
         self.mtu = mtu;
+        self.mtuJust = true;
     }
 
     fn window(view self) : int { self.bytes }
@@ -190,9 +221,12 @@ fn main() : void ! quic.QuicError unsafe {
         let f = cc as Fixed;
         if f != null {
             print("sends reported: {f.sent > 500}, acknowledgements: {f.acked > 500}, ACK frames: {f.endAcks > 0}");
-            print("acknowledged at most what was sent: {f.ackedBytes <= f.sentBytes}, each after it was sent: {f.ordered}");
+            // a path MTU probe is acknowledged (right after its update) but never reported sent, as in quinn
+            print("acknowledged at most what was sent, MTU probes aside: {f.ackedBytes - f.probeBytes <= f.sentBytes}, each after it was sent: {f.ordered}");
             print("in flight never past the window: {f.maxInFlight <= 40000}");
             print("MTU updates agree with the path: {f.mtuUpdates == 0 ? st2.mtu == 1200 : f.mtu == st2.mtu}");
+            print("each MTU update followed by its probe's onAck: {f.probeAcks == f.mtuUpdates && f.probeBytes == f.mtuUpdates * f.mtu}");
+            print("one frame's packets oldest first: {f.backward} sent times going backward, frames of several packets: {f.multi > 0}");
         } else {
             print("not the factory's controller");
         }
@@ -216,6 +250,8 @@ fn main() : void ! quic.QuicError unsafe {
         let f = cc as Fixed;
         if f != null {
             print("lost packets reported: {f.lost > 0}, congestion events: {f.events > 0}, their bytes agree: {f.lostBytes == f.eventBytes}");
+            // the relay's gaps make ACK frames of several ranges
+            print("oldest first across ranges: {f.backward} sent times going backward");
         }
     });
     c3.close();
@@ -289,4 +325,26 @@ fn main() : void ! quic.QuicError unsafe {
             print("initialRtt {rtt} ms: probes within 650 ms: {n >= 5}");
         }
     }
+
+    print("== Rtt before the first sample, the read-only accessor, socket buffers");
+    let ep6 = quic.listen("127.0.0.1:0", { tls: scfg, socket: { recvBuffer: 1048576, sendBuffer: 1048576 } })?;
+    // what the system grants varies (Linux caps it, and reports double)
+    print("server socket buffers granted: {ep6.recvBufferSize()? > 0}, {ep6.sendBufferSize()? > 0}");
+    let ce = quic.endpoint("127.0.0.1:0", { recvBuffer: 0, sendBuffer: 524288 })?;
+    print("client endpoint, the system's receive buffer: {ce.recvBufferSize()? > 0}, a send buffer: {ce.sendBufferSize()? > 0}");
+    let s6 = spawn serveEcho(ep6);
+    let o6 = quic.Options { congestion: window40k, initialRtt: 50.ms };
+    let c6 = await quic.connect("127.0.0.1:{ep6.port()}", { tls: ctls, transport: o6, socket: { recvBuffer: 2097152, sendBuffer: 2097152 } })?;
+    let back6 = await echo(c6, small)?;
+    print("300 KB echoed intact: {tls.sameBytes(back6, small)}");
+    let asFixed = c6.readController((view Fixed f) => {
+        print("acknowledgements before the first RTT sample: {f.unsampled > 0}, their rtt.min {f.minBefore / 1000000} ms, latest and smoothed the same: {f.startAgrees}");
+        print("read through a view: {f.acked > 0} acknowledgements, window {f.window()}");
+    });
+    let asAny = c6.readController((view quic.Controller cc) => print("as any controller: window {cc.window()}"));
+    let asReno = c6.readController((view quic.NewReno n) => print("as a NewReno (bad)"));
+    print("readController as Fixed {asFixed}, as Controller {asAny}, as NewReno {asReno}");
+    print("Stats.minRtt now a sample, under the initial 50 ms: {c6.stats().minRtt.nanos < 50000000}");
+    c6.close();
+    let r6 = await s6;
 }
