@@ -124,8 +124,11 @@ halves). `VOp [kind]` is the rest of the integer SIMD (`ir.VOP_*`): the
 vector's bytes read as 8-, 16- or 32-bit lanes for wrapping and
 saturating add and sub, multiplies, `pmaddwd`, `psadbw`, min, max,
 compares, abs, 16-bit shifts, packs and zips (lane-moving ones within
-each 128-bit half), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`,
-`setlo`, `sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4` and their
+each 128-bit half), byte shifts of each 128-bit half by a constant
+(`shrbytes`, `shlbytes`: psrldq, pslldq), the moves between an `i64` and
+an `i32x4`'s low 8 bytes (`from64`, `to64`: with a load or a store,
+movq), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`, `setlo`,
+`sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4` and their
 32-byte forms are structs of four or eight `u32` words, so they share the
 `i32x4`/`i32x8` types and `core.simdCast` between them is free. x86-64
 selects one SSE2 or AVX2 instruction per `VOp`, or a short SSE2 sequence

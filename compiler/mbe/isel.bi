@@ -246,6 +246,13 @@ fn analyze(ref FB fb, view ir.Func f) {
             }
         }
     }
+    // a to64 VOp whose one use is the value a store stores is that store's
+    // movq m64, xmm
+    for b in fb.order {
+        for v in f.bValues[b] {
+            if to64Store(fb, f, v) { fb.absorb[f.vArgs[v][1]] = true; }
+        }
+    }
     // a rotate's two shifts are emitted as part of its ror
     for b in fb.order {
         for v in f.bValues[b] {
@@ -285,6 +292,15 @@ fn rotateOf(view FB fb, view ir.Func f, int v) : int {
     let n = if ir.isIntVec(t) { 32 } else { ir.bits(t) };
     if f.vAuxInt[kl] <= 0 || f.vAuxInt[kr] <= 0 || f.vAuxInt[kl] + f.vAuxInt[kr] != n { return -1; }
     f.vArgs[l][0]
+}
+
+// to64Store reports whether v stores a to64 VOp that has no other use
+// (in its block), so that the store writes the vector's low 8 bytes
+// itself (movq on x86-64, str d on arm64).
+fn to64Store(view FB fb, view ir.Func f, int v) : bool {
+    if f.vOp[v] != ir.OP_STORE { return false; }
+    let x = f.vArgs[v][1];
+    f.vOp[x] == ir.OP_VOP && f.vAuxInt[x] == ir.VOP_TO64 && fb.nuses[x] == 1 && fb.usersV[x].len() == 1 && f.vBlock[x] == f.vBlock[v] && f.vArgs[v][0] != x
 }
 
 fn rotateCount(view ir.Func f, int v) : int {
@@ -547,6 +563,8 @@ fn isFoldedLoad(view FB fb, view ir.Func f, int v) : bool { f.vOp[v] == ir.OP_LO
 // as a memory operand.
 fn loadFoldable(view FB fb, view ir.Func f, int u, int i, int ld) : bool {
     let t = f.vType[ld];
+    // the i64 a from64 VOp moves to a vector: movq xmm, m64
+    if f.vOp[u] == ir.OP_VOP && f.vAuxInt[u] == ir.VOP_FROM64 { return t == ir.I64; }
     // packed instructions read 16 aligned bytes from memory: vectors are
     // always loaded with movsd/movups
     if ir.isVec(t) || ir.isVec(f.vType[u]) { return false; }
@@ -874,6 +892,14 @@ fn storeVal(ref FB fb, view ir.Func f, view mir.Opnd m, int v) {
     let t = f.vType[v];
     let sz = ir.size(t);
     let op = f.vOp[v];
+    if op == ir.OP_VOP && fb.absorb[v] {
+        // a to64 (to64Store): movq m64, xmm
+        let r = reg(ref fb, f, f.vArgs[v][0]);
+        var ins = mir.mk(mir.M_MOV, 8, m, mir.regOp(r));
+        ins.sub = 1;
+        emit(ref fb, ins);
+        return;
+    }
     if (op == ir.OP_CONST || op == ir.OP_UNDEF) && !ir.isVec(t) {
         var x = 0;
         if op == ir.OP_CONST {
@@ -2572,6 +2598,40 @@ fn vopVex(int k) : int {
 fn genVop(ref FB fb, view ir.Func f, int v) {
     let k = f.vAuxInt[v];
     let x = f.vArgs[v][0];
+    if k == ir.VOP_FROM64 {
+        // movq xmm, m64 (a folded load) or movq xmm, r64: the upper 8
+        // bytes cleared
+        let d = def(ref fb, f, v);
+        if isFoldedLoad(fb, f, x) {
+            var ins = mir.mk(mir.M_MOV, 8, mir.regOp(d), addr(ref fb, f, f.vArgs[x][0]));
+            ins.sub = 1;
+            emit(ref fb, ins);
+            return;
+        }
+        emit2(ref fb, mir.M_MOV, 8, mir.regOp(d), mir.regOp(reg(ref fb, f, x)));
+        return;
+    }
+    if k == ir.VOP_TO64 {
+        // movq r64, xmm (a store's, to64Store, is the store's movq)
+        let d = def(ref fb, f, v);
+        emit2(ref fb, mir.M_MOV, 8, mir.regOp(d), mir.regOp(reg(ref fb, f, x)));
+        return;
+    }
+    if k == ir.VOP_SHRBYTES || k == ir.VOP_SHLBYTES {
+        // psrldq, pslldq (vpsrldq, vpslldq: each 128-bit half); a count
+        // of 16 or more clears the register
+        let d = def(ref fb, f, v);
+        let ra = reg(ref fb, f, x);
+        let n = ir.vopByteCount(f, v);
+        if f.vType[v] == ir.I32X8 {
+            vex(ref fb, if k == ir.VOP_SHRBYTES { insts.VPSRLDQ_I } else { insts.VPSLLDQ_I }, 32, d, mir.NOREG, mir.regOp(ra), n);
+            return;
+        }
+        copy(ref fb, d, ra);
+        if n == 0 { return; }
+        emit(ref fb, sseImmIns(mir.M_SSEI, if k == ir.VOP_SHRBYTES { insts.PSRLDQ_I } else { insts.PSLLDQ_I }, mir.regOp(d), mir.regOp(d), n));
+        return;
+    }
     if f.vType[v] == ir.I32X8 || f.vType[x] == ir.I32X8 {
         genVop8(ref fb, f, v);
         return;

@@ -323,6 +323,11 @@ fn emitMov(view Emitter e, ref asm.Asm a, view mir.MFunc mf, view mir.Inst ins) 
         }
         return;
     }
+    if ins.sub == 1 && sz == 8 && (da.kind == mir.O_MEM || sb.kind == mir.O_MEM) {
+        // a vector's low 8 bytes (a from64 or to64 VOp's): movq
+        ref a.movq(op(e, mf, da), op(e, mf, sb));
+        return;
+    }
     if da.kind == mir.O_REG && isXMM(da) {
         let x = preg(mf, da.reg);
         if sb.kind == mir.O_MEM {

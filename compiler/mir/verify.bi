@@ -99,7 +99,7 @@ fn checkTypes(view ir.Func f, int v) : str {
     let vop = op >= ir.OP_VBUILD && op <= ir.OP_VSHUFFLE;
     if ir.isVec(t) || anyVecArg(f, v) || vop {
         let e = checkVec(f, v);
-        if e != "" || vop || ir.isIntVec(t) { return e; }
+        if e != "" || vop || ir.isIntVec(t) || op == ir.OP_VOP { return e; }
     }
     if op == ir.OP_CPUID {
         let e = nArgs(f, v, 2);
@@ -254,8 +254,8 @@ fn anyVecArg(view ir.Func f, int v) : bool {
 // Add, Sub, And, Or, Xor and shifts by a scalar on integer lanes), loads
 // and stores, phis, copies, selects and undefs, built by VBuild and
 // VSplat, read by VExtract and shuffled by VShuffle; they are never
-// constants, parameters, call arguments or results, compared, converted or
-// used atomically.
+// constants, parameters, call arguments or results, compared, converted
+// (but by the 64-bit VOps, from64 and to64) or used atomically.
 fn checkVec(view ir.Func f, int v) : str {
     let op = f.vOp[v];
     let t = f.vType[v];
@@ -308,6 +308,7 @@ fn checkVec(view ir.Func f, int v) : str {
             }
             i += 1;
         }
+        if ir.vopByteShift(k) && ir.vopByteCount(f, v) < 0 { return "{name} {ir.vopName(k)} by a variable"; }
         return "";
     }
     if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR {
