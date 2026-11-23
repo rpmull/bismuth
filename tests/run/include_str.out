@@ -1,0 +1,5 @@
+Embedded at compile time: {braces}, "quotes", a \ backslash,
+été and a second line.
+86 bytes, 2 lines, 84 chars
+same in a const: true, from another directory's module: true
+true true

@@ -73,6 +73,8 @@ impl f32 {
     fn floor(self) : f32 { cfloorf(self) }
     fn ceil(self) : f32 { cceilf(self) }
     fn round(self) : f32 { croundf(self) }
+    // trunc rounds toward zero (-2.7 is -2.0), staying a float
+    fn trunc(self) : f32 { ctruncf(self) }
     fn pow(self, f32 e) : f32 { cpowf(self, e) }
     fn min(self, f32 o) : f32 { self < o ? self : o }
     fn max(self, f32 o) : f32 { self > o ? self : o }
@@ -90,6 +92,8 @@ impl f64 {
     fn floor(self) : f64 { cfloor(self) }
     fn ceil(self) : f64 { cceil(self) }
     fn round(self) : f64 { cround(self) }
+    // trunc rounds toward zero (-2.7 is -2.0), staying a float
+    fn trunc(self) : f64 { ctrunc(self) }
     fn pow(self, f64 e) : f64 { cpow(self, e) }
     fn min(self, f64 o) : f64 { self < o ? self : o }
     fn max(self, f64 o) : f64 { self > o ? self : o }

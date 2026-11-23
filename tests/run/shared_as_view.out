@@ -1,0 +1,10 @@
+ann (100 hp)
+ann (70 hp) 70 refs 1
+tmp (100 hp) then 100
+drop tmp
+drop tmp2
+fan: spinner
+team 170
+handles true
+drop bob
+drop ann

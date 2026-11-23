@@ -18,6 +18,8 @@ import cnarrow;
 import cimport;
 import lexer;
 import parser;
+import minstall.fpath;
+import std.io.fs;
 
 // awaitDirect (calls directly under await or spawn) and argPos (calls that
 // are direct call arguments), Go's global maps, as node flags in c.nFlags
@@ -1597,6 +1599,8 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         if mode != ast.M_VALUE && cvirt.structUpcast(c, c.tyOf(a), pt) {
             // a struct passed by address as a struct it extends
             ref c.setConv(a, pt);
+        } else if mode == ast.M_VIEW && viewOfShared(ref c, a, pt) {
+            // a Shared<T> handle passed as a view T: the value it holds
         } else {
             cexpr.coerce(ref c, a, pt, false);
         }
@@ -1642,6 +1646,22 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
     cstmt.checkClosureArgAliases(ref c, call, places, "ref");
     cstmt.checkClosureArgAliases(ref c, call, views, "view");
     okAll
+}
+
+// viewOfShared reports whether argument a, a Shared<T> handle, is passed
+// to a view parameter of type pt (T, or a struct T extends) and notes the
+// handle's deref for argVal, which passes the address of the value. A view
+// only reads, so the handle's object is passed as it is, without a copy;
+// a ref parameter still needs the place itself (`ref h.field` or a method).
+fn viewOfShared(ref checker.Checker c, int a, int pt) : bool {
+    let at = c.tyOf(a);
+    if at < 0 || pt < 0 || at == pt || cvirt.stdHandle(ref c, at) != "Shared" { return false; }
+    let et = c.out1;
+    if et != pt && !cvirt.structUpcast(c, et, pt) { return false; }
+    let d = findMethodQuiet(ref c, at, "deref");
+    if d < 0 { return false; }
+    ref c.viewDeref.put(a, d);
+    true
 }
 
 // isListTmpl reports whether t is List<...> of a type still holding type
@@ -2022,6 +2042,7 @@ fn isCoreIntrinsic(view str name) : bool {
         "encode" => true,
         "decode" => true,
         "shader" => true,
+        "includeStr" => true,
         "serialize" => true,
         "deserialize" => true,
         _ => false,
@@ -2606,6 +2627,31 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
             }
             return ref c.ty.mkPtr(types.K_U8);
         }
+        if name == "includeStr" {
+            // core.includeStr("path"): the file's text, read at compile
+            // time from a path relative to the file holding the call
+            if intrArgs(ref c, call, mod, name, 1) {
+                let x0 = callArg(c, call, 0);
+                cexpr.check(ref c, x0, types.K_STR);
+                if c.tr.kind[x0] != ast.N_STR {
+                    ref c.errf(call, "core.includeStr needs a string literal path");
+                } else {
+                    let rel = c.tr.s[x0];
+                    let path = if fpath.isAbs(rel) { rel } else { fpath.join(fpath.dir(c.fileOf(call)), rel) };
+                    match fs.readText(path) {
+                        Ok(text) => {
+                            if !validUtf8(text) {
+                                ref c.errf(call, "core.includeStr: {rel} is not UTF-8 text");
+                            }
+                            let cv = ref c.constStr(text);
+                            ref c.includeStrs.put(call, cv);
+                        },
+                        Err(e) => ref c.errf(call, "core.includeStr: cannot read {path}: {e}"),
+                    }
+                }
+            }
+            return types.K_STR;
+        }
         if name == "shader" {
             // core.shader(f): the shader stage f, compiled at compile time
             let t = preludeType(ref c, "ShaderCode", call);
@@ -2626,6 +2672,47 @@ fn intrinsicBody(ref checker.Checker c, int call, str mod, str name, int want) :
     checkArgsLoose(ref c, call);
     ref c.setL1(call, List<int>());
     types.K_VOID
+}
+
+// validUtf8 reports whether s is well-formed UTF-8 (no overlong forms,
+// surrogates or code points past U+10FFFF).
+fn validUtf8(view str s) : bool {
+    let n = s.len();
+    var i = 0;
+    while i < n {
+        let b = int(s.byteAt(i));
+        if b < 128 {
+            i += 1;
+            continue;
+        }
+        var k = 0;
+        var lo = 128;
+        var hi = 191;
+        if b >= 194 && b <= 223 {
+            k = 1;
+        } else if b >= 224 && b <= 239 {
+            k = 2;
+            if b == 224 { lo = 160; }
+            if b == 237 { hi = 159; }
+        } else if b >= 240 && b <= 244 {
+            k = 3;
+            if b == 240 { lo = 144; }
+            if b == 244 { hi = 143; }
+        } else {
+            return false;
+        }
+        var j = 1;
+        while j <= k {
+            if i + j >= n { return false; }
+            let cb = int(s.byteAt(i + j));
+            let l = if j == 1 { lo } else { 128 };
+            let h = if j == 1 { hi } else { 191 };
+            if cb < l || cb > h { return false; }
+            j += 1;
+        }
+        i += k + 1;
+    }
+    true
 }
 
 // shaderFnOf returns the function an expression names (core.shader's

@@ -323,7 +323,18 @@ fn discard(ref lower.Lower L, int e) {
 // argVal lowers an argument for a parameter of the given mode and type.
 fn argVal(ref lower.Lower L, int e, int mode, int t) : int {
     if mode == ast.M_REF { return addrOf(ref L, e); }
-    if mode == ast.M_VIEW { return placePtr(ref L, e); }
+    if mode == ast.M_VIEW {
+        let d = L.c.viewDeref.get(e);
+        if d >= 0 {
+            // a Shared<T> passed as a view T: the address of its value
+            // (the handle itself is held to the end of the statement)
+            let h = placePtr(ref L, e);
+            var args = List<int>();
+            ref args.push(recvFromPtr(ref L, d, h));
+            return lcall.callFiVals(ref L, d, args).v;
+        }
+        return placePtr(ref L, e);
+    }
     if t == types.K_VOID {
         // a void parameter carries no value: evaluate the argument and pass
         // a dummy word

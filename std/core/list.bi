@@ -148,6 +148,22 @@ impl<T> List<T> {
         }
     }
 
+    // drain removes the elements [a, b) and returns them in order; the
+    // elements after them move down (xs.drain(0, xs.len()) takes them all).
+    fn drain(ref self, int a, int b) : List<T> unsafe {
+        if a < 0 || b > self.count || a > b { panic("List.drain: [{a}, {b}) out of range for length {self.count}"); }
+        let n = b - a;
+        var r = List<T>.withCapacity(n);
+        if n > 0 {
+            // the elements move bitwise: none is copied or dropped
+            mem.copy(r.data, mem.offset(self.data, a), n);
+            r.count = n;
+            mem.move(mem.offset(self.data, a), mem.offset(self.data, b), self.count - b);
+            self.count -= n;
+        }
+        r
+    }
+
     fn append(ref self, view List<T> other) {
         ref self.reserve(other.count);
         if !mem.needsDrop<T>() {
@@ -174,6 +190,18 @@ impl<T> List<T> {
     // (xs.sortBy(less) returns a sorted copy.)
     fn sortByInPlace(ref self, fn(view T, view T) : bool less) {
         self.asMutSlice().sortInPlace(less);
+    }
+
+    // stableSort sorts in place (ascending), keeping equal elements in
+    // their order.
+    fn stableSort(ref self) {
+        ref self.stableSortByInPlace((a, b) => a < b);
+    }
+
+    // stableSortByInPlace is sortByInPlace keeping elements that neither
+    // goes before (less is false both ways) in their order.
+    fn stableSortByInPlace(ref self, fn(view T, view T) : bool less) {
+        self.asMutSlice().stableSortInPlace(less);
     }
 
     fn drop(ref self) unsafe {
@@ -329,6 +357,14 @@ impl<T> Slice<T> {
 
     fn sorted(view self) : List<T> { self.sortBy((a, b) => a < b) }
 
+    // stableSortBy returns a sorted copy that keeps equal elements (less
+    // false both ways) in their order.
+    fn stableSortBy(view self, fn(view T, view T) : bool less) : List<T> {
+        var r = self.toList();
+        ref r.stableSortByInPlace(less);
+        r
+    }
+
     fn reversed(view self) : List<T> {
         var r = self.toList();
         ref r.reverse();
@@ -399,6 +435,12 @@ impl<T> MutSlice<T> {
     // small ranges. Not stable.
     fn sortInPlace(self, fn(view T, view T) : bool less) unsafe {
         quickSort(self.ptr, 0, self.count - 1, less);
+    }
+
+    // stableSortInPlace: a merge sort, stable (elements that neither goes
+    // before keep their order), O(n log n) with a buffer of n elements.
+    fn stableSortInPlace(self, fn(view T, view T) : bool less) unsafe {
+        mergeSort(self.ptr, self.count, less);
     }
 
     fn format(view self, ref StrBuf b, str spec) { self.asSlice().formatInto(ref b, spec) }
@@ -512,6 +554,74 @@ unsafe fn sort3<T>(*T p, int a, int b, int c, fn(view T, view T) : bool less) {
         swapAt(p, b, c);
         if less(p[b], p[a]) { swapAt(p, a, b); }
     }
+}
+
+// mergeSort sorts p[0..n) stably: insertion sort of runs of 24, then
+// bottom-up merges between p and a buffer, each taking from the left run
+// unless the right one's element goes strictly before. Elements are only
+// moved bitwise, never copied or dropped; the buffer is freed raw.
+unsafe fn mergeSort<T>(*T p, int n, fn(view T, view T) : bool less) {
+    if n < 2 { return; }
+    let run = 24;
+    var lo = 0;
+    while lo < n {
+        let hi = min(lo + run, n);
+        var i = lo + 1;
+        while i < hi {
+            if less(p[i], p[i - 1]) {
+                var t = mem.read(p, i);
+                var j = i;
+                loop {
+                    mem.copy(mem.offset(p, j), mem.offset(p, j - 1), 1);
+                    j -= 1;
+                    if j == lo || !less(t, p[j - 1]) { break; }
+                }
+                mem.write(p, j, mem.take(t));
+            }
+            i += 1;
+        }
+        lo = hi;
+    }
+    if n <= run { return; }
+    let buf = mem.alloc<T>(n);
+    var src = p;
+    var dst = buf;
+    var width = run;
+    while width < n {
+        var a = 0;
+        while a < n {
+            let m = min(a + width, n);
+            let b = min(a + 2 * width, n);
+            var i = a;
+            var j = m;
+            var k = a;
+            if m == b || !less(src[m], src[m - 1]) {
+                // already in order (or a lone run): moved as it is
+                mem.copy(mem.offset(dst, a), mem.offset(src, a), b - a);
+                a = b;
+                continue;
+            }
+            while i < m && j < b {
+                if less(src[j], src[i]) {
+                    mem.copy(mem.offset(dst, k), mem.offset(src, j), 1);
+                    j += 1;
+                } else {
+                    mem.copy(mem.offset(dst, k), mem.offset(src, i), 1);
+                    i += 1;
+                }
+                k += 1;
+            }
+            if i < m { mem.copy(mem.offset(dst, k), mem.offset(src, i), m - i); }
+            if j < b { mem.copy(mem.offset(dst, k), mem.offset(src, j), b - j); }
+            a = b;
+        }
+        let t = src;
+        src = dst;
+        dst = t;
+        width *= 2;
+    }
+    if src != p { mem.copy(p, src, n); }
+    mem.free(buf);
 }
 
 // heapSort sorts p[lo..=hi] in O(n log n) whatever the input.
@@ -827,6 +937,11 @@ impl<T> Shared<T> {
 
     fn refCount(view self) : int unsafe { core.atomicLoad(mem.addr(self.p[0].counts)) & RC_STRONG_MASK }
 
+    // ptrEq reports whether two handles share one object (== compares
+    // handles of one type the same way; ptrEq also takes a Shared of a
+    // struct extending T, converted to Shared<T>).
+    fn ptrEq(view self, view Shared<T> other) : bool { self.p == other.p }
+
     fn weak(view self) : Weak<T> unsafe {
         rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
         Weak<T> { p: self.p }
@@ -874,6 +989,9 @@ impl<T> Weak<T> {
             }
         }
     }
+
+    // ptrEq reports whether two weak handles are for one object.
+    fn ptrEq(view self, view Weak<T> other) : bool { self.p == other.p }
 
     fn clone(view self) : Weak<T> unsafe {
         rcAdd(mem.addr(self.p[0].counts), RC_WEAK_ONE);
