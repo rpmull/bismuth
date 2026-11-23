@@ -42,6 +42,7 @@ fn ctxFiberInit(*Fiber f) unsafe { f[0].ctx = calloc(1, RT_JMPBUF); }
 // the address range; the fiber starts afresh when next used.
 fn ctxFiberCool(*Fiber f) unsafe {
     if !mem.isNull(f[0].stack) { madvise(f[0].stack, RT_STACK, 4); } // MADV_DONTNEED
+    if f[0].started != 0 { core.atomicAdd(mem.addr(sched()[0].nwarm), -1); }
     f[0].started = 0;
 }
 
@@ -84,7 +85,17 @@ struct StackSlabs {
     *u8 next;
     int left;
     int guarded;
+    int mapped;       // atomic: bytes of slabs mapped (ctxStacksReserved)
 }
+
+// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack holding
+// pages: a guess (a task parked on a socket in a server touches about
+// this much), since the system says only through a walk of the pages.
+const RT_STACK_WARM = 16384;
+
+// ctxStacksReserved is the address space of the stack slabs: mapped once
+// and kept, the pages of idle ones given back (ctxFiberCool).
+fn ctxStacksReserved() : int unsafe { core.atomicLoad(mem.addr(stackSlabs()[0].mapped)) }
 
 fn stackSlabs() : *StackSlabs unsafe { core.static<StackSlabs>("rt.stacks") }
 
@@ -100,6 +111,7 @@ fn stackAlloc(*Fiber f) unsafe {
         }
         st[0].next = p;
         st[0].left = RT_SLAB;
+        core.atomicAdd(mem.addr(st[0].mapped), RT_STACK * RT_SLAB);
     }
     let p = st[0].next;
     st[0].next = mem.offset(p, RT_STACK);
@@ -119,6 +131,7 @@ fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
     }
     if mem.isNull(f[0].stack) { stackAlloc(f); }
     f[0].started = 1;
+    core.atomicAdd(mem.addr(sched()[0].nwarm), 1);
     ctxStart(w[0].ctx, w[0].uc, f[0].stack);
 }
 

@@ -76,3 +76,35 @@ fn cpuCount() : int { core.cpuCount() }
 // beyond this count. Each worker keeps its own allocator heap, so a mostly
 // idle server uses less memory with fewer.
 fn setWorkers(int n) : bool { unsafe { core.setWorkers(n) } }
+
+// SchedStats is what the task scheduler holds at a moment (schedStats):
+// counters read with a load each, so the figures need not add up exactly
+// while tasks start and finish. All zero before the first spawn or await.
+struct SchedStats {
+    int workers;              // worker threads running tasks (blocked ones included, retired ones not)
+    int fibers;               // fibers made: a task's stack and registers, kept for the next task
+    int fibersInUse;          // fibers running or parked tasks (fibers - fibersPooled)
+    int fibersPooled;         // fibers waiting for a task
+    int stacksWarm;           // fibers whose stack holds memory (used since its pages were last given back)
+    int stackBytesReserved;   // address space reserved for stacks (1 MiB a stack)
+    int stackBytesCommitted;  // an estimate of the memory stacks hold: stacksWarm times 16 KiB (64 KiB on Windows)
+}
+
+// schedStats reports the task scheduler's threads, fibers and their
+// stacks, to set beside BismuthAllocator.committedBytes when working out
+// what a server's memory is.
+fn schedStats() : SchedStats {
+    unsafe {
+        let fibers = core.rtFibers();
+        let pooled = core.rtFibersPooled();
+        SchedStats {
+            workers: core.rtWorkers(),
+            fibers: fibers,
+            fibersInUse: max(fibers - pooled, 0),
+            fibersPooled: pooled,
+            stacksWarm: core.rtStacksWarm(),
+            stackBytesReserved: core.rtStackBytesReserved(),
+            stackBytesCommitted: core.rtStackBytesCommitted(),
+        }
+    }
+}

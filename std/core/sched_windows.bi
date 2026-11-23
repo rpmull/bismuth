@@ -81,11 +81,20 @@ fn ctxThreadExit(*Worker w) unsafe {
 
 fn ctxFiberInit(*Fiber f) {}
 
+// RT_STACK_WARM is what rtStackBytesCommitted counts for a stack holding
+// pages: what CreateFiberEx commits at first (more as the stack grows).
+const RT_STACK_WARM = 65536;
+
+// ctxStacksReserved is the address space the OS fibers reserve for their
+// stacks: RT_STACK each, until ctxFiberCool deletes one.
+fn ctxStacksReserved() : int unsafe { rtStacksWarm() * RT_STACK }
+
 fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
     if mem.isNull(f[0].ctx) {
         // 64 KB committed, RT_STACK reserved, with a guard page below
         f[0].ctx = CreateFiberEx(65536, u64(RT_STACK), 1, core.fnAddr(bicFiberStart), mem.null<u8>());
         if mem.isNull(f[0].ctx) { panic("scheduler: out of memory for a task's stack"); }
+        core.atomicAdd(mem.addr(sched()[0].nwarm), 1);
     }
     f[0].started = 1;
     SwitchToFiber(f[0].ctx);
@@ -100,6 +109,7 @@ fn ctxFiberCool(*Fiber f) unsafe {
     if !mem.isNull(f[0].ctx) {
         DeleteFiber(f[0].ctx);
         f[0].ctx = mem.null<u8>();
+        core.atomicAdd(mem.addr(sched()[0].nwarm), -1);
     }
     f[0].started = 0;
 }

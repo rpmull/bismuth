@@ -29,7 +29,7 @@ library type.
 | | `MutSlice<T>`: a `Slice<T>` that writes its elements (`s[i] = v`, `for x in ref s`): `len` `sub` (a `MutSlice`) `asSlice` `reverseInPlace` `sortInPlace` `stableSortInPlace`, plus every `Slice` method; converts to `Slice<T>` implicitly |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
 | Memory | `Shared<T>` (what `new T { }` makes; fields reached through it; passes as a `view T`; `refCount`, `ptrEq(other)`: the same object, as `==` on two handles of one type), `Weak<T>` (`s.weak()`, `w.get()`, `ptrEq`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method, `asMutSlice`; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
-| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`, `heapsInUse` `heapsMade`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
+| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`, figures `heapsInUse` `heapsMade` `dirtyBytes` `committedBytes` `segmentBytes` `hugeBytes` `hugeCachedBytes`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`, `leadingZeros` `trailingZeros` (an `int`: the zero bits above the highest one bit or below the lowest, the type's width for 0) `swapBytes` (the bytes reversed; `bsr`/`bsf` with a `cmov` and `bswap` on x86-64, `clz`, `rbit` and `rev` on arm64); `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `trunc` (toward zero, a float) `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
@@ -48,7 +48,7 @@ part of the name is what the code uses, or `as` picks another
 
 | Namespace | Contents |
 |---|---|
-| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
+| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
@@ -1394,6 +1394,37 @@ back, and come back, committed again on Windows, once the rest of the
 page's free blocks have been allocated. Medium runs (blocks of 10 KiB and
 up) gain the most; a page of small blocks gains where its live blocks sit
 together.
+
+**Where a program's memory is.** These read a counter or two each,
+kept where memory is mapped, given back and unmapped, so a server can log
+them as often as it likes; they are a moment's view, not a consistent
+one, while other threads allocate.
+
+| Figure | What it counts |
+|---|---|
+| `BismuthAllocator.committedBytes()` | `segmentBytes() + hugeBytes()`: all the memory `BismuthAllocator` holds from the system and has not given back |
+| `BismuthAllocator.segmentBytes()` | the heaps' 64 KiB headers and 4 MiB segments, less what was given back (whole 64 KiB pages decommitted or discarded, and the system pages of shrunk pages) and not taken again. Pages mapped but never touched count too, so it bounds from above what the segments keep resident: live blocks, free blocks in pages in use, dirty pages, a heap's spare segment |
+| `BismuthAllocator.hugeBytes()` | blocks over 1 MiB, each a mapping of its own, live or in the cache (headers included) |
+| `BismuthAllocator.hugeCachedBytes()` | the part of `hugeBytes` in the cache of freed huge blocks (up to 64 MiB, unmapped after a second unused) |
+| `BismuthAllocator.dirtyBytes()` | the part of `segmentBytes` in free pages kept committed for reuse |
+| `BismuthAllocator.heapsInUse()`, `heapsMade()` | heaps threads hold, and those plus the pool's |
+
+`std.os.schedStats()` gives the task scheduler's side as a `SchedStats`,
+all zero before the first `spawn` or `await`:
+
+| Field | What it counts |
+|---|---|
+| `workers` | worker threads running tasks, blocked ones included, retired ones not |
+| `fibers` | fibers made: each is a task's stack and registers, kept for the next task when its own ends, never freed |
+| `fibersInUse` | fibers running or parked tasks (`fibers - fibersPooled`) |
+| `fibersPooled` | fibers waiting for a task: the shared pool's, with their stacks or (past 1024) without, and those each worker keeps |
+| `stacksWarm` | fibers whose stack holds memory: used since its pages were last given back |
+| `stackBytesReserved` | address space reserved for stacks: on Linux and macOS the slabs of 64 stacks of 1 MiB they are cut from (kept), on Windows 1 MiB per OS fiber |
+| `stackBytesCommitted` | an estimate of what the stacks hold: `stacksWarm` times 16 KiB on Linux and macOS (a guess at what a task parked in a server touches; the system says only through a walk of the pages) or 64 KiB on Windows (what `CreateFiberEx` commits at first) |
+
+A process's resident memory beyond `committedBytes()` plus the stacks is
+then the program's code and data, the threads' own stacks, the C
+library's heap (`cMalloc`, and C libraries'), and other mappings.
 
 Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
 `bench/alloc.bi` (eight threads; strings and lists; every sixteenth
