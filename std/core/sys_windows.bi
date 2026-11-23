@@ -214,6 +214,8 @@ const HEAP_MEM_COMMIT = 12288;      // MEM_COMMIT | MEM_RESERVE
 const HEAP_MEM_RESERVE = 8192;      // MEM_RESERVE
 const HEAP_MEM_RELEASE = 32768;     // MEM_RELEASE
 const HEAP_MEM_RESET = 524288;      // MEM_RESET
+const HEAP_MEM_COMMIT_ONLY = 4096;  // MEM_COMMIT, in a range already reserved
+const HEAP_MEM_DECOMMIT = 16384;    // MEM_DECOMMIT
 
 // heapOsMap maps n bytes of zeroed memory aligned to align (a power of
 // two), or returns null. VirtualAlloc aligns to 64 KiB; for more, it
@@ -240,6 +242,13 @@ fn heapOsUnmap(*u8 p, int n) unsafe { heapVirtualFree(p, 0, u32(HEAP_MEM_RELEASE
 // to keep (MEM_RESET): they stay committed and usable, but are not paged
 // out or counted in the working set until written again.
 fn heapOsDiscard(*u8 p, int n) unsafe { heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_RESET), 4); }
+
+// heapOsDecommit gives the pages of n bytes at p back to the system,
+// commit charge and all (MEM_DECOMMIT), so private bytes go down as well
+// as the working set; heapOsCommit commits them again before they are
+// used (false when the system has no memory for them).
+fn heapOsDecommit(*u8 p, int n) unsafe { heapVirtualFree(p, u64.wrap(n), u32(HEAP_MEM_DECOMMIT)); }
+fn heapOsCommit(*u8 p, int n) : bool unsafe { !mem.isNull(heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_COMMIT_ONLY), 4)) }
 
 // The heap's thread-local slot: fiber-local storage, whose callback gets
 // the heap when its thread ends. FlsGetValue clears the thread's last

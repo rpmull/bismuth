@@ -167,6 +167,12 @@ fn heapOsUnmap(*u8 p, int n) unsafe { heapMunmap(p, n); }
 // reclaims them under pressure) when next touched.
 fn heapOsDiscard(*u8 p, int n) unsafe { heapMadvise(p, n, 4); } // MADV_DONTNEED
 
+// heapOsDecommit gives the pages of n bytes at p back to the system, as
+// heapOsDiscard does; heapOsCommit, before they are used again, has
+// nothing to do here (Windows commits them again).
+fn heapOsDecommit(*u8 p, int n) unsafe { heapMadvise(p, n, 4); }
+fn heapOsCommit(*u8 p, int n) : bool { true }
+
 // The heap's thread-local slot: a pthread key whose destructor gets the
 // heap when its thread ends.
 fn heapTlsNew(*u8 dtor) : int unsafe {
