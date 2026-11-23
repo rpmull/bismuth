@@ -27,6 +27,8 @@ struct Profile {
     // consume lets writeExe free the module's function bodies as it emits
     // them (the driver builds a module once; tests build one twice)
     bool consume = false;
+    // library: write a shared library (--library) instead of an executable
+    bool library = false;
 }
 
 fn profileNamed(view str n) : Profile {
@@ -66,6 +68,8 @@ struct Flags {
     str allocator;  // --allocator: "" for the C library's heap, "bismuth"
     app.AppFlags af;
     List<str> linkStatic;   // --link-static FILE, repeatable: C objects and archives to link in
+    bool library;           // --library: a shared library (.so, .dll) instead of an executable
+    List<str> includes;     // -I DIR, repeatable: more directories imports look in
     List<str> args;
     bool help;      // -h or --help: print the usage
 }
@@ -74,18 +78,19 @@ fn newFlags() : Flags {
     Flags {
         out: "", oSet: false, oLevel: 0, oSize: false, debug: false, release: false, g: false, target: "", arch: "",
         unchecked: false, interp: false, noLint: false, gui: false, app: false, entry: "", allocator: "", af: app.noAppFlags(), linkStatic: List<str>(),
+        library: false, includes: List<str>(),
         args: List<str>(),
         help: false,
     }
 }
 
 fn boolFlag(view str n) : bool {
-    n == "debug" || n == "release" || n == "g" || n == "unchecked" || n == "interp" || n == "no-lint" || n == "gui" || n == "app"
+    n == "debug" || n == "release" || n == "g" || n == "unchecked" || n == "interp" || n == "no-lint" || n == "gui" || n == "app" || n == "library"
 }
 
 fn valueFlag(view str n) : bool {
     n == "o" || n == "O" || n == "target" || n == "arch" || n == "entry" || n == "allocator" || n == "icon" || n == "app-name" || n == "app-id" ||
-        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static"
+        n == "app-version" || n == "company" || n == "copyright" || n == "manifest" || n == "sign-identity" || n == "link-static" || n == "I"
 }
 
 // parseFlags reads flags the way Go's flag package does (after gccArgs):
@@ -145,6 +150,7 @@ fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
             else if name == "interp" { fl.interp = b; }
             else if name == "no-lint" { fl.noLint = b; }
             else if name == "gui" { fl.gui = b; }
+            else if name == "library" { fl.library = b; }
             else if name == "app" {
                 fl.app = b;
                 fl.af.app = b;
@@ -194,6 +200,7 @@ fn parseFlagsIn(view List<str> argv, bool anywhere, ref str err) : Flags {
             else if name == "manifest" { fl.af.manifest = val; }
             else if name == "sign-identity" { fl.af.signIdentity = val; }
             else if name == "link-static" { ref fl.linkStatic.push(val); }
+            else if name == "I" { ref fl.includes.push(val); }
             i += 1;
             continue;
         }
@@ -327,6 +334,7 @@ fn writeExeWith(ref ir.Module m, view str path, view Profile p, view str target,
     opts.arch = arch;
     opts.name = baseName(path);
     opts.gui = gui;
+    opts.library = p.library;
     var wderr = "";
     opts.compDir = osys.getwd(ref wderr);
     var err = "";
@@ -367,7 +375,7 @@ fn writeExeWith(ref ir.Module m, view str path, view Profile p, view str target,
         if e != "" { return e; }
     } else {
         if fs.writeBytes(path, img).isErr() { return "open {path}: cannot write"; }
-        compat.setExecutable(path);
+        if !p.library { compat.setExecutable(path); }
     }
     if af.signIdentity != "" {
         let e = app.codesign(path, af.signIdentity);

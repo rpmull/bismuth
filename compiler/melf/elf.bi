@@ -92,6 +92,13 @@ struct Program {
     str entry;
     str interp;
 
+    // library: a shared object (bic build --library) rather than a program:
+    // no interpreter and no _start; entry is the library's init function,
+    // run from DT_INIT_ARRAY, and fini (if any) its exit function, run from
+    // DT_FINI_ARRAY
+    bool library = false;
+    str fini = "";
+
     // debug, when hasDebug, describes the program for debuggers: link adds
     // DWARF sections (not loaded at run time). Code offsets in it are
     // relative to text.
@@ -161,6 +168,10 @@ const DT_DEBUG = 21;
 const DT_FLAGS = 30;
 const DT_RUNPATH = 29;
 const DT_FLAGS_1 = 1879048187;
+const DT_INIT_ARRAY = 25;
+const DT_FINI_ARRAY = 26;
+const DT_INIT_ARRAYSZ = 27;
+const DT_FINI_ARRAYSZ = 28;
 const DT_RELACOUNT = 1879048185;
 const DF_BIND_NOW = 8;
 const DF_1_NOW = 1;
@@ -426,6 +437,28 @@ fn writeSym(ref List<u8> symtab, ref Strtab strt, view Program p, view Layout l,
 fn link(ref Program p0) : List<u8> {
     if p0.entry == "" { panic("elf: no entry function"); }
     if p0.arch != AMD64 && p0.arch != ARM64 { panic("elf: unknown architecture {p0.arch}"); }
+    // a library's init and fini functions are called through pointers in
+    // RELRO (DT_INIT_ARRAY, DT_FINI_ARRAY), relocated to their addresses
+    var initSlot = -1;
+    var finiSlot = -1;
+    if p0.library {
+        if p0.relroAlign < 8 { p0.relroAlign = 8; }
+        while p0.relro.len() % 8 != 0 { ref p0.relro.push(u8(0)); }
+        initSlot = p0.relro.len();
+        appendZeros(ref p0.relro, 8);
+        ref p0.drSection.push(RELRO);
+        ref p0.drOff.push(initSlot);
+        ref p0.drSym.push(p0.entry);
+        ref p0.drAddend.push(0);
+        if p0.fini != "" {
+            finiSlot = p0.relro.len();
+            appendZeros(ref p0.relro, 8);
+            ref p0.drSection.push(RELRO);
+            ref p0.drOff.push(finiSlot);
+            ref p0.drSym.push(p0.fini);
+            ref p0.drAddend.push(0);
+        }
+    }
     // an AArch64 program's code relocations are x86.Reloc values holding
     // arm64 relocation kinds (see elf_arm64.bi)
     let a64 = p0.arch == ARM64;
@@ -437,7 +470,17 @@ fn link(ref Program p0) : List<u8> {
     var relDynRel = R_X86_64_RELATIVE;
     var stub = List<u8>();
     var relocs = List<x86.Reloc>();
-    if a64 {
+    if p0.library {
+        // no interpreter, no process entry
+        interp = "";
+        if a64 {
+            pageSize = elf_arm64.ARM64_PAGE_SIZE;
+            machine = elf_arm64.EHDR_MACHINE_A64;
+            relDynAbs = elf_arm64.R_AARCH64_ABS64;
+            relDynGlob = elf_arm64.R_AARCH64_GLOB_DAT;
+            relDynRel = elf_arm64.R_AARCH64_RELATIVE;
+        }
+    } else if a64 {
         if interp == "" { interp = elf_arm64.ARM64_INTERP; }
         pageSize = elf_arm64.ARM64_PAGE_SIZE;
         machine = elf_arm64.EHDR_MACHINE_A64;
@@ -471,7 +514,7 @@ fn link(ref Program p0) : List<u8> {
 
     // Defined symbols: _start, then the program's.
     var p = newProgram();
-    ref p.addSymbol(START_SYMBOL, TEXT, -stubLen, stubLen, true, false);
+    if !p0.library { ref p.addSymbol(START_SYMBOL, TEXT, -stubLen, stubLen, true, false); }
     var i = 0;
     while i < p0.symName.len() {
         ref p.addSymbol(p0.symName[i], p0.symSection[i], p0.symOff[i], p0.symSize[i], p0.symFunc[i], p0.symExport[i]);
@@ -586,9 +629,25 @@ fn link(ref Program p0) : List<u8> {
         ref dynTag.push(DT_RUNPATH);
         ref dynVal.push(runpathIdx);
     }
+    if p0.library {
+        ref dynTag.push(DT_INIT_ARRAY);
+        ref dynVal.push(0);
+        ref dynTag.push(DT_INIT_ARRAYSZ);
+        ref dynVal.push(8);
+        if finiSlot >= 0 {
+            ref dynTag.push(DT_FINI_ARRAY);
+            ref dynVal.push(0);
+            ref dynTag.push(DT_FINI_ARRAYSZ);
+            ref dynVal.push(8);
+        }
+    }
     let dynFixed = dynTag.len();
+    // a library is not a PIE (the loader refuses to dlopen one) and has no
+    // debugger rendezvous
+    let flags1 = if p0.library { DF_1_NOW } else { DF_1_NOW | DF_1_PIE };
+    let dbgTag = if p0.library { DT_NULL } else { DT_DEBUG };
     for x in [DT_HASH, 0, DT_STRTAB, 0, DT_SYMTAB, 0, DT_STRSZ, 0, DT_SYMENT, SYM_SIZE, DT_RELA, 0, DT_RELASZ, nRela * RELA_SIZE, DT_RELAENT, RELA_SIZE,
-            DT_RELACOUNT, nRelative, DT_DEBUG, 0, DT_FLAGS, DF_BIND_NOW, DT_FLAGS_1, DF_1_NOW | DF_1_PIE, DT_NULL, 0] {
+            DT_RELACOUNT, nRelative, DT_FLAGS, DF_BIND_NOW, DT_FLAGS_1, flags1, dbgTag, 0, DT_NULL, 0] {
         if dynTag.len() == dynVal.len() { ref dynTag.push(x); } else { ref dynVal.push(x); }
     }
 
@@ -752,6 +811,13 @@ fn link(ref Program p0) : List<u8> {
         else if tag == DT_SYMTAB { dynVal[i] = L.dynsymOff; }
         else if tag == DT_STRSZ { dynVal[i] = dynstrBytes.len(); }
         else if tag == DT_RELA { dynVal[i] = L.relaOff; }
+        i += 1;
+    }
+    // a library's init/fini pointer slots, before the fixed entries
+    i = 0;
+    while i < dynFixed {
+        if dynTag[i] == DT_INIT_ARRAY { dynVal[i] = secBase(L, RELRO) + initSlot; }
+        else if dynTag[i] == DT_FINI_ARRAY { dynVal[i] = secBase(L, RELRO) + finiSlot; }
         i += 1;
     }
 
@@ -930,7 +996,7 @@ fn link(ref Program p0) : List<u8> {
     put16(ref img, 16, EHDR_TYPE_DYN);
     put16(ref img, 18, machine);
     put32(ref img, 20, 1);
-    put64(ref img, 24, L.textOff);
+    put64(ref img, 24, if p0.library { 0 } else { L.textOff });
     put64(ref img, 32, EHDR_SIZE);
     put64(ref img, 40, shoff);
     put32(ref img, 48, 0);
@@ -944,7 +1010,11 @@ fn link(ref Program p0) : List<u8> {
     // Program headers.
     let phSize = NUM_PROG_HEADERS * PHDR_SIZE;
     ph(ref img, 0, PT_PHDR, PF_R, EHDR_SIZE, EHDR_SIZE, phSize, phSize, 8);
-    ph(ref img, 1, PT_INTERP, PF_R, L.interpOff, L.interpOff, interp.len() + 1, interp.len() + 1, 1);
+    if p0.library {
+        ph(ref img, 1, PT_NULL, 0, 0, 0, 0, 0, 0);
+    } else {
+        ph(ref img, 1, PT_INTERP, PF_R, L.interpOff, L.interpOff, interp.len() + 1, interp.len() + 1, 1);
+    }
     ph(ref img, 2, PT_LOAD, PF_R, 0, 0, L.rEnd, L.rEnd, pageSize);
     ph(ref img, 3, PT_LOAD, PF_R | PF_X, fileOff(L, L.textOff), L.textOff, L.rxEnd - L.textOff, L.rxEnd - L.textOff, pageSize);
     // in memory the RELRO part runs to the page end PT_GNU_RELRO protects

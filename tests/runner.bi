@@ -159,7 +159,7 @@ fn hostArch(str goos) : str {
 // tests lists every test in the order go test ran them (file by file).
 fn tests() : List<str> {
     var l = List<str>();
-    for n in ["TestArenaSliceStale", "TestAllocatorOption", "TestNoMain", "TestRunArgs",
+    for n in ["TestArenaSliceStale", "TestAllocatorOption", "TestNoMain", "TestLibrary", "TestRunArgs",
             "TestRun", "TestErrors", "TestTs", "TestTsTypeCheck",
             "TestCStructCallbacks", "TestWin64StructABI", "TestWindowsRunPrograms",
             "TestCFnPtrStructs",
@@ -186,6 +186,7 @@ fn dispatch(str name, ref rt.Ctx c, ref rt.T t) {
     else if name == "TestArenaSliceStale" { rt_misc.testArenaSliceStale(ref c, ref t); }
     else if name == "TestAllocatorOption" { rt_misc.testAllocatorOption(ref c, ref t); }
     else if name == "TestNoMain" { rt_misc.testNoMain(ref c, ref t); }
+    else if name == "TestLibrary" { rt_misc.testLibrary(ref c, ref t); }
     else if name == "TestRunArgs" { rt_misc.testRunArgs(ref c, ref t); }
     else if name == "TestSqliteNoLib" { rt_misc.testSqliteNoLib(ref c, ref t); }
     else if name == "TestSqliteCrossBuilds" { rt_misc.testSqliteCrossBuilds(ref c, ref t); }

@@ -208,7 +208,7 @@ fn attrArg(view lower.Lower L, int fd, view str name) : str {
     ""
 }
 
-// cNameOf is an extern function's @cname("...").
+// cNameOf is an extern or export function's @cname("...").
 fn cNameOf(ref lower.Lower L, int fd) : str { attrArg(L, fd, "cname") }
 
 // libOf is an extern function's library: @link("name"), or for

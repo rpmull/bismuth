@@ -129,6 +129,9 @@ struct Checker {
     List<str> embPaths;
     List<str> embSrcs;
     str userDir;
+    // userPath: more directories a program's own imports are looked up in,
+    // after userDir (bic's -I flags)
+    List<str> userPath = List<str>();
     str cc;                 // the C compiler import c runs ("": $CC, else cc)
     str allocOpt;           // --allocator: "" (or "c") for the C library's heap, "bismuth"
     int allocT;             // the struct behind every allocation (ccall.checkAllocator), -1 for the C library
@@ -1099,18 +1102,29 @@ impl Checker {
     fn loadUser(ref self, str name, int pos) : int {
         let have = self.mods.get("main:{name}");
         if have >= 0 { return have; }
-        let base = "{self.userDir}/{dotsToSlashes(name)}";
-        var cands = List<str>();
-        ref cands.push("{base}.bi");
-        ref cands.push("{base}_{self.targetOS()}.bi");
-        if self.targetOS() != "windows" { ref cands.push("{base}_unix.bi"); }
+        // the program's own directory first, then each -I directory
+        var dirs = List<str>();
+        ref dirs.push(self.userDir);
+        for d in self.userPath { ref dirs.push(d); }
         var path = "";
-        for cand in cands {
-            if path == "" && self.userExists(cand) { path = cand; }
+        var dir = "";
+        for d in dirs {
+            if path != "" { break; }
+            let base = "{d}/{dotsToSlashes(name)}";
+            var cands = List<str>();
+            ref cands.push("{base}.bi");
+            ref cands.push("{base}_{self.targetOS()}.bi");
+            if self.targetOS() != "windows" { ref cands.push("{base}_unix.bi"); }
+            for cand in cands {
+                if path == "" && self.userExists(cand) {
+                    path = cand;
+                    dir = d;
+                }
+            }
         }
         if path == "" { return -1; }
         let src = self.readUser(path);
-        let m = ref self.newModule(name, self.userDir, false);
+        let m = ref self.newModule(name, dir, false);
         ref self.mods.put("main:{name}", m);
         let f = ref self.parse(name, path, src);
         ref self.mFiles[m].push(f);

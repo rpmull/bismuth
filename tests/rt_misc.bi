@@ -137,6 +137,35 @@ fn testNoMain(ref rt.Ctx c, ref rt.T t) {
     }
 }
 
+// ---------------------------------------------------------------- libraries
+
+// testLibrary builds tests/library/mylib.bi as a shared library
+// (--library: libNAME.so, NAME.dll), which imports a module from an -I
+// directory, and runs host.bi, which loads it and calls its export.
+fn testLibrary(ref rt.Ctx c, ref rt.T t) {
+    if c.goos == "darwin" {
+        ref t.skip("--library writes no .dylib yet");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    let src = "{c.tests}/library";
+    let lib = if c.goos == "windows" { "{dir}/mylib.dll" } else { "{dir}/libmylib.so" };
+    let b = rt.combined(rt.cmd([c.bic, "build", "--library", "-I", "{src}/sdk", "-o", lib, "{src}/mylib.bi"]));
+    if !b.ok() {
+        ref t.fatal("build --library: {b.status()}\n{b.out}");
+        return;
+    }
+    let r = rt.combined(rt.cmd([c.bic, "run", "{src}/host.bi", lib]));
+    if !r.ok() || r.out.trim() != "42 10" {
+        ref t.errorf("host: {r.status()}, output:\n{r.out}");
+    }
+    // a library is loaded, not run
+    let run = rt.combined(rt.cmd([c.bic, "run", "--library", "-I", "{src}/sdk", "{src}/mylib.bi"]));
+    if run.code == 0 || !run.out.contains("--library") {
+        ref t.errorf("run --library: {run.status()}, output:\n{run.out}");
+    }
+}
+
 // ---------------------------------------------------------------- allocators
 
 const ALLOC_PROG = r"fn main() {

@@ -62,6 +62,8 @@ struct Options {
     // linked only when it defines a needed symbol, as an archive member is
     List<str> staticFiles;
     List<bool> staticLazy;
+    // library: a shared library (.so, .dll) rather than an executable
+    bool library = false;
 }
 
 fn defaultOptions() : Options {
@@ -279,6 +281,8 @@ fn compileDebug(ref ir.Module m, view Options opts) : Output {
     p.textRelocs = ms.asm.relocs;
     p.entry = entry;
     p.interp = opts.interp;
+    p.library = opts.library;
+    p.fini = m.fini;
     p.runPath = opts.runPath;
     if opts.debugInfo {
         p.hasDebug = true;
@@ -647,6 +651,8 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         cfg.resources = opts.resources;
         cfg.pdbName = name;
         cfg.extra = extra;
+        cfg.library = opts.library;
+        cfg.dllName = opts.name;
         let l = pe.linkDebug(ref p, libIdx, libs, cfg);
         return Output { img: l.img, pdb: l.pdb, err: "" };
     }
