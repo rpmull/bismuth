@@ -52,8 +52,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
-| `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
-| `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
+| `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `openCurrentUser`, `getValue(Root, path, name, expand)`, `keyOf`, `rootKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getValue(sub, name, expand)` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, breakawayOk, silentBreakawayOk, ... })` `setKillOnClose` `activeProcesses` `processIds` `contains` `terminate` `close`), `inAnyJob`; `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `token` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `startProcess(commandLine, StartOptions { cwd, env, desktop, flags, parent, jobs, inherit, stdIn, stdOut, stdErr, show }) : Started`, `startAsUser(token, ...)`, `resumeThread`, `makeInheritable`, `CREATE_*`; tokens `processToken` `threadToken` `sessionUserToken` `tokenOf`, `Token` (`user` `isSystem` `sessionId` `setSessionId` `isElevated` `integrityLevel` `linked` `duplicate` `enablePrivilege` `impersonate` `environment` `profileDir` `info` `close`), `revertToSelf`, `enablePrivilege`, `SE_*_NAME`; `Sid` (`str` `bytes` `ptr` `authority` `subauthorities` `rid` `isWellKnown` `account`), `parseSid`; sessions `activeConsoleSession` `processSession` `sessions() : List<WtsSession>` `sessionUser`; desktops `openInputDesktop` `openDesktop` `threadDesktop` (`name` `setThread` `close`); `sendInput(List<Input>)`, `mouseMove` `mouseMoveTo` `mouseWheel` `keyEvent` `unicodeKey`; `windowPlacement` `setWindowPlacement`; `setProcessDpiAwareness` `setThreadDpiAwareness` `restoreThreadDpiAwareness` `dpiForWindow` `dpiForSystem`; CCD `queryDisplayConfig() : DisplayConfig { paths, modes }` `setDisplayConfig` `sourceName` `targetName`; `deviceInterfaces(classGuid)`; `knownFolder(KnownFolder)` `knownFolderById`, `recycleBin` `emptyRecycleBin` `recycle(paths)`; `thread(ctx, fn) : OsThread` (`join` `isRunning` `close`), `mmcss(task) : Mmcss` (`setPriority` `revert`), `setProcessPowerThrottling` `setThreadPowerThrottling`, `SrwLock` (`lock` `unlock` `lockShared` `unlockShared` `tryLock` `tryLockShared` `with`); `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
+| `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions { accept..., startWaitHint, stopWaitHint, reportStopPending }) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
 | `std.os.signal` | signals as values: `listen(sigs) : Chan<int>` (each signal as it arrives; listening replaces the default action until `reset(sig)`), `ctrlC()` and `shutdown()` (async: the next Ctrl-C; the next TERM, INT or HUP), `name(sig)`; `INT` `TERM` `HUP` `QUIT` `USR1` `USR2` `WINCH` `CHLD` `ALRM`. On Windows: Ctrl-C (`INT`), Ctrl-Break (`QUIT`), console close (`HUP`), logoff and shutdown (`TERM`) |
 | `std.sync` | coordination between tasks (Tokio's sync): `Oneshot<T>` (`send` once, `recv` `recvTimeout` `tryRecv` `close`), `Notify` (`notifyOne` `notifyAll` `wait` `waitTimeout`), `Semaphore` (`acquire(n)` `acquireTimeout` `tryAcquire` `release(n)` `with(f)` `available` `close`), `RwLock<T>` (`read(f)` `write(f)` `get` `set`, writers first), `Watch<T>` (`send` `update` `get` `watch() : Watcher<T>` with `changed` `changedTimeout` `get` `hasChanged`), `Broadcast<T>` (`send` `subscribe() : Subscriber<T>` with `recv` `recvTimeout` `tryRecv` `lagged`, `for v in sub`), `CancelToken` (`cancel` `isCancelled` `cancelled()` `cancelledTimeout` `child()`), `WaitGroup` (`add` `done` `wait`), `Barrier` (`wait`) |
 | `std.stream` | streams of values and bytes (tokio-util, futures-util): any iterator is a stream (`for`, `linq.fromIter`); `merge(sources) : Chan<T>`, `forward(it, sender)`, `buffered(it, n, f)` and `bufferUnordered(it, n, f)` (up to n calls of f at once, in tasks); codecs over a `net.Stream`: `lengthDelimited() : LengthCodec { prefixBytes, bigEndian, maxFrame }` with `read` `write` `frames(s)`, `lines(s, maxLen)`, `chunks(s, size)`; `chunkReader(it)` reads a stream of byte lists as bytes (`read` `readExact` `readLine` `readAll`) |
@@ -99,7 +99,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
-| `std.interop.com` | COM objects through their vtables: `Guid`, `guid(...)`, `method<T>(obj, slot)`, `release`, `query`, `failed`, `hex`; on Windows `create(clsid, iid, ref hr)`, `CoInitializeEx`, `CoUninitialize`, `CoTaskMemFree` |
+| `std.interop.com` | COM objects through their vtables, and COM objects made in Bismuth: `Guid` (`str` `lower` `bytes` `isNull`, `==`, prints as `{6B29FC40-...}`), `guid(...)`, `parseGuid`, `guidFromBytes`, `GUID_NULL`, `IID_IUNKNOWN` `IID_IAGILEOBJECT` `IID_IINSPECTABLE` `IID_IMARSHAL` `IID_ICLASSFACTORY`; `method<T>(obj, slot)`, `addRef`, `release`, `releaseCount`, `query`, `queryHr`, `cast : *u8 ! HrError`, `Ptr` (an owned reference: `attach` `borrow` `raw` `detach` `method` `cast` `query`); HRESULTs `failed` `succeeded` `hex` `hrName` `message` `hrText` `fromWin32` `check(hr, call) : void ! HrError`, `HrError { call, hr }`, `S_OK` ... `RPC_E_CHANGED_MODE`; `implement<T>(iids, methods, state) : *u8`, `state<T>(obj)`, `refs`, `delegate<T>(iid, state, invoke)`; on Windows `init(model)`, `create(clsid, iid, ref hr, context)`, `newObject : Ptr ! HrError`, `newGuid`, `CLSCTX_*`, `COINIT_*`, `taskAlloc<T>`, `takeString`, `taskString`, `CoTaskMemAlloc` `CoTaskMemFree`, `bstr` `fromBstr` `freeBstr`, `Variant` (`ofBool` `ofI4` `ofU4` `ofI8` `ofU8` `ofF64` `ofStr` `ofUnknown`, `kind` `asBool` `asInt` `asF64` `asStr` `asUnknown` `clear` `copy` `convert` `text`), `VT_*`, `lastErrorHr`, `CoInitializeEx`, `CoUninitialize`. See [below](#com-and-winrt) |
+| `std.interop.winrt` | the Windows Runtime as COM: `HString` (`new` `attach` `raw` `detach` `str` `len` `compare`), `hstringText`, `takeHString`, `init`, `uninit`, `factory(className, iid)`, `activate(className)`, `className(obj)`, `iids(obj)`, `close` (IClosable), `addHandler` `removeHandler` (`EventToken`), `vectorSize` `vectorItems<T>` `vectorStrings` (IVectorView); on every OS `pinterfaceIid(generic, args)`, `pinterfaceSignature`, `iidFromSignature`, `classSignature` `structSignature` `enumSignature` `delegateSignature` `interfaceSignature`, `SIG_*`, `IID_IVECTORVIEW` `IID_IMAP` `IID_TYPEDEVENTHANDLER` ... `IID_ICLOSABLE`. See [below](#com-and-winrt) |
 | `std.interop.objc` | the Objective-C runtime (macOS): `load` `cls` `sel` `send<T>` `sendStret<T>` `msg0` `msg1` `msgU` `msgB` `msgRetU` `msgRetF` `call` `nsString` `toStr` `subclass` `setTag` `tag` `poolPush` `poolPop` |
 | `std.collections` | `Set<T>`, `Deque<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T>`, `LinkedList<T>`, `SortedMap<K, V>`, `SortedSet<T>`, `BitSet`, `Counter<T>`, `MultiMap<K, V>`; see [below](#collections) |
 | `std.encoding.csv` | CSV (RFC 4180): `parse(text, Options { delimiter, quote, header, mode, crlf }) : Reader`, `fromFile(file, opts)`, `readAll(text, opts) : List<List<str>> ! CsvError`; `Reader` (`read` `next` `err` `header` `column` `line`), `Row` (`row[i]` `get` `field(name)` `len` `line` `toList`), `Field` views (`str` `eq` `parseInt` `parseFloat` `len`); `writer(opts) : Writer` (`field` `value` `endRow` `writeRow` `str` `take` `flush`); see [below](#csv) |
@@ -2658,6 +2659,100 @@ there), `read(ref buf, timeoutMs)` waits on the session's read event,
 stops. `logToStderr()` routes the driver's log there. Administrator
 rights are needed to create an adapter.
 
+**Starting processes.** `startProcess(commandLine, StartOptions)` and
+`startAsUser(token, commandLine, StartOptions)` call `CreateProcessW` and
+`CreateProcessAsUserW` with a `STARTUPINFOEXW` and a process-thread
+attribute list, for what `std.os.process` leaves out: `jobs` puts the
+child in jobs before its first instruction (Windows 10 and later),
+`parent` gives it another parent process, `inherit` names the only
+handles it inherits (with `stdIn`, `stdOut` and `stdErr`, which are added
+to it), `desktop` picks the window station and desktop (`startAsUser`
+defaults to `winsta0\default`, the interactive one), `env` replaces the
+environment (`startAsUser` otherwise gives the user's own, from
+`CreateEnvironmentBlock`), and `flags` adds creation flags
+(`CREATE_NO_WINDOW`, `CREATE_BREAKAWAY_FROM_JOB`, `CREATE_SUSPENDED`, whose
+main thread `resumeThread` starts). The command line is passed as it is;
+`process.commandLine(argv)` quotes one. `Started` holds the `Process`, the
+thread id and, while suspended, the thread handle. Jobs also have
+`processIds()` (`JobObjectBasicProcessIdList`), `contains(process)` and
+`inAnyJob(process)` (`IsProcessInJob`), and `JobLimits.breakawayOk` and
+`silentBreakawayOk` let children leave a job.
+
+**Tokens, SIDs and sessions.** `processToken(access)`,
+`Process.token(access)`, `threadToken()` (null when the thread is not
+impersonating) and `sessionUserToken(session)` (`WTSQueryUserToken`: the
+user signed in to a session, for a service running as LocalSystem) open
+a `Token`: `user()` (a `Sid`), `isSystem`, `sessionId` and
+`setSessionId`, `isElevated`, `integrityLevel` (0x2000 medium, 0x3000
+high), `linked` (the other half of a UAC split token), `duplicate(primary,
+access)`, `enablePrivilege(name)` (`SE_DEBUG_NAME`, `SE_TCB_NAME`, ...;
+one the token does not hold is error 1300), `impersonate()` (undone with
+`revertToSelf()`), `environment()` (the user's, as a new logon has it)
+and `profileDir()`. `enablePrivilege(name)` does it for this process. A
+`Sid` prints as `S-1-5-18` (`parseSid` reads that form back; both are
+plain Bismuth), with `bytes`, `ptr` (for a call taking a PSID),
+`authority`, `subauthorities`, `rid`, `isWellKnown(WIN_LOCAL_SYSTEM_SID,
+...)` and `account()` (`LookupAccountSidW`: domain, name, kind).
+`sessions()` lists Terminal Services sessions (`id`, `station`, `state`),
+`activeConsoleSession()` is the one at the physical console,
+`processSession(pid)` a process's, and `sessionUser(id)` who is signed
+in. Impersonation, like a thread's desktop, DPI awareness and MMCSS
+registration, belongs to an OS thread, and a task may move between
+threads at any `await`: set them on a thread of one's own (`thread`
+below).
+
+**Desktops, input and windows.** `openInputDesktop()` opens the desktop
+that has the input (Default, or Winlogon under the lock and UAC screens),
+`openDesktop(name)` one by name and `threadDesktop()` the calling thread's;
+a `Desktop` has `name()` and `setThread()` (`SetThreadDesktop`).
+`sendInput(inputs)` synthesizes `Input.Mouse(dx, dy, data, flags)` and
+`Input.Key(vk, scan, flags)` events (`mouseMove`, `mouseMoveTo` across the
+virtual desktop, `mouseWheel`, `keyEvent`, `unicodeKey`; `MOUSEEVENTF_*`,
+`KEYEVENTF_*`). `windowPlacement(hwnd)` and `setWindowPlacement` read and
+set a `WindowPlacement { flags, showCmd, minX, minY, maxX, maxY, normal }`.
+`setProcessDpiAwareness(DpiAwareness)` (`.PerMonitorV2`, ...),
+`setThreadDpiAwareness` (returning the context `restoreThreadDpiAwareness`
+puts back), `dpiForWindow` and `dpiForSystem` cover DPI.
+
+**Displays.** `queryDisplayConfig(flags)` reads the CCD configuration: a
+`DisplayConfig` of `PathInfo`s (source and target adapter `Luid`s and ids,
+mode indexes, output technology, rotation, refresh rate, `isActive`) and
+`ModeInfo`s (`source()`: width, height, pixel format and desktop position;
+`target()`: the video signal; `setSourcePosition`, `setSourceSize`).
+`setDisplayConfig(cfg, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | ...)`
+applies one; `sourceName` gives `\\.\DISPLAY1` and `targetName` the
+monitor's EDID name and device path.
+
+**Devices, folders, the recycle bin.** `deviceInterfaces(classGuid)` lists
+the interfaces of a device interface class through SetupAPI (`path` to
+open with `CreateFileW`, `flags`). `knownFolder(KnownFolder.LocalAppData)`
+(and `RoamingAppData`, `ProgramData`, `Profile`, `Desktop`, `Documents`,
+`Downloads`, `Programs`, `Startup`, `ProgramFiles`, `System`, `Windows`,
+...; `knownFolderById` for any FOLDERID) is `SHGetKnownFolderPath`, for
+this user or, with a token, another. `recycleBin(root)` sizes a recycle
+bin, `emptyRecycleBin(root)` empties it and `recycle(paths)` moves files
+into it.
+
+**Threads.** `thread(ctx, body)` runs `body(ctx)` on a new OS thread
+outside the task scheduler and returns an `OsThread` (`join(timeoutMs)`,
+`isRunning`, `close`); `body` is a function or a lambda that captures
+nothing, and results go back through what `ctx` holds (`Chan`, `Atomic`,
+`Mutex`). `mmcss("Games")` registers the calling thread with the
+Multimedia Class Scheduler (`setPriority`, `revert`).
+`setProcessPowerThrottling(.Off)` keeps the process out of EcoQoS (`.On`
+asks for it, `.Auto` lets Windows decide), as `setThreadPowerThrottling`
+does for a thread. `SrwLock.new()` is a slim reader/writer lock (`lock`,
+`unlock`, `lockShared`, `unlockShared`, `tryLock`, `tryLockShared`,
+`with(f)`) that blocks an OS thread rather than a task, so it also works
+in callbacks Windows makes on its own threads; copies share it.
+
+**Registry, more.** `openCurrentUser()` opens the `HKEY_CURRENT_USER` of
+the user the thread impersonates (`RegOpenCurrentUser`), which the
+predefined key does not follow in a service. `getValue(root, path, name,
+expand)` and `Key.getValue(sub, name, expand)` read a value below any key
+in one `RegGetValueW` call, expanding a `REG_EXPAND_SZ` when asked;
+`keyOf(hkey, path)` wraps a key opened elsewhere.
+
 **UTF-16.** `wide(s)` is a `str` as the NUL-terminated UTF-16 that W
 functions take (`wide(s).asSlice().data()`), `toUtf16` the same without
 the NUL, `fromUtf16`, `fromWide(p, n)` and `fromWideZ(p)` the other way.
@@ -2712,7 +2807,10 @@ and shutdown by default); none are while a state is pending, so a stop
 never overtakes a start. `setRunning`, `setPaused`, `setStartPending` and
 `setStopPending` report progress (pending reports count checkpoints),
 `setExitCode` and `setServiceExitCode` what `STOPPED` carries, and
-`args()` the start parameters. One service per process
+`args()` the start parameters. `RunOptions.reportStopPending = false`
+leaves the service `RUNNING` when a stop, shutdown or preshutdown arrives
+(as `windows-service` programs usually do) until it calls
+`setStopPending` or returns. One service per process
 (`SERVICE_WIN32_OWN_PROCESS`).
 
 The SCM side: `install(Config { name, displayName, description, path,
@@ -2723,6 +2821,149 @@ administrator rights), `uninstall(name)`, `exists`, `start(name, args)`,
 `stop`, `pause`, `resume`, `sendControl(name, 128..255)`, `query(name) :
 Status { state, pid, exitCode, serviceExitCode, checkpoint, waitHint,
 controlsAccepted }` and `waitFor(name, State, timeoutMs)`.
+
+## COM and WinRT
+
+`std.interop.com` calls COM objects through their vtables and makes COM
+objects in Bismuth; `std.interop.winrt` reaches the Windows Runtime, which
+is COM underneath, as Rust's `windows` crate does. A method is an `extern
+c fn` type (`extern com fn` when it returns a struct) read from a vtable
+slot, its first parameter the object; IUnknown is slots 0 to 2, and
+IInspectable, which every WinRT interface starts with, adds GetIids (3),
+GetRuntimeClassName (4) and GetTrustLevel (5), so a WinRT interface's own
+methods start at slot 6. Slots come from the SDK headers or windows-rs.
+
+```bismuth
+import std.interop.com;
+import std.interop.winrt;
+
+type CreateUri = extern c fn(*u8, int, **u8) : i32;      // IUriRuntimeClassFactory::CreateUri
+type GetHString = extern c fn(*u8, *int) : i32;
+
+fn host(str text) : str ! com.HrError unsafe {
+    winrt.init()?;
+    let f = winrt.factory("Windows.Foundation.Uri", com.parseGuid("44a9796f-723e-4fdf-a218-033e75b0c084").expect("iid"))?;
+    defer com.release(f);
+    var uri = mem.null<u8>();
+    let CreateUri create = com.method(f, 6);
+    com.check(create(f, winrt.HString.new(text).raw(), mem.addr(uri)), "CreateUri")?;
+    defer com.release(uri);
+    var int h = 0;
+    let GetHString getHost = com.method(uri, 11);
+    com.check(getHost(uri, mem.addr(h)), "get_Host")?;
+    winrt.takeHString(h)
+}
+```
+
+**GUIDs.** `Guid` is a GUID as COM lays it out. `==` compares two; it
+prints as `{6B29FC40-CA47-1067-B31D-00DD010662DA}` (`str()`), `{g:x}` and
+`lower()` in lowercase, and `parseGuid` reads either case with or without
+braces. `bytes()` and `guidFromBytes` are its 16 bytes in memory order.
+`GUID_NULL`, `IID_IUNKNOWN`, `IID_IAGILEOBJECT`, `IID_IINSPECTABLE`,
+`IID_IMARSHAL` and `IID_ICLASSFACTORY` are constants; `newGuid()` makes a
+random one on Windows.
+
+**References.** `addRef`, `release` (both ignore null), `releaseCount` (the
+count Release reports), `query(obj, iid)` (the interface or null),
+`queryHr` (with the HRESULT) and `cast(obj, iid) : *u8 ! HrError`. `Ptr`
+owns one reference: `Ptr.attach(p)` takes over an out parameter's,
+`Ptr.borrow(p)` AddRefs, copies AddRef, the last copy Releases, and
+`raw()`, `method<T>(slot)`, `cast(iid)`, `query(iid)` and `detach()` work
+through it.
+
+**HRESULTs.** `failed`, `succeeded`, `hex(hr)` (`0x80004002`),
+`hrName(hr)` (`E_NOINTERFACE`, for the codes this module names),
+`message(hr)` (`FormatMessageW`'s text, "" when there is none and on
+other OSes), `hrText(hr)` (`No such interface supported (0x80004002)`, as
+windows-rs prints errors), `fromWin32(code)` (HRESULT_FROM_WIN32) and
+`lastErrorHr()`. `check(hr, call)` turns a failure into an `HrError {
+call, hr }` for `?`; S_FALSE and other successes pass.
+
+**The runtime and its memory (Windows).** `init(model)` joins the thread
+to the multithreaded (default) or an apartment-threaded apartment;
+`create(clsid, iid, ref hr, context)` and `newObject(clsid, iid, context)
+: Ptr ! HrError` are `CoCreateInstance` with a `CLSCTX_*` context
+(`CLSCTX_ALL` by default). `taskAlloc<T>(n)` allocates from the COM task
+allocator (`CoTaskMemAlloc`; free with `CoTaskMemFree`), `takeString(p)`
+reads and frees a task-allocated UTF-16 string (an out parameter's), and
+`taskString(s)` makes one for a callee that frees it. `bstr(s)`,
+`fromBstr` and `freeBstr` handle BSTRs.
+
+**VARIANT (Windows).** `Variant` is a `VARIANT`, 24 bytes, passed to
+methods as `mem.addr(v)`. It is made by `ofBool`, `ofI4`, `ofU4`, `ofI8`,
+`ofU8`, `ofF64`, `ofStr` (a new BSTR) and `ofUnknown` (a new reference),
+read by `kind()` (`VT_*`), `asBool`, `asInt` (any integer type), `asF64`,
+`asStr` and `asUnknown`, converted by `convert(vt, flags)`
+(`VariantChangeType`) and `text()`, deep-copied by `copy()`
+(`VariantCopy`) and emptied by `clear()` (`VariantClear`), which a Variant
+holding a BSTR or an object needs: copying the struct does not copy what
+it holds.
+
+**COM objects in Bismuth.** `implement<T>(iids, methods, state)` makes an
+object whose vtable is IUnknown's three methods (provided by this module)
+followed by `methods`, addresses of `export c fn`s (`core.fnAddr`) that
+take the object first and reach `state` through `state<T>(obj)`.
+QueryInterface answers IUnknown, IAgileObject and each of `iids` with the
+object itself, AddRef and Release count atomically, and the last Release
+drops the state and frees the object; the caller holds the first
+reference. The object is agile: it may be called on any thread, so what
+the state holds must allow that (`Atomic`, `Mutex`, `Chan`). `refs(obj)`
+reads the count, for tests. `delegate<T>(iid, state, invoke)` is the
+common case, a WinRT delegate or event handler, whose `Invoke` at slot 3
+takes two pointer-sized arguments: `invoke(state, a, b)` is called with
+them, borrowed, and returns an HRESULT.
+
+```bismuth
+// TypedEventHandler<Direct3D11CaptureFramePool, Object>
+let pool = winrt.classSignature("Windows.Graphics.Capture.Direct3D11CaptureFramePool", iidFramePool);
+let iid = winrt.pinterfaceIid(winrt.IID_TYPEDEVENTHANDLER, [pool, winrt.SIG_OBJECT]);
+let arrived = Atomic<int>(0);
+let h = unsafe { com.delegate(iid, arrived, (Atomic<int> n, *u8 sender, *u8 args) => { n.add(1); i32(0) }) };
+let token = unsafe { winrt.addHandler(framePool, 8, h)? };      // add_FrameArrived
+unsafe { com.release(h); }                                      // the pool holds its own
+...
+unsafe { winrt.removeHandler(framePool, 9, token)?; }
+```
+
+**WinRT.** `winrt.init()` is `RoInitialize` (multithreaded by default).
+`HString` owns an HSTRING: `new(s)`, `attach(h)` for an out parameter's,
+`raw()` to pass one, `detach()`, `str()`, `len()` (UTF-16 units),
+`compare`; copies duplicate it and the last deletes it, and the empty
+string is the null HSTRING. `hstringText(h)` reads one the caller does not
+own, `takeHString(h)` reads and deletes one it does. `factory(className,
+iid)` is `RoGetActivationFactory` (a statics or factory interface, or
+`IID_IACTIVATIONFACTORY`), `activate(className)` is `RoActivateInstance`
+(a default constructor, giving IInspectable), `className(obj)` and
+`iids(obj)` call IInspectable, `close(obj)` calls `IClosable::Close` where
+the object has it, `addHandler(obj, slot, handler) : EventToken` and
+`removeHandler(obj, slot, token)` call an event's add and remove methods,
+and `vectorSize`, `vectorItems<T>` (`GetMany` into a `List<T>` of the
+element's ABI type) and `vectorStrings` read an `IVectorView`.
+
+**Parameterized interfaces.** A generic interface instance's IID is derived
+from its type signature (a UUID version 5 over SHA-1), which
+`pinterfaceIid(generic, args)` computes on any OS:
+`pinterfaceIid(IID_IVECTORVIEW, [SIG_STRING])` is IVectorView<String>,
+`{2F13C006-A03A-5F69-B090-75A43E33423E}`. Arguments are signatures:
+`SIG_I32`, `SIG_STRING`, `SIG_OBJECT` (IInspectable) and the other
+fundamental types, `interfaceSignature(iid)`, `classSignature(name,
+defaultInterface)`, `structSignature(name, fieldSignatures)`,
+`enumSignature(name, flags)`, `delegateSignature(iid)` and, for a nested
+instance, `pinterfaceSignature`. The generic IIDs are constants:
+`IID_IITERABLE`, `IID_IITERATOR`, `IID_IVECTORVIEW`, `IID_IVECTOR`,
+`IID_IMAP`, `IID_IMAPVIEW`, `IID_IOBSERVABLEMAP`, `IID_IOBSERVABLEVECTOR`,
+`IID_MAPCHANGEDEVENTHANDLER`, `IID_VECTORCHANGEDEVENTHANDLER`,
+`IID_IMAPCHANGEDEVENTARGS`, `IID_TYPEDEVENTHANDLER`, `IID_EVENTHANDLER`,
+`IID_IREFERENCE`, `IID_IASYNCOPERATION`,
+`IID_ASYNCOPERATIONCOMPLETEDHANDLER`; also `IID_ICLOSABLE`,
+`IID_IASYNCINFO`, `IID_IASYNCACTION`, `IID_ASYNCACTIONCOMPLETEDHANDLER` and
+`IID_IACTIVATIONFACTORY`.
+
+Not covered: the SDK's own interfaces (D3D11, DXGI, Media Foundation,
+Windows.Graphics.Capture, the shell's) are not declared here; a program
+declares the slots it calls. `std.gfx`'s D3D11 layouts stay private to the
+renderer. Awaiting an `IAsyncOperation` is done by hand, with a Completed
+`delegate`.
 
 ## time
 

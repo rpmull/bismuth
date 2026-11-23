@@ -1,0 +1,71 @@
+guid {6B29FC40-CA47-1067-B31D-00DD010662DA}
+lower {6b29fc40-ca47-1067-b31d-00dd010662da} {6b29fc40-ca47-1067-b31d-00dd010662da}
+parse bare: ok
+bytes 40fc296b47ca6710b31d00dd010662da
+bytes round trip: ok
+bad guids: ok
+IUnknown {00000000-0000-0000-C000-000000000046}
+IAgileObject {94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}
+IInspectable {AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90}
+null guid: ok
+newGuid: ok
+IVectorView<String> {2F13C006-A03A-5F69-B090-75A43E33423E}
+IMap<String, Object> {1B0D3570-0877-5EC2-8A2C-3B9539506ACA}
+TypedEventHandler<FramePool, Object> {51A947F7-79CF-5A3E-A3A5-1289CFA6DFE8}
+IVectorView<RectInt32> {4F5E243F-3812-5200-B70C-30DCFC61717B}
+IAsyncOperation<Boolean> {CDB5EFB3-5788-509D-9BE1-71CCB8A3362A}
+signature pinterface({3c2925fe-8519-45c1-aa79-197b6718c1c1};string;cinterface(IInspectable))
+hex 0x80004002
+names E_NOINTERFACE S_OK []
+fromWin32 0x80070005 0
+text Access is denied. (0x80070005)
+text No such interface supported (0x80004002)
+text The parameter is incorrect. (0x80070057)
+no text 0xa0001234
+error Frob: Unspecified error (0x80004005)
+check S_FALSE: ok
+bstr héllo 😀
+i4 3 42 42 none
+bstr variant 8 123
+bstr to i4 3 123
+copy 123, cleared true
+bool true True
+i8 -5 u4 7 r8 1.5
+size 24
+refs 1
+after QueryInterface 2, same pointer true
+add S_OK 3, calls 2
+IUnknown true, IAgileObject true, refs 4
+IMarshal E_NOINTERFACE true
+cast error E_NOINTERFACE
+AddRef 3, Release 2
+Ptr copies 4
+Ptr cast 5, calls 2
+Ptr query true false
+after Ptrs 2
+in a VARIANT 3 13 true
+cleared 2
+Release 1
+last Release 0
+hstring héllo 😀 wörld 14
+copy true 0
+empty [] 0 0 true
+order true
+detach detached true
+uri class Windows.Foundation.Uri
+uri https://example.com:8080/a/b?x=1#frag host example.com path /a/b scheme https
+port 8080
+uri iids: ok
+close without IClosable: ok
+missing class REGDB_E_CLASSNOTREG
+class Windows.Foundation.Collections.PropertySet
+handler held: ok
+insert answer, replaced false
+insert question, replaced false
+handler released: ok
+insert answer, replaced false
+insert question, replaced true
+events ["1:answer", "1:question", "2:answer"]
+size 2, has answer true, answer 43
+handler's last Release 0
+done

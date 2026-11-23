@@ -1,10 +1,18 @@
 // windows: Windows system interfaces that std.os and std.os.process
 // leave out, as typed wrappers: the registry (registry_windows.bi), job
 // objects (job_windows.bi), other processes and the process list
-// (proc_windows.bi), CPU, memory, disk and uptime (perf_windows.bi),
-// network adapters (adapters_windows.bi), the Wintun driver
-// (wintun_windows.bi), and WinError for GetLastError codes
-// (error_windows.bi). Running as a service is std.os.windows.service.
+// (proc_windows.bi), starting processes as another user, in jobs or with
+// chosen handles (spawn_windows.bi), tokens, SIDs, privileges,
+// impersonation and Terminal Services sessions (token_windows.bi),
+// desktops, SendInput, window placement and DPI awareness
+// (desktop_windows.bi), display configuration (display_windows.bi),
+// SetupAPI device interfaces (device_windows.bi), known folders and the
+// recycle bin (shell_windows.bi), OS threads, MMCSS, power throttling and
+// SRW locks (thread_windows.bi), CPU, memory, disk and uptime
+// (perf_windows.bi), network adapters (adapters_windows.bi), the Wintun
+// driver (wintun_windows.bi), and WinError for GetLastError codes
+// (error_windows.bi). Running as a service is std.os.windows.service; COM
+// and WinRT are std.interop.com and std.interop.winrt.
 //
 //   let k = windows.createKey(.CurrentUser, "Software\\Phosphorus")?;
 //   defer k.close();

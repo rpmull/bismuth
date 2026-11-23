@@ -144,6 +144,10 @@ struct RunOptions {
     bool acceptPowerEvent    = false;
     int  startWaitHint       = 30000;   // ms the SCM waits for each start checkpoint
     int  stopWaitHint        = 30000;   // ms it waits for each stop checkpoint
+    // report STOP_PENDING as soon as Stop, Shutdown or Preshutdown arrives;
+    // false leaves the service RUNNING (as windows-service programs do)
+    // until it calls setStopPending or returns
+    bool reportStopPending   = true;
 }
 
 // SvcState is the one service this process runs: the SCM's callbacks have
@@ -232,7 +236,7 @@ export c fn bicServiceControl(u32 control, u32 eventType, *u8 eventData, *u8 con
         report(st, st[0].state, 0);
         return 0;
     } else if c == CONTROL_STOP || c == CONTROL_SHUTDOWN || c == CONTROL_PRESHUTDOWN {
-        if st[0].state != 1 && st[0].state != 3 { report(st, 3, st[0].opts.stopWaitHint); }
+        if st[0].opts.reportStopPending && st[0].state != 1 && st[0].state != 3 { report(st, 3, st[0].opts.stopWaitHint); }
         msg = c == CONTROL_STOP ? Control.Stop : (c == CONTROL_SHUTDOWN ? Control.Shutdown : Control.Preshutdown);
     } else if c == CONTROL_PAUSE {
         report(st, 6, st[0].opts.stopWaitHint);
