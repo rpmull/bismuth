@@ -322,33 +322,48 @@ impl Channel {
     async fn writeStderrText(view self, str s) : void ! SshError unsafe { writeData(self.c, self.id, s.cstr(), s.len(), 1) }
 
     // eof tells the peer this side sends no more data.
+    // The check and the send happen under wsync, so the reader's answer to
+    // the peer's CLOSE (sent under wsync too) can never go out before it:
+    // an EOF after our CLOSE is a message for a channel the peer freed.
     async fn eof(view self) : void ! SshError unsafe {
         let c = self.c;
+        lockForSend(c)?;
         core.syncLock(c[0].sync);
         let ch = c[0].chans.slot(self.id);
         let skip = ch[0].eofOut || ch[0].closeOut;
         ch[0].eofOut = true;
         let remote = ch[0].remote;
         core.syncUnlock(c[0].sync);
-        if skip { return; }
+        if skip {
+            core.syncUnlock(c[0].wsync);
+            return;
+        }
         var w = Writer.msg(MSG_CHANNEL_EOF);
         ref w.uint32(remote);
-        send(c, w)
+        let r = sendLockedWaiting(c, w.rawData(), w.len());
+        core.syncUnlock(c[0].wsync);
+        r
     }
 
     // close closes the channel; the peer answers with its own close.
     async fn close(view self) : void ! SshError unsafe {
         let c = self.c;
+        lockForSend(c)?;
         core.syncLock(c[0].sync);
         let ch = c[0].chans.slot(self.id);
         let skip = ch[0].closeOut || ch[0].state != CH_OPEN;
         ch[0].closeOut = true;
         let remote = ch[0].remote;
         core.syncUnlock(c[0].sync);
-        if skip { return; }
+        if skip {
+            core.syncUnlock(c[0].wsync);
+            return;
+        }
         var w = Writer.msg(MSG_CHANNEL_CLOSE);
         ref w.uint32(remote);
-        send(c, w)
+        let r = sendLockedWaiting(c, w.rawData(), w.len());
+        core.syncUnlock(c[0].wsync);
+        r
     }
 
     // exit ends a server's session: exit-status, then EOF and close.
@@ -621,7 +636,20 @@ fn writeData(*Core c, int id, *u8 p, int n, int ext) : void ! SshError unsafe {
             ref w.uint32(ext);
         }
         ref w.stringPtr(mem.offset(p, off), k);
-        send(c, w)?;
+        // re-check under wsync: a CLOSE that went out (ours, or the
+        // reader's answer to the peer's) while this packet was built must
+        // not be followed by data for the channel the peer freed.
+        lockForSend(c)?;
+        core.syncLock(c[0].sync);
+        let gone = c[0].chans[id].closeOut || c[0].chans[id].eofOut;
+        core.syncUnlock(c[0].sync);
+        if gone {
+            core.syncUnlock(c[0].wsync);
+            return SshError.Closed;
+        }
+        let r = sendLockedWaiting(c, w.rawData(), w.len());
+        core.syncUnlock(c[0].wsync);
+        r?;
         off += k;
     }
 }
