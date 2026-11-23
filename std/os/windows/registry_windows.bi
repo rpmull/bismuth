@@ -14,6 +14,8 @@
 @link("advapi32") extern c fn RegDeleteValueW(int key, *u16 name) : i32;
 @link("advapi32") extern c fn RegDeleteKeyExW(int key, *u16 sub, u32 sam, u32 reserved) : i32;
 @link("advapi32") extern c fn RegDeleteTreeW(int key, *u16 sub) : i32;
+@link("advapi32") extern c fn RegOpenCurrentUser(u32 sam, *int result) : i32;
+@link("advapi32") extern c fn RegGetValueW(int key, *u16 sub, *u16 name, u32 flags, *u32 kind, *u8 data, *u32 size) : i32;
 
 // Value types (winnt.h)
 const REG_NONE = 0;
@@ -136,6 +138,29 @@ fn deleteTree(Root root, str path) : void ! WinError {
     deleteKey(root, path)
 }
 
+// openCurrentUser opens HKEY_CURRENT_USER of the user the calling OS
+// thread acts for (RegOpenCurrentUser): while impersonating
+// (Token.impersonate), that user's hive, which the predefined
+// HKEY_CURRENT_USER does not follow in a service. Close it.
+fn openCurrentUser(Access access = .Read) : Key ! WinError unsafe {
+    var int h = 0;
+    let r = int(RegOpenCurrentUser(samOf(access), mem.addr(h)));
+    if r != 0 { return winErr("RegOpenCurrentUser", r); }
+    Key { h: h, path: "HKEY_CURRENT_USER" }
+}
+
+// keyOf wraps an HKEY opened elsewhere (a predefined key's value, or one
+// another API returned), with the path to name it by in errors. close()
+// closes it.
+fn keyOf(int hkey, str path) : Key { Key { h: hkey, path: path } }
+
+// rootKey is a predefined key as a Key, for getValue on a path below it
+// (closing it does nothing).
+fn rootKey(Root root) : Key { Key { h: rootHandle(root), path: rootName(root) } }
+
+// getValue reads root\path's value name in one call (RegGetValueW).
+fn getValue(Root root, str path, str name, bool expand = false) : Value ! WinError { rootKey(root).getValue(path, name, expand) }
+
 // keyExists reports whether root\path can be opened for reading.
 fn keyExists(Root root, str path) : bool {
     match openKey(root, path) {
@@ -183,6 +208,40 @@ impl Key {
     fn get(view self, str name) : Value ! WinError {
         let (kind, data) = self.raw(name)?;
         decodeValue(kind, data)
+    }
+
+    // getValue reads value name of subkey sub ("" for this key) with
+    // RegGetValueW, without opening the subkey first; expand turns a
+    // REG_EXPAND_SZ's %VARIABLES% into their values (as a Str).
+    fn getValue(view self, str sub, str name, bool expand = false) : Value ! WinError unsafe {
+        let ws = wide(sub);
+        let wn = wide(name);
+        let sp = sub.isEmpty() ? mem.null<u16>() : ws.asSlice().data();
+        // RRF_RT_ANY, and RRF_NOEXPAND unless expanding
+        let flags = u32(expand ? 65535 : 65535 | 268435456);
+        let what = sub.isEmpty() ? "{self.path}\\{name}" : "{self.path}\\{sub}\\{name}";
+        var u32 kind = 0;
+        var u32 size = 0;
+        var r = int(RegGetValueW(self.h, sp, wn.asSlice().data(), flags, mem.addr(kind), mem.null<u8>(), mem.addr(size)));
+        loop {
+            if r != 0 { return winErr("RegGetValueW {what}", r); }
+            let cap = int(size) + 4;
+            let p = mem.allocZeroed<u8>(cap);
+            var u32 got = u32(cap);
+            r = int(RegGetValueW(self.h, sp, wn.asSlice().data(), flags, mem.addr(kind), p, mem.addr(got)));
+            if r == 0 {
+                let data = List<u8>.fromRaw(p, int(got), cap);
+                // an expanded REG_EXPAND_SZ comes back as text, without its %
+                let k = expand && int(kind) == REG_EXPAND_SZ ? REG_SZ : int(kind);
+                return decodeValue(k, data);
+            }
+            mem.free(p);
+            // it grew, or expanding it took more room than the size said
+            if r == ERROR_MORE_DATA {
+                size = u32.wrap(max(int(got), cap) * 2);
+                r = 0;
+            }
+        }
     }
 
     // has reports whether the key has a value by this name.
