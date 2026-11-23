@@ -7,6 +7,8 @@ received 3 from a true
 echoed 3: 10 bytes, first 200
 cut to 100, same start true
 full true true false
+trySendBatch from 1: 1 sent, from the end: 0, received 1
 nothing: NetError.Timeout
 closed while waiting: NetError.Closed
 closed send: NetError.Closed
+closed trySendBatch: NetError.Closed

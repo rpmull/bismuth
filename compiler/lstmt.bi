@@ -50,6 +50,25 @@ fn addDrop(ref lower.Lower L, int ptr, int t) {
     ref L.fs.frames[f].aDefer.push(-1);
 }
 
+// argsBegin opens the frame of a call's by-value arguments (argsEnd
+// closes it before the call): an exit out of a later argument drops the
+// ones already evaluated, which the callee would have dropped (#515).
+// Struct literals, variants and interpolated strings record the parts of
+// the value they have built in one the same way (#521).
+fn argsBegin(ref lower.Lower L) { pushFrame(ref L, lower.FR_ARGS); }
+
+fn argsEnd(ref lower.Lower L) { popFrame(ref L); }
+
+// pendingArg records an owned by-value argument (at ptr, of type t) in
+// the innermost arguments frame.
+fn pendingArg(ref lower.Lower L, int ptr, int t) {
+    if !ref L.c.needsDrop(t) { return; }
+    let n = L.fs.frames.len() - 1;
+    if n < 0 || L.fs.frames[n].kind != lower.FR_ARGS { return; }
+    ref L.fs.frames[n].tPtr.push(ptr);
+    ref L.fs.frames[n].tType.push(t);
+}
+
 // registerTemp schedules an owned temporary to be dropped at statement end.
 fn registerTemp(ref lower.Lower L, int ptr, int t) {
     if !ref L.c.needsDrop(t) { return; }
@@ -146,7 +165,14 @@ fn exitTo(ref lower.Lower L, int stop) {
     var i = L.fs.frames.len() - 1;
     while i >= stop {
         let k = L.fs.frames[i].kind;
-        if k == lower.FR_TEMPS {
+        if k == lower.FR_ARGS {
+            // the arguments evaluated so far: the call never takes them
+            var j = L.fs.frames[i].tPtr.len() - 1;
+            while j >= 0 {
+                lexpr.dropAt(ref L, L.fs.frames[i].tPtr[j], L.fs.frames[i].tType[j]);
+                j -= 1;
+            }
+        } else if k == lower.FR_TEMPS {
             let stub = ref L.newBlock();
             let next = ref L.newBlock();
             ref L.jump(stub);

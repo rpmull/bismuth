@@ -476,8 +476,14 @@ fn indexAddr(ref lower.Lower L, int ix) : int {
     }
     let fi = L.c.nInst[ix];
     var recv = -1;
+    lstmt.argsBegin(ref L);
     if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE {
-        if ref L.isAgg(L.c.fiSelf[fi]) { recv = ownedPtr(ref L, x); } else { recv = scalar(ref L, x); }
+        if ref L.isAgg(L.c.fiSelf[fi]) {
+            recv = ownedPtr(ref L, x);
+            lstmt.pendingArg(ref L, recv, L.c.fiSelf[fi]);
+        } else {
+            recv = scalar(ref L, x);
+        }
     } else {
         recv = placePtr(ref L, x);
     }
@@ -485,9 +491,10 @@ fn indexAddr(ref lower.Lower L, int ix) : int {
     ref args.push(recv);
     var i = 0;
     while i < L.c.tr.count(ix) {
-        ref args.push(argVal(ref L, L.c.tr.kid(ix, i), L.c.fiPTypes[fi][2 * i], L.c.fiPTypes[fi][2 * i + 1]));
+        ref args.push(lcall.byValueArg(ref L, L.c.tr.kid(ix, i), L.c.fiPTypes[fi][2 * i], L.c.fiPTypes[fi][2 * i + 1]));
         i += 1;
     }
+    lstmt.argsEnd(ref L);
     lcall.callFiVals(ref L, fi, args).v
 }
 
@@ -951,6 +958,9 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
     let reserve = ref L.method(sbT, "reserve");
     call2(ref L, reserve, sb, ref L.iconst(ir.I64, est));
     let write = ref L.method(sbT, "write");
+    // the buffer is dropped by an exit out of a later value (#521)
+    lstmt.argsBegin(ref L);
+    lstmt.pendingArg(ref L, sb, sbT);
     i = 0;
     while i < L.c.tr.count(v) {
         let p = L.c.tr.kid(v, i);
@@ -974,6 +984,7 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
         let sp = ref L.strLit(spec);
         fmtInto(ref L, sb, t, val, sp, false);
     }
+    lstmt.argsEnd(ref L);
     let take = ref L.method(sbT, "take");
     var args = List<int>();
     ref args.push(sb);
