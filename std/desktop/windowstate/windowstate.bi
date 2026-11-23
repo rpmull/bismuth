@@ -44,10 +44,27 @@ enum StateError {
     Io(str why),
 }
 
-// num reads an integer member (0 when missing or not a number).
-fn num(view json.Value o, view str key) : int { o.get(key)?.int() ?? 0 }
+// Place is a window's member in the state file: Tauri's fields, by its
+// names, in its order. Tauri writes the monitor's corner in x, y while
+// maximized; prev_x and prev_y keep where the window was before.
+priv struct Place {
+    int width = 0;
+    int height = 0;
+    int x = 0;
+    int y = 0;
+    @serde(rename: "prev_x") int? prevX = null;
+    @serde(rename: "prev_y") int? prevY = null;
+    bool maximized = false;
+    bool visible = true;
+    bool decorated = true;
+    bool fullscreen = false;
+}
 
-fn flag(view json.Value o, view str key, bool dflt) : bool { o.get(key)?.bool() ?? dflt }
+// placeOf reads a member as a Place (null when it is not one).
+fn placeOf(view json.Value? m) : Place? {
+    if m == null { return null; }
+    json.fromValue<Place>(m).ok()
+}
 
 // stateFile is the file appId's window places are kept in.
 fn stateFile(view str appId) : str { "{desktop.configDir(appId)}{desktop.SEP}{FILE_NAME}" }
@@ -64,18 +81,11 @@ fn load(str appId, str label = "main") : webview.Geometry? {
 fn loadFrom(str path, str label) : webview.Geometry? {
     let text = fs.readText(path).or("");
     if text.isEmpty() { return null; }
-    let doc = json.parse(text).or(json.Value.Null);
-    let m = doc.get(label);
-    if m == null || !m.isObject() { return null; }
-    let width = num(m, "width");
-    let height = num(m, "height");
-    if width <= 0 || height <= 0 { return null; }
-    // Tauri writes the monitor's corner in x, y while maximized; prev_x and
-    // prev_y keep where the window was before
-    let maximized = flag(m, "maximized", false);
-    let x = maximized && m.get("prev_x") != null ? num(m, "prev_x") : num(m, "x");
-    let y = maximized && m.get("prev_y") != null ? num(m, "prev_y") : num(m, "y");
-    webview.Geometry { x: x, y: y, width: width, height: height, maximized: maximized }
+    let p = placeOf(json.parse(text).or(json.Value.Null).get(label));
+    if p == null || p.width <= 0 || p.height <= 0 { return null; }
+    let x = p.maximized && p.prevX != null ? p.prevX : p.x;
+    let y = p.maximized && p.prevY != null ? p.prevY : p.y;
+    webview.Geometry { x: x, y: y, width: p.width, height: p.height, maximized: p.maximized }
 }
 
 // save writes g as label's place in appId's state file (made with its
@@ -96,20 +106,26 @@ fn saveTo(str path, str label, webview.Geometry g) : void ! StateError {
     if g.width <= 0 || g.height <= 0 { return; }
     var doc = json.parse(fs.readText(path).or("")).or(json.object());
     if !doc.isObject() { doc = json.object(); }
-    // the member keeps fields it has that Tauri has (visible, decorated,
-    // fullscreen) and others it may have; Tauri needs every one of its own
+    // the member keeps the fields of Tauri's it has that a Geometry has no
+    // say in (visible, decorated, fullscreen), and the members it has that
+    // are not Tauri's, where they are; Tauri needs every one of its own
     var v = doc.get(label) ?? json.object();
     if !v.isObject() { v = json.object(); }
-    ref v.set("width", json.Value.Int(g.width));
-    ref v.set("height", json.Value.Int(g.height));
-    ref v.set("x", json.Value.Int(g.x));
-    ref v.set("y", json.Value.Int(g.y));
-    ref v.set("prev_x", json.Value.Int(g.x));
-    ref v.set("prev_y", json.Value.Int(g.y));
-    ref v.set("maximized", json.Value.Bool(g.maximized));
-    ref v.set("visible", json.Value.Bool(flag(v, "visible", true)));
-    ref v.set("decorated", json.Value.Bool(flag(v, "decorated", true)));
-    ref v.set("fullscreen", json.Value.Bool(flag(v, "fullscreen", false)));
+    let old = placeOf(v) ?? Place {};
+    let p = Place {
+        width: g.width,
+        height: g.height,
+        x: g.x,
+        y: g.y,
+        prevX: g.x,
+        prevY: g.y,
+        maximized: g.maximized,
+        visible: old.visible,
+        decorated: old.decorated,
+        fullscreen: old.fullscreen,
+    };
+    let pv = json.toValue(p);
+    for m in pv.members() { ref v.set(m.key, m.value); }
     ref doc.set(label, v);
     let tmp = "{path}.tmp";
     match fs.write(tmp, json.stringify(doc)) {
