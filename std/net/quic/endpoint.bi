@@ -257,11 +257,24 @@ fn newEndpoint(str addr, ServerConfig? server, SocketOptions socket) : *EpBox ! 
 
 // epShutdown stops the endpoint's tasks, ends its connections at once
 // and closes the socket.
+//
+// The connections it ends are held by references of its own, taken with
+// the table: the endpoint's task, until it is stopped, takes a connection
+// whose closing period ends out of the table and drops the table's
+// reference, which may be the last (a client whose handshake timed out
+// has no other), and a connection freed under epShutdown left it waiting
+// for ever on a lock in freed memory (#479). The endpoint's task is
+// stopped first, so nothing else changes the tables meanwhile.
 fn epShutdown(*EpBox ep) unsafe {
     core.taskSyncLock(ep[0].sync);
     ep[0].closed = true;
     let conns = ep[0].conns;
+    for c in conns { connRetain(c); }
     core.taskSyncUnlock(ep[0].sync);
+    // dropping the task waits for it: it ends at its next look at closed,
+    // or at once from a wait when cancelled
+    for t in ep[0].driver { t.cancel(); }
+    ref ep[0].driver.clear();
     // tell peers, then stop
     for c in conns {
         lock(c);
@@ -272,9 +285,8 @@ fn epShutdown(*EpBox ep) unsafe {
         ref c[0].core.terminate(QuicError.Closed);
         unlock(c);
         wake(c);
+        connRelease(c);
     }
-    for t in ep[0].driver { t.cancel(); }
-    ref ep[0].driver.clear();
     for t in ep[0].tasks { t.cancel(); }
     ref ep[0].tasks.clear();
     ep[0].sock.close();
@@ -355,6 +367,8 @@ async fn drive(*EpBox ep) unsafe {
 }
 
 // scan runs the timers of every connection and forgets the closed ones.
+// It walks a copy of the table without references of its own: only the
+// endpoint's task (this one) drops the table's references while it runs.
 fn scan(*EpBox ep, int now) unsafe {
     core.taskSyncLock(ep[0].sync);
     let conns = ep[0].conns;
