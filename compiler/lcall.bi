@@ -2030,6 +2030,10 @@ fn intrinsic(ref lower.Lower L, int call) : lower.Lval {
         return scal(ref L.emit1(ir.OP_BITCAST, st, x));
     }
     if b == "core.shader" { return shaderCode(ref L, call, finals); }
+    if b == "core.includeStr" {
+        let cv = L.c.includeStrs.get(call);
+        return lower.lv(ref L.strLit(if cv >= 0 { L.c.cvS[cv] } else { "" }), true, true);
+    }
     if b == "core.static" {
         let name = "static.{L.c.tr.s[finals[0]]}";
         if L.m.globalIndex(name) < 0 {

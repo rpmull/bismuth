@@ -1,0 +1,2 @@
+Embedded at compile time: {braces}, "quotes", a \ backslash,
+été and a second line.

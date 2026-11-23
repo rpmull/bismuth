@@ -411,11 +411,13 @@ fn sumOf(Slice<int> s) : int { s.sum() }
 ```
 
 - `List<T>`: `push` `pop` `get` (`T?`) `set` `insert` `remove` `swapRemove`
-  `clear` `truncate` `append` `reverse` `sort` `sortByInPlace` `first`
-  `last` `clone` `asSlice` `asMutSlice`, plus every `Slice` method:
+  `clear` `truncate` `append` `drain(a, b)` (removes [a, b), returns
+  them) `reverse` `sort` `sortByInPlace` `stableSort`
+  `stableSortByInPlace` `first` `last` `clone` `asSlice` `asMutSlice`,
+  plus every `Slice` method:
   `filter` `map` `each` `fold(init, f)` `find` `findIndex` `any` `all`
   `contains` `indexOf` `count` `countWhere` `sum` `min` `max` `sortBy`
-  `sorted` `reversed` `join(sep)` `sub(a, b)` (a `Slice` view) `toList`.
+  `stableSortBy` `sorted` `reversed` `join(sep)` `sub(a, b)` (a `Slice` view) `toList`.
   `xs[i]` is bounds-checked (panics when out of range).
 - `Slice<T>` (`xs.asSlice()`, `xs.sub(a, b)`) is a read-only view:
   `s[i] = v` and `for x in ref s` through it are errors, wherever it came
@@ -466,7 +468,9 @@ fn main() {
 }
 ```
 
-Copies of a `Shared<T>` share one object. Raw pointers `*T`, pointer
+Copies of a `Shared<T>` share one object: `a == b` and `a.ptrEq(b)` are
+true for handles to the same object, and a `Shared<T>` passes where a
+`view T` is expected. Raw pointers `*T`, pointer
 arithmetic, `mem.alloc` and unsafe C calls go inside `unsafe { }`;
 `fn f() : T unsafe { ... }` makes a body unsafe but stays safe to call,
 `unsafe fn f()` makes callers need `unsafe`.
@@ -545,7 +549,7 @@ under `std` are always the standard library.
 The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 `panic` `assert` `unreachable` `todo`, `List` `Slice` `Map` `str`
 `StrBuf`, `Shared` `Weak` `Arena`, `Result`, number methods (`abs` `min`
-`max` `clampTo` `pow` `sqrt` `floor` `round`, generic `min` `max` `clamp`
+`max` `clampTo` `pow` `sqrt` `floor` `round` `trunc`, generic `min` `max` `clamp`
 `lerp` `swap`, `PI` `TAU` `E`), vectors and matrices (`dot` `cross`
 `length` `normalized` `distance`, swizzles `v.xz`), `Angle` and trig,
 `Duration`, `Task` `spawn` `await` `all` `join` `race` `timeout` `sleep`
@@ -584,6 +588,8 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 - `@vertex`, `@fragment` and `@compute(x, y, z)` functions are GPU shader
   stages in a subset of the language; `core.shader(f)` gives their
   compiled code.
+- `core.includeStr("file.txt")` is a file's text, read at compile time
+  (path relative to the source file); it can initialise a `const`.
 - Attributes: `@ts` (TypeScript declarations), `@serde(...)` (JSON/YAML
   field options), `@allocator` (a program's own heap).
 - In the spec but not implemented yet: hot reload (`@hot` compiles as a

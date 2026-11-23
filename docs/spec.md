@@ -177,6 +177,8 @@ let preview = healed(player, 10);     // player unchanged
 
 Copies are explicit in cost: the compiler warns when a copy parameter is larger than 64 bytes and suggests `view`.
 
+A `Shared<T>` handle passes as a `view T` (or as a `view` of a struct `T` extends): the callee reads the object the handle holds, with no copy, so `describe(player)` works whether `player` is a `Player` or a `Shared<Player>`. A `ref T` or copy `T` parameter still needs a `T` place or value.
+
 ## Functions
 
 A function is `fn name(params) : ReturnType { body }`. Parameters put the type first, `:` starts the return type, and the body is a block in braces.
@@ -496,6 +498,8 @@ let tree = new SceneNode { name: "root" };     // Shared<SceneNode>
 let weakParent = tree.weak();                   // breaks cycles
 ```
 
+Copies of a `Shared<T>` are handles to one object. `a == b` on two handles of one type, and `a.ptrEq(b)`, report whether they hold the same object (not equal contents); `ptrEq` also takes a handle to a derived struct (`base.ptrEq(spinner)`), and `Weak<T>` has `ptrEq` too.
+
 The heap is the C library's `malloc` unless the program picks another: `--allocator=bismuth` (std's `BismuthAllocator`, made for threaded programs) or its own struct marked `@allocator` (see [stdlib.md](stdlib.md#allocators)).
 
 ### Arenas
@@ -677,6 +681,14 @@ spawn app.listen(":8080");
 
 let sock = await ws.connect("wss://torus:8080/live")?;
 let ips = await net.lookup("torus")?;                         // List<str>, IPv4 and IPv6
+```
+
+### Files embedded at compile time
+
+`core.includeStr("path")` is a file's text as a `str`, read when the program is compiled, so the program needs no file at run time. The path is a string literal, relative to the source file holding the call (or absolute); the file must be UTF-8 text. It is a constant, so it can initialise a `const`:
+
+```bismuth
+const SCHEMA = core.includeStr("sql/schema.sql");   // beside this .bi file
 ```
 
 ### Hot reload
