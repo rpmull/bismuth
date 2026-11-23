@@ -938,6 +938,7 @@ fn rewriteSpills(ref mir.MFunc mf, view List<int> spilled) {
         let w = spillSize(mf, s);
         // a ymm slot is only 16-byte aligned: the frame is (vmovdqu)
         let sl = ref mf.newSlot(w, if w > 16 { 16 } else { w });
+        ref mf.spillSlots.push(sl);
         ref slotOf.put(s, sl);
         if mf.trackSpills { ref mf.spill.put(s, sl); }
     }
@@ -1123,6 +1124,210 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
         }
         mf.bl[h].term = mem.take(term);
     }
+    if mf.shareSpills && !mf.trackSpills && mf.spillSlots.len() > 1 { shareSpillSlots(ref mf); }
     colorsOut = mem.take(a.color);
     used
+}
+
+// most spill slots shared in one function (the interference matrix is
+// MAX_SPILL_SLOTS^2 bits); the rest keep their own
+const MAX_SPILL_SLOTS = 2048;
+
+// shareSpillSlots gives spill slots whose registers are never live
+// together one frame slot (as LLVM's StackSlotColoring does): rewriteSpills
+// makes a slot for each spilled register, and a function with many short
+// spilled ranges held them all. A spill slot is only reached by the
+// operands rewriteSpills made: a mov into it (all of it: the register's
+// spill size) and reads of it. Liveness is that of a register: a full
+// store kills, a read makes live, and a store interferes with every slot
+// live after it (and with the slots its instruction reads). Non-
+// interfering slots are coloured greedily, largest first; a group keeps
+// its first slot, as large and aligned as its largest member, and the
+// others become empty.
+fn shareSpillSlots(ref mir.MFunc mf) {
+    // tr[slot]: the slot's index among the tracked spill slots, or -1
+    var tr = util.ints(mf.slotSize.len(), -1);
+    var sl = List<int>();
+    for x in mf.spillSlots {
+        if sl.len() < MAX_SPILL_SLOTS && tr[x] < 0 {
+            tr[x] = sl.len();
+            ref sl.push(x);
+        }
+    }
+    let nt = sl.len();
+    if nt < 2 { return; }
+    let words = (nt + 63) / 64;
+    let nb = mf.bl.len();
+    // block summaries: ue (read before killed), kill
+    var ue = util.ints(nb * words, 0);
+    var kill = util.ints(nb * words, 0);
+    var acc = SpillAcc { use: List<int>(), def: List<int>(), kill: List<int>() };
+    for h in mf.blocks {
+        let o = h * words;
+        for ins in mf.bl[h].insts {
+            spillAccesses(mf, ins, tr, ref acc);
+            for t in acc.use {
+                if kill[o + t / 64] & (1 << (t % 64)) == 0 { ue[o + t / 64] = ue[o + t / 64] | (1 << (t % 64)); }
+            }
+            for t in acc.kill { kill[o + t / 64] = kill[o + t / 64] | (1 << (t % 64)); }
+        }
+    }
+    var liveIn = util.ints(nb * words, 0);
+    var liveOut = util.ints(nb * words, 0);
+    var changed = true;
+    while changed {
+        changed = false;
+        var bi = mf.blocks.len() - 1;
+        while bi >= 0 {
+            let h = mf.blocks[bi];
+            bi -= 1;
+            let o = h * words;
+            var k = 0;
+            while k < words {
+                var x = 0;
+                for s in mf.bl[h].term.succs { x = x | liveIn[s * words + k]; }
+                liveOut[o + k] = x;
+                let inn = ue[o + k] | (x & ~kill[o + k]);
+                if inn != liveIn[o + k] {
+                    liveIn[o + k] = inn;
+                    changed = true;
+                }
+                k += 1;
+            }
+        }
+    }
+    // interference, walking each block backwards
+    var adj = util.ints(nt * words, 0);
+    var live = util.ints(words, 0);
+    for h in mf.blocks {
+        let o = h * words;
+        var k = 0;
+        while k < words {
+            live[k] = liveOut[o + k];
+            k += 1;
+        }
+        var ii = mf.bl[h].insts.len() - 1;
+        while ii >= 0 {
+            spillAccesses(mf, mf.bl[h].insts[ii], tr, ref acc);
+            ii -= 1;
+            for d in acc.def {
+                let ro = d * words;
+                k = 0;
+                while k < words {
+                    adj[ro + k] = adj[ro + k] | live[k];
+                    k += 1;
+                }
+                for u in acc.use { adj[ro + u / 64] = adj[ro + u / 64] | (1 << (u % 64)); }
+                for d2 in acc.def { adj[ro + d2 / 64] = adj[ro + d2 / 64] | (1 << (d2 % 64)); }
+            }
+            for t in acc.kill { live[t / 64] = live[t / 64] & ~(1 << (t % 64)); }
+            for t in acc.use { live[t / 64] = live[t / 64] | (1 << (t % 64)); }
+        }
+    }
+    // symmetric
+    var i = 0;
+    while i < nt {
+        var j = 0;
+        while j < nt {
+            if adj[i * words + j / 64] & (1 << (j % 64)) != 0 { adj[j * words + i / 64] = adj[j * words + i / 64] | (1 << (i % 64)); }
+            j += 1;
+        }
+        i += 1;
+    }
+    // greedy colouring, largest first
+    var order = List<int>();
+    i = 0;
+    while i < nt {
+        ref order.push(i);
+        i += 1;
+    }
+    ref order.sortByInPlace((x, y) => {
+        let sx = mf.slotSize[sl[x]];
+        let sy = mf.slotSize[sl[y]];
+        sx > sy || (sx == sy && x < y)
+    });
+    var gBits = List<int>();
+    var gRep = List<int>();
+    var to = util.ints(mf.slotSize.len(), -1);
+    for t in order {
+        let ro = t * words;
+        var found = -1;
+        var g = 0;
+        while g < gRep.len() && found < 0 {
+            var free = true;
+            var k = 0;
+            while k < words && free {
+                if adj[ro + k] & gBits[g * words + k] != 0 { free = false; }
+                k += 1;
+            }
+            if free { found = g; }
+            g += 1;
+        }
+        let x = sl[t];
+        if found < 0 {
+            found = gRep.len();
+            ref gRep.push(x);
+            var k = 0;
+            while k < words {
+                ref gBits.push(0);
+                k += 1;
+            }
+        } else {
+            let rep = gRep[found];
+            if mf.slotSize[x] > mf.slotSize[rep] { mf.slotSize[rep] = mf.slotSize[x]; }
+            if mf.slotAlign[x] > mf.slotAlign[rep] { mf.slotAlign[rep] = mf.slotAlign[x]; }
+            mf.slotSize[x] = 0;
+            mf.slotAlign[x] = 1;
+            to[x] = rep;
+        }
+        gBits[found * words + t / 64] = gBits[found * words + t / 64] | (1 << (t % 64));
+    }
+    if gRep.len() == nt { return; }
+    for h in mf.blocks {
+        var ii = 0;
+        while ii < mf.bl[h].insts.len() {
+            moveSlot(ref mf.bl[h].insts[ii].a, to);
+            moveSlot(ref mf.bl[h].insts[ii].b, to);
+            moveSlot(ref mf.bl[h].insts[ii].c, to);
+            moveSlot(ref mf.bl[h].insts[ii].d, to);
+            ii += 1;
+        }
+    }
+}
+
+// SpillAcc is one instruction's accesses to tracked spill slots (their
+// indices): reads, writes, and the writes that store all of a slot.
+struct SpillAcc {
+    List<int> use;
+    List<int> def;
+    List<int> kill;
+}
+
+fn spillAccesses(view mir.MFunc mf, view mir.Inst ins, view List<int> tr, ref SpillAcc acc) {
+    ref acc.use.clear();
+    ref acc.def.clear();
+    ref acc.kill.clear();
+    let a = spillSlotOf(ins.a, tr);
+    if a >= 0 {
+        // a mov stores its source; any other instruction with a slot as its
+        // first operand may read it too
+        ref acc.def.push(a);
+        if ins.op == mir.M_MOV && ins.a.disp == 0 && ins.sz >= mf.slotSize[ins.a.slot] {
+            ref acc.kill.push(a);
+        } else {
+            ref acc.use.push(a);
+        }
+    }
+    for o in [spillSlotOf(ins.b, tr), spillSlotOf(ins.c, tr), spillSlotOf(ins.d, tr)] {
+        if o >= 0 { ref acc.use.push(o); }
+    }
+}
+
+fn spillSlotOf(view mir.Opnd o, view List<int> tr) : int {
+    if o.kind != mir.O_MEM || o.frame != mir.F_SLOT || o.slot < 0 || o.slot >= tr.len() { return -1; }
+    tr[o.slot]
+}
+
+fn moveSlot(ref mir.Opnd o, view List<int> to) {
+    if o.kind == mir.O_MEM && o.frame == mir.F_SLOT && o.slot >= 0 && o.slot < to.len() && to[o.slot] >= 0 { o.slot = to[o.slot]; }
 }
