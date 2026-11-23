@@ -7,6 +7,8 @@
 tests/run/testdata/zoneinfo*/** binary
 tests/run/testdata/compression/** binary
 tests/run/testdata/pngsuite/** binary
+*.zip binary
+*.tar binary
 
 # data fixtures are read byte for byte (some hold CRLF on purpose)
 *.toml -text

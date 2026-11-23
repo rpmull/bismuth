@@ -1,0 +1,42 @@
+written: true
+6 entries
+  big.txt: file deflate 1040000 bytes, mode 644, mtime 1700000000, crc32 22e2a364
+  stored.txt: file stored 10 bytes, mode 644, mtime 1700000000, crc32 f704d483
+  empty.txt: file stored 0 bytes, mode 644, mtime 1700000000, crc32 00000000
+  dir/: dir stored 0 bytes, mode 755, mtime 1700000000, crc32 00000000
+  dir/ünï €.txt: file stored 10 bytes, mode 600, mtime 1700000000, crc32 b0c44ecd
+  link: symlink stored 7 bytes, mode 777, mtime 1700000000, crc32 26372927
+find dir/: 3, find nope: -1
+stored.txt: kept as is
+link: big.txt
+dir/ünï €.txt: utf-8 name
+nope: NotFound: nope
+big.txt capped: TooLarge: big.txt
+isZip: true false false
+DOS time: 1700000000 315532800 315532800
+empty archive: 22 bytes, 0 entries
+65536 entries: 65536, last f65535, zip64 end record true
+normal.zip: 6 entries
+  hello.txt: file deflate 480 bytes, mode 644, mtime 1700000000, crc32 9084941d
+  dir/: dir stored 0 bytes, mode 755, mtime 1700000000, crc32 00000000
+  dir/data.bin: file stored 300 bytes, mode 600, mtime 1700000000, crc32 2d57de13
+  dir/empty.txt: file stored 0 bytes, mode 644, mtime 1700000000, crc32 00000000
+  ünï.txt: file stored 13 bytes, mode 644, mtime 1700000000, crc32 33255d39
+  link: symlink stored 9 bytes, mode 777, mtime 1700000000, crc32 1260cebb
+zip64.zip: 2 entries
+  hello.txt: file deflate 480 bytes, mode 644, mtime 1700000000, crc32 9084941d
+  dir/data.bin: file stored 300 bytes, mode 600, mtime 1700000000, crc32 2d57de13
+normal.zip link: hello.txt
+no bytes: NotZip
+a local header alone: Truncated
+text: NotZip
+changed stored data: BadCrc: stored.txt
+broken deflate data: BadData: big.txt
+size understated: 10 bytes listed, BadData: big.txt
+entry count too large: Malformed: more entries than the central directory holds
+directory offset out of range: Malformed: central directory out of range
+local header out of range: Malformed: local header out of range
+bzip2 entry: method 12, Unsupported: stored.txt: compression method 12
+with a stub: kept as is
+prefixes read whole: 0
+changed bytes: no panic
