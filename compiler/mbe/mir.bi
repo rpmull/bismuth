@@ -545,13 +545,18 @@ struct MFunc {
     // follows (-1 for none), filled by rewriteSpills when tracking
     bool trackSpills;
     util.IntMap spill;
+    // shareSpills: spill slots of registers never live together share
+    // space (regalloc.shareSpillSlots); spillSlots are the slots
+    // rewriteSpills made
+    bool shareSpills;
+    List<int> spillSlots;
 }
 
 fn newMfunc(str name, bool arm64) : MFunc {
     var mf = MFunc {
         name: name, blocks: List<int>(), bl: List<MBlock>(), cls: List<int>(), noSpill: List<bool>(), wide: List<bool>(), ymm: List<bool>(), avx: false,
         slotSize: List<int>(), slotAlign: List<int>(), slotOff: List<int>(), outArg: 0, hasCall: false, raRounds: 0,
-        winCallee: false, arm64: arm64, sp: R_RSP, nextInst: 0, trackSpills: false, spill: util.IntMap.new(),
+        winCallee: false, arm64: arm64, sp: R_RSP, nextInst: 0, trackSpills: false, spill: util.IntMap.new(), shareSpills: false, spillSlots: List<int>(),
     };
     if arm64 { mf.sp = arm64_mir.A64_SP; }
     var i = 0;

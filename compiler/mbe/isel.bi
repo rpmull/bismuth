@@ -419,6 +419,7 @@ fn matchAddr(view FB fb, view ir.Func f, int v, int site, bool top, view List<bo
     }
     if f.vOp[cur] == ir.OP_ALLOCA && fb.allocas[cur] >= 0 {
         am.slot = fb.allocas[cur];
+        am.disp += fb.plan.offset(cur);
     } else if isInternalGlobal(fb, f, cur) && offs.len() == 0 {
         am.sym = f.vSym[cur];
         am.symVal = cur;
@@ -718,7 +719,7 @@ fn reg(ref FB fb, view ir.Func f, int v) : int {
     }
     if op == ir.OP_ALLOCA {
         let r = newReg(ref fb, ir.PTR);
-        emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.slotOp(fb.allocas[v], 0));
+        emit2(ref fb, mir.M_LEA, 8, mir.regOp(r), mir.slotOp(fb.allocas[v], fb.plan.offset(v)));
         return r;
     }
     if fb.absorb[v] {

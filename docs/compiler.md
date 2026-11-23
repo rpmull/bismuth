@@ -303,10 +303,18 @@ both architectures): lowering gives every local and temporary its own
 get one frame slot, as LLVM's StackColoring does. The IR has no lifetime
 markers, so a slot holds a value where some path from the entry has
 written it and some path onward reads it before overwriting all of it (a
-`Memcpy`, `Memset` or run of stores that covers the slot before any read);
-a slot written where another holds a value, or an instruction that reads
-one and writes the other, makes the two interfere, and the slots are
-coloured greedily, largest first. Only slots whose address stays
+`Memcpy`, `Memset` or run of stores that covers the slot before any read;
+bytes that nothing in the function writes, such as a struct's padding,
+count as covered, so a struct filled field by field in a loop is dead
+around the back edge); a slot written where another holds a value, or an
+instruction that reads one and writes the other, makes the two interfere,
+and the slots are coloured greedily, largest first. A copy from one slot
+into another after which the source is not read again doesn't make them
+interfere: the two go in one class at the offsets that make the copy
+move nothing (a temporary moved into a variable, a payload taken out of
+a result, the fields of a tuple), as long as no member of the class is
+written on bytes another holds a value in, and instruction selection
+drops the copy. Only slots whose address stays
 analysable take part: loaded from, stored to, compared, a memory
 operation's operand, or passed to a nocapture parameter of a defined
 function (recomputed over the final IR, optimistically through call-graph
@@ -314,11 +322,14 @@ cycles), which counts as a read and a write at the call. A slot whose
 address is stored, passed to C, an indirect call or a capturing
 parameter, merged by a phi or returned keeps its own space; so does every
 slot of a function that calls `setjmp`, and with `-g` the slots of named
-variables. Tasks are stackful, so an `await` is an ordinary call. This
-took `quic.newCore`'s frame from 53.7 KB to 20.9 KB and `ssh.onKexEcdh`'s
-from 44.2 KB to 11.3 KB; what remains is mostly a temporary and the
-variable it is copied into, live together at the copy, and structs built
-field by field in a loop, whose padding no store covers.
+variables. Tasks are stackful, so an `await` is an ordinary call. The
+register allocator shares spill slots the same way (as LLVM's
+StackSlotColoring does): spill slots of registers never live together
+get one, at the same optimization levels and not under `-g`, whose
+variable locations name spill slots. Together this took `quic.newCore`'s
+frame from 53.7 KB to 12.7 KB and `ssh.onKexEcdh`'s from 44.2 KB to
+8.6 KB. A value moved out of a variable that is dropped later (the move
+zeroes it, and the drop reads the zeroes) still keeps its own space.
 
 The ELF writer emits a
 PIE executable with its own `_start`, imports through the GOT (`BIND_NOW`,

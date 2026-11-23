@@ -41,6 +41,9 @@ fn register(ref t.Suite s) {
     ref s.add("TestSlotsShareDisjoint");
     ref s.add("TestSlotsLoops");
     ref s.add("TestSlotsKeepOwn");
+    ref s.add("TestSlotsPadding");
+    ref s.add("TestSlotsCopies");
+    ref s.add("TestSpillSlotsShare");
     ref s.add("TestHello");
     ref s.add("TestFib");
     ref s.add("TestLoopPhis");
@@ -178,6 +181,9 @@ fn run(str name, ref t.T tt) : bool {
         "TestSlotsShareDisjoint" => be_slots.TestSlotsShareDisjoint(ref tt),
         "TestSlotsLoops" => be_slots.TestSlotsLoops(ref tt),
         "TestSlotsKeepOwn" => be_slots.TestSlotsKeepOwn(ref tt),
+        "TestSlotsPadding" => be_slots.TestSlotsPadding(ref tt),
+        "TestSlotsCopies" => be_slots.TestSlotsCopies(ref tt),
+        "TestSpillSlotsShare" => be_slots.TestSpillSlotsShare(ref tt),
         "TestRandomPrograms" => be_fuzz.TestRandomPrograms(ref tt),
         "TestBenchSieve" => be_bench.TestBenchSieve(ref tt),
         "TestBenchNbody" => be_bench.TestBenchNbody(ref tt),
