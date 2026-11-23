@@ -1421,7 +1421,7 @@ all zero before the first `spawn` or `await`:
 | `fibersPooled` | fibers waiting for a task: the shared pool's, with their stacks or (past 1024) without, and those each worker keeps |
 | `stacksWarm` | fibers whose stack has been started and not given back whole since (a trimmed stack still counts: it keeps its top pages) |
 | `stackBytesReserved` | address space reserved for stacks: on Linux and macOS the slabs of 64 stacks of 1 MiB they are cut from (kept), on Windows 1 MiB per OS fiber |
-| `stackBytesCommitted` | what the stacks hold, as measured when each was last trimmed: the pages resident on Linux and macOS (`mincore`), the pages committed on Windows (`VirtualQuery`; a trim discards pages there but leaves them committed); 16 KiB (64 KiB on Windows) for a stack started since and not measured yet |
+| `stackBytesCommitted` | what the stacks hold in memory, as measured when each was last trimmed: their resident pages (`mincore` on Linux and macOS, `QueryWorkingSetEx` on Windows); 16 KiB (64 KiB on Windows) for a stack started since and not measured yet. On Windows a stack's commit charge (private bytes) is not lowered by a trim: a stack stays committed down to the deepest it has gone |
 | `stackBytesTrimmed` | stack pages given back so far, in bytes (below) |
 | `stackHighest` | the deepest any stack has been seen to go, in bytes |
 | `stackDepths` | how many fibers' stacks have been seen to go how deep, in 7 buckets: up to 16, 32, 64, 128, 256 and 512 KiB, and 1 MiB |
@@ -1433,7 +1433,8 @@ pooled, or parked on the same wait, through two of its looks, and gives
 back their stack pages below where each stopped, less 16 KiB
 (`madvise(MADV_DONTNEED)` on Linux and macOS; on Windows
 `DiscardVirtualMemory`, which leaves the guard page and the commit as
-they are). Nothing below that point is in use while the fiber is
+they are, so the working set drops there but private bytes do not).
+`stackBytesTrimmed` counts the pages that were resident when given back. Nothing below that point is in use while the fiber is
 stopped, and a fiber is never switched to while its stack is being
 trimmed. So a parked connection keeps only the frames it waits in, a
 pool that is in use is not touched, and an idle one is trimmed about a

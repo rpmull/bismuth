@@ -12,6 +12,7 @@
 @link("kernel32") extern c fn DeleteFiber(*u8 fiber);
 @link("kernel32") @cname("VirtualQuery") extern c fn rtVirtualQuery(*u8 addr, *u8 info, u64 len) : u64;
 @link("kernel32") @cname("DiscardVirtualMemory") extern c fn rtDiscardVirtualMemory(*u8 addr, u64 size) : u32;
+@link("kernel32") @cname("K32QueryWorkingSetEx") extern c fn rtQueryWorkingSetEx(*u8 process, *u8 info, u32 size) : i32;
 @link("kernel32") extern c fn CreateIoCompletionPort(*u8 file, *u8 port, u64 key, u32 threads) : *u8;
 @link("kernel32") extern c fn GetQueuedCompletionStatusEx(*u8 port, *u8 entries, u32 count, *u32 removed, u32 ms, i32 alertable) : i32;
 @link("kernel32") extern c fn PostQueuedCompletionStatus(*u8 port, u32 bytes, u64 key, *u8 ov) : i32;
@@ -85,7 +86,7 @@ fn ctxFiberInit(*Fiber f) {}
 
 // RT_STACK_WARM is what rtStackBytesCommitted counts for a stack started
 // and not measured yet: what CreateFiberEx commits at first (more as the
-// stack grows); fibersTrim measures it with VirtualQuery.
+// stack grows); fibersTrim measures it (ctxFiberTrim).
 const RT_STACK_WARM = 65536;
 
 // ctxStacksReserved is the address space the OS fibers reserve for their
@@ -121,32 +122,86 @@ fn ctxNoteSp(*Fiber f) unsafe {
 }
 
 // ctxFiberTrim gives back the pages of f's stack below where it switched
-// out, less RT_TRIM_MARGIN, and measures the stack. A Windows stack is
-// committed from its top down as it grows, with a guard page below that
-// the system moves, and never shrinks: the committed span (VirtualQuery
-// of the region around sp) is how deep the stack has ever gone and what
-// it holds of the commit charge. The pages are discarded
-// (DiscardVirtualMemory: out of the working set, contents dropped) but
-// stay committed, so the guard page and the stack's limits stay as the
-// system keeps them. Called with f's trimming set while f is parked or
-// pooled (fibersTrim, which says why it is safe).
+// out, less RT_TRIM_MARGIN, and measures the stack. A Windows stack is a
+// reservation committed from its top down as it grows, with a guard page
+// below the committed part that the system moves down, and it never
+// shrinks. VirtualQuery describes a run of like pages from the page that
+// holds the address asked about upward, so asked about sp it gives the
+// stack's top (where the run ends), and the committed part's bottom is
+// found going up from the reservation's start: past the part only
+// reserved and the guard page, the first committed read-write run.
+// QueryWorkingSetEx then says which pages of that part are resident: the
+// deepest is how deep the stack has gone since its last trim, and the
+// rest what it holds, as mincore does on Linux and macOS. The pages below
+// the cut are discarded (DiscardVirtualMemory: out of the working set,
+// contents dropped) but stay committed, so the guard page and the
+// stack's limits stay as the system keeps them; the commit charge is not
+// lowered. Called with f's trimming set while f is parked or pooled
+// (fibersTrim, which says why it is safe).
 fn ctxFiberTrim(*Fiber f) unsafe {
     if mem.isNull(f[0].ctx) || mem.isNull(f[0].sp) { return; }
     // MEMORY_BASIC_INFORMATION: BaseAddress, AllocationBase,
-    // AllocationProtect (and PartitionId), RegionSize, State, Protect, Type
+    // AllocationProtect (and PartitionId), RegionSize, State and Protect,
+    // Type
     var [6]int mbi;
-    if rtVirtualQuery(f[0].sp, mem.cast<u8>(mem.addr(mbi)), 48) == 0 { return; }
-    let state = mbi[4] & 0xFFFFFFFF;
-    let protect = (mbi[4] >> 32) & 0xFFFFFFFF;
-    // MEM_COMMIT, PAGE_READWRITE
-    if state != 4096 || protect != 4 { return; }
-    let base = mbi[0];
-    let top = base + mbi[3];
+    let info = mem.cast<u8>(mem.addr(mbi));
+    if rtVirtualQuery(f[0].sp, info, 48) == 0 || !winCommittedRw(mbi[4]) { return; }
+    let top = mbi[0] + mbi[3];
+    let alloc = mbi[1];
+    var bottom = -1;
+    var a = alloc;
+    var steps = 0;
+    while a < top && steps < 16 {
+        if rtVirtualQuery(bitsPtr(a), info, 48) == 0 || mbi[1] != alloc { break; }
+        if winCommittedRw(mbi[4]) {
+            bottom = mbi[0];
+            break;
+        }
+        a = mbi[0] + mbi[3];
+        steps += 1;
+    }
+    let n = (top - bottom) / 4096;
+    if bottom < 0 || n <= 0 || n > 256 { return; }
     let cut = (core.bitcast<int>(f[0].sp) - RT_TRIM_MARGIN) & (0 - 4096);
+    // PSAPI_WORKING_SET_EX_INFORMATION: the page's address, then its
+    // attributes (bit 0: resident), for each page from the bottom up
+    var [512]int ws;
+    var i = 0;
+    while i < n {
+        ws[2 * i] = bottom + i * 4096;
+        ws[2 * i + 1] = 0;
+        i += 1;
+    }
+    if rtQueryWorkingSetEx(bitsPtr(-1), mem.cast<u8>(mem.addr(ws)), u32.wrap(n * 16)) == 0 {
+        // no figures for the pages: count the committed part as held, and
+        // what is discarded of it as given back
+        var gone = 0;
+        if cut > bottom && rtDiscardVirtualMemory(bitsPtr(bottom), u64.wrap(cut - bottom)) == 0 { gone = cut - bottom; }
+        fiberMeasured(f, top - bottom - gone, top - bottom, gone);
+        return;
+    }
+    var deepest = -1;
+    var resident = 0;
+    var below = 0;
+    i = 0;
+    while i < n {
+        if (ws[2 * i + 1] & 1) != 0 {
+            if deepest < 0 { deepest = i; }
+            resident += 1;
+            if bottom + i * 4096 < cut { below += 1; }
+        }
+        i += 1;
+    }
     var gone = 0;
-    if cut > base && rtDiscardVirtualMemory(core.bitcast<*u8>(base), u64.wrap(cut - base)) == 0 { gone = cut - base; }
-    fiberMeasured(f, top - base, top - base, gone);
+    if below > 0 && cut > bottom && rtDiscardVirtualMemory(bitsPtr(bottom), u64.wrap(cut - bottom)) == 0 { gone = below * 4096; }
+    let depth = deepest < 0 ? 0 : top - (bottom + deepest * 4096);
+    fiberMeasured(f, resident * 4096 - gone, depth, gone);
 }
+
+// winCommittedRw reports whether the State and Protect word of a
+// MEMORY_BASIC_INFORMATION is MEM_COMMIT and PAGE_READWRITE, with no
+// PAGE_GUARD.
+fn winCommittedRw(int stateProtect) : bool { (stateProtect & 0xFFFFFFFF) == 4096 && ((stateProtect >> 32) & 0xFFFFFFFF) == 4 }
 
 // ctxFiberCool deletes an idle fiber (and so its stack); it is created
 // again when next used. A fiber holds no heap of its own: its tasks

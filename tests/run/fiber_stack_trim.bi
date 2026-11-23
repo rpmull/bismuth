@@ -47,9 +47,9 @@ fn main() {
     for i in 0..TASKS { ref ps.push(spawn goDeepAndPark(stop)); }
     sleep(2500.ms);
     let b = os.schedStats();
-    // Linux and macOS measure what a stack still holds; on Windows the
-    // pages are discarded but stay committed, which is what it counts
-    let held = os.IS_WINDOWS || b.stackBytesCommitted <= b.stacksWarm * 64 * KB;
+    // what the stacks hold in memory (their resident pages, on Windows
+    // their working set: the commit charge is not lowered there)
+    let held = b.stackBytesCommitted <= b.stacksWarm * 64 * KB;
     let d = os.deepestStacks(3);
     let listed = d.len() == 3 && d[0].bytes >= 200 * KB && d[0].bytes >= d[2].bytes && d[0].spawnSite != 0;
     print("deep tasks parked: pages given back {b.stackBytesTrimmed - a.stackBytesTrimmed >= TASKS * 150 * KB}, what stacks hold {held}, deepest listed {listed}, in use {b.fibersInUse >= TASKS}");

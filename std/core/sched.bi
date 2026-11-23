@@ -950,7 +950,7 @@ fn rtStackBytesReserved() : int unsafe { ctxStacksReserved() }
 
 // rtStackBytesCommitted is the memory fibers' stacks hold, as measured
 // when each was last trimmed (fiberMeasured: the pages resident on Linux
-// and macOS, the pages committed on Windows), and RT_STACK_WARM for a
+// and macOS, the pages in the working set on Windows), and RT_STACK_WARM for a
 // stack started since and not measured yet.
 fn rtStackBytesCommitted() : int unsafe { core.atomicLoad(mem.addr(sched()[0].stackCommitted)) }
 
