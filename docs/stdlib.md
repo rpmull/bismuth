@@ -99,6 +99,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
+| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`. WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
@@ -250,6 +251,84 @@ custom widgets make them: `samples/editor_chrome.bi`).
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
 License, `std/ui/fonts/`).
+
+## webview
+
+`import std.webview;` shows a web page in the system's own web view, in a
+native window: the shell of a desktop app whose interface is a page (one
+its own HTTP server serves on loopback, say), as Tauri and wry make one.
+Nothing is linked at build time: WebKitGTK 4.1 and GTK 3 are loaded on
+Linux (`libwebkit2gtk-4.1.so.0`; Debian and Ubuntu's
+`libwebkit2gtk-4.1-0`), WebView2 on Windows (the installed Evergreen
+runtime, found in the registry and started through its
+`EmbeddedBrowserWebView.dll` as Microsoft's loader does, so no
+`WebView2Loader.dll` ships; `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` names a
+fixed-version runtime; a `WebView2Loader.dll` beside the program is the
+last resort), and WKWebView through the Objective-C runtime on macOS.
+`app()` reports `NoRuntime` where there is none, or no display.
+
+```bismuth
+let app = webview.app()?;
+let proxy = app.proxy();
+let server = spawn serveThePage(proxy);              // tasks keep running during run()
+let w = app.open({
+    title: "Sulfur", width: 1320, height: 860, minWidth: 640, minHeight: 420,
+    decorations: false, visible: false, background: webview.Color { r: 30, g: 30, b: 30 },
+    url: "http://127.0.0.1:47615/", initScript: bridgeJs,
+    allowNavigation: url => url.startsWith("http://127.0.0.1:47615/"),
+})?;
+app.run(e => match e {
+    Message(w, text) => match text {
+        "ready" => w.show(),
+        "drag" => w.startDrag(),
+        "minimize" => w.minimize(),
+        _ => w.eval("window.reply({json.encode(text)})"),
+    },
+    CloseRequested(w) => w.eval("window.dispatchEvent(new Event('app-close'))"),   // or w.destroy()
+    User(data) => print("from a task: {data}"),
+    _ => {},
+});
+```
+
+| Area | API |
+|---|---|
+| App | `app() : App ! WebviewError` (once per process; later calls return it), `open(Options) : Window ! WebviewError`, `run(fn(Event) handler)` (on the main thread, until `quit()` or the last window is destroyed), `quit()`, `proxy() : Proxy`, `windows() : List<Window>` |
+| Options | `title`, `width` `height` (the content's), `minWidth` `minHeight`, `resizable`, `decorations` (false: no title bar or border), `visible` (false: hidden until `show()`), `center`, `background : Color?` (`Color { r, g, b, a }`), `dataDir` (cookies, storage, caches), `url`, `html`, `initScript` (each new document, top frame, before its own scripts), `devtools`, `allowNavigation : fn(str) : bool` (the navigation filter) |
+| Events | `Message(Window, str)`, `CloseRequested(Window)`, `Moved(Window, x, y)`, `Resized(Window, width, height)`, `Focused(Window, bool)`, `Loaded(Window, url)`, `Destroyed(Window)`, `User(str)` |
+| Page | `navigate(url)`, `loadHtml(html)`, `eval(script)` (its result is dropped), `url()` |
+| Window | `setTitle`, `show`, `hide`, `isVisible`, `focus`, `minimize`, `isMinimized`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `startDrag` (a frameless window's own title bar), `destroy`, `isDestroyed` |
+| Geometry | `position() : (int, int)` (the outer frame's top-left), `size() : (int, int)` (the content's), `setPosition`, `setSize`, `setMinSize`, `geometry() : Geometry { x, y, width, height, maximized }` (where the window is when not maximized, to save), `setGeometry(g)` |
+| Threads | `Proxy.post(data)` delivers `User(data)` on the UI thread, in order, from any thread or task; `Proxy.quit()` |
+
+The page's side is `window.ipc.postMessage(text)` on every OS, defined by
+an initialization script before the page's own (over
+`window.webkit.messageHandlers.ipc` in WebKit and
+`window.chrome.webview.postMessage` in WebView2); each call is a
+`Message` event, and the host answers with `eval`. A window never closes
+by itself: the close button (or Alt+F4, or Cmd+Q) is `CloseRequested`,
+and the host calls `destroy()` when it agrees. Events come one at a time
+on the UI thread; one that a handler causes waits until it returns.
+`run()` blocks the main thread in the OS's event loop (gtk_main, a Win32
+message loop, `[NSApp run]`) while tasks run on the scheduler's worker
+threads; proxies wake it with `g_idle_add`, a posted window message, or
+`dispatch_async_f` on the main queue. Positions and sizes are logical
+pixels (96 DPI on Windows, points on macOS, GTK's on Linux); Wayland
+tells no window its position, so it is 0, 0 there. New windows the page
+asks for (`window.open`, `target=_blank`) are refused: the page asks the
+host to open the link instead. On Linux the navigation filter also sees
+iframes' navigations; elsewhere only the top frame's.
+
+Per OS: on Windows the main thread joins a single-threaded COM apartment,
+and a window without decorations keeps invisible resize borders on its
+sides and bottom (its top edge does not resize); the data folder defaults
+to `%LOCALAPPDATA%\<program>\WebView2`. On macOS a data folder needs
+macOS 14 (a `WKWebsiteDataStore` per folder, by an identifier made from
+its path; WebKit chooses where it lives), and the app gets a main menu
+with Quit and the Edit commands. The macOS backend type-checks but has not
+yet run on a Mac. `examples/webview` is a complete shell: a page served by
+`std.net.http` from a task, messages both ways, a proxy, the window
+commands, and a `--test` mode that exits by itself (under `xvfb-run` on
+Linux).
 
 ## gamepad
 
