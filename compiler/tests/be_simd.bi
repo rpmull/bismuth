@@ -12,6 +12,7 @@ import mir.interp;
 import mir.print;
 import mir.verify;
 import mir.scalarize;
+import mir.halve;
 import mir.parse;
 import mopt.opt;
 import mopt.combine;
@@ -514,4 +515,32 @@ fn TestSIMDCombineLanes(ref t.T tt) {
     opt.putFunc(ref c, 0, ref f);
     let e = verify.verifyModule(c.m);
     if e != "" { ref tt.errorf("invalid IR after combine: {e}"); }
+}
+
+// TestHalve: the I32X8 module halved (each value two I32X4s, for a
+// backend of 16-byte vector registers) is valid IR without I32X8s and computes the same (in the
+// interpreter).
+fn TestHalve(ref t.T tt) {
+    var w = intModuleOf(ir.I32X8);
+    scalarize.scalarizeWide(ref w);
+    let want = interp.interp(w, "main", [0, 0]);
+    var s = intModuleOf(ir.I32X8);
+    halve.halveModule(ref s);
+    let e = verify.verifyModule(s);
+    if e != "" {
+        ref tt.errorf("invalid IR after halve: {e}\n{print.moduleString(s)}");
+        return;
+    }
+    for f in s.funcs {
+        for b in f.blocks {
+            for v in f.bValues[b] {
+                if f.vType[v] == ir.I32X8 {
+                    ref tt.errorf("{f.name}: v{v} left: {ir.opName(f.vOp[v])} {ir.typeName(f.vType[v])}");
+                    return;
+                }
+            }
+        }
+    }
+    let got = interp.interp(s, "main", [0, 0]);
+    if got.err != "" || got.out != want.out { ref tt.errorf("got {h.quote(got.out)} {got.err}, want {h.quote(want.out)}"); }
 }

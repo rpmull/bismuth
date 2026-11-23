@@ -92,6 +92,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestScalarizeInt");
     ref s.add("TestSIMDInt8Ops");
     ref s.add("TestSIMDInt8OpsARM64");
+    ref s.add("TestHalve");
     ref s.add("TestSIMDCombineLanes");
     ref s.add("TestRIPAndRelocs");
     ref s.add("TestEncodings");
@@ -194,6 +195,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestScalarizeInt" => be_simd.TestScalarizeInt(ref tt),
         "TestSIMDInt8Ops" => be_simd.TestSIMDInt8Ops(ref tt),
         "TestSIMDInt8OpsARM64" => be_simd.TestSIMDInt8OpsARM64(ref tt),
+        "TestHalve" => be_simd.TestHalve(ref tt),
         "TestSIMDCombineLanes" => be_simd.TestSIMDCombineLanes(ref tt),
         "TestRIPAndRelocs" => x86_asm.TestRIPAndRelocs(ref tt),
         "TestEncodings" => arm64_asm.TestEncodings(ref tt),
