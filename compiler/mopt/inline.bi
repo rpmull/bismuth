@@ -574,6 +574,13 @@ fn inlineIntoCur(ref opt.Ctx c, ref ir.Func f) : bool {
     inlineInto(ref c, ref f, ref g, bud)
 }
 
+// inlineIntoCurWith is inlineIntoCur against g, a call graph the caller builds once for a run of
+// functions: a graph per function made a module with many devirtualized calls quadratic.
+fn inlineIntoCurWith(ref opt.Ctx c, ref ir.Func f, ref Graph g) : bool {
+    let bud = budget(c);
+    inlineInto(ref c, ref f, ref g, bud)
+}
+
 fn inlineInto(ref opt.Ctx c, ref ir.Func f, ref Graph g, view Budget bud) : bool {
     var changed = false;
     var depth = util.IntMap.new();
