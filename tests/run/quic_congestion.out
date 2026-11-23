@@ -21,8 +21,8 @@ queued 4000 bytes, room for 0 more, 56 of 60 dropped
 sendDatagramWait on a full queue: timed out
 after the rate went up: queued without dropping, still 56 dropped
 == the initial RTT
-default 333 ms: 1 Initial datagram in 650 ms
-initialRtt 20 ms: probes within 650 ms: true
+default 333 ms: 1 Initial datagram before the handshake timeout
+initialRtt 20 ms: probes before the handshake timeout: true
 == Rtt before the first sample, the read-only accessor, socket buffers
 server socket buffers granted: true, true
 client endpoint, the system's receive buffer: true, a send buffer: true

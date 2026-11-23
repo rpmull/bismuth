@@ -106,6 +106,11 @@ fn main() : void ! net.NetError {
     let p2 = ref two.push(payload(1, 0), tb);
     let p3 = ref two.push(payload(1, 0), tb);
     print("full {p1} {p2} {p3}");
+    // trySendBatch: without waiting, from a given datagram on
+    let sent = a.trySendBatch(two, 1)?;
+    let past = a.trySendBatch(two, 2)?;
+    await b.recvBatch(ref small, 5.s)?;
+    print("trySendBatch from 1: {sent} sent, from the end: {past}, received {small.len()}");
 
     // nothing waiting: a timeout; a close while a task waits ends it
     match await b.recvBatch(ref small, 50.ms) {
@@ -122,5 +127,9 @@ fn main() : void ! net.NetError {
     match await c.sendBatch(two) {
         Ok(k) => print("unexpected {k}"),
         Err(e) => print("closed send: {e}"),
+    }
+    match c.trySendBatch(two) {
+        Ok(k) => print("unexpected {k}"),
+        Err(e) => print("closed trySendBatch: {e}"),
     }
 }

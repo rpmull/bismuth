@@ -1750,6 +1750,22 @@ impl UdpSocket {
         at
     }
 
+    // trySendBatch is sendBatch from datagram `from` on without waiting,
+    // for code that cannot (std.net.quic sends under a lock): it sends
+    // as many as the socket's buffer takes and returns how many went, 0
+    // when the buffer is full.
+    fn trySendBatch(view self, view Datagrams b, int from = 0) : int ! NetError unsafe {
+        if from < 0 || from >= b.n { return 0; }
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        let k = dgSend(fd, b, from, self.b);
+        if k > 0 { return k; }
+        if errWouldBlock(sockErr()) { return 0; }
+        if boxFd(self.b) < 0 { return NetError.Closed; }
+        NetError.Io("sendmmsg failed (error {sockErr()})")
+    }
+
     // setBroadcast allows sending to broadcast addresses.
     fn setBroadcast(view self, bool on) : void ! NetError unsafe { boxSetOpt(self.b, SOL_SOCKET, SO_BROADCAST, on) }
 
