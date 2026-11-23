@@ -1,10 +1,12 @@
 // scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4, I32X8) into
 // one scalar per lane: the legalization of a backend without SIMD lowering
-// (arm64), and of I32X8 for the interpreter.
+// (arm64), and of I32X8 and VOp for the interpreter.
 // A vector load or store becomes one per lane at consecutive offsets, a
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
-// VSplat are their scalars and VExtract a copy of its lane. The result
-// computes exactly what the vector code did.
+// VSplat are their scalars and VExtract a copy of its lane. A VOp, whose
+// lanes may be 8 or 16 bits, becomes i32 arithmetic on the 32-bit words
+// that hold them (vopWords). The result computes exactly what the vector
+// code did.
 
 import util;
 import mir.ir;
@@ -21,8 +23,8 @@ fn scalarizeModule(ref ir.Module m) {
 
 fn hasVectors(view ir.Func f) : bool { hasVecOf(f, false) }
 
-// scalarizeWide scalarizes every function that has I32X8 values (the
-// interpreter keeps the 16-byte vectors).
+// scalarizeWide scalarizes every function that has I32X8 values or VOps
+// (the interpreter keeps the other 16-byte vectors).
 fn scalarizeWide(ref ir.Module m) {
     var i = 0;
     while i < m.funcs.len() {
@@ -31,12 +33,13 @@ fn scalarizeWide(ref ir.Module m) {
     }
 }
 
-// hasVecOf reports whether f has vector values (only I32X8 ones if wide).
+// hasVecOf reports whether f has vector values (only I32X8 ones and VOps
+// if wide).
 fn hasVecOf(view ir.Func f, bool wide) : bool {
     for b in f.blocks {
         for v in f.bValues[b] {
             let t = f.vType[v];
-            if ir.isVec(t) && (!wide || t == ir.I32X8) { return true; }
+            if ir.isVec(t) && (!wide || t == ir.I32X8 || f.vOp[v] == ir.OP_VOP) { return true; }
         }
     }
     false
@@ -123,6 +126,13 @@ fn scalarize(ref ir.Func f) {
             }
             if !ir.isVec(t) || op == ir.OP_PHI { continue; }
             ref dead.push(v);
+            if op == ir.OP_VOP {
+                var b = Bld { after: v, pos: f.vPos[v] };
+                let ws = vopWords(ref f, ref ls, ref b, v);
+                ls.start[v] = ls.vals.len();
+                for w in ws { ref ls.vals.push(w); }
+                continue;
+            }
             let et = ir.elemType(t);
             let n = ir.lanes(t);
             var lv = List<int>();
@@ -205,4 +215,256 @@ fn lanePtr(ref ir.Func f, ref int after, int p, int off, int pos) : int {
 fn place(ref ir.Func f, ref int after, int x) {
     ref f.insertAt(f.vBlock[after], f.index(after) + 1, x);
     after = x;
+}
+
+// ---------------------------------------------------------------- VOp
+
+// Bld places the scalar values a VOp becomes, in order after the VOp.
+struct Bld {
+    int after;
+    int pos;
+}
+
+fn put(ref ir.Func f, ref Bld b, int x) : int {
+    f.vPos[x] = b.pos;
+    place(ref f, ref b.after, x);
+    x
+}
+
+fn op2(ref ir.Func f, ref Bld b, int op, int x, int y) : int { put(ref f, ref b, ref f.newValue2(op, ir.I32, x, y)) }
+
+fn k32(ref ir.Func f, int x) : int { ref f.constIntValue(ir.I32, x) }
+
+// cmpSel is x if the i32s cx and cy compare by pred, else y.
+fn cmpSel(ref ir.Func f, ref Bld b, int pred, int cx, int cy, int x, int y) : int {
+    let c = ref f.newValue2(ir.OP_ICMP, ir.I1, cx, cy);
+    f.vAuxInt[c] = pred;
+    put(ref f, ref b, c);
+    put(ref f, ref b, ref f.newValue3(ir.OP_SELECT, ir.I32, c, x, y))
+}
+
+// laneGet is lane j (of w bits) of the 32-bit words ws, zero- or
+// sign-extended to an i32.
+fn laneGet(ref ir.Func f, ref Bld b, view List<int> ws, int w, int j, bool signed) : int {
+    let per = 32 / w;
+    let word = ws[j / per];
+    if w == 32 { return word; }
+    let s = (j % per) * w;
+    if signed {
+        if s + w == 32 { return op2(ref f, ref b, ir.OP_ASHR, word, k32(ref f, s)); }
+        let up = op2(ref f, ref b, ir.OP_SHL, word, k32(ref f, 32 - s - w));
+        return op2(ref f, ref b, ir.OP_ASHR, up, k32(ref f, 32 - w));
+    }
+    let x = if s == 0 { word } else { op2(ref f, ref b, ir.OP_LSHR, word, k32(ref f, s)) };
+    if s + w == 32 { return x; }
+    op2(ref f, ref b, ir.OP_AND, x, k32(ref f, (1 << w) - 1))
+}
+
+// lanesPut packs i32 lanes of w bits (their low w bits) into 32-bit words.
+fn lanesPut(ref ir.Func f, ref Bld b, view List<int> ls, int w) : List<int> {
+    var out = List<int>();
+    let per = 32 / w;
+    var i = 0;
+    while i < ls.len() {
+        if w == 32 {
+            ref out.push(ls[i]);
+            i += 1;
+            continue;
+        }
+        var word = -1;
+        var k = 0;
+        while k < per {
+            var x = ls[i + k];
+            let s = k * w;
+            if s + w < 32 { x = op2(ref f, ref b, ir.OP_AND, x, k32(ref f, (1 << w) - 1)); }
+            if s > 0 { x = op2(ref f, ref b, ir.OP_SHL, x, k32(ref f, s)); }
+            word = if word < 0 { x } else { op2(ref f, ref b, ir.OP_OR, word, x) };
+            k += 1;
+        }
+        ref out.push(word);
+        i += per;
+    }
+    out
+}
+
+// clampS is x clamped to lo..hi (signed).
+fn clampS(ref ir.Func f, ref Bld b, int x, int lo, int hi) : int {
+    let kl = k32(ref f, lo);
+    let kh = k32(ref f, hi);
+    let y = cmpSel(ref f, ref b, ir.PRED_SLT, x, kl, kl, x);
+    cmpSel(ref f, ref b, ir.PRED_SGT, y, kh, kh, y)
+}
+
+fn absS(ref ir.Func f, ref Bld b, int x) : int {
+    let z = k32(ref f, 0);
+    let n = op2(ref f, ref b, ir.OP_SUB, z, x);
+    cmpSel(ref f, ref b, ir.PRED_SLT, x, z, n, x)
+}
+
+// vopWords computes the 32-bit words of VOp v from its operands' words
+// (ls), 128 bits at a time.
+fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
+    let k = f.vAuxInt[v];
+    let t = f.vType[v];
+    let x = f.vArgs[v][0];
+    var aw = List<int>();
+    var i = 0;
+    while i < ir.lanes(f.vType[x]) {
+        ref aw.push(laneOf(ref f, ref ls, x, i));
+        i += 1;
+    }
+    if k == ir.VOP_GETLO || k == ir.VOP_GETHI {
+        let off = if k == ir.VOP_GETHI { 4 } else { 0 };
+        var out = List<int>();
+        for j in 0..4 { ref out.push(aw[off + j]); }
+        return out;
+    }
+    var bw = List<int>();
+    var amt = -1;
+    if ir.vopArgs(k) == 2 {
+        let y = f.vArgs[v][1];
+        if ir.vopShift(k) {
+            amt = put(ref f, ref b, ref f.newValue2(ir.OP_AND, f.vType[y], y, ref f.constIntValue(f.vType[y], 15)));
+        } else {
+            i = 0;
+            while i < ir.lanes(f.vType[y]) {
+                ref bw.push(laneOf(ref f, ref ls, y, i));
+                i += 1;
+            }
+        }
+    }
+    if k == ir.VOP_JOIN {
+        var out = aw.clone();
+        for w in bw { ref out.push(w); }
+        return out;
+    }
+    if k == ir.VOP_SETLO || k == ir.VOP_SETHI {
+        var out = aw.clone();
+        let off = if k == ir.VOP_SETHI { 4 } else { 0 };
+        for j in 0..4 { out[off + j] = bw[j]; }
+        return out;
+    }
+    var out = List<int>();
+    var h = 0;
+    while 4 * h < ir.lanes(t) {
+        var a = List<int>();
+        var c = List<int>();
+        for j in 0..4 {
+            ref a.push(aw[4 * h + j]);
+            if bw.len() > 0 { ref c.push(bw[4 * h + j]); }
+        }
+        for w in vopBlock(ref f, ref b, k, a, c, amt) { ref out.push(w); }
+        h += 1;
+    }
+    out
+}
+
+// vopBlock computes 128 bits (four words) of VOp kind k from four words
+// of each operand (a, and c unless the op is unary or a shift by amt).
+fn vopBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c, int amt) : List<int> {
+    if k == ir.VOP_MADD16 {
+        var out = List<int>();
+        for j in 0..4 {
+            let p0 = op2(ref f, ref b, ir.OP_MUL, laneGet(ref f, ref b, a, 16, 2 * j, true), laneGet(ref f, ref b, c, 16, 2 * j, true));
+            let p1 = op2(ref f, ref b, ir.OP_MUL, laneGet(ref f, ref b, a, 16, 2 * j + 1, true), laneGet(ref f, ref b, c, 16, 2 * j + 1, true));
+            ref out.push(op2(ref f, ref b, ir.OP_ADD, p0, p1));
+        }
+        return out;
+    }
+    if k == ir.VOP_SADU8 {
+        var out = List<int>();
+        for g in 0..2 {
+            var sum = -1;
+            for j in 0..8 {
+                let d = op2(ref f, ref b, ir.OP_SUB, laneGet(ref f, ref b, a, 8, 8 * g + j, false), laneGet(ref f, ref b, c, 8, 8 * g + j, false));
+                let ad = absS(ref f, ref b, d);
+                sum = if sum < 0 { ad } else { op2(ref f, ref b, ir.OP_ADD, sum, ad) };
+            }
+            ref out.push(sum);
+            ref out.push(k32(ref f, 0));
+        }
+        return out;
+    }
+    if k == ir.VOP_PACKS32 || k == ir.VOP_PACKU16 {
+        // a's lanes, then c's, narrowed with saturation
+        let w = if k == ir.VOP_PACKS32 { 32 } else { 16 };
+        let n = 128 / w;
+        var ls = List<int>();
+        for src in 0..2 {
+            for j in 0..n {
+                let x = laneGet(ref f, ref b, if src == 0 { a } else { c }, w, j, true);
+                ref ls.push(if w == 32 { clampS(ref f, ref b, x, -32768, 32767) } else { clampS(ref f, ref b, x, 0, 255) });
+            }
+        }
+        return lanesPut(ref f, ref b, ls, w / 2);
+    }
+    if k >= ir.VOP_ZIPLO8 && k <= ir.VOP_ZIPHI16 {
+        let w = if k <= ir.VOP_ZIPHI8 { 8 } else { 16 };
+        let n = 128 / w;
+        let off = if k == ir.VOP_ZIPHI8 || k == ir.VOP_ZIPHI16 { n / 2 } else { 0 };
+        var ls = List<int>();
+        for j in 0..n {
+            ref ls.push(laneGet(ref f, ref b, if j % 2 == 0 { a } else { c }, w, off + j / 2, false));
+        }
+        return lanesPut(ref f, ref b, ls, w);
+    }
+    // lane-wise ops: the lane width, signedness and the op on i32 lanes
+    var w = 32;
+    if k == ir.VOP_ADD8 || k == ir.VOP_SUB8 || k == ir.VOP_ADDSATU8 || k == ir.VOP_SUBSATU8 || k == ir.VOP_MINU8 || k == ir.VOP_MAXU8 || k == ir.VOP_EQ8 || k == ir.VOP_GTU8 {
+        w = 8;
+    } else if k == ir.VOP_ADD16 || k == ir.VOP_SUB16 || k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MUL16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_EQ16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || ir.vopShift(k) {
+        w = 16;
+    }
+    let signed = k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || k == ir.VOP_SRA16;
+    let n = 128 / w;
+    var ls = List<int>();
+    for j in 0..n {
+        let x = laneGet(ref f, ref b, a, w, j, signed);
+        if k == ir.VOP_ABS16 || k == ir.VOP_ABS32 {
+            ref ls.push(absS(ref f, ref b, x));
+            continue;
+        }
+        if k == ir.VOP_SHL16 || k == ir.VOP_SHR16 || k == ir.VOP_SRA16 {
+            let sop = if k == ir.VOP_SHL16 { ir.OP_SHL } else if k == ir.VOP_SHR16 { ir.OP_LSHR } else { ir.OP_ASHR };
+            ref ls.push(put(ref f, ref b, ref f.newValue2(sop, ir.I32, x, amt)));
+            continue;
+        }
+        let y = laneGet(ref f, ref b, c, w, j, signed);
+        var r = -1;
+        if k == ir.VOP_ADD8 || k == ir.VOP_ADD16 {
+            r = op2(ref f, ref b, ir.OP_ADD, x, y);
+        } else if k == ir.VOP_SUB8 || k == ir.VOP_SUB16 {
+            r = op2(ref f, ref b, ir.OP_SUB, x, y);
+        } else if k == ir.VOP_ADDSATU8 {
+            r = clampS(ref f, ref b, op2(ref f, ref b, ir.OP_ADD, x, y), 0, 255);
+        } else if k == ir.VOP_SUBSATU8 {
+            r = clampS(ref f, ref b, op2(ref f, ref b, ir.OP_SUB, x, y), 0, 255);
+        } else if k == ir.VOP_ADDSATS16 {
+            r = clampS(ref f, ref b, op2(ref f, ref b, ir.OP_ADD, x, y), -32768, 32767);
+        } else if k == ir.VOP_SUBSATS16 {
+            r = clampS(ref f, ref b, op2(ref f, ref b, ir.OP_SUB, x, y), -32768, 32767);
+        } else if k == ir.VOP_MUL16 || k == ir.VOP_MUL32 {
+            r = op2(ref f, ref b, ir.OP_MUL, x, y);
+        } else if k == ir.VOP_MULHIS16 {
+            r = op2(ref f, ref b, ir.OP_ASHR, op2(ref f, ref b, ir.OP_MUL, x, y), k32(ref f, 16));
+        } else if k == ir.VOP_MINU8 || k == ir.VOP_MINS16 || k == ir.VOP_MINS32 {
+            r = cmpSel(ref f, ref b, ir.PRED_SLT, x, y, x, y);
+        } else if k == ir.VOP_MAXU8 || k == ir.VOP_MAXS16 || k == ir.VOP_MAXS32 {
+            r = cmpSel(ref f, ref b, ir.PRED_SGT, x, y, x, y);
+        } else if k == ir.VOP_MINU32 {
+            r = cmpSel(ref f, ref b, ir.PRED_ULT, x, y, x, y);
+        } else if k == ir.VOP_MAXU32 {
+            r = cmpSel(ref f, ref b, ir.PRED_UGT, x, y, x, y);
+        } else if k == ir.VOP_EQ8 || k == ir.VOP_EQ16 || k == ir.VOP_EQ32 {
+            r = cmpSel(ref f, ref b, ir.PRED_EQ, x, y, k32(ref f, -1), k32(ref f, 0));
+        } else if k == ir.VOP_GTU8 || k == ir.VOP_GTS16 || k == ir.VOP_GTS32 {
+            r = cmpSel(ref f, ref b, ir.PRED_SGT, x, y, k32(ref f, -1), k32(ref f, 0));
+        } else if k == ir.VOP_GTU32 {
+            r = cmpSel(ref f, ref b, ir.PRED_UGT, x, y, k32(ref f, -1), k32(ref f, 0));
+        } else {
+            panic("scalarize: {f.name}: VOp {ir.vopName(k)}");
+        }
+        ref ls.push(r);
+    }
+    lanesPut(ref f, ref b, ls, w)
 }

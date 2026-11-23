@@ -284,6 +284,26 @@ fn checkVec(view ir.Func f, int v) : str {
         if e != "" { return e; }
         return argT(f, v, 1, t);
     }
+    if op == ir.OP_VOP {
+        let k = f.vAuxInt[v];
+        let n = ir.vopArgs(k);
+        let e = nArgs(f, v, n);
+        if e != "" { return e; }
+        var i = 0;
+        while i < n {
+            let want = ir.vopTypes(k, t, i);
+            if want == ir.VOID { return "{name} {ir.vopName(k)} of {ir.typeName(t)}"; }
+            let at = f.vType[f.vArgs[v][i]];
+            if want == ir.I64 {
+                if !ir.isInt(at) { return "{name} {ir.vopName(k)} by {ir.typeName(at)}"; }
+            } else {
+                let e2 = argT(f, v, i, want);
+                if e2 != "" { return e2; }
+            }
+            i += 1;
+        }
+        return "";
+    }
     if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR {
         var e = nArgs(f, v, 2);
         if e != "" { return e; }

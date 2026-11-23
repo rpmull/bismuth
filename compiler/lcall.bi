@@ -1765,7 +1765,9 @@ fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     scal(v)
 }
 
-// simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic).
+// simdOp lowers the core.simd* intrinsics (ccall.simdIntrinsic): the
+// lane-wise ops and shuffles of 32-bit lanes to the IR's own ops, the
+// rest to a VOp (ccall.simdVop), a cast to nothing.
 fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     if b == "core.simdNative" { return scal(i1const(ref L, L.simd)); }
     if b == "core.simdLoad" {
@@ -1779,11 +1781,28 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         return none();
     }
     let x = simdVal(ref L, call, 0);
+    // a cast keeps the bits: the vector goes to a struct of the new type
+    if b == "core.simdCast" { return simdOut(ref L, call, x); }
     let vt = L.m.funcs[L.fs.fi].vType[x];
-    if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" {
+    let k = ccall.simdVop(b.sub(5, b.len()));
+    if k > 0 {
+        var as = List<int>();
+        ref as.push(x);
+        if ir.vopShift(k) {
+            ref as.push(fa(ref L, call, 1));
+        } else if ir.vopArgs(k) == 2 {
+            ref as.push(simdVal(ref L, call, 1));
+        }
+        let rt = if k == ir.VOP_GETLO || k == ir.VOP_GETHI { ir.I32X4 } else if k == ir.VOP_JOIN { ir.I32X8 } else { vt };
+        let r = ref L.emit(ir.OP_VOP, rt, as);
+        ref L.setAux(r, k);
+        return simdOut(ref L, call, r);
+    }
+    if b == "core.simdShl" || b == "core.simdShr" || b == "core.simdRotl" || b == "core.simdSra" {
         let n = fa(ref L, call, 1);
         if b == "core.simdShl" { return simdOut(ref L, call, ref L.emit2(ir.OP_SHL, vt, x, n)); }
         if b == "core.simdShr" { return simdOut(ref L, call, ref L.emit2(ir.OP_LSHR, vt, x, n)); }
+        if b == "core.simdSra" { return simdOut(ref L, call, ref L.emit2(ir.OP_ASHR, vt, x, n)); }
         // rotl: (x << n) | (x >> (32 - n)), the amounts taken mod 32
         let hi = ref L.emit2(ir.OP_SHL, vt, x, n);
         let k32 = ref L.i64(32);

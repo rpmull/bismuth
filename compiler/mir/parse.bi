@@ -798,12 +798,12 @@ fn parseValueRest(view Parser p, ref ir.Module m, ref ir.Func f, ref Lex l, ref 
         v.pos = parsePos(ref m, l.s.sub(l.i + k + 3, l.s.len()));
         l.s = l.s.sub(0, l.i + k);
     }
-    if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_ICMP || op == ir.OP_FCMP || op == ir.OP_ALLOCA || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID {
+    if op == ir.OP_CONST || op == ir.OP_PARAM || op == ir.OP_ICMP || op == ir.OP_FCMP || op == ir.OP_ALLOCA || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID || op == ir.OP_VOP {
         ref l.expect(p, 91);
         let w = ref l.word();
         if op == ir.OP_CONST {
             if ir.isFloat(v.t) { v.auxFloat = parseFloatText(w); } else { v.auxInt = mustInt(p, w); }
-        } else if op == ir.OP_PARAM || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID {
+        } else if op == ir.OP_PARAM || op == ir.OP_VEXTRACT || op == ir.OP_VSHUFFLE || op == ir.OP_CPUID || op == ir.OP_VOP {
             v.auxInt = mustInt(p, w);
         } else if op == ir.OP_ICMP || op == ir.OP_FCMP {
             let pr = ir.predByName(w);

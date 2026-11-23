@@ -193,7 +193,7 @@ fn constOfBits(ref ir.Func f, int t, int x) : int {
 
 // isPure reports whether op computes its result only from its operands.
 fn isPure(int o) : bool {
-    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VSHUFFLE)
+    (o >= ir.OP_CONST && o <= ir.OP_SELECT) || o == ir.OP_PTRADD || o == ir.OP_COPY || o == ir.OP_UMULH || (o >= ir.OP_VBUILD && o <= ir.OP_VSHUFFLE) || o == ir.OP_VOP
 }
 
 // canTrap reports whether a pure op can be undefined for some operands.

@@ -2034,6 +2034,8 @@ fn isCoreIntrinsic(view str name) : bool {
         "simdHi64" => true,
         "simdLo128" => true,
         "simdHi128" => true,
+        "simdCast" => true,
+        "simdSra" => true,
         "cpuid" => true,
         "xgetbv" => true,
         "bitcast" => true,
@@ -2045,8 +2047,23 @@ fn isCoreIntrinsic(view str name) : bool {
         "includeStr" => true,
         "serialize" => true,
         "deserialize" => true,
-        _ => false,
+        _ => simdVop(name) > 0,
     }
+}
+
+// simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
+// the index of its kind (ir.VOP_*: lcall.simdOp).
+fn simdVopNames() : List<str> {
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin"]
+}
+
+// simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
+fn simdVop(view str name) : int {
+    if !name.startsWith("simd") { return 0; }
+    for i, n in simdVopNames() {
+        if i > 0 && n == name { return i; }
+    }
+    0
 }
 
 fn typeArg(ref checker.Checker c, int call, int i) : int {
@@ -2126,6 +2143,22 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 //                                             in each 128-bit half
 //   core.simdLo128/Hi128(T a, T b) : T        eight lanes: (a0..a3 b0..b3),
 //                                             (a4..a7 b4..b7)
+//   core.simdCast<U>(T a) : U                 the same bits as another SIMD
+//                                             struct of as many lanes
+//   core.simdSra(T a, int n) : T              arithmetic shift right (mod 32)
+//
+// and the VOps (simdVopNames; ir.VOP_* has their semantics), which read
+// the 16 or 32 bytes as lanes of 8, 16 or 32 bits whatever T's fields:
+//   core.simdAdd8/Add16/Sub8/Sub16/AddSatU8/SubSatU8/AddSatS16/SubSatS16/
+//     Mul16/MulHiS16/Mul32/Madd16/SadU8/MinU8/MaxU8/MinS16/MaxS16/MinS32/
+//     MaxS32/MinU32/MaxU32/Eq8/Eq16/Eq32/GtU8/GtS16/GtS32/GtU32/PackS32/
+//     PackU16/ZipLo8/ZipHi8/ZipLo16/ZipHi16(T a, T b) : T
+//   core.simdAbs16/Abs32(T a) : T
+//   core.simdShl16/Shr16/Sra16(T a, int n) : T   every 16-bit lane (mod 16)
+//   core.simdGetLo/GetHi<U>(T a) : U          a 128-bit half of eight lanes
+//                                             as a struct U of four
+//   core.simdSetLo/SetHi(T a, U h) : T        a with that half replaced
+//   core.simdJoin<T>(U lo, U hi) : T          eight lanes of two halves
 //   core.cpuid(u32 leaf, u32 sub, int r) : u32   register r (0..3: eax, ebx,
 //                                             ecx, edx) of cpuid; 0 off x86-64
 //   core.xgetbv(u32 n) : u32                  the low half of XCR n; 0 off x86-64
@@ -2133,6 +2166,68 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
     if name == "simdNative" {
         intrArgs(ref c, call, mod, name, 0);
         return types.K_BOOL;
+    }
+    if name == "simdCast" || name == "simdGetLo" || name == "simdGetHi" {
+        // a struct of four lanes for a half, of as many as a's for a cast
+        var t = typeArg(ref c, call, 0);
+        let nt = simdLanes(ref c, t);
+        if nt == 0 {
+            ref c.errf(call, "core.{name}<T>(x) needs a struct of four or eight u32 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 1) {
+            let x = callArg(c, call, 0);
+            let xt = cexpr.check(ref c, x, -1);
+            let n = simdLanes(ref c, xt);
+            if n == 0 {
+                ref c.errf(x, "core.{name} needs a struct of four or eight u32 fields, got {c.typeStr(xt)}");
+            } else if name == "simdCast" && nt != 0 && n != nt {
+                ref c.errf(x, "core.simdCast<{c.typeStr(t)}> needs a struct of {nt} u32 fields, got {c.typeStr(xt)}");
+            } else if name != "simdCast" && (n != 8 || (nt != 0 && nt != 4)) {
+                ref c.errf(x, "core.{name}<T>(x) takes x of eight u32 fields to T of four, got {c.typeStr(xt)} to {c.typeStr(t)}");
+            }
+        }
+        return t;
+    }
+    if name == "simdJoin" {
+        var t = typeArg(ref c, call, 0);
+        if simdLanes(ref c, t) != 8 {
+            ref c.errf(call, "core.simdJoin<T>(lo, hi) needs a struct of eight u32 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 2) {
+            for i in 0..2 {
+                let x = callArg(c, call, i);
+                let xt = cexpr.check(ref c, x, -1);
+                if simdLanes(ref c, xt) != 4 { ref c.errf(x, "core.simdJoin needs halves of four u32 fields, got {c.typeStr(xt)}"); }
+            }
+        }
+        return t;
+    }
+    if name == "simdSetLo" || name == "simdSetHi" {
+        if !intrArgs(ref c, call, mod, name, 2) { return types.K_VOID; }
+        let x = callArg(c, call, 0);
+        let t = cexpr.check(ref c, x, -1);
+        let h = callArg(c, call, 1);
+        let ht = cexpr.check(ref c, h, -1);
+        if simdLanes(ref c, t) != 8 {
+            ref c.errf(x, "core.{name} needs a struct of eight u32 fields, got {c.typeStr(t)}");
+            return types.K_VOID;
+        }
+        if simdLanes(ref c, ht) != 4 { ref c.errf(h, "core.{name} needs a half of four u32 fields, got {c.typeStr(ht)}"); }
+        return t;
+    }
+    if name == "simdAbs16" || name == "simdAbs32" {
+        if !intrArgs(ref c, call, mod, name, 1) { return types.K_VOID; }
+        let x = callArg(c, call, 0);
+        let t = cexpr.check(ref c, x, -1);
+        if simdLanes(ref c, t) == 0 {
+            ref c.errf(x, "core.{name} needs a struct of four or eight u32 fields, got {c.typeStr(t)}");
+            return types.K_VOID;
+        }
+        return t;
     }
     if name == "simdLoad" {
         intrNeedUnsafe(ref c, call, mod, name);
@@ -2167,7 +2262,7 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         if n != 8 && (name == "simdLo128" || name == "simdHi128") {
             ref c.errf(x, "core.{name} needs a struct of eight u32 fields, got {c.typeStr(t)}");
         }
-        if name == "simdShl" || name == "simdShr" || name == "simdRotl" {
+        if name == "simdShl" || name == "simdShr" || name == "simdRotl" || name == "simdSra" || name == "simdShl16" || name == "simdShr16" || name == "simdSra16" {
             intrIntArg(ref c, call, 1);
         } else {
             let y = callArg(c, call, 1);
