@@ -305,6 +305,7 @@ fn refMarked(view checker.Checker c, int call) : bool { c.tr.f[call] & 1 != 0 }
 
 fn checkCall(ref checker.Checker c, int call, int want) : int {
     let t = checkCall1(ref c, call, want);
+    divergingArgs(ref c, call);
     let fi = c.nInst[call];
     if fi >= 0 && c.tr.f[c.fiDecl[fi]] & ast.FN_ASYNC != 0 && !c.hasFlag(call, checker.NF_LAZYTASK) {
         if !c.hasFlag(call, NF_AWAITDIRECT) && !c.hasFlag(call, NF_ARGPOS) {
@@ -313,6 +314,26 @@ fn checkCall(ref checker.Checker c, int call, int want) : int {
     }
     detachCheck(ref c, call);
     t
+}
+
+// divergingArgs rejects an argument that always leaves the function (a
+// block that returns, a break, a panic): arguments are evaluated before
+// the call, so the call never happens. r.or({ return e; }) reads as a
+// fallback taken only on an error but would return every time.
+fn divergingArgs(ref checker.Checker c, int call) {
+    var i = 0;
+    while i < c.tr.count(call) {
+        let ax = callArg(c, call, i);
+        if c.tyOf(ax) == types.K_NEVER {
+            let fnx = c.tr.a[call];
+            if c.tr.kind[fnx] == ast.N_FIELD && c.tr.s[fnx] == "or" {
+                ref c.errf(ax, "this argument always leaves the function, and arguments are evaluated before the call, so .or would never be reached; to leave only on an error, match the result (Err(e) => \{ return ...; \}) or use ?");
+            } else {
+                ref c.errf(ax, "this argument always leaves the function, and arguments are evaluated before the call, so the call would never be made");
+            }
+        }
+        i += 1;
+    }
 }
 
 fn checkCall1(ref checker.Checker c, int call, int want) : int {
