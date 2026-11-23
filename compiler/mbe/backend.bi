@@ -20,6 +20,7 @@ import melf.objlink;
 import mpe.pe;
 import mpe.rsrc;
 import mmacho.macho;
+import mmacho.machobj;
 import mbe.mir;
 import mbe.isel;
 import mbe.regalloc;
@@ -55,8 +56,8 @@ struct Options {
     // dumpMIR collects each function's machine IR after allocation in
     // ModState.mirDump (Go's DumpMIR callback)
     bool dumpMIR;
-    // staticFiles are C objects and archives to link in (objlink), Linux
-    // only; a lazy one is linked only when it defines a needed symbol, as
+    // staticFiles are C objects and archives to link in (objlink on Linux,
+    // machobj on macOS); a lazy one is linked only when it defines a needed symbol, as
     // an archive member is
     List<str> staticFiles;
     List<bool> staticLazy;
@@ -463,9 +464,14 @@ fn linkStatic(ref elf.Program p, view Options opts, view ir.Module m) : str {
         return "";
     }
     let os = opts.os;
+    if os == "darwin" {
+        // Mach-O objects (machobj); their libc calls bind to libSystem
+        let me = machobj.link(ref p, ins);
+        if me != "" { return "link: {me}"; }
+        return "";
+    }
     if os != "" && os != "linux" {
-        let t = if os == "windows" { "Windows" } else { "macOS" };
-        return "static C libraries ({ins[0].name}) are linked into Linux executables only so far, not {t} ones";
+        return "static C libraries ({ins[0].name}) are linked into Linux and macOS executables only so far, not Windows ones";
     }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
