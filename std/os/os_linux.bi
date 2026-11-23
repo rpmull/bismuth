@@ -1,5 +1,8 @@
 // os on Linux: where environ is.
 
+// OS is the operating system the program was built for (see os.bi).
+const OS = "linux";
+
 @cname("dlsym") extern c fn c_dlsym(*u8 handle, *u8 name) : *u8;
 
 // environ is a data symbol: dlsym finds it where an extern declaration

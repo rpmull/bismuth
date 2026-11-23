@@ -48,8 +48,8 @@ part of the name is what the code uses, or `as` picks another
 
 | Namespace | Contents |
 |---|---|
-| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`) |
-| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
+| `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, ... })` `setKillOnClose` `activeProcesses` `terminate` `close`); `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
@@ -58,7 +58,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.sync` | coordination between tasks (Tokio's sync): `Oneshot<T>` (`send` once, `recv` `recvTimeout` `tryRecv` `close`), `Notify` (`notifyOne` `notifyAll` `wait` `waitTimeout`), `Semaphore` (`acquire(n)` `acquireTimeout` `tryAcquire` `release(n)` `with(f)` `available` `close`), `RwLock<T>` (`read(f)` `write(f)` `get` `set`, writers first), `Watch<T>` (`send` `update` `get` `watch() : Watcher<T>` with `changed` `changedTimeout` `get` `hasChanged`), `Broadcast<T>` (`send` `subscribe() : Subscriber<T>` with `recv` `recvTimeout` `tryRecv` `lagged`, `for v in sub`), `CancelToken` (`cancel` `isCancelled` `cancelled()` `cancelledTimeout` `child()`), `WaitGroup` (`add` `done` `wait`), `Barrier` (`wait`) |
 | `std.stream` | streams of values and bytes (tokio-util, futures-util): any iterator is a stream (`for`, `linq.fromIter`); `merge(sources) : Chan<T>`, `forward(it, sender)`, `buffered(it, n, f)` and `bufferUnordered(it, n, f)` (up to n calls of f at once, in tasks); codecs over a `net.Stream`: `lengthDelimited() : LengthCodec { prefixBytes, bigEndian, maxFrame }` with `read` `write` `frames(s)`, `lines(s, maxLen)`, `chunks(s, size)`; `chunkReader(it)` reads a stream of byte lists as bytes (`read` `readExact` `readLine` `readAll`) |
 | `std.io.poll` | readiness of any descriptor (mio): `readable(fd, timeout)` and `writable(fd, timeout)` (async; in a task through the scheduler's poller), `forget(fd)` before closing one, `setNonBlocking(fd)`, `wouldBlock()`, `waitHandle(h, timeout)` (Windows: events, processes and other waitable handles); `PollError` (`Timeout` `Cancelled` `Closed` `Failed`) |
-| `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `setExecutable`, `makeDir`, `makeDirAll`, `removeDir`, `removeAll`, `listDir`, `stat` and `lstat` (`FileInfo`: kind, size, mode, times, inode, device, links, uid, gid), `rename`, `realPath`, `symlink`, `readLink`, `setTimes`, `chmod`, `chown`, `syncDir`, `open(path, mode, perm) : File` (modes `read` `write` `append` `readWrite` `createNew`) with `read` `readAll` `write` `sync` `close`; wide (UTF-16) paths on Windows |
+| `std.io.fs` | `read(path) : List<u8> ! IoError`, `readText`, `write`, `append`, `writeBytes`, `exists`, `remove`, `setExecutable`, `makeDir`, `makeDirAll`, `removeDir`, `removeAll`, `listDir`, `stat` and `lstat` (`FileInfo`: kind, size, mode, times, inode, device, links, uid, gid), `rename`, `realPath`, `symlink`, `readLink`, `setTimes`, `chmod`, `chown`, `syncDir`, `open(path, mode, perm) : File` (modes `read` `write` `append` `readWrite` `createNew`) with `read` `readAll` `write` (text) `writeBytes` (a `List<u8>`) `writeSlice` (a `Slice<u8>`) `sync` `close`; wide (UTF-16) paths on Windows |
 | `std.io.stdin` | standard input: `readLine() : str?` (no line ending; null at the end of input), `prompt(question) : str?`, `lines()` (`for line in stdin.lines()`), `readAll() : str`; one shared buffer, so they mix without losing input |
 | `std.time` | `now() : Instant` (`elapsed`, `-`), `unixMillis()`, `sleep(d)`; calendar `Date`, `Time`, `DateTime`, wall-clock `Timestamp`, `Zone` (UTC, fixed offsets, IANA TZif files, POSIX TZ rules, `localZone()`), `ZonedDateTime`, RFC 3339 and `strftime`; see [below](#time) |
 | `std.cli` | command-line flags: `Command.new(name, about)` with `boolFlag` `intFlag` `floatFlag` `strFlag` `listFlag` `arg` `restArgs` `command`; `parse(args) : Matches ! CliError`, `parseOrExit`, `parseOs`, `help`, `usage`; see [below](#cli) |
@@ -67,7 +67,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.collision` | `Aabb2` `Aabb3` `Circle` `Sphere` `Capsule2` `Capsule3` `Segment2` `Segment3` `Triangle` `Plane` with `overlaps` `contains` `closestPoint`; `Ray2`/`Ray3.cast(shape, maxT) : Hit?`; `Segment2.intersect`, `closestPoints`; `pointInPolygon`, `sat(a, b) : Contact2?`, `closestPointOnPolygon`; `Grid<B>` and `AabbTree<B>` broadphases; see [below](#collision) |
 | `std.net` | Messages: `listen(addr, opts) : Server`, `connect(addr, opts) : Conn` (async), `Conn.send/recv/request` (async), `Server.messages<T>()`, `receive<T>`, `broadcast`, `accept`, `port`; `ListenOptions { proto, reliable, compress, maxClients, timeoutMs, ... }`. Byte streams: `tcpConnect(addr, timeout) : Stream`, `tcpListen(addr) : Listener` (`accept(timeout)`, `port`, `localAddr`, `close`), Unix domain sockets `unixConnect(path) : Stream` and `unixListen(path)`/`unixListenFresh(path) : Listener` (`@name`: Linux's abstract namespace), `Stream.read` `readExact` `readExactText` `readLine` `readAll` `readText` `write` `writeAll` `writeText` `writeRaw` `waitReadable` `setReadTimeout` `setWriteTimeout` `setTimeout` `setNoDelay` `setKeepAlive` `shutdown` `localAddr` `peerAddr` `isTls` `tlsVersion` `close`. Datagrams: `udpBind(addr) : UdpSocket` (`sendTo(bytes, Addr)`, `recvFrom(timeout) : Datagram`, `recvInto(ref buf, timeout) : Addr` (into a reused list: no allocation a datagram), `recvBatch(ref Datagrams, timeout) : int`, `sendBatch(Datagrams) : int`, `setBroadcast`, `port`); `Datagrams` (`new(count, size)` `len` `capacity` `size` `clear` `bytes(i)` `from(i)` `push(bytes, Addr)` `slot` `commit(n, Addr)` `ptr(i)` `setLen(i, n)`: reusable buffers, one system call a batch: see [Networking](#networking)). Socket options: `SockOptions { reuseAddr, reusePort, recvBuffer, sendBuffer, v6Only, noDelay, keepAlive, keepAliveParams, linger, device, bindAddr, ttl }` for `tcpListen(addr, backlog, opts)`, `tcpConnect(addr, timeout, opts)`, `udpBind(addr, opts)`; `KeepAlive { idle, interval, count }`; on open sockets `noDelay` `keepAlive` `setKeepAliveParams` `keepAliveParams` `setLinger` `linger` `setRecvBufferSize` `recvBufferSize` `setSendBufferSize` `sendBufferSize` `setTtl` `ttl` `reuseAddr` `reusePort` `v6Only` `bindDevice` `setRawOption` `rawOption` (see [Networking](#networking)). Names: `lookup(host) : List<str>`, `resolveAddr(addr) : Addr` (`ip` `port` `isV6` `str`, IPv6 as RFC 5952 text) |
 | `std.net.tls` (also `net.tls` after `import std.net;`) | TLS 1.3 and 1.2 written in Bismuth (no OpenSSL): `connect(addr, Options { verify, caFile, caDir, roots, systemRoots, verifier, serverName, alpn, certFile, keyFile, clientCert, minVersion, maxVersion, cipherSuites, groups, timeout }) : net.Stream` (async), `client(stream, host, opts)` (TLS on a connected stream); `serverConfig(certFile, keyFile)`, `serverConfigPem`, `ServerConfig.new(ServerOptions { certs, resolve, alpn, clientAuth, clientRoots, ... })` with `accept(stream)`, `update`, `setCertificate`; `CertifiedKey`, `Verifier` (`standard` `pinned` `custom` `none`), `info(stream)` (version, suite, ALPN, SNI, peer certificates), `keyUpdate(stream)`; see [TLS](#tls) |
-| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout` (0 for `maxBodyBytes`, `maxConnections` and the timeouts: no limit), `onPanic` `panicResponse`; `serve(addr, handler)`. `Request` (`path` (decoded) `rawPath` `header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)` `canUpgrade`), `Response` (`status` `reason` `body` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `gzipFor`), `Next` (`run`), `BodyReader` (`read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `isDone` `error` `contentLength`), `BodyWriter` (`write` `writeText` `flush` `finish`), `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
+| `std.net.http` (also `net.http` after `import std.net;`) | Client: `get(url) : Response ! HttpError`, `head`, `delete`, `post(url, body, contentType)`, `put`, `patch`, `postJson`, `getJson<T>`, `send(Request { method, url, headers, body, bodyReader, upload, timeout, connectTimeout, totalTimeout, maxRedirects, allowRedirect, maxResponseBytes, tlsOptions, proxy, target })`, `open(req)` (the body streamed: `resp.reader()`), `upgrade(req) : Upgraded` (101 and CONNECT); `Client.new()` (keep-alive) with the same methods; `producer(fn, length)` for uploads; http and https. Server: `Server.new()`, `route(method, pattern, handler)`, `get` `post` `put` `delete` `patch` `options` `any` `connect` `stream` (body read by the handler) `routeWith(method, pattern, RouteOptions, handler)` `websocket` `websocketWith` `static(prefix, dir)` `use(middleware)` `nest(prefix, server)` `fallback`, `handle`, `listen(addr)`, `serve(listener)`, `serveTls(listener, cfg)`, limits `maxBodyBytes` `maxHeaderBytes` `maxHeaders` `maxConnections` `idleTimeout` `readTimeout` (0 for `maxBodyBytes`, `maxConnections` and the timeouts: no limit), `onPanic` `panicResponse`; `serve(addr, handler)`. `Request` (`path` (decoded) `rawPath` `header` `param` `queryParam` `queryPairs` `queryAs<T>` `form` `formAs<T>` `readJson<T>` `bodyReader` `reader` `stream(head, fn)` `sse(fn)` `upgrade(head, fn)` `tunnel(fn)` `canUpgrade`), `Response` (`status` `reason` `body` `bodyReader` `fields` `header` `reader` `readJson<T>`; `Response.text/html/json/jsonOf/new/redirect`, `withHeader`, `withReader`, `gzipFor`), `statusText(code)`, `Next` (`run`), `BodyReader` (`ofText` `ofBytes` `ofFile` `ofStream`; `read` `chunk` `chunks` `readLine` `readAll` `readText` `saveTo` `discard` `close` `isDone` `error` `contentLength` `sendLength`), `BodyWriter` (`write` `writeText` `flush` `finish` `abort`), `bodyPipe(length, capacity) : (BodyWriter, BodyReader)`, `SseWriter` (`send(Event)` `data` `event` `comment`), `SseReader` (`next`, `for await`), `Event`, `pipe(a, b)`, `serveFile`, `serveDir`, `decodeForm<T>`, `FormError`, `Headers`, `Url` (`parseUrl`, `resolve`, `hostPort`, `target`), `urlEncode`, `urlDecode`, `parseQuery`, `formEncode`, `basicAuth`, `matchPath` |
 | `std.net.ws` | WebSocket (RFC 6455, permessage-deflate from RFC 7692): `connect(url, Options { protocols, headers, timeout, tlsOptions, proxy, maxMessage, maxFrame, fragmentSize, compress, compressLevel, onPong }) : Socket` (ws:// and wss://), `connectOn(stream, url, opts)` (the handshake over a stream already connected), `Socket.send(text)` `sendBinary(bytes)` `sendFragmented` `sendBinaryFragmented` `recv() : Message` `ping` `pong` `lastPong` `close(code, reason)` `protocol` `extensions` `isCompressed`; servers through `http.Server.websocket` / `websocketWith(pattern, ServerOptions { protocols, maxMessage, maxFrame, fragmentSize, compress })`, or `negotiate(req, opts)` and `accept(stream, handshake, opts)` in a handler of your own (`req.canUpgrade()`) |
 | `std.net.ssh` | SSH-2 client and server: `connect(addr, Config) : Client` (async) with `authPublicKey` `authPassword` `authKeyboardInteractive` `authAgent` `authNone`, `exec(cmd) : ExecOutput`, `openSession() : Channel` (`requestPty` `exec` `shell` `subsystem` `setEnv` `resize` `signal` `read` `readStderr` `readAny` `write` `eof` `wait` `close`), `openDirectTcpip`, `forwardLocal`, `requestRemoteForward` `acceptForwarded` `serveRemoteForward`; `ServerConfig` with `onPassword` `onPublicKey` `onKeyboardInteractive` `onSession` `onDirectTcpip` `onTcpipForward`, `serve(listener, cfg)`, `serveConn(stream, cfg)`; `PublicKey`, `PrivateKey` (OpenSSH and PEM files, passphrases), known_hosts and authorized_keys, `Agent`; see [below](#ssh) |
 | `std.net.ssh.sftp` | SFTP version 3: `open(client) : Sftp` with `read` `write` `openFile` `stat` `lstat` `setstat` `readDir` `mkdir` `rmdir` `remove` `rename` `posixRename` `realpath` `readlink` `symlink`, `File` (`read` `readAt` `write` `writeAt` `readAll` `stat` `close`), `Attrs`; `serve(channel, root, ServeOptions)` for servers; see [below](#sftp) |
@@ -997,7 +997,23 @@ written back verbatim. Any type can do the same by declaring
 `fn deserialize<R>(ref R r, ref T out) : bool`, which `encode` and
 `decode` then call instead of generated code (with any writer or reader,
 so the same methods serve `std.encoding.yaml`). `toValue(x)` and
-`fromValue<T>(v)` convert between typed values and `Value`.
+`fromValue<T>(v)` convert between typed values and `Value`. A `Value`
+that doesn't fit `T` gives a `JsonError.Mismatch` worded as Rust's
+`serde_json::from_value` words it, so an API ported from Rust answers its
+clients with the same text: ``missing field `name` ``, ``duplicate field
+`name` ``, ``unknown field `x` ``, ``unknown variant `Green` ``,
+``invalid type: string "3", expected i64`` (the value as serde shows it:
+`null`, ``boolean `true` ``, ``integer `5` ``, ``floating point `1.5` ``,
+a quoted string, `sequence` or `map`; what was expected as `a string`,
+`a boolean`, `i64`, `u8` and the other integer types by their range,
+`f64`, `u64`, `a character`, `a sequence`, `a map`, or `string or map`
+for an enum), ``invalid value: integer `300`, expected u8``, `invalid
+length 1, expected a tuple of size 2`. Its line and column are 0, as a
+`Value` has no text to point into, and `message()` is the text alone.
+Where serde names the struct (`expected struct User`) or lists the fields
+or variants it knows (`, expected one of ...`), this says `a map`, and
+stops after the name. `decode` keeps its own wording, with the position
+in the text.
 
 **Value.** Besides lookups and building, `v.equals(w)` compares as JSON
 means it (numbers by value, `1 == 1.0`; objects whatever their order),
@@ -1596,6 +1612,68 @@ function returns. Because lambdas capture by reference, these run their
 function before they return, inside the handler. Called outside a server
 (`app.handle(req)`), `stream` collects the body into the response.
 
+**Streamed bodies on hand-built messages.** A `Request` or `Response`
+carries a body that is read as it is sent in `bodyReader`
+(`resp.withReader(r)` sets it on a response), a `BodyReader` from any of:
+`BodyReader.ofFile(path)` (`! fs.IoError`; read a piece at a time, its
+length the file's size, closed at the end), `ofStream(stream, length)`
+(that many bytes of a `net.Stream`, or with -1 all of it), `ofText` and
+`ofBytes` (in memory), another message's body (`req.reader()` on a
+streamed route, `resp.reader()` after `http.open`), or `http.bodyPipe()`,
+whose `BodyWriter` a task writes while the reader is sent:
+
+```bismuth
+ref app.get("/archive", req => {
+    let (w, r) = http.bodyPipe();
+    let t = spawn writeArchive(w);       // writes w, then w.finish()
+    t.detach();                          // runs on after the handler returns
+    http.Response.new(200, "", "application/zip").withReader(r)
+});
+ref app.get("/raw/:name", req => match http.BodyReader.ofFile("files/{req.param("name") ?? ""}") {
+    Ok(r) => http.Response.new(200, "", "application/octet-stream").withReader(r),
+    Err(e) => http.Response.text(404, "no such file\n"),
+});
+ref app.get("/proxy", req => (await http.open({ url: "http://upstream/x" })).or(http.Response.text(502, "")));
+let iso = http.BodyReader.ofFile("big.iso").expect("big.iso");
+let put = await http.send({ method: "PUT", url: "http://host/big.iso", bodyReader: iso })?;
+```
+
+The server sends a handler's response body as it reads it: with
+`Content-Length` when the reader's `sendLength()` knows it (a file, bytes
+in memory, a pipe given a length, a body nothing has been read from yet
+that came with one; not a body decoded from gzip), or the response's own
+`Content-Length` field, else chunked (to the end of the connection for an
+HTTP/1.0 client). The first piece is read before the head goes out, so a
+body that fails at once is answered with 502; one that fails later ends
+the connection, so the client sees it cut short. HEAD and statuses
+without a body only close the reader. The client sends a request's
+`bodyReader` the same way (`Content-Length` or chunked; not again for a
+307 or 308, and dropped, closed, when a 301 to 303 turns the request into
+a GET). On a route that streams its body (`Server.stream`, `routeWith`),
+`req.bodyReader` is the body as it arrives, so passing the request on to
+`http.send`, or answering with `withReader(req.reader())`, streams it
+through. In process, `app.handle(req)` gives the handler a hand-built
+request's `bodyReader` through `req.reader()` and returns the response's
+unread, so one server can dispatch to another's handlers without either
+body being held whole. HTTP/3 (`std.net.http3`) sends and answers with
+`bodyReader` too.
+
+`bodyPipe(length = -1, capacity = 8)` joins a writer and a reader through
+a channel of `capacity` pieces (writes are buffered to 16 KiB pieces, and
+wait while the reader is that far behind). `finish()` ends the body; a
+writer that fails or is dropped without finishing (its last copy gone;
+`abort()` does it at once) cuts the body short, which the reader reports
+as `HttpError.Io`; once the reader is closed (a client gone away), the
+writer's next write fails with `HttpError.Io`. With a `length`, it is sent
+as `Content-Length` and the writer must write exactly that much. Run the
+writer in its own task, detached when the reader is returned from a
+handler (a task is otherwise cancelled with the scope that spawned it).
+
+`http.statusText(code)` is the reason phrase sent when a response has no
+`reason` of its own: the RFC 9110 phrases, with hyper's (Rust's http
+crate) for 413 `Payload Too Large`, and 422 `Unprocessable Entity` and 507
+`Insufficient Storage` among them.
+
 Routing: `use(mw)` adds middleware, `fn(Request, Next) : Response`, run in
 the order added around every request (404s and 405s too) once it is
 routed; it calls `next.run(req)` to go on, or answers itself (auth, rate
@@ -2142,7 +2220,13 @@ reading one pipe to its end while the child fills the other can wait
 forever, which is what `output` is for. `pollStdout(ms)` and
 `pollStderr(ms)` wait at most that many milliseconds (negative: no limit)
 for something to read and report whether there is, so one task can read
-with a timeout. `wait` closes stdin first; a write another task has in
+with a timeout. `closeStdout()` and `closeStderr()` close this side of
+that pipe without ending the child: its next write there fails (SIGPIPE,
+or EPIPE if it ignores that, on Linux and macOS; `ERROR_NO_DATA` on
+Windows), which ends most programs that only write output, as a pipe's
+reader going away does, and reads afterwards fail with `NotPiped`. A read
+another task has in flight finishes first (when the child next writes or
+ends), and the pipe closes as it returns. `wait` closes stdin first; a write another task has in
 flight is not cut short (stdin is closed when it ends), and writes after
 that fail with `NotPiped`. Starting a child that inherits stdout or stderr
 flushes this program's stdout, so their lines come out in order.

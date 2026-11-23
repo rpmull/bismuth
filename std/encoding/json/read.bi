@@ -25,6 +25,10 @@ struct Reader {
     priv bool sEsc;
     priv StrBuf sBuf;
     priv int strAt;      // where that string's opening quote is
+    // serde: type mismatches are worded as Rust's serde_json words them
+    // (fromValue), and reported without a line and column
+    priv bool serde;
+    priv int arrAt;      // serde: where the innermost array read with beginArray starts
 }
 
 fn isDigit(u8 c) : bool { c >= 48 && c <= 57 }
@@ -81,7 +85,7 @@ impl Reader {
     unsafe fn raw(*u8 p, int n) : Reader {
         Reader {
             p: p, n: n, i: 0, depth: 0, fresh: false, failed: false, mismatch: false,
-            errAt: 0, errMsg: "", sAt: 0, sLen: 0, sEsc: false, sBuf: StrBuf.new(), strAt: 0,
+            errAt: 0, errMsg: "", sAt: 0, sLen: 0, sEsc: false, sBuf: StrBuf.new(), strAt: 0, serde: false, arrAt: 0,
         }
     }
 
@@ -106,8 +110,14 @@ impl Reader {
         self.mismatch = true;
     }
 
+    // serdeWording makes type mismatches read as serde_json's (for
+    // fromValue): "invalid type: integer `5`, expected a string", "missing
+    // field `name`", reported with line and column 0.
+    fn serdeWording(ref self) { self.serde = true; }
+
     // error turns the recorded error into a JsonError with its line and column.
     fn error(view self) : JsonError unsafe {
+        if self.serde && self.mismatch { return JsonError.Mismatch(0, 0, self.errMsg); }
         var line = 1;
         var col = 1;
         var k = 0;
@@ -575,7 +585,11 @@ impl Reader {
         false
     }
 
-    priv fn expected(ref self, str what) : bool unsafe {
+    priv fn expected(ref self, str what) : bool unsafe { ref self.expectedAs(what, serdeName(what)) }
+
+    // expectedAs reports the value at the current byte as not what was
+    // wanted: what, or serdeWhat in serde's wording.
+    priv fn expectedAs(ref self, str what, str serdeWhat) : bool unsafe {
         ref self.skipWs();
         if self.i >= self.n {
             ref self.fail("unexpected end of input");
@@ -592,8 +606,41 @@ impl Reader {
             ref self.unexpected();
             return false;
         }
+        if self.serde {
+            let d = ref self.describe();
+            ref self.mismatched("invalid type: {d}, expected {serdeWhat}");
+            return false;
+        }
         ref self.mismatched("expected {what}, got {got}");
         false
+    }
+
+    // describe is the value at the current byte as serde_json's Unexpected
+    // shows it: null, boolean `true`, integer `5`, floating point `1.5`,
+    // string "text", sequence or map. It leaves the position as it was.
+    priv fn describe(ref self) : str unsafe {
+        ref self.skipWs();
+        if self.i >= self.n { return "end of input"; }
+        let at = self.i;
+        let c = self.p[at];
+        if c == 110 { return "null"; }
+        if c == 116 { return "boolean `true`"; }
+        if c == 102 { return "boolean `false`"; }
+        if c == 91 { return "sequence"; }
+        if c == 123 { return "map"; }
+        if c == 34 {
+            let was = self.failed;
+            let txt = ref self.takeStr();
+            self.i = at;
+            self.failed = was;
+            return "string {debugStr(txt)}";
+        }
+        let v = ref self.parseNumber();
+        self.i = at;
+        match v {
+            Int(x) => "integer `{x}`",
+            _ => "floating point `{stringify(v)}`",
+        }
     }
 
     fn readBool(ref self, ref bool out) : bool unsafe {
@@ -622,19 +669,27 @@ impl Reader {
     // exponent counts when its value is a whole number).
     fn readInt(ref self, ref int out, int lo, int hi) : bool unsafe {
         if self.failed { return false; }
-        if !ref self.atNumber() { return ref self.expected("an integer"); }
+        if !ref self.atNumber() { return ref self.expectedAs("an integer", intName(lo, hi)); }
         let at = self.i;
         let v = ref self.parseNumber();
         if self.failed { return false; }
         let x = v.int();
         if x == null {
             self.i = at;
-            ref self.mismatched("expected an integer, got {stringify(v)}");
+            if self.serde {
+                ref self.mismatched("invalid type: floating point `{stringify(v)}`, expected {intName(lo, hi)}");
+            } else {
+                ref self.mismatched("expected an integer, got {stringify(v)}");
+            }
             return false;
         }
         if x < lo || x > hi {
             self.i = at;
-            ref self.mismatched("{x} is out of range {lo}..={hi}");
+            if self.serde {
+                ref self.mismatched("invalid value: integer `{x}`, expected {intName(lo, hi)}");
+            } else {
+                ref self.mismatched("{x} is out of range {lo}..={hi}");
+            }
             return false;
         }
         out = x;
@@ -644,7 +699,7 @@ impl Reader {
     // readUint reads an integer in the range of u64.
     fn readUint(ref self, ref u64 out) : bool unsafe {
         if self.failed { return false; }
-        if !ref self.atNumber() { return ref self.expected("an integer"); }
+        if !ref self.atNumber() { return ref self.expectedAs("an integer", "u64"); }
         let at = self.i;
         var i = self.i;
         var u64 m = 0;
@@ -667,7 +722,13 @@ impl Reader {
         let x = v.int();
         if x == null || x < 0 {
             self.i = at;
-            ref self.mismatched("expected an integer in 0..={u64.max}, got {stringify(v)}");
+            if self.serde && x != null {
+                ref self.mismatched("invalid value: integer `{x}`, expected u64");
+            } else if self.serde {
+                ref self.mismatched("invalid type: floating point `{stringify(v)}`, expected u64");
+            } else {
+                ref self.mismatched("expected an integer in 0..={u64.max}, got {stringify(v)}");
+            }
             return false;
         }
         out = u64(x);
@@ -700,7 +761,11 @@ impl Reader {
         if !ref self.readStr(ref s) { return false; }
         if s.charCount() != 1 {
             self.i = at;
-            ref self.mismatched("expected a one-character string");
+            if self.serde {
+                ref self.mismatched("invalid value: string {debugStr(s)}, expected a character");
+            } else {
+                ref self.mismatched("expected a one-character string");
+            }
             return false;
         }
         for c in s.chars() { out = c; }
@@ -712,6 +777,7 @@ impl Reader {
         if self.failed { return false; }
         ref self.skipWs();
         if self.i >= self.n || self.p[self.i] != 91 { return ref self.expected("an array"); }
+        self.arrAt = self.i;
         if !ref self.enter() { return false; }
         self.fresh = true;
         true
@@ -749,9 +815,41 @@ impl Reader {
 
     // wrongLen reports an array of the wrong length for a tuple or a
     // fixed-size array.
-    fn wrongLen(ref self, int want) : bool {
+    fn wrongLen(ref self, int want) : bool unsafe {
+        if self.serde {
+            // as serde: too few is the count there is, too many the whole
+            // array's; just after a ']' the array ended short
+            let short = self.i > 0 && self.p[self.i - 1] == 93;
+            let k = ref self.countElems(self.arrAt);
+            if short {
+                ref self.mismatched("invalid length {k}, expected a tuple of size {want}");
+            } else {
+                ref self.mismatched("invalid length {k}, expected fewer elements in array");
+            }
+            return false;
+        }
         ref self.mismatched("expected an array of {want} elements");
         false
+    }
+
+    // countElems counts the elements of the array whose '[' is at at, and
+    // leaves the position where it was.
+    priv fn countElems(ref self, int at) : int unsafe {
+        let i0 = self.i;
+        let d0 = self.depth;
+        self.i = at + 1;
+        var k = 0;
+        loop {
+            ref self.skipWs();
+            if self.i >= self.n || self.p[self.i] == 93 { break; }
+            if !ref self.skipAny() { break; }
+            k += 1;
+            ref self.skipWs();
+            if self.i < self.n && self.p[self.i] == 44 { self.i += 1; }
+        }
+        self.i = i0;
+        self.depth = d0;
+        k
     }
 
     // beginObject consumes '{'; then nextKey() before each member.
@@ -857,12 +955,20 @@ impl Reader {
     }
 
     fn missing(ref self, view str field) : bool {
-        ref self.mismatched("missing field \"{field}\"");
+        if self.serde {
+            ref self.mismatched("missing field `{field}`");
+        } else {
+            ref self.mismatched("missing field \"{field}\"");
+        }
         false
     }
 
     fn duplicate(ref self, view str field) : bool {
-        ref self.mismatched("duplicate field \"{field}\"");
+        if self.serde {
+            ref self.mismatched("duplicate field `{field}`");
+        } else {
+            ref self.mismatched("duplicate field \"{field}\"");
+        }
         false
     }
 
@@ -870,7 +976,7 @@ impl Reader {
     fn readTag(ref self) : bool unsafe {
         if self.failed { return false; }
         ref self.skipWs();
-        if self.i >= self.n || self.p[self.i] != 34 { return ref self.expected("a string"); }
+        if self.i >= self.n || self.p[self.i] != 34 { return ref self.expectedAs("a string", "string or map"); }
         ref self.scanStr()
     }
 
@@ -966,7 +1072,11 @@ impl Reader {
     fn unknownField(ref self) : bool {
         let k = self.key();
         self.i = self.strAt;
-        ref self.mismatched("unknown field \"{k}\"");
+        if self.serde {
+            ref self.mismatched("unknown field `{k}`");
+        } else {
+            ref self.mismatched("unknown field \"{k}\"");
+        }
         false
     }
 
@@ -983,9 +1093,69 @@ impl Reader {
     fn badTag(ref self, view str enumName) : bool {
         let k = self.key();
         self.i = self.strAt;
-        ref self.mismatched("\"{k}\" is not a {enumName}");
+        if self.serde {
+            ref self.mismatched("unknown variant `{k}`");
+        } else {
+            ref self.mismatched("\"{k}\" is not a {enumName}");
+        }
         false
     }
+}
+
+// serdeName is serde's name for what a read wanted.
+fn serdeName(str what) : str {
+    match what {
+        "a bool" => "a boolean",
+        "an integer" => "i64",
+        "a number" => "f64",
+        "an array" => "a sequence",
+        "an object" => "a map",
+        _ => what,
+    }
+}
+
+// intName is the Rust name of the integer type whose range is lo..=hi,
+// as serde names what it expected.
+fn intName(int lo, int hi) : str {
+    if lo == -128 && hi == 127 { return "i8"; }
+    if lo == -32768 && hi == 32767 { return "i16"; }
+    if lo == -2147483648 && hi == 2147483647 { return "i32"; }
+    if lo == int.min && hi == int.max { return "i64"; }
+    if lo == 0 && hi == 255 { return "u8"; }
+    if lo == 0 && hi == 65535 { return "u16"; }
+    if lo == 0 && hi == 4294967295 { return "u32"; }
+    "an integer in {lo}..={hi}"
+}
+
+// debugStr quotes s as Rust's Debug for str does: "\"", "\\", "\n", "\r",
+// "\t", "\0" and "\u{1b}" for other control characters.
+fn debugStr(view str s) : str unsafe {
+    var b = StrBuf.withCapacity(s.len + 2);
+    ref b.writeChar('"');
+    let p = core.strData(s);
+    var i = 0;
+    var from = 0;
+    let n = s.len;
+    while i < n {
+        let c = p[i];
+        var esc = "";
+        if c == 34 { esc = "\\\""; }
+        if c == 92 { esc = "\\\\"; }
+        if c == 10 { esc = "\\n"; }
+        if c == 13 { esc = "\\r"; }
+        if c == 9 { esc = "\\t"; }
+        if c == 0 { esc = "\\0"; }
+        if esc.isEmpty() && (c < 32 || c == 127) { esc = "\\u\{{c:x}\}"; }
+        if !esc.isEmpty() {
+            ref b.writeBytes(mem.offset(p, from), i - from);
+            ref b.write(esc);
+            from = i + 1;
+        }
+        i += 1;
+    }
+    ref b.writeBytes(mem.offset(p, from), n - from);
+    ref b.writeChar('"');
+    ref b.take()
 }
 
 // slowFloat reads a number's text with strtod, which rounds correctly.

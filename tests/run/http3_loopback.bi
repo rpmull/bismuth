@@ -210,6 +210,7 @@ fn main() : void ! http3.H3Error unsafe {
     var app = http.Server.new();
     ref app.get("/users/:id", req => http.Response.json(200, "\{\"id\": \"{req.param("id") ?? ""}\"}"));
     ref app.post("/upload", req => http.Response.text(201, "stored {req.body.len} bytes"));
+    ref app.get("/streamed", req => http.Response.new(200, "", "text/plain").withReader(http.BodyReader.ofText("from a reader")));
     let ep2 = quic.listen("127.0.0.1:0", { tls: scfg }).expect("listen");
     let st2 = spawn http3.Server.routes(app).serve(ep2);
     let c2 = await http3.connect("127.0.0.1:{ep2.port()}", { tls: { roots: roots, serverName: "localhost" }, http: { webtransport: true } })?;
@@ -217,6 +218,10 @@ fn main() : void ! http3.H3Error unsafe {
     print("GET /users/42: {u.status} {u.header("content-type") ?? "-"} {u.body}");
     let up = await c2.post("/upload", "0123456789")?;
     print("POST /upload: {up.status} {up.body}");
+    let sr = await c2.get("/streamed")?;
+    print("GET /streamed: {sr.status} length {sr.header("content-length") ?? "-"} {sr.body}");
+    let ru = await c2.send({ method: "POST", url: "/upload", bodyReader: http.BodyReader.ofText("a reader's body") })?;
+    print("POST /upload from a reader: {ru.status} {ru.body}");
     let wrong = await c2.send({ method: "DELETE", url: "/users/42" })?;
     print("DELETE /users/42: {wrong.status} allow {wrong.header("allow") ?? "-"}");
     match await c2.webtransport("/wt") {

@@ -13,8 +13,8 @@
 //
 // The client follows redirects (Request.maxRedirects, allowRedirect),
 // decodes chunked and Content-Length bodies, gzip and deflate, streams
-// bodies both ways (http.open, Response.reader, Request.upload), and with
-// a Client keeps connections alive. The server (server.bi) reads requests
+// bodies both ways (http.open, Response.reader, Request.bodyReader,
+// Request.upload), and with a Client keeps connections alive. The server (server.bi) reads requests
 // with limits, routes them by method and path pattern through middleware,
 // nested routers and WebSocket routes, streams responses (Request.stream,
 // Request.sse), hands over the raw connection after a 101 or a CONNECT
@@ -422,6 +422,11 @@ struct Request {
     str url = "";                   // client: the absolute URL; server: the target as sent
     Headers headers = Headers.new();
     str body = "";
+    // a body streamed instead of body: the client sends what it reads (with
+    // Content-Length when its sendLength is known, else chunked); on a
+    // server route that streams the body, the body as it arrives; a
+    // request handed to Server.handle may carry one for its handler
+    BodyReader? bodyReader = null;
     // client options
     Duration timeout = 30.s;        // connecting, and each wait for the server
     int maxRedirects = 10;          // 0: return redirects instead of following them
@@ -493,7 +498,11 @@ struct Response {
     Headers fields = Headers.new(); // the header fields, parsed
     str url = "";                   // client: the final URL, after redirects
     bool written = false;           // server: the handler sent it itself (Request.stream, sse, upgrade, tunnel)
-    priv BodyReader? incoming = null; // client: the body still on the connection (http.open)
+    // a body streamed instead of body: client, the body still on the
+    // connection (http.open); server, a handler's response body, sent as
+    // it is read (with Content-Length when its sendLength is known, else
+    // chunked)
+    BodyReader? bodyReader = null;
 }
 
 impl Response {
@@ -524,8 +533,17 @@ impl Response {
         self
     }
 
+    // withReader returns the response with its body streamed from r (see
+    // bodyReader) instead of body.
+    fn withReader(self, BodyReader r) : Response {
+        self.body = "";
+        self.bodyReader = r;
+        self
+    }
+
     // gzipFor returns the response with its body gzipped when req accepts
-    // gzip and the body is long enough (1 KiB) for it to pay.
+    // gzip and the body is long enough (1 KiB) for it to pay (a streamed
+    // body is left as it is).
     fn gzipFor(self, view Request req) : Response {
         ref self.fields.add("Vary", "Accept-Encoding");
         if self.body.len < 1024 || self.fields.has("Content-Encoding") || !acceptsGzip(req.headers.get("Accept-Encoding")) { return self; }
@@ -541,17 +559,18 @@ impl Response {
 
     fn bodyBytes(view self) : List<u8> { self.body.bytes() }
 
-    // reader reads the body as it arrives (after http.open or Client.open);
-    // for a body already read, it reads that.
+    // reader reads the body as it arrives (after http.open or Client.open),
+    // or the streamed body a handler gave it (bodyReader); for a body
+    // already read, it reads that.
     fn reader(view self) : BodyReader {
-        let r = self.incoming;
+        let r = self.bodyReader;
         if r != null { return r; }
         memoryBody(self.body)
     }
 
     // readJson decodes a JSON body (read whole first, after http.open).
     async fn readJson<T>(view self) : T ! HttpError {
-        let r = self.incoming;
+        let r = self.bodyReader;
         var text = self.body;
         if r != null { text = await r.readText()?; }
         match json.decode<T>(text) {
@@ -585,11 +604,12 @@ fn statusText(int code) : str {
         408 => "Request Timeout",
         409 => "Conflict",
         411 => "Length Required",
-        413 => "Content Too Large",
+        413 => "Payload Too Large",
         414 => "URI Too Long",
         415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
         417 => "Expectation Failed",
+        422 => "Unprocessable Entity",
         426 => "Upgrade Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
@@ -599,6 +619,7 @@ fn statusText(int code) : str {
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
         505 => "HTTP Version Not Supported",
+        507 => "Insufficient Storage",
         _ => "Status {code}",
     }
 }
@@ -843,7 +864,8 @@ impl Client {
             let redirect = st == 301 || st == 302 || st == 303 || st == 307 || st == 308;
             var follow = redirect && loc != null && cur.maxRedirects > 0;
             // a streamed upload cannot be sent again for 307 and 308
-            if follow && cur.upload.on && (st == 307 || st == 308) { follow = false; }
+            let streamedUp = cur.upload.on || cur.bodyReader != null;
+            if follow && streamedUp && (st == 307 || st == 308) { follow = false; }
             var next = u;
             if follow {
                 if hops >= cur.maxRedirects {
@@ -864,7 +886,7 @@ impl Client {
                         return e;
                     },
                 }
-                resp.incoming = null;
+                resp.bodyReader = null;
                 return resp;
             }
             // drop the redirect's body: read a short one so the connection
@@ -876,6 +898,9 @@ impl Client {
                 cur.method = "GET";
                 cur.body = "";
                 cur.upload = Producer {};
+                let src = cur.bodyReader;
+                if src != null { src.close(); }
+                cur.bodyReader = null;
                 ref cur.headers.remove("Content-Type");
                 ref cur.headers.remove("Content-Length");
             }
@@ -949,7 +974,8 @@ impl Client {
             // with Expect: 100-continue the body waits for the server's
             // go-ahead (or a second), and is not sent at all if the server
             // answers first
-            let sendBody = !req.body.isEmpty() || req.upload.on;
+            let src = req.bodyReader;
+            let sendBody = !req.body.isEmpty() || req.upload.on || src != null;
             if sendBody && hasToken(req.headers.get("expect"), "100-continue") {
                 match await s.waitReadable(1.s) {
                     Ok(ready) => {
@@ -987,7 +1013,17 @@ impl Client {
             // whole body: read its answer even when sending the body fails
             var bodyFailed = false;
             if sendBody {
-                if req.upload.on {
+                if src != null {
+                    let n = src.sendLength();
+                    let w = writerNew(s, n >= 0 ? W_LENGTH : W_CHUNKED, n);
+                    match await copyBody(src, w) {
+                        Ok(done) => { bodyFailed = !done; },
+                        Err(e) => {
+                            s.close();
+                            return e;
+                        },
+                    }
+                } else if req.upload.on {
                     let w = writerNew(s, req.upload.length >= 0 ? W_LENGTH : W_CHUNKED, req.upload.length);
                     match req.upload.write(w) {
                         Ok(v) => { bodyFailed = (await w.finish()).isErr(); },
@@ -1008,7 +1044,7 @@ impl Client {
                 Err(e) => {
                     s.close();
                     // a kept-alive connection the server closed meanwhile: retry on a new one
-                    if reused && !req.upload.on { continue; }
+                    if reused && !req.upload.on && (src == null || !src.started()) { continue; }
                     if bodyFailed { return HttpError.Io; }
                     return match e {
                         Timeout => HttpError.Timeout,
@@ -1089,7 +1125,7 @@ impl Client {
             st.finished = true;
             if st.reusable && self.keepAlive { self.putIdle(key, s); } else { s.close(); }
         }
-        r.incoming = bodyAlloc(st);
+        r.bodyReader = bodyAlloc(st);
         r
     }
 }
@@ -1217,7 +1253,15 @@ fn requestHead(view Request req, view Url u, bool absolute, bool keepAlive) : st
         ref b.write("{h.name}: {cleanValue(h.value)}\r\n");
     }
     let m = req.method;
-    if req.upload.on {
+    let src = req.bodyReader;
+    if src != null {
+        let n = src.sendLength();
+        if n >= 0 {
+            ref b.write("Content-Length: {n}\r\n");
+        } else {
+            ref b.write("Transfer-Encoding: chunked\r\n");
+        }
+    } else if req.upload.on {
         if req.upload.length >= 0 {
             ref b.write("Content-Length: {req.upload.length}\r\n");
         } else {

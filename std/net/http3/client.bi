@@ -29,10 +29,28 @@ struct Client {
     str authority;
 
     // send sends a request (its url absolute, or a path on this server)
-    // with its whole body and returns the response with its whole body.
+    // with its whole body (or its bodyReader's, as it is read) and returns
+    // the response with its whole body.
     async fn send(view self, http.Request req) : http.Response ! H3Error unsafe {
         var x = await self.open(req)?;
-        if req.body.len > 0 { await x.writeText(req.body)?; }
+        let src = req.bodyReader;
+        if src != null {
+            var buf = List<u8>();
+            loop {
+                ref buf.clear();
+                let k = match await src.read(ref buf, 65536) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        x.r.s.reset(H3_REQUEST_CANCELLED);
+                        return H3Error.Message("the request body failed: {e}");
+                    },
+                };
+                if k == 0 { break; }
+                await x.write(buf)?;
+            }
+        } else if req.body.len > 0 {
+            await x.writeText(req.body)?;
+        }
         await x.finish()?;
         var resp = (ref x.response())?;
         let body = (ref x.readAll(self.b[0].opts.maxBodyBytes))?;
@@ -69,7 +87,11 @@ struct Client {
         ];
         ref fields.append(lowerFields(req.headers));
         if !req.headers.has("user-agent") { ref fields.push(http.Header { name: "user-agent", value: "bismuth" }); }
-        if req.body.len > 0 && !req.headers.has("content-length") {
+        let src = req.bodyReader;
+        let srcLen = src == null ? -1 : src.sendLength();
+        if srcLen >= 0 && !req.headers.has("content-length") {
+            ref fields.push(http.Header { name: "content-length", value: "{srcLen}" });
+        } else if src == null && req.body.len > 0 && !req.headers.has("content-length") {
             ref fields.push(http.Header { name: "content-length", value: "{req.body.len}" });
         }
         await s.writeAll(headersFrame(fields))?;

@@ -1,5 +1,8 @@
 // os on Windows.
 
+// OS is the operating system the program was built for (see os.bi).
+const OS = "windows";
+
 @cname("_getpid") extern c fn crtGetpid() : i32;
 @link("kernel32") extern c fn GetComputerNameExA(i32 kind, *u8 buf, *u32 size) : i32;
 @cname("_wputenv_s") extern c fn crtWputenvS(*u16 name, *u16 value) : i32;

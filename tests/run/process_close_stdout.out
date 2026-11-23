@@ -1,0 +1,8 @@
+stdout: read true, closed, the child ended without success true
+  read after closing: ProcessError.NotPiped("stdout")
+  poll after closing: ProcessError.NotPiped("stdout")
+  readStdoutText after closing: ProcessError.NotPiped("stdout")
+stderr: read true, closed, the child ended without success true
+  read after closing: ProcessError.NotPiped("stderr")
+  stdout still piped: 0 bytes
+in flight: the reader ended with ProcessError.NotPiped("stdout") after some reads; the child ended without success true
