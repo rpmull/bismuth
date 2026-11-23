@@ -110,6 +110,10 @@ struct WvMonitorInfo {
     u32 flags;
 }
 
+// The IIDs below are written as their registry form reads (Data1, Data2,
+// Data3 as hex numbers, then Data4's bytes), so each can be checked
+// against WebView2.h by eye.
+
 // WebView2's vtable slots (WebView2.h, SDK 1.0.2210)
 const ENV_CREATE_CONTROLLER = 3;
 const CTL_SET_IS_VISIBLE = 4;
@@ -137,23 +141,23 @@ const ARGS_NAV_SET_CANCEL = 8;
 const ARGS_NEW_WINDOW_SET_HANDLED = 6;
 
 // ICoreWebView2Controller2 {C979903E-D4CA-4228-92EB-47EE3FA96EAB}
-const IID_CONTROLLER2 = com.Guid { a: 3380187198, b: 54474, c: 16936, d: [146, 235, 71, 238, 63, 169, 110, 171] };
+const IID_CONTROLLER2 = com.Guid { a: 0xC979903E, b: 0xD4CA, c: 0x4228, d: [0x92, 0xEB, 0x47, 0xEE, 0x3F, 0xA9, 0x6E, 0xAB] };
 // ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {4E8A3389-C9D8-4BD2-B6B5-124FEE6CC14D}
-const IID_ENV_COMPLETED = com.Guid { a: 1317679977, b: 51672, c: 19410, d: [182, 181, 18, 79, 238, 108, 193, 77] };
+const IID_ENV_COMPLETED = com.Guid { a: 0x4E8A3389, b: 0xC9D8, c: 0x4BD2, d: [0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D] };
 // ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {6C4819F3-C9B7-4260-8127-C9F5BDE7F68C}
-const IID_CONTROLLER_COMPLETED = com.Guid { a: 1816664563, b: 51639, c: 16992, d: [129, 39, 201, 245, 189, 231, 246, 140] };
+const IID_CONTROLLER_COMPLETED = com.Guid { a: 0x6C4819F3, b: 0xC9B7, c: 0x4260, d: [0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C] };
 // ICoreWebView2WebMessageReceivedEventHandler {57213F19-00E6-49FA-8E07-898EA01ECBD2}
-const IID_MESSAGE_RECEIVED = com.Guid { a: 1461796633, b: 230, c: 18938, d: [142, 7, 137, 142, 160, 30, 203, 210] };
+const IID_MESSAGE_RECEIVED = com.Guid { a: 0x57213F19, b: 0x00E6, c: 0x49FA, d: [0x8E, 0x07, 0x89, 0x8E, 0xA0, 0x1E, 0xCB, 0xD2] };
 // ICoreWebView2NavigationStartingEventHandler {9ADBE429-F36D-432B-9DDC-F8881FBD76E3}
-const IID_NAVIGATION_STARTING = com.Guid { a: 2598102057, b: 62317, c: 17195, d: [157, 220, 248, 136, 31, 189, 118, 227] };
+const IID_NAVIGATION_STARTING = com.Guid { a: 0x9ADBE429, b: 0xF36D, c: 0x432B, d: [0x9D, 0xDC, 0xF8, 0x88, 0x1F, 0xBD, 0x76, 0xE3] };
 // ICoreWebView2NavigationCompletedEventHandler {D33A35BF-1C49-4F98-93AB-006E0533FE1C}
-const IID_NAVIGATION_COMPLETED = com.Guid { a: 3543807423, b: 7241, c: 20376, d: [147, 171, 0, 110, 5, 51, 254, 28] };
+const IID_NAVIGATION_COMPLETED = com.Guid { a: 0xD33A35BF, b: 0x1C49, c: 0x4F98, d: [0x93, 0xAB, 0x00, 0x6E, 0x05, 0x33, 0xFE, 0x1C] };
 // ICoreWebView2NewWindowRequestedEventHandler {D4C185FE-C81C-4989-97AF-2D3FA7AB5651}
-const IID_NEW_WINDOW_REQUESTED = com.Guid { a: 3569452542, b: 51228, c: 18825, d: [151, 175, 45, 63, 167, 171, 86, 81] };
+const IID_NEW_WINDOW_REQUESTED = com.Guid { a: 0xD4C185FE, b: 0xC81C, c: 0x4989, d: [0x97, 0xAF, 0x2D, 0x3F, 0xA7, 0xAB, 0x56, 0x51] };
 // ICoreWebView2ExecuteScriptCompletedHandler {49511172-CC67-4BCA-9923-137112F4C4CC}
-const IID_EXECUTE_SCRIPT_COMPLETED = com.Guid { a: 1230049650, b: 52327, c: 19402, d: [153, 35, 19, 113, 18, 244, 196, 204] };
+const IID_EXECUTE_SCRIPT_COMPLETED = com.Guid { a: 0x49511172, b: 0xCC67, c: 0x4BCA, d: [0x99, 0x23, 0x13, 0x71, 0x12, 0xF4, 0xC4, 0xCC] };
 // ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler {B99369F3-9B11-47B5-BC6F-8E7895FCEA17}
-const IID_ADD_SCRIPT_COMPLETED = com.Guid { a: 3113445875, b: 39697, c: 18357, d: [188, 111, 142, 120, 149, 252, 234, 23] };
+const IID_ADD_SCRIPT_COMPLETED = com.Guid { a: 0xB99369F3, b: 0x9B11, c: 0x47B5, d: [0xBC, 0x6F, 0x8E, 0x78, 0x95, 0xFC, 0xEA, 0x17] };
 
 // the WebView2 runtime's channel GUID (stable) in EdgeUpdate's keys
 const RUNTIME_GUID = "\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5\}";
@@ -444,7 +448,7 @@ fn sysOpen(*AppState a, *WinState w, Options o) : void ! WebviewError unsafe {
     // asynchronous, so the loop runs until they are in
     let dir = o.dataDir.isEmpty() ? defaultDataDir() : o.dataDir;
     let wdir = windows.wide(dir);
-    let h = com.delegate<*WinState>(IID_ENV_COMPLETED, w, onEnvironment);
+    let h = handler(IID_ENV_COMPLETED, w, onEnvironment);
     var i32 hr = 0;
     if s[0].loader {
         hr = core.bitcast<CreateLoaderFn>(s[0].createEnv)(mem.null<u16>(), wdir.asSlice().data(), mem.null<u8>(), h);
@@ -453,11 +457,11 @@ fn sysOpen(*AppState a, *WinState w, Options o) : void ! WebviewError unsafe {
     }
     com.release(h);
     if hr < 0 {
-        failInit(w, hr, "CreateWebViewEnvironment");
+        failInit(w, hr, s[0].loader ? "WebView2Loader.dll CreateCoreWebView2EnvironmentWithOptions returned" : "EmbeddedBrowserWebView.dll CreateWebViewEnvironmentWithOptionsInternal returned");
     }
     pumpUntil(w);
     if w[0].sys.initHr < 0 || mem.isNull(w[0].sys.webview) {
-        let why = w[0].sys.initHr < 0 ? "{w[0].sys.initWhat}: {com.hrText(w[0].sys.initHr)}" : "WebView2 did not start";
+        let why = w[0].sys.initHr < 0 ? "{w[0].sys.initWhat} {com.hrText(w[0].sys.initHr)}{refusedText()}" : "WebView2 did not start{refusedText()}";
         releaseAll(w);
         wvSetWindowLongPtrW(hwnd, i32(GWLP_USERDATA), mem.null<u8>());
         wvDestroyWindow(hwnd);
@@ -509,27 +513,70 @@ fn centre(*WinState w) unsafe {
 
 fn hrOf(*u8 p) : i32 unsafe { i32.wrap(core.bitcast<int>(p)) }
 
+// Refused counts the interfaces our handler objects were asked for and
+// do not have, for the error a failed start reports (asking for
+// IMarshal and the like is normal; a handler's own IID is not).
+struct Refused {
+    int n;
+    [4]com.Guid iids;
+}
+
+fn refused() : *Refused unsafe { core.static<Refused>("webview.refused") }
+
+// handler is com.delegate's object (Invoke at slot 3 with two pointer
+// arguments) whose QueryInterface also notes what it refuses.
+fn handler(com.Guid iid, *WinState w, fn(*WinState, *u8, *u8) : i32 invoke) : *u8 unsafe {
+    let obj = com.delegate<*WinState>(iid, w, invoke);
+    let vt = mem.cast<*u8>(obj)[0];
+    mem.cast<*u8>(vt)[0] = core.fnAddr(bicWebviewQueryInterface);
+    obj
+}
+
+export c fn bicWebviewQueryInterface(*u8 obj, *com.Guid riid, **u8 out) : i32 unsafe {
+    let hr = com.bicComQueryInterface(obj, riid, out);
+    if hr == i32(com.E_NOINTERFACE) && !mem.isNull(riid) {
+        let r = refused();
+        let id = riid[0];
+        var seen = false;
+        for i in 0..min(r[0].n, 4) { seen = seen || r[0].iids[i] == id; }
+        if !seen {
+            r[0].iids[r[0].n % 4] = id;
+            r[0].n += 1;
+        }
+    }
+    hr
+}
+
+// refusedText names the interfaces refused so far, for an error message.
+fn refusedText() : str unsafe {
+    let r = refused();
+    if r[0].n == 0 { return ""; }
+    var List<str> ids = [];
+    for i in 0..min(r[0].n, 4) { ref ids.push(r[0].iids[i].str()); }
+    "; our handlers were asked for and refused {ids.join(", ")}"
+}
+
 fn onEnvironment(*WinState w, *u8 hrp, *u8 env) : i32 unsafe {
     let hr = hrOf(hrp);
     if hr < 0 || mem.isNull(env) {
-        failInit(w, hr, "CreateWebViewEnvironment");
+        failInit(w, hr, "the environment-created handler was given");
         return 0;
     }
     if w[0].closed { return 0; }
     com.addRef(env);
     w[0].sys.env = env;
-    let h = com.delegate<*WinState>(IID_CONTROLLER_COMPLETED, w, onController);
+    let h = handler(IID_CONTROLLER_COMPLETED, w, onController);
     let HrPPP f = com.method(env, ENV_CREATE_CONTROLLER);
     let r = f(env, w[0].sys.hwnd, h);
     com.release(h);
-    if r < 0 { failInit(w, r, "CreateCoreWebView2Controller"); }
+    if r < 0 { failInit(w, r, "ICoreWebView2Environment::CreateCoreWebView2Controller returned"); }
     0
 }
 
 fn onController(*WinState w, *u8 hrp, *u8 ctl) : i32 unsafe {
     let hr = hrOf(hrp);
     if hr < 0 || mem.isNull(ctl) {
-        failInit(w, hr, "CreateCoreWebView2Controller");
+        failInit(w, hr, "the controller-created handler was given");
         return 0;
     }
     if w[0].closed { return 0; }
@@ -565,10 +612,10 @@ fn onController(*WinState w, *u8 hrp, *u8 ctl) : i32 unsafe {
             com.release(c2);
         }
     }
-    addHandler(wv, WV_ADD_WEB_MESSAGE_RECEIVED, com.delegate<*WinState>(IID_MESSAGE_RECEIVED, w, onMessage));
-    addHandler(wv, WV_ADD_NAVIGATION_STARTING, com.delegate<*WinState>(IID_NAVIGATION_STARTING, w, onNavigationStarting));
-    addHandler(wv, WV_ADD_NAVIGATION_COMPLETED, com.delegate<*WinState>(IID_NAVIGATION_COMPLETED, w, onNavigationCompleted));
-    addHandler(wv, WV_ADD_NEW_WINDOW_REQUESTED, com.delegate<*WinState>(IID_NEW_WINDOW_REQUESTED, w, onNewWindow));
+    addHandler(wv, WV_ADD_WEB_MESSAGE_RECEIVED, handler(IID_MESSAGE_RECEIVED, w, onMessage));
+    addHandler(wv, WV_ADD_NAVIGATION_STARTING, handler(IID_NAVIGATION_STARTING, w, onNavigationStarting));
+    addHandler(wv, WV_ADD_NAVIGATION_COMPLETED, handler(IID_NAVIGATION_COMPLETED, w, onNavigationCompleted));
+    addHandler(wv, WV_ADD_NEW_WINDOW_REQUESTED, handler(IID_NEW_WINDOW_REQUESTED, w, onNewWindow));
     addScript(w, ipcScript("window.chrome.webview.postMessage(s)"));
     if !o.initScript.isEmpty() { addScript(w, o.initScript); }
     fitBounds(w);
@@ -588,7 +635,7 @@ fn addHandler(*u8 wv, int slot, *u8 h) unsafe {
 fn addScript(*WinState w, str script) unsafe {
     let wv = w[0].sys.webview;
     let text = windows.wide(script);
-    let h = com.delegate<*WinState>(IID_ADD_SCRIPT_COMPLETED, w, onScriptAdded);
+    let h = handler(IID_ADD_SCRIPT_COMPLETED, w, onScriptAdded);
     let HrPWP f = com.method(wv, WV_ADD_SCRIPT_ON_DOCUMENT_CREATED);
     w[0].sys.scriptsPending += 1;
     if f(wv, text.asSlice().data(), h) < 0 { w[0].sys.scriptsPending -= 1; }
@@ -812,7 +859,7 @@ fn sysEval(*WinState w, str script) unsafe {
     let wv = w[0].sys.webview;
     if mem.isNull(wv) { return; }
     let t = windows.wide(script);
-    let h = com.delegate<*WinState>(IID_EXECUTE_SCRIPT_COMPLETED, w, onScriptDone);
+    let h = handler(IID_EXECUTE_SCRIPT_COMPLETED, w, onScriptDone);
     let HrPWP f = com.method(wv, WV_EXECUTE_SCRIPT);
     f(wv, t.asSlice().data(), h);
     com.release(h);
