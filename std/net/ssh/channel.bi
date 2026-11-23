@@ -84,6 +84,9 @@ fn allocChannel(*Core c, view str kind, int state) : int unsafe {
     let st = ChanState { state: state, kind: kind, handles: 1, lwin: LOCAL_WINDOW };
     if id < 0 {
         ref c[0].chans.push(st);
+        let q = mem.alloc<WaitQ>(1);
+        mem.write(q, 0, WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() });
+        ref c[0].chanQ.push(q);
         return c[0].chans.len() - 1;
     }
     c[0].chans[id] = st;
@@ -130,7 +133,7 @@ fn openChannel(*Core c, view str kind, view List<u8> extra, int deadline) : int 
     }
     core.syncLock(c[0].sync);
     while c[0].chans[id].state == CH_OPENING {
-        match waitStep(c, deadline) {
+        match waitChan(c, id, deadline) {
             Ok(v) => {},
             Err(e) => {
                 // abandoned: a late confirmation closes the channel, a
@@ -279,7 +282,7 @@ impl Channel {
                 core.syncUnlock(c[0].sync);
                 return false;
             }
-            match waitStep(c, deadline) {
+            match waitChan(c, self.id, deadline) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -333,6 +336,8 @@ impl Channel {
         let skip = ch[0].eofOut || ch[0].closeOut;
         ch[0].eofOut = true;
         let remote = ch[0].remote;
+        // a write waiting for window on this channel gives up now
+        notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
             core.syncUnlock(c[0].wsync);
@@ -354,6 +359,7 @@ impl Channel {
         let skip = ch[0].closeOut || ch[0].state != CH_OPEN;
         ch[0].closeOut = true;
         let remote = ch[0].remote;
+        notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
             core.syncUnlock(c[0].wsync);
@@ -397,7 +403,7 @@ impl Channel {
         let deadline = deadlineOf(timeout);
         core.syncLock(c[0].sync);
         while !c[0].chans[self.id].closeIn {
-            match waitStep(c, deadline) {
+            match waitChan(c, self.id, deadline) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -486,7 +492,7 @@ impl Channel {
                 core.syncUnlock(c[0].sync);
                 return 0;
             }
-            match waitStep(c, deadline) {
+            match waitChan(c, self.id, deadline) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -533,7 +539,7 @@ impl Channel {
                 core.syncUnlock(c[0].sync);
                 return SshError.Closed;
             }
-            match waitStep(c, 0) {
+            match waitChan(c, self.id, 0) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -617,7 +623,7 @@ fn writeData(*Core c, int id, *u8 p, int n, int ext) : void ! SshError unsafe {
                 remote = ch[0].remote;
                 break;
             }
-            match waitStep(c, 0) {
+            match waitChan(c, id, 0) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -682,7 +688,7 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         ch[0].rmax = max(maxp.unwrap(), 1);
         ch[0].state = CH_OPEN;
         let abandoned = ch[0].handles <= 0;
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         if abandoned {
             // the opener gave up waiting: close what it no longer wants
@@ -707,7 +713,7 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         ch[0].failMessage = msg.or("");
         ch[0].state = CH_FAILED;
         maybeFree(c, id);
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
@@ -721,7 +727,7 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
             ch[0].rwin += add.unwrap();
             if ch[0].rwin > 0xffffffff { ch[0].rwin = 0xffffffff; }
         }
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
@@ -758,13 +764,13 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
                 ch[0].consumed += n;
             }
         }
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
     if t == MSG_CHANNEL_EOF {
         ch[0].eofIn = true;
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
@@ -775,7 +781,7 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         ch[0].closeOut = true;
         let remote = ch[0].remote;
         maybeFree(c, id);
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         if answer {
             var w = Writer.msg(MSG_CHANNEL_CLOSE);
@@ -786,7 +792,7 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
     }
     if t == MSG_CHANNEL_SUCCESS || t == MSG_CHANNEL_FAILURE {
         ref ch[0].replies.push(t == MSG_CHANNEL_SUCCESS);
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
@@ -814,7 +820,7 @@ fn clientChannelRequest(*Core c, int id, view str kind, ref Reader r) : bool ! S
         core.syncLock(c[0].sync);
         c[0].chans[id].hasExit = true;
         c[0].chans[id].exitStatus = st;
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
     }
@@ -828,7 +834,7 @@ fn clientChannelRequest(*Core c, int id, view str kind, ref Reader r) : bool ! S
         c[0].chans[id].exitStatus = -1;
         c[0].chans[id].exitSignal = name;
         c[0].chans[id].exitMessage = msg;
-        core.syncNotify(c[0].sync);
+        notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
     }

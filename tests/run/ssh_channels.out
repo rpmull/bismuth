@@ -1,0 +1,16 @@
+authenticated true
+echo 0: 3000000 bytes, intact true
+echo 1: 3001000 bytes, intact true
+echo 2: 3002000 bytes, intact true
+echo 3: 3003000 bytes, intact true
+stream 0: 2000000 bytes, intact true
+stream 1: 2000001 bytes, intact true
+stream 2: 2000002 bytes, intact true
+stream 3: 2000003 bytes, intact true
+idle readers still waiting: 4
+idle 0 read 4 bytes; still waiting: 3
+idle 1 after EOF: read 0
+idle 2: ssh: timed out
+idle 3: ssh: cancelled
+idle 2 after close: read 0
+the connection still works: status 0

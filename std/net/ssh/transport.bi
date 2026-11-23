@@ -9,6 +9,11 @@
 // writers wait on wsync's condition; the reader never waits there, it
 // queues what it has to send (deferred) and the queue goes out right
 // after NEWKEYS. Lock order: wsync before sync, never the other way.
+// A wait on one channel's state (data, window, EOF, close, a reply)
+// parks the task on that channel's own queue (waitChan), so a packet
+// wakes only the waiters of the channel it is for; waits on the whole
+// connection (authentication, global requests, the first key exchange)
+// wait on sync's condition.
 
 import std.crypto;
 import std.net;
@@ -88,6 +93,7 @@ struct Core {
 
     // connection protocol, under sync
     List<ChanState> chans;
+    List<*WaitQ> chanQ;         // per channel slot: the tasks waiting on it (waitChan)
     List<int> globalPending;    // our want-reply global requests: 0 the caller's, 1 a keepalive
     List<GlobalReply> globalReplies;
     List<Incoming> incoming;    // client: forwarded-tcpip channels to accept
@@ -146,7 +152,7 @@ fn coreNew(net.Stream s, bool server) : *Core ! SshError unsafe {
         hostKeyBlob: List<u8>(), extInfoWanted: false,
         authInbox: List<List<u8>>(), serviceAccepted: false, authed: false, user: "", banner: "",
         serverSigAlgs: List<str>(), gotExtInfo: false, authAttempts: 0, kbdUser: "",
-        chans: List<ChanState>(), globalPending: List<int>(), globalReplies: List<GlobalReply>(),
+        chans: List<ChanState>(), chanQ: List<*WaitQ>(), globalPending: List<int>(), globalReplies: List<GlobalReply>(),
         incoming: List<Incoming>(), forwards: List<ForwardSpec>(), keepaliveMisses: 0,
         dead: false, failure: SshError.Closed, reader: null, tasks: List<Task<void>>(),
     });
@@ -162,6 +168,7 @@ fn coreRelease(*Core c) unsafe {
     if core.atomicAdd(mem.addr(c[0].refs), -1) != 1 { return; }
     shutdown(c, DISCONNECT_BY_APPLICATION, "closed");
     joinTasks(c);
+    for q in c[0].chanQ { mem.free(q); }
     core.syncFree(c[0].sync);
     core.syncFree(c[0].wsync);
     mem.drop(c, 0);
@@ -197,7 +204,7 @@ fn shutdown(*Core c, int reason, str why) unsafe {
         c[0].dead = true;
         c[0].failure = SshError.Closed;
     }
-    core.syncNotify(c[0].sync);
+    notifyAll(c);
     core.syncUnlock(c[0].sync);
     if !was { sendDisconnect(c, reason, why); }
     endStream(c);
@@ -220,7 +227,7 @@ fn fail(*Core c, SshError e) unsafe {
         c[0].dead = true;
         c[0].failure = e;
     }
-    core.syncNotify(c[0].sync);
+    notifyAll(c);
     core.syncUnlock(c[0].sync);
     if !was {
         let reason = match e {
@@ -271,6 +278,42 @@ fn waitStep(*Core c, int deadline) : void ! SshError unsafe {
         if left < slice { slice = left; }
     }
     core.syncWaitFor(c[0].sync, slice);
+}
+
+// waitChan is waitStep for a wait on one channel's state (sync held,
+// and held again on return): only what concerns that channel
+// (notifyChan) or the whole connection (notifyAll) wakes it, so a packet
+// for one channel does not wake the readers and writers of every other.
+// It parks the task rather than blocking its thread, so a wake costs a
+// task switch and not a thread's. The caller loops, and a timeout or a
+// cancellation shows on its next call.
+fn waitChan(*Core c, int id, int deadline) : void ! SshError unsafe {
+    if c[0].dead { return c[0].failure; }
+    if core.taskCancelled() { return SshError.Cancelled; }
+    if deadline != 0 && deadline <= core.nowNanos() { return SshError.Timeout; }
+    let q = c[0].chanQ[id];
+    var Parker p;
+    var Waiter w;
+    w.p = mem.addr(p);
+    parkerInit(mem.addr(p));
+    waitqPush(q, mem.addr(w));
+    core.syncUnlock(c[0].sync);
+    parkerWait(mem.addr(p), mem.null<int>(), deadline, true);
+    core.syncLock(c[0].sync);
+    // a timeout or a cancellation left it queued; chanQ's entries never
+    // move, so q is still its queue
+    if w.linked != 0 { waitqRemove(q, mem.addr(w)); }
+    parkerDone(mem.addr(p));
+}
+
+// notifyChan wakes the waits on channel id (sync held).
+fn notifyChan(*Core c, int id) unsafe { waitqWakeAll(c[0].chanQ[id], WAKE_OK); }
+
+// notifyAll wakes every wait, on the connection and on each channel
+// (sync held): the connection died.
+fn notifyAll(*Core c) unsafe {
+    core.syncNotify(c[0].sync);
+    for q in c[0].chanQ { waitqWakeAll(q, WAKE_OK); }
 }
 
 fn deadlineOf(Duration d) : int { d.nanos > 0 ? core.nowNanos() + d.nanos : 0 }
