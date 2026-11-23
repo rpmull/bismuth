@@ -896,7 +896,7 @@ fn storeVal(ref FB fb, view ir.Func f, view mir.Opnd m, int v) {
     let t = f.vType[v];
     let sz = ir.size(t);
     let op = f.vOp[v];
-    if op == ir.OP_VOP && fb.absorb[v] {
+    if op == ir.OP_VOP && f.vAuxInt[v] == ir.VOP_TO64 && fb.absorb[v] {
         // a to64 (to64Store): movq m64, xmm
         let r = reg(ref fb, f, f.vArgs[v][0]);
         var ins = mir.mk(mir.M_MOV, 8, m, mir.regOp(r));

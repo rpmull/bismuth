@@ -85,10 +85,15 @@ fn handles(view isel.FB fb, view ir.Func f, int v) : bool {
     if op == ir.OP_VOP || op == ir.OP_VEXTRACT || op == ir.OP_VBUILD || op == ir.OP_VSPLAT || op == ir.OP_VSHUFFLE { return true; }
     if op == ir.OP_STORE {
         let x = f.vArgs[v][1];
-        return ir.isVec(f.vType[x]) || (f.vOp[x] == ir.OP_VOP && fb.absorb[x]);
+        return ir.isVec(f.vType[x]) || to64Absorbed(fb, f, x);
     }
     ir.isVec(f.vType[v]) && op != ir.OP_PHI && op != ir.OP_UNDEF && op != ir.OP_CONST && op != ir.OP_PARAM
 }
+
+// to64Absorbed reports whether x is a to64 VOp its store writes itself
+// (isel.to64Store, a64VecAnalyze); any other value a store stores, a
+// VOp's result included, is stored whole.
+fn to64Absorbed(view isel.FB fb, view ir.Func f, int x) : bool { f.vOp[x] == ir.OP_VOP && f.vAuxInt[x] == ir.VOP_TO64 && fb.absorb[x] }
 
 // arrOf is the arrangement of the lane-wise ops of vector type t.
 fn arrOf(int t) : int {
@@ -233,8 +238,8 @@ fn a64Vec(ref isel.FB fb, view ir.Func f, int v) {
     } else if op == ir.OP_STORE {
         let m = ai.a64Addr(ref fb, f, f.vArgs[v][0]);
         let x = f.vArgs[v][1];
-        if f.vOp[x] == ir.OP_VOP {
-            // a to64's store: the vector's low 8 bytes
+        if to64Absorbed(fb, f, x) {
+            // a to64's store (isel.to64Store): the vector's low 8 bytes
             let s = isel.reg(ref fb, f, f.vArgs[x][0]);
             emit2(ref fb, am.MA_STORE, 8, m, r(s));
             return;
@@ -444,7 +449,7 @@ fn intOp(ref isel.FB fb, view ir.Func f, int v) {
         return;
     }
     let z = f.vArgs[v][0];
-    if op == ir.OP_ASHR && f.vOp[z] == ir.OP_VOP && fb.absorb[z] {
+    if op == ir.OP_ASHR && f.vOp[z] == ir.OP_VOP && (f.vAuxInt[z] == ir.VOP_ZIPLO16 || f.vAuxInt[z] == ir.VOP_ZIPHI16) && fb.absorb[z] {
         // sxtlOf: the zip's 16-bit lanes sign-extended
         let a = isel.reg(ref fb, f, f.vArgs[z][0]);
         let d = isel.def(ref fb, f, v);
