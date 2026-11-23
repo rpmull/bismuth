@@ -1384,6 +1384,17 @@ gives them all back, as does a thread that ends.
 `BismuthAllocator.dirtyBytes()` says how much the heaps keep so. A cached
 huge block that no allocation takes for a second is unmapped.
 
+A page that a few live blocks keep in use gives back the rest of itself:
+when a trim finds a page (or a medium run) with at most a quarter of its
+blocks out, and found it so at the trim before (or its thread has waited
+100 ms), the system pages (4 KiB; 16 KiB on Apple silicon) that lie
+wholly in its free blocks go back to the system. The free blocks there
+leave the page's free list, so no link is kept in memory that was given
+back, and come back, committed again on Windows, once the rest of the
+page's free blocks have been allocated. Medium runs (blocks of 10 KiB and
+up) gain the most; a page of small blocks gains where its live blocks sit
+together.
+
 Measured on a shared 4-core Linux x86-64 machine, medians of 7 runs:
 `bench/alloc.bi` (eight threads; strings and lists; every sixteenth
 round's batch freed by the next thread), and a test of the heaps alone
@@ -1414,8 +1425,7 @@ time, about 120 ms. A segment whose pages have all come back is unmapped
 unless it is its heap's spare, as is a huge block the cache has no room
 for: a
 thread that allocates 1.5 million small blocks (143 MB resident) and
-frees them leaves the process at 22 MB. Pages that stay in use are not
-given back in part.
+frees them leaves the process at 22 MB.
 
 ## vt
 
