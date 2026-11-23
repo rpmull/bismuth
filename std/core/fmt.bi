@@ -388,7 +388,11 @@ fn fmtFloat(ref StrBuf b, f64 v, view str spec, bool is32) unsafe {
 // Ryu could take a shorter form there that is not the rounded one, so
 // those few values search with snprintf, from 15 digits (6 for f32): when
 // 15 rounded digits read back, the shortest form is them with trailing
-// zeros dropped. A value exactly halfway between two shortest forms takes
+// zeros dropped. An f32 read back through an f64, as the search did,
+// rounds twice: a decimal whose f64 is one end of the f32's interval
+// exactly may read back differently from what the interval says, so an
+// f32 whose interval ends have such a decimal of 9 digits or fewer
+// (f32Straddles) searches too. A value exactly halfway between two shortest forms takes
 // the one the C library's printf takes, as the search did: the even last
 // digit with glibc and macOS, the larger with Windows' ucrt.
 fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
@@ -433,8 +437,8 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
     }
     var u64 digits = 0;
     var exp10 = 0;
-    if mant == 0 && ex > 1 {
-        let r = shortestByC(a, is32);
+    if (mant == 0 && ex > 1) || (is32 && f32Straddles(a, e2)) {
+        let r = shortestByC(a, is32, (is32 && ex == 0) ? 1 : 0);
         digits = r.0;
         exp10 = r.1;
     } else {
@@ -490,14 +494,16 @@ fn writeShortestFloat(ref StrBuf b, f64 v, bool is32) unsafe {
     decimalInto(u64(ae), ref b);
 }
 
-// shortestByC finds v's (positive, normal) shortest digits with snprintf
-// and strtod, as (digits, exponent) for digits * 10^exponent: the first
-// of 15, 16 and 17 rounded digits (6 to 9 for f32) that reads back as v,
-// without trailing zeros.
-fn shortestByC(f64 v, bool is32) : (u64, int) unsafe {
+// shortestByC finds v's (positive) shortest digits with snprintf and
+// strtod, as (digits, exponent) for digits * 10^exponent: the first of
+// from, from + 1, ... 17 rounded digits that reads back as v, without
+// trailing zeros. from 0 means 15 (6 for f32), right for a normal float:
+// when that many rounded digits read back, a shorter form that does is
+// them with zeros at the end.
+fn shortestByC(f64 v, bool is32, int from) : (u64, int) unsafe {
     var [64]u8 buf;
     let bp = mem.cast<u8>(mem.addr(buf));
-    var p = is32 ? 6 : 15;
+    var p = from > 0 ? from : is32 ? 6 : 15;
     var n = 0;
     while p <= 17 {
         n = int(fmtFloatC(bp, 64, core.strData("%.*e"), i32(p - 1), v));
@@ -536,6 +542,33 @@ fn shortestByC(f64 v, bool is32) : (u64, int) unsafe {
         exp10 += 1;
     }
     (digits, exp10)
+}
+
+// f32Straddles reports whether a decimal of 9 digits or fewer reads as
+// an f64 that is exactly one end of the f32 a's rounding interval (a is
+// m2 * 2^(e2 + 2), not a power of two above the smallest normal): there
+// strtod then f32() can disagree with the interval. The ends are a plus
+// and minus half an ulp, f64s whose own shortest forms tell.
+fn f32Straddles(f64 a, int e2) : bool unsafe {
+    let h = core.bitcast<f64>(u64(e2 + 1 + 1023) << 52);
+    f64ShortLen(a + h) <= 9 || f64ShortLen(a - h) <= 9
+}
+
+// f64ShortLen is the number of digits of the positive normal x's shortest
+// form; 0 for a power of two, whose interval this does not work out.
+fn f64ShortLen(f64 x) : int unsafe {
+    let db = core.bitcast<u64>(x);
+    let mant = db & 0xfffffffffffff;
+    let ex = int(db >> 52);
+    if mant == 0 || ex == 0 { return 0; }
+    let r = ryuShortest(mant | 0x10000000000000, ex - 1023 - 52 - 2, true);
+    var n = 0;
+    var d = r.0;
+    while d > 0 {
+        n += 1;
+        d = d / 10;
+    }
+    n
 }
 
 // ---------------------------------------------------------------- Ryu
