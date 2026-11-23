@@ -52,11 +52,24 @@ impl File {
         n
     }
 
-    fn write(ref self, view str s) : void ! IoError unsafe {
+    // write writes all of s at the file's position.
+    fn write(ref self, view str s) : void ! IoError unsafe { ref self.writeRaw(s.cstr(), s.len) }
+
+    // writeBytes writes all of data at the file's position, without
+    // making a str of it first.
+    fn writeBytes(ref self, view List<u8> data) : void ! IoError unsafe {
+        let d = data.asSlice();
+        ref self.writeRaw(d.data(), d.len())
+    }
+
+    // writeSlice writes all of the bytes s views (part of a list, say).
+    fn writeSlice(ref self, Slice<u8> s) : void ! IoError unsafe { ref self.writeRaw(s.data(), s.len()) }
+
+    // writeRaw writes n bytes at p.
+    unsafe fn writeRaw(ref self, *u8 p, int n) : void ! IoError {
         var off = 0;
-        let n = s.len;
         while off < n {
-            let w = core.write(self.fd, mem.offset(s.cstr(), off), n - off);
+            let w = core.write(self.fd, mem.offset(p, off), n - off);
             if w < 0 { return ioError(self.path); }
             off += w;
         }
