@@ -41,7 +41,7 @@ fn testWindowsImages(ref rt.Ctx c, ref rt.T t) {
         let name = short(c, f);
         let img = rt.crossBuild(ref c, ref t, f, "windows");
         if img == null {
-            if noCCompiler(ref t, name) { continue; }
+            if rt.noCCompiler(ref t, name) { continue; }
             return;
         }
         let pf = rt_bin.parsePe(img);
@@ -58,7 +58,11 @@ fn testWindowsImages(ref rt.Ctx c, ref rt.T t) {
         if m == null { return; }
         if !m.contains(">UTF-8</activeCodePage>") || m.contains("dpiAwareness") { ref t.errorf("{name}: console manifest:\n{m}"); }
         let syms = rt_bin.peImports(img, pf);
+        // a program with its own @allocator (heap_tasks_windows) never
+        // calls the C library's malloc
+        let ownHeap = (rt.readText(f) ?? "").contains("@allocator");
         for want in ["exit:ucrtbase.dll", "_write:ucrtbase.dll", "malloc:ucrtbase.dll"] {
+            if ownHeap && want == "malloc:ucrtbase.dll" { continue; }
             if !rt_bin.hasStr(syms, want) { ref t.errorf("{name}: missing import {want} (have {syms})"); }
         }
         for s in syms {
@@ -74,7 +78,7 @@ fn testMacImages(ref rt.Ctx c, ref rt.T t) {
         let name = short(c, f);
         let img = rt.crossBuild(ref c, ref t, f, "darwin");
         if img == null {
-            if noCCompiler(ref t, name) { continue; }
+            if rt.noCCompiler(ref t, name) { continue; }
             return;
         }
         let mf = rt_bin.parseMacho(img);
@@ -93,17 +97,6 @@ fn testMacImages(ref rt.Ctx c, ref rt.T t) {
         if rt_bin.hasStr(mf.undef, "___errno_location") { ref t.errorf("{name}: imports Linux's __errno_location"); }
         if !checkSignature(ref t, name, img) { return; }
     }
-}
-
-// noCCompiler reports whether the build that just failed only lacked a C compiler for the
-// target's bundled library (zig, mingw-w64 or a macOS SDK), and if so takes the failure back and
-// logs the program as left out: the image checks need no cross C toolchain on the host.
-fn noCCompiler(ref rt.T t, view str name) : bool {
-    let last = t.errors.len() > 0 ? t.errors[t.errors.len() - 1] : "";
-    if !last.contains("no C compiler for ") { return false; }
-    let gone = ref t.errors.pop();
-    ref t.log("{name}: left out, no C compiler here for its bundled library");
-    true
 }
 
 // manifestOf finds the application manifest in an image's .rsrc section.

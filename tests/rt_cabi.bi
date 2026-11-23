@@ -274,14 +274,36 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
     for f in rt.glob("{c.tests}/run", "_windows.bi") {
         let want = rt.readText("{rt.trimSuffix(f, ".bi")}.out");
         if want == null { continue; }
+        // what Wine lacks, which TestRun checks on Windows itself
+        let why = wineLacks(rt.readText(f) ?? "");
+        if why != "" {
+            ref t.log("{rt.base(f)}: left out, {why}");
+            continue;
+        }
         for profile in ["--release", "--debug", "-Os"] {
             let prog = "{dir}/prog.exe";
-            if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) { return; }
+            if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) {
+                if rt.noCCompiler(ref t, rt.base(f)) { break; }
+                return;
+            }
             let got = runWine(ref t, wine, dir, ["prog.exe"]);
             if got == null { return; }
             if got != want { ref t.errorf("{f} {profile}: output mismatch\n--- got\n{got}--- want\n{want}"); }
         }
     }
+}
+
+// wineLacks says why a Windows program can't run under Wine, or "": Wine
+// has no WinRT runtime classes (activation fails with REGDB_E_CLASSNOTREG),
+// without a display no DXGI factory (DXGI_ERROR_UNSUPPORTED), no disk
+// device interfaces for SetupAPI to list, and a process commit charge
+// (K32GetProcessMemoryInfo's PrivateUsage) that doesn't follow Windows'.
+fn wineLacks(view str src) : str {
+    if src.contains("winrt.activate") { return "Wine has no WinRT classes"; }
+    if src.contains("dxgi.createFactory") { return "Wine here has no DXGI factory"; }
+    if src.contains("windows.deviceInterfaces") { return "Wine has no disk device interfaces"; }
+    if src.contains("K32GetProcessMemoryInfo") { return "Wine's commit charge is not Windows'"; }
+    ""
 }
 
 // wineCmd is a command run by Wine: Wine 9 can abort at startup
