@@ -10,3 +10,10 @@ zenity save: zenity | --file-selection | --separator=\n | --save | --filename=/t
 kdialog open: kdialog | --title | Pick | --getopenfilename | /tmp/ | *.png *.jpg|Images\n*|All files | --multiple | --separate-output
 kdialog save: kdialog | --getsavefilename | a.txt
 lines: ["/a b", "/c"]
+portal parent: [] [x11:3a00007]
+zenity attached: zenity | --file-selection | --attach=60817415 | --separator=\n | --title=Pick
+kdialog attached: kdialog | --attach | 60817415 | --getexistingdirectory | .
+zenity message attached: zenity | --question | --ok-label=OK | --cancel-label=Cancel | --no-markup | --attach=60817415 | --title=T | --text=text
+kdialog message attached: kdialog | --attach | 60817415 | --title | T | --yesno | text
+zenity message: zenity | --info | --no-markup | --text=text
+no parent by default: true

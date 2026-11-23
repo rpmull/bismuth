@@ -87,7 +87,7 @@ fn reveal(str path) : void ! OpenError {
 
 fn absolute(view str path) : str {
     if path.startsWith("/") || (os.IS_WINDOWS && (path.startsWith("\\") || (path.len() > 1 && path.byteAt(1) == 58))) { return path; }
-    fs.realPath(path).or("{desktop.currentDir()}{desktop.SEP}{path}")
+    fs.realPath(path).or("{os.currentDir().or(".")}{desktop.SEP}{path}")
 }
 
 // launch starts argv with no window of its own and nothing inherited,

@@ -1,6 +1,7 @@
 // dialog on Windows: the common item dialogs (IFileOpenDialog,
 // IFileSaveDialog) and MessageBoxW, on the calling thread in a
-// single-threaded COM apartment, owned by its active window.
+// single-threaded COM apartment, owned by the parent's HWND or else the
+// thread's active window.
 
 import std.interop.com;
 import std.os.windows;
@@ -84,6 +85,12 @@ struct Apartment {
     fn leave(view self) unsafe { if self.joined { CoUninitialize(); } }
 }
 
+// owner is the parent's HWND, or the thread's active window.
+fn owner(view webview.NativeHandle h) : int unsafe {
+    if h.kind == webview.NATIVE_WIN32 && !mem.isNull(h.window) { return core.bitcast<int>(h.window); }
+    GetActiveWindow()
+}
+
 fn failed(view str call, i32 hr) : DialogError { DialogError.Failed("{call}: {com.hrText(hr)}") }
 
 fn sysPick(Mode mode, Options o) : List<str> ! DialogError unsafe {
@@ -147,7 +154,7 @@ fn sysPick(Mode mode, Options o) : List<str> ! DialogError unsafe {
         }
     }
 
-    hr = com.method<FnShow>(d, SLOT_SHOW)(d, GetActiveWindow());
+    hr = com.method<FnShow>(d, SLOT_SHOW)(d, owner(handleOf(o.parent)));
     if hr == i32(HR_CANCELLED) { return List<str>(); }
     if hr < 0 { return failed("IFileDialog::Show", hr); }
 
@@ -198,7 +205,7 @@ const MB_SETFOREGROUND = 65536;
 const IDOK = 1;
 const IDYES = 6;
 
-fn sysMessage(str title, str text, Level level, int kind) : bool ! DialogError unsafe {
+fn sysMessage(str title, str text, Level level, int kind, webview.NativeHandle parent) : bool ! DialogError unsafe {
     let buttons = kind == 0 ? MB_OK : kind == 1 ? MB_OKCANCEL : MB_YESNO;
     let icon = match level {
         Info => kind == 0 ? MB_ICONINFORMATION : MB_ICONQUESTION,
@@ -207,7 +214,7 @@ fn sysMessage(str title, str text, Level level, int kind) : bool ! DialogError u
     };
     let t = windows.wide(text);
     let c = windows.wide(title);
-    let r = int(MessageBoxW(GetActiveWindow(), t.asSlice().data(), c.asSlice().data(), u32(buttons | icon | MB_SETFOREGROUND)));
+    let r = int(MessageBoxW(owner(parent), t.asSlice().data(), c.asSlice().data(), u32(buttons | icon | MB_SETFOREGROUND)));
     if r == 0 { return DialogError.Failed("MessageBoxW: error {windows.lastError("MessageBoxW").code}"); }
     r == IDOK || r == IDYES
 }

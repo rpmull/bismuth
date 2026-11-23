@@ -1,5 +1,7 @@
 // os on Windows.
 
+import std.io.fs;
+
 // OS is the operating system the program was built for (see os.bi).
 const OS = "windows";
 
@@ -11,6 +13,9 @@ const OS = "windows";
 @link("kernel32") extern c fn SetEnvironmentVariableW(*u16 name, *u16 value) : i32;
 @link("kernel32") extern c fn GetLastError() : u32;
 @link("kernel32") extern c fn FreeEnvironmentStringsW(*u16 block) : i32;
+@link("kernel32") extern c fn GetModuleFileNameW(*u8 module, *u16 buf, u32 size) : u32;
+@link("kernel32") extern c fn GetCurrentDirectoryW(u32 size, *u16 buf) : u32;
+@link("kernel32") extern c fn SetCurrentDirectoryW(*u16 path) : i32;
 @link("kernel32") extern c fn MultiByteToWideChar(u32 cp, u32 flags, *u8 src, i32 n, *u16 dst, i32 cap) : i32;
 @link("kernel32") extern c fn WideCharToMultiByte(u32 cp, u32 flags, *u16 src, i32 n, *u8 dst, i32 cap, *u8 deflt, *i32 used) : i32;
 
@@ -116,4 +121,61 @@ fn sysEnvVars() : List<(str, str)> unsafe {
     }
     FreeEnvironmentStringsW(blk);
     out
+}
+
+// winIoError is the last Win32 error as fs reports it.
+fn winIoError(str what) : fs.IoError unsafe {
+    fs.setErrno();
+    fs.ioError(what)
+}
+
+// sysExePath is GetModuleFileNameW, in UTF-16 so any path comes through,
+// into a buffer that grows while the name fills it (a truncated name
+// fills it exactly).
+fn sysExePath() : str ! fs.IoError unsafe {
+    var cap = 260;
+    loop {
+        let buf = mem.alloc<u16>(cap);
+        let n = int(GetModuleFileNameW(mem.null<u8>(), buf, u32.wrap(cap)));
+        if n == 0 {
+            let e = winIoError("GetModuleFileNameW");
+            mem.free(buf);
+            return e;
+        }
+        if n < cap {
+            let s = narrowN(buf, n);
+            mem.free(buf);
+            return s;
+        }
+        mem.free(buf);
+        cap *= 2;
+    }
+}
+
+// sysCurrentDir is GetCurrentDirectoryW, which tells the size it needs
+// (with the NUL) when the buffer is too small.
+fn sysCurrentDir() : str ! fs.IoError unsafe {
+    var cap = 260;
+    loop {
+        let buf = mem.alloc<u16>(cap);
+        let n = int(GetCurrentDirectoryW(u32.wrap(cap), buf));
+        if n == 0 {
+            let e = winIoError(".");
+            mem.free(buf);
+            return e;
+        }
+        if n < cap {
+            let s = narrowN(buf, n);
+            mem.free(buf);
+            return s;
+        }
+        mem.free(buf);
+        cap = n;
+    }
+}
+
+fn sysSetCurrentDir(view str path) : void ! fs.IoError unsafe {
+    let w = wideZ(path);
+    defer mem.free(w);
+    if SetCurrentDirectoryW(w) == 0 { return winIoError(path); }
 }

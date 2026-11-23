@@ -18,7 +18,7 @@ fn same(view webview.Geometry? a, view webview.Geometry b) : bool {
 }
 
 fn main() {
-    let tmp = "{desktop.currentDir()}{desktop.SEP}desktop_windowstate.tmp";
+    let tmp = "{os.currentDir().expect("currentDir")}{desktop.SEP}desktop_windowstate.tmp";
     fs.removeAll(tmp).or({});
     fs.makeDirAll(tmp).expect("temp folder");
     os.setEnv("XDG_CONFIG_HOME", tmp);

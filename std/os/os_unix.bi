@@ -1,9 +1,13 @@
 // os on Linux and macOS.
 
+import std.io.fs;
+
 extern c fn getpid() : i32;
 extern c fn gethostname(*u8 buf, int n) : i32;
 @cname("setenv") extern c fn c_setenv(*u8 name, *u8 value, i32 overwrite) : i32;
 @cname("unsetenv") extern c fn c_unsetenv(*u8 name) : i32;
+@cname("getcwd") extern c fn c_getcwd(*u8 buf, u64 size) : *u8;
+@cname("chdir") extern c fn c_chdir(*u8 path) : i32;
 
 fn sysPid() : int { int(getpid()) }
 
@@ -37,4 +41,30 @@ fn sysEnvVars() : List<(str, str)> unsafe {
         i += 1;
     }
     out
+}
+
+// sysCurrentDir is getcwd, into a buffer that grows while it is too
+// small (ERANGE).
+fn sysCurrentDir() : str ! fs.IoError unsafe {
+    var cap = 512;
+    loop {
+        let buf = core.malloc(cap);
+        if !mem.isNull(c_getcwd(buf, u64(cap))) {
+            let s = core.strFromBytes(buf, core.strlen(buf));
+            core.free(buf);
+            return s;
+        }
+        let e = fs.errnoValue();
+        if e != 34 {
+            let err = fs.ioError(".");
+            core.free(buf);
+            return err;
+        }
+        core.free(buf);
+        cap *= 2;
+    }
+}
+
+fn sysSetCurrentDir(view str path) : void ! fs.IoError unsafe {
+    if c_chdir(path.cstr()) != 0 { return fs.ioError(path); }
 }
