@@ -274,7 +274,8 @@ fn main() : void ! quic.QuicError unsafe {
             Err(e) => { return quic.QuicError.Io("{e}"); },
         };
         let holePort = hole.port();
-        let counter = spawn countDatagrams(hole, 900.ms);
+        // stop before the handshake timeout, whose CONNECTION_CLOSE comes at 700 ms
+        let counter = spawn countDatagrams(hole, 650.ms);
         var o = quic.Options { handshakeTimeout: 700.ms };
         if rtt > 0 { o.initialRtt = Duration { nanos: rtt * 1000000 }; }
         match await quic.connect("127.0.0.1:{holePort}", { tls: ctls, transport: o }) {
@@ -283,9 +284,9 @@ fn main() : void ! quic.QuicError unsafe {
         }
         let n = await counter;
         if rtt == 0 {
-            print("default 333 ms: {n} Initial datagram in 700 ms");
+            print("default 333 ms: {n} Initial datagram in 650 ms");
         } else {
-            print("initialRtt {rtt} ms: probes within 700 ms: {n >= 5}");
+            print("initialRtt {rtt} ms: probes within 650 ms: {n >= 5}");
         }
     }
 }

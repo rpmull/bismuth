@@ -18,5 +18,5 @@ queued 4000 bytes, room for 0 more, 56 of 60 dropped
 sendDatagramWait on a full queue: timed out
 after the rate went up: queued without dropping, still 56 dropped
 == the initial RTT
-default 333 ms: 1 Initial datagram in 700 ms
-initialRtt 20 ms: probes within 700 ms: true
+default 333 ms: 1 Initial datagram in 650 ms
+initialRtt 20 ms: probes within 650 ms: true
