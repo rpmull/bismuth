@@ -1,4 +1,6 @@
-// os on Linux: where environ is.
+// os on Linux: where environ is, and /proc/self/exe.
+
+import std.io.fs;
 
 // OS is the operating system the program was built for (see os.bi).
 const OS = "linux";
@@ -12,3 +14,5 @@ fn environ() : **u8 unsafe {
     if mem.isNull(p) { return mem.null<*u8>(); }
     mem.cast<**u8>(p)[0]
 }
+
+fn sysExePath() : str ! fs.IoError { fs.readLink("/proc/self/exe") }

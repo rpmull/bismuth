@@ -1,6 +1,10 @@
 // os: process arguments, environment and exit.
 
-// pid and hostname come from os_unix.bi / os_windows.bi.
+// pid, hostname, currentDir and setCurrentDir come from os_unix.bi /
+// os_windows.bi, exePath from os_linux.bi, os_darwin.bi and
+// os_windows.bi.
+
+import std.io.fs;
 
 // OS and ARCH are the target the program was built for (bic's --target and
 // --arch), as constants, in the names Rust's std::env::consts and uname
@@ -56,6 +60,22 @@ fn splitEnv(view str entry) : (str, str) {
     let eq = entry.find("=", 1) ?? entry.len;
     (entry.sub(0, eq), eq < entry.len ? entry.sub(eq + 1, entry.len) : "")
 }
+
+// exePath is this program's executable as an absolute path: the file
+// /proc/self/exe links to on Linux (inside an AppImage, the file in the
+// mounted image; $APPIMAGE names the image itself), _NSGetExecutablePath
+// with symbolic links resolved on macOS, GetModuleFileNameW on Windows.
+fn exePath() : str ! fs.IoError { sysExePath() }
+
+// currentDir is the working directory, as an absolute path (getcwd,
+// GetCurrentDirectoryW).
+fn currentDir() : str ! fs.IoError { sysCurrentDir() }
+
+// setCurrentDir changes the working directory, for the whole process
+// (every thread and task): relative paths resolve against it from then
+// on, and programs started later begin in it (chdir,
+// SetCurrentDirectoryW).
+fn setCurrentDir(str path) : void ! fs.IoError { sysSetCurrentDir(path) }
 
 fn exit(int code) : never {
     core.flushStdout();

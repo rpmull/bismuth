@@ -105,7 +105,7 @@ fn decode(view str data) : Message? {
 // primary to answer); call it at the start of main.
 fn acquire(str appId, Options o = {}) : Instance ! SingleError {
     if !desktop.validAppId(appId) { return SingleError.BadAppId(appId); }
-    let m = Message { args: o.args ?? os.args(), cwd: desktop.currentDir() };
+    let m = Message { args: o.args ?? os.args(), cwd: os.currentDir().or("") };
     let ch = Chan<Message>.new(64);
     match sysAcquire(appId, ch) {
         Ok(st) => {
