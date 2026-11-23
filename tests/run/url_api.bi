@@ -28,6 +28,8 @@ fn main() {
     show("http://3232235521/");
     show("https://b\u{fc}cher.example/");
     show("https://xn--bcher-kva.example/");
+    show("https://cafe\u{301}.example/");
+    show("https://caf\u{e9}.example/");
     show("http://ex ample.com/");
     show("http://example.com:99999/");
     show("http://example.com:8o/");
@@ -116,13 +118,17 @@ fn main() {
     print("decode {url.percentDecode("a%20b%2Fc%zz%4")} {url.percentDecode("a+b%2B", true)} bytes {url.percentDecodeBytes("%FF%00x")}");
 
     // hosts
-    for h in ["EXAMPLE.com", "192.168.0.1", "0300.0250.0.1", "1.2.3", "[::]", "[1:0:0:2:0:0:0:3]", "[::1:2:0:0:0]", "[fe80::1%25eth0]", "a..b", "1.2.3.4.5", "256.0.0.1", "\u{ff21}\u{ff22}.com", "ex\u{e4}mple.org", "\u{d55c}\u{ad6d}.kr", "xn--a.\u{df}"] {
+    for h in ["EXAMPLE.com", "192.168.0.1", "0300.0250.0.1", "1.2.3", "[::]", "[1:0:0:2:0:0:0:3]", "[::1:2:0:0:0]", "[fe80::1%25eth0]", "a..b", "1.2.3.4.5", "256.0.0.1", "\u{ff21}\u{ff22}.com", "ex\u{e4}mple.org", "\u{d55c}\u{ad6d}.kr", "xn--a.\u{df}", "CAFE\u{301}.example", "=\u{338}", "xn--e-xbb.\u{fc}", "xn--9ca.\u{fc}"] {
         match url.parseHost(h) {
             Ok(t) => print("host {h} -> {t}"),
             Err(e) => print("host {h} -> {e.message()}"),
         }
     }
     print("toUnicode {url.domainToUnicode("xn--bcher-kva.xn--3e0b707e.example")}");
+    // UTS #46 puts the mapped domain in NFC: decomposed and precomposed agree
+    let decomposed = url.domainToAscii("cafe\u{301}.example") ?? "-";
+    let precomposed = url.domainToAscii("caf\u{e9}.example") ?? "-";
+    print("nfc {decomposed} {precomposed} {decomposed == precomposed}");
 
     // Punycode, RFC 3492 section 7.1
     let samples = [
