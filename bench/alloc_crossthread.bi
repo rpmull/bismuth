@@ -22,22 +22,28 @@
 // do. After the burst, and again after IDLE_MS with nothing running, it
 // prints:
 //
-//   phase  burst MB  rss MB (burst)  rss MB (idle)  live MB  idle - live MB
+//   phase  burst MB  rss MB (burst)  rss MB (idle)  live MB  idle - live MB  heaps
 //
 // where live is what the program holds (the parked connections' buffers;
-// allocator and container overheads are not counted) and the last column
-// is what the process keeps beyond it, base (the RSS before the first
-// allocation) and the parked tasks' stacks included; a build with the C
-// heap gives the reference for it. Built with a bic from before #436 was
-// fixed (0.1.1029), --allocator=bismuth should keep more after each
-// phase: a worker's heap took back the blocks other workers freed into
-// its pages only when it allocated from that size class again, so it kept
-// about the most each class ever held on each worker, and that grows with
-// the bursts. With the fix, workers take those blocks back and give back
-// the emptied pages when they go idle (and every 100 ms while busy), and
-// the pages go back to the system 100 to 200 ms later, so the idle column
-// should come back near the C heap's after every phase, and the last
-// line's rss near base once everything is freed.
+// allocator and container overheads are not counted), idle - live is what
+// the process keeps beyond it, base (the RSS before the first allocation)
+// and the parked tasks' stacks included, and heaps is how many heaps
+// threads hold (BismuthAllocator.heapsInUse; 0 with the C heap). A build
+// with the C heap gives the reference for idle - live. At the end, with
+// every buffer freed, it prints the RSS after IDLE_MS and again after
+// FINAL_IDLE_MS more, against base.
+//
+// Built with 0.1.1029 (before #436), --allocator=bismuth should keep more
+// after each phase: a worker's heap took back the blocks other workers
+// freed into its pages only when it allocated from that size class
+// again, so it kept about the most each class ever held on each worker,
+// which grows with the bursts. With 0.1.1038 (#436 fixed, before #458)
+// idle - live should stay flat but above the C heap's by up to 8 MiB a
+// heap, and the last line above base by as much: each heap kept that
+// many freed pages committed for reuse however long its thread waited.
+// From #458 on, a heap whose thread has waited 100 ms gives them all
+// back, so idle - live should come within about a MB a heap of the C
+// heap's after every phase, and the last line's rss near base.
 
 import std.os;
 import std.io.fs;
@@ -49,6 +55,7 @@ const WINDOW = 6;          // size classes a burst uses
 const SHIFT = 3;           // classes the window moves by each phase
 const BURST_STEP = 4;      // MiB more traffic each phase
 const IDLE_MS = 1500;      // the idle gap after each burst
+const FINAL_IDLE_MS = 3000; // and the longer one at the end, for any reserve to drain
 
 // classes are the buffer sizes, from small blocks through medium ones to
 // two large runs (over 64 KiB).
@@ -134,6 +141,9 @@ fn rssKb() : int {
 
 fn mb(int bytes) : f64 { f64(bytes) / f64(MB) }
 
+// heaps is how many heaps threads hold (0 with the C heap).
+fn heaps() : int { BismuthAllocator.heapsInUse() }
+
 fn main() {
     let args = os.args();
     var phases = 12;
@@ -144,7 +154,7 @@ fn main() {
     var List<Task<int>> conns = List<Task<int>>();
     for id in 0..CONNS { ref conns.push(spawn conn(stop, id, live)); }
     print("base rss {mb(base):.1} MB; {CONNS} parked connections, {PAIRS} producer/consumer pairs a burst, {IDLE_MS} ms idle after each");
-    print("phase  burst MB  rss MB (burst)  rss MB (idle)  live MB  idle - live MB");
+    print("phase  burst MB  rss MB (burst)  rss MB (idle)  live MB  idle - live MB  heaps");
     for phase in 0..phases {
         let burst = (phase + 2) * BURST_STEP * MB;
         for j in 0..CONNS / 8 { ref conns.push(spawn conn(stop, CONNS + phase * (CONNS / 8) + j, live)); }
@@ -163,12 +173,19 @@ fn main() {
         sleep(IDLE_MS.ms);
         let idle = rssKb() * 1024;
         let held = live.load();
-        print("{phase:>5}  {mb(bytes):>8.1}  {mb(busy):>14.1}  {mb(idle):>13.1}  {mb(held):>7.1}  {mb(idle - held):>14.1}");
+        print("{phase:>5}  {mb(bytes):>8.1}  {mb(busy):>14.1}  {mb(idle):>13.1}  {mb(held):>7.1}  {mb(idle - held):>14.1}  {heaps():>5}");
     }
     stop.close();
     var n = 0;
     for t in conns { n += await t; }
     sleep(IDLE_MS.ms);
     let end = rssKb() * 1024;
-    print("all freed ({n} connection buffers): rss {mb(end):.1} MB, live {mb(live.load()):.1} MB, base {mb(base):.1} MB");
+    print("all freed ({n} connection buffers): rss {mb(end):.1} MB, live {mb(live.load()):.1} MB, base {mb(base):.1} MB, {heaps()} heaps");
+    // a long wait with nothing to do: whatever a heap still keeps for
+    // reuse now is kept for good
+    sleep(FINAL_IDLE_MS.ms);
+    let last = rssKb() * 1024;
+    let hs = heaps();
+    let per = hs > 0 ? mb(last - base) / f64(hs) : 0.0;
+    print("after {FINAL_IDLE_MS} ms more idle: rss {mb(last):.1} MB, {mb(last - base):.1} MB over base, {per:.1} MB a heap");
 }
