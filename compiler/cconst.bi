@@ -221,8 +221,16 @@ fn constEval(ref checker.Checker c, int e) : int {
         // they divide, compare and shift right as unsigned, as at run time
         let lU64 = isU64(c, c.nT[c.tr.b[e]]);
         let uns = c.cvU[l] || c.cvU[r] || lU64 || isU64(c, c.nT[c.tr.c[e]]);
-        let v = constBinary(ref c, checker.opStr(c.tr.a[e]), l, r, uns, lU64);
-        return wrapTo(ref c, v, e);
+        let op = checker.opStr(c.tr.a[e]);
+        var rr = r;
+        if (op == "<<" || op == ">>") && c.cvKind[r] == checker.CV_INT {
+            // the count is taken modulo the width of the shifted type, as
+            // at run time: const u8 C = 1 << 9 is 2
+            let bits = intWidth(c, c.nT[c.tr.b[e]]);
+            if bits > 0 && bits < 64 { rr = ref c.constInt(c.cvI[r] & (bits - 1), false); }
+        }
+        let v = constBinary(ref c, op, l, rr, uns, lU64);
+        return roundF32(ref c, wrapTo(ref c, v, e), e);
     }
     if k == ast.N_TERNARY {
         let cv = constEval(ref c, c.tr.a[e]);
@@ -250,6 +258,28 @@ fn constEval(ref checker.Checker c, int e) : int {
         }
     }
     -1
+}
+
+// intWidth is the width in bits of integer type t (prim, ranged or
+// distinct), 0 when t is not a concrete integer type.
+fn intWidth(view checker.Checker c, int t) : int {
+    if t < 0 || !c.ty.isInt(t) { return 0; }
+    let k = c.ty.kindOf(c.ty.numBase(t));
+    if k < types.K_I8 || k > types.K_U64 { return 0; }
+    types.intBits(k)
+}
+
+// roundF32 rounds the float constant v, the value of the arithmetic node
+// e, to f32 when e's type is f32, so each step of a constant of type f32
+// rounds as it does at run time. Untyped float arithmetic keeps v exact
+// until it gets a type where it is used.
+fn roundF32(ref checker.Checker c, int v, int e) : int {
+    if v < 0 || c.cvKind[v] != checker.CV_FLOAT || e >= c.nT.len() { return v; }
+    let t = c.nT[e];
+    if t < 0 || !c.ty.isFloat(t) || c.ty.kindOf(c.ty.numBase(t)) != types.K_F32 { return v; }
+    let f = f64(f32(c.cvF[v]));
+    if f == c.cvF[v] || f != f { return v; }
+    ref c.constFloat(f)
 }
 
 // unitConst folds a unit property of a constant number, std.core's
