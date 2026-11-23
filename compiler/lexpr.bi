@@ -69,15 +69,27 @@ fn consumed(ref lower.Lower L, int e) : lower.Lval {
 // collections of such, and structs, enums, tuples, arrays and nullables
 // of them. A type with clone or drop hooks of its own (whose calls, or
 // whose missing clone, a program sees), a Shared handle (its refCount)
-// or a struct with virtual methods is copied as written.
-fn plainCopy(ref lower.Lower L, int t, int depth) : bool {
-    if t < 0 || depth > 12 { return false; }
+// or a struct with virtual methods is copied as written. A recursive type
+// (enum Json { Array(List<Json>), ... }) is plain when every type on its
+// cycle is: `path` holds the types being checked, and meeting one of them
+// again adds nothing new to check (#505).
+fn plainCopy(ref lower.Lower L, int t, ref List<int> path) : bool {
+    if t < 0 { return false; }
+    if path.contains(t) { return true; }
+    if path.len() > 64 { return false; }
+    ref path.push(t);
+    let r = plainCopyOf(ref L, t, ref path);
+    let x = ref path.pop();
+    r
+}
+
+fn plainCopyOf(ref lower.Lower L, int t, ref List<int> path) : bool {
     let k = L.c.ty.kind[t];
     if k == types.T_PRIM { return true; }
-    if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return plainCopy(ref L, L.c.ty.elem[t], depth + 1); }
+    if k == types.T_NULLABLE || k == types.T_ARRAY || k == types.T_RANGED || k == types.T_DISTINCT { return plainCopy(ref L, L.c.ty.elem[t], ref path); }
     if k == types.T_TUPLE {
         for e in L.c.ty.listOf(t) {
-            if !plainCopy(ref L, e, depth + 1) { return false; }
+            if !plainCopy(ref L, e, ref path) { return false; }
         }
         return true;
     }
@@ -85,7 +97,7 @@ fn plainCopy(ref lower.Lower L, int t, int depth) : bool {
         for v in L.c.ty.enumVariants(t) {
             let fs = L.c.ty.vFields[v];
             for f in fs {
-                if !plainCopy(ref L, L.c.ty.fType[f], depth + 1) { return false; }
+                if !plainCopy(ref L, L.c.ty.fType[f], ref path) { return false; }
             }
         }
         return true;
@@ -108,14 +120,14 @@ fn plainCopy(ref lower.Lower L, int t, int depth) : bool {
         }
         var i = 0;
         while i < L.c.ty.ll[t] {
-            if !plainCopy(ref L, L.c.ty.listAt(t, i), depth + 1) { return false; }
+            if !plainCopy(ref L, L.c.ty.listAt(t, i), ref path) { return false; }
             i += 1;
         }
         return true;
     }
     let fs = L.c.ty.sFields[si];
     for f in fs {
-        if !plainCopy(ref L, L.c.ty.fType[f], depth + 1) { return false; }
+        if !plainCopy(ref L, L.c.ty.fType[f], ref path) { return false; }
     }
     true
 }
@@ -132,7 +144,8 @@ fn movable(ref lower.Lower L, int e) : int {
     if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] || L.c.syIsParam[s] { return -1; }
     if !cexpr.lastUseMoves(L.c, s, e) { return -1; }
     let t = L.c.tyOf(e);
-    if t != L.c.syType[s] || !ref L.isAgg(t) || !ref L.c.needsDrop(t) || !plainCopy(ref L, t, 0) { return -1; }
+    var plainPath = List<int>();
+    if t != L.c.syType[s] || !ref L.isAgg(t) || !ref L.c.needsDrop(t) || !plainCopy(ref L, t, ref plainPath) { return -1; }
     if L.fs.bind.get(s) >= 0 || deferPending(L) { return -1; }
     let p = L.fs.locals.get(s);
     if p < 0 { return -1; }
