@@ -58,7 +58,11 @@ fn testWindowsImages(ref rt.Ctx c, ref rt.T t) {
         if m == null { return; }
         if !m.contains(">UTF-8</activeCodePage>") || m.contains("dpiAwareness") { ref t.errorf("{name}: console manifest:\n{m}"); }
         let syms = rt_bin.peImports(img, pf);
+        // a program with its own @allocator (heap_tasks_windows) never
+        // calls the C library's malloc
+        let ownHeap = (rt.readText(f) ?? "").contains("@allocator");
         for want in ["exit:ucrtbase.dll", "_write:ucrtbase.dll", "malloc:ucrtbase.dll"] {
+            if ownHeap && want == "malloc:ucrtbase.dll" { continue; }
             if !rt_bin.hasStr(syms, want) { ref t.errorf("{name}: missing import {want} (have {syms})"); }
         }
         for s in syms {

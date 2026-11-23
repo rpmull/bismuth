@@ -274,6 +274,12 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
     for f in rt.glob("{c.tests}/run", "_windows.bi") {
         let want = rt.readText("{rt.trimSuffix(f, ".bi")}.out");
         if want == null { continue; }
+        // Wine has no WinRT runtime classes (activation fails with
+        // REGDB_E_CLASSNOTREG); TestRun runs these on Windows itself
+        if (rt.readText(f) ?? "").contains("winrt.activate") {
+            ref t.log("{rt.base(f)}: left out, Wine has no WinRT classes");
+            continue;
+        }
         for profile in ["--release", "--debug", "-Os"] {
             let prog = "{dir}/prog.exe";
             if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) { return; }
