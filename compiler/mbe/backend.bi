@@ -18,6 +18,7 @@ import mx86.asm;
 import melf.elf;
 import melf.objlink;
 import mpe.pe;
+import mpe.coff;
 import mpe.rsrc;
 import mmacho.macho;
 import mbe.mir;
@@ -55,9 +56,9 @@ struct Options {
     // dumpMIR collects each function's machine IR after allocation in
     // ModState.mirDump (Go's DumpMIR callback)
     bool dumpMIR;
-    // staticFiles are C objects and archives to link in (objlink), Linux
-    // only; a lazy one is linked only when it defines a needed symbol, as
-    // an archive member is
+    // staticFiles are C objects and archives to link in (melf/objlink on
+    // Linux, mpe/coff on Windows); a lazy one is linked only when it
+    // defines a needed symbol, as an archive member is
     List<str> staticFiles;
     List<bool> staticLazy;
 }
@@ -441,9 +442,10 @@ fn addLib(ref elf.Program p, ref util.StrMap seen, bool linux, str l0) {
 // (@link(static: ...)): its functions are linked in.
 fn isStatic(view str lib) : bool { lib.startsWith("static:") }
 
-// linkStatic merges the static C objects and archives into p; it returns
-// "" or the error.
-fn linkStatic(ref elf.Program p, view Options opts, view ir.Module m) : str {
+// linkStatic merges the static C objects and archives into p (and, for
+// Windows, what the PE writer takes beyond p into x); it returns "" or the
+// error.
+fn linkStatic(ref elf.Program p, ref pe.Extra x, view Options opts, view ir.Module m) : str {
     var ins = List<objlink.Input>();
     var i = 0;
     while i < opts.staticFiles.len() {
@@ -463,10 +465,12 @@ fn linkStatic(ref elf.Program p, view Options opts, view ir.Module m) : str {
         return "";
     }
     let os = opts.os;
-    if os != "" && os != "linux" {
-        let t = if os == "windows" { "Windows" } else { "macOS" };
-        return "static C libraries ({ins[0].name}) are linked into Linux executables only so far, not {t} ones";
+    if os == "windows" {
+        let we = coff.link(ref p, ref x, ins);
+        if we != "" { return "link: {we}"; }
+        return "";
     }
+    if os != "" && os != "linux" { return "static C libraries ({ins[0].name}) are linked into Linux and Windows executables only so far, not macOS ones"; }
     let e = objlink.link(ref p, ins);
     if e != "" { return "link: {e}"; }
     // C objects may call libm's functions (sqlite's log2), resolved at load
@@ -581,7 +585,8 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     for g in m.globals {
         if g.linkage == ir.LINK_IMPORT { addLib(ref p, ref seen, linux, g.lib); }
     }
-    let se = linkStatic(ref p, opts, m);
+    var extra = pe.newExtra();
+    let se = linkStatic(ref p, ref extra, opts, m);
     if se != "" { return Output { img: List<u8>(), pdb: List<u8>(), err: se }; }
     if linux { return Output { img: elf.link(ref p), pdb: List<u8>(), err: "" }; }
     if opts.os == "windows" {
@@ -603,6 +608,7 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
         cfg.gui = opts.gui;
         cfg.resources = opts.resources;
         cfg.pdbName = name;
+        cfg.extra = extra;
         let l = pe.linkDebug(ref p, libIdx, libs, cfg);
         return Output { img: l.img, pdb: l.pdb, err: "" };
     }

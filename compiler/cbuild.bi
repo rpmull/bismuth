@@ -17,7 +17,8 @@
 //
 // The C compiler is $CC ($CXX for C++), else cc (c++); building for
 // another architecture than the machine's takes <triple>-gcc or clang
-// --target=<triple>.
+// --target=<triple>. For Windows (x86-64) it is a compiler for the
+// x86_64-windows-gnu (mingw-w64) target, on any machine: windowsCompiler.
 
 import minstall.osys;
 import minstall.fpath;
@@ -145,8 +146,9 @@ fn splitWords(view str s) : List<str> {
 }
 
 // compilerFor is the command (with its leading flags) that compiles C, or
-// C++ with cxx, for Linux on arch; "" in err or why there is none.
-fn compilerFor(view str arch, bool cxx, ref str err) : List<str> {
+// C++ with cxx, for target on arch; "" in err or why there is none.
+fn compilerFor(view str target, view str arch, bool cxx, ref str err) : List<str> {
+    if target == "windows" { return windowsCompiler(cxx, ref err); }
     let env = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
     let native = osys.hostOS() == "linux" && osys.hostArch() == arch;
     if env != "" { return splitWords(env); }
@@ -168,6 +170,42 @@ fn compilerFor(view str arch, bool cxx, ref str err) : List<str> {
     osys.lookPath(clang, ref e);
     if e == "" && osys.hostOS() == "linux" { return [clang, "--target={t}"]; }
     err = "no C compiler for Linux {arch} ({gcc}, or clang with a {t} sysroot): set {if cxx { "CXX" } else { "CC" }} to one";
+    List<str>()
+}
+
+fn found(view str cmd) : bool {
+    var e = "";
+    osys.lookPath(cmd, ref e);
+    e == ""
+}
+
+// windowsCompiler is the command that compiles C (C++ with cxx) into COFF
+// objects for x86-64 Windows, against mingw-w64's headers (the GNU C++
+// ABI, which bic_cxxrt.c implements): $BIC_WINDOWS_CC ($BIC_WINDOWS_CXX);
+// on Windows, $CC ($CXX); else the first found of mingw-w64's
+// x86_64-w64-mingw32-gcc (-g++), zig cc (c++) -target x86_64-windows-gnu,
+// on Windows gcc (g++) as MSYS2's mingw64 and ucrt64 have it, and clang
+// (clang++) --target=x86_64-w64-windows-gnu, which needs mingw-w64's
+// headers (llvm-mingw has them, as does a Linux with mingw-w64 installed).
+fn windowsCompiler(bool cxx, ref str err) : List<str> {
+    let ev = if cxx { "BIC_WINDOWS_CXX" } else { "BIC_WINDOWS_CC" };
+    let set = os.env(ev) ?? "";
+    if set != "" { return splitWords(set); }
+    let host = osys.isWindows();
+    if host {
+        let cc = os.env(if cxx { "CXX" } else { "CC" }) ?? "";
+        if cc != "" { return splitWords(cc); }
+    }
+    let gcc = if cxx { "x86_64-w64-mingw32-g++" } else { "x86_64-w64-mingw32-gcc" };
+    if found(gcc) { return [gcc]; }
+    if found("zig") { return ["zig", if cxx { "c++" } else { "cc" }, "-target", "x86_64-windows-gnu"]; }
+    if host {
+        let g = if cxx { "g++" } else { "gcc" };
+        if found(g) { return [g]; }
+    }
+    let clang = if cxx { "clang++" } else { "clang" };
+    if found(clang) { return [clang, "--target=x86_64-w64-windows-gnu"]; }
+    err = "no C compiler for Windows x86-64: install zig (zig cc) or mingw-w64 (x86_64-w64-mingw32-gcc), or set {ev} to one, such as \"zig {if cxx { "c++" } else { "cc" }} -target x86_64-windows-gnu\"";
     List<str>()
 }
 
@@ -201,8 +239,9 @@ fn commandText(view List<str> cc) : str {
     }
 }
 
-// build compiles recipe name for Linux on arch (unless the cache has it)
-// and returns its object files; on failure err says why.
+// build compiles recipe name for target (linux or windows) on arch
+// (unless the cache has it) and returns its object files; on failure err
+// says why.
 fn build(view str name, view str target, view str arch, view str srcDir, ref str err) : List<str> {
     err = "";
     var out = List<str>();
@@ -211,8 +250,13 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
         err = "@link(static: \"{name}\"): bic has no bundled library named {name} (sqlite3, openh264); name an archive or object file instead, as \"./lib{name}.a\"";
         return out;
     }
-    if target != "linux" {
-        err = "static library {name}: bundled C libraries are linked into Linux executables only so far";
+    let win = target == "windows";
+    if target != "linux" && !win {
+        err = "static library {name}: bundled C libraries are linked into Linux and Windows executables only so far";
+        return out;
+    }
+    if win && arch != "amd64" {
+        err = "static library {name}: bundled C libraries are linked into x86-64 Windows executables only, not {arch} ones";
         return out;
     }
     var root = "";
@@ -244,14 +288,14 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     for s in sources {
         if s.endsWith(".cpp") || s.endsWith(".cc") { needCxx = true; }
     }
-    let cc = compilerFor(arch, false, ref err);
+    let cc = compilerFor(target, arch, false, ref err);
     if err != "" {
         err = "static library {name}: {err}";
         return out;
     }
     var cxx = List<str>();
     if needCxx {
-        cxx = compilerFor(arch, true, ref err);
+        cxx = compilerFor(target, arch, true, ref err);
         if err != "" {
             err = "static library {name}: {err}";
             return out;
@@ -272,7 +316,7 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
         }
     }
     let key = hexOf(h.finish()).sub(0, 16);
-    let dir = fpath.join(cacheDir(), "c/{name}-linux-{arch}-{key}");
+    let dir = fpath.join(cacheDir(), "c/{name}-{target}-{arch}-{key}");
     var todo = List<int>();
     var i = 0;
     while i < sources.len() {
@@ -301,10 +345,19 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
             let src = sources[si];
             let isCxx = src.endsWith(".cpp") || src.endsWith(".cc");
             var argv = if isCxx { cxx.clone() } else { cc.clone() };
-            for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            if win {
+                // COFF objects against the UCRT (ucrtbase.dll, as the
+                // Bismuth runtime), with its own printf rather than
+                // mingw's (libmingwex, which bic does not link), keeping
+                // the unwind tables (.pdata, .xdata) for the exception
+                // directory; no debug information (zig cc's default)
+                for f in ["-c", "-fno-lto", "-g0", "-D__MSVCRT_VERSION__=0xE00", "-D__USE_MINGW_ANSI_STDIO=0"] { ref argv.push(f); }
+            } else {
+                for f in ["-c", "-fPIC", "-fno-lto", "-fno-asynchronous-unwind-tables"] { ref argv.push(f); }
+            }
             // gcc's AArch64 atomics call helpers in libgcc.a (outline
             // atomics), which bic does not link: inline them
-            if arch == "arm64" { ref argv.push("-mno-outline-atomics"); }
+            if arch == "arm64" && !win { ref argv.push("-mno-outline-atomics"); }
             for f in r.cflags { ref argv.push(f); }
             if isCxx {
                 for f in r.cxxflags { ref argv.push(f); }
