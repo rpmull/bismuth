@@ -282,7 +282,10 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
         }
         for profile in ["--release", "--debug", "-Os"] {
             let prog = "{dir}/prog.exe";
-            if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) { return; }
+            if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) {
+                if rt.noCCompiler(ref t, rt.base(f)) { break; }
+                return;
+            }
             let got = runWine(ref t, wine, dir, ["prog.exe"]);
             if got == null { return; }
             if got != want { ref t.errorf("{f} {profile}: output mismatch\n--- got\n{got}--- want\n{want}"); }
