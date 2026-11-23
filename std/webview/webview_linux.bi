@@ -529,6 +529,42 @@ fn sysHide(*WinState w) unsafe { gtk(w)[0].widgetHide(w[0].sys.window); }
 
 fn sysIsVisible(*WinState w) : bool unsafe { gtk(w)[0].widgetGetVisible(w[0].sys.window) != 0 }
 
+type FnInstanceIsA = extern c fn(*u8, u64) : i32;
+type FnPRT = extern c fn(*u8) : u64;
+
+// sysNativeHandle finds the GdkWindow's X11 id or Wayland surface through
+// GDK's backend calls, looked up now (the backend GDK was built without
+// has none): the GdkWindow's type says which backend it is.
+fn sysNativeHandle(*WinState w) : NativeHandle unsafe {
+    let g = gtk(w);
+    var h = NativeHandle { kind: NATIVE_GTK, window: w[0].sys.window, webview: w[0].sys.webview, xid: 0, surface: mem.null<u8>() };
+    var gw = g[0].widgetGetWindow(w[0].sys.window);
+    if mem.isNull(gw) {
+        let realize = dl.Lib { handle: g[0].lib }.sym("gtk_widget_realize");
+        if !mem.isNull(realize) {
+            core.bitcast<FnP>(realize)(w[0].sys.window);
+            gw = g[0].widgetGetWindow(w[0].sys.window);
+        }
+    }
+    if mem.isNull(gw) { return h; }
+    let l = dl.Lib { handle: g[0].lib };
+    let isA = l.sym("g_type_check_instance_is_a");
+    if mem.isNull(isA) { return h; }
+    let FnInstanceIsA is = core.bitcast<FnInstanceIsA>(isA);
+    let x11Type = l.sym("gdk_x11_window_get_type");
+    let xid = l.sym("gdk_x11_window_get_xid");
+    if !mem.isNull(x11Type) && !mem.isNull(xid) && is(gw, core.bitcast<FnRT>(x11Type)()) != 0 {
+        h.xid = core.bitcast<FnPRT>(xid)(gw);
+        return h;
+    }
+    let wlType = l.sym("gdk_wayland_window_get_type");
+    let surface = l.sym("gdk_wayland_window_get_wl_surface");
+    if !mem.isNull(wlType) && !mem.isNull(surface) && is(gw, core.bitcast<FnRT>(wlType)()) != 0 {
+        h.surface = core.bitcast<FnPRP>(surface)(gw);
+    }
+    h
+}
+
 fn sysFocus(*WinState w) unsafe {
     let g = gtk(w);
     g[0].windowDeiconify(w[0].sys.window);

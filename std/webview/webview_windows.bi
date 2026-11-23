@@ -889,6 +889,10 @@ fn sysHide(*WinState w) unsafe { wvShowWindow(w[0].sys.hwnd, 0); }
 
 fn sysIsVisible(*WinState w) : bool unsafe { wvIsWindowVisible(w[0].sys.hwnd) != 0 }
 
+fn sysNativeHandle(*WinState w) : NativeHandle unsafe {
+    NativeHandle { kind: NATIVE_WIN32, window: w[0].sys.hwnd, webview: w[0].sys.controller, xid: 0, surface: mem.null<u8>() }
+}
+
 fn sysFocus(*WinState w) unsafe {
     let h = w[0].sys.hwnd;
     if wvIsIconic(h) != 0 {

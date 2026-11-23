@@ -8,7 +8,10 @@
 //   bic run main.bi --no-window      # the dialogs one after another, no web view
 //   bic run main.bi --check-update URL KEY VERSION   # ask a Tauri updater endpoint
 //
-// Each button posts a message; the host answers through w.eval.
+// Each button posts a message; the host answers through w.eval. The
+// dialogs are parented to the window (Options.parent, the message boxes'
+// last argument): sheets on macOS, owned by its HWND on Windows,
+// attached to it on X11.
 
 import std.desktop.dialog;
 import std.desktop.opener;
@@ -54,25 +57,26 @@ const PAGE = r"<!doctype html>
 
 fn report(webview.Window w, str text) { w.eval("log({json.stringify(json.Value.Str(text))})"); }
 
-// act runs one button's dialog and says what came back.
-fn act(str what) : str {
-    match run(what) {
+// act runs one button's dialog over parent (none: the active window)
+// and says what came back.
+fn act(str what, webview.Window? parent) : str {
+    match run(what, parent) {
         Ok(s) => s,
         Err(e) => "dialog error: {e}",
     }
 }
 
-fn run(str what) : str ! dialog.DialogError {
+fn run(str what, webview.Window? parent) : str ! dialog.DialogError {
     match what {
-        "open" => "opened {dialog.openFile({ title: "Open files", multiple: true, filters: [{ name: "Text", extensions: ["txt", "md"] }, { name: "All files", extensions: ["*"] }] })?}",
-        "folder" => "folder {dialog.openFolder({ title: "Pick a folder" })?}",
-        "save" => "save to {dialog.saveFile({ title: "Save as", fileName: "notes.txt" })? ?? "(cancelled)"}",
+        "open" => "opened {dialog.openFile({ title: "Open files", multiple: true, filters: [{ name: "Text", extensions: ["txt", "md"] }, { name: "All files", extensions: ["*"] }], parent: parent })?}",
+        "folder" => "folder {dialog.openFolder({ title: "Pick a folder", parent: parent })?}",
+        "save" => "save to {dialog.saveFile({ title: "Save as", fileName: "notes.txt", parent: parent })? ?? "(cancelled)"}",
         "message" => {
-            dialog.message("Hello", "A message from std.desktop.dialog.", .Info)?;
+            dialog.message("Hello", "A message from std.desktop.dialog.", .Info, parent)?;
             "message shown"
         },
-        "confirm" => "confirm: {dialog.confirm("Delete", "Delete nothing at all?", .Warning)?}",
-        "ask" => "ask: {dialog.ask("Question", "Is this a question?")?}",
+        "confirm" => "confirm: {dialog.confirm("Delete", "Delete nothing at all?", .Warning, parent)?}",
+        "ask" => "ask: {dialog.ask("Question", "Is this a question?", .Info, parent)?}",
         _ => "",
     }
 }
@@ -86,7 +90,7 @@ fn link(str what) : str {
 }
 
 fn noWindow() {
-    for w in ["open", "folder", "save", "message", "confirm", "ask"] { print(act(w)); }
+    for w in ["open", "folder", "save", "message", "confirm", "ask"] { print(act(w, null)); }
 }
 
 fn checkUpdate(str url, str key, str version) {
@@ -136,7 +140,7 @@ fn main() {
         ref place.handle(e);
         match e {
             Message(w, text) => {
-                let out = text == "link" || text == "bad-link" ? link(text) : act(text);
+                let out = text == "link" || text == "bad-link" ? link(text) : act(text, w);
                 if !out.isEmpty() { report(w, out); }
             },
             User(data) => {

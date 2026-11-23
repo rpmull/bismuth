@@ -104,9 +104,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
-| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`. WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
+| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`, `nativeHandle() : NativeHandle { kind, window, webview, xid, surface }` (the HWND and ICoreWebView2Controller, NSWindow and WKWebView, or GtkWindow and WebKitWebView with the X11 window id or Wayland surface; `NATIVE_WIN32` `NATIVE_COCOA` `NATIVE_GTK`). WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
 | `std.desktop` | what desktop apps share: `configDir(appId)` (`$XDG_CONFIG_HOME/<appId>`, `%APPDATA%\<appId>`, `~/Library/Application Support/<appId>`), `configBase()`, `validAppId(id)`, `tauriOs()` `tauriArch()` (Tauri's platform names), `findProgram(name)`, `parentDir` `baseName`, `SEP`; the services are its submodules below; see [below](#desktop) |
-| `std.desktop.dialog` | native file and folder pickers and message boxes, blocking, for the UI thread: `openFile(Options { title, directory, fileName, filters, multiple }) : List<str> ! DialogError` (empty: cancelled), `openFolder`, `saveFile : str?`, `message(title, text, Level)`, `confirm : bool` (OK/Cancel), `ask : bool` (Yes/No); `Filter { name, extensions }`, `Level.Info` `Warning` `Error`; IFileOpenDialog and MessageBoxW on Windows, NSOpenPanel and NSAlert on macOS, the xdg-desktop-portal FileChooser over D-Bus on Linux, else zenity, kdialog or GTK 3 |
+| `std.desktop.dialog` | native file and folder pickers and message boxes, blocking, for the UI thread: `openFile(Options { title, directory, fileName, filters, multiple, parent }) : List<str> ! DialogError` (empty: cancelled; `parent`, a `webview.Window?`, owns the dialog, else the thread's active window), `openFolder`, `saveFile : str?`, `message(title, text, Level, parent)`, `confirm : bool` (OK/Cancel), `ask : bool` (Yes/No); `Filter { name, extensions }`, `Level.Info` `Warning` `Error`; IFileOpenDialog and MessageBoxW on Windows, NSOpenPanel and NSAlert on macOS, the xdg-desktop-portal FileChooser over D-Bus on Linux, else zenity, kdialog or GTK 3 |
 | `std.desktop.single` | one instance per user: `acquire(appId, Options { args, timeout }) : Instance ! SingleError`, `Instance.Primary(p)` (`p.messages() : Chan<Message>`, `p.forward(proxy)` to a web view as `Event.User`, `p.release()`) or `Instance.Secondary` (the primary has this launch's `Message { args, cwd }`: exit); `decode(userData) : Message?`; an flock'd lock file and a Unix socket, or a named mutex and pipe on Windows |
 | `std.desktop.windowstate` | a window's place kept across runs in Tauri's `.window-state.json`: `load(appId, label) : webview.Geometry?` (fitted onto the screens), `save(appId, label, g)`, `loadFrom(path, label)`, `saveTo`, `fit(g)`, `stateFile(appId)`; `track(window, appId, label) : Tracker` restores it and `Tracker.handle(event)` saves it (on CloseRequested, and while it moves) |
 | `std.desktop.opener` | `openUrl(url, schemes = ["http", "https", "mailto"]) : void ! OpenError` (other schemes refused unless named), `openPath(path)`, `reveal(path)` (the folder, with it selected), `urlAllowed(url, schemes)`, `schemeOf(url)`; xdg-open or gio, open(1), ShellExecuteW |
@@ -309,6 +309,7 @@ app.run(e => match e {
 | Events | `Message(Window, str)`, `CloseRequested(Window)`, `Moved(Window, x, y)`, `Resized(Window, width, height)`, `Focused(Window, bool)`, `Loaded(Window, url)`, `Destroyed(Window)`, `User(str)` |
 | Page | `navigate(url)`, `loadHtml(html)`, `eval(script)` (its result is dropped), `url()` |
 | Window | `setTitle`, `show`, `hide`, `isVisible`, `focus`, `minimize`, `isMinimized`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `startDrag` (a frameless window's own title bar), `destroy`, `isDestroyed` |
+| Native | `nativeHandle() : NativeHandle { kind, window, webview, xid, surface }`, the OS objects behind the window for native integration std.webview leaves out (a dialog's parent, taskbar progress, menus): `NATIVE_WIN32` (the HWND; the `ICoreWebView2Controller`), `NATIVE_COCOA` (the `NSWindow`; its `WKWebView`) or `NATIVE_GTK` (the `GtkWindow`; its `WebKitWebView`; `xid`, the X11 window id, under X11; `surface`, the `wl_surface`, under Wayland, where a window not shown yet is realized first). The first two are `std.window`'s numbers for its `Native`. A destroyed window's handle is all null, kind 0; use the objects on the UI thread |
 | Geometry | `position() : (int, int)` (the outer frame's top-left), `size() : (int, int)` (the content's), `setPosition`, `setSize`, `setMinSize`, `geometry() : Geometry { x, y, width, height, maximized }` (where the window is when not maximized, to save), `setGeometry(g)` |
 | Threads | `Proxy.post(data)` delivers `User(data)` on the UI thread, in order, from any thread or task; `Proxy.quit()` |
 
@@ -374,7 +375,7 @@ fn main() {
         match e {
             Message(w, text) => {
                 if text == "open" {
-                    let files = dialog.openFile({ filters: [{ name: "Notes", extensions: ["md", "txt"] }], multiple: true }).or([]);
+                    let files = dialog.openFile({ filters: [{ name: "Notes", extensions: ["md", "txt"] }], multiple: true, parent: w }).or([]);
                     w.eval("opened({json.encode(files)})");
                 } else if text.startsWith("link:") {
                     opener.openUrl(text.sub(5, text.len())).or({});
@@ -409,12 +410,20 @@ chosen paths (none when cancelled), `openFolder` a folder (several with
 null; the save dialog asks before replacing a file. `Options` has a
 `title`, the `directory` to start in, the `fileName` a save dialog
 suggests, `filters` (`Filter { name, extensions }`, extensions without
-the dot, `"*"` for any file) and `multiple`. `message(title, text,
-level)` shows an OK box; `confirm` OK and Cancel and `ask` Yes and No,
-true for OK or Yes. Every call blocks until the user answers, so it
-belongs on the UI thread (a web view's event handler, or `main` before
-`run()`), where it is modal to the thread's active window; from a task,
-wrap it in `blocking(() => ...)` so a scheduler worker is not held.
+the dot, `"*"` for any file), `multiple` and `parent`, the
+`webview.Window` the dialog belongs to. `message(title, text, level,
+parent)` shows an OK box; `confirm` OK and Cancel and `ask` Yes and No,
+true for OK or Yes (`parent` is optional, last). Every call blocks until
+the user answers, so it belongs on the UI thread (a web view's event
+handler, or `main` before `run()`), where it is modal to its parent, or
+with none to the thread's active window; from a task, wrap it in
+`blocking(() => ...)` so a scheduler worker is not held. The parent is
+the window's `nativeHandle()`: the dialog's owner HWND on Windows, a
+sheet on its `NSWindow` on macOS (`beginSheetModalForWindow:` waited
+for in a modal session), and on Linux the portal's `parent_window`
+(`x11:<id>`, `portalParent`), zenity's and kdialog's `--attach`, and the
+GTK dialog's transient parent; on Wayland only GTK's dialogs get one (the
+portal would need the surface exported through xdg-foreign).
 On Windows the dialogs are `IFileOpenDialog` and `IFileSaveDialog`
 (`FOS_PICKFOLDERS` for folders, `FOS_OVERWRITEPROMPT` for saving), with
 the thread joined to a single-threaded COM apartment for the call, and
@@ -432,7 +441,8 @@ a `GtkMessageDialog`, and are printed to stderr when none is there
 (`confirm` and `ask` then answer false). `BISMUTH_DIALOG=portal`,
 `zenity`, `kdialog` or `gtk` starts the search at that one. The portal's
 filters (`portalFilters`, `a(sa(us))`), its options and the helpers'
-command lines (`zenityArgs`, `kdialogArgs`) are plain functions, checked
+command lines (`zenityArgs`, `kdialogArgs`, `zenityMessage`,
+`kdialogMessage`) are plain functions, checked
 by `tests/run/desktop_dialog.bi`. Errors are `DialogError.Unavailable(why)`
 (nothing can show a dialog here) and `Failed(why)`.
 
