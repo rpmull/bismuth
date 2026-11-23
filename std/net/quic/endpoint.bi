@@ -664,7 +664,14 @@ async fn handshake(*ConnBox c) unsafe {
             }
         },
         Err(e) => {
-            if c[0].core.state < ST_CLOSING {
+            // a client whose server never answered times out without a
+            // word, as the connection's own handshake deadline does: which
+            // of the two fires first must not decide whether a
+            // CONNECTION_CLOSE goes out (RFC 9000 10.1)
+            let silent = !server && !c[0].core.gotPeerScid && !c[0].core.retried && isTimeout(e);
+            if silent && c[0].core.state < ST_CLOSING {
+                ref c[0].core.terminate(QuicError.Timeout);
+            } else if c[0].core.state < ST_CLOSING {
                 ref c[0].core.startClose(CRYPTO_ERROR + tls.ALERT_HANDSHAKE_FAILURE, 0, "", false);
             }
             let msg = match e {
@@ -697,6 +704,13 @@ async fn handshake(*ConnBox c) unsafe {
         core.taskSyncUnlock(ep[0].sync);
     }
     connRelease(c);
+}
+
+fn isTimeout(view net.NetError e) : bool {
+    match e {
+        Timeout => true,
+        _ => false,
+    }
 }
 
 fn runTls(*ConnBox c, ref tls.Conn t, bool server, ClientConfig? cc, str host) : void ! net.NetError unsafe {
