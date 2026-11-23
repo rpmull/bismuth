@@ -7,6 +7,8 @@
 #
 #   tests/run/testdata/archive/check-tools.sh path/to/bic
 set -euo pipefail
+# unzip turns UTF-8 names into #Uxxxx escapes unless the locale is UTF-8
+export LC_ALL=C.UTF-8
 bic=$1
 case "$bic" in /*) ;; *) bic="$PWD/$bic" ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
