@@ -70,7 +70,7 @@ flags (before or after the file; for run, what follows the file is the program's
   --arch cpu   amd64 (x86-64) or arm64 (AArch64: Linux and macOS); the
                default is arm64 on arm64 Linux and Apple Silicon building
                for this machine, and amd64 elsewhere
-  --unchecked  drop bounds/overflow/division checks (best-case C speed)
+  --unchecked  drop bounds/division/conversion checks (best-case C speed)
   --interp     run with the IR interpreter instead of native code
   --allocator a  c (the C library's malloc, the default) or bismuth
                (BismuthAllocator, for threaded programs): what every

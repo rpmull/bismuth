@@ -20,9 +20,10 @@
 //
 // A frame becomes a DrawData (draw.bi): gfx.UiVertex vertices, 32-bit
 // indices and a few commands, each a run of indices with a scissor
-// rectangle, all sampling one font atlas: what gfx.uiVs and gfx.uiFs draw
-// with one alpha-blended pipeline once the renderer draws (#16, see
-// docs/graphics.md). Until then render() draws it on the CPU (cpu.bi).
+// rectangle, all sampling one font atlas: gpu() (gpu.bi) draws it through
+// std.gfx with gfx.uiVs and gfx.uiFs in one alpha-blended pipeline (see
+// docs/graphics.md §5), and render() draws it on the CPU (cpu.bi), to the
+// same pixels.
 //
 // Text is TrueType, rasterized here (font.bi, raster.bi) into the atlas
 // (atlas.bi); the built-in font is a Latin subset of Instrument Sans

@@ -434,7 +434,7 @@ How each part works:
 Every API is loaded at run time (`dl`), and their functions are called
 through C function pointer types: Vulkan's dispatch table from
 `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr`, COM methods by vtable slot
-(`com<T>(obj, slot)`, with an `extern com fn` type for a method that
+(`com.method<T>(obj, slot)`, with an `extern com fn` type for a method that
 returns a struct), and Objective-C through `objc_msgSend`. A program
 built with `gfx` starts on any machine, and `gfx.open` returns
 `GfxError.Unavailable` with the reason when a driver is missing. Vulkan
@@ -711,11 +711,11 @@ logged on.
    "Slice 3"). Left for #89: running the benchmarks against bgfx on d6,
    razer and the macbook, and again on torus for the sorted and parallel
    cases; the lavapipe crash seen with Mesa 26.
-3. `std ui` (#21): the context, layout, widgets, TrueType text and the
-   CPU renderer are in (§5); next is drawing it through slice 2's
-   pipeline, buffers and scissor rectangles as §5 lays out, then
-   `std window`'s text input on X11, Win32 and Cocoa, IME composition,
-   the clipboard, cursor shapes, kerning, and an accessibility tree.
+3. `std ui` (#21): the context, layout, widgets, TrueType text, the
+   CPU renderer and drawing through `gfx` (`ui.gpu`, `std/ui/gpu.bi`)
+   are in (§5); next is `std window`'s text input on X11, Win32 and
+   Cocoa, IME composition, the clipboard, cursor shapes, kerning, and an
+   accessibility tree.
 
 Native Wayland (#18), `.app` bundles with Windows resources (#19),
 struct-valued C callbacks on Windows (#20) and Bismuth shaders (#17, see

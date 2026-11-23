@@ -80,6 +80,7 @@ installed version, which `bic version` shows:
 $ bic version
 bic 0.1.31
 installed: bic 0.1.31 in /home/you/.local/bin
+profiles: default -O2, --debug -O1 -g, --release -O2
 ```
 
 What `bic install` prints is what it changed. Its flags (`uninstall` and
@@ -545,11 +546,13 @@ bic fmt file.bi             # print the formatted file
 bic fmt -w src/             # rewrite every .bi file under src/
 bic fmt --check .           # list unformatted files, exit 1 if any (for CI)
 bic fmt < in.bi > out.bi    # stdin to stdout
-bic fmt --fix -w .          # also rewrite old syntax: function bodies after ->
+bic fmt --fix -w .          # also rewrite old syntax: bodies after ->, Rc<T>
 ```
 
 `--fix` first rewrites what the language no longer accepts, then formats.
-Today that is the old function form: `fn f() : T -> { ... }` becomes
+Today that is the old name `Rc<T>`, which is `Shared<T>` (a file that
+declares a type of its own named `Rc` is left alone), and the old
+function form: `fn f() : T -> { ... }` becomes
 `fn f() : T { ... }`, `-> unsafe { ... };` becomes `unsafe { ... }`, and an
 expression body `-> expr;` becomes `{ expr }` (with the braces on lines of
 their own when it spans lines). It works from the parser, so strings,
