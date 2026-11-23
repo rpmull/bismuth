@@ -20,6 +20,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestSymbolsFormattingRename");
     ref s.add("TestStdDocuments");
     ref s.add("TestPositionsUTF16");
+    ref s.add("TestCodeActions");
     ref s.add("TestTypeHoverLinks");
 }
 
@@ -30,6 +31,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestSymbolsFormattingRename" { TestSymbolsFormattingRename(ref tt); return true; }
     if name == "TestStdDocuments" { TestStdDocuments(ref tt); return true; }
     if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
+    if name == "TestCodeActions" { TestCodeActions(ref tt); return true; }
     if name == "TestTypeHoverLinks" { TestTypeHoverLinks(ref tt); return true; }
     false
 }
@@ -426,6 +428,92 @@ fn TestPositionsUTF16(ref t.T tt) {
         return;
     }
     if pos.unitsToByte(line, u, false) != b { ref tt.errorf("round trip"); }
+}
+
+const FIXES = "// Problems with quick fixes.
+
+fn needsRef(ref int x) \{ x += 1; \}
+
+fn mayFail() : int ! str \{ 1 \}
+
+fn tryIt() : void ! str \{
+    mayFail();
+\}
+
+fn Bad_name() \{ \}
+
+fn main() \{
+    let t = fs.readText(\"x\").or(\"\");
+    var List<int> xs = [1];
+    xs.push(2);
+    let n = 1;
+    n = 2;
+    var k = 0;
+    needsRef(k);
+    mayFail();
+    let int a = 1;
+    let i32 b = a;
+    Bad_name();
+    print(\"\{t\}\{xs\}\{n\}\{k\}\{b\}\");
+\}
+";
+
+// applyAction applies a quick fix's edits to text, for one document.
+fn applyAction(ref t.T tt, view json.Value action, view str uri, view str text) : str {
+    var edits = action["edit"]["changes"][uri];
+    var out = "{text}";
+    // last edit first, so earlier positions stay put
+    var k = edits.len() - 1;
+    while k >= 0 {
+        let e = edits[k];
+        let ls = pos.lineStarts(out);
+        let s = startOf(e["range"]);
+        let en = Position { line: e["range"]["end"]["line"].int() ?? -1, character: e["range"]["end"]["character"].int() ?? -1 };
+        let a = ls[s.line] + s.character;
+        let b = ls[en.line] + en.character;
+        out = "{out.sub(0, a)}{e["newText"].str() ?? ""}{out.sub(b, out.len())}";
+        k -= 1;
+    }
+    out
+}
+
+fn TestCodeActions(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    let uri = ref c.open(ref tt, "{c.dir}/fixes.bi", FIXES);
+    let last = posOf(FIXES, "print(", 0, 0).line + 1;
+    let all = ref c.call(ref tt, "textDocument/codeAction", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"range\":\{\"start\":\{\"line\":0,\"character\":0\},\"end\":\{\"line\":{last},\"character\":0\}\},\"context\":\{\"diagnostics\":[]\}\}");
+    // each fix by its title, with a line the fixed text must contain
+    let List<str> titles = ["Import std.io.fs", "Mark the call with `ref`", "Make `n` a var", "Pass `ref k`", "Pass the error on with `?`", "Unwrap with `.expect(...)`",
+        "Convert with `i32(a)`", "Rename `Bad_name` to `badName`"];
+    let List<str> wants = ["import std.io.fs;\n", "    ref xs.push(2);\n", "    var n = 1;\n", "    needsRef(ref k);\n", "    mayFail()?;\n", "    mayFail().expect(\"mayFail failed\");\n",
+        "    let i32 b = i32(a);\n", "    badName();\n"];
+    var i = 0;
+    while i < titles.len() {
+        var found = false;
+        for a in all {
+            if (a["title"].str() ?? "") != titles[i] { continue; }
+            found = true;
+            if (a["kind"].str() ?? "") != "quickfix" || a["diagnostics"].len() != 1 { ref tt.errorf("{titles[i]}: {a.toJson()}"); }
+            let fixed = applyAction(ref tt, a, uri, FIXES);
+            if !fixed.contains(wants[i]) { ref tt.errorf("{titles[i]} gives:\n{fixed}"); }
+        }
+        if !found { ref tt.errorf("no quick fix {rpc.goQuote(titles[i])} in {all.toJson()}"); }
+        i += 1;
+    }
+    // ? only where the function returns a result: in tryIt, not in main
+    var q = 0;
+    for a in all {
+        if (a["title"].str() ?? "") == "Pass the error on with `?`" { q += 1; }
+    }
+    if q != 1 { ref tt.errorf("{q} fixes with ?, want 1 (tryIt's)"); }
+    // only the fixes for the lines asked about, and none when other kinds are asked for
+    let line = posOf(FIXES, "n = 2", 0, 0).line;
+    let one = ref c.call(ref tt, "textDocument/codeAction", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"range\":\{\"start\":\{\"line\":{line},\"character\":4\},\"end\":\{\"line\":{line},\"character\":4\}\},\"context\":\{\"diagnostics\":[]\}\}");
+    if one.len() != 1 || (one[0]["title"].str() ?? "") != "Make `n` a var" { ref tt.errorf("fixes on the line of n = 2: {one.toJson()}"); }
+    let none = ref c.call(ref tt, "textDocument/codeAction", "\{\"textDocument\":\{\"uri\":{rpc.jstr(uri)}\},\"range\":\{\"start\":\{\"line\":{line},\"character\":4\},\"end\":\{\"line\":{line},\"character\":4\}\},\"context\":\{\"diagnostics\":[],\"only\":[\"source.organizeImports\"]\}\}");
+    if none.len() != 0 { ref tt.errorf("quick fixes for only source.organizeImports: {none.toJson()}"); }
+    c.cleanup();
 }
 
 const SHAPES = "// Shapes to draw.

@@ -10,6 +10,7 @@ import version as bicversion;
 import mlsp.rpc;
 import mlsp.pos;
 import mlsp.items;
+import mlsp.actions;
 import eanalysis;
 import outline;
 import complete;
@@ -340,6 +341,7 @@ impl Server {
         else if mt == "textDocument/documentSymbol" { res = ref self.documentSymbol(p); }
         else if mt == "textDocument/completion" { res = ref items.completion(ref self, p); }
         else if mt == "textDocument/signatureHelp" { res = ref items.signatureHelp(ref self, p); }
+        else if mt == "textDocument/codeAction" { res = ref actions.codeAction(ref self, p); }
         else if mt == "textDocument/formatting" { res = ref self.formatting(p); }
         else if mt == "textDocument/prepareRename" { res = ref self.prepareRename(p); }
         else if mt == "textDocument/rename" { res = ref self.rename(p); }
@@ -377,7 +379,7 @@ impl Server {
         for t in semTypes() { ref semT.push(rpc.jstr(t)); }
         var semM = List<str>();
         for t in semMods() { ref semM.push(rpc.jstr(t)); }
-        ok("\{\"capabilities\":\{\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true,\"experimental\":\{\"bismuthSource\":true\}\},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
+        ok("\{\"capabilities\":\{\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\"]\},\"completionProvider\":\{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]},\"definitionProvider\":true,\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"hoverProvider\":true,\"inlayHintProvider\":true,\"positionEncoding\":\"{enc}\",\"referencesProvider\":true,\"renameProvider\":\{\"prepareProvider\":true},\"semanticTokensProvider\":\{\"full\":true,\"legend\":\{\"tokenModifiers\":{rpc.jarr(semM)},\"tokenTypes\":{rpc.jarr(semT)}}\},\"signatureHelpProvider\":\{\"retriggerCharacters\":[\",\"],\"triggerCharacters\":[\"(\",\",\"]},\"textDocumentSync\":\{\"change\":2,\"openClose\":true,\"save\":\{\"includeText\":false}\},\"typeDefinitionProvider\":true,\"workspace\":\{\"workspaceFolders\":\{\"changeNotifications\":true,\"supported\":true}\},\"workspaceSymbolProvider\":true,\"experimental\":\{\"bismuthSource\":true\}\},\"serverInfo\":\{\"name\":\"bils\",\"version\":\"{bicversion.VERSION}\"}\}")
     }
 
     // applySettings reads {"lint": bool} from the bismuth settings section
