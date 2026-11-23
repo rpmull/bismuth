@@ -1895,11 +1895,11 @@ loop {
 
 | Item | What |
 |---|---|
-| Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols) |
-| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` (a full send queue drops its oldest) `sendDatagramWait(data, timeout)` (waits for room instead) `sendDatagramParts(head, body)` (two slices as one datagram, copied once) `recvDatagram` `maxDatagramSize` `datagramSendBufferSpace` `datagramBytesQueued`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `bytesInFlight`, `pacingRate`, `mtu`, packets sent, received and lost, `keyUpdates`, `datagramsDropped`, `retried`), `keyUpdate()`, `withController(fn(Shared<Controller>))` (the congestion controller, under the connection's lock; changes to its window or rate apply at once) |
+| Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport, socket }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections, socket }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols); `SocketOptions { recvBuffer, sendBuffer }` (the UDP socket's SO_RCVBUF and SO_SNDBUF in bytes, 4 MiB each by default, 0 for the system's; for `listen`, `connect`'s own endpoint and `endpoint(addr, socket)`; the system may grant less, which is not an error), `Endpoint.recvBufferSize()` `sendBufferSize()` (what it granted) |
+| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` (a full send queue drops its oldest) `sendDatagramWait(data, timeout)` (waits for room instead) `sendDatagramParts(head, body)` (two slices as one datagram, copied once) `recvDatagram` `maxDatagramSize` `datagramSendBufferSpace` `datagramBytesQueued`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `bytesInFlight`, `pacingRate`, `mtu`, packets sent, received and lost, `keyUpdates`, `datagramsDropped`, `retried`), `keyUpdate()`, `withController(fn(Shared<Controller>))` (the congestion controller, under the connection's lock; changes to its window or rate apply at once), `readController<T>(fn(view T)) : bool` (reads it as a `T`, false when it is not one; nothing else happens, as quinn's `congestion_state()`) |
 | `Stream` | `read(buf, max)` (0 at the end), `readAll` `readExact` `readText`, `write` `writeAll` `writeText` (waiting while the stream's send buffer is full), `finish` (FIN), `flush` (wait until the peer acknowledged everything), `reset(code)` (RESET_STREAM), `stopSending(code)` (STOP_SENDING), `setReadTimeout` `setWriteTimeout`, `id`, `isUni` |
 | `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue` (received datagrams kept unread), `datagramSendBuffer` (bytes of datagrams queued to send, 1 MiB, as quinn's), `mtuDiscovery`, `initialRtt` (333 ms: the RTT assumed before the first sample), `congestion` (a `fn(time.Instant now, int mtu) : Shared<Controller>` making each connection's controller; `newReno` by default) |
-| Congestion control | `Controller`, a struct to extend as quinn's `Controller` trait is implemented: `onSent(now, bytes, pn)`, `onAck(now, sent, bytes, inFlight, appLimited, rtt)` per packet acknowledged, `onEndAcks(now, inFlight, appLimited, largestAcked)` per ACK frame, `onLost(now, sent, bytes, pn)` per packet lost, `onCongestionEvent(now, sent, persistent, lostBytes)` per round of loss detection, `onMtuUpdate(mtu)`, `window()` (bytes in flight allowed) and `pacingRate()` (bytes per second; 0 paces 5/4 of the window per RTT); times are `time.Instant`s, `rtt` an `Rtt` (`smoothed` `latest` `min` `variance` `sampled`). `Options.congestion` makes one per connection; `NewReno` is the default, made by `newReno(now, mtu)` |
+| Congestion control | `Controller`, a struct to extend as quinn's `Controller` trait is implemented: `onSent(now, bytes, pn)`, `onAck(now, sent, bytes, inFlight, appLimited, rtt)` per packet acknowledged (oldest first within an ACK frame), `onEndAcks(now, inFlight, appLimited, largestAcked)` per ACK frame, `onLost(now, sent, bytes, pn)` per packet lost, `onCongestionEvent(now, sent, persistent, lostBytes)` per round of loss detection, `onMtuUpdate(mtu)`, `window()` (bytes in flight allowed) and `pacingRate()` (bytes per second; 0 paces 5/4 of the window per RTT); times are `time.Instant`s, `rtt` an `Rtt` (`smoothed` `latest` `min` `variance` `sampled`; before the first sample `smoothed`, `latest` and `min` are `initialRtt`, as quinn's). `Options.congestion` makes one per connection; `NewReno` is the default, made by `newReno(now, mtu)` |
 | Errors | `QuicError`: `Timeout`, `Cancelled`, `Closed`, `IdleTimeout`, `Refused` (no common version), `ConnectionClosed(code, reason)` and `ApplicationClosed(code, reason)` (the peer's CONNECTION_CLOSE), `Transport(code, reason)` (a protocol error found here), `StreamReset(code)`, `StopSending(code)`, `StreamLimit`, `TooLarge`, `Unsupported`, `Tls(message)`, ...; `message()` names transport errors and TLS alerts |
 
 What is spoken: Initial, Handshake and 1-RTT packets with header
@@ -1929,9 +1929,19 @@ Congestion control is a `Controller` each connection gets from
 options, configs and servers holding them can go to other tasks (a
 controller that needs settings of its own gets them after the
 connection is made, through `withController`). It is told of every packet that counts in flight (the
-ack-eliciting ones; path MTU probes are not) as it is sent, acknowledged
-or declared lost, and asked for the window and the pacing rate before
-each datagram. `appLimited` is quinn's: the sender last ran out of data
+ack-eliciting ones) as it is sent, acknowledged or declared lost, and
+asked for the window and the pacing rate before each datagram. The
+packets one ACK frame acknowledges reach `onAck` oldest first, in
+ascending packet number across all its ranges, as in quinn; `onEndAcks`
+follows them, then the frame's RTT sample (so `rtt` in `onAck` is the
+estimate before it) and loss detection, whose `onLost` calls also go
+oldest first. A path MTU probe is seen as quinn's controllers see one:
+it counts in flight but is not passed to `onSent`; when it is
+acknowledged, `onMtuUpdate(mtu)` comes first and the probe's own `onAck`
+(with `bytes` the new `mtu`) right after it, in packet number order with
+the rest of its frame; when it is lost, neither `onLost` nor
+`onCongestionEvent` hears of it (its loss says nothing of congestion)
+and only the bytes in flight drop. `appLimited` is quinn's: the sender last ran out of data
 while the window and the pacer had room; `inFlight` in `onAck` is the
 bytes in flight before that packet came off, which NewReno uses to grow
 only while at least half its window is in use. A controller's own pacing
@@ -1939,6 +1949,10 @@ rate holds strictly (the default pacer also lets a packet go whenever
 nothing is in flight); a window under one datagram counts as one. Its
 methods run under the connection's lock, on whichever task sends or
 receives, so they must not wait or call the connection.
+`withController` is for changing one: after it the connection takes the
+window and rate again, restarts the pacer's wait and sends what they
+allow. `readController<T>` only reads (a `view T`, and false when the
+controller is not a `T`).
 
 ```bismuth
 import std.time;
@@ -1964,6 +1978,7 @@ c.withController(cc => {
         g.rate = 1250000;                               // tuned for this connection
     }
 });
+let ok = c.readController((view Flow f) => print("window {f.bytes}"));   // a pure read
 ```
 
 Datagrams to send wait in a queue measured in bytes
