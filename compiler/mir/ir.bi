@@ -187,7 +187,7 @@ const OP_VSHUFFLE = 64;
 // subleaf a1 (AuxInt 0..3: eax, ebx, ecx, edx), or with AuxInt 4 the low
 // half of xgetbv's extended control register a0: an I32 (core.cpuid,
 // core.xgetbv; arm64 never makes it, they are 0 there, and the
-// interpreter answers as a CPU with AVX2, interp.cpuid)
+// interpreter answers as a CPU with AVX2 and SSSE3, interp.cpuid)
 const OP_CPUID = 65;
 // VOp is the integer vector operation AuxInt (VOP_*) of the core.simd*
 // intrinsics past add, sub, the bitwise ops, the 32-bit shifts and the
@@ -257,7 +257,12 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // lane of a (left, logical right, arithmetic right) by the scalar b mod
 // 16. GETLO and GETHI are the low or high half (an I32X4) of an I32X8,
 // SETLO and SETHI an I32X8 a with that half replaced by the I32X4 b, and
-// JOIN the I32X8 of the halves a (low) and b (high).
+// JOIN the I32X8 of the halves a (low) and b (high). SHUF8 is pshufb: byte
+// i is a's byte b[i] & 15 (of the same 128-bit half), or 0 where b[i] has
+// bit 7 set. SIGNS16 and SIGNS32 are psignw and psignd: a's lane negated
+// (wrapping) where b's is negative, zero where b's is zero, else a's.
+// HADD16 and HADD32 are phaddw and phaddd: the wrapping sums of adjacent
+// pairs of a's lanes, then of b's, within each 128-bit half.
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -302,10 +307,15 @@ const VOP_GETHI = 41;
 const VOP_SETLO = 42;
 const VOP_SETHI = 43;
 const VOP_JOIN = 44;
-const VOP_COUNT = 45;
+const VOP_SHUF8 = 45;
+const VOP_SIGNS16 = 46;
+const VOP_SIGNS32 = 47;
+const VOP_HADD16 = 48;
+const VOP_HADD32 = 49;
+const VOP_COUNT = 50;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }

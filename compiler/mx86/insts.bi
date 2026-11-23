@@ -160,8 +160,14 @@ fn sseUnary(int op) : bool {
     op == MOVAPS || op == MOVAPD || op == MOVUPS || op == SQRTPS || op == SQRTPD || op == PSHUFD || op == PSHUFLW || op == PSHUFHW || op == UCOMISS || op == UCOMISD
 }
 
+// SSSE3's pshufb (66 0F38 00), the one legacy SSE op of the 0F38 map
+// (SSE_0F38 marks the map; sse encodes it): the program runs it only
+// after asking CPUID (std.core's u8x16.shuffle)
+const SSE_0F38 = 16777216;
+const PSHUFB = 16803328;
+
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
-fn isSseShift(int op) : bool { op >> 16 != 0 }
+fn isSseShift(int op) : bool { op & SSE_0F38 == 0 && op >> 16 != 0 }
 
 // VEX-encoded (AVX and AVX2) instructions, for vex: the opcode byte, the
 // opcode map (VEX_0F, VEX_0F38, VEX_0F3A) at bit 8, the implied prefix
@@ -236,6 +242,10 @@ const VPSLLW = 1521;
 const VPSRLW = 1489;
 const VPSRAW = 1505;
 const VPMULLD = 1600;
+const VPSIGNW = 1545;
+const VPSIGND = 1546;
+const VPHADDW = 1537;
+const VPHADDD = 1538;
 const VPMINSD = 1593;
 const VPMAXSD = 1597;
 const VPMINUD = 1595;
@@ -334,6 +344,10 @@ fn vexName(int op) : str {
         1489 => "vpsrlw",
         1505 => "vpsraw",
         1600 => "vpmulld",
+        1545 => "vpsignw",
+        1546 => "vpsignd",
+        1537 => "vphaddw",
+        1538 => "vphaddd",
         1593 => "vpminsd",
         1597 => "vpmaxsd",
         1595 => "vpminud",
@@ -419,6 +433,7 @@ fn sseName(int op) : str {
         419442 => "pslld",
         157298 => "psrld",
         288370 => "psrad",
+        16803328 => "pshufb",
         26364 => "paddb",
         26365 => "paddw",
         26360 => "psubb",
@@ -924,6 +939,15 @@ impl asm.Asm {
     // sse emits op dst, src where dst is an XMM register and src is an XMM
     // register or memory.
     fn sse(ref self, int op, int dst, view x86.Operand src) {
+        if op & SSE_0F38 != 0 {
+            // 66 0F 38 op; as VEX, the same op of map 0F38
+            if self.vexSse {
+                ref self.vex(VEX_0F38 | VEX_66 | (op & 255), 16, dst, dst, src, 0);
+                return;
+            }
+            ref self.encode(102, 1, false, 15 | (56 << 8) | ((op & 255) << 16), 3, x86.num(dst), true, src, false, 0, 0);
+            return;
+        }
         if self.vexSse {
             ref self.vexLegacy(op >> 8, false, op & 255, dst, if sseUnary(op) { 0 } else { dst }, src, false, 0);
             return;

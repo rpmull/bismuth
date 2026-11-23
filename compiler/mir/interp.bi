@@ -1762,11 +1762,12 @@ fn interp(view ir.Module m, view str fname, view List<int> args) : Result {
 // cpuid is register k (0..3: eax, ebx, ecx, edx; 4: xgetbv's eax) of the
 // interpreter's CPU for leaf (or extended control register) x: one with
 // AVX2 and the OS support for it, as it runs I32X8 code (scalarized), and
-// nothing else.
+// SSSE3 (bit 9 of leaf 1's ecx), which every AVX2 CPU has, and nothing
+// else.
 fn cpuid(int x, int k) : int {
     if k == 4 { return if x == 0 { 7 } else { 0 }; }
     if x == 0 && k == 0 { return 7; }
-    if x == 1 && k == 2 { return (1 << 27) | (1 << 28); }
+    if x == 1 && k == 2 { return (1 << 9) | (1 << 27) | (1 << 28); }
     if x == 7 && k == 1 { return 32; }
     0
 }
