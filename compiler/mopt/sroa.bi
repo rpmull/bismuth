@@ -43,13 +43,15 @@ struct Cand {
     List<int> eLo;
     List<int> eHi;
     List<Slice> slices;
+    // some memset writes it
+    bool filled;
 }
 
 fn newCand(int a) : Cand {
     Cand {
         a: a, ok: false, dead: false, align: 8, accOff: List<int>(), accSize: List<int>(), accT: List<int>(), bounds: util.IntMap.new(),
         rLo: List<int>(), rHi: List<int>(), lOther: List<int>(), lMy: List<int>(), lOth: List<int>(), lN: List<int>(),
-        eLo: List<int>(), eHi: List<int>(), slices: List<Slice>(),
+        eLo: List<int>(), eHi: List<int>(), slices: List<Slice>(), filled: false,
     }
 }
 
@@ -67,6 +69,7 @@ fn resetCand(ref Cand c) {
     c.eHi = List<int>();
     c.slices = List<Slice>();
     c.bounds = util.IntMap.new();
+    c.filled = false;
 }
 
 fn hasBound(view Cand c, int b) : bool { c.bounds.get(b) >= 0 }
@@ -150,7 +153,9 @@ fn sroa(ref ir.Func f, ref bool pun, bool strict) : bool {
     while attempt < 8 {
         var st = Analysis { ptrAi: util.ints(f.numValues(), -1), ptrOff: util.ints(f.numValues(), 0), accs: List<int>() };
         analyze(f, u, ref cands, ref st);
-        if partition(ref cands, strict) { return rewrite(ref f, ref cands, st, ref pun); }
+        var kept = false;
+        keepCopyOnly(f, ref cands, ref kept);
+        if !kept && partition(ref cands, strict) { return rewrite(ref f, ref cands, st, ref pun); }
         attempt += 1;
     }
     false
@@ -306,6 +311,7 @@ fn analyze(view ir.Func f, view analysis.UseInfo u, ref List<Cand> cands, ref An
             let sok = s >= 0;
             if n == 0 { continue; }
             if dok && cands[d].ok {
+                if op == ir.OP_MEMSET { cands[d].filled = true; }
                 ref cands[d].rLo.push(doff);
                 ref cands[d].rHi.push(doff + n);
                 addBound(ref cands[d], doff);
@@ -407,6 +413,50 @@ fn failCand(ref Cand c, ref bool failed) {
         c.ok = false;
         c.dead = true;
         failed = true;
+    }
+}
+
+// SROA_COPY_ONLY_MAX is the largest alloca split when it is only ever
+// copied whole or in part: past two eightbytes the scalars cost more
+// registers and moves than 16-byte copies of the memory do.
+const SROA_COPY_ONLY_MAX = 16;
+
+// keepCopyOnly rejects each group of candidates linked by copies that no
+// load, store or memset of any member reads or writes and one of which is
+// larger than SROA_COPY_ONLY_MAX: such temporaries (a struct returned and
+// assigned on, a list element copied to another) stay memory copies, which
+// the backend does with vector moves and callslot forwards past them.
+fn keepCopyOnly(view ir.Func f, ref List<Cand> cands, ref bool failed) {
+    var group = util.ints(cands.len(), -1);
+    var ci = 0;
+    while ci < cands.len() {
+        if !cands[ci].ok || group[ci] >= 0 {
+            ci += 1;
+            continue;
+        }
+        var members = List<int>();
+        var stack = List<int>();
+        ref stack.push(ci);
+        group[ci] = ci;
+        var accessed = false;
+        var big = false;
+        while stack.len() > 0 {
+            let x = stack[stack.len() - 1];
+            ref stack.pop();
+            ref members.push(x);
+            if cands[x].accOff.len() > 0 || cands[x].filled { accessed = true; }
+            if f.vAuxInt[cands[x].a] > SROA_COPY_ONLY_MAX { big = true; }
+            for o in cands[x].lOther {
+                if cands[o].ok && group[o] < 0 {
+                    group[o] = ci;
+                    ref stack.push(o);
+                }
+            }
+        }
+        if !accessed && big {
+            for x in members { failCand(ref cands[x], ref failed); }
+        }
+        ci += 1;
     }
 }
 

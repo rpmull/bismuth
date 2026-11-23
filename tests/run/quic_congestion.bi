@@ -168,19 +168,16 @@ async fn relay(net.UdpSocket sock, int serverPort) : void ! net.NetError {
     }
 }
 
-// countDatagrams counts what arrives at sock within span.
-async fn countDatagrams(net.UdpSocket sock, Duration span) : int {
-    let end = core.nowNanos() + span.nanos;
+// drainDatagrams counts the datagrams waiting at sock. Over loopback a
+// datagram is there once its sendto returns, so after a failed connect
+// this is everything the client sent, however late a task of the test
+// ran; a gap of 100 ms ends it.
+async fn drainDatagrams(net.UdpSocket sock) : int {
     var n = 0;
     loop {
-        let left = end - core.nowNanos();
-        if left <= 0 { return n; }
-        match await sock.recvFrom(Duration { nanos: left }) {
+        match await sock.recvFrom(100.ms) {
             Ok(d) => { n += 1; },
-            Err(e) => match e {
-                Timeout => { return n; },
-                _ => { return n; },
-            },
+            Err(e) => { return n; },
         }
     }
 }
@@ -311,19 +308,20 @@ fn main() : void ! quic.QuicError unsafe {
             Err(e) => { return quic.QuicError.Io("{e}"); },
         };
         let holePort = hole.port();
-        // stop before the handshake timeout, whose CONNECTION_CLOSE comes at 700 ms
-        let counter = spawn countDatagrams(hole, 650.ms);
+        // everything the client sends before its 700 ms handshake
+        // timeout, which ends an unanswered attempt silently
         var o = quic.Options { handshakeTimeout: 700.ms };
         if rtt > 0 { o.initialRtt = Duration { nanos: rtt * 1000000 }; }
         match await quic.connect("127.0.0.1:{holePort}", { tls: ctls, transport: o }) {
             Ok(c) => print("a connection to nobody (bad)"),
             Err(e) => {},
         }
-        let n = await counter;
+        let n = await drainDatagrams(hole);
         if rtt == 0 {
-            print("default 333 ms: {n} Initial datagram in 650 ms");
+            // its first probe timeout, 3 times 333 ms, would come after that
+            print("default 333 ms: {n} Initial datagram before the handshake timeout");
         } else {
-            print("initialRtt {rtt} ms: probes within 650 ms: {n >= 5}");
+            print("initialRtt {rtt} ms: probes before the handshake timeout: {n >= 5}");
         }
     }
 
