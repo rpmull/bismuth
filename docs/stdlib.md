@@ -51,6 +51,7 @@ part of the name is what the code uses, or `as` picks another
 |---|---|
 | `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory), `deepestStacks(n) : List<StackDepth>` (the fibers whose stacks went deepest, with the spawn site; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
+| `std.os.pty` | pseudo-terminals, for running shells: `start(argv, opts) : Pty ! PtyError`; `Options { size, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Size { cols, rows }`; `Pty.read(ref buf, max) : int` (0 once the terminal is closed; parks a task) `readAll` `write` `writeBytes` `resize(cols, rows)` `size` `pid` `kill` `wait` `tryWait` (`process.ExitStatus`) `close` `clone`; `PtyError` (`Unsupported` `NotFound` `PermissionDenied` `InvalidInput` `Closed` `Cancelled` `Io`). posix_openpt on Linux and macOS, ConPTY on Windows. See [Pseudo-terminals](#pseudo-terminals) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `openCurrentUser`, `getValue(Root, path, name, expand)`, `keyOf`, `rootKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getValue(sub, name, expand)` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, breakawayOk, silentBreakawayOk, ... })` `setKillOnClose` `activeProcesses` `processIds` `contains` `terminate` `close`), `inAnyJob`; `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `token` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `startProcess(commandLine, StartOptions { cwd, env, desktop, flags, parent, jobs, inherit, stdIn, stdOut, stdErr, show }) : Started`, `startAsUser(token, ...)`, `resumeThread`, `makeInheritable`, `CREATE_*`; tokens `processToken` `threadToken` `sessionUserToken` `tokenOf`, `Token` (`user` `isSystem` `sessionId` `setSessionId` `isElevated` `integrityLevel` `linked` `duplicate` `enablePrivilege` `impersonate` `environment` `profileDir` `info` `close`), `revertToSelf`, `enablePrivilege`, `SE_*_NAME`; `Sid` (`str` `bytes` `ptr` `authority` `subauthorities` `rid` `isWellKnown` `account`), `parseSid`; sessions `activeConsoleSession` `processSession` `sessions() : List<WtsSession>` `sessionUser`; desktops `openInputDesktop` `openDesktop` `threadDesktop` (`name` `setThread` `close`); `sendInput(List<Input>)`, `mouseMove` `mouseMoveTo` `mouseWheel` `keyEvent` `unicodeKey`; `windowPlacement` `setWindowPlacement`; `setProcessDpiAwareness` `setThreadDpiAwareness` `restoreThreadDpiAwareness` `dpiForWindow` `dpiForSystem`; CCD `queryDisplayConfig() : DisplayConfig { paths, modes }` `setDisplayConfig` `sourceName` `targetName`; `deviceInterfaces(classGuid)`; `knownFolder(KnownFolder)` `knownFolderById`, `recycleBin` `emptyRecycleBin` `recycle(paths)`; `thread(ctx, fn) : OsThread` (`join` `isRunning` `close`), `mmcss(task) : Mmcss` (`setPriority` `revert`), `setProcessPowerThrottling` `setThreadPowerThrottling`, `SrwLock` (`lock` `unlock` `lockShared` `unlockShared` `tryLock` `tryLockShared` `with`); `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
@@ -81,6 +82,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux and macOS): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
+| `std.crypto.minisign` | minisign signatures (minisign, rsign, Tauri's updater): `PublicKey.parse(text)` (the file, its base64, or the bare key line), `fromBase64`, `keyIdHex` `toBase64` `encode` `verify(message, sig, allowLegacy = true)` `verifyPrehashed(digest, sig)`; `Signature.parse(text)` (the file or its base64) with `untrustedComment` `prehashed` `keyId` `signature` `trustedComment` `globalSignature`, `signedBy(key)` `encode`; `SecretKey.generate()`, `fromEd25519(key, keyId)`, `parse(text)` (unencrypted, `minisign -W`), `encode` `publicKey` `sign(message, trustedComment, prehash = true)` `signDigest`; `verify(keyText, message, sigText) : Signature ! MinisignError`; see [below](#minisign) |
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
 | `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -100,6 +102,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
+| `std.text.unicode` | Unicode normalization (UAX #15) for `str`: `normalize(s, Form)` (`Form.Nfc` `Nfd` `Nfkc` `Nfkd`), `nfc` `nfd` `nfkc` `nfkd`, `isNormalized(s, Form)`, `quickCheck(s, Form) : QuickCheck` (`Yes` `No` `Maybe`); `combiningClass(char) : int`, `isCombiningMark(char)` (Mn, Mc, Me), `decompose(char, compat)`; `UNICODE_VERSION`; see [below](#unicode-normalization) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables, and COM objects made in Bismuth: `Guid` (`str` `lower` `bytes` `isNull`, `==`, prints as `{6B29FC40-...}`), `guid(...)`, `parseGuid`, `guidFromBytes`, `GUID_NULL`, `IID_IUNKNOWN` `IID_IAGILEOBJECT` `IID_IINSPECTABLE` `IID_IMARSHAL` `IID_ICLASSFACTORY`; `method<T>(obj, slot)`, `addRef`, `release`, `releaseCount`, `query`, `queryHr`, `cast : *u8 ! HrError`, `Ptr` (an owned reference: `attach` `borrow` `raw` `detach` `method` `cast` `query`); HRESULTs `failed` `succeeded` `hex` `hrName` `message` `hrText` `fromWin32` `check(hr, call) : void ! HrError`, `HrError { call, hr }`, `S_OK` ... `RPC_E_CHANGED_MODE`; `implement<T>(iids, methods, state) : *u8`, `state<T>(obj)`, `refs`, `delegate<T>(iid, state, invoke)`; on Windows `init(model)`, `create(clsid, iid, ref hr, context)`, `newObject : Ptr ! HrError`, `newGuid`, `CLSCTX_*`, `COINIT_*`, `taskAlloc<T>`, `takeString`, `taskString`, `CoTaskMemAlloc` `CoTaskMemFree`, `bstr` `fromBstr` `freeBstr`, `Variant` (`ofBool` `ofI4` `ofU4` `ofI8` `ofU8` `ofF64` `ofStr` `ofUnknown`, `kind` `asBool` `asInt` `asF64` `asStr` `asUnknown` `clear` `copy` `convert` `text`), `VT_*`, `lastErrorHr`, `CoInitializeEx`, `CoUninitialize`. See [below](#com-and-winrt) |
@@ -739,7 +742,8 @@ slowest operation here (about 1.2 ms for a 2048-bit key; verifying
 takes 0.03 ms), so prefer ECDSA or Ed25519 keys where there is a
 choice.
 minisign signs the BLAKE2b-512 digest of a file with plain
-Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
+Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`;
+`std.crypto.minisign` reads and writes its key and signature files.
 
 P-256 uses Renes, Costello and Batina's complete formulas, so no input
 (the identity, doubling, a point and its negation) needs a branch, and
@@ -755,6 +759,59 @@ The base-point tables of Ed25519 and P-256 are computed on first use.
 Rough costs on a recent x86-64: X25519 65 µs, Ed25519 signing 32 µs and
 verification 120 µs, P-256 ECDH 290 µs, ECDSA signing 100 µs and
 verification 370 µs.
+
+### minisign
+
+`std.crypto.minisign` checks and makes the signatures of the minisign
+tool, which rsign and Tauri's updater share, so a program can verify its
+own updates against a release key (what the minisign-verify crate does).
+
+```bismuth
+import std.crypto.minisign;
+
+let key = minisign.PublicKey.parse(fs.readText("release.pub")?)?;
+let sig = minisign.Signature.parse(fs.readText("app.tar.gz.minisig")?)?;
+key.verify(data, sig)?;                       // key id, signature, trusted comment
+print(sig.trustedComment);                    // "timestamp:...\tfile:app.tar.gz\thashed"
+let same = minisign.verify(keyText, data, sigText)?;   // all in one; returns the Signature
+
+let sk = minisign.SecretKey.generate()?;      // a random key id
+let made = sk.sign(data, "file:app.tar.gz")?; // prehashed (ED); prehash = false for legacy Ed
+fs.write("app.tar.gz.minisig", made.encode())?;
+fs.write("release.pub", sk.publicKey().encode())?;
+```
+
+A public key is the base64 of `Ed`, an 8-byte key id and the 32-byte
+Ed25519 key, after an `untrusted comment:` line. A signature file is four
+lines: the untrusted comment; the base64 of the algorithm (`ED` signs the
+BLAKE2b-512 digest of the message, as minisign does by default; `Ed`, the
+legacy form, the message itself), the key id and the 64-byte signature;
+`trusted comment: ` and its text; and the global signature, Ed25519 over
+the signature and that text, so the trusted comment cannot be changed
+either. `parse` takes the files as minisign writes them (LF or CRLF), the
+base64 of the whole file (as Tauri's updater keeps signatures and keys in
+its configuration and manifests), a signature without its untrusted
+comment line, and, for a public key, the bare key line.
+
+`verify` checks the key id first, then the signature, then the global
+signature, and each failure has its own `MinisignError`:
+`KeyIdMismatch(signedBy, key)` (made by another key; ids in hex as
+minisign prints them), `BadSignature` (the message changed),
+`BadTrustedComment`, `LegacyNotAllowed` (with `allowLegacy = false`),
+`Malformed(why)`, `UnsupportedAlgorithm(alg)`; `message()` words them,
+"minisign: bad signature: the message does not match".
+`verifyPrehashed(digest, sig)` and `signDigest(digest, ...)` take the
+digest of a file hashed as it streams (`crypto.Blake2b`).
+`Signature.signedBy(key)` compares key ids only, to tell a feed signed
+by another key apart before downloading anything.
+
+`SecretKey` signs: `generate()`, `fromEd25519(key, keyId)`, or `parse`
+of a key file saved without a password (`minisign -G -W`; its `encode()`
+writes one, with its checksum). Signing is deterministic, so a key gives
+the same bytes minisign does. An empty trusted comment becomes
+`timestamp:<Unix seconds>`; comments are one line. Password-protected
+secret keys (scrypt, then XOR with the derived key) are refused with
+`EncryptedKey`: std has no scrypt.
 
 ### Key encodings
 
@@ -1301,6 +1358,61 @@ Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
 and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
+
+## Unicode normalization
+
+`std.text.unicode` puts text in one of Unicode's four normal forms
+(UAX #15), as the unicode-normalization crate does, so that strings that
+look the same compare the same: `"e\u{301}"` (e and a combining acute)
+and `"\u{e9}"` (é) are both `"\u{e9}"` in NFC and both `"e\u{301}"` in
+NFD.
+
+```bismuth
+import std.text.unicode;
+
+let key = unicode.nfc(name);                         // composed: how most text is stored
+let folded = unicode.nfkc("\u{fb01}\u{2075}");        // "fi5": compatibility forms folded
+// a sort key without accents: decompose, then drop the marks
+var b = StrBuf.new();
+for c in unicode.nfd(name).chars() {
+    if !unicode.isCombiningMark(c) { ref b.writeChar(c); }
+}
+if !unicode.isNormalized(input, unicode.Form.Nfc) { ... }
+```
+
+| Item | What |
+|---|---|
+| `Form` | `Nfc` (canonical decomposition, then composition), `Nfd` (canonical decomposition), `Nfkc` and `Nfkd` (the same with the compatibility mappings: ligatures, widths, super- and subscripts, circled and styled letters) |
+| `normalize(s, f) : str` | `s` in form `f`; `nfc(s)`, `nfd(s)`, `nfkc(s)`, `nfkd(s)` |
+| `isNormalized(s, f) : bool` | the quick check, then a full normalization only when it says `Maybe` |
+| `quickCheck(s, f) : QuickCheck` | UAX #15's quick check: `Yes`, `No`, or `Maybe` (marks that might compose with what precedes them) |
+| `combiningClass(c) : int` | the canonical combining class, 0 to 254 (0 for starters) |
+| `isCombiningMark(c) : bool` | general category Mn, Mc or Me |
+| `decompose(c, compat = false) : str` | the full canonical (or compatibility) decomposition of one char |
+| `UNICODE_VERSION` | the version of the tables, "15.1.0" |
+
+Text already in the form comes back without a copy: an ASCII string is
+returned at once, and otherwise the quick check finds the first
+character that may change, so only the text from the starter before it
+is decomposed (into code points in canonical order) and, for NFC and
+NFKC, recomposed. Hangul syllables are composed and decomposed
+arithmetically. Bytes that are not UTF-8 are kept as they are and
+combine with nothing.
+
+The tables in `std/text/unicode/normtables.bi` are generated by
+`tools/gennormalize.py` from Python's Unicode Character Database, as
+`tools/genunicode.py` makes `char.isLetter`'s, and checked by it against
+`unicodedata` before they are written: the combining classes as runs, the
+combining marks as ranges, and each decomposition mapping one level deep
+with a tag for canonical pairs that recompose, other canonical mappings
+and compatibility ones. They add about 60 KB to a program that imports
+the module, and nothing to one that does not. The first call builds a
+two-level lookup table from them (one entry per 128 code points below
+U+30000, then blocks of record numbers where any of those 128 has a
+class, a mapping or a composition),
+with the full decompositions, the composition pairs and the quick-check
+properties, which all follow from the mappings. `tests/run/unicode_normalize`
+runs the whole of Unicode's NormalizationTest.txt for that version.
 
 ## Allocators
 
@@ -2449,6 +2561,92 @@ quote, backslashes doubled only before a quote), UTF-16 throughout, and an
 explicit handle list, so the child inherits its three handles and nothing
 else. `.bat` and `.cmd` files are refused: cmd.exe parses its command line
 by other rules, so run `cmd.exe /c` with your own quoting.
+
+## Pseudo-terminals
+
+`std.os.pty` runs a program in a pseudo-terminal, as a terminal emulator
+does: the program sees a terminal on its stdin, stdout and stderr
+(`isatty` is true, `stty size` reports the size set, shells turn on line
+editing, colors and job control), and this side reads what it draws and
+writes what is typed.
+
+```bismuth
+var opts = pty.Options { size: { cols: 120, rows: 40 }, cwd: "/home/ann" };
+ref opts.setEnv("TERM", "xterm-256color");
+let p = pty.start(["/bin/bash", "-l"], opts)?;   // or ["cmd.exe", "/d", "/s", "/c", line]
+let reader = spawn pump(p.clone());              // a task reading the output
+p.write("ls\r")?;                                // typed input: "\r" is Enter
+p.resize(100, 30)?;                              // the program gets SIGWINCH
+let status = p.wait()?;                          // process.ExitStatus
+
+fn pump(pty.Pty p) {
+    var List<u8> buf = [];
+    loop {
+        ref buf.clear();
+        let n = p.read(ref buf).or(0);           // up to 64 KiB a call
+        if n == 0 { break; }                     // the terminal is closed
+        // ... feed buf to a std.term.vt screen, a WebSocket, ...
+    }
+}
+```
+
+`start(argv, opts)` takes the arguments as `process.start` does (no shell;
+a name without a path separator is looked up in `PATH`, the child's when
+`opts.env` sets it) and `Options` has `size` (`Size { cols, rows }`,
+80x24 by default), `cwd`, `clearEnv` and `env` (`setEnv`, `removeEnv`).
+Nothing sets `TERM`: set it to what the reader of the output understands.
+
+`read(ref buf, max)` appends what the terminal has written, waiting until
+something arrives, and returns the count: 0 once the terminal is closed,
+which is when the child and every program that inherited the terminal
+from it have ended (a background job keeps it open), or after `close()`.
+In a task the wait parks the task in the scheduler's poller on Linux and
+macOS, as socket reads do; on Windows it hands its thread over
+(`blocking`). The terminal processes what passes: output line ends come
+as `"\r\n"`, input is echoed unless the program turns echo off, `"\x03"`
+is Ctrl+C and `"\x04"` (at the start of a line) the end of input.
+`readAll()` reads to the end. `write(text)` and `writeBytes(bytes)` send
+input; `resize(cols, rows)` changes the size (`size()` reports it);
+`pid()` is the child's process id.
+
+A `Pty` is a handle: `clone()` shares it, so one task reads while others
+write, resize, kill or wait. `kill()` ends the child (SIGKILL;
+`TerminateProcess` on Windows) and works while another task's read waits:
+that read returns 0 once the terminal closes. `wait()` waits for the
+child (handing its thread over in a task) and `tryWait()` asks without
+waiting; both return a `process.ExitStatus`. `close()` closes the
+terminal: reads in progress return 0, writes fail with `Closed`, and the
+child's session is hung up (SIGHUP) on Linux and macOS, or the
+pseudoconsole closed on Windows, which ends the programs attached to it.
+When the last handle goes away the terminal is closed; the child is not
+waited for (one that has ended is reaped).
+
+Errors are `PtyError`: `Unsupported(reason)` (Windows before 10 1809),
+`NotFound(path)` (the program or the working directory),
+`PermissionDenied(path)`, `InvalidInput(reason)` (an empty argument list,
+a NUL byte, a bad variable name, a size outside 1..32767), `Closed`,
+`Cancelled` (the waiting task was cancelled) and `Io(message)`.
+
+Per OS: on Linux and macOS, `posix_openpt`, `grantpt`, `unlockpt` and
+the slave's name (`ptsname_r`; `TIOCPTYGNAME` on macOS), the size set with
+`TIOCSWINSZ`, and the child started with `fork` and `execve`: it calls
+`setsid`, makes the slave its controlling terminal (`TIOCSCTTY`) and its
+stdin, stdout and stderr, marks every other descriptor close-on-exec
+(`close_range` on Linux 5.11 and later), unblocks and un-ignores signals,
+changes directory and execs; a failed `chdir` or exec comes back as the
+error of `start`. The master is close-on-exec and non-blocking, and this
+side's copy of the slave is closed once the child has it, so the end
+arrives (Linux reports it as EIO, which reads as 0). On Windows, a ConPTY
+pseudoconsole (`CreatePseudoConsole`, looked up in kernel32 at run time,
+`ResizePseudoConsole`, `ClosePseudoConsole`) between two anonymous pipes,
+and the child started by `CreateProcessW` through `STARTUPINFOEX` with
+`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` (its std handles set invalid, so a
+redirected stdout of this program is not inherited). The pseudoconsole
+keeps its output pipe open after its programs end, so a thread pool wait
+on the child closes it when the child ends; the reader then gets the last
+of the output and the end. Its output is VT text: the pseudoconsole
+renders a screen and sends it as escape sequences (clearing, cursor moves,
+a title) rather than passing the program's bytes through.
 
 ## D-Bus
 
