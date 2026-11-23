@@ -13,6 +13,6 @@ nfc: 00E9 1E0D 0307
 nfkc: fi5A1 1E69
 hangul: 1100 1161 11A8 -> AC01, AC01
 decompose: 0063 0327 0301 0066 0069 FB01
-quick checks: QuickCheck.Yes QuickCheck.No QuickCheck.Maybe QuickCheck.No QuickCheck.Yes QuickCheck.No
+quick checks: Yes No Maybe No Yes No
 isNormalized: false true true
 not UTF-8: c3 a1 ff c3 a9 c3; nfd back true
