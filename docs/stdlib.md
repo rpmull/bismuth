@@ -101,6 +101,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
+| `std.text.unicode` | Unicode normalization (UAX #15) for `str`: `normalize(s, Form)` (`Form.Nfc` `Nfd` `Nfkc` `Nfkd`), `nfc` `nfd` `nfkc` `nfkd`, `isNormalized(s, Form)`, `quickCheck(s, Form) : QuickCheck` (`Yes` `No` `Maybe`); `combiningClass(char) : int`, `isCombiningMark(char)` (Mn, Mc, Me), `decompose(char, compat)`; `UNICODE_VERSION`; see [below](#unicode-normalization) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables, and COM objects made in Bismuth: `Guid` (`str` `lower` `bytes` `isNull`, `==`, prints as `{6B29FC40-...}`), `guid(...)`, `parseGuid`, `guidFromBytes`, `GUID_NULL`, `IID_IUNKNOWN` `IID_IAGILEOBJECT` `IID_IINSPECTABLE` `IID_IMARSHAL` `IID_ICLASSFACTORY`; `method<T>(obj, slot)`, `addRef`, `release`, `releaseCount`, `query`, `queryHr`, `cast : *u8 ! HrError`, `Ptr` (an owned reference: `attach` `borrow` `raw` `detach` `method` `cast` `query`); HRESULTs `failed` `succeeded` `hex` `hrName` `message` `hrText` `fromWin32` `check(hr, call) : void ! HrError`, `HrError { call, hr }`, `S_OK` ... `RPC_E_CHANGED_MODE`; `implement<T>(iids, methods, state) : *u8`, `state<T>(obj)`, `refs`, `delegate<T>(iid, state, invoke)`; on Windows `init(model)`, `create(clsid, iid, ref hr, context)`, `newObject : Ptr ! HrError`, `newGuid`, `CLSCTX_*`, `COINIT_*`, `taskAlloc<T>`, `takeString`, `taskString`, `CoTaskMemAlloc` `CoTaskMemFree`, `bstr` `fromBstr` `freeBstr`, `Variant` (`ofBool` `ofI4` `ofU4` `ofI8` `ofU8` `ofF64` `ofStr` `ofUnknown`, `kind` `asBool` `asInt` `asF64` `asStr` `asUnknown` `clear` `copy` `convert` `text`), `VT_*`, `lastErrorHr`, `CoInitializeEx`, `CoUninitialize`. See [below](#com-and-winrt) |
@@ -1356,6 +1357,61 @@ Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
 and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
+
+## Unicode normalization
+
+`std.text.unicode` puts text in one of Unicode's four normal forms
+(UAX #15), as the unicode-normalization crate does, so that strings that
+look the same compare the same: `"e\u{301}"` (e and a combining acute)
+and `"\u{e9}"` (é) are both `"\u{e9}"` in NFC and both `"e\u{301}"` in
+NFD.
+
+```bismuth
+import std.text.unicode;
+
+let key = unicode.nfc(name);                         // composed: how most text is stored
+let folded = unicode.nfkc("\u{fb01}\u{2075}");        // "fi5": compatibility forms folded
+// a sort key without accents: decompose, then drop the marks
+var b = StrBuf.new();
+for c in unicode.nfd(name).chars() {
+    if !unicode.isCombiningMark(c) { ref b.writeChar(c); }
+}
+if !unicode.isNormalized(input, unicode.Form.Nfc) { ... }
+```
+
+| Item | What |
+|---|---|
+| `Form` | `Nfc` (canonical decomposition, then composition), `Nfd` (canonical decomposition), `Nfkc` and `Nfkd` (the same with the compatibility mappings: ligatures, widths, super- and subscripts, circled and styled letters) |
+| `normalize(s, f) : str` | `s` in form `f`; `nfc(s)`, `nfd(s)`, `nfkc(s)`, `nfkd(s)` |
+| `isNormalized(s, f) : bool` | the quick check, then a full normalization only when it says `Maybe` |
+| `quickCheck(s, f) : QuickCheck` | UAX #15's quick check: `Yes`, `No`, or `Maybe` (marks that might compose with what precedes them) |
+| `combiningClass(c) : int` | the canonical combining class, 0 to 254 (0 for starters) |
+| `isCombiningMark(c) : bool` | general category Mn, Mc or Me |
+| `decompose(c, compat = false) : str` | the full canonical (or compatibility) decomposition of one char |
+| `UNICODE_VERSION` | the version of the tables, "15.1.0" |
+
+Text already in the form comes back without a copy: an ASCII string is
+returned at once, and otherwise the quick check finds the first
+character that may change, so only the text from the starter before it
+is decomposed (into code points in canonical order) and, for NFC and
+NFKC, recomposed. Hangul syllables are composed and decomposed
+arithmetically. Bytes that are not UTF-8 are kept as they are and
+combine with nothing.
+
+The tables in `std/text/unicode/normtables.bi` are generated by
+`tools/gennormalize.py` from Python's Unicode Character Database, as
+`tools/genunicode.py` makes `char.isLetter`'s, and checked by it against
+`unicodedata` before they are written: the combining classes as runs, the
+combining marks as ranges, and each decomposition mapping one level deep
+with a tag for canonical pairs that recompose, other canonical mappings
+and compatibility ones. They add about 60 KB to a program that imports
+the module, and nothing to one that does not. The first call builds a
+two-level lookup table from them (one entry per 128 code points below
+U+30000, then blocks of record numbers where any of those 128 has a
+class, a mapping or a composition),
+with the full decompositions, the composition pairs and the quick-check
+properties, which all follow from the mappings. `tests/run/unicode_normalize`
+runs the whole of Unicode's NormalizationTest.txt for that version.
 
 ## Allocators
 
