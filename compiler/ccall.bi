@@ -1639,6 +1639,19 @@ fn bindArgs(ref checker.Checker c, int call, view SigInfo si, int inf) : bool {
         }
     }
     cstmt.checkRefAliases(ref c, places, call);
+    // a lambda handed to a call next to a ref argument may be kept in it
+    // (slot = f, ref l.push(f) in the callee), as for a mutating method's
+    // receiver: checked as a store into that argument (#442)
+    for p in places {
+        let root = cstmt.rootSym(c, p);
+        let pt = c.tyOf(p);
+        if root < 0 || pt < 0 { continue; }
+        for a in c.l1(call) {
+            if a < 0 || a == p || c.tyOf(a) < 0 || !cexpr.holdsType(ref c, pt, c.tyOf(a), 0) { continue; }
+            cexpr.storeCheck(ref c, a, root, call, pt);
+            cstmt.addLamLink(ref c, cstmt.pathRoot(c, p), a);
+        }
+    }
     let views = viewPlaces(c, call);
     cstmt.checkViewRefAliases(ref c, call, views, places, false);
     cstmt.checkLambdaArgAliases(ref c, c.l1(call), places, call, "ref");
