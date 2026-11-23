@@ -488,13 +488,17 @@ host's glibc headers, whose `errno`, `stat` and the like do not match
 libSystem's. The release builds of bic for macOS run on macOS, where `cc`
 is there.
 
-The sources are looked for in `$BIC_THIRD_PARTY`, then `third_party/`
-beside the bic executable or one directory up (a package, or bic built in
-a checkout), where `bic install` puts the package's copy
-(`~/.local/share/bismuth/third_party`, `/usr/local/share/bismuth/third_party`
-with `--system`, `PREFIX/share/bismuth/third_party` with `--prefix`, and
-`third_party` beside `bin` on Windows), beside `$BIC_STD`, and in the
-program's directory and its parents (a project that vendors them).
+The sources are looked for (a directory counts when it has the recipe's
+first source, `sqlite3.c` or `bic_cxxrt.c`) in `$BIC_THIRD_PARTY`, then
+`third_party/` beside the bic executable or one directory up (a package,
+or bic built in a checkout) or in `share/bismuth/` one directory up,
+beside `$BIC_STD`, in the program's directory and its parents (a
+checkout, or a project that vendors them), and last where `bic install`
+put the installed package's copy (`~/.local/share/bismuth/third_party`,
+`/usr/local/share/bismuth/third_party` with `--system`,
+`PREFIX/share/bismuth/third_party` with `--prefix`, and `third_party`
+beside `bin` on Windows), which may be another version's than the bic
+running.
 
 | Recipe | Sources | Flags |
 |---|---|---|
