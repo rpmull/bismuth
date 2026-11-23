@@ -6,12 +6,14 @@
 // takes the ones the program needs).
 //
 // The sources are found in the first of these that has the recipe's
-// directory: $BIC_THIRD_PARTY; third_party beside the bic executable or
-// one directory up (a package, an install on Windows, or bic built in a
-// checkout); where bic install puts it (share/bismuth/third_party one
-// directory up from bic, and the current user's install's); beside
-// $BIC_STD (std/../third_party); and the directories from the program's
-// own up to the root (a project that vendors them). The cache is $BIC_CACHE, else
+// directory with its first source in it: $BIC_THIRD_PARTY; third_party
+// beside the bic executable or one directory up (a package, an install on
+// Windows, or bic built in a checkout), or share/bismuth/third_party one
+// directory up from bic (where bic install puts it); beside $BIC_STD
+// (std/../third_party); the directories from the program's own up to the
+// root (a checkout, or a project that vendors them); and last the current
+// user's install's, which may be another version's than this bic (an
+// older bic_cxxrt.c without the Windows pieces, #469). The cache is $BIC_CACHE, else
 // $XDG_CACHE_HOME/bic, ~/.cache/bic, ~/Library/Caches/bic on macOS or
 // %LOCALAPPDATA%\bic\cache on Windows.
 //
@@ -95,17 +97,6 @@ fn thirdPartyDirs(view str srcDir) : List<str> {
         ref ds.push(fpath.join(fpath.dir(d), "third_party"));
         ref ds.push(fpath.join4(fpath.dir(d), "share", "bismuth", "third_party"));
     }
-    // an install's (bicinstall), for a bic run from elsewhere
-    var le = "";
-    let lay = layout.resolveOptions(layout.newOptions(), ref le);
-    if le == "" {
-        let p = layout.thirdParty(lay);
-        var seen = false;
-        for x in ds {
-            if x == p { seen = true; }
-        }
-        if !seen { ref ds.push(p); }
-    }
     let std = os.env("BIC_STD") ?? "";
     if std != "" { ref ds.push(fpath.join(fpath.dir(fpath.clean(std)), "third_party")); }
     var e2 = "";
@@ -117,6 +108,19 @@ fn thirdPartyDirs(view str srcDir) : List<str> {
             if up == d { break; }
             d = up;
         }
+    }
+    // an install's (bicinstall), for a bic run from elsewhere: last, since
+    // it is the installed version's, which a bic built from a checkout
+    // need not be
+    var le = "";
+    let lay = layout.resolveOptions(layout.newOptions(), ref le);
+    if le == "" {
+        let p = layout.thirdParty(lay);
+        var seen = false;
+        for x in ds {
+            if x == p { seen = true; }
+        }
+        if !seen { ref ds.push(p); }
     }
     ds
 }
@@ -321,7 +325,9 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     var root = "";
     let tried = thirdPartyDirs(srcDir);
     for d in tried {
-        if fs.exists(fpath.join(d, r.dir)) {
+        // the recipe's own first source (bic_cxxrt.c, sqlite3.c), so a
+        // project's unrelated third_party/openh264 is passed over
+        if fs.exists(fpath.join(fpath.join(d, r.dir), r.sources[0])) {
             root = fpath.join(d, r.dir);
             break;
         }

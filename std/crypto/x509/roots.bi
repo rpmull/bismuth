@@ -43,6 +43,17 @@ fn systemRootsRef() : *Roots ! X509Error unsafe {
     }
 }
 
+// systemVerify asks the operating system's own verifier about chain (the
+// leaf first) for name, where it can trust more than systemRoots holds:
+// Windows fetches a root it has not stored yet as it builds the chain.
+// False elsewhere, and when SSL_CERT_FILE or SSL_CERT_DIR choose the
+// anchors. Use it after verify fails with UnknownIssuer against
+// systemRoots, which checked the rest.
+fn systemVerify(view List<Certificate> chain, view str name, Purpose purpose) : bool {
+    if os.env("SSL_CERT_FILE") != null || os.env("SSL_CERT_DIR") != null { return false; }
+    osVerify(chain, name, purpose)
+}
+
 fn loadSystemRoots() : Roots ! X509Error {
     var roots = Roots.new();
     let file = os.env("SSL_CERT_FILE");

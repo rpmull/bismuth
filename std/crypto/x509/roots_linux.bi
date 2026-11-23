@@ -20,3 +20,6 @@ fn osRoots(ref Roots roots) : void ! X509Error {
     }
     for d in ["/etc/ssl/certs", "/etc/pki/tls/certs", "/system/etc/security/cacerts"] { addPemDir(ref roots, d); }
 }
+
+// osVerify: no verifier of the system's beyond its anchors here.
+fn osVerify(view List<Certificate> chain, view str name, Purpose purpose) : bool { false }
