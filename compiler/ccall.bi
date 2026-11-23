@@ -2077,6 +2077,16 @@ fn isCoreIntrinsic(view str name) : bool {
         "simdHi128" => true,
         "simdCast" => true,
         "simdSra" => true,
+        "simdFAdd" => true,
+        "simdFSub" => true,
+        "simdFMul" => true,
+        "simdFDiv" => true,
+        "simdFMin" => true,
+        "simdFMax" => true,
+        "simdFSqrt" => true,
+        "simdFAbs" => true,
+        "simdFNeg" => true,
+        "simdFSplat" => true,
         "cpuid" => true,
         "xgetbv" => true,
         "bitcast" => true,
@@ -2166,6 +2176,67 @@ fn simdLanes(ref checker.Checker c, int t) : int {
     fs.len()
 }
 
+// simdFloatLanes is the lane count of a float SIMD struct: 4 for four f32
+// fields (f32x4: the IR's F32X4), 2 for two f64 fields (f64x2: F64X2); 0
+// for any other type.
+fn simdFloatLanes(ref checker.Checker c, int t) : int {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT { return 0; }
+    ref c.resolveStruct(t);
+    let si = c.ty.info[t];
+    if c.ty.sPoly[si] || c.ty.sLive[si] >= 0 || c.ty.sPacked[si] { return 0; }
+    let fs = c.ty.structFields(t);
+    let want = if fs.len() == 4 { types.K_F32 } else if fs.len() == 2 { types.K_F64 } else { -1 };
+    if want < 0 { return 0; }
+    for f in fs {
+        if c.ty.fType[f] != want { return 0; }
+    }
+    fs.len()
+}
+
+// simdFloatIntrinsic checks the lane-wise float operations on a float SIMD
+// struct T (simdFloatLanes). Each lane is computed exactly as the scalar
+// operation (IEEE, no fused multiply-add), so packed code gives the scalar
+// code's results.
+//
+//   core.simdFAdd/FSub/FMul/FDiv/FMin/FMax(T a, T b) : T
+//   core.simdFSqrt/FAbs/FNeg(T a) : T
+//   core.simdFSplat<T>(f32 or f64 x) : T     x in every lane
+//
+// FMin and FMax are the scalar min and max lane by lane (a NaN b gives a).
+fn simdFloatIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    if name == "simdFSplat" {
+        var t = typeArg(ref c, call, 0);
+        let n = simdFloatLanes(ref c, t);
+        if n == 0 {
+            ref c.errf(call, "core.simdFSplat<T>(x) needs a struct of four f32 or two f64 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 1) {
+            let x = callArg(c, call, 0);
+            let et = if n == 2 { types.K_F64 } else { types.K_F32 };
+            cexpr.check(ref c, x, et);
+            cexpr.coerce(ref c, x, et, false);
+        }
+        return t;
+    }
+    let unary = name == "simdFSqrt" || name == "simdFAbs" || name == "simdFNeg";
+    if !intrArgs(ref c, call, mod, name, if unary { 1 } else { 2 }) { return types.K_VOID; }
+    let x = callArg(c, call, 0);
+    let t = cexpr.check(ref c, x, -1);
+    if simdFloatLanes(ref c, t) == 0 {
+        ref c.errf(x, "core.{name} needs a struct of four f32 or two f64 fields, got {c.typeStr(t)}");
+        if !unary { cexpr.check(ref c, callArg(c, call, 1), -1); }
+        return t;
+    }
+    if !unary {
+        let y = callArg(c, call, 1);
+        cexpr.check(ref c, y, t);
+        cexpr.coerce(ref c, y, t, false);
+    }
+    t
+}
+
 // simdIntrinsic checks core.simd*: lane-wise operations on 4 or 8 x
 // 32-bit SIMD structs (simdLanes), which the backend keeps in vector
 // registers (x86-64: SSE2 for four lanes, AVX2 for eight; arm64: one or
@@ -2213,6 +2284,7 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 //                                             ecx, edx) of cpuid; 0 off x86-64
 //   core.xgetbv(u32 n) : u32                  the low half of XCR n; 0 off x86-64
 fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    if name.startsWith("simdF") { return simdFloatIntrinsic(ref c, call, mod, name); }
     if name == "simdNative" {
         intrArgs(ref c, call, mod, name, 0);
         return types.K_BOOL;
@@ -2282,8 +2354,8 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
     if name == "simdLoad" {
         intrNeedUnsafe(ref c, call, mod, name);
         var t = typeArg(ref c, call, 0);
-        if simdLanes(ref c, t) == 0 {
-            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four or eight u32 fields for T");
+        if simdLanes(ref c, t) == 0 && simdFloatLanes(ref c, t) == 0 {
+            ref c.errf(call, "core.simdLoad<T>(p) needs a struct of four or eight u32 fields, four f32 or two f64 for T");
             t = types.K_VOID;
         }
         c.nRef[call] = t;
@@ -2317,7 +2389,7 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
             intrPtrArg(ref c, call, 0, -1);
             let x = callArg(c, call, 1);
             let t = cexpr.check(ref c, x, -1);
-            if simdLanes(ref c, t) == 0 { ref c.errf(x, "core.simdStore needs a struct of four or eight u32 fields, got {c.typeStr(t)}"); }
+            if simdLanes(ref c, t) == 0 && simdFloatLanes(ref c, t) == 0 { ref c.errf(x, "core.simdStore needs a struct of four or eight u32 fields, four f32 or two f64, got {c.typeStr(t)}"); }
         }
         return types.K_VOID;
     }

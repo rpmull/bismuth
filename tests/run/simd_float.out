@@ -1,0 +1,5 @@
+lane-wise ops: 56 exact, 0 differ
+[1.0, 2.0, 2.0, 2.5, 3.0, 3.5]
+mat4 product: packed equals scalar true
+affine product through a by-value helper: equal true
+f32x4 { x: 2.5, y: 2.5, z: 2.5, w: 2.5 } -2.0 0.0

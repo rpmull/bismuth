@@ -461,6 +461,9 @@ fn vectorizeStage(view Ctx c, ref ir.Func f) {
         run(c, ref f, P_SIMPLIFYCFG);
     }
     if run(c, ref f, P_SLP) || lv {
+        // SLP turns lane-by-lane copies through a stack temporary into
+        // whole-vector ones: promote those slots and fold what that exposes
+        if run(c, ref f, P_MEM2REG) { run(c, ref f, P_INSTCOMBINE); }
         run(c, ref f, P_LICM);
         run(c, ref f, P_GVN);
         run(c, ref f, P_DCE);
