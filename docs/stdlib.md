@@ -54,6 +54,8 @@ part of the name is what the code uses, or `as` picks another
 | `std.os.unix` | Linux and macOS: `ioctl` (`unsafe`), `ioctlInt`, `ioctlWith<T>` (size-checked), `io` `ior` `iow` `iowr` `ioc` `iocDir` `iocSize`; TUN devices `openTun(TunOptions { name, kind, packetInfo, nonBlocking, multiQueue }) : Tun` (`read` `write` `fd` `name` `mtu` `setMtu` `up` `down` `setAddress` `setNonBlocking` `close`; Linux `setPersist` `setOwner` `setGroup`), `interfaceFlags` `interfaceMtu` `setInterfaceMtu` `setInterfaceUp` `setInterfaceAddress`; file watching `watcher() : Watcher` (`add` `remove` `read(timeoutMs) : List<Change>` `fd` `paths` `close`), Linux `inotifyInit() : Inotify` (`addWatch` `rmWatch` `read`), `parseInotifyEvents`; `pid` `ppid` `setsid` `getsid` `setpgid` `getpgid` `kill` `killpg` `processExists`; `uid` `euid` `gid` `egid` `setuid` `setgid` `userById` `userByName` `userName`; `getrlimit` `setrlimit` (`Resource`, `Limit { soft, hard }`) `raiseNofileLimit()`; `uname()`, `statvfs(path) : FsStats`, `sysinfo() : SysInfo`, `loadavg`, `uptime`; `setNonBlocking` `setCloseOnExec` `waitReadable`; `parseIpv4` `prefixMask`; errors are `SysError { call, code }`. See [below](#unix) |
 | `std.os.windows` | Windows: registry `openKey(Root, path, Access) : Key`, `createKey`, `openCurrentUser`, `getValue(Root, path, name, expand)`, `keyOf`, `rootKey`, `deleteKey` `deleteTree` `keyExists`, `Key.get : Value` `getValue(sub, name, expand)` `getStr` `getDword` `getQword` `getBinary` `getMultiStr` `set` `setStr` `setExpandStr` `setDword` `setQword` `setBinary` `setMultiStr` `has` `subkeys` `values` `deleteValue` `deleteSubKey` `deleteSubTree` `open` `create` `close`; jobs `createJob() : Job` (`assign` `assignPid` `setLimits(JobLimits { killOnClose, breakawayOk, silentBreakawayOk, ... })` `setKillOnClose` `activeProcesses` `processIds` `contains` `terminate` `close`), `inAnyJob`; `openProcess(pid) : Process` (`terminate` `wait` `exitCode` `isRunning` `path` `token` `close`), `terminatePid`, `currentPid`, `listProcesses() : List<ProcessEntry>`; `startProcess(commandLine, StartOptions { cwd, env, desktop, flags, parent, jobs, inherit, stdIn, stdOut, stdErr, show }) : Started`, `startAsUser(token, ...)`, `resumeThread`, `makeInheritable`, `CREATE_*`; tokens `processToken` `threadToken` `sessionUserToken` `tokenOf`, `Token` (`user` `isSystem` `sessionId` `setSessionId` `isElevated` `integrityLevel` `linked` `duplicate` `enablePrivilege` `impersonate` `environment` `profileDir` `info` `close`), `revertToSelf`, `enablePrivilege`, `SE_*_NAME`; `Sid` (`str` `bytes` `ptr` `authority` `subauthorities` `rid` `isWellKnown` `account`), `parseSid`; sessions `activeConsoleSession` `processSession` `sessions() : List<WtsSession>` `sessionUser`; desktops `openInputDesktop` `openDesktop` `threadDesktop` (`name` `setThread` `close`); `sendInput(List<Input>)`, `mouseMove` `mouseMoveTo` `mouseWheel` `keyEvent` `unicodeKey`; `windowPlacement` `setWindowPlacement`; `setProcessDpiAwareness` `setThreadDpiAwareness` `restoreThreadDpiAwareness` `dpiForWindow` `dpiForSystem`; CCD `queryDisplayConfig() : DisplayConfig { paths, modes }` `setDisplayConfig` `sourceName` `targetName`; `deviceInterfaces(classGuid)`; `knownFolder(KnownFolder)` `knownFolderById`, `recycleBin` `emptyRecycleBin` `recycle(paths)`; `thread(ctx, fn) : OsThread` (`join` `isRunning` `close`), `mmcss(task) : Mmcss` (`setPriority` `revert`), `setProcessPowerThrottling` `setThreadPowerThrottling`, `SrwLock` (`lock` `unlock` `lockShared` `unlockShared` `tryLock` `tryLockShared` `with`); `cpuTimes` `cpuUsage` `memoryStatus` `diskSpace` `uptimeMs`; `adapters() : List<Adapter>`; `loadWintun() : Wintun` (`createAdapter` `openAdapter` `driverVersion` `deleteDriver` `logToStderr`), `WintunAdapter` (`luid` `startSession` `close`), `WintunSession` (`receive` `read` `send` `readWaitEvent` `end`), `parseGuid`; `toUtf16` `wide` `fromUtf16` `fromWide` `fromWideZ` `wideLen` `ipText` (these work on every OS); `WinError { call, code }` (`message` `isNotFound` `isAccessDenied`), `lastError`, `errorMessage`. See [below](#windows) |
 | `std.os.windows.service` | Windows services: `run(name, fn(Service), RunOptions { accept..., startWaitHint, stopWaitHint, reportStopPending }) : void ! WinError` (`Service.controls() : Chan<Control>` `args` `setRunning` `setPaused` `setStartPending` `setStopPending` `setExitCode` `setServiceExitCode` `state`); through the SCM `install(Config)` `uninstall` `exists` `start(name, args)` `stop` `pause` `resume` `sendControl` `query(name) : Status` `waitFor(name, State, timeoutMs)` `exePath`. See [below](#windows-services) |
+| `std.os.windows.dxgi` | DXGI, Windows only (dxgi.dll loaded at run time): `createFactory1() : Factory ! com.HrError`, `createFactory2(flags)`; `Factory` (`enumAdapters1(i)` `adapters()` `isCurrent` `makeWindowAssociation` `createSwapChain` `createSwapChainForHwnd` `enumWarpAdapter` `enumAdapterByLuid`), `Adapter` (`enumOutputs(i)` `outputs()` `getDesc` `getDesc1`), `Output` (`getDesc` `getDisplayModeList` `waitForVBlank` `duplicateOutput(device)` `duplicateOutput1(device, formats)`), `OutputDuplication` (`getDesc` `acquireNextFrame(ms) : AcquiredFrame { info, resource }` `getFrameDirtyRects` `getFrameMoveRects` `getFramePointerShape` `mapDesktopSurface` `unMapDesktopSurface` `releaseFrame`), `Device` (`getAdapter` `setGPUThreadPriority` `getGPUThreadPriority`), `Resource` (`getDevice` `getSharedHandle` `getUsage`), `Surface` (`getDesc` `map` `unmap`), `SwapChain` (`present` `getBuffer` `getDesc` `resizeBuffers` `getContainingOutput`), all extending `Object` (`ptr`, a `com.Ptr`; `raw` `cast` `getParent`); layouts `AdapterDesc` `AdapterDesc1` (`name()` `isSoftware()`) `OutputDesc` `ModeDesc` `SampleDesc` `Rational` `SwapChainDesc` `SwapChainDesc1` `SurfaceDesc` `MappedRect` `OutduplDesc` `OutduplFrameInfo` `OutduplMoveRect` `OutduplPointerShapeInfo` `Point`, `Rect` and `Luid` (std.os.windows's); `FORMAT_*` `COLOR_SPACE_*` `USAGE_*` `SWAP_EFFECT_*` `PRESENT_*` `ERROR_*` (`errorName(hr)`), `IID_IDXGI*`; each vtable slot as `IDXGI<INTERFACE>_<METHOD>` with its function type. See [below](#direct3d-11-and-dxgi) |
+| `std.os.windows.d3d11` | Direct3D 11, Windows only (d3d11.dll loaded at run time): `createDevice(driverType, flags, featureLevels, adapter) : Created { device, context, featureLevel } ! com.HrError`, `createDeviceAndSwapChain`; `Device` (`createBuffer` `createTexture2D` `createShaderResourceView` `createUnorderedAccessView` `createRenderTargetView` `createDepthStencilView` `createInputLayout` `createVertexShader` `createPixelShader` `createComputeShader` `createBlendState` `createDepthStencilState` `createRasterizerState` `createSamplerState` `createQuery` `createDeferredContext` `openSharedResource` `checkFormatSupport` `checkMultisampleQualityLevels` `getFeatureLevel` `getCreationFlags` `getDeviceRemovedReason` `getImmediateContext` `dxgiDevice` `multithread` `videoDevice`), `DeviceContext` (`map` `unmap` `copyResource` `copySubresourceRegion` `updateSubresource` `resolveSubresource` `generateMips` the clears, the `ia*` `vs*` `ps*` `cs*` `om*` `rs*` setters, `draw*` `dispatch` `begin` `end` `getData` `clearState` `flush` `getType` `finishCommandList` `executeCommandList` `context1` `videoContext`), `DeviceContext1` (`copySubresourceRegion1` `discardResource` `discardView` `vsSetConstantBuffers1` `psSetConstantBuffers1` `csSetConstantBuffers1` `clearView`), `Resource` `Buffer` `Texture2D` (`getDesc`), the views, shaders and state objects, `Query`, `CommandList`, `Multithread`, `VideoDevice` `VideoContext` `VideoContext1` `VideoProcessorEnumerator` `VideoProcessor` and its views; layouts `BufferDesc` `Texture2DDesc` `SubresourceData` `MappedSubresource` `Box` `Viewport` `Rect` `BlendDesc` `RenderTargetBlendDesc` `RasterizerDesc` `DepthStencilDesc` `DepthStencilOpDesc` `SamplerDesc` `InputElementDesc` `QueryDesc` `QueryDataTimestampDisjoint` the view descs (`buffer` `texture2D`) and the video processor's; `DRIVER_TYPE_*` `FEATURE_LEVEL_*` `CREATE_DEVICE_*` `USAGE_*` `BIND_*` `CPU_ACCESS_*` `MAP_*` and the rest, `IID_ID3D11*`; each vtable slot as `ID3D11<INTERFACE>_<METHOD>` with its function type. See [below](#direct3d-11-and-dxgi) |
 | `std.os.signal` | signals as values: `listen(sigs) : Chan<int>` (each signal as it arrives; listening replaces the default action until `reset(sig)`), `ctrlC()` and `shutdown()` (async: the next Ctrl-C; the next TERM, INT or HUP), `name(sig)`; `INT` `TERM` `HUP` `QUIT` `USR1` `USR2` `WINCH` `CHLD` `ALRM`. On Windows: Ctrl-C (`INT`), Ctrl-Break (`QUIT`), console close (`HUP`), logoff and shutdown (`TERM`) |
 | `std.sync` | coordination between tasks (Tokio's sync): `Oneshot<T>` (`send` once, `recv` `recvTimeout` `tryRecv` `close`), `Notify` (`notifyOne` `notifyAll` `wait` `waitTimeout`), `Semaphore` (`acquire(n)` `acquireTimeout` `tryAcquire` `release(n)` `with(f)` `available` `close`), `RwLock<T>` (`read(f)` `write(f)` `get` `set`, writers first), `Watch<T>` (`send` `update` `get` `watch() : Watcher<T>` with `changed` `changedTimeout` `get` `hasChanged`), `Broadcast<T>` (`send` `subscribe() : Subscriber<T>` with `recv` `recvTimeout` `tryRecv` `lagged`, `for v in sub`), `CancelToken` (`cancel` `isCancelled` `cancelled()` `cancelledTimeout` `child()`), `WaitGroup` (`add` `done` `wait`), `Barrier` (`wait`) |
 | `std.stream` | streams of values and bytes (tokio-util, futures-util): any iterator is a stream (`for`, `linq.fromIter`); `merge(sources) : Chan<T>`, `forward(it, sender)`, `buffered(it, n, f)` and `bufferUnordered(it, n, f)` (up to n calls of f at once, in tasks); codecs over a `net.Stream`: `lengthDelimited() : LengthCodec { prefixBytes, bigEndian, maxFrame }` with `read` `write` `frames(s)`, `lines(s, maxLen)`, `chunks(s, size)`; `chunkReader(it)` reads a stream of byte lists as bytes (`read` `readExact` `readLine` `readAll`) |
@@ -2959,11 +2961,150 @@ instance, `pinterfaceSignature`. The generic IIDs are constants:
 `IID_IASYNCINFO`, `IID_IASYNCACTION`, `IID_ASYNCACTIONCOMPLETEDHANDLER` and
 `IID_IACTIVATIONFACTORY`.
 
-Not covered: the SDK's own interfaces (D3D11, DXGI, Media Foundation,
+Not covered: most of the SDK's own interfaces (Media Foundation,
 Windows.Graphics.Capture, the shell's) are not declared here; a program
-declares the slots it calls. `std.gfx`'s D3D11 layouts stay private to the
-renderer. Awaiting an `IAsyncOperation` is done by hand, with a Completed
+declares the slots it calls. Direct3D 11 and DXGI are declared in
+[std.os.windows.d3d11 and std.os.windows.dxgi](#direct3d-11-and-dxgi).
+Awaiting an `IAsyncOperation` is done by hand, with a Completed
 `delegate`.
+
+## Direct3D 11 and DXGI
+
+`std.os.windows.dxgi` and `std.os.windows.d3d11` (Windows only) declare
+Direct3D 11 and DXGI over `std.interop.com`: the structures, constants and
+interface IDs of `d3d11.h`, `d3d11_1.h`, `d3d11_4.h`, `dxgi.h` to
+`dxgi1_5.h` and `dxgiformat.h`, and a typed wrapper for each interface a
+program needs to make a device, fill and read resources, draw and
+dispatch, run the video processor, and enumerate adapters and outputs and
+duplicate the desktop. `std.gfx`'s Direct3D 11 backend (and its Direct3D
+12 backend, for DXGI and the layouts the two share) is built on the same
+declarations. `d3d11.dll` and `dxgi.dll` are loaded at run time, so a
+program importing them starts on any Windows, and `createDevice` and
+`createFactory1` fail with an `HrError` (`ERROR_MOD_NOT_FOUND` as an
+HRESULT) where they are missing.
+
+```bismuth
+import std.interop.com;
+import std.os.windows.d3d11;
+import std.os.windows.dxgi;
+
+fn readBack() : List<u8> ! com.HrError {
+    // the hardware driver, else WARP, the software rasterizer every Windows has
+    let flags = d3d11.CREATE_DEVICE_BGRA_SUPPORT;
+    let made = match d3d11.createDevice(d3d11.DRIVER_TYPE_HARDWARE, flags) {
+        Ok(m) => m,
+        Err(_) => d3d11.createDevice(d3d11.DRIVER_TYPE_WARP, flags)?,
+    };
+    let desc = d3d11.Texture2DDesc {
+        width: 64, height: 64, format: u32(dxgi.FORMAT_B8G8R8A8_UNORM),
+        usage: u32(d3d11.USAGE_STAGING), cpuAccessFlags: u32(d3d11.CPU_ACCESS_READ),
+    };
+    let staging = made.device.createTexture2D(desc)?;
+    // ... copyResource(staging, rendered) ...
+    let m = made.context.map(staging, 0, d3d11.MAP_READ)?;
+    var out = List<u8>();
+    unsafe {
+        for y in 0..64 {
+            let row = mem.offset(m.data, y * int(m.rowPitch));
+            for i in 0..64 * 4 { ref out.push(row[i]); }
+        }
+    }
+    made.context.unmap(staging, 0);
+    out
+}
+
+fn displays() : void ! com.HrError {
+    let f = dxgi.createFactory1()?;
+    for a in f.adapters()? {
+        let d = a.getDesc1()?;
+        print("{d.name()}: {d.dedicatedVideoMemory / u64(1.mb)} MB{d.isSoftware() ? " (software)" : ""}");
+        for o in a.outputs()? {
+            let od = o.getDesc()?;
+            print("  {od.name()} at {od.desktopCoordinates.left},{od.desktopCoordinates.top}");
+        }
+    }
+}
+```
+
+**Interfaces.** Each interface is a struct holding `ptr`, a `com.Ptr` (an
+owned reference: copies AddRef, the last copy Releases), and extends the
+struct of the interface it derives from, as `d3d11.Texture2D` extends
+`d3d11.Resource`, which extends `d3d11.DeviceChild` and `d3d11.Unknown`;
+so a `Texture2D` passes wherever a `view Resource` is asked for. `raw()`
+is the interface pointer (still owned), `cast(iid)` is QueryInterface,
+and a wrapper is built over a pointer from elsewhere with
+`d3d11.Texture2D { ptr: com.Ptr.attach(p) }` (an out parameter's
+reference) or `com.Ptr.borrow(p)` (a new one). A wrapper over
+`com.Ptr.none()` is a null object, which the `Set` calls take to unbind a
+slot. Methods are the COM methods in camelCase (`psSetShaderResources`
+for `PSSetShaderResources`), each calling one vtable slot; out parameters
+become results, arrays of interfaces `List`s of wrappers, and a failed
+HRESULT a `com.HrError` naming the method (`ID3D11Device::CreateTexture2D:
+The parameter is incorrect. (0x80070057)`). Calls whose success codes
+matter return them: `SwapChain.present` (`STATUS_OCCLUDED`) and
+`DeviceContext.getData` (`S_FALSE` until the GPU is done).
+`d3d11.Device.dxgiDevice()`, `multithread()` and `videoDevice()`,
+`DeviceContext.context1()` and `videoContext()` and
+`Resource.dxgiResource()` reach the other interfaces of the same object.
+
+**Making a device.** `createDevice(driverType, flags, featureLevels,
+adapter)` is `D3D11CreateDevice`: `DRIVER_TYPE_HARDWARE` or
+`DRIVER_TYPE_WARP`, or `DRIVER_TYPE_UNKNOWN` with a `dxgi.Adapter`;
+`CREATE_DEVICE_*` flags (`BGRA_SUPPORT`, `VIDEO_SUPPORT`, `DEBUG`); the
+feature levels to try, `[]` for Direct3D's list. It returns the device,
+its immediate context and the level it got. `createDeviceAndSwapChain`
+adds a swapchain for a window described by a `dxgi.SwapChainDesc`.
+
+**Layouts and constants.** The structures are the SDK's with camelCase
+fields and its defaults (`Texture2DDesc` one level, one slice, one sample;
+`SamplerDesc`, `RasterizerDesc`, `DepthStencilDesc` and
+`RenderTargetBlendDesc` D3D11's documented defaults), each checked with
+`comptime assert` against the SDK's size. The view descriptions keep
+their unions as words, filled by `ShaderResourceViewDesc.buffer(first,
+count)` and `.texture2D(format, mostDetailedMip, mipLevels)`,
+`RenderTargetViewDesc.texture2D`, `DepthStencilViewDesc.texture2D(format,
+mipSlice, multisampled)` and `UnorderedAccessViewDesc.buffer` and
+`.texture2D`. Constants drop the `D3D11_` and `DXGI_` prefixes
+(`d3d11.BIND_RENDER_TARGET`, `dxgi.FORMAT_NV12`,
+`dxgi.ERROR_WAIT_TIMEOUT`); `dxgi.errorName(hr)` names a DXGI error.
+Interface IDs are `com.Guid` constants named after the interface
+(`d3d11.IID_ID3D11TEXTURE2D`, `dxgi.IID_IDXGIOUTPUT1`).
+
+**Slots.** Every vtable slot a wrapper calls is a constant named after the
+interface and method, upper case (`d3d11.ID3D11DEVICECONTEXT_MAP` is 14,
+`ID3D11DEVICE_CREATETEXTURE2D` 5, `dxgi.IDXGIOUTPUTDUPLICATION_ACQUIRENEXTFRAME`
+8), beside the `extern c fn` type of its signature (`d3d11.MapFn`), for code
+that keeps raw interface pointers and calls `com.method`:
+
+```bismuth
+let d3d11.MapFn map = com.method(ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
+let hr = map(ctx, tex, 0, u32(d3d11.MAP_READ), 0, mem.addr(mapped));
+```
+
+They are read from the Windows SDK headers and agree with windows-rs's
+generated vtables. Slots no wrapper covers (the geometry, hull and domain
+stages, the `Get` side of the context, stream output, predication,
+counters, the video decoder and the crypto sessions) are called the same
+way, from the headers.
+
+**Desktop duplication.** `Output.duplicateOutput(device)` (with a device
+made on the output's adapter: `createDevice(DRIVER_TYPE_UNKNOWN, flags,
+[], adapter)`) starts it; `acquireNextFrame(timeoutMs)` waits for a change
+and gives `AcquiredFrame { info, resource }`, the desktop image as a
+`dxgi.Resource` (cast it to `d3d11.IID_ID3D11TEXTURE2D`), with
+`getFrameMoveRects` and `getFrameDirtyRects` (sized by
+`info.totalMetadataBufferSize`) and `getFramePointerShape`;
+`releaseFrame` gives it back. `DXGI_ERROR_WAIT_TIMEOUT` means nothing
+changed and `DXGI_ERROR_ACCESS_LOST` that duplication must start again.
+It fails with `E_ACCESSDENIED` where the thread's desktop is not the
+interactive one (a service's session 0, the secure desktop) and with
+`DXGI_ERROR_UNSUPPORTED` or `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` where the
+display or session can't be duplicated.
+
+Not covered: Direct3D 12 (std.gfx declares what its backend uses,
+privately), 1D and 3D textures and arrays of them beyond their view
+descriptions' words, Direct2D and DirectWrite, Media Foundation, and the
+DXGI 1.6 interfaces (`IDXGIFactory6`, `IDXGIOutput6`).
 
 ## time
 
