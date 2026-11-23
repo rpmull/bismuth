@@ -74,7 +74,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.net.quic` | QUIC v1 (RFC 9000, 9001, 9002) with datagrams (RFC 9221), in Bismuth on `std.net.tls`: `connect(addr, ClientConfig { tls, transport }) : Connection`, `listen(addr, ServerConfig { tls, transport, retry, maxConnections }) : Endpoint`, `endpoint(addr)`; `Endpoint.connect` `accept(timeout)` `port` `localAddr` `connectionCount`; `Connection.openStream` `openUniStream` `acceptStream` `acceptUniStream` `sendDatagram` `recvDatagram` `maxDatagramSize` `close(code, reason)` `closed` `isClosed` `remoteAddr` `alpn` `info` `stats` `keyUpdate`; `Stream.read` `readAll` `readExact` `readText` `write` `writeAll` `writeText` `finish` `flush` `reset(code)` `stopSending(code)` `setReadTimeout` `setWriteTimeout`; `Options { idleTimeout, keepAlive, handshakeTimeout, maxStreamsBidi, maxStreamsUni, streamWindow, connectionWindow, sendBuffer, maxDatagramSize, datagramQueue, mtuDiscovery }`, `QuicError`; see [QUIC](#quic) |
 | `std.net.http3` | HTTP/3 (RFC 9114) with QPACK (RFC 9204) and WebTransport: client `connect(addr, ClientConfig { tls, transport, http })` → `Client` (`send` `get` `post` `open` → `Exchange` with `write` `writeText` `finish` `response` `read` `readAll` `cancel`; `webtransport(path)`), server `Server.new(fn(ref ServerRequest))` / `Server.routes(http.Server)` with `webtransport(pattern, fn(Session))`, `listen(addr, ServerConfig)`, `serve(endpoint)`; `ServerRequest` (`head`, `read` `readAll` `respond` `write` `finish` `send`); `Session` (`acceptStream` `acceptUniStream` `openStream` `openUniStream` `sendDatagram` `recvDatagram` `close`); `Options { qpackTableCapacity, maxFieldSectionSize, webtransport, maxBodyBytes }`, `H3Error`; QPACK's `encodeFields`, `Decoder`, `huffmanEncode`/`huffmanDecode`; see [HTTP/3](#http3-and-webtransport) |
 | `std.net.url` | WHATWG URLs: `parse(text) : Url ! UrlError`, `parseWith(text, base)`, `resolve(base, text)`, `canParse`, `normalize`; `Url` getters `href` `protocol` `scheme` `username` `password` `host` `hostname` `port` `portOrDefault` `pathname` `segments` `search` `query` `hash` `fragment` `origin` `hostKind`, setters `setHref` `setProtocol` `setUsername` `setPassword` `setHost` `setHostname` `setPort` `setPathname` `setSearch` `setHash` `setQuery` `setFragment`, `join(ref)`, `equals`; query pairs `params` `param` `paramAll` `hasParam` `setParam` `appendParam` `deleteParam` `setParams` `sortParams`; `percentEncode(s, EncodeSet)`, `percentDecode`, `percentDecodeBytes`, `formEncode`, `formDecode`, `parseHost`, `domainToAscii`, `domainToUnicode`, `punycodeEncode`, `punycodeDecode`; see [below](#url) |
-| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time, or built into the program with `useBundled()`: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
+| `std.db.sqlite` | SQLite databases through the system's library, loaded at run time, or built into the program with `useBundled()`: `open(path, Options { readOnly, create, uri, busyTimeout, cacheSize, noMutex }) : Db ! SqlError`; `Db.exec(sql, ...)`, `query<T>(sql, ...) : List<T>` (rows into a struct by column name), `rows(sql, ...) : List<Row>`, `prepare(sql) : Stmt`, `begin() : Tx`, `lastInsertId` `changes` `inTransaction` `close`; `Row` (`int` `f64` `str` `blob` `bool` and their `...OrNull` forms by index or name, `value`, `columns`), `Value`, `SqlError { code, message }`; `available()`, `version()`; see [below](#sqlite) |
 | `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
@@ -1344,7 +1344,13 @@ thread pushes onto the page's thread-free list with one CAS, and the owner
 takes those back when the page runs dry. A page whose blocks have all come
 back returns to its segment; a heap keeps one empty segment and unmaps the
 rest. Blocks over 64 KiB are runs of pages of their own up to 1 MiB and
-mappings of their own above. Blocks are 16-byte aligned. A heap is found
+mappings of their own above. A freed mapping goes to a cache that all
+threads share, of up to 8 blocks and 64 MiB, still mapped and touched,
+and a later block over 1 MiB that it fits (at most twice over) reuses it
+without a system call or page faults, as mimalloc keeps them: allocating,
+touching and freeing 16 MiB takes about 0.1 ms a round instead of 4 ms
+(x86-64 Linux).
+Blocks are 16-byte aligned. A heap is found
 through a pthread key (fiber-local storage on Windows); when its thread
 ends, the next new thread takes it over with everything in it. Blocks
 other threads free into a page are reused once the owning thread
@@ -1377,7 +1383,8 @@ another 4-core x86-64 machine (best of 5 runs):
 On one thread (5 million allocate-and-free pairs, and 60 rounds of
 65536 small blocks allocated, then freed) the two heaps take the same
 time, about 120 ms. A segment whose pages have all come back is unmapped
-unless it is its heap's spare, as is a huge block when it is freed: a
+unless it is its heap's spare, as is a huge block the cache has no room
+for: a
 thread that allocates 1.5 million small blocks (143 MB resident) and
 frees them leaves the process at 22 MB. Pages that stay in use are not
 given back in part.
@@ -1505,6 +1512,12 @@ the timeout it was given (`0.s` means no limit). A `Stream`, `Listener` or
 or when the last copy goes away. Listening on an empty host (`":8080"`)
 takes IPv6 and IPv4 on one socket where the system allows it; addresses of
 IPv4 peers on such a socket read as plain IPv4.
+
+`Stream.read(ref buf, max)` appends to `buf`. A stream keeps 16 KiB of
+read-ahead for `readLine` and small reads; a read of 16 KiB or more with
+none of it left goes straight into `buf`, which first grows to hold `max`
+more bytes, so a loop that `clear()`s one list and reads into it copies
+nothing and allocates nothing after its first read.
 
 **Datagram batches**: a `Datagrams` holds up to `count` datagrams of up to
 `size` bytes (2048 by default) in buffers allocated once.
@@ -2874,7 +2887,7 @@ for s in db.query<Score>("select name, points from scores where points > ?", 100
 
 | Item | What |
 |---|---|
-| `open(path, Options)` | `Options { readOnly = false, create = true, uri = false, busyTimeout = 5.s, cacheSize = 32 }`; extended result codes are on |
+| `open(path, Options)` | `Options { readOnly = false, create = true, uri = false, busyTimeout = 5.s, cacheSize = 32, noMutex = false }`; extended result codes are on. `noMutex: true` opens with `SQLITE_OPEN_NOMUTEX` (see below) |
 | `Db` | a handle: copies share the connection, which closes when the last one goes away or at `close()` (for every copy). One thread at a time |
 | `exec(sql, a, b, ...)` | runs a statement with up to eight parameters and returns the rows changed; without parameters `sql` may hold several statements |
 | `query<T>(sql, ...)` | `List<T>`: each row into a struct, field by column name (exact, else ASCII case-insensitive); extra columns are ignored, a missing one is an error unless the field is `T?` |
@@ -2900,6 +2913,21 @@ nullable, is a `SqlError` with code `MISMATCH`; the struct must not have
 virtual methods or be packed. The library reads the struct's layout from
 `core.fields<T>()` and matches it with the columns once per cached
 statement, then fills each row in place with no per-row lookups.
+
+**Threads and `noMutex`.** A `Db` is for one thread (or task) at a time:
+its statement cache takes no lock. SQLite still locks the connection's
+own mutex on every call unless it is opened with
+`Options { noMutex: true }` (`SQLITE_OPEN_NOMUTEX`, multi-thread mode, as
+rusqlite opens every connection), which saves that cost (a profile of a
+server page running a few small queries put it at a tenth of its CPU). The connection may then
+still move between threads, but must never be used by two at once; leave
+`noMutex` off when C code or a callback may use it from another thread
+at the same time. A SQLite built single-threaded (`SQLITE_THREADSAFE=0`)
+has no mutex either way.
+
+```bismuth
+let db = sqlite.open("app.db", { noMutex: true })?;
+```
 
 **The statement cache** keeps up to `cacheSize` prepared statements per
 connection, keyed by SQL text, and evicts the least recently used. Build

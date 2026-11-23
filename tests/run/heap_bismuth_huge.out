@@ -1,0 +1,8 @@
+16 MiB blocks reused after ten were freed: 4
+usable true
+same size reused: true
+allocZeroed reused: true, zero: true
+3 MiB from a 16 MiB block: false
+12 MiB from a 16 MiB block: true
+20 MiB from a 16 MiB block: false
+another thread's block reused: true

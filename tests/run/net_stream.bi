@@ -33,6 +33,23 @@ async fn binary(net.Listener l) : int ! net.NetError {
     n
 }
 
+// pattern sends n bytes, byte i being i * 7, in uneven writes, then closes.
+async fn pattern(net.Listener l, int n) : int ! net.NetError {
+    let c = await l.accept(5.s)?;
+    var sent = 0;
+    var k = 1;
+    while sent < n {
+        var piece = List<u8>();
+        let m = min(k * 9973, n - sent);
+        for i in 0..m { ref piece.push(u8.wrap((sent + i) * 7)); }
+        await c.writeAll(piece)?;
+        sent += m;
+        k += 1;
+    }
+    c.close();
+    sent
+}
+
 async fn silent(net.Listener l) : bool ! net.NetError {
     let c = await l.accept(5.s)?;
     // read until the client gives up and closes
@@ -124,6 +141,33 @@ fn main() : void ! net.NetError {
     var buf = List<u8>();
     print("read at the end {await b.read(ref buf)?} {buf.len}");
     print("served {await t2}");
+
+    // large reads land straight in the caller's list, after what it held
+    // and after what the read-ahead buffer had
+    let t2b = spawn pattern(l, 300000);
+    let pc = await net.tcpConnect("127.0.0.1:{l.port()}")?;
+    var got = List<u8>();
+    ref got.push(u8(42));
+    let first = await pc.read(ref got, 10)?;
+    loop {
+        let k = await pc.read(ref got, 65536)?;
+        if k == 0 { break; }
+        if k > 65536 { print("read past max: {k}"); }
+    }
+    var same = got[0] == 42;
+    for i in 1..got.len { same = same && got[i] == u8.wrap((i - 1) * 7); }
+    var reused = List<u8>();
+    var total = 0;
+    let t2c = spawn pattern(l, 100000);
+    let pd = await net.tcpConnect("127.0.0.1:{l.port()}")?;
+    loop {
+        ref reused.clear();
+        let k = await pd.read(ref reused, 16384)?;
+        if k == 0 { break; }
+        for i in 0..k { same = same && reused[i] == u8.wrap((total + i) * 7); }
+        total += k;
+    }
+    print("large reads: first {first}, {got.len - 1} bytes, {total} more, intact {same}, sent {await t2b} {await t2c}");
 
     // a read timeout, and the server sees the client close
     let t3 = spawn silent(l);

@@ -20,7 +20,11 @@
 // whose blocks have all come back is given back to its segment, and the
 // heap keeps one empty segment, unmapping others. A large block freed by
 // another thread gives its run back at once (a segment's page mask is
-// changed with CAS); a huge block is unmapped by whoever frees it.
+// changed with CAS). A freed huge block goes to a small cache shared by
+// all threads (HEAP_HUGE_CACHE blocks, HEAP_HUGE_CACHE_BYTES in all), its
+// pages still mapped and touched, and the next huge allocation that it
+// fits (at most twice over) takes it back without a system call; a block
+// the cache has no room for is unmapped by whoever frees it.
 //
 // A page whose blocks other threads freed is only seen by its own heap,
 // which may not allocate again for a long time: a `parallel for` worker
@@ -45,6 +49,8 @@ const HEAP_SMALL_MAX = 8192;        // one-page runs up to here, eight-page runs
 const HEAP_MEDIUM_MAX = 65536;      // the largest binned block
 const HEAP_LARGE_MAX = 1048576;     // a run per block up to here, a mapping above
 const HEAP_SWEEP = 16;              // full pages tried before a fresh page
+const HEAP_HUGE_CACHE = 8;          // freed huge blocks kept for reuse
+const HEAP_HUGE_CACHE_BYTES = 67108864; // and at most this many bytes in them
 
 // HeapPage describes a run of pages (on its first page; every page of the
 // run records where the run starts in head).
@@ -92,6 +98,9 @@ struct HeapGlobals {
     int key;           // the slot
     *Heap pool;
     *Heap all;         // every heap made (linked by nextAll; never shrinks)
+    int hugeLock;      // spin lock for the huge block cache
+    int hugeBytes;     // bytes in the cached huge blocks (their usable sizes)
+    [8]*HeapSeg huge;  // the cache (HEAP_HUGE_CACHE slots; null when empty)
 }
 
 // Heap.state: the owning thread runs (and may allocate) while ACTIVE; an
@@ -122,14 +131,17 @@ struct BismuthAllocator {
             }
             return heapAllocSlow(h, bin);
         }
-        heapAllocBig(h, n)
+        if n <= HEAP_LARGE_MAX { return heapAllocLarge(h, n); }
+        heapAllocHuge(n, false)
     }
 
     // allocZeroed is alloc with the bytes cleared.
     fn allocZeroed(int n) : *u8 unsafe {
+        // a huge block is cleared only when it comes from the cache: a
+        // fresh mapping is zero already
+        if n > HEAP_LARGE_MAX { return heapAllocHuge(n, true); }
         let p = BismuthAllocator.alloc(n);
-        // a huge block is a fresh mapping: zero already
-        if !mem.isNull(p) && n <= HEAP_LARGE_MAX { memset(p, 0, n < 1 ? 1 : n); }
+        if !mem.isNull(p) { memset(p, 0, n < 1 ? 1 : n); }
         p
     }
 
@@ -153,7 +165,7 @@ struct BismuthAllocator {
         if mem.isNull(p) { return; }
         let seg = heapSegOf(p);
         if seg[0].huge != 0 {
-            heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+            heapHugeFree(seg);
             return;
         }
         let pg = heapPageOf(seg, p);
@@ -533,19 +545,28 @@ priv fn heapPageNew(*Heap h, int bin) : *HeapPage unsafe {
     pg
 }
 
-// heapAllocBig allocates a block over 64 KiB: a run of pages up to 1 MiB,
-// a mapping of its own above.
-priv fn heapAllocBig(*Heap h, int n) : *u8 unsafe {
-    if n <= HEAP_LARGE_MAX {
-        let np = (n + HEAP_PAGE_SIZE - 1) >> HEAP_PAGE_SHIFT;
-        let pg = heapRunAlloc(h, np);
-        if mem.isNull(pg) { return mem.null<u8>(); }
-        pg[0].blockSize = np << HEAP_PAGE_SHIFT;
-        pg[0].capacity = 1;
-        pg[0].used = 1;
-        return pg[0].start;
-    }
+// heapAllocLarge allocates a block over 64 KiB and up to 1 MiB: a run of
+// pages of its own.
+priv fn heapAllocLarge(*Heap h, int n) : *u8 unsafe {
+    let np = (n + HEAP_PAGE_SIZE - 1) >> HEAP_PAGE_SHIFT;
+    let pg = heapRunAlloc(h, np);
+    if mem.isNull(pg) { return mem.null<u8>(); }
+    pg[0].blockSize = np << HEAP_PAGE_SHIFT;
+    pg[0].capacity = 1;
+    pg[0].used = 1;
+    pg[0].start
+}
+
+// heapAllocHuge allocates a block over 1 MiB, a mapping of its own: one
+// from the cache when one fits (cleared if zero), else a fresh one.
+priv fn heapAllocHuge(int n, bool zero) : *u8 unsafe {
     let size = (n + 2 * HEAP_PAGE_SIZE - 1) & (0 - HEAP_PAGE_SIZE);
+    let cached = heapHugeTake(size);
+    if !mem.isNull(cached) {
+        let p = mem.offset(mem.cast<u8>(cached), HEAP_PAGE_SIZE);
+        if zero { memset(p, 0, n); }
+        return p;
+    }
     let seg = mem.cast<HeapSeg>(heapOsMap(size, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return mem.null<u8>(); }
     seg[0].huge = 1;
@@ -555,6 +576,80 @@ priv fn heapAllocBig(*Heap h, int n) : *u8 unsafe {
     pg[0].blockSize = size - HEAP_PAGE_SIZE;
     pg[0].start = mem.offset(mem.cast<u8>(seg), HEAP_PAGE_SIZE);
     pg[0].start
+}
+
+priv fn heapHugeLock(*HeapGlobals g) unsafe {
+    while !core.atomicCas(mem.addr(g[0].hugeLock), 0, 1) { sysYield(); }
+}
+
+priv fn heapHugeUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].hugeLock), 0); }
+
+// heapHugeTake takes the smallest cached huge block mapping at least size
+// bytes and at most twice that, or returns null.
+priv fn heapHugeTake(int size) : *HeapSeg unsafe {
+    let g = heapGlobals();
+    if core.atomicLoad(mem.addr(g[0].hugeBytes)) < size - HEAP_PAGE_SIZE { return mem.null<HeapSeg>(); }
+    heapHugeLock(g);
+    var best = -1;
+    var i = 0;
+    while i < HEAP_HUGE_CACHE {
+        let s = g[0].huge[i];
+        if !mem.isNull(s) && s[0].size >= size && s[0].size / 2 <= size {
+            if best < 0 || s[0].size < g[0].huge[best][0].size { best = i; }
+        }
+        i += 1;
+    }
+    var seg = mem.null<HeapSeg>();
+    if best >= 0 {
+        seg = g[0].huge[best];
+        g[0].huge[best] = mem.null<HeapSeg>();
+        core.atomicStore(mem.addr(g[0].hugeBytes), g[0].hugeBytes - (seg[0].size - HEAP_PAGE_SIZE));
+    }
+    heapHugeUnlock(g);
+    seg
+}
+
+// heapHugeFree gives back a huge block: into the cache when it has room,
+// in place of a smaller block if need be, else to the system.
+priv fn heapHugeFree(*HeapSeg seg) unsafe {
+    // sizes here are the blocks' usable bytes: the mapping less its header page
+    let size = seg[0].size - HEAP_PAGE_SIZE;
+    if size > HEAP_HUGE_CACHE_BYTES {
+        heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+        return;
+    }
+    let g = heapGlobals();
+    heapHugeLock(g);
+    var slot = -1;
+    var smallest = -1;
+    var i = 0;
+    while i < HEAP_HUGE_CACHE {
+        let s = g[0].huge[i];
+        if mem.isNull(s) {
+            if slot < 0 { slot = i; }
+        } else if smallest < 0 || s[0].size < g[0].huge[smallest][0].size {
+            smallest = i;
+        }
+        i += 1;
+    }
+    var out = seg;
+    if slot >= 0 && g[0].hugeBytes + size <= HEAP_HUGE_CACHE_BYTES {
+        g[0].huge[slot] = seg;
+        out = mem.null<HeapSeg>();
+    } else if smallest >= 0 {
+        // a newer, bigger block is likelier to be wanted again
+        let old = g[0].huge[smallest];
+        if old[0].size - HEAP_PAGE_SIZE < size && g[0].hugeBytes - (old[0].size - HEAP_PAGE_SIZE) + size <= HEAP_HUGE_CACHE_BYTES {
+            g[0].huge[smallest] = seg;
+            out = old;
+        }
+    }
+    if mem.isNull(out) || out != seg {
+        let freed = mem.isNull(out) ? 0 : out[0].size - HEAP_PAGE_SIZE;
+        core.atomicStore(mem.addr(g[0].hugeBytes), g[0].hugeBytes + size - freed);
+    }
+    heapHugeUnlock(g);
+    if !mem.isNull(out) { heapOsUnmap(mem.cast<u8>(out), out[0].size); }
 }
 
 // ---------------------------------------------------------------- segments

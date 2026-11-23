@@ -156,6 +156,11 @@ fn main() : void ! sqlite.SqlError {
     errors(db);
     scripts(db)?;
     cache()?;
+    // a connection without SQLite's own mutex works as any other
+    let fast = sqlite.open(":memory:", { noMutex: true, cacheSize: 2 })?;
+    fast.exec("create table t (x int)")?;
+    for i in 1..=4 { fast.exec("insert into t values (?)", i)?; }
+    print("noMutex: {fast.rows("select sum(x) as total, count(*) as n from t")?}");
     let copy = db;
     db.close();
     print("{copy}");
