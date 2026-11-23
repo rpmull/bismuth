@@ -1,0 +1,5 @@
+50 MiB of medium blocks: committed grew true, segments hold them true
+freed: committed fell by most of it true, and is near where it started true
+16 MiB huge block: counted true, still counted in the cache true
+200 parked tasks: workers true, fibers in use true, warm stacks true, reserved true, committed estimate true
+ended: fibers pooled true, in use true, fibers made true, values 0

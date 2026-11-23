@@ -128,7 +128,7 @@ struct HeapSeg {
     int used;          // pages in use, bit i for page i (bit 0 is this header)
     int dirty;         // free pages still committed with what they held: any thread sets bits, the heap clears them
     int aged;          // dirty pages that were free at the heap's last decommit (given back at its next)
-    int decommitted;   // free pages given back to the system: committed again when taken
+    int decommitted;   // atomic: free pages given back to the system (decommitted or discarded): committed again when taken
     *HeapSeg next;
     *HeapSeg prev;
 }
@@ -167,6 +167,8 @@ struct HeapGlobals {
     int gen;           // atomic: heapMonitor's count of HEAP_TRIM_NS periods
     int genAt;         // when heapMonitor last counted one (the monitor's)
     int osPage;        // the system's page size (0: not asked yet; -1: too big to shrink pages with)
+    int segBytes;      // atomic: heap headers and segments mapped, less what is given back (segmentBytes)
+    int hugeMapped;    // atomic: huge blocks mapped, live and cached (hugeBytes)
 }
 
 // Heap.state: the owning thread runs (and may allocate) while ACTIVE; an
@@ -269,6 +271,32 @@ struct BismuthAllocator {
     // lock that making and pooling a heap take anyway.
     fn heapsInUse() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].live)) }
     fn heapsMade() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].made)) }
+
+    // committedBytes is the memory the heap holds from the system and has
+    // not given back: segmentBytes plus hugeBytes. segmentBytes is the
+    // heaps' 64 KiB headers and 4 MiB segments, less the pages given back
+    // (decommitted, or discarded, whole 64 KiB pages and the 4 KiB system
+    // pages of shrunk ones) and not taken again; it counts pages mapped
+    // but never touched too, so it is at least what the segments keep
+    // resident. hugeBytes is the blocks over 1 MiB, each a mapping of its
+    // own, live or in the cache; hugeCachedBytes is the cache's part.
+    // Counters kept where memory is mapped, given back, committed again
+    // and unmapped: reading them costs a load each. Statistics, as
+    // heapsInUse.
+    fn committedBytes() : int unsafe { BismuthAllocator.segmentBytes() + BismuthAllocator.hugeBytes() }
+    fn segmentBytes() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].segBytes)) }
+    fn hugeBytes() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].hugeMapped)) }
+    fn hugeCachedBytes() : int unsafe {
+        // the cache counts its blocks' usable bytes: a page less each
+        let g = heapGlobals();
+        var n = core.atomicLoad(mem.addr(g[0].hugeBytes));
+        var i = 0;
+        while i < HEAP_HUGE_CACHE {
+            if !mem.isNull(g[0].huge[i]) { n += HEAP_PAGE_SIZE; }
+            i += 1;
+        }
+        n
+    }
 
     // dirtyBytes is the memory of the free pages all heaps keep committed
     // for reuse: at most HEAP_DIRTY_MAX pages (4 MiB) in a busy thread's
@@ -374,6 +402,7 @@ priv fn heapGet() : *Heap unsafe {
         n[0].nextAll = g[0].all;
         g[0].all = n;
         core.atomicStore(mem.addr(g[0].made), g[0].made + 1);
+        core.atomicAdd(mem.addr(g[0].segBytes), HEAP_PAGE_SIZE);
         heapUnlock(g);
     } else {
         heapTake(n);
@@ -639,8 +668,9 @@ priv fn heapPageGather(*HeapPage pg) unsafe {
 // free list runs dry (heapAllocSlow, heapSweep), heapPageRefill commits
 // its holes again (Windows; Linux and macOS have nothing to do) and links
 // the dropped blocks, before any is handed out; heapPageExtend links the
-// untouched tail after that. A page retired with holes marks its run
-// decommitted, so the next heapRunAlloc commits it. Only the heap's thread
+// untouched tail after that. A page retired with holes has them committed
+// again (heapRunFree), or failing that its run marked given back, for the
+// next heapRunAlloc to commit. Only the heap's thread
 // (or one holding the heap) does any of it; blocks other threads free stay
 // on threadFree, live until gathered, and a live block's pages are never
 // given back. Small classes gain where their live blocks cluster; medium
@@ -781,6 +811,7 @@ priv fn heapPageHoles(*HeapPage pg) unsafe {
     pg[0].dropped = dropped;
     // only now: no list reaches into them any more
     heapHolesOs(pg, new0, new1, osp, false);
+    core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), 0 - (heapBitCount(new0) + heapBitCount(new1)) * osp);
 }
 
 // heapHolesOs decommits (or, commit, commits again) the system pages of
@@ -814,6 +845,7 @@ priv fn heapHolesOs(*HeapPage pg, int m0, int m1, int osp, bool commit) : bool u
 priv fn heapPageRefill(*HeapPage pg) unsafe {
     let osp = heapOsPage();
     if !heapHolesOs(pg, pg[0].holes[0], pg[0].holes[1], osp, true) { return; }
+    core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), (heapBitCount(pg[0].holes[0]) + heapBitCount(pg[0].holes[1])) * osp);
     var list = pg[0].free;
     if pg[0].dropped > 0 {
         let bs = pg[0].blockSize;
@@ -883,7 +915,36 @@ priv fn heapPagesDecommit(*HeapSeg seg, int mask) unsafe {
         heapOsDecommit(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), (j - i) << HEAP_PAGE_SHIFT);
         i = j;
     }
-    seg[0].decommitted = seg[0].decommitted | mask;
+    heapGone(seg, mask);
+}
+
+// heapGone marks the pages of seg in mask given back (decommitted or
+// discarded), counting those that were not already out of segmentBytes.
+// Any thread may: the mask changes with CAS.
+priv fn heapGone(*HeapSeg seg, int mask) unsafe {
+    let p = mem.addr(seg[0].decommitted);
+    loop {
+        let old = core.atomicLoad(p);
+        if core.atomicCas(p, old, old | mask) {
+            let n = heapBitCount(mask & ~old);
+            if n != 0 { core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), 0 - (n << HEAP_PAGE_SHIFT)); }
+            return;
+        }
+    }
+}
+
+// heapBack marks the pages of seg in mask committed again, counting those
+// that were given back into segmentBytes.
+priv fn heapBack(*HeapSeg seg, int mask) unsafe {
+    let p = mem.addr(seg[0].decommitted);
+    loop {
+        let old = core.atomicLoad(p);
+        if core.atomicCas(p, old, old & ~mask) {
+            let n = heapBitCount(mask & old);
+            if n != 0 { core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), n << HEAP_PAGE_SHIFT); }
+            return;
+        }
+    }
 }
 
 priv fn heapBitCount(int x) : int {
@@ -1084,6 +1145,7 @@ priv fn heapAllocHuge(int n, bool zero) : *u8 unsafe {
     }
     let seg = mem.cast<HeapSeg>(heapOsMap(size, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return mem.null<u8>(); }
+    core.atomicAdd(mem.addr(heapGlobals()[0].hugeMapped), size);
     seg[0].huge = 1;
     seg[0].size = size;
     let pg = mem.offset(heapPages(seg), 1);
@@ -1130,7 +1192,7 @@ priv fn heapHugeFree(*HeapSeg seg) unsafe {
     // sizes here are the blocks' usable bytes: the mapping less its header page
     let size = seg[0].size - HEAP_PAGE_SIZE;
     if size > HEAP_HUGE_CACHE_BYTES {
-        heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+        heapHugeUnmap(seg);
         return;
     }
     let g = heapGlobals();
@@ -1167,7 +1229,14 @@ priv fn heapHugeFree(*HeapSeg seg) unsafe {
         core.atomicStore(mem.addr(g[0].hugeBytes), g[0].hugeBytes + size - freed);
     }
     heapHugeUnlock(g);
-    if !mem.isNull(out) { heapOsUnmap(mem.cast<u8>(out), out[0].size); }
+    if !mem.isNull(out) { heapHugeUnmap(out); }
+}
+
+// heapHugeUnmap gives a huge block's mapping back to the system.
+priv fn heapHugeUnmap(*HeapSeg seg) unsafe {
+    let size = seg[0].size;
+    core.atomicAdd(mem.addr(heapGlobals()[0].hugeMapped), 0 - size);
+    heapOsUnmap(mem.cast<u8>(seg), size);
 }
 
 // heapHugeTrim unmaps the cached huge blocks that no allocation has taken
@@ -1192,7 +1261,7 @@ priv fn heapHugeTrim(int now) unsafe {
         }
         heapHugeUnlock(g);
         if mem.isNull(seg) { return; }
-        heapOsUnmap(mem.cast<u8>(seg), seg[0].size);
+        heapHugeUnmap(seg);
     }
 }
 
@@ -1222,12 +1291,12 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
                         heapMaskClear(mem.addr(seg[0].dirty), dm);
                         core.atomicAdd(mem.addr(h[0].dirty), 0 - heapBitCount(dm));
                     }
-                    if (seg[0].decommitted & m) != 0 {
+                    if (core.atomicLoad(mem.addr(seg[0].decommitted)) & m) != 0 {
                         if !heapOsCommit(mem.offset(mem.cast<u8>(seg), i << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT) {
                             heapMaskClear(um, m);
                             return mem.null<HeapPage>();
                         }
-                        seg[0].decommitted = seg[0].decommitted & ~m;
+                        heapBack(seg, m);
                     }
                     let ps = heapPages(seg);
                     let pg = mem.offset(ps, i);
@@ -1273,9 +1342,20 @@ priv fn heapRunAlloc(*Heap h, int np) : *HeapPage unsafe {
 // that is never trimmed otherwise still gives back pages it stopped using.
 priv fn heapRunFree(*Heap h, *HeapSeg seg, *HeapPage pg, bool tick) unsafe {
     let np = pg[0].pages;
-    // parts given back while in use (heapPageShrink): Windows commits the
-    // run again when it is next taken (heapRunAlloc)
-    if heapPageShrunk(pg) { seg[0].decommitted = seg[0].decommitted | (((1 << np) - 1) << pg[0].head); }
+    // parts given back while in use (heapPageShrink): committed again now
+    // (Windows; counted back in either way), so the run is whole as a
+    // dirty one; failing that, marked given back in full, for heapRunAlloc
+    // to commit when it next takes it
+    if heapPageShrunk(pg) {
+        let osp = heapOsPage();
+        let holes = (heapBitCount(pg[0].holes[0]) + heapBitCount(pg[0].holes[1])) * osp;
+        let whole = heapHolesOs(pg, pg[0].holes[0], pg[0].holes[1], osp, true);
+        core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), holes);
+        if !whole { heapGone(seg, ((1 << np) - 1) << pg[0].head); }
+        pg[0].holes[0] = 0;
+        pg[0].holes[1] = 0;
+        pg[0].dropped = 0;
+    }
     if core.atomicLoad(mem.addr(h[0].dirty)) < HEAP_DIRTY_MAX {
         core.atomicAdd(mem.addr(h[0].dirty), np);
         heapRunRelease(seg, pg, true);
@@ -1307,6 +1387,7 @@ priv fn heapRunDrop(*HeapSeg seg, *HeapPage pg) unsafe {
     // while the pages are still taken: once the mask lets them go, the
     // owning thread may reuse them
     heapOsDiscard(mem.offset(mem.cast<u8>(seg), pg[0].head << HEAP_PAGE_SHIFT), np << HEAP_PAGE_SHIFT);
+    heapGone(seg, ((1 << np) - 1) << pg[0].head);
     heapRunRelease(seg, pg, false);
 }
 
@@ -1329,6 +1410,7 @@ priv fn heapSegNew(*Heap h) : *HeapSeg unsafe {
     heapReclaimIdle(h);
     let seg = mem.cast<HeapSeg>(heapOsMap(HEAP_SEG_SIZE, HEAP_SEG_SIZE));
     if mem.isNull(seg) { return seg; }
+    core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), HEAP_SEG_SIZE);
     seg[0].size = HEAP_SEG_SIZE;
     seg[0].heap = h;
     seg[0].used = 1;
@@ -1361,5 +1443,8 @@ priv fn heapSegUnmap(*Heap h, *HeapSeg seg) unsafe {
     if d != 0 { core.atomicAdd(mem.addr(h[0].dirty), 0 - heapBitCount(d)); }
     if !mem.isNull(seg[0].prev) { seg[0].prev[0].next = seg[0].next; } else { h[0].segs = seg[0].next; }
     if !mem.isNull(seg[0].next) { seg[0].next[0].prev = seg[0].prev; }
+    // what of it was still counted: no page in use, so no shrunk page's holes
+    let gone = heapBitCount(core.atomicLoad(mem.addr(seg[0].decommitted))) << HEAP_PAGE_SHIFT;
+    core.atomicAdd(mem.addr(heapGlobals()[0].segBytes), 0 - (HEAP_SEG_SIZE - gone));
     heapOsUnmap(mem.cast<u8>(seg), HEAP_SEG_SIZE);
 }

@@ -118,6 +118,9 @@ struct Sched {
     *Fiber pool;      // idle fibers with stacks, most recently used first
     int npool;
     *Fiber cold;      // idle fibers whose stack pages were given back
+    int ncold;        // guarded by poolLock: fibers on cold
+    int nfibers;      // atomic: fibers made (never freed)
+    int nwarm;        // atomic: fibers whose stack holds pages (started, not cooled since)
     // timers: a binary min-heap of (when, fiber, gen), guarded by tlock
     int tlock;
     *int tWhen;
@@ -787,6 +790,7 @@ fn fiberGet() : *Fiber unsafe {
     f = s[0].cold;
     if !mem.isNull(f) {
         s[0].cold = f[0].link;
+        s[0].ncold -= 1;
         spinUnlock(mem.addr(s[0].poolLock));
         f[0].link = mem.null<Fiber>();
         return f;
@@ -794,6 +798,7 @@ fn fiberGet() : *Fiber unsafe {
     spinUnlock(mem.addr(s[0].poolLock));
     let n = mem.cast<Fiber>(calloc(1, mem.size<Fiber>()));
     ctxFiberInit(n);
+    core.atomicAdd(mem.addr(s[0].nfibers), 1);
     n
 }
 
@@ -843,6 +848,7 @@ fn poolTrim() unsafe {
     let first = cut[0].link;
     cut[0].link = mem.null<Fiber>();
     s[0].npool -= n;
+    let moved = n;
     spinUnlock(mem.addr(s[0].poolLock));
     var f = first;
     var last = first;
@@ -854,8 +860,60 @@ fn poolTrim() unsafe {
     spinLock(mem.addr(s[0].poolLock));
     last[0].link = s[0].cold;
     s[0].cold = first;
+    s[0].ncold += moved;
     spinUnlock(mem.addr(s[0].poolLock));
 }
+
+// ---------------------------------------------------------------- figures
+
+// Figures on the scheduler for std.os.schedStats: counters kept where
+// workers start and retire, fibers are made, pooled and given their
+// stacks, read with a load each (and one per worker for the fibers each
+// keeps for itself), so they are a moment's view, not a consistent one.
+
+// rtWorkers is how many worker threads run (blocked ones included,
+// retired ones not).
+fn rtWorkers() : int unsafe {
+    let s = sched();
+    core.atomicLoad(mem.addr(s[0].nworkers)) - core.atomicLoad(mem.addr(s[0].nretired))
+}
+
+// rtFibers is how many fibers were made: each is a task's stack and
+// registers, kept for the next task when its own finishes.
+fn rtFibers() : int unsafe { core.atomicLoad(mem.addr(sched()[0].nfibers)) }
+
+// rtFibersPooled is how many fibers wait for a task: in the shared pool
+// (with their stacks or, past RT_FREE_STACKS, without) and in the
+// workers' own caches.
+fn rtFibersPooled() : int unsafe {
+    let s = sched();
+    if core.atomicLoad(mem.addr(s[0].started)) != 2 { return 0; }
+    var n = core.atomicLoad(mem.addr(s[0].npool)) + core.atomicLoad(mem.addr(s[0].ncold));
+    let nw = core.atomicLoad(mem.addr(s[0].nworkers));
+    var i = 0;
+    while i < nw {
+        let w = workerAt(i);
+        if !mem.isNull(w) { n += core.atomicLoad(mem.addr(w[0].ncache)); }
+        i += 1;
+    }
+    n
+}
+
+// rtStacksWarm is how many fibers' stacks hold memory: those started and
+// not given back since (poolTrim gives back the pages of the pool's
+// oldest past RT_FREE_STACKS).
+fn rtStacksWarm() : int unsafe { core.atomicLoad(mem.addr(sched()[0].nwarm)) }
+
+// rtStackBytesReserved is the address space reserved for fibers' stacks
+// (ctxStacksReserved: Linux and macOS map them in slabs and keep them;
+// Windows reserves RT_STACK with each OS fiber).
+fn rtStackBytesReserved() : int unsafe { ctxStacksReserved() }
+
+// rtStackBytesCommitted estimates the memory fibers' stacks hold: the warm
+// ones at RT_STACK_WARM bytes each (what CreateFiberEx commits at first on
+// Windows; on Linux and macOS a guess at what a task parked in a server
+// touches, as the system does not say without a walk of the pages).
+fn rtStackBytesCommitted() : int unsafe { rtStacksWarm() * RT_STACK_WARM }
 
 // fiberMain is where every fiber starts: it runs tasks until the process
 // ends, going back to the pool between them.
