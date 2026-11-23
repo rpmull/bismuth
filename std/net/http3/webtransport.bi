@@ -195,11 +195,17 @@ fn serveWebTransport(Server srv, *Box b, ref ServerRequest sr) : void ! H3Error 
     if mem.isNull(handler) || !b[0].opts.webtransport {
         return ref sr.send(http.Response.text(404, "no WebTransport endpoint here\n"));
     }
-    var h = http.Headers.new();
-    ref h.set("sec-webtransport-http3-draft", "draft02");
-    (ref sr.respond(200, h))?;
     var req = sr.head;
     req.params = params;
+    let admit = handler[0].admit;
+    let status = admit(req);
+    if status < 200 || status > 299 {
+        // refused: the stream ends with the status, and no session starts
+        return ref sr.send(http.Response.new(status >= 300 && status <= 599 ? status : 500));
+    }
+    var h = http.Headers.new();
+    ref h.set("sec-webtransport-http3-draft", "draft02");
+    (ref sr.respond(status, h))?;
     let s = newSession(b, sr.r.s, req);
     // one reference for the watcher, one for this function: the watcher
     // may end the session (and drop the table's) before the handler returns
@@ -225,6 +231,11 @@ struct Session {
 
     // request is the CONNECT request (path, headers, route parameters).
     fn request(view self) : http.Request unsafe { self.s[0].request }
+
+    // connection is the QUIC connection the session runs on (its stats,
+    // congestion controller, datagram queue and address), shared with the
+    // HTTP/3 connection's other requests and sessions.
+    fn connection(view self) : quic.Connection unsafe { self.s[0].b[0].qc.clone() }
 
     // acceptStream waits for the peer to open a bidirectional stream.
     async fn acceptStream(view self, Duration timeout = 0.s) : quic.Stream ! H3Error { self.accept(false, timeout) }
@@ -280,12 +291,19 @@ struct Session {
         st
     }
 
-    // sendDatagram sends an unreliable datagram of the session.
+    // sendDatagram sends an unreliable datagram of the session: data is
+    // copied once, into the QUIC connection's send queue, behind the
+    // session's prefix (as quic.Connection.sendDatagram, a full queue drops
+    // its oldest datagrams).
     fn sendDatagram(view self, view List<u8> data) : void ! H3Error unsafe {
         if self.isClosed() { return H3Error.QuicError(quic.QuicError.Closed); }
-        var d = varintBytes(self.s[0].id / 4);
-        ref d.append(data);
-        self.s[0].b[0].qc.sendDatagram(d)?;
+        // the prefix, the quarter stream ID, is built on the stack
+        var u64 head = 0;
+        let q = self.s[0].id / 4;
+        let n = quic.varintLen(q);
+        let hp = mem.cast<u8>(mem.addr(head));
+        quic.writeVarint(hp, q, n);
+        self.s[0].b[0].qc.sendDatagramParts(Slice<u8>.fromRaw(hp, n), data.asSlice())?;
     }
 
     // recvDatagram waits for the session's next datagram.
@@ -375,7 +393,7 @@ impl Client {
         let (p, h) = splitFields(head, false)?;
         let status = p.status.parseInt().or(0);
         if status == 404 { return H3Error.NotFound; }
-        if status < 200 || status > 299 { return H3Error.Message("WebTransport refused with status {status}"); }
+        if status < 200 || status > 299 { return H3Error.Refused(status); }
         var req = http.Request { method: "CONNECT", url: path, path: path, headers: h };
         let s = newSession(b, st, req);
         sessionRetain(s);

@@ -1883,9 +1883,10 @@ loop {
 | Item | What |
 |---|---|
 | Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols) |
-| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` `recvDatagram` `maxDatagramSize`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `mtu`, packets sent, received and lost, `keyUpdates`, `retried`), `keyUpdate()` |
+| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` (a full send queue drops its oldest) `sendDatagramWait(data, timeout)` (waits for room instead) `sendDatagramParts(head, body)` (two slices as one datagram, copied once) `recvDatagram` `maxDatagramSize` `datagramSendBufferSpace` `datagramBytesQueued`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `bytesInFlight`, `pacingRate`, `mtu`, packets sent, received and lost, `keyUpdates`, `datagramsDropped`, `retried`), `keyUpdate()`, `withController(fn(Shared<Controller>))` (the congestion controller, under the connection's lock; changes to its window or rate apply at once) |
 | `Stream` | `read(buf, max)` (0 at the end), `readAll` `readExact` `readText`, `write` `writeAll` `writeText` (waiting while the stream's send buffer is full), `finish` (FIN), `flush` (wait until the peer acknowledged everything), `reset(code)` (RESET_STREAM), `stopSending(code)` (STOP_SENDING), `setReadTimeout` `setWriteTimeout`, `id`, `isUni` |
-| `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue`, `mtuDiscovery` |
+| `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue` (received datagrams kept unread), `datagramSendBuffer` (bytes of datagrams queued to send, 1 MiB, as quinn's), `mtuDiscovery`, `initialRtt` (333 ms: the RTT assumed before the first sample), `congestion` (a `ControllerFactory`; null: NewReno) |
+| Congestion control | `Controller`, a struct to extend as quinn's `Controller` trait is implemented: `onSent(now, bytes, pn)`, `onAck(now, sent, bytes, inFlight, appLimited, rtt)` per packet acknowledged, `onEndAcks(now, inFlight, appLimited, largestAcked)` per ACK frame, `onLost(now, sent, bytes, pn)` per packet lost, `onCongestionEvent(now, sent, persistent, lostBytes)` per round of loss detection, `onMtuUpdate(mtu)`, `window()` (bytes in flight allowed) and `pacingRate()` (bytes per second; 0 paces 5/4 of the window per RTT); times are `time.Instant`s, `rtt` an `Rtt` (`smoothed` `latest` `min` `variance` `sampled`). `ControllerFactory.build(now, mtu)` makes one per connection. `NewReno` and `NewRenoFactory` are the default, `newReno(mtu)` makes one |
 | Errors | `QuicError`: `Timeout`, `Cancelled`, `Closed`, `IdleTimeout`, `Refused` (no common version), `ConnectionClosed(code, reason)` and `ApplicationClosed(code, reason)` (the peer's CONNECTION_CLOSE), `Transport(code, reason)` (a protocol error found here), `StreamReset(code)`, `StopSending(code)`, `StreamLimit`, `TooLarge`, `Unsupported`, `Tls(message)`, ...; `message()` names transport errors and TLS alerts |
 
 What is spoken: Initial, Handshake and 1-RTT packets with header
@@ -1901,14 +1902,58 @@ reset); streams of both kinds with stream and connection flow control,
 credit given back as the application reads; ACKs (at once in the
 handshake, for out-of-order packets and probes, else every second
 packet or within a quarter of the RTT), RTT estimation, packet- and
-time-threshold loss detection, the probe timeout and NewReno
-congestion control with persistent congestion, and pacing; key updates (by
+time-threshold loss detection, the probe timeout, pluggable congestion
+control (NewReno with persistent congestion by default), and pacing; key updates (by
 `keyUpdate()`, by the peer, and every 4 million packets); path MTU
 probing from 1200 to 1452 bytes; anti-amplification limits; idle timeout
 and keep-alives; CONNECTION_CLOSE with transport and application codes
 (and TLS alerts as CRYPTO_ERROR). A server follows a client whose
 address changes (NAT rebinding). Not supported: 0-RTT and session
 resumption, client-initiated migration, ECN, CUBIC.
+
+Congestion control is a `Controller` each connection gets from
+`Options.congestion`, told of every packet that counts in flight (the
+ack-eliciting ones; path MTU probes are not) as it is sent, acknowledged
+or declared lost, and asked for the window and the pacing rate before
+each datagram. `appLimited` is quinn's: the sender last ran out of data
+while the window and the pacer had room; `inFlight` in `onAck` is the
+bytes in flight before that packet came off, which NewReno uses to grow
+only while at least half its window is in use. A controller's own pacing
+rate holds strictly (the default pacer also lets a packet go whenever
+nothing is in flight); a window under one datagram counts as one. Its
+methods run under the connection's lock, on whichever task sends or
+receives, so they must not wait or call the connection.
+
+```bismuth
+import std.time;
+
+struct Flow : quic.Controller {
+    int bytes = 64000;
+    int rate = 0;
+    fn onAck(ref self, time.Instant now, time.Instant sent, int bytes, int inFlight, bool appLimited, view quic.Rtt rtt) {
+        // a delay-based estimate from now - sent, rtt.min ...
+    }
+    fn onCongestionEvent(ref self, time.Instant now, time.Instant sent, bool persistent, int lostBytes) { self.bytes = max(self.bytes / 2, 2400); }
+    fn window(view self) : int { self.bytes }
+    fn pacingRate(view self) : int { self.rate }
+}
+
+struct FlowFactory : quic.ControllerFactory {
+    fn build(view self, time.Instant now, int mtu) : Shared<quic.Controller> { new Flow {} }
+}
+
+let c = await quic.connect(addr, { tls: { alpn: ["live"] }, transport: { congestion: new FlowFactory {}, initialRtt: 100.ms, datagramSendBuffer: 256.kb } })?;
+c.withController(cc => {
+    let f = cc as Flow;
+    if f != null { print("window {f.bytes}"); }
+});
+```
+
+Datagrams to send wait in a queue measured in bytes
+(`datagramSendBuffer`); `sendDatagram` makes room by dropping the oldest
+(counted in `stats().datagramsDropped`), `sendDatagramWait` waits for
+room, and `datagramSendBufferSpace()` says how much there is, so a
+sender can match its rate to the path.
 
 Each connection's state is a sans-I/O core (datagrams in, datagrams
 out, timers) behind a lock; its handshake runs on a task of its own,
@@ -1921,7 +1966,9 @@ its key update), RFC 9000's integer and packet number examples, over
 loopback (hundreds of streams through a limit of 100, 4 MB each way,
 datagrams, resets, key updates, idle timeout, keep-alive, Retry, version
 negotiation, failed handshakes, and a relay that drops every 11th
-datagram and reorders others), and against aioquic both ways when
+datagram and reorders others; a controller of the test's own told of
+sends, acknowledgements, losses and the MTU and owning the window and
+pacing rate, the datagram queue's byte limit, and the initial RTT), and against aioquic both ways when
 Python has it (tests/quic/interop.bi).
 
 ### HTTP/3 and WebTransport
@@ -1946,18 +1993,19 @@ let resp = (ref up.response())?;
 var srv = http3.Server.new(handler);              // fn(ref http3.ServerRequest): read, respond, write, finish
 var srv2 = http3.Server.routes(app);              // an http.Server
 ref srv.webtransport("/live/:room", session => { ... });   // fn(http3.Session)
+ref srv.webtransport("/play", serve, req => ticketOk(req) ? 200 : 403);   // refuse per request
 spawn srv.listen(":443", { tls: cfg });           // cfg = tls.ServerConfig with alpn ["h3"]
 ```
 
 | Item | What |
 |---|---|
 | Client | `connect(addr, ClientConfig { tls, transport, http })`; `Client.send(Request)` (whole bodies), `get`, `post`, `open(Request)` → `Exchange` (`write` `writeText` `finish` for the request body, `response()` for status and fields, `read` `readAll` for the body as it arrives, `cancel`), `webtransport(path, headers)` → `Session`, `connection()`, `close()`; `Request.url` is absolute (`https://...`) or a path on this server |
-| Server | `Server.new(fn(ref ServerRequest))` (streaming), `Server.routes(http.Server)` (bodies read whole, then `handle`), `webtransport(pattern, fn(Session))`, `maxRequests` per connection; `listen(addr, ServerConfig { tls, transport, http, retry, maxConnections })`, `serve(quic.Endpoint, Options)`; a cancelled server sends GOAWAY |
+| Server | `Server.new(fn(ref ServerRequest))` (streaming), `Server.routes(http.Server)` (bodies read whole, then `handle`), `webtransport(pattern, fn(Session), admit)` (`admit`, a `fn(view http.Request) : int`, decides each CONNECT first: 2xx accepts it, 300 to 599 refuses it with that status and the handler is not called; by default every one is accepted), `maxRequests` per connection; `listen(addr, ServerConfig { tls, transport, http, retry, maxConnections })`, `serve(quic.Endpoint, Options)`; a cancelled server sends GOAWAY |
 | `ServerRequest` | `head` (an `http.Request`: method, `url` as sent, `path`, `query`, `headers` with `host` from `:authority`, `remote`, `version` "HTTP/3"), `read(buf, max)` `readAll`, `respond(status, headers)`, `write` `writeText` (respond 200 first if nothing was sent), `finish`, `send(Response)` (whole), `stream()` |
-| `Session` | `id` `request` (the CONNECT request with route parameters), `acceptStream` `acceptUniStream` `openStream` `openUniStream` (plain `quic.Stream`s), `sendDatagram` `recvDatagram` `maxDatagramSize`, `isClosed`, `close`; the session ends when its handler returns or its CONNECT stream does |
+| `Session` | `id` `request` (the CONNECT request with route parameters), `connection()` (the `quic.Connection` underneath: stats, congestion controller, datagram queue), `acceptStream` `acceptUniStream` `openStream` `openUniStream` (plain `quic.Stream`s), `sendDatagram` (copied once, into QUIC's send queue behind the session's prefix) `recvDatagram` `maxDatagramSize`, `isClosed`, `close`; the session ends when its handler returns or its CONNECT stream does |
 | `Options` | `qpackTableCapacity` (0: the peer may not use QPACK's dynamic table), `maxFieldSectionSize`, `webtransport` (offer it: needed by a client that opens sessions; servers turn it on when they have WebTransport routes), `maxBodyBytes` |
 | QPACK | `encodeFields(fields, huffman)` (static table and Huffman only), `Decoder` (`decode(block, streamId)`, `encoderStream(bytes)`: the dynamic table, answering with the decoder stream's instructions), `huffmanEncode` `huffmanDecode`, `putInt` `getInt` |
-| Errors | `H3Error`: `QuicError(e)`, `Protocol(code, reason)` (the connection broke HTTP/3), `Message(reason)` (a malformed message; the stream is reset with H3_MESSAGE_ERROR), `Rejected(code)`, `GoAway`, `NotFound` (no WebTransport endpoint), `BadUrl`, `Unsupported` |
+| Errors | `H3Error`: `QuicError(e)`, `Protocol(code, reason)` (the connection broke HTTP/3), `Message(reason)` (a malformed message; the stream is reset with H3_MESSAGE_ERROR), `Rejected(code)`, `GoAway`, `NotFound` (no WebTransport endpoint), `Refused(status)` (the server refused the WebTransport session with that status), `BadUrl`, `Unsupported` |
 
 HTTP/3: control streams with SETTINGS (unknown and reserved settings,
 frame and stream types ignored as RFC 9114 asks), GOAWAY both ways,

@@ -1,0 +1,13 @@
+== sessions refused per request
+/wt/lobby?ticket=bad: refused with 403
+/wt/lobby?ticket=busy: refused with 429
+/wt/lobby?ticket=weird: refused with 500
+/wt/closed?ticket=good: refused with 503
+/nowhere?ticket=good: no WebTransport endpoint there
+== sessions admitted
+client: session on a client stream true, connection alpn h3, to the server's port true
+server: "room lobby, connection alpn h3, rtt measured true"
+datagram room: true
+datagrams echoed intact: 18 or more of 20: true
+none dropped from the send queue: true
+a route without admit: "room -, connection alpn h3, rtt measured true"
