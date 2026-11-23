@@ -152,6 +152,10 @@ const PSRAD = 26338;
 const PSLLD_I = 419442;
 const PSRLD_I = 157298;
 const PSRAD_I = 288370;
+// shifts of the whole register by imm8 bytes (psrldq, pslldq: 66 0F 73
+// /3, /7)
+const PSRLDQ_I = 222835;
+const PSLLDQ_I = 484979;
 
 // sseUnary reports whether the legacy SSE op reads only its source (its
 // VEX form leaves vvvv unused): the moves, the packed square roots, the
@@ -206,6 +210,9 @@ const VPSRAD = 1506;
 const VPSLLD_I = 419186;
 const VPSRLD_I = 402802;
 const VPSRAD_I = 410994;
+// the byte shifts of each 128-bit half by an imm8: 66 0F 73 /3, /7
+const VPSRLDQ_I = 406899;
+const VPSLLDQ_I = 423283;
 // AVX2's forms of the SSE2 integer operations above (66 0F op, two
 // sources), and of SSE4.1's and SSSE3's (66 0F38 op): vpmulld, vpminsd,
 // vpmaxsd, vpminud, vpmaxud, and the one-source vpabsw and vpabsd; the
@@ -298,6 +305,8 @@ fn vexName(int op) : str {
         419186 => "vpslld",
         402802 => "vpsrld",
         410994 => "vpsrad",
+        406899 => "vpsrldq",
+        423283 => "vpslldq",
         1536 => "vpshufb",
         264006 => "vperm2i128",
         67160 => "vpbroadcastd",
@@ -432,6 +441,8 @@ fn sseName(int op) : str {
         26338 => "psrad",
         419442 => "pslld",
         157298 => "psrld",
+        222835 => "psrldq",
+        484979 => "pslldq",
         288370 => "psrad",
         16803328 => "pshufb",
         26364 => "paddb",
@@ -1126,6 +1137,24 @@ impl asm.Asm {
 
     // movaps emits movaps xmm, xmm/m128 (register copy).
     fn movaps(ref self, int dst, view x86.Operand src) { ref self.sse(MOVAPS, dst, src); }
+
+    // movq emits movq xmm, xmm/m64 (F3 0F 7E: the upper 8 bytes cleared)
+    // or movq m64, xmm (66 0F D6): the low 8 bytes of a vector.
+    fn movq(ref self, view x86.Operand dst, view x86.Operand src) {
+        if dst.kind == x86.K_REG {
+            if self.vexSse {
+                ref self.vexLegacy(243, false, 126, x86.num(dst.reg), 0, src, false, 0);
+                return;
+            }
+            ref self.encode(243, 1, false, 32271, 2, x86.num(dst.reg), true, src, false, 0, 0);
+            return;
+        }
+        if self.vexSse {
+            ref self.vexLegacy(102, false, 214, x86.num(src.reg), 0, dst, false, 0);
+            return;
+        }
+        ref self.encode(102, 1, false, 54799, 2, x86.num(src.reg), true, dst, false, 0, 0);
+    }
 
     // movdToXMM emits movd (size 4) / movq (size 8) xmm, r/m.
     fn movdToXMM(ref self, int size, int dst, view x86.Operand src) {

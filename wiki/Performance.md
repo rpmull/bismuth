@@ -150,8 +150,8 @@ The reasoning, from measurements:
 
 - **Wider loop vectorization**: counted loops over float lists get a
   vector body, but reductions stay scalar (bit-identical results), the
-  vector body is not unrolled or interleaved, and arm64 has no NEON
-  lowering yet.
+  vector body is not unrolled or interleaved (arm64 runs it as NEON
+  code, as it does std's SIMD types).
 - **More arm64 code-generation work**: `ldp`/`stp` for adjacent accesses,
   tail duplication and LSE atomics (magic-number division, `madd` and
   shifted-operand folding and `cbz`/`cbnz` are done).

@@ -151,7 +151,7 @@ struct Lower {
 
     bool checks;
     // simd: the target lowers integer vectors to SIMD instructions
-    // (core.simdNative(); false for arm64, which scalarizes them)
+    // (core.simdNative(); x86-64's SSE2 and AVX2, arm64's NEON)
     bool simd;
     int labelN;
     int curPos;

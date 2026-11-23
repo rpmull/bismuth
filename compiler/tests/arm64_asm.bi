@@ -13,6 +13,7 @@ import mir.eval;
 import mir.gofmt;
 import marm64.arm64;
 import marm64.insts;
+import marm64.neon;
 import marm64.asm;
 import std.io.fs;
 import std.os;
@@ -253,6 +254,7 @@ fn encodingCases() : EncCases {
     ref cs.add("fcvt d1, s2", insts.fcvt(8, 4, 1, 2));
     ref cs.add("fcvt s3, d4", insts.fcvt(4, 8, 3, 4));
     ref cs.add("movi v7.2d, #0000000000000000", insts.moviZero(7));
+    neonCases(ref cs);
 
     // logical immediates: a spread of encodable values at both sizes
     var rng = h.newRng(1);
@@ -453,6 +455,108 @@ fn TestEncodings(ref t.T tt) {
             if bad <= 40 { ref tt.errorf("{cs.asm[i]} got {hex8(cs.word[i])}, llvm-mc {hex8(want[k])}"); }
         }
         i += 1;
+    }
+}
+
+// neonCases are the NEON encoders the arm64 backend's vector code uses
+// (neon.bi), with low and high registers.
+fn neonCases(ref EncCases cs) {
+    for rs in [[1, 2, 3], [31, 16, 8]] {
+        let d = rs[0];
+        let n = rs[1];
+        let m = rs[2];
+        // three registers of one arrangement
+        let List<int> ops3 = [neon.V_ADD, neon.V_SUB, neon.V_MUL, neon.V_SQADD, neon.V_UQADD, neon.V_SQSUB, neon.V_UQSUB, neon.V_CMGT, neon.V_CMHI, neon.V_CMEQ,
+            neon.V_SSHL, neon.V_USHL, neon.V_SMAX, neon.V_UMAX, neon.V_SMIN, neon.V_UMIN, neon.V_UABD, neon.V_ADDP, neon.V_ZIP1, neon.V_ZIP2, neon.V_UZP2];
+        let List<str> names3 = ["add", "sub", "mul", "sqadd", "uqadd", "sqsub", "uqsub", "cmgt", "cmhi", "cmeq", "sshl", "ushl", "smax", "umax", "smin", "umin", "uabd", "addp", "zip1", "zip2", "uzp2"];
+        let List<int> arrs = [neon.ARR_16B, neon.ARR_8H, neon.ARR_4S, neon.ARR_8B, neon.ARR_4H, neon.ARR_2S];
+        for i, o in ops3 {
+            for arr in arrs {
+                let a = neon.arrName(arr);
+                ref cs.add("{names3[i]} v{d}.{a}, v{n}.{a}, v{m}.{a}", neon.enc(o, arr, d, n, m, 0));
+            }
+        }
+        for i, o in [neon.V_AND, neon.V_BIC, neon.V_ORR, neon.V_EOR, neon.V_BSL] {
+            let nm = ["and", "bic", "orr", "eor", "bsl"][i];
+            ref cs.add("{nm} v{d}.16b, v{n}.16b, v{m}.16b", neon.enc(o, neon.ARR_16B, d, n, m, 0));
+            ref cs.add("{nm} v{d}.8b, v{n}.8b, v{m}.8b", neon.enc(o, neon.ARR_8B, d, n, m, 0));
+        }
+        for i, o in [neon.V_FADD, neon.V_FSUB, neon.V_FMUL, neon.V_FDIV, neon.V_FMAXNM, neon.V_FMINNM] {
+            let nm = ["fadd", "fsub", "fmul", "fdiv", "fmaxnm", "fminnm"][i];
+            for arr in [neon.ARR_2S, neon.ARR_4S, neon.ARR_2D] {
+                let a = neon.arrName(arr);
+                ref cs.add("{nm} v{d}.{a}, v{n}.{a}, v{m}.{a}", neon.enc(o, arr, d, n, m, 0));
+            }
+        }
+        for i, o in [neon.V_FABS, neon.V_FNEG, neon.V_FSQRT] {
+            let nm = ["fabs", "fneg", "fsqrt"][i];
+            for arr in [neon.ARR_2S, neon.ARR_4S, neon.ARR_2D] {
+                let a = neon.arrName(arr);
+                ref cs.add("{nm} v{d}.{a}, v{n}.{a}", neon.enc(o, arr, d, n, -1, 0));
+            }
+        }
+        // two registers
+        for arr in [neon.ARR_16B, neon.ARR_8H, neon.ARR_4S] {
+            let a = neon.arrName(arr);
+            ref cs.add("abs v{d}.{a}, v{n}.{a}", neon.enc(neon.V_ABS, arr, d, n, 0, 0));
+            ref cs.add("neg v{d}.{a}, v{n}.{a}", neon.enc(neon.V_NEG, arr, d, n, 0, 0));
+            ref cs.add("cmlt v{d}.{a}, v{n}.{a}, #0", neon.enc(neon.V_CMLT0, arr, d, n, 0, 0));
+            ref cs.add("cmeq v{d}.{a}, v{n}.{a}, #0", neon.enc(neon.V_CMEQ0, arr, d, n, 0, 0));
+        }
+        ref cs.add("uaddlp v{d}.8h, v{n}.16b", neon.enc(neon.V_UADDLP, neon.ARR_16B, d, n, 0, 0));
+        ref cs.add("uaddlp v{d}.4s, v{n}.8h", neon.enc(neon.V_UADDLP, neon.ARR_8H, d, n, 0, 0));
+        ref cs.add("uaddlp v{d}.2d, v{n}.4s", neon.enc(neon.V_UADDLP, neon.ARR_4S, d, n, 0, 0));
+        ref cs.add("uadalp v{d}.2d, v{n}.4s", neon.enc(neon.V_UADALP, neon.ARR_4S, d, n, 0, 0));
+        ref cs.add("sqxtn v{d}.4h, v{n}.4s", neon.enc(neon.V_SQXTN, neon.ARR_4H, d, n, 0, 0));
+        ref cs.add("sqxtn2 v{d}.8h, v{n}.4s", neon.enc(neon.V_SQXTN2, neon.ARR_8H, d, n, 0, 0));
+        ref cs.add("sqxtun v{d}.8b, v{n}.8h", neon.enc(neon.V_SQXTUN, neon.ARR_8B, d, n, 0, 0));
+        ref cs.add("sqxtun2 v{d}.16b, v{n}.8h", neon.enc(neon.V_SQXTUN2, neon.ARR_16B, d, n, 0, 0));
+        ref cs.add("rev32 v{d}.8h, v{n}.8h", neon.enc(neon.V_REV32, neon.ARR_8H, d, n, 0, 0));
+        ref cs.add("smull v{d}.4s, v{n}.4h, v{m}.4h", neon.enc(neon.V_SMULL, neon.ARR_4H, d, n, m, 0));
+        ref cs.add("smull2 v{d}.4s, v{n}.8h, v{m}.8h", neon.enc(neon.V_SMULL2, neon.ARR_8H, d, n, m, 0));
+        // shifts by an immediate, widening moves
+        for sh in [1, 7, 15] {
+            ref cs.add("shl v{d}.8h, v{n}.8h, #{sh}", neon.enc(neon.V_SHL, neon.ARR_8H, d, n, 0, sh));
+            ref cs.add("sshr v{d}.8h, v{n}.8h, #{sh}", neon.enc(neon.V_SSHR, neon.ARR_8H, d, n, 0, sh));
+            ref cs.add("ushr v{d}.8h, v{n}.8h, #{sh}", neon.enc(neon.V_USHR, neon.ARR_8H, d, n, 0, sh));
+            ref cs.add("shl v{d}.4s, v{n}.4s, #{2 * sh}", neon.enc(neon.V_SHL, neon.ARR_4S, d, n, 0, 2 * sh));
+            ref cs.add("sshr v{d}.4s, v{n}.4s, #{2 * sh}", neon.enc(neon.V_SSHR, neon.ARR_4S, d, n, 0, 2 * sh));
+            ref cs.add("ushr v{d}.4s, v{n}.4s, #{2 * sh}", neon.enc(neon.V_USHR, neon.ARR_4S, d, n, 0, 2 * sh));
+            ref cs.add("sri v{d}.4s, v{n}.4s, #{2 * sh}", neon.enc(neon.V_SRI, neon.ARR_4S, d, n, 0, 2 * sh));
+        }
+        ref cs.add("ushr v{d}.4s, v{n}.4s, #32", neon.enc(neon.V_USHR, neon.ARR_4S, d, n, 0, 32));
+        ref cs.add("sxtl v{d}.4s, v{n}.4h", neon.enc(neon.V_SXTL, neon.ARR_4H, d, n, 0, 0));
+        ref cs.add("sxtl2 v{d}.4s, v{n}.8h", neon.enc(neon.V_SXTL2, neon.ARR_8H, d, n, 0, 0));
+        ref cs.add("uxtl v{d}.8h, v{n}.8b", neon.enc(neon.V_UXTL, neon.ARR_8B, d, n, 0, 0));
+        ref cs.add("uxtl2 v{d}.8h, v{n}.16b", neon.enc(neon.V_UXTL2, neon.ARR_16B, d, n, 0, 0));
+        ref cs.add("uxtl v{d}.4s, v{n}.4h", neon.enc(neon.V_UXTL, neon.ARR_4H, d, n, 0, 0));
+        ref cs.add("uxtl2 v{d}.4s, v{n}.8h", neon.enc(neon.V_UXTL2, neon.ARR_8H, d, n, 0, 0));
+        // lanes and registers; x30 for the general registers (31 is wzr)
+        let g = if d == 31 { 30 } else { d };
+        let gn = if n == 16 { 30 } else { n };
+        ref cs.add("dup v{d}.4s, w{gn}", neon.enc(neon.V_DUPG, neon.ARR_4S, d, gn, 0, 0));
+        ref cs.add("dup v{d}.8h, w{gn}", neon.enc(neon.V_DUPG, neon.ARR_8H, d, gn, 0, 0));
+        ref cs.add("dup v{d}.2d, x{gn}", neon.enc(neon.V_DUPG, neon.ARR_2D, d, gn, 0, 0));
+        ref cs.add("dup v{d}.2d, xzr", neon.enc(neon.V_DUPG, neon.ARR_2D, d, arm64.ZR, 0, 0));
+        ref cs.add("dup v{d}.2s, v{n}.s[1]", neon.enc(neon.V_DUPE, neon.ARR_2S, d, n, 0, 1));
+        ref cs.add("dup v{d}.4s, v{n}.s[3]", neon.enc(neon.V_DUPE, neon.ARR_4S, d, n, 0, 3));
+        ref cs.add("dup v{d}.2d, v{n}.d[1]", neon.enc(neon.V_DUPE, neon.ARR_2D, d, n, 0, 1));
+        ref cs.add("mov v{d}.s[2], w{gn}", neon.enc(neon.V_INSG, neon.ARR_4S, d, gn, 0, 2));
+        ref cs.add("mov v{d}.s[1], wzr", neon.enc(neon.V_INSG, neon.ARR_4S, d, arm64.ZR, 0, 1));
+        ref cs.add("mov v{d}.s[3], v{n}.s[0]", neon.enc(neon.V_INSE, neon.ARR_4S, d, n, 0, 3));
+        ref cs.add("mov v{d}.s[1], v{n}.s[2]", neon.enc(neon.V_INSE, neon.ARR_4S, d, n, 0, (2 << 4) | 1));
+        ref cs.add("mov v{d}.d[1], v{n}.d[0]", neon.enc(neon.V_INSE, neon.ARR_2D, d, n, 0, 1));
+        ref cs.add("umov w{g}, v{n}.s[0]", neon.enc(neon.V_UMOV, neon.ARR_4S, g, n, 0, 0));
+        ref cs.add("umov w{g}, v{n}.s[3]", neon.enc(neon.V_UMOV, neon.ARR_4S, g, n, 0, 3));
+        ref cs.add("umov x{g}, v{n}.d[1]", neon.enc(neon.V_UMOV, neon.ARR_2D, g, n, 0, 1));
+        ref cs.add("mov s{d}, v{n}.s[2]", neon.enc(neon.V_DUPS, neon.ARR_4S, d, n, 0, 2));
+        ref cs.add("mov d{d}, v{n}.d[1]", neon.enc(neon.V_DUPS, neon.ARR_2D, d, n, 0, 1));
+        ref cs.add("movi v{d}.16b, #0x8f", neon.enc(neon.V_MOVI, neon.ARR_16B, d, 0, 0, 0x8f));
+        ref cs.add("movi v{d}.16b, #0x1", neon.enc(neon.V_MOVI, neon.ARR_16B, d, 0, 0, 1));
+        ref cs.add("movi v{d}.2d, #0000000000000000", neon.enc(neon.V_MOVI, neon.ARR_2D, d, 0, 0, 0));
+        ref cs.add("tbl v{d}.16b, \{ v{n}.16b \}, v{m}.16b", neon.enc(neon.V_TBL, neon.ARR_16B, d, n, m, 0));
+        for k in [1, 8, 15] { ref cs.add("ext v{d}.16b, v{n}.16b, v{m}.16b, #{k}", neon.enc(neon.V_EXT, neon.ARR_16B, d, n, m, k)); }
+        ref cs.add("mov v{d}.16b, v{n}.16b", neon.mov(d, n));
     }
 }
 

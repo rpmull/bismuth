@@ -1,6 +1,7 @@
 // scalarize: splits vector values (F32X2, F32X4, F64X2, I32X4, I32X8) into
-// one scalar per lane: the legalization of a backend without SIMD lowering
-// (arm64), and of I32X8 and VOp for the interpreter.
+// one scalar per lane: the legalization of a function a backend's SIMD
+// lowering doesn't cover (arm64_simd.lowerable), and of I32X8 and VOp for
+// the interpreter.
 // A vector load or store becomes one per lane at consecutive offsets, a
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
 // VSplat are their scalars and VExtract a copy of its lane. A VOp, whose
@@ -39,7 +40,7 @@ fn hasVecOf(view ir.Func f, bool wide) : bool {
     for b in f.blocks {
         for v in f.bValues[b] {
             let t = f.vType[v];
-            if ir.isVec(t) && (!wide || t == ir.I32X8 || f.vOp[v] == ir.OP_VOP) { return true; }
+            if (ir.isVec(t) && (!wide || t == ir.I32X8)) || f.vOp[v] == ir.OP_VOP { return true; }
         }
     }
     false
@@ -122,6 +123,20 @@ fn scalarize(ref ir.Func f) {
                     k += 1;
                 }
                 ref dead.push(v);
+                continue;
+            }
+            if op == ir.OP_VOP && f.vAuxInt[v] == ir.VOP_TO64 {
+                // the i64 of the low two words, computed before v (which
+                // becomes a copy of it)
+                let x = f.vArgs[v][0];
+                let w0 = laneOf(ref f, ref ls, x, 0);
+                let w1 = laneOf(ref f, ref ls, x, 1);
+                let k = ref f.constIntValue(ir.I64, 32);
+                let lo = before(ref f, v, ref f.newValue1(ir.OP_ZEXT, ir.I64, w0));
+                let hi = before(ref f, v, ref f.newValue1(ir.OP_ZEXT, ir.I64, w1));
+                let sh = before(ref f, v, ref f.newValue2(ir.OP_SHL, ir.I64, hi, k));
+                let w = before(ref f, v, ref f.newValue2(ir.OP_OR, ir.I64, lo, sh));
+                ref f.becomeCopy(v, w);
                 continue;
             }
             if !ir.isVec(t) || op == ir.OP_PHI { continue; }
@@ -209,6 +224,14 @@ fn lanePtr(ref ir.Func f, ref int after, int p, int off, int pos) : int {
     f.vPos[q] = pos;
     place(ref f, ref after, q);
     q
+}
+
+// before inserts x right before value v (after what was inserted before
+// it already).
+fn before(ref ir.Func f, int v, int x) : int {
+    f.vPos[x] = f.vPos[v];
+    ref f.insertAt(f.vBlock[v], f.index(v), x);
+    x
 }
 
 // place inserts x right after value after, which x then becomes.
@@ -307,6 +330,16 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
     let k = f.vAuxInt[v];
     let t = f.vType[v];
     let x = f.vArgs[v][0];
+    if k == ir.VOP_FROM64 {
+        // the i64's halves, then zeros
+        let lo = put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, x));
+        let sh = put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, x, ref f.constIntValue(ir.I64, 32)));
+        let hi = put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, sh));
+        let z = k32(ref f, 0);
+        var out = List<int>();
+        for w in [lo, hi, z, z] { ref out.push(w); }
+        return out;
+    }
     var aw = List<int>();
     var i = 0;
     while i < ir.lanes(f.vType[x]) {
@@ -317,6 +350,25 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         let off = if k == ir.VOP_GETHI { 4 } else { 0 };
         var out = List<int>();
         for j in 0..4 { ref out.push(aw[off + j]); }
+        return out;
+    }
+    if ir.vopByteShift(k) {
+        // each 128 bits' bytes moved by the constant count
+        let n = ir.vopByteCount(f, v);
+        if n < 0 { panic("scalarize: {f.name}: v{v}: {ir.vopName(k)} by a variable"); }
+        var out = List<int>();
+        var h = 0;
+        while 4 * h < ir.lanes(t) {
+            var a = List<int>();
+            for j in 0..4 { ref a.push(aw[4 * h + j]); }
+            var bs = List<int>();
+            for j in 0..16 {
+                let src = if k == ir.VOP_SHRBYTES { j + n } else { j - n };
+                ref bs.push(if src >= 0 && src < 16 { laneGet(ref f, ref b, a, 8, src, false) } else { k32(ref f, 0) });
+            }
+            for w in lanesPut(ref f, ref b, bs, 8) { ref out.push(w); }
+            h += 1;
+        }
         return out;
     }
     var bw = List<int>();

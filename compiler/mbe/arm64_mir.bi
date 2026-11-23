@@ -11,6 +11,7 @@
 
 import mbe.mir;
 import marm64.arm64;
+import marm64.neon;
 
 const A64_SP = 31;
 const A64_V0 = 32;
@@ -113,13 +114,18 @@ const MA_STLR = 87;    // store-release [a.base] = b
 const MA_ATOMIC = 88;  // a(def) = old [b.base]; sub = A64_ATOMIC_*
 const MA_DMB = 89;     // full barrier
 const MA_TRAP = 90;    // brk
-const MA_LAST = 91;
+// a NEON instruction (neon.bi): sub = neon.V_* op, sz2 = its arrangement
+// (neon.ARR_*), imm its immediate; a(def) = b op c, or op b. a is also a
+// use for the ops that read their destination (neon.acc), and a or b is
+// a general register for the moves between register files.
+const MA_VOP = 91;
+const MA_LAST = 92;
 
 fn maName(int op) : str {
     let names = ["", "movimm", "alu", "madd", "mulh", "unary", "ext", "cmp", "cset", "csel", "load", "store",
-        "addr", "got", "fop", "fun", "fcvt", "fcmp", "itof", "ftoi", "fmov", "fconst", "ldar", "stlr", "atomic", "dmb", "trap"];
+        "addr", "got", "fop", "fun", "fcvt", "fcmp", "itof", "ftoi", "fmov", "fconst", "ldar", "stlr", "atomic", "dmb", "trap", "vop"];
     let i = op - MA_FIRST;
-    if i >= 0 && i < 27 { return names[i]; }
+    if i >= 0 && i < 28 { return names[i]; }
     "?"
 }
 
@@ -190,12 +196,13 @@ fn shiftAmt(view mir.Inst ins) : int { if hasShift(ins) { ins.imm } else { 0 } }
 fn a64Roles(view mir.Inst ins) : int {
     let op = ins.op;
     if op == MA_CMP || op == MA_FCMP || op == MA_DMB || op == MA_TRAP || op == MA_STORE || op == MA_STLR { return mir.ROLE_USE; }
+    if op == MA_VOP && neon.acc(ins.sub) { return mir.ROLE_USEDEF * 4 + mir.ROLE_USE; }
     mir.ROLE_DEF * 4 + mir.ROLE_USE
 }
 
 fn a64String(view mir.Inst ins) : str {
     var s = maName(ins.op);
-    if ins.op == MA_ALU { s = aluName(ins.sub); } else if ins.op == MA_CSET || ins.op == MA_CSEL { s = "{s}.{arm64.condName(ins.cc)}"; }
+    if ins.op == MA_ALU { s = aluName(ins.sub); } else if ins.op == MA_VOP { s = "{neon.name(ins.sub)}.{neon.arrName(ins.sz2)}"; } else if ins.op == MA_CSET || ins.op == MA_CSEL { s = "{s}.{arm64.condName(ins.cc)}"; }
     s = "{s}.{ins.sz}";
     var k = 0;
     while k < 4 {
@@ -206,7 +213,7 @@ fn a64String(view mir.Inst ins) : str {
         }
         k += 1;
     }
-    if ins.op == MA_MOVIMM || ins.op == MA_FCONST || ins.op == MA_EXT { s = "{s} #{ins.imm}"; }
+    if ins.op == MA_MOVIMM || ins.op == MA_FCONST || ins.op == MA_EXT || ins.op == MA_VOP { s = "{s} #{ins.imm}"; }
     if hasShift(ins) { s = "{s} {arm64.shiftName(shiftKind(ins))} #{shiftAmt(ins)}"; }
     if ins.op == mir.M_CALL { s = "{s} call"; }
     s

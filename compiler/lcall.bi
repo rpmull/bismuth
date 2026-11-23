@@ -1777,11 +1777,11 @@ fn simdOut(ref lower.Lower L, int call, int x) : lower.Lval {
     lower.lv(tmp, true, true)
 }
 
-// cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; without
-// x86-64's SIMD (arm64) they are 0.
+// cpuOp lowers core.cpuid and core.xgetbv to a CPUID value; off x86-64
+// (arm64) they are 0.
 fn cpuOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     let x = fa(ref L, call, 0);
-    if !L.simd { return scal(ref L.iconst(ir.I32, 0)); }
+    if !L.simd || L.c.targetArch() == "arm64" { return scal(ref L.iconst(ir.I32, 0)); }
     if b == "core.xgetbv" {
         let z = ref L.iconst(ir.I32, 0);
         let v = ref L.emit2(ir.OP_CPUID, ir.I32, x, z);
@@ -1810,6 +1810,22 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
         ref L.store(p, x);
         return none();
     }
+    if b == "core.simdLoad64" {
+        // an i64 load the from64 VOp puts in the low half
+        let p = fa(ref L, call, 0);
+        let w = ref L.load(ir.I64, p);
+        let r = ref L.emit1(ir.OP_VOP, ir.I32X4, w);
+        ref L.setAux(r, ir.VOP_FROM64);
+        return simdOut(ref L, call, r);
+    }
+    if b == "core.simdStore64" {
+        let p = fa(ref L, call, 0);
+        let x = simdVal(ref L, call, 1);
+        let w = ref L.emit1(ir.OP_VOP, ir.I64, x);
+        ref L.setAux(w, ir.VOP_TO64);
+        ref L.store(p, w);
+        return none();
+    }
     let x = simdVal(ref L, call, 0);
     // a cast keeps the bits: the vector goes to a struct of the new type
     if b == "core.simdCast" { return simdOut(ref L, call, x); }
@@ -1818,7 +1834,7 @@ fn simdOp(ref lower.Lower L, int call, view str b) : lower.Lval {
     if k > 0 {
         var as = List<int>();
         ref as.push(x);
-        if ir.vopShift(k) {
+        if ir.vopShift(k) || ir.vopByteShift(k) {
             ref as.push(fa(ref L, call, 1));
         } else if ir.vopArgs(k) == 2 {
             ref as.push(simdVal(ref L, call, 1));

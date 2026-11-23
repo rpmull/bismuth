@@ -1,19 +1,19 @@
 // u32x4: four u32 lanes that the compiler keeps in one SIMD register (SSE2
-// on x86-64; arm64 splits them into four scalars, core.simdNative() is
-// false there). Every operation works lane by lane, with u32's wrapping
-// arithmetic; the methods are the core.simd* intrinsics. u8x16, i16x8
-// and i32x4 (below) are the same 16 bytes read as lanes of other widths
-// and signedness (as* reinterprets one as another), u32x8, u8x32, i16x16
-// and i32x8 their 32-byte AVX2 forms.
+// on x86-64, NEON on arm64). Every operation works lane by lane, with
+// u32's wrapping arithmetic; the methods are the core.simd* intrinsics.
+// u8x16, i16x8 and i32x4 (below) are the same 16 bytes read as lanes of
+// other widths and signedness (as* reinterprets one as another), u32x8,
+// u8x32, i16x16 and i32x8 their 32-byte AVX2 forms (on arm64 pairs of
+// NEON registers).
 //
 // The 16-byte types need no CPU check: x86-64's baseline has SSE2, and
 // their operations that would need SSSE3 or SSE4.1 are SSE2 sequences,
 // all but u8x16.shuffle (pshufb), which runs only where u8x16.ssse3()
-// says so. core.simdNative() is true where they are SIMD instructions
-// (x86-64) and false where they are scalars (arm64), a compile-time
-// constant, for code that keeps a scalar version for the latter. The
-// 32-byte types need native() (AVX2), which asks CPUID once per process
-// (simdFeatures).
+// says so; every AArch64 CPU has NEON. core.simdNative() is true where
+// they are SIMD instructions (x86-64 and arm64) and false where they are
+// scalars, a compile-time constant, for code that keeps a scalar version
+// for the latter. The 32-byte types need native() (AVX2), which asks
+// CPUID once per process (simdFeatures) and is always true on arm64.
 //
 //   var a = u32x4.load(p);                  // 16 bytes at p, any alignment
 //   a = (a + b).xor(c).rotl(7);
@@ -34,6 +34,18 @@ impl u32x4 {
     // them back.
     unsafe fn load(*u8 p) : u32x4 { core.simdLoad<u32x4>(p) }
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move the 16 bytes down (toward byte 0) or up
+    // by n bytes, 0 to 16, shifting in zeros (psrldq, pslldq; ext on
+    // arm64): one instruction for a constant n. loadLo reads 8 bytes at p
+    // into the low half, the high half zero; storeLo writes the low half's
+    // 8 bytes (movq; ldr d and str d on arm64).
+    @inline
+    fn shrBytes(self, int n) : u32x4 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u32x4 { simdShlBytesBy(self, n) }
+    unsafe fn loadLo(*u8 p) : u32x4 { core.simdLoad64<u32x4>(p) }
+    unsafe fn storeLo(self, *u8 p) { core.simdStore64(p, self); }
 
     fn opAdd(self, u32x4 o) : u32x4 { core.simdAdd(self, o) }
     fn opSub(self, u32x4 o) : u32x4 { core.simdSub(self, o) }
@@ -92,8 +104,8 @@ impl u32x4 {
 // u32x8: eight u32 lanes in one 256-bit register: AVX2's ymm on x86-64,
 // which a baseline x86-64 CPU need not have, so code that uses it must
 // only run when u32x8.native() is true (the instructions fault on a CPU
-// without AVX2; arm64, where native() is false, runs the lanes as
-// scalars). The operations are u32x4's; zipLo, zipHi, lo64 and hi64 work
+// without AVX2; on arm64, where native() is true, it is two NEON
+// registers). The operations are u32x4's; zipLo, zipHi, lo64 and hi64 work
 // within each 128-bit half (as AVX2's unpacks do), and lo128 and hi128
 // join halves. The methods are marked inline: a 32-byte struct goes to a
 // call through memory.
@@ -125,6 +137,14 @@ impl u32x8 {
     unsafe fn load(*u8 p) : u32x8 { core.simdLoad<u32x8>(p) }
     @inline
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move each 128-bit half's 16 bytes down or up
+    // by n bytes, 0 to 16, shifting in zeros (vpsrldq, vpslldq): one
+    // instruction for a constant n.
+    @inline
+    fn shrBytes(self, int n) : u32x8 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u32x8 { simdShlBytesBy(self, n) }
 
     @inline
     fn opAdd(self, u32x8 o) : u32x8 { core.simdAdd(self, o) }
@@ -216,6 +236,64 @@ impl u32x8 {
     }
 }
 
+// simdShrBytesBy and simdShlBytesBy are the types' shrBytes and
+// shlBytes: core.simdShrBytes and core.simdShlBytes take the count as
+// the instruction's immediate, a constant, so n picks the call; inlined
+// with a constant n, they are that one instruction.
+@inline
+priv fn simdShrBytesBy<T>(T a, int n) : T {
+    match n {
+        0 => a,
+        1 => core.simdShrBytes(a, 1),
+        2 => core.simdShrBytes(a, 2),
+        3 => core.simdShrBytes(a, 3),
+        4 => core.simdShrBytes(a, 4),
+        5 => core.simdShrBytes(a, 5),
+        6 => core.simdShrBytes(a, 6),
+        7 => core.simdShrBytes(a, 7),
+        8 => core.simdShrBytes(a, 8),
+        9 => core.simdShrBytes(a, 9),
+        10 => core.simdShrBytes(a, 10),
+        11 => core.simdShrBytes(a, 11),
+        12 => core.simdShrBytes(a, 12),
+        13 => core.simdShrBytes(a, 13),
+        14 => core.simdShrBytes(a, 14),
+        15 => core.simdShrBytes(a, 15),
+        16 => core.simdShrBytes(a, 16),
+        _ => {
+            panic("shrBytes: {n} is not a byte count 0..16");
+            a
+        },
+    }
+}
+
+@inline
+priv fn simdShlBytesBy<T>(T a, int n) : T {
+    match n {
+        0 => a,
+        1 => core.simdShlBytes(a, 1),
+        2 => core.simdShlBytes(a, 2),
+        3 => core.simdShlBytes(a, 3),
+        4 => core.simdShlBytes(a, 4),
+        5 => core.simdShlBytes(a, 5),
+        6 => core.simdShlBytes(a, 6),
+        7 => core.simdShlBytes(a, 7),
+        8 => core.simdShlBytes(a, 8),
+        9 => core.simdShlBytes(a, 9),
+        10 => core.simdShlBytes(a, 10),
+        11 => core.simdShlBytes(a, 11),
+        12 => core.simdShlBytes(a, 12),
+        13 => core.simdShlBytes(a, 13),
+        14 => core.simdShlBytes(a, 14),
+        15 => core.simdShlBytes(a, 15),
+        16 => core.simdShlBytes(a, 16),
+        _ => {
+            panic("shlBytes: {n} is not a byte count 0..16");
+            a
+        },
+    }
+}
+
 // simdB4 packs four bytes into a little-endian word, simdH2 two i16s.
 priv fn simdB4(u8 a, u8 b, u8 c, u8 d) : u32 { u32(a) | (u32(b) << 8) | (u32(c) << 16) | (u32(d) << 24) }
 
@@ -223,8 +301,10 @@ priv fn simdH2(i16 a, i16 b) : u32 { (u32.wrap(a) & 65535) | (u32.wrap(b) << 16)
 
 // simdFeatures is what CPUID says of the SIMD units (SIMD_SSSE3,
 // SIMD_AVX2), asked once per process: the answer is kept in a static
-// word, with SIMD_KNOWN set so that 0 means not asked yet. Off x86-64
-// (core.simdNative() false) it is SIMD_KNOWN alone.
+// word, with SIMD_KNOWN set so that 0 means not asked yet. On arm64
+// (SIMD_NEON, simd_arm64.bi) it is all of them: every AArch64 CPU has
+// NEON, which the 16-byte types are, and the 32-byte ones are pairs of
+// its registers.
 const SIMD_SSSE3 = 1;
 const SIMD_AVX2 = 2;
 const SIMD_KNOWN = 4;
@@ -238,7 +318,9 @@ priv fn simdFeatures() : int unsafe {
 @noinline
 priv fn simdDetect() : int unsafe {
     var f = SIMD_KNOWN;
-    if core.simdNative() && core.cpuid(0, 0, 0) >= 1 {
+    if SIMD_NEON {
+        f = f | SIMD_SSSE3 | SIMD_AVX2;
+    } else if core.simdNative() && core.cpuid(0, 0, 0) >= 1 {
         // leaf 1 ecx: SSSE3 (9), OSXSAVE (27) and AVX (28); XCR0: the xmm
         // and ymm state (bits 1 and 2); leaf 7 ebx: AVX2 (5)
         let c1 = core.cpuid(1, 0, 2);
@@ -251,7 +333,7 @@ priv fn simdDetect() : int unsafe {
 }
 
 // u8x16: sixteen u8 lanes in one 128-bit SIMD register, as u32x4 (SSE2
-// on x86-64, no CPU check but for shuffle; scalars on arm64): byte i of
+// on x86-64, no CPU check but for shuffle; NEON on arm64): byte i of
 // the 16 that load and store move is lane i. Arithmetic wraps unless
 // named Sat.
 struct u8x16 {
@@ -293,6 +375,18 @@ impl u8x16 {
     unsafe fn load(*u8 p) : u8x16 { core.simdLoad<u8x16>(p) }
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
 
+    // shrBytes and shlBytes move the 16 bytes down (toward byte 0) or up
+    // by n bytes, 0 to 16, shifting in zeros (psrldq, pslldq; ext on
+    // arm64): one instruction for a constant n. loadLo reads 8 bytes at p
+    // into the low half, the high half zero; storeLo writes the low half's
+    // 8 bytes (movq; ldr d and str d on arm64).
+    @inline
+    fn shrBytes(self, int n) : u8x16 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u8x16 { simdShlBytesBy(self, n) }
+    unsafe fn loadLo(*u8 p) : u8x16 { core.simdLoad64<u8x16>(p) }
+    unsafe fn storeLo(self, *u8 p) { core.simdStore64(p, self); }
+
     fn opAdd(self, u8x16 o) : u8x16 { core.simdAdd8(self, o) }
     fn opSub(self, u8x16 o) : u8x16 { core.simdSub8(self, o) }
     fn and(self, u8x16 o) : u8x16 { core.simdAnd(self, o) }
@@ -315,7 +409,7 @@ impl u8x16 {
     // self[idx[i] & 15], or 0 where idx[i] >= 128 (pshufb). It is SSSE3,
     // which baseline x86-64 need not have: call it only where ssse3() is
     // true. ssse3 asks CPUID once per process; it is true off x86-64
-    // (arm64 runs the lookup as scalars).
+    // (arm64's is tbl).
     fn shuffle(self, u8x16 idx) : u8x16 { core.simdShuffle8(self, idx) }
     fn ssse3() : bool { !core.simdNative() || simdFeatures() & SIMD_SSSE3 != 0 }
 
@@ -390,6 +484,18 @@ impl i16x8 {
     // load reads 16 bytes at p (any alignment), store writes them.
     unsafe fn load(*u8 p) : i16x8 { core.simdLoad<i16x8>(p) }
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move the 16 bytes down (toward byte 0) or up
+    // by n bytes, 0 to 16, shifting in zeros (psrldq, pslldq; ext on
+    // arm64): one instruction for a constant n. loadLo reads 8 bytes at p
+    // into the low half, the high half zero; storeLo writes the low half's
+    // 8 bytes (movq; ldr d and str d on arm64).
+    @inline
+    fn shrBytes(self, int n) : i16x8 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : i16x8 { simdShlBytesBy(self, n) }
+    unsafe fn loadLo(*u8 p) : i16x8 { core.simdLoad64<i16x8>(p) }
+    unsafe fn storeLo(self, *u8 p) { core.simdStore64(p, self); }
 
     fn opAdd(self, i16x8 o) : i16x8 { core.simdAdd16(self, o) }
     fn opSub(self, i16x8 o) : i16x8 { core.simdSub16(self, o) }
@@ -498,6 +604,18 @@ impl i32x4 {
     unsafe fn load(*u8 p) : i32x4 { core.simdLoad<i32x4>(p) }
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
 
+    // shrBytes and shlBytes move the 16 bytes down (toward byte 0) or up
+    // by n bytes, 0 to 16, shifting in zeros (psrldq, pslldq; ext on
+    // arm64): one instruction for a constant n. loadLo reads 8 bytes at p
+    // into the low half, the high half zero; storeLo writes the low half's
+    // 8 bytes (movq; ldr d and str d on arm64).
+    @inline
+    fn shrBytes(self, int n) : i32x4 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : i32x4 { simdShlBytesBy(self, n) }
+    unsafe fn loadLo(*u8 p) : i32x4 { core.simdLoad64<i32x4>(p) }
+    unsafe fn storeLo(self, *u8 p) { core.simdStore64(p, self); }
+
     fn opAdd(self, i32x4 o) : i32x4 { core.simdAdd(self, o) }
     fn opSub(self, i32x4 o) : i32x4 { core.simdSub(self, o) }
     fn and(self, i32x4 o) : i32x4 { core.simdAnd(self, o) }
@@ -603,6 +721,14 @@ impl u8x32 {
     unsafe fn load(*u8 p) : u8x32 { core.simdLoad<u8x32>(p) }
     @inline
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move each 128-bit half's 16 bytes down or up
+    // by n bytes, 0 to 16, shifting in zeros (vpsrldq, vpslldq): one
+    // instruction for a constant n.
+    @inline
+    fn shrBytes(self, int n) : u8x32 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u8x32 { simdShlBytesBy(self, n) }
 
     // native reports whether the CPU has AVX2 (u32x8.native); lo and hi
     // are the low and high 128-bit halves, withLo and withHi replace one,
@@ -739,6 +865,14 @@ impl i16x16 {
     unsafe fn load(*u8 p) : i16x16 { core.simdLoad<i16x16>(p) }
     @inline
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move each 128-bit half's 16 bytes down or up
+    // by n bytes, 0 to 16, shifting in zeros (vpsrldq, vpslldq): one
+    // instruction for a constant n.
+    @inline
+    fn shrBytes(self, int n) : i16x16 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : i16x16 { simdShlBytesBy(self, n) }
 
     // native reports whether the CPU has AVX2 (u32x8.native); lo and hi
     // are the low and high 128-bit halves, withLo and withHi replace one,
@@ -895,6 +1029,14 @@ impl i32x8 {
     unsafe fn load(*u8 p) : i32x8 { core.simdLoad<i32x8>(p) }
     @inline
     unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move each 128-bit half's 16 bytes down or up
+    // by n bytes, 0 to 16, shifting in zeros (vpsrldq, vpslldq): one
+    // instruction for a constant n.
+    @inline
+    fn shrBytes(self, int n) : i32x8 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : i32x8 { simdShlBytesBy(self, n) }
 
     // native reports whether the CPU has AVX2 (u32x8.native); lo and hi
     // are the low and high 128-bit halves, withLo and withHi replace one,

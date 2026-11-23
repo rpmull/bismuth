@@ -22,6 +22,7 @@ import mbe.isel;
 import mbe.arm64_mir as am;
 import mbe.arm64_div;
 import mbe.arm64_call;
+import mbe.arm64_simd;
 import marm64.arm64;
 import marm64.insts;
 
@@ -96,10 +97,12 @@ fn a64Analyze(ref isel.FB fb, view ir.Func f) {
             if a64ShiftFoldable(fb, f, v) || a64MulFoldable(fb, f, v) { fb.absorb[v] = true; }
         }
     }
+    // values the NEON selection emits with their user
+    arm64_simd.a64VecAnalyze(ref fb, f);
 }
 
 fn a64MulFoldable(view isel.FB fb, view ir.Func f, int v) : bool {
-    if f.vOp[v] != ir.OP_MUL || f.vType[v] == ir.I1 || fb.nuses[v] != 1 || fb.usersV[v].len() != 1 { return false; }
+    if f.vOp[v] != ir.OP_MUL || f.vType[v] == ir.I1 || ir.isVec(f.vType[v]) || fb.nuses[v] != 1 || fb.usersV[v].len() != 1 { return false; }
     for a in f.vArgs[v] {
         if isConstOff(f, a) {
             let c = f.constInt(a);
@@ -116,6 +119,8 @@ fn a64IsMulOperand(view isel.FB fb, view ir.Func f, int v) : bool { f.vOp[v] == 
 
 fn a64ShiftFoldable(view isel.FB fb, view ir.Func f, int v) : bool {
     let op = f.vOp[v];
+    // a vector's shifts are NEON's (arm64_simd.bi)
+    if ir.isVec(f.vType[v]) { return false; }
     if op == ir.OP_SHL {
     } else if op == ir.OP_LSHR || op == ir.OP_ASHR {
         if ir.size(f.vType[v]) < 4 { return false; } // the bits above an 8- or 16-bit value are unspecified
@@ -263,7 +268,9 @@ fn a64MovImm(ref isel.FB fb, int d, int t, int x0) {
 fn a64ConstInto(ref isel.FB fb, view ir.Func f, int d, int v) {
     let t = f.vType[v];
     if f.vOp[v] == ir.OP_UNDEF {
-        if ir.isFloat(t) {
+        if ir.isVec(t) {
+            arm64_simd.zeroInto(ref fb, d);
+        } else if ir.isFloat(t) {
             ins2(ref fb, am.MA_FMOV, 0, 8, r(d), r(am.A64_ZR));
         } else {
             a64MovImm(ref fb, d, t, 0);
@@ -311,7 +318,7 @@ fn a64Addr(ref isel.FB fb, view ir.Func f, int p0) : mir.Opnd {
             var scale = 1;
             if f.vOp[off] == ir.OP_SHL && isConstOff(f, f.vArgs[off][1]) {
                 let s = constOff(f, f.vArgs[off][1]);
-                if s > 0 && s <= 3 {
+                if s > 0 && s <= 4 {
                     scale = 1 << s;
                     off = f.vArgs[off][0];
                 }
@@ -464,7 +471,9 @@ fn fp1Of(int op) : int {
 fn a64Value(ref isel.FB fb, view ir.Func f, int v) {
     let op = f.vOp[v];
     let t = f.vType[v];
-    if op == ir.OP_COPY {
+    if arm64_simd.handles(fb, f, v) {
+        arm64_simd.a64Vec(ref fb, f, v);
+    } else if op == ir.OP_COPY {
         let d = isel.def(ref fb, f, v);
         let s = isel.reg(ref fb, f, f.vArgs[v][0]);
         isel.copy(ref fb, d, s);
@@ -611,7 +620,7 @@ fn a64Value(ref isel.FB fb, view ir.Func f, int v) {
 // a64StoreReg returns a register holding v for storing, using the zero
 // register for integer zero.
 fn a64StoreReg(ref isel.FB fb, view ir.Func f, int v) : int {
-    if !ir.isFloat(f.vType[v]) && (f.vOp[v] == ir.OP_UNDEF || (f.vOp[v] == ir.OP_CONST && f.constInt(v) == 0)) { return am.A64_ZR; }
+    if !ir.isFP(f.vType[v]) && (f.vOp[v] == ir.OP_UNDEF || (f.vOp[v] == ir.OP_CONST && f.constInt(v) == 0)) { return am.A64_ZR; }
     isel.reg(ref fb, f, v)
 }
 

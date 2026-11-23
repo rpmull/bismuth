@@ -117,7 +117,7 @@ renderer slices 2 and 3, #16 and #63, and precompiled shader binaries,
   (#80), no false dependencies in scalar float instructions (#81), bounds
   checks hoisted out of affine loops (#83) and benchmarks to measure them
   (#82) are done; next are unrolling the vector loops, vectorized
-  reductions where reassociation is allowed, and NEON. Also: on arm64,
+  reductions where reassociation is allowed (NEON is done, #426). Also: on arm64,
   `tbz`, `ldp`/`stp` pairing of adjacent accesses and LSE atomics;
   type-based alias analysis turned on once the frontend guarantees it.
 - **Editor**: a tree-sitter grammar (for Helix and Neovim highlighting),

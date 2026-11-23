@@ -332,8 +332,6 @@ fn main() {
     if !c.hasErrors() {
         var L = lower.newLower(ref c);
         if prof.unchecked { L.checks = false; }
-        // arm64 scalarizes vectors: core.simdNative() lets std keep scalar code there
-        if arch == "arm64" { L.simd = false; }
         if prof.g { L.debug = true; }
         ref L.lowerModule();
         if timing { t0 = phase("lower", t0); }
@@ -362,8 +360,8 @@ fn main() {
     // free it before the optimizer and backend, which use the most memory
     if true { let done = mem.take(c); }
     var oc = opt.newCtx(mem.take(m), prof.level, prof.size);
-    // SIMD vectors are lowered for x86-64 only (arm64 would scalarize them)
-    oc.vectorize = arch != "arm64";
+    // SIMD vectors are lowered for x86-64 (SSE2, AVX2) and arm64 (NEON)
+    oc.vectorize = true;
     let e = opt.optimizeWith(ref oc, prof.level);
     if e != "" {
         ew("optimizer: {e}\n");

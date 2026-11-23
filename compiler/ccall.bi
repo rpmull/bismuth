@@ -2023,6 +2023,8 @@ fn isCoreIntrinsic(view str name) : bool {
         "simdNative" => true,
         "simdLoad" => true,
         "simdStore" => true,
+        "simdLoad64" => true,
+        "simdStore64" => true,
         "simdAdd" => true,
         "simdSub" => true,
         "simdAnd" => true,
@@ -2057,7 +2059,7 @@ fn isCoreIntrinsic(view str name) : bool {
 // simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
 // the index of its kind (ir.VOP_*: lcall.simdOp).
 fn simdVopNames() : List<str> {
-    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32"]
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", ""]
 }
 
 // simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
@@ -2129,11 +2131,11 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 }
 
 // simdIntrinsic checks core.simd*: lane-wise operations on 4 or 8 x
-// 32-bit SIMD structs (simdLanes), which the backend keeps in one vector
-// register (x86-64: SSE2 for four lanes, AVX2 for eight) or splits into
-// scalars (arm64), and core.cpuid and core.xgetbv, which tell whether the
-// CPU running the program has AVX2 (eight-lane code must only run after
-// they said so).
+// 32-bit SIMD structs (simdLanes), which the backend keeps in vector
+// registers (x86-64: SSE2 for four lanes, AVX2 for eight; arm64: one or
+// two NEON registers), and core.cpuid and core.xgetbv, which tell whether
+// the CPU running the program has AVX2 (eight-lane code must only run
+// after they said so).
 //
 //   core.simdNative() : bool                  the target has the SIMD unit
 //   core.simdLoad<T>(*u8 p) : T               16 or 32 bytes at p (any alignment)
@@ -2159,6 +2161,14 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 //     Hadd16/Hadd32(T a, T b) : T
 //   core.simdAbs16/Abs32(T a) : T
 //   core.simdShl16/Shr16/Sra16(T a, int n) : T   every 16-bit lane (mod 16)
+//   core.simdShrBytes/ShlBytes(T a, int n) : T    each 128-bit half's bytes
+//                                             moved down or up by n, a
+//                                             constant 0..16 (psrldq,
+//                                             pslldq)
+//   core.simdLoad64<T>(*u8 p) : T             8 bytes at p in a struct of
+//                                             four lanes' low half, the high
+//                                             half 0 (movq)
+//   core.simdStore64(*u8 p, T v)              v's low 8 bytes (movq)
 //   core.simdGetLo/GetHi<U>(T a) : U          a 128-bit half of eight lanes
 //                                             as a struct U of four
 //   core.simdSetLo/SetHi(T a, U h) : T        a with that half replaced
@@ -2244,6 +2254,27 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         if intrArgs(ref c, call, mod, name, 1) { intrPtrArg(ref c, call, 0, -1); }
         return t;
     }
+    if name == "simdLoad64" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        var t = typeArg(ref c, call, 0);
+        if simdLanes(ref c, t) != 4 {
+            ref c.errf(call, "core.simdLoad64<T>(p) needs a struct of four u32 fields for T");
+            t = types.K_VOID;
+        }
+        c.nRef[call] = t;
+        if intrArgs(ref c, call, mod, name, 1) { intrPtrArg(ref c, call, 0, -1); }
+        return t;
+    }
+    if name == "simdStore64" {
+        intrNeedUnsafe(ref c, call, mod, name);
+        if intrArgs(ref c, call, mod, name, 2) {
+            intrPtrArg(ref c, call, 0, -1);
+            let x = callArg(c, call, 1);
+            let t = cexpr.check(ref c, x, -1);
+            if simdLanes(ref c, t) != 4 { ref c.errf(x, "core.simdStore64 needs a struct of four u32 fields, got {c.typeStr(t)}"); }
+        }
+        return types.K_VOID;
+    }
     if name == "simdStore" {
         intrNeedUnsafe(ref c, call, mod, name);
         if intrArgs(ref c, call, mod, name, 2) {
@@ -2266,7 +2297,14 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         if n != 8 && (name == "simdLo128" || name == "simdHi128") {
             ref c.errf(x, "core.{name} needs a struct of eight u32 fields, got {c.typeStr(t)}");
         }
-        if name == "simdShl" || name == "simdShr" || name == "simdRotl" || name == "simdSra" || name == "simdShl16" || name == "simdShr16" || name == "simdSra16" {
+        if name == "simdShrBytes" || name == "simdShlBytes" {
+            // one psrldq/pslldq (or ext): the count is the instruction's
+            // immediate
+            intrIntArg(ref c, call, 1);
+            let y = callArg(c, call, 1);
+            let cv = cconst.constEval(ref c, y);
+            if cv < 0 || c.cvKind[cv] != checker.CV_INT || c.cvI[cv] < 0 || c.cvI[cv] > 16 { ref c.errf(y, "core.{name}'s byte count must be a constant 0..16"); }
+        } else if name == "simdShl" || name == "simdShr" || name == "simdRotl" || name == "simdSra" || name == "simdShl16" || name == "simdShr16" || name == "simdSra16" {
             intrIntArg(ref c, call, 1);
         } else {
             let y = callArg(c, call, 1);

@@ -369,6 +369,11 @@ struct Irc {
     List<int> spilled;
     List<int> mark;
     int stamp;
+    // wide: the vreg holds a vector; wideClobbers are the registers a call
+    // changes in part, so a vector live across it may not stay there
+    // either (arm64: V8..V15 keep only their low 64 bits)
+    List<bool> wide;
+    List<int> wideClobbers;
 }
 
 fn newIrc() : Irc {
@@ -377,7 +382,7 @@ fn newIrc() : Irc {
         degree: List<int>(), alias: List<int>(), color: List<int>(), state: List<int>(), wlPos: List<int>(), moveList: List<List<int>>(),
         mvDst: List<int>(), mvSrc: List<int>(), mstate: List<int>(), cost: List<f64>(), useBits: true, adjBits: List<int>(), adjMap: util.IntMap.new(),
         simplifyWL: List<int>(), freezeWL: List<int>(), spillWL: List<int>(), worklistMoves: List<int>(), selectStack: List<int>(),
-        spilled: List<int>(), mark: List<int>(), stamp: 0,
+        spilled: List<int>(), mark: List<int>(), stamp: 0, wide: List<bool>(), wideClobbers: List<int>(),
     }
 }
 
@@ -729,6 +734,9 @@ fn step(ref Irc a, ref SparseSet live, ref List<bool> crossed, view List<int> us
             if l >= mir.FIRST_VIRT && !crossed[l] {
                 crossed[l] = true;
                 for d in defs { ref a.addEdge(l, d); }
+                if l < a.wide.len() && a.wide[l] {
+                    for d in a.wideClobbers { ref a.addEdge(l, d); }
+                }
             }
         }
         for d in defs { ref live.remove(d); }
@@ -757,6 +765,7 @@ fn run(ref Irc a, ref mir.MFunc mf, view LiveInfo li) : List<int> {
     ref a.k.push(a.colors[1].len());
     a.cls = mf.cls;
     a.noSpill = mf.noSpill;
+    a.wide = mf.wide;
     a.adjList = List<List<int>>.withCapacity(n);
     a.moveList = List<List<int>>.withCapacity(n);
     var i = 0;
@@ -1042,6 +1051,7 @@ fn allocate(ref mir.MFunc mf, bool framePointer, ref List<int> colorsOut) : List
     var fallback1 = x86.X15;
     if mf.arm64 {
         a.colors = arm64_mir.a64Colors();
+        a.wideClobbers = arm64_mir.a64CalleeSavedFPR();
         fallback0 = arm64_mir.A64_FALLBACK_GPR;
         fallback1 = arm64_mir.A64_FALLBACK_FPR;
     } else {

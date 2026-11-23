@@ -20,8 +20,9 @@ fn main() {
     print("OS is the system this runs on: {os.OS == runningOS()}");
     print("IS_WINDOWS and IS_UNIX agree with OS: {os.IS_WINDOWS == (os.OS == "windows") && os.IS_UNIX == !os.IS_WINDOWS}");
     print("ARCH is one of x86_64, aarch64: {os.ARCH == "x86_64" || os.ARCH == "aarch64"}");
-    // arm64 code runs vectors as scalars (core.simdNative is false there)
-    print("ARCH is the CPU the code was built for: {(os.ARCH == "aarch64") == !core.simdNative()}");
+    // core.cpuid is 0 off x86-64, and leaf 0 (the highest leaf) at least 1
+    // on every x86-64 CPU
+    print("ARCH is the CPU the code was built for: {(os.ARCH == "aarch64") == (core.cpuid(0, 0, 0) == 0)}");
     let suffix = match os.OS {
         "windows" => ".exe",
         _ => "",

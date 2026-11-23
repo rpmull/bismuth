@@ -23,7 +23,7 @@ import util;
 // machine types: scalars, then the SIMD vector types (lanes of F32, F64
 // or I32 packed in one value: F32X2 is 8 bytes, F32X4, F64X2 and I32X4 16,
 // I32X8 32: x86-64's AVX2 ymm registers, which code must only reach after
-// a run-time check, core.cpuid's)
+// a run-time check, core.cpuid's; on arm64 two NEON q registers, halve.bi)
 const VOID = 0;
 const I1 = 1;
 const I8 = 2;
@@ -262,7 +262,13 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // bit 7 set. SIGNS16 and SIGNS32 are psignw and psignd: a's lane negated
 // (wrapping) where b's is negative, zero where b's is zero, else a's.
 // HADD16 and HADD32 are phaddw and phaddd: the wrapping sums of adjacent
-// pairs of a's lanes, then of b's, within each 128-bit half.
+// pairs of a's lanes, then of b's, within each 128-bit half. SHRBYTES and
+// SHLBYTES are psrldq and pslldq: each 128-bit half's 16 bytes moved down
+// (toward byte 0) or up by b bytes, zeros shifted in, b an I64 constant
+// (vopByteCount; 16 or more clears the half). FROM64 is an I32X4 of the
+// I64 a in its low 8 bytes and zeros above, TO64 the I64 of an I32X4's
+// low 8 bytes (movq: with a load or a store, the 8-byte access of a
+// vector's low half).
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -312,33 +318,52 @@ const VOP_SIGNS16 = 46;
 const VOP_SIGNS32 = 47;
 const VOP_HADD16 = 48;
 const VOP_HADD32 = 49;
-const VOP_COUNT = 50;
+const VOP_SHRBYTES = 50;
+const VOP_SHLBYTES = 51;
+const VOP_FROM64 = 52;
+const VOP_TO64 = 53;
+const VOP_COUNT = 54;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }
 
-// vopArgs is the number of operands of VOp kind k: one for the abs and
-// half ops, else two (a shift's second is its scalar amount).
-fn vopArgs(int k) : int { if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI { 1 } else { 2 } }
+// vopArgs is the number of operands of VOp kind k: one for the abs, half
+// and 64-bit ops, else two (a shift's second is its scalar amount).
+fn vopArgs(int k) : int { if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 { 1 } else { 2 } }
 
 // vopShift reports whether VOp kind k shifts by a scalar amount.
 fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 }
 
+// vopByteShift reports whether VOp kind k shifts bytes by a constant.
+fn vopByteShift(int k) : bool { k == VOP_SHRBYTES || k == VOP_SHLBYTES }
+
+// vopByteCount is the byte count of a SHRBYTES or SHLBYTES VOp v: its
+// constant operand, at most 16 (a larger one clears as 16 does), or -1
+// if the operand isn't a constant.
+fn vopByteCount(view Func f, int v) : int {
+    let a = f.vArgs[v][1];
+    if f.vOp[a] != OP_CONST { return -1; }
+    let n = f.constInt(a);
+    if n < 0 || n > 16 { 16 } else { n }
+}
+
 // vopTypes is the type a VOp of kind k and result type t wants for
 // operand i (an integer for a shift amount: I64), or VOID if there is no
-// such VOp.
+// such VOp. Every VOp's result is a vector but TO64's, an I64.
 fn vopTypes(int k, int t, int i) : int {
+    if k == VOP_TO64 { return if t == I64 && i == 0 { I32X4 } else { VOID }; }
     if k <= 0 || k >= VOP_COUNT || !isIntVec(t) || i >= vopArgs(k) { return VOID; }
+    if k == VOP_FROM64 { return if t == I32X4 { I64 } else { VOID }; }
     if k == VOP_GETLO || k == VOP_GETHI { return if t == I32X4 { I32X8 } else { VOID }; }
     if k == VOP_SETLO || k == VOP_SETHI {
         if t != I32X8 { return VOID; }
         return if i == 0 { I32X8 } else { I32X4 };
     }
     if k == VOP_JOIN { return if t == I32X8 { I32X4 } else { VOID }; }
-    if vopShift(k) && i == 1 { return I64; }
+    if (vopShift(k) || vopByteShift(k)) && i == 1 { return I64; }
     t
 }
 
