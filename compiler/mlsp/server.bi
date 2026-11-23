@@ -22,7 +22,6 @@ import std.crypto;
 import std.io.fs;
 import std.os;
 
-
 // Options configure a Server.
 struct Options {
     int delayMs;        // how long diagnostics wait after the last edit (default 250ms)
@@ -751,22 +750,28 @@ impl Server {
         fs.readText(path).or("")
     }
 
-    // location converts a location of a name of n bytes to an LSP
-    // location, writing std files out first; "" when it has none.
-    fn location(ref self, view eanalysis.Loc l, int n, int ai) : str {
-        if l.file == "" { return ""; }
-        var path = "{l.file}";
-        var text = "";
-        if path.startsWith("std/") {
+    // shownPath is the path an editor opens a file of an analysis by, the
+    // std files written out first, and its text in text; "" for none.
+    fn shownPath(ref self, view str file, int ai, ref str text) : str {
+        if file == "" { return ""; }
+        if file.startsWith("std/") {
             let dir = ref self.stdRoot();
             if dir == "" { return ""; }
             var okr = false;
-            text = self.stdSource(path.sub(4, path.len()), ref okr);
+            text = self.stdSource(file.sub(4, file.len()), ref okr);
             if !okr { return ""; }
-            path = pos.joinPath(dir, path.sub(4, path.len()));
-        } else {
-            text = ref self.fileText(path, ai);
+            return pos.joinPath(dir, file.sub(4, file.len()));
         }
+        text = ref self.fileText(file, ai);
+        "{file}"
+    }
+
+    // location converts a location of a name of n bytes to an LSP
+    // location, writing std files out first; "" when it has none.
+    fn location(ref self, view eanalysis.Loc l, int n, int ai) : str {
+        var text = "";
+        let path = ref self.shownPath(l.file, ai, ref text);
+        if path == "" { return ""; }
         let ls = pos.lineStarts(text);
         let lt = pos.lineAt(text, ls, l.line - 1);
         let b = l.col - 1;
@@ -884,9 +889,34 @@ impl Server {
             }
         }
         let i = self.docIndex(uri);
-        if i < 0 { return false; }
-        d = self.docs[i];
-        true
+        if i >= 0 {
+            d = self.docs[i];
+            return true;
+        }
+        // a Bismuth file of the workspace the client has not opened, read
+        // from disk: a link in a hover (a type's definition) is asked
+        // about by its uri
+        let path = pos.uriToPath(uri);
+        if path == "" || !path.endsWith(".bi") || uri.contains("/../") || self.isStdPath(path) || !self.inWorkspace(path) { return false; }
+        match fs.readText(path) {
+            Ok(text) => {
+                d = Doc { uri: "{uri}", path: path, text: text, version: -1 };
+                true
+            },
+            Err(e) => false,
+        }
+    }
+
+    // inWorkspace reports whether a path is inside one of the workspace's
+    // folders, with no .. in it.
+    fn inWorkspace(view self, view str path) : bool {
+        let p = slashPath(path);
+        if p.contains("/../") || p.endsWith("/..") { return false; }
+        for r in self.roots {
+            let root = slashPath(r);
+            if root != "" && p.startsWith(if root.endsWith("/") { root } else { "{root}/" }) { return true; }
+        }
+        false
     }
 
     // stdSource is a std file's text by its path relative to std/.
@@ -935,7 +965,105 @@ impl Server {
         let ls = pos.lineStarts(d.text);
         let ol = self.cA[ai].oLoc[o];
         let rng = self.rangeOf(d.text, ls, ol, eanalysis.mkLoc(ol.file, ol.line, ol.col + self.cA[ai].oLen[o]));
-        ok("\{\"contents\":\{\"kind\":\"markdown\",\"value\":{rpc.jstr(hoverText(self.cA[ai], o))}},\"range\":{rng}}")
+        // a binding's type, its names linked to their definitions: an
+        // editor can show their hovers in turn, or go to them
+        let e = self.cA[ai].oEnt[o];
+        let k = self.cA[ai].eKind[e];
+        var typeLine = "";
+        if k == eanalysis.EVAR || k == eanalysis.EPARAM || k == eanalysis.EFIELD || k == eanalysis.ECONST {
+            var t = self.cA[ai].oType[o];
+            if t == "" { t = self.cA[ai].eType[e]; }
+            let ents = ref self.typeEnts(ai, o);
+            typeLine = ref self.linkedType(t, ai, ents);
+        }
+        ok("\{\"contents\":\{\"kind\":\"markdown\",\"value\":{rpc.jstr(hoverText(self.cA[ai], o, typeLine))}},\"range\":{rng}}")
+    }
+
+    // typeEnts are the entities of the declared types an occurrence's type
+    // is made of (List<Event>: List, Event), by the checker's type: the
+    // types of a binding written without one are named nowhere in the file.
+    fn typeEnts(ref self, int ai, int o) : List<int> {
+        var out = List<int>();
+        let t = self.cA[ai].oTypeId[o];
+        if t >= 0 { ref self.cA[ai].typeDecls(t, ref out, 0); }
+        out
+    }
+
+    // typeEnt is the entity of the type a name (maybe module-qualified)
+    // names, one declared somewhere it can be shown; -1 for none.
+    fn typeEnt(view self, int ai, view str name) : int {
+        var t = "{name}";
+        var qual = "";
+        let dot = util.lastByte(t, 46);
+        if dot >= 0 {
+            qual = t.sub(0, dot);
+            t = t.sub(dot + 1, t.len());
+        }
+        var found = -1;
+        var e = 0;
+        while e < self.cA[ai].eKind.len() {
+            if self.cA[ai].eKind[e] == eanalysis.ETYPE && self.cA[ai].eName[e] == t && self.cA[ai].eDef[e].file != "" {
+                // a qualified name prefers the type of that module
+                let m = self.cA[ai].eModule[e];
+                if qual == "" || m == qual || m.endsWith(".{qual}") { return e; }
+                if found < 0 { found = e; }
+            }
+            e += 1;
+        }
+        found
+    }
+
+    // locLink is a link to a location, as editors open them: the file's
+    // uri with #L<line>,<column> (both from 1); "" when it has none.
+    fn locLink(ref self, view eanalysis.Loc l, int ai) : str {
+        var text = "";
+        let path = ref self.shownPath(l.file, ai, ref text);
+        if path == "" { return ""; }
+        let ls = pos.lineStarts(text);
+        let lt = pos.lineAt(text, ls, l.line - 1);
+        "{pos.pathToURI(path)}#L{l.line},{pos.byteToUnits(lt, l.col - 1, self.utf8) + 1}"
+    }
+
+    // linkedType writes a type as markdown with each type name in it that
+    // has a definition linked to it: [`List`](…)`<`[`Event`](…)`>`; "" when
+    // no name in it has one.
+    fn linkedType(ref self, view str t, int ai, view List<int> ents) : str {
+        var b = StrBuf.new();
+        var plain = StrBuf.new();
+        var links = 0;
+        var i = 0;
+        while i < t.len() {
+            let c = int(t.byteAt(i));
+            if pos.isIdentStartByte(c) {
+                var j = i;
+                while j < t.len() && (pos.isIdentByte(int(t.byteAt(j))) || (t.byteAt(j) == 46 && j + 1 < t.len() && pos.isIdentStartByte(int(t.byteAt(j + 1))))) { j += 1; }
+                let name = t.sub(i, j);
+                // the type's own declarations first, by name, then any of that name
+                let dot = util.lastByte(name, 46);
+                let head = if dot >= 0 { name.sub(dot + 1, name.len()) } else { name };
+                var e = -1;
+                for x in ents {
+                    if e < 0 && self.cA[ai].eName[x] == head && self.cA[ai].eDef[x].file != "" { e = x; }
+                }
+                if e < 0 { e = self.typeEnt(ai, name); }
+                var link = "";
+                if e >= 0 { link = ref self.locLink(self.cA[ai].eDef[e], ai); }
+                if link != "" {
+                    if plain.len() > 0 { ref b.write("`{ref plain.take()}`"); }
+                    ref b.write("[`{name}`]({link})");
+                    links += 1;
+                } else {
+                    ref plain.write(name);
+                }
+                i = j;
+            } else {
+                ref plain.write(t.sub(i, i + 1));
+                i += 1;
+            }
+        }
+        if links == 0 { return ""; }
+        if plain.len() > 0 { ref b.write("`{ref plain.take()}`"); }
+        b.str()
     }
 
     // ---------------------------------------------------------------- navigation
@@ -968,18 +1096,18 @@ impl Server {
         if r != null { t = t.sub(0, r); }
         let g = t.find("<");
         if g != null { t = t.sub(0, g); }
-        let dot = util.lastByte(t, 46);
-        if dot >= 0 { t = t.sub(dot + 1, t.len()); }
-        var e = 0;
-        while e < self.cA[ai].eKind.len() {
-            if self.cA[ai].eKind[e] == eanalysis.ETYPE && self.cA[ai].eName[e] == t && self.cA[ai].eDef[e].file != "" {
-                let def = self.cA[ai].eDef[e];
-                let loc = ref self.location(def, t.len(), ai);
-                if loc != "" { return ok("[{loc}]"); }
-            }
-            e += 1;
+        // the type as the checker has it, else as it is written
+        let ents = ref self.typeEnts(ai, o);
+        var e = -1;
+        for x in ents {
+            if e < 0 && self.cA[ai].eDef[x].file != "" { e = x; }
         }
-        none()
+        if e < 0 { e = self.typeEnt(ai, t); }
+        if e < 0 { return none(); }
+        let def = self.cA[ai].eDef[e];
+        let loc = ref self.location(def, self.cA[ai].eName[e].len(), ai);
+        if loc == "" { return none(); }
+        ok("[{loc}]")
     }
 
     fn references(ref self, view json.Value p) : Result {
@@ -1309,7 +1437,7 @@ fn offAt(view str text, view List<int> ls, int line, int ch, bool utf8) : int {
     ls[line] + pos.unitsToByte(pos.lineAt(text, ls, line), ch, utf8)
 }
 
-fn hoverText(view eanalysis.Analysis a, int o) : str {
+fn hoverText(view eanalysis.Analysis a, int o, view str typeLine) : str {
     let e = a.oEnt[o];
     var b = StrBuf.new();
     var sig = a.eSig[e];
@@ -1333,8 +1461,15 @@ fn hoverText(view eanalysis.Analysis a, int o) : str {
     }
     let ot = a.oType[o];
     if ot != "" && ot != a.eType[e] && (k == eanalysis.EVAR || k == eanalysis.EPARAM || k == eanalysis.EFIELD) { ref notes.push("type here: `{ot}`"); }
+    // where a declaration comes from: the standard library or a module
+    // other than this file
+    let mod = a.eModule[e];
+    if mod != "" && a.eDef[e].file != a.path {
+        if a.eStd[e] { ref notes.push("from the standard library, `{mod}`"); } else { ref notes.push("from module `{mod}`"); }
+    }
     if a.eStd[e] && a.eDef[e].file != "" { ref notes.push("defined in `{a.eDef[e].file}`"); }
     if notes.len() > 0 { ref b.write("\n{eanalysis.joinStrs(notes, " · ")}\n"); }
+    if typeLine != "" { ref b.write("\ntype: {typeLine}\n"); }
     if a.eDoc[e] != "" { ref b.write("\n---\n\n{a.eDoc[e]}\n"); }
     b.str()
 }

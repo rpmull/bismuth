@@ -20,6 +20,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestSymbolsFormattingRename");
     ref s.add("TestStdDocuments");
     ref s.add("TestPositionsUTF16");
+    ref s.add("TestTypeHoverLinks");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -29,6 +30,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestSymbolsFormattingRename" { TestSymbolsFormattingRename(ref tt); return true; }
     if name == "TestStdDocuments" { TestStdDocuments(ref tt); return true; }
     if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
+    if name == "TestTypeHoverLinks" { TestTypeHoverLinks(ref tt); return true; }
     false
 }
 
@@ -424,4 +426,109 @@ fn TestPositionsUTF16(ref t.T tt) {
         return;
     }
     if pos.unitsToByte(line, u, false) != b { ref tt.errorf("round trip"); }
+}
+
+const SHAPES = "// Shapes to draw.
+
+// A rectangle, in pixels.
+struct Rect \{
+    f32 w;
+    f32 h = 1.0;
+\}
+
+fn unit() : Rect \{ Rect \{ w: 1.0 \} \}
+";
+
+// INFERRED names Rect nowhere: its binding's type comes from the checker
+const INFERRED = "import shapes;
+
+fn main() \{
+    let u = shapes.unit();
+    print(\"\{u.w\}\");
+\}
+";
+
+const USES = "import shapes;
+import std.collections;
+
+fn main() \{
+    let r = shapes.Rect \{ w: 2.0 \};
+    var seen = collections.Set<str>();
+    ref seen.add(\"x\");
+    print(\"\{r.w\} \{seen.has(\"x\")\}\");
+\}
+";
+
+// linkAt is the link a hover gives a variable's type, as a uri and the
+// position its #L<line>,<column> names; "" when it has none.
+fn linkAt(ref t.T tt, view str hv, view str name, ref Position p) : str {
+    let marker = "[`{name}`](";
+    let i = hv.find(marker);
+    if i == null {
+        ref tt.errorf("no link for {name} in {rpc.goQuote(hv)}");
+        return "";
+    }
+    let rest = hv.sub(i + marker.len(), hv.len());
+    let close = rest.find(")") ?? rest.len();
+    let link = rest.sub(0, close);
+    let hash = link.find("#L");
+    if hash == null {
+        ref tt.errorf("no #L in {link}");
+        return "";
+    }
+    let lc = link.sub(hash + 2, link.len()).split(",");
+    p = Position { line: lc[0].parseInt().or(0) - 1, character: lc[1].parseInt().or(0) - 1 };
+    link.sub(0, hash)
+}
+
+fn TestTypeHoverLinks(ref t.T tt) {
+    var c = startServer(ref tt);
+    if !c.ok { return; }
+    if toolutil.write("{c.dir}/shapes.bi", SHAPES) != "" {
+        ref tt.errorf("cannot write shapes.bi");
+        c.cleanup();
+        return;
+    }
+    // shapes.bi stays closed: the server reads it to answer about it
+    let uri = ref c.open(ref tt, "{c.dir}/uses.bi", USES);
+    ref c.diagnostics(ref tt, uri);
+    var h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(USES, "r = ", 0, 0)));
+    var hv = h["contents"]["value"].str() ?? "";
+    var p = Position { line: 0, character: 0 };
+    var link = linkAt(ref tt, hv, "Rect", ref p);
+    if !link.endsWith("/shapes.bi") || posStr(p) != posStr(posOf(SHAPES, "Rect", 0, 0)) { ref tt.errorf("Rect's link: {link} {posStr(p)}"); }
+    if link != "" {
+        h = ref c.call(ref tt, "textDocument/hover", at(link, p));
+        hv = h["contents"]["value"].str() ?? "";
+        if !hv.contains("struct Rect \{") || !hv.contains("f32 h = 1.0;") || !hv.contains("A rectangle, in pixels.") { ref tt.errorf("hover at Rect's link: {rpc.goQuote(hv)}"); }
+    }
+    // a type of another module says which
+    h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(USES, "Rect \{", 0, 0)));
+    hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("struct Rect \{") || !hv.contains("from module `shapes`") { ref tt.errorf("hover on shapes.Rect: {rpc.goQuote(hv)}"); }
+    // a std type links into the std folder, and says it is the standard library's
+    h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(USES, "seen", 0, 0)));
+    hv = h["contents"]["value"].str() ?? "";
+    link = linkAt(ref tt, hv, "Set", ref p);
+    if !link.contains("/.cache/") { ref tt.errorf("Set's link: {link}"); }
+    if link != "" {
+        h = ref c.call(ref tt, "textDocument/hover", at(link, p));
+        hv = h["contents"]["value"].str() ?? "";
+        if !hv.contains("struct Set") { ref tt.errorf("hover at Set's link: {rpc.goQuote(hv)}"); }
+    }
+    h = ref c.call(ref tt, "textDocument/hover", at(uri, posOf(USES, "Set<", 0, 0)));
+    hv = h["contents"]["value"].str() ?? "";
+    if !hv.contains("from the standard library, `std.collections`") { ref tt.errorf("hover on collections.Set: {rpc.goQuote(hv)}"); }
+    // a type the file never names is linked, and gone to, all the same
+    let iuri = ref c.open(ref tt, "{c.dir}/inferred.bi", INFERRED);
+    ref c.diagnostics(ref tt, iuri);
+    h = ref c.call(ref tt, "textDocument/hover", at(iuri, posOf(INFERRED, "u = ", 0, 0)));
+    hv = h["contents"]["value"].str() ?? "";
+    link = linkAt(ref tt, hv, "Rect", ref p);
+    if !link.endsWith("/shapes.bi") || posStr(p) != posStr(posOf(SHAPES, "Rect", 0, 0)) { ref tt.errorf("inferred Rect's link: {link} {posStr(p)}"); }
+    let td = ref c.call(ref tt, "textDocument/typeDefinition", at(iuri, posOf(INFERRED, "u.w", 0, 0)));
+    if td.len() != 1 || !(td[0]["uri"].str() ?? "").endsWith("/shapes.bi") || posStr(startOf(td[0]["range"])) != posStr(posOf(SHAPES, "Rect", 0, 0)) {
+        ref tt.errorf("type definition of u: {td.toJson()}");
+    }
+    c.cleanup();
 }
