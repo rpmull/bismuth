@@ -69,11 +69,15 @@ fn ctxStart(*u8 save, *u8 uc, *u8 stack) unsafe {
 // pages given back (ctxFiberCool). Guard pages cost two memory mappings
 // per stack, and Linux allows about 65,000 mappings a process, so the
 // first RT_GUARDED stacks get one and later ones go without: those are
-// checked for overflow by a canary word at their bottom each time their
-// task switches out.
+// checked for overflow each time their task switches out, by reading the
+// bottom RT_CANARY_BYTES of the stack, which only an overflow writes. The
+// check only reads and expects zeros, so a stack's bottom page is never
+// touched: reading it maps the kernel's shared zero page, where writing a
+// canary word cost every unguarded task a page of its own (about half of
+// an idle task's memory).
 const RT_SLAB = 64;
 const RT_GUARDED = 16384;
-const RT_CANARY = 7378415497263752805;
+const RT_CANARY_BYTES = 256;
 
 struct StackSlabs {
     int lock;
@@ -114,16 +118,24 @@ fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
         return;
     }
     if mem.isNull(f[0].stack) { stackAlloc(f); }
-    if f[0].guarded == 0 { mem.cast<int>(f[0].stack)[0] = RT_CANARY; }
     f[0].started = 1;
     ctxStart(w[0].ctx, w[0].uc, f[0].stack);
 }
 
 // ctxCheck panics if f overflowed an unguarded stack.
+// The stack's bottom stays zero (a fresh mapping, or pages given back by
+// ctxFiberCool) until a frame reaches it; frames hold return addresses
+// and saved registers, so an overflow leaves some of these words nonzero.
 fn ctxCheck(*Fiber f) unsafe {
-    if f[0].guarded == 0 && !mem.isNull(f[0].stack) && mem.cast<int>(f[0].stack)[0] != RT_CANARY {
-        panic("task stack overflow (a task's stack is {RT_STACK / 1024} KiB)");
+    if f[0].guarded != 0 || mem.isNull(f[0].stack) { return; }
+    let w = mem.cast<int>(f[0].stack);
+    var any = 0;
+    var i = 0;
+    while i < RT_CANARY_BYTES / 8 {
+        any = any | w[i] | w[i + 1] | w[i + 2] | w[i + 3];
+        i += 4;
     }
+    if any != 0 { panic("task stack overflow (a task's stack is {RT_STACK / 1024} KiB)"); }
 }
 
 fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { ctxSwap(f[0].ctx, w[0].ctx); }
