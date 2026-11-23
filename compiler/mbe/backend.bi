@@ -487,6 +487,36 @@ fn linkStatic(ref elf.Program p, ref pe.Extra x, view Options opts, view ir.Modu
     ""
 }
 
+// TLS_CALLBACK is std's PE TLS callback (std/core/sys_windows.bi), which
+// a program that uses BismuthAllocator defines: it hands the heap of a
+// thread that ends back to the pool, as a pthread key's destructor does
+// elsewhere (#435).
+const TLS_CALLBACK = "bicTlsCallback";
+
+// addTlsCallback lists TLS_CALLBACK in the image's TLS directory when the
+// program defines it, after the callbacks of linked C objects. Without
+// those, the directory is made for it: a zeroed template (pe.linkDebug)
+// and a _tls_index for the loader to write.
+fn addTlsCallback(ref elf.Program p, ref pe.Extra x) {
+    var defined = false;
+    var hasIndex = false;
+    var i = 0;
+    while i < p.symName.len() {
+        if p.symName[i] == TLS_CALLBACK && p.symSection[i] == elf.TEXT { defined = true; }
+        if p.symName[i] == "_tls_index" { hasIndex = true; }
+        i += 1;
+    }
+    if !defined { return; }
+    ref x.tlsCallbacks.push(TLS_CALLBACK);
+    x.hasTls = true;
+    x.tlsIndex = "_tls_index";
+    if hasIndex { return; }
+    while p.data.len() % 4 != 0 { ref p.data.push(u8(0)); }
+    if p.dataAlign < 4 { p.dataAlign = 4; }
+    ref p.addSymbol("_tls_index", elf.DATA, p.data.len(), 4, false, false);
+    for k in 0..4 { ref p.data.push(u8(0)); }
+}
+
 // link lays out the module's data and constant pool around the generated
 // code and writes the executable for the target OS.
 fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
@@ -597,6 +627,7 @@ fn link(ref ModState ms, view ir.Module m, ref elf.Program p) : Output {
     if se != "" { return Output { img: List<u8>(), pdb: List<u8>(), err: se }; }
     if linux { return Output { img: elf.link(ref p), pdb: List<u8>(), err: "" }; }
     if opts.os == "windows" {
+        addTlsCallback(ref p, ref extra);
         var libIdx = util.StrMap.new();
         var libs = List<str>();
         for f in m.funcs {
