@@ -374,6 +374,10 @@ fn sysHide(*WinState w) unsafe { objc.msg1(w[0].sys.win, sel("orderOut:"), mem.n
 
 fn sysIsVisible(*WinState w) : bool unsafe { msgBool(w[0].sys.win, "isVisible") }
 
+fn sysNativeHandle(*WinState w) : NativeHandle unsafe {
+    NativeHandle { kind: NATIVE_COCOA, window: w[0].sys.win, webview: w[0].sys.webview, xid: 0, surface: mem.null<u8>() }
+}
+
 fn sysFocus(*WinState w) unsafe {
     if msgBool(w[0].sys.win, "isMiniaturized") { objc.msg1(w[0].sys.win, sel("deminiaturize:"), mem.null<u8>()); }
     sysShow(w);

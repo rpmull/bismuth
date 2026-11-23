@@ -273,29 +273,34 @@ fn urlEncode(view str s) : str {
     ref b.take()
 }
 
+// Manifest is a manifest's JSON: static (platforms) or dynamic (url and
+// signature at the top). notes and pub_date may be missing or null.
+priv struct Manifest {
+    str? version = null;
+    str? notes = null;
+    @serde(rename: "pub_date") str? date = null;
+    Map<str, Asset>? platforms = null;
+    str? url = null;
+    str? signature = null;
+}
+
 // parseRelease reads a manifest: static (platforms) or dynamic (url and
 // signature at the top).
 fn parseRelease(view str text) : Release ! UpdateError {
-    let doc = match json.parse(text) {
+    let m = match json.decode<Manifest>(text) {
         Ok(v) => v,
         Err(e) => { return UpdateError.Manifest(e.message()); },
     };
-    if !doc.isObject() { return UpdateError.Manifest("not a JSON object"); }
-    let version = doc.get("version")?.str();
+    let version = m.version;
     if version == null { return UpdateError.Manifest("no version"); }
-    var r = Release { version: version, notes: doc.get("notes")?.str() ?? "", date: doc.get("pub_date")?.str() ?? "" };
-    let ps = doc.get("platforms");
-    if ps != null && ps.isObject() {
-        for m in ps.members() {
-            let url = m.value.get("url")?.str();
-            let sig = m.value.get("signature")?.str();
-            if url == null || sig == null { return UpdateError.Manifest("platform {m.key}: no url or signature"); }
-            ref r.platforms.set(m.key, Asset { url: url, signature: sig });
-        }
+    var r = Release { version: version, notes: m.notes ?? "", date: m.date ?? "" };
+    let ps = m.platforms;
+    if ps != null {
+        r.platforms = ps;
         return r;
     }
-    let url = doc.get("url")?.str();
-    let sig = doc.get("signature")?.str();
+    let url = m.url;
+    let sig = m.signature;
     if url == null || sig == null { return UpdateError.Manifest("neither platforms nor url and signature"); }
     r.asset = Asset { url: url, signature: sig };
     r
@@ -440,7 +445,7 @@ fn compareVersions(view str a, view str b) : int ! UpdateError {
 // ($APPIMAGE inside an AppImage, so the new image runs) and exits.
 fn restart() : void ! UpdateError {
     let image = os.env("APPIMAGE") ?? "";
-    let exe = !image.isEmpty() && desktop.tauriOs() == "linux" ? image : desktop.exePath();
+    let exe = !image.isEmpty() && desktop.tauriOs() == "linux" ? image : os.exePath().or("");
     if exe.isEmpty() { return UpdateError.Install("cannot find this program's executable"); }
     let args = os.args();
     var argv = List<str>();

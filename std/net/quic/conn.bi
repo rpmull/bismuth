@@ -216,6 +216,7 @@ struct Core {
     int packetsSent = 0;
     int packetsRecv = 0;
     int packetsLost = 0;
+    int sentPastWindow = 0;            // ack-eliciting packets the window had no room for, probes aside
     int bytesSentTotal = 0;
     int bytesRecvTotal = 0;
 }

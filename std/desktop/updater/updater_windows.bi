@@ -40,7 +40,7 @@ fn sysInstall(view Update u, view List<u8> bytes) : void ! UpdateError {
     let kind = kindOf(data);
     if kind == null { return UpdateError.Install("the update is neither an NSIS installer (.exe) nor an .msi"); }
     let temp = os.env("TEMP") ?? os.env("TMP") ?? "C:\\Windows\\Temp";
-    let exe = desktop.exePath();
+    let exe = os.exePath().or("");
     var stem = desktop.baseName(exe);
     if stem.toLower().endsWith(".exe") { stem = stem.sub(0, stem.len() - 4); }
     let dir = "{temp}\\{stem}-{u.version}-updater-{os.pid()}";

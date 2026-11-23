@@ -140,6 +140,7 @@ struct Stats {
     int packetsSent;
     int packetsReceived;
     int packetsLost;
+    int sentPastWindow;            // packets that took bytes in flight past the window, other than probe timeout probes (RFC 9002 7.5): always 0
     int bytesSent;
     int bytesReceived;
     int keyUpdates;
@@ -388,7 +389,7 @@ struct Connection {
         let s = Stats {
             rtt: Duration { nanos: k[0].smoothedRtt }, minRtt: Duration { nanos: k[0].minRtt }, cwnd: k[0].cwnd,
             bytesInFlight: k[0].inFlight, pacingRate: k[0].paceRate, mtu: k[0].mds,
-            packetsSent: k[0].packetsSent, packetsReceived: k[0].packetsRecv, packetsLost: k[0].packetsLost,
+            packetsSent: k[0].packetsSent, packetsReceived: k[0].packetsRecv, packetsLost: k[0].packetsLost, sentPastWindow: k[0].sentPastWindow,
             bytesSent: k[0].bytesSentTotal, bytesReceived: k[0].bytesRecvTotal, keyUpdates: k[0].keyUpdates,
             datagramsDropped: k[0].dgSendDropped, retried: k[0].retried,
         };

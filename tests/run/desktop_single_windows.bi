@@ -40,7 +40,7 @@ fn main() {
     let m = p.messages().recvTimeout(10.s);
     if m == null { panic("the primary got no message"); }
     print("the primary got {m.args}");
-    assert(m.cwd == desktop.currentDir(), "the second launch's folder: {m.cwd}");
+    assert(m.cwd == os.currentDir().expect("currentDir"), "the second launch's folder: {m.cwd}");
     print("its working folder: the same");
 
     // a later acquire in this process is a later instance as well

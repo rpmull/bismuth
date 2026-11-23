@@ -106,6 +106,30 @@ struct Geometry {
     bool maximized = false;
 }
 
+// NativeHandle names the OS objects behind a Window, for what std.webview
+// leaves out (a dialog parented to the window, taskbar progress, menus).
+// kind is NATIVE_WIN32 (window: the HWND; webview: the
+// ICoreWebView2Controller, whose CoreWebView2 is the page), NATIVE_COCOA
+// (window: the NSWindow; webview: its WKWebView) or NATIVE_GTK (window: the
+// GtkWindow; webview: its WebKitWebView; xid: the X11 window id under X11,
+// surface: the wl_surface under Wayland). NATIVE_WIN32 and NATIVE_COCOA
+// are std.window's numbers for its Native. A destroyed window's handle is
+// all null, kind 0. The objects belong to the window: use them on the UI
+// thread, and not after destroy().
+struct NativeHandle {
+    int kind;
+    *u8 window;
+    *u8 webview;        // the web view: ICoreWebView2Controller, WKWebView or WebKitWebView
+    u64 xid;            // GTK on X11, else 0
+    *u8 surface;        // GTK on Wayland, else null
+}
+
+const NATIVE_WIN32 = 2;
+const NATIVE_COCOA = 3;
+const NATIVE_GTK = 5;
+
+fn noHandle() : NativeHandle unsafe { NativeHandle { kind: 0, window: mem.null<u8>(), webview: mem.null<u8>(), xid: 0, surface: mem.null<u8>() } }
+
 // AppState is the process's one App: the OS callbacks find it by
 // address, so it never moves, and it is never freed (proxies may outlive
 // run()).
@@ -356,6 +380,11 @@ impl Window {
     }
 
     fn isDestroyed(view self) : bool unsafe { self.p[0].closed }
+
+    // nativeHandle is the window's OS objects (see NativeHandle). On GTK
+    // it realizes a window not shown yet, so its X11 window or Wayland
+    // surface exists.
+    fn nativeHandle(view self) : NativeHandle unsafe { self.live() ? sysNativeHandle(self.p) : noHandle() }
 
     priv fn live(view self) : bool unsafe { !self.p[0].closed }
 }

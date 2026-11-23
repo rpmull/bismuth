@@ -49,7 +49,7 @@ part of the name is what the code uses, or `as` picks another
 
 | Namespace | Contents |
 |---|---|
-| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory), `deepestStacks(n) : List<StackDepth>` (the fibers whose stacks went deepest, with the spawn site; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
+| `std.os` | `args()`, `env(name) : str?`, `setEnv(name, value)`, `unsetEnv(name)`, `envVars() : List<(str, str)>`, `exePath() : str ! fs.IoError` (this program's executable, absolute: `/proc/self/exe`, `_NSGetExecutablePath` resolved with realpath, `GetModuleFileNameW`), `currentDir() : str ! fs.IoError` (the working directory: getcwd, `GetCurrentDirectoryW`), `setCurrentDir(path) : void ! fs.IoError` (chdir, `SetCurrentDirectoryW`; for the whole process), `exit(code)`, `pid()`, `hostname()`, `cpuCount()`, `setWorkers(n)` (worker threads for tasks and `parallel for`, before the first use; also `BISMUTH_WORKERS`), `schedStats() : SchedStats` (the scheduler's workers, fibers and stack memory), `deepestStacks(n) : List<StackDepth>` (the fibers whose stacks went deepest, with the spawn site; see [Allocators](#allocators)); the target as constants: `OS` (`"linux"`, `"windows"` or `"macos"`) and `ARCH` (`"x86_64"` or `"aarch64"`), the names Rust's `std::env::consts` and `uname` use, for what bic's `--target` and `--arch` chose, and `IS_WINDOWS` `IS_UNIX` |
 | `std.os.process` | `run(argv, opts) : Output ! ProcessError` (exit status, stdout, stderr), `start(argv, opts) : Child`; `Options { stdin, stdout, stderr, cwd, clearEnv, env, creationFlags, newSession, newProcessGroup }` with `setEnv` `removeEnv`, `Stdio` `.inherit` `.pipe` `.discard`; `Child.pid` `writeStdin` `writeStdinBytes` `closeStdin` `closeStdout` `closeStderr` `readStdout` `readStderr` `pollStdout(ms)` `pollStderr(ms)` `readStdoutText` `readStderrText` `output(input)` `wait` `tryWait` `kill` `terminate`; `ExitStatus { code, signal }` with `success()`. See [Processes](#processes) |
 | `std.os.pty` | pseudo-terminals, for running shells: `start(argv, opts) : Pty ! PtyError`; `Options { size, cwd, clearEnv, env }` with `setEnv` `removeEnv`, `Size { cols, rows }`; `Pty.read(ref buf, max) : int` (0 once the terminal is closed; parks a task) `readAll` `write` `writeBytes` `resize(cols, rows)` `size` `pid` `kill` `wait` `tryWait` (`process.ExitStatus`) `close` `clone`; `PtyError` (`Unsupported` `NotFound` `PermissionDenied` `InvalidInput` `Closed` `Cancelled` `Io`). posix_openpt on Linux and macOS, ConPTY on Windows. See [Pseudo-terminals](#pseudo-terminals) |
 | `std.os.dbus` | D-Bus clients without libdbus: `session(opts)`, `system(opts)`, `connect(address, Options { hello, fds, timeout }) : Conn ! DbusError` (async); `Conn.call(msg, timeout) : Message` `callMethod(dest, path, iface, member, args) : List<Value>` `send` `waitReply` `receive(timeout)` `waitSignal(rule, timeout)` `subscribe(rule) : Signals` (`for m in ...`) `addMatch` `removeMatch` `emit` `reply` `replyError` `requestName` `releaseName` `nameOwner` `listNames` `getProperty` `setProperty` `getAllProperties` `uniqueName` `canPassFds` `close`; `Message` (`methodCall`, `signal`, `methodReturn`, `errorReply`; `encode`, `decodeMessage`), `Value` (every D-Bus type; `sig` `str` `asStr` `asU32` `asInt` ... `items` `entries` `get` `inner` `equals`), `variant` `array` `strs` `dict` `VarDict`, `Match` (`rule`, `matches`), `marshal` `unmarshal` `validSignature` `parseAddresses`; Linux; see [below](#d-bus) |
@@ -104,9 +104,9 @@ part of the name is what the code uses, or `as` picks another
 | `std.audio` | `open(Options { backend, rate, channels, sample, periodFrames, bufferFrames, name, device }) : Device ! AudioError`, `offline(rate, channels, sample)`, `openWith(backends, opts)`; `Device.play(sound, PlayOptions { volume, pan, pitch, looping, interp, paused }) : Voice`, `queue(channels, rate) : Stream`, `stream(channels, rate, feed) : Stream`, `setVolume` `stopAll` `playing` `format` `backend` `frames` `error` `render(frames)` `output()` `close`; `Voice`: `stop` `pause` `resume` `setVolume` `setPan` `setPitch` `setLoop` `seek` `position` `isPlaying`; `Stream`: `push(samples)` `queued` `finish` and the voice methods; `Sound.fromSamples`, `decodeWav`, `decode`, `load`; `Backend` (extend it for a new output), `Offline`. PulseAudio then ALSA on Linux, WASAPI on Windows; see [below](#audio) |
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
-| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`. WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
-| `std.desktop` | what desktop apps share: `configDir(appId)` (`$XDG_CONFIG_HOME/<appId>`, `%APPDATA%\<appId>`, `~/Library/Application Support/<appId>`), `configBase()`, `exePath()`, `currentDir()`, `validAppId(id)`, `tauriOs()` `tauriArch()` (Tauri's platform names), `findProgram(name)`, `parentDir` `baseName`, `SEP`; the services are its submodules below; see [below](#desktop) |
-| `std.desktop.dialog` | native file and folder pickers and message boxes, blocking, for the UI thread: `openFile(Options { title, directory, fileName, filters, multiple }) : List<str> ! DialogError` (empty: cancelled), `openFolder`, `saveFile : str?`, `message(title, text, Level)`, `confirm : bool` (OK/Cancel), `ask : bool` (Yes/No); `Filter { name, extensions }`, `Level.Info` `Warning` `Error`; IFileOpenDialog and MessageBoxW on Windows, NSOpenPanel and NSAlert on macOS, the xdg-desktop-portal FileChooser over D-Bus on Linux, else zenity, kdialog or GTK 3 |
+| `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`, `nativeHandle() : NativeHandle { kind, window, webview, xid, surface }` (the HWND and ICoreWebView2Controller, NSWindow and WKWebView, or GtkWindow and WebKitWebView with the X11 window id or Wayland surface; `NATIVE_WIN32` `NATIVE_COCOA` `NATIVE_GTK`). WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
+| `std.desktop` | what desktop apps share: `configDir(appId)` (`$XDG_CONFIG_HOME/<appId>`, `%APPDATA%\<appId>`, `~/Library/Application Support/<appId>`), `configBase()`, `validAppId(id)`, `tauriOs()` `tauriArch()` (Tauri's platform names), `findProgram(name)`, `parentDir` `baseName`, `SEP`; the services are its submodules below; see [below](#desktop) |
+| `std.desktop.dialog` | native file and folder pickers and message boxes, blocking, for the UI thread: `openFile(Options { title, directory, fileName, filters, multiple, parent }) : List<str> ! DialogError` (empty: cancelled; `parent`, a `webview.Window?`, owns the dialog, else the thread's active window), `openFolder`, `saveFile : str?`, `message(title, text, Level, parent)`, `confirm : bool` (OK/Cancel), `ask : bool` (Yes/No); `Filter { name, extensions }`, `Level.Info` `Warning` `Error`; IFileOpenDialog and MessageBoxW on Windows, NSOpenPanel and NSAlert on macOS, the xdg-desktop-portal FileChooser over D-Bus on Linux, else zenity, kdialog or GTK 3 |
 | `std.desktop.single` | one instance per user: `acquire(appId, Options { args, timeout }) : Instance ! SingleError`, `Instance.Primary(p)` (`p.messages() : Chan<Message>`, `p.forward(proxy)` to a web view as `Event.User`, `p.release()`) or `Instance.Secondary` (the primary has this launch's `Message { args, cwd }`: exit); `decode(userData) : Message?`; an flock'd lock file and a Unix socket, or a named mutex and pipe on Windows |
 | `std.desktop.windowstate` | a window's place kept across runs in Tauri's `.window-state.json`: `load(appId, label) : webview.Geometry?` (fitted onto the screens), `save(appId, label, g)`, `loadFrom(path, label)`, `saveTo`, `fit(g)`, `stateFile(appId)`; `track(window, appId, label) : Tracker` restores it and `Tracker.handle(event)` saves it (on CloseRequested, and while it moves) |
 | `std.desktop.opener` | `openUrl(url, schemes = ["http", "https", "mailto"]) : void ! OpenError` (other schemes refused unless named), `openPath(path)`, `reveal(path)` (the folder, with it selected), `urlAllowed(url, schemes)`, `schemeOf(url)`; xdg-open or gio, open(1), ShellExecuteW |
@@ -309,6 +309,7 @@ app.run(e => match e {
 | Events | `Message(Window, str)`, `CloseRequested(Window)`, `Moved(Window, x, y)`, `Resized(Window, width, height)`, `Focused(Window, bool)`, `Loaded(Window, url)`, `Destroyed(Window)`, `User(str)` |
 | Page | `navigate(url)`, `loadHtml(html)`, `eval(script)` (its result is dropped), `url()` |
 | Window | `setTitle`, `show`, `hide`, `isVisible`, `focus`, `minimize`, `isMinimized`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `startDrag` (a frameless window's own title bar), `destroy`, `isDestroyed` |
+| Native | `nativeHandle() : NativeHandle { kind, window, webview, xid, surface }`, the OS objects behind the window for native integration std.webview leaves out (a dialog's parent, taskbar progress, menus): `NATIVE_WIN32` (the HWND; the `ICoreWebView2Controller`), `NATIVE_COCOA` (the `NSWindow`; its `WKWebView`) or `NATIVE_GTK` (the `GtkWindow`; its `WebKitWebView`; `xid`, the X11 window id, under X11; `surface`, the `wl_surface`, under Wayland, where a window not shown yet is realized first). The first two are `std.window`'s numbers for its `Native`. A destroyed window's handle is all null, kind 0; use the objects on the UI thread |
 | Geometry | `position() : (int, int)` (the outer frame's top-left), `size() : (int, int)` (the content's), `setPosition`, `setSize`, `setMinSize`, `geometry() : Geometry { x, y, width, height, maximized }` (where the window is when not maximized, to save), `setGeometry(g)` |
 | Threads | `Proxy.post(data)` delivers `User(data)` on the UI thread, in order, from any thread or task; `Proxy.quit()` |
 
@@ -374,7 +375,7 @@ fn main() {
         match e {
             Message(w, text) => {
                 if text == "open" {
-                    let files = dialog.openFile({ filters: [{ name: "Notes", extensions: ["md", "txt"] }], multiple: true }).or([]);
+                    let files = dialog.openFile({ filters: [{ name: "Notes", extensions: ["md", "txt"] }], multiple: true, parent: w }).or([]);
                     w.eval("opened({json.encode(files)})");
                 } else if text.startsWith("link:") {
                     opener.openUrl(text.sub(5, text.len())).or({});
@@ -398,11 +399,10 @@ settings folder, as Tauri's `app_config_dir` names it:
 Support/<appId>` on macOS; it is not created. `validAppId(id)` is what the
 services accept as an app id: 1 to 128 ASCII letters, digits, `.`, `-`
 and `_`, not starting with `.` or `-` (a bundle identifier).
-`exePath()` is the running executable (`/proc/self/exe`,
-`_NSGetExecutablePath`, `GetModuleFileNameW`), `currentDir()` the working
-folder, `tauriOs()` and `tauriArch()` the names Tauri's updater uses
+`tauriOs()` and `tauriArch()` are the names Tauri's updater uses
 (`linux`, `windows`, `darwin`; `x86_64`, `aarch64`), `findProgram(name)`
-a program's path from `PATH`.
+a program's path from `PATH`. The program's executable and working
+folder are `std.os`'s `exePath()` and `currentDir()`.
 
 **Dialogs** (`std.desktop.dialog`). `openFile(Options)` returns the
 chosen paths (none when cancelled), `openFolder` a folder (several with
@@ -410,12 +410,20 @@ chosen paths (none when cancelled), `openFolder` a folder (several with
 null; the save dialog asks before replacing a file. `Options` has a
 `title`, the `directory` to start in, the `fileName` a save dialog
 suggests, `filters` (`Filter { name, extensions }`, extensions without
-the dot, `"*"` for any file) and `multiple`. `message(title, text,
-level)` shows an OK box; `confirm` OK and Cancel and `ask` Yes and No,
-true for OK or Yes. Every call blocks until the user answers, so it
-belongs on the UI thread (a web view's event handler, or `main` before
-`run()`), where it is modal to the thread's active window; from a task,
-wrap it in `blocking(() => ...)` so a scheduler worker is not held.
+the dot, `"*"` for any file), `multiple` and `parent`, the
+`webview.Window` the dialog belongs to. `message(title, text, level,
+parent)` shows an OK box; `confirm` OK and Cancel and `ask` Yes and No,
+true for OK or Yes (`parent` is optional, last). Every call blocks until
+the user answers, so it belongs on the UI thread (a web view's event
+handler, or `main` before `run()`), where it is modal to its parent, or
+with none to the thread's active window; from a task, wrap it in
+`blocking(() => ...)` so a scheduler worker is not held. The parent is
+the window's `nativeHandle()`: the dialog's owner HWND on Windows, a
+sheet on its `NSWindow` on macOS (`beginSheetModalForWindow:` waited
+for in a modal session), and on Linux the portal's `parent_window`
+(`x11:<id>`, `portalParent`), zenity's and kdialog's `--attach`, and the
+GTK dialog's transient parent; on Wayland only GTK's dialogs get one (the
+portal would need the surface exported through xdg-foreign).
 On Windows the dialogs are `IFileOpenDialog` and `IFileSaveDialog`
 (`FOS_PICKFOLDERS` for folders, `FOS_OVERWRITEPROMPT` for saving), with
 the thread joined to a single-threaded COM apartment for the call, and
@@ -433,7 +441,8 @@ a `GtkMessageDialog`, and are printed to stderr when none is there
 (`confirm` and `ask` then answer false). `BISMUTH_DIALOG=portal`,
 `zenity`, `kdialog` or `gtk` starts the search at that one. The portal's
 filters (`portalFilters`, `a(sa(us))`), its options and the helpers'
-command lines (`zenityArgs`, `kdialogArgs`) are plain functions, checked
+command lines (`zenityArgs`, `kdialogArgs`, `zenityMessage`,
+`kdialogMessage`) are plain functions, checked
 by `tests/run/desktop_dialog.bi`. Errors are `DialogError.Unavailable(why)`
 (nothing can show a dialog here) and `Failed(why)`.
 
@@ -1434,8 +1443,11 @@ without one is `null`), `priv` fields take their defaults, members the
 struct has no field for are skipped, and a missing field without a
 default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
-`Shared<T>`, pointers and maps with non-`str` keys have no JSON form
-and are compile errors.
+Types declared in std take the same rules (a `webview.Geometry` is an
+object of its fields), except that a std struct with a `priv` field is a
+handle (`Shared<T>`, `Chan<T>`, `StrBuf`, a `webview.Window`), not data.
+Such handles, pointers and maps with non-`str` keys have no JSON form and
+are compile errors.
 
 **Attributes.** `@serde(...)` on a struct, field, enum or variant shapes
 the JSON as serde's attributes do in Rust:
@@ -2536,7 +2548,7 @@ loop {
 | Item | What |
 |---|---|
 | Endpoints | `connect(addr, cfg)` (an endpoint of its own), `endpoint(":0")` then `Endpoint.connect` (many connections on one socket), `listen(addr, ServerConfig)`; `ClientConfig { tls, transport, socket }` (`tls` is a `tls.Options`: verification, `alpn` (required), client certificates), `ServerConfig { tls, transport, retry, maxConnections, socket }` (`tls` is a `tls.ServerConfig` whose `alpn` names the protocols); `SocketOptions { recvBuffer, sendBuffer }` (the UDP socket's SO_RCVBUF and SO_SNDBUF in bytes, 4 MiB each by default, 0 for the system's; for `listen`, `connect`'s own endpoint and `endpoint(addr, socket)`; the system may grant less, which is not an error), `Endpoint.recvBufferSize()` `sendBufferSize()` (what it granted) |
-| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` (a full send queue drops its oldest) `sendDatagramWait(data, timeout)` (waits for room instead) `sendDatagramParts(head, body)` (two slices as one datagram, copied once) `recvDatagram` `maxDatagramSize` `datagramSendBufferSpace` `datagramBytesQueued`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `bytesInFlight`, `pacingRate`, `mtu`, packets sent, received and lost, `keyUpdates`, `datagramsDropped`, `retried`), `keyUpdate()`, `withController(fn(Shared<Controller>))` (the congestion controller, under the connection's lock; changes to its window or rate apply at once), `readController<T>(fn(view T)) : bool` (reads it as a `T`, false when it is not one; nothing else happens, as quinn's `congestion_state()`) |
+| `Connection` | `openStream` `openUniStream` (waiting while the peer's stream limit is reached), `acceptStream` `acceptUniStream`, `sendDatagram` (a full send queue drops its oldest) `sendDatagramWait(data, timeout)` (waits for room instead) `sendDatagramParts(head, body)` (two slices as one datagram, copied once) `recvDatagram` `maxDatagramSize` `datagramSendBufferSpace` `datagramBytesQueued`, `close(code, reason)`, `closed(timeout)` (why it ended; a timeout is the error), `remoteAddr` `alpn` `info` (cipher suite, peer certificates) `stats` (`rtt`, `cwnd`, `bytesInFlight`, `pacingRate`, `mtu`, packets sent, received and lost, `sentPastWindow` (packets that took bytes in flight past the window, probe timeout probes aside: always 0), `keyUpdates`, `datagramsDropped`, `retried`), `keyUpdate()`, `withController(fn(Shared<Controller>))` (the congestion controller, under the connection's lock; changes to its window or rate apply at once), `readController<T>(fn(view T)) : bool` (reads it as a `T`, false when it is not one; nothing else happens, as quinn's `congestion_state()`) |
 | `Stream` | `read(buf, max)` (0 at the end), `readAll` `readExact` `readText`, `write` `writeAll` `writeText` (waiting while the stream's send buffer is full), `finish` (FIN), `flush` (wait until the peer acknowledged everything), `reset(code)` (RESET_STREAM), `stopSending(code)` (STOP_SENDING), `setReadTimeout` `setWriteTimeout`, `id`, `isUni` |
 | `Options` | `idleTimeout` (30 s; the smaller of both sides' applies), `keepAlive` (PING after this long without sending), `handshakeTimeout`, `maxStreamsBidi` and `maxStreamsUni` (100 each: open at once, raised as streams close), `streamWindow` (1 MiB) and `connectionWindow` (8 MiB) of flow control, `sendBuffer` per stream, `maxDatagramSize` (0 turns DATAGRAM frames off), `datagramQueue` (received datagrams kept unread), `datagramSendBuffer` (bytes of datagrams queued to send, 1 MiB, as quinn's), `mtuDiscovery`, `initialRtt` (333 ms: the RTT assumed before the first sample), `congestion` (a `fn(time.Instant now, int mtu) : Shared<Controller>` making each connection's controller; `newReno` by default) |
 | Congestion control | `Controller`, a struct to extend as quinn's `Controller` trait is implemented: `onSent(now, bytes, pn)`, `onAck(now, sent, bytes, inFlight, appLimited, rtt)` per packet acknowledged (oldest first within an ACK frame), `onEndAcks(now, inFlight, appLimited, largestAcked)` per ACK frame, `onLost(now, sent, bytes, pn)` per packet lost, `onCongestionEvent(now, sent, persistent, lostBytes)` per round of loss detection, `onMtuUpdate(mtu)`, `window()` (bytes in flight allowed) and `pacingRate()` (bytes per second; 0 paces 5/4 of the window per RTT); times are `time.Instant`s, `rtt` an `Rtt` (`smoothed` `latest` `min` `variance` `sampled`; before the first sample `smoothed`, `latest` and `min` are `initialRtt`, as quinn's). `Options.congestion` makes one per connection; `NewReno` is the default, made by `newReno(now, mtu)` |
@@ -2890,11 +2902,13 @@ as RFC 5952 text), opaque hosts of non-special URLs, or the empty host of
 `file:///`; `hostKind()` says which. A domain with non-ASCII characters
 goes through UTS #46 (the IDNA mapping table of Unicode 17.0.0, in
 `idna_table.bi`: case folding, compatibility forms, ignored and
-disallowed code points) and Punycode into `xn--` labels;
+disallowed code points), NFC (with `std.text.unicode`, so `"cafe\u{301}"`
+and `"caf\u{e9}"` are both `xn--caf-dma`; a domain with nothing past
+U+02FF is not touched) and Punycode into `xn--` labels; an `xn--` label
+beside non-ASCII ones must decode to valid code points in NFC.
 `domainToAscii` and `domainToUnicode` do that on their own, and
-`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the NFC
-normalization of the mapped domain (input already in NFC, which is
-nearly all of it, is unaffected) and the bidi rule of RFC 5893.
+`punycodeEncode`/`punycodeDecode` are RFC 3492. Not done: the bidi rule
+of RFC 5893.
 
 The setters (`setProtocol`, `setHost`, `setPort`, `setPathname`,
 `setSearch`, `setHash`, ...) run the parser from the state for their
@@ -2912,7 +2926,7 @@ and `percentEncode(s, set)` encodes with any of the standard's sets
 
 The tests run every case of the web-platform-tests `urltestdata.json`
 (904) and `setters_tests.json` (284), and the `toascii.json` cases that
-need neither NFC nor the bidi rule (77 of 87). `std.net.http` keeps its
+don't need the bidi rule (85 of 87). `std.net.http` keeps its
 own small `Url` for requests.
 
 ## Processes

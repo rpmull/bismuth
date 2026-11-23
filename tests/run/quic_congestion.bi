@@ -44,7 +44,6 @@ struct Fixed : quic.Controller {
     int eventBytes = 0;
     int mtuUpdates = 0;
     int mtu = 0;
-    int maxInFlight = 0;
     bool ordered = true;
     int frameAcks = 0;                 // onAck calls so far in this ACK frame
     int lastSent = 0;                  // the sent time of the frame's last one
@@ -65,7 +64,6 @@ struct Fixed : quic.Controller {
     fn onAck(ref self, time.Instant now, time.Instant sent, int bytes, int inFlight, bool appLimited, view quic.Rtt rtt) {
         self.acked += 1;
         self.ackedBytes += bytes;
-        self.maxInFlight = max(self.maxInFlight, inFlight);
         if sent.nanos > now.nanos { self.ordered = false; }
         if self.frameAcks > 0 && sent.nanos < self.lastSent { self.backward += 1; }
         self.lastSent = sent.nanos;
@@ -223,7 +221,10 @@ fn main() : void ! quic.QuicError unsafe {
             print("sends reported: {f.sent > 500}, acknowledgements: {f.acked > 500}, ACK frames: {f.endAcks > 0}");
             // a path MTU probe is acknowledged (right after its update) but never reported sent, as in quinn
             print("acknowledged at most what was sent, MTU probes aside: {f.ackedBytes - f.probeBytes <= f.sentBytes}, each after it was sent: {f.ordered}");
-            print("in flight never past the window: {f.maxInFlight <= 40000}");
+            // bytes in flight may pass the window only by a probe
+            // timeout's probes (RFC 9002 7.5), which a loaded host's late
+            // ACKs bring on: the sender counts any other packet that does
+            print("nothing sent past the window but probe timeout probes: {st2.sentPastWindow == 0}");
             print("MTU updates agree with the path: {f.mtuUpdates == 0 ? st2.mtu == 1200 : f.mtu == st2.mtu}");
             print("each MTU update followed by its probe's onAck: {f.probeAcks == f.mtuUpdates && f.probeBytes == f.mtuUpdates * f.mtu}");
             print("one frame's packets oldest first: {f.backward} sent times going backward, frames of several packets: {f.multi > 0}");

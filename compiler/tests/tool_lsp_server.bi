@@ -10,7 +10,9 @@ import mlsp.server;
 import mlsp.pos;
 import mlsp.rpc;
 import stdpack;
+import stddirs;
 import std.encoding.json;
+import std.io.fs;
 import std.os;
 
 fn register(ref t.Suite s) {
@@ -22,6 +24,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestPositionsUTF16");
     ref s.add("TestCodeActions");
     ref s.add("TestTypeHoverLinks");
+    ref s.add("TestStdFilesEmbedded");
 }
 
 fn run(str name, ref t.T tt) : bool {
@@ -33,6 +36,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestPositionsUTF16" { TestPositionsUTF16(ref tt); return true; }
     if name == "TestCodeActions" { TestCodeActions(ref tt); return true; }
     if name == "TestTypeHoverLinks" { TestTypeHoverLinks(ref tt); return true; }
+    if name == "TestStdFilesEmbedded" { TestStdFilesEmbedded(ref tt); return true; }
     false
 }
 
@@ -619,4 +623,33 @@ fn TestTypeHoverLinks(ref t.T tt) {
         ref tt.errorf("type definition of u: {td.toJson()}");
     }
     c.cleanup();
+}
+
+// The std files the server walks in a std checkout (Options.stdSrc) are the
+// ones genstd.bi embeds in bic (stdpack, written from this checkout's std),
+// and every top-level std folder is one stddirs.bi lists for both.
+fn TestStdFilesEmbedded(ref t.T tt) {
+    for n in fs.listDir("../std").or(List<str>()) {
+        if n.startsWith(".") || !toolutil.isDir("../std/{n}") { continue; }
+        if !stddirs.embedded(n) { ref tt.errorf("std/{n} is not in stddirs.bi, so bic doesn't embed it"); }
+    }
+    let walked = server.stdFiles("../std");
+    if walked.len() == 0 {
+        ref tt.errorf("no std files walked in ../std");
+        return;
+    }
+    var embedded = Map<str, bool>();
+    var k = 0;
+    while k < stdpack.count() {
+        ref embedded.set("std/{stdpack.path(k)}", true);
+        k += 1;
+    }
+    var seen = Map<str, bool>();
+    for f in walked {
+        ref seen.set(f, true);
+        if !embedded.has(f) { ref tt.errorf("the server walks {f}, which bic doesn't embed"); }
+    }
+    for f in embedded.keys() {
+        if !seen.has(f) { ref tt.errorf("bic embeds {f}, which the server doesn't walk"); }
+    }
 }

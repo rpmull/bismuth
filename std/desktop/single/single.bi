@@ -51,7 +51,7 @@ enum SingleError {
 // os.args() gives them (the program first), and its working folder.
 struct Message {
     List<str> args;
-    str cwd;
+    @serde(default) str cwd;    // a frame without one reads as ""
 }
 
 struct Options {
@@ -105,7 +105,7 @@ fn decode(view str data) : Message? {
 // primary to answer); call it at the start of main.
 fn acquire(str appId, Options o = {}) : Instance ! SingleError {
     if !desktop.validAppId(appId) { return SingleError.BadAppId(appId); }
-    let m = Message { args: o.args ?? os.args(), cwd: desktop.currentDir() };
+    let m = Message { args: o.args ?? os.args(), cwd: os.currentDir().or("") };
     let ch = Chan<Message>.new(64);
     match sysAcquire(appId, ch) {
         Ok(st) => {
@@ -122,29 +122,10 @@ fn acquire(str appId, Options o = {}) : Instance ! SingleError {
 const MAGIC = "BSI1";
 const MAX_FRAME = 1048576;      // 1 MiB of arguments
 
-fn messageJson(view Message m) : str {
-    var args = List<json.Value>();
-    for a in m.args { ref args.push(json.Value.Str(a)); }
-    var o = json.object();
-    ref o.set("args", json.Value.Array(args));
-    ref o.set("cwd", json.Value.Str(m.cwd));
-    json.stringify(o)
-}
+fn messageJson(view Message m) : str { json.encode(m) }
 
 // parseMessage reads a frame's JSON, or null when it is not a Message.
-fn parseMessage(view str text) : Message? {
-    let v = json.parse(text).or(json.Value.Null);
-    if !v.isObject() { return null; }
-    let a = v.get("args");
-    if a == null { return null; }
-    var args = List<str>();
-    for x in a.items() {
-        let s = x.str();
-        if s == null { return null; }
-        ref args.push(s);
-    }
-    Message { args: args, cwd: v.get("cwd")?.str() ?? "" }
-}
+fn parseMessage(view str text) : Message? { json.decode<Message>(text).ok() }
 
 // frame is m as sent: the magic, the length and the JSON.
 fn frame(view Message m) : List<u8> {
