@@ -647,6 +647,29 @@ fn methodCall(ref checker.Checker c, int call, int m, int recv, int want) : int 
                 }
             }
         }
+        // a field holding a function, through a Shared<T> handle: h.cb(x)
+        // calls it as (h.cb)(x) does
+        if cvirt.stdHandle(ref c, recv) == "Shared" {
+            let inner = c.out1;
+            if inner >= 0 && c.ty.kind[inner] == types.T_STRUCT {
+                ref c.resolveStruct(inner);
+                let f = c.ty.field(inner, name);
+                if f >= 0 && selfCands(ref c, inner, name).fd.len() == 0 {
+                    let fk = c.ty.kind[c.ty.fType[f]];
+                    if fk == types.T_FUNC || fk == types.T_CFN || fk == types.T_NULLABLE {
+                        let ft = cexpr.check(ref c, m, -1);
+                        if ft >= 0 && (c.ty.kind[ft] == types.T_FUNC || c.ty.kind[ft] == types.T_CFN) {
+                            return closureCall(ref c, call, m);
+                        }
+                        if ft >= 0 && c.ty.kind[ft] == types.T_NULLABLE {
+                            ref c.errf(m, "{name} is {c.typeStr(ft)}, which may be null: check {name} != null before calling it");
+                            checkArgsLoose(ref c, call);
+                            return types.K_VOID;
+                        }
+                    }
+                }
+            }
+        }
         // universal builtins
         let bt = builtinMethod(ref c, call, m, recv, want);
         if c.outOk { return bt; }

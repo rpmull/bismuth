@@ -328,9 +328,18 @@ impl<T> Slice<T> {
         null
     }
 
+    // sum starts from the first element, so a ranged type without 0
+    // (type Lvl = u8 in 1..=10) sums as long as the total fits it
     fn sum(view self) : T {
-        var acc = T(0);
-        for x in self { acc += x; }
+        // 0 of T: a run-time conversion, which panics for a ranged type
+        // without 0 (the sum of no elements does not fit it)
+        if self.count == 0 { let int none = self.count; return T(none); }
+        var acc = self[0];
+        var i = 1;
+        while i < self.count {
+            acc += self[i];
+            i += 1;
+        }
         acc
     }
 
