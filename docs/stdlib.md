@@ -997,7 +997,23 @@ written back verbatim. Any type can do the same by declaring
 `fn deserialize<R>(ref R r, ref T out) : bool`, which `encode` and
 `decode` then call instead of generated code (with any writer or reader,
 so the same methods serve `std.encoding.yaml`). `toValue(x)` and
-`fromValue<T>(v)` convert between typed values and `Value`.
+`fromValue<T>(v)` convert between typed values and `Value`. A `Value`
+that doesn't fit `T` gives a `JsonError.Mismatch` worded as Rust's
+`serde_json::from_value` words it, so an API ported from Rust answers its
+clients with the same text: ``missing field `name` ``, ``duplicate field
+`name` ``, ``unknown field `x` ``, ``unknown variant `Green` ``,
+``invalid type: string "3", expected i64`` (the value as serde shows it:
+`null`, ``boolean `true` ``, ``integer `5` ``, ``floating point `1.5` ``,
+a quoted string, `sequence` or `map`; what was expected as `a string`,
+`a boolean`, `i64`, `u8` and the other integer types by their range,
+`f64`, `u64`, `a character`, `a sequence`, `a map`, or `string or map`
+for an enum), ``invalid value: integer `300`, expected u8``, `invalid
+length 1, expected a tuple of size 2`. Its line and column are 0, as a
+`Value` has no text to point into, and `message()` is the text alone.
+Where serde names the struct (`expected struct User`) or lists the fields
+or variants it knows (`, expected one of ...`), this says `a map`, and
+stops after the name. `decode` keeps its own wording, with the position
+in the text.
 
 **Value.** Besides lookups and building, `v.equals(w)` compares as JSON
 means it (numbers by value, `1 == 1.0`; objects whatever their order),
