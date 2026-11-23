@@ -79,13 +79,22 @@ fn dsePass(view opt.Ctx c, ref ir.Func f) : bool {
     changed
 }
 
+// the largest store whose bytes storeIsDead tracks one by one, to find
+// it overwritten by several smaller stores (a zeroed temporary whose
+// fields are all set next)
+const DSE_PIECEWISE_MAX = 256;
+
 // storeIsDead scans forward from s along the unique path for an
-// overwriting store before any possible read.
+// overwriting store before any possible read, or for stores that between
+// them overwrite every byte of it.
 fn storeIsDead(view opt.Ctx c, view ir.Func f, view alias.Info ai, int s, view alias.Loc l) : bool {
     var b = f.vBlock[s];
     var i = f.index(s) + 1;
     var visited = util.bools(f.numBlocks(), false);
     var steps = 0;
+    let piecewise = l.known && l.size > 1 && l.size <= DSE_PIECEWISE_MAX;
+    var covered = util.bools(piecewise ? l.size : 0, false);
+    var left = l.size;
     while steps < 1000 {
         while i < f.bValues[b].len() {
             steps += 1;
@@ -95,7 +104,21 @@ fn storeIsDead(view opt.Ctx c, view ir.Func f, view alias.Info ai, int s, view a
             if alias.reads(ai, c, f, w, l) { return false; }
             let wl = alias.writeLoc(f, w);
             let op = f.vOp[w];
-            if wl.base >= 0 && alias.mustCover(f, wl, l) && op != ir.OP_ATOMICADD && op != ir.OP_ATOMICCAS && op != ir.OP_ATOMICXCHG { return true; }
+            if wl.base < 0 || op == ir.OP_ATOMICADD || op == ir.OP_ATOMICCAS || op == ir.OP_ATOMICXCHG { continue; }
+            if alias.mustCover(f, wl, l) { return true; }
+            if piecewise && wl.known && wl.size > 0 && alias.sameBase(f, wl.base, l.base) {
+                let lo = max(wl.off, l.off) - l.off;
+                let hi = min(wl.off + wl.size, l.off + l.size) - l.off;
+                var j = lo;
+                while j < hi {
+                    if !covered[j] {
+                        covered[j] = true;
+                        left -= 1;
+                    }
+                    j += 1;
+                }
+                if left == 0 { return true; }
+            }
         }
         let k = f.bKind[b];
         if k == ir.BLOCK_RET || k == ir.BLOCK_UNREACHABLE { return f.vOp[l.base] == ir.OP_ALLOCA; }
