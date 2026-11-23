@@ -2057,7 +2057,7 @@ fn isCoreIntrinsic(view str name) : bool {
 // simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
 // the index of its kind (ir.VOP_*: lcall.simdOp).
 fn simdVopNames() : List<str> {
-    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin"]
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32"]
 }
 
 // simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
@@ -2155,7 +2155,8 @@ fn simdLanes(ref checker.Checker c, int t) : int {
 //   core.simdAdd8/Add16/Sub8/Sub16/AddSatU8/SubSatU8/AddSatS16/SubSatS16/
 //     Mul16/MulHiS16/Mul32/Madd16/SadU8/MinU8/MaxU8/MinS16/MaxS16/MinS32/
 //     MaxS32/MinU32/MaxU32/Eq8/Eq16/Eq32/GtU8/GtS16/GtS32/GtU32/PackS32/
-//     PackU16/ZipLo8/ZipHi8/ZipLo16/ZipHi16(T a, T b) : T
+//     PackU16/ZipLo8/ZipHi8/ZipLo16/ZipHi16/Shuffle8/SignS16/SignS32/
+//     Hadd16/Hadd32(T a, T b) : T
 //   core.simdAbs16/Abs32(T a) : T
 //   core.simdShl16/Shr16/Sra16(T a, int n) : T   every 16-bit lane (mod 16)
 //   core.simdGetLo/GetHi<U>(T a) : U          a 128-bit half of eight lanes

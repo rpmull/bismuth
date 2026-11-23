@@ -2537,8 +2537,8 @@ fn genBits(ref FB fb, view ir.Func f, int v) {
 // vopSse is the SSE2 instruction that is VOp kind k on an I32X4 (d = a op
 // b), or 0 if it takes more than one.
 fn vopSse(int k) : int {
-    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16];
-    let ops = [insts.PADDB, insts.PADDW, insts.PSUBB, insts.PSUBW, insts.PADDUSB, insts.PSUBUSB, insts.PADDSW, insts.PSUBSW, insts.PMULLW, insts.PMULHW, insts.PMADDWD, insts.PSADBW, insts.PMINUB, insts.PMAXUB, insts.PMINSW, insts.PMAXSW, insts.PCMPEQB, insts.PCMPEQW, insts.PCMPEQD, insts.PCMPGTW, insts.PCMPGTD, insts.PACKSSDW, insts.PACKUSWB, insts.PUNPCKLBW, insts.PUNPCKHBW, insts.PUNPCKLWD, insts.PUNPCKHWD];
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8];
+    let ops = [insts.PADDB, insts.PADDW, insts.PSUBB, insts.PSUBW, insts.PADDUSB, insts.PSUBUSB, insts.PADDSW, insts.PSUBSW, insts.PMULLW, insts.PMULHW, insts.PMADDWD, insts.PSADBW, insts.PMINUB, insts.PMAXUB, insts.PMINSW, insts.PMAXSW, insts.PCMPEQB, insts.PCMPEQW, insts.PCMPEQD, insts.PCMPGTW, insts.PCMPGTD, insts.PACKSSDW, insts.PACKUSWB, insts.PUNPCKLBW, insts.PUNPCKHBW, insts.PUNPCKLWD, insts.PUNPCKHWD, insts.PSHUFB];
     for i, x in ks {
         if x == k { return ops[i]; }
     }
@@ -2548,8 +2548,8 @@ fn vopSse(int k) : int {
 // vopVex is the AVX2 instruction that is VOp kind k on an I32X8 (d = a op
 // b), or 0 if it takes more than one.
 fn vopVex(int k) : int {
-    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MUL32, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16];
-    let ops = [insts.VPADDB, insts.VPADDW, insts.VPSUBB, insts.VPSUBW, insts.VPADDUSB, insts.VPSUBUSB, insts.VPADDSW, insts.VPSUBSW, insts.VPMULLW, insts.VPMULHW, insts.VPMULLD, insts.VPMADDWD, insts.VPSADBW, insts.VPMINUB, insts.VPMAXUB, insts.VPMINSW, insts.VPMAXSW, insts.VPMINSD, insts.VPMAXSD, insts.VPMINUD, insts.VPMAXUD, insts.VPCMPEQB, insts.VPCMPEQW, insts.VPCMPEQD, insts.VPCMPGTW, insts.VPCMPGTD, insts.VPACKSSDW, insts.VPACKUSWB, insts.VPUNPCKLBW, insts.VPUNPCKHBW, insts.VPUNPCKLWD, insts.VPUNPCKHWD];
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MUL32, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8, ir.VOP_SIGNS16, ir.VOP_SIGNS32, ir.VOP_HADD16, ir.VOP_HADD32];
+    let ops = [insts.VPADDB, insts.VPADDW, insts.VPSUBB, insts.VPSUBW, insts.VPADDUSB, insts.VPSUBUSB, insts.VPADDSW, insts.VPSUBSW, insts.VPMULLW, insts.VPMULHW, insts.VPMULLD, insts.VPMADDWD, insts.VPSADBW, insts.VPMINUB, insts.VPMAXUB, insts.VPMINSW, insts.VPMAXSW, insts.VPMINSD, insts.VPMAXSD, insts.VPMINUD, insts.VPMAXUD, insts.VPCMPEQB, insts.VPCMPEQW, insts.VPCMPEQD, insts.VPCMPGTW, insts.VPCMPGTD, insts.VPACKSSDW, insts.VPACKUSWB, insts.VPUNPCKLBW, insts.VPUNPCKHBW, insts.VPUNPCKLWD, insts.VPUNPCKHWD, insts.VPSHUFB, insts.VPSIGNW, insts.VPSIGND, insts.VPHADDW, insts.VPHADDD];
     for i, x in ks {
         if x == k { return ops[i]; }
     }
@@ -2562,7 +2562,13 @@ fn vopVex(int k) : int {
 // pcmpgt; pmulld (SSE4.1) is two pmuludq of the even and the odd lanes
 // joined; pminsd, pmaxsd, pminud and pmaxud (SSE4.1) are a pcmpgtd mask
 // and a blend; pabsw (SSSE3) is pmaxsw(x, 0 - x) and pabsd (SSSE3) (x ^
-// m) - m for the sign mask m. I32X8 ones are AVX2 (genVop8).
+// m) - m for the sign mask m; psignw and psignd (SSSE3) are that negation
+// by b's sign mask with b's zero lanes cleared (pcmpeq, pandn); phaddd
+// (SSSE3) is two shufps (the even and the odd lanes of a and b) and a
+// paddd, phaddw (SSSE3) each dword's two words added (psrld, paddw),
+// sign-extended (pslld, psrad) and packed (packssdw, exact). The one
+// exception is pshufb (SSSE3, no SSE2 equivalent): std's u8x16.shuffle
+// asks CPUID before it reaches it. I32X8 ones are AVX2 (genVop8).
 fn genVop(ref FB fb, view ir.Func f, int v) {
     let k = f.vAuxInt[v];
     let x = f.vArgs[v][0];
@@ -2613,6 +2619,55 @@ fn genVop(ref FB fb, view ir.Func f, int v) {
     if sop != 0 {
         copy(ref fb, d, ra);
         emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    if k == ir.VOP_SIGNS16 || k == ir.VOP_SIGNS32 {
+        let w16 = k == ir.VOP_SIGNS16;
+        // m: all ones where b < 0; z: all ones where b == 0
+        let m = ref fb.mf.newWide();
+        copy(ref fb, m, rb);
+        emit(ref fb, sseImmIns(mir.M_SSEI, if w16 { insts.PSRAW_I } else { insts.PSRAD_I }, mir.regOp(m), mir.regOp(m), if w16 { 15 } else { 31 }));
+        let z = ref fb.mf.newWide();
+        emit(ref fb, mir.mk1(mir.M_ZERO, 8, mir.regOp(z)));
+        emit(ref fb, sseIns(if w16 { insts.PCMPEQW } else { insts.PCMPEQD }, mir.regOp(z), mir.regOp(rb)));
+        // (a ^ m) - m negates where m is set; pandn clears where z is
+        let x1 = ref fb.mf.newWide();
+        copy(ref fb, x1, ra);
+        emit(ref fb, sseIns(insts.PXOR, mir.regOp(x1), mir.regOp(m)));
+        emit(ref fb, sseIns(if w16 { insts.PSUBW } else { insts.PSUBD }, mir.regOp(x1), mir.regOp(m)));
+        emit(ref fb, sseIns(insts.PANDN, mir.regOp(z), mir.regOp(x1)));
+        copy(ref fb, d, z);
+        return;
+    }
+    if k == ir.VOP_HADD32 {
+        // (a0 a2 b0 b2) + (a1 a3 b1 b3)
+        let ev = ref fb.mf.newWide();
+        copy(ref fb, ev, ra);
+        emit(ref fb, sseImmIns(mir.M_SSEI, insts.SHUFPS, mir.regOp(ev), mir.regOp(rb), 136));
+        let od = ref fb.mf.newWide();
+        copy(ref fb, od, ra);
+        emit(ref fb, sseImmIns(mir.M_SSEI, insts.SHUFPS, mir.regOp(od), mir.regOp(rb), 221));
+        emit(ref fb, sseIns(insts.PADDD, mir.regOp(ev), mir.regOp(od)));
+        copy(ref fb, d, ev);
+        return;
+    }
+    if k == ir.VOP_HADD16 {
+        // each dword's two words summed in its low word, sign-extended to
+        // the dword, then a's and b's packed (in range: no saturation)
+        var hs = List<int>();
+        for src in [ra, rb] {
+            let s = ref fb.mf.newWide();
+            copy(ref fb, s, src);
+            let t = ref fb.mf.newWide();
+            copy(ref fb, t, src);
+            emit(ref fb, sseImmIns(mir.M_SSEI, insts.PSRLD_I, mir.regOp(t), mir.regOp(t), 16));
+            emit(ref fb, sseIns(insts.PADDW, mir.regOp(s), mir.regOp(t)));
+            emit(ref fb, sseImmIns(mir.M_SSEI, insts.PSLLD_I, mir.regOp(s), mir.regOp(s), 16));
+            emit(ref fb, sseImmIns(mir.M_SSEI, insts.PSRAD_I, mir.regOp(s), mir.regOp(s), 16));
+            ref hs.push(s);
+        }
+        emit(ref fb, sseIns(insts.PACKSSDW, mir.regOp(hs[0]), mir.regOp(hs[1])));
+        copy(ref fb, d, hs[0]);
         return;
     }
     if k == ir.VOP_MUL32 {

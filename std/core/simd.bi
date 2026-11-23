@@ -6,6 +6,15 @@
 // and signedness (as* reinterprets one as another), u32x8, u8x32, i16x16
 // and i32x8 their 32-byte AVX2 forms.
 //
+// The 16-byte types need no CPU check: x86-64's baseline has SSE2, and
+// their operations that would need SSSE3 or SSE4.1 are SSE2 sequences,
+// all but u8x16.shuffle (pshufb), which runs only where u8x16.ssse3()
+// says so. core.simdNative() is true where they are SIMD instructions
+// (x86-64) and false where they are scalars (arm64), a compile-time
+// constant, for code that keeps a scalar version for the latter. The
+// 32-byte types need native() (AVX2), which asks CPUID once per process
+// (simdFeatures).
+//
 //   var a = u32x4.load(p);                  // 16 bytes at p, any alignment
 //   a = (a + b).xor(c).rotl(7);
 //   a.store(q);
@@ -46,8 +55,10 @@ impl u32x4 {
     fn lo64(self, u32x4 b) : u32x4 { core.simdLo64(self, b) }
     fn hi64(self, u32x4 b) : u32x4 { core.simdHi64(self, b) }
 
-    // * keeps the low 32 bits of each product.
+    // * keeps the low 32 bits of each product; hadd adds adjacent lanes:
+    // (a0+a1, a2+a3, b0+b1, b2+b3), wrapping (phaddd).
     fn opMul(self, u32x4 o) : u32x4 { core.simdMul32(self, o) }
+    fn hadd(self, u32x4 o) : u32x4 { core.simdHadd32(self, o) }
 
     // eq, gt and lt compare lane by lane (unsigned), giving all ones in the
     // lanes where they hold and zero elsewhere; min and max are lane-wise;
@@ -104,16 +115,9 @@ impl u32x8 {
     fn splat(u32 s) : u32x8 { u32x8 { a: s, b: s, c: s, d: s, e: s, f: s, g: s, h: s } }
 
     // native reports whether the CPU running the program has AVX2 (and
-    // the OS saves its registers): CPUID and XGETBV, asked each call, so
-    // callers keep the answer.
-    fn native() : bool {
-        if !core.simdNative() || core.cpuid(0, 0, 0) < 7 { return false; }
-        // leaf 1 ecx: OSXSAVE (27) and AVX (28); XCR0: the xmm and ymm
-        // state (bits 1 and 2); leaf 7 ebx: AVX2 (5)
-        let c1 = core.cpuid(1, 0, 2);
-        if (c1 >> 27) & 3 != 3 || core.xgetbv(0) & 6 != 6 { return false; }
-        (core.cpuid(7, 0, 1) >> 5) & 1 == 1
-    }
+    // the OS saves its registers): CPUID and XGETBV, asked once per
+    // process (simdFeatures), so a call is a load and a test.
+    fn native() : bool { simdFeatures() & SIMD_AVX2 != 0 }
 
     // load reads 32 bytes at p as eight little-endian u32s; store writes
     // them back.
@@ -156,9 +160,12 @@ impl u32x8 {
     @inline
     fn hi128(self, u32x8 o) : u32x8 { core.simdHi128(self, o) }
 
-    // * keeps the low 32 bits of each product.
+    // * keeps the low 32 bits of each product; hadd adds adjacent lanes
+    // within each 128-bit half (vphaddd).
     @inline
     fn opMul(self, u32x8 o) : u32x8 { core.simdMul32(self, o) }
+    @inline
+    fn hadd(self, u32x8 o) : u32x8 { core.simdHadd32(self, o) }
 
     // eq, gt and lt compare lane by lane (unsigned), giving all ones in the
     // lanes where they hold and zero elsewhere; min and max are lane-wise;
@@ -214,9 +221,39 @@ priv fn simdB4(u8 a, u8 b, u8 c, u8 d) : u32 { u32(a) | (u32(b) << 8) | (u32(c) 
 
 priv fn simdH2(i16 a, i16 b) : u32 { (u32.wrap(a) & 65535) | (u32.wrap(b) << 16) }
 
+// simdFeatures is what CPUID says of the SIMD units (SIMD_SSSE3,
+// SIMD_AVX2), asked once per process: the answer is kept in a static
+// word, with SIMD_KNOWN set so that 0 means not asked yet. Off x86-64
+// (core.simdNative() false) it is SIMD_KNOWN alone.
+const SIMD_SSSE3 = 1;
+const SIMD_AVX2 = 2;
+const SIMD_KNOWN = 4;
+
+priv fn simdFeatures() : int unsafe {
+    let f = core.atomicLoad(core.static<int>("core.simd.features"));
+    if f != 0 { return f; }
+    simdDetect()
+}
+
+@noinline
+priv fn simdDetect() : int unsafe {
+    var f = SIMD_KNOWN;
+    if core.simdNative() && core.cpuid(0, 0, 0) >= 1 {
+        // leaf 1 ecx: SSSE3 (9), OSXSAVE (27) and AVX (28); XCR0: the xmm
+        // and ymm state (bits 1 and 2); leaf 7 ebx: AVX2 (5)
+        let c1 = core.cpuid(1, 0, 2);
+        if (c1 >> 9) & 1 == 1 { f = f | SIMD_SSSE3; }
+        if core.cpuid(0, 0, 0) >= 7 && (c1 >> 27) & 3 == 3 && core.xgetbv(0) & 6 == 6 && (core.cpuid(7, 0, 1) >> 5) & 1 == 1 { f = f | SIMD_AVX2; }
+    }
+    // racing callers store the same answer
+    core.atomicStore(core.static<int>("core.simd.features"), f);
+    f
+}
+
 // u8x16: sixteen u8 lanes in one 128-bit SIMD register, as u32x4 (SSE2
-// on x86-64, no CPU check; scalars on arm64): byte i of the 16 that load
-// and store move is lane i. Arithmetic wraps unless named Sat.
+// on x86-64, no CPU check but for shuffle; scalars on arm64): byte i of
+// the 16 that load and store move is lane i. Arithmetic wraps unless
+// named Sat.
 struct u8x16 {
     priv u32 w0;
     priv u32 w1;
@@ -273,6 +310,14 @@ impl u8x16 {
     // zipHi the high eight.
     fn zipLo(self, u8x16 o) : u8x16 { core.simdZipLo8(self, o) }
     fn zipHi(self, u8x16 o) : u8x16 { core.simdZipHi8(self, o) }
+
+    // shuffle looks bytes up in self as a 16-entry table: lane i is
+    // self[idx[i] & 15], or 0 where idx[i] >= 128 (pshufb). It is SSSE3,
+    // which baseline x86-64 need not have: call it only where ssse3() is
+    // true. ssse3 asks CPUID once per process; it is true off x86-64
+    // (arm64 runs the lookup as scalars).
+    fn shuffle(self, u8x16 idx) : u8x16 { core.simdShuffle8(self, idx) }
+    fn ssse3() : bool { !core.simdNative() || simdFeatures() & SIMD_SSSE3 != 0 }
 
     // widenLo and widenHi zero-extend bytes 0..7 or 8..15 to 16 bits.
     fn widenLo(self) : i16x8 { core.simdCast<i16x8>(core.simdZipLo8(self, u8x16.splat(0))) }
@@ -362,6 +407,12 @@ impl i16x8 {
     fn mulHi(self, i16x8 o) : i16x8 { core.simdMulHiS16(self, o) }
     fn madd(self, i16x8 o) : i32x4 { core.simdCast<i32x4>(core.simdMadd16(self, o)) }
     fn abs(self) : i16x8 { core.simdAbs16(self) }
+
+    // sign is self's lanes negated where o's are negative, 0 where o's are
+    // 0, else as they are (psignw); hadd adds adjacent lanes, self's then
+    // o's: (a0+a1, a2+a3, a4+a5, a6+a7, b0+b1, ...), wrapping (phaddw).
+    fn sign(self, i16x8 o) : i16x8 { core.simdSignS16(self, o) }
+    fn hadd(self, i16x8 o) : i16x8 { core.simdHadd16(self, o) }
 
     // shl, shr (logical) and sra (arithmetic) shift every lane by n bits
     // (n mod 16).
@@ -458,6 +509,12 @@ impl i32x4 {
     // (n mod 32).
     fn opMul(self, i32x4 o) : i32x4 { core.simdMul32(self, o) }
     fn abs(self) : i32x4 { core.simdAbs32(self) }
+
+    // sign is self's lanes negated where o's are negative, 0 where o's are
+    // 0, else as they are (psignd); hadd adds adjacent lanes: (a0+a1,
+    // a2+a3, b0+b1, b2+b3), wrapping (phaddd).
+    fn sign(self, i32x4 o) : i32x4 { core.simdSignS32(self, o) }
+    fn hadd(self, i32x4 o) : i32x4 { core.simdHadd32(self, o) }
     fn shl(self, int n) : i32x4 { core.simdShl(self, n) }
     fn shr(self, int n) : i32x4 { core.simdShr(self, n) }
     fn sra(self, int n) : i32x4 { core.simdSra(self, n) }
@@ -590,6 +647,12 @@ impl u8x32 {
     @inline
     fn zipHi(self, u8x32 o) : u8x32 { core.simdZipHi8(self, o) }
 
+    // shuffle looks bytes up in each 128-bit half of self as a 16-entry
+    // table: lane i is self[16h + (idx[i] & 15)] for i in half h, or 0
+    // where idx[i] >= 128 (vpshufb).
+    @inline
+    fn shuffle(self, u8x32 idx) : u8x32 { core.simdShuffle8(self, idx) }
+
     // eq, gt and lt compare lane by lane (unsigned), giving all ones in the
     // lanes where they hold and zero elsewhere; min and max are lane-wise;
     // blend takes each bit of o where mask has it set, else self's (with
@@ -719,6 +782,12 @@ impl i16x16 {
     fn madd(self, i16x16 o) : i32x8 { core.simdCast<i32x8>(core.simdMadd16(self, o)) }
     @inline
     fn abs(self) : i16x16 { core.simdAbs16(self) }
+
+    // sign and hadd are i16x8's; hadd within each 128-bit half.
+    @inline
+    fn sign(self, i16x16 o) : i16x16 { core.simdSignS16(self, o) }
+    @inline
+    fn hadd(self, i16x16 o) : i16x16 { core.simdHadd16(self, o) }
 
     // shl, shr (logical) and sra (arithmetic) shift every lane by n bits
     // (n mod 16).
@@ -860,6 +929,12 @@ impl i32x8 {
     fn opMul(self, i32x8 o) : i32x8 { core.simdMul32(self, o) }
     @inline
     fn abs(self) : i32x8 { core.simdAbs32(self) }
+
+    // sign and hadd are i32x4's; hadd within each 128-bit half.
+    @inline
+    fn sign(self, i32x8 o) : i32x8 { core.simdSignS32(self, o) }
+    @inline
+    fn hadd(self, i32x8 o) : i32x8 { core.simdHadd32(self, o) }
     @inline
     fn shl(self, int n) : i32x8 { core.simdShl(self, n) }
     @inline

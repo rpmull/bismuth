@@ -398,6 +398,38 @@ fn vopBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c,
         }
         return lanesPut(ref f, ref b, ls, w / 2);
     }
+    if k == ir.VOP_SHUF8 {
+        // byte idx & 15 of a's four words: bits 2 and 3 pick the word,
+        // bits 0 and 1 the byte in it; bit 7 zeroes the lane
+        var ls = List<int>();
+        let z = k32(ref f, 0);
+        for j in 0..16 {
+            let idx = laneGet(ref f, ref b, c, 8, j, false);
+            let b2 = op2(ref f, ref b, ir.OP_AND, idx, k32(ref f, 4));
+            let b3 = op2(ref f, ref b, ir.OP_AND, idx, k32(ref f, 8));
+            let lo = cmpSel(ref f, ref b, ir.PRED_EQ, b2, z, a[0], a[1]);
+            let hi = cmpSel(ref f, ref b, ir.PRED_EQ, b2, z, a[2], a[3]);
+            let word = cmpSel(ref f, ref b, ir.PRED_EQ, b3, z, lo, hi);
+            let sh = op2(ref f, ref b, ir.OP_SHL, op2(ref f, ref b, ir.OP_AND, idx, k32(ref f, 3)), k32(ref f, 3));
+            let byte = op2(ref f, ref b, ir.OP_AND, op2(ref f, ref b, ir.OP_LSHR, word, sh), k32(ref f, 255));
+            let b7 = op2(ref f, ref b, ir.OP_AND, idx, k32(ref f, 128));
+            ref ls.push(cmpSel(ref f, ref b, ir.PRED_EQ, b7, z, byte, z));
+        }
+        return lanesPut(ref f, ref b, ls, 8);
+    }
+    if k == ir.VOP_HADD16 || k == ir.VOP_HADD32 {
+        let w = if k == ir.VOP_HADD16 { 16 } else { 32 };
+        let n = 128 / w;
+        var ls = List<int>();
+        for src in 0..2 {
+            for j in 0..n / 2 {
+                let x = laneGet(ref f, ref b, if src == 0 { a } else { c }, w, 2 * j, false);
+                let y = laneGet(ref f, ref b, if src == 0 { a } else { c }, w, 2 * j + 1, false);
+                ref ls.push(op2(ref f, ref b, ir.OP_ADD, x, y));
+            }
+        }
+        return lanesPut(ref f, ref b, ls, w);
+    }
     if k >= ir.VOP_ZIPLO8 && k <= ir.VOP_ZIPHI16 {
         let w = if k <= ir.VOP_ZIPHI8 { 8 } else { 16 };
         let n = 128 / w;
@@ -412,10 +444,10 @@ fn vopBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c,
     var w = 32;
     if k == ir.VOP_ADD8 || k == ir.VOP_SUB8 || k == ir.VOP_ADDSATU8 || k == ir.VOP_SUBSATU8 || k == ir.VOP_MINU8 || k == ir.VOP_MAXU8 || k == ir.VOP_EQ8 || k == ir.VOP_GTU8 {
         w = 8;
-    } else if k == ir.VOP_ADD16 || k == ir.VOP_SUB16 || k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MUL16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_EQ16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || ir.vopShift(k) {
+    } else if k == ir.VOP_ADD16 || k == ir.VOP_SUB16 || k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MUL16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_EQ16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || k == ir.VOP_SIGNS16 || ir.vopShift(k) {
         w = 16;
     }
-    let signed = k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || k == ir.VOP_SRA16;
+    let signed = k == ir.VOP_ADDSATS16 || k == ir.VOP_SUBSATS16 || k == ir.VOP_MULHIS16 || k == ir.VOP_MINS16 || k == ir.VOP_MAXS16 || k == ir.VOP_GTS16 || k == ir.VOP_ABS16 || k == ir.VOP_SRA16 || k == ir.VOP_SIGNS16;
     let n = 128 / w;
     var ls = List<int>();
     for j in 0..n {
@@ -461,6 +493,10 @@ fn vopBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c,
             r = cmpSel(ref f, ref b, ir.PRED_SGT, x, y, k32(ref f, -1), k32(ref f, 0));
         } else if k == ir.VOP_GTU32 {
             r = cmpSel(ref f, ref b, ir.PRED_UGT, x, y, k32(ref f, -1), k32(ref f, 0));
+        } else if k == ir.VOP_SIGNS16 || k == ir.VOP_SIGNS32 {
+            let z = k32(ref f, 0);
+            let s = cmpSel(ref f, ref b, ir.PRED_SLT, y, z, op2(ref f, ref b, ir.OP_SUB, z, x), x);
+            r = cmpSel(ref f, ref b, ir.PRED_EQ, y, z, z, s);
         } else {
             panic("scalarize: {f.name}: VOp {ir.vopName(k)}");
         }
