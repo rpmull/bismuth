@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Windowed programs: builds examples/window, examples/triangle,
-# examples/sprites and examples/ui for every target, then runs what this
-# host can show.
+# examples/sprites, examples/ui and examples/webview for every target, then
+# runs what this host can show (examples/webview --test where WebView2 or
+# WebKitGTK 4.1 is installed: in the desktop session on Windows, under
+# Xvfb on Linux).
 # Everywhere a backend opens, tests/gpu/gfxdraw.bi draws on a headless
 # device with each of the host's backends (Vulkan; Direct3D 12 and 11 on
 # Windows; Metal on macOS) and its pixels are compared with
@@ -35,7 +37,7 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
 
 for t in linux windows macos; do
-  for ex in window triangle sprites ui; do
+  for ex in window triangle sprites ui webview; do
     if "$bic" build --no-lint --target "$t" -o "$out/$ex-$t" "examples/$ex/main.bi"; then
       ok "examples/$ex builds for $t"
     else
@@ -71,6 +73,25 @@ frames() { # name, command...
     ok "$name: $(tr -d '\r' <"$log" | grep -E '^(backend|adapter|frames)' | tr '\n' ' ')"
   else
     bad "$name"
+    cat "$log"
+  fi
+}
+
+# webviewrun <name> <command...>: examples/webview --test, which serves its
+# page from a task, exchanges messages with it and closes by itself; exit 3
+# means no web view on this host (WebKitGTK or WebView2 not installed)
+webviewrun() {
+  local name=$1
+  shift
+  local log="$out/log"
+  "$@" --test >"$log" 2>&1
+  local rc=$?
+  if [ $rc = 3 ]; then
+    echo "skip  $name: $(tr -d '\r' <"$log" | tail -1)"
+  elif [ $rc = 0 ] && tr -d '\r' <"$log" | grep -q "^webview: ok"; then
+    ok "$name: page served by a task, messages both ways, navigation filter, proxy"
+  else
+    bad "$name (exit $rc)"
     cat "$log"
   fi
 }
@@ -206,6 +227,10 @@ case "$(uname -s)" in
           [ $ex = triangle ] && frames "examples/triangle, $be, 4x MSAA" "${exrun[@]}" --backend $be --samples 4
         done
       done
+      "$bic" build --no-lint -o "$out/webview.exe" examples/webview/main.bi
+      wvrun=("${run[@]:0:${#run[@]}-1}" "$(cygpath -w "$out/webview.exe")")
+      [ "${run[0]}" = "$out/window.exe" ] && wvrun=("$out/webview.exe")
+      webviewrun "examples/webview, WebView2" "${wvrun[@]}"
       # the --app build: GUI subsystem, per-monitor-v2 and UTF-8 manifest,
       # icon; stdout still reaches the log, which is redirected
       frames "examples/window --app (manifest, icon), Direct3D 11" "${run_app[@]}" --backend d3d11
@@ -233,6 +258,12 @@ case "$(uname -s)" in
       frames "examples/triangle, Vulkan under Xvfb (X11), 4x MSAA" env BISMUTH_WINDOW=x11 xvfb-run -a "$out/triangle" --backend vulkan --samples 4
     else
       echo "skip  examples/window under Xvfb: needs xvfb-run and a Vulkan driver (mesa-vulkan-drivers)"
+    fi
+    if command -v xvfb-run >/dev/null && ldconfig -p 2>/dev/null | grep -q 'libwebkit2gtk-4.1.so.0'; then
+      "$bic" build --no-lint -o "$out/webview" examples/webview/main.bi
+      webviewrun "examples/webview, WebKitGTK under Xvfb" xvfb-run -a "$out/webview"
+    else
+      echo "skip  examples/webview under Xvfb: needs xvfb-run and WebKitGTK 4.1 (libwebkit2gtk-4.1-0)"
     fi
     weston=tools/ci/with-weston.sh
     if [ $native = 0 ]; then
