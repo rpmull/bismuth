@@ -489,6 +489,9 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     let bssOff = alignUp(data.len(), maxi(p.bssAlign, 1));
     let dataVirt = bssOff + p.bssSize;
     var tls = cfg.extra.tls;
+    // a TLS directory with callbacks only (std's, or a C object's .CRT$XL*)
+    // still gets a template, as no section is empty
+    if hasTls && tls.len() == 0 { appendZeros(ref tls, 8); }
     var pdata = cfg.extra.pdata;
     let hasPdata = pdata.len() > 0;
 

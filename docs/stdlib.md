@@ -29,7 +29,7 @@ library type.
 | | `MutSlice<T>`: a `Slice<T>` that writes its elements (`s[i] = v`, `for x in ref s`): `len` `sub` (a `MutSlice`) `asSlice` `reverseInPlace` `sortInPlace` `stableSortInPlace`, plus every `Slice` method; converts to `Slice<T>` implicitly |
 | | `Map<K, V>`: `new` `len` `set` `get` `has` `remove` `keys` `values` `slotOf` `clear`; `for k, v in map` |
 | Memory | `Shared<T>` (what `new T { }` makes; fields reached through it; passes as a `view T`; `refCount`, `ptrEq(other)`: the same object, as `==` on two handles of one type), `Weak<T>` (`s.weak()`, `w.get()`, `ptrEq`), `Arena` (`Arena(4.mb)`, `alloc<T>(n)`, `reset`, `free`, `used`, `capacity`), `ArenaSlice<T>` (what `alloc` returns: `len`, indexing, `for`, `live`, `asSlice` and through it every `Slice` method, `asMutSlice`; each access panics with "arena slice used after reset/free" once the arena was reset or freed, except with `--unchecked`) |
-| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
+| Heap | `BismuthAllocator` (`alloc` `allocZeroed` `realloc` `free` `usableSize`, `heapsInUse` `heapsMade`; see [Allocators](#allocators)), `cMalloc` `cCalloc` `cRealloc` `cFree` (the C library's heap, whatever the program's allocator) |
 | Numbers | blanket methods on every integer type: `abs` `min` `max` `clampTo` `sign` `isEven` `isOdd` `pow`, `leadingZeros` `trailingZeros` (an `int`: the zero bits above the highest one bit or below the lowest, the type's width for 0) `swapBytes` (the bytes reversed; `bsr`/`bsf` with a `cmov` and `bswap` on x86-64, `clz`, `rbit` and `rev` on arm64); `f32`/`f64`: `abs` `sqrt` `floor` `ceil` `round` `trunc` (toward zero, a float) `pow` `min` `max` `clampTo` `isNan` (+ `exp` `ln` `log2` `log10` on f64); generic `min` `max` `clamp` `abs` `sqrt` `lerp` `swap`; `PI` `TAU` `E` |
 | Units | `90.deg` `1.57.rad` → `Angle`; `2.s` `16.ms` `5.us` `100.ns` `3.minutes` → `Duration`; `4.kb` `4.mb` `1.gb` → `int` |
 | Angles | `Angle` with operators; `sin` `cos` `tan` take an `Angle`; `asin` `acos` `atan2` return one |
@@ -1354,9 +1354,12 @@ without a system call or page faults, as mimalloc keeps them: allocating,
 touching and freeing 16 MiB takes about 0.1 ms a round instead of 4 ms
 (x86-64 Linux).
 Blocks are 16-byte aligned. A heap is found
-through a pthread key (fiber-local storage on Windows); when its thread
-ends, it gives back what it can and the next new thread takes it over
-with everything left in it.
+through a pthread key (thread-local storage on Windows), so the tasks
+that run on a scheduler worker share its heap, however many are parked;
+when its thread ends (the key's destructor, a TLS callback on Windows),
+it gives back what it can and the next new thread takes it over with
+everything left in it. `BismuthAllocator.heapsInUse()` counts the heaps
+threads hold, and `heapsMade()` those and the ones waiting for a thread.
 
 Blocks other threads free into a page wait on the page's thread-free list
 until its heap takes them back: when it allocates from that size class

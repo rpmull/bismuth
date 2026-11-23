@@ -204,9 +204,6 @@ fn tlsSet(*u8 v) unsafe { TlsSetValue(u32.wrap(tlsCell()[0]), v); }
 
 @link("kernel32") @cname("VirtualAlloc") extern c fn heapVirtualAlloc(*u8 addr, u64 size, u32 kind, u32 protect) : *u8;
 @link("kernel32") @cname("VirtualFree") extern c fn heapVirtualFree(*u8 addr, u64 size, u32 kind) : i32;
-@link("kernel32") @cname("FlsAlloc") extern c fn heapFlsAlloc(*u8 callback) : u32;
-@link("kernel32") @cname("FlsGetValue") extern c fn heapFlsGetValue(u32 index) : *u8;
-@link("kernel32") @cname("FlsSetValue") extern c fn heapFlsSetValue(u32 index, *u8 value) : i32;
 @link("kernel32") @cname("GetLastError") extern c fn heapGetLastError() : u32;
 @link("kernel32") @cname("SetLastError") extern c fn heapSetLastError(u32 code);
 
@@ -250,15 +247,54 @@ fn heapOsDiscard(*u8 p, int n) unsafe { heapVirtualAlloc(p, u64.wrap(n), u32(HEA
 fn heapOsDecommit(*u8 p, int n) unsafe { heapVirtualFree(p, u64.wrap(n), u32(HEAP_MEM_DECOMMIT)); }
 fn heapOsCommit(*u8 p, int n) : bool unsafe { !mem.isNull(heapVirtualAlloc(p, u64.wrap(n), u32(HEAP_MEM_COMMIT_ONLY), 4)) }
 
-// The heap's thread-local slot: fiber-local storage, whose callback gets
-// the heap when its thread ends. FlsGetValue clears the thread's last
-// error when it succeeds, and every allocation and free asks it: the code
-// a failed call left must still be there for GetLastError after them.
-fn heapTlsNew(*u8 dtor) : int unsafe { int(heapFlsAlloc(dtor)) }
+// The heap's thread-local slot: thread-local storage, so a thread has one
+// heap whichever fiber runs on it, as a pthread key gives Linux and macOS
+// (#435). Fiber-local storage gave every task's fiber a heap of its own,
+// a 4 MiB segment or more that a parked task kept. TlsGetValue clears the
+// thread's last error when it succeeds, and every allocation and free asks
+// it: the code a failed call left must still be there for GetLastError
+// after them.
+//
+// TLS has no destructor, so dtor is not kept: bicTlsCallback, which bic
+// lists in the executable's TLS directory when the program has it, hands
+// a thread's heap to bicHeapThreadExit when the thread ends. heapTlsCell
+// holds [0] the index + 1 (0 until heapTlsNew made it) and [1] the
+// callback's address, taken here so that a program with the allocator
+// has the callback and one without it has no TLS directory.
+fn heapTlsCell() : *int unsafe { mem.cast<int>(core.static<[2]int>("rt.heaptls")) }
+
+fn heapTlsNew(*u8 dtor) : int unsafe {
+    let k = int(TlsAlloc());
+    let c = heapTlsCell();
+    c[1] = core.bitcast<int>(core.fnAddr(bicTlsCallback));
+    core.atomicStore(c, k + 1);
+    k
+}
+
 fn heapTlsGet(int key) : *u8 unsafe {
     let e = heapGetLastError();
-    let p = heapFlsGetValue(u32.wrap(key));
+    let p = TlsGetValue(u32.wrap(key));
     heapSetLastError(e);
     p
 }
-fn heapTlsSet(int key, *u8 v) unsafe { heapFlsSetValue(u32.wrap(key), v); }
+
+fn heapTlsSet(int key, *u8 v) unsafe { TlsSetValue(u32.wrap(key), v); }
+
+// bicTlsCallback is the program's PE TLS callback, which the loader calls
+// on every thread of the process as it starts and ends, whoever made it:
+// the scheduler's workers (a retired one too), the parallel-for pool's,
+// startThread's, the monitor, and threads a C library or Windows starts
+// that call back into Bismuth code. On DLL_THREAD_DETACH (3) it gives the
+// ending thread's heap to the pool. It runs under the loader lock, which
+// bicHeapThreadExit never waits for. A process that exits gets
+// DLL_PROCESS_DETACH (0) instead, after the other threads were killed:
+// its heaps are left as they are, nothing will use them again.
+export c fn bicTlsCallback(*u8 module, u32 reason, *u8 reserved) unsafe {
+    if reason != 3 { return; }
+    let k = core.atomicLoad(heapTlsCell());
+    if k == 0 { return; }
+    let p = TlsGetValue(u32.wrap(k - 1));
+    if mem.isNull(p) { return; }
+    TlsSetValue(u32.wrap(k - 1), mem.null<u8>());
+    bicHeapThreadExit(p);
+}

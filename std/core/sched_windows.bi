@@ -94,7 +94,8 @@ fn ctxSwitchIn(*Worker w, *Fiber f) unsafe {
 fn ctxSwitchOut(*Worker w, *Fiber f) unsafe { SwitchToFiber(w[0].ctx); }
 
 // ctxFiberCool deletes an idle fiber (and so its stack); it is created
-// again when next used.
+// again when next used. A fiber holds no heap of its own: its tasks
+// allocate from the heap of the thread they run on (heapTlsGet).
 fn ctxFiberCool(*Fiber f) unsafe {
     if !mem.isNull(f[0].ctx) {
         DeleteFiber(f[0].ctx);

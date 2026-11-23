@@ -56,9 +56,13 @@
 // give back before it goes to the pool.
 //
 // Blocks are 16-byte aligned. A thread's heap is found through a
-// thread-local slot (pthread keys, Windows fiber-local storage); when the
-// thread ends, its heap with all its pages goes to a pool, and the next
-// new thread takes it over, so no memory is stranded in dead threads.
+// thread-local slot (pthread keys, Windows thread-local storage): one per
+// thread, shared by the tasks whose fibers run on it, and a task that
+// moves to another worker allocates from that worker's heap from then on.
+// Nothing holds a heap across a fiber switch. When the thread ends (the
+// key's destructor, or the PE TLS callback on Windows), its heap with all
+// its pages goes to a pool, and the next new thread takes it over, so no
+// memory is stranded in dead threads.
 // The allocator never calls the C library's malloc.
 
 const HEAP_SEG_SIZE = 4194304;
@@ -133,6 +137,8 @@ struct HeapGlobals {
     int key;           // the slot
     *Heap pool;
     *Heap all;         // every heap made (linked by nextAll; never shrinks)
+    int made;          // heaps in all (on the all list): BismuthAllocator.heapsMade
+    int live;          // heaps threads hold, not in the pool: BismuthAllocator.heapsInUse
     int hugeLock;      // spin lock for the huge block cache
     int hugeBytes;     // bytes in the cached huge blocks (their usable sizes)
     [8]*HeapSeg huge;  // the cache (HEAP_HUGE_CACHE slots; null when empty)
@@ -234,6 +240,14 @@ struct BismuthAllocator {
 
     // usableSize is the number of bytes the block at p can hold.
     fn usableSize(*u8 p) : int unsafe { heapUsable(p) }
+
+    // heapsInUse is how many heaps threads hold now: one for each thread
+    // that has allocated and not ended, however many tasks run on it.
+    // heapsMade counts those and the pool's, left by threads that ended.
+    // Statistics for tests and diagnostics: two counters kept under the
+    // lock that making and pooling a heap take anyway.
+    fn heapsInUse() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].live)) }
+    fn heapsMade() : int unsafe { core.atomicLoad(mem.addr(heapGlobals()[0].made)) }
 }
 
 fn heapGlobals() : *HeapGlobals unsafe { core.static<HeapGlobals>("rt.heap") }
@@ -310,13 +324,19 @@ priv fn heapGet() : *Heap unsafe {
         g[0].pool = n[0].nextFree;
         n[0].nextFree = mem.null<Heap>();
     }
+    core.atomicStore(mem.addr(g[0].live), g[0].live + 1);
     heapUnlock(g);
     if mem.isNull(n) {
         n = mem.cast<Heap>(heapOsMap(HEAP_PAGE_SIZE, HEAP_PAGE_SIZE));
-        if mem.isNull(n) { return n; }
         heapLock(g);
+        if mem.isNull(n) {
+            core.atomicStore(mem.addr(g[0].live), g[0].live - 1);
+            heapUnlock(g);
+            return n;
+        }
         n[0].nextAll = g[0].all;
         g[0].all = n;
+        core.atomicStore(mem.addr(g[0].made), g[0].made + 1);
         heapUnlock(g);
     } else {
         heapTake(n);
@@ -357,11 +377,12 @@ priv fn heapLock(*HeapGlobals g) unsafe {
 
 priv fn heapUnlock(*HeapGlobals g) unsafe { core.atomicStore(mem.addr(g[0].lock), 0); }
 
-// bicHeapThreadExit runs when a thread with a heap ends: the heap gives
-// back what it can (heapTrimHeap) and goes to the pool for the next
-// thread. While a process exits, Windows runs it for the last thread after
-// killing the others, perhaps one holding the lock or the heap: then the
-// heap is left as it is rather than waited for.
+// bicHeapThreadExit runs when a thread with a heap ends (its pthread
+// key's destructor, or bicTlsCallback on Windows): the heap gives back
+// what it can (heapTrimHeap) and goes to the pool for the next thread. A
+// thread killed while it held the lock or the heap (TerminateThread, a
+// process exiting under it) never lets go: then the heap is left as it is
+// rather than waited for.
 export c fn bicHeapThreadExit(*u8 p) unsafe {
     if mem.isNull(p) { return; }
     let h = mem.cast<Heap>(p);
@@ -384,6 +405,7 @@ export c fn bicHeapThreadExit(*u8 p) unsafe {
     }
     h[0].nextFree = g[0].pool;
     g[0].pool = h;
+    core.atomicStore(mem.addr(g[0].live), g[0].live - 1);
     core.atomicStore(mem.addr(h[0].state), HEAP_IDLE);
     heapUnlock(g);
 }
