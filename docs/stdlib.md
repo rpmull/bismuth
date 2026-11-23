@@ -105,6 +105,12 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.webview` | the system's web view in a native window, for apps whose interface is a web page: `app() : App ! WebviewError`, `App.open(Options { title, width, height, minWidth, minHeight, resizable, decorations, visible, center, background, dataDir, url, html, initScript, devtools, allowNavigation }) : Window`, `run(fn(Event))`, `quit`, `proxy() : Proxy` (`post(data)`, `quit`, from any thread), `windows`; `Event`s `Message(w, text)` (the page's `window.ipc.postMessage`), `CloseRequested`, `Moved`, `Resized`, `Focused`, `Loaded`, `Destroyed`, `User(data)`; `Window`: `navigate` `loadHtml` `eval` `url` `setTitle` `show` `hide` `focus` `minimize` `maximize` `unmaximize` `toggleMaximize` `isMaximized` `isMinimized` `isVisible` `startDrag` `position` `size` `setPosition` `setSize` `setMinSize` `geometry` `setGeometry` `destroy`. WebKitGTK 4.1 on Linux, WebView2 on Windows (no WebView2Loader.dll), WKWebView on macOS, all loaded at run time; see [below](#webview) |
+| `std.desktop` | what desktop apps share: `configDir(appId)` (`$XDG_CONFIG_HOME/<appId>`, `%APPDATA%\<appId>`, `~/Library/Application Support/<appId>`), `configBase()`, `exePath()`, `currentDir()`, `validAppId(id)`, `tauriOs()` `tauriArch()` (Tauri's platform names), `findProgram(name)`, `parentDir` `baseName`, `SEP`; the services are its submodules below; see [below](#desktop) |
+| `std.desktop.dialog` | native file and folder pickers and message boxes, blocking, for the UI thread: `openFile(Options { title, directory, fileName, filters, multiple }) : List<str> ! DialogError` (empty: cancelled), `openFolder`, `saveFile : str?`, `message(title, text, Level)`, `confirm : bool` (OK/Cancel), `ask : bool` (Yes/No); `Filter { name, extensions }`, `Level.Info` `Warning` `Error`; IFileOpenDialog and MessageBoxW on Windows, NSOpenPanel and NSAlert on macOS, the xdg-desktop-portal FileChooser over D-Bus on Linux, else zenity, kdialog or GTK 3 |
+| `std.desktop.single` | one instance per user: `acquire(appId, Options { args, timeout }) : Instance ! SingleError`, `Instance.Primary(p)` (`p.messages() : Chan<Message>`, `p.forward(proxy)` to a web view as `Event.User`, `p.release()`) or `Instance.Secondary` (the primary has this launch's `Message { args, cwd }`: exit); `decode(userData) : Message?`; an flock'd lock file and a Unix socket, or a named mutex and pipe on Windows |
+| `std.desktop.windowstate` | a window's place kept across runs in Tauri's `.window-state.json`: `load(appId, label) : webview.Geometry?` (fitted onto the screens), `save(appId, label, g)`, `loadFrom(path, label)`, `saveTo`, `fit(g)`, `stateFile(appId)`; `track(window, appId, label) : Tracker` restores it and `Tracker.handle(event)` saves it (on CloseRequested, and while it moves) |
+| `std.desktop.opener` | `openUrl(url, schemes = ["http", "https", "mailto"]) : void ! OpenError` (other schemes refused unless named), `openPath(path)`, `reveal(path)` (the folder, with it selected), `urlAllowed(url, schemes)`, `schemeOf(url)`; xdg-open or gio, open(1), ShellExecuteW |
+| `std.desktop.updater` | self-update from Tauri's updater manifests (static `latest.json` with `platforms`, or a dynamic server's one build, 204 for none): `check(Config { endpoints, pubkey, currentVersion, target, installer, headers, timeout, maxBytes, installMode, beforeExit }) : Update? ! UpdateError` (async), `Update` (`version` `notes` `date` `target` `url` `signature`; `download(progress) : List<u8>` verified with minisign, `verify`, `install(bytes)`, `downloadAndInstall`), `restart()`; `parseVersion` `compareVersions` (SemVer), `parseRelease`, `pick`, `targets`, `endpointUrl`, `verifyBytes`; an AppImage on Linux, a `.app.tar.gz` on macOS, NSIS or MSI on Windows |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
 | `std.text.unicode` | Unicode normalization (UAX #15) for `str`: `normalize(s, Form)` (`Form.Nfc` `Nfd` `Nfkc` `Nfkd`), `nfc` `nfd` `nfkc` `nfkd`, `isNormalized(s, Form)`, `quickCheck(s, Form) : QuickCheck` (`Yes` `No` `Maybe`); `combiningClass(char) : int`, `isCombiningMark(char)` (Mn, Mc, Me), `decompose(char, compat)`; `UNICODE_VERSION`; see [below](#unicode-normalization) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
@@ -335,6 +341,208 @@ yet run on a Mac. `examples/webview` is a complete shell: a page served by
 `std.net.http` from a task, messages both ways, a proxy, the window
 commands, and a `--test` mode that exits by itself (under `xvfb-run` on
 Linux).
+
+## desktop
+
+`std.desktop` has the shell services a desktop app needs beside its
+window, what Tauri's dialog, single-instance, window-state, opener and
+updater plugins give a Tauri app. With `std.webview` they make the same
+kind of app: [`examples/desktop`](../examples/desktop/main.bi) uses all
+of them around one web view.
+
+```bismuth
+import std.desktop.dialog;
+import std.desktop.opener;
+import std.desktop.single;
+import std.desktop.updater;
+import std.desktop.windowstate;
+
+const APP_ID = "dev.example.demo";
+
+fn main() {
+    let p = match single.acquire(APP_ID).expect("single instance") {
+        Secondary => os.exit(0),            // the running instance has our arguments
+        Primary(p) => p,
+    };
+    let app = webview.app().expect("a web view");
+    p.forward(app.proxy());
+    let w = app.open({ title: "demo", url: url, visible: false }).expect("a window");
+    var place = windowstate.track(w, APP_ID);   // restores the saved place
+    w.show();
+    app.run(e => {
+        ref place.handle(e);
+        match e {
+            Message(w, text) => {
+                if text == "open" {
+                    let files = dialog.openFile({ filters: [{ name: "Notes", extensions: ["md", "txt"] }], multiple: true }).or([]);
+                    w.eval("opened({json.encode(files)})");
+                } else if text.startsWith("link:") {
+                    opener.openUrl(text.sub(5, text.len())).or({});
+                }
+            },
+            User(data) => {
+                let m = single.decode(data);
+                if m != null { w.show(); w.focus(); }
+            },
+            CloseRequested(w) => w.destroy(),
+            _ => {},
+        }
+    });
+}
+```
+
+**Shared helpers** (`std.desktop`): `configDir(appId)` is the app's own
+settings folder, as Tauri's `app_config_dir` names it:
+`$XDG_CONFIG_HOME/<appId>` (else `~/.config/<appId>`) on Linux,
+`%APPDATA%\<appId>` on Windows, `~/Library/Application
+Support/<appId>` on macOS; it is not created. `validAppId(id)` is what the
+services accept as an app id: 1 to 128 ASCII letters, digits, `.`, `-`
+and `_`, not starting with `.` or `-` (a bundle identifier).
+`exePath()` is the running executable (`/proc/self/exe`,
+`_NSGetExecutablePath`, `GetModuleFileNameW`), `currentDir()` the working
+folder, `tauriOs()` and `tauriArch()` the names Tauri's updater uses
+(`linux`, `windows`, `darwin`; `x86_64`, `aarch64`), `findProgram(name)`
+a program's path from `PATH`.
+
+**Dialogs** (`std.desktop.dialog`). `openFile(Options)` returns the
+chosen paths (none when cancelled), `openFolder` a folder (several with
+`multiple` where the system allows it), `saveFile` the path to save to or
+null; the save dialog asks before replacing a file. `Options` has a
+`title`, the `directory` to start in, the `fileName` a save dialog
+suggests, `filters` (`Filter { name, extensions }`, extensions without
+the dot, `"*"` for any file) and `multiple`. `message(title, text,
+level)` shows an OK box; `confirm` OK and Cancel and `ask` Yes and No,
+true for OK or Yes. Every call blocks until the user answers, so it
+belongs on the UI thread (a web view's event handler, or `main` before
+`run()`), where it is modal to the thread's active window; from a task,
+wrap it in `blocking(() => ...)` so a scheduler worker is not held.
+On Windows the dialogs are `IFileOpenDialog` and `IFileSaveDialog`
+(`FOS_PICKFOLDERS` for folders, `FOS_OVERWRITEPROMPT` for saving), with
+the thread joined to a single-threaded COM apartment for the call, and
+`MessageBoxW`. On macOS they are `NSOpenPanel`, `NSSavePanel` and
+`NSAlert` run modally (on the main thread); filters become
+`allowedFileTypes`. On Linux the first choice is the xdg-desktop-portal
+`FileChooser` (`OpenFile`, `SaveFile`) on the session bus through
+`std.os.dbus`: the request's `handle_token` names its `Request` object,
+the `Response` signal brings the answer, and its `file://` URIs become
+paths (`uriToPath`). This is the desktop's own chooser, and works inside
+Flatpak and Snap. Without a portal (or its FileChooser) it runs zenity,
+then kdialog, then GTK 3's `GtkFileChooserNative` when `libgtk-3.so.0`
+loads and a display opens. Message boxes on Linux use zenity, kdialog or
+a `GtkMessageDialog`, and are printed to stderr when none is there
+(`confirm` and `ask` then answer false). `BISMUTH_DIALOG=portal`,
+`zenity`, `kdialog` or `gtk` starts the search at that one. The portal's
+filters (`portalFilters`, `a(sa(us))`), its options and the helpers'
+command lines (`zenityArgs`, `kdialogArgs`) are plain functions, checked
+by `tests/run/desktop_dialog.bi`. Errors are `DialogError.Unavailable(why)`
+(nothing can show a dialog here) and `Failed(why)`.
+
+**Single instance** (`std.desktop.single`). `acquire(appId, Options {
+args, timeout })` makes this process the app's primary instance, or
+hands `args` (by default `os.args()`, the program first) and the working
+folder to the primary that runs and returns `Instance.Secondary`, after
+which the caller exits. The primary reads later launches as `Message {
+args, cwd }` from `p.messages()`, a `Chan` (a launch waits while 64 are
+unread), or `p.forward(proxy)` posts each to a web view's UI thread as
+`Event.User`, which `single.decode(data)` turns back into the `Message`
+(null for other data); `p.release()` gives the role up early (the
+process ending does too). On Linux and macOS the primary holds an
+`flock` on `<dir>/<appId>.lock` and listens on the Unix socket
+`<dir>/<appId>.sock`, where `<dir>` is `$XDG_RUNTIME_DIR` on Linux or
+`$TMPDIR` on macOS, else `/tmp` with the uid in the names; the lock goes
+with the process however it ends, so a socket a crashed primary left is
+replaced, and a launch that finds the lock held but no socket yet tries
+again until `timeout` (5 s). On Windows the primary creates the named
+mutex `Local\<appId>` and serves the named pipe
+`\\.\pipe\<appId>-<user>` (remote clients refused). A launch sends one
+frame, `BSI1`, a little-endian u32 length and the JSON `{"args": [...],
+"cwd": "..."}` (at most 1 MiB), and waits for the primary's one-byte
+answer. Errors are `SingleError.BadAppId(id)`, `NoAnswer(why)` (the lock
+is held but the primary did not take the message in time) and `Io(why)`.
+
+**Window state** (`std.desktop.windowstate`). `save(appId, label,
+geometry)` writes a window's place (`webview.Geometry`: the position and
+size while not maximized, and whether it is) into
+`configDir(appId)/.window-state.json`, and `load(appId, label)` reads it
+back, fitted with `fit`: at least 160 by 120, and on Windows no larger
+than the virtual screen with the title bar on it; on Linux a negative
+position becomes 0. The file is Tauri's: an object per window label with
+`width`, `height`, `x`, `y`, `prev_x`, `prev_y`, `maximized`,
+`visible`, `decorated` and `fullscreen`, so an app that moves from Tauri
+keeps its users' places (for a maximized window `prev_x` and `prev_y`
+are where it goes back to). Saving keeps the file's other labels and
+members, and writes through a temporary file renamed over it.
+`loadFrom(path, label)` and `saveTo(path, label, g)` use another file.
+`track(window, appId, label = "main")` restores the saved place and
+returns a `Tracker`; `tracker.handle(event)` in the run loop saves the
+place when the window is asked to close and, at most every two seconds,
+while it moves or resizes. Positions are std.webview's logical pixels,
+while Tauri saves physical ones: on a display scaled above 100% a file
+Tauri wrote reads back larger by that scale, once.
+
+**Opener** (`std.desktop.opener`). `openUrl(url, schemes)` opens a URL
+in the program the user chose for its scheme, the default browser for
+http and https; only `http`, `https` and `mailto` unless `schemes` names
+others, so a URL from a page or a document never reaches the OS as a
+path, a `file:` URL or a scheme that runs something (`javascript:`,
+`ms-settings:`, a custom handler). A URL with spaces, quotes or control
+characters, or an http(s) URL without a host, is refused as well
+(`urlAllowed(url, schemes)` says which; `schemeOf(url)` reads the
+scheme). `openPath(path)` opens a file in its default application or a
+folder in the file manager; `reveal(path)` shows its folder with it
+selected (`SHOpenFolderAndSelectItems`, `open -R`, the
+`org.freedesktop.FileManager1` `ShowItems` call, else the folder).
+They run `xdg-open` (else `gio open`) on Linux, `open` on macOS and
+`ShellExecuteW` on Windows, and return once it has started.
+Errors are `OpenError.NotAllowed(url)`, `NotFound(path)` and `Failed(why)`.
+
+**Updater** (`std.desktop.updater`). `check(Config)` (async) asks the
+`endpoints` in order for a release newer than `currentVersion`, and
+returns an `Update` or null. An endpoint may use `{{current_version}}`,
+`{{target}}` (`Config.target`, else the OS), `{{arch}}` and
+`{{bundle_type}}`. A static manifest (`latest.json`) has `version`,
+`notes`, `pub_date` and `platforms`, keyed `<os>-<arch>-<installer>`
+(tried first) or `<os>-<arch>` (`linux-x86_64-appimage`,
+`windows-x86_64-nsis`, `darwin-aarch64`), each with `url` and
+`signature`; only `Config.target` is tried when it is set. A dynamic
+server answers one build's object (`version`, `notes`, `pub_date`, `url`,
+`signature`), or 204 when there is nothing newer. An endpoint that fails
+or answers another status passes to the next; a release without a build
+for this platform is `NoPlatform(keys)`. Versions are SemVer 2.0 with a
+leading `v` allowed and missing minor and patch numbers read as 0;
+pre-releases come before their release and build metadata is not
+compared (`parseVersion`, `compareVersions`). `Update.download(progress)`
+fetches the build (with `Config.headers`, up to `maxBytes`), reports
+`(bytes so far, total or -1)`, and checks its minisign signature against
+`Config.pubkey` before it returns: the key and the signature are taken
+in Tauri's form (the base64 of the `.pub` and `.sig` files) or as
+minisign writes them. `install(bytes)` checks the signature again before
+anything is written, then: on Linux writes the new AppImage beside
+`$APPIMAGE`, makes it 0755 and renames it over the old one (a `.tar.gz`
+holding one, Tauri v1's format, is unpacked first; an app installed from
+a `.deb` or `.rpm` is `Unsupported`); on macOS unpacks the `.app.tar.gz`
+beside the running bundle (modes and symbolic links kept, links that
+would leave the bundle refused), renames the old bundle aside, moves the
+new one into its place and removes the old one; on Windows writes the
+NSIS `.exe` or the `.msi` (or a `.zip` holding one) to a folder in
+`%TEMP%`, starts it with `ShellExecuteW` and Tauri's arguments
+(`installMode` `Passive`: NSIS `/P /UPDATE /R /ARGS <the app's
+arguments>`, msiexec `/i <file> /passive /promptrestart
+AUTOLAUNCHAPP=True LAUNCHAPPARGS="..."`; `Quiet` and `BasicUi` as
+Tauri's), runs `Config.beforeExit` and exits, leaving the installer to
+replace the app and start it. `restart()` starts the program again with
+its arguments (`$APPIMAGE` in an AppImage) and exits. There is no
+administrator prompt on macOS: a bundle the user cannot write is an
+`Install` error. Errors are `UpdateError`: `Http(why)`, `Status(code,
+url)`, `Manifest(why)`, `Version(text)`, `NoPlatform(keys)`,
+`Signature(why)`, `Install(why)` and `Unsupported(why)`.
+
+Tests: `tests/run/desktop_windowstate.bi`, `desktop_updater.bi` (with a
+local HTTP server and a key made at run time), `desktop_opener.bi`,
+`desktop_dialog.bi` (everywhere), `desktop_single_linux.bi` and
+`desktop_single_windows.bi` (a second launch of the test itself). The
+dialogs themselves, the installers and the macOS backends have not been
+run by CI.
 
 ## gamepad
 

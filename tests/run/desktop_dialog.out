@@ -1,0 +1,12 @@
+uriToPath: ok
+patterns: ["*.png", "*.jpg"] ["*"]
+portal filters a(sa(us)): [('Images', [(uint32 0, '*.png'), (uint32 0, '*.jpg')]), ('All files', [(uint32 0, '*')])]
+OpenFile options: {'modal': <true>, 'multiple': <true>, 'filters': <[('Images', [(uint32 0, '*.png'), (uint32 0, '*.jpg')]), ('All files', [(uint32 0, '*')])]>, 'current_folder': <[byte 0x2f, 0x74, 0x6d, 0x70, 0x00]>}
+folder options: {'modal': <true>, 'directory': <true>}
+SaveFile options: {'modal': <true>, 'current_name': <'notes.txt'>}
+zenity open: zenity | --file-selection | --separator=\n | --title=Pick | --multiple | --filename=/tmp/ | --file-filter=Images | *.png *.jpg | --file-filter=All files | *
+zenity folder: zenity | --file-selection | --separator=\n | --directory | --filename=/srv/
+zenity save: zenity | --file-selection | --separator=\n | --save | --filename=/tmp/a.txt
+kdialog open: kdialog | --title | Pick | --getopenfilename | /tmp/ | *.png *.jpg|Images\n*|All files | --multiple | --separate-output
+kdialog save: kdialog | --getsavefilename | a.txt
+lines: ["/a b", "/c"]

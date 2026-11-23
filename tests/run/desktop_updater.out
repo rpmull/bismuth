@@ -1,0 +1,32 @@
+versions: 15 comparisons
+not versions: 10 refused
+parsed: 1.2.3-rc.1+abc
+static: v1.5.0 "Fixes" 2026-11-01T12:00:00Z with 4 platforms
+  linux-x86_64-appimage first: linux-x86_64-appimage https://x/linux2.AppImage S2
+  then the plain key: darwin-aarch64 https://x/app.tar.gz
+  missing: NoPlatform ["linux-aarch64-appimage", "linux-aarch64"]
+dynamic: 1.5.0 "" https://x/d.AppImage
+not manifests: 5 refused
+targets with Config.target: ["my-target"]
+targets: <os>-<arch>-<installer>, then <os>-<arch>
+endpoint: https://h/linux-x86_64-appimage/1.0.0%2Bbuild.7?b=appimage
+nsis passive: /P /UPDATE /R /ARGS --x "a b"
+nsis quiet: /S /UPDATE /R /ARGS
+nsis basic: /UPDATE /ARGS
+msi passive: /i "C:\Temp\x y\a.msi" /passive /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS="--x ""a b"""
+msi quiet: /i C:\a.msi /quiet /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=""
+quoted: a\b | "a \"b\"" | "c:\with space\\" | ""
+links: ok
+signature: verifies
+changed build: Signature
+another key's signature: Signature
+a malformed key: Signature
+update 1.5.0 from 1.0.0: "Fixes", 2026-11-01T12:00:00Z
+its build: <os>-<arch>, demo.bin
+downloaded and verified: 300010 bytes, progress to the end
+install of a changed build: Signature
+no update: same version, newer version, 204
+dynamic: 1.5.0, target "", demo.bin
+tampered 1.6.0: Signature
+only a 404: Status 404
+a bad current version: Version

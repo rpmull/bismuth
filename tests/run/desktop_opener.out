@@ -1,0 +1,6 @@
+default schemes: 19 cases
+named schemes: ssh allowed, http not
+schemes: https mailto git+ssh - -
+openUrl(file:...): OpenError.NotAllowed("file:///etc/passwd")
+openPath(missing): OpenError.NotFound("desktop_opener.does-not-exist")
+reveal(""): OpenError.NotFound("")
