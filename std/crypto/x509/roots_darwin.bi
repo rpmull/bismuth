@@ -84,3 +84,6 @@ fn addArray(ref Roots roots, view SecApi api, *u8 arr, int domain) unsafe {
         api.release(data);
     }
 }
+
+// osVerify: no verifier of the system's beyond its anchors here.
+fn osVerify(view List<Certificate> chain, view str name, Purpose purpose) : bool { false }
