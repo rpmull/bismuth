@@ -15,6 +15,7 @@ import eanalysis;
 import outline;
 import complete;
 import srcfmt;
+import stddirs;
 import stdpack;
 import util;
 import std.encoding.json;
@@ -1613,18 +1614,13 @@ fn stdArch(view str rel) : str {
     ""
 }
 
-// stdFiles lists the std files Go embeds, as "std/<path>", in the order
-// fs.WalkDir visits them.
+// stdFiles lists the std files bic embeds (the folders stddirs.bi names,
+// as genstd.bi walks them), as "std/<path>", in the order fs.WalkDir visits
+// them.
 fn stdFiles(view str root) : List<str> {
     var out = List<str>();
     walkStdFiles(root, "", ref out);
     out
-}
-
-fn embeddedTop(view str n) : bool {
-    n == "audio" || n == "cli" || n == "collections" || n == "collision" || n == "core" || n == "crypto" || n == "db" || n == "encoding" ||
-        n == "gamepad" || n == "gfx" || n == "interop" || n == "io" || n == "linq" || n == "net" || n == "noise" || n == "os" || n == "rand" ||
-        n == "text" || n == "time" || n == "uuid" || n == "window" || n == "ui"
 }
 
 fn walkStdFiles(view str root, view str rel, ref List<str> out) {
@@ -1632,10 +1628,11 @@ fn walkStdFiles(view str root, view str rel, ref List<str> out) {
     match fs.listDir(dir) {
         Ok(names) => {
             for n in names {
+                if n.startsWith(".") { continue; }
                 let sub = if rel == "" { "{n}" } else { "{rel}/{n}" };
                 if complete.isDir("{root}/{sub}") {
-                    if rel == "" && !embeddedTop(n) { continue; }
-                    if rel == "ui" { continue; } // only ui/*.bi is embedded
+                    if rel == "" && !stddirs.embedded(n) { continue; }
+                    if stddirs.shallow(rel) { continue; } // only ui/*.bi is embedded
                     walkStdFiles(root, sub, ref out);
                 } else if rel != "" && n.endsWith(".bi") {
                     ref out.push("std/{sub}");

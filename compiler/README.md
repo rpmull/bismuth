@@ -24,7 +24,8 @@ compiler/build.sh bic ./bic-windows.exe 0.1.0-dev --target windows
 
 build.sh first writes two generated modules (both ignored by git):
 `stdpack.bi`, the standard library embedded in the executable (by
-`genstd.bi`), and `version.bi`. bils is `bils.bi`, built the same way
+`genstd.bi`, from the std folders `stddirs.bi` lists, which the language
+server also walks), and `version.bi`. bils is `bils.bi`, built the same way
 after build.sh has run. `tools/ci/package.sh` builds both for every
 platform from one Linux machine.
 
