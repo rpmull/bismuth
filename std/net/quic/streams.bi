@@ -291,16 +291,30 @@ impl Core {
         QuicError.Closed
     }
 
-    // sendDatagram queues an unreliable datagram (RFC 9221).
-    fn sendDatagram(ref self, view List<u8> data) : void ! QuicError {
+    // checkDatagram: a datagram of n bytes may be queued now.
+    fn checkDatagram(view self, int n) : void ! QuicError {
         if self.state != ST_ESTABLISHED { return self.endError(); }
         if self.peer.maxDatagramFrameSize < 0 { return QuicError.Unsupported("DATAGRAM frames"); }
-        if data.len() + 1 + varintLen(data.len()) > self.peer.maxDatagramFrameSize || data.len() > self.maxDatagramPayload() {
-            return QuicError.TooLarge;
+        if n + 1 + varintLen(n) > self.peer.maxDatagramFrameSize || n > self.maxDatagramPayload() { return QuicError.TooLarge; }
+    }
+
+    // datagramRoom: a datagram of n bytes fits the send queue without
+    // dropping any (an empty queue takes any one).
+    fn datagramRoom(view self, int n) : bool { self.dgOut.len() == 0 || self.dgOut.bytes + n <= self.opts.datagramSendBuffer }
+
+    // queueDatagram queues head then body as one unreliable datagram (RFC
+    // 9221), copied once; checkDatagram passed. A sender that outruns the
+    // path loses the oldest, as UDP would.
+    fn queueDatagram(ref self, *u8 head, int hn, *u8 body, int bn) unsafe {
+        while !self.datagramRoom(hn + bn) {
+            let gone = ref self.dgOut.pop();
+            self.dgSendDropped += 1;
         }
-        // a sender that outruns the path loses the oldest, as UDP would
-        if self.dgOut.len() >= 1024 { ref self.dgOut.remove(0); }
-        ref self.dgOut.push(data);
+        let n = hn + bn;
+        let p = mem.alloc<u8>(max(n, 1));
+        if hn > 0 { core.memcpy(p, head, hn); }
+        if bn > 0 { core.memcpy(mem.offset(p, hn), body, bn); }
+        ref self.dgOut.push(List<u8>.fromRaw(p, n, max(n, 1)));
     }
 
     // maxDatagramPayload is the largest datagram that fits one packet now.

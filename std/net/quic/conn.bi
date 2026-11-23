@@ -80,7 +80,10 @@ struct Options {
     int sendBuffer = 1048576;          // bytes a stream buffers before a write waits
     int maxDatagramSize = 65535;       // the largest DATAGRAM frame accepted; 0: none (not advertised)
     int datagramQueue = 256;           // received datagrams kept unread before the oldest is dropped
+    int datagramSendBuffer = 1048576;  // bytes of datagrams queued to send before the oldest are dropped
     bool mtuDiscovery = true;          // probe for 1452-byte datagrams once connected
+    Duration initialRtt = 333.ms;      // the RTT assumed until the first sample (RFC 9002 6.2.2)
+    Shared<ControllerFactory>? congestion = null;   // makes each connection's congestion controller; null: NewReno
 }
 
 // Core is the state of one connection.
@@ -168,8 +171,9 @@ struct Core {
 
     // datagrams (RFC 9221)
     List<List<u8>> dgIn = List<List<u8>>();
-    List<List<u8>> dgOut = List<List<u8>>();
-    int dgDropped = 0;
+    DgQueue dgOut = DgQueue {};
+    int dgDropped = 0;                 // received ones dropped unread
+    int dgSendDropped = 0;             // queued ones dropped: the queue was full, or they no longer fit a packet
 
     // recovery (RFC 9002)
     int latestRtt = 0;
@@ -180,10 +184,12 @@ struct Core {
     int ptoCount = 0;
     int lossTimer = 0;
     int mds = 1200;                    // max datagram size in use
-    int cwnd = 12000;
-    int ssthresh = 9223372036854775807;
+    Shared<Controller> cc;             // congestion control (congestion.bi)
+    int cwnd = 12000;                  // cc's window, as of its last call
+    int paceRate = 0;                  // and its pacing rate
+    bool appLimited = false;           // the last send ran out of data while cc and the pacer had room
+    bool ccBlocked = false;            // this send found data that cc or the pacer held back
     int inFlight = 0;
-    int recoveryStart = 0;
     int mtuProbePn = -1;
     int mtuProbes = 0;
     int paceTokens = 0;                // bytes the pacer lets go now
@@ -218,8 +224,10 @@ struct Core {
 fn newCore(bool server, Options opts, view net.Addr peer, List<u8> scid, List<u8> dcid, List<u8> odcid, view List<u8> resetKey, int now) : Core {
     var spaces = List<Space>();
     for l in 0..3 { ref spaces.push(Space.new(l)); }
+    let f = opts.congestion;
+    let cc = f != null ? f.build(time.Instant { nanos: now }, 1200) : newReno(1200);
     var c = Core {
-        server: server, opts: opts, scid: scid, dcid: dcid, odcid: odcid, resetKey: resetKey, peerAddr: peer, spaces: spaces,
+        server: server, opts: opts, scid: scid, dcid: dcid, odcid: odcid, resetKey: resetKey, peerAddr: peer, spaces: spaces, cc: cc,
     };
     let (ck, sk) = initialKeys(odcid);
     unsafe {
@@ -233,7 +241,11 @@ fn newCore(bool server, Options opts, view net.Addr peer, List<u8> scid, List<u8
     c.localMaxData = opts.connectionWindow;
     c.localMaxBidi = opts.maxStreamsBidi;
     c.localMaxUni = opts.maxStreamsUni;
-    c.cwnd = initialWindow(c.mds);
+    ref c.ccSync();
+    if opts.initialRtt.nanos > 0 {
+        c.smoothedRtt = opts.initialRtt.nanos;
+        c.rttVar = opts.initialRtt.nanos / 2;
+    }
     c.idleNs = opts.idleTimeout.nanos;
     c.idleDeadline = now + (opts.handshakeTimeout.nanos > 0 ? opts.handshakeTimeout.nanos : 10000000000);
     c.local = Params {
@@ -256,8 +268,6 @@ fn newCore(bool server, Options opts, view net.Addr peer, List<u8> scid, List<u8
     }
     c
 }
-
-fn initialWindow(int mds) : int { min(10 * mds, max(14720, 2 * mds)) }
 
 // cidKey is a connection ID of this side's (8 bytes) as the endpoint's
 // routing key.

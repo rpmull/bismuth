@@ -15,6 +15,7 @@ struct Plan {
     tls.Buf payload = tls.Buf.new();
     List<Sent> frames = List<Sent>();
     bool ae = false;
+    bool mtuProbe = false;
 }
 
 impl Core {
@@ -30,6 +31,7 @@ impl Core {
             return out.len() > 0;
         }
         if self.keyUpdateDue() { ref self.startKeyUpdate(now); }
+        ref self.ccSync();
         ref self.paceRefill(now);
         if ref self.wantMtuProbe() {
             ref self.buildMtuProbe(now, ref out);
@@ -44,6 +46,7 @@ impl Core {
         var used = 0;
         var hasInitial = false;
         var initialAe = false;
+        self.ccBlocked = false;
         for level in 0..3 {
             if !self.canSendAt(level) { continue; }
             var pl = ref self.plan(level, budget - used, now);
@@ -55,7 +58,12 @@ impl Core {
             }
             ref plans.push(mem.take(pl));
         }
-        if plans.len() == 0 { return false; }
+        if plans.len() == 0 {
+            // as quinn's: the sender ran out of data, not out of window
+            self.appLimited = !self.ccBlocked;
+            return false;
+        }
+        self.appLimited = false;
         // a datagram with an Initial packet is padded to 1200 bytes (RFC 9000 14.1)
         if hasInitial && (!self.server || initialAe) && used < MIN_INITIAL_SIZE {
             let pad = min(MIN_INITIAL_SIZE, budget) - used;
@@ -82,11 +90,13 @@ impl Core {
     fn keyUpdateDue(view self) : bool { self.phasePackets >= KEY_UPDATE_AFTER && self.canUpdateKeys() }
 
     // canAe: congestion control (and for 1-RTT packets the pacer) lets an
-    // ack-eliciting packet go at level.
+    // ack-eliciting packet go at level. The default pacer lets one go
+    // whenever nothing is in flight; a controller's own pacing rate holds
+    // strictly.
     fn canAe(view self, int level) : bool unsafe {
         let sp = self.spaces.slot(level);
         if sp[0].probes > 0 { return true; }
-        self.inFlight + self.mds <= self.cwnd && (level != LEVEL_APP || self.paceTokens >= self.mds || self.inFlight == 0)
+        self.inFlight + self.mds <= self.cwnd && (level != LEVEL_APP || self.paceTokens >= self.mds || (self.inFlight == 0 && self.paceRate == 0))
     }
 
     // headerLen is the header size of a packet at level with pnLen bytes
@@ -107,10 +117,12 @@ impl Core {
         let avail = room - pl.hdrLen - TAG_LEN;
         if avail < 16 { return pl; }
         let ae = self.canAe(level);
-        let more = ae && ref self.hasPending(level);
-        if !ae && level == LEVEL_APP && self.inFlight + self.mds <= self.cwnd && ref self.hasPending(level) {
+        let pending = ref self.hasPending(level);
+        let more = ae && pending;
+        if !ae && pending {
+            self.ccBlocked = true;
             // only the pacer holds it back: come back when it allows
-            self.paceAt = now + self.paceWait();
+            if level == LEVEL_APP && self.inFlight + self.mds <= self.cwnd { self.paceAt = now + self.paceWait(); }
         }
         if sp[0].ackNow || (sp[0].unacked > 0 && more) || (level == LEVEL_APP && sp[0].ackDeadline != 0 && more) {
             ref self.writeAck(level, ref pl.payload, avail, now);
@@ -297,14 +309,18 @@ impl Core {
     // writeDatagrams appends queued DATAGRAM frames that fit.
     fn writeDatagrams(ref self, ref Plan pl, int avail) unsafe {
         while self.dgOut.len() > 0 {
-            let n = self.dgOut[0].len();
+            let n = self.dgOut.frontLen();
             let need = 1 + varintLen(n) + n;
             if pl.payload.len() + need > avail {
                 // one that fits no packet is dropped; others wait for the next
-                if 1 + varintLen(n) + n > self.mds - self.headerLen(LEVEL_APP, 4) - TAG_LEN { ref self.dgOut.remove(0); continue; }
+                if need > self.mds - self.headerLen(LEVEL_APP, 4) - TAG_LEN {
+                    let gone = ref self.dgOut.pop();
+                    self.dgSendDropped += 1;
+                    continue;
+                }
                 return;
             }
-            let d = ref self.dgOut.remove(0);
+            let d = ref self.dgOut.pop();
             ref pl.payload.put8(FT_DATAGRAM_LEN);
             putVarint(ref pl.payload, n);
             ref pl.payload.bytes(d);
@@ -402,12 +418,20 @@ impl Core {
         sp[0].tx.seal(mem.offset(out.data(), start), hdrLen, pnLen, pl[0].pn, plen);
         let size = out.len() - start;
         let ae = pl[0].ae;
-        ref sp[0].sent.push(SentPacket { pn: pl[0].pn, time: now, size: size, ackEliciting: ae, inFlight: ae, frames: mem.take(pl[0].frames) });
+        // a path MTU probe's loss says nothing of congestion: it is not in flight
+        let probe = pl[0].mtuProbe;
+        let pn = pl[0].pn;
+        ref sp[0].sent.push(SentPacket {
+            pn: pn, time: now, size: size, ackEliciting: ae, inFlight: ae && !probe, mtuProbe: probe, frames: mem.take(pl[0].frames),
+        });
         sp[0].nextPn += 1;
         self.packetsSent += 1;
         if level == LEVEL_APP { self.phasePackets += 1; }
         if ae {
-            self.inFlight += size;
+            if !probe {
+                self.inFlight += size;
+                ref self.cc.onSent(time.Instant { nanos: now }, size, pn);
+            }
             if level == LEVEL_APP { self.paceTokens -= size; }
             sp[0].aeInFlight += 1;
             sp[0].lastAckEliciting = now;
@@ -475,13 +499,10 @@ impl Core {
         ref pl.payload.put8(FT_PING);
         while pl.hdrLen + pl.payload.len() + TAG_LEN < MTU_PROBE_SIZE { ref pl.payload.put8(0); }
         pl.ae = true;
+        pl.mtuProbe = true;
         self.mtuProbePn = pl.pn;
         self.mtuProbes += 1;
         ref self.seal(mem.addr(pl), now, ref out);
-        let pk = sp[0].packet(pl.pn);
-        pk[0].mtuProbe = true;
-        pk[0].inFlight = false;
-        self.inFlight -= pk[0].size;
         self.bytesSentTotal += out.len();
     }
 }

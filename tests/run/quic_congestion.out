@@ -1,0 +1,22 @@
+== the default controller
+1 MB echoed intact: true
+NewReno: true, window at least two datagrams: true
+== a controller of its own
+1 MB echoed intact: true, window 40000
+sends reported: true, acknowledgements: true, ACK frames: true
+acknowledged at most what was sent: true, each after it was sent: true
+in flight never past the window: true
+MTU updates agree with the path: true
+== losses reach the controller
+1 MB echoed intact through the relay: true
+lost packets reported: true, congestion events: true, their bytes agree: true
+== the controller's pacing rate
+300 KB each way at 1 MB/s: intact true, over 400 ms true, pacing rate 1000000
+rate handed back to the window: 0
+== the datagram send queue, in bytes
+queued 4000 bytes, room for 0 more, 56 of 60 dropped
+sendDatagramWait on a full queue: timed out
+after the rate went up: queued without dropping, still 56 dropped
+== the initial RTT
+default 333 ms: 1 Initial datagram in 700 ms
+initialRtt 20 ms: probes within 700 ms: true

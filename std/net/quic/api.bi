@@ -114,7 +114,9 @@ fn releaseUser(*ConnBox c) unsafe {
 struct Stats {
     Duration rtt;                  // the smoothed round-trip time
     Duration minRtt;
-    int cwnd;                      // the congestion window, in bytes
+    int cwnd;                      // the congestion window, in bytes (the controller's window)
+    int bytesInFlight;             // sent, not yet acknowledged or lost
+    int pacingRate;                // the controller's pacing rate in bytes per second (0: derived from the window)
     int mtu;                       // the datagram size in use
     int packetsSent;
     int packetsReceived;
@@ -122,6 +124,7 @@ struct Stats {
     int bytesSent;
     int bytesReceived;
     int keyUpdates;
+    int datagramsDropped;          // queued datagrams dropped unsent (the queue was full, or the path shrank)
     bool retried;                  // client: the server asked for a Retry first
 }
 
@@ -196,15 +199,69 @@ struct Connection {
     }
 
     // sendDatagram sends data as one unreliable DATAGRAM frame (RFC 9221):
-    // it may be lost, and is never sent twice. TooLarge past
+    // it may be lost, and is never sent twice. It waits in a queue of at
+    // most Options.datagramSendBuffer bytes for congestion control to let
+    // it go; a full queue drops its oldest datagrams to make room
+    // (sendDatagramWait waits for room instead). TooLarge past
     // maxDatagramSize().
     fn sendDatagram(view self, view List<u8> data) : void ! QuicError unsafe {
+        self.sendParts(mem.null<u8>(), 0, data.asSlice().data(), data.len(), 0, false)
+    }
+
+    // sendDatagramParts sends head followed by body as one datagram,
+    // copied once into the send queue, so a protocol's prefix (HTTP/3's
+    // quarter stream ID) needs no joined copy first.
+    fn sendDatagramParts(view self, Slice<u8> head, Slice<u8> body) : void ! QuicError unsafe {
+        self.sendParts(head.data(), head.len(), body.data(), body.len(), 0, false)
+    }
+
+    // sendDatagramWait is sendDatagram waiting for room in the send queue
+    // (at most timeout; 0.s: no limit) rather than dropping older
+    // datagrams.
+    async fn sendDatagramWait(view self, view List<u8> data, Duration timeout = 0.s) : void ! QuicError unsafe {
+        self.sendParts(mem.null<u8>(), 0, data.asSlice().data(), data.len(), deadlineOf(timeout), true)
+    }
+
+    // sendParts queues a datagram of hn bytes at head and bn at body;
+    // wait: for room until deadline (0: no limit), else dropping the oldest.
+    priv fn sendParts(view self, *u8 head, int hn, *u8 body, int bn, int deadline, bool wait) : void ! QuicError unsafe {
         let c = self.c;
         lock(c);
-        let r = ref c[0].core.sendDatagram(data);
+        loop {
+            match c[0].core.checkDatagram(hn + bn) {
+                Ok(v) => {},
+                Err(e) => {
+                    unlock(c);
+                    return e;
+                },
+            }
+            if !wait || c[0].core.datagramRoom(hn + bn) { break; }
+            let w = waitSlice(c[0].sync, deadline);
+            if w != 0 {
+                unlock(c);
+                return waitError(w);
+            }
+        }
+        ref c[0].core.queueDatagram(head, hn, body, bn);
         unlock(c);
-        r?;
         transmit(c);
+    }
+
+    // datagramSendBufferSpace is how many bytes of datagrams the send queue
+    // takes now without dropping any.
+    fn datagramSendBufferSpace(view self) : int unsafe {
+        lock(self.c);
+        let n = max(0, self.c[0].core.opts.datagramSendBuffer - self.c[0].core.dgOut.bytes);
+        unlock(self.c);
+        n
+    }
+
+    // datagramBytesQueued is the bytes of datagrams waiting to be sent.
+    fn datagramBytesQueued(view self) : int unsafe {
+        lock(self.c);
+        let n = self.c[0].core.dgOut.bytes;
+        unlock(self.c);
+        n
     }
 
     // recvDatagram waits for the next datagram from the peer.
@@ -308,13 +365,31 @@ struct Connection {
     fn stats(view self) : Stats unsafe {
         lock(self.c);
         let k = mem.addr(self.c[0].core);
+        ref k[0].ccSync();
         let s = Stats {
-            rtt: Duration { nanos: k[0].smoothedRtt }, minRtt: Duration { nanos: k[0].minRtt }, cwnd: k[0].cwnd, mtu: k[0].mds,
+            rtt: Duration { nanos: k[0].smoothedRtt }, minRtt: Duration { nanos: k[0].minRtt }, cwnd: k[0].cwnd,
+            bytesInFlight: k[0].inFlight, pacingRate: k[0].paceRate, mtu: k[0].mds,
             packetsSent: k[0].packetsSent, packetsReceived: k[0].packetsRecv, packetsLost: k[0].packetsLost,
-            bytesSent: k[0].bytesSentTotal, bytesReceived: k[0].bytesRecvTotal, keyUpdates: k[0].keyUpdates, retried: k[0].retried,
+            bytesSent: k[0].bytesSentTotal, bytesReceived: k[0].bytesRecvTotal, keyUpdates: k[0].keyUpdates,
+            datagramsDropped: k[0].dgSendDropped, retried: k[0].retried,
         };
         unlock(self.c);
         s
+    }
+
+    // withController calls f with the connection's congestion controller
+    // (Options.congestion), under the connection's lock: what f reads or
+    // changes is consistent, as long as f neither waits nor calls the
+    // connection. `as` gives a controller of your own type back. The
+    // window and pacing rate it leaves take effect at once.
+    fn withController(view self, fn(Shared<Controller>) f) unsafe {
+        let c = self.c;
+        lock(c);
+        f(c[0].core.cc);
+        ref c[0].core.ccSync();
+        c[0].core.paceAt = 0;
+        unlock(c);
+        transmit(c);
     }
 
     // keyUpdate moves the connection to new packet protection keys (RFC

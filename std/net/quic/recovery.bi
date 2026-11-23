@@ -1,6 +1,7 @@
 // Loss detection and congestion control (RFC 9002): RTT estimation from
 // ACKs, packet and time thresholds for declaring packets lost, the probe
-// timeout, NewReno's congestion window, and the connection's timers.
+// timeout, the calls to the connection's congestion Controller
+// (congestion.bi), the pacer, and the connection's timers.
 
 const K_PACKET_THRESHOLD = 3;
 const K_GRANULARITY = 1000000;            // 1 ms
@@ -9,6 +10,22 @@ const K_PERSISTENT_CONGESTION = 3;
 impl Core {
     // maxAckDelayNs is the peer's max_ack_delay.
     fn maxAckDelayNs(view self) : int { self.havePeerParams ? self.peer.maxAckDelay * 1000000 : 25000000 }
+
+    // rtt is the RTT estimate as controllers see it.
+    fn rtt(view self) : Rtt {
+        Rtt {
+            smoothed: Duration { nanos: self.smoothedRtt }, latest: Duration { nanos: self.latestRtt }, min: Duration { nanos: self.minRtt },
+            variance: Duration { nanos: self.rttVar }, sampled: self.rttSampled,
+        }
+    }
+
+    // ccSync takes the controller's window (at least one datagram) and
+    // pacing rate.
+    fn ccSync(ref self) {
+        self.cwnd = max(self.cc.window(), self.mds);
+        let r = self.cc.pacingRate();
+        self.paceRate = r <= 0 ? 0 : r.clampTo(16, 90000000000);
+    }
 
     // ptoBase is one probe timeout without backoff.
     fn ptoBase(view self) : int { self.smoothedRtt + max(4 * self.rttVar, K_GRANULARITY) + self.maxAckDelayNs() }
@@ -45,7 +62,9 @@ impl Core {
         var lo = largest - first;
         var newLargest = false;
         var anyAe = false;
+        var anyAcked = false;
         var largestTime = 0;
+        let rtt = self.rtt();
         var i = 0;
         loop {
             // [lo, hi] is acknowledged
@@ -60,7 +79,8 @@ impl Core {
                         largestTime = pk[0].time;
                     }
                     if pk[0].ackEliciting { anyAe = true; }
-                    ref self.onAcked(level, pk, now);
+                    anyAcked = true;
+                    ref self.onAcked(level, pk, now, rtt);
                 }
                 pn -= 1;
             }
@@ -78,6 +98,10 @@ impl Core {
             if r.bad { return connErr(FRAME_ENCODING_ERROR, FT_ACK_ECN, "a malformed ACK frame"); }
         }
         if largest > sp[0].largestAcked { sp[0].largestAcked = largest; }
+        if anyAcked {
+            ref self.cc.onEndAcks(time.Instant { nanos: now }, self.inFlight, self.appLimited, sp[0].largestAcked);
+            ref self.ccSync();
+        }
         if newLargest && anyAe {
             let ackDelay = level == LEVEL_APP ? (delay << (self.havePeerParams ? self.peer.ackDelayExponent : 3)) * 1000 : 0;
             ref self.updateRtt(now - largestTime, ackDelay);
@@ -92,25 +116,19 @@ impl Core {
     }
 
     // onAcked handles one newly acknowledged packet.
-    fn onAcked(ref self, int level, *SentPacket pk, int now) unsafe {
+    fn onAcked(ref self, int level, *SentPacket pk, int now, view Rtt rtt) unsafe {
         pk[0].state = PKT_ACKED;
         let sp = self.spaces.slot(level);
         if pk[0].ackEliciting { sp[0].aeInFlight -= 1; }
         if pk[0].mtuProbe {
             self.mds = pk[0].size;
             self.mtuProbePn = -1;
+            ref self.cc.onMtuUpdate(self.mds);
         }
         if pk[0].inFlight {
+            let before = self.inFlight;
             self.inFlight -= pk[0].size;
-            // NewReno: no growth for packets sent before the recovery started,
-            // nor while the window is not what limits sending
-            if pk[0].time > self.recoveryStart && 2 * (self.inFlight + pk[0].size) >= self.cwnd {
-                if self.cwnd < self.ssthresh {
-                    self.cwnd += pk[0].size;
-                } else {
-                    self.cwnd += max(1, self.mds * pk[0].size / self.cwnd);
-                }
-            }
+            ref self.cc.onAck(time.Instant { nanos: now }, time.Instant { nanos: pk[0].time }, pk[0].size, before, self.appLimited, rtt);
         }
         for f in pk[0].frames {
             match f {
@@ -142,6 +160,7 @@ impl Core {
         let lostBefore = now - lossDelay;
         sp[0].lossTime = 0;
         var lostAny = false;
+        var lostBytes = 0;
         var lastLostTime = 0;
         var firstLostTime = 0;
         var i = 0;
@@ -151,10 +170,11 @@ impl Core {
             if pk[0].state == PKT_INFLIGHT {
                 if pk[0].time <= lostBefore || sp[0].largestAcked >= pk[0].pn + K_PACKET_THRESHOLD {
                     let wasInFlight = pk[0].inFlight && !pk[0].mtuProbe;
-                    ref self.onLost(level, pk);
+                    ref self.onLost(level, pk, now);
                     if wasInFlight {
                         if !lostAny { firstLostTime = pk[0].time; }
                         lostAny = true;
+                        lostBytes += pk[0].size;
                         lastLostTime = pk[0].time;
                     }
                 } else {
@@ -165,23 +185,24 @@ impl Core {
             i += 1;
         }
         if lostAny {
-            ref self.congestionEvent(lastLostTime, now);
             // persistent congestion: losses spanning several PTOs (RFC 9002 7.6)
             let span = (self.smoothedRtt + max(4 * self.rttVar, K_GRANULARITY) + self.maxAckDelayNs()) * K_PERSISTENT_CONGESTION;
-            if self.rttSampled && lastLostTime - firstLostTime > span {
-                self.cwnd = 2 * self.mds;
-                self.recoveryStart = 0;
-            }
+            let persistent = self.rttSampled && lastLostTime - firstLostTime > span;
+            ref self.cc.onCongestionEvent(time.Instant { nanos: now }, time.Instant { nanos: lastLostTime }, persistent, lostBytes);
+            ref self.ccSync();
         }
         ref sp[0].trim();
     }
 
     // onLost handles one lost packet: what it carried is sent again.
-    fn onLost(ref self, int level, *SentPacket pk) unsafe {
+    fn onLost(ref self, int level, *SentPacket pk, int now) unsafe {
         pk[0].state = PKT_LOST;
         let sp = self.spaces.slot(level);
         if pk[0].ackEliciting { sp[0].aeInFlight -= 1; }
-        if pk[0].inFlight { self.inFlight -= pk[0].size; }
+        if pk[0].inFlight {
+            self.inFlight -= pk[0].size;
+            ref self.cc.onLost(time.Instant { nanos: now }, time.Instant { nanos: pk[0].time }, pk[0].size, pk[0].pn);
+        }
         if pk[0].mtuProbe {
             self.mtuProbePn = -1;
             return;
@@ -241,9 +262,18 @@ impl Core {
     }
 
     // paceRefill adds the pacer's credit since it last ran (RFC 9002 7.7):
-    // 5/4 of the window per smoothed RTT, a burst of up to 2 ms of it (the
-    // timers' resolution) or 16 datagrams.
+    // the controller's pacing rate, else 5/4 of the window per smoothed
+    // RTT; a burst of up to 2 ms of it (the timers' resolution) or 16
+    // datagrams.
     fn paceRefill(ref self, int now) {
+        if self.paceRate > 0 {
+            // time too short to earn a byte counts at the next refill
+            let gained = min(now - self.paceLast, 100000000) * self.paceRate / 1000000000;
+            if gained <= 0 { return; }
+            self.paceLast = now;
+            self.paceTokens = min(self.paceTokens + gained, max(16 * self.mds, self.paceRate / 500));
+            return;
+        }
         let elapsed = min(now - self.paceLast, 10000000);
         self.paceLast = now;
         let srtt = max(self.smoothedRtt, 100000);
@@ -256,16 +286,9 @@ impl Core {
     fn paceWait(view self) : int {
         let need = self.mds - self.paceTokens;
         if need <= 0 { return 0; }
+        if self.paceRate > 0 { return max(need * 1000000000 / self.paceRate, 100000); }
         let srtt = max(self.smoothedRtt, 100000);
         max(need * srtt / max(1, self.cwnd) * 4 / 5, 100000)
-    }
-
-    // congestionEvent halves the window once per round trip (NewReno).
-    fn congestionEvent(ref self, int sentTime, int now) {
-        if sentTime <= self.recoveryStart { return; }
-        self.recoveryStart = now;
-        self.ssthresh = max(self.cwnd / 2, 2 * self.mds);
-        self.cwnd = self.ssthresh;
     }
 
     // setLossTimer arms the loss detection timer (RFC 9002 A.8): the
