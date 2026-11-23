@@ -1434,8 +1434,11 @@ without one is `null`), `priv` fields take their defaults, members the
 struct has no field for are skipped, and a missing field without a
 default, a duplicate key, a number outside the field's type or ranged type,
 or an array of the wrong length is a `Mismatch` error at its position.
-`Shared<T>`, pointers and maps with non-`str` keys have no JSON form
-and are compile errors.
+Types declared in std take the same rules (a `webview.Geometry` is an
+object of its fields), except that a std struct with a `priv` field is a
+handle (`Shared<T>`, `Chan<T>`, `StrBuf`, a `webview.Window`), not data.
+Such handles, pointers and maps with non-`str` keys have no JSON form and
+are compile errors.
 
 **Attributes.** `@serde(...)` on a struct, field, enum or variant shapes
 the JSON as serde's attributes do in Rust:
