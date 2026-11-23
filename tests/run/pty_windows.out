@@ -1,0 +1,10 @@
+pid set: true
+size: 120x40
+output has the line: true
+cmd: exit code 0
+exit: exit code 3
+input read back: true
+set /p: exit code 0
+reader ended: true
+killed: exit code 1
+missing: PtyError.NotFound("no-such-program-pty.exe")
