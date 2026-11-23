@@ -1200,16 +1200,20 @@ struct Stream {
 
 impl Stream {
     // read appends at most max bytes to buf, waiting until some arrive,
-    // and returns how many: 0 at the end of the stream.
+    // and returns how many: 0 at the end of the stream. A read of
+    // RBUF_SIZE (16 KiB) or more with nothing buffered goes straight into
+    // buf, which grows to hold max more bytes first: reuse one buf
+    // (clear() it) to read without allocating.
     async fn read(view self, ref List<u8> buf, int max = 65536) : int ! NetError unsafe {
         if max <= 0 { return 0; }
         if self.b[0].rpos == self.b[0].rlen {
             if max >= RBUF_SIZE {
                 // large reads skip the read-ahead buffer
-                let tmp = core.malloc(max);
-                defer core.free(tmp);
-                let n = rawRead(self.b, tmp, max)?;
-                appendBytes(ref buf, tmp, n);
+                ref buf.reserve(max);
+                let d = buf.asSlice().data();
+                let n = rawRead(self.b, mem.offset(d, buf.len), max)?;
+                // the list now holds n more bytes: rebuild it over the same buffer
+                mem.write(mem.addr(buf), 0, List<u8>.fromRaw(d, buf.len + n, buf.capacity()));
                 return n;
             }
             if !fill(self.b)? { return 0; }

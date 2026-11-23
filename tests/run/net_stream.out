@@ -9,6 +9,7 @@ closed true write true
 sum 12749008 expected 12749008
 read at the end 0 0
 served Ok(100000)
+large reads: first 10, 300000 bytes, 100000 more, intact true, sent Ok(300000) Ok(100000)
 quiet server: NetError.Timeout
 ready false
 silent server saw the end: Ok(true)

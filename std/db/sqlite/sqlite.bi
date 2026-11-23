@@ -82,6 +82,13 @@ struct Options {
     bool uri = false;            // the name is a file: URI
     Duration busyTimeout = 5.s;  // wait this long for a locked database
     int cacheSize = 32;          // prepared statements kept per connection
+    // noMutex opens the connection with SQLITE_OPEN_NOMUTEX: SQLite takes
+    // no lock of its own on each call through it (multi-thread mode), as
+    // rusqlite opens every connection. A Db is for one thread at a time
+    // anyway (its statement cache is not locked), so the connection's
+    // mutex is pure cost; leave it on for a Db that C code or a callback
+    // may use from another thread at the same time.
+    bool noMutex = false;
 }
 
 // Value is one column of an untyped row, or a parameter to bind.
@@ -188,6 +195,7 @@ const OPEN_READONLY = 1;
 const OPEN_READWRITE = 2;
 const OPEN_CREATE = 4;
 const OPEN_URI = 64;
+const OPEN_NOMUTEX = 32768;
 const T_INTEGER = 1;
 const T_FLOAT = 2;
 const T_TEXT = 3;
@@ -374,6 +382,7 @@ fn open(str path, Options opts = {}) : Db ! SqlError unsafe {
     var flags = opts.readOnly ? OPEN_READONLY : OPEN_READWRITE;
     if opts.create && !opts.readOnly { flags = flags | OPEN_CREATE; }
     if opts.uri { flags = flags | OPEN_URI; }
+    if opts.noMutex { flags = flags | OPEN_NOMUTEX; }
     var *u8 h = mem.null<u8>();
     let rc = a[0].open(path.cstr(), mem.cast<u8>(mem.addr(h)), i32(flags), mem.null<u8>());
     if rc != 0 {

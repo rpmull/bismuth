@@ -34,5 +34,6 @@ inserted 50
 low 3: p0, a, b
 cache: k=4 count 3
 cache: total 15
+noMutex: [{total: 10, n: 4}]
 Db(closed)
   error 21 (primary 21): the database is closed
