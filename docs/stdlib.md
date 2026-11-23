@@ -82,6 +82,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.media.h264` | H.264 encoding with OpenH264, built into the program (Linux and macOS): `Encoder.new(Options { width, height, fps, bitrate, screen, keyInterval }) : Encoder ! H264Error`, `encode(i420, ms) : Frame ! H264Error` (`data` as Annex B NAL units, `key`, `skipped`), `forceKey`, `width`, `height`; `available()`; see [below](#h264) |
 | `std.crypto` | hashes `sha1` `sha224` `sha256` `sha384` `sha512` `sha512t256`, `hash(Hash, bytes)`, `Hasher` (`new(Hash)` `update` `updateStr` `finish` `reset`), BLAKE2b (`blake2b`, `Blake2b`); `hmac`, `Hmac`; `hkdf` `hkdfExtract` `hkdfExpand`; `pbkdf2`; `constantTimeEqual`; AEADs `ChaCha20Poly1305`, `XChaCha20Poly1305`, `AesGcm` (`seal` `open`), `ChaCha20`, `Poly1305`, `Aes`; X25519 (`X25519Key`, `x25519`), Ed25519 (`Ed25519Key`, `ed25519Verify`, ctx and ph), P-256 ECDSA and ECDH (`P256Key`, `P256PublicKey`), RSA PKCS#1 v1.5 and PSS signatures (`RsaPublicKey`, `RsaPrivateKey`); `PrivateKey` (PKCS#8, SEC1, PEM) and `PublicKey` (SubjectPublicKeyInfo, PKCS#1, PEM); `randomBytes(n)` `randomFill` `randomU64` `randomRange` from the OS; see [below](#crypto) |
 | `std.crypto.x509` | X.509 certificates: `parse(der)`, `parsePem`, `parsePemAll` → `Certificate` (`subject` `issuer` `notBefore` `notAfter` `dnsNames` `ipAddresses` `isCa` `pathLen` `keyUsage` `extKeyUsage` ..., `publicKey()` `spkiSha256()` `fingerprint()` `encodePem()`); `verify(leaf, intermediates, Roots, VerifyOptions { name, time, purpose })` (chain building to trust anchors, signatures, validity, path length, key usage, name constraints), `verifyName(cert, hostOrIp)` (RFC 6125); `Roots` (`new` `fromPem` `add` `addPem`), `systemRoots()` (SSL_CERT_FILE/SSL_CERT_DIR, the Linux CA bundle, macOS Security.framework, the Windows ROOT store); `Template` with `selfSigned(t, key)` and `issue(t, pub, issuer, issuerKey)`, `csr(subject, dnsNames, key)` and `parseCsr` (PKCS#10); see [below](#x509-certificates) |
+| `std.crypto.minisign` | minisign signatures (minisign, rsign, Tauri's updater): `PublicKey.parse(text)` (the file, its base64, or the bare key line), `fromBase64`, `keyIdHex` `toBase64` `encode` `verify(message, sig, allowLegacy = true)` `verifyPrehashed(digest, sig)`; `Signature.parse(text)` (the file or its base64) with `untrustedComment` `prehashed` `keyId` `signature` `trustedComment` `globalSignature`, `signedBy(key)` `encode`; `SecretKey.generate()`, `fromEd25519(key, keyId)`, `parse(text)` (unencrypted, `minisign -W`), `encode` `publicKey` `sign(message, trustedComment, prehash = true)` `signDigest`; `verify(keyText, message, sigText) : Signature ! MinisignError`; see [below](#minisign) |
 | `std.encoding.der` | ASN.1 DER: `Reader` (`readSequence` `readInt` `readUnsigned` `readOid` `readBitString` `readOctetString` `readString` `readExplicit` ... `finish`), `Element`, `Writer` (`begin` `end` `writeInt` `writeOid` ... `take`), tag constants, `DerError`; see [below](#der-and-pem) |
 | `std.encoding.pem` | RFC 7468 armor: `encode(label, bytes)`, `decode(text) : Block ! ParseError`, `decodeAll(text)`; `Block { label, bytes }` |
 | `std.encoding.hex` | `encode(bytes) : str` (lowercase), `encodeUpper`, `decode(text) : List<u8> ! ParseError` |
@@ -101,6 +102,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.gfx` | `open(window, Options { backend, vsync, depth, debug, samples, parallel, timing }) : Device ! GfxError`, `headless(Options)`; objects from descriptors: `buffer` (`.Vertex`, `.Index`, `.Storage`) `image` (`mipLevels`, `samples`) `sampler` (`mipFilter`) `shader` `pipeline` `pipelineWith` `computePipeline` `bindings` (`storage`), with `update` `updateImage` `generateMipmaps` `readImage` `readBuffer` and `destroyBuffer` … `destroyBindings`; `beginPass(PassDesc { clear, action, color, depth, resolve, sort })` `beginCompute` `encoder` `endPass` `commit`; `Encoder`: `setPipeline` `setBindings` `setUniforms` `setScissor` `setViewport` `draw` `drawIndexed` `dispatch` `setSortKey`; `bytes(list)`, `rgb` `rgba`, `stats` (`gpuMs` with `Options.timing`); built-in shaders `colorVs`/`colorFs`, `spriteVs`/`spriteFs`, `uiVs`/`uiFs`, `mipVs`/`mipFs`. Vulkan (Linux on Wayland or X11, Windows), Direct3D 12 and 11 (Windows), Metal (macOS), loaded at run time; see [docs/graphics.md](graphics.md#the-api-as-built-16) |
 | `std.ui` | an immediate-mode GUI: `new()`, `Ui` with `beginFrame` `endFrame : DrawData` `feed(window.Event)`, windows, layout, `label` `button` `checkbox` `sliderInt` `sliderFloat` `textField` `progressBar` `collapsingHeader` `treeNode` tables, `gpu(dev)` (draw through `gfx`), `render` (CPU); TrueType text; see [below](#ui) |
 | `std.text.regex` | regular expressions in linear time: `compile(pattern) : Regex ! RegexError`; `isMatch` `find` `findAt` `findAll` `captures` `capturesAt` `capturesAll` `replace` `replaceAll` `replaceN` `replaceAllWith` `split` `splitN` `groupCount` `groupNames` `groupIndex` `fresh`; `Match`, `Captures`, `escape`; see [below](#regex) |
+| `std.text.unicode` | Unicode normalization (UAX #15) for `str`: `normalize(s, Form)` (`Form.Nfc` `Nfd` `Nfkc` `Nfkd`), `nfc` `nfd` `nfkc` `nfkd`, `isNormalized(s, Form)`, `quickCheck(s, Form) : QuickCheck` (`Yes` `No` `Maybe`); `combiningClass(char) : int`, `isCombiningMark(char)` (Mn, Mc, Me), `decompose(char, compat)`; `UNICODE_VERSION`; see [below](#unicode-normalization) |
 | `std.term.vt` | a headless terminal emulator (what the Rust vt100 crate does): `Parser.new(rows, cols, scrollback)` with `process(bytes)` `processStr` `resize` `takeReplies` and its `screen`; `Screen`: `contents` `contentsWithScrollback` `contentsBetween` `rowText` `cell(row, col) : Cell?` `cursorPosition` modes, title, scrollback rows, `resize`; redraw and diff output `contentsFormatted` `contentsDiff(prev)` `stateFormatted` `stateDiff(prev)`; `Machine` (the escape-sequence state machine), `charWidth`, `strWidth`; see [below](#vt) |
 | `std.interop.dl` | `open(name) : Lib?`, `c()` (the C runtime), `Lib.sym(name) : *u8`, `has`, `close`: shared libraries and their symbols at run time, for `extern c fn` pointer types |
 | `std.interop.com` | COM objects through their vtables, and COM objects made in Bismuth: `Guid` (`str` `lower` `bytes` `isNull`, `==`, prints as `{6B29FC40-...}`), `guid(...)`, `parseGuid`, `guidFromBytes`, `GUID_NULL`, `IID_IUNKNOWN` `IID_IAGILEOBJECT` `IID_IINSPECTABLE` `IID_IMARSHAL` `IID_ICLASSFACTORY`; `method<T>(obj, slot)`, `addRef`, `release`, `releaseCount`, `query`, `queryHr`, `cast : *u8 ! HrError`, `Ptr` (an owned reference: `attach` `borrow` `raw` `detach` `method` `cast` `query`); HRESULTs `failed` `succeeded` `hex` `hrName` `message` `hrText` `fromWin32` `check(hr, call) : void ! HrError`, `HrError { call, hr }`, `S_OK` ... `RPC_E_CHANGED_MODE`; `implement<T>(iids, methods, state) : *u8`, `state<T>(obj)`, `refs`, `delegate<T>(iid, state, invoke)`; on Windows `init(model)`, `create(clsid, iid, ref hr, context)`, `newObject : Ptr ! HrError`, `newGuid`, `CLSCTX_*`, `COINIT_*`, `taskAlloc<T>`, `takeString`, `taskString`, `CoTaskMemAlloc` `CoTaskMemFree`, `bstr` `fromBstr` `freeBstr`, `Variant` (`ofBool` `ofI4` `ofU4` `ofI8` `ofU8` `ofF64` `ofStr` `ofUnknown`, `kind` `asBool` `asInt` `asF64` `asStr` `asUnknown` `clear` `copy` `convert` `text`), `VT_*`, `lastErrorHr`, `CoInitializeEx`, `CoUninitialize`. See [below](#com-and-winrt) |
@@ -740,7 +742,8 @@ slowest operation here (about 1.2 ms for a 2048-bit key; verifying
 takes 0.03 ms), so prefer ECDSA or Ed25519 keys where there is a
 choice.
 minisign signs the BLAKE2b-512 digest of a file with plain
-Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`.
+Ed25519, so its check is `ed25519Verify(pub, crypto.blake2b(file), sig)`;
+`std.crypto.minisign` reads and writes its key and signature files.
 
 P-256 uses Renes, Costello and Batina's complete formulas, so no input
 (the identity, doubling, a point and its negation) needs a branch, and
@@ -756,6 +759,59 @@ The base-point tables of Ed25519 and P-256 are computed on first use.
 Rough costs on a recent x86-64: X25519 65 µs, Ed25519 signing 32 µs and
 verification 120 µs, P-256 ECDH 290 µs, ECDSA signing 100 µs and
 verification 370 µs.
+
+### minisign
+
+`std.crypto.minisign` checks and makes the signatures of the minisign
+tool, which rsign and Tauri's updater share, so a program can verify its
+own updates against a release key (what the minisign-verify crate does).
+
+```bismuth
+import std.crypto.minisign;
+
+let key = minisign.PublicKey.parse(fs.readText("release.pub")?)?;
+let sig = minisign.Signature.parse(fs.readText("app.tar.gz.minisig")?)?;
+key.verify(data, sig)?;                       // key id, signature, trusted comment
+print(sig.trustedComment);                    // "timestamp:...\tfile:app.tar.gz\thashed"
+let same = minisign.verify(keyText, data, sigText)?;   // all in one; returns the Signature
+
+let sk = minisign.SecretKey.generate()?;      // a random key id
+let made = sk.sign(data, "file:app.tar.gz")?; // prehashed (ED); prehash = false for legacy Ed
+fs.write("app.tar.gz.minisig", made.encode())?;
+fs.write("release.pub", sk.publicKey().encode())?;
+```
+
+A public key is the base64 of `Ed`, an 8-byte key id and the 32-byte
+Ed25519 key, after an `untrusted comment:` line. A signature file is four
+lines: the untrusted comment; the base64 of the algorithm (`ED` signs the
+BLAKE2b-512 digest of the message, as minisign does by default; `Ed`, the
+legacy form, the message itself), the key id and the 64-byte signature;
+`trusted comment: ` and its text; and the global signature, Ed25519 over
+the signature and that text, so the trusted comment cannot be changed
+either. `parse` takes the files as minisign writes them (LF or CRLF), the
+base64 of the whole file (as Tauri's updater keeps signatures and keys in
+its configuration and manifests), a signature without its untrusted
+comment line, and, for a public key, the bare key line.
+
+`verify` checks the key id first, then the signature, then the global
+signature, and each failure has its own `MinisignError`:
+`KeyIdMismatch(signedBy, key)` (made by another key; ids in hex as
+minisign prints them), `BadSignature` (the message changed),
+`BadTrustedComment`, `LegacyNotAllowed` (with `allowLegacy = false`),
+`Malformed(why)`, `UnsupportedAlgorithm(alg)`; `message()` words them,
+"minisign: bad signature: the message does not match".
+`verifyPrehashed(digest, sig)` and `signDigest(digest, ...)` take the
+digest of a file hashed as it streams (`crypto.Blake2b`).
+`Signature.signedBy(key)` compares key ids only, to tell a feed signed
+by another key apart before downloading anything.
+
+`SecretKey` signs: `generate()`, `fromEd25519(key, keyId)`, or `parse`
+of a key file saved without a password (`minisign -G -W`; its `encode()`
+writes one, with its checksum). Signing is deterministic, so a key gives
+the same bytes minisign does. An empty trusted comment becomes
+`timestamp:<Unix seconds>`; comments are one line. Password-protected
+secret keys (scrypt, then XOR with the derived key) are refused with
+`EncryptedKey`: std has no scrypt.
 
 ### Key encodings
 
@@ -1302,6 +1358,61 @@ Pike VM otherwise. A DFA that would grow past 4096 states drops its cache
 and leaves that search to the Pike VM. Copies of a `Regex` share its
 caches, so a `Regex` is not for use by two threads at once: give each its
 own `fresh()` copy.
+
+## Unicode normalization
+
+`std.text.unicode` puts text in one of Unicode's four normal forms
+(UAX #15), as the unicode-normalization crate does, so that strings that
+look the same compare the same: `"e\u{301}"` (e and a combining acute)
+and `"\u{e9}"` (é) are both `"\u{e9}"` in NFC and both `"e\u{301}"` in
+NFD.
+
+```bismuth
+import std.text.unicode;
+
+let key = unicode.nfc(name);                         // composed: how most text is stored
+let folded = unicode.nfkc("\u{fb01}\u{2075}");        // "fi5": compatibility forms folded
+// a sort key without accents: decompose, then drop the marks
+var b = StrBuf.new();
+for c in unicode.nfd(name).chars() {
+    if !unicode.isCombiningMark(c) { ref b.writeChar(c); }
+}
+if !unicode.isNormalized(input, unicode.Form.Nfc) { ... }
+```
+
+| Item | What |
+|---|---|
+| `Form` | `Nfc` (canonical decomposition, then composition), `Nfd` (canonical decomposition), `Nfkc` and `Nfkd` (the same with the compatibility mappings: ligatures, widths, super- and subscripts, circled and styled letters) |
+| `normalize(s, f) : str` | `s` in form `f`; `nfc(s)`, `nfd(s)`, `nfkc(s)`, `nfkd(s)` |
+| `isNormalized(s, f) : bool` | the quick check, then a full normalization only when it says `Maybe` |
+| `quickCheck(s, f) : QuickCheck` | UAX #15's quick check: `Yes`, `No`, or `Maybe` (marks that might compose with what precedes them) |
+| `combiningClass(c) : int` | the canonical combining class, 0 to 254 (0 for starters) |
+| `isCombiningMark(c) : bool` | general category Mn, Mc or Me |
+| `decompose(c, compat = false) : str` | the full canonical (or compatibility) decomposition of one char |
+| `UNICODE_VERSION` | the version of the tables, "15.1.0" |
+
+Text already in the form comes back without a copy: an ASCII string is
+returned at once, and otherwise the quick check finds the first
+character that may change, so only the text from the starter before it
+is decomposed (into code points in canonical order) and, for NFC and
+NFKC, recomposed. Hangul syllables are composed and decomposed
+arithmetically. Bytes that are not UTF-8 are kept as they are and
+combine with nothing.
+
+The tables in `std/text/unicode/normtables.bi` are generated by
+`tools/gennormalize.py` from Python's Unicode Character Database, as
+`tools/genunicode.py` makes `char.isLetter`'s, and checked by it against
+`unicodedata` before they are written: the combining classes as runs, the
+combining marks as ranges, and each decomposition mapping one level deep
+with a tag for canonical pairs that recompose, other canonical mappings
+and compatibility ones. They add about 60 KB to a program that imports
+the module, and nothing to one that does not. The first call builds a
+two-level lookup table from them (one entry per 128 code points below
+U+30000, then blocks of record numbers where any of those 128 has a
+class, a mapping or a composition),
+with the full decompositions, the composition pairs and the quick-check
+properties, which all follow from the mappings. `tests/run/unicode_normalize`
+runs the whole of Unicode's NormalizationTest.txt for that version.
 
 ## Allocators
 
