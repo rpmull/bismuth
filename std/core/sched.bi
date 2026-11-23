@@ -530,14 +530,14 @@ fn findWork(*Worker w) : *Fiber unsafe {
     let gen = heapTrimGen();
     if gen != w[0].heapGen {
         w[0].heapGen = gen;
-        heapTrim();
+        heapTrim(0);
     }
     loop {
         // more workers running than cores (one came back from blocking):
         // this one goes idle, once its own queue is empty (nothing else
         // would run what waits there before a stealer came by)
         if w[0].spinning == 0 && activeWorkers() > s[0].target && rqLen(w) == 0 && core.atomicLoad(mem.addr(w[0].runnext)) == 0 {
-            if heapTrim() { continue; }
+            if heapTrim(w[0].idleSince) { continue; }
             if idleWait(w, false) { return mem.null<Fiber>(); }
             continue;
         }
@@ -576,9 +576,10 @@ fn findWork(*Worker w) : *Fiber unsafe {
             }
         }
         // out of work: trim the heap before waiting (at most every
-        // HEAP_TRIM_NS / 2), then look again, as work readied meanwhile
-        // may have found no worker to wake
-        if heapTrim() { continue; }
+        // HEAP_TRIM_NS / 2; all of it back once it has waited that long),
+        // then look again, as work readied meanwhile may have found no
+        // worker to wake
+        if heapTrim(w[0].idleSince) { continue; }
         if idleWait(w, true) { return mem.null<Fiber>(); }
     }
 }
@@ -679,9 +680,14 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
             timeout = next - nowNanos();
             if timeout < 0 { timeout = 0; }
         }
-        // a heap with pages its next trim gives back: back by then, or
-        // they stay committed while the program waits
-        if (timeout < 0 || timeout > HEAP_TRIM_NS) && heapTrimPending() { timeout = HEAP_TRIM_NS; }
+        // back in time to trim the heap (heapIdleLook): within HEAP_TRIM_NS
+        // while it keeps pages for reuse, which then go back as it has
+        // waited a whole period (findWork, heapTrim), and every second for
+        // blocks other workers free into its pages meanwhile. Its heap
+        // stays its own in here: pollWait readies tasks, which allocates.
+        if w[0].idleSince == 0 { w[0].idleSince = nowNanos(); }
+        let look = heapIdleLook();
+        if look > 0 && (timeout < 0 || timeout > look) { timeout = look; }
         core.atomicStore(mem.addr(s[0].pollUntil), next);
         // sockets made ready put their fibers on this worker's queue
         if timeout != 0 { core.atomicStore(mem.addr(s[0].pollBlocked), 1); }
@@ -705,9 +711,10 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
         return false;
     }
     if w[0].idleSince == 0 { w[0].idleSince = nowNanos(); }
-    // back within HEAP_TRIM_NS to trim again when the heap has pages that
-    // trim gives back
-    let look = heapTrimPending() ? HEAP_TRIM_NS : RT_IDLE_LOOK_NS;
+    // back within HEAP_TRIM_NS to trim again when the heap keeps pages for
+    // reuse: they go back once it has waited that long (heapIdleLook)
+    let hl = heapIdleLook();
+    let look = hl > 0 && hl < RT_IDLE_LOOK_NS ? hl : RT_IDLE_LOOK_NS;
     // while it waits, the monitor or a thread that needs memory may trim
     // its heap; nothing here allocates or frees until heapBusy
     heapIdle();
@@ -1007,6 +1014,11 @@ fn parkerWait(*Parker p, *int lock, int deadline, bool cancellable) : int unsafe
             n += 1;
             if n & 63 == 0 && nowNanos() >= spinUntil { break; }
         }
+        // asleep (main awaiting its tasks, say): the monitor may trim its
+        // heap meanwhile, and drain it once the wait lasts (heapMonitor);
+        // nothing here allocates or frees until heapBusy
+        let sleeps = core.atomicLoad(mem.addr(p[0].signaled)) == 0;
+        if sleeps { heapIdle(); }
         syncLock(p[0].sync);
         while p[0].signaled == 0 {
             if deadline != 0 {
@@ -1023,6 +1035,7 @@ fn parkerWait(*Parker p, *int lock, int deadline, bool cancellable) : int unsafe
         }
         let r = p[0].reason;
         syncUnlock(p[0].sync);
+        if sleeps { heapBusy(); }
         return r;
     }
     // a cancel that came before WAITING was visible

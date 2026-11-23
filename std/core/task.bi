@@ -96,7 +96,7 @@ fn poolWorker(*u8 arg) : *u8 unsafe {
     var seen = 0;
     loop {
         // while it waits, other threads may give back its heap's free pages
-        heapTrim();
+        heapTrim(0);
         heapIdle();
         syncLock(p[0].sync);
         while p[0].gen == seen {
