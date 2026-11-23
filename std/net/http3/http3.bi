@@ -33,6 +33,7 @@ enum H3Error {
     Rejected(int code),                // the peer reset the request (H3_REQUEST_REJECTED, ...)
     GoAway,                            // the server is going away: no new requests on this connection
     NotFound,                          // no WebTransport endpoint at the path (or the server has none)
+    Refused(int status),               // the server refused a WebTransport session with this status
     BadUrl(str url),
     Unsupported(str what),
 }
@@ -46,6 +47,7 @@ impl H3Error {
             Rejected(c) => "the peer reset the request: {errorName(c)}",
             GoAway => "the server is going away",
             NotFound => "no WebTransport endpoint there",
+            Refused(s) => "WebTransport refused with status {s}",
             BadUrl(u) => "bad url {u}",
             Unsupported(w) => "not supported: {w}",
         }

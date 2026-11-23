@@ -13,9 +13,13 @@ struct ServerConfig {
 
 fn noHandler(ref ServerRequest r) { let ignored = ref r.send(http.Response.text(404, "not found\n")); }
 
+// admitAll accepts every WebTransport session (Server.webtransport's default).
+fn admitAll(view http.Request req) : int { 200 }
+
 struct WtRoute {
     str pattern;
     fn(Session) handler;
+    fn(view http.Request) : int admit = admitAll;
 }
 
 // Server serves HTTP/3 requests. Make one with new (a streaming handler)
@@ -36,9 +40,15 @@ struct Server {
 
     // webtransport accepts WebTransport sessions on a path pattern (as
     // http.Server's: literal segments, ":name", a trailing "*"); the
-    // session ends when the handler returns. It turns on WebTransport in
-    // the settings of later connections.
-    fn webtransport(ref self, str pattern, fn(Session) handler) { ref self.wt.push(WtRoute { pattern: pattern, handler: handler }); }
+    // session ends when the handler returns. admit decides each CONNECT
+    // first, from its request (path, query, headers, route parameters):
+    // a 2xx status accepts it, one from 300 to 599 refuses it with that
+    // status (403 for a bad ticket, 429 when busy; others refuse with 500)
+    // and the handler is not called. It
+    // turns on WebTransport in the settings of later connections.
+    fn webtransport(ref self, str pattern, fn(Session) handler, fn(view http.Request) : int admit = admitAll) {
+        ref self.wt.push(WtRoute { pattern: pattern, handler: handler, admit: admit });
+    }
 
     // listen serves on addr (":443") until the task is cancelled.
     async fn listen(self, str addr, ServerConfig cfg) : void ! H3Error {
