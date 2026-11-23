@@ -52,6 +52,7 @@ const SCN_READ = 1073741824;
 const SCN_WRITE = 2147483648;
 const REL_BASED_ABS = 0;
 const REL_BASED_DIR = 10;
+const DIR_EXPORT = 0;
 const DIR_IMPORT = 1;
 const DIR_EXCEPTION = 3;
 const DIR_BASE_RELOC = 5;
@@ -231,6 +232,10 @@ struct Config {
     rsrc.Resources resources;
     str pdbName;
     Extra extra;
+    // library: a DLL (bic build --library): the entry is DllMain itself,
+    // and the export c fns are in an export directory under dllName
+    bool library = false;
+    str dllName = "";
 }
 
 fn newConfig() : Config { Config { gui: false, resources: rsrc.newResources(), pdbName: "", extra: newExtra() } }
@@ -422,6 +427,46 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         ref nameOff.push(rdata.len());
         appendStr(ref rdata, d);
         ref rdata.push(u8(0));
+    }
+    // a DLL's export directory (IMAGE_EXPORT_DIRECTORY), its address,
+    // name pointer and ordinal tables, then the names: filled in once
+    // the functions' RVAs are known
+    var exports = List<str>();
+    if cfg.library {
+        i = 0;
+        while i < p.symName.len() {
+            if p.symExport[i] && p.symName[i] != p.entry { ref exports.push(p.symName[i]); }
+            i += 1;
+        }
+        // the loader binary-searches the name table
+        sortStrs(ref exports);
+    }
+    var exportDirOff = -1;
+    var exportSize = 0;
+    var eatOff = 0;
+    var enptOff = 0;
+    var eordOff = 0;
+    var exportNameOff = List<int>();
+    var dllNameOff = 0;
+    if cfg.library {
+        pad(ref rdata, 4);
+        exportDirOff = rdata.len();
+        appendZeros(ref rdata, 40);
+        eatOff = rdata.len();
+        appendZeros(ref rdata, 4 * exports.len());
+        enptOff = rdata.len();
+        appendZeros(ref rdata, 4 * exports.len());
+        eordOff = rdata.len();
+        appendZeros(ref rdata, 2 * exports.len());
+        for e in exports {
+            ref exportNameOff.push(rdata.len());
+            appendStr(ref rdata, e);
+            ref rdata.push(u8(0));
+        }
+        dllNameOff = rdata.len();
+        appendStr(ref rdata, cfg.dllName);
+        ref rdata.push(u8(0));
+        exportSize = rdata.len() - exportDirOff;
     }
     // with debug information: a CodeView debug directory entry naming the
     // PDB (RSDS: GUID, age, file name)
@@ -650,6 +695,25 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         i += 1;
     }
 
+    // Export directory.
+    if exportDirOff >= 0 {
+        let e = exportDirOff;
+        put32(ref rdata, e + 12, rdataRVA + dllNameOff);
+        put32(ref rdata, e + 16, 1);
+        put32(ref rdata, e + 20, exports.len());
+        put32(ref rdata, e + 24, exports.len());
+        put32(ref rdata, e + 28, rdataRVA + eatOff);
+        put32(ref rdata, e + 32, rdataRVA + enptOff);
+        put32(ref rdata, e + 36, rdataRVA + eordOff);
+        i = 0;
+        while i < exports.len() {
+            put32(ref rdata, eatOff + 4 * i, rvaOf(lay, p, defs, symOff, exports[i]));
+            put32(ref rdata, enptOff + 4 * i, rdataRVA + exportNameOff[i]);
+            put16(ref rdata, eordOff + 2 * i, i);
+            i += 1;
+        }
+    }
+
     // Base relocations, one block per 4 KB page.
     var reloc = List<u8>();
     // sort the fixups (Go's sort.Slice: they are distinct)
@@ -756,7 +820,8 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     put16(ref out, c, 34404);
     put16(ref out, c + 2, nsec);
     put16(ref out, c + 16, OPT_SIZE);
-    put16(ref out, c + 18, 34);
+    // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE, and DLL for a library
+    put16(ref out, c + 18, if cfg.library { 34 | 8192 } else { 34 });
     let o = c + COFF_SIZE;
     put16(ref out, o, 523);
     out[o + 2] = u8(14);
@@ -768,7 +833,8 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
         i += 1;
     }
     put32(ref out, o + 8, initData);
-    put32(ref out, o + 16, textRVA);
+    // a DLL's entry is DllMain itself, not the process entry stub
+    put32(ref out, o + 16, if cfg.library { rvaOf(lay, p, defs, symOff, p.entry) } else { textRVA });
     put32(ref out, o + 20, textRVA);
     put64(ref out, o + 24, IMAGE_BASE);
     put32(ref out, o + 32, SECT_ALIGN);
@@ -780,12 +846,15 @@ fn linkDebug(ref elf.Program p, view util.StrMap libIdx, view List<str> libLibs,
     var subsystem = 3;
     if cfg.gui { subsystem = 2; }
     put16(ref out, o + 68, subsystem);
-    put16(ref out, o + 70, 32 | 64 | 256 | 32768);
+    // HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT, and TERMINAL_SERVER_AWARE
+    // for an executable (not allowed on a DLL)
+    put16(ref out, o + 70, if cfg.library { 32 | 64 | 256 } else { 32 | 64 | 256 | 32768 });
     put64(ref out, o + 72, STACK_RESERVE);
     put64(ref out, o + 80, STACK_COMMIT);
     put64(ref out, o + 88, HEAP_RESERVE);
     put64(ref out, o + 96, HEAP_COMMIT);
     put32(ref out, o + 108, NUM_DIRS);
+    if exportDirOff >= 0 { dirEntry(ref out, o, DIR_EXPORT, rdataRVA + exportDirOff, exportSize); }
     if dlls.len() > 0 {
         dirEntry(ref out, o, DIR_IMPORT, rdataRVA + importDirOff, importDirSize);
         dirEntry(ref out, o, DIR_IAT, dataRVA, iatSize);

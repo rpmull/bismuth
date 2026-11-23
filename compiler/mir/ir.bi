@@ -1385,6 +1385,8 @@ struct Module {
     List<Global> globals;
     List<str> libs;
     str entry;
+    // fini: a shared library's exit function (DT_FINI_ARRAY), or ""
+    str fini = "";
     util.StrMap funcIdx;
     util.StrMap globalIdx;
     // source file names of positions (Go's process-wide FileIndex table):

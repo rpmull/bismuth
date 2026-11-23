@@ -79,6 +79,11 @@ flags (before or after the file; for run, what follows the file is the program's
   --gui        Windows: a GUI program, started without a console window
   --link-static file   link a C object (.o) or archive (.a) into the program,
                for its extern c fns (Linux; repeatable; docs/c-interop.md)
+  --library    build: a shared library (libNAME.so on Linux, NAME.dll on
+               Windows) whose export c fns are its symbols, for a program
+               to load (std.interop.dl); no main needed
+  -I dir       also look in dir for the program's own imports, after the
+               main file's directory (repeatable)
 
 packaging (Windows and macOS; docs/tooling.md):
   --app             macOS: write Name.app (Info.plist, icon, signature);
@@ -221,6 +226,14 @@ fn exeName(view str file, view str target) : str {
     n
 }
 
+// libName is a shared library's default file name: libNAME.so, NAME.dll.
+fn libName(view str file, view str target) : str {
+    var n = baseName(file);
+    if n.endsWith(".bi") { n = n.sub(0, n.len() - 3); }
+    if target == "windows" { return "{n}.dll"; }
+    "lib{n}.so"
+}
+
 fn isTTY() : bool { unsafe { core.isatty(2) != 0 } }
 
 // runArgv is an interpreted program's argv: the source file in place of
@@ -308,6 +321,11 @@ fn main() {
         ref c.useEmbeddedStd(paths, srcs);
     }
     c.noLint = fl.noLint;
+    for d in fl.includes { ref c.userPath.push(checker.absDir(d)); }
+    if fl.library {
+        if cmd == "run" { die("a --library build is loaded by a program, not run: bic build --library {file}"); }
+        if target == "darwin" { die("--library writes a .so on Linux and a .dll on Windows; macOS .dylib output is not supported yet"); }
+    }
     c.soft = true;
     c.noChecks = prof.unchecked;
     c.debug = prof.g;
@@ -332,13 +350,14 @@ fn main() {
     if !c.hasErrors() {
         var L = lower.newLower(ref c);
         if prof.unchecked { L.checks = false; }
+        L.library = fl.library;
         if prof.g { L.debug = true; }
         ref L.lowerModule();
         if timing { t0 = phase("lower", t0); }
         c = mem.take(L.c);
         m = mem.take(L.m);
         // a program to build or run starts at main (the backend needs it)
-        if !c.hasErrors() && m.entry == "" && (cmd == "build" || cmd == "run") {
+        if !c.hasErrors() && m.entry == "" && (cmd == "build" || cmd == "run") && !fl.library {
             ref c.errFile(file, "no fn main: there is nothing to run (add fn main() \{ ... \})");
         }
         if !c.hasErrors() {
@@ -455,10 +474,11 @@ fn main() {
         if fl.app && target == "darwin" {
             exe = app.bundlePath(fl.af, exe, file);
         } else if exe == "" {
-            exe = exeName(file, target);
+            exe = if fl.library { libName(file, target) } else { exeName(file, target) };
         }
         var once = prof;
         once.consume = true;    // m is not used after this build
+        once.library = fl.library;
         let werr = drvlib.writeExeWith(ref m, exe, once, target, arch, gui, fl.af, drvlib.Statics { files: fl.linkStatic, srcDir: dirName(file) });
         if werr != "" {
             ew("codegen: {werr}\n");

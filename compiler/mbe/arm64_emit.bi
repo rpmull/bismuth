@@ -942,6 +942,8 @@ fn compileARM64(ref ir.Module m, view backend.Options opts, ref str err) : List<
     for rl in a.relocs { ref p.textRelocs.push(elf_arm64.toX86(rl)); }
     p.entry = entry;
     p.interp = opts.interp;
+    p.library = opts.library;
+    p.fini = m.fini;
     p.runPath = opts.runPath;
     if opts.debugInfo {
         p.hasDebug = true;

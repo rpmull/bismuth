@@ -243,6 +243,54 @@ and `.bi` has one association. On Windows they run under a temporary
 `%LOCALAPPDATA%` with `--registry-root`, and check that the host's own
 `Path` and file types are unchanged afterwards.
 
+## Shared libraries and import paths
+
+`bic build --library file.bi` writes a shared library instead of an
+executable: `libfile.so` on Linux (x86-64 or arm64) and `file.dll` on
+Windows; macOS `.dylib` output is not supported yet. A library needs no
+`main`. Its `export c fn`s are its exported symbols (`@cname("c_name")`
+picks a symbol name other than the function's), callable from C, from any
+language's foreign function interface, or from a Bismuth program through
+`std.interop.dl`:
+
+```bismuth
+// game.bi: bic build --library -o build/libgame.so game.bi
+@cname("game_tick")
+export c fn gameTick(f32 dt) : i32 { ... }
+
+// host.bi
+import std.interop.dl;
+
+fn main() {
+    unsafe {
+        let lib = dl.open("build/libgame.so") ?? panic("no game library");
+        let tick = core.bitcast<extern c fn(f32) : i32>(lib.sym("game_tick"));
+        tick(0.016);
+    }
+}
+```
+
+A library carries its own copy of the runtime and the standard library.
+The dynamic loader sets it up when it loads the library (`DT_INIT_ARRAY`
+on Linux, `DllMain` on Windows) and flushes the library's buffered
+standard output when it is unloaded or the process exits. Two Bismuth
+images in one process (a program and the libraries it loads, or several
+libraries) therefore share nothing but the C library: each has its own
+standard output buffer, scheduler and `core.static` storage. They can pass
+each other plain data, `export c fn` pointers and memory from the C
+library's heap (the default allocator); a Bismuth object made by one image
+should be used through functions of that image, since a struct's methods,
+its virtual methods' table and its `drop` are compiled into the image that
+made it.
+
+`-I dir` (repeatable) adds a directory where `import` finds a program's own
+modules, searched after the main file's directory, so a project can use
+modules that live elsewhere (an engine's SDK, a shared library of code):
+
+```sh
+bic build --library -I ../engine -o build/libgame.so game.bi   # import engine.api;
+```
+
 ## GUI programs: icons, manifests and app bundles
 
 ```sh

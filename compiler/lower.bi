@@ -44,6 +44,12 @@ const FR_LOOP = 3;
 // Lframe is a scope of drops and defers. actions: (ptr, type) drops or
 // defer statements (aDefer >= 0); temps: registered temporaries; stubs:
 // early-exit edges (block, next) that must run this frame's temp drops.
+
+// a shared library's entry points (genLibraryEntry)
+const LIB_INIT = "__bismuth_library_init";
+const LIB_FINI = "__bismuth_library_fini";
+const LIB_DLLMAIN = "__bismuth_dllmain";
+
 struct Lframe {
     int kind;
     List<int> aPtr;
@@ -150,6 +156,9 @@ struct Lower {
     List<int> pendingVariadic;
 
     bool checks;
+    // library: a shared library (--library), whose entry runs the runtime's
+    // setup when it is loaded instead of a main
+    bool library = false;
     // simd: the target lowers integer vectors to SIMD instructions
     // (core.simdNative(); x86-64's SSE2 and AVX2, arm64's NEON)
     bool simd;
@@ -188,6 +197,9 @@ fn newLower(ref checker.Checker c) : Lower {
         out1: 0, out2: 0, outOk: false, hfaN: 0, hfaElem: 0, hfaOff: List<int>(), hfaOk: true, ecFloat0: true, ecFloat1: true,
     };
     ref L.used.put("main", 1);
+    ref L.used.put(LIB_INIT, 1);
+    ref L.used.put(LIB_FINI, 1);
+    ref L.used.put(LIB_DLLMAIN, 1);
     ref L.used.put("_start", 1);
     L
 }
@@ -713,7 +725,11 @@ impl Lower {
             if cn != "" { n = cn; }
             ref self.used.put(n, 1);
         } else if fl & ast.FN_EXPORTC != 0 {
+            // @cname("c_name") names the exported symbol, as it names an
+            // extern one
             n = self.c.tr.s[fd];
+            let cn = ldebug.cNameOf(ref self, fd);
+            if cn != "" { n = cn; }
             ref self.used.put(n, 1);
         } else {
             var base = self.c.tr.s[fd];
@@ -972,7 +988,11 @@ impl Lower {
             if m >= 0 && !self.c.mIsStd[m] && self.c.fiChecked[fi] && self.c.tr.f[fd] & ast.FN_EXTERNC == 0 { ref self.fnName(fi); }
             fi += 1;
         }
-        if mainFi >= 0 { ref self.genEntry(mainFi); }
+        if self.library {
+            ref self.genLibraryEntry();
+        } else if mainFi >= 0 {
+            ref self.genEntry(mainFi);
+        }
         ref self.drainQueues();
         ref self.markThreadedIfExported();
         for l in self.c.links { ref self.m.libs.push(l); }
@@ -1076,6 +1096,95 @@ impl Lower {
 
     // newFunc adds a function to the module and returns its index.
     fn newFunc(ref self, str name, view List<int> params, int ret) : int { ref self.m.newFunc(name, params, ret) }
+
+    // genLibraryEntry emits a shared library's entry points (LIB_INIT and
+    // LIB_FINI on ELF, which the dynamic loader calls from DT_INIT_ARRAY
+    // with argc and argv, and from DT_FINI_ARRAY; DllMain on Windows), which
+    // set up the library's own copy of the runtime when it is loaded and
+    // flush its output when it is unloaded or the process exits.
+    fn genLibraryEntry(ref self) {
+        let init = ref self.std("rtInit");
+        let exit = ref self.std("rtExit");
+        if self.c.targetOS() == "windows" {
+            // BOOL DllMain(HINSTANCE, DWORD reason, LPVOID)
+            var ps = List<int>();
+            ref ps.push(ir.PTR);
+            ref ps.push(ir.I32);
+            ref ps.push(ir.PTR);
+            let f = ref self.newFunc(LIB_DLLMAIN, ps, ir.I32);
+            self.m.funcs[f].linkage = ir.LINK_EXPORT;
+            self.m.funcs[f].abi = ir.ABI_C;
+            self.m.funcs[f].sig.cabi = true;
+            self.m.entry = LIB_DLLMAIN;
+            var fs = newLfn(f, self.m.funcs[f].entry(), self.m.funcs[f].paramValues.len());
+            fs.isMain = true;
+            ref self.enterFn(fs);
+            lstmt.pushFrame(ref self, FR_FN);
+            let reason = self.paramValue(1);
+            let attach = ref self.newBlock();
+            let other = ref self.newBlock();
+            let detach = ref self.newBlock();
+            let done = ref self.newBlock();
+            let one = ref self.iconst(ir.I32, 1);
+            ref self.branch(ref lstmt.icmp(ref self, ir.PRED_EQ, reason, one), attach, other);
+            ref self.setBlock(attach);
+            if init >= 0 {
+                var args = List<int>();
+                ref args.push(ref self.iconst(ir.I32, 0));
+                ref args.push(ref self.iconst(ir.PTR, 0));
+                lcall.callFi(ref self, init, -1, args);
+            }
+            ref self.jump(done);
+            ref self.setBlock(other);
+            let zero = ref self.iconst(ir.I32, 0);
+            ref self.branch(ref lstmt.icmp(ref self, ir.PRED_EQ, reason, zero), detach, done);
+            ref self.setBlock(detach);
+            if exit >= 0 { lcall.callFi(ref self, exit, -1, List<int>()); }
+            ref self.jump(done);
+            ref self.setBlock(done);
+            ref self.endRet(ref self.iconst(ir.I32, 1));
+            lstmt.popFrame(ref self);
+            ref self.finishFunc();
+            ref self.leaveFn();
+            return;
+        }
+        var ps = List<int>();
+        ref ps.push(ir.I32);
+        ref ps.push(ir.PTR);
+        let f = ref self.newFunc(LIB_INIT, ps, ir.VOID);
+        self.m.funcs[f].linkage = ir.LINK_EXPORT;
+        self.m.funcs[f].abi = ir.ABI_C;
+        self.m.funcs[f].sig.cabi = true;
+        self.m.entry = LIB_INIT;
+        var fs = newLfn(f, self.m.funcs[f].entry(), self.m.funcs[f].paramValues.len());
+        fs.isMain = true;
+        ref self.enterFn(fs);
+        lstmt.pushFrame(ref self, FR_FN);
+        if init >= 0 {
+            var args = List<int>();
+            ref args.push(self.paramValue(0));
+            ref args.push(self.paramValue(1));
+            lcall.callFi(ref self, init, -1, args);
+        }
+        ref self.endRet(-1);
+        lstmt.popFrame(ref self);
+        ref self.finishFunc();
+        ref self.leaveFn();
+
+        let g = ref self.newFunc(LIB_FINI, List<int>(), ir.VOID);
+        self.m.funcs[g].linkage = ir.LINK_EXPORT;
+        self.m.funcs[g].abi = ir.ABI_C;
+        self.m.funcs[g].sig.cabi = true;
+        self.m.fini = LIB_FINI;
+        var gs = newLfn(g, self.m.funcs[g].entry(), 0);
+        ref self.enterFn(gs);
+        lstmt.pushFrame(ref self, FR_FN);
+        if exit >= 0 { lcall.callFi(ref self, exit, -1, List<int>()); }
+        ref self.endRet(-1);
+        lstmt.popFrame(ref self);
+        ref self.finishFunc();
+        ref self.leaveFn();
+    }
 
     // genEntry emits the C-ABI main that runs the Bismuth program.
     fn genEntry(ref self, int mainFi) {
