@@ -22,7 +22,7 @@ const MAX_GUARDED = 6;
 
 // recvVal lowers the receiver of a call of fi.
 fn recvVal(ref lower.Lower L, int fi, int recv, view List<int> via) : int {
-    if via.len() == 0 { return lexpr.argVal(ref L, recv, L.c.tr.c[L.c.fiDecl[fi]], L.c.fiSelf[fi]); }
+    if via.len() == 0 { return lcall.byValueArg(ref L, recv, L.c.tr.c[L.c.fiDecl[fi]], L.c.fiSelf[fi]); }
     var cur = lexpr.placePtr(ref L, recv);
     for vf in via {
         let r = lcall.callFiVals(ref L, vf, lcall.one1(lexpr.recvFromPtr(ref L, vf, cur)));
@@ -38,12 +38,14 @@ fn methodCallV(ref lower.Lower L, int fi, int recv, int call, view List<int> via
     if slot < 0 || st < 0 { return lcall.methodCall(ref L, fi, recv, call, via); }
     let target = devirt(ref L, st, slot);
     if target >= 0 { return lcall.methodCall(ref L, target, recv, call, via); }
+    lstmt.argsBegin(ref L);
     let rv = recvVal(ref L, fi, recv, via);
     var vals = List<int>();
     ref vals.push(rv);
     if call >= 0 {
-        for v in lcall.callArgs(ref L, call, false) { ref vals.push(v); }
+        for v in lcall.callArgVals(ref L, call, false) { ref vals.push(v); }
     }
+    lstmt.argsEnd(ref L);
     let ret = L.c.fiRet[fi];
     let ts = dispatchTargets(ref L, st, slot);
     if ts.len() > 0 && ret != types.K_NEVER { return guardedCall(ref L, fi, vals, ts); }
