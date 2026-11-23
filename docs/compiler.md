@@ -263,7 +263,7 @@ Passes that matter most for library-heavy code:
   so results are bit-identical (matmul: 270 → 154 ms).
 - **Virtual calls** with at most six structs behind the receiver compare
   the vtable pointer with theirs and call each method directly (see
-  [Inheritance](#inheritance-and-virtual-methods-check_virtualgo-lower_virtualgo)):
+  [Inheritance](#inheritance-and-virtual-methods-cvirtbi-lvirtbi)):
   the branch needs one load instead of two, small methods are inlined,
   and conditional branches over a repeating mix of structs predict better
   than an indirect call.
@@ -762,7 +762,9 @@ Not implemented yet:
   hands off work queued behind a task blocking its thread and, while tasks
   wait for sockets and no worker is in the poller, polls them itself every
   100 us. `parallel for`
-  runs on the shared pool. Cancellation is cooperative: blocking std
+  runs on a pool of its own (`Pool` in `std/core/task.bi`, as many threads
+  as the scheduler has workers), not on the scheduler's workers, with the
+  thread that reached it taking jobs too. Cancellation is cooperative: blocking std
   operations (sleep, channels, locks, sockets) check it and wake for it.
   The IR interpreter (`--interp`) does not run tasks.
 
