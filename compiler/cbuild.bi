@@ -190,7 +190,8 @@ fn found(view str cmd) : bool {
 // x86_64-w64-mingw32-gcc (-g++), zig cc (c++) -target x86_64-windows-gnu,
 // on Windows gcc (g++) as MSYS2's mingw64 and ucrt64 have it, and clang
 // (clang++) --target=x86_64-w64-windows-gnu, which needs mingw-w64's
-// headers (llvm-mingw has them, as does a Linux with mingw-w64 installed).
+// headers (llvm-mingw has them, as does a Linux with mingw-w64 installed;
+// off Windows a clang that doesn't find them is passed over).
 fn windowsCompiler(bool cxx, ref str err) : List<str> {
     let ev = if cxx { "BIC_WINDOWS_CXX" } else { "BIC_WINDOWS_CC" };
     let set = os.env(ev) ?? "";
@@ -208,9 +209,26 @@ fn windowsCompiler(bool cxx, ref str err) : List<str> {
         if found(g) { return [g]; }
     }
     let clang = if cxx { "clang++" } else { "clang" };
-    if found(clang) { return [clang, "--target=x86_64-w64-windows-gnu"]; }
-    err = "no C compiler for Windows x86-64: install zig (zig cc) or mingw-w64 (x86_64-w64-mingw32-gcc), or set {ev} to one, such as \"zig {if cxx { "c++" } else { "cc" }} -target x86_64-windows-gnu\"";
+    var note = "";
+    if found(clang) {
+        let List<str> cmd = [clang, "--target=x86_64-w64-windows-gnu"];
+        if host || hasWindowsHeaders(cmd) { return cmd; }
+        note = " ({clang} is here, but without mingw-w64's headers)";
+    }
+    err = "no C compiler for Windows x86-64{note}: install zig (zig cc) or mingw-w64 (x86_64-w64-mingw32-gcc), or set {ev} to one, such as \"zig {if cxx { "c++" } else { "cc" }} -target x86_64-windows-gnu\"";
     List<str>()
+}
+
+// hasWindowsHeaders reports whether compiler command cc finds stdio.h for
+// its Windows target: a Linux clang has mingw-w64's headers only when
+// mingw-w64 is installed, and without them it is no compiler for Windows.
+fn hasWindowsHeaders(view List<str> cc) : bool {
+    var argv = cc.clone();
+    for a in ["-E", "-x", "c", "-include", "stdio.h", "-o", "/dev/null", "/dev/null"] { ref argv.push(a); }
+    match process.run(argv, { stdin: .discard, stdout: .discard, stderr: .discard }) {
+        Ok(r) => (r.status.code ?? -1) == 0,
+        Err(e) => false,
+    }
 }
 
 // treeFiles lists the files under dir (relative, sorted), for hashing.

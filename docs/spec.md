@@ -65,7 +65,7 @@ The compiler warns when a name breaks the convention for its kind.
 |---|---|
 | Integers | `42`, `0xFF`, `0b1010`, `1_000_000` |
 | Floats | `3.14`, `1e-6`, `2.0f32` |
-| Strings, with interpolation | `"hp {player.hp}"` |
+| Strings, with interpolation | `"hp {player.hp}"`; `\{` and `\}` are literal braces (`"\{\"hp\": {hp}\}"`; `{{` and `}}` are accepted too) |
 | Raw strings | `r"C:\temp\{no interpolation}"` |
 | Ranges | `0..10` (exclusive), `0..=10` (inclusive) |
 | Vectors | `vec3(1, 2, 3)` |
@@ -532,7 +532,7 @@ Raw pointers (`*T`), pointer arithmetic and `mem.alloc` are allowed only inside 
 
 ## Concurrency
 
-There are two built-in models: `async`/`await` for waiting on I/O, and `parallel for` for spreading data work across cores. Both run on one shared job scheduler sized to the machine, so they don't compete for threads.
+There are two built-in models: `async`/`await` for waiting on I/O, and `parallel for` for spreading data work across cores. Each has its own threads, one per core by default (`os.setWorkers(n)` or `BISMUTH_WORKERS` sets the count for both): tasks run on the scheduler's worker threads, and `parallel for` splits its iterations over a separate pool of threads, with the thread that reached it taking part.
 
 ### async / await
 
@@ -905,7 +905,7 @@ fn main() : void ! GameError {
 - [ ] **Block values.** A block's value is its last expression without `;`, as in Rust. One stray `;` changes the type to `void`. Should we require `return` everywhere instead?
 - [ ] **Mutating method calls.** The current syntax is `ref player.takeHit(25);`. Alternatives are `player.takeHit!(25);` or no marker for methods, relying on the receiver being a `var`.
 - [ ] **Variable syntax.** `let i32 a` keeps types first as in parameters, but `let a: i32` is more familiar. Which reads better?
-- [ ] **Units of measure.** Only `Angle` is built in. Should `m`, `s` and `m/s` become checked types like `Angle`?
+- [ ] **Units of measure.** Only `Angle` and `Duration` are built in. Should `m` and `m/s` become checked types like them?
 - [ ] **Contracts.** The survey left out `expect`/`ensure`. Ranged types cover part of that need. Are invariant checks wanted too?
 - [ ] **Default alignment.** Should plain structs stay naturally aligned, or should `packed` be the default with an aligned opt-out?
 - [ ] **Interfaces.** A struct has one base. Should there be field-less interfaces a struct can take several of (dispatched through a second pointer, as Go's interfaces are), or do bases and generic bounds cover enough?
