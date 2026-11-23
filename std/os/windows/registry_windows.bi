@@ -418,9 +418,11 @@ fn decodeValue(int kind, view List<u8> data) : Value ! WinError unsafe {
     let p = data.asSlice().data();
     let n = data.len();
     if kind == REG_SZ || kind == REG_EXPAND_SZ {
-        var k = n / 2;
+        // up to the first terminator: the size RegGetValueW reports for an
+        // expanded REG_EXPAND_SZ can run past the text it wrote
         let w = mem.cast<u16>(p);
-        while k > 0 && w[k - 1] == 0 { k -= 1; }    // the terminator, if it is there
+        var k = 0;
+        while k < n / 2 && w[k] != 0 { k += 1; }
         let s = fromWide(w, k);
         return kind == REG_SZ ? Value.Str(s) : Value.ExpandStr(s);
     }
