@@ -103,7 +103,7 @@ bic run hello.bi            # compile to a native binary and run it
 bic build game.bi           # build ./game (game.exe on Windows): -O2, all checks
 bic build --debug game.bi   # debugger-friendly: -Og -g, no inlining
 bic build -Os game.bi       # smaller; also -O0..-O3, -Og, -g as in gcc
-bic build --unchecked app.bi   # drop bounds/overflow/division checks
+bic build --unchecked app.bi   # drop bounds/division/conversion checks
 bic build --allocator=bismuth server.bi   # every allocation to BismuthAllocator, made for threads
 bic build --target windows game.bi   # cross build: linux, windows or macos
 bic build --gui --target windows game.bi   # a Windows GUI program (no console window)

@@ -516,7 +516,7 @@ impl Lexer {
                 } else {
                     self.i += 1;
                 }
-                if trimBlank(specExpr(inner)) == "" { ref self.fail(ep, "empty interpolation \{}; write \{\{}\} for literal braces"); }
+                if trimBlank(specExpr(inner)) == "" { ref self.fail(ep, "empty interpolation \{}; write \\\{ and \\\} for literal braces"); }
                 continue;
             }
             self.i += 1;
