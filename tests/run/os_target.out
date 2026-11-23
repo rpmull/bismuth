@@ -1,0 +1,6 @@
+OS is one of linux, windows, macos: true
+OS is the system this runs on: true
+IS_WINDOWS and IS_UNIX agree with OS: true
+ARCH is one of x86_64, aarch64: true
+ARCH is the CPU the code was built for: true
+a constant made from them: true
