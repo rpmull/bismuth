@@ -20,6 +20,8 @@
 // component can't hold are percent-encoded (existing %XX escapes are kept
 // as they are, as browsers keep them).
 
+import std.text.unicode;
+
 // UrlError is why a string is not a URL.
 enum UrlError {
     MissingScheme,          // no scheme, and no base to resolve against
@@ -1576,9 +1578,11 @@ fn ipv6Text(view [8]u16 a) : str {
 // (non-transitional, no STD3 rules, no DNS length check): an ASCII domain
 // is lowercased; otherwise each code point goes through the IDNA mapping
 // table (case folding, compatibility forms, ignored code points dropped,
-// disallowed ones failing), and each label with non-ASCII characters is
-// written as "xn--" and its Punycode. Not done: NFC normalization of the
-// mapped text and the bidi rule of RFC 5893. Null when the domain is invalid.
+// disallowed ones failing), the mapped text is put in NFC (so "e\u{301}"
+// and "\u{e9}" give the same host), and each label with non-ASCII
+// characters is written as "xn--" and its Punycode; an xn-- label beside
+// them must decode to valid code points in NFC. Not done: the bidi rule of
+// RFC 5893. Null when the domain is invalid.
 fn domainToAscii(view str domain, bool strict = false) : str? unsafe {
     let p = core.strData(domain);
     let n = core.strLen(domain);
@@ -1609,6 +1613,7 @@ fn domainToAscii(view str domain, bool strict = false) : str? unsafe {
         k += len;
         if !mapCodePoint(cp, ref mapped) { return null; }
     }
+    nfcInPlace(ref mapped);
     // split into labels and convert each
     var out = StrBuf.new();
     var start = 0;
@@ -1649,6 +1654,7 @@ fn convertLabel(view List<u32> cps, int a, int e, ref StrBuf out) : bool {
             let dec = punycodeDecode(label.sub(4, label.len()));
             if dec == null { return false; }
             for c in dec.asSlice() { if !validMapped(c) { return false; } }
+            if needsNfc(dec) && !unicode.isNormalized(cpsText(dec), unicode.Form.Nfc) { return false; }
         }
         ref out.write(label);
         return true;
@@ -1675,6 +1681,41 @@ fn convertLabel(view List<u32> cps, int a, int e, ref StrBuf out) : bool {
     ref out.write("xn--");
     ref out.write(enc);
     true
+}
+
+// needsNfc: whether cps has a code point at or past U+0300. Below it every
+// code point is a starter that nothing composes with, so the text is NFC.
+fn needsNfc(view List<u32> cps) : bool {
+    for c in cps.asSlice() { if c >= 0x300 { return true; } }
+    false
+}
+
+// cpsText is the UTF-8 text of the code points.
+fn cpsText(view List<u32> cps) : str {
+    var b = StrBuf.withCapacity(cps.len * 2);
+    for c in cps.asSlice() { ref b.writeChar(char(c)); }
+    ref b.take()
+}
+
+// nfcInPlace puts the mapped code points in NFC, the second step of
+// UTS #46 processing: text with nothing at or past U+0300 (ASCII, Latin-1
+// and Latin Extended) is left alone, and other text is only rewritten when
+// normalizing changes it.
+fn nfcInPlace(ref List<u32> cps) unsafe {
+    if !needsNfc(cps) { return; }
+    let s = cpsText(cps);
+    let t = unicode.nfc(s);
+    if t == s { return; }
+    ref cps.clear();
+    let p = core.strData(t);
+    let n = core.strLen(t);
+    var k = 0;
+    while k < n {
+        let (cp, len) = decodeUtf8(p, k, n);
+        if len == 0 { break; }
+        ref cps.push(cp);
+        k += len;
+    }
 }
 
 // validMapped: a code point that mapping leaves as it is.
