@@ -216,6 +216,22 @@ fn emitComCall(ref lower.Lower L, int fp, int ft, view List<int> vals) : lower.L
 }
 
 fn callArgs(ref lower.Lower L, int call, bool extern) : List<int> {
+    lstmt.argsBegin(ref L);
+    let vals = callArgVals(ref L, call, extern);
+    lstmt.argsEnd(ref L);
+    vals
+}
+
+// byValueArg is lexpr.argVal for an argument of a call whose arguments
+// frame is open (lstmt.argsBegin): an owned copy the callee takes over is
+// recorded there, so an early exit out of a later argument drops it.
+fn byValueArg(ref lower.Lower L, int e, int mode, int t) : int {
+    let v = lexpr.argVal(ref L, e, mode, t);
+    if mode == ast.M_VALUE && t != types.K_VOID && ref L.isAgg(t) { lstmt.pendingArg(ref L, v, t); }
+    v
+}
+
+fn callArgVals(ref lower.Lower L, int call, bool extern) : List<int> {
     var vals = List<int>();
     let finals = L.c.l1(call);
     let modes = L.c.l2(call);
@@ -242,7 +258,7 @@ fn callArgs(ref lower.Lower L, int call, bool extern) : List<int> {
             ref vals.push(lexpr.placePtr(ref L, a));
             continue;
         }
-        ref vals.push(lexpr.argVal(ref L, a, mode, t));
+        ref vals.push(byValueArg(ref L, a, mode, t));
     }
     vals
 }
@@ -333,23 +349,27 @@ fn callClosure(ref lower.Lower L, int clo, int ft, view List<int> vals) : lower.
 
 // methodCall calls fi with receiver expression recv (call -1 for none).
 fn methodCall(ref lower.Lower L, int fi, int recv, int call, view List<int> via) : lower.Lval {
+    lstmt.argsBegin(ref L);
     let rv = lvirt.recvVal(ref L, fi, recv, via);
     var vals = List<int>();
     ref vals.push(rv);
     if call >= 0 {
-        for v in callArgs(ref L, call, isExternC(L, fi)) { ref vals.push(v); }
+        for v in callArgVals(ref L, call, isExternC(L, fi)) { ref vals.push(v); }
     }
+    lstmt.argsEnd(ref L);
     callFiVals(ref L, fi, vals)
 }
 
 fn callMethodExprs(ref lower.Lower L, int fi, int recv, view List<int> args) : lower.Lval {
+    lstmt.argsBegin(ref L);
     var vals = List<int>();
-    ref vals.push(lexpr.argVal(ref L, recv, selfMode(L, fi), L.c.fiSelf[fi]));
+    ref vals.push(byValueArg(ref L, recv, selfMode(L, fi), L.c.fiSelf[fi]));
     var i = 0;
     while i < args.len() {
-        ref vals.push(lexpr.argVal(ref L, args[i], pmodeAt(L, fi, i), ptypeAt(L, fi, i)));
+        ref vals.push(byValueArg(ref L, args[i], pmodeAt(L, fi, i), ptypeAt(L, fi, i)));
         i += 1;
     }
+    lstmt.argsEnd(ref L);
     callFiVals(ref L, fi, vals)
 }
 

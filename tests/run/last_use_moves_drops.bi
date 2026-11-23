@@ -1,6 +1,7 @@
 // a local moved out at its last use has no drop where the move dominates
 // it (#507), and keeps it where a path skips the move: each case must free
-// exactly what it allocated
+// exactly what it allocated. A by-value argument (moved or copied) is
+// freed when a later argument's ? returns early (#515).
 @allocator
 struct Counting {
     fn alloc(int size) : *u8 unsafe { core.atomicAdd(live(), 1); cMalloc(size) }
@@ -37,6 +38,12 @@ fn fails(bool f) : int ! E {
 }
 
 fn keep(List<int> xs, int k) : int { xs.len() + k }
+
+fn three(List<int> a, List<int> b, int k) : int { a.len() + b.len() + k }
+
+impl H {
+    fn grab(self, int k) : int { self.xs.len() + k }
+}
 
 fn straight(int n) : int {
     var a = mk(n);
@@ -87,6 +94,28 @@ fn tryAfterCopy(bool f) : int ! E {
     n + a.len()
 }
 
+fn tryTemps(bool f) : int ! E { three(mk(1), mk(2), fails(f)?) }
+
+fn tryNested(bool f) : int ! E {
+    let a = mk(3);
+    let n = keep(mk(2), keep(a, fails(f)?) + fails(f)?);
+    n + a.len()
+}
+
+fn tryRecv(bool f) : int ! E {
+    let h = H { xs: mk(3), name: "x" };
+    h.grab(fails(f)?)
+}
+
+fn breakArg(int n) : int {
+    var t = 0;
+    for i in 0..n {
+        let a = mk(i);
+        t += keep(a, if i == 2 { break; } else { i });
+    }
+    t
+}
+
 fn inLoop(int n) : int {
     var total = 0;
     for i in 0..n {
@@ -131,6 +160,22 @@ fn main() {
     check("earlyReturn", base);
     sum += tryAfter(false).or(-100);
     check("tryAfter ok", base);
+    var bad = 0;
+    for i in 0..3 {
+        bad += tryAfter(true).or(0);
+        check("tryAfter err", base);
+        bad += tryAfterCopy(true).or(0);
+        check("tryAfterCopy err", base);
+        bad += tryTemps(true).or(0);
+        check("tryTemps err", base);
+        bad += tryNested(true).or(0);
+        check("tryNested err", base);
+        bad += tryRecv(true).or(0);
+        check("tryRecv err", base);
+    }
+    assert(bad == 0, "the error paths returned {bad}");
+    sum += breakArg(4) - 2;
+    check("breakArg", base);
     sum += inLoop(5);
     check("inLoop", base);
     sum += tail(true).len() + tail(false).len();

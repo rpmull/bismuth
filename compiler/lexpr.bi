@@ -476,8 +476,14 @@ fn indexAddr(ref lower.Lower L, int ix) : int {
     }
     let fi = L.c.nInst[ix];
     var recv = -1;
+    lstmt.argsBegin(ref L);
     if L.c.tr.c[L.c.fiDecl[fi]] == ast.M_VALUE {
-        if ref L.isAgg(L.c.fiSelf[fi]) { recv = ownedPtr(ref L, x); } else { recv = scalar(ref L, x); }
+        if ref L.isAgg(L.c.fiSelf[fi]) {
+            recv = ownedPtr(ref L, x);
+            lstmt.pendingArg(ref L, recv, L.c.fiSelf[fi]);
+        } else {
+            recv = scalar(ref L, x);
+        }
     } else {
         recv = placePtr(ref L, x);
     }
@@ -485,9 +491,10 @@ fn indexAddr(ref lower.Lower L, int ix) : int {
     ref args.push(recv);
     var i = 0;
     while i < L.c.tr.count(ix) {
-        ref args.push(argVal(ref L, L.c.tr.kid(ix, i), L.c.fiPTypes[fi][2 * i], L.c.fiPTypes[fi][2 * i + 1]));
+        ref args.push(lcall.byValueArg(ref L, L.c.tr.kid(ix, i), L.c.fiPTypes[fi][2 * i], L.c.fiPTypes[fi][2 * i + 1]));
         i += 1;
     }
+    lstmt.argsEnd(ref L);
     lcall.callFiVals(ref L, fi, args).v
 }
 
