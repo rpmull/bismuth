@@ -2,8 +2,8 @@
 // the program. Using the encoder is what links it in: bic compiles
 // third_party/openh264 with the build machine's C++ compiler (once; the
 // objects are cached) and links it statically, with no libstdc++ and no
-// libopenh264 needed at run time. Linux only so far: elsewhere new returns
-// H264Error with code UNAVAILABLE.
+// libopenh264 needed at run time. Linux and Windows (x86-64) so far: on
+// macOS new returns H264Error with code UNAVAILABLE.
 //
 //   let enc = h264.Encoder.new({ width: 640, height: 480, fps: 30.0, bitrate: 1_000_000 })?;
 //   let f = enc.encode(i420, ms)?;      // a frame's NAL units, Annex B
@@ -92,7 +92,7 @@ impl Encoder {
             return H264Error { code: INVALID, message: "h264: width and height must be even and positive, not {o.width}x{o.height}" };
         }
         if !encoderAvailable() {
-            return H264Error { code: UNAVAILABLE, message: "h264: OpenH264 is linked into Linux programs only so far" };
+            return H264Error { code: UNAVAILABLE, message: "h264: OpenH264 is linked into Linux and Windows programs only so far" };
         }
         var enc = mem.null<u8>();
         let rc = createEncoder(mem.cast<u8>(mem.addr(enc)));

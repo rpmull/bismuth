@@ -12,7 +12,10 @@ the recipe `openh264` in `compiler/cbuild.bi` compiles `sources.txt`'s files
 with the build machine's C++ compiler (`-O2 -fPIC -fno-exceptions -fno-rtti
 -fno-strict-aliasing`, no assembly) and `bic_cxxrt.c`, which is ours: the
 few C++ runtime functions the encoder calls (operator new and delete, the
-guards of function-local statics), so no libstdc++ is linked.
+guards of function-local statics), so no libstdc++ is linked. For Windows
+the compiler is one for `x86_64-windows-gnu` (zig c++, or mingw-w64's g++:
+the GNU C++ ABI that `bic_cxxrt.c` implements), and `bic_cxxrt.c` also
+provides `gettimeofday`.
 
 These sources came from the `openh264-sys2` 0.9.10 crate on crates.io,
 whose `upstream/` directory is the upstream tree at that commit (github.com

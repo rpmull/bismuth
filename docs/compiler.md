@@ -360,7 +360,12 @@ builds the bundled ones (cached), and `objlink.bi` merges the ELF objects
 and archive members into the `elf.Program` before `elf.link`: sections,
 symbol resolution between Bismuth, the objects and the shared libraries,
 the objects' relocations as the Program's code, data and PC-relative data
-relocations, and PLT stubs for calls to imported functions. See
+relocations, and PLT stubs for calls to imported functions. For Windows
+`mpe/coff.bi` does the same with COFF objects and archives before
+`pe.linkDebug`, handing it what the Program cannot hold (`pe.Extra`: RVA,
+section-relative and absolute-in-code relocations, the `.pdata` for the
+exception directory, the TLS template and directory, static constructors
+the entry stub calls, and the DLL of each import). See
 [c-interop.md](c-interop.md#static-c-libraries).
 
 ## Shaders (`compiler/mshader`, `compiler/sbuild.bi`)
@@ -693,9 +698,10 @@ Not implemented yet:
 - **Hot reload** (`@hot` is accepted with a warning and compiles normally).
 - In networking: `codec: .json` and `tickRate` (accepted and reserved),
   HTTP/2 and cookies ([stdlib.md](stdlib.md#networking)).
-- Static C libraries on Windows and macOS: ELF objects and archives are
-  linked into Linux executables (x86-64 and arm64) only so far; COFF and
-  Mach-O objects are next ([c-interop.md](c-interop.md#static-c-libraries)).
+- Static C libraries on macOS: ELF objects and archives are linked into
+  Linux executables (x86-64 and arm64), and COFF ones into Windows x86-64
+  executables; Mach-O objects are next
+  ([c-interop.md](c-interop.md#static-c-libraries)).
   `import c "h.h" link "x.o"` still refuses object files and archives: use
   `@link(static: ...)` in bindings. Library search paths come with build
   profiles (#8).

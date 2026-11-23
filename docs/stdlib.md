@@ -3119,10 +3119,11 @@ The call is what links it in: programs that don't make it keep loading the
 system's library and need no C compiler to build. The bundled SQLite is
 built with `SQLITE_THREADSAFE=1`, FTS5, R*Tree, the math functions and
 column metadata, without loadable extensions, and `BISMUTH_LIBSQLITE` is
-ignored. This is on Linux (x86-64 and arm64); on Windows and macOS
-`useBundled()` keeps the system's SQLite (`winsqlite3.dll`,
-`libsqlite3.dylib`), which every installation has, until bic links COFF
-and Mach-O objects.
+ignored. This is on Linux (x86-64 and arm64) and Windows (x86-64, where
+the C compiler is one for `x86_64-windows-gnu`, such as `zig cc` or
+mingw-w64's gcc); on macOS `useBundled()` keeps the system's SQLite
+(`libsqlite3.dylib`), which every installation has, until bic links
+Mach-O objects.
 
 ```bismuth
 fn main() : void ! sqlite.SqlError {

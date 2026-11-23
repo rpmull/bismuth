@@ -248,9 +248,9 @@ Next:
 Issue #78 asked for programs that need no SQLite or OpenH264 shared
 library on the machine they run on, as Rust's `rusqlite` with its
 `bundled` feature and `openh264-sys2` give. bic links static C code into
-Linux executables itself: it has no other linker to call, and its ELF
-writer (`compiler/melf`) was already a small static linker for Bismuth's
-own code.
+Linux and Windows (x86-64) executables itself: it has no other linker to
+call, and its ELF and PE writers (`compiler/melf`, `compiler/mpe`) were
+already small static linkers for Bismuth's own code.
 
 ### In source and on the command line
 
@@ -266,11 +266,11 @@ own code.
 bic build --link-static vendor/libgfx.a --link-static extra.o game.bi
 ```
 
-- **`@link(static: "path")`** names an archive (`.a`) or object (`.o`)
-  file, relative to the file that declares the function. A path without
-  an extension is the target's archive in that directory: `lib<name>.a`
-  (`<name>.lib` on Windows, once COFF is supported). The functions are
-  linked into the executable, and no `DT_NEEDED` entry is written for
+- **`@link(static: "path")`** names an archive (`.a`, `.lib`) or object
+  (`.o`, `.obj`) file, relative to the file that declares the function. A
+  path without an extension is the target's archive in that directory:
+  `lib<name>.a` (`<name>.lib` on Windows). The functions are linked into
+  the executable, and no `DT_NEEDED` entry or DLL import is written for
   them.
 - **`@link(static: "name")`**, a bare name, is a C library bic bundles and
   builds: `sqlite3` and `openh264` (the recipes in `compiler/cbuild.bi`).
@@ -328,6 +328,68 @@ relocation), is an error that says so. So are thread-local variables
 definitions, `REL` relocations and LTO (bitcode) objects. None of SQLite,
 OpenH264's encoder or plain C libraries built with `-fPIC` need them.
 
+### The Windows linker (`compiler/mpe/coff.bi`)
+
+coff reads COFF objects for x86-64 (`.obj`, or `.o` from mingw-w64's gcc,
+clang and zig; `/bigobj` ones too) and archives of them (`.lib` from
+`lib.exe` or `llvm-lib`, `.a` from `ar`: `!<arch>` with the linker members
+and MSVC's or GNU's long names), and merges them into the `elf.Program`
+before `pe.linkDebug` writes the image. What the Program has no form for
+goes to a `pe.Extra`:
+
+- **Sections.** Code goes to `.text`, read-only data to `.rdata` (or to the
+  writable data when it holds absolute pointers, which take base
+  relocations), writable data to `.data`, uninitialized data to `.bss`, and
+  `.tls$` to the thread-local template (the image's `.tls` and TLS
+  directory, with `_tls_index`). The objects' `.pdata` is gathered into the
+  image's `.pdata`, sorted, as the exception directory, so Windows and
+  debuggers unwind through C frames; `.xdata` stays read-only data. A COMDAT
+  section (C++ inline functions and vtables, mingw's `.refptr.`) is taken
+  from the first object with its symbol (or, for gcc's `.pdata$`/`.xdata$`,
+  its name), and its associative sections go with it. `.drectve`, debug
+  and other removable or discardable sections are left out.
+- **Symbols.** As on Linux, archive members are taken while they define a
+  symbol still needed, strong definitions win over weak and common ones,
+  and a weak external takes its default when nothing else defines it (an
+  undefined weak function's address is null; a call to it, which code
+  makes only after checking that, traps). C can call `export c fn`s.
+- **Imports.** A symbol nothing defines is imported from a DLL, through
+  the IAT that Bismuth's own imports use: `__imp_X` (a `dllimport`
+  declaration) is X's IAT slot, and a direct call or a function pointer
+  goes through a stub, `jmp *IAT(X)(%rip)`. The DLL is the one the Bismuth
+  program imports X from, else the one an import library among the inputs
+  names (MSVC's short import members, as `llvm-dlltool` and `lib.exe` make
+  them, and mingw-w64's dlltool members: pass `kernel32.lib` or
+  `libpsapi.a` with `--link-static`), else `ucrtbase.dll` (the C runtime
+  the Bismuth runtime uses too) for a lower-case or underscore name and
+  `kernel32.dll` for a Win32 one, with a table of exceptions (winsock to
+  `ws2_32.dll`, `Reg*` to `advapi32.dll`, `Nt*` to `ntdll.dll` and so on).
+- **The compilers' static runtimes.** bic links no `libgcc`,
+  `libmingwex`, `libucrt.a` or MSVC CRT, so it makes what C code expects
+  from them when it is needed: the stack probes `___chkstk_ms` and
+  `__chkstk`, the printf family (`printf`, `fprintf`, `sprintf`,
+  `snprintf`, `sscanf` and their `v` forms, mingw's `__mingw_` ones and
+  MSVC's `_snprintf`) over the UCRT's `__stdio_common_` functions, which
+  `ucrtbase.dll` exports, `_fltused`, the `/GS` cookie and `_tls_index`.
+- **Relocations.** `IMAGE_REL_AMD64_REL32` and `REL32_1` to `_5` in code
+  and data (switch tables), `ADDR64` (base relocations, in code too, for
+  `-mcmodel=large`), `ADDR32NB` (`.pdata`, `.xdata` and
+  `__ImageBase`-relative tables), `SECREL` (thread-local variables) and
+  `SECTION`. `__ImageBase` and `__image_base__` are the image's base.
+- **Constructors.** `.ctors` (gcc, clang for mingw) and `.CRT$XI*`,
+  `.CRT$XC*` (MSVC) run from the entry stub before `main`; `.CRT$XL*` are
+  TLS callbacks.
+
+Errors say what is not supported: `ADDR32` (a 32-bit absolute address),
+static destructors in `.dtors` and terminators (`.CRT$XP*`, `.CRT$XT*`),
+imports by ordinal, LTO (bitcode) members, objects for another machine,
+gcc's emulated thread-locals (`__emutls_get_address`, in libgcc: build with
+clang or zig, whose thread-locals are native) and libgcc's other helpers.
+A variable a DLL exports must be declared `__declspec(dllimport)`:
+mingw's auto-import (pseudo-relocations) is not done. C++ objects must
+use the GNU (Itanium) C++ ABI of mingw-w64 targets; MSVC-ABI C++ needs its
+runtime, which bic does not provide.
+
 ### Bundled libraries (`compiler/cbuild.bi`)
 
 A recipe names a directory under `third_party/`, its sources and its
@@ -341,6 +403,23 @@ what it compiles; later ones reuse the objects. Building for another
 architecture takes `<triple>-gcc` or `clang --target=<triple>`. The objects
 are linked like an archive's members, so only what the program needs goes
 in.
+
+For Windows (x86-64, whether bic runs on Windows or cross-compiles from
+Linux or macOS) the compiler must target `x86_64-windows-gnu`, mingw-w64's
+headers and the GNU C++ ABI: `$BIC_WINDOWS_CC` (`$BIC_WINDOWS_CXX` for
+C++) when set, on Windows `$CC` (`$CXX`), else the first found of
+mingw-w64's `x86_64-w64-mingw32-gcc` (`-g++`), `zig cc` (`zig c++`) with
+`-target x86_64-windows-gnu`, on Windows `gcc` (`g++`) as MSYS2's mingw64
+and ucrt64 environments have it, and `clang --target=x86_64-w64-windows-gnu`
+(`clang++`), which needs mingw-w64's headers (llvm-mingw has them, as does
+a Linux with the `mingw-w64` package). zig is the easiest anywhere: one
+download, with its own headers. The sources are compiled with
+`-D__MSVCRT_VERSION__=0xE00 -D__USE_MINGW_ANSI_STDIO=0` (the UCRT, which
+the Bismuth runtime uses, and its printf rather than mingw's) and `-g0`,
+keeping the unwind tables; the objects are cached apart from Linux's. All
+three were checked against SQLite and OpenH264: the executables link, and
+their relocations, imports and unwind tables were compared with the
+objects.
 
 The sources are looked for in `$BIC_THIRD_PARTY`, then `third_party/`
 beside the bic executable or one directory up (a package, or bic built in
@@ -367,6 +446,10 @@ repository, and is not done.
 
 Done:
 
+- COFF objects and archives (and import libraries, for the DLLs) linked
+  into Windows x86-64 executables, with the bundled SQLite and OpenH264:
+  `tests/run/sqlite_bundled_windows.bi` and `h264_bundled_windows.bi` run
+  on Windows (they need one of the compilers above there).
 - ELF objects and archives linked into Linux x86-64 and arm64
   executables: `@link(static: ...)`, `--link-static`, the recipes, and the
   cache. Tests (`tests/rt_cinterop.bi`, `tests/rt_misc.bi`): an archive
@@ -378,11 +461,8 @@ Done:
 
 Next:
 
-- **Windows**: COFF objects and `.lib` archives in the PE writer
-  (`compiler/mpe`), with MSVC's or clang's objects (`IMAGE_REL_AMD64_REL32`,
-  `ADDR64`, `ADDR32NB`, COMDAT selection, `.pdata`/`.xdata` for unwinding).
-  Until then, `sqlite.useBundled()` keeps `winsqlite3.dll`, which every
-  Windows 10 and 11 has, and `std.media.h264` is unavailable on Windows.
+- **Windows on Arm** (ARM64 COFF), with the native arm64 backend for
+  Windows.
 - **macOS**: Mach-O objects (`ARM64_RELOC_*`, `X86_64_RELOC_*`) in
   `compiler/mmacho`. `sqlite.useBundled()` keeps the system's
   `libsqlite3.dylib`.

@@ -1,0 +1,14 @@
+available true version 3.54.1
+{x: 1, y: 'one', s: 4.0, l: 3.0}
+{x: 2, y: 'two', s: 4.0, l: 3.0}
+{body: 'static linking of sqlite'}
+{body: 'linking on windows'}
+rtree {id: 1}
+{p: ' 3.14|ab  |007', j: '{"a":1,"b":"x"}'}
+year is recent true
+  1 item 1 0.25
+  2 item 2 0.50
+  3 item 3 0.75
+count 200 total 5025.00
+reopened item 200
+file removed true
