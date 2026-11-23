@@ -309,13 +309,17 @@ fn callExpr(ref lower.Lower L, int call) : lower.Lval {
         let tag = ref L.iconst(ir.I32, L.c.ty.vIndex[vr]);
         ref L.store(tmp, tag);
         let finals = L.c.l1(call);
+        let vfs = L.c.ty.vFields[vr];
+        lstmt.argsBegin(ref L);
         var i = 0;
         while i < finals.len() {
             let off = ref L.variantFieldOffset(vr, i);
             let p = ref L.ptrAdd(tmp, off);
             lexpr.storeMove(ref L, p, finals[i]);
+            if i < vfs.len() { lstmt.pendingArg(ref L, p, L.c.ty.fType[vfs[i]]); }
             i += 1;
         }
+        lstmt.argsEnd(ref L);
         return owned(tmp);
     }
     if kind == checker.CK_C { return cCallExpr(ref L, call); }
@@ -662,14 +666,19 @@ fn structLitExpr(ref lower.Lower L, int sl) : lower.Lval {
         if L.c.ty.sPacked[si] || L.c.ty.sTailPad[si] > 0 || hasPadding(L, st) { ref L.memzero(tmp, s); }
         var i = 0;
         let fList1 = L.c.ty.sFields[si];
+        // the fields stored so far are dropped by an exit out of a later
+        // field's value (#521)
+        lstmt.argsBegin(ref L);
         for f in fList1 {
             if i < finals.len() && finals[i] >= 0 {
                 let off = ref L.fieldOffset(st, f);
                 let p = ref L.ptrAdd(tmp, off);
                 lexpr.storeMove(ref L, p, finals[i]);
+                lstmt.pendingArg(ref L, p, L.c.ty.fType[f]);
             }
             i += 1;
         }
+        lstmt.argsEnd(ref L);
     } else if k == types.T_CNAMED {
         let s = ref L.sizeOf(st);
         ref L.memzero(tmp, s);

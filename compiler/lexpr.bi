@@ -958,6 +958,9 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
     let reserve = ref L.method(sbT, "reserve");
     call2(ref L, reserve, sb, ref L.iconst(ir.I64, est));
     let write = ref L.method(sbT, "write");
+    // the buffer is dropped by an exit out of a later value (#521)
+    lstmt.argsBegin(ref L);
+    lstmt.pendingArg(ref L, sb, sbT);
     i = 0;
     while i < L.c.tr.count(v) {
         let p = L.c.tr.kid(v, i);
@@ -981,6 +984,7 @@ fn strLitExpr(ref lower.Lower L, int v) : lower.Lval {
         let sp = ref L.strLit(spec);
         fmtInto(ref L, sb, t, val, sp, false);
     }
+    lstmt.argsEnd(ref L);
     let take = ref L.method(sbT, "take");
     var args = List<int>();
     ref args.push(sb);

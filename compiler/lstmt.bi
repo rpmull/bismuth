@@ -53,6 +53,8 @@ fn addDrop(ref lower.Lower L, int ptr, int t) {
 // argsBegin opens the frame of a call's by-value arguments (argsEnd
 // closes it before the call): an exit out of a later argument drops the
 // ones already evaluated, which the callee would have dropped (#515).
+// Struct literals, variants and interpolated strings record the parts of
+// the value they have built in one the same way (#521).
 fn argsBegin(ref lower.Lower L) { pushFrame(ref L, lower.FR_ARGS); }
 
 fn argsEnd(ref lower.Lower L) { popFrame(ref L); }

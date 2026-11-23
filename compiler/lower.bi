@@ -40,9 +40,10 @@ const FR_FN = 0;
 const FR_SCOPE = 1;
 const FR_TEMPS = 2;
 const FR_LOOP = 3;
-// the by-value arguments of a call being lowered: owned values the callee
-// takes over, dropped only by an exit out of the call's arguments (a `?`
-// in a later argument, #515)
+// the by-value arguments of a call being lowered (owned values the callee
+// takes over), or the fields, payload or StrBuf of a struct literal,
+// variant or interpolated string being built: dropped only by an exit out
+// of a later part (a `?` in a later argument, #515, #521)
 const FR_ARGS = 4;
 
 // Lframe is a scope of drops and defers. actions: (ptr, type) drops or
