@@ -1036,6 +1036,7 @@ fn callDecl(ref checker.Checker c, int call, int fd, int implEnv0, int selfT, in
     if c.nKind[call] == checker.CK_UNRESOLVED {
         c.nKind[call] = checker.CK_FUNC;
     }
+    cstmt.checkHandleArgs(ref c, call);
     if c.tr.s[fd] == "startThread" || c.tr.s[fd] == "startThreadStack" {
         let m = c.modOf(fd);
         if m >= 0 && c.mName[m] == "std.core" && c.tr.count(call) > 0 {
@@ -1140,6 +1141,11 @@ fn callCands(ref checker.Checker c, int call, view Cands cands, int recv, int m,
                         cstmt.noteChange(ref c, mx, call, -1);
                         cstmt.checkIterChangeByRef(ref c, mx, call, -1, call);
                     }
+                } else if cstmt.isPlaceExpr(c, mx) && cstmt.isSharedType(c, c.tyOf(mx)) {
+                    // a ref method called through a handle (ref h.reset())
+                    // changes the object it points to (#443)
+                    cstmt.noteChange(ref c, mx, call, -1);
+                    cstmt.checkIterChangeByHandle(ref c, mx, call, -1);
                 }
             } else {
                 ref c.errf(call, "cannot call mutating method {c.tr.s[fd]} through {c.tr.s[c.fiDecl[via[via.len() - 1]]]}");

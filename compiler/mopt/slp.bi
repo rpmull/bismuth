@@ -490,6 +490,11 @@ fn attempt(view opt.Ctx c, ref ir.Func f, view alias.Info ai, view Blk bk, int b
     let root = build(ref tr, ref f, bk, lanes, 0, b);
     if !tr.ok { return false; }
     if group.len() == 0 && tr.kind[root] != K_OP { return false; }
+    // a phi seed's tree must reach its phis (the vector phi's node): when
+    // the back-edge values don't use them, or the "header" is only the
+    // join of an if (two predecessors, no loop), there is no loop to
+    // carry a vector around
+    if phis.len() > 0 && !tr.kind.contains(K_PHI) { return false; }
     // leaves must not hold values the tree computes
     var k = 0;
     while k < tr.kind.len() {

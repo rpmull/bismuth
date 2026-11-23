@@ -1,9 +1,11 @@
 // fs on Windows: paths go to the wide (UTF-16) calls, so names outside the
-// code page work: the Universal C Runtime's _wopen family (binary mode)
-// for files, kernel32 for the rest. Win32 errors become errno values
-// (setErrno), which fs.ioError reads.
+// code page work. Files open with CreateFileW, sharing read, write and
+// delete as Rust's File::open does (so a rename or delete over a file
+// being read works), and become Universal C Runtime descriptors (binary
+// mode) through _open_osfhandle; kernel32 does the rest. Win32 errors
+// become errno values (setErrno), which fs.ioError reads.
 
-@cname("_wopen") extern c fn c_wopen(*u16 path, i32 flags, i32 mode) : i32;
+@cname("_open_osfhandle") extern c fn c_open_osfhandle(int h, i32 flags) : i32;
 @cname("_close") extern c fn c_close(i32 fd) : i32;
 @cname("_wunlink") extern c fn c_wunlink(*u16 path) : i32;
 @cname("_wmkdir") extern c fn c_wmkdir(*u16 path) : i32;
@@ -20,6 +22,8 @@
 @link("kernel32") extern c fn GetFileAttributesW(*u16 name) : u32;
 @link("kernel32") extern c fn RemoveDirectoryW(*u16 name) : i32;
 @link("kernel32") extern c fn MoveFileExW(*u16 from, *u16 to, u32 flags) : i32;
+@link("kernel32") extern c fn SetFileInformationByHandle(int h, i32 class, *u8 info, u32 size) : i32;
+@link("kernel32") extern c fn GetFullPathNameW(*u16 name, u32 n, *u16 buf, *u16 part) : u32;
 @link("kernel32") extern c fn SetFileTime(int h, *int created, *int accessed, *int written) : i32;
 @link("kernel32") extern c fn GetFinalPathNameByHandleW(int h, *u16 buf, u32 n, u32 flags) : u32;
 @link("kernel32") extern c fn FindFirstFileW(*u16 pattern, *u8 data) : int;
@@ -39,11 +43,20 @@ const O_CREAT = 256;
 const O_TRUNC = 512;
 const O_EXCL = 1024;
 const O_BINARY = 32768;
+const O_NOINHERIT = 128;
 const WINDOWS_PATHS = true;
 
 const INVALID_HANDLE = -1;
 const SHARE_ALL = 7;                  // FILE_SHARE_READ | WRITE | DELETE
+const CREATE_NEW = 1;
+const CREATE_ALWAYS = 2;
 const OPEN_EXISTING = 3;
+const OPEN_ALWAYS = 4;
+const TRUNCATE_EXISTING = 5;
+const GENERIC_READ = 2147483648;
+const GENERIC_WRITE = 1073741824;
+const ACCESS_DELETE = 65536;
+const ATTR_NORMAL = 128;
 const FLAG_BACKUP_SEMANTICS = 33554432;  // needed to open a directory
 const FLAG_OPEN_REPARSE_POINT = 2097152; // the link, not its target
 const ATTR_READONLY = 1;
@@ -77,10 +90,14 @@ fn narrowZ(*u16 w) : str unsafe {
 }
 
 // setErrno turns the last Win32 error into the errno fs.ioError reads.
-fn setErrno() unsafe {
-    let e = int(GetLastError());
+fn setErrno() unsafe { setErrnoFrom(GetLastError()); }
+
+fn setErrnoFrom(u32 code) unsafe {
+    let e = int(code);
     var v = 5;                                     // EIO
-    if e == 2 || e == 3 || e == 161 { v = 2; }     // ENOENT
+    if e == 2 || e == 3 || e == 15 || e == 53 || e == 67 || e == 161 || e == 206 { v = 2; }   // ENOENT
+    if e == 4 { v = 24; }                          // EMFILE
+    if e == 87 || e == 123 { v = 22; }             // EINVAL
     if e == 5 || e == 32 || e == 33 { v = 13; }    // EACCES
     if e == 80 || e == 183 { v = 17; }             // EEXIST
     if e == 145 { v = 41; }                        // ENOTEMPTY
@@ -89,12 +106,36 @@ fn setErrno() unsafe {
     errnoPtr()[0] = i32.wrap(v);
 }
 
+// sysOpen opens a file as _wopen would (the same access, creation and
+// read-only attribute for flags and mode), but shares delete as well as
+// read and write, and the handle is not inherited by child processes.
 fn sysOpen(view str path, i32 flags, i32 mode) : i32 unsafe {
+    let f = int(flags);
+    let rw = f & 3;
+    let access = rw == O_RDWR ? GENERIC_READ | GENERIC_WRITE : (rw == O_WRONLY ? GENERIC_WRITE : GENERIC_READ);
+    let creat = (f & O_CREAT) != 0;
+    let trunc = (f & O_TRUNC) != 0;
+    var disposition = OPEN_EXISTING;
+    if creat && (f & O_EXCL) != 0 {
+        disposition = CREATE_NEW;
+    } else if creat && trunc {
+        disposition = CREATE_ALWAYS;
+    } else if creat {
+        disposition = OPEN_ALWAYS;
+    } else if trunc {
+        disposition = TRUNCATE_EXISTING;
+    }
+    // a file created without the owner's write bit is read-only
+    let attrs = creat && (int(mode) & 128) == 0 ? ATTR_READONLY : ATTR_NORMAL;
     let w = wideZ(path);
-    // _S_IREAD, and _S_IWRITE when the owner may write
-    let pm = (int(mode) & 128) != 0 ? 384 : 256;
-    let fd = c_wopen(w, flags, i32.wrap(pm));
+    let h = CreateFileW(w, u32.wrap(access), SHARE_ALL, mem.null<u8>(), u32.wrap(disposition), u32.wrap(attrs), 0);
     mem.free(w);
+    if h == INVALID_HANDLE {
+        setErrno();
+        return -1;
+    }
+    let fd = c_open_osfhandle(h, i32.wrap((f & O_APPEND) | O_BINARY | O_NOINHERIT));
+    if fd < 0 { CloseHandle(h); }
     fd
 }
 
@@ -148,6 +189,13 @@ fn sysChown(view str path, int uid, int gid) : i32 unsafe {
     -1
 }
 
+// sysRename renames as Rust's fs::rename does: through a handle to from
+// (opened sharing everything, the link itself if it is one) with
+// FileRenameInfoEx and FILE_RENAME_FLAG_POSIX_SEMANTICS, so a file another
+// process has open (sharing delete) can be replaced; FileRenameInfo where
+// the system lacks that (before Windows 10 1607, or the file system), and
+// MoveFileExW where renaming by handle can't be done at all (another
+// volume, a file system without it).
 fn sysRename(view str from, view str to) : i32 unsafe {
     let f = wideZ(from);
     let t = wideZ(to);
@@ -155,10 +203,75 @@ fn sysRename(view str from, view str to) : i32 unsafe {
         mem.free(f);
         mem.free(t);
     }
-    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED
-    if MoveFileExW(f, t, 3) != 0 { return 0; }
-    setErrno();
+    let r = renameByHandle(f, to);
+    if r == 0 { return 0; }
+    // ERROR_NOT_SAME_DEVICE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    // ERROR_INVALID_FUNCTION, or no handle to rename by
+    if r == 17 || r == 87 || r == 50 || r == 1 || r == -1 {
+        // MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED
+        if MoveFileExW(f, t, 3) != 0 { return 0; }
+        setErrno();
+        return -1;
+    }
+    setErrnoFrom(u32.wrap(r));
     -1
+}
+
+// renameByHandle answers 0 when it renamed, the Win32 error when the
+// rename failed, or -1 when from could not be opened.
+fn renameByHandle(*u16 from, view str to) : int unsafe {
+    let h = CreateFileW(from, u32.wrap(ACCESS_DELETE), SHARE_ALL, mem.null<u8>(), OPEN_EXISTING, u32.wrap(FLAG_BACKUP_SEMANTICS | FLAG_OPEN_REPARSE_POINT), 0);
+    if h == INVALID_HANDLE { return -1; }
+    defer CloseHandle(h);
+    let target = verbatimPath(to);
+    if target == null { return -1; }
+    let w = wideZ(target);
+    defer mem.free(w);
+    var n = 0;
+    while w[n] != 0 { n += 1; }
+    // FILE_RENAME_INFO: Flags (ReplaceIfExists in its first byte) at 0,
+    // RootDirectory at 8, FileNameLength (bytes) at 16, FileName at 20
+    let size = max(20 + n * 2 + 2, 24);
+    let info = core.malloc(size);
+    defer core.free(info);
+    mem.copy(mem.offset(info, 20), mem.cast<u8>(w), n * 2 + 2);
+    mem.cast<u32>(info)[0] = 3;                    // REPLACE_IF_EXISTS | POSIX_SEMANTICS
+    mem.cast<int>(mem.offset(info, 8))[0] = 0;
+    mem.cast<u32>(mem.offset(info, 16))[0] = u32.wrap(n * 2);
+    if SetFileInformationByHandle(h, 22, info, u32.wrap(size)) != 0 { return 0; }   // FileRenameInfoEx
+    var e = int(GetLastError());
+    if e == 87 || e == 50 {
+        mem.cast<u32>(info)[0] = 1;                // ReplaceIfExists
+        if SetFileInformationByHandle(h, 3, info, u32.wrap(size)) != 0 { return 0; }   // FileRenameInfo
+        e = int(GetLastError());
+    }
+    e
+}
+
+// verbatimPath makes path absolute with the "\\?\" prefix (UNC paths
+// as "\\?\UNC\server\share"): FILE_RENAME_INFO needs a full path.
+fn verbatimPath(view str path) : str? unsafe {
+    if path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\") { return path; }
+    let w = wideZ(path);
+    defer mem.free(w);
+    var cap = 512;
+    loop {
+        let buf = mem.alloc<u16>(cap);
+        let n = int(GetFullPathNameW(w, u32.wrap(cap), buf, mem.null<u16>()));
+        if n == 0 {
+            mem.free(buf);
+            return null;
+        }
+        if n < cap {
+            let full = narrowZ(buf);
+            mem.free(buf);
+            if full.startsWith("\\\\?\\") || full.startsWith("\\\\.\\") { return full; }
+            if full.startsWith("\\\\") { return "\\\\?\\UNC\\".concat(full.sub(2, full.len)); }
+            return "\\\\?\\".concat(full);
+        }
+        mem.free(buf);
+        cap = n + 1;
+    }
 }
 
 // sysSymlink makes a file or directory link, as target is now;

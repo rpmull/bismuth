@@ -667,6 +667,42 @@ fn TestPromote(ref t.T t) {
     }
 }
 
+fn TestCopyForward(ref t.T t) {
+    // a struct returned into a temporary, copied to a local and from the
+    // local to two places: both copies read the returned bytes and the
+    // local dies
+    let before = parse.parseModule(COPY_FORWARD);
+    let m = h.runPasses(ref t, COPY_FORWARD, ["callslot", "dse"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_ALLOCA]) != 2 || opt.countOps(f, [ir.OP_MEMCPY]) != 2 {
+        ref t.errorf("copies not forwarded:\n{h.funcText(m, f)}");
+        return;
+    }
+    for x in [5, -3] {
+        if !h.sameBehaviour(ref t, before, m, "f", [x]) { return; }
+    }
+}
+
+fn TestVectorLoadFromLanes(ref t.T t) {
+    // f32x4 lanes stored one by one to a temporary and loaded whole: the
+    // vector is built from them and the temporary dies
+    let m = h.runPasses(ref t, VEC_LANES, ["gvn", "dse"]);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "f");
+    if opt.countOps(f, [ir.OP_ALLOCA]) != 0 || opt.countOps(f, [ir.OP_VBUILD]) != 1 {
+        ref t.errorf("vector not built from its lanes:\n{h.funcText(m, f)}");
+        return;
+    }
+    var it = interp.newInterpreter(m);
+    let p = ref it.alloc(32);
+    ref it.writeInt(p, 4, 0x3fc00000);
+    let r = h.icall(ref it, m, "f", [p]);
+    var got = List<int>();
+    for k in 0..4 { ref got.push(ref it.readInt(p + 16 + 4 * k, 4) & 0xffffffff); }
+    if r.err != "" || got[0] != 0x80000000 || got[1] != 0x3fc00000 || got[2] != 0x3fc00000 || got[3] != 0 { ref t.errorf("got {got} {r.err}"); }
+}
+
 fn register(ref t.Suite s) {
     for n in ["TestMem2RegDiamond", "TestMem2RegLoop", "TestSROAStructCopies", "TestSROAEscapingStructKept",
     "TestSCCPFoldsThroughBranches", "TestSCCPLoopInvariantPhi", "TestInstCombineRules", "TestInstCombineICmpCanonical", "TestUMulHFolds",
@@ -675,7 +711,8 @@ fn register(ref t.Suite s) {
     "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
     "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
     "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
-    "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote"] {
+    "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
+    "TestCopyForward", "TestVectorLoadFromLanes"] {
         ref s.add(n);
     }
 }
@@ -717,6 +754,8 @@ fn run(str name, ref t.T tt) : bool {
         "TestTypeBasedAlias" => TestTypeBasedAlias(ref tt),
         "TestCallSlot" => TestCallSlot(ref tt),
         "TestPromote" => TestPromote(ref tt),
+        "TestCopyForward" => TestCopyForward(ref tt),
+        "TestVectorLoadFromLanes" => TestVectorLoadFromLanes(ref tt),
         _ => { return false; },
     }
     true
@@ -1482,3 +1521,63 @@ b3: <- b1
   Ret v10
 \}";
 
+const COPY_FORWARD = "func @mk(ptr, i64) void \{
+b0:
+  v0:ptr = Param [0]
+  v1:i64 = Param [1]
+  v2:void = Store v0 v1
+  v3:i64 = Const [8]
+  v4:ptr = PtrAdd v0 v3
+  v5:i64 = Add v1 v1
+  v6:void = Store v4 v5
+  v7:i64 = Const [16]
+  v8:ptr = PtrAdd v0 v7
+  v9:void = Store v8 v1
+  v10:i64 = Const [24]
+  v11:ptr = PtrAdd v0 v10
+  v12:void = Store v11 v5
+  Ret
+\}
+func @f(i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:ptr = Alloca [64, 8]
+  v2:ptr = Alloca [32, 8]
+  v3:ptr = Alloca [32, 8]
+  v4:void = Call @mk (ptr, i64) void v2 v0
+  v5:i64 = Const [32]
+  v6:void = Memcpy v3 v2 v5
+  v7:void = Memcpy v1 v3 v5
+  v8:ptr = PtrAdd v1 v5
+  v9:void = Memcpy v8 v3 v5
+  v10:i64 = Const [40]
+  v11:ptr = PtrAdd v1 v10
+  v12:i64 = Load v11
+  v13:i64 = Load v1
+  v14:i64 = Add v12 v13
+  Ret v14
+\}";
+
+const VEC_LANES = "func @f(ptr) void \{
+b0:
+  v0:ptr = Param [0]
+  v1:f32 = Load v0
+  v2:ptr = Alloca [16, 4]
+  v3:i32 = Const [-2147483648]
+  v4:void = Store v2 v3
+  v5:i64 = Const [4]
+  v6:ptr = PtrAdd v2 v5
+  v7:void = Store v6 v1
+  v8:i64 = Const [8]
+  v9:ptr = PtrAdd v2 v8
+  v10:void = Store v9 v1
+  v11:i64 = Const [12]
+  v12:ptr = PtrAdd v2 v11
+  v13:i32 = Const [0]
+  v14:void = Store v12 v13
+  v15:f32x4 = Load v2
+  v16:i64 = Const [16]
+  v17:ptr = PtrAdd v0 v16
+  v18:void = Store v17 v15
+  Ret
+\}";

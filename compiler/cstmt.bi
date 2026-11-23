@@ -746,6 +746,74 @@ fn checkIterChangeByRef(ref checker.Checker c, int e, int call, int slot, int p)
     }
 }
 
+// checkIterChangeByHandle is checkIterChangeByRef for a Shared<T> handle
+// e passed by value to call (slot -1: the receiver of a ref method called
+// through it) inside a for loop over a place in the object it points to
+// (for x in h.l { wipe(h); }): checked once what the callee may change
+// through the handle is known (#443).
+fn checkIterChangeByHandle(ref checker.Checker c, int e, int call, int slot) {
+    var i = c.iterating.len() - 1;
+    while i >= 0 {
+        let x = c.iterating[i];
+        i -= 1;
+        if !pathCovers(c, e, x) { continue; }
+        let ne = pathSteps(c, e).len();
+        if ne >= pathSteps(c, x).len() { continue; }
+        let en = pathName(c, e);
+        let xn = pathName(c, x);
+        notePending(ref c, call, slot, relPath(c, x, ne), en, "cannot pass {en} inside a for loop over {xn}@W@: the loop holds its elements, which the change may free (collect the changes and apply them after the loop, or loop over a copy)");
+        return;
+    }
+}
+
+// checkHandleArgs handles the Shared<T> handles a call passes by value
+// (places, once the callee instance is known): passing one on is noted as
+// a change through it when it is a handle parameter of the function being
+// checked, and the call is checked inside a for loop over a place in the
+// object (checkIterChangeByHandle) and against the call's view arguments
+// (checkViewHandleAliases).
+fn checkHandleArgs(ref checker.Checker c, int call) {
+    let slots = c.l1(call);
+    let modes = c.l2(call);
+    var handles = List<int>();
+    var i = 0;
+    while i < slots.len() && i < modes.len() {
+        let a = slots[i];
+        if a >= 0 && modes[i] == ast.M_VALUE && isSharedType(c, c.tyOf(a)) && pathRoot(c, a) >= 0 {
+            ref handles.push(a);
+            noteChange(ref c, a, call, i);
+            if c.iterating.len() > 0 { checkIterChangeByHandle(ref c, a, call, i); }
+        }
+        i += 1;
+    }
+    if handles.len() > 0 { checkViewHandleAliases(ref c, call, ccall.viewPlaces(c, call), handles); }
+}
+
+// handlePass reports whether slot of call passes a Shared<T> handle by
+// value: a callee that is not followed (std, extern, virtual) is taken to
+// change nothing through it, as a std function is generic over T.
+fn handlePass(view checker.Checker c, int call, int slot) : bool {
+    if call < 0 || slot < 0 { return false; }
+    let slots = c.l1(call);
+    let modes = c.l2(call);
+    slot < slots.len() && slot < modes.len() && modes[slot] == ast.M_VALUE && slots[slot] >= 0 && isSharedType(c, c.tyOf(slots[slot]))
+}
+
+// checkViewHandleAliases is checkViewRefAliases for Shared<T> handles a
+// call gets by value (f(h.l[0], h)): through its copy of the handle the
+// callee can change the object the view reads (#443).
+fn checkViewHandleAliases(ref checker.Checker c, int call, view List<int> views, view List<int> handles) {
+    if views.len() == 0 || handles.len() == 0 { return; }
+    for v in views {
+        for h in handles {
+            if !pathCovers(c, h, v) { continue; }
+            let hn = pathName(c, h);
+            let vn = pathName(c, v);
+            notePending(ref c, call, slotOf(c, call, h), relPath(c, v, pathSteps(c, h).len()), hn, "{vn} is passed by view and {hn} by value to one call@W@: through its copy of the handle the callee could free or move what the view reads (pass a copy of {vn})");
+        }
+    }
+}
+
 // ---------------------------------------------------------------- ref parameter changes
 //
 // While checking a function outside std, each change of a place reached
@@ -786,10 +854,27 @@ fn pathPrefix(view str w, view str v) : bool {
     v.len() > w.len() && v.startsWith(w) && v.byteAt(w.len()) == 46
 }
 
-// refParamIndex is the index of ref parameter r of instance fi, -1 for
-// ref self, or -2 when r is not one.
+// isSharedType reports whether t is std's Shared<T>.
+fn isSharedType(view checker.Checker c, int t) : bool {
+    if t < 0 || c.ty.kind[t] != types.T_STRUCT || c.ty.ll[t] != 1 { return false; }
+    let si = c.ty.info[t];
+    let d = c.ty.sDecl[si];
+    let m = c.ty.sMod[si];
+    d >= 0 && m >= 0 && c.mIsStd[m] && c.tr.s[d] == "Shared"
+}
+
+// handleParam reports whether r is a parameter holding a Shared<T> handle
+// by value: what it points to is the caller's object, changed through it
+// as through a ref parameter (#443).
+fn handleParam(view checker.Checker c, int r) : bool {
+    r >= 0 && c.syIsParam[r] && c.syMode[r] == ast.M_VALUE && isSharedType(c, c.syType[r])
+}
+
+// refParamIndex is the index of ref parameter r of instance fi (or of a
+// by-value Shared<T> parameter, see handleParam), -1 for ref self, or -2
+// when r is not one.
 fn refParamIndex(view checker.Checker c, int fi, int r) : int {
-    if r < 0 || fi < 0 || !c.syIsParam[r] || c.syMode[r] != ast.M_REF { return -2; }
+    if r < 0 || fi < 0 || !c.syIsParam[r] || (c.syMode[r] != ast.M_REF && !handleParam(c, r)) { return -2; }
     if c.fiSelfSym[fi] == r { return -1; }
     var i = 0;
     for s in c.fiParams[fi] {
@@ -815,8 +900,11 @@ fn noting(view checker.Checker c) : bool { c.mod >= 0 && !c.mIsStd[c.mod] }
 // receiver), when e is reached through one of its ref parameters.
 fn noteChange(ref checker.Checker c, int e, int call, int slot) {
     if c.checkingFi < 0 || !noting(c) { return; }
-    let k = refParamIndex(c, c.checkingFi, pathRoot(c, e));
+    let r = pathRoot(c, e);
+    let k = refParamIndex(c, c.checkingFi, r);
     if k == -2 { return; }
+    // assigning a handle parameter itself changes no object
+    if call < 0 && c.syMode[r] == ast.M_VALUE && pathSteps(c, e).len() == 0 { return; }
     ref c.rwFi.push(c.checkingFi);
     ref c.rwParam.push(k);
     ref c.rwNode.push(e);
@@ -888,6 +976,7 @@ fn mayChange(view checker.Checker c, ref RefIndex ix, int key, str p, ref util.S
         if !pathPrefix(e, p) { continue; }
         let gi = refCallee(c, c.rwCall[i]);
         if gi < 0 {
+            if handlePass(c, c.rwCall[i], c.rwSlot[i]) { continue; }
             wit = e;
             return true;
         }
@@ -925,7 +1014,7 @@ fn checkRefChanges(ref checker.Checker c) {
             let call = c.pvCall[i];
             let gi = refCallee(c, call);
             if gi < 0 {
-                ref c.errf(call, c.pvMsg[i].replace("@W@", ""));
+                if !handlePass(c, call, c.pvSlot[i]) { ref c.errf(call, c.pvMsg[i].replace("@W@", "")); }
             } else {
                 var visited = util.StrMap.new();
                 var asked = List<str>();

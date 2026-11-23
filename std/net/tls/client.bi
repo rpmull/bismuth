@@ -320,6 +320,13 @@ fn verifyPeer(ref Conn c, view ClientParams p, view List<x509.Certificate> chain
             Ok(path) => { return; },
             Err(e) => e,
         };
+        // no path to a root the system's store holds: Windows may trust a
+        // root it fetches only when its own chain building needs it (#317)
+        let unknown = match r {
+            UnknownIssuer(s) => true,
+            _ => false,
+        };
+        if unknown && x509.systemVerify(chain, p.name, .ServerAuth) { return; }
     }
     ref c.fail(certAlert(r), "certificate verify failed: {r.message()}")
 }
