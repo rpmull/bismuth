@@ -145,7 +145,8 @@ interpolation, `join`, or a `StrBuf` for loops.
 | `std.gfx` | a GPU device: Vulkan, Direct3D 12 and 11, Metal | [Windows and graphics](Graphics-and-Windows.md#gfx) |
 | `std.gamepad` | game controllers: evdev, XInput; deadzones, rumble, SDL mappings | [Gamepads](Gamepads.md) |
 | `std.audio` | sound playback: a mixer thread, voices and streams, WAV; PulseAudio, ALSA, WASAPI, offline | [Audio](Audio.md) |
-| `std.interop.com` | calling COM objects through their vtables (Windows) | [Audio](Audio.md#backends) |
+| `std.interop.com` | calling COM objects through their vtables, and making them in Bismuth (Windows) | [C interop](C-Interop.md) |
+| `std.interop.winrt` | the Windows Runtime: HSTRINGs, activation, events, parameterized-interface IIDs | [C interop](C-Interop.md) |
 | `std.text.regex` | regular expressions: linear-time search, groups, replace, split | [Regular expressions](Regular-Expressions.md) |
 | `std.interop.objc` | the Objective-C runtime, for calling Cocoa on macOS | [Windows and graphics](Graphics-and-Windows.md#objc) |
 | `std.encoding.csv` | CSV: a streaming reader with views into its buffer, strict and lenient modes, a writer | [Data formats](Data-Formats.md#csv) |

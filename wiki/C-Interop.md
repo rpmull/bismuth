@@ -276,8 +276,16 @@ the result to `out[0]` and returns `out`.
 reads a vtable slot as a function of type `T`, `com.release(obj)` and
 `com.query(obj, iid)` call `IUnknown`, `com.guid(...)` builds an IID or
 CLSID, and `com.failed(hr)` and `com.hex(hr)` check and print an
-`HRESULT`. On Windows, `com.create(clsid, iid, ref hr)` calls
-`CoCreateInstance`. `std.audio`'s WASAPI backend is written with it.
+`HRESULT` (`com.hrText(hr)` with the system's message, `com.check(hr,
+call)` as an error for `?`). On Windows, `com.create(clsid, iid, ref hr)`
+calls `CoCreateInstance`, and there are BSTRs, VARIANTs and the task
+allocator. `com.implement` and `com.delegate` make COM objects whose
+vtables Bismuth provides, for callbacks and event handlers.
+`import std.interop.winrt;` adds the Windows Runtime: HSTRINGs,
+activation by class name, IInspectable, events, and the IIDs of
+parameterized interfaces (`winrt.pinterfaceIid`). `std.audio`'s WASAPI
+backend is written with them; see
+[the standard library reference](../docs/stdlib.md#com-and-winrt).
 
 ## Objective-C
 

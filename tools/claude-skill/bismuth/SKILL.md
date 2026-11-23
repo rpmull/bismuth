@@ -573,7 +573,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
 | `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal), images and PNG, 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
-| `std.interop.dl`, `std.interop.com`, `std.interop.objc` | C libraries at run time, COM, Objective-C |
+| `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
 
 ## C interop, layout, shaders
 

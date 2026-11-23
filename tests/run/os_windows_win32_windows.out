@@ -1,0 +1,51 @@
+sid S-1-5-18 010100000000000512000000 rid 18
+well-known: ok
+account: ok
+sid S-1-5-21-3623811015-3361044348-30300820-1013 rid 1013 authority 5 parts 5
+sid round trip: ok
+bad sids: ok
+token user: ok
+token session: ok
+token elevation: ok
+integrity level: ok
+not impersonating: ok
+profile dir: ok
+environment: ok
+enable a privilege: ok
+console session: ok
+sessions: ok
+session user: ok
+thread joined: ok
+thread ran: ok
+impersonated there: ok
+mmcss there: ok
+srw exclusive: ok
+srw shared: ok
+srw with: ok
+process power throttling: ok
+thread power throttling: ok
+empty job: ok
+suspended thread: ok
+job pids: ok
+in the job: ok
+child exit: ok
+plain child: ok
+openCurrentUser: ok
+getValue: ok
+getValue unexpanded: ok
+getValue expanded: ok
+getValue missing: ok
+desktop name: ok
+sendInput nothing: ok
+placement of no window: ok
+system dpi: ok
+thread dpi awareness: ok
+input events: ok
+display config: ok
+disk interfaces: ok
+LocalAppData: ok
+Windows folder: ok
+ProgramData: ok
+recycle bin: ok
+recycled: ok
+done
