@@ -11,11 +11,13 @@
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
 # sampling, sorted passes, parallel translation and GPU timing; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
-# (tests/gui/events_windows.bi against its .out) and examples/window for
+# (tests/gui/events_windows.bi against its .out), the cursor test
+# (tests/gui/cursor_windows.bi) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
-# back through Windows. Linux: examples/window on Vulkan under Xvfb (X11)
+# back through Windows. Linux: the cursor test (tests/gui/cursor_x11.bi)
+# under Xvfb; examples/window on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
 # libdecor; the Wayland window event test (tests/gui/events_wayland.bi) in
@@ -194,6 +196,17 @@ case "$(uname -s)" in
     else
       bad "tests/gui/events_windows.bi does not build"
     fi
+    if "$bic" build --no-lint -o "$out/cursor.exe" tests/gui/cursor_windows.bi; then
+      got=$("$out/cursor.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/cursor_windows.out)" ]; then
+        ok "tests/gui/cursor_windows.bi"
+      else
+        bad "tests/gui/cursor_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/cursor_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/cursor_windows.bi does not build"
+    fi
     "$bic" build --no-lint -o "$out/window.exe" examples/window/main.bi
     run=("$out/window.exe")
     run_app=("$out/window-app.exe")
@@ -264,6 +277,16 @@ case "$(uname -s)" in
       webviewrun "examples/webview, WebKitGTK under Xvfb" xvfb-run -a "$out/webview"
     else
       echo "skip  examples/webview under Xvfb: needs xvfb-run and WebKitGTK 4.1 (libwebkit2gtk-4.1-0)"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/cursor_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/cursor" tests/gui/cursor_x11.bi; then
+      bad "tests/gui/cursor_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/cursor" >"$out/cursor.out" 2>&1 && cmp -s "$out/cursor.out" tests/gui/cursor_x11.out; then
+      ok "tests/gui/cursor_x11.bi under Xvfb"
+    else
+      bad "tests/gui/cursor_x11.bi under Xvfb"
+      diff tests/gui/cursor_x11.out "$out/cursor.out"
     fi
     weston=tools/ci/with-weston.sh
     if [ $native = 0 ]; then

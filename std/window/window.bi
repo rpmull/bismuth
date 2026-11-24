@@ -22,7 +22,8 @@
 // the drawable area. Keys are physical positions (Key.A is the key left of
 // S on any layout), as games want them. Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
-// method produce (on Wayland so far).
+// method produce (on Wayland so far). w.setCursor(window.Cursor.IBeam)
+// changes the pointer's shape over the window.
 
 enum WindowError {
     NoDisplay(str why),
@@ -37,6 +38,23 @@ struct Options {
 }
 
 enum MouseButton { Left, Right, Middle, Other }
+
+// Cursor is the mouse pointer's shape over a window (w.setCursor), from the
+// system's cursor theme.
+enum Cursor {
+    Arrow,          // the default
+    IBeam,          // over text
+    Hand,           // over a link
+    Crosshair,
+    ResizeEW,       // left-right
+    ResizeNS,       // up-down
+    ResizeNWSE,     // top-left to bottom-right
+    ResizeNESW,     // top-right to bottom-left
+    ResizeAll,      // move
+    NotAllowed,
+    Wait,
+    Hidden,         // no pointer shown over the window
+}
 
 enum Key {
     Unknown,
@@ -92,6 +110,7 @@ struct State {
     int height;
     bool closed;
     bool textInput;    // Text events wanted (w.textInput)
+    Cursor cursor;     // w.setCursor's
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
     Sys sys;
 }
@@ -110,6 +129,7 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         height: o.height,
         closed: false,
         textInput: false,
+        cursor: Cursor.Arrow,
         keysDown: [0, 0, 0, 0],
         sys: sysZero(),
     });
@@ -151,6 +171,17 @@ impl Window {
     // enables the compositor's input method (zwp_text_input_v3) while the
     // window has focus. X11, Win32 and Cocoa send no Text events yet.
     fn textInput(view self, bool on) unsafe { self.p[0].textInput = on; }
+
+    // setCursor sets the pointer's shape while it is over the window (Arrow
+    // at first). Setting the shape it already has costs nothing, so a GUI
+    // may set it every frame (std.ui: w.setCursor(gui.cursor())).
+    fn setCursor(view self, Cursor c) unsafe {
+        if self.p[0].cursor == c { return; }
+        self.p[0].cursor = c;
+        sysSetCursor(self.p, c);
+    }
+
+    fn cursor(view self) : Cursor unsafe { self.p[0].cursor }
 
     // close destroys the window; the handle must not be used after.
     fn close(view self) unsafe {

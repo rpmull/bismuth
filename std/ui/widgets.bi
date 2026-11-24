@@ -173,6 +173,7 @@ impl State {
         let f = Rect.new(r.x, r.y, fw, r.h);
         let i = ref self.behave(id, f);
         var changed = false;
+        if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
 
         if self.tabPending && self.focus == 0 {
             // Tab from the field before: take focus with everything selected

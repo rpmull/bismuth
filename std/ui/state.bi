@@ -114,6 +114,8 @@ struct State {
     u32 lastId = 0;
     bool lastHovered = false;
     f32 nextWidth = 0.0;         // nextItemWidth's, for the next slider or text field
+    window.Cursor cursorWant = window.Cursor.Arrow;   // the pointer shape items ask for this frame
+    window.Cursor cursorShown = window.Cursor.Arrow;  // the last frame's, for cursor()
 
     // layers
     List<Win> windows;
@@ -187,6 +189,8 @@ impl State {
 
     fn typeText(ref self, str t) { ref self.events.push(InEvent.Text(t)); }
 
+    fn setCursorWant(ref self, window.Cursor c) { self.cursorWant = c; }
+
     fn feed(ref self, window.Event e) {
         match e {
             MouseMove(x, y) => ref self.mouseMove(x, y),
@@ -255,6 +259,7 @@ impl State {
             }
         }
         self.hot = 0;
+        self.cursorWant = window.Cursor.Arrow;
         self.activeSeen = false;
         self.focusSeen = false;
         self.focusClaimed = false;
@@ -278,6 +283,7 @@ impl State {
         if self.active != 0 && !self.activeSeen { self.active = 0; }
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
+        self.cursorShown = self.cursorWant;
         var d = DrawData.new(self.width, self.height);
         d.atlasWidth = self.face.atlas.width;
         d.atlasHeight = self.face.atlas.height;
@@ -670,6 +676,7 @@ impl State {
         let g = (self.lineH() * 0.75).floor();
         let grip = Rect.new(rect.right() - g, rect.bottom() - g, g, g);
         let gi = ref self.behave(self.id("#resize"), grip);
+        if gi.hovered || gi.held { self.cursorWant = window.Cursor.ResizeNWSE; }
         let sc = ref self.scrollbar(self.id("#scroll"), area, contentH, self.windows[wi].scroll, self.hoveredWin == reg.id, g);
         self.windows[wi].scroll = sc;
         if gi.pressed { self.dragOffset = vec2(rect.right(), rect.bottom()) - self.mouse; }
