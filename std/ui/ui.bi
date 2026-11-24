@@ -497,6 +497,47 @@ impl Ui {
         picked
     }
 
+    // ---------------------------------------------------------------- combo boxes and selectables (combo.bi)
+
+    // beginCombo is a combo box showing preview: a click opens a popup
+    // under it, as wide as it and heightItems rows tall at most (scrolling
+    // past that), and it reports whether the popup is open: then its
+    // items follow (selectables, usually), up to endCombo. Picking a
+    // selectable closes it; so do a click outside and Escape, and the
+    // arrow keys and Enter pick from the keyboard.
+    fn beginCombo(view self, str label, str preview, int heightItems = 8) : bool { ref self.s.beginCombo(label, preview, heightItems) }
+    fn endCombo(view self) { ref self.s.endCombo(); }
+
+    // combo chooses one of items: current is the chosen index (-1: none).
+    // It reports whether it changed.
+    fn combo(view self, str label, ref int current, view List<str> items, int heightItems = 8) : bool {
+        ref self.s.combo(label, ref current, items, heightItems)
+    }
+
+    // selectable is a row of text, highlighted when hovered and when
+    // selected; it reports whether it was clicked (or picked by the
+    // keyboard in a popup, which it then closes). w and h size it (0: the
+    // rest of the line, one line tall); opts spans a table's columns,
+    // allows double clicks, keeps the popup open or disables it.
+    fn selectable(view self, str label, bool selected = false, SelectableOptions opts = SelectableOptions {}, f32 w = 0.0, f32 h = 0.0) : bool {
+        ref self.s.selectable(label, selected, opts, w, h)
+    }
+
+    // selectableMulti is item index of a list selected through sel: a
+    // click selects it alone, Ctrl+click (Command on macOS) toggles it,
+    // Shift+click selects the range from the last click. It reports
+    // whether the selection changed.
+    fn selectableMulti(view self, str label, int index, ref Selection sel, SelectableOptions opts = SelectableOptions {}) : bool {
+        ref self.s.selectableMulti(label, index, ref sel, opts)
+    }
+
+    // multiSelectKeys lets the keyboard change sel, a list of count items,
+    // while the mouse is over its window and no field is edited: Up, Down,
+    // Home, End move (with Shift, selecting the range; with Ctrl, only
+    // moving), Ctrl+A selects all, Escape clears. Call it once a frame
+    // after the list's items; it reports whether the selection changed.
+    fn multiSelectKeys(view self, ref Selection sel, int count) : bool { ref self.s.multiSelectKeys(ref sel, count) }
+
     // ---------------------------------------------------------------- custom widgets
 
     // reserve places an item w by h pixels in the layout, as a widget
@@ -533,6 +574,10 @@ impl Ui {
     fn isMouseDown(view self, window.MouseButton b) : bool { self.s.down[buttonIndex(b)] }
     fn isMousePressed(view self, window.MouseButton b) : bool { self.s.pressed[buttonIndex(b)] }
     fn isMouseReleased(view self, window.MouseButton b) : bool { self.s.released[buttonIndex(b)] }
+
+    // isMouseDoubleClicked is whether the left button went down a second
+    // time this frame, within 0.3 seconds and a few pixels of the first.
+    fn isMouseDoubleClicked(view self) : bool { self.s.doubleClicked }
 
     // ---------------------------------------------------------------- drawing
 

@@ -330,7 +330,8 @@ impl State {
         ref self.regions.push(Region {
             id: id, layer: wi, clip: clip, left: area.x + pad, right: right, top: top, cursorY: top, maxY: top, maxX: area.x + pad,
         });
-        let an = ref self.accessItem(id, role, shown(title), rect);
+        // the popup's node (the item that opened it, a menu's or combo's, has the popup's id)
+        let an = ref self.accessItem(hashStr(id, "#popup"), role, shown(title), rect);
         ref self.accessOpen(an);
         ref self.popupBegun.push(PopupFrame { level: level, id: id, wi: wi, tooltip: tooltip, hidden: hidden, pad: pad });
     }
@@ -636,6 +637,7 @@ impl State {
     // way to it (inside the triangle from where it was to the submenu's
     // near edge).
     fn menuHover(ref self, u32 id, bool isMenu, Rect row) : bool {
+        if self.curPopup() < 0 { return false; }
         let cl = self.popupLevel();
         let childOpen = self.popups.len() > cl && self.popups[cl].kind == PopupKind.Menu;
         let mine = childOpen && self.popups[cl].id == id;

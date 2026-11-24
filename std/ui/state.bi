@@ -175,6 +175,10 @@ struct State {
     // frame before: behave reports it as a click
     u32 navPress = 0;
     u32 navPressNext = 0;
+    // double clicks: the left button went down twice within 0.3 s, a few pixels apart
+    bool doubleClicked = false;
+    f64 lastPressTime = -10.0;
+    vec2 lastPressPos = vec2(-100.0, -100.0);
 
     // popups, menus and tooltips (popup.bi): open, bottom to top; the
     // ones begun this frame; the bottom one a click closed this frame
@@ -341,6 +345,13 @@ impl State {
         self.dt = dt;
         self.time += f64(dt);
         if self.mouse != self.prevMouse { self.mouseMoved = self.time; }
+        self.doubleClicked = false;
+        if self.pressed[0] {
+            let near = (self.mouse - self.lastPressPos).length <= 6.0 * self.scale;
+            self.doubleClicked = self.time - self.lastPressTime <= 0.3 + 0.0001 && near;
+            self.lastPressTime = self.doubleClicked ? -10.0 : self.time;
+            self.lastPressPos = self.mouse;
+        }
         self.width = width;
         self.height = height;
         let screen = Rect.new(0.0, 0.0, f32(width), f32(height));
