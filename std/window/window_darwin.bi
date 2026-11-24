@@ -16,11 +16,12 @@ struct Sys {
     *u8 content;
     *u8 delegate;
     *u8 runLoopMode;
+    bool cursorHidden;   // cursor_darwin.bi
 }
 
 fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
-    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n }
+    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false }
 }
 
 // the associated-object key: any stable address
@@ -176,6 +177,7 @@ fn sysPump(*State s) unsafe {
                 let r = contentRect(s);
                 let k = scale(s);
                 push(s, Event.MouseMove(f32(loc.x * k), f32((r.h - loc.y) * k)));
+                macCursorMoved(s);
             }
         }
         if forward { objc.msg1(app, objc.sel("sendEvent:"), e); }
@@ -195,6 +197,7 @@ fn sysNative(*State s) : Native unsafe {
 }
 
 fn sysClose(*State s) unsafe {
+    if s[0].sys.cursorHidden { objc.call(objc.cls("NSCursor"), "unhide"); }
     let w = s[0].sys.win;
     objc.msg1(w, objc.sel("setDelegate:"), mem.null<u8>());
     objc.setTag(s[0].sys.delegate, stateKey(), mem.null<u8>());

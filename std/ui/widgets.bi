@@ -17,6 +17,25 @@ fn fmtFixed(f32 v, int decimals) : str {
 
 priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 }
 
+// singleLine is pasted text as a text field takes it: line breaks and tabs
+// become spaces ("\r\n" one), other control characters go.
+priv fn singleLine(view str s) : str {
+    var b = StrBuf.new();
+    var i = 0;
+    while i < s.len() {
+        let (cp, n) = utf8Decode(s, i);
+        if cp == 13 && i + 1 < s.len() && s.byteAt(i + 1) == 10 {
+            // CR LF: one space, for the LF
+        } else if cp == 10 || cp == 13 || cp == 9 {
+            ref b.writeChar(' ');
+        } else if cp >= 32 && cp != 127 {
+            utf8Write(ref b, cp);
+        }
+        i += n;
+    }
+    ref b.take()
+}
+
 impl State {
     // ---------------------------------------------------------------- text
 
@@ -173,6 +192,7 @@ impl State {
         let f = Rect.new(r.x, r.y, fw, r.h);
         let i = ref self.behave(id, f);
         var changed = false;
+        if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
 
         if self.tabPending && self.focus == 0 {
             // Tab from the field before: take focus with everything selected
@@ -317,8 +337,10 @@ impl State {
                     let ins = ref b.take();
                     if !ins.isEmpty() { ref self.replaceSelection(ins); }
                 },
-                Key(key, shift, ctrl) => {
+                Key(key, shift, ctrl, cmd) => {
                     let s = self.edit.text;
+                    // the clipboard and select-all: Ctrl, or Command on macOS
+                    let short = ctrl || cmd;
                     let c = self.edit.caret;
                     let sel = self.hasSelection();
                     let lo = min(c, self.edit.anchor);
@@ -346,9 +368,23 @@ impl State {
                             }
                         },
                         A => {
-                            if ctrl {
+                            if short {
                                 self.edit.anchor = 0;
                                 self.edit.caret = s.len();
+                            }
+                        },
+                        C => if short && sel { ref self.setClipboard(s.sub(lo, hi)); },
+                        X => {
+                            if short && sel {
+                                ref self.setClipboard(s.sub(lo, hi));
+                                ref self.replaceSelection("");
+                            }
+                        },
+                        V => {
+                            if short {
+                                let pasted = ref self.clipboardText();
+                                let ins = singleLine(pasted);
+                                if !ins.isEmpty() || sel { ref self.replaceSelection(ins); }
                             }
                         },
                         Enter => { return 1; },

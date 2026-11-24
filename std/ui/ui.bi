@@ -3,6 +3,7 @@
 // happened to it in the same call, and no widget objects persist.
 //
 //     let gui = ui.new();
+//     gui.bindWindow(w);                                   // the system clipboard for text fields
 //     var volume = 50;
 //     var name = "ryan";
 //     while running {
@@ -15,6 +16,7 @@
 //             gui.endWindow();
 //         }
 //         let frame = gui.endFrame();                      // vertices, indices, draw commands
+//         w.setCursor(gui.cursor());                       // the pointer shape items asked for
 //         gui.render(frame, ref img);                      // on the CPU, or draw it on the GPU
 //     }
 //
@@ -94,6 +96,25 @@ impl Ui {
 
     // typeText enters text, as a window's Text events do.
     fn typeText(view self, str text) { ref self.s.typeText(text); }
+
+    // cursor is the pointer shape the last frame asked for: IBeam over a
+    // text field, a resize arrow over a window's grip, else Arrow. Pass it
+    // on after each frame: w.setCursor(gui.cursor()).
+    fn cursor(view self) : window.Cursor { self.s.cursorShown }
+
+    // setCursor asks for a pointer shape this frame, as an item of your own
+    // does while hovered (see reserve and interact); the last call wins.
+    fn setCursor(view self, window.Cursor c) { ref self.s.setCursorWant(c); }
+
+    // bindWindow connects the context to the window it draws in: text
+    // fields then cut, copy and paste (Ctrl+X, Ctrl+C, Ctrl+V; Command on
+    // macOS) through the system clipboard. Without one they use a
+    // clipboard of the context's own.
+    fn bindWindow(view self, window.Window w) { ref self.s.bindWindow(w); }
+
+    // setClipboard and clipboard are the clipboard text fields use.
+    fn setClipboard(view self, str text) { ref self.s.setClipboard(text); }
+    fn clipboard(view self) : str { ref self.s.clipboardText() }
 
     // ---------------------------------------------------------------- windows and regions
 

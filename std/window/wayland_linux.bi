@@ -132,6 +132,9 @@ struct Wl {
     *u8 cursorSurface;
     int cursorHotX;
     int cursorHotY;
+    CursorThemeGet cursorGet;
+    CursorImageBuffer cursorBuffer;
+    u32 pointerSerial;     // the last wl_pointer.enter's, for set_cursor
 
     // keyboard
     *u8 xkbLib;
@@ -168,6 +171,8 @@ struct Wl {
     DecorWindowState windowState;
     WlVoidFn frameUnref;
     WlVoidFn decorUnref;
+
+    WlClip clip;           // clipboard_wayland_linux.bi
 }
 
 const WL_MARSHAL_FLAG_DESTROY = 1;
@@ -267,6 +272,7 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     wlLoadXkb(w);
     wlLoadCursor(w);
+    wlClipDevice(s);
 
     let m = w[0].marshal;
     w[0].surface = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
@@ -431,8 +437,9 @@ fn wlLoadXkb(*Wl w) unsafe {
     w[0].xkbContext = ctx;
 }
 
-// wlLoadCursor loads the default cursor theme's arrow, shown while the
-// pointer is over the window.
+// wlLoadCursor loads the default cursor theme and its arrow, shown while
+// the pointer is over the window (w.setCursor picks others:
+// cursor_wayland_linux.bi).
 fn wlLoadCursor(*Wl w) unsafe {
     if mem.isNull(w[0].shm) { return; }
     let maybe = dl.open("libwayland-cursor.so.0");
@@ -447,27 +454,16 @@ fn wlLoadCursor(*Wl w) unsafe {
     if size <= 0 || size > 256 { size = 24; }
     let theme = themeLoad(mem.null<u8>(), i32.wrap(size), w[0].shm);
     if mem.isNull(theme) { return; }
-    var cursor = themeGet(theme, "default".cstr());
-    if mem.isNull(cursor) { cursor = themeGet(theme, "left_ptr".cstr()); }
-    if mem.isNull(cursor) { return; }
-    // struct wl_cursor { unsigned image_count; wl_cursor_image **images; char *name; }
-    if mem.cast<u32>(cursor)[0] == 0 { return; }
-    let image = mem.cast<*u8>(mem.cast<*u8>(cursor)[1])[0];
-    let buffer = imageBuffer(image);
-    if mem.isNull(buffer) { return; }
-    // struct wl_cursor_image { width, height, hotspot_x, hotspot_y, delay }
-    let im = mem.cast<u32>(image);
-    let m = w[0].marshal;
-    let cs = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
-    let v = wlV(w, cs);
-    m(cs, 1, wlNone(), v, 0, buffer, i32(0), i32(0));                             // attach
-    m(cs, 2, wlNone(), v, 0, i32(0), i32(0), i32.wrap(int(im[0])), i32.wrap(int(im[1])));   // damage
-    m(cs, 6, wlNone(), v, 0);                                                       // commit
     w[0].cursorLib = lib.handle;
     w[0].cursorTheme = theme;
+    w[0].cursorGet = themeGet;
+    w[0].cursorBuffer = imageBuffer;
+    let cs = w[0].marshal(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
     w[0].cursorSurface = cs;
-    w[0].cursorHotX = int(im[2]);
-    w[0].cursorHotY = int(im[3]);
+    if !wlCursorAttach(w, Cursor.Arrow) {
+        wlDestroy(w, cs);
+        w[0].cursorSurface = mem.null<u8>();
+    }
 }
 
 // wlShowBuffer attaches a black shared-memory buffer of the window's size
@@ -543,6 +539,7 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
         },
         "zxdg_decoration_manager_v1" => { w[0].decoManager = bind(p[0].decoManager, 1); },
         "zwp_text_input_manager_v3" => { w[0].textInputManager = bind(p[0].textInputManager, 1); },
+        "wl_data_device_manager" => wlClipBind(s, registry, name, version),
         _ => {},
     }
 }
@@ -627,11 +624,9 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
     let w = wlOf(s);
     w[0].pointerIn = surface == w[0].surface;
     if !w[0].pointerIn { return; }
-    if !mem.isNull(w[0].cursorSurface) {
-        // set_cursor(serial, surface, hotspot)
-        w[0].marshal(p, 0, wlNone(), wlV(w, p), 0, serial, w[0].cursorSurface,
-            i32.wrap(w[0].cursorHotX), i32.wrap(w[0].cursorHotY));
-    }
+    w[0].pointerSerial = serial;
+    wlClipSerial(s, serial);
+    wlCursorShow(s);
     push(s, Event.MouseMove(wlFixed(x), wlFixed(y)));
 }
 
@@ -648,6 +643,7 @@ export c fn bicWlPointerMotion(*u8 data, *u8 p, u32 time, i32 x, i32 y) unsafe {
 export c fn bicWlPointerButton(*u8 data, *u8 p, u32 serial, u32 time, u32 button, u32 state) unsafe {
     let s = wlState(data);
     if !wlOf(s)[0].pointerIn { return; }
+    wlClipSerial(s, serial);
     // linux/input-event-codes.h: BTN_LEFT, BTN_RIGHT, BTN_MIDDLE
     let b = match int(button) {
         272 => MouseButton.Left,
@@ -718,7 +714,9 @@ export c fn bicWlKeymap(*u8 data, *u8 kb, u32 format, i32 fd, u32 size) unsafe {
     w[0].xkbState = state;
 }
 
-export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) {}
+export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) unsafe {
+    wlClipSerial(wlState(data), serial);
+}
 
 export c fn bicWlKeyboardLeave(*u8 data, *u8 kb, u32 serial, *u8 surface) unsafe {
     wlOf(wlState(data))[0].repeatCode = -1;
@@ -728,6 +726,7 @@ export c fn bicWlKey(*u8 data, *u8 kb, u32 serial, u32 time, u32 key, u32 state)
     let s = wlState(data);
     let w = wlOf(s);
     let code = int(key);
+    wlClipSerial(s, serial);
     if state == 0 {
         pushKey(s, code, false);
         if w[0].repeatCode == code { w[0].repeatCode = -1; }
@@ -915,6 +914,7 @@ fn wlNative(*State s) : Native unsafe {
 fn wlClose(*State s) unsafe {
     let w = wlOf(s);
     if mem.isNull(w[0].display) { return; }
+    wlClipClose(s);
     wlDestroy(w, w[0].textInput);
     if !mem.isNull(w[0].frame) {
         w[0].frameUnref(w[0].frame);

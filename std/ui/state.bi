@@ -5,7 +5,7 @@
 // InEvent is a key or typed text, kept in arrival order so that a text
 // field applies "type, backspace, type" as typed within one frame.
 enum InEvent {
-    Key(window.Key key, bool shift, bool ctrl),
+    Key(window.Key key, bool shift, bool ctrl, bool cmd),
     Text(str text),
 }
 
@@ -97,7 +97,13 @@ struct State {
     f32 wheel = 0.0;
     bool shift = false;
     bool ctrl = false;
+    bool cmd = false;            // Super (Command on macOS) is down
     List<InEvent> events;
+
+    // the platform: the window bindWindow gave, whose clipboard text
+    // fields use, else a clipboard of the context's own
+    window.Window? win = null;
+    str clip = "";
 
     // items
     List<u32> ids;
@@ -114,6 +120,8 @@ struct State {
     u32 lastId = 0;
     bool lastHovered = false;
     f32 nextWidth = 0.0;         // nextItemWidth's, for the next slider or text field
+    window.Cursor cursorWant = window.Cursor.Arrow;   // the pointer shape items ask for this frame
+    window.Cursor cursorShown = window.Cursor.Arrow;  // the last frame's, for cursor()
 
     // layers
     List<Win> windows;
@@ -170,9 +178,11 @@ impl State {
             RightShift => { self.shift = true; },
             LeftControl => { self.ctrl = true; },
             RightControl => { self.ctrl = true; },
+            LeftSuper => { self.cmd = true; },
+            RightSuper => { self.cmd = true; },
             _ => {},
         }
-        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl));
+        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl, self.cmd));
     }
 
     fn keyUp(ref self, window.Key k) {
@@ -181,11 +191,30 @@ impl State {
             RightShift => { self.shift = false; },
             LeftControl => { self.ctrl = false; },
             RightControl => { self.ctrl = false; },
+            LeftSuper => { self.cmd = false; },
+            RightSuper => { self.cmd = false; },
             _ => {},
         }
     }
 
     fn typeText(ref self, str t) { ref self.events.push(InEvent.Text(t)); }
+
+    fn setCursorWant(ref self, window.Cursor c) { self.cursorWant = c; }
+
+    fn bindWindow(ref self, window.Window w) { self.win = w; }
+
+    // setClipboard and clipboardText go through the bound window, if any.
+    fn setClipboard(ref self, str t) {
+        self.clip = t;
+        let w = self.win;
+        if w != null { w.setClipboard(t); }
+    }
+
+    fn clipboardText(ref self) : str {
+        let w = self.win;
+        if w != null { return w.clipboard() ?? ""; }
+        self.clip
+    }
 
     fn feed(ref self, window.Event e) {
         match e {
@@ -204,6 +233,7 @@ impl State {
                 if !f {
                     self.shift = false;
                     self.ctrl = false;
+                    self.cmd = false;
                 }
             },
             Close => {},
@@ -255,6 +285,7 @@ impl State {
             }
         }
         self.hot = 0;
+        self.cursorWant = window.Cursor.Arrow;
         self.activeSeen = false;
         self.focusSeen = false;
         self.focusClaimed = false;
@@ -278,6 +309,7 @@ impl State {
         if self.active != 0 && !self.activeSeen { self.active = 0; }
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
+        self.cursorShown = self.cursorWant;
         var d = DrawData.new(self.width, self.height);
         d.atlasWidth = self.face.atlas.width;
         d.atlasHeight = self.face.atlas.height;
@@ -670,6 +702,7 @@ impl State {
         let g = (self.lineH() * 0.75).floor();
         let grip = Rect.new(rect.right() - g, rect.bottom() - g, g, g);
         let gi = ref self.behave(self.id("#resize"), grip);
+        if gi.hovered || gi.held { self.cursorWant = window.Cursor.ResizeNWSE; }
         let sc = ref self.scrollbar(self.id("#scroll"), area, contentH, self.windows[wi].scroll, self.hoveredWin == reg.id, g);
         self.windows[wi].scroll = sc;
         if gi.pressed { self.dragOffset = vec2(rect.right(), rect.bottom()) - self.mouse; }
