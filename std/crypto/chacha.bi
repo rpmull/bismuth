@@ -223,11 +223,13 @@ fn chachaWide() : bool unsafe {
     w == 2
 }
 
-// useAvx2 turns ChaCha20's eight-block AVX2 code (and so
-// ChaCha20-Poly1305's) on, where the CPU has AVX2, or off, leaving the
-// four-block SSE2 code: for tests and benchmarks of both. It returns
-// whether the AVX2 code is on.
+// useAvx2 turns std.crypto's AVX2 code on, where the CPU has AVX2, or
+// off: ChaCha20's eight blocks at a time (and so ChaCha20-Poly1305's),
+// leaving the four-block SSE2 code, and Poly1305's four blocks at a time
+// (polyWide), leaving its 64-bit limbs: for tests and benchmarks of both.
+// It returns whether ChaCha20's AVX2 code is on.
 fn useAvx2(bool on) : bool unsafe {
+    usePolyAvx2(on);
     let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.wide"));
     core.atomicStore(cell, if on && CHACHA_EIGHT && u32x8.native() { 2 } else { 1 });
     core.atomicLoad(cell) == 2
@@ -307,10 +309,10 @@ fn useSsse3(bool on) : bool unsafe {
 }
 
 // chachaPoly4Shifts is chachaPoly4 with SSE2's rotates: two word
-// shuffles for 16, two shifts and an or for the rest. It runs the
-// core.simd* intrinsics rather than u32x4's methods and operators, and
-// transposes the words back into blocks itself rather than in a helper:
-// a u32x4 passed by value to an inlined function goes through memory.
+// shuffles for 16, two shifts and an or for the rest. Like chachaPoly8 it
+// runs the core.simd* intrinsics and transposes the words back into
+// blocks itself, rather than through u32x4's methods and a helper, so
+// that its speed does not hang on how well those inline (#537).
 @noinline
 fn chachaPoly4Shifts(*u32 s, u32 ctr, *u8 src, *u8 dst, int groups, *u64 poly, int lag) unsafe {
     let k0 = u32x4.splat(s[0]);

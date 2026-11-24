@@ -89,6 +89,21 @@ fn makeStages(ref rt.Ctx c, ref rt.T t) : Stages? {
         },
     }
     if !copyTree(ref t, "{c.root}/compiler", src) { return null; }
+    // cbuild.bi embeds third_party/openh264/bic_cxxrt.c (core.includeStr)
+    let cxxrt = "{dir}/third_party/openh264";
+    match fs.makeDirAll(cxxrt) {
+        Ok(_) => {},
+        Err(e) => {
+            ref t.fatal("mkdir {cxxrt}: {e}");
+            return null;
+        },
+    }
+    let rtSrc = rt.readBytes("{c.root}/third_party/openh264/bic_cxxrt.c");
+    if rtSrc == null {
+        ref t.fatal("cannot read {c.root}/third_party/openh264/bic_cxxrt.c");
+        return null;
+    }
+    if !rt.writeBytes(ref t, "{cxxrt}/bic_cxxrt.c", rtSrc) { return null; }
     // build.sh's generated sources: the embedded std and the version
     let genstd = "{dir}/{exeName(c, "genstd")}";
     var g = rt.cmd([c.bic, "build", "--no-lint", "-o", genstd, "genstd.bi"]);

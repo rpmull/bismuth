@@ -961,13 +961,14 @@ struct SockBox {
     *SockOptions opts; // a listener's options for the streams it accepts, else null
     int pd;         // the poller's handle on fd (core.ioDesc), 0 until a task needs it
     int gsoOff;     // 1 once the kernel refused a UDP GSO send (Linux)
+    int gro;        // 1 once UdpSocket.setGro turned UDP GRO on (Linux)
 }
 
 fn boxNew(i32 fd, i32 family, bool udp) : *SockBox unsafe {
     let b = mem.alloc<SockBox>(1);
     mem.write(b, 0, SockBox {
         rc: 1, fd: int(fd), use: 0, family: family, udp: udp, rto: 0, wto: 0,
-        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(), pd: 0, gsoOff: 0,
+        rbuf: mem.null<u8>(), rpos: 0, rlen: 0, ssl: mem.null<u8>(), opts: mem.null<SockOptions>(), pd: 0, gsoOff: 0, gro: 0,
     });
     b
 }
@@ -1713,7 +1714,7 @@ impl UdpSocket {
         defer boxLeave(self.b);
         loop {
             let seq = boxSeq(self.b, fd, false);
-            let n = dgRecv(fd, ref b);
+            let n = dgRecv(fd, ref b, self.b);
             if n > 0 {
                 b.n = n;
                 return n;
@@ -1786,6 +1787,22 @@ impl UdpSocket {
         }
     }
 
+    // setGro asks the system to hand recvBatch datagrams of one flow
+    // coalesced (UDP GRO, Linux 5.0 and later): one buffer of up to 64 KiB
+    // per run of same-sized datagrams from one sender, which recvBatch
+    // splits back into its datagrams, so a bulk receiver makes far fewer
+    // trips through the kernel. It returns whether GRO is on; elsewhere it
+    // is always false and nothing changes. With GRO on, receive with
+    // recvBatch only: recvFrom would get a run as one datagram.
+    fn setGro(view self, bool on) : bool unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return false; }
+        defer boxLeave(self.b);
+        let ok = udpSetGro(fd, on);
+        core.atomicStore(mem.addr(self.b[0].gro), ok && on ? 1 : 0);
+        ok && on
+    }
+
     // rawFd is the socket's descriptor (-1 once closed), for code that
     // drives it with net's own calls (std.net.quic reads into one buffer).
     // Such code holds it with acquireFd while other tasks may close it.
@@ -1853,6 +1870,15 @@ struct Datagrams {
     priv int cap;       // slots
     priv int slotSize;  // bytes a slot holds
     priv int n;         // datagrams held
+    // UDP GRO (UdpSocket.setGro): groCap buffers of GRO_SIZE bytes that
+    // recvmmsg fills with coalesced runs, groN of them received; the
+    // datagrams of runs from groAt (at byte groOff of it) on are still to
+    // be handed out, by the next recvBatch when this one had no room
+    priv *u8 gro;
+    priv int groCap;
+    priv int groN;
+    priv int groAt;
+    priv int groOff;
 
     // new makes room for count datagrams of up to size bytes each (2048
     // by default: an Ethernet-sized packet and then some; a larger
@@ -1862,7 +1888,7 @@ struct Datagrams {
         if size < 1 { panic("Datagrams.new: size {size} is less than 1"); }
         let sz = (size + 15) & -16;
         let total = count * (sz + DG_NAME + 8 + 8 + DG_HDR + DG_IOV + DG_CTL);
-        Datagrams { base: mem.allocZeroed<u8>(total), cap: count, slotSize: size, n: 0 }
+        Datagrams { base: mem.allocZeroed<u8>(total), cap: count, slotSize: size, n: 0, gro: mem.null<u8>(), groCap: 0, groN: 0, groAt: 0, groOff: 0 }
     }
 
     // len is the number of datagrams held; capacity the most it holds;
@@ -1937,6 +1963,8 @@ struct Datagrams {
     fn drop(ref self) unsafe {
         if !mem.isNull(self.base) { mem.free(self.base); }
         self.base = mem.null<u8>();
+        if !mem.isNull(self.gro) { mem.free(self.gro); }
+        self.gro = mem.null<u8>();
     }
 }
 

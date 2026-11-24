@@ -333,7 +333,7 @@ fn cases() : Cases {
     }
     // packed 32-bit integers (I32X4)
     let List<int> ints = [insts.PADDD, insts.PSUBD, insts.PAND, insts.POR, insts.PXOR, insts.PUNPCKLDQ, insts.PUNPCKHDQ, insts.PUNPCKLQDQ,
-        insts.PUNPCKHQDQ, insts.PSLLD, insts.PSRLD, insts.PSRAD];
+        insts.PUNPCKHQDQ, insts.PSLLD, insts.PSRLD, insts.PSRAD, insts.PADDQ, insts.PSUBQ, insts.PMULUDQ, insts.PSLLQ, insts.PSRLQ];
     for op in ints {
         let sn = insts.sseName(op);
         a = na(); ref a.sse(op, x86.X0, x86.R(x86.X1)); ref cs.add("{sn} xmm0, xmm1", ref a);
@@ -345,10 +345,26 @@ fn cases() : Cases {
         a = na(); ref a.sseImm(op, x86.X0, x86.R(x86.X1), 177); ref cs.add("{sn} xmm0, xmm1, 0xb1", ref a);
         a = na(); ref a.sseImm(op, x86.X11, x86.R(x86.X11), 177); ref cs.add("{sn} xmm11, xmm11, 0xb1", ref a);
     }
-    for op in [insts.PSLLD_I, insts.PSRLD_I, insts.PSRAD_I] {
+    for op in [insts.PSLLD_I, insts.PSRLD_I, insts.PSRAD_I, insts.PSLLQ_I, insts.PSRLQ_I] {
         let sn = insts.sseName(op);
         a = na(); ref a.sseShift(op, x86.X0, 7); ref cs.add("{sn} xmm0, 7", ref a);
         a = na(); ref a.sseShift(op, x86.X12, 31); ref cs.add("{sn} xmm12, 31", ref a);
+    }
+    // AVX2's 64-bit lane ops (u64x4): two sources, and the shifts by an
+    // imm8 or by an XMM register's count
+    for op in [insts.VPADDQ, insts.VPSUBQ, insts.VPMULUDQ, insts.VPSLLQ, insts.VPSRLQ] {
+        let vn = insts.vexName(op);
+        let last = if op == insts.VPSLLQ || op == insts.VPSRLQ { "xmm" } else { "ymm" };
+        a = na(); ref a.vex(op, 32, x86.X0, x86.X1, x86.R(x86.X2), 0); ref cs.add("{vn} ymm0, ymm1, {last}2", ref a);
+        a = na(); ref a.vex(op, 32, x86.X9, x86.X10, x86.R(x86.X15), 0); ref cs.add("{vn} ymm9, ymm10, {last}15", ref a);
+        if last == "ymm" {
+            a = na(); ref a.vex(op, 32, x86.X3, x86.X12, mms(x86.RAX, x86.R9, 8, 32), 0); ref cs.add("{vn} ymm3, ymm12, [rax+r9*8+32]", ref a);
+        }
+    }
+    for op in [insts.VPSLLQ_I, insts.VPSRLQ_I] {
+        let vn = insts.vexName(op);
+        a = na(); ref a.vex(op, 32, x86.X1, 0, x86.R(x86.X11), 26); ref cs.add("{vn} ymm1, ymm11, 26", ref a);
+        a = na(); ref a.vex(op, 32, x86.X12, 0, x86.R(x86.X3), 63); ref cs.add("{vn} ymm12, ymm3, 63", ref a);
     }
     cs
 }

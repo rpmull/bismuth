@@ -341,6 +341,9 @@ std's SIMD types and ChaCha20's vector paths are NEON code;
 | `shuf8` | `tbl` of `idx & 0x8f`: pshufb uses `idx & 15` unless bit 7 is set, tbl gives 0 past 15 |
 | `shrbytes`, `shlbytes` | `ext` with a zero register |
 | `from64`, `to64` | `ldr d` (a load's) or `fmov d, x`; `str d` (a store's) or `fmov x, d` |
+| `add64`, `sub64` (`u64x2`) | `add`, `sub .2d` |
+| `shl64`, `shr64` | `shl`, `ushr .2d #n`; by a register `ushl .2d` as above |
+| `mulu32` (`u64x2.mulLo32`) | `xtn .2s` of each operand, `umull .2d` |
 
 A function with a vector value the selection doesn't cover
 (`arm64_simd.lowerable`) is scalarized instead (`mir/scalarize.bi`), as

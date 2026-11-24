@@ -30,6 +30,10 @@
 //	hadd16, hadd32        addp (phaddw's order: a's pairs, then b's)
 //	shrbytes, shlbytes    ext with a zero register (psrldq, pslldq)
 //	from64, to64          ldr d (a load's), fmov d, x; str d, fmov x, d
+//	add64, sub64          add, sub .2d
+//	shl64, shr64          shl, ushr .2d #n; by a register ushl as above
+//	mulu32                xtn .2s of each, umull .2d (pmuludq's low
+//	                      halves' products)
 //
 // The 32-bit lanes' shifts by a constant are shl, ushr, sshr, by a
 // register ushl/sshl as the 16-bit ones; an arithmetic shift right by 16
@@ -492,16 +496,16 @@ fn rotateOfAbsorbed(view isel.FB fb, view ir.Func f, int v) : bool {
 fn vopOne(int k) : int {
     let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MUL32,
         ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32,
-        ir.VOP_GTU8, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_GTU32, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_HADD16, ir.VOP_HADD32];
+        ir.VOP_GTU8, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_GTU32, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_HADD16, ir.VOP_HADD32, ir.VOP_ADD64, ir.VOP_SUB64];
     let ops = [neon.V_ADD, neon.V_ADD, neon.V_SUB, neon.V_SUB, neon.V_UQADD, neon.V_UQSUB, neon.V_SQADD, neon.V_SQSUB, neon.V_MUL, neon.V_MUL,
         neon.V_UMIN, neon.V_UMAX, neon.V_SMIN, neon.V_SMAX, neon.V_SMIN, neon.V_SMAX, neon.V_UMIN, neon.V_UMAX, neon.V_CMEQ, neon.V_CMEQ, neon.V_CMEQ,
-        neon.V_CMHI, neon.V_CMGT, neon.V_CMGT, neon.V_CMHI, neon.V_ZIP1, neon.V_ZIP2, neon.V_ZIP1, neon.V_ZIP2, neon.V_ADDP, neon.V_ADDP];
+        neon.V_CMHI, neon.V_CMGT, neon.V_CMGT, neon.V_CMHI, neon.V_ZIP1, neon.V_ZIP2, neon.V_ZIP1, neon.V_ZIP2, neon.V_ADDP, neon.V_ADDP, neon.V_ADD, neon.V_SUB];
     let b = neon.ARR_16B;
     let h = neon.ARR_8H;
     let s = neon.ARR_4S;
     let arrs = [b, h, b, h, b, b, h, h, h, s,
         b, b, h, h, s, s, s, s, b, h, s,
-        b, h, s, s, b, b, h, h, h, s];
+        b, h, s, s, b, b, h, h, h, s, neon.ARR_2D, neon.ARR_2D];
     for i, x in ks {
         if x == k { return ops[i] * 8 + arrs[i]; }
     }
@@ -532,8 +536,8 @@ fn vop(ref isel.FB fb, view ir.Func f, int v) {
     }
     if ir.vopShift(k) {
         let d = isel.def(ref fb, f, v);
-        let kind = if k == ir.VOP_SHL16 { ir.OP_SHL } else if k == ir.VOP_SHR16 { ir.OP_LSHR } else { ir.OP_ASHR };
-        shiftBy(ref fb, f, d, a, f.vArgs[v][1], kind, neon.ARR_8H);
+        let kind = if k == ir.VOP_SHL16 || k == ir.VOP_SHL64 { ir.OP_SHL } else if k == ir.VOP_SHR16 || k == ir.VOP_SHR64 { ir.OP_LSHR } else { ir.OP_ASHR };
+        shiftBy(ref fb, f, d, a, f.vArgs[v][1], kind, if k == ir.VOP_SHL64 || k == ir.VOP_SHR64 { neon.ARR_2D } else { neon.ARR_8H });
         return;
     }
     if ir.vopByteShift(k) {
@@ -573,6 +577,17 @@ fn vop(ref isel.FB fb, view ir.Func f, int v) {
     if one >= 0 {
         let d = isel.def(ref fb, f, v);
         v3(ref fb, one / 8, one % 8, d, a, b);
+        return;
+    }
+    if k == ir.VOP_MULU32 {
+        // each 64-bit lane's low 32 bits narrowed (xtn), then multiplied
+        // out to 64 bits (umull)
+        let na = wide(ref fb);
+        vi(ref fb, neon.V_XTN, neon.ARR_2S, na, a, -1, 0);
+        let nb = wide(ref fb);
+        vi(ref fb, neon.V_XTN, neon.ARR_2S, nb, b, -1, 0);
+        let d = isel.def(ref fb, f, v);
+        v3(ref fb, neon.V_UMULL, neon.ARR_2S, d, na, nb);
         return;
     }
     if k == ir.VOP_MULHIS16 || k == ir.VOP_MADD16 {
