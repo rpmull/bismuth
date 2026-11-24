@@ -23,7 +23,11 @@
 // - The pointer: a cursor from libwayland-cursor's default theme when that
 //   library is there; scrolling in wheel notches (axis_discrete), or in
 //   10-pixel steps for touchpads.
-// - Sizes are surface pixels at buffer scale 1 (no HiDPI scaling yet).
+// - Scale: the window draws at the compositor's preferred buffer scale
+//   (wl_surface.preferred_buffer_scale, else the largest scale of the
+//   outputs the surface is on), so sizes and positions are framebuffer
+//   pixels, the surface's logical size times the scale. Integer scales
+//   only (no wp_fractional_scale_v1 yet).
 
 import std.interop.dl;
 import std.os;
@@ -111,7 +115,12 @@ struct Wl {
     *u8 decoration;
     *u8 textInput;
     *u8 buffer;
+    [8]WlOut outs;         // the outputs (wl_output globals), in no order
 
+    int logW;              // the surface's size in logical pixels
+    int logH;
+    int bufScale;          // the buffer scale the window draws at
+    int preferredScale;    // wl_surface.preferred_buffer_scale's (0: none came)
     int pendingW;          // from the last xdg_toplevel.configure (0: ours to pick)
     int pendingH;
     bool pendingActive;
@@ -182,6 +191,15 @@ struct Wl {
 }
 
 const WL_MARSHAL_FLAG_DESTROY = 1;
+const WL_OUTPUTS = 8;
+
+// WlOut is an output (a monitor) the compositor announced.
+struct WlOut {
+    *u8 proxy;             // the bound wl_output (null: a free slot)
+    u32 global;            // its registry name
+    int scale;
+    bool entered;          // the window's surface is on it
+}
 
 fn wlOf(*State s) : *Wl unsafe { s[0].sys.wl }
 fn wlState(*u8 data) : *State unsafe { mem.cast<State>(data) }
@@ -223,6 +241,10 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     w[0].repeatCode = -1;
     w[0].repeatRate = 25;
     w[0].repeatDelay = 600;
+    w[0].logW = o.width;
+    w[0].logH = o.height;
+    w[0].bufScale = 1;
+    s[0].focused = false;
     let maybe = dl.open("libwayland-client.so.0");
     if maybe == null { return WindowError.NoDisplay("libwayland-client.so.0 is not installed"); }
     let lib = maybe;
@@ -282,6 +304,12 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
 
     let m = w[0].marshal;
     w[0].surface = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
+    let sl = core.static<[4]*u8>("window.wl.surface");
+    sl[0][0] = core.fnAddr(bicWlSurfaceEnter);
+    sl[0][1] = core.fnAddr(bicWlSurfaceLeave);
+    sl[0][2] = core.fnAddr(bicWlSurfacePreferredScale);
+    sl[0][3] = core.fnAddr(bicWlSurfacePreferredTransform);
+    w[0].addListener(w[0].surface, mem.cast<u8>(sl), mem.cast<u8>(s));
     let appId = wlAppId();
     if mem.isNull(w[0].decoManager) && (os.env("BISMUTH_LIBDECOR") ?? "") != "0" && wlLibdecor(s, o, appId) {
         // libdecor made the xdg_surface and toplevel, and configures them
@@ -503,19 +531,22 @@ fn wlShowBuffer(*State s) unsafe {
     w[0].buffer = buffer;
 }
 
-// wlApply takes a configured size and activation state: Resize and Focus
-// events, and a new buffer when the window still draws its own.
+// wlApply takes a configured size (logical pixels) and activation state:
+// Resize and Focus events, and a new buffer when the window still draws
+// its own.
 fn wlApply(*State s, int width, int height, bool active) unsafe {
     let w = wlOf(s);
-    let nw = width > 0 ? width : s[0].width;
-    let nh = height > 0 ? height : s[0].height;
+    if width > 0 { w[0].logW = width; }
+    if height > 0 { w[0].logH = height; }
+    let nw = w[0].logW * w[0].bufScale;
+    let nh = w[0].logH * w[0].bufScale;
     let first = !w[0].configured;
     w[0].configured = true;
     let changed = nw != s[0].width || nh != s[0].height;
     pushResize(s, nw, nh);
     if active != w[0].focused {
         w[0].focused = active;
-        push(s, Event.Focus(active));
+        pushFocus(s, active);
     }
     if !w[0].handedOff && (first || changed) { wlShowBuffer(s); }
 }
@@ -529,7 +560,12 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
     let n = core.strFromBytes(iface, core.strlen(iface));
     let bind = (*WlInterface it, u32 v) => wlBind(w, registry, name, it, v);
     match n {
-        "wl_compositor" => { w[0].compositor = bind(w[0].ifCompositor, version < 4 ? version : 4); },
+        "wl_compositor" => {
+            // version 6 has preferred_buffer_scale, if this libwayland knows it
+            let most = min(6, int(w[0].ifCompositor[0].version));
+            w[0].compositor = bind(w[0].ifCompositor, u32(min(int(version), most)));
+        },
+        "wl_output" => wlOutputBind(s, registry, name, version),
         "wl_shm" => { w[0].shm = bind(w[0].ifShm, 1); },
         "xdg_wm_base" => {
             w[0].wmBase = bind(p[0].wmBase, version < 5 ? version : 5);
@@ -556,7 +592,115 @@ fn wlBind(*Wl w, *u8 registry, u32 name, *WlInterface it, u32 v) : *u8 unsafe {
     w[0].marshal(registry, 0, it, v, 0, name, it[0].name, v, mem.null<u8>())
 }
 
-export c fn bicWlGlobalRemove(*u8 data, *u8 registry, u32 name) {}
+export c fn bicWlGlobalRemove(*u8 data, *u8 registry, u32 name) unsafe {
+    let s = wlState(data);
+    let w = wlOf(s);
+    for i in 0..WL_OUTPUTS {
+        let o = w[0].outs[i];
+        if mem.isNull(o.proxy) || o.global != name { continue; }
+        if wlV(w, o.proxy) >= 3 {
+            w[0].marshal(o.proxy, 0, wlNone(), wlV(w, o.proxy), u32(WL_MARSHAL_FLAG_DESTROY));    // release
+        } else {
+            w[0].proxyDestroy(o.proxy);
+        }
+        w[0].outs[i] = WlOut { proxy: mem.null<u8>(), global: 0, scale: 1, entered: false };
+        wlRescale(s);
+    }
+}
+
+// ---------------------------------------------------------------- outputs and the scale
+
+fn wlOutputBind(*State s, *u8 registry, u32 name, u32 version) unsafe {
+    let w = wlOf(s);
+    var slot = -1;
+    for i in 0..WL_OUTPUTS {
+        if slot < 0 && mem.isNull(w[0].outs[i].proxy) { slot = i; }
+    }
+    if slot < 0 { return; }
+    let ifOutput = w[0].proto[0].output;
+    let most = min(4, int(ifOutput[0].version));
+    let proxy = wlBind(w, registry, name, ifOutput, u32(min(int(version), most)));
+    w[0].outs[slot] = WlOut { proxy: proxy, global: name, scale: 1, entered: false };
+    let l = core.static<[6]*u8>("window.wl.output");
+    l[0][0] = core.fnAddr(bicWlOutputGeometry);
+    l[0][1] = core.fnAddr(bicWlOutputMode);
+    l[0][2] = core.fnAddr(bicWlOutputDone);
+    l[0][3] = core.fnAddr(bicWlOutputScale);
+    l[0][4] = core.fnAddr(bicWlOutputName);
+    l[0][5] = core.fnAddr(bicWlOutputDescription);
+    w[0].addListener(proxy, mem.cast<u8>(l), mem.cast<u8>(s));
+}
+
+// wlOut finds an output's slot by its proxy (-1: not one of ours).
+fn wlOut(*Wl w, *u8 proxy) : int unsafe {
+    for i in 0..WL_OUTPUTS {
+        if !mem.isNull(proxy) && w[0].outs[i].proxy == proxy { return i; }
+    }
+    -1
+}
+
+export c fn bicWlOutputGeometry(*u8 data, *u8 out, i32 x, i32 y, i32 pw, i32 ph, i32 subpixel, *u8 make, *u8 model, i32 transform) {}
+export c fn bicWlOutputMode(*u8 data, *u8 out, u32 flags, i32 width, i32 height, i32 refresh) {}
+export c fn bicWlOutputDone(*u8 data, *u8 out) unsafe { wlRescale(wlState(data)); }
+export c fn bicWlOutputName(*u8 data, *u8 out, *u8 name) {}
+export c fn bicWlOutputDescription(*u8 data, *u8 out, *u8 text) {}
+
+export c fn bicWlOutputScale(*u8 data, *u8 out, i32 factor) unsafe {
+    let w = wlOf(wlState(data));
+    let i = wlOut(w, out);
+    if i >= 0 { w[0].outs[i].scale = max(int(factor), 1); }
+}
+
+export c fn bicWlSurfaceEnter(*u8 data, *u8 surface, *u8 out) unsafe {
+    let s = wlState(data);
+    let w = wlOf(s);
+    let i = wlOut(w, out);
+    if i < 0 { return; }
+    w[0].outs[i].entered = true;
+    wlRescale(s);
+}
+
+export c fn bicWlSurfaceLeave(*u8 data, *u8 surface, *u8 out) unsafe {
+    let s = wlState(data);
+    let w = wlOf(s);
+    let i = wlOut(w, out);
+    if i < 0 { return; }
+    w[0].outs[i].entered = false;
+    wlRescale(s);
+}
+
+export c fn bicWlSurfacePreferredScale(*u8 data, *u8 surface, i32 factor) unsafe {
+    let s = wlState(data);
+    wlOf(s)[0].preferredScale = max(int(factor), 1);
+    wlRescale(s);
+}
+
+export c fn bicWlSurfacePreferredTransform(*u8 data, *u8 surface, u32 transform) {}
+
+// wlRescale draws at the scale the compositor prefers, else the largest
+// of the outputs the window is on: the surface's buffer scale, a Scale
+// event, and a Resize (the logical size stays, the framebuffer grows).
+fn wlRescale(*State s) unsafe {
+    let w = wlOf(s);
+    var n = w[0].preferredScale;
+    if n <= 0 {
+        n = 1;
+        for i in 0..WL_OUTPUTS {
+            let o = w[0].outs[i];
+            if !mem.isNull(o.proxy) && o.entered && o.scale > n { n = o.scale; }
+        }
+    }
+    if n == w[0].bufScale || mem.isNull(w[0].surface) || wlV(w, w[0].surface) < 3 { return; }
+    w[0].bufScale = n;
+    w[0].marshal(w[0].surface, 8, wlNone(), wlV(w, w[0].surface), 0, i32.wrap(n));     // set_buffer_scale
+    if !w[0].configured {
+        s[0].scale = f32(n);     // the scale it opens with
+        return;
+    }
+    pushScale(s, f32(n));
+    pushResize(s, w[0].logW * n, w[0].logH * n);
+    if !w[0].handedOff { wlShowBuffer(s); }
+}
 
 export c fn bicWlPing(*u8 data, *u8 wm, u32 serial) unsafe {
     let w = wlOf(wlState(data));
@@ -634,7 +778,14 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
     w[0].pointerSerial = serial;
     wlClipSerial(s, serial);
     wlCursorShow(s);
-    push(s, Event.MouseMove(wlFixed(x), wlFixed(y)));
+    wlPointerAt(s, x, y);
+}
+
+// wlPointerAt reports the pointer at a surface position, in framebuffer
+// pixels.
+fn wlPointerAt(*State s, i32 x, i32 y) unsafe {
+    let k = f32(wlOf(s)[0].bufScale);
+    push(s, Event.MouseMove(wlFixed(x) * k, wlFixed(y) * k));
 }
 
 export c fn bicWlPointerLeave(*u8 data, *u8 p, u32 serial, *u8 surface) unsafe {
@@ -644,7 +795,7 @@ export c fn bicWlPointerLeave(*u8 data, *u8 p, u32 serial, *u8 surface) unsafe {
 
 export c fn bicWlPointerMotion(*u8 data, *u8 p, u32 time, i32 x, i32 y) unsafe {
     let s = wlState(data);
-    if wlOf(s)[0].pointerIn { push(s, Event.MouseMove(wlFixed(x), wlFixed(y))); }
+    if wlOf(s)[0].pointerIn { wlPointerAt(s, x, y); }
 }
 
 export c fn bicWlPointerButton(*u8 data, *u8 p, u32 serial, u32 time, u32 button, u32 state) unsafe {
@@ -888,9 +1039,10 @@ fn wlTextRectRequest(*State s) unsafe {
     let w = wlOf(s);
     let r = s[0].textRect;
     if r[2] <= 0 && r[3] <= 0 { return; }
-    // set_cursor_rectangle, in surface coordinates
+    // set_cursor_rectangle, in surface (logical) coordinates
+    let k = w[0].bufScale;
     w[0].marshal(w[0].textInput, 6, wlNone(), wlV(w, w[0].textInput), 0,
-        i32.wrap(r[0]), i32.wrap(r[1]), i32.wrap(r[2]), i32.wrap(r[3]));
+        i32.wrap(r[0] / k), i32.wrap(r[1] / k), i32.wrap(max(r[2] / k, 1)), i32.wrap(max(r[3] / k, 1)));
 }
 
 // wlTextRect sends w.setTextInputRect's box to the input method while it
@@ -915,8 +1067,8 @@ export c fn bicWlFrameConfigure(*u8 frame, *u8 config, *u8 data) unsafe {
     var i32 width = 0;
     var i32 height = 0;
     if w[0].contentSize(config, frame, mem.addr(width), mem.addr(height)) == 0 {
-        width = i32.wrap(s[0].width);
-        height = i32.wrap(s[0].height);
+        width = i32.wrap(w[0].logW);
+        height = i32.wrap(w[0].logH);
     }
     var i32 ws = 0;
     var active = w[0].focused;

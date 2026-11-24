@@ -20,7 +20,9 @@
 // x11_linux.bi), window_windows.bi and window_darwin.bi. Sizes are in
 // framebuffer pixels; mouse positions in pixels from the top-left corner of
 // the drawable area. Keys are physical positions (Key.A is the key left of
-// S on any layout), as games want them. Typed text is separate: after
+// S on any layout), as games want them, with the scancode beside them (the
+// evdev code, the same on every OS). w.scale() is the content scale (DPI /
+// 96), a Scale event when it changes. Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
 // method produce, and Preedit events the text an input method (IME) is
 // still composing, to show at the caret, whose place
@@ -77,8 +79,12 @@ enum Key {
 enum Event {
     Close,                              // the user asked to close the window
     Resize(int width, int height),      // new framebuffer size in pixels
-    KeyDown(Key key, bool repeat),
-    KeyUp(Key key),
+    // scancode: the key's physical code, the same number on every OS: the
+    // Linux evdev code (linux/input-event-codes.h), which is the PC set-1
+    // scancode for the main block (0x29 is the key left of 1, Key.Grave),
+    // also for keys Key has no name for (Unknown); 0 when the OS gave none
+    KeyDown(Key key, bool repeat, int scancode),
+    KeyUp(Key key, int scancode),
     MouseMove(f32 x, f32 y),
     MouseDown(MouseButton button),
     MouseUp(MouseButton button),
@@ -92,6 +98,9 @@ enum Event {
     // assistive technology asks node (an AccessTree's) to do action;
     // value is the text for SetValue (see access.bi)
     Access(u64 node, AccessAction action, str value),
+    // the content scale changed (the window moved to a monitor with another
+    // DPI, or the user changed it): see w.scale()
+    Scale(f32 scale),
 }
 
 // Native names the OS objects a renderer draws into. kind is NATIVE_XCB
@@ -125,6 +134,8 @@ struct State {
     [4]int textRect;   // w.setTextInputRect's: x, y, width, height
     bool composing;    // a Preedit with text was the last one sent
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
+    f32 scale;         // the content scale (w.scale)
+    bool focused;      // the last Focus event's
     AccessState access; // w.setAccessTree's tree and the OS adapter: access.bi
     Sys sys;
 }
@@ -147,6 +158,8 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         textRect: [0, 0, 0, 0],
         composing: false,
         keysDown: [0, 0, 0, 0],
+        scale: 1.0,
+        focused: true,
         access: accessZero(),
         sys: sysZero(),
     });
@@ -181,6 +194,21 @@ impl Window {
 
     fn width(view self) : int unsafe { self.p[0].width }
     fn height(view self) : int unsafe { self.p[0].height }
+
+    // scale is the window's content scale: framebuffer pixels per
+    // 1/96-inch logical pixel, by which a game sizes its text and UI (1.0
+    // on a 96-DPI monitor, 2.0 on a Retina or 200% one). From Xft.dpi on X11
+    // (one for the whole desktop), the monitor's DPI on Windows (the window
+    // is per-monitor DPI aware), the backing scale factor on macOS, and the
+    // compositor's preferred buffer scale on Wayland (the buffer scale the
+    // window then draws at, so sizes stay framebuffer pixels: options'
+    // width and height are logical there, as points are on macOS). A Scale
+    // event reports each change.
+    fn scale(view self) : f32 unsafe { self.p[0].scale }
+
+    // isFocused is whether the window has the keyboard focus (the last
+    // Focus event's).
+    fn isFocused(view self) : bool unsafe { self.p[0].focused }
 
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
 
@@ -266,6 +294,17 @@ fn pushPreedit(*State s, str t, int caret) unsafe {
     push(s, Event.Preedit(t, t == "" ? 0 : caret.clampTo(0, t.len())));
 }
 
+fn pushFocus(*State s, bool focused) unsafe {
+    s[0].focused = focused;
+    push(s, Event.Focus(focused));
+}
+
+fn pushScale(*State s, f32 scale) unsafe {
+    if scale <= 0.0 || scale == s[0].scale { return; }
+    s[0].scale = scale;
+    push(s, Event.Scale(scale));
+}
+
 fn pushResize(*State s, int w, int h) unsafe {
     if w == s[0].width && h == s[0].height { return; }
     s[0].width = w;
@@ -274,7 +313,7 @@ fn pushResize(*State s, int w, int h) unsafe {
 }
 
 // pushKey reports a key by its Linux evdev code (the scancode numbering the
-// three OS halves convert to), marking auto-repeats.
+// OS halves convert to, and the events' scancode), marking auto-repeats.
 fn pushKey(*State s, int code, bool down) unsafe {
     let k = keyFromEvdev(code);
     let slot = code >= 0 && code < 256 ? code : 0;
@@ -282,15 +321,16 @@ fn pushKey(*State s, int code, bool down) unsafe {
     let word = s[0].keysDown[slot / 64];
     if down {
         s[0].keysDown[slot / 64] = word | bit;
-        push(s, Event.KeyDown(k, (word & bit) != 0));
+        push(s, Event.KeyDown(k, (word & bit) != 0, max(code, 0)));
     } else {
         s[0].keysDown[slot / 64] = word & ~bit;
-        push(s, Event.KeyUp(k));
+        push(s, Event.KeyUp(k, max(code, 0)));
     }
 }
 
 // keyFromEvdev maps a Linux input event code (linux/input-event-codes.h,
-// which are PC set-1 scancodes for the main block) to a Key.
+// which are PC set-1 scancodes for the main block: the scancode of key
+// events) to a Key.
 fn keyFromEvdev(int c) : Key {
     match c {
         1 => Key.Escape,

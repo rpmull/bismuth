@@ -256,8 +256,8 @@ impl State {
             MouseDown(b) => ref self.mouseButton(buttonIndex(b), true),
             MouseUp(b) => ref self.mouseButton(buttonIndex(b), false),
             Scroll(dx, dy) => { self.wheel += dy; },
-            KeyDown(k, repeat) => ref self.keyDown(k),
-            KeyUp(k) => ref self.keyUp(k),
+            KeyDown(k, repeat, _) => ref self.keyDown(k),
+            KeyUp(k, _) => ref self.keyUp(k),
             Text(t) => ref self.typeText(t),
             Preedit(t, c) => {
                 self.preedit = t;
@@ -275,7 +275,7 @@ impl State {
                 }
             },
             Access(node, action, value) => ref self.feedAccess(node, action, value),
-            Close => {},
+            _ => {},        // Close, Scale and the rest: the program's
         }
     }
 

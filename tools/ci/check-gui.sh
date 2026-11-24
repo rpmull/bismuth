@@ -18,15 +18,17 @@
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
-# back through Windows. Linux: the text, cursor and clipboard tests
-# (tests/gui/text_x11.bi, cursor_x11.bi, clipboard_x11.bi) under Xvfb, the
+# back through Windows. Linux: the text, cursor, scale and clipboard tests
+# (tests/gui/text_x11.bi, cursor_x11.bi, scale_x11.bi, clipboard_x11.bi)
+# under Xvfb, the
 # AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
 # the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
 # when ibus is installed); examples/window
 # on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
-# libdecor; the Wayland window event test (tests/gui/events_wayland.bi) in
+# libdecor, as is tests/gui/scale_wayland.bi under weston --scale=2; the
+# Wayland window event test (tests/gui/events_wayland.bi) in
 # weston's X11 backend nested in Xvfb, which gives it a seat that XTest
 # drives. What a host lacks is skipped (the mesh runners may have no
 # weston); the packaged builds' resources are listed with llvm-readobj when
@@ -375,6 +377,16 @@ case "$(uname -s)" in
       bad "tests/gui/cursor_x11.bi under Xvfb"
       diff tests/gui/cursor_x11.out "$out/cursor.out"
     fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+      echo "skip  tests/gui/scale_x11.bi: needs xvfb-run and libXtst"
+    elif ! "$bic" build --no-lint -o "$out/scale" tests/gui/scale_x11.bi; then
+      bad "tests/gui/scale_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/scale" >"$out/scale.out" 2>&1 && cmp -s "$out/scale.out" tests/gui/scale_x11.out; then
+      ok "tests/gui/scale_x11.bi under Xvfb"
+    else
+      bad "tests/gui/scale_x11.bi under Xvfb"
+      diff tests/gui/scale_x11.out "$out/scale.out"
+    fi
     if ! command -v xvfb-run >/dev/null; then
       echo "skip  tests/gui/clipboard_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/clipboard" tests/gui/clipboard_x11.bi; then
@@ -408,6 +420,19 @@ case "$(uname -s)" in
         frames "examples/window, Vulkan under headless weston, no libdecor" env BISMUTH_LIBDECOR=0 $weston --backend=headless -- "$out/window" --backend vulkan
       else
         echo "skip  examples/window under weston: no Vulkan driver"
+      fi
+      sc=tests/gui/scale_wayland
+      if ! "$bic" build --no-lint -o "$out/scale-wl" "$sc.bi"; then
+        bad "$sc.bi does not build"
+      else
+        for decor in 1 0; do
+          if BISMUTH_LIBDECOR=$decor $weston --backend=headless --scale=2 -- "$out/scale-wl" >"$out/scale-wl.out" 2>/dev/null && cmp -s "$out/scale-wl.out" "$sc.out"; then
+            ok "$sc.bi (weston --scale=2, libdecor $decor)"
+          else
+            bad "$sc.bi (weston --scale=2, libdecor $decor)"
+            diff "$sc.out" "$out/scale-wl.out"
+          fi
+        done
       fi
       ev=tests/gui/events_wayland
       if ! "$bic" build --no-lint -o "$out/events" "$ev.bi"; then
