@@ -1,1 +1,41 @@
-TO BE GENERATED: run `bic run samples/icons.bi > samples/icons.out` and check the printed icons
+clicked Stop; the frame: 1 draw command(s), all from the atlas: true
+atlas 256x128, with colours for the logo: true
+image checksum 5adad93b5c563134
+play at 12 px:
+
+  ..
+  +#+.
+  +###+.
+  +#####.
+  +######+
+  +######+
+  +#####.
+  +###+.
+  +#+.
+  ..
+
+play at 24 px:
+
+
+
+    .++.
+    .###+.
+    +#####.
+    +######+.
+    +########+.
+    +##########..
+    +###########+.
+    +#############+.
+    +##############+
+    +##############+
+    +#############+.
+    +###########+.
+    +##########..
+    +########+.
+    +######+.
+    +#####.
+    .###+.
+    .++.
+
+
+
