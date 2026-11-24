@@ -4,6 +4,7 @@
 
 import util;
 import mir.ir;
+import mir.eval;
 import mir.analysis;
 import mopt.opt;
 import mopt.alias;
@@ -74,11 +75,412 @@ fn callSlot(view opt.Ctx c, ref ir.Func f) : bool {
             changed = true;
         }
     }
+    if intoElement(c, ref f) { changed = true; }
     if changed {
         opt.compact(ref f);
         opt.dce(ref f);
     }
     changed
+}
+
+// ---------------------------------------------------------------- into a list element
+
+// INTO_ELEMENT_PATH bounds the blocks from a call to the copy of its
+// result that intoElement follows.
+const INTO_ELEMENT_PATH = 4;
+
+// INTO_ELEMENT_ROUNDS bounds the calls intoElement retargets in one run.
+const INTO_ELEMENT_ROUNDS = 64;
+
+// intoElement handles what callSlot leaves: a call returning an aggregate
+// into a temporary that is then copied to an address computed after the
+// call, such as a list element (`xs[i] = f()`: the element's address is
+// loaded and bounds-checked after f returns). The call gets that address
+// instead, so it writes the element itself, when
+//
+//   - the callee touches memory only through its result parameter (any
+//     offset), its own private allocas, read-only globals and constant
+//     ranges of its other pointer parameters (which it only reads), and
+//     calls nothing that reads or writes memory or does IO, so it can
+//     neither panic nor see the element other than through the result
+//     parameter, nor change what the address is computed from;
+//   - between the call and the copy there are only pure values and loads
+//     in the call's own block (so the loads can move before the call, as
+//     the callee writes only its result buffer), and branches whose other
+//     side leaves the path (a bounds check's panic): the address and the
+//     branch conditions are computed before the call, and the call writes
+//     the temporary as before when the path to the copy is not taken;
+//   - the element does not overlap a range of another parameter the
+//     callee reads (the result parameter is no-alias in the callee): known
+//     from the addresses, or else tested before the call, the copy then
+//     staying behind a branch for when the test fails.
+//
+// So a panic still comes after the call, and the callee's reads see what
+// they saw.
+fn intoElement(view opt.Ctx c, ref ir.Func f) : bool {
+    var changed = false;
+    var rounds = 0;
+    while rounds < INTO_ELEMENT_ROUNDS {
+        rounds += 1;
+        if !intoElementOnce(c, ref f) { break; }
+        changed = true;
+    }
+    changed
+}
+
+fn intoElementOnce(view opt.Ctx c, ref ir.Func f) : bool {
+    let u = analysis.users(f);
+    var cands = List<int>();
+    for b in f.blocks {
+        for m in f.bValues[b] {
+            if f.vOp[m] != ir.OP_MEMCPY || f.vBlock[m] != b || f.vOp[f.vArgs[m][2]] != ir.OP_CONST { continue; }
+            let t = f.vArgs[m][1];
+            let n = f.constInt(f.vArgs[m][2]);
+            if f.vOp[t] != ir.OP_ALLOCA || f.vAuxInt[t] != n || u.valueCount(t) != 2 || u.controlCount(t) != 0 { continue; }
+            var call = -1;
+            for w in u.valueUsers(t) {
+                if w != m { call = w; }
+            }
+            if call < 0 || f.vOp[call] != ir.OP_CALL || f.vBlock[call] < 0 { continue; }
+            ref cands.push(call);
+            ref cands.push(m);
+        }
+    }
+    var i = 0;
+    while i < cands.len() {
+        if tryIntoElement(c, ref f, cands[i], cands[i + 1]) { return true; }
+        i += 2;
+    }
+    false
+}
+
+// tryIntoElement retargets call's result buffer (the temporary m copies
+// from) to m's destination, as intoElement describes.
+fn tryIntoElement(view opt.Ctx c, ref ir.Func f, int call, int m) : bool {
+    let t = f.vArgs[m][1];
+    let n = f.constInt(f.vArgs[m][2]);
+    let d = f.vArgs[m][0];
+    let b = f.vBlock[call];
+    let mb = f.vBlock[m];
+    if d == t || baseOf(f, d) == t { return false; }
+    // the blocks from the call's to the copy's, each after the first
+    // entered only from the one before
+    var chain = List<int>();
+    var x = mb;
+    var steps = 0;
+    while x != b {
+        if steps >= INTO_ELEMENT_PATH || f.bPreds[x].len() != 1 { return false; }
+        ref chain.push(x);
+        x = f.bPreds[x][0];
+        steps += 1;
+    }
+    ref chain.push(b);
+    ref chain.reverse();
+    if mb == b && f.index(m) < f.index(call) { return false; }
+    // the branch conditions that lead on along the chain (sides: true
+    // when the condition holds on the way)
+    var conds = List<int>();
+    var sides = List<bool>();
+    var j = 0;
+    while j + 1 < chain.len() {
+        let p = chain[j];
+        let nx = chain[j + 1];
+        if f.bKind[p] == ir.BLOCK_IF {
+            if f.bSuccs[p][0] != f.bSuccs[p][1] {
+                ref conds.push(f.control(p));
+                ref sides.push(f.bSuccs[p][0] == nx);
+            }
+        } else if f.bKind[p] != ir.BLOCK_PLAIN {
+            return false;
+        }
+        j += 1;
+    }
+    // the values from the call to the copy, in order
+    var path = List<int>();
+    var on = util.IntMap.new();
+    for cb in chain {
+        var started = cb != b;
+        for v in f.bValues[cb] {
+            if cb == mb && v == m { break; }
+            if started && f.vBlock[v] == cb {
+                ref path.push(v);
+                ref on.put(v, 1);
+            }
+            if v == call { started = true; }
+        }
+    }
+    // what must move before the call: the address and the conditions
+    var need = util.IntMap.new();
+    if on.get(d) >= 0 { ref need.put(d, 1); }
+    for cv in conds {
+        if on.get(cv) >= 0 { ref need.put(cv, 1); }
+    }
+    var k = path.len() - 1;
+    while k >= 0 {
+        let v = path[k];
+        k -= 1;
+        if need.get(v) < 0 { continue; }
+        for a in f.vArgs[v] {
+            if a == call || a == t { return false; }
+            if on.get(a) >= 0 { ref need.put(a, 1); }
+        }
+    }
+    for v in path {
+        let op = f.vOp[v];
+        if need.get(v) >= 0 {
+            if op == ir.OP_LOAD {
+                if f.vBlock[v] != b { return false; }
+            } else if !eval.isPure(op) || eval.canTrap(op) || op == ir.OP_PARAM {
+                return false;
+            }
+        } else if !eval.isPure(op) && op != ir.OP_PHI {
+            return false;
+        }
+    }
+    // the callee
+    let sym = f.vSym[call];
+    var kk = -1;
+    j = 0;
+    for a in f.vArgs[call] {
+        if a == t {
+            if kk >= 0 { return false; }
+            kk = j;
+        } else if baseOf(f, a) == t {
+            return false;
+        }
+        j += 1;
+    }
+    if kk < 0 || !c.paramNoCapture(sym, kk) { return false; }
+    let ri = c.resIdx.get(sym);
+    if ri < 0 || c.resParam[ri] != kk || c.resLo[ri].len() != f.vArgs[call].len() { return false; }
+    let lo = c.resLo[ri];
+    let hi = c.resHi[ri];
+    // the other parameters' ranges the element may overlap
+    let ai = alias.newInfo(c, f);
+    let dl = alias.loc(f, d, n);
+    var checks = List<int>();
+    j = 0;
+    while j < lo.len() {
+        if j != kk && hi[j] > lo[j] {
+            var al = alias.loc(f, f.vArgs[call][j], hi[j] - lo[j]);
+            al.off += lo[j];
+            if alias.mayAlias(ai, f, dl, al) { ref checks.push(j); }
+        }
+        j += 1;
+    }
+    if checks.len() > 0 && c.size { return false; }
+
+    // move the needed values before the call, in order
+    var moved = List<int>();
+    for v in path {
+        if need.get(v) >= 0 { ref moved.push(v); }
+    }
+    for cb in chain {
+        var keep = List<int>();
+        for v in f.bValues[cb] {
+            if need.get(v) < 0 { ref keep.push(v); }
+        }
+        f.bValues[cb] = keep;
+    }
+    for v in moved {
+        ref f.insertAt(b, f.index(call), v);
+    }
+    // the test that the element overlaps none of the ranges read
+    var ok = -1;
+    if checks.len() > 0 {
+        let nk = ref f.constIntValue(ir.I64, n);
+        let end = opt.insertBefore2(ref f, call, ir.OP_PTRADD, ir.PTR, d, nk);
+        for p in checks {
+            let a = f.vArgs[call][p];
+            var from = a;
+            if lo[p] != 0 {
+                let lk = ref f.constIntValue(ir.I64, lo[p]);
+                from = opt.insertBefore2(ref f, call, ir.OP_PTRADD, ir.PTR, a, lk);
+            }
+            let hk = ref f.constIntValue(ir.I64, hi[p]);
+            let to = opt.insertBefore2(ref f, call, ir.OP_PTRADD, ir.PTR, a, hk);
+            let below = opt.insertBefore2(ref f, call, ir.OP_ICMP, ir.I1, end, from);
+            f.vAuxInt[below] = ir.PRED_ULE;
+            let above = opt.insertBefore2(ref f, call, ir.OP_ICMP, ir.I1, to, d);
+            f.vAuxInt[above] = ir.PRED_ULE;
+            let apart = opt.insertBefore2(ref f, call, ir.OP_OR, ir.I1, below, above);
+            ok = if ok < 0 { apart } else { opt.insertBefore2(ref f, call, ir.OP_AND, ir.I1, ok, apart) };
+        }
+    }
+    // the buffer: the element when the copy will be reached (and the test
+    // holds), else the temporary
+    var dst = d;
+    if ok >= 0 { dst = opt.insertBefore(ref f, call, ir.OP_SELECT, ir.PTR, [ok, d, t]); }
+    var q = conds.len() - 1;
+    while q >= 0 {
+        dst = if sides[q] {
+            opt.insertBefore(ref f, call, ir.OP_SELECT, ir.PTR, [conds[q], dst, t])
+        } else {
+            opt.insertBefore(ref f, call, ir.OP_SELECT, ir.PTR, [conds[q], t, dst])
+        };
+        q -= 1;
+    }
+    ref f.setArg(call, kk, dst);
+    if ok < 0 {
+        opt.killValue(ref f, m);
+        return true;
+    }
+    // mb: ... If ok -> rest, copy; copy: m -> rest; rest: what followed m
+    let rest = ref f.newBlock(f.bKind[mb]);
+    let cp = ref f.newBlock(ir.BLOCK_PLAIN);
+    let mi = f.index(m);
+    var before = List<int>();
+    var after = List<int>();
+    var i = 0;
+    for v in f.bValues[mb] {
+        // (values already deleted stay deleted)
+        if f.vBlock[v] == mb {
+            if i < mi {
+                ref before.push(v);
+            } else if i > mi {
+                ref after.push(v);
+                f.vBlock[v] = rest;
+            }
+        }
+        i += 1;
+    }
+    f.bValues[mb] = before;
+    f.bValues[rest] = after;
+    ref f.bValues[cp].push(m);
+    f.vBlock[m] = cp;
+    f.bControls[rest] = f.bControls[mb];
+    f.bControls[mb] = List<int>();
+    f.bSwitchVals[rest] = f.bSwitchVals[mb];
+    f.bSwitchVals[mb] = List<int>();
+    f.bLikely[rest] = f.bLikely[mb];
+    f.bPos[rest] = f.bPos[mb];
+    f.bPos[cp] = f.bPos[mb];
+    f.bSuccs[rest] = f.bSuccs[mb];
+    for s in f.bSuccs[rest] {
+        var r = 0;
+        while r < f.bPreds[s].len() {
+            if f.bPreds[s][r] == mb { f.bPreds[s][r] = rest; }
+            r += 1;
+        }
+    }
+    f.bSuccs[mb] = List<int>();
+    f.bKind[mb] = ir.BLOCK_IF;
+    ref f.setControl(mb, ok);
+    f.bLikely[mb] = 1;
+    ref f.addEdge(mb, rest);
+    ref f.addEdge(mb, cp);
+    ref f.addEdge(cp, rest);
+    true
+}
+
+// computeResultOnly records, for each of the defined functions fs that
+// resultOnly holds for, the parameter it writes through and the ranges of
+// the others it reads (c.res*), for intoElement: per-function passes see
+// only the module's attributes, not other functions' bodies.
+fn computeResultOnly(ref opt.Ctx c, view List<int> fs) {
+    c.resIdx = util.StrMap.new();
+    c.resParam = List<int>();
+    c.resLo = List<List<int>>();
+    c.resHi = List<List<int>>();
+    for fi in fs {
+        var k = -1;
+        var lo = List<int>();
+        var hi = List<int>();
+        if !resultOnly(c, c.m.funcs[fi], ref k, ref lo, ref hi) { continue; }
+        ref c.resIdx.put(c.m.funcs[fi].name, c.resParam.len());
+        ref c.resParam.push(k);
+        ref c.resLo.push(lo);
+        ref c.resHi.push(hi);
+    }
+}
+
+// resultOnly reports whether g writes memory only through one parameter
+// (k: its result buffer, at any offset, which it may also read) and its
+// private allocas, reads besides those only read-only globals and constant
+// ranges of its other parameters ([lo[j], hi[j]) of parameter j; empty
+// when hi[j] <= lo[j]), and calls only functions that touch no memory and
+// do no IO.
+fn resultOnly(view opt.Ctx c, view ir.Func g, ref int k, ref List<int> lo, ref List<int> hi) : bool {
+    k = -1;
+    lo = List<int>();
+    hi = List<int>();
+    // the parameters' values (paramValues may have been dropped)
+    var pv = List<int>();
+    for p in g.params {
+        ref lo.push(int.max);
+        ref hi.push(int.min);
+        ref pv.push(-1);
+    }
+    for v in g.bValues[g.entry()] {
+        if g.vOp[v] == ir.OP_PARAM && g.vAuxInt[v] >= 0 && g.vAuxInt[v] < pv.len() { pv[g.vAuxInt[v]] = v; }
+    }
+    let ai = alias.newInfo(c, g);
+    // the one parameter written
+    for b in g.blocks {
+        for v in g.bValues[b] {
+            let op = g.vOp[v];
+            if op != ir.OP_STORE && op != ir.OP_MEMSET && op != ir.OP_MEMCPY && op != ir.OP_MEMMOVE { continue; }
+            let base = alias.writeLoc(g, v).base;
+            if base < 0 { return false; }
+            if alias.nonEscapingAlloca(ai, g, base) { continue; }
+            var w = -1;
+            var j = 0;
+            while j < pv.len() {
+                if pv[j] == base { w = j; }
+                j += 1;
+            }
+            if w < 0 || (k >= 0 && k != w) { return false; }
+            k = w;
+        }
+    }
+    if k < 0 { return false; }
+    for b in g.blocks {
+        for v in g.bValues[b] {
+            let op = g.vOp[v];
+            if op == ir.OP_CALL {
+                let sym = g.vSym[v];
+                let a = c.attrs(sym);
+                if a >= 0 {
+                    if !c.aNoWrite[a] || !c.aNoRead[a] || !c.aNoIO[a] { return false; }
+                } else if !alias.isImport(c, sym) || !alias.libcNoWrite(sym) || !alias.libcNoRead(sym) || !alias.libcNoIO(sym) {
+                    return false;
+                }
+            } else if op == ir.OP_STORE || op == ir.OP_MEMSET {
+                if !resultOrPrivate(ai, g, pv[k], alias.writeLoc(g, v).base) { return false; }
+            } else if op == ir.OP_LOAD {
+                if !readable(c, ai, g, pv, k, alias.typedLoc(g, g.vArgs[v][0], g.vType[v]), ref lo, ref hi) { return false; }
+            } else if op == ir.OP_MEMCPY || op == ir.OP_MEMMOVE {
+                if !resultOrPrivate(ai, g, pv[k], alias.writeLoc(g, v).base) { return false; }
+                if !readable(c, ai, g, pv, k, alias.loc(g, g.vArgs[v][1], alias.constLen(g, g.vArgs[v][2])), ref lo, ref hi) { return false; }
+            } else if !eval.isPure(op) && op != ir.OP_PHI && op != ir.OP_ALLOCA {
+                // indirect calls, atomics, fences
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn resultOrPrivate(view alias.Info ai, view ir.Func g, int res, int base) : bool {
+    base >= 0 && (base == res || alias.nonEscapingAlloca(ai, g, base))
+}
+
+// readable records a read of l in the ranges of the parameters, or
+// reports that it may read other memory.
+fn readable(view opt.Ctx c, view alias.Info ai, view ir.Func g, view List<int> pv, int k, view alias.Loc l, ref List<int> lo, ref List<int> hi) : bool {
+    if l.base < 0 { return false; }
+    if resultOrPrivate(ai, g, pv[k], l.base) || alias.roGlobal(c, g, l.base) { return true; }
+    var j = 0;
+    while j < pv.len() {
+        if pv[j] == l.base {
+            if !l.known || l.size < 0 { return false; }
+            lo[j] = min(lo[j], l.off);
+            hi[j] = max(hi[j], l.off + l.size);
+            return true;
+        }
+        j += 1;
+    }
+    false
 }
 
 // COPY_FORWARD_SCAN bounds how many values copyForward looks back over
