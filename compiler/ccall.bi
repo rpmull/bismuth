@@ -2142,7 +2142,7 @@ fn isCoreIntrinsic(view str name) : bool {
 // simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
 // the index of its kind (ir.VOP_*: lcall.simdOp).
 fn simdVopNames() : List<str> {
-    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", ""]
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", "", "simdAdd64", "simdSub64", "simdMulU32", "simdShl64", "simdShr64"]
 }
 
 // simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
@@ -2297,7 +2297,7 @@ fn simdFloatIntrinsic(ref checker.Checker c, int call, view str mod, view str na
 //   core.simdSra(T a, int n) : T              arithmetic shift right (mod 32)
 //
 // and the VOps (simdVopNames; ir.VOP_* has their semantics), which read
-// the 16 or 32 bytes as lanes of 8, 16 or 32 bits whatever T's fields:
+// the 16 or 32 bytes as lanes of 8, 16, 32 or 64 bits whatever T's fields:
 //   core.simdAdd8/Add16/Sub8/Sub16/AddSatU8/SubSatU8/AddSatS16/SubSatS16/
 //     Mul16/MulHiS16/Mul32/Madd16/SadU8/MinU8/MaxU8/MinS16/MaxS16/MinS32/
 //     MaxS32/MinU32/MaxU32/Eq8/Eq16/Eq32/GtU8/GtS16/GtS32/GtU32/PackS32/
@@ -2305,6 +2305,11 @@ fn simdFloatIntrinsic(ref checker.Checker c, int call, view str mod, view str na
 //     Hadd16/Hadd32(T a, T b) : T
 //   core.simdAbs16/Abs32(T a) : T
 //   core.simdShl16/Shr16/Sra16(T a, int n) : T   every 16-bit lane (mod 16)
+//   core.simdAdd64/Sub64/MulU32(T a, T b) : T     64-bit lanes: paddq, psubq,
+//                                             and pmuludq (each lane's
+//                                             product of a's and b's low
+//                                             32 bits)
+//   core.simdShl64/Shr64(T a, int n) : T      every 64-bit lane (mod 64)
 //   core.simdShrBytes/ShlBytes(T a, int n) : T    each 128-bit half's bytes
 //                                             moved down or up by n, a
 //                                             constant 0..16 (psrldq,
@@ -2449,7 +2454,7 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
             let y = callArg(c, call, 1);
             let cv = cconst.constEval(ref c, y);
             if cv < 0 || c.cvKind[cv] != checker.CV_INT || c.cvI[cv] < 0 || c.cvI[cv] > 16 { ref c.errf(y, "core.{name}'s byte count must be a constant 0..16"); }
-        } else if name == "simdShl" || name == "simdShr" || name == "simdRotl" || name == "simdSra" || name == "simdShl16" || name == "simdShr16" || name == "simdSra16" {
+        } else if name == "simdShl" || name == "simdShr" || name == "simdRotl" || name == "simdSra" || name == "simdShl16" || name == "simdShr16" || name == "simdSra16" || name == "simdShl64" || name == "simdShr64" {
             intrIntArg(ref c, call, 1);
         } else {
             let y = callArg(c, call, 1);
