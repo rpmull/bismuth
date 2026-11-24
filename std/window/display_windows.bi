@@ -182,6 +182,10 @@ fn sysSetFullscreen(*State s, Fullscreen f) : bool unsafe {
         d[0].placement[0] = 44;
         GetWindowPlacement(h, mem.cast<u8>(mem.addr(d[0].placement[0])));
         d[0].full = true;
+        // a maximized window keeps its maximized place through a style
+        // change: un-maximize it first (the placement kept says it was)
+        d[0].quiet = true;
+        if IsZoomed(h) != 0 { ShowWindow(h, i32(SW_RESTORE)); }
         SetWindowLongPtrW(h, i32(GWL_STYLE), core.bitcast<*u8>(WS_POPUP_VISIBLE));
     }
     d[0].quiet = true;
