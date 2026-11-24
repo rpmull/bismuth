@@ -29,6 +29,7 @@ const RT_POLL_STALE_NS = 100000; // the monitor polls when no worker has for thi
 const RT_RUNNEXT_NS = 3000;      // a busy worker's woken fiber may be stolen after this long
 const RT_THREAD_SPIN_NS = 50000; // a thread spins this long for a wake before it sleeps
 const RT_WORKER_SPIN_NS = 20000; // a spinning worker with nothing to run looks this long before it sleeps
+const RT_COOP_NS = 2000000;      // a task running this long without a wait yields at its next yieldIfLong
 const RT_IDLE_LOOK_NS = 1000000000; // an idle worker looks around this often
 const RT_RETIRE_NS = 10000000000;   // a surplus worker idle this long ends its thread
 const RT_TRIM_NS = 500000000;    // the monitor looks for idle fibers' stacks to trim this often
@@ -100,6 +101,8 @@ struct Worker {
     int retired;      // atomic: 1 while its thread has ended and newWorker may reuse it
     int spinUntil;    // when its spin for work ends (spinForWork; 0: not spinning)
     int heapGen;      // heapTrimGen when it last trimmed its heap while busy
+    int coopTick;     // tick when yieldIfLong first looked during this run
+    int coopSince;    // and when
 }
 
 struct Sched {
@@ -1396,6 +1399,26 @@ fn yield() unsafe {
     let w = curWorker();
     w[0].after = AFTER_YIELD;
     ctxSwitchOut(w, f);
+}
+
+// yieldIfLong yields when the calling task has run for RT_COOP_NS since its
+// worker switched to it, for a loop that may never wait: a connection's
+// reader, or a server answering requests a client pipelines, finds its
+// next input ready every time. Without it such a task kept its thread
+// until the monitor took it for blocked and started a thread for the
+// work queued behind it (#591). One clock read; call it once per message.
+fn yieldIfLong() unsafe {
+    let w = curWorker();
+    if mem.isNull(w) || mem.isNull(w[0].cur) { return; }
+    let t = core.atomicLoad(mem.addr(w[0].tick));
+    let now = nowNanos();
+    if w[0].coopTick != t {
+        // the first look since the worker switched to this task
+        w[0].coopTick = t;
+        w[0].coopSince = now;
+        return;
+    }
+    if now - w[0].coopSince >= RT_COOP_NS { yield(); }
 }
 
 // ---------------------------------------------------------------- timers

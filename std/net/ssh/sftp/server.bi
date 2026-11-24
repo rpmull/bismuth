@@ -54,6 +54,8 @@ async fn serve(ssh.Channel ch, str root, ServeOptions opts = {}) : void ! SftpEr
     ref v.text("1");
     srvSend(ref s, v)?;
     loop {
+        // a client pipelining requests leaves the next one ready each time
+        core.yieldIfLong();
         let m = match srvNext(ref s) {
             Ok(x) => x,
             Err(e) => {
