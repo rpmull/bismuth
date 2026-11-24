@@ -374,6 +374,26 @@ fn main() {
 - Lambdas: `x => expr`, `(a, b) => expr`, `(int a) => { ...; value }`.
   They capture locals by reference, so a lambda must not outlive what it
   captures (returning or storing one that does is an error).
+- Subscribable events: `std.actions` has `Event<T>`
+  (`subscribe(fn(view T)) : u64`, `unsubscribe(id)`, `emit(value)`). A
+  listener outlives the subscribing call, so it can't capture locals or a
+  method's `self`: keep shared state in a `Shared`.
+
+```bismuth
+import std.actions;
+
+struct Score { int points = 0; }
+
+fn main() {
+    var scored = actions.Event<int>.new();
+    var score = new Score {};
+    let id = ref scored.subscribe(n => { score.points += n; });
+    scored.emit(10);
+    ref scored.unsubscribe(id);
+    scored.emit(5);
+    print("{score.points}");   // 10
+}
+```
 
 ## Collections
 
@@ -590,6 +610,7 @@ The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 | `std.crypto`, `std.crypto.x509`, `std.uuid`, `std.rand` | hashes, HMAC, AEADs, keys, certificates, UUIDs, random numbers |
 | `std.collections`, `std.linq`, `std.text.regex` | more collections, lazy queries, regular expressions |
 | `std.sync`, `std.stream` | more task coordination, stream utilities |
+| `std.actions` | subscribable events: `Event<T>` with `subscribe` `unsubscribe` `emit` |
 | `std.io.compression.*` | `deflate` `zlib` `gzip` `lz4` |
 | `std.window`, `std.gfx`, `std.gfx.image`, `std.gfx.model`, `std.ui`, `std.audio`, `std.gamepad`, `std.noise`, `std.collision` | windows and input, GPU rendering (Vulkan, D3D11/12, Metal), images and PNG, 3D models, immediate-mode GUI, audio, gamepads, noise, collision |
 | `std.interop.dl`, `std.interop.com`, `std.interop.winrt`, `std.interop.objc` | C libraries at run time, COM (calling and implementing), WinRT, Objective-C |
