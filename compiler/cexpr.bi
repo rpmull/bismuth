@@ -657,11 +657,19 @@ fn threadEscapeCheck(ref checker.Checker c, int e, int at) {
 // escapeCheck rejects a returned value that holds a lambda capturing a
 // local of the function returning it: lambdas capture by reference, so
 // the lambda would read the local after its frame is gone.
-fn escapeCheck(ref checker.Checker c, int e, int at) {
+fn escapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, false); }
+
+// detachEscapeCheck rejects detaching a task (spawn f(...).detach()) that
+// keeps a lambda capturing a local: the task runs on after this function
+// returns, as a returned lambda would (#518: a route lambda in an
+// http.Server served by a detached task).
+fn detachEscapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, true); }
+
+fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
     if e < 0 || c.cur < 0 { return; }
     let x = cnarrow.unparen(c, e);
     if x < 0 { return; }
-    if cstmt.sliceEscapes(ref c, x, at) { return; }
+    if !detached && cstmt.sliceEscapes(ref c, x, at) { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
         let ctx = c.nRef3[x];
@@ -669,7 +677,11 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         for s in c.cxCaptures[ctx] {
             if c.syCtx[s] == c.cur {
                 let n = c.syName[s];
-                ref c.errf(at, "this lambda captures {n} by reference and is returned, so it would outlive {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+                if detached {
+                    ref c.errf(at, "this task keeps a lambda that captures {n} by reference, and detached it runs on after {n} is gone; await the task in this function instead of detaching it, or reach what the lambda needs through a global");
+                } else {
+                    ref c.errf(at, "this lambda captures {n} by reference and is returned, so it would outlive {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
+                }
                 return;
             }
         }
@@ -681,22 +693,25 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur && cstmt.stateGet(c, "cexpr:lamseen{s}") == 0 {
             // a local may be stored into itself (h = h): followed once
             cstmt.stateSet(ref c, "cexpr:lamseen{s}", 1);
-            for l in cstmt.lamLinks(c, s) { escapeCheck(ref c, l, at); }
+            for l in cstmt.lamLinks(c, s) { escapeCheckIn(ref c, l, at, detached); }
             cstmt.stateSet(ref c, "cexpr:lamseen{s}", 0);
         }
         return;
     }
     if k == ast.N_BLOCK {
-        escapeCheck(ref c, c.tr.a[x], at);
+        escapeCheckIn(ref c, c.tr.a[x], at, detached);
         return;
     }
     if k == ast.N_SPAWN {
         // the task keeps its arguments and may run after this returns
         let call = c.tr.a[x];
         if call >= 0 && c.tr.kind[call] == ast.N_CALL {
+            // and a method's receiver (srv in spawn srv.serve(l))
+            let fnx = c.tr.a[call];
+            if fnx >= 0 && c.tr.kind[fnx] == ast.N_FIELD { escapeCheckIn(ref c, c.tr.a[fnx], at, detached); }
             var i = 0;
             while i < c.tr.count(call) {
-                escapeCheck(ref c, ccall.callArg(c, call, i), at);
+                escapeCheckIn(ref c, ccall.callArg(c, call, i), at, detached);
                 i += 1;
             }
         }
@@ -710,13 +725,13 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
         while rt >= 0 && i < c.tr.count(x) {
             let a = ccall.callArg(c, x, i);
             i += 1;
-            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { escapeCheck(ref c, a, at); }
+            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { escapeCheckIn(ref c, a, at, detached); }
         }
         return;
     }
     if k == ast.N_IF || k == ast.N_TERNARY {
-        escapeCheck(ref c, c.tr.b[x], at);
-        escapeCheck(ref c, c.tr.c[x], at);
+        escapeCheckIn(ref c, c.tr.b[x], at, detached);
+        escapeCheckIn(ref c, c.tr.c[x], at, detached);
         return;
     }
     if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
@@ -725,11 +740,11 @@ fn escapeCheck(ref checker.Checker c, int e, int at) {
             let kid = c.tr.kid(x, i);
             i += 1;
             if k == ast.N_MATCH {
-                escapeCheck(ref c, c.tr.a[kid], at);
+                escapeCheckIn(ref c, c.tr.a[kid], at, detached);
             } else if k == ast.N_STRUCTLIT {
-                escapeCheck(ref c, c.tr.a[kid], at);
+                escapeCheckIn(ref c, c.tr.a[kid], at, detached);
             } else {
-                escapeCheck(ref c, kid, at);
+                escapeCheckIn(ref c, kid, at, detached);
             }
         }
     }
