@@ -140,7 +140,42 @@ impl Ui {
     // time; afterwards it stays where the user drags and sizes it. It
     // returns false while the window is collapsed: then skip its contents
     // and don't call endWindow.
-    fn beginWindow(view self, str title, Rect initial) : bool { ref self.s.beginWindow(title, initial) }
+    // opts leaves out parts of the window (see WindowOptions in panels.bi).
+    fn beginWindow(view self, str title, Rect initial, WindowOptions opts = WindowOptions {}) : bool { ref self.s.beginWindow(title, initial, opts) }
+
+    // setNextWindowPos places the next window begun at (x, y), and
+    // setNextWindowSize sizes it: every frame (Cond.Always, the default),
+    // the first time it is begun (Once) or when it shows again after a
+    // frame it didn't (Appearing). Between them the user moves and sizes it.
+    fn setNextWindowPos(view self, f32 x, f32 y, Cond cond = Cond.Always) { ref self.s.setNextWindowPos(x, y, cond); }
+    fn setNextWindowSize(view self, f32 w, f32 h, Cond cond = Cond.Always) { ref self.s.setNextWindowSize(w, h, cond); }
+
+    // setWindowRect moves and sizes a window that has shown, now.
+    fn setWindowRect(view self, str title, Rect r) { ref self.s.setWindowRect(title, r); }
+
+    // beginPanel begins a window at r every frame, with no title bar, grip
+    // or collapsing, that a click doesn't raise: a docked panel, in a
+    // slot that split or your own layout gives. End it with endWindow;
+    // false means it is not shown.
+    fn beginPanel(view self, str label, Rect r) : bool { ref self.s.beginPanel(label, r) }
+
+    // split divides area in two, left and right (vertical) or top and
+    // bottom, at a handle the user drags: at is the first side's width or
+    // height in pixels, kept between least and the area's size less least.
+    fn split(view self, str label, Rect area, ref f32 at, bool vertical = true, f32 least = 32.0) : (Rect, Rect) {
+        ref self.s.split(label, area, ref at, vertical, least)
+    }
+
+    // beginTabBar starts a row of tabs; tabItem is one, reporting whether
+    // it is the one shown (the first until another is clicked); end it with
+    // endTabBar. What the shown tab holds follows the bar:
+    //     gui.beginTabBar("tabs");
+    //     if gui.tabItem("Object") { gui.label("..."); }
+    //     if gui.tabItem("World") { gui.label("..."); }
+    //     gui.endTabBar();
+    fn beginTabBar(view self, str label) { ref self.s.beginTabBar(label); }
+    fn tabItem(view self, str label) : bool { ref self.s.tabItem(label) }
+    fn endTabBar(view self) { ref self.s.endTabBar(); }
 
     fn endWindow(view self) { ref self.s.endWindow(); }
 
