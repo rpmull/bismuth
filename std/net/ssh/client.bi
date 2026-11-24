@@ -136,9 +136,9 @@ impl Client {
 
     // algorithms are what the last key exchange settled on.
     fn algorithms(view self) : Negotiated unsafe {
-        core.syncLock(self.c[0].wsync);
+        wlock(self.c);
         let a = self.c[0].alg;
-        core.syncUnlock(self.c[0].wsync);
+        wunlock(self.c);
         a
     }
 
@@ -381,10 +381,9 @@ impl Client {
             while i < pumps.len() {
                 if pumps[i].done() { ref pumps.swapRemove(i); } else { i += 1; }
             }
-            let s = match await l.accept(200.ms) {
+            let s = match await l.accept() {
                 Ok(x) => x,
                 Err(e) => match e {
-                    Timeout => { continue; },
                     Cancelled => { return; },
                     _ => { return netError(e); },
                 },
@@ -419,7 +418,7 @@ impl Client {
         needAuth(self.c)?;
         let c = self.c;
         core.syncLock(c[0].sync);
-        ref c[0].forwards.push(ForwardSpec { addr: addr, port: port, stop: Atomic<int>(0) });
+        ref c[0].forwards.push(ForwardSpec { addr: addr, port: port });
         let slot = c[0].forwards.len() - 1;
         core.syncUnlock(c[0].sync);
         var w = Writer.msg(MSG_GLOBAL_REQUEST);
@@ -466,7 +465,7 @@ impl Client {
         let deadline = deadlineOf(timeout);
         core.syncLock(c[0].sync);
         while c[0].incoming.len() == 0 {
-            match waitStep(c, deadline) {
+            match waitConn(c, deadline) {
                 Ok(v) => {},
                 Err(e) => {
                     core.syncUnlock(c[0].sync);
@@ -490,10 +489,9 @@ impl Client {
             while i < pumps.len() {
                 if pumps[i].done() { ref pumps.swapRemove(i); } else { i += 1; }
             }
-            let f = match await self.acceptForwarded(200.ms) {
+            let f = match await self.acceptForwarded() {
                 Ok(x) => x,
                 Err(e) => match e {
-                    Timeout => { continue; },
                     Cancelled => { return; },
                     _ => { return e; },
                 },
@@ -570,7 +568,7 @@ fn authBegin(*Core c) : void ! SshError unsafe {
 fn nextAuthMessage(*Core c) : List<u8> ! SshError unsafe {
     core.syncLock(c[0].sync);
     while c[0].authInbox.len() == 0 {
-        match waitStep(c, 0) {
+        match waitConn(c, 0) {
             Ok(v) => {},
             Err(e) => {
                 core.syncUnlock(c[0].sync);
@@ -610,7 +608,7 @@ fn clientAuthMessage(*Core c, int t, *u8 p, int n) : void ! SshError unsafe {
     core.syncLock(c[0].sync);
     if t == MSG_USERAUTH_SUCCESS { c[0].authed = true; }
     ref c[0].authInbox.push(copyBytes(p, n));
-    core.syncNotify(c[0].sync);
+    notifyConn(c);
     core.syncUnlock(c[0].sync);
 }
 
@@ -630,7 +628,7 @@ fn clientChannelOpen(*Core c, view str kind, int sender, int win, int maxp, ref 
     let id = acceptChannel(c, kind, sender, win, maxp, true)?;
     core.syncLock(c[0].sync);
     ref c[0].incoming.push(Incoming { id: id, kind: kind, addr: addr, port: port, originAddr: oaddr, originPort: oport });
-    core.syncNotify(c[0].sync);
+    notifyConn(c);
     core.syncUnlock(c[0].sync);
     0
 }

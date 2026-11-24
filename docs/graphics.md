@@ -61,8 +61,17 @@ What Bismuth takes from them:
   method for its candidate list. Wayland: xkbcommon and
   `zwp_text_input_v3` (below). X11: the core keyboard mapping (Shift, Caps
   Lock, AltGr as Mod5, Num Lock), keysyms to UTF-8 through libxkbcommon's
-  `xkb_keysym_to_utf32` when it is there; no XIM (that needs Xlib), so no
-  input method or dead keys. Win32: `WM_CHAR` (surrogate pairs joined);
+  `xkb_keysym_to_utf32` when it is there, dead keys and `Multi_key`
+  sequences through libxkbcommon's compose table for the locale (the
+  sequence so far shows as `Preedit`; Wayland's keymap text does the
+  same), and an input method over IBus's D-Bus protocol (no Xlib, so no
+  XIM; Fcitx 5 speaks it too): when ibus-daemon serves the display
+  (`IBUS_ADDRESS`, or its address file) or `org.freedesktop.portal.IBus`
+  has an owner, each key goes to the input context first
+  (`ProcessKeyEvent`; a key it takes is no `KeyDown`), its
+  `UpdatePreeditText`/`HidePreeditText` are `Preedit`, `CommitText` is
+  `Text`, and the text input rectangle is `SetCursorLocation`
+  (`BISMUTH_IM=none` turns it off). Win32: `WM_CHAR` (surrogate pairs joined);
   the window has an IME context only while text input is on
   (`ImmAssociateContextEx`), and then draws the composition itself:
   `WM_IME_COMPOSITION`'s `GCS_COMPSTR`/`GCS_CURSORPOS` are `Preedit`,
@@ -73,7 +82,9 @@ What Bismuth takes from them:
   presses go through `interpretKeyEvents:`, `insertText:` is `Text`,
   `setMarkedText:` `Preedit`, `firstRectForCharacterRange:` the text input
   rectangle. `tests/gui/text_x11.bi` (XTest under Xvfb) and
-  `tests/gui/text_windows.bi` check the X11 and Win32 halves.
+  `tests/gui/text_windows.bi` check the X11 and Win32 halves, and
+  `tests/gui/im_x11.bi` X11's compose sequences and, with an ibus-daemon
+  (`tools/ci/with-ibus.sh`), a composition through IBus.
 
 The slice's API (`std/window/window.bi`, `import std.window;`):
 
@@ -89,7 +100,37 @@ for e in w {
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
+w.setAccessTree(tree);                             // what screen readers read; requests come back as Access events
 ```
+
+**Accessibility** (AccessKit-style, `access.bi`): the program describes
+what the window shows as a `window.AccessTree` of `AccessNode`s (id,
+`AccessRole`, name, value, bounds in window pixels, children, actions,
+focusable, checked, expanded, selected, an `AccessRange` for sliders and
+progress bars, a text field's caret) and gives it to the window with
+`w.setAccessTree(t)` whenever it changes (std.ui does each frame through a
+bound window). Screen readers' requests come back as
+`Event.Access(node, AccessAction, value)`: `Press`, `Focus`, `SetValue`
+(with the text), `Increment`, `Decrement`, `Expand`, `Collapse`. Node ids
+are the program's and must name the same item from tree to tree.
+On Linux (X11 and Wayland) the window is an AT-SPI application: when
+`org.a11y.Status.IsEnabled` is on (a screen reader turns it on; the
+session bus is watched for it) it joins the accessibility bus
+(`org.a11y.Bus.GetAddress`, or `AT_SPI_BUS_ADDRESS`), is embedded by the
+registry, and its pump answers `org.a11y.atspi.Accessible`, `Component`,
+`Action`, `Value`, `Text` and `EditableText` calls from the last tree,
+sending `Event.Object` signals for focus, state, value, name, text and
+children changes (std.os.dbus, no libatspi). On Windows, `WM_GETOBJECT`
+returns a UI Automation provider: an element per node with
+`IRawElementProviderSimple`, `Fragment` and `FragmentRoot` and the
+`Invoke`, `Value`, `RangeValue`, `Toggle` and `ExpandCollapse` patterns,
+read from a locked copy of the tree since UI Automation calls from its
+own threads, with focus and property-changed events raised while a client
+listens. On macOS the content view answers `NSAccessibility` with an
+`NSAccessibilityElement` per node (type-checked; not run on a Mac).
+`tests/gui/access_linux.bi` reads and drives a std.ui window over D-Bus as
+a screen reader would (under Xvfb and `dbus-run-session`);
+`tests/gui/access_windows.ps1` does it through `System.Windows.Automation`.
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
 through `libxcb-cursor` when it is installed, else the server's core
@@ -208,8 +249,9 @@ a release and a press with the same timestamp; a one-event lookahead
   compositor's input method composes through `zwp_text_input_v3`,
   enabled while the window has focus: `preedit_string` and
   `commit_string` are applied at `done` (`Preedit`, then `Text`), and
-  `w.setTextInputRect` is its `set_cursor_rectangle`. Dead-key
-  composition (`xkb_compose`) is not done yet.
+  `w.setTextInputRect` is its `set_cursor_rectangle`. Without an input
+  method, dead keys and `Multi_key` sequences compose through
+  libxkbcommon's compose table (`xkb_compose`), as on X11.
 - **The pointer**: a cursor from `libwayland-cursor`'s default theme
   (`XCURSOR_SIZE`); buttons from `BTN_LEFT`...; scrolling in wheel notches
   from `axis_discrete`, or the `axis` value over 10 for touchpads, summed
@@ -623,6 +665,16 @@ that data to `gfx`.
   the pointer's shape the frame asked for (`IBeam` over text fields,
   `ResizeNWSE` over a window's grip). Without a window, `wantsTextInput()`,
   `textInputRect()` and `cursor()` say the same for the program.
+- **Accessibility**: each frame builds a `window.AccessTree` with a node
+  per widget (windows, panels, scrolling regions, tables, tab bars and
+  open tree nodes hold theirs), which a bound window gets at `endFrame`;
+  `accessTree()` returns it otherwise. A screen reader's requests
+  (`Event.Access` through `feed`) act in the next frame: `Press` clicks
+  the item (anything that goes through `interact` too), `Focus` starts
+  editing a text field, `SetValue` sets a field's text or a slider's
+  value, `Increment`/`Decrement` step a slider, `Expand`/`Collapse` open
+  headers, tree nodes and windows. `accessItem(label, role, rect)` adds a
+  node for an item of your own.
 - **Layout**: lines stacking down a region, `sameLine`, equal `columns`,
   tables with headers, indentation for tree nodes, scrolling regions, and
   windows (title bar to drag, an arrow to collapse, a grip to resize,

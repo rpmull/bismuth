@@ -448,13 +448,21 @@ fn wakeWorker() unsafe {
         syncUnlock(s[0].idle);
         return;
     }
+    // decided under the idle lock: a worker counts in nidle only while it
+    // is a sleeper (counted with sleepers under this lock) or in the poller
+    // (polling set first), so with no sleeper and nobody polling no idle
+    // worker is about to look for work, and a new thread is wanted only if
+    // too few run. Judged from nidle alone, a worker on its way to sleep
+    // looked idle and unreachable, and a thread was started beside it (#582).
+    let poller = core.atomicLoad(mem.addr(s[0].polling)) != 0;
+    let start = !poller && activeWorkers() < s[0].target;
     syncUnlock(s[0].idle);
-    if core.atomicLoad(mem.addr(s[0].polling)) != 0 {
+    if poller {
         core.atomicAdd(mem.addr(s[0].nspinning), -1);
         pollWake();
         return;
     }
-    if activeWorkers() < s[0].target && newWorker(true) { return; }
+    if start && newWorker(true) { return; }
     core.atomicAdd(mem.addr(s[0].nspinning), -1);
 }
 
@@ -702,10 +710,21 @@ fn anyQueued() : bool unsafe {
 // idleWait parks the worker until there may be work: in the poller, when
 // no other worker is there and poll is true, or on the idle condition.
 // True when the worker is to retire instead (see mayRetire).
+//
+// The worker counts in nidle only once wakeWorker can reach it: after it
+// has taken the poller (pollWake), or together with sleepers under the
+// idle lock. Each side changes its count before it looks at the other's
+// (nidle here, then gLen; gLen in a readier, then nidle), so a readier
+// that sees no idle worker left its work where this one looks.
 fn idleWait(*Worker w, bool poll) : bool unsafe {
     let s = sched();
-    core.atomicAdd(mem.addr(s[0].nidle), 1);
     if poll && core.atomicCas(mem.addr(s[0].polling), 0, 1) {
+        core.atomicAdd(mem.addr(s[0].nidle), 1);
+        if core.atomicLoad(mem.addr(s[0].gLen)) > 0 {
+            core.atomicAdd(mem.addr(s[0].nidle), -1);
+            pollerLeft();
+            return false;
+        }
         var timeout = -1;
         let next = core.atomicLoad(mem.addr(s[0].tNext));
         if next != 0 {
@@ -751,6 +770,7 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
     // its heap; nothing here allocates or frees until heapBusy
     heapIdle();
     syncLock(s[0].idle);
+    core.atomicAdd(mem.addr(s[0].nidle), 1);
     s[0].sleepers += 1;
     var waited = 0;
     // wakeWorker wakes it for work; the timeout is a look around now and then,
@@ -773,8 +793,9 @@ fn idleWait(*Worker w, bool poll) : bool unsafe {
         core.atomicAdd(mem.addr(s[0].nretired), 1);
         retire = true;
     }
-    syncUnlock(s[0].idle);
+    // with sleepers, under the lock: see wakeWorker
     core.atomicAdd(mem.addr(s[0].nidle), -1);
+    syncUnlock(s[0].idle);
     heapBusy();
     retire
 }

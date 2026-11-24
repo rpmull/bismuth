@@ -1,0 +1,23 @@
+dead acute, e:
+  Event.Preedit("´", 2)
+  Event.Preedit("", 0)
+  Event.Text("é")
+dead acute, Shift+a:
+  Event.Preedit("´", 2)
+  Event.Preedit("", 0)
+  Event.Text("Á")
+Multi_key, o, c:
+  Event.Preedit("·", 2)
+  Event.Preedit("·o", 3)
+  Event.Preedit("", 0)
+  Event.Text("©")
+dead acute, then q (no such sequence), then a:
+  Event.Preedit("´", 2)
+  Event.Preedit("", 0)
+  Event.Text("a")
+dead acute, then text input off and on, then e:
+  Event.Preedit("´", 2)
+  Event.Text("e")
+ibus composing: "´", value ""
+ibus events: ["Event.Preedit(\"´\", 2)", "Event.Preedit(\"\", 0)", "Event.Text(\"é\")"]
+ibus committed: value "é", preedit ""

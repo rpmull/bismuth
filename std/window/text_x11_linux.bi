@@ -1,5 +1,6 @@
-// window on Linux, X11: Text events from the core keyboard mapping (no
-// Xlib, so no XIM: input methods and dead keys don't compose here). A key
+// window on Linux, X11: Text events from the core keyboard mapping, with
+// compose sequences (compose_linux.bi) and an input method over IBus's
+// D-Bus protocol when one runs (ibus_linux.bi; no Xlib, so no XIM). A key
 // press's keysym is picked from the mapping by the event's modifiers (Shift
 // and Caps Lock, AltGr as Mod5 for the third and fourth levels, Num Lock
 // for the keypad) and becomes UTF-8 through libxkbcommon's
@@ -7,6 +8,7 @@
 // Unicode keysyms and the keypad. Ctrl and Alt combinations type nothing.
 
 import std.interop.dl;
+import std.os.dbus;
 
 type XcbKbMap = extern c fn(*u8, u8, u8) : u32;
 type XcbSetupOf = extern c fn(*u8) : *u8;
@@ -139,17 +141,55 @@ fn keysymChar(*XText t, u32 k) : int unsafe {
     }
 }
 
-// x11Text reports the text a key press (xcb_key_press_event_t) types.
+// x11KeyPress reports a key press (xcb_key_press_event_t): while text
+// input is on, the input method has it first, and a key it takes is its
+// own (no KeyDown, as Windows' VK_PROCESSKEY); else KeyDown (a repeat
+// when repeat) and the text it types.
+fn x11KeyPress(*State s, *u8 e, bool repeat) unsafe {
+    let code = int(e[1]);
+    if s[0].textInput {
+        let state = u16At(e, 28);
+        let t = x11Keymap(s);
+        if ibusKey(s, keysymFor(t, code, state), code, state, true) { return; }
+    }
+    if repeat {
+        push(s, Event.KeyDown(keyFromEvdev(code - 8), true));
+    } else {
+        pushKey(s, code - 8, true);
+    }
+    x11Text(s, e);
+}
+
+// x11KeyRelease tells the input method of a key release, without waiting.
+fn x11KeyRelease(*State s, *u8 e) unsafe {
+    let ib = s[0].sys.x.ibus;
+    if !s[0].textInput || ib.phase != 1 || !ib.focused { return; }
+    let state = u16At(e, 28);
+    let t = x11Keymap(s);
+    let code = int(e[1]);
+    ibusCall(s, "ProcessKeyEvent", [dbus.Value.Uint32(keysymFor(t, code, state)), dbus.Value.Uint32(u32.wrap(code - 8)), dbus.Value.Uint32(u32.wrap(state | IBUS_RELEASE))]);
+}
+
+// x11Text reports the text a key press types, through compose sequences
+// (dead keys, Multi_key: compose_linux.bi).
 fn x11Text(*State s, *u8 e) unsafe {
     if !s[0].textInput { return; }
     let state = u16At(e, 28);
     if (state & 12) != 0 { return; }       // Ctrl or Alt (Mod1): a shortcut, not text
     let t = x11Keymap(s);
-    let cp = keysymChar(t, keysymFor(t, int(e[1]), state));
-    if cp < 32 || cp == 127 || (cp >= 128 && cp < 160) { return; }
-    var b = StrBuf.new();
-    ref b.writeChar(char(u32(cp)));
-    pushText(s, ref b.take());
+    let ks = keysymFor(t, int(e[1]), state);
+    let cp = keysymChar(t, ks);
+    var alone = "";
+    if cp >= 32 && cp != 127 && !(cp >= 128 && cp < 160) {
+        var b = StrBuf.new();
+        ref b.writeChar(char(u32(cp)));
+        alone = ref b.take();
+    }
+    match composeFeed(s, mem.addr(s[0].sys.compose), ks, alone) {
+        Done(text) => pushText(s, text),
+        Pass => if alone != "" { pushText(s, alone); },
+        _ => {},
+    }
 }
 
 fn x11TextClose(*State s) unsafe { x11KeymapChanged(s); }

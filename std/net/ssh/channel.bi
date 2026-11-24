@@ -473,13 +473,13 @@ impl Channel {
         notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return;
         }
         var w = Writer.msg(MSG_CHANNEL_EOF);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r
     }
 
@@ -495,13 +495,13 @@ impl Channel {
         notifyChan(c, self.id);
         core.syncUnlock(c[0].sync);
         if skip {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return;
         }
         var w = Writer.msg(MSG_CHANNEL_CLOSE);
         ref w.uint32(remote);
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r
     }
 
@@ -649,7 +649,7 @@ impl Channel {
         let ch = c[0].chans.slot(self.id);
         if ch[0].closeOut || ch[0].closeIn || ch[0].state != CH_OPEN {
             core.syncUnlock(c[0].sync);
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return SshError.Closed;
         }
         let ticket = ch[0].reqIssued;
@@ -662,7 +662,7 @@ impl Channel {
         ref w.boolean(true);
         ref w.rawPtr(body.rawData(), body.len());
         let r = writePacketLocked(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r?;
         core.syncLock(c[0].sync);
         loop {
@@ -783,11 +783,11 @@ fn writeData(*Core c, int id, *u8 p, int n, int ext) : void ! SshError unsafe {
         let gone = c[0].chans[id].closeOut || c[0].chans[id].eofOut;
         core.syncUnlock(c[0].sync);
         if gone {
-            core.syncUnlock(c[0].wsync);
+            wunlock(c);
             return SshError.Closed;
         }
         let r = sendLockedWaiting(c, w.rawData(), w.len());
-        core.syncUnlock(c[0].wsync);
+        wunlock(c);
         r?;
         off += k;
     }
@@ -991,7 +991,7 @@ fn onGlobalReply(*Core c, bool ok, ref Reader r) : void ! SshError unsafe {
     let kind = ref c[0].globalPending.remove(0);
     if kind == 0 { ref c[0].globalReplies.push(GlobalReply { ok: ok, data: ref r.rest() }); }
     c[0].keepaliveMisses = 0;
-    core.syncNotify(c[0].sync);
+    notifyConn(c);
     core.syncUnlock(c[0].sync);
 }
 
@@ -1006,11 +1006,11 @@ fn globalRequest(*Core c, view Writer body, int deadline) : GlobalReply ! SshErr
     ref c[0].globalPending.push(0);
     core.syncUnlock(c[0].sync);
     let r = writePacketLocked(c, body.rawData(), body.len());
-    core.syncUnlock(c[0].wsync);
+    wunlock(c);
     r?;
     core.syncLock(c[0].sync);
     while c[0].globalReplies.len() <= base + ticket {
-        match waitStep(c, deadline) {
+        match waitConn(c, deadline) {
             Ok(v) => {},
             Err(e) => {
                 core.syncUnlock(c[0].sync);
@@ -1124,14 +1124,21 @@ async fn pump(Channel ch, net.Stream s) {
     let ignored = s.shutdown(net.Shutdown.Write);
     // the peer's data has ended; the other direction goes on until the
     // local end finishes or the peer closes the channel
-    while !back.done() && !ch.isClosed() {
-        if !sleep(10.ms) { break; }
+    if !back.done() && !ch.isClosed() {
+        let closed = spawn waitClosed(ch);
+        let ignored = await race(back, closed);
+        closed.cancel();
+        await closed;
     }
     back.cancel();
     await back;
     let ignored2 = await ch.close();
     s.close();
 }
+
+// waitClosed waits until the peer closes the channel or the connection
+// ends.
+async fn waitClosed(Channel ch) { let ignored = await ch.wait(); }
 
 async fn pumpToChannel(Channel ch, net.Stream s) {
     var buf = List<u8>();

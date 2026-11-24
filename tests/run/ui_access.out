@@ -1,0 +1,24 @@
+Window "Test window"
+  Window "Settings" expanded true [Collapse]
+    Label "Hello"
+    Button "Save" [Press]
+    CheckBox "On" checked false [Press]
+    Slider "Volume" value "5" range 5.0 of 0.0..10.0 [SetValue, Increment, Decrement]
+    TextField "Name" value "ab" [Focus, SetValue]
+    TextField "Notes" value "one\ntwo" [Focus, SetValue] multiline
+    TreeItem "More" expanded false [Press, Expand]
+    TabList "tabs"
+      Tab "First" selected [Press]
+      ProgressBar "" value "25%" range 0.25 of 0.0..1.0
+      Tab "Second" [Press]
+    Image ""
+same ids the next frame: true
+the button's parent is the window: true, at index 1
+hit test at the button's middle: true
+after: saves 1, on true, volume 6, name "typed in", notes "a\nb"
+More expanded: true, its child: inside
+Second selected after the click shows: true
+volume set to 42, clamped: 10; focus is Name: true, editing true
+collapsed: expanded false, children 0, actions [Expand]
+a request for no node does nothing: saves 1
+by hand: Quit's parent 2, index 1, hit (50, 45) is 4, focus 1, Play can Press true

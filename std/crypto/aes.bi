@@ -1,7 +1,10 @@
 // AES (FIPS 197) encryption with 128, 192 and 256-bit keys, bitsliced
 // (BearSSL's aes_ct64 design): four blocks at a time in eight 64-bit
 // words, the S-box as Boyar and Peralta's 113-gate circuit. There are no
-// table lookups, so timing does not depend on the key or the data. Only
+// table lookups, so timing does not depend on the key or the data. Where
+// the CPU has AES instructions (AES-NI on x86-64, the cryptographic
+// extension on arm64: aeshw.bi) the blocks run on them instead, from the
+// same key's plain round keys. Only
 // the forward direction is here: GCM and CTR, and with them TLS 1.3 and
 // QUIC, never run AES backwards.
 //
@@ -285,6 +288,7 @@ fn aesSubWord(u32 x) : u32 unsafe {
 // Aes is an expanded AES encryption key.
 struct Aes {
     priv [120]u64 sk;   // (rounds + 1) * 8 bitsliced round-key words
+    priv [60]u32 rk;    // the round keys in FIPS 197's byte order, for aeshw
     priv int rounds;
 
     // new expands a 16, 24 or 32-byte key (AES-128, AES-192, AES-256).
@@ -348,8 +352,10 @@ struct Aes {
             }
             i += 4;
         }
+        var [60]u32 rk;
+        core.memcpy(mem.cast<u8>(mem.addr(rk)), mem.cast<u8>(wp), nkf * 4);
         wipe(mem.cast<u8>(wp), 240);
-        Aes { sk: sk, rounds: rounds }
+        Aes { sk: sk, rk: rk, rounds: rounds }
     }
 
     // encryptBlock encrypts one 16-byte block.
@@ -365,6 +371,10 @@ struct Aes {
     // encrypt4 encrypts four 16-byte blocks: 64 bytes at src to dst (which
     // may be src).
     unsafe fn encrypt4(view self, *u8 src, *u8 dst) {
+        if aesHwOn() {
+            aesEncryptHw(mem.cast<u8>(mem.addr(self.rk)), self.rounds, src, dst, 4);
+            return;
+        }
         var [16]u32 w;
         let wp = mem.cast<u32>(mem.addr(w));
         for i in 0..16 { wp[i] = le32(src, i * 4); }

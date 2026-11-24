@@ -14,9 +14,10 @@ struct Sys {
     bool wayland;
     X11 x;
     *Wl wl;          // the Wayland state, calloc'd (null on X11)
+    Compose compose; // dead keys and compose sequences: compose_linux.bi
 }
 
-fn sysZero() : Sys unsafe { Sys { wayland: false, x: x11Zero(), wl: mem.null<Wl>() } }
+fn sysZero() : Sys unsafe { Sys { wayland: false, x: x11Zero(), wl: mem.null<Wl>(), compose: composeZero() } }
 
 fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let want = os.env("BISMUTH_WINDOW") ?? "";
@@ -64,11 +65,15 @@ fn sysClipboard(*State s) : str? unsafe {
 }
 
 // sysTextInput: Wayland enables its input method from the pump
-// (wlTextSync); X11 has none.
-fn sysTextInput(*State s, bool on) unsafe {}
+// (wlTextSync); X11 tells IBus (ibus_linux.bi). A compose sequence in
+// progress ends when text input does.
+fn sysTextInput(*State s, bool on) unsafe {
+    if !on { composeResetState(s, mem.addr(s[0].sys.compose)); }
+    if !s[0].sys.wayland { ibusFocus(s, on && s[0].sys.x.focused); }
+}
 
 fn sysTextRect(*State s) unsafe {
-    if s[0].sys.wayland { wlTextRect(s); }
+    if s[0].sys.wayland { wlTextRect(s); } else { ibusRect(s); }
 }
 
 fn sysNative(*State s) : Native unsafe {
@@ -83,4 +88,5 @@ fn sysClose(*State s) unsafe {
     } else {
         x11Close(s);
     }
+    composeFree(mem.addr(s[0].sys.compose));
 }

@@ -169,3 +169,6 @@ echoed 2097152 bytes, same true, then the end of the stream (0 more)
 == not TLS
 TLS client, plain server: the peer is not speaking TLS (a record of type 72)
 plain client, TLS server: Ok("server failed: the peer is not speaking TLS (a record of type 71)")
+== suite order with AES instructions
+Tls13: the preferred suite
+Tls12: the preferred suite

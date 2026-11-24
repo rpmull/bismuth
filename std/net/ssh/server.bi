@@ -146,10 +146,9 @@ async fn serve(net.Listener l, ServerConfig cfg) : void ! SshError {
         while i < conns.len() {
             if conns[i].done() { ref conns.swapRemove(i); } else { i += 1; }
         }
-        match await l.accept(200.ms) {
+        match await l.accept() {
             Ok(s) => ref conns.push(spawn serveConn(s, cfg)),
             Err(e) => match e {
-                Timeout => {},
                 Cancelled => { return; },
                 Closed => { return; },
                 _ => { if !sleep(10.ms) { return; } },
@@ -191,19 +190,24 @@ async fn serveConn(net.Stream s, ServerConfig cfg) : void ! SshError unsafe {
     }
 }
 
-// authWatchdog ends a connection that has not authenticated in time.
+// authWatchdog ends a connection that has not authenticated in time:
+// it waits on the connection, which authOutcome wakes.
 async fn authWatchdog(*Core c, int deadline) unsafe {
-    loop {
-        core.syncLock(c[0].sync);
-        let done = c[0].authed || c[0].dead;
-        core.syncUnlock(c[0].sync);
-        if done { return; }
-        if core.nowNanos() >= deadline {
-            fail(c, SshError.Auth("authentication timed out"));
-            return;
+    core.syncLock(c[0].sync);
+    while !c[0].authed {
+        match waitConn(c, deadline) {
+            Ok(v) => {},
+            Err(e) => {
+                core.syncUnlock(c[0].sync);
+                match e {
+                    Timeout => fail(c, SshError.Auth("authentication timed out")),
+                    _ => {},
+                }
+                return;
+            },
         }
-        if !sleep(50.ms) { return; }
     }
+    core.syncUnlock(c[0].sync);
 }
 
 // addTask keeps a task the connection started, dropping finished ones.
@@ -307,7 +311,7 @@ fn authOutcome(*Core c, view str user, bool ok) : void ! SshError unsafe {
         core.syncLock(c[0].sync);
         c[0].authed = true;
         c[0].user = user;
-        core.syncNotify(c[0].sync);
+        notifyConn(c);
         core.syncUnlock(c[0].sync);
         return sendFromReader(c, Writer.msg(MSG_USERAUTH_SUCCESS));
     }
@@ -506,11 +510,11 @@ fn serverGlobalRequest(*Core c, view str name, ref Reader r) : Writer ! SshError
             Err(e) => { return Writer.msg(MSG_REQUEST_FAILURE); },
         };
         let bound = l.port();
-        let stop = Atomic<int>(0);
+        let t = spawn serveForward(c, l, addr, bound);
         core.syncLock(c[0].sync);
-        ref c[0].forwards.push(ForwardSpec { addr: addr, port: bound, stop: stop });
+        ref c[0].forwards.push(ForwardSpec { addr: addr, port: bound, task: t });
         core.syncUnlock(c[0].sync);
-        addTask(c, spawn serveForward(c, l, addr, bound, stop));
+        addTask(c, t);
         var w = Writer.msg(MSG_REQUEST_SUCCESS);
         if port == 0 { ref w.uint32(bound); }
         return w;
@@ -524,7 +528,7 @@ fn serverGlobalRequest(*Core c, view str name, ref Reader r) : Writer ! SshError
         while i < c[0].forwards.len() {
             let f = c[0].forwards[i];
             if f.port == port && f.addr == addr {
-                f.stop.store(1);
+                f.task?.cancel();
                 ref c[0].forwards.remove(i);
                 found = true;
             } else {
@@ -538,22 +542,20 @@ fn serverGlobalRequest(*Core c, view str name, ref Reader r) : Writer ! SshError
 }
 
 // serveForward accepts connections on a forward's listener and opens a
-// forwarded-tcpip channel back to the client for each, until stop is set
-// (cancel-tcpip-forward) or the task is cancelled. It alone closes the
-// listener, so no accept can run on a descriptor number reused after.
-async fn serveForward(*Core c, net.Listener l, str addr, int port, Atomic<int> stop) unsafe {
+// forwarded-tcpip channel back to the client for each, until the task is
+// cancelled (cancel-tcpip-forward, or the connection's end). It alone
+// closes the listener, so no accept can run on a descriptor number
+// reused after.
+async fn serveForward(*Core c, net.Listener l, str addr, int port) unsafe {
     var pumps = List<Task<void>>();
-    while stop.load() == 0 {
+    loop {
         var i = 0;
         while i < pumps.len() {
             if pumps[i].done() { ref pumps.swapRemove(i); } else { i += 1; }
         }
-        let s = match await l.accept(200.ms) {
+        let s = match await l.accept() {
             Ok(x) => x,
-            Err(e) => match e {
-                Timeout => { continue; },
-                _ => { break; },
-            },
+            Err(e) => { break; },
         };
         var oh = "";
         var op = 0;

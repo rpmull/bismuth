@@ -134,6 +134,33 @@ impl Ui {
     fn setClipboard(view self, str text) { ref self.s.setClipboard(text); }
     fn clipboard(view self) : str { ref self.s.clipboardText() }
 
+    // ---------------------------------------------------------------- accessibility
+
+    // accessTree is the last frame's accessibility tree (see access.bi):
+    // a node per widget, inside the window, scrolling region, table or
+    // tree node it is in, under a root for the whole display. A window
+    // bound with bindWindow gets it at each endFrame (w.setAccessTree), and
+    // screen readers' requests come back through feed as Event.Access: a
+    // Press clicks the item, Focus starts editing a text field, SetValue
+    // sets a field's text or a slider's value, Increment and Decrement
+    // step a slider, Expand and Collapse open and close headers, tree
+    // nodes and windows. Requests take effect in the next frame.
+    fn accessTree(view self) : window.AccessTree { self.s.atree }
+
+    // setAccessName names the tree's root: the window's title, as a screen
+    // reader says it.
+    fn setAccessName(view self, str name) { ref self.s.setAccessName(name); }
+
+    // accessItem adds a node for an item of your own (see reserve and
+    // interact) at r, with the id of an item labelled label, so a screen
+    // reader's Press reaches interact(label, r) as a click. It returns the
+    // node's id; the node takes Press unless actions says otherwise.
+    fn accessItem(view self, str label, window.AccessRole role, Rect r, str value = "", List<window.AccessAction> actions = [window.AccessAction.Press]) : u64 {
+        let id = self.s.id(label);
+        ref self.s.accessCustom(id, role, shown(label), r, value, actions);
+        u64(id)
+    }
+
     // ---------------------------------------------------------------- windows and regions
 
     // beginWindow starts a window titled title, placed at initial the first

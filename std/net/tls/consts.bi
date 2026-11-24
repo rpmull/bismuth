@@ -175,18 +175,35 @@ fn suiteName(int id) : str {
     }
 }
 
-// The suites offered and accepted, in preference order. ChaCha20-Poly1305
-// comes first: without AES instructions it is the fastest here (see
-// std.crypto).
-fn suites13() : List<int> { [TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384] }
+// The suites offered and accepted, in preference order. Where std.crypto
+// runs AES-GCM on the CPU's AES and carry-less multiply instructions
+// (crypto.aesInstructions: AES-NI and PCLMULQDQ, arm64's AES and PMULL)
+// AES-128-GCM comes first, as rustls and quinn put it, being about twice
+// as fast as ChaCha20-Poly1305 there; without them ChaCha20-Poly1305 does,
+// AES-GCM's bitsliced software being far slower.
+fn suites13() : List<int> {
+    if aesFirst() { return [TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256]; }
+    [TLS_CHACHA20_POLY1305_SHA256, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384]
+}
 
 fn suites12() : List<int> {
+    if aesFirst() {
+        return [
+            TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        ];
+    }
     [
         TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
         TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
         TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
     ]
 }
+
+// aesFirst reports whether the suite lists put AES-GCM first: whether
+// std.crypto's AES-GCM is on the CPU's instructions (asked once).
+fn aesFirst() : bool { crypto.aesInstructions() }
 
 fn allSuites() : List<int> {
     var out = suites13();

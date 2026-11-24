@@ -1,0 +1,23 @@
+Window "Settings" Expanded
+  Text "Audio"
+  CheckBox "Sound" toggle=Off invoke
+  Slider "Volume" range=3/10
+  Edit "Name" value="ab"
+  TreeItem "Details" Collapsed invoke
+  Button "Save" invoke
+Save is 42 pixels wide, and the element at its corner is Save: True
+Sound toggled on: True
+Volume set to 7: True
+Name set: True
+Name has the focus: True
+Details expanded, its child: True
+Save invoked
+--- the program:
+access Press ""
+access SetValue "7.0"
+access Focus ""
+access SetValue "hello"
+access Focus ""
+access Expand ""
+access Press ""
+the GUI's values: sound true, volume 7, name "hello", saved true

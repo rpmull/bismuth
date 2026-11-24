@@ -1,5 +1,5 @@
 == handshake and echo
-client: TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 alpn echo server quic.test
+client: TLSv1.3 the preferred suite alpn echo server quic.test
 echo: hello, quic
 == 300 streams, at most 100 open at once
 streams echoed intact: 300 of 300

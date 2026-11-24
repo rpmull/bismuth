@@ -179,7 +179,11 @@ fn main() : void ! quic.QuicError unsafe {
     let srv = spawn serveEcho(ep, 2);
     let c = await quic.connect("localhost:{ep.port()}", client)?;
     let info = c.info();
-    print("client: {info.version} {info.cipherSuite} alpn {c.alpn()} server {info.peerCertificates[0].subject.commonName()}");
+    // AES-128-GCM where std.crypto runs it on AES instructions, else
+    // ChaCha20-Poly1305
+    let preferred = if crypto.aesInstructions() { "TLS_AES_128_GCM_SHA256" } else { "TLS_CHACHA20_POLY1305_SHA256" };
+    let suite = if info.cipherSuite == preferred { "the preferred suite" } else { info.cipherSuite };
+    print("client: {info.version} {suite} alpn {c.alpn()} server {info.peerCertificates[0].subject.commonName()}");
     let hello = await echo(c, "hello, quic".bytes())?;
     print("echo: {core.strFromBytes(hello.asSlice().data(), hello.len())}");
 

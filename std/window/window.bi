@@ -89,6 +89,9 @@ enum Event {
     // commits it), with the caret's byte offset in it; "" when composing
     // ends or is cancelled
     Preedit(str text, int caret),
+    // assistive technology asks node (an AccessTree's) to do action;
+    // value is the text for SetValue (see access.bi)
+    Access(u64 node, AccessAction action, str value),
 }
 
 // Native names the OS objects a renderer draws into. kind is NATIVE_XCB
@@ -122,6 +125,7 @@ struct State {
     [4]int textRect;   // w.setTextInputRect's: x, y, width, height
     bool composing;    // a Preedit with text was the last one sent
     [4]u64 keysDown;   // a bit per evdev code below 256: which keys are down
+    AccessState access; // w.setAccessTree's tree and the OS adapter: access.bi
     Sys sys;
 }
 
@@ -143,6 +147,7 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         textRect: [0, 0, 0, 0],
         composing: false,
         keysDown: [0, 0, 0, 0],
+        access: accessZero(),
         sys: sysZero(),
     });
     match sysOpen(p, o) {
@@ -163,7 +168,10 @@ impl Window {
         if s[0].head >= s[0].queue.len() {
             ref s[0].queue.clear();
             s[0].head = 0;
-            if !s[0].closed { sysPump(s); }
+            if !s[0].closed {
+                sysPump(s);
+                accessPump(s);
+            }
             if s[0].queue.len() == 0 { return null; }
         }
         let e = s[0].queue[s[0].head];
@@ -182,8 +190,8 @@ impl Window {
     // games that bind keys get no input method in their way). It enables
     // the input method too: zwp_text_input_v3 on Wayland (while the window
     // has focus), the window's IME context on Windows, NSTextInputClient on
-    // macOS. X11 has no input method here: Text comes from the keyboard
-    // mapping (no dead keys, no composition).
+    // macOS, an IBus input context on X11 (ibus_linux.bi; Text from the
+    // keyboard mapping and compose sequences when no input method runs).
     fn textInput(view self, bool on) unsafe {
         if self.p[0].textInput == on { return; }
         self.p[0].textInput = on;
@@ -230,6 +238,7 @@ impl Window {
         let s = self.p;
         if !s[0].closed {
             s[0].closed = true;
+            accessClose(s);
             sysClose(s);
         }
         mem.drop(s, 0);

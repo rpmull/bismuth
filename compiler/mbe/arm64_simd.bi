@@ -36,6 +36,8 @@
 //	                      halves' products)
 //	alignr                ext of the pair (b, a)
 //	clmullo, clmulhi      pmull, pmull2 (1q of 1d/2d)
+//	aese, aesmc           aese, aesmc (x86-64's aesenc and aesenclast are
+//	                      scalarized)
 //	sha256h, h2, su0, su1 the SHA2 instructions (x86-64's SHA VOps are
 //	                      scalarized)
 //
@@ -79,7 +81,7 @@ fn valueOK(view ir.Func f, int v) : bool {
     let op = f.vOp[v];
     if op == ir.OP_VOP {
         let k = f.vAuxInt[v];
-        if k <= 0 || k >= ir.VOP_COUNT || (k >= ir.VOP_GETLO && k <= ir.VOP_JOIN) || ir.vopShaX86(k) { return false; }
+        if k <= 0 || k >= ir.VOP_COUNT || (k >= ir.VOP_GETLO && k <= ir.VOP_JOIN) || ir.vopShaX86(k) || ir.vopAesX86(k) { return false; }
         return !(ir.vopByteShift(k) || k == ir.VOP_ALIGNR) || ir.vopByteCount(f, v) >= 0;
     }
     if op == ir.OP_VSHUFFLE { return ir.shuffleMask(f.vAuxInt[v]); }
@@ -579,6 +581,18 @@ fn vop(ref isel.FB fb, view ir.Func f, int v) {
         let b = isel.reg(ref fb, f, f.vArgs[v][1]);
         let d = isel.def(ref fb, f, v);
         vi(ref fb, if k == ir.VOP_CLMULHI { neon.V_PMULL2 } else { neon.V_PMULL }, neon.ARR_2D, d, a, b, 0);
+        return;
+    }
+    if k == ir.VOP_AESE || k == ir.VOP_AESMC {
+        // aese: d = a, then d ^= b and SubBytes, ShiftRows; aesmc d, a
+        let d = isel.def(ref fb, f, v);
+        if k == ir.VOP_AESMC {
+            vi(ref fb, neon.V_AESMC, neon.ARR_16B, d, a, -1, 0);
+            return;
+        }
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        isel.copy(ref fb, d, a);
+        vi(ref fb, neon.V_AESE, neon.ARR_16B, d, b, -1, 0);
         return;
     }
     if ir.vopSha(k) {

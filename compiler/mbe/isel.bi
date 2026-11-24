@@ -2699,7 +2699,16 @@ fn genVop(ref FB fb, view ir.Func f, int v) {
         emit(ref fb, sseImmIns(mir.M_SSEI, insts.PCLMULQDQ, mir.regOp(d), mir.regOp(rb), if k == ir.VOP_CLMULHI { 17 } else { 0 }));
         return;
     }
-    if ir.vopSha(k) { panic("{f.name}: v{v}: {ir.vopName(k)} is an arm64 instruction"); }
+    if ir.vopAesX86(k) {
+        // aesenc, aesenclast: d = a op b (AES-NI: the program asks first)
+        let d = def(ref fb, f, v);
+        let ra = reg(ref fb, f, x);
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        copy(ref fb, d, ra);
+        emit(ref fb, sseIns(if k == ir.VOP_AESENC { insts.AESENC } else { insts.AESENCLAST }, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    if ir.vopSha(k) || ir.vopAes(k) { panic("{f.name}: v{v}: {ir.vopName(k)} is an arm64 instruction"); }
     if f.vType[v] == ir.I32X8 || f.vType[x] == ir.I32X8 {
         genVop8(ref fb, f, v);
         return;

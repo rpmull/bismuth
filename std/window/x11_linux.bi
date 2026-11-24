@@ -51,6 +51,8 @@ struct X11 {
     u32 lastTime;           // the last input event's time, for selection requests
     XClip clip;             // clipboard_x11_linux.bi
     XText text;             // text_x11_linux.bi
+    XIbus ibus;             // the input method: ibus_linux.bi
+    bool focused;           // no FocusOut since the last FocusIn (true at first)
 }
 
 const XCB_CW_EVENT_MASK = 2048;
@@ -76,6 +78,8 @@ fn x11Zero() : X11 unsafe {
         lastTime: 0,
         clip: xclipZero(),
         text: xtextZero(),
+        ibus: xibusZero(),
+        focused: true,
     }
 }
 
@@ -200,6 +204,7 @@ fn x11Pump(*State s) unsafe {
         handleXEvent(s, e);
         cFree(e);
     }
+    ibusPump(s);
 }
 
 fn i16At(*u8 e, int off) : int unsafe { int(mem.cast<i16>(mem.offset(e, off))[0]) }
@@ -220,10 +225,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
     let detail = int(e[1]);
     if kind >= 2 && kind <= 6 { s[0].sys.x.lastTime = u32At(e, 4); }    // keys, buttons, motion
     match kind {
-        2 => {
-            pushKey(s, detail - 8, true);
-            x11Text(s, e);
-        },
+        2 => x11KeyPress(s, e, false),
         3 => {
             // an auto-repeat is a release and a press with the same time
             // and key; report it as one repeated KeyDown
@@ -231,13 +233,13 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             let nx = x.pollForQueuedEvent(x.conn);
             if !mem.isNull(nx) {
                 if (int(nx[0]) & 127) == 2 && int(nx[1]) == detail && u32At(nx, 4) == u32At(e, 4) {
-                    push(s, Event.KeyDown(keyFromEvdev(detail - 8), true));
-                    x11Text(s, nx);
+                    x11KeyPress(s, nx, true);
                     cFree(nx);
                     return;
                 }
                 s[0].sys.x.pending = nx;
             }
+            x11KeyRelease(s, e);
             pushKey(s, detail - 8, false);
         },
         4 => {
@@ -249,8 +251,17 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         },
         5 => if detail < 4 || detail > 7 { push(s, Event.MouseUp(xButton(detail))); },
         6 => push(s, Event.MouseMove(f32(i16At(e, 24)), f32(i16At(e, 26)))),
-        9 => push(s, Event.Focus(true)),
-        10 => push(s, Event.Focus(false)),
+        9 => {
+            push(s, Event.Focus(true));
+            s[0].sys.x.focused = true;
+            ibusFocus(s, s[0].textInput);
+        },
+        10 => {
+            push(s, Event.Focus(false));
+            s[0].sys.x.focused = false;
+            ibusFocus(s, false);
+            composeResetState(s, mem.addr(s[0].sys.compose));
+        },
         22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
         33 => if u32At(e, 12) == s[0].sys.x.atomDelete { push(s, Event.Close); },
         29 => x11ClipClear(s, e),           // SelectionClear
@@ -265,7 +276,29 @@ fn x11Close(*State s) unsafe {
     if !mem.isNull(x.pending) { cFree(x.pending); }
     x11CursorClose(s);
     x11TextClose(s);
+    ibusClose(s);
     x.destroyWindow(x.conn, x.win);
     x.flush(x.conn);
     x.disconnect(x.conn);
+}
+
+type XcbTranslate = extern c fn(*u8, u32, u32, i16, i16) : u32;
+
+// x11Origin is where the window's drawable area's top-left corner is on
+// the screen (xcb_translate_coordinates to the root), for accessibility's
+// screen coordinates.
+fn x11Origin(*State s) : (int, int) unsafe {
+    let x = s[0].sys.x;
+    let lib = dl.Lib { handle: x.lib };
+    let tf = lib.sym("xcb_translate_coordinates");
+    let rf = lib.sym("xcb_translate_coordinates_reply");
+    if mem.isNull(tf) || mem.isNull(rf) || mem.isNull(x.conn) { return (0, 0); }
+    let root = mem.cast<u32>(x.screen)[0];
+    let cookie = core.bitcast<XcbTranslate>(tf)(x.conn, x.win, root, 0, 0);
+    let r = core.bitcast<XcbInternAtomReply>(rf)(x.conn, cookie, mem.null<u8>());
+    if mem.isNull(r) { return (0, 0); }
+    let ox = i16At(r, 12);
+    let oy = i16At(r, 14);
+    cFree(r);
+    (ox, oy)
 }

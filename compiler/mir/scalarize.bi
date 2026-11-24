@@ -371,6 +371,13 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
         }
         return out;
     }
+    if ir.vopAes(k) {
+        var bw2 = List<int>();
+        if k != ir.VOP_AESMC {
+            for q in 0..4 { ref bw2.push(laneOf(ref f, ref ls, f.vArgs[v][1], q)); }
+        }
+        return aesBlock(ref f, ref b, k, aw, bw2);
+    }
     if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
         var bw2 = List<int>();
         for q in 0..4 { ref bw2.push(laneOf(ref f, ref ls, f.vArgs[v][1], q)); }
@@ -468,6 +475,97 @@ fn clmul64(ref ir.Func f, ref Bld b, int alo, int ahi, int blo, int bhi) : List<
         ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, w, k32w)))));
     }
     out
+}
+
+// sboxGates is the AES S-box as Boyar and Peralta's circuit (std.crypto's
+// aesSbox): gate g computes value 8 + g from values a and b as a ^ b (0),
+// a & b (1) or a ^ ~b (2), three numbers per gate; values 0..7 are the
+// input byte's bits 7..0, and sboxOut the values of the output's.
+fn sboxGates() : List<int> {
+    [
+        0, 3, 5, 0, 0, 6, 0, 0, 3, 0, 0, 5, 0, 1, 2, 0, 12, 7, 0, 13, 3, 0, 9, 8, 0, 13, 0, 0, 13, 6,
+        0, 17, 11, 0, 4, 15, 0, 19, 5, 0, 19, 1, 0, 20, 7, 0, 20, 12, 0, 21, 10, 0, 7, 24, 0, 23, 24, 0, 23, 11,
+        0, 12, 24, 0, 9, 28, 0, 0, 28, 1, 15, 20, 1, 18, 22, 0, 32, 31, 1, 14, 7, 0, 34, 31, 1, 9, 28, 1, 17, 13,
+        0, 37, 36, 1, 16, 25, 0, 39, 36, 1, 10, 24, 1, 8, 26, 0, 42, 41, 1, 11, 23, 0, 44, 41, 0, 33, 43, 0, 35, 45,
+        0, 38, 43, 0, 40, 45, 0, 46, 21, 0, 47, 27, 0, 48, 29, 0, 49, 30, 0, 50, 51, 1, 50, 52, 0, 53, 55, 1, 54, 56,
+        0, 57, 51, 0, 52, 53, 0, 51, 55, 1, 60, 59, 0, 61, 53, 0, 52, 62, 0, 56, 62, 1, 53, 64, 0, 65, 63, 0, 56, 65,
+        1, 58, 67, 0, 54, 68, 0, 69, 66, 0, 58, 62, 0, 58, 69, 0, 62, 66, 0, 71, 70, 1, 73, 20, 1, 66, 22, 1, 62, 7,
+        1, 72, 28, 1, 69, 13, 1, 58, 25, 1, 71, 24, 1, 74, 26, 1, 70, 23, 1, 73, 15, 1, 66, 18, 1, 62, 14, 1, 72, 9,
+        1, 69, 17, 1, 58, 16, 1, 71, 10, 1, 74, 8, 1, 70, 11, 0, 90, 91, 0, 85, 86, 0, 80, 88, 0, 84, 85, 0, 77, 87,
+        0, 77, 80, 0, 82, 83, 0, 75, 78, 0, 81, 82, 0, 91, 92, 0, 87, 95, 0, 97, 100, 0, 79, 93, 0, 78, 101, 0, 93, 104,
+        0, 89, 104, 0, 99, 105, 0, 96, 105, 0, 79, 106, 0, 108, 109, 0, 76, 110, 0, 106, 110, 2, 103, 109, 2, 95, 107, 0, 111, 112,
+        0, 100, 113, 0, 98, 113, 0, 94, 112, 2, 111, 118, 2, 102, 117
+    ]
+}
+
+fn sboxOut() : List<int> { [114, 121, 122, 118, 119, 120, 115, 116] }
+
+// subWord applies the AES S-box to the four bytes of the i32 w: each bit
+// of the bytes gathered into its own word (bit 0 of each byte), the
+// circuit run on the four bytes at once, and the bits put back.
+fn subWord(ref ir.Func f, ref Bld b, int w) : int {
+    let ones = k32(ref f, 0x01010101);
+    var vals = List<int>();
+    for i in 0..8 {
+        let sh = 7 - i;
+        ref vals.push(op2(ref f, ref b, ir.OP_AND, if sh == 0 { w } else { op2(ref f, ref b, ir.OP_LSHR, w, k32(ref f, sh)) }, ones));
+    }
+    let gs = sboxGates();
+    var g = 0;
+    while g < gs.len() {
+        let x = vals[gs[g + 1]];
+        let y = vals[gs[g + 2]];
+        let kind = gs[g];
+        let r = if kind == 1 { op2(ref f, ref b, ir.OP_AND, x, y) } else if kind == 0 { op2(ref f, ref b, ir.OP_XOR, x, y) } else { op2(ref f, ref b, ir.OP_XOR, x, op2(ref f, ref b, ir.OP_XOR, y, k32(ref f, -1))) };
+        ref vals.push(r);
+        g += 3;
+    }
+    var out = -1;
+    for i, o in sboxOut() {
+        var bit = op2(ref f, ref b, ir.OP_AND, vals[o], ones);
+        let sh = 7 - i;
+        if sh > 0 { bit = op2(ref f, ref b, ir.OP_SHL, bit, k32(ref f, sh)); }
+        out = if out < 0 { bit } else { op2(ref f, ref b, ir.OP_OR, out, bit) };
+    }
+    out
+}
+
+// mixWord is AES's MixColumns of the column w (byte r of the i32 row r):
+// 2a_r ^ 3a_(r+1) ^ a_(r+2) ^ a_(r+3), with t = 2w per byte (xtime).
+fn mixWord(ref ir.Func f, ref Bld b, int w) : int {
+    let lo = op2(ref f, ref b, ir.OP_SHL, op2(ref f, ref b, ir.OP_AND, w, k32(ref f, 0x7f7f7f7f)), k32(ref f, 1));
+    let hi = op2(ref f, ref b, ir.OP_AND, op2(ref f, ref b, ir.OP_LSHR, w, k32(ref f, 7)), k32(ref f, 0x01010101));
+    let t = op2(ref f, ref b, ir.OP_XOR, lo, op2(ref f, ref b, ir.OP_MUL, hi, k32(ref f, 0x1b)));
+    let wt = op2(ref f, ref b, ir.OP_XOR, w, t);
+    xor3(ref f, ref b, op2(ref f, ref b, ir.OP_XOR, t, rotr32(ref f, ref b, wt, 8)), rotr32(ref f, ref b, w, 16), rotr32(ref f, ref b, w, 24))
+}
+
+// aesBlock computes the four words of an AES VOp (aesenc, aesenclast,
+// aese, aesmc) from its operands' words, as Intel's SDM and Arm's ARM
+// define the instructions: byte 4c + r of the state is row r of column c.
+fn aesBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c) : List<int> {
+    var st = a.clone();
+    if k == ir.VOP_AESE {
+        for j in 0..4 { st[j] = op2(ref f, ref b, ir.OP_XOR, st[j], c[j]); }
+    }
+    if k != ir.VOP_AESMC {
+        // ShiftRows: row r of column j from column j + r
+        var bs = List<int>();
+        for j in 0..16 {
+            let r = j % 4;
+            let col = (j / 4 + r) % 4;
+            ref bs.push(laneGet(ref f, ref b, st, 8, col * 4 + r, false));
+        }
+        st = lanesPut(ref f, ref b, bs, 8);
+        for j in 0..4 { st[j] = subWord(ref f, ref b, st[j]); }
+    }
+    if k == ir.VOP_AESENC || k == ir.VOP_AESMC {
+        for j in 0..4 { st[j] = mixWord(ref f, ref b, st[j]); }
+    }
+    if k == ir.VOP_AESENC || k == ir.VOP_AESENCLAST {
+        for j in 0..4 { st[j] = op2(ref f, ref b, ir.OP_XOR, st[j], c[j]); }
+    }
+    st
 }
 
 // rotr32 is x rotated right by n (0 < n < 32).

@@ -1,0 +1,23 @@
+application role application, toolkit Bismuth, children 1
+frame "Bismuth access test"
+  internal frame "Settings" actions ["collapse"] expanded=true
+    label "Audio"
+    push button "Save" actions ["click"]
+    check box "Sound" actions ["click"] checked=false
+    slider "Volume" value 3.0 of 10.0 actions ["increment", "decrement"]
+    entry "Name" text "ab" editable
+    tree item "Details" actions ["click", "expand"] expanded=false
+frame's parent is the application: true
+Save is truextrue pixels, and the node at its corner: true
+DoAction click on Sound: true
+Sound checked after: true
+Volume set to 7: true
+SetTextContents: true, text after: true
+TextChanged delete at 0, 2 characters
+GrabFocus: true
+StateChanged focused 1, focused state: true
+DoAction expand on Details: true
+Details has a child after: true
+its child: Version 1
+unknown object: true
+the GUI's values: sound true, volume 7, name "hello", editing true

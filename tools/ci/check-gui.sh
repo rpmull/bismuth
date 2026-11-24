@@ -13,12 +13,16 @@
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor and
 # clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
-# clipboard_windows.bi) and examples/window for
+# clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
+# driving access_windows.bi, in the desktop session) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
 # back through Windows. Linux: the text, cursor and clipboard tests
-# (tests/gui/text_x11.bi, cursor_x11.bi, clipboard_x11.bi) under Xvfb; examples/window
+# (tests/gui/text_x11.bi, cursor_x11.bi, clipboard_x11.bi) under Xvfb, the
+# AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
+# the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
+# when ibus is installed); examples/window
 # on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
@@ -231,6 +235,32 @@ case "$(uname -s)" in
     else
       bad "tests/gui/clipboard_windows.bi does not build"
     fi
+    # UI Automation needs a desktop: from session 0, the logged-in one's
+    if "$bic" build --no-lint -o "$out/access.exe" tests/gui/access_windows.bi; then
+      ps=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tests/gui/access_windows.ps1)" -Program "$(cygpath -w "$out/access.exe")")
+      asession=$(powershell -NoProfile -Command '(Get-Process -Id $PID).SessionId' | tr -d '\r')
+      adesktops=$(powershell -NoProfile -Command '@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0).Count' | tr -d '\r')
+      if [ "$asession" = 0 ] && [ "${adesktops:-0}" = 0 ]; then
+        echo "skip  tests/gui/access_windows.bi: session 0 and no one logged on"
+      else
+        if [ "$asession" = 0 ]; then
+          # run-desktop.ps1 keeps its files beside the program, so the
+          # client goes beside the test program, started by a .cmd there
+          cp tests/gui/access_windows.ps1 "$out/"
+          printf '@powershell -NoProfile -ExecutionPolicy Bypass -File "%%~dp0access_windows.ps1" -Program "%%~dp0access.exe"\r\n' >"$out/access-uia.cmd"
+          ps=(powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/ci/run-desktop.ps1)" "$(cygpath -w "$out/access-uia.cmd")")
+        fi
+        got=$("${ps[@]}" | tr -d '\r')
+        if [ "$got" = "$(tr -d '\r' < tests/gui/access_windows.out)" ]; then
+          ok "tests/gui/access_windows.bi (UI Automation)"
+        else
+          bad "tests/gui/access_windows.bi: output differs"
+          diff <(tr -d '\r' < tests/gui/access_windows.out) <(echo "$got")
+        fi
+      fi
+    else
+      bad "tests/gui/access_windows.bi does not build"
+    fi
     "$bic" build --no-lint -o "$out/window.exe" examples/window/main.bi
     run=("$out/window.exe")
     run_app=("$out/window-app.exe")
@@ -312,6 +342,29 @@ case "$(uname -s)" in
       bad "tests/gui/text_x11.bi under Xvfb"
       diff tests/gui/text_x11.out "$out/text.out"
     fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+      echo "skip  tests/gui/im_x11.bi: needs xvfb-run and libXtst"
+    elif ! "$bic" build --no-lint -o "$out/im" tests/gui/im_x11.bi; then
+      bad "tests/gui/im_x11.bi does not build"
+    else
+      # dead keys and compose sequences with no input method, then through
+      # an ibus-daemon (tools/ci/with-ibus.sh) when ibus is installed
+      imlines='^(  Event|dead |Multi_key|ibus)'
+      if BISMUTH_IM=none BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/im" 2>&1 | grep -E "$imlines" >"$out/im.out" && cmp -s "$out/im.out" tests/gui/im_x11.out; then
+        ok "tests/gui/im_x11.bi: compose sequences under Xvfb"
+      else
+        bad "tests/gui/im_x11.bi: compose sequences under Xvfb"
+        diff tests/gui/im_x11.out "$out/im.out"
+      fi
+      if ! command -v ibus-daemon >/dev/null || ! command -v dbus-run-session >/dev/null; then
+        echo "skip  tests/gui/im_x11.bi through IBus: needs ibus-daemon and dbus-run-session"
+      elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" dbus-run-session -- tools/ci/with-ibus.sh "$out/im" 2>/dev/null | grep -E "$imlines" >"$out/im-ibus.out" && cmp -s "$out/im-ibus.out" tests/gui/im_x11_ibus.out; then
+        ok "tests/gui/im_x11.bi: an input method through IBus under Xvfb"
+      else
+        bad "tests/gui/im_x11.bi through IBus"
+        diff tests/gui/im_x11_ibus.out "$out/im-ibus.out"
+      fi
+    fi
     if ! command -v xvfb-run >/dev/null; then
       echo "skip  tests/gui/cursor_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/cursor" tests/gui/cursor_x11.bi; then
@@ -331,6 +384,16 @@ case "$(uname -s)" in
     else
       bad "tests/gui/clipboard_x11.bi under Xvfb"
       diff tests/gui/clipboard_x11.out "$out/clipboard.out"
+    fi
+    if ! command -v xvfb-run >/dev/null || ! command -v dbus-run-session >/dev/null; then
+      echo "skip  tests/gui/access_linux.bi: needs xvfb-run and dbus-run-session"
+    elif ! "$bic" build --no-lint -o "$out/access" tests/gui/access_linux.bi; then
+      bad "tests/gui/access_linux.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a dbus-run-session -- "$out/access" 2>/dev/null | grep -v '^dbus-daemon\[' >"$out/access.out" && cmp -s "$out/access.out" tests/gui/access_linux.out; then
+      ok "tests/gui/access_linux.bi (AT-SPI over D-Bus) under Xvfb"
+    else
+      bad "tests/gui/access_linux.bi under Xvfb"
+      diff tests/gui/access_linux.out "$out/access.out"
     fi
     weston=tools/ci/with-weston.sh
     if [ $native = 0 ]; then
