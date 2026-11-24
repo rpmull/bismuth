@@ -1,4 +1,5 @@
 native wayland
+Event.State(Fullscreen)
 Event.Resize(640, 480)
 Event.Focus(true)
 Event.MouseMove(40.0, 25.0)

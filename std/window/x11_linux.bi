@@ -52,6 +52,7 @@ struct X11 {
     XClip clip;             // clipboard_x11_linux.bi
     XText text;             // text_x11_linux.bi
     XIbus ibus;             // the input method: ibus_linux.bi
+    XDisp disp;             // state, fullscreen, monitors: display_x11_linux.bi
     bool focused;           // no FocusOut since the last FocusIn (true at first)
 }
 
@@ -81,6 +82,7 @@ fn x11Zero() : X11 unsafe {
         clip: xclipZero(),
         text: xtextZero(),
         ibus: xibusZero(),
+        disp: xdispZero(),
         focused: true,
     }
 }
@@ -131,8 +133,20 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
 
     xp[0].win = genId(conn);
     var u32 events = u32(XCB_EVENT_MASKS);
+    // where: as asked, centered on the primary monitor's work area, or 0, 0
+    // for the window manager to place
+    var px = o.x ?? 0;
+    var py = o.y ?? 0;
+    let placed = o.x != null || o.y != null || o.center;
+    if o.center && o.x == null && o.y == null {
+        let m = monitorAt(x11Monitors(s), 0, 0, 1, 1);
+        if m != null {
+            px = m.workX + (m.workWidth - o.width) / 2;
+            py = m.workY + (m.workHeight - o.height) / 2;
+        }
+    }
     // depth and class copied from the parent, border 0
-    createWindow(conn, 0, xp[0].win, root, 0, 0, u16.wrap(o.width), u16.wrap(o.height), 0, 1, visual,
+    createWindow(conn, 0, xp[0].win, root, i16.wrap(px), i16.wrap(py), u16.wrap(o.width), u16.wrap(o.height), 0, 1, visual,
         u32(XCB_CW_EVENT_MASK), mem.addr(events));
 
     xp[0].atomProtocols = atom(conn, internAtom, internReply, "WM_PROTOCOLS");
@@ -141,9 +155,9 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
     xp[0].atomUtf8 = atom(conn, internAtom, internReply, "UTF8_STRING");
     var del = xp[0].atomDelete;
     xp[0].changeProperty(conn, 0, xp[0].win, xp[0].atomProtocols, u32(XCB_ATOM_ATOM), 32, 1, mem.cast<u8>(mem.addr(del)));
-    if !o.resizable {
-        setFixedSize(s, o.width, o.height);
-    }
+    xp[0].disp.fixed = !o.resizable;
+    xp[0].disp.placed = placed;
+    x11Hints(s, o.width, o.height);
     x11SetTitle(s, o.title);
     xp[0].mapWindow(conn, xp[0].win);
     // the root's property changes: RESOURCE_MANAGER's Xft.dpi (the scale)
@@ -162,17 +176,26 @@ fn atom(*u8 conn, XcbInternAtom intern, XcbInternAtomReply reply, str name) : u3
     a
 }
 
-// setFixedSize sets WM_NORMAL_HINTS' minimum and maximum size (flags
-// PMinSize | PMaxSize; the struct is 18 32-bit words).
-fn setFixedSize(*State s, int w, int h) unsafe {
+// x11Hints sets WM_NORMAL_HINTS (18 32-bit words): a fixed-size window's
+// minimum and maximum size (PMinSize | PMaxSize), and for a placed one
+// USPosition | PPosition with static gravity, so the window manager puts
+// the drawable area itself, not its frame, at the position.
+fn x11Hints(*State s, int w, int h) unsafe {
+    let d = s[0].sys.x.disp;
     var [18]u32 hints;
     var i = 0;
     while i < 18 { hints[i] = 0; i += 1; }
-    hints[0] = 48;
-    hints[5] = u32.wrap(w);
-    hints[6] = u32.wrap(h);
-    hints[7] = u32.wrap(w);
-    hints[8] = u32.wrap(h);
+    if d.fixed {
+        hints[0] = hints[0] | 48;
+        hints[5] = u32.wrap(w);
+        hints[6] = u32.wrap(h);
+        hints[7] = u32.wrap(w);
+        hints[8] = u32.wrap(h);
+    }
+    if d.placed {
+        hints[0] = hints[0] | 517;
+        hints[17] = 10;           // StaticGravity
+    }
     let x = s[0].sys.x;
     // WM_NORMAL_HINTS is atom 40, of type WM_SIZE_HINTS (41)
     x.changeProperty(x.conn, 0, x.win, 40, 41, 32, 18, mem.cast<u8>(mem.addr(hints)));
@@ -279,6 +302,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
 }
 
 fn x11Close(*State s) unsafe {
+    x11RestoreMode(s);
     let x = s[0].sys.x;
     if !mem.isNull(x.pending) { cFree(x.pending); }
     x11CursorClose(s);
@@ -384,4 +408,5 @@ fn x11Dpi(*State s) : f32 unsafe {
 // resources change.
 fn x11Property(*State s, u32 win, u32 prop) unsafe {
     if win == x11Root(s) && prop == u32(XCB_ATOM_RESOURCE_MANAGER) { pushScale(s, x11Dpi(s)); }
+    if win == s[0].sys.x.win { x11StateProperty(s, prop); }
 }

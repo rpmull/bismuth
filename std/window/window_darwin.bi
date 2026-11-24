@@ -19,11 +19,12 @@ struct Sys {
     bool cursorHidden;   // cursor_darwin.bi
     u64 markedLen;       // the input method's marked text, in UTF-16 units: text_darwin.bi
     str marked;
+    bool modeChanged;    // exclusive fullscreen changed the screen's mode: display_darwin.bi
 }
 
 fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
-    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "" }
+    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "", modeChanged: false }
 }
 
 // the associated-object key: any stable address
@@ -39,7 +40,10 @@ export c fn bicWindowShouldClose(*u8 obj, *u8 cmd, *u8 sender) : i8 unsafe {
 
 export c fn bicWindowDidResize(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { updateSize(s); }
+    if !mem.isNull(mem.cast<u8>(s)) {
+        updateSize(s);
+        macState(s);     // zoomed or not
+    }
 }
 
 export c fn bicWindowDidBecomeKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
@@ -89,6 +93,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     ref ms.push(("windowDidBecomeKey:", core.fnAddr(bicWindowDidBecomeKey), "v@:@"));
     ref ms.push(("windowDidResignKey:", core.fnAddr(bicWindowDidResignKey), "v@:@"));
     ref ms.push(("windowDidChangeBackingProperties:", core.fnAddr(bicWindowDidChangeBacking), "v@:@"));
+    macStateMethods(ref ms);
     let dcls = objc.subclass("BismuthWindowDelegate", "NSObject", ms);
     let delegate = objc.call(objc.call(dcls, "alloc"), "init");
     objc.setTag(delegate, stateKey(), mem.cast<u8>(s));
@@ -103,6 +108,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     objc.msgB(win, sel("setReleasedWhenClosed:"), false);
     objc.msg1(win, sel("setDelegate:"), delegate);
     objc.msgB(win, sel("setAcceptsMouseMovedEvents:"), true);
+    objc.msgU(win, sel("setCollectionBehavior:"), 128);     // NSWindowCollectionBehaviorFullScreenPrimary
     s[0].sys.app = app;
     s[0].sys.win = win;
     // the content view takes typed text (text_darwin.bi)
@@ -119,6 +125,10 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     sysSetTitle(s, o.title);
     objc.call(win, "center");
+    if o.x != null || o.y != null {
+        let (cx, cy) = sysPosition(s) ?? (0, 0);
+        sysSetPosition(s, o.x ?? cx, o.y ?? cy);
+    }
     objc.msg1(win, sel("makeKeyAndOrderFront:"), mem.null<u8>());
     objc.msgB(app, sel("activateIgnoringOtherApps:"), true);
     let r = contentRect(s);
@@ -215,6 +225,7 @@ fn sysNative(*State s) : Native unsafe {
 }
 
 fn sysClose(*State s) unsafe {
+    macModeBack(s);
     if s[0].sys.cursorHidden { objc.call(objc.cls("NSCursor"), "unhide"); }
     let w = s[0].sys.win;
     objc.msg1(w, objc.sel("setDelegate:"), mem.null<u8>());

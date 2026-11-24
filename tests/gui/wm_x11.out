@@ -1,0 +1,18 @@
+work area 0,30 1024x738, Normal
+maximize
+  Event.Resize(1024, 738)
+  Event.State(Maximized)
+restore
+  Event.Resize(400, 300)
+  Event.State(Normal)
+fullscreen: true
+  Event.Resize(1024, 768)
+  Event.State(Fullscreen)
+windowed: true
+  Event.Resize(400, 300)
+  Event.State(Normal)
+minimize
+  Event.State(Minimized)
+restore
+  Event.State(Normal)
+400x300, Normal

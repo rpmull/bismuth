@@ -1,0 +1,42 @@
+1 monitor(s); the first is primary true, 1024x768 at 0,0, work area 1024x768, mode 1024x768, 1 mode(s)
+the window's monitor is the same: true
+opened at 50,40 400x300, Normal
+  Event.Resize(500, 350)
+moved and resized: 100,80 500x350
+maximize
+  Event.State(Maximized)
+  Event.Resize(1024, 768)
+  0,0 1024x768
+restore
+  Event.State(Normal)
+  Event.Resize(500, 350)
+  100,80 500x350
+fullscreen (borderless): true
+  Event.State(Fullscreen)
+  Event.Resize(1024, 768)
+  0,0 1024x768, Fullscreen.Borderless
+windowed: true
+  Event.State(Normal)
+  Event.Resize(500, 350)
+  100,80 500x350
+maximize, then fullscreen and back
+  Event.State(Maximized)
+  Event.State(Fullscreen)
+  Event.State(Maximized)
+  Event.Resize(1024, 768)
+  0,0 1024x768, Maximized
+  Event.State(Normal)
+  Event.Resize(500, 350)
+minimize
+  Event.State(Minimized)
+restore
+  Event.State(Normal)
+exclusive at the current mode: true
+  Event.State(Fullscreen)
+  Event.Resize(1024, 768)
+  Event.State(Normal)
+  Event.Resize(500, 350)
+exclusive at a mode the monitor lacks: false, still Normal
+center: true
+  262,209 500x350
+opened centered at 412,334 200x100
