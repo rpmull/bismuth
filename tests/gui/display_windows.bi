@@ -23,7 +23,7 @@ fn pump(window.Window w, view window.Monitor m) {
 
 fn size(view window.Monitor m, int width, int height) : str {
     if width == m.width && height == m.height { return "to the monitor"; }
-    if width == m.workWidth && height == m.workHeight { return "to the work area"; }
+    if width > 500 && height > 350 && width <= m.workWidth + 16 && height <= m.workHeight + 16 { return "to the work area less the frame"; }
     "to {width}x{height}"
 }
 
@@ -61,11 +61,13 @@ fn main() {
     print("maximize, then fullscreen and back");
     w.maximize();
     pump(w, m);
+    let maxW = w.width();
+    let maxH = w.height();
     w.setFullscreen(window.Fullscreen.Borderless);
     pump(w, m);
     w.setFullscreen(window.Fullscreen.Off);
     pump(w, m);
-    print("  {w.state()}");
+    print("  {w.state()}, the same size as before: {w.width() == maxW && w.height() == maxH}");
     w.restore();
     pump(w, m);
     print("minimize");

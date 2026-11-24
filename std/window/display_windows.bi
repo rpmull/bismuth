@@ -69,12 +69,12 @@ fn winSized(*State s, u64 kind, i64 lp) unsafe {
         d[0].modeAway = false;
         if winModeSet(d[0].device, d[0].mode) { winCover(s); }
     }
-    pushResize(s, loWord(lp), hiWord(lp));
     if d[0].full {
         pushState(s, WindowState.Fullscreen);
     } else {
         pushState(s, kind == 2 ? WindowState.Maximized : WindowState.Normal);     // SIZE_MAXIMIZED
     }
+    pushResize(s, loWord(lp), hiWord(lp));
 }
 
 // winActivated takes WM_ACTIVATE: an exclusive fullscreen window minimizes
@@ -188,10 +188,15 @@ fn sysSetFullscreen(*State s, Fullscreen f) : bool unsafe {
     } else if d[0].full {
         d[0].full = false;
         SetWindowLongPtrW(h, i32(GWL_STYLE), core.bitcast<*u8>(d[0].style));
-        // the placement puts back the position, size and maximized state
-        SetWindowPlacement(h, mem.cast<u8>(mem.addr(d[0].placement[0])));
-        // SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER
+        // the frame first (SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+        // SWP_NOZORDER | SWP_NOOWNERZORDER), then the placement's normal
+        // rectangle, then maximized again if it was, so the maximized
+        // size takes the frame into account
         SetWindowPos(h, mem.null<u8>(), 0, 0, 0, 0, 32 | 2 | 1 | 4 | 512);
+        let maxed = d[0].placement[2] == 3;       // showCmd SW_SHOWMAXIMIZED
+        d[0].placement[2] = 1;                    // SW_SHOWNORMAL
+        SetWindowPlacement(h, mem.cast<u8>(mem.addr(d[0].placement[0])));
+        if maxed { ShowWindow(h, i32(SW_MAXIMIZE)); }
         pushState(s, IsZoomed(h) != 0 ? WindowState.Maximized : WindowState.Normal);
     }
     true
