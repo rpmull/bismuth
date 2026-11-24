@@ -3,7 +3,7 @@
 // operations, write masks, blend constants and alpha to coverage;
 // depth-only passes, separate depth load actions and depth bias;
 // screen-space derivatives; comparison samplers; several color targets;
-// more pixel formats and sampler state. Each
+// more pixel formats and sampler state; cube and array images. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -52,6 +52,21 @@ fn twoFs(gfx.ColorVaryings i) : Two {
 @fragment
 fn probeFs(gfx.ColorVaryings i, Texture2D t, Sampler s) : vec4 {
     t.sampleLevel(s, i.color.xy, i.color.z)
+}
+
+// cubeFs samples its cube image in the direction the vertex color
+// gives (each channel 0..1 mapped to -1..1).
+@fragment
+fn cubeFs(gfx.ColorVaryings i, TextureCube t, Sampler s) : vec4 {
+    t.sampleLevel(s, i.color.xyz * 2.0 - vec3(1.0, 1.0, 1.0), 0.0)
+}
+
+// layerFs samples its array image at the vertex color's (x, y), in layer
+// z * 4 at level w * 4, and writes the layer count / 4 into alpha.
+@fragment
+fn layerFs(gfx.ColorVaryings i, Texture2DArray t, Sampler s) : vec4 {
+    let c = t.sampleLevel(s, i.color.xy, i32(i.color.z * 4.0), i.color.w * 4.0);
+    vec4(c.xyz, f32(t.size().z) / 4.0)
 }
 
 fn check(bool ok, str what) {
@@ -454,6 +469,107 @@ fn samplerChecks(gfx.Device dev) {
     check(dev.sampler({ maxAnisotropy: 16 }).isOk(), "an anisotropic sampler");
 }
 
+// sampleAt draws one quad of color c with pip, reading img through a
+// nearest sampler, into a 1x1 target and returns the pixel.
+fn sampleAt(gfx.Device dev, gfx.Pipeline pip, gfx.Image img, vec4 c) : [4]int {
+    let rt = target(dev, 1, 1);
+    let smp = dev.sampler({ filter: .Nearest, mipFilter: .Nearest }).expect("sampler");
+    var vs = List<gfx.ColorVertex>();
+    ref quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.5, c);
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb], images: [img], samplers: [smp] }).expect("bindings");
+    dev.beginPass({ color: rt });
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rt).expect("readImage");
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+    dev.destroySampler(smp);
+    dev.destroyImage(rt);
+    pixel(px, 1, 0, 0)
+}
+
+// rgba8 is n texels of one color.
+fn rgba8(ref List<u8> b, int n, [4]int c) {
+    for i in 0..n {
+        for k in 0..4 { ref b.push(u8(c[k])); }
+    }
+}
+
+fn layerChecks(gfx.Device dev) {
+    // a 1x1 cube, each face its own color: +X red, -X green, +Y blue, -Y
+    // yellow, +Z magenta, -Z cyan
+    let List<[4]int> faces = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255], [0, 255, 255, 255]];
+    var data = List<u8>();
+    for f in faces { rgba8(ref data, 1, f); }
+    let cube = dev.image({ width: 1, height: 1, kind: .Cube, data: data.asSlice() }).expect("cube image");
+    let cubePip = colorPipeline(dev, { vertex: core.shader(passVs), fragment: core.shader(cubeFs), colorFormat: .Rgba8 });
+    let List<vec4> dirs = [vec4(1.0, 0.5, 0.5, 1.0), vec4(0.0, 0.5, 0.5, 1.0), vec4(0.5, 1.0, 0.5, 1.0), vec4(0.5, 0.0, 0.5, 1.0), vec4(0.5, 0.5, 1.0, 1.0), vec4(0.5, 0.5, 0.0, 1.0)];
+    var got = List<[4]int>();
+    for d in dirs { ref got.push(sampleAt(dev, cubePip, cube, d)); }
+    var same = true;
+    for k in 0..6 {
+        if got[k] != faces[k] { same = false; }
+    }
+    check(same, "a cube image is sampled by direction, face by face: {got}");
+    check(dev.readImage(cube).expect("readImage").len() == 6 * 4, "readImage reads every face");
+
+    // a 2x2 array of 3 layers with mips: layer k is all one color
+    let List<[4]int> colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    var adata = List<u8>();
+    for c in colors { rgba8(ref adata, 4, c); }
+    let arr = dev.image({ width: 2, height: 2, kind: .D2Array, layers: 3, mipLevels: 0, data: adata.asSlice() }).expect("array image");
+    let arrPip = colorPipeline(dev, { vertex: core.shader(passVs), fragment: core.shader(layerFs), colorFormat: .Rgba8 });
+    let l0 = sampleAt(dev, arrPip, arr, vec4(0.25, 0.25, 0.0, 0.0));
+    let l2 = sampleAt(dev, arrPip, arr, vec4(0.75, 0.75, 0.5, 0.0));
+    check(l0 == [255, 0, 0, 191] && l2 == [0, 0, 255, 191], "an array image is sampled by layer, and size() counts its layers: {l0} {l2}");
+    let m1 = sampleAt(dev, arrPip, arr, vec4(0.5, 0.5, 0.25, 0.25));
+    check(m1 == [0, 255, 0, 191], "each layer gets its own mip levels: {m1}");
+
+    // drawing into one face of a cube render target, with a D2 depth image beside it
+    let rtCube = dev.image({ width: 2, height: 2, kind: .Cube, renderTarget: true }).expect("cube render target");
+    let z = dev.image({ width: 2, height: 2, format: .Depth32F, renderTarget: true }).expect("depth target");
+    for f in 0..6 {
+        dev.beginPass({ color: rtCube, clear: gfx.rgb(0.0, 0.0, 0.0), layer: f });
+        dev.endPass();
+    }
+    dev.beginPass({ color: rtCube, depth: z, clear: gfx.rgb(1.0, 1.0, 1.0), layer: 3 });
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rtCube).expect("readImage");
+    check(px.len() == 6 * 16 && pixel(px, 2, 1, 1 + 3 * 2) == [255, 255, 255, 255] && pixel(px, 2, 1, 1 + 2 * 2) == [0, 0, 0, 255],
+        "a pass draws into the face PassDesc.layer names");
+    let arrRt = dev.image({ width: 2, height: 2, kind: .D2Array, layers: 2, renderTarget: true }).expect("array render target");
+    dev.beginPass({ color: arrRt, clear: gfx.rgb(0.0, 1.0, 0.0), layer: 1 });
+    dev.endPass();
+    dev.commit();
+    let apx = dev.readImage(arrRt).expect("readImage");
+    check(apx.len() == 2 * 16 && pixel(apx, 2, 0, 2) == [0, 255, 0, 255], "a pass draws into an array image's layer");
+
+    check(dev.image({ width: 2, height: 1, kind: .Cube }).isErr(), "a cube image's faces are square");
+    check(dev.image({ width: 2, height: 2, layers: 2 }).isErr() && dev.image({ width: 2, height: 2, kind: .D2Array, layers: 0 }).isErr(),
+        "layers are for D2Array images, 1 or more");
+    check(dev.image({ width: 1, height: 1, kind: .Cube, data: gfx.bytes(colors) }).isErr(), "a cube image's data has six faces");
+    check(dev.image({ width: 2, height: 2, kind: .D2Array, layers: 2, samples: 4, renderTarget: true }).isErr(), "layered images are not multisampled");
+    for img in [cube, arr, rtCube, z, arrRt] { dev.destroyImage(img); }
+    dev.destroyPipeline(cubePip);
+    dev.destroyPipeline(arrPip);
+
+    // the CPU implementations
+    var List<vec4> texels = [];
+    for f in 0..6 { ref texels.push(vec4(f32(f), 0.0, 0.0, 1.0)); }
+    let tc = TextureCube.new(1, texels.asSlice());
+    let smp = Sampler { filter: SamplerFilter.Nearest };
+    check(tc.sample(smp, vec3(-2.0, 0.5, 0.1)).x == 1.0 && tc.sample(smp, vec3(0.0, 0.0, -1.0)).x == 5.0 && tc.sample(smp, vec3(0.1, 3.0, 0.0)).x == 2.0,
+        "TextureCube on the CPU picks faces");
+    let ta = Texture2DArray.new(1, 2, 3, texels.asSlice());
+    check(ta.sample(smp, vec2(0.5, 0.75), 2).x == 5.0 && ta.load(ivec2(0, 0), 1).x == 2.0 && ta.size() == ivec3(1, 2, 3), "Texture2DArray on the CPU");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -470,5 +586,6 @@ fn main() {
     mrtChecks(dev);
     formatChecks(dev);
     samplerChecks(dev);
+    layerChecks(dev);
     dev.close();
 }

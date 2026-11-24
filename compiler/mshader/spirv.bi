@@ -425,7 +425,10 @@ fn typ(ref Spv s, int t) : int {
     if k == sir.TK_TEXTURE {
         let f = typ(ref s, sir.TFLOAT);
         // sampled type, Dim 2D, Depth, Arrayed, MS, Sampled 1, format Unknown
-        if s.h.tN[t] == sir.TEX_DEPTH { return simpleType(ref s, "image2ddepth", OP_TYPEIMAGE, cat(l4(f, 1, 1, 0), l3(0, 1, 0))); }
+        let v = s.h.tN[t];
+        if v == sir.TEX_DEPTH { return simpleType(ref s, "image2ddepth", OP_TYPEIMAGE, cat(l4(f, 1, 1, 0), l3(0, 1, 0))); }
+        if v == sir.TEX_CUBE { return simpleType(ref s, "imagecube", OP_TYPEIMAGE, cat(l4(f, 3, 0, 0), l3(0, 1, 0))); }
+        if v == sir.TEX_ARRAY { return simpleType(ref s, "image2darray", OP_TYPEIMAGE, cat(l4(f, 1, 0, 1), l3(0, 1, 0))); }
         return simpleType(ref s, "image2d", OP_TYPEIMAGE, cat(l4(f, 1, 0, 0), l3(0, 1, 0)));
     }
     if k == sir.TK_SAMPLER { return simpleType(ref s, "sampler", OP_TYPESAMPLER, List<int>()); }
@@ -1368,11 +1371,19 @@ fn texture(ref Spv s, int e) : int {
     let as = s.h.eArgs[e];
     let t = s.h.eT[e];
     let texT = ref s.h.exprType(as[0]);
-    let depth = s.h.tN[texT] == sir.TEX_DEPTH;
+    let variant = s.h.tN[texT];
+    let depth = variant == sir.TEX_DEPTH;
+    let arrayed = variant == sir.TEX_ARRAY;
     let tp = place(ref s, as[0]);
     let img = value(ref s, OP_LOAD, texT, l1(tp.id));
     if op == sir.B_LOAD {
-        let c = expr(ref s, as[1]);
+        var c = expr(ref s, as[1]);
+        if arrayed {
+            // (x, y, layer)
+            let layer = expr(ref s, as[2]);
+            let i3 = ref s.h.vec(sir.INT, 3);
+            c = value(ref s, OP_COMPOSITECONSTRUCT, i3, l2(c, layer));
+        }
         let z = constInt(ref s, sir.TINT, 0);
         if depth {
             // a fetch gives four components; depth is the first
@@ -1390,7 +1401,7 @@ fn texture(ref Spv s, int e) : int {
     let smpT = ref s.h.exprType(as[1]);
     let spp = place(ref s, as[1]);
     let smp = value(ref s, OP_LOAD, smpT, l1(spp.id));
-    let skey = depth ? "sampledimagedepth" : "sampledimage";
+    let skey = "sampledimage{variant}";
     var sit = s.typeIDs.get(skey);
     if sit < 0 {
         sit = id(ref s);
@@ -1399,7 +1410,15 @@ fn texture(ref Spv s, int e) : int {
         wop(ref s.types, OP_TYPESAMPLEDIMAGE, l2(sit, tt));
     }
     let si = valueT(ref s, OP_SAMPLEDIMAGE, sit, l2(img, smp));
-    let uv = expr(ref s, as[2]);
+    var uv = expr(ref s, as[2]);
+    var next = 3;    // the argument after the coordinate
+    if arrayed {
+        // (u, v, layer), the layer a float
+        let layer = value(ref s, OP_CONVERTSTOF, sir.TFLOAT, l1(expr(ref s, as[3])));
+        let v3 = ref s.h.vec(sir.FLOAT, 3);
+        uv = value(ref s, OP_COMPOSITECONSTRUCT, v3, l2(uv, layer));
+        next = 4;
+    }
     if op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
         let dref = expr(ref s, as[3]);
         if op == sir.B_SAMPLECMP && s.m.stage == sir.FRAGMENT { return value(ref s, OP_IMAGESAMPLEDREFIMPLICIT, t, l3(si, uv, dref)); }
@@ -1408,6 +1427,6 @@ fn texture(ref Spv s, int e) : int {
     }
     if op == sir.B_SAMPLE && s.m.stage == sir.FRAGMENT { return value(ref s, OP_IMAGESAMPLEIMPLICIT, t, l2(si, uv)); }
     var lod = constFloat(ref s, 0.0);
-    if op == sir.B_SAMPLELEVEL { lod = expr(ref s, as[3]); }
+    if op == sir.B_SAMPLELEVEL { lod = expr(ref s, as[next]); }
     value(ref s, OP_IMAGESAMPLEEXPLICIT, t, l4(si, uv, 2, lod))
 }

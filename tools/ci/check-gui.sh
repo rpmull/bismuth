@@ -172,7 +172,7 @@ gfxchecks() {
 # gfxmore <backend>: tests/gpu/gfxmore.bi (slice 3); gfxengine
 # <backend>: tests/gpu/gfxengine.bi (what an engine renderer needs)
 gfxmore() { gfxchecks gfxmore 23 "$1"; }
-gfxengine() { gfxchecks gfxengine 47 "$1"; }
+gfxengine() { gfxchecks gfxengine 59 "$1"; }
 
 # shadercache <backend>: with the precompiled DXBC ignored, the first run
 # compiles HLSL and fills an empty shader cache; the second compiles none

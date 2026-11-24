@@ -40,6 +40,7 @@ const LAYOUT_TRANSFER_SRC = 6;
 const LAYOUT_TRANSFER_DST = 7;
 const LAYOUT_PRESENT = 1000001002;
 const VK_ALL_LEVELS = 4294967295;  // VK_REMAINING_MIP_LEVELS
+const VK_ALL_LAYERS = 4294967295;  // VK_REMAINING_ARRAY_LAYERS
 
 // pipeline stages
 const STAGE_TOP = 1;
@@ -747,13 +748,15 @@ struct VkBufObj {
 struct VkImgObj {
     u64 image;
     u64 mem;
-    u64 iview;           // every mip level, for sampling
+    u64 iview;           // every mip level and layer, for sampling (a cube or array view for those images)
     u64 aview;           // level 0, for passes (iview when there is one level)
     i32 format;
     u32 aspect;
     int levels;
     int samples;
     VkAlloc alloc;
+    int layers;
+    *u64 lviews;         // a layered render target's: level 0 of each layer, for passes
 }
 
 struct VkSmpObj {
@@ -1753,7 +1756,7 @@ impl VkBarriers {
         self.b[self.n] = VkImageMemoryBarrier {
             sType: 45, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess, oldLayout: from, newLayout: to,
             srcFamily: 4294967295, dstFamily: 4294967295, image: image,
-            range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: VK_ALL_LEVELS, baseArrayLayer: 0, layerCount: 1 },
+            range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: VK_ALL_LEVELS, baseArrayLayer: 0, layerCount: VK_ALL_LAYERS },
         };
         self.n += 1;
         self.src = self.src | srcStage;
@@ -1775,7 +1778,7 @@ fn vkLevelBarrier(*Vk v, *u8 cb, u64 image, u32 aspect, int base, u32 count, i32
     var b = VkImageMemoryBarrier {
         sType: 45, next: mem.null<u8>(), srcAccess: srcAccess, dstAccess: dstAccess, oldLayout: from, newLayout: to,
         srcFamily: 4294967295, dstFamily: 4294967295, image: image,
-        range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: u32.wrap(base), levelCount: count, baseArrayLayer: 0, layerCount: 1 },
+        range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: u32.wrap(base), levelCount: count, baseArrayLayer: 0, layerCount: VK_ALL_LAYERS },
     };
     v[0].cmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, mem.null<VkMemoryBarrier>(), 0, mem.null<u8>(), 1, mem.addr(b));
 }
@@ -1861,6 +1864,11 @@ fn vkFreeImg(*Vk v, ref VkImgObj i) unsafe {
     if i.image == 0 { return; }
     let none = mem.null<u8>();
     if i.aview != i.iview { v[0].destroyImageView(v[0].device, i.aview, none); }
+    if !mem.isNull(i.lviews) {
+        for k in 0..i.layers { v[0].destroyImageView(v[0].device, i.lviews[k], none); }
+        free(mem.cast<u8>(i.lviews));
+        i.lviews = mem.null<u64>();
+    }
     v[0].destroyImageView(v[0].device, i.iview, none);
     v[0].destroyImage(v[0].device, i.image, none);
     vkFreeAlloc(v, i.alloc);
@@ -1883,10 +1891,18 @@ fn vkDropImages(*Vk v) unsafe {
 }
 
 fn vkView(*Vk v, u64 image, i32 format, u32 aspect, int base, int levels) : u64 ! GfxError unsafe {
+    vkLayerView(v, image, format, aspect, base, levels, 1, 0, 1)
+}
+
+// vkLayerView is a view of an image's levels base.. and layers first..,
+// of view type kind: 2D (1), CUBE (3) or 2D_ARRAY (5).
+fn vkLayerView(*Vk v, u64 image, i32 format, u32 aspect, int base, int levels, i32 kind, int first, int layers) : u64 ! GfxError unsafe {
     var [4]i32 identity;
     var ci = VkImageViewCreateInfo {
-        sType: 15, next: mem.null<u8>(), flags: 0, image: image, viewType: 1, format: format, components: identity,
-        range: VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: u32.wrap(base), levelCount: u32.wrap(levels), baseArrayLayer: 0, layerCount: 1 },
+        sType: 15, next: mem.null<u8>(), flags: 0, image: image, viewType: kind, format: format, components: identity,
+        range: VkImageSubresourceRange {
+            aspectMask: aspect, baseMipLevel: u32.wrap(base), levelCount: u32.wrap(levels), baseArrayLayer: u32.wrap(first), layerCount: u32.wrap(layers),
+        },
     };
     var u64 iview = 0;
     vkCheck(v[0].createImageView(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(iview)), "vkCreateImageView")?;
@@ -1993,11 +2009,12 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
         let counts = r == 0 ? mem.cast<u32>(mem.addr(fp))[5] : u32(1);
         if (counts & u32.wrap(o.samples)) == 0 { return GfxError.Invalid("this Vulkan device has no {o.samples}-sample {o.format} images (sample counts {counts})"); }
     }
+    let cube = o.kind == ImageKind.Cube;
     var ci = VkImageCreateInfo {
-        sType: 14, next: mem.null<u8>(), flags: 0, imageType: 1, format: format,
+        sType: 14, next: mem.null<u8>(), flags: cube ? 16 : 0, imageType: 1, format: format,      // CUBE_COMPATIBLE
         extent: VkExtent3D { width: u32.wrap(o.width), height: u32.wrap(o.height), depth: 1 },
-        mipLevels: u32.wrap(o.mipLevels), arrayLayers: 1, samples: u32.wrap(o.samples), tiling: 0, usage: usage, sharingMode: 0, familyCount: 0,
-        families: mem.null<u32>(), initialLayout: 0,
+        mipLevels: u32.wrap(o.mipLevels), arrayLayers: u32.wrap(o.layers), samples: u32.wrap(o.samples), tiling: 0, usage: usage, sharingMode: 0,
+        familyCount: 0, families: mem.null<u32>(), initialLayout: 0,
     };
     var u64 img = 0;
     vkCheck(v[0].createImage(dev, mem.addr(ci), mem.null<u8>(), mem.addr(img)), "vkCreateImage ({o.width}x{o.height} {o.format})")?;
@@ -2013,7 +2030,8 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
     v[0].bindImageMemory(dev, img, a.mem, a.offset);
     // barriers and attachments take every aspect; sampling takes depth alone
     let aspect = depth ? vkDepthAspect(o.format) : u32(1);
-    let iview = match vkView(v, img, format, depth ? 2 : 1, 0, o.mipLevels) {
+    let i32 viewType = match o.kind { D2 => 1, Cube => 3, D2Array => 5 };
+    let iview = match vkLayerView(v, img, format, depth ? 2 : 1, 0, o.mipLevels, viewType, 0, o.layers) {
         Ok(x) => x,
         Err(e) => {
             v[0].destroyImage(dev, img, mem.null<u8>());
@@ -2022,7 +2040,24 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
         },
     };
     var aview = iview;
-    if o.renderTarget && (o.mipLevels > 1 || aspect != (depth ? u32(2) : u32(1))) {
+    var lviews = mem.null<u64>();
+    if o.renderTarget && o.kind != ImageKind.D2 {
+        // a pass draws into one layer: a 2D view of each
+        lviews = mem.cast<u64>(calloc(o.layers, 8));
+        for k in 0..o.layers {
+            match vkLayerView(v, img, format, aspect, 0, 1, 1, k, 1) {
+                Ok(x) => { lviews[k] = x; },
+                Err(e) => {
+                    for j in 0..k { v[0].destroyImageView(dev, lviews[j], mem.null<u8>()); }
+                    free(mem.cast<u8>(lviews));
+                    v[0].destroyImageView(dev, iview, mem.null<u8>());
+                    v[0].destroyImage(dev, img, mem.null<u8>());
+                    vkFreeAlloc(v, a);
+                    return e;
+                },
+            }
+        }
+    } else if o.renderTarget && (o.mipLevels > 1 || aspect != (depth ? u32(2) : u32(1))) {
         aview = match vkView(v, img, format, aspect, 0, 1) {
             Ok(x) => x,
             Err(e) => {
@@ -2033,7 +2068,18 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
             },
         };
     }
-    VkImgObj { image: img, mem: 0, iview: iview, aview: aview, format: format, aspect: aspect, levels: o.mipLevels, samples: o.samples, alloc: a }
+    VkImgObj {
+        image: img, mem: 0, iview: iview, aview: aview, format: format, aspect: aspect, levels: o.mipLevels, samples: o.samples, alloc: a,
+        layers: o.layers, lviews: lviews,
+    }
+}
+
+// vkAttachView is the view a pass draws into for image o: its layer's
+// for a layered image.
+fn vkAttachView(*ImageObj o, view PassDesc d) : u64 unsafe {
+    let i = mem.cast<VkImgObj>(o[0].be);
+    if mem.isNull(i[0].lviews) { return i[0].aview; }
+    i[0].lviews[targetLayer(o, d)]
 }
 
 fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
@@ -2057,8 +2103,8 @@ fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe
     }
 }
 
-// vkUpload records a copy of data into the whole image, which ends in
-// LAYOUT_READ.
+// vkUpload records a copy of data into level 0 of every layer of the
+// image, which ends in LAYOUT_READ.
 fn vkUpload(*Vk v, *VkImgObj i, int width, int height, i32 from, Slice<u8> data) unsafe {
     let cb = v[0].cmd[v[0].slot];
     var u64 sb = 0;
@@ -2068,7 +2114,7 @@ fn vkUpload(*Vk v, *VkImgObj i, int width, int height, i32 from, Slice<u8> data)
         STAGE_SHADERS | STAGE_TRANSFER, STAGE_TRANSFER);
     var region = VkBufferImageCopy {
         bufferOffset: u64(off), rowLength: 0, imageHeight: 0,
-        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: u32.wrap(i[0].layers) },
         offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(width), height: u32.wrap(height), depth: 1 },
     };
     v[0].cmdCopyBufferToImage(cb, sb, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(region));
@@ -2096,9 +2142,9 @@ fn vkGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
         vkLevelBarrier(v, cb, i[0].image, 1, l - 1, 1, LAYOUT_TRANSFER_DST, LAYOUT_TRANSFER_SRC, ACCESS_TRANSFER_WRITE, ACCESS_TRANSFER_READ,
             STAGE_TRANSFER, STAGE_TRANSFER);
         var blit = VkImageBlit {
-            src: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(l - 1), baseArrayLayer: 0, layerCount: 1 },
+            src: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(l - 1), baseArrayLayer: 0, layerCount: u32.wrap(i[0].layers) },
             srcOffsets: [0, 0, 0, i32.wrap(mipSize(o[0].width, l - 1)), i32.wrap(mipSize(o[0].height, l - 1)), 1],
-            dst: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(l), baseArrayLayer: 0, layerCount: 1 },
+            dst: VkImageSubresourceLayers { aspectMask: 1, mipLevel: u32.wrap(l), baseArrayLayer: 0, layerCount: u32.wrap(i[0].layers) },
             dstOffsets: [0, 0, 0, i32.wrap(mipSize(o[0].width, l)), i32.wrap(mipSize(o[0].height, l)), 1],
         };
         v[0].cmdBlitImage(cb, i[0].image, LAYOUT_TRANSFER_SRC, i[0].image, LAYOUT_TRANSFER_DST, 1, mem.addr(blit), filter);
@@ -2121,6 +2167,10 @@ fn vkDropImage(*DevState s, *ImageObj o) unsafe {
     let v = vkState(s);
     let i = mem.cast<VkImgObj>(o[0].be);
     if i[0].aview != i[0].iview { vkDoom(v, DOOM_VIEW, i[0].aview, 0); }
+    if !mem.isNull(i[0].lviews) {
+        for k in 0..i[0].layers { vkDoom(v, DOOM_VIEW, i[0].lviews[k], 0); }
+        vkDoom(v, DOOM_FREE, core.bitcast<u64>(i[0].lviews), 0);
+    }
     vkDoom(v, DOOM_VIEW, i[0].iview, 0);
     vkDoom(v, DOOM_IMAGE, i[0].image, 0);
     vkDoomAlloc(v, i[0].alloc);
@@ -2131,7 +2181,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let v = vkState(s);
     if v[0].acquired { return GfxError.Invalid("readImage after a pass into the window: commit() first"); }
     if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
-    let n = imageBytes(o[0].format, o[0].width, o[0].height);
+    let n = imageBytes(o[0].format, o[0].width, o[0].height) * o[0].layers;
     let rb = vkMakeBuffer(v, n, 2, true)?;        // TRANSFER_DST
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
@@ -2140,7 +2190,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
         STAGE_COLOR_OUTPUT | STAGE_TRANSFER, STAGE_TRANSFER);
     var region = VkBufferImageCopy {
         bufferOffset: 0, rowLength: 0, imageHeight: 0,
-        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        layers: VkImageSubresourceLayers { aspectMask: 1, mipLevel: 0, baseArrayLayer: 0, layerCount: u32.wrap(o[0].layers) },
         offset: [0, 0, 0], extent: VkExtent3D { width: u32.wrap(o[0].width), height: u32.wrap(o[0].height), depth: 1 },
     };
     v[0].cmdCopyImageToBuffer(cb, i[0].image, LAYOUT_TRANSFER_SRC, rb.buf, 1, mem.addr(region));
@@ -2600,9 +2650,7 @@ fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo,
                 },
                 Texture => {
                     kind = 2;
-                    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
-                    let io = s[0].images.get(bo[0].images[k].id);
-                    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+                    let io = boundImage(s, bo, code, b);
                     // depth images rest in LAYOUT_READ too, and read as their depth in .r
                     imgs[n] = VkDescriptorImageInfo { sampler: 0, iview: mem.cast<VkImgObj>(io[0].be)[0].iview, layout: LAYOUT_READ };
                 },
@@ -2735,8 +2783,9 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     if images {
         ncolors = rec[0].ncolors;
         for k in 0..ncolors {
-            let io = mem.cast<VkImgObj>(s[0].images.get(rec[0].colors[k].id)[0].be);
-            colorViews[k] = io[0].aview;
+            let po = s[0].images.get(rec[0].colors[k].id);
+            let io = mem.cast<VkImgObj>(po[0].be);
+            colorViews[k] = vkAttachView(po, d);
             colorImages[k] = io[0].image;
             colorRests = io[0].samples == 1;
             if colorRests {
@@ -2779,8 +2828,9 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     var depthRests = false;
     var u32 depthAspect = 2;
     if d.depth.id != 0 {
-        let zo = mem.cast<VkImgObj>(s[0].images.get(d.depth.id)[0].be);
-        depthView = zo[0].aview;
+        let zp = s[0].images.get(d.depth.id);
+        let zo = mem.cast<VkImgObj>(zp[0].be);
+        depthView = vkAttachView(zp, d);
         depthImage = zo[0].image;
         depthRests = zo[0].samples == 1;
         depthAspect = zo[0].aspect;

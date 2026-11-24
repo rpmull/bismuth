@@ -118,3 +118,10 @@ fn mipVs(@vertexIndex i32 vi) : MipVaryings {
 fn mipFs(MipVaryings i, Texture2D src, core.Sampler smp) : vec4 {
     src.sampleLevel(smp, i.uv, 0.0)
 }
+
+// mipArrayFs is mipFs for a layer of a cube or array image, which the
+// renderer views as an array of that one layer.
+@fragment
+fn mipArrayFs(MipVaryings i, Texture2DArray src, core.Sampler smp) : vec4 {
+    src.sampleLevel(smp, i.uv, 0, 0.0)
+}

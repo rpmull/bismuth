@@ -233,8 +233,8 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D Sampler SamplerCmp Rgba8";
-const RESOURCES = "Texture2D DepthTexture2D Sampler SamplerCmp";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp Rgba8";
+const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
     let k = c.ty.kind[t];
@@ -264,6 +264,8 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "mat4" { return sir.TMAT4; }
         if cn == "Texture2D" { return sir.TTEXTURE; }
         if cn == "DepthTexture2D" { return sir.TDEPTHTEX; }
+        if cn == "TextureCube" { return sir.TTEXCUBE; }
+        if cn == "Texture2DArray" { return sir.TTEXARRAY; }
         if cn == "Sampler" { return sir.TSAMPLER; }
         if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
@@ -1809,6 +1811,28 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
             return bi(ref c, sir.B_TEXSIZE, i2, xs);
         }
         errf(ref c, ref b, p, "Texture2D.{name} is not available in shader code");
+        return bad0(ref c);
+    }
+    if selfName == "TextureCube" || selfName == "Texture2DArray" {
+        let v4 = ref c.sh.vec(sir.FLOAT, 4);
+        let cube = selfName == "TextureCube";
+        if name == "sample" {
+            if b.m.stage != sir.FRAGMENT {
+                // implicit derivatives exist only in fragment stages
+                var a = List<int>();
+                for x in xs { ref a.push(x); }
+                ref a.push(floatConst(ref c, 0.0));
+                return bi(ref c, sir.B_SAMPLELEVEL, v4, a);
+            }
+            return bi(ref c, sir.B_SAMPLE, v4, xs);
+        }
+        if name == "sampleLevel" { return bi(ref c, sir.B_SAMPLELEVEL, v4, xs); }
+        if name == "load" && !cube { return bi(ref c, sir.B_LOAD, v4, xs); }
+        if name == "size" {
+            let iv = ref c.sh.vec(sir.INT, cube ? 2 : 3);
+            return bi(ref c, sir.B_TEXSIZE, iv, xs);
+        }
+        errf(ref c, ref b, p, "{selfName}.{name} is not available in shader code");
         return bad0(ref c);
     }
     if selfName == "DepthTexture2D" {

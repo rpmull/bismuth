@@ -66,6 +66,8 @@ struct D3D11Img {
     *u8 srv;
     *u8 rtv;
     *u8 dsv;
+    int layers;
+    **u8 lviews;         // a layered render target's: an RTV (or DSV) of each layer's level 0
 }
 
 struct D3D11Pipe {
@@ -488,12 +490,13 @@ fn d3dReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
     out
 }
 
-// d3dTexture makes a 2D texture with the views its use needs. A
-// single-sample depth texture is R32_TYPELESS, viewed as D32_FLOAT to
-// draw into and R32_FLOAT to sample; a texture with mips can be a render
-// target, for GenerateMips, and gets level 0 of data (GenerateMips makes
-// the rest).
-fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data) : D3D11Img ! GfxError unsafe {
+// d3dTexture makes a 2D texture (a cube's six faces, or an array of
+// layers) with the views its use needs. A single-sample depth texture is
+// R32_TYPELESS, viewed as D32_FLOAT to draw into and R32_FLOAT to sample;
+// a texture with mips can be a render target, for GenerateMips, and gets
+// level 0 of data (GenerateMips makes the rest). A layered render target
+// gets a view of each layer to draw into.
+fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data, ImageKind kind = ImageKind.D2, int layers = 1) : D3D11Img ! GfxError unsafe {
     let depth = isDepth(f);
     let ms = samples > 1;
     var bind = u32(depth ? d3d11.BIND_DEPTH_STENCIL : d3d11.BIND_SHADER_RESOURCE);
@@ -510,30 +513,45 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
             return GfxError.Invalid("this D3D11 device has no {samples}-sample {f} textures");
         }
     }
+    var misc = u32(genMips ? d3d11.RESOURCE_MISC_GENERATE_MIPS : 0);
+    if kind == ImageKind.Cube { misc = misc | u32(d3d11.RESOURCE_MISC_TEXTURECUBE); }
     var desc = d3d11.Texture2DDesc {
-        width: u32.wrap(w), height: u32.wrap(h), mipLevels: u32.wrap(mips), arraySize: 1, format: format,
+        width: u32.wrap(w), height: u32.wrap(h), mipLevels: u32.wrap(mips), arraySize: u32.wrap(layers), format: format,
         sampleDesc: dxgi.SampleDesc { count: u32.wrap(samples), quality: 0 },
-        usage: u32(d3d11.USAGE_DEFAULT), bindFlags: bind, cpuAccessFlags: 0, miscFlags: u32(genMips ? d3d11.RESOURCE_MISC_GENERATE_MIPS : 0),
+        usage: u32(d3d11.USAGE_DEFAULT), bindFlags: bind, cpuAccessFlags: 0, miscFlags: misc,
     };
-    var init = d3d11.SubresourceData { sysMem: data.data(), sysMemPitch: u32.wrap(rowBytes(f, w)), sysMemSlicePitch: 0 };
+    // initial data: level 0 of each layer (subresource layer * mips)
+    let layerBytes = imageBytes(f, w, h);
+    let withData = data.len() > 0 && mips == 1;
+    let init = mem.cast<d3d11.SubresourceData>(calloc(layers, sizeof(d3d11.SubresourceData)));
+    defer free(mem.cast<u8>(init));
+    if withData {
+        for k in 0..layers {
+            init[k] = d3d11.SubresourceData { sysMem: mem.offset(data.data(), k * layerBytes), sysMemPitch: u32.wrap(rowBytes(f, w)), sysMemSlicePitch: 0 };
+        }
+    }
     var tex = mem.null<u8>();
     let d3d11.CreateTexture2DFn ct = com(d[0].device, d3d11.ID3D11DEVICE_CREATETEXTURE2D);
-    let withData = data.len() > 0 && mips == 1;
-    let r = ct(d[0].device, mem.addr(desc), withData ? mem.addr(init) : mem.null<d3d11.SubresourceData>(), mem.addr(tex));
-    if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
-    if data.len() > 0 && mips > 1 {
-        let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
-        up(d[0].ctx, tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(rowBytes(f, w)), 0);
-    }
-    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>() };
+    let r = ct(d[0].device, mem.addr(desc), withData ? init : mem.null<d3d11.SubresourceData>(), mem.addr(tex));
+    if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {kind} of {layers}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
+    if data.len() > 0 && mips > 1 { d3dUpload(d, tex, f, w, layerBytes, mips, layers, data); }
+    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>(), layers: layers, lviews: mem.null<*u8>() };
+    // the view shaders read: 2D, cube or array
+    let srvFormat = depth ? int(dxgiDepthSrv(f)) : int(dxgiFormat(f));
+    var sd = match kind {
+        D2 => d3d11.ShaderResourceViewDesc.texture2D(srvFormat, 0, -1),
+        Cube => d3d11.ShaderResourceViewDesc.textureCube(srvFormat, 0, -1),
+        D2Array => d3d11.ShaderResourceViewDesc.texture2DArray(srvFormat, 0, -1, 0, layers),
+    };
+    let d3d11.CreateShaderResourceViewFn sv = com(d[0].device, d3d11.ID3D11DEVICE_CREATESHADERRESOURCEVIEW);
     if depth {
-        var dd = d3d11.DepthStencilViewDesc.texture2D(int(dxgiFormat(f)), 0, ms);
-        let d3d11.CreateDepthStencilViewFn cv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEDEPTHSTENCILVIEW);
-        let r2 = cv(d[0].device, tex, mem.addr(dd), mem.addr(img.dsv));
-        if r2 < 0 { release(tex); return GfxError.Failed("CreateDepthStencilView failed ({hr(r2)})"); }
+        if kind == ImageKind.D2 {
+            var dd = d3d11.DepthStencilViewDesc.texture2D(int(dxgiFormat(f)), 0, ms);
+            let d3d11.CreateDepthStencilViewFn cv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEDEPTHSTENCILVIEW);
+            let r2 = cv(d[0].device, tex, mem.addr(dd), mem.addr(img.dsv));
+            if r2 < 0 { release(tex); return GfxError.Failed("CreateDepthStencilView failed ({hr(r2)})"); }
+        }
         if !ms {
-            var sd = d3d11.ShaderResourceViewDesc.texture2D(int(dxgiDepthSrv(f)), 0, 1);
-            let d3d11.CreateShaderResourceViewFn sv = com(d[0].device, d3d11.ID3D11DEVICE_CREATESHADERRESOURCEVIEW);
             let r3 = sv(d[0].device, tex, mem.addr(sd), mem.addr(img.srv));
             if r3 < 0 {
                 release(img.dsv);
@@ -541,28 +559,77 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
                 return GfxError.Failed("CreateShaderResourceView (depth) failed ({hr(r3)})");
             }
         }
-        return img;
+    } else {
+        if !ms {
+            let r3 = sv(d[0].device, tex, kind == ImageKind.D2 ? mem.null<d3d11.ShaderResourceViewDesc>() : mem.addr(sd), mem.addr(img.srv));
+            if r3 < 0 { release(tex); return GfxError.Failed("CreateShaderResourceView failed ({hr(r3)})"); }
+        }
+        if target && kind == ImageKind.D2 {
+            let d3d11.CreateRenderTargetViewFn rv = com(d[0].device, d3d11.ID3D11DEVICE_CREATERENDERTARGETVIEW);
+            let r4 = rv(d[0].device, tex, mem.null<d3d11.RenderTargetViewDesc>(), mem.addr(img.rtv));
+            if r4 < 0 {
+                release(img.srv);
+                release(tex);
+                return GfxError.Failed("CreateRenderTargetView failed ({hr(r4)})");
+            }
+        }
     }
-    if !ms {
-        let d3d11.CreateShaderResourceViewFn sv = com(d[0].device, d3d11.ID3D11DEVICE_CREATESHADERRESOURCEVIEW);
-        let r3 = sv(d[0].device, tex, mem.null<d3d11.ShaderResourceViewDesc>(), mem.addr(img.srv));
-        if r3 < 0 { release(tex); return GfxError.Failed("CreateShaderResourceView failed ({hr(r3)})"); }
-    }
-    if target {
-        let d3d11.CreateRenderTargetViewFn rv = com(d[0].device, d3d11.ID3D11DEVICE_CREATERENDERTARGETVIEW);
-        let r4 = rv(d[0].device, tex, mem.null<d3d11.RenderTargetViewDesc>(), mem.addr(img.rtv));
-        if r4 < 0 {
-            release(img.srv);
-            release(tex);
-            return GfxError.Failed("CreateRenderTargetView failed ({hr(r4)})");
+    if target && kind != ImageKind.D2 {
+        // a pass draws into one layer: a view of each
+        img.lviews = mem.cast<*u8>(calloc(layers, 8));
+        for k in 0..layers {
+            var r5 = 0;
+            if depth {
+                var dd = d3d11.DepthStencilViewDesc.texture2DArray(int(dxgiFormat(f)), 0, k, 1);
+                let d3d11.CreateDepthStencilViewFn cv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEDEPTHSTENCILVIEW);
+                r5 = int(cv(d[0].device, tex, mem.addr(dd), mem.offset(img.lviews, k)));
+            } else {
+                var rd = d3d11.RenderTargetViewDesc.texture2DArray(int(dxgiFormat(f)), 0, k, 1);
+                let d3d11.CreateRenderTargetViewFn rv = com(d[0].device, d3d11.ID3D11DEVICE_CREATERENDERTARGETVIEW);
+                r5 = int(rv(d[0].device, tex, mem.addr(rd), mem.offset(img.lviews, k)));
+            }
+            if r5 < 0 {
+                d3dReleaseImg(ref img);
+                return GfxError.Failed("CreateRenderTargetView (layer {k}) failed ({hr(i32.wrap(r5))})");
+            }
         }
     }
     img
 }
 
+// d3dUpload writes data, level 0 of each layer in turn, into texture tex
+// (UpdateSubresource of subresource layer * mips).
+fn d3dUpload(*D3D11 d, *u8 tex, PixelFormat f, int w, int layerBytes, int mips, int layers, Slice<u8> data) unsafe {
+    let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
+    for k in 0..layers {
+        up(d[0].ctx, tex, u32.wrap(k * mips), mem.null<d3d11.Box>(), mem.offset(data.data(), k * layerBytes), u32.wrap(rowBytes(f, w)), 0);
+    }
+}
+
+// d3dReleaseImg releases a texture and its views.
+fn d3dReleaseImg(ref D3D11Img x) unsafe {
+    if !mem.isNull(x.lviews) {
+        for k in 0..x.layers { release(x.lviews[k]); }
+        free(mem.cast<u8>(x.lviews));
+        x.lviews = mem.null<*u8>();
+    }
+    release(x.srv);
+    release(x.rtv);
+    release(x.dsv);
+    release(x.tex);
+}
+
+// d3dTargetView is the view a pass draws into for image o: its RTV (or
+// DSV when depth is set), or its layer's for a layered image.
+fn d3dTargetView(*ImageObj o, view PassDesc d, bool depth) : *u8 unsafe {
+    let x = mem.cast<D3D11Img>(o[0].be);
+    if !mem.isNull(x[0].lviews) { return x[0].lviews[targetLayer(o, d)]; }
+    depth ? x[0].dsv : x[0].rtv
+}
+
 fn d3dImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
-    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data)?;
+    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data, o.kind, o.layers)?;
     let x = mem.cast<D3D11Img>(calloc(1, sizeof(D3D11Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -571,8 +638,7 @@ fn d3dImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsaf
 fn d3dUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     let d = d3d11State(s);
     let x = mem.cast<D3D11Img>(o[0].be);
-    let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
-    up(d[0].ctx, x[0].tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(rowBytes(o[0].format, o[0].width)), 0);
+    d3dUpload(d, x[0].tex, o[0].format, o[0].width, imageBytes(o[0].format, o[0].width, o[0].height), o[0].mipLevels, o[0].layers, data);
 }
 
 fn d3dGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
@@ -583,10 +649,7 @@ fn d3dGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
 
 fn d3dDropImage(*DevState s, *ImageObj o) unsafe {
     let x = mem.cast<D3D11Img>(o[0].be);
-    release(x[0].srv);
-    release(x[0].rtv);
-    release(x[0].dsv);
-    release(x[0].tex);
+    d3dReleaseImg(ref x[0]);
     free(o[0].be);
 }
 
@@ -595,7 +658,7 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
     let x = mem.cast<D3D11Img>(o[0].be);
     var desc = d3d11.Texture2DDesc {
-        width: u32.wrap(o[0].width), height: u32.wrap(o[0].height), mipLevels: 1, arraySize: 1, format: dxgiFormat(o[0].format),
+        width: u32.wrap(o[0].width), height: u32.wrap(o[0].height), mipLevels: 1, arraySize: u32.wrap(o[0].layers), format: dxgiFormat(o[0].format),
         sampleDesc: dxgi.SampleDesc { count: 1, quality: 0 }, usage: u32(d3d11.USAGE_STAGING), bindFlags: 0,
         cpuAccessFlags: u32(d3d11.CPU_ACCESS_READ), miscFlags: 0,
     };
@@ -604,21 +667,23 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let r = ct(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(st));
     if r < 0 { return GfxError.Failed("CreateTexture2D (staging) failed ({hr(r)})"); }
     defer release(st);
-    // level 0 (CopyResource needs the same mip count)
+    // level 0 of each layer (CopyResource needs the same mip count)
     let d3d11.CopySubresourceRegionFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYSUBRESOURCEREGION);
-    cp(d[0].ctx, st, 0, 0, 0, 0, x[0].tex, 0, mem.null<d3d11.Box>());
-    var m = d3d11.MappedSubresource { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
-    let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
-    let r2 = map(d[0].ctx, st, 0, u32(d3d11.MAP_READ), 0, mem.addr(m));
-    if r2 < 0 { return GfxError.Failed("Map (staging) failed ({hr(r2)})"); }
+    for k in 0..o[0].layers { cp(d[0].ctx, st, u32.wrap(k), 0, 0, 0, x[0].tex, u32.wrap(k * o[0].mipLevels), mem.null<d3d11.Box>()); }
     let row = rowBytes(o[0].format, o[0].width);
-    var out = List<u8>.withCapacity(row * o[0].height);
-    for y in 0..o[0].height {
-        let p = mem.offset(m.data, y * int(m.rowPitch));
-        for i in 0..row { ref out.push(p[i]); }
-    }
+    var out = List<u8>.withCapacity(row * o[0].height * o[0].layers);
+    let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
     let d3d11.UnmapFn unmap = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UNMAP);
-    unmap(d[0].ctx, st, 0);
+    for k in 0..o[0].layers {
+        var m = d3d11.MappedSubresource { data: mem.null<u8>(), rowPitch: 0, depthPitch: 0 };
+        let r2 = map(d[0].ctx, st, u32.wrap(k), u32(d3d11.MAP_READ), 0, mem.addr(m));
+        if r2 < 0 { return GfxError.Failed("Map (staging) failed ({hr(r2)})"); }
+        for y in 0..rowCount(o[0].format, o[0].height) {
+            let p = mem.offset(m.data, y * int(m.rowPitch));
+            for i in 0..row { ref out.push(p[i]); }
+        }
+        unmap(d[0].ctx, st, u32.wrap(k));
+    }
     out
 }
 
@@ -874,7 +939,7 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
     } else {
         if rec[0].colors[0].id != 0 {
             nrtv = rec[0].ncolors;
-            for k in 0..nrtv { rtvs[k] = mem.cast<D3D11Img>(s[0].images.get(rec[0].colors[k].id)[0].be)[0].rtv; }
+            for k in 0..nrtv { rtvs[k] = d3dTargetView(s[0].images.get(rec[0].colors[k].id), desc, false); }
             dsv = mem.null<u8>();
             if desc.resolve.id != 0 {
                 let co = s[0].images.get(rec[0].colors[0].id);
@@ -891,7 +956,7 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
             resolveTo = d[0].backTex;
             resolveFormat = u32(dxgi.FORMAT_B8G8R8A8_UNORM);
         }
-        if desc.depth.id != 0 { dsv = mem.cast<D3D11Img>(s[0].images.get(desc.depth.id)[0].be)[0].dsv; }
+        if desc.depth.id != 0 { dsv = d3dTargetView(s[0].images.get(desc.depth.id), desc, true); }
         st(ctx, u32.wrap(nrtv), nrtv > 0 ? mem.cast<*u8>(mem.addr(rtvs)) : mem.null<*u8>(), dsv);
         if desc.action == LoadAction.Clear {
             let d3d11.ClearRenderTargetViewFn cl = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARRENDERTARGETVIEW);
@@ -1143,9 +1208,7 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
             let b = code.bindings[i];
             let k = int(b.slot);
             if b.kind == ShaderBindingKind.Texture {
-                if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
-                let io = s[0].images.get(bo[0].images[k].id);
-                if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+                let io = boundImage(s, bo, code, b);
                 var srv = mem.cast<D3D11Img>(io[0].be)[0].srv;
                 let d3d11.SetSlotsFn set = com(ctx, srvSlot);
                 set(ctx, u32.wrap(b.hlsl), 1, mem.addr(srv));

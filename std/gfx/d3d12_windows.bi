@@ -39,6 +39,7 @@ const D12_CPU_VIEWS = 16384;     // images' own views
 const D12_CPU_SAMPLERS = 2048;
 const D12_RTVS = 1024;
 const D12_DSVS = 256;
+const D12_MIP_PSOS = 32;         // mip generation pipelines (formats, and layered or not)
 
 // resource states
 const ST_COMMON = 0;
@@ -134,7 +135,8 @@ struct D12IndexView {
 }
 
 // D3D12_SHADER_RESOURCE_VIEW_DESC: for a buffer, a = first element, b =
-// count, c = stride; for a texture, a = most detailed mip | mip count << 32.
+// count, c = stride; for a texture, a = most detailed mip | mip count << 32,
+// and for a texture array b = first slice, c = slice count.
 struct D12SrvDesc {
     u32 format;
     u32 dim;
@@ -143,6 +145,7 @@ struct D12SrvDesc {
     u32 b;
     u32 c;
     u32 d;
+    u32 e;
 }
 
 // D3D12_RENDER_TARGET_VIEW_DESC and D3D12_DEPTH_STENCIL_VIEW_DESC: a
@@ -400,7 +403,8 @@ struct D12 {
     [2]bool timed;
     f64 gpuMs;
     *u8 mipRoot;           // mip generation: its root signature, and a pipeline per format
-    [8]*u8 mipPsos;
+    [32]*u8 mipPsos;
+    [32]u32 mipKeys;       // the format of each (DXGI | 65536 when it reads a layer)
 }
 
 struct D12Buf {
@@ -419,6 +423,8 @@ struct D12Img {
     int levels;
     int samples;
     u32 rest;         // its state between passes
+    int layers;
+    *i32 lviews;      // a layered render target's: an rtv (or dsv) of each layer's level 0
 }
 
 struct D12Pipe {
@@ -1240,7 +1246,7 @@ fn d12DropBuffer(*DevState s, *BufferObj o) unsafe {
 // (in RENDER_TARGET or DEPTH_WRITE, where they stay). A depth image that
 // is sampled is R32_TYPELESS; one with mips can be a render target, for
 // d12GenerateMipmaps.
-fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int mips, int samples, bool sampled) : D12Img ! GfxError unsafe {
+fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int mips, int samples, bool sampled, ImageKind kind = ImageKind.D2, int layers = 1) : D12Img ! GfxError unsafe {
     let depth = isDepth(f);
     let ms = samples > 1;
     var flags = u32(0);
@@ -1259,7 +1265,7 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
         }
     }
     let rd = D12ResourceDesc {
-        dimension: 3, alignment: 0, width: u64(w), height: u32.wrap(h), depthOrArray: 1, mips: u16.wrap(mips), format: format,
+        dimension: 3, alignment: 0, width: u64(w), height: u32.wrap(h), depthOrArray: u16.wrap(layers), mips: u16.wrap(mips), format: format,
         sampleCount: u32.wrap(samples), sampleQuality: 0, layout: 0, flags: flags,
     };
     let u32 rest = depth ? (sampled ? ST_SHADER_READ : ST_DEPTH_WRITE) : ms ? ST_RENDER_TARGET : ST_COPY_DEST;
@@ -1267,15 +1273,40 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
     // multisampled resources need 4 MB placement: they are committed
     let res = ms ? d12Resource(d, 1, rd, rest, mem.null<D12ClearValue>())?
         : d12DefaultResource(d, (target || genMips || depth) ? 2 : 1, rd, rest, ref place)?;
-    var img = D12Img { place: place, res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f), levels: mips, samples: samples, rest: rest };
+    var img = D12Img {
+        place: place, res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f), levels: mips, samples: samples, rest: rest,
+        layers: layers, lviews: mem.null<i32>(),
+    };
+    let layered = kind != ImageKind.D2;
+    if layered && (target || depth) {
+        // a pass draws into one layer: a view of each (TEXTURE2DARRAY: dsv 4, rtv 5)
+        img.lviews = mem.cast<i32>(calloc(layers, 4));
+        for k in 0..layers {
+            if depth {
+                let slot = d12Slot(mem.addr(d[0].dsvs));
+                var dd = D12TargetDesc { format: dxgiFormat(f), dim: 4, u: [0, 0, u32.wrap(k), 1] };
+                let DevCreateViewDesc12 dv = com(d[0].device, 21);
+                dv(d[0].device, res, mem.cast<u8>(mem.addr(dd)), d12SlotCpu(mem.addr(d[0].dsvs), slot));
+                img.lviews[k] = i32.wrap(slot);
+            } else {
+                let slot = d12Slot(mem.addr(d[0].rtvs));
+                var rd = D12TargetDesc { format: dxgiFormat(f), dim: 5, u: [0, u32.wrap(k), 1, 0] };
+                let DevCreateViewDesc12 rv = com(d[0].device, 20);
+                rv(d[0].device, res, mem.cast<u8>(mem.addr(rd)), d12SlotCpu(mem.addr(d[0].rtvs), slot));
+                img.lviews[k] = i32.wrap(slot);
+            }
+        }
+    }
     if depth {
-        img.dsv = d12Slot(mem.addr(d[0].dsvs));
-        var dd = D12TargetDesc { format: dxgiFormat(f), dim: ms ? 5 : 3, u: [0, 0, 0, 0] };         // TEXTURE2D (3) or TEXTURE2DMS (5)
-        let DevCreateViewDesc12 dv = com(d[0].device, 21);
-        dv(d[0].device, res, mem.cast<u8>(mem.addr(dd)), d12SlotCpu(mem.addr(d[0].dsvs), img.dsv));
+        if !layered {
+            img.dsv = d12Slot(mem.addr(d[0].dsvs));
+            var dd = D12TargetDesc { format: dxgiFormat(f), dim: ms ? 5 : 3, u: [0, 0, 0, 0] };         // TEXTURE2D (3) or TEXTURE2DMS (5)
+            let DevCreateViewDesc12 dv = com(d[0].device, 21);
+            dv(d[0].device, res, mem.cast<u8>(mem.addr(dd)), d12SlotCpu(mem.addr(d[0].dsvs), img.dsv));
+        }
         if sampled {
             img.srv = d12Slot(mem.addr(d[0].cpuViews));
-            var sd = D12SrvDesc { format: dxgiDepthSrv(f), dim: 4, mapping: 5768, a: u64(1) << 32, b: 0, c: 0, d: 0 };     // TEXTURE2D, mip 0, 1 level
+            var sd = d12SrvOf(dxgiDepthSrv(f), kind, 1, layers);
             let DevCreateViewDesc12 sv = com(d[0].device, 18);
             sv(d[0].device, res, mem.cast<u8>(mem.addr(sd)), d12SlotCpu(mem.addr(d[0].cpuViews), img.srv));
         }
@@ -1283,10 +1314,16 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
     }
     if !ms {
         img.srv = d12Slot(mem.addr(d[0].cpuViews));
-        let DevCreateView12 sv = com(d[0].device, 18);
-        sv(d[0].device, res, mem.null<u8>(), d12SlotCpu(mem.addr(d[0].cpuViews), img.srv));
+        if layered {
+            var sd = d12SrvOf(dxgiFormat(f), kind, mips, layers);
+            let DevCreateViewDesc12 sv = com(d[0].device, 18);
+            sv(d[0].device, res, mem.cast<u8>(mem.addr(sd)), d12SlotCpu(mem.addr(d[0].cpuViews), img.srv));
+        } else {
+            let DevCreateView12 sv = com(d[0].device, 18);
+            sv(d[0].device, res, mem.null<u8>(), d12SlotCpu(mem.addr(d[0].cpuViews), img.srv));
+        }
     }
-    if target {
+    if target && !layered {
         img.rtv = d12Slot(mem.addr(d[0].rtvs));
         let DevCreateView12 rv = com(d[0].device, 20);
         rv(d[0].device, res, mem.null<u8>(), d12SlotCpu(mem.addr(d[0].rtvs), img.rtv));
@@ -1294,9 +1331,29 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
     img
 }
 
+// d12SrvOf is a shader resource view of every level and layer of an
+// image of a kind: TEXTURE2D (4), TEXTURECUBE (9) or TEXTURE2DARRAY (5).
+fn d12SrvOf(u32 format, ImageKind kind, int mips, int layers) : D12SrvDesc {
+    let a = u64(mips) << 32;
+    match kind {
+        D2 => D12SrvDesc { format: format, dim: 4, mapping: 5768, a: a, b: 0, c: 0, d: 0, e: 0 },
+        Cube => D12SrvDesc { format: format, dim: 9, mapping: 5768, a: a, b: 0, c: 0, d: 0, e: 0 },
+        D2Array => D12SrvDesc { format: format, dim: 5, mapping: 5768, a: a, b: 0, c: u32.wrap(layers), d: 0, e: 0 },
+    }
+}
+
+// d12TargetView is the view a pass draws into for image o: its rtv (or
+// dsv when depth is set), or its layer's for a layered image.
+fn d12TargetView(*D12 d, *ImageObj o, view PassDesc desc, bool depth) : u64 unsafe {
+    let x = mem.cast<D12Img>(o[0].be);
+    var slot = depth ? x[0].dsv : x[0].rtv;
+    if !mem.isNull(x[0].lviews) { slot = int(x[0].lviews[targetLayer(o, desc)]); }
+    depth ? d12SlotCpu(mem.addr(d[0].dsvs), slot) : d12SlotCpu(mem.addr(d[0].rtvs), slot)
+}
+
 fn d12Image(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d12State(s);
-    let img = d12Texture(s, d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.samples == 1)?;
+    let img = d12Texture(s, d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.samples == 1, o.kind, o.layers)?;
     let x = mem.cast<D12Img>(calloc(1, sizeof(D12Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -1309,21 +1366,25 @@ fn d12Image(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsaf
     x[0].rest = ST_SHADER_READ;
 }
 
-// d12Upload records a copy of data into the whole image (in COPY_DEST).
+// d12Upload records a copy of data into level 0 of each layer of the
+// image (in COPY_DEST): subresource layer * levels.
 fn d12Upload(*D12 d, *D12Img x, int w, int h, PixelFormat f, Slice<u8> data) unsafe {
     let row = rowBytes(f, w);
     let rows = rowCount(f, h);
     let pitch = (row + 255) & -256;
-    var src = mem.null<u8>();
-    let off = d12Stage(d, pitch * rows, ref src);
-    let base = mem.offset(d[0].upload[d[0].slot].map, off);
-    for y in 0..rows { mem.copy(mem.offset(base, y * pitch), mem.offset(data.data(), y * row), row); }
-    var dst = D12CopyLoc { res: x[0].res, kind: 0, offset: 0, format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
-    var from = D12CopyLoc {
-        res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(w), height: u32.wrap(h), depth: 1, rowPitch: u32.wrap(pitch),
-    };
     let ListCopyTexture ct = com(d[0].list, 16);
-    ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(from), mem.null<u8>());
+    for k in 0..x[0].layers {
+        var src = mem.null<u8>();
+        let off = d12Stage(d, pitch * rows, ref src);
+        let base = mem.offset(d[0].upload[d[0].slot].map, off);
+        let from0 = mem.offset(data.data(), k * row * rows);
+        for y in 0..rows { mem.copy(mem.offset(base, y * pitch), mem.offset(from0, y * row), row); }
+        var dst = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(k * x[0].levels), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+        var from = D12CopyLoc {
+            res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(w), height: u32.wrap(h), depth: 1, rowPitch: u32.wrap(pitch),
+        };
+        ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(from), mem.null<u8>());
+    }
 }
 
 fn d12UpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
@@ -1345,11 +1406,13 @@ fn d12GenerateMipmaps(*DevState s, *ImageObj o) unsafe {
     let x = mem.cast<D12Img>(o[0].be);
     let n = x[0].levels;
     if n < 2 { return; }
-    let pso = d12MipPipeline(s, d, o[0].format).expect("gfx: the D3D12 mip pipeline");
+    let layered = o[0].kind != ImageKind.D2;
+    let pso = d12MipPipeline(s, d, o[0].format, layered).expect("gfx: the D3D12 mip pipeline");
     d12Frame(d);
     let list = d[0].list;
-    let views = d12Run(ref d[0].freeViews, ref d[0].viewNext, D12_VIEWS, n - 1);
-    d12Doom(d, DOOM12_VIEW, u64(views), u64(n - 1));
+    let nviews = (n - 1) * x[0].layers;
+    let views = d12Run(ref d[0].freeViews, ref d[0].viewNext, D12_VIEWS, nviews);
+    d12Doom(d, DOOM12_VIEW, u64(views), u64(nviews));
     let ListSetPtr sroot = com(list, 30);
     sroot(list, d[0].mipRoot);
     let ListSetPtr spso = com(list, 25);
@@ -1361,23 +1424,29 @@ fn d12GenerateMipmaps(*DevState s, *ImageObj o) unsafe {
     let ListViewports sv = com(list, 21);
     let ListScissors ss = com(list, 22);
     let ListDraw draw = com(list, 12);
-    for l in 1..n {
+    for v in 0..nviews {
+        // level l of layer k: subresource k * n + l
+        let l = v % (n - 1) + 1;
+        let k = v / (n - 1);
+        let sub = k * n + l;
         let w = mipSize(o[0].width, l);
         let h = mipSize(o[0].height, l);
-        // the level above, read
-        let cpu = d[0].viewCpu + u64(views + l - 1) * u64(d[0].viewInc);
-        var sd = D12SrvDesc { format: x[0].format, dim: 4, mapping: 5768, a: u64(l - 1) | (u64(1) << 32), b: 0, c: 0, d: 0 };
+        // the level above, read: as a one-layer array for a layered image (mipArrayFs)
+        let cpu = d[0].viewCpu + u64(views + v) * u64(d[0].viewInc);
+        var sd = D12SrvDesc { format: x[0].format, dim: 4, mapping: 5768, a: u64(l - 1) | (u64(1) << 32), b: 0, c: 0, d: 0, e: 0 };
+        if layered { sd = D12SrvDesc { format: x[0].format, dim: 5, mapping: 5768, a: u64(l - 1) | (u64(1) << 32), b: u32.wrap(k), c: 1, d: 0, e: 0 }; }
         let DevCreateViewDesc12 csv = com(d[0].device, 18);
         csv(d[0].device, x[0].res, mem.cast<u8>(mem.addr(sd)), cpu);
         // this level, drawn
         let rtv = d12Slot(mem.addr(d[0].rtvs));
         d12Doom(d, DOOM12_RTV, u64(rtv), 0);
         var rd = D12TargetDesc { format: x[0].format, dim: 4, u: [u32.wrap(l), 0, 0, 0] };
+        if layered { rd = D12TargetDesc { format: x[0].format, dim: 5, u: [u32.wrap(l), u32.wrap(k), 1, 0] }; }
         let DevCreateViewDesc12 crv = com(d[0].device, 20);
         crv(d[0].device, x[0].res, mem.cast<u8>(mem.addr(rd)), d12SlotCpu(mem.addr(d[0].rtvs), rtv));
-        d12SubBarrier(d, x[0].res, u32.wrap(l), ST_SHADER_READ, ST_RENDER_TARGET);
+        d12SubBarrier(d, x[0].res, u32.wrap(sub), ST_SHADER_READ, ST_RENDER_TARGET);
         // a placed render target is initialized before it is drawn into
-        var region = D12DiscardRegion { nrects: 0, rects: mem.null<d3d11.Rect>(), first: u32.wrap(l), count: 1 };
+        var region = D12DiscardRegion { nrects: 0, rects: mem.null<d3d11.Rect>(), first: u32.wrap(sub), count: 1 };
         let ListDiscard discard = com(list, 51);
         discard(list, x[0].res, mem.addr(region));
         var target = d12SlotCpu(mem.addr(d[0].rtvs), rtv);
@@ -1386,18 +1455,24 @@ fn d12GenerateMipmaps(*DevState s, *ImageObj o) unsafe {
         sv(list, 1, mem.addr(vp));
         var sc = d3d11.Rect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
         ss(list, 1, mem.addr(sc));
-        setTable(list, 0, d[0].viewGpu + u64(views + l - 1) * u64(d[0].viewInc));
+        setTable(list, 0, d[0].viewGpu + u64(views + v) * u64(d[0].viewInc));
         draw(list, 3, 1, 0, 0);
-        d12SubBarrier(d, x[0].res, u32.wrap(l), ST_RENDER_TARGET, ST_SHADER_READ);
+        d12SubBarrier(d, x[0].res, u32.wrap(sub), ST_RENDER_TARGET, ST_SHADER_READ);
     }
 }
 
 // d12MipPipeline returns the mip pipeline drawing a format, making it
 // (and the root signature they share: a table with t0, and a linear
 // clamping static sampler s0) the first time.
-fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f) : *u8 ! GfxError unsafe {
-    let k = match f { Rgba8 => 0, Bgra8 => 1, R8 => 2, Rgba16F => 3, Rgba32F => 4, _ => 5 };
-    if !mem.isNull(d[0].mipPsos[k]) { return d[0].mipPsos[k]; }
+fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f, bool layered) : *u8 ! GfxError unsafe {
+    // one per format, and per reading a Texture2D or a one-layer Texture2DArray
+    let key = dxgiFormat(f) | (layered ? u32(65536) : u32(0));
+    var k = 0;
+    while k < D12_MIP_PSOS && !mem.isNull(d[0].mipPsos[k]) {
+        if d[0].mipKeys[k] == key { return d[0].mipPsos[k]; }
+        k += 1;
+    }
+    if k == D12_MIP_PSOS { return GfxError.Invalid("more than {D12_MIP_PSOS} mip pipelines"); }
     let dev = d[0].device;
     if mem.isNull(d[0].mipRoot) {
         var range = D12Range { kind: 0, count: 1, baseRegister: 0, space: 0, offset: 0 };
@@ -1411,7 +1486,7 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f) : *u8 ! GfxError unsafe {
     }
     let vs = d3dCode(s, core.shader(mipVs))?;
     defer d3dFreeCode(vs);
-    let fs = d3dCode(s, core.shader(mipFs))?;
+    let fs = d3dCode(s, layered ? core.shader(mipArrayFs) : core.shader(mipFs))?;
     defer d3dFreeCode(fs);
     let noCode = D12Bytecode { code: mem.null<u8>(), size: 0 };
     var [8]D12RtBlend rts;
@@ -1447,6 +1522,7 @@ fn d12MipPipeline(*DevState s, *D12 d, PixelFormat f) : *u8 ! GfxError unsafe {
     let h = cp(dev, mem.addr(pd), mem.addr(piid), mem.addr(pso));
     if h < 0 { return GfxError.Failed("CreateGraphicsPipelineState (mip generation, {f}) failed ({hr(h)})"); }
     d[0].mipPsos[k] = pso;
+    d[0].mipKeys[k] = key;
     pso
 }
 
@@ -1485,6 +1561,11 @@ fn d12DropImage(*DevState s, *ImageObj o) unsafe {
     if x[0].srv >= 0 { d12Doom(d, DOOM12_CPU_VIEW, u64(x[0].srv), 0); }
     if x[0].rtv >= 0 { d12Doom(d, DOOM12_RTV, u64(x[0].rtv), 0); }
     if x[0].dsv >= 0 { d12Doom(d, DOOM12_DSV, u64(x[0].dsv), 0); }
+    if !mem.isNull(x[0].lviews) {
+        let kind = isDepth(o[0].format) ? DOOM12_DSV : DOOM12_RTV;
+        for k in 0..x[0].layers { d12Doom(d, kind, u64(x[0].lviews[k]), 0); }
+        d12Doom(d, DOOM12_FREE, core.bitcast<u64>(x[0].lviews), 0);
+    }
     d12Doom(d, DOOM12_FREE, core.bitcast<u64>(o[0].be), 0);
 }
 
@@ -1497,25 +1578,35 @@ fn d12ReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let h = o[0].height;
     let row = rowBytes(o[0].format, w);
     let pitch = (row + 255) & -256;
-    let rb = d12Resource(d, 3, d12BufferDesc(pitch * h), ST_COPY_DEST, mem.null<D12ClearValue>())?;
+    // each layer's footprint at a 512-byte placement
+    let stride = (pitch * h + 511) & -512;
+    let layers = o[0].layers;
+    let rb = d12Resource(d, 3, d12BufferDesc(stride * layers), ST_COPY_DEST, mem.null<D12ClearValue>())?;
     defer release(rb);
     d12Frame(d);
-    d12SubBarrier(d, x[0].res, 0, ST_SHADER_READ, ST_COPY_SOURCE);
-    var dst = D12CopyLoc { res: rb, kind: 1, offset: 0, format: x[0].format, width: u32.wrap(w), height: u32.wrap(h), depth: 1, rowPitch: u32.wrap(pitch) };
-    var src = D12CopyLoc { res: x[0].res, kind: 0, offset: 0, format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     let ListCopyTexture ct = com(d[0].list, 16);
-    ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.null<u8>());
-    d12SubBarrier(d, x[0].res, 0, ST_COPY_SOURCE, ST_SHADER_READ);
+    for k in 0..layers {
+        let sub = u32.wrap(k * x[0].levels);
+        d12SubBarrier(d, x[0].res, sub, ST_SHADER_READ, ST_COPY_SOURCE);
+        var dst = D12CopyLoc {
+            res: rb, kind: 1, offset: u64(k * stride), format: x[0].format, width: u32.wrap(w), height: u32.wrap(h), depth: 1, rowPitch: u32.wrap(pitch),
+        };
+        var src = D12CopyLoc { res: x[0].res, kind: 0, offset: u64(sub), format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
+        ct(d[0].list, mem.addr(dst), 0, 0, 0, mem.addr(src), mem.null<u8>());
+        d12SubBarrier(d, x[0].res, sub, ST_COPY_SOURCE, ST_SHADER_READ);
+    }
     d12Submit(d);
     d12WaitValue(d, d[0].fenceValue);
     var p = mem.null<u8>();
     let ResMap map = com(rb, 8);
     let hres = map(rb, 0, mem.null<u8>(), mem.addr(p));
     if hres < 0 { return GfxError.Failed("Map (readback) failed ({hr(hres)})"); }
-    var out = List<u8>.withCapacity(row * h);
-    for y in 0..h {
-        let r = mem.offset(p, y * pitch);
-        for i in 0..row { ref out.push(r[i]); }
+    var out = List<u8>.withCapacity(row * h * layers);
+    for k in 0..layers {
+        for y in 0..h {
+            let r = mem.offset(p, k * stride + y * pitch);
+            for i in 0..row { ref out.push(r[i]); }
+        }
     }
     out
 }
@@ -1788,9 +1879,10 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
     if rec[0].colors[0].id != 0 {
         nrtv = rec[0].ncolors;
         for k in 0..nrtv {
-            let x = mem.cast<D12Img>(s[0].images.get(rec[0].colors[k].id)[0].be);
+            let io = s[0].images.get(rec[0].colors[k].id);
+            let x = mem.cast<D12Img>(io[0].be);
             targets[k] = x[0].res;
-            rtvs[k] = d12SlotCpu(mem.addr(d[0].rtvs), x[0].rtv);
+            rtvs[k] = d12TargetView(d, io, desc, false);
             targetRests = x[0].samples == 1;
             if targetRests { d12Barrier(d, x[0].res, ST_SHADER_READ, ST_RENDER_TARGET); }
         }
@@ -1825,8 +1917,9 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
     }
     var zres = mem.null<u8>();
     if desc.depth.id != 0 {
-        let z = mem.cast<D12Img>(s[0].images.get(desc.depth.id)[0].be);
-        dsv = d12SlotCpu(mem.addr(d[0].dsvs), z[0].dsv);
+        let zo = s[0].images.get(desc.depth.id);
+        let z = mem.cast<D12Img>(zo[0].be);
+        dsv = d12TargetView(d, zo, desc, true);
         if z[0].rest == ST_SHADER_READ {
             zres = z[0].res;
             d12Barrier(d, zres, ST_SHADER_READ, ST_DEPTH_WRITE);
@@ -2000,7 +2093,7 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                 unifDirty = false;
             }
             if tablesDirty {
-                d12Tables(d, list, po, p, bo, setTable);
+                d12Tables(s, d, list, po, p, bo, setTable);
                 d12StorageViews(s, d, list, po, p, bo, setSrv, setUav);
                 tablesDirty = false;
             }
@@ -2116,7 +2209,7 @@ fn d12StorageViews(*DevState s, *D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *
     }
 }
 
-fn d12Tables(*D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *BindingsObj bo, ListSetTable setTable) unsafe {
+fn d12Tables(*DevState s, *D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *BindingsObj bo, ListSetTable setTable) unsafe {
     for stage in 0..po[0].stageCount() {
         if p[0].texParam[stage] < 0 && p[0].smpParam[stage] < 0 { continue; }
         let code = po[0].stageCode(stage);
@@ -2124,7 +2217,7 @@ fn d12Tables(*D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *BindingsObj bo, Lis
         let b = mem.cast<D12Bind>(bo[0].be);
         for i in 0..int(code.bindingCount) {
             let x = code.bindings[i];
-            if x.kind == ShaderBindingKind.Texture && int(x.slot) >= bo[0].nimages { panic("gfx: {code.name} reads texture {x.slot}, and the bindings have no image {x.slot}"); }
+            if x.kind == ShaderBindingKind.Texture { boundImage(s, bo, code, x); }
             if x.kind == ShaderBindingKind.Sampler && int(x.slot) >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {x.slot}, and the bindings have no sampler {x.slot}"); }
         }
         if p[0].texParam[stage] >= 0 {
@@ -2231,7 +2324,7 @@ fn d12Destroy(*DevState s, *D12 d) unsafe {
             release(x.alloc);
         }
     }
-    for k in 0..8 { release(d[0].mipPsos[k]); }
+    for k in 0..D12_MIP_PSOS { release(d[0].mipPsos[k]); }
     release(d[0].mipRoot);
     release(d[0].queryBuf.res);
     release(d[0].queryHeap);

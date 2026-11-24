@@ -655,6 +655,7 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `PixelFormat` `R16F`, `Rg16F`, `R32F`, `Rg32F`, `Rgba16`, `Rgba8Srgb`, `Bgra8Srgb`, `Depth16`, `Depth24Stencil8`, `R32U`, `Bc1`, `Bc3`, `Bc5`, `Bc7`; `dev.supports(format, renderTarget)` | more formats, where the device has them: `supports` asks it (Vulkan's format features, Direct3D's `CheckFormatSupport`, Metal's `isDepth24Stencil8PixelFormatSupported` and `supportsBCTextureCompression`), and `image` refuses one it lacks. sRGB images decode when sampled and encode when drawn into. Compressed images are whole 4x4 blocks, sampled only, their data rows of blocks (`gfx.rowBytes`, `rowCount`, `imageBytes`); their mip levels and `R32U`'s are not generated. `R32U` is neither filtered nor blended, and fragment stages (whose results are `vec4`) don't draw into it. `Depth24Stencil8`'s stencil is not used yet; AMD's Vulkan drivers lack it, so ask `supports` and fall back to `Depth32F` |
 | `SamplerDesc { minFilter, magFilter, wrapU, wrapV, wrapW, border, maxAnisotropy, lodBias, minLod, maxLod }` | the rest of a sampler: filters and wraps apart (`filter` and `wrap` set them all), `Wrap.Border` with a `BorderColor` (transparent black, opaque black or white: what every API has), anisotropic filtering up to 16 (the device's limit), a LOD bias and the levels sampled. Metal has no LOD bias on a sampler, so `lodBias` does nothing there |
 | `ddx`, `ddy`, `fwidth` in fragment stages | screen-space derivatives ([shaders.md](shaders.md#built-ins)), for normal maps' tangent frames, specular antialiasing and grid lines |
+| `ImageDesc.kind: ImageKind` (`.D2`, `.Cube`, `.D2Array`), `ImageDesc.layers`, `TextureCube`, `Texture2DArray`, `PassDesc.layer` | cube maps (six square faces, +X, -X, +Y, -Y, +Z, -Z) and arrays of up to `MAX_LAYERS` (2048) 2D layers: their data is level 0 of each layer in turn, `updateImage` and `readImage` take and give every layer, and mip levels are made per layer. Shaders sample them as `TextureCube` (by direction) and `Texture2DArray` (by uv and layer) ([shaders.md](shaders.md#built-ins)); a draw that binds an image of another kind to one panics. A pass into a cube or array render target draws into its `PassDesc.layer` (a 2D target beside it, such as a shared depth image, draws into its only one). Layered images are not multisampled |
 
 How the backends do it: Vulkan's color blend attachment state and
 multisample state, with the blend constants as dynamic state
@@ -669,6 +670,14 @@ attachment (Vulkan dynamic rendering with no color, `OMSetRenderTargets`
 with none, a Metal pass descriptor with only its depth attachment), and
 depth bias is the rasterizer state's (Vulkan, Direct3D) or the encoder's
 `setDepthBias:slopeScale:clamp:` when a pipeline is set (Metal).
+Cube and array images are Vulkan images with array layers (cube ones
+`CUBE_COMPATIBLE`) sampled through a `CUBE` or `2D_ARRAY` view, with a 2D
+view of each layer for passes; Direct3D 11 and 12 texture arrays
+(`TEXTURECUBE` for cubes) with `TextureCube` and `Texture2DArray` shader
+resource views and a render target or depth view of each layer (Direct3D
+12 draws each layer's mip levels with `mipArrayFs`); and Metal `Cube` and
+`2DArray` textures, written and read a slice at a time, a pass setting its
+attachments' `slice`.
 
 
 ### Backends

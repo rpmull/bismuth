@@ -56,8 +56,8 @@ enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
 // sampler table index `metal`; the D3D register `hlsl` of its class (b for
 // uniforms, t for textures and read-only storage, s for samplers, u for
 // read-write storage). `slot` numbers the stage's bindings of one kind in
-// parameter order; `size` is a uniform block's size or a storage
-// buffer's element stride.
+// parameter order; `size` is a uniform block's size, a storage buffer's
+// element stride, or a texture's ShaderTextureKind (textureKind()).
 struct ShaderBinding {
     ShaderBindingKind kind;
     i32 slot;
@@ -66,6 +66,22 @@ struct ShaderBinding {
     i32 binding;
     i32 metal;
     i32 hlsl;
+}
+
+// ShaderTextureKind is what a texture binding reads: a Texture2D, a
+// DepthTexture2D, a TextureCube or a Texture2DArray.
+enum ShaderTextureKind { Plain, Depth, Cube, Array }
+
+impl ShaderBinding {
+    // textureKind is a texture binding's kind.
+    fn textureKind(view self) : ShaderTextureKind {
+        match int(self.size) {
+            1 => ShaderTextureKind.Depth,
+            2 => ShaderTextureKind.Cube,
+            3 => ShaderTextureKind.Array,
+            _ => ShaderTextureKind.Plain,
+        }
+    }
 }
 
 impl ShaderCode {
@@ -150,6 +166,110 @@ impl Texture2D {
 fn wrapIndex(SamplerWrap w, i32 i, i32 n) : i32 {
     if w == SamplerWrap.Repeat { return ((i % n) + n) % n; }
     i.clampTo(0, n - 1)
+}
+
+// TextureCube is a cube map: six square faces, sampled by direction. On
+// the GPU it is a texture binding (a stage's k-th texture of any type
+// reads images[k], an image made with ImageKind.Cube); on the CPU it
+// reads the faces from memory, +X, -X, +Y, -Y, +Z, -Z, each row-major,
+// top row first, as gfx images take them.
+struct TextureCube {
+    priv i32 n;
+    priv Slice<vec4> texels;
+}
+
+impl TextureCube {
+    fn new(i32 size, Slice<vec4> texels) : TextureCube {
+        if 6 * int(size) * int(size) > texels.len() {
+            panic("TextureCube {size}x{size} needs {6 * int(size) * int(size)} texels, got {texels.len()}");
+        }
+        TextureCube { n: size, texels: texels }
+    }
+
+    // size is a face's size in texels.
+    fn size(view self) : ivec2 { ivec2(self.n, self.n) }
+
+    // sample filters the face dir points at (dir need not be unit
+    // length), clamped at the face's edges.
+    fn sample(view self, Sampler s, vec3 dir) : vec4 {
+        let f = cubeFace(dir);
+        let base = int(f.z) * int(self.n) * int(self.n);
+        let face = Texture2D.new(self.n, self.n, self.texels.sub(base, base + int(self.n) * int(self.n)));
+        face.sample(Sampler { filter: s.filter, wrap: SamplerWrap.Clamp }, f.xy)
+    }
+
+    // sampleLevel samples mip level lod; CPU textures have one level.
+    fn sampleLevel(view self, Sampler s, vec3 dir, f32 lod) : vec4 { self.sample(s, dir) }
+}
+
+// cubeFace is the face a direction points at (in z) and where on it (in
+// x and y, 0..1 from the face's top-left corner), as Vulkan, Direct3D
+// and Metal pick them.
+fn cubeFace(vec3 d) : vec3 {
+    let ax = d.x.abs();
+    let ay = d.y.abs();
+    let az = d.z.abs();
+    var f32 face = 0.0;
+    var f32 sc = 0.0;
+    var f32 tc = 0.0;
+    var f32 ma = 1.0;
+    if ax >= ay && ax >= az {
+        face = d.x >= 0.0 ? 0.0 : 1.0;
+        sc = d.x >= 0.0 ? -d.z : d.z;
+        tc = -d.y;
+        ma = ax;
+    } else if ay >= az {
+        face = d.y >= 0.0 ? 2.0 : 3.0;
+        sc = d.x;
+        tc = d.y >= 0.0 ? d.z : -d.z;
+        ma = ay;
+    } else {
+        face = d.z >= 0.0 ? 4.0 : 5.0;
+        sc = d.z >= 0.0 ? d.x : -d.x;
+        tc = -d.y;
+        ma = az;
+    }
+    if ma == 0.0 { ma = 1.0; }
+    vec3((sc / ma + 1.0) * 0.5, (tc / ma + 1.0) * 0.5, face)
+}
+
+// Texture2DArray is an array of same-sized 2D layers, sampled by uv and
+// a layer index. On the GPU it is a texture binding (an image made with
+// ImageKind.D2Array); on the CPU it reads the layers from memory, one
+// after another, each row-major, top row first.
+struct Texture2DArray {
+    priv i32 w;
+    priv i32 h;
+    priv i32 n;
+    priv Slice<vec4> texels;
+}
+
+impl Texture2DArray {
+    fn new(i32 width, i32 height, i32 layers, Slice<vec4> texels) : Texture2DArray {
+        if int(width) * int(height) * int(layers) > texels.len() {
+            panic("Texture2DArray {width}x{height}x{layers} needs {int(width) * int(height) * int(layers)} texels, got {texels.len()}");
+        }
+        Texture2DArray { w: width, h: height, n: layers, texels: texels }
+    }
+
+    // size is a layer's size in texels and the number of layers.
+    fn size(view self) : ivec3 { ivec3(self.w, self.h, self.n) }
+
+    // load reads one texel of a layer, with no filtering.
+    fn load(view self, ivec2 p, i32 layer) : vec4 { self.layer(layer).load(p) }
+
+    // sample filters a layer at uv (0..1 across it); the layer is clamped
+    // to the array.
+    fn sample(view self, Sampler s, vec2 uv, i32 layer) : vec4 { self.layer(layer).sample(s, uv) }
+
+    // sampleLevel samples mip level lod; CPU textures have one level.
+    fn sampleLevel(view self, Sampler s, vec2 uv, i32 layer, f32 lod) : vec4 { self.sample(s, uv, layer) }
+
+    fn layer(view self, i32 k) : Texture2D {
+        let size = int(self.w) * int(self.h);
+        let base = int(k.clampTo(0, self.n - 1)) * size;
+        Texture2D.new(self.w, self.h, self.texels.sub(base, base + size))
+    }
 }
 
 // DepthTexture2D is a depth texture (a shadow map) read through a

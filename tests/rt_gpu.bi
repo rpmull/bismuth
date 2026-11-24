@@ -360,7 +360,8 @@ fn testGfxMoreGPU(ref rt.Ctx c, ref rt.T t) {
 // an engine renderer ported from bgfx needs (blend factors, operations,
 // write masks, blend constants, alpha to coverage, depth-only passes,
 // depth load actions, depth bias, derivatives, comparison samplers,
-// several color targets, pixel formats and sampler state), each printing
+// several color targets, pixel formats and sampler state, cube and array
+// images), each printing
 // ok or FAIL. It skips where no backend opens.
 fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
     let r = gfxRun(c, ref t, "gfxengine.bi", []);
@@ -376,7 +377,7 @@ fn testGfxEngineGPU(ref rt.Ctx c, ref rt.T t) {
         if line.startsWith("FAIL ") { ref t.errorf(line); }
         if line.startsWith("ok ") { checks += 1; }
     }
-    if checks < 47 { ref t.errorf("{checks} checks passed, want 47:\n{out}"); }
+    if checks < 59 { ref t.errorf("{checks} checks passed, want 59:\n{out}"); }
 }
 
 fn hexVal(u8 ch) : int {

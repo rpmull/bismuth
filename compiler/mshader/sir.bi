@@ -51,10 +51,15 @@ const TSAMPLER = 6;
 const TVOID = 7;
 const TDEPTHTEX = 8;     // DepthTexture2D: a TK_TEXTURE of variant TEX_DEPTH
 const TSAMPLERCMP = 9;   // SamplerCmp: a TK_SAMPLER of variant SMP_COMPARE
+const TTEXCUBE = 10;     // TextureCube: a TK_TEXTURE of variant TEX_CUBE
+const TTEXARRAY = 11;    // Texture2DArray: a TK_TEXTURE of variant TEX_ARRAY
 
-// texture variants: tN of a TK_TEXTURE type
+// texture variants: tN of a TK_TEXTURE type (and ShaderBinding.size of
+// a texture binding: ShaderTextureKind)
 const TEX_2D = 0;
 const TEX_DEPTH = 1;
+const TEX_CUBE = 2;
+const TEX_ARRAY = 3;
 
 // sampler variants: tN of a TK_SAMPLER type
 const SMP_PLAIN = 0;
@@ -315,7 +320,7 @@ struct Sh {
         if k == TK_MATRIX { return "mat{self.tN[t]}"; }
         if k == TK_ARRAY { return "[{self.tN[t]}]{self.typeStr(self.tElem[t])}"; }
         if k == TK_STRUCT { return self.tName[t]; }
-        if k == TK_TEXTURE { return self.tN[t] == TEX_DEPTH ? "DepthTexture2D" : "Texture2D"; }
+        if k == TK_TEXTURE { return texName(self.tN[t]); }
         if k == TK_SAMPLER { return self.tN[t] == SMP_COMPARE ? "SamplerCmp" : "Sampler"; }
         if k == TK_BUFFER { return "Slice<{self.typeStr(self.tElem[t])}>"; }
         "void"
@@ -595,7 +600,21 @@ fn newSh() : Sh {
     s.tN[dt] = TEX_DEPTH;
     let ct = ref s.addType(TK_SAMPLER);
     s.tN[ct] = SMP_COMPARE;
+    let cube = ref s.addType(TK_TEXTURE);
+    s.tN[cube] = TEX_CUBE;
+    let arr = ref s.addType(TK_TEXTURE);
+    s.tN[arr] = TEX_ARRAY;
     s
+}
+
+// texName is the Bismuth name of a texture variant's type.
+fn texName(int variant) : str {
+    match variant {
+        1 => "DepthTexture2D",
+        2 => "TextureCube",
+        3 => "Texture2DArray",
+        _ => "Texture2D",
+    }
 }
 
 // Module is one compiled entry point.

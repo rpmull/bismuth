@@ -25,7 +25,8 @@ fn assignBindings(view sir.Sh s, ref sir.Module m) {
             nUniform += 1;
             metalBuf += 1;
         } else if k == sir.P_TEXTURE {
-            setBinding(ref m, i, sir.BIND_TEXTURE, nTex, 0, nTex, hlslT);
+            // a texture's size is its variant (ShaderTextureKind)
+            setBinding(ref m, i, sir.BIND_TEXTURE, nTex, s.tN[vt], nTex, hlslT);
             nTex += 1;
             hlslT += 1;
         } else if k == sir.P_SAMPLER {

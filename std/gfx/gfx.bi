@@ -251,11 +251,22 @@ struct BufferDesc {
     bool        storage = false;      // a vertex or index buffer that shaders also bind as a storage buffer
 }
 
+// ImageKind is an image's shape: one 2D image, a cube map (six square
+// faces, sampled by direction: TextureCube in shaders), or an array of
+// 2D layers (Texture2DArray). A cube's faces are its layers 0 to 5, in
+// the order +X, -X, +Y, -Y, +Z, -Z.
+enum ImageKind { D2, Cube, D2Array }
+
+// MAX_LAYERS is how many layers a D2Array image has at most.
+const MAX_LAYERS = 2048;
+
 struct ImageDesc {
     int         width;
     int         height;
     PixelFormat format = PixelFormat.Rgba8;
-    Slice<u8>   data = noBytes();     // level 0's rows top to bottom, tightly packed
+    ImageKind   kind = ImageKind.D2;
+    int         layers = 1;           // a D2Array's layers (1 to MAX_LAYERS); a cube has 6
+    Slice<u8>   data = noBytes();     // level 0's rows top to bottom, tightly packed; each layer's (face's) in turn
     bool        renderTarget = false; // a pass can draw into it (color or depth)
     int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
     int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
@@ -334,8 +345,10 @@ struct ComputeDesc {
 // BindingsDesc is what one draw reads: vertex buffers by slot (the vertex
 // stage's struct parameters in order), an index buffer for drawIndexed,
 // and images and samplers by slot. A stage's texture k and sampler k
-// (its k-th Texture2D and Sampler parameters) read images[k] and
-// samplers[k], in either stage; its k-th storage buffer (MutSlice<T> or
+// (its k-th texture parameter, of any kind, and Sampler parameter) read
+// images[k] and samplers[k], in either stage: an image of the kind the
+// texture reads (a Cube one for a TextureCube, a D2Array one for a
+// Texture2DArray, else a D2 one); its k-th storage buffer (MutSlice<T> or
 // Slice<T> parameter, of either kind, in parameter order) reads
 // storage[k].
 struct BindingsDesc {
@@ -363,6 +376,7 @@ struct PassDesc {
     f32        clearDepth = 1.0;
     Image      resolve = Image {};    // a single-sample render target of color's size and format
     bool       sort = false;          // draw in order of sort key (enc.setSortKey), then pipeline, then bindings
+    int        layer = 0;             // the layer (cube face) of the Cube and D2Array targets drawn into; D2 targets have one
 }
 
 // Stats counts the last committed frame's work.
@@ -480,6 +494,8 @@ struct ImageObj {
     bool        renderTarget;
     int         mipLevels;
     int         samples;
+    ImageKind   kind = ImageKind.D2;
+    int         layers = 1;    // 1, 6 for a cube, or a D2Array's
     *u8         be;
 }
 
@@ -1042,10 +1058,23 @@ impl Device {
         if d.width <= 0 || d.height <= 0 { return GfxError.Invalid("an image needs a size, got {d.width}x{d.height}"); }
         let ps = formatSize(d.format);
         if ps == 0 { return GfxError.Invalid("{d.format} is not an image format"); }
-        let size = imageBytes(d.format, d.width, d.height);
-        if d.data.len() != 0 && d.data.len() != size {
-            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format} needs {size}");
+        var layers = 1;
+        if d.kind == ImageKind.Cube {
+            if d.width != d.height { return GfxError.Invalid("a cube image's faces are square, not {d.width}x{d.height}"); }
+            if d.layers != 1 && d.layers != 6 { return GfxError.Invalid("a cube image has 6 faces, not {d.layers} layers"); }
+            layers = 6;
+        } else if d.kind == ImageKind.D2Array {
+            if d.layers < 1 || d.layers > MAX_LAYERS { return GfxError.Invalid("a D2Array image has 1 to {MAX_LAYERS} layers, not {d.layers}"); }
+            layers = d.layers;
+        } else if d.layers != 1 {
+            return GfxError.Invalid("a D2 image has one layer, not {d.layers}: layers are for ImageKind.D2Array");
         }
+        let size = imageBytes(d.format, d.width, d.height) * layers;
+        if d.data.len() != 0 && d.data.len() != size {
+            let each = layers > 1 ? " ({layers} layers)" : "";
+            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format}{each} needs {size}");
+        }
+        if layers > 1 && d.samples > 1 { return GfxError.Invalid("a {d.kind} image is not multisampled"); }
         if isCompressed(d.format) && (d.renderTarget || d.samples > 1) { return GfxError.Invalid("a {d.format} image is sampled only: no render target"); }
         if isCompressed(d.format) && (d.width % 4 != 0 || d.height % 4 != 0) { return GfxError.Invalid("a {d.format} image's size is whole 4x4 blocks, not {d.width}x{d.height}"); }
         if !sysSupports(s, d.format, d.renderTarget) {
@@ -1062,7 +1091,8 @@ impl Device {
             if d.data.len() != 0 { return GfxError.Invalid("a multisampled image takes no data"); }
         }
         var o = ImageObj {
-            width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples, be: mem.null<u8>(),
+            width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples,
+            kind: d.kind, layers: layers, be: mem.null<u8>(),
         };
         sysImage(s, ref o, d.data)?;
         if mips > 1 && d.data.len() != 0 && canGenerateMips(d.format) { sysGenerateMipmaps(s, mem.addr(o)); }
@@ -1242,12 +1272,13 @@ impl Device {
         sysUpdate(s, o, data);
     }
 
-    // updateImage replaces an image's pixels (the same size and format).
+    // updateImage replaces an image's pixels (the same size and format,
+    // every layer).
     fn updateImage(view self, Image img, Slice<u8> data) unsafe {
         let s = self.p;
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { panic("gfx: updateImage of a destroyed image"); }
-        let size = imageBytes(o[0].format, o[0].width, o[0].height);
+        let size = imageBytes(o[0].format, o[0].width, o[0].height) * o[0].layers;
         if data.len() != size { panic("gfx: updateImage needs {size} bytes, got {data.len()}"); }
         if s[0].inPass { panic("gfx: updateImage inside a pass"); }
         if o[0].samples > 1 { panic("gfx: updateImage of a multisampled image"); }
@@ -1275,8 +1306,9 @@ impl Device {
         sysSupports(self.p, f, renderTarget)
     }
 
-    // readImage reads a render target's pixels back, rows top to bottom.
-    // It waits for the GPU to finish everything committed so far.
+    // readImage reads an image's pixels back (level 0), rows top to
+    // bottom, each layer's in turn. It waits for the GPU to finish
+    // everything committed so far.
     fn readImage(view self, Image img) : List<u8> ! GfxError unsafe {
         let s = self.p;
         let o = s[0].images.get(img.id);
@@ -1389,6 +1421,7 @@ impl Device {
                     if c[0].width != rec.width || c[0].height != rec.height { panic("gfx: color target {k} is {c[0].width}x{c[0].height}, target 0 {rec.width}x{rec.height}"); }
                     if c[0].samples != rec.samples { panic("gfx: color target {k} has {c[0].samples} samples, target 0 {rec.samples}"); }
                 }
+                checkLayer(c, d, "color target {k}");
                 rec.colors[k] = img;
                 rec.colorFormats[k] = c[0].format;
             }
@@ -1408,6 +1441,7 @@ impl Device {
             rec.samples = z[0].samples;
             if d.resolve.id != 0 { panic("gfx: a depth-only pass resolves nothing; PassDesc.resolve needs a color target"); }
         } else {
+            if d.layer != 0 { panic("gfx: a pass into the window has no layers; PassDesc.layer is {d.layer}"); }
             if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color or depth"); }
             if s[0].width <= 0 || s[0].height <= 0 { return false; }
             if d.resolve.id != 0 { panic("gfx: a pass into the window resolves into the window; PassDesc.resolve is for image targets"); }
@@ -1417,11 +1451,13 @@ impl Device {
             if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a depth render target"); }
             if z[0].width != rec.width || z[0].height != rec.height { panic("gfx: the depth image's size differs from the color target's"); }
             if z[0].samples != rec.samples { panic("gfx: the depth image has {z[0].samples} samples, the color target {rec.samples}"); }
+            checkLayer(z, d, "the depth image");
             rec.depthFormat = z[0].format;
         }
         if d.resolve.id != 0 {
             let r = s[0].images.get(d.resolve.id);
             if mem.isNull(r) || !r[0].renderTarget || r[0].samples != 1 { panic("gfx: a pass resolves into a single-sample color render target"); }
+            if r[0].kind != ImageKind.D2 { panic("gfx: a pass resolves into a D2 image, not a {r[0].kind} one"); }
             if rec.samples == 1 { panic("gfx: PassDesc.resolve needs a multisampled color target"); }
             if r[0].width != rec.width || r[0].height != rec.height || r[0].format != rec.colorFormat {
                 panic("gfx: the resolve image ({r[0].width}x{r[0].height} {r[0].format}) differs from the color target ({rec.width}x{rec.height} {rec.colorFormat})");
@@ -1522,6 +1558,35 @@ impl Device {
         sysClose(s);
         freeState(s);
     }
+}
+
+// targetLayer is the layer of image o a pass draws into: PassDesc.layer
+// for a Cube or D2Array image, 0 for a D2 one.
+fn targetLayer(*ImageObj o, view PassDesc d) : int unsafe { o[0].kind == ImageKind.D2 ? 0 : d.layer }
+
+// checkLayer panics unless the pass's layer is one of o's.
+fn checkLayer(*ImageObj o, view PassDesc d, str what) unsafe {
+    if o[0].kind != ImageKind.D2 && (d.layer < 0 || d.layer >= o[0].layers) {
+        panic("gfx: {what} has layers 0 to {o[0].layers - 1}; PassDesc.layer is {d.layer}");
+    }
+}
+
+// boundImage returns the image a stage's texture binding x reads from
+// the bindings, or panics when there is none or it is not the kind the
+// stage reads (a TextureCube reads a Cube image, a Texture2DArray a
+// D2Array one, the others a D2 one).
+fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding x) : *ImageObj unsafe {
+    let k = int(x.slot);
+    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
+    let io = s[0].images.get(bo[0].images[k].id);
+    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+    let want = match x.textureKind() {
+        Cube => ImageKind.Cube,
+        Array => ImageKind.D2Array,
+        _ => ImageKind.D2,
+    };
+    if io[0].kind != want { panic("gfx: {code.name} reads texture {k} as a {x.textureKind()} texture, and image {k} is a {io[0].kind} image"); }
+    io
 }
 
 // depthLoad is what a pass does with its depth target first.

@@ -419,7 +419,7 @@ fn mtlVertexFormat(ShaderVertexFormat f) : u64 {
     }
 }
 
-fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int samples) : *u8 ! GfxError unsafe {
+fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int samples, ImageKind kind = ImageKind.D2, int layers = 1) : *u8 ! GfxError unsafe {
     let td = objc.send<extern c fn(*u8, *u8, u64, u64, u64, i8) : *u8>()(objc.cls("MTLTextureDescriptor"),
         objc.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), mtlFormat(f), u64(w), u64(h), 0);
     var usage = u64(1);                      // ShaderRead
@@ -431,6 +431,11 @@ fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int sa
         objc.msgU(td, objc.sel("setTextureType:"), 4);         // MTLTextureType2DMultisample
         objc.msgU(td, objc.sel("setSampleCount:"), u64(samples));
     }
+    if kind == ImageKind.Cube { objc.msgU(td, objc.sel("setTextureType:"), 5); }        // MTLTextureTypeCube
+    if kind == ImageKind.D2Array {
+        objc.msgU(td, objc.sel("setTextureType:"), 3);                                   // MTLTextureType2DArray
+        objc.msgU(td, objc.sel("setArrayLength:"), u64(layers));
+    }
     if mips > 1 { objc.msgU(td, objc.sel("setMipmapLevelCount:"), u64(mips)); }
     objc.msgU(td, objc.sel("setUsage:"), usage);
     if isDepth(f) || samples > 1 { objc.msgU(td, objc.sel("setStorageMode:"), 2); }      // Private
@@ -439,10 +444,16 @@ fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int sa
     tex
 }
 
-fn mtlReplace(*u8 tex, int w, int h, PixelFormat f, Slice<u8> data) unsafe {
+// mtlReplace writes data into level 0 of each of the texture's layers
+// (cube faces), one after another.
+fn mtlReplace(*u8 tex, int w, int h, PixelFormat f, int layers, Slice<u8> data) unsafe {
     let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(w), h: u64(h), d: 1 } };
-    objc.send<extern c fn(*u8, *u8, MTLRegion, u64, *u8, u64)>()(tex, objc.sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
-        region, 0, data.data(), u64(rowBytes(f, w)));
+    let size = imageBytes(f, w, h);
+    for k in 0..layers {
+        objc.send<extern c fn(*u8, *u8, MTLRegion, u64, u64, *u8, u64, u64)>()(tex,
+            objc.sel("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:"),
+            region, 0, u64(k), mem.offset(data.data(), k * size), u64(rowBytes(f, w)), u64(size));
+    }
 }
 
 // ---------------------------------------------------------------- objects
@@ -499,8 +510,8 @@ fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
 
 fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let m = mtlState(s);
-    let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples)?;
-    if data.len() > 0 { mtlReplace(tex, o.width, o.height, o.format, data); }
+    let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.kind, o.layers)?;
+    if data.len() > 0 { mtlReplace(tex, o.width, o.height, o.format, o.layers, data); }
     o.be = tex;
 }
 
@@ -510,7 +521,7 @@ fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     for f in 0..MTL_FRAMES {
         if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "waitUntilCompleted"); }
     }
-    mtlReplace(o[0].be, o[0].width, o[0].height, o[0].format, data);
+    mtlReplace(o[0].be, o[0].width, o[0].height, o[0].format, o[0].layers, data);
 }
 
 fn sysDropImage(*DevState s, *ImageObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
@@ -558,12 +569,15 @@ fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     objc.call(blit, "endEncoding");
     mtlFinish(m);
     let row = rowBytes(o[0].format, o[0].width);
-    let n = imageBytes(o[0].format, o[0].width, o[0].height);
+    let size = imageBytes(o[0].format, o[0].width, o[0].height);
+    let n = size * o[0].layers;
     let buf = calloc(n, 1);
     defer free(buf);
     let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(o[0].width), h: u64(o[0].height), d: 1 } };
-    objc.send<extern c fn(*u8, *u8, *u8, u64, MTLRegion, u64)>()(o[0].be, objc.sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
-        buf, u64(row), region, 0);
+    for k in 0..o[0].layers {
+        objc.send<extern c fn(*u8, *u8, *u8, u64, u64, MTLRegion, u64, u64)>()(o[0].be,
+            objc.sel("getBytes:bytesPerRow:bytesPerImage:fromRegion:mipmapLevel:slice:"), mem.offset(buf, k * size), u64(row), u64(size), region, 0, u64(k));
+    }
     var out = List<u8>.withCapacity(n);
     for i in 0..n { ref out.push(buf[i]); }
     out
@@ -827,6 +841,7 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
         let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), u64(k));
         let tex = k == 0 ? target : s[0].images.get(rec[0].colors[k].id)[0].be;
         objc.msg1(ca, objc.sel("setTexture:"), tex);
+        if rec[0].colors[k].id != 0 { objc.msgU(ca, objc.sel("setSlice:"), u64(targetLayer(s[0].images.get(rec[0].colors[k].id), desc))); }
         objc.msgU(ca, objc.sel("setLoadAction:"), mtlLoadAction(desc.action));
         if k > 0 || mem.isNull(resolve) {
             objc.msgU(ca, objc.sel("setStoreAction:"), 1);              // Store
@@ -841,6 +856,7 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
     if !mem.isNull(depth) {
         let da = objc.call(rp, "depthAttachment");
         objc.msg1(da, objc.sel("setTexture:"), depth);
+        if desc.depth.id != 0 { objc.msgU(da, objc.sel("setSlice:"), u64(targetLayer(s[0].images.get(desc.depth.id), desc))); }
         objc.msgU(da, objc.sel("setLoadAction:"), mtlLoadAction(depthLoad(desc)));
         objc.msgU(da, objc.sel("setStoreAction:"), 1);
         objc.send<extern c fn(*u8, *u8, f64)>()(da, objc.sel("setClearDepth:"), f64(desc.clearDepth));
@@ -1052,9 +1068,7 @@ fn mtlBindTextures(*DevState s, *u8 enc, MtlSel sl, *PipelineObj po, *BindingsOb
             let b = code.bindings[i];
             let k = int(b.slot);
             if b.kind == ShaderBindingKind.Texture {
-                if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} reads texture {k}, and the bindings have no image {k}"); }
-                let io = s[0].images.get(bo[0].images[k].id);
-                if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+                let io = boundImage(s, bo, code, b);
                 let sel = compute ? sl.setComputeTexture : stage == 0 ? sl.setVertexTexture : sl.setFragmentTexture;
                 setAt(enc, sel, io[0].be, u64(int(b.metal)));
             } else if b.kind == ShaderBindingKind.Sampler {

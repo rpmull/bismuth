@@ -554,6 +554,21 @@ struct ShaderResourceViewDesc {
     fn texture2D(int format, int mostDetailedMip = 0, int mipLevels = -1) : ShaderResourceViewDesc {
         ShaderResourceViewDesc { format: u32.wrap(format), viewDimension: u32(SRV_DIMENSION_TEXTURE2D), u: [u32.wrap(mostDetailedMip), u32.wrap(mipLevels), 0, 0] }
     }
+
+    // texture2DArray views levels mostDetailedMip.. of slices first..first
+    // + count of a 2D texture array as format.
+    fn texture2DArray(int format, int mostDetailedMip, int mipLevels, int first, int count) : ShaderResourceViewDesc {
+        ShaderResourceViewDesc {
+            format: u32.wrap(format), viewDimension: u32(SRV_DIMENSION_TEXTURE2DARRAY),
+            u: [u32.wrap(mostDetailedMip), u32.wrap(mipLevels), u32.wrap(first), u32.wrap(count)],
+        }
+    }
+
+    // textureCube views levels mostDetailedMip.. of a cube texture (six
+    // array slices made with RESOURCE_MISC_TEXTURECUBE) as format.
+    fn textureCube(int format, int mostDetailedMip = 0, int mipLevels = -1) : ShaderResourceViewDesc {
+        ShaderResourceViewDesc { format: u32.wrap(format), viewDimension: u32(SRV_DIMENSION_TEXTURECUBE), u: [u32.wrap(mostDetailedMip), u32.wrap(mipLevels), 0, 0] }
+    }
 }
 
 comptime assert sizeof(ShaderResourceViewDesc) == 24;
@@ -567,6 +582,12 @@ struct RenderTargetViewDesc {
     // texture2D draws into level mipSlice of a 2D texture as format.
     fn texture2D(int format, int mipSlice = 0) : RenderTargetViewDesc {
         RenderTargetViewDesc { format: u32.wrap(format), viewDimension: u32(RTV_DIMENSION_TEXTURE2D), u: [u32.wrap(mipSlice), 0, 0] }
+    }
+
+    // texture2DArray draws into level mipSlice of slices first..first +
+    // count of a 2D texture array as format.
+    fn texture2DArray(int format, int mipSlice, int first, int count) : RenderTargetViewDesc {
+        RenderTargetViewDesc { format: u32.wrap(format), viewDimension: u32(RTV_DIMENSION_TEXTURE2DARRAY), u: [u32.wrap(mipSlice), u32.wrap(first), u32.wrap(count)] }
     }
 }
 
@@ -586,6 +607,12 @@ struct DepthStencilViewDesc {
         DepthStencilViewDesc {
             format: u32.wrap(format), viewDimension: u32(multisampled ? DSV_DIMENSION_TEXTURE2DMS : DSV_DIMENSION_TEXTURE2D), u: [u32.wrap(mipSlice), 0, 0],
         }
+    }
+
+    // texture2DArray is level mipSlice of slices first..first + count of a
+    // 2D depth texture array as format.
+    fn texture2DArray(int format, int mipSlice, int first, int count) : DepthStencilViewDesc {
+        DepthStencilViewDesc { format: u32.wrap(format), viewDimension: u32(DSV_DIMENSION_TEXTURE2DARRAY), u: [u32.wrap(mipSlice), u32.wrap(first), u32.wrap(count)] }
     }
 }
 

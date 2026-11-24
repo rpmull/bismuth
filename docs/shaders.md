@@ -48,6 +48,8 @@ declaration and no reflection step:
 | `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
 | `Texture2D` | a texture binding |
 | `DepthTexture2D` | a texture binding of a depth image, read through a comparison sampler (shadow maps) |
+| `TextureCube` | a texture binding of a cube image (`gfx.ImageKind.Cube`), sampled by direction |
+| `Texture2DArray` | a texture binding of an array image (`gfx.ImageKind.D2Array`), sampled by uv and layer |
 | `Sampler` | a sampler binding |
 | `SamplerCmp` | a comparison sampler binding (`gfx.SamplerDesc.compare`) |
 | `MutSlice<T>` / `Slice<T>` (or `view Slice<T>`) | a read-write / read-only storage buffer of T |
@@ -176,8 +178,23 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   fragment stages it samples level 0. SPIR-V: a `Depth` image and
   `OpImageSampleDrefImplicitLod`/`ExplicitLod`; HLSL: `Texture2D<float>`,
   `SamplerComparisonState`, `SampleCmp`/`SampleCmpLevelZero`; MSL:
-  `depth2d<float>` and `sample_compare`. A stage's textures of both kinds
+  `depth2d<float>` and `sample_compare`. A stage's textures of every kind
   count together (`images[k]`), and so do its samplers (`samplers[k]`).
+- `TextureCube` (`size() : ivec2`, a face's; `sample(Sampler, vec3 dir)`,
+  `sampleLevel(Sampler, vec3 dir, f32)`), built on the CPU from six faces
+  of texels (`TextureCube.new(size, slice)`, +X, -X, +Y, -Y, +Z, -Z), which
+  the CPU implementation picks as the GPUs do. SPIR-V: a `Cube` image;
+  HLSL: `TextureCube<float4>`; MSL: `texturecube<float>`. There is no
+  `load`: no API fetches from a cube.
+- `Texture2DArray` (`size() : ivec3`, a layer's size and the layer count;
+  `load(ivec2, i32 layer)`, `sample(Sampler, vec2 uv, i32 layer)`,
+  `sampleLevel(Sampler, vec2, i32 layer, f32)`), built on the CPU from
+  layers of texels one after another (`Texture2DArray.new(w, h, layers,
+  slice)`). SPIR-V: an arrayed 2D image, the layer a float third
+  coordinate; HLSL: `Texture2DArray<float4>`; MSL: `texture2d_array<float>`.
+- A texture binding records its kind (`ShaderBinding.textureKind()`, in
+  `size`), and std.gfx panics when a draw binds an image of another kind
+  to it (a `D2` image to a `TextureCube`, say).
 - `Rgba8` and `toVec4()`; `discard()`.
 - `ddx(x)`, `ddy(x)` and `fwidth(x)` for `f32` and `vec2`–`vec4`:
   screen-space derivatives (how much x changes to the next pixel right
@@ -386,9 +403,10 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Texture arrays, cube maps, storage textures, and atomics and workgroup
-  memory for compute. (A depth image is read through a `Texture2D`, its
-  depth in `.r`, or through a `DepthTexture2D` with a comparison sampler.)
+- Storage textures, and atomics and workgroup memory for compute. (A
+  depth image is read through a `Texture2D`, its depth in `.r`, or through
+  a `DepthTexture2D` with a comparison sampler; cube and array images
+  through `TextureCube` and `Texture2DArray`.)
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).
