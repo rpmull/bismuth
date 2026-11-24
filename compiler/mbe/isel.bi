@@ -2664,6 +2664,33 @@ fn genVop(ref FB fb, view ir.Func f, int v) {
         emit(ref fb, sseImmIns(mir.M_SSEI, if k == ir.VOP_SHRBYTES { insts.PSRLDQ_I } else { insts.PSLLDQ_I }, mir.regOp(d), mir.regOp(d), n));
         return;
     }
+    if k == ir.VOP_ALIGNR {
+        // palignr d, b, n with d = a (SSSE3: the program asks first)
+        let d = def(ref fb, f, v);
+        let ra = reg(ref fb, f, x);
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        copy(ref fb, d, ra);
+        emit(ref fb, sseImmIns(mir.M_SSEI, insts.PALIGNR, mir.regOp(d), mir.regOp(rb), ir.vopByteCount(f, v)));
+        return;
+    }
+    if ir.vopShaX86(k) {
+        // the SHA extensions: d = a op b; sha256rnds2 reads wk in xmm0
+        let d = def(ref fb, f, v);
+        let ra = reg(ref fb, f, x);
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        copy(ref fb, d, ra);
+        if k == ir.VOP_SHA256RNDS2 {
+            let rw = reg(ref fb, f, f.vArgs[v][2]);
+            copy(ref fb, mir.R_XMM0, rw);
+            var ins = sseIns(insts.SHA256RNDS2, mir.regOp(d), mir.regOp(rb));
+            ref ins.uses.push(mir.R_XMM0);
+            emit(ref fb, ins);
+            return;
+        }
+        emit(ref fb, sseIns(if k == ir.VOP_SHA256MSG1 { insts.SHA256MSG1 } else { insts.SHA256MSG2 }, mir.regOp(d), mir.regOp(rb)));
+        return;
+    }
+    if ir.vopSha(k) { panic("{f.name}: v{v}: {ir.vopName(k)} is an arm64 instruction"); }
     if f.vType[v] == ir.I32X8 || f.vType[x] == ir.I32X8 {
         genVop8(ref fb, f, v);
         return;
