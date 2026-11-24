@@ -320,6 +320,40 @@ impl SamplerDesc {
     fn anisotropy(view self) : int { self.maxAnisotropy < 1 ? 1 : self.maxAnisotropy > 16 ? 16 : self.maxAnisotropy }
 }
 
+// VertexFormat is how a vertex attribute is stored in its buffer
+// (ShaderVertexFormat): 32-bit floats and integers, normalized or integer
+// 8- and 16-bit components, half floats and 10-10-10-2.
+type VertexFormat = ShaderVertexFormat;
+
+// VertexBufferLayout is how a pipeline steps through vertex buffer slot
+// i: stride bytes per vertex (a multiple of 4; 0 reads one element for
+// every vertex), or per instance with instance set.
+struct VertexBufferLayout {
+    int  stride;
+    bool instance = false;
+}
+
+// VertexAttr says where the vertex stage's attribute at location (its
+// k-th field, counted across its vertex struct parameters) comes from:
+// buffer slot buffer, at offset bytes into each element, stored as
+// format (one of the attribute's kind: see ShaderVertexFormat).
+struct VertexAttr {
+    int          location;
+    int          buffer = 0;
+    int          offset = 0;
+    VertexFormat format;
+}
+
+// VertexLayout replaces the vertex input a vertex stage's struct
+// parameters give (one buffer per parameter, its fields tightly packed
+// as declared): vertex data laid out by another program (bgfx's
+// VertexLayout, a model file) is drawn as it is. Every attribute the
+// stage reads must be in attrs; ones it does not read are ignored.
+struct VertexLayout {
+    List<VertexBufferLayout> buffers = List<VertexBufferLayout>();
+    List<VertexAttr>         attrs = List<VertexAttr>();
+}
+
 // ColorTarget is how a pipeline writes one of several color targets
 // (PipelineDesc.colorTargets): the target's format, and its blending and
 // write mask as PipelineDesc's blend, blendState and writeMask say for one.
@@ -350,6 +384,7 @@ struct PipelineDesc {
     PixelFormat colorFormat = PixelFormat.Default;   // None: no color target (a depth-only pass's pipelines)
     List<ColorTarget> colorTargets = List<ColorTarget>();   // several color targets (MRT), in the fragment stage's result order; overrides colorFormat, blend, blendState and writeMask
     PixelFormat depthFormat = PixelFormat.Default;
+    VertexLayout? vertexLayout = null;           // the vertex buffers' layout; null: as the vertex stage's struct parameters declare it
     int         samples = 0;                     // 0: the window's (Options.samples); a pass's samples must match
     f32         depthBias = 0.0;                 // added to each fragment's depth, in the depth format's smallest steps
     f32         depthBiasSlope = 0.0;            // times the triangle's depth slope, added too (shadow casters)
@@ -1191,6 +1226,7 @@ impl Device {
         var desc = d;
         desc.vertex = vo[0].code;
         desc.fragment = fo[0].code;
+        if d.vertexLayout != null { applyLayout(ref desc.vertex, d.vertexLayout)?; }
         if desc.colorTargets.len() > MAX_COLOR_TARGETS { return GfxError.Invalid("a pipeline has at most {MAX_COLOR_TARGETS} color targets, not {desc.colorTargets.len()}"); }
         for k in 0..desc.colorTargets.len() {
             let f = desc.colorTargets[k].format;
@@ -1782,6 +1818,44 @@ fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
         if r.x % 4 != 0 || r.y % 4 != 0 || !edges { return GfxError.Invalid("a {o[0].format} region is whole 4x4 blocks, not {r.width}x{r.height} at ({r.x}, {r.y})"); }
     }
     r
+}
+
+// applyLayout lays a vertex stage's attributes and buffers out as l
+// says, or says why it cannot.
+fn applyLayout(ref ShaderCode vs, view VertexLayout l) : void ! GfxError {
+    let nb = l.buffers.len();
+    if nb > 8 { return GfxError.Invalid("a vertex layout has at most 8 buffers, not {nb}"); }
+    for i in 0..nb {
+        let st = l.buffers[i].stride;
+        if st < 0 || st % 4 != 0 { return GfxError.Invalid("vertex buffer {i}'s stride is {st}; strides are multiples of 4 bytes"); }
+    }
+    for k in 0..int(vs.attrCount) {
+        let want = vs.attrs[k];
+        var found = false;
+        for a in l.attrs {
+            if a.location != int(want.location) { continue; }
+            found = true;
+            let size = a.format.size();
+            if size == 0 { return GfxError.Invalid("vertex attribute {a.location} has no format"); }
+            if a.buffer < 0 || a.buffer >= nb { return GfxError.Invalid("vertex attribute {a.location} reads buffer {a.buffer}; the layout has {nb}"); }
+            let st = l.buffers[a.buffer].stride;
+            let align = size < 4 ? size : 4;
+            if a.offset < 0 || a.offset % align != 0 || (st != 0 && a.offset + size > st) {
+                return GfxError.Invalid("vertex attribute {a.location} ({a.format}, {size} bytes) at offset {a.offset} does not fit buffer {a.buffer}'s {st}-byte elements at a multiple of {align}");
+            }
+            if a.format.kind() != want.format.kind() {
+                return GfxError.Invalid("vertex attribute {a.location}: {vs.name} reads it as {want.format}, which {a.format} cannot give (floats, signed or unsigned integers)");
+            }
+            vs.attrs[k].buffer = i32(a.buffer);
+            vs.attrs[k].offset = i32(a.offset);
+            vs.attrs[k].format = a.format;
+        }
+        if !found { return GfxError.Invalid("the vertex layout has no attribute {want.location}, which {vs.name} reads"); }
+    }
+    var [8]ShaderVertexBuffer bufs;
+    for i in 0..nb { bufs[i] = ShaderVertexBuffer { stride: i32(l.buffers[i].stride), instance: l.buffers[i].instance }; }
+    vs.buffers = bufs;
+    vs.bufferCount = i32(nb);
 }
 
 // depthLoad is what a pass does with its depth target first.

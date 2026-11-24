@@ -63,7 +63,11 @@ interpolation; integer varyings are flat anyway).
 Vertex attribute fields are `f32`, `vec2`–`vec4`, `i32`, `u32`, `ivec2`–`ivec3`
 or `Rgba8` (four normalized bytes, read in shader code with `toVec4()`, as
 in Dear ImGui's 20-byte `ImDrawVert`). Varyings are the same types except
-`Rgba8`.
+`Rgba8`. A pipeline can store the attributes otherwise
+(`gfx.PipelineDesc.vertexLayout`, [graphics.md](graphics.md)): any
+`ShaderVertexFormat` of the field's kind, such as `Snorm16x2`, `Half4` or
+`Unorm1010102` for a float vector, or `Sint16x4` for an `ivec`, which the
+GPU converts as it reads them.
 
 ### Layouts come from the types
 

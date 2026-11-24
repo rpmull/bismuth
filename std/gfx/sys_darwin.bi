@@ -416,6 +416,9 @@ fn mtlVertexFormat(ShaderVertexFormat f) : u64 {
     match f {
         Float => 28, Float2 => 29, Float3 => 30, Float4 => 31, Int => 32, Int2 => 33, Int3 => 34, Int4 => 35,
         Uint => 36, Uint2 => 37, Uint3 => 38, Uint4 => 39, Unorm8x4 => 9, None => 0,
+        Unorm8x2 => 7, Snorm8x2 => 10, Snorm8x4 => 12, Uint8x2 => 1, Uint8x4 => 3, Sint8x2 => 4, Sint8x4 => 6,
+        Unorm16x2 => 19, Unorm16x4 => 21, Snorm16x2 => 22, Snorm16x4 => 24, Uint16x2 => 13, Uint16x4 => 15, Sint16x2 => 16, Sint16x4 => 18,
+        Half2 => 25, Half4 => 27, Unorm1010102 => 41,
     }
 }
 
@@ -844,8 +847,15 @@ fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     for i in 0..int(d.vertex.bufferCount) {
         let b = d.vertex.buffers[i];
         let x = objc.msgU(layouts, objc.sel("objectAtIndexedSubscript:"), u64(16 + i));
-        objc.msgU(x, objc.sel("setStride:"), u64(int(b.stride)));
-        objc.msgU(x, objc.sel("setStepFunction:"), b.instance ? 2 : 1);
+        if b.stride == 0 {
+            // every vertex reads the same element: a constant step
+            objc.msgU(x, objc.sel("setStride:"), 4);
+            objc.msgU(x, objc.sel("setStepFunction:"), 0);
+            objc.msgU(x, objc.sel("setStepRate:"), 0);
+        } else {
+            objc.msgU(x, objc.sel("setStride:"), u64(int(b.stride)));
+            objc.msgU(x, objc.sel("setStepFunction:"), b.instance ? 2 : 1);
+        }
     }
     objc.msg1(pd, objc.sel("setVertexDescriptor:"), vd);
     var err = mem.null<u8>();

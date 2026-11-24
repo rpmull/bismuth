@@ -47,7 +47,49 @@ struct ShaderVertexAttr {
     ShaderVertexFormat format;
 }
 
-enum ShaderVertexFormat { None, Float, Float2, Float3, Float4, Int, Int2, Int3, Int4, Uint, Uint2, Uint3, Uint4, Unorm8x4 }
+// ShaderVertexFormat is how an attribute is stored in its vertex buffer
+// (gfx.VertexFormat): 32-bit floats, signed or unsigned integers; 8- and
+// 16-bit integers read as integers (Uint8x4, Sint16x2, ...) or as floats
+// normalized to 0..1 (Unorm) or -1..1 (Snorm); half floats; and four
+// unsigned normalized channels of 10, 10, 10 and 2 bits. A stage's own
+// attributes are 32-bit, or Unorm8x4 for an Rgba8 field; a pipeline's
+// vertex layout (gfx.VertexLayout) may store them in another format of
+// their kind: floats (Float*, Unorm*, Snorm*, Half*, Unorm1010102) for
+// f32 and vecN fields, Sint* for i32 and ivecN, Uint* for u32. A format
+// with fewer components than the field fills the rest with 0, and w with 1.
+enum ShaderVertexFormat {
+    None, Float, Float2, Float3, Float4, Int, Int2, Int3, Int4, Uint, Uint2, Uint3, Uint4, Unorm8x4,
+    Unorm8x2, Snorm8x2, Snorm8x4, Uint8x2, Uint8x4, Sint8x2, Sint8x4,
+    Unorm16x2, Unorm16x4, Snorm16x2, Snorm16x4, Uint16x2, Uint16x4, Sint16x2, Sint16x4,
+    Half2, Half4, Unorm1010102,
+}
+
+impl ShaderVertexFormat {
+    // size is the bytes one attribute of the format takes.
+    fn size(self) : int {
+        match self {
+            None => 0,
+            Float => 4, Int => 4, Uint => 4,
+            Float2 => 8, Int2 => 8, Uint2 => 8,
+            Float3 => 12, Int3 => 12, Uint3 => 12,
+            Float4 => 16, Int4 => 16, Uint4 => 16,
+            Unorm8x2 => 2, Snorm8x2 => 2, Uint8x2 => 2, Sint8x2 => 2,
+            Unorm8x4 => 4, Snorm8x4 => 4, Uint8x4 => 4, Sint8x4 => 4, Unorm16x2 => 4, Snorm16x2 => 4, Uint16x2 => 4, Sint16x2 => 4,
+            Half2 => 4, Unorm1010102 => 4,
+            Unorm16x4 => 8, Snorm16x4 => 8, Uint16x4 => 8, Sint16x4 => 8, Half4 => 8,
+        }
+    }
+
+    // kind is what shaders read the format as: 0 floats, 1 signed
+    // integers, 2 unsigned integers.
+    fn kind(self) : int {
+        match self {
+            Int => 1, Int2 => 1, Int3 => 1, Int4 => 1, Sint8x2 => 1, Sint8x4 => 1, Sint16x2 => 1, Sint16x4 => 1,
+            Uint => 2, Uint2 => 2, Uint3 => 2, Uint4 => 2, Uint8x2 => 2, Uint8x4 => 2, Uint16x2 => 2, Uint16x4 => 2,
+            _ => 0,
+        }
+    }
+}
 
 enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
 

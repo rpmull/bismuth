@@ -4,7 +4,8 @@
 // depth-only passes, separate depth load actions and depth bias;
 // screen-space derivatives; comparison samplers; several color targets;
 // more pixel formats and sampler state; cube and array images; image
-// region updates, copies and readbacks, sync and async. Each
+// region updates, copies and readbacks, sync and async; explicit vertex
+// layouts. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -647,6 +648,84 @@ fn regionChecks(gfx.Device dev) {
     dev.destroyBuffer(sb);
 }
 
+fn le16(ref List<u8> b, int v) {
+    ref b.push(u8.wrap(v));
+    ref b.push(u8.wrap(v >> 8));
+}
+
+fn le32(ref List<u8> b, int v) {
+    le16(ref b, v & 65535);
+    le16(ref b, (v >> 16) & 65535);
+}
+
+// drawLayout draws the two triangles of a full-target quad from vertex
+// buffers laid out by l (corners in quad()'s order) into a 2x2 target
+// and returns its pixel (1, 1).
+fn drawLayout(gfx.Device dev, view gfx.VertexLayout l, view List<List<u8>> datas) : [4]int {
+    let pip = dev.pipeline({ vertex: core.shader(passVs), fragment: fsc(), colorFormat: .Rgba8, vertexLayout: l }).expect("pipeline");
+    var bufs = List<gfx.Buffer>();
+    for d in datas { ref bufs.push(dev.buffer({ usage: .Vertex, data: d.asSlice() }).expect("vertex buffer")); }
+    let bind = dev.bindings({ vertex: bufs }).expect("bindings");
+    let rt = target(dev, 2, 2);
+    dev.beginPass({ color: rt, clear: gfx.rgb(0.0, 0.0, 0.0) });
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rt).expect("readImage");
+    dev.destroyBindings(bind);
+    for b in bufs { dev.destroyBuffer(b); }
+    dev.destroyImage(rt);
+    dev.destroyPipeline(pip);
+    pixel(px, 2, 1, 1)
+}
+
+fn vertexChecks(gfx.Device dev) {
+    // the quad's corners: (-1,-1) (1,-1) (1,1) (-1,-1) (1,1) (-1,1)
+    let List<int> xs = [-1, 1, 1, -1, 1, -1];
+    let List<int> ys = [-1, -1, 1, -1, 1, 1];
+    // 8-byte vertices: Snorm16x2 position, Unorm8x4 color
+    var a = List<u8>();
+    for i in 0..6 {
+        le16(ref a, xs[i] * 32767);
+        le16(ref a, ys[i] * 32767);
+        for c in [255, 128, 0, 255] { ref a.push(u8(c)); }
+    }
+    let la = gfx.VertexLayout {
+        buffers: [gfx.VertexBufferLayout { stride: 8 }],
+        attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }, gfx.VertexAttr { location: 1, offset: 4, format: .Unorm8x4 }],
+    };
+    let pa = drawLayout(dev, la, [a]);
+    check(near(pa, [255, 128, 0, 255]), "a vertex layout of Snorm16x2 positions and Unorm8x4 colors: {pa}");
+
+    // Half2 positions in one buffer, one Unorm1010102 color for every vertex in another (stride 0)
+    var hb = List<u8>();
+    for i in 0..6 {
+        le16(ref hb, xs[i] > 0 ? 0x3C00 : 0xBC00);
+        le16(ref hb, ys[i] > 0 ? 0x3C00 : 0xBC00);
+    }
+    var cb = List<u8>();
+    le32(ref cb, 1023 | (512 << 20) | (3 << 30));
+    let lb = gfx.VertexLayout {
+        buffers: [gfx.VertexBufferLayout { stride: 4 }, gfx.VertexBufferLayout { stride: 0 }],
+        attrs: [gfx.VertexAttr { location: 0, format: .Half2 }, gfx.VertexAttr { location: 1, buffer: 1, format: .Unorm1010102 }],
+    };
+    let pb = drawLayout(dev, lb, [hb, cb]);
+    check(near(pb, [255, 0, 128, 255]), "Half2 positions and a stride-0 Unorm1010102 color in a second buffer: {pb}");
+
+    let vs = core.shader(passVs);
+    let List<gfx.VertexBufferLayout> one = [gfx.VertexBufferLayout { stride: 8 }];
+    let asUint = gfx.VertexLayout { buffers: one, attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }, gfx.VertexAttr { location: 1, offset: 4, format: .Uint8x4 }] };
+    let missing = gfx.VertexLayout { buffers: one, attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }] };
+    let misplaced = gfx.VertexLayout { buffers: one, attrs: [gfx.VertexAttr { location: 0, format: .Snorm16x2 }, gfx.VertexAttr { location: 1, offset: 6, format: .Unorm8x4 }] };
+    check(dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: asUint }).isErr()
+        && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: missing }).isErr()
+        && dev.pipeline({ vertex: vs, fragment: fsc(), colorFormat: .Rgba8, vertexLayout: misplaced }).isErr(),
+        "vertex layouts that give a float an integer, miss an attribute or overrun an element are refused");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -665,5 +744,6 @@ fn main() {
     samplerChecks(dev);
     layerChecks(dev);
     regionChecks(dev);
+    vertexChecks(dev);
     dev.close();
 }
