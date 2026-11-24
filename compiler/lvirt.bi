@@ -148,7 +148,11 @@ fn walkFamily(ref lower.Lower L, int s, int d, ref List<int> all, ref List<int> 
 }
 
 // guardedCall calls the method of the struct behind the receiver directly,
-// comparing its vtable with each struct's but the last.
+// comparing its vtable with each struct's in turn. No struct is left
+// unguarded: the optimizer folds the tests against vtables nothing makes
+// (inline.foldUnmadeVtables) and the last test against the Unreachable
+// that ends the chain, so a struct the program never makes is not called,
+// and its method (with what it calls) is left out.
 fn guardedCall(ref lower.Lower L, int fi, view List<int> vals, view List<int> ts) : lower.Lval {
     let sh = ref L.fiSig(fi);
     var sret = -1;
@@ -165,22 +169,19 @@ fn guardedCall(ref lower.Lower L, int fi, view List<int> vals, view List<int> ts
     while i < n {
         let tst = ts[2 * i];
         let tfi = ts[2 * i + 1];
-        if i < n - 1 {
-            let yes = ref L.newBlock();
-            let next = ref L.newBlock();
-            let va = vtableAddr(ref L, tst);
-            let c = lstmt.icmp(ref L, ir.PRED_EQ, vt, va);
-            ref L.branch(c, yes, next);
-            ref L.setBlock(yes);
-            guardedCallOne(ref L, tfi, sh, sret, res, vals);
-            ref L.jump(join);
-            ref L.setBlock(next);
-        } else {
-            guardedCallOne(ref L, tfi, sh, sret, res, vals);
-            ref L.jump(join);
-        }
+        let yes = ref L.newBlock();
+        let next = ref L.newBlock();
+        let va = vtableAddr(ref L, tst);
+        let c = lstmt.icmp(ref L, ir.PRED_EQ, vt, va);
+        ref L.branch(c, yes, next);
+        ref L.setBlock(yes);
+        guardedCallOne(ref L, tfi, sh, sret, res, vals);
+        ref L.jump(join);
+        ref L.setBlock(next);
         i += 1;
     }
+    // every struct that can be behind the receiver was tested
+    ref L.unreachable();
     ref L.setBlock(join);
     if sret >= 0 { return lcall.owned(sret); }
     if res >= 0 { return lcall.scal(ref L.load(sh.ret, res)); }

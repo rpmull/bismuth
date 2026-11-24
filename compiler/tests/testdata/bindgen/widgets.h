@@ -13,6 +13,13 @@
 #define FLAGS (1 << 3)
 #define DEFAULT_SIZE ((Size){ .w = 640, .h = 480 })
 #define MAKE_ID(a, b) ((a) << 8 | (b))
+#define FLAG_RED 0x1
+#define FLAG_BLUE 0x2
+#define FLAG_PURPLE (FLAG_RED | FLAG_BLUE)
+#define FLAG_ALL (0 | FLAG_PURPLE | (FLAG_BLUE << 2))
+#define HIGH_BIT UINT64_C(0x8000000000000000)
+#define LOW_WORD ((uint32_t)~0u)
+#define FIRST_ID (MAKE_ID(1, 2))
 
 typedef enum Shape { SHAPE_BOX, SHAPE_CIRCLE = 4, SHAPE_LINE } Shape;
 typedef struct Widget Widget;           /* opaque */

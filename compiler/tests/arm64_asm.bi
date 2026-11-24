@@ -514,6 +514,18 @@ fn neonCases(ref EncCases cs) {
         ref cs.add("rev32 v{d}.8h, v{n}.8h", neon.enc(neon.V_REV32, neon.ARR_8H, d, n, 0, 0));
         ref cs.add("smull v{d}.4s, v{n}.4h, v{m}.4h", neon.enc(neon.V_SMULL, neon.ARR_4H, d, n, m, 0));
         ref cs.add("smull2 v{d}.4s, v{n}.8h, v{m}.8h", neon.enc(neon.V_SMULL2, neon.ARR_8H, d, n, m, 0));
+        ref cs.add("umull v{d}.2d, v{n}.2s, v{m}.2s", neon.enc(neon.V_UMULL, neon.ARR_2S, d, n, m, 0));
+        ref cs.add("umull v{d}.4s, v{n}.4h, v{m}.4h", neon.enc(neon.V_UMULL, neon.ARR_4H, d, n, m, 0));
+        ref cs.add("xtn v{d}.2s, v{n}.2d", neon.enc(neon.V_XTN, neon.ARR_2S, d, n, 0, 0));
+        ref cs.add("xtn v{d}.4h, v{n}.4s", neon.enc(neon.V_XTN, neon.ARR_4H, d, n, 0, 0));
+        // 64-bit lanes (u64x2)
+        ref cs.add("add v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_ADD, neon.ARR_2D, d, n, m, 0));
+        ref cs.add("sub v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_SUB, neon.ARR_2D, d, n, m, 0));
+        ref cs.add("ushl v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_USHL, neon.ARR_2D, d, n, m, 0));
+        for sh in [1, 26, 63] {
+            ref cs.add("shl v{d}.2d, v{n}.2d, #{sh}", neon.enc(neon.V_SHL, neon.ARR_2D, d, n, 0, sh));
+            ref cs.add("ushr v{d}.2d, v{n}.2d, #{sh}", neon.enc(neon.V_USHR, neon.ARR_2D, d, n, 0, sh));
+        }
         // shifts by an immediate, widening moves
         for sh in [1, 7, 15] {
             ref cs.add("shl v{d}.8h, v{n}.8h, #{sh}", neon.enc(neon.V_SHL, neon.ARR_8H, d, n, 0, sh));

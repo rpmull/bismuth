@@ -140,6 +140,14 @@ const PSRAW = 26337;
 const PSLLW_I = 419441;
 const PSRLW_I = 157297;
 const PSRAW_I = 288369;
+// the 64-bit lane ops: paddq, psubq, shifts by an XMM register's count
+// and by an imm8 (66 0F 73 /6, /2); pmuludq is above
+const PADDQ = 26324;
+const PSUBQ = 26363;
+const PSLLQ = 26355;
+const PSRLQ = 26323;
+const PSLLQ_I = 419443;
+const PSRLQ_I = 157299;
 // shuffles of the low and the high four 16-bit words (imm8, sseImm)
 const PSHUFLW = 62064;
 const PSHUFHW = 62320;
@@ -262,6 +270,16 @@ const VPABSD = 67102;
 const VPSLLW_I = 419185;
 const VPSRLW_I = 402801;
 const VPSRAW_I = 410993;
+// the 64-bit lane ops: vpaddq, vpsubq, vpmuludq (the even 32-bit lanes'
+// 64-bit products), shifts by an XMM register's count and by an imm8 (66
+// 0F 73 /6, /2)
+const VPADDQ = 1492;
+const VPSUBQ = 1531;
+const VPMULUDQ = 1524;
+const VPSLLQ = 1523;
+const VPSRLQ = 1491;
+const VPSLLQ_I = 419187;
+const VPSRLQ_I = 402803;
 // vpshufb (66 0F38 00), vperm2i128 (66 0F3A 46 ib), vpbroadcastd (66
 // 0F38 58, from an XMM register or 4 bytes), vpshufd (66 0F 70 ib), movd
 // xmm, r32 (66 0F 6E), movdqu load and store (F3 0F 6F, 7F; the store's
@@ -366,6 +384,13 @@ fn vexName(int op) : str {
         419185 => "vpsllw",
         402801 => "vpsrlw",
         410993 => "vpsraw",
+        1492 => "vpaddq",
+        1531 => "vpsubq",
+        1524 => "vpmuludq",
+        1523 => "vpsllq",
+        1491 => "vpsrlq",
+        419187 => "vpsllq",
+        402803 => "vpsrlq",
         _ => "vex({op})",
     }
 }
@@ -481,6 +506,12 @@ fn sseName(int op) : str {
         419441 => "psllw",
         157297 => "psrlw",
         288369 => "psraw",
+        26324 => "paddq",
+        26363 => "psubq",
+        26355 => "psllq",
+        26323 => "psrlq",
+        419443 => "psllq",
+        157299 => "psrlq",
         _ => "pxor",
     }
 }

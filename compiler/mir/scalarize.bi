@@ -6,8 +6,8 @@
 // lane-wise op one op per lane, a phi or select one per lane; VBuild and
 // VSplat are their scalars and VExtract a copy of its lane. A VOp, whose
 // lanes may be 8 or 16 bits, becomes i32 arithmetic on the 32-bit words
-// that hold them (vopWords). The result computes exactly what the vector
-// code did.
+// that hold them (vopWords), or with 64-bit lanes i64 arithmetic on pairs
+// of words. The result computes exactly what the vector code did.
 
 import util;
 import mir.ir;
@@ -376,7 +376,7 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
     if ir.vopArgs(k) == 2 {
         let y = f.vArgs[v][1];
         if ir.vopShift(k) {
-            amt = put(ref f, ref b, ref f.newValue2(ir.OP_AND, f.vType[y], y, ref f.constIntValue(f.vType[y], 15)));
+            amt = put(ref f, ref b, ref f.newValue2(ir.OP_AND, f.vType[y], y, ref f.constIntValue(f.vType[y], ir.vopShiftMask(k))));
         } else {
             i = 0;
             while i < ir.lanes(f.vType[y]) {
@@ -411,9 +411,48 @@ fn vopWords(ref ir.Func f, ref Lanes ls, ref Bld b, int v) : List<int> {
     out
 }
 
+// vop64 computes 128 bits (four words) of the 64-bit-lane VOp kind k: each
+// lane is the i64 of a word pair, low word first, worked on as one.
+fn vop64(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c, int amt) : List<int> {
+    var out = List<int>();
+    let k32w = ref f.constIntValue(ir.I64, 32);
+    for j in 0..2 {
+        var r = -1;
+        if k == ir.VOP_MULU32 {
+            let x = put(ref f, ref b, ref f.newValue1(ir.OP_ZEXT, ir.I64, a[2 * j]));
+            let y = put(ref f, ref b, ref f.newValue1(ir.OP_ZEXT, ir.I64, c[2 * j]));
+            r = put(ref f, ref b, ref f.newValue2(ir.OP_MUL, ir.I64, x, y));
+        } else {
+            let x = word64(ref f, ref b, a[2 * j], a[2 * j + 1], k32w);
+            if k == ir.VOP_SHL64 || k == ir.VOP_SHR64 {
+                let n = if f.vType[amt] == ir.I64 { amt } else { put(ref f, ref b, ref f.newValue1(ir.OP_ZEXT, ir.I64, amt)) };
+                r = put(ref f, ref b, ref f.newValue2(if k == ir.VOP_SHL64 { ir.OP_SHL } else { ir.OP_LSHR }, ir.I64, x, n));
+            } else {
+                let y = word64(ref f, ref b, c[2 * j], c[2 * j + 1], k32w);
+                r = put(ref f, ref b, ref f.newValue2(if k == ir.VOP_ADD64 { ir.OP_ADD } else { ir.OP_SUB }, ir.I64, x, y));
+            }
+        }
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, r)));
+        let hi = put(ref f, ref b, ref f.newValue2(ir.OP_LSHR, ir.I64, r, k32w));
+        ref out.push(put(ref f, ref b, ref f.newValue1(ir.OP_TRUNC, ir.I32, hi)));
+    }
+    out
+}
+
+// word64 is the i64 of the words lo and hi (k32w the i64 constant 32).
+fn word64(ref ir.Func f, ref Bld b, int lo, int hi, int k32w) : int {
+    let l = put(ref f, ref b, ref f.newValue1(ir.OP_ZEXT, ir.I64, lo));
+    let h = put(ref f, ref b, ref f.newValue1(ir.OP_ZEXT, ir.I64, hi));
+    let s = put(ref f, ref b, ref f.newValue2(ir.OP_SHL, ir.I64, h, k32w));
+    put(ref f, ref b, ref f.newValue2(ir.OP_OR, ir.I64, l, s))
+}
+
 // vopBlock computes 128 bits (four words) of VOp kind k from four words
 // of each operand (a, and c unless the op is unary or a shift by amt).
 fn vopBlock(ref ir.Func f, ref Bld b, int k, view List<int> a, view List<int> c, int amt) : List<int> {
+    if k == ir.VOP_ADD64 || k == ir.VOP_SUB64 || k == ir.VOP_MULU32 || k == ir.VOP_SHL64 || k == ir.VOP_SHR64 {
+        return vop64(ref f, ref b, k, a, c, amt);
+    }
     if k == ir.VOP_MADD16 {
         var out = List<int>();
         for j in 0..4 {

@@ -135,6 +135,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestImportCWithoutCC");
     ref s.add("TestStructConsts");
     ref s.add("TestBindgenGolden");
+    ref s.add("TestBindgenMacroExpressions");
     ref s.add("TestShaderOutputsValidate");
     ref s.add("TestShaderDeterministic");
     ref s.add("TestShaderInterface");
@@ -244,6 +245,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestImportCWithoutCC" => comp_cinterop.TestImportCWithoutCC(ref tt),
         "TestStructConsts" => comp_cinterop.TestStructConsts(ref tt),
         "TestBindgenGolden" => comp_cinterop.TestBindgenGolden(ref tt),
+        "TestBindgenMacroExpressions" => comp_cinterop.TestBindgenMacroExpressions(ref tt),
         "TestShaderOutputsValidate" => comp_shader.TestShaderOutputsValidate(ref tt),
         "TestShaderDeterministic" => comp_shader.TestShaderDeterministic(ref tt),
         "TestShaderInterface" => comp_shader.TestShaderInterface(ref tt),

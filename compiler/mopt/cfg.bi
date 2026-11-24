@@ -123,6 +123,10 @@ fn simplifyCFG(view opt.Ctx c, ref ir.Func f) : bool {
     changed
 }
 
+// emptyUnreachable reports whether block b does nothing but end in
+// Unreachable (no call that would not return before it).
+fn emptyUnreachable(view ir.Func f, int b) : bool { f.bKind[b] == ir.BLOCK_UNREACHABLE && f.bValues[b].len() == 0 }
+
 // phiArgsAgree reports whether all phis of s have equal args at pred
 // indices i and j.
 fn phiArgsAgree(view ir.Func f, int s, int i, int j) : bool {
@@ -170,6 +174,18 @@ fn foldBranch(ref ir.Func f, int b) : bool {
                 }
             }
             ref f.removeSucc(b, 1);
+            ref f.resetBlock(b, ir.BLOCK_PLAIN);
+            return true;
+        }
+        // a side that is only Unreachable is never taken
+        var dead = -1;
+        if emptyUnreachable(f, f.bSuccs[b][1]) {
+            dead = 1;
+        } else if emptyUnreachable(f, f.bSuccs[b][0]) {
+            dead = 0;
+        }
+        if dead >= 0 && !emptyUnreachable(f, f.bSuccs[b][1 - dead]) {
+            ref f.removeSucc(b, dead);
             ref f.resetBlock(b, ir.BLOCK_PLAIN);
             return true;
         }

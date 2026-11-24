@@ -2581,8 +2581,8 @@ fn genBits(ref FB fb, view ir.Func f, int v) {
 // vopSse is the SSE2 instruction that is VOp kind k on an I32X4 (d = a op
 // b), or 0 if it takes more than one.
 fn vopSse(int k) : int {
-    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8];
-    let ops = [insts.PADDB, insts.PADDW, insts.PSUBB, insts.PSUBW, insts.PADDUSB, insts.PSUBUSB, insts.PADDSW, insts.PSUBSW, insts.PMULLW, insts.PMULHW, insts.PMADDWD, insts.PSADBW, insts.PMINUB, insts.PMAXUB, insts.PMINSW, insts.PMAXSW, insts.PCMPEQB, insts.PCMPEQW, insts.PCMPEQD, insts.PCMPGTW, insts.PCMPGTD, insts.PACKSSDW, insts.PACKUSWB, insts.PUNPCKLBW, insts.PUNPCKHBW, insts.PUNPCKLWD, insts.PUNPCKHWD, insts.PSHUFB];
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8, ir.VOP_ADD64, ir.VOP_SUB64, ir.VOP_MULU32];
+    let ops = [insts.PADDB, insts.PADDW, insts.PSUBB, insts.PSUBW, insts.PADDUSB, insts.PSUBUSB, insts.PADDSW, insts.PSUBSW, insts.PMULLW, insts.PMULHW, insts.PMADDWD, insts.PSADBW, insts.PMINUB, insts.PMAXUB, insts.PMINSW, insts.PMAXSW, insts.PCMPEQB, insts.PCMPEQW, insts.PCMPEQD, insts.PCMPGTW, insts.PCMPGTD, insts.PACKSSDW, insts.PACKUSWB, insts.PUNPCKLBW, insts.PUNPCKHBW, insts.PUNPCKLWD, insts.PUNPCKHWD, insts.PSHUFB, insts.PADDQ, insts.PSUBQ, insts.PMULUDQ];
     for i, x in ks {
         if x == k { return ops[i]; }
     }
@@ -2592,10 +2592,24 @@ fn vopSse(int k) : int {
 // vopVex is the AVX2 instruction that is VOp kind k on an I32X8 (d = a op
 // b), or 0 if it takes more than one.
 fn vopVex(int k) : int {
-    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MUL32, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8, ir.VOP_SIGNS16, ir.VOP_SIGNS32, ir.VOP_HADD16, ir.VOP_HADD32];
-    let ops = [insts.VPADDB, insts.VPADDW, insts.VPSUBB, insts.VPSUBW, insts.VPADDUSB, insts.VPSUBUSB, insts.VPADDSW, insts.VPSUBSW, insts.VPMULLW, insts.VPMULHW, insts.VPMULLD, insts.VPMADDWD, insts.VPSADBW, insts.VPMINUB, insts.VPMAXUB, insts.VPMINSW, insts.VPMAXSW, insts.VPMINSD, insts.VPMAXSD, insts.VPMINUD, insts.VPMAXUD, insts.VPCMPEQB, insts.VPCMPEQW, insts.VPCMPEQD, insts.VPCMPGTW, insts.VPCMPGTD, insts.VPACKSSDW, insts.VPACKUSWB, insts.VPUNPCKLBW, insts.VPUNPCKHBW, insts.VPUNPCKLWD, insts.VPUNPCKHWD, insts.VPSHUFB, insts.VPSIGNW, insts.VPSIGND, insts.VPHADDW, insts.VPHADDD];
+    let ks = [ir.VOP_ADD8, ir.VOP_ADD16, ir.VOP_SUB8, ir.VOP_SUB16, ir.VOP_ADDSATU8, ir.VOP_SUBSATU8, ir.VOP_ADDSATS16, ir.VOP_SUBSATS16, ir.VOP_MUL16, ir.VOP_MULHIS16, ir.VOP_MUL32, ir.VOP_MADD16, ir.VOP_SADU8, ir.VOP_MINU8, ir.VOP_MAXU8, ir.VOP_MINS16, ir.VOP_MAXS16, ir.VOP_MINS32, ir.VOP_MAXS32, ir.VOP_MINU32, ir.VOP_MAXU32, ir.VOP_EQ8, ir.VOP_EQ16, ir.VOP_EQ32, ir.VOP_GTS16, ir.VOP_GTS32, ir.VOP_PACKS32, ir.VOP_PACKU16, ir.VOP_ZIPLO8, ir.VOP_ZIPHI8, ir.VOP_ZIPLO16, ir.VOP_ZIPHI16, ir.VOP_SHUF8, ir.VOP_SIGNS16, ir.VOP_SIGNS32, ir.VOP_HADD16, ir.VOP_HADD32, ir.VOP_ADD64, ir.VOP_SUB64, ir.VOP_MULU32];
+    let ops = [insts.VPADDB, insts.VPADDW, insts.VPSUBB, insts.VPSUBW, insts.VPADDUSB, insts.VPSUBUSB, insts.VPADDSW, insts.VPSUBSW, insts.VPMULLW, insts.VPMULHW, insts.VPMULLD, insts.VPMADDWD, insts.VPSADBW, insts.VPMINUB, insts.VPMAXUB, insts.VPMINSW, insts.VPMAXSW, insts.VPMINSD, insts.VPMAXSD, insts.VPMINUD, insts.VPMAXUD, insts.VPCMPEQB, insts.VPCMPEQW, insts.VPCMPEQD, insts.VPCMPGTW, insts.VPCMPGTD, insts.VPACKSSDW, insts.VPACKUSWB, insts.VPUNPCKLBW, insts.VPUNPCKHBW, insts.VPUNPCKLWD, insts.VPUNPCKHWD, insts.VPSHUFB, insts.VPSIGNW, insts.VPSIGND, insts.VPHADDW, insts.VPHADDD, insts.VPADDQ, insts.VPSUBQ, insts.VPMULUDQ];
     for i, x in ks {
         if x == k { return ops[i]; }
+    }
+    0
+}
+
+// vopShiftOp is the instruction of VOp shift k (ir.vopShift): SSE2's or
+// (vexOp) AVX2's, by an imm8 (imm) or by an XMM register's low 64 bits.
+fn vopShiftOp(int k, bool vexOp, bool imm) : int {
+    let ks = [ir.VOP_SHL16, ir.VOP_SHR16, ir.VOP_SRA16, ir.VOP_SHL64, ir.VOP_SHR64];
+    let sseImm = [insts.PSLLW_I, insts.PSRLW_I, insts.PSRAW_I, insts.PSLLQ_I, insts.PSRLQ_I];
+    let sseReg = [insts.PSLLW, insts.PSRLW, insts.PSRAW, insts.PSLLQ, insts.PSRLQ];
+    let vexImm = [insts.VPSLLW_I, insts.VPSRLW_I, insts.VPSRAW_I, insts.VPSLLQ_I, insts.VPSRLQ_I];
+    let vexReg = [insts.VPSLLW, insts.VPSRLW, insts.VPSRAW, insts.VPSLLQ, insts.VPSRLQ];
+    for i, x in ks {
+        if x == k { return if vexOp { if imm { vexImm[i] } else { vexReg[i] } } else if imm { sseImm[i] } else { sseReg[i] }; }
     }
     0
 }
@@ -2660,19 +2674,17 @@ fn genVop(ref FB fb, view ir.Func f, int v) {
         let amt = f.vArgs[v][1];
         copy(ref fb, d, ra);
         if f.vOp[amt] == ir.OP_CONST {
-            let n = f.constInt(amt) & 15;
+            let n = f.constInt(amt) & ir.vopShiftMask(k);
             if n == 0 { return; }
-            let sop = if k == ir.VOP_SHL16 { insts.PSLLW_I } else if k == ir.VOP_SHR16 { insts.PSRLW_I } else { insts.PSRAW_I };
-            emit(ref fb, sseImmIns(mir.M_SSEI, sop, mir.regOp(d), mir.regOp(d), n));
+            emit(ref fb, sseImmIns(mir.M_SSEI, vopShiftOp(k, false, true), mir.regOp(d), mir.regOp(d), n));
             return;
         }
         let g = ref fb.mf.newVreg(mir.CLS_GPR);
         valueInto(ref fb, f, g, amt);
-        alu(ref fb, insts.AND, 4, g, mir.immOp(15));
+        alu(ref fb, insts.AND, 4, g, mir.immOp(ir.vopShiftMask(k)));
         let cnt = ref fb.mf.newWide();
         emit2(ref fb, mir.M_MOV, 4, mir.regOp(cnt), mir.regOp(g));
-        let sop = if k == ir.VOP_SHL16 { insts.PSLLW } else if k == ir.VOP_SHR16 { insts.PSRLW } else { insts.PSRAW };
-        emit(ref fb, sseIns(sop, mir.regOp(d), mir.regOp(cnt)));
+        emit(ref fb, sseIns(vopShiftOp(k, false, false), mir.regOp(d), mir.regOp(cnt)));
         return;
     }
     if k == ir.VOP_ABS16 {
@@ -2811,22 +2823,20 @@ fn genVop8(ref FB fb, view ir.Func f, int v) {
     if ir.vopShift(k) {
         let amt = f.vArgs[v][1];
         if f.vOp[amt] == ir.OP_CONST {
-            let n = f.constInt(amt) & 15;
+            let n = f.constInt(amt) & ir.vopShiftMask(k);
             if n == 0 {
                 copy(ref fb, d, ra);
                 return;
             }
-            let sop = if k == ir.VOP_SHL16 { insts.VPSLLW_I } else if k == ir.VOP_SHR16 { insts.VPSRLW_I } else { insts.VPSRAW_I };
-            vex(ref fb, sop, 32, d, mir.NOREG, mir.regOp(ra), n);
+            vex(ref fb, vopShiftOp(k, true, true), 32, d, mir.NOREG, mir.regOp(ra), n);
             return;
         }
         let g = ref fb.mf.newVreg(mir.CLS_GPR);
         valueInto(ref fb, f, g, amt);
-        alu(ref fb, insts.AND, 4, g, mir.immOp(15));
+        alu(ref fb, insts.AND, 4, g, mir.immOp(ir.vopShiftMask(k)));
         let cnt = ref fb.mf.newWide();
         vex(ref fb, insts.VMOVD, 16, cnt, mir.NOREG, mir.regOp(g), 0);
-        let sop = if k == ir.VOP_SHL16 { insts.VPSLLW } else if k == ir.VOP_SHR16 { insts.VPSRLW } else { insts.VPSRAW };
-        vex(ref fb, sop, 32, d, ra, mir.regOp(cnt), 0);
+        vex(ref fb, vopShiftOp(k, true, false), 32, d, ra, mir.regOp(cnt), 0);
         return;
     }
     if k == ir.VOP_ABS16 || k == ir.VOP_ABS32 {
