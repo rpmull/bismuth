@@ -1,0 +1,13 @@
+[] 0
+[97, 98, 99]
+11 [104, 195, 169, 108, 108, 111, 32, 240, 159, 152, 128]
+12 11
+long 100000 true
+Token.BeginObject Token.Key("a") Token.BeginArray Token.Int(1) Token.Float(2.5) Token.Str("x\"y") Token.Bool(true) Token.Null Token.EndArray Token.Key("b") Token.BeginObject Token.Key("c") Token.Int(-3) Token.EndObject Token.EndObject
+pieces same: true
+send true
+sender send true
+trySend full false
+recv 1000000 true
+recv [1, 2, 3]
+str send true moved 1000000

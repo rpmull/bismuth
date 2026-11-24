@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generates std/core/unicode.bi: the code point ranges of Unicode's letters
-(general categories Lu Ll Lt Lm Lo) and numbers (Nd Nl No), from Python's
-unicodedata (its Unicode version is written into the file).
+(general categories Lu Ll Lt Lm Lo) and numbers (Nd Nl No), and the case
+mappings, from Python's unicodedata and str.lower/str.upper (its Unicode
+version is written into the file).
 
     python3 tools/genunicode.py > std/core/unicode.bi
 
@@ -28,6 +29,63 @@ def ranges(cats):
     return out
 
 
+def case_runs(f):
+    """The one-character mappings of f (str.lower or str.upper) as runs
+    (first, last, stride, delta): every stride-th code point from first to
+    last maps to itself plus delta. Characters whose mapping is several
+    (their full mapping, case_special) map to themselves here."""
+    pairs = []
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        m = f(chr(cp))
+        if len(m) == 1 and ord(m) != cp:
+            pairs.append((cp, ord(m) - cp))
+    runs = []
+    i = 0
+    while i < len(pairs):
+        cp, d = pairs[i]
+        # the longest run of stride 1 or 2 with this delta
+        best = (cp, 1, 1)
+        for stride in (1, 2):
+            j = i
+            last = cp
+            while j + 1 < len(pairs) and pairs[j + 1][0] == last + stride and pairs[j + 1][1] == d:
+                j += 1
+                last += stride
+            if j - i + 1 > best[1]:
+                best = (last, j - i + 1, stride)
+        last, n, stride = best
+        runs.append((cp, last, stride, d))
+        i += n
+    return runs
+
+
+def case_special(f):
+    """The characters whose full mapping by f is several characters."""
+    out = []
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        m = f(chr(cp))
+        if len(m) > 1:
+            assert len(m) <= 3
+            out.append((cp, [ord(x) for x in m]))
+    return out
+
+
+def emit_case(name, what, runs):
+    body = "".join(f"{a:06x}{b:06x}{s:01x}{d & 0xFFFFFF:06x}" for a, b, s, d in runs)
+    print(f"// {what}: {len(runs)} runs.")
+    print(f'const {name} = "{body}";')
+
+
+def emit_special(name, what, sp):
+    body = "".join(f"{cp:06x}{len(m):01x}" + "".join(f"{x:06x}" for x in m) + "000000" * (3 - len(m)) for cp, m in sp)
+    print(f"// {what}: {len(sp)} characters.")
+    print(f'const {name} = "{body}";')
+
+
 def emit(name, what, rs):
     body = "".join(f"{a:06x}{b:06x}" for a, b in rs)
     print(f"// {what}: {len(rs)} ranges.")
@@ -40,12 +98,28 @@ def main():
     print("//")
     print("// Ranges of code points as records of 12 hex digits, \"LLLLLLHHHHHH\",")
     print("// for char.isLetter and char.isNumber (str.bi), which search them.")
+    print("// The case mappings, for char.toLower and toUpper and str.toLower and")
+    print("// toUpper: runs as records of 19 hex digits, \"FFFFFFLLLLLLSDDDDDD\" (every")
+    print("// S-th code point from F to L maps to itself plus D, a 24-bit two's")
+    print("// complement delta), and the characters whose full mapping is several")
+    print("// (SpecialCasing's unconditional ones) as records of 25, \"CCCCCCN\" then")
+    print("// three code points of which the first N count.")
     print()
     print(f'const UNICODE_TABLES_VERSION = "{unicodedata.unidata_version}";')
     print()
     emit("LETTER_RANGES", "letters, Lu Ll Lt Lm Lo", ranges(LETTER))
     print()
     emit("NUMBER_RANGES", "numbers, Nd Nl No", ranges(NUMBER))
+    print()
+    lower = lambda c: c.lower()
+    upper = lambda c: c.upper()
+    emit_case("LOWER_RUNS", "lowercase mappings of one character", case_runs(lower))
+    print()
+    emit_case("UPPER_RUNS", "uppercase mappings of one character", case_runs(upper))
+    print()
+    emit_special("LOWER_SPECIAL", "lowercase mappings of several characters", case_special(lower))
+    print()
+    emit_special("UPPER_SPECIAL", "uppercase mappings of several characters", case_special(upper))
 
 
 main()
