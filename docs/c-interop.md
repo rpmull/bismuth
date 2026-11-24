@@ -172,7 +172,12 @@ The rules:
 - Object-like macros become constants. That covers numbers (with their
   `u`/`l`/`f` suffixes), strings, integer expressions of other constants,
   and compound literals of a struct (`(Color){...}`, designated or not),
-  which become struct constants.
+  which become struct constants. Integer expressions are evaluated with
+  C's types: `UINT64_C(...)`, `(uint32_t)` casts, `-1u` and the operators
+  `| & ^ ~ << >> + - * / %`, comparisons and `?:`; a macro written with a
+  function-like macro (`#define E (D(3))`) is read as the preprocessor
+  expands it. An unsigned or 64-bit result is typed (`const u64`,
+  `const u32`, `const i64`); an `int` one is an untyped constant.
 - Opaque structs become empty structs, to use through pointers.
 - Unions become a byte array of the union's size and alignment, with a
   comment naming the members.
