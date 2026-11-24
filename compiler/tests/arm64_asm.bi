@@ -525,6 +525,8 @@ fn neonCases(ref EncCases cs) {
         ref cs.add("sha256su1 v{d}.4s, v{n}.4s, v{m}.4s", neon.enc(neon.V_SHA256SU1, neon.ARR_4S, d, n, m, 0));
         ref cs.add("pmull v{d}.1q, v{n}.1d, v{m}.1d", neon.enc(neon.V_PMULL, neon.ARR_2D, d, n, m, 0));
         ref cs.add("pmull2 v{d}.1q, v{n}.2d, v{m}.2d", neon.enc(neon.V_PMULL2, neon.ARR_2D, d, n, m, 0));
+        ref cs.add("aese v{d}.16b, v{n}.16b", neon.enc(neon.V_AESE, neon.ARR_16B, d, n, 0, 0));
+        ref cs.add("aesmc v{d}.16b, v{n}.16b", neon.enc(neon.V_AESMC, neon.ARR_16B, d, n, 0, 0));
         // 64-bit lanes (u64x2)
         ref cs.add("add v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_ADD, neon.ARR_2D, d, n, m, 0));
         ref cs.add("sub v{d}.2d, v{n}.2d, v{m}.2d", neon.enc(neon.V_SUB, neon.ARR_2D, d, n, m, 0));

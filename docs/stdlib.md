@@ -1155,6 +1155,17 @@ its 64-bit limbs, and `useSsse3(false)` the four-block code to SSE2's
 shifts (for tests and benchmarks; `true` turns them back on where the
 CPU has them, and each returns whether its code is on: `useAvx2`
 ChaCha20's).
+`AesGcm` and `Aes` run on the CPU's AES and carry-less multiply
+instructions where it has them (asked once): AES-NI and PCLMULQDQ on
+x86-64 (CPUID leaf 1), the AES and PMULL instructions on arm64
+(`getauxval(AT_HWCAP)` on Linux, always on macOS). Counter mode runs
+eight blocks at a time, GHASH four blocks per reduction (Karatsuba, with
+H to H^4 kept with the key); elsewhere both are the bitsliced,
+table-free software. `useAesInstructions(false)` keeps them to the
+software (`true` turns the instructions back on; it returns whether
+they are on), and `aesInstructions()` says whether they are on. Sealing
+and opening 1400-byte packets on an x86-64 Xeon: AES-128-GCM about 3.2
+GB/s with them against 0.11 without, ChaCha20-Poly1305 1.6.
 `nonceSize()` and `tagSize()` say 12 (24) and 16.
 
 A nonce must never repeat under one key. 12-byte nonces suit a counter
@@ -1167,7 +1178,7 @@ standard allows, but 12 bytes is the normal and faster case.
 | `ChaCha20` | the stream cipher: `new(key, nonce, counter = 0)` (12-byte nonce, or 24 for XChaCha20), `xor(data) : List<u8>`, `xorInPlace(ref data)`, `xorRaw(src, dst, n)`; each call continues the keystream; running the 32-bit block counter out panics instead of repeating it |
 | One-shot | `chacha20(key, nonce, counter, data)` (encrypts and decrypts), `hchacha20(key, nonce16)` |
 | `Poly1305` | the one-time MAC: `new(key32)`, `update`, `updateRaw`, `finish`; `poly1305(key, data)` |
-| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it |
+| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it; on the CPU's AES instructions where it has them |
 
 AES is bitsliced four blocks at a time (BearSSL's `aes_ct64` design, the
 S-box as Boyar and Peralta's circuit) and GHASH multiplies through

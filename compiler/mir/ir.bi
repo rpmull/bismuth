@@ -290,6 +290,15 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // 128-bit carry-less products of a's and b's low 64-bit lanes, or of their
 // high ones (pclmulqdq with imm 0x00 or 0x11; pmull and pmull2 of 1d
 // lanes), I32X4 only.
+//
+// The AES ops (I32X4 only, the 16 bytes AES's state in memory order) are
+// the CPU's: AESENC (a, b) is x86-64's aesenc, MixColumns(SubBytes(
+// ShiftRows(a))) ^ b, and AESENCLAST (a, b) its aesenclast,
+// SubBytes(ShiftRows(a)) ^ b; AESE (a, b) is arm64's aese,
+// SubBytes(ShiftRows(a ^ b)), and AESMC (a) its aesmc, MixColumns(a). As
+// the SHA-256 ops, each is computed exactly (scalarize's aesBlock), the
+// x86-64 ones are scalarized on arm64 and the arm64 ones refused for
+// x86-64.
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -358,18 +367,23 @@ const VOP_SHA256SU0 = 65;
 const VOP_SHA256SU1 = 66;
 const VOP_CLMULLO = 67;
 const VOP_CLMULHI = 68;
-const VOP_COUNT = 69;
+const VOP_AESENC = 69;
+const VOP_AESENCLAST = 70;
+const VOP_AESE = 71;
+const VOP_AESMC = 72;
+const VOP_COUNT = 73;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64", "alignr", "sha256rnds2", "sha256msg1", "sha256msg2", "sha256h", "sha256h2", "sha256su0", "sha256su1", "clmullo", "clmulhi"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64", "alignr", "sha256rnds2", "sha256msg1", "sha256msg2", "sha256h", "sha256h2", "sha256su0", "sha256su1", "clmullo", "clmulhi", "aesenc", "aesenclast", "aese", "aesmc"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }
 
 // vopArgs is the number of operands of VOp kind k: one for the abs, half
-// and 64-bit ops, else two (a shift's second is its scalar amount).
+// and 64-bit ops and aesmc, else two (a shift's second is its scalar
+// amount).
 fn vopArgs(int k) : int {
-    if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 { return 1; }
+    if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 || k == VOP_AESMC { return 1; }
     if k == VOP_ALIGNR || k == VOP_SHA256RNDS2 || k == VOP_SHA256H || k == VOP_SHA256H2 || k == VOP_SHA256SU1 { return 3; }
     2
 }
@@ -378,6 +392,12 @@ fn vopArgs(int k) : int {
 // vopShaX86 whether it is one of x86-64's (the others are arm64's).
 fn vopSha(int k) : bool { k >= VOP_SHA256RNDS2 && k <= VOP_SHA256SU1 }
 fn vopShaX86(int k) : bool { k >= VOP_SHA256RNDS2 && k <= VOP_SHA256MSG2 }
+
+// vopAes reports whether VOp kind k is one of the AES instructions,
+// vopAesX86 whether it is one of x86-64's (aesenc, aesenclast; the others,
+// aese and aesmc, are arm64's).
+fn vopAes(int k) : bool { k >= VOP_AESENC && k <= VOP_AESMC }
+fn vopAesX86(int k) : bool { k == VOP_AESENC || k == VOP_AESENCLAST }
 
 // vopShift reports whether VOp kind k shifts by a scalar amount.
 fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 || k == VOP_SHL64 || k == VOP_SHR64 }
@@ -417,7 +437,7 @@ fn vopTypes(int k, int t, int i) : int {
         if t != I32X4 { return VOID; }
         return if i == 2 { I64 } else { t };
     }
-    if (vopSha(k) || k == VOP_CLMULLO || k == VOP_CLMULHI) && t != I32X4 { return VOID; }
+    if (vopSha(k) || vopAes(k) || k == VOP_CLMULLO || k == VOP_CLMULHI) && t != I32X4 { return VOID; }
     t
 }
 

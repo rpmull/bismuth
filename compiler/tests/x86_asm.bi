@@ -369,6 +369,14 @@ fn cases() : Cases {
     a = na(); ref a.sseImm(insts.PCLMULQDQ, x86.X3, mm(x86.RSP, 48), 16); ref cs.add("pclmulqdq xmm3, [rsp+48], 0x10", ref a);
     a = na(); a.vexSse = true; ref a.sseImm(insts.PCLMULQDQ, x86.X5, x86.R(x86.X13), 1); ref cs.add("vpclmulqdq xmm5, xmm5, xmm13, 1", ref a);
     a = na(); a.vexSse = true; ref a.sse(insts.SHA256MSG1, x86.X2, x86.R(x86.X9)); ref cs.add("sha256msg1 xmm2, xmm9", ref a);
+    // AES-NI (66 0F38 DC, DD), also as VEX in a function that uses AVX
+    for op in [insts.AESENC, insts.AESENCLAST] {
+        let sn = insts.sseName(op);
+        a = na(); ref a.sse(op, x86.X1, x86.R(x86.X2)); ref cs.add("{sn} xmm1, xmm2", ref a);
+        a = na(); ref a.sse(op, x86.X9, x86.R(x86.X15)); ref cs.add("{sn} xmm9, xmm15", ref a);
+        a = na(); ref a.sse(op, x86.X3, mms(x86.RAX, x86.R9, 8, 16)); ref cs.add("{sn} xmm3, [rax+r9*8+16]", ref a);
+        a = na(); a.vexSse = true; ref a.sse(op, x86.X2, x86.R(x86.X9)); ref cs.add("v{sn} xmm2, xmm2, xmm9", ref a);
+    }
     // AVX2's 64-bit lane ops (u64x4): two sources, and the shifts by an
     // imm8 or by an XMM register's count
     for op in [insts.VPADDQ, insts.VPSUBQ, insts.VPMULUDQ, insts.VPSLLQ, insts.VPSRLQ] {

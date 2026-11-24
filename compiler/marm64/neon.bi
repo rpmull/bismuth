@@ -139,26 +139,31 @@ const V_SHA256SU1 = 70;
 // the carry-less products of n's and m's low or high 64-bit lanes
 const V_PMULL = 71;
 const V_PMULL2 = 72;
-const V_COUNT = 73;
+// the AES extension (FEAT_AES, the program asks first): aese vd.16b,
+// vn.16b (d ^ n, then SubBytes and ShiftRows; reads d) and aesmc vd.16b,
+// vn.16b (MixColumns)
+const V_AESE = 73;
+const V_AESMC = 74;
+const V_COUNT = 75;
 
 fn name(int op) : str {
     let names = ["add", "sub", "mul", "sqadd", "uqadd", "sqsub", "uqsub", "cmgt", "cmhi", "cmeq", "sshl", "ushl", "smax", "umax", "smin", "umin", "uabd", "addp",
         "and", "bic", "orr", "eor", "bsl", "fadd", "fsub", "fmul", "fdiv", "fmaxnm", "fminnm", "zip1", "zip2", "uzp2",
         "abs", "neg", "cmlt0", "cmeq0", "uaddlp", "uadalp", "sqxtn", "sqxtn2", "sqxtun", "sqxtun2", "rev32", "fabs", "fneg", "fsqrt",
         "smull", "smull2", "shl", "sshr", "ushr", "sri", "sxtl", "sxtl2", "uxtl", "uxtl2",
-        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn", "sha256h", "sha256h2", "sha256su0", "sha256su1", "pmull", "pmull2"];
+        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn", "sha256h", "sha256h2", "sha256su0", "sha256su1", "pmull", "pmull2", "aese", "aesmc"];
     if op < 0 || op >= V_COUNT { return "neon({op})"; }
     names[op]
 }
 
 // acc reports whether op reads its destination too.
-fn acc(int op) : bool { op == V_BSL || op == V_UADALP || op == V_SQXTN2 || op == V_SQXTUN2 || op == V_SRI || op == V_INSG || op == V_INSE || (op >= V_SHA256H && op <= V_SHA256SU1) }
+fn acc(int op) : bool { op == V_BSL || op == V_UADALP || op == V_SQXTN2 || op == V_SQXTUN2 || op == V_SRI || op == V_INSG || op == V_INSE || (op >= V_SHA256H && op <= V_SHA256SU1) || op == V_AESE }
 
 // gprSrc reports whether op's n is a general register, gprDst whether
 // its d is; unary whether it has no m.
 fn gprSrc(int op) : bool { op == V_DUPG || op == V_INSG }
 fn gprDst(int op) : bool { op == V_UMOV }
-fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI || op == V_XTN || op == V_SHA256SU0 }
+fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI || op == V_XTN || op == V_SHA256SU0 || op == V_AESE || op == V_AESMC }
 
 fn reg(int v) : int { arm64.venc(v) }
 
@@ -293,6 +298,10 @@ fn enc(int op, int arr, int d, int n, int m, int imm) : int {
         // 01011110 000 m 0 opcode 00 n d: opcode 100, 101, 110
         let opc = if op == V_SHA256H { 4 } else if op == V_SHA256H2 { 5 } else { 6 };
         return 0x5e000000 | (reg(m) << 16) | (opc << 12) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_AESE || op == V_AESMC {
+        // 01001110 00 10100 0 opcode 10 n d: opcode 00100, 00110
+        return (if op == V_AESE { 0x4e284800 } else { 0x4e286800 }) | (reg(n) << 5) | reg(d);
     }
     if op == V_PMULL || op == V_PMULL2 {
         // 0 Q 0 01110 11 1 m 1110 00 n d
