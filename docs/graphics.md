@@ -89,7 +89,37 @@ for e in w {
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
+w.setAccessTree(tree);                             // what screen readers read; requests come back as Access events
 ```
+
+**Accessibility** (AccessKit-style, `access.bi`): the program describes
+what the window shows as a `window.AccessTree` of `AccessNode`s (id,
+`AccessRole`, name, value, bounds in window pixels, children, actions,
+focusable, checked, expanded, selected, an `AccessRange` for sliders and
+progress bars, a text field's caret) and gives it to the window with
+`w.setAccessTree(t)` whenever it changes (std.ui does each frame through a
+bound window). Screen readers' requests come back as
+`Event.Access(node, AccessAction, value)`: `Press`, `Focus`, `SetValue`
+(with the text), `Increment`, `Decrement`, `Expand`, `Collapse`. Node ids
+are the program's and must name the same item from tree to tree.
+On Linux (X11 and Wayland) the window is an AT-SPI application: when
+`org.a11y.Status.IsEnabled` is on (a screen reader turns it on; the
+session bus is watched for it) it joins the accessibility bus
+(`org.a11y.Bus.GetAddress`, or `AT_SPI_BUS_ADDRESS`), is embedded by the
+registry, and its pump answers `org.a11y.atspi.Accessible`, `Component`,
+`Action`, `Value`, `Text` and `EditableText` calls from the last tree,
+sending `Event.Object` signals for focus, state, value, name, text and
+children changes (std.os.dbus, no libatspi). On Windows, `WM_GETOBJECT`
+returns a UI Automation provider: an element per node with
+`IRawElementProviderSimple`, `Fragment` and `FragmentRoot` and the
+`Invoke`, `Value`, `RangeValue`, `Toggle` and `ExpandCollapse` patterns,
+read from a locked copy of the tree since UI Automation calls from its
+own threads, with focus and property-changed events raised while a client
+listens. On macOS the content view answers `NSAccessibility` with an
+`NSAccessibilityElement` per node (type-checked; not run on a Mac).
+`tests/gui/access_linux.bi` reads and drives a std.ui window over D-Bus as
+a screen reader would (under Xvfb and `dbus-run-session`);
+`tests/gui/access_windows.ps1` does it through `System.Windows.Automation`.
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
 through `libxcb-cursor` when it is installed, else the server's core
@@ -623,6 +653,16 @@ that data to `gfx`.
   the pointer's shape the frame asked for (`IBeam` over text fields,
   `ResizeNWSE` over a window's grip). Without a window, `wantsTextInput()`,
   `textInputRect()` and `cursor()` say the same for the program.
+- **Accessibility**: each frame builds a `window.AccessTree` with a node
+  per widget (windows, panels, scrolling regions, tables, tab bars and
+  open tree nodes hold theirs), which a bound window gets at `endFrame`;
+  `accessTree()` returns it otherwise. A screen reader's requests
+  (`Event.Access` through `feed`) act in the next frame: `Press` clicks
+  the item (anything that goes through `interact` too), `Focus` starts
+  editing a text field, `SetValue` sets a field's text or a slider's
+  value, `Increment`/`Decrement` step a slider, `Expand`/`Collapse` open
+  headers, tree nodes and windows. `accessItem(label, role, rect)` adds a
+  node for an item of your own.
 - **Layout**: lines stacking down a region, `sameLine`, equal `columns`,
   tables with headers, indentation for tree nodes, scrolling regions, and
   windows (title bar to drag, an arrow to collapse, a grip to resize,

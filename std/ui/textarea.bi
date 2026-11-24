@@ -192,6 +192,22 @@ impl State {
             self.edit.anchor = 0;
             self.edit.moved = true;
         }
+        // a screen reader's: focus it, or set its text
+        if self.asked(id, window.AccessAction.Focus) != null && self.focus != id { ref self.startEdit(id, value); }
+        let setTo = self.asked(id, window.AccessAction.SetValue);
+        if setTo != null {
+            let v = multiLine(setTo.value);
+            if v != value {
+                value = v;
+                changed = true;
+            }
+            if self.focus == id {
+                self.edit.text = v;
+                self.edit.caret = v.len();
+                self.edit.anchor = v.len();
+                self.edit.moved = true;
+            }
+        }
         if i.pressed {
             self.focusClaimed = true;
             if self.focus != id { ref self.startEdit(id, value); }
@@ -214,6 +230,14 @@ impl State {
                 changed = true;
             }
             if done != 0 { ref self.unfocus(); }
+        }
+        let an = ref self.accessItem(id, window.AccessRole.TextField, text, f);
+        if an >= 0 {
+            self.anodes[an].value = self.focus == id ? self.edit.text : value;
+            self.anodes[an].caret = self.focus == id ? self.edit.caret : -1;
+            self.anodes[an].focusable = true;
+            self.anodes[an].multiline = true;
+            self.anodes[an].actions = [window.AccessAction.Focus, window.AccessAction.SetValue];
         }
 
         // what shows: the text, with an input method's composition at the caret
