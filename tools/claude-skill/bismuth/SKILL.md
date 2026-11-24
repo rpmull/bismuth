@@ -547,14 +547,23 @@ reads `game/world.bi` beside the main file and is used as `world.f()`;
 under `std` are always the standard library.
 
 The program root is the folder of the file you build or run: every import
-resolves from there, never from the importing file's own folder, and bic
-takes no import path or project file. So a project's programs (the app,
+resolves from there (then from each `-I dir`), never from the importing
+file's own folder. So a project's programs (the app,
 its test runner, a build script, benches) all sit in that root folder,
 and the modules they share sit in folders under it. By convention the
 entry is `main.bi` (or the program's name), a module's tests are
 `name_test.bi` beside `name.bi` with the data they read in `testdata/`
 beside them, and one test program at the root imports and runs them,
 since there is no `bic test`.
+
+A project of several executables and libraries can be built with
+**bimake** (`bic make`): a `BiMakeLists.txt` at its root, in CMake's
+language (`project(app)`, `add_executable(app main.bi)`,
+`add_library(engine STATIC engine/api.bi)`, `target_link_libraries(app
+PRIVATE engine)`), then `bimake -S . -B build && bimake --build build`.
+A linked library's folder becomes an import folder (`-I`); the first
+source of a target is the file bic builds. `docs/bimake.md` has the
+commands.
 
 The prelude (`std.core`) needs no import: `print` `eprint` `printRaw`,
 `panic` `assert` `unreachable` `todo`, `List` `Slice` `Map` `str`

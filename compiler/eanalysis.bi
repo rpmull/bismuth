@@ -479,6 +479,9 @@ struct AnalyzeOptions {
     // and indexed whole as if it were the user's, so positions in its
     // files have occurrences: the language server showing a std file
     str stdModule = "";
+    // more folders the program's own imports are looked up in, after the
+    // file's own (bic's -I; the language server gives a bimake project's)
+    List<str> includes = List<str>();
 }
 
 // Analysis is the result of analyzing one file and everything it imports.
@@ -568,6 +571,7 @@ fn analyze(str path, str src, view AnalyzeOptions o) : Analysis {
     if o.stdDir == "" { ref c.useEmbeddedStd(o.embPaths, o.embSrcs); }
     c.noLint = o.noLint;
     c.soft = true;
+    for d in o.includes { ref c.userPath.push(d); }
     var k = 0;
     while k < o.overlayPaths.len() {
         ref c.overlay.put(o.overlayPaths[k], c.overlayText.len());

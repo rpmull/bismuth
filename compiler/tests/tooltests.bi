@@ -4,6 +4,7 @@
 
 import tests.t;
 import tests.tool_app;
+import tests.tool_bimake;
 import tests.tool_dlls;
 import tests.tool_embed;
 import tests.tool_fixarrows;
@@ -17,6 +18,7 @@ import tests.tool_ts;
 
 fn register(ref t.Suite s) {
     tool_app.register(ref s);
+    tool_bimake.register(ref s);
     tool_dlls.register(ref s);
     tool_embed.register(ref s);
     tool_fixarrows.register(ref s);
@@ -32,6 +34,7 @@ fn register(ref t.Suite s) {
 // run runs test name if it is this area's, and reports whether it was.
 fn run(str name, ref t.T tt) : bool {
     if tool_app.run(name, ref tt) { return true; }
+    if tool_bimake.run(name, ref tt) { return true; }
     if tool_dlls.run(name, ref tt) { return true; }
     if tool_embed.run(name, ref tt) { return true; }
     if tool_fixarrows.run(name, ref tt) { return true; }

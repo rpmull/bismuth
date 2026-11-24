@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds bic and bils for every platform they run on, with one bic on one
-# Linux machine (bic cross-compiles), and packages each pair with the docs,
+# Builds bic, bils and bimake for every platform they run on, with one bic
+# on one Linux machine (bic cross-compiles), and packages them with the docs,
 # the samples, third_party/ (the C sources bic builds for bundled
 # libraries, found beside bic) and skills/bismuth (the Claude Code skill
 # bic install puts in ~/.claude/skills):
@@ -10,7 +10,7 @@
 # The building bic is $BIC, else one made by tools/ci/bootstrap.sh from a
 # released bic. OUT (default out/) gets bic-VERSION-<platform>.tar.gz
 # (.zip for Windows), the install scripts (install.sh, install.ps1),
-# SHA256SUMS of all of them, and dist/<platform>/bic[.exe] and bils[.exe]
+# SHA256SUMS of all of them, and dist/<platform>/bic[.exe], bils[.exe] and bimake[.exe]
 # (the bare binaries, for the test jobs).
 #
 # The macOS packages hold native executables: arm64 for Apple Silicon,
@@ -42,10 +42,11 @@ for t in linux:amd64:linux-x86_64 linux:arm64:linux-arm64 windows:amd64:windows-
   # build.sh writes the generated sources (the embedded std, the version)
   bash "$src/build.sh" "$bic" "$dir/bic$x" "$version" "${flags[@]}"
   (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bils$x" bils.bi)
+  (cd "$src" && "$bic" build --no-lint "${flags[@]}" -o "$dir/bimake$x" bimake.bi)
   pkg="bic-$version-$name"
   stage="$out/stage/$pkg"
   mkdir -p "$stage/samples" "$stage/docs"
-  cp "$dir/bic$x" "$dir/bils$x" "$stage/"
+  cp "$dir/bic$x" "$dir/bils$x" "$dir/bimake$x" "$stage/"
   cp "$root/README.md" "$stage/"
   cp "$root"/docs/*.md "$stage/docs/"
   cp "$root"/samples/*.bi "$root"/samples/*.out "$root"/samples/README.md "$stage/samples/"

@@ -12,6 +12,7 @@ import mlsp.pos;
 import mlsp.items;
 import mlsp.actions;
 import eanalysis;
+import mbimake.eval as bimake;
 import outline;
 import complete;
 import srcfmt;
@@ -580,6 +581,8 @@ impl Server {
         var o = eanalysis.AnalyzeOptions {
             stdDir: self.opt.stdSrc, embPaths: self.opt.embPaths, embSrcs: self.opt.embSrcs, target: self.targetOS(), noLint: noLint,
             overlayPaths: List<str>(), overlayTexts: List<str>(), force: force,
+            // a bimake project's import folders, as bimake gives them to bic (#616)
+            includes: bimake.importDirs(path),
         };
         for d in self.docs {
             if d.path != path {

@@ -74,7 +74,7 @@ $env:BISMUTH_DOWNLOAD = ([Uri]"$work\mirror\download").AbsoluteUri
 $badDownload = ([Uri]"$work\bad").AbsoluteUri
 
 function Check-Installed {
-  foreach ($f in 'bic.exe', 'bils.exe') {
+  foreach ($f in 'bic.exe', 'bils.exe', 'bimake.exe') {
     if (-not (Test-Path -LiteralPath "$bin\$f")) { Bad "no $bin\$f" }
   }
   $v = & "$bin\bic.exe" version
@@ -150,7 +150,7 @@ try {
   if ((Get-FileHash -LiteralPath "$bin\bic.exe").Hash -ne $hash) { Bad 'upgrade did not replace bic.exe' }
   # the old bic.exe, moved aside while it ran, goes on the next install
   Bic "$bin\bic.exe" install
-  $left = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object { $_.Name -notin 'bic.exe', 'bils.exe' })
+  $left = @(Get-ChildItem -LiteralPath $bin -Force | Where-Object { $_.Name -notin 'bic.exe', 'bils.exe', 'bimake.exe' })
   if ($left.Count -ne 0) { Bad "left in bin: $($left.Name)" }
 
   Step 'upgrade with a bad checksum is refused'

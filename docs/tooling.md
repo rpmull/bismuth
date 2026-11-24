@@ -292,6 +292,18 @@ modules that live elsewhere (an engine's SDK, a shared library of code):
 bic build --library -I ../engine -o build/libgame.so game.bi   # import engine.api;
 ```
 
+A project of several programs and libraries is built with
+[bimake](bimake.md) (`bic make`), which reads a `BiMakeLists.txt` in
+CMake's language and runs bic for each target with these flags:
+
+```cmake
+project(game)
+add_library(game SHARED game.bi)
+target_include_directories(game PRIVATE ../engine)
+add_executable(host host.bi)
+target_link_libraries(host PRIVATE game)
+```
+
 ## GUI programs: icons, manifests and app bundles
 
 ```sh
