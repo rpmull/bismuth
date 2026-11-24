@@ -1,0 +1,6 @@
+Event.Text("h")
+Event.Text("é")
+Event.Text("😀")
+Event.Text("世")
+Event.KeyDown(A, false)
+Event.Text("a")

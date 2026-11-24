@@ -1,0 +1,6 @@
+before: wants text input false
+editing: wants text input true, caret rect height true
+composing: value "ab", preedit "にほ", caret (1, 1), the caret drawn after it true
+converted: value "ab", preedit "日本"
+committed, then Backspace: value "a日b", preedit "", caret (4, 4)
+after Enter: wants text input false

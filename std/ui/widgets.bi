@@ -15,7 +15,26 @@ fn fmtFixed(f32 v, int decimals) : str {
     "{sign}{n / m}.{"0".repeat(decimals - frac.len())}{frac}"
 }
 
-priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 }
+priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 && b != 10 }
+
+// singleLine is pasted text as a text field takes it: line breaks and tabs
+// become spaces ("\r\n" one), other control characters go.
+priv fn singleLine(view str s) : str {
+    var b = StrBuf.new();
+    var i = 0;
+    while i < s.len() {
+        let (cp, n) = utf8Decode(s, i);
+        if cp == 13 && i + 1 < s.len() && s.byteAt(i + 1) == 10 {
+            // CR LF: one space, for the LF
+        } else if cp == 10 || cp == 13 || cp == 9 {
+            ref b.writeChar(' ');
+        } else if cp >= 32 && cp != 127 {
+            utf8Write(ref b, cp);
+        }
+        i += n;
+    }
+    ref b.take()
+}
 
 impl State {
     // ---------------------------------------------------------------- text
@@ -66,6 +85,31 @@ impl State {
             ref self.drawFrame(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
             if value { ref self.fillRect(bx.shrink((fh * 0.25).floor()), t.check, t.frameRounding * 0.5); }
             if !text.isEmpty() { ref self.drawText(r.x + fh + t.padX, r.y + t.padY, text, t.text); }
+        }
+        i.clicked
+    }
+
+    // ---------------------------------------------------------------- images
+
+    // image places a w x h item showing texture (see drawImage), with a
+    // border when its color isn't transparent.
+    fn image(ref self, int texture, f32 w, f32 h, vec2 uv0, vec2 uv1, Rgba8 tint, Rgba8 border) {
+        let r = ref self.place(w, h);
+        if !self.visible(r) { return; }
+        ref self.drawImage(texture, r, uv0, uv1, tint);
+        if border.a > 0 { ref self.strokeRect(r, border, 0.0, self.theme.border); }
+    }
+
+    // imageButton is a button showing texture inside its frame.
+    fn imageButton(ref self, view str label, int texture, f32 w, f32 h, vec2 uv0, vec2 uv1, Rgba8 tint) : bool {
+        let id = self.id(label);
+        let t = self.theme;
+        let r = ref self.place(w + 2.0 * t.padY, h + 2.0 * t.padY);
+        let i = ref self.behave(id, r);
+        if self.visible(r) {
+            let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
+            ref self.drawFrame(r, bg, true);
+            ref self.drawImage(texture, Rect.new(r.x + t.padY, r.y + t.padY, w, h), uv0, uv1, tint);
         }
         i.clicked
     }
@@ -173,8 +217,13 @@ impl State {
         let f = Rect.new(r.x, r.y, fw, r.h);
         let i = ref self.behave(id, f);
         var changed = false;
+        if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
 
-        if self.tabPending && self.focus == 0 {
+        if ref self.takeFocusRequest(id) {
+            // setKeyboardFocusHere or focusItem: take focus with everything selected
+            ref self.startEdit(id, value);
+            self.edit.anchor = 0;
+        } else if self.tabPending && self.focus == 0 {
             // Tab from the field before: take focus with everything selected
             self.tabPending = false;
             ref self.startEdit(id, value);
@@ -192,7 +241,7 @@ impl State {
         if self.focus == id {
             self.focusSeen = true;
             let before = self.edit.text;
-            let done = ref self.editKeys();
+            let done = ref self.editKeys(false);
             if self.edit.text != before {
                 value = self.edit.text;
                 changed = true;
@@ -214,19 +263,32 @@ impl State {
             let inner = Rect.new(f.x + t.padX, f.y, f.w - 2.0 * t.padX, f.h);
             if editing {
                 ref self.pushClip(inner);
-                ref self.scrollToCaret(inner.w);
-                let s = self.edit.text;
+                // an input method's composition shows at the caret,
+                // underlined, with its own caret, until it is committed
+                let c = self.edit.caret;
+                let pre = self.preedit;
+                let composing = !pre.isEmpty();
+                let s = composing ? "{self.edit.text.sub(0, c)}{pre}{self.edit.text.sub(c, self.edit.text.len())}" : self.edit.text;
+                let caret = composing ? c + self.preeditCaret.clampTo(0, pre.len()) : c;
+                ref self.scrollToCaret(inner.w, s, caret);
                 let x = inner.x - self.edit.scrollX;
-                let a = min(self.edit.caret, self.edit.anchor);
-                let b = max(self.edit.caret, self.edit.anchor);
-                if a != b {
+                let a = min(c, self.edit.anchor);
+                let b = max(c, self.edit.anchor);
+                if a != b && !composing {
                     let xa = ref self.face.measure(s.sub(0, a));
                     let xb = ref self.face.measure(s.sub(0, b));
                     ref self.drawRect(Rect.new((x + xa).floor(), f.y + t.padY, (xb - xa).ceil(), self.lineH()), t.selection);
                 }
                 ref self.drawText(x, f.y + t.padY, s, t.text);
-                let xc = ref self.face.measure(s.sub(0, self.edit.caret));
-                ref self.drawRect(Rect.new((x + xc + 0.5).floor(), f.y + t.padY, 1.0, self.lineH()), t.caret);
+                if composing {
+                    let xa = ref self.face.measure(s.sub(0, c));
+                    let xb = ref self.face.measure(s.sub(0, c + pre.len()));
+                    ref self.drawRect(Rect.new((x + xa).floor(), f.y + t.padY + self.lineH() - 1.0, (xb - xa).ceil(), 1.0), t.text);
+                }
+                let xc = ref self.face.measure(s.sub(0, caret));
+                let cr = Rect.new((x + xc + 0.5).floor(), f.y + t.padY, 1.0, self.lineH());
+                ref self.drawRect(cr, t.caret);
+                self.caretRect = cr;
                 ref self.popClip();
             } else {
                 ref self.drawTextIn(inner, inner.x, f.y + t.padY, value, t.text);
@@ -239,6 +301,7 @@ impl State {
         self.focus = id;
         self.focusClaimed = true;
         self.edit = EditState { id: id, text: value, original: value, caret: value.len(), anchor: value.len(), scrollX: 0.0 };
+        self.preedit = "";
     }
 
     // caretAt is the code point boundary nearest the mouse in field f.
@@ -257,9 +320,10 @@ impl State {
         s.len()
     }
 
-    fn scrollToCaret(ref self, f32 innerW) {
-        let s = self.edit.text;
-        let xc = ref self.face.measure(s.sub(0, self.edit.caret));
+    // scrollToCaret keeps the caret (a byte offset in s, the text shown)
+    // inside the field.
+    fn scrollToCaret(ref self, f32 innerW, view str s, int caret) {
+        let xc = ref self.face.measure(s.sub(0, caret));
         let total = ref self.face.measure(s);
         var sx = self.edit.scrollX;
         if xc - sx > innerW - 1.0 { sx = (xc - innerW + 1.0).ceil(); }
@@ -299,7 +363,11 @@ impl State {
     // editKeys applies this frame's keys and text to the field being
     // edited, in the order they came. It returns 1 when Enter or Tab ends
     // the editing, 2 for Escape, 0 to go on.
-    fn editKeys(ref self) : int {
+    // multi is a text area's: Enter and Tab type, Up, Down, PageUp and
+    // PageDown move by lines, Home and End go to the line's ends (with
+    // ctrl, the text's), pastes keep their lines, and Escape ends editing
+    // keeping the text (1).
+    fn editKeys(ref self, bool multi) : int {
         var k = 0;
         while k < self.events.len() {
             let e = self.events[k];
@@ -307,6 +375,8 @@ impl State {
             match e {
                 Text(s) => {
                     // printable text only: control characters arrive as keys
+                    self.edit.wantX = -1.0;
+                    self.edit.moved = true;
                     var b = StrBuf.new();
                     var i = 0;
                     while i < s.len() {
@@ -317,18 +387,39 @@ impl State {
                     let ins = ref b.take();
                     if !ins.isEmpty() { ref self.replaceSelection(ins); }
                 },
-                Key(key, shift, ctrl) => {
+                Key(key, shift, ctrl, cmd) => {
+                    // keys pressed while an input method composes are its own
+                    if !self.preedit.isEmpty() { continue; }
                     let s = self.edit.text;
+                    // the clipboard and select-all: Ctrl, or Command on macOS
+                    let short = ctrl || cmd;
                     let c = self.edit.caret;
                     let sel = self.hasSelection();
                     let lo = min(c, self.edit.anchor);
                     let hi = max(c, self.edit.anchor);
                     var move = -1;
+                    var vertical = false;
                     match key {
                         Left => { move = sel && !shift ? lo : (ctrl ? self.wordLeft(c) : utf8Prev(s, c)); },
                         Right => { move = sel && !shift ? hi : (ctrl ? self.wordRight(c) : utf8Next(s, c)); },
-                        Home => { move = 0; },
-                        End => { move = s.len(); },
+                        Home => { move = multi && !ctrl ? lineStart(s, c) : 0; },
+                        End => { move = multi && !ctrl ? lineEnd(s, c) : s.len(); },
+                        Up => if multi {
+                            move = ref self.areaMove(c, -1);
+                            vertical = true;
+                        },
+                        Down => if multi {
+                            move = ref self.areaMove(c, 1);
+                            vertical = true;
+                        },
+                        PageUp => if multi {
+                            move = ref self.areaMove(c, -max(self.areaPage, 1));
+                            vertical = true;
+                        },
+                        PageDown => if multi {
+                            move = ref self.areaMove(c, max(self.areaPage, 1));
+                            vertical = true;
+                        },
                         Backspace => {
                             if sel {
                                 ref self.replaceSelection("");
@@ -346,15 +437,47 @@ impl State {
                             }
                         },
                         A => {
-                            if ctrl {
+                            if short {
                                 self.edit.anchor = 0;
                                 self.edit.caret = s.len();
                             }
                         },
-                        Enter => { return 1; },
-                        KpEnter => { return 1; },
-                        Escape => { return 2; },
-                        Tab => {
+                        C => if short && sel { ref self.setClipboard(s.sub(lo, hi)); },
+                        X => {
+                            if short && sel {
+                                ref self.setClipboard(s.sub(lo, hi));
+                                ref self.replaceSelection("");
+                            }
+                        },
+                        V => {
+                            if short {
+                                let pasted = ref self.clipboardText();
+                                let ins = multi ? multiLine(pasted) : singleLine(pasted);
+                                if !ins.isEmpty() || sel { ref self.replaceSelection(ins); }
+                            }
+                        },
+                        Enter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        KpEnter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        Escape => {
+                            // what came after is not this field's
+                            ref self.dropEvents(k);
+                            return multi ? 1 : 2;
+                        },
+                        Tab => if multi {
+                            ref self.replaceSelection("\t");
+                        } else {
                             self.tabPending = true;
                             // the rest of the frame's input goes to the next field
                             ref self.dropEvents(k);
@@ -366,6 +489,8 @@ impl State {
                         self.edit.caret = move;
                         if !shift { self.edit.anchor = move; }
                     }
+                    if !vertical { self.edit.wantX = -1.0; }
+                    self.edit.moved = true;
                 },
             }
         }

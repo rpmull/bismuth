@@ -11,11 +11,15 @@
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
 # sampling, sorted passes, parallel translation and GPU timing; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
-# (tests/gui/events_windows.bi against its .out) and examples/window for
+# (tests/gui/events_windows.bi against its .out), the text, cursor and
+# clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
+# clipboard_windows.bi) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
-# back through Windows. Linux: examples/window on Vulkan under Xvfb (X11)
+# back through Windows. Linux: the text, cursor and clipboard tests
+# (tests/gui/text_x11.bi, cursor_x11.bi, clipboard_x11.bi) under Xvfb; examples/window
+# on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
 # libdecor; the Wayland window event test (tests/gui/events_wayland.bi) in
@@ -194,6 +198,39 @@ case "$(uname -s)" in
     else
       bad "tests/gui/events_windows.bi does not build"
     fi
+    if "$bic" build --no-lint -o "$out/text.exe" tests/gui/text_windows.bi; then
+      got=$("$out/text.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/text_windows.out)" ]; then
+        ok "tests/gui/text_windows.bi"
+      else
+        bad "tests/gui/text_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/text_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/text_windows.bi does not build"
+    fi
+    if "$bic" build --no-lint -o "$out/cursor.exe" tests/gui/cursor_windows.bi; then
+      got=$("$out/cursor.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/cursor_windows.out)" ]; then
+        ok "tests/gui/cursor_windows.bi"
+      else
+        bad "tests/gui/cursor_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/cursor_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/cursor_windows.bi does not build"
+    fi
+    if "$bic" build --no-lint -o "$out/clipboard.exe" tests/gui/clipboard_windows.bi; then
+      got=$("$out/clipboard.exe" | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/clipboard_windows.out)" ]; then
+        ok "tests/gui/clipboard_windows.bi"
+      else
+        bad "tests/gui/clipboard_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/clipboard_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/clipboard_windows.bi does not build"
+    fi
     "$bic" build --no-lint -o "$out/window.exe" examples/window/main.bi
     run=("$out/window.exe")
     run_app=("$out/window-app.exe")
@@ -265,6 +302,36 @@ case "$(uname -s)" in
     else
       echo "skip  examples/webview under Xvfb: needs xvfb-run and WebKitGTK 4.1 (libwebkit2gtk-4.1-0)"
     fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+      echo "skip  tests/gui/text_x11.bi: needs xvfb-run and libXtst"
+    elif ! "$bic" build --no-lint -o "$out/text" tests/gui/text_x11.bi; then
+      bad "tests/gui/text_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/text" >"$out/text.out" 2>&1 && cmp -s "$out/text.out" tests/gui/text_x11.out; then
+      ok "tests/gui/text_x11.bi under Xvfb"
+    else
+      bad "tests/gui/text_x11.bi under Xvfb"
+      diff tests/gui/text_x11.out "$out/text.out"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/cursor_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/cursor" tests/gui/cursor_x11.bi; then
+      bad "tests/gui/cursor_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/cursor" >"$out/cursor.out" 2>&1 && cmp -s "$out/cursor.out" tests/gui/cursor_x11.out; then
+      ok "tests/gui/cursor_x11.bi under Xvfb"
+    else
+      bad "tests/gui/cursor_x11.bi under Xvfb"
+      diff tests/gui/cursor_x11.out "$out/cursor.out"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/clipboard_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/clipboard" tests/gui/clipboard_x11.bi; then
+      bad "tests/gui/clipboard_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a "$out/clipboard" >"$out/clipboard.out" 2>&1 && cmp -s "$out/clipboard.out" tests/gui/clipboard_x11.out; then
+      ok "tests/gui/clipboard_x11.bi under Xvfb"
+    else
+      bad "tests/gui/clipboard_x11.bi under Xvfb"
+      diff tests/gui/clipboard_x11.out "$out/clipboard.out"
+    fi
     weston=tools/ci/with-weston.sh
     if [ $native = 0 ]; then
       echo "skip  Wayland runs: not an x86-64 host"
@@ -302,6 +369,27 @@ case "$(uname -s)" in
             cat "$out/log"
           fi
         done
+      fi
+      cb=tests/gui/clipboard_wayland
+      if ! command -v xvfb-run >/dev/null; then
+        echo "skip  $cb.bi: needs xvfb-run (for weston's X11 backend, which has a seat)"
+      elif ! "$bic" build --no-lint -o "$out/clipboard-wl" "$cb.bi"; then
+        bad "$cb.bi does not build"
+      else
+        rm -f "$out/clipboard-wl.out"
+        xvfb-run -a -s "-screen 0 1024x768x24" \
+          $weston --backend=x11 --renderer=pixman --shell=kiosk --width=640 --height=480 -- \
+          sh -c "'$out/clipboard-wl' >'$out/clipboard-wl.out'" >"$out/log" 2>&1
+        rc=$?
+        if [ $rc = 77 ] || grep -q 'did not start' "$out/log"; then
+          echo "skip  $cb.bi: weston's X11 backend does not start here"
+        elif [ $rc = 0 ] && cmp -s "$out/clipboard-wl.out" "$cb.out"; then
+          ok "$cb.bi"
+        else
+          bad "$cb.bi: exit $rc, output differs"
+          diff "$cb.out" "$out/clipboard-wl.out"
+          cat "$out/log"
+        fi
       fi
     fi
     ;;

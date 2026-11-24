@@ -414,7 +414,7 @@ print(s.describe());                              // spinner#1
 - **Generic bounds.** A struct name is a bound: `fn firstOf<T: Component>(...)` accepts `Component` and the structs extending it.
 - **Assignment through a reference** replaces the base part and keeps the object what it is: in `fn reset(ref Component c) { c = ... }` given a `Spinner`, the spinner's own fields are untouched.
 
-A family's virtual methods start in its first struct: a struct extending one that has none can't add any, and once the first has some, every level can add more. Generic and `packed` structs can't extend or be extended yet.
+A family's virtual methods start in its first struct: a struct extending one that has none can't add any, and once the first has some, every level can add more. A generic struct may extend a plain one (`struct Fire<T> : Hook`): each instance (`Fire<int>`, `Fire<str>`) is a struct of the family, overriding its virtual methods and testable with `is` and `as`, but it can't add virtual methods of its own. Generic structs can't be extended yet, and `packed` structs can't extend or be extended.
 
 ### Cost
 

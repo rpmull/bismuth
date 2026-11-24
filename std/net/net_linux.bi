@@ -18,6 +18,19 @@ const IPV6_V6ONLY = 26;
 const EAGAIN = 11;
 const EINTR = 4;
 const EINPROGRESS = 115;
+// what a connect can fail with (connectError)
+const ERR_PERM = 1;
+const ERR_ACCES = 13;
+const ERR_AFNOSUPPORT = 97;
+const ERR_ADDRINUSE = 98;
+const ERR_ADDRNOTAVAIL = 99;
+const ERR_NETDOWN = 100;
+const ERR_NETUNREACH = 101;
+const ERR_CONNRESET = 104;
+const ERR_TIMEDOUT = 110;
+const ERR_CONNREFUSED = 111;
+const ERR_HOSTDOWN = 112;
+const ERR_HOSTUNREACH = 113;
 const O_NONBLOCK = 2048;
 const SA_FAMILY_BYTE = false;
 

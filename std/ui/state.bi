@@ -5,7 +5,7 @@
 // InEvent is a key or typed text, kept in arrival order so that a text
 // field applies "type, backspace, type" as typed within one frame.
 enum InEvent {
-    Key(window.Key key, bool shift, bool ctrl),
+    Key(window.Key key, bool shift, bool ctrl, bool cmd),
     Text(str text),
 }
 
@@ -21,6 +21,7 @@ struct Win {
     DrawList list;
     bool overlay = false;        // beginOverlay's: above every window, no chrome
     bool input = true;           // whether it takes the mouse
+    WindowOptions opts = WindowOptions {};
 }
 
 // ScrollState is a scrolling region's offset and the height its content
@@ -70,6 +71,8 @@ struct EditState {
     int caret = 0;
     int anchor = 0;
     f32 scrollX = 0.0;
+    f32 wantX = -1.0;       // a text area's column for Up and Down, in pixels (-1: the caret's)
+    bool moved = false;     // the caret moved or the text changed this frame: scroll to it
 }
 
 // Interaction is what the mouse did to an item this frame.
@@ -97,7 +100,19 @@ struct State {
     f32 wheel = 0.0;
     bool shift = false;
     bool ctrl = false;
+    bool cmd = false;            // Super (Command on macOS) is down
     List<InEvent> events;
+
+    // the platform: the window bindWindow gave, whose clipboard text
+    // fields use, else a clipboard of the context's own
+    window.Window? win = null;
+    str clip = "";
+
+    // an input method's composition (Preedit events) for the field being
+    // edited, and where that field's caret was last drawn
+    str preedit = "";
+    int preeditCaret = 0;
+    Rect caretRect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
     // items
     List<u32> ids;
@@ -109,11 +124,17 @@ struct State {
     bool focusSeen = false;
     bool focusClaimed = false;
     bool tabPending = false;
+    bool focusNext = false;      // setKeyboardFocusHere: the next text field or area takes focus
+    u32 focusWant = 0;           // focusItem: the field with this id does
+    int focusWantFrame = 0;      // the frame either was asked in
+    int areaPage = 1;            // the focused text area's lines in view, for PageUp and PageDown
     EditState edit;
     Rect lastItem = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
     u32 lastId = 0;
     bool lastHovered = false;
     f32 nextWidth = 0.0;         // nextItemWidth's, for the next slider or text field
+    window.Cursor cursorWant = window.Cursor.Arrow;   // the pointer shape items ask for this frame
+    window.Cursor cursorShown = window.Cursor.Arrow;  // the last frame's, for cursor()
 
     // layers
     List<Win> windows;
@@ -125,6 +146,13 @@ struct State {
     Map<u32, bool> open;         // tree nodes and collapsing headers
     Map<u32, ScrollState> scrolls;
     List<Theme> themes;          // pushTheme's stack of the themes it replaced
+
+    // placement for the next beginWindow (setNextWindowPos, ...Size), and
+    // the tab bars being laid out (panels.bi)
+    Placement nextPos = Placement {};
+    Placement nextSize = Placement {};
+    List<TabBar> tabBars;
+    Map<u32, u32> tabsShown;     // a tab bar's id: its selected tab's id
 }
 
 const FNV_OFFSET = 2166136261;
@@ -149,6 +177,7 @@ priv fn newState(Font font, Theme theme, f32 scale) : State {
         events: List<InEvent>(), ids: List<u32>(), edit: EditState {},
         windows: List<Win>(), order: List<int>(), root: DrawList.new(), regions: List<Region>(),
         open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(), themes: List<Theme>(),
+        tabBars: List<TabBar>(), tabsShown: Map<u32, u32>(),
     }
 }
 
@@ -170,9 +199,11 @@ impl State {
             RightShift => { self.shift = true; },
             LeftControl => { self.ctrl = true; },
             RightControl => { self.ctrl = true; },
+            LeftSuper => { self.cmd = true; },
+            RightSuper => { self.cmd = true; },
             _ => {},
         }
-        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl));
+        ref self.events.push(InEvent.Key(k, self.shift, self.ctrl, self.cmd));
     }
 
     fn keyUp(ref self, window.Key k) {
@@ -181,11 +212,30 @@ impl State {
             RightShift => { self.shift = false; },
             LeftControl => { self.ctrl = false; },
             RightControl => { self.ctrl = false; },
+            LeftSuper => { self.cmd = false; },
+            RightSuper => { self.cmd = false; },
             _ => {},
         }
     }
 
     fn typeText(ref self, str t) { ref self.events.push(InEvent.Text(t)); }
+
+    fn setCursorWant(ref self, window.Cursor c) { self.cursorWant = c; }
+
+    fn bindWindow(ref self, window.Window w) { self.win = w; }
+
+    // setClipboard and clipboardText go through the bound window, if any.
+    fn setClipboard(ref self, str t) {
+        self.clip = t;
+        let w = self.win;
+        if w != null { w.setClipboard(t); }
+    }
+
+    fn clipboardText(ref self) : str {
+        let w = self.win;
+        if w != null { return w.clipboard() ?? ""; }
+        self.clip
+    }
 
     fn feed(ref self, window.Event e) {
         match e {
@@ -196,6 +246,10 @@ impl State {
             KeyDown(k, repeat) => ref self.keyDown(k),
             KeyUp(k) => ref self.keyUp(k),
             Text(t) => ref self.typeText(t),
+            Preedit(t, c) => {
+                self.preedit = t;
+                self.preeditCaret = c;
+            },
             Resize(w, h) => {
                 self.width = w;
                 self.height = h;
@@ -204,6 +258,7 @@ impl State {
                 if !f {
                     self.shift = false;
                     self.ctrl = false;
+                    self.cmd = false;
                 }
             },
             Close => {},
@@ -255,6 +310,7 @@ impl State {
             }
         }
         self.hot = 0;
+        self.cursorWant = window.Cursor.Arrow;
         self.activeSeen = false;
         self.focusSeen = false;
         self.focusClaimed = false;
@@ -275,9 +331,28 @@ impl State {
         }
         ref self.regions.pop();
         if self.ids.len() != 1 { panic("ui: endFrame with ids pushed: a pushId or treeNode was not popped"); }
+        if self.tabBars.len() != 0 { panic("ui: endFrame inside a tab bar: a beginTabBar was not ended"); }
         if self.active != 0 && !self.activeSeen { self.active = 0; }
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
+        // a focus request no field took in the frame after the one it came in lapses
+        if self.frame > self.focusWantFrame {
+            self.focusNext = false;
+            self.focusWant = 0;
+        }
+        self.cursorShown = self.cursorWant;
+        let w = self.win;
+        if w != null {
+            // what a bound window does for the GUI: text input (and its
+            // input method) while a field is edited, placed at the caret,
+            // and the pointer's shape
+            w.textInput(self.focus != 0);
+            if self.focus != 0 {
+                let r = self.caretRect;
+                w.setTextInputRect(int(r.x), int(r.y), max(int(r.w.ceil()), 1), int(r.h.ceil()));
+            }
+            w.setCursor(self.cursorShown);
+        }
         var d = DrawData.new(self.width, self.height);
         d.atlasWidth = self.face.atlas.width;
         d.atlasHeight = self.face.atlas.height;
@@ -301,6 +376,7 @@ impl State {
     fn unfocus(ref self) {
         self.focus = 0;
         self.edit = EditState {};
+        self.preedit = "";
     }
 
     // ---------------------------------------------------------------- drawing into the current layer
@@ -391,6 +467,11 @@ impl State {
     fn drawText(ref self, f32 x, f32 y, view str s, Rgba8 c) {
         let l = self.layer();
         if l < 0 { ref self.root.text(ref self.face, x, y, s, c); } else { ref self.windows[l].list.text(ref self.face, x, y, s, c); }
+    }
+
+    fn drawImage(ref self, int texture, Rect r, vec2 uv0, vec2 uv1, Rgba8 tint) {
+        let l = self.layer();
+        if l < 0 { ref self.root.image(texture, r, uv0, uv1, tint); } else { ref self.windows[l].list.image(texture, r, uv0, uv1, tint); }
     }
 
     fn pushClip(ref self, Rect r) {
@@ -547,6 +628,9 @@ impl State {
 
     fn titleH(view self) : f32 { self.lineH() + 2.0 * self.theme.padY }
 
+    // winTitleH is a window's title bar's height: 0 without one.
+    fn winTitleH(view self, view Win w) : f32 { w.opts.titleBar ? self.titleH() : 0.0 }
+
     // frontWindow is the window drawn on top of the others (overlays aside), or -1.
     fn frontWindow(view self) : int {
         var k = self.order.len() - 1;
@@ -558,7 +642,7 @@ impl State {
     }
 
     fn winHitRect(view self, view Win w) : Rect {
-        w.collapsed ? Rect.new(w.rect.x, w.rect.y, w.rect.w, self.titleH()) : w.rect
+        w.collapsed ? Rect.new(w.rect.x, w.rect.y, w.rect.w, self.winTitleH(w)) : w.rect
     }
 
     fn findWindow(view self, u32 id) : int {
@@ -577,10 +661,11 @@ impl State {
     // beginWindow starts a window. It returns false when the window is
     // collapsed (only its title bar shows): then skip its contents and
     // don't call endWindow.
-    fn beginWindow(ref self, view str title, Rect initial) : bool {
+    fn beginWindow(ref self, view str title, Rect initial, WindowOptions opts = WindowOptions {}) : bool {
         let id = self.id(title);
         var wi = self.findWindow(id);
-        if wi < 0 {
+        let fresh = wi < 0;
+        if fresh {
             ref self.windows.push(Win {
                 id: id, title: shown(title), rect: initial, collapsed: false, scroll: 0.0, contentH: 0.0,
                 lastFrame: 0, list: DrawList.new(),
@@ -589,13 +674,27 @@ impl State {
             ref self.order.push(wi);
         }
         if self.windows[wi].lastFrame == self.frame { panic("ui: window \"{title}\" begun twice in a frame"); }
+        // setNextWindowPos and setNextWindowSize, by their conditions
+        let appearing = fresh || self.windows[wi].lastFrame != self.frame - 1;
+        if self.nextPos.applies(fresh, appearing) {
+            self.windows[wi].rect.x = self.nextPos.v.x;
+            self.windows[wi].rect.y = self.nextPos.v.y;
+        }
+        if self.nextSize.applies(fresh, appearing) {
+            self.windows[wi].rect.w = self.nextSize.v.x;
+            self.windows[wi].rect.h = self.nextSize.v.y;
+        }
+        self.nextPos = Placement {};
+        self.nextSize = Placement {};
+        self.windows[wi].opts = opts;
+        if !opts.collapse { self.windows[wi].collapsed = false; }
         self.windows[wi].lastFrame = self.frame;
         let screen = Rect.new(0.0, 0.0, f32(self.width), f32(self.height));
         ref self.windows[wi].list.reset(screen);
         // a click anywhere on it brings it to the front
-        if self.pressed[0] && self.hoveredWin == id { ref self.bringToFront(wi); }
+        if self.pressed[0] && self.hoveredWin == id && opts.bringToFront { ref self.bringToFront(wi); }
         ref self.ids.push(id);
-        let th = self.titleH();
+        let th = opts.titleBar ? self.titleH() : 0.0;
         let t = self.theme;
         // a region for the title bar, so its items draw into this window
         ref self.regions.push(Region {
@@ -605,13 +704,15 @@ impl State {
         // title bar: the collapse arrow, then dragging moves the window
         var rect = self.windows[wi].rect;
         let arrow = Rect.new(rect.x, rect.y, th, th);
-        let ai = ref self.behave(self.id("#collapse"), arrow);
-        if ai.clicked { self.windows[wi].collapsed = !self.windows[wi].collapsed; }
+        if opts.titleBar && opts.collapse {
+            let ai = ref self.behave(self.id("#collapse"), arrow);
+            if ai.clicked { self.windows[wi].collapsed = !self.windows[wi].collapsed; }
+        }
         let bar = Rect.new(rect.x, rect.y, rect.w, th);
         let tid = self.id("#title");
-        let ti = ref self.behave(tid, bar);
+        let ti = opts.titleBar ? ref self.behave(tid, bar) : Interaction {};
         if ti.pressed { self.dragOffset = self.mouse - vec2(rect.x, rect.y); }
-        if ti.held {
+        if ti.held && opts.move {
             rect.x = (self.mouse.x - self.dragOffset.x).floor();
             rect.y = (self.mouse.y - self.dragOffset.y).floor();
             self.windows[wi].rect = rect;
@@ -624,12 +725,17 @@ impl State {
             ref self.shadow(box, t.windowShadow, t.windowShadowSize, t.windowShadowX, t.windowShadowY, wr, 0.0, t.windowBg.a < 255);
         }
         if !collapsed {
-            ref self.fillRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg, wr, Corners.bottom());
+            ref self.fillRect(Rect.new(rect.x, rect.y + th, rect.w, rect.h - th), t.windowBg, wr, opts.titleBar ? Corners.bottom() : Corners.all());
         }
-        ref self.fillRect(bar, front ? t.titleBgActive : t.titleBg, wr, collapsed ? Corners.all() : Corners.top());
+        if opts.titleBar {
+            ref self.fillRect(bar, front ? t.titleBgActive : t.titleBg, wr, collapsed ? Corners.all() : Corners.top());
+        }
         ref self.strokeRect(box, t.windowBorder, wr, t.border);
-        ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.titleText);
-        ref self.drawTextIn(bar, rect.x + t.padX + self.lineH(), rect.y + t.padY, self.windows[wi].title, t.titleText);
+        if opts.titleBar {
+            let ax = opts.collapse ? self.lineH() : 0.0;
+            if opts.collapse { ref self.drawArrow(rect.x + t.padX, rect.y + t.padY, !collapsed, t.titleText); }
+            ref self.drawTextIn(bar, rect.x + t.padX + ax, rect.y + t.padY, self.windows[wi].title, t.titleText);
+        }
         ref self.regions.pop();
         if collapsed {
             ref self.ids.pop();
@@ -658,7 +764,8 @@ impl State {
         let wi = reg.layer;
         let t = self.theme;
         let rect = self.windows[wi].rect;
-        let th = self.titleH();
+        let opts = self.windows[wi].opts;
+        let th = self.winTitleH(self.windows[wi]);
         let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
         // content height, from the top padding to the bottom padding
         let contentH = reg.maxY - reg.top + 2.0 * t.windowPad;
@@ -667,9 +774,10 @@ impl State {
         // back in the window's own region for the scrollbar and grip
         ref self.regions.push(Region { id: reg.id, layer: wi, clip: rect, left: 0.0, right: 0.0, top: 0.0, cursorY: 0.0 });
         // the resize grip at the bottom right, then the scrollbar above it
-        let g = (self.lineH() * 0.75).floor();
+        let g = opts.resize ? (self.lineH() * 0.75).floor() : 0.0;
         let grip = Rect.new(rect.right() - g, rect.bottom() - g, g, g);
-        let gi = ref self.behave(self.id("#resize"), grip);
+        let gi = opts.resize ? ref self.behave(self.id("#resize"), grip) : Interaction {};
+        if gi.hovered || gi.held { self.cursorWant = window.Cursor.ResizeNWSE; }
         let sc = ref self.scrollbar(self.id("#scroll"), area, contentH, self.windows[wi].scroll, self.hoveredWin == reg.id, g);
         self.windows[wi].scroll = sc;
         if gi.pressed { self.dragOffset = vec2(rect.right(), rect.bottom()) - self.mouse; }
@@ -682,7 +790,9 @@ impl State {
         let gc = gi.held ? t.resizeGripActive : (gi.hovered ? t.buttonHover : t.resizeGrip);
         // inside a rounded corner: its corner on the arc's middle
         let k = (t.windowRounding * 0.29).floor();
-        ref self.drawTriangle(vec2(grip.right() - k, grip.y - k), vec2(grip.right() - k, grip.bottom() - k), vec2(grip.x - k, grip.bottom() - k), gc);
+        if opts.resize {
+            ref self.drawTriangle(vec2(grip.right() - k, grip.y - k), vec2(grip.right() - k, grip.bottom() - k), vec2(grip.x - k, grip.bottom() - k), gc);
+        }
         ref self.regions.pop();
         ref self.ids.pop();
     }

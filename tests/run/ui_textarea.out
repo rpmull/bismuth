@@ -1,0 +1,18 @@
+editing the area: true
+typed: "fn main() {\n\tprint(1);\n}"
+up: caret (13, 13)
+up again: caret (1, 1)
+end of line 1: caret (11, 11)
+home: caret (0, 0)
+selected across lines: (13, 0)
+cut and pasted at the end: "print(1);\n}fn main() {\n\t"
+a CRLF paste: "print(1);\n}fn main() {\n\ta\nb\nc"
+20 lines later the caret is inside the area: true
+ctrl+Home: caret (0, 0), at the top: true
+clicked past the end of line 2: caret (22, 22), line 2 is "}fn main() {"
+Escape: editing false, lines kept 25
+setKeyboardFocusHere: the Name field true, selection (8, 0)
+typed over the selection: "new.txt"
+focusItem on the area: true, all selected true
+lapsed requests: editing false
+drawn: 70 triangles, pixels e81704b299c63c98

@@ -62,7 +62,38 @@ fn consumed(ref lower.Lower L, int e) : lower.Lval {
     ref L.memcpy(tmp, p, sz);
     ref L.memzero(p, sz);
     lstmt.noteMoved(ref L, p);
-    lower.lv(tmp, true, true)
+    let r = lower.lv(tmp, true, true);
+    let to = L.c.conv(e);
+    if to < 0 || to == t { return r; }
+    convert(ref L, r, t, to)
+}
+
+// wrapsByMove reports whether converting an owned from to `to` moves it
+// into the result rather than copying it: wrapping it in a nullable
+// (T to T?) or a result (T to T ! E, E to T ! E), or a chain of those
+// (T to T? ! E). A local's last use there moves into the wrapper (#570).
+fn wrapsByMove(view lower.Lower L, int from, int to) : bool {
+    if from < 0 || to < 0 || from == to { return false; }
+    if L.c.ty.kind[to] == types.T_NULLABLE {
+        let el = L.c.ty.elem[to];
+        return el == from || wrapsByMove(L, from, el);
+    }
+    if L.c.ty.isResult(to) {
+        let okT = L.c.ty.resultOk(to);
+        if okT == types.K_VOID { return false; }
+        return okT == from || L.c.ty.resultErr(to) == from || wrapsByMove(L, from, okT);
+    }
+    false
+}
+
+// wrapConv is e's conversion when it wraps e's value by a move
+// (wrapsByMove), -1 when e has no conversion and -2 for any other.
+fn wrapConv(view lower.Lower L, int e) : int {
+    let to = L.c.conv(e);
+    let from = L.c.tyOf(e);
+    if to < 0 || to == from { return -1; }
+    if wrapsByMove(L, from, to) { return to; }
+    -2
 }
 
 // plainCopy reports whether copying a t only copies memory, so a move
@@ -139,7 +170,7 @@ fn plainCopyOf(ref lower.Lower L, int t, ref List<int> path) : bool {
 // declaration and e), with a drop, not narrowed, bound, captured, sliced
 // or read by a defer. -1 otherwise.
 fn movable(ref lower.Lower L, int e) : int {
-    if L.c.tr.kind[e] != ast.N_NAME || L.c.conv(e) >= 0 { return -1; }
+    if L.c.tr.kind[e] != ast.N_NAME || wrapConv(L, e) == -2 { return -1; }
     let s = L.c.nSym[e];
     if s < 0 || L.c.syKind[s] != checker.S_VAR || L.c.syNarrowOf[s] >= 0 { return -1; }
     if L.c.syBinding[s] || L.c.syReduce[s] || L.c.syParElem[s] || L.c.syIsParam[s] { return -1; }
@@ -254,16 +285,28 @@ fn storeMoveLocalIf(ref lower.Lower L, int dst, int e, bool outer0) {
     let outer = outer0 && !deferPending(L);
     var inner = e;
     while L.c.tr.kind[inner] == ast.N_PAREN && L.c.conv(inner) < 0 { inner = L.c.tr.a[inner]; }
-    if L.c.tr.kind[inner] == ast.N_NAME && L.c.nSym[inner] >= 0 && L.c.syKind[L.c.nSym[inner]] == checker.S_VAR && L.c.conv(inner) < 0 && L.c.conv(e) < 0 {
+    // the local may be wrapped on the way (return v; from a T? or T ! E
+    // function): it moves into the wrapper all the same (#570)
+    let wrap = wrapConv(L, inner);
+    if L.c.tr.kind[inner] == ast.N_NAME && L.c.nSym[inner] >= 0 && L.c.syKind[L.c.nSym[inner]] == checker.S_VAR && wrap != -2 && (inner == e || L.c.conv(e) < 0) {
         let s = L.c.nSym[inner];
         let t = L.c.tyOf(inner);
         if ref L.isAgg(t) && ref L.c.needsDrop(t) && L.c.syNarrowOf[s] < 0 && !L.c.syBinding[s] && !L.c.syReduce[s] && (!L.c.syIsParam[s] || L.c.syMode[s] == ast.M_VALUE) {
             let p = L.fs.locals.get(s);
             if p >= 0 && (outer || L.fs.frames[L.fs.frames.len() - 1].aPtr.contains(p)) {
                 let sz = ref L.sizeOf(t);
-                ref L.memcpy(dst, p, sz);
+                if wrap < 0 {
+                    ref L.memcpy(dst, p, sz);
+                    ref L.memzero(p, sz);
+                    lstmt.noteMoved(ref L, p);
+                    return;
+                }
+                let tmp = ref L.allocaT(t);
+                ref L.memcpy(tmp, p, sz);
                 ref L.memzero(p, sz);
                 lstmt.noteMoved(ref L, p);
+                let out = convert(ref L, lower.lv(tmp, true, true), t, wrap);
+                moveInto(ref L, dst, out, wrap);
                 return;
             }
         }

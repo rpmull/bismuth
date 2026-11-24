@@ -2430,8 +2430,10 @@ impl Checker {
             ref self.errf(d, "{self.tr.s[d]} cannot extend {self.typeStr(bt)}");
             return;
         }
-        if self.typeParamCount(d) > 0 || self.ty.ll[bt] > 0 {
-            ref self.errf(d, "generic structs cannot extend or be extended yet ({self.tr.s[d]} : {self.typeStr(bt)})");
+        // a generic struct may extend a plain one (each instance is a
+        // struct of the family); a generic one cannot be extended
+        if self.ty.ll[bt] > 0 {
+            ref self.errf(d, "generic structs cannot be extended yet ({self.tr.s[d]} : {self.typeStr(bt)})");
             return;
         }
         if self.tr.f[d] & ast.ST_PACKED != 0 || self.ty.sPacked[bi] {

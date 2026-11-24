@@ -29,3 +29,22 @@ fn sysExePath() : str ! fs.IoError unsafe {
         if n <= cap { n = cap * 2; }
     }
 }
+
+@cname("proc_pid_rusage") extern c fn c_procPidRusage(i32 pid, i32 flavor, *u8 info) : i32;
+@cname("malloc_zone_statistics") extern c fn c_mallocZoneStatistics(*u8 zone, *u8 stats) : void;
+
+fn sysMemStats() : MemStats unsafe {
+    var st = MemStats { resident: -1, peakResident: -1, cHeapInUse: -1, cHeapMapped: -1 };
+    // rusage_info_v0: a 16-byte uuid, then u64s, ri_resident_size the
+    // seventh of them
+    var [12]u64 ri;
+    if c_procPidRusage(getpid(), 0, mem.cast<u8>(mem.addr(ri))) == 0 { st.resident = int(ri[8]); }
+    st.peakResident = maxRss();
+    // malloc_statistics_t: blocks_in_use (u32), size_in_use, max_size_in_use,
+    // size_allocated (size_t); a null zone sums every zone
+    var [4]u64 ms;
+    c_mallocZoneStatistics(mem.null<u8>(), mem.cast<u8>(mem.addr(ms)));
+    st.cHeapInUse = int(ms[1]);
+    st.cHeapMapped = int(ms[3]);
+    st
+}
