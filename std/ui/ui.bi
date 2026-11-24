@@ -72,6 +72,12 @@ impl Ui {
     // render draws a frame over img on the CPU (see cpu.bi).
     fn render(view self, view DrawData d, ref image.Image img) { renderFrame(d, self.s.face.atlas, ref img); }
 
+    // renderWith draws a frame with images (image, drawImage) over img on
+    // the CPU: textures maps their ids to images.
+    fn renderWith(view self, view DrawData d, view Map<int, image.Image> textures, ref image.Image img) {
+        renderFrameWith(d, self.s.face.atlas, textures, ref img);
+    }
+
     // ---------------------------------------------------------------- input
 
     // feed passes on a std.window event: mouse, keys, text, the size.
@@ -253,6 +259,24 @@ impl Ui {
     // id(label)) when it is next laid out, within a frame.
     fn focusItem(view self, u32 id) { ref self.s.focusItem(id); }
 
+    // image shows a w x h pixel picture: texture is an id of yours (1 or
+    // more) that the renderer maps to an image (Gpu.setTexture for a gfx
+    // texture or render target, renderWith's map on the CPU). uv0 and uv1
+    // are the texture coordinates at its top-left and bottom-right corners
+    // (0 to 1 across the image), tint multiplies its colors, and a border
+    // color that isn't transparent outlines it.
+    fn image(view self, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
+             Rgba8 tint = rgba(255, 255, 255, 255), Rgba8 border = rgba(0, 0, 0, 0)) {
+        ref self.s.image(texture, w, h, uv0, uv1, tint, border);
+    }
+
+    // imageButton is a button showing a picture (as image) instead of text;
+    // it reports whether it was clicked.
+    fn imageButton(view self, str label, int texture, f32 w, f32 h, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0),
+                   Rgba8 tint = rgba(255, 255, 255, 255)) : bool {
+        ref self.s.imageButton(label, texture, w, h, uv0, uv1, tint)
+    }
+
     // progressBar shows a fraction from 0 to 1, with a percentage or overlay.
     fn progressBar(view self, f32 fraction, str overlay = "") { ref self.s.progressBar(fraction, overlay); }
 
@@ -421,6 +445,12 @@ impl Ui {
     // solid middle, for a see-through box: only its blurred edge shows.
     fn shadow(view self, Rect r, Rgba8 c, f32 blur = 8.0, f32 dx = 0.0, f32 dy = 0.0, f32 rounding = 0.0, f32 spread = 0.0, bool hollow = false) {
         ref self.s.shadow(r, c, blur, dx, dy, rounding, spread, hollow);
+    }
+
+    // drawImage draws texture (see image) over r, with uvs uv0 at its
+    // top-left corner and uv1 at its bottom-right, tinted.
+    fn drawImage(view self, int texture, Rect r, vec2 uv0 = vec2(0.0, 0.0), vec2 uv1 = vec2(1.0, 1.0), Rgba8 tint = rgba(255, 255, 255, 255)) {
+        ref self.s.drawImage(texture, r, uv0, uv1, tint);
     }
 
     // drawText draws a line of text with its top-left corner at (x, y).

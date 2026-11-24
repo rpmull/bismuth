@@ -89,6 +89,31 @@ impl State {
         i.clicked
     }
 
+    // ---------------------------------------------------------------- images
+
+    // image places a w x h item showing texture (see drawImage), with a
+    // border when its color isn't transparent.
+    fn image(ref self, int texture, f32 w, f32 h, vec2 uv0, vec2 uv1, Rgba8 tint, Rgba8 border) {
+        let r = ref self.place(w, h);
+        if !self.visible(r) { return; }
+        ref self.drawImage(texture, r, uv0, uv1, tint);
+        if border.a > 0 { ref self.strokeRect(r, border, 0.0, self.theme.border); }
+    }
+
+    // imageButton is a button showing texture inside its frame.
+    fn imageButton(ref self, view str label, int texture, f32 w, f32 h, vec2 uv0, vec2 uv1, Rgba8 tint) : bool {
+        let id = self.id(label);
+        let t = self.theme;
+        let r = ref self.place(w + 2.0 * t.padY, h + 2.0 * t.padY);
+        let i = ref self.behave(id, r);
+        if self.visible(r) {
+            let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
+            ref self.drawFrame(r, bg, true);
+            ref self.drawImage(texture, Rect.new(r.x + t.padY, r.y + t.padY, w, h), uv0, uv1, tint);
+        }
+        i.clicked
+    }
+
     // ---------------------------------------------------------------- sliders
 
     // sliderFrame places a slider with its label to the right, and returns
