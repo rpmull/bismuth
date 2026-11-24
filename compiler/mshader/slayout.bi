@@ -21,11 +21,13 @@ fn assignBindings(view sir.Sh s, ref sir.Module m) {
         let k = m.pKind[i];
         let vt = s.vT[m.pVar[i]];
         if k == sir.P_UNIFORM {
-            setBinding(ref m, i, sir.BIND_UNIFORM, nUniform, s.tSize[vt], metalBuf, nUniform);
+            // the slot the builder gave it (@uniform(slot: n), or its place); registers stay in order
+            setBinding(ref m, i, sir.BIND_UNIFORM, m.pSlot[i], s.tSize[vt], metalBuf, nUniform);
             nUniform += 1;
             metalBuf += 1;
         } else if k == sir.P_TEXTURE {
-            setBinding(ref m, i, sir.BIND_TEXTURE, nTex, 0, nTex, hlslT);
+            // a texture's size is its variant (ShaderTextureKind)
+            setBinding(ref m, i, sir.BIND_TEXTURE, nTex, s.tN[vt], nTex, hlslT);
             nTex += 1;
             hlslT += 1;
         } else if k == sir.P_SAMPLER {

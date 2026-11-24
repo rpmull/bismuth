@@ -45,9 +45,13 @@ declaration and no reflection step:
 |---|---|
 | a struct (vertex stage) | a vertex buffer. Slots in parameter order, one attribute per field, locations numbered across the buffers in order. `@instance` makes it per-instance |
 | a struct (fragment stage) | the varyings: the vertex stage's result type. Its `@position` field reads the fragment's window position (`SV_Position`, `[[position]]`, `FragCoord`) |
-| `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
+| `@uniform T`, `@uniform(slot: n) T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning). Its slot, which `enc.setUniforms(slot, ...)` fills in every stage of the pipeline that has it, is its place among the stage's blocks, or `n` (0 to 15), so that a fragment stage's block can have a slot of its own beside the vertex stage's; two blocks of a stage can't share one |
 | `Texture2D` | a texture binding |
+| `DepthTexture2D` | a texture binding of a depth image, read through a comparison sampler (shadow maps) |
+| `TextureCube` | a texture binding of a cube image (`gfx.ImageKind.Cube`), sampled by direction |
+| `Texture2DArray` | a texture binding of an array image (`gfx.ImageKind.D2Array`), sampled by uv and layer |
 | `Sampler` | a sampler binding |
+| `SamplerCmp` | a comparison sampler binding (`gfx.SamplerDesc.compare`) |
 | `MutSlice<T>` / `Slice<T>` (or `view Slice<T>`) | a read-write / read-only storage buffer of T |
 | `@vertexIndex i32`, `@instanceIndex i32` | vertex stage system values |
 | `@frontFacing bool` | fragment stage |
@@ -59,7 +63,11 @@ interpolation; integer varyings are flat anyway).
 Vertex attribute fields are `f32`, `vec2`–`vec4`, `i32`, `u32`, `ivec2`–`ivec3`
 or `Rgba8` (four normalized bytes, read in shader code with `toVec4()`, as
 in Dear ImGui's 20-byte `ImDrawVert`). Varyings are the same types except
-`Rgba8`.
+`Rgba8`. A pipeline can store the attributes otherwise
+(`gfx.PipelineDesc.vertexLayout`, [graphics.md](graphics.md)): any
+`ShaderVertexFormat` of the field's kind, such as `Snorm16x2`, `Half4` or
+`Unorm1010102` for a float vector, or `Sint16x4` for an `ivec`, which the
+GPU converts as it reads them.
 
 ### Layouts come from the types
 
@@ -147,7 +155,8 @@ uniform block).
 or buffer index or a failed conversion panics on the CPU (with checks on)
 and is undefined on the GPU; float results differ in the last bits (and
 transcendental functions more, depending on the driver); `discard()`
-panics on the CPU.
+panics on the CPU; `ddx`, `ddy` and `fwidth` are 0 on the CPU, which has
+no neighbouring pixels.
 
 ### Built-ins
 
@@ -164,7 +173,39 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   (`Texture2D.new(w, h, slice)`), and `Sampler` (`filter: Nearest/Linear`,
   `wrap: Clamp/Repeat`, which the CPU implementation follows; on the GPU the
   renderer's sampler object decides).
+- `DepthTexture2D` (`size()`, `load(ivec2) : f32`, `sampleCompare(SamplerCmp,
+  vec2 uv, f32 ref) : f32`, `sampleCompareLevelZero`), built on the CPU from
+  depths (`DepthTexture2D.new(w, h, slice)`), and `SamplerCmp` (`compare`,
+  `filter`, for the CPU implementation): `sampleCompare` compares `ref` with
+  the texels around uv (`ref <= texel` for `LessEqual`) and blends the
+  results bilinearly, the hardware's 2x2 percentage-closer filter. Outside
+  fragment stages it samples level 0. SPIR-V: a `Depth` image and
+  `OpImageSampleDrefImplicitLod`/`ExplicitLod`; HLSL: `Texture2D<float>`,
+  `SamplerComparisonState`, `SampleCmp`/`SampleCmpLevelZero`; MSL:
+  `depth2d<float>` and `sample_compare`. A stage's textures of every kind
+  count together (`images[k]`), and so do its samplers (`samplers[k]`).
+- `TextureCube` (`size() : ivec2`, a face's; `sample(Sampler, vec3 dir)`,
+  `sampleLevel(Sampler, vec3 dir, f32)`), built on the CPU from six faces
+  of texels (`TextureCube.new(size, slice)`, +X, -X, +Y, -Y, +Z, -Z), which
+  the CPU implementation picks as the GPUs do. SPIR-V: a `Cube` image;
+  HLSL: `TextureCube<float4>`; MSL: `texturecube<float>`. There is no
+  `load`: no API fetches from a cube.
+- `Texture2DArray` (`size() : ivec3`, a layer's size and the layer count;
+  `load(ivec2, i32 layer)`, `sample(Sampler, vec2 uv, i32 layer)`,
+  `sampleLevel(Sampler, vec2, i32 layer, f32)`), built on the CPU from
+  layers of texels one after another (`Texture2DArray.new(w, h, layers,
+  slice)`). SPIR-V: an arrayed 2D image, the layer a float third
+  coordinate; HLSL: `Texture2DArray<float4>`; MSL: `texture2d_array<float>`.
+- A texture binding records its kind (`ShaderBinding.textureKind()`, in
+  `size`), and std.gfx panics when a draw binds an image of another kind
+  to it (a `D2` image to a `TextureCube`, say).
 - `Rgba8` and `toVec4()`; `discard()`.
+- `ddx(x)`, `ddy(x)` and `fwidth(x)` for `f32` and `vec2`–`vec4`:
+  screen-space derivatives (how much x changes to the next pixel right
+  and down, and the sum of their sizes), in fragment stages only (the
+  checker reports them elsewhere): `OpDPdx`/`OpDPdy`/`OpFwidth`, HLSL's
+  `ddx`/`ddy`/`fwidth` and MSL's `dfdx`/`dfdy`/`fwidth`. Coarse and fine
+  variants are not there yet.
 - `fract`, `mix`, `step`, `smoothstep`, `saturate`, `exp`, `exp2`, `ln`,
   `log2`, `inverseSqrt`, `trunc`, `atan`; and on `vec2`–`vec4`: `floor`,
   `ceil`, `round`, `fract`, `sqrt`, `clamp`, `saturate`, `step`, and
@@ -366,10 +407,10 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Texture arrays, cube maps, depth textures (`depth2d`, so far a depth
-  image is read through a `Texture2D`, its depth in `.r`) and comparison
-  samplers, storage textures, and atomics and workgroup memory for
-  compute.
+- Storage textures, and atomics and workgroup memory for compute. (A
+  depth image is read through a `Texture2D`, its depth in `.r`, or through
+  a `DepthTexture2D` with a comparison sampler; cube and array images
+  through `TextureCube` and `Texture2DArray`.)
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).

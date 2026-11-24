@@ -57,8 +57,43 @@ fn dxgiFormat(PixelFormat f) : u32 {
         Rgba16F => dxgi.FORMAT_R16G16B16A16_FLOAT,
         Rgba32F => dxgi.FORMAT_R32G32B32A32_FLOAT,
         Depth32F => dxgi.FORMAT_D32_FLOAT,
+        R16F => dxgi.FORMAT_R16_FLOAT,
+        Rg16F => dxgi.FORMAT_R16G16_FLOAT,
+        R32F => dxgi.FORMAT_R32_FLOAT,
+        Rg32F => dxgi.FORMAT_R32G32_FLOAT,
+        Rgba16 => dxgi.FORMAT_R16G16B16A16_UNORM,
+        Rgba8Srgb => dxgi.FORMAT_R8G8B8A8_UNORM_SRGB,
+        Bgra8Srgb => dxgi.FORMAT_B8G8R8A8_UNORM_SRGB,
+        Depth16 => dxgi.FORMAT_D16_UNORM,
+        Depth24Stencil8 => dxgi.FORMAT_D24_UNORM_S8_UINT,
+        R32U => dxgi.FORMAT_R32_UINT,
+        Bc1 => dxgi.FORMAT_BC1_UNORM,
+        Bc3 => dxgi.FORMAT_BC3_UNORM,
+        Bc5 => dxgi.FORMAT_BC5_UNORM,
+        Bc7 => dxgi.FORMAT_BC7_UNORM,
         _ => dxgi.FORMAT_UNKNOWN,
     })
+}
+
+// A sampled depth texture is made typeless, with a depth view (dxgiFormat)
+// and a shader resource view of its depth as a color format.
+fn dxgiDepthTypeless(PixelFormat f) : u32 {
+    u32(match f { Depth16 => dxgi.FORMAT_R16_TYPELESS, Depth24Stencil8 => dxgi.FORMAT_R24G8_TYPELESS, _ => dxgi.FORMAT_R32_TYPELESS })
+}
+
+fn dxgiDepthSrv(PixelFormat f) : u32 {
+    u32(match f { Depth16 => dxgi.FORMAT_R16_UNORM, Depth24Stencil8 => dxgi.FORMAT_R24_UNORM_X8_TYPELESS, _ => dxgi.FORMAT_R32_FLOAT })
+}
+
+// d3dFormatSupport is what D3D11_FORMAT_SUPPORT (and D3D12_FORMAT_SUPPORT1,
+// the same bits) must say for images of a format: TEXTURE2D and
+// SHADER_SAMPLE, then RENDER_TARGET or DEPTH_STENCIL for render targets.
+fn d3dFormatWant(PixelFormat f, bool target) : u32 {
+    if isDepth(f) { return 32 | 65536; }                         // TEXTURE2D, DEPTH_STENCIL (sampled through dxgiDepthSrv)
+    var u32 want = 32;                                           // TEXTURE2D
+    if !isInteger(f) { want = want | 256; }                      // SHADER_SAMPLE
+    if target { want = want | 16384; }                           // RENDER_TARGET
+    want
 }
 
 fn dxgiVertexFormat(ShaderVertexFormat f) : u32 {
@@ -76,6 +111,24 @@ fn dxgiVertexFormat(ShaderVertexFormat f) : u32 {
         Uint3 => dxgi.FORMAT_R32G32B32_UINT,
         Uint4 => dxgi.FORMAT_R32G32B32A32_UINT,
         Unorm8x4 => dxgi.FORMAT_R8G8B8A8_UNORM,
+        Unorm8x2 => dxgi.FORMAT_R8G8_UNORM,
+        Snorm8x2 => dxgi.FORMAT_R8G8_SNORM,
+        Snorm8x4 => dxgi.FORMAT_R8G8B8A8_SNORM,
+        Uint8x2 => dxgi.FORMAT_R8G8_UINT,
+        Uint8x4 => dxgi.FORMAT_R8G8B8A8_UINT,
+        Sint8x2 => dxgi.FORMAT_R8G8_SINT,
+        Sint8x4 => dxgi.FORMAT_R8G8B8A8_SINT,
+        Unorm16x2 => dxgi.FORMAT_R16G16_UNORM,
+        Unorm16x4 => dxgi.FORMAT_R16G16B16A16_UNORM,
+        Snorm16x2 => dxgi.FORMAT_R16G16_SNORM,
+        Snorm16x4 => dxgi.FORMAT_R16G16B16A16_SNORM,
+        Uint16x2 => dxgi.FORMAT_R16G16_UINT,
+        Uint16x4 => dxgi.FORMAT_R16G16B16A16_UINT,
+        Sint16x2 => dxgi.FORMAT_R16G16_SINT,
+        Sint16x4 => dxgi.FORMAT_R16G16B16A16_SINT,
+        Half2 => dxgi.FORMAT_R16G16_FLOAT,
+        Half4 => dxgi.FORMAT_R16G16B16A16_FLOAT,
+        Unorm1010102 => dxgi.FORMAT_R10G10B10A2_UNORM,
         None => dxgi.FORMAT_UNKNOWN,
     })
 }

@@ -217,6 +217,26 @@ fn displayName(view checker.Checker c, int fi) : str {
 
 // ---------------------------------------------------------------- types
 
+// uniformSlot is the slot a @uniform attribute a gives its block:
+// @uniform(slot: n), 0 to 15, or else auto (its place among the stage's
+// uniform blocks).
+fn uniformSlot(ref checker.Checker c, ref B b, int a, int auto) : int {
+    var slot = auto;
+    var j = 0;
+    while j < c.tr.count(a) {
+        let o = c.tr.kid(a, j);
+        j += 1;
+        let v = c.tr.a[o];
+        if c.tr.kind[o] == ast.N_FIELDINIT && c.tr.s[o] == "slot" && v >= 0 && c.tr.kind[v] == ast.N_INT {
+            slot = c.tr.a[v];
+            if slot < 0 || slot > 15 { errf(ref c, ref b, o, "@uniform(slot: {slot}): slots are 0 to 15"); }
+            continue;
+        }
+        errf(ref c, ref b, o, "@uniform takes slot: n, a uniform block's slot (setUniforms(n, ...))");
+    }
+    slot
+}
+
 // coreStruct returns the name of t's declaration when t is a struct of
 // the prelude, "" otherwise ("?" for a prelude struct with no name).
 fn coreStruct(view checker.Checker c, int t) : str {
@@ -233,7 +253,8 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D Sampler Rgba8";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp Rgba8";
+const RESOURCES = "Texture2D DepthTexture2D TextureCube Texture2DArray Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
     let k = c.ty.kind[t];
@@ -262,7 +283,11 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "ivec2" || cn == "ivec3" { return ref c.sh.vec(sir.INT, int(cn.byteAt(4)) - 48); }
         if cn == "mat4" { return sir.TMAT4; }
         if cn == "Texture2D" { return sir.TTEXTURE; }
+        if cn == "DepthTexture2D" { return sir.TDEPTHTEX; }
+        if cn == "TextureCube" { return sir.TTEXCUBE; }
+        if cn == "Texture2DArray" { return sir.TTEXARRAY; }
         if cn == "Sampler" { return sir.TSAMPLER; }
+        if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer, which only a shader stage's own parameters can be");
@@ -394,6 +419,9 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
     let main = ref c.sh.newFunc(c.tr.s[fd]);
     b.m.main = main;
     var varyings = false;
+    var nUniforms = 0;
+    var uniformSlots = List<int>();     // the slots taken so far, and by which parameter
+    var uniformPrms = List<int>();
     var i = 0;
     while i < c.tr.count(fd) {
         let prm = c.tr.kid(fd, i);
@@ -431,6 +459,16 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
             }
         } else if attrNamed(c, prm, "uniform") >= 0 {
             kind = sir.P_UNIFORM;
+            // its slot: @uniform(slot: n), else its place among the stage's uniform blocks
+            slot = uniformSlot(ref c, ref b, attrNamed(c, prm, "uniform"), nUniforms);
+            nUniforms += 1;
+            for k in 0..uniformSlots.len() {
+                if uniformSlots[k] == slot {
+                    errf(ref c, ref b, prm, "@uniform {pname}: slot {slot} is {c.tr.s[uniformPrms[k]]}'s too; give each uniform block its own slot (@uniform(slot: n))");
+                }
+            }
+            ref uniformSlots.push(slot);
+            ref uniformPrms.push(prm);
             if c.ty.kind[t] != types.T_STRUCT || ccall.sliceElem(c, t) >= 0 {
                 errf(ref c, ref b, prm, "@uniform {pname}: a uniform block is a struct, not {c.typeStr(t)}");
             } else if isCore(c, t, MATH) {
@@ -1237,7 +1275,7 @@ fn member(ref checker.Checker c, ref B b, int m) : int {
             errf(ref c, ref b, m, "read an Rgba8 with toVec4() in shader code");
             return bad0(ref c);
         }
-        if isCore(c, xt, "Texture2D Sampler") {
+        if isCore(c, xt, RESOURCES) {
             errf(ref c, ref b, m, "{c.typeStr(xt)} fields are CPU-side state; use its methods");
             return bad0(ref c);
         }
@@ -1365,7 +1403,7 @@ fn structLit(ref checker.Checker c, ref B b, int v) : int {
         errf(ref c, ref b, v, "build a mat4 with mat4.identity(), mat4.new(d) or an array literal of 16 floats");
         return bad0(ref c);
     }
-    if isCore(c, st, "Texture2D Sampler Rgba8") {
+    if isCore(c, st, "{RESOURCES} Rgba8") {
         errf(ref c, ref b, v, "{c.typeStr(st)} values come from the stage's parameters in shader code");
         return bad0(ref c);
     }
@@ -1808,6 +1846,42 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         errf(ref c, ref b, p, "Texture2D.{name} is not available in shader code");
         return bad0(ref c);
     }
+    if selfName == "TextureCube" || selfName == "Texture2DArray" {
+        let v4 = ref c.sh.vec(sir.FLOAT, 4);
+        let cube = selfName == "TextureCube";
+        if name == "sample" {
+            if b.m.stage != sir.FRAGMENT {
+                // implicit derivatives exist only in fragment stages
+                var a = List<int>();
+                for x in xs { ref a.push(x); }
+                ref a.push(floatConst(ref c, 0.0));
+                return bi(ref c, sir.B_SAMPLELEVEL, v4, a);
+            }
+            return bi(ref c, sir.B_SAMPLE, v4, xs);
+        }
+        if name == "sampleLevel" { return bi(ref c, sir.B_SAMPLELEVEL, v4, xs); }
+        if name == "load" && !cube { return bi(ref c, sir.B_LOAD, v4, xs); }
+        if name == "size" {
+            let iv = ref c.sh.vec(sir.INT, cube ? 2 : 3);
+            return bi(ref c, sir.B_TEXSIZE, iv, xs);
+        }
+        errf(ref c, ref b, p, "{selfName}.{name} is not available in shader code");
+        return bad0(ref c);
+    }
+    if selfName == "DepthTexture2D" {
+        if name == "sampleCompare" {
+            // implicit derivatives exist only in fragment stages
+            return bi(ref c, if b.m.stage == sir.FRAGMENT { sir.B_SAMPLECMP } else { sir.B_SAMPLECMPLZ }, sir.TFLOAT, xs);
+        }
+        if name == "sampleCompareLevelZero" { return bi(ref c, sir.B_SAMPLECMPLZ, sir.TFLOAT, xs); }
+        if name == "load" { return bi(ref c, sir.B_LOAD, sir.TFLOAT, xs); }
+        if name == "size" {
+            let i2 = ref c.sh.vec(sir.INT, 2);
+            return bi(ref c, sir.B_TEXSIZE, i2, xs);
+        }
+        errf(ref c, ref b, p, "DepthTexture2D.{name} is not available in shader code");
+        return bad0(ref c);
+    }
     if selfName == "" {
         if selfT >= 0 { return -1; }
         if name == "fract" { return bi(ref c, sir.B_FRACT, sir.TFLOAT, xs); }
@@ -1815,6 +1889,19 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         if name == "step" { return bi(ref c, sir.B_STEP, sir.TFLOAT, xs); }
         if name == "smoothstep" { return bi(ref c, sir.B_SMOOTHSTEP, sir.TFLOAT, xs); }
         if name == "inverseSqrt" { return bi(ref c, sir.B_INVERSESQRT, sir.TFLOAT, xs); }
+        if (name == "ddx" || name == "ddy" || name == "fwidth") && xs.len() == 1 {
+            let xt = ref c.sh.exprType(xs[0]);
+            if c.sh.scalarOf(xt) != sir.TFLOAT {
+                errf(ref c, ref b, p, "{name} takes f32 or vec2 to vec4");
+                return bad0(ref c);
+            }
+            if b.m.stage != sir.FRAGMENT {
+                errf(ref c, ref b, p, "{name}() is a screen-space derivative; it is only available in a fragment stage, not a {sir.stageName(b.m.stage)} stage");
+                return bad0(ref c);
+            }
+            let op = if name == "ddx" { sir.B_DDX } else if name == "ddy" { sir.B_DDY } else { sir.B_FWIDTH };
+            return bi(ref c, op, xt, xs);
+        }
         if name == "asin" || name == "acos" || name == "atan2" {
             let op = if name == "asin" { sir.B_ASIN } else if name == "acos" { sir.B_ACOS } else { sir.B_ATAN2 };
             let at = typ(ref c, ref b, c.fiRet[fi], p);

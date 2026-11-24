@@ -506,15 +506,15 @@ dev.commit();
 | `gfx.open(window, Options { backend, vsync, depth, debug })` | a device drawing into the window; `depth: true` gives the window's passes a `Depth32F` depth buffer, `debug: true` (or `BISMUTH_GFX_DEBUG=1`) the API's validation layer where installed |
 | `gfx.headless(Options)` | a device with no window: passes draw into render target images, `readImage` reads them back (tests, tools, benchmarks; it needs no desktop session) |
 | `dev.buffer(BufferDesc { usage: .Vertex/.Index, data, size, dynamic })` | immutable buffers take their data at creation; dynamic ones get `dev.update(buf, bytes)` once a frame, and grow when the data is larger |
-| `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`; `dev.updateImage(img, bytes)` replaces the pixels |
-| `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | |
+| `dev.image(ImageDesc { width, height, format, data, renderTarget })` | `Rgba8`, `Bgra8`, `R8`, `Rgba16F`, `Rgba32F` and `Depth32F`, and [more](#what-an-engine-renderer-needs-602-and-after); `dev.updateImage(img, bytes)` replaces the pixels |
+| `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | and per-axis wraps, `Border`, separate filters, anisotropy and LOD limits [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share; `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment`. Stages load from the DXBC or Metal library bic precompiled where it could ([shaders.md §3.1](shaders.md#31-precompiled-binaries)); `dev.sourceCompiles()` counts those compiled from source |
 | `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
-| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's |
+| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's. `blendState`, `writeMask` and `alphaToCoverage`: [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
-| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
+| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image), or into `depth` alone (a depth-only pass); `depthAction` [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.encoder()` | an encoder for the open pass; one per thread |
-| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor(rect)`, `setViewport(rect)`, `draw(first, count, instances)`, `drawIndexed(count, firstIndex, baseVertex, instances)` | recorded into the encoder's command stream |
+| `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor(rect)`, `setViewport(rect)`, `draw(first, count, instances, firstInstance)`, `drawIndexed(count, firstIndex, baseVertex, instances, firstInstance)` | recorded into the encoder's command stream |
 | `dev.commit()` | submits the frame and presents it |
 | `dev.readImage(img)` | a render target's pixels; waits for the GPU |
 | `dev.destroyBuffer` … `destroyBindings`, `dev.close()` | objects go once the frames in flight are done with them; `close` frees what is left |
@@ -551,8 +551,8 @@ Notes on the choices:
   (§5).
 - **Not yet:** storage textures, atomics and workgroup memory in compute
   stages (they wait on the shaders, [shaders.md §5](shaders.md#5-later)),
-  instanced vertex buffers with a step rate other than 1, indirect draws
-  and dispatches, comparison samplers for depth images, and a pipeline
+  instanced vertex buffers with a step rate other than 1, occlusion
+  queries, and a pipeline
   cache on disk for Vulkan and Direct3D 12 pipelines (Direct3D's compiled
   HLSL and Metal's pipelines are cached).
 
@@ -634,6 +634,69 @@ How each part works:
   macOS 11 and later): a pipeline is made from the archive when it is
   there, else made and added, and the archive is written at `close`. MSL
   with no precompiled library is still compiled at load.
+
+### What an engine renderer needs (#602 and after)
+
+Claymore's renderer, ported from bgfx to std.gfx, needs the state bgfx
+gives a draw. These calls add it; each keeps the earlier behaviour as its
+default. `tests/gpu/gfxengine.bi` checks them on a headless device.
+
+| Call | What it does |
+|---|---|
+| `PipelineDesc.blendState: BlendState { srcColor, dstColor, opColor, srcAlpha, dstAlpha, opAlpha }` | any blend equation, overriding the `blend` preset: `BlendFactor` (`Zero`, `One`, `SrcColor`, `OneMinusSrcColor`, `SrcAlpha`, `OneMinusSrcAlpha`, `DstColor`, `OneMinusDstColor`, `DstAlpha`, `OneMinusDstAlpha`, `SrcAlphaSaturated`, `Constant`, `OneMinusConstant`) and `BlendOp` (`Add`, `Subtract`, `ReverseSubtract`, `Min`, `Max`). `Blend.state()` is a preset's equation. `Blend.Alpha` writes alpha as `src + dst * (1 - a)`; bgfx's `BLEND_ALPHA` blends alpha by the source alpha too, which is `BlendState.alpha()` |
+| `PipelineDesc.writeMask` | the channels written: `gfx.WRITE_RED`, `WRITE_GREEN`, `WRITE_BLUE`, `WRITE_ALPHA`, `WRITE_RGB`, `WRITE_ALL` (the default); 0 writes no color |
+| `enc.setBlendConstant(color)` | what the `Constant` factors read, for the following draws; each pass starts with (0, 0, 0, 0). Sorted passes keep each draw's |
+| `PipelineDesc.alphaToCoverage` | with MSAA, the fragment's alpha decides how many samples it covers (alpha-tested foliage) |
+| `PassDesc { depth }` with no `color` | a depth-only pass (shadow maps): the depth image is the whole target, on every device; its pipelines have `colorFormat: .None`. A pass into the window with a depth image of its own is no longer possible (it never needed one: `Options.depth`) |
+| `PassDesc.depthAction` | what a pass does with depth first (`Clear`, `Load`, `DontCare`); unset, it follows `action`, so a pass can keep depth and clear color, or the reverse |
+| `PipelineDesc.depthBias`, `depthBiasSlope`, `depthBiasClamp` | depth bias for shadow casters: a constant in the depth format's smallest steps (an integer on Direct3D), a factor of the triangle's depth slope, and a clamp (0: none); off while both are 0 |
+| `SamplerDesc.compare`, `DepthTexture2D.sampleCompare(SamplerCmp, uv, ref)` | comparison samplers for shadow maps: a sampler made with a `compare` other than `Never` compares a reference depth with the texels and filters the results (percentage-closer filtering); shaders read the depth image as a `DepthTexture2D` through a `SamplerCmp` ([shaders.md](shaders.md#built-ins)). Vulkan's `compareEnable`, Direct3D's comparison filters, Metal's `compareFunction` |
+| `PassDesc.colors`, `PassDesc.clears`, `PipelineDesc.colorTargets: List<ColorTarget { format, blend, blendState, writeMask }>` | several color targets (up to 8, `MAX_COLOR_TARGETS`): a fragment stage returning a struct of `vec4`s writes them in field order, each target with its own clear color (missing ones use `clear`), format, blending and write mask. `color` and `colorFormat` stay the one-target spelling. Targets share a size and sample count; a pass with several resolves none yet. Vulkan dynamic rendering with several color attachments, `OMSetRenderTargets` with an array on Direct3D, Metal's `colorAttachments[i]` |
+| `PixelFormat` `R16F`, `Rg16F`, `R32F`, `Rg32F`, `Rgba16`, `Rgba8Srgb`, `Bgra8Srgb`, `Depth16`, `Depth24Stencil8`, `R32U`, `Bc1`, `Bc3`, `Bc5`, `Bc7`; `dev.supports(format, renderTarget)` | more formats, where the device has them: `supports` asks it (Vulkan's format features, Direct3D's `CheckFormatSupport`, Metal's `isDepth24Stencil8PixelFormatSupported` and `supportsBCTextureCompression`), and `image` refuses one it lacks. sRGB images decode when sampled and encode when drawn into. Compressed images are whole 4x4 blocks, sampled only, their data rows of blocks (`gfx.rowBytes`, `rowCount`, `imageBytes`); their mip levels and `R32U`'s are not generated. `R32U` is neither filtered nor blended, and fragment stages (whose results are `vec4`) don't draw into it. `Depth24Stencil8`'s stencil is not used yet; AMD's Vulkan drivers lack it, so ask `supports` and fall back to `Depth32F` |
+| `SamplerDesc { minFilter, magFilter, wrapU, wrapV, wrapW, border, maxAnisotropy, lodBias, minLod, maxLod }` | the rest of a sampler: filters and wraps apart (`filter` and `wrap` set them all), `Wrap.Border` with a `BorderColor` (transparent black, opaque black or white: what every API has), anisotropic filtering up to 16 (the device's limit), a LOD bias and the levels sampled. Metal has no LOD bias on a sampler, so `lodBias` does nothing there |
+| `ddx`, `ddy`, `fwidth` in fragment stages | screen-space derivatives ([shaders.md](shaders.md#built-ins)), for normal maps' tangent frames, specular antialiasing and grid lines |
+| `ImageDesc.kind: ImageKind` (`.D2`, `.Cube`, `.D2Array`), `ImageDesc.layers`, `TextureCube`, `Texture2DArray`, `PassDesc.layer` | cube maps (six square faces, +X, -X, +Y, -Y, +Z, -Z) and arrays of up to `MAX_LAYERS` (2048) 2D layers: their data is level 0 of each layer in turn, `updateImage` and `readImage` take and give every layer, and mip levels are made per layer. Shaders sample them as `TextureCube` (by direction) and `Texture2DArray` (by uv and layer) ([shaders.md](shaders.md#built-ins)); a draw that binds an image of another kind to one panics. A pass into a cube or array render target draws into its `PassDesc.layer` (a 2D target beside it, such as a shared depth image, draws into its only one). Layered images are not multisampled |
+| `dev.updateImageRegion(img, ImageRegion { x, y, width, height, level, layer }, data, stride)`, `dev.copyImage(src, from, dst, to)`, `dev.readImageRegion(img, region)` | a rectangle of one level and layer (a width or height of 0 reaches the edge): written from rows `stride` bytes apart (bgfx's pitch; 0: tight), copied on the GPU between images of one format (or levels and layers of one image), or read back. Updates and copies are recorded ahead of the next pass and leave lower mip levels alone (`generateMipmaps` remakes them); `readImageRegion` waits, as `readImage` does. Compressed images' regions are whole blocks |
+| `PipelineDesc.vertexLayout: VertexLayout { buffers, attrs }`, `VertexBufferLayout { stride, instance }`, `VertexAttr { location, buffer, offset, format }`, `VertexFormat` | vertex data laid out by another program (bgfx's `VertexLayout`, a model file) drawn as it is: each attribute the vertex stage reads (by location, its fields in order across its struct parameters) from any buffer slot and offset, in any format of its kind: `Float`…`Float4`, `Int`…, `Uint`…, `Unorm8x2`/`x4`, `Snorm8x2`/`x4`, `Uint8x2`/`x4`, `Sint8x2`/`x4`, the same in 16 bits, `Half2`, `Half4`, `Unorm1010102` (floats for `f32`/`vecN` fields, `Sint` for `i32`/`ivecN`, `Uint` for `u32`); a format with fewer components fills the rest with 0 and w with 1. Strides are multiples of 4; a stride of 0 gives every vertex the same element (bgfx's missing attributes). Unset, the stage's struct parameters are the layout, as before |
+| `enc.setUniformBytes(slot, bytes)`, `@uniform(slot: n)` | a uniform block from bytes whose size is known at run time (bgfx's uniform buffers), and a block's slot chosen in the shader, so that a vertex and a fragment stage's blocks are filled apart. A draw panics when a block was given so few bytes that the GPU would read past their room in the ring |
+| `draw(..., firstInstance)`, `drawIndexed(..., firstInstance)` | instances numbered from `firstInstance`: per-instance vertex buffers are read from that instance on (bgfx's instance data offsets). `@instanceIndex` counts from it on Vulkan and Metal; Direct3D's `SV_InstanceID` starts at 0 |
+| `enc.setVertexBuffer(slot, buffer, offset)`, `enc.setIndexBuffer(buffer, offset)` | vertex and index buffers at byte offsets for the following draws, in place of the bindings' (bgfx's per-draw `setVertexBuffer`/`setIndexBuffer` and transient buffers), with no `Bindings` per offset; `setBindings` puts the bindings' back. Sorted passes keep each draw's |
+| `BufferDesc.indirect`, `enc.drawIndirect(args, offset, count, stride)`, `enc.drawIndexedIndirect(...)`, `enc.dispatchIndirect(args, offset)`, `DrawArgs`, `DrawIndexedArgs`, `DispatchArgs` | draws and dispatches whose arguments are in a buffer (bgfx's indirect buffers), written by the CPU or by a compute pass before (GPU-driven culling, grass): the same layout on every API. A pass reads them when it draws, after the compute passes before it; `count` draws go one at a time (Vulkan's several-at-once needs a feature not every device has). Vulkan's `vkCmdDraw*Indirect` and `vkCmdDispatchIndirect` (the buffer gets `INDIRECT_BUFFER` usage, and barriers before passes cover `DRAW_INDIRECT`), Direct3D 12's `ExecuteIndirect` with a command signature per kind (the buffer in `INDIRECT_ARGUMENT`), Direct3D 11's `Draw*InstancedIndirect` and `DispatchIndirect` from a copy made for it (a structured buffer can't hold them there), Metal's indirect draw and dispatch calls |
+| `dev.readImageAsync(img, region)`, `dev.readBufferAsync(buf, offset, size)`, `dev.readbackReady(rb)`, `dev.takeReadback(rb)`, `dev.destroyReadback(rb)` | readback without a stall, as bgfx's `readTexture`: the copy is recorded into the frame and returns a `Readback` at once; once the frame is committed and the GPU has finished it (a frame or two later), `readbackReady` says so without waiting and `takeReadback` gives the bytes (waiting if they have not arrived) and lets it go |
+
+How the backends do it: Vulkan's color blend attachment state and
+multisample state, with the blend constants as dynamic state
+(`vkCmdSetBlendConstants`); Direct3D 11's blend state object (its blend
+factor passed to `OMSetBlendState`) and Direct3D 12's pipeline blend
+description with `OMSetBlendFactor`; Metal's color attachment descriptor
+(its write mask bits are the other way round) and
+`setBlendColorRed:green:blue:alpha:`. Direct3D refuses color factors for
+alpha, so there `SrcColor` in an alpha factor is `SrcAlpha`, which is
+what it reads on the other APIs. A depth-only pass has no color
+attachment (Vulkan dynamic rendering with no color, `OMSetRenderTargets`
+with none, a Metal pass descriptor with only its depth attachment), and
+depth bias is the rasterizer state's (Vulkan, Direct3D) or the encoder's
+`setDepthBias:slopeScale:clamp:` when a pipeline is set (Metal).
+Cube and array images are Vulkan images with array layers (cube ones
+`CUBE_COMPATIBLE`) sampled through a `CUBE` or `2D_ARRAY` view, with a 2D
+view of each layer for passes; Direct3D 11 and 12 texture arrays
+(`TEXTURECUBE` for cubes) with `TextureCube` and `Texture2DArray` shader
+resource views and a render target or depth view of each layer (Direct3D
+12 draws each layer's mip levels with `mipArrayFs`); and Metal `Cube` and
+`2DArray` textures, written and read a slice at a time, a pass setting its
+attachments' `slice`.
+Region updates are copies from the staging memory (`vkCmdCopyBufferToImage`,
+`CopyTextureRegion` from a placed footprint, a Metal blit from a staging
+buffer) or `UpdateSubresource` with a box on Direct3D 11; copies are
+`vkCmdCopyImage` (in the `GENERAL` layout within one image),
+`CopySubresourceRegion` and `CopyTextureRegion`, and a blit encoder's
+`copyFromTexture:...toTexture:`. A readback copies into host-visible
+memory (a Vulkan host buffer, a Direct3D 12 readback-heap buffer, a
+Direct3D 11 staging resource, a shared Metal buffer) and is ready when the
+submission that copies it has finished: Vulkan counts its submissions and
+asks the fences (`vkGetFenceStatus`), Direct3D 12 compares the fence's
+completed value, Direct3D 11 maps the staging resource with
+`MAP_FLAG_DO_NOT_WAIT`, and Metal reads the command buffer's `status`.
 
 
 ### Backends
