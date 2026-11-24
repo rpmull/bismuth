@@ -179,3 +179,31 @@ fn sysSetCurrentDir(view str path) : void ! fs.IoError unsafe {
     defer mem.free(w);
     if SetCurrentDirectoryW(w) == 0 { return winIoError(path); }
 }
+
+@link("kernel32") extern c fn GetCurrentProcess() : *u8;
+@link("kernel32") extern c fn K32GetProcessMemoryInfo(*u8 process, *u8 counters, u32 cb) : i32;
+@link("kernel32") extern c fn GetProcessHeap() : *u8;
+@link("kernel32") extern c fn HeapSummary(*u8 heap, u32 flags, *u8 summary) : i32;
+
+fn sysMemStats() : MemStats unsafe {
+    var st = MemStats { resident: -1, peakResident: -1, cHeapInUse: -1, cHeapMapped: -1 };
+    // PROCESS_MEMORY_COUNTERS: cb, PageFaultCount (u32 each), then
+    // PeakWorkingSetSize, WorkingSetSize, ... (SIZE_T)
+    var [10]u64 pmc;
+    let p = mem.cast<u8>(mem.addr(pmc));
+    mem.cast<u32>(p)[0] = 80;
+    if K32GetProcessMemoryInfo(GetCurrentProcess(), p, 80) != 0 {
+        st.peakResident = int(pmc[1]);
+        st.resident = int(pmc[2]);
+    }
+    // HEAP_SUMMARY: cb (u32, padded), cbAllocated, cbCommitted,
+    // cbReserved, cbMaxReserve (SIZE_T); UCRT's malloc is the process heap
+    var [5]u64 hs;
+    let h = mem.cast<u8>(mem.addr(hs));
+    mem.cast<u32>(h)[0] = 40;
+    if HeapSummary(GetProcessHeap(), 0, h) != 0 {
+        st.cHeapInUse = int(hs[1]);
+        st.cHeapMapped = int(hs[2]);
+    }
+    st
+}

@@ -9,6 +9,16 @@ extern c fn gethostname(*u8 buf, int n) : i32;
 @cname("getcwd") extern c fn c_getcwd(*u8 buf, u64 size) : *u8;
 @cname("chdir") extern c fn c_chdir(*u8 path) : i32;
 
+@cname("getrusage") extern c fn c_getrusage(i32 who, *u8 usage) : i32;
+
+// maxRss is getrusage(RUSAGE_SELF)'s ru_maxrss, after the two timevals;
+// kilobytes on Linux, bytes on macOS.
+fn maxRss() : int unsafe {
+    var [18]int ru;
+    if c_getrusage(0, mem.cast<u8>(mem.addr(ru))) != 0 { return -1; }
+    ru[4]
+}
+
 fn sysPid() : int { int(getpid()) }
 
 fn sysHostname() : str unsafe {
