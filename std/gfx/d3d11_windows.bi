@@ -1064,14 +1064,25 @@ fn d3dDropBindings(*DevState s, *BindingsObj o) {}
 fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d3d11State(s);
     if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 { return true; }
-    if s[0].resized {
-        s[0].resized = false;
+    if s[0].resized && s[0].width > 0 && s[0].height > 0 {
         d3dDropTarget(d);
         let dxgi.ResizeBuffersFn rs = com(d[0].swap, dxgi.IDXGISWAPCHAIN_RESIZEBUFFERS);
+        // a failed resize (or its target) is tried again next frame
         if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, 0) < 0 { return false; }
-        match d3dTarget(s, d) { Ok => {}, Err(e) => { return false; } }
+        match d3dTarget(s, d) {
+            Ok => {},
+            Err(e) => {
+                d3dDropTarget(d);
+                return false;
+            },
+        }
+        s[0].resized = false;
     }
-    !mem.isNull(d[0].rtv)
+    if mem.isNull(d[0].rtv) {
+        s[0].resized = true;
+        return false;
+    }
+    true
 }
 
 fn d3dEnd(*DevState s, *PassRec rec) unsafe {

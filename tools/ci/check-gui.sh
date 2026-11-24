@@ -15,7 +15,8 @@
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
 # (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
 # display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
-# scale_windows.bi, display_windows.bi, clipboard_windows.bi), the pointer
+# scale_windows.bi, display_windows.bi, titlebar_windows.bi,
+# clipboard_windows.bi), the pointer
 # lock test (tests/gui/pointer_windows.bi, in the desktop session), the UI Automation test (tests/gui/access_windows.ps1
 # driving access_windows.bi, in the desktop session) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
@@ -23,7 +24,7 @@
 # information) on Direct3D 11, with the version information and icon read
 # back through Windows. Linux: the text, cursor, scale, display, window
 # manager, pointer and clipboard tests (tests/gui/text_x11.bi,
-# cursor_x11.bi, scale_x11.bi, display_x11.bi, wm_x11.bi, pointer_x11.bi,
+# cursor_x11.bi, scale_x11.bi, display_x11.bi, titlebar_x11.bi, wm_x11.bi, pointer_x11.bi,
 # clipboard_x11.bi) under Xvfb, the
 # AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
 # the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
@@ -259,6 +260,17 @@ case "$(uname -s)" in
     else
       bad "tests/gui/display_windows.bi does not build"
     fi
+    if "$bic" build --no-lint -o "$out/titlebar.exe" tests/gui/titlebar_windows.bi; then
+      got=$("$out/titlebar.exe" 2>&1 | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/titlebar_windows.out)" ]; then
+        ok "tests/gui/titlebar_windows.bi"
+      else
+        bad "tests/gui/titlebar_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/titlebar_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/titlebar_windows.bi does not build"
+    fi
     if "$bic" build --no-lint -o "$out/clipboard.exe" tests/gui/clipboard_windows.bi; then
       got=$("$out/clipboard.exe" | tr -d '\r')
       if [ "$got" = "$(tr -d '\r' < tests/gui/clipboard_windows.out)" ]; then
@@ -449,6 +461,16 @@ case "$(uname -s)" in
     else
       bad "tests/gui/display_x11.bi under Xvfb"
       diff tests/gui/display_x11.out "$out/display.out"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/titlebar_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/titlebar" tests/gui/titlebar_x11.bi; then
+      bad "tests/gui/titlebar_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/titlebar" >"$out/titlebar.out" 2>&1 && cmp -s "$out/titlebar.out" tests/gui/titlebar_x11.out; then
+      ok "tests/gui/titlebar_x11.bi under Xvfb"
+    else
+      bad "tests/gui/titlebar_x11.bi under Xvfb"
+      diff tests/gui/titlebar_x11.out "$out/titlebar.out"
     fi
     if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libX11.so.6'; then
       echo "skip  tests/gui/wm_x11.bi: needs xvfb-run and libX11"

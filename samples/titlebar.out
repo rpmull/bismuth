@@ -1,0 +1,12 @@
+caption 0,0 640x32
+buttons 502 548 594, 46x32; menus 110..278
+  icon      Caption
+  caption   Caption
+  File      Client
+  minimize  Minimize
+  maximize  Maximize
+  close     Close
+  top edge  Top
+  body      Client
+close under the pointer is red: true
+clicked: Maximize

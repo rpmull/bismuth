@@ -54,6 +54,7 @@ struct X11 {
     XIbus ibus;             // the input method: ibus_linux.bi
     XDisp disp;             // state, fullscreen, monitors: display_x11_linux.bi
     XPtr ptr;               // pointer lock: pointer_x11_linux.bi
+    XBar bar;               // a client-drawn title bar: titlebar_x11_linux.bi
     bool focused;           // no FocusOut since the last FocusIn (true at first)
 }
 
@@ -85,6 +86,7 @@ fn x11Zero() : X11 unsafe {
         ibus: xibusZero(),
         disp: xdispZero(),
         ptr: xptrZero(),
+        bar: xbarZero(),
         focused: true,
     }
 }
@@ -161,6 +163,7 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
     xp[0].disp.placed = placed;
     x11Hints(s, o.width, o.height);
     x11SetTitle(s, o.title);
+    x11BarOpen(s, o);
     xp[0].mapWindow(conn, xp[0].win);
     // the root's property changes: RESOURCE_MANAGER's Xft.dpi (the scale)
     var u32 rootEvents = u32(XCB_EVENT_MASK_PROPERTY_CHANGE);
@@ -279,10 +282,16 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             else if detail == 5 { push(s, Event.Scroll(0.0, -1.0)); }
             else if detail == 6 { push(s, Event.Scroll(-1.0, 0.0)); }
             else if detail == 7 { push(s, Event.Scroll(1.0, 0.0)); }
+            else if detail == 1 && x11BarPress(s, e) {}      // the title bar's (titlebar_x11_linux.bi)
             else { push(s, Event.MouseDown(xButton(detail))); }
         },
-        5 => if detail < 4 || detail > 7 { push(s, Event.MouseUp(xButton(detail))); },
-        6 => x11Motion(s, i16At(e, 24), i16At(e, 26)),
+        5 => if detail < 4 || detail > 7 {
+            if detail != 1 || !x11BarRelease(s) { push(s, Event.MouseUp(xButton(detail))); }
+        },
+        6 => {
+            x11BarMotion(s, e);
+            x11Motion(s, i16At(e, 24), i16At(e, 26));
+        },
         9 => {
             pushFocus(s, true);
             s[0].sys.x.focused = true;

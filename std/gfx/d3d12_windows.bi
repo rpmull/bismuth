@@ -2092,13 +2092,25 @@ fn d12Begin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d12State(s);
     d12Frame(d);
     if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || d[0].acquired { return true; }
-    if s[0].resized {
-        s[0].resized = false;
+    if s[0].resized && s[0].width > 0 && s[0].height > 0 {
         d12Idle(d);
         d12DropTargets(d);
         let dxgi.ResizeBuffersFn rs = com(d[0].swap, dxgi.IDXGISWAPCHAIN_RESIZEBUFFERS);
+        // a failed resize (or its targets) is tried again next frame: the
+        // back buffers are gone, so nothing may draw to them until then
         if rs(d[0].swap, 0, u32.wrap(s[0].width), u32.wrap(s[0].height), 0, 0) < 0 { return false; }
-        match d12Targets(s, d) { Ok => {}, Err(e) => { return false; } }
+        match d12Targets(s, d) {
+            Ok => {},
+            Err(e) => {
+                d12DropTargets(d);
+                return false;
+            },
+        }
+        s[0].resized = false;
+    }
+    if mem.isNull(d[0].backBuffers[0]) {
+        s[0].resized = true;
+        return false;
     }
     let dxgi.GetCurrentBackBufferIndexFn idx = com(d[0].swap, dxgi.IDXGISWAPCHAIN3_GETCURRENTBACKBUFFERINDEX);
     d[0].backIndex = idx(d[0].swap);

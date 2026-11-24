@@ -34,6 +34,17 @@
 // list. w.setCursor(window.Cursor.IBeam)
 // changes the pointer's shape over the window. The clipboard holds text:
 // w.setClipboard(text), w.clipboard().
+//
+// A client-drawn title bar (Options.clientTitleBar): the program draws the
+// title bar, its caption and its window buttons in the top of the
+// drawable area, as editors and browsers do, and tells the window every
+// frame where they are with w.setTitleBar; the window answers the OS's
+// hit test from it (titlebar_*.bi), so the caption drags the window (with
+// snapping), a double click on it maximizes or restores, the edges resize,
+// and on Windows the maximize button is the one Snap Layouts opens from.
+// w.hasClientTitleBar() says whether the OS took it (Windows, X11 and
+// Wayland; macOS keeps its own title bar, and the program draws no window
+// buttons there).
 
 enum WindowError {
     NoDisplay(str why),
@@ -51,6 +62,59 @@ struct Options {
     int? y = null;
     bool center = false;             // centered on its monitor's work area (x and y win)
     Fullscreen fullscreen = .Off;    // opens fullscreen (w.setFullscreen)
+    // opens maximized; on Windows its restored size (where the maximize
+    // button goes back to) is fitted to the monitor's work area and put at
+    // its top-left corner, unless x, y or center say where
+    bool maximized = false;
+    // the program draws the title bar itself (see w.setTitleBar): no
+    // system caption on Windows (the resize border and the shadow stay),
+    // no window manager decorations on X11 (_MOTIF_WM_HINTS) and none
+    // asked of the compositor on Wayland; ignored on macOS
+    bool clientTitleBar = false;
+}
+
+// HitRect is a rectangle of the drawable area, in pixels like mouse
+// positions; an empty one (width or height 0) holds nothing.
+struct HitRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    fn contains(view self, int px, int py) : bool {
+        self.width > 0 && self.height > 0 && px >= self.x && py >= self.y && px < self.x + self.width && py < self.y + self.height
+    }
+}
+
+// TitleBar is where a client-drawn title bar's parts are this frame
+// (w.setTitleBar).
+struct TitleBar {
+    // the bar: a press there drags the window, a double click maximizes or
+    // restores it, a right click opens the window menu (Windows, Wayland)
+    HitRect caption = HitRect {};
+    // the program's window buttons (empty: none). The program draws them
+    // and acts on their clicks (w.minimize(), w.maximize() or w.restore(),
+    // w.requestClose()); on Windows the hit test names them to the OS
+    // (HTMINBUTTON, HTMAXBUTTON, HTCLOSE), which shows Snap Layouts over
+    // the maximize button, and their mouse messages still come to the
+    // program as MouseMove, MouseDown and MouseUp
+    HitRect minimize = HitRect {};
+    HitRect maximize = HitRect {};
+    HitRect close = HitRect {};
+    // parts of the caption that are the program's controls (menus, tabs,
+    // anything over the bar): clicks there reach the program
+    List<HitRect> exclude = List<HitRect>();
+}
+
+// TitleBarHit is what a point of a window with a client-drawn title bar
+// is to the OS (w.titleBarHit, hitTitleBar).
+enum TitleBarHit {
+    Client,         // the program's: its own events
+    Caption,        // drags the window
+    Minimize,
+    Maximize,
+    Close,
+    Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight,    // resize edges
 }
 
 // WindowState is what the window manager shows the window as (w.state(),
@@ -198,6 +262,8 @@ struct State {
     bool pointerLock;  // w.setPointerLock's
     Fullscreen fullscreen; // w.setFullscreen's
     AccessState access; // w.setAccessTree's tree and the OS adapter: access.bi
+    bool clientBar;    // Options.clientTitleBar, where the OS took it
+    TitleBar titleBar; // w.setTitleBar's
     Sys sys;
 }
 
@@ -225,11 +291,15 @@ fn open(Options o = Options {}) : Window ! WindowError unsafe {
         pointerLock: false,
         fullscreen: Fullscreen.Off,
         access: accessZero(),
+        clientBar: false,
+        titleBar: TitleBar {},
         sys: sysZero(),
     });
     match sysOpen(p, o) {
         Ok => {
             let w = Window { p: p };
+            // Windows opens maximized itself (SW_SHOWMAXIMIZED); the others ask
+            if o.maximized && p[0].state != WindowState.Maximized { sysMaximize(p); }
             match o.fullscreen {
                 Off => {},
                 _ => { w.setFullscreen(o.fullscreen); },
@@ -386,6 +456,33 @@ impl Window {
 
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
 
+    // hasClientTitleBar is whether the program draws the title bar: it
+    // asked (Options.clientTitleBar) and the OS took it. When false the
+    // window has the system's title bar and the program draws no window
+    // buttons of its own.
+    fn hasClientTitleBar(view self) : bool unsafe { self.p[0].clientBar }
+
+    // setTitleBar says where the client-drawn title bar's caption, window
+    // buttons and controls are, for the OS's hit test until the next call:
+    // call it every frame the bar is laid out (cheap). Without a client
+    // title bar it is kept but changes nothing.
+    fn setTitleBar(view self, TitleBar bar) unsafe { self.p[0].titleBar = bar; }
+
+    // titleBarHit is what the point (x, y) of the drawable area is to the
+    // OS by the last setTitleBar: the caption, a window button, a resize
+    // edge, or the program's (Client, always without a client title bar).
+    fn titleBarHit(view self, f32 x, f32 y) : TitleBarHit unsafe {
+        if !self.p[0].clientBar { return TitleBarHit.Client; }
+        sysTitleBarHit(self.p, int(x.floor()), int(y.floor()))
+    }
+
+    // requestClose asks the window to close as its close button, Alt+F4 or
+    // the taskbar would: a Close event follows, for the program to answer
+    // (it may ask to save first). For a client-drawn close button.
+    fn requestClose(view self) unsafe {
+        if !self.p[0].closed { push(self.p, Event.Close); }
+    }
+
     fn native(view self) : Native unsafe { sysNative(self.p) }
 
     // textInput turns Text and Preedit events on or off (off at first, so
@@ -449,6 +546,54 @@ impl Window {
 }
 
 // ---------------------------------------------------------------- shared helpers for the OS halves
+
+// hitTitleBar is the hit test of a client-drawn title bar at (x, y) in a
+// width x height drawable area: a resize band `band` pixels deep along the
+// top edge (and the other three when allSides: X11 and Wayland, where the
+// window has no system frame; Windows keeps its own on those), whose
+// corners take `corner` pixels, then the window buttons, the excluded
+// controls (Client), the caption, and Client elsewhere. band is 0 for a
+// maximized, fullscreen or fixed-size window.
+fn hitTitleBar(view TitleBar bar, int x, int y, int width, int height, int band, int corner, bool allSides) : TitleBarHit {
+    if x < 0 || y < 0 || x >= width || y >= height { return TitleBarHit.Client; }
+    if band > 0 {
+        let c = max(corner, band);
+        let left = x < c;
+        let right = x >= width - c;
+        if y < band {
+            if left { return TitleBarHit.TopLeft; }
+            if right { return TitleBarHit.TopRight; }
+            return TitleBarHit.Top;
+        }
+        if allSides {
+            let top = y < c;
+            let bottom = y >= height - c;
+            if y >= height - band {
+                if left { return TitleBarHit.BottomLeft; }
+                if right { return TitleBarHit.BottomRight; }
+                return TitleBarHit.Bottom;
+            }
+            if x < band {
+                if top { return TitleBarHit.TopLeft; }
+                if bottom { return TitleBarHit.BottomLeft; }
+                return TitleBarHit.Left;
+            }
+            if x >= width - band {
+                if top { return TitleBarHit.TopRight; }
+                if bottom { return TitleBarHit.BottomRight; }
+                return TitleBarHit.Right;
+            }
+        }
+    }
+    if bar.close.contains(x, y) { return TitleBarHit.Close; }
+    if bar.maximize.contains(x, y) { return TitleBarHit.Maximize; }
+    if bar.minimize.contains(x, y) { return TitleBarHit.Minimize; }
+    for r in bar.exclude {
+        if r.contains(x, y) { return TitleBarHit.Client; }
+    }
+    if bar.caption.contains(x, y) { return TitleBarHit.Caption; }
+    TitleBarHit.Client
+}
 
 fn push(*State s, Event e) unsafe { ref s[0].queue.push(e); }
 

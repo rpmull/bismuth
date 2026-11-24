@@ -227,6 +227,11 @@ fn sysSetTitle(*State s, str title) unsafe {
     objc.poolPop(pool);
 }
 
+// sysTitleBarHit: macOS keeps its own title bar (Options.clientTitleBar is
+// not taken: w.hasClientTitleBar() is false), so every point is the
+// program's
+fn sysTitleBarHit(*State s, int x, int y) : TitleBarHit { TitleBarHit.Client }
+
 fn sysNative(*State s) : Native unsafe {
     Native { kind: NATIVE_COCOA, display: s[0].sys.win, window: s[0].sys.content }
 }

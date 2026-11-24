@@ -1,0 +1,15 @@
+windows, normal:
+  top band Top, corners TopLeft TopRight
+  caption Caption, menus Client, icon Caption
+  buttons Minimize Maximize Close
+  close under the band Top
+  body Client, left edge Client, bottom Client
+windows, maximized (no band):
+  top Caption, close Close
+x11 and wayland, every side:
+  left Left, right Right, bottom Bottom
+  corners BottomLeft BottomRight TopLeft
+  caption Caption
+outside: Client Client Client
+no bar set: Client
+empty rect holds nothing: false, edges true false

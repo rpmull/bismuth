@@ -135,6 +135,13 @@ fn sysWarpPointer(*State s, f32 x, f32 y) : bool unsafe {
     x11WarpPointer(s, x, y)
 }
 
+// sysTitleBarHit: a client-drawn title bar's hit test, with resize bands
+// on every edge (the window has no frame of its own)
+fn sysTitleBarHit(*State s, int x, int y) : TitleBarHit unsafe {
+    if s[0].sys.wayland { return sysTitleBarHitWl(s, x, y); }
+    sysTitleBarHitX11(s, x, y)
+}
+
 fn sysNative(*State s) : Native unsafe {
     if s[0].sys.wayland { return wlNative(s); }
     x11Native(s)

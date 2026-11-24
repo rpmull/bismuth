@@ -110,6 +110,8 @@ w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
 w.setAccessTree(tree);                             // what screen readers read; requests come back as Access events
+window.open({ title: "editor", width: 1600, height: 900, maximized: true, clientTitleBar: true })?;
+w.setTitleBar(bar); w.hasClientTitleBar(); w.titleBarHit(x, y); w.requestClose();   // a client-drawn title bar
 ```
 
 **Accessibility** (AccessKit-style, `access.bi`): the program describes
@@ -226,7 +228,73 @@ drawable area; `Options` takes `x`, `y`, `center` and `fullscreen` too.
 `tests/gui/display_x11.bi` (Xvfb, no window manager), `wm_x11.bi` (Xvfb
 with a small EWMH window manager in the test), `display_wayland.bi`
 (headless weston, with and without libdecor) and `display_windows.bi`
-check it.
+check it. `Options.maximized` opens the window maximized (on Windows with
+its restored size fitted to the monitor's work area and put at its
+corner, unless `x`, `y` or `center` place it).
+
+**Client-drawn title bar** (`titlebar_*.bi`). With
+`Options.clientTitleBar` the program draws the title bar itself in the
+top of the drawable area (its icon, menus, title and window buttons, as
+editors and browsers do) and says every frame where its parts are:
+
+```bismuth
+let w = window.open({ title: "editor", width: 1600, height: 900, clientTitleBar: true, maximized: true })?;
+// each frame, after laying the bar out (rectangles in pixels, like mouse positions)
+w.setTitleBar(window.TitleBar {
+    caption: window.HitRect { x: 0, y: 0, width: w.width(), height: 32 },   // drags the window
+    minimize: minRect, maximize: maxRect, close: closeRect,                 // the program's buttons
+    exclude: [menusRect],                                                   // controls on the bar
+});
+if w.hasClientTitleBar() { /* draw the window buttons; a click: w.minimize(), w.maximize() or w.restore(), w.requestClose() */ }
+w.titleBarHit(x, y);    // TitleBarHit: Client, Caption, Minimize, Maximize, Close, Top, Left, ..., BottomRight
+```
+
+The window answers the OS's hit test from the last `TitleBar`
+(`window.hitTitleBar`, a plain function a test can call): a resize band
+along the edges the window has no frame on, the buttons, the excluded
+controls (the program's), the caption, the program's elsewhere. Presses
+on the caption and the edges are the OS's (moving, snapping, resizing)
+and are not reported as `MouseDown`; the buttons and controls are the
+program's ordinary clicks, and the program acts on them (`requestClose()`
+reports `Close` as the system's close would, so one path asks to save).
+`hasClientTitleBar()` says whether the OS took it; when false the window
+has the system's title bar and the program draws no window buttons.
+
+- Win32: `WM_NCCALCSIZE` gives the caption back to the client area and
+  keeps the system frame on the left, right and bottom (the resize
+  border, the drop shadow and Snap; a one-pixel edge on Windows 10 and
+  11); a maximized window's top is inset by the frame it hangs off the
+  monitor, less a sliver for an auto-hide taskbar. `WM_NCHITTEST` asks
+  the frame first, then answers `HTTOP`/`HTTOPLEFT`/`HTTOPRIGHT` in a
+  band half the frame deep along the top edge, `HTMINBUTTON`,
+  `HTMAXBUTTON` (where Windows 11 opens Snap Layouts) and `HTCLOSE` for
+  the buttons, `HTCLIENT` for the controls and `HTCAPTION` for the bar,
+  so dragging, Aero Snap, the double click and the window menu are the
+  system's. The buttons' non-client mouse messages come to the program as
+  `MouseMove`, `MouseDown` and `MouseUp` at client positions (with
+  `WM_NCMOUSELEAVE` tracked), and their presses are not passed to
+  `DefWindowProc`, which would draw the classic caption buttons; the
+  frame is not extended into the client area (`DwmExtendFrameIntoClientArea`
+  is not needed: the kept frame draws the shadow), and `WM_NCACTIVATE`
+  repaints no caption.
+- X11: `_MOTIF_WM_HINTS` asks the window manager for no decorations. A
+  caption press that moves more than a few pixels lets go of its grab and
+  sends `_NET_WM_MOVERESIZE` (move); two caption presses within 400 ms
+  maximize or restore; a band 6 logical pixels deep along each edge sends
+  `_NET_WM_MOVERESIZE` with the edge. Without a window manager the bar
+  cannot move the window; the double click still works.
+- Wayland: no libdecor frame and no server-side decoration mode are
+  asked for. The caption is `xdg_toplevel.move` once a press moves (with
+  the press's serial), two presses within 400 ms maximize or restore, a
+  right click is `show_window_menu`, and the edge bands are
+  `xdg_toplevel.resize`.
+- Cocoa: not taken (`hasClientTitleBar()` is false): the window keeps its
+  own title bar and traffic-light buttons.
+
+`tests/run/window_titlebar.bi` checks the hit test, `tests/gui/titlebar_windows.bi`
+the Win32 half through `WM_NCHITTEST` and `tests/gui/titlebar_x11.bi`
+the X11 one under Xvfb; `samples/titlebar.bi` draws such a bar with
+std.ui (`--window` opens it as a real window's title bar).
 
 **Pointer lock and warping.** `w.setPointerLock(true)` hides the pointer
 and holds it in the window for mouse look: `MouseMove` stops and
