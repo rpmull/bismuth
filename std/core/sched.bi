@@ -578,8 +578,11 @@ fn findWork(*Worker w) : *Fiber unsafe {
     loop {
         // more workers running than cores (one came back from blocking):
         // this one goes idle, once its own queue is empty (nothing else
-        // would run what waits there before a stealer came by)
-        if w[0].spinning == 0 && activeWorkers() > s[0].target && rqLen(w) == 0 && core.atomicLoad(mem.addr(w[0].runnext)) == 0 {
+        // would run what waits there before a stealer came by) and nothing
+        // waits on the global queue: idleWait returns at once while it
+        // does, so with every worker surplus none would take it, poll or
+        // sleep, and the program stopped whole (#623)
+        if w[0].spinning == 0 && activeWorkers() > s[0].target && rqLen(w) == 0 && core.atomicLoad(mem.addr(w[0].runnext)) == 0 && core.atomicLoad(mem.addr(s[0].gLen)) == 0 {
             if heapTrim(w[0].idleSince) { continue; }
             if idleWait(w, false) { return mem.null<Fiber>(); }
             continue;
