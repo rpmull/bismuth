@@ -499,9 +499,10 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     var bind = u32(depth ? d3d11.BIND_DEPTH_STENCIL : d3d11.BIND_SHADER_RESOURCE);
     if depth && !ms { bind = bind | u32(d3d11.BIND_SHADER_RESOURCE); }      // sampled depth
     if ms && !depth { bind = 0; }
-    if (target || mips > 1) && !depth { bind = bind | u32(d3d11.BIND_RENDER_TARGET); }
+    let genMips = mips > 1 && canGenerateMips(f);
+    if (target || genMips) && !depth { bind = bind | u32(d3d11.BIND_RENDER_TARGET); }
     var format = dxgiFormat(f);
-    if depth && !ms { format = u32(dxgi.FORMAT_R32_TYPELESS); }
+    if depth && !ms { format = dxgiDepthTypeless(f); }
     if ms {
         var u32 levels = 0;
         let d3d11.CheckMultisampleQualityLevelsFn cm = com(d[0].device, d3d11.ID3D11DEVICE_CHECKMULTISAMPLEQUALITYLEVELS);
@@ -512,9 +513,9 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     var desc = d3d11.Texture2DDesc {
         width: u32.wrap(w), height: u32.wrap(h), mipLevels: u32.wrap(mips), arraySize: 1, format: format,
         sampleDesc: dxgi.SampleDesc { count: u32.wrap(samples), quality: 0 },
-        usage: u32(d3d11.USAGE_DEFAULT), bindFlags: bind, cpuAccessFlags: 0, miscFlags: u32(mips > 1 ? d3d11.RESOURCE_MISC_GENERATE_MIPS : 0),
+        usage: u32(d3d11.USAGE_DEFAULT), bindFlags: bind, cpuAccessFlags: 0, miscFlags: u32(genMips ? d3d11.RESOURCE_MISC_GENERATE_MIPS : 0),
     };
-    var init = d3d11.SubresourceData { sysMem: data.data(), sysMemPitch: u32.wrap(w * formatSize(f)), sysMemSlicePitch: 0 };
+    var init = d3d11.SubresourceData { sysMem: data.data(), sysMemPitch: u32.wrap(rowBytes(f, w)), sysMemSlicePitch: 0 };
     var tex = mem.null<u8>();
     let d3d11.CreateTexture2DFn ct = com(d[0].device, d3d11.ID3D11DEVICE_CREATETEXTURE2D);
     let withData = data.len() > 0 && mips == 1;
@@ -522,16 +523,16 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
     if data.len() > 0 && mips > 1 {
         let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
-        up(d[0].ctx, tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(w * formatSize(f)), 0);
+        up(d[0].ctx, tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(rowBytes(f, w)), 0);
     }
     var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>() };
     if depth {
-        var dd = d3d11.DepthStencilViewDesc.texture2D(dxgi.FORMAT_D32_FLOAT, 0, ms);
+        var dd = d3d11.DepthStencilViewDesc.texture2D(int(dxgiFormat(f)), 0, ms);
         let d3d11.CreateDepthStencilViewFn cv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEDEPTHSTENCILVIEW);
         let r2 = cv(d[0].device, tex, mem.addr(dd), mem.addr(img.dsv));
         if r2 < 0 { release(tex); return GfxError.Failed("CreateDepthStencilView failed ({hr(r2)})"); }
         if !ms {
-            var sd = d3d11.ShaderResourceViewDesc.texture2D(dxgi.FORMAT_R32_FLOAT, 0, 1);
+            var sd = d3d11.ShaderResourceViewDesc.texture2D(int(dxgiDepthSrv(f)), 0, 1);
             let d3d11.CreateShaderResourceViewFn sv = com(d[0].device, d3d11.ID3D11DEVICE_CREATESHADERRESOURCEVIEW);
             let r3 = sv(d[0].device, tex, mem.addr(sd), mem.addr(img.srv));
             if r3 < 0 {
@@ -571,7 +572,7 @@ fn d3dUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     let d = d3d11State(s);
     let x = mem.cast<D3D11Img>(o[0].be);
     let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
-    up(d[0].ctx, x[0].tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(o[0].width * formatSize(o[0].format)), 0);
+    up(d[0].ctx, x[0].tex, 0, mem.null<d3d11.Box>(), data.data(), u32.wrap(rowBytes(o[0].format, o[0].width)), 0);
 }
 
 fn d3dGenerateMipmaps(*DevState s, *ImageObj o) unsafe {
@@ -610,7 +611,7 @@ fn d3dReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let d3d11.MapFn map = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_MAP);
     let r2 = map(d[0].ctx, st, 0, u32(d3d11.MAP_READ), 0, mem.addr(m));
     if r2 < 0 { return GfxError.Failed("Map (staging) failed ({hr(r2)})"); }
-    let row = o[0].width * formatSize(o[0].format);
+    let row = rowBytes(o[0].format, o[0].width);
     var out = List<u8>.withCapacity(row * o[0].height);
     for y in 0..o[0].height {
         let p = mem.offset(m.data, y * int(m.rowPitch));
@@ -642,18 +643,39 @@ fn d3dDropShader(*DevState s, *ShaderObj o) unsafe { d3dFreeCode(mem.cast<D3DCod
 // d3dSamplerDesc is a sampler's D3D11_SAMPLER_DESC, which D3D12_SAMPLER_DESC
 // shares.
 fn d3dSamplerDesc(view SamplerDesc s) : d3d11.SamplerDesc {
-    let wrap = u32(match s.wrap { Clamp => d3d11.TEXTURE_ADDRESS_CLAMP, Repeat => d3d11.TEXTURE_ADDRESS_WRAP, Mirror => d3d11.TEXTURE_ADDRESS_MIRROR });
-    let mipLinear = s.mipFilter == MipFilter.Linear;
-    let filter = s.filter == Filter.Linear
-        ? (mipLinear ? d3d11.FILTER_MIN_MAG_MIP_LINEAR : d3d11.FILTER_MIN_MAG_LINEAR_MIP_POINT)
-        : (mipLinear ? d3d11.FILTER_MIN_MAG_POINT_MIP_LINEAR : d3d11.FILTER_MIN_MAG_MIP_POINT);
-    // a comparison sampler is the same filter with D3D11_FILTER_REDUCTION_TYPE_COMPARISON
+    // D3D11_FILTER: bit 0 mip linear, bit 2 mag linear, bit 4 min linear,
+    // ANISOTROPIC (0x55) for all three; bit 7 makes it a comparison filter
+    let aniso = s.anisotropy() > 1;
+    var filter = aniso ? 85 : ((s.mipFilter == MipFilter.Linear ? 1 : 0) | (s.magF() == Filter.Linear ? 4 : 0) | (s.minF() == Filter.Linear ? 16 : 0));
     let cmp = s.compare != Compare.Never;
+    if cmp { filter = filter | 128; }
+    let lod = s.lodRange();
+    let f32 border = s.border == BorderColor.OpaqueWhite ? 1.0 : 0.0;
+    let f32 borderA = s.border == BorderColor.TransparentBlack ? 0.0 : 1.0;
     d3d11.SamplerDesc {
-        filter: u32(filter | (cmp ? 128 : 0)), addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, maxAnisotropy: 1,
+        filter: u32(filter), addressU: d3dWrap(s.u()), addressV: d3dWrap(s.v()), addressW: d3dWrap(s.w()), mipLodBias: s.lodBias,
+        maxAnisotropy: u32.wrap(aniso ? s.anisotropy() : 1),
         comparisonFunc: cmp ? d3dCompare(s.compare) : u32(d3d11.COMPARISON_ALWAYS),
-        borderColor: [0.0, 0.0, 0.0, 0.0], minLod: 0.0, maxLod: s.mipFilter == MipFilter.None ? 0.0 : 3.402823e38,
+        borderColor: [border, border, border, borderA], minLod: lod[0], maxLod: s.mipFilter == MipFilter.None ? 0.0 : lod[1],
     }
+}
+
+fn d3dWrap(Wrap w) : u32 {
+    u32(match w {
+        Clamp => d3d11.TEXTURE_ADDRESS_CLAMP,
+        Repeat => d3d11.TEXTURE_ADDRESS_WRAP,
+        Mirror => d3d11.TEXTURE_ADDRESS_MIRROR,
+        Border => d3d11.TEXTURE_ADDRESS_BORDER,
+    })
+}
+
+fn d3dSupports(*DevState s, PixelFormat f, bool target) : bool unsafe {
+    let d = d3d11State(s);
+    var u32 got = 0;
+    let d3d11.CheckFormatSupportFn cf = com(d[0].device, d3d11.ID3D11DEVICE_CHECKFORMATSUPPORT);
+    if cf(d[0].device, dxgiFormat(f), mem.addr(got)) < 0 { return false; }
+    let want = d3dFormatWant(f, target);
+    (got & want) == want
 }
 
 // d3dBlendDesc is a color target's D3D11_RENDER_TARGET_BLEND_DESC, which

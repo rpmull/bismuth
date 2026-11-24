@@ -64,6 +64,9 @@ fn sysBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError uns
 fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     match s[0].backend { Vulkan => vkImage(s, ref o, data), D3D12 => d12Image(s, ref o, data), _ => d3dImage(s, ref o, data) }
 }
+fn sysSupports(*DevState s, PixelFormat f, bool target) : bool unsafe {
+    match s[0].backend { Vulkan => vkSupports(s, f, target), D3D12 => d12Supports(s, f, target), _ => d3dSupports(s, f, target) }
+}
 fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     match s[0].backend { Vulkan => vkSampler(s, ref o), D3D12 => d12Sampler(s, ref o), _ => d3dSampler(s, ref o) }
 }

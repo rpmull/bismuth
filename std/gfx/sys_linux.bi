@@ -62,6 +62,7 @@ fn sysCommit(*DevState s) { vkCommit(s) }
 fn sysClose(*DevState s) { vkClose(s) }
 fn sysBuffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError { vkBuffer(s, ref o, data) }
 fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError { vkImage(s, ref o, data) }
+fn sysSupports(*DevState s, PixelFormat f, bool target) : bool { vkSupports(s, f, target) }
 fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError { vkSampler(s, ref o) }
 fn sysShader(*DevState s, ref ShaderObj o) : void ! GfxError { vkShader(s, ref o) }
 fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError { vkPipeline(s, ref o) }

@@ -70,6 +70,12 @@ const ACCESS_TRANSFER_WRITE = 4096;
 const ACCESS_HOST_READ = 8192;
 const ACCESS_HOST_WRITE = 16384;
 
+// VkPhysicalDeviceFeatures members, by index
+const VK_FEATURE_INDEPENDENT_BLEND = 3;
+const VK_FEATURE_DEPTH_BIAS_CLAMP = 12;
+const VK_FEATURE_SAMPLER_ANISOTROPY = 19;
+const VK_FEATURE_TEXTURE_COMPRESSION_BC = 22;
+
 struct VkApplicationInfo {
     i32 sType;
     *u8 next;
@@ -816,6 +822,7 @@ struct Vk {
     extern c fn(*u8, *u8) destroyInstance;
     extern c fn(*u8, *u32, **u8) : i32 enumeratePhysicalDevices;
     extern c fn(*u8, *u8) getPhysicalDeviceProperties;
+    extern c fn(*u8, *u8) getPhysicalDeviceFeatures;
     extern c fn(*u8, *u8) getMemoryProperties;
     extern c fn(*u8, *u8, *u32, *u8) : i32 enumerateDeviceExtensions;
     extern c fn(*u8, *u32, *u8) getQueueFamilyProperties;
@@ -906,6 +913,8 @@ struct Vk {
     *u8 instance;
     *u8 physical;
     f32 timestampPeriod;    // nanoseconds a timestamp tick
+    [55]u32 features;       // VkPhysicalDeviceFeatures: the optional ones the device has are enabled (VK_FEATURE_*)
+    f32 maxAnisotropy;      // limits.maxSamplerAnisotropy
     u32 timestampBits;      // valid bits of the queue's timestamps; 0: none
     u64 queryPool;          // with Options.timing: two timestamps per frame in flight
     [2]bool timed;          // the slot's frame wrote both
@@ -997,8 +1006,39 @@ fn vkFormat(PixelFormat f) : i32 {
         Rgba16F => 97,
         Rgba32F => 109,
         Depth32F => 126,
+        R16F => 76,
+        Rg16F => 83,
+        R32F => 100,
+        Rg32F => 103,
+        Rgba16 => 91,
+        Rgba8Srgb => 43,
+        Bgra8Srgb => 50,
+        Depth16 => 124,
+        Depth24Stencil8 => 129,
+        R32U => 98,
+        Bc1 => 133,       // BC1_RGBA_UNORM_BLOCK
+        Bc3 => 137,
+        Bc5 => 141,
+        Bc7 => 145,
         _ => 0,
     }
+}
+
+// vkDepthAspect is a depth format's aspects for barriers and attachments:
+// depth, and stencil with it where the format has one.
+fn vkDepthAspect(PixelFormat f) : u32 { hasStencil(f) ? 6 : 2 }
+
+// vkSupports asks the device whether optimal-tiling images of a format
+// can be sampled (and drawn into, for a render target).
+fn vkSupports(*DevState s, PixelFormat f, bool target) : bool unsafe {
+    let v = vkState(s);
+    if isCompressed(f) && v[0].features[VK_FEATURE_TEXTURE_COMPRESSION_BC] == 0 { return false; }
+    var [3]u32 fp;
+    v[0].getFormatProperties(v[0].physical, vkFormat(f), mem.cast<u8>(mem.addr(fp)));
+    let feats = fp[1];                    // optimalTilingFeatures
+    var u32 want = isDepth(f) ? 0 : 1;    // SAMPLED_IMAGE (depth images are sampled where they are attachments)
+    if target || isDepth(f) { want = want | (isDepth(f) ? 512 : 128); }    // DEPTH_STENCIL_ATTACHMENT, COLOR_ATTACHMENT
+    (feats & want) == want
 }
 
 fn vkVertexFormat(ShaderVertexFormat f) : i32 {
@@ -1092,6 +1132,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].destroyInstance = vkInst(v, inst, "vkDestroyInstance", ref missing);
     v[0].enumeratePhysicalDevices = vkInst(v, inst, "vkEnumeratePhysicalDevices", ref missing);
     v[0].getPhysicalDeviceProperties = vkInst(v, inst, "vkGetPhysicalDeviceProperties", ref missing);
+    v[0].getPhysicalDeviceFeatures = vkInst(v, inst, "vkGetPhysicalDeviceFeatures", ref missing);
     v[0].getMemoryProperties = vkInst(v, inst, "vkGetPhysicalDeviceMemoryProperties", ref missing);
     v[0].enumerateDeviceExtensions = vkInst(v, inst, "vkEnumerateDeviceExtensionProperties", ref missing);
     v[0].getQueueFamilyProperties = vkInst(v, inst, "vkGetPhysicalDeviceQueueFamilyProperties", ref missing);
@@ -1165,6 +1206,12 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     v[0].gpuMs = -1.0;
     v[0].getMemoryProperties(v[0].physical, mem.cast<u8>(mem.addr(v[0].memProps)));
 
+    // the optional features std.gfx uses, where the device has them
+    var [55]u32 have;
+    v[0].getPhysicalDeviceFeatures(v[0].physical, mem.cast<u8>(mem.addr(have)));
+    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC] { v[0].features[f] = have[f]; }
+    v[0].maxAnisotropy = mem.cast<f32>(mem.offset(props, 568))[0];     // limits.maxSamplerAnisotropy
+
     // the device and its queue, with dynamic rendering on
     var f32 prio = 1.0;
     var qci = VkDeviceQueueCreateInfo { sType: 2, next: none, flags: 0, family: bestFamily, count: 1, priorities: mem.addr(prio) };
@@ -1181,7 +1228,8 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     var dyn = VkDynamicRenderingFeatures { sType: 1000044003, next: none, dynamicRendering: 1 };
     var dci = VkDeviceCreateInfo {
         sType: 3, next: mem.cast<u8>(mem.addr(dyn)), flags: 0, queueInfoCount: 1, queueInfos: mem.addr(qci),
-        layerCount: 0, layers: mem.null<*u8>(), extensionCount: ndext, extensions: mem.cast<*u8>(mem.addr(dexts)), features: none,
+        layerCount: 0, layers: mem.null<*u8>(), extensionCount: ndext, extensions: mem.cast<*u8>(mem.addr(dexts)),
+        features: mem.cast<u8>(mem.addr(v[0].features)),
     };
     var dev = none;
     let rd = v[0].createDevice(v[0].physical, mem.addr(dci), none, mem.addr(dev));
@@ -1963,8 +2011,9 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
         },
     };
     v[0].bindImageMemory(dev, img, a.mem, a.offset);
-    let aspect = u32(depth ? 2 : 1);
-    let iview = match vkView(v, img, format, aspect, 0, o.mipLevels) {
+    // barriers and attachments take every aspect; sampling takes depth alone
+    let aspect = depth ? vkDepthAspect(o.format) : u32(1);
+    let iview = match vkView(v, img, format, depth ? 2 : 1, 0, o.mipLevels) {
         Ok(x) => x,
         Err(e) => {
             v[0].destroyImage(dev, img, mem.null<u8>());
@@ -1973,7 +2022,7 @@ fn vkMakeImage(*Vk v, ref ImageObj o) : VkImgObj ! GfxError unsafe {
         },
     };
     var aview = iview;
-    if o.renderTarget && o.mipLevels > 1 {
+    if o.renderTarget && (o.mipLevels > 1 || aspect != (depth ? u32(2) : u32(1))) {
         aview = match vkView(v, img, format, aspect, 0, 1) {
             Ok(x) => x,
             Err(e) => {
@@ -1998,7 +2047,7 @@ fn vkImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe
     // images rest in LAYOUT_READ between passes, but for multisampled
     // targets, which only passes use
     if o.samples > 1 && isDepth(o.format) {
-        vkImageBarrier(v, cb, made.image, 2, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
+        vkImageBarrier(v, cb, made.image, made.aspect, LAYOUT_UNDEFINED, LAYOUT_DEPTH, 0, ACCESS_DEPTH_WRITE, STAGE_TOP, STAGE_EARLY_TESTS);
     } else if o.samples > 1 {
         vkImageBarrier(v, cb, made.image, 1, LAYOUT_UNDEFINED, LAYOUT_COLOR, 0, ACCESS_COLOR_WRITE, STAGE_TOP, STAGE_COLOR_OUTPUT);
     } else if data.len() > 0 {
@@ -2082,7 +2131,7 @@ fn vkReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let v = vkState(s);
     if v[0].acquired { return GfxError.Invalid("readImage after a pass into the window: commit() first"); }
     if isDepth(o[0].format) { return GfxError.Invalid("readImage of a depth image"); }
-    let n = o[0].width * o[0].height * formatSize(o[0].format);
+    let n = imageBytes(o[0].format, o[0].width, o[0].height);
     let rb = vkMakeBuffer(v, n, 2, true)?;        // TRANSFER_DST
     vkFrame(v);
     let cb = v[0].cmd[v[0].slot];
@@ -2151,14 +2200,19 @@ fn vkReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
 
 fn vkSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let v = vkState(s);
-    let i32 filter = o.desc.filter == Filter.Linear ? 1 : 0;
-    let i32 wrap = match o.desc.wrap { Clamp => 2, Repeat => 0, Mirror => 1 };
-    let i32 mip = o.desc.mipFilter == MipFilter.Linear ? 1 : 0;
-    let f32 maxLod = o.desc.mipFilter == MipFilter.None ? 0.25 : 1000.0;
+    let d = o.desc;
+    let i32 mip = d.mipFilter == MipFilter.Linear ? 1 : 0;
+    let lod = d.lodRange();
+    // mipFilter None: level 0 only (a max of 0.25 keeps it on level 0 whatever the filter)
+    let f32 maxLod = d.mipFilter == MipFilter.None ? 0.25 : lod[1];
+    let aniso = d.anisotropy() > 1 && v[0].features[VK_FEATURE_SAMPLER_ANISOTROPY] != 0;
+    var maxAniso = f32(d.anisotropy());
+    if maxAniso > v[0].maxAnisotropy { maxAniso = v[0].maxAnisotropy; }
     var ci = VkSamplerCreateInfo {
-        sType: 31, next: mem.null<u8>(), flags: 0, magFilter: filter, minFilter: filter, mipmapMode: mip,
-        addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, anisotropyEnable: 0, maxAnisotropy: 1.0,
-        compareEnable: o.desc.compare != Compare.Never ? 1 : 0, compareOp: vkCompare(o.desc.compare), minLod: 0.0, maxLod: maxLod, borderColor: 0, unnormalized: 0,
+        sType: 31, next: mem.null<u8>(), flags: 0, magFilter: vkFilter(d.magF()), minFilter: vkFilter(d.minF()), mipmapMode: mip,
+        addressU: vkWrap(d.u()), addressV: vkWrap(d.v()), addressW: vkWrap(d.w()), mipLodBias: d.lodBias, anisotropyEnable: aniso ? 1 : 0,
+        maxAnisotropy: aniso ? maxAniso : 1.0, compareEnable: d.compare != Compare.Never ? 1 : 0, compareOp: vkCompare(d.compare),
+        minLod: lod[0], maxLod: maxLod, borderColor: match d.border { TransparentBlack => 0, OpaqueBlack => 2, OpaqueWhite => 4 }, unnormalized: 0,
     };
     let x = mem.cast<VkSmpObj>(calloc(1, sizeof(VkSmpObj)));
     let r = v[0].createSampler(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(x[0].sampler));
@@ -2257,7 +2311,8 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         sType: 23, next: none, flags: 0, depthClamp: 0, discard: 0, polygonMode: 0,
         cullMode: match d.cull { None => 0, Front => 1, Back => 2 },
         frontFace: d.frontFace == Winding.Ccw ? 0 : 1,
-        depthBias: hasDepthBias(d) ? 1 : 0, depthBiasConstant: d.depthBias, depthBiasClamp: d.depthBiasClamp, depthBiasSlope: d.depthBiasSlope, lineWidth: 1.0,
+        depthBias: hasDepthBias(d) ? 1 : 0, depthBiasConstant: d.depthBias,
+        depthBiasClamp: v[0].features[VK_FEATURE_DEPTH_BIAS_CLAMP] != 0 ? d.depthBiasClamp : 0.0, depthBiasSlope: d.depthBiasSlope, lineWidth: 1.0,
     };
     var ms = VkPipelineMultisampleStateCreateInfo {
         sType: 24, next: none, flags: 0, samples: u32.wrap(d.samples), sampleShading: 0, minSampleShading: 0.0, sampleMask: mem.null<u32>(),
@@ -2280,6 +2335,13 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
             srcAlpha: vkBlendFactor(b.srcAlpha), dstAlpha: vkBlendFactor(b.dstAlpha), alphaOp: vkBlendOp(b.opAlpha), writeMask: u32(x.writeMask),
         };
         colorFormats[t] = vkFormat(x.format);
+    }
+    if v[0].features[VK_FEATURE_INDEPENDENT_BLEND] == 0 {
+        for t in 1..o.ntargets {
+            if o.targets[t].blend != o.targets[0].blend || o.targets[t].state != o.targets[0].state || o.targets[t].writeMask != o.targets[0].writeMask {
+                return GfxError.Invalid("this Vulkan device blends every color target the same way (no independentBlend)");
+            }
+        }
     }
     var cb = VkPipelineColorBlendStateCreateInfo {
         sType: 26, next: none, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: u32.wrap(o.ntargets),
@@ -2715,20 +2777,22 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     var u64 depthView = 0;
     var u64 depthImage = 0;
     var depthRests = false;
+    var u32 depthAspect = 2;
     if d.depth.id != 0 {
         let zo = mem.cast<VkImgObj>(s[0].images.get(d.depth.id)[0].be);
         depthView = zo[0].aview;
         depthImage = zo[0].image;
         depthRests = zo[0].samples == 1;
+        depthAspect = zo[0].aspect;
     } else if !images && s[0].depth {
         depthView = v[0].depth.iview;
         depthImage = v[0].depth.image;
     }
     if depthImage != 0 && depthRests {
-        ref bars.add(depthImage, 2, LAYOUT_READ, LAYOUT_DEPTH, 0, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE,
+        ref bars.add(depthImage, depthAspect, LAYOUT_READ, LAYOUT_DEPTH, 0, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE,
             STAGE_SHADERS | STAGE_TRANSFER, STAGE_EARLY_TESTS | STAGE_LATE_TESTS);
     } else if depthImage != 0 {
-        ref bars.add(depthImage, 2, LAYOUT_DEPTH, LAYOUT_DEPTH, ACCESS_DEPTH_WRITE, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE,
+        ref bars.add(depthImage, depthAspect, LAYOUT_DEPTH, LAYOUT_DEPTH, ACCESS_DEPTH_WRITE, ACCESS_DEPTH_READ | ACCESS_DEPTH_WRITE,
             STAGE_LATE_TESTS, STAGE_EARLY_TESTS | STAGE_LATE_TESTS);
     }
     ref bars.record(v, cb);
@@ -2780,7 +2844,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
         ref bars.add(resolveImage, 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
     }
     if depthImage != 0 && depthRests {
-        ref bars.add(depthImage, 2, LAYOUT_DEPTH, LAYOUT_READ, ACCESS_DEPTH_WRITE, ACCESS_SHADER_READ, STAGE_LATE_TESTS, STAGE_SHADERS);
+        ref bars.add(depthImage, depthAspect, LAYOUT_DEPTH, LAYOUT_READ, ACCESS_DEPTH_WRITE, ACCESS_SHADER_READ, STAGE_LATE_TESTS, STAGE_SHADERS);
     }
     ref bars.record(v, cb);
 }
@@ -3199,6 +3263,10 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].blocks), 0);
     free(mem.cast<u8>(v));
 }
+
+fn vkFilter(Filter f) : i32 { f == Filter.Linear ? 1 : 0 }
+
+fn vkWrap(Wrap w) : i32 { match w { Repeat => 0, Mirror => 1, Clamp => 2, Border => 3 } }
 
 fn vkLoadOp(LoadAction a) : i32 { match a { Clear => 1, Load => 0, DontCare => 2 } }
 

@@ -2,8 +2,8 @@
 // Claymore), on a headless device, for tests/rt_gpu.bi: blend factors,
 // operations, write masks, blend constants and alpha to coverage;
 // depth-only passes, separate depth load actions and depth bias;
-// screen-space derivatives; comparison samplers; several color targets.
-// Each
+// screen-space derivatives; comparison samplers; several color targets;
+// more pixel formats and sampler state. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -46,6 +46,12 @@ struct Two {
 @fragment
 fn twoFs(gfx.ColorVaryings i) : Two {
     Two { a: i.color, b: vec4(0.0, 0.5, 0.0, 1.0) }
+}
+
+// probeFs samples its texture at the vertex color's (x, y), at level z.
+@fragment
+fn probeFs(gfx.ColorVaryings i, Texture2D t, Sampler s) : vec4 {
+    t.sampleLevel(s, i.color.xy, i.color.z)
 }
 
 fn check(bool ok, str what) {
@@ -334,6 +340,120 @@ fn mrtChecks(gfx.Device dev) {
         "a depth format is not a color target");
 }
 
+fn f32At(view List<u8> b, int i) : f32 {
+    core.bitcast<f32>(u32(b[i]) | (u32(b[i + 1]) << 8) | (u32(b[i + 2]) << 16) | (u32(b[i + 3]) << 24))
+}
+
+// probe samples img through a sampler made from sd at (u, v), level lod,
+// into a 1x1 target and returns the pixel.
+fn probe(gfx.Device dev, gfx.Pipeline pip, gfx.Image img, view gfx.SamplerDesc sd, f32 u, f32 v, f32 lod) : [4]int {
+    let rt = target(dev, 1, 1);
+    let smp = dev.sampler(sd).expect("sampler");
+    var vs = List<gfx.ColorVertex>();
+    ref quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(u, v, lod, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb], images: [img], samplers: [smp] }).expect("bindings");
+    dev.beginPass({ color: rt });
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    let px = dev.readImage(rt).expect("readImage");
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+    dev.destroySampler(smp);
+    dev.destroyImage(rt);
+    pixel(px, 1, 0, 0)
+}
+
+fn formatChecks(gfx.Device dev) {
+    check(dev.supports(.Rgba8, true) && !dev.supports(.Bc1, true) && !dev.supports(.None), "supports: Rgba8 render targets, no compressed ones");
+    // float render targets read back as written
+    for f in [gfx.PixelFormat.R32F, gfx.PixelFormat.Rg32F] {
+        if !dev.supports(f, true) {
+            print("ok {f} render targets: not on this device");
+            continue;
+        }
+        let rt = target(dev, 2, 2, f);
+        dev.beginPass({ color: rt, clear: gfx.rgba(0.25, -2.0, 0.0, 1.0) });
+        dev.endPass();
+        dev.commit();
+        let px = dev.readImage(rt).expect("readImage");
+        let n = f == gfx.PixelFormat.R32F ? 4 : 8;
+        check(px.len() == 2 * 2 * n && f32At(px, 0) == 0.25 && (n == 4 || f32At(px, 4) == -2.0), "{f} render targets clear and read back");
+    }
+    // an sRGB target encodes, an sRGB texture decodes
+    let srgb = target(dev, 1, 1, .Rgba8Srgb);
+    dev.beginPass({ color: srgb, clear: gfx.rgba(0.5, 0.5, 0.5, 1.0) });
+    dev.endPass();
+    dev.commit();
+    let sp = dev.readImage(srgb).expect("readImage");
+    check((int(sp[0]) - 188).abs() <= 2, "an Rgba8Srgb target stores sRGB ({sp[0]})");
+    let pip = dev.pipeline({ vertex: core.shader(passVs), fragment: core.shader(probeFs), colorFormat: .Rgba8 }).expect("probe pipeline");
+    let List<u8> half = [188, 188, 188, 255];
+    let stex = dev.image({ width: 1, height: 1, format: .Rgba8Srgb, data: gfx.bytes(half) }).expect("sRGB texture");
+    let got = probe(dev, pip, stex, {}, 0.5, 0.5, 0.0);
+    check(near(got, [128, 128, 128, 255]), "an Rgba8Srgb texture is sampled linear: {got}");
+    // a BC1 block of solid red (color0 = color1 = 0xF800, every index 0)
+    if dev.supports(.Bc1) {
+        let List<u8> block = [0, 248, 0, 248, 0, 0, 0, 0];
+        let bc = dev.image({ width: 4, height: 4, format: .Bc1, data: gfx.bytes(block) }).expect("BC1 image");
+        let r = probe(dev, pip, bc, {}, 0.5, 0.5, 0.0);
+        check(near(r, [255, 0, 0, 255]), "a BC1 image is sampled: {r}");
+    } else {
+        print("ok BC1 images: not on this device");
+    }
+    check(dev.image({ width: 6, height: 4, format: .Bc7 }).isErr(), "a compressed image is whole blocks");
+    // depth-only passes into each depth format the device has
+    for f in [gfx.PixelFormat.Depth16, gfx.PixelFormat.Depth24Stencil8] {
+        if !dev.supports(f, true) {
+            print("ok {f} depth targets: not on this device");
+            continue;
+        }
+        let z = target(dev, 4, 4, f);
+        let rt = target(dev, 4, 4);
+        let zonly = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: f, depthCompare: .Always, depthWrite: true });
+        var left = List<gfx.ColorVertex>();
+        ref quad(ref left, -1.0, -1.0, 0.0, 1.0, 0.25, vec4(1.0, 1.0, 1.0, 1.0));
+        drawQuads(dev, zonly, { depth: z, clearDepth: 1.0 }, left);
+        let ztest = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: f, depthCompare: .Less });
+        var full = List<gfx.ColorVertex>();
+        ref quad(ref full, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(1.0, 1.0, 1.0, 1.0));
+        drawQuads(dev, ztest, { color: rt, depth: z, clear: gfx.rgba(1.0, 0.0, 0.0, 1.0), depthAction: .Load }, full);
+        let px = dev.readImage(rt).expect("readImage");
+        check(pixel(px, 4, 0, 1) == [255, 0, 0, 255] && pixel(px, 4, 3, 1) == [255, 255, 255, 255], "{f} depth targets");
+    }
+}
+
+fn samplerChecks(gfx.Device dev) {
+    let pip = dev.pipeline({ vertex: core.shader(passVs), fragment: core.shader(probeFs), colorFormat: .Rgba8 }).expect("probe pipeline");
+    // a 2x2 image: red, green / blue, white; level 1 is their average
+    let List<u8> px = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    let img = dev.image({ width: 2, height: 2, data: gfx.bytes(px), mipLevels: 0 }).expect("image");
+    let near0 = gfx.SamplerDesc { filter: .Nearest, mipFilter: .Nearest };
+    check(near(probe(dev, pip, img, near0, 1.25, 0.25, 0.0), [0, 255, 0, 255]), "Clamp");
+    check(near(probe(dev, pip, img, { filter: .Nearest, wrap: .Repeat }, 1.25, 0.25, 0.0), [255, 0, 0, 255]), "Repeat");
+    let border = probe(dev, pip, img, { filter: .Nearest, wrap: .Border, border: .OpaqueWhite }, 1.5, 0.25, 0.0);
+    check(near(border, [255, 255, 255, 255]), "Border with an opaque white border: {border}");
+    let mixed = probe(dev, pip, img, { filter: .Nearest, wrapU: .Repeat, wrapV: .Border, border: .OpaqueBlack }, 1.25, 1.5, 0.0);
+    check(near(mixed, [0, 0, 0, 255]), "wrap per axis: {mixed}");
+    let mixedIn = probe(dev, pip, img, { filter: .Nearest, wrapU: .Repeat, wrapV: .Border }, 1.25, 0.25, 0.0);
+    check(near(mixedIn, [255, 0, 0, 255]), "wrap per axis, inside on v: {mixedIn}");
+    let mag = probe(dev, pip, img, { filter: .Nearest, magFilter: .Linear }, 0.5, 0.25, 0.0);
+    check(near(mag, [128, 128, 0, 255]), "a linear magnification filter with nearest minification: {mag}");
+    let magN = probe(dev, pip, img, { filter: .Linear, magFilter: .Nearest }, 0.5, 0.25, 0.0);
+    check(near(magN, [255, 0, 0, 255]) || near(magN, [0, 255, 0, 255]), "a nearest magnification filter with linear minification: {magN}");
+    let l1 = probe(dev, pip, img, near0, 0.25, 0.25, 1.0);
+    check(near(l1, [128, 128, 128, 255]), "level 1 through a nearest mip filter: {l1}");
+    let clamped = probe(dev, pip, img, { filter: .Nearest, mipFilter: .Nearest, maxLod: 0.0 }, 0.25, 0.25, 1.0);
+    check(near(clamped, [255, 0, 0, 255]), "maxLod 0 keeps level 0: {clamped}");
+    let raised = probe(dev, pip, img, { filter: .Nearest, mipFilter: .Nearest, minLod: 1.0 }, 0.25, 0.25, 0.0);
+    check(near(raised, [128, 128, 128, 255]), "minLod 1 reads level 1: {raised}");
+    check(dev.sampler({ maxAnisotropy: 16 }).isOk(), "an anisotropic sampler");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -348,5 +468,7 @@ fn main() {
     derivativeChecks(dev);
     compareChecks(dev);
     mrtChecks(dev);
+    formatChecks(dev);
+    samplerChecks(dev);
     dev.close();
 }

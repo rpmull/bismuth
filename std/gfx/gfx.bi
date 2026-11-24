@@ -108,6 +108,8 @@ impl Bindings { fn valid(view self) : bool { self.id != 0 } }
 
 // ---------------------------------------------------------------- descriptors
 
+// PixelFormat is an image's texel format. Not every device has every
+// one: dev.supports(format) says, and image() refuses one it lacks.
 enum PixelFormat {
     Default,       // in a PipelineDesc: the window's format (color) or depth buffer (depth)
     None,
@@ -117,6 +119,20 @@ enum PixelFormat {
     Rgba16F,
     Rgba32F,
     Depth32F,
+    R16F,
+    Rg16F,
+    R32F,
+    Rg32F,
+    Rgba16,           // 16-bit unsigned normalized channels
+    Rgba8Srgb,        // sRGB-encoded color: sampling decodes it, drawing encodes it
+    Bgra8Srgb,
+    Depth16,
+    Depth24Stencil8,  // the stencil is not used yet
+    R32U,             // unsigned integers: not filtered or blended (render targets, copies, compute)
+    Bc1,              // block-compressed (4x4 texels a block): BC1 (DXT1, RGBA, 8 bytes a block)
+    Bc3,              // BC3 (DXT5, 16 bytes)
+    Bc5,              // BC5 (two channels, 16 bytes)
+    Bc7,              // BC7 (16 bytes)
 }
 
 // A Storage buffer is read and written by compute stages (MutSlice<T>
@@ -207,7 +223,10 @@ enum Compare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, A
 enum Filter { Nearest, Linear }
 // MipFilter picks between an image's mip levels: None reads level 0 only.
 enum MipFilter { None, Nearest, Linear }
-enum Wrap { Clamp, Repeat, Mirror }
+enum Wrap { Clamp, Repeat, Mirror, Border }   // Border: SamplerDesc.border outside the image
+// BorderColor is what Wrap.Border reads outside an image: the three
+// colors every API has.
+enum BorderColor { TransparentBlack, OpaqueBlack, OpaqueWhite }
 
 enum LoadAction { Clear, Load, DontCare }
 
@@ -243,10 +262,31 @@ struct ImageDesc {
 }
 
 struct SamplerDesc {
-    Filter    filter = Filter.Linear;
-    Wrap      wrap = Wrap.Clamp;
+    Filter    filter = Filter.Linear;       // minification and magnification, unless set apart below
+    Wrap      wrap = Wrap.Clamp;            // every axis, unless set apart below
     MipFilter mipFilter = MipFilter.Linear;
     Compare   compare = Compare.Never;   // Never: an ordinary sampler; else a comparison sampler (SamplerCmp in shaders)
+    Filter?   minFilter = null;          // null: filter
+    Filter?   magFilter = null;
+    Wrap?     wrapU = null;              // null: wrap
+    Wrap?     wrapV = null;
+    Wrap?     wrapW = null;
+    BorderColor border = BorderColor.TransparentBlack;
+    int       maxAnisotropy = 1;         // 1: off; up to 16 (clamped to what the device has)
+    f32       lodBias = 0.0;
+    f32       minLod = 0.0;
+    f32       maxLod = 1000.0;           // mipFilter None reads level 0 whatever this says
+}
+
+impl SamplerDesc {
+    fn minF(view self) : Filter { self.minFilter ?? self.filter }
+    fn magF(view self) : Filter { self.magFilter ?? self.filter }
+    fn u(view self) : Wrap { self.wrapU ?? self.wrap }
+    fn v(view self) : Wrap { self.wrapV ?? self.wrap }
+    fn w(view self) : Wrap { self.wrapW ?? self.wrap }
+    // lodRange is the levels sampled, as min and max level.
+    fn lodRange(view self) : [2]f32 { [self.minLod, self.mipFilter == MipFilter.None ? 0.0 : self.maxLod] }
+    fn anisotropy(view self) : int { self.maxAnisotropy < 1 ? 1 : self.maxAnisotropy > 16 ? 16 : self.maxAnisotropy }
 }
 
 // ColorTarget is how a pipeline writes one of several color targets
@@ -873,7 +913,8 @@ fn headless(Options o = Options {}) : Device ! GfxError unsafe {
     }
 }
 
-// formatSize is a pixel format's bytes per pixel.
+// formatSize is a pixel format's bytes per pixel, or for a compressed
+// format bytes per 4x4 block; 0 for Default and None.
 fn formatSize(PixelFormat f) : int {
     match f {
         R8 => 1,
@@ -882,13 +923,51 @@ fn formatSize(PixelFormat f) : int {
         Rgba16F => 8,
         Rgba32F => 16,
         Depth32F => 4,
+        R16F => 2,
+        Rg16F => 4,
+        R32F => 4,
+        Rg32F => 8,
+        Rgba16 => 8,
+        Rgba8Srgb => 4,
+        Bgra8Srgb => 4,
+        Depth16 => 2,
+        Depth24Stencil8 => 4,
+        R32U => 4,
+        Bc1 => 8,
+        Bc3 => 16,
+        Bc5 => 16,
+        Bc7 => 16,
         _ => 0,
     }
 }
 
-fn isDepth(PixelFormat f) : bool { f == PixelFormat.Depth32F }
+fn isDepth(PixelFormat f) : bool { f == PixelFormat.Depth32F || f == PixelFormat.Depth16 || f == PixelFormat.Depth24Stencil8 }
+
+fn hasStencil(PixelFormat f) : bool { f == PixelFormat.Depth24Stencil8 }
+
+// isCompressed reports a block-compressed format: images of it are
+// sampled only, and their mip levels below 0 are not generated.
+fn isCompressed(PixelFormat f) : bool { f == PixelFormat.Bc1 || f == PixelFormat.Bc3 || f == PixelFormat.Bc5 || f == PixelFormat.Bc7 }
+
+// isInteger reports an integer format, which is neither filtered nor blended.
+fn isInteger(PixelFormat f) : bool { f == PixelFormat.R32U }
+
+// rowBytes is the bytes in one row of a w-wide image's data: a row of
+// pixels, or for a compressed format a row of 4x4 blocks.
+fn rowBytes(PixelFormat f, int w) : int { isCompressed(f) ? (w + 3) / 4 * formatSize(f) : w * formatSize(f) }
+
+// rowCount is how many rows rowBytes describes in an h-high image.
+fn rowCount(PixelFormat f, int h) : int { isCompressed(f) ? (h + 3) / 4 : h }
+
+// imageBytes is a w x h image's size in bytes, tightly packed.
+fn imageBytes(PixelFormat f, int w, int h) : int { rowBytes(f, w) * rowCount(f, h) }
 
 fn validSamples(int n) : bool { n == 1 || n == 2 || n == 4 || n == 8 }
+
+// canGenerateMips reports whether mip levels of a format can be made from
+// level 0 (generateMipmaps): not for compressed or integer formats, whose
+// levels are uploaded instead.
+fn canGenerateMips(PixelFormat f) : bool { !isCompressed(f) && !isInteger(f) && !isDepth(f) }
 
 // fullMips is the number of levels in a full mip chain of a w x h image.
 fn fullMips(int w, int h) : int {
@@ -963,8 +1042,14 @@ impl Device {
         if d.width <= 0 || d.height <= 0 { return GfxError.Invalid("an image needs a size, got {d.width}x{d.height}"); }
         let ps = formatSize(d.format);
         if ps == 0 { return GfxError.Invalid("{d.format} is not an image format"); }
-        if d.data.len() != 0 && d.data.len() != d.width * d.height * ps {
-            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format} needs {d.width * d.height * ps}");
+        let size = imageBytes(d.format, d.width, d.height);
+        if d.data.len() != 0 && d.data.len() != size {
+            return GfxError.Invalid("image data is {d.data.len()} bytes; {d.width}x{d.height} {d.format} needs {size}");
+        }
+        if isCompressed(d.format) && (d.renderTarget || d.samples > 1) { return GfxError.Invalid("a {d.format} image is sampled only: no render target"); }
+        if isCompressed(d.format) && (d.width % 4 != 0 || d.height % 4 != 0) { return GfxError.Invalid("a {d.format} image's size is whole 4x4 blocks, not {d.width}x{d.height}"); }
+        if !sysSupports(s, d.format, d.renderTarget) {
+            return GfxError.Invalid("this {s[0].backend} device has no {d.format} images{d.renderTarget ? " to draw into" : ""} (dev.supports)");
         }
         let full = fullMips(d.width, d.height);
         let mips = d.mipLevels == 0 ? full : d.mipLevels;
@@ -980,7 +1065,7 @@ impl Device {
             width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples, be: mem.null<u8>(),
         };
         sysImage(s, ref o, d.data)?;
-        if mips > 1 && d.data.len() != 0 { sysGenerateMipmaps(s, mem.addr(o)); }
+        if mips > 1 && d.data.len() != 0 && canGenerateMips(d.format) { sysGenerateMipmaps(s, mem.addr(o)); }
         Image { id: ref s[0].images.add(o) }
     }
 
@@ -1061,6 +1146,9 @@ impl Device {
         if desc.samples == 0 { desc.samples = s[0].samples; }
         if !validSamples(desc.samples) { return GfxError.Invalid("a pipeline has 1, 2, 4 or 8 samples, not {desc.samples}"); }
         var o = newPipelineObj(desc, vs, fs, false);
+        for t in 0..o.ntargets {
+            if o.targets[t].blend && isInteger(o.targets[t].format) { return GfxError.Invalid("color target {t} is {o.targets[t].format}, which is not blended"); }
+        }
         bindingUses(ref o)?;
         sysPipeline(s, ref o)?;
         vo[0].refs += 1;
@@ -1159,13 +1247,12 @@ impl Device {
         let s = self.p;
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { panic("gfx: updateImage of a destroyed image"); }
-        if data.len() != o[0].width * o[0].height * formatSize(o[0].format) {
-            panic("gfx: updateImage needs {o[0].width * o[0].height * formatSize(o[0].format)} bytes, got {data.len()}");
-        }
+        let size = imageBytes(o[0].format, o[0].width, o[0].height);
+        if data.len() != size { panic("gfx: updateImage needs {size} bytes, got {data.len()}"); }
         if s[0].inPass { panic("gfx: updateImage inside a pass"); }
         if o[0].samples > 1 { panic("gfx: updateImage of a multisampled image"); }
         sysUpdateImage(s, o, data);
-        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
+        if o[0].mipLevels > 1 && canGenerateMips(o[0].format) { sysGenerateMipmaps(s, o); }
     }
 
     // generateMipmaps remakes an image's mip levels below 0 from level 0,
@@ -1177,7 +1264,15 @@ impl Device {
         let o = s[0].images.get(img.id);
         if mem.isNull(o) { panic("gfx: generateMipmaps of a destroyed image"); }
         if s[0].inPass { panic("gfx: generateMipmaps inside a pass"); }
-        if o[0].mipLevels > 1 { sysGenerateMipmaps(s, o); }
+        if o[0].mipLevels > 1 && canGenerateMips(o[0].format) { sysGenerateMipmaps(s, o); }
+    }
+
+    // supports reports whether this device makes images of a format,
+    // and render targets of it when renderTarget is set (bgfx's
+    // isTextureValid). Block-compressed formats are never render targets.
+    fn supports(view self, PixelFormat f, bool renderTarget = false) : bool unsafe {
+        if formatSize(f) == 0 || (renderTarget && isCompressed(f)) { return false; }
+        sysSupports(self.p, f, renderTarget)
     }
 
     // readImage reads a render target's pixels back, rows top to bottom.
@@ -1188,6 +1283,7 @@ impl Device {
         if mem.isNull(o) { return GfxError.Invalid("readImage: a destroyed image"); }
         if s[0].inPass { return GfxError.Invalid("readImage inside a pass"); }
         if o[0].samples > 1 { return GfxError.Invalid("readImage of a multisampled image: read the image a pass resolves it into"); }
+        if isCompressed(o[0].format) { return GfxError.Invalid("readImage of a compressed image"); }
         sysReadImage(s, o)
     }
 

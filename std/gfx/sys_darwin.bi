@@ -384,7 +384,32 @@ fn mtlGrowRing(*Mtl m, int size) : void ! GfxError unsafe {
 }
 
 fn mtlFormat(PixelFormat f) : u64 {
-    match f { Rgba8 => 70, Bgra8 => 80, R8 => 10, Rgba16F => 115, Rgba32F => 125, Depth32F => 252, _ => 0 }
+    match f {
+        Rgba8 => 70, Bgra8 => 80, R8 => 10, Rgba16F => 115, Rgba32F => 125, Depth32F => 252,
+        R16F => 25, Rg16F => 65, R32F => 55, Rg32F => 105, Rgba16 => 110, Rgba8Srgb => 71, Bgra8Srgb => 81,
+        Depth16 => 250, Depth24Stencil8 => 255, R32U => 53, Bc1 => 130, Bc3 => 134, Bc5 => 142, Bc7 => 152,
+        _ => 0,
+    }
+}
+
+// mtlAsks sends a BOOL-returning selector, false where the object lacks it.
+fn mtlAsks(*u8 obj, str sel) : bool unsafe {
+    let s = objc.sel(sel);
+    if objc.send<extern c fn(*u8, *u8, *u8) : i8>()(obj, objc.sel("respondsToSelector:"), s) == 0 { return false; }
+    objc.send<extern c fn(*u8, *u8) : i8>()(obj, s) != 0
+}
+
+// sysSupports: Metal has every format but Depth24Stencil8 (Intel and AMD
+// Macs only) and the BC formats (macOS 11 and later on Apple GPUs).
+fn sysSupports(*DevState s, PixelFormat f, bool target) : bool unsafe {
+    let m = mtlState(s);
+    if f == PixelFormat.Depth24Stencil8 { return mtlAsks(m[0].device, "isDepth24Stencil8PixelFormatSupported"); }
+    if isCompressed(f) {
+        let bc = objc.sel("supportsBCTextureCompression");
+        if objc.send<extern c fn(*u8, *u8, *u8) : i8>()(m[0].device, objc.sel("respondsToSelector:"), bc) == 0 { return true; }   // before macOS 11: Intel and AMD, which have them
+        return mtlAsks(m[0].device, "supportsBCTextureCompression");
+    }
+    true
 }
 
 fn mtlVertexFormat(ShaderVertexFormat f) : u64 {
@@ -414,10 +439,10 @@ fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int sa
     tex
 }
 
-fn mtlReplace(*u8 tex, int w, int h, int ps, Slice<u8> data) unsafe {
+fn mtlReplace(*u8 tex, int w, int h, PixelFormat f, Slice<u8> data) unsafe {
     let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(w), h: u64(h), d: 1 } };
     objc.send<extern c fn(*u8, *u8, MTLRegion, u64, *u8, u64)>()(tex, objc.sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
-        region, 0, data.data(), u64(w * ps));
+        region, 0, data.data(), u64(rowBytes(f, w)));
 }
 
 // ---------------------------------------------------------------- objects
@@ -475,7 +500,7 @@ fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
 fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let m = mtlState(s);
     let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples)?;
-    if data.len() > 0 { mtlReplace(tex, o.width, o.height, formatSize(o.format), data); }
+    if data.len() > 0 { mtlReplace(tex, o.width, o.height, o.format, data); }
     o.be = tex;
 }
 
@@ -485,7 +510,7 @@ fn sysUpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     for f in 0..MTL_FRAMES {
         if !mem.isNull(m[0].last[f]) { objc.call(m[0].last[f], "waitUntilCompleted"); }
     }
-    mtlReplace(o[0].be, o[0].width, o[0].height, formatSize(o[0].format), data);
+    mtlReplace(o[0].be, o[0].width, o[0].height, o[0].format, data);
 }
 
 fn sysDropImage(*DevState s, *ImageObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
@@ -532,13 +557,13 @@ fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     objc.msg1(blit, objc.sel("synchronizeResource:"), o[0].be);
     objc.call(blit, "endEncoding");
     mtlFinish(m);
-    let ps = formatSize(o[0].format);
-    let n = o[0].width * o[0].height * ps;
+    let row = rowBytes(o[0].format, o[0].width);
+    let n = imageBytes(o[0].format, o[0].width, o[0].height);
     let buf = calloc(n, 1);
     defer free(buf);
     let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { w: u64(o[0].width), h: u64(o[0].height), d: 1 } };
     objc.send<extern c fn(*u8, *u8, *u8, u64, MTLRegion, u64)>()(o[0].be, objc.sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
-        buf, u64(o[0].width * ps), region, 0);
+        buf, u64(row), region, 0);
     var out = List<u8>.withCapacity(n);
     for i in 0..n { ref out.push(buf[i]); }
     out
@@ -547,12 +572,20 @@ fn sysReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
 fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     let m = mtlState(s);
     let sd = objc.call(objc.call(objc.cls("MTLSamplerDescriptor"), "alloc"), "init");
-    let filter = u64(o.desc.filter == Filter.Linear ? 1 : 0);
-    let wrap = u64(match o.desc.wrap { Clamp => 0, Repeat => 2, Mirror => 3 });
-    objc.msgU(sd, objc.sel("setMinFilter:"), filter);
-    objc.msgU(sd, objc.sel("setMagFilter:"), filter);
-    objc.msgU(sd, objc.sel("setSAddressMode:"), wrap);
-    objc.msgU(sd, objc.sel("setTAddressMode:"), wrap);
+    let d = o.desc;
+    objc.msgU(sd, objc.sel("setMinFilter:"), d.minF() == Filter.Linear ? 1 : 0);
+    objc.msgU(sd, objc.sel("setMagFilter:"), d.magF() == Filter.Linear ? 1 : 0);
+    objc.msgU(sd, objc.sel("setMipFilter:"), match d.mipFilter { None => 0, Nearest => 1, Linear => 2 });     // NotMipmapped, Nearest, Linear
+    objc.msgU(sd, objc.sel("setSAddressMode:"), mtlWrap(d.u()));
+    objc.msgU(sd, objc.sel("setTAddressMode:"), mtlWrap(d.v()));
+    objc.msgU(sd, objc.sel("setRAddressMode:"), mtlWrap(d.w()));
+    objc.msgU(sd, objc.sel("setBorderColor:"), match d.border { TransparentBlack => 0, OpaqueBlack => 1, OpaqueWhite => 2 });
+    objc.msgU(sd, objc.sel("setMaxAnisotropy:"), u64(d.anisotropy()));
+    let lod = d.lodRange();
+    let setF = objc.send<extern c fn(*u8, *u8, f32)>();
+    setF(sd, objc.sel("setLodMinClamp:"), lod[0]);
+    setF(sd, objc.sel("setLodMaxClamp:"), lod[1]);
+    // Metal has no LOD bias on a sampler state; shaders would apply it (lodBias is ignored here)
     if o.desc.compare != Compare.Never { objc.msgU(sd, objc.sel("setCompareFunction:"), mtlCompare(o.desc.compare)); }
     let smp = objc.msg1(m[0].device, objc.sel("newSamplerStateWithDescriptor:"), sd);
     objc.call(sd, "release");
@@ -620,6 +653,8 @@ fn mtlBlendFactor(BlendFactor f) : u64 {
         DstAlpha => 8, OneMinusDstAlpha => 9, SrcAlphaSaturated => 10, Constant => 11, OneMinusConstant => 12,
     }
 }
+
+fn mtlWrap(Wrap w) : u64 { match w { Clamp => 0, Repeat => 2, Mirror => 3, Border => 5 } }
 
 fn mtlCompare(Compare c) : u64 { match c { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 } }
 

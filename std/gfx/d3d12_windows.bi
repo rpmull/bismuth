@@ -1244,9 +1244,10 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
     let depth = isDepth(f);
     let ms = samples > 1;
     var flags = u32(0);
-    if target || mips > 1 || depth { flags = depth ? 2 : 1; }      // ALLOW_RENDER_TARGET or ALLOW_DEPTH_STENCIL
+    let genMips = mips > 1 && canGenerateMips(f);
+    if target || genMips || depth { flags = depth ? 2 : 1; }      // ALLOW_RENDER_TARGET or ALLOW_DEPTH_STENCIL
     var format = dxgiFormat(f);
-    if depth && sampled { format = 39; }                    // R32_TYPELESS
+    if depth && sampled { format = dxgiDepthTypeless(f); }
     if ms {
         // D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS
         var [4]u32 q;
@@ -1265,16 +1266,16 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
     var place = D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 };
     // multisampled resources need 4 MB placement: they are committed
     let res = ms ? d12Resource(d, 1, rd, rest, mem.null<D12ClearValue>())?
-        : d12DefaultResource(d, (target || mips > 1) ? 2 : 1, rd, rest, ref place)?;
+        : d12DefaultResource(d, (target || genMips || depth) ? 2 : 1, rd, rest, ref place)?;
     var img = D12Img { place: place, res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f), levels: mips, samples: samples, rest: rest };
     if depth {
         img.dsv = d12Slot(mem.addr(d[0].dsvs));
-        var dd = D12TargetDesc { format: 40, dim: ms ? 5 : 3, u: [0, 0, 0, 0] };         // D32_FLOAT, TEXTURE2D (3) or TEXTURE2DMS (5)
+        var dd = D12TargetDesc { format: dxgiFormat(f), dim: ms ? 5 : 3, u: [0, 0, 0, 0] };         // TEXTURE2D (3) or TEXTURE2DMS (5)
         let DevCreateViewDesc12 dv = com(d[0].device, 21);
         dv(d[0].device, res, mem.cast<u8>(mem.addr(dd)), d12SlotCpu(mem.addr(d[0].dsvs), img.dsv));
         if sampled {
             img.srv = d12Slot(mem.addr(d[0].cpuViews));
-            var sd = D12SrvDesc { format: 41, dim: 4, mapping: 5768, a: u64(1) << 32, b: 0, c: 0, d: 0 };     // R32_FLOAT, TEXTURE2D, mip 0, 1 level
+            var sd = D12SrvDesc { format: dxgiDepthSrv(f), dim: 4, mapping: 5768, a: u64(1) << 32, b: 0, c: 0, d: 0 };     // TEXTURE2D, mip 0, 1 level
             let DevCreateViewDesc12 sv = com(d[0].device, 18);
             sv(d[0].device, res, mem.cast<u8>(mem.addr(sd)), d12SlotCpu(mem.addr(d[0].cpuViews), img.srv));
         }
@@ -1302,20 +1303,21 @@ fn d12Image(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsaf
     if isDepth(o.format) || o.samples > 1 { return; }
     d12Frame(d);
     if data.len() > 0 {
-        d12Upload(d, x, o.width, o.height, formatSize(o.format), data);
+        d12Upload(d, x, o.width, o.height, o.format, data);
     }
     d12Barrier(d, img.res, ST_COPY_DEST, ST_SHADER_READ);
     x[0].rest = ST_SHADER_READ;
 }
 
 // d12Upload records a copy of data into the whole image (in COPY_DEST).
-fn d12Upload(*D12 d, *D12Img x, int w, int h, int ps, Slice<u8> data) unsafe {
-    let row = w * ps;
+fn d12Upload(*D12 d, *D12Img x, int w, int h, PixelFormat f, Slice<u8> data) unsafe {
+    let row = rowBytes(f, w);
+    let rows = rowCount(f, h);
     let pitch = (row + 255) & -256;
     var src = mem.null<u8>();
-    let off = d12Stage(d, pitch * h, ref src);
+    let off = d12Stage(d, pitch * rows, ref src);
     let base = mem.offset(d[0].upload[d[0].slot].map, off);
-    for y in 0..h { mem.copy(mem.offset(base, y * pitch), mem.offset(data.data(), y * row), row); }
+    for y in 0..rows { mem.copy(mem.offset(base, y * pitch), mem.offset(data.data(), y * row), row); }
     var dst = D12CopyLoc { res: x[0].res, kind: 0, offset: 0, format: 0, width: 0, height: 0, depth: 0, rowPitch: 0 };
     var from = D12CopyLoc {
         res: src, kind: 1, offset: u64(off), format: x[0].format, width: u32.wrap(w), height: u32.wrap(h), depth: 1, rowPitch: u32.wrap(pitch),
@@ -1330,7 +1332,7 @@ fn d12UpdateImage(*DevState s, *ImageObj o, Slice<u8> data) unsafe {
     d12Frame(d);
     let x = mem.cast<D12Img>(o[0].be);
     d12Barrier(d, x[0].res, ST_SHADER_READ, ST_COPY_DEST);
-    d12Upload(d, x, o[0].width, o[0].height, formatSize(o[0].format), data);
+    d12Upload(d, x, o[0].width, o[0].height, o[0].format, data);
     d12Barrier(d, x[0].res, ST_COPY_DEST, ST_SHADER_READ);
 }
 
@@ -1493,7 +1495,7 @@ fn d12ReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
     let x = mem.cast<D12Img>(o[0].be);
     let w = o[0].width;
     let h = o[0].height;
-    let row = w * formatSize(o[0].format);
+    let row = rowBytes(o[0].format, w);
     let pitch = (row + 255) & -256;
     let rb = d12Resource(d, 3, d12BufferDesc(pitch * h), ST_COPY_DEST, mem.null<D12ClearValue>())?;
     defer release(rb);
@@ -1516,6 +1518,17 @@ fn d12ReadImage(*DevState s, *ImageObj o) : List<u8> ! GfxError unsafe {
         for i in 0..row { ref out.push(r[i]); }
     }
     out
+}
+
+fn d12Supports(*DevState s, PixelFormat f, bool target) : bool unsafe {
+    let d = d12State(s);
+    // D3D12_FEATURE_DATA_FORMAT_SUPPORT: format, Support1, Support2
+    var [3]u32 q;
+    q[0] = dxgiFormat(f);
+    let DevFeature cf = com(d[0].device, 13);
+    if cf(d[0].device, 2, mem.cast<u8>(mem.addr(q)), 12) < 0 { return false; }
+    let want = d3dFormatWant(f, target);
+    (q[1] & want) == want
 }
 
 fn d12Sampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
