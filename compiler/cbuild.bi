@@ -12,8 +12,11 @@
 // directory up from bic (where bic install puts it); beside $BIC_STD
 // (std/../third_party); the directories from the program's own up to the
 // root (a checkout, or a project that vendors them); and last the current
-// user's install's, which may be another version's than this bic (an
-// older bic_cxxrt.c without the Windows pieces, #469). The cache is $BIC_CACHE, else
+// user's install's, which may be another version's than this bic.
+// bic_cxxrt.c, bic's own part of the OpenH264 recipe, is compiled from the
+// copy embedded in bic (CXXRT_SOURCE) rather than the one found there, so
+// an older install's (without the Windows pieces, #469, #523) is never
+// built in; the directory's copy only marks it. The cache is $BIC_CACHE, else
 // $XDG_CACHE_HOME/bic, ~/.cache/bic, ~/Library/Caches/bic on macOS or
 // %LOCALAPPDATA%\bic\cache on Windows.
 //
@@ -46,6 +49,12 @@ struct Recipe {
 
 const RECIPE_VERSION = "2";
 
+// CXXRT_SOURCE is third_party/openh264/bic_cxxrt.c as this bic was built
+// with it: the C++ runtime pieces OpenH264 needs, which change with bic
+// (the upstream sources beside it do not).
+const CXXRT_SOURCE = core.includeStr("../third_party/openh264/bic_cxxrt.c");
+const CXXRT_NAME = "bic_cxxrt.c";
+
 // recipe returns the recipe named name, or one with an empty name.
 fn recipe(view str name) : Recipe {
     var r = Recipe { name: "", dir: "", sources: List<str>(), includes: List<str>(), cflags: List<str>(), cxxflags: List<str>() };
@@ -68,7 +77,7 @@ fn recipe(view str name) : Recipe {
         r.name = name;
         r.dir = "openh264";
         // the C++ sources are listed in sources.txt
-        ref r.sources.push("bic_cxxrt.c");
+        ref r.sources.push(CXXRT_NAME);
         for inc in ["codec/api/wels", "codec/common/inc", "codec/processing/interface", "codec/processing/src/common",
                 "codec/encoder/core/inc", "codec/encoder/plus/inc"] {
             ref r.includes.push(inc);
@@ -377,6 +386,11 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     treeFiles(root, "", ref files);
     for f in files {
         ref h.updateStr("{f}\n");
+        if embeddedSource(name, f) {
+            // the text that is compiled: the embedded copy
+            ref h.updateStr(CXXRT_SOURCE);
+            continue;
+        }
         match fs.read(fpath.join(root, f)) {
             Ok(b) => { ref h.update(b); },
             Err(e) => {},
@@ -397,6 +411,28 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     if me != "" {
         err = "static library {name}: cannot make the cache directory {dir}: {me}";
         return out;
+    }
+    // the embedded bic_cxxrt.c goes into the cache directory, written
+    // whole under a temporary name first, since another bic may compile
+    // the same key at the same time
+    var srcPaths = List<str>();
+    for s in sources {
+        if embeddedSource(name, s) {
+            let p = fpath.join(dir, s);
+            let tmp = "{p}.tmp{osys.pid()}";
+            if fs.write(tmp, CXXRT_SOURCE).isErr() {
+                err = "static library {name}: cannot write {tmp}";
+                return out;
+            }
+            let re = osys.rename(tmp, p);
+            if re != "" {
+                err = "static library {name}: {re}";
+                return out;
+            }
+            ref srcPaths.push(p);
+        } else {
+            ref srcPaths.push(fpath.join(root, s));
+        }
     }
     eprint("bic: building {name} from {root} with {cc.join(" ")} (once; kept in {dir})");
     // up to a compiler per CPU at a time
@@ -435,7 +471,7 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
             for inc in r.includes { ref argv.push("-I{fpath.join(root, inc)}"); }
             ref argv.push("-o");
             ref argv.push("{out[si]}.tmp{osys.pid()}");
-            ref argv.push(fpath.join(root, src));
+            ref argv.push(srcPaths[si]);
             match unsafe { process.start(argv, { stdin: .discard }) } {
                 Ok(ch) => {
                     ref kids.push(ch);
@@ -468,6 +504,10 @@ fn build(view str name, view str target, view str arch, view str srcDir, ref str
     }
     out
 }
+
+// embeddedSource reports whether recipe name's source src is compiled
+// from the copy embedded in bic rather than the third_party directory's.
+fn embeddedSource(view str name, view str src) : bool { name == "openh264" && src == CXXRT_NAME }
 
 // objName is the cached object of source i.
 fn objName(int i, view str src) : str {

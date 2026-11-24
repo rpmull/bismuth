@@ -266,6 +266,37 @@ fn testStaticNotPIC(ref rt.Ctx c, ref rt.T t) {
     if !r.out.contains("stderr") || !r.out.contains("-fPIC") { ref t.errorf("the error does not name stderr and -fPIC:\n{r.out}"); }
 }
 
+// A COFF object calling C++ functions nothing defines (_Z...): the
+// Windows link fails and names each with what needs it, rather than
+// importing them from ucrtbase.dll, where the program would not find them
+// when it starts.
+fn testStaticWindowsUndefinedCxx(ref rt.Ctx c, ref rt.T t) {
+    if c.interp {
+        ref t.skip("needs native code");
+        return;
+    }
+    let clang = rt.lookPath("clang");
+    if clang == null {
+        ref t.skip("needs clang to build a Windows object");
+        return;
+    }
+    let dir = rt.tempDir(ref c);
+    let obj = "{dir}/cxxundef.o";
+    let r = rt.combined(rt.cmd([clang, "--target=x86_64-pc-windows-gnu", "-O2", "-c", "-o", obj, "{c.tests}/static/cxxundef.c"]));
+    if !r.ok() {
+        ref t.fatal("clang: {r.status()}\n{r.out}");
+        return;
+    }
+    let b = rt.combined(rt.cmd([c.bic, "build", "--no-lint", "--target", "windows", "--link-static", obj, "-o", "{dir}/flag.exe", "{c.tests}/static/flag.bi"]));
+    if b.ok() {
+        ref t.errorf("bic build linked calls to undefined C++ functions into a Windows executable");
+        return;
+    }
+    for want in ["_Z3foov (needed by", "_Znwy (needed by", "cxxundef.o"] {
+        if !b.out.contains(want) { ref t.errorf("the error does not say {want}:\n{b.out}"); }
+    }
+}
+
 // std.media.h264: bic builds OpenH264 (C++) from third_party/openh264 and
 // links it in, with no libstdc++ or libopenh264 at run time.
 fn testOpenH264(ref rt.Ctx c, ref rt.T t) {

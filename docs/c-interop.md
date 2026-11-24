@@ -365,6 +365,9 @@ goes to a `pe.Extra`:
   the Bismuth runtime uses too) for a lower-case or underscore name and
   `kernel32.dll` for a Win32 one, with a table of exceptions (winsock to
   `ws2_32.dll`, `Reg*` to `advapi32.dll`, `Nt*` to `ntdll.dll` and so on).
+  A GNU C++ name (`_Z...`) that nothing defines and no import library
+  names is a link error listing each such name and the object that needs
+  it, since no system DLL exports one and the program could not start.
 - **The compilers' static runtimes.** bic links no `libgcc`,
   `libmingwex`, `libucrt.a` or MSVC CRT, so it makes what C code expects
   from them when it is needed: the stack probes `___chkstk_ms` and
@@ -498,7 +501,9 @@ put the installed package's copy (`~/.local/share/bismuth/third_party`,
 `/usr/local/share/bismuth/third_party` with `--system`,
 `PREFIX/share/bismuth/third_party` with `--prefix`, and `third_party`
 beside `bin` on Windows), which may be another version's than the bic
-running.
+running. `bic_cxxrt.c`, bic's own part of the `openh264` recipe, is
+compiled from the copy built into bic (written into the cache), never the
+directory's, so an older install's copy is not linked in.
 
 | Recipe | Sources | Flags |
 |---|---|---|
