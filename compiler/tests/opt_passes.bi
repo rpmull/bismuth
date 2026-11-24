@@ -463,6 +463,30 @@ fn TestInlineRespectsNoInlineAndRecursion(ref t.T t) {
     h.sameBehaviour(ref t, before, m, "main", [1]);
 }
 
+// An @inline callee over the hint budget whose body is a switch on a
+// parameter is inlined where the call passes that parameter a constant:
+// the switch folds to one arm (#586, u8x16.shlBytes).
+fn TestInlineFoldsConstantSwitch(ref t.T t) {
+    let before = parse.parseModule(INLINE_CONST_SWITCH);
+    let m = h.optimized(ref t, INLINE_CONST_SWITCH, 2);
+    if t.failed() { return; }
+    let f = h.fnOf(m, "main");
+    for b in f.blocks {
+        for v in f.bValues[b] {
+            if f.vOp[v] == ir.OP_CALL && f.vSym[v] == "shift" {
+                ref t.errorf("call to the @inline shift kept:\n{h.modText(m)}");
+                return;
+            }
+        }
+        if f.bKind[b] == ir.BLOCK_SWITCH {
+            ref t.errorf("switch on a constant not folded:\n{h.modText(m)}");
+            return;
+        }
+    }
+    if !h.sameBehaviour(ref t, before, m, "main", [3]) { return; }
+    h.sameBehaviour(ref t, before, m, "main", [-77]);
+}
+
 fn TestPlaceConsts(ref t.T t) {
     let m = h.runPasses(ref t, PLACECONSTS, ["placeconsts"]);
     if t.failed() { return; }
@@ -805,7 +829,7 @@ fn register(ref t.Suite s) {
         "TestArithExhaustiveI8", "TestSignedDivByPow2", "TestGVNCSEAndLoadForwarding", "TestGVNNoForwardAcrossClobber",
         "TestGVNMemcpyForwarding", "TestDSE", "TestLICMAndRotate", "TestLICMNoHoistAcrossStore", "TestUnrollConstantTrip",
         "TestUnrollUndefInLoop", "TestTailRecursion", "TestSwitchFormation", "TestSwitchFormationKeepsChainConsts",
-        "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestPlaceConsts",
+        "TestIfConvert", "TestSimplifyCFG", "TestInlineRespectsNoInlineAndRecursion", "TestInlineFoldsConstantSwitch", "TestPlaceConsts",
         "TestBCEReverseAndMaskedIndex", "TestLikelyHints", "TestPureCalls", "TestJumpThreadingShortCircuit",
         "TestAccumulatorTailRecursion", "TestSROAMixedWidth", "TestTypeBasedAlias", "TestCallSlot", "TestPromote",
         "TestCopyForward", "TestVectorLoadFromLanes", "TestIntVectorLoadFromLanes", "TestFloatBitsPhiAndLoad",
@@ -841,6 +865,7 @@ fn run(str name, ref t.T tt) : bool {
         "TestIfConvert" => TestIfConvert(ref tt),
         "TestSimplifyCFG" => TestSimplifyCFG(ref tt),
         "TestInlineRespectsNoInlineAndRecursion" => TestInlineRespectsNoInlineAndRecursion(ref tt),
+        "TestInlineFoldsConstantSwitch" => TestInlineFoldsConstantSwitch(ref tt),
         "TestPlaceConsts" => TestPlaceConsts(ref tt),
         "TestBCEReverseAndMaskedIndex" => TestBCEReverseAndMaskedIndex(ref tt),
         "TestLikelyHints" => TestLikelyHints(ref tt),
@@ -1363,6 +1388,172 @@ b0:
   v0:i64 = Param [0]
   v1:i64 = Call @fib (i64) i64 v0
   Ret v1
+\}";
+
+const INLINE_CONST_SWITCH = "func @shift(i64, i64) i64 inline \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Param [1]
+  Switch v1 [1] [2] [3] [4] [5] [6] [7] [8] [9] [10] [11] [12] [13] [14] [15] [16] -> b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17
+b1: <- b0
+  v2:i64 = Const [1]
+  v3:i64 = Shl v0 v2
+  v4:i64 = Xor v3 v0
+  v5:i64 = Mul v4 v2
+  v6:i64 = Add v5 v0
+  v7:i64 = Sub v6 v2
+  v8:i64 = Xor v7 v2
+  Plain -> b18
+b2: <- b0
+  v9:i64 = Const [2]
+  v10:i64 = Shl v0 v9
+  v11:i64 = Xor v10 v0
+  v12:i64 = Mul v11 v9
+  v13:i64 = Add v12 v0
+  v14:i64 = Sub v13 v9
+  v15:i64 = Xor v14 v9
+  Plain -> b18
+b3: <- b0
+  v16:i64 = Const [3]
+  v17:i64 = Shl v0 v16
+  v18:i64 = Xor v17 v0
+  v19:i64 = Mul v18 v16
+  v20:i64 = Add v19 v0
+  v21:i64 = Sub v20 v16
+  v22:i64 = Xor v21 v16
+  Plain -> b18
+b4: <- b0
+  v23:i64 = Const [4]
+  v24:i64 = Shl v0 v23
+  v25:i64 = Xor v24 v0
+  v26:i64 = Mul v25 v23
+  v27:i64 = Add v26 v0
+  v28:i64 = Sub v27 v23
+  v29:i64 = Xor v28 v23
+  Plain -> b18
+b5: <- b0
+  v30:i64 = Const [5]
+  v31:i64 = Shl v0 v30
+  v32:i64 = Xor v31 v0
+  v33:i64 = Mul v32 v30
+  v34:i64 = Add v33 v0
+  v35:i64 = Sub v34 v30
+  v36:i64 = Xor v35 v30
+  Plain -> b18
+b6: <- b0
+  v37:i64 = Const [6]
+  v38:i64 = Shl v0 v37
+  v39:i64 = Xor v38 v0
+  v40:i64 = Mul v39 v37
+  v41:i64 = Add v40 v0
+  v42:i64 = Sub v41 v37
+  v43:i64 = Xor v42 v37
+  Plain -> b18
+b7: <- b0
+  v44:i64 = Const [7]
+  v45:i64 = Shl v0 v44
+  v46:i64 = Xor v45 v0
+  v47:i64 = Mul v46 v44
+  v48:i64 = Add v47 v0
+  v49:i64 = Sub v48 v44
+  v50:i64 = Xor v49 v44
+  Plain -> b18
+b8: <- b0
+  v51:i64 = Const [8]
+  v52:i64 = Shl v0 v51
+  v53:i64 = Xor v52 v0
+  v54:i64 = Mul v53 v51
+  v55:i64 = Add v54 v0
+  v56:i64 = Sub v55 v51
+  v57:i64 = Xor v56 v51
+  Plain -> b18
+b9: <- b0
+  v58:i64 = Const [9]
+  v59:i64 = Shl v0 v58
+  v60:i64 = Xor v59 v0
+  v61:i64 = Mul v60 v58
+  v62:i64 = Add v61 v0
+  v63:i64 = Sub v62 v58
+  v64:i64 = Xor v63 v58
+  Plain -> b18
+b10: <- b0
+  v65:i64 = Const [10]
+  v66:i64 = Shl v0 v65
+  v67:i64 = Xor v66 v0
+  v68:i64 = Mul v67 v65
+  v69:i64 = Add v68 v0
+  v70:i64 = Sub v69 v65
+  v71:i64 = Xor v70 v65
+  Plain -> b18
+b11: <- b0
+  v72:i64 = Const [11]
+  v73:i64 = Shl v0 v72
+  v74:i64 = Xor v73 v0
+  v75:i64 = Mul v74 v72
+  v76:i64 = Add v75 v0
+  v77:i64 = Sub v76 v72
+  v78:i64 = Xor v77 v72
+  Plain -> b18
+b12: <- b0
+  v79:i64 = Const [12]
+  v80:i64 = Shl v0 v79
+  v81:i64 = Xor v80 v0
+  v82:i64 = Mul v81 v79
+  v83:i64 = Add v82 v0
+  v84:i64 = Sub v83 v79
+  v85:i64 = Xor v84 v79
+  Plain -> b18
+b13: <- b0
+  v86:i64 = Const [13]
+  v87:i64 = Shl v0 v86
+  v88:i64 = Xor v87 v0
+  v89:i64 = Mul v88 v86
+  v90:i64 = Add v89 v0
+  v91:i64 = Sub v90 v86
+  v92:i64 = Xor v91 v86
+  Plain -> b18
+b14: <- b0
+  v93:i64 = Const [14]
+  v94:i64 = Shl v0 v93
+  v95:i64 = Xor v94 v0
+  v96:i64 = Mul v95 v93
+  v97:i64 = Add v96 v0
+  v98:i64 = Sub v97 v93
+  v99:i64 = Xor v98 v93
+  Plain -> b18
+b15: <- b0
+  v100:i64 = Const [15]
+  v101:i64 = Shl v0 v100
+  v102:i64 = Xor v101 v0
+  v103:i64 = Mul v102 v100
+  v104:i64 = Add v103 v0
+  v105:i64 = Sub v104 v100
+  v106:i64 = Xor v105 v100
+  Plain -> b18
+b16: <- b0
+  v107:i64 = Const [16]
+  v108:i64 = Shl v0 v107
+  v109:i64 = Xor v108 v0
+  v110:i64 = Mul v109 v107
+  v111:i64 = Add v110 v0
+  v112:i64 = Sub v111 v107
+  v113:i64 = Xor v112 v107
+  Plain -> b18
+b17: <- b0
+  Plain -> b18
+b18: <- b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17
+  v114:i64 = Phi v8 v15 v22 v29 v36 v43 v50 v57 v64 v71 v78 v85 v92 v99 v106 v113 v0
+  Ret v114
+\}
+func @main(i64) i64 export \{
+b0:
+  v0:i64 = Param [0]
+  v1:i64 = Const [4]
+  v2:i64 = Call @shift (i64, i64) i64 v0 v1
+  v3:i64 = Const [8]
+  v4:i64 = Call @shift (i64, i64) i64 v2 v3
+  v5:i64 = Call @shift (i64, i64) i64 v4 v1
+  Ret v5
 \}";
 
 const PLACECONSTS = "func @f(i64) i64 \{
