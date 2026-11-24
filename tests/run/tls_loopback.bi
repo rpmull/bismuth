@@ -4,7 +4,11 @@
 // certificate selection and a resolver, rotating a certificate while
 // serving, client certificates (required and optional), pinned and
 // custom verifiers, verification failures (expired, wrong name, unknown
-// CA, bad signature), version mismatches, KeyUpdate and a 2 MB echo.
+// CA, bad signature), version mismatches, KeyUpdate and a 2 MB echo. The
+// default suites depend on the CPU (AES-128-GCM first where std.crypto
+// runs it on AES instructions, else ChaCha20-Poly1305): the test runs
+// with them off, so it prints ChaCha20-Poly1305 everywhere, and at the
+// end checks the order with them on.
 import std.net;
 import std.net.tls;
 import std.crypto;
@@ -118,6 +122,7 @@ fn main() : void ! net.NetError {
     let edLeaf = leaf(ca, "ed25519.test", ed("ed leaf"), ["localhost"]);
     let rsaLeaf = leaf(ca, "rsa.test", rsaKey, ["localhost"]);
     let trust = tls.Options { roots: ca.roots };
+    crypto.useAesInstructions(false);
 
     print("== versions, keys and suites");
     for ck in [p256Leaf, edLeaf, rsaLeaf] {
@@ -289,6 +294,29 @@ fn main() : void ! net.NetError {
     await raw.writeText("GET / HTTP/1.1\r\n\r\n")?;
     print("plain client, TLS server: {await st}");
     raw.close();
+
+    print("== suite order with AES instructions");
+    let aes = crypto.useAesInstructions(true);
+    for v in [tls.Version.Tls13, tls.Version.Tls12] {
+        var o = trust;
+        o.maxVersion = v;
+        let got = await defaultSuite(ecCfg, o)?;
+        let want = if aes { "AES_128_GCM" } else { "CHACHA20_POLY1305" };
+        print("{v}: {if got.contains(want) { "the preferred suite" } else { got }}");
+    }
+}
+
+// defaultSuite is the suite a handshake with cfg and opts agrees on.
+async fn defaultSuite(view tls.ServerConfig cfg, view tls.Options opts) : str ! net.NetError {
+    let l = net.tcpListen("127.0.0.1:0")?;
+    let t = spawn serveOne(l, cfg);
+    let s = await tls.connect("localhost:{l.port()}", opts)?;
+    let suite = tls.info(s).cipherSuite;
+    let w = await s.writeText("ping\n");
+    let back = await s.readLine();
+    s.close();
+    let server = await t;
+    suite
 }
 
 async fn plainEcho(net.Listener l) : void ! net.NetError {
