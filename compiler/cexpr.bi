@@ -657,19 +657,26 @@ fn threadEscapeCheck(ref checker.Checker c, int e, int at) {
 // escapeCheck rejects a returned value that holds a lambda capturing a
 // local of the function returning it: lambdas capture by reference, so
 // the lambda would read the local after its frame is gone.
-fn escapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, false); }
+fn escapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, ESC_RETURN); }
 
 // detachEscapeCheck rejects detaching a task (spawn f(...).detach()) that
 // keeps a lambda capturing a local: the task runs on after this function
 // returns, as a returned lambda would (#518: a route lambda in an
 // http.Server served by a detached task).
-fn detachEscapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, true); }
+fn detachEscapeCheck(ref checker.Checker c, int e, int at) { escapeCheckIn(ref c, e, at, ESC_DETACH); }
 
-fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
+// escapeCheckIn's modes: what e escapes into. A mode of 0 or more is a
+// callee, the function whose parameter e is passed to and which keeps
+// that parameter in a detached task.
+const ESC_RETURN = -1; // returned
+const ESC_DETACH = -2; // kept by a task detached here
+const ESC_MARK = -3; // passed to a parameter kept by a detached task: mark only
+
+fn escapeCheckIn(ref checker.Checker c, int e, int at, int mode) {
     if e < 0 || c.cur < 0 { return; }
     let x = cnarrow.unparen(c, e);
     if x < 0 { return; }
-    if !detached && cstmt.sliceEscapes(ref c, x, at) { return; }
+    if mode == ESC_RETURN && cstmt.sliceEscapes(ref c, x, at) { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
         let ctx = c.nRef3.get(x);
@@ -677,9 +684,12 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
         for s in c.cxCaptures[ctx] {
             if c.syCtx[s] == c.cur {
                 let n = c.syName[s];
-                if detached {
+                if mode >= 0 {
+                    let fname = c.tr.s[c.fiDecl[mode]];
+                    ref c.errf(at, "this lambda captures {n} by reference and {fname} keeps it in a detached task, which runs on after {n} is gone; pass a lambda that captures nothing, or reach what it needs through a global");
+                } else if mode == ESC_DETACH {
                     ref c.errf(at, "this task keeps a lambda that captures {n} by reference, and detached it runs on after {n} is gone; await the task in this function instead of detaching it, or reach what the lambda needs through a global");
-                } else {
+                } else if mode == ESC_RETURN {
                     ref c.errf(at, "this lambda captures {n} by reference and is returned, so it would outlive {n}; pass {n} as a parameter of the lambda or keep it in a Shared");
                 }
                 return;
@@ -693,13 +703,16 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
         if s >= 0 && c.syKind[s] == checker.S_VAR && c.syCtx[s] == c.cur && cstmt.stateGet(c, "cexpr:lamseen{s}") == 0 {
             // a local may be stored into itself (h = h): followed once
             cstmt.stateSet(ref c, "cexpr:lamseen{s}", 1);
-            for l in cstmt.lamLinks(c, s) { escapeCheckIn(ref c, l, at, detached); }
+            for l in cstmt.lamLinks(c, s) { escapeCheckIn(ref c, l, at, mode); }
             cstmt.stateSet(ref c, "cexpr:lamseen{s}", 0);
+            // a parameter kept by a detached task: what callers pass for it
+            // must not capture their locals either (#533)
+            if mode != ESC_RETURN && c.syIsParam[s] { escMarkParam(ref c, s); }
         }
         return;
     }
     if k == ast.N_BLOCK {
-        escapeCheckIn(ref c, c.tr.a[x], at, detached);
+        escapeCheckIn(ref c, c.tr.a[x], at, mode);
         return;
     }
     if k == ast.N_SPAWN {
@@ -708,10 +721,10 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
         if call >= 0 && c.tr.kind[call] == ast.N_CALL {
             // and a method's receiver (srv in spawn srv.serve(l))
             let fnx = c.tr.a[call];
-            if fnx >= 0 && c.tr.kind[fnx] == ast.N_FIELD { escapeCheckIn(ref c, c.tr.a[fnx], at, detached); }
+            if fnx >= 0 && c.tr.kind[fnx] == ast.N_FIELD { escapeCheckIn(ref c, c.tr.a[fnx], at, mode); }
             var i = 0;
             while i < c.tr.count(call) {
-                escapeCheckIn(ref c, ccall.callArg(c, call, i), at, detached);
+                escapeCheckIn(ref c, ccall.callArg(c, call, i), at, mode);
                 i += 1;
             }
         }
@@ -725,13 +738,13 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
         while rt >= 0 && i < c.tr.count(x) {
             let a = ccall.callArg(c, x, i);
             i += 1;
-            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { escapeCheckIn(ref c, a, at, detached); }
+            if a >= 0 && c.tyOf(a) >= 0 && holdsType(ref c, rt, c.tyOf(a), 0) { escapeCheckIn(ref c, a, at, mode); }
         }
         return;
     }
     if k == ast.N_IF || k == ast.N_TERNARY {
-        escapeCheckIn(ref c, c.tr.b[x], at, detached);
-        escapeCheckIn(ref c, c.tr.c[x], at, detached);
+        escapeCheckIn(ref c, c.tr.b[x], at, mode);
+        escapeCheckIn(ref c, c.tr.c[x], at, mode);
         return;
     }
     if k == ast.N_MATCH || k == ast.N_LISTLIT || k == ast.N_STRUCTLIT || k == ast.N_TUPLE {
@@ -740,12 +753,95 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, bool detached) {
             let kid = c.tr.kid(x, i);
             i += 1;
             if k == ast.N_MATCH {
-                escapeCheckIn(ref c, c.tr.a[kid], at, detached);
+                escapeCheckIn(ref c, c.tr.a[kid], at, mode);
             } else if k == ast.N_STRUCTLIT {
-                escapeCheckIn(ref c, c.tr.a[kid], at, detached);
+                escapeCheckIn(ref c, c.tr.a[kid], at, mode);
             } else {
-                escapeCheckIn(ref c, kid, at, detached);
+                escapeCheckIn(ref c, kid, at, mode);
             }
+        }
+    }
+}
+
+// escMarkParam records that parameter s of the function being checked is
+// kept by a detached task, so checkEscapingParams checks its arguments.
+fn escMarkParam(ref checker.Checker c, int s) {
+    let fi = c.cxInst[c.cur];
+    if fi < 0 { return; }
+    let idx = c.fiParams[fi].indexOf(s) ?? -1;
+    if idx < 0 || !holdsFunc(ref c, c.syType[s], 0) || cstmt.stateGet(c, "cexpr:escp{fi}:{idx}") != 0 { return; }
+    cstmt.stateSet(ref c, "cexpr:escp{fi}:{idx}", 1);
+    cstmt.stateSet(ref c, "cexpr:escChanged", 1);
+}
+
+// escRecord remembers call, just checked, when it passes a value that may
+// hold a lambda to a parameter whose type can hold a function: the callee
+// may keep that parameter in a detached task, which is only known once
+// every body is checked (checkEscapingParams).
+fn escRecord(ref checker.Checker c, int call) {
+    let fi = c.nInst[call];
+    if fi < 0 || c.cur < 0 || c.tr.kind[call] != ast.N_CALL { return; }
+    let slots = c.l1(call);
+    var i = 0;
+    while i < slots.len() {
+        let a = cnarrow.unparen(c, slots[i]);
+        if a >= 0 && cstmt.lamLinkable(c, a) && escFnParam(ref c, fi, i) {
+            ref c.escCalls.push(call);
+            ref c.escCallee.push(fi);
+            ref c.escCtx.push(c.cur);
+            ref c.escFi.push(c.checkingFi);
+            return;
+        }
+        i += 1;
+    }
+}
+
+// escFnParam reports whether parameter i of fi can hold a function.
+fn escFnParam(ref checker.Checker c, int fi, int i) : bool {
+    if i >= c.fiPTypes[fi].len() / 2 { return false; }
+    var v = cstmt.stateGet(c, "cexpr:fnp{fi}:{i}");
+    if v == 0 {
+        v = holdsFunc(ref c, c.fiPTypes[fi][2 * i + 1], 0) ? 2 : 1;
+        cstmt.stateSet(ref c, "cexpr:fnp{fi}:{i}", v);
+    }
+    v == 2
+}
+
+// checkEscapingParams rejects passing a lambda that captures a local of
+// the caller to a parameter its callee keeps in a detached task (spawn
+// each(f) then detach, as std.stream.buffered does): the task calls the
+// lambda after the caller's frame is gone (#533). A parameter passed on to
+// such a parameter is kept too, so the marks are spread to a fixed point
+// first.
+fn checkEscapingParams(ref checker.Checker c) {
+    let saveCur = c.cur;
+    let saveFi = c.checkingFi;
+    var round = 0;
+    while round < 32 {
+        cstmt.stateSet(ref c, "cexpr:escChanged", 0);
+        escWalkCalls(ref c, false);
+        if cstmt.stateGet(c, "cexpr:escChanged") == 0 { break; }
+        round += 1;
+    }
+    escWalkCalls(ref c, true);
+    c.cur = saveCur;
+    c.checkingFi = saveFi;
+}
+
+fn escWalkCalls(ref checker.Checker c, bool report) {
+    var j = 0;
+    while j < c.escCalls.len() {
+        let call = c.escCalls[j];
+        let fi = c.escCallee[j];
+        c.cur = c.escCtx[j];
+        c.checkingFi = c.escFi[j];
+        j += 1;
+        let slots = c.l1(call);
+        var i = 0;
+        while i < slots.len() {
+            let a = slots[i];
+            if a >= 0 && cstmt.stateGet(c, "cexpr:escp{fi}:{i}") != 0 { escapeCheckIn(ref c, a, a, report ? fi : ESC_MARK); }
+            i += 1;
         }
     }
 }

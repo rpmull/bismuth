@@ -223,11 +223,13 @@ fn chachaWide() : bool unsafe {
     w == 2
 }
 
-// useAvx2 turns ChaCha20's eight-block AVX2 code (and so
-// ChaCha20-Poly1305's) on, where the CPU has AVX2, or off, leaving the
-// four-block SSE2 code: for tests and benchmarks of both. It returns
-// whether the AVX2 code is on.
+// useAvx2 turns std.crypto's AVX2 code on, where the CPU has AVX2, or
+// off: ChaCha20's eight blocks at a time (and so ChaCha20-Poly1305's),
+// leaving the four-block SSE2 code, and Poly1305's four blocks at a time
+// (polyWide), leaving its 64-bit limbs: for tests and benchmarks of both.
+// It returns whether ChaCha20's AVX2 code is on.
 fn useAvx2(bool on) : bool unsafe {
+    usePolyAvx2(on);
     let cell = mem.cast<int>(core.static<[1]int>("crypto.chacha.wide"));
     core.atomicStore(cell, if on && CHACHA_EIGHT && u32x8.native() { 2 } else { 1 });
     core.atomicLoad(cell) == 2

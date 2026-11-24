@@ -8,7 +8,7 @@
 // I32X4 and I32X8) work on them
 // lane by lane, Load and Store move them, VBuild, VSplat and VExtract pack
 // and unpack them and VShuffle picks lanes of two; VOp is the rest of the
-// integer SIMD, on lanes of 8, 16 or 32 bits. Phi values come
+// integer SIMD, on lanes of 8, 16, 32 or 64 bits. Phi values come
 // first in a block; Phi argument i flows in from predecessor i. Every
 // block ends with one control kind.
 //
@@ -192,7 +192,7 @@ const OP_CPUID = 65;
 // VOp is the integer vector operation AuxInt (VOP_*) of the core.simd*
 // intrinsics past add, sub, the bitwise ops, the 32-bit shifts and the
 // shuffles: an I32X4 or I32X8 holds 16 or 32 bytes whose lanes the op
-// reads as 8-, 16- or 32-bit integers (little-endian, lane 0 lowest), as
+// reads as 8-, 16-, 32- or 64-bit integers (little-endian, lane 0 lowest), as
 // x86-64's SSE2 and AVX2 instructions do; ops that move lanes (packs and
 // zips) work within each 128-bit half of an I32X8. vopArgs gives its
 // operands and vopTypes their types.
@@ -268,7 +268,11 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // (vopByteCount; 16 or more clears the half). FROM64 is an I32X4 of the
 // I64 a in its low 8 bytes and zeros above, TO64 the I64 of an I32X4's
 // low 8 bytes (movq: with a load or a store, the 8-byte access of a
-// vector's low half).
+// vector's low half). ADD64 and SUB64 add and subtract 64-bit lanes
+// (paddq, psubq), MULU32 is each 64-bit lane's full product of the low 32
+// bits of a's and b's (pmuludq: the even 32-bit lanes, zero-extended), and
+// SHL64 and SHR64 shift every 64-bit lane of a (left, logical right) by
+// the scalar b mod 64 (psllq, psrlq).
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -322,10 +326,15 @@ const VOP_SHRBYTES = 50;
 const VOP_SHLBYTES = 51;
 const VOP_FROM64 = 52;
 const VOP_TO64 = 53;
-const VOP_COUNT = 54;
+const VOP_ADD64 = 54;
+const VOP_SUB64 = 55;
+const VOP_MULU32 = 56;
+const VOP_SHL64 = 57;
+const VOP_SHR64 = 58;
+const VOP_COUNT = 59;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }
@@ -335,7 +344,11 @@ fn vopName(int k) : str {
 fn vopArgs(int k) : int { if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 { 1 } else { 2 } }
 
 // vopShift reports whether VOp kind k shifts by a scalar amount.
-fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 }
+fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 || k == VOP_SHL64 || k == VOP_SHR64 }
+
+// vopShiftMask is the mask of a VOp shift's amount: its lanes' bits less
+// one (15 or 63).
+fn vopShiftMask(int k) : int { if k == VOP_SHL64 || k == VOP_SHR64 { 63 } else { 15 } }
 
 // vopByteShift reports whether VOp kind k shifts bytes by a constant.
 fn vopByteShift(int k) : bool { k == VOP_SHRBYTES || k == VOP_SHLBYTES }

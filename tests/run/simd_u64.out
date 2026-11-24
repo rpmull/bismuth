@@ -1,0 +1,5 @@
+u64x2: 0 wrong
+(123456789abcdef, 3) (4a0955b690f2a521, 9) (123456789abcdef0, 30) (123456789abcdeb, ffffffffffffffff)
+(2508ebceb194775a, df0d3b6997c5f42)
+(4a11d79d6328eeb4, 1be1a76d32f8be84)
+u64x4: 0 wrong
