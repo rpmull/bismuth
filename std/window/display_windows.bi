@@ -44,12 +44,13 @@ struct WinDisp {
     str device;           // on this monitor (\\.\DISPLAYn)
     VideoMode mode;
     bool modeAway;        // minimized: the desktop's mode is back for now
+    bool quiet;           // between fullscreen and windowed: no events until it's done
 }
 
 fn winDispZero() : WinDisp {
     WinDisp {
         full: false, style: 0, placement: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        exclusive: false, device: "", mode: VideoMode { width: 0, height: 0, refresh: 0.0 }, modeAway: false,
+        exclusive: false, device: "", mode: VideoMode { width: 0, height: 0, refresh: 0.0 }, modeAway: false, quiet: false,
     }
 }
 
@@ -57,6 +58,7 @@ fn winDispZero() : WinDisp {
 // size then is 0 x 0). An exclusive mode steps aside while minimized.
 fn winSized(*State s, u64 kind, i64 lp) unsafe {
     let d = mem.addr(s[0].sys.disp);
+    if d[0].quiet { return; }
     if kind == 1 {                // SIZE_MINIMIZED
         if d[0].exclusive && !d[0].modeAway {
             d[0].modeAway = true;
@@ -182,9 +184,9 @@ fn sysSetFullscreen(*State s, Fullscreen f) : bool unsafe {
         d[0].full = true;
         SetWindowLongPtrW(h, i32(GWL_STYLE), core.bitcast<*u8>(WS_POPUP_VISIBLE));
     }
+    d[0].quiet = true;
     if on {
         winCover(s);
-        pushState(s, WindowState.Fullscreen);
     } else if d[0].full {
         d[0].full = false;
         SetWindowLongPtrW(h, i32(GWL_STYLE), core.bitcast<*u8>(d[0].style));
@@ -197,8 +199,17 @@ fn sysSetFullscreen(*State s, Fullscreen f) : bool unsafe {
         d[0].placement[2] = 1;                    // SW_SHOWNORMAL
         SetWindowPlacement(h, mem.cast<u8>(mem.addr(d[0].placement[0])));
         if maxed { ShowWindow(h, i32(SW_MAXIMIZE)); }
+    }
+    d[0].quiet = false;
+    // what it is now
+    if on {
+        pushState(s, WindowState.Fullscreen);
+    } else {
         pushState(s, IsZoomed(h) != 0 ? WindowState.Maximized : WindowState.Normal);
     }
+    var cr = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(h, mem.addr(cr));
+    pushResize(s, int(cr.right - cr.left), int(cr.bottom - cr.top));
     true
 }
 
