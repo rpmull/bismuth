@@ -2,7 +2,7 @@
 // Claymore), on a headless device, for tests/rt_gpu.bi: blend factors,
 // operations, write masks, blend constants and alpha to coverage;
 // depth-only passes, separate depth load actions and depth bias;
-// screen-space derivatives. Each
+// screen-space derivatives; comparison samplers. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -12,6 +12,28 @@ import std.gfx;
 @fragment
 fn slopeFs(gfx.ColorVaryings i) : vec4 {
     vec4(ddx(i.pos.x), ddy(i.pos.y), fwidth(i.pos.xy).x * 0.5, 1.0)
+}
+
+// passVs passes color vertices through, so that a fragment stage's
+// uniform block is slot 0.
+@vertex
+fn passVs(gfx.ColorVertex v) : gfx.ColorVaryings {
+    gfx.ColorVaryings { pos: vec4(v.pos, 1.0), color: v.color }
+}
+
+struct ShadowParams {
+    vec4 p;    // x: added to u; y: the reference depth
+}
+
+// shadowFs compares the reference depth with the shadow map at the
+// pixel's position (shifted by p.x) into red and blue, and loads its
+// depth into green.
+@fragment
+fn shadowFs(gfx.ColorVaryings i, DepthTexture2D shadow, SamplerCmp smp, @uniform ShadowParams sp) : vec4 {
+    let size = shadow.size();
+    let uv = i.pos.xy / vec2(f32(size.x), f32(size.y)) + vec2(sp.p.x, 0.0);
+    let v = shadow.sampleCompare(smp, uv, sp.p.y);
+    vec4(v, shadow.load(ivec2(i32(i.pos.x), i32(i.pos.y))), v, 1.0)
 }
 
 fn check(bool ok, str what) {
@@ -235,6 +257,51 @@ fn derivativeChecks(gfx.Device dev) {
     check(ddx(1.5) == 0.0 && fwidth(vec2(1.0, 2.0)) == vec2(0.0, 0.0), "derivatives are 0 on the CPU");
 }
 
+fn compareChecks(gfx.Device dev) {
+    let rt = target(dev, 4, 4);
+    let z = target(dev, 4, 4, .Depth32F);
+    // the shadow map: 0.25 on the left half, 1 on the right
+    let zonly = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .Depth32F, depthCompare: .Always, depthWrite: true });
+    var left = List<gfx.ColorVertex>();
+    ref quad(ref left, -1.0, -1.0, 0.0, 1.0, 0.25, vec4(1.0, 1.0, 1.0, 1.0));
+    drawQuads(dev, zonly, { depth: z, clearDepth: 1.0 }, left);
+
+    let pip = dev.pipeline({ vertex: core.shader(passVs), fragment: core.shader(shadowFs), colorFormat: .Rgba8 }).expect("shadow pipeline");
+    let cmpLinear = dev.sampler({ compare: .LessEqual }).expect("comparison sampler");
+    let cmpNearest = dev.sampler({ compare: .LessEqual, filter: .Nearest }).expect("comparison sampler");
+    var full = List<gfx.ColorVertex>();
+    ref quad(ref full, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(1.0, 1.0, 1.0, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(full) }).expect("vertex buffer");
+    var px = List<u8>();
+    for k in 0..2 {
+        let bind = dev.bindings({ vertex: [vb], images: [z], samplers: [k == 0 ? cmpNearest : cmpLinear] }).expect("bindings");
+        dev.beginPass({ color: rt, clear: gfx.rgba(0.0, 0.0, 0.0, 0.0) });
+        var enc = dev.encoder();
+        ref enc.setPipeline(pip);
+        ref enc.setBindings(bind);
+        // nearest: at each texel's center; linear: a quarter texel to the right
+        ref enc.setUniforms(0, ShadowParams { p: vec4(k == 0 ? 0.0 : 0.125, 0.5, 0.0, 0.0) });
+        ref enc.draw(0, 6);
+        dev.endPass();
+        dev.commit();
+        px = dev.readImage(rt).expect("readImage");
+        dev.destroyBindings(bind);
+        if k == 0 {
+            check(near(pixel(px, 4, 1, 1), [0, 64, 0, 255]) && near(pixel(px, 4, 2, 1), [255, 255, 255, 255]),
+                "sampleCompare with a nearest comparison sampler, and load of a depth texture: {pixel(px, 4, 1, 1)} {pixel(px, 4, 2, 1)}");
+        }
+    }
+    check(near(pixel(px, 4, 0, 2), [0, 64, 0, 255]) && near(pixel(px, 4, 1, 2), [128, 64, 128, 255]) && near(pixel(px, 4, 3, 2), [255, 255, 255, 255]),
+        "sampleCompare filters the comparisons bilinearly: {pixel(px, 4, 0, 2)} {pixel(px, 4, 1, 2)} {pixel(px, 4, 3, 2)}");
+
+    // the CPU implementation agrees
+    let List<f32> ds = [0.25, 0.25, 1.0, 1.0];
+    let t = DepthTexture2D.new(4, 1, ds.asSlice());
+    let c = t.sampleCompare(SamplerCmp {}, vec2(0.5, 0.5), 0.5);
+    let n = t.sampleCompare(SamplerCmp { filter: .Nearest }, vec2(0.6, 0.5), 0.5);
+    check(c > 0.49 && c < 0.51 && n == 1.0 && t.load(ivec2(0, 0)) == 0.25, "sampleCompare on the CPU ({c}, {n})");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -247,5 +314,6 @@ fn main() {
     blendChecks(dev);
     depthChecks(dev);
     derivativeChecks(dev);
+    compareChecks(dev);
     dev.close();
 }

@@ -47,7 +47,9 @@ declaration and no reflection step:
 | a struct (fragment stage) | the varyings: the vertex stage's result type. Its `@position` field reads the fragment's window position (`SV_Position`, `[[position]]`, `FragCoord`) |
 | `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
 | `Texture2D` | a texture binding |
+| `DepthTexture2D` | a texture binding of a depth image, read through a comparison sampler (shadow maps) |
 | `Sampler` | a sampler binding |
+| `SamplerCmp` | a comparison sampler binding (`gfx.SamplerDesc.compare`) |
 | `MutSlice<T>` / `Slice<T>` (or `view Slice<T>`) | a read-write / read-only storage buffer of T |
 | `@vertexIndex i32`, `@instanceIndex i32` | vertex stage system values |
 | `@frontFacing bool` | fragment stage |
@@ -165,6 +167,17 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   (`Texture2D.new(w, h, slice)`), and `Sampler` (`filter: Nearest/Linear`,
   `wrap: Clamp/Repeat`, which the CPU implementation follows; on the GPU the
   renderer's sampler object decides).
+- `DepthTexture2D` (`size()`, `load(ivec2) : f32`, `sampleCompare(SamplerCmp,
+  vec2 uv, f32 ref) : f32`, `sampleCompareLevelZero`), built on the CPU from
+  depths (`DepthTexture2D.new(w, h, slice)`), and `SamplerCmp` (`compare`,
+  `filter`, for the CPU implementation): `sampleCompare` compares `ref` with
+  the texels around uv (`ref <= texel` for `LessEqual`) and blends the
+  results bilinearly, the hardware's 2x2 percentage-closer filter. Outside
+  fragment stages it samples level 0. SPIR-V: a `Depth` image and
+  `OpImageSampleDrefImplicitLod`/`ExplicitLod`; HLSL: `Texture2D<float>`,
+  `SamplerComparisonState`, `SampleCmp`/`SampleCmpLevelZero`; MSL:
+  `depth2d<float>` and `sample_compare`. A stage's textures of both kinds
+  count together (`images[k]`), and so do its samplers (`samplers[k]`).
 - `Rgba8` and `toVec4()`; `discard()`.
 - `ddx(x)`, `ddy(x)` and `fwidth(x)` for `f32` and `vec2`–`vec4`:
   screen-space derivatives (how much x changes to the next pixel right
@@ -373,10 +386,9 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Texture arrays, cube maps, depth textures (`depth2d`, so far a depth
-  image is read through a `Texture2D`, its depth in `.r`) and comparison
-  samplers, storage textures, and atomics and workgroup memory for
-  compute.
+- Texture arrays, cube maps, storage textures, and atomics and workgroup
+  memory for compute. (A depth image is read through a `Texture2D`, its
+  depth in `.r`, or through a `DepthTexture2D` with a comparison sampler.)
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).

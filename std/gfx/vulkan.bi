@@ -2158,7 +2158,7 @@ fn vkSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     var ci = VkSamplerCreateInfo {
         sType: 31, next: mem.null<u8>(), flags: 0, magFilter: filter, minFilter: filter, mipmapMode: mip,
         addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, anisotropyEnable: 0, maxAnisotropy: 1.0,
-        compareEnable: 0, compareOp: 0, minLod: 0.0, maxLod: maxLod, borderColor: 0, unnormalized: 0,
+        compareEnable: o.desc.compare != Compare.Never ? 1 : 0, compareOp: vkCompare(o.desc.compare), minLod: 0.0, maxLod: maxLod, borderColor: 0, unnormalized: 0,
     };
     let x = mem.cast<VkSmpObj>(calloc(1, sizeof(VkSmpObj)));
     let r = v[0].createSampler(v[0].device, mem.addr(ci), mem.null<u8>(), mem.addr(x[0].sampler));

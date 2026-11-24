@@ -51,6 +51,8 @@ const OP_TRANSPOSE = 84;
 const OP_SAMPLEDIMAGE = 86;
 const OP_IMAGESAMPLEIMPLICIT = 87;
 const OP_IMAGESAMPLEEXPLICIT = 88;
+const OP_IMAGESAMPLEDREFIMPLICIT = 89;
+const OP_IMAGESAMPLEDREFEXPLICIT = 90;
 const OP_IMAGEFETCH = 95;
 const OP_IMAGEQUERYSIZELOD = 103;
 const OP_CONVERTFTOU = 109;
@@ -422,6 +424,8 @@ fn typ(ref Spv s, int t) : int {
     }
     if k == sir.TK_TEXTURE {
         let f = typ(ref s, sir.TFLOAT);
+        // sampled type, Dim 2D, Depth, Arrayed, MS, Sampled 1, format Unknown
+        if s.h.tN[t] == sir.TEX_DEPTH { return simpleType(ref s, "image2ddepth", OP_TYPEIMAGE, cat(l4(f, 1, 1, 0), l3(0, 1, 0))); }
         return simpleType(ref s, "image2d", OP_TYPEIMAGE, cat(l4(f, 1, 0, 0), l3(0, 1, 0)));
     }
     if k == sir.TK_SAMPLER { return simpleType(ref s, "sampler", OP_TYPESAMPLER, List<int>()); }
@@ -1326,7 +1330,9 @@ fn glslOf(int b) : int {
 
 fn builtin(ref Spv s, int e) : int {
     let op = s.h.eI[e];
-    if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE { return texture(ref s, e); }
+    if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE || op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
+        return texture(ref s, e);
+    }
     let as = s.h.eArgs[e];
     let args = exprs(ref s, as);
     var sc = -1;
@@ -1361,11 +1367,19 @@ fn texture(ref Spv s, int e) : int {
     let op = s.h.eI[e];
     let as = s.h.eArgs[e];
     let t = s.h.eT[e];
+    let texT = ref s.h.exprType(as[0]);
+    let depth = s.h.tN[texT] == sir.TEX_DEPTH;
     let tp = place(ref s, as[0]);
-    let img = value(ref s, OP_LOAD, sir.TTEXTURE, l1(tp.id));
+    let img = value(ref s, OP_LOAD, texT, l1(tp.id));
     if op == sir.B_LOAD {
         let c = expr(ref s, as[1]);
         let z = constInt(ref s, sir.TINT, 0);
+        if depth {
+            // a fetch gives four components; depth is the first
+            let v4 = ref s.h.vec(sir.FLOAT, 4);
+            let texel = value(ref s, OP_IMAGEFETCH, v4, l4(img, c, 2, z));
+            return value(ref s, OP_COMPOSITEEXTRACT, t, l2(texel, 0));
+        }
         return value(ref s, OP_IMAGEFETCH, t, l4(img, c, 2, z));
     }
     if op == sir.B_TEXSIZE {
@@ -1373,17 +1387,25 @@ fn texture(ref Spv s, int e) : int {
         let z = constInt(ref s, sir.TINT, 0);
         return value(ref s, OP_IMAGEQUERYSIZELOD, t, l2(img, z));
     }
+    let smpT = ref s.h.exprType(as[1]);
     let spp = place(ref s, as[1]);
-    let smp = value(ref s, OP_LOAD, sir.TSAMPLER, l1(spp.id));
-    var sit = s.typeIDs.get("sampledimage");
+    let smp = value(ref s, OP_LOAD, smpT, l1(spp.id));
+    let skey = depth ? "sampledimagedepth" : "sampledimage";
+    var sit = s.typeIDs.get(skey);
     if sit < 0 {
         sit = id(ref s);
-        ref s.typeIDs.put("sampledimage", sit);
-        let tt = typ(ref s, sir.TTEXTURE);
+        ref s.typeIDs.put(skey, sit);
+        let tt = typ(ref s, texT);
         wop(ref s.types, OP_TYPESAMPLEDIMAGE, l2(sit, tt));
     }
     let si = valueT(ref s, OP_SAMPLEDIMAGE, sit, l2(img, smp));
     let uv = expr(ref s, as[2]);
+    if op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
+        let dref = expr(ref s, as[3]);
+        if op == sir.B_SAMPLECMP && s.m.stage == sir.FRAGMENT { return value(ref s, OP_IMAGESAMPLEDREFIMPLICIT, t, l3(si, uv, dref)); }
+        let lz = constFloat(ref s, 0.0);
+        return value(ref s, OP_IMAGESAMPLEDREFEXPLICIT, t, cat(l3(si, uv, dref), l2(2, lz)));
+    }
     if op == sir.B_SAMPLE && s.m.stage == sir.FRAGMENT { return value(ref s, OP_IMAGESAMPLEIMPLICIT, t, l2(si, uv)); }
     var lod = constFloat(ref s, 0.0);
     if op == sir.B_SAMPLELEVEL { lod = expr(ref s, as[3]); }

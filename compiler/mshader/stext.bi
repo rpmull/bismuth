@@ -133,8 +133,14 @@ fn typeName(ref TextGen g, int t) : str {
         useType(ref g, t);
         return getStr(g, g.snames, t);
     }
-    if k == sir.TK_TEXTURE { return if g.hlsl { "Texture2D<float4>" } else { "texture2d<float>" }; }
-    if k == sir.TK_SAMPLER { return if g.hlsl { "SamplerState" } else { "sampler" }; }
+    if k == sir.TK_TEXTURE {
+        if g.h.tN[t] == sir.TEX_DEPTH { return if g.hlsl { "Texture2D<float>" } else { "depth2d<float>" }; }
+        return if g.hlsl { "Texture2D<float4>" } else { "texture2d<float>" };
+    }
+    if k == sir.TK_SAMPLER {
+        if g.hlsl && g.h.tN[t] == sir.SMP_COMPARE { return "SamplerComparisonState"; }
+        return if g.hlsl { "SamplerState" } else { "sampler" };
+    }
     fail(ref g, "no {lang(g)} type for {g.h.typeStr(t)}");
     ""
 }
@@ -456,10 +462,10 @@ fn hlslResources(ref TextGen g) {
             ref g.out.write("};\n");
             putStr(ref g.strs, ref g.cbuf, v, name);
         } else if k == sir.P_TEXTURE {
-            ref g.out.write("Texture2D<float4> {name} : register(t{g.m.bHLSL[pi]});\n");
+            ref g.out.write("{typeName(ref g, vt)} {name} : register(t{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_SAMPLER {
-            ref g.out.write("SamplerState {name} : register(s{g.m.bHLSL[pi]});\n");
+            ref g.out.write("{typeName(ref g, vt)} {name} : register(s{g.m.bHLSL[pi]});\n");
             putStr(ref g.strs, ref g.global, v, name);
         } else if k == sir.P_STORAGE {
             let el = storageElem(ref g, vt);
@@ -1005,6 +1011,12 @@ fn builtin(ref TextGen g, int e) : str {
     } else if op == sir.B_SAMPLELEVEL {
         if g.hlsl { return "{args[0]}.SampleLevel({args[1]}, {args[2]}, {args[3]})"; }
         return "{args[0]}.sample({args[1]}, {args[2]}, level({args[3]}))";
+    } else if op == sir.B_SAMPLECMP && frag {
+        if g.hlsl { return "{args[0]}.SampleCmp({args[1]}, {args[2]}, {args[3]})"; }
+        return "{args[0]}.sample_compare({args[1]}, {args[2]}, {args[3]})";
+    } else if op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
+        if g.hlsl { return "{args[0]}.SampleCmpLevelZero({args[1]}, {args[2]}, {args[3]})"; }
+        return "{args[0]}.sample_compare({args[1]}, {args[2]}, {args[3]}, level(0))";
     } else if op == sir.B_LOAD {
         if g.hlsl { return "{args[0]}.Load(int3({args[1]}, 0))"; }
         return "{args[0]}.read(uint2({args[1]}))";
@@ -1097,7 +1109,7 @@ fn entry(ref TextGen g) {
             }
         } else if k == sir.P_TEXTURE {
             if !g.hlsl {
-                ref params.push("texture2d<float> {pn} [[texture({g.m.bMetal[pi]})]]");
+                ref params.push("{typeName(ref g, vt)} {pn} [[texture({g.m.bMetal[pi]})]]");
                 ref args.push(pn);
             }
         } else if k == sir.P_SAMPLER {

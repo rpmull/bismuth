@@ -553,6 +553,7 @@ fn sysSampler(*DevState s, ref SamplerObj o) : void ! GfxError unsafe {
     objc.msgU(sd, objc.sel("setMagFilter:"), filter);
     objc.msgU(sd, objc.sel("setSAddressMode:"), wrap);
     objc.msgU(sd, objc.sel("setTAddressMode:"), wrap);
+    if o.desc.compare != Compare.Never { objc.msgU(sd, objc.sel("setCompareFunction:"), mtlCompare(o.desc.compare)); }
     let smp = objc.msg1(m[0].device, objc.sel("newSamplerStateWithDescriptor:"), sd);
     objc.call(sd, "release");
     if mem.isNull(smp) { return GfxError.Failed("newSamplerStateWithDescriptor failed"); }
@@ -619,6 +620,8 @@ fn mtlBlendFactor(BlendFactor f) : u64 {
         DstAlpha => 8, OneMinusDstAlpha => 9, SrcAlphaSaturated => 10, Constant => 11, OneMinusConstant => 12,
     }
 }
+
+fn mtlCompare(Compare c) : u64 { match c { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 } }
 
 fn mtlLoadAction(LoadAction a) : u64 { match a { Clear => 2, Load => 1, DontCare => 0 } }
 
@@ -705,7 +708,7 @@ fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     }
     let dd = objc.call(objc.call(objc.cls("MTLDepthStencilDescriptor"), "alloc"), "init");
     let test = d.depthFormat != PixelFormat.None && (d.depthCompare != Compare.Always || d.depthWrite);
-    let cmp = u64(match d.depthCompare { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 });
+    let cmp = mtlCompare(d.depthCompare);
     objc.msgU(dd, objc.sel("setDepthCompareFunction:"), test ? cmp : 7);
     objc.msgB(dd, objc.sel("setDepthWriteEnabled:"), test && d.depthWrite);
     let ds = objc.msg1(m[0].device, objc.sel("newDepthStencilStateWithDescriptor:"), dd);

@@ -647,8 +647,11 @@ fn d3dSamplerDesc(view SamplerDesc s) : d3d11.SamplerDesc {
     let filter = s.filter == Filter.Linear
         ? (mipLinear ? d3d11.FILTER_MIN_MAG_MIP_LINEAR : d3d11.FILTER_MIN_MAG_LINEAR_MIP_POINT)
         : (mipLinear ? d3d11.FILTER_MIN_MAG_POINT_MIP_LINEAR : d3d11.FILTER_MIN_MAG_MIP_POINT);
+    // a comparison sampler is the same filter with D3D11_FILTER_REDUCTION_TYPE_COMPARISON
+    let cmp = s.compare != Compare.Never;
     d3d11.SamplerDesc {
-        filter: u32(filter), addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, maxAnisotropy: 1, comparisonFunc: u32(d3d11.COMPARISON_ALWAYS),
+        filter: u32(filter | (cmp ? 128 : 0)), addressU: wrap, addressV: wrap, addressW: wrap, mipLodBias: 0.0, maxAnisotropy: 1,
+        comparisonFunc: cmp ? d3dCompare(s.compare) : u32(d3d11.COMPARISON_ALWAYS),
         borderColor: [0.0, 0.0, 0.0, 0.0], minLod: 0.0, maxLod: s.mipFilter == MipFilter.None ? 0.0 : 3.402823e38,
     }
 }

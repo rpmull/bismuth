@@ -152,6 +152,90 @@ fn wrapIndex(SamplerWrap w, i32 i, i32 n) : i32 {
     i.clampTo(0, n - 1)
 }
 
+// DepthTexture2D is a depth texture (a shadow map) read through a
+// comparison sampler: sampleCompare compares a reference depth with the
+// texels around uv and filters the results (hardware percentage-closer
+// filtering). On the GPU it is a texture binding, like Texture2D (a
+// stage's k-th texture of either type reads images[k]); on the CPU it
+// reads depths from memory (row-major, top row first).
+struct DepthTexture2D {
+    priv i32 w;
+    priv i32 h;
+    priv Slice<f32> depths;
+}
+
+// SamplerCompare is how a comparison sampler compares: reference <op>
+// texel, 1 where it holds and 0 where not.
+enum SamplerCompare { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
+
+// SamplerCmp is a comparison sampler. On the GPU it is a sampler binding
+// (samplers[k], counted with Sampler parameters) configured by the
+// renderer (gfx.SamplerDesc.compare); these fields drive the CPU
+// implementation.
+struct SamplerCmp {
+    SamplerCompare compare = SamplerCompare.LessEqual;
+    SamplerFilter filter = SamplerFilter.Linear;
+}
+
+impl SamplerCmp {
+    fn test(view self, f32 r, f32 d) : f32 {
+        let pass = match self.compare {
+            Never => false,
+            Less => r < d,
+            Equal => r == d,
+            LessEqual => r <= d,
+            Greater => r > d,
+            NotEqual => r != d,
+            GreaterEqual => r >= d,
+            Always => true,
+        };
+        pass ? 1.0 : 0.0
+    }
+}
+
+impl DepthTexture2D {
+    fn new(i32 width, i32 height, Slice<f32> depths) : DepthTexture2D {
+        if int(width) * int(height) > depths.len() {
+            panic("DepthTexture2D {width}x{height} needs {int(width) * int(height)} depths, got {depths.len()}");
+        }
+        DepthTexture2D { w: width, h: height, depths: depths }
+    }
+
+    fn size(view self) : ivec2 { ivec2(self.w, self.h) }
+
+    // load reads one depth, with no comparison.
+    fn load(view self, ivec2 p) : f32 { self.depth(p.x.clampTo(0, self.w - 1), p.y.clampTo(0, self.h - 1)) }
+
+    // sampleCompare compares r with the texels at uv (clamped to the
+    // edge): the nearest one, or the four around uv blended bilinearly.
+    fn sampleCompare(view self, SamplerCmp s, vec2 uv, f32 r) : f32 {
+        let fx = uv.x * f32(self.w);
+        let fy = uv.y * f32(self.h);
+        if s.filter == SamplerFilter.Nearest { return s.test(r, self.depth(self.cx(i32(fx.floor())), self.cy(i32(fy.floor())))); }
+        let x = fx - 0.5;
+        let y = fy - 0.5;
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let tx = x - x0;
+        let ty = y - y0;
+        let ix = i32(x0);
+        let iy = i32(y0);
+        let a = s.test(r, self.depth(self.cx(ix), self.cy(iy)));
+        let b = s.test(r, self.depth(self.cx(ix + 1), self.cy(iy)));
+        let c = s.test(r, self.depth(self.cx(ix), self.cy(iy + 1)));
+        let d = s.test(r, self.depth(self.cx(ix + 1), self.cy(iy + 1)));
+        mix(mix(a, b, tx), mix(c, d, tx), ty)
+    }
+
+    // sampleCompareLevelZero is sampleCompare of mip level 0, for stages
+    // other than fragment ones (CPU textures have one level).
+    fn sampleCompareLevelZero(view self, SamplerCmp s, vec2 uv, f32 r) : f32 { self.sampleCompare(s, uv, r) }
+
+    fn depth(view self, i32 x, i32 y) : f32 { self.depths[int(y) * int(self.w) + int(x)] }
+    fn cx(view self, i32 i) : i32 { i.clampTo(0, self.w - 1) }
+    fn cy(view self, i32 i) : i32 { i.clampTo(0, self.h - 1) }
+}
+
 // Rgba8 is a color as four bytes. As a field of a vertex struct it is a
 // normalized 8-bit attribute (4 bytes in the vertex buffer); shader code
 // reads it with toVec4().

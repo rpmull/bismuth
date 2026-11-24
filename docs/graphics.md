@@ -552,7 +552,7 @@ Notes on the choices:
 - **Not yet:** storage textures, atomics and workgroup memory in compute
   stages (they wait on the shaders, [shaders.md §5](shaders.md#5-later)),
   instanced vertex buffers with a step rate other than 1, indirect draws
-  and dispatches, comparison samplers for depth images, and a pipeline
+  and dispatches, and a pipeline
   cache on disk for Vulkan and Direct3D 12 pipelines (Direct3D's compiled
   HLSL and Metal's pipelines are cached).
 
@@ -650,6 +650,7 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `PassDesc { depth }` with no `color` | a depth-only pass (shadow maps): the depth image is the whole target, on every device; its pipelines have `colorFormat: .None`. A pass into the window with a depth image of its own is no longer possible (it never needed one: `Options.depth`) |
 | `PassDesc.depthAction` | what a pass does with depth first (`Clear`, `Load`, `DontCare`); unset, it follows `action`, so a pass can keep depth and clear color, or the reverse |
 | `PipelineDesc.depthBias`, `depthBiasSlope`, `depthBiasClamp` | depth bias for shadow casters: a constant in the depth format's smallest steps (an integer on Direct3D), a factor of the triangle's depth slope, and a clamp (0: none); off while both are 0 |
+| `SamplerDesc.compare`, `DepthTexture2D.sampleCompare(SamplerCmp, uv, ref)` | comparison samplers for shadow maps: a sampler made with a `compare` other than `Never` compares a reference depth with the texels and filters the results (percentage-closer filtering); shaders read the depth image as a `DepthTexture2D` through a `SamplerCmp` ([shaders.md](shaders.md#built-ins)). Vulkan's `compareEnable`, Direct3D's comparison filters, Metal's `compareFunction` |
 | `ddx`, `ddy`, `fwidth` in fragment stages | screen-space derivatives ([shaders.md](shaders.md#built-ins)), for normal maps' tangent frames, specular antialiasing and grid lines |
 
 How the backends do it: Vulkan's color blend attachment state and

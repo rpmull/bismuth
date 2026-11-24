@@ -246,6 +246,7 @@ struct SamplerDesc {
     Filter    filter = Filter.Linear;
     Wrap      wrap = Wrap.Clamp;
     MipFilter mipFilter = MipFilter.Linear;
+    Compare   compare = Compare.Never;   // Never: an ordinary sampler; else a comparison sampler (SamplerCmp in shaders)
 }
 
 struct PipelineDesc {

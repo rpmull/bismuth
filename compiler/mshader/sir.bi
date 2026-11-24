@@ -49,6 +49,16 @@ const TMAT4 = 4;
 const TTEXTURE = 5;
 const TSAMPLER = 6;
 const TVOID = 7;
+const TDEPTHTEX = 8;     // DepthTexture2D: a TK_TEXTURE of variant TEX_DEPTH
+const TSAMPLERCMP = 9;   // SamplerCmp: a TK_SAMPLER of variant SMP_COMPARE
+
+// texture variants: tN of a TK_TEXTURE type
+const TEX_2D = 0;
+const TEX_DEPTH = 1;
+
+// sampler variants: tN of a TK_SAMPLER type
+const SMP_PLAIN = 0;
+const SMP_COMPARE = 1;
 
 // expression kinds
 const E_CONST = 0;
@@ -119,6 +129,8 @@ const B_DDY = 38;
 const B_FWIDTH = 39;
 const B_ALL = 40;
 const B_ANY = 41;
+const B_SAMPLECMP = 42;     // a comparison sample: implicit level in fragment stages
+const B_SAMPLECMPLZ = 43;   // a comparison sample of level 0
 
 fn builtinName(int b) : str {
     match b {
@@ -127,7 +139,8 @@ fn builtinName(int b) : str {
         15 => "exp", 16 => "exp2", 17 => "log", 18 => "log2", 19 => "sin", 20 => "cos", 21 => "tan", 22 => "asin",
         23 => "acos", 24 => "atan", 25 => "atan2", 26 => "dot", 27 => "cross", 28 => "length", 29 => "distance",
         30 => "normalize", 31 => "reflect", 32 => "transpose", 33 => "sample", 34 => "sampleLevel", 35 => "load",
-        36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", _ => "any",
+        36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", 41 => "any", 42 => "sampleCompare",
+        _ => "sampleCompareLevelZero",
     }
 }
 
@@ -302,8 +315,8 @@ struct Sh {
         if k == TK_MATRIX { return "mat{self.tN[t]}"; }
         if k == TK_ARRAY { return "[{self.tN[t]}]{self.typeStr(self.tElem[t])}"; }
         if k == TK_STRUCT { return self.tName[t]; }
-        if k == TK_TEXTURE { return "Texture2D"; }
-        if k == TK_SAMPLER { return "Sampler"; }
+        if k == TK_TEXTURE { return self.tN[t] == TEX_DEPTH ? "DepthTexture2D" : "Texture2D"; }
+        if k == TK_SAMPLER { return self.tN[t] == SMP_COMPARE ? "SamplerCmp" : "Sampler"; }
         if k == TK_BUFFER { return "Slice<{self.typeStr(self.tElem[t])}>"; }
         "void"
     }
@@ -578,6 +591,10 @@ fn newSh() : Sh {
     ref s.addType(TK_TEXTURE);
     ref s.addType(TK_SAMPLER);
     ref s.addType(TK_VOID);
+    let dt = ref s.addType(TK_TEXTURE);
+    s.tN[dt] = TEX_DEPTH;
+    let ct = ref s.addType(TK_SAMPLER);
+    s.tN[ct] = SMP_COMPARE;
     s
 }
 

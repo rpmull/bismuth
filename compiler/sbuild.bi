@@ -233,7 +233,8 @@ fn isCore(view checker.Checker c, int t, view str names) : bool {
     n != "" && " {names} ".contains(" {n} ")
 }
 
-const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D Sampler Rgba8";
+const MATH = "vec2 vec3 vec4 ivec2 ivec3 mat4 Texture2D DepthTexture2D Sampler SamplerCmp Rgba8";
+const RESOURCES = "Texture2D DepthTexture2D Sampler SamplerCmp";
 
 fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
     let k = c.ty.kind[t];
@@ -262,7 +263,9 @@ fn typ(ref checker.Checker c, ref B b, int t, int p) : int {
         if cn == "ivec2" || cn == "ivec3" { return ref c.sh.vec(sir.INT, int(cn.byteAt(4)) - 48); }
         if cn == "mat4" { return sir.TMAT4; }
         if cn == "Texture2D" { return sir.TTEXTURE; }
+        if cn == "DepthTexture2D" { return sir.TDEPTHTEX; }
         if cn == "Sampler" { return sir.TSAMPLER; }
+        if cn == "SamplerCmp" { return sir.TSAMPLERCMP; }
         if cn == "Rgba8" { return ref c.sh.vec(sir.FLOAT, 4); }
         if ccall.sliceElem(c, t) >= 0 {
             errf(ref c, ref b, p, "a Slice<T> is a storage buffer, which only a shader stage's own parameters can be");
@@ -1237,7 +1240,7 @@ fn member(ref checker.Checker c, ref B b, int m) : int {
             errf(ref c, ref b, m, "read an Rgba8 with toVec4() in shader code");
             return bad0(ref c);
         }
-        if isCore(c, xt, "Texture2D Sampler") {
+        if isCore(c, xt, RESOURCES) {
             errf(ref c, ref b, m, "{c.typeStr(xt)} fields are CPU-side state; use its methods");
             return bad0(ref c);
         }
@@ -1365,7 +1368,7 @@ fn structLit(ref checker.Checker c, ref B b, int v) : int {
         errf(ref c, ref b, v, "build a mat4 with mat4.identity(), mat4.new(d) or an array literal of 16 floats");
         return bad0(ref c);
     }
-    if isCore(c, st, "Texture2D Sampler Rgba8") {
+    if isCore(c, st, "{RESOURCES} Rgba8") {
         errf(ref c, ref b, v, "{c.typeStr(st)} values come from the stage's parameters in shader code");
         return bad0(ref c);
     }
@@ -1806,6 +1809,20 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
             return bi(ref c, sir.B_TEXSIZE, i2, xs);
         }
         errf(ref c, ref b, p, "Texture2D.{name} is not available in shader code");
+        return bad0(ref c);
+    }
+    if selfName == "DepthTexture2D" {
+        if name == "sampleCompare" {
+            // implicit derivatives exist only in fragment stages
+            return bi(ref c, if b.m.stage == sir.FRAGMENT { sir.B_SAMPLECMP } else { sir.B_SAMPLECMPLZ }, sir.TFLOAT, xs);
+        }
+        if name == "sampleCompareLevelZero" { return bi(ref c, sir.B_SAMPLECMPLZ, sir.TFLOAT, xs); }
+        if name == "load" { return bi(ref c, sir.B_LOAD, sir.TFLOAT, xs); }
+        if name == "size" {
+            let i2 = ref c.sh.vec(sir.INT, 2);
+            return bi(ref c, sir.B_TEXSIZE, i2, xs);
+        }
+        errf(ref c, ref b, p, "DepthTexture2D.{name} is not available in shader code");
         return bad0(ref c);
     }
     if selfName == "" {
