@@ -2143,7 +2143,7 @@ fn isCoreIntrinsic(view str name) : bool {
 // simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
 // the index of its kind (ir.VOP_*: lcall.simdOp).
 fn simdVopNames() : List<str> {
-    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", "", "simdAdd64", "simdSub64", "simdMulU32", "simdShl64", "simdShr64"]
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", "", "simdAdd64", "simdSub64", "simdMulU32", "simdShl64", "simdShr64", "simdAlignr", "simdSha256Rnds2", "simdSha256Msg1", "simdSha256Msg2", "simdSha256H", "simdSha256H2", "simdSha256Su0", "simdSha256Su1", "simdClmulLo", "simdClmulHi", "simdAesEnc", "simdAesEncLast", "simdAese", "simdAesmc"]
 }
 
 // simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
@@ -2323,6 +2323,32 @@ fn simdFloatIntrinsic(ref checker.Checker c, int call, view str mod, view str na
 //                                             as a struct U of four
 //   core.simdSetLo/SetHi(T a, U h) : T        a with that half replaced
 //   core.simdJoin<T>(U lo, U hi) : T          eight lanes of two halves
+//   core.simdAlignr(T a, T b, int n) : T      four lanes: the 16 bytes of b
+//                                             (low) then a from byte n on, n
+//                                             a constant 0..16 (palignr; ext)
+//   core.simdSha256Rnds2(T a, T b, T wk) : T  x86-64's SHA extensions
+//   core.simdSha256Msg1/Msg2(T a, T b) : T    (sha256rnds2 with wk as xmm0,
+//                                             sha256msg1, sha256msg2)
+//   core.simdSha256H/H2/Su1(T a, T b, T c) : T   arm64's SHA2 instructions
+//   core.simdSha256Su0(T a, T b) : T          (sha256h, sha256h2, sha256su1,
+//                                             sha256su0), a the register
+//                                             they write. Each needs a CPU
+//                                             that has them (the program
+//                                             asks first) and four u32
+//                                             lanes; the arm64 ones are
+//                                             refused for x86-64 targets
+//   core.simdClmulLo/Hi(T a, T b) : T         four lanes: the 128-bit
+//                                             carry-less product of a's
+//                                             and b's low (high) 64 bits
+//                                             (pclmulqdq 0x00, 0x11; pmull,
+//                                             pmull2); the CPU must have it
+//   core.simdAesEnc/AesEncLast(T a, T k) : T  four lanes: x86-64's aesenc
+//                                             and aesenclast, an AES round
+//                                             of the state a with key k
+//   core.simdAese(T a, T k) : T               arm64's aese (a ^ k, then
+//   core.simdAesmc(T a) : T                   SubBytes, ShiftRows) and aesmc
+//                                             (MixColumns); refused for
+//                                             x86-64. The CPU must have them
 //   core.cpuid(u32 leaf, u32 sub, int r) : u32   register r (0..3: eax, ebx,
 //                                             ecx, edx) of cpuid; 0 off x86-64
 //   core.xgetbv(u32 n) : u32                  the low half of XCR n; 0 off x86-64
@@ -2436,6 +2462,7 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         }
         return types.K_VOID;
     }
+    if name == "simdAlignr" || name.startsWith("simdSha256") || name.startsWith("simdClmul") || name.startsWith("simdAes") { return simdShaIntrinsic(ref c, call, mod, name); }
     if intrArgs(ref c, call, mod, name, 2) {
         let x = callArg(c, call, 0);
         let t = cexpr.check(ref c, x, -1);
@@ -2465,6 +2492,41 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         return t;
     }
     types.K_VOID
+}
+
+// simdShaIntrinsic checks core.simdAlignr, the carry-less multiplies and
+// the SHA-256 and AES instructions
+// (simdIntrinsic): one (aesmc), two or three operands of one struct of
+// four u32 lanes, alignr's byte count a constant 0..16, and the arm64
+// ones only for arm64 (x86-64 has no fallback for them; arm64 scalarizes
+// x86-64's).
+fn simdShaIntrinsic(ref checker.Checker c, int call, view str mod, view str name) : int {
+    let three = name == "simdAlignr" || name == "simdSha256Rnds2" || name == "simdSha256H" || name == "simdSha256H2" || name == "simdSha256Su1";
+    let n = if three { 3 } else if name == "simdAesmc" { 1 } else { 2 };
+    if !intrArgs(ref c, call, mod, name, n) { return types.K_VOID; }
+    let x = callArg(c, call, 0);
+    let t = cexpr.check(ref c, x, -1);
+    if simdLanes(ref c, t) != 4 {
+        ref c.errf(x, "core.{name} needs a struct of four u32 fields, got {c.typeStr(t)}");
+        for i in 1..n { cexpr.check(ref c, callArg(c, call, i), -1); }
+        return types.K_VOID;
+    }
+    let alignr = name == "simdAlignr";
+    let vecs = if alignr { 2 } else { n };
+    for i in 1..vecs {
+        let y = callArg(c, call, i);
+        cexpr.check(ref c, y, t);
+        cexpr.coerce(ref c, y, t, false);
+    }
+    if alignr {
+        intrIntArg(ref c, call, 2);
+        let y = callArg(c, call, 2);
+        let cv = cconst.constEval(ref c, y);
+        if cv < 0 || c.cvKind[cv] != checker.CV_INT || c.cvI[cv] < 0 || c.cvI[cv] > 16 { ref c.errf(y, "core.{name}'s byte count must be a constant 0..16"); }
+    }
+    let arm = name == "simdSha256H" || name == "simdSha256H2" || name == "simdSha256Su0" || name == "simdSha256Su1" || name == "simdAese" || name == "simdAesmc";
+    if arm && c.targetArch() != "arm64" { ref c.errf(call, "core.{name} is an arm64 instruction; this target is {c.targetArch()}"); }
+    t
 }
 
 // cpuIntrinsic checks core.cpuid(leaf, sub, r) and core.xgetbv(n)

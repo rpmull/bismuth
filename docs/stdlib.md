@@ -89,7 +89,7 @@ part of the name is what the code uses, or `as` picks another
 | `std.encoding.base64` | RFC 4648: `encode` (standard, padded), `encodeRaw` (no padding), `encodeUrl`, `encodeUrlRaw`, `encodedLen(n, pad)`, `decode(text) : List<u8> ! ParseError` (any of the four); constant-time in the values of the bytes, for PEM private keys |
 | `std.uuid` | `v4()`, `v7()`, `parse(text) : Uuid ! ParseError`, `nil()`, `max()`; `Uuid` (`str` `bytes` `fromBytes` `version` `unixMillis` `isNil`, `==`, `<`, hashable, `{id}` and `{id:X}`) |
 | `std.io.compression.lz4` | the LZ4 block format: `compress(bytes)`, `decompress(block, size) : List<u8> ! DecodeError`, `maxCompressedSize(n)` |
-| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `adler32` `adler32Update`; see [below](#deflate-zlib-and-gzip) |
+| `std.io.compression.deflate` | deflate (RFC 1951) with zlib and gzip framing: `compress(bytes, level = 6, format = Format.Raw)`, `decompress(bytes, format) : List<u8> ! DecodeError`, `decompressMax(slice, limit, format, sizeHint) : List<u8>? ! DecodeError` (null past limit bytes); streams with `Inflater` (`new(format, keepRest = false)`, `write(chunk) : List<u8> ! DecodeError`, `finish`, `done`, `rest`) and `Deflater` (`write(chunk) : List<u8>`, `finish`); `crc32` `crc32Update` `crc32Raw` `adler32` `adler32Update` `useCrcFold`; see [below](#deflate-zlib-and-gzip) |
 | `std.io.compression.zlib` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (RFC 1950) |
 | `std.io.compression.gzip` | `compress(bytes, level = 6)`, `decompress(bytes) : List<u8> ! DecodeError` (every member), `decompressMax(bytes, limit) : List<u8>? ! DecodeError`, `isGzip(bytes)` (RFC 1952) |
 | `std.io.archive.zip` | zip archives: `Reader.open(bytes) : Reader ! ZipError` (`entries`, `len`, `find(name)`, `read(i, maxBytes)`, `readName`), `Entry` (`name` `kind` `method` `size` `compressedSize` `crc` `mode` `mtime`), `Writer` (`add(name, bytes, method, mode)`, `addDir`, `addSymlink`, `finish`), `isZip`; stored and deflate, CRC-32 checked, zip64; see [below](#zip-and-tar-archives) |
@@ -786,7 +786,11 @@ let crc = deflate.crc32(data);
   lengths, 8 for distances, with subtables for longer codes) and a fast
   loop that refills 64 bits at once and copies matches 8 bytes at a time;
   it runs at or above zlib's speed. Matching runs 1.1 to 1.6 times zlib's
-  time at levels 6-9. CRC-32 is slicing-by-8; Adler-32 sums in 64 bits.
+  time at levels 6-9. CRC-32 folds runs of 64 bytes or more by carry-less
+  multiplication where the CPU has it (PCLMULQDQ on x86-64, PMULL on
+  arm64: about 30 GB/s on long data here, against slicing-by-8's 1.8),
+  the rest by slicing-by-8 (`useCrcFold(false)` keeps it to the tables,
+  for tests and benchmarks); Adler-32 sums in 64 bits.
 
 ## zip and tar archives
 
@@ -1150,6 +1154,17 @@ its 64-bit limbs, and `useSsse3(false)` the four-block code to SSE2's
 shifts (for tests and benchmarks; `true` turns them back on where the
 CPU has them, and each returns whether its code is on: `useAvx2`
 ChaCha20's).
+`AesGcm` and `Aes` run on the CPU's AES and carry-less multiply
+instructions where it has them (asked once): AES-NI and PCLMULQDQ on
+x86-64 (CPUID leaf 1), the AES and PMULL instructions on arm64
+(`getauxval(AT_HWCAP)` on Linux, always on macOS). Counter mode runs
+eight blocks at a time, GHASH four blocks per reduction (Karatsuba, with
+H to H^4 kept with the key); elsewhere both are the bitsliced,
+table-free software. `useAesInstructions(false)` keeps them to the
+software (`true` turns the instructions back on; it returns whether
+they are on), and `aesInstructions()` says whether they are on. Sealing
+and opening 1400-byte packets on an x86-64 Xeon: AES-128-GCM about 3.2
+GB/s with them against 0.11 without, ChaCha20-Poly1305 1.6.
 `nonceSize()` and `tagSize()` say 12 (24) and 16.
 
 A nonce must never repeat under one key. 12-byte nonces suit a counter
@@ -1162,7 +1177,7 @@ standard allows, but 12 bytes is the normal and faster case.
 | `ChaCha20` | the stream cipher: `new(key, nonce, counter = 0)` (12-byte nonce, or 24 for XChaCha20), `xor(data) : List<u8>`, `xorInPlace(ref data)`, `xorRaw(src, dst, n)`; each call continues the keystream; running the 32-bit block counter out panics instead of repeating it |
 | One-shot | `chacha20(key, nonce, counter, data)` (encrypts and decrypts), `hchacha20(key, nonce16)` |
 | `Poly1305` | the one-time MAC: `new(key32)`, `update`, `updateRaw`, `finish`; `poly1305(key, data)` |
-| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it |
+| `Aes` | `new(key)` (AES-128, -192, -256), `encryptBlock(block16)`, `encrypt4(src, dst)` (four blocks, in `unsafe`): the forward cipher only, as GCM, CTR and QUIC header protection use it; on the CPU's AES instructions where it has them |
 
 AES is bitsliced four blocks at a time (BearSSL's `aes_ct64` design, the
 S-box as Boyar and Peralta's circuit) and GHASH multiplies through
@@ -1286,7 +1301,15 @@ their storage, not their bytes; compare digests and MACs with
 SHA-256 and SHA-512 run their 64 and 80 rounds unrolled, with the state in
 registers and the round constants as immediates (`std/crypto/sha2.bi`,
 generated by `tools/gensha2.py`); `bench/sha256` compares them with C and
-Rust. BLAKE2b's rounds (`tools/genblake2b.py`), the 25519 field products
+Rust. SHA-256 (and SHA-224, and HMAC, HKDF and PBKDF2 on them) uses the
+CPU's SHA instructions where it has them, asked once per process: x86-64's
+SHA extensions (`sha256rnds2`, `sha256msg1`, `sha256msg2`; CPUID leaf 7,
+with SSSE3 and SSE4.1) and arm64's SHA2 (`sha256h`, `sha256h2`,
+`sha256su0`, `sha256su1`; `AT_HWCAP`'s `HWCAP_SHA2` on Linux, every
+Apple Silicon CPU), about 5.5 times the unrolled code's speed on long
+messages (std/crypto/sha256hw*.bi). `useShaInstructions(false)` keeps it
+to the unrolled code (for tests and benchmarks; `true` turns them back on
+where the CPU has them; it returns whether they are on). BLAKE2b's rounds (`tools/genblake2b.py`), the 25519 field products
 (`tools/gen25519.py`) and the 256-bit Montgomery multiplications
 (`tools/genmont.py`) are generated the same way. SHA-1 is there for
 protocols that still need it (the WebSocket handshake, TOTP); it is

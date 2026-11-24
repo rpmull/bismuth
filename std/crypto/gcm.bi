@@ -1,7 +1,8 @@
 // AES-GCM (NIST SP 800-38D): AES in counter mode with a GHASH tag, the
 // AEAD of TLS 1.3 and QUIC beside ChaCha20-Poly1305. GHASH multiplies in
 // GF(2^128) with integer multiplications of bit-sparse words (BearSSL's
-// ghash_ctmul64), so it too runs without tables.
+// ghash_ctmul64), so it too runs without tables; where the CPU has AES and
+// carry-less multiply instructions both run on them (aeshw.bi).
 //
 //   let gcm = crypto.AesGcm.new(key)?;                  // 16, 24 or 32-byte key
 //   let sealed = gcm.seal(nonce, plaintext, aad)?;       // 12-byte nonce, never reused
@@ -121,6 +122,7 @@ struct AesGcm {
     priv Aes aes;
     priv u64 h0;
     priv u64 h1;
+    priv [16]u64 htab;  // H to H^4 for ghashHw (gcmHwTable)
 
     // new takes a 16, 24 or 32-byte key: AES-128-GCM, AES-192-GCM or
     // AES-256-GCM.
@@ -130,7 +132,11 @@ struct AesGcm {
         let zp = mem.cast<u8>(mem.addr(zero));
         core.memset(zp, 0, 64);
         aes.encrypt4(zp, zp);
-        AesGcm { aes: aes, h0: be64(zp, 8), h1: be64(zp, 0) }
+        let h0 = be64(zp, 8);
+        let h1 = be64(zp, 0);
+        var [16]u64 tab;
+        gcmHwTable(h0, h1, mem.cast<u64>(mem.addr(tab)));
+        AesGcm { aes: aes, h0: h0, h1: h1, htab: tab }
     }
 
     fn nonceSize(view self) : int { 12 }
@@ -166,6 +172,11 @@ struct AesGcm {
         var [16]u8 j0;
         let jp = mem.cast<u8>(mem.addr(j0));
         ref self.counter0(nonce, nonceLen, jp);
+        if aesHwOn() {
+            aesCtrHw(mem.cast<u8>(mem.addr(self.aes.rk)), self.aes.rounds, jp, src, dst, n);
+            ref self.tagHw(jp, aad, aadLen, dst, n, mem.offset(dst, n));
+            return;
+        }
         ref self.ctr(jp, src, dst, n);
         ref self.tag(jp, aad, aadLen, dst, n, mem.offset(dst, n));
     }
@@ -181,9 +192,10 @@ struct AesGcm {
         ref self.counter0(nonce, nonceLen, jp);
         var [16]u8 t;
         let tp = mem.cast<u8>(mem.addr(t));
-        ref self.tag(jp, aad, aadLen, src, m, tp);
+        let hw = aesHwOn();
+        if hw { ref self.tagHw(jp, aad, aadLen, src, m, tp); } else { ref self.tag(jp, aad, aadLen, src, m, tp); }
         if !ctEqualRaw(tp, mem.offset(src, m), AEAD_TAG) { return false; }
-        ref self.ctr(jp, src, dst, m);
+        if hw { aesCtrHw(mem.cast<u8>(mem.addr(self.aes.rk)), self.aes.rounds, jp, src, dst, m); } else { ref self.ctr(jp, src, dst, m); }
         true
     }
 
@@ -231,6 +243,27 @@ struct AesGcm {
         wipe(kp, 64);
     }
 
+    // tagHw is tag with the CPU's instructions (aeshw.bi).
+    priv unsafe fn tagHw(view self, *u8 j0, *u8 aad, int aadLen, *u8 ct, int n, *u8 out) {
+        let tab = mem.cast<u64>(mem.addr(self.htab));
+        var [2]u64 y;
+        let yp = mem.cast<u64>(mem.addr(y));
+        yp[0] = 0;
+        yp[1] = 0;
+        ghashHwBytes(tab, yp, aad, aadLen);
+        ghashHwBytes(tab, yp, ct, n);
+        var [16]u8 lens;
+        let lp = mem.cast<u8>(mem.addr(lens));
+        putBe64(lp, 0, u64(aadLen) * 8);
+        putBe64(lp, 8, u64(n) * 8);
+        ghashHw(tab, yp, lp, 1);
+        var [16]u8 ek;
+        let ep = mem.cast<u8>(mem.addr(ek));
+        aesEncryptHw(mem.cast<u8>(mem.addr(self.aes.rk)), self.aes.rounds, j0, ep, 1);
+        putBe64(out, 0, yp[1] ^ be64(ep, 0));
+        putBe64(out, 8, yp[0] ^ be64(ep, 8));
+    }
+
     // tag computes GHASH(aad, ciphertext, lengths) xor E(J0) into out.
     priv unsafe fn tag(view self, *u8 j0, *u8 aad, int aadLen, *u8 ct, int n, *u8 out) {
         var g = Ghash { y0: 0, y1: 0, h0: self.h0, h1: self.h1 };
@@ -248,5 +281,37 @@ struct AesGcm {
         self.aes.encrypt4(ep, ep);
         putBe64(out, 0, g.y1 ^ be64(ep, 0));
         putBe64(out, 8, g.y0 ^ be64(ep, 8));
+    }
+}
+
+// gcmHwTable writes the GHASH key powers H, H^2, H^3 and H^4 (H = (h0,
+// h1), Ghash's halves) for ghashHw at tab, each times x^-1 with its
+// halves' xor (gcmHwShift): 16 words. The powers are Ghash's own
+// multiplications.
+fn gcmHwTable(u64 h0, u64 h1, *u64 tab) unsafe {
+    var g = Ghash { y0: h0, y1: h1, h0: h0, h1: h1 };
+    gcmHwShift(h0, h1, tab);
+    var [16]u8 zero;
+    let zp = mem.cast<u8>(mem.addr(zero));
+    core.memset(zp, 0, 16);
+    for i in 1..4 {
+        // y = (y ^ 0) * H
+        ref g.blocks(zp, 1);
+        gcmHwShift(g.y0, g.y1, mem.offset(tab, i * 4));
+    }
+}
+
+// ghashHwBytes absorbs n bytes at p into the GHASH state at y with
+// ghashHw, the last partial block padded with zeros.
+fn ghashHwBytes(*u64 tab, *u64 y, *u8 p, int n) unsafe {
+    let whole = n >> 4;
+    if whole > 0 { ghashHw(tab, y, p, whole); }
+    let rest = n & 15;
+    if rest > 0 {
+        var [16]u8 buf;
+        let bp = mem.cast<u8>(mem.addr(buf));
+        core.memset(bp, 0, 16);
+        core.memcpy(bp, mem.offset(p, whole * 16), rest);
+        ghashHw(tab, y, bp, 1);
     }
 }
