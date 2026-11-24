@@ -312,6 +312,7 @@ fn checkCall(ref checker.Checker c, int call, int want) : int {
             ref c.errf(call, "call to async fn {c.tr.s[c.fiDecl[fi]]} must be awaited or spawned (await f(...) / spawn f(...))");
         }
     }
+    detachCheck(ref c, call);
     t
 }
 
@@ -448,6 +449,15 @@ fn checkArgsLoose(ref checker.Checker c, int call) {
         i += 1;
     }
     c.looseArgs -= 1;
+}
+
+// detachCheck: after task.detach() the task, and any lambda it keeps,
+// outlives this frame.
+fn detachCheck(ref checker.Checker c, int call) {
+    let fnx = c.tr.a[call];
+    if c.cur < 0 || c.tr.kind[fnx] != ast.N_FIELD || c.tr.s[fnx] != "detach" || c.tr.count(call) != 0 { return; }
+    let r = c.tr.a[fnx];
+    if r >= 0 && c.tyOf(r) >= 0 && cexpr.taskElem(ref c, c.tyOf(r)) >= 0 { cexpr.detachEscapeCheck(ref c, r, call); }
 }
 
 // cfnCall calls through a C function pointer, which needs unsafe: nothing
