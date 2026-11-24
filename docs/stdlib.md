@@ -2176,6 +2176,14 @@ or when the last copy goes away. Listening on an empty host (`":8080"`)
 takes IPv6 and IPv4 on one socket where the system allows it; addresses of
 IPv4 peers on such a socket read as plain IPv4.
 
+`tcpConnect(addr)` tries each address the host resolves to in turn. When
+none connects, its error is the last attempt's, from the system's error
+number: `Refused(addr)` for a refused connection (`ECONNREFUSED`),
+`Timeout` when the system or the given timeout gave up, and otherwise
+`Io("connect to <addr>: <reason> (error <n>)")`, such as `network
+unreachable`, `no route to host`, `permission denied` or `address not
+available`, so a missing route is not mistaken for a closed port.
+
 `Stream.read(ref buf, max)` appends to `buf`. A stream keeps 16 KiB of
 read-ahead for `readLine` and small reads; a read of 16 KiB or more with
 none of it left goes straight into `buf`, which first grows to hold `max`

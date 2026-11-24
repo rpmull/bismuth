@@ -1419,6 +1419,10 @@ fn streamOf(i32 fd, i32 family) : Stream unsafe { Stream { b: boxNew(fd, family,
 // tcpConnect opens a TCP stream to "host:port", trying each address the
 // host has until one answers within timeout (0.s: the system's limit).
 // opts are applied to the socket before it connects (see SockOptions).
+// When every address fails, the error is the last one's: Refused(addr)
+// for a refused connection, Timeout for one the system or timeout gave
+// up on, else Io with the system's reason and error number (an
+// unreachable network or host, a permission or local address problem).
 async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : Stream ! NetError unsafe {
     let addrs = resolveAll(addr, false, false)?;
     let deadline = timeout.nanos > 0 ? core.nowNanos() + timeout.nanos : 0;
@@ -1428,7 +1432,7 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
         tried += 1;
         let fd = c_socket(a.family, a.kind, a.proto);
         if fd < 0 {
-            last = NetError.Io("socket failed");
+            last = NetError.Io("socket failed (error {sockErr()})");
             continue;
         }
         sockInit(fd);
@@ -1454,8 +1458,10 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
         // a loopback port nobody listens on is refused at once
         if tried < addrs.len() && a.isLoopback() { refuseFast(fd); }
         if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
-            if !errInProgress(sockErr()) {
+            let e = sockErr();
+            if !errInProgress(e) {
                 c_close(fd);
+                last = connectError(addr, e);
                 continue;
             }
             var left = 0;
@@ -1478,6 +1484,7 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
             c_getsockopt(fd, SOL_SOCKET, SO_ERROR, mem.cast<u8>(mem.addr(soErr)), mem.addr(n));
             if soErr != 0 {
                 c_close(fd);
+                last = connectError(addr, int(soErr));
                 continue;
             }
         }
@@ -1485,6 +1492,28 @@ async fn tcpConnect(str addr, Duration timeout = 10.s, SockOptions opts = {}) : 
         return streamOf(fd, a.family);
     }
     last
+}
+
+// connectError is the error for a connect to addr that failed with the
+// system's error e: Refused for a refused connection, Timeout when the
+// system gave up waiting, else Io naming the reason and the number.
+fn connectError(view str addr, int e) : NetError {
+    if e == ERR_CONNREFUSED { return NetError.Refused(addr); }
+    if e == ERR_TIMEDOUT { return NetError.Timeout; }
+    NetError.Io("connect to {addr}: {connectErrorText(e)} (error {e})")
+}
+
+fn connectErrorText(int e) : str {
+    if e == ERR_NETUNREACH { return "network unreachable"; }
+    if e == ERR_HOSTUNREACH { return "no route to host"; }
+    if e == ERR_NETDOWN { return "network is down"; }
+    if e == ERR_HOSTDOWN { return "host is down"; }
+    if e == ERR_CONNRESET { return "connection reset"; }
+    if e == ERR_ADDRINUSE { return "address in use"; }
+    if e == ERR_ADDRNOTAVAIL { return "address not available"; }
+    if e == ERR_AFNOSUPPORT { return "address family not supported"; }
+    if e == ERR_ACCES || e == ERR_PERM { return "permission denied"; }
+    "connect failed"
 }
 
 // bindLocal binds a socket about to connect to a local "host:port" of its
