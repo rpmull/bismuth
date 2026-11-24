@@ -10,8 +10,28 @@ fn le16(view List<u8> b, int at) : int { int(b[at]) | (int(b[at + 1]) << 8) }
 
 fn le32(view List<u8> b, int at) : int { le16(b, at) | (le16(b, at + 2) << 16) }
 
+// WavInfo is what a WAV file's header says about its samples.
+struct WavInfo {
+    int channels;
+    int rate;
+    int bits;
+    bool flt;
+    int align;      // bytes per frame
+    int dataAt;
+    int frames;
+}
+
 // decodeWav decodes a WAV file's bytes.
-fn decodeWav(view List<u8> b) : Sound ! AudioError unsafe {
+fn decodeWav(view List<u8> b) : Sound ! AudioError {
+    let w = wavOpen(b)?;
+    let outCh = w.channels > 2 ? 2 : w.channels;
+    var out = List<f32>.withCapacity(w.frames * outCh);
+    wavConvert(b, w, 0, w.frames, ref out);
+    Sound { d: new SoundData { samples: out, frames: w.frames, channels: outCh, rate: w.rate } }
+}
+
+// wavOpen reads a WAV file's header.
+fn wavOpen(view List<u8> b) : WavInfo ! AudioError {
     if hasMagic(b, 0, "RIFX") { return AudioError.Unsupported("WAV: big-endian RIFX files"); }
     if !hasMagic(b, 0, "RIFF") || !hasMagic(b, 8, "WAVE") { return AudioError.BadData("WAV: no RIFF WAVE header"); }
     var tag = 0;
@@ -57,18 +77,41 @@ fn decodeWav(view List<u8> b) : Sound ! AudioError unsafe {
         return AudioError.Unsupported("WAV: {what}");
     }
     if align < bytes * channels { align = bytes * channels; }
-    let frames = dataLen / align;
-    let outCh = channels > 2 ? 2 : channels;
-    var out = List<f32>.withCapacity(frames * outCh);
-    let p = mem.offset(mem.cast<u8>(b.asSlice().data()), dataAt);
-    for i in 0..frames {
-        let f = mem.offset(p, i * align);
+    WavInfo { channels: channels, rate: rate, bits: bits, flt: flt, align: align, dataAt: dataAt, frames: dataLen / align }
+}
+
+// wavConvert appends frames from..from+n of a WAV file's data to out, as
+// floats, keeping the first two channels.
+fn wavConvert(view List<u8> b, view WavInfo w, int from, int n, ref List<f32> out) unsafe {
+    let bytes = w.bits / 8;
+    let outCh = w.channels > 2 ? 2 : w.channels;
+    ref out.reserve(n * outCh);
+    let p = mem.offset(mem.cast<u8>(b.asSlice().data()), w.dataAt + from * w.align);
+    for i in 0..n {
+        let f = mem.offset(p, i * w.align);
         for ch in 0..outCh {
             let s = mem.offset(f, ch * bytes);
-            ref out.push(sampleAt(s, bits, flt));
+            ref out.push(sampleAt(s, w.bits, w.flt));
         }
     }
-    Sound { d: new SoundData { samples: out, frames: frames, channels: outCh, rate: rate } }
+}
+
+// WavDecoder reads a WAV file 4096 frames at a time.
+struct WavDecoder : Decoder {
+    List<u8> b;
+    WavInfo w;
+    int pos = 0;
+
+    fn next(ref self, ref List<f32> out) : bool ! AudioError {
+        let n = min(4096, self.w.frames - self.pos);
+        if n <= 0 { return false; }
+        wavConvert(self.b, self.w, self.pos, n, ref out);
+        self.pos += n;
+        true
+    }
+
+    fn restart(ref self) : void ! AudioError { self.pos = 0; }
+    fn kind(view self) : str { "wav" }
 }
 
 // sampleAt reads one little-endian sample as a float in -1..1.

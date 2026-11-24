@@ -1,12 +1,12 @@
 // audio: sound playback through the OS's own audio API, with a mixer on
-// its own thread and a WAV decoder (Ogg Vorbis is recognised, not yet
-// decoded).
+// its own thread, and WAV, FLAC, MP3 and Ogg Vorbis decoders, whole (load)
+// or a block at a time (openDecoder).
 //
 //     let dev = audio.open()?;                  // the default output device
 //     defer dev.close();
 //     let boom = audio.load("boom.wav")?;
 //     let v = dev.play(boom, { volume: 0.8, pan: -0.3 });
-//     let music = dev.play(audio.load("theme.wav")?, { looping: true });
+//     let music = dev.playStream(audio.openDecoder("theme.ogg")?, { looping: true });
 //     music.setPitch(1.1);
 //
 // The mixer runs at the device's rate (48 kHz unless the device insists
@@ -133,12 +133,13 @@ fn firstTwo(view List<f32> s, int ch) : List<f32> {
     out
 }
 
-// decode reads a WAV file's bytes (and, later, Ogg Vorbis), by their
+// decode reads a WAV, FLAC, MP3 or Ogg Vorbis file's bytes, by their
 // signature.
 fn decode(view List<u8> bytes) : Sound ! AudioError {
     if hasMagic(bytes, 0, "RIFF") || hasMagic(bytes, 0, "RIFX") { return decodeWav(bytes); }
     if hasMagic(bytes, 0, "OggS") { return decodeVorbis(bytes); }
-    AudioError.Unsupported("not a WAV or Ogg Vorbis file")
+    var d = decoder(bytes)?;
+    ref d.readAll()
 }
 
 // load reads and decodes a sound file (see decode).
@@ -287,7 +288,9 @@ struct Slot {
     int qhead;          // where the unread part of queue starts
     bool hasFeed;
     StreamFn feed;
-    List<f32> fed;      // what feed appends to
+    List<f32> fed;      // what feed or dec appends to
+    Shared<Decoder>? dec;   // a decoder stream's source
+    bool decLoop;       // and whether it starts over at its end
 }
 
 // Core is a device's heap state, shared by the Device, its Voices and
@@ -560,6 +563,25 @@ impl Device {
         Voice { c: c, id: id }
     }
 
+    // playStream starts a stream that the mixer thread fills from d, a
+    // block at a time, so a long file is never decoded whole. looping
+    // rewinds d at its end; a decoder error ends the stream. The stream
+    // owns d from here on: read it no more.
+    fn playStream(view self, Shared<Decoder> d, PlayOptions o = PlayOptions {}) : Stream unsafe {
+        let ch = d.channels();
+        var plain = o;
+        plain.looping = false;
+        let v = self.startStream(ch, d.rate(), plain, false, noFeed());
+        core.syncLock(self.c[0].sync);
+        let sl = slotFor(self.c, v.id);
+        if !mem.isNull(mem.cast<u8>(sl)) {
+            sl[0].dec = d;
+            sl[0].decLoop = o.looping;
+        }
+        core.syncUnlock(self.c[0].sync);
+        Stream { v: v }
+    }
+
     // setVolume sets the master volume.
     fn setVolume(view self, f32 v) unsafe {
         core.syncLock(self.c[0].sync);
@@ -659,6 +681,7 @@ fn takeSlot(*Core c) : int unsafe {
         stream: false, finished: false, interp: Interp.Linear, volume: 1.0, pan: 0.0, pitch: 1.0,
         gl: 0.0, gr: 0.0, pos: 0, frac: 0, channels: 1, rate: 48000, sound: null,
         win: fbufNew(), queue: fbufNew(), qhead: 0, hasFeed: false, feed: noFeed(), fed: List<f32>(),
+        dec: null, decLoop: false,
     });
     c[0].slots.len() - 1
 }
@@ -683,6 +706,8 @@ fn setup(*Slot v, view PlayOptions o, int channels, int rate) unsafe {
     v[0].queue.len = 0;
     v[0].qhead = 0;
     v[0].hasFeed = false;
+    v[0].dec = null;
+    v[0].decLoop = false;
 }
 
 fn freeSlot(*Slot v) unsafe {
@@ -691,6 +716,7 @@ fn freeSlot(*Slot v) unsafe {
     v[0].gen = v[0].gen + 1;
     v[0].sound = null;
     v[0].feed = noFeed();
+    v[0].dec = null;
     v[0].win.len = 0;
     v[0].queue.len = 0;
     v[0].qhead = 0;
@@ -739,7 +765,13 @@ impl Voice {
     fn setVolume(view self, f32 x) unsafe { self.edit(v => { v[0].volume = x; }); }
     fn setPan(view self, f32 x) unsafe { self.edit(v => { v[0].pan = x; }); }
     fn setPitch(view self, f32 x) unsafe { self.edit(v => { v[0].pitch = x; }); }
-    fn setLoop(view self, bool on) unsafe { self.edit(v => { if !v[0].stream { v[0].looping = on; } }); }
+    // setLoop sets whether a sound, or a decoder's stream, starts over at
+    // its end.
+    fn setLoop(view self, bool on) unsafe {
+        self.edit(v => {
+            if !v[0].stream { v[0].looping = on; } else { v[0].decLoop = on; }
+        });
+    }
 
     // isPlaying reports whether the voice is still in the mixer (paused
     // counts as playing).
