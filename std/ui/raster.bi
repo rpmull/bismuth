@@ -43,8 +43,17 @@ impl Raster {
             let dy = min(f32(y + 1), by) - max(f32(y), ay);
             let xnext = x + dxdy * dy;
             let d = dy * dir;
-            let lo = min(x, xnext);
-            let hi = max(x, xnext);
+            // the row's ends, kept inside the raster: x steps from row to row
+            // and can round a hair past an edge the segment ends on (to -1e-8,
+            // or w + 1e-6), and a piece dropped or written a cell too far
+            // would leave the row's contributions not summing to zero, and
+            // the running sum would carry the difference into the pixels
+            // and rows after it
+            let fw = f32(self.w);
+            let xa = x.clampTo(0.0, fw);
+            let xb = xnext.clampTo(0.0, fw);
+            let lo = min(xa, xb);
+            let hi = max(xa, xb);
             let lof = lo.floor();
             let loi = int(lof);
             let hic = hi.ceil();
@@ -52,7 +61,7 @@ impl Raster {
             if loi >= 0 {
                 if hii <= loi + 1 {
                     // within one cell: split by where the segment's middle is
-                    let xm = 0.5 * (x + xnext) - lof;
+                    let xm = 0.5 * (xa + xb) - lof;
                     self.acc[row + loi] += d - d * xm;
                     self.acc[row + loi + 1] += d * xm;
                 } else {
