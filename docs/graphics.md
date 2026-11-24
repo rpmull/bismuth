@@ -512,7 +512,7 @@ dev.commit();
 | `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
 | `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's. `blendState`, `writeMask` and `alphaToCoverage`: [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
-| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
+| `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image), or into `depth` alone (a depth-only pass); `depthAction` [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.encoder()` | an encoder for the open pass; one per thread |
 | `enc.setPipeline`, `setBindings`, `setUniforms(slot, value)`, `setScissor(rect)`, `setViewport(rect)`, `draw(first, count, instances)`, `drawIndexed(count, firstIndex, baseVertex, instances)` | recorded into the encoder's command stream |
 | `dev.commit()` | submits the frame and presents it |
@@ -647,6 +647,9 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `PipelineDesc.writeMask` | the channels written: `gfx.WRITE_RED`, `WRITE_GREEN`, `WRITE_BLUE`, `WRITE_ALPHA`, `WRITE_RGB`, `WRITE_ALL` (the default); 0 writes no color |
 | `enc.setBlendConstant(color)` | what the `Constant` factors read, for the following draws; each pass starts with (0, 0, 0, 0). Sorted passes keep each draw's |
 | `PipelineDesc.alphaToCoverage` | with MSAA, the fragment's alpha decides how many samples it covers (alpha-tested foliage) |
+| `PassDesc { depth }` with no `color` | a depth-only pass (shadow maps): the depth image is the whole target, on every device; its pipelines have `colorFormat: .None`. A pass into the window with a depth image of its own is no longer possible (it never needed one: `Options.depth`) |
+| `PassDesc.depthAction` | what a pass does with depth first (`Clear`, `Load`, `DontCare`); unset, it follows `action`, so a pass can keep depth and clear color, or the reverse |
+| `PipelineDesc.depthBias`, `depthBiasSlope`, `depthBiasClamp` | depth bias for shadow casters: a constant in the depth format's smallest steps (an integer on Direct3D), a factor of the triangle's depth slope, and a clamp (0: none); off while both are 0 |
 
 How the backends do it: Vulkan's color blend attachment state and
 multisample state, with the blend constants as dynamic state
@@ -656,7 +659,11 @@ description with `OMSetBlendFactor`; Metal's color attachment descriptor
 (its write mask bits are the other way round) and
 `setBlendColorRed:green:blue:alpha:`. Direct3D refuses color factors for
 alpha, so there `SrcColor` in an alpha factor is `SrcAlpha`, which is
-what it reads on the other APIs.
+what it reads on the other APIs. A depth-only pass has no color
+attachment (Vulkan dynamic rendering with no color, `OMSetRenderTargets`
+with none, a Metal pass descriptor with only its depth attachment), and
+depth bias is the rasterizer state's (Vulkan, Direct3D) or the encoder's
+`setDepthBias:slopeScale:clamp:` when a pipeline is set (Metal).
 
 
 ### Backends

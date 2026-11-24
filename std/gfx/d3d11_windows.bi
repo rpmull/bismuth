@@ -695,6 +695,10 @@ fn d3dBlendOp(BlendOp o) : u32 {
     })
 }
 
+// d3dDepthBias is DepthBias: an integer count of the depth format's
+// smallest steps, as Vulkan's and Metal's constant factor is.
+fn d3dDepthBias(view PipelineDesc d) : i32 { i32.clamp(int(d.depthBias.round())) }
+
 fn d3dCompare(Compare c) : u32 {
     u32(match c {
         Never => d3d11.COMPARISON_NEVER,
@@ -770,7 +774,8 @@ fn d3dPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     if r4 < 0 { return GfxError.Failed("CreateBlendState failed ({hr(r4)})"); }
     var rd = d3d11.RasterizerDesc {
         fillMode: u32(d3d11.FILL_SOLID), cullMode: u32(match desc.cull { None => d3d11.CULL_NONE, Front => d3d11.CULL_FRONT, Back => d3d11.CULL_BACK }),
-        frontCounterClockwise: desc.frontFace == Winding.Ccw ? 1 : 0, depthBias: 0, depthBiasClamp: 0.0, slopeScaledDepthBias: 0.0, depthClipEnable: 1,
+        frontCounterClockwise: desc.frontFace == Winding.Ccw ? 1 : 0, depthBias: d3dDepthBias(desc), depthBiasClamp: desc.depthBiasClamp,
+        slopeScaledDepthBias: desc.depthBiasSlope, depthClipEnable: 1,
         scissorEnable: 1, multisampleEnable: desc.samples > 1 ? 1 : 0, antialiasedLineEnable: 0,
     };
     let d3d11.CreateRasterizerStateFn cr = com(dev, d3d11.ID3D11DEVICE_CREATERASTERIZERSTATE);
@@ -807,7 +812,7 @@ fn d3dDropBindings(*DevState s, *BindingsObj o) {}
 
 fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d3d11State(s);
-    if rec.compute || rec.desc.color.id != 0 { return true; }
+    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 { return true; }
     if s[0].resized {
         s[0].resized = false;
         d3dDropTarget(d);
@@ -849,6 +854,9 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
                 resolveTo = mem.cast<D3D11Img>(s[0].images.get(desc.resolve.id)[0].be)[0].tex;
                 resolveFormat = dxgiFormat(co[0].format);
             }
+        } else if depthOnly(desc) {
+            rtv = mem.null<u8>();
+            dsv = mem.null<u8>();
         } else if s[0].samples > 1 {
             rtv = d[0].msaaRtv;
             resolveFrom = d[0].msaaTex;
@@ -857,15 +865,15 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
         }
         if desc.depth.id != 0 { dsv = mem.cast<D3D11Img>(s[0].images.get(desc.depth.id)[0].be)[0].dsv; }
         var target = rtv;
-        st(ctx, 1, mem.addr(target), dsv);
-        if desc.action == LoadAction.Clear {
+        if mem.isNull(rtv) { st(ctx, 0, mem.null<*u8>(), dsv); } else { st(ctx, 1, mem.addr(target), dsv); }
+        if desc.action == LoadAction.Clear && !mem.isNull(rtv) {
             var c = desc.clear;
             let d3d11.ClearRenderTargetViewFn cl = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARRENDERTARGETVIEW);
             cl(ctx, rtv, mem.cast<f32>(mem.addr(c)));
-            if !mem.isNull(dsv) {
-                let d3d11.ClearDepthStencilViewFn cz = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARDEPTHSTENCILVIEW);
-                cz(ctx, dsv, u32(d3d11.CLEAR_DEPTH), desc.clearDepth, 0);
-            }
+        }
+        if depthLoad(desc) == LoadAction.Clear && !mem.isNull(dsv) {
+            let d3d11.ClearDepthStencilViewFn cz = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARDEPTHSTENCILVIEW);
+            cz(ctx, dsv, u32(d3d11.CLEAR_DEPTH), desc.clearDepth, 0);
         }
     }
 

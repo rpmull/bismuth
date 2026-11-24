@@ -1,6 +1,7 @@
 // std.gfx features an engine renderer needs (bgfx's state, for
 // Claymore), on a headless device, for tests/rt_gpu.bi: blend factors,
-// operations, write masks, blend constants and alpha to coverage. Each
+// operations, write masks, blend constants and alpha to coverage;
+// depth-only passes, separate depth load actions and depth bias. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -152,6 +153,72 @@ fn blendChecks(gfx.Device dev) {
     check(r > 32 && r < 224, "alpha to coverage covers part of the samples ({r})");
 }
 
+// drawQuads draws one pass of quads (each covering x0..x1 at depth z, in
+// color c) with pip, and reads rt back when it is set.
+fn drawQuads(gfx.Device dev, gfx.Pipeline pip, gfx.PassDesc pass, view List<gfx.ColorVertex> vs) {
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    dev.beginPass(pass);
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.draw(0, vs.len());
+    dev.endPass();
+    dev.commit();
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+}
+
+fn depthChecks(gfx.Device dev) {
+    let rt = target(dev, 4, 4);
+    let z = target(dev, 4, 4, .Depth32F);
+    let white = vec4(1.0, 1.0, 1.0, 1.0);
+    let red = gfx.rgba(1.0, 0.0, 0.0, 1.0);
+
+    // a depth-only pass (no color target) writes depth 0.25 on the left half
+    let zonly = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .Depth32F, depthCompare: .Less, depthWrite: true });
+    var left = List<gfx.ColorVertex>();
+    ref quad(ref left, -1.0, -1.0, 0.0, 1.0, 0.25, white);
+    drawQuads(dev, zonly, { depth: z, clearDepth: 1.0 }, left);
+
+    // then a pass that clears color but loads depth: the full quad at 0.5
+    // is hidden on the left
+    let test = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: .Depth32F, depthCompare: .Less });
+    var full = List<gfx.ColorVertex>();
+    ref quad(ref full, -1.0, -1.0, 1.0, 1.0, 0.5, white);
+    drawQuads(dev, test, { color: rt, depth: z, clear: red, action: .Clear, depthAction: .Load }, full);
+    var px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 0, 1) == [255, 0, 0, 255] && pixel(px, 4, 3, 1) == [255, 255, 255, 255],
+        "a depth-only pass's depth, loaded by a pass that clears color: {pixel(px, 4, 0, 1)} {pixel(px, 4, 3, 1)}");
+
+    // the reverse: color loaded, depth cleared, the right half drawn
+    var right = List<gfx.ColorVertex>();
+    ref quad(ref right, 0.0, -1.0, 1.0, 1.0, 0.5, vec4(0.0, 0.0, 1.0, 1.0));
+    drawQuads(dev, test, { color: rt, depth: z, action: .Load, depthAction: .Clear, clearDepth: 1.0 }, right);
+    px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 0, 1) == [255, 0, 0, 255] && pixel(px, 4, 3, 1) == [0, 0, 255, 255],
+        "a pass that loads color and clears depth: {pixel(px, 4, 0, 1)} {pixel(px, 4, 3, 1)}");
+
+    // depth bias: 2^20 steps of a float depth at 0.5 (2^-24 each) is 0.0625
+    let biased = colorPipeline(dev, {
+        vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .Depth32F, depthCompare: .Always, depthWrite: true, depthBias: 1048576.0,
+    });
+    drawQuads(dev, biased, { depth: z, clearDepth: 1.0 }, full);
+    var near = List<gfx.ColorVertex>();
+    ref quad(ref near, -1.0, -1.0, 1.0, 1.0, 0.55, vec4(0.0, 1.0, 0.0, 1.0));
+    drawQuads(dev, test, { color: rt, depth: z, clear: red, depthAction: .Load }, near);
+    px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 2, 2) == [0, 255, 0, 255], "depth bias moves the written depth: {pixel(px, 4, 2, 2)}");
+    let plain = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .Depth32F, depthCompare: .Always, depthWrite: true });
+    drawQuads(dev, plain, { depth: z, clearDepth: 1.0 }, full);
+    drawQuads(dev, test, { color: rt, depth: z, clear: red, depthAction: .Load }, near);
+    px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 2, 2) == [255, 0, 0, 255], "no depth bias by default: {pixel(px, 4, 2, 2)}");
+
+    check(dev.pipeline({ vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .None }).isErr(), "a pipeline with no target is refused");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -162,5 +229,6 @@ fn main() {
     };
     eprint("adapter: {dev.adapter()}");
     blendChecks(dev);
+    depthChecks(dev);
     dev.close();
 }

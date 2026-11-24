@@ -123,6 +123,9 @@ struct MtlPipe {
     u64 indexType;
     u64 cull;
     u64 winding;
+    f32 depthBias;      // setDepthBias:slopeScale:clamp:
+    f32 depthBiasSlope;
+    f32 depthBiasClamp;
 }
 
 fn vkSurface(*Vk v, window.Native n) : u64 ! GfxError { GfxError.Unavailable("Vulkan on macOS (MoltenVK) is not wired up yet") }
@@ -617,6 +620,8 @@ fn mtlBlendFactor(BlendFactor f) : u64 {
     }
 }
 
+fn mtlLoadAction(LoadAction a) : u64 { match a { Clear => 2, Load => 1, DontCare => 0 } }
+
 fn mtlBlendOp(BlendOp o) : u64 { match o { Add => 0, Subtract => 1, ReverseSubtract => 2, Min => 3, Max => 4 } }
 
 // mtlWriteMask is a MTLColorWriteMask: red is bit 3, alpha bit 0.
@@ -712,6 +717,9 @@ fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     p[0].indexType = d.indexType == IndexType.U16 ? 0 : 1;
     p[0].cull = match d.cull { None => 0, Front => 1, Back => 2 };
     p[0].winding = d.frontFace == Winding.Ccw ? 1 : 0;
+    p[0].depthBias = d.depthBias;
+    p[0].depthBiasSlope = d.depthBiasSlope;
+    p[0].depthBiasClamp = d.depthBiasClamp;
     o.be = mem.cast<u8>(p);
 }
 
@@ -731,7 +739,7 @@ fn sysDropBindings(*DevState s, *BindingsObj o) {}
 fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let m = mtlState(s);
     mtlFrame(m);
-    if rec.compute || rec.desc.color.id != 0 || !mem.isNull(m[0].drawable) { return true; }
+    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 || !mem.isNull(m[0].drawable) { return true; }
     if s[0].resized { mtlSize(s, m); }
     let d = objc.call(m[0].layer, "nextDrawable");
     if mem.isNull(d) { return false; }
@@ -766,6 +774,8 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
     if desc.color.id != 0 {
         target = s[0].images.get(desc.color.id)[0].be;
         if desc.resolve.id != 0 { resolve = s[0].images.get(desc.resolve.id)[0].be; }
+    } else if depthOnly(desc) {
+        // no color attachment
     } else if s[0].samples > 1 {
         target = m[0].msaaTex;
         resolve = objc.call(m[0].drawable, "texture");
@@ -775,21 +785,22 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
         depth = m[0].depthTex;
     }
     if desc.depth.id != 0 { depth = s[0].images.get(desc.depth.id)[0].be; }
-    let load = u64(match desc.action { Clear => 2, Load => 1, DontCare => 0 });
-    objc.msg1(ca, objc.sel("setTexture:"), target);
-    objc.msgU(ca, objc.sel("setLoadAction:"), load);
-    if mem.isNull(resolve) {
-        objc.msgU(ca, objc.sel("setStoreAction:"), 1);              // Store
-    } else {
-        objc.msg1(ca, objc.sel("setResolveTexture:"), resolve);
-        objc.msgU(ca, objc.sel("setStoreAction:"), 3);              // StoreAndMultisampleResolve
+    if !mem.isNull(target) {
+        objc.msg1(ca, objc.sel("setTexture:"), target);
+        objc.msgU(ca, objc.sel("setLoadAction:"), mtlLoadAction(desc.action));
+        if mem.isNull(resolve) {
+            objc.msgU(ca, objc.sel("setStoreAction:"), 1);              // Store
+        } else {
+            objc.msg1(ca, objc.sel("setResolveTexture:"), resolve);
+            objc.msgU(ca, objc.sel("setStoreAction:"), 3);              // StoreAndMultisampleResolve
+        }
+        let cc = MTLClearColor { r: f64(desc.clear.r), g: f64(desc.clear.g), b: f64(desc.clear.b), a: f64(desc.clear.a) };
+        objc.send<extern c fn(*u8, *u8, MTLClearColor)>()(ca, objc.sel("setClearColor:"), cc);
     }
-    let cc = MTLClearColor { r: f64(desc.clear.r), g: f64(desc.clear.g), b: f64(desc.clear.b), a: f64(desc.clear.a) };
-    objc.send<extern c fn(*u8, *u8, MTLClearColor)>()(ca, objc.sel("setClearColor:"), cc);
     if !mem.isNull(depth) {
         let da = objc.call(rp, "depthAttachment");
         objc.msg1(da, objc.sel("setTexture:"), depth);
-        objc.msgU(da, objc.sel("setLoadAction:"), load);
+        objc.msgU(da, objc.sel("setLoadAction:"), mtlLoadAction(depthLoad(desc)));
         objc.msgU(da, objc.sel("setStoreAction:"), 1);
         objc.send<extern c fn(*u8, *u8, f64)>()(da, objc.sel("setClearDepth:"), f64(desc.clearDepth));
     }
@@ -853,6 +864,8 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     let dispatch = objc.send<extern c fn(*u8, *u8, MTLSize, MTLSize)>();
     let setBlendColor = objc.send<extern c fn(*u8, *u8, f32, f32, f32, f32)>();
     let blendColorSel = objc.sel("setBlendColorRed:green:blue:alpha:");
+    let setDepthBias = objc.send<extern c fn(*u8, *u8, f32, f32, f32)>();
+    let depthBiasSel = objc.sel("setDepthBias:slopeScale:clamp:");
     if !compute {
         setViewport(enc, sl.setViewport, MTLViewport { x: 0.0, y: 0.0, w: f64(w), h: f64(h), znear: 0.0, zfar: 1.0 });
         setScissor(enc, sl.setScissor, MTLScissorRect { x: 0, y: 0, w: u64(w), h: u64(h) });
@@ -939,6 +952,7 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
                     setPtr(enc, sl.setDepth, p[0].depth);
                     setU(enc, sl.setCull, p[0].cull);
                     setU(enc, sl.setWinding, p[0].winding);
+                    setDepthBias(enc, depthBiasSel, p[0].depthBias, p[0].depthBiasSlope, p[0].depthBiasClamp);
                 }
                 unifDirty = true;
                 texDirty = true;

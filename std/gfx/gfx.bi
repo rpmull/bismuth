@@ -261,9 +261,12 @@ struct PipelineDesc {
     Winding     frontFace = Winding.Ccw;
     Compare     depthCompare = Compare.Always;   // Always and no depthWrite: no depth test
     bool        depthWrite = false;
-    PixelFormat colorFormat = PixelFormat.Default;
+    PixelFormat colorFormat = PixelFormat.Default;   // None: no color target (a depth-only pass's pipelines)
     PixelFormat depthFormat = PixelFormat.Default;
     int         samples = 0;                     // 0: the window's (Options.samples); a pass's samples must match
+    f32         depthBias = 0.0;                 // added to each fragment's depth, in the depth format's smallest steps
+    f32         depthBiasSlope = 0.0;            // times the triangle's depth slope, added too (shadow casters)
+    f32         depthBiasClamp = 0.0;            // the bias's largest size (or smallest, below 0); 0: no clamp
 }
 
 // ComputeDesc describes a compute pipeline: a @compute stage, run by
@@ -289,15 +292,16 @@ struct BindingsDesc {
     List<Buffer>  storage = List<Buffer>();
 }
 
-// PassDesc describes a pass: into the window's swapchain when color is
-// not set, else into a render target image. A multisampled color target
-// resolves into resolve at the pass's end; the window's does into the
-// window.
+// PassDesc describes a pass: into a render target image (color), or
+// with only a depth image (depth) a depth-only pass, or else into the
+// window's swapchain. A multisampled color target resolves into resolve
+// at the pass's end; the window's does into the window.
 struct PassDesc {
     Color      clear = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     LoadAction action = LoadAction.Clear;
+    LoadAction? depthAction = null;   // what the pass does with depth first; null: action
     Image      color = Image {};
-    Image      depth = Image {};      // a Depth32F render target; the window's own with Options.depth
+    Image      depth = Image {};      // a depth render target; the window's own with Options.depth when color is not set either
     f32        clearDepth = 1.0;
     Image      resolve = Image {};    // a single-sample render target of color's size and format
     bool       sort = false;          // draw in order of sort key (enc.setSortKey), then pipeline, then bindings
@@ -1022,8 +1026,11 @@ impl Device {
         desc.fragment = fo[0].code;
         if desc.colorFormat == PixelFormat.Default { desc.colorFormat = s[0].swapFormat; }
         if desc.depthFormat == PixelFormat.Default { desc.depthFormat = s[0].depth ? PixelFormat.Depth32F : PixelFormat.None; }
-        if isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0 { return GfxError.Invalid("{desc.colorFormat} is not a color format"); }
+        if desc.colorFormat != PixelFormat.None && (isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0) {
+            return GfxError.Invalid("{desc.colorFormat} is not a color format");
+        }
         if desc.depthFormat != PixelFormat.None && !isDepth(desc.depthFormat) { return GfxError.Invalid("{desc.depthFormat} is not a depth format"); }
+        if desc.colorFormat == PixelFormat.None && desc.depthFormat == PixelFormat.None { return GfxError.Invalid("a pipeline draws into a color or a depth target"); }
         if desc.samples == 0 { desc.samples = s[0].samples; }
         if !validSamples(desc.samples) { return GfxError.Invalid("a pipeline has 1, 2, 4 or 8 samples, not {desc.samples}"); }
         var o = newPipelineObj(desc, vs, fs, false);
@@ -1247,14 +1254,24 @@ impl Device {
             rec.colorFormat = c[0].format;
             rec.depthFormat = PixelFormat.None;
             rec.samples = c[0].samples;
+        } else if d.depth.id != 0 {
+            // depth-only: the depth image is the whole target
+            let z = s[0].images.get(d.depth.id);
+            if mem.isNull(z) { panic("gfx: beginPass into a destroyed image"); }
+            rec.width = z[0].width;
+            rec.height = z[0].height;
+            rec.colorFormat = PixelFormat.None;
+            rec.depthFormat = PixelFormat.None;
+            rec.samples = z[0].samples;
+            if d.resolve.id != 0 { panic("gfx: a depth-only pass resolves nothing; PassDesc.resolve needs a color target"); }
         } else {
-            if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color"); }
+            if s[0].headless { panic("gfx: a headless device draws into images: set PassDesc.color or depth"); }
             if s[0].width <= 0 || s[0].height <= 0 { return false; }
             if d.resolve.id != 0 { panic("gfx: a pass into the window resolves into the window; PassDesc.resolve is for image targets"); }
         }
         if d.depth.id != 0 {
             let z = s[0].images.get(d.depth.id);
-            if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a Depth32F render target"); }
+            if mem.isNull(z) || !z[0].renderTarget || !isDepth(z[0].format) { panic("gfx: a pass's depth image must be a depth render target"); }
             if z[0].width != rec.width || z[0].height != rec.height { panic("gfx: the depth image's size differs from the color target's"); }
             if z[0].samples != rec.samples { panic("gfx: the depth image has {z[0].samples} samples, the color target {rec.samples}"); }
             rec.depthFormat = z[0].format;
@@ -1360,6 +1377,15 @@ impl Device {
         freeState(s);
     }
 }
+
+// depthLoad is what a pass does with its depth target first.
+fn depthLoad(view PassDesc d) : LoadAction { d.depthAction ?? d.action }
+
+// depthOnly reports whether a pass draws into a depth image alone.
+fn depthOnly(view PassDesc d) : bool { d.color.id == 0 && d.depth.id != 0 }
+
+// hasDepthBias reports whether a pipeline biases its depth.
+fn hasDepthBias(view PipelineDesc d) : bool { d.depthBias != 0.0 || d.depthBiasSlope != 0.0 }
 
 // passEncoder returns encoder i of the frame (for the backends).
 fn passEncoder(*DevState s, int i) : *EncState unsafe { s[0].encs[i] }

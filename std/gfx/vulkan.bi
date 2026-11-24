@@ -2257,7 +2257,7 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         sType: 23, next: none, flags: 0, depthClamp: 0, discard: 0, polygonMode: 0,
         cullMode: match d.cull { None => 0, Front => 1, Back => 2 },
         frontFace: d.frontFace == Winding.Ccw ? 0 : 1,
-        depthBias: 0, depthBiasConstant: 0.0, depthBiasClamp: 0.0, depthBiasSlope: 0.0, lineWidth: 1.0,
+        depthBias: hasDepthBias(d) ? 1 : 0, depthBiasConstant: d.depthBias, depthBiasClamp: d.depthBiasClamp, depthBiasSlope: d.depthBiasSlope, lineWidth: 1.0,
     };
     var ms = VkPipelineMultisampleStateCreateInfo {
         sType: 24, next: none, flags: 0, samples: u32.wrap(d.samples), sampleShading: 0, minSampleShading: 0.0, sampleMask: mem.null<u32>(),
@@ -2617,7 +2617,7 @@ fn vkDynKey(*DevState s, *BindingsObj bo) : u64 unsafe {
 fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let v = vkState(s);
     vkFrame(v);
-    if rec.compute || rec.desc.color.id != 0 || v[0].acquired { return true; }
+    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 || v[0].acquired { return true; }
     let dev = v[0].device;
     if s[0].resized || v[0].swapchain == 0 {
         match vkSwapchain(s, v) { Ok => {}, Err(e) => { return false; } }
@@ -2686,6 +2686,8 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
             resolveImage = ro[0].image;
             ref bars.add(resolveImage, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_WRITE, STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
         }
+    } else if depthOnly(d) {
+        // no color attachment
     } else {
         let idx = int(v[0].imageIndex);
         ref bars.add(v[0].images[idx], 1, v[0].swapUsed ? LAYOUT_COLOR : LAYOUT_UNDEFINED, LAYOUT_COLOR,
@@ -2725,7 +2727,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     }
     ref bars.record(v, cb);
 
-    let i32 load = match d.action { Clear => 1, Load => 0, DontCare => 2 };
+    let i32 load = vkLoadOp(d.action);
     var color = VkRenderingAttachmentInfo {
         sType: 1000044001, next: mem.null<u8>(), iview: colorView, layout: LAYOUT_COLOR,
         resolveMode: resolveView != 0 ? 2 : 0, resolveView: resolveView, resolveLayout: resolveView != 0 ? LAYOUT_COLOR : 0,   // AVERAGE
@@ -2733,7 +2735,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     };
     var depth = VkRenderingAttachmentInfo {
         sType: 1000044001, next: mem.null<u8>(), iview: depthView, layout: LAYOUT_DEPTH, resolveMode: 0, resolveView: 0, resolveLayout: 0,
-        loadOp: load, storeOp: 0, clear: VkClearValue { v: [d.clearDepth, 0.0, 0.0, 0.0] },
+        loadOp: vkLoadOp(depthLoad(d)), storeOp: 0, clear: VkClearValue { v: [d.clearDepth, 0.0, 0.0, 0.0] },
     };
     let parallel = s[0].parallel && passStreams(rec) >= 2 && passDraws(s, rec) >= VK_PARALLEL_DRAWS;
     let w = rec[0].width;
@@ -2741,7 +2743,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     var ri = VkRenderingInfo {
         sType: 1000044000, next: mem.null<u8>(), flags: parallel ? 1 : 0,       // CONTENTS_SECONDARY_COMMAND_BUFFERS
         area: VkRect2D { x: 0, y: 0, width: u32.wrap(w), height: u32.wrap(h) },
-        layerCount: 1, viewMask: 0, colorCount: 1, colors: mem.addr(color),
+        layerCount: 1, viewMask: 0, colorCount: colorView != 0 ? 1 : 0, colors: mem.addr(color),
         depth: depthImage != 0 ? mem.addr(depth) : mem.null<VkRenderingAttachmentInfo>(), stencil: mem.null<VkRenderingAttachmentInfo>(),
     };
     v[0].cmdBeginRendering(cb, mem.addr(ri));
@@ -2828,7 +2830,8 @@ fn vkTranslateParallel(*DevState s, *Vk v, *u8 cb, *PassRec rec) unsafe {
     v[0].ringUsed = at;
     var i32 colorFormat = vkFormat(rec[0].colorFormat);
     var ri = VkCommandBufferInheritanceRenderingInfo {
-        sType: 1000044004, next: mem.null<u8>(), flags: 0, viewMask: 0, colorCount: 1, colorFormats: mem.addr(colorFormat),
+        sType: 1000044004, next: mem.null<u8>(), flags: 0, viewMask: 0, colorCount: rec[0].colorFormat == PixelFormat.None ? 0 : 1,
+        colorFormats: mem.addr(colorFormat),
         depthFormat: rec[0].depthFormat != PixelFormat.None ? vkFormat(rec[0].depthFormat) : 0, stencilFormat: 0, samples: u32.wrap(rec[0].samples),
     };
     var inh = VkCommandBufferInheritanceInfo {
@@ -3185,6 +3188,8 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].blocks), 0);
     free(mem.cast<u8>(v));
 }
+
+fn vkLoadOp(LoadAction a) : i32 { match a { Clear => 1, Load => 0, DontCare => 2 } }
 
 fn vkBlendFactor(BlendFactor f) : i32 {
     match f {
