@@ -132,6 +132,9 @@ struct Wl {
     *u8 cursorSurface;
     int cursorHotX;
     int cursorHotY;
+    CursorThemeGet cursorGet;
+    CursorImageBuffer cursorBuffer;
+    u32 pointerSerial;     // the last wl_pointer.enter's, for set_cursor
 
     // keyboard
     *u8 xkbLib;
@@ -154,6 +157,10 @@ struct Wl {
     // text input (zwp_text_input_v3)
     bool textFocus;
     bool textOn;
+    // what the events before the next done carry (C heap copies)
+    *u8 preeditText;
+    int preeditCaret;
+    *u8 commitText;
 
     // libdecor
     *u8 decorLib;
@@ -168,6 +175,8 @@ struct Wl {
     DecorWindowState windowState;
     WlVoidFn frameUnref;
     WlVoidFn decorUnref;
+
+    WlClip clip;           // clipboard_wayland_linux.bi
 }
 
 const WL_MARSHAL_FLAG_DESTROY = 1;
@@ -267,6 +276,7 @@ fn wlOpen(*State s, Options o) : void ! WindowError unsafe {
     }
     wlLoadXkb(w);
     wlLoadCursor(w);
+    wlClipDevice(s);
 
     let m = w[0].marshal;
     w[0].surface = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
@@ -431,8 +441,9 @@ fn wlLoadXkb(*Wl w) unsafe {
     w[0].xkbContext = ctx;
 }
 
-// wlLoadCursor loads the default cursor theme's arrow, shown while the
-// pointer is over the window.
+// wlLoadCursor loads the default cursor theme and its arrow, shown while
+// the pointer is over the window (w.setCursor picks others:
+// cursor_wayland_linux.bi).
 fn wlLoadCursor(*Wl w) unsafe {
     if mem.isNull(w[0].shm) { return; }
     let maybe = dl.open("libwayland-cursor.so.0");
@@ -447,27 +458,16 @@ fn wlLoadCursor(*Wl w) unsafe {
     if size <= 0 || size > 256 { size = 24; }
     let theme = themeLoad(mem.null<u8>(), i32.wrap(size), w[0].shm);
     if mem.isNull(theme) { return; }
-    var cursor = themeGet(theme, "default".cstr());
-    if mem.isNull(cursor) { cursor = themeGet(theme, "left_ptr".cstr()); }
-    if mem.isNull(cursor) { return; }
-    // struct wl_cursor { unsigned image_count; wl_cursor_image **images; char *name; }
-    if mem.cast<u32>(cursor)[0] == 0 { return; }
-    let image = mem.cast<*u8>(mem.cast<*u8>(cursor)[1])[0];
-    let buffer = imageBuffer(image);
-    if mem.isNull(buffer) { return; }
-    // struct wl_cursor_image { width, height, hotspot_x, hotspot_y, delay }
-    let im = mem.cast<u32>(image);
-    let m = w[0].marshal;
-    let cs = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
-    let v = wlV(w, cs);
-    m(cs, 1, wlNone(), v, 0, buffer, i32(0), i32(0));                             // attach
-    m(cs, 2, wlNone(), v, 0, i32(0), i32(0), i32.wrap(int(im[0])), i32.wrap(int(im[1])));   // damage
-    m(cs, 6, wlNone(), v, 0);                                                       // commit
     w[0].cursorLib = lib.handle;
     w[0].cursorTheme = theme;
+    w[0].cursorGet = themeGet;
+    w[0].cursorBuffer = imageBuffer;
+    let cs = w[0].marshal(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
     w[0].cursorSurface = cs;
-    w[0].cursorHotX = int(im[2]);
-    w[0].cursorHotY = int(im[3]);
+    if !wlCursorAttach(w, Cursor.Arrow) {
+        wlDestroy(w, cs);
+        w[0].cursorSurface = mem.null<u8>();
+    }
 }
 
 // wlShowBuffer attaches a black shared-memory buffer of the window's size
@@ -543,6 +543,7 @@ export c fn bicWlGlobal(*u8 data, *u8 registry, u32 name, *u8 iface, u32 version
         },
         "zxdg_decoration_manager_v1" => { w[0].decoManager = bind(p[0].decoManager, 1); },
         "zwp_text_input_manager_v3" => { w[0].textInputManager = bind(p[0].textInputManager, 1); },
+        "wl_data_device_manager" => wlClipBind(s, registry, name, version),
         _ => {},
     }
 }
@@ -627,11 +628,9 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
     let w = wlOf(s);
     w[0].pointerIn = surface == w[0].surface;
     if !w[0].pointerIn { return; }
-    if !mem.isNull(w[0].cursorSurface) {
-        // set_cursor(serial, surface, hotspot)
-        w[0].marshal(p, 0, wlNone(), wlV(w, p), 0, serial, w[0].cursorSurface,
-            i32.wrap(w[0].cursorHotX), i32.wrap(w[0].cursorHotY));
-    }
+    w[0].pointerSerial = serial;
+    wlClipSerial(s, serial);
+    wlCursorShow(s);
     push(s, Event.MouseMove(wlFixed(x), wlFixed(y)));
 }
 
@@ -648,6 +647,7 @@ export c fn bicWlPointerMotion(*u8 data, *u8 p, u32 time, i32 x, i32 y) unsafe {
 export c fn bicWlPointerButton(*u8 data, *u8 p, u32 serial, u32 time, u32 button, u32 state) unsafe {
     let s = wlState(data);
     if !wlOf(s)[0].pointerIn { return; }
+    wlClipSerial(s, serial);
     // linux/input-event-codes.h: BTN_LEFT, BTN_RIGHT, BTN_MIDDLE
     let b = match int(button) {
         272 => MouseButton.Left,
@@ -718,7 +718,9 @@ export c fn bicWlKeymap(*u8 data, *u8 kb, u32 format, i32 fd, u32 size) unsafe {
     w[0].xkbState = state;
 }
 
-export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) {}
+export c fn bicWlKeyboardEnter(*u8 data, *u8 kb, u32 serial, *u8 surface, *WlArray keys) unsafe {
+    wlClipSerial(wlState(data), serial);
+}
 
 export c fn bicWlKeyboardLeave(*u8 data, *u8 kb, u32 serial, *u8 surface) unsafe {
     wlOf(wlState(data))[0].repeatCode = -1;
@@ -728,6 +730,7 @@ export c fn bicWlKey(*u8 data, *u8 kb, u32 serial, u32 time, u32 key, u32 state)
     let s = wlState(data);
     let w = wlOf(s);
     let code = int(key);
+    wlClipSerial(s, serial);
     if state == 0 {
         pushKey(s, code, false);
         if w[0].repeatCode == code { w[0].repeatCode = -1; }
@@ -799,19 +802,53 @@ export c fn bicWlTextLeave(*u8 data, *u8 ti, *u8 surface) unsafe {
     let w = wlOf(wlState(data));
     w[0].textFocus = false;
     w[0].textOn = false;        // leaving disables it
+    pushPreedit(wlState(data), "", 0);
 }
 
-export c fn bicWlTextPreedit(*u8 data, *u8 ti, *u8 text, i32 begin, i32 end) {}
+// wlCopyC copies a C string to the C heap (null stays null).
+fn wlCopyC(*u8 text) : *u8 unsafe {
+    if mem.isNull(text) { return text; }
+    let n = core.strlen(text);
+    let p = cMalloc(n + 1);
+    memcpy(p, text, n + 1);
+    p
+}
+
+fn wlTakeC(ref *u8 p) : str unsafe {
+    if mem.isNull(p) { return ""; }
+    let t = core.strFromBytes(p, core.strlen(p));
+    cFree(p);
+    p = mem.null<u8>();
+    t
+}
+
+// preedit_string and commit_string wait for done, which applies them
+// together: the commit first, then the new preedit (none if none came)
+export c fn bicWlTextPreedit(*u8 data, *u8 ti, *u8 text, i32 begin, i32 end) unsafe {
+    let w = wlOf(wlState(data));
+    if !mem.isNull(w[0].preeditText) { cFree(w[0].preeditText); }
+    w[0].preeditText = wlCopyC(text);
+    w[0].preeditCaret = int(begin);       // -1: the caret is hidden
+}
 
 export c fn bicWlTextCommit(*u8 data, *u8 ti, *u8 text) unsafe {
-    let s = wlState(data);
-    if mem.isNull(text) || !s[0].textInput { return; }
-    let t = core.strFromBytes(text, core.strlen(text));
-    if t != "" { push(s, Event.Text(t)); }
+    let w = wlOf(wlState(data));
+    if !mem.isNull(w[0].commitText) { cFree(w[0].commitText); }
+    w[0].commitText = wlCopyC(text);
 }
 
 export c fn bicWlTextDelete(*u8 data, *u8 ti, u32 before, u32 after) {}
-export c fn bicWlTextDone(*u8 data, *u8 ti, u32 serial) {}
+
+export c fn bicWlTextDone(*u8 data, *u8 ti, u32 serial) unsafe {
+    let s = wlState(data);
+    let w = wlOf(s);
+    let commit = wlTakeC(ref w[0].commitText);
+    let caret = w[0].preeditCaret;
+    let pre = wlTakeC(ref w[0].preeditText);
+    w[0].preeditCaret = 0;
+    pushText(s, commit);
+    pushPreedit(s, pre, caret < 0 ? pre.len() : caret);
+}
 
 // wlTextSync enables the input method while Text events are wanted and the
 // window has keyboard focus, and disables it otherwise.
@@ -827,10 +864,31 @@ fn wlTextSync(*State s) unsafe {
     if want {
         m(ti, 1, wlNone(), v, 0);                       // enable
         m(ti, 5, wlNone(), v, 0, u32(0), u32(0));       // set_content_type(none, normal)
+        wlTextRectRequest(s);
     } else {
         m(ti, 2, wlNone(), v, 0);                       // disable
+        pushPreedit(s, "", 0);
     }
     m(ti, 7, wlNone(), v, 0);                           // commit
+}
+
+fn wlTextRectRequest(*State s) unsafe {
+    let w = wlOf(s);
+    let r = s[0].textRect;
+    if r[2] <= 0 && r[3] <= 0 { return; }
+    // set_cursor_rectangle, in surface coordinates
+    w[0].marshal(w[0].textInput, 6, wlNone(), wlV(w, w[0].textInput), 0,
+        i32.wrap(r[0]), i32.wrap(r[1]), i32.wrap(r[2]), i32.wrap(r[3]));
+}
+
+// wlTextRect sends w.setTextInputRect's box to the input method while it
+// is enabled.
+fn wlTextRect(*State s) unsafe {
+    let w = wlOf(s);
+    if mem.isNull(w[0].textInput) || !w[0].textOn { return; }
+    wlTextRectRequest(s);
+    w[0].marshal(w[0].textInput, 7, wlNone(), wlV(w, w[0].textInput), 0);     // commit
+    w[0].flush(w[0].display);
 }
 
 // libdecor's callbacks
@@ -915,6 +973,9 @@ fn wlNative(*State s) : Native unsafe {
 fn wlClose(*State s) unsafe {
     let w = wlOf(s);
     if mem.isNull(w[0].display) { return; }
+    wlClipClose(s);
+    wlTakeC(ref w[0].preeditText);
+    wlTakeC(ref w[0].commitText);
     wlDestroy(w, w[0].textInput);
     if !mem.isNull(w[0].frame) {
         w[0].frameUnref(w[0].frame);

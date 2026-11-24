@@ -6,6 +6,16 @@
 const MTU_PROBE_SIZE = 1452;
 const KEY_UPDATE_AFTER = 4194304;   // packets per key phase, well inside AES-GCM's limit
 
+// Deferred is a 1-RTT packet framed but not yet sealed: its header and
+// payload at off in the datagram, as Keys.seal takes them.
+struct Deferred {
+    int off;
+    int hdrLen;
+    int pnLen;
+    int pn;
+    int n;
+}
+
 // Plan is one packet being put together.
 struct Plan {
     int level;
@@ -415,7 +425,11 @@ impl Core {
         let hdrLen = out.len() - start;
         ref out.buf(pl[0].payload);
         let tag = ref out.grow(TAG_LEN);
-        sp[0].tx.seal(mem.offset(out.data(), start), hdrLen, pnLen, pl[0].pn, plen);
+        if level == LEVEL_APP && self.deferGen == self.txGen {
+            ref self.deferred.push(Deferred { off: start, hdrLen: hdrLen, pnLen: pnLen, pn: pl[0].pn, n: plen });
+        } else {
+            sp[0].tx.seal(mem.offset(out.data(), start), hdrLen, pnLen, pl[0].pn, plen);
+        }
         let size = out.len() - start;
         let ae = pl[0].ae;
         // a path MTU probe counts in flight, as quinn's does, but is not
