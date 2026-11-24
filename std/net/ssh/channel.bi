@@ -991,7 +991,7 @@ fn onGlobalReply(*Core c, bool ok, ref Reader r) : void ! SshError unsafe {
     let kind = ref c[0].globalPending.remove(0);
     if kind == 0 { ref c[0].globalReplies.push(GlobalReply { ok: ok, data: ref r.rest() }); }
     c[0].keepaliveMisses = 0;
-    core.syncNotify(c[0].sync);
+    notifyConn(c);
     core.syncUnlock(c[0].sync);
 }
 
@@ -1010,7 +1010,7 @@ fn globalRequest(*Core c, view Writer body, int deadline) : GlobalReply ! SshErr
     r?;
     core.syncLock(c[0].sync);
     while c[0].globalReplies.len() <= base + ticket {
-        match waitStep(c, deadline) {
+        match waitConn(c, deadline) {
             Ok(v) => {},
             Err(e) => {
                 core.syncUnlock(c[0].sync);
@@ -1124,14 +1124,21 @@ async fn pump(Channel ch, net.Stream s) {
     let ignored = s.shutdown(net.Shutdown.Write);
     // the peer's data has ended; the other direction goes on until the
     // local end finishes or the peer closes the channel
-    while !back.done() && !ch.isClosed() {
-        if !sleep(10.ms) { break; }
+    if !back.done() && !ch.isClosed() {
+        let closed = spawn waitClosed(ch);
+        let ignored = await race(back, closed);
+        closed.cancel();
+        await closed;
     }
     back.cancel();
     await back;
     let ignored2 = await ch.close();
     s.close();
 }
+
+// waitClosed waits until the peer closes the channel or the connection
+// ends.
+async fn waitClosed(Channel ch) { let ignored = await ch.wait(); }
 
 async fn pumpToChannel(Channel ch, net.Stream s) {
     var buf = List<u8>();
