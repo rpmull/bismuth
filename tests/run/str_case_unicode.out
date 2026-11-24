@@ -1,0 +1,26 @@
+STRASSE
+straße
+İSTANBUL
+i̇stanbul
+ΑΣ ΣΟΦΌΣ
+ασ σοφός
+ǄEMAL Ǆ Ǆ
+ǆemal ǆ ǆ
+FINE FF
+ﬁne ﬀ
+ὈΔΥΣΣΕΎΣ
+ὀδυσσεύς
+ÀÉÎÕÜ ÀÉÎÕÜ
+àéîõü àéîõü
+Ꭰ Ꭰ
+ꭰ ꭰ
+𐐀 𐐀
+𐐨 𐐨
+KELVIN K Å
+kelvin k å
+MIXED ASCII 123
+mixed ascii 123
+ascii only: STRAßE ÀÉ ABC strasse ÀÉ abc
+chars: ß É σ ǆ Ǆ İ A z é
+not UTF-8: [65, 128, 66, 195, 137, 226, 130, 67, 192, 175, 195]
+simple lower true upper true; full lower true upper true

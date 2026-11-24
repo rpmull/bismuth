@@ -126,6 +126,19 @@ const SO_KEEPALIVE = 8;
 const IPV6_V6ONLY = 27;
 const WSAEWOULDBLOCK = 10035;
 const WSAEINPROGRESS = 10036;
+// what a connect can fail with (connectError); Windows has no EPERM
+const ERR_PERM = -1;
+const ERR_ACCES = 10013;
+const ERR_AFNOSUPPORT = 10047;
+const ERR_ADDRINUSE = 10048;
+const ERR_ADDRNOTAVAIL = 10049;
+const ERR_NETDOWN = 10050;
+const ERR_NETUNREACH = 10051;
+const ERR_CONNRESET = 10054;
+const ERR_TIMEDOUT = 10060;
+const ERR_CONNREFUSED = 10061;
+const ERR_HOSTDOWN = 10064;
+const ERR_HOSTUNREACH = 10065;
 const POLLRDNORM = 256;
 const POLLWRNORM = 16;
 

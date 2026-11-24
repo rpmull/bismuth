@@ -127,26 +127,38 @@ const V_EXT = 64;
 // cleared (arr names the narrow lanes)
 const V_UMULL = 65;
 const V_XTN = 66;
-const V_COUNT = 67;
+// the SHA2 extension (FEAT_SHA256, .4s only, the program asks first):
+// sha256h qd, qn, vm (four rounds' abcd), sha256h2 (their efgh), and the
+// message schedule's sha256su0 vd, vn and sha256su1 vd, vn, vm; each
+// reads d
+const V_SHA256H = 67;
+const V_SHA256H2 = 68;
+const V_SHA256SU0 = 69;
+const V_SHA256SU1 = 70;
+// pmull vd.1q, vn.1d, vm.1d and pmull2 vd.1q, vn.2d, vm.2d (FEAT_PMULL):
+// the carry-less products of n's and m's low or high 64-bit lanes
+const V_PMULL = 71;
+const V_PMULL2 = 72;
+const V_COUNT = 73;
 
 fn name(int op) : str {
     let names = ["add", "sub", "mul", "sqadd", "uqadd", "sqsub", "uqsub", "cmgt", "cmhi", "cmeq", "sshl", "ushl", "smax", "umax", "smin", "umin", "uabd", "addp",
         "and", "bic", "orr", "eor", "bsl", "fadd", "fsub", "fmul", "fdiv", "fmaxnm", "fminnm", "zip1", "zip2", "uzp2",
         "abs", "neg", "cmlt0", "cmeq0", "uaddlp", "uadalp", "sqxtn", "sqxtn2", "sqxtun", "sqxtun2", "rev32", "fabs", "fneg", "fsqrt",
         "smull", "smull2", "shl", "sshr", "ushr", "sri", "sxtl", "sxtl2", "uxtl", "uxtl2",
-        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn"];
+        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn", "sha256h", "sha256h2", "sha256su0", "sha256su1", "pmull", "pmull2"];
     if op < 0 || op >= V_COUNT { return "neon({op})"; }
     names[op]
 }
 
 // acc reports whether op reads its destination too.
-fn acc(int op) : bool { op == V_BSL || op == V_UADALP || op == V_SQXTN2 || op == V_SQXTUN2 || op == V_SRI || op == V_INSG || op == V_INSE }
+fn acc(int op) : bool { op == V_BSL || op == V_UADALP || op == V_SQXTN2 || op == V_SQXTUN2 || op == V_SRI || op == V_INSG || op == V_INSE || (op >= V_SHA256H && op <= V_SHA256SU1) }
 
 // gprSrc reports whether op's n is a general register, gprDst whether
 // its d is; unary whether it has no m.
 fn gprSrc(int op) : bool { op == V_DUPG || op == V_INSG }
 fn gprDst(int op) : bool { op == V_UMOV }
-fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI || op == V_XTN }
+fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI || op == V_XTN || op == V_SHA256SU0 }
 
 fn reg(int v) : int { arm64.venc(v) }
 
@@ -276,6 +288,19 @@ fn enc(int op, int arr, int d, int n, int m, int imm) : int {
     }
     if op == V_TBL {
         return 0x0e000000 | q | (reg(m) << 16) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_SHA256H || op == V_SHA256H2 || op == V_SHA256SU1 {
+        // 01011110 000 m 0 opcode 00 n d: opcode 100, 101, 110
+        let opc = if op == V_SHA256H { 4 } else if op == V_SHA256H2 { 5 } else { 6 };
+        return 0x5e000000 | (reg(m) << 16) | (opc << 12) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_PMULL || op == V_PMULL2 {
+        // 0 Q 0 01110 11 1 m 1110 00 n d
+        let q2 = if op == V_PMULL2 { 1 << 30 } else { 0 };
+        return 0x0ee0e000 | q2 | (reg(m) << 16) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_SHA256SU0 {
+        return 0x5e282800 | (reg(n) << 5) | reg(d);
     }
     if op == V_EXT {
         if imm < 0 || imm > 15 { panic("neon: ext #{imm}"); }
