@@ -221,7 +221,12 @@ fn sigCompatible(view ir.Func callee, view ir.Func f, int call) : bool {
 
 // ---------------------------------------------------------------- global DCE
 
-// globalDCE removes internal functions that are no longer referenced.
+// globalDCE removes internal functions that are no longer referenced, and
+// the vtables nothing live refers to. A vtable (lvirt.bi's .vt.* globals)
+// is live only while code that makes or tests a value of its struct is, so
+// the virtual methods of a struct family the program never constructs are
+// left out with what they call (their @link imports among them). Other
+// globals are kept, and keep what they refer to.
 fn globalDCE(ref opt.Ctx c) : bool {
     var used = util.StrMap.new();
     var work = List<str>();
@@ -232,7 +237,7 @@ fn globalDCE(ref opt.Ctx c) : bool {
         i += 1;
     }
     for g in c.m.globals {
-        for s in g.relSym { mark(ref used, ref work, s); }
+        if !droppableGlobal(g) { mark(ref used, ref work, g.name); }
     }
     mark(ref used, ref work, c.m.entry);
     var byName = util.StrMap.new();
@@ -244,7 +249,13 @@ fn globalDCE(ref opt.Ctx c) : bool {
     while work.len() > 0 {
         let s = (ref work.pop()) ?? "";
         let fi = byName.get(s);
-        if fi < 0 { continue; }
+        if fi < 0 {
+            let gi = c.m.globalIndex(s);
+            if gi >= 0 {
+                for r in c.m.globals[gi].relSym { mark(ref used, ref work, r); }
+            }
+            continue;
+        }
         for b in c.m.funcs[fi].blocks {
             for v in c.m.funcs[fi].bValues[b] {
                 if c.m.funcs[fi].vSym[v].len() > 0 { mark(ref used, ref work, c.m.funcs[fi].vSym[v]); }
@@ -263,9 +274,27 @@ fn globalDCE(ref opt.Ctx c) : bool {
         i += 1;
     }
     c.m.funcs = mem.take(out);
+    var dead = false;
+    for g in c.m.globals {
+        if droppableGlobal(g) && used.get(g.name) < 0 { dead = true; }
+    }
+    if dead {
+        var gout = List<ir.Global>();
+        i = 0;
+        while i < c.m.globals.len() {
+            if !droppableGlobal(c.m.globals[i]) || used.get(c.m.globals[i].name) >= 0 { ref gout.push(mem.take(c.m.globals[i])); }
+            i += 1;
+        }
+        c.m.globals = mem.take(gout);
+        changed = true;
+    }
     if changed { ref c.refresh(); }
     changed
 }
+
+// droppableGlobal reports whether g is kept only while something live
+// refers to it: an internal vtable.
+fn droppableGlobal(view ir.Global g) : bool { g.linkage == ir.LINK_INTERNAL && g.name.startsWith(".vt.") }
 
 fn mark(ref util.StrMap used, ref List<str> work, view str s) {
     if used.get(s) < 0 {
