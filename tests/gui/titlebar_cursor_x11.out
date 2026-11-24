@@ -3,3 +3,4 @@ left edge: its own image true
 top-left corner: its own image true
 setCursor(Hand) over the corner: the corner's stays true, current Hand
 back over the body: the program's Hand true
+border colour: none to set on X11 true

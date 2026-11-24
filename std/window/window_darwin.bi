@@ -221,6 +221,9 @@ fn sysPump(*State s) unsafe {
     objc.poolPop(pool);
 }
 
+// sysSetBorderColor: a macOS window's frame has no border colour to set.
+fn sysSetBorderColor(*State s, BorderColor c) : bool { false }
+
 fn sysSetTitle(*State s, str title) unsafe {
     let pool = objc.poolPush();
     objc.msg1(s[0].sys.win, objc.sel("setTitle:"), objc.nsString(title));

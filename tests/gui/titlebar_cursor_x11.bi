@@ -49,6 +49,7 @@ fn main() : void ! x11.X11Error {
     print("setCursor(Hand) over the corner: the corner's stays {still == corner}, current {w.cursor()}");
     let back = moveTo(d, w, ref serial, 200.0, 150.0)?;
     print("back over the body: the program's Hand {back != corner && back != body}");
+    print("border colour: none to set on X11 {!w.setBorderColor(window.BorderColor.Rgb(36, 36, 36))}");
     w.close();
     d.close();
 }

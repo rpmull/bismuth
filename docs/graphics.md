@@ -295,8 +295,14 @@ has the system's title bar and the program draws no window buttons.
 - Cocoa: not taken (`hasClientTitleBar()` is false): the window keeps its
   own title bar and traffic-light buttons.
 
+`w.setBorderColor(BorderColor)` (`Default`, `None`, `Rgb(r, g, b)`)
+colours the one-pixel border Windows 11 draws around a window
+(`DwmSetWindowAttribute(DWMWA_BORDER_COLOR)`), to match a client-drawn
+bar; it returns false and does nothing before Windows 11 and on Linux and
+macOS, which have no such border.
+
 `tests/run/window_titlebar.bi` checks the hit test, `tests/gui/titlebar_windows.bi`
-the Win32 half through `WM_NCHITTEST`,
+the Win32 half through `WM_NCHITTEST` (and the border colour),
 `tests/gui/titlebar_x11.bi` the X11 one under Xvfb and
 `tests/gui/titlebar_cursor_x11.bi` its edge cursors; `samples/titlebar.bi` draws such a bar with
 std.ui (`--window` opens it as a real window's title bar).

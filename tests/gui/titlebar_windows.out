@@ -1,6 +1,7 @@
 client title bar true, client area 400x300, Normal
 hits: caption Caption, menus Client, buttons Minimize Maximize Close, top edge Top, body Client
 WM_NCHITTEST: caption 2, menus 1, buttons 8 9 20, top edge 12, body 1
+border colour: taken where DWM reads it back true
 requestClose:
   Close
 maximize:

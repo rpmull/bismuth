@@ -117,6 +117,14 @@ enum TitleBarHit {
     Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight,    // resize edges
 }
 
+// BorderColor is the colour of the thin border Windows 11 draws around a
+// window (w.setBorderColor).
+enum BorderColor {
+    Default,                    // the system's: grey, or the accent colour where the user asks for it
+    None,                       // no border
+    Rgb(u8 r, u8 g, u8 b),
+}
+
 // WindowState is what the window manager shows the window as (w.state(),
 // Event.State).
 enum WindowState { Normal, Minimized, Maximized, Fullscreen }
@@ -455,6 +463,15 @@ impl Window {
     fn warpPointer(view self, f32 x, f32 y) : bool unsafe { sysWarpPointer(self.p, x, y) }
 
     fn setTitle(view self, str title) unsafe { sysSetTitle(self.p, title); }
+
+    // setBorderColor sets the colour of the one-pixel border Windows 11
+    // draws around a window (DWMWA_BORDER_COLOR), so it can match a
+    // client-drawn title bar and the program's own colours. It returns
+    // whether the OS took it: false before Windows 11 (build 22000), and
+    // on Linux and macOS, where it does nothing (their window frames have
+    // no such border to colour; a client-drawn title bar window has no
+    // frame on X11 and Wayland).
+    fn setBorderColor(view self, BorderColor c) : bool unsafe { sysSetBorderColor(self.p, c) }
 
     // hasClientTitleBar is whether the program draws the title bar: it
     // asked (Options.clientTitleBar) and the OS took it. When false the
