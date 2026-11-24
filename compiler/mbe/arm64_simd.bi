@@ -35,6 +35,7 @@
 //	mulu32                xtn .2s of each, umull .2d (pmuludq's low
 //	                      halves' products)
 //	alignr                ext of the pair (b, a)
+//	clmullo, clmulhi      pmull, pmull2 (1q of 1d/2d)
 //	sha256h, h2, su0, su1 the SHA2 instructions (x86-64's SHA VOps are
 //	                      scalarized)
 //
@@ -572,6 +573,12 @@ fn vop(ref isel.FB fb, view ir.Func f, int v) {
         } else {
             vi(ref fb, neon.V_EXT, neon.ARR_16B, d, b, a, n);
         }
+        return;
+    }
+    if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        let d = isel.def(ref fb, f, v);
+        vi(ref fb, if k == ir.VOP_CLMULHI { neon.V_PMULL2 } else { neon.V_PMULL }, neon.ARR_2D, d, a, b, 0);
         return;
     }
     if ir.vopSha(k) {

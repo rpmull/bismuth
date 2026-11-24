@@ -2143,7 +2143,7 @@ fn isCoreIntrinsic(view str name) : bool {
 // simdVopNames are the core.simd* intrinsics that lower to an IR VOp, at
 // the index of its kind (ir.VOP_*: lcall.simdOp).
 fn simdVopNames() : List<str> {
-    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", "", "simdAdd64", "simdSub64", "simdMulU32", "simdShl64", "simdShr64", "simdAlignr", "simdSha256Rnds2", "simdSha256Msg1", "simdSha256Msg2", "simdSha256H", "simdSha256H2", "simdSha256Su0", "simdSha256Su1"]
+    ["", "simdAdd8", "simdAdd16", "simdSub8", "simdSub16", "simdAddSatU8", "simdSubSatU8", "simdAddSatS16", "simdSubSatS16", "simdMul16", "simdMulHiS16", "simdMul32", "simdMadd16", "simdSadU8", "simdMinU8", "simdMaxU8", "simdMinS16", "simdMaxS16", "simdMinS32", "simdMaxS32", "simdMinU32", "simdMaxU32", "simdEq8", "simdEq16", "simdEq32", "simdGtU8", "simdGtS16", "simdGtS32", "simdGtU32", "simdPackS32", "simdPackU16", "simdZipLo8", "simdZipHi8", "simdZipLo16", "simdZipHi16", "simdAbs16", "simdAbs32", "simdShl16", "simdShr16", "simdSra16", "simdGetLo", "simdGetHi", "simdSetLo", "simdSetHi", "simdJoin", "simdShuffle8", "simdSignS16", "simdSignS32", "simdHadd16", "simdHadd32", "simdShrBytes", "simdShlBytes", "", "", "simdAdd64", "simdSub64", "simdMulU32", "simdShl64", "simdShr64", "simdAlignr", "simdSha256Rnds2", "simdSha256Msg1", "simdSha256Msg2", "simdSha256H", "simdSha256H2", "simdSha256Su0", "simdSha256Su1", "simdClmulLo", "simdClmulHi"]
 }
 
 // simdVop is the VOp kind of intrinsic core.name (simdVopNames), or 0.
@@ -2337,6 +2337,11 @@ fn simdFloatIntrinsic(ref checker.Checker c, int call, view str mod, view str na
 //                                             asks first) and four u32
 //                                             lanes; the arm64 ones are
 //                                             refused for x86-64 targets
+//   core.simdClmulLo/Hi(T a, T b) : T         four lanes: the 128-bit
+//                                             carry-less product of a's
+//                                             and b's low (high) 64 bits
+//                                             (pclmulqdq 0x00, 0x11; pmull,
+//                                             pmull2); the CPU must have it
 //   core.cpuid(u32 leaf, u32 sub, int r) : u32   register r (0..3: eax, ebx,
 //                                             ecx, edx) of cpuid; 0 off x86-64
 //   core.xgetbv(u32 n) : u32                  the low half of XCR n; 0 off x86-64
@@ -2450,7 +2455,7 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
         }
         return types.K_VOID;
     }
-    if name == "simdAlignr" || name.startsWith("simdSha256") { return simdShaIntrinsic(ref c, call, mod, name); }
+    if name == "simdAlignr" || name.startsWith("simdSha256") || name.startsWith("simdClmul") { return simdShaIntrinsic(ref c, call, mod, name); }
     if intrArgs(ref c, call, mod, name, 2) {
         let x = callArg(c, call, 0);
         let t = cexpr.check(ref c, x, -1);
@@ -2482,7 +2487,8 @@ fn simdIntrinsic(ref checker.Checker c, int call, view str mod, view str name) :
     types.K_VOID
 }
 
-// simdShaIntrinsic checks core.simdAlignr and the SHA-256 instructions
+// simdShaIntrinsic checks core.simdAlignr, the carry-less multiplies and
+// the SHA-256 instructions
 // (simdIntrinsic): two or three operands of one struct of four u32
 // lanes, alignr's byte count a constant 0..16, and the arm64 ones only
 // for arm64 (x86-64 has no fallback for them; arm64 scalarizes x86-64's).

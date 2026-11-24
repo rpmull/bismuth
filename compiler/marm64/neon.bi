@@ -135,14 +135,18 @@ const V_SHA256H = 67;
 const V_SHA256H2 = 68;
 const V_SHA256SU0 = 69;
 const V_SHA256SU1 = 70;
-const V_COUNT = 71;
+// pmull vd.1q, vn.1d, vm.1d and pmull2 vd.1q, vn.2d, vm.2d (FEAT_PMULL):
+// the carry-less products of n's and m's low or high 64-bit lanes
+const V_PMULL = 71;
+const V_PMULL2 = 72;
+const V_COUNT = 73;
 
 fn name(int op) : str {
     let names = ["add", "sub", "mul", "sqadd", "uqadd", "sqsub", "uqsub", "cmgt", "cmhi", "cmeq", "sshl", "ushl", "smax", "umax", "smin", "umin", "uabd", "addp",
         "and", "bic", "orr", "eor", "bsl", "fadd", "fsub", "fmul", "fdiv", "fmaxnm", "fminnm", "zip1", "zip2", "uzp2",
         "abs", "neg", "cmlt0", "cmeq0", "uaddlp", "uadalp", "sqxtn", "sqxtn2", "sqxtun", "sqxtun2", "rev32", "fabs", "fneg", "fsqrt",
         "smull", "smull2", "shl", "sshr", "ushr", "sri", "sxtl", "sxtl2", "uxtl", "uxtl2",
-        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn", "sha256h", "sha256h2", "sha256su0", "sha256su1"];
+        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn", "sha256h", "sha256h2", "sha256su0", "sha256su1", "pmull", "pmull2"];
     if op < 0 || op >= V_COUNT { return "neon({op})"; }
     names[op]
 }
@@ -289,6 +293,11 @@ fn enc(int op, int arr, int d, int n, int m, int imm) : int {
         // 01011110 000 m 0 opcode 00 n d: opcode 100, 101, 110
         let opc = if op == V_SHA256H { 4 } else if op == V_SHA256H2 { 5 } else { 6 };
         return 0x5e000000 | (reg(m) << 16) | (opc << 12) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_PMULL || op == V_PMULL2 {
+        // 0 Q 0 01110 11 1 m 1110 00 n d
+        let q2 = if op == V_PMULL2 { 1 << 30 } else { 0 };
+        return 0x0ee0e000 | q2 | (reg(m) << 16) | (reg(n) << 5) | reg(d);
     }
     if op == V_SHA256SU0 {
         return 0x5e282800 | (reg(n) << 5) | reg(d);

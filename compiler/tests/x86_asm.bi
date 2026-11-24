@@ -364,6 +364,10 @@ fn cases() : Cases {
     a = na(); ref a.sseImm(insts.PALIGNR, x86.X10, x86.R(x86.X3), 4); ref cs.add("palignr xmm10, xmm3, 4", ref a);
     a = na(); ref a.sseImm(insts.PALIGNR, x86.X1, mm(x86.R13, 32), 12); ref cs.add("palignr xmm1, [r13+32], 12", ref a);
     a = na(); a.vexSse = true; ref a.sseImm(insts.PALIGNR, x86.X2, x86.R(x86.X9), 8); ref cs.add("vpalignr xmm2, xmm2, xmm9, 8", ref a);
+    a = na(); ref a.sseImm(insts.PCLMULQDQ, x86.X0, x86.R(x86.X1), 0); ref cs.add("pclmulqdq xmm0, xmm1, 0", ref a);
+    a = na(); ref a.sseImm(insts.PCLMULQDQ, x86.X11, x86.R(x86.X4), 17); ref cs.add("pclmulqdq xmm11, xmm4, 0x11", ref a);
+    a = na(); ref a.sseImm(insts.PCLMULQDQ, x86.X3, mm(x86.RSP, 48), 16); ref cs.add("pclmulqdq xmm3, [rsp+48], 0x10", ref a);
+    a = na(); a.vexSse = true; ref a.sseImm(insts.PCLMULQDQ, x86.X5, x86.R(x86.X13), 1); ref cs.add("vpclmulqdq xmm5, xmm5, xmm13, 1", ref a);
     a = na(); a.vexSse = true; ref a.sse(insts.SHA256MSG1, x86.X2, x86.R(x86.X9)); ref cs.add("sha256msg1 xmm2, xmm9", ref a);
     // AVX2's 64-bit lane ops (u64x4): two sources, and the shifts by an
     // imm8 or by an XMM register's count

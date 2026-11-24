@@ -2690,6 +2690,15 @@ fn genVop(ref FB fb, view ir.Func f, int v) {
         emit(ref fb, sseIns(if k == ir.VOP_SHA256MSG1 { insts.SHA256MSG1 } else { insts.SHA256MSG2 }, mir.regOp(d), mir.regOp(rb)));
         return;
     }
+    if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
+        // pclmulqdq d, b with d = a: imm 0x00 the low halves, 0x11 the high
+        let d = def(ref fb, f, v);
+        let ra = reg(ref fb, f, x);
+        let rb = reg(ref fb, f, f.vArgs[v][1]);
+        copy(ref fb, d, ra);
+        emit(ref fb, sseImmIns(mir.M_SSEI, insts.PCLMULQDQ, mir.regOp(d), mir.regOp(rb), if k == ir.VOP_CLMULHI { 17 } else { 0 }));
+        return;
+    }
     if ir.vopSha(k) { panic("{f.name}: v{v}: {ir.vopName(k)} is an arm64 instruction"); }
     if f.vType[v] == ir.I32X8 || f.vType[x] == ir.I32X8 {
         genVop8(ref fb, f, v);
