@@ -316,7 +316,10 @@ fn dispatch(view Ctx c, ref ir.Func f, int p) : bool {
         15 => promote.promotePass(c, ref f),
         16 => inline.devirt(c, ref f),
         17 => layout.likelyHints(c, ref f),
-        18 => layout.placeConsts(ref f),
+        18 => {
+            let sunk = layout.sinkCompares(ref f);
+            layout.placeConsts(ref f) || sunk
+        },
         19 => cfg.ifConvert(c, ref f),
         20 => loops.loopSimplify(ref f),
         21 => loops.strengthReduce(c, ref f),
@@ -359,6 +362,7 @@ fn traceModule(view Ctx c, view str name) {
 
 // optimizeWith optimizes c.m in place; it returns "" or an error.
 fn optimizeWith(ref Ctx c, int level) : str {
+    inline.foldUnmadeVtables(ref c);
     if level <= 0 {
         // even unoptimized, leave out the functions nothing reaches: they
         // would still name their @link libraries and cost build time
@@ -911,7 +915,7 @@ fn renumber(ref ir.Func f) {
             ref vType.push(f.vType[v]);
             var as = mem.take(f.vArgs[v]);
             remapIds(ref as, nm);
-            ref vArgs.push(mem.take(as));
+            ref vArgs.push(exactIds(mem.take(as)));
             ref vBlock.push(f.vBlock[v]);
             ref vAuxInt.push(f.vAuxInt[v]);
             ref vAuxFloat.push(f.vAuxFloat[v]);
@@ -996,14 +1000,14 @@ fn renumberBlocks(ref ir.Func f) {
     while b < n {
         if keep[b] {
             ref bKind.push(f.bKind[b]);
-            ref bValues.push(mem.take(f.bValues[b]));
-            ref bControls.push(mem.take(f.bControls[b]));
+            ref bValues.push(exactIds(mem.take(f.bValues[b])));
+            ref bControls.push(exactIds(mem.take(f.bControls[b])));
             var ss = mem.take(f.bSuccs[b]);
             remapIds(ref ss, nm);
-            ref bSuccs.push(mem.take(ss));
+            ref bSuccs.push(exactIds(mem.take(ss)));
             var ps = mem.take(f.bPreds[b]);
             remapIds(ref ps, nm);
-            ref bPreds.push(mem.take(ps));
+            ref bPreds.push(exactIds(mem.take(ps)));
             ref bSwitchVals.push(mem.take(f.bSwitchVals[b]));
             ref bLikely.push(f.bLikely[b]);
             ref bPos.push(f.bPos[b]);
@@ -1023,32 +1027,36 @@ fn renumberBlocks(ref ir.Func f) {
 }
 
 // dropSigs drops the call signatures no value names (lowering makes one
-// per call, and inlining copies the callee's) and renumbers the rest in
-// order.
+// per call, and inlining copies the callee's) and those equal to an
+// earlier one, and renumbers the rest in order: a function's calls share a
+// few signatures (#513).
 fn dropSigs(ref ir.Func f) {
     let n = f.sigs.len();
     if n == 0 { return; }
     var keep = util.bools(n, false);
-    var m = 0;
     for s in f.vSig {
-        if s >= 0 && !keep[s] {
-            keep[s] = true;
-            m += 1;
-        }
+        if s >= 0 { keep[s] = true; }
     }
-    if m == n { return; }
     var nm = util.ints(n, -1);
-    var sigs = List<ir.Sig>.withCapacity(m);
+    var seen = Map<ir.Sig, int>();
+    var sigs = List<ir.Sig>();
     var s = 0;
     while s < n {
         if keep[s] {
-            nm[s] = sigs.len();
-            ref sigs.push(mem.take(f.sigs[s]));
+            let have = seen.get(f.sigs[s]);
+            if have != null {
+                nm[s] = have;
+            } else {
+                nm[s] = sigs.len();
+                ref seen.set(f.sigs[s], nm[s]);
+                ref sigs.push(mem.take(f.sigs[s]));
+            }
         }
         s += 1;
     }
     f.sigs = sigs;
-    remapIds(ref f.vSig, nm);
+    // every signature named and none equal to another keeps the numbers
+    if f.sigs.len() < n { remapIds(ref f.vSig, nm); }
 }
 
 fn markKept(ref List<bool> keep, ref List<int> work, int v) {
@@ -1056,6 +1064,19 @@ fn markKept(ref List<bool> keep, ref List<int> work, int v) {
         keep[v] = true;
         ref work.push(v);
     }
+}
+
+// exactIds gives xs back in an allocation of exactly its length. Lists
+// grown by push keep up to twice the room they hold (at least 4 slots),
+// and the tables renumber and renumberBlocks rebuild live to the end of
+// the function's compilation, so they are trimmed here; a fresh
+// allocation is needed because realloc keeps a small chunk whole when it
+// shrinks.
+fn exactIds(List<int> xs) : List<int> {
+    if xs.capacity() == xs.len() { return xs; }
+    var out = List<int>.withCapacity(xs.len());
+    for x in xs { ref out.push(x); }
+    out
 }
 
 // remapIds rewrites the value ids in xs through nm (-1 stays -1).

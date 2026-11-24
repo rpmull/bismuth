@@ -36,8 +36,8 @@ fn inspectASTOpt(view checker.Checker c, int root, bool ownOnly) : List<int> {
         if vs & 1 == 0 && c.tr.a[n] >= 0 { ref kids.push(c.tr.a[n]); }
         if vs & 2 == 0 && c.tr.b[n] >= 0 { ref kids.push(c.tr.b[n]); }
         if vs & 4 == 0 && c.tr.c[n] >= 0 { ref kids.push(c.tr.c[n]); }
-        if vs & 8 == 0 && c.tr.d[n] >= 0 { ref kids.push(c.tr.d[n]); }
-        if vs & 16 == 0 && c.tr.e[n] >= 0 { ref kids.push(c.tr.e[n]); }
+        if vs & 8 == 0 && c.tr.d.get(n) >= 0 { ref kids.push(c.tr.d.get(n)); }
+        if vs & 16 == 0 && c.tr.e.get(n) >= 0 { ref kids.push(c.tr.e.get(n)); }
         var i = 0;
         while i < c.tr.count(n) {
             ref kids.push(c.tr.kid(n, i));
@@ -308,7 +308,7 @@ fn pathKey(ref checker.Checker c, int e0) : str {
             continue;
         }
         if k == ast.N_FIELD {
-            if c.nKind[e] != checker.MK_FIELD || memberSafe(c, e) || c.nRef[e] < 0 || c.nInst2[e] >= 0 || c.nStr[e] != "" {
+            if c.nKind[e] != checker.MK_FIELD || memberSafe(c, e) || c.nRef[e] < 0 || c.nInst2.get(e) >= 0 || c.nStr.get(e) != "" {
                 c.out1 = -1;
                 return "";
             }

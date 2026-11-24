@@ -113,7 +113,7 @@ fn constEval(ref checker.Checker c, int e) : int {
     }
     if k == ast.N_PAREN { return constEval(ref c, c.tr.a[e]); }
     // core.includeStr("path"): the file's text, read when it was checked
-    if k == ast.N_CALL && e < c.nKind.len() && c.nKind[e] == checker.CK_BUILTIN && c.nStr[e] == "core.includeStr" { return c.includeStrs.get(e); }
+    if k == ast.N_CALL && e < c.nKind.len() && c.nKind[e] == checker.CK_BUILTIN && c.nStr.get(e) == "core.includeStr" { return c.includeStrs.get(e); }
     if k == ast.N_STRUCTLIT {
         let st = c.nRef[e];
         if st < 0 || c.ty.kind[st] != types.T_STRUCT || c.tr.f[e] == 1 { return -1; }
@@ -155,13 +155,13 @@ fn constEval(ref checker.Checker c, int e) : int {
     if k == ast.N_FIELD {
         let s = c.nSym[e];
         if s >= 0 && c.syKind[s] == checker.S_CONST { return constOf(ref c, s); }
-        let cs = c.nRef3[e];
+        let cs = c.nRef3.get(e);
         let mk = c.nKind[e];
         if cs >= 0 && (mk == checker.MK_CMEMBER || mk == checker.MK_CFIELD) {
             let cv = cimport.cSymConst(ref c, cs);
             if cv >= 0 { return cv; }
         }
-        if mk == checker.MK_STATIC && c.nStr[e] != "" && c.nT[e] >= 0 {
+        if mk == checker.MK_STATIC && c.nStr.get(e) != "" && c.nT[e] >= 0 {
             let cv = cexpr.builtinTypeConst(ref c, e);
             if cv >= 0 { return cv; }
         }

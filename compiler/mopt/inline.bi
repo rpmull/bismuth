@@ -10,6 +10,7 @@ import mopt.alias;
 import mopt.nocapture;
 import mopt.callslot;
 import mopt.layout;
+import mopt.cfg;
 
 // ---------------------------------------------------------------- attributes
 
@@ -223,7 +224,12 @@ fn sigCompatible(view ir.Func callee, view ir.Func f, int call) : bool {
 
 // ---------------------------------------------------------------- global DCE
 
-// globalDCE removes internal functions that are no longer referenced.
+// globalDCE removes internal functions that are no longer referenced, and
+// the vtables nothing live refers to. A vtable (lvirt.bi's .vt.* globals)
+// is live only while code that makes or tests a value of its struct is, so
+// the virtual methods of a struct family the program never constructs are
+// left out with what they call (their @link imports among them). Other
+// globals are kept, and keep what they refer to.
 fn globalDCE(ref opt.Ctx c) : bool {
     var used = util.StrMap.new();
     var work = List<str>();
@@ -234,7 +240,7 @@ fn globalDCE(ref opt.Ctx c) : bool {
         i += 1;
     }
     for g in c.m.globals {
-        for s in g.relSym { mark(ref used, ref work, s); }
+        if !droppableGlobal(g) { mark(ref used, ref work, g.name); }
     }
     mark(ref used, ref work, c.m.entry);
     var byName = util.StrMap.new();
@@ -246,7 +252,13 @@ fn globalDCE(ref opt.Ctx c) : bool {
     while work.len() > 0 {
         let s = (ref work.pop()) ?? "";
         let fi = byName.get(s);
-        if fi < 0 { continue; }
+        if fi < 0 {
+            let gi = c.m.globalIndex(s);
+            if gi >= 0 {
+                for r in c.m.globals[gi].relSym { mark(ref used, ref work, r); }
+            }
+            continue;
+        }
         for b in c.m.funcs[fi].blocks {
             for v in c.m.funcs[fi].bValues[b] {
                 if c.m.funcs[fi].vSym[v].len() > 0 { mark(ref used, ref work, c.m.funcs[fi].vSym[v]); }
@@ -265,7 +277,96 @@ fn globalDCE(ref opt.Ctx c) : bool {
         i += 1;
     }
     c.m.funcs = mem.take(out);
+    var dead = false;
+    for g in c.m.globals {
+        if droppableGlobal(g) && used.get(g.name) < 0 { dead = true; }
+    }
+    if dead {
+        var gout = List<ir.Global>();
+        i = 0;
+        while i < c.m.globals.len() {
+            if !droppableGlobal(c.m.globals[i]) || used.get(c.m.globals[i].name) >= 0 { ref gout.push(mem.take(c.m.globals[i])); }
+            i += 1;
+        }
+        c.m.globals = mem.take(gout);
+        changed = true;
+    }
     if changed { ref c.refresh(); }
+    changed
+}
+
+// droppableGlobal reports whether g is kept only while something live
+// refers to it: an internal vtable.
+fn droppableGlobal(view ir.Global g) : bool { g.linkage == ir.LINK_INTERNAL && g.name.startsWith(".vt.") }
+
+// foldUnmadeVtables folds the tests of an object's vtable against the
+// vtable of a struct nothing makes (no code stores that vtable's address
+// into an object, no global refers to it) to false: no value can have it.
+// lvirt's guarded virtual calls compare with every struct of the family,
+// so the direct call to a struct the program never makes dies with its
+// test, and globalDCE leaves out the method and what it calls. Code made
+// unreachable is removed here, so that holds unoptimized too.
+fn foldUnmadeVtables(ref opt.Ctx c) : bool {
+    var made = util.StrMap.new();
+    var any = false;
+    for g in c.m.globals {
+        if droppableGlobal(g) { any = true; }
+        for s in g.relSym { ref made.put(s, 1); }
+    }
+    if !any { return false; }
+    var i = 0;
+    while i < c.m.funcs.len() {
+        for b in c.m.funcs[i].blocks {
+            for v in c.m.funcs[i].bValues[b] {
+                for a in c.m.funcs[i].vArgs[v] {
+                    if c.m.funcs[i].vOp[a] == ir.OP_GLOBALADDR && !vtableTest(c.m.funcs[i], v) { ref made.put(c.m.funcs[i].vSym[a], 1); }
+                }
+            }
+            for x in c.m.funcs[i].bControls[b] {
+                if c.m.funcs[i].vOp[x] == ir.OP_GLOBALADDR { ref made.put(c.m.funcs[i].vSym[x], 1); }
+            }
+        }
+        i += 1;
+    }
+    var changed = false;
+    i = 0;
+    while i < c.m.funcs.len() {
+        if foldTests(ref c.m.funcs[i], c.m, made) {
+            changed = true;
+            let bs = c.m.funcs[i].blocks;
+            for b in bs { cfg.foldBranch(ref c.m.funcs[i], b); }
+            cfg.removeUnreachable(ref c.m.funcs[i]);
+            opt.dce(ref c.m.funcs[i]);
+        }
+        i += 1;
+    }
+    changed
+}
+
+// vtableTest reports whether v compares pointers for equality (its use of
+// a vtable's address does not make a value of that struct).
+fn vtableTest(view ir.Func f, int v) : bool {
+    f.vOp[v] == ir.OP_ICMP && (f.vAuxInt[v] == ir.PRED_EQ || f.vAuxInt[v] == ir.PRED_NE) && f.vType[f.vArgs[v][0]] == ir.PTR
+}
+
+fn foldTests(ref ir.Func f, view ir.Module m, view util.StrMap made) : bool {
+    var changed = false;
+    for b in f.blocks.clone() {
+        for v in f.bValues[b].clone() {
+            if !vtableTest(f, v) { continue; }
+            var unmade = false;
+            for a in f.vArgs[v] {
+                if f.vOp[a] == ir.OP_GLOBALADDR && made.get(f.vSym[a]) < 0 {
+                    let gi = m.globalIndex(f.vSym[a]);
+                    if gi >= 0 && droppableGlobal(m.globals[gi]) { unmade = true; }
+                }
+            }
+            if unmade {
+                ref f.becomeConst(v, if f.vAuxInt[v] == ir.PRED_NE { 1 } else { 0 });
+                changed = true;
+            }
+        }
+    }
     changed
 }
 

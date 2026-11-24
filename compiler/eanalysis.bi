@@ -822,7 +822,7 @@ impl Analysis {
             for f in self.c.mFiles[self.main] {
                 for imp in self.declsOf(f, ast.N_IMPORT) {
                     if self.c.tr.f[imp] == 1 { continue; }
-                    let s = self.c.scopeGet(self.c.mScope[self.main], self.c.tr.s2[imp]);
+                    let s = self.c.scopeGet(self.c.mScope[self.main], self.c.tr.s2.get(imp));
                     if s >= 0 && self.c.syKind[s] == checker.S_MODULE && self.c.syMod[s] >= 0 && !self.c.mIsStd[self.c.syMod[s]] {
                         var seen = util.IntMap.new();
                         ref self.markImport(self.c.syMod[s], imp, ref seen);
@@ -919,7 +919,7 @@ impl Analysis {
                 ref self.importNodes.push(imp);
             }
             for sub in self.declsOf(f, ast.N_IMPORT) {
-                let s = self.c.scopeGet(self.c.mScope[m], self.c.tr.s2[sub]);
+                let s = self.c.scopeGet(self.c.mScope[m], self.c.tr.s2.get(sub));
                 if s >= 0 && self.c.syKind[s] == checker.S_MODULE && self.c.syMod[s] >= 0 && !self.c.mIsStd[self.c.syMod[s]] {
                     ref self.markImport(self.c.syMod[s], imp, ref seen);
                 }
@@ -929,7 +929,7 @@ impl Analysis {
 
     fn fileDecls(ref self, ref Walker w, int f) {
         for imp in self.declsOf(f, ast.N_IMPORT) {
-            let alias = self.c.tr.s2[imp];
+            let alias = self.c.tr.s2.get(imp);
             if self.c.tr.f[imp] == 1 {
                 let s = self.c.scopeGet(self.c.mScope[w.mod], alias);
                 if s >= 0 {
@@ -1110,11 +1110,11 @@ impl Analysis {
             ref self.walk(ref w, self.c.tr.a[n]);
             ref self.walkList2(ref w, n);
             ref self.walkList(ref w, n);
-            ref self.walk(ref w, self.c.nRecv[n]);
+            ref self.walk(ref w, self.c.nRecv.get(n));
             for x in self.c.l1(n) { ref self.walk(ref w, x); }
             for x in self.c.l4(n) { ref self.walk(ref w, x); }
             let ck = self.c.nKind[n];
-            if ck == checker.CK_CFN || ck == checker.CK_CLOSURE { ref self.walk(ref w, self.c.nRef3[n]); }
+            if ck == checker.CK_CFN || ck == checker.CK_CLOSURE { ref self.walk(ref w, self.c.nRef3.get(n)); }
             return;
         }
         if k == ast.N_NAMEDARG || k == ast.N_REF || k == ast.N_PAREN || k == ast.N_FMT || k == ast.N_TRY || k == ast.N_UNWRAP ||
@@ -1186,7 +1186,7 @@ impl Analysis {
             while i < self.c.tr.count(n) {
                 let arm = self.c.tr.kid(n, i);
                 ref self.walkList(ref w, arm);
-                ref self.walk(ref w, self.c.tr.e[arm]);
+                ref self.walk(ref w, self.c.tr.e.get(arm));
                 ref self.walk(ref w, self.c.tr.a[arm]);
                 i += 1;
             }
@@ -1371,7 +1371,7 @@ impl Analysis {
             return;
         }
         if k == ast.N_FORRANGE || k == ast.N_FORIN {
-            if self.c.nSym2[n] >= 0 { ref self.local(w, self.c.nSym2[n], n); }
+            if self.c.nSym2.get(n) >= 0 { ref self.local(w, self.c.nSym2.get(n), n); }
             if self.c.nSym[n] >= 0 { ref self.local(w, self.c.nSym[n], n); }
             var i = 0;
             while i < self.c.tr.count(n) {
@@ -1406,7 +1406,7 @@ impl Analysis {
             for s in self.c.l1(n) {
                 if s >= 0 { ref self.local(w, s, n); }
             }
-            if self.c.nSym2[n] >= 0 { ref self.local(w, self.c.nSym2[n], n); }
+            if self.c.nSym2.get(n) >= 0 { ref self.local(w, self.c.nSym2.get(n), n); }
             return;
         }
         if k == ast.N_ENUMSHORT {
@@ -2015,7 +2015,7 @@ impl Analysis {
         } else if mk == checker.MK_VARIANT {
             if self.c.nRef[m] >= 0 { return ref self.variantEnt(self.c.nRef[m]); }
         } else if mk == checker.MK_CMEMBER {
-            let cs = self.c.nRef3[m];
+            let cs = self.c.nRef3.get(m);
             if cs >= 0 {
                 let key = "{ECSYM}|{self.typeText(owner)}.{self.c.cst.sName[cs]}";
                 let have = self.ents.get(key);
@@ -2162,7 +2162,7 @@ fn typeExprText(view ast.Ast tr, int te) : str {
     if k == ast.N_TARRAY {
         var n = "_";
         let x = tr.a[te];
-        if x >= 0 && tr.kind[x] == ast.N_INT { n = tr.s2[x]; }
+        if x >= 0 && tr.kind[x] == ast.N_INT { n = tr.s2.get(x); }
         if x >= 0 && tr.kind[x] == ast.N_NAME { n = tr.s[x]; }
         return "[{n}]{typeExprText(tr, tr.b[te])}";
     }

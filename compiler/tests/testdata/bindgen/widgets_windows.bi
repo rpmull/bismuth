@@ -38,6 +38,13 @@ const f32 TICK_SECONDS = 0.25;
 const f64 RATIO = 1.5;
 const FLAGS = 8;
 const DEFAULT_SIZE = Size { w: 640, h: 480 };
+const FLAG_RED = 1;
+const FLAG_BLUE = 2;
+const FLAG_PURPLE = 3;
+const FLAG_ALL = 11;
+const u64 HIGH_BIT = 9223372036854775808;
+const u32 LOW_WORD = 4294967295;
+const FIRST_ID = 258;
 
 // functions
 

@@ -497,7 +497,7 @@ fn defaultType(ref checker.Checker c, int e, int t) : int {
             // and binary ones are bit patterns, and may)
             let big = bigDecimalLit(c, e, 0);
             if big >= 0 {
-                ref c.errf(big, "{c.tr.s2[big]} does not fit in int; give it a type, such as u64({c.tr.s2[big]})");
+                ref c.errf(big, "{c.tr.s2.get(big)} does not fit in int; give it a type, such as u64({c.tr.s2.get(big)})");
             }
             cexpr.setLitType(ref c, e, types.K_I64);
         }
@@ -517,7 +517,7 @@ fn bigDecimalLit(view checker.Checker c, int e, int depth) : int {
     if e < 0 || depth > 16 { return -1; }
     let k = c.tr.kind[e];
     if k == ast.N_INT {
-        let t = c.tr.s2[e];
+        let t = c.tr.s2.get(e);
         if c.tr.a[e] >= 0 || t.startsWith("0x") || t.startsWith("0X") || t.startsWith("0b") || t.startsWith("0o") { return -1; }
         return e;
     }
@@ -622,7 +622,7 @@ fn pathRoot(view checker.Checker c, int e) : int {
         s = c.nSym[e];
     } else if k == ast.N_FIELD || k == ast.N_PAREN {
         s = pathRoot(c, c.tr.a[e]);
-    } else if k == ast.N_INDEX && c.nStr[e] != "ptr" {
+    } else if k == ast.N_INDEX && c.nStr.get(e) != "ptr" {
         s = pathRoot(c, c.tr.a[e]);
     }
     while s >= 0 && c.syNarrowOf[s] >= 0 { s = c.syNarrowOf[s]; }
@@ -927,7 +927,7 @@ fn refCallee(view checker.Checker c, int call) : int {
     if call < 0 { return -1; }
     let k = c.nKind[call];
     if k != checker.CK_FUNC && k != checker.CK_METHOD { return -1; }
-    if k == checker.CK_METHOD && c.nRef3[call] >= 0 { return -1; } // virtual
+    if k == checker.CK_METHOD && c.nRef3.get(call) >= 0 { return -1; } // virtual
     let gi = c.nInst[call];
     if gi < 0 || !c.fiChecked[gi] { return -1; }
     let fd = c.fiDecl[gi];
@@ -1202,8 +1202,8 @@ fn viewedTemp(view checker.Checker c, int e0, int depth) : int {
     // a method's receiver counts for a slice result only (a struct
     // result, like expect's or get's, is a copy out of it)
     var recv = -1;
-    if e < c.nRecv.len() && c.nRecv[e] >= 0 {
-        recv = c.nRecv[e];
+    if c.nRecv.get(e) >= 0 {
+        recv = c.nRecv.get(e);
     } else {
         let f = c.tr.a[e];
         if f >= 0 && c.tr.kind[f] == ast.N_FIELD && c.nKind[e] == checker.CK_METHOD { recv = c.tr.a[f]; }
@@ -1300,7 +1300,7 @@ fn fixedPlace(view checker.Checker c, int e0) : str {
     if e < 0 { return ""; }
     let k = c.tr.kind[e];
     if k == ast.N_INDEX {
-        if c.nStr[e] == "ptr" { return ""; }
+        if c.nStr.get(e) == "ptr" { return ""; }
         if ccall.readSliceElem(c, c.tyOf(c.tr.a[e])) >= 0 { return "{pathName(c, c.tr.a[e])} is a read-only Slice"; }
         return fixedPlace(c, c.tr.a[e]);
     }
@@ -1476,7 +1476,7 @@ fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<
             x = if l > 0 { cnarrow.unparen(c, l - 1) } else { -1 };
         }
         if x < 0 || c.tr.kind[x] != ast.N_LAMBDA { continue; }
-        let ctx = c.nRef3[x];
+        let ctx = c.nRef3.get(x);
         if ctx < 0 { continue; }
         var set = util.StrMap.new();
         cnarrow.mutatedNames(c, c.tr.a[x], ref set);
@@ -1503,7 +1503,7 @@ fn checkLambdaArgAliases(ref checker.Checker c, view List<int> slots, view List<
 // move the storage they point into before using them (#232).
 fn checkClosureArgAliases(ref checker.Checker c, int call, view List<int> places, str mode) {
     if places.len() == 0 || c.nKind[call] != checker.CK_CLOSURE { return; }
-    let x = cnarrow.unparen(c, c.nRef3[call]);
+    let x = cnarrow.unparen(c, c.nRef3.get(call));
     if x < 0 { return; }
     let xk = c.tr.kind[x];
     let s = if xk == ast.N_NAME { c.nSym[x] } else if xk == ast.N_FIELD || xk == ast.N_INDEX { pathRoot(c, x) } else { -1 };
@@ -1561,7 +1561,7 @@ fn isPlaceExpr(view checker.Checker c, int e) : bool {
         return false;
     }
     if k == ast.N_INDEX {
-        let bi = c.nStr[e];
+        let bi = c.nStr.get(e);
         return bi == "ptr" || bi == "array" || c.nInst[e] >= 0 || bi == "slice";
     }
     if k == ast.N_UNARY { return c.tr.a[e] == lexer.P_STAR; }
@@ -1596,7 +1596,7 @@ fn checkMutablePlace(ref checker.Checker c, int e, int p, str what) {
         return;
     }
     if k == ast.N_INDEX {
-        if c.nStr[e] == "ptr" {
+        if c.nStr.get(e) == "ptr" {
             if c.unsafeN == 0 { ref c.errf(p, "indexing a raw pointer requires unsafe"); }
             return;
         }
@@ -1774,11 +1774,11 @@ fn iterX(ref checker.Checker c, int v, int i) : int {
     if c.tr.kind[v] == ast.N_FORIN { return c.tr.a[v]; }
     let lo = c.tr.a[v];
     var rp = c.tr.pos[lo];
-    if c.tr.e[v] < -1 { rp = -c.tr.e[v] - 2; }
+    if c.tr.e.get(v) < -1 { rp = -c.tr.e.get(v) - 2; }
     let r = ref c.tr.node(ast.N_RANGE, rp);
     c.tr.a[r] = lo;
     c.tr.b[r] = c.tr.b[v];
-    c.tr.c[r] = c.tr.d[v];
+    c.tr.c[r] = c.tr.d.get(v);
     ref c.grow();
     r
 }
@@ -1816,7 +1816,7 @@ fn checkFor(ref checker.Checker c, int v) {
                 if w <= 0 || h <= 0 { ref c.errf(o, "tile must look like 16x16"); }
                 // ForStmt.TileW, TileH: on the tile option node
                 c.nRef[o] = w;
-                c.nRef2[o] = h;
+                ref c.nRef2.set(o, h);
             } else {
                 ref c.errf(o, "unknown parallel option {name} (chunk, tile)");
             }
@@ -1839,7 +1839,7 @@ fn checkFor(ref checker.Checker c, int v) {
         var t = cexpr.check(ref c, c.tr.b[r], -1);
         t = defaultType(ref c, c.tr.b[r], t);
         if !parallel { ref c.errf(v, "reduce is only valid on parallel for"); }
-        let op = c.tr.s2[r];
+        let op = c.tr.s2.get(r);
         if op == "+" || op == "*" {
             if !isNumericT(c, t) && !c.ty.isVec(t) { ref c.errf(v, "reduce ({op}) needs a numeric value"); }
         } else if op == "min" || op == "max" {
@@ -1861,7 +1861,7 @@ fn checkFor(ref checker.Checker c, int v) {
         par = ref c.newCtx(checker.CX_PAR, c.cur, types.K_VOID);
         c.cxPar[par] = v;
         c.cxUnsafe[par] = c.cxUnsafe[c.cur];
-        c.nRef3[v] = par;
+        ref c.nRef3.set(v, par);
         c.cur = par;
         ref c.parFors.push(v);
     }
@@ -1884,7 +1884,7 @@ fn checkFor(ref checker.Checker c, int v) {
         if name != "_" { ref c.scopePut(c.scope, name, s); }
         i += 1;
     }
-    let index = c.tr.s2[v];
+    let index = c.tr.s2.get(v);
     if index != "" {
         // for i, x in xs  or  for k, v in pairs
         let elem = c.nRef[v];
@@ -1892,14 +1892,14 @@ fn checkFor(ref checker.Checker c, int v) {
             c.nKind[v] = HOW_ITER2;
             let ks = ref c.newSym(index, checker.S_VAR, c.ty.listAt(elem, 0));
             let vs = ref c.newSym(iterName(c, v, 0), checker.S_VAR, c.ty.listAt(elem, 1));
-            c.nSym2[v] = ks;
+            ref c.nSym2.set(v, ks);
             c.nSym[v] = vs;
             ref c.scopePut(c.scope, index, ks);
             ref c.scopePut(c.scope, iterName(c, v, 0), vs);
         } else {
             if c.nKind[v] == HOW_RANGE || c.nKind[v] == HOW_ITER { ref c.errf(v, "for i, x needs an indexable collection"); }
             let is = ref c.newSym(index, checker.S_VAR, types.K_I64);
-            c.nSym2[v] = is;
+            ref c.nSym2.set(v, is);
             ref c.scopePut(c.scope, index, is);
         }
     }
@@ -1916,7 +1916,7 @@ fn checkFor(ref checker.Checker c, int v) {
         c.syBinding[rs] = false;
         c.syUsed[rs] = true;
         // reduceInner: the per-job accumulator, in nSym2 of the N_REDUCE
-        c.nSym2[r] = inner;
+        ref c.nSym2.set(r, inner);
     }
     pushLoop(ref c, parallel);
     c.cxLoops[c.cur] += 1;
@@ -1999,7 +1999,7 @@ fn scanIntEnd(view str s, int i0) : int {
 
 fn iterElem(view checker.Checker c, int v, int i) : int {
     if i == 0 { return c.nRef[v]; }
-    c.nRef2[v]
+    c.nRef2.get(v)
 }
 
 // setIter records how iterator i iterates (the classifyIter closure set).
@@ -2009,7 +2009,7 @@ fn setIter(ref checker.Checker c, int v, int x, int i, int how, int elem) {
         c.nRef[v] = elem;
     } else {
         if how != HOW_RANGE || c.nKind[v] != HOW_RANGE { ref c.errf(x, "multi-dimensional parallel for needs ranges"); }
-        c.nRef2[v] = elem;
+        ref c.nRef2.set(v, elem);
     }
 }
 
@@ -2048,7 +2048,7 @@ fn classifyIter(ref checker.Checker c, int v, int x, int t, int i) {
         let r = c.fiRet[slotF];
         if kindOfT(c, r) == types.T_PTR {
             c.nInst[v] = lenF;
-            c.nInst2[v] = slotF;
+            ref c.nInst2.set(v, slotF);
             setIter(ref c, v, x, i, HOW_INDEX, c.ty.elem[r]);
             if isRef {
                 if ccall.readSliceElem(c, t) >= 0 {
@@ -2237,7 +2237,7 @@ fn checkMatch(ref checker.Checker c, int e, int want) : int {
         c.scope = saveScope;
         pushScope(ref c);
         var armCatch = false;
-        let guard = c.tr.e[arm];
+        let guard = c.tr.e.get(arm);
         let np = c.tr.count(arm);
         var pi = 0;
         while pi < np {
@@ -2341,7 +2341,7 @@ fn patResult(ref checker.Checker c, bool catchAll, int vidx, bool isNull, int bv
 fn patLitExpr(ref checker.Checker c, int p) : int {
     let k = c.tr.kind[p];
     if k == ast.N_PLIT { return c.tr.a[p]; }
-    if k == ast.N_PINT && c.tr.e[p] >= 0 { return c.tr.e[p]; }
+    if k == ast.N_PINT && c.tr.e.get(p) >= 0 { return c.tr.e.get(p); }
     var x = -1;
     if k == ast.N_PSTR {
         x = ref c.tr.node(ast.N_STR, c.tr.pos[p]);
@@ -2365,14 +2365,14 @@ fn intNode(ref checker.Checker c, int pos, int v) : int {
     let n = ref c.tr.node(ast.N_INT, pos);
     if v < 0 && v != -9223372036854775807 - 1 {
         c.tr.a[n] = -v;
-        c.tr.s2[n] = "{-v}";
+        ref c.tr.s2.set(n, "{-v}");
         let u = ref c.tr.node(ast.N_UNARY, pos);
         c.tr.a[u] = lexer.P_MINUS;
         c.tr.b[u] = n;
         return u;
     }
     c.tr.a[n] = v;
-    c.tr.s2[n] = "{v}";
+    ref c.tr.s2.set(n, "{v}");
     n
 }
 
@@ -2392,14 +2392,14 @@ fn patBoundExpr(ref checker.Checker c, int p, int v) : int {
 
 // pvQual and pvName split an N_PNAME's Qual.Name.
 fn pvQual(view checker.Checker c, int p) : str {
-    if c.tr.s2[p] != "" { return c.tr.s2[p]; }
+    if c.tr.s2.get(p) != "" { return c.tr.s2.get(p); }
     let dot = util.lastByte(c.tr.s[p], 46);
     if dot < 0 { "" } else { c.tr.s[p].sub(0, dot) }
 }
 
 fn pvName(view checker.Checker c, int p) : str {
     let s = c.tr.s[p];
-    if c.tr.s2[p] != "" { return s; }
+    if c.tr.s2.get(p) != "" { return s; }
     let dot = util.lastByte(s, 46);
     if dot < 0 { s } else { s.sub(dot + 1, s.len()) }
 }
@@ -2432,10 +2432,10 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
         if !isIntT(c, lt) && lt != types.K_CHAR && !isFloatT(c, lt) {
             ref c.errf(p, "range patterns need a numeric or char scrutinee, not {c.typeStr(st)}");
         }
-        let lo = if c.tr.d[p] >= 0 { c.tr.d[p] } else { patBoundExpr(ref c, p, c.tr.a[p]) };
-        let hi = if c.tr.e[p] >= 0 { c.tr.e[p] } else { patBoundExpr(ref c, p, c.tr.b[p]) };
+        let lo = if c.tr.d.get(p) >= 0 { c.tr.d.get(p) } else { patBoundExpr(ref c, p, c.tr.a[p]) };
+        let hi = if c.tr.e.get(p) >= 0 { c.tr.e.get(p) } else { patBoundExpr(ref c, p, c.tr.b[p]) };
         c.nRef[p] = lo;
-        c.nRef2[p] = hi;
+        ref c.nRef2.set(p, hi);
         cexpr.check(ref c, lo, lt);
         cexpr.coerce(ref c, lo, lt, false);
         cexpr.check(ref c, hi, lt);
@@ -2456,7 +2456,7 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             if qual != "" && qual != declName { ref c.errf(p, "pattern type {qual} does not match {c.typeStr(st)}"); }
             if vr < 0 {
                 if qual == "" && !hasParens && isLowerStart(name) {
-                    c.nSym2[p] = bindPattern(ref c, name, st, p);
+                    ref c.nSym2.set(p, bindPattern(ref c, name, st, p));
                     return patResult(ref c, true, -1, false, -1);
                 }
                 ref c.errf(p, "{c.typeStr(st)} has no variant {name}");
@@ -2495,7 +2495,7 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             // a named constant compares, here as for a plain scrutinee
             if !hasParens && nb == 0 && constPattern(ref c, p, qual, name) { return checkPattern(ref c, p, st); }
             if hasParens || qual != "" { ref c.errf(p, "use a plain name to bind the non-null value of {c.typeStr(st)}"); }
-            c.nSym2[p] = bindPattern(ref c, name, c.ty.elem[st], p);
+            ref c.nSym2.set(p, bindPattern(ref c, name, c.ty.elem[st], p));
             return patResult(ref c, false, 1, false, -1);
         }
         // a named constant compares against its value, as a literal does
@@ -2504,7 +2504,7 @@ fn checkPattern(ref checker.Checker c, int p, int st) : bool {
             ref c.errf(p, "{c.typeStr(st)} is not an enum");
             return patResult(ref c, false, -1, false, -1);
         }
-        c.nSym2[p] = bindPattern(ref c, name, st, p);
+        ref c.nSym2.set(p, bindPattern(ref c, name, st, p));
         return patResult(ref c, true, -1, false, -1);
     }
     patResult(ref c, false, -1, false, -1)

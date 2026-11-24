@@ -65,6 +65,9 @@ fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
     let t = f.vType[v];
     let op = f.vOp[v];
     let na = f.vArgs[v].len();
+    if op == ir.OP_PHI && t == ir.I1 && phiOfKnownConds(ref f, v) { return true; }
+    if op == ir.OP_PHI && (t == ir.I32 || t == ir.I64) && phiOfFloats(ref f, v) { return true; }
+    if op == ir.OP_LOAD && (t == ir.I32 || t == ir.I64) && loadOfFloats(ref f, v) { return true; }
     if op == ir.OP_PHI && !ir.isVec(t) && phiOfLanes(ref f, v) { return true; }
     if op == ir.OP_STORE && combineStoreLanes(ref f, v) { return true; }
     // full constant folding
@@ -1097,6 +1100,111 @@ fn combineBuild(ref ir.Func f, int v) : bool {
         bi += 1;
     }
     true
+}
+
+// phiOfKnownConds replaces a boolean phi's incoming compare by a constant
+// on an edge that decides it: lowered || and && bring the condition their
+// predecessor branched on, which is true (or false) on that edge. Left as
+// the compare, its value would be kept as a byte and tested again, and the
+// predecessor could not branch on the compare's flags.
+fn phiOfKnownConds(ref ir.Func f, int v) : bool {
+    let b = f.vBlock[v];
+    var changed = false;
+    var j = 0;
+    while j < f.vArgs[v].len() {
+        let a = f.vArgs[v][j];
+        let p = f.bPreds[b][j];
+        j += 1;
+        if (f.vOp[a] != ir.OP_ICMP && f.vOp[a] != ir.OP_FCMP) || f.bKind[p] != ir.BLOCK_IF || f.bControls[p][0] != a { continue; }
+        if f.bSuccs[p][0] == f.bSuccs[p][1] { continue; }
+        let k = eval.constOfBits(ref f, ir.I1, if f.bSuccs[p][0] == b { 1 } else { 0 });
+        ref f.setArg(v, j - 1, k);
+        changed = true;
+    }
+    changed
+}
+
+// phiOfFloats retypes an integer phi that only carries a float's bits (its
+// incoming values are bitcasts of floats, constants or itself, and its
+// uses bitcast it back): SROA gives a struct copied whole, before inlining
+// shows how it is read, integer lanes (an f32x4 accumulated in a loop), and
+// as floats the lanes stay in vector registers and phiOfLanes and
+// combineBuild can rebuild the vector phi.
+fn phiOfFloats(ref ir.Func f, int v) : bool {
+    let ft = if f.vType[v] == ir.I32 { ir.F32 } else { ir.F64 };
+    var floats = 0;
+    for a in f.vArgs[v] {
+        if f.vOp[a] == ir.OP_BITCAST && f.vType[f.vArgs[a][0]] == ft {
+            floats += 1;
+        } else if f.vOp[a] != ir.OP_CONST && a != v {
+            return false;
+        }
+    }
+    if floats == 0 { return false; }
+    var users = List<int>();
+    var stores = List<int>();
+    if !onlyFloatUses(f, v, ft, ref users, ref stores) { return false; }
+    let q = ref f.newValue0(ir.OP_PHI, ft);
+    f.vPos[q] = f.vPos[v];
+    let b = f.vBlock[v];
+    ref f.insertAt(b, f.numPhis(b), q);
+    for a in f.vArgs[v].clone() {
+        if a == v {
+            ref f.addArg(q, q);
+        } else if f.vOp[a] == ir.OP_CONST {
+            ref f.addArg(q, eval.constOfBits(ref f, ft, eval.constBits(f, a)));
+        } else {
+            ref f.addArg(q, f.vArgs[a][0]);
+        }
+    }
+    // the bitcasts back become the float phi, the stores store it; v is
+    // left for DCE
+    for u in users { ref f.becomeCopy(u, q); }
+    for u in stores { ref f.setArg(u, 1, q); }
+    true
+}
+
+// loadOfFloats makes an integer load whose every use bitcasts it to a
+// float a float load (the same SROA lanes, read where a float is wanted):
+// it then goes straight to an SSE register, or into the instruction.
+fn loadOfFloats(ref ir.Func f, int v) : bool {
+    let ft = if f.vType[v] == ir.I32 { ir.F32 } else { ir.F64 };
+    var users = List<int>();
+    var stores = List<int>();
+    if !onlyFloatUses(f, v, ft, ref users, ref stores) { return false; }
+    f.vType[v] = ft;
+    for u in users { ref f.becomeCopy(u, v); }
+    true
+}
+
+// onlyFloatUses reports whether v's every use other than v itself (a phi's
+// own input) is a bitcast to ft, at least one, or the value a store
+// writes (the same bytes as a float), and leaves the bitcasts in users and
+// the stores in stores.
+fn onlyFloatUses(view ir.Func f, int v, int ft, ref List<int> users, ref List<int> stores) : bool {
+    var uses = 0;
+    for b in f.blocks {
+        for u in f.bValues[b] {
+            var hits = 0;
+            for a in f.vArgs[u] {
+                if a == v { hits += 1; }
+            }
+            if hits == 0 { continue; }
+            uses += hits;
+            if u == v { continue; }
+            if f.vOp[u] == ir.OP_STORE && hits == 1 && f.vArgs[u][1] == v {
+                ref stores.push(u);
+            } else if f.vOp[u] == ir.OP_BITCAST && f.vType[u] == ft {
+                ref users.push(u);
+            } else {
+                return false;
+            }
+        }
+        for c in f.bControls[b] {
+            if c == v { return false; }
+        }
+    }
+    users.len() > 0 && uses == f.vUses[v]
 }
 
 // phiOfLanes turns a scalar phi whose incoming values are lane k of
