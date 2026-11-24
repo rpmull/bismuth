@@ -239,6 +239,26 @@ impl Ui {
     // value changes as it is typed, and it reports whether it changed.
     fn textField(view self, str label, ref str value) : bool { ref self.s.textField(label, ref value) }
 
+    // textArea edits text of many lines in a box height pixels tall (0:
+    // eight lines), scrolled by the wheel, its scrollbar and the caret:
+    // textField's keys, and Enter and Tab type, Up and Down (PageUp,
+    // PageDown) move by lines, Home and End go to the line's ends (with
+    // ctrl, the text's), a paste keeps its lines, and Escape or a click
+    // elsewhere ends editing (keeping the text). lineNumbers shows them in
+    // a gutter. It reports whether value changed.
+    fn textArea(view self, str label, ref str value, f32 height = 0.0, bool lineNumbers = false) : bool {
+        ref self.s.textArea(label, ref value, height, lineNumbers)
+    }
+
+    // setKeyboardFocusHere gives the keyboard to the next text field or
+    // area laid out (this frame or the next), with its text selected: a
+    // command palette opening, a rename on F2.
+    fn setKeyboardFocusHere(view self) { ref self.s.setKeyboardFocusHere(); }
+
+    // focusItem gives the keyboard to the text field or area with id (see
+    // id(label)) when it is next laid out, within a frame.
+    fn focusItem(view self, u32 id) { ref self.s.focusItem(id); }
+
     // image shows a w x h pixel picture: texture is an id of yours (1 or
     // more) that the renderer maps to an image (Gpu.setTexture for a gfx
     // texture or render target, renderWith's map on the CPU). uv0 and uv1
