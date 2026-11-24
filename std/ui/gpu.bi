@@ -18,6 +18,11 @@
 //         dev.endPass();
 //     }
 //     dev.commit();
+//
+// Images the GUI draws (gui.image, drawImage) are gfx images the program
+// gives an id with setTexture (a texture, or a render target the scene
+// was drawn into), sampled with bilinear filtering; each needs bindings of
+// its own, so a command per image.
 
 // Gpu is what drawing frames with one gfx device needs. Make it once with
 // gpu(), upload each frame before its pass and draw it inside, and
@@ -36,6 +41,16 @@ struct Gpu {
     priv int atlasVersion = -1;
     priv gfx.Bindings bind = gfx.Bindings {};
     priv bool stale = true;     // the bindings name objects that were replaced
+    priv gfx.Sampler linear = gfx.Sampler {};
+    priv List<GpuTexture> textures = List<GpuTexture>();
+}
+
+// GpuTexture is an image setTexture gave an id, with its bindings (null
+// until upload makes them).
+struct GpuTexture {
+    int id;
+    gfx.Image image;
+    gfx.Bindings bind = gfx.Bindings {};
 }
 
 // gpu prepares to draw frames with dev: into its window (format Default),
@@ -52,7 +67,15 @@ fn gpu(gfx.Device dev, gfx.PixelFormat format = gfx.PixelFormat.Default) : Gpu !
             return e;
         },
     };
-    Gpu { dev: dev, pipeline: pip, sampler: smp }
+    let lin = match dev.sampler({ filter: .Linear, wrap: .Clamp }) {
+        Ok(s) => s,
+        Err(e) => {
+            dev.destroySampler(smp);
+            dev.destroyPipeline(pip);
+            return e;
+        },
+    };
+    Gpu { dev: dev, pipeline: pip, sampler: smp, linear: lin }
 }
 
 // bufferSize is room for n bytes, in powers of two from 64 KiB, so a
@@ -64,6 +87,27 @@ priv fn bufferSize(int n) : int {
 }
 
 impl Gpu {
+    // setTexture makes id (1 or more; 0 is the font atlas) name img, a
+    // texture or render target the program owns, for the GUI's image and
+    // drawImage calls. Setting an id again replaces its image.
+    fn setTexture(ref self, int id, gfx.Image img) {
+        if id == 0 { panic("ui: texture id 0 is the font atlas"); }
+        ref self.removeTexture(id);
+        ref self.textures.push(GpuTexture { id: id, image: img });
+    }
+
+    // removeTexture forgets id (the image itself stays the program's).
+    fn removeTexture(ref self, int id) {
+        for i in 0..self.textures.len() {
+            if self.textures[i].id == id {
+                let b = self.textures[i].bind;
+                if b.valid() { self.dev.destroyBindings(b); }
+                ref self.textures.remove(i);
+                return;
+            }
+        }
+    }
+
     // upload sends a frame to the GPU: its vertices and indices, and the
     // font atlas when text added glyphs to it. Call it once a frame, with
     // the Ui the frame came from, before beginPass.
@@ -106,7 +150,20 @@ impl Gpu {
             if self.bind.valid() { self.dev.destroyBindings(self.bind); }
             self.bind = gfx.Bindings {};
             self.bind = self.dev.bindings({ vertex: [self.vb], index: self.ib, images: [self.atlas], samplers: [self.sampler] })?;
+            for i in 0..self.textures.len() {
+                let b = self.textures[i].bind;
+                if b.valid() { self.dev.destroyBindings(b); }
+                self.textures[i].bind = gfx.Bindings {};
+            }
             self.stale = false;
+        }
+        // bindings for images set since
+        if self.vb.valid() && self.ib.valid() {
+            for i in 0..self.textures.len() {
+                if !self.textures[i].bind.valid() {
+                    self.textures[i].bind = self.dev.bindings({ vertex: [self.vb], index: self.ib, images: [self.textures[i].image], samplers: [self.linear] })?;
+                }
+            }
         }
         if vbytes > 0 { self.dev.update(self.vb, gfx.bytes(d.vertices)); }
         if ibytes > 0 { self.dev.update(self.ib, gfx.bytes(d.indices)); }
@@ -121,7 +178,18 @@ impl Gpu {
         ref enc.setPipeline(self.pipeline);
         ref enc.setBindings(self.bind);
         ref enc.setUniforms(0, gfx.UiUniforms.forScreen(f32(d.width), f32(d.height)));
+        var bound = 0;
         for c in d.cmds {
+            if c.texture != bound {
+                // the command's image, or skip it when the id has none
+                var gfx.Bindings b = c.texture == 0 ? self.bind : gfx.Bindings {};
+                for t in self.textures {
+                    if t.id == c.texture { b = t.bind; }
+                }
+                if !b.valid() { continue; }
+                ref enc.setBindings(b);
+                bound = c.texture;
+            }
             // the clip in whole pixels inside the frame, as the CPU renderer takes it
             let x0 = max(int(c.clip.x.floor()), 0);
             let y0 = max(int(c.clip.y.floor()), 0);
@@ -140,6 +208,11 @@ impl Gpu {
         if self.vb.valid() { self.dev.destroyBuffer(self.vb); }
         if self.ib.valid() { self.dev.destroyBuffer(self.ib); }
         if self.atlas.valid() { self.dev.destroyImage(self.atlas); }
+        for t in self.textures {
+            if t.bind.valid() { self.dev.destroyBindings(t.bind); }
+        }
+        ref self.textures.clear();
+        if self.linear.valid() { self.dev.destroySampler(self.linear); }
         self.dev.destroySampler(self.sampler);
         self.dev.destroyPipeline(self.pipeline);
         self.bind = gfx.Bindings {};

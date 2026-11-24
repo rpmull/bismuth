@@ -15,6 +15,7 @@ struct Theme {
     f32 grab = 12.0;            // a slider's handle
     f32 border = 1.0;           // a window's outline, and table borders
     f32 minWindow = 64.0;       // the smallest a window can be resized to
+    f32 splitter = 4.0;         // a split's handle
 
     // Shape, as Dear ImGui's style: corner rounding, outlines and shadows.
     // All zero by default: square, flat, unoutlined frames.
@@ -64,6 +65,9 @@ struct Theme {
     Rgba8 frameBorder = rgba(110, 110, 128, 128);
     Rgba8 windowShadow = rgba(0, 0, 0, 0);
     Rgba8 buttonShadow = rgba(0, 0, 0, 0);
+    Rgba8 tab = rgba(46, 89, 148, 220);
+    Rgba8 tabHover = rgba(66, 150, 250, 204);
+    Rgba8 tabActive = rgba(51, 105, 173, 255);
 }
 
 impl Theme {
@@ -104,6 +108,7 @@ impl Theme {
         t.grab = (self.grab * s).round();
         t.border = max((self.border * s).round(), 1.0);
         t.minWindow = (self.minWindow * s).round();
+        t.splitter = max((self.splitter * s).round(), 1.0);
         t.windowRounding = self.windowRounding * s;
         t.frameRounding = self.frameRounding * s;
         t.grabRounding = self.grabRounding * s;
