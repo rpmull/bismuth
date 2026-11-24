@@ -1311,9 +1311,13 @@ impl Device {
     // Windows and macOS keeps it at 0.
     fn sourceCompiles(view self) : int unsafe { self.p[0].sourceCompiles }
 
-    // resize follows the window's framebuffer size (its Resize events).
+    // resize follows the window's framebuffer size (its Resize events). A
+    // size with no pixels (a window dragged down to no client area) is not
+    // one a swap chain can have: the swap chain keeps its size until the
+    // window has pixels again.
     fn resize(view self, int width, int height) unsafe {
         let s = self.p;
+        if width <= 0 || height <= 0 { return; }
         if width == s[0].width && height == s[0].height { return; }
         s[0].width = width;
         s[0].height = height;
