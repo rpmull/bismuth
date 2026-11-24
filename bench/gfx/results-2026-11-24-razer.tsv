@@ -1,0 +1,130 @@
+bismuth	vulkan	drawstress	64000 draws	record_ms_per_10k	0.4522	ms
+bismuth	vulkan	drawstress	64000 draws	commit_ms_per_10k	0.6182	ms
+bismuth	vulkan	drawstress	64000 draws	cpu_ms_per_10k	1.0706	ms
+bismuth	vulkan	drawstress	64000 draws	frame_ms	6.8576	ms
+bismuth	vulkan	drawstress	64000 draws	gpu_ms	1.0976	ms
+bismuth	vulkan	submit	no state change	record_ns_per_draw	1.4526	ns
+bismuth	vulkan	submit	no state change	commit_ns_per_draw	24.9142	ns
+bismuth	vulkan	submit	no state change	gpu_ms	0.6300	ms
+bismuth	vulkan	submit	pipeline change every 1	record_ns_per_draw	4.5340	ns
+bismuth	vulkan	submit	pipeline change every 1	commit_ns_per_draw	318.1537	ns
+bismuth	vulkan	submit	pipeline change every 1	gpu_ms	14.5520	ms
+bismuth	vulkan	submit	pipeline change every 1, sorted	record_ns_per_draw	4.7753	ns
+bismuth	vulkan	submit	pipeline change every 1, sorted	commit_ns_per_draw	49.2687	ns
+bismuth	vulkan	submit	pipeline change every 1, sorted	gpu_ms	1.4684	ms
+bismuth	vulkan	submit	pipeline change every 10	record_ns_per_draw	2.6961	ns
+bismuth	vulkan	submit	pipeline change every 10	commit_ns_per_draw	44.9483	ns
+bismuth	vulkan	submit	pipeline change every 10	gpu_ms	1.8936	ms
+bismuth	vulkan	submit	pipeline change every 10, sorted	record_ns_per_draw	2.6700	ns
+bismuth	vulkan	submit	pipeline change every 10, sorted	commit_ns_per_draw	44.5095	ns
+bismuth	vulkan	submit	pipeline change every 10, sorted	gpu_ms	1.4606	ms
+bismuth	vulkan	submit	pipeline change every 100	record_ns_per_draw	2.5448	ns
+bismuth	vulkan	submit	pipeline change every 100	commit_ns_per_draw	27.4340	ns
+bismuth	vulkan	submit	pipeline change every 100	gpu_ms	0.6887	ms
+bismuth	vulkan	submit	pipeline change every 100, sorted	record_ns_per_draw	2.5041	ns
+bismuth	vulkan	submit	pipeline change every 100, sorted	commit_ns_per_draw	44.2788	ns
+bismuth	vulkan	submit	pipeline change every 100, sorted	gpu_ms	1.4659	ms
+bismuth	vulkan	submit	bindings change every 1	record_ns_per_draw	4.4946	ns
+bismuth	vulkan	submit	bindings change every 1	commit_ns_per_draw	43.7224	ns
+bismuth	vulkan	submit	bindings change every 1	gpu_ms	1.7554	ms
+bismuth	vulkan	submit	bindings change every 1, sorted	record_ns_per_draw	4.7661	ns
+bismuth	vulkan	submit	bindings change every 1, sorted	commit_ns_per_draw	49.5299	ns
+bismuth	vulkan	submit	bindings change every 1, sorted	gpu_ms	1.4669	ms
+bismuth	vulkan	submit	bindings change every 10	record_ns_per_draw	2.8326	ns
+bismuth	vulkan	submit	bindings change every 10	commit_ns_per_draw	27.7833	ns
+bismuth	vulkan	submit	bindings change every 10	gpu_ms	0.6632	ms
+bismuth	vulkan	submit	bindings change every 10, sorted	record_ns_per_draw	2.8384	ns
+bismuth	vulkan	submit	bindings change every 10, sorted	commit_ns_per_draw	44.1310	ns
+bismuth	vulkan	submit	bindings change every 10, sorted	gpu_ms	1.4656	ms
+bismuth	vulkan	submit	bindings change every 100	record_ns_per_draw	2.4941	ns
+bismuth	vulkan	submit	bindings change every 100	commit_ns_per_draw	25.4855	ns
+bismuth	vulkan	submit	bindings change every 100	gpu_ms	0.6331	ms
+bismuth	vulkan	submit	bindings change every 100, sorted	record_ns_per_draw	2.6237	ns
+bismuth	vulkan	submit	bindings change every 100, sorted	commit_ns_per_draw	44.2231	ns
+bismuth	vulkan	submit	bindings change every 100, sorted	gpu_ms	1.4654	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	record_ms	2.8507	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	commit_ms	4.0136	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	cpu_ms	6.8699	ms
+bismuth	vulkan	threads	1 threads, 64000 draws	gpu_ms	1.1100	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	record_ms	2.5047	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	commit_ms	4.9373	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	cpu_ms	6.6114	ms
+bismuth	vulkan	threads	2 threads, 64000 draws	gpu_ms	1.1867	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	record_ms	1.4989	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	commit_ms	2.9485	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	cpu_ms	4.4238	ms
+bismuth	vulkan	threads	4 threads, 64000 draws	gpu_ms	1.2326	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	record_ms	0.9730	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	commit_ms	1.8957	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	cpu_ms	2.8667	ms
+bismuth	vulkan	threads	8 threads, 64000 draws	gpu_ms	1.3530	ms
+bismuth	vulkan	frame	clear only	cpu_ms	0.0044	ms
+bismuth	vulkan	frame	clear only	cpu_ms_p99	0.0084	ms
+bismuth	vulkan	frame	clear only	frame_ms	0.0209	ms
+bismuth	vulkan	frame	clear only	frame_ms_p99	0.0356	ms
+bismuth	vulkan	frame	clear only	gpu_ms	0.0057	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	cpu_ms	0.0943	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.1173	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	frame_ms	0.0973	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	frame_ms_p99	0.1206	ms
+bismuth	vulkan	frame	1k sprites, 50 pipelines	gpu_ms	0.0314	ms
+bismuth	vulkan	churn	1k 4 KB buffers a frame	us_per_create_destroy	0.5092	us
+bismuth	vulkan	churn	1k 64x64 images a frame	us_per_create_destroy	4.6104	us
+bismuth	vulkan	churn	64 MB of dynamic updates a frame	upload_gb_per_s	31.3880	GB/s
+bismuth	vulkan	churn	64 MB of dynamic updates a frame	frame_ms	2.1446	ms
+bgfx	vulkan	drawstress	64000 draws	record_ms_per_10k	0.7589	ms
+bgfx	vulkan	drawstress	64000 draws	commit_ms_per_10k	1.4104	ms
+bgfx	vulkan	drawstress	64000 draws	cpu_ms_per_10k	2.1706	ms
+bgfx	vulkan	drawstress	64000 draws	frame_ms	13.8939	ms
+bgfx	vulkan	drawstress	64000 draws	gpu_ms	3.8239	ms
+bgfx	vulkan	submit	no state change	record_ns_per_draw	12.7002	ns
+bgfx	vulkan	submit	no state change	commit_ns_per_draw	74.9978	ns
+bgfx	vulkan	submit	no state change	gpu_ms	1.6052	ms
+bgfx	vulkan	submit	pipeline change every 1	record_ns_per_draw	13.9597	ns
+bgfx	vulkan	submit	pipeline change every 1	commit_ns_per_draw	86.9069	ns
+bgfx	vulkan	submit	pipeline change every 1	gpu_ms	3.5429	ms
+bgfx	vulkan	submit	pipeline change every 10	record_ns_per_draw	14.4691	ns
+bgfx	vulkan	submit	pipeline change every 10	commit_ns_per_draw	95.0093	ns
+bgfx	vulkan	submit	pipeline change every 10	gpu_ms	3.7762	ms
+bgfx	vulkan	submit	pipeline change every 100	record_ns_per_draw	14.0390	ns
+bgfx	vulkan	submit	pipeline change every 100	commit_ns_per_draw	91.2384	ns
+bgfx	vulkan	submit	pipeline change every 100	gpu_ms	3.5295	ms
+bgfx	vulkan	submit	bindings change every 1	record_ns_per_draw	13.6320	ns
+bgfx	vulkan	submit	bindings change every 1	commit_ns_per_draw	81.9507	ns
+bgfx	vulkan	submit	bindings change every 1	gpu_ms	2.3475	ms
+bgfx	vulkan	submit	bindings change every 10	record_ns_per_draw	12.4160	ns
+bgfx	vulkan	submit	bindings change every 10	commit_ns_per_draw	74.2579	ns
+bgfx	vulkan	submit	bindings change every 10	gpu_ms	1.6904	ms
+bgfx	vulkan	submit	bindings change every 100	record_ns_per_draw	12.1114	ns
+bgfx	vulkan	submit	bindings change every 100	commit_ns_per_draw	72.0179	ns
+bgfx	vulkan	submit	bindings change every 100	gpu_ms	1.6756	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	record_ms	4.8970	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	commit_ms	8.7690	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	cpu_ms	13.6929	ms
+bgfx	vulkan	threads	1 threads, 64000 draws	gpu_ms	3.8007	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	record_ms	7.5761	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	commit_ms	9.3340	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	cpu_ms	16.9741	ms
+bgfx	vulkan	threads	2 threads, 64000 draws	gpu_ms	3.7691	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	record_ms	5.9789	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	commit_ms	9.2480	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	cpu_ms	15.2212	ms
+bgfx	vulkan	threads	4 threads, 64000 draws	gpu_ms	3.8565	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	record_ms	6.1908	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	commit_ms	10.0150	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	cpu_ms	16.2130	ms
+bgfx	vulkan	threads	8 threads, 64000 draws	gpu_ms	3.9679	ms
+bgfx	vulkan	frame	clear only	cpu_ms	0.4140	ms
+bgfx	vulkan	frame	clear only	cpu_ms_p99	0.4680	ms
+bgfx	vulkan	frame	clear only	frame_ms	0.4142	ms
+bgfx	vulkan	frame	clear only	frame_ms_p99	0.4680	ms
+bgfx	vulkan	frame	clear only	gpu_ms	0.1376	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	cpu_ms	0.3369	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	cpu_ms_p99	0.4360	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	frame_ms	0.3372	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	frame_ms_p99	0.4360	ms
+bgfx	vulkan	frame	1k sprites, 50 pipelines	gpu_ms	0.0746	ms
+bgfx	vulkan	churn	1k 4 KB buffers a frame	us_per_create_destroy	3.2271	us
+bgfx	vulkan	churn	1k 64x64 images a frame	us_per_create_destroy	4.8061	us
+bgfx	vulkan	churn	64 MB of dynamic updates a frame	upload_gb_per_s	4.1982	GB/s
+bgfx	vulkan	churn	64 MB of dynamic updates a frame	frame_ms	23.2287	ms
