@@ -458,6 +458,11 @@ impl State {
         if l < 0 { ref self.root.text(ref self.face, x, y, s, c); } else { ref self.windows[l].list.text(ref self.face, x, y, s, c); }
     }
 
+    fn drawImage(ref self, int texture, Rect r, vec2 uv0, vec2 uv1, Rgba8 tint) {
+        let l = self.layer();
+        if l < 0 { ref self.root.image(texture, r, uv0, uv1, tint); } else { ref self.windows[l].list.image(texture, r, uv0, uv1, tint); }
+    }
+
     fn pushClip(ref self, Rect r) {
         let l = self.layer();
         if l < 0 { ref self.root.pushClip(r); } else { ref self.windows[l].list.pushClip(r); }
