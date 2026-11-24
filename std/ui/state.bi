@@ -141,6 +141,19 @@ struct State {
     u32 focusWant = 0;           // focusItem: the field with this id does
     int focusWantFrame = 0;      // the frame either was asked in
     int areaPage = 1;            // the focused text area's lines in view, for PageUp and PageDown
+    // code areas (textarea.bi): each one's caret, selection, undo history
+    // and highlighting, kept between frames; the commands waiting for them;
+    // what each reported when last laid out; and, while one is laid out,
+    // its index in areaKeeps, its settings and the text before an edit
+    List<AreaKeep> areaKeeps = List<AreaKeep>();
+    List<AreaOrder> areaOrders = List<AreaOrder>();
+    Map<u32, AreaInfo> areaInfos = Map<u32, AreaInfo>();
+    int areaAt = -1;
+    bool areaUndo = false;
+    bool areaReadOnly = false;
+    str areaBefore = "";
+    int areaBeforeCaret = 0;
+    int areaBeforeAnchor = 0;
     EditState edit;
     Rect lastItem = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
     u32 lastId = 0;

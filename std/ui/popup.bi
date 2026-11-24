@@ -57,6 +57,7 @@ struct PopupRef {
     f32 shortcutW = 0.0;
     f32 minW = 0.0;                                     // a combo's: as wide as its field
     f32 maxH = 0.0;                                     // 0: as tall as the display allows
+    bool atAnchor = false;                              // openPopupAt's: under anchor (above when there is no room)
 }
 
 // SavedItem is the last item, kept across a tooltip laid out after it.
@@ -127,6 +128,8 @@ impl State {
         let level = self.popupLevel();
         if self.popups.len() > level && self.popups[level].id == p.id && self.popups[level].openFrame >= self.frame - 1 {
             self.popups[level].openFrame = self.frame;
+            // one opened at a place follows it (a caret that moved)
+            if p.atAnchor { self.popups[level].anchor = p.anchor; }
             return;
         }
         ref self.closePopupsTo(level);
@@ -137,6 +140,14 @@ impl State {
     }
 
     fn openPopup(ref self, view str strId) { ref self.openPopupRef(PopupRef { id: self.id(strId) }); }
+
+    // openPopupAt opens popup strId under anchor (above it when there is
+    // no room below) rather than at the mouse: a completion list under a
+    // text area's caret (AreaInfo.caretRect). keyboard starts the arrow
+    // keys on its first item, so Enter picks it.
+    fn openPopupAt(ref self, view str strId, Rect anchor, bool keyboard = true) {
+        ref self.openPopupRef(PopupRef { id: self.id(strId), anchor: anchor, atAnchor: true, navFirst: keyboard });
+    }
 
     // closeCurrentPopup closes the popup being laid out (and those above
     // it). In a menu it closes the menus it is in too, down to the popup
@@ -225,7 +236,7 @@ impl State {
         let a = p.anchor;
         var x = p.pos.x;
         var y = p.pos.y;
-        if p.kind == PopupKind.Combo || (p.kind == PopupKind.Menu && p.below) {
+        if p.kind == PopupKind.Combo || (p.kind == PopupKind.Menu && p.below) || p.atAnchor {
             x = a.x;
             y = a.bottom();
             if y + h > sh && a.y - h >= 0.0 { y = a.y - h; }
