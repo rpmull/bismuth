@@ -632,6 +632,54 @@ impl Ui {
         true
     }
 
+    // ---------------------------------------------------------------- colours (color.bi)
+
+    // colorEdit3 edits a colour (0 to 1 each) as R, G and B parts dragged
+    // from 0 to 255 (opts.floats: 0 to 1) and a swatch; a click on the
+    // swatch opens a picker under it. It reports whether value changed.
+    fn colorEdit3(view self, str label, ref vec3 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z];
+        if !ref self.s.colorEdit(label, c.asMutSlice(), opts) { return false; }
+        value = vec3(c[0], c[1], c[2]);
+        true
+    }
+
+    // colorEdit4 is colorEdit3 with alpha: an A part, and the swatch's
+    // right half over a checkerboard.
+    fn colorEdit4(view self, str label, ref vec4 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z, value.w];
+        if !ref self.s.colorEdit(label, c.asMutSlice(), opts) { return false; }
+        value = vec4(c[0], c[1], c[2], c[3]);
+        true
+    }
+
+    // colorPicker3 is a picker under its label: a square of saturation
+    // (across) and value (down) in the hue, which the bar beside it picks,
+    // and the colour's swatch and hex code under them. nextItemWidth sets
+    // its width.
+    fn colorPicker3(view self, str label, ref vec3 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z];
+        if !ref self.s.colorPicker(label, c.asMutSlice(), opts) { return false; }
+        value = vec3(c[0], c[1], c[2]);
+        true
+    }
+
+    // colorPicker4 adds an alpha bar (unless opts.noAlphaBar).
+    fn colorPicker4(view self, str label, ref vec4 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z, value.w];
+        if !ref self.s.colorPicker(label, c.asMutSlice(), opts) { return false; }
+        value = vec4(c[0], c[1], c[2], c[3]);
+        true
+    }
+
+    // colorButton is a w x h swatch of value (w, h 0: a line tall) that
+    // reports a click.
+    fn colorButton(view self, str label, vec4 value, f32 w = 0.0, f32 h = 0.0) : bool {
+        let fh = self.s.frameH();
+        let r = ref self.s.place(w > 0.0 ? w : fh, h > 0.0 ? h : fh);
+        ref self.s.colorButton(self.s.id(label), shown(label), r, value, true)
+    }
+
     // ---------------------------------------------------------------- custom widgets
 
     // reserve places an item w by h pixels in the layout, as a widget

@@ -192,6 +192,7 @@ struct State {
     NumberDrag numDrag = NumberDrag {};
     u32 numInput = 0;
     List<Rect> parts = List<Rect>();
+    Map<u32, vec3> hues = Map<u32, vec3>();   // colour pickers' hue, saturation and value, kept between frames
     List<SavedItem> savedItems = List<SavedItem>();
     vec2 menuBarAt = vec2(0.0, 0.0);      // a menu bar's next item
 
