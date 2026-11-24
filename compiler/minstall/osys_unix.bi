@@ -33,7 +33,7 @@ const ENOTDIR = 20;
 // FileInfo is what stat reports.
 struct FileInfo {
     int mode;   // st_mode
-    int ino;
+    u64 ino;    // unsigned: overlay filesystems use the top bit
     int dev;
     int size;
 }
@@ -73,7 +73,7 @@ fn sameFile(view FileInfo a, view FileInfo b) : bool { a.dev == b.dev && a.ino =
 // stat is os.Stat; it returns "" or the error.
 fn stat(view str p, ref FileInfo fi) : str {
     var mode = 0;
-    var ino = 0;
+    var u64 ino = 0;
     var dev = 0;
     var size = 0;
     if !ostat.statRaw(p, true, ref mode, ref ino, ref dev, ref size) { return "stat {p}: {errText()}"; }
@@ -84,7 +84,7 @@ fn stat(view str p, ref FileInfo fi) : str {
 // lstat is os.Lstat.
 fn lstat(view str p, ref FileInfo fi) : str {
     var mode = 0;
-    var ino = 0;
+    var u64 ino = 0;
     var dev = 0;
     var size = 0;
     if !ostat.statRaw(p, false, ref mode, ref ino, ref dev, ref size) { return "lstat {p}: {errText()}"; }

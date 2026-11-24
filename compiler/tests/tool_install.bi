@@ -13,6 +13,7 @@ import minstall.winreg;
 import minstall.sys;
 import minstall.osys;
 import minstall.fpath;
+import minstall.statx;
 import std.net;
 import std.net.http;
 import std.io.fs;
@@ -33,6 +34,7 @@ fn register(ref t.Suite s) {
     ref s.add("TestRealRegistry");
     ref s.add("TestCompareVersions");
     ref s.add("TestSafeJoin");
+    ref s.add("TestStatxHighInode");
     ref s.add("TestUpgrade");
     ref s.add("TestUpgradeRejectsBadChecksum");
     ref s.add("TestUpgradeFromFileMirror");
@@ -51,6 +53,7 @@ fn run(str name, ref t.T tt) : bool {
     if name == "TestRealRegistry" { TestRealRegistry(ref tt); return true; }
     if name == "TestCompareVersions" { TestCompareVersions(ref tt); return true; }
     if name == "TestSafeJoin" { TestSafeJoin(ref tt); return true; }
+    if name == "TestStatxHighInode" { TestStatxHighInode(ref tt); return true; }
     if name == "TestUpgrade" { TestUpgrade(ref tt); return true; }
     if name == "TestUpgradeRejectsBadChecksum" { TestUpgradeRejectsBadChecksum(ref tt); return true; }
     if name == "TestUpgradeFromFileMirror" { TestUpgradeFromFileMirror(ref tt); return true; }
@@ -692,6 +695,29 @@ fn TestSafeJoin(ref t.T tt) {
         if err == "" { ref tt.errorf("safeJoin accepted {upgrade.quote(bad)}"); }
     }
     tmp.done();
+}
+
+// TestStatxHighInode decodes a statx buffer whose inode has the top bit
+// set, as overlay filesystems report (issue #600: install panicked
+// narrowing it to int), and checks two such files compare as the same
+// file only when their inodes match.
+fn TestStatxHighInode(ref t.T tt) {
+    let u64 ino = 9223372036854775905;  // above i64.max
+    var [32]u64 buf;
+    buf[3] = u64(16877) << 32;           // mode: a directory, 0755
+    buf[4] = ino;
+    buf[5] = 4096;
+    buf[17] = (u64(1) << 32) | 259;      // dev_major 259, dev_minor 1
+    let st = statx.decode(buf);
+    if st.ino != ino { ref tt.errorf("ino {st.ino}, want {ino}"); }
+    if st.mode != 16877 || st.size != 4096 || st.dev != (259 << 32 | 1) {
+        ref tt.errorf("decoded {st}");
+    }
+    let a = osys.FileInfo { mode: st.mode, ino: st.ino, dev: st.dev, size: st.size };
+    var b = a;
+    if !osys.sameFile(a, b) { ref tt.errorf("a file is not the same as itself"); }
+    b.ino = ino + 1;
+    if osys.sameFile(a, b) { ref tt.errorf("inodes {a.ino} and {b.ino} compare as the same file"); }
 }
 
 // ---------------------------------------------------------------- upgrades
