@@ -22,6 +22,9 @@ struct Win {
     bool overlay = false;        // beginOverlay's: above every window, no chrome
     bool input = true;           // whether it takes the mouse
     WindowOptions opts = WindowOptions {};
+    f32 contentW = 0.0;          // a popup's: its content's natural width last frame
+    bool hidden = false;         // a popup sizing itself: laid out, not drawn
+    bool modal = false;          // a modal popup: what is under it takes no input
 }
 
 // ScrollState is a scrolling region's offset and the height its content
@@ -59,6 +62,11 @@ struct Region {
     bool table = false;
     f32 tableTop = 0.0;
     Rect outer = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };    // a scrolling region's box
+    f32 maxX = 0.0;     // the right edge of the widest item at its natural width (popups size to it)
+    bool bar = false;   // a menu bar: items go left to right
+    bool child = false; // a child region (beginChild)
+    f32 scrollX = 0.0;  // a child region's horizontal scroll
+    f32 maxRight = 0.0; // the right edge of the widest item, for horizontal scrolling
 }
 
 // EditState is the text field being edited: its own copy of the text,
@@ -153,6 +161,29 @@ struct State {
     Placement nextSize = Placement {};
     List<TabBar> tabBars;
     Map<u32, u32> tabsShown;     // a tab bar's id: its selected tab's id
+
+    // time, for hover delays: beginFrame's dt adds up; when the mouse last
+    // moved, and the item hovered (with an id) since when
+    f64 time = 0.0;
+    f32 dt = 0.0;
+    vec2 prevMouse = vec2(-1.0, -1.0);    // the mouse in the frame before
+    f64 mouseMoved = 0.0;
+    u32 hoverId = 0;
+    f64 hoverStart = 0.0;
+    bool hoverSeen = false;
+    // the keyboard's activation of an item (Enter in a menu), from the
+    // frame before: behave reports it as a click
+    u32 navPress = 0;
+    u32 navPressNext = 0;
+
+    // popups, menus and tooltips (popup.bi): open, bottom to top; the
+    // ones begun this frame; the bottom one a click closed this frame
+    List<PopupRef> popups = List<PopupRef>();
+    List<PopupFrame> popupBegun = List<PopupFrame>();
+    u32 clickClosed = 0;
+    int tooltips = 0;
+    List<SavedItem> savedItems = List<SavedItem>();
+    vec2 menuBarAt = vec2(0.0, 0.0);      // a menu bar's next item
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids
@@ -304,9 +335,12 @@ impl State {
 
     // ---------------------------------------------------------------- frames
 
-    fn beginFrame(ref self, int width, int height) {
+    fn beginFrame(ref self, int width, int height, f32 dt = 0.016666668) {
         if self.regions.len() > 0 { panic("ui: beginFrame twice, or a frame not ended"); }
         self.frame += 1;
+        self.dt = dt;
+        self.time += f64(dt);
+        if self.mouse != self.prevMouse { self.mouseMoved = self.time; }
         self.width = width;
         self.height = height;
         let screen = Rect.new(0.0, 0.0, f32(width), f32(height));
@@ -323,6 +357,11 @@ impl State {
                 k -= 1;
             }
         }
+        ref self.popupsNewFrame();
+        self.navPress = self.navPressNext;
+        self.navPressNext = 0;
+        self.hoverSeen = false;
+        self.tooltips = 0;
         self.hot = 0;
         self.cursorWant = window.Cursor.Arrow;
         self.activeSeen = false;
@@ -347,6 +386,10 @@ impl State {
         ref self.regions.pop();
         if self.ids.len() != 1 { panic("ui: endFrame with ids pushed: a pushId or treeNode was not popped"); }
         if self.tabBars.len() != 0 { panic("ui: endFrame inside a tab bar: a beginTabBar was not ended"); }
+        if self.popupBegun.len() != 0 { panic("ui: endFrame inside a popup: a beginPopup, beginMenu, beginCombo or beginTooltip was not ended"); }
+        ref self.popupsEndFrame();
+        if !self.hoverSeen { self.hoverId = 0; }
+        self.prevMouse = self.mouse;
         if self.active != 0 && !self.activeSeen { self.active = 0; }
         if self.pressed[0] && !self.focusClaimed { ref self.unfocus(); }
         if self.focus != 0 && !self.focusSeen { ref self.unfocus(); }
@@ -589,10 +632,25 @@ impl State {
         }
         r.sameLine = false;
         r.maxY = max(r.maxY, y + h);
+        if width > 0.0 { r.maxX = max(r.maxX, x + w); }
+        r.maxRight = max(r.maxRight, x + max(w, 0.0));
         self.regions[n] = r;
         let rect = Rect.new(x, y, max(w, 0.0), h);
         self.lastItem = rect;
+        // an item without an id (a label) has none; behave sets them for one that has
+        self.lastId = 0;
+        self.lastHovered = self.active == 0 && self.hoverable(rect);
         rect
+    }
+
+    // placeSpan places an item that fills the rest of the line, as
+    // place(0, h), whose natural width (what an auto-sized popup makes
+    // room for) is natural.
+    fn placeSpan(ref self, f32 natural, f32 h) : Rect {
+        let r = ref self.place(0.0, h);
+        let n = self.regions.len() - 1;
+        self.regions[n].maxX = max(self.regions[n].maxX, r.x + natural);
+        r
     }
 
     fn sameLine(ref self) {
@@ -637,8 +695,17 @@ impl State {
                 res.held = true;
             }
         }
-        // a screen reader's Press clicks it
+        // a screen reader's Press clicks it, as does the keyboard's (a menu's Enter)
         if self.asked(id, window.AccessAction.Press) != null { res.clicked = true; }
+        if self.navPress == id && id != 0 { res.clicked = true; }
+        // how long it has been hovered, for tooltips
+        if res.hovered {
+            if self.hoverId != id {
+                self.hoverId = id;
+                self.hoverStart = self.time;
+            }
+            self.hoverSeen = true;
+        }
         self.lastId = id;
         self.lastHovered = res.hovered;
         res
@@ -650,6 +717,10 @@ impl State {
 
     // winTitleH is a window's title bar's height: 0 without one.
     fn winTitleH(view self, view Win w) : f32 { w.opts.titleBar ? self.titleH() : 0.0 }
+
+    // winTopH is how far a window's content starts below its top: the
+    // title bar and the menu bar.
+    fn winTopH(view self, view Win w) : f32 { self.winTitleH(w) + (w.opts.menuBar ? self.frameH() : 0.0) }
 
     // frontWindow is the window drawn on top of the others (overlays aside), or -1.
     fn frontWindow(view self) : int {
@@ -771,8 +842,15 @@ impl State {
         }
         ref self.accessOpen(an);
 
+        // the menu bar (beginMenuBar fills it)
+        let mb = opts.menuBar ? self.frameH() : 0.0;
+        if opts.menuBar {
+            let mr = Rect.new(rect.x + t.border, rect.y + th, rect.w - 2.0 * t.border, mb);
+            ref self.fillRect(mr, t.menuBarBg);
+            ref self.drawRect(Rect.new(mr.x, mr.bottom() - t.border, mr.w, t.border), t.separator);
+        }
         // the content, scrolled, beside a scrollbar when it was too tall last frame
-        let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
+        let area = Rect.new(rect.x, rect.y + th + mb, rect.w, rect.h - th - mb);
         let bar2 = self.windows[wi].contentH > area.h ? t.scrollbar : 0.0;
         let clip = Rect.new(area.x + t.border, area.y, area.w - 2.0 * t.border - bar2, area.h - t.border);
         ref self.windows[wi].list.pushClip(clip);
@@ -794,7 +872,7 @@ impl State {
         let t = self.theme;
         let rect = self.windows[wi].rect;
         let opts = self.windows[wi].opts;
-        let th = self.winTitleH(self.windows[wi]);
+        let th = self.winTopH(self.windows[wi]);
         let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
         // content height, from the top padding to the bottom padding
         let contentH = reg.maxY - reg.top + 2.0 * t.windowPad;

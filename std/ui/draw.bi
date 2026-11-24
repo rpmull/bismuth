@@ -95,6 +95,10 @@ impl DrawList {
         if self.clips.len() > 1 { ref self.clips.pop(); }
     }
 
+    // setClip limits drawing to r, not narrowed by the current clip (a
+    // window's menu bar, outside its content), until popClip.
+    fn setClip(ref self, Rect r) { ref self.clips.push(r); }
+
     // reserve starts or continues the command for the current clip and
     // texture, and returns the index of the next vertex.
     priv fn reserve(ref self, int idx, int texture = 0) : u32 {

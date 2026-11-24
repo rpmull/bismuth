@@ -62,8 +62,9 @@ fn withFont(List<u8> ttf, Theme theme = Theme {}, f32 scale = 1.0) : Ui ! FontEr
 impl Ui {
     // ---------------------------------------------------------------- frames
 
-    // beginFrame starts a frame for a width x height pixel display.
-    fn beginFrame(view self, int width, int height) { ref self.s.beginFrame(width, height); }
+    // beginFrame starts a frame for a width x height pixel display, dt
+    // seconds after the last one (what hover delays count).
+    fn beginFrame(view self, int width, int height, f32 dt = 0.016666668) { ref self.s.beginFrame(width, height, dt); }
 
     // endFrame ends the frame and returns what to draw. The input given
     // since the last frame is used up.
@@ -394,6 +395,107 @@ impl Ui {
     // is under it. Begin it every frame it shows; end it with endOverlay.
     fn beginOverlay(view self, str label, Rect r, bool input = true) { ref self.s.beginOverlay(label, r, input); }
     fn endOverlay(view self) { ref self.s.endOverlay(); }
+
+    // ---------------------------------------------------------------- popups (popup.bi)
+
+    // openPopup opens the popup with this id (shown by beginPopup with the
+    // same id, here or in a later frame), at the mouse.
+    fn openPopup(view self, str id) { ref self.s.openPopup(id); }
+
+    // beginPopup lays out the popup id while it is open: it reports
+    // whether it is, and then its items follow, up to endPopup. It sizes
+    // itself to them (laid out unseen the first frame), stays inside the
+    // display, and closes on a click outside it or Escape.
+    fn beginPopup(view self, str id) : bool { ref self.s.beginPopup(id) }
+
+    // beginPopupModal is a popup with a title bar, in the middle of the
+    // display, that dims what is under it and takes all the mouse: only
+    // closeCurrentPopup (or its close button, with closable) closes it.
+    // Open it with openPopup(name).
+    fn beginPopupModal(view self, str name, bool closable = false) : bool { ref self.s.beginPopupModal(name, closable) }
+
+    fn endPopup(view self) { ref self.s.endPopup(); }
+
+    // closeCurrentPopup closes the popup being laid out, and those above
+    // it; in a menu, the menus it is in too.
+    fn closeCurrentPopup(view self) { ref self.s.closeCurrentPopup(); }
+
+    fn isPopupOpen(view self, str id) : bool { self.s.isPopupOpen(self.s.id(id)) }
+
+    // beginPopupContextItem opens a popup when button (the right by
+    // default) is released over the last item, and begins it: a context
+    // menu. id names it; "" uses the item's own id.
+    fn beginPopupContextItem(view self, str id = "", window.MouseButton button = window.MouseButton.Right) : bool {
+        ref self.s.beginPopupContextItem(id, buttonIndex(button))
+    }
+
+    // beginPopupContextWindow is the same over the window being laid out
+    // (overItems false: only where no item is hovered), and
+    // beginPopupContextVoid over no window.
+    fn beginPopupContextWindow(view self, str id = "", window.MouseButton button = window.MouseButton.Right, bool overItems = true) : bool {
+        ref self.s.beginPopupContextWindow(id, buttonIndex(button), overItems)
+    }
+    fn beginPopupContextVoid(view self, str id = "", window.MouseButton button = window.MouseButton.Right) : bool {
+        ref self.s.beginPopupContextVoid(id, buttonIndex(button))
+    }
+
+    // beginTooltip starts a tooltip beside the mouse, above everything,
+    // sized to its items, up to endTooltip; setTooltip(text) is one with a
+    // line of text. Call them each frame the tooltip shows.
+    fn beginTooltip(view self) { ref self.s.beginTooltip(); }
+    fn endTooltip(view self) { ref self.s.endTooltip(); }
+    fn setTooltip(view self, str text) { ref self.s.setTooltip(text); }
+
+    // setItemTooltip shows text in a tooltip once the last item has been
+    // hovered, the mouse still, for the theme's hoverDelay; beginItemTooltip
+    // begins one then (end it with endTooltip) and reports whether it did.
+    fn setItemTooltip(view self, str text) {
+        if self.s.itemHoveredFor(self.s.theme.hoverDelay) { ref self.s.setTooltip(text); }
+    }
+    fn beginItemTooltip(view self) : bool {
+        if !self.s.itemHoveredFor(self.s.theme.hoverDelay) { return false; }
+        ref self.s.beginTooltip();
+        true
+    }
+
+    // isItemHoveredFor is whether the last item has been hovered, with the
+    // mouse still, for seconds.
+    fn isItemHoveredFor(view self, f32 seconds) : bool { self.s.itemHoveredFor(seconds) }
+
+    // ---------------------------------------------------------------- menus (popup.bi)
+
+    // beginMenuBar fills the menu bar of the window being laid out, one
+    // begun with WindowOptions { menuBar: true }, up to endMenuBar.
+    fn beginMenuBar(view self) : bool { ref self.s.beginMenuBar() }
+    fn endMenuBar(view self) { ref self.s.endMenuBar(); }
+
+    // beginMainMenuBar is a menu bar across the top of the display, above
+    // the windows, up to endMainMenuBar; the background's items start
+    // under it.
+    fn beginMainMenuBar(view self) : bool { ref self.s.beginMainMenuBar() }
+    fn endMainMenuBar(view self) { ref self.s.endMainMenuBar(); }
+
+    // beginMenu is a menu in a menu bar (opened by a click, or by hovering
+    // once another of the bar's is open) or a submenu in a menu (opened by
+    // hovering it, or Right): it reports whether it is open, and then its
+    // items follow, up to endMenu. Disabled, it shows dimmed and doesn't open.
+    fn beginMenu(view self, str label, bool enabled = true) : bool { ref self.s.beginMenu(label, enabled) }
+    fn endMenu(view self) { ref self.s.endMenu(); }
+
+    // menuItem is an item of a menu (or a menu bar): it reports whether it
+    // was picked, by a click or Enter, which closes the menus. shortcut
+    // shows dimmed on its right; checked shows a check mark; disabled, it
+    // is dimmed and can't be picked.
+    fn menuItem(view self, str label, str shortcut = "", bool checked = false, bool enabled = true) : bool {
+        ref self.s.menuItem(label, shortcut, checked, enabled)
+    }
+
+    // menuItemToggle is a menu item that flips checked when picked.
+    fn menuItemToggle(view self, str label, str shortcut, ref bool checked, bool enabled = true) : bool {
+        let picked = ref self.s.menuItem(label, shortcut, checked, enabled, true);
+        if picked { checked = !checked; }
+        picked
+    }
 
     // ---------------------------------------------------------------- custom widgets
 
