@@ -45,6 +45,16 @@ enum AccessRole {
     Link,
     TabList,        // a row of tabs
     Tab,            // one tab: selected when its page shows
+    MenuBar,        // a row of menus
+    Menu,           // a menu's list of items (a popup), or a submenu's item
+    MenuItem,       // an item of a menu: checked when it shows a check mark
+    ComboBox,       // a field that opens a list to pick from
+    ListItem,       // a selectable item of a list: selected when it is
+    Row,            // a table's row
+    Dialog,         // a modal popup
+    Tooltip,
+    SpinButton,     // a number field dragged or typed into, stepped up and down
+    ColorWell,      // a colour swatch or editor
 }
 
 // AccessAction is what assistive technology may ask a node to do.
@@ -266,5 +276,15 @@ fn accessRoleName(AccessRole r) : str {
         Link => "link",
         TabList => "page tab list",
         Tab => "page tab",
+        MenuBar => "menu bar",
+        Menu => "menu",
+        MenuItem => "menu item",
+        ComboBox => "combo box",
+        ListItem => "list item",
+        Row => "table row",
+        Dialog => "dialog",
+        Tooltip => "tool tip",
+        SpinButton => "spin button",
+        ColorWell => "color chooser",
     }
 }

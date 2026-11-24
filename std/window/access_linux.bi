@@ -258,6 +258,16 @@ fn atspiRole(view AccessIndex x, view AccessNode n) : u32 {
         Link => 88,
         TabList => 38,          // page tab list
         Tab => 37,              // page tab
+        MenuBar => 34,
+        Menu => 33,
+        MenuItem => 35,
+        ComboBox => 11,
+        ListItem => 32,
+        Row => 90,              // table row
+        Dialog => 16,
+        Tooltip => 64,
+        SpinButton => 52,
+        ColorWell => 9,         // color chooser
     }
 }
 
@@ -296,7 +306,7 @@ fn atspiStates(view AccessIndex x, view AccessNode n) : (u32, u32) {
         set(11);
     }
     if n.role == .Slider { set(14); }       // horizontal
-    if n.role == .Tab {
+    if n.role == .Tab || n.role == .ListItem {
         set(22);    // selectable
         if n.selected { set(23); }
     }

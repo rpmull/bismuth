@@ -68,6 +68,24 @@ struct Theme {
     Rgba8 tab = rgba(46, 89, 148, 220);
     Rgba8 tabHover = rgba(66, 150, 250, 204);
     Rgba8 tabActive = rgba(51, 105, 173, 255);
+
+    // Popups, menus, tooltips, tables, drag and drop (Dear ImGui's colours)
+    f32 popupRounding = 0.0;
+    f32 childRounding = 0.0;
+    f32 hoverDelay = 0.15;      // seconds an item is hovered, the mouse still, before its tooltip shows
+    f32 dragThreshold = 6.0;    // pixels the mouse moves while held before a drag starts
+    Rgba8 popupBg = rgba(20, 20, 20, 240);
+    Rgba8 menuBarBg = rgba(36, 36, 36, 255);
+    Rgba8 modalDim = rgba(204, 204, 204, 89);     // over everything under a modal popup
+    Rgba8 childBg = rgba(0, 0, 0, 0);
+    Rgba8 popupBorder = rgba(110, 110, 128, 128); // popups' and child regions' outlines
+    Rgba8 navHighlight = rgba(66, 150, 250, 255);  // the item the keyboard is on
+    Rgba8 dragDropTarget = rgba(255, 255, 0, 230);
+    Rgba8 tableBorderLight = rgba(59, 59, 64, 255);
+    Rgba8 tableRowBg = rgba(0, 0, 0, 0);
+    Rgba8 tableHeaderHover = rgba(66, 150, 250, 204);
+    f32 cellPadX = 4.0;         // inside a beginTableWith table's cells
+    f32 cellPadY = 2.0;
 }
 
 impl Theme {
@@ -91,6 +109,12 @@ impl Theme {
             tableHeaderBg: rgba(199, 222, 250, 255),
             tableBorder: rgba(145, 145, 163, 255),
             tableRowAlt: rgba(77, 77, 77, 23),
+            popupBg: rgba(255, 255, 255, 250),
+            menuBarBg: rgba(219, 219, 219, 255),
+            modalDim: rgba(51, 51, 51, 89),
+            popupBorder: rgba(0, 0, 0, 77),
+            dragDropTarget: rgba(66, 150, 250, 242),
+            tableBorderLight: rgba(173, 173, 189, 255),
         }
     }
 
@@ -120,6 +144,11 @@ impl Theme {
         t.buttonShadowSize = self.buttonShadowSize * s;
         t.buttonShadowX = (self.buttonShadowX * s).round();
         t.buttonShadowY = (self.buttonShadowY * s).round();
+        t.popupRounding = self.popupRounding * s;
+        t.childRounding = self.childRounding * s;
+        t.dragThreshold = self.dragThreshold * s;
+        t.cellPadX = (self.cellPadX * s).round();
+        t.cellPadY = (self.cellPadY * s).round();
         t
     }
 }

@@ -136,15 +136,23 @@ struct GlyphBitmap {
 }
 
 // rasterize draws a glyph at a scale from font units to pixels (see
-// Font.scaleForPixelHeight).
-fn rasterize(view Font font, int glyph, f32 scale) : GlyphBitmap {
+// Font.scaleForPixelHeight). snap puts every point of the outline on a
+// whole pixel: a pixel font (a bitmap face's squares as outlines) then
+// fills whole pixels, crisp, with no grey from rounding errors.
+fn rasterize(view Font font, int glyph, f32 scale, bool snap = false) : GlyphBitmap {
     let b = font.box(glyph);
     if b == null { return GlyphBitmap { x0: 0, y0: 0, w: 0, h: 0, pixels: List<u8>() }; }
     // the box in pixels, y down
-    let ix0 = int((f32(b.x0) * scale).floor());
-    let iy0 = int((f32(-b.y1) * scale).floor());
-    let ix1 = int((f32(b.x1) * scale).ceil());
-    let iy1 = int((f32(-b.y0) * scale).ceil());
+    var ix0 = int((f32(b.x0) * scale).floor());
+    var iy0 = int((f32(-b.y1) * scale).floor());
+    var ix1 = int((f32(b.x1) * scale).ceil());
+    var iy1 = int((f32(-b.y0) * scale).ceil());
+    if snap {
+        ix0 = int((f32(b.x0) * scale).round());
+        iy0 = int((f32(-b.y1) * scale).round());
+        ix1 = int((f32(b.x1) * scale).round());
+        iy1 = int((f32(-b.y0) * scale).round());
+    }
     let w = ix1 - ix0;
     let h = iy1 - iy0;
     if w <= 0 || h <= 0 { return GlyphBitmap { x0: ix0, y0: iy0, w: 0, h: 0, pixels: List<u8>() }; }
@@ -154,15 +162,17 @@ fn rasterize(view Font font, int glyph, f32 scale) : GlyphBitmap {
     var f32 px = 0.0;
     var f32 py = 0.0;
     for v in font.outline(glyph) {
-        let x = v.x * scale - ox;
-        let y = -v.y * scale - oy;
+        let x = snapTo(v.x * scale, snap) - ox;
+        let y = snapTo(-v.y * scale, snap) - oy;
         match v.kind {
             Move => {},
             Line => ref r.line(px, py, x, y),
-            Quad => ref r.quad(px, py, v.cx * scale - ox, -v.cy * scale - oy, x, y),
+            Quad => ref r.quad(px, py, snapTo(v.cx * scale, snap) - ox, snapTo(-v.cy * scale, snap) - oy, x, y),
         }
         px = x;
         py = y;
     }
     GlyphBitmap { x0: ix0, y0: iy0, w: w, h: h, pixels: r.coverage() }
 }
+
+priv fn snapTo(f32 v, bool snap) : f32 { snap ? v.round() : v }

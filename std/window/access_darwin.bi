@@ -148,6 +148,16 @@ fn axRoleName(view AccessNode n) : str {
         Link => "AXLink",
         TabList => "AXTabGroup",
         Tab => "AXRadioButton",
+        MenuBar => "AXMenuBar",
+        Menu => "AXMenu",
+        MenuItem => "AXMenuItem",
+        ComboBox => "AXPopUpButton",
+        ListItem => "AXRow",
+        Row => "AXRow",
+        Dialog => "AXGroup",
+        Tooltip => "AXHelpTag",
+        SpinButton => "AXIncrementor",
+        ColorWell => "AXColorWell",
     }
 }
 

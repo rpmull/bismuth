@@ -28,7 +28,8 @@
 //
 // Text is TrueType, rasterized here (font.bi, raster.bi) into the atlas
 // (atlas.bi); the built-in font is a Latin subset of Instrument Sans
-// (fontdata.bi, SIL Open Font License).
+// (fontdata.bi, SIL Open Font License). More faces, pixel fonts among
+// them, share that atlas (fonts.bi).
 //
 // Ids: each widget's id hashes its label with the ids pushed around it
 // (the window, tree nodes, pushId), so labels must be unique within one
@@ -53,17 +54,18 @@ fn new(Theme theme = Theme {}, f32 scale = 1.0) : Ui {
 }
 
 // withFont makes a context drawing text with a TrueType font (a .ttf
-// file's bytes).
-fn withFont(List<u8> ttf, Theme theme = Theme {}, f32 scale = 1.0) : Ui ! FontError {
+// file's bytes); pixel for a pixel font (see addFont).
+fn withFont(List<u8> ttf, Theme theme = Theme {}, f32 scale = 1.0, bool pixel = false) : Ui ! FontError {
     let f = Font.parse(ttf)?;
-    Ui { s: Shared<State>.new(newState(f, theme, scale)) }
+    Ui { s: Shared<State>.new(newState(f, theme, scale, pixel)) }
 }
 
 impl Ui {
     // ---------------------------------------------------------------- frames
 
-    // beginFrame starts a frame for a width x height pixel display.
-    fn beginFrame(view self, int width, int height) { ref self.s.beginFrame(width, height); }
+    // beginFrame starts a frame for a width x height pixel display, dt
+    // seconds after the last one (what hover delays count).
+    fn beginFrame(view self, int width, int height, f32 dt = 0.016666668) { ref self.s.beginFrame(width, height, dt); }
 
     // endFrame ends the frame and returns what to draw. The input given
     // since the last frame is used up.
@@ -212,6 +214,22 @@ impl Ui {
 
     fn endScroll(view self) { ref self.s.endScroll(); }
 
+    // beginChild starts a child region (child.bi): a box w x h pixels in
+    // the layout (0: the rest of the line, or of the region in view below
+    // it; negative: that less -w or -h) with its own scroll and clip,
+    // childBg behind it, and opts' outline, padding, sideways scrolling or
+    // height fitted to its content. It reports whether any of it shows;
+    // call endChild either way.
+    fn beginChild(view self, str label, f32 w = 0.0, f32 h = 0.0, ChildOptions opts = ChildOptions {}) : bool {
+        ref self.s.beginChild(label, w, h, opts)
+    }
+    fn endChild(view self) { ref self.s.endChild(); }
+
+    // childScroll is how far the child region label (here) is scrolled,
+    // sideways and down; setChildScroll scrolls it.
+    fn childScroll(view self, str label) : vec2 { self.s.childScroll(self.s.id(label)) }
+    fn setChildScroll(view self, str label, vec2 at) { ref self.s.setChildScroll(self.s.id(label), at); }
+
     // ---------------------------------------------------------------- layout
 
     // nextItemWidth sets how wide the next slider or text field is,
@@ -232,7 +250,63 @@ impl Ui {
     // beginTable starts a table with these column headers; the next items
     // fill its cells row by row until endTable.
     fn beginTable(view self, str label, view List<str> headers) { ref self.s.beginTable(label, headers); }
+
+    // endTable ends a table begun by beginTable or beginTableWith.
     fn endTable(view self) { ref self.s.endTable(); }
+
+    // ---------------------------------------------------------------- tables (table.bi)
+
+    // beginTableWith starts a table of columns columns, Dear ImGui's: set
+    // its columns up with tableSetupColumn, then fill rows a cell at a
+    // time with tableNextColumn, up to endTable. opts make it resizable,
+    // sortable, striped, bordered, or scrolled under a header row that
+    // stays put. It reports whether it shows (a scrolled table out of view
+    // doesn't; then skip it, endTable too).
+    fn beginTableWith(view self, str label, int columns, TableOptions opts = TableOptions {}) : bool {
+        ref self.s.beginTableWith(label, columns, opts)
+    }
+
+    // tableSetupColumn names the next column and sizes it: a fixed width
+    // in pixels, or stretched to share (by weight) what fixed ones leave.
+    // Call it for each column before the first row.
+    fn tableSetupColumn(view self, str label, ColumnOptions opts = ColumnOptions {}) { ref self.s.tableSetupColumn(label, opts); }
+
+    // tableHeadersRow is a row of the columns' headers: a click on one
+    // sorts a sortable table by its column.
+    fn tableHeadersRow(view self) { ref self.s.tableHeadersRow(); }
+
+    // tableHeader is one header in the current cell, for a header row of
+    // your own (tableNextRow, then tableNextColumn and tableHeader for each).
+    fn tableHeader(view self, str label) { ref self.s.tableHeader(label); }
+
+    // tableNextRow starts a row at least minH pixels tall.
+    fn tableNextRow(view self, f32 minH = 0.0) { ref self.s.tableNextRow(minH); }
+
+    // tableNextColumn moves to the next cell (the first of a new row when
+    // the row is full, or none is begun): the items until the next are
+    // laid out in it, clipped to its column. tableSetColumnIndex moves to
+    // cell c of the row. Both report whether the column shows.
+    fn tableNextColumn(view self) : bool { ref self.s.tableNextColumn() }
+    fn tableSetColumnIndex(view self, int c) : bool { ref self.s.tableSetColumnIndex(c) }
+
+    // tableSetBgColor colours the current row's background.
+    fn tableSetBgColor(view self, Rgba8 c) { ref self.s.tableSetBgColor(c); }
+
+    // tableSortSpecs is how a sortable table is sorted (null for one that
+    // isn't): its columns, the first sorting first. dirty is whether it
+    // changed since the last call (and on the first): sort your rows then.
+    // Call it after tableSetupColumn.
+    fn tableSortSpecs(view self) : TableSortSpecs? { ref self.s.tableSortSpecs() }
+
+    // beginClipper says which of count items, each itemH pixels tall (0:
+    // as tall as those shown last frame measured), are in view in the
+    // current window, region or table: lay out first to last (exclusive),
+    // then endClipper stands in for the rest. In a table each item is a row.
+    //     let (first, last) = gui.beginClipper(lines.len());
+    //     for i in first..last { gui.label(lines[i]); }
+    //     gui.endClipper();
+    fn beginClipper(view self, int count, f32 itemH = 0.0) : (int, int) { ref self.s.beginClipper(count, itemH) }
+    fn endClipper(view self) { ref self.s.endClipper(); }
 
     // pushId makes the ids of the items until popId unique to s, for
     // widgets made in a loop with the same labels.
@@ -366,11 +440,32 @@ impl Ui {
 
     fn lineHeight(view self) : int { self.s.face.lineHeight }
 
+    // ---------------------------------------------------------------- fonts (fonts.bi)
+
+    // addFont adds a face from a TrueType file's bytes, size pixels tall
+    // at scale 1 (0: the theme's fontSize), and returns its number for
+    // pushFont. pixel is for a pixel font (a bitmap-style face such as
+    // ProggyClean at its size): snapped to whole pixels and scaled by
+    // whole multiples, so it stays crisp. Every face bakes its glyphs into
+    // the one atlas, as text first uses them.
+    fn addFont(view self, List<u8> ttf, f32 size = 0.0, bool pixel = false) : int ! FontError { ref self.s.addFont(ttf, size, pixel) }
+
+    // addFontFile is addFont with the .ttf file at path.
+    fn addFontFile(view self, str path, f32 size = 0.0, bool pixel = false) : int ! FontError { ref self.s.addFontFile(path, size, pixel) }
+
+    // pushFont draws and measures what follows with face font (its line
+    // height sizes the items) until popFont; pushes must be popped by
+    // endFrame. font is the current face, fontSize its size in pixels.
+    fn pushFont(view self, int font) { ref self.s.pushFont(font); }
+    fn popFont(view self) { ref self.s.popFont(); }
+    fn font(view self) : int { self.s.fontCur }
+    fn fontSize(view self) : f32 { self.s.face.size }
+
     // atlas is a copy of the font atlas: what a renderer uploads as a
     // texture when its version changes.
     fn atlas(view self) : Atlas { self.s.face.atlas }
 
-    // typeface is a copy of the font at its current size, glyphs and atlas.
+    // typeface is a copy of the current face at its size, glyphs and atlas.
     fn typeface(view self) : Typeface { self.s.face }
 
     // pushTheme draws everything up to popTheme with t, a theme in this
@@ -394,6 +489,329 @@ impl Ui {
     // is under it. Begin it every frame it shows; end it with endOverlay.
     fn beginOverlay(view self, str label, Rect r, bool input = true) { ref self.s.beginOverlay(label, r, input); }
     fn endOverlay(view self) { ref self.s.endOverlay(); }
+
+    // ---------------------------------------------------------------- popups (popup.bi)
+
+    // openPopup opens the popup with this id (shown by beginPopup with the
+    // same id, here or in a later frame), at the mouse.
+    fn openPopup(view self, str id) { ref self.s.openPopup(id); }
+
+    // beginPopup lays out the popup id while it is open: it reports
+    // whether it is, and then its items follow, up to endPopup. It sizes
+    // itself to them (laid out unseen the first frame), stays inside the
+    // display, and closes on a click outside it or Escape.
+    fn beginPopup(view self, str id) : bool { ref self.s.beginPopup(id) }
+
+    // beginPopupModal is a popup with a title bar, in the middle of the
+    // display, that dims what is under it and takes all the mouse: only
+    // closeCurrentPopup (or its close button, with closable) closes it.
+    // Open it with openPopup(name).
+    fn beginPopupModal(view self, str name, bool closable = false) : bool { ref self.s.beginPopupModal(name, closable) }
+
+    fn endPopup(view self) { ref self.s.endPopup(); }
+
+    // closeCurrentPopup closes the popup being laid out, and those above
+    // it; in a menu, the menus it is in too.
+    fn closeCurrentPopup(view self) { ref self.s.closeCurrentPopup(); }
+
+    fn isPopupOpen(view self, str id) : bool { self.s.isPopupOpen(self.s.id(id)) }
+
+    // beginPopupContextItem opens a popup when button (the right by
+    // default) is released over the last item, and begins it: a context
+    // menu. id names it; "" uses the item's own id.
+    fn beginPopupContextItem(view self, str id = "", window.MouseButton button = window.MouseButton.Right) : bool {
+        ref self.s.beginPopupContextItem(id, buttonIndex(button))
+    }
+
+    // beginPopupContextWindow is the same over the window being laid out
+    // (overItems false: only where no item is hovered), and
+    // beginPopupContextVoid over no window.
+    fn beginPopupContextWindow(view self, str id = "", window.MouseButton button = window.MouseButton.Right, bool overItems = true) : bool {
+        ref self.s.beginPopupContextWindow(id, buttonIndex(button), overItems)
+    }
+    fn beginPopupContextVoid(view self, str id = "", window.MouseButton button = window.MouseButton.Right) : bool {
+        ref self.s.beginPopupContextVoid(id, buttonIndex(button))
+    }
+
+    // beginTooltip starts a tooltip beside the mouse, above everything,
+    // sized to its items, up to endTooltip; setTooltip(text) is one with a
+    // line of text. Call them each frame the tooltip shows.
+    fn beginTooltip(view self) { ref self.s.beginTooltip(); }
+    fn endTooltip(view self) { ref self.s.endTooltip(); }
+    fn setTooltip(view self, str text) { ref self.s.setTooltip(text); }
+
+    // setItemTooltip shows text in a tooltip once the last item has been
+    // hovered, the mouse still, for the theme's hoverDelay; beginItemTooltip
+    // begins one then (end it with endTooltip) and reports whether it did.
+    fn setItemTooltip(view self, str text) {
+        if self.s.itemHoveredFor(self.s.theme.hoverDelay) { ref self.s.setTooltip(text); }
+    }
+    fn beginItemTooltip(view self) : bool {
+        if !self.s.itemHoveredFor(self.s.theme.hoverDelay) { return false; }
+        ref self.s.beginTooltip();
+        true
+    }
+
+    // isItemHoveredFor is whether the last item has been hovered, with the
+    // mouse still, for seconds.
+    fn isItemHoveredFor(view self, f32 seconds) : bool { self.s.itemHoveredFor(seconds) }
+
+    // ---------------------------------------------------------------- menus (popup.bi)
+
+    // beginMenuBar fills the menu bar of the window being laid out, one
+    // begun with WindowOptions { menuBar: true }, up to endMenuBar.
+    fn beginMenuBar(view self) : bool { ref self.s.beginMenuBar() }
+    fn endMenuBar(view self) { ref self.s.endMenuBar(); }
+
+    // beginMainMenuBar is a menu bar across the top of the display, above
+    // the windows, up to endMainMenuBar; the background's items start
+    // under it.
+    fn beginMainMenuBar(view self) : bool { ref self.s.beginMainMenuBar() }
+    fn endMainMenuBar(view self) { ref self.s.endMainMenuBar(); }
+
+    // beginMenu is a menu in a menu bar (opened by a click, or by hovering
+    // once another of the bar's is open) or a submenu in a menu (opened by
+    // hovering it, or Right): it reports whether it is open, and then its
+    // items follow, up to endMenu. Disabled, it shows dimmed and doesn't open.
+    fn beginMenu(view self, str label, bool enabled = true) : bool { ref self.s.beginMenu(label, enabled) }
+    fn endMenu(view self) { ref self.s.endMenu(); }
+
+    // menuItem is an item of a menu (or a menu bar): it reports whether it
+    // was picked, by a click or Enter, which closes the menus. shortcut
+    // shows dimmed on its right; checked shows a check mark; disabled, it
+    // is dimmed and can't be picked.
+    fn menuItem(view self, str label, str shortcut = "", bool checked = false, bool enabled = true) : bool {
+        ref self.s.menuItem(label, shortcut, checked, enabled)
+    }
+
+    // menuItemToggle is a menu item that flips checked when picked.
+    fn menuItemToggle(view self, str label, str shortcut, ref bool checked, bool enabled = true) : bool {
+        let picked = ref self.s.menuItem(label, shortcut, checked, enabled, true);
+        if picked { checked = !checked; }
+        picked
+    }
+
+    // ---------------------------------------------------------------- combo boxes and selectables (combo.bi)
+
+    // beginCombo is a combo box showing preview: a click opens a popup
+    // under it, as wide as it and heightItems rows tall at most (scrolling
+    // past that), and it reports whether the popup is open: then its
+    // items follow (selectables, usually), up to endCombo. Picking a
+    // selectable closes it; so do a click outside and Escape, and the
+    // arrow keys and Enter pick from the keyboard.
+    fn beginCombo(view self, str label, str preview, int heightItems = 8) : bool { ref self.s.beginCombo(label, preview, heightItems) }
+    fn endCombo(view self) { ref self.s.endCombo(); }
+
+    // combo chooses one of items: current is the chosen index (-1: none).
+    // It reports whether it changed.
+    fn combo(view self, str label, ref int current, view List<str> items, int heightItems = 8) : bool {
+        ref self.s.combo(label, ref current, items, heightItems)
+    }
+
+    // selectable is a row of text, highlighted when hovered and when
+    // selected; it reports whether it was clicked (or picked by the
+    // keyboard in a popup, which it then closes). w and h size it (0: the
+    // rest of the line, one line tall); opts spans a table's columns,
+    // allows double clicks, keeps the popup open or disables it.
+    fn selectable(view self, str label, bool selected = false, SelectableOptions opts = SelectableOptions {}, f32 w = 0.0, f32 h = 0.0) : bool {
+        ref self.s.selectable(label, selected, opts, w, h)
+    }
+
+    // selectableMulti is item index of a list selected through sel: a
+    // click selects it alone, Ctrl+click (Command on macOS) toggles it,
+    // Shift+click selects the range from the last click. It reports
+    // whether the selection changed.
+    fn selectableMulti(view self, str label, int index, ref Selection sel, SelectableOptions opts = SelectableOptions {}) : bool {
+        ref self.s.selectableMulti(label, index, ref sel, opts)
+    }
+
+    // multiSelectKeys lets the keyboard change sel, a list of count items,
+    // while the mouse is over its window and no field is edited: Up, Down,
+    // Home, End move (with Shift, selecting the range; with Ctrl, only
+    // moving), Ctrl+A selects all, Escape clears. Call it once a frame
+    // after the list's items; it reports whether the selection changed.
+    fn multiSelectKeys(view self, ref Selection sel, int count) : bool { ref self.s.multiSelectKeys(ref sel, count) }
+
+    // ---------------------------------------------------------------- number fields (number.bi)
+
+    // dragFloat changes value as the mouse drags across the field, speed
+    // per pixel (Shift: ten times faster, Alt: ten times slower), kept
+    // from lo to hi when they differ, shown through format ("%.3f",
+    // "%.1f deg"). Ctrl+click or a double click types a number into it
+    // (applied as typed; Enter, Tab or a click elsewhere end, Escape puts
+    // it back). It reports whether value changed.
+    fn dragFloat(view self, str label, ref f32 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f") : bool {
+        var List<f64> vs = [f64(value)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, List<Rgba8>()) { return false; }
+        value = f32(vs[0]);
+        true
+    }
+
+    // dragFloat2, 3 and 4 are fields of two to four parts side by side,
+    // each dragged or typed into alone; colors marks each part with a bar
+    // of its colour on its left (axis colours, say), and partRects gives
+    // where the parts went.
+    fn dragFloat2(view self, str label, ref vec2 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec2(f32(vs[0]), f32(vs[1]));
+        true
+    }
+    fn dragFloat3(view self, str label, ref vec3 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec3(f32(vs[0]), f32(vs[1]), f32(vs[2]));
+        true
+    }
+    fn dragFloat4(view self, str label, ref vec4 value, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z), f64(value.w)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        value = vec4(f32(vs[0]), f32(vs[1]), f32(vs[2]), f32(vs[3]));
+        true
+    }
+
+    // dragFloatN is the same over any number of floats (1 to 4).
+    fn dragFloatN(view self, str label, MutSlice<f32> values, f32 speed = 1.0, f32 lo = 0.0, f32 hi = 0.0, str format = "%.3f", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = List<f64>();
+        for x in values { ref vs.push(f64(x)); }
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, false, colors) { return false; }
+        for k in 0..values.len() { values[k] = f32(vs[k]); }
+        true
+    }
+
+    // dragInt is dragFloat for whole numbers ("%d").
+    fn dragInt(view self, str label, ref int value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d") : bool {
+        var List<f64> vs = [f64(value)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, List<Rgba8>()) { return false; }
+        value = int(vs[0]);
+        true
+    }
+    fn dragInt2(view self, str label, ref ivec2 value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        value = ivec2(i32(int(vs[0])), i32(int(vs[1])));
+        true
+    }
+    fn dragInt3(view self, str label, ref ivec3 value, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = [f64(value.x), f64(value.y), f64(value.z)];
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        value = ivec3(i32(int(vs[0])), i32(int(vs[1])), i32(int(vs[2])));
+        true
+    }
+    fn dragIntN(view self, str label, MutSlice<int> values, f32 speed = 1.0, int lo = 0, int hi = 0, str format = "%d", List<Rgba8> colors = List<Rgba8>()) : bool {
+        var List<f64> vs = List<f64>();
+        for x in values { ref vs.push(f64(x)); }
+        if !ref self.s.dragN(label, vs.asMutSlice(), f64(speed), f64(lo), f64(hi), format, true, colors) { return false; }
+        for k in 0..values.len() { values[k] = int(vs[k]); }
+        true
+    }
+
+    // partRects is where the parts of the last number field went.
+    fn partRects(view self) : List<Rect> { self.s.parts }
+
+    // inputFloat is a text field holding a number (applied as typed), with
+    // - and + buttons stepping it by step (Ctrl: stepFast) when step isn't 0.
+    fn inputFloat(view self, str label, ref f32 value, f32 step = 0.0, f32 stepFast = 0.0, str format = "%.3f") : bool {
+        var v = f64(value);
+        if !ref self.s.inputNumber(label, ref v, f64(step), f64(stepFast), format, false) { return false; }
+        value = f32(v);
+        true
+    }
+
+    // inputInt is inputFloat for whole numbers, stepping by 1 (Ctrl: 100).
+    fn inputInt(view self, str label, ref int value, int step = 1, int stepFast = 100) : bool {
+        var v = f64(value);
+        if !ref self.s.inputNumber(label, ref v, f64(step), f64(stepFast), "%d", true) { return false; }
+        value = int(v);
+        true
+    }
+
+    // ---------------------------------------------------------------- colours (color.bi)
+
+    // colorEdit3 edits a colour (0 to 1 each) as R, G and B parts dragged
+    // from 0 to 255 (opts.floats: 0 to 1) and a swatch; a click on the
+    // swatch opens a picker under it. It reports whether value changed.
+    fn colorEdit3(view self, str label, ref vec3 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z];
+        if !ref self.s.colorEdit(label, c.asMutSlice(), opts) { return false; }
+        value = vec3(c[0], c[1], c[2]);
+        true
+    }
+
+    // colorEdit4 is colorEdit3 with alpha: an A part, and the swatch's
+    // right half over a checkerboard.
+    fn colorEdit4(view self, str label, ref vec4 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z, value.w];
+        if !ref self.s.colorEdit(label, c.asMutSlice(), opts) { return false; }
+        value = vec4(c[0], c[1], c[2], c[3]);
+        true
+    }
+
+    // colorPicker3 is a picker under its label: a square of saturation
+    // (across) and value (down) in the hue, which the bar beside it picks,
+    // and the colour's swatch and hex code under them. nextItemWidth sets
+    // its width.
+    fn colorPicker3(view self, str label, ref vec3 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z];
+        if !ref self.s.colorPicker(label, c.asMutSlice(), opts) { return false; }
+        value = vec3(c[0], c[1], c[2]);
+        true
+    }
+
+    // colorPicker4 adds an alpha bar (unless opts.noAlphaBar).
+    fn colorPicker4(view self, str label, ref vec4 value, ColorOptions opts = ColorOptions {}) : bool {
+        var List<f32> c = [value.x, value.y, value.z, value.w];
+        if !ref self.s.colorPicker(label, c.asMutSlice(), opts) { return false; }
+        value = vec4(c[0], c[1], c[2], c[3]);
+        true
+    }
+
+    // colorButton is a w x h swatch of value (w, h 0: a line tall) that
+    // reports a click.
+    fn colorButton(view self, str label, vec4 value, f32 w = 0.0, f32 h = 0.0) : bool {
+        let fh = self.s.frameH();
+        let r = ref self.s.place(w > 0.0 ? w : fh, h > 0.0 ? h : fh);
+        ref self.s.colorButton(self.s.id(label), shown(label), r, value, true)
+    }
+
+    // ---------------------------------------------------------------- drag and drop (dragdrop.bi)
+
+    // beginDragDropSource, after an item, reports whether it is being
+    // dragged (held and moved past the theme's dragThreshold; an item
+    // without an id, a label or image, can be too): then give the payload
+    // and lay out what shows at the mouse (in a tooltip, unless noPreview),
+    // up to endDragDropSource.
+    fn beginDragDropSource(view self, bool noPreview = false) : bool { ref self.s.beginDragDropSource(noPreview) }
+    fn endDragDropSource(view self) { ref self.s.endDragDropSource(); }
+
+    // setDragDropPayload sets what the drag carries: a kind (a name of
+    // your own), which targets ask for, and bytes; setDragDropPayloadText
+    // carries text, and setDragDropPayloadValue any value (as JSON:
+    // Payload.value<T>() reads it).
+    fn setDragDropPayload(view self, str kind, List<u8> data) { ref self.s.setDragDropPayload(kind, data); }
+    fn setDragDropPayloadText(view self, str kind, str text) { ref self.s.setDragDropPayload(kind, text.bytes()); }
+
+    // beginDragDropTarget, after an item, reports whether a drag (not its
+    // own) is over it: then acceptDragDropPayload, up to endDragDropTarget.
+    // beginDragDropTargetRect is the same over a rectangle of your own (a
+    // panel's empty part), with label's id.
+    fn beginDragDropTarget(view self) : bool { ref self.s.beginDragDropTarget() }
+    fn beginDragDropTargetRect(view self, str label, Rect r) : bool { ref self.s.beginDragDropTargetAt(self.s.id(label), r) }
+    fn endDragDropTarget(view self) { ref self.s.endDragDropTarget(); }
+
+    // acceptDragDropPayload takes a payload of kind: it returns it in the
+    // frame it is dropped on the target (delivery), or with beforeDelivery
+    // every frame it is over it (preview first), and outlines the target
+    // in the theme's dragDropTarget while it is (unless noHighlight). Of
+    // nested targets the smallest takes it.
+    fn acceptDragDropPayload(view self, str kind, bool beforeDelivery = false, bool noHighlight = false) : Payload? {
+        ref self.s.acceptDragDropPayload(kind, beforeDelivery, noHighlight)
+    }
+
+    // dragDropPayload is what is being dragged, if anything; isDragDropActive
+    // whether a drag is being made.
+    fn dragDropPayload(view self) : Payload? { self.s.dragDropPayload() }
+    fn isDragDropActive(view self) : bool { self.s.dnd.active }
 
     // ---------------------------------------------------------------- custom widgets
 
@@ -431,6 +849,10 @@ impl Ui {
     fn isMouseDown(view self, window.MouseButton b) : bool { self.s.down[buttonIndex(b)] }
     fn isMousePressed(view self, window.MouseButton b) : bool { self.s.pressed[buttonIndex(b)] }
     fn isMouseReleased(view self, window.MouseButton b) : bool { self.s.released[buttonIndex(b)] }
+
+    // isMouseDoubleClicked is whether the left button went down a second
+    // time this frame, within 0.3 seconds and a few pixels of the first.
+    fn isMouseDoubleClicked(view self) : bool { self.s.doubleClicked }
 
     // ---------------------------------------------------------------- drawing
 
@@ -491,17 +913,4 @@ impl Ui {
 impl State {
     fn measureText(ref self, view str text) : f32 { ref self.face.measure(text) }
 
-    // restyle sets the theme and scale, baking the font again when its
-    // pixel size changes.
-    fn restyle(ref self, Theme t, f32 s) {
-        let scaled = t.scaled(s);
-        if scaled.fontSize != self.theme.fontSize {
-            let v = self.face.atlas.version;
-            self.face = Typeface.new(self.face.font, scaled.fontSize);
-            self.face.atlas.version = v + 1;
-        }
-        self.base = t;
-        self.theme = scaled;
-        self.scale = s;
-    }
 }

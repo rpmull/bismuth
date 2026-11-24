@@ -1,0 +1,4 @@
+plain: 48 triangles, 3 commands, b6a155ea35cf2a44
+with faces: 92 triangles, 3 commands, f5ae26e775a26a37
+default 18,41 43x23, big 18,68 34x35, Big button 18,107 123x35, after 18,146 29x23, pixel 18,173 49x19
+scale 1.5: 96 triangles, 3 commands, c47d23d35054169f; big 22,98 50x53, pixel 26.0
