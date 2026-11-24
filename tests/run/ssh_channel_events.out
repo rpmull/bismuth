@@ -1,0 +1,14 @@
+authenticated true
+forbidden: ssh: refused: exec forbidden
+subsystem nope: ssh: refused: subsystem nope
+mixed: out a; err bb; out ccc; exit 3; eof; closed
+with BLOCK: ssh: refused: exec mixed
+eof-first: out x; eof; exit 0; closed
+shell exit 0
+shell: pty true xterm 80x24 640x480
+shell: resize 100x40 800x600
+shell: signal INT
+shell: data hi
+shell: resize 120x50 0x0
+shell: eof
+after close: ChannelEvent.Closed
