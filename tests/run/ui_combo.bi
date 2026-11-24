@@ -99,6 +99,8 @@ fn main() {
     gui.key(window.Key.Up);
     d = frame(gui, ref app);
     gui.key(window.Key.Enter);
+    // read when the popup ends, pressed on the next frame, closed on the one after
+    d = frame(gui, ref app);
     d = frame(gui, ref app);
     d = frame(gui, ref app);
     assert(app.shading == 1 && !app.comboOpen, "Up and Enter pick Unlit");

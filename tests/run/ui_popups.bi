@@ -197,6 +197,8 @@ fn main() {
     d = frame(gui, ref app);
     d = frame(gui, ref app);
     gui.key(window.Key.Enter);
+    // read when the menu ends, pressed on the next frame, closed on the one after
+    d = frame(gui, ref app);
     d = frame(gui, ref app);
     d = frame(gui, ref app);
     assert(app.opened == "a.txt" && !app.fileOpen, "Enter picks a.txt and closes the menus");

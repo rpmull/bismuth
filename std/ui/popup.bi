@@ -78,6 +78,11 @@ struct PopupFrame {
     List<bool> navMenu = List<bool>();   // which of them open a submenu
     f32 labelW = 0.0;
     f32 shortcutW = 0.0;
+    // the item that opened it (a menu's header, a combo's field), the last
+    // item again once it ends, as Dear ImGui's ParentLastItemDataBackup
+    Rect parentRect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    u32 parentId = 0;
+    bool parentHovered = false;
 }
 
 impl State {
@@ -94,7 +99,13 @@ impl State {
     fn curPopup(view self) : int {
         var k = self.popupBegun.len() - 1;
         while k >= 0 {
-            if !self.popupBegun[k].tooltip { return self.popupBegun[k].level; }
+            if !self.popupBegun[k].tooltip {
+                // one closed earlier this frame (a picked item) is laid out
+                // to its end but no longer takes the keyboard or anchors
+                let level = self.popupBegun[k].level;
+                if level >= self.popups.len() || self.popups[level].id != self.popupBegun[k].id { return -1; }
+                return level;
+            }
             k -= 1;
         }
         -1
@@ -334,7 +345,7 @@ impl State {
         // the popup's node (the item that opened it, a menu's or combo's, has the popup's id)
         let an = ref self.accessItem(hashStr(id, "#popup"), role, shown(title), rect);
         ref self.accessOpen(an);
-        ref self.popupBegun.push(PopupFrame { level: level, id: id, wi: wi, tooltip: tooltip, hidden: hidden, pad: pad });
+        ref self.popupBegun.push(PopupFrame { level: level, id: id, wi: wi, tooltip: tooltip, hidden: hidden, pad: pad, parentRect: self.lastItem, parentId: self.lastId, parentHovered: self.lastHovered });
     }
 
     fn endFloat(ref self) {
@@ -365,6 +376,9 @@ impl State {
         ref self.popupBegun.pop();
         ref self.ids.pop();
         ref self.accessClose();
+        self.lastItem = f.parentRect;
+        self.lastId = f.parentId;
+        self.lastHovered = f.parentHovered;
         if f.tooltip || f.level >= self.popups.len() || self.popups[f.level].id != f.id { return; }
         // a menu's columns, for the next frame; the keyboard in the top popup
         self.popups[f.level].labelW = f.labelW;
