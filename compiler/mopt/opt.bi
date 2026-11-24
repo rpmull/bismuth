@@ -84,6 +84,13 @@ struct Ctx {
     bool hasNocap;
     util.StrMap nocapIdx;
     List<List<bool>> nocap;
+    // per defined function that writes memory only through one parameter
+    // and reads only constant ranges of the others (callslot.resultOnly):
+    // that parameter and the ranges
+    util.StrMap resIdx;
+    List<int> resParam;
+    List<List<int>> resLo;
+    List<List<int>> resHi;
     // the number of functions in each call-graph cycle, by cycle index
     util.IntMap sccSize;
     // bounds-check elimination versions loops (bce.versionLoops): in the
@@ -102,7 +109,8 @@ fn newCtx(view ir.Module m, int level, bool size) : Ctx {
         m: m, level: level, size: size, verify: false, trace: false, traceIR: false, typeBasedAlias: false, vectorize: true, punning: util.StrMap.new(),
         funcs: util.StrMap.new(), hasAttrs: false, attrIdx: util.StrMap.new(),
         aNoWrite: List<bool>(), aNoRead: List<bool>(), aNoIO: List<bool>(), aNoReturn: List<bool>(), aTerm: List<bool>(),
-        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(), sccSize: util.IntMap.new(), versionLoops: false,
+        hasNocap: false, nocapIdx: util.StrMap.new(), nocap: List<List<bool>>(),
+        resIdx: util.StrMap.new(), resParam: List<int>(), resLo: List<List<int>>(), resHi: List<List<int>>(), sccSize: util.IntMap.new(), versionLoops: false,
         cur: -1, curPass: "", curFunc: "",
     };
     ref c.refresh();
