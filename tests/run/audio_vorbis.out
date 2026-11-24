@@ -1,0 +1,9 @@
+vorbis_stereo: 13230 frames x 2 at 44100 Hz, vorbis says 13230, streamed true, libvorbis's 13230 frames, within a step true, rms under half a step true
+vorbis_lowq: 13230 frames x 2 at 44100 Hz, vorbis says 13230, streamed true, libvorbis's 13230 frames, within a step true, rms under half a step true
+vorbis_mono: 6615 frames x 1 at 22050 Hz, vorbis says 6615, streamed true, libvorbis's 6615 frames, within a step true, rms under half a step true
+vorbis_8k: 2400 frames x 1 at 8000 Hz, vorbis says 2400, streamed true, libvorbis's 2400 frames, within a step true, rms under half a step true
+vorbis_51: 8820 frames x 2 at 44100 Hz, vorbis says 8820, streamed true, libvorbis's 8820 frames, within a step true, rms under half a step true
+vorbis_ffmpeg: 13248 frames x 2 at 44100 Hz, vorbis says 13248, streamed true, libvorbis's 13248 frames, within a step true, rms under half a step true
+damaged page: true
+truncated: true
+headers only: AudioError.BadData("Vorbis: no comment header")

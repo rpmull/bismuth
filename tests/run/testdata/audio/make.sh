@@ -4,8 +4,10 @@
 # ./make.sh mp3 only the MP3 ones. ./make.sh check prints the hashes
 # tests/run/audio_flac.out should hold, from flac -d (32-bit samples
 # rounded to a float's 24 bits, as the decoder gives them).
-# Each lossy file has a reference decode beside it, ffmpeg's, as 16-bit
-# FLAC (ref/), which tests/run/audio_mp3.bi compares with.
+# Each lossy file has a reference decode, as 16-bit FLAC in ref/: ffmpeg's
+# for MP3 (tests/run/audio_mp3.bi compares with it) and libvorbis's
+# (oggdec) for Vorbis (tests/run/audio_vorbis.bi). ./make.sh vorbis makes
+# only the Vorbis ones.
 set -e
 cd "$(dirname "$0")"
 T=$(mktemp -d)
@@ -76,4 +78,25 @@ for i in range(n):
     h = ((h ^ (v & 0xffffffff)) * 1099511628211) & 0xffffffffffffffff
 print(sys.argv[4], "%x" % h)' "$T/raw" "$bits" "$ch" "$f"
   done
+fi
+
+if [ "$1" = "" ] || [ "$1" = vorbis ]; then
+# Vorbis (libvorbis's oggenc): stereo plucks, low quality, mono at 22 and
+# 8 kHz, 5.1 (folded to front left and right), and ffmpeg's own encoder,
+# whose setup differs from libvorbis's
+mkdir -p ref
+sox -n -r 44100 -b 16 -c 2 "$T/pl.wav" synth 0.3 pluck 220 pluck 330 tremolo 5 30 gain -2
+sox -n -r 22050 -b 16 -c 1 "$T/sw.wav" synth 0.3 sine 300-3000 gain -3
+sox -n -r 8000 -b 16 -c 1 "$T/sq.wav" synth 0.3 square 200 gain -8
+sox -n -r 44100 -b 16 -c 6 "$T/s6.wav" synth 0.2 sine 100 sine 200 sine 300 sine 400 sine 500 sine 600 gain -6
+oggenc -Q -q 4 -o vorbis_stereo.ogg "$T/pl.wav"
+oggenc -Q -q -1 -o vorbis_lowq.ogg "$T/pl.wav"
+oggenc -Q -q 2 -o vorbis_mono.ogg "$T/sw.wav"
+oggenc -Q -o vorbis_8k.ogg "$T/sq.wav"
+oggenc -Q -o vorbis_51.ogg "$T/s6.wav"
+ffmpeg -v error -i "$T/pl.wav" -c:a vorbis -strict -2 -y vorbis_ffmpeg.ogg
+for f in vorbis_stereo vorbis_lowq vorbis_mono vorbis_8k vorbis_51 vorbis_ffmpeg; do
+  oggdec -Q -o "$T/$f.wav" $f.ogg
+  flac -s --no-padding -8 -f --channel-map=none -o ref/$f.flac "$T/$f.wav"
+done
 fi

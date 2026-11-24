@@ -37,8 +37,8 @@ hundred small voices.
 `audio.load` and `audio.decode` read WAV files (PCM at 8, 16, 24 and 32
 bits and 32- or 64-bit float), FLAC files (every bit depth from 4 to 32,
 decoded bit for bit) and MP3 files (MPEG-1, 2 and 2.5 Layer III, gapless
-when LAME's tag gives the encoder delay). Ogg Vorbis files are recognised
-and refused with `Unsupported` for now. `Sound.fromSamples(samples, channels, rate)`
+when LAME's tag gives the encoder delay) and Ogg Vorbis files (within
+rounding of libvorbis). `Sound.fromSamples(samples, channels, rate)`
 makes a sound from floats you compute.
 
 ## The mixer
@@ -69,7 +69,7 @@ rewinding at the end when it loops. A `Decoder` can also be read by hand
 (`ref d.read(ref buf, frames)?`, `ref d.rewind()?`) to feed a `queue`.
 
 ```bismuth
-let music = dev.playStream(audio.openDecoder("theme.flac")?, { looping: true, volume: 0.6 });
+let music = dev.playStream(audio.openDecoder("theme.ogg")?, { looping: true, volume: 0.6 });
 ```
 
 ```bismuth
@@ -165,7 +165,8 @@ device other than `default`.
 
 ## Not yet
 
-- Ogg Vorbis decoding.
+- Seeking a `Decoder` to a time (it rewinds to the start only).
+- Opus.
 - A macOS backend (AudioQueue).
 - Device selection and hotplug, capture (microphones), effects (reverb,
   filters) and 3D positioning.

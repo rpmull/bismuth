@@ -1,7 +1,7 @@
 // Decoder: a sound file decoded a block at a time, for music and other
 // long sounds that should not be decoded into memory whole.
 //
-//     var music = audio.openDecoder("theme.flac")?;
+//     var music = audio.openDecoder("theme.ogg")?;
 //     let s = dev.playStream(music, { looping: true });
 //
 // Every format has one: decode (and load) is a decoder read to the end.
@@ -89,8 +89,7 @@ fn decoder(view List<u8> bytes) : Shared<Decoder> ! AudioError {
         return d;
     }
     if hasMagic(bytes, 0, "OggS") {
-        let s = decodeVorbis(bytes)?;
-        let Shared<Decoder> d = new SoundDecoder { ch: s.channels(), hz: s.rate(), total: s.frames(), s: s };
+        let Shared<Decoder> d = vorbisOpen(bytes)?;
         return d;
     }
     if mp3Detect(bytes, skip) {
@@ -115,22 +114,4 @@ fn id3Size(view List<u8> b) : int {
     let size = (int(b[6] & 127) << 21) | (int(b[7] & 127) << 14) | (int(b[8] & 127) << 7) | int(b[9] & 127);
     let footer = (b[5] & 16) != 0 ? 10 : 0;
     10 + size + footer
-}
-
-// SoundDecoder serves a sound decoded whole.
-struct SoundDecoder : Decoder {
-    Sound s;
-    int pos = 0;
-
-    fn next(ref self, ref List<f32> out) : bool ! AudioError {
-        let all = self.s.samples();
-        if self.pos >= all.len() { return false; }
-        let end = min(self.pos + 4096 * self.ch, all.len());
-        for i in self.pos..end { ref out.push(all[i]); }
-        self.pos = end;
-        true
-    }
-
-    fn restart(ref self) : void ! AudioError { self.pos = 0; }
-    fn kind(view self) : str { "pcm" }
 }

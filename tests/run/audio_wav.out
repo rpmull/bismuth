@@ -14,7 +14,7 @@ mp3 in wav: AudioError.Unsupported("WAV: format tag 85")
 no rate: AudioError.BadData("WAV: sample rate 0")
 not wav: AudioError.BadData("WAV: no RIFF WAVE header")
 decode junk: AudioError.Unsupported("not a WAV, FLAC, MP3 or Ogg Vorbis file")
-ogg: AudioError.Unsupported("Ogg Vorbis decoding is not in std.audio yet; convert to WAV")
+ogg: AudioError.BadData("Vorbis: no identification header")
 no data: AudioError.BadData("WAV: no data chunk")
 rifx: AudioError.Unsupported("WAV: big-endian RIFX files")
 load: 3 frames x 2 at 44100 Hz: -8388608 -256 0 256 4194304 8388352
