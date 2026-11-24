@@ -178,8 +178,20 @@ fn sseUnary(int op) : bool {
 const SSE_0F38 = 16777216;
 const PSHUFB = 16803328;
 
+// SSE_NP38 marks the ops of map 0F38 without a prefix, the SHA
+// extensions (sse encodes them, without a VEX form, which they have not):
+// sha256rnds2 (0F38 CB, with xmm0 an implicit third operand), sha256msg1
+// (0F38 CC) and sha256msg2 (0F38 CD). SSE_0F3A marks map 0F3A's 66-
+// prefixed ops with an imm8 (sseImm): palignr (66 0F3A 0F, SSSE3).
+const SSE_NP38 = 33554432;
+const SHA256RNDS2 = 33554635;
+const SHA256MSG1 = 33554636;
+const SHA256MSG2 = 33554637;
+const SSE_0F3A = 67108864;
+const PALIGNR = 67108879;
+
 // isSseShift reports whether op is a shift by an imm8 (sseShift).
-fn isSseShift(int op) : bool { op & SSE_0F38 == 0 && op >> 16 != 0 }
+fn isSseShift(int op) : bool { op & (SSE_0F38 | SSE_NP38 | SSE_0F3A) == 0 && op >> 16 != 0 }
 
 // VEX-encoded (AVX and AVX2) instructions, for vex: the opcode byte, the
 // opcode map (VEX_0F, VEX_0F38, VEX_0F3A) at bit 8, the implied prefix
@@ -470,6 +482,10 @@ fn sseName(int op) : str {
         484979 => "pslldq",
         288370 => "psrad",
         16803328 => "pshufb",
+        33554635 => "sha256rnds2",
+        33554636 => "sha256msg1",
+        33554637 => "sha256msg2",
+        67108879 => "palignr",
         26364 => "paddb",
         26365 => "paddw",
         26360 => "psubb",
@@ -981,6 +997,11 @@ impl asm.Asm {
     // sse emits op dst, src where dst is an XMM register and src is an XMM
     // register or memory.
     fn sse(ref self, int op, int dst, view x86.Operand src) {
+        if op & SSE_NP38 != 0 {
+            // NP 0F 38 op: legacy SSE even in a VEX function
+            ref self.encode(0, 0, false, 15 | (56 << 8) | ((op & 255) << 16), 3, x86.num(dst), true, src, false, 0, 0);
+            return;
+        }
         if op & SSE_0F38 != 0 {
             // 66 0F 38 op; as VEX, the same op of map 0F38
             if self.vexSse {
@@ -1003,6 +1024,15 @@ impl asm.Asm {
     // sseImm emits op dst, src, imm8 (shufps, shufpd, pshufd, cmpps,
     // cmppd).
     fn sseImm(ref self, int op, int dst, view x86.Operand src, int imm) {
+        if op & SSE_0F3A != 0 {
+            // 66 0F 3A op ib; as VEX, the same op of map 0F3A
+            if self.vexSse {
+                ref self.vex(VEX_0F3A | VEX_66 | VEX_IMM8 | (op & 255), 16, dst, dst, src, imm);
+                return;
+            }
+            ref self.encode(102, 1, false, 15 | (58 << 8) | ((op & 255) << 16), 3, x86.num(dst), true, src, false, 1, imm & 255);
+            return;
+        }
         if self.vexSse {
             ref self.vexLegacy(op >> 8, false, op & 255, dst, if sseUnary(op) { 0 } else { dst }, src, true, imm);
             return;

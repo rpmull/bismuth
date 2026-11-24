@@ -350,6 +350,21 @@ fn cases() : Cases {
         a = na(); ref a.sseShift(op, x86.X0, 7); ref cs.add("{sn} xmm0, 7", ref a);
         a = na(); ref a.sseShift(op, x86.X12, 31); ref cs.add("{sn} xmm12, 31", ref a);
     }
+    // the SHA extensions (no prefix, map 0F38) and palignr (66 0F3A ib),
+    // the latter also as VEX in a function that uses AVX
+    for op in [insts.SHA256RNDS2, insts.SHA256MSG1, insts.SHA256MSG2] {
+        let sn = insts.sseName(op);
+        let x0 = if op == insts.SHA256RNDS2 { ", xmm0" } else { "" };
+        a = na(); ref a.sse(op, x86.X1, x86.R(x86.X2)); ref cs.add("{sn} xmm1, xmm2{x0}", ref a);
+        a = na(); ref a.sse(op, x86.X9, x86.R(x86.X15)); ref cs.add("{sn} xmm9, xmm15{x0}", ref a);
+        a = na(); ref a.sse(op, x86.X3, mms(x86.RAX, x86.R9, 8, 16)); ref cs.add("{sn} xmm3, [rax+r9*8+16]{x0}", ref a);
+        a = na(); ref a.sse(op, x86.X12, mm(x86.RSP, 32)); ref cs.add("{sn} xmm12, [rsp+32]{x0}", ref a);
+    }
+    a = na(); ref a.sseImm(insts.PALIGNR, x86.X0, x86.R(x86.X1), 8); ref cs.add("palignr xmm0, xmm1, 8", ref a);
+    a = na(); ref a.sseImm(insts.PALIGNR, x86.X10, x86.R(x86.X3), 4); ref cs.add("palignr xmm10, xmm3, 4", ref a);
+    a = na(); ref a.sseImm(insts.PALIGNR, x86.X1, mm(x86.R13, 32), 12); ref cs.add("palignr xmm1, [r13+32], 12", ref a);
+    a = na(); a.vexSse = true; ref a.sseImm(insts.PALIGNR, x86.X2, x86.R(x86.X9), 8); ref cs.add("vpalignr xmm2, xmm2, xmm9, 8", ref a);
+    a = na(); a.vexSse = true; ref a.sse(insts.SHA256MSG1, x86.X2, x86.R(x86.X9)); ref cs.add("sha256msg1 xmm2, xmm9", ref a);
     // AVX2's 64-bit lane ops (u64x4): two sources, and the shifts by an
     // imm8 or by an XMM register's count
     for op in [insts.VPADDQ, insts.VPSUBQ, insts.VPMULUDQ, insts.VPSLLQ, insts.VPSRLQ] {

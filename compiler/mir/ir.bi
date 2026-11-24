@@ -273,6 +273,20 @@ fn shuffleMaskOf(int t, int m) : bool { shuffleMask(m) || (t == I32X8 && (m == S
 // bits of a's and b's (pmuludq: the even 32-bit lanes, zero-extended), and
 // SHL64 and SHR64 shift every 64-bit lane of a (left, logical right) by
 // the scalar b mod 64 (psllq, psrlq).
+//
+// ALIGNR (a, b, n) is palignr (arm64's ext): the 16 bytes of the pair b
+// (low) and a (high) from byte n on, n an I64 constant 0..16
+// (vopByteCount). The SHA-256 ops (I32X4 only, lane 0 the low word) are
+// the CPU's: SHA256RNDS2 (a, b, wk) is x86-64's sha256rnds2 (a = (h, g,
+// d, c), b = (f, e, b, a); two rounds with wk's lanes 0 and 1, the
+// implicit xmm0; the result is the new (f, e, b, a)), SHA256MSG1 and
+// SHA256MSG2 (a, b) its sha256msg1 and sha256msg2; SHA256H (a, b, wk),
+// SHA256H2 (a, b, wk), SHA256SU0 (a, b) and SHA256SU1 (a, b, c) are
+// arm64's sha256h, sha256h2, sha256su0 and sha256su1, a the register
+// they write. Each is computed exactly as its instruction defines it
+// (scalarize's shaBlock), so a backend without them can scalarize; the
+// x86-64 ones are never selected on arm64 and the arm64 ones are refused
+// for x86-64 (ccall.simdIntrinsic).
 const VOP_ADD8 = 1;
 const VOP_ADD16 = 2;
 const VOP_SUB8 = 3;
@@ -331,17 +345,34 @@ const VOP_SUB64 = 55;
 const VOP_MULU32 = 56;
 const VOP_SHL64 = 57;
 const VOP_SHR64 = 58;
-const VOP_COUNT = 59;
+const VOP_ALIGNR = 59;
+const VOP_SHA256RNDS2 = 60;
+const VOP_SHA256MSG1 = 61;
+const VOP_SHA256MSG2 = 62;
+const VOP_SHA256H = 63;
+const VOP_SHA256H2 = 64;
+const VOP_SHA256SU0 = 65;
+const VOP_SHA256SU1 = 66;
+const VOP_COUNT = 67;
 
 fn vopName(int k) : str {
-    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64"];
+    let names = ["?", "add8", "add16", "sub8", "sub16", "addsatu8", "subsatu8", "addsats16", "subsats16", "mul16", "mulhis16", "mul32", "madd16", "sadu8", "minu8", "maxu8", "mins16", "maxs16", "mins32", "maxs32", "minu32", "maxu32", "eq8", "eq16", "eq32", "gtu8", "gts16", "gts32", "gtu32", "packs32", "packu16", "ziplo8", "ziphi8", "ziplo16", "ziphi16", "abs16", "abs32", "shl16", "shr16", "sra16", "getlo", "gethi", "setlo", "sethi", "join", "shuf8", "signs16", "signs32", "hadd16", "hadd32", "shrbytes", "shlbytes", "from64", "to64", "add64", "sub64", "mulu32", "shl64", "shr64", "alignr", "sha256rnds2", "sha256msg1", "sha256msg2", "sha256h", "sha256h2", "sha256su0", "sha256su1"];
     if k <= 0 || k >= VOP_COUNT { return "vop({k})"; }
     names[k]
 }
 
 // vopArgs is the number of operands of VOp kind k: one for the abs, half
 // and 64-bit ops, else two (a shift's second is its scalar amount).
-fn vopArgs(int k) : int { if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 { 1 } else { 2 } }
+fn vopArgs(int k) : int {
+    if k == VOP_ABS16 || k == VOP_ABS32 || k == VOP_GETLO || k == VOP_GETHI || k == VOP_FROM64 || k == VOP_TO64 { return 1; }
+    if k == VOP_ALIGNR || k == VOP_SHA256RNDS2 || k == VOP_SHA256H || k == VOP_SHA256H2 || k == VOP_SHA256SU1 { return 3; }
+    2
+}
+
+// vopSha reports whether VOp kind k is one of the SHA-256 instructions,
+// vopShaX86 whether it is one of x86-64's (the others are arm64's).
+fn vopSha(int k) : bool { k >= VOP_SHA256RNDS2 && k <= VOP_SHA256SU1 }
+fn vopShaX86(int k) : bool { k >= VOP_SHA256RNDS2 && k <= VOP_SHA256MSG2 }
 
 // vopShift reports whether VOp kind k shifts by a scalar amount.
 fn vopShift(int k) : bool { k == VOP_SHL16 || k == VOP_SHR16 || k == VOP_SRA16 || k == VOP_SHL64 || k == VOP_SHR64 }
@@ -353,11 +384,11 @@ fn vopShiftMask(int k) : int { if k == VOP_SHL64 || k == VOP_SHR64 { 63 } else {
 // vopByteShift reports whether VOp kind k shifts bytes by a constant.
 fn vopByteShift(int k) : bool { k == VOP_SHRBYTES || k == VOP_SHLBYTES }
 
-// vopByteCount is the byte count of a SHRBYTES or SHLBYTES VOp v: its
+// vopByteCount is the byte count of a SHRBYTES, SHLBYTES or ALIGNR VOp v: its
 // constant operand, at most 16 (a larger one clears as 16 does), or -1
 // if the operand isn't a constant.
 fn vopByteCount(view Func f, int v) : int {
-    let a = f.vArgs[v][1];
+    let a = f.vArgs[v][if f.vAuxInt[v] == VOP_ALIGNR { 2 } else { 1 }];
     if f.vOp[a] != OP_CONST { return -1; }
     let n = f.constInt(a);
     if n < 0 || n > 16 { 16 } else { n }
@@ -377,6 +408,11 @@ fn vopTypes(int k, int t, int i) : int {
     }
     if k == VOP_JOIN { return if t == I32X8 { I32X4 } else { VOID }; }
     if (vopShift(k) || vopByteShift(k)) && i == 1 { return I64; }
+    if k == VOP_ALIGNR {
+        if t != I32X4 { return VOID; }
+        return if i == 2 { I64 } else { t };
+    }
+    if vopSha(k) && t != I32X4 { return VOID; }
     t
 }
 

@@ -128,7 +128,12 @@ each 128-bit half), as 64-bit lanes for `add64`, `sub64`, `shl64`,
 `shr64` and `mulu32` (paddq, psubq, psllq, psrlq, and pmuludq: each
 lane's product of its low 32 bits; std.core's `u64x2` and `u64x4`, which
 Poly1305's AVX2 code uses), byte shifts of each 128-bit half by a constant
-(`shrbytes`, `shlbytes`: psrldq, pslldq), the moves between an `i64` and
+(`shrbytes`, `shlbytes`: psrldq, pslldq), `alignr` (palignr: the 16 bytes
+of a pair from a constant byte on), the CPUs' SHA-256 instructions
+(`sha256rnds2`, `sha256msg1`, `sha256msg2` of x86-64, with xmm0 as
+sha256rnds2's third operand; `sha256h`, `sha256h2`, `sha256su0`,
+`sha256su1` of arm64, which x86-64 targets refuse; scalarized where a
+backend lacks them, as for the interpreter), the moves between an `i64` and
 an `i32x4`'s low 8 bytes (`from64`, `to64`: with a load or a store,
 movq), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`, `setlo`,
 `sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4`, `u64x2` and
