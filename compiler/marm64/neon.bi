@@ -121,14 +121,20 @@ const V_DUPS = 61;
 const V_MOVI = 62;
 const V_TBL = 63;
 const V_EXT = 64;
-const V_COUNT = 65;
+// umull: the unsigned widening multiply of the low lanes of n and m (arr
+// names the narrow source lanes, as smull's); xtn: n's lanes narrowed to
+// half their width (their low halves) in d's low 64 bits, the rest
+// cleared (arr names the narrow lanes)
+const V_UMULL = 65;
+const V_XTN = 66;
+const V_COUNT = 67;
 
 fn name(int op) : str {
     let names = ["add", "sub", "mul", "sqadd", "uqadd", "sqsub", "uqsub", "cmgt", "cmhi", "cmeq", "sshl", "ushl", "smax", "umax", "smin", "umin", "uabd", "addp",
         "and", "bic", "orr", "eor", "bsl", "fadd", "fsub", "fmul", "fdiv", "fmaxnm", "fminnm", "zip1", "zip2", "uzp2",
         "abs", "neg", "cmlt0", "cmeq0", "uaddlp", "uadalp", "sqxtn", "sqxtn2", "sqxtun", "sqxtun2", "rev32", "fabs", "fneg", "fsqrt",
         "smull", "smull2", "shl", "sshr", "ushr", "sri", "sxtl", "sxtl2", "uxtl", "uxtl2",
-        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext"];
+        "dup", "dup", "ins", "ins", "umov", "dup", "movi", "tbl", "ext", "umull", "xtn"];
     if op < 0 || op >= V_COUNT { return "neon({op})"; }
     names[op]
 }
@@ -140,7 +146,7 @@ fn acc(int op) : bool { op == V_BSL || op == V_UADALP || op == V_SQXTN2 || op ==
 // its d is; unary whether it has no m.
 fn gprSrc(int op) : bool { op == V_DUPG || op == V_INSG }
 fn gprDst(int op) : bool { op == V_UMOV }
-fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI }
+fn unary(int op) : bool { (op >= V_ABS && op <= V_FSQRT) || (op >= V_SHL && op <= V_DUPS) || op == V_MOVI || op == V_XTN }
 
 fn reg(int v) : int { arm64.venc(v) }
 
@@ -209,9 +215,13 @@ fn enc(int op, int arr, int d, int n, int m, int imm) : int {
         let k = op - V_FABS;
         return misc2(q, us[k], 2 | fsz(arr), os[k], d, n);
     }
-    if op == V_SMULL || op == V_SMULL2 {
+    if op == V_SMULL || op == V_SMULL2 || op == V_UMULL {
         let q2 = if op == V_SMULL2 { 1 << 30 } else { 0 };
-        return 0x0e200000 | q2 | (size << 22) | (reg(m) << 16) | (12 << 12) | (reg(n) << 5) | reg(d);
+        let u = if op == V_UMULL { 1 << 29 } else { 0 };
+        return 0x0e200000 | q2 | u | (size << 22) | (reg(m) << 16) | (12 << 12) | (reg(n) << 5) | reg(d);
+    }
+    if op == V_XTN {
+        return misc2(0, 0, size, 18, d, n);
     }
     if op >= V_SHL && op <= V_UXTL2 {
         let e = arrBits(arr);
