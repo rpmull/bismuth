@@ -57,7 +57,9 @@ struct X11 {
 
 const XCB_CW_EVENT_MASK = 2048;
 const XCB_EVENT_MASKS = 6454399; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change, property change
+const XCB_EVENT_MASK_PROPERTY_CHANGE = 4194304;
 const XCB_ATOM_ATOM = 4;
+const XCB_ATOM_RESOURCE_MANAGER = 23;
 const XCB_ATOM_STRING = 31;
 const XCB_ATOM_WM_NAME = 39;
 
@@ -144,6 +146,10 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
     }
     x11SetTitle(s, o.title);
     xp[0].mapWindow(conn, xp[0].win);
+    // the root's property changes: RESOURCE_MANAGER's Xft.dpi (the scale)
+    var u32 rootEvents = u32(XCB_EVENT_MASK_PROPERTY_CHANGE);
+    x11Fn<XcbChangeAttrs>(s, "xcb_change_window_attributes")(conn, root, u32(XCB_CW_EVENT_MASK), mem.addr(rootEvents));
+    s[0].scale = x11Dpi(s);
     xp[0].flush(conn);
 }
 
@@ -252,18 +258,19 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         5 => if detail < 4 || detail > 7 { push(s, Event.MouseUp(xButton(detail))); },
         6 => push(s, Event.MouseMove(f32(i16At(e, 24)), f32(i16At(e, 26)))),
         9 => {
-            push(s, Event.Focus(true));
+            pushFocus(s, true);
             s[0].sys.x.focused = true;
             ibusFocus(s, s[0].textInput);
         },
         10 => {
-            push(s, Event.Focus(false));
+            pushFocus(s, false);
             s[0].sys.x.focused = false;
             ibusFocus(s, false);
             composeResetState(s, mem.addr(s[0].sys.compose));
         },
         22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
         33 => if u32At(e, 12) == s[0].sys.x.atomDelete { push(s, Event.Close); },
+        28 => x11Property(s, u32At(e, 4), u32At(e, 8)),     // PropertyNotify
         29 => x11ClipClear(s, e),           // SelectionClear
         34 => x11KeymapChanged(s),          // MappingNotify
         30 => x11ClipRequest(s, e),         // SelectionRequest
@@ -301,4 +308,80 @@ fn x11Origin(*State s) : (int, int) unsafe {
     let oy = i16At(r, 14);
     cFree(r);
     (ox, oy)
+}
+
+// ---------------------------------------------------------------- requests by name, properties, the scale
+
+fn x11Sym(*State s, str name) : *u8 unsafe { dl.Lib { handle: s[0].sys.x.lib }.sym(name) }
+
+fn x11Fn<T>(*State s, str name) : T unsafe { core.bitcast<T>(x11Sym(s, name)) }
+
+fn x11Root(*State s) : u32 unsafe { mem.cast<u32>(s[0].sys.x.screen)[0] }
+
+fn x11Atom(*State s, str name) : u32 unsafe {
+    atom(s[0].sys.x.conn, x11Fn<XcbInternAtom>(s, "xcb_intern_atom"), x11Fn<XcbInternAtomReply>(s, "xcb_intern_atom_reply"), name)
+}
+
+// XProp is a window property's value: its type, format (8, 16 or 32 bits
+// an item) and bytes.
+struct XProp {
+    u32 kind;
+    int format;
+    List<u8> bytes;
+}
+
+// x11Prop reads a window's property (of any type when kind is 0), or null
+// when the window has none.
+fn x11Prop(*State s, u32 win, u32 prop, u32 kind) : XProp? unsafe {
+    let x = s[0].sys.x;
+    let get = x11Fn<XcbGetProperty>(s, "xcb_get_property");
+    let reply = x11Fn<XcbInternAtomReply>(s, "xcb_get_property_reply");
+    // up to 1 MB (the length is in 32-bit units)
+    let r = reply(x.conn, get(x.conn, 0, win, prop, kind, 0, 262144), mem.null<u8>());
+    if mem.isNull(r) { return null; }
+    let format = int(r[1]);
+    let typ = u32At(r, 8);
+    let n = int(u32At(r, 16)) * (format / 8);
+    var bytes = List<u8>();
+    let v = mem.offset(r, 32);       // xcb_get_property_reply_t is 32 bytes; the value follows
+    for i in 0..n { ref bytes.push(v[i]); }
+    cFree(r);
+    if typ == 0 { return null; }
+    XProp { kind: typ, format: format, bytes: bytes }
+}
+
+// x11Words reads a property of 32-bit items (atoms, cardinals, windows).
+fn x11Words(*State s, u32 win, u32 prop, u32 kind) : List<u32> unsafe {
+    var out = List<u32>();
+    let p = x11Prop(s, win, prop, kind);
+    if p == null || p.format != 32 { return out; }
+    let b = p.bytes;
+    var i = 0;
+    while i + 4 <= b.len() {
+        ref out.push(u32(b[i]) | (u32(b[i + 1]) << 8) | (u32(b[i + 2]) << 16) | (u32(b[i + 3]) << 24));
+        i += 4;
+    }
+    out
+}
+
+// x11Dpi is the scale Xft.dpi in the root window's RESOURCE_MANAGER
+// property (the X resources xrdb loads, where desktops put their scale)
+// gives: dpi / 96, or 1 without one.
+fn x11Dpi(*State s) : f32 unsafe {
+    let p = x11Prop(s, x11Root(s), u32(XCB_ATOM_RESOURCE_MANAGER), u32(XCB_ATOM_STRING));
+    if p == null || p.bytes.len() == 0 { return 1.0; }
+    let text = core.strFromBytes(mem.cast<u8>(p.bytes.asSlice().data()), p.bytes.len());
+    for line in text.lines() {
+        let l = line.trim();
+        if !l.startsWith("Xft.dpi:") { continue; }
+        let dpi = l.sub(8, l.len()).trim().parseFloat().or(0.0);
+        if dpi > 0.0 { return f32(dpi) / 96.0; }
+    }
+    1.0
+}
+
+// x11Property takes a PropertyNotify: a new scale when the root's
+// resources change.
+fn x11Property(*State s, u32 win, u32 prop) unsafe {
+    if win == x11Root(s) && prop == u32(XCB_ATOM_RESOURCE_MANAGER) { pushScale(s, x11Dpi(s)); }
 }

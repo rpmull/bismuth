@@ -51,7 +51,7 @@ fn main() {
             match e {
                 Close => { running = false; },
                 Resize(width, height) => dev.resize(width, height),
-                KeyDown(k, repeat) => {
+                KeyDown(k, repeat, _) => {
                     if k == window.Key.Escape { running = false; }
                 },
                 _ => {},

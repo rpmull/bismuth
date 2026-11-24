@@ -608,7 +608,7 @@ while running {
         match e {
             Close => { running = false; },
             Resize(width, height) => dev.resize(width, height),
-            KeyDown(k, repeat) => {
+            KeyDown(k, repeat, _) => {
                 let c = commandFor(k);
                 if c != null && !repeat { g.mode = next(g.mode, c); }
             },

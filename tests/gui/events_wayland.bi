@@ -54,7 +54,7 @@ fn pump(window.Window w, int millis, ref bool repeated) {
         for e in w {
             match e {
                 MouseMove(x, y) => if x == 40.0 && y == 25.0 { print("{e}"); },
-                KeyDown(k, repeat) => if !repeat { print("{e}"); } else if !repeated { repeated = true; print("{e}"); },
+                KeyDown(k, repeat, _) => if !repeat { print("{e}"); } else if !repeated { repeated = true; print("{e}"); },
                 Text(t) => if !repeated || t != "a" { print("{e}"); },
                 _ => print("{e}"),
             }

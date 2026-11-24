@@ -153,7 +153,7 @@ fn x11KeyPress(*State s, *u8 e, bool repeat) unsafe {
         if ibusKey(s, keysymFor(t, code, state), code, state, true) { return; }
     }
     if repeat {
-        push(s, Event.KeyDown(keyFromEvdev(code - 8), true));
+        push(s, Event.KeyDown(keyFromEvdev(code - 8), true, max(code - 8, 0)));
     } else {
         pushKey(s, code - 8, true);
     }

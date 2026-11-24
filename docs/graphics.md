@@ -92,11 +92,13 @@ The slice's API (`std/window/window.bi`, `import std.window;`):
 let w = window.open({ title: "game", width: 1280, height: 720, resizable: true })?;
 for e in w {
     match e {
-        Close => ..., Resize(width, height) => ..., KeyDown(key, repeat) => ..., KeyUp(key) => ...,
+        Close => ..., Resize(width, height) => ..., KeyDown(key, repeat, scancode) => ..., KeyUp(key, scancode) => ...,
         MouseMove(x, y) => ..., MouseDown(button) => ..., MouseUp(button) => ...,
-        Scroll(dx, dy) => ..., Focus(focused) => ..., Text(text) => ...,
+        Scroll(dx, dy) => ..., Focus(focused) => ..., Text(text) => ..., Scale(scale) => ...,
+        _ => ...,
     }
 }
+w.scale(); w.isFocused();                          // the content scale (DPI / 96), keyboard focus
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
@@ -131,6 +133,30 @@ listens. On macOS the content view answers `NSAccessibility` with an
 `tests/gui/access_linux.bi` reads and drives a std.ui window over D-Bus as
 a screen reader would (under Xvfb and `dbus-run-session`);
 `tests/gui/access_windows.ps1` does it through `System.Windows.Automation`.
+
+**Scan codes.** `KeyDown` and `KeyUp` carry the key's scancode next to
+its `Key`: the evdev code every OS half converts to (X11 keycode - 8,
+`wl_keyboard.key`, the Win32 set-1 scancode with its extended bit mapped,
+the macOS virtual key code through a table), so the same number on every
+OS. For the main block it is the PC set-1 scancode (`0x29` is the key left
+of 1); keys `Key` has no name for (the ISO key left of Z, 86; media and
+language keys) are `Key.Unknown` with their own scancode, which a game can
+bind and save. 0 when the OS gave none.
+
+**Content scale** (`w.scale()`, framebuffer pixels per 1/96-inch logical
+pixel, and `Event.Scale(scale)` on each change) sizes a game's text and UI.
+X11: `Xft.dpi / 96` from the root window's `RESOURCE_MANAGER` (what `xrdb`
+and the desktops' settings daemons set; one scale for the whole screen),
+read again on its `PropertyNotify`; 1 without one. Wayland: the surface's
+`preferred_buffer_scale` (wl_compositor 6), else the largest scale of the
+`wl_output`s it entered; the window sets that buffer scale on its surface,
+so sizes stay framebuffer pixels (the logical size times the scale) and
+`Options`' size is logical, as points are on macOS. Integer scales only
+(no `wp_fractional_scale_v1` yet). Win32: `GetDpiForWindow / 96` (the
+window is per-monitor DPI aware); `WM_DPICHANGED` takes the suggested
+rectangle and reports the new scale. Cocoa: `backingScaleFactor`, again on
+`windowDidChangeBackingProperties:`. `tests/gui/scale_x11.bi` (under Xvfb)
+and `tests/gui/scale_wayland.bi` (under `weston --scale=2`) check it.
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
 through `libxcb-cursor` when it is installed, else the server's core
@@ -171,8 +197,9 @@ already supports. The window's state pointer goes in as
 `WM_NCCREATE`.
 
 - **DPI.** `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` is looked
-  up at run time and used when it exists. Sizes are physical pixels. Later:
-  `WM_DPICHANGED` with a suggested rectangle, and a `scale` field on events.
+  up at run time and used when it exists. Sizes are physical pixels.
+  `WM_DPICHANGED` resizes the window to the rectangle Windows suggests and
+  sends `Scale`.
 - **Keys** come from the scancode in `lParam` (set 1, with an extended bit).
   The scancode is layout-independent and equals the evdev code for the main
   block.
@@ -238,9 +265,8 @@ a release and a press with the same timestamp; a one-event lookahead
 - **Sizes.** The first `xdg_toplevel.configure` with a size (a tiling or
   kiosk compositor's) becomes the window's size and a `Resize` event;
   `0x0` keeps the size asked for. Each `xdg_surface.configure` is acked at
-  once. Focus is the toplevel's `activated` state. Buffer scale is 1 for
-  now: on a scaled output the compositor upscales (HiDPI through
-  `wp_fractional_scale_v1` and `preferred_buffer_scale` is later work).
+  once. Focus is the toplevel's `activated` state. Sizes are the logical
+  size times the buffer scale (see Content scale above).
 - **Keys** are evdev codes straight from `wl_keyboard.key`. Wayland sends
   no repeats; the window repeats a held key itself at the compositor's
   `repeat_info` rate, checked on each pump. **Text**: after

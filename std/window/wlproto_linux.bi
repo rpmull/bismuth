@@ -44,6 +44,7 @@ struct WlProto {
     *WlInterface decoration;
     *WlInterface textInputManager;
     *WlInterface textInput;
+    *WlInterface output;          // libwayland-client's wl_output_interface
 }
 
 fn wlNewIface() : *WlInterface unsafe { mem.cast<WlInterface>(calloc(1, sizeof(WlInterface))) }
@@ -151,7 +152,7 @@ fn wlProto(*WlInterface surface, *WlInterface seat, *WlInterface output) : *WlPr
     p[0] = WlProto {
         wmBase: wmBase, positioner: positioner, xdgSurface: xdgSurface, toplevel: toplevel, popup: popup,
         decoManager: decoManager, decoration: decoration,
-        textInputManager: textInputManager, textInput: textInput,
+        textInputManager: textInputManager, textInput: textInput, output: output,
     };
     p
 }

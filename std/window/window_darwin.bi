@@ -44,12 +44,20 @@ export c fn bicWindowDidResize(*u8 obj, *u8 cmd, *u8 note) unsafe {
 
 export c fn bicWindowDidBecomeKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { push(s, Event.Focus(true)); }
+    if !mem.isNull(mem.cast<u8>(s)) { pushFocus(s, true); }
 }
 
 export c fn bicWindowDidResignKey(*u8 obj, *u8 cmd, *u8 note) unsafe {
     let s = stateOf(obj);
-    if !mem.isNull(mem.cast<u8>(s)) { push(s, Event.Focus(false)); }
+    if !mem.isNull(mem.cast<u8>(s)) { pushFocus(s, false); }
+}
+
+// the window moved to a screen with another backing scale
+export c fn bicWindowDidChangeBacking(*u8 obj, *u8 cmd, *u8 note) unsafe {
+    let s = stateOf(obj);
+    if mem.isNull(mem.cast<u8>(s)) { return; }
+    pushScale(s, f32(scale(s)));
+    updateSize(s);
 }
 
 fn contentRect(*State s) : NSRect unsafe {
@@ -67,6 +75,7 @@ fn updateSize(*State s) unsafe {
 
 fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     if !objc.load() { return WindowError.NoDisplay("no Objective-C runtime"); }
+    s[0].focused = false;      // until windowDidBecomeKey
     if objc.framework("AppKit") == null { return WindowError.NoDisplay("AppKit is not there"); }
     let sel = (str n) => objc.sel(n);
     let app = objc.call(objc.cls("NSApplication"), "sharedApplication");
@@ -79,6 +88,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     ref ms.push(("windowDidResize:", core.fnAddr(bicWindowDidResize), "v@:@"));
     ref ms.push(("windowDidBecomeKey:", core.fnAddr(bicWindowDidBecomeKey), "v@:@"));
     ref ms.push(("windowDidResignKey:", core.fnAddr(bicWindowDidResignKey), "v@:@"));
+    ref ms.push(("windowDidChangeBackingProperties:", core.fnAddr(bicWindowDidChangeBacking), "v@:@"));
     let dcls = objc.subclass("BismuthWindowDelegate", "NSObject", ms);
     let delegate = objc.call(objc.call(dcls, "alloc"), "init");
     objc.setTag(delegate, stateKey(), mem.cast<u8>(s));
@@ -113,6 +123,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     objc.msgB(app, sel("activateIgnoringOtherApps:"), true);
     let r = contentRect(s);
     let k = scale(s);
+    s[0].scale = f32(k);
     s[0].width = int((r.w * k).round());
     s[0].height = int((r.h * k).round());
 }

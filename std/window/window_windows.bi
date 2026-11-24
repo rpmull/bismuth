@@ -25,6 +25,7 @@ import std.interop.dl;
 @link("user32") extern c fn SetCapture(*u8 hwnd) : *u8;
 @link("user32") extern c fn ReleaseCapture() : i32;
 @link("user32") extern c fn SetForegroundWindow(*u8 hwnd) : i32;
+@link("user32") extern c fn SetWindowPos(*u8 hwnd, *u8 after, i32 x, i32 y, i32 w, i32 h, u32 flags) : i32;
 @link("kernel32") extern c fn GetModuleHandleW(*u16 name) : *u8;
 @link("kernel32") extern c fn MultiByteToWideChar(u32 cp, u32 flags, *u8 s, i32 n, *u16 out, i32 cap) : i32;
 
@@ -133,11 +134,13 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let cls = mem.cast<u16>(core.bitcast<*u8>(classCell()[1]));
     s[0].sys.instance = inst;
     s[0].sys.cursor = winCursor(Cursor.Arrow);
+    s[0].focused = false;      // until WM_SETFOCUS
     let hwnd = CreateWindowExW(0, cls, title, style, i32(CW_USEDEFAULT), i32(CW_USEDEFAULT),
         r.right - r.left, r.bottom - r.top, mem.null<u8>(), mem.null<u8>(), inst, mem.cast<u8>(s));
     free(mem.cast<u8>(title));
     if mem.isNull(hwnd) { return WindowError.Failed("CreateWindowExW failed"); }
     s[0].sys.hwnd = hwnd;
+    s[0].scale = winScale(hwnd);
     sysTextInput(s, false);     // no IME until w.textInput(true)
     ShowWindow(hwnd, 1);    // SW_SHOWNORMAL
     SetForegroundWindow(hwnd);
@@ -147,6 +150,17 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     s[0].height = int(cr.bottom - cr.top);
     // the size messages during creation are not news
     ref s[0].queue.clear();
+}
+
+// winScale is a window's DPI over 96 (GetDpiForWindow, Windows 10 1607 and
+// later; 1 before).
+fn winScale(*u8 hwnd) : f32 unsafe {
+    let u = dl.open("user32.dll");
+    if u == null { return 1.0; }
+    let f = u.sym("GetDpiForWindow");
+    if mem.isNull(f) { return 1.0; }
+    let dpi = core.bitcast<extern c fn(*u8) : u32>(f)(hwnd);
+    dpi == 0 ? 1.0 : f32(dpi) / 96.0
 }
 
 fn sysPump(*State s) unsafe {
@@ -214,12 +228,18 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
         16 => { push(s, Event.Close); return 0; },                     // WM_CLOSE
         5 => { pushResize(s, loWord(lp), hiWord(lp)); return 0; },     // WM_SIZE
         20 => { return 1; },                                           // WM_ERASEBKGND
+        736 => {                                                       // WM_DPICHANGED: take the size Windows suggests
+            let r = mem.cast<Rect>(core.bitcast<*u8>(lp));
+            pushScale(s, f32(loWord(i64.wrap(wp))) / 96.0);
+            SetWindowPos(hwnd, mem.null<u8>(), r[0].left, r[0].top, r[0].right - r[0].left, r[0].bottom - r[0].top, 20);   // SWP_NOZORDER | SWP_NOACTIVATE
+            return 0;
+        },
         32 => if loWord(lp) == 1 {                                     // WM_SETCURSOR, in the client area
             SetCursor(s[0].sys.cursor);
             return 1;
         },
-        7 => push(s, Event.Focus(true)),                               // WM_SETFOCUS
-        8 => push(s, Event.Focus(false)),                              // WM_KILLFOCUS
+        7 => pushFocus(s, true),                               // WM_SETFOCUS
+        8 => pushFocus(s, false),                              // WM_KILLFOCUS
         256 => if wp != u64(VK_PROCESSKEY) { pushKey(s, winKey(wp, lp), true); },   // WM_KEYDOWN, unless the IME takes it
         260 => pushKey(s, winKey(wp, lp), true),                       // WM_SYSKEYDOWN
         257 => pushKey(s, winKey(wp, lp), false),                      // WM_KEYUP
