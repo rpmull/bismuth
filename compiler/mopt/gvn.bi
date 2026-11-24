@@ -275,8 +275,9 @@ fn available(view opt.Ctx c, ref ir.Func f, view analysis.DomTree dom, ref Fwd l
 }
 
 // availableVec is available for a vector load: the vector last stored
-// to the same place, or loaded from it, the lanes stored one by one (a float
-// vector built through a stack temporary: built from them instead), or,
+// to the same place, or loaded from it, the lanes stored one by one (a
+// vector built through a stack temporary, as a SIMD struct passed by
+// value to an inlined helper is: built from them instead), or,
 // past a copy of the bytes, a load of the copy's source. It looks back
 // through the load's block and the single-predecessor blocks before it.
 // Vectors are not made from memsets.
@@ -312,7 +313,7 @@ fn availableVec(view opt.Ctx c, ref ir.Func f, ref Fwd lf, int ld) : int {
             let xt = f.vType[x];
             let sl = alias.typedLoc(f, f.vArgs[w][0], xt);
             if got == 0 && xt == t && alias.mustEqual(f, sl, l) { return x; }
-            if !ir.isIntVec(t) && l.known && sl.known && alias.mustCover(f, l, sl) && ir.size(xt) == esz && !ir.isVec(xt) && xt != ir.PTR && (sl.off - l.off) % esz == 0 {
+            if l.known && sl.known && alias.mustCover(f, l, sl) && ir.size(xt) == esz && !ir.isVec(xt) && xt != ir.PTR && (sl.off - l.off) % esz == 0 {
                 // one lane; a lane stored again later is already set
                 let k = (sl.off - l.off) / esz;
                 if lanes[k] < 0 {

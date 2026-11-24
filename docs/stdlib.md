@@ -1134,11 +1134,14 @@ checks and decrypts it and drops the tag (a wrong tag leaves `buf` as it
 was): nothing is allocated once `buf` has room for the tag. On x86-64
 ChaCha20 runs eight blocks at a time in AVX2 registers (std.core's
 `u32x8`) where the CPU has them (CPUID, asked once), else four in SSE2
-registers (`u32x4`), and the AEAD runs Poly1305 in the gaps of
-ChaCha20's rounds; Poly1305 works in 64-bit limbs on every target.
-`useAvx2(false)` keeps ChaCha20 to the SSE2 code (for tests and
-benchmarks; `useAvx2(true)` turns the AVX2 code back on where the CPU
-has it, and either returns whether it is on).
+registers (`u32x4`), rotating by 8 and 16 bits with SSSE3's `pshufb`
+where the CPU has it; on arm64 it runs four blocks at a time in NEON
+registers. The AEAD runs Poly1305 in the gaps of ChaCha20's rounds;
+Poly1305 works in 64-bit limbs on every target.
+`useAvx2(false)` keeps ChaCha20 to the four-block code and
+`useSsse3(false)` that code to SSE2's shifts (for tests and benchmarks;
+`true` turns them back on where the CPU has them, and each returns
+whether its code is on).
 `nonceSize()` and `tagSize()` say 12 (24) and 16.
 
 A nonce must never repeat under one key. 12-byte nonces suit a counter
