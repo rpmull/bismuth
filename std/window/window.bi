@@ -190,8 +190,8 @@ impl Window {
     // games that bind keys get no input method in their way). It enables
     // the input method too: zwp_text_input_v3 on Wayland (while the window
     // has focus), the window's IME context on Windows, NSTextInputClient on
-    // macOS. X11 has no input method here: Text comes from the keyboard
-    // mapping (no dead keys, no composition).
+    // macOS, an IBus input context on X11 (ibus_linux.bi; Text from the
+    // keyboard mapping and compose sequences when no input method runs).
     fn textInput(view self, bool on) unsafe {
         if self.p[0].textInput == on { return; }
         self.p[0].textInput = on;

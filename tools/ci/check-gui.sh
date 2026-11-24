@@ -20,7 +20,9 @@
 # information) on Direct3D 11, with the version information and icon read
 # back through Windows. Linux: the text, cursor and clipboard tests
 # (tests/gui/text_x11.bi, cursor_x11.bi, clipboard_x11.bi) under Xvfb, the
-# AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session; examples/window
+# AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
+# the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
+# when ibus is installed); examples/window
 # on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
@@ -339,6 +341,29 @@ case "$(uname -s)" in
     else
       bad "tests/gui/text_x11.bi under Xvfb"
       diff tests/gui/text_x11.out "$out/text.out"
+    fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libXtst.so.6'; then
+      echo "skip  tests/gui/im_x11.bi: needs xvfb-run and libXtst"
+    elif ! "$bic" build --no-lint -o "$out/im" tests/gui/im_x11.bi; then
+      bad "tests/gui/im_x11.bi does not build"
+    else
+      # dead keys and compose sequences with no input method, then through
+      # an ibus-daemon (tools/ci/with-ibus.sh) when ibus is installed
+      imlines='^(  Event|dead |Multi_key|ibus)'
+      if BISMUTH_IM=none BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/im" 2>&1 | grep -E "$imlines" >"$out/im.out" && cmp -s "$out/im.out" tests/gui/im_x11.out; then
+        ok "tests/gui/im_x11.bi: compose sequences under Xvfb"
+      else
+        bad "tests/gui/im_x11.bi: compose sequences under Xvfb"
+        diff tests/gui/im_x11.out "$out/im.out"
+      fi
+      if ! command -v ibus-daemon >/dev/null || ! command -v dbus-run-session >/dev/null; then
+        echo "skip  tests/gui/im_x11.bi through IBus: needs ibus-daemon and dbus-run-session"
+      elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" dbus-run-session -- tools/ci/with-ibus.sh "$out/im" 2>/dev/null | grep -E "$imlines" >"$out/im-ibus.out" && cmp -s "$out/im-ibus.out" tests/gui/im_x11_ibus.out; then
+        ok "tests/gui/im_x11.bi: an input method through IBus under Xvfb"
+      else
+        bad "tests/gui/im_x11.bi through IBus"
+        diff tests/gui/im_x11_ibus.out "$out/im-ibus.out"
+      fi
     fi
     if ! command -v xvfb-run >/dev/null; then
       echo "skip  tests/gui/cursor_x11.bi: needs xvfb-run"
