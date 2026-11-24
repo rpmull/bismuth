@@ -99,6 +99,11 @@ for e in w {
     }
 }
 w.scale(); w.isFocused();                          // the content scale (DPI / 96), keyboard focus
+w.minimize(); w.maximize(); w.restore(); w.state(); // Normal, Minimized, Maximized, Fullscreen; Event.State
+w.setFullscreen(window.Fullscreen.Borderless);     // Off, Borderless, Exclusive(mode): bool
+let ms = w.monitors(); let m = w.monitor();        // name, rectangle, work area, scale, primary, mode, modes
+w.position(); w.setPosition(x, y); w.center(); w.setSize(width, height);
+window.open({ title: "game", width: 1280, height: 720, center: true, fullscreen: .Borderless })?;
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
 w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
@@ -157,6 +162,69 @@ window is per-monitor DPI aware); `WM_DPICHANGED` takes the suggested
 rectangle and reports the new scale. Cocoa: `backingScaleFactor`, again on
 `windowDidChangeBackingProperties:`. `tests/gui/scale_x11.bi` (under Xvfb)
 and `tests/gui/scale_wayland.bi` (under `weston --scale=2`) check it.
+
+**Window state, fullscreen and monitors.** `w.state()` and
+`Event.State(WindowState)` say whether the window is `Normal`,
+`Minimized` (a game stops drawing), `Maximized` or `Fullscreen`;
+`minimize()`, `maximize()` and `restore()` ask for them (restore undoes a
+minimize, else a maximize). `setFullscreen(Borderless)` covers the
+monitor the window is on at its mode, `Exclusive(mode)` switches that
+monitor to one of its `modes` first, and `Off` puts back the position,
+size and maximized state the window had; it returns false when the
+monitor has no such mode or the window manager can't. `monitors()` (the
+primary first) and `monitor()` (the one with most of the window) give a
+`Monitor`: name, rectangle and work area in desktop coordinates (pixels on
+X11 and Win32, points on macOS, the compositor's logical space on
+Wayland), scale, `primary`, the current `VideoMode` (pixels and hertz) and
+all its modes, largest first. `position()`, `setPosition(x, y)`,
+`center()` (in the monitor's work area) and `setSize(w, h)` place the
+drawable area; `Options` takes `x`, `y`, `center` and `fullscreen` too.
+
+- X11: with an EWMH window manager (`_NET_SUPPORTING_WM_CHECK`), the
+  window sends it `_NET_WM_STATE` client messages (maximized, fullscreen)
+  and `WM_CHANGE_STATE` (minimize), maps itself to restore, and reads its
+  state from `_NET_WM_STATE` and `WM_STATE` as they change; positions use
+  static gravity, so they are the drawable area's. With none (a bare
+  server, Xvfb) the window does each itself: unmaps, covers the work area
+  or the monitor, and goes back. Monitors are RandR's connected outputs
+  (`libxcb-randr`, RandR 1.3: `GetScreenResourcesCurrent`, the primary
+  output, refresh from the dot clock and totals), the work area
+  `_NET_WORKAREA`'s part; without RandR, the screen. Exclusive
+  fullscreen sets the output's CRTC to the mode (`RRSetCrtcConfig`) and
+  back when the window leaves fullscreen or closes.
+- Wayland: `xdg_toplevel` `set_maximized`, `set_minimized` and
+  `set_fullscreen` on the output the window is on (libdecor's
+  `libdecor_frame_*` when it decorates the window), the state from each
+  configure (`maximized`, `fullscreen`, and `suspended`, xdg-shell 6, as
+  minimized), the windowed size back from before when a configure leaves
+  it to the client. **What a compositor refuses:** a client can't place
+  its window or learn where it is (`position()` is null, `setPosition`
+  and `center` return false and `Options.x`, `y` and `center` do
+  nothing), can't un-minimize itself (`restore` only un-maximizes), is
+  not told it is minimized unless the compositor sends `suspended`, and
+  can't switch an output's mode (`Exclusive` is borderless). Monitors are
+  the `wl_output`s with their geometry, modes (most compositors announce
+  only the current one), scale and name.
+- Win32: `ShowWindow` and `WM_SIZE` (a minimized window sends no
+  `Resize`); fullscreen keeps the style and `WINDOWPLACEMENT`, sets
+  `WS_POPUP` and covers `MonitorFromWindow`'s monitor, then puts both
+  back (maximizing again after, so the frame fits). Exclusive fullscreen
+  is `ChangeDisplaySettingsExW` with `CDS_FULLSCREEN`; the window
+  minimizes when it loses the focus and the desktop's mode comes back
+  while it is minimized. Monitors are `EnumDisplayMonitors` with
+  `GetMonitorInfoW`, names from `EnumDisplayDevicesW`, modes from
+  `EnumDisplaySettingsW` (32 bits a pixel), scale from `GetDpiForMonitor`.
+- Cocoa: `miniaturize:`, `zoom:`, `deminiaturize:`, `toggleFullScreen:`
+  (the window gets its own space), the delegate reporting each change;
+  exclusive fullscreen first `CGDisplaySetDisplayMode`, undone with
+  `CGRestorePermanentDisplayConfiguration`. Monitors are `NSScreen`s
+  (frame, `visibleFrame`, `backingScaleFactor`, `localizedName`) with
+  CoreGraphics' modes. Type-checked, not run on a Mac.
+
+`tests/gui/display_x11.bi` (Xvfb, no window manager), `wm_x11.bi` (Xvfb
+with a small EWMH window manager in the test), `display_wayland.bi`
+(headless weston, with and without libdecor) and `display_windows.bi`
+check it.
 
 **Cursor shapes** come from the system: on X11 the desktop's cursor theme
 through `libxcb-cursor` when it is installed, else the server's core

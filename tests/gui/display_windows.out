@@ -1,0 +1,35 @@
+monitors: true, primary first true, the window's has a name true, its mode among its modes true, work area inside true
+opened at 50,40, 400x300, Normal
+  Resize to 500x350
+moved and resized: at 100,80 in the work area, to 500x350
+maximize
+  Event.State(Maximized)
+  Resize to the work area less the frame
+restore
+  Event.State(Normal)
+  Resize to 500x350
+  at 100,80 in the work area, to 500x350
+fullscreen (borderless): true
+  Event.State(Fullscreen)
+  Resize to the monitor
+  at the monitor's corner, to the monitor
+windowed: true
+  Event.State(Normal)
+  Resize to 500x350
+  at 100,80 in the work area, to 500x350
+maximize, then fullscreen and back
+  Event.State(Maximized)
+  Resize to the work area less the frame
+  Event.State(Fullscreen)
+  Resize to the monitor
+  Event.State(Maximized)
+  Resize to the work area less the frame
+  Maximized, the same size as before: true
+  Event.State(Normal)
+  Resize to 500x350
+minimize
+  Event.State(Minimized)
+restore
+  Event.State(Normal)
+  at 100,80 in the work area, to 500x350
+exclusive at a mode the monitor lacks: false, still Normal

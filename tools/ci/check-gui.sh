@@ -11,23 +11,24 @@
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
 # sampling, sorted passes, parallel translation and GPU timing; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
-# (tests/gui/events_windows.bi against its .out), the text, cursor, scale
-# and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
-# scale_windows.bi, clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
+# (tests/gui/events_windows.bi against its .out), the text, cursor, scale,
+# display and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
+# scale_windows.bi, display_windows.bi, clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
 # driving access_windows.bi, in the desktop session) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
 # information) on Direct3D 11, with the version information and icon read
-# back through Windows. Linux: the text, cursor, scale and clipboard tests
-# (tests/gui/text_x11.bi, cursor_x11.bi, scale_x11.bi, clipboard_x11.bi)
-# under Xvfb, the
+# back through Windows. Linux: the text, cursor, scale, display, window
+# manager and clipboard tests (tests/gui/text_x11.bi, cursor_x11.bi,
+# scale_x11.bi, display_x11.bi, wm_x11.bi, clipboard_x11.bi) under Xvfb, the
 # AT-SPI test (tests/gui/access_linux.bi) under Xvfb and dbus-run-session,
 # the compose and IBus test (tests/gui/im_x11.bi, with tools/ci/with-ibus.sh
 # when ibus is installed); examples/window
 # on Vulkan under Xvfb (X11)
 # when xvfb-run and a Vulkan driver (lavapipe will do) are there, and under
 # a headless weston (Wayland) when weston is there, with and without
-# libdecor, as is tests/gui/scale_wayland.bi under weston --scale=2; the
+# libdecor, as are tests/gui/display_wayland.bi and scale_wayland.bi (under
+# weston --scale=2); the
 # Wayland window event test (tests/gui/events_wayland.bi) in
 # weston's X11 backend nested in Xvfb, which gives it a seat that XTest
 # drives. What a host lacks is skipped (the mesh runners may have no
@@ -237,6 +238,17 @@ case "$(uname -s)" in
     else
       bad "tests/gui/scale_windows.bi does not build"
     fi
+    if "$bic" build --no-lint -o "$out/display.exe" tests/gui/display_windows.bi; then
+      got=$("$out/display.exe" 2>&1 | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/display_windows.out)" ]; then
+        ok "tests/gui/display_windows.bi"
+      else
+        bad "tests/gui/display_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/display_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/display_windows.bi does not build"
+    fi
     if "$bic" build --no-lint -o "$out/clipboard.exe" tests/gui/clipboard_windows.bi; then
       got=$("$out/clipboard.exe" | tr -d '\r')
       if [ "$got" = "$(tr -d '\r' < tests/gui/clipboard_windows.out)" ]; then
@@ -399,6 +411,26 @@ case "$(uname -s)" in
       diff tests/gui/scale_x11.out "$out/scale.out"
     fi
     if ! command -v xvfb-run >/dev/null; then
+      echo "skip  tests/gui/display_x11.bi: needs xvfb-run"
+    elif ! "$bic" build --no-lint -o "$out/display" tests/gui/display_x11.bi; then
+      bad "tests/gui/display_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/display" >"$out/display.out" 2>&1 && cmp -s "$out/display.out" tests/gui/display_x11.out; then
+      ok "tests/gui/display_x11.bi under Xvfb"
+    else
+      bad "tests/gui/display_x11.bi under Xvfb"
+      diff tests/gui/display_x11.out "$out/display.out"
+    fi
+    if ! command -v xvfb-run >/dev/null || ! ldconfig -p 2>/dev/null | grep -q 'libX11.so.6'; then
+      echo "skip  tests/gui/wm_x11.bi: needs xvfb-run and libX11"
+    elif ! "$bic" build --no-lint -o "$out/wm" tests/gui/wm_x11.bi; then
+      bad "tests/gui/wm_x11.bi does not build"
+    elif BISMUTH_WINDOW=x11 xvfb-run -a -s "-screen 0 1024x768x24" "$out/wm" >"$out/wm.out" 2>&1 && cmp -s "$out/wm.out" tests/gui/wm_x11.out; then
+      ok "tests/gui/wm_x11.bi under Xvfb"
+    else
+      bad "tests/gui/wm_x11.bi under Xvfb"
+      diff tests/gui/wm_x11.out "$out/wm.out"
+    fi
+    if ! command -v xvfb-run >/dev/null; then
       echo "skip  tests/gui/clipboard_x11.bi: needs xvfb-run"
     elif ! "$bic" build --no-lint -o "$out/clipboard" tests/gui/clipboard_x11.bi; then
       bad "tests/gui/clipboard_x11.bi does not build"
@@ -442,6 +474,19 @@ case "$(uname -s)" in
           else
             bad "$sc.bi (weston --scale=2, libdecor $decor)"
             diff "$sc.out" "$out/scale-wl.out"
+          fi
+        done
+      fi
+      dp=tests/gui/display_wayland
+      if ! "$bic" build --no-lint -o "$out/display-wl" "$dp.bi"; then
+        bad "$dp.bi does not build"
+      else
+        for decor in 1 0; do
+          if BISMUTH_LIBDECOR=$decor $weston --backend=headless -- "$out/display-wl" >"$out/display-wl.out" 2>/dev/null && cmp -s "$out/display-wl.out" "$dp.out"; then
+            ok "$dp.bi (libdecor $decor)"
+          else
+            bad "$dp.bi (libdecor $decor)"
+            diff "$dp.out" "$out/display-wl.out"
           fi
         done
       fi

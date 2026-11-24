@@ -22,7 +22,10 @@
 // the drawable area. Keys are physical positions (Key.A is the key left of
 // S on any layout), as games want them, with the scancode beside them (the
 // evdev code, the same on every OS). w.scale() is the content scale (DPI /
-// 96), a Scale event when it changes. Typed text is separate: after
+// 96), a Scale event when it changes; w.state(), minimize(), maximize(),
+// restore() and setFullscreen() (display_*.bi) the window's state, a State
+// event when it changes; w.monitors() the displays and their video modes.
+// Typed text is separate: after
 // w.textInput(true), Text events carry what the keyboard layout and input
 // method produce, and Preedit events the text an input method (IME) is
 // still composing, to show at the caret, whose place
