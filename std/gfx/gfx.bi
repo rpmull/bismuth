@@ -249,6 +249,20 @@ struct SamplerDesc {
     Compare   compare = Compare.Never;   // Never: an ordinary sampler; else a comparison sampler (SamplerCmp in shaders)
 }
 
+// ColorTarget is how a pipeline writes one of several color targets
+// (PipelineDesc.colorTargets): the target's format, and its blending and
+// write mask as PipelineDesc's blend, blendState and writeMask say for one.
+struct ColorTarget {
+    PixelFormat format;
+    Blend       blend = Blend.None;
+    BlendState? blendState = null;
+    u8          writeMask = WRITE_ALL;
+}
+
+// MAX_COLOR_TARGETS is how many color targets a pass and a pipeline have
+// at most.
+const MAX_COLOR_TARGETS = 8;
+
 struct PipelineDesc {
     ShaderCode  vertex;
     ShaderCode  fragment;
@@ -263,6 +277,7 @@ struct PipelineDesc {
     Compare     depthCompare = Compare.Always;   // Always and no depthWrite: no depth test
     bool        depthWrite = false;
     PixelFormat colorFormat = PixelFormat.Default;   // None: no color target (a depth-only pass's pipelines)
+    List<ColorTarget> colorTargets = List<ColorTarget>();   // several color targets (MRT), in the fragment stage's result order; overrides colorFormat, blend, blendState and writeMask
     PixelFormat depthFormat = PixelFormat.Default;
     int         samples = 0;                     // 0: the window's (Options.samples); a pass's samples must match
     f32         depthBias = 0.0;                 // added to each fragment's depth, in the depth format's smallest steps
@@ -302,6 +317,8 @@ struct PassDesc {
     LoadAction action = LoadAction.Clear;
     LoadAction? depthAction = null;   // what the pass does with depth first; null: action
     Image      color = Image {};
+    List<Image> colors = List<Image>();   // several color targets (MRT), in place of color: the fragment stage's results in order
+    List<Color> clears = List<Color>();   // per color target, for a Clear action; missing ones are clear
     Image      depth = Image {};      // a depth render target; the window's own with Options.depth when color is not set either
     f32        clearDepth = 1.0;
     Image      resolve = Image {};    // a single-sample render target of color's size and format
@@ -702,8 +719,11 @@ struct PassRec {
     int      encCount;
     int      width;       // the target's size
     int      height;
-    PixelFormat colorFormat;
+    PixelFormat colorFormat;   // the first color target's, or None
     PixelFormat depthFormat;
+    int      ncolors;          // color targets: 0 to MAX_COLOR_TARGETS (the window is one)
+    [8]Image colors;           // the color target images (the window's: none)
+    [8]PixelFormat colorFormats;
     int      samples;
     int      sorted;      // with desc.sort: the first of the sorted streams in DevState.sortEncs, which replace the encoders
     int      sortedCount;
@@ -1025,6 +1045,12 @@ impl Device {
         var desc = d;
         desc.vertex = vo[0].code;
         desc.fragment = fo[0].code;
+        if desc.colorTargets.len() > MAX_COLOR_TARGETS { return GfxError.Invalid("a pipeline has at most {MAX_COLOR_TARGETS} color targets, not {desc.colorTargets.len()}"); }
+        for k in 0..desc.colorTargets.len() {
+            let f = desc.colorTargets[k].format;
+            if f == PixelFormat.None || f == PixelFormat.Default || isDepth(f) || formatSize(f) == 0 { return GfxError.Invalid("color target {k}: {f} is not a color format"); }
+        }
+        if desc.colorTargets.len() > 0 { desc.colorFormat = desc.colorTargets[0].format; }
         if desc.colorFormat == PixelFormat.Default { desc.colorFormat = s[0].swapFormat; }
         if desc.depthFormat == PixelFormat.Default { desc.depthFormat = s[0].depth ? PixelFormat.Depth32F : PixelFormat.None; }
         if desc.colorFormat != PixelFormat.None && (isDepth(desc.colorFormat) || formatSize(desc.colorFormat) == 0) {
@@ -1235,26 +1261,45 @@ impl Device {
 
     // ------------------------------------------------------------ passes
 
-    // beginPass starts a pass: into the window, or into d.color. For the
-    // window it returns false when there is nothing to draw into this
-    // frame (a minimized window): skip to commit().
+    // beginPass starts a pass: into the window, or into d.color (or
+    // d.colors), or into d.depth alone. For the window it returns false
+    // when there is nothing to draw into this frame (a minimized window):
+    // skip to commit().
     fn beginPass(view self, PassDesc d = PassDesc {}) : bool unsafe {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginPass while a pass is open"); }
+        var [8]Image colors;
+        var [8]PixelFormat formats;
+        formats[0] = s[0].swapFormat;
         var rec = PassRec {
             desc: d, compute: false, firstEnc: s[0].usedEncs, encCount: 0, width: s[0].width, height: s[0].height,
             colorFormat: s[0].swapFormat, depthFormat: s[0].depth ? PixelFormat.Depth32F : PixelFormat.None,
-            samples: s[0].samples, sorted: 0, sortedCount: 0,
+            ncolors: 1, colors: colors, colorFormats: formats, samples: s[0].samples, sorted: 0, sortedCount: 0,
         };
-        if d.color.id != 0 {
-            let c = s[0].images.get(d.color.id);
-            if mem.isNull(c) { panic("gfx: beginPass into a destroyed image"); }
-            if !c[0].renderTarget || isDepth(c[0].format) { panic("gfx: a pass's color image must be a color render target"); }
-            rec.width = c[0].width;
-            rec.height = c[0].height;
-            rec.colorFormat = c[0].format;
+        if d.colors.len() > 0 && d.color.id != 0 { panic("gfx: a pass sets PassDesc.color or colors, not both"); }
+        if d.colors.len() > MAX_COLOR_TARGETS { panic("gfx: a pass has at most {MAX_COLOR_TARGETS} color targets, not {d.colors.len()}"); }
+        let ntargets = d.colors.len() > 0 ? d.colors.len() : d.color.id != 0 ? 1 : 0;
+        if ntargets > 0 {
+            for k in 0..ntargets {
+                let img = d.colors.len() > 0 ? d.colors[k] : d.color;
+                let c = s[0].images.get(img.id);
+                if mem.isNull(c) { panic("gfx: beginPass into a destroyed image"); }
+                if !c[0].renderTarget || isDepth(c[0].format) { panic("gfx: a pass's color image must be a color render target"); }
+                if k == 0 {
+                    rec.width = c[0].width;
+                    rec.height = c[0].height;
+                    rec.samples = c[0].samples;
+                } else {
+                    if c[0].width != rec.width || c[0].height != rec.height { panic("gfx: color target {k} is {c[0].width}x{c[0].height}, target 0 {rec.width}x{rec.height}"); }
+                    if c[0].samples != rec.samples { panic("gfx: color target {k} has {c[0].samples} samples, target 0 {rec.samples}"); }
+                }
+                rec.colors[k] = img;
+                rec.colorFormats[k] = c[0].format;
+            }
+            rec.ncolors = ntargets;
+            rec.colorFormat = rec.colorFormats[0];
             rec.depthFormat = PixelFormat.None;
-            rec.samples = c[0].samples;
+            if ntargets > 1 && d.resolve.id != 0 { panic("gfx: a pass with several color targets resolves none (PassDesc.resolve is for one)"); }
         } else if d.depth.id != 0 {
             // depth-only: the depth image is the whole target
             let z = s[0].images.get(d.depth.id);
@@ -1263,6 +1308,7 @@ impl Device {
             rec.height = z[0].height;
             rec.colorFormat = PixelFormat.None;
             rec.depthFormat = PixelFormat.None;
+            rec.ncolors = 0;
             rec.samples = z[0].samples;
             if d.resolve.id != 0 { panic("gfx: a depth-only pass resolves nothing; PassDesc.resolve needs a color target"); }
         } else {
@@ -1298,9 +1344,12 @@ impl Device {
     fn beginCompute(view self) unsafe {
         let s = self.p;
         if s[0].inPass { panic("gfx: beginCompute while a pass is open"); }
+        var [8]Image colors;
+        var [8]PixelFormat formats;
         var rec = PassRec {
             desc: PassDesc {}, compute: true, firstEnc: s[0].usedEncs, encCount: 0, width: 0, height: 0,
-            colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, samples: 1, sorted: 0, sortedCount: 0,
+            colorFormat: PixelFormat.None, depthFormat: PixelFormat.None, ncolors: 0, colors: colors, colorFormats: formats,
+            samples: 1, sorted: 0, sortedCount: 0,
         };
         if !sysBegin(s, ref rec) { panic("gfx: beginCompute failed"); }
         ref s[0].passes.push(rec);
@@ -1383,10 +1432,32 @@ impl Device {
 fn depthLoad(view PassDesc d) : LoadAction { d.depthAction ?? d.action }
 
 // depthOnly reports whether a pass draws into a depth image alone.
-fn depthOnly(view PassDesc d) : bool { d.color.id == 0 && d.depth.id != 0 }
+fn depthOnly(view PassDesc d) : bool { d.color.id == 0 && d.colors.len() == 0 && d.depth.id != 0 }
 
 // hasDepthBias reports whether a pipeline biases its depth.
 fn hasDepthBias(view PipelineDesc d) : bool { d.depthBias != 0.0 || d.depthBiasSlope != 0.0 }
+
+// passClear is the clear color of a pass's color target k.
+fn passClear(view PassDesc d, int k) : Color { k < d.clears.len() ? d.clears[k] : d.clear }
+
+// pipelineFits returns why a render pipeline cannot draw in a pass, or "".
+fn pipelineFits(*PipelineObj po, *PassRec rec) : str unsafe {
+    var same = po[0].ntargets == rec[0].ncolors && po[0].desc.depthFormat == rec[0].depthFormat;
+    if same {
+        for k in 0..rec[0].ncolors {
+            if po[0].targets[k].format != rec[0].colorFormats[k] { same = false; }
+        }
+    }
+    if !same {
+        var pf = StrBuf.new();
+        for k in 0..po[0].ntargets { ref pf.write("{po[0].targets[k].format} "); }
+        var rf = StrBuf.new();
+        for k in 0..rec[0].ncolors { ref rf.write("{rec[0].colorFormats[k]} "); }
+        return "the pipeline draws {pf.str()}/{po[0].desc.depthFormat}; the pass has {rf.str()}/{rec[0].depthFormat}";
+    }
+    if po[0].desc.samples != rec[0].samples { return "the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}"; }
+    ""
+}
 
 // passEncoder returns encoder i of the frame (for the backends).
 fn passEncoder(*DevState s, int i) : *EncState unsafe { s[0].encs[i] }
@@ -1421,7 +1492,13 @@ fn newPipelineObj(PipelineDesc desc, Shader vs, Shader fs, bool compute) : Pipel
     var [16]StorageUse noStorage;
     var [8]TargetState targets;
     var ntargets = 0;
-    if !compute && desc.colorFormat != PixelFormat.None {
+    if !compute && desc.colorTargets.len() > 0 {
+        for t in desc.colorTargets {
+            let st = t.blendState ?? t.blend.state();
+            targets[ntargets] = TargetState { format: t.format, blend: !st.replaces(), state: st, writeMask: t.writeMask & WRITE_ALL };
+            ntargets += 1;
+        }
+    } else if !compute && desc.colorFormat != PixelFormat.None {
         let st = desc.blendState ?? desc.blend.state();
         targets[0] = TargetState { format: desc.colorFormat, blend: !st.replaces(), state: st, writeMask: desc.writeMask & WRITE_ALL };
         ntargets = 1;

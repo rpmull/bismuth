@@ -1724,7 +1724,7 @@ fn d12DropBindings(*DevState s, *BindingsObj o) unsafe {
 fn d12Begin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d12State(s);
     d12Frame(d);
-    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 || d[0].acquired { return true; }
+    if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || d[0].acquired { return true; }
     if s[0].resized {
         s[0].resized = false;
         d12Idle(d);
@@ -1762,22 +1762,28 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
     // storage buffers the pass's bindings name, in a state draws read
     d12ReadStates(s, d, rec);
 
-    var u64 rtv = 0;
+    var [8]u64 rtvs;      // the color targets' views
+    var nrtv = 0;
     var u64 dsv = 0;
+    var [8]*u8 targets;
     var target = mem.null<u8>();
     var targetRests = false;
     var resolveFrom = mem.null<u8>();
     var resolveTo = mem.null<u8>();
     var u32 resolveFormat = 0;
     var u32 resolveRest = ST_SHADER_READ;
-    if desc.color.id != 0 {
-        let co = s[0].images.get(desc.color.id);
-        let x = mem.cast<D12Img>(co[0].be);
-        target = x[0].res;
-        rtv = d12SlotCpu(mem.addr(d[0].rtvs), x[0].rtv);
-        targetRests = x[0].samples == 1;
-        if targetRests { d12Barrier(d, target, ST_SHADER_READ, ST_RENDER_TARGET); }
+    if rec[0].colors[0].id != 0 {
+        nrtv = rec[0].ncolors;
+        for k in 0..nrtv {
+            let x = mem.cast<D12Img>(s[0].images.get(rec[0].colors[k].id)[0].be);
+            targets[k] = x[0].res;
+            rtvs[k] = d12SlotCpu(mem.addr(d[0].rtvs), x[0].rtv);
+            targetRests = x[0].samples == 1;
+            if targetRests { d12Barrier(d, x[0].res, ST_SHADER_READ, ST_RENDER_TARGET); }
+        }
+        target = targets[0];
         if desc.resolve.id != 0 {
+            let x = mem.cast<D12Img>(s[0].images.get(rec[0].colors[0].id)[0].be);
             resolveFrom = target;
             resolveTo = mem.cast<D12Img>(s[0].images.get(desc.resolve.id)[0].be)[0].res;
             resolveFormat = x[0].format;
@@ -1787,9 +1793,10 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
     } else {
         let b = int(d[0].backIndex);
         let back = d[0].backBuffers[b];
+        nrtv = 1;
         if s[0].samples > 1 {
             target = d[0].msaaRes;
-            rtv = d12SlotCpu(mem.addr(d[0].rtvs), d[0].msaaRtv);
+            rtvs[0] = d12SlotCpu(mem.addr(d[0].rtvs), d[0].msaaRtv);
             resolveFrom = target;
             resolveTo = back;
             resolveFormat = 87;
@@ -1797,7 +1804,7 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
             if !d[0].swapUsed { d12Barrier(d, back, ST_PRESENT, ST_RESOLVE_DEST); }
         } else {
             target = back;
-            rtv = d12SlotCpu(mem.addr(d[0].rtvs), d[0].backRtv[b]);
+            rtvs[0] = d12SlotCpu(mem.addr(d[0].rtvs), d[0].backRtv[b]);
             if !d[0].swapUsed { d12Barrier(d, target, ST_PRESENT, ST_RENDER_TARGET); }
         }
         d[0].swapUsed = true;
@@ -1812,11 +1819,14 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
             d12Barrier(d, zres, ST_SHADER_READ, ST_DEPTH_WRITE);
         }
     }
-    d12SetTargets(d[0].list, rtv, dsv);
-    if desc.action == LoadAction.Clear && rtv != 0 {
-        var c = desc.clear;
+    let rtvp = mem.cast<u64>(mem.addr(rtvs));
+    d12SetTargets(d[0].list, rtvp, nrtv, dsv);
+    if desc.action == LoadAction.Clear {
         let ListClearRtv cl = com(d[0].list, 48);
-        cl(d[0].list, rtv, mem.addr(c), 0, mem.null<u8>());
+        for k in 0..nrtv {
+            var c = passClear(desc, k);
+            cl(d[0].list, rtvs[k], mem.addr(c), 0, mem.null<u8>());
+        }
     }
     if depthLoad(desc) == LoadAction.Clear && dsv != 0 {
         let ListClearDsv cz = com(d[0].list, 47);
@@ -1824,7 +1834,7 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
     }
     let n = passStreams(rec);
     if s[0].parallel && n >= 2 && passDraws(s, rec) >= D12_PARALLEL_DRAWS {
-        d12TranslateParallel(s, d, rec, rtv, dsv);
+        d12TranslateParallel(s, d, rec, rtvp, nrtv, dsv);
     } else {
         var at = d[0].ringUsed;
         var dispatched = false;
@@ -1843,7 +1853,9 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
         d12Barrier(d, resolveTo, ST_RESOLVE_DEST, resolveRest);
         d12Barrier(d, resolveFrom, ST_RESOLVE_SOURCE, ST_RENDER_TARGET);
     }
-    if targetRests { d12Barrier(d, target, ST_RENDER_TARGET, ST_SHADER_READ); }
+    if targetRests {
+        for k in 0..nrtv { d12Barrier(d, targets[k], ST_RENDER_TARGET, ST_SHADER_READ); }
+    }
     if !mem.isNull(zres) { d12Barrier(d, zres, ST_DEPTH_WRITE, ST_SHADER_READ); }
 }
 
@@ -1881,7 +1893,7 @@ fn d12ReadState(*DevState s, *D12 d, Buffer buf) unsafe {
 // d12TranslateParallel records each of the pass's streams into a command
 // list of its own on the parallel for pool, the frame's list being split
 // around them; d12Submit executes them all in order.
-fn d12TranslateParallel(*DevState s, *D12 d, *PassRec rec, u64 rtv, u64 dsv) unsafe {
+fn d12TranslateParallel(*DevState s, *D12 d, *PassRec rec, *u64 rtvs, int nrtv, u64 dsv) unsafe {
     let n = passStreams(rec);
     // what was recorded so far goes ahead of the streams' lists
     d12Split(d);
@@ -1897,7 +1909,7 @@ fn d12TranslateParallel(*DevState s, *D12 d, *PassRec rec, u64 rtv, u64 dsv) uns
     }
     d[0].ringUsed = at;
     parallel(chunk: 1) for k in 0..n {
-        d12RecordList(s, d, rec, k, lists[k], bases[k], rtv, dsv);
+        d12RecordList(s, d, rec, k, lists[k], bases[k], rtvs, nrtv, dsv);
     }
     for k in 0..n { ref d[0].pending.push(lists[k]); }
     d[0].list = d12Segment(d);
@@ -1905,16 +1917,16 @@ fn d12TranslateParallel(*DevState s, *D12 d, *PassRec rec, u64 rtv, u64 dsv) uns
     mem.free(bases);
 }
 
-// d12SetTargets sets a pass's render target and depth view (0: none).
-fn d12SetTargets(*u8 list, u64 rtv, u64 dsv) unsafe {
-    var rt = rtv;
+// d12SetTargets sets a pass's render target views (nrtv of them, from
+// rtvs) and depth view (0: none).
+fn d12SetTargets(*u8 list, *u64 rtvs, int nrtv, u64 dsv) unsafe {
     var ds = dsv;
     let ListSetTargets st = com(list, 46);
-    st(list, rtv != 0 ? 1 : 0, rtv != 0 ? mem.addr(rt) : mem.null<u64>(), 0, dsv != 0 ? mem.addr(ds) : mem.null<u64>());
+    st(list, u32.wrap(nrtv), nrtv > 0 ? rtvs : mem.null<u64>(), 0, dsv != 0 ? mem.addr(ds) : mem.null<u64>());
 }
 
-fn d12RecordList(*DevState s, *D12 d, *PassRec rec, int k, *u8 list, int ringAt, u64 rtv, u64 dsv) unsafe {
-    d12SetTargets(list, rtv, dsv);
+fn d12RecordList(*DevState s, *D12 d, *PassRec rec, int k, *u8 list, int ringAt, *u64 rtvs, int nrtv, u64 dsv) unsafe {
+    d12SetTargets(list, rtvs, nrtv, dsv);
     var dispatched = false;
     d12Replay(s, d, list, rec, passStream(s, rec, k), ringAt, ref dispatched);
     let ComCallHr close = com(list, 9);
@@ -2018,11 +2030,8 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                 if po[0].compute != compute {
                     panic(compute ? "gfx: a render pipeline in a compute pass" : "gfx: a compute pipeline in a render pass");
                 }
-                if !compute && (po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat) {
-                    panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
-                }
-                if !compute && po[0].desc.samples != rec[0].samples {
-                    panic("gfx: the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}");
+                if !compute && pipelineFits(po, rec) != "" {
+                    panic("gfx: {pipelineFits(po, rec)}");
                 }
                 p = mem.cast<D12Pipe>(po[0].be);
                 pipeId = id;

@@ -742,7 +742,7 @@ fn sysDropBindings(*DevState s, *BindingsObj o) {}
 fn sysBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let m = mtlState(s);
     mtlFrame(m);
-    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 || !mem.isNull(m[0].drawable) { return true; }
+    if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || !mem.isNull(m[0].drawable) { return true; }
     if s[0].resized { mtlSize(s, m); }
     let d = objc.call(m[0].layer, "nextDrawable");
     if mem.isNull(d) { return false; }
@@ -770,12 +770,11 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
     }
 
     let rp = objc.call(objc.cls("MTLRenderPassDescriptor"), "renderPassDescriptor");
-    let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), 0);
     var target = mem.null<u8>();
     var resolve = mem.null<u8>();
     var depth = mem.null<u8>();
-    if desc.color.id != 0 {
-        target = s[0].images.get(desc.color.id)[0].be;
+    if rec[0].colors[0].id != 0 {
+        target = s[0].images.get(rec[0].colors[0].id)[0].be;
         if desc.resolve.id != 0 { resolve = s[0].images.get(desc.resolve.id)[0].be; }
     } else if depthOnly(desc) {
         // no color attachment
@@ -788,16 +787,20 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
         depth = m[0].depthTex;
     }
     if desc.depth.id != 0 { depth = s[0].images.get(desc.depth.id)[0].be; }
-    if !mem.isNull(target) {
-        objc.msg1(ca, objc.sel("setTexture:"), target);
+    let ntargets = mem.isNull(target) ? 0 : rec[0].colors[0].id != 0 ? rec[0].ncolors : 1;
+    for k in 0..ntargets {
+        let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), u64(k));
+        let tex = k == 0 ? target : s[0].images.get(rec[0].colors[k].id)[0].be;
+        objc.msg1(ca, objc.sel("setTexture:"), tex);
         objc.msgU(ca, objc.sel("setLoadAction:"), mtlLoadAction(desc.action));
-        if mem.isNull(resolve) {
+        if k > 0 || mem.isNull(resolve) {
             objc.msgU(ca, objc.sel("setStoreAction:"), 1);              // Store
         } else {
             objc.msg1(ca, objc.sel("setResolveTexture:"), resolve);
             objc.msgU(ca, objc.sel("setStoreAction:"), 3);              // StoreAndMultisampleResolve
         }
-        let cc = MTLClearColor { r: f64(desc.clear.r), g: f64(desc.clear.g), b: f64(desc.clear.b), a: f64(desc.clear.a) };
+        let c = passClear(desc, k);
+        let cc = MTLClearColor { r: f64(c.r), g: f64(c.g), b: f64(c.b), a: f64(c.a) };
         objc.send<extern c fn(*u8, *u8, MTLClearColor)>()(ca, objc.sel("setClearColor:"), cc);
     }
     if !mem.isNull(depth) {
@@ -945,11 +948,8 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
                 if compute {
                     setPtr(enc, sl.setComputePipeline, p[0].state);
                 } else {
-                    if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
-                        panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
-                    }
-                    if po[0].desc.samples != rec[0].samples {
-                        panic("gfx: the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}");
+                    if pipelineFits(po, rec) != "" {
+                        panic("gfx: {pipelineFits(po, rec)}");
                     }
                     setPtr(enc, sl.setPipeline, p[0].state);
                     setPtr(enc, sl.setDepth, p[0].depth);

@@ -2,7 +2,8 @@
 // Claymore), on a headless device, for tests/rt_gpu.bi: blend factors,
 // operations, write masks, blend constants and alpha to coverage;
 // depth-only passes, separate depth load actions and depth bias;
-// screen-space derivatives; comparison samplers. Each
+// screen-space derivatives; comparison samplers; several color targets.
+// Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -34,6 +35,17 @@ fn shadowFs(gfx.ColorVaryings i, DepthTexture2D shadow, SamplerCmp smp, @uniform
     let uv = i.pos.xy / vec2(f32(size.x), f32(size.y)) + vec2(sp.p.x, 0.0);
     let v = shadow.sampleCompare(smp, uv, sp.p.y);
     vec4(v, shadow.load(ivec2(i32(i.pos.x), i32(i.pos.y))), v, 1.0)
+}
+
+struct Two {
+    vec4 a;
+    vec4 b;
+}
+
+// twoFs writes two color targets: the vertex color, and half green.
+@fragment
+fn twoFs(gfx.ColorVaryings i) : Two {
+    Two { a: i.color, b: vec4(0.0, 0.5, 0.0, 1.0) }
 }
 
 fn check(bool ok, str what) {
@@ -185,7 +197,7 @@ fn blendChecks(gfx.Device dev) {
 
 // drawQuads draws one pass of quads (each covering x0..x1 at depth z, in
 // color c) with pip, and reads rt back when it is set.
-fn drawQuads(gfx.Device dev, gfx.Pipeline pip, gfx.PassDesc pass, view List<gfx.ColorVertex> vs) {
+fn drawQuads(gfx.Device dev, gfx.Pipeline pip, view gfx.PassDesc pass, view List<gfx.ColorVertex> vs) {
     let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
     let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
     dev.beginPass(pass);
@@ -302,6 +314,26 @@ fn compareChecks(gfx.Device dev) {
     check(c > 0.49 && c < 0.51 && n == 1.0 && t.load(ivec2(0, 0)) == 0.25, "sampleCompare on the CPU ({c}, {n})");
 }
 
+fn mrtChecks(gfx.Device dev) {
+    let a = target(dev, 4, 4);
+    let b = target(dev, 4, 4);
+    let pip = dev.pipeline({
+        vertex: vsc(), fragment: core.shader(twoFs),
+        colorTargets: [gfx.ColorTarget { format: .Rgba8 }, gfx.ColorTarget { format: .Rgba8, blend: .Additive }],
+    }).expect("MRT pipeline");
+    var left = List<gfx.ColorVertex>();
+    ref quad(ref left, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 1.0, 1.0, 1.0));
+    drawQuads(dev, pip, { colors: [a, b], clears: [gfx.rgba(1.0, 0.0, 0.0, 1.0), gfx.rgba(0.0, 0.0, 0.5, 1.0)] }, left);
+    let pa = dev.readImage(a).expect("readImage");
+    let pb = dev.readImage(b).expect("readImage");
+    check(pixel(pa, 4, 0, 1) == [255, 255, 255, 255] && pixel(pa, 4, 3, 1) == [255, 0, 0, 255],
+        "MRT: target 0 gets the first result, and its own clear: {pixel(pa, 4, 0, 1)} {pixel(pa, 4, 3, 1)}");
+    check(near(pixel(pb, 4, 0, 1), [0, 128, 128, 255]) && near(pixel(pb, 4, 3, 1), [0, 0, 128, 255]),
+        "MRT: target 1 gets the second result, blended its own way, and its own clear: {pixel(pb, 4, 0, 1)} {pixel(pb, 4, 3, 1)}");
+    check(dev.pipeline({ vertex: vsc(), fragment: core.shader(twoFs), colorTargets: [gfx.ColorTarget { format: .Depth32F }] }).isErr(),
+        "a depth format is not a color target");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -315,5 +347,6 @@ fn main() {
     depthChecks(dev);
     derivativeChecks(dev);
     compareChecks(dev);
+    mrtChecks(dev);
     dev.close();
 }

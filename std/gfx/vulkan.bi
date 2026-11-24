@@ -1688,14 +1688,14 @@ fn vkImageBarrier(*Vk v, *u8 cb, u64 image, u32 aspect, i32 from, i32 to, u32 sr
 
 // VkBarriers gathers image barriers to record in one vkCmdPipelineBarrier.
 struct VkBarriers {
-    [4]VkImageMemoryBarrier b;
+    [12]VkImageMemoryBarrier b;     // 8 color targets, a resolve image and depth
     int n;
     u32 src;
     u32 dst;
 }
 
 fn vkBarriers() : VkBarriers unsafe {
-    var [4]VkImageMemoryBarrier none;
+    var [12]VkImageMemoryBarrier none;
     VkBarriers { b: none, n: 0, src: 0, dst: 0 }
 }
 
@@ -2617,7 +2617,7 @@ fn vkDynKey(*DevState s, *BindingsObj bo) : u64 unsafe {
 fn vkBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let v = vkState(s);
     vkFrame(v);
-    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 || v[0].acquired { return true; }
+    if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 || v[0].acquired { return true; }
     let dev = v[0].device;
     if s[0].resized || v[0].swapchain == 0 {
         match vkSwapchain(s, v) { Ok => {}, Err(e) => { return false; } }
@@ -2663,22 +2663,27 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     // image from LAYOUT_READ, where they rest; multisampled targets stay
     // in their attachment layouts. One barrier call for them all.
     var bars = vkBarriers();
-    var u64 colorView = 0;
-    var u64 colorImage = 0;
+    var [8]u64 colorViews;
+    var [8]u64 colorImages;
+    var ncolors = 0;
     var colorRests = false;
     var u64 resolveView = 0;
     var u64 resolveImage = 0;
-    if d.color.id != 0 {
-        let io = mem.cast<VkImgObj>(s[0].images.get(d.color.id)[0].be);
-        colorView = io[0].aview;
-        colorImage = io[0].image;
-        colorRests = io[0].samples == 1;
-        if colorRests {
-            ref bars.add(colorImage, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
-                STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
-        } else {
-            ref bars.add(colorImage, 1, LAYOUT_COLOR, LAYOUT_COLOR, ACCESS_COLOR_WRITE, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
-                STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
+    let images = rec[0].colors[0].id != 0;
+    if images {
+        ncolors = rec[0].ncolors;
+        for k in 0..ncolors {
+            let io = mem.cast<VkImgObj>(s[0].images.get(rec[0].colors[k].id)[0].be);
+            colorViews[k] = io[0].aview;
+            colorImages[k] = io[0].image;
+            colorRests = io[0].samples == 1;
+            if colorRests {
+                ref bars.add(io[0].image, 1, LAYOUT_READ, LAYOUT_COLOR, 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
+                    STAGE_SHADERS | STAGE_TRANSFER, STAGE_COLOR_OUTPUT);
+            } else {
+                ref bars.add(io[0].image, 1, LAYOUT_COLOR, LAYOUT_COLOR, ACCESS_COLOR_WRITE, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
+                    STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
+            }
         }
         if d.resolve.id != 0 {
             let ro = mem.cast<VkImgObj>(s[0].images.get(d.resolve.id)[0].be);
@@ -2693,17 +2698,18 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
         ref bars.add(v[0].images[idx], 1, v[0].swapUsed ? LAYOUT_COLOR : LAYOUT_UNDEFINED, LAYOUT_COLOR,
             v[0].swapUsed ? ACCESS_COLOR_WRITE : 0, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE, STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
         v[0].swapUsed = true;
+        ncolors = 1;
         if s[0].samples > 1 {
             // into the multisampled target, resolved into the window's image
-            colorView = v[0].msaa.iview;
-            colorImage = v[0].msaa.image;
-            ref bars.add(colorImage, 1, LAYOUT_COLOR, LAYOUT_COLOR, ACCESS_COLOR_WRITE, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
+            colorViews[0] = v[0].msaa.iview;
+            colorImages[0] = v[0].msaa.image;
+            ref bars.add(colorImages[0], 1, LAYOUT_COLOR, LAYOUT_COLOR, ACCESS_COLOR_WRITE, ACCESS_COLOR_READ | ACCESS_COLOR_WRITE,
                 STAGE_COLOR_OUTPUT, STAGE_COLOR_OUTPUT);
             resolveView = v[0].views[idx];
             resolveImage = v[0].images[idx];
         } else {
-            colorView = v[0].views[idx];
-            colorImage = v[0].images[idx];
+            colorViews[0] = v[0].views[idx];
+            colorImages[0] = v[0].images[idx];
         }
     }
     var u64 depthView = 0;
@@ -2714,7 +2720,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
         depthView = zo[0].aview;
         depthImage = zo[0].image;
         depthRests = zo[0].samples == 1;
-    } else if d.color.id == 0 && s[0].depth {
+    } else if !images && s[0].depth {
         depthView = v[0].depth.iview;
         depthImage = v[0].depth.image;
     }
@@ -2728,11 +2734,16 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     ref bars.record(v, cb);
 
     let i32 load = vkLoadOp(d.action);
-    var color = VkRenderingAttachmentInfo {
-        sType: 1000044001, next: mem.null<u8>(), iview: colorView, layout: LAYOUT_COLOR,
-        resolveMode: resolveView != 0 ? 2 : 0, resolveView: resolveView, resolveLayout: resolveView != 0 ? LAYOUT_COLOR : 0,   // AVERAGE
-        loadOp: load, storeOp: 0, clear: VkClearValue { v: [d.clear.r, d.clear.g, d.clear.b, d.clear.a] },
-    };
+    var [8]VkRenderingAttachmentInfo colors;
+    for k in 0..ncolors {
+        let c = passClear(d, k);
+        let rv = k == 0 ? resolveView : 0;
+        colors[k] = VkRenderingAttachmentInfo {
+            sType: 1000044001, next: mem.null<u8>(), iview: colorViews[k], layout: LAYOUT_COLOR,
+            resolveMode: rv != 0 ? 2 : 0, resolveView: rv, resolveLayout: rv != 0 ? LAYOUT_COLOR : 0,   // AVERAGE
+            loadOp: load, storeOp: 0, clear: VkClearValue { v: [c.r, c.g, c.b, c.a] },
+        };
+    }
     var depth = VkRenderingAttachmentInfo {
         sType: 1000044001, next: mem.null<u8>(), iview: depthView, layout: LAYOUT_DEPTH, resolveMode: 0, resolveView: 0, resolveLayout: 0,
         loadOp: vkLoadOp(depthLoad(d)), storeOp: 0, clear: VkClearValue { v: [d.clearDepth, 0.0, 0.0, 0.0] },
@@ -2743,7 +2754,7 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     var ri = VkRenderingInfo {
         sType: 1000044000, next: mem.null<u8>(), flags: parallel ? 1 : 0,       // CONTENTS_SECONDARY_COMMAND_BUFFERS
         area: VkRect2D { x: 0, y: 0, width: u32.wrap(w), height: u32.wrap(h) },
-        layerCount: 1, viewMask: 0, colorCount: colorView != 0 ? 1 : 0, colors: mem.addr(color),
+        layerCount: 1, viewMask: 0, colorCount: u32.wrap(ncolors), colors: mem.cast<VkRenderingAttachmentInfo>(mem.addr(colors)),
         depth: depthImage != 0 ? mem.addr(depth) : mem.null<VkRenderingAttachmentInfo>(), stencil: mem.null<VkRenderingAttachmentInfo>(),
     };
     v[0].cmdBeginRendering(cb, mem.addr(ri));
@@ -2761,9 +2772,11 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     }
     v[0].cmdEndRendering(cb);
     if colorRests {
-        ref bars.add(colorImage, 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
+        for k in 0..ncolors {
+            ref bars.add(colorImages[k], 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
+        }
     }
-    if resolveImage != 0 && d.color.id != 0 {
+    if resolveImage != 0 && images {
         ref bars.add(resolveImage, 1, LAYOUT_COLOR, LAYOUT_READ, ACCESS_COLOR_WRITE, ACCESS_SHADER_READ, STAGE_COLOR_OUTPUT, STAGE_SHADERS);
     }
     if depthImage != 0 && depthRests {
@@ -2828,10 +2841,11 @@ fn vkTranslateParallel(*DevState s, *Vk v, *u8 cb, *PassRec rec) unsafe {
         at += passStream(s, rec, k)[0].uniformBytes;
     }
     v[0].ringUsed = at;
-    var i32 colorFormat = vkFormat(rec[0].colorFormat);
+    var [8]i32 colorFormats;
+    for k in 0..rec[0].ncolors { colorFormats[k] = vkFormat(rec[0].colorFormats[k]); }
     var ri = VkCommandBufferInheritanceRenderingInfo {
-        sType: 1000044004, next: mem.null<u8>(), flags: 0, viewMask: 0, colorCount: rec[0].colorFormat == PixelFormat.None ? 0 : 1,
-        colorFormats: mem.addr(colorFormat),
+        sType: 1000044004, next: mem.null<u8>(), flags: 0, viewMask: 0, colorCount: u32.wrap(rec[0].ncolors),
+        colorFormats: mem.cast<i32>(mem.addr(colorFormats)),
         depthFormat: rec[0].depthFormat != PixelFormat.None ? vkFormat(rec[0].depthFormat) : 0, stencilFormat: 0, samples: u32.wrap(rec[0].samples),
     };
     var inh = VkCommandBufferInheritanceInfo {
@@ -2960,11 +2974,8 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 if po[0].compute != compute {
                     panic(compute ? "gfx: a render pipeline in a compute pass" : "gfx: a compute pipeline in a render pass");
                 }
-                if !compute && (po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat) {
-                    panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
-                }
-                if !compute && po[0].desc.samples != rec[0].samples {
-                    panic("gfx: the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}");
+                if !compute && pipelineFits(po, rec) != "" {
+                    panic("gfx: {pipelineFits(po, rec)}");
                 }
                 p = mem.cast<VkPipeObj>(po[0].be);
                 pipeId = id;

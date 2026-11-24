@@ -815,7 +815,7 @@ fn d3dDropBindings(*DevState s, *BindingsObj o) {}
 
 fn d3dBegin(*DevState s, ref PassRec rec) : bool unsafe {
     let d = d3d11State(s);
-    if rec.compute || rec.desc.color.id != 0 || rec.desc.depth.id != 0 { return true; }
+    if rec.compute || rec.colors[0].id != 0 || rec.desc.depth.id != 0 { return true; }
     if s[0].resized {
         s[0].resized = false;
         d3dDropTarget(d);
@@ -840,7 +840,9 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
     let d3d11.SetSlotsFn csr = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETSHADERRESOURCES);
     csr(ctx, 0, 16, mem.cast<*u8>(mem.addr(nulls)));
     let d3d11.OmSetRenderTargetsFn st = com(ctx, d3d11.ID3D11DEVICECONTEXT_OMSETRENDERTARGETS);
-    var rtv = d[0].rtv;
+    var [8]*u8 rtvs;
+    rtvs[0] = d[0].rtv;
+    var nrtv = 1;
     var dsv = d[0].dsv;
     var resolveFrom = mem.null<u8>();
     var resolveTo = mem.null<u8>();
@@ -848,31 +850,33 @@ fn d3dEnd(*DevState s, *PassRec rec) unsafe {
     if rec[0].compute {
         st(ctx, 0, mem.null<*u8>(), mem.null<u8>());
     } else {
-        if desc.color.id != 0 {
-            let co = s[0].images.get(desc.color.id);
-            rtv = mem.cast<D3D11Img>(co[0].be)[0].rtv;
+        if rec[0].colors[0].id != 0 {
+            nrtv = rec[0].ncolors;
+            for k in 0..nrtv { rtvs[k] = mem.cast<D3D11Img>(s[0].images.get(rec[0].colors[k].id)[0].be)[0].rtv; }
             dsv = mem.null<u8>();
             if desc.resolve.id != 0 {
+                let co = s[0].images.get(rec[0].colors[0].id);
                 resolveFrom = mem.cast<D3D11Img>(co[0].be)[0].tex;
                 resolveTo = mem.cast<D3D11Img>(s[0].images.get(desc.resolve.id)[0].be)[0].tex;
                 resolveFormat = dxgiFormat(co[0].format);
             }
         } else if depthOnly(desc) {
-            rtv = mem.null<u8>();
+            nrtv = 0;
             dsv = mem.null<u8>();
         } else if s[0].samples > 1 {
-            rtv = d[0].msaaRtv;
+            rtvs[0] = d[0].msaaRtv;
             resolveFrom = d[0].msaaTex;
             resolveTo = d[0].backTex;
             resolveFormat = u32(dxgi.FORMAT_B8G8R8A8_UNORM);
         }
         if desc.depth.id != 0 { dsv = mem.cast<D3D11Img>(s[0].images.get(desc.depth.id)[0].be)[0].dsv; }
-        var target = rtv;
-        if mem.isNull(rtv) { st(ctx, 0, mem.null<*u8>(), dsv); } else { st(ctx, 1, mem.addr(target), dsv); }
-        if desc.action == LoadAction.Clear && !mem.isNull(rtv) {
-            var c = desc.clear;
+        st(ctx, u32.wrap(nrtv), nrtv > 0 ? mem.cast<*u8>(mem.addr(rtvs)) : mem.null<*u8>(), dsv);
+        if desc.action == LoadAction.Clear {
             let d3d11.ClearRenderTargetViewFn cl = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARRENDERTARGETVIEW);
-            cl(ctx, rtv, mem.cast<f32>(mem.addr(c)));
+            for k in 0..nrtv {
+                var c = passClear(desc, k);
+                cl(ctx, rtvs[k], mem.cast<f32>(mem.addr(c)));
+            }
         }
         if depthLoad(desc) == LoadAction.Clear && !mem.isNull(dsv) {
             let d3d11.ClearDepthStencilViewFn cz = com(ctx, d3d11.ID3D11DEVICECONTEXT_CLEARDEPTHSTENCILVIEW);
@@ -1010,11 +1014,8 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     let d3d11.SetShaderFn scs = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETSHADER);
                     scs(ctx, p[0].cs, mem.null<*u8>(), 0);
                 } else {
-                    if po[0].desc.colorFormat != rec[0].colorFormat || po[0].desc.depthFormat != rec[0].depthFormat {
-                        panic("gfx: the pipeline draws {po[0].desc.colorFormat}/{po[0].desc.depthFormat}; the pass has {rec[0].colorFormat}/{rec[0].depthFormat}");
-                    }
-                    if po[0].desc.samples != rec[0].samples {
-                        panic("gfx: the pipeline draws with {po[0].desc.samples} samples; the pass has {rec[0].samples}");
+                    if pipelineFits(po, rec) != "" {
+                        panic("gfx: {pipelineFits(po, rec)}");
                     }
                     let d3d11.SetShaderFn svs = com(ctx, d3d11.ID3D11DEVICECONTEXT_VSSETSHADER);
                     svs(ctx, p[0].vs, mem.null<*u8>(), 0);
