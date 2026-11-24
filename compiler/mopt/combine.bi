@@ -3,6 +3,7 @@
 // operand of commutative ops and compares; x-c becomes x+(-c); constant
 // offsets are pulled outward in PtrAdd chains.
 
+import util;
 import mir.ir;
 import mir.eval;
 import mopt.opt;
@@ -15,13 +16,14 @@ fn instCombine(view opt.Ctx c, ref ir.Func f) : bool {
     var sweep = 0;
     while sweep < 16 {
         var ch = false;
+        let toFloat = floatCastSources(f);
         let bs = f.blocks;
         for b in bs {
             var i = 0;
             while i < f.bValues[b].len() {
                 let v = f.bValues[b][i];
                 if f.vBlock[v] == b && f.vOp[v] != ir.OP_COPY {
-                    if combine(c, ref f, v) { ch = true; }
+                    if combine(c, ref f, v, toFloat) { ch = true; }
                 }
                 i += 1;
             }
@@ -61,13 +63,15 @@ fn kc(ref ir.Func f, int t, int x) : int { eval.constOfBits(ref f, t, eval.mask(
 
 fn ucmpLess(int a, int b) : bool { eval.ult(a, b) }
 
-fn combine(view opt.Ctx c, ref ir.Func f, int v) : bool {
+fn combine(view opt.Ctx c, ref ir.Func f, int v, view List<bool> toFloat) : bool {
     let t = f.vType[v];
     let op = f.vOp[v];
     let na = f.vArgs[v].len();
     if op == ir.OP_PHI && t == ir.I1 && phiOfKnownConds(ref f, v) { return true; }
-    if op == ir.OP_PHI && (t == ir.I32 || t == ir.I64) && phiOfFloats(ref f, v) { return true; }
-    if op == ir.OP_LOAD && (t == ir.I32 || t == ir.I64) && loadOfFloats(ref f, v) { return true; }
+    // both need a bitcast to float among v's uses; onlyFloatUses walks the whole function
+    let castToFloat = v < toFloat.len() && toFloat[v];
+    if castToFloat && op == ir.OP_PHI && (t == ir.I32 || t == ir.I64) && phiOfFloats(ref f, v) { return true; }
+    if castToFloat && op == ir.OP_LOAD && (t == ir.I32 || t == ir.I64) && loadOfFloats(ref f, v) { return true; }
     if op == ir.OP_PHI && !ir.isVec(t) && phiOfLanes(ref f, v) { return true; }
     if op == ir.OP_STORE && combineStoreLanes(ref f, v) { return true; }
     // full constant folding
@@ -1175,6 +1179,19 @@ fn loadOfFloats(ref ir.Func f, int v) : bool {
     f.vType[v] = ft;
     for u in users { ref f.becomeCopy(u, v); }
     true
+}
+
+// floatCastSources marks, by value id, the values some bitcast to f32 or f64
+// reads: the only candidates for phiOfFloats and loadOfFloats. Values made
+// later in the sweep are past its end and wait for the next sweep.
+fn floatCastSources(view ir.Func f) : List<bool> {
+    var marks = util.bools(f.numValues(), false);
+    for b in f.blocks {
+        for u in f.bValues[b] {
+            if f.vOp[u] == ir.OP_BITCAST && (f.vType[u] == ir.F32 || f.vType[u] == ir.F64) { marks[f.vArgs[u][0]] = true; }
+        }
+    }
+    marks
 }
 
 // onlyFloatUses reports whether v's every use other than v itself (a phi's
