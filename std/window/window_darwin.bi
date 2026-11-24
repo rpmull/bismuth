@@ -16,11 +16,14 @@ struct Sys {
     *u8 content;
     *u8 delegate;
     *u8 runLoopMode;
+    bool cursorHidden;   // cursor_darwin.bi
+    u64 markedLen;       // the input method's marked text, in UTF-16 units: text_darwin.bi
+    str marked;
 }
 
 fn sysZero() : Sys unsafe {
     let n = mem.null<u8>();
-    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n }
+    Sys { app: n, win: n, content: n, delegate: n, runLoopMode: n, cursorHidden: false, markedLen: 0, marked: "" }
 }
 
 // the associated-object key: any stable address
@@ -92,6 +95,11 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     objc.msgB(win, sel("setAcceptsMouseMovedEvents:"), true);
     s[0].sys.app = app;
     s[0].sys.win = win;
+    // the content view takes typed text (text_darwin.bi)
+    let tv = textView(s, rect);
+    objc.msg1(win, sel("setContentView:"), tv);
+    objc.msg1(win, sel("makeFirstResponder:"), tv);
+    objc.call(tv, "release");
     s[0].sys.content = objc.call(win, "contentView");
     s[0].sys.delegate = delegate;
     let fm = objc.framework("Foundation");
@@ -146,7 +154,7 @@ fn sysPump(*State s) unsafe {
         let kind = int(objc.msgRetU(e, objc.sel("type")));
         var forward = true;
         match kind {
-            10 => { pushKey(s, macKey(int(objc.msgRetU(e, objc.sel("keyCode"))) & 65535), true); forward = false; },
+            10 => { macKeyDown(s, e, macKey(int(objc.msgRetU(e, objc.sel("keyCode"))) & 65535)); forward = false; },
             11 => { pushKey(s, macKey(int(objc.msgRetU(e, objc.sel("keyCode"))) & 65535), false); forward = false; },
             12 => {
                 // modifiers: flagsChanged toggles the key it names
@@ -176,6 +184,7 @@ fn sysPump(*State s) unsafe {
                 let r = contentRect(s);
                 let k = scale(s);
                 push(s, Event.MouseMove(f32(loc.x * k), f32((r.h - loc.y) * k)));
+                macCursorMoved(s);
             }
         }
         if forward { objc.msg1(app, objc.sel("sendEvent:"), e); }
@@ -195,9 +204,11 @@ fn sysNative(*State s) : Native unsafe {
 }
 
 fn sysClose(*State s) unsafe {
+    if s[0].sys.cursorHidden { objc.call(objc.cls("NSCursor"), "unhide"); }
     let w = s[0].sys.win;
     objc.msg1(w, objc.sel("setDelegate:"), mem.null<u8>());
     objc.setTag(s[0].sys.delegate, stateKey(), mem.null<u8>());
+    objc.setTag(s[0].sys.content, stateKey(), mem.null<u8>());
     objc.call(w, "close");
     objc.call(w, "release");
     objc.call(s[0].sys.delegate, "release");

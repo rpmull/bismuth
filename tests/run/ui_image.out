@@ -1,0 +1,8 @@
+commands' textures: [7, 0, 7, 9, 0]
+first image at 8,8 40x40, its uvs (0.0, 0.0) to (1.0, 1.0)
+image corners: 255,0,0 0,255,0 0,0,255 255,255,255
+image middle: 128,134,134
+right half, tinted: 62,66,0 128,128,128
+missing texture 9 left the background: 0,0,0
+image button clicks: 1
+render without the map: image area 0,0,0

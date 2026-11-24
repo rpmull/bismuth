@@ -1,0 +1,6 @@
+nothing under the mouse: Arrow
+over the text field: IBeam
+selecting, dragged off the field: IBeam
+released there: Arrow
+over the window's grip: ResizeNWSE
+over an item that asks for one: Hand
