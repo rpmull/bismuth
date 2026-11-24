@@ -39,6 +39,7 @@ const TK_TEXTURE = 5;
 const TK_SAMPLER = 6;
 const TK_BUFFER = 7;
 const TK_VOID = 8;
+const TK_IMAGE = 9;      // StorageImage2D<T>: tSc the texel's scalar kind, tN its components (1 or 4)
 
 // fixed type ids
 const TBOOL = 0;
@@ -136,6 +137,15 @@ const B_ALL = 40;
 const B_ANY = 41;
 const B_SAMPLECMP = 42;     // a comparison sample: implicit level in fragment stages
 const B_SAMPLECMPLZ = 43;   // a comparison sample of level 0
+const B_IMGLOAD = 44;       // StorageImage2D.load(image, ivec2)
+const B_IMGSTORE = 45;      // StorageImage2D.store(image, ivec2, texel): void
+const B_IMGSIZE = 46;       // StorageImage2D.size(image)
+const B_IMGATOMICADD = 47;  // StorageImage2D.atomicAdd(image, ivec2, v): the texel before
+const B_BUFATOMICADD = 48;  // MutSlice.atomicAdd(element, v): args are a BufElem place and v; the element before
+
+// hasEffect reports whether a built-in writes memory: it is evaluated
+// where it is written, once, even when its value is unused.
+fn hasEffect(int b) : bool { b == B_IMGSTORE || b == B_IMGATOMICADD || b == B_BUFATOMICADD }
 
 fn builtinName(int b) : str {
     match b {
@@ -145,7 +155,8 @@ fn builtinName(int b) : str {
         23 => "acos", 24 => "atan", 25 => "atan2", 26 => "dot", 27 => "cross", 28 => "length", 29 => "distance",
         30 => "normalize", 31 => "reflect", 32 => "transpose", 33 => "sample", 34 => "sampleLevel", 35 => "load",
         36 => "textureSize", 37 => "ddx", 38 => "ddy", 39 => "fwidth", 40 => "all", 41 => "any", 42 => "sampleCompare",
-        _ => "sampleCompareLevelZero",
+        43 => "sampleCompareLevelZero", 44 => "imageLoad", 45 => "imageStore", 46 => "imageSize", 47 => "imageAtomicAdd",
+        _ => "atomicAdd",
     }
 }
 
@@ -157,6 +168,7 @@ const P_TEXTURE = 3;
 const P_SAMPLER = 4;
 const P_STORAGE = 5;
 const P_BUILTIN = 6;
+const P_IMAGE = 7;       // a StorageImage2D<T>
 
 // system values
 const BV_VERTEXINDEX = 0;
@@ -187,6 +199,7 @@ const BIND_TEXTURE = 1;
 const BIND_SAMPLER = 2;
 const BIND_STORAGE = 3;
 const BIND_STORAGE_RO = 4;
+const BIND_STORAGE_IMAGE = 5;
 
 struct Sh {
     // types
@@ -267,6 +280,25 @@ struct Sh {
         t
     }
 
+    // image returns the interned StorageImage2D type of n-component
+    // texels of scalar kind sc.
+    fn image(ref self, int sc, int n) : int {
+        let key = 1000 + sc * 8 + n;
+        let have = self.vecs.get(key);
+        if have >= 0 { return have; }
+        let t = ref self.addType(TK_IMAGE);
+        self.tSc[t] = sc;
+        self.tN[t] = n;
+        ref self.vecs.put(key, t);
+        t
+    }
+
+    // texelType is a storage image's texel: a scalar or a vec4.
+    fn texelType(ref self, int img) : int {
+        if self.tN[img] == 1 { return self.tSc[img]; }
+        ref self.vec(self.tSc[img], self.tN[img])
+    }
+
     // arr returns the interned array type.
     fn arr(ref self, int e, int n, int stride) : int {
         let key = "{e}/{n}/{stride}";
@@ -323,12 +355,16 @@ struct Sh {
         if k == TK_TEXTURE { return texName(self.tN[t]); }
         if k == TK_SAMPLER { return self.tN[t] == SMP_COMPARE ? "SamplerCmp" : "Sampler"; }
         if k == TK_BUFFER { return "Slice<{self.typeStr(self.tElem[t])}>"; }
+        if k == TK_IMAGE {
+            let e = self.tN[t] == 4 ? "vec4" : scalarStr(self.tSc[t]);
+            return "StorageImage2D<{e}>";
+        }
         "void"
     }
 
     fn isResource(view self, int t) : bool {
         let k = self.tKind[t];
-        k == TK_TEXTURE || k == TK_SAMPLER || k == TK_BUFFER
+        k == TK_TEXTURE || k == TK_SAMPLER || k == TK_BUFFER || k == TK_IMAGE
     }
 
     // scalarOf returns the scalar type (or element scalar of a vector) of
@@ -607,6 +643,13 @@ fn newSh() : Sh {
     s
 }
 
+// texelKind is a storage image's ShaderTexel (ShaderBinding.size of its
+// binding): 0 vec4, 1 f32, 2 u32.
+fn texelKind(view Sh s, int img) : int {
+    if s.tN[img] == 4 { return 0; }
+    s.tSc[img] == FLOAT ? 1 : 2
+}
+
 // texName is the Bismuth name of a texture variant's type.
 fn texName(int variant) : str {
     match variant {
@@ -747,7 +790,7 @@ struct Out {
         var i = 0;
         while i < self.m.pKind.len() {
             let k = self.m.pKind[i];
-            if k == P_UNIFORM || k == P_TEXTURE || k == P_SAMPLER || k == P_STORAGE { ref r.push(i); }
+            if k == P_UNIFORM || k == P_TEXTURE || k == P_SAMPLER || k == P_STORAGE || k == P_IMAGE { ref r.push(i); }
             i += 1;
         }
         r

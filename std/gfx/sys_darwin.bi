@@ -422,11 +422,13 @@ fn mtlVertexFormat(ShaderVertexFormat f) : u64 {
     }
 }
 
-fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int samples, ImageKind kind = ImageKind.D2, int layers = 1) : *u8 ! GfxError unsafe {
+fn mtlTexture(*Mtl m, int w, int h, PixelFormat f, bool target, int mips, int samples, ImageKind kind = ImageKind.D2, int layers = 1, bool storage = false) : *u8 ! GfxError unsafe {
     let td = objc.send<extern c fn(*u8, *u8, u64, u64, u64, i8) : *u8>()(objc.cls("MTLTextureDescriptor"),
         objc.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), mtlFormat(f), u64(w), u64(h), 0);
     var usage = u64(1);                      // ShaderRead
     if target { usage = usage | 4; }         // RenderTarget
+    if storage { usage = usage | 2; }        // ShaderWrite
+    if storage && f == PixelFormat.R32U { usage = usage | 32; }      // ShaderAtomic (macOS 14), for atomic_fetch_add
     if samples > 1 {
         let ok = objc.send<extern c fn(*u8, *u8, u64) : i8>()(m[0].device, objc.sel("supportsTextureSampleCount:"), u64(samples));
         if ok == 0 { return GfxError.Invalid("this Metal device has no {samples}-sample textures"); }
@@ -513,7 +515,7 @@ fn sysDropBuffer(*DevState s, *BufferObj o) unsafe {
 
 fn sysImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let m = mtlState(s);
-    let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.kind, o.layers)?;
+    let tex = mtlTexture(m, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.kind, o.layers, o.storage)?;
     if data.len() > 0 { mtlReplace(tex, o.width, o.height, o.format, o.layers, data); }
     o.be = tex;
 }
@@ -1230,6 +1232,9 @@ fn mtlBindTextures(*DevState s, *u8 enc, MtlSel sl, *PipelineObj po, *BindingsOb
                 let io = boundImage(s, bo, code, b);
                 let sel = compute ? sl.setComputeTexture : stage == 0 ? sl.setVertexTexture : sl.setFragmentTexture;
                 setAt(enc, sel, io[0].be, u64(int(b.metal)));
+            } else if b.kind == ShaderBindingKind.StorageImage {
+                let io = boundStorageImage(s, bo, code, b);
+                setAt(enc, sl.setComputeTexture, io[0].be, u64(int(b.metal)));
             } else if b.kind == ShaderBindingKind.Sampler {
                 if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
                 let so = s[0].samplers.get(bo[0].samplers[k].id);

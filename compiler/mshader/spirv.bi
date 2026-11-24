@@ -53,7 +53,11 @@ const OP_IMAGESAMPLEIMPLICIT = 87;
 const OP_IMAGESAMPLEEXPLICIT = 88;
 const OP_IMAGESAMPLEDREFIMPLICIT = 89;
 const OP_IMAGESAMPLEDREFEXPLICIT = 90;
+const OP_IMAGETEXELPOINTER = 60;
 const OP_IMAGEFETCH = 95;
+const OP_IMAGEREAD = 98;
+const OP_IMAGEWRITE = 99;
+const OP_IMAGEQUERYSIZE = 104;
 const OP_IMAGEQUERYSIZELOD = 103;
 const OP_CONVERTFTOU = 109;
 const OP_CONVERTFTOS = 110;
@@ -111,6 +115,7 @@ const OP_NOT = 200;
 const OP_DPDX = 207;
 const OP_DPDY = 208;
 const OP_FWIDTH = 209;
+const OP_ATOMICIADD = 234;
 const OP_PHI = 245;
 const OP_LOOPMERGE = 246;
 const OP_SELECTIONMERGE = 247;
@@ -127,6 +132,7 @@ const SC_INPUT = 1;
 const SC_UNIFORM = 2;
 const SC_OUTPUT = 3;
 const SC_FUNCTION = 7;
+const SC_IMAGE = 11;
 const SC_STORAGEBUFFER = 12;
 
 const DEC_BLOCK = 2;
@@ -432,6 +438,15 @@ fn typ(ref Spv s, int t) : int {
         return simpleType(ref s, "image2d", OP_TYPEIMAGE, cat(l4(f, 1, 0, 0), l3(0, 1, 0)));
     }
     if k == sir.TK_SAMPLER { return simpleType(ref s, "sampler", OP_TYPESAMPLER, List<int>()); }
+    if k == sir.TK_IMAGE {
+        // a storage image: Sampled 2, format R32ui or R32f for one
+        // component (what atomics need), Unknown for vec4 (written only:
+        // the device's shaderStorageImageWriteWithoutFormat)
+        let st = typ(ref s, s.h.tSc[t]);
+        var fmt = 0;
+        if s.h.tN[t] == 1 { fmt = s.h.tSc[t] == sir.UINT ? 33 : 3; } else { capability(ref s, 56); }
+        return simpleType(ref s, "simage{s.h.tSc[t]}/{s.h.tN[t]}", OP_TYPEIMAGE, cat(l4(st, 1, 0, 0), l3(0, 2, fmt)));
+    }
     fail(ref s, "shader: no SPIR-V type for {s.h.typeStr(t)}");
     0
 }
@@ -739,7 +754,7 @@ fn entryInputs(ref Spv s) {
             bind(ref s, g, pi);
             let raw = valueT(ref s, OP_LOAD, lt, l1(g));
             initParam(ref s, v, convertLayout(ref s, raw, vt, true));
-        } else if k == sir.P_TEXTURE || k == sir.P_SAMPLER {
+        } else if k == sir.P_TEXTURE || k == sir.P_SAMPLER || k == sir.P_IMAGE {
             let tt = typ(ref s, vt);
             let g = global(ref s, tt, SC_UNIFORMCONSTANT, sir.sanitize(s.h.vName[v]));
             bind(ref s, g, pi);
@@ -1336,6 +1351,13 @@ fn builtin(ref Spv s, int e) : int {
     if op == sir.B_SAMPLE || op == sir.B_SAMPLELEVEL || op == sir.B_LOAD || op == sir.B_TEXSIZE || op == sir.B_SAMPLECMP || op == sir.B_SAMPLECMPLZ {
         return texture(ref s, e);
     }
+    if op == sir.B_IMGLOAD || op == sir.B_IMGSTORE || op == sir.B_IMGSIZE || op == sir.B_IMGATOMICADD { return storageImage(ref s, e); }
+    if op == sir.B_BUFATOMICADD {
+        // a pointer to the storage buffer's element
+        let p = place(ref s, s.h.eArgs[e][0]);
+        let v = expr(ref s, s.h.eArgs[e][1]);
+        return atomicAdd(ref s, s.h.eT[e], p.id, v);
+    }
     let as = s.h.eArgs[e];
     let args = exprs(ref s, as);
     var sc = -1;
@@ -1364,6 +1386,49 @@ fn builtin(ref Spv s, int e) : int {
         return 0;
     }
     ext(ref s, t, inst, args)
+}
+
+// atomicAdd adds v to what ptr points at (a u32 or i32), at device scope
+// with relaxed ordering, and returns the value before.
+fn atomicAdd(ref Spv s, int t, int ptr, int v) : int {
+    let scope = constInt(ref s, sir.TUINT, 1);     // Device
+    let sem = constInt(ref s, sir.TUINT, 0);       // Relaxed
+    value(ref s, OP_ATOMICIADD, t, l4(ptr, scope, sem, v))
+}
+
+// storageImage is a StorageImage2D's size, load, store or atomicAdd.
+// Reads and writes go four components at a time, as Vulkan has them; a
+// one-component image's texel is the first.
+fn storageImage(ref Spv s, int e) : int {
+    let op = s.h.eI[e];
+    let as = s.h.eArgs[e];
+    let t = s.h.eT[e];
+    let imT = ref s.h.exprType(as[0]);
+    let tp = place(ref s, as[0]);
+    if op == sir.B_IMGATOMICADD {
+        let c = expr(ref s, as[1]);
+        let v = expr(ref s, as[2]);
+        let z = constInt(ref s, sir.TINT, 0);
+        let pt = ptrType(ref s, SC_IMAGE, typ(ref s, sir.TUINT));
+        let ptr = valueT(ref s, OP_IMAGETEXELPOINTER, pt, l3(tp.id, c, z));
+        return atomicAdd(ref s, sir.TUINT, ptr, v);
+    }
+    let img = value(ref s, OP_LOAD, imT, l1(tp.id));
+    if op == sir.B_IMGSIZE {
+        capability(ref s, 50);
+        return value(ref s, OP_IMAGEQUERYSIZE, t, l1(img));
+    }
+    let v4 = ref s.h.vec(s.h.tSc[imT], 4);
+    let c = expr(ref s, as[1]);
+    if op == sir.B_IMGLOAD {
+        let texel = value(ref s, OP_IMAGEREAD, v4, l2(img, c));
+        if s.h.tN[imT] == 4 { return texel; }
+        return value(ref s, OP_COMPOSITEEXTRACT, t, l2(texel, 0));
+    }
+    var x = expr(ref s, as[2]);
+    if s.h.tN[imT] == 1 { x = value(ref s, OP_COMPOSITECONSTRUCT, v4, l4(x, x, x, x)); }
+    emit(ref s, OP_IMAGEWRITE, l3(img, c, x));
+    0
 }
 
 fn texture(ref Spv s, int e) : int {

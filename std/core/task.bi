@@ -594,6 +594,25 @@ fn atomicValue<T>(int w) : T unsafe {
     mem.cast<T>(mem.addr(x))[0]
 }
 
+// atomicAddAt adds v to the integer at p atomically, wrapping in T, and
+// returns the value before (StorageImage2D.atomicAdd and
+// MutSlice.atomicAdd on the CPU). The atomics work on 8-byte words: a
+// narrower integer is changed by swapping in its word, aligned, with the
+// sum in the integer's bytes and the others as they were.
+fn atomicAddAt<T: Int>(*T p, T v) : T unsafe {
+    if sizeof(T) == 8 { return atomicValue<T>(core.atomicAdd(mem.cast<int>(p), atomicBits(v))); }
+    let a = core.bitcast<int>(p);
+    let word = core.bitcast<*int>(a & -8);
+    let shift = (a & 7) * 8;
+    let mask = ((1 << (sizeof(T) * 8)) - 1) << shift;
+    loop {
+        let w = core.atomicLoad(word);
+        let old = atomicValue<T>(w >> shift);
+        let sum = (atomicBits(old + v) << shift) & mask;
+        if core.atomicCas(word, w, (w & ~mask) | sum) { return old; }
+    }
+}
+
 impl<T: Copy> Atomic<T> {
     fn new(T v) : Atomic<T> unsafe {
         comptime assert sizeof(T) <= 8, "Atomic<T> holds values of up to 8 bytes";

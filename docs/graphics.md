@@ -549,10 +549,9 @@ Notes on the choices:
   command buffer ahead of the next pass, from a per-frame staging buffer.
 - **Scissor and viewport** are dynamic state everywhere, as std.ui needs
   (§5).
-- **Not yet:** storage textures, atomics and workgroup memory in compute
-  stages (they wait on the shaders, [shaders.md §5](shaders.md#5-later)),
-  instanced vertex buffers with a step rate other than 1, occlusion
-  queries, and a pipeline
+- **Not yet:** workgroup memory in compute stages (it waits on the
+  shaders, [shaders.md §5](shaders.md#5-later)), instanced vertex buffers
+  with a step rate other than 1, occlusion queries, and a pipeline
   cache on disk for Vulkan and Direct3D 12 pipelines (Direct3D's compiled
   HLSL and Metal's pipelines are cached).
 
@@ -662,6 +661,7 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `draw(..., firstInstance)`, `drawIndexed(..., firstInstance)` | instances numbered from `firstInstance`: per-instance vertex buffers are read from that instance on (bgfx's instance data offsets). `@instanceIndex` counts from it on Vulkan and Metal; Direct3D's `SV_InstanceID` starts at 0 |
 | `enc.setVertexBuffer(slot, buffer, offset)`, `enc.setIndexBuffer(buffer, offset)` | vertex and index buffers at byte offsets for the following draws, in place of the bindings' (bgfx's per-draw `setVertexBuffer`/`setIndexBuffer` and transient buffers), with no `Bindings` per offset; `setBindings` puts the bindings' back. Sorted passes keep each draw's |
 | `BufferDesc.indirect`, `enc.drawIndirect(args, offset, count, stride)`, `enc.drawIndexedIndirect(...)`, `enc.dispatchIndirect(args, offset)`, `DrawArgs`, `DrawIndexedArgs`, `DispatchArgs` | draws and dispatches whose arguments are in a buffer (bgfx's indirect buffers), written by the CPU or by a compute pass before (GPU-driven culling, grass): the same layout on every API. A pass reads them when it draws, after the compute passes before it; `count` draws go one at a time (Vulkan's several-at-once needs a feature not every device has). Vulkan's `vkCmdDraw*Indirect` and `vkCmdDispatchIndirect` (the buffer gets `INDIRECT_BUFFER` usage, and barriers before passes cover `DRAW_INDIRECT`), Direct3D 12's `ExecuteIndirect` with a command signature per kind (the buffer in `INDIRECT_ARGUMENT`), Direct3D 11's `Draw*InstancedIndirect` and `DispatchIndirect` from a copy made for it (a structured buffer can't hold them there), Metal's indirect draw and dispatch calls |
+| `ImageDesc.storage`, `StorageImage2D<T>` (`load`, `store`, `size`, `atomicAdd`), `MutSlice<T>.atomicAdd`, `gfx.storageTexel(format)` | images compute stages read and write (bgfx's `setImage` with `Access::ReadWrite`, GLSL's `imageLoad`/`imageStore`/`imageAtomicAdd`): a storage image is a D2 image of one level and one sample, `Rgba8`, `Rgba16F` or `Rgba32F` (a `StorageImage2D<vec4>`, stored to), `R32F` (`<f32>`) or `R32U` (`<u32>`, with `atomicAdd`), zeroed when made without data. A compute stage's storage images count with its textures and bind `images[k]`, which must be storage images of that texel (a dispatch panics otherwise); any stage may also sample one as a texture. `atomicAdd` adds to a texel, or to an element of a `MutSlice<u32>`/`<i32>` storage buffer, and returns the value before: counters and slot claims (Claymore's grass counts its blades in an `R32U` texel). Dispatches see what the ones before them stored, and passes after see what a compute pass stored ([shaders.md](shaders.md#built-ins)) |
 | `dev.readImageAsync(img, region)`, `dev.readBufferAsync(buf, offset, size)`, `dev.readbackReady(rb)`, `dev.takeReadback(rb)`, `dev.destroyReadback(rb)` | readback without a stall, as bgfx's `readTexture`: the copy is recorded into the frame and returns a `Readback` at once; once the frame is committed and the GPU has finished it (a frame or two later), `readbackReady` says so without waiting and `takeReadback` gives the bytes (waiting if they have not arrived) and lets it go |
 
 How the backends do it: Vulkan's color blend attachment state and
@@ -685,6 +685,22 @@ resource views and a render target or depth view of each layer (Direct3D
 12 draws each layer's mip levels with `mipArrayFs`); and Metal `Cube` and
 `2DArray` textures, written and read a slice at a time, a pass setting its
 attachments' `slice`.
+Storage images are made with Vulkan's `STORAGE` usage and rest in the
+`GENERAL` layout, where dispatches write them and draws sample them
+(other images rest in `SHADER_READ_ONLY_OPTIMAL`), bound as
+`STORAGE_IMAGE` descriptors; `vec4` ones are declared without a format,
+so the device's `shaderStorageImageWriteWithoutFormat` is enabled where it
+has it. Direct3D 11 gives them an unordered access view
+(`BIND_UNORDERED_ACCESS`), set with `CSSetUnorderedAccessViews` at their
+u register and unbound when the compute pass ends. Direct3D 12 makes them
+`ALLOW_UNORDERED_ACCESS` with a UAV beside the SRV; a bindings object
+with storage images puts their UAVs 16 places after the SRVs in its run
+of descriptors, which the root signature's UAV ranges point at; a dispatch
+moves an image it writes to `UNORDERED_ACCESS` (and one it samples back
+to its read state), the UAV barrier between dispatches orders them, and
+the end of the pass moves them back. Metal makes them with `ShaderWrite`
+usage (and `ShaderAtomic` for `R32U`, macOS 14) and sets them as compute
+textures.
 Region updates are copies from the staging memory (`vkCmdCopyBufferToImage`,
 `CopyTextureRegion` from a placed footprint, a Metal blit from a staging
 buffer) or `UpdateSubresource` with a box on Direct3D 11; copies are

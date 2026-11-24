@@ -50,6 +50,7 @@ declaration and no reflection step:
 | `DepthTexture2D` | a texture binding of a depth image, read through a comparison sampler (shadow maps) |
 | `TextureCube` | a texture binding of a cube image (`gfx.ImageKind.Cube`), sampled by direction |
 | `Texture2DArray` | a texture binding of an array image (`gfx.ImageKind.D2Array`), sampled by uv and layer |
+| `StorageImage2D<T>` | compute stages only: a storage image binding, an image the stage reads and writes (`gfx.ImageDesc.storage`), of `vec4`, `f32` or `u32` texels; counted with the textures |
 | `Sampler` | a sampler binding |
 | `SamplerCmp` | a comparison sampler binding (`gfx.SamplerDesc.compare`) |
 | `MutSlice<T>` / `Slice<T>` (or `view Slice<T>`) | a read-write / read-only storage buffer of T |
@@ -93,16 +94,20 @@ Each resource parameter gets one binding per backend, recorded in the
 `ShaderCode` (see §3), so a renderer reads them instead of following a
 convention:
 
-| Backend | Uniform block | Texture | Sampler | Storage buffer | Vertex buffer i |
-|---|---|---|---|---|---|
-| Vulkan | set S, binding k (`UNIFORM_BUFFER`) | set S, binding k (`SAMPLED_IMAGE`) | set S, binding k (`SAMPLER`) | set S, binding k (`STORAGE_BUFFER`) | binding i |
-| Metal | `[[buffer(n)]]` | `[[texture(n)]]` | `[[sampler(n)]]` | `[[buffer(n)]]` | `[[buffer(16 + i)]]` via `[[stage_in]]` |
-| D3D | `register(bN)` | `register(tN)` | `register(sN)` | `register(uN)`, read-only: `register(tN)` | input slot i, semantic `TEXCOORD<location>` |
+| Backend | Uniform block | Texture | Sampler | Storage buffer | Storage image | Vertex buffer i |
+|---|---|---|---|---|---|---|
+| Vulkan | set S, binding k (`UNIFORM_BUFFER`) | set S, binding k (`SAMPLED_IMAGE`) | set S, binding k (`SAMPLER`) | set S, binding k (`STORAGE_BUFFER`) | set S, binding k (`STORAGE_IMAGE`) | binding i |
+| Metal | `[[buffer(n)]]` | `[[texture(n)]]` | `[[sampler(n)]]` | `[[buffer(n)]]` | `[[texture(n)]]` | `[[buffer(16 + i)]]` via `[[stage_in]]` |
+| D3D | `register(bN)` | `register(tN)` | `register(sN)` | `register(uN)`, read-only: `register(tN)` | `register(uN)` | input slot i, semantic `TEXCOORD<location>` |
 
 S is 0 for vertex and compute stages and 1 for fragment stages, so a
 pipeline's two stages never collide; k is the resource's position among
 the stage's resource parameters. Metal and D3D number each class from 0 in
-parameter order (uniform and storage buffers share Metal's buffer table).
+parameter order (uniform and storage buffers share Metal's buffer table,
+textures and storage images its texture table; read-write storage buffers
+and storage images share D3D's u registers). A storage image's slot counts
+with the textures': a stage's k-th texture or storage image reads
+`images[k]` in std.gfx's bindings.
 
 ### Conventions shared by the three outputs
 
@@ -199,6 +204,34 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
 - A texture binding records its kind (`ShaderBinding.textureKind()`, in
   `size`), and std.gfx panics when a draw binds an image of another kind
   to it (a `D2` image to a `TextureCube`, say).
+- `StorageImage2D<T>` (`size() : ivec2`, `load(ivec2) : T`, `store(ivec2,
+  T)`, and `atomicAdd(ivec2, T) : T` on `u32` images), a 2D image a compute
+  stage reads and writes, as bgfx's `IMAGE2D_RW`/`UIMAGE2D_RW` and GLSL's
+  `imageLoad`, `imageStore` and `imageAtomicAdd`: built on the CPU from a
+  `MutSlice<T>` of texels (`StorageImage2D<T>.new(w, h, slice)`), whose
+  `atomicAdd` is atomic there too. Its texels are `vec4` (`Rgba8`,
+  `Rgba16F` and `Rgba32F` images), `f32` (`R32F`) or `u32` (`R32U`); a
+  binding records which (`ShaderBinding.texel()`, a `ShaderTexel`, in
+  `size`), and std.gfx panics when a dispatch binds an image of another
+  format or one not made with `ImageDesc.storage`. `load` takes `u32` and
+  `f32` images: shader model 5.0 has no typed loads of other formats, so a
+  `vec4` image is written, and read back as a `Texture2D` by a later pass.
+  `atomicAdd` returns the texel before, so invocations can count and claim
+  slots. A texel outside the image panics on the CPU and is undefined on
+  the GPU. SPIR-V: an image with `Sampled` 2, format `R32ui` or `R32f`
+  (`Unknown` for `vec4`, with `StorageImageWriteWithoutFormat`),
+  `OpImageRead`, `OpImageWrite`, `OpImageQuerySize` and `OpAtomicIAdd` on
+  an `OpImageTexelPointer`; HLSL: `RWTexture2D<T>`, `[]` and
+  `InterlockedAdd`; MSL: `texture2d<T, access::read_write>` (`access::write`
+  for `vec4`), `read`, `write` and `atomic_fetch_add`, which takes MSL 3.1
+  (macOS 14). A store is not seen by a load in the same invocation on
+  Metal without a texture fence: read what a dispatch stored in a later one.
+- `MutSlice<T>.atomicAdd(int i, T v) : T` on a stage's `MutSlice<u32>` or
+  `MutSlice<i32>` storage buffer: adds atomically and returns the element
+  before (`OpAtomicIAdd` on the element, `InterlockedAdd`,
+  `atomic_fetch_add_explicit` with relaxed order). A read-only buffer
+  (`Slice<T>`, or a `view`) has none. On the CPU it is atomic as well
+  (32-bit elements through their 8-byte word).
 - `Rgba8` and `toVec4()`; `discard()`.
 - `ddx(x)`, `ddy(x)` and `fwidth(x)` for `f32` and `vec2`–`vec4`:
   screen-space derivatives (how much x changes to the next pixel right
@@ -335,7 +368,8 @@ let pip = dev.pipeline({ vertex: core.shader(gfx.spriteVs), fragment: core.shade
   on Vulkan); `groupX..Z` is the threadgroup size Metal needs at dispatch
   (Vulkan and D3D compile it into the shader). A stage's storage
   parameters, of either kind in parameter order, read
-  `BindingsDesc.storage`.
+  `BindingsDesc.storage`; its storage images (`StorageImage2D<T>`) read
+  `BindingsDesc.images`, counted with its textures.
 
 The built-in shaders are in `std/gfx/shaders.bi`: `colorVs`/`colorFs`
 (`ColorVertex` = `vec3 pos; vec4 color`, uniform `Transform { mat4 mvp }`),
@@ -407,10 +441,12 @@ same tests (`tools/ci/check-gui.sh`); the MSL is compiled by Xcode's
 
 - `match` on plain enums and integers, `ref` parameters (SPIR-V function
   pointers, HLSL `inout`, MSL references), `ref self` methods.
-- Storage textures, and atomics and workgroup memory for compute. (A
-  depth image is read through a `Texture2D`, its depth in `.r`, or through
-  a `DepthTexture2D` with a comparison sampler; cube and array images
-  through `TextureCube` and `Texture2DArray`.)
+- Workgroup memory and barriers for compute; atomics other than `atomicAdd`
+  (min, max, exchange, compare-exchange); storage images of other formats
+  and kinds (arrays, cubes, 3D). (A depth image is read through a
+  `Texture2D`, its depth in `.r`, or through a `DepthTexture2D` with a
+  comparison sampler; cube and array images through `TextureCube` and
+  `Texture2DArray`; storage images through `StorageImage2D<T>`.)
 - Push constants / root constants for small per-draw data.
 - DXIL (SM 6) through dxc, when std.gfx needs SM 6 features.
 - Specialization constants (pipeline-time `const`s).

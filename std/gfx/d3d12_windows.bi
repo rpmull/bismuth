@@ -40,6 +40,7 @@ const D12_CPU_SAMPLERS = 2048;
 const D12_RTVS = 1024;
 const D12_DSVS = 256;
 const D12_MIP_PSOS = 32;         // mip generation pipelines (formats, and layered or not)
+const D12_UAV_BASE = 16;         // a bindings' run of views: images[k]'s SRV at k, a storage image's UAV at 16 + k
 
 // resource states
 const ST_COMMON = 0;
@@ -427,6 +428,8 @@ struct D12Img {
     u32 rest;         // its state between passes
     int layers;
     *i32 lviews;      // a layered render target's: an rtv (or dsv) of each layer's level 0
+    int uav;          // a storage image's unordered access view, in cpuViews, or -1
+    bool unordered;   // a storage image in UNORDERED_ACCESS, as a compute pass's dispatches write it (else in rest)
 }
 
 struct D12Pipe {
@@ -465,6 +468,7 @@ type DevCreateHeap = extern c fn(*u8, *D12HeapDesc, *Guid, **u8) : i32;
 type DevIncrement = extern c fn(*u8, u32) : u32;
 type DevCreateRoot = extern c fn(*u8, u32, *u8, u64, *Guid, **u8) : i32;
 type DevCreateView12 = extern c fn(*u8, *u8, *u8, u64);
+type DevCreateUav12 = extern c fn(*u8, *u8, *u8, *u8, u64);
 type DevCreateSampler12 = extern c fn(*u8, *d3d11.SamplerDesc, u64);
 type DevCopySimple = extern c fn(*u8, u32, u64, u64, u32);
 type DevCreateCommitted = extern c fn(*u8, *D12HeapProps, u32, *D12ResourceDesc, u32, *D12ClearValue, *Guid, **u8) : i32;
@@ -1268,12 +1272,13 @@ fn d12DropBuffer(*DevState s, *BufferObj o) unsafe {
 // (in RENDER_TARGET or DEPTH_WRITE, where they stay). A depth image that
 // is sampled is R32_TYPELESS; one with mips can be a render target, for
 // d12GenerateMipmaps.
-fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int mips, int samples, bool sampled, ImageKind kind = ImageKind.D2, int layers = 1) : D12Img ! GfxError unsafe {
+fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int mips, int samples, bool sampled, ImageKind kind = ImageKind.D2, int layers = 1, bool storage = false) : D12Img ! GfxError unsafe {
     let depth = isDepth(f);
     let ms = samples > 1;
     var flags = u32(0);
     let genMips = mips > 1 && canGenerateMips(f);
     if target || genMips || depth { flags = depth ? 2 : 1; }      // ALLOW_RENDER_TARGET or ALLOW_DEPTH_STENCIL
+    if storage { flags = flags | 4; }                              // ALLOW_UNORDERED_ACCESS
     var format = dxgiFormat(f);
     if depth && sampled { format = dxgiDepthTypeless(f); }
     if ms {
@@ -1297,8 +1302,14 @@ fn d12Texture(*DevState s, *D12 d, int w, int h, PixelFormat f, bool target, int
         : d12DefaultResource(d, (target || genMips || depth) ? 2 : 1, rd, rest, ref place)?;
     var img = D12Img {
         place: place, res: res, srv: -1, rtv: -1, dsv: -1, format: dxgiFormat(f), levels: mips, samples: samples, rest: rest,
-        layers: layers, lviews: mem.null<i32>(),
+        layers: layers, lviews: mem.null<i32>(), uav: -1, unordered: false,
     };
+    if storage {
+        // the whole texture (one level) in its own format
+        img.uav = d12Slot(mem.addr(d[0].cpuViews));
+        let DevCreateUav12 uv = com(d[0].device, 19);
+        uv(d[0].device, res, mem.null<u8>(), mem.null<u8>(), d12SlotCpu(mem.addr(d[0].cpuViews), img.uav));
+    }
     let layered = kind != ImageKind.D2;
     if layered && (target || depth) {
         // a pass draws into one layer: a view of each (TEXTURE2DARRAY: dsv 4, rtv 5)
@@ -1375,7 +1386,7 @@ fn d12TargetView(*D12 d, *ImageObj o, view PassDesc desc, bool depth) : u64 unsa
 
 fn d12Image(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d12State(s);
-    let img = d12Texture(s, d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.samples == 1, o.kind, o.layers)?;
+    let img = d12Texture(s, d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, o.samples == 1, o.kind, o.layers, o.storage)?;
     let x = mem.cast<D12Img>(calloc(1, sizeof(D12Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -1581,6 +1592,7 @@ fn d12DropImage(*DevState s, *ImageObj o) unsafe {
     d12DoomObj(d, x[0].res);
     d12DoomPlace(d, x[0].place);
     if x[0].srv >= 0 { d12Doom(d, DOOM12_CPU_VIEW, u64(x[0].srv), 0); }
+    if x[0].uav >= 0 { d12Doom(d, DOOM12_CPU_VIEW, u64(x[0].uav), 0); }
     if x[0].rtv >= 0 { d12Doom(d, DOOM12_RTV, u64(x[0].rtv), 0); }
     if x[0].dsv >= 0 { d12Doom(d, DOOM12_DSV, u64(x[0].dsv), 0); }
     if !mem.isNull(x[0].lviews) {
@@ -1830,7 +1842,8 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     // the root signature: a CBV per uniform block, an SRV or UAV per
     // storage buffer, then per stage a table of textures (a range per
     // texture, at its register and its slot's place in the bindings'
-    // run) and one of samplers
+    // run; a storage image's UAV range at D12_UAV_BASE past it) and one
+    // of samplers
     var [40]D12RootParam params;
     var [64]D12Range ranges;
     var np = 0;
@@ -1857,6 +1870,9 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
             let b = code.bindings[i];
             if b.kind == ShaderBindingKind.Texture {
                 ranges[nr] = D12Range { kind: 0, count: 1, baseRegister: u32.wrap(b.hlsl), space: 0, offset: u32.wrap(b.slot) };
+                nr += 1;
+            } else if b.kind == ShaderBindingKind.StorageImage {
+                ranges[nr] = D12Range { kind: 1, count: 1, baseRegister: u32.wrap(b.hlsl), space: 0, offset: u32.wrap(D12_UAV_BASE + int(b.slot)) };
                 nr += 1;
             }
         }
@@ -1963,15 +1979,23 @@ fn d12DropPipeline(*DevState s, *PipelineObj o) unsafe {
 fn d12Bindings(*DevState s, ref BindingsObj o) : void ! GfxError unsafe {
     let d = d12State(s);
     let b = mem.cast<D12Bind>(calloc(1, sizeof(D12Bind)));
-    b[0].nviews = o.nimages;
+    // the images' SRVs, and storage images' UAVs D12_UAV_BASE after them
+    var storage = false;
+    for k in 0..o.nimages {
+        if s[0].images.get(o.images[k].id)[0].storage { storage = true; }
+    }
+    b[0].nviews = storage ? D12_UAV_BASE + o.nimages : o.nimages;
     b[0].nsamplers = o.nsamplers;
     let DevCopySimple copy = com(d[0].device, 24);
     if o.nimages > 0 {
-        b[0].views = d12Run(ref d[0].freeViews, ref d[0].viewNext, D12_VIEWS, o.nimages);
+        b[0].views = d12Run(ref d[0].freeViews, ref d[0].viewNext, D12_VIEWS, b[0].nviews);
         for k in 0..o.nimages {
             let io = s[0].images.get(o.images[k].id);
             let x = mem.cast<D12Img>(io[0].be);
             copy(d[0].device, 1, d[0].viewCpu + u64(b[0].views + k) * u64(d[0].viewInc), d12SlotCpu(mem.addr(d[0].cpuViews), x[0].srv), 0);
+            if x[0].uav >= 0 {
+                copy(d[0].device, 1, d[0].viewCpu + u64(b[0].views + D12_UAV_BASE + k) * u64(d[0].viewInc), d12SlotCpu(mem.addr(d[0].cpuViews), x[0].uav), 0);
+            }
         }
     }
     if o.nsamplers > 0 {
@@ -2031,6 +2055,7 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
             at += e[0].uniformBytes;
         }
         d[0].ringUsed = at;
+        d12RestImages(s, d, rec);
         return;
     }
     // storage buffers the pass's bindings name, in a state draws read
@@ -2133,6 +2158,33 @@ fn d12End(*DevState s, *PassRec rec) unsafe {
         for k in 0..nrtv { d12Barrier(d, targets[k], ST_RENDER_TARGET, ST_SHADER_READ); }
     }
     if !mem.isNull(zres) { d12Barrier(d, zres, ST_DEPTH_WRITE, ST_SHADER_READ); }
+}
+
+// d12RestImages moves the storage images a compute pass's dispatches
+// wrote back to the state images rest in, after the pass.
+fn d12RestImages(*DevState s, *D12 d, *PassRec rec) unsafe {
+    for k in 0..passStreams(rec) {
+        let e = passStream(s, rec, k);
+        let words = e[0].words;
+        var i = 0;
+        while i < e[0].len {
+            if int(words[i] & 255) == OP_BINDINGS {
+                let bo = s[0].bindings.get(words[i + 1]);
+                if !mem.isNull(bo) {
+                    for j in 0..bo[0].nimages {
+                        let io = s[0].images.get(bo[0].images[j].id);
+                        if mem.isNull(io) { continue; }
+                        let x = mem.cast<D12Img>(io[0].be);
+                        if x[0].unordered {
+                            d12Barrier(d, x[0].res, ST_UNORDERED, x[0].rest);
+                            x[0].unordered = false;
+                        }
+                    }
+                }
+            }
+            i += opWords(words, i);
+        }
+    }
 }
 
 // d12ReadStates moves the storage buffers (and storage-flagged vertex
@@ -2463,7 +2515,23 @@ fn d12Tables(*DevState s, *D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *Bindin
         let b = mem.cast<D12Bind>(bo[0].be);
         for i in 0..int(code.bindingCount) {
             let x = code.bindings[i];
-            if x.kind == ShaderBindingKind.Texture { boundImage(s, bo, code, x); }
+            if x.kind == ShaderBindingKind.Texture {
+                let io = boundImage(s, bo, code, x);
+                // a storage image an earlier dispatch wrote, read now
+                let xi = mem.cast<D12Img>(io[0].be);
+                if xi[0].unordered {
+                    d12Barrier(d, xi[0].res, ST_UNORDERED, xi[0].rest);
+                    xi[0].unordered = false;
+                }
+            }
+            if x.kind == ShaderBindingKind.StorageImage {
+                // compute passes are recorded on the frame's list, one stream at a time
+                let xi = mem.cast<D12Img>(boundStorageImage(s, bo, code, x)[0].be);
+                if !xi[0].unordered {
+                    d12Barrier(d, xi[0].res, xi[0].rest, ST_UNORDERED);
+                    xi[0].unordered = true;
+                }
+            }
             if x.kind == ShaderBindingKind.Sampler && int(x.slot) >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {x.slot}, and the bindings have no sampler {x.slot}"); }
         }
         if p[0].texParam[stage] >= 0 {

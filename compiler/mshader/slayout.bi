@@ -16,6 +16,7 @@ fn assignBindings(view sir.Sh s, ref sir.Module m) {
     var nRO = 0;
     var metalBuf = 0;
     var hlslT = 0;
+    var hlslU = 0;       // u registers: read-write storage buffers and storage images
     var i = 0;
     while i < m.pKind.len() {
         let k = m.pKind[i];
@@ -30,6 +31,12 @@ fn assignBindings(view sir.Sh s, ref sir.Module m) {
             setBinding(ref m, i, sir.BIND_TEXTURE, nTex, s.tN[vt], nTex, hlslT);
             nTex += 1;
             hlslT += 1;
+        } else if k == sir.P_IMAGE {
+            // a storage image counts with the textures (images[k], Metal's
+            // texture table); its size is its texel (ShaderTexel)
+            setBinding(ref m, i, sir.BIND_STORAGE_IMAGE, nTex, sir.texelKind(s, vt), nTex, hlslU);
+            nTex += 1;
+            hlslU += 1;
         } else if k == sir.P_SAMPLER {
             setBinding(ref m, i, sir.BIND_SAMPLER, nSmp, 0, nSmp, nSmp);
             nSmp += 1;
@@ -39,8 +46,9 @@ fn assignBindings(view sir.Sh s, ref sir.Module m) {
                 nRO += 1;
                 hlslT += 1;
             } else {
-                setBinding(ref m, i, sir.BIND_STORAGE, nRW, s.tStride[vt], metalBuf, nRW);
+                setBinding(ref m, i, sir.BIND_STORAGE, nRW, s.tStride[vt], metalBuf, hlslU);
                 nRW += 1;
+                hlslU += 1;
             }
             metalBuf += 1;
         } else {

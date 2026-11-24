@@ -303,6 +303,7 @@ struct ImageDesc {
     bool        renderTarget = false; // a pass can draw into it (color or depth)
     int         mipLevels = 1;        // 0: a full chain down to 1x1; levels below 0 come from it (generateMipmaps)
     int         samples = 1;          // a multisampled render target: 2, 4 or 8 (resolved by a pass, never sampled)
+    bool        storage = false;      // compute stages write it (StorageImage2D<T>): see storageTexel; starts zeroed without data
 }
 
 // ImageRegion is a rectangle of one mip level of one layer (cube face)
@@ -429,9 +430,11 @@ struct ComputeDesc {
 // (its k-th texture parameter, of any kind, and Sampler parameter) read
 // images[k] and samplers[k], in either stage: an image of the kind the
 // texture reads (a Cube one for a TextureCube, a D2Array one for a
-// Texture2DArray, else a D2 one); its k-th storage buffer (MutSlice<T> or
-// Slice<T> parameter, of either kind, in parameter order) reads
-// storage[k].
+// Texture2DArray, else a D2 one); a compute stage's storage images
+// (StorageImage2D<T>) count with its textures, and read and write
+// images[k] made with ImageDesc.storage, of a format of their texel
+// (storageTexel); its k-th storage buffer (MutSlice<T> or Slice<T>
+// parameter, of either kind, in parameter order) reads storage[k].
 struct BindingsDesc {
     List<Buffer>  vertex = List<Buffer>();
     List<int>     vertexOffsets = List<int>();   // bytes, per vertex buffer; missing ones are 0
@@ -578,6 +581,7 @@ struct ImageObj {
     int         samples;
     ImageKind   kind = ImageKind.D2;
     int         layers = 1;    // 1, 6 for a cube, or a D2Array's
+    bool        storage = false;   // ImageDesc.storage: a StorageImage2D binds it
     *u8         be;
 }
 
@@ -1161,6 +1165,21 @@ fn hasStencil(PixelFormat f) : bool { f == PixelFormat.Depth24Stencil8 }
 // sampled only, and their mip levels below 0 are not generated.
 fn isCompressed(PixelFormat f) : bool { f == PixelFormat.Bc1 || f == PixelFormat.Bc3 || f == PixelFormat.Bc5 || f == PixelFormat.Bc7 }
 
+// storageTexel is the StorageImage2D texel type that reads and writes
+// images of a format (ImageDesc.storage), or null for a format that
+// shaders do not store to on every API: vec4 for Rgba8, Rgba16F and
+// Rgba32F, f32 for R32F and u32 for R32U.
+fn storageTexel(PixelFormat f) : ShaderTexel? {
+    match f {
+        Rgba8 => ShaderTexel.Vec4,
+        Rgba16F => ShaderTexel.Vec4,
+        Rgba32F => ShaderTexel.Vec4,
+        R32F => ShaderTexel.F32,
+        R32U => ShaderTexel.U32,
+        _ => null,
+    }
+}
+
 // isInteger reports an integer format, which is neither filtered nor blended.
 fn isInteger(PixelFormat f) : bool { f == PixelFormat.R32U }
 
@@ -1281,6 +1300,18 @@ impl Device {
         if mips < 1 || mips > full { return GfxError.Invalid("a {d.width}x{d.height} image has 1 to {full} mip levels, not {d.mipLevels}"); }
         if mips > 1 && isDepth(d.format) { return GfxError.Invalid("depth images have one mip level"); }
         if !validSamples(d.samples) { return GfxError.Invalid("an image has 1, 2, 4 or 8 samples, not {d.samples}"); }
+        var data = d.data;
+        var zeros = List<u8>();
+        if d.storage {
+            if storageTexel(d.format) == null { return GfxError.Invalid("a storage image is Rgba8, Rgba16F, Rgba32F, R32F or R32U, not {d.format}"); }
+            if d.kind != ImageKind.D2 || mips != 1 || d.samples != 1 { return GfxError.Invalid("a storage image is a D2 image of one mip level and one sample"); }
+            if data.len() == 0 {
+                // compute stages may read it before anything is stored
+                zeros = List<u8>.withCapacity(size);
+                for k in 0..size { ref zeros.push(0); }
+                data = zeros.asSlice();
+            }
+        }
         if d.samples > 1 {
             if !d.renderTarget { return GfxError.Invalid("a multisampled image is a render target"); }
             if mips > 1 { return GfxError.Invalid("a multisampled image has one mip level"); }
@@ -1288,9 +1319,9 @@ impl Device {
         }
         var o = ImageObj {
             width: d.width, height: d.height, format: d.format, renderTarget: d.renderTarget, mipLevels: mips, samples: d.samples,
-            kind: d.kind, layers: layers, be: mem.null<u8>(),
+            kind: d.kind, layers: layers, storage: d.storage, be: mem.null<u8>(),
         };
-        sysImage(s, ref o, d.data)?;
+        sysImage(s, ref o, data)?;
         if mips > 1 && d.data.len() != 0 && canGenerateMips(d.format) { sysGenerateMipmaps(s, mem.addr(o)); }
         Image { id: ref s[0].images.add(o) }
     }
@@ -1930,6 +1961,24 @@ fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding 
     io
 }
 
+// boundStorageImage returns the image a compute stage's storage image
+// binding x reads and writes, or panics when there is none or it was not
+// made for it: a storage image (ImageDesc.storage) of a format of the
+// binding's texel.
+fn boundStorageImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding x) : *ImageObj unsafe {
+    let k = int(x.slot);
+    if mem.isNull(bo) || k >= bo[0].nimages { panic("gfx: {code.name} writes storage image {k}, and the bindings have no image {k}"); }
+    let io = s[0].images.get(bo[0].images[k].id);
+    if mem.isNull(io) { panic("gfx: bindings use a destroyed image"); }
+    if !io[0].storage { panic("gfx: {code.name} writes image {k}, which was not made with ImageDesc.storage"); }
+    let want = storageTexel(io[0].format);
+    if want == null || want != x.texel() {
+        let t = match x.texel() { Vec4 => "vec4", F32 => "f32", U32 => "u32" };
+        panic("gfx: {code.name} writes image {k} as a StorageImage2D<{t}>, and it is a {io[0].format} image");
+    }
+    io
+}
+
 // regionOf is region of image o with its width and height filled in, or
 // why it is not one of o's.
 fn regionOf(*ImageObj o, ImageRegion region) : ImageRegion ! GfxError unsafe {
@@ -2087,6 +2136,10 @@ fn bindingUses(ref PipelineObj o) : void ! GfxError {
                     o.nuniforms += 1;
                 },
                 Texture => { if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; } },
+                StorageImage => {
+                    if !o.compute { return GfxError.Invalid("{code.name}: storage images (StorageImage2D<T>) are written by @compute stages"); }
+                    if int(b.slot) + 1 > o.nimages { o.nimages = int(b.slot) + 1; }
+                },
                 Sampler => { if int(b.slot) + 1 > o.nsamplers { o.nsamplers = int(b.slot) + 1; } },
                 Storage => {
                     if !o.compute { return GfxError.Invalid("{code.name}: vertex and fragment stages read storage buffers (Slice<T>); writing them (MutSlice<T>) takes a @compute stage"); }

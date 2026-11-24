@@ -455,6 +455,14 @@ impl<T> MutSlice<T> {
     fn format(view self, ref StrBuf b, str spec) { self.asSlice().formatInto(ref b, spec) }
 }
 
+impl<T: Int> MutSlice<T> {
+    // atomicAdd adds v to element i atomically (wrapping) and returns the
+    // element's value before: shader code's atomic counters and slot
+    // claims in a storage buffer (u32 or i32 elements there), as
+    // atomicAdd and InterlockedAdd do on the GPU.
+    fn atomicAdd(self, int i, T v) : T unsafe { atomicAddAt(self.slot(i), v) }
+}
+
 unsafe fn swapAt<T>(*T p, int i, int j) {
     var a = mem.read(p, i);
     mem.copy(mem.offset(p, i), mem.offset(p, j), 1);

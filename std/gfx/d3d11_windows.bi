@@ -69,6 +69,7 @@ struct D3D11Img {
     *u8 dsv;
     int layers;
     **u8 lviews;         // a layered render target's: an RTV (or DSV) of each layer's level 0
+    *u8 uav;             // a storage image's unordered access view
 }
 
 struct D3D11Pipe {
@@ -524,7 +525,7 @@ fn d3dReadBuffer(*DevState s, *BufferObj o) : List<u8> ! GfxError unsafe {
 // a texture with mips can be a render target, for GenerateMips, and gets
 // level 0 of data (GenerateMips makes the rest). A layered render target
 // gets a view of each layer to draw into.
-fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data, ImageKind kind = ImageKind.D2, int layers = 1) : D3D11Img ! GfxError unsafe {
+fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int samples, Slice<u8> data, ImageKind kind = ImageKind.D2, int layers = 1, bool storage = false) : D3D11Img ! GfxError unsafe {
     let depth = isDepth(f);
     let ms = samples > 1;
     var bind = u32(depth ? d3d11.BIND_DEPTH_STENCIL : d3d11.BIND_SHADER_RESOURCE);
@@ -532,6 +533,7 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     if ms && !depth { bind = 0; }
     let genMips = mips > 1 && canGenerateMips(f);
     if (target || genMips) && !depth { bind = bind | u32(d3d11.BIND_RENDER_TARGET); }
+    if storage { bind = bind | u32(d3d11.BIND_UNORDERED_ACCESS); }
     var format = dxgiFormat(f);
     if depth && !ms { format = dxgiDepthTypeless(f); }
     if ms {
@@ -563,7 +565,13 @@ fn d3dTexture(*D3D11 d, int w, int h, PixelFormat f, bool target, int mips, int 
     let r = ct(d[0].device, mem.addr(desc), withData ? init : mem.null<d3d11.SubresourceData>(), mem.addr(tex));
     if r < 0 { return GfxError.Failed("CreateTexture2D ({w}x{h} {f}, {kind} of {layers}, {mips} levels, {samples} samples) failed ({hr(r)})"); }
     if data.len() > 0 && mips > 1 { d3dUpload(d, tex, f, w, layerBytes, mips, layers, data); }
-    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>(), layers: layers, lviews: mem.null<*u8>() };
+    var img = D3D11Img { tex: tex, srv: mem.null<u8>(), rtv: mem.null<u8>(), dsv: mem.null<u8>(), layers: layers, lviews: mem.null<*u8>(), uav: mem.null<u8>() };
+    if storage {
+        // the whole texture (one level) in its own format
+        let d3d11.CreateUnorderedAccessViewFn uv = com(d[0].device, d3d11.ID3D11DEVICE_CREATEUNORDEREDACCESSVIEW);
+        let ru = uv(d[0].device, tex, mem.null<d3d11.UnorderedAccessViewDesc>(), mem.addr(img.uav));
+        if ru < 0 { release(tex); return GfxError.Failed("CreateUnorderedAccessView ({w}x{h} {f}) failed ({hr(ru)})"); }
+    }
     // the view shaders read: 2D, cube or array
     let srvFormat = depth ? int(dxgiDepthSrv(f)) : int(dxgiFormat(f));
     var sd = match kind {
@@ -641,6 +649,7 @@ fn d3dReleaseImg(ref D3D11Img x) unsafe {
         free(mem.cast<u8>(x.lviews));
         x.lviews = mem.null<*u8>();
     }
+    release(x.uav);
     release(x.srv);
     release(x.rtv);
     release(x.dsv);
@@ -657,7 +666,7 @@ fn d3dTargetView(*ImageObj o, view PassDesc d, bool depth) : *u8 unsafe {
 
 fn d3dImage(*DevState s, ref ImageObj o, Slice<u8> data) : void ! GfxError unsafe {
     let d = d3d11State(s);
-    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data, o.kind, o.layers)?;
+    let img = d3dTexture(d, o.width, o.height, o.format, o.renderTarget, o.mipLevels, o.samples, data, o.kind, o.layers, o.storage)?;
     let x = mem.cast<D3D11Img>(calloc(1, sizeof(D3D11Img)));
     x[0] = img;
     o.be = mem.cast<u8>(x);
@@ -1396,6 +1405,11 @@ fn d3dBindTextures(*DevState s, *D3D11 d, *PipelineObj po, *BindingsObj bo) unsa
                 var srv = mem.cast<D3D11Img>(io[0].be)[0].srv;
                 let d3d11.SetSlotsFn set = com(ctx, srvSlot);
                 set(ctx, u32.wrap(b.hlsl), 1, mem.addr(srv));
+            } else if b.kind == ShaderBindingKind.StorageImage {
+                let io = boundStorageImage(s, bo, code, b);
+                var uav = mem.cast<D3D11Img>(io[0].be)[0].uav;
+                let d3d11.CsSetUnorderedAccessViewsFn su = com(ctx, d3d11.ID3D11DEVICECONTEXT_CSSETUNORDEREDACCESSVIEWS);
+                su(ctx, u32.wrap(b.hlsl), 1, mem.addr(uav), mem.null<u32>());
             } else if b.kind == ShaderBindingKind.Sampler {
                 if mem.isNull(bo) || k >= bo[0].nsamplers { panic("gfx: {code.name} reads sampler {k}, and the bindings have no sampler {k}"); }
                 let so = s[0].samplers.get(bo[0].samplers[k].id);
