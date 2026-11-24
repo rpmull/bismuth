@@ -1,6 +1,6 @@
 // audio: sound playback through the OS's own audio API, with a mixer on
-// its own thread, and WAV and FLAC decoders, whole (load) or a block at a
-// time (openDecoder) (Ogg Vorbis is recognised, not yet decoded).
+// its own thread, and WAV, FLAC and MP3 decoders, whole (load) or a block
+// at a time (openDecoder) (Ogg Vorbis is recognised, not yet decoded).
 //
 //     let dev = audio.open()?;                  // the default output device
 //     defer dev.close();
@@ -133,8 +133,8 @@ fn firstTwo(view List<f32> s, int ch) : List<f32> {
     out
 }
 
-// decode reads a WAV or FLAC file's bytes (and, later, Ogg Vorbis), by
-// their signature.
+// decode reads a WAV, FLAC or MP3 file's bytes (and, later, Ogg Vorbis),
+// by their signature.
 fn decode(view List<u8> bytes) : Sound ! AudioError {
     if hasMagic(bytes, 0, "RIFF") || hasMagic(bytes, 0, "RIFX") { return decodeWav(bytes); }
     if hasMagic(bytes, 0, "OggS") { return decodeVorbis(bytes); }

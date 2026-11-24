@@ -93,7 +93,11 @@ fn decoder(view List<u8> bytes) : Shared<Decoder> ! AudioError {
         let Shared<Decoder> d = new SoundDecoder { ch: s.channels(), hz: s.rate(), total: s.frames(), s: s };
         return d;
     }
-    AudioError.Unsupported("not a WAV, FLAC or Ogg Vorbis file")
+    if mp3Detect(bytes, skip) {
+        let Shared<Decoder> d = mp3Open(bytes, skip)?;
+        return d;
+    }
+    AudioError.Unsupported("not a WAV, FLAC, MP3 or Ogg Vorbis file")
 }
 
 // openDecoder reads a sound file and opens a decoder on it (see decoder).
