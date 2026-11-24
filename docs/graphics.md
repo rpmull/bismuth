@@ -637,9 +637,14 @@ that data to `gfx`.
 - **Output**: a `DrawData` per frame, as Dear ImGui's `ImDrawData`:
   `gfx.UiVertex` vertices (20 bytes: pixel position, atlas uv, `Rgba8`),
   32-bit indices, and commands, each a run of indices with one scissor
-  rectangle and one texture. Every shape samples the atlas, so commands
-  change only with the scissor: a typical window adds two or three, and
-  runs that share a scissor are merged across windows.
+  rectangle and one texture. Every shape samples the atlas (texture 0),
+  so commands change only with the scissor: a typical window adds two or
+  three, and runs that share a scissor are merged across windows. Images
+  (`gui.image`, `drawImage`) are the program's textures, by an id of its
+  own: a command each, with uvs from 0 to 1 across the image, drawn by
+  `ui.gpu` with the `gfx.Image` that `setTexture` gave the id (a texture or
+  a render target, sampled bilinear) and by the CPU renderer from the
+  `image.Image` that `renderWith`'s map gives it.
 - **CPU reference renderer** (`cpu.bi`, `gui.render(frame, ref img)`):
   runs `gfx.uiVs` and `gfx.uiFs` on the CPU, snaps vertices to 1/16 pixel,
   fills by the top-left rule within the scissor rectangle, and blends
