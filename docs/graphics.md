@@ -510,7 +510,7 @@ dev.commit();
 | `dev.sampler(SamplerDesc { filter: .Nearest/.Linear, wrap: .Clamp/.Repeat/.Mirror })` | |
 | `dev.shader(code)`, `dev.pipelineWith(desc, vs, fs)` | compiled stages that pipelines can share; `dev.pipeline(desc)` makes its own from `desc.vertex` and `desc.fragment`. Stages load from the DXBC or Metal library bic precompiled where it could ([shaders.md §3.1](shaders.md#31-precompiled-binaries)); `dev.sourceCompiles()` counts those compiled from source |
 | `gfx.loadShader(path)` | a `ShaderCode` from a `.bishader` package written by `bic shader` |
-| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's |
+| `dev.pipeline(PipelineDesc { vertex, fragment, primitive, indexType, blend, cull, frontFace, depthCompare, depthWrite, colorFormat, depthFormat })` | everything but the bindings; formats default to the window's. `blendState`, `writeMask` and `alphaToCoverage`: [below](#what-an-engine-renderer-needs-602-and-after) |
 | `dev.bindings(BindingsDesc { vertex, vertexOffsets, index, indexOffset, images, samplers })` | what draws read; a stage's k-th texture and sampler read `images[k]` and `samplers[k]` |
 | `dev.beginPass(PassDesc { clear, action, color, depth, clearDepth })`, `dev.endPass()` | into the window, or into `color` (a render target image) |
 | `dev.encoder()` | an encoder for the open pass; one per thread |
@@ -634,6 +634,29 @@ How each part works:
   macOS 11 and later): a pipeline is made from the archive when it is
   there, else made and added, and the archive is written at `close`. MSL
   with no precompiled library is still compiled at load.
+
+### What an engine renderer needs (#602 and after)
+
+Claymore's renderer, ported from bgfx to std.gfx, needs the state bgfx
+gives a draw. These calls add it; each keeps the earlier behaviour as its
+default. `tests/gpu/gfxengine.bi` checks them on a headless device.
+
+| Call | What it does |
+|---|---|
+| `PipelineDesc.blendState: BlendState { srcColor, dstColor, opColor, srcAlpha, dstAlpha, opAlpha }` | any blend equation, overriding the `blend` preset: `BlendFactor` (`Zero`, `One`, `SrcColor`, `OneMinusSrcColor`, `SrcAlpha`, `OneMinusSrcAlpha`, `DstColor`, `OneMinusDstColor`, `DstAlpha`, `OneMinusDstAlpha`, `SrcAlphaSaturated`, `Constant`, `OneMinusConstant`) and `BlendOp` (`Add`, `Subtract`, `ReverseSubtract`, `Min`, `Max`). `Blend.state()` is a preset's equation. `Blend.Alpha` writes alpha as `src + dst * (1 - a)`; bgfx's `BLEND_ALPHA` blends alpha by the source alpha too, which is `BlendState.alpha()` |
+| `PipelineDesc.writeMask` | the channels written: `gfx.WRITE_RED`, `WRITE_GREEN`, `WRITE_BLUE`, `WRITE_ALPHA`, `WRITE_RGB`, `WRITE_ALL` (the default); 0 writes no color |
+| `enc.setBlendConstant(color)` | what the `Constant` factors read, for the following draws; each pass starts with (0, 0, 0, 0). Sorted passes keep each draw's |
+| `PipelineDesc.alphaToCoverage` | with MSAA, the fragment's alpha decides how many samples it covers (alpha-tested foliage) |
+
+How the backends do it: Vulkan's color blend attachment state and
+multisample state, with the blend constants as dynamic state
+(`vkCmdSetBlendConstants`); Direct3D 11's blend state object (its blend
+factor passed to `OMSetBlendState`) and Direct3D 12's pipeline blend
+description with `OMSetBlendFactor`; Metal's color attachment descriptor
+(its write mask bits are the other way round) and
+`setBlendColorRed:green:blue:alpha:`. Direct3D refuses color factors for
+alpha, so there `SrcColor` in an alpha factor is `SrcAlpha`, which is
+what it reads on the other APIs.
 
 
 ### Backends

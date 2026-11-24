@@ -473,6 +473,7 @@ type ListCopyTexture = extern c fn(*u8, *D12CopyLoc, u32, u32, u32, *D12CopyLoc,
 type ListSetU32 = extern c fn(*u8, u32);
 type ListViewports = extern c fn(*u8, u32, *d3d11.Viewport);
 type ListScissors = extern c fn(*u8, u32, *d3d11.Rect);
+type ListBlendFactor = extern c fn(*u8, *f32);
 type ListSetPtr = extern c fn(*u8, *u8);
 type ListBarrier = extern c fn(*u8, u32, *D12Barrier);
 type ListSetHeaps = extern c fn(*u8, u32, **u8);
@@ -1626,17 +1627,19 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     let fs = mem.cast<D3DCode>(s[0].shaders.get(o.fs.id)[0].be);
     var [16]d3d11.InputElementDesc elems;
     let ne = d3dInputLayout(desc.vertex, mem.cast<d3d11.InputElementDesc>(mem.addr(elems)));
-    let rb = d3dBlendDesc(desc.blend);
     var [8]D12RtBlend rts;
+    var [8]u32 rtvFormats;
     for i in 0..8 {
         rts[i] = D12RtBlend { enable: 0, logicEnable: 0, src: 2, dst: 1, op: 1, srcAlpha: 2, dstAlpha: 1, opAlpha: 1, logicOp: 4, writeMask: 15 };
     }
-    rts[0] = D12RtBlend {
-        enable: rb.blendEnable, logicEnable: 0, src: rb.srcBlend, dst: rb.destBlend, op: rb.blendOp, srcAlpha: rb.srcBlendAlpha,
-        dstAlpha: rb.destBlendAlpha, opAlpha: rb.blendOpAlpha, logicOp: 4, writeMask: 15,
-    };
-    var [8]u32 rtvFormats;
-    rtvFormats[0] = dxgiFormat(desc.colorFormat);
+    for t in 0..o.ntargets {
+        let rb = d3dBlendDesc(o.targets[t]);
+        rts[t] = D12RtBlend {
+            enable: rb.blendEnable, logicEnable: 0, src: rb.srcBlend, dst: rb.destBlend, op: rb.blendOp, srcAlpha: rb.srcBlendAlpha,
+            dstAlpha: rb.destBlendAlpha, opAlpha: rb.blendOpAlpha, logicOp: 4, writeMask: rb.renderTargetWriteMask,
+        };
+        rtvFormats[t] = dxgiFormat(o.targets[t].format);
+    }
     let noCode = D12Bytecode { code: mem.null<u8>(), size: 0 };
     var pd = D12PsoDesc {
         rootSig: p[0].root,
@@ -1644,7 +1647,7 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         ps: D12Bytecode { code: fs[0].code, size: fs[0].size },
         ds: noCode, hs: noCode, gs: noCode,
         so: D12StreamOutput { decls: mem.null<u8>(), count: 0, strides: mem.null<u32>(), nstrides: 0, rasterized: 0 },
-        blend: D12BlendDesc { alphaToCoverage: 0, independent: 0, rt: rts },
+        blend: D12BlendDesc { alphaToCoverage: desc.alphaToCoverage ? 1 : 0, independent: o.ntargets > 1 ? 1 : 0, rt: rts },
         sampleMask: 4294967295,
         raster: D12RasterDesc {
             fill: 3, cull: match desc.cull { None => 1, Front => 2, Back => 3 }, frontCcw: desc.frontFace == Winding.Ccw ? 1 : 0,
@@ -1655,7 +1658,7 @@ fn d12Pipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         input: D12InputLayout { elems: mem.cast<d3d11.InputElementDesc>(mem.addr(elems)), count: u32.wrap(ne) },
         stripCut: 0,
         topologyType: match desc.primitive { Points => 1, Lines => 2, LineStrip => 2, Triangles => 3, TriangleStrip => 3 },
-        numTargets: 1, rtvFormats: rtvFormats,
+        numTargets: u32.wrap(o.ntargets), rtvFormats: rtvFormats,
         dsvFormat: desc.depthFormat == PixelFormat.None ? 0 : dxgiFormat(desc.depthFormat),
         sampleCount: u32.wrap(desc.samples), sampleQuality: 0, nodeMask: 0, cached: noCode, flags: 0,
     };
@@ -1928,6 +1931,9 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
         sv(list, 1, mem.addr(vp));
         var sc = d3d11.Rect { left: 0, top: 0, right: i32.wrap(w), bottom: i32.wrap(h) };
         ss(list, 1, mem.addr(sc));
+        var [4]f32 zero;
+        let ListBlendFactor bf = com(list, 23);    // OMSetBlendFactor
+        bf(list, mem.cast<f32>(mem.addr(zero)));
     }
     // graphics or compute root setters
     let ListSetCbv setCbv = com(list, compute ? 37 : 38);
@@ -2052,6 +2058,13 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                 let r = wordRect(words, i);
                 var x = d3d11.Viewport { topLeftX: f32(r.x), topLeftY: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
                 sv(list, 1, mem.addr(x));
+            }
+            i += 5;
+        } else if op == OP_BLEND_CONSTANT {
+            if !compute {
+                var c = wordColor(words, i);
+                let ListBlendFactor bf = com(list, 23);
+                bf(list, mem.cast<f32>(mem.addr(c)));
             }
             i += 5;
         } else if op == OP_SORT_KEY {

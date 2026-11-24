@@ -653,29 +653,46 @@ fn d3dSamplerDesc(view SamplerDesc s) : d3d11.SamplerDesc {
     }
 }
 
-fn d3dBlendDesc(Blend b) : d3d11.RenderTargetBlendDesc {
-    let one = u32(d3d11.BLEND_ONE);
-    let zero = u32(d3d11.BLEND_ZERO);
-    let srcAlpha = u32(d3d11.BLEND_SRC_ALPHA);
-    let invSrcAlpha = u32(d3d11.BLEND_INV_SRC_ALPHA);
-    let add = u32(d3d11.BLEND_OP_ADD);
-    let all = u8(d3d11.COLOR_WRITE_ENABLE_ALL);
-    match b {
-        None => d3d11.RenderTargetBlendDesc {
-            blendEnable: 0, srcBlend: one, destBlend: zero, blendOp: add, srcBlendAlpha: one, destBlendAlpha: zero, blendOpAlpha: add, renderTargetWriteMask: all,
-        },
-        Alpha => d3d11.RenderTargetBlendDesc {
-            blendEnable: 1, srcBlend: srcAlpha, destBlend: invSrcAlpha, blendOp: add, srcBlendAlpha: one, destBlendAlpha: invSrcAlpha, blendOpAlpha: add,
-            renderTargetWriteMask: all,
-        },
-        Premultiplied => d3d11.RenderTargetBlendDesc {
-            blendEnable: 1, srcBlend: one, destBlend: invSrcAlpha, blendOp: add, srcBlendAlpha: one, destBlendAlpha: invSrcAlpha, blendOpAlpha: add,
-            renderTargetWriteMask: all,
-        },
-        Additive => d3d11.RenderTargetBlendDesc {
-            blendEnable: 1, srcBlend: srcAlpha, destBlend: one, blendOp: add, srcBlendAlpha: one, destBlendAlpha: one, blendOpAlpha: add, renderTargetWriteMask: all,
-        },
+// d3dBlendDesc is a color target's D3D11_RENDER_TARGET_BLEND_DESC, which
+// D3D12_RENDER_TARGET_BLEND_DESC shares the values of.
+fn d3dBlendDesc(view TargetState t) : d3d11.RenderTargetBlendDesc {
+    let b = t.state;
+    d3d11.RenderTargetBlendDesc {
+        blendEnable: t.blend ? 1 : 0, srcBlend: d3dBlendFactor(b.srcColor, false), destBlend: d3dBlendFactor(b.dstColor, false), blendOp: d3dBlendOp(b.opColor),
+        srcBlendAlpha: d3dBlendFactor(b.srcAlpha, true), destBlendAlpha: d3dBlendFactor(b.dstAlpha, true), blendOpAlpha: d3dBlendOp(b.opAlpha),
+        renderTargetWriteMask: t.writeMask,
     }
+}
+
+// d3dBlendFactor is a D3D11_BLEND (D3D12_BLEND has the same values). An
+// alpha factor may not name a color, so the color ones become their alpha
+// counterparts there, which is what they read in alpha anyway.
+fn d3dBlendFactor(BlendFactor f, bool alpha) : u32 {
+    u32(match f {
+        Zero => d3d11.BLEND_ZERO,
+        One => d3d11.BLEND_ONE,
+        SrcColor => alpha ? d3d11.BLEND_SRC_ALPHA : d3d11.BLEND_SRC_COLOR,
+        OneMinusSrcColor => alpha ? d3d11.BLEND_INV_SRC_ALPHA : d3d11.BLEND_INV_SRC_COLOR,
+        SrcAlpha => d3d11.BLEND_SRC_ALPHA,
+        OneMinusSrcAlpha => d3d11.BLEND_INV_SRC_ALPHA,
+        DstColor => alpha ? d3d11.BLEND_DEST_ALPHA : d3d11.BLEND_DEST_COLOR,
+        OneMinusDstColor => alpha ? d3d11.BLEND_INV_DEST_ALPHA : d3d11.BLEND_INV_DEST_COLOR,
+        DstAlpha => d3d11.BLEND_DEST_ALPHA,
+        OneMinusDstAlpha => d3d11.BLEND_INV_DEST_ALPHA,
+        SrcAlphaSaturated => d3d11.BLEND_SRC_ALPHA_SAT,
+        Constant => d3d11.BLEND_BLEND_FACTOR,
+        OneMinusConstant => d3d11.BLEND_INV_BLEND_FACTOR,
+    })
+}
+
+fn d3dBlendOp(BlendOp o) : u32 {
+    u32(match o {
+        Add => d3d11.BLEND_OP_ADD,
+        Subtract => d3d11.BLEND_OP_SUBTRACT,
+        ReverseSubtract => d3d11.BLEND_OP_REV_SUBTRACT,
+        Min => d3d11.BLEND_OP_MIN,
+        Max => d3d11.BLEND_OP_MAX,
+    })
 }
 
 fn d3dCompare(Compare c) : u32 {
@@ -746,10 +763,8 @@ fn d3dPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         let r3 = cl(dev, mem.cast<d3d11.InputElementDesc>(mem.addr(elems)), u32.wrap(n), vs[0].code, vs[0].size, mem.addr(p[0].layout));
         if r3 < 0 { return GfxError.Failed("CreateInputLayout ({desc.vertex.name}) failed ({hr(r3)})"); }
     }
-    // the targets after the first are unused (independentBlendEnable 0); zeroed, as before
-    var [8]d3d11.RenderTargetBlendDesc rts;
-    rts[0] = d3dBlendDesc(desc.blend);
-    var bd = d3d11.BlendDesc { alphaToCoverageEnable: 0, independentBlendEnable: 0, renderTarget: rts };
+    var bd = d3d11.BlendDesc { alphaToCoverageEnable: desc.alphaToCoverage ? 1 : 0, independentBlendEnable: o.ntargets > 1 ? 1 : 0 };
+    for t in 0..o.ntargets { bd.renderTarget[t] = d3dBlendDesc(o.targets[t]); }
     let d3d11.CreateBlendStateFn cb = com(dev, d3d11.ID3D11DEVICE_CREATEBLENDSTATE);
     let r4 = cb(dev, mem.addr(bd), mem.addr(p[0].blend));
     if r4 < 0 { return GfxError.Failed("CreateBlendState failed ({hr(r4)})"); }
@@ -915,6 +930,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
     var ibDirty = true;
     var [16]u32 unif;       // in 16-byte constants
     var [16]u32 unifSize;
+    var [4]f32 blendConst;  // OMSetBlendState's factor: (0, 0, 0, 0) at the pass's start
     var cb = d[0].cb;
     let words = e[0].words;
     let n = e[0].len;
@@ -998,7 +1014,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     let d3d11.SetU32Fn tp = com(ctx, d3d11.ID3D11DEVICECONTEXT_IASETPRIMITIVETOPOLOGY);
                     tp(ctx, p[0].topology);
                     let d3d11.OmSetBlendStateFn sb = com(ctx, d3d11.ID3D11DEVICECONTEXT_OMSETBLENDSTATE);
-                    sb(ctx, p[0].blend, mem.null<f32>(), 4294967295);
+                    sb(ctx, p[0].blend, mem.cast<f32>(mem.addr(blendConst)), 4294967295);
                     let d3d11.OmSetDepthStencilStateFn sd = com(ctx, d3d11.ID3D11DEVICECONTEXT_OMSETDEPTHSTENCILSTATE);
                     sd(ctx, p[0].depth, 0);
                     let d3d11.SetObjectFn sr = com(ctx, d3d11.ID3D11DEVICECONTEXT_RSSETSTATE);
@@ -1033,6 +1049,13 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                 let r = wordRect(words, i);
                 var x = d3d11.Viewport { topLeftX: f32(r.x), topLeftY: f32(r.y), width: f32(r.w), height: f32(r.h), minDepth: 0.0, maxDepth: 1.0 };
                 sv(ctx, 1, mem.addr(x));
+            }
+            i += 5;
+        } else if op == OP_BLEND_CONSTANT {
+            blendConst = wordColor(words, i);
+            if !compute && !mem.isNull(p) {
+                let d3d11.OmSetBlendStateFn sb = com(ctx, d3d11.ID3D11DEVICECONTEXT_OMSETBLENDSTATE);
+                sb(ctx, p[0].blend, mem.cast<f32>(mem.addr(blendConst)), 4294967295);
             }
             i += 5;
         } else if op == OP_SORT_KEY {

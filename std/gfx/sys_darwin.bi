@@ -610,14 +610,23 @@ fn mtlLibraryFromData(*u8 device, view ShaderCode c) : *u8 unsafe {
 
 fn sysDropShader(*DevState s, *ShaderObj o) unsafe { mtlDoomObj(mtlState(s), o[0].be); }
 
-fn mtlBlendFactors(Blend b) : [4]u64 {
-    // src color, dst color, src alpha, dst alpha: Zero 0, One 1, SourceAlpha 4, OneMinusSourceAlpha 5
-    match b {
-        None => [1, 0, 1, 0],
-        Alpha => [4, 5, 1, 5],
-        Premultiplied => [1, 5, 1, 5],
-        Additive => [4, 1, 1, 1],
+fn mtlBlendFactor(BlendFactor f) : u64 {
+    match f {
+        Zero => 0, One => 1, SrcColor => 2, OneMinusSrcColor => 3, SrcAlpha => 4, OneMinusSrcAlpha => 5, DstColor => 6, OneMinusDstColor => 7,
+        DstAlpha => 8, OneMinusDstAlpha => 9, SrcAlphaSaturated => 10, Constant => 11, OneMinusConstant => 12,
     }
+}
+
+fn mtlBlendOp(BlendOp o) : u64 { match o { Add => 0, Subtract => 1, ReverseSubtract => 2, Min => 3, Max => 4 } }
+
+// mtlWriteMask is a MTLColorWriteMask: red is bit 3, alpha bit 0.
+fn mtlWriteMask(u8 m) : u64 {
+    var u64 r = 0;
+    if (m & WRITE_RED) != 0 { r = r | 8; }
+    if (m & WRITE_GREEN) != 0 { r = r | 4; }
+    if (m & WRITE_BLUE) != 0 { r = r | 2; }
+    if (m & WRITE_ALPHA) != 0 { r = r | 1; }
+    r
 }
 
 fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
@@ -646,16 +655,23 @@ fn sysPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
     defer objc.call(pd, "release");
     objc.msg1(pd, objc.sel("setVertexFunction:"), s[0].shaders.get(o.vs.id)[0].be);
     objc.msg1(pd, objc.sel("setFragmentFunction:"), s[0].shaders.get(o.fs.id)[0].be);
-    let ca = objc.msgU(objc.call(pd, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), 0);
-    objc.msgU(ca, objc.sel("setPixelFormat:"), mtlFormat(d.colorFormat));
-    if d.blend != Blend.None {
-        let f = mtlBlendFactors(d.blend);
-        objc.msgB(ca, objc.sel("setBlendingEnabled:"), true);
-        objc.msgU(ca, objc.sel("setSourceRGBBlendFactor:"), f[0]);
-        objc.msgU(ca, objc.sel("setDestinationRGBBlendFactor:"), f[1]);
-        objc.msgU(ca, objc.sel("setSourceAlphaBlendFactor:"), f[2]);
-        objc.msgU(ca, objc.sel("setDestinationAlphaBlendFactor:"), f[3]);
+    for t in 0..o.ntargets {
+        let x = o.targets[t];
+        let ca = objc.msgU(objc.call(pd, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), u64(t));
+        objc.msgU(ca, objc.sel("setPixelFormat:"), mtlFormat(x.format));
+        objc.msgU(ca, objc.sel("setWriteMask:"), mtlWriteMask(x.writeMask));
+        if x.blend {
+            let b = x.state;
+            objc.msgB(ca, objc.sel("setBlendingEnabled:"), true);
+            objc.msgU(ca, objc.sel("setSourceRGBBlendFactor:"), mtlBlendFactor(b.srcColor));
+            objc.msgU(ca, objc.sel("setDestinationRGBBlendFactor:"), mtlBlendFactor(b.dstColor));
+            objc.msgU(ca, objc.sel("setRgbBlendOperation:"), mtlBlendOp(b.opColor));
+            objc.msgU(ca, objc.sel("setSourceAlphaBlendFactor:"), mtlBlendFactor(b.srcAlpha));
+            objc.msgU(ca, objc.sel("setDestinationAlphaBlendFactor:"), mtlBlendFactor(b.dstAlpha));
+            objc.msgU(ca, objc.sel("setAlphaBlendOperation:"), mtlBlendOp(b.opAlpha));
+        }
     }
+    if d.alphaToCoverage { objc.msgB(pd, objc.sel("setAlphaToCoverageEnabled:"), true); }
     if d.depthFormat != PixelFormat.None { objc.msgU(pd, objc.sel("setDepthAttachmentPixelFormat:"), mtlFormat(d.depthFormat)); }
     objc.msgU(pd, objc.sel("setRasterSampleCount:"), u64(d.samples));
     let vd = objc.call(objc.cls("MTLVertexDescriptor"), "vertexDescriptor");
@@ -835,9 +851,12 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     let draw = objc.send<extern c fn(*u8, *u8, u64, u64, u64, u64)>();
     let drawIdx = objc.send<extern c fn(*u8, *u8, u64, u64, u64, *u8, u64, u64, i64, u64)>();
     let dispatch = objc.send<extern c fn(*u8, *u8, MTLSize, MTLSize)>();
+    let setBlendColor = objc.send<extern c fn(*u8, *u8, f32, f32, f32, f32)>();
+    let blendColorSel = objc.sel("setBlendColorRed:green:blue:alpha:");
     if !compute {
         setViewport(enc, sl.setViewport, MTLViewport { x: 0.0, y: 0.0, w: f64(w), h: f64(h), znear: 0.0, zfar: 1.0 });
         setScissor(enc, sl.setScissor, MTLScissorRect { x: 0, y: 0, w: u64(w), h: u64(h) });
+        setBlendColor(enc, blendColorSel, 0.0, 0.0, 0.0, 0.0);
     }
 
     var po = mem.null<PipelineObj>();
@@ -952,6 +971,12 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
             if !compute {
                 let r = wordRect(words, i);
                 setViewport(enc, sl.setViewport, MTLViewport { x: f64(r.x), y: f64(r.y), w: f64(r.w), h: f64(r.h), znear: 0.0, zfar: 1.0 });
+            }
+            i += 5;
+        } else if op == OP_BLEND_CONSTANT {
+            if !compute {
+                let c = wordColor(words, i);
+                setBlendColor(enc, blendColorSel, c[0], c[1], c[2], c[3]);
             }
             i += 5;
         } else if op == OP_SORT_KEY {

@@ -2,7 +2,8 @@
 // pass's encoders are rewritten into new command streams in which the
 // draws go in order of (sort key, pipeline, bindings), and recorded order
 // within equal keys. Each draw carries the state it was recorded with
-// (pipeline, bindings, uniform blocks, scissor and viewport); the new
+// (pipeline, bindings, uniform blocks, scissor, viewport and blend
+// constant); the new
 // streams restate only what changes from one draw to the next, so a
 // frame recorded with the pipeline changing on every draw is translated
 // with as few pipeline and bindings changes as its keys allow.
@@ -20,6 +21,7 @@ struct SortDraw {
     u32  bind;
     *u32 scissor;    // the OP_SCISSOR command in force, or null (the whole target)
     *u32 viewport;   // the OP_VIEWPORT command in force, or null
+    *u32 blendConst; // the OP_BLEND_CONSTANT command in force, or null (0, 0, 0, 0)
     int  unif;       // its uniform blocks: state unif of Sorter.unif, or -1
 }
 
@@ -203,6 +205,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var u32 key = 0;
         var sc = mem.null<u32>();
         var vp = mem.null<u32>();
+        var bc = mem.null<u32>();
         for j in 0..nslots { cur[j] = mem.null<u32>(); }
         var state = -1;
         var dirty = nslots > 0;
@@ -216,7 +219,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                     nstates += 1;
                     dirty = false;
                 }
-                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, unif: state };
+                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, blendConst: bc, unif: state };
                 let k = (u64(key) << 32) | (u64(pipe & 65535) << 16) | u64(bind & 65535);
                 so[0].keys[n] = k;
                 so[0].order[n] = u32.wrap(n);
@@ -239,6 +242,8 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 sc = w;
             } else if op == OP_VIEWPORT {
                 vp = w;
+            } else if op == OP_BLEND_CONSTANT {
+                bc = w;
             } else if op == OP_SORT_KEY {
                 key = w[1];
             } else if op == OP_DISPATCH {
@@ -268,6 +273,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var u32 bind = 0;
         var sc = mem.null<u32>();
         var vp = mem.null<u32>();
+        var bc = mem.null<u32>();
         for j in 0..nslots { cur[j] = mem.null<u32>(); }
         var j = at;
         while j < end {
@@ -299,6 +305,21 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
             if d[0].viewport != vp {
                 if mem.isNull(d[0].viewport) { putRect(out, OP_VIEWPORT, 0, 0, rec[0].width, rec[0].height); } else { putWords(out, d[0].viewport, 5); }
                 vp = d[0].viewport;
+            }
+            if d[0].blendConst != bc {
+                if mem.isNull(d[0].blendConst) {
+                    ensureWords(out, 5);
+                    let p = mem.offset(out[0].words, out[0].len);
+                    p[0] = u32.wrap(OP_BLEND_CONSTANT);
+                    p[1] = 0;
+                    p[2] = 0;
+                    p[3] = 0;
+                    p[4] = 0;
+                    out[0].len += 5;
+                } else {
+                    putWords(out, d[0].blendConst, 5);
+                }
+                bc = d[0].blendConst;
             }
             putWords(out, d[0].draw, int(d[0].draw[0] & 255) == OP_DRAW ? 4 : 5);
             out[0].draws += 1;

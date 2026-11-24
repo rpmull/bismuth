@@ -886,6 +886,7 @@ struct Vk {
     extern c fn(*u8, u32, u32, u32, i32, u32) cmdDrawIndexed;
     extern c fn(*u8, u32, u32, *VkViewport) cmdSetViewport;
     extern c fn(*u8, u32, u32, *VkRect2D) cmdSetScissor;
+    extern c fn(*u8, *f32) cmdSetBlendConstants;
     extern c fn(*u8, u64, u64, u32, *VkBufferCopy) cmdCopyBuffer;
     extern c fn(*u8, u64, u64, i32, u32, *VkBufferImageCopy) cmdCopyBufferToImage;
     extern c fn(*u8, i32, *u8) getFormatProperties;
@@ -1301,6 +1302,7 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].cmdDrawIndexed = vkDev(v, "vkCmdDrawIndexed", ref missing);
     v[0].cmdSetViewport = vkDev(v, "vkCmdSetViewport", ref missing);
     v[0].cmdSetScissor = vkDev(v, "vkCmdSetScissor", ref missing);
+    v[0].cmdSetBlendConstants = vkDev(v, "vkCmdSetBlendConstants", ref missing);
     v[0].cmdCopyBuffer = vkDev(v, "vkCmdCopyBuffer", ref missing);
     v[0].cmdCopyBufferToImage = vkDev(v, "vkCmdCopyBufferToImage", ref missing);
     v[0].createComputePipelines = vkDev(v, "vkCreateComputePipelines", ref missing);
@@ -2258,7 +2260,8 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         depthBias: 0, depthBiasConstant: 0.0, depthBiasClamp: 0.0, depthBiasSlope: 0.0, lineWidth: 1.0,
     };
     var ms = VkPipelineMultisampleStateCreateInfo {
-        sType: 24, next: none, flags: 0, samples: u32.wrap(d.samples), sampleShading: 0, minSampleShading: 0.0, sampleMask: mem.null<u32>(), alphaToCoverage: 0, alphaToOne: 0,
+        sType: 24, next: none, flags: 0, samples: u32.wrap(d.samples), sampleShading: 0, minSampleShading: 0.0, sampleMask: mem.null<u32>(),
+        alphaToCoverage: d.alphaToCoverage ? 1 : 0, alphaToOne: 0,
     };
     let keep = VkStencilOpState { failOp: 0, passOp: 0, depthFailOp: 0, compareOp: 7, compareMask: 0, writeMask: 0, reference: 0 };
     let hasDepth = d.depthFormat != PixelFormat.None;
@@ -2267,22 +2270,28 @@ fn vkPipeline(*DevState s, ref PipelineObj o) : void ! GfxError unsafe {
         sType: 25, next: none, flags: 0, depthTest: test ? 1 : 0, depthWrite: test && d.depthWrite ? 1 : 0,
         depthCompare: vkCompare(d.depthCompare), depthBounds: 0, stencilTest: 0, front: keep, back: keep, minDepthBounds: 0.0, maxDepthBounds: 1.0,
     };
-    var att = match d.blend {
-        None => VkPipelineColorBlendAttachmentState { enable: 0, srcColor: 1, dstColor: 0, colorOp: 0, srcAlpha: 1, dstAlpha: 0, alphaOp: 0, writeMask: 15 },
-        Alpha => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 6, dstColor: 7, colorOp: 0, srcAlpha: 1, dstAlpha: 7, alphaOp: 0, writeMask: 15 },
-        Premultiplied => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 1, dstColor: 7, colorOp: 0, srcAlpha: 1, dstAlpha: 7, alphaOp: 0, writeMask: 15 },
-        Additive => VkPipelineColorBlendAttachmentState { enable: 1, srcColor: 6, dstColor: 1, colorOp: 0, srcAlpha: 1, dstAlpha: 1, alphaOp: 0, writeMask: 15 },
-    };
+    var [8]VkPipelineColorBlendAttachmentState atts;
+    var [8]i32 colorFormats;
+    for t in 0..o.ntargets {
+        let x = o.targets[t];
+        let b = x.state;
+        atts[t] = VkPipelineColorBlendAttachmentState {
+            enable: x.blend ? 1 : 0, srcColor: vkBlendFactor(b.srcColor), dstColor: vkBlendFactor(b.dstColor), colorOp: vkBlendOp(b.opColor),
+            srcAlpha: vkBlendFactor(b.srcAlpha), dstAlpha: vkBlendFactor(b.dstAlpha), alphaOp: vkBlendOp(b.opAlpha), writeMask: u32(x.writeMask),
+        };
+        colorFormats[t] = vkFormat(x.format);
+    }
     var cb = VkPipelineColorBlendStateCreateInfo {
-        sType: 26, next: none, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: 1, attachments: mem.addr(att), constants: [0.0, 0.0, 0.0, 0.0],
+        sType: 26, next: none, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: u32.wrap(o.ntargets),
+        attachments: mem.cast<VkPipelineColorBlendAttachmentState>(mem.addr(atts)), constants: [0.0, 0.0, 0.0, 0.0],
     };
-    var [2]i32 dynStates;
+    var [3]i32 dynStates;
     dynStates[0] = 0;     // VIEWPORT
     dynStates[1] = 1;     // SCISSOR
-    var dy = VkPipelineDynamicStateCreateInfo { sType: 27, next: none, flags: 0, count: 2, states: mem.cast<i32>(mem.addr(dynStates)) };
-    var i32 colorFormat = vkFormat(d.colorFormat);
+    dynStates[2] = 4;     // BLEND_CONSTANTS
+    var dy = VkPipelineDynamicStateCreateInfo { sType: 27, next: none, flags: 0, count: 3, states: mem.cast<i32>(mem.addr(dynStates)) };
     var ri = VkPipelineRenderingCreateInfo {
-        sType: 1000044002, next: none, viewMask: 0, colorCount: 1, colorFormats: mem.addr(colorFormat),
+        sType: 1000044002, next: none, viewMask: 0, colorCount: u32.wrap(o.ntargets), colorFormats: mem.cast<i32>(mem.addr(colorFormats)),
         depthFormat: hasDepth ? vkFormat(d.depthFormat) : 0, stencilFormat: 0,
     };
     var gci = VkGraphicsPipelineCreateInfo {
@@ -2856,6 +2865,8 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
         v[0].cmdSetViewport(cb, 0, 1, mem.addr(vp));
         var sc = VkRect2D { x: 0, y: 0, width: u32.wrap(w), height: u32.wrap(h) };
         v[0].cmdSetScissor(cb, 0, 1, mem.addr(sc));
+        var [4]f32 zero;
+        v[0].cmdSetBlendConstants(cb, mem.cast<f32>(mem.addr(zero)));
     }
 
     var po = mem.null<PipelineObj>();
@@ -2984,6 +2995,12 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                     width: f32(int(i32.wrap(int(words[i + 3])))), height: f32(int(i32.wrap(int(words[i + 4])))), minDepth: 0.0, maxDepth: 1.0,
                 };
                 v[0].cmdSetViewport(cb, 0, 1, mem.addr(x));
+            }
+            i += 5;
+        } else if op == OP_BLEND_CONSTANT {
+            if !compute {
+                var c = wordColor(words, i);
+                v[0].cmdSetBlendConstants(cb, mem.cast<f32>(mem.addr(c)));
             }
             i += 5;
         } else if op == OP_SORT_KEY {
@@ -3168,6 +3185,15 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].blocks), 0);
     free(mem.cast<u8>(v));
 }
+
+fn vkBlendFactor(BlendFactor f) : i32 {
+    match f {
+        Zero => 0, One => 1, SrcColor => 2, OneMinusSrcColor => 3, DstColor => 4, OneMinusDstColor => 5, SrcAlpha => 6, OneMinusSrcAlpha => 7,
+        DstAlpha => 8, OneMinusDstAlpha => 9, Constant => 10, OneMinusConstant => 11, SrcAlphaSaturated => 14,
+    }
+}
+
+fn vkBlendOp(BlendOp o) : i32 { match o { Add => 0, Subtract => 1, ReverseSubtract => 2, Min => 3, Max => 4 } }
 
 fn vkCompare(Compare c) : i32 {
     match c { Never => 0, Less => 1, Equal => 2, LessEqual => 3, Greater => 4, NotEqual => 5, GreaterEqual => 6, Always => 7 }

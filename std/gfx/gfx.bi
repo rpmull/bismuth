@@ -128,12 +128,73 @@ enum IndexType { U16, U32 }
 
 enum Primitive { Triangles, TriangleStrip, Lines, LineStrip, Points }
 
+// Blend is a blend preset; PipelineDesc.blendState spells out any other.
 enum Blend {
     None,             // replace
-    Alpha,            // color: src * a + dst * (1 - a); alpha: src + dst * (1 - a)
+    Alpha,            // color: src * a + dst * (1 - a); alpha: src + dst * (1 - a) (bgfx's BLEND_ALPHA: BlendState.alpha())
     Premultiplied,    // src + dst * (1 - src.a)
     Additive,         // src * a + dst
 }
+
+// BlendFactor scales a blend's source or destination: by the source
+// fragment (Src), the target's value (Dst) or the pass's blend constant
+// (Constant: enc.setBlendConstant). In an alpha factor the Color ones
+// read alpha.
+enum BlendFactor {
+    Zero, One, SrcColor, OneMinusSrcColor, SrcAlpha, OneMinusSrcAlpha, DstColor, OneMinusDstColor,
+    DstAlpha, OneMinusDstAlpha, SrcAlphaSaturated, Constant, OneMinusConstant,
+}
+
+// BlendOp combines the scaled source and destination. Min and Max ignore
+// the factors.
+enum BlendOp { Add, Subtract, ReverseSubtract, Min, Max }
+
+// BlendState is a blend equation for color (rgb) and alpha:
+// result = src * srcFactor <op> dst * dstFactor. The default replaces.
+struct BlendState {
+    BlendFactor srcColor = BlendFactor.One;
+    BlendFactor dstColor = BlendFactor.Zero;
+    BlendOp     opColor = BlendOp.Add;
+    BlendFactor srcAlpha = BlendFactor.One;
+    BlendFactor dstAlpha = BlendFactor.Zero;
+    BlendOp     opAlpha = BlendOp.Add;
+}
+
+impl BlendState {
+    // alpha is straight alpha blending on alpha too (bgfx's
+    // BGFX_STATE_BLEND_ALPHA): src * a + dst * (1 - a) in every channel.
+    fn alpha() : BlendState {
+        BlendState { srcColor: .SrcAlpha, dstColor: .OneMinusSrcAlpha, srcAlpha: .SrcAlpha, dstAlpha: .OneMinusSrcAlpha }
+    }
+
+    // replaces reports whether the state writes the source unchanged,
+    // which needs no blending.
+    fn replaces(view self) : bool {
+        self.srcColor == BlendFactor.One && self.dstColor == BlendFactor.Zero && self.opColor == BlendOp.Add
+            && self.srcAlpha == BlendFactor.One && self.dstAlpha == BlendFactor.Zero && self.opAlpha == BlendOp.Add
+    }
+}
+
+impl Blend {
+    // state is the preset's blend equation.
+    fn state(self) : BlendState {
+        match self {
+            None => BlendState {},
+            Alpha => BlendState { srcColor: .SrcAlpha, dstColor: .OneMinusSrcAlpha, srcAlpha: .One, dstAlpha: .OneMinusSrcAlpha },
+            Premultiplied => BlendState { srcColor: .One, dstColor: .OneMinusSrcAlpha, srcAlpha: .One, dstAlpha: .OneMinusSrcAlpha },
+            Additive => BlendState { srcColor: .SrcAlpha, dstColor: .One, srcAlpha: .One, dstAlpha: .One },
+        }
+    }
+}
+
+// Color write masks (PipelineDesc.writeMask): the channels a pipeline
+// writes into its color target.
+const u8 WRITE_RED = 1;
+const u8 WRITE_GREEN = 2;
+const u8 WRITE_BLUE = 4;
+const u8 WRITE_ALPHA = 8;
+const u8 WRITE_RGB = 7;
+const u8 WRITE_ALL = 15;
 
 enum Cull { None, Back, Front }
 
@@ -193,6 +254,9 @@ struct PipelineDesc {
     Primitive   primitive = Primitive.Triangles;
     IndexType   indexType = IndexType.U32;
     Blend       blend = Blend.None;
+    BlendState? blendState = null;               // any blend equation; overrides blend when set
+    u8          writeMask = WRITE_ALL;           // the color channels written (WRITE_RED | ... ); 0 writes none
+    bool        alphaToCoverage = false;         // with MSAA: the fragment's alpha decides the samples it covers
     Cull        cull = Cull.None;
     Winding     frontFace = Winding.Ccw;
     Compare     depthCompare = Compare.Always;   // Always and no depthWrite: no depth test
@@ -392,6 +456,14 @@ struct StorageUse {
     int  hlsl;     // u<hlsl> when written, else t<hlsl>
 }
 
+// TargetState is how a pipeline writes one of its color targets.
+struct TargetState {
+    PixelFormat format;
+    bool        blend;        // blending on: state is not a plain replace
+    BlendState  state;
+    u8          writeMask;    // WRITE_* bits
+}
+
 // A compute pipeline (compute is set) keeps its stage in desc.vertex and
 // in vs; desc.fragment is the same code and fs is not set. stageCount
 // says how many of desc's stages a backend looks at.
@@ -401,6 +473,8 @@ struct PipelineObj {
     Shader       fs;
     bool         compute;
     bool         ownShaders;            // made from ShaderCode: destroy them with it
+    int          ntargets;              // color targets: 0 (a depth-only pipeline) or more
+    [8]TargetState targets;
     int          nuniforms;
     [16]UniformUse uniforms;
     int          nimages;               // textures read, over both stages: slots 0..nimages-1
@@ -443,6 +517,7 @@ const OP_DRAW = 6;          // first, count, instances
 const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances
 const OP_DISPATCH = 8;      // x, y, z workgroups
 const OP_SORT_KEY = 9;      // the key for the following draws (sorted passes)
+const OP_BLEND_CONSTANT = 10; // r, g, b, a as f32 bits
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
@@ -450,7 +525,7 @@ fn opWords(*u32 words, int i) : int unsafe {
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
     if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
     if op == OP_DRAW || op == OP_DISPATCH { return 4; }
-    5       // scissor, viewport, drawIndexed
+    5       // scissor, viewport, drawIndexed, blend constant
 }
 
 // EncState is an encoder's command stream, kept by the device and reused
@@ -583,6 +658,21 @@ impl Encoder {
         w[3] = u32.wrap(z);
         e[0].len += 4;
         e[0].draws += 1;
+    }
+
+    // setBlendConstant sets the color the Constant and OneMinusConstant
+    // blend factors read, for the following draws. Each pass starts with
+    // (0, 0, 0, 0).
+    fn setBlendConstant(ref self, Color c) unsafe {
+        let e = self.p;
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_BLEND_CONSTANT;
+        w[1] = core.bitcast<u32>(c.r);
+        w[2] = core.bitcast<u32>(c.g);
+        w[3] = core.bitcast<u32>(c.b);
+        w[4] = core.bitcast<u32>(c.a);
+        e[0].len += 5;
     }
 
     // setSortKey sets the key of the following draws, in a pass made with
@@ -1302,8 +1392,15 @@ fn passDraws(*DevState s, *PassRec rec) : int unsafe {
 fn newPipelineObj(PipelineDesc desc, Shader vs, Shader fs, bool compute) : PipelineObj {
     var [16]UniformUse noUniforms;
     var [16]StorageUse noStorage;
+    var [8]TargetState targets;
+    var ntargets = 0;
+    if !compute && desc.colorFormat != PixelFormat.None {
+        let st = desc.blendState ?? desc.blend.state();
+        targets[0] = TargetState { format: desc.colorFormat, blend: !st.replaces(), state: st, writeMask: desc.writeMask & WRITE_ALL };
+        ntargets = 1;
+    }
     PipelineObj {
-        desc: desc, vs: vs, fs: fs, compute: compute, ownShaders: false, nuniforms: 0, uniforms: noUniforms,
+        desc: desc, vs: vs, fs: fs, compute: compute, ownShaders: false, ntargets: ntargets, targets: targets, nuniforms: 0, uniforms: noUniforms,
         nimages: 0, nsamplers: 0, nbuffers: compute ? 0 : int(desc.vertex.bufferCount),
         nstorage: 0, storage: noStorage, nstorageSlots: 0, be: mem.null<u8>(),
     }
@@ -1358,6 +1455,11 @@ fn storageBuffer(*DevState s, *BindingsObj bo, int index, bool write, str who) :
     if mem.isNull(b) { panic("gfx: bindings use a destroyed storage buffer"); }
     if write && b[0].dynamic { panic("gfx: {who} writes storage buffer {index}, which is dynamic (read-only to shaders)"); }
     b
+}
+
+// wordColor reads the color an OP_BLEND_CONSTANT at words[i] records.
+fn wordColor(*u32 words, int i) : [4]f32 unsafe {
+    [core.bitcast<f32>(words[i + 1]), core.bitcast<f32>(words[i + 2]), core.bitcast<f32>(words[i + 3]), core.bitcast<f32>(words[i + 4])]
 }
 
 // clampRect clamps r to a w x h target.
