@@ -752,6 +752,45 @@ impl Ui {
         ref self.s.colorButton(self.s.id(label), shown(label), r, value, true)
     }
 
+    // ---------------------------------------------------------------- drag and drop (dragdrop.bi)
+
+    // beginDragDropSource, after an item, reports whether it is being
+    // dragged (held and moved past the theme's dragThreshold; an item
+    // without an id, a label or image, can be too): then give the payload
+    // and lay out what shows at the mouse (in a tooltip, unless noPreview),
+    // up to endDragDropSource.
+    fn beginDragDropSource(view self, bool noPreview = false) : bool { ref self.s.beginDragDropSource(noPreview) }
+    fn endDragDropSource(view self) { ref self.s.endDragDropSource(); }
+
+    // setDragDropPayload sets what the drag carries: a kind (a name of
+    // your own), which targets ask for, and bytes; setDragDropPayloadText
+    // carries text, and setDragDropPayloadValue any value (as JSON:
+    // Payload.value<T>() reads it).
+    fn setDragDropPayload(view self, str kind, List<u8> data) { ref self.s.setDragDropPayload(kind, data); }
+    fn setDragDropPayloadText(view self, str kind, str text) { ref self.s.setDragDropPayload(kind, text.bytes()); }
+
+    // beginDragDropTarget, after an item, reports whether a drag (not its
+    // own) is over it: then acceptDragDropPayload, up to endDragDropTarget.
+    // beginDragDropTargetRect is the same over a rectangle of your own (a
+    // panel's empty part), with label's id.
+    fn beginDragDropTarget(view self) : bool { ref self.s.beginDragDropTarget() }
+    fn beginDragDropTargetRect(view self, str label, Rect r) : bool { ref self.s.beginDragDropTargetAt(self.s.id(label), r) }
+    fn endDragDropTarget(view self) { ref self.s.endDragDropTarget(); }
+
+    // acceptDragDropPayload takes a payload of kind: it returns it in the
+    // frame it is dropped on the target (delivery), or with beforeDelivery
+    // every frame it is over it (preview first), and outlines the target
+    // in the theme's dragDropTarget while it is (unless noHighlight). Of
+    // nested targets the smallest takes it.
+    fn acceptDragDropPayload(view self, str kind, bool beforeDelivery = false, bool noHighlight = false) : Payload? {
+        ref self.s.acceptDragDropPayload(kind, beforeDelivery, noHighlight)
+    }
+
+    // dragDropPayload is what is being dragged, if anything; isDragDropActive
+    // whether a drag is being made.
+    fn dragDropPayload(view self) : Payload? { self.s.dragDropPayload() }
+    fn isDragDropActive(view self) : bool { self.s.dnd.active }
+
     // ---------------------------------------------------------------- custom widgets
 
     // reserve places an item w by h pixels in the layout, as a widget

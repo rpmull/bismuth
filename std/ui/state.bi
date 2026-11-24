@@ -207,6 +207,7 @@ struct State {
     List<ClipperFrame> clippers = List<ClipperFrame>();
     Map<u32, f32> clipPitch = Map<u32, f32>();
     List<ChildFrame> childStack = List<ChildFrame>();   // child regions being laid out (child.bi)
+    DragDrop dnd = DragDrop {};          // the drag and drop being made (dragdrop.bi)
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids
@@ -426,6 +427,7 @@ impl State {
         if self.tabBars.len() != 0 { panic("ui: endFrame inside a tab bar: a beginTabBar was not ended"); }
         if self.popupBegun.len() != 0 { panic("ui: endFrame inside a popup: a beginPopup, beginMenu, beginCombo or beginTooltip was not ended"); }
         ref self.popupsEndFrame();
+        ref self.dragDropEndFrame();
         if !self.hoverSeen { self.hoverId = 0; }
         self.prevMouse = self.mouse;
         if self.active != 0 && !self.activeSeen { self.active = 0; }
