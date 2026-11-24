@@ -153,6 +153,17 @@ struct State {
     Placement nextSize = Placement {};
     List<TabBar> tabBars;
     Map<u32, u32> tabsShown;     // a tab bar's id: its selected tab's id
+
+    // accessibility (access.bi): this frame's nodes, the containers open
+    // (indices into anodes) with how many unnamed nodes each has, the ids
+    // used, the last frame's tree, and the requests for this frame
+    List<window.AccessNode> anodes;
+    List<int> aopen;
+    List<int> acount;
+    Map<u64, bool> aseen;
+    window.AccessTree atree;
+    str accessName = "";
+    List<AccessAsk> asks;
 }
 
 const FNV_OFFSET = 2166136261;
@@ -178,6 +189,8 @@ priv fn newState(Font font, Theme theme, f32 scale) : State {
         windows: List<Win>(), order: List<int>(), root: DrawList.new(), regions: List<Region>(),
         open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(), themes: List<Theme>(),
         tabBars: List<TabBar>(), tabsShown: Map<u32, u32>(),
+        anodes: List<window.AccessNode>(), aopen: List<int>(), acount: List<int>(), aseen: Map<u64, bool>(),
+        atree: window.AccessTree { nodes: List<window.AccessNode>() }, asks: List<AccessAsk>(),
     }
 }
 
@@ -261,6 +274,7 @@ impl State {
                     self.cmd = false;
                 }
             },
+            Access(node, action, value) => ref self.feedAccess(node, action, value),
             Close => {},
         }
     }
@@ -317,6 +331,7 @@ impl State {
         self.wheelUsed = false;
         ref self.ids.clear();
         ref self.ids.push(FNV_OFFSET);
+        ref self.accessBegin();
         ref self.root.reset(screen);
         let pad = self.theme.windowPad;
         ref self.regions.push(Region {
@@ -341,6 +356,7 @@ impl State {
             self.focusWant = 0;
         }
         self.cursorShown = self.cursorWant;
+        ref self.accessEnd();
         let w = self.win;
         if w != null {
             // what a bound window does for the GUI: text input (and its
@@ -352,6 +368,7 @@ impl State {
                 w.setTextInputRect(int(r.x), int(r.y), max(int(r.w.ceil()), 1), int(r.h.ceil()));
             }
             w.setCursor(self.cursorShown);
+            w.setAccessTree(self.atree);
         }
         var d = DrawData.new(self.width, self.height);
         d.atlasWidth = self.face.atlas.width;
@@ -370,6 +387,7 @@ impl State {
         self.released = [false, false, false];
         self.wheel = 0.0;
         ref self.events.clear();
+        ref self.asks.clear();
         d
     }
 
@@ -619,6 +637,8 @@ impl State {
                 res.held = true;
             }
         }
+        // a screen reader's Press clicks it
+        if self.asked(id, window.AccessAction.Press) != null { res.clicked = true; }
         self.lastId = id;
         self.lastHovered = res.hovered;
         res
@@ -708,6 +728,8 @@ impl State {
             let ai = ref self.behave(self.id("#collapse"), arrow);
             if ai.clicked { self.windows[wi].collapsed = !self.windows[wi].collapsed; }
         }
+        if opts.collapse && self.asked(id, window.AccessAction.Expand) != null { self.windows[wi].collapsed = false; }
+        if opts.collapse && self.asked(id, window.AccessAction.Collapse) != null { self.windows[wi].collapsed = true; }
         let bar = Rect.new(rect.x, rect.y, rect.w, th);
         let tid = self.id("#title");
         let ti = opts.titleBar ? ref self.behave(tid, bar) : Interaction {};
@@ -737,10 +759,17 @@ impl State {
             ref self.drawTextIn(bar, rect.x + t.padX + ax, rect.y + t.padY, self.windows[wi].title, t.titleText);
         }
         ref self.regions.pop();
+        // a window with a title bar; a panel is a group
+        let an = ref self.accessItem(id, opts.titleBar ? window.AccessRole.Window : window.AccessRole.Group, self.windows[wi].title, box);
+        if an >= 0 && opts.titleBar && opts.collapse {
+            self.anodes[an].expanded = !collapsed;
+            self.anodes[an].actions = [collapsed ? window.AccessAction.Expand : window.AccessAction.Collapse];
+        }
         if collapsed {
             ref self.ids.pop();
             return false;
         }
+        ref self.accessOpen(an);
 
         // the content, scrolled, beside a scrollbar when it was too tall last frame
         let area = Rect.new(rect.x, rect.y + th, rect.w, rect.h - th);
@@ -795,6 +824,7 @@ impl State {
         }
         ref self.regions.pop();
         ref self.ids.pop();
+        ref self.accessClose();
     }
 
     // beginOverlay starts a layer above every window, for a tooltip, a
@@ -825,6 +855,8 @@ impl State {
         ref self.regions.push(Region {
             id: id, layer: wi, clip: screen, left: r.x, right: r.right(), top: r.y, cursorY: r.y, maxY: r.y,
         });
+        let an = ref self.accessItem(id, window.AccessRole.Group, shown(label), r);
+        ref self.accessOpen(an);
     }
 
     fn endOverlay(ref self) {
@@ -834,6 +866,7 @@ impl State {
         }
         ref self.regions.pop();
         ref self.ids.pop();
+        ref self.accessClose();
     }
 
     // pushTheme draws what follows with t until popTheme: a whole theme,
@@ -896,6 +929,8 @@ impl State {
         let t = self.theme;
         ref self.fillRect(outer, t.frameBg, t.frameRounding);
         ref self.ids.push(id);
+        let an = ref self.accessItem(id, window.AccessRole.ScrollArea, shown(label), outer);
+        ref self.accessOpen(an);
         let bar = st.contentH > outer.h ? t.scrollbar : 0.0;
         let clip = parent.clip.intersect(Rect.new(outer.x, outer.y, outer.w - bar, outer.h));
         ref self.pushClip(clip);
@@ -923,6 +958,7 @@ impl State {
         ref self.scrolls.set(reg.id, ScrollState { scroll: s, contentH: contentH });
         self.lastItem = outer;
         ref self.ids.pop();
+        ref self.accessClose();
     }
 
     // ---------------------------------------------------------------- columns and tables
