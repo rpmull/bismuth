@@ -6,7 +6,7 @@
 // more pixel formats and sampler state; cube and array images; image
 // region updates, copies and readbacks, sync and async; explicit vertex
 // layouts; uniform bytes and slots, firstInstance, and vertex and index
-// buffers at byte offsets. Each
+// buffers at byte offsets; indirect draws and dispatches. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -101,6 +101,21 @@ struct InstColor {
 @vertex
 fn instVs(gfx.ColorVertex v, @instance InstColor ic) : gfx.ColorVaryings {
     gfx.ColorVaryings { pos: vec4(v.pos, 1.0), color: ic.tint }
+}
+
+// writeArgs writes the DrawArgs of the second quad of a buffer of two.
+@compute(1)
+fn writeArgs(@globalId ivec3 id, MutSlice<u32> args) {
+    args[0] = 6u32;
+    args[1] = 1u32;
+    args[2] = 6u32;
+    args[3] = 0u32;
+}
+
+// mark writes 7 into its buffer.
+@compute(1)
+fn mark(@globalId ivec3 id, MutSlice<u32> out) {
+    out[0] = 7u32;
 }
 
 fn check(bool ok, str what) {
@@ -846,6 +861,70 @@ fn drawChecks(gfx.Device dev) {
     dev.destroyImage(rt);
 }
 
+fn indirectChecks(gfx.Device dev) {
+    var two = List<gfx.ColorVertex>();
+    ref quad(ref two, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 0.0, 0.0, 1.0));
+    ref quad(ref two, 0.0, -1.0, 1.0, 1.0, 0.5, vec4(0.0, 0.0, 1.0, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(two) }).expect("vertex buffer");
+    let List<u32> idx = [6, 7, 8, 9, 10, 11];
+    let ib = dev.buffer({ usage: .Index, data: gfx.bytes(idx) }).expect("index buffer");
+    let bind = dev.bindings({ vertex: [vb], index: ib }).expect("bindings");
+    let pip = colorPipeline(dev, { vertex: core.shader(passVs), fragment: fsc(), colorFormat: .Rgba8 });
+    let rt = target(dev, 4, 4);
+    let List<gfx.DrawArgs> both = [gfx.DrawArgs { vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0 }, gfx.DrawArgs { vertexCount: 6, instanceCount: 1, firstVertex: 6, firstInstance: 0 }];
+    let a1 = dev.buffer({ usage: .Vertex, data: gfx.bytes(both), indirect: true }).expect("indirect buffer");
+    let List<gfx.DrawIndexedArgs> one = [gfx.DrawIndexedArgs { indexCount: 6, instanceCount: 1, firstIndex: 0, baseVertex: -6, firstInstance: 0 }];
+    let a2 = dev.buffer({ usage: .Vertex, data: gfx.bytes(one), indirect: true }).expect("indirect buffer");
+    // compute writes a third's arguments
+    let a3 = dev.buffer({ usage: .Storage, size: 16, indirect: true }).expect("indirect storage buffer");
+    let cp = dev.computePipeline({ compute: core.shader(writeArgs) }).expect("compute pipeline");
+    let cbind = dev.bindings({ storage: [a3] }).expect("bindings");
+    for k in 0..3 {
+        if k == 2 {
+            dev.beginCompute();
+            var ce = dev.encoder();
+            ref ce.setPipeline(cp);
+            ref ce.setBindings(cbind);
+            ref ce.dispatch(1);
+            dev.endPass();
+        }
+        dev.beginPass({ color: rt, clear: gfx.rgb(0.0, 0.0, 0.0) });
+        var enc = dev.encoder();
+        ref enc.setPipeline(pip);
+        ref enc.setBindings(bind);
+        if k == 0 { ref enc.drawIndirect(a1, 0, 2); }
+        if k == 1 { ref enc.drawIndexedIndirect(a2); }
+        if k == 2 { ref enc.drawIndirect(a3); }
+        dev.endPass();
+        dev.commit();
+        let px = dev.readImage(rt).expect("readImage");
+        let left = pixel(px, 4, 0, 1);
+        let right = pixel(px, 4, 3, 1);
+        if k == 0 { check(left == [255, 0, 0, 255] && right == [0, 0, 255, 255], "drawIndirect of two draws: {left} {right}"); }
+        if k == 1 { check(left == [255, 0, 0, 255] && right == [0, 0, 0, 255], "drawIndexedIndirect: {left} {right}"); }
+        if k == 2 { check(left == [0, 0, 0, 255] && right == [0, 0, 255, 255], "drawIndirect with arguments a compute pass wrote: {left} {right}"); }
+    }
+
+    let List<gfx.DispatchArgs> groups = [gfx.DispatchArgs { x: 1, y: 1, z: 1 }];
+    let a4 = dev.buffer({ usage: .Vertex, data: gfx.bytes(groups), indirect: true }).expect("indirect buffer");
+    let out = dev.buffer({ usage: .Storage, size: 16 }).expect("storage buffer");
+    let mp = dev.computePipeline({ compute: core.shader(mark) }).expect("compute pipeline");
+    let mbind = dev.bindings({ storage: [out] }).expect("bindings");
+    dev.beginCompute();
+    var me = dev.encoder();
+    ref me.setPipeline(mp);
+    ref me.setBindings(mbind);
+    ref me.dispatchIndirect(a4);
+    dev.endPass();
+    dev.commit();
+    let got = dev.readBuffer(out).expect("readBuffer");
+    check(got[0] == 7, "dispatchIndirect: {got[0]}");
+    for p in [pip, cp, mp] { dev.destroyPipeline(p); }
+    for b in [bind, cbind, mbind] { dev.destroyBindings(b); }
+    for b in [vb, ib, a1, a2, a3, a4, out] { dev.destroyBuffer(b); }
+    dev.destroyImage(rt);
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -866,5 +945,6 @@ fn main() {
     regionChecks(dev);
     vertexChecks(dev);
     drawChecks(dev);
+    indirectChecks(dev);
     dev.close();
 }

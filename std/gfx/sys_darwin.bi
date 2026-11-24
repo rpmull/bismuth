@@ -1058,9 +1058,10 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
-        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH {
-            if op == OP_DISPATCH && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
-            if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
+        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
+            let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
+            if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
+            if !isDispatch && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
                 checkUniforms(po, mem.cast<int>(mem.addr(usz)));
@@ -1081,16 +1082,38 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
             } else if op == OP_DISPATCH {
                 dispatch(enc, sl.dispatch, MTLSize { w: u64(words[i + 1]), h: u64(words[i + 2]), d: u64(words[i + 3]) }, p[0].group);
                 i += 4;
+            } else if op == OP_DISPATCH_INDIRECT {
+                objc.send<extern c fn(*u8, *u8, *u8, u64, MTLSize)>()(enc, objc.sel("dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:"),
+                    mtlArgs(s, mem.offset(words, i)), u64(words[i + 2]), p[0].group);
+                i += 3;
+            } else if op == OP_DRAW_INDIRECT && (words[i] & 256) == 0 {
+                let ab = mtlArgs(s, mem.offset(words, i));
+                for k in 0..int(words[i + 3]) {
+                    objc.send<extern c fn(*u8, *u8, u64, *u8, u64)>()(enc, objc.sel("drawPrimitives:indirectBuffer:indirectBufferOffset:"),
+                        p[0].primitive, ab, u64(int(words[i + 2]) + k * int(words[i + 4])));
+                }
+                i += 5;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
                 let ib = s[0].buffers.get(bo[0].index.id);
                 if mem.isNull(ib) { panic("gfx: bindings use a destroyed index buffer"); }
                 let x = mem.cast<MtlBuf>(ib[0].be);
                 let isz = p[0].indexType == 0 ? 2 : 4;
-                let off = u64(bo[0].indexOffset + int(words[i + 2]) * isz);
-                drawIdx(enc, sl.drawIndexed, p[0].primitive, u64(words[i + 1]), p[0].indexType, x[0].copies[x[0].active].buf, off,
-                    u64(words[i + 4]), i64(int(i32.wrap(int(words[i + 3])))), u64(words[i + 5]));
-                i += 6;
+                if op == OP_DRAW_INDIRECT {
+                    // the arguments' firstIndex counts from the bindings' index offset
+                    let ab = mtlArgs(s, mem.offset(words, i));
+                    for k in 0..int(words[i + 3]) {
+                        objc.send<extern c fn(*u8, *u8, u64, u64, *u8, u64, *u8, u64)>()(enc,
+                            objc.sel("drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:"),
+                            p[0].primitive, p[0].indexType, x[0].copies[x[0].active].buf, u64(bo[0].indexOffset), ab, u64(int(words[i + 2]) + k * int(words[i + 4])));
+                    }
+                    i += 5;
+                } else {
+                    let off = u64(bo[0].indexOffset + int(words[i + 2]) * isz);
+                    drawIdx(enc, sl.drawIndexed, p[0].primitive, u64(words[i + 1]), p[0].indexType, x[0].copies[x[0].active].buf, off,
+                        u64(words[i + 4]), i64(int(i32.wrap(int(words[i + 3])))), u64(words[i + 5]));
+                    i += 6;
+                }
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
@@ -1177,6 +1200,12 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
 
 // mtlBindTextures binds the images, samplers and storage buffers each
 // stage reads (or a compute stage writes), at their Metal indices.
+// mtlArgs is the MTLBuffer an indirect command at w reads its arguments from.
+fn mtlArgs(*DevState s, *u32 w) : *u8 unsafe {
+    let b = mem.cast<MtlBuf>(argsBuffer(s, w)[0].be);
+    b[0].copies[b[0].active].buf
+}
+
 fn mtlBindVertexBuffers(*DevState s, *u8 enc, MtlSel sl, *BindingsObj bo) unsafe {
     let setBuf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64)>();
     for k in 0..bo[0].nvertex {

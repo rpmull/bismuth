@@ -16,7 +16,7 @@
 
 // SortDraw is one draw of a sorted pass and the state it was recorded with.
 struct SortDraw {
-    *u32 draw;       // its OP_DRAW or OP_DRAW_INDEXED command
+    *u32 draw;       // its OP_DRAW, OP_DRAW_INDEXED or OP_DRAW_INDIRECT command
     u32  pipe;
     u32  bind;
     *u32 scissor;    // the OP_SCISSOR command in force, or null (the whole target)
@@ -242,7 +242,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         while i < e[0].len {
             let w = mem.offset(words, i);
             let op = int(w[0] & 255);
-            if op == OP_DRAW || op == OP_DRAW_INDEXED {
+            if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DRAW_INDIRECT {
                 if dirty {
                     state = ref so[0].newState(nstates, nslots, mem.cast<*u32>(mem.addr(cur)));
                     nstates += 1;
@@ -291,7 +291,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 bc = w;
             } else if op == OP_SORT_KEY {
                 key = w[1];
-            } else if op == OP_DISPATCH {
+            } else if op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT {
                 panic("gfx: dispatch in a render pass");
             }
             i += opWords(words, i);

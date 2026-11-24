@@ -59,6 +59,7 @@ struct D3D11Buf {
     *u8 data;            // a storage buffer's bytes until it is made
     *u8 srv;             // its structured views
     *u8 uav;
+    *u8 args;            // an indirect buffer's arguments, copied here before each indirect draw (RESOURCE_MISC_DRAWINDIRECT_ARGS)
 }
 
 struct D3D11Img {
@@ -401,11 +402,38 @@ fn d3dDropBuffer(*DevState s, *BufferObj o) unsafe {
     let x = mem.cast<D3D11Buf>(o[0].be);
     d3dDropStorage(x);
     release(x[0].buf);
+    release(x[0].args);
     if !mem.isNull(x[0].data) { free(x[0].data); }
     free(o[0].be);
 }
 
 // d3dDropStorage releases a storage buffer's D3D11 buffer and views.
+// d3dArgs copies the arguments of the indirect command at w into its
+// buffer's args buffer and returns that: D3D11 reads them only from a
+// buffer made for it, which a structured (storage) buffer cannot be.
+fn d3dArgs(*DevState s, *D3D11 d, *u32 w) : *u8 unsafe {
+    let o = argsBuffer(s, w);
+    let x = mem.cast<D3D11Buf>(o[0].be);
+    if mem.isNull(x[0].args) {
+        var desc = d3d11.BufferDesc {
+            byteWidth: u32.wrap(x[0].size), usage: u32(d3d11.USAGE_DEFAULT), bindFlags: 0, cpuAccessFlags: 0,
+            miscFlags: u32(d3d11.RESOURCE_MISC_DRAWINDIRECT_ARGS), structureByteStride: 0,
+        };
+        let d3d11.CreateBufferFn cb = com(d[0].device, d3d11.ID3D11DEVICE_CREATEBUFFER);
+        let h = cb(d[0].device, mem.addr(desc), mem.null<d3d11.SubresourceData>(), mem.addr(x[0].args));
+        if h < 0 { panic("gfx: CreateBuffer (indirect arguments, {x[0].size} bytes) failed ({hr(h)})"); }
+    }
+    if mem.isNull(x[0].buf) {
+        // a storage buffer no pass has bound yet: its bytes are here
+        let d3d11.UpdateSubresourceFn up = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_UPDATESUBRESOURCE);
+        up(d[0].ctx, x[0].args, 0, mem.null<d3d11.Box>(), x[0].data, 0, 0);
+    } else {
+        let d3d11.CopyResourceFn cp = com(d[0].ctx, d3d11.ID3D11DEVICECONTEXT_COPYRESOURCE);
+        cp(d[0].ctx, x[0].args, x[0].buf);
+    }
+    x[0].args
+}
+
 fn d3dDropStorage(*D3D11Buf x) unsafe {
     release(x[0].srv);
     release(x[0].uav);
@@ -1164,10 +1192,13 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
-        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH {
-            if op == OP_DISPATCH && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
-            if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
+        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
+            let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
+            if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
+            if !isDispatch && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
+            // the arguments, copied before anything is bound for the draw
+            let args = op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT ? d3dArgs(s, d, mem.offset(words, i)) : mem.null<u8>();
             if unifDirty {
                 checkUniforms(po, mem.cast<int>(mem.addr(usz)));
                 for k in 0..po[0].nuniforms {
@@ -1191,6 +1222,14 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             } else if op == OP_DISPATCH {
                 dispatch(ctx, words[i + 1], words[i + 2], words[i + 3]);
                 i += 4;
+            } else if op == OP_DISPATCH_INDIRECT {
+                let d3d11.IndirectFn di = com(ctx, d3d11.ID3D11DEVICECONTEXT_DISPATCHINDIRECT);
+                di(ctx, args, words[i + 2]);
+                i += 3;
+            } else if op == OP_DRAW_INDIRECT && (words[i] & 256) == 0 {
+                let d3d11.IndirectFn dr = com(ctx, d3d11.ID3D11DEVICECONTEXT_DRAWINSTANCEDINDIRECT);
+                for k in 0..int(words[i + 3]) { dr(ctx, args, u32.wrap(int(words[i + 2]) + k * int(words[i + 4]))); }
+                i += 5;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
                 if ibDirty {
@@ -1200,8 +1239,14 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     sib(ctx, mem.cast<D3D11Buf>(ib[0].be)[0].buf, p[0].indexFormat, u32.wrap(bo[0].indexOffset));
                     ibDirty = false;
                 }
-                drawIdx(ctx, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
-                i += 6;
+                if op == OP_DRAW_INDIRECT {
+                    let d3d11.IndirectFn dr = com(ctx, d3d11.ID3D11DEVICECONTEXT_DRAWINDEXEDINSTANCEDINDIRECT);
+                    for k in 0..int(words[i + 3]) { dr(ctx, args, u32.wrap(int(words[i + 2]) + k * int(words[i + 4]))); }
+                    i += 5;
+                } else {
+                    drawIdx(ctx, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
+                    i += 6;
+                }
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);

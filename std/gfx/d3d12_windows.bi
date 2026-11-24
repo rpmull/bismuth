@@ -49,6 +49,7 @@ const ST_RENDER_TARGET = 4;
 const ST_DEPTH_WRITE = 16;
 const ST_SHADER_READ = 192;      // PIXEL_SHADER_RESOURCE | NON_PIXEL_SHADER_RESOURCE
 const ST_UNORDERED = 8;
+const ST_INDIRECT = 512;        // INDIRECT_ARGUMENT
 const ST_STORAGE_READ = 195;     // VERTEX_AND_CONSTANT | INDEX | both SHADER_RESOURCEs: every way a storage buffer is read
 const ST_COPY_DEST = 1024;
 const ST_COPY_SOURCE = 2048;
@@ -405,6 +406,7 @@ struct D12 {
     *u8 mipRoot;           // mip generation: its root signature, and a pipeline per format
     [32]*u8 mipPsos;
     [32]u32 mipKeys;       // the format of each (DXGI | 65536 when it reads a layer)
+    [3]*u8 signatures;     // ExecuteIndirect's: a draw, an indexed draw, a dispatch (made on first use)
 }
 
 struct D12Buf {
@@ -491,6 +493,25 @@ type ListSetTargets = extern c fn(*u8, u32, *u64, i32, *u64);
 type ListClearDsv = extern c fn(*u8, u64, u32, f32, u8, u32, *u8);
 type ListClearRtv = extern c fn(*u8, u64, *Color, u32, *u8);
 type ListDispatch = extern c fn(*u8, u32, u32, u32);
+// ExecuteIndirect: (signature, max count, arguments, offset, count buffer, offset)
+type ListExecuteIndirect = extern c fn(*u8, *u8, u32, *u8, u64, *u8, u64);
+type DevCreateSignature = extern c fn(*u8, *D12SigDesc, *u8, *Guid, **u8) : i32;
+
+// D3D12_INDIRECT_ARGUMENT_DESC (a kind, then its union's words) and
+// D3D12_COMMAND_SIGNATURE_DESC.
+struct D12IndirectArg {
+    u32 kind;
+    u32 a;
+    u32 b;
+    u32 c;
+}
+
+struct D12SigDesc {
+    u32 stride;
+    u32 count;
+    *D12IndirectArg args;
+    u32 nodeMask;
+}
 type ListDiscard = extern c fn(*u8, *u8, *D12DiscardRegion);
 
 // D3D12_DISCARD_REGION
@@ -520,6 +541,7 @@ fn iidD12Heap() : Guid { guid(0x8efb471d, 0x616c, 0x4f49, 0x90, 0xf7, 0x12, 0x7b
 fn iidD12Root() : Guid { guid(0xc54a6b66, 0x72df, 0x4ee8, 0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14) }
 fn iidD12Pso() : Guid { guid(0x765a30f3, 0xf624, 0x4c6f, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45) }
 fn iidD12Debug() : Guid { guid(0x344488b7, 0x6846, 0x474b, 0xb9, 0x89, 0xf0, 0x27, 0x44, 0x82, 0x45, 0xe0) }
+fn iidD12Signature() : Guid { guid(0xc36a797c, 0xec80, 0x4f0a, 0x89, 0x85, 0xa7, 0xb2, 0x47, 0x50, 0x82, 0xd1) }
 fn iidD12QueryHeap() : Guid { guid(0x0d9658ae, 0xed45, 0x469e, 0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4) }
 
 fn d12State(*DevState s) : *D12 unsafe { mem.cast<D12>(s[0].be) }
@@ -1181,7 +1203,7 @@ fn d12Buffer(*DevState s, ref BufferObj o, Slice<u8> data) : void ! GfxError uns
         let ListCopyBuffer cb = com(d[0].list, 15);
         cb(d[0].list, b[0].copies[0].res, 0, src, u64(off), u64(n));
         b[0].state = ST_COPY_DEST;
-        d12BufState(d, b, storage ? ST_STORAGE_READ : o.usage == BufferUsage.Vertex ? ST_VERTEX_CB : ST_INDEX);
+        d12BufState(d, b, d12ReadOf(o));
     }
     o.be = mem.cast<u8>(b);
 }
@@ -2132,7 +2154,7 @@ fn d12ReadStates(*DevState s, *D12 d, *PassRec rec) unsafe {
                     for j in 0..bo[0].nvertex { d12ReadState(s, d, bo[0].vertex[j]); }
                     if bo[0].index.id != 0 { d12ReadState(s, d, bo[0].index); }
                 }
-            } else if int(words[i] & 255) == OP_VERTEX_BUFFER || int(words[i] & 255) == OP_INDEX_BUFFER {
+            } else if int(words[i] & 255) == OP_VERTEX_BUFFER || int(words[i] & 255) == OP_INDEX_BUFFER || int(words[i] & 255) == OP_DRAW_INDIRECT {
                 d12ReadState(s, d, Buffer { id: words[i + 1] });
             }
             i += opWords(words, i);
@@ -2143,7 +2165,48 @@ fn d12ReadStates(*DevState s, *D12 d, *PassRec rec) unsafe {
 fn d12ReadState(*DevState s, *D12 d, Buffer buf) unsafe {
     let o = s[0].buffers.get(buf.id);
     if mem.isNull(o) || o[0].dynamic || !isStorage(o[0]) { return; }
-    d12BufState(d, mem.cast<D12Buf>(o[0].be), ST_STORAGE_READ);
+    d12BufState(d, mem.cast<D12Buf>(o[0].be), d12ReadOf(o[0]));
+}
+
+// d12ReadOf is the state a buffer is read in: every way a storage buffer
+// is read, or its vertex or index state, and INDIRECT_ARGUMENT for an
+// indirect one. Dynamic buffers stay in the upload heap's GENERIC_READ.
+fn d12ReadOf(view BufferObj o) : u32 {
+    let u32 base = isStorage(o) ? ST_STORAGE_READ : o.usage == BufferUsage.Vertex ? ST_VERTEX_CB : ST_INDEX;
+    o.indirect ? base | ST_INDIRECT : base
+}
+
+// d12Signature is the command signature of ExecuteIndirect for one draw
+// (kind 0), indexed draw (1) or dispatch (2), made the first time.
+fn d12Signature(*D12 d, int kind) : *u8 unsafe {
+    if !mem.isNull(d[0].signatures[kind]) { return d[0].signatures[kind]; }
+    var arg = D12IndirectArg { kind: u32.wrap(kind), a: 0, b: 0, c: 0 };
+    var desc = D12SigDesc { stride: u32.wrap(match kind { 0 => 16, 1 => 20, _ => 12 }), count: 1, args: mem.addr(arg), nodeMask: 0 };
+    var iid = iidD12Signature();
+    var sig = mem.null<u8>();
+    let DevCreateSignature cs = com(d[0].device, 41);
+    let h = cs(d[0].device, mem.addr(desc), mem.null<u8>(), mem.addr(iid), mem.addr(sig));
+    if h < 0 { panic("gfx: CreateCommandSignature failed ({hr(h)})"); }
+    d[0].signatures[kind] = sig;
+    sig
+}
+
+// d12Indirect records ExecuteIndirect of the indirect command at w, one
+// draw (or dispatch) at a time, with its arguments in the state it reads
+// them in.
+fn d12Indirect(*DevState s, *D12 d, *u8 list, *u32 w) unsafe {
+    let o = argsBuffer(s, w);
+    let x = mem.cast<D12Buf>(o[0].be);
+    let dispatch = int(w[0] & 255) == OP_DISPATCH_INDIRECT;
+    if dispatch && !o[0].dynamic { d12BufState(d, x, d12ReadOf(o[0])); }
+    let sig = d12Signature(d, dispatch ? 2 : (w[0] & 256) != 0 ? 1 : 0);
+    let res = x[0].copies[x[0].active].res;
+    let ListExecuteIndirect ei = com(list, 59);
+    if dispatch {
+        ei(list, sig, 1, res, u64(w[2]), mem.null<u8>(), 0);
+        return;
+    }
+    for k in 0..int(w[3]) { ei(list, sig, 1, res, u64(int(w[2]) + k * int(w[4])), mem.null<u8>(), 0); }
 }
 
 // d12TranslateParallel records each of the pass's streams into a command
@@ -2237,9 +2300,10 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
-        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH {
-            if op == OP_DISPATCH && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
-            if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
+        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
+            let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
+            if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
+            if !isDispatch && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
                 checkUniforms(po, mem.cast<int>(mem.addr(usz)));
@@ -2255,11 +2319,19 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                 // SV_InstanceID starts at 0 whatever firstInstance is
                 draw(list, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
                 i += 5;
-            } else if op == OP_DISPATCH {
+            } else if op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT {
                 if dispatched { d12UavBarrier(d); }
-                dispatch(list, words[i + 1], words[i + 2], words[i + 3]);
+                if op == OP_DISPATCH {
+                    dispatch(list, words[i + 1], words[i + 2], words[i + 3]);
+                    i += 4;
+                } else {
+                    d12Indirect(s, d, list, mem.offset(words, i));
+                    i += 3;
+                }
                 dispatched = true;
-                i += 4;
+            } else if op == OP_DRAW_INDIRECT && (words[i] & 256) == 0 {
+                d12Indirect(s, d, list, mem.offset(words, i));
+                i += 5;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
                 if ibDirty {
@@ -2272,8 +2344,13 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                     sib(list, mem.addr(ibv));
                     ibDirty = false;
                 }
-                drawIdx(list, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
-                i += 6;
+                if op == OP_DRAW_INDIRECT {
+                    d12Indirect(s, d, list, mem.offset(words, i));
+                    i += 5;
+                } else {
+                    drawIdx(list, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
+                    i += 6;
+                }
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
@@ -2372,7 +2449,7 @@ fn d12StorageViews(*DevState s, *D12 d, *u8 list, *PipelineObj po, *D12Pipe p, *
         let code = po[0].stageCode(u.stage);
         let b = storageBuffer(s, bo, u.index, u.write, code.name);
         let x = mem.cast<D12Buf>(b[0].be);
-        if po[0].compute && !b[0].dynamic { d12BufState(d, x, u.write ? ST_UNORDERED : ST_STORAGE_READ); }
+        if po[0].compute && !b[0].dynamic { d12BufState(d, x, u.write ? ST_UNORDERED : d12ReadOf(b[0])); }
         let va = x[0].copies[x[0].active].va;
         if u.write { setUav(list, u32.wrap(p[0].stParam[k]), va); } else { setSrv(list, u32.wrap(p[0].stParam[k]), va); }
     }
@@ -2494,6 +2571,7 @@ fn d12Destroy(*DevState s, *D12 d) unsafe {
         }
     }
     for k in 0..D12_MIP_PSOS { release(d[0].mipPsos[k]); }
+    for k in 0..3 { release(d[0].signatures[k]); }
     release(d[0].mipRoot);
     release(d[0].queryBuf.res);
     release(d[0].queryHeap);

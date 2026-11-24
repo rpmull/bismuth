@@ -256,6 +256,32 @@ struct BufferDesc {
     int         size = 0;             // bytes; 0: data's length
     bool        dynamic = false;      // written with update() each frame; a copy per frame in flight (read-only to shaders)
     bool        storage = false;      // a vertex or index buffer that shaders also bind as a storage buffer
+    bool        indirect = false;     // holds draw or dispatch arguments (DrawArgs, DrawIndexedArgs, DispatchArgs) for enc.drawIndirect ...
+}
+
+// DrawArgs are the arguments of one enc.drawIndirect draw, as a buffer
+// holds them (the same layout on every API).
+struct DrawArgs {
+    u32 vertexCount;
+    u32 instanceCount;
+    u32 firstVertex;
+    u32 firstInstance;
+}
+
+// DrawIndexedArgs are one enc.drawIndexedIndirect draw's.
+struct DrawIndexedArgs {
+    u32 indexCount;
+    u32 instanceCount;
+    u32 firstIndex;
+    i32 baseVertex;
+    u32 firstInstance;
+}
+
+// DispatchArgs are one enc.dispatchIndirect dispatch's workgroup counts.
+struct DispatchArgs {
+    u32 x;
+    u32 y;
+    u32 z;
 }
 
 // ImageKind is an image's shape: one 2D image, a cube map (six square
@@ -538,6 +564,7 @@ struct BufferObj {
     int  size;
     bool dynamic;
     bool storage;        // shaders may bind it as a storage buffer
+    bool indirect;       // draws and dispatches read their arguments from it
     int  frameUpdated;   // the frame its last update() wrote
     *u8  be;
 }
@@ -661,14 +688,17 @@ const OP_SORT_KEY = 9;      // the key for the following draws (sorted passes)
 const OP_BLEND_CONSTANT = 10; // r, g, b, a as f32 bits
 const OP_VERTEX_BUFFER = 11;  // header | slot << 8, buffer id, offset in bytes
 const OP_INDEX_BUFFER = 12;   // buffer id, offset in bytes
+const OP_DRAW_INDIRECT = 13;  // header | indexed << 8, buffer id, offset, count, stride
+const OP_DISPATCH_INDIRECT = 14;  // buffer id, offset
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
     let op = int(words[i] & 255);
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
     if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
-    if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER { return 3; }
+    if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER || op == OP_DISPATCH_INDIRECT { return 3; }
     if op == OP_DISPATCH { return 4; }
+    if op == OP_DRAW_INDIRECT { return 5; }
     if op == OP_DRAW_INDEXED { return 6; }
     5       // scissor, viewport, draw, blend constant
 }
@@ -839,6 +869,50 @@ impl Encoder {
         w[4] = u32.wrap(instances);
         w[5] = u32.wrap(firstInstance);
         e[0].len += 6;
+        e[0].draws += 1;
+    }
+
+    // drawIndirect draws count times with the DrawArgs in buffer args from
+    // offset, stride bytes apart (a compute pass may have written them:
+    // the GPU reads them when it draws). args is made with
+    // BufferDesc.indirect.
+    fn drawIndirect(ref self, Buffer args, int offset = 0, int count = 1, int stride = 16) unsafe {
+        ref self.indirectDraw(false, args, offset, count, stride, 16);
+    }
+
+    // drawIndexedIndirect is drawIndirect with DrawIndexedArgs (20 bytes)
+    // and the index buffer drawIndexed reads.
+    fn drawIndexedIndirect(ref self, Buffer args, int offset = 0, int count = 1, int stride = 20) unsafe {
+        ref self.indirectDraw(true, args, offset, count, stride, 20);
+    }
+
+    priv fn indirectDraw(ref self, bool indexed, Buffer args, int offset, int count, int stride, int size) unsafe {
+        if offset < 0 || offset % 4 != 0 || count < 0 || stride < size || stride % 4 != 0 {
+            panic("gfx: an indirect draw at offset {offset} (a multiple of 4), {count} times, {stride} bytes apart (at least {size}, a multiple of 4)");
+        }
+        let e = self.p;
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = u32.wrap(OP_DRAW_INDIRECT | (indexed ? 256 : 0));
+        w[1] = args.id;
+        w[2] = u32.wrap(offset);
+        w[3] = u32.wrap(count);
+        w[4] = u32.wrap(stride);
+        e[0].len += 5;
+        e[0].draws += 1;
+    }
+
+    // dispatchIndirect runs the compute pipeline on the workgroup counts
+    // the DispatchArgs in buffer args at offset give.
+    fn dispatchIndirect(ref self, Buffer args, int offset = 0) unsafe {
+        if offset < 0 || offset % 4 != 0 { panic("gfx: dispatchIndirect at offset {offset}; a multiple of 4"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_DISPATCH_INDIRECT;
+        w[1] = args.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
         e[0].draws += 1;
     }
 
@@ -1170,7 +1244,7 @@ impl Device {
         let storage = d.usage == BufferUsage.Storage || d.storage;
         if !d.dynamic && d.data.len() == 0 && !storage { return GfxError.Invalid("an immutable buffer needs its data"); }
         if storage && size % 4 != 0 { return GfxError.Invalid("a storage buffer's size is a multiple of 4 bytes, not {size}"); }
-        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, storage: d.storage, frameUpdated: -1, be: mem.null<u8>() };
+        var o = BufferObj { usage: d.usage, size: size, dynamic: d.dynamic, storage: d.storage, indirect: d.indirect, frameUpdated: -1, be: mem.null<u8>() };
         sysBuffer(s, ref o, d.data)?;
         Buffer { id: ref s[0].buffers.add(o) }
     }
@@ -2081,6 +2155,25 @@ fn overrideIndex(*DevState s, ref BindingsObj bx, *u32 w) unsafe {
     if b[0].usage != BufferUsage.Index { panic("gfx: setIndexBuffer of a {b[0].usage} buffer"); }
     bx.index = Buffer { id: w[1] };
     bx.indexOffset = int(w[2]);
+}
+
+// argsBuffer is the buffer an OP_DRAW_INDIRECT or OP_DISPATCH_INDIRECT at
+// w reads, checked: made with BufferDesc.indirect, and holding the
+// arguments.
+fn argsBuffer(*DevState s, *u32 w) : *BufferObj unsafe {
+    let op = int(w[0] & 255);
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: an indirect draw or dispatch reads a destroyed buffer"); }
+    if !b[0].indirect { panic("gfx: an indirect draw or dispatch reads a buffer not made with BufferDesc.indirect"); }
+    let offset = int(w[2]);
+    var end = offset + 12;
+    if op == OP_DRAW_INDIRECT {
+        let count = int(w[3]);
+        let size = (w[0] & 256) != 0 ? 20 : 16;
+        end = count == 0 ? offset : offset + (count - 1) * int(w[4]) + size;
+    }
+    if end > b[0].size { panic("gfx: indirect arguments up to byte {end} of a {b[0].size}-byte buffer"); }
+    b
 }
 
 // checkUniforms panics when a uniform block a pipeline reads was given so

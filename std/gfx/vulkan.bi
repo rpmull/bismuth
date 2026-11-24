@@ -44,6 +44,7 @@ const VK_ALL_LAYERS = 4294967295;  // VK_REMAINING_ARRAY_LAYERS
 
 // pipeline stages
 const STAGE_TOP = 1;
+const STAGE_DRAW_INDIRECT = 2;
 const STAGE_VERTEX_INPUT = 4;
 const STAGE_VERTEX_SHADER = 8;
 const STAGE_FRAGMENT_SHADER = 128;
@@ -57,6 +58,7 @@ const STAGE_SHADERS = 2184;       // vertex, fragment and compute shaders
 const STAGE_HOST = 16384;
 
 // access flags
+const ACCESS_INDIRECT = 1;
 const ACCESS_INDEX = 2;
 const ACCESS_VERTEX = 4;
 const ACCESS_UNIFORM = 8;
@@ -920,6 +922,9 @@ struct Vk {
     extern c fn(*u8, i32, i32, i32, u32, u32, *u8) : i32 getImageFormatProperties;
     extern c fn(*u8, u64, u32, *VkComputePipelineCreateInfo, *u8, *u64) : i32 createComputePipelines;
     extern c fn(*u8, u32, u32, u32) cmdDispatch;
+    extern c fn(*u8, u64, u64, u32, u32) cmdDrawIndirect;
+    extern c fn(*u8, u64, u64, u32, u32) cmdDrawIndexedIndirect;
+    extern c fn(*u8, u64, u64) cmdDispatchIndirect;
     extern c fn(*u8, u64, i32, u64, i32, u32, *VkImageBlit, i32) cmdBlitImage;
     extern c fn(*u8, u64, u64, u64, u32) cmdFillBuffer;
     extern c fn(*u8, *VkQueryPoolCreateInfo, *u8, *u64) : i32 createQueryPool;
@@ -1398,6 +1403,9 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].cmdCopyBufferToImage = vkDev(v, "vkCmdCopyBufferToImage", ref missing);
     v[0].createComputePipelines = vkDev(v, "vkCreateComputePipelines", ref missing);
     v[0].cmdDispatch = vkDev(v, "vkCmdDispatch", ref missing);
+    v[0].cmdDrawIndirect = vkDev(v, "vkCmdDrawIndirect", ref missing);
+    v[0].cmdDrawIndexedIndirect = vkDev(v, "vkCmdDrawIndexedIndirect", ref missing);
+    v[0].cmdDispatchIndirect = vkDev(v, "vkCmdDispatchIndirect", ref missing);
     v[0].cmdBlitImage = vkDev(v, "vkCmdBlitImage", ref missing);
     v[0].cmdFillBuffer = vkDev(v, "vkCmdFillBuffer", ref missing);
     v[0].createQueryPool = vkDev(v, "vkCreateQueryPool", ref missing);
@@ -1957,6 +1965,7 @@ fn vkLayerView(*Vk v, u64 image, i32 format, u32 aspect, int base, int levels, i
 fn vkBufUsage(view BufferObj o) : u32 {
     var u = u32(match o.usage { Vertex => 128, Index => 64, Storage => 32 }) | 3;
     if o.storage { u = u | 32; }
+    if o.indirect { u = u | 256; }      // INDIRECT_BUFFER
     u
 }
 
@@ -2256,6 +2265,13 @@ fn vkReadBack(*Vk v, VkMem rb, int n) : List<u8> ! GfxError unsafe {
     v[0].destroyBuffer(v[0].device, rb.buf, mem.null<u8>());
     v[0].freeMemory(v[0].device, rb.mem, mem.null<u8>());
     out
+}
+
+// vkArgs is the VkBuffer an indirect command at w reads its arguments from.
+fn vkArgs(*DevState s, *u32 w) : u64 unsafe {
+    let b = argsBuffer(s, w);
+    let x = mem.cast<VkBufObj>(b[0].be);
+    x[0].copies[x[0].active].buf
 }
 
 // vkSubmitWait submits the frame recorded so far and waits for it.
@@ -2963,8 +2979,8 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
     }
 
     if v[0].uploads {
-        vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_VERTEX | ACCESS_INDEX | ACCESS_SHADER_READ, STAGE_TRANSFER,
-            STAGE_VERTEX_INPUT | STAGE_VERTEX_SHADER | STAGE_FRAGMENT_SHADER);
+        vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE, ACCESS_VERTEX | ACCESS_INDEX | ACCESS_SHADER_READ | ACCESS_INDIRECT, STAGE_TRANSFER,
+            STAGE_VERTEX_INPUT | STAGE_VERTEX_SHADER | STAGE_FRAGMENT_SHADER | STAGE_DRAW_INDIRECT);
         v[0].uploads = false;
     }
 
@@ -3102,8 +3118,8 @@ fn vkEnd(*DevState s, *PassRec rec) unsafe {
 // passes) is visible to its dispatches, each dispatch sees what the ones
 // before it wrote, and what they write is visible to what comes after.
 fn vkEndCompute(*DevState s, *Vk v, *u8 cb, *PassRec rec) unsafe {
-    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE | ACCESS_SHADER_WRITE | ACCESS_COLOR_WRITE, ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_UNIFORM,
-        STAGE_TRANSFER | STAGE_SHADERS | STAGE_VERTEX_INPUT | STAGE_COLOR_OUTPUT, STAGE_COMPUTE);
+    vkMemoryBarrier(v, cb, ACCESS_TRANSFER_WRITE | ACCESS_SHADER_WRITE | ACCESS_COLOR_WRITE, ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_UNIFORM | ACCESS_INDIRECT,
+        STAGE_TRANSFER | STAGE_SHADERS | STAGE_VERTEX_INPUT | STAGE_COLOR_OUTPUT, STAGE_COMPUTE | STAGE_DRAW_INDIRECT);
     var at = v[0].ringUsed;
     var dispatched = false;
     for k in 0..passStreams(rec) {
@@ -3113,8 +3129,8 @@ fn vkEndCompute(*DevState s, *Vk v, *u8 cb, *PassRec rec) unsafe {
     }
     v[0].ringUsed = at;
     if dispatched {
-        vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE, ACCESS_VERTEX | ACCESS_INDEX | ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_TRANSFER_READ,
-            STAGE_COMPUTE, STAGE_VERTEX_INPUT | STAGE_SHADERS | STAGE_TRANSFER);
+        vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE, ACCESS_VERTEX | ACCESS_INDEX | ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_TRANSFER_READ | ACCESS_INDIRECT,
+            STAGE_COMPUTE, STAGE_VERTEX_INPUT | STAGE_SHADERS | STAGE_TRANSFER | STAGE_DRAW_INDIRECT);
     }
 }
 
@@ -3225,9 +3241,10 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
-        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH {
-            if op == OP_DISPATCH && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
-            if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
+        if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
+            let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
+            if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
+            if !isDispatch && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if setsDirty {
                 if locked { while !core.atomicCas(mem.addr(v[0].setLock), 0, 1) {} }
@@ -3259,13 +3276,37 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
             if op == OP_DRAW {
                 v[0].cmdDraw(cb, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
                 i += 5;
-            } else if op == OP_DISPATCH {
+            } else if op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT {
                 if dispatched {
-                    vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE, ACCESS_SHADER_READ | ACCESS_SHADER_WRITE, STAGE_COMPUTE, STAGE_COMPUTE);
+                    // the dispatches before may have written this one's arguments too
+                    vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE, ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_INDIRECT, STAGE_COMPUTE,
+                        STAGE_COMPUTE | STAGE_DRAW_INDIRECT);
                 }
-                v[0].cmdDispatch(cb, words[i + 1], words[i + 2], words[i + 3]);
+                if op == OP_DISPATCH {
+                    v[0].cmdDispatch(cb, words[i + 1], words[i + 2], words[i + 3]);
+                    i += 4;
+                } else {
+                    let ab = vkArgs(s, mem.offset(words, i));
+                    v[0].cmdDispatchIndirect(cb, ab, u64(words[i + 2]));
+                    i += 3;
+                }
                 dispatched = true;
-                i += 4;
+            } else if op == OP_DRAW_INDIRECT {
+                let ab = vkArgs(s, mem.offset(words, i));
+                let indexed = (words[i] & 256) != 0;
+                if indexed {
+                    if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexedIndirect with no index buffer bound"); }
+                    if ibDirty {
+                        vkBindIndex(s, v, cb, po, bo);
+                        ibDirty = false;
+                    }
+                }
+                // a draw at a time: several in one call need the multiDrawIndirect feature
+                for k in 0..int(words[i + 3]) {
+                    let at = u64(int(words[i + 2]) + k * int(words[i + 4]));
+                    if indexed { v[0].cmdDrawIndexedIndirect(cb, ab, at, 1, 20); } else { v[0].cmdDrawIndirect(cb, ab, at, 1, 16); }
+                }
+                i += 5;
             } else {
                 if mem.isNull(bo) || bo[0].index.id == 0 { panic("gfx: drawIndexed with no index buffer bound"); }
                 if ibDirty {

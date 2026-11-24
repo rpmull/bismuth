@@ -551,8 +551,8 @@ Notes on the choices:
   (§5).
 - **Not yet:** storage textures, atomics and workgroup memory in compute
   stages (they wait on the shaders, [shaders.md §5](shaders.md#5-later)),
-  instanced vertex buffers with a step rate other than 1, indirect draws
-  and dispatches, and a pipeline
+  instanced vertex buffers with a step rate other than 1, occlusion
+  queries, and a pipeline
   cache on disk for Vulkan and Direct3D 12 pipelines (Direct3D's compiled
   HLSL and Metal's pipelines are cached).
 
@@ -661,6 +661,7 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `enc.setUniformBytes(slot, bytes)`, `@uniform(slot: n)` | a uniform block from bytes whose size is known at run time (bgfx's uniform buffers), and a block's slot chosen in the shader, so that a vertex and a fragment stage's blocks are filled apart. A draw panics when a block was given so few bytes that the GPU would read past their room in the ring |
 | `draw(..., firstInstance)`, `drawIndexed(..., firstInstance)` | instances numbered from `firstInstance`: per-instance vertex buffers are read from that instance on (bgfx's instance data offsets). `@instanceIndex` counts from it on Vulkan and Metal; Direct3D's `SV_InstanceID` starts at 0 |
 | `enc.setVertexBuffer(slot, buffer, offset)`, `enc.setIndexBuffer(buffer, offset)` | vertex and index buffers at byte offsets for the following draws, in place of the bindings' (bgfx's per-draw `setVertexBuffer`/`setIndexBuffer` and transient buffers), with no `Bindings` per offset; `setBindings` puts the bindings' back. Sorted passes keep each draw's |
+| `BufferDesc.indirect`, `enc.drawIndirect(args, offset, count, stride)`, `enc.drawIndexedIndirect(...)`, `enc.dispatchIndirect(args, offset)`, `DrawArgs`, `DrawIndexedArgs`, `DispatchArgs` | draws and dispatches whose arguments are in a buffer (bgfx's indirect buffers), written by the CPU or by a compute pass before (GPU-driven culling, grass): the same layout on every API. A pass reads them when it draws, after the compute passes before it; `count` draws go one at a time (Vulkan's several-at-once needs a feature not every device has). Vulkan's `vkCmdDraw*Indirect` and `vkCmdDispatchIndirect` (the buffer gets `INDIRECT_BUFFER` usage, and barriers before passes cover `DRAW_INDIRECT`), Direct3D 12's `ExecuteIndirect` with a command signature per kind (the buffer in `INDIRECT_ARGUMENT`), Direct3D 11's `Draw*InstancedIndirect` and `DispatchIndirect` from a copy made for it (a structured buffer can't hold them there), Metal's indirect draw and dispatch calls |
 | `dev.readImageAsync(img, region)`, `dev.readBufferAsync(buf, offset, size)`, `dev.readbackReady(rb)`, `dev.takeReadback(rb)`, `dev.destroyReadback(rb)` | readback without a stall, as bgfx's `readTexture`: the copy is recorded into the frame and returns a `Readback` at once; once the frame is committed and the GPU has finished it (a frame or two later), `readbackReady` says so without waiting and `takeReadback` gives the bytes (waiting if they have not arrived) and lets it go |
 
 How the backends do it: Vulkan's color blend attachment state and

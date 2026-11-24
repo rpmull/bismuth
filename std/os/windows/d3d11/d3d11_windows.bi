@@ -869,7 +869,10 @@ const ID3D11DEVICECONTEXT_GETDATA = 29;
 const ID3D11DEVICECONTEXT_OMSETRENDERTARGETS = 33;
 const ID3D11DEVICECONTEXT_OMSETBLENDSTATE = 35;
 const ID3D11DEVICECONTEXT_OMSETDEPTHSTENCILSTATE = 36;
+const ID3D11DEVICECONTEXT_DRAWINDEXEDINSTANCEDINDIRECT = 39;
+const ID3D11DEVICECONTEXT_DRAWINSTANCEDINDIRECT = 40;
 const ID3D11DEVICECONTEXT_DISPATCH = 41;
+const ID3D11DEVICECONTEXT_DISPATCHINDIRECT = 42;
 const ID3D11DEVICECONTEXT_RSSETSTATE = 43;
 const ID3D11DEVICECONTEXT_RSSETVIEWPORTS = 44;
 const ID3D11DEVICECONTEXT_RSSETSCISSORRECTS = 45;
@@ -916,6 +919,8 @@ type OmSetBlendStateFn = extern c fn(*u8, *u8, *f32, u32);
 // (state, stencil reference)
 type OmSetDepthStencilStateFn = extern c fn(*u8, *u8, u32);
 type DispatchFn = extern c fn(*u8, u32, u32, u32);
+// (arguments buffer, made with RESOURCE_MISC_DRAWINDIRECT_ARGS; byte offset)
+type IndirectFn = extern c fn(*u8, *u8, u32);
 type RsSetViewportsFn = extern c fn(*u8, u32, *Viewport);
 type RsSetScissorRectsFn = extern c fn(*u8, u32, *Rect);
 // (dst, dst subresource, x, y, z, src, src subresource, box or null for all)
