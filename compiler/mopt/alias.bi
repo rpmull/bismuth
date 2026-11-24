@@ -211,15 +211,15 @@ fn roGlobal(view opt.Ctx c, view ir.Func f, int base) : bool {
 }
 
 fn libcNoWrite(view str s) : bool {
-    " strlen strcmp memcmp puts printf write putchar malloc calloc abort exit _exit sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 ".contains(" {s} ")
+    " strlen strcmp memcmp puts printf write putchar malloc calloc abort exit _exit sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 sqrtf sinf cosf tanf expf logf floorf ceilf fabsf roundf truncf powf fmodf atan2f ".contains(" {s} ")
 }
 
 fn libcNoIO(view str s) : bool {
-    " strlen strcmp memcmp sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 ".contains(" {s} ")
+    " strlen strcmp memcmp sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 sqrtf sinf cosf tanf expf logf floorf ceilf fabsf roundf truncf powf fmodf atan2f ".contains(" {s} ")
 }
 
 fn libcNoRead(view str s) : bool {
-    " putchar malloc calloc abort exit _exit sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 ".contains(" {s} ")
+    " putchar malloc calloc abort exit _exit sqrt sin cos tan exp log floor ceil fabs round trunc pow fmod atan2 sqrtf sinf cosf tanf expf logf floorf ceilf fabsf roundf truncf powf fmodf atan2f ".contains(" {s} ")
 }
 
 fn isImport(view opt.Ctx c, view str name) : bool {

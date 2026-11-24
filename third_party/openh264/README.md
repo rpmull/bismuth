@@ -15,7 +15,9 @@ few C++ runtime functions the encoder calls (operator new and delete, the
 guards of function-local statics), so no libstdc++ is linked. For Windows
 the compiler is one for `x86_64-windows-gnu` (zig c++, or mingw-w64's g++:
 the GNU C++ ABI that `bic_cxxrt.c` implements), and `bic_cxxrt.c` also
-provides `gettimeofday`.
+provides `gettimeofday`. bic carries `bic_cxxrt.c` inside itself
+(`core.includeStr` in `cbuild.bi`) and compiles that copy, so the one here
+only marks the directory and an older install's copy is never built.
 
 These sources came from the `openh264-sys2` 0.9.10 crate on crates.io,
 whose `upstream/` directory is the upstream tree at that commit (github.com

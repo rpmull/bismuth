@@ -4,7 +4,8 @@
 // u8x16, i16x8 and i32x4 (below) are the same 16 bytes read as lanes of
 // other widths and signedness (as* reinterprets one as another), u32x8,
 // u8x32, i16x16 and i32x8 their 32-byte AVX2 forms (on arm64 pairs of
-// NEON registers).
+// NEON registers). u64x2 and u64x4 (further down) are two and four u64
+// lanes, for multi-limb arithmetic.
 //
 // The 16-byte types need no CPU check: x86-64's baseline has SSE2, and
 // their operations that would need SSSE3 or SSE4.1 are SSE2 sequences,
@@ -83,10 +84,12 @@ impl u32x4 {
     fn max(self, u32x4 o) : u32x4 { core.simdMaxU32(self, o) }
     fn blend(self, u32x4 o, u32x4 mask) : u32x4 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
-    // asU8x16, asI16x8, asI32x4 reinterpret the same bits as other lanes.
+    // asU8x16, asI16x8, asI32x4, asU64x2 reinterpret the same bits as
+    // other lanes.
     fn asU8x16(self) : u8x16 { core.simdCast<u8x16>(self) }
     fn asI16x8(self) : i16x8 { core.simdCast<i16x8>(self) }
     fn asI32x4(self) : i32x4 { core.simdCast<i32x4>(self) }
+    fn asU64x2(self) : u64x2 { core.simdCast<u64x2>(self) }
 
     fn format(view self, ref StrBuf b, str spec) {
         ref b.write("(");
@@ -204,13 +207,16 @@ impl u32x8 {
     @inline
     fn blend(self, u32x8 o, u32x8 mask) : u32x8 { core.simdXor(self, core.simdAnd(core.simdXor(self, o), mask)) }
 
-    // asU8x32, asI16x16, asI32x8 reinterpret the same bits as other lanes.
+    // asU8x32, asI16x16, asI32x8, asU64x4 reinterpret the same bits as
+    // other lanes.
     @inline
     fn asU8x32(self) : u8x32 { core.simdCast<u8x32>(self) }
     @inline
     fn asI16x16(self) : i16x16 { core.simdCast<i16x16>(self) }
     @inline
     fn asI32x8(self) : i32x8 { core.simdCast<i32x8>(self) }
+    @inline
+    fn asU64x4(self) : u64x4 { core.simdCast<u64x4>(self) }
 
     // lo and hi are the low and high 128-bit halves (hi().store(p) stores
     // one), withLo and withHi replace one, join makes one of two.
@@ -1115,6 +1121,193 @@ impl i32x8 {
     fn asU8x32(self) : u8x32 { core.simdCast<u8x32>(self) }
     @inline
     fn asI16x16(self) : i16x16 { core.simdCast<i16x16>(self) }
+    @inline
+    fn asU32x8(self) : u32x8 { core.simdCast<u32x8>(self) }
+
+    fn format(view self, ref StrBuf b, str spec) {
+        ref b.write("(");
+        for i, x in self.toArray() {
+            if i > 0 { ref b.write(", "); }
+            core.fmt(ref b, x, spec);
+        }
+        ref b.write(")");
+    }
+}
+
+// ---------------------------------------------------------------- 64-bit lanes
+//
+// u64x2: two u64 lanes in one 16-byte SIMD register (SSE2 on x86-64, NEON
+// on arm64), and u64x4 four in an AVX2 ymm register (only after
+// native() said so; on arm64 two NEON registers). They add, subtract and
+// shift whole 64-bit lanes (paddq, psubq, psllq, psrlq) and multiply the
+// low 32 bits of each lane into its full 64-bit product (mulLo32:
+// pmuludq), the operations of vectorized multi-limb arithmetic, as
+// Poly1305 in 26-bit limbs:
+//
+//   let d0 = h0.mulLo32(r0) + h1.mulLo32(s4);   // four 26x29-bit products each
+//   let c = d0.shr(26);
+//
+// The lanes are stored as 32-bit words (low word first), so that they
+// pass through the compiler as the 32-bit lane types do; new, splat,
+// get and toArray convert. On arm64 the operations are add, sub, shl and
+// ushr of .2d, and xtn and umull for mulLo32.
+
+struct u64x2 {
+    priv u32 w0;
+    priv u32 w1;
+    priv u32 w2;
+    priv u32 w3;
+}
+
+impl u64x2 {
+    fn new(u64 x, u64 y) : u64x2 { u64x2 { w0: u32.wrap(x), w1: u32.wrap(x >> 32), w2: u32.wrap(y), w3: u32.wrap(y >> 32) } }
+    fn splat(u64 s) : u64x2 { u64x2.new(s, s) }
+
+    // fromArray and toArray convert from and to the lanes in order, get
+    // reads lane i.
+    fn fromArray([2]u64 a) : u64x2 { u64x2.new(a[0], a[1]) }
+    fn toArray(self) : [2]u64 { [u64(self.w0) | (u64(self.w1) << 32), u64(self.w2) | (u64(self.w3) << 32)] }
+    fn get(self, int i) : u64 { self.toArray()[i] }
+
+    // load reads 16 bytes at p (any alignment) as two little-endian u64s;
+    // store writes them back.
+    unsafe fn load(*u8 p) : u64x2 { core.simdLoad<u64x2>(p) }
+    unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move the 16 bytes down or up by n bytes, 0 to
+    // 16, shifting in zeros (psrldq, pslldq).
+    @inline
+    fn shrBytes(self, int n) : u64x2 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u64x2 { simdShlBytesBy(self, n) }
+
+    // + and - wrap; mulLo32 is each lane's product of the low 32 bits of
+    // self's and o's lanes, all 64 bits of it (the high halves are not
+    // read); shl and shr shift every lane by n bits (n mod 64).
+    fn opAdd(self, u64x2 o) : u64x2 { core.simdAdd64(self, o) }
+    fn opSub(self, u64x2 o) : u64x2 { core.simdSub64(self, o) }
+    fn mulLo32(self, u64x2 o) : u64x2 { core.simdMulU32(self, o) }
+    fn shl(self, int n) : u64x2 { core.simdShl64(self, n) }
+    fn shr(self, int n) : u64x2 { core.simdShr64(self, n) }
+    fn and(self, u64x2 o) : u64x2 { core.simdAnd(self, o) }
+    fn or(self, u64x2 o) : u64x2 { core.simdOr(self, o) }
+    fn xor(self, u64x2 o) : u64x2 { core.simdXor(self, o) }
+
+    // zipLo is (a.x, b.x) and zipHi (a.y, b.y) (punpcklqdq, punpckhqdq).
+    fn zipLo(self, u64x2 o) : u64x2 { core.simdLo64(self, o) }
+    fn zipHi(self, u64x2 o) : u64x2 { core.simdHi64(self, o) }
+
+    // asU8x16 and asU32x4 reinterpret the same bits as other lanes.
+    fn asU8x16(self) : u8x16 { core.simdCast<u8x16>(self) }
+    fn asU32x4(self) : u32x4 { core.simdCast<u32x4>(self) }
+
+    fn format(view self, ref StrBuf b, str spec) {
+        let a = self.toArray();
+        ref b.write("(");
+        core.fmt(ref b, a[0], spec);
+        ref b.write(", ");
+        core.fmt(ref b, a[1], spec);
+        ref b.write(")");
+    }
+}
+
+// u64x4: four u64 lanes in one AVX2 ymm register, as u32x8 (only after
+// native() said so). zipLo and zipHi work within each 128-bit half, as
+// AVX2's unpacks do; lo128 and hi128 join halves. The methods are marked
+// inline, as u32x8's.
+struct u64x4 {
+    priv u32 w0;
+    priv u32 w1;
+    priv u32 w2;
+    priv u32 w3;
+    priv u32 w4;
+    priv u32 w5;
+    priv u32 w6;
+    priv u32 w7;
+}
+
+impl u64x4 {
+    @inline
+    fn new(u64 a, u64 b, u64 c, u64 d) : u64x4 {
+        u64x4 {
+            w0: u32.wrap(a), w1: u32.wrap(a >> 32), w2: u32.wrap(b), w3: u32.wrap(b >> 32),
+            w4: u32.wrap(c), w5: u32.wrap(c >> 32), w6: u32.wrap(d), w7: u32.wrap(d >> 32)
+        }
+    }
+    @inline
+    fn splat(u64 s) : u64x4 { u64x4.new(s, s, s, s) }
+
+    // native reports whether the CPU has AVX2 (u32x8.native).
+    fn native() : bool { u32x8.native() }
+
+    // fromArray and toArray convert from and to the lanes in order, get
+    // reads lane i.
+    fn fromArray([4]u64 a) : u64x4 { u64x4.new(a[0], a[1], a[2], a[3]) }
+    fn toArray(self) : [4]u64 {
+        [u64(self.w0) | (u64(self.w1) << 32), u64(self.w2) | (u64(self.w3) << 32), u64(self.w4) | (u64(self.w5) << 32), u64(self.w6) | (u64(self.w7) << 32)]
+    }
+    fn get(self, int i) : u64 { self.toArray()[i] }
+
+    // load reads 32 bytes at p (any alignment) as four little-endian u64s;
+    // store writes them back.
+    @inline
+    unsafe fn load(*u8 p) : u64x4 { core.simdLoad<u64x4>(p) }
+    @inline
+    unsafe fn store(self, *u8 p) { core.simdStore(p, self); }
+
+    // shrBytes and shlBytes move each 128-bit half's 16 bytes down or up
+    // by n bytes, 0 to 16, shifting in zeros (vpsrldq, vpslldq).
+    @inline
+    fn shrBytes(self, int n) : u64x4 { simdShrBytesBy(self, n) }
+    @inline
+    fn shlBytes(self, int n) : u64x4 { simdShlBytesBy(self, n) }
+
+    // u64x2's lane-wise operations: vpaddq, vpsubq, vpmuludq, vpsllq,
+    // vpsrlq and the bitwise ops.
+    @inline
+    fn opAdd(self, u64x4 o) : u64x4 { core.simdAdd64(self, o) }
+    @inline
+    fn opSub(self, u64x4 o) : u64x4 { core.simdSub64(self, o) }
+    @inline
+    fn mulLo32(self, u64x4 o) : u64x4 { core.simdMulU32(self, o) }
+    @inline
+    fn shl(self, int n) : u64x4 { core.simdShl64(self, n) }
+    @inline
+    fn shr(self, int n) : u64x4 { core.simdShr64(self, n) }
+    @inline
+    fn and(self, u64x4 o) : u64x4 { core.simdAnd(self, o) }
+    @inline
+    fn or(self, u64x4 o) : u64x4 { core.simdOr(self, o) }
+    @inline
+    fn xor(self, u64x4 o) : u64x4 { core.simdXor(self, o) }
+
+    // zipLo is (a0 b0 | a2 b2), zipHi (a1 b1 | a3 b3); lo128 is (a0 a1 |
+    // b0 b1) and hi128 (a2 a3 | b2 b3).
+    @inline
+    fn zipLo(self, u64x4 o) : u64x4 { core.simdLo64(self, o) }
+    @inline
+    fn zipHi(self, u64x4 o) : u64x4 { core.simdHi64(self, o) }
+    @inline
+    fn lo128(self, u64x4 o) : u64x4 { core.simdLo128(self, o) }
+    @inline
+    fn hi128(self, u64x4 o) : u64x4 { core.simdHi128(self, o) }
+
+    // lo and hi are the low and high 128-bit halves, withLo and withHi
+    // replace one, join makes one of two.
+    @inline
+    fn lo(self) : u64x2 { core.simdGetLo<u64x2>(self) }
+    @inline
+    fn hi(self) : u64x2 { core.simdGetHi<u64x2>(self) }
+    @inline
+    fn withLo(self, u64x2 h) : u64x4 { core.simdSetLo(self, h) }
+    @inline
+    fn withHi(self, u64x2 h) : u64x4 { core.simdSetHi(self, h) }
+    @inline
+    fn join(u64x2 lo, u64x2 hi) : u64x4 { core.simdJoin<u64x4>(lo, hi) }
+
+    // asU8x32 and asU32x8 reinterpret the same bits as other lanes.
+    @inline
+    fn asU8x32(self) : u8x32 { core.simdCast<u8x32>(self) }
     @inline
     fn asU32x8(self) : u32x8 { core.simdCast<u32x8>(self) }
 

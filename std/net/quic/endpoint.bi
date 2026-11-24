@@ -273,6 +273,9 @@ fn newEndpoint(str addr, ServerConfig? server, SocketOptions socket) : *EpBox ! 
     };
     // best effort: the system may grant less, or (some) refuse
     sock.setBufferSizes(socket.recvBuffer, socket.sendBuffer);
+    // runs from one peer come coalesced (UDP GRO, Linux), cut back up by
+    // recvBatch: the endpoint's task receives only with recvBatch
+    sock.setGro(true);
     let la = match sock.localAddr() {
         Ok(a) => a,
         Err(e) => { return fromNet(e); },
@@ -374,14 +377,7 @@ async fn drive(*EpBox ep) unsafe {
         let wait = max(0, min(core.atomicLoad(mem.addr(ep[0].nextScan)) - core.nowNanos(), SCAN_SLICE));
         match await sock.recvBatch(ref batch, Duration { nanos: max(wait, 1000) }) {
             Ok(n) => {
-                // (noteTimer's 1-byte wake-ups among them, which dispatch drops)
-                for i in 0..n {
-                    let c = dispatch(ep, batch.ptr(i), batch.bytes(i).len(), batch.from(i));
-                    if mem.isNull(c) { continue; }
-                    var seen = false;
-                    for t in touched { if t == c { seen = true; } }
-                    if seen { connRelease(c); } else { ref touched.push(c); }
-                }
+                receiveRound(ep, batch, n, ref touched);
                 for c in touched { settle(ep, c); }
                 ref touched.clear();
             },
@@ -396,6 +392,56 @@ async fn drive(*EpBox ep) unsafe {
             },
         }
     }
+}
+
+// receiveRound hands a round's n datagrams to their connections, adding
+// each connection to touched (with a reference settle drops). A run of
+// short-header packets to one connection ID, as a bulk transfer sends,
+// is routed once and taken under one hold of the connection's lock;
+// noteTimer's 1-byte wake-ups among them are dropped by route.
+fn receiveRound(*EpBox ep, view net.Datagrams batch, int n, ref List<*ConnBox> touched) unsafe {
+    var held = mem.null<ConnBox>();
+    var last = mem.null<ConnBox>();
+    var u64 lastKey = 0;
+    for i in 0..n {
+        let p = batch.ptr(i);
+        let len = batch.bytes(i).len();
+        let short = len >= 1 + CID_LEN && (p[0] & 0x80) == 0;
+        var c = mem.null<ConnBox>();
+        if short && !mem.isNull(last) && rawCidKey(mem.offset(p, 1)) == lastKey {
+            c = last;
+        } else {
+            // route may take the endpoint's lock and start connections
+            if !mem.isNull(held) {
+                unlock(held);
+                held = mem.null<ConnBox>();
+            }
+            c = route(ep, p, len, batch.from(i));
+            if mem.isNull(c) {
+                last = c;
+                continue;
+            }
+            var seen = false;
+            for t in touched { if t == c { seen = true; } }
+            if seen { connRelease(c); } else { ref touched.push(c); }
+            last = short ? c : mem.null<ConnBox>();
+            lastKey = short ? rawCidKey(mem.offset(p, 1)) : 0;
+        }
+        if held != c {
+            if !mem.isNull(held) { unlock(held); }
+            lock(c);
+            held = c;
+        }
+        ref c[0].core.recvDatagram(p, len, batch.from(i), core.nowNanos());
+    }
+    if !mem.isNull(held) { unlock(held); }
+}
+
+// rawCidKey is cidKey of the CID_LEN bytes at p.
+fn rawCidKey(*u8 p) : u64 unsafe {
+    var u64 k = 0;
+    for i in 0..CID_LEN { k = (k << 8) | u64(p[i]); }
+    k
 }
 
 // scan runs the timers of every connection and forgets the closed ones.
@@ -459,9 +505,10 @@ fn unregister(*EpBox ep, *ConnBox c) unsafe {
     if found { connRelease(c); }
 }
 
-// dispatch hands a datagram to its connection, or answers it: the
-// connection, with a reference settle drops, or null.
-fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) : *ConnBox unsafe {
+// route finds a datagram's connection (starting one for a client's
+// first Initial), or answers it: the connection, with a reference settle
+// drops, or null. The caller hands it the datagram.
+fn route(*EpBox ep, *u8 p, int n, view net.Addr from) : *ConnBox unsafe {
     if n < 1 + CID_LEN { return mem.null<ConnBox>(); }
     let long = (p[0] & 0x80) != 0;
     var dcid = List<u8>();
@@ -503,9 +550,6 @@ fn dispatch(*EpBox ep, *u8 p, int n, view net.Addr from) : *ConnBox unsafe {
             return c;
         }
     }
-    lock(c);
-    ref c[0].core.recvDatagram(p, n, from, core.nowNanos());
-    unlock(c);
     c
 }
 

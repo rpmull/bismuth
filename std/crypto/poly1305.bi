@@ -2,8 +2,9 @@
 // in base 2^64: the accumulator is two 64-bit limbs and a few bits above
 // them, each block takes four 64x64->128-bit products (core.mulWide) and
 // two small ones, and the reduction mod 2^130 - 5 stays partial until the
-// end, as in OpenSSL's 64-bit code. No branches or table lookups depend on
-// the key or the message.
+// end, as in OpenSSL's 64-bit code. On x86-64 with AVX2, long runs of
+// blocks go four at a time in 26-bit limbs instead (polyBlocks4). No
+// branches or table lookups depend on the key or the message.
 //
 //   let tag = crypto.poly1305(oneTimeKey, message)?;   // 32-byte key, 16-byte tag
 
@@ -75,16 +76,28 @@ struct Poly1305 {
 
     // blocks absorbs count 16-byte blocks at p, each with hibit added at
     // bit 128 (1; 0 for a final block that carries its own padding byte).
+    // Where the CPU has AVX2 (polyWide), runs of POLY_WIDE_MIN blocks or
+    // more go four at a time through polyBlocks4, the rest one at a time.
     @noinline
     priv unsafe fn blocks(ref self, *u8 p, int count, u64 hibit) {
         let r0 = self.r0;
         let r1 = self.r1;
         let s1 = r1 + (r1 >> 2);
+        var at = 0;
+        var left = count;
+        if left >= POLY_WIDE_MIN && hibit == 1 && polyWide() {
+            let n = left & ~3;
+            var [5]u64 st;
+            let sp = mem.cast<u64>(mem.addr(st));
+            polyState(self, sp);
+            polyBlocks4(sp, p, n);
+            polySet(ref self, sp);
+            at = 16 * n;
+            left -= n;
+        }
         var h0 = self.h0;
         var h1 = self.h1;
         var h2 = self.h2;
-        var at = 0;
-        var left = count;
         while left > 0 {
             polyBlock(ref h0, ref h1, ref h2, r0, r1, s1, mem.offset(p, at), hibit);
             at += 16;
@@ -159,6 +172,276 @@ fn polyBlock(ref u64 h0, ref u64 h1, ref u64 h2, u64 r0, u64 r1, u64 s1, *u8 p, 
     h0 = b0;
     h1 = b1;
     h2 = (top & 3) + f1;
+}
+
+// POLY_WIDE_MIN is the fewest blocks Poly1305.blocks hands polyBlocks4:
+// below it r's powers cost more than the four-way blocks save.
+const POLY_WIDE_MIN = 36;
+
+// polyWide reports whether Poly1305 runs four blocks at a time in AVX2's
+// ymm registers: on x86-64 (POLY_WIDE, poly1305_amd64.bi) where the CPU
+// has them (u64x4.native, asked once), unless useAvx2 turned them off.
+fn polyWide() : bool unsafe {
+    let cell = mem.cast<int>(core.static<[1]int>("crypto.poly1305.wide"));
+    var w = core.atomicLoad(cell);
+    if w == 0 {
+        core.atomicCas(cell, 0, if POLY_WIDE && u64x4.native() { 2 } else { 1 });
+        w = core.atomicLoad(cell);
+    }
+    w == 2
+}
+
+// usePolyAvx2 is useAvx2's switch for Poly1305: it turns the four-block
+// AVX2 code on, where the CPU has AVX2, or off, and returns whether it is
+// on.
+priv fn usePolyAvx2(bool on) : bool unsafe {
+    let cell = mem.cast<int>(core.static<[1]int>("crypto.poly1305.wide"));
+    core.atomicStore(cell, if on && POLY_WIDE && u64x4.native() { 2 } else { 1 });
+    core.atomicLoad(cell) == 2
+}
+
+// POLY_M26 masks a 26-bit limb.
+const POLY_M26 = 0x3ffffffu64;
+
+// polyLimbs writes the 130-bit number lo + hi * 2^64 + top * 2^128 as
+// five 26-bit limbs (the last takes top's bits, unmasked) to out[0],
+// out[step], ... out[4 * step].
+fn polyLimbs(u64 lo, u64 hi, u64 top, *u64 out, int step) unsafe {
+    out[0] = lo & POLY_M26;
+    out[step] = (lo >> 26) & POLY_M26;
+    out[2 * step] = ((lo >> 52) | (hi << 12)) & POLY_M26;
+    out[3 * step] = (hi >> 14) & POLY_M26;
+    out[4 * step] = (hi >> 40) | (top << 24);
+}
+
+// polyMul26 writes a * b mod 2^130 - 5 in 26-bit limbs (a's and b's each
+// below 2^27 or so) to out, carried so that every limb is below 2^26 but
+// the second, which may pass it by a little: r's powers for polyBlocks4.
+fn polyMul26(*u64 a, *u64 b, *u64 out) unsafe {
+    let a0 = a[0];
+    let a1 = a[1];
+    let a2 = a[2];
+    let a3 = a[3];
+    let a4 = a[4];
+    let b0 = b[0];
+    let b1 = b[1];
+    let b2 = b[2];
+    let b3 = b[3];
+    let b4 = b[4];
+    let s1 = b1 * 5;
+    let s2 = b2 * 5;
+    let s3 = b3 * 5;
+    let s4 = b4 * 5;
+    var d0 = a0 * b0 + a1 * s4 + a2 * s3 + a3 * s2 + a4 * s1;
+    var d1 = a0 * b1 + a1 * b0 + a2 * s4 + a3 * s3 + a4 * s2;
+    var d2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * s4 + a4 * s3;
+    var d3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * s4;
+    var d4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
+    d1 += d0 >> 26;
+    d0 &= POLY_M26;
+    d2 += d1 >> 26;
+    d1 &= POLY_M26;
+    d3 += d2 >> 26;
+    d2 &= POLY_M26;
+    d4 += d3 >> 26;
+    d3 &= POLY_M26;
+    d0 += (d4 >> 26) * 5;
+    d4 &= POLY_M26;
+    d1 += d0 >> 26;
+    d0 &= POLY_M26;
+    out[0] = d0;
+    out[1] = d1;
+    out[2] = d2;
+    out[3] = d3;
+    out[4] = d4;
+}
+
+// polyTable lays out what polyBlocks4 loads, four u64 lanes a vector, at
+// tb (92 words), from the Poly1305 state at st: from word 0, r^4's five
+// 26-bit limbs, each in every lane, then (word 20) its limbs 1 to 4 times
+// 5; from word 36 the last group's multipliers, limb by limb the lanes
+// r^4, r^2, r^3 and r (blocks 0 to 3 of a group sit in lanes 0, 2, 1,
+// 3), then (word 56) limbs 1 to 4 of those times 5; from word 72 the
+// accumulator's limbs in lane 0, the other lanes 0.
+@noinline
+fn polyTable(*u64 st, *u64 tb) unsafe {
+    var [20]u64 pw;
+    let p1 = mem.cast<u64>(mem.addr(pw));
+    let p2 = mem.offset(p1, 5);
+    let p3 = mem.offset(p1, 10);
+    let p4 = mem.offset(p1, 15);
+    polyLimbs(st[3], st[4], 0, p1, 1);
+    polyMul26(p1, p1, p2);
+    polyMul26(p2, p1, p3);
+    polyMul26(p2, p2, p4);
+    for i in 0..5 {
+        for j in 0..4 { tb[4 * i + j] = p4[i]; }
+        tb[36 + 4 * i] = p4[i];
+        tb[37 + 4 * i] = p2[i];
+        tb[38 + 4 * i] = p3[i];
+        tb[39 + 4 * i] = p1[i];
+        if i > 0 {
+            for j in 0..4 {
+                tb[16 + 4 * i + j] = 5 * tb[4 * i + j];
+                tb[52 + 4 * i + j] = 5 * tb[36 + 4 * i + j];
+            }
+        }
+    }
+    core.memset(mem.cast<u8>(mem.offset(tb, 72)), 0, 160);
+    polyLimbs(st[0], st[1], st[2], mem.offset(tb, 72), 4);
+}
+
+// polyBlocks4 absorbs count 16-byte blocks at p (a multiple of four, each
+// with the 2^128 bit added) into the Poly1305 state at st (h0, h1, h2,
+// r0, r1, as polyState leaves it) four at a time, in AVX2's ymm
+// registers, as OpenSSL's and RustCrypto's AVX2 code do: the accumulator
+// is five 26-bit limbs, each a u64x4 of four lanes, lane j summing the
+// blocks 4i + j times r^4 per group past theirs, so that a group of four
+// blocks costs 25 vpmuludq (h * r^4) and a carry; the last group's lanes
+// are multiplied by r^4, r^3, r^2 and r instead (polyTable), and the
+// lanes summed. Only for a CPU with AVX2 (polyWide).
+@noinline
+fn polyBlocks4(*u64 st, *u8 p, int count) unsafe {
+    var [92]u64 tbw;
+    let tw = mem.cast<u64>(mem.addr(tbw));
+    polyTable(st, tw);
+    let tb = mem.cast<u8>(tw);
+    let mask = u64x4.splat(POLY_M26);
+    let hib = u64x4.splat(1u64 << 24);
+    var r0 = core.simdLoad<u64x4>(tb);
+    var r1 = core.simdLoad<u64x4>(mem.offset(tb, 32));
+    var r2 = core.simdLoad<u64x4>(mem.offset(tb, 64));
+    var r3 = core.simdLoad<u64x4>(mem.offset(tb, 96));
+    var r4 = core.simdLoad<u64x4>(mem.offset(tb, 128));
+    var s1 = core.simdLoad<u64x4>(mem.offset(tb, 160));
+    var s2 = core.simdLoad<u64x4>(mem.offset(tb, 192));
+    var s3 = core.simdLoad<u64x4>(mem.offset(tb, 224));
+    var s4 = core.simdLoad<u64x4>(mem.offset(tb, 256));
+    // the accumulator joins lane 0, the first group's first block
+    var h0 = core.simdLoad<u64x4>(mem.offset(tb, 576));
+    var h1 = core.simdLoad<u64x4>(mem.offset(tb, 608));
+    var h2 = core.simdLoad<u64x4>(mem.offset(tb, 640));
+    var h3 = core.simdLoad<u64x4>(mem.offset(tb, 672));
+    var h4 = core.simdLoad<u64x4>(mem.offset(tb, 704));
+    let groups = count >> 2;
+    var g = 0;
+    while g < groups {
+        // the group's blocks 0, 2, 1, 3: their low and high 8 bytes in
+        // 26-bit limbs, with 2^128
+        let q = mem.offset(p, 64 * g);
+        let a = core.simdLoad<u64x4>(q);
+        let b = core.simdLoad<u64x4>(mem.offset(q, 32));
+        let lo = core.simdLo64(a, b);
+        let hi = core.simdHi64(a, b);
+        h0 = core.simdAdd64(h0, core.simdAnd(lo, mask));
+        h1 = core.simdAdd64(h1, core.simdAnd(core.simdShr64(lo, 26), mask));
+        h2 = core.simdAdd64(h2, core.simdAnd(core.simdOr(core.simdShr64(lo, 52), core.simdShl64(hi, 12)), mask));
+        h3 = core.simdAdd64(h3, core.simdAnd(core.simdShr64(hi, 14), mask));
+        h4 = core.simdAdd64(h4, core.simdOr(core.simdShr64(hi, 40), hib));
+        if g == groups - 1 {
+            // the last group: lane by lane the power of r its blocks
+            // still take
+            r0 = core.simdLoad<u64x4>(mem.offset(tb, 288));
+            r1 = core.simdLoad<u64x4>(mem.offset(tb, 320));
+            r2 = core.simdLoad<u64x4>(mem.offset(tb, 352));
+            r3 = core.simdLoad<u64x4>(mem.offset(tb, 384));
+            r4 = core.simdLoad<u64x4>(mem.offset(tb, 416));
+            s1 = core.simdLoad<u64x4>(mem.offset(tb, 448));
+            s2 = core.simdLoad<u64x4>(mem.offset(tb, 480));
+            s3 = core.simdLoad<u64x4>(mem.offset(tb, 512));
+            s4 = core.simdLoad<u64x4>(mem.offset(tb, 544));
+        }
+        // h *= r: 26x29-bit products, sums below 2^60
+        var d0 = core.simdMulU32(h0, r0);
+        var d1 = core.simdMulU32(h0, r1);
+        var d2 = core.simdMulU32(h0, r2);
+        var d3 = core.simdMulU32(h0, r3);
+        var d4 = core.simdMulU32(h0, r4);
+        d0 = core.simdAdd64(d0, core.simdMulU32(h1, s4));
+        d1 = core.simdAdd64(d1, core.simdMulU32(h1, r0));
+        d2 = core.simdAdd64(d2, core.simdMulU32(h1, r1));
+        d3 = core.simdAdd64(d3, core.simdMulU32(h1, r2));
+        d4 = core.simdAdd64(d4, core.simdMulU32(h1, r3));
+        d0 = core.simdAdd64(d0, core.simdMulU32(h2, s3));
+        d1 = core.simdAdd64(d1, core.simdMulU32(h2, s4));
+        d2 = core.simdAdd64(d2, core.simdMulU32(h2, r0));
+        d3 = core.simdAdd64(d3, core.simdMulU32(h2, r1));
+        d4 = core.simdAdd64(d4, core.simdMulU32(h2, r2));
+        d0 = core.simdAdd64(d0, core.simdMulU32(h3, s2));
+        d1 = core.simdAdd64(d1, core.simdMulU32(h3, s3));
+        d2 = core.simdAdd64(d2, core.simdMulU32(h3, s4));
+        d3 = core.simdAdd64(d3, core.simdMulU32(h3, r0));
+        d4 = core.simdAdd64(d4, core.simdMulU32(h3, r1));
+        d0 = core.simdAdd64(d0, core.simdMulU32(h4, s1));
+        d1 = core.simdAdd64(d1, core.simdMulU32(h4, s2));
+        d2 = core.simdAdd64(d2, core.simdMulU32(h4, s3));
+        d3 = core.simdAdd64(d3, core.simdMulU32(h4, s4));
+        d4 = core.simdAdd64(d4, core.simdMulU32(h4, r0));
+        // a partial carry, two chains interleaved (OpenSSL's): every limb
+        // below 2^26 but d1 and d4, which pass it by a little
+        var c = core.simdShr64(d3, 26);
+        d3 = core.simdAnd(d3, mask);
+        d4 = core.simdAdd64(d4, c);
+        c = core.simdShr64(d0, 26);
+        d0 = core.simdAnd(d0, mask);
+        d1 = core.simdAdd64(d1, c);
+        c = core.simdShr64(d4, 26);
+        d4 = core.simdAnd(d4, mask);
+        d0 = core.simdAdd64(d0, core.simdAdd64(c, core.simdShl64(c, 2)));
+        c = core.simdShr64(d1, 26);
+        d1 = core.simdAnd(d1, mask);
+        d2 = core.simdAdd64(d2, c);
+        c = core.simdShr64(d0, 26);
+        d0 = core.simdAnd(d0, mask);
+        d1 = core.simdAdd64(d1, c);
+        c = core.simdShr64(d2, 26);
+        d2 = core.simdAnd(d2, mask);
+        d3 = core.simdAdd64(d3, c);
+        c = core.simdShr64(d3, 26);
+        d3 = core.simdAnd(d3, mask);
+        d4 = core.simdAdd64(d4, c);
+        h0 = d0;
+        h1 = d1;
+        h2 = d2;
+        h3 = d3;
+        h4 = d4;
+        g += 1;
+    }
+    // the lanes summed, then carried all the way round, back to base 2^64
+    var l0 = polyLaneSum(h0);
+    var l1 = polyLaneSum(h1);
+    var l2 = polyLaneSum(h2);
+    var l3 = polyLaneSum(h3);
+    var l4 = polyLaneSum(h4);
+    l1 += l0 >> 26;
+    l0 &= POLY_M26;
+    l2 += l1 >> 26;
+    l1 &= POLY_M26;
+    l3 += l2 >> 26;
+    l2 &= POLY_M26;
+    l4 += l3 >> 26;
+    l3 &= POLY_M26;
+    l0 += (l4 >> 26) * 5;
+    l4 &= POLY_M26;
+    l1 += l0 >> 26;
+    l0 &= POLY_M26;
+    l2 += l1 >> 26;
+    l1 &= POLY_M26;
+    l3 += l2 >> 26;
+    l2 &= POLY_M26;
+    l4 += l3 >> 26;
+    l3 &= POLY_M26;
+    st[0] = l0 | (l1 << 26) | (l2 << 52);
+    st[1] = (l2 >> 12) | (l3 << 14) | (l4 << 40);
+    st[2] = l4 >> 24;
+}
+
+// polyLaneSum is the sum of v's four lanes.
+fn polyLaneSum(u64x4 v) : u64 unsafe {
+    var [4]u64 a;
+    let ap = mem.cast<u64>(mem.addr(a));
+    core.simdStore(mem.cast<u8>(ap), v);
+    ap[0] + ap[1] + ap[2] + ap[3]
 }
 
 // poly1305 returns the 16-byte tag of data under a 32-byte one-time key.

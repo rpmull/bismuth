@@ -79,5 +79,7 @@ fn bindDevice(i32 fd, i32 family, str name) : void ! NetError unsafe {
 
 // Datagram batches (UdpSocket.recvBatch and sendBatch): one call per
 // datagram, as many as the socket takes without waiting.
-fn dgRecv(i32 fd, ref Datagrams b) : int unsafe { dgRecvLoop(fd, ref b) }
+fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe { dgRecvLoop(fd, ref b) }
+// no UDP GRO here
+fn udpSetGro(i32 fd, bool on) : bool { false }
 fn dgSend(i32 fd, view Datagrams b, int from, *SockBox sb) : int unsafe { dgSendLoop(fd, b, from, sb[0].family) }
