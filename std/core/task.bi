@@ -976,13 +976,13 @@ impl<T> Chan<T> {
 
     // send waits while the channel is full; false if it is closed (or the
     // task was cancelled while waiting).
-    fn send(view self, T v) : bool unsafe { chanSend(self.p, v, 0, true) == 0 }
+    fn send(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, true) == 0 }
 
     // sendTimeout is send giving up after d; false then.
-    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, v, nowNanos() + d.nanos, true) == 0 }
+    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, mem.take(v), nowNanos() + d.nanos, true) == 0 }
 
     // trySend sends only if there is room now.
-    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, v, 0, false) == 0 }
+    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, false) == 0 }
 
     // recv waits until a value arrives; null once closed and drained.
     fn recv(view self) : T? unsafe { chanRecv(self.p, 0, true) }
@@ -1029,9 +1029,9 @@ struct Sender<T> {
 }
 
 impl<T> Sender<T> {
-    fn send(view self, T v) : bool unsafe { chanSend(self.p, v, 0, true) == 0 }
-    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, v, nowNanos() + d.nanos, true) == 0 }
-    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, v, 0, false) == 0 }
+    fn send(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, true) == 0 }
+    fn sendTimeout(view self, T v, Duration d) : bool unsafe { chanSend(self.p, mem.take(v), nowNanos() + d.nanos, true) == 0 }
+    fn trySend(view self, T v) : bool unsafe { chanSend(self.p, mem.take(v), 0, false) == 0 }
     fn isClosed(view self) : bool unsafe {
         spinLock(mem.addr(self.p[0].lock));
         let c = self.p[0].closed;
