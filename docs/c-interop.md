@@ -172,7 +172,12 @@ The rules:
 - Object-like macros become constants. That covers numbers (with their
   `u`/`l`/`f` suffixes), strings, integer expressions of other constants,
   and compound literals of a struct (`(Color){...}`, designated or not),
-  which become struct constants.
+  which become struct constants. Integer expressions are evaluated with
+  C's types: `UINT64_C(...)`, `(uint32_t)` casts, `-1u` and the operators
+  `| & ^ ~ << >> + - * / %`, comparisons and `?:`; a macro written with a
+  function-like macro (`#define E (D(3))`) is read as the preprocessor
+  expands it. An unsigned or 64-bit result is typed (`const u64`,
+  `const u32`, `const i64`); an `int` one is an untyped constant.
 - Opaque structs become empty structs, to use through pointers.
 - Unions become a byte array of the union's size and alignment, with a
   comment naming the members.
@@ -365,6 +370,9 @@ goes to a `pe.Extra`:
   the Bismuth runtime uses too) for a lower-case or underscore name and
   `kernel32.dll` for a Win32 one, with a table of exceptions (winsock to
   `ws2_32.dll`, `Reg*` to `advapi32.dll`, `Nt*` to `ntdll.dll` and so on).
+  A GNU C++ name (`_Z...`) that nothing defines and no import library
+  names is a link error listing each such name and the object that needs
+  it, since no system DLL exports one and the program could not start.
 - **The compilers' static runtimes.** bic links no `libgcc`,
   `libmingwex`, `libucrt.a` or MSVC CRT, so it makes what C code expects
   from them when it is needed: the stack probes `___chkstk_ms` and
@@ -498,7 +506,9 @@ put the installed package's copy (`~/.local/share/bismuth/third_party`,
 `/usr/local/share/bismuth/third_party` with `--system`,
 `PREFIX/share/bismuth/third_party` with `--prefix`, and `third_party`
 beside `bin` on Windows), which may be another version's than the bic
-running.
+running. `bic_cxxrt.c`, bic's own part of the `openh264` recipe, is
+compiled from the copy built into bic (written into the cache), never the
+directory's, so an older install's copy is not linked in.
 
 | Recipe | Sources | Flags |
 |---|---|---|

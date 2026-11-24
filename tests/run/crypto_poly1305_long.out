@@ -1,0 +1,13 @@
+pattern 576 a1ad8911f46a3ff8df472983648599c0 pieces agree true
+pattern 577 c8489bf9d6f7f963429e9b292d3cf90c pieces agree true
+pattern 1000 698ce616c04f0d1fde87256025579d26 pieces agree true
+pattern 1024 c7aa0140a02e4490cb0bc5f8dcb297e7 pieces agree true
+pattern 1039 090fbbe41fa19a81bbffb09f312f558e pieces agree true
+pattern 4096 62b1a3afa7ec217036b408a6d2daf66b pieces agree true
+pattern 65549 ceba0729eafd1dae0f9fdab0cc6a38a4 pieces agree true
+ones 576 fab25bcf9d756e202133ba1621ba2160 pieces agree true
+ones 1039 dc336d506a592df80aa7cecf030ced10 pieces agree true
+ones 8192 c45a9a2706cfbf8c12125af7ea950de6 pieces agree true
+ones-msg 640 e2e35699df965e9755547ea8d8ec310a pieces agree true
+ones-msg 4111 6afdbb2afe4eefa30c2e45b9fb8b92b1 pieces agree true
+the 64-bit limbs agree true

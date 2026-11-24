@@ -8,6 +8,7 @@ import mir.analysis;
 import mopt.opt;
 import mopt.alias;
 import mopt.nocapture;
+import mopt.callslot;
 import mopt.layout;
 import mopt.cfg;
 
@@ -156,6 +157,7 @@ fn computeAttrs(ref opt.Ctx c) {
         i += 1;
     }
     nocapture.computeNoCapture(ref c, fs);
+    callslot.computeResultOnly(ref c, fs);
 }
 
 fn hasCycle(view ir.Func f) : bool {

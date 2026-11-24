@@ -124,12 +124,15 @@ halves). `VOp [kind]` is the rest of the integer SIMD (`ir.VOP_*`): the
 vector's bytes read as 8-, 16- or 32-bit lanes for wrapping and
 saturating add and sub, multiplies, `pmaddwd`, `psadbw`, min, max,
 compares, abs, 16-bit shifts, packs and zips (lane-moving ones within
-each 128-bit half), byte shifts of each 128-bit half by a constant
+each 128-bit half), as 64-bit lanes for `add64`, `sub64`, `shl64`,
+`shr64` and `mulu32` (paddq, psubq, psllq, psrlq, and pmuludq: each
+lane's product of its low 32 bits; std.core's `u64x2` and `u64x4`, which
+Poly1305's AVX2 code uses), byte shifts of each 128-bit half by a constant
 (`shrbytes`, `shlbytes`: psrldq, pslldq), the moves between an `i64` and
 an `i32x4`'s low 8 bytes (`from64`, `to64`: with a load or a store,
 movq), and an `i32x8`'s 128-bit halves (`getlo`, `gethi`, `setlo`,
-`sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4` and their
-32-byte forms are structs of four or eight `u32` words, so they share the
+`sethi`, `join`); std.core's `u8x16`, `i16x8`, `i32x4`, `u64x2` and
+their 32-byte forms are structs of four or eight `u32` words, so they share the
 `i32x4`/`i32x8` types and `core.simdCast` between them is free. x86-64
 selects one SSE2 or AVX2 instruction per `VOp`, or a short SSE2 sequence
 for what 16-byte vectors would need SSE4.1 or SSSE3 for (`pmulld`,
@@ -157,7 +160,8 @@ and loop analyses, and an interpreter (`bic run --interp`, vectors
 included) that serves as the oracle for optimizer tests.
 `mir/scalarize.bi` turns vectors back into scalars for a backend without
 SIMD lowering, and `i32x8`s and `VOp`s for the interpreter (a `VOp`
-becomes i32 arithmetic on the words that hold its lanes);
+becomes i32 arithmetic on the words that hold its lanes, i64 arithmetic
+on pairs of them for 64-bit lanes);
 `mir/halve.bi` splits `i32x8`s into pairs of `i32x4`s for arm64's
 16-byte registers.
 
