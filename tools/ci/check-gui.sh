@@ -11,9 +11,9 @@
 # checks of compute passes, storage buffers, mipmaps, MSAA, depth
 # sampling, sorted passes, parallel translation and GPU timing; headless
 # devices need no desktop, so this runs in a Windows service session too. Windows: the window event test
-# (tests/gui/events_windows.bi against its .out), the text, cursor and
-# clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
-# clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
+# (tests/gui/events_windows.bi against its .out), the text, cursor, scale
+# and clipboard tests (tests/gui/text_windows.bi, cursor_windows.bi,
+# scale_windows.bi, clipboard_windows.bi), the UI Automation test (tests/gui/access_windows.ps1
 # driving access_windows.bi, in the desktop session) and examples/window for
 # 60 frames on Vulkan (when a Vulkan driver is installed) and Direct3D 11,
 # then its --app build (GUI subsystem, manifest, icon, version
@@ -225,6 +225,17 @@ case "$(uname -s)" in
       fi
     else
       bad "tests/gui/cursor_windows.bi does not build"
+    fi
+    if "$bic" build --no-lint -o "$out/scale.exe" tests/gui/scale_windows.bi; then
+      got=$("$out/scale.exe" 2>&1 | tr -d '\r')
+      if [ "$got" = "$(tr -d '\r' < tests/gui/scale_windows.out)" ]; then
+        ok "tests/gui/scale_windows.bi"
+      else
+        bad "tests/gui/scale_windows.bi: output differs"
+        diff <(tr -d '\r' < tests/gui/scale_windows.out) <(echo "$got")
+      fi
+    else
+      bad "tests/gui/scale_windows.bi does not build"
     fi
     if "$bic" build --no-lint -o "$out/clipboard.exe" tests/gui/clipboard_windows.bi; then
       got=$("$out/clipboard.exe" | tr -d '\r')

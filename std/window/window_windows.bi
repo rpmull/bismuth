@@ -230,8 +230,8 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
         20 => { return 1; },                                           // WM_ERASEBKGND
         736 => {                                                       // WM_DPICHANGED: take the size Windows suggests
             let r = mem.cast<Rect>(core.bitcast<*u8>(lp));
-            SetWindowPos(hwnd, mem.null<u8>(), r[0].left, r[0].top, r[0].right - r[0].left, r[0].bottom - r[0].top, 20);   // SWP_NOZORDER | SWP_NOACTIVATE
             pushScale(s, f32(loWord(i64.wrap(wp))) / 96.0);
+            SetWindowPos(hwnd, mem.null<u8>(), r[0].left, r[0].top, r[0].right - r[0].left, r[0].bottom - r[0].top, 20);   // SWP_NOZORDER | SWP_NOACTIVATE
             return 0;
         },
         32 => if loWord(lp) == 1 {                                     // WM_SETCURSOR, in the client area
