@@ -1653,10 +1653,13 @@ impl UdpSocket {
             let n = c_recvfrom(fd, p, DGRAM_MAX, 0, mem.cast<u8>(mem.addr(raw.bytes)), mem.addr(raw.len));
             let err = sockErr();
             if n >= 0 {
-                var data = List<u8>();
-                appendBytes(ref data, p, n);
+                // one allocation of the datagram's size and one copy into
+                // it, the list made over it (appending to an empty list
+                // and handing that over cost a second of each)
+                let q = mem.alloc<u8>(max(n, 1));
+                core.memcpy(q, p, n);
                 if own { core.free(p); }
-                return Datagram { data: data, from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
+                return Datagram { data: List<u8>.fromRaw(q, n, max(n, 1)), from: addrFromRaw(mem.cast<u8>(mem.addr(raw.bytes)), int(raw.len), true, true) };
             }
             if own { core.free(p); }
             if !errWouldBlock(err) {
