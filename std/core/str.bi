@@ -416,14 +416,13 @@ impl str {
         n
     }
 
+    // bytes copies the text's UTF-8 bytes into a new list (one memcpy).
     fn bytes(view self) : List<u8> unsafe {
-        var out = List<u8>.withCapacity(core.strLen(self));
-        var i = 0;
-        while i < core.strLen(self) {
-            ref out.push(core.strData(self)[i]);
-            i += 1;
-        }
-        out
+        let n = core.strLen(self);
+        if n == 0 { return List<u8>(); }
+        let p = mem.alloc<u8>(n);
+        core.memcpy(p, core.strData(self), n);
+        List<u8>.fromRaw(p, n, n)
     }
 
     fn parseInt(view self) : int ! ParseError unsafe {

@@ -1,0 +1,12 @@
+Event.Text("a")
+Event.Text("A")
+Event.Text("1")
+Event.Text("!")
+Event.Text(" ")
+Event.Text("B")
+Event.Text("b")
+Event.Text("1")
+Event.Text("/")
+text input off
+std.ui editing: text input true
+std.ui typed "Hi", then text input false

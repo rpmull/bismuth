@@ -46,10 +46,15 @@ struct X11 {
     XcbPoll pollForEvent;
     XcbPoll pollForQueuedEvent;
     XcbFlush flush;
+    *u8 screen;             // the xcb_screen_t the window is on
+    XCur cur;               // cursor_x11_linux.bi
+    u32 lastTime;           // the last input event's time, for selection requests
+    XClip clip;             // clipboard_x11_linux.bi
+    XText text;             // text_x11_linux.bi
 }
 
 const XCB_CW_EVENT_MASK = 2048;
-const XCB_EVENT_MASKS = 2260095; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change
+const XCB_EVENT_MASKS = 6454399; // key press/release, button press/release, pointer motion, exposure, structure notify, focus change, property change
 const XCB_ATOM_ATOM = 4;
 const XCB_ATOM_STRING = 31;
 const XCB_ATOM_WM_NAME = 39;
@@ -66,6 +71,11 @@ fn x11Zero() : X11 unsafe {
         pollForEvent: core.bitcast<XcbPoll>(n),
         pollForQueuedEvent: core.bitcast<XcbPoll>(n),
         flush: core.bitcast<XcbFlush>(n),
+        screen: n,
+        cur: xcurZero(),
+        lastTime: 0,
+        clip: xclipZero(),
+        text: xtextZero(),
     }
 }
 
@@ -109,6 +119,7 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
         n += 1;
     }
     let scr = it.data;
+    xp[0].screen = scr;
     let root = mem.cast<u32>(scr)[0];
     let visual = mem.cast<u32>(scr)[8];
 
@@ -207,8 +218,12 @@ fn xButton(int b) : MouseButton {
 fn handleXEvent(*State s, *u8 e) unsafe {
     let kind = int(e[0]) & 127;
     let detail = int(e[1]);
+    if kind >= 2 && kind <= 6 { s[0].sys.x.lastTime = u32At(e, 4); }    // keys, buttons, motion
     match kind {
-        2 => pushKey(s, detail - 8, true),
+        2 => {
+            pushKey(s, detail - 8, true);
+            x11Text(s, e);
+        },
         3 => {
             // an auto-repeat is a release and a press with the same time
             // and key; report it as one repeated KeyDown
@@ -216,8 +231,9 @@ fn handleXEvent(*State s, *u8 e) unsafe {
             let nx = x.pollForQueuedEvent(x.conn);
             if !mem.isNull(nx) {
                 if (int(nx[0]) & 127) == 2 && int(nx[1]) == detail && u32At(nx, 4) == u32At(e, 4) {
-                    cFree(nx);
                     push(s, Event.KeyDown(keyFromEvdev(detail - 8), true));
+                    x11Text(s, nx);
+                    cFree(nx);
                     return;
                 }
                 s[0].sys.x.pending = nx;
@@ -237,6 +253,9 @@ fn handleXEvent(*State s, *u8 e) unsafe {
         10 => push(s, Event.Focus(false)),
         22 => pushResize(s, u16At(e, 20), u16At(e, 22)),
         33 => if u32At(e, 12) == s[0].sys.x.atomDelete { push(s, Event.Close); },
+        29 => x11ClipClear(s, e),           // SelectionClear
+        34 => x11KeymapChanged(s),          // MappingNotify
+        30 => x11ClipRequest(s, e),         // SelectionRequest
         _ => {},
     }
 }
@@ -244,6 +263,8 @@ fn handleXEvent(*State s, *u8 e) unsafe {
 fn x11Close(*State s) unsafe {
     let x = s[0].sys.x;
     if !mem.isNull(x.pending) { cFree(x.pending); }
+    x11CursorClose(s);
+    x11TextClose(s);
     x.destroyWindow(x.conn, x.win);
     x.flush(x.conn);
     x.disconnect(x.conn);

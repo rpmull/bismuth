@@ -1,0 +1,12 @@
+IBeam: true
+Hand: true
+Crosshair: true
+ResizeEW: true
+ResizeNS: true
+ResizeNWSE: true
+ResizeNESW: true
+ResizeAll: true
+NotAllowed: true
+Wait: true
+Hidden: true
+Arrow: true
