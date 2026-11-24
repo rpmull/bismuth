@@ -27,7 +27,10 @@
 //     an import library among the inputs names (short import members, and
 //     dlltool's long ones), else the C runtime (ucrtbase.dll, which the
 //     Bismuth runtime uses too) for a lower-case or underscore name and
-//     kernel32.dll for a Win32 one, with the exceptions in guessDll.
+//     kernel32.dll for a Win32 one, with the exceptions in guessDll. A C++
+//     name (the GNU ABI's _Z...) that nothing defines or imports is an
+//     error, listing every such name and what needs it: no system DLL
+//     exports one, so the program would not start.
 //   - relocations (AMD64): REL32 and REL32_1 to _5 in code and data (to an
 //     import: through its IAT slot for __imp_X, or a stub, jmp
 //     *IAT(X)(%rip), for a direct call or a function's address), ADDR64
@@ -177,6 +180,8 @@ struct Linker {
     List<str> libDlls;
     List<Ctor> ctors;
     List<Ctor> tlsCbs;
+    util.StrMap undefIdx;    // C++ names nothing defines -> 1
+    List<str> undef;         // those names, each with what needs it first
     str err;
 }
 
@@ -1000,6 +1005,20 @@ fn dllFor(view Linker l, view str s) : str {
     guessDll(s)
 }
 
+// isCxxName reports whether s is a GNU (Itanium ABI) C++ mangled name,
+// _Z..., which no DLL bic guesses exports (ucrtbase.dll exports a few of
+// MSVC's ?... names, so those are left to the import).
+fn isCxxName(view str s) : bool { s.startsWith("_Z") }
+
+// checkImport records an import of s, which where needs, that no import
+// library names and that is a C++ name: nothing provides it (link reports
+// them all at the end).
+fn checkImport(ref Linker l, view str s, view str where) {
+    if l.libDll.get(s) >= 0 || !isCxxName(s) || l.undefIdx.get(s) >= 0 { return; }
+    ref l.undefIdx.put(s, 1);
+    ref l.undef.push("{s} (needed by {where})");
+}
+
 // resolve says what a global name refers to.
 fn resolve(view Linker l, view str name0) : Target {
     var name = "{name0}";
@@ -1073,6 +1092,7 @@ fn stub(ref Linker l, ref elf.Program p, ref pe.Extra x, view str sym) : str {
 fn direct(ref Linker l, ref elf.Program p, ref pe.Extra x, view Target tg, view str where) : str {
     if tg.kind == T_DEF { return tg.sym; }
     if tg.kind == T_IMPORT {
+        checkImport(ref l, tg.sym, where);
         let st = stub(ref l, ref p, ref x, tg.sym);
         if st == "" { l.err = "{where}: {l.err}"; }
         return st;
@@ -1171,7 +1191,10 @@ fn relocate(ref Linker l, ref elf.Program p, ref pe.Extra x, int oi, int si, vie
             let adj = inl - 4 - (t - R_REL32);
             if kind == elf.TEXT && tg.kind == T_IMPGOT {
                 ref p.textRelocs.push(x86.Reloc { off: at, kind: x86.REL_GOTPC32, sym: tg.sym, addend: adj });
-                if l.defIdx.get(tg.sym) < 0 { ref x.setImport(tg.sym, dllFor(l, tg.sym)); }
+                if l.defIdx.get(tg.sym) < 0 {
+                    checkImport(ref l, tg.sym, where);
+                    ref x.setImport(tg.sym, dllFor(l, tg.sym));
+                }
                 continue;
             }
             let sym = direct(ref l, ref p, ref x, tg, where);
@@ -1254,7 +1277,7 @@ fn link(ref elf.Program p, ref pe.Extra x, view List<objlink.Input> ins) : str {
         objs: List<Obj>(), defIdx: util.StrMap.new(), defs: List<Def>(), wanted: util.StrMap.new(), wantedNames: List<str>(), comdats: util.StrMap.new(),
         used: util.StrMap.new(), pIdx: util.StrMap.new(), stubIdx: util.StrMap.new(), nulls: util.StrMap.new(), aliasIdx: util.StrMap.new(),
         aliasTo: List<str>(), libDll: util.StrMap.new(), libDlls: List<str>(), ctors: List<Ctor>(), tlsCbs: List<Ctor>(),
-        err: "",
+        undefIdx: util.StrMap.new(), undef: List<str>(), err: "",
     };
     // Bismuth's definitions, and the names its code imports
     var i = 0;
@@ -1452,6 +1475,9 @@ fn link(ref elf.Program p, ref pe.Extra x, view List<objlink.Input> ins) : str {
             k += 1;
         }
         i += 1;
+    }
+    if l.undef.len() > 0 {
+        return "undefined C++ symbols, which no object, archive or import library defines (no system DLL exports them): {l.undef.join(", ")}";
     }
 
     // constructors: .CRT$XI* and .CRT$XC* in name order, then .ctors as

@@ -86,7 +86,9 @@ async fn unwrapIndexed<U>(Chan<Indexed<U>> from, Sender<U> to) {
 }
 
 // buffered runs f on the values of it, up to n at once (each in a task of
-// its own), and yields the results in the order of the values.
+// its own), and yields the results in the order of the values. The tasks
+// are detached and may outlive the caller, so f must not capture the
+// caller's locals (the compiler rejects such a lambda).
 fn buffered<I, T, U>(I it, int n, fn(T) : U f) : Chan<U> unsafe {
     let mid = Chan<Indexed<U>>.new(n < 1 ? 1 : n);
     let out = Chan<U>.new(n < 1 ? 1 : n);
