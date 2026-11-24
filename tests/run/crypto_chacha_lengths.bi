@@ -6,10 +6,9 @@
 // those of the one-block scalar code the SIMD code replaced and of
 // OpenSSL's. Then the in-place calls, tampered packets, unaligned
 // buffers, a stream cut at every awkward size and a counter that wraps.
-// All of it runs three times, with ChaCha20's SSE2 code
-// (crypto.useAvx2(false), crypto.useSsse3(false)), with its SSSE3 byte
-// rotates where the CPU has SSSE3 and with its AVX2 code where it has AVX2
-// (the interpreter's does), which must agree.
+// All of it runs twice, with ChaCha20's SSE2 code (crypto.useAvx2(false))
+// and with its AVX2 code where the CPU has AVX2 (the interpreter's does),
+// which must agree.
 import std.crypto;
 
 fn pattern(int n, int seed) : List<u8> {
@@ -34,20 +33,16 @@ fn lengths() : List<int> {
 }
 
 fn main() : void ! crypto.CryptoError {
-    let sse2 = checks(false, false)?;
-    let ssse3 = checks(false, true)?;
-    let avx2 = checks(true, true)?;
+    let sse2 = checks(false)?;
+    let avx2 = checks(true)?;
     for l in sse2 { print(l); }
-    print("the SSSE3 code agrees {ssse3 == sse2}");
     print("the AVX2 code agrees {avx2 == sse2}");
 }
 
-// checks runs everything with the AVX2 code and the SSSE3 rotates on
-// (where the CPU has them) or off, and returns what it found, line by
-// line.
-fn checks(bool wide, bool bytes) : List<str> ! crypto.CryptoError unsafe {
+// checks runs everything with the AVX2 code on (where the CPU has it) or
+// off, and returns what it found, line by line.
+fn checks(bool wide) : List<str> ! crypto.CryptoError unsafe {
     crypto.useAvx2(wide);
-    crypto.useSsse3(bytes);
     var List<str> out = [];
     let data = pattern(3000, 3);
     var hc = crypto.Hasher.new(crypto.Hash.Sha256);

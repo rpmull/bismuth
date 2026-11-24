@@ -1,8 +1,9 @@
 // UDP datagrams in batches (net.Datagrams, UdpSocket.recvBatch and
 // sendBatch): runs of equal-sized datagrams to one address (one UDP GSO
 // message on Linux), mixed sizes and addresses, filling slots in place,
-// a received batch sent back, truncation to the slot size, timeouts and
-// a close while a task waits.
+// a received batch sent back, runs received coalesced (UDP GRO) and cut
+// back up, truncation to the slot size, timeouts and a close while a task
+// waits.
 import std.net;
 
 fn payload(int n, int seed) : List<u8> {
@@ -66,6 +67,36 @@ fn main() : void ! net.NetError {
     print("sent {await a.sendBatch(out)?}");
     print("b: {await rb?}");
     print("c: {await rc?}");
+
+    // UDP GRO (Linux; elsewhere setGro is false and nothing changes):
+    // runs come coalesced and recvBatch cuts them back into datagrams, in
+    // order, the rest of a run waiting for the next call when the batch
+    // has no room
+    let g = net.udpBind("127.0.0.1:0")?;
+    let groOn = g.setGro(true);
+    let tg = net.resolveAddr("127.0.0.1:{g.port()}")?;
+    ref out.clear();
+    var List<int> lens = [];
+    for i in 0..30 { ref lens.push(1000); }
+    for n in [500, 500, 500, 120, 0, 64, 64, 64] { ref lens.push(n); }
+    for i, n in lens { ref out.push(payload(n, i), tg); }
+    await a.sendBatch(out)?;
+    var gb = net.Datagrams.new(8);
+    var gotLens = List<int>();
+    var inOrder = true;
+    var gbad = 0;
+    var fromA = true;
+    while gotLens.len() < lens.len() {
+        let k = await g.recvBatch(ref gb, 5.s)?;
+        for i in 0..k {
+            let d = gb.bytes(i);
+            if d.len > 0 && int(d[0]) != gotLens.len() { inOrder = false; }
+            if !sameBytes(d, payload(d.len, gotLens.len())) { gbad += 1; }
+            if gb.from(i).port() != a.port() { fromA = false; }
+            ref gotLens.push(d.len);
+        }
+    }
+    print("gro: {gotLens.len()} datagrams, in order {inOrder}, sizes kept {gotLens == lens}, {gbad} bad, from a {fromA}");
 
     // in place: slot and commit, then the received batch sent back
     ref out.clear();

@@ -136,7 +136,8 @@ fn dgHeader(view Datagrams b, int k, int nameLen, int n) unsafe {
 
 // dgRecv receives as many datagrams as are waiting into b's slots (from
 // 0): their count, or -1 with the error in sockErr.
-fn dgRecv(i32 fd, ref Datagrams b) : int unsafe {
+fn dgRecv(i32 fd, ref Datagrams b, *SockBox sb) : int unsafe {
+    if core.atomicLoad(mem.addr(sb[0].gro)) != 0 { return dgRecvGro(fd, ref b); }
     var k = 0;
     while k < b.cap {
         dgHeader(b, k, DG_NAME, b.slotSize);
@@ -152,6 +153,108 @@ fn dgRecv(i32 fd, ref Datagrams b) : int unsafe {
         k += 1;
     }
     r
+}
+
+const UDP_GRO = 104;
+// a GRO buffer: the largest UDP datagram, which a coalesced run fits in
+const GRO_SIZE = 65536;
+// GRO buffers a batch receives into at most
+const GRO_MSGS = 32;
+
+// udpSetGro turns UDP GRO on or off for fd: false when the kernel has
+// none (before 5.0).
+fn udpSetGro(i32 fd, bool on) : bool unsafe {
+    var i32 v = on ? 1 : 0;
+    c_setsockopt(fd, i32(SOL_UDP), i32(UDP_GRO), mem.cast<u8>(mem.addr(v)), 4) == 0
+}
+
+// the regions of a batch's GRO buffers: groCap buffers, then a name, a
+// header, an iovec and a control buffer for each
+fn groData(view Datagrams b, int m) : *u8 unsafe { mem.offset(b.gro, m * GRO_SIZE) }
+fn groName(view Datagrams b, int m) : *u8 unsafe { mem.offset(b.gro, b.groCap * GRO_SIZE + m * DG_NAME) }
+fn groHdr(view Datagrams b, int m) : *u8 unsafe { mem.offset(b.gro, b.groCap * (GRO_SIZE + DG_NAME) + m * DG_HDR) }
+fn groIov(view Datagrams b, int m) : *u8 unsafe { mem.offset(b.gro, b.groCap * (GRO_SIZE + DG_NAME + DG_HDR) + m * DG_IOV) }
+fn groCtl(view Datagrams b, int m) : *u8 unsafe { mem.offset(b.gro, b.groCap * (GRO_SIZE + DG_NAME + DG_HDR + DG_IOV) + m * DG_CTL) }
+
+// dgRecvGro is dgRecv on a socket with UDP GRO on: recvmmsg fills the
+// batch's GRO buffers, each with one datagram or a coalesced run of them
+// (all of one size but the last, which may be shorter, the size in a
+// UDP_GRO control message), and the runs are cut back into datagrams in
+// b's slots. What does not fit waits in the GRO buffers for the next
+// call, which hands it out before receiving more.
+fn dgRecvGro(i32 fd, ref Datagrams b) : int unsafe {
+    var k = groDrain(ref b, 0);
+    if k == b.cap { return k; }
+    if mem.isNull(b.gro) {
+        b.groCap = min(b.cap, GRO_MSGS);
+        b.gro = mem.allocZeroed<u8>(b.groCap * (GRO_SIZE + DG_NAME + DG_HDR + DG_IOV + DG_CTL));
+    }
+    // a buffer gives at least one datagram: ask for no more than fit
+    let want = min(b.groCap, b.cap - k);
+    var m = 0;
+    while m < want {
+        let iov = groIov(b, m);
+        mem.cast<*u8>(iov)[0] = groData(b, m);
+        mem.cast<int>(mem.offset(iov, 8))[0] = GRO_SIZE;
+        let h = groHdr(b, m);
+        mem.cast<*u8>(h)[0] = groName(b, m);
+        mem.cast<u32>(mem.offset(h, 8))[0] = u32(DG_NAME);
+        mem.cast<*u8>(mem.offset(h, 16))[0] = iov;
+        mem.cast<int>(mem.offset(h, 24))[0] = 1;
+        mem.cast<*u8>(mem.offset(h, 32))[0] = groCtl(b, m);
+        mem.cast<int>(mem.offset(h, 40))[0] = 24;
+        mem.cast<i32>(mem.offset(h, 48))[0] = 0;
+        mem.cast<u32>(mem.offset(h, 56))[0] = 0;
+        m += 1;
+    }
+    let r = int(c_recvmmsg(fd, groHdr(b, 0), u32.wrap(want), 0, mem.null<u8>()));
+    if r <= 0 { return k > 0 ? k : -1; }
+    // each buffer's segment size, kept in its control buffer's spare word
+    m = 0;
+    while m < r {
+        let h = groHdr(b, m);
+        let len = int(mem.cast<u32>(mem.offset(h, 56))[0]);
+        var seg = len;
+        let ctl = groCtl(b, m);
+        // struct cmsghdr: size_t len, int level, int type; then the int
+        if mem.cast<int>(mem.offset(h, 40))[0] >= 20 && mem.cast<i32>(mem.offset(ctl, 8))[0] == i32(SOL_UDP) &&
+            mem.cast<i32>(mem.offset(ctl, 12))[0] == i32(UDP_GRO) {
+            let g = int(mem.cast<i32>(mem.offset(ctl, 16))[0]);
+            if g > 0 && g < len { seg = g; }
+        }
+        mem.cast<int>(mem.offset(ctl, 24))[0] = seg;
+        m += 1;
+    }
+    b.groN = r;
+    b.groAt = 0;
+    b.groOff = 0;
+    groDrain(ref b, k)
+}
+
+// groDrain hands out the datagrams waiting in b's GRO buffers into its
+// slots from k on, while there is room, and returns the next free slot.
+fn groDrain(ref Datagrams b, int k0) : int unsafe {
+    var k = k0;
+    while b.groAt < b.groN && k < b.cap {
+        let m = b.groAt;
+        let h = groHdr(b, m);
+        let len = int(mem.cast<u32>(mem.offset(h, 56))[0]);
+        let seg = mem.cast<int>(mem.offset(groCtl(b, m), 24))[0];
+        let n = min(seg, len - b.groOff);
+        let keep = n > b.slotSize ? b.slotSize : n;
+        if keep > 0 { core.memcpy(dgData(b, k), mem.offset(groData(b, m), b.groOff), keep); }
+        dgLens(b)[k] = keep;
+        let nl = int(mem.cast<u32>(mem.offset(h, 8))[0]);
+        core.memcpy(dgName(b, k), groName(b, m), nl);
+        dgNameLens(b)[k] = nl;
+        k += 1;
+        b.groOff += n;
+        if n <= 0 || b.groOff >= len {
+            b.groAt += 1;
+            b.groOff = 0;
+        }
+    }
+    k
 }
 
 // dgSend sends b's datagrams from `from` on, as far as the socket takes
