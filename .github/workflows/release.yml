@@ -259,3 +259,10 @@ jobs:
       - name: prune older releases
         continue-on-error: true
         run: bash tools/ci/prune-releases.sh --keep 10 --protect "v$VERSION"
+      # the Claude skill as the bismuth plugin of the marketplace on GitHub
+      # that the phosphorus plugin ships from, so Claude learns each release
+      - name: Claude plugin
+        env:
+          # fine-grained token, contents read and write on that repository only
+          GH_TOKEN: ${{ secrets.PLUGIN_GITHUB_TOKEN }}
+        run: bash tools/ci/publish-plugin.sh
