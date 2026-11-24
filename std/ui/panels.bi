@@ -92,6 +92,8 @@ impl State {
         let row = ref self.place(0.0, self.frameH());
         ref self.tabBars.push(TabBar { id: id, row: row, x: row.x, selected: self.tabsShown.get(id) ?? 0 });
         ref self.ids.push(id);
+        let an = ref self.accessItem(id, window.AccessRole.TabList, shown(label), row);
+        ref self.accessOpen(an);
     }
 
     // tabItem is one tab of the bar; it reports whether it is the one
@@ -113,6 +115,11 @@ impl State {
         if i.clicked { ref self.tabsShown.set(bar.id, id); }
         let on = bar.selected == id || (bar.selected == 0 && bar.first == id);
         if on { bar.selectedSeen = true; }
+        let an = ref self.accessItem(id, window.AccessRole.Tab, text, r);
+        if an >= 0 {
+            self.anodes[an].selected = on;
+            self.anodes[an].actions = [window.AccessAction.Press];
+        }
         self.tabBars[k] = bar;
         if self.visible(r) {
             let bg = on ? t.tabActive : (i.hovered ? t.tabHover : t.tab);
@@ -128,6 +135,7 @@ impl State {
         let bar = self.tabBars[k];
         ref self.tabBars.pop();
         ref self.popId();
+        ref self.accessClose();
         // the selected tab went away: the first one shows from now on
         if !bar.selectedSeen && (self.tabsShown.get(bar.id) ?? 0) == bar.selected { ref self.tabsShown.set(bar.id, bar.first); }
         ref self.drawRect(Rect.new(bar.row.x, bar.row.bottom() - 1.0, bar.row.w, 1.0), self.theme.tabActive);

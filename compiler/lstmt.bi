@@ -694,6 +694,20 @@ fn blockInto(ref lower.Lower L, int b, int dst) {
 // branchInto stores the value of a match arm's or if branch's block in dst,
 // applying the block's conversion.
 fn branchInto(ref lower.Lower L, int b, int dst) {
+    let wrap = lexpr.wrapConv(L, b);
+    if dst >= 0 && wrap >= 0 && L.c.tr.kind[b] == ast.N_BLOCK && L.c.tyOf(b) != types.K_NEVER && ref L.isAgg(L.c.tyOf(b)) {
+        // a block wrapped into a nullable or result: its tail moves into a
+        // temporary as an unwrapped block's does into dst, and the
+        // temporary moves into the wrapper (#570)
+        let t = L.c.tyOf(b);
+        let tmp = ref L.allocaT(t);
+        blockInto(ref L, b, tmp);
+        if L.fs.b >= 0 {
+            let out = lexpr.convert(ref L, lower.lv(tmp, true, true), t, wrap);
+            lexpr.moveInto(ref L, dst, out, wrap);
+        }
+        return;
+    }
     if dst >= 0 && L.c.conv(b) >= 0 && L.c.conv(b) != L.c.tyOf(b) {
         lexpr.storeMove(ref L, dst, b);
         return;

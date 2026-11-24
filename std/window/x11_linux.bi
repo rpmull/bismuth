@@ -269,3 +269,24 @@ fn x11Close(*State s) unsafe {
     x.flush(x.conn);
     x.disconnect(x.conn);
 }
+
+type XcbTranslate = extern c fn(*u8, u32, u32, i16, i16) : u32;
+
+// x11Origin is where the window's drawable area's top-left corner is on
+// the screen (xcb_translate_coordinates to the root), for accessibility's
+// screen coordinates.
+fn x11Origin(*State s) : (int, int) unsafe {
+    let x = s[0].sys.x;
+    let lib = dl.Lib { handle: x.lib };
+    let tf = lib.sym("xcb_translate_coordinates");
+    let rf = lib.sym("xcb_translate_coordinates_reply");
+    if mem.isNull(tf) || mem.isNull(rf) || mem.isNull(x.conn) { return (0, 0); }
+    let root = mem.cast<u32>(x.screen)[0];
+    let cookie = core.bitcast<XcbTranslate>(tf)(x.conn, x.win, root, 0, 0);
+    let r = core.bitcast<XcbInternAtomReply>(rf)(x.conn, cookie, mem.null<u8>());
+    if mem.isNull(r) { return (0, 0); }
+    let ox = i16At(r, 12);
+    let oy = i16At(r, 14);
+    cFree(r);
+    (ox, oy)
+}

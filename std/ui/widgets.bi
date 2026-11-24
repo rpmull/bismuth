@@ -15,7 +15,7 @@ fn fmtFixed(f32 v, int decimals) : str {
     "{sign}{n / m}.{"0".repeat(decimals - frac.len())}{frac}"
 }
 
-priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 }
+priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 && b != 10 }
 
 // singleLine is pasted text as a text field takes it: line breaks and tabs
 // become spaces ("\r\n" one), other control characters go.
@@ -41,14 +41,16 @@ impl State {
 
     fn label(ref self, view str text) { ref self.labelColored(text, self.theme.text); }
 
-    fn labelColored(ref self, view str text, Rgba8 c) {
+    fn labelColored(ref self, view str text, Rgba8 c, window.AccessRole role = window.AccessRole.Label) {
         let w = ref self.textW(text);
         let r = ref self.place(w, self.frameH());
+        ref self.accessItem(0, role, text, r);
         if self.visible(r) { ref self.drawText(r.x, r.y + self.theme.padY, text, c); }
     }
 
     fn separator(ref self) {
         let r = ref self.place(0.0, 1.0);
+        ref self.accessItem(0, window.AccessRole.Separator, "", r);
         ref self.drawRect(r, self.theme.separator);
     }
 
@@ -63,6 +65,8 @@ impl State {
         let tw = ref self.textW(text);
         let r = ref self.place(tw + 2.0 * t.padX, self.frameH());
         let i = ref self.behave(id, r);
+        let an = ref self.accessItem(id, window.AccessRole.Button, text, r);
+        if an >= 0 { self.anodes[an].actions = [window.AccessAction.Press]; }
         if self.visible(r) {
             let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
             ref self.drawFrame(r, bg, true);
@@ -80,6 +84,11 @@ impl State {
         let r = ref self.place(fh + tw, fh);
         let i = ref self.behave(id, r);
         if i.clicked { value = !value; }
+        let an = ref self.accessItem(id, window.AccessRole.CheckBox, text, r);
+        if an >= 0 {
+            self.anodes[an].checked = value;
+            self.anodes[an].actions = [window.AccessAction.Press];
+        }
         if self.visible(r) {
             let bx = Rect.new(r.x, r.y, fh, fh);
             ref self.drawFrame(bx, i.held && i.hovered ? t.frameBgActive : (i.hovered ? t.frameBgHover : t.frameBg));
@@ -95,6 +104,7 @@ impl State {
     // border when its color isn't transparent.
     fn image(ref self, int texture, f32 w, f32 h, vec2 uv0, vec2 uv1, Rgba8 tint, Rgba8 border) {
         let r = ref self.place(w, h);
+        ref self.accessItem(0, window.AccessRole.Image, "", r);
         if !self.visible(r) { return; }
         ref self.drawImage(texture, r, uv0, uv1, tint);
         if border.a > 0 { ref self.strokeRect(r, border, 0.0, self.theme.border); }
@@ -106,6 +116,8 @@ impl State {
         let t = self.theme;
         let r = ref self.place(w + 2.0 * t.padY, h + 2.0 * t.padY);
         let i = ref self.behave(id, r);
+        let an = ref self.accessItem(id, window.AccessRole.Button, shown(label), r);
+        if an >= 0 { self.anodes[an].actions = [window.AccessAction.Press]; }
         if self.visible(r) {
             let bg = i.held && i.hovered ? t.buttonActive : (i.hovered ? t.buttonHover : t.button);
             ref self.drawFrame(r, bg, true);
@@ -159,6 +171,15 @@ impl State {
                 changed = true;
             }
         }
+        let asked = self.sliderAsked(id, f64(value), 1.0);
+        if asked != null && hi > lo {
+            let v = int(asked.round()).clampTo(lo, hi);
+            if v != value {
+                value = v;
+                changed = true;
+            }
+        }
+        ref self.accessSlider(id, label, f, "{value}", f64(value), f64(lo), f64(hi), 1.0);
         let pos = hi > lo ? f32(f64(value.clampTo(lo, hi) - lo) / f64(hi - lo)) : 0.0;
         ref self.drawSlider(f, pos, "{value}", i);
         changed
@@ -180,16 +201,55 @@ impl State {
                 changed = true;
             }
         }
+        var f64 step = 1.0;
+        for k in 0..decimals { step /= 10.0; }
+        let asked = self.sliderAsked(id, f64(value), step);
+        if asked != null && hi > lo {
+            let v = f32((asked.clampTo(f64(lo), f64(hi)) / step).round() * step);
+            if v != value {
+                value = v;
+                changed = true;
+            }
+        }
+        ref self.accessSlider(id, label, f, fmtFixed(value, decimals), f64(value), f64(lo), f64(hi), step);
         let pos = hi > lo ? (value - lo) / (hi - lo) : 0.0;
         ref self.drawSlider(f, pos, fmtFixed(value, decimals), i);
         changed
     }
 
+    // sliderAsked is the value a screen reader asked slider id for this
+    // frame (SetValue, or a step up or down from now), or null.
+    fn sliderAsked(view self, u32 id, f64 now, f64 step) : f64? {
+        let set = self.asked(id, window.AccessAction.SetValue);
+        if set != null {
+            match set.value.trim().parseFloat() {
+                Ok(v) => { return f64(v); },
+                Err(e) => {},
+            }
+        }
+        if self.asked(id, window.AccessAction.Increment) != null { return now + step; }
+        if self.asked(id, window.AccessAction.Decrement) != null { return now - step; }
+        null
+    }
+
+    fn accessSlider(ref self, u32 id, view str label, Rect f, str shownValue, f64 v, f64 lo, f64 hi, f64 step) {
+        let an = ref self.accessItem(id, window.AccessRole.Slider, shown(label), f);
+        if an < 0 { return; }
+        self.anodes[an].value = shownValue;
+        self.anodes[an].range = window.AccessRange { value: v, min: lo, max: hi, step: step };
+        self.anodes[an].actions = [window.AccessAction.SetValue, window.AccessAction.Increment, window.AccessAction.Decrement];
+    }
+
     fn progressBar(ref self, f32 fraction, view str overlay = "") {
         let t = self.theme;
         let r = ref self.place(0.0, self.frameH());
-        if !self.visible(r) { return; }
         let f = fraction.clampTo(0.0, 1.0);
+        let an = ref self.accessItem(0, window.AccessRole.ProgressBar, overlay, r);
+        if an >= 0 {
+            self.anodes[an].value = "{int((f * 100.0).round())}%";
+            self.anodes[an].range = window.AccessRange { value: f64(f), min: 0.0, max: 1.0 };
+        }
+        if !self.visible(r) { return; }
         ref self.drawFrame(r, t.frameBg);
         let done = Rect.new(r.x, r.y, (r.w * f).floor(), r.h);
         if t.frameRounding < 0.5 {
@@ -219,11 +279,30 @@ impl State {
         var changed = false;
         if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
 
-        if self.tabPending && self.focus == 0 {
+        if ref self.takeFocusRequest(id) {
+            // setKeyboardFocusHere or focusItem: take focus with everything selected
+            ref self.startEdit(id, value);
+            self.edit.anchor = 0;
+        } else if self.tabPending && self.focus == 0 {
             // Tab from the field before: take focus with everything selected
             self.tabPending = false;
             ref self.startEdit(id, value);
             self.edit.anchor = 0;
+        }
+        // a screen reader's: focus it, or set its text
+        if self.asked(id, window.AccessAction.Focus) != null && self.focus != id { ref self.startEdit(id, value); }
+        let setTo = self.asked(id, window.AccessAction.SetValue);
+        if setTo != null {
+            let v = singleLine(setTo.value);
+            if v != value {
+                value = v;
+                changed = true;
+            }
+            if self.focus == id {
+                self.edit.text = v;
+                self.edit.caret = v.len();
+                self.edit.anchor = v.len();
+            }
         }
         if i.pressed {
             self.focusClaimed = true;
@@ -237,7 +316,7 @@ impl State {
         if self.focus == id {
             self.focusSeen = true;
             let before = self.edit.text;
-            let done = ref self.editKeys();
+            let done = ref self.editKeys(false);
             if self.edit.text != before {
                 value = self.edit.text;
                 changed = true;
@@ -250,6 +329,13 @@ impl State {
                 }
             }
             if done != 0 { ref self.unfocus(); }
+        }
+        let an = ref self.accessItem(id, window.AccessRole.TextField, text, f);
+        if an >= 0 {
+            self.anodes[an].value = self.focus == id ? self.edit.text : value;
+            self.anodes[an].caret = self.focus == id ? self.edit.caret : -1;
+            self.anodes[an].focusable = true;
+            self.anodes[an].actions = [window.AccessAction.Focus, window.AccessAction.SetValue];
         }
 
         if self.visible(r) {
@@ -359,7 +445,11 @@ impl State {
     // editKeys applies this frame's keys and text to the field being
     // edited, in the order they came. It returns 1 when Enter or Tab ends
     // the editing, 2 for Escape, 0 to go on.
-    fn editKeys(ref self) : int {
+    // multi is a text area's: Enter and Tab type, Up, Down, PageUp and
+    // PageDown move by lines, Home and End go to the line's ends (with
+    // ctrl, the text's), pastes keep their lines, and Escape ends editing
+    // keeping the text (1).
+    fn editKeys(ref self, bool multi) : int {
         var k = 0;
         while k < self.events.len() {
             let e = self.events[k];
@@ -367,6 +457,8 @@ impl State {
             match e {
                 Text(s) => {
                     // printable text only: control characters arrive as keys
+                    self.edit.wantX = -1.0;
+                    self.edit.moved = true;
                     var b = StrBuf.new();
                     var i = 0;
                     while i < s.len() {
@@ -388,11 +480,28 @@ impl State {
                     let lo = min(c, self.edit.anchor);
                     let hi = max(c, self.edit.anchor);
                     var move = -1;
+                    var vertical = false;
                     match key {
                         Left => { move = sel && !shift ? lo : (ctrl ? self.wordLeft(c) : utf8Prev(s, c)); },
                         Right => { move = sel && !shift ? hi : (ctrl ? self.wordRight(c) : utf8Next(s, c)); },
-                        Home => { move = 0; },
-                        End => { move = s.len(); },
+                        Home => { move = multi && !ctrl ? lineStart(s, c) : 0; },
+                        End => { move = multi && !ctrl ? lineEnd(s, c) : s.len(); },
+                        Up => if multi {
+                            move = ref self.areaMove(c, -1);
+                            vertical = true;
+                        },
+                        Down => if multi {
+                            move = ref self.areaMove(c, 1);
+                            vertical = true;
+                        },
+                        PageUp => if multi {
+                            move = ref self.areaMove(c, -max(self.areaPage, 1));
+                            vertical = true;
+                        },
+                        PageDown => if multi {
+                            move = ref self.areaMove(c, max(self.areaPage, 1));
+                            vertical = true;
+                        },
                         Backspace => {
                             if sel {
                                 ref self.replaceSelection("");
@@ -425,14 +534,32 @@ impl State {
                         V => {
                             if short {
                                 let pasted = ref self.clipboardText();
-                                let ins = singleLine(pasted);
+                                let ins = multi ? multiLine(pasted) : singleLine(pasted);
                                 if !ins.isEmpty() || sel { ref self.replaceSelection(ins); }
                             }
                         },
-                        Enter => { return 1; },
-                        KpEnter => { return 1; },
-                        Escape => { return 2; },
-                        Tab => {
+                        Enter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        KpEnter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        Escape => {
+                            // what came after is not this field's
+                            ref self.dropEvents(k);
+                            return multi ? 1 : 2;
+                        },
+                        Tab => if multi {
+                            ref self.replaceSelection("\t");
+                        } else {
                             self.tabPending = true;
                             // the rest of the frame's input goes to the next field
                             ref self.dropEvents(k);
@@ -444,6 +571,8 @@ impl State {
                         self.edit.caret = move;
                         if !shift { self.edit.anchor = move; }
                     }
+                    if !vertical { self.edit.wantX = -1.0; }
+                    self.edit.moved = true;
                 },
             }
         }
@@ -470,10 +599,11 @@ impl State {
         let r = ref self.place(0.0, self.frameH());
         let i = ref self.behave(id, r);
         var open = self.isOpen(id, defaultOpen);
-        if i.clicked {
+        if i.clicked || self.askedToggle(id, open) {
             open = !open;
             ref self.open.set(id, open);
         }
+        ref self.accessExpander(id, window.AccessRole.Button, shown(label), r, open);
         if self.visible(r) {
             ref self.drawFrame(r, i.held && i.hovered ? t.headerActive : (i.hovered ? t.headerHover : t.header), true);
             ref self.drawArrow(r.x + t.padX, r.y + t.padY, open, t.text);
@@ -490,10 +620,11 @@ impl State {
         let r = ref self.place(0.0, self.frameH());
         let i = ref self.behave(id, r);
         var open = self.isOpen(id, defaultOpen);
-        if i.clicked {
+        if i.clicked || self.askedToggle(id, open) {
             open = !open;
             ref self.open.set(id, open);
         }
+        let an = ref self.accessExpander(id, window.AccessRole.TreeItem, shown(label), r, open);
         if self.visible(r) {
             if i.hovered { ref self.fillRect(r, i.held ? t.headerActive : t.headerHover, t.frameRounding); }
             ref self.drawArrow(r.x + t.padX, r.y + t.padY, open, t.text);
@@ -503,8 +634,24 @@ impl State {
             ref self.ids.push(id);
             let n = self.regions.len() - 1;
             self.regions[n].indent += t.indent;
+            ref self.accessOpen(an);
         }
         open
+    }
+
+    // askedToggle is whether a screen reader asked item id to open while
+    // closed or close while open.
+    fn askedToggle(view self, u32 id, bool open) : bool {
+        open ? self.asked(id, window.AccessAction.Collapse) != null : self.asked(id, window.AccessAction.Expand) != null
+    }
+
+    fn accessExpander(ref self, u32 id, window.AccessRole role, view str name, Rect r, bool open) : int {
+        let an = ref self.accessItem(id, role, name, r);
+        if an >= 0 {
+            self.anodes[an].expanded = open;
+            self.anodes[an].actions = [window.AccessAction.Press, open ? window.AccessAction.Collapse : window.AccessAction.Expand];
+        }
+        an
     }
 
     fn treePop(ref self) {
@@ -512,6 +659,7 @@ impl State {
         if self.regions[n].indent < self.theme.indent { panic("ui: treePop without an open treeNode"); }
         self.regions[n].indent -= self.theme.indent;
         ref self.popId();
+        ref self.accessClose();
     }
 
     // ---------------------------------------------------------------- columns and tables
@@ -533,8 +681,10 @@ impl State {
         let t = self.theme;
         ref self.beginCells(headers.len(), true, t.padX, 2.0);
         let r = self.region();
+        let an = ref self.accessItem(id, window.AccessRole.Table, shown(label), Rect.new(r.left + r.indent, r.rowY, r.colW * f32(r.cols), 0.0));
+        ref self.accessOpen(an);
         ref self.drawRect(Rect.new(r.left + r.indent, r.rowY, r.colW * f32(r.cols), self.frameH() + 2.0 * r.cellY), t.tableHeaderBg);
-        for h in headers { ref self.label(h); }
+        for h in headers { ref self.labelColored(h, t.text, window.AccessRole.ColumnHeader); }
     }
 
     fn endTable(ref self) {
@@ -548,6 +698,10 @@ impl State {
             ref self.drawRect(Rect.new(x + f32(c) * r.colW, r.tableTop, t.border, h), t.tableBorder);
         }
         ref self.drawBorder(Rect.new(x, r.tableTop, w, h), t.tableBorder, t.border);
+        // the table's node gets its height now that the rows are done
+        let k = self.aopen[self.aopen.len() - 1];
+        if self.anodes[k].role == window.AccessRole.Table { self.anodes[k].height = h; }
+        ref self.accessClose();
         ref self.popId();
     }
 

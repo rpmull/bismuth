@@ -134,6 +134,33 @@ impl Ui {
     fn setClipboard(view self, str text) { ref self.s.setClipboard(text); }
     fn clipboard(view self) : str { ref self.s.clipboardText() }
 
+    // ---------------------------------------------------------------- accessibility
+
+    // accessTree is the last frame's accessibility tree (see access.bi):
+    // a node per widget, inside the window, scrolling region, table or
+    // tree node it is in, under a root for the whole display. A window
+    // bound with bindWindow gets it at each endFrame (w.setAccessTree), and
+    // screen readers' requests come back through feed as Event.Access: a
+    // Press clicks the item, Focus starts editing a text field, SetValue
+    // sets a field's text or a slider's value, Increment and Decrement
+    // step a slider, Expand and Collapse open and close headers, tree
+    // nodes and windows. Requests take effect in the next frame.
+    fn accessTree(view self) : window.AccessTree { self.s.atree }
+
+    // setAccessName names the tree's root: the window's title, as a screen
+    // reader says it.
+    fn setAccessName(view self, str name) { ref self.s.setAccessName(name); }
+
+    // accessItem adds a node for an item of your own (see reserve and
+    // interact) at r, with the id of an item labelled label, so a screen
+    // reader's Press reaches interact(label, r) as a click. It returns the
+    // node's id; the node takes Press unless actions says otherwise.
+    fn accessItem(view self, str label, window.AccessRole role, Rect r, str value = "", List<window.AccessAction> actions = [window.AccessAction.Press]) : u64 {
+        let id = self.s.id(label);
+        ref self.s.accessCustom(id, role, shown(label), r, value, actions);
+        u64(id)
+    }
+
     // ---------------------------------------------------------------- windows and regions
 
     // beginWindow starts a window titled title, placed at initial the first
@@ -238,6 +265,26 @@ impl Ui {
     // Escape restores the text from before, Tab moves to the next field.
     // value changes as it is typed, and it reports whether it changed.
     fn textField(view self, str label, ref str value) : bool { ref self.s.textField(label, ref value) }
+
+    // textArea edits text of many lines in a box height pixels tall (0:
+    // eight lines), scrolled by the wheel, its scrollbar and the caret:
+    // textField's keys, and Enter and Tab type, Up and Down (PageUp,
+    // PageDown) move by lines, Home and End go to the line's ends (with
+    // ctrl, the text's), a paste keeps its lines, and Escape or a click
+    // elsewhere ends editing (keeping the text). lineNumbers shows them in
+    // a gutter. It reports whether value changed.
+    fn textArea(view self, str label, ref str value, f32 height = 0.0, bool lineNumbers = false) : bool {
+        ref self.s.textArea(label, ref value, height, lineNumbers)
+    }
+
+    // setKeyboardFocusHere gives the keyboard to the next text field or
+    // area laid out (this frame or the next), with its text selected: a
+    // command palette opening, a rename on F2.
+    fn setKeyboardFocusHere(view self) { ref self.s.setKeyboardFocusHere(); }
+
+    // focusItem gives the keyboard to the text field or area with id (see
+    // id(label)) when it is next laid out, within a frame.
+    fn focusItem(view self, u32 id) { ref self.s.focusItem(id); }
 
     // image shows a w x h pixel picture: texture is an id of yours (1 or
     // more) that the renderer maps to an image (Gpu.setTexture for a gfx

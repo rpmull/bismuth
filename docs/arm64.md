@@ -346,6 +346,7 @@ std's SIMD types and ChaCha20's vector paths are NEON code;
 | `mulu32` (`u64x2.mulLo32`) | `xtn .2s` of each operand, `umull .2d` |
 | `alignr` | `ext` of the pair |
 | `clmullo`, `clmulhi` | `pmull`, `pmull2` (`.1q` of `.1d`, `.2d`) |
+| `aese`, `aesmc` | `aese`, `aesmc` (x86-64's `aesenc` and `aesenclast` are scalarized) |
 | `sha256h`, `sha256h2`, `sha256su0`, `sha256su1` | the SHA2 instructions (x86-64's SHA VOps are scalarized) |
 
 A function with a vector value the selection doesn't cover

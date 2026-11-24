@@ -1,0 +1,12 @@
+Fire 3 3
+drop n
+Fire: fire 7 after base 11 / fire 7 after base 12; is Fire<int> true, Fire<str> false, Mid false
+  as Fire<int>: 7
+Fire: fire x after base 11 / fire x after base 12; is Fire<int> false, Fire<str> true, Mid false
+  as Fire<str>: x
+Other: base 5 / base 6; is Fire<int> false, Fire<str> false, Mid false
+Leaf 2.5 under Mid mid: base 1 / base 2; is Fire<int> false, Fire<str> false, Mid true
+Fire: fire Noisy { name: "n'" } after base 11 / fire Noisy { name: "n'" } after base 12; is Fire<int> false, Fire<str> false, Mid false
+dropping the hooks
+drop n'
+done

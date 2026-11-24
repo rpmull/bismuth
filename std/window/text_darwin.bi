@@ -130,6 +130,7 @@ fn textView(*State s, NSRect frame) : *u8 unsafe {
     ref ms.push(("characterIndexForPoint:", core.fnAddr(bicViewCharacterIndex), r"Q@:{CGPoint=dd}"));
     ref ms.push(("firstRectForCharacterRange:actualRange:", core.fnAddr(bicViewFirstRect), r"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}"));
     ref ms.push(("doCommandBySelector:", core.fnAddr(bicViewDoCommand), "v@::"));
+    accessViewMethods(ref ms);      // access_darwin.bi
     let cls = objc.subclass("BismuthView", "NSView", ms);
     // AppKit gives an input context only to views that adopt the protocol
     let rt = dl.open("/usr/lib/libobjc.A.dylib");

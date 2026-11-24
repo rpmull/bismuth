@@ -204,6 +204,10 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
     }
     let s = mem.cast<State>(GetWindowLongPtrW(hwnd, i32(GWLP_USERDATA)));
     if mem.isNull(mem.cast<u8>(s)) { return DefWindowProcW(hwnd, msg, wp, lp); }
+    if msg == 61 {     // WM_GETOBJECT: UI Automation asking for the window's tree (access_windows.bi)
+        let r = accessGetObject(s, hwnd, wp, lp);
+        if r != null { return r; }
+    }
     let handled = winTextMessage(s, hwnd, msg, wp, lp);
     if handled != null { return handled; }
     match int(msg) {
