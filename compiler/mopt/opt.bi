@@ -359,6 +359,7 @@ fn traceModule(view Ctx c, view str name) {
 
 // optimizeWith optimizes c.m in place; it returns "" or an error.
 fn optimizeWith(ref Ctx c, int level) : str {
+    inline.foldUnmadeVtables(ref c);
     if level <= 0 {
         // even unoptimized, leave out the functions nothing reaches: they
         // would still name their @link libraries and cost build time
