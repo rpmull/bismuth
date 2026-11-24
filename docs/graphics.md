@@ -650,6 +650,7 @@ default. `tests/gpu/gfxengine.bi` checks them on a headless device.
 | `PassDesc { depth }` with no `color` | a depth-only pass (shadow maps): the depth image is the whole target, on every device; its pipelines have `colorFormat: .None`. A pass into the window with a depth image of its own is no longer possible (it never needed one: `Options.depth`) |
 | `PassDesc.depthAction` | what a pass does with depth first (`Clear`, `Load`, `DontCare`); unset, it follows `action`, so a pass can keep depth and clear color, or the reverse |
 | `PipelineDesc.depthBias`, `depthBiasSlope`, `depthBiasClamp` | depth bias for shadow casters: a constant in the depth format's smallest steps (an integer on Direct3D), a factor of the triangle's depth slope, and a clamp (0: none); off while both are 0 |
+| `ddx`, `ddy`, `fwidth` in fragment stages | screen-space derivatives ([shaders.md](shaders.md#built-ins)), for normal maps' tangent frames, specular antialiasing and grid lines |
 
 How the backends do it: Vulkan's color blend attachment state and
 multisample state, with the blend constants as dynamic state

@@ -174,6 +174,14 @@ impl Rgba8 {
 // CPU it panics.
 fn discard() : never { panic("fragment discarded") }
 
+// ddx, ddy and fwidth are screen-space derivatives of x (f32 or vec2 to
+// vec4) in fragment stages: how much x changes to the next pixel right
+// (ddx) and down (ddy), and abs(ddx(x)) + abs(ddy(x)). On the CPU, where
+// there are no neighbouring pixels, they are 0.
+fn ddx<T>(T x) : T { x - x }
+fn ddy<T>(T x) : T { x - x }
+fn fwidth<T>(T x) : T { x - x }
+
 // ---------------------------------------------------------------- math
 
 @cname("expf") @link("libm.so.6") extern c fn cexpf(f32 x) : f32;

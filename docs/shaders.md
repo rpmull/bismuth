@@ -147,7 +147,8 @@ uniform block).
 or buffer index or a failed conversion panics on the CPU (with checks on)
 and is undefined on the GPU; float results differ in the last bits (and
 transcendental functions more, depending on the driver); `discard()`
-panics on the CPU.
+panics on the CPU; `ddx`, `ddy` and `fwidth` are 0 on the CPU, which has
+no neighbouring pixels.
 
 ### Built-ins
 
@@ -165,6 +166,12 @@ prelude's `std/core/shader.bi` adds, with CPU implementations:
   `wrap: Clamp/Repeat`, which the CPU implementation follows; on the GPU the
   renderer's sampler object decides).
 - `Rgba8` and `toVec4()`; `discard()`.
+- `ddx(x)`, `ddy(x)` and `fwidth(x)` for `f32` and `vec2`–`vec4`:
+  screen-space derivatives (how much x changes to the next pixel right
+  and down, and the sum of their sizes), in fragment stages only (the
+  checker reports them elsewhere): `OpDPdx`/`OpDPdy`/`OpFwidth`, HLSL's
+  `ddx`/`ddy`/`fwidth` and MSL's `dfdx`/`dfdy`/`fwidth`. Coarse and fine
+  variants are not there yet.
 - `fract`, `mix`, `step`, `smoothstep`, `saturate`, `exp`, `exp2`, `ln`,
   `log2`, `inverseSqrt`, `trunc`, `atan`; and on `vec2`–`vec4`: `floor`,
   `ceil`, `round`, `fract`, `sqrt`, `clamp`, `saturate`, `step`, and

@@ -312,7 +312,7 @@ fn quadFs(VOut i, Texture2D tex, Sampler smp, @frontFacing bool front) : Targets
     if i.id == 3 && vec2(1.0, 2.0) == i.uv \{ col = texel; \}
     let r = vec3(1.0, 0.0, 0.0).reflect(vec3(0.0, 1.0, 0.0)).cross(vec3(0.0, 0.0, 1.0));
     let m = mat4.rotateZ(90.deg) * mat4.perspective(60.deg, 1.5, 0.1, 100.0);
-    Targets \{ color: col + m * vec4(r, 0.0), extra: vec4(f32(size.x), fract(i.uv.x * 4.0), mix(0.0, 1.0, 0.25), smoothstep(0.0, 1.0, i.uv.y)), depth: i.pos.z + exp(0.5) + ln(2.0) + atan(1.0).radians \}
+    Targets \{ color: col + m * vec4(r, 0.0), extra: vec4(f32(size.x), fract(i.uv.x * 4.0), mix(0.0, 1.0, 0.25), smoothstep(0.0, 1.0, i.uv.y) + ddx(i.uv.x) + ddy(i.uv).y + fwidth(i.pos.xyz).z), depth: i.pos.z + exp(0.5) + ln(2.0) + atan(1.0).radians \}
 \}
 fn main() \{\}"
 }

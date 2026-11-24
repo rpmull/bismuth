@@ -1815,6 +1815,19 @@ fn intrinsic(ref checker.Checker c, ref B b, int fi, view List<int> xs, int p) :
         if name == "step" { return bi(ref c, sir.B_STEP, sir.TFLOAT, xs); }
         if name == "smoothstep" { return bi(ref c, sir.B_SMOOTHSTEP, sir.TFLOAT, xs); }
         if name == "inverseSqrt" { return bi(ref c, sir.B_INVERSESQRT, sir.TFLOAT, xs); }
+        if (name == "ddx" || name == "ddy" || name == "fwidth") && xs.len() == 1 {
+            let xt = ref c.sh.exprType(xs[0]);
+            if c.sh.scalarOf(xt) != sir.TFLOAT {
+                errf(ref c, ref b, p, "{name} takes f32 or vec2 to vec4");
+                return bad0(ref c);
+            }
+            if b.m.stage != sir.FRAGMENT {
+                errf(ref c, ref b, p, "{name}() is a screen-space derivative; it is only available in a fragment stage, not a {sir.stageName(b.m.stage)} stage");
+                return bad0(ref c);
+            }
+            let op = if name == "ddx" { sir.B_DDX } else if name == "ddy" { sir.B_DDY } else { sir.B_FWIDTH };
+            return bi(ref c, op, xt, xs);
+        }
         if name == "asin" || name == "acos" || name == "atan2" {
             let op = if name == "asin" { sir.B_ASIN } else if name == "acos" { sir.B_ACOS } else { sir.B_ATAN2 };
             let at = typ(ref c, ref b, c.fiRet[fi], p);

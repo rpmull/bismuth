@@ -1,10 +1,18 @@
 // std.gfx features an engine renderer needs (bgfx's state, for
 // Claymore), on a headless device, for tests/rt_gpu.bi: blend factors,
 // operations, write masks, blend constants and alpha to coverage;
-// depth-only passes, separate depth load actions and depth bias. Each
+// depth-only passes, separate depth load actions and depth bias;
+// screen-space derivatives. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
+
+// slopeFs writes the derivatives of the fragment's window position: 1
+// per pixel across (ddx of x) and down (ddy of y), and fwidth of x halved.
+@fragment
+fn slopeFs(gfx.ColorVaryings i) : vec4 {
+    vec4(ddx(i.pos.x), ddy(i.pos.y), fwidth(i.pos.xy).x * 0.5, 1.0)
+}
 
 fn check(bool ok, str what) {
     if ok { print("ok {what}"); } else { print("FAIL {what}"); }
@@ -219,6 +227,14 @@ fn depthChecks(gfx.Device dev) {
     check(dev.pipeline({ vertex: vsc(), fragment: fsc(), colorFormat: .None, depthFormat: .None }).isErr(), "a pipeline with no target is refused");
 }
 
+fn derivativeChecks(gfx.Device dev) {
+    let rt = target(dev, 4, 4);
+    let pip = dev.pipeline({ vertex: vsc(), fragment: core.shader(slopeFs), colorFormat: .Rgba8 }).expect("derivative pipeline");
+    let px = fill(dev, pip, rt, gfx.rgba(0.0, 0.0, 0.0, 0.0), vec4(1.0, 1.0, 1.0, 1.0));
+    check(near(pixel(px, 4, 1, 2), [255, 255, 128, 255]), "ddx, ddy and fwidth of the fragment position: {pixel(px, 4, 1, 2)}");
+    check(ddx(1.5) == 0.0 && fwidth(vec2(1.0, 2.0)) == vec2(0.0, 0.0), "derivatives are 0 on the CPU");
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -230,5 +246,6 @@ fn main() {
     eprint("adapter: {dev.adapter()}");
     blendChecks(dev);
     depthChecks(dev);
+    derivativeChecks(dev);
     dev.close();
 }
