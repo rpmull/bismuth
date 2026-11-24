@@ -35,9 +35,10 @@ is stopped, its methods do nothing, so keeping an old one around is safe.
 hundred small voices.
 
 `audio.load` and `audio.decode` read WAV files (PCM at 8, 16, 24 and 32
-bits and 32- or 64-bit float) and FLAC files (every bit depth from 4 to
-32, decoded bit for bit). Ogg Vorbis files are recognised and refused
-with `Unsupported` for now. `Sound.fromSamples(samples, channels, rate)`
+bits and 32- or 64-bit float), FLAC files (every bit depth from 4 to 32,
+decoded bit for bit) and MP3 files (MPEG-1, 2 and 2.5 Layer III, gapless
+when LAME's tag gives the encoder delay). Ogg Vorbis files are recognised
+and refused with `Unsupported` for now. `Sound.fromSamples(samples, channels, rate)`
 makes a sound from floats you compute.
 
 ## The mixer

@@ -1,0 +1,10 @@
+mp3_joint: 13230 frames x 2 at 44100 Hz, mp3 says 13230, streamed true, ffmpeg's 13230 frames, within a step true, rms under half a step true
+mp3_mpeg2_vbr: 6615 frames x 1 at 22050 Hz, mp3 says 6615, streamed true, ffmpeg's 6615 frames, within a step true, rms under half a step true
+mp3_mpeg25: 4032 frames x 1 at 8000 Hz, mp3 says -1, streamed true, ffmpeg's 4032 frames, within a step true, rms under half a step true
+mp3_320_crc: 9600 frames x 2 at 48000 Hz, mp3 says 9600, streamed true, ffmpeg's 9600 frames, within a step true, rms under half a step true
+mp3_dual_notag: 8064 frames x 2 at 32000 Hz, mp3 says -1, streamed true, ffmpeg's 8064 frames, within a step true, rms under half a step true
+mp3_free: 14976 frames x 2 at 44100 Hz, mp3 says -1, streamed true
+scribbled: 11567 frames, 13230 whole
+truncated: true
+layer II: AudioError.Unsupported("MP3: MPEG Layer 2")
+one header: AudioError.Unsupported("not a WAV, FLAC, MP3 or Ogg Vorbis file")
