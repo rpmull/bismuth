@@ -581,6 +581,8 @@ fn readerMain(*Core c) unsafe { readLoop(c); }
 // readLoop reads and handles packets until the connection ends.
 fn readLoop(*Core c) unsafe {
     loop {
+        // packets that keep coming find the socket readable every time
+        core.yieldIfLong();
         if c[0].keepaliveNs > 0 && c[0].inb.len() == 0 {
             let ready = match await c[0].stream.waitReadable(Duration { nanos: c[0].keepaliveNs }) {
                 Ok(r) => r,
