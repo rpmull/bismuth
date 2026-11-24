@@ -16,6 +16,7 @@
 //             gui.endWindow();
 //         }
 //         let frame = gui.endFrame();                      // vertices, indices, draw commands
+//         w.setCursor(gui.cursor());                       // the pointer shape items asked for
 //         gui.render(frame, ref img);                      // on the CPU, or draw it on the GPU
 //     }
 //
@@ -95,6 +96,15 @@ impl Ui {
 
     // typeText enters text, as a window's Text events do.
     fn typeText(view self, str text) { ref self.s.typeText(text); }
+
+    // cursor is the pointer shape the last frame asked for: IBeam over a
+    // text field, a resize arrow over a window's grip, else Arrow. Pass it
+    // on after each frame: w.setCursor(gui.cursor()).
+    fn cursor(view self) : window.Cursor { self.s.cursorShown }
+
+    // setCursor asks for a pointer shape this frame, as an item of your own
+    // does while hovered (see reserve and interact); the last call wins.
+    fn setCursor(view self, window.Cursor c) { ref self.s.setCursorWant(c); }
 
     // bindWindow connects the context to the window it draws in: text
     // fields then cut, copy and paste (Ctrl+X, Ctrl+C, Ctrl+V; Command on

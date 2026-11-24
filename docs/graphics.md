@@ -70,8 +70,22 @@ for e in w {
     }
 }
 w.setTitle("..."); w.textInput(true); w.native(); w.close();
+w.setCursor(window.Cursor.IBeam);                  // Arrow, IBeam, Hand, Crosshair, Resize*, NotAllowed, Wait, Hidden
 w.setClipboard("text"); let s = w.clipboard();     // str?: null when it holds no text
 ```
+
+**Cursor shapes** come from the system: on X11 the desktop's cursor theme
+through `libxcb-cursor` when it is installed, else the server's core
+cursor font (`Arrow` is then the parent window's cursor, as before any
+`setCursor`); on Wayland the theme `libwayland-cursor` loads, by CSS name
+with the X11 name as a fallback, shown with `wl_pointer.set_cursor`; on
+Win32 the `IDC_*` cursors, set on `WM_SETCURSOR` over the client area; on
+Cocoa `NSCursor`'s (the diagonal resize ones are AppKit's private cursors
+where it has them; `Wait` stays the arrow), set again as the pointer
+moves. `Hidden` shows no pointer over the window (on macOS,
+`[NSCursor hide]` until another shape). `tests/gui/cursor_x11.bi` reads
+the shapes back through XFIXES under Xvfb, `tests/gui/cursor_windows.bi`
+through `GetCursor`.
 
 **Clipboard** (text only). X11: the `CLIPBOARD` selection; setting it
 makes the window its owner, which answers `SelectionRequest`s (`TARGETS`,

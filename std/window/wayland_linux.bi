@@ -132,6 +132,9 @@ struct Wl {
     *u8 cursorSurface;
     int cursorHotX;
     int cursorHotY;
+    CursorThemeGet cursorGet;
+    CursorImageBuffer cursorBuffer;
+    u32 pointerSerial;     // the last wl_pointer.enter's, for set_cursor
 
     // keyboard
     *u8 xkbLib;
@@ -434,8 +437,9 @@ fn wlLoadXkb(*Wl w) unsafe {
     w[0].xkbContext = ctx;
 }
 
-// wlLoadCursor loads the default cursor theme's arrow, shown while the
-// pointer is over the window.
+// wlLoadCursor loads the default cursor theme and its arrow, shown while
+// the pointer is over the window (w.setCursor picks others:
+// cursor_wayland_linux.bi).
 fn wlLoadCursor(*Wl w) unsafe {
     if mem.isNull(w[0].shm) { return; }
     let maybe = dl.open("libwayland-cursor.so.0");
@@ -450,27 +454,16 @@ fn wlLoadCursor(*Wl w) unsafe {
     if size <= 0 || size > 256 { size = 24; }
     let theme = themeLoad(mem.null<u8>(), i32.wrap(size), w[0].shm);
     if mem.isNull(theme) { return; }
-    var cursor = themeGet(theme, "default".cstr());
-    if mem.isNull(cursor) { cursor = themeGet(theme, "left_ptr".cstr()); }
-    if mem.isNull(cursor) { return; }
-    // struct wl_cursor { unsigned image_count; wl_cursor_image **images; char *name; }
-    if mem.cast<u32>(cursor)[0] == 0 { return; }
-    let image = mem.cast<*u8>(mem.cast<*u8>(cursor)[1])[0];
-    let buffer = imageBuffer(image);
-    if mem.isNull(buffer) { return; }
-    // struct wl_cursor_image { width, height, hotspot_x, hotspot_y, delay }
-    let im = mem.cast<u32>(image);
-    let m = w[0].marshal;
-    let cs = m(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
-    let v = wlV(w, cs);
-    m(cs, 1, wlNone(), v, 0, buffer, i32(0), i32(0));                             // attach
-    m(cs, 2, wlNone(), v, 0, i32(0), i32(0), i32.wrap(int(im[0])), i32.wrap(int(im[1])));   // damage
-    m(cs, 6, wlNone(), v, 0);                                                       // commit
     w[0].cursorLib = lib.handle;
     w[0].cursorTheme = theme;
+    w[0].cursorGet = themeGet;
+    w[0].cursorBuffer = imageBuffer;
+    let cs = w[0].marshal(w[0].compositor, 0, w[0].ifSurface, wlV(w, w[0].compositor), 0, mem.null<u8>());
     w[0].cursorSurface = cs;
-    w[0].cursorHotX = int(im[2]);
-    w[0].cursorHotY = int(im[3]);
+    if !wlCursorAttach(w, Cursor.Arrow) {
+        wlDestroy(w, cs);
+        w[0].cursorSurface = mem.null<u8>();
+    }
 }
 
 // wlShowBuffer attaches a black shared-memory buffer of the window's size
@@ -631,12 +624,9 @@ export c fn bicWlPointerEnter(*u8 data, *u8 p, u32 serial, *u8 surface, i32 x, i
     let w = wlOf(s);
     w[0].pointerIn = surface == w[0].surface;
     if !w[0].pointerIn { return; }
+    w[0].pointerSerial = serial;
     wlClipSerial(s, serial);
-    if !mem.isNull(w[0].cursorSurface) {
-        // set_cursor(serial, surface, hotspot)
-        w[0].marshal(p, 0, wlNone(), wlV(w, p), 0, serial, w[0].cursorSurface,
-            i32.wrap(w[0].cursorHotX), i32.wrap(w[0].cursorHotY));
-    }
+    wlCursorShow(s);
     push(s, Event.MouseMove(wlFixed(x), wlFixed(y)));
 }
 

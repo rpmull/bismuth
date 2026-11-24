@@ -64,6 +64,7 @@ struct Rect {
 struct Sys {
     *u8 hwnd;
     *u8 instance;
+    *u8 cursor;        // the HCURSOR over the client area (null: hidden): cursor_windows.bi
 }
 
 const GWLP_USERDATA = -21;
@@ -74,7 +75,7 @@ const CS_HREDRAW = 2;
 const CS_VREDRAW = 1;
 const CW_USEDEFAULT = -2147483648;
 
-fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>() } }
+fn sysZero() : Sys unsafe { Sys { hwnd: mem.null<u8>(), instance: mem.null<u8>(), cursor: mem.null<u8>() } }
 
 // utf16z converts to a NUL-terminated UTF-16 string the caller frees.
 fn utf16z(str s) : *u16 unsafe {
@@ -130,6 +131,7 @@ fn sysOpen(*State s, Options o) : void ! WindowError unsafe {
     let title = utf16z(o.title);
     let cls = mem.cast<u16>(core.bitcast<*u8>(classCell()[1]));
     s[0].sys.instance = inst;
+    s[0].sys.cursor = winCursor(Cursor.Arrow);
     let hwnd = CreateWindowExW(0, cls, title, style, i32(CW_USEDEFAULT), i32(CW_USEDEFAULT),
         r.right - r.left, r.bottom - r.top, mem.null<u8>(), mem.null<u8>(), inst, mem.cast<u8>(s));
     free(mem.cast<u8>(title));
@@ -204,6 +206,10 @@ export c fn bicWndProc(*u8 hwnd, u32 msg, u64 wp, i64 lp) : i64 unsafe {
         16 => { push(s, Event.Close); return 0; },                     // WM_CLOSE
         5 => { pushResize(s, loWord(lp), hiWord(lp)); return 0; },     // WM_SIZE
         20 => { return 1; },                                           // WM_ERASEBKGND
+        32 => if loWord(lp) == 1 {                                     // WM_SETCURSOR, in the client area
+            SetCursor(s[0].sys.cursor);
+            return 1;
+        },
         7 => push(s, Event.Focus(true)),                               // WM_SETFOCUS
         8 => push(s, Event.Focus(false)),                              // WM_KILLFOCUS
         256 => pushKey(s, winKey(wp, lp), true),                       // WM_KEYDOWN

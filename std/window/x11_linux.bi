@@ -46,6 +46,8 @@ struct X11 {
     XcbPoll pollForEvent;
     XcbPoll pollForQueuedEvent;
     XcbFlush flush;
+    *u8 screen;             // the xcb_screen_t the window is on
+    XCur cur;               // cursor_x11_linux.bi
     u32 lastTime;           // the last input event's time, for selection requests
     XClip clip;             // clipboard_x11_linux.bi
 }
@@ -68,6 +70,8 @@ fn x11Zero() : X11 unsafe {
         pollForEvent: core.bitcast<XcbPoll>(n),
         pollForQueuedEvent: core.bitcast<XcbPoll>(n),
         flush: core.bitcast<XcbFlush>(n),
+        screen: n,
+        cur: xcurZero(),
         lastTime: 0,
         clip: xclipZero(),
     }
@@ -113,6 +117,7 @@ fn x11Open(*State s, Options o) : void ! WindowError unsafe {
         n += 1;
     }
     let scr = it.data;
+    xp[0].screen = scr;
     let root = mem.cast<u32>(scr)[0];
     let visual = mem.cast<u32>(scr)[8];
 
@@ -251,6 +256,7 @@ fn handleXEvent(*State s, *u8 e) unsafe {
 fn x11Close(*State s) unsafe {
     let x = s[0].sys.x;
     if !mem.isNull(x.pending) { cFree(x.pending); }
+    x11CursorClose(s);
     x.destroyWindow(x.conn, x.win);
     x.flush(x.conn);
     x.disconnect(x.conn);
