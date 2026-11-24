@@ -15,7 +15,7 @@ fn fmtFixed(f32 v, int decimals) : str {
     "{sign}{n / m}.{"0".repeat(decimals - frac.len())}{frac}"
 }
 
-priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 }
+priv fn isWordByte(u8 b) : bool { b != 32 && b != 9 && b != 10 }
 
 // singleLine is pasted text as a text field takes it: line breaks and tabs
 // become spaces ("\r\n" one), other control characters go.
@@ -194,7 +194,11 @@ impl State {
         var changed = false;
         if i.hovered || (i.held && self.focus == id) { self.cursorWant = window.Cursor.IBeam; }
 
-        if self.tabPending && self.focus == 0 {
+        if ref self.takeFocusRequest(id) {
+            // setKeyboardFocusHere or focusItem: take focus with everything selected
+            ref self.startEdit(id, value);
+            self.edit.anchor = 0;
+        } else if self.tabPending && self.focus == 0 {
             // Tab from the field before: take focus with everything selected
             self.tabPending = false;
             ref self.startEdit(id, value);
@@ -212,7 +216,7 @@ impl State {
         if self.focus == id {
             self.focusSeen = true;
             let before = self.edit.text;
-            let done = ref self.editKeys();
+            let done = ref self.editKeys(false);
             if self.edit.text != before {
                 value = self.edit.text;
                 changed = true;
@@ -334,7 +338,11 @@ impl State {
     // editKeys applies this frame's keys and text to the field being
     // edited, in the order they came. It returns 1 when Enter or Tab ends
     // the editing, 2 for Escape, 0 to go on.
-    fn editKeys(ref self) : int {
+    // multi is a text area's: Enter and Tab type, Up, Down, PageUp and
+    // PageDown move by lines, Home and End go to the line's ends (with
+    // ctrl, the text's), pastes keep their lines, and Escape ends editing
+    // keeping the text (1).
+    fn editKeys(ref self, bool multi) : int {
         var k = 0;
         while k < self.events.len() {
             let e = self.events[k];
@@ -342,6 +350,8 @@ impl State {
             match e {
                 Text(s) => {
                     // printable text only: control characters arrive as keys
+                    self.edit.wantX = -1.0;
+                    self.edit.moved = true;
                     var b = StrBuf.new();
                     var i = 0;
                     while i < s.len() {
@@ -363,11 +373,28 @@ impl State {
                     let lo = min(c, self.edit.anchor);
                     let hi = max(c, self.edit.anchor);
                     var move = -1;
+                    var vertical = false;
                     match key {
                         Left => { move = sel && !shift ? lo : (ctrl ? self.wordLeft(c) : utf8Prev(s, c)); },
                         Right => { move = sel && !shift ? hi : (ctrl ? self.wordRight(c) : utf8Next(s, c)); },
-                        Home => { move = 0; },
-                        End => { move = s.len(); },
+                        Home => { move = multi && !ctrl ? lineStart(s, c) : 0; },
+                        End => { move = multi && !ctrl ? lineEnd(s, c) : s.len(); },
+                        Up => if multi {
+                            move = ref self.areaMove(c, -1);
+                            vertical = true;
+                        },
+                        Down => if multi {
+                            move = ref self.areaMove(c, 1);
+                            vertical = true;
+                        },
+                        PageUp => if multi {
+                            move = ref self.areaMove(c, -max(self.areaPage, 1));
+                            vertical = true;
+                        },
+                        PageDown => if multi {
+                            move = ref self.areaMove(c, max(self.areaPage, 1));
+                            vertical = true;
+                        },
                         Backspace => {
                             if sel {
                                 ref self.replaceSelection("");
@@ -400,14 +427,32 @@ impl State {
                         V => {
                             if short {
                                 let pasted = ref self.clipboardText();
-                                let ins = singleLine(pasted);
+                                let ins = multi ? multiLine(pasted) : singleLine(pasted);
                                 if !ins.isEmpty() || sel { ref self.replaceSelection(ins); }
                             }
                         },
-                        Enter => { return 1; },
-                        KpEnter => { return 1; },
-                        Escape => { return 2; },
-                        Tab => {
+                        Enter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        KpEnter => {
+                            if !multi {
+                                ref self.dropEvents(k);
+                                return 1;
+                            }
+                            ref self.replaceSelection("\n");
+                        },
+                        Escape => {
+                            // what came after is not this field's
+                            ref self.dropEvents(k);
+                            return multi ? 1 : 2;
+                        },
+                        Tab => if multi {
+                            ref self.replaceSelection("\t");
+                        } else {
                             self.tabPending = true;
                             // the rest of the frame's input goes to the next field
                             ref self.dropEvents(k);
@@ -419,6 +464,8 @@ impl State {
                         self.edit.caret = move;
                         if !shift { self.edit.anchor = move; }
                     }
+                    if !vertical { self.edit.wantX = -1.0; }
+                    self.edit.moved = true;
                 },
             }
         }
