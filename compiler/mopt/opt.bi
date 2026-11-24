@@ -903,7 +903,7 @@ fn renumber(ref ir.Func f) {
             ref vType.push(f.vType[v]);
             var as = mem.take(f.vArgs[v]);
             remapIds(ref as, nm);
-            ref vArgs.push(mem.take(as));
+            ref vArgs.push(exactIds(mem.take(as)));
             ref vBlock.push(f.vBlock[v]);
             ref vAuxInt.push(f.vAuxInt[v]);
             ref vAuxFloat.push(f.vAuxFloat[v]);
@@ -988,14 +988,14 @@ fn renumberBlocks(ref ir.Func f) {
     while b < n {
         if keep[b] {
             ref bKind.push(f.bKind[b]);
-            ref bValues.push(mem.take(f.bValues[b]));
-            ref bControls.push(mem.take(f.bControls[b]));
+            ref bValues.push(exactIds(mem.take(f.bValues[b])));
+            ref bControls.push(exactIds(mem.take(f.bControls[b])));
             var ss = mem.take(f.bSuccs[b]);
             remapIds(ref ss, nm);
-            ref bSuccs.push(mem.take(ss));
+            ref bSuccs.push(exactIds(mem.take(ss)));
             var ps = mem.take(f.bPreds[b]);
             remapIds(ref ps, nm);
-            ref bPreds.push(mem.take(ps));
+            ref bPreds.push(exactIds(mem.take(ps)));
             ref bSwitchVals.push(mem.take(f.bSwitchVals[b]));
             ref bLikely.push(f.bLikely[b]);
             ref bPos.push(f.bPos[b]);
@@ -1048,6 +1048,19 @@ fn markKept(ref List<bool> keep, ref List<int> work, int v) {
         keep[v] = true;
         ref work.push(v);
     }
+}
+
+// exactIds gives xs back in an allocation of exactly its length. Lists
+// grown by push keep up to twice the room they hold (at least 4 slots),
+// and the tables renumber and renumberBlocks rebuild live to the end of
+// the function's compilation, so they are trimmed here; a fresh
+// allocation is needed because realloc keeps a small chunk whole when it
+// shrinks.
+fn exactIds(List<int> xs) : List<int> {
+    if xs.capacity() == xs.len() { return xs; }
+    var out = List<int>.withCapacity(xs.len());
+    for x in xs { ref out.push(x); }
+    out
 }
 
 // remapIds rewrites the value ids in xs through nm (-1 stays -1).
