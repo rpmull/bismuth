@@ -359,6 +359,14 @@ struct Checker {
     List<int> spawns;
     List<int> lambdas;
     List<int> parFors;
+    // escCalls: calls passing a value that can hold a function to a
+    // parameter, with the context and function they were checked in; once
+    // every body is checked, an argument for a parameter its callee keeps in
+    // a detached task is checked like the task itself (#533)
+    List<int> escCalls;
+    List<int> escCallee;
+    List<int> escCtx;
+    List<int> escFi;
     // iterating: the iterables (places) of the for loops being checked,
     // innermost last; changing one in its loop's body is an error
     List<int> iterating;
@@ -450,7 +458,7 @@ fn newChecker(view ast.Ast tr, str stdDir, str target) : Checker {
         mod: -1, scope: -1, cur: -1, env: -1, selfType: -1, unsafeN: 0, negLit: -1, symID: 0, lastAlign: 1, lastRet: 0, laying: List<int>(), defaulting: List<int>(), dropping: List<int>(), checkingFi: -1, quietFis: util.IntMap.new(), tyDepth: util.IntMap.new(), tySize: util.IntMap.new(), cwNode: List<int>(), cwFn: List<int>(), cwMsg: List<str>(),
         rwFi: List<int>(), rwParam: List<int>(), rwNode: List<int>(), rwCall: List<int>(), rwSlot: List<int>(), pvCall: List<int>(), pvSlot: List<int>(), pvPath: List<str>(), pvMsg: List<str>(), pvBase: List<str>(),
         resultDecl: -1, strbufDecl: -1, listDecl: -1, mapDecl: -1,
-        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
+        tests: List<int>(), hot: List<int>(), spawns: List<int>(), lambdas: List<int>(), parFors: List<int>(), escCalls: List<int>(), escCallee: List<int>(), escCtx: List<int>(), escFi: List<int>(), iterating: List<int>(), slices: List<int>(), links: List<str>(),
         structList: List<int>(), enumList: List<int>(), serdeDefaults: util.IntMap.new(), serdeHooks: util.StrMap.new(),
         cvKind: List<int>(), cvI: List<int>(), cvU: List<bool>(), cvF: List<f64>(), cvB: List<bool>(), cvS: List<str>(), cvX: List<int>(),
         nT: List<int>(), nTo: List<int>(), nSym: List<int>(), nSym2: List<int>(), nInst: List<int>(), nInst2: List<int>(), nKind: List<int>(),
@@ -2919,6 +2927,7 @@ impl Checker {
         }
         self.mod = -1;
         ref self.drain();
+        cexpr.checkEscapingParams(ref self);
         ctask.checkTaskSharing(ref self);
         cstmt.checkRefChanges(ref self);
         // a function used as a value or spawned keeps its parameter modes: no advice

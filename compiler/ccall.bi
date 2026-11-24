@@ -313,6 +313,7 @@ fn checkCall(ref checker.Checker c, int call, int want) : int {
         }
     }
     detachCheck(ref c, call);
+    cexpr.escRecord(ref c, call);
     t
 }
 
