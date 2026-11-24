@@ -2,7 +2,9 @@
 // order, so many can be in flight: whole-file reads and writes keep
 // PIPELINE requests of CHUNK bytes going. There is no reader task: the
 // caller that needs an answer reads the channel for everyone, filing
-// answers that belong to others by id, while the rest wait.
+// answers that belong to others by id, while the rest wait: parked on
+// waiters, woken by the reading caller once it files a packet or gives
+// the channel up.
 
 import std.net.ssh;
 
@@ -17,6 +19,7 @@ struct SftpCore {
     int nextId;
     Map<int, List<u8>> done;   // answers not taken yet, by request id
     bool reading;         // a caller is reading the channel
+    WaitQ waiters;        // callers waiting for the reading one
     ssh.ByteQueue inb;
     bool dead;
     SftpError failure;
@@ -37,7 +40,7 @@ async fn openChannel(ssh.Channel ch) : Sftp ! SftpError unsafe {
     mem.write(s, 0, SftpCore {
         refs: 1, sync: core.syncNew(), wsync: core.syncNew(), ch: ch, version: 0,
         extNames: List<str>(), extValues: List<str>(), nextId: 1, done: Map<int, List<u8>>(),
-        reading: false, inb: ssh.ByteQueue.new(), dead: false, failure: SftpError.Protocol("closed"),
+        reading: false, waiters: WaitQ { head: mem.null<Waiter>(), tail: mem.null<Waiter>() }, inb: ssh.ByteQueue.new(), dead: false, failure: SftpError.Protocol("closed"),
     });
     let fs = Sftp { s: s };
     var w = ssh.Writer.msg(FXP_INIT);
@@ -139,7 +142,8 @@ fn answer(*SftpCore s, int id) : List<u8> ! SftpError unsafe {
                     if m.len() >= 5 {
                         let rid = ssh.be32At(mem.offset(ssh.dataOf(m), 1));
                         if rid == id {
-                            core.syncNotify(s[0].sync);
+                            // another caller reads next
+                            waitqWakeAll(mem.addr(s[0].waiters), WAKE_OK);
                             core.syncUnlock(s[0].sync);
                             return m;
                         }
@@ -151,14 +155,23 @@ fn answer(*SftpCore s, int id) : List<u8> ! SftpError unsafe {
                     s[0].failure = e;
                 },
             }
-            core.syncNotify(s[0].sync);
+            waitqWakeAll(mem.addr(s[0].waiters), WAKE_OK);
             continue;
         }
         if core.taskCancelled() {
             core.syncUnlock(s[0].sync);
             return SftpError.SshError(ssh.SshError.Cancelled);
         }
-        core.syncWaitFor(s[0].sync, 50000000);
+        var Parker p;
+        var Waiter w;
+        w.p = mem.addr(p);
+        parkerInit(mem.addr(p));
+        waitqPush(mem.addr(s[0].waiters), mem.addr(w));
+        core.syncUnlock(s[0].sync);
+        parkerWait(mem.addr(p), mem.null<int>(), 0, true);
+        core.syncLock(s[0].sync);
+        if w.linked != 0 { waitqRemove(mem.addr(s[0].waiters), mem.addr(w)); }
+        parkerDone(mem.addr(p));
     }
 }
 

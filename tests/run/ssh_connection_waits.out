@@ -1,0 +1,10 @@
+connections at once: 32 of 32
+authenticated true
+echo 0 through rekeys: 1000000 bytes, intact true
+echo 1 through rekeys: 1000001 bytes, intact true
+echo 2 through rekeys: 1000002 bytes, intact true
+echo 3 through rekeys: 1000003 bytes, intact true
+remote forwards asked for, cancelled and closed: 20 of 20
+cancelled acceptForwarded: ssh: cancelled, within 20 ms true
+still works: yes
+unauthenticated connection ended: true
