@@ -1647,7 +1647,123 @@ fn udpBind(str addr, SockOptions opts = {}) : UdpSocket ! NetError {
     UdpSocket { b: bindSocket(addr, true, 0, opts)? }
 }
 
+// udpConnect opens a UDP socket connected to "host:port", the first of
+// its addresses that takes the connect: send and recv then talk to that
+// peer only (the system drops datagrams from anyone else), and an ICMP
+// port unreachable from it fails the next send or recv with
+// NetError.Refused(addr), on Windows too, so a dead server is noticed at
+// once instead of after a timeout. The local side is a free port unless
+// opts.bindAddr names one. sendTo and recvFrom still work, to and from
+// that peer.
+fn udpConnect(str addr, SockOptions opts = {}) : UdpSocket ! NetError unsafe {
+    let addrs = resolveAll(addr, true, false)?;
+    var NetError last = NetError.BadAddress(addr);
+    for a in addrs {
+        let fd = c_socket(a.family, a.kind, a.proto);
+        if fd < 0 {
+            last = NetError.Io("socket failed (error {sockErr()})");
+            continue;
+        }
+        sockInit(fd);
+        match applyOptions(fd, a.family, true, false, opts) {
+            Ok(v) => {},
+            Err(e) => {
+                c_close(fd);
+                return e;
+            },
+        }
+        if !opts.bindAddr.isEmpty() {
+            match bindLocal(fd, a.family, opts.bindAddr) {
+                Ok(v) => {},
+                Err(e) => {
+                    c_close(fd);
+                    last = e;
+                    continue;
+                },
+            }
+        }
+        // a datagram connect only records the peer: it does not wait
+        if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 {
+            last = connectError(addr, sockErr());
+            c_close(fd);
+            continue;
+        }
+        setNonBlocking(fd);
+        return UdpSocket { b: boxNew(fd, a.family, true) };
+    }
+    last
+}
+
+// udpRefused says whether e, from a send or receive on a connected UDP
+// socket, is the peer's port unreachable: ECONNREFUSED on Linux and
+// macOS, WSAECONNRESET on Windows.
+fn udpRefused(int e) : bool { e == ERR_CONNREFUSED || e == ERR_CONNRESET }
+
 impl UdpSocket {
+    // connect makes the socket talk to `to` only (see net.udpConnect):
+    // send and recv go to and come from it, and its port unreachable
+    // fails them with Refused. A later connect changes the peer.
+    fn connect(view self, view Addr to) : void ! NetError unsafe {
+        let a = forFamily(to, self.b[0].family);
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        if c_connect(fd, mem.cast<u8>(mem.addr(a.bytes)), a.len) != 0 { return connectError("{to}", sockErr()); }
+    }
+
+    // peerAddr is the address a connected socket talks to.
+    fn peerAddr(view self) : Addr ! NetError unsafe { boxName(self.b, true) }
+
+    // send sends data as one datagram to the connected peer and returns
+    // its length; Refused when an earlier datagram found its port closed.
+    async fn send(view self, view List<u8> data) : int ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        loop {
+            let seq = boxSeq(self.b, fd, true);
+            let w = c_send(fd, mem.cast<u8>(data.asSlice().data()), data.len, MSG_NOSIGNAL);
+            if w >= 0 { return w; }
+            let err = sockErr();
+            if !errWouldBlock(err) { return self.connectedError("send", err); }
+            boxWaitSeq(self.b, fd, true, seq, self.b[0].wto)?;
+        }
+    }
+
+    // recv waits for the next datagram from the connected peer, at most
+    // timeout (0.s: forever), puts it in buf in place of what buf held and
+    // returns its length. buf's storage is reused as by recvInto. Refused
+    // when the peer's port is closed (an ICMP port unreachable came back).
+    async fn recv(view self, ref List<u8> buf, Duration timeout = 0.s) : int ! NetError unsafe {
+        let fd = boxEnter(self.b);
+        if fd < 0 { return NetError.Closed; }
+        defer boxLeave(self.b);
+        if buf.capacity() < DGRAM_MAX { ref buf.reserve(DGRAM_MAX - buf.len); }
+        let p = buf.asSlice().data();
+        let cap = buf.capacity();
+        loop {
+            let seq = boxSeq(self.b, fd, false);
+            let n = c_recv(fd, p, DGRAM_MAX, 0);
+            let err = sockErr();
+            if n >= 0 {
+                mem.write(mem.addr(buf), 0, List<u8>.fromRaw(p, n, cap));
+                return n;
+            }
+            if !errWouldBlock(err) { return self.connectedError("recv", err); }
+            boxWaitSeq(self.b, fd, false, seq, timeoutNs(timeout))?;
+        }
+    }
+
+    priv fn connectedError(view self, str op, int err) : NetError unsafe {
+        if boxFd(self.b) < 0 { return NetError.Closed; }
+        let peer = match boxName(self.b, true) {
+            Ok(a) => "{a}",
+            Err(e) => "?",
+        };
+        if udpRefused(err) { return NetError.Refused(peer); }
+        NetError.Io("{op} to {peer} failed (error {err})")
+    }
+
     // sendTo sends data as one datagram to `to` (see net.resolveAddr).
     async fn sendTo(view self, view List<u8> data, view Addr to) : int ! NetError unsafe {
         let a = forFamily(to, self.b[0].family);
