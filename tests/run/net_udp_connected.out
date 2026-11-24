@@ -1,0 +1,8 @@
+peer is server: true
+sent 4
+server got ping from client: true
+client got 4 pong
+stranger filtered: NetError.Timeout
+late connect: ping true
+dead peer refused: true
+bad name: no-such-host.invalid:53

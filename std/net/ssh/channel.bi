@@ -60,6 +60,80 @@ struct ChanState {
     str mode = "";
     str command = "";
     bool started = false;
+    // what Channel.next hands out, in arrival order: recorded from the
+    // start (evOn) until a channel nobody calls next on has EV_MAX of
+    // them, after which its first next rebuilds them from the state
+    List<ChanEv> evs = [];
+    bool evOn = true;
+    bool evUsed = false;
+}
+
+// ChanEv is a recorded channel event (EV_*): n bytes of DATA or STDERR
+// (consecutive ones merged), EOF, EXIT, RESIZE (a, b, c, d: cols, rows,
+// pixel width and height), SIGNAL (s) or CLOSED.
+struct ChanEv {
+    int kind;
+    int n = 0;
+    int a = 0;
+    int b = 0;
+    int c = 0;
+    int d = 0;
+    str s = "";
+}
+
+const EV_DATA = 1;
+const EV_STDERR = 2;
+const EV_EOF = 3;
+const EV_EXIT = 4;
+const EV_RESIZE = 5;
+const EV_SIGNAL = 6;
+const EV_CLOSED = 7;
+const EV_MAX = 256;
+
+// pushEv records an event for Channel.next (sync held).
+fn pushEv(ref ChanState ch, ChanEv e) {
+    if !ch.evOn { return; }
+    if (e.kind == EV_DATA || e.kind == EV_STDERR) && ch.evs.len() > 0 && ch.evs[ch.evs.len() - 1].kind == e.kind {
+        ch.evs[ch.evs.len() - 1].n += e.n;
+        return;
+    }
+    ref ch.evs.push(e);
+    if !ch.evUsed && ch.evs.len() > EV_MAX {
+        // a channel read with read and friends: stop recording
+        ch.evOn = false;
+        ref ch.evs.clear();
+    }
+}
+
+// rebuildEvs makes the events of a channel that stopped recording them
+// from its state (sync held): its buffered output, then stderr, EOF, the
+// exit status, the signals not taken and the close.
+fn rebuildEvs(ref ChanState ch) {
+    ref ch.evs.clear();
+    ch.evOn = true;
+    if ch.out.len() > 0 { ref ch.evs.push(ChanEv { kind: EV_DATA, n: ch.out.len() }); }
+    if ch.err.len() > 0 { ref ch.evs.push(ChanEv { kind: EV_STDERR, n: ch.err.len() }); }
+    if ch.eofIn && !ch.closeIn { ref ch.evs.push(ChanEv { kind: EV_EOF }); }
+    if ch.hasExit { ref ch.evs.push(ChanEv { kind: EV_EXIT }); }
+    for s in ch.signals { ref ch.evs.push(ChanEv { kind: EV_SIGNAL, s: s }); }
+    if ch.closeIn { ref ch.evs.push(ChanEv { kind: EV_CLOSED }); }
+}
+
+// ChannelEvent is what happened on a channel next, as Channel.next hands
+// it out in the order it happened: n bytes of output (Data) or error
+// output (Stderr) appended to the caller's buffer, the peer's EOF (it
+// sends no more data; the channel stays open), the exit status or signal
+// a server's command ended with, a client's window change (cols, rows
+// and pixel size) or signal on a server's session, and the peer's close
+// (nothing more comes; next keeps returning Closed).
+enum ChannelEvent {
+    Data(int n),
+    Stderr(int n),
+    Eof,
+    Exit(ExitStatus status),
+    Resize(int cols, int rows, int pxWidth, int pxHeight),
+    Signal(str name),
+    Closed,
 }
 
 // ExitStatus is how a remote command ended: its exit status, or the
@@ -296,6 +370,65 @@ impl Channel {
         core.syncUnlock(c[0].sync);
         sendAdjust(c, adjust)?;
         true
+    }
+
+    // next waits, at most timeout (0.s: no limit), for what happens next on
+    // the channel and returns it, in the order it happened (see
+    // ChannelEvent): output and error output come as Data(n) and
+    // Stderr(n), their bytes (at most max) appended to buf, then the
+    // peer's EOF, the exit status, a client's window changes and signals
+    // (on a server's session) and the peer's close, after which next
+    // returns Closed again. It is the alternative to read, readStderr,
+    // readAny, wait, takeSignal and resizes: mixing them takes bytes or
+    // signals from under next. Events are recorded from the channel's
+    // start; on a channel with many before its first next, that call
+    // rebuilds them from the channel's state (output before error output).
+    async fn next(view self, ref List<u8> buf, Duration timeout = 0.s, int max = 65536) : ChannelEvent ! SshError unsafe {
+        let c = self.c;
+        let deadline = deadlineOf(timeout);
+        core.syncLock(c[0].sync);
+        if !c[0].chans[self.id].evUsed {
+            c[0].chans[self.id].evUsed = true;
+            if !c[0].chans[self.id].evOn { rebuildEvs(ref c[0].chans[self.id]); }
+        }
+        loop {
+            let ch = c[0].chans.slot(self.id);
+            while ch[0].evs.len() > 0 {
+                let e = ch[0].evs[0];
+                if e.kind == EV_DATA || e.kind == EV_STDERR {
+                    let stderr = e.kind == EV_STDERR;
+                    let k = takeBuffered(c, self.id, stderr, ref buf, min(e.n, max));
+                    // a read may have taken the bytes already: drop the record
+                    if k == 0 || k >= e.n { ref ch[0].evs.remove(0); } else { ch[0].evs[0].n -= k; }
+                    if k == 0 { continue; }
+                    let adjust = windowAdjustDue(c, self.id, k);
+                    core.syncUnlock(c[0].sync);
+                    sendAdjust(c, adjust)?;
+                    return if stderr { ChannelEvent.Stderr(k) } else { ChannelEvent.Data(k) };
+                }
+                ref ch[0].evs.remove(0);
+                let ev = match e.kind {
+                    EV_EOF => ChannelEvent.Eof,
+                    EV_EXIT => ChannelEvent.Exit(exitOf(ref ch[0])),
+                    EV_RESIZE => ChannelEvent.Resize(e.a, e.b, e.c, e.d),
+                    EV_SIGNAL => ChannelEvent.Signal(e.s),
+                    _ => ChannelEvent.Closed,
+                };
+                core.syncUnlock(c[0].sync);
+                return ev;
+            }
+            if ch[0].closeIn {
+                core.syncUnlock(c[0].sync);
+                return ChannelEvent.Closed;
+            }
+            match waitChan(c, self.id, deadline) {
+                Ok(v) => {},
+                Err(e) => {
+                    core.syncUnlock(c[0].sync);
+                    return e;
+                },
+            }
+        }
     }
 
     // readAll reads the output (stdout) to its end.
@@ -758,8 +891,10 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         if !ch[0].closeOut {
             if t == MSG_CHANNEL_DATA {
                 ref ch[0].out.push(p, n);
+                if n > 0 { pushEv(ref ch[0], ChanEv { kind: EV_DATA, n: n }); }
             } else if code == 1 {
                 ref ch[0].err.push(p, n);
+                if n > 0 { pushEv(ref ch[0], ChanEv { kind: EV_STDERR, n: n }); }
             } else {
                 ch[0].consumed += n;
             }
@@ -769,12 +904,14 @@ fn onChannelMessage(*Core c, int t, ref Reader r) : void ! SshError unsafe {
         return;
     }
     if t == MSG_CHANNEL_EOF {
+        if !ch[0].eofIn { pushEv(ref ch[0], ChanEv { kind: EV_EOF }); }
         ch[0].eofIn = true;
         notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return;
     }
     if t == MSG_CHANNEL_CLOSE {
+        if !ch[0].closeIn { pushEv(ref ch[0], ChanEv { kind: EV_CLOSED }); }
         ch[0].eofIn = true;
         ch[0].closeIn = true;
         let answer = !ch[0].closeOut;
@@ -820,6 +957,7 @@ fn clientChannelRequest(*Core c, int id, view str kind, ref Reader r) : bool ! S
         core.syncLock(c[0].sync);
         c[0].chans[id].hasExit = true;
         c[0].chans[id].exitStatus = st;
+        pushEv(ref c[0].chans[id], ChanEv { kind: EV_EXIT });
         notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;
@@ -834,6 +972,7 @@ fn clientChannelRequest(*Core c, int id, view str kind, ref Reader r) : bool ! S
         c[0].chans[id].exitStatus = -1;
         c[0].chans[id].exitSignal = name;
         c[0].chans[id].exitMessage = msg;
+        pushEv(ref c[0].chans[id], ChanEv { kind: EV_EXIT });
         notifyChan(c, id);
         core.syncUnlock(c[0].sync);
         return true;

@@ -106,6 +106,7 @@ fn main() {
         windowShadowSize: 16.0, windowShadowY: 4.0, windowShadow: ui.hex(0x000000, 0.5),
     });
     var g = ui.gpu(dev).expect("ui.gpu");
+    gui.bindWindow(w);      // the clipboard, text input and the IME, cursor shapes
 
     var s = Settings {};
     var running = true;
