@@ -79,6 +79,7 @@ const VK_FEATURE_INDEPENDENT_BLEND = 3;
 const VK_FEATURE_DEPTH_BIAS_CLAMP = 12;
 const VK_FEATURE_SAMPLER_ANISOTROPY = 19;
 const VK_FEATURE_TEXTURE_COMPRESSION_BC = 22;
+const VK_FEATURE_OCCLUSION_QUERY_PRECISE = 23;
 const VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT = 32;
 
 struct VkApplicationInfo {
@@ -935,6 +936,8 @@ struct Vk {
     extern c fn(*u8, u64, u32, u32, u64, *u8, u64, u32) : i32 getQueryPoolResults;
     extern c fn(*u8, u64, u32, u32) cmdResetQueryPool;
     extern c fn(*u8, u32, u64, u32) cmdWriteTimestamp;
+    extern c fn(*u8, u64, u32, u32) cmdBeginQuery;
+    extern c fn(*u8, u64, u32) cmdEndQuery;
     extern c fn(*u8, u32, **u8) cmdExecuteCommands;
     extern c fn(*u8, u64, i32, u64, u32, *VkBufferImageCopy) cmdCopyImageToBuffer;
 
@@ -945,6 +948,9 @@ struct Vk {
     f32 maxAnisotropy;      // limits.maxSamplerAnisotropy
     u32 timestampBits;      // valid bits of the queue's timestamps; 0: none
     u64 queryPool;          // with Options.timing: two timestamps per frame in flight
+    u64 occPool;            // occlusion queries: MAX_QUERY_BEGINS per frame in flight, made with the first Query
+    [2]QueryUses occ;       // each frame slot's begins, numbered from slot * MAX_QUERY_BEGINS
+    *DevState ds;           // the device, for harvesting query results
     [2]bool timed;          // the slot's frame wrote both
     f64 gpuMs;
     int setLock;            // vkSets while streams are translated in parallel
@@ -1140,6 +1146,7 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.addr(v[0].layouts), 0, List<*VkLayout>());
     mem.write(mem.addr(v[0].blocks), 0, List<*VkBlock>());
     s[0].be = mem.cast<u8>(v);
+    v[0].ds = s;
     var missing = "";
     let none = mem.null<u8>();
     let headless = s[0].headless;
@@ -1258,7 +1265,8 @@ fn vkOpenIn(*DevState s, window.Native n) : void ! GfxError unsafe {
     // the optional features std.gfx uses, where the device has them
     var [55]u32 have;
     v[0].getPhysicalDeviceFeatures(v[0].physical, mem.cast<u8>(mem.addr(have)));
-    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC, VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT] {
+    for f in [VK_FEATURE_INDEPENDENT_BLEND, VK_FEATURE_DEPTH_BIAS_CLAMP, VK_FEATURE_SAMPLER_ANISOTROPY, VK_FEATURE_TEXTURE_COMPRESSION_BC,
+        VK_FEATURE_STORAGE_WRITE_WITHOUT_FORMAT, VK_FEATURE_OCCLUSION_QUERY_PRECISE] {
         v[0].features[f] = have[f];
     }
     v[0].maxAnisotropy = mem.cast<f32>(mem.offset(props, 568))[0];     // limits.maxSamplerAnisotropy
@@ -1418,6 +1426,8 @@ fn vkLoadDevice(*Vk v, bool headless, ref str missing) unsafe {
     v[0].getQueryPoolResults = vkDev(v, "vkGetQueryPoolResults", ref missing);
     v[0].cmdResetQueryPool = vkDev(v, "vkCmdResetQueryPool", ref missing);
     v[0].cmdWriteTimestamp = vkDev(v, "vkCmdWriteTimestamp", ref missing);
+    v[0].cmdBeginQuery = vkDev(v, "vkCmdBeginQuery", ref missing);
+    v[0].cmdEndQuery = vkDev(v, "vkCmdEndQuery", ref missing);
     v[0].cmdExecuteCommands = vkDev(v, "vkCmdExecuteCommands", ref missing);
     // last: vkDestroy takes it as the sign of a complete table
     v[0].cmdCopyImageToBuffer = vkDev(v, "vkCmdCopyImageToBuffer", ref missing);
@@ -1722,6 +1732,7 @@ fn vkFrame(*Vk v) unsafe {
         v[0].submitted[f] = false;
         if v[0].slotSerial[f] > v[0].doneSerial { v[0].doneSerial = v[0].slotSerial[f]; }
         if v[0].timed[f] { vkReadTimestamps(v, f); }
+        vkHarvestQueries(v, f);
     }
     v[0].timed[f] = false;
     vkKillSlot(v, f);
@@ -1736,7 +1747,52 @@ fn vkFrame(*Vk v) unsafe {
         v[0].cmdResetQueryPool(cb, v[0].queryPool, u32.wrap(f * 2), 2);
         v[0].cmdWriteTimestamp(cb, STAGE_TOP, v[0].queryPool, u32.wrap(f * 2));
     }
+    // the slot's occlusion queries, before any pass begins one
+    if v[0].occPool != 0 { v[0].cmdResetQueryPool(cb, v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32(MAX_QUERY_BEGINS)); }
     v[0].open = true;
+}
+
+// vkQueryInit makes the occlusion query pool, the first time a Query is
+// made; a frame already recording resets its slot's queries now.
+fn vkQueryInit(*DevState s) : void ! GfxError unsafe {
+    let v = vkState(s);
+    if v[0].occPool != 0 { return; }
+    var qi = VkQueryPoolCreateInfo { sType: 11, next: mem.null<u8>(), flags: 0, queryType: 0, queryCount: u32(VK_FRAMES * MAX_QUERY_BEGINS), statistics: 0 };   // OCCLUSION
+    vkCheck(v[0].createQueryPool(v[0].device, mem.addr(qi), mem.null<u8>(), mem.addr(v[0].occPool)), "vkCreateQueryPool (occlusion)")?;
+    if v[0].open {
+        let f = v[0].slot;
+        v[0].cmdResetQueryPool(v[0].cmd[f], v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32(MAX_QUERY_BEGINS));
+    }
+}
+
+fn vkOcc(*Vk v, int f) : *QueryUses unsafe { mem.offset(mem.cast<QueryUses>(mem.addr(v[0].occ)), f) }
+
+// vkHarvestQueries reads the occlusion queries frame slot f began, once
+// the GPU has finished its submissions, into their results.
+fn vkHarvestQueries(*Vk v, int f) unsafe {
+    let qu = vkOcc(v, f);
+    let n = qu[0].n;
+    if n == 0 { return; }
+    let data = mem.alloc<i64>(n);
+    let r = v[0].getQueryPoolResults(v[0].device, v[0].occPool, u32.wrap(f * MAX_QUERY_BEGINS), u32.wrap(n), u64(n * 8), mem.cast<u8>(data), 8, 1);   // 64-bit
+    if r == VK_SUCCESS {
+        queryHarvest(v[0].ds, qu, data);
+    } else {
+        qu[0].n = 0;
+    }
+    mem.free(data);
+}
+
+// vkQueryPoll harvests the slots whose submissions have finished, asking
+// their fences without waiting, the older first.
+fn vkQueryPoll(*DevState s) unsafe {
+    let v = vkState(s);
+    if v[0].occPool == 0 { return; }
+    for k in 0..VK_FRAMES {
+        let f = (v[0].slot + k) % VK_FRAMES;
+        // a slot recording now has harvested what it submitted before
+        if v[0].submitted[f] && vkOcc(v, f)[0].n > 0 && v[0].getFenceStatus(v[0].device, v[0].fences[f]) == 0 { vkHarvestQueries(v, f); }
+    }
 }
 
 // vkReadTimestamps reads the GPU time of the frame slot f finished.
@@ -3259,11 +3315,26 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
     let ring = v[0].ring.map;
     let regionBase = v[0].slot * v[0].ringRegion;
     var off = ringAt;
+    var u32 query = 0;        // the query counting
+    var u32 queryAt = 0;      // its index in the pool
     let words = e[0].words;
     let n = e[0].len;
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
+        if op == OP_BEGIN_QUERY {
+            let k = queryBegin(s, mem.offset(words, i), ref query, compute, vkOcc(v, v[0].slot));
+            queryAt = u32.wrap(v[0].slot * MAX_QUERY_BEGINS + k);
+            v[0].cmdBeginQuery(cb, v[0].occPool, queryAt, v[0].features[VK_FEATURE_OCCLUSION_QUERY_PRECISE] != 0 ? 1 : 0);    // PRECISE
+            i += 2;
+            continue;
+        }
+        if op == OP_END_QUERY {
+            queryEnd(ref query);
+            v[0].cmdEndQuery(cb, v[0].occPool, queryAt);
+            i += 1;
+            continue;
+        }
         if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
             let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
             if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
@@ -3418,6 +3489,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
             panic("gfx: corrupt command stream (op {op})");
         }
     }
+    queryStreamEnd(query);
 }
 
 fn vkBindBuffers(*DevState s, *Vk v, *u8 cb, *BindingsObj bo) unsafe {
@@ -3575,6 +3647,7 @@ fn vkDestroy(*Vk v) unsafe {
             for x in l[0] { v[0].destroyCommandPool(dev, x.pool, none); }
         }
         if v[0].queryPool != 0 { v[0].destroyQueryPool(dev, v[0].queryPool, none); }
+        if v[0].occPool != 0 { v[0].destroyQueryPool(dev, v[0].occPool, none); }
         if v[0].swapchain != 0 { v[0].destroySwapchain(dev, v[0].swapchain, none); }
         v[0].destroyDevice(dev, none);
     }
@@ -3594,6 +3667,7 @@ fn vkDestroy(*Vk v) unsafe {
     mem.drop(mem.addr(v[0].setPools), 0);
     mem.drop(mem.addr(v[0].layouts), 0);
     mem.drop(mem.addr(v[0].blocks), 0);
+    for f in 0..VK_FRAMES { queryFree(vkOcc(v, f)); }
     free(mem.cast<u8>(v));
 }
 

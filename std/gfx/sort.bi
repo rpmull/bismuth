@@ -3,7 +3,8 @@
 // draws go in order of (sort key, pipeline, bindings), and recorded order
 // within equal keys. Each draw carries the state it was recorded with
 // (pipeline, bindings and the vertex and index buffers set in their
-// place, uniform blocks, scissor, viewport and blend constant); the new
+// place, uniform blocks, scissor, viewport, blend constant and the
+// occlusion query counting); the new
 // streams restate only what changes from one draw to the next, so a
 // frame recorded with the pipeline changing on every draw is translated
 // with as few pipeline and bindings changes as its keys allow.
@@ -24,6 +25,7 @@ struct SortDraw {
     *u32 blendConst; // the OP_BLEND_CONSTANT command in force, or null (0, 0, 0, 0)
     int  unif;       // its uniform blocks: state unif of Sorter.unif, or -1
     int  vb;         // its setVertexBuffer/setIndexBuffer commands: state vb of Sorter.vbs, or -1
+    u32  query;      // the occlusion query it counts into, or 0
 }
 
 // VB_SLOTS is the buffer commands a draw's vb state holds: one per
@@ -238,6 +240,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var dirty = nslots > 0;
         var vbState = -1;
         var vbDirty = false;
+        var u32 query = 0;
         var i = 0;
         while i < e[0].len {
             let w = mem.offset(words, i);
@@ -253,7 +256,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                     nvb += 1;
                     vbDirty = false;
                 }
-                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, blendConst: bc, unif: state, vb: vbState };
+                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, blendConst: bc, unif: state, vb: vbState, query: query };
                 let k = (u64(key) << 32) | (u64(pipe & 65535) << 16) | u64(bind & 65535);
                 so[0].keys[n] = k;
                 so[0].order[n] = u32.wrap(n);
@@ -291,11 +294,17 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 bc = w;
             } else if op == OP_SORT_KEY {
                 key = w[1];
+            } else if op == OP_BEGIN_QUERY {
+                if query != 0 { panic("gfx: beginQuery while another query counts; endQuery first"); }
+                query = w[1];
+            } else if op == OP_END_QUERY {
+                queryEnd(ref query);
             } else if op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT {
                 panic("gfx: dispatch in a render pass");
             }
             i += opWords(words, i);
         }
+        queryStreamEnd(query);
     }
     // drawn in order already: the encoders are translated as they are
     if inOrder { return; }
@@ -321,6 +330,9 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var bc = mem.null<u32>();
         for j in 0..nslots { cur[j] = mem.null<u32>(); }
         for k in 0..VB_SLOTS { vcur[k] = mem.null<u32>(); }
+        // a query counts the draws recorded in it: begun again (and
+        // summed) wherever they land
+        var u32 query = 0;
         var j = at;
         while j < end {
             let d = mem.offset(so[0].draws, int(so[0].order[j]));
@@ -384,9 +396,23 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 }
                 bc = d[0].blendConst;
             }
+            if d[0].query != query {
+                if query != 0 {
+                    ensureWords(out, 1);
+                    out[0].words[out[0].len] = u32.wrap(OP_END_QUERY);
+                    out[0].len += 1;
+                }
+                if d[0].query != 0 { put2(out, OP_BEGIN_QUERY, d[0].query); }
+                query = d[0].query;
+            }
             putWords(out, d[0].draw, opWords(d[0].draw, 0));
             out[0].draws += 1;
             j += 1;
+        }
+        if query != 0 {
+            ensureWords(out, 1);
+            out[0].words[out[0].len] = u32.wrap(OP_END_QUERY);
+            out[0].len += 1;
         }
         at = end;
     }

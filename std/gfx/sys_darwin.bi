@@ -108,6 +108,9 @@ struct Mtl {
     int ringUsed;
     [2]List<MtlDoomed> doomed;
     MtlSel sel;
+    [2]MtlMem occBuf;      // occlusion queries: a visibility result buffer per frame in flight, made with the first Query
+    [2]QueryUses occ;      // each frame slot's begins, at 8 bytes each
+    *DevState ds;          // the device, for harvesting query results
 }
 
 struct MtlBuf {
@@ -155,6 +158,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
     let m = mem.cast<Mtl>(calloc(1, sizeof(Mtl)));
     mem.write(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 0, List<MtlDoomed>());
     mem.write(mem.cast<List<MtlDoomed>>(mem.addr(m[0].doomed)), 1, List<MtlDoomed>());
+    m[0].ds = s;
     m[0].device = device;
     m[0].queue = objc.call(device, "newCommandQueue");
     s[0].adapter = objc.toStr(objc.call(device, "name"));
@@ -347,6 +351,7 @@ fn mtlFrame(*Mtl m) unsafe {
     if !mem.isNull(m[0].last[f]) {
         let last = m[0].last[f];
         objc.call(last, "waitUntilCompleted");
+        mtlHarvestQueries(m, f);
         let t0 = objc.msgRetF(last, objc.sel("GPUStartTime"));
         let t1 = objc.msgRetF(last, objc.sel("GPUEndTime"));
         if t1 >= t0 && t0 > 0.0 { m[0].gpuMs = (t1 - t0) * 1000.0; }
@@ -359,6 +364,48 @@ fn mtlFrame(*Mtl m) unsafe {
     m[0].cmd = objc.call(objc.call(m[0].queue, "commandBuffer"), "retain");
     m[0].open = true;
 }
+
+fn mtlOcc(*Mtl m, int f) : *QueryUses unsafe { mem.offset(mem.cast<QueryUses>(mem.addr(m[0].occ)), f) }
+
+// mtlQueryInit makes the visibility result buffers, zeroed, the first
+// time a Query is made.
+fn mtlQueryInit(*DevState s) : void ! GfxError unsafe {
+    let m = mtlState(s);
+    if !mem.isNull(m[0].occBuf[0].buf) { return; }
+    for f in 0..MTL_FRAMES {
+        let b = mtlBuffer(m, MAX_QUERY_BEGINS * 8, noBytes(), true)?;
+        mem.zero(b.map, MAX_QUERY_BEGINS * 8);
+        m[0].occBuf[f] = b;
+    }
+}
+
+// mtlHarvestQueries reads the visibility results of the queries frame
+// slot f began, once its command buffer has completed, into their
+// results, and zeroes them for the slot's next frame.
+fn mtlHarvestQueries(*Mtl m, int f) unsafe {
+    let qu = mtlOcc(m, f);
+    let n = qu[0].n;
+    if n == 0 { return; }
+    let data = mem.cast<i64>(m[0].occBuf[f].map);
+    queryHarvest(m[0].ds, qu, data);
+    mem.zero(m[0].occBuf[f].map, n * 8);
+}
+
+// mtlQueryPoll harvests the slots whose command buffers have completed,
+// without waiting, the older first.
+fn mtlQueryPoll(*DevState s) unsafe {
+    let m = mtlState(s);
+    if mem.isNull(m[0].occBuf[0].buf) { return; }
+    for k in 0..MTL_FRAMES {
+        let f = (m[0].slot + k) % MTL_FRAMES;
+        // a slot recording now has harvested what it committed before
+        if m[0].open && f == m[0].slot { continue; }
+        if mtlOcc(m, f)[0].n > 0 && !mem.isNull(m[0].last[f]) && mtlStatus(m[0].last[f]) >= 4 { mtlHarvestQueries(m, f); }
+    }
+}
+
+fn sysQueryInit(*DevState s) : void ! GfxError { mtlQueryInit(s) }
+fn sysQueryPoll(*DevState s) { mtlQueryPoll(s) }
 
 // mtlBuffer makes a shared-storage buffer: write-combined, as the CPU
 // only writes it, unless cached (storage buffers, which readBuffer reads).
@@ -948,6 +995,8 @@ fn sysEnd(*DevState s, *PassRec rec) unsafe {
         depth = m[0].depthTex;
     }
     if desc.depth.id != 0 { depth = s[0].images.get(desc.depth.id)[0].be; }
+    // where the pass's occlusion queries count
+    if !mem.isNull(m[0].occBuf[0].buf) { objc.msg1(rp, objc.sel("setVisibilityResultBuffer:"), m[0].occBuf[m[0].slot].buf); }
     let ntargets = mem.isNull(target) ? 0 : rec[0].colors[0].id != 0 ? rec[0].ncolors : 1;
     for k in 0..ntargets {
         let ca = objc.msgU(objc.call(rp, "colorAttachments"), objc.sel("objectAtIndexedSubscript:"), u64(k));
@@ -1055,11 +1104,26 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     let ring = m[0].ring;
     let regionBase = m[0].slot * m[0].ringRegion;
     var at = ringAt;
+    var u32 query = 0;        // the query counting
+    let setVisibility = objc.send<extern c fn(*u8, *u8, u64, u64)>();
+    let visibilitySel = objc.sel("setVisibilityResultMode:offset:");
     let words = e[0].words;
     let n = e[0].len;
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
+        if op == OP_BEGIN_QUERY {
+            let k = queryBegin(s, mem.offset(words, i), ref query, compute, mtlOcc(m, m[0].slot));
+            setVisibility(enc, visibilitySel, 2, u64(k * 8));      // MTLVisibilityResultModeCounting
+            i += 2;
+            continue;
+        }
+        if op == OP_END_QUERY {
+            queryEnd(ref query);
+            setVisibility(enc, visibilitySel, 0, 0);                // Disabled
+            i += 1;
+            continue;
+        }
         if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
             let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
             if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
@@ -1198,6 +1262,7 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
             panic("gfx: corrupt command stream (op {op})");
         }
     }
+    queryStreamEnd(query);
 }
 
 // mtlBindTextures binds the images, samplers and storage buffers each
@@ -1307,6 +1372,10 @@ fn sysClose(*DevState s) unsafe {
     if !mem.isNull(m[0].archive) { objc.call(m[0].archive, "release"); }
     mem.drop(mem.addr(m[0].archivePath), 0);
     if !mem.isNull(m[0].ring.buf) { objc.call(m[0].ring.buf, "release"); }
+    for f in 0..MTL_FRAMES {
+        if !mem.isNull(m[0].occBuf[f].buf) { objc.call(m[0].occBuf[f].buf, "release"); }
+        queryFree(mtlOcc(m, f));
+    }
     if !mem.isNull(m[0].depthTex) { objc.call(m[0].depthTex, "release"); }
     if !mem.isNull(m[0].msaaTex) { objc.call(m[0].msaaTex, "release"); }
     if !mem.isNull(m[0].layer) { objc.call(m[0].layer, "release"); }

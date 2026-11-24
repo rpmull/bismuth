@@ -105,6 +105,12 @@ struct Bindings { u32 id = 0; }
 // its bytes.
 struct Readback { u32 id = 0; }
 
+// Query is an occlusion query (dev.occlusionQuery): how many samples of
+// the draws between enc.beginQuery(q) and enc.endQuery() passed the depth
+// and stencil tests, known once the GPU has finished the frame
+// (dev.queryResult), as bgfx's occlusion queries.
+struct Query { u32 id = 0; }
+
 impl Buffer { fn valid(view self) : bool { self.id != 0 } }
 impl Image { fn valid(view self) : bool { self.id != 0 } }
 impl Sampler { fn valid(view self) : bool { self.id != 0 } }
@@ -112,6 +118,7 @@ impl Shader { fn valid(view self) : bool { self.id != 0 } }
 impl Pipeline { fn valid(view self) : bool { self.id != 0 } }
 impl Bindings { fn valid(view self) : bool { self.id != 0 } }
 impl Readback { fn valid(view self) : bool { self.id != 0 } }
+impl Query { fn valid(view self) : bool { self.id != 0 } }
 
 // ---------------------------------------------------------------- descriptors
 
@@ -585,6 +592,35 @@ struct ImageObj {
     *u8         be;
 }
 
+// QueryObj is an occlusion query: the samples counted in the latest
+// frame the GPU finished that began it (-1 before one has), summed over
+// that frame's begins as the backend reads them.
+struct QueryObj {
+    i64 result = -1;
+    int frame = -1;      // the frame result counts
+}
+
+// MAX_QUERY_BEGINS is how many times a frame may begin queries
+// (enc.beginQuery), the same query several times included: each begin is
+// a query of the backend's own.
+const MAX_QUERY_BEGINS = 1024;
+
+// QueryUse is a begin of query id in a frame; the backend's query for it
+// is numbered by its place among the frame's QueryUses.
+struct QueryUse {
+    u32 id;
+    int frame;
+}
+
+// QueryUses are the query begins of one frame in flight, in the order a
+// backend numbered them (up to MAX_QUERY_BEGINS); lock guards them from
+// streams translated in parallel.
+struct QueryUses {
+    *QueryUse uses;
+    int n;
+    int lock;
+}
+
 // ReadbackObj is a readback: size bytes, which the backend's be holds
 // once the GPU has copied them.
 struct ReadbackObj {
@@ -694,12 +730,15 @@ const OP_VERTEX_BUFFER = 11;  // header | slot << 8, buffer id, offset in bytes
 const OP_INDEX_BUFFER = 12;   // buffer id, offset in bytes
 const OP_DRAW_INDIRECT = 13;  // header | indexed << 8, buffer id, offset, count, stride
 const OP_DISPATCH_INDIRECT = 14;  // buffer id, offset
+const OP_BEGIN_QUERY = 15;  // query id
+const OP_END_QUERY = 16;
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
     let op = int(words[i] & 255);
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
-    if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
+    if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY || op == OP_BEGIN_QUERY { return 2; }
+    if op == OP_END_QUERY { return 1; }
     if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER || op == OP_DISPATCH_INDIRECT { return 3; }
     if op == OP_DISPATCH { return 4; }
     if op == OP_DRAW_INDIRECT { return 5; }
@@ -950,6 +989,32 @@ impl Encoder {
         e[0].len += 5;
     }
 
+    // beginQuery counts the samples of the following draws that pass the
+    // depth and stencil tests into occlusion query q, until endQuery (draw
+    // an object's bounds with color and depth writes off, and the object
+    // itself next frame when any passed). One query counts at a time in an
+    // encoder, in a render pass, and ends in the encoder it began in; a
+    // query begun several times in a frame (in several passes or
+    // encoders) counts their sum. In a sorted pass each draw counts into
+    // the query it was recorded in.
+    fn beginQuery(ref self, Query q) unsafe {
+        let e = self.p;
+        if e[0].len + 2 > e[0].cap { self.grow(2); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_BEGIN_QUERY;
+        w[1] = q.id;
+        e[0].len += 2;
+    }
+
+    // endQuery ends the query beginQuery began.
+    fn endQuery(ref self) unsafe {
+        let e = self.p;
+        if e[0].len + 1 > e[0].cap { self.grow(1); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_END_QUERY;
+        e[0].len += 1;
+    }
+
     // setSortKey sets the key of the following draws, in a pass made with
     // PassDesc.sort: draws go in key order, and within a key grouped by
     // pipeline and bindings. Keys are 0 until set. Other passes ignore it.
@@ -1010,6 +1075,7 @@ struct DevState {
     Pool<PipelineObj> pipelines;
     Pool<BindingsObj> bindings;
     Pool<ReadbackObj> readbacks;
+    Pool<QueryObj>    queries;
 
     List<PassRec> passes;     // this frame's
     **EncState encs;          // every encoder made so far, reused each frame
@@ -1069,6 +1135,7 @@ fn newState(Options o, int width, int height, bool headless) : *DevState unsafe 
         pipelines: Pool<PipelineObj>.new(),
         bindings: Pool<BindingsObj>.new(),
         readbacks: Pool<ReadbackObj>.new(),
+        queries: Pool<QueryObj>.new(),
         passes: List<PassRec>(),
         encs: mem.null<*EncState>(),
         nencs: 0,
@@ -1090,6 +1157,7 @@ fn freeState(*DevState p) unsafe {
     ref p[0].pipelines.release();
     ref p[0].bindings.release();
     ref p[0].readbacks.release();
+    ref p[0].queries.release();
     var i = 0;
     while i < p[0].nencs {
         let e = p[0].encs[i];
@@ -1699,6 +1767,40 @@ impl Device {
         ref s[0].readbacks.remove(rb.id);
     }
 
+    // occlusionQuery makes an occlusion query: enc.beginQuery(q) and
+    // endQuery() count the samples of the draws between them that pass the
+    // depth and stencil tests, and queryResult(q) gives the count once the
+    // GPU has finished the frame (bgfx's createOcclusionQuery and
+    // getResult). Vulkan's precise occlusion queries where the device has
+    // them (else any nonzero count of a visible draw), Direct3D's
+    // OCCLUSION queries, Metal's counting visibility results.
+    fn occlusionQuery(view self) : Query ! GfxError unsafe {
+        let s = self.p;
+        sysQueryInit(s)?;
+        Query { id: ref s[0].queries.add(QueryObj {}) }
+    }
+
+    // queryResult is the samples query q counted in the latest frame the
+    // GPU has finished that began it, summed over that frame's begins, or
+    // null until there is one (a frame or two after commit). It never
+    // waits; poll it each frame, as bgfx's getResult.
+    fn queryResult(view self, Query q) : i64? unsafe {
+        let s = self.p;
+        if mem.isNull(s[0].queries.get(q.id)) { return null; }
+        sysQueryPoll(s);
+        let o = s[0].queries.get(q.id);
+        if o[0].result < 0 { return null; }
+        o[0].result
+    }
+
+    // destroyQuery lets a query go; its begins still in flight are not
+    // counted.
+    fn destroyQuery(view self, Query q) unsafe {
+        let s = self.p;
+        if mem.isNull(s[0].queries.get(q.id)) { return; }
+        ref s[0].queries.remove(q.id);
+    }
+
     // destroy* free an object once the frames in flight are done with it.
     fn destroyBuffer(view self, Buffer b) unsafe {
         let s = self.p;
@@ -1959,6 +2061,62 @@ fn boundImage(*DevState s, *BindingsObj bo, view ShaderCode code, ShaderBinding 
     };
     if io[0].kind != want { panic("gfx: {code.name} reads texture {k} as a {x.textureKind()} texture, and image {k} is a {io[0].kind} image"); }
     io
+}
+
+// queryBegin checks the OP_BEGIN_QUERY at w in a stream (of a render
+// pass, with no query counting) and numbers it among the frame's begins
+// in qu; the backend begins its query of that number. active is the
+// stream's counting query.
+fn queryBegin(*DevState s, *u32 w, ref u32 active, bool compute, *QueryUses qu) : int unsafe {
+    if compute { panic("gfx: beginQuery in a compute pass"); }
+    if active != 0 { panic("gfx: beginQuery while another query counts; endQuery first"); }
+    if mem.isNull(s[0].queries.get(w[1])) { panic("gfx: beginQuery of a destroyed query"); }
+    while !core.atomicCas(mem.addr(qu[0].lock), 0, 1) {}
+    if mem.isNull(qu[0].uses) { qu[0].uses = mem.alloc<QueryUse>(MAX_QUERY_BEGINS); }
+    let k = qu[0].n;
+    if k < MAX_QUERY_BEGINS {
+        qu[0].uses[k] = QueryUse { id: w[1], frame: s[0].frame };
+        qu[0].n = k + 1;
+    }
+    core.atomicStore(mem.addr(qu[0].lock), 0);
+    if k >= MAX_QUERY_BEGINS { panic("gfx: more than {MAX_QUERY_BEGINS} beginQuery calls in a frame"); }
+    active = w[1];
+    k
+}
+
+// queryEnd checks an OP_END_QUERY: a query counts.
+fn queryEnd(ref u32 active) {
+    if active == 0 { panic("gfx: endQuery with no query begun"); }
+    active = 0;
+}
+
+// queryStreamEnd checks that a stream ends with no query counting.
+fn queryStreamEnd(u32 active) {
+    if active != 0 { panic("gfx: a query begun in an encoder is not ended in it (endQuery)"); }
+}
+
+// queryHarvest adds the samples a backend read for each of a frame's
+// query begins (samples[k] for begin k) to their queries' results, and
+// empties qu for the frame that reuses it.
+fn queryHarvest(*DevState s, *QueryUses qu, *i64 samples) unsafe {
+    for k in 0..qu[0].n {
+        let u = qu[0].uses[k];
+        let o = s[0].queries.get(u.id);
+        if mem.isNull(o) || u.frame < o[0].frame { continue; }
+        if u.frame > o[0].frame {
+            o[0].frame = u.frame;
+            o[0].result = 0;
+        }
+        o[0].result += samples[k];
+    }
+    qu[0].n = 0;
+}
+
+// queryFree frees a QueryUses' room.
+fn queryFree(*QueryUses qu) unsafe {
+    if !mem.isNull(qu[0].uses) { mem.free(qu[0].uses); }
+    qu[0].uses = mem.null<QueryUse>();
+    qu[0].n = 0;
 }
 
 // boundStorageImage returns the image a compute stage's storage image

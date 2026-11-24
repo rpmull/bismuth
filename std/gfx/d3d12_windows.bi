@@ -408,6 +408,10 @@ struct D12 {
     [32]*u8 mipPsos;
     [32]u32 mipKeys;       // the format of each (DXGI | 65536 when it reads a layer)
     [3]*u8 signatures;     // ExecuteIndirect's: a draw, an indexed draw, a dispatch (made on first use)
+    *u8 occHeap;           // occlusion queries: MAX_QUERY_BEGINS per frame in flight, made with the first Query
+    D12Mem occBuf;         // where each slot's are resolved, mapped
+    [2]QueryUses occ;      // each frame slot's begins, numbered from slot * MAX_QUERY_BEGINS
+    *DevState ds;          // the device, for harvesting query results
 }
 
 struct D12Buf {
@@ -567,6 +571,7 @@ fn d12Open(*DevState s, window.Native n) : void ! GfxError unsafe {
     mem.write(mem.cast<List<D12Seg>>(mem.addr(d[0].segs)), 0, List<D12Seg>());
     mem.write(mem.cast<List<D12Seg>>(mem.addr(d[0].segs)), 1, List<D12Seg>());
     mem.write(mem.addr(d[0].pending), 0, List<*u8>());
+    d[0].ds = s;
     s[0].be = mem.cast<u8>(d);
     match d12OpenIn(s, d, n) {
         Ok => {},
@@ -880,6 +885,7 @@ fn d12Frame(*D12 d) unsafe {
     if d[0].open { return; }
     let f = d[0].slot;
     d12WaitValue(d, d[0].slotValue[f]);
+    d12HarvestQueries(d, f);
     if d[0].timed[f] {
         d[0].timed[f] = false;
         let t = mem.cast<u64>(mem.offset(d[0].queryBuf.map, f * 16));
@@ -900,6 +906,62 @@ fn d12Frame(*D12 d) unsafe {
         eq(d[0].list, d[0].queryHeap, 2, u32.wrap(f * 2));          // TIMESTAMP
     }
     d[0].open = true;
+}
+
+fn d12Occ(*D12 d, int f) : *QueryUses unsafe { mem.offset(mem.cast<QueryUses>(mem.addr(d[0].occ)), f) }
+
+// d12QueryInit makes the occlusion query heap and the readback buffer
+// its results are resolved into, the first time a Query is made.
+fn d12QueryInit(*DevState s) : void ! GfxError unsafe {
+    let d = d12State(s);
+    if !mem.isNull(d[0].occHeap) { return; }
+    var [3]u32 qh;
+    qh[0] = 0;                       // D3D12_QUERY_HEAP_TYPE_OCCLUSION
+    qh[1] = u32(D12_FRAMES * MAX_QUERY_BEGINS);
+    var qiid = iidD12QueryHeap();
+    let DevCreateQueryHeap cqh = com(d[0].device, 39);
+    var heap = mem.null<u8>();
+    let h = cqh(d[0].device, mem.cast<u32>(mem.addr(qh)), mem.addr(qiid), mem.addr(heap));
+    if h < 0 { return GfxError.Failed("CreateQueryHeap (occlusion) failed ({hr(h)})"); }
+    let size = 8 * D12_FRAMES * MAX_QUERY_BEGINS;
+    let rb = match d12Resource(d, 3, d12BufferDesc(size), ST_COPY_DEST, mem.null<D12ClearValue>()) {
+        Ok(r) => r,
+        Err(e) => {
+            release(heap);
+            return e;
+        },
+    };
+    var p = mem.null<u8>();
+    let ResMap map = com(rb, 8);
+    if map(rb, 0, mem.null<u8>(), mem.addr(p)) < 0 {
+        release(rb);
+        release(heap);
+        return GfxError.Failed("ID3D12Resource::Map (occlusion queries) failed");
+    }
+    d[0].occHeap = heap;
+    d[0].occBuf = D12Mem { res: rb, map: p, va: 0, size: size, place: D12Place { heap: mem.null<D12Heap>(), offset: 0, size: 0 } };
+}
+
+// d12HarvestQueries reads the occlusion queries frame slot f began, once
+// the GPU has finished its submissions, into their results.
+fn d12HarvestQueries(*D12 d, int f) unsafe {
+    let qu = d12Occ(d, f);
+    if qu[0].n == 0 { return; }
+    queryHarvest(d[0].ds, qu, mem.cast<i64>(mem.offset(d[0].occBuf.map, f * MAX_QUERY_BEGINS * 8)));
+}
+
+// d12QueryPoll harvests the slots whose submissions have finished, asking
+// the fence without waiting, the older first.
+fn d12QueryPoll(*DevState s) unsafe {
+    let d = d12State(s);
+    if mem.isNull(d[0].occHeap) { return; }
+    let ComGetU64 done = com(d[0].fence, 8);
+    for k in 0..D12_FRAMES {
+        let f = (d[0].slot + k) % D12_FRAMES;
+        // a slot recording now has harvested what it submitted before
+        if d[0].open && f == d[0].slot { continue; }
+        if d12Occ(d, f)[0].n > 0 && done(d[0].fence) >= d[0].slotValue[f] { d12HarvestQueries(d, f); }
+    }
 }
 
 fn d12SetHeaps(*D12 d, *u8 list) unsafe {
@@ -952,6 +1014,13 @@ fn d12Split(*D12 d) unsafe {
 
 // d12Submit closes and executes the frame's lists, marking the slot.
 fn d12Submit(*D12 d) unsafe {
+    // the occlusion queries the frame began, resolved after the last pass
+    let qu = d12Occ(d, d[0].slot);
+    if qu[0].n > 0 {
+        let base = d[0].slot * MAX_QUERY_BEGINS;
+        let ListResolveQuery rq = com(d[0].list, 54);
+        rq(d[0].list, d[0].occHeap, 0, u32.wrap(base), u32.wrap(qu[0].n), d[0].occBuf.res, u64(base * 8));     // OCCLUSION
+    }
     let ComCallHr close = com(d[0].list, 9);
     close(d[0].list);
     ref d[0].pending.push(d[0].list);
@@ -2347,11 +2416,28 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
     let ring = d[0].ring.map;
     let regionBase = d[0].slot * d[0].ringRegion;
     var off = ringAt;
+    var u32 query = 0;        // the query counting
+    var u32 queryAt = 0;      // its index in the heap
     let words = e[0].words;
     let n = e[0].len;
     var i = 0;
     while i < n {
         let op = int(words[i] & 255);
+        if op == OP_BEGIN_QUERY {
+            let k = queryBegin(s, mem.offset(words, i), ref query, compute, d12Occ(d, d[0].slot));
+            queryAt = u32.wrap(d[0].slot * MAX_QUERY_BEGINS + k);
+            let ListQuery bq = com(list, 52);
+            bq(list, d[0].occHeap, 0, queryAt);         // OCCLUSION
+            i += 2;
+            continue;
+        }
+        if op == OP_END_QUERY {
+            queryEnd(ref query);
+            let ListQuery eq = com(list, 53);
+            eq(list, d[0].occHeap, 0, queryAt);
+            i += 1;
+            continue;
+        }
         if op == OP_DRAW || op == OP_DRAW_INDEXED || op == OP_DISPATCH || op == OP_DRAW_INDIRECT || op == OP_DISPATCH_INDIRECT {
             let isDispatch = op == OP_DISPATCH || op == OP_DISPATCH_INDIRECT;
             if isDispatch && !compute { panic("gfx: dispatch in a render pass (use beginCompute)"); }
@@ -2491,6 +2577,7 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
             panic("gfx: corrupt command stream (op {op})");
         }
     }
+    queryStreamEnd(query);
 }
 
 // d12StorageViews sets the root views of the storage buffers a pipeline
@@ -2643,6 +2730,9 @@ fn d12Destroy(*DevState s, *D12 d) unsafe {
     release(d[0].mipRoot);
     release(d[0].queryBuf.res);
     release(d[0].queryHeap);
+    release(d[0].occBuf.res);
+    release(d[0].occHeap);
+    for f in 0..D12_FRAMES { queryFree(d12Occ(d, f)); }
     for f in 0..D12_FRAMES {
         release(d[0].upload[f].res);
         release(d[0].allocators[f]);

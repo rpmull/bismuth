@@ -7,8 +7,8 @@
 // region updates, copies and readbacks, sync and async; explicit vertex
 // layouts; uniform bytes and slots, firstInstance, and vertex and index
 // buffers at byte offsets; indirect draws and dispatches; storage images
-// and shader atomics. Each check prints "ok <what>" or "FAIL <what>";
-// "skip: <why>" when no backend opens.
+// and shader atomics; occlusion queries. Each check prints "ok <what>" or
+// "FAIL <what>"; "skip: <why>" when no backend opens.
 import std.gfx;
 
 // slopeFs writes the derivatives of the fragment's window position: 1
@@ -1030,6 +1030,83 @@ fn storageChecks(gfx.Device dev) {
     for i in [counter, xs, color] { dev.destroyImage(i); }
 }
 
+fn queryChecks(gfx.Device dev) {
+    let rt = target(dev, 4, 4);
+    let z = target(dev, 4, 4, .Depth32F);
+    let occluder = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: .Depth32F, depthCompare: .Always, depthWrite: true });
+    let tester = colorPipeline(dev, { vertex: vsc(), fragment: fsc(), colorFormat: .Rgba8, depthFormat: .Depth32F, depthCompare: .Less, writeMask: 0 });
+    var vs = List<gfx.ColorVertex>();
+    ref quad(ref vs, -1.0, -1.0, 1.0, 1.0, 0.25, vec4(1.0, 1.0, 1.0, 1.0));   // 0: the occluder, everywhere
+    ref quad(ref vs, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 0.0, 0.0, 1.0));    // 6: the left half, behind it
+    ref quad(ref vs, -1.0, -1.0, 0.0, 1.0, 0.1, vec4(0.0, 1.0, 0.0, 1.0));    // 12: the left half, in front
+    ref quad(ref vs, 0.0, -1.0, 1.0, 1.0, 0.1, vec4(0.0, 0.0, 1.0, 1.0));     // 18: the right half, in front
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    let hidden = dev.occlusionQuery().expect("occlusion query");
+    let shown = dev.occlusionQuery().expect("occlusion query");
+    let twice = dev.occlusionQuery().expect("occlusion query");
+    let sorted = dev.occlusionQuery().expect("occlusion query");
+    check(dev.queryResult(shown) == null, "a query has no result before a frame that began it is done");
+    dev.beginPass({ color: rt, depth: z, clearDepth: 1.0 });
+    var enc = dev.encoder();
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref enc.setPipeline(occluder);
+    ref enc.draw(0, 6);
+    ref enc.setPipeline(tester);
+    ref enc.beginQuery(hidden);
+    ref enc.draw(6, 6);
+    ref enc.endQuery();
+    ref enc.beginQuery(shown);
+    ref enc.draw(12, 6);
+    ref enc.endQuery();
+    ref enc.beginQuery(twice);
+    ref enc.draw(12, 6);
+    ref enc.endQuery();
+    dev.endPass();
+    // a sorted pass: the right half (key 1) goes first, outside the queries
+    dev.beginPass({ color: rt, depth: z, action: .Load, sort: true });
+    var e2 = dev.encoder();
+    ref e2.setBindings(bind);
+    ref e2.setUniforms(0, gfx.Transform { mvp: mat4.identity() });
+    ref e2.setPipeline(tester);
+    ref e2.setSortKey(5);
+    ref e2.beginQuery(sorted);
+    ref e2.draw(12, 6);
+    ref e2.endQuery();
+    ref e2.setSortKey(3);
+    ref e2.beginQuery(twice);
+    ref e2.draw(12, 6);
+    ref e2.endQuery();
+    ref e2.setSortKey(1);
+    ref e2.draw(18, 6);
+    dev.endPass();
+    dev.commit();
+    dev.readImage(rt).expect("readImage");      // waits for the GPU
+    let hv = dev.queryResult(hidden) ?? -1;
+    let sv = dev.queryResult(shown) ?? -1;
+    let tv = dev.queryResult(twice) ?? -1;
+    let so = dev.queryResult(sorted) ?? -1;
+    check(hv == 0 && sv > 0 && sv <= 16, "an occluded draw counts no samples, a visible one its samples: {hv} {sv}");
+    check(tv == 2 * sv, "a query begun in two passes counts both: {tv}, {sv} each");
+    check(so == sv, "a query in a sorted pass counts the draws recorded in it: {so}");
+    // a frame that begins none keeps the results
+    dev.beginPass({ color: rt });
+    dev.endPass();
+    dev.commit();
+    dev.readImage(rt).expect("readImage");
+    let again = dev.queryResult(shown) ?? -1;
+    check(again == sv, "a frame that does not begin a query keeps its result: {again}");
+    dev.destroyQuery(hidden);
+    check(dev.queryResult(hidden) == null && dev.queryResult(gfx.Query {}) == null, "a destroyed query has no result");
+    for q in [shown, twice, sorted] { dev.destroyQuery(q); }
+    for p in [occluder, tester] { dev.destroyPipeline(p); }
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+    dev.destroyImage(rt);
+    dev.destroyImage(z);
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -1052,5 +1129,6 @@ fn main() {
     drawChecks(dev);
     indirectChecks(dev);
     storageChecks(dev);
+    queryChecks(dev);
     dev.close();
 }
