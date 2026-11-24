@@ -280,6 +280,7 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
             ref t.log("{rt.base(f)}: left out, {why}");
             continue;
         }
+        var List<WineStub> stubbed = [];
         for profile in ["--release", "--debug", "-Os"] {
             let prog = "{dir}/prog.exe";
             if !rt.build(c, ref t, [profile, "--target", "windows"], f, prog) {
@@ -288,9 +289,54 @@ fn testWindowsRunPrograms(ref rt.Ctx c, ref rt.T t) {
             }
             let got = runWine(ref t, wine, dir, ["prog.exe"]);
             if got == null { return; }
-            if got != want { ref t.errorf("{f} {profile}: output mismatch\n--- got\n{got}--- want\n{want}"); }
+            let checked = wineNotImplemented(got, want, ref stubbed);
+            if checked != want { ref t.errorf("{f} {profile}: output mismatch\n--- got\n{got}--- want\n{want}"); }
+        }
+        // each line Wine stubbed out is a skipped subtest, with the reason
+        for st in stubbed {
+            let maybe = rt.sub(ref c, t, "{rt.base(f)}/{st.label}");
+            if maybe == null { continue; }
+            var s = maybe;
+            ref s.skip("Wine does not implement {st.api} (E_NOTIMPL)");
+            rt.endSub(ref c, ref t, ref s);
         }
     }
+}
+
+// NOT_IMPLEMENTED is what a Windows test program prints after a line's
+// label in place of its result when a Windows API returned E_NOTIMPL
+// (HRESULT 0x80004001): "size: E_NOTIMPL from ResizePseudoConsole".
+const NOT_IMPLEMENTED = ": E_NOTIMPL from ";
+
+// WineStub is a line a program printed as E_NOTIMPL under Wine.
+struct WineStub {
+    str label;   // the line's label: "size"
+    str api;     // the Windows function: "ResizePseudoConsole"
+}
+
+// wineNotImplemented returns got with each line that reports E_NOTIMPL
+// (see NOT_IMPLEMENTED) replaced by want's line at the same place when
+// that has the same label, so the rest of the output is still compared,
+// and adds each to stubbed. Only Wine runs go through it: on Windows,
+// TestRun compares the program's whole output, so the same line fails
+// there.
+fn wineNotImplemented(view str got, view str want, ref List<WineStub> stubbed) : str {
+    let gl = got.split("\n");
+    let wl = want.split("\n");
+    if gl.len() != wl.len() { return got; }
+    var b = StrBuf.new();
+    for i, g in gl {
+        if i > 0 { ref b.write("\n"); }
+        let at = g.find(NOT_IMPLEMENTED);
+        if at != null && g != wl[i] && wl[i].startsWith(g.sub(0, at + 2)) {
+            let st = WineStub { label: g.sub(0, at), api: g.sub(at + NOT_IMPLEMENTED.len(), g.len()) };
+            if !stubbed.contains(st) { ref stubbed.push(st); }
+            ref b.write(wl[i]);
+        } else {
+            ref b.write(g);
+        }
+    }
+    ref b.take()
 }
 
 // wineLacks says why a Windows program can't run under Wine, or "": Wine
