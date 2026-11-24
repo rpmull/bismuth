@@ -654,19 +654,23 @@ const OP_BINDINGS = 2;
 const OP_UNIFORMS = 3;      // header | slot << 8, size in bytes, then the data in words
 const OP_SCISSOR = 4;
 const OP_VIEWPORT = 5;
-const OP_DRAW = 6;          // first, count, instances
-const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances
+const OP_DRAW = 6;          // first, count, instances, firstInstance
+const OP_DRAW_INDEXED = 7;  // count, firstIndex, baseVertex, instances, firstInstance
 const OP_DISPATCH = 8;      // x, y, z workgroups
 const OP_SORT_KEY = 9;      // the key for the following draws (sorted passes)
 const OP_BLEND_CONSTANT = 10; // r, g, b, a as f32 bits
+const OP_VERTEX_BUFFER = 11;  // header | slot << 8, buffer id, offset in bytes
+const OP_INDEX_BUFFER = 12;   // buffer id, offset in bytes
 
 // opWords is the length in words of the command at words[i].
 fn opWords(*u32 words, int i) : int unsafe {
     let op = int(words[i] & 255);
     if op == OP_UNIFORMS { return 2 + (int(words[i + 1]) + 3) / 4; }
     if op == OP_PIPELINE || op == OP_BINDINGS || op == OP_SORT_KEY { return 2; }
-    if op == OP_DRAW || op == OP_DISPATCH { return 4; }
-    5       // scissor, viewport, drawIndexed, blend constant
+    if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER { return 3; }
+    if op == OP_DISPATCH { return 4; }
+    if op == OP_DRAW_INDEXED { return 6; }
+    5       // scissor, viewport, draw, blend constant
 }
 
 // EncState is an encoder's command stream, kept by the device and reused
@@ -715,21 +719,66 @@ impl Encoder {
         e[0].len += 2;
     }
 
-    // setUniforms sets uniform block `slot` (a stage's k-th @uniform
-    // parameter) for the following draws, in every stage of the pipeline
-    // that has that slot. The value's bytes are copied now.
+    // setUniforms sets uniform block `slot` (a stage's @uniform parameter
+    // of that slot: @uniform(slot: n), else its place among the stage's
+    // blocks) for the following draws, in every stage of the pipeline that
+    // has that slot. The value's bytes are copied now.
     fn setUniforms<T>(ref self, int slot, view T data) unsafe {
-        let size = sizeof(T);
+        ref self.uniformBytes(slot, mem.cast<u8>(mem.addr(data)), sizeof(T));
+    }
+
+    // setUniformBytes is setUniforms with the block's bytes, of a size
+    // known at run time (bgfx's uniform buffers). A draw panics when they
+    // are so much shorter than the pipeline's block that the GPU would read
+    // past them.
+    fn setUniformBytes(ref self, int slot, Slice<u8> data) unsafe {
+        if data.len() > 65536 { panic("gfx: setUniformBytes of {data.len()} bytes; a uniform block has at most 65536"); }
+        ref self.uniformBytes(slot, data.data(), data.len());
+    }
+
+    priv fn uniformBytes(ref self, int slot, *u8 data, int size) unsafe {
+        if slot < 0 || slot > 15 { panic("gfx: uniform slot {slot}; slots are 0 to 15"); }
         let n = (size + 3) / 4;
         let e = self.p;
         if e[0].len + 2 + n > e[0].cap { self.grow(2 + n); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = u32.wrap(OP_UNIFORMS | (slot << 8));
         w[1] = u32.wrap(size);
-        w[n + 1] = 0;
-        mem.copy(mem.cast<u8>(mem.offset(w, 2)), mem.cast<u8>(mem.addr(data)), size);
+        if n > 0 { w[n + 1] = 0; }
+        mem.copy(mem.cast<u8>(mem.offset(w, 2)), data, size);
         e[0].len += 2 + n;
         e[0].uniformBytes += (size + 255) & -256;
+    }
+
+    // setVertexBuffer reads vertex buffer slot from b, offset bytes in, for
+    // the following draws, in place of the bindings' (bgfx's
+    // setVertexBuffer: one buffer of many meshes or a frame's transient
+    // vertices, without a Bindings per offset). setBindings puts the
+    // bindings' buffers back.
+    fn setVertexBuffer(ref self, int slot, Buffer b, int offset = 0) unsafe {
+        if slot < 0 || slot >= 8 { panic("gfx: setVertexBuffer slot {slot}; slots are 0 to 7"); }
+        if offset < 0 { panic("gfx: setVertexBuffer at offset {offset}"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = u32.wrap(OP_VERTEX_BUFFER | (slot << 8));
+        w[1] = b.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
+    }
+
+    // setIndexBuffer reads indices from b, offset bytes in, for the
+    // following drawIndexed calls, in place of the bindings' index buffer,
+    // until setBindings.
+    fn setIndexBuffer(ref self, Buffer b, int offset = 0) unsafe {
+        if offset < 0 { panic("gfx: setIndexBuffer at offset {offset}"); }
+        let e = self.p;
+        if e[0].len + 3 > e[0].cap { self.grow(3); }
+        let w = mem.offset(e[0].words, e[0].len);
+        w[0] = OP_INDEX_BUFFER;
+        w[1] = b.id;
+        w[2] = u32.wrap(offset);
+        e[0].len += 3;
     }
 
     // setScissor limits the following draws to r (clamped to the target).
@@ -758,31 +807,38 @@ impl Encoder {
         e[0].len += 5;
     }
 
-    // draw draws count vertices from first, instances times.
-    fn draw(ref self, int first, int count, int instances = 1) unsafe {
+    // draw draws count vertices from first, instances times, the
+    // instances numbered from firstInstance: per-instance vertex buffers
+    // are read from that instance on. @instanceIndex counts from
+    // firstInstance on Vulkan and Metal, and from 0 on Direct3D, whose
+    // SV_InstanceID leaves it out.
+    fn draw(ref self, int first, int count, int instances = 1, int firstInstance = 0) unsafe {
         let e = self.p;
-        if e[0].len + 4 > e[0].cap { self.grow(4); }
+        if e[0].len + 5 > e[0].cap { self.grow(5); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = OP_DRAW;
         w[1] = u32.wrap(first);
         w[2] = u32.wrap(count);
         w[3] = u32.wrap(instances);
-        e[0].len += 4;
+        w[4] = u32.wrap(firstInstance);
+        e[0].len += 5;
         e[0].draws += 1;
     }
 
-    // drawIndexed draws count indices from firstIndex of the bindings'
-    // index buffer, adding baseVertex to each, instances times.
-    fn drawIndexed(ref self, int count, int firstIndex = 0, int baseVertex = 0, int instances = 1) unsafe {
+    // drawIndexed draws count indices from firstIndex of the index buffer
+    // (the bindings', or setIndexBuffer's), adding baseVertex to each,
+    // instances times from firstInstance (as draw).
+    fn drawIndexed(ref self, int count, int firstIndex = 0, int baseVertex = 0, int instances = 1, int firstInstance = 0) unsafe {
         let e = self.p;
-        if e[0].len + 5 > e[0].cap { self.grow(5); }
+        if e[0].len + 6 > e[0].cap { self.grow(6); }
         let w = mem.offset(e[0].words, e[0].len);
         w[0] = OP_DRAW_INDEXED;
         w[1] = u32.wrap(count);
         w[2] = u32.wrap(firstIndex);
         w[3] = u32.wrap(baseVertex);
         w[4] = u32.wrap(instances);
-        e[0].len += 5;
+        w[5] = u32.wrap(firstInstance);
+        e[0].len += 6;
         e[0].draws += 1;
     }
 
@@ -1989,6 +2045,55 @@ fn storageBuffer(*DevState s, *BindingsObj bo, int index, bool write, str who) :
     if mem.isNull(b) { panic("gfx: bindings use a destroyed storage buffer"); }
     if write && b[0].dynamic { panic("gfx: {who} writes storage buffer {index}, which is dynamic (read-only to shaders)"); }
     b
+}
+
+// noBindings is the bindings a replay starts from: none, until
+// setBindings (or setVertexBuffer) gives some.
+fn noBindings() : BindingsObj unsafe {
+    var [8]Buffer vbs;
+    var [8]int vofs;
+    var [16]Image imgs;
+    var [16]Sampler smps;
+    var [16]Buffer sbs;
+    BindingsObj {
+        nvertex: 0, vertex: vbs, vertexOffsets: vofs, index: Buffer {}, indexOffset: 0, nimages: 0, images: imgs, nsamplers: 0, samplers: smps,
+        nstorage: 0, storage: sbs, be: mem.null<u8>(),
+    }
+}
+
+// overrideVertex applies the OP_VERTEX_BUFFER at w to bx, a replay's copy
+// of its bindings.
+fn overrideVertex(*DevState s, ref BindingsObj bx, *u32 w) unsafe {
+    let slot = int(w[0] >> 8);
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: setVertexBuffer of a destroyed buffer"); }
+    if b[0].usage != BufferUsage.Vertex { panic("gfx: setVertexBuffer of a {b[0].usage} buffer"); }
+    if slot > bx.nvertex { panic("gfx: setVertexBuffer slot {slot} with no buffer in slot {bx.nvertex}"); }
+    bx.vertex[slot] = Buffer { id: w[1] };
+    bx.vertexOffsets[slot] = int(w[2]);
+    if slot == bx.nvertex { bx.nvertex = slot + 1; }
+}
+
+// overrideIndex applies the OP_INDEX_BUFFER at w to bx.
+fn overrideIndex(*DevState s, ref BindingsObj bx, *u32 w) unsafe {
+    let b = s[0].buffers.get(w[1]);
+    if mem.isNull(b) { panic("gfx: setIndexBuffer of a destroyed buffer"); }
+    if b[0].usage != BufferUsage.Index { panic("gfx: setIndexBuffer of a {b[0].usage} buffer"); }
+    bx.index = Buffer { id: w[1] };
+    bx.indexOffset = int(w[2]);
+}
+
+// checkUniforms panics when a uniform block a pipeline reads was given so
+// few bytes (sizes, by slot; 0 when not set) that the GPU would read past
+// the room they take in the ring (their size rounded up to 256).
+fn checkUniforms(*PipelineObj po, *int sizes) unsafe {
+    for k in 0..po[0].nuniforms {
+        let u = po[0].uniforms[k];
+        let got = sizes[u.slot];
+        if got > 0 && ((got + 255) & -256) < u.size {
+            panic("gfx: uniform block {u.slot} was set with {got} bytes; {po[0].stageCode(u.stage).name} reads {u.size}");
+        }
+    }
 }
 
 // wordColor reads the color an OP_BLEND_CONSTANT at words[i] records.

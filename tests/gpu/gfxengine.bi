@@ -5,7 +5,8 @@
 // screen-space derivatives; comparison samplers; several color targets;
 // more pixel formats and sampler state; cube and array images; image
 // region updates, copies and readbacks, sync and async; explicit vertex
-// layouts. Each
+// layouts; uniform bytes and slots, firstInstance, and vertex and index
+// buffers at byte offsets. Each
 // check prints "ok <what>" or "FAIL <what>"; "skip: <why>" when no
 // backend opens.
 import std.gfx;
@@ -69,6 +70,37 @@ fn cubeFs(gfx.ColorVaryings i, TextureCube t, Sampler s) : vec4 {
 fn layerFs(gfx.ColorVaryings i, Texture2DArray t, Sampler s) : vec4 {
     let c = t.sampleLevel(s, i.color.xy, i32(i.color.z * 4.0), i.color.w * 4.0);
     vec4(c.xyz, f32(t.size().z) / 4.0)
+}
+
+struct Tint {
+    vec4 c;
+}
+
+struct Shift {
+    vec4 by;
+}
+
+// shiftVs moves color vertices by its slot 0 block (and drops their color
+// for black).
+@vertex
+fn shiftVs(gfx.ColorVertex v, @uniform(slot: 0) Shift sh) : gfx.ColorVaryings {
+    gfx.ColorVaryings { pos: vec4(v.pos, 1.0) + sh.by, color: vec4(0.0, 0.0, 0.0, 1.0) }
+}
+
+// tintFs writes its slot 1 block, whatever the varyings.
+@fragment
+fn tintFs(gfx.ColorVaryings i, @uniform(slot: 1) Tint t) : vec4 {
+    t.c + i.color * 0.0
+}
+
+struct InstColor {
+    vec4 tint;
+}
+
+// instVs colors each instance from a per-instance buffer.
+@vertex
+fn instVs(gfx.ColorVertex v, @instance InstColor ic) : gfx.ColorVaryings {
+    gfx.ColorVaryings { pos: vec4(v.pos, 1.0), color: ic.tint }
 }
 
 fn check(bool ok, str what) {
@@ -726,6 +758,94 @@ fn vertexChecks(gfx.Device dev) {
         "vertex layouts that give a float an integer, miss an attribute or overrun an element are refused");
 }
 
+fn f32Bytes(view List<f32> xs) : List<u8> {
+    var b = List<u8>();
+    for x in xs { le32(ref b, int(core.bitcast<u32>(x))); }
+    b
+}
+
+fn drawChecks(gfx.Device dev) {
+    // uniform bytes into the fragment stage's slot 1, the vertex stage's slot 0 a block of its own
+    var vs = List<gfx.ColorVertex>();
+    ref quad(ref vs, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 1.0, 1.0, 1.0));
+    let vb = dev.buffer({ usage: .Vertex, data: gfx.bytes(vs) }).expect("vertex buffer");
+    let bind = dev.bindings({ vertex: [vb] }).expect("bindings");
+    let pip = dev.pipeline({ vertex: core.shader(shiftVs), fragment: core.shader(tintFs), colorFormat: .Rgba8 }).expect("pipeline");
+    let rt = target(dev, 4, 4);
+    dev.beginPass({ color: rt, clear: gfx.rgb(0.0, 0.0, 0.0) });
+    var enc = dev.encoder();
+    ref enc.setPipeline(pip);
+    ref enc.setBindings(bind);
+    ref enc.setUniforms(0, Shift { by: vec4(1.0, 0.0, 0.0, 0.0) });
+    let List<f32> green = [0.0, 1.0, 0.0, 1.0];
+    ref enc.setUniformBytes(1, f32Bytes(green).asSlice());
+    ref enc.draw(0, 6);
+    dev.endPass();
+    dev.commit();
+    var px = dev.readImage(rt).expect("readImage");
+    check(pixel(px, 4, 3, 1) == [0, 255, 0, 255] && pixel(px, 4, 0, 1) == [0, 0, 0, 255],
+        "setUniformBytes into @uniform(slot: 1), with the vertex stage's slot 0 block apart");
+    dev.destroyPipeline(pip);
+    dev.destroyBindings(bind);
+    dev.destroyBuffer(vb);
+
+    // firstInstance: per-instance colors from instance 2 on (and 1 on, indexed)
+    var one = List<gfx.ColorVertex>();
+    ref quad(ref one, -1.0, -1.0, 1.0, 1.0, 0.5, vec4(1.0, 1.0, 1.0, 1.0));
+    let qb = dev.buffer({ usage: .Vertex, data: gfx.bytes(one) }).expect("vertex buffer");
+    let List<InstColor> tints = [InstColor { tint: vec4(1.0, 0.0, 0.0, 1.0) }, InstColor { tint: vec4(0.0, 1.0, 0.0, 1.0) }, InstColor { tint: vec4(0.0, 0.0, 1.0, 1.0) }];
+    let ib = dev.buffer({ usage: .Vertex, data: gfx.bytes(tints) }).expect("instance buffer");
+    let List<u32> idx = [0, 1, 2, 3, 4, 5];
+    let xb = dev.buffer({ usage: .Index, data: gfx.bytes(idx) }).expect("index buffer");
+    let ibind = dev.bindings({ vertex: [qb, ib], index: xb }).expect("bindings");
+    let ipip = colorPipeline(dev, { vertex: core.shader(instVs), fragment: fsc(), colorFormat: .Rgba8 });
+    for indexed in [false, true] {
+        dev.beginPass({ color: rt });
+        var e2 = dev.encoder();
+        ref e2.setPipeline(ipip);
+        ref e2.setBindings(ibind);
+        if indexed { ref e2.drawIndexed(6, 0, 0, 1, 1); } else { ref e2.draw(0, 6, 1, 2); }
+        dev.endPass();
+        dev.commit();
+        px = dev.readImage(rt).expect("readImage");
+        let want = indexed ? [0, 255, 0, 255] : [0, 0, 255, 255];
+        check(pixel(px, 4, 1, 1) == want, "{indexed ? "drawIndexed" : "draw"} from firstInstance {indexed ? 1 : 2}: {pixel(px, 4, 1, 1)}");
+    }
+
+    // setVertexBuffer and setIndexBuffer at byte offsets: two quads in one
+    // buffer, indices after six that are out of range; sorted or not
+    var two = List<gfx.ColorVertex>();
+    ref quad(ref two, -1.0, -1.0, 0.0, 1.0, 0.5, vec4(1.0, 0.0, 0.0, 1.0));
+    ref quad(ref two, 0.0, -1.0, 1.0, 1.0, 0.5, vec4(0.0, 0.0, 1.0, 1.0));
+    let tb = dev.buffer({ usage: .Vertex, data: gfx.bytes(two) }).expect("vertex buffer");
+    let List<u32> idx2 = [99, 99, 99, 99, 99, 99, 0, 1, 2, 3, 4, 5];
+    let jb = dev.buffer({ usage: .Index, data: gfx.bytes(idx2) }).expect("index buffer");
+    let pp = colorPipeline(dev, { vertex: core.shader(passVs), fragment: fsc(), colorFormat: .Rgba8 });
+    let stride = sizeof(gfx.ColorVertex);
+    for sorted in [false, true] {
+        dev.beginPass({ color: rt, clear: gfx.rgb(0.0, 0.0, 0.0), sort: sorted });
+        var e3 = dev.encoder();
+        ref e3.setPipeline(pp);
+        ref e3.setSortKey(1);
+        ref e3.setVertexBuffer(0, tb, 0);
+        ref e3.draw(0, 6);
+        ref e3.setSortKey(0);
+        ref e3.setVertexBuffer(0, tb, 6 * stride);
+        ref e3.setIndexBuffer(jb, 24);
+        ref e3.drawIndexed(6);
+        dev.endPass();
+        dev.commit();
+        px = dev.readImage(rt).expect("readImage");
+        check(pixel(px, 4, 0, 1) == [255, 0, 0, 255] && pixel(px, 4, 3, 1) == [0, 0, 255, 255],
+            "setVertexBuffer and setIndexBuffer at byte offsets{sorted ? ", in a sorted pass" : ""}: {pixel(px, 4, 0, 1)} {pixel(px, 4, 3, 1)}");
+    }
+    dev.destroyPipeline(pp);
+    dev.destroyPipeline(ipip);
+    dev.destroyBindings(ibind);
+    for b in [qb, ib, xb, tb, jb] { dev.destroyBuffer(b); }
+    dev.destroyImage(rt);
+}
+
 fn main() {
     let dev = match gfx.headless() {
         Ok(d) => d,
@@ -745,5 +865,6 @@ fn main() {
     layerChecks(dev);
     regionChecks(dev);
     vertexChecks(dev);
+    drawChecks(dev);
     dev.close();
 }

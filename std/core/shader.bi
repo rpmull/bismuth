@@ -98,7 +98,8 @@ enum ShaderBindingKind { Uniform, Texture, Sampler, Storage, StorageReadOnly }
 // sampler table index `metal`; the D3D register `hlsl` of its class (b for
 // uniforms, t for textures and read-only storage, s for samplers, u for
 // read-write storage). `slot` numbers the stage's bindings of one kind in
-// parameter order; `size` is a uniform block's size, a storage buffer's
+// parameter order (a uniform block's is its @uniform(slot: n), when
+// given); `size` is a uniform block's size, a storage buffer's
 // element stride, or a texture's ShaderTextureKind (textureKind()).
 struct ShaderBinding {
     ShaderBindingKind kind;

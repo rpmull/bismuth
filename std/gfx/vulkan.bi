@@ -2885,7 +2885,7 @@ fn vkMakeSets(*DevState s, *Vk v, *PipelineObj po, *VkLayout p, *BindingsObj bo,
 fn vkSets(*DevState s, *Vk v, *PipelineObj po, *BindingsObj bo) : *VkSetCache unsafe {
     let p = mem.cast<VkPipeObj>(po[0].be)[0].lay;
     let gen = v[0].ringGen;
-    if !(p[0].setNeedsBindings[0] || p[0].setNeedsBindings[1]) || mem.isNull(bo) {
+    if !(p[0].setNeedsBindings[0] || p[0].setNeedsBindings[1]) || mem.isNull(bo) || mem.isNull(bo[0].be) {
         let c = mem.addr(p[0].own);
         if c[0].gen != gen || c[0].layout != p[0].id {
             vkDoomSets(v, c[0]);
@@ -3209,7 +3209,10 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
     var ibDirty = true;       // bind the index buffer with the pipeline's type at the next drawIndexed
     var c = mem.null<VkSetCache>();
     var [16]u32 unif;         // ring offsets by uniform slot
+    var [16]int usz;          // and the bytes set
     var [16]u32 dyn;
+    var bx = noBindings();    // the bindings with setVertexBuffer/setIndexBuffer's buffers in place
+    var overridden = false;   // bo is bx
     // what is bound: draws that change neither keep it
     var u64 boundLayout = 0;
     var [2]u64 boundSets;
@@ -3234,6 +3237,7 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 dynDirty = true;
             }
             if dynDirty {
+                checkUniforms(po, mem.cast<int>(mem.addr(usz)));
                 let l = p[0].lay;
                 var same = l[0].layout == boundLayout && c[0].sets[0] == boundSets[0] && c[0].sets[1] == boundSets[1];
                 for k in 0..l[0].ndyn {
@@ -3253,8 +3257,8 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                 dynDirty = false;
             }
             if op == OP_DRAW {
-                v[0].cmdDraw(cb, words[i + 2], words[i + 3], words[i + 1], 0);
-                i += 4;
+                v[0].cmdDraw(cb, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
+                i += 5;
             } else if op == OP_DISPATCH {
                 if dispatched {
                     vkMemoryBarrier(v, cb, ACCESS_SHADER_WRITE, ACCESS_SHADER_READ | ACCESS_SHADER_WRITE, STAGE_COMPUTE, STAGE_COMPUTE);
@@ -3268,14 +3272,17 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
                     vkBindIndex(s, v, cb, po, bo);
                     ibDirty = false;
                 }
-                v[0].cmdDrawIndexed(cb, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), 0);
-                i += 5;
+                v[0].cmdDrawIndexed(cb, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
+                i += 6;
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
             let size = int(words[i + 1]);
             mem.copy(mem.offset(ring, regionBase + off), mem.cast<u8>(mem.offset(words, i + 2)), size);
-            if slot < 16 { unif[slot] = u32.wrap(regionBase + off); }
+            if slot < 16 {
+                unif[slot] = u32.wrap(regionBase + off);
+                usz[slot] = size;
+            }
             off += (size + VK_UNIFORM_ALIGN - 1) & -VK_UNIFORM_ALIGN;
             dynDirty = true;
             i += 2 + (size + 3) / 4;
@@ -3299,15 +3306,26 @@ fn vkReplay(*DevState s, *Vk v, *u8 cb, *PassRec rec, *EncState e, int ringAt, b
             i += 2;
         } else if op == OP_BINDINGS {
             let id = words[i + 1];
-            if id != bindId {
+            if id != bindId || overridden {
                 bo = s[0].bindings.get(id);
                 if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
                 bindId = id;
+                overridden = false;
                 if !compute { vkBindBuffers(s, v, cb, bo); }
                 setsDirty = true;
                 ibDirty = true;
             }
             i += 2;
+        } else if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER {
+            if !overridden {
+                bx = mem.isNull(bo) ? noBindings() : bo[0];
+                overridden = true;
+            }
+            if op == OP_VERTEX_BUFFER { overrideVertex(s, ref bx, mem.offset(words, i)); } else { overrideIndex(s, ref bx, mem.offset(words, i)); }
+            bo = mem.addr(bx);
+            if op == OP_VERTEX_BUFFER && !compute { vkBindBuffers(s, v, cb, bo); }
+            ibDirty = true;
+            i += 3;
         } else if op == OP_SCISSOR {
             if !compute {
                 let r = clampRect(wordRect(words, i), w, h);

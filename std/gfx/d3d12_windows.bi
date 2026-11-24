@@ -2132,6 +2132,8 @@ fn d12ReadStates(*DevState s, *D12 d, *PassRec rec) unsafe {
                     for j in 0..bo[0].nvertex { d12ReadState(s, d, bo[0].vertex[j]); }
                     if bo[0].index.id != 0 { d12ReadState(s, d, bo[0].index); }
                 }
+            } else if int(words[i] & 255) == OP_VERTEX_BUFFER || int(words[i] & 255) == OP_INDEX_BUFFER {
+                d12ReadState(s, d, Buffer { id: words[i + 1] });
             }
             i += opWords(words, i);
         }
@@ -2224,6 +2226,9 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
     var tablesDirty = true;
     var ibDirty = true;
     var [16]u64 unif;
+    var [16]int usz;          // the bytes set, by slot
+    var bx = noBindings();    // the bindings with setVertexBuffer/setIndexBuffer's buffers in place
+    var overridden = false;   // bo is bx
     let ring = d[0].ring.map;
     let regionBase = d[0].slot * d[0].ringRegion;
     var off = ringAt;
@@ -2237,6 +2242,7 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
             if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
+                checkUniforms(po, mem.cast<int>(mem.addr(usz)));
                 for k in 0..po[0].nuniforms { setCbv(list, u32.wrap(p[0].cbParam[k]), unif[po[0].uniforms[k].slot]); }
                 unifDirty = false;
             }
@@ -2246,8 +2252,9 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                 tablesDirty = false;
             }
             if op == OP_DRAW {
-                draw(list, words[i + 2], words[i + 3], words[i + 1], 0);
-                i += 4;
+                // SV_InstanceID starts at 0 whatever firstInstance is
+                draw(list, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
+                i += 5;
             } else if op == OP_DISPATCH {
                 if dispatched { d12UavBarrier(d); }
                 dispatch(list, words[i + 1], words[i + 2], words[i + 3]);
@@ -2265,14 +2272,17 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
                     sib(list, mem.addr(ibv));
                     ibDirty = false;
                 }
-                drawIdx(list, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), 0);
-                i += 5;
+                drawIdx(list, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
+                i += 6;
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
             let size = int(words[i + 1]);
             mem.copy(mem.offset(ring, regionBase + off), mem.cast<u8>(mem.offset(words, i + 2)), size);
-            if slot < 16 { unif[slot] = d[0].ring.va + u64(regionBase + off); }
+            if slot < 16 {
+                unif[slot] = d[0].ring.va + u64(regionBase + off);
+                usz[slot] = size;
+            }
             off += (size + 255) & -256;
             unifDirty = true;
             i += 2 + (size + 3) / 4;
@@ -2305,15 +2315,26 @@ fn d12Replay(*DevState s, *D12 d, *u8 list, *PassRec rec, *EncState e, int ringA
             i += 2;
         } else if op == OP_BINDINGS {
             let id = words[i + 1];
-            if id != bindId {
+            if id != bindId || overridden {
                 bo = s[0].bindings.get(id);
                 if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
                 bindId = id;
+                overridden = false;
                 if !mem.isNull(p) && !compute { d12BindVertexBuffers(s, list, p, bo); }
                 tablesDirty = true;
                 ibDirty = true;
             }
             i += 2;
+        } else if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER {
+            if !overridden {
+                bx = mem.isNull(bo) ? noBindings() : bo[0];
+                overridden = true;
+            }
+            if op == OP_VERTEX_BUFFER { overrideVertex(s, ref bx, mem.offset(words, i)); } else { overrideIndex(s, ref bx, mem.offset(words, i)); }
+            bo = mem.addr(bx);
+            if op == OP_VERTEX_BUFFER && !mem.isNull(p) && !compute { d12BindVertexBuffers(s, list, p, bo); }
+            ibDirty = true;
+            i += 3;
         } else if op == OP_SCISSOR {
             if !compute {
                 let r = clampRect(wordRect(words, i), w, h);

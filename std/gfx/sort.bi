@@ -2,8 +2,8 @@
 // pass's encoders are rewritten into new command streams in which the
 // draws go in order of (sort key, pipeline, bindings), and recorded order
 // within equal keys. Each draw carries the state it was recorded with
-// (pipeline, bindings, uniform blocks, scissor, viewport and blend
-// constant); the new
+// (pipeline, bindings and the vertex and index buffers set in their
+// place, uniform blocks, scissor, viewport and blend constant); the new
 // streams restate only what changes from one draw to the next, so a
 // frame recorded with the pipeline changing on every draw is translated
 // with as few pipeline and bindings changes as its keys allow.
@@ -23,7 +23,12 @@ struct SortDraw {
     *u32 viewport;   // the OP_VIEWPORT command in force, or null
     *u32 blendConst; // the OP_BLEND_CONSTANT command in force, or null (0, 0, 0, 0)
     int  unif;       // its uniform blocks: state unif of Sorter.unif, or -1
+    int  vb;         // its setVertexBuffer/setIndexBuffer commands: state vb of Sorter.vbs, or -1
 }
+
+// VB_SLOTS is the buffer commands a draw's vb state holds: one per
+// vertex buffer slot, and the index buffer's last.
+const VB_SLOTS = 9;
 
 // Sorter is a device's scratch for sorted passes, reused every frame.
 struct Sorter {
@@ -37,6 +42,8 @@ struct Sorter {
     int  drawCap;
     **u32 unif;           // uniform states: nslots OP_UNIFORMS commands (or null) each
     int  unifCap;         // in pointers
+    **u32 vbs;            // buffer states: VB_SLOTS OP_VERTEX_BUFFER/OP_INDEX_BUFFER commands (or null) each
+    int  vbCap;
     *u32 counts;          // radixSort's 65536 buckets
 }
 
@@ -44,7 +51,7 @@ fn newSorter() : Sorter unsafe {
     Sorter {
         streams: mem.null<*EncState>(), nstreams: 0, used: 0,
         draws: mem.null<SortDraw>(), keys: mem.null<u64>(), order: mem.null<u32>(), tmp: mem.null<u32>(), drawCap: 0,
-        unif: mem.null<*u32>(), unifCap: 0, counts: mem.null<u32>(),
+        unif: mem.null<*u32>(), unifCap: 0, vbs: mem.null<*u32>(), vbCap: 0, counts: mem.null<u32>(),
     }
 }
 
@@ -65,6 +72,9 @@ impl Sorter {
             mem.free(self.tmp);
         }
         if !mem.isNull(self.unif) { mem.free(self.unif); }
+        if !mem.isNull(self.vbs) { mem.free(self.vbs); }
+        self.vbs = mem.null<*u32>();
+        self.vbCap = 0;
         if !mem.isNull(self.counts) { mem.free(self.counts); }
         self.counts = mem.null<u32>();
         self.streams = mem.null<*EncState>();
@@ -107,6 +117,20 @@ impl Sorter {
         self.order = mem.realloc(self.order, c);
         self.tmp = mem.realloc(self.tmp, c);
         self.drawCap = c;
+    }
+
+    // newVbState adds a buffer state, a copy of cur, and returns its index.
+    fn newVbState(ref self, int n, **u32 cur) : int unsafe {
+        if (n + 1) * VB_SLOTS > self.vbCap {
+            var c = self.vbCap * 2;
+            if c < 256 { c = 256; }
+            while c < (n + 1) * VB_SLOTS { c *= 2; }
+            self.vbs = mem.realloc(self.vbs, c);
+            self.vbCap = c;
+        }
+        let at = mem.offset(self.vbs, n * VB_SLOTS);
+        for k in 0..VB_SLOTS { at[k] = cur[k]; }
+        n
     }
 
     // newState adds a uniform state, a copy of cur, and returns its index.
@@ -191,6 +215,8 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
     // already, and the key bits that differ between draws
     var [16]*u32 cur;
     var nstates = 0;
+    var [9]*u32 vcur;
+    var nvb = 0;
     var n = 0;
     var inOrder = true;
     var u64 prev = 0;
@@ -207,8 +233,11 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var vp = mem.null<u32>();
         var bc = mem.null<u32>();
         for j in 0..nslots { cur[j] = mem.null<u32>(); }
+        for j in 0..VB_SLOTS { vcur[j] = mem.null<u32>(); }
         var state = -1;
         var dirty = nslots > 0;
+        var vbState = -1;
+        var vbDirty = false;
         var i = 0;
         while i < e[0].len {
             let w = mem.offset(words, i);
@@ -219,7 +248,12 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                     nstates += 1;
                     dirty = false;
                 }
-                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, blendConst: bc, unif: state };
+                if vbDirty {
+                    vbState = ref so[0].newVbState(nvb, mem.cast<*u32>(mem.addr(vcur)));
+                    nvb += 1;
+                    vbDirty = false;
+                }
+                so[0].draws[n] = SortDraw { draw: w, pipe: pipe, bind: bind, scissor: sc, viewport: vp, blendConst: bc, unif: state, vb: vbState };
                 let k = (u64(key) << 32) | (u64(pipe & 65535) << 16) | u64(bind & 65535);
                 so[0].keys[n] = k;
                 so[0].order[n] = u32.wrap(n);
@@ -238,6 +272,17 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 pipe = w[1];
             } else if op == OP_BINDINGS {
                 bind = w[1];
+                // the bindings' buffers again
+                for j in 0..VB_SLOTS { vcur[j] = mem.null<u32>(); }
+                vbState = -1;
+                vbDirty = false;
+            } else if op == OP_VERTEX_BUFFER {
+                let slot = int(w[0] >> 8);
+                if slot < 8 { vcur[slot] = w; }
+                vbDirty = true;
+            } else if op == OP_INDEX_BUFFER {
+                vcur[8] = w;
+                vbDirty = true;
             } else if op == OP_SCISSOR {
                 sc = w;
             } else if op == OP_VIEWPORT {
@@ -275,6 +320,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
         var vp = mem.null<u32>();
         var bc = mem.null<u32>();
         for j in 0..nslots { cur[j] = mem.null<u32>(); }
+        for k in 0..VB_SLOTS { vcur[k] = mem.null<u32>(); }
         var j = at;
         while j < end {
             let d = mem.offset(so[0].draws, int(so[0].order[j]));
@@ -282,9 +328,26 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 put2(out, OP_PIPELINE, d[0].pipe);
                 pipe = d[0].pipe;
             }
-            if d[0].bind != bind && d[0].bind != 0 {
+            // the buffers set in place of the bindings': restating the
+            // bindings drops any the draw did not have
+            let vst = d[0].vb >= 0 ? mem.offset(so[0].vbs, d[0].vb * VB_SLOTS) : mem.null<*u32>();
+            var drop = false;
+            for k in 0..VB_SLOTS {
+                let want = mem.isNull(vst) ? mem.null<u32>() : vst[k];
+                if mem.isNull(want) && !mem.isNull(vcur[k]) { drop = true; }
+            }
+            if d[0].bind != 0 && (d[0].bind != bind || drop) {
                 put2(out, OP_BINDINGS, d[0].bind);
                 bind = d[0].bind;
+                for k in 0..VB_SLOTS { vcur[k] = mem.null<u32>(); }
+            }
+            if !mem.isNull(vst) {
+                for k in 0..VB_SLOTS {
+                    if !mem.isNull(vst[k]) && vst[k] != vcur[k] {
+                        putWords(out, vst[k], 3);
+                        vcur[k] = vst[k];
+                    }
+                }
             }
             if d[0].unif >= 0 {
                 let st = mem.offset(so[0].unif, d[0].unif * nslots);
@@ -321,7 +384,7 @@ fn sortPass(*DevState s, *PassRec rec) unsafe {
                 }
                 bc = d[0].blendConst;
             }
-            putWords(out, d[0].draw, int(d[0].draw[0] & 255) == OP_DRAW ? 4 : 5);
+            putWords(out, d[0].draw, opWords(d[0].draw, 0));
             out[0].draws += 1;
             j += 1;
         }

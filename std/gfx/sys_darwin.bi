@@ -173,7 +173,7 @@ fn sysOpen(*DevState s, window.Native n) : void ! GfxError unsafe {
         setFragmentSampler: objc.sel("setFragmentSamplerState:atIndex:"),
         setViewport: objc.sel("setViewport:"),
         setScissor: objc.sel("setScissorRect:"),
-        draw: objc.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:"),
+        draw: objc.sel("drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:"),
         drawIndexed: objc.sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:"),
         setComputePipeline: objc.sel("setComputePipelineState:"),
         setComputeBuffer: objc.sel("setBuffer:offset:atIndex:"),
@@ -1026,7 +1026,7 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     let setBuf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64)>();
     let setViewport = objc.send<extern c fn(*u8, *u8, MTLViewport)>();
     let setScissor = objc.send<extern c fn(*u8, *u8, MTLScissorRect)>();
-    let draw = objc.send<extern c fn(*u8, *u8, u64, u64, u64, u64)>();
+    let draw = objc.send<extern c fn(*u8, *u8, u64, u64, u64, u64, u64)>();
     let drawIdx = objc.send<extern c fn(*u8, *u8, u64, u64, u64, *u8, u64, u64, i64, u64)>();
     let dispatch = objc.send<extern c fn(*u8, *u8, MTLSize, MTLSize)>();
     let setBlendColor = objc.send<extern c fn(*u8, *u8, f32, f32, f32, f32)>();
@@ -1047,6 +1047,9 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
     var unifDirty = true;
     var texDirty = true;
     var [16]u64 unif;
+    var [16]int usz;          // the bytes set, by slot
+    var bx = noBindings();    // the bindings with setVertexBuffer/setIndexBuffer's buffers in place
+    var overridden = false;   // bo is bx
     let ring = m[0].ring;
     let regionBase = m[0].slot * m[0].ringRegion;
     var at = ringAt;
@@ -1060,6 +1063,7 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
             if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
+                checkUniforms(po, mem.cast<int>(mem.addr(usz)));
                 for k in 0..po[0].nuniforms {
                     let u = po[0].uniforms[k];
                     let sel = compute ? sl.setComputeBuffer : u.stage == 0 ? sl.setVertexBuffer : sl.setFragmentBuffer;
@@ -1072,8 +1076,8 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
                 texDirty = false;
             }
             if op == OP_DRAW {
-                draw(enc, sl.draw, p[0].primitive, u64(words[i + 1]), u64(words[i + 2]), u64(words[i + 3]));
-                i += 4;
+                draw(enc, sl.draw, p[0].primitive, u64(words[i + 1]), u64(words[i + 2]), u64(words[i + 3]), u64(words[i + 4]));
+                i += 5;
             } else if op == OP_DISPATCH {
                 dispatch(enc, sl.dispatch, MTLSize { w: u64(words[i + 1]), h: u64(words[i + 2]), d: u64(words[i + 3]) }, p[0].group);
                 i += 4;
@@ -1085,14 +1089,17 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
                 let isz = p[0].indexType == 0 ? 2 : 4;
                 let off = u64(bo[0].indexOffset + int(words[i + 2]) * isz);
                 drawIdx(enc, sl.drawIndexed, p[0].primitive, u64(words[i + 1]), p[0].indexType, x[0].copies[x[0].active].buf, off,
-                    u64(words[i + 4]), i64(int(i32.wrap(int(words[i + 3])))), 0);
-                i += 5;
+                    u64(words[i + 4]), i64(int(i32.wrap(int(words[i + 3])))), u64(words[i + 5]));
+                i += 6;
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
             let size = int(words[i + 1]);
             mem.copy(mem.offset(ring.map, regionBase + at), mem.cast<u8>(mem.offset(words, i + 2)), size);
-            if slot < 16 { unif[slot] = u64(regionBase + at); }
+            if slot < 16 {
+                unif[slot] = u64(regionBase + at);
+                usz[slot] = size;
+            }
             at += (size + 255) & -256;
             unifDirty = true;
             i += 2 + (size + 3) / 4;
@@ -1124,21 +1131,24 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
             i += 2;
         } else if op == OP_BINDINGS {
             let id = words[i + 1];
-            if id != bindId {
+            if id != bindId || overridden {
                 bo = s[0].bindings.get(id);
                 if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
                 bindId = id;
-                if !compute {
-                    for k in 0..bo[0].nvertex {
-                        let b = s[0].buffers.get(bo[0].vertex[k].id);
-                        if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
-                        let x = mem.cast<MtlBuf>(b[0].be);
-                        setBuf(enc, sl.setVertexBuffer, x[0].copies[x[0].active].buf, u64(bo[0].vertexOffsets[k]), u64(16 + k));
-                    }
-                }
+                overridden = false;
+                if !compute { mtlBindVertexBuffers(s, enc, sl, bo); }
                 texDirty = true;
             }
             i += 2;
+        } else if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER {
+            if !overridden {
+                bx = mem.isNull(bo) ? noBindings() : bo[0];
+                overridden = true;
+            }
+            if op == OP_VERTEX_BUFFER { overrideVertex(s, ref bx, mem.offset(words, i)); } else { overrideIndex(s, ref bx, mem.offset(words, i)); }
+            bo = mem.addr(bx);
+            if op == OP_VERTEX_BUFFER && !compute { mtlBindVertexBuffers(s, enc, sl, bo); }
+            i += 3;
         } else if op == OP_SCISSOR {
             if !compute {
                 let r = clampRect(wordRect(words, i), w, h);
@@ -1167,6 +1177,16 @@ fn mtlReplay(*DevState s, *Mtl m, *u8 enc, *PassRec rec, *EncState e, int ringAt
 
 // mtlBindTextures binds the images, samplers and storage buffers each
 // stage reads (or a compute stage writes), at their Metal indices.
+fn mtlBindVertexBuffers(*DevState s, *u8 enc, MtlSel sl, *BindingsObj bo) unsafe {
+    let setBuf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64)>();
+    for k in 0..bo[0].nvertex {
+        let b = s[0].buffers.get(bo[0].vertex[k].id);
+        if mem.isNull(b) { panic("gfx: bindings use a destroyed vertex buffer"); }
+        let x = mem.cast<MtlBuf>(b[0].be);
+        setBuf(enc, sl.setVertexBuffer, x[0].copies[x[0].active].buf, u64(bo[0].vertexOffsets[k]), u64(16 + k));
+    }
+}
+
 fn mtlBindTextures(*DevState s, *u8 enc, MtlSel sl, *PipelineObj po, *BindingsObj bo) unsafe {
     let setAt = objc.send<extern c fn(*u8, *u8, *u8, u64)>();
     let setBuf = objc.send<extern c fn(*u8, *u8, *u8, u64, u64)>();

@@ -1154,6 +1154,9 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
     var ibDirty = true;
     var [16]u32 unif;       // in 16-byte constants
     var [16]u32 unifSize;
+    var [16]int usz;        // the bytes set
+    var bx = noBindings();  // the bindings with setVertexBuffer/setIndexBuffer's buffers in place
+    var overridden = false; // bo is bx
     var [4]f32 blendConst;  // OMSetBlendState's factor: (0, 0, 0, 0) at the pass's start
     var cb = d[0].cb;
     let words = e[0].words;
@@ -1166,6 +1169,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             if op != OP_DISPATCH && compute { panic("gfx: draw in a compute pass"); }
             if mem.isNull(po) { panic("gfx: {compute ? "dispatch" : "draw"} with no pipeline set"); }
             if unifDirty {
+                checkUniforms(po, mem.cast<int>(mem.addr(usz)));
                 for k in 0..po[0].nuniforms {
                     let u = po[0].uniforms[k];
                     var first = unif[u.slot];
@@ -1181,8 +1185,9 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                 texDirty = false;
             }
             if op == OP_DRAW {
-                draw(ctx, words[i + 2], words[i + 3], words[i + 1], 0);
-                i += 4;
+                // SV_InstanceID starts at 0 whatever firstInstance is
+                draw(ctx, words[i + 2], words[i + 3], words[i + 1], words[i + 4]);
+                i += 5;
             } else if op == OP_DISPATCH {
                 dispatch(ctx, words[i + 1], words[i + 2], words[i + 3]);
                 i += 4;
@@ -1195,8 +1200,8 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
                     sib(ctx, mem.cast<D3D11Buf>(ib[0].be)[0].buf, p[0].indexFormat, u32.wrap(bo[0].indexOffset));
                     ibDirty = false;
                 }
-                drawIdx(ctx, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), 0);
-                i += 5;
+                drawIdx(ctx, words[i + 1], words[i + 4], words[i + 2], i32.wrap(int(words[i + 3])), words[i + 5]);
+                i += 6;
             }
         } else if op == OP_UNIFORMS {
             let slot = int(words[i] >> 8);
@@ -1205,6 +1210,7 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             if slot < 16 {
                 unif[slot] = u32.wrap(used / 16);
                 unifSize[slot] = u32.wrap(padded / 16);
+                usz[slot] = size;
             }
             used += padded;
             unifDirty = true;
@@ -1249,15 +1255,26 @@ fn d3dReplay(*DevState s, *D3D11 d, *PassRec rec, *EncState e, ref int used) uns
             i += 2;
         } else if op == OP_BINDINGS {
             let id = words[i + 1];
-            if id != bindId {
+            if id != bindId || overridden {
                 bo = s[0].bindings.get(id);
                 if mem.isNull(bo) { panic("gfx: setBindings with destroyed bindings"); }
                 bindId = id;
+                overridden = false;
                 if !mem.isNull(p) && !compute { d3dBindVertexBuffers(s, d, p, bo); }
                 texDirty = true;
                 ibDirty = true;
             }
             i += 2;
+        } else if op == OP_VERTEX_BUFFER || op == OP_INDEX_BUFFER {
+            if !overridden {
+                bx = mem.isNull(bo) ? noBindings() : bo[0];
+                overridden = true;
+            }
+            if op == OP_VERTEX_BUFFER { overrideVertex(s, ref bx, mem.offset(words, i)); } else { overrideIndex(s, ref bx, mem.offset(words, i)); }
+            bo = mem.addr(bx);
+            if op == OP_VERTEX_BUFFER && !mem.isNull(p) && !compute { d3dBindVertexBuffers(s, d, p, bo); }
+            ibDirty = true;
+            i += 3;
         } else if op == OP_SCISSOR {
             if !compute {
                 let r = clampRect(wordRect(words, i), w, h);

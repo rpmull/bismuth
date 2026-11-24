@@ -217,6 +217,26 @@ fn displayName(view checker.Checker c, int fi) : str {
 
 // ---------------------------------------------------------------- types
 
+// uniformSlot is the slot a @uniform attribute a gives its block:
+// @uniform(slot: n), 0 to 15, or else auto (its place among the stage's
+// uniform blocks).
+fn uniformSlot(ref checker.Checker c, ref B b, int a, int auto) : int {
+    var slot = auto;
+    var j = 0;
+    while j < c.tr.count(a) {
+        let o = c.tr.kid(a, j);
+        j += 1;
+        let v = c.tr.a[o];
+        if c.tr.kind[o] == ast.N_FIELDINIT && c.tr.s[o] == "slot" && v >= 0 && c.tr.kind[v] == ast.N_INT {
+            slot = c.tr.a[v];
+            if slot < 0 || slot > 15 { errf(ref c, ref b, o, "@uniform(slot: {slot}): slots are 0 to 15"); }
+            continue;
+        }
+        errf(ref c, ref b, o, "@uniform takes slot: n, a uniform block's slot (setUniforms(n, ...))");
+    }
+    slot
+}
+
 // coreStruct returns the name of t's declaration when t is a struct of
 // the prelude, "" otherwise ("?" for a prelude struct with no name).
 fn coreStruct(view checker.Checker c, int t) : str {
@@ -399,6 +419,9 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
     let main = ref c.sh.newFunc(c.tr.s[fd]);
     b.m.main = main;
     var varyings = false;
+    var nUniforms = 0;
+    var uniformSlots = List<int>();     // the slots taken so far, and by which parameter
+    var uniformPrms = List<int>();
     var i = 0;
     while i < c.tr.count(fd) {
         let prm = c.tr.kid(fd, i);
@@ -436,6 +459,16 @@ fn entryFunc(ref checker.Checker c, ref B b, int fi) {
             }
         } else if attrNamed(c, prm, "uniform") >= 0 {
             kind = sir.P_UNIFORM;
+            // its slot: @uniform(slot: n), else its place among the stage's uniform blocks
+            slot = uniformSlot(ref c, ref b, attrNamed(c, prm, "uniform"), nUniforms);
+            nUniforms += 1;
+            for k in 0..uniformSlots.len() {
+                if uniformSlots[k] == slot {
+                    errf(ref c, ref b, prm, "@uniform {pname}: slot {slot} is {c.tr.s[uniformPrms[k]]}'s too; give each uniform block its own slot (@uniform(slot: n))");
+                }
+            }
+            ref uniformSlots.push(slot);
+            ref uniformPrms.push(prm);
             if c.ty.kind[t] != types.T_STRUCT || ccall.sliceElem(c, t) >= 0 {
                 errf(ref c, ref b, prm, "@uniform {pname}: a uniform block is a struct, not {c.typeStr(t)}");
             } else if isCore(c, t, MATH) {

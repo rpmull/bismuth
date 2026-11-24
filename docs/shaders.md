@@ -45,7 +45,7 @@ declaration and no reflection step:
 |---|---|
 | a struct (vertex stage) | a vertex buffer. Slots in parameter order, one attribute per field, locations numbered across the buffers in order. `@instance` makes it per-instance |
 | a struct (fragment stage) | the varyings: the vertex stage's result type. Its `@position` field reads the fragment's window position (`SV_Position`, `[[position]]`, `FragCoord`) |
-| `@uniform T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning) |
+| `@uniform T`, `@uniform(slot: n) T` | a uniform block holding a struct of your own (`view` is allowed: it only avoids the copy warning). Its slot, which `enc.setUniforms(slot, ...)` fills in every stage of the pipeline that has it, is its place among the stage's blocks, or `n` (0 to 15), so that a fragment stage's block can have a slot of its own beside the vertex stage's; two blocks of a stage can't share one |
 | `Texture2D` | a texture binding |
 | `DepthTexture2D` | a texture binding of a depth image, read through a comparison sampler (shadow maps) |
 | `TextureCube` | a texture binding of a cube image (`gfx.ImageKind.Cube`), sampled by direction |
