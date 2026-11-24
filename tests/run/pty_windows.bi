@@ -9,8 +9,16 @@ fn main() : void ! pty.PtyError {
     ref opts.setEnv("PTY_TEST", "from-env");
     let p = pty.start(["cmd.exe", "/d", "/c", "echo hello-pty %PTY_TEST%"], opts)?;
     print("pid set: {p.pid() > 0}");
-    p.resize(120, 40)?;
-    print("size: {p.size().cols}x{p.size().rows}");
+    // Wine's ResizePseudoConsole is a stub that returns E_NOTIMPL: the
+    // line says so, and TestWindowsRunPrograms reports it as a skip under
+    // Wine. On Windows it doesn't match pty_windows.out, so TestRun fails.
+    match p.resize(120, 40) {
+        Ok(_) => print("size: {p.size().cols}x{p.size().rows}"),
+        Err(e) => {
+            if e != pty.PtyError.Io("ResizePseudoConsole: HRESULT 80004001") { return e; }
+            print("size: E_NOTIMPL from ResizePseudoConsole");
+        },
+    }
     let out = p.readAll()?;
     print("output has the line: {out.contains("hello-pty from-env")}");
     print("cmd: {p.wait()?}");
