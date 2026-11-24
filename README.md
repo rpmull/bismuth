@@ -31,6 +31,7 @@ fn main() {
 - **Standard library reference:** [docs/stdlib.md](docs/stdlib.md)
 - **Compiler internals:** [docs/compiler.md](docs/compiler.md)
 - **Tooling (formatter, language server, editors):** [docs/tooling.md](docs/tooling.md)
+- **bimake, the build tool (a CMake for bic, BiMakeLists.txt):** [docs/bimake.md](docs/bimake.md)
 - **C interop (bindings, linking, the design):** [docs/c-interop.md](docs/c-interop.md)
 
 ## Install
@@ -49,7 +50,7 @@ irm https://git.philab.io/ryan/bismuth/raw/main/scripts/install.ps1 | iex
 
 Both download the latest [release](https://git.philab.io/ryan/bismuth/releases)
 for your machine, check it against the release's `SHA256SUMS` and run
-`bic install`, which puts `bic` and `bils` (the language server) in
+`bic install`, which puts `bic`, `bils` (the language server) and `bimake` (the build tool) in
 `~/.local/bin` (`%LOCALAPPDATA%\Programs\Bismuth\bin` on Windows), adds
 that to your PATH once, and registers `.bi` files with the OS. No root or
 administrator rights are needed. It also puts a
@@ -71,7 +72,8 @@ From a package you unpacked yourself, or from a checkout, run the same
 ./bic install                                     # from an unpacked package
 tools/ci/bootstrap.sh out/bic                     # from a checkout: build bic (below)
 (cd compiler && ../out/bic build --no-lint -o ../out/bils bils.bi)
-out/bic install                                   # installs bils too when it sits beside bic
+(cd compiler && ../out/bic build --no-lint -o ../out/bimake bimake.bi)
+out/bic install                                   # installs bils and bimake too when they sit beside bic
 ```
 
 `--system`, `--prefix`, `--no-modify-path` and the rest are in
@@ -160,7 +162,7 @@ each, with their expected output.
 
 | Path | What |
 |---|---|
-| `compiler/` | bic, written in Bismuth ([compiler/README.md](compiler/README.md)): the driver (`driver.bi`), lexer, parser, type checker, IR lowering, C headers (`cimport.bi`, `bindgen.bi`), editor analysis (`eanalysis.bi`), the formatter behind `bic fmt` (`srcfmt.bi`), TypeScript declarations for `bic ts` (`tsgen.bi`), and bils (`bils.bi`) |
+| `compiler/` | bic, written in Bismuth ([compiler/README.md](compiler/README.md)): the driver (`driver.bi`), lexer, parser, type checker, IR lowering, C headers (`cimport.bi`, `bindgen.bi`), editor analysis (`eanalysis.bi`), the formatter behind `bic fmt` (`srcfmt.bi`), TypeScript declarations for `bic ts` (`tsgen.bi`), bils (`bils.bi`), and bimake (`bimake.bi`, `mbimake/`) |
 | `compiler/mir` | Bismuth IR: SSA over machine scalars, printer, parser, verifier, interpreter, analyses |
 | `compiler/mopt` | the optimizer |
 | `compiler/mbe`, `compiler/mx86`, `compiler/marm64` | instruction selection, register allocation, the x86-64 and AArch64 encoders; SysV, Win64 and AAPCS64 C calls |
@@ -187,7 +189,7 @@ and checks that stages 2 and 3 are the same bytes:
 ```bash
 tools/ci/bootstrap.sh ./bic [VERSION]                # bic from a released one, built by itself
 compiler/build.sh BIC ./bic [VERSION] [flags...]     # one build with a bic you already have
-tools/ci/package.sh VERSION [OUT]                    # bic and bils for every platform, packaged (BIC=path uses that bic)
+tools/ci/package.sh VERSION [OUT]                    # bic, bils and bimake for every platform, packaged (BIC=path uses that bic)
 ```
 
 ```bash

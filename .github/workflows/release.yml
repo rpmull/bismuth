@@ -192,7 +192,7 @@ jobs:
           {
             echo "bic $VERSION, the Bismuth compiler, for Linux, Windows and macOS. bic is written in Bismuth and builds itself."
             echo
-            echo "bic builds native executables: ELF on Linux (x86-64 and arm64), PE (.exe) on Windows (x86-64), Mach-O on macOS (arm64 on Apple Silicon, x86-64 on Intel), and builds for the others with --target and --arch. Each package has bic and bils, the language server; samples/ has programs to start with (bic run samples/hello.bi)."
+            echo "bic builds native executables: ELF on Linux (x86-64 and arm64), PE (.exe) on Windows (x86-64), Mach-O on macOS (arm64 on Apple Silicon, x86-64 on Intel), and builds for the others with --target and --arch. Each package has bic, bils (the language server) and bimake (the build tool for a BiMakeLists.txt project, docs/bimake.md); samples/ has programs to start with (bic run samples/hello.bi)."
             echo
             echo "Install (or update) on Linux and macOS:"
             echo
