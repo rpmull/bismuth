@@ -1017,8 +1017,11 @@ impl Checker {
     // loadMain loads the program's main file and, through its imports,
     // the modules it uses.
     fn loadMain(ref self, str path, str src) : int {
-        let slash = util.lastByte(path, 47);
-        self.userDir = absDir(if slash >= 0 { path.sub(0, slash) } else { "." });
+        // on Windows a backslash separates too: "C:\dir\main.bi" imports from C:\dir (#613)
+        let slash = lastSep(path);
+        // a drive's root keeps its separator: "C:\main.bi" is in "C:\", not "C:"
+        let root = slash == 2 && path.byteAt(1) == 58;
+        self.userDir = absDir(if root { path.sub(0, 3) } else if slash >= 0 { path.sub(0, slash) } else { "." });
         for pn in preludeModules() {
             let m = ref self.loadStd(pn);
             if m < 0 { continue; }
@@ -3591,6 +3594,16 @@ impl Checker {
         }
         false
     }
+}
+
+// lastSep is the index of a path's last separator: / and, on Windows, \ too; -1 for none.
+fn lastSep(view str p) : int {
+    var i = p.len() - 1;
+    while i >= 0 {
+        if fpath.isSep(p.byteAt(i)) { return i; }
+        i -= 1;
+    }
+    -1
 }
 
 // absDir is Go's filepath.Abs of a directory: joined to the working
