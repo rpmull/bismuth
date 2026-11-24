@@ -124,6 +124,16 @@ impl IntMap {
         -1
     }
 
+    // find is get with def for a missing key, for maps that store -1
+    fn find(view self, int k, int def) : int {
+        var i = hashInt(k) & self.mask;
+        while self.keys[i] >= 0 {
+            if self.keys[i] == k { return self.vals[i]; }
+            i = (i + 1) & self.mask;
+        }
+        def
+    }
+
     fn put(ref self, int k, int v) {
         if (self.count + 1) * 2 > self.mask { ref self.grow(); }
         var i = hashInt(k) & self.mask;
@@ -158,6 +168,50 @@ impl IntMap {
         self.keys = mem.take(nk);
         self.vals = mem.take(nv);
         self.mask = nm;
+    }
+}
+
+// SparseInts is a column of ints by id (an AST node) that few ids set:
+// get gives def for an id set never stored, and those ids cost nothing
+// (the checker's per-node columns are most of what bic holds; #513).
+struct SparseInts {
+    IntMap m;
+    int def;
+}
+
+impl SparseInts {
+    fn new(int def) : SparseInts { SparseInts { m: IntMap.new(), def: def } }
+
+    fn get(view self, int k) : int { self.m.find(k, self.def) }
+
+    fn set(ref self, int k, int v) {
+        if v == self.def && self.m.find(k, v) == v { return; }
+        ref self.m.put(k, v);
+    }
+}
+
+// SparseStrs is SparseInts for strings, "" where none was stored.
+struct SparseStrs {
+    IntMap idx;
+    List<str> vals;
+}
+
+impl SparseStrs {
+    fn new() : SparseStrs { SparseStrs { idx: IntMap.new(), vals: List<str>() } }
+
+    fn get(view self, int k) : str {
+        let i = self.idx.get(k);
+        if i < 0 { "" } else { self.vals[i] }
+    }
+
+    fn set(ref self, int k, str v) {
+        let i = self.idx.get(k);
+        if i >= 0 {
+            self.vals[i] = v;
+        } else if v != "" {
+            ref self.idx.put(k, self.vals.len());
+            ref self.vals.push(v);
+        }
     }
 }
 

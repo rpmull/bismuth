@@ -163,6 +163,9 @@ struct Lower {
 
     Lfn fs;
     List<Lfn> saved;
+    // the signatures setSig gave the function sigFn, to their indices
+    Map<ir.Sig, int> sigIdx = Map<ir.Sig, int>();
+    int sigFn = -1;
 
     List<int> pendingVariadic;
 
@@ -501,7 +504,24 @@ impl Lower {
     fn setAux(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAuxInt[v] = x; }
     fn setAux2(ref self, int v, int x) { self.m.funcs[self.fs.fi].vAux2[v] = x; }
     fn setSym(ref self, int v, str s) { self.m.funcs[self.fs.fi].vSym[v] = s; }
-    fn setSig(ref self, int v, view ir.Sig s) { self.m.funcs[self.fs.fi].vSig[v] = ref self.m.funcs[self.fs.fi].addSig(s); }
+    // setSig gives call v signature s, one the function already has when it
+    // can: lowering makes a signature per call, and most calls in a
+    // function share a few (#513)
+    fn setSig(ref self, int v, view ir.Sig s) {
+        let fi = self.fs.fi;
+        if fi != self.sigFn {
+            ref self.sigIdx.clear();
+            self.sigFn = fi;
+        }
+        let have = self.sigIdx.get(s);
+        if have != null {
+            self.m.funcs[fi].vSig[v] = have;
+            return;
+        }
+        let i = ref self.m.funcs[fi].addSig(s);
+        ref self.sigIdx.set(s, i);
+        self.m.funcs[fi].vSig[v] = i;
+    }
     fn vtype(view self, int v) : int { self.m.funcs[self.fs.fi].vType[v] }
     fn vop(view self, int v) : int { self.m.funcs[self.fs.fi].vOp[v] }
     fn paramValue(view self, int i) : int { self.m.funcs[self.fs.fi].paramValues[i] }
@@ -1016,11 +1036,14 @@ impl Lower {
                 self.queueHead += 1;
                 if self.fnIR.get(fi) != -1 { continue; }
                 ref self.c.drain();
+                let n0 = self.m.funcs.len();
                 lstmt.genFunc(ref self, fi);
+                ref self.compactFrom(n0);
             }
             while self.gqHead < self.gqKind.len() {
                 let g = self.gqHead;
                 self.gqHead += 1;
+                let n0 = self.m.funcs.len();
                 if self.gqSerde[g] && self.gqKind[g] != "" {
                     // a copy: genVariant can queue more, moving gqKind's strings
                     let kind = self.gqKind[g];
@@ -1033,7 +1056,18 @@ impl Lower {
                     lcall.genGlue(ref self, self.gqKind[g], self.gqT[g], self.gqFn[g]);
                     self.curPos = savePos;
                 }
+                ref self.compactFrom(n0);
             }
+        }
+    }
+
+    // compactFrom compacts the functions lowering just finished: those from
+    // n0 on in the module
+    fn compactFrom(ref self, int n0) {
+        var i = n0;
+        while i < self.m.funcs.len() {
+            ref self.m.funcs[i].compact();
+            i += 1;
         }
     }
 

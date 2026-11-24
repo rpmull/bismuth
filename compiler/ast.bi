@@ -2,6 +2,8 @@
 // Each node has a kind, four integer slots (a..d), a string, a source
 // position (file * 2^32 + offset) and an optional list of children.
 
+import util;
+
 const N_INT = 1;
 const N_STR = 2;
 const N_INTERP = 3;
@@ -155,16 +157,17 @@ struct Ast {
     List<int> a;
     List<int> b;
     List<int> c;
-    List<int> d;
-    List<int> e;
+    // d, e, s2 and list2 (lstart2, lcount2) are set on few nodes
+    util.SparseInts d;
+    util.SparseInts e;
     List<int> f;
     List<str> s;
-    List<str> s2;
+    util.SparseStrs s2;
     List<int> pos;
     List<int> lstart;
     List<int> lcount;
-    List<int> lstart2;
-    List<int> lcount2;
+    util.SparseInts lstart2;
+    util.SparseInts lcount2;
     List<int> kids;
     List<str> fileNames;
     List<str> fileSrcs;
@@ -173,9 +176,9 @@ struct Ast {
 
 fn newAst() : Ast {
     Ast {
-        kind: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: List<int>(), e: List<int>(), f: List<int>(),
-        s: List<str>(), s2: List<str>(), pos: List<int>(), lstart: List<int>(), lcount: List<int>(),
-        lstart2: List<int>(), lcount2: List<int>(), kids: List<int>(),
+        kind: List<int>(), a: List<int>(), b: List<int>(), c: List<int>(), d: util.SparseInts.new(-1), e: util.SparseInts.new(-1), f: List<int>(),
+        s: List<str>(), s2: util.SparseStrs.new(), pos: List<int>(), lstart: List<int>(), lcount: List<int>(),
+        lstart2: util.SparseInts.new(0), lcount2: util.SparseInts.new(0), kids: List<int>(),
         fileNames: List<str>(), fileSrcs: List<str>(), lineStarts: List<List<int>>(),
     }
 }
@@ -187,27 +190,22 @@ impl Ast {
         ref self.a.push(-1);
         ref self.b.push(-1);
         ref self.c.push(-1);
-        ref self.d.push(-1);
-        ref self.e.push(-1);
         ref self.f.push(0);
         ref self.s.push("");
-        ref self.s2.push("");
         ref self.pos.push(pos);
         ref self.lstart.push(0);
         ref self.lcount.push(0);
-        ref self.lstart2.push(0);
-        ref self.lcount2.push(0);
         id
     }
 
     fn setList2(ref self, int n, view List<int> items) {
-        self.lstart2[n] = self.kids.len();
-        self.lcount2[n] = items.len();
+        ref self.lstart2.set(n, self.kids.len());
+        ref self.lcount2.set(n, items.len());
         for x in items { ref self.kids.push(x); }
     }
 
-    fn kid2(view self, int n, int i) : int { self.kids[self.lstart2[n] + i] }
-    fn count2(view self, int n) : int { self.lcount2[n] }
+    fn kid2(view self, int n, int i) : int { self.kids[self.lstart2.get(n) + i] }
+    fn count2(view self, int n) : int { self.lcount2.get(n) }
 
     fn setList(ref self, int n, view List<int> items) {
         self.lstart[n] = self.kids.len();

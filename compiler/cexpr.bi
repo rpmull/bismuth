@@ -350,7 +350,7 @@ fn checkIntLit(ref checker.Checker c, int v, int want) : int {
     // a negated literal is checked as the negative value: -128 fits in i8,
     // and -9223372036854775808 in int (its digits wrap to the minimum)
     let neg = c.negLit == v;
-    let text = if neg { "-{c.tr.s2[v]}" } else { c.tr.s2[v] };
+    let text = if neg { "-{c.tr.s2.get(v)}" } else { c.tr.s2.get(v) };
     let fv = if neg && val > 0 { -val } else { val };
     let fu = if neg { val < 0 && val != -9223372036854775807 - 1 } else { val < 0 };
     if suffix != "" {
@@ -628,7 +628,7 @@ fn threadEscapeCheck(ref checker.Checker c, int e, int at) {
     if x < 0 { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
-        let ctx = c.nRef3[x];
+        let ctx = c.nRef3.get(x);
         if ctx < 0 { return; }
         for s in c.cxCaptures[ctx] {
             let n = c.syName[s];
@@ -679,7 +679,7 @@ fn escapeCheckIn(ref checker.Checker c, int e, int at, int mode) {
     if mode == ESC_RETURN && cstmt.sliceEscapes(ref c, x, at) { return; }
     let k = c.tr.kind[x];
     if k == ast.N_LAMBDA {
-        let ctx = c.nRef3[x];
+        let ctx = c.nRef3.get(x);
         if ctx < 0 { return; }
         for s in c.cxCaptures[ctx] {
             if c.syCtx[s] == c.cur {
@@ -1001,7 +1001,7 @@ fn storeCheck(ref checker.Checker c, int e, int root, int at, int into) {
         return;
     }
     if k != ast.N_LAMBDA { return; }
-    let ctx = c.nRef3[x];
+    let ctx = c.nRef3.get(x);
     if ctx < 0 || !holdsType(ref c, into, c.nT[x], 0) { return; }
     let dr = scopeDepth(c, root);
     if dr < 0 { return; }
@@ -1359,7 +1359,7 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
         let idx = scanInt(name);
         if idx >= 0 && idx < c.ty.ll[t] {
             c.nKind[m] = checker.MK_TUPLEFIELD;
-            c.nRef2[m] = idx;
+            ref c.nRef2.set(m, idx);
             return c.ty.listAt(t, idx);
         }
     } else if tk == types.T_CNAMED {
@@ -1374,7 +1374,7 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
     } else if tk == types.T_ARRAY {
         if name == "len" {
             c.nKind[m] = checker.MK_BUILTIN;
-            c.nStr[m] = "len";
+            ref c.nStr.set(m, "len");
             return types.K_I64;
         }
     } else if tk == types.T_PTR {
@@ -1389,7 +1389,7 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
             if f >= 0 {
                 c.nKind[m] = checker.MK_FIELD;
                 c.nRef[m] = f;
-                c.nStr[m] = "ptr";
+                ref c.nStr.set(m, "ptr");
                 return c.ty.fType[f];
             }
         }
@@ -1399,7 +1399,7 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
                 if c.ty.fName[f] == name {
                     c.nKind[m] = checker.MK_CFIELD;
                     c.nRef[m] = f;
-                    c.nStr[m] = "ptr";
+                    ref c.nStr.set(m, "ptr");
                     return c.ty.fType[f];
                 }
             }
@@ -1422,13 +1422,13 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
         c.nInst[m] = fi;
         if tk == types.T_STRUCT {
             let x = c.tr.a[m];
-            if c.fiSelf[fi] != t && c.nInst2[m] < 0 && c.nT[x] == t {
+            if c.fiSelf[fi] != t && c.nInst2.get(m) < 0 && c.nT[x] == t {
                 ref c.setConv(x, c.fiSelf[fi]); // inherited: the receiver as its base
             }
             let sl = ccall.virtualSlot(ref c, t, fd);
             if sl >= 0 {
-                c.nRef3[m] = sl;
-                c.nRef2[m] = t;
+                ref c.nRef3.set(m, sl);
+                ref c.nRef2.set(m, t);
             }
         }
         return c.fiRet[fi];
@@ -1438,7 +1438,7 @@ fn valueMember(ref checker.Checker c, int m, int t) : int {
     if d >= 0 {
         let dr = c.fiRet[d];
         if c.ty.kind[dr] == types.T_PTR && c.fiPTypes[d].len() == 0 {
-            c.nInst2[m] = d;
+            ref c.nInst2.set(m, d);
             return valueMember(ref c, m, c.ty.elem[dr]);
         }
     }
@@ -1511,7 +1511,7 @@ fn staticMember(ref checker.Checker c, int m, int t, int want) : int {
     let bt = builtinStaticProp(ref c, t, name);
     if c.outOk {
         c.nKind[m] = checker.MK_STATIC;
-        c.nStr[m] = name;
+        ref c.nStr.set(m, name);
         return bt;
     }
     // static zero-arg function used as constant-like property is not allowed
@@ -1555,7 +1555,7 @@ fn builtinTypeConst(ref checker.Checker c, int m) : int {
         return -1;
     }
     let t = c.ty.elem[xt];
-    let b = c.nStr[m];
+    let b = c.nStr.get(m);
     if b == "min" || b == "max" {
         if c.ty.kind[t] == types.T_RANGED {
             let ri = c.ty.info[t];
@@ -1624,7 +1624,7 @@ fn checkIndex(ref checker.Checker c, int ix) : int {
             ref c.errf(ix, "pointer index takes one integer");
         }
         for i in idx { checkIntArg(ref c, i); }
-        c.nStr[ix] = "ptr";
+        ref c.nStr.set(ix, "ptr");
         return c.ty.elem[xt];
     }
     if xk == types.T_ARRAY {
@@ -1632,7 +1632,7 @@ fn checkIndex(ref checker.Checker c, int ix) : int {
             ref c.errf(ix, "array index takes one integer");
         }
         for i in idx { checkIntArg(ref c, i); }
-        c.nStr[ix] = "array";
+        ref c.nStr.set(ix, "array");
         return c.ty.elem[xt];
     }
     if c.ty.isNullable(xt) {
@@ -1685,7 +1685,7 @@ fn checkRangeIndex(ref checker.Checker c, int ix, int r) : int {
     if c.tr.c[r] == 1 {
         let one = ref c.tr.node(ast.N_INT, c.tr.pos[hi]);
         c.tr.a[one] = 1;
-        c.tr.s2[one] = "1";
+        ref c.tr.s2.set(one, "1");
         let sum = ref c.tr.node(ast.N_BINARY, c.tr.pos[hi]);
         c.tr.a[sum] = lexer.P_PLUS;
         c.tr.b[sum] = hi;
@@ -1703,7 +1703,7 @@ fn checkRangeIndex(ref checker.Checker c, int ix, int r) : int {
     c.tr.b[ix] = -1;
     c.tr.f[ix] = 0;
     ref c.tr.setList(ix, args);
-    c.tr.lcount2[ix] = 0;
+    ref c.tr.lcount2.set(ix, 0);
     ref c.grow();
     ccall.checkCall(ref c, ix, -1)
 }
@@ -2346,7 +2346,7 @@ fn checkSpawn(ref checker.Checker c, int v) : int {
         }
         i += 1;
     }
-    if c.nKind[call] == checker.CK_METHOD && c.nMode[call] != ast.M_VALUE {
+    if c.nKind[call] == checker.CK_METHOD && c.nMode.get(call) != ast.M_VALUE {
         ref c.errf(v, "a spawned method call needs a `self` (copy) receiver");
     }
     if c.nKind[call] == checker.CK_CLOSURE {
@@ -2364,14 +2364,14 @@ fn checkSpawn(ref checker.Checker c, int v) : int {
 
 // checkLambda checks a lambda; want is the expected function type (-1 for none).
 fn checkLambda(ref checker.Checker c, int l, int want) : int {
-    if c.nRef3[l] >= 0 { return c.nT[l]; }
+    if c.nRef3.get(l) >= 0 { return c.nT[l]; }
     let ctx = ref c.newCtx(checker.CX_LAMBDA, c.cur, -1);
     c.cxLambda[ctx] = l;
     c.cxUnsafe[ctx] = c.cur >= 0 && c.cxUnsafe[c.cur];
     if want >= 0 && !c.ty.hasTypeParams(c.ty.elem[want]) {
         c.cxRet[ctx] = c.ty.elem[want];
     }
-    c.nRef3[l] = ctx;
+    ref c.nRef3.set(l, ctx);
     let saveScope = c.scope;
     let saveCur = c.cur;
     let parent = c.curScope();
@@ -2688,8 +2688,8 @@ fn checkArrayLit(ref checker.Checker c, int a, int want) : int {
             }
             j += 3;
         }
-        c.nInst2[a] = ccall.findMethodQuiet(ref c, w, "push");
-        if c.nInst[a] < 0 || c.nInst2[a] < 0 {
+        ref c.nInst2.set(a, ccall.findMethodQuiet(ref c, w, "push"));
+        if c.nInst[a] < 0 || c.nInst2.get(a) < 0 {
             ref c.errf(a, "List literal needs List.new() and push");
         }
         return w;

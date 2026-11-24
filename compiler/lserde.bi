@@ -341,7 +341,7 @@ fn newOf(ref lower.Lower L, int st) : int {
     var i = 0;
     while i < cs.fd.len() {
         let fd = cs.fd[i];
-        if L.c.tr.count(fd) == 0 && L.c.tr.e[fd] < 0 { fi = ref L.c.instFn(fd, cs.env[i], st, fd); }
+        if L.c.tr.count(fd) == 0 && L.c.tr.e.get(fd) < 0 { fi = ref L.c.instFn(fd, cs.env[i], st, fd); }
         i += 1;
     }
     ref L.c.drain();

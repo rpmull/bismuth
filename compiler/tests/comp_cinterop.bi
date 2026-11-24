@@ -218,6 +218,57 @@ fn main() \{ print(\"\{RED.r\} \{BAD.r\}\"); \}
 
 fn haveCC() : bool { h.lookPath(cimport.defaultCC()) != "" }
 
+// bindgen translates macros that are integer expressions of other macros,
+// <stdint.h>'s UINT64_C and function-like macros the preprocessor expands,
+// typed by C's rules (#534).
+fn TestBindgenMacroExpressions(ref t.T tt) {
+    if !haveCC() {
+        ref tt.skip("no C compiler");
+        return;
+    }
+    let dir = h.tempDir(tt);
+    h.writeFile("{dir}/m.h", "#include <stdint.h>
+#define A 1
+#define B 2
+#define C1 (A | B)
+#define C2 (0 | A | B)
+#define BIG UINT64_C(0x8000000000000000)
+#define D(x) ((x)<<4)
+#define E (D(3))
+#define LATER (C1 << LATER2)
+#define LATER2 2
+#define TOP ((uint32_t)1 << 31)
+#define NEGU (-1u)
+#define ALL (~(uint64_t)0 >> 4)
+#define PICK (A > B ? 7 : 9)
+#define NARROW ((uint16_t)-1)
+#define DIVZ (1 / 0)
+");
+    var o = bindgen.newBindgenOptions();
+    o.target = "linux";
+    o.header = "{dir}/m.h";
+    o.command = "bic bindgen m.h";
+    var notes = List<str>();
+    var err = "";
+    let src = bindgen.bindgen(o, ref notes, ref err);
+    h.cleanup(dir);
+    if err != "" {
+        ref tt.errorf(err);
+        return;
+    }
+    let List<str> want = [
+        "const A = 1;", "const B = 2;", "const C1 = 3;", "const C2 = 3;", "const u64 BIG = 9223372036854775808;", "const E = 48;",
+        "const LATER = 12;", "const u32 TOP = 2147483648;", "const u32 NEGU = 4294967295;", "const u64 ALL = 1152921504606846975;",
+        "const PICK = 9;", "const NARROW = 65535;",
+    ];
+    for w in want {
+        if !src.contains("\n{w}\n") { ref tt.errorf("missing {w} in:\n{src}"); }
+    }
+    if src.contains("DIVZ") { ref tt.errorf("DIVZ (a division by zero) was translated:\n{src}"); }
+    let msg = notes.join("\n");
+    if !msg.contains("macro DIVZ") || notes.len() != 1 { ref tt.errorf("notes:\n{msg}"); }
+}
+
 // bic bindgen on tests/testdata/bindgen/widgets.h matches the golden files
 // for each target, and the bindings compile.
 fn TestBindgenGolden(ref t.T tt) {

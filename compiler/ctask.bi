@@ -58,8 +58,8 @@ fn directWrites(ref checker.Checker c, int body, str fname, int fi) : Writes {
         // runtime's workers), not as code the task calls
         if isFnAddr(c, n) { continue; }
         let vs = checker.valueSlots(c.tr.kind[n]);
-        if vs & 16 == 0 { ref stack.push(c.tr.e[n]); }
-        if vs & 8 == 0 { ref stack.push(c.tr.d[n]); }
+        if vs & 16 == 0 { ref stack.push(c.tr.e.get(n)); }
+        if vs & 8 == 0 { ref stack.push(c.tr.d.get(n)); }
         if vs & 4 == 0 { ref stack.push(c.tr.c[n]); }
         if vs & 2 == 0 { ref stack.push(c.tr.b[n]); }
         if vs & 1 == 0 { ref stack.push(c.tr.a[n]); }
@@ -153,12 +153,12 @@ fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref u
                 }
                 j -= 1;
             }
-            if !done && c.nRecv[n] >= 0 { place(ref c, ref w, c.nRecv[n], n, fname); }
+            if !done && c.nRecv.get(n) >= 0 { place(ref c, ref w, c.nRecv.get(n), n, fname); }
         }
         if c.nKind[n] == checker.CK_CLOSURE {
             // a parameter's function runs what the callers pass: lambdas
             // they wrote are scanned with them (#338)
-            let pi = paramIndex(c, fi, c.nRef3[n]);
+            let pi = paramIndex(c, fi, c.nRef3.get(n));
             if pi >= 0 {
                 ref w.paramCalls.push(pi);
                 ref w.paramCallPos.push(n);
@@ -204,7 +204,7 @@ fn scanNode(ref checker.Checker c, int n, str fname, int fi, ref Writes w, ref u
     }
     // every function the node refers to may run
     addCallee(ref w, ref seenFi, c.nInst[n]);
-    addCallee(ref w, ref seenFi, c.nInst2[n]);
+    addCallee(ref w, ref seenFi, c.nInst2.get(n));
 }
 
 // derefElem is T for a smart-pointer deref method returning *T (-1 else).
@@ -225,7 +225,7 @@ fn sharedPlaceType(view checker.Checker c, int e0) : int {
         if k == ast.N_PAREN || k == ast.N_REF || k == ast.N_INDEX {
             e = c.tr.a[e];
         } else if k == ast.N_FIELD {
-            let t = derefElem(c, c.nInst2[e]);
+            let t = derefElem(c, c.nInst2.get(e));
             if t >= 0 { return t; }
             e = c.tr.a[e];
         } else {
@@ -428,7 +428,7 @@ fn checkTaskSharing(ref checker.Checker c) {
         for a in c.l1(call) {
             if a >= 0 { rcTargets(ref c, c.finalType(a), ref targets, ref tt, ref seen); }
         }
-        if c.nRecv[call] >= 0 { rcTargets(ref c, c.finalType(c.nRecv[call]), ref targets, ref tt, ref seen); }
+        if c.nRecv.get(call) >= 0 { rcTargets(ref c, c.finalType(c.nRecv.get(call)), ref targets, ref tt, ref seen); }
         let fnGiven = targets.get(FN_VALUE_KEY) >= 0;
         let names = targetNames(targets);
         if names.len() == 0 { continue; }
@@ -440,7 +440,7 @@ fn checkTaskSharing(ref checker.Checker c) {
         reportTaskSharing(ref c, sp, "spawn {fname}: the task", "share writable state through Mutex<T>, Atomic<T> or Chan<T>, or give the task its own copy", targets, names, w);
     }
     for pf in c.parFors {
-        let ctx = c.nRef3[pf];
+        let ctx = c.nRef3.get(pf);
         if ctx < 0 { continue; }
         var targets = util.StrMap.new();
         var tt = List<int>();
