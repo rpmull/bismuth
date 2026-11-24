@@ -34,6 +34,10 @@
 //	shl64, shr64          shl, ushr .2d #n; by a register ushl as above
 //	mulu32                xtn .2s of each, umull .2d (pmuludq's low
 //	                      halves' products)
+//	alignr                ext of the pair (b, a)
+//	clmullo, clmulhi      pmull, pmull2 (1q of 1d/2d)
+//	sha256h, h2, su0, su1 the SHA2 instructions (x86-64's SHA VOps are
+//	                      scalarized)
 //
 // The 32-bit lanes' shifts by a constant are shl, ushr, sshr, by a
 // register ushl/sshl as the 16-bit ones; an arithmetic shift right by 16
@@ -75,8 +79,8 @@ fn valueOK(view ir.Func f, int v) : bool {
     let op = f.vOp[v];
     if op == ir.OP_VOP {
         let k = f.vAuxInt[v];
-        if k <= 0 || k >= ir.VOP_COUNT || (k >= ir.VOP_GETLO && k <= ir.VOP_JOIN) { return false; }
-        return !ir.vopByteShift(k) || ir.vopByteCount(f, v) >= 0;
+        if k <= 0 || k >= ir.VOP_COUNT || (k >= ir.VOP_GETLO && k <= ir.VOP_JOIN) || ir.vopShaX86(k) { return false; }
+        return !(ir.vopByteShift(k) || k == ir.VOP_ALIGNR) || ir.vopByteCount(f, v) >= 0;
     }
     if op == ir.OP_VSHUFFLE { return ir.shuffleMask(f.vAuxInt[v]); }
     true
@@ -555,6 +559,36 @@ fn vop(ref isel.FB fb, view ir.Func f, int v) {
         let z = wide(ref fb);
         zeroInto(ref fb, z);
         if k == ir.VOP_SHRBYTES { vi(ref fb, neon.V_EXT, neon.ARR_16B, d, a, z, n); } else { vi(ref fb, neon.V_EXT, neon.ARR_16B, d, z, a, 16 - n); }
+        return;
+    }
+    if k == ir.VOP_ALIGNR {
+        // ext of the pair (b, a) from byte n
+        let n = ir.vopByteCount(f, v);
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        let d = isel.def(ref fb, f, v);
+        if n == 0 {
+            isel.copy(ref fb, d, b);
+        } else if n >= 16 {
+            isel.copy(ref fb, d, a);
+        } else {
+            vi(ref fb, neon.V_EXT, neon.ARR_16B, d, b, a, n);
+        }
+        return;
+    }
+    if k == ir.VOP_CLMULLO || k == ir.VOP_CLMULHI {
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        let d = isel.def(ref fb, f, v);
+        vi(ref fb, if k == ir.VOP_CLMULHI { neon.V_PMULL2 } else { neon.V_PMULL }, neon.ARR_2D, d, a, b, 0);
+        return;
+    }
+    if ir.vopSha(k) {
+        // sha256h, sha256h2, sha256su0, sha256su1: d = a, then d op= b (, c)
+        let b = isel.reg(ref fb, f, f.vArgs[v][1]);
+        let c = if ir.vopArgs(k) == 3 { isel.reg(ref fb, f, f.vArgs[v][2]) } else { -1 };
+        let d = isel.def(ref fb, f, v);
+        isel.copy(ref fb, d, a);
+        let op = if k == ir.VOP_SHA256H { neon.V_SHA256H } else if k == ir.VOP_SHA256H2 { neon.V_SHA256H2 } else if k == ir.VOP_SHA256SU0 { neon.V_SHA256SU0 } else { neon.V_SHA256SU1 };
+        vi(ref fb, op, neon.ARR_4S, d, b, c, 0);
         return;
     }
     if k == ir.VOP_ABS16 || k == ir.VOP_ABS32 {

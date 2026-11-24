@@ -308,7 +308,7 @@ fn checkVec(view ir.Func f, int v) : str {
             }
             i += 1;
         }
-        if ir.vopByteShift(k) && ir.vopByteCount(f, v) < 0 { return "{name} {ir.vopName(k)} by a variable"; }
+        if (ir.vopByteShift(k) || k == ir.VOP_ALIGNR) && ir.vopByteCount(f, v) < 0 { return "{name} {ir.vopName(k)} by a variable"; }
         return "";
     }
     if op == ir.OP_ADD || op == ir.OP_SUB || op == ir.OP_AND || op == ir.OP_OR || op == ir.OP_XOR {
