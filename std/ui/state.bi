@@ -208,6 +208,14 @@ struct State {
     Map<u32, f32> clipPitch = Map<u32, f32>();
     List<ChildFrame> childStack = List<ChildFrame>();   // child regions being laid out (child.bi)
     DragDrop dnd = DragDrop {};          // the drag and drop being made (dragdrop.bi)
+    // fonts (fonts.bi): every face, by number (0: the context's own) and
+    // its size at scale 1 (0: the theme's); face above is the current one
+    // and holds the atlas they share, while its slot here stands empty;
+    // pushFont's stack of the faces it replaced
+    List<Typeface> fonts;
+    List<f32> fontSizes;
+    int fontCur = 0;
+    List<int> fontStack = List<int>();
 
     // accessibility (access.bi): this frame's nodes, the containers open
     // (indices into anodes) with how many unnamed nodes each has, the ids
@@ -236,10 +244,12 @@ priv fn shown(view str label) : str {
     at == null ? label : label.sub(0, at)
 }
 
-priv fn newState(Font font, Theme theme, f32 scale) : State {
+priv fn newState(Font font, Theme theme, f32 scale, bool pixel = false) : State {
     let t = theme.scaled(scale);
+    let size = faceSizeFor(theme.fontSize, scale, pixel);
     State {
-        base: theme, theme: t, scale: scale, face: Typeface.new(font, t.fontSize),
+        base: theme, theme: t, scale: scale, face: Typeface.new(font, size, pixel),
+        fonts: [Typeface.bare(font, size, pixel, Atlas.blank())], fontSizes: [0.0],
         events: List<InEvent>(), ids: List<u32>(), edit: EditState {},
         windows: List<Win>(), order: List<int>(), root: DrawList.new(), regions: List<Region>(),
         open: Map<u32, bool>(), scrolls: Map<u32, ScrollState>(), themes: List<Theme>(),
@@ -458,6 +468,7 @@ impl State {
         d.atlasHeight = self.face.atlas.height;
         d.atlasVersion = self.face.atlas.version;
         if self.themes.len() != 0 { panic("ui: endFrame with a theme pushed: a pushTheme was not popped"); }
+        if self.fontStack.len() != 0 { panic("ui: endFrame with a font pushed: a pushFont was not popped"); }
         ref d.append(self.root);
         for pass in 0..2 {
             for i in self.order {

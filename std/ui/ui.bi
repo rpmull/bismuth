@@ -28,7 +28,8 @@
 //
 // Text is TrueType, rasterized here (font.bi, raster.bi) into the atlas
 // (atlas.bi); the built-in font is a Latin subset of Instrument Sans
-// (fontdata.bi, SIL Open Font License).
+// (fontdata.bi, SIL Open Font License). More faces, pixel fonts among
+// them, share that atlas (fonts.bi).
 //
 // Ids: each widget's id hashes its label with the ids pushed around it
 // (the window, tree nodes, pushId), so labels must be unique within one
@@ -53,10 +54,10 @@ fn new(Theme theme = Theme {}, f32 scale = 1.0) : Ui {
 }
 
 // withFont makes a context drawing text with a TrueType font (a .ttf
-// file's bytes).
-fn withFont(List<u8> ttf, Theme theme = Theme {}, f32 scale = 1.0) : Ui ! FontError {
+// file's bytes); pixel for a pixel font (see addFont).
+fn withFont(List<u8> ttf, Theme theme = Theme {}, f32 scale = 1.0, bool pixel = false) : Ui ! FontError {
     let f = Font.parse(ttf)?;
-    Ui { s: Shared<State>.new(newState(f, theme, scale)) }
+    Ui { s: Shared<State>.new(newState(f, theme, scale, pixel)) }
 }
 
 impl Ui {
@@ -439,11 +440,32 @@ impl Ui {
 
     fn lineHeight(view self) : int { self.s.face.lineHeight }
 
+    // ---------------------------------------------------------------- fonts (fonts.bi)
+
+    // addFont adds a face from a TrueType file's bytes, size pixels tall
+    // at scale 1 (0: the theme's fontSize), and returns its number for
+    // pushFont. pixel is for a pixel font (a bitmap-style face such as
+    // ProggyClean at its size): snapped to whole pixels and scaled by
+    // whole multiples, so it stays crisp. Every face bakes its glyphs into
+    // the one atlas, as text first uses them.
+    fn addFont(view self, List<u8> ttf, f32 size = 0.0, bool pixel = false) : int ! FontError { ref self.s.addFont(ttf, size, pixel) }
+
+    // addFontFile is addFont with the .ttf file at path.
+    fn addFontFile(view self, str path, f32 size = 0.0, bool pixel = false) : int ! FontError { ref self.s.addFontFile(path, size, pixel) }
+
+    // pushFont draws and measures what follows with face font (its line
+    // height sizes the items) until popFont; pushes must be popped by
+    // endFrame. font is the current face, fontSize its size in pixels.
+    fn pushFont(view self, int font) { ref self.s.pushFont(font); }
+    fn popFont(view self) { ref self.s.popFont(); }
+    fn font(view self) : int { self.s.fontCur }
+    fn fontSize(view self) : f32 { self.s.face.size }
+
     // atlas is a copy of the font atlas: what a renderer uploads as a
     // texture when its version changes.
     fn atlas(view self) : Atlas { self.s.face.atlas }
 
-    // typeface is a copy of the font at its current size, glyphs and atlas.
+    // typeface is a copy of the current face at its size, glyphs and atlas.
     fn typeface(view self) : Typeface { self.s.face }
 
     // pushTheme draws everything up to popTheme with t, a theme in this
@@ -891,17 +913,4 @@ impl Ui {
 impl State {
     fn measureText(ref self, view str text) : f32 { ref self.face.measure(text) }
 
-    // restyle sets the theme and scale, baking the font again when its
-    // pixel size changes.
-    fn restyle(ref self, Theme t, f32 s) {
-        let scaled = t.scaled(s);
-        if scaled.fontSize != self.theme.fontSize {
-            let v = self.face.atlas.version;
-            self.face = Typeface.new(self.face.font, scaled.fontSize);
-            self.face.atlas.version = v + 1;
-        }
-        self.base = t;
-        self.theme = scaled;
-        self.scale = s;
-    }
 }

@@ -237,7 +237,8 @@ gui.render(frame, ref img);
 
 | Area | API |
 |---|---|
-| Context | `new(theme, scale)`, `withFont(ttf, theme, scale) : Ui ! FontError`; `Ui` is a handle (copies share the context) |
+| Context | `new(theme, scale)`, `withFont(ttf, theme, scale, pixel) : Ui ! FontError`; `Ui` is a handle (copies share the context) |
+| Fonts | `addFont(ttf, size, pixel) : int ! FontError`, `addFontFile(path, size, pixel) : int ! FontError`: more faces, each at a size of its own (pixels at scale 1; 0: the theme's `fontSize`), numbered from 1 (`DEFAULT_FONT`, 0, is the context's own), all baking into the one atlas; `pushFont(font)` / `popFont()` (items take the face's line height; pushes are popped by `endFrame`), `font()`, `fontSize()`; `pixel: true` for a pixel font (a bitmap-style face such as ProggyClean at 13): outlines, advances and metrics snapped to whole pixels and the size scaled by whole multiples of the DPI scale, so it stays crisp; `Typeface.new(font, size, pixel)`, `rasterize(font, glyph, scale, snap)` |
 | Frames | `beginFrame(width, height, dt)` (dt: seconds since the last frame, 1/60 by default, what hover delays count), `endFrame() : DrawData`, `render(frame, ref image.Image)`, `renderWith(frame, textures: Map<int, image.Image>, ref image.Image)` for frames with images |
 | Input | `feed(window.Event)`; or `mouseMove(x, y)`, `mouseDown(b)`, `mouseUp(b)`, `wheel(dy)`, `keyDown(k)`, `keyUp(k)`, `key(k)`, `typeText(s)` |
 | The window | `bindWindow(w)`: text fields cut, copy and paste (Ctrl, or Super/Command, + X, C, V) through the window's clipboard, and each `endFrame` turns its text input on while a field is edited, places its input method at the caret (`Preedit` shows underlined in the field) and sets its pointer shape; without one, a clipboard of the context's own, and `wantsTextInput()`, `textInputRect()`, `cursor()` for the program to pass on |
@@ -288,7 +289,9 @@ items; its headers are `ColumnHeader`s valued `ascending` or
 `descending` when sorted by, pressed to sort.
 
 The built-in font is a Latin subset of Instrument Sans (SIL Open Font
-License, `std/ui/fonts/`).
+License, `std/ui/fonts/`). No other face is built in: Dear ImGui's
+ProggyClean (MIT licence, Tristan Grimmer) ships with Dear ImGui, and
+`addFontFile(path, 13.0, pixel: true)` draws it as Dear ImGui does.
 
 ## webview
 
